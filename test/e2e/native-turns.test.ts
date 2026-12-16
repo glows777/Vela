@@ -2,6 +2,9 @@ import { expect, spyOn, test } from 'bun:test'
 import { once } from 'node:events'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fetchActiveToolFinishes } from '../../apps/desktop/src/main/runtime-session-history.ts'
+import { createSessionStreamDispatcher } from '../../apps/desktop/src/main/runtime-stream-dispatcher.ts'
+import { applyStreamEvent } from '../../apps/desktop/src/renderer/session/stream-state.ts'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 import { items } from '../../packages/vela/src/driver/external/codex/items.ts'
 import {
@@ -19,6 +22,7 @@ import type { ChannelAdapterContext } from '../../packages/vela/src/runtime/chan
 import { enrichChannelHistoryPage } from '../../packages/vela/src/runtime/messages.ts'
 import { createRuntime } from '../../packages/vela/src/runtime-sdk.ts'
 import { tempDir } from '../../packages/vela/src/testing/core/test-vela.ts'
+import { waitForImageTurn } from '../support/image-turn.ts'
 
 function answer(inputs: ExternalPrompt[], replyText: string): NativeResult {
   return {
@@ -124,6 +128,191 @@ async function fixture(open: (options: NativeOpen) => Partial<ExternalPeer>) {
     },
   }
 }
+
+test('Codex rehydrates command progress and ordered images after a follow-up and retains them across restart', async () => {
+  const data =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+  const started = Promise.withResolvers<ReturnType<typeof items>>()
+  const finish = Promise.withResolvers<NativeResult>()
+  await using f = await fixture(() => ({
+    async prompt(_input, delta, tool, events) {
+      started.resolve(items(delta, tool, events))
+      return finish.promise
+    },
+    async cancel() {
+      finish.resolve({ status: 'stopped' })
+    },
+  }))
+  const { id, rt } = f
+  await rt.prompt(id, { text: 'Generate an image' })
+  const turn = await waitForImageTurn(started.promise, 'the Codex turn')
+  const session = await rt.sessions.get(id)
+  const runId = (await rt.sessions.status(id)).activeRunId
+  if (!session || !runId) throw Error('Expected an active Codex session')
+  const complete = (item: Record<string, unknown>) =>
+    turn.observe({ method: 'item/completed', params: { item } })
+  const command = { type: 'commandExecution', id: 'command', command: 'ls' }
+  const commandOutput = (delta: string) =>
+    turn.observe({
+      method: 'item/commandExecution/outputDelta',
+      params: { itemId: command.id, delta },
+    })
+
+  complete({ type: 'agentMessage', id: 'before', text: 'Before image' })
+  turn.observe({ method: 'item/started', params: { item: command } })
+  commandOutput('begin\n')
+  {
+    const imagesFinished = Promise.withResolvers<void>()
+    using _subscription = {
+      [Symbol.dispose]: rt.events.subscribe((event) => {
+        if (
+          event.type === 'tool_finished' &&
+          event.runId === runId &&
+          event.toolCallId === 'file'
+        )
+          imagesFinished.resolve()
+      }),
+    }
+    complete({
+      type: 'imageGeneration',
+      id: 'inline',
+      status: 'completed',
+      result: data,
+    })
+    complete({
+      type: 'imageGeneration',
+      id: 'file',
+      status: 'completed',
+      fileId: 'file-123',
+      savedPath: '/untrusted.png',
+    })
+    await waitForImageTurn(imagesFinished.promise, 'both image results')
+  }
+  await rt.prompt(id, { text: 'Follow-up', steerRunId: runId })
+  expect(f.steers.map((input) => input.text)).toEqual(['Follow-up'])
+  commandOutput('{"phase":1}\n')
+  complete({ type: 'agentMessage', id: 'after', text: 'After image' })
+
+  let state: ReturnType<typeof applyStreamEvent> = {
+    streams: {},
+    messages: {},
+    finishedRuns: {},
+  }
+  const dispatcher = createSessionStreamDispatcher({
+    isActive: () => true,
+    resolveChannel: async () => 'local',
+    isLarkAuthorized: async () => false,
+    publish(event) {
+      if (event.type === 'stream')
+        state = applyStreamEvent({
+          ...state,
+          channel: event.channel,
+          driver: 'codex',
+          event: event.value,
+        })
+    },
+  })
+  try {
+    await dispatcher.hydrateSession(
+      id,
+      runId,
+      () => rt.events.bufferedDeltas(id),
+      undefined,
+      () => fetchActiveToolFinishes(rt, session, runId),
+    )
+  } finally {
+    dispatcher.dispose()
+  }
+  const live = state.streams[id]
+  expect(live?.blocks).toMatchObject([
+    { type: 'text', text: 'Before image', index: 0 },
+    { type: 'tool', id: 'command', index: 1 },
+    { type: 'tool', id: 'inline', index: 2 },
+    { type: 'tool', id: 'file', index: 3 },
+    { type: 'text', text: 'After image', index: 4 },
+  ])
+  const progress = 'begin\n{"phase":1}\n'
+  expect(live?.tools).toMatchObject([
+    { id: 'command', status: 'running', output: progress },
+    {
+      id: 'inline',
+      status: 'done',
+      resultBlocks: [
+        {
+          type: 'image',
+          image: { ref: { kind: 'event', runId, callId: 'inline' } },
+        },
+      ],
+    },
+    { id: 'file', status: 'done', resultBlocks: [{ type: 'image' }] },
+  ])
+  expect(live?.tools[2]?.resultBlocks?.[0]).toEqual({
+    type: 'image',
+    index: 0,
+    image: { name: 'Image' },
+  })
+
+  complete({ ...command, status: 'completed', aggregatedOutput: '' })
+  finish.resolve(answer([...f.sends, ...f.steers], turn.finish().answer))
+  await waitForImageTurn(rt.waitForIdle(id), 'the final Codex receipt')
+  const blobs = await rt.blobs.list(id, 'outbound')
+  expect(blobs).toHaveLength(1)
+  const blob = blobs[0]!
+  expect(Buffer.from(await f.rt.blobs.read(blob.id)).toString('base64')).toBe(
+    data,
+  )
+  const events = await f.rt.events.list({ sessionId: f.id })
+  expect(events.filter((e) => e.type === 'tool_finished')).toMatchObject([
+    {
+      toolCallId: 'inline',
+      result: [{ type: 'image-ref', blobId: blob.id, width: 1, height: 1 }],
+    },
+    { toolCallId: 'file', result: [{ type: 'image-ref', fileId: 'file-123' }] },
+    { toolCallId: 'command', result: progress },
+  ])
+  const receipts = events.filter(
+    (e) => e.type === 'message_committed' && e.message.role === 'assistant',
+  )
+  expect(receipts).toHaveLength(1)
+  const receipt = receipts[0]
+  if (receipt?.type !== 'message_committed')
+    throw Error('Assistant commit missing')
+  expect(receipt.details?.attachments).toBeUndefined()
+  expect(JSON.stringify(events)).not.toContain(data)
+  expect(JSON.stringify(events)).not.toContain('/untrusted.png')
+  for (const phase of ['committed', 'reopened']) {
+    if (phase === 'reopened') await f.restart()
+    const stored = (await f.messages()).at(-1)!
+    expect(stored.text).toBe('Before image\n\nAfter image')
+    expect(stored.details).toMatchObject({
+      tools: [
+        { id: 'command', output: progress },
+        { id: 'inline', output: [{ type: 'image-ref', blobId: blob.id }] },
+        { id: 'file', output: [{ type: 'image-ref', fileId: 'file-123' }] },
+      ],
+      blocks: [
+        { type: 'text', text: 'Before image' },
+        { type: 'tool', id: 'command' },
+        { type: 'tool', id: 'inline' },
+        { type: 'tool', id: 'file' },
+        { type: 'text', text: 'After image' },
+      ],
+    })
+    expect(JSON.stringify(stored)).not.toContain(data)
+    expect(
+      await f.rt.sessions.searchMessages({
+        query: data.slice(0, 24),
+        sessionIds: [f.id],
+      }),
+    ).toEqual([])
+    expect(
+      await f.rt.sessions.searchMessages({
+        query: 'Before image',
+        sessionIds: [f.id],
+      }),
+    ).toHaveLength(1)
+  }
+})
 
 for (const mode of ['split', 'equal', 'merged'])
   test(`native channel steer delivers one logical reply for ${mode} results`, async () => {

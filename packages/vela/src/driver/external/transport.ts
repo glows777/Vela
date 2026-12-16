@@ -67,6 +67,7 @@ export interface NativeToolUpdate {
   contentIndex?: number
   /** Bounded literal command output through the latest chunk. */
   outputPreview?: string
+  returnedImages?: { data?: string; fileId?: string }[]
 }
 export interface NativeReport {
   model?: string

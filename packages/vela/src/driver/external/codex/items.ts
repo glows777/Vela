@@ -122,20 +122,31 @@ export function items(
           if (!block.text && answer) delta('text_delta', answer, block.index)
         }
       } else if (tools.has(i.type)) {
-        const output =
-          i.result ?? i.error ?? i.aggregatedOutput ?? i.contentItems
+        const generated = i.type === 'imageGeneration'
+        let output = i.result ?? i.error ?? i.aggregatedOutput ?? i.contentItems
+        if (
+          done &&
+          i.type === 'commandExecution' &&
+          (output == null || output === '')
+        )
+          output = block.text || output
         tool?.({
           id: i.id,
           name: block.name,
           contentIndex: block.index,
           status: done ? (i.status ?? 'completed') : 'in_progress',
           input: i.arguments ?? i.command ?? i.changes ?? i.query,
-          output:
+          output: generated ? i.error : output,
+          ...(generated &&
             done &&
-            i.type === 'commandExecution' &&
-            (output == null || output === '')
-              ? block.text || output
-              : output,
+            i.status !== 'failed' && {
+              returnedImages: [
+                {
+                  ...(typeof i.result === 'string' && { data: i.result }),
+                  ...(typeof i.fileId === 'string' && { fileId: i.fileId }),
+                },
+              ],
+            }),
         })
       }
       return

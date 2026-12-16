@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { VelaRuntime } from '@glows777/vela'
+import { loadExternalImage } from '../src/main/external-images.ts'
 import {
   inspectPickedFilePaths,
   MAX_ATTACHMENT_BYTES,
@@ -21,6 +22,27 @@ import {
 import { bluePNG, redPNG } from './image-draft-renderer.ts'
 
 describe('runtime-attachments', () => {
+  test('explicit external image loads reject local addresses and non-HTTP sources', async () => {
+    for (const address of [
+      '127.0.0.1',
+      '169.254.169.254',
+      '[::1]',
+      '[::ffff:127.0.0.1]',
+    ]) {
+      await expect(
+        loadExternalImage(`http://${address}/image.png`),
+      ).rejects.toThrow('no public network address')
+    }
+    for (const url of [
+      'file:///private/image.png',
+      'https://user:pass@example.invalid/image.png',
+      'data:image/png;base64,abcd',
+    ]) {
+      await expect(loadExternalImage(url)).rejects.toThrow(
+        'without credentials',
+      )
+    }
+  })
   test('infers common image and document MIME types and detects images', () => {
     expect(attachmentMimeType('diagram.PNG')).toBe('image/png')
     expect(attachmentMimeType('diagram.PNG ', '')).toBe('image/png')

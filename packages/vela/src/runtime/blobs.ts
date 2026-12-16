@@ -36,6 +36,18 @@ export interface BlobRecord {
   createdAt: string
 }
 
+type BlobWrite = {
+  id?: string
+  sessionId: string | null
+  projectId: string | null
+  messageId: string | null
+  direction: BlobDirection
+  filename: string
+  mimeType: string | null
+  bytes: Uint8Array
+  signal?: AbortSignal
+}
+
 interface BlobRow {
   id: string
   session_id: string | null
@@ -128,6 +140,12 @@ export class BlobStore {
     })
   }
 
+  storeOutboundBytes(
+    options: Omit<BlobWrite, 'direction'>,
+  ): Promise<BlobRecord> {
+    return this.writeAndInsert({ ...options, direction: 'outbound' })
+  }
+
   async storeOutboundFromEnv(options: {
     id?: string
     sessionId?: string | null
@@ -158,12 +176,11 @@ export class BlobStore {
     } finally {
       await reader.close(options.signal)
     }
-    return this.writeAndInsert({
+    return this.storeOutboundBytes({
       id: options.id,
       sessionId: options.sessionId ?? null,
       projectId: options.projectId ?? null,
       messageId: options.messageId ?? null,
-      direction: 'outbound',
       filename: options.filename ?? basename(options.sourcePath),
       mimeType: options.mimeType ?? null,
       bytes,
@@ -669,17 +686,7 @@ export class BlobStore {
     this.db.run('DELETE FROM blobs WHERE id = ?', id)
   }
 
-  private async writeAndInsert(options: {
-    id?: string
-    sessionId: string | null
-    projectId: string | null
-    messageId: string | null
-    direction: BlobDirection
-    filename: string
-    mimeType: string | null
-    bytes: Uint8Array
-    signal?: AbortSignal
-  }): Promise<BlobRecord> {
+  private async writeAndInsert(options: BlobWrite): Promise<BlobRecord> {
     if (options.bytes.byteLength > MAX_BLOB_BYTES) {
       throw new Error('Attachment exceeds the 20 MiB limit')
     }

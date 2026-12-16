@@ -1,4 +1,5 @@
 import type { VelaDatabase } from '../../db/index.ts'
+import type { BlobStore } from '../../runtime/blobs.ts'
 import {
   type DriverTurnRequest,
   type DriverTurnResult,
@@ -12,6 +13,7 @@ import {
   projectInput,
   projectResult,
 } from './projection.ts'
+import { retainReturnedImage } from './returned-images.ts'
 import type {
   ExternalPeer,
   ExternalPrompt,
@@ -60,6 +62,7 @@ export function externalTurn(
   peer: ExternalPeer,
   native: boolean,
   active: () => DriverTurnRequest | undefined,
+  blobs: BlobStore,
 ) {
   const outstanding = new Map<string, ExternalPrompt>()
   const seen = new Set<string>()
@@ -71,6 +74,7 @@ export function externalTurn(
     unprojected.delete(id)
   }
   const pending = new Set<Promise<boolean>>()
+  let imageWrites = Promise.resolve()
   const tools = new Map<string, NativeToolUpdate>()
   let blocks: ExternalReplyBlock[] = []
   let turnStartedAt: number | undefined
@@ -200,7 +204,12 @@ export function externalTurn(
       }
     return outcome
   }
-  function tool({ contentIndex, outputPreview, ...update }: NativeToolUpdate) {
+  function tool({
+    contentIndex,
+    outputPreview,
+    returnedImages,
+    ...update
+  }: NativeToolUpdate) {
     const run = current()
     if (!run || !accepting) return
     const previous = tools.get(update.id)
@@ -249,7 +258,8 @@ export function externalTurn(
         }),
       })
     }
-    if (update.status === 'completed' || update.status === 'failed')
+    if (update.status !== 'completed' && update.status !== 'failed') return
+    const finish = () =>
       run.onEvent({
         type: 'tool_finished',
         runId: run.runId,
@@ -259,6 +269,29 @@ export function externalTurn(
         result: item.output,
         details: item.content,
       })
+    if (!returnedImages?.length) {
+      finish()
+      return
+    }
+    imageWrites = imageWrites.then(async () => {
+      const images = await Promise.all(
+        returnedImages.map((image) => retainReturnedImage(blobs, run, image)),
+      )
+      if (current() !== run) {
+        await Promise.all(
+          images.map((image) =>
+            'blobId' in image && image.blobId
+              ? blobs.deleteBlob(image.blobId)
+              : undefined,
+          ),
+        )
+        return
+      }
+      item.output = images
+      finish()
+    })
+    // The prompt joins the ordered writes before projecting its terminal receipt.
+    void imageWrites.catch(() => {})
   }
   return {
     pause() {
@@ -329,7 +362,7 @@ export function externalTurn(
         )
       } finally {
         accepting = false
-        await Promise.all(pending)
+        await Promise.all([...pending, imageWrites])
         activity(false)
       }
     },

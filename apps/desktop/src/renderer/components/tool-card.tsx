@@ -1,6 +1,7 @@
 import { AlertCircle, Check, ChevronRight, Terminal } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { MessageToolCall } from '../../shared/bridge.ts'
+import { TranscriptImage } from './image-preview.tsx'
 import { TodoCard } from './todo-card.tsx'
 import { parseTodoItems } from './todo-model.ts'
 import styles from './tool-card.module.css'
@@ -160,9 +161,11 @@ function RunningBashCard({ tool }: { tool: ToolData }) {
  */
 export function ToolCard({
   tool,
+  sessionId,
   active = false,
 }: {
   tool: ToolData
+  sessionId: string
   active?: boolean
 }) {
   const [open, setOpen] = useState(false)
@@ -241,7 +244,20 @@ export function ToolCard({
           ) : inputText ? (
             <pre className={styles.pre}>{inputText}</pre>
           ) : null}
-          {tool.output ? (
+          {tool.resultBlocks?.map((block) =>
+            block.type === 'image' ? (
+              <TranscriptImage
+                key={block.index}
+                image={block.image}
+                sessionId={sessionId}
+              />
+            ) : (
+              <pre key={block.index} className={styles.pre}>
+                {block.text}
+              </pre>
+            ),
+          )}
+          {!tool.resultBlocks && tool.output ? (
             <pre
               className={[
                 styles.pre,

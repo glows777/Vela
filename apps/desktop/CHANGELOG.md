@@ -4,6 +4,8 @@
 
 ### Added
 
+- Open images from drafts, replies, and tool results in the same viewer. An image opened during a reply stays open when the reply finishes. Desktop loads external images only after you choose to load them from the displayed host. [#896](https://github.com/glows777/Vela/issues/896)
+
 - See images in sent messages and when you reopen a conversation. Older messages label retained copies. If an original is unavailable, you can retry loading it. [#896](https://github.com/glows777/Vela/issues/896)
 
 - Choose Small, Default, Large or XL in **Settings → General → Appearance → Chat text size**. Messages and the composer use your saved size, with code blocks one pixel smaller. [#897](https://github.com/glows777/Vela/issues/897)

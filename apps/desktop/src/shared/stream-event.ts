@@ -74,6 +74,7 @@ export type StreamEvent =
       isError: boolean
       durationMs?: number
       output?: string
+      resultBlocks?: import('./images.ts').ToolOutputBlock[]
     }
   | {
       type: 'message_committed'
@@ -81,6 +82,10 @@ export type StreamEvent =
       runId: string
       messageId: string
       role: 'user' | 'assistant' | 'tool' | 'system' | null
+      toolImages?: {
+        toolCallId: string
+        resultBlocks: import('./images.ts').ToolOutputBlock[]
+      }[]
       /**
        * Highest per-session delta cursor this commit covers, when the host could derive it.
        * Text/thinking/tool frames at or below it arrived after the commit and are replays.

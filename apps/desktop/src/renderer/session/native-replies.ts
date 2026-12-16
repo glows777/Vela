@@ -13,7 +13,10 @@ type Reply = {
 
 function hasContent(part: Message) {
   return Boolean(
-    part.text.trim() || part.thinking?.trim() || part.tools?.length,
+    part.text.trim() ||
+      part.thinking?.trim() ||
+      part.tools?.length ||
+      part.blocks?.some((block) => block.type === 'image'),
   )
 }
 

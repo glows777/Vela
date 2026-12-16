@@ -3,6 +3,7 @@ import {
   openCodex,
   probeCodex,
 } from '../../../../src/driver/external/codex/index.ts'
+import { items } from '../../../../src/driver/external/codex/items.ts'
 import { Refusal } from '../../../../src/driver/external/codex/wire.ts'
 import { closeHarnesses, harness, input } from './harness.ts'
 
@@ -13,6 +14,45 @@ function fixture(scenario = 'normal') {
   Object.assign(launch.env, { SCENARIO: scenario })
   return { options, target }
 }
+test('Codex image generation distinguishes inline bytes and an unresolved file ID', () => {
+  const updates: unknown[] = []
+  const turn = items(
+    () => {},
+    (update) => updates.push(update),
+  )
+  const bytes =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+  for (const item of [
+    { id: 'inline', result: bytes },
+    { id: 'file', fileId: 'file-123', savedPath: '/private/fixture.png' },
+  ]) {
+    turn.observe({
+      method: 'item/completed',
+      params: {
+        item: { ...item, type: 'imageGeneration', status: 'completed' },
+      },
+    })
+  }
+  turn.observe({
+    method: 'item/completed',
+    params: {
+      item: {
+        id: 'failure',
+        type: 'imageGeneration',
+        status: 'failed',
+        error: 'Image quota exceeded',
+      },
+    },
+  })
+  expect(updates).toMatchObject([
+    { id: 'inline', returnedImages: [{ data: bytes }] },
+    { id: 'file', returnedImages: [{ fileId: 'file-123' }] },
+    { id: 'failure', status: 'failed', output: 'Image quota exceeded' },
+  ])
+  expect(JSON.stringify(updates)).not.toContain('/private/fixture.png')
+  expect(turn.finish().answer).toBe('')
+})
+
 test('probe paginates models, efforts and policy without starting a turn', async () => {
   const result = await probeCodex(fixture().options)
   expect(result.models.map((m) => m.thinkingLevels)).toEqual([

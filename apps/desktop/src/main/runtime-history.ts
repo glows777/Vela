@@ -6,6 +6,7 @@ import type {
   ReplyBlock,
   Request,
 } from '../shared/bridge.ts'
+import { assistantBlocks, outputBlocks } from './output-image-parts.ts'
 import {
   compareMessagesChronological,
   extractMessageText,
@@ -18,7 +19,12 @@ import {
   foldToolResults,
   formatToolOutputPreview,
 } from './runtime-stream.ts'
-import { imageCommit, userMedia, withUserMessage } from './user-image-slots.ts'
+import {
+  imageCommit,
+  userMedia,
+  withActiveMessage,
+  withUserMessage,
+} from './user-image-slots.ts'
 
 const BACKGROUND_NOTE_PREFIX_RE = /(?:^|\n\n)\[Background note\] /
 
@@ -135,6 +141,14 @@ export function localCommitMetadata(
       event.messageId,
       async ({ details, clientMessageIds }) => ({ details, clientMessageIds }),
     ).then((row) => row ?? null)
+  if (needsCommitMetadata(event) && event.message.role === 'assistant') {
+    return withActiveMessage(
+      rt,
+      event.sessionId,
+      event.messageId,
+      async ({ details, clientMessageIds }) => ({ details, clientMessageIds }),
+    ).then((row) => row ?? null)
+  }
   if (needsCommitMetadata(event))
     return lookupPersistedMessageMeta(rt, event.sessionId, event.messageId)
 }
@@ -169,7 +183,8 @@ function nativePartOf(
 }
 
 /** Native tool updates are persisted alongside the answer, outside the model content. */
-function nativeTools(details: unknown, tools: MessageToolCall[]) {
+function nativeTools(msg: BridgedMessage, tools: MessageToolCall[]) {
+  const { details } = msg
   if (
     !details ||
     typeof details !== 'object' ||
@@ -178,7 +193,11 @@ function nativeTools(details: unknown, tools: MessageToolCall[]) {
   )
     return
   const seen = new Set(tools.map((tool) => tool.id))
-  for (const item of details.tools) {
+  const owners =
+    'toolOwners' in details && Array.isArray(details.toolOwners)
+      ? details.toolOwners
+      : []
+  for (const [index, item] of details.tools.entries()) {
     if (
       !item ||
       typeof item.id !== 'string' ||
@@ -187,7 +206,23 @@ function nativeTools(details: unknown, tools: MessageToolCall[]) {
     )
       continue
     seen.add(item.id)
-    const output = formatToolOutputPreview(item.output ?? item.content)
+    const result = item.output ?? item.content
+    const owner = owners[index]
+    const messageId = typeof owner === 'string' ? owner : msg.id
+    const resultBlocks =
+      item.status === 'in_progress'
+        ? undefined
+        : outputBlocks(
+            result,
+            item.status === 'failed' ? undefined : item.name,
+            (part) => ({
+              kind: 'native',
+              messageId,
+              callId: item.id,
+              item: part,
+            }),
+          )
+    const output = resultBlocks ? undefined : formatToolOutputPreview(result)
     tools.push({
       id: item.id,
       name: item.name,
@@ -200,6 +235,7 @@ function nativeTools(details: unknown, tools: MessageToolCall[]) {
             : 'pending',
       ...(item.status === 'failed' ? { isError: true } : {}),
       ...(output ? { output } : {}),
+      ...(resultBlocks && { resultBlocks }),
     })
   }
 }
@@ -242,25 +278,6 @@ function nativeDurationMs(details: unknown): number | undefined {
     : undefined
 }
 
-function assistantBlocks(content: unknown): ReplyBlock[] | undefined {
-  if (!Array.isArray(content)) return
-  const blocks: ReplyBlock[] = []
-  for (const [index, part] of content.entries()) {
-    if (
-      (part?.type === 'text' || part?.type === 'thinking') &&
-      typeof part.text === 'string'
-    ) {
-      blocks.push({ type: part.type, text: part.text, index })
-    } else if (
-      part?.type === 'tool_call' &&
-      typeof part.toolCallId === 'string'
-    ) {
-      blocks.push({ type: 'tool', id: part.toolCallId, index })
-    }
-  }
-  return blocks.length > 1 ? blocks : undefined
-}
-
 export function toDesktopMessage(
   msg: BridgedMessage,
   clientMessageId?: string,
@@ -276,15 +293,21 @@ export function toDesktopMessage(
       : msg.text
   const thinking =
     msg.role === 'assistant' ? extractThinkingText(msg.content) : undefined
-  const tools = msg.role === 'assistant' ? extractToolCalls(msg.content) : []
+  const tools =
+    msg.role === 'assistant'
+      ? extractToolCalls(msg.content, {
+          ...msg,
+          id: msg.delivery?.messageId ?? msg.id,
+        })
+      : []
   const nativePart =
     msg.role === 'assistant' ? nativePartOf(msg.details, msg.runId) : undefined
-  if (nativePart) nativeTools(msg.details, tools)
+  if (nativePart) nativeTools(msg, tools)
   const blocks =
     msg.role === 'assistant'
       ? nativePart
         ? nativeBlocks(msg.details)
-        : assistantBlocks(msg.content)
+        : assistantBlocks(msg)
       : undefined
   const durationMs =
     msg.role === 'assistant' ? nativeDurationMs(msg.details) : undefined
@@ -292,6 +315,7 @@ export function toDesktopMessage(
     !nativePart &&
     !text &&
     !thinking &&
+    !blocks?.length &&
     tools.length === 0 &&
     msg.role === 'assistant'
   ) {
@@ -552,7 +576,7 @@ async function foldToolResultsAcrossPages(params: {
     for (const row of next.messages) {
       if (drawsHistoryRow(row)) return
       budget -= 1
-      if (row.role === 'tool') foldToolResults(row.content, byId)
+      if (row.role === 'tool') foldToolResults(row.content, byId, row)
       if (budget <= 0) return
     }
     cursor = next.nextCursor
@@ -583,7 +607,7 @@ export async function fetchDesktopMessages(
     const larkToolsById = new Map<string, MessageToolCall>()
     for (const row of page.messages as RuntimeMessageRecord[]) {
       if (row.role === 'tool') {
-        foldToolResults(row.content, larkToolsById)
+        foldToolResults(row.content, larkToolsById, row)
         continue
       }
       if (
@@ -661,7 +685,7 @@ export async function fetchDesktopMessages(
     })
     for (const row of page.messages as RuntimeMessageRecord[]) {
       if (row.role === 'tool') {
-        foldToolResults(row.content, toolCallsById)
+        foldToolResults(row.content, toolCallsById, row)
         continue
       }
       const mapped = toDesktopMessage(row, getClientId(row.id))
