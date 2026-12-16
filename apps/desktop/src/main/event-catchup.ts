@@ -36,6 +36,9 @@ export function createReconnectableEventCatchUp(options?: {
   let failedSeq: number | undefined
   let failedAttempts = 0
   let activeDrain = Promise.resolve()
+  let activeBind: symbol | undefined
+  let activeMode: 'baseline' | 'sync' | 'live' | undefined
+  let activeIsCurrent: (() => boolean) | undefined
 
   const advanceAck = (seq: number) => {
     if (ackedSeq === undefined || seq > ackedSeq) {
@@ -51,6 +54,9 @@ export function createReconnectableEventCatchUp(options?: {
     drain(): Promise<void> {
       return activeDrain
     },
+    liveSeq(): number | undefined {
+      return activeMode === 'live' && activeIsCurrent?.() ? ackedSeq : undefined
+    },
     bind(
       rt: VelaRuntime,
       onEvent: (
@@ -60,6 +66,7 @@ export function createReconnectableEventCatchUp(options?: {
       isCurrent: () => boolean,
       hooks?: EventCatchUpHooks,
     ): () => void {
+      const bindToken = Symbol('event-catchup-bind')
       let mode: 'baseline' | 'sync' | 'live' =
         ackedSeq === undefined ? 'baseline' : 'sync'
       let minLiveSeqDuringBaseline: number | undefined
@@ -71,6 +78,13 @@ export function createReconnectableEventCatchUp(options?: {
       let pumping: Promise<void> | undefined
 
       const isActive = () => !closed && isCurrent()
+      const setMode = (next: 'baseline' | 'sync' | 'live') => {
+        mode = next
+        if (activeBind === bindToken) activeMode = next
+      }
+      activeBind = bindToken
+      activeMode = mode
+      activeIsCurrent = isActive
 
       const resetRetryDelay = () => {
         retryDelay = baseRetryDelayMs
@@ -129,45 +143,12 @@ export function createReconnectableEventCatchUp(options?: {
         if (minLiveSeqDuringBaseline !== undefined) {
           return Math.max(0, minLiveSeqDuringBaseline - 1)
         }
-        const first = await rt.events.list({ afterSeq: 0, limit: 1 })
+        const latest = await rt.events.list({ order: 'desc', limit: 1 })
         if (!isActive()) return undefined
         if (minLiveSeqDuringBaseline !== undefined) {
           return Math.max(0, minLiveSeqDuringBaseline - 1)
         }
-        if (first.length === 0) return 0
-        let lo = first[0]!.seq
-        let step = 1
-        let hi: number | undefined
-        while (isActive()) {
-          const probe = lo + step
-          const res = await rt.events.list({ afterSeq: probe, limit: 1 })
-          if (!isActive()) return undefined
-          if (minLiveSeqDuringBaseline !== undefined) {
-            return Math.max(0, minLiveSeqDuringBaseline - 1)
-          }
-          if (res.length === 0) {
-            hi = probe
-            break
-          }
-          lo = res[0]!.seq
-          step *= 2
-        }
-        if (hi === undefined) return undefined
-        while (isActive() && lo < hi) {
-          const mid = Math.floor((lo + hi) / 2)
-          const res = await rt.events.list({ afterSeq: mid, limit: 1 })
-          if (!isActive()) return undefined
-          if (minLiveSeqDuringBaseline !== undefined) {
-            return Math.max(0, minLiveSeqDuringBaseline - 1)
-          }
-          if (res.length === 0) {
-            hi = mid
-          } else {
-            lo = res[0]!.seq
-            if (lo > hi) hi = lo
-          }
-        }
-        return lo
+        return latest[0]?.seq ?? 0
       }
 
       const deliverOne = async (
@@ -197,7 +178,7 @@ export function createReconnectableEventCatchUp(options?: {
               if (!isActive() || tail === undefined) return
               ackedSeq ??= tail
               resetRetryDelay()
-              mode = 'live'
+              setMode('live')
             } catch {
               if (!isActive()) return
               await sleep(nextRetryDelay())
@@ -243,7 +224,7 @@ export function createReconnectableEventCatchUp(options?: {
               await sleep(nextRetryDelay())
               continue
             }
-            mode = 'live'
+            setMode('live')
           }
 
           if (bufferedLive.length === 0) {
@@ -265,7 +246,7 @@ export function createReconnectableEventCatchUp(options?: {
               if (handleEventFailure(live, error)) continue
               // Keep live + remaining buffered events unacknowledged and resync from ackedSeq.
               bufferedLive.unshift(...pending.slice(i))
-              mode = 'sync'
+              setMode('sync')
               hooks?.onResetBarriers?.()
               failedLive = true
               break
@@ -312,6 +293,11 @@ export function createReconnectableEventCatchUp(options?: {
 
       return () => {
         closed = true
+        if (activeBind === bindToken) {
+          activeBind = undefined
+          activeMode = undefined
+          activeIsCurrent = undefined
+        }
         for (const buffered of bufferedLive.splice(0)) {
           hooks?.onSkipped?.(buffered)
         }
