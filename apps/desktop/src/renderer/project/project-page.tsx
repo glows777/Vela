@@ -192,8 +192,11 @@ export function ProjectPage({
       cwd: project.cwd,
     }
     const homeDir = snapshot.settings?.homeDir
-    const formatLoc = (loc: { environment: string; cwd: string }) =>
-      loc.environment === 'local' ? (
+    const formatLoc = (loc: { environment: string; cwd: string }) => {
+      if (loc.environment === 'local' && loc.cwd === projectLoc.cwd) {
+        return undefined
+      }
+      return loc.environment === 'local' ? (
         <>
           Runs in <code>{shortHomePath(loc.cwd, homeDir)}</code> on this
           computer.
@@ -203,6 +206,7 @@ export function ProjectPage({
           Runs in <code>{loc.cwd}</code> ({loc.environment}).
         </>
       )
+    }
     const sendToCoordinator = (text: string) =>
       hubSession
         ? sendInSession(project, hubSession, text, (msg) =>
@@ -214,8 +218,6 @@ export function ProjectPage({
     const readyCard = (
       <ProjectReadyCard
         project={project}
-        cwd={projectLoc.cwd}
-        homeDir={projectLoc.environment === 'local' ? homeDir : undefined}
         onPickStarter={(prompt) => {
           void sendToCoordinator(prompt).catch((cause) =>
             reportPageError(`project:${project.id}`, cause),
@@ -231,7 +233,11 @@ export function ProjectPage({
               key={thread.sessionId}
               session={thread}
               kind="thread"
-              active={thread.sessionId === panel.sessionId}
+              active={
+                panel.open &&
+                !fullViewThread &&
+                thread.sessionId === panel.sessionId
+              }
               onOpen={() => {
                 setFullViewSessionId(undefined)
                 onPanel({ open: true, sessionId: thread.sessionId })

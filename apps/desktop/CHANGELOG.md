@@ -10,12 +10,16 @@
 
 ### Changed
 
+- Replaced the translucent macOS floating sidebar with a full-height recessed sidebar pane on a solid theme canvas across Light, Dark, and High-Contrast themes (keeping `nativeTheme.themeSource` and `setBackgroundColor` synchronized on theme changes), removing dark-mode charcoal-black vibrancy mismatch. [#920](https://github.com/glows777/Vela/issues/920)
+- Widened the chat/composer column to fluid `clamp(680px, 68%, 920px)` and Home to `clamp(560px, 48%, 680px)`, defaulted the `Threads` drawer to collapsed on `0`-thread projects with a count badge on the collapsed toggle when threads exist, and sized the drawer to `416px` (`456px` on `>= 1680px` viewports). [#920](https://github.com/glows777/Vela/issues/920)
+- Consolidated redundant same-screen waiting alerts down to the sidebar indicator and approval card with consistent `Needs you` copy, unified the borderless `52px` header baseline across the main bar and `Threads` drawer, applied mint selection highlights in Project Settings, and moved **Remove project** into a dedicated **Danger zone** section. [#920](https://github.com/glows777/Vela/issues/920)
 - Main Chat now groups consecutive completed tool calls into one semantic summary row while running, normalizes external tool labels, drops the redundant top `Working / Stop` bar on Project Main Sessions, restores Codex intermediate commentary, and automatically rolls up completed turns into a single `Worked for Xs` disclosure above the final answer. [#894](https://github.com/glows777/Vela/issues/894)
 - Desktop now uses bundled Geist and Geist Mono for Latin text, system font smoothing and more space between lines in conversations. [#897](https://github.com/glows777/Vela/issues/897)
 - Claude Code and Codex sessions without a saved mode now request full host access, including when reopened. They can run commands and edit files outside the workspace without prompting. Explicit SDK choices still apply. [#895](https://github.com/glows777/Vela/issues/895)
 
 ### Fixed
 
+- Fixed sidebar right-edge clipping and multi-line `Settings` tab wrapping at `800×600`, improved selected sidebar shortcut hint contrast (`--vela-on-nav-selected-hint`, `>= 4.5:1` across all themes), aligned full-width inline thread cards below active error cards, and removed repeated workspace paths on empty local project pages. [#920](https://github.com/glows777/Vela/issues/920)
 - Idle conversations no longer keep pulsing the connected Lark dot, historical task cards, or stale running bash timers after a run finishes. [#910](https://github.com/glows777/Vela/issues/910)
 - Long conversations scroll and anchor faster, stay pinned to the bottom across subpixel rounding, and look up message branches in constant time. [#910](https://github.com/glows777/Vela/issues/910)
 - Completed-turn rollups no longer drop tool calls from text-before-tool steps, collapse active tools, or distort multi-part durations; searching merged steps finds earlier messages and streaming updates keep Markdown tables mounted. [#910](https://github.com/glows777/Vela/issues/910)

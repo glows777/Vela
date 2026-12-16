@@ -77,7 +77,6 @@
   color: var(--vela-mint);
 }
 
-.state[data-state="waiting"],
 .state[data-failed="true"] {
   border-color: var(--vela-accent);
   background: var(--vela-paper);
@@ -217,7 +216,6 @@
   font-size: var(--vela-text-xs);
 }
 
-.quietState[data-state="waiting"],
 .quietState[data-failed="true"] {
   color: var(--vela-accent-ink);
 }
@@ -230,7 +228,7 @@
   height: var(--vela-header-height);
   min-height: 0;
   padding: 0 8px 0 12px;
-  border-bottom: 1px solid var(--vela-line);
+  border-bottom: 0;
   -webkit-app-region: drag;
 }
 

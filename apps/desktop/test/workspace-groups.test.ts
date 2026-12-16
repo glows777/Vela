@@ -2,10 +2,11 @@ import { expect, test } from 'bun:test'
 import {
   findPinnedHomeWorkspace,
   groupStandaloneSessions,
-  isHeaderWaiting,
   isQuickChatNavCurrent,
   normalizeWorkspacePath,
+  projectThreadCounts,
   resolveActiveStopSession,
+  resolveProjectPanelOpen,
   resolveStandaloneTargetCwd,
   workspaceDisplayName,
 } from '../src/renderer/frame/workspace-groups.ts'
@@ -154,36 +155,74 @@ test('isQuickChatNavCurrent only marks Quick chat current when no workspace fold
   expect(isQuickChatNavCurrent('home', undefined)).toBe(false)
 })
 
-test('isHeaderWaiting scopes standalone Waiting for you to the active session (#912)', () => {
-  const waitingQuick = makeSession('q1', { state: 'waiting' })
-  const idleQuick = makeSession('q2', { state: 'done' })
+test('projectThreadCounts and resolveProjectPanelOpen collapse 0-thread projects by default (#920)', () => {
   const project: Project = {
     id: 'p1',
     channel: 'local',
     name: 'Alpha',
     cwd: '/Users/liam/code/alpha',
+    hubSessionId: 'hub-1',
   }
-  const waitingThread = makeSession('t1', {
+  const hub = makeSession('hub-1', {
     chatKind: 'direct',
     projectId: 'p1',
     chatId: 'p1',
-    state: 'waiting',
+    isHub: true,
+  })
+  const active = makeSession('t1', {
+    chatKind: 'direct',
+    projectId: 'p1',
+    chatId: 'p1',
+  })
+  const archived = makeSession('t2', {
+    chatKind: 'direct',
+    projectId: 'p1',
+    chatId: 'p1',
+    archived: true,
   })
   expect(
-    isHeaderWaiting([waitingQuick], 'quick', undefined, waitingQuick),
+    projectThreadCounts(
+      { ...initialSnapshot, sessions: { 'hub-1': hub } },
+      project,
+    ),
+  ).toEqual({ total: 0, active: 0 })
+  expect(
+    projectThreadCounts(
+      {
+        ...initialSnapshot,
+        sessions: { 'hub-1': hub, t1: active, t2: archived },
+      },
+      project,
+    ),
+  ).toEqual({ total: 2, active: 1 })
+  expect(resolveProjectPanelOpen('p1', { open: true }, undefined, 0)).toBe(
+    false,
+  )
+  expect(resolveProjectPanelOpen('p1', { open: true }, undefined, 1)).toBe(true)
+  expect(
+    resolveProjectPanelOpen(
+      'p1',
+      { open: false },
+      { projectId: 'p1', open: true },
+      0,
+    ),
   ).toBe(true)
-  expect(isHeaderWaiting([waitingQuick], 'quick', undefined, idleQuick)).toBe(
-    false,
-  )
-  expect(isHeaderWaiting([waitingQuick], 'quick', undefined, undefined)).toBe(
-    false,
-  )
-  expect(isHeaderWaiting([waitingThread], 'project', project, undefined)).toBe(
-    true,
-  )
-  expect(isHeaderWaiting([waitingQuick], 'project', project, undefined)).toBe(
-    false,
-  )
+  expect(
+    resolveProjectPanelOpen(
+      'p1',
+      { open: true },
+      { projectId: 'p1', open: false },
+      2,
+    ),
+  ).toBe(false)
+  expect(
+    resolveProjectPanelOpen(
+      'p2',
+      { open: false },
+      { projectId: 'p1', open: false },
+      1,
+    ),
+  ).toBe(true)
 })
 
 test('resolveActiveStopSession prefers running/queued active session with runId and rejects cross-project ids (#912)', () => {

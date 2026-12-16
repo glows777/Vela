@@ -179,7 +179,7 @@ export function SessionTopbar({
               data-state={state}
               data-failed={activeFailure ? 'true' : undefined}
             >
-              <StateMark state={state} size={13} />
+              <StateMark state={state} size={13} quiet={state === 'waiting'} />
               <span>{stateWord[state]}</span>
               {stage ? (
                 <>
@@ -288,7 +288,7 @@ export function SessionTopbar({
             data-state={state}
             data-failed={activeFailure ? 'true' : undefined}
           >
-            <StateMark state={state} />
+            <StateMark state={state} quiet={state === 'waiting'} />
             <span>{stateWord[state]}</span>
             {stage ? (
               <>

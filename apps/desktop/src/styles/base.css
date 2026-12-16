@@ -139,9 +139,3 @@ html.theme-switching:root *::after {
   background: color-mix(in oklab, var(--vela-ink) 32%, transparent);
   background-clip: content-box;
 }
-
-/* The window material shows through the page on macOS; content panes paint their own canvas. */
-:root[data-platform="mac"],
-:root[data-platform="mac"] body {
-  background: transparent;
-}

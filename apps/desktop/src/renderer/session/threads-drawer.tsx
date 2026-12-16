@@ -41,18 +41,30 @@ import { SessionView } from './session-view.tsx'
 import styles from './threads-drawer.module.css'
 import type { SessionBranches } from './use-session-branches.ts'
 
+const THREADS_STANDARD_DEFAULT = 416
+const THREADS_STANDARD_BREAKPOINT = 1280
+const THREADS_WIDE_DEFAULT = 456
+const THREADS_WIDE_BREAKPOINT = 1680
+
+const defaultThreadsWidth = (viewportWidth: number): number | null =>
+  viewportWidth >= THREADS_WIDE_BREAKPOINT
+    ? THREADS_WIDE_DEFAULT
+    : viewportWidth >= THREADS_STANDARD_BREAKPOINT
+      ? THREADS_STANDARD_DEFAULT
+      : null
+
 const groupHeading = (label: string) =>
   `thread-group-${label.toLowerCase().replaceAll(' ', '-')}`
 
 const groupTone = (label: string) => {
-  if (label === 'Waiting on you') return styles.labelWaiting
+  if (label === 'Needs you') return styles.labelWaiting
   if (label === 'Working') return styles.labelWorking
   return styles.labelDone
 }
 
 /**
  * Pure v10 right `Threads` drawer for Local and Lark Projects:
- * List mode (`Waiting on you`, `Working`, `Ready for review`, collapsed `Resolved`)
+ * List mode (`Needs you`, `Working`, `Ready for review`, collapsed `Resolved`)
  * with push/pop drill-in transitions, optional `Resolve` / `Reopen`, and `Full view`.
  */
 export function ThreadsDrawer({
@@ -199,7 +211,10 @@ export function ThreadsDrawer({
   }, [])
 
   const isOverlay = viewportWidth <= RAIL_OVERLAY_BREAKPOINT
-  const resolvedWidth = resolveRailWidth(savedWidth, viewportWidth)
+  const resolvedWidth = resolveRailWidth(
+    savedWidth ?? defaultThreadsWidth(viewportWidth),
+    viewportWidth,
+  )
   const upperWidth = maxRailWidth(viewportWidth)
 
   const beginDrag = (event: ReactPointerEvent<HTMLHRElement>) => {

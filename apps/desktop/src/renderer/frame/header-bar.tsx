@@ -22,18 +22,18 @@ const QUICK_OPTION = '__quick__'
 const ADD_WORKSPACE_OPTION = '__add_workspace__'
 
 /**
- * 48px conversation bar: optional sidebar expand toggle, page/workspace title
- * (clickable switcher only when sidebar is collapsed), waiting indicator, and right actions.
+ * 52px conversation bar: optional sidebar expand toggle, page/workspace title
+ * (clickable switcher only when sidebar is collapsed), and right actions.
  */
 export function HeaderBar({
   project,
   homeDir,
   title,
   fullViewTitle,
-  waiting = false,
   sidebarCollapsed = false,
   isMac = false,
   panelOpen,
+  panelCount,
   panelKind = 'sessions',
   inspectorOpen,
   workspaceSwitcher,
@@ -49,10 +49,11 @@ export function HeaderBar({
   title?: string
   /** Active thread title when a Local project thread is open in Full view. */
   fullViewTitle?: string
-  waiting?: boolean
   sidebarCollapsed?: boolean
   isMac?: boolean
   panelOpen?: boolean
+  /** Active thread count shown on the collapsed threads toggle when greater than zero. */
+  panelCount?: number
   panelKind?: 'threads' | 'sessions'
   inspectorOpen?: boolean
   workspaceSwitcher?: WorkspaceSwitcher
@@ -165,12 +166,6 @@ export function HeaderBar({
         ) : null}
       </div>
       <div className={styles.right}>
-        {waiting ? (
-          <p className={styles.waiting}>
-            <span className={styles.dot} aria-hidden="true" />
-            Waiting for you
-          </p>
-        ) : null}
         {onHistory && (
           <button type="button" onClick={onHistory} className={styles.history}>
             <History size={15} />
@@ -220,7 +215,11 @@ export function HeaderBar({
           {onTogglePanel ? (
             <button
               type="button"
-              className={styles.toggle}
+              className={
+                !panelOpen && panelCount && panelCount > 0
+                  ? `${styles.toggle} ${styles.toggleCount}`
+                  : styles.toggle
+              }
               aria-label={
                 panelKind === 'threads'
                   ? panelOpen
@@ -243,6 +242,11 @@ export function HeaderBar({
               onClick={onTogglePanel}
             >
               <PanelRight size={15} aria-hidden="true" />
+              {!panelOpen && panelCount && panelCount > 0 ? (
+                <span className={styles.panelCount} aria-hidden="true">
+                  {panelCount}
+                </span>
+              ) : null}
             </button>
           ) : null}
         </div>

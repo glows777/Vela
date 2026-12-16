@@ -92,9 +92,7 @@ export function ApprovalCard({
     >
       <div className={styles.header}>
         <p className={styles.eyebrow}>
-          {isQuestion
-            ? 'Waiting on you · Question'
-            : 'Waiting on you · Tool approval'}
+          {isQuestion ? 'Needs you · Question' : 'Needs you · Tool approval'}
         </p>
         {createdLabel || !isQuestion ? (
           <div className={styles.headerMeta}>

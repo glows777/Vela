@@ -20,14 +20,18 @@ const marks = {
 export function StateMark({
   state,
   size = 16,
+  quiet = false,
 }: {
   state: keyof typeof marks
   size?: number
+  quiet?: boolean
 }) {
   const Icon = marks[state]
   return (
     <Icon
-      className={[styles.mark, styles[state]].join(' ')}
+      className={[styles.mark, quiet ? '' : styles[state]]
+        .filter(Boolean)
+        .join(' ')}
       size={size}
       aria-hidden="true"
     />

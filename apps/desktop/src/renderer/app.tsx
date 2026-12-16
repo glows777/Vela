@@ -13,12 +13,12 @@ import { useAppShortcuts } from './frame/use-app-shortcuts.ts'
 import { useViewFade } from './frame/use-view-fade.ts'
 import {
   findPinnedHomeWorkspace,
-  isHeaderWaiting,
   normalizeWorkspacePath,
   resolveActiveStandaloneSession,
   resolveActiveStopSession,
   resolveInspectableSession,
   standaloneWorkspaceFor as resolveStandaloneWorkspace,
+  useProjectPanel,
   useWorkspaceGroups,
 } from './frame/workspace-groups.ts'
 import { WorkspaceHistory } from './history/workspace-history.tsx'
@@ -94,7 +94,18 @@ export function App({ resume }: { resume?: Resume }) {
     setProjectFullViewSession,
     navigation,
   } = useAppNavigation(setPanel, snapshot, resume?.view)
-  useUpdateLifecycle(resume, snapshot, view, panel, fullViewSessionId)
+  const project =
+    view.name === 'project'
+      ? snapshot.projects.find((item) => item.id === view.projectId)
+      : undefined
+  const {
+    threadCounts,
+    threadsOpen,
+    projectPanel,
+    updateProjectPanel,
+    setPanelChoice,
+  } = useProjectPanel(snapshot, project, panel, setPanel, resume)
+  useUpdateLifecycle(resume, snapshot, view, projectPanel, fullViewSessionId)
   useApprovalDraftCleanup(snapshot)
   useViewFade(
     appRef,
@@ -145,11 +156,6 @@ export function App({ resume }: { resume?: Resume }) {
     navigate({ name: 'home' }, () => setFocusSignal((value) => value + 1))
   }, [navigate])
 
-  const project =
-    view.name === 'project'
-      ? snapshot.projects.find((item) => item.id === view.projectId)
-      : undefined
-
   useEffect(() => {
     if (snapshot.ready && view.name === 'project' && !project) {
       navigate({ name: 'home' })
@@ -170,15 +176,19 @@ export function App({ resume }: { resume?: Resume }) {
             ? cur
             : undefined,
         )
-        setPanel((cur) =>
-          sessionId && !isHubSession
-            ? { open: true, sessionId }
-            : { open: cur.open },
-        )
+        const openingThread = Boolean(sessionId && !isHubSession)
+        setPanel(openingThread ? { open: true, sessionId } : { open: true })
+        setPanelChoice(openingThread ? { projectId, open: true } : undefined)
         void loadProject(projectId)
       })
     },
-    [navigate, snapshot.projects, snapshot.sessions, setFullViewState],
+    [
+      navigate,
+      snapshot.projects,
+      snapshot.sessions,
+      setFullViewState,
+      setPanelChoice,
+    ],
   )
 
   const openWorkspace = useCallback(
@@ -347,7 +357,7 @@ export function App({ resume }: { resume?: Resume }) {
     workspaces,
     quickChats,
     project,
-    panelOpen: panel.open,
+    panelOpen: threadsOpen,
     panelSessionId: panel.sessionId,
     fullViewSessionId,
     inspectorOpen,
@@ -367,16 +377,19 @@ export function App({ resume }: { resume?: Resume }) {
   const { ready, onContinue } = useFirstRun(snapshot)
 
   const toggleThreadsPanel = useCallback(() => {
-    if (inspectorOpen) {
-      setInspectorOpen(false)
-      setPanel((cur) => ({ ...cur, open: true }))
-    } else if (inProjectFullView) {
-      setFullViewState(undefined)
-      setPanel((cur) => ({ ...cur, open: true }))
-    } else {
-      setPanel((cur) => ({ ...cur, open: !cur.open }))
-    }
-  }, [inspectorOpen, inProjectFullView, setInspectorOpen, setFullViewState])
+    const nextOpen = inspectorOpen || inProjectFullView ? true : !threadsOpen
+    if (inspectorOpen) setInspectorOpen(false)
+    else if (inProjectFullView) setFullViewState(undefined)
+    updateProjectPanel({ ...panel, open: nextOpen })
+  }, [
+    inspectorOpen,
+    inProjectFullView,
+    threadsOpen,
+    panel,
+    setInspectorOpen,
+    setFullViewState,
+    updateProjectPanel,
+  ])
 
   const activeStandaloneSession =
     view.name === 'quick' ? resolveActiveStandaloneSession(frameCtx) : undefined
@@ -453,7 +466,7 @@ export function App({ resume }: { resume?: Resume }) {
       activeWorkspaceCwd: view.name === 'quick' ? view.workspaceCwd : undefined,
       activeStandaloneSession,
       hasSessionsRail,
-      panelOpen: panel.open && !inProjectFullView,
+      panelOpen: threadsOpen && !inProjectFullView,
       sidebarCollapsed,
       canInspect: Boolean(inspectableSession),
       inspectorOpen,
@@ -489,7 +502,7 @@ export function App({ resume }: { resume?: Resume }) {
     workspaces,
     homeDir,
     hasSessionsRail,
-    panel.open,
+    threadsOpen,
     sidebarCollapsed,
     inspectableSession,
     inspectorOpen,
@@ -515,12 +528,6 @@ export function App({ resume }: { resume?: Resume }) {
   ])
 
   const allNeeds = needsYou(snapshot)
-  const waiting = isHeaderWaiting(
-    allNeeds,
-    view.name,
-    project,
-    activeStandaloneSession,
-  )
 
   if (!snapshot.settings)
     return <BootScreen error={snapshot.error} onRetry={() => void refresh()} />
@@ -559,10 +566,12 @@ export function App({ resume }: { resume?: Resume }) {
       fullViewTitle={
         inProjectFullView ? fullViewSession?.task || 'New thread' : undefined
       }
-      waiting={waiting}
       sidebarCollapsed={sidebarCollapsed}
       isMac={isMac}
-      panelOpen={hasSessionsRail ? panel.open && !inProjectFullView : undefined}
+      panelOpen={
+        hasSessionsRail ? threadsOpen && !inProjectFullView : undefined
+      }
+      panelCount={hasSessionsRail ? threadCounts.active : undefined}
       panelKind="threads"
       inspectorOpen={inspectableSession ? inspectorOpen : undefined}
       workspaceSwitcher={
@@ -678,7 +687,7 @@ export function App({ resume }: { resume?: Resume }) {
           <ProjectPage
             snapshot={snapshot}
             project={project}
-            panel={panel}
+            panel={projectPanel}
             fullViewSessionId={fullViewSessionId}
             inspectorOpen={inspectorOpen}
             header={headerBar}
@@ -688,7 +697,7 @@ export function App({ resume }: { resume?: Resume }) {
             onOpenProjectSettings={(projectId) =>
               openProjectSettings(projectId)
             }
-            onPanel={setPanel}
+            onPanel={updateProjectPanel}
             onUpdateKey={openModelsSettings}
             onNewSession={newContextualSession}
             onOpenPalette={() => setPaletteOpen(true)}
