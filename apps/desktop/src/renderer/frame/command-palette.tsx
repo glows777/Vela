@@ -62,7 +62,6 @@ function offsetTopWithin(el: HTMLElement, ancestor: HTMLElement): number {
 
 const GROUP_ORDER: readonly CommandPaletteGroup[] = [
   'Projects',
-  'Workspaces',
   'Sessions',
   'Commands',
   'Messages',
@@ -73,7 +72,6 @@ function itemIcon(kind: CommandPaletteIconKind) {
     case 'local':
       return <Folder size={15} aria-hidden="true" />
     case 'lark':
-    case 'quick':
       return <MessageCircle size={15} aria-hidden="true" />
     case 'session':
       return <MessageSquare size={15} aria-hidden="true" />
@@ -424,7 +422,7 @@ export function CommandPalette({
                   Command palette
                 </DialogPrimitive.Title>
                 <DialogPrimitive.Description className={styles.srOnly}>
-                  Search projects, workspaces, sessions, commands, and messages.
+                  Search projects, sessions, commands, and messages.
                 </DialogPrimitive.Description>
                 <div className={styles.head}>
                   <Search
@@ -503,8 +501,7 @@ export function CommandPalette({
                       />
                       {orderedSections.length === 0 ? (
                         <p className={styles.empty}>
-                          No matching projects, workspaces, sessions, or
-                          commands.
+                          No matching projects, sessions, or commands.
                         </p>
                       ) : (
                         orderedSections.map((section) => (

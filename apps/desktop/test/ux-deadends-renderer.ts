@@ -70,6 +70,7 @@ async function installFixture(
     nextMenuChoice?: string | null
     resolveResult?: boolean
     failSavePreferences?: string | null
+    preserveStandalone?: boolean
   },
 ) {
   return page.addInitScript(
@@ -78,7 +79,34 @@ async function installFixture(
         ...initialSettings,
         pinnedWorkspaces: config.pinnedWorkspaces ?? [],
       }
-      let currentSessions: Session[] = [...config.sessions]
+      const promoted = new Map<string, Project>()
+      const promote = (item: Session): Session => {
+        if (
+          config.preserveStandalone ||
+          item.channel !== 'local' ||
+          item.projectId !== null
+        ) {
+          return item
+        }
+        const projectId = `proj-${item.sessionId}`
+        if (!promoted.has(item.sessionId)) {
+          promoted.set(item.sessionId, {
+            channel: 'local',
+            id: projectId,
+            name: item.task || item.sessionId,
+            cwd: `/fixture/${item.sessionId}`,
+            hubSessionId: item.sessionId,
+          })
+        }
+        return {
+          ...item,
+          projectId,
+          chatId: projectId,
+          chatKind: 'direct',
+          isHub: true,
+        }
+      }
+      let currentSessions: Session[] = config.sessions.map(promote)
       let nextMenuChoice = config.nextMenuChoice ?? null
       let resolveResult = config.resolveResult ?? true
       let failSavePreferences = config.failSavePreferences ?? null
@@ -93,10 +121,17 @@ async function installFixture(
         updatedProjects: [],
         sessionReads: 0,
         emit: (event) => {
-          for (const listener of listeners) listener(event)
+          const normalized =
+            event.type === 'local' && event.value.type === 'session'
+              ? {
+                  ...event,
+                  value: { ...event.value, data: promote(event.value.data) },
+                }
+              : event
+          for (const listener of listeners) listener(normalized)
         },
         setSessions: (next) => {
-          currentSessions = [...next]
+          currentSessions = next.map(promote)
         },
         setNextMenuChoice: (choice) => {
           nextMenuChoice = choice
@@ -120,7 +155,10 @@ async function installFixture(
         channels: async () =>
           config.channels ?? [{ name: 'local', description: 'Local' }],
         connection: async () => ({ connected: true }),
-        projects: async () => config.projects ?? [],
+        projects: async () => [
+          ...(config.projects ?? []),
+          ...promoted.values(),
+        ],
         sessions: async (channel, projectId) => {
           recorder.sessionReads += 1
           return currentSessions.filter((item) => {
@@ -1193,39 +1231,19 @@ export async function verifyUxDeadends(
     })
     const script = await installFixture(page, initialSettings, {
       projects: [project],
-      pinnedWorkspaces: ['/fixture/ws'],
       sessions: [hub, qcWaiting, qcIdle],
-      nextMenuChoice: 'unpin',
-      failSavePreferences: 'Disk full while saving',
+      preserveStandalone: true,
     })
     try {
       await openRenderer()
-      await sidebar
-        .getByRole('button', { name: 'ws', exact: true })
-        .click({ button: 'right' })
-      await page
-        .getByRole('alert')
-        .getByText('Disk full while saving')
-        .waitFor()
+      // Standalone waiting sessions must not create ghost red dots on Home or Sidebar.
+      await page.getByText('Nothing needs you right now.').waitFor()
+      const homeRow = sidebar.getByRole('button', { name: 'Home', exact: true })
+      expect(await homeRow.textContent()).toBe('Home')
 
       await sidebar.getByRole('button', { name: 'Alpha Local' }).click()
-      await sidebar
-        .getByRole('button', { name: 'ws', exact: true })
-        .click({ button: 'right' })
-      await page
-        .getByRole('alert')
-        .getByText('Disk full while saving')
-        .waitFor()
-
-      await sidebar.getByRole('button', { name: 'Waiting quick' }).click()
       await page.getByLabel('Message Vela').waitFor()
       const banner = page.getByRole('banner')
-      expect(await banner.getByText(/Waiting for you|Needs you/).count()).toBe(
-        0,
-      )
-
-      await sidebar.getByRole('button', { name: 'Idle quick' }).click()
-      await page.getByLabel('Message Vela').waitFor()
       expect(await banner.getByText(/Waiting for you|Needs you/).count()).toBe(
         0,
       )

@@ -97,7 +97,8 @@ export async function verifyImageRace(
         : sessions(channel, id)
   }, project)
   const side = page.getByLabel('Sidebar')
-  const visit = () => side.getByTitle('Alpha', { exact: true }).click()
+  const visit = () =>
+    side.getByRole('button', { name: 'Alpha Local', exact: true }).click()
   const home = () =>
     side.getByRole('button', { name: 'Home', exact: true }).click()
   const field = page.locator('textarea[data-draft]')
@@ -147,23 +148,6 @@ export async function verifyImageRace(
   try {
     await open()
     await configure(page, scenario)
-    if (scenario === 'empty quick') {
-      await side
-        .getByRole('button', { name: 'Quick chat', exact: true })
-        .click()
-      await page.locator('[data-draft="quick:empty"]').waitFor()
-      await field.fill('new quick')
-      await paste('red')
-      await send()
-      await visit()
-      await field.fill('stay here')
-      await finish('red')
-      await settle()
-      expect(await attempts()).toEqual([['Created', 'new quick', [redPNG]]])
-      expect(await field.getAttribute('data-draft')).toBe('session:Alpha')
-      expect(await field.inputValue()).toBe('stay here')
-      return
-    }
     if (project)
       await side.getByText('Fixture group', { exact: true }).first().click()
     else await visit()

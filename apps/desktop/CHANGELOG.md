@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Removed standalone **Quick chat** and **Sessions / Workspace** sidebar entry points, dialogs, and Home/palette targets while leaving an empty `Agents` mount slot between **Projects** and the sidebar footer; persisted `quick` last-views now fall back to **Home**, and standalone waiting sessions are excluded from **Needs you** and menu-bar tray counts. [#989](https://github.com/glows777/Vela/issues/989)
+
 ## [0.13.5] - 2026-12-17
 
 ### Changed

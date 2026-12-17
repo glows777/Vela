@@ -16,7 +16,7 @@ const { openRenderer } = setupRendererHarness((p, s) => {
   scratch = s
 })
 
-for (const origin of ['home', 'quick']) {
+for (const origin of ['home']) {
   for (const scenario of [
     'ready',
     'reading',
@@ -45,7 +45,6 @@ for (const scenario of [
   'remount',
   'uncertain',
   'accepted',
-  'empty quick',
   'edit ready',
   'edit reading',
   'edit receipt',
@@ -77,20 +76,6 @@ for (const scenario of [
     )
   }, 20000)
 }
-
-test('workspace drafts survive navigation, root edits stay reachable, and deleting drafts requires confirmation', async () => {
-  const { verifyWorkspaceDrafts } = await import(
-    './workspace-history-renderer.ts'
-  )
-  await verifyWorkspaceDrafts(page, initialSettings, openRenderer)
-}, 30000)
-
-test('Quick chats history searches its own scope before any result cap (#938)', async () => {
-  const { verifyQuickChatSearch } = await import(
-    './quick-chat-search-renderer.ts'
-  )
-  await verifyQuickChatSearch(page, initialSettings, openRenderer)
-}, 30000)
 
 test('the picker refreshes local agents and preserves the draft through failed probes and removal', async () => {
   const { verifyEnginePickerRefresh } = await import(

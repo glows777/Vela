@@ -103,8 +103,8 @@ export async function verifyDaemonImages(
   const session = toDesktopSession(record, {
     channel: 'local',
     chatId: null,
-    chatKind: 'quick',
-    projectId: null,
+    chatKind: 'direct',
+    projectId: 'proj-Alpha',
   })
   const setup = await page.addInitScript(installImages, settings)
   cleanup.defer(() => setup.dispose())
@@ -130,13 +130,17 @@ export async function verifyDaemonImages(
   const script = await page.addInitScript(
     ({ name, root, session }) => {
       const request = Reflect.get(window, name)
-      const settings = window.vela.settings
-      window.vela.settings = async () => ({
-        ...(await settings()),
-        pinnedWorkspaces: [root],
-      })
+      window.vela.projects = async () => [
+        {
+          channel: 'local',
+          id: 'proj-Alpha',
+          name: 'Alpha',
+          cwd: root,
+          hubSessionId: session.sessionId,
+        },
+      ]
       window.vela.sessions = async () => [
-        { ...session, task: session.sessionId, workspaceCwd: root },
+        { ...session, task: session.sessionId, isHub: true },
       ]
       const listeners = new Set<(event: Event) => void>()
       Reflect.set(window, 'deliverReceipt', (event: Event) => {
@@ -148,7 +152,8 @@ export async function verifyDaemonImages(
       }
       window.vela.messages = (input) => request('messages', input)
       window.vela.readUserImage = (input) => request('image', input)
-      window.vela.submit = (_, input) => request('send', input)
+      window.vela.submit = (_, input) =>
+        request('send', { ...input, projectId: null })
     },
     { name, root, session },
   )
@@ -157,7 +162,7 @@ export async function verifyDaemonImages(
     await open()
     await page
       .getByLabel('Sidebar')
-      .getByTitle('Alpha', { exact: true })
+      .getByRole('button', { name: 'Alpha Local', exact: true })
       .click()
     await page.locator('[data-draft="session:Alpha"]').waitFor()
   }

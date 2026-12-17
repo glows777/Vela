@@ -272,37 +272,22 @@ describe('engine filtering, thinking preservation, and global default', () => {
   test('resolveDraftDefaults applies global default only when scope lacks an explicit override', () => {
     const settings = {
       defaultDriver: 'codex' as const,
-      workspacePreferences: {
-        '/fixture/explicit-vela': { defaultDriver: 'vela' },
-        '/fixture/renamed': { name: 'Renamed' },
-      },
     }
     const projects = [{ id: 'proj-1' }]
-    expect(
-      resolveDraftDefaults('__quick__', { driver: 'vela' }, settings, projects),
-    ).toEqual({ driver: 'codex' })
     expect(
       resolveDraftDefaults('', { driver: 'vela' }, settings, projects),
     ).toEqual({ driver: 'codex' })
     expect(
-      resolveDraftDefaults(
-        'ws:/fixture/renamed',
-        { driver: 'vela' },
-        settings,
-        projects,
-      ),
-    ).toEqual({ driver: 'codex' })
-    expect(
-      resolveDraftDefaults(
-        'ws:/fixture/explicit-vela',
-        { driver: 'vela' },
-        settings,
-        projects,
-      ),
-    ).toEqual({ driver: 'vela' })
-    expect(
       resolveDraftDefaults('proj-1', { driver: 'vela' }, settings, projects),
     ).toEqual({ driver: 'vela' })
+    expect(
+      resolveDraftDefaults(
+        '',
+        { driver: 'vela', model: 'anthropic/claude' },
+        settings,
+        projects,
+      ),
+    ).toEqual({ driver: 'vela', model: 'anthropic/claude' })
   })
 
   test('validateDefaultDriver and resolveGlobalDefaultDriver handle available and uninstalled engines', async () => {

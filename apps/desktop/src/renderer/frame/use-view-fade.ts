@@ -7,15 +7,12 @@ import { type RefObject, useEffect, useRef } from 'react'
  */
 export function useViewFade(
   frame: RefObject<HTMLElement | null>,
-  view: { name: string; projectId?: string; workspaceCwd?: string },
+  view: { name: string; projectId?: string },
   centerSessionId: string | undefined,
 ): void {
-  const viewKey = [
-    view.name,
-    view.projectId ?? '',
-    view.workspaceCwd ?? '',
-    centerSessionId ?? '',
-  ].join('|')
+  const viewKey = [view.name, view.projectId ?? '', centerSessionId ?? ''].join(
+    '|',
+  )
   const shown = useRef(viewKey)
   useEffect(() => {
     if (shown.current === viewKey) return

@@ -60,6 +60,7 @@ export function MessageSearchSession({
   const canOpenFull = Boolean(
     session &&
       !session.archived &&
+      target.projectId !== null &&
       !(session.channel === 'lark' && project?.channel !== 'lark'),
   )
   return (

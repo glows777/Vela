@@ -1,36 +1,19 @@
 import { type RefObject, useState } from 'react'
 import type { Project, SettingsState } from '../../shared/bridge.ts'
 import type { EngineChoice } from '../../shared/engine.ts'
-import { QUICK_PICK } from '../format.ts'
-import { normalizeWorkspacePath } from '../frame/workspace-groups.ts'
 import { shallowEqual, useStoreSelector } from '../store.ts'
 
-const HOME_WORKSPACE_PREFIX = 'ws:'
-
-/** Applies the saved global default external engine when a Home or Quick chat scope has no explicit override. */
+/** Applies the saved global default external engine when a Home scope has no explicit override. */
 export function resolveDraftDefaults(
   scope: string,
   defaults: EngineChoice,
-  settings:
-    | Pick<SettingsState, 'defaultDriver' | 'workspacePreferences'>
-    | undefined,
+  settings: Pick<SettingsState, 'defaultDriver'> | undefined,
   projects: readonly Pick<Project, 'id'>[],
 ): EngineChoice {
   const globalDriver = settings?.defaultDriver
   if (!globalDriver || globalDriver === 'vela') return defaults
   if (defaults.driver !== 'vela' || defaults.model) return defaults
   if (projects.some((project) => project.id === scope)) return defaults
-  const workspaceCwd =
-    scope === QUICK_PICK || scope === ''
-      ? undefined
-      : scope.startsWith(HOME_WORKSPACE_PREFIX)
-        ? scope.slice(HOME_WORKSPACE_PREFIX.length)
-        : scope
-  if (workspaceCwd) {
-    const pref =
-      settings.workspacePreferences?.[normalizeWorkspacePath(workspaceCwd)]
-    if (pref?.defaultDriver) return defaults
-  }
   return { ...defaults, driver: globalDriver }
 }
 

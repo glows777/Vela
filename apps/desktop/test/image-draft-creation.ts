@@ -24,11 +24,37 @@ export async function verifyCreation(
       } = window
       d.inputs['red.png'] = redPNG
       d.inputs['blue.png'] = bluePNG
+      const mainProject = {
+        channel: 'local' as const,
+        id: 'proj-img',
+        name: 'Img',
+        cwd: '/fixture/img',
+        hubSessionId: 'hub-img',
+      }
+      const otherProject = {
+        channel: 'local' as const,
+        id: 'proj-other',
+        name: 'Other',
+        cwd: '/fixture/other',
+        hubSessionId: 'hub-other',
+      }
+      const hubSession = (id: string, projectId: string): Session => ({
+        channel: 'local',
+        sessionId: id,
+        projectId,
+        chatKind: 'direct',
+        chatId: null,
+        isHub: true,
+        task: '',
+        state: 'done',
+        requester: { id: 'fixture', name: 'You' },
+        updatedAt: '2026-01-01T00:00:00Z',
+      })
       const session: Session = {
         channel: 'local',
         sessionId: 'new0',
-        projectId: null,
-        chatKind: 'quick',
+        projectId: mainProject.id,
+        chatKind: 'direct',
         chatId: null,
         task: '',
         blank: true,
@@ -37,14 +63,19 @@ export async function verifyCreation(
         updatedAt: '2026-01-01T00:00:00Z',
       }
       let created = false
-      vela.sessions = async () => (created ? [session] : [])
+      vela.projects = async () => [mainProject, otherProject]
+      vela.sessions = async () => [
+        hubSession('hub-img', mainProject.id),
+        hubSession('hub-other', otherProject.id),
+        ...(created ? [session] : []),
+      ]
       vela.messages = async () => ({ messages: [] })
       vela.createSession = async () => {
         created = true
         return session
       }
       vela.submit = async (_, message) => {
-        const result = await request('submit', message)
+        const result = await request('submit', { ...message, projectId: null })
         session.blank = false
         return result
       }
@@ -80,20 +111,22 @@ export async function verifyCreation(
   try {
     await open()
     await page.evaluate(() => window.imageFiles.request('reset'))
-    if (origin === 'quick') await go('Quick chat')
-    const source = await field.getAttribute('data-draft')
+    const homeField = page.locator('textarea[data-draft]').first()
+    const source = await homeField.getAttribute('data-draft')
     const target = 'session:new0'
-    await field.fill('original')
+    const targetField = page.locator(`textarea[data-draft="${target}"]`)
+    await homeField.fill('original')
     await attach('red.png')
     if (!early) await finish('red.png')
-    await field.press('Enter')
-    if (!early) await page.locator(`[data-draft="${target}"]`).waitFor()
+    await homeField.press('Enter')
+    if (!early) await targetField.waitFor()
+    const activeField = early ? homeField : targetField
     if (scenario !== 'empty') {
-      await field.fill('new input')
+      await activeField.fill('new input')
       await attach('blue.png')
       if (!['failure', 'reading'].includes(scenario)) await finish('blue.png')
       if (scenario === 'sent') {
-        await field.press('Enter')
+        await activeField.press('Enter')
         await page.waitForFunction(async () =>
           (await window.imageFiles.request('events')).some(
             ([kind]) => kind === 'prompt',
@@ -102,11 +135,13 @@ export async function verifyCreation(
       }
     }
     if (scenario === 'away') {
-      await go(origin === 'quick' ? 'Home' : 'Quick chat')
-      await field.fill('other view')
+      await go('Other Local')
+      await page.locator('textarea[data-draft="session:hub-other"]').waitFor()
+      await page
+        .locator('textarea[data-draft="session:hub-other"]')
+        .fill('other view')
     }
-    const otherKey =
-      scenario === 'away' ? await field.getAttribute('data-draft') : null
+    const otherKey = scenario === 'away' ? 'session:hub-other' : null
     if (early) await finish('red.png')
     await page.waitForFunction(async () =>
       (await window.imageFiles.request('events')).some(

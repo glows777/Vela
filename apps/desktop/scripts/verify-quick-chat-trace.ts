@@ -122,7 +122,7 @@ async function reportQuickChatFailure(
         page,
         () => ({
           draft: document.querySelector<HTMLTextAreaElement>(
-            'textarea[aria-label="Quick chat"]',
+            'textarea[aria-label="Message Vela"]',
           )?.value,
           transcript: document.querySelector('main')?.innerText.slice(-2_000),
           cards: [

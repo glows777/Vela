@@ -68,10 +68,10 @@ export async function verifyExpandedSheetEscape(
   await page.keyboard.press('Escape')
   await sheet.waitFor({ state: 'hidden' })
 
-  // Standalone Rename session dialog still closes on Escape.
-  await sidebar
-    .getByRole('button', { name: 'Quick rename', exact: true })
-    .click({ button: 'right' })
+  // Rename session dialog opened via /name still closes on Escape.
+  const drawerComposer = drawer.getByLabel('Message Vela')
+  await drawerComposer.fill('/name ')
+  await drawerComposer.press('Enter')
   const renameDialog = page.getByRole('dialog', { name: 'Rename session' })
   await renameDialog.waitFor()
   const standaloneInput = renameDialog.getByLabel('Session name', {
@@ -80,4 +80,5 @@ export async function verifyExpandedSheetEscape(
   await standaloneInput.waitFor()
   await standaloneInput.press('Escape')
   await renameDialog.waitFor({ state: 'hidden' })
+  void sidebar
 }

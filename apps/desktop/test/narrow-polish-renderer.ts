@@ -56,9 +56,9 @@ export async function verifyNarrowWidthPolish(
       channel: 'local',
       sessionId: 's-long',
       chatId: null,
-      chatKind: 'quick',
-      projectId: null,
-      workspaceCwd: '/Users/tester/code/narrow',
+      chatKind: 'direct',
+      projectId: 'proj-long',
+      isHub: true,
       task: 'Long history session',
       state: 'done',
       requester: { id: 'local-user', name: 'You' },
@@ -99,7 +99,16 @@ export async function verifyNarrowWidthPolish(
         settings: async () => settings,
         channels: async () => [{ name: 'local', description: 'Local' }],
         connection: async () => ({ connected: true }),
-        projects: async () => [proj],
+        projects: async () => [
+          proj,
+          {
+            channel: 'local',
+            id: 'proj-long',
+            name: 'Long history session',
+            cwd: '/Users/tester/code/narrow-long',
+            hubSessionId: 's-long',
+          },
+        ],
         sessions: async (channel, projectId) =>
           sessionList.filter((s: Session) => {
             if (s.channel !== channel) return false
@@ -251,7 +260,9 @@ export async function verifyNarrowWidthPolish(
     await page.setViewportSize({ width: 1280, height: 700 })
     await settle()
     await drawer.getByRole('button', { name: 'Close threads' }).click()
-    await sidebar.getByRole('button', { name: 'Long history session' }).click()
+    await sidebar
+      .getByRole('button', { name: 'Long history session Local' })
+      .click()
     const chat = page.getByLabel('Session messages', { exact: true })
     await chat.locator('[data-reading-id="s-long-m-119"]').waitFor()
     await page.keyboard.press(`${mod}+f`)

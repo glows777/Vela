@@ -130,31 +130,46 @@ export async function verifyRendererScaling(
       requester: { id: 'owner', name: 'You' },
       updatedAt: iso(800),
     }
+    const bigProject: Project = {
+      channel: 'local',
+      id: 'proj-big',
+      name: 'Long session',
+      cwd: '/ws/big',
+      hubSessionId: 's-big',
+    }
     const bigSession: Session = {
       channel: 'local',
       sessionId: 's-big',
-      chatKind: 'quick',
-      chatId: null,
-      projectId: null,
-      workspaceCwd: '/ws',
+      chatKind: 'direct',
+      chatId: 'proj-big',
+      projectId: 'proj-big',
+      isHub: true,
       task: 'Long session',
       state: 'done',
       requester: { id: 'owner', name: 'You' },
       updatedAt: iso(1000),
     }
+    const lruProjects: Project[] = Array.from({ length: 20 }, (_, i) => ({
+      channel: 'local' as const,
+      id: `proj-lru-${i}`,
+      name: `LRU ${i}`,
+      cwd: `/ws/lru-${i}`,
+      hubSessionId: `lru-${i}`,
+    }))
     const lruSessions: Session[] = Array.from({ length: 20 }, (_, i) => ({
       channel: 'local',
       sessionId: `lru-${i}`,
-      chatKind: 'quick',
-      chatId: null,
-      projectId: null,
-      workspaceCwd: '/ws',
+      chatKind: 'direct',
+      chatId: `proj-lru-${i}`,
+      projectId: `proj-lru-${i}`,
+      isHub: true,
       task: `LRU ${i}`,
       state: i === 1 ? 'running' : 'done',
       ...(i === 1 ? { runId: 'run-lru-1' } : {}),
       requester: { id: 'owner', name: 'You' },
       updatedAt: iso(100 + i),
     }))
+    const allProjects = [project, bigProject, ...lruProjects]
     const allSessions = [hubSession, threadSession, bigSession, ...lruSessions]
 
     const bigMessages: Message[] = Array.from({ length: 1000 }, (_, i) => ({
@@ -175,7 +190,7 @@ export async function verifyRendererScaling(
     const bridge: Partial<DesktopBridge> = {
       settings: async () => ({ ...settings, pinnedWorkspaces: ['/ws'] }),
       channels: async () => [{ name: 'local', description: 'Local' }],
-      projects: async () => [project],
+      projects: async () => allProjects,
       connection: async () => ({ connected: true }),
       sessions: async (_ch, chatId) =>
         chatId
@@ -521,13 +536,15 @@ export async function verifyRendererScaling(
         channel: 'local',
       })
     })
-    const chat = page.getByLabel('Session messages', { exact: true })
+    const chat = page
+      .locator('main')
+      .getByLabel('Session messages', { exact: true })
     await chat.locator('[data-reading-id="m-999"]').waitFor()
     await settle()
     const bigInitial = await page.evaluate(() => ({
       calls: window.__scalingCalls!.filter((c) => c.sessionId === 's-big'),
       count: document.querySelectorAll(
-        'section[aria-label="Session messages"] [data-reading-id]',
+        'main section[aria-label="Session messages"] [data-reading-id]',
       ).length,
       has940: Boolean(document.querySelector('[data-reading-id="m-940"]')),
       has939: Boolean(document.querySelector('[data-reading-id="m-939"]')),
@@ -709,7 +726,7 @@ export async function verifyRendererScaling(
         JSON.stringify({
           sessionId: 's-big',
           messageId: 'm-5',
-          projectId: null,
+          projectId: 'proj-big',
         }),
       ),
     )

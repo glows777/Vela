@@ -51,7 +51,7 @@ try {
  const listeners=new Set()
  window.receive=e=>{for(const listener of listeners)listener(e)}
  window.onDelta(window.receive)
- window.vela={onEvent:f=>{listeners.add(f);return ()=>listeners.delete(f)},settings:async()=>({theme:'light',chatTextSize:'default',model:'fixture/model',setup:{required:false},providers:[],pinnedWorkspaces:[],workspacePreferences:{},lark:{enabled:false,chats:[]}}),projects:async()=>[],channels:async()=>integrated?[{name:'local'}]:[],connection:async()=>({connected:true}),sessions:async()=>[{channel:'local',sessionId:'fixture',chatKind:'quick',chatId:null,projectId:null,requester:{id:'owner',name:'You'},state:'done',task:'Reading',engine:{driver:'codex'},updatedAt:'2026-12-01T00:00:00Z'}],branchInfo:async()=>({native:false,busy:false,leafId:null,canClone:true,entries:[]}),restoreUpdate:async()=>undefined,onUpdate:()=>()=>{},onUpdateSnapshot:()=>()=>{},update:async()=>({phase:'idle',version:'1',automatic:false})}
+ window.vela={onEvent:f=>{listeners.add(f);return ()=>listeners.delete(f)},settings:async()=>({theme:'light',chatTextSize:'default',model:'fixture/model',setup:{required:false},providers:[],pinnedWorkspaces:[],workspacePreferences:{},lark:{enabled:false,chats:[]}}),projects:async()=>[{channel:'local',id:'proj-read',name:'Reading',cwd:'/fixture/reading',hubSessionId:'fixture'}],channels:async()=>integrated?[{name:'local'}]:[],connection:async()=>({connected:true}),sessions:async()=>[{channel:'local',sessionId:'fixture',chatKind:'direct',chatId:null,projectId:'proj-read',isHub:true,requester:{id:'owner',name:'You'},state:'done',task:'Reading',engine:{driver:'codex'},updatedAt:'2026-12-01T00:00:00Z'}],branchInfo:async()=>({native:false,busy:false,leafId:null,canClone:true,entries:[]}),restoreUpdate:async()=>undefined,onUpdate:()=>()=>{},onUpdateSnapshot:()=>()=>{},update:async()=>({phase:'idle',version:'1',automatic:false})}
  </script><script src="reading-replay.js"></script>`,
   )
   await writeFile(
@@ -101,7 +101,7 @@ try {
     if (boundary === 'app') {
       await page
         .getByLabel('Sidebar')
-        .getByRole('button', { name: 'Quick chat', exact: true })
+        .getByRole('button', { name: 'Reading Local', exact: true })
         .click()
       await page.locator('[data-tool-name]').last().waitFor()
     }

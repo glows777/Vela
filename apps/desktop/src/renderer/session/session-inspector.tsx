@@ -51,11 +51,9 @@ export function SessionInspector({
   session,
   project,
   branches,
-  workspaceCwd,
   inFullViewThread = false,
   refreshKey = 0,
   onClose,
-  onOpenWorkspaceSettings,
   onOpenProjectSettings,
   onBackToMain,
 }: {
@@ -63,11 +61,9 @@ export function SessionInspector({
   session: Session
   project?: Project
   branches?: SessionBranches
-  workspaceCwd?: string
   inFullViewThread?: boolean
   refreshKey?: number
   onClose: () => void
-  onOpenWorkspaceSettings?: (cwd: string) => void
   onOpenProjectSettings?: (projectId: string) => void
   onBackToMain?: () => void
 }) {
@@ -487,8 +483,7 @@ export function SessionInspector({
                 </div>
               </section>
 
-              {(workspaceCwd && onOpenWorkspaceSettings) ||
-              (project && onOpenProjectSettings) ||
+              {(project && onOpenProjectSettings) ||
               (inFullViewThread && onBackToMain) ? (
                 <section className={styles.section} aria-label="Quick actions">
                   <span className={styles.secTitle}>Actions</span>
@@ -511,16 +506,6 @@ export function SessionInspector({
                         onClick={() => onOpenProjectSettings(project.id)}
                       >
                         Project Settings…
-                      </Button>
-                    ) : null}
-                    {workspaceCwd && onOpenWorkspaceSettings ? (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => onOpenWorkspaceSettings(workspaceCwd)}
-                      >
-                        Workspace Settings…
                       </Button>
                     ) : null}
                   </div>

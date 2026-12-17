@@ -63,7 +63,14 @@ export function buildTraySnapshot(input: {
   larkError?: string
   disconnected?: boolean
 }): TraySnapshot {
-  const activeSessions = input.sessions.filter((session) => !session.archived)
+  const activeSessions = input.sessions.filter(
+    (session) =>
+      !session.archived &&
+      session.chatKind !== 'quick' &&
+      (session.channel === 'lark'
+        ? Boolean(session.chatId ?? session.projectId)
+        : session.projectId !== null),
+  )
   const runningCount = activeSessions.filter(
     (session) => session.state === 'running' || session.state === 'queued',
   ).length

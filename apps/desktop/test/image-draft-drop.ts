@@ -46,7 +46,7 @@ export async function verifyDiskDrop(
     )
     vela.submit = async (_, message) => {
       imageDraft.delivered = message.attachments
-      return imageFiles.request('submit', message)
+      return imageFiles.request('submit', { ...message, projectId: null })
     }
   }, redPNG)
   try {
@@ -58,7 +58,7 @@ export async function verifyDiskDrop(
     )
     await page
       .getByLabel('Sidebar')
-      .getByTitle('Alpha', { exact: true })
+      .getByRole('button', { name: 'Alpha Local', exact: true })
       .click()
     const field = page.locator('textarea[data-draft="session:Alpha"]')
     const box = (await field.boundingBox())!

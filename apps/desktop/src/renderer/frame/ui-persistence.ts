@@ -1,10 +1,8 @@
 import type { View } from './view-history.ts'
 
-export const SIDEBAR_GROUPS_STORAGE_KEY = 'vela:sidebar-groups-collapsed'
 export const LAST_VIEW_STORAGE_KEY = 'vela:last-view'
 export const COMPOSER_DRAFTS_STORAGE_KEY = 'vela:composer-drafts'
 
-const MAX_COLLAPSED_GROUPS = 500
 const MAX_PERSISTED_DRAFTS = 50
 const MAX_DRAFT_CHARS = 32_768
 const MAX_DRAFTS_TOTAL_CHARS = 200_000
@@ -43,57 +41,6 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-export function loadCollapsedGroups(): Record<string, boolean> {
-  const storage = getStorage()
-  if (!storage) return {}
-  let raw: string | null
-  try {
-    raw = storage.getItem(SIDEBAR_GROUPS_STORAGE_KEY)
-  } catch {
-    return {}
-  }
-  if (!raw) return {}
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    if (!isPlainRecord(parsed)) {
-      safeRemove(storage, SIDEBAR_GROUPS_STORAGE_KEY)
-      return {}
-    }
-    const result: Record<string, boolean> = {}
-    let count = 0
-    for (const [key, value] of Object.entries(parsed)) {
-      if (value === true && count < MAX_COLLAPSED_GROUPS) {
-        result[key] = true
-        count++
-      }
-    }
-    return result
-  } catch {
-    safeRemove(storage, SIDEBAR_GROUPS_STORAGE_KEY)
-    return {}
-  }
-}
-
-export function saveCollapsedGroups(map: Record<string, boolean>): void {
-  const storage = getStorage()
-  if (!storage) return
-  const collapsedOnly: Record<string, true> = {}
-  let count = 0
-  for (const [key, value] of Object.entries(map)) {
-    if (value === true && count < MAX_COLLAPSED_GROUPS) {
-      collapsedOnly[key] = true
-      count++
-    }
-  }
-  try {
-    if (count === 0) storage.removeItem(SIDEBAR_GROUPS_STORAGE_KEY)
-    else
-      storage.setItem(SIDEBAR_GROUPS_STORAGE_KEY, JSON.stringify(collapsedOnly))
-  } catch {
-    // Ignore storage quota or security errors safely.
-  }
-}
-
 function parsePersistedView(
   raw: unknown,
 ): Exclude<View, { name: 'history' }> | undefined {
@@ -104,15 +51,6 @@ function parsePersistedView(
     case 'memory':
     case 'settings':
       return { name: raw.name }
-    case 'quick':
-      if (
-        raw.workspaceCwd !== undefined &&
-        typeof raw.workspaceCwd !== 'string'
-      )
-        return undefined
-      return raw.workspaceCwd
-        ? { name: 'quick', workspaceCwd: raw.workspaceCwd }
-        : { name: 'quick' }
     case 'project':
       if (typeof raw.projectId !== 'string' || !raw.projectId.trim())
         return undefined
@@ -175,10 +113,7 @@ export function saveLastView(
   if (view.name === 'history') return
   const storage = getStorage()
   if (!storage) return
-  const sessionId =
-    view.name === 'quick' || view.name === 'project'
-      ? panelSessionId
-      : undefined
+  const sessionId = view.name === 'project' ? panelSessionId : undefined
   try {
     if (view.name === 'home' && !sessionId) {
       storage.removeItem(LAST_VIEW_STORAGE_KEY)

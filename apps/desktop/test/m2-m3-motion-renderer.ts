@@ -38,9 +38,9 @@ export async function verifyM2M3Motion(
       channel: 'local',
       sessionId: 's-scroll',
       chatId: null,
-      chatKind: 'quick',
-      projectId: null,
-      workspaceCwd: '/Users/tester/code/motion',
+      chatKind: 'direct',
+      projectId: 'proj-scroll',
+      isHub: true,
       task: 'Scroll and collapsible session',
       state: 'done',
       requester: { id: 'local-user', name: 'You' },
@@ -72,7 +72,16 @@ export async function verifyM2M3Motion(
         settings: async () => settings,
         channels: async () => [{ name: 'local', description: 'Local' }],
         connection: async () => ({ connected: true }),
-        projects: async () => [proj],
+        projects: async () => [
+          proj,
+          {
+            channel: 'local',
+            id: 'proj-scroll',
+            name: 'Scroll and collapsible session',
+            cwd: '/Users/tester/code/motion-scroll',
+            hubSessionId: 's-scroll',
+          },
+        ],
         sessions: async (channel, projectId) =>
           sessionList.filter((s: Session) => {
             if (s.channel !== channel) return false
@@ -211,15 +220,15 @@ export async function verifyM2M3Motion(
 
     // 3. Open session with 60 messages + collapsible ThinkingBlock.
     await sidebar
-      .getByRole('button', { name: 'Scroll and collapsible session' })
+      .getByRole('button', { name: 'Scroll and collapsible session Local' })
       .click()
     const chat = page.getByLabel('Session messages', { exact: true })
     await chat.locator('[data-reading-id="m-59"]').waitFor()
     await settle()
 
-    // NavPill on active SessionTree row is FIRST child.
+    // NavPill on active Sidebar Project row is FIRST child.
     const treePill = await sidebar
-      .locator('button.vela-ws-tree-row[aria-current="page"]')
+      .locator('button[aria-current="page"]')
       .evaluate((el) => ({
         isPill: el.firstElementChild?.getAttribute('data-nav-pill') === 'true',
         buttonBg: getComputedStyle(el).backgroundColor,

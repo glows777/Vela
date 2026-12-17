@@ -144,7 +144,7 @@ export function isKeyError(message: string, errorKind?: string): boolean {
 const newestFirst = (one: Session, other: Session) =>
   other.updatedAt.localeCompare(one.updatedAt)
 
-export function unusedSession(session: Session) {
+function unusedSession(session: Session) {
   return (
     session.channel === 'local' &&
     session.projectId === null &&
@@ -235,9 +235,17 @@ export function groupThreads(threads: readonly Session[]) {
   }
 }
 
+const isProjectSession = (session: Session): boolean =>
+  session.chatKind !== 'quick' && sessionProjectId(session) !== null
+
 export function needsYou(snapshot: Snapshot): Session[] {
   return Object.values(snapshot.sessions)
-    .filter((session) => !session.archived && session.state === 'waiting')
+    .filter(
+      (session) =>
+        !session.archived &&
+        isProjectSession(session) &&
+        session.state === 'waiting',
+    )
     .sort(newestFirst)
 }
 
@@ -248,6 +256,7 @@ export function recentSessions(snapshot: Snapshot): Session[] {
         started(session) &&
         visibleSession(session) &&
         !session.archived &&
+        isProjectSession(session) &&
         session.state !== 'waiting' &&
         !(
           session.isHub &&
@@ -270,20 +279,16 @@ export const projectOf = (
   )
 }
 
-export const QUICK_PICK = '__quick__'
-
-/** The Home picker defaults to Quick chat or the most recently active project. */
+/** The Home picker defaults to the most recently active project, or the first project. */
 export function defaultHomePick(snapshot: Snapshot): string {
-  if (snapshot.settings?.setup.required) return QUICK_PICK
   const latest = Object.values(snapshot.sessions)
-    .filter((session) => !session.archived)
+    .filter((session) => !session.archived && isProjectSession(session))
     .sort(newestFirst)[0]
-  if (latest?.chatKind === 'quick') return QUICK_PICK
   if (latest) {
     const proj = projectOf(snapshot, latest)
     if (proj) return proj.id
   }
-  return snapshot.projects[0]?.id ?? QUICK_PICK
+  return snapshot.projects[0]?.id ?? ''
 }
 
 type TimelineItem =

@@ -14,9 +14,8 @@ import type {
   SessionCommandResult,
   SessionInspectionSummary,
   ThinkingLevel,
-  WorkspacePreference,
 } from '../shared/bridge.ts'
-import { refresh, refreshProjects, savePreferences } from './store.ts'
+import { refresh, refreshProjects } from './store.ts'
 import { vela } from './vela.ts'
 
 export function listMemoryNotes(
@@ -168,18 +167,4 @@ export async function resolveDesktopApproval(
   const resolved = await vela.resolveApproval(input)
   if (!resolved) await refresh()
   return resolved
-}
-
-export async function updateWorkspacePreference(
-  cwd: string,
-  currentMap: Record<string, WorkspacePreference>,
-  patch: WorkspacePreference | null,
-): Promise<void> {
-  const next = { ...currentMap }
-  if (patch === null) {
-    delete next[cwd]
-  } else {
-    next[cwd] = patch
-  }
-  await savePreferences({ workspacePreferences: next })
 }

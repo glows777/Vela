@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import velaFaceUrl from '../../assets/vela-icon-180.png'
 import velaPortraitUrl from '../../assets/vela-rest.webp'
-import type { Session, WorkspacePreference } from '../../shared/bridge.ts'
 import { workerChoice } from '../../shared/engine.ts'
 import { Composer } from '../components/composer.tsx'
 import { ComposerControls } from '../components/composer-controls.tsx'
@@ -27,43 +26,14 @@ import {
   projectName,
   projectOf,
   projectTag,
-  QUICK_PICK,
   recentSessions,
   sessionProjectId,
   stateWord,
 } from '../format.ts'
-import {
-  groupStandaloneSessions,
-  normalizeWorkspacePath,
-  workspaceDisplayName,
-} from '../frame/workspace-groups.ts'
 import type { Snapshot } from '../store.ts'
-import {
-  pinWorkspace,
-  reportPageError,
-  startSession,
-  useStoreSelector,
-} from '../store.ts'
+import { startSession, useStoreSelector } from '../store.ts'
 import { Select } from '../ui/select.tsx'
-import { vela } from '../vela.ts'
 import { styles } from './home-styles.ts'
-
-function standaloneSessionLabel(
-  session: Session,
-  pinnedWorkspaces: readonly string[],
-  workspacePreferences?: Record<string, WorkspacePreference>,
-  homeDir?: string,
-): string {
-  const cwd = (session.workspaceCwd ?? session.location?.cwd)?.trim()
-  if (!cwd) return 'Quick chat'
-  const norm = normalizeWorkspacePath(cwd)
-  const normHome = homeDir ? normalizeWorkspacePath(homeDir) : ''
-  const isPinned = pinnedWorkspaces.some(
-    (item) => normalizeWorkspacePath(item) === norm,
-  )
-  if (!isPinned && normHome && norm === normHome) return 'Quick chat'
-  return `${workspaceDisplayName(cwd, workspacePreferences)} · Workspace`
-}
 
 function homeHeadline(projectCount: number, needsCount: number): string {
   if (projectCount === 0 && needsCount === 0) return 'Give Vela a task'
@@ -72,17 +42,18 @@ function homeHeadline(projectCount: number, needsCount: number): string {
   return `${countWord(needsCount)} things need you`
 }
 
-function homeSummary(snapshot: Snapshot, workspaceCount: number): string {
+function homeSummary(snapshot: Snapshot): string {
   const lark = snapshot.connections.lark
   const running = Object.values(snapshot.sessions).filter(
     (session) =>
       !session.archived &&
+      session.chatKind !== 'quick' &&
+      sessionProjectId(session) !== null &&
       (session.state === 'running' || session.state === 'queued'),
   ).length
   return [
     running > 0 ? `${plural(running, 'session')} running` : undefined,
     plural(snapshot.projects.length, 'project'),
-    workspaceCount > 0 ? plural(workspaceCount, 'workspace') : undefined,
     lark ? `Lark ${lark.connected ? 'on' : 'off'}` : undefined,
   ]
     .filter(Boolean)
@@ -92,8 +63,7 @@ function homeSummary(snapshot: Snapshot, workspaceCount: number): string {
 /** Vela's head from the resting portrait, hair down past the eyes. */
 const PORTRAIT_CROP = { x: 0.24, y: 0.33, width: 0.52, height: 0.31 }
 
-const WORKSPACE_PREFIX = 'ws:'
-const CHOOSE_FOLDER_PICK = '__choose_folder__'
+const NEW_PROJECT_PICK = '__new_project__'
 const RECENT_INITIAL_LIMIT = 8
 
 /** Desktop workbench: display summary, attention & recent sessions above, composer dock below. */
@@ -102,9 +72,8 @@ export function Home({
   snapshot,
   focusSignal,
   onOpenProject,
-  onOpenQuick,
-  onOpenWorkspace,
   onOpenSession,
+  onNewProject,
   onOpenPalette,
   onOpenModelsSettings,
   onOpenLarkSettings,
@@ -113,9 +82,8 @@ export function Home({
   snapshot: Snapshot
   focusSignal: number
   onOpenProject: (projectId: string, sessionId?: string) => void
-  onOpenQuick: (sessionId?: string) => void
-  onOpenWorkspace?: (cwd: string, sessionId?: string) => void
   onOpenSession: (projectId: string | null, sessionId: string) => void
+  onNewProject?: () => void
   onOpenPalette?: () => void
   onOpenModelsSettings?: () => void
   onOpenLarkSettings?: () => void
@@ -143,21 +111,6 @@ export function Home({
   const visibleRecent = showAllRecent
     ? recent
     : recent.slice(0, RECENT_INITIAL_LIMIT)
-  const { workspaces } = useMemo(
-    () =>
-      groupStandaloneSessions(
-        snapshot.sessions,
-        snapshot.settings?.pinnedWorkspaces ?? [],
-        snapshot.settings?.homeDir,
-        snapshot.settings?.workspacePreferences,
-      ),
-    [
-      snapshot.sessions,
-      snapshot.settings?.pinnedWorkspaces,
-      snapshot.settings?.homeDir,
-      snapshot.settings?.workspacePreferences,
-    ],
-  )
   const [picked, setPicked] = useState(
     () => resumePick ?? (snapshot.ready ? defaultHomePick(snapshot) : ''),
   )
@@ -174,30 +127,16 @@ export function Home({
 
   useEffect(() => {
     if (picked || !snapshot.ready) return
-    setPicked(defaultHomePick(snapshot))
+    const next = defaultHomePick(snapshot)
+    if (next) setPicked(next)
   }, [picked, snapshot])
 
   const effectivePick =
-    picked || (snapshot.ready ? defaultHomePick(snapshot) : QUICK_PICK)
-  const pickedWorkspaceCwd = effectivePick.startsWith(WORKSPACE_PREFIX)
-    ? effectivePick.slice(WORKSPACE_PREFIX.length)
-    : undefined
-  const pickedWorkspace = pickedWorkspaceCwd
-    ? workspaces.find(
-        (ws) =>
-          normalizeWorkspacePath(ws.cwd) ===
-          normalizeWorkspacePath(pickedWorkspaceCwd),
-      )
-    : undefined
+    picked || (snapshot.ready ? defaultHomePick(snapshot) : '')
   const project =
-    effectivePick !== QUICK_PICK && !pickedWorkspaceCwd
-      ? snapshot.projects.find((item) => item.id === effectivePick)
-      : undefined
-  const activePick = project
-    ? project.id
-    : pickedWorkspaceCwd
-      ? `${WORKSPACE_PREFIX}${pickedWorkspaceCwd}`
-      : QUICK_PICK
+    snapshot.projects.find((item) => item.id === effectivePick) ??
+    snapshot.projects[0]
+  const activePick = project?.id ?? ''
   const activePickRef = useRef(activePick)
   activePickRef.current = activePick
   const isLarkTarget = project?.channel === 'lark'
@@ -209,20 +148,10 @@ export function Home({
       }),
     [isLarkTarget],
   )
-  const workspacePrefs = snapshot.settings?.workspacePreferences
-  const pref = pickedWorkspaceCwd
-    ? workspacePrefs?.[normalizeWorkspacePath(pickedWorkspaceCwd)]
-    : undefined
-  const defaults = project
-    ? workerChoice(project)
-    : {
-        driver: pref?.defaultDriver ?? 'vela',
-        model: pref?.defaultModel,
-        thinkingLevel: pref?.defaultThinkingLevel,
-      }
+  const defaults = project ? workerChoice(project) : { driver: 'vela' as const }
   const draft = useEngineDraft(activePick, defaults)
   const setup = standaloneEngineSetup(
-    !project && snapshot.settings?.setup.required,
+    snapshot.settings?.setup.required,
     draft.value,
     modelTriggerRef,
   )
@@ -246,9 +175,7 @@ export function Home({
             <h1 className={styles.heroTitle}>
               {homeHeadline(snapshot.projects.length, needs.length)}
             </h1>
-            <p className={styles.heroMeta}>
-              {homeSummary(snapshot, workspaces.length)}
-            </p>
+            <p className={styles.heroMeta}>{homeSummary(snapshot)}</p>
           </header>
 
           <section className={styles.dock} aria-labelledby="start">
@@ -263,7 +190,10 @@ export function Home({
                 hint={
                   project?.channel === 'lark'
                     ? larkStartHint(projectName(project))
-                    : setup?.hint
+                    : (setup?.hint ??
+                      (!project
+                        ? 'Create a project to start a session.'
+                        : undefined))
                 }
                 slashCommands={slashCommands}
                 onSlashCommand={(rawText) =>
@@ -289,46 +219,28 @@ export function Home({
                         compact
                         label="Project"
                         value={activePick}
-                        options={[
-                          { value: QUICK_PICK, label: 'Quick chat' },
-                          ...snapshot.projects.map((item) => ({
-                            value: item.id,
-                            label: `${projectName(item)} · ${projectTag(item)}`,
-                          })),
-                          ...workspaces.map((ws) => ({
-                            value: `${WORKSPACE_PREFIX}${ws.cwd}`,
-                            label: `${ws.name} · Workspace`,
-                          })),
-                          ...(pickedWorkspaceCwd && !pickedWorkspace
-                            ? [
-                                {
-                                  value: `${WORKSPACE_PREFIX}${pickedWorkspaceCwd}`,
-                                  label: `${workspaceDisplayName(pickedWorkspaceCwd, snapshot.settings?.workspacePreferences)} · Workspace`,
-                                },
+                        options={
+                          snapshot.projects.length > 0
+                            ? snapshot.projects.map((item) => ({
+                                value: item.id,
+                                label: `${projectName(item)} · ${projectTag(item)}`,
+                              }))
+                            : [
+                                { value: '', label: 'No projects yet' },
+                                ...(onNewProject
+                                  ? [
+                                      {
+                                        value: NEW_PROJECT_PICK,
+                                        label: 'New project…',
+                                      },
+                                    ]
+                                  : []),
                               ]
-                            : []),
-                          {
-                            value: CHOOSE_FOLDER_PICK,
-                            label: 'Choose folder…',
-                          },
-                        ]}
+                        }
                         triggerRef={picker}
                         onChange={(next) => {
-                          if (next === CHOOSE_FOLDER_PICK) {
-                            void vela
-                              .chooseFolder()
-                              .then(async (folder) => {
-                                if (!folder) return
-                                const canonical = await pinWorkspace(folder)
-                                const nextKey = `${WORKSPACE_PREFIX}${canonical}`
-                                transferComposerDraft(
-                                  `home:${activePickRef.current}`,
-                                  `home:${nextKey}`,
-                                )
-                                focusPicker.current = nextKey
-                                setPicked(nextKey)
-                              })
-                              .catch((cause) => reportPageError('home', cause))
+                          if (next === NEW_PROJECT_PICK) {
+                            onNewProject?.()
                             return
                           }
                           if (next === activePick) return
@@ -353,20 +265,18 @@ export function Home({
                     thinkingTriggerRef={thinkingTriggerRef}
                   />
                 )}
-                onSend={(text, attachments, isCurrent) => {
+                onSend={async (text, attachments, isCurrent) => {
                   if (setup) return setup.choose()
+                  if (!project) {
+                    onNewProject?.()
+                    return false
+                  }
                   return startSession(
-                    project ??
-                      (pickedWorkspaceCwd
-                        ? { workspaceCwd: pickedWorkspaceCwd }
-                        : 'quick'),
+                    project,
                     text,
                     (createdSessionId) => {
                       if (!isCurrent()) return
-                      if (project) onOpenProject(project.id, createdSessionId)
-                      else if (pickedWorkspaceCwd && onOpenWorkspace) {
-                        onOpenWorkspace(pickedWorkspaceCwd, createdSessionId)
-                      } else onOpenQuick(createdSessionId)
+                      onOpenProject(project.id, createdSessionId)
                     },
                     {
                       attachments,
@@ -431,12 +341,7 @@ export function Home({
                                 : session.task || 'New session',
                               owner
                                 ? `${projectName(owner)} · ${projectTag(owner)}`
-                                : standaloneSessionLabel(
-                                    session,
-                                    snapshot.settings?.pinnedWorkspaces ?? [],
-                                    snapshot.settings?.workspacePreferences,
-                                    snapshot.settings?.homeDir,
-                                  ),
+                                : undefined,
                               session.pendingApproval?.kind === 'tool_approval'
                                 ? session.pendingApproval.replyMode === 'choice'
                                   ? 'Tool approval'
@@ -444,7 +349,9 @@ export function Home({
                                 : session.pendingApproval?.kind === 'question'
                                   ? 'Question for you'
                                   : 'Needs you',
-                            ].join(' · ')}
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
                           </span>
                         </span>
                         {when ? (
@@ -526,16 +433,14 @@ export function Home({
                               : session.task || 'New session'}
                           </span>
                           <span className={styles.meta}>
-                            {owner
-                              ? `${projectName(owner)} · ${projectTag(owner)}`
-                              : standaloneSessionLabel(
-                                  session,
-                                  snapshot.settings?.pinnedWorkspaces ?? [],
-                                  snapshot.settings?.workspacePreferences,
-                                  snapshot.settings?.homeDir,
-                                )}
-                            {' · '}
-                            {stateWord[displayState(session)]}
+                            {[
+                              owner
+                                ? `${projectName(owner)} · ${projectTag(owner)}`
+                                : undefined,
+                              stateWord[displayState(session)],
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
                           </span>
                         </span>
                         {when ? (
