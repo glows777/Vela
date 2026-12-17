@@ -2,7 +2,7 @@
  * Strict PID -> open file descriptor session discovery for `codex --no-daemon`.
  * Never guesses by `cwd + mtime`; only returns a binding when a process (or its
  * direct child under a wrapper) holds exactly one allowlisted rollout JSONL or
- * `thread-writer-locks/<uuid>.lock` file.
+ * `thread-writer-locks/<uuid>.lock` file strictly under `$HOME/.codex/`.
  */
 
 import { execFile } from 'node:child_process'
@@ -25,13 +25,14 @@ const CODEX_ROLLOUT_RE =
   /^rollout-.*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i
 const CODEX_LOCK_RE =
   /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.lock$/i
-const REMOTE_ROLLOUT_RE = /(?:^|\/)(\.codex\/sessions\/.+)$/
-const REMOTE_LOCK_RE =
-  /(?:^|\/)\.codex\/thread-writer-locks\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.lock$/i
 
 export type CodexOpenSession =
   | { kind: 'rollout'; path: string; sessionId: string }
   | { kind: 'lock'; sessionId: string }
+
+export type SelectCodexSessionOptions =
+  | { local: true; homeDir: string }
+  | { local: false; homeDir: string; remoteHome: string }
 
 /** Parse `lsof -nPbw -a -p <pids> -Ffn` output for numeric file descriptors of `expectedPids`. */
 export function parseCodexLsofPaths(
@@ -77,34 +78,55 @@ function hasUnsafePathChars(filePath: string): boolean {
   )
 }
 
+function normalizeRemoteHome(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (
+    !trimmed ||
+    !posix.isAbsolute(trimmed) ||
+    trimmed.includes('\0') ||
+    trimmed.includes('\\') ||
+    trimmed.split('/').some((segment) => segment === '..')
+  ) {
+    return null
+  }
+  const normalized = posix.normalize(trimmed).replace(/\/+$/, '')
+  return normalized && normalized !== '/' ? normalized : null
+}
+
 function matchRolloutPath(
   filePath: string,
-  local: boolean,
-  homeDir: string,
+  options: SelectCodexSessionOptions,
 ): { path: string; sessionId: string } | null {
   if (hasUnsafePathChars(filePath)) return null
-  const name = local ? basename(filePath) : posix.basename(filePath)
+  const name = options.local ? basename(filePath) : posix.basename(filePath)
   const idMatch = CODEX_ROLLOUT_RE.exec(name)
   if (!idMatch?.[1]) return null
 
-  if (local) {
+  if (options.local) {
     try {
-      const validated = assertUnderAllowedRoot('codex', filePath, homeDir, {
-        verifyLocal: true,
-      })
+      const validated = assertUnderAllowedRoot(
+        'codex',
+        filePath,
+        options.homeDir,
+        { verifyLocal: true },
+      )
       return { path: validated, sessionId: idMatch[1] }
     } catch {
       return null
     }
   }
 
-  const relMatch = REMOTE_ROLLOUT_RE.exec(filePath)
-  if (!relMatch?.[1]) return null
+  const remoteHome = normalizeRemoteHome(options.remoteHome)
+  if (!remoteHome || !posix.isAbsolute(filePath)) return null
+  const normalizedPath = posix.normalize(filePath)
+  const sessionsPrefix = `${remoteHome}/.codex/sessions/`
+  if (!normalizedPath.startsWith(sessionsPrefix)) return null
+  const rel = `.codex/sessions/${normalizedPath.slice(sessionsPrefix.length)}`
   try {
-    assertUnderAllowedRoot('codex', relMatch[1], homeDir, {
+    assertUnderAllowedRoot('codex', rel, options.homeDir, {
       verifyLocal: false,
     })
-    return { path: relMatch[1], sessionId: idMatch[1] }
+    return { path: rel, sessionId: idMatch[1] }
   } catch {
     return null
   }
@@ -112,17 +134,21 @@ function matchRolloutPath(
 
 function matchLockUuid(
   filePath: string,
-  local: boolean,
-  homeDir: string,
+  options: SelectCodexSessionOptions,
 ): string | null {
   if (hasUnsafePathChars(filePath)) return null
-  if (!local) {
-    return REMOTE_LOCK_RE.exec(filePath)?.[1] ?? null
+  if (!options.local) {
+    const remoteHome = normalizeRemoteHome(options.remoteHome)
+    if (!remoteHome || !posix.isAbsolute(filePath)) return null
+    const normalizedPath = posix.normalize(filePath)
+    const expectedDir = `${remoteHome}/.codex/thread-writer-locks`
+    if (posix.dirname(normalizedPath) !== expectedDir) return null
+    return CODEX_LOCK_RE.exec(posix.basename(normalizedPath))?.[1] ?? null
   }
   const name = basename(filePath)
   const match = CODEX_LOCK_RE.exec(name)
   if (!match?.[1]) return null
-  const lockDir = resolve(homeDir, '.codex', 'thread-writer-locks')
+  const lockDir = resolve(options.homeDir, '.codex', 'thread-writer-locks')
   if (dirname(resolve(filePath)) !== lockDir) return null
   const stat = lstatSync(filePath, { throwIfNoEntry: false })
   if (stat && (stat.isSymbolicLink() || !stat.isFile())) return null
@@ -131,21 +157,22 @@ function matchLockUuid(
 
 /**
  * Select a unique Codex rollout JSONL (preferred) or thread-writer lock UUID
- * from open descriptor paths. Returns `null` on 0 or >1 unique matches.
+ * from open descriptor paths strictly contained under `$HOME/.codex/`.
+ * Returns `null` on 0 or >1 unique matches.
  */
 export function selectUniqueCodexSession(
   paths: readonly string[],
-  options: { local: boolean; homeDir: string },
+  options: SelectCodexSessionOptions,
 ): CodexOpenSession | null {
   const rollouts = new Map<string, string>()
   const locks = new Set<string>()
   for (const filePath of paths) {
-    const rollout = matchRolloutPath(filePath, options.local, options.homeDir)
+    const rollout = matchRolloutPath(filePath, options)
     if (rollout) {
       rollouts.set(rollout.path, rollout.sessionId)
       continue
     }
-    const lockId = matchLockUuid(filePath, options.local, options.homeDir)
+    const lockId = matchLockUuid(filePath, options)
     if (lockId) locks.add(lockId)
   }
   if (rollouts.size > 1) return null
@@ -161,13 +188,25 @@ export function selectUniqueCodexSession(
 
 function hasAnyCodexCandidate(
   paths: readonly string[],
-  options: { local: boolean; homeDir: string },
+  options: SelectCodexSessionOptions,
 ): boolean {
   return paths.some(
     (filePath) =>
-      matchRolloutPath(filePath, options.local, options.homeDir) !== null ||
-      matchLockUuid(filePath, options.local, options.homeDir) !== null,
+      matchRolloutPath(filePath, options) !== null ||
+      matchLockUuid(filePath, options) !== null,
   )
+}
+
+function parseChildPids(raw: string, parentPid: number): number[] {
+  return [
+    ...new Set(
+      raw
+        .trim()
+        .split(/\s+/)
+        .map(Number)
+        .filter((child) => isValidPid(child) && child !== parentPid),
+    ),
+  ].slice(0, MAX_CHILD_PIDS)
 }
 
 async function defaultLocalExec(
@@ -210,12 +249,7 @@ async function defaultReadProcFds(pid: number): Promise<string[]> {
 async function readLinuxDirectChildren(pid: number): Promise<number[]> {
   try {
     const raw = await readFile(`/proc/${pid}/task/${pid}/children`, 'utf8')
-    return raw
-      .trim()
-      .split(/\s+/)
-      .map(Number)
-      .filter((child) => isValidPid(child) && child !== pid)
-      .slice(0, MAX_CHILD_PIDS)
+    return parseChildPids(raw, pid)
   } catch {
     return []
   }
@@ -226,7 +260,7 @@ async function findLocalDarwinSession(
   homeDir: string,
   runExec: (file: string, args: string[]) => Promise<string | null>,
 ): Promise<CodexOpenSession | null> {
-  const opts = { local: true, homeDir }
+  const opts: SelectCodexSessionOptions = { local: true, homeDir }
   const stdout = await runExec('/usr/sbin/lsof', [
     '-nPbw',
     '-a',
@@ -245,14 +279,7 @@ async function findLocalDarwinSession(
   // Wrapper binaries (e.g. Node/npm shim) spawn the native Codex binary as a direct child.
   const childStdout = await runExec('/usr/bin/pgrep', ['-P', String(pid)])
   if (!childStdout) return null
-  const children = [
-    ...new Set(
-      childStdout
-        .split('\n')
-        .map((line) => Number(line.trim()))
-        .filter((child) => isValidPid(child) && child !== pid),
-    ),
-  ].slice(0, MAX_CHILD_PIDS)
+  const children = parseChildPids(childStdout, pid)
   if (children.length === 0) return null
 
   const childLsof = await runExec('/usr/sbin/lsof', [
@@ -272,7 +299,7 @@ async function findLocalLinuxSession(
   homeDir: string,
   readProcFds: (targetPid: number) => Promise<string[]>,
 ): Promise<CodexOpenSession | null> {
-  const opts = { local: true, homeDir }
+  const opts: SelectCodexSessionOptions = { local: true, homeDir }
   const ownPaths = await readProcFds(pid)
   if (hasAnyCodexCandidate(ownPaths, opts)) {
     return selectUniqueCodexSession(ownPaths, opts)
@@ -285,12 +312,92 @@ async function findLocalLinuxSession(
   return selectUniqueCodexSession(childPaths, opts)
 }
 
+async function resolveRemoteHome(
+  on: string,
+  io: Pick<TranscriptIO, 'exec'>,
+): Promise<string | null> {
+  const res = await io
+    .exec({
+      on,
+      argv: ['printenv', 'HOME'],
+      timeout: PROBE_TIMEOUT_SEC,
+    })
+    .catch(() => null)
+  if (res?.code !== 0 || res.timedOut || res.truncated) return null
+  return normalizeRemoteHome(res.stdout)
+}
+
+async function readRemoteChildPids(
+  pid: number,
+  on: string,
+  io: Pick<TranscriptIO, 'exec'>,
+  preferProc: boolean,
+): Promise<number[]> {
+  if (preferProc) {
+    const procChildren = await io
+      .exec({
+        on,
+        argv: ['cat', `/proc/${pid}/task/${pid}/children`],
+        timeout: PROBE_TIMEOUT_SEC,
+      })
+      .catch(() => null)
+    if (
+      procChildren?.code === 0 &&
+      !procChildren.timedOut &&
+      !procChildren.truncated
+    ) {
+      const parsed = parseChildPids(procChildren.stdout, pid)
+      if (parsed.length > 0) return parsed
+    }
+  }
+  const pgrepRes = await io
+    .exec({
+      on,
+      argv: ['pgrep', '-P', String(pid)],
+      timeout: PROBE_TIMEOUT_SEC,
+    })
+    .catch(() => null)
+  if (pgrepRes?.code !== 0 || pgrepRes.timedOut || pgrepRes.truncated) return []
+  return parseChildPids(pgrepRes.stdout, pid)
+}
+
+async function runRemoteLsof(
+  on: string,
+  pidList: string,
+  io: Pick<TranscriptIO, 'exec'>,
+  preferredBinary?: string,
+): Promise<{ binary: string; stdout: string } | null> {
+  const candidates = preferredBinary
+    ? [preferredBinary]
+    : ['/usr/sbin/lsof', 'lsof']
+  for (const binary of candidates) {
+    const res = await io
+      .exec({
+        on,
+        argv: [binary, '-nPbw', '-a', '-p', pidList, '-Ffn'],
+        timeout: PROBE_TIMEOUT_SEC,
+      })
+      .catch(() => null)
+    if (res?.code === 0 && !res.timedOut && !res.truncated) {
+      return { binary, stdout: res.stdout }
+    }
+  }
+  return null
+}
+
 async function findRemoteSession(
   pid: number,
   on: string,
   io: Pick<TranscriptIO, 'exec' | 'homeDir'>,
 ): Promise<CodexOpenSession | null> {
-  const opts = { local: false, homeDir: io.homeDir }
+  const remoteHome = await resolveRemoteHome(on, io)
+  if (!remoteHome) return null
+  const opts: SelectCodexSessionOptions = {
+    local: false,
+    homeDir: io.homeDir,
+    remoteHome,
+  }
+
   const procRes = await io
     .exec({
       on,
@@ -319,19 +426,57 @@ async function findRemoteSession(
       .split('\n')
       .map((line) => line.trim())
       .filter((line) => Boolean(line) && !line.endsWith(' (deleted)'))
-    return selectUniqueCodexSession(lines, opts)
+    if (hasAnyCodexCandidate(lines, opts)) {
+      return selectUniqueCodexSession(lines, opts)
+    }
+    const children = await readRemoteChildPids(pid, on, io, true)
+    if (children.length === 0) return null
+    const childProc = await io
+      .exec({
+        on,
+        argv: [
+          'find',
+          ...children.map((child) => `/proc/${child}/fd`),
+          '-maxdepth',
+          '1',
+          '-type',
+          'l',
+          '-exec',
+          'readlink',
+          '{}',
+          '+',
+        ],
+        timeout: PROBE_TIMEOUT_SEC,
+      })
+      .catch(() => null)
+    if (
+      !childProc ||
+      childProc.timedOut ||
+      childProc.truncated ||
+      (childProc.code !== 0 && !childProc.stdout.trim())
+    ) {
+      return null
+    }
+    const childLines = childProc.stdout
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => Boolean(line) && !line.endsWith(' (deleted)'))
+    return selectUniqueCodexSession(childLines, opts)
   }
 
-  const lsofRes = await io
-    .exec({
-      on,
-      argv: ['lsof', '-nPbw', '-a', '-p', String(pid), '-Ffn'],
-      timeout: PROBE_TIMEOUT_SEC,
-    })
-    .catch(() => null)
-  if (lsofRes?.code !== 0 || lsofRes.timedOut || lsofRes.truncated) return null
-  const paths = parseCodexLsofPaths(lsofRes.stdout, new Set([pid]))
-  return paths ? selectUniqueCodexSession(paths, opts) : null
+  const lsof = await runRemoteLsof(on, String(pid), io)
+  if (!lsof) return null
+  const paths = parseCodexLsofPaths(lsof.stdout, new Set([pid]))
+  if (paths === null) return null
+  if (hasAnyCodexCandidate(paths, opts)) {
+    return selectUniqueCodexSession(paths, opts)
+  }
+  const children = await readRemoteChildPids(pid, on, io, false)
+  if (children.length === 0) return null
+  const childLsof = await runRemoteLsof(on, children.join(','), io, lsof.binary)
+  if (!childLsof) return null
+  const childPaths = parseCodexLsofPaths(childLsof.stdout, new Set(children))
+  return childPaths ? selectUniqueCodexSession(childPaths, opts) : null
 }
 
 /**

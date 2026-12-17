@@ -775,8 +775,38 @@ describe('strict session binding (2A)', () => {
       selectUniqueCodexSession([`/tmp/outside/rollout-2026-${UUID_A}.jsonl`], {
         local: false,
         homeDir: home,
+        remoteHome: '/home/bob',
       }),
     ).toBeNull()
+    // Remote containment strictly rejects paths outside remote $HOME even if they include `.codex/...`.
+    expect(
+      selectUniqueCodexSession(
+        [
+          `/tmp/evil/.codex/sessions/2026/12/17/rollout-2026-12-17T10-00-00-${UUID_A}.jsonl`,
+        ],
+        { local: false, homeDir: home, remoteHome: '/home/bob' },
+      ),
+    ).toBeNull()
+    expect(
+      selectUniqueCodexSession(
+        [
+          `/home/bobby/.codex/sessions/2026/12/17/rollout-2026-12-17T10-00-00-${UUID_A}.jsonl`,
+        ],
+        { local: false, homeDir: home, remoteHome: '/home/bob' },
+      ),
+    ).toBeNull()
+    expect(
+      selectUniqueCodexSession(
+        [`/srv/repo/.codex/thread-writer-locks/${UUID_A}.lock`],
+        { local: false, homeDir: home, remoteHome: '/home/bob' },
+      ),
+    ).toBeNull()
+    expect(
+      selectUniqueCodexSession(
+        [`/home/bob/.codex/thread-writer-locks/${UUID_A}.lock`],
+        { local: false, homeDir: home, remoteHome: '/home/bob' },
+      ),
+    ).toEqual({ kind: 'lock', sessionId: UUID_A })
 
     // Local darwin follows direct child PID when wrapper has no codex FDs.
     const darwinWrapper = await findCodexOpenSession({
@@ -815,10 +845,13 @@ describe('strict session binding (2A)', () => {
     })
     expect(linuxFound).toEqual({ kind: 'lock', sessionId: UUID_A })
 
-    // Remote Linux uses find /proc/<pid>/fd and resolves via resolveSessionBinding.
+    // Remote Linux uses printenv HOME + find /proc/<pid>/fd and resolves via resolveSessionBinding.
     const remoteRel = `.codex/sessions/2026/12/17/rollout-2026-12-17T10-00-00-${UUID_A}.jsonl`
     const remoteLinuxIo = makeIO('/Users/alice', {
       onExec(argv) {
+        if (argv[0] === 'printenv' && argv[1] === 'HOME') {
+          return { code: 0, stdout: '/home/bob\n', stderr: '' }
+        }
         if (argv[0] === 'find' && argv[1] === '/proc/701/fd') {
           return {
             code: 0,
@@ -849,15 +882,74 @@ describe('strict session binding (2A)', () => {
       source: 'pid',
     })
 
-    // Remote macOS falls back to lsof when /proc/<pid>/fd fails.
-    const remoteMacIo = makeIO('/Users/alice', {
+    // Remote Linux rejects unanchored /tmp/evil/.codex/sessions/... and /srv/repo/.codex/thread-writer-locks/...
+    const remoteEvilIo = makeIO('/Users/alice', {
       onExec(argv) {
-        if (argv[0] === 'find')
-          return { code: 1, stdout: '', stderr: 'no proc' }
-        if (argv[0] === 'lsof') {
+        if (argv[0] === 'printenv' && argv[1] === 'HOME') {
+          return { code: 0, stdout: '/home/bob\n', stderr: '' }
+        }
+        if (argv[0] === 'find' && argv[1] === '/proc/703/fd') {
           return {
             code: 0,
-            stdout: `p702\nf8\nn/Users/bob/${remoteRel}\n`,
+            stdout: `/tmp/evil/${remoteRel}\n/srv/repo/.codex/thread-writer-locks/${UUID_B}.lock\n`,
+            stderr: '',
+          }
+        }
+        return { code: 1, stdout: '', stderr: '' }
+      },
+    })
+    expect(
+      await findCodexOpenSession({
+        pid: 703,
+        on: 'box-2',
+        io: remoteEvilIo,
+      }),
+    ).toBeNull()
+
+    // Remote Linux inspects direct child PIDs when a wrapper binary spawns native codex.
+    const remoteLinuxWrapperIo = makeIO('/Users/alice', {
+      onExec(argv) {
+        if (argv[0] === 'printenv' && argv[1] === 'HOME') {
+          return { code: 0, stdout: '/home/bob\n', stderr: '' }
+        }
+        if (argv[0] === 'find' && argv[1] === '/proc/710/fd') {
+          return { code: 0, stdout: '/dev/pts/0\n', stderr: '' }
+        }
+        if (argv[0] === 'cat' && argv[1] === '/proc/710/task/710/children') {
+          return { code: 0, stdout: '711\n', stderr: '' }
+        }
+        if (argv[0] === 'find' && argv[1] === '/proc/711/fd') {
+          return { code: 0, stdout: `/home/bob/${remoteRel}\n`, stderr: '' }
+        }
+        return { code: 1, stdout: '', stderr: '' }
+      },
+    })
+    expect(
+      await findCodexOpenSession({
+        pid: 710,
+        on: 'box-2',
+        io: remoteLinuxWrapperIo,
+      }),
+    ).toEqual({ kind: 'rollout', path: remoteRel, sessionId: UUID_A })
+
+    // Remote macOS falls back to /usr/sbin/lsof (and follows direct child PIDs via pgrep).
+    const remoteMacIo = makeIO('/Users/alice', {
+      onExec(argv) {
+        if (argv[0] === 'printenv' && argv[1] === 'HOME') {
+          return { code: 0, stdout: '/Users/bob\n', stderr: '' }
+        }
+        if (argv[0] === 'find')
+          return { code: 1, stdout: '', stderr: 'no proc' }
+        if (argv[0] === '/usr/sbin/lsof' && argv.includes('702')) {
+          return { code: 0, stdout: 'p702\nf0\nn/dev/ttys001\n', stderr: '' }
+        }
+        if (argv[0] === 'pgrep' && argv.includes('702')) {
+          return { code: 0, stdout: '705\n', stderr: '' }
+        }
+        if (argv[0] === '/usr/sbin/lsof' && argv.includes('705')) {
+          return {
+            code: 0,
+            stdout: `p705\nf8\nn/Users/bob/${remoteRel}\n`,
             stderr: '',
           }
         }
@@ -988,8 +1080,11 @@ describe('strict session binding (2A)', () => {
     const exitedToShell = await resolveSessionBinding({
       terminal: makeTerminal({
         state: 'live',
-        labels: { [HERDR_GUI_LAUNCH_LABEL]: '1' },
-        argv: ['claude'],
+        labels: {
+          'vela.session': `claude:id:${UUID_A}`,
+          [HERDR_GUI_LAUNCH_LABEL]: '1',
+        },
+        argv: ['claude', '--session-id', UUID_A],
         foreground: { pid: 10, name: 'zsh', argv: ['-zsh'], cwd: '/repo' },
       }),
       io,
@@ -998,6 +1093,26 @@ describe('strict session binding (2A)', () => {
       kind: 'unbound',
       engine: 'shell',
       reason: 'shell_terminal',
+    })
+
+    // Flags occurring after `--` prompt separator are never parsed as argv session hints.
+    const promptAfterDoubleDash = await resolveSessionBinding({
+      terminal: makeTerminal({
+        state: 'live',
+        argv: ['claude', '--', '--resume', UUID_A],
+        foreground: {
+          pid: 999999,
+          name: 'claude',
+          argv: ['claude', '--', '--resume', UUID_A],
+          cwd: '/workspace/app',
+        },
+      }),
+      io,
+    })
+    expect(promptAfterDoubleDash).toEqual({
+      kind: 'unbound',
+      engine: 'claude',
+      reason: 'no_session_proof',
     })
   })
 })

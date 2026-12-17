@@ -397,6 +397,7 @@ function flagValue(
 ): string | null {
   for (let i = 1; i < argv.length; i++) {
     const arg = argv[i]!
+    if (arg === '--') break
     for (const flag of flags) {
       if (arg === flag) {
         const next = argv[i + 1]
@@ -465,6 +466,10 @@ export async function resolveSessionBinding(input: {
     )
   }
 
+  if (engine === 'shell') {
+    return { kind: 'unbound', engine: 'shell', reason: 'shell_terminal' }
+  }
+
   const labelChecks: [string | undefined, NormalizedEngine, boolean][] = [
     [terminal.labels['vela.session'], engine, false],
     ...(engine === 'pi' || terminal.labels['pi.session_file']
@@ -487,9 +492,6 @@ export async function resolveSessionBinding(input: {
     if (bound) return bound
   }
 
-  if (engine === 'shell') {
-    return { kind: 'unbound', engine: 'shell', reason: 'shell_terminal' }
-  }
   if (pendingFromLabel) return pendingFromLabel
   if (engine === 'vela') {
     if (io.isLocal(on) && isGuiLaunch && isLive) {

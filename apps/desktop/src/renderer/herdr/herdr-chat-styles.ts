@@ -49,7 +49,7 @@ export const chatStyles = {
     'flex flex-none flex-col gap-1.5 w-full px-[max(24px,calc((100%-var(--vela-chat-max))/2))] pb-4 pt-1',
   composerInner: 'w-full',
   engineBadge:
-    'inline-flex items-center gap-1.5 px-2 h-6 text-subtle font-mono text-[11px] select-none',
+    'block min-w-0 truncate px-2 h-6 leading-6 text-subtle font-mono text-[11px] select-none',
   attachBtn:
     'grid place-items-center size-7 p-0 border-0 rounded-[var(--vela-radius-md)] bg-transparent text-muted hover:bg-menu-hover hover:text-ink',
   pendingRow: 'flex items-center gap-1.5 px-2 text-muted text-[11px]',

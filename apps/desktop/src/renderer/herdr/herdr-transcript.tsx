@@ -52,6 +52,9 @@ export function buildPendingTranscriptState(
     normalizeHerdrEngine(terminal.foreground?.name) ??
     normalizeHerdrEngine(terminal.argv[0]) ??
     'agent'
+  if (engine === 'vela' && terminal.machine !== null) {
+    return null
+  }
   return {
     terminal: terminal.address,
     binding: {
@@ -65,17 +68,20 @@ export function buildPendingTranscriptState(
   }
 }
 
-type OptimisticEntry = {
+export type OptimisticUserEntry = {
   id: string
   text: string
   createdAt: string
-  expectedUserCount: number
+  /** ID of the last persisted user message present when queued (`null` if empty). */
+  anchorUserId: string | null
+  /** 1-based ordinal among optimistic sends queued after `anchorUserId`. */
+  expectedAfterAnchor: number
 }
 
 function makeLaunchOptimistic(
   address: string,
   text?: string | null,
-): OptimisticEntry[] {
+): OptimisticUserEntry[] {
   const trimmed = text?.trim()
   if (!trimmed) return []
   return [
@@ -83,9 +89,80 @@ function makeLaunchOptimistic(
       id: `pending:launch:${address}`,
       text: trimmed,
       createdAt: new Date().toISOString(),
-      expectedUserCount: 1,
+      anchorUserId: null,
+      expectedAfterAnchor: 1,
     },
   ]
+}
+
+function countUserMessagesAfter(
+  userMessages: readonly Message[],
+  anchorUserId: string | null,
+): number {
+  if (anchorUserId === null) return userMessages.length
+  const anchorIdx = userMessages.findIndex((m) => m.id === anchorUserId)
+  if (anchorIdx < 0) return userMessages.length
+  return userMessages.length - 1 - anchorIdx
+}
+
+/** Filters out optimistic user entries once persisted user messages after their tail anchor catch up. */
+export function filterPendingOptimisticEntries(
+  entries: readonly OptimisticUserEntry[],
+  boundMessages: readonly Message[] | undefined,
+): OptimisticUserEntry[] {
+  if (entries.length === 0) return []
+  const userMessages = (boundMessages ?? []).filter((m) => m.role === 'user')
+  return entries.filter(
+    (entry) =>
+      countUserMessagesAfter(userMessages, entry.anchorUserId) <
+      entry.expectedAfterAnchor,
+  )
+}
+
+/** Queues a new optimistic user message anchored to the current tail user message ID. */
+export function enqueueOptimisticEntry(
+  prev: readonly OptimisticUserEntry[],
+  boundMessages: readonly Message[] | undefined,
+  entry: { id: string; text: string; createdAt: string },
+): OptimisticUserEntry[] {
+  const active = filterPendingOptimisticEntries(prev, boundMessages)
+  const userMessages = (boundMessages ?? []).filter((m) => m.role === 'user')
+  const anchorUserId = userMessages.at(-1)?.id ?? null
+  const sameAnchorCount = active.filter(
+    (item) => item.anchorUserId === anchorUserId,
+  ).length
+  return [
+    ...active,
+    {
+      ...entry,
+      anchorUserId,
+      expectedAfterAnchor: sameAnchorCount + 1,
+    },
+  ]
+}
+
+/** Removes a failed optimistic entry and shifts later same-anchor concurrent entries down by 1. */
+export function rollbackOptimisticEntry(
+  prev: readonly OptimisticUserEntry[],
+  id: string,
+): OptimisticUserEntry[] {
+  const idx = prev.findIndex((entry) => entry.id === id)
+  if (idx < 0) return [...prev]
+  const removed = prev[idx]!
+  const out: OptimisticUserEntry[] = []
+  for (let i = 0; i < prev.length; i++) {
+    if (i === idx) continue
+    const item = prev[i]!
+    if (i > idx && item.anchorUserId === removed.anchorUserId) {
+      out.push({
+        ...item,
+        expectedAfterAnchor: Math.max(1, item.expectedAfterAnchor - 1),
+      })
+    } else {
+      out.push(item)
+    }
+  }
+  return out
 }
 
 /** Tracks optimistic launch/sent user messages until the bound transcript catches up. */
@@ -98,7 +175,7 @@ export function useOptimisticHerdrMessages(
   enqueue: (text: string) => string
   rollback: (id: string) => void
 } {
-  const [entries, setEntries] = useState<OptimisticEntry[]>(() =>
+  const [entries, setEntries] = useState<OptimisticUserEntry[]>(() =>
     makeLaunchOptimistic(address, initialPendingMessage),
   )
   const [trackedAddress, setTrackedAddress] = useState(address)
@@ -109,16 +186,12 @@ export function useOptimisticHerdrMessages(
     setEntries(makeLaunchOptimistic(address, initialPendingMessage))
   }
 
-  const actualUserCount = useMemo(
-    () => (boundMessages ?? []).filter((m) => m.role === 'user').length,
-    [boundMessages],
-  )
-  const actualUserCountRef = useRef(actualUserCount)
-  actualUserCountRef.current = actualUserCount
+  const boundMessagesRef = useRef(boundMessages)
+  boundMessagesRef.current = boundMessages
 
   const visible = useMemo(
-    () => entries.filter((entry) => actualUserCount < entry.expectedUserCount),
-    [entries, actualUserCount],
+    () => filterPendingOptimisticEntries(entries, boundMessages),
+    [entries, boundMessages],
   )
   const messages = useMemo<Message[]>(
     () =>
@@ -141,27 +214,20 @@ export function useOptimisticHerdrMessages(
   const enqueue = useCallback(
     (text: string): string => {
       const id = `pending:send:${address}:${++seqRef.current}`
-      setEntries((prev) => {
-        const active = prev.filter(
-          (entry) => actualUserCountRef.current < entry.expectedUserCount,
-        )
-        return [
-          ...active,
-          {
-            id,
-            text,
-            createdAt: new Date().toISOString(),
-            expectedUserCount: actualUserCountRef.current + active.length + 1,
-          },
-        ]
-      })
+      setEntries((prev) =>
+        enqueueOptimisticEntry(prev, boundMessagesRef.current, {
+          id,
+          text,
+          createdAt: new Date().toISOString(),
+        }),
+      )
       return id
     },
     [address],
   )
 
   const rollback = useCallback((id: string) => {
-    setEntries((prev) => prev.filter((entry) => entry.id !== id))
+    setEntries((prev) => rollbackOptimisticEntry(prev, id))
   }, [])
 
   return { messages, enqueue, rollback }

@@ -513,9 +513,11 @@ export function prepareRunParams(
         argv.splice(1, 0, '--no-daemon')
       }
     }
+    const isRemoteVela = engine === 'vela' && Boolean(input.on)
     if (
       engine &&
       GUI_BINDABLE_ENGINES.has(engine) &&
+      !isRemoteVela &&
       !(HERDR_GUI_LAUNCH_LABEL in labels)
     ) {
       labels[HERDR_GUI_LAUNCH_LABEL] = '1'

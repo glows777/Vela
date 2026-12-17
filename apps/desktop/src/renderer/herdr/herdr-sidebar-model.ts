@@ -5,6 +5,7 @@
  */
 
 import {
+  HERDR_GUI_LAUNCH_LABEL,
   HERDR_PINNED_LABEL,
   HERDR_SEEN_LABEL,
   type HerdrAppDoc,
@@ -321,23 +322,42 @@ function orderGroupItems(
   return out
 }
 
+function normalizeFolderKey(folder: string | null | undefined): string {
+  if (!folder) return ''
+  const trimmed = folder.trim()
+  if (!trimmed) return ''
+  return trimmed.length > 1 ? trimmed.replace(/[\\/]+$/, '') : trimmed
+}
+
 function indexDocSpaces(doc: HerdrAppDoc | undefined): {
   terminalToSpace: Map<string, HerdrSpace>
   spaceById: Map<string, HerdrSpace>
+  spaceByFolder: Map<string, HerdrSpace>
   spaceOrder: Map<string, number>
   terminalOrder: Map<string, number>
 } {
   const terminalToSpace = new Map<string, HerdrSpace>()
   const spaceById = new Map<string, HerdrSpace>()
+  const spaceByFolder = new Map<string, HerdrSpace>()
   const spaceOrder = new Map<string, number>()
   const terminalOrder = new Map<string, number>()
   if (!doc) {
-    return { terminalToSpace, spaceById, spaceOrder, terminalOrder }
+    return {
+      terminalToSpace,
+      spaceById,
+      spaceByFolder,
+      spaceOrder,
+      terminalOrder,
+    }
   }
   let termIdx = 0
   doc.spaces.forEach((space, spaceIdx) => {
     spaceById.set(space.id, space)
     spaceOrder.set(space.id, spaceIdx)
+    const folderKey = normalizeFolderKey(space.folder)
+    if (folderKey && !spaceByFolder.has(folderKey)) {
+      spaceByFolder.set(folderKey, space)
+    }
     for (const tab of space.tabs) {
       for (const addr of tab.terminals) {
         if (!terminalToSpace.has(addr)) terminalToSpace.set(addr, space)
@@ -345,7 +365,13 @@ function indexDocSpaces(doc: HerdrAppDoc | undefined): {
       }
     }
   })
-  return { terminalToSpace, spaceById, spaceOrder, terminalOrder }
+  return {
+    terminalToSpace,
+    spaceById,
+    spaceByFolder,
+    spaceOrder,
+    terminalOrder,
+  }
 }
 
 /** Builds the complete Machine → Space + Background + Shells sidebar tree from a snapshot. */
@@ -380,7 +406,9 @@ export function buildHerdrSidebarModel(
     const docIndex = getDocIndex(machineKey)
     const spaceLabel = terminal.labels[HERDR_SPACE_LABEL]?.trim()
     const inDoc = docIndex.terminalToSpace.has(terminal.address)
-    if (spaceLabel || inDoc) {
+    const isVelaGuiRoot =
+      terminal.labels[HERDR_GUI_LAUNCH_LABEL] === '1' && !terminal.parent
+    if (spaceLabel || inDoc || isVelaGuiRoot) {
       const bucket = foregroundByMachine.get(machineKey) ?? []
       bucket.push(terminal)
       foregroundByMachine.set(machineKey, bucket)
@@ -414,10 +442,15 @@ export function buildHerdrSidebarModel(
 
     for (const terminal of groupTerminals) {
       const labelSpace = terminal.labels[HERDR_SPACE_LABEL]?.trim()
+      const cwdKey = normalizeFolderKey(
+        terminal.foreground?.cwd || terminal.cwd,
+      )
       const docSpace =
         docIndex.terminalToSpace.get(terminal.address) ??
-        (labelSpace ? docIndex.spaceById.get(labelSpace) : undefined)
-      const spaceId = docSpace?.id || labelSpace || 'default'
+        (labelSpace ? docIndex.spaceById.get(labelSpace) : undefined) ??
+        (!labelSpace && cwdKey ? docIndex.spaceByFolder.get(cwdKey) : undefined)
+      const spaceId =
+        docSpace?.id || labelSpace || (cwdKey ? `folder:${cwdKey}` : 'vela')
       const entry = bySpaceId.get(spaceId) ?? { docSpace, terminals: [] }
       entry.terminals.push(terminal)
       bySpaceId.set(spaceId, entry)

@@ -130,7 +130,7 @@ export function HerdrChatView({
   const [shellWidth, setShellWidth] = useState<number | undefined>(undefined)
   const [dragging, setDragging] = useState(false)
   const [recordsOpen, setRecordsOpen] = useState(false)
-  const [pendingSend, setPendingSend] = useState(false)
+  const [pendingSendCount, setPendingSendCount] = useState(0)
   const [notice, setNotice] = useState<string | null>(initialNotice)
   const [composerFocusSignal, setComposerFocusSignal] = useState(0)
   const [trackedAddress, setTrackedAddress] = useState(terminal.address)
@@ -141,7 +141,7 @@ export function HerdrChatView({
     setTerminalDrawerAutoFocus(initialDrawer === 'terminal')
     setRecordsOpen(false)
     setNotice(initialNotice)
-    setPendingSend(false)
+    setPendingSendCount(0)
   }
 
   const optimistic = useOptimisticHerdrMessages(
@@ -390,7 +390,7 @@ export function HerdrChatView({
       if (!payload) return false
 
       const optId = optimistic.enqueue(payload)
-      setPendingSend(true)
+      setPendingSendCount((count) => count + 1)
       try {
         await vela.herdr.send(terminal.address, payload)
         return true
@@ -401,7 +401,9 @@ export function HerdrChatView({
         }
         return false
       } finally {
-        if (isCurrent()) setPendingSend(false)
+        if (isCurrent()) {
+          setPendingSendCount((count) => Math.max(0, count - 1))
+        }
       }
     },
     [terminal.address, optimistic.enqueue, optimistic.rollback],
@@ -639,7 +641,7 @@ export function HerdrChatView({
         {isGuiChat ? (
           <div className={styles.composerDock}>
             <div className={styles.composerInner}>
-              {pendingSend ? (
+              {pendingSendCount > 0 ? (
                 <div className={styles.pendingRow} role="status">
                   Waiting for idle…
                 </div>
@@ -669,7 +671,9 @@ export function HerdrChatView({
                     >
                       <Paperclip size={15} aria-hidden="true" />
                     </button>
-                    <span className={styles.engineBadge}>{engineLabel}</span>
+                    <span className={styles.engineBadge} title={engineLabel}>
+                      {engineLabel}
+                    </span>
                   </>
                 )}
               />

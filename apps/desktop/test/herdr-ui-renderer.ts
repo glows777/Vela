@@ -1027,7 +1027,23 @@ export async function verifyHerdrUi(
       await page.getByText('Inspect parser diffs', { exact: true }).count(),
     ).toBe(1)
 
-    // 11. Desktop notification click navigation jumps directly to target agent.
+    // 11. Revisiting pr-audit (t50) after navigating away does NOT re-open the stale Terminal drawer or stale launch alert.
+    await agentsSection.getByRole('button', { name: /pr-audit/ }).click()
+    await page.getByRole('heading', { name: 'pr-audit', exact: true }).waitFor()
+    await settleFrames(page)
+    expect(
+      await page
+        .getByRole('complementary', { name: 'Terminal drawer' })
+        .count(),
+    ).toBe(0)
+    expect(
+      await page
+        .getByRole('alert')
+        .filter({ hasText: /First message was not delivered/ })
+        .count(),
+    ).toBe(0)
+
+    // 12. Desktop notification click navigation jumps directly to target agent.
     await page.evaluate(() => window.__herdrUiTest?.emitNavigate('t1'))
     await page
       .getByRole('heading', {

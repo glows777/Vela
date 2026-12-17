@@ -281,7 +281,8 @@ export function TerminalPane({
 
     if (!term) return
 
-    engagedRef.current = autoFocusRef.current
+    const shouldAutoFocus = autoFocusRef.current && reconnectSeq === 0
+    engagedRef.current = shouldAutoFocus
     ptySizeRef.current = null
     setStatus('connecting')
     setStatusDetail('')
@@ -297,7 +298,7 @@ export function TerminalPane({
 
     const cols = Math.max(1, term.cols || 80)
     const rows = Math.max(1, term.rows || 24)
-    const shouldResume = !autoFocusRef.current || reconnectSeq > 0
+    const shouldResume = !shouldAutoFocus
 
     void vela.herdr
       .attach(
@@ -361,7 +362,7 @@ export function TerminalPane({
           autoReattachedRef.current = false
           setStatus('attached')
           setStatusDetail('')
-          if (autoFocusRef.current || engagedRef.current) {
+          if (shouldAutoFocus || engagedRef.current) {
             engagedRef.current = true
             term.focus()
             if (

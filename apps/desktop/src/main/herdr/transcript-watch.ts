@@ -232,7 +232,7 @@ export function needsStartupPoll(input: {
   isLocal: boolean
 }): boolean {
   const { terminal, binding, state, entry, isLocal } = input
-  if (terminal.state === 'finished') return false
+  if (terminal.state === 'finished' || state.error) return false
   if (binding.kind === 'pending') return true
   if (binding.kind === 'vela-rpc') return state.messages.length === 0
   if (binding.kind === 'file') {
@@ -240,4 +240,32 @@ export function needsStartupPoll(input: {
     if (isLocal && !entry.watchingFile) return true
   }
   return false
+}
+
+/** Best-effort persist `vela.session` once when a GUI-launched `codex`/`agy` terminal binds via FD/lock. */
+export function persistAutoSessionLabel(input: {
+  terminal: HerdrTerminal
+  binding: SessionBinding
+  labelFn?: HerdrClient['label']
+  persisted: Set<string>
+}): void {
+  const { terminal, binding, labelFn, persisted } = input
+  if (
+    terminal.labels[HERDR_GUI_LAUNCH_LABEL] !== '1' ||
+    terminal.labels['vela.session'] ||
+    binding.kind !== 'file' ||
+    (binding.engine !== 'codex' && binding.engine !== 'agy') ||
+    (binding.source !== 'pid' && binding.source !== 'lock') ||
+    typeof labelFn !== 'function'
+  ) {
+    return
+  }
+  const key = `${terminal.address}:${binding.engine}:${binding.sessionId}`
+  if (persisted.has(key)) return
+  persisted.add(key)
+  void labelFn(terminal.address, {
+    'vela.session': `${binding.engine}:id:${binding.sessionId}`,
+  }).catch(() => {
+    persisted.delete(key)
+  })
 }

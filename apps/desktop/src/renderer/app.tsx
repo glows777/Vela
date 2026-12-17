@@ -187,6 +187,15 @@ export function App({ resume }: { resume?: Resume }) {
     navigate,
   ])
 
+  useEffect(() => {
+    if (
+      agentLaunchHint &&
+      (view.name !== 'agent' || view.address !== agentLaunchHint.address)
+    ) {
+      setAgentLaunchHint(undefined)
+    }
+  }, [view, agentLaunchHint])
+
   const openAgent = useCallback(
     (address: string) => {
       setAgentLaunchHint((prev) =>

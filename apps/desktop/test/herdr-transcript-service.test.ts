@@ -702,6 +702,21 @@ describe('HerdrTranscriptService & IPC wiring', () => {
         }
       },
       async machineExec({ argv }: { argv?: string[] }) {
+        if (argv?.[0] === 'printenv' && argv[1] === 'HOME') {
+          return {
+            stdout: '/home/bob\n',
+            stderr: '',
+            stdoutBytes: new Uint8Array(),
+            stderrBytes: new Uint8Array(),
+            stdoutBase64: '',
+            stderrBase64: '',
+            code: 0,
+            signal: null,
+            truncated: false,
+            timed_out: false,
+            ms: 1,
+          }
+        }
         if (codexReady && argv?.[0] === 'find' && argv[1] === '/proc/888/fd') {
           return {
             stdout: `/home/bob/${codexRel}\n`,
@@ -865,6 +880,126 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     const readsAfterPause = readCount
     await Bun.sleep(70)
     expect(readCount).toBe(readsAfterPause)
+
+    service.dispose()
+  })
+
+  test('unwatch/setPaused during in-flight getTranscript(addr, true) leaks zero watchers/polls, and persistent errors do not spin startup polls', async () => {
+    const home = makeHome()
+    const eaccesRel = `.claude/projects/${encodeClaudeCwd('/workspace/locked')}/${UUID_A}.jsonl`
+    const raceTerm = makeTerminal({
+      address: 'box/t-race',
+      machine: 'box',
+      engine: 'codex',
+      cwd: '/srv/app',
+      argv: ['codex', '--no-daemon'],
+      labels: { [HERDR_GUI_LAUNCH_LABEL]: '1' },
+      status: { state: 'working', app: 'codex' },
+      foreground: {
+        pid: 991,
+        name: 'codex',
+        argv: ['codex', '--no-daemon'],
+        cwd: '/srv/app',
+      },
+    })
+    const lockedTerm = makeTerminal({
+      address: 'box/t-eacces',
+      machine: 'box',
+      engine: 'claude',
+      cwd: '/workspace/locked',
+      labels: {
+        'vela.session': `claude:id:${UUID_A}`,
+        [HERDR_GUI_LAUNCH_LABEL]: '1',
+      },
+      status: { state: 'idle', app: 'claude' },
+      foreground: {
+        pid: 992,
+        name: 'claude',
+        argv: ['claude'],
+        cwd: '/workspace/locked',
+      },
+    })
+
+    let releaseRaceExec!: () => void
+    const raceExecGate = new Promise<void>((resolve) => {
+      releaseRaceExec = resolve
+    })
+    let raceExecCalls = 0
+    let eaccesReadCalls = 0
+    const snapshot: HerdrSnapshot = {
+      connection: 'connected',
+      socketPath: '/tmp/fake.sock',
+      version: '0.1.23',
+      coreName: 'local',
+      features: [],
+      terminals: [raceTerm, lockedTerm],
+      machines: [],
+      docs: {},
+      templates: [],
+      herdrAppAvailable: false,
+    }
+    const client = {
+      getSnapshot: () => snapshot,
+      subscribe: () => () => {},
+      async fileRead({ path: filePath }: { path: string }) {
+        if (filePath === eaccesRel) {
+          eaccesReadCalls++
+          const err = new Error(
+            'EACCES: permission denied',
+          ) as NodeJS.ErrnoException
+          err.code = 'EACCES'
+          throw err
+        }
+        return { text: '', first: 1, last: 0, lines: 0 }
+      },
+      async machineExec() {
+        raceExecCalls++
+        if (raceExecCalls === 1) {
+          await raceExecGate
+        }
+        return {
+          stdout: '',
+          stderr: '',
+          stdoutBytes: new Uint8Array(),
+          stderrBytes: new Uint8Array(),
+          stdoutBase64: '',
+          stderrBase64: '',
+          code: 1,
+          signal: null,
+          truncated: false,
+          timed_out: false,
+          ms: 1,
+        }
+      },
+    }
+
+    const service = new HerdrTranscriptService({
+      client,
+      homeDir: home,
+      pendingPollMs: 20,
+    })
+
+    // Start getTranscript(addr, true), then unwatch while resolveSessionBinding is awaiting.
+    const inFlight = service.getTranscript('box/t-race', true)
+    await Bun.sleep(5)
+    expect(raceExecCalls).toBe(1)
+    service.unwatch('box/t-race')
+    releaseRaceExec()
+    await inFlight
+
+    // Wait > 3 poll intervals + pause/resume cycle: zero extra probes must run.
+    await Bun.sleep(80)
+    service.setPaused(true)
+    service.setPaused(false)
+    await Bun.sleep(80)
+    expect(raceExecCalls).toBe(1)
+
+    // Persistent EACCES error must surface error and NOT spin the 800ms startup poll timer.
+    const locked = await service.getTranscript('box/t-eacces', true)
+    expect(locked.error).toContain('EACCES')
+    const readsAfterError = eaccesReadCalls
+    await Bun.sleep(80)
+    expect(eaccesReadCalls).toBe(readsAfterError)
 
     service.dispose()
   })

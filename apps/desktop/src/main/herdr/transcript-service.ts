@@ -7,12 +7,11 @@
 
 import { homedir } from 'node:os'
 import type { Message } from '../../shared/bridge.ts'
-import {
-  HERDR_GUI_LAUNCH_LABEL,
-  type HerdrSnapshot,
-  type HerdrTerminal,
-  type HerdrTranscriptCandidate,
-  type HerdrTranscriptState,
+import type {
+  HerdrSnapshot,
+  HerdrTerminal,
+  HerdrTranscriptCandidate,
+  HerdrTranscriptState,
 } from '../../shared/herdr.ts'
 import { listCandidates, resolveSessionBinding } from './binding.ts'
 import type { HerdrClient } from './client.ts'
@@ -37,6 +36,7 @@ import {
   clearWatchTimers,
   createClientIO,
   needsStartupPoll,
+  persistAutoSessionLabel,
   stateSignature,
   syncLocalWatcher,
   terminalBindingSignature,
@@ -92,6 +92,8 @@ export class HerdrTranscriptService {
   private readonly cache = new Map<string, CacheEntry>()
   private readonly manualBindings = new Map<string, ManualBinding>()
   private readonly watched = new Map<string, WatchEntry>()
+  private readonly desiredWatched = new Set<string>()
+  private readonly watchGen = new Map<string, number>()
   private readonly pausedAddresses = new Set<string>()
   private readonly backgroundRefreshes = new Set<string>()
   private readonly inFlightRefreshes = new Set<string>()
@@ -135,6 +137,11 @@ export class HerdrTranscriptService {
     address: string,
     watch = false,
   ): Promise<HerdrTranscriptState<Message>> {
+    let expectedWatchGen: number | undefined
+    if (watch && !this.disposed) {
+      this.desiredWatched.add(address)
+      expectedWatchGen = this.bumpWatchGen(address)
+    }
     if (!this.disposed) {
       const terminal = this.findTerminal(address)
       const cached = this.cache.get(address)
@@ -156,7 +163,11 @@ export class HerdrTranscriptService {
         return cached.state
       }
     }
-    const state = await this.loadTranscript(address, watch ? 'start' : 'none')
+    const state = await this.loadTranscript(
+      address,
+      watch ? 'start' : 'none',
+      expectedWatchGen,
+    )
     this.lastEmittedSig.set(address, stateSignature(state))
     return state
   }
@@ -164,6 +175,7 @@ export class HerdrTranscriptService {
   private async loadTranscript(
     address: string,
     watchMode: 'start' | 'refresh' | 'none',
+    expectedWatchGen?: number,
   ): Promise<HerdrTranscriptState<Message>> {
     if (this.disposed) {
       return {
@@ -197,10 +209,23 @@ export class HerdrTranscriptService {
     })
 
     const state = await this.loadForBinding(terminal, binding)
-    this.maybePersistSessionLabel(terminal, binding)
+    persistAutoSessionLabel({
+      terminal,
+      binding,
+      labelFn: this.client.label?.bind(this.client),
+      persisted: this.persistedSessionLabels,
+    })
+    const stillDesired =
+      !this.disposed &&
+      this.desiredWatched.has(address) &&
+      (expectedWatchGen === undefined ||
+        this.watchGen.get(address) === expectedWatchGen)
     if (
-      watchMode === 'start' ||
-      (watchMode === 'refresh' && !this.paused && this.watched.has(address))
+      (watchMode === 'start' && stillDesired) ||
+      (watchMode === 'refresh' &&
+        stillDesired &&
+        !this.paused &&
+        this.watched.has(address))
     ) {
       this.ensureWatched(terminal, binding, state)
     }
@@ -295,12 +320,17 @@ export class HerdrTranscriptService {
 
     this.manualBindings.set(address, { engine, sessionId, path })
     this.cache.delete(address)
-    const state = await this.getTranscript(address, this.watched.has(address))
+    const state = await this.getTranscript(
+      address,
+      this.desiredWatched.has(address),
+    )
     this.emit(state)
     return state
   }
 
   unwatch(address: string): void {
+    this.desiredWatched.delete(address)
+    this.bumpWatchGen(address)
     this.pausedAddresses.delete(address)
     this.queuedRefreshes.delete(address)
     const entry = this.watched.get(address)
@@ -311,11 +341,17 @@ export class HerdrTranscriptService {
   }
 
   unwatchAll(): void {
-    this.pausedAddresses.clear()
-    this.queuedRefreshes.clear()
-    for (const address of [...this.watched.keys()]) {
+    const all = new Set([
+      ...this.desiredWatched,
+      ...this.pausedAddresses,
+      ...this.watched.keys(),
+    ])
+    for (const address of all) {
       this.unwatch(address)
     }
+    this.desiredWatched.clear()
+    this.pausedAddresses.clear()
+    this.queuedRefreshes.clear()
   }
 
   /** Suspend active watchers while windows are hidden, and resume them on reopen. */
@@ -324,8 +360,10 @@ export class HerdrTranscriptService {
     this.paused = paused
     if (paused) {
       this.queuedRefreshes.clear()
-      for (const address of [...this.watched.keys()]) {
+      for (const address of this.desiredWatched) {
         this.pausedAddresses.add(address)
+      }
+      for (const address of [...this.watched.keys()]) {
         const entry = this.watched.get(address)
         if (!entry) continue
         this.watched.delete(address)
@@ -334,12 +372,22 @@ export class HerdrTranscriptService {
       }
       return
     }
-    const toResume = [...this.pausedAddresses]
+    const toResume = [...this.pausedAddresses].filter((address) =>
+      this.desiredWatched.has(address),
+    )
     this.pausedAddresses.clear()
     for (const address of toResume) {
-      void this.loadTranscript(address, 'start')
+      const gen = this.bumpWatchGen(address)
+      void this.loadTranscript(address, 'start', gen)
         .then((state) => {
-          this.emitIfChanged(state)
+          if (
+            !this.disposed &&
+            !this.paused &&
+            this.desiredWatched.has(address) &&
+            this.watchGen.get(address) === gen
+          ) {
+            this.emitIfChanged(state)
+          }
         })
         .catch(() => {})
     }
@@ -350,6 +398,7 @@ export class HerdrTranscriptService {
     this.disposed = true
     this.unsubscribeClient()
     this.unwatchAll()
+    this.watchGen.clear()
     this.cache.clear()
     this.manualBindings.clear()
     this.backgroundRefreshes.clear()
@@ -360,36 +409,16 @@ export class HerdrTranscriptService {
     this.listeners.clear()
   }
 
+  private bumpWatchGen(address: string): number {
+    const next = (this.watchGen.get(address) ?? 0) + 1
+    this.watchGen.set(address, next)
+    return next
+  }
+
   private manualBindingKey(address: string): string | null {
     const manual = this.manualBindings.get(address)
     if (!manual) return null
     return `${manual.engine}:${manual.sessionId}:${manual.path ?? ''}`
-  }
-
-  private maybePersistSessionLabel(
-    terminal: HerdrTerminal,
-    binding: SessionBinding,
-  ): void {
-    if (
-      terminal.labels[HERDR_GUI_LAUNCH_LABEL] !== '1' ||
-      terminal.labels['vela.session'] ||
-      binding.kind !== 'file' ||
-      (binding.engine !== 'codex' && binding.engine !== 'agy') ||
-      (binding.source !== 'pid' && binding.source !== 'lock') ||
-      typeof this.client.label !== 'function'
-    ) {
-      return
-    }
-    const key = `${terminal.address}:${binding.engine}:${binding.sessionId}`
-    if (this.persistedSessionLabels.has(key)) return
-    this.persistedSessionLabels.add(key)
-    void this.client
-      .label(terminal.address, {
-        'vela.session': `${binding.engine}:id:${binding.sessionId}`,
-      })
-      .catch(() => {
-        this.persistedSessionLabels.delete(key)
-      })
   }
 
   private async refreshCachedInBackground(
@@ -415,7 +444,11 @@ export class HerdrTranscriptService {
         !this.disposed &&
         this.cache.get(address)?.bindingKey === expectedBindingKey
       ) {
-        if (this.watched.has(address)) {
+        if (
+          !this.paused &&
+          this.desiredWatched.has(address) &&
+          this.watched.has(address)
+        ) {
           this.ensureWatched(terminal, cached.binding, next)
         }
         this.emitIfChanged(next)
@@ -572,8 +605,8 @@ export class HerdrTranscriptService {
     binding: SessionBinding,
     state: HerdrTranscriptState<Message>,
   ): void {
-    if (this.disposed) return
     const address = terminal.address
+    if (this.disposed || !this.desiredWatched.has(address)) return
     if (this.paused) {
       this.pausedAddresses.add(address)
       return
