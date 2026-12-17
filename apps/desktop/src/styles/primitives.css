@@ -1368,7 +1368,7 @@
     align-self: end;
     width: var(--vela-picker-width);
     height: fit-content;
-    max-height: min(400px, 52dvh, calc(100% - 8px));
+    max-height: min(400px, 46dvh, calc(100% - 8px));
     margin: 0 0 8px;
     position-try-fallbacks: --engine-below-composer;
     position-try-order: most-height;
