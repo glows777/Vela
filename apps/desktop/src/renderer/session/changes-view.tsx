@@ -1,9 +1,11 @@
 import { RefreshCw } from 'lucide-react'
-import { Fragment, useEffect, useState } from 'react'
+import { LayoutGroup } from 'motion/react'
+import { Fragment, useEffect, useId, useState } from 'react'
 import type { Session } from '../../shared/bridge.ts'
 import type { SessionDiff, SessionDiffOptions } from '../../shared/worktree.ts'
 import { errorMessage } from '../store.ts'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
+import { NavPill } from '../ui/nav-pill.tsx'
 import { vela } from '../vela.ts'
 import { styles } from './changes-view-styles.ts'
 
@@ -67,6 +69,7 @@ export function ChangesView({ session }: { session: Session }) {
   const [scope, setScope] = useState<SessionDiffOptions['scope']>(
     session.worktreeId ? 'branch' : 'working',
   )
+  const groupId = useId()
   const [selection, select] = useState<string>()
   const [refresh, setRefresh] = useState(0)
   const effectiveScope = session.worktreeId ? scope : 'working'
@@ -115,29 +118,44 @@ export function ChangesView({ session }: { session: Session }) {
         <p>No changed files.</p>
       ) : (
         <>
-          <ul className={styles.files} aria-label="Changed files">
-            {files.map((item) => (
-              <li key={item.path}>
-                <button
-                  type="button"
-                  aria-pressed={item.path === file?.path}
-                  onClick={() => select(item.path)}
-                >
-                  <span className={styles.path} title={item.path}>
-                    {item.path}
-                  </span>
-                  {item.binary ? (
-                    <span>Binary</span>
-                  ) : (
-                    <span className={styles.stats}>
-                      <span>+{item.additions}</span>{' '}
-                      <span>−{item.deletions}</span>
-                    </span>
-                  )}
-                </button>
-              </li>
-            ))}
-          </ul>
+          <LayoutGroup id={`${groupId}-files`}>
+            <ul className={styles.files} aria-label="Changed files">
+              {files.map((item) => {
+                const active = item.path === file?.path
+                return (
+                  <li key={item.path}>
+                    <button
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => select(item.path)}
+                    >
+                      {active ? (
+                        <NavPill
+                          layoutId="changes-file-pill"
+                          dependency={file?.path}
+                          className="bg-nav-selected dark:shadow-[inset_0_0_0_0.5px_rgba(215,246,226,0.14)]"
+                        />
+                      ) : null}
+                      <span
+                        className={`relative z-[1] ${styles.path}`}
+                        title={item.path}
+                      >
+                        {item.path}
+                      </span>
+                      {item.binary ? (
+                        <span className="relative z-[1]">Binary</span>
+                      ) : (
+                        <span className={`relative z-[1] ${styles.stats}`}>
+                          <span>+{item.additions}</span>{' '}
+                          <span>−{item.deletions}</span>
+                        </span>
+                      )}
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          </LayoutGroup>
           {file && (
             <section className={styles.detail} aria-label="File diff">
               <strong className={styles.fileName}>{file.path}</strong>

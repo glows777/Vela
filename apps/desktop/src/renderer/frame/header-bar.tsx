@@ -6,8 +6,10 @@ import {
   PanelRight,
   Settings,
 } from 'lucide-react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import type { Project, WorkspacePreference } from '../../shared/bridge.ts'
 import { projectName, projectTag, shortHomePath } from '../format.ts'
+import { velaMotion } from '../ui/motion.ts'
 import { Select } from '../ui/select.tsx'
 import { styles } from './header-bar-styles.ts'
 import {
@@ -81,6 +83,7 @@ export function HeaderBar({
   onTogglePreviousMain?: () => void
   onOpenProjectSettings?: (projectId: string) => void
 }) {
+  const reduced = useReducedMotion() ?? false
   const fullDetail =
     project?.channel === 'lark'
       ? project.id
@@ -157,12 +160,27 @@ export function HeaderBar({
             />
           </div>
         ) : (
-          <h2
-            className={styles.title}
-            title={fullDetail ?? (subtitle ? heading : undefined)}
-          >
-            {heading}
-          </h2>
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.h2
+              key={heading}
+              className={styles.title}
+              title={fullDetail ?? (subtitle ? heading : undefined)}
+              initial={reduced ? false : { opacity: 0, y: 2 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={
+                reduced
+                  ? { opacity: 0, transition: velaMotion.instant }
+                  : { opacity: 0, y: -2, transition: { duration: 0.08 } }
+              }
+              transition={
+                reduced
+                  ? velaMotion.instant
+                  : { duration: 0.12, ease: [...velaMotion.ease.out] }
+              }
+            >
+              {heading}
+            </motion.h2>
+          </AnimatePresence>
         )}
         {project ? (
           <div className={styles.subtitle}>

@@ -8,6 +8,7 @@ import {
 } from 'react'
 import type { DesktopUpdate, UpdateAction } from '../../shared/update.ts'
 import { Button } from '../ui/button.tsx'
+import { Collapsible } from '../ui/collapsible.tsx'
 import { Dialog, DialogContent } from '../ui/dialog.tsx'
 import { Switch } from '../ui/switch.tsx'
 import { updateBlocked } from '../update-drafts.ts'
@@ -152,11 +153,13 @@ export function UpdateControls({ dialog = false }: { dialog?: boolean }) {
                   )}
               </div>
             </div>
-            {blocked && available && (
-              <p role="alert" className={styles.cardRow}>
-                {blocked}
-              </p>
-            )}
+            <Collapsible open={Boolean(blocked && available)} animateOnMount>
+              {blocked ? (
+                <p role="alert" className={styles.cardRow}>
+                  {blocked}
+                </p>
+              ) : null}
+            </Collapsible>
             <div className={styles.cardRow}>
               <div className={styles.cardMain}>
                 <Switch

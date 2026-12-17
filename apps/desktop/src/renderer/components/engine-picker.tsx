@@ -1,5 +1,13 @@
 import { Check, ChevronsUpDown, Search, X } from 'lucide-react'
-import { type Ref, useEffect, useId, useRef, useState } from 'react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import {
+  type Ref,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from 'react'
 import { flushSync } from 'react-dom'
 import {
   type EngineAvailability,
@@ -14,10 +22,17 @@ import { errorMessage } from '../errors.ts'
 import { useStoreSelector } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
+import { velaMotion } from '../ui/motion.ts'
 import { vela } from '../vela.ts'
 import { styles } from './engine-picker-styles.ts'
 import { ThinkingPicker } from './thinking-picker.tsx'
-import { levelsFor, ThinkingSlider } from './thinking-slider.tsx'
+import { levelName, levelsFor, ThinkingSlider } from './thinking-slider.tsx'
+
+function splitModelLabel(name: string): { primary: string; provider?: string } {
+  const sep = name.lastIndexOf(' · ')
+  if (sep <= 0 || sep + 3 >= name.length) return { primary: name }
+  return { primary: name.slice(0, sep), provider: name.slice(sep + 3) }
+}
 
 export function EnginePicker({
   label,
@@ -46,12 +61,22 @@ export function EnginePicker({
   triggerRef?: Ref<HTMLButtonElement>
   thinkingRef?: Ref<HTMLButtonElement>
 }) {
+  const reduced = useReducedMotion() ?? false
   const popover = useRef<HTMLDialogElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const listInnerRef = useRef<HTMLDivElement>(null)
   const id = useId()
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState(value)
   const [query, setQuery] = useState('')
+  const [activeIndex, setActiveIndex] = useState(-1)
+  const [hoverRect, setHoverRect] = useState<{
+    top: number
+    height: number
+  } | null>(null)
+  const [listHeight, setListHeight] = useState<number>()
+  const [scrollEdge, setScrollEdge] = useState({ top: true, bottom: true })
   const drafts = useRef(new Map<string, EngineChoice>())
   const refreshDriver = useRef<string | undefined>(undefined)
   const [catalog, setCatalog] = useState<EngineAvailability[]>()
@@ -187,9 +212,60 @@ export function EnginePicker({
     drafts.current.set(driver, draft)
     setDraft(drafts.current.get(next) ?? { driver: next })
     setQuery('')
+    setActiveIndex(-1)
+    setHoverRect(null)
+    setListHeight(undefined)
     setChoices(undefined)
     setError('')
   }
+  const syncScrollEdge = useCallback(() => {
+    const el = listRef.current
+    if (!el) return
+    const top = el.scrollTop <= 2
+    const bottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 2
+    setScrollEdge((prev) =>
+      prev.top === top && prev.bottom === bottom ? prev : { top, bottom },
+    )
+  }, [])
+  useEffect(() => {
+    if (!open || !choices) return
+    const inner = listInnerRef.current
+    if (!inner) return
+    const measure = () => {
+      const next = Math.min(124, Math.max(37, inner.offsetHeight + 8))
+      setListHeight((prev) => (prev === next ? prev : next))
+      syncScrollEdge()
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(inner)
+    return () => observer.disconnect()
+  }, [open, choices, syncScrollEdge])
+  useEffect(() => {
+    if (!open || !choices) return
+    const frame = requestAnimationFrame(() => {
+      listRef.current
+        ?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')
+        ?.scrollIntoView({ block: 'center' })
+      syncScrollEdge()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [open, choices, syncScrollEdge])
+  useEffect(() => {
+    const el = listRef.current
+    if (!el || activeIndex < 0) {
+      setHoverRect(null)
+      return
+    }
+    const target = el.querySelector<HTMLButtonElement>(
+      `[data-model-index="${activeIndex}"]`,
+    )
+    if (!target || target.getAttribute('aria-pressed') === 'true') {
+      setHoverRect(null)
+      return
+    }
+    setHoverRect({ top: target.offsetTop, height: target.offsetHeight })
+  }, [activeIndex])
   const selectModel = (modelId: string) => {
     if (!choices) return
     const nextModel = modelId || undefined
@@ -260,6 +336,9 @@ export function EnginePicker({
             drafts.current.clear()
             setDraft(value)
             setQuery('')
+            setActiveIndex(-1)
+            setHoverRect(null)
+            setListHeight(undefined)
             reload()
           })
         }}
@@ -269,6 +348,7 @@ export function EnginePicker({
       >
         {catalog && visible.length > 1 && (
           <MacSegmented
+            fullWidth
             label="Engine"
             value={driver}
             options={visible.map((e) => ({
@@ -306,11 +386,20 @@ export function EnginePicker({
         ) : null}
         {choices && (
           <>
-            <div className={styles.heading}>Model</div>
+            <div className={styles.heading}>
+              <span>Model</span>
+              {choices.models.length > 0 && (
+                <span className={styles.headingCount}>
+                  {trimmedQuery
+                    ? `${filteredModels.length} / ${choices.models.length}`
+                    : choices.models.length}
+                </span>
+              )}
+            </div>
             {choices.models.length > 0 && (
               <div className={styles.searchWrap}>
                 <Search
-                  size={12}
+                  size={13}
                   className={styles.searchIcon}
                   aria-hidden="true"
                 />
@@ -322,7 +411,10 @@ export function EnginePicker({
                   placeholder="Filter engines or models…"
                   value={query}
                   disabled={saving}
-                  onChange={(event) => setQuery(event.currentTarget.value)}
+                  onChange={(event) => {
+                    setQuery(event.currentTarget.value)
+                    setActiveIndex(-1)
+                  }}
                   onKeyDown={(event) => {
                     if (
                       event.nativeEvent.isComposing ||
@@ -330,66 +422,211 @@ export function EnginePicker({
                     ) {
                       return
                     }
-                    if (event.key === 'Escape' && query) {
+                    if (event.key === 'ArrowDown' && modelRows.length > 0) {
+                      event.preventDefault()
+                      const next = (activeIndex + 1) % modelRows.length
+                      setActiveIndex(next)
+                      listRef.current
+                        ?.querySelector<HTMLButtonElement>(
+                          `[data-model-index="${next}"]`,
+                        )
+                        ?.scrollIntoView({ block: 'nearest' })
+                    } else if (
+                      event.key === 'ArrowUp' &&
+                      modelRows.length > 0
+                    ) {
+                      event.preventDefault()
+                      const next =
+                        activeIndex <= 0
+                          ? modelRows.length - 1
+                          : activeIndex - 1
+                      setActiveIndex(next)
+                      listRef.current
+                        ?.querySelector<HTMLButtonElement>(
+                          `[data-model-index="${next}"]`,
+                        )
+                        ?.scrollIntoView({ block: 'nearest' })
+                    } else if (event.key === 'Escape' && query) {
                       event.preventDefault()
                       event.stopPropagation()
                       setQuery('')
+                      setActiveIndex(-1)
                     } else if (event.key === 'Enter' && modelRows.length > 0) {
                       event.preventDefault()
-                      selectModel(modelRows[0]!.id)
+                      const target =
+                        activeIndex >= 0 && modelRows[activeIndex]
+                          ? modelRows[activeIndex]
+                          : modelRows[0]!
+                      selectModel(target.id)
                     }
                   }}
                 />
-                {query ? (
-                  <button
-                    type="button"
-                    className={styles.searchClear}
-                    aria-label="Clear filter"
-                    onClick={() => {
-                      setQuery('')
-                      searchRef.current?.focus()
-                    }}
-                  >
-                    <X size={12} aria-hidden="true" />
-                  </button>
-                ) : null}
+                <span className={styles.searchClearSlot}>
+                  <AnimatePresence initial={false}>
+                    {query ? (
+                      <motion.button
+                        key="clear"
+                        type="button"
+                        className={styles.searchClear}
+                        aria-label="Clear filter"
+                        initial={
+                          reduced
+                            ? { opacity: 0 }
+                            : { opacity: 0, scale: 0.72, filter: 'blur(2px)' }
+                        }
+                        animate={{
+                          opacity: 1,
+                          scale: 1,
+                          filter: 'blur(0px)',
+                          pointerEvents: 'unset',
+                        }}
+                        exit={
+                          reduced
+                            ? { opacity: 0, transition: velaMotion.instant }
+                            : {
+                                opacity: 0,
+                                scale: 0.72,
+                                filter: 'blur(2px)',
+                                pointerEvents: 'none',
+                                transition: { duration: 0.1 },
+                              }
+                        }
+                        whileTap={reduced ? undefined : { scale: 0.9 }}
+                        transition={
+                          reduced
+                            ? velaMotion.instant
+                            : velaMotion.spring.snappy
+                        }
+                        onClick={() => {
+                          setQuery('')
+                          setActiveIndex(-1)
+                          searchRef.current?.focus()
+                        }}
+                      >
+                        <X size={10} strokeWidth={2.5} aria-hidden="true" />
+                      </motion.button>
+                    ) : null}
+                  </AnimatePresence>
+                </span>
               </div>
             )}
-            {/* biome-ignore lint/a11y/useSemanticElements: Electron clips the last model when a fieldset shrinks in a flex column. */}
-            <div className={styles.list} role="group" aria-label="Model">
-              {modelRows.length > 0 ? (
-                modelRows.map((m) => (
-                  <button
-                    type="button"
-                    key={m.id}
-                    className={styles.option}
-                    disabled={saving}
-                    aria-pressed={(draft.model ?? '') === m.id}
-                    onClick={() => selectModel(m.id)}
-                  >
-                    {m.name}
-                    {(draft.model ?? '') === m.id && <Check size={13} />}
-                  </button>
-                ))
-              ) : (
-                <>
-                  <div className={styles.empty} role="status">
-                    No models match “{query.trim()}”.
-                  </div>
-                  {matchingOtherEngines.map((engine) => (
-                    <button
-                      key={engine.value}
-                      type="button"
-                      className={styles.option}
-                      disabled={saving}
-                      onClick={() => switchDriver(engine.value)}
-                    >
-                      Switch to {engine.label}
-                    </button>
-                  ))}
-                </>
-              )}
-            </div>
+            <motion.div
+              className={styles.listFrame}
+              initial={false}
+              animate={listHeight ? { height: listHeight } : undefined}
+              transition={
+                reduced ? velaMotion.instant : velaMotion.spring.smooth
+              }
+            >
+              {/* biome-ignore lint/a11y/useSemanticElements: Electron clips the last model when a fieldset shrinks in a flex column. */}
+              <div
+                ref={listRef}
+                className={styles.list}
+                role="group"
+                aria-label="Model"
+                data-at-top={scrollEdge.top ? 'true' : undefined}
+                data-at-bottom={scrollEdge.bottom ? 'true' : undefined}
+                onScroll={syncScrollEdge}
+                onPointerLeave={() => setActiveIndex(-1)}
+              >
+                <AnimatePresence>
+                  {hoverRect ? (
+                    <motion.span
+                      key="hover-pill"
+                      aria-hidden="true"
+                      className={styles.hoverPill}
+                      initial={
+                        reduced
+                          ? { opacity: 1 }
+                          : {
+                              opacity: 0,
+                              y: hoverRect.top,
+                              height: hoverRect.height,
+                            }
+                      }
+                      animate={{
+                        opacity: 1,
+                        y: hoverRect.top,
+                        height: hoverRect.height,
+                      }}
+                      exit={{ opacity: 0, transition: { duration: 0.1 } }}
+                      transition={
+                        reduced ? velaMotion.instant : velaMotion.spring.snappy
+                      }
+                    />
+                  ) : null}
+                </AnimatePresence>
+                <div ref={listInnerRef}>
+                  {modelRows.length > 0 ? (
+                    modelRows.map((m, idx) => {
+                      const isSelected = (draft.model ?? '') === m.id
+                      const { primary, provider } = splitModelLabel(m.name)
+                      return (
+                        <button
+                          type="button"
+                          key={m.id}
+                          data-model-index={idx}
+                          className={styles.option}
+                          disabled={saving}
+                          aria-pressed={isSelected}
+                          onPointerEnter={() => setActiveIndex(idx)}
+                          onClick={() => selectModel(m.id)}
+                        >
+                          <span className={styles.optionName}>{primary}</span>
+                          {provider || isSelected ? (
+                            <span className={styles.optionMeta}>
+                              {provider ? (
+                                <>
+                                  <span className="sr-only"> · </span>
+                                  <span className={styles.optionProvider}>
+                                    {provider}
+                                  </span>
+                                </>
+                              ) : null}
+                              {isSelected ? (
+                                <motion.span
+                                  className={styles.optionCheck}
+                                  initial={
+                                    reduced
+                                      ? false
+                                      : { opacity: 0, scale: 0.55 }
+                                  }
+                                  animate={{ opacity: 1, scale: 1 }}
+                                  transition={
+                                    reduced
+                                      ? velaMotion.instant
+                                      : velaMotion.spring.snappy
+                                  }
+                                >
+                                  <Check size={13} aria-hidden="true" />
+                                </motion.span>
+                              ) : null}
+                            </span>
+                          ) : null}
+                        </button>
+                      )
+                    })
+                  ) : (
+                    <>
+                      <div className={styles.empty} role="status">
+                        No models match “{query.trim()}”.
+                      </div>
+                      {matchingOtherEngines.map((engine) => (
+                        <button
+                          key={engine.value}
+                          type="button"
+                          className={styles.option}
+                          disabled={saving}
+                          onClick={() => switchDriver(engine.value)}
+                        >
+                          Switch to {engine.label}
+                        </button>
+                      ))}
+                    </>
+                  )}
+                </div>
+              </div>
+            </motion.div>
             <ThinkingSlider
               key={JSON.stringify([driver, draft.model])}
               levels={levels}
@@ -402,26 +639,32 @@ export function EnginePicker({
           </>
         )}
         <footer>
-          {(catalogError || error || (!restricted && issues.length > 0)) && (
+          <span className={styles.footSummary}>
+            <b>{engineLabel(driver)}</b>
+            {draft.thinkingLevel ? ` · ${levelName(draft.thinkingLevel)}` : ''}
+          </span>
+          <div className={styles.footActions}>
+            {(catalogError || error || (!restricted && issues.length > 0)) && (
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={saving}
+                onClick={() => reload(true)}
+              >
+                Retry
+              </Button>
+            )}
             <Button
               size="sm"
-              variant="secondary"
-              disabled={saving}
-              onClick={() => reload(true)}
+              type="button"
+              disabled={
+                disabled || saving || !available || !choices || missingModel
+              }
+              onClick={() => void choose({ ...draft, driver })}
             >
-              Retry
+              {handoff || 'Apply'}
             </Button>
-          )}
-          <Button
-            size="sm"
-            type="button"
-            disabled={
-              disabled || saving || !available || !choices || missingModel
-            }
-            onClick={() => void choose({ ...draft, driver })}
-          >
-            {handoff || 'Apply'}
-          </Button>
+          </div>
         </footer>
       </dialog>
     </span>

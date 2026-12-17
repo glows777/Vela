@@ -12,7 +12,9 @@ export const styles = {
   running:
     'shadow-[0_1px_2px_rgba(12,30,30,0.04),0_8px_24px_-14px_rgba(12,30,30,0.10),0_0_0_0.5px_var(--vela-border-strong)] dark:shadow-[0_10px_28px_-12px_rgba(0,0,0,0.52),0_0_0_0.5px_rgba(230,242,236,0.16),inset_0_1px_0_rgba(255,255,255,0.045)]',
   dragOver:
-    'shadow-[0_0_0_2.5px_var(--vela-focus-ring),0_8px_24px_-12px_rgba(10,34,36,0.2)] dark:shadow-[0_0_0_2.5px_var(--vela-focus-ring),0_10px_28px_-12px_rgba(0,0,0,0.52)] hc:shadow-[0_0_0_2.5px_var(--vela-accent)]',
+    'shadow-[0_0_0_1.5px_var(--vela-teal),0_8px_24px_-12px_rgba(10,34,36,0.2)] dark:shadow-[0_0_0_1.5px_var(--vela-teal),0_10px_28px_-12px_rgba(0,0,0,0.52)] hc:shadow-[0_0_0_2.5px_var(--vela-accent)]',
+  dropOverlay:
+    'pointer-events-none absolute inset-[5px] z-[5] flex items-center justify-center gap-2 rounded-[14px] border-[1.5px] border-dashed border-teal bg-[color-mix(in_srgb,var(--vela-nav-selected)_62%,var(--vela-paper))] text-[length:var(--vela-text-xs)] font-semibold text-on-nav-selected backdrop-blur-[6px]',
   attachStrip:
     'flex flex-wrap gap-1.5 m-0 pt-2.5 px-3.5 pb-0 max-h-[140px] overflow-y-auto list-none',
   attachChip:
@@ -26,7 +28,7 @@ export const styles = {
     'grid flex-none place-items-center size-4 p-0 border-0 rounded-[var(--vela-radius-round)] bg-transparent text-muted hover:bg-menu-hover hover:text-ink',
   text: 'field-sizing-content w-full min-h-[40px] max-h-48 pt-[13px] px-4 pb-0.5 border-0 bg-transparent text-ink text-[length:var(--vela-chat-text-size)] tracking-[-0.006em] leading-[1.5] overflow-y-auto resize-none outline-none placeholder:text-subtle',
   tools: 'flex flex-wrap items-center gap-1.5 pt-1 pr-[9px] pb-[9px] pl-[9px]',
-  hint: 'min-w-0 -mt-0.5 mx-0 mb-0 px-4 overflow-hidden text-subtle text-[11px] text-center text-ellipsis whitespace-nowrap [&_code]:font-mono [&_code]:text-[11px]',
+  hint: 'block min-w-0 -mt-0.5 mx-0 mb-0 px-4 overflow-hidden text-subtle text-[11px] text-center text-ellipsis whitespace-nowrap [&_code]:font-mono [&_code]:text-[11px]',
   spacer: 'flex-auto',
   actions: 'relative inline-flex flex-none items-center gap-1.5 ml-auto',
   send: 'grid flex-none place-items-center size-7 p-0 border-0 rounded-[var(--vela-radius-round)] bg-button text-on-button transition-[background-color,color] duration-fast ease-standard active:not-disabled:bg-button-active disabled:bg-sidebar-selected disabled:text-canvas',

@@ -167,12 +167,16 @@ export function ThinkingPicker({
               style={{
                 height: 3 + (8 * i) / Math.max(1, all.length - 1),
                 opacity: shown && shown !== 'off' && i <= index ? 1 : 0.28,
+                transform:
+                  shown && shown !== 'off' && i === index
+                    ? 'scaleY(1.12)'
+                    : 'scaleY(1)',
               }}
             />
           ))}
         </span>
         {shown ? levelName(shown) : 'Thinking'}
-        <ChevronDown size={12} aria-hidden="true" />
+        <ChevronDown size={12} aria-hidden="true" className={styles.chevron} />
       </button>
       <dialog
         popover="auto"
