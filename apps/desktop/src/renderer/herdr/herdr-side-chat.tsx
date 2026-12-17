@@ -1,0 +1,559 @@
+/**
+ * Refined Paper & Ink `/btw` & `/side` Side Chat stack for `HerdrChatView`.
+ * Renders folded one-line pills above a single expanded dashed-paper card with
+ * Markdown answer clamping, Copy, Add to message, Cancel, Fold/Close, and inline follow-ups.
+ */
+
+import {
+  ArrowUp,
+  ChevronDown,
+  ChevronRight,
+  CornerDownRight,
+  Loader2,
+  MessageSquarePlus,
+  X,
+} from 'lucide-react'
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
+import { type HerdrTerminal, normalizeHerdrEngine } from '../../shared/herdr.ts'
+import { composerDraft } from '../components/composer-drafts.ts'
+import type { SlashCommandItem } from '../components/slash-commands.ts'
+import { ReplyText } from '../components/streaming-markdown.tsx'
+import { cn } from '../ui/cn.ts'
+import { CopyIcon } from '../ui/copy-icon.tsx'
+import { StatusShimmer } from '../ui/status-shimmer.tsx'
+import { vela } from '../vela.ts'
+import {
+  askNewSideQuestion,
+  askSideFollowUp,
+  cancelSideQuestion,
+  closeSideQuestion,
+  getSideChatCards,
+  MAX_SIDE_CHAT_EXCHANGES,
+  parseBtwQuestion,
+  quoteSideExchanges,
+  type SideChatCard,
+  subscribeSideChatStore,
+  toggleFoldSideQuestion,
+} from './herdr-side-chat-store.ts'
+
+const SIDE_CHAT_ENGINES = new Set(['claude', 'codex', 'agy', 'pi'])
+const CLAMP_CHAR_THRESHOLD = 420
+const CLAMP_LINE_THRESHOLD = 6
+
+export const HERDR_SIDE_CHAT_SLASH_COMMANDS: readonly SlashCommandItem[] = [
+  {
+    name: 'btw',
+    description: 'Ask a read-only side question without interrupting chat',
+    category: 'session',
+    argumentHint: '<question>',
+    takesArgs: true,
+    submitAsPrompt: true,
+    prefixOnly: true,
+  },
+  {
+    name: 'side',
+    description: 'Alias for /btw side question',
+    category: 'session',
+    argumentHint: '<question>',
+    takesArgs: true,
+    submitAsPrompt: true,
+    prefixOnly: true,
+  },
+]
+
+export function isSideChatSupportedTerminal(terminal: HerdrTerminal): boolean {
+  const engine =
+    normalizeHerdrEngine(terminal.status?.app) ??
+    normalizeHerdrEngine(terminal.engine) ??
+    normalizeHerdrEngine(terminal.foreground?.name) ??
+    normalizeHerdrEngine(terminal.argv[0])
+  return Boolean(engine && SIDE_CHAT_ENGINES.has(engine))
+}
+
+export function appendSideChatQuote(address: string, quoted: string): void {
+  const trimmed = quoted.trim()
+  if (!trimmed) return
+  const draft = composerDraft(`herdr:${address}`)
+  const existing = draft.text.trimEnd()
+  draft.write(existing ? `${existing}\n\n${trimmed}\n\n` : `${trimmed}\n\n`)
+}
+
+export function useHerdrSideChat(terminalAddress: string) {
+  const cards = useSyncExternalStore(
+    subscribeSideChatStore,
+    () => getSideChatCards(terminalAddress),
+    () => getSideChatCards(terminalAddress),
+  )
+  const ask = useCallback(
+    (question: string) => askNewSideQuestion(terminalAddress, question),
+    [terminalAddress],
+  )
+  const followUp = useCallback(
+    (cardId: string, question: string) =>
+      askSideFollowUp(terminalAddress, cardId, question),
+    [terminalAddress],
+  )
+  const cancel = useCallback(
+    (cardId: string) => cancelSideQuestion(terminalAddress, cardId),
+    [terminalAddress],
+  )
+  const toggleFold = useCallback(
+    (cardId: string) => toggleFoldSideQuestion(terminalAddress, cardId),
+    [terminalAddress],
+  )
+  const close = useCallback(
+    (cardId: string) => closeSideQuestion(terminalAddress, cardId),
+    [terminalAddress],
+  )
+  return { cards, ask, followUp, cancel, toggleFold, close }
+}
+
+const styles = {
+  stack: 'flex flex-col gap-1.5 mb-2 w-full',
+  pillsRow: 'flex flex-wrap items-center gap-1.5',
+  pill: 'inline-flex items-center gap-1.5 max-w-full h-[26px] px-2.5 border border-dashed border-paper-edge rounded-[var(--vela-radius-pill)] bg-paper text-muted text-[length:var(--vela-text-xs)] hover:bg-menu-hover hover:text-ink transition-colors duration-micro',
+  pillText: 'truncate max-w-[240px]',
+  pillCount:
+    'flex-none px-1 rounded-[var(--vela-radius-pill)] bg-fill-quiet text-subtle font-mono text-[10px]',
+  card: '@container flex flex-col max-h-[45vh] overflow-hidden rounded-paper border border-dashed border-border-strong bg-paper shadow-paper text-ink',
+  header:
+    'flex flex-none items-center justify-between gap-2 px-3 py-1.5 border-b border-b-hairline bg-surface-subtle/60',
+  headerLeft: 'flex items-center gap-1.5 min-w-0 overflow-hidden',
+  headerTitle:
+    'text-[length:var(--vela-text-xs)] font-semibold text-ink truncate whitespace-nowrap',
+  viaBadge:
+    'flex-none px-1.5 py-0.5 rounded-[var(--vela-radius-pill)] bg-fill-quiet text-subtle text-[10.5px] font-medium whitespace-nowrap',
+  headerActions: 'flex flex-none items-center gap-0.5',
+  actionLabel: 'hidden @[340px]:inline',
+  actionBtn:
+    'inline-flex items-center gap-1 h-6 px-1.5 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-muted text-[11.5px] font-medium hover:bg-menu-hover hover:text-ink',
+  iconBtn:
+    'grid place-items-center size-6 p-0 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-muted hover:bg-menu-hover hover:text-ink',
+  body: 'flex flex-1 flex-col gap-2.5 px-3.5 py-2.5 min-h-0 overflow-y-auto',
+  priorTurn:
+    'flex flex-col gap-1 pl-2.5 border-l-2 border-l-hairline text-[length:var(--vela-text-xs)]',
+  priorQuestion: 'm-0 font-medium text-muted',
+  priorAnswer: 'text-ink/85 text-[12.5px] leading-[1.5]',
+  latestWrap: 'flex flex-col gap-1.5',
+  question: 'm-0 text-[length:var(--vela-text-sm)] font-medium text-ink',
+  askingRow:
+    'flex items-center gap-2 text-muted text-[length:var(--vela-text-xs)]',
+  answerBox:
+    'text-[length:var(--vela-text-sm)] leading-[var(--vela-leading-body)] text-ink',
+  answerClamped: 'relative max-h-[10.5em] overflow-hidden',
+  answerFade:
+    'pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-paper to-transparent',
+  moreBtn:
+    'self-start mt-1 p-0 border-0 bg-transparent text-teal text-[length:var(--vela-text-xs)] font-medium hover:underline',
+  errorText:
+    'm-0 text-accent-ink text-[length:var(--vela-text-xs)] leading-[1.45]',
+  cancelledText: 'm-0 text-subtle text-[length:var(--vela-text-xs)]',
+  followForm:
+    'flex flex-none items-center gap-1.5 px-3 py-1.5 border-t border-t-hairline bg-paper',
+  followInput:
+    'flex-1 min-w-0 h-7 px-2.5 border border-hairline rounded-control bg-canvas text-ink placeholder:text-subtle text-[length:var(--vela-text-xs)] focus:outline-none focus:border-teal',
+  followSubmit:
+    'grid flex-none place-items-center size-7 p-0 border-0 rounded-control bg-button text-on-button hover:bg-button-hover disabled:opacity-40',
+} as const
+
+function isAnswerLikelyTall(answer: string): boolean {
+  return (
+    answer.length > CLAMP_CHAR_THRESHOLD ||
+    answer.split('\n').length > CLAMP_LINE_THRESHOLD
+  )
+}
+
+function HerdrSideChatCard({
+  card,
+  onFollowUp,
+  onCancel,
+  onToggleFold,
+  onClose,
+  onAddToMessage,
+}: {
+  card: SideChatCard
+  onFollowUp: (question: string) => void
+  onCancel: () => void
+  onToggleFold: () => void
+  onClose: () => void
+  onAddToMessage: (quoted: string) => void
+}) {
+  const [followText, setFollowText] = useState('')
+  const [expandedForId, setExpandedForId] = useState<string | null>(null)
+  const [overflowForId, setOverflowForId] = useState<string | null>(null)
+  const [copied, setCopied] = useState(false)
+  const answerRef = useRef<HTMLDivElement>(null)
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  )
+
+  const latest = card.exchanges.at(-1)
+  const prior = card.exchanges.slice(0, -1)
+  const asking = card.exchanges.some((ex) => ex.status === 'asking')
+  const latestAnswer = latest?.status === 'answered' ? latest.answer : ''
+  const latestId = latest?.id ?? null
+  const expandedAnswer = Boolean(latestId && expandedForId === latestId)
+  const measuredOverflow = Boolean(latestId && overflowForId === latestId)
+  const hasAnswered = card.exchanges.some(
+    (ex) => ex.status === 'answered' && ex.answer.trim().length > 0,
+  )
+  const canFollowUp =
+    card.thread !== null &&
+    !asking &&
+    card.exchanges.length < MAX_SIDE_CHAT_EXCHANGES
+
+  useEffect(() => {
+    const node = answerRef.current
+    if (!node || !latestAnswer || !latestId) return
+    const measure = () => {
+      const lineHeight =
+        Number.parseFloat(getComputedStyle(node).lineHeight) || 21
+      const maxUnclampedHeight = lineHeight * 6.5
+      setOverflowForId(
+        node.scrollHeight > maxUnclampedHeight + 4 ? latestId : null,
+      )
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [latestId, latestAnswer])
+
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    },
+    [],
+  )
+
+  const canClamp =
+    Boolean(latestAnswer) &&
+    (measuredOverflow || isAnswerLikelyTall(latestAnswer))
+  const clamped = canClamp && !expandedAnswer
+
+  const handleCopy = () => {
+    const copyTarget =
+      latestAnswer ||
+      [...card.exchanges]
+        .reverse()
+        .find((ex) => ex.status === 'answered' && ex.answer.trim())?.answer ||
+      ''
+    if (!copyTarget) return
+    void vela.copyMessageCode(copyTarget).then(
+      () => {
+        setCopied(true)
+        if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+        copyTimerRef.current = setTimeout(() => setCopied(false), 1600)
+      },
+      () => {},
+    )
+  }
+
+  const handleAddToMessage = () => {
+    const quoted = quoteSideExchanges(card.exchanges)
+    if (!quoted) return
+    onAddToMessage(quoted)
+  }
+
+  return (
+    <section
+      className={styles.card}
+      aria-label="Side question"
+      data-side-chat-card={card.id}
+      data-side-chat-via={card.via ?? undefined}
+    >
+      <div className={styles.header}>
+        <div className={styles.headerLeft}>
+          <CornerDownRight
+            size={13}
+            className="flex-none text-teal"
+            aria-hidden="true"
+          />
+          <span className={styles.headerTitle}>Side question</span>
+          {card.via === 'summary' ? (
+            <span className={styles.viaBadge}>via summary</span>
+          ) : null}
+        </div>
+        <div className={styles.headerActions}>
+          {asking ? (
+            <button
+              type="button"
+              className={styles.actionBtn}
+              onClick={onCancel}
+            >
+              Cancel
+            </button>
+          ) : (
+            <>
+              {hasAnswered ? (
+                <>
+                  <button
+                    type="button"
+                    className={styles.actionBtn}
+                    aria-label={copied ? 'Copied answer' : 'Copy answer'}
+                    title="Copy answer"
+                    onClick={handleCopy}
+                  >
+                    <CopyIcon copied={copied} size={12} />
+                    <span className={styles.actionLabel}>
+                      {copied ? 'Copied' : 'Copy'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.actionBtn}
+                    aria-label="Add to message"
+                    title="Insert quoted side question into message composer"
+                    onClick={handleAddToMessage}
+                  >
+                    <MessageSquarePlus size={12} aria-hidden="true" />
+                    <span className={styles.actionLabel}>Add to message</span>
+                  </button>
+                </>
+              ) : null}
+              <button
+                type="button"
+                className={styles.iconBtn}
+                aria-label="Fold side question"
+                title="Fold"
+                onClick={onToggleFold}
+              >
+                <ChevronDown size={14} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className={styles.iconBtn}
+                aria-label="Close side question"
+                title="Close"
+                onClick={onClose}
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      <div className={styles.body}>
+        {prior.map((ex) => (
+          <div key={ex.id} className={styles.priorTurn}>
+            <p className={styles.priorQuestion}>{ex.question}</p>
+            {ex.status === 'answered' ? (
+              <div className={styles.priorAnswer}>
+                <ReplyText text={ex.answer} live={false} />
+              </div>
+            ) : ex.status === 'failed' ? (
+              <p className={styles.errorText}>{ex.error}</p>
+            ) : ex.status === 'cancelled' ? (
+              <p className={styles.cancelledText}>Cancelled.</p>
+            ) : null}
+          </div>
+        ))}
+
+        {latest ? (
+          <div className={styles.latestWrap}>
+            <p className={styles.question}>{latest.question}</p>
+            {latest.status === 'asking' ? (
+              <div className={styles.askingRow} role="status" aria-busy="true">
+                <Loader2
+                  size={13}
+                  className="animate-spin text-teal"
+                  aria-hidden="true"
+                />
+                <StatusShimmer label="Thinking…" active />
+              </div>
+            ) : latest.status === 'answered' ? (
+              <>
+                <div
+                  ref={answerRef}
+                  className={cn(
+                    styles.answerBox,
+                    clamped && styles.answerClamped,
+                  )}
+                >
+                  <ReplyText text={latest.answer} live={false} />
+                  {clamped ? (
+                    <div className={styles.answerFade} aria-hidden="true" />
+                  ) : null}
+                </div>
+                {canClamp ? (
+                  <button
+                    type="button"
+                    className={styles.moreBtn}
+                    onClick={() =>
+                      setExpandedForId((prev) =>
+                        latest?.id && prev === latest.id
+                          ? null
+                          : (latest?.id ?? null),
+                      )
+                    }
+                  >
+                    {expandedAnswer ? 'Show less' : 'Show more'}
+                  </button>
+                ) : null}
+              </>
+            ) : latest.status === 'failed' ? (
+              <p className={styles.errorText} role="alert">
+                {latest.error || 'Side question failed.'}
+              </p>
+            ) : (
+              <p className={styles.cancelledText} role="status">
+                {latest.error || 'Cancelled.'}
+              </p>
+            )}
+          </div>
+        ) : null}
+      </div>
+
+      {canFollowUp ? (
+        <form
+          className={styles.followForm}
+          onSubmit={(event) => {
+            event.preventDefault()
+            const trimmed = followText.trim()
+            if (!trimmed) return
+            setFollowText('')
+            onFollowUp(trimmed)
+          }}
+        >
+          <input
+            type="text"
+            className={styles.followInput}
+            placeholder="Ask a follow-up…"
+            aria-label="Ask a follow-up"
+            value={followText}
+            onChange={(event) => setFollowText(event.target.value)}
+          />
+          <button
+            type="submit"
+            className={styles.followSubmit}
+            aria-label="Send follow-up"
+            disabled={!followText.trim()}
+          >
+            <ArrowUp size={13} strokeWidth={2.4} aria-hidden="true" />
+          </button>
+        </form>
+      ) : null}
+    </section>
+  )
+}
+
+export function HerdrSideChatStack({
+  terminalAddress,
+  onAddToMessage,
+}: {
+  terminalAddress: string
+  onAddToMessage: (quoted: string) => void
+}) {
+  const { cards, followUp, cancel, toggleFold, close } =
+    useHerdrSideChat(terminalAddress)
+  if (cards.length === 0) return null
+
+  const foldedCards = cards.filter((card) => card.folded)
+  const expandedCards = cards.filter((card) => !card.folded)
+
+  return (
+    <div className={styles.stack} data-herdr-side-chat-stack={terminalAddress}>
+      {foldedCards.length > 0 ? (
+        <div className={styles.pillsRow}>
+          {foldedCards.map((card) => {
+            const first = card.exchanges[0]
+            const asking = card.exchanges.some((ex) => ex.status === 'asking')
+            const failed = card.exchanges.at(-1)?.status === 'failed'
+            return (
+              <button
+                key={card.id}
+                type="button"
+                className={styles.pill}
+                data-side-chat-pill={card.id}
+                title={first?.question ?? 'Side question'}
+                onClick={() => toggleFold(card.id)}
+              >
+                {asking ? (
+                  <Loader2
+                    size={11}
+                    className="flex-none animate-spin text-teal"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <CornerDownRight
+                    size={11}
+                    className={cn(
+                      'flex-none',
+                      failed ? 'text-accent-ink' : 'text-teal',
+                    )}
+                    aria-hidden="true"
+                  />
+                )}
+                <span className={styles.pillText}>
+                  {first?.question ?? 'Side question'}
+                </span>
+                {card.exchanges.length > 1 ? (
+                  <span className={styles.pillCount}>
+                    {card.exchanges.length}
+                  </span>
+                ) : null}
+                <ChevronRight
+                  size={12}
+                  className="flex-none opacity-70"
+                  aria-hidden="true"
+                />
+              </button>
+            )
+          })}
+        </div>
+      ) : null}
+
+      {expandedCards.map((card) => (
+        <HerdrSideChatCard
+          key={card.id}
+          card={card}
+          onFollowUp={(question) => followUp(card.id, question)}
+          onCancel={() => cancel(card.id)}
+          onToggleFold={() => toggleFold(card.id)}
+          onClose={() => close(card.id)}
+          onAddToMessage={onAddToMessage}
+        />
+      ))}
+    </div>
+  )
+}
+
+export function HerdrSideChatButton({
+  terminalAddress,
+  className,
+  onFocus,
+}: {
+  terminalAddress: string
+  className: string
+  onFocus: () => void
+}) {
+  const handleClick = () => {
+    const draft = composerDraft(`herdr:${terminalAddress}`)
+    const current = draft.text.trim()
+    if (!current) {
+      draft.write('/btw ')
+    } else if (!parseBtwQuestion(current)) {
+      draft.write(`/btw ${current}`)
+    }
+    onFocus()
+  }
+  return (
+    <button
+      type="button"
+      className={className}
+      aria-label="Side question (/btw)"
+      title="Side question (/btw)"
+      onClick={handleClick}
+    >
+      <CornerDownRight size={15} aria-hidden="true" />
+    </button>
+  )
+}

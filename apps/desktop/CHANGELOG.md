@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added unified GUI `/btw` and `/side` Side Chat for Herdr agent chats (`claude`, `codex`, `pi`, and `agy`), letting users ask read-only side questions and multi-turn follow-ups in collapsible Paper & Ink cards above the Composer without interrupting the main conversation, with main-process-only session resolution, parallel `agy` summary fallback, crash-recovery cleanup, Copy, and `Add to message`.
+
 ## [0.14.1] - 2026-12-17
 
 ### Changed

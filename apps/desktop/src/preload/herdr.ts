@@ -165,5 +165,8 @@ export function createHerdrBridge(): HerdrBridge<Message> {
     },
     getSettings: () => ask({ method: 'getSettings' }),
     saveSettings: (patch) => ask({ method: 'saveSettings', patch }),
+    askSideChat: (input) => ask({ method: 'askSideChat', input }),
+    cancelSideChat: (input) => ask({ method: 'cancelSideChat', input }),
+    closeSideChat: (input) => ask({ method: 'closeSideChat', input }),
   }
 }

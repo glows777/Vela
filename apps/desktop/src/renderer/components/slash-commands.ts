@@ -18,6 +18,8 @@ export type SlashCommandItem = {
   submitAsPrompt?: boolean
   requiresSession?: boolean
   localOnly?: boolean
+  /** When true, only match by command name prefix (never substring or description). */
+  prefixOnly?: boolean
 }
 
 export type SlashCommandContext = {
@@ -255,10 +257,12 @@ export function filterSlashCommands(
   const otherMatches: SlashCommandItem[] = []
   for (const item of commands) {
     const name = item.name.toLowerCase()
-    const desc = item.description.toLowerCase()
     if (name.startsWith(q)) {
       prefixMatches.push(item)
-    } else if (name.includes(q) || desc.includes(q)) {
+    } else if (
+      !item.prefixOnly &&
+      (name.includes(q) || item.description.toLowerCase().includes(q))
+    ) {
       otherMatches.push(item)
     }
   }

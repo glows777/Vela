@@ -377,6 +377,46 @@ export type HerdrSettings = {
   suppressWhenHerdrFrontmost: boolean
 }
 
+export type HerdrSideChatVia = 'fork' | 'native' | 'summary'
+
+export type HerdrSideChatErrorCode =
+  | 'side_question_unsupported'
+  | 'side_question_no_conversation'
+  | 'side_question_busy'
+  | 'side_question_invalid'
+  | 'side_question_gone'
+  | 'side_question_cancelled'
+  | 'side_question_timeout'
+  | 'side_question_failed'
+
+export type HerdrSideChatAskInput = {
+  terminal: string
+  question: string
+  requestId: string
+  thread?: string
+}
+
+export type HerdrSideChatAskResult =
+  | {
+      ok: true
+      answer: string
+      via: HerdrSideChatVia
+      thread: string | null
+    }
+  | {
+      ok: false
+      code: HerdrSideChatErrorCode
+      message: string
+    }
+
+export type HerdrSideChatCancelInput = {
+  requestId: string
+}
+
+export type HerdrSideChatCloseInput = {
+  thread: string
+}
+
 export type HerdrRequest =
   | { method: 'getSnapshot' }
   | { method: 'reconnect' }
@@ -418,6 +458,9 @@ export type HerdrRequest =
   | { method: 'setActiveTerminal'; terminal: string | null }
   | { method: 'getSettings' }
   | { method: 'saveSettings'; patch: Partial<HerdrSettings> }
+  | { method: 'askSideChat'; input: HerdrSideChatAskInput }
+  | { method: 'cancelSideChat'; input: HerdrSideChatCancelInput }
+  | { method: 'closeSideChat'; input: HerdrSideChatCloseInput }
 
 /**
  * Renderer-facing Herdr contract (`window.vela.herdr`).
@@ -485,6 +528,9 @@ export interface HerdrBridge<TMessage = unknown> {
   onNavigateTerminal(listener: (address: string) => void): () => void
   getSettings(): Promise<HerdrSettings>
   saveSettings(patch: Partial<HerdrSettings>): Promise<HerdrSettings>
+  askSideChat(input: HerdrSideChatAskInput): Promise<HerdrSideChatAskResult>
+  cancelSideChat(input: HerdrSideChatCancelInput): Promise<void>
+  closeSideChat(input: HerdrSideChatCloseInput): Promise<void>
 }
 
 const ENGINE_ALIASES: Readonly<Record<string, string>> = {

@@ -11,6 +11,10 @@ import type {
 import type {
   HerdrAttachOptions,
   HerdrRunInput,
+  HerdrSideChatAskInput,
+  HerdrSideChatAskResult,
+  HerdrSideChatCancelInput,
+  HerdrSideChatCloseInput,
   HerdrSnapshot,
   HerdrTerminal,
   HerdrTranscriptState,
@@ -27,6 +31,15 @@ declare global {
       focusCalls: Array<{ terminal: string; focused: boolean }>
       writeCalls: Array<{ terminal: string; data: string }>
       sendCalls: Array<{ terminal: string; text: string }>
+      copiedTexts: string[]
+      sideChatAskCalls: HerdrSideChatAskInput[]
+      sideChatCancelCalls: HerdrSideChatCancelInput[]
+      sideChatCloseCalls: HerdrSideChatCloseInput[]
+      resolvePendingSideChat(
+        requestId: string,
+        result: HerdrSideChatAskResult,
+      ): void
+      setDeferNextSideChat(defer: boolean): void
       emitNavigate(address: string): void
       emitTranscript(state: HerdrTranscriptState<unknown>): void
     }
@@ -296,6 +309,16 @@ export async function verifyHerdrUi(
       const focusCalls: Array<{ terminal: string; focused: boolean }> = []
       const writeCalls: Array<{ terminal: string; data: string }> = []
       const sendCalls: Array<{ terminal: string; text: string }> = []
+      const copiedTexts: string[] = []
+      const sideChatAskCalls: HerdrSideChatAskInput[] = []
+      const sideChatCancelCalls: HerdrSideChatCancelInput[] = []
+      const sideChatCloseCalls: HerdrSideChatCloseInput[] = []
+      const pendingSideChats = new Map<
+        string,
+        (result: HerdrSideChatAskResult) => void
+      >()
+      let deferNextSideChat = false
+      let sideThreadSeq = 0
       let herdrSettings = { suppressWhenHerdrFrontmost: true }
       let nextCreatedId = 50
 
@@ -313,6 +336,22 @@ export async function verifyHerdrUi(
         focusCalls,
         writeCalls,
         sendCalls,
+        copiedTexts,
+        sideChatAskCalls,
+        sideChatCancelCalls,
+        sideChatCloseCalls,
+        resolvePendingSideChat(
+          requestId: string,
+          result: HerdrSideChatAskResult,
+        ) {
+          const resolve = pendingSideChats.get(requestId)
+          if (!resolve) return
+          pendingSideChats.delete(requestId)
+          resolve(result)
+        },
+        setDeferNextSideChat(defer: boolean) {
+          deferNextSideChat = defer
+        },
         emitNavigate(address: string) {
           for (const listener of navigateListeners) listener(address)
         },
@@ -345,8 +384,19 @@ export async function verifyHerdrUi(
         }),
         listEnvironments: async () => [],
         chooseFolder: async () => '/fixture/picked',
+        chooseFiles: async () => [
+          {
+            name: 'note.txt',
+            mimeType: 'text/plain',
+            size: 16,
+            isImage: false,
+            dataBase64: 'aGVsbG8=',
+          },
+        ],
         showContextMenu: async () => null,
-        copyMessageCode: async () => {},
+        copyMessageCode: async (text: string) => {
+          copiedTexts.push(text)
+        },
         onEvent: () => () => {},
         onNavigateSession: () => () => {},
         onOpenSettings: () => () => {},
@@ -600,6 +650,53 @@ export async function verifyHerdrUi(
             herdrSettings = { ...herdrSettings, ...patch }
             return herdrSettings
           },
+          askSideChat: async (input) => {
+            sideChatAskCalls.push(input)
+            if (deferNextSideChat) {
+              deferNextSideChat = false
+              return new Promise<HerdrSideChatAskResult>((resolve) => {
+                pendingSideChats.set(input.requestId, resolve)
+              })
+            }
+            const thread = input.thread ?? `side-thread-${++sideThreadSeq}`
+            if (input.question.includes('summary check')) {
+              return {
+                ok: true,
+                answer: 'Answered from **summary** context.',
+                via: 'summary',
+                thread,
+              }
+            }
+            if (input.thread) {
+              return {
+                ok: true,
+                answer: `Follow-up answer for: ${input.question}`,
+                via: 'fork',
+                thread,
+              }
+            }
+            return {
+              ok: true,
+              answer: 'The mutex in `auth/refresh.ts` guards token refreshes.',
+              via: 'fork',
+              thread,
+            }
+          },
+          cancelSideChat: async (input) => {
+            sideChatCancelCalls.push(input)
+            const resolve = pendingSideChats.get(input.requestId)
+            if (resolve) {
+              pendingSideChats.delete(input.requestId)
+              resolve({
+                ok: false,
+                code: 'side_question_cancelled',
+                message: 'Side question cancelled.',
+              })
+            }
+          },
+          closeSideChat: async (input) => {
+            sideChatCloseCalls.push(input)
+          },
         },
       }
       window.vela = { ...window.vela, ...bridge } as DesktopBridge
@@ -745,6 +842,169 @@ export async function verifyHerdrUi(
     expect(
       await page.evaluate(() => window.__herdrUiTest?.openInHerdrCalls),
     ).toEqual(['buildbox/t10'])
+
+    // 3b. Unified GUI /btw & /side Side Chat on buildbox/t10 (toolbar prefill, interception, follow-up, copy, add-to-message, folding, /compact passthrough, cancel, close, narrow + Light/Dark).
+    const t10Composer = page.getByRole('textbox', {
+      name: 'Message Fix OAuth refresh race',
+      exact: true,
+    })
+    await page.getByRole('button', { name: 'Side question (/btw)' }).click()
+    expect(await t10Composer.inputValue()).toBe('/btw ')
+    await page.waitForFunction(
+      () =>
+        document.activeElement?.getAttribute('aria-label') ===
+        'Message Fix OAuth refresh race',
+    )
+    // Clicking the toolbar button again when a /btw question is already typed preserves it
+    await t10Composer.fill('/btw keep this draft')
+    await page.getByRole('button', { name: 'Side question (/btw)' }).click()
+    expect(await t10Composer.inputValue()).toBe('/btw keep this draft')
+    await t10Composer.fill('/btw ')
+
+    // Empty /btw shows clean notice and never sends to terminal.send or askSideChat
+    await t10Composer.press('Enter')
+    await page
+      .getByRole('alert')
+      .filter({ hasText: /Type a question after \/btw/ })
+      .waitFor()
+    expect(
+      await page.evaluate(() => window.__herdrUiTest?.sendCalls.length ?? 0),
+    ).toBe(0)
+    expect(
+      await page.evaluate(
+        () => window.__herdrUiTest?.sideChatAskCalls.length ?? 0,
+      ),
+    ).toBe(0)
+
+    // Attachment + /btw shows attachment rejection notice and never calls send or askSideChat
+    await page.getByRole('button', { name: 'Attach image or file' }).click()
+    await page.getByText('note.txt', { exact: true }).waitFor()
+    await t10Composer.fill('/btw check attached')
+    await t10Composer.press('Enter')
+    await page
+      .getByRole('alert')
+      .filter({ hasText: /Side questions do not support file attachments\./ })
+      .waitFor()
+    expect(
+      await page.evaluate(() => window.__herdrUiTest?.sendCalls.length ?? 0),
+    ).toBe(0)
+    await page.getByRole('button', { name: 'Remove note.txt' }).click()
+
+    // /btw question is intercepted: zero terminal.send, zero optimistic main bubble, card renders answer + follow-up
+    await t10Composer.fill('/btw What mutex protects OAuth refresh?')
+    await t10Composer.press('Enter')
+    const sideCard = page.getByRole('region', { name: 'Side question' })
+    await sideCard.waitFor()
+    await sideCard
+      .getByText('The mutex in auth/refresh.ts guards token refreshes.')
+      .waitFor()
+    expect(
+      await page.evaluate(() => window.__herdrUiTest?.sendCalls.length ?? 0),
+    ).toBe(0)
+    expect(await t10Composer.inputValue()).toBe('')
+
+    // Multi-turn follow-up inside the side chat card
+    const followInput = sideCard.getByRole('textbox', {
+      name: 'Ask a follow-up',
+      exact: true,
+    })
+    await followInput.fill('Does it timeout?')
+    await sideCard.getByRole('button', { name: 'Send follow-up' }).click()
+    await sideCard.getByText('Follow-up answer for: Does it timeout?').waitFor()
+
+    // Copy & Add to message actions
+    await sideCard.getByRole('button', { name: 'Copy answer' }).click()
+    await sideCard.getByRole('button', { name: 'Copied answer' }).waitFor()
+    expect(
+      await page.evaluate(() => window.__herdrUiTest?.copiedTexts),
+    ).toEqual(['Follow-up answer for: Does it timeout?'])
+
+    await sideCard.getByRole('button', { name: 'Add to message' }).click()
+    expect(await t10Composer.inputValue()).toContain(
+      '> **Side question:** What mutex protects OAuth refresh?',
+    )
+    expect(await t10Composer.inputValue()).toContain(
+      '> Follow-up answer for: Does it timeout?',
+    )
+
+    // /side alias opens a 2nd card (via summary) and folds the 1st card into a pill chip
+    await t10Composer.fill('/side Run a summary check')
+    await t10Composer.press('Enter')
+    await page.locator('[data-side-chat-pill]').first().waitFor()
+    await sideCard.getByText('via summary', { exact: true }).waitFor()
+    await sideCard.getByText('Answered from summary context.').waitFor()
+
+    // Verify clean rendering at narrow 800x600 with Changes drawer open (252px card): zero horizontal overflow AND zero header text/button overlap
+    await page.setViewportSize({ width: 800, height: 600 })
+    await page.getByRole('button', { name: 'Changes', exact: true }).click()
+    await page.getByRole('complementary', { name: 'Changes drawer' }).waitFor()
+    await settleFrames(page)
+    await captureThemePair(page, shotDir, 'side-chat-narrow')
+    const narrowSideCheck = await page.evaluate(() => {
+      const main = document.querySelector('main')
+      const card = document.querySelector('[data-side-chat-card]')
+      if (!main || !card) return { overflow: 999, headerOverlap: 999 }
+      const overflow = Math.max(
+        0,
+        Math.ceil(
+          card.getBoundingClientRect().right -
+            main.getBoundingClientRect().right,
+        ),
+      )
+      const header = card.firstElementChild
+      const left = header?.children[0]
+      const right = header?.children[1]
+      if (!left || !right) return { overflow, headerOverlap: 999 }
+      const headerOverlap = Math.max(
+        0,
+        Math.ceil(
+          left.getBoundingClientRect().right -
+            right.getBoundingClientRect().left,
+        ),
+      )
+      return { overflow, headerOverlap }
+    })
+    expect(narrowSideCheck).toEqual({ overflow: 0, headerOverlap: 0 })
+    await page
+      .getByRole('button', { name: 'Close drawer', exact: true })
+      .click()
+    await page.setViewportSize({ width: 1280, height: 800 })
+
+    // Unfolding the 1st pill re-expands card 1 and folds card 2
+    await page.locator('[data-side-chat-pill]').first().click()
+    await sideCard.getByText('Follow-up answer for: Does it timeout?').waitFor()
+
+    // Agent slash command /compact STILL passes straight through to terminal.send!
+    await t10Composer.fill('/compact')
+    await t10Composer.press('Enter')
+    expect(await page.evaluate(() => window.__herdrUiTest?.sendCalls)).toEqual([
+      { terminal: 'buildbox/t10', text: '/compact' },
+    ])
+
+    // Deferred /btw request can be cancelled mid-flight and closed cleanly
+    await page.evaluate(() => window.__herdrUiTest?.setDeferNextSideChat(true))
+    await t10Composer.fill('/btw Long running check')
+    await t10Composer.press('Enter')
+    await sideCard.getByText('Thinking…', { exact: true }).waitFor()
+    await sideCard.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await sideCard.getByText('Cancelled.', { exact: true }).waitFor()
+    expect(
+      await page.evaluate(
+        () => window.__herdrUiTest?.sideChatCancelCalls.length ?? 0,
+      ),
+    ).toBe(1)
+
+    // Close expanded card and remaining folded cards
+    await sideCard.getByRole('button', { name: 'Close side question' }).click()
+    while ((await page.locator('[data-side-chat-pill]').count()) > 0) {
+      await page.locator('[data-side-chat-pill]').first().click()
+      await page.getByRole('button', { name: 'Close side question' }).click()
+    }
+    expect(
+      await page.evaluate(
+        () => window.__herdrUiTest?.sideChatCloseCalls.length ?? 0,
+      ),
+    ).toBe(2)
 
     // 4. Clicking footer Herdr row opens Settings > Herdr.
     await sidebar.getByRole('button', { name: /Herdr.*2 hosts · 6/ }).click()

@@ -32,6 +32,13 @@ export type WatchEntry = {
   lastBindingSig: string
 }
 
+export type ResolvedActiveBinding = {
+  terminal: HerdrTerminal
+  binding: SessionBinding
+  homeDir: string
+  agyDataDir?: string
+}
+
 export function toBindingTerminal(terminal: HerdrTerminal): BindingTerminal {
   return {
     address: terminal.address,

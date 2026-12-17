@@ -37,6 +37,7 @@ import {
   createClientIO,
   needsStartupPoll,
   persistAutoSessionLabel,
+  type ResolvedActiveBinding,
   stateSignature,
   syncLocalWatcher,
   terminalBindingSignature,
@@ -293,6 +294,32 @@ export class HerdrTranscriptService {
     const terminal = this.findTerminal(address)
     if (!terminal) return []
     return listCandidates(toBindingTerminal(terminal), this.io)
+  }
+
+  async resolveActiveBinding(
+    address: string,
+  ): Promise<ResolvedActiveBinding | null> {
+    if (this.disposed) return null
+    const terminal = this.findTerminal(address)
+    if (!terminal) return null
+    const cached = this.cache.get(address)
+    const reuse =
+      cached?.binding.kind === 'file' &&
+      cached.bindingSig === terminalBindingSignature(terminal) &&
+      cached.manualKey === this.manualBindingKey(address)
+    const binding = reuse
+      ? cached.binding
+      : await resolveSessionBinding({
+          terminal: toBindingTerminal(terminal),
+          io: this.io,
+          manual: this.manualBindings.get(address) ?? null,
+        })
+    return {
+      terminal,
+      binding,
+      homeDir: this.io.homeDir,
+      ...(this.io.agyDataDir ? { agyDataDir: this.io.agyDataDir } : {}),
+    }
   }
 
   async bindTranscript(

@@ -30,6 +30,7 @@ import {
 import { SeenTracker } from './labels.ts'
 import { HerdrNotificationController } from './notifications.ts'
 import { loadHerdrSettings, saveHerdrSettings } from './preferences.ts'
+import { HerdrSideChatService } from './side-chat.ts'
 import {
   HerdrTranscriptService,
   type VelaMessagesFetcher,
@@ -69,6 +70,13 @@ export function setupHerdrIpc(
     client,
     fetchVelaMessages: extras?.fetchVelaMessages,
   })
+  const sideChatService = new HerdrSideChatService({
+    client,
+    resolveActiveBinding: (address) =>
+      transcriptService.resolveActiveBinding(address),
+    userDataDir: extras?.userDataDir,
+  })
+  void sideChatService.sweepStale('local').catch(() => {})
   let settings: HerdrSettings = loadHerdrSettings(extras?.userDataDir)
   const sendNavigateTerminal = (address: string) => {
     const win = extras?.onShowWindow?.()
@@ -123,6 +131,7 @@ export function setupHerdrIpc(
       settings = saveHerdrSettings(patch, extras?.userDataDir)
       return settings
     },
+    sideChatService,
   }
   const hookedSenders = new Set<number>()
   let knownAddresses = new Set<string>()
@@ -171,7 +180,16 @@ export function setupHerdrIpc(
 
   const unsubscribeTranscript = transcriptService.onUpdate(broadcastTranscript)
 
+  let lastConnection = client.getSnapshot().connection
+  if (lastConnection === 'connected') {
+    void sideChatService.sweepStale('remote').catch(() => {})
+  }
   const unsubscribe = client.subscribe((snapshot) => {
+    const prevConnection = lastConnection
+    lastConnection = snapshot.connection
+    if (snapshot.connection === 'connected' && prevConnection !== 'connected') {
+      void sideChatService.sweepStale('remote').catch(() => {})
+    }
     const nextAddresses = new Set<string>()
     for (const terminal of snapshot.terminals) {
       nextAddresses.add(terminal.address)
@@ -249,6 +267,7 @@ export function setupHerdrIpc(
       unsubscribe()
       unsubscribeTranscript()
       notificationController.dispose()
+      sideChatService.dispose()
       transcriptService.dispose()
       registry.closeAll()
       ipcMain.removeHandler(HERDR_REQUEST)
