@@ -14,9 +14,31 @@ import {
   readSync,
 } from 'node:fs'
 import path from 'node:path'
+import type {
+  HerdrSideChatAskResult,
+  HerdrSideChatErrorCode,
+  HerdrSideChatVia,
+} from '../../shared/herdr.ts'
 import type { HerdrClient } from './client.ts'
-import { readLocalFileNoFollow } from './parsers/normalize.ts'
-import { REMOTE_PI_SCRATCH_RE } from './side-chat-cleanup.ts'
+import {
+  type CleanupExecFn,
+  REMOTE_PI_SCRATCH_RE,
+} from './side-chat-cleanup.ts'
+import {
+  buildClaudeEnv,
+  buildClaudeResumeArgv,
+  buildCodexEnv,
+  buildCodexResumeArgv,
+  buildFollowUpSideQuestionPrompt,
+  buildLocalSpawnPath,
+  buildPiEnv,
+  buildPiResumeArgv,
+  clampSideAnswer,
+  parseClaudeOutput,
+  parseCodexOutput,
+  parsePiOutput,
+  type SideChatExchangeSummary,
+} from './side-chat-engines.ts'
 
 const LOCAL_MAX_STDOUT_BYTES = 16 * 1024 * 1024
 const LOCAL_MAX_STDERR_BYTES = 1 * 1024 * 1024
@@ -82,6 +104,41 @@ export function sleepAbortable(
   })
 }
 
+function readLocalHeadNoFollow(
+  filePath: string,
+  maxBytes: number,
+): string | null {
+  if (!filePath || filePath.includes('\0')) return null
+  const flags =
+    constants.O_RDONLY |
+    (constants.O_NOFOLLOW ?? 0) |
+    (constants.O_NONBLOCK ?? 0)
+  let fd: number
+  try {
+    fd = openSync(filePath, flags)
+  } catch {
+    return null
+  }
+  try {
+    const info = fstatSync(fd)
+    if (!info.isFile()) return null
+    const toRead = Math.min(info.size, maxBytes)
+    if (toRead <= 0) return ''
+    const buf = Buffer.allocUnsafe(toRead)
+    let offset = 0
+    while (offset < toRead) {
+      const n = readSync(fd, buf, offset, toRead - offset, offset)
+      if (n <= 0) break
+      offset += n
+    }
+    return buf.subarray(0, offset).toString('utf8')
+  } catch {
+    return null
+  } finally {
+    closeSync(fd)
+  }
+}
+
 function readLocalTailNoFollow(
   filePath: string,
   maxBytes: number,
@@ -126,6 +183,7 @@ function readLocalTailNoFollow(
 export function spawnLocalSideCommand(
   input: LocalSpawnInput,
   resolveBin: (command: string) => string | null,
+  homeDir?: string,
 ): Promise<CommandRunResult> {
   if (input.signal.aborted) {
     return Promise.resolve({
@@ -158,13 +216,9 @@ export function spawnLocalSideCommand(
   }
 
   return new Promise((resolve) => {
-    const binDir = path.dirname(binary)
-    const basePath = process.env.PATH ?? ''
-    const nextPath = basePath.split(path.delimiter).includes(binDir)
-      ? basePath
-      : basePath
-        ? `${binDir}${path.delimiter}${basePath}`
-        : binDir
+    const nextPath = buildLocalSpawnPath(binary, {
+      ...(homeDir ? { homeDir } : {}),
+    })
     const child = spawn(binary, input.argv.slice(1), {
       cwd: input.cwd,
       env: { ...process.env, ...input.env, PATH: nextPath },
@@ -334,13 +388,38 @@ export function createSideChatCommandRunner(
   }
 }
 
+export function createSideChatCleanupExec(
+  client: HerdrSideChatClient,
+  runLocalFn: (input: LocalSpawnInput) => Promise<CommandRunResult>,
+): CleanupExecFn {
+  return async (input) => {
+    const timeoutMs = input.timeoutMs ?? 15_000
+    if (input.machine === null) {
+      const res = await runLocalFn({
+        argv: input.argv,
+        env: input.env,
+        timeoutMs,
+        signal: new AbortController().signal,
+      })
+      return { code: res.code, stderr: res.stderr }
+    }
+    const res = await client.machineExec({
+      on: input.machine,
+      argv: input.argv,
+      ...(input.env ? { env: input.env } : {}),
+      timeout: Math.max(1, Math.ceil(timeoutMs / 1000)),
+    })
+    return { code: res.code, stderr: res.stderr }
+  }
+}
+
 export function createSideChatFileReader(
   client: HerdrSideChatClient,
 ): SideChatFileReader {
   return async (machine, filePath, mode) => {
     if (machine === null) {
       return mode === 'head'
-        ? readLocalFileNoFollow(filePath, LOCAL_CLAUDE_HEAD_BYTES)
+        ? readLocalHeadNoFollow(filePath, LOCAL_CLAUDE_HEAD_BYTES)
         : readLocalTailNoFollow(filePath, LOCAL_AGY_TAIL_BYTES)
     }
     if (mode === 'head') {
@@ -439,4 +518,122 @@ export function agyFullLogPath(
   return machine === null
     ? path.join(agyRoot, 'brain', sessionId, AGY_FULL_LOG_SUFFIX)
     : `${agyRoot}/brain/${sessionId}/${AGY_FULL_LOG_SUFFIX}`
+}
+
+export function localEnvVar(
+  machine: string | null,
+  name: string,
+): string | undefined {
+  return machine === null ? process.env[name]?.trim() || undefined : undefined
+}
+
+export function sideChatFail(
+  code: HerdrSideChatErrorCode,
+  message: string,
+): HerdrSideChatAskResult {
+  return { ok: false, code, message }
+}
+
+export function checkSideChatRunOutcome(
+  res: CommandRunResult,
+  parsed: { ok: true; answer: string } | { ok: false; message: string },
+  label: string,
+): HerdrSideChatAskResult | null {
+  if (res.aborted) {
+    return sideChatFail('side_question_cancelled', 'Side question cancelled.')
+  }
+  if (res.timedOut) {
+    return sideChatFail('side_question_timeout', 'Side question timed out.')
+  }
+  if (!parsed.ok || res.code !== 0) {
+    return sideChatFail(
+      'side_question_failed',
+      !parsed.ok ? parsed.message : res.stderr.trim() || `${label} failed.`,
+    )
+  }
+  return null
+}
+
+export async function runForkFollowUpTurn(
+  runCommand: SideChatCommandRunner,
+  thread: {
+    id: string
+    machine: string | null
+    engine: 'claude' | 'codex' | 'pi'
+    parentSessionId: string
+    cwd: string
+    via: HerdrSideChatVia
+    copyId: string
+    copyFile?: string
+    scratchDir?: string
+    exchanges: SideChatExchangeSummary[]
+  },
+  question: string,
+  deadlineMs: number,
+  signal: AbortSignal,
+): Promise<HerdrSideChatAskResult> {
+  if (thread.engine === 'pi' && (!thread.copyFile || !thread.scratchDir)) {
+    return sideChatFail(
+      'side_question_gone',
+      'That pi side conversation is no longer available.',
+    )
+  }
+  const argv =
+    thread.engine === 'claude'
+      ? buildClaudeResumeArgv(thread.copyId)
+      : thread.engine === 'codex'
+        ? buildCodexResumeArgv(thread.copyId)
+        : buildPiResumeArgv(thread.copyFile!, thread.scratchDir!)
+  const env =
+    thread.engine === 'claude'
+      ? buildClaudeEnv(localEnvVar(thread.machine, 'CLAUDE_CONFIG_DIR'))
+      : thread.engine === 'codex'
+        ? buildCodexEnv(localEnvVar(thread.machine, 'CODEX_HOME'))
+        : buildPiEnv(localEnvVar(thread.machine, 'PI_CODING_AGENT_DIR'))
+
+  const res = await runCommand({
+    machine: thread.machine,
+    argv,
+    cwd: thread.cwd,
+    env,
+    stdin: buildFollowUpSideQuestionPrompt(question),
+    timeoutMs: Math.max(1_000, deadlineMs - Date.now()),
+    signal,
+  })
+  const parsed =
+    thread.engine === 'claude'
+      ? parseClaudeOutput(res.stdout)
+      : thread.engine === 'codex'
+        ? parseCodexOutput(res.stdout, thread.parentSessionId)
+        : parsePiOutput(res.stdout)
+  const err = checkSideChatRunOutcome(res, parsed, `${thread.engine} follow-up`)
+  if (err || !parsed.ok) {
+    return err ?? sideChatFail('side_question_failed', 'Side follow-up failed.')
+  }
+  const answer = clampSideAnswer(parsed.answer)
+  thread.exchanges.push({ question, answer })
+  return { ok: true, answer, via: thread.via, thread: thread.id }
+}
+
+export function createKeyedLock(): <T>(
+  key: string,
+  fn: () => Promise<T>,
+) => Promise<T> {
+  const locks = new Map<string, Promise<void>>()
+  return async <T>(key: string, fn: () => Promise<T>): Promise<T> => {
+    const prev = locks.get(key) ?? Promise.resolve()
+    let release!: () => void
+    const next = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const queued = prev.then(() => next)
+    locks.set(key, queued)
+    await prev
+    try {
+      return await fn()
+    } finally {
+      release()
+      if (locks.get(key) === queued) locks.delete(key)
+    }
+  }
 }

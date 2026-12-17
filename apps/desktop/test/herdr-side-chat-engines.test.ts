@@ -24,6 +24,7 @@ import {
   buildCodexForkArgv,
   buildCodexResumeArgv,
   buildFollowUpSideQuestionPrompt,
+  buildLocalSpawnPath,
   buildPiEnv,
   buildPiForkArgv,
   buildPiResumeArgv,
@@ -45,6 +46,11 @@ import {
 import { filterSlashCommands } from '../src/renderer/components/slash-commands.ts'
 import { HERDR_SIDE_CHAT_SLASH_COMMANDS } from '../src/renderer/herdr/herdr-side-chat.tsx'
 import {
+  askNewSideQuestion,
+  askSideFollowUp,
+  cancelSideQuestion,
+  closeSideQuestion,
+  getSideChatCards,
   parseBtwQuestion,
   quoteSideExchanges,
   trySubmitSideChat,
@@ -222,6 +228,39 @@ describe('Herdr side-chat prompts & engine argv builders', () => {
         parentId,
       ),
     ).toEqual({ ok: false, message: 'Quota hit', threadId: forkId })
+
+    // Ignores transient reconnect error when turn completes with an answer
+    expect(
+      parseCodexOutput(
+        [
+          JSON.stringify({ type: 'thread.started', thread_id: forkId }),
+          JSON.stringify({ type: 'error', message: 'Reconnecting...' }),
+          JSON.stringify({
+            type: 'item.completed',
+            item: { type: 'agent_message', text: 'Recovered answer' },
+          }),
+          JSON.stringify({ type: 'turn.completed' }),
+        ].join('\n'),
+        parentId,
+      ),
+    ).toEqual({ ok: true, answer: 'Recovered answer', threadId: forkId })
+
+    // Rejects case-insensitive parentSessionId collision
+    expect(
+      parseCodexOutput(
+        [
+          JSON.stringify({
+            type: 'thread.started',
+            thread_id: parentId.toUpperCase(),
+          }),
+          JSON.stringify({
+            type: 'item.completed',
+            item: { type: 'agent_message', text: 'Ok' },
+          }),
+        ].join('\n'),
+        parentId.toLowerCase(),
+      ),
+    ).toEqual({ ok: true, answer: 'Ok', threadId: null })
   })
 
   test('pi argv omits trailing "-" and enforces --no-mcp --offline and remote "~/" path', () => {
@@ -318,6 +357,23 @@ describe('Herdr side-chat prompts & engine argv builders', () => {
       },
     })
     expect(parsePiOutput(piErr)).toEqual({ ok: false, message: 'Auth expired' })
+
+    // Trailing error after earlier text must fail instead of returning stale earlier text
+    const piTrailingErr = [
+      JSON.stringify({
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          stopReason: 'stop',
+          content: [{ type: 'text', text: 'Earlier text' }],
+        },
+      }),
+      piErr,
+    ].join('\n')
+    expect(parsePiOutput(piTrailingErr)).toEqual({
+      ok: false,
+      message: 'Auth expired',
+    })
   })
 
   test('agy pbtxt, print argv/output, final answer extraction, and summary builder', () => {
@@ -457,6 +513,18 @@ describe('Herdr side-chat prompts & engine argv builders', () => {
       isExecutable: (p) => p === '/fixture/home/.local/bin/pi',
     })
     expect(fallback).toBe('/fixture/home/.local/bin/pi')
+
+    // buildLocalSpawnPath preserves loginPath and standard install dirs for node shims
+    const spawnPath = buildLocalSpawnPath('/custom/pnpm/pi', {
+      homeDir: '/fixture/home',
+      env: { PATH: '/usr/bin' },
+      loginPath: '/opt/homebrew/bin:/custom/node/bin',
+    })
+    const segments = spawnPath.split(path.delimiter)
+    expect(segments[0]).toBe('/custom/pnpm')
+    expect(segments).toContain('/opt/homebrew/bin')
+    expect(segments).toContain('/custom/node/bin')
+    expect(segments).toContain('/fixture/home/.local/bin')
   })
 })
 
@@ -584,17 +652,91 @@ describe('Herdr side-chat ownership proof & ledger', () => {
       }).ok,
     ).toBe(false)
 
-    // Remote Claude projectDir traversal rejected
+    // Remote Claude projectDir traversal rejected (including exact . and .. segments)
+    for (const badDir of [
+      '.claude/projects/../sessions',
+      '.claude/projects/..',
+      '.claude/projects/.',
+    ]) {
+      expect(
+        verifyCleanupOwnership({
+          kind: 'claude',
+          id: copyId,
+          parentSessionId: parentId,
+          machine: 'box',
+          projectDir: badDir,
+          sinceMs: now,
+        }).ok,
+      ).toBe(false)
+    }
+
+    // Case-insensitive parentSessionId collision rejected
     expect(
-      verifyCleanupOwnership({
-        kind: 'claude',
-        id: copyId,
-        parentSessionId: parentId,
-        machine: 'box',
-        projectDir: '.claude/projects/../sessions',
-        sinceMs: now,
-      }).ok,
+      verifyCleanupOwnership(
+        {
+          kind: 'claude',
+          id: parentId.toUpperCase(),
+          parentSessionId: parentId.toLowerCase(),
+          machine: null,
+          projectDir: claudeProj,
+          sinceMs: now,
+        },
+        { homeDir: home, tmpDir: tmp },
+      ).ok,
     ).toBe(false)
+
+    // Local Codex rollout > 24h old (3 days ago) is discovered via sinceMs date dir & fallback walk
+    const oldSinceMs = now - 3 * 24 * 60 * 60_000
+    const oldDate = new Date(oldSinceMs)
+    const oldCodexDir = path.join(
+      home,
+      '.codex',
+      'sessions',
+      String(oldDate.getUTCFullYear()),
+      String(oldDate.getUTCMonth() + 1).padStart(2, '0'),
+      String(oldDate.getUTCDate()).padStart(2, '0'),
+    )
+    mkdirSync(oldCodexDir, { recursive: true })
+    const oldCodexId = '44444444-4444-4444-8444-444444444444'
+    const oldRollout = path.join(
+      oldCodexDir,
+      `rollout-2026-old-${oldCodexId}.jsonl`,
+    )
+    writeFileSync(oldRollout, '{}\n')
+    expect(
+      verifyCleanupOwnership(
+        {
+          kind: 'codex',
+          id: oldCodexId,
+          parentSessionId: parentId,
+          machine: null,
+          sinceMs: oldSinceMs,
+        },
+        { homeDir: home, tmpDir: tmp },
+      ),
+    ).toEqual({ ok: true, targets: [oldRollout] })
+
+    // Even a rollout under a much older date dir is discovered via bounded fallback walk
+    const ancientDir = path.join(home, '.codex', 'sessions', '2025', '01', '02')
+    mkdirSync(ancientDir, { recursive: true })
+    const ancientId = '55555555-5555-4555-8555-555555555555'
+    const ancientRollout = path.join(
+      ancientDir,
+      `rollout-2025-${ancientId}.jsonl`,
+    )
+    writeFileSync(ancientRollout, '{}\n')
+    expect(
+      verifyCleanupOwnership(
+        {
+          kind: 'codex',
+          id: ancientId,
+          parentSessionId: parentId,
+          machine: null,
+          sinceMs: oldSinceMs,
+        },
+        { homeDir: home, tmpDir: tmp },
+      ),
+    ).toEqual({ ok: true, targets: [ancientRollout] })
   })
 
   test('SideChatLedger persists atomically and removes only on explicit remove()', () => {
@@ -719,6 +861,73 @@ describe('Herdr side-chat renderer helpers & slash command filtering', () => {
       expect(
         filterSlashCommands(HERDR_SIDE_CHAT_SLASH_COMMANDS, agentCmd),
       ).toEqual([])
+    }
+  })
+
+  test('cancelling follow-up turn 2 does NOT close the live card thread when main settles with same thread', async () => {
+    const closeCalls: string[] = []
+    let resolveFollowUp!: (result: {
+      ok: true
+      answer: string
+      via: 'fork'
+      thread: string
+    }) => void
+    const prevWindow = (globalThis as { window?: unknown }).window
+    ;(globalThis as { window?: unknown }).window = {
+      vela: {
+        herdr: {
+          askSideChat: async (input: { thread?: string }) => {
+            if (!input.thread) {
+              return {
+                ok: true as const,
+                answer: 'First answer',
+                via: 'fork' as const,
+                thread: 'side-live-1',
+              }
+            }
+            return new Promise((resolve) => {
+              resolveFollowUp = resolve
+            })
+          },
+          cancelSideChat: async () => {},
+          closeSideChat: async (input: { thread: string }) => {
+            closeCalls.push(input.thread)
+          },
+        },
+      },
+    }
+
+    try {
+      const addr = 'term-cancel-followup-test'
+      askNewSideQuestion(addr, 'Turn 1')
+      await Bun.sleep(10)
+      const card = getSideChatCards(addr)[0]!
+      expect(card.thread).toBe('side-live-1')
+
+      askSideFollowUp(addr, card.id, 'Turn 2')
+      cancelSideQuestion(addr, card.id)
+      // Main settles right as user clicked Cancel, returning the card's own live thread ID
+      resolveFollowUp({
+        ok: true,
+        answer: 'Late turn 2',
+        via: 'fork',
+        thread: 'side-live-1',
+      })
+      await Bun.sleep(10)
+
+      expect(closeCalls).toEqual([])
+      expect(getSideChatCards(addr)[0]?.thread).toBe('side-live-1')
+
+      // Explicit close still closes the backend thread once
+      closeSideQuestion(addr, card.id)
+      await Bun.sleep(5)
+      expect(closeCalls).toEqual(['side-live-1'])
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window
+      } else {
+        ;(globalThis as { window?: unknown }).window = prevWindow
+      }
     }
   })
 })

@@ -11,7 +11,6 @@ import path from 'node:path'
 import type {
   HerdrSideChatAskInput,
   HerdrSideChatAskResult,
-  HerdrSideChatErrorCode,
   HerdrSideChatVia,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
@@ -23,22 +22,19 @@ import {
   runAgyFollowUpTurn,
 } from './side-chat-agy.ts'
 import {
-  type CleanupExecInput,
+  type CleanupExecFn,
   executeSideChatCleanup,
   type SideChatCleanupRecord,
   SideChatLedger,
+  sideChatCleanupKey,
 } from './side-chat-cleanup.ts'
 import {
   buildClaudeEnv,
   buildClaudeForkArgv,
-  buildClaudeResumeArgv,
   buildCodexEnv,
   buildCodexForkArgv,
-  buildCodexResumeArgv,
-  buildFollowUpSideQuestionPrompt,
   buildPiEnv,
   buildPiForkArgv,
-  buildPiResumeArgv,
   buildSideQuestionPrompt,
   clampSideAnswer,
   extractClaudeSessionCwd,
@@ -52,14 +48,20 @@ import {
 } from './side-chat-engines.ts'
 import {
   type CommandRunResult,
+  checkSideChatRunOutcome,
+  createKeyedLock,
   createPiScratchDir,
+  createSideChatCleanupExec,
   createSideChatCommandRunner,
   createSideChatFileReader,
   findPiCopyFile,
   type HerdrSideChatClient,
   type LocalSpawnInput,
+  localEnvVar,
+  runForkFollowUpTurn,
   type SideChatCommandRunner,
   type SideChatFileReader,
+  sideChatFail,
   spawnLocalSideCommand,
 } from './side-chat-io.ts'
 import type { ResolvedActiveBinding } from './transcript-watch.ts'
@@ -126,36 +128,7 @@ type FirstTurnCtx = {
   signal: AbortSignal
 }
 
-function fail(
-  code: HerdrSideChatErrorCode,
-  message: string,
-): HerdrSideChatAskResult {
-  return { ok: false, code, message }
-}
-
-function localEnvVar(machine: string | null, name: string): string | undefined {
-  return machine === null ? process.env[name]?.trim() || undefined : undefined
-}
-
-function checkRunOutcome(
-  res: CommandRunResult,
-  parsed: { ok: true; answer: string } | { ok: false; message: string },
-  label: string,
-): HerdrSideChatAskResult | null {
-  if (res.aborted) {
-    return fail('side_question_cancelled', 'Side question cancelled.')
-  }
-  if (res.timedOut) {
-    return fail('side_question_timeout', 'Side question timed out.')
-  }
-  if (!parsed.ok || res.code !== 0) {
-    return fail(
-      'side_question_failed',
-      !parsed.ok ? parsed.message : res.stderr.trim() || `${label} failed.`,
-    )
-  }
-  return null
-}
+const fail = sideChatFail
 
 export class HerdrSideChatService {
   private readonly client: HerdrSideChatClient
@@ -168,6 +141,7 @@ export class HerdrSideChatService {
     input: LocalSpawnInput,
   ) => Promise<CommandRunResult>
   private readonly runCommand: SideChatCommandRunner
+  private readonly runCleanupExec: CleanupExecFn
   private readonly readTextFile: SideChatFileReader
   private readonly ledger: SideChatLedger
   private readonly maxAsking: number
@@ -178,7 +152,8 @@ export class HerdrSideChatService {
   private readonly agyPollMs: number
   private readonly inFlight = new Map<string, InFlightEntry>()
   private readonly threads = new Map<string, SideChatThread>()
-  private readonly agyTerminalLocks = new Map<string, Promise<void>>()
+  private readonly activeCleanupKeys = new Set<string>()
+  private readonly withAgyLock = createKeyedLock()
   private disposed = false
 
   constructor(options: HerdrSideChatServiceOptions) {
@@ -190,8 +165,13 @@ export class HerdrSideChatService {
       options.resolveBinary ??
       ((cmd) => resolveLocalBinary(cmd, { homeDir: this.homeDir }))
     this.runLocalFn =
-      options.runLocal ?? ((input) => spawnLocalSideCommand(input, resolveBin))
+      options.runLocal ??
+      ((input) => spawnLocalSideCommand(input, resolveBin, this.homeDir))
     this.runCommand = createSideChatCommandRunner(this.client, this.runLocalFn)
+    this.runCleanupExec = createSideChatCleanupExec(
+      this.client,
+      this.runLocalFn,
+    )
     this.readTextFile = createSideChatFileReader(this.client)
     this.ledger = new SideChatLedger(options.userDataDir)
     this.maxAsking = options.maxAsking ?? DEFAULT_MAX_ASKING
@@ -305,18 +285,18 @@ export class HerdrSideChatService {
     await this.cleanupRecord(thread.cleanup)
   }
 
-  async sweepStale(): Promise<void> {
-    const activeKeys = new Set<string>()
+  async sweepStale(scope: 'all' | 'local' | 'remote' = 'all'): Promise<void> {
+    const protectedKeys = new Set<string>(this.activeCleanupKeys)
     for (const thread of this.threads.values()) {
       if (thread.cleanup) {
-        activeKeys.add(
-          `${thread.cleanup.kind}:${thread.cleanup.machine ?? ''}:${thread.cleanup.id}`,
-        )
+        protectedKeys.add(sideChatCleanupKey(thread.cleanup))
       }
     }
     for (const entry of this.ledger.load()) {
-      const key = `${entry.kind}:${entry.machine ?? ''}:${entry.id}`
-      if (activeKeys.has(key)) continue
+      if (scope === 'local' && entry.machine !== null) continue
+      if (scope === 'remote' && entry.machine === null) continue
+      const key = sideChatCleanupKey(entry)
+      if (protectedKeys.has(key) || this.activeCleanupKeys.has(key)) continue
       await this.cleanupRecord(entry).catch(() => {})
     }
   }
@@ -342,33 +322,21 @@ export class HerdrSideChatService {
       resolveActiveBinding: this.resolveActiveBinding,
       runCommand: this.runCommand,
       readTextFile: this.readTextFile,
-      recordCleanup: (rec) => this.ledger.record(rec),
-      cleanupRecord: (rec) => this.cleanupRecord(rec),
-      withTerminalLock: (address, fn) => this.withAgyLock(address, fn),
+      recordCleanup: (rec) => {
+        this.activeCleanupKeys.add(sideChatCleanupKey(rec))
+        this.ledger.record(rec)
+      },
+      cleanupRecord: async (rec) => {
+        try {
+          await this.cleanupRecord(rec)
+        } finally {
+          if (rec) this.activeCleanupKeys.delete(sideChatCleanupKey(rec))
+        }
+      },
+      withTerminalLock: this.withAgyLock,
+      isThreadAlive: (id) => !this.disposed && this.threads.has(id),
       agyOpenMs: this.agyOpenMs,
       agyPollMs: this.agyPollMs,
-    }
-  }
-
-  private async withAgyLock<T>(
-    address: string,
-    fn: () => Promise<T>,
-  ): Promise<T> {
-    const prev = this.agyTerminalLocks.get(address) ?? Promise.resolve()
-    let release!: () => void
-    const next = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    const queued = prev.then(() => next)
-    this.agyTerminalLocks.set(address, queued)
-    await prev
-    try {
-      return await fn()
-    } finally {
-      release()
-      if (this.agyTerminalLocks.get(address) === queued) {
-        this.agyTerminalLocks.delete(address)
-      }
     }
   }
 
@@ -453,38 +421,24 @@ export class HerdrSideChatService {
     }, this.idleMs)
   }
 
+  private trackCleanup(record: SideChatCleanupRecord): () => void {
+    const key = sideChatCleanupKey(record)
+    this.activeCleanupKeys.add(key)
+    this.ledger.record(record)
+    return () => {
+      this.activeCleanupKeys.delete(key)
+    }
+  }
+
   private async cleanupRecord(
     record: SideChatCleanupRecord | null,
   ): Promise<void> {
     if (!record) return
-    const ok = await executeSideChatCleanup(
-      record,
-      (execInput) => this.runCleanupExec(execInput),
-      { homeDir: this.homeDir, tmpDir: this.tmpDir },
-    ).catch(() => false)
+    const ok = await executeSideChatCleanup(record, this.runCleanupExec, {
+      homeDir: this.homeDir,
+      tmpDir: this.tmpDir,
+    }).catch(() => false)
     if (ok) this.ledger.remove(record)
-  }
-
-  private async runCleanupExec(
-    input: CleanupExecInput,
-  ): Promise<{ code: number | null; stderr?: string }> {
-    const timeoutMs = input.timeoutMs ?? 15_000
-    if (input.machine === null) {
-      const res = await this.runLocalFn({
-        argv: input.argv,
-        env: input.env,
-        timeoutMs,
-        signal: new AbortController().signal,
-      })
-      return { code: res.code, stderr: res.stderr }
-    }
-    const res = await this.client.machineExec({
-      on: input.machine,
-      argv: input.argv,
-      ...(input.env ? { env: input.env } : {}),
-      timeout: Math.max(1, Math.ceil(timeoutMs / 1000)),
-    })
-    return { code: res.code, stderr: res.stderr }
   }
 
   private saveThread(
@@ -541,6 +495,9 @@ export class HerdrSideChatService {
           answer: outcome.answer,
         })
       : null
+    if (outcome.cleanup) {
+      this.activeCleanupKeys.delete(sideChatCleanupKey(outcome.cleanup))
+    }
     return {
       ok: true,
       answer: outcome.answer,
@@ -554,7 +511,9 @@ export class HerdrSideChatService {
   ): Promise<HerdrSideChatAskResult> {
     const machine = ctx.terminal.machine
     let copyId = randomUUID()
-    if (copyId === ctx.binding.sessionId) copyId = randomUUID()
+    if (copyId.toLowerCase() === ctx.binding.sessionId.toLowerCase()) {
+      copyId = randomUUID()
+    }
     const projectDir =
       machine === null
         ? path.dirname(ctx.binding.path)
@@ -569,41 +528,55 @@ export class HerdrSideChatService {
       ...(claudeConfigDir ? { claudeConfigDir } : {}),
       sinceMs: Date.now(),
     }
-    this.ledger.record(cleanup)
+    const release = this.trackCleanup(cleanup)
+    let handOffLateSettle = false
+    try {
+      const headText = await this.readTextFile(
+        machine,
+        ctx.binding.path,
+        'head',
+      )
+      const cwd =
+        (headText ? extractClaudeSessionCwd(headText) : null) ??
+        ctx.terminal.foreground?.cwd ??
+        ctx.terminal.cwd
+      const res = await this.runCommand({
+        machine,
+        argv: buildClaudeForkArgv(ctx.binding.sessionId, copyId),
+        cwd,
+        env: buildClaudeEnv(claudeConfigDir),
+        stdin: buildSideQuestionPrompt(ctx.question),
+        timeoutMs: Math.max(1_000, ctx.deadlineMs - Date.now()),
+        signal: ctx.signal,
+        onLateRemoteSettle: () => {
+          void this.cleanupRecord(cleanup).finally(release)
+        },
+      })
+      const parsed = parseClaudeOutput(res.stdout)
+      const err = checkSideChatRunOutcome(res, parsed, 'Claude side question')
+      if (err || !parsed.ok) {
+        if (res.aborted && machine !== null) {
+          handOffLateSettle = true
+        } else {
+          await this.cleanupRecord(cleanup)
+        }
+        return (
+          err ?? fail('side_question_failed', 'Claude side question failed.')
+        )
+      }
 
-    const headText = await this.readTextFile(machine, ctx.binding.path, 'head')
-    const cwd =
-      (headText ? extractClaudeSessionCwd(headText) : null) ??
-      ctx.terminal.foreground?.cwd ??
-      ctx.terminal.cwd
-    const res = await this.runCommand({
-      machine,
-      argv: buildClaudeForkArgv(ctx.binding.sessionId, copyId),
-      cwd,
-      env: buildClaudeEnv(claudeConfigDir),
-      stdin: buildSideQuestionPrompt(ctx.question),
-      timeoutMs: Math.max(1_000, ctx.deadlineMs - Date.now()),
-      signal: ctx.signal,
-      onLateRemoteSettle: () => {
-        void this.cleanupRecord(cleanup)
-      },
-    })
-    const parsed = parseClaudeOutput(res.stdout)
-    const err = checkRunOutcome(res, parsed, 'Claude side question')
-    if (err || !parsed.ok) {
-      await this.cleanupRecord(cleanup)
-      return err ?? fail('side_question_failed', 'Claude side question failed.')
+      const answer = clampSideAnswer(parsed.answer)
+      const threadId = this.saveThread(ctx, {
+        cwd,
+        via: 'fork',
+        copyId,
+        cleanup,
+        answer,
+      })
+      return { ok: true, answer, via: 'fork', thread: threadId }
+    } finally {
+      if (!handOffLateSettle) release()
     }
-
-    const answer = clampSideAnswer(parsed.answer)
-    const threadId = this.saveThread(ctx, {
-      cwd,
-      via: 'fork',
-      copyId,
-      cleanup,
-      answer,
-    })
-    return { ok: true, answer, via: 'fork', thread: threadId }
   }
 
   private async runCodexFirst(
@@ -634,33 +607,38 @@ export class HerdrSideChatService {
         const late = parseCodexOutput(lateStdout, ctx.binding.sessionId)
         if (late.threadId) {
           const rec = makeCleanup(late.threadId)
-          this.ledger.record(rec)
-          void this.cleanupRecord(rec)
+          const rel = this.trackCleanup(rec)
+          void this.cleanupRecord(rec).finally(rel)
         }
       },
     })
 
     const parsed = parseCodexOutput(res.stdout, ctx.binding.sessionId)
     const cleanup = parsed.threadId ? makeCleanup(parsed.threadId) : null
-    if (cleanup) this.ledger.record(cleanup)
+    const rel = cleanup ? this.trackCleanup(cleanup) : null
+    try {
+      const err = checkSideChatRunOutcome(res, parsed, 'Codex side question')
+      if (err || !parsed.ok) {
+        await this.cleanupRecord(cleanup)
+        return (
+          err ?? fail('side_question_failed', 'Codex side question failed.')
+        )
+      }
 
-    const err = checkRunOutcome(res, parsed, 'Codex side question')
-    if (err || !parsed.ok) {
-      await this.cleanupRecord(cleanup)
-      return err ?? fail('side_question_failed', 'Codex side question failed.')
+      const answer = clampSideAnswer(parsed.answer)
+      const threadId = parsed.threadId
+        ? this.saveThread(ctx, {
+            cwd,
+            via: 'fork',
+            copyId: parsed.threadId,
+            cleanup,
+            answer,
+          })
+        : null
+      return { ok: true, answer, via: 'fork', thread: threadId }
+    } finally {
+      rel?.()
     }
-
-    const answer = clampSideAnswer(parsed.answer)
-    const threadId = parsed.threadId
-      ? this.saveThread(ctx, {
-          cwd,
-          via: 'fork',
-          copyId: parsed.threadId,
-          cleanup,
-          answer,
-        })
-      : null
-    return { ok: true, answer, via: 'fork', thread: threadId }
   }
 
   private async runPiFirst(ctx: FirstTurnCtx): Promise<HerdrSideChatAskResult> {
@@ -689,46 +667,54 @@ export class HerdrSideChatService {
       scratchDir,
       sinceMs: Date.now(),
     }
-    this.ledger.record(cleanup)
+    const release = this.trackCleanup(cleanup)
+    let handOffLateSettle = false
+    try {
+      const cwd = ctx.terminal.foreground?.cwd || ctx.terminal.cwd
+      const forkArg = resolvePiForkArg(ctx.binding.path, machine !== null)
+      const res = await this.runCommand({
+        machine,
+        argv: buildPiForkArgv(forkArg, scratchDir),
+        cwd,
+        env: buildPiEnv(piAgentDir),
+        stdin: buildSideQuestionPrompt(ctx.question),
+        timeoutMs: Math.max(1_000, ctx.deadlineMs - Date.now()),
+        signal: ctx.signal,
+        onLateRemoteSettle: () => {
+          void this.cleanupRecord(cleanup).finally(release)
+        },
+      })
 
-    const cwd = ctx.terminal.foreground?.cwd || ctx.terminal.cwd
-    const forkArg = resolvePiForkArg(ctx.binding.path, machine !== null)
-    const res = await this.runCommand({
-      machine,
-      argv: buildPiForkArgv(forkArg, scratchDir),
-      cwd,
-      env: buildPiEnv(piAgentDir),
-      stdin: buildSideQuestionPrompt(ctx.question),
-      timeoutMs: Math.max(1_000, ctx.deadlineMs - Date.now()),
-      signal: ctx.signal,
-      onLateRemoteSettle: () => {
-        void this.cleanupRecord(cleanup)
-      },
-    })
+      const parsed = parsePiOutput(res.stdout)
+      const err = checkSideChatRunOutcome(res, parsed, 'pi side question')
+      if (err || !parsed.ok) {
+        if (res.aborted && machine !== null) {
+          handOffLateSettle = true
+        } else {
+          await this.cleanupRecord(cleanup)
+        }
+        return err ?? fail('side_question_failed', 'pi side question failed.')
+      }
 
-    const parsed = parsePiOutput(res.stdout)
-    const err = checkRunOutcome(res, parsed, 'pi side question')
-    if (err || !parsed.ok) {
-      await this.cleanupRecord(cleanup)
-      return err ?? fail('side_question_failed', 'pi side question failed.')
+      const answer = clampSideAnswer(parsed.answer)
+      const copyFile = await findPiCopyFile(this.client, machine, scratchDir)
+      if (!copyFile) {
+        await this.cleanupRecord(cleanup)
+        return { ok: true, answer, via: 'fork', thread: null }
+      }
+      const threadId = this.saveThread(ctx, {
+        cwd,
+        via: 'fork',
+        copyId: scratchId,
+        copyFile,
+        scratchDir,
+        cleanup,
+        answer,
+      })
+      return { ok: true, answer, via: 'fork', thread: threadId }
+    } finally {
+      if (!handOffLateSettle) release()
     }
-
-    const answer = clampSideAnswer(parsed.answer)
-    const copyFile = await findPiCopyFile(this.client, machine, scratchDir)
-    if (!copyFile) {
-      await this.cleanupRecord(cleanup)
-      return { ok: true, answer, via: 'fork', thread: null }
-    }
-    const threadId = this.saveThread(ctx, {
-      cwd,
-      via: 'fork',
-      copyId: scratchId,
-      copyFile,
-      scratchDir,
-      cleanup,
-      answer,
-    })
-    return { ok: true, answer, via: 'fork', thread: threadId }
   }
 
   private async runFollowUpTurn(
@@ -738,55 +724,27 @@ export class HerdrSideChatService {
     signal: AbortSignal,
   ): Promise<HerdrSideChatAskResult> {
     if (thread.engine === 'agy') {
-      return runAgyFollowUpTurn(
-        this.agyHost(),
-        thread,
-        question,
-        deadlineMs,
-        signal,
-      )
+      const prevCleanup = thread.cleanup
+      try {
+        return await runAgyFollowUpTurn(
+          this.agyHost(),
+          thread,
+          question,
+          deadlineMs,
+          signal,
+        )
+      } finally {
+        if (thread.cleanup && thread.cleanup !== prevCleanup) {
+          this.activeCleanupKeys.delete(sideChatCleanupKey(thread.cleanup))
+        }
+      }
     }
-    if (thread.engine === 'pi' && (!thread.copyFile || !thread.scratchDir)) {
-      return fail(
-        'side_question_gone',
-        'That pi side conversation is no longer available.',
-      )
-    }
-
-    const argv =
-      thread.engine === 'claude'
-        ? buildClaudeResumeArgv(thread.copyId)
-        : thread.engine === 'codex'
-          ? buildCodexResumeArgv(thread.copyId)
-          : buildPiResumeArgv(thread.copyFile!, thread.scratchDir!)
-    const env =
-      thread.engine === 'claude'
-        ? buildClaudeEnv(localEnvVar(thread.machine, 'CLAUDE_CONFIG_DIR'))
-        : thread.engine === 'codex'
-          ? buildCodexEnv(localEnvVar(thread.machine, 'CODEX_HOME'))
-          : buildPiEnv(localEnvVar(thread.machine, 'PI_CODING_AGENT_DIR'))
-
-    const res = await this.runCommand({
-      machine: thread.machine,
-      argv,
-      cwd: thread.cwd,
-      env,
-      stdin: buildFollowUpSideQuestionPrompt(question),
-      timeoutMs: Math.max(1_000, deadlineMs - Date.now()),
+    return runForkFollowUpTurn(
+      this.runCommand,
+      thread as SideChatThread & { engine: 'claude' | 'codex' | 'pi' },
+      question,
+      deadlineMs,
       signal,
-    })
-    const parsed =
-      thread.engine === 'claude'
-        ? parseClaudeOutput(res.stdout)
-        : thread.engine === 'codex'
-          ? parseCodexOutput(res.stdout, thread.parentSessionId)
-          : parsePiOutput(res.stdout)
-    const err = checkRunOutcome(res, parsed, `${thread.engine} follow-up`)
-    if (err || !parsed.ok) {
-      return err ?? fail('side_question_failed', 'Side follow-up failed.')
-    }
-    const answer = clampSideAnswer(parsed.answer)
-    thread.exchanges.push({ question, answer })
-    return { ok: true, answer, via: thread.via, thread: thread.id }
+    )
   }
 }

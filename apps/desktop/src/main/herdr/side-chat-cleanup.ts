@@ -21,7 +21,8 @@ import { allowedRootPath, UUID_RE } from './parsers/normalize.ts'
 
 export const REMOTE_PI_SCRATCH_RE = /^\/tmp\/vela-side-[A-Za-z0-9._-]+$/
 const PI_SCRATCH_NAME_RE = /^vela-side-[A-Za-z0-9._-]+$/
-const REMOTE_CLAUDE_PROJECT_DIR_RE = /^\.claude\/projects\/[A-Za-z0-9._-]+$/
+const REMOTE_CLAUDE_PROJECT_DIR_RE =
+  /^\.claude\/projects\/(?!\.\.?$)[A-Za-z0-9._-]+$/
 const BIRTH_GRACE_MS = 1_000
 const LEDGER_FILENAME = 'herdr-side-questions.json'
 
@@ -70,7 +71,7 @@ export type OwnershipVerifyOptions = {
   tmpDir?: string
 }
 
-export type CleanupExecInput = {
+type CleanupExecInput = {
   machine: string | null
   argv: string[]
   env?: Record<string, string>
@@ -151,9 +152,20 @@ function checkRealContainment(root: string, candidate: string): string | null {
   return null
 }
 
-function codexCandidateDateDirs(sessionsRoot: string, nowMs: number): string[] {
+function codexCandidateDateDirs(
+  sessionsRoot: string,
+  sinceMs: number,
+  nowMs: number,
+): string[] {
   const dirs = new Set<string>()
-  const stamps = [nowMs, nowMs - 24 * 60 * 60_000]
+  const dayMs = 24 * 60 * 60_000
+  const stamps = [
+    sinceMs,
+    sinceMs - dayMs,
+    sinceMs + dayMs,
+    nowMs,
+    nowMs - dayMs,
+  ]
   for (const ms of stamps) {
     const d = new Date(ms)
     const localParts = [
@@ -173,16 +185,37 @@ function codexCandidateDateDirs(sessionsRoot: string, nowMs: number): string[] {
   return [...dirs]
 }
 
+function walkCodexRolloutBounded(
+  dir: string,
+  suffix: string,
+  depth: number,
+): string | null {
+  if (depth <= 0) return null
+  let entries: Dirent[]
+  try {
+    entries = readdirSync(dir, { withFileTypes: true, encoding: 'utf8' })
+  } catch {
+    return null
+  }
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue
+    const full = path.join(dir, entry.name)
+    if (entry.isFile() && entry.name.endsWith(suffix)) return full
+    if (entry.isDirectory() && depth > 1) {
+      const hit = walkCodexRolloutBounded(full, suffix, depth - 1)
+      if (hit) return hit
+    }
+  }
+  return null
+}
+
 function findLocalCodexRollout(
   sessionsRoot: string,
   id: string,
   sinceMs: number,
 ): string | null {
   const suffix = `-${id}.jsonl`
-  const searchDirs = codexCandidateDateDirs(
-    sessionsRoot,
-    Math.max(sinceMs, Date.now()),
-  )
+  const searchDirs = codexCandidateDateDirs(sessionsRoot, sinceMs, Date.now())
   for (const dir of searchDirs) {
     let entries: Dirent[]
     try {
@@ -196,7 +229,7 @@ function findLocalCodexRollout(
       }
     }
   }
-  return null
+  return walkCodexRolloutBounded(sessionsRoot, suffix, 4)
 }
 
 /** Verifies strict ownership proof before ANY local or remote side-chat deletion. */
@@ -207,7 +240,7 @@ export function verifyCleanupOwnership(
   if (!hasSafeId(record.id)) {
     return { ok: false, reason: 'Invalid side-chat cleanup identifier.' }
   }
-  if (record.id === record.parentSessionId) {
+  if (record.id.toLowerCase() === record.parentSessionId.toLowerCase()) {
     return {
       ok: false,
       reason: 'Refusing to delete parent session ID.',
@@ -457,10 +490,14 @@ export async function executeSideChatCleanup(
   return rmRes.code === 0
 }
 
-function recordKey(
+export function sideChatCleanupKey(
   record: Pick<SideChatCleanupRecord, 'kind' | 'id' | 'machine'>,
 ): string {
   return `${record.kind}:${record.machine ?? ''}:${record.id}`
+}
+
+function isOptionalString(value: unknown): boolean {
+  return value === undefined || typeof value === 'string'
 }
 
 function isCleanupRecord(value: unknown): value is SideChatCleanupRecord {
@@ -475,10 +512,17 @@ function isCleanupRecord(value: unknown): value is SideChatCleanupRecord {
   ) {
     return false
   }
-  if (rec.kind === 'claude') return typeof rec.projectDir === 'string'
-  if (rec.kind === 'codex') return true
+  if (rec.kind === 'claude') {
+    return (
+      typeof rec.projectDir === 'string' &&
+      isOptionalString(rec.claudeConfigDir)
+    )
+  }
+  if (rec.kind === 'codex') return isOptionalString(rec.codexHome)
   if (rec.kind === 'pi') return typeof rec.scratchDir === 'string'
-  if (rec.kind === 'agy') return typeof rec.agyRoot === 'string'
+  if (rec.kind === 'agy') {
+    return typeof rec.agyRoot === 'string' && isOptionalString(rec.agyDataDir)
+  }
   return false
 }
 
@@ -503,7 +547,7 @@ export class SideChatLedger {
           if (Array.isArray(parsed?.entries)) {
             for (const item of parsed.entries) {
               if (isCleanupRecord(item)) {
-                this.entries.set(recordKey(item), item)
+                this.entries.set(sideChatCleanupKey(item), item)
               }
             }
           }
@@ -517,13 +561,13 @@ export class SideChatLedger {
 
   record(entry: SideChatCleanupRecord): void {
     this.load()
-    this.entries.set(recordKey(entry), entry)
+    this.entries.set(sideChatCleanupKey(entry), entry)
     this.flush()
   }
 
   remove(entry: Pick<SideChatCleanupRecord, 'kind' | 'id' | 'machine'>): void {
     this.load()
-    if (!this.entries.delete(recordKey(entry))) return
+    if (!this.entries.delete(sideChatCleanupKey(entry))) return
     this.flush()
   }
 

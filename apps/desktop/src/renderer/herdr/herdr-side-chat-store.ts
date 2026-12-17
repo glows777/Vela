@@ -186,7 +186,11 @@ function settleExchange(input: {
       item.id === input.exchangeId && item.requestId === input.requestId,
   )
   if (!card || !exchange || exchange.status !== 'asking') {
-    if (input.result.ok && input.result.thread) {
+    if (
+      input.result.ok &&
+      input.result.thread &&
+      input.result.thread !== card?.thread
+    ) {
       void getHerdrBridge()
         ?.closeSideChat({ thread: input.result.thread })
         .catch(() => {})

@@ -76,7 +76,7 @@ export function setupHerdrIpc(
       transcriptService.resolveActiveBinding(address),
     userDataDir: extras?.userDataDir,
   })
-  void sideChatService.sweepStale().catch(() => {})
+  void sideChatService.sweepStale('local').catch(() => {})
   let settings: HerdrSettings = loadHerdrSettings(extras?.userDataDir)
   const sendNavigateTerminal = (address: string) => {
     const win = extras?.onShowWindow?.()
@@ -180,7 +180,16 @@ export function setupHerdrIpc(
 
   const unsubscribeTranscript = transcriptService.onUpdate(broadcastTranscript)
 
+  let lastConnection = client.getSnapshot().connection
+  if (lastConnection === 'connected') {
+    void sideChatService.sweepStale('remote').catch(() => {})
+  }
   const unsubscribe = client.subscribe((snapshot) => {
+    const prevConnection = lastConnection
+    lastConnection = snapshot.connection
+    if (snapshot.connection === 'connected' && prevConnection !== 'connected') {
+      void sideChatService.sweepStale('remote').catch(() => {})
+    }
     const nextAddresses = new Set<string>()
     for (const terminal of snapshot.terminals) {
       nextAddresses.add(terminal.address)

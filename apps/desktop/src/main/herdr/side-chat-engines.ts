@@ -231,7 +231,10 @@ export function parseCodexOutput(
 ): CodexParseResult {
   let threadId: string | null = null
   let lastAnswer: string | null = null
-  let failureMessage: string | null = null
+  let turnFailedMessage: string | null = null
+  let lastErrorMessage: string | null = null
+  let turnCompleted = false
+  const parentLower = parentSessionId.toLowerCase()
 
   for (const rawLine of stdout.split('\n')) {
     const trimmed = rawLine.trim()
@@ -249,7 +252,7 @@ export function parseCodexOutput(
       rec.type === 'thread.started' &&
       typeof rec.thread_id === 'string' &&
       UUID_RE.test(rec.thread_id) &&
-      rec.thread_id !== parentSessionId
+      rec.thread_id.toLowerCase() !== parentLower
     ) {
       threadId = rec.thread_id
       continue
@@ -261,7 +264,16 @@ export function parseCodexOutput(
         (typeof errObj?.message === 'string' && errObj.message.trim()) ||
         (typeof rec.message === 'string' && rec.message.trim()) ||
         'Codex side question failed.'
-      failureMessage = detail
+      if (rec.type === 'turn.failed') {
+        turnFailedMessage = detail
+      } else {
+        lastErrorMessage = detail
+      }
+      continue
+    }
+
+    if (rec.type === 'turn.completed') {
+      turnCompleted = true
       continue
     }
 
@@ -274,17 +286,20 @@ export function parseCodexOutput(
     }
   }
 
-  if (failureMessage !== null) {
-    return { ok: false, message: failureMessage, threadId }
+  if (turnFailedMessage !== null) {
+    return { ok: false, message: turnFailedMessage, threadId }
   }
-  if (lastAnswer === null) {
-    return {
-      ok: false,
-      message: 'Codex did not return a text answer.',
-      threadId,
-    }
+  if (lastAnswer !== null && (turnCompleted || lastErrorMessage === null)) {
+    return { ok: true, answer: lastAnswer, threadId }
   }
-  return { ok: true, answer: lastAnswer, threadId }
+  if (lastErrorMessage !== null) {
+    return { ok: false, message: lastErrorMessage, threadId }
+  }
+  return {
+    ok: false,
+    message: 'Codex did not return a text answer.',
+    threadId,
+  }
 }
 
 // --- pi ---
@@ -364,6 +379,7 @@ export function parsePiOutput(stdout: string): SideChatParseResult {
 
     const stopReason = typeof msg.stopReason === 'string' ? msg.stopReason : ''
     if (stopReason === 'error' || stopReason === 'aborted') {
+      lastAnswer = null
       lastError =
         typeof msg.errorMessage === 'string' && msg.errorMessage.trim()
           ? msg.errorMessage.trim()
@@ -568,6 +584,9 @@ function defaultIsExecutable(candidate: string): boolean {
   }
 }
 
+const PATH_START_MARK = '__VELA_PATH_START__'
+const PATH_END_MARK = '__VELA_PATH_END__'
+
 function readLoginShellPath(env: Record<string, string | undefined>): string {
   if (cachedLoginShellPath !== null) return cachedLoginShellPath
   const shell = env.SHELL?.trim()
@@ -575,13 +594,25 @@ function readLoginShellPath(env: Record<string, string | undefined>): string {
     cachedLoginShellPath = ''
     return ''
   }
+  const isFish = path.basename(shell).toLowerCase() === 'fish'
+  const cmd = isFish
+    ? `printf '${PATH_START_MARK}%s${PATH_END_MARK}' (string join : $PATH)`
+    : `printf '${PATH_START_MARK}%s${PATH_END_MARK}' "$PATH"`
   try {
-    const out = execFileSync(shell, ['-lc', 'printf %s "$PATH"'], {
+    const out = execFileSync(shell, ['-lc', cmd], {
       timeout: LOGIN_PATH_TIMEOUT_MS,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     })
-    cachedLoginShellPath = out.trim()
+    const start = out.indexOf(PATH_START_MARK)
+    const end =
+      start >= 0
+        ? out.indexOf(PATH_END_MARK, start + PATH_START_MARK.length)
+        : -1
+    cachedLoginShellPath =
+      start >= 0 && end >= 0
+        ? out.slice(start + PATH_START_MARK.length, end).trim()
+        : ''
   } catch {
     cachedLoginShellPath = ''
   }
@@ -611,18 +642,9 @@ export type ResolveLocalBinaryOptions = {
   isExecutable?: (candidate: string) => boolean
 }
 
-/**
- * Resolves a local CLI binary even when launched from a packaged macOS `.app`
- * whose `process.env.PATH` lacks user install directories.
- */
-export function resolveLocalBinary(
-  command: string,
+function collectLocalPathDirs(
   options: ResolveLocalBinaryOptions = {},
-): string | null {
-  const isExec = options.isExecutable ?? defaultIsExecutable
-  if (path.isAbsolute(command)) {
-    return isExec(command) ? command : null
-  }
+): string[] {
   const home = options.homeDir ?? homedir()
   const env = options.env ?? process.env
   const loginPath =
@@ -645,10 +667,43 @@ export function resolveLocalBinary(
   )
 
   const seen = new Set<string>()
+  const unique: string[] = []
   for (const dir of dirs) {
+    if (seen.has(dir)) continue
+    seen.add(dir)
+    unique.push(dir)
+  }
+  return unique
+}
+
+/**
+ * Builds a complete `PATH` for local side-chat spawns (preserving login-shell and
+ * standard install dirs so `#!/usr/bin/env node` shims work inside packaged `.app` builds).
+ */
+export function buildLocalSpawnPath(
+  binaryPath: string,
+  options: ResolveLocalBinaryOptions = {},
+): string {
+  const binDir = path.dirname(binaryPath)
+  const dirs = collectLocalPathDirs(options)
+  if (!dirs.includes(binDir)) dirs.unshift(binDir)
+  return dirs.join(path.delimiter)
+}
+
+/**
+ * Resolves a local CLI binary even when launched from a packaged macOS `.app`
+ * whose `process.env.PATH` lacks user install directories.
+ */
+export function resolveLocalBinary(
+  command: string,
+  options: ResolveLocalBinaryOptions = {},
+): string | null {
+  const isExec = options.isExecutable ?? defaultIsExecutable
+  if (path.isAbsolute(command)) {
+    return isExec(command) ? command : null
+  }
+  for (const dir of collectLocalPathDirs(options)) {
     const candidate = path.join(dir, command)
-    if (seen.has(candidate)) continue
-    seen.add(candidate)
     if (isExec(candidate)) return candidate
   }
   return null

@@ -121,14 +121,16 @@ const styles = {
   pillText: 'truncate max-w-[240px]',
   pillCount:
     'flex-none px-1 rounded-[var(--vela-radius-pill)] bg-fill-quiet text-subtle font-mono text-[10px]',
-  card: 'flex flex-col max-h-[45vh] overflow-hidden rounded-paper border border-dashed border-border-strong bg-paper shadow-paper text-ink',
+  card: '@container flex flex-col max-h-[45vh] overflow-hidden rounded-paper border border-dashed border-border-strong bg-paper shadow-paper text-ink',
   header:
     'flex flex-none items-center justify-between gap-2 px-3 py-1.5 border-b border-b-hairline bg-surface-subtle/60',
-  headerLeft: 'flex items-center gap-1.5 min-w-0',
-  headerTitle: 'text-[length:var(--vela-text-xs)] font-semibold text-ink',
+  headerLeft: 'flex items-center gap-1.5 min-w-0 overflow-hidden',
+  headerTitle:
+    'text-[length:var(--vela-text-xs)] font-semibold text-ink truncate whitespace-nowrap',
   viaBadge:
-    'flex-none px-1.5 py-0.5 rounded-[var(--vela-radius-pill)] bg-fill-quiet text-subtle text-[10.5px] font-medium',
+    'flex-none px-1.5 py-0.5 rounded-[var(--vela-radius-pill)] bg-fill-quiet text-subtle text-[10.5px] font-medium whitespace-nowrap',
   headerActions: 'flex flex-none items-center gap-0.5',
+  actionLabel: 'hidden @[340px]:inline',
   actionBtn:
     'inline-flex items-center gap-1 h-6 px-1.5 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-muted text-[11.5px] font-medium hover:bg-menu-hover hover:text-ink',
   iconBtn:
@@ -184,7 +186,7 @@ function HerdrSideChatCard({
 }) {
   const [followText, setFollowText] = useState('')
   const [expandedForId, setExpandedForId] = useState<string | null>(null)
-  const [measuredOverflow, setMeasuredOverflow] = useState(false)
+  const [overflowForId, setOverflowForId] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   const answerRef = useRef<HTMLDivElement>(null)
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
@@ -195,7 +197,9 @@ function HerdrSideChatCard({
   const prior = card.exchanges.slice(0, -1)
   const asking = card.exchanges.some((ex) => ex.status === 'asking')
   const latestAnswer = latest?.status === 'answered' ? latest.answer : ''
-  const expandedAnswer = Boolean(latest?.id && expandedForId === latest.id)
+  const latestId = latest?.id ?? null
+  const expandedAnswer = Boolean(latestId && expandedForId === latestId)
+  const measuredOverflow = Boolean(latestId && overflowForId === latestId)
   const hasAnswered = card.exchanges.some(
     (ex) => ex.status === 'answered' && ex.answer.trim().length > 0,
   )
@@ -206,9 +210,21 @@ function HerdrSideChatCard({
 
   useEffect(() => {
     const node = answerRef.current
-    if (!node || !latestAnswer || expandedAnswer) return
-    setMeasuredOverflow(node.scrollHeight > node.clientHeight + 8)
-  }, [latestAnswer, expandedAnswer])
+    if (!node || !latestAnswer || !latestId) return
+    const measure = () => {
+      const lineHeight =
+        Number.parseFloat(getComputedStyle(node).lineHeight) || 21
+      const maxUnclampedHeight = lineHeight * 6.5
+      setOverflowForId(
+        node.scrollHeight > maxUnclampedHeight + 4 ? latestId : null,
+      )
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [latestId, latestAnswer])
 
   useEffect(
     () => () => {
@@ -286,16 +302,19 @@ function HerdrSideChatCard({
                     onClick={handleCopy}
                   >
                     <CopyIcon copied={copied} size={12} />
-                    <span>{copied ? 'Copied' : 'Copy'}</span>
+                    <span className={styles.actionLabel}>
+                      {copied ? 'Copied' : 'Copy'}
+                    </span>
                   </button>
                   <button
                     type="button"
                     className={styles.actionBtn}
+                    aria-label="Add to message"
                     title="Insert quoted side question into message composer"
                     onClick={handleAddToMessage}
                   >
                     <MessageSquarePlus size={12} aria-hidden="true" />
-                    <span>Add to message</span>
+                    <span className={styles.actionLabel}>Add to message</span>
                   </button>
                 </>
               ) : null}
@@ -519,9 +538,9 @@ export function HerdrSideChatButton({
   const handleClick = () => {
     const draft = composerDraft(`herdr:${terminalAddress}`)
     const current = draft.text.trim()
-    if (!current || parseBtwQuestion(current)) {
+    if (!current) {
       draft.write('/btw ')
-    } else {
+    } else if (!parseBtwQuestion(current)) {
       draft.write(`/btw ${current}`)
     }
     onFocus()

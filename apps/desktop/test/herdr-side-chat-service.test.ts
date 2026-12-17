@@ -803,7 +803,11 @@ describe('HerdrSideChatService', () => {
       via: 'native',
     })
     expect(sendCalls).toEqual([
-      { terminal: 't-agy', text: '/btw Line 1 Line 2', opts: undefined },
+      {
+        terminal: 't-agy',
+        text: '/btw Line 1 Line 2',
+        opts: { if: 'idle', timeout: 5 },
+      },
     ])
 
     // 3. Dismissed native follow-up transparently falls back to summary seeded with prior Q/A
@@ -972,5 +976,185 @@ describe('HerdrSideChatService', () => {
       extras,
     )
     expect(calls).toEqual(['ask:hello', 'cancel:r1', 'close:side-1'])
+  })
+
+  test('local Claude head-read extracts cwd from transcripts larger than 512 KiB', async () => {
+    const home = makeTempDir('vela-sc-large-claude-')
+    const projDir = path.join(home, '.claude', 'projects', '-repo-big')
+    mkdirSync(projDir, { recursive: true })
+    const parentId = '11111111-1111-4111-8111-111111111111'
+    const parentPath = path.join(projDir, `${parentId}.jsonl`)
+    // Write a > 600 KiB JSONL file with cwd on line 1
+    writeFileSync(
+      parentPath,
+      `{"cwd":"/repo/large-transcript-cwd"}\n${'{"type":"assistant","text":"padding"}\n'.repeat(18_000)}`,
+    )
+    const term = makeTerminal('t-big', {
+      engine: 'claude',
+      cwd: '/repo/wrong-fallback',
+    })
+    let seenCwd: string | undefined
+    const service = new HerdrSideChatService({
+      client: makeClient({ terminals: [term] }),
+      resolveActiveBinding: async () => ({
+        terminal: term,
+        binding: {
+          kind: 'file',
+          engine: 'claude',
+          sessionId: parentId,
+          path: parentPath,
+          source: 'pid',
+        },
+        homeDir: home,
+      }),
+      homeDir: home,
+      runLocal: async (input) => {
+        seenCwd = input.cwd
+        return {
+          stdout: JSON.stringify({ is_error: false, result: 'Found cwd' }),
+          stderr: '',
+          code: 0,
+          timedOut: false,
+          aborted: false,
+        }
+      },
+    })
+
+    const res = await service.ask({
+      terminal: 't-big',
+      question: 'Check cwd?',
+      requestId: 'big-1',
+    })
+    expect(res).toMatchObject({ ok: true, answer: 'Found cwd', via: 'fork' })
+    expect(seenCwd).toBe('/repo/large-transcript-cwd')
+    service.dispose()
+  })
+
+  test('sweepStale separates local vs remote startup/connect sweep and never deletes active in-flight cleanups', async () => {
+    const home = makeTempDir('vela-sc-sweep-home-')
+    const tmp = makeTempDir('vela-sc-sweep-tmp-')
+    const userData = makeTempDir('vela-sc-sweep-ud-')
+    const parentId = '11111111-1111-4111-8111-111111111111'
+
+    // Seed one crashed local pi scratch dir + one crashed remote pi scratch dir
+    const staleLocal = path.join(tmp, 'vela-side-localstale')
+    mkdirSync(staleLocal)
+    const ledger = new SideChatLedger(userData)
+    ledger.record({
+      kind: 'pi',
+      id: 'vela-side-localstale',
+      parentSessionId: parentId,
+      machine: null,
+      scratchDir: staleLocal,
+      sinceMs: Date.now(),
+    })
+    ledger.record({
+      kind: 'pi',
+      id: 'vela-side-remotestale',
+      parentSessionId: parentId,
+      machine: 'buildbox',
+      scratchDir: '/tmp/vela-side-remotestale',
+      sinceMs: Date.now(),
+    })
+
+    let connected = false
+    const remoteExecs: HerdrExecOptions[] = []
+    let finishLiveRemotePi!: (res: HerdrExecResult) => void
+    const liveRemoteTerm = makeTerminal('buildbox/t-live', {
+      engine: 'pi',
+      cwd: '/srv/api',
+      argv: ['pi'],
+    })
+
+    const service = new HerdrSideChatService({
+      client: makeClient({
+        terminals: [liveRemoteTerm],
+        onMachineExec: async (opts) => {
+          remoteExecs.push(opts)
+          if (!connected) throw new Error('herdr-core is not connected')
+          if (opts.argv?.[0] === 'mktemp') {
+            return makeExecResult({ stdout: '/tmp/vela-side-inflight1\n' })
+          }
+          if (opts.argv?.[0] === 'pi') {
+            return new Promise<HerdrExecResult>((resolve) => {
+              finishLiveRemotePi = resolve
+            })
+          }
+          if (opts.argv?.[0] === 'ls') {
+            return makeExecResult({ stdout: 'copy.jsonl\n' })
+          }
+          return makeExecResult()
+        },
+      }),
+      resolveActiveBinding: async () => ({
+        terminal: liveRemoteTerm,
+        binding: {
+          kind: 'file',
+          engine: 'pi',
+          sessionId: parentId,
+          path: '.pi/agent/sessions/p.jsonl',
+          source: 'label',
+        },
+        homeDir: home,
+      }),
+      userDataDir: userData,
+      homeDir: home,
+      tmpDir: tmp,
+    })
+
+    // 1. Local startup sweep cleans local orphan while remote orphan stays safely in ledger
+    await service.sweepStale('local')
+    expect(existsSync(staleLocal)).toBe(false)
+    expect(new SideChatLedger(userData).load().map((e) => e.id)).toEqual([
+      'vela-side-remotestale',
+    ])
+
+    // 2. Offline remote sweep fails safely and preserves remote ledger entry
+    await service.sweepStale('remote')
+    expect(new SideChatLedger(userData).load().map((e) => e.id)).toEqual([
+      'vela-side-remotestale',
+    ])
+
+    // 3. Once connected, start a live in-flight remote pi ask AND run sweepStale('remote') concurrently:
+    // stale remote entry MUST be swept, while active in-flight scratch dir MUST NOT be touched!
+    connected = true
+    const inFlightAsk = service.ask({
+      terminal: 'buildbox/t-live',
+      question: 'Live remote',
+      requestId: 'live-rem-1',
+    })
+    await Bun.sleep(15)
+    await service.sweepStale('remote')
+    expect(
+      remoteExecs.some(
+        (c) => c.argv?.join(' ') === 'rm -rf -- /tmp/vela-side-remotestale',
+      ),
+    ).toBe(true)
+    expect(
+      remoteExecs.some(
+        (c) => c.argv?.join(' ') === 'rm -rf -- /tmp/vela-side-inflight1',
+      ),
+    ).toBe(false)
+
+    // 4. Cancelling the live remote ask keeps its ledger entry until machineExec settles late!
+    service.cancel('live-rem-1')
+    expect(await inFlightAsk).toMatchObject({
+      ok: false,
+      code: 'side_question_cancelled',
+    })
+    expect(new SideChatLedger(userData).load().map((e) => e.id)).toEqual([
+      'vela-side-inflight1',
+    ])
+
+    finishLiveRemotePi(makeExecResult({ stdout: '', code: 143 }))
+    await Bun.sleep(20)
+    expect(
+      remoteExecs.some(
+        (c) => c.argv?.join(' ') === 'rm -rf -- /tmp/vela-side-inflight1',
+      ),
+    ).toBe(true)
+    expect(new SideChatLedger(userData).load()).toEqual([])
+
+    service.dispose()
   })
 })

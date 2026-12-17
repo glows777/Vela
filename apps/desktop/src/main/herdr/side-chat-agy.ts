@@ -50,6 +50,7 @@ export type AgyRunnerHost = {
   recordCleanup: (record: SideChatCleanupRecord) => void
   cleanupRecord: (record: SideChatCleanupRecord | null) => Promise<void>
   withTerminalLock: <T>(address: string, fn: () => Promise<T>) => Promise<T>
+  isThreadAlive: (threadId: string) => boolean
   agyOpenMs: number
   agyPollMs: number
 }
@@ -153,6 +154,7 @@ async function tryAgyNativeFirst(
       await host.client.send(
         ctx.terminal.address,
         `/btw ${normalizeSingleLineQuestion(ctx.question)}`,
+        { if: 'idle', timeout: 5 },
       )
     } catch {
       return null
@@ -280,6 +282,7 @@ async function runAgySummaryTurn(
     sinceMs,
   })
 
+  const parentLower = ctx.parentSessionId.toLowerCase()
   const res = await host.runCommand({
     machine: ctx.machine,
     argv: buildAgySummaryArgv(prompt, printSec),
@@ -289,7 +292,10 @@ async function runAgySummaryTurn(
     signal: ctx.signal,
     onLateRemoteSettle: (lateStdout) => {
       const late = parseAgyPrintOutput(lateStdout)
-      if (late.conversationId && late.conversationId !== ctx.parentSessionId) {
+      if (
+        late.conversationId &&
+        late.conversationId.toLowerCase() !== parentLower
+      ) {
         const rec = makeCleanup(late.conversationId)
         host.recordCleanup(rec)
         void host.cleanupRecord(rec)
@@ -299,7 +305,7 @@ async function runAgySummaryTurn(
 
   const parsed = parseAgyPrintOutput(res.stdout)
   const copyId =
-    parsed.conversationId && parsed.conversationId !== ctx.parentSessionId
+    parsed.conversationId && parsed.conversationId.toLowerCase() !== parentLower
       ? parsed.conversationId
       : null
   const cleanup = copyId ? makeCleanup(copyId) : null
@@ -343,6 +349,14 @@ async function runAgySummaryTurn(
       ? extractLastAgyFinalAnswer(fullLog, copyId)
       : null
     if (extracted) rawAnswer = extracted
+  }
+  if (ctx.signal.aborted) {
+    await host.cleanupRecord(cleanup)
+    return {
+      ok: false,
+      code: 'side_question_cancelled',
+      message: 'Side question cancelled.',
+    }
   }
 
   return {
@@ -447,6 +461,14 @@ export async function runAgyFollowUpTurn(
       signal,
     })
     if (!fallback.ok) return fallback
+    if (signal.aborted || !host.isThreadAlive(thread.id)) {
+      await host.cleanupRecord(fallback.cleanup)
+      return {
+        ok: false,
+        code: 'side_question_cancelled',
+        message: 'Side question cancelled.',
+      }
+    }
     thread.via = 'summary'
     if (fallback.copyId) thread.copyId = fallback.copyId
     thread.cleanup = fallback.cleanup

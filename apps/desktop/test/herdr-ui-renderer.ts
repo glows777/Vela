@@ -855,6 +855,11 @@ export async function verifyHerdrUi(
         document.activeElement?.getAttribute('aria-label') ===
         'Message Fix OAuth refresh race',
     )
+    // Clicking the toolbar button again when a /btw question is already typed preserves it
+    await t10Composer.fill('/btw keep this draft')
+    await page.getByRole('button', { name: 'Side question (/btw)' }).click()
+    expect(await t10Composer.inputValue()).toBe('/btw keep this draft')
+    await t10Composer.fill('/btw ')
 
     // Empty /btw shows clean notice and never sends to terminal.send or askSideChat
     await t10Composer.press('Enter')
@@ -929,22 +934,40 @@ export async function verifyHerdrUi(
     await sideCard.getByText('via summary', { exact: true }).waitFor()
     await sideCard.getByText('Answered from summary context.').waitFor()
 
-    // Verify clean rendering at narrow 800x600 and Light/Dark themes with zero horizontal overflow
+    // Verify clean rendering at narrow 800x600 with Changes drawer open (252px card): zero horizontal overflow AND zero header text/button overlap
     await page.setViewportSize({ width: 800, height: 600 })
+    await page.getByRole('button', { name: 'Changes', exact: true }).click()
+    await page.getByRole('complementary', { name: 'Changes drawer' }).waitFor()
+    await settleFrames(page)
     await captureThemePair(page, shotDir, 'side-chat-narrow')
-    const sideOverflow = await page.evaluate(() => {
+    const narrowSideCheck = await page.evaluate(() => {
       const main = document.querySelector('main')
       const card = document.querySelector('[data-side-chat-card]')
-      if (!main || !card) return 999
-      return Math.max(
+      if (!main || !card) return { overflow: 999, headerOverlap: 999 }
+      const overflow = Math.max(
         0,
         Math.ceil(
           card.getBoundingClientRect().right -
             main.getBoundingClientRect().right,
         ),
       )
+      const header = card.firstElementChild
+      const left = header?.children[0]
+      const right = header?.children[1]
+      if (!left || !right) return { overflow, headerOverlap: 999 }
+      const headerOverlap = Math.max(
+        0,
+        Math.ceil(
+          left.getBoundingClientRect().right -
+            right.getBoundingClientRect().left,
+        ),
+      )
+      return { overflow, headerOverlap }
     })
-    expect(sideOverflow).toBe(0)
+    expect(narrowSideCheck).toEqual({ overflow: 0, headerOverlap: 0 })
+    await page
+      .getByRole('button', { name: 'Close drawer', exact: true })
+      .click()
     await page.setViewportSize({ width: 1280, height: 800 })
 
     // Unfolding the 1st pill re-expands card 1 and folds card 2
