@@ -82,8 +82,17 @@ export async function testArgs(scope: string, args: string[]) {
     }
   }
   const selected = files.length ? files : await defaults(scope)
-  if (scope === 'all' || scope === 'desktop')
-    flags.push(shard ? '--isolate' : '--parallel=4')
+  if (scope === 'all') flags.push(shard ? '--isolate' : '--parallel=4')
+  // Four concurrent Electron+Vite suites contend on 3-vCPU macOS CI runners and
+  // can push afterAll teardown past its 15s deadline; keep Linux and local at 4.
+  if (scope === 'desktop')
+    flags.push(
+      shard
+        ? '--isolate'
+        : process.env.CI && process.platform === 'darwin'
+          ? '--parallel=2'
+          : '--parallel=4',
+    )
   // Four workers can each start 20 concurrent CLI or daemon cases by default.
   // Keep the full run within a single Bun process's usual total of 20 cases.
   if (

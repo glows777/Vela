@@ -1086,3 +1086,43 @@ for (const scenario of [
     await verifyDiskDrop(page, initialSettings, openRenderer, scratch, scenario)
   }, 15000)
 }
+
+for (const scenario of [
+  'single-archive',
+  'bulk-archive-and-guards',
+  'bulk-delete-and-edges',
+] as const) {
+  test(`standalone session archive and bulk cleanup (#945): ${scenario}`, async () => {
+    const { verifyStandaloneArchiveAndBulk } = await import(
+      './issue-945-archive-bulk-renderer.ts'
+    )
+    await verifyStandaloneArchiveAndBulk(
+      page,
+      initialSettings,
+      openRenderer,
+      scenario,
+    )
+  }, 25_000)
+}
+
+test('Main session restart modal, failures, read-only history, Lark boundary, and reopen persistence (#906)', async () => {
+  const { verifyMainSession } = await import('./main-session-renderer.ts')
+  await verifyMainSession(page, initialSettings, openRenderer)
+}, 30_000)
+
+test('quiet PR badge stays readable and open find bar clears Show earlier messages at narrow widths (#952, #953)', async () => {
+  const { verifyNarrowWidthPolish } = await import(
+    './narrow-polish-renderer.ts'
+  )
+  await verifyNarrowWidthPolish(page, initialSettings, openRenderer)
+}, 30_000)
+
+test('streaming code blocks preserve Wrap/scrollLeft on commit and sent user messages animate once (#932, #972)', async () => {
+  const { verifyM1Streaming } = await import('./m1-streaming-renderer.ts')
+  await verifyM1Streaming(page, initialSettings, openRenderer)
+}, 30_000)
+
+test('collapsibles, find bar, jump pill, scroll fade, and NavPill invariants hold (M2/M3)', async () => {
+  const { verifyM2M3Motion } = await import('./m2-m3-motion-renderer.ts')
+  await verifyM2M3Motion(page, initialSettings, openRenderer)
+}, 30_000)

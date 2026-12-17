@@ -4,32 +4,34 @@ import { $ } from 'bun'
 import { z } from 'zod'
 import { testArgs } from './test-args.ts'
 
-// Coarse Linux wall-time weights (ms) from CI Full Offline runs to guide Bun's sharding.
-// Keep cli.test.ts weighted near its parallel wall time (~50s, not its summed test time)
-// so Bun spreads the three sequential Electron renderer-state suites across separate shards.
+// Coarse Linux --isolate wall-time weights (ms) measured from CI Full Offline runs.
+// Bun partitions the sorted manifest into four contiguous slices by cumulative weight,
+// so keep weights aligned with real isolated wall times (not summed concurrent test times).
 const FILE_WEIGHTS: Record<string, number> = {
-  'apps/desktop/test/renderer-state-waves.test.ts': 95_000,
-  'apps/desktop/test/renderer-state-drafts.test.ts': 90_000,
-  'apps/desktop/test/renderer-state.test.ts': 60_000,
-  'test/e2e/cli.test.ts': 50_000,
-  'test/e2e/github-setup.test.ts': 35_000,
-  'packages/vela/test/unit/daemon/installation.test.ts': 30_000,
-  'test/e2e/driver-decision-restart.test.ts': 22_000,
-  'test/e2e/lark-approval-restart.test.ts': 22_000,
-  'test/e2e/update.test.ts': 18_000,
+  'apps/desktop/test/renderer-state.test.ts': 68_000,
+  'apps/desktop/test/renderer-state-drafts.test.ts': 63_000,
+  'apps/desktop/test/renderer-state-waves.test.ts': 46_000,
+  'test/e2e/cli.test.ts': 28_000,
+  'packages/vela/test/unit/daemon/installation.test.ts': 27_000,
   'apps/desktop/test/issue-961-962-965.test.ts': 17_000,
+  'test/e2e/update.test.ts': 15_000,
   'test/e2e/daemon.test.ts': 13_000,
-  'test/e2e/docker-environment.test.ts': 12_000,
-  'scripts/eval/graders.test.ts': 11_000,
-  'test/unit/runner-recovery.test.ts': 11_000,
+  'test/e2e/docker-environment.test.ts': 9_000,
+  'test/unit/runner-recovery.test.ts': 9_000,
+  'test/e2e/tui-program-status.test.ts': 8_000,
+  'test/e2e/tui.test.ts': 8_000,
+  'packages/vela/test/unit/s5b-lark-acceptance-fixes.test.ts': 7_000,
+  'test/e2e/github-setup.test.ts': 7_000,
+  'apps/desktop/test/verify-quick-chat-trace.test.ts': 6_000,
 }
 
 function weight(file: string) {
   const known = FILE_WEIGHTS[file]
   if (known !== undefined) return known
-  if (file.startsWith('test/e2e/')) return 2000
-  if (file.startsWith('packages/vela/test/unit/s')) return 1200
-  return 400
+  if (file.startsWith('test/e2e/')) return 1100
+  if (file.startsWith('packages/vela/test/unit/s')) return 900
+  if (file.startsWith('packages/vela/test/unit/')) return 500
+  return 300
 }
 
 const count = z.int().nonnegative()
