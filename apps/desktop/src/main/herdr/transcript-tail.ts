@@ -303,9 +303,10 @@ export function createTranscriptTailReader(input: {
       totalLines = res.lines
       const split = splitCompleteLines(res, readOffset)
       for (const line of split.lines) {
+        if (line.lineNumber < nextOffset) continue
         lineStore.set(line.lineNumber, line.text)
       }
-      nextOffset = split.nextOffset
+      nextOffset = Math.max(nextOffset, split.nextOffset)
       return buildSnapshot()
     },
 

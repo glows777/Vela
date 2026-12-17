@@ -488,4 +488,82 @@ describe('HerdrTranscriptService & IPC wiring', () => {
 
     service.dispose()
   })
+
+  test('overlap tail preserves hydrated agy transcript_full content on the final line', async () => {
+    const home = makeHome()
+    const compact = `.gemini/antigravity-cli/brain/${UUID_A}/.system_generated/logs/transcript.jsonl`
+    const full = `.gemini/antigravity-cli/brain/${UUID_A}/.system_generated/logs/transcript_full.jsonl`
+    const files: Record<string, string> = {
+      [compact]: `${[
+        JSON.stringify({
+          type: 'USER_INPUT',
+          step_index: 1,
+          status: 'DONE',
+          content: '<USER_REQUEST>Ask</USER_REQUEST>',
+        }),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          step_index: 2,
+          status: 'DONE',
+          content: 'truncated stub...',
+          truncated_fields: ['content'],
+        }),
+      ].join('\n')}\n`,
+      [full]: `${[
+        JSON.stringify({
+          type: 'USER_INPUT',
+          step_index: 1,
+          status: 'DONE',
+          content: '<USER_REQUEST>Ask</USER_REQUEST>',
+        }),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          step_index: 2,
+          status: 'DONE',
+          content: 'Full hydrated assistant reply preserved across EOF tail.',
+        }),
+      ].join('\n')}\n`,
+    }
+    const agyTerm = makeTerminal({
+      address: 'box/t12',
+      machine: 'box',
+      engine: 'agy',
+      cwd: '/home/bob/app',
+      foreground: {
+        pid: 202,
+        name: 'agy',
+        argv: ['agy'],
+        cwd: '/home/bob/app',
+      },
+      status: { state: 'idle', app: 'agy' },
+      labels: { 'vela.session': `agy:id:${UUID_A}` },
+      turn: 1,
+    })
+    const { client, pushTerminals } = makeFakeClient([agyTerm], files)
+    const service = new HerdrTranscriptService({ client, homeDir: home })
+    const updates: HerdrTranscriptState<Message>[] = []
+    service.onUpdate((state) => updates.push(state))
+
+    const opened = await service.getTranscript('box/t12', true)
+    expect(opened.messages.map((m) => m.text)).toEqual([
+      'Ask',
+      'Full hydrated assistant reply preserved across EOF tail.',
+    ])
+
+    // Trigger overlap tail at EOF with no new lines appended.
+    pushTerminals([{ ...agyTerm, turn: 2 }])
+    await Bun.sleep(20)
+    expect(updates).toEqual([])
+
+    // Reopen cached and verify background overlap tail still preserves hydrated final line.
+    service.unwatch('box/t12')
+    const reopened = await service.getTranscript('box/t12', true)
+    await Bun.sleep(20)
+    expect(reopened.messages.at(-1)?.text).toBe(
+      'Full hydrated assistant reply preserved across EOF tail.',
+    )
+    expect(updates).toEqual([])
+
+    service.dispose()
+  })
 })

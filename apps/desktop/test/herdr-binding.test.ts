@@ -631,7 +631,8 @@ describe('strict session binding (2A)', () => {
         if (
           argv[0] === 'ls' &&
           argv[1] === '-1' &&
-          argv[2] === `.pi/agent/sessions/${encoded}`
+          argv[2] === '--' &&
+          argv[3] === `.pi/agent/sessions/${encoded}`
         ) {
           return {
             code: 0,
@@ -662,7 +663,9 @@ describe('strict session binding (2A)', () => {
       path: `.pi/agent/sessions/${encoded}/2026-01-01T00-00-00_${UUID_A}.jsonl`,
       source: 'label',
     })
-    expect(seenFast).toEqual([['ls', '-1', `.pi/agent/sessions/${encoded}`]])
+    expect(seenFast).toEqual([
+      ['ls', '-1', '--', `.pi/agent/sessions/${encoded}`],
+    ])
 
     // Falls back to recursive find when encoded cwd directory does not contain the session.
     const seenFallback: string[][] = []

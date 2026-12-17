@@ -197,7 +197,7 @@ async function remoteListDir(
   const res = await io
     .exec({
       on,
-      argv: ['ls', '-1', relDir],
+      argv: ['ls', '-1', '--', relDir],
       timeout: FIND_TIMEOUT_SEC,
     })
     .catch(() => null)
