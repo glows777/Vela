@@ -171,9 +171,9 @@ describe('agy lock pure helpers', () => {
     expect(selectSinglePresenceLock([a, b])).toBeNull()
   })
 
-  test('probes remote Linux and Darwin via argv without shell interpolation', async () => {
+  test('probes remote Linux and Darwin via argv without shell interpolation and requires home-relative path', async () => {
     const seenArgvs: string[][] = []
-    const lockPath = `/home/bob/.gemini/antigravity-cli/presence/${UUID_A}.lock`
+    const relLockPath = `.gemini/antigravity-cli/presence/${UUID_A}.lock`
     const lock = await findAgyPresenceLock({
       pid: 777,
       on: 'remote-box',
@@ -183,13 +183,37 @@ describe('agy lock pure helpers', () => {
           seenArgvs.push(argv)
           if (argv[0] === 'uname')
             return { code: 0, stdout: 'Linux\n', stderr: '' }
-          return { code: 0, stdout: `${lockPath}\n`, stderr: '' }
+          return { code: 0, stdout: `${relLockPath}\n`, stderr: '' }
         },
       },
     })
-    expect(lock?.sessionId).toBe(UUID_A)
+    expect(lock).toEqual({
+      sessionId: UUID_A,
+      lockPath: relLockPath,
+      dataDir: '.gemini/antigravity-cli',
+    })
     expect(seenArgvs[1]?.[0]).toBe('python3')
+    expect(seenArgvs[1]?.[2]).toContain('os.path.expanduser("~")')
     expect(seenArgvs[1]?.[3]).toBe('777')
+
+    // Reject unanchored absolute paths returned by a remote probe.
+    const unanchored = await findAgyPresenceLock({
+      pid: 777,
+      on: 'remote-box',
+      io: {
+        isLocal: () => false,
+        async exec({ argv }) {
+          if (argv[0] === 'uname')
+            return { code: 0, stdout: 'Linux\n', stderr: '' }
+          return {
+            code: 0,
+            stdout: `/tmp/evil/.gemini/antigravity-cli/presence/${UUID_A}.lock\n`,
+            stderr: '',
+          }
+        },
+      },
+    })
+    expect(unanchored).toBeNull()
 
     expect(
       await findAgyPresenceLock({
@@ -451,14 +475,15 @@ describe('strict session binding (2A)', () => {
     expect(badLabel.kind).toBe('unbound')
   })
 
-  test('resolves remote Claude PID metadata and remote agy lock to home-relative paths', async () => {
+  test('resolves remote Claude PID metadata and remote agy lock when local and remote $HOME differ', async () => {
+    const localHome = '/Users/alice'
     const remoteHome = '/home/bob'
-    const io = makeIO(remoteHome, {
+    const io = makeIO(localHome, {
       remoteFiles: {
         '.claude/sessions/31894.json': `${JSON.stringify({
           pid: 31894,
           sessionId: UUID_A,
-          cwd: '/home/bob/proj',
+          cwd: `${remoteHome}/proj`,
         })}\n`,
       },
       onExec(argv) {
@@ -466,7 +491,7 @@ describe('strict session binding (2A)', () => {
           return { code: 0, stdout: 'Linux\n', stderr: '' }
         return {
           code: 0,
-          stdout: `${remoteHome}/.gemini/antigravity-cli/presence/${UUID_B}.lock\n`,
+          stdout: `.gemini/antigravity-cli/presence/${UUID_B}.lock\n`,
           stderr: '',
         }
       },
@@ -512,6 +537,33 @@ describe('strict session binding (2A)', () => {
       fullPath: `.gemini/antigravity-cli/brain/${UUID_B}/.system_generated/logs/transcript_full.jsonl`,
       source: 'lock',
     })
+
+    // Remote agy lock outside remote $HOME (or unanchored absolute path) stays unbound.
+    const evilIo = makeIO(localHome, {
+      onExec(argv) {
+        if (argv[0] === 'uname')
+          return { code: 0, stdout: 'Linux\n', stderr: '' }
+        return {
+          code: 0,
+          stdout: `/tmp/outside/presence/${UUID_B}.lock\n`,
+          stderr: '',
+        }
+      },
+    })
+    expect(
+      await resolveSessionBinding({
+        terminal: makeTerminal({
+          machine: 'box-2',
+          foreground: {
+            pid: 445,
+            name: 'antigravity',
+            argv: ['agy'],
+            cwd: '/home/bob/proj',
+          },
+        }),
+        io: evilIo,
+      }),
+    ).toEqual({ kind: 'unbound', engine: 'agy', reason: 'no_session_proof' })
   })
 
   test('detects dynamic zsh <-> claude foreground switching', () => {

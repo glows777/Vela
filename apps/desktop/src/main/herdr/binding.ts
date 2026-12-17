@@ -445,12 +445,10 @@ export async function resolveSessionBinding(input: {
     } else if (engine === 'agy') {
       const lock = await findAgyPresenceLock({ pid: fgPid, on, io })
       if (lock && UUID_RE.test(lock.sessionId)) {
-        const compact = join(
-          lock.dataDir,
-          'brain',
-          lock.sessionId,
-          AGY_LOG_SUFFIX,
-        )
+        // Remote probes verify containment under remote $HOME and return a home-relative dataDir.
+        const compact = io.isLocal(on)
+          ? join(lock.dataDir, 'brain', lock.sessionId, AGY_LOG_SUFFIX)
+          : undefined
         const bound = buildAgyBinding(lock.sessionId, 'lock', on, io, compact)
         if (bound) return bound
       }

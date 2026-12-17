@@ -308,9 +308,14 @@ function findLocalLinuxLock(pid: number): AgyPresenceLock | null {
   return selectSinglePresenceLock(verified)
 }
 
+const REMOTE_AGY_DATA_DIR = '.gemini/antigravity-cli'
+
 const REMOTE_LINUX_PROBE = [
   'import errno,os,re,stat,sys',
   'pid=int(sys.argv[1])',
+  'home=os.path.expanduser("~")',
+  'if not os.path.isabs(home): sys.exit(8)',
+  'allowed=os.path.realpath(os.path.join(home,".gemini","antigravity-cli","presence"))',
   'lock_re=re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.lock$",re.I)',
   'def is_p(p): return os.path.basename(os.path.dirname(p))=="presence" and bool(lock_re.match(os.path.basename(p)))',
   'entries=os.listdir(f"/proc/{pid}/fd")',
@@ -330,13 +335,18 @@ const REMOTE_LINUX_PROBE = [
   '  pat=re.compile(rf"^lock:\\s+\\d+:\\s+(?:FLOCK|POSIX)\\s+ADVISORY\\s+WRITE\\s+{pid}\\s+[0-9a-fA-F]+:[0-9a-fA-F]+:{fs.st_ino}\\s+0\\s+EOF\\s*$",re.M)',
   '  if not pat.search(info) or os.readlink(fp)!=tgt: sys.exit(6)',
   '  if os.path.islink(tgt): sys.exit(7)',
-  '  out.append(os.path.realpath(tgt))',
+  '  real=os.path.realpath(tgt)',
+  '  if os.path.dirname(real)!=allowed: sys.exit(8)',
+  '  out.append(f".gemini/antigravity-cli/presence/{os.path.basename(real)}")',
   'print("\\n".join(out))',
 ].join('\n')
 
 const REMOTE_DARWIN_CHECK = [
   'import errno,os,stat,sys',
   'p,dev_s,ino_s=sys.argv[1],sys.argv[2],sys.argv[3]',
+  'home=os.path.expanduser("~")',
+  'if not os.path.isabs(home): sys.exit(6)',
+  'allowed=os.path.realpath(os.path.join(home,".gemini","antigravity-cli","presence"))',
   'ls=os.lstat(p)',
   'if stat.S_ISLNK(ls.st_mode) or not stat.S_ISREG(ls.st_mode) or ls.st_nlink!=1: sys.exit(2)',
   'if ls.st_dev!=int(dev_s,0) or ls.st_ino!=int(ino_s,10): sys.exit(3)',
@@ -345,8 +355,17 @@ const REMOTE_DARWIN_CHECK = [
   '  os.close(fd); sys.exit(4)',
   'except OSError as e:',
   '  if e.errno!=errno.EAGAIN: sys.exit(5)',
-  'print(os.path.realpath(p))',
+  'real=os.path.realpath(p)',
+  'if os.path.dirname(real)!=allowed: sys.exit(6)',
+  'print(f".gemini/antigravity-cli/presence/{os.path.basename(real)}")',
 ].join('\n')
+
+function selectRemotePresenceLock(
+  paths: readonly string[],
+): AgyPresenceLock | null {
+  const lock = selectSinglePresenceLock(paths)
+  return lock?.dataDir === REMOTE_AGY_DATA_DIR ? lock : null
+}
 
 async function findRemoteLock(
   pid: number,
@@ -373,7 +392,7 @@ async function findRemoteLock(
       .split('\n')
       .map((line) => line.trim())
       .filter(Boolean)
-    return selectSinglePresenceLock(paths)
+    return selectRemotePresenceLock(paths)
   }
 
   if (osName === 'Darwin') {
@@ -439,7 +458,7 @@ async function findRemoteLock(
       if (!canonical || canonical !== before.stdout.trim()) return null
       verified.push(canonical)
     }
-    return selectSinglePresenceLock(verified)
+    return selectRemotePresenceLock(verified)
   }
 
   return null
