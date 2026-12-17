@@ -4,21 +4,27 @@ import { $ } from 'bun'
 import { z } from 'zod'
 import { testArgs } from './test-args.ts'
 
-// Coarse weights from Linux component runs. They only guide Bun's partitioning.
+// Coarse Linux wall-time weights (ms) from CI Full Offline runs to guide Bun's sharding.
+const FILE_WEIGHTS: Record<string, number> = {
+  'test/e2e/cli.test.ts': 105_000,
+  'apps/desktop/test/renderer-state-waves.test.ts': 78_000,
+  'apps/desktop/test/renderer-state-drafts.test.ts': 72_000,
+  'apps/desktop/test/renderer-state.test.ts': 58_000,
+  'test/e2e/github-setup.test.ts': 35_000,
+  'packages/vela/test/unit/daemon/installation.test.ts': 34_000,
+  'test/e2e/driver-decision-restart.test.ts': 21_000,
+  'test/e2e/lark-approval-restart.test.ts': 20_000,
+  'test/e2e/update.test.ts': 17_000,
+  'apps/desktop/test/issue-961-962-965.test.ts': 16_000,
+  'test/e2e/daemon.test.ts': 13_000,
+  'test/e2e/docker-environment.test.ts': 11_000,
+  'scripts/eval/graders.test.ts': 11_000,
+  'test/unit/runner-recovery.test.ts': 11_000,
+}
+
 function weight(file: string) {
-  if (
-    [
-      'apps/desktop/test/renderer-state.test.ts',
-      'packages/vela/test/unit/daemon/installation.test.ts',
-      'test/e2e/cli.test.ts',
-    ].includes(file)
-  )
-    return 27000
-  if (
-    file === 'scripts/eval/graders.test.ts' ||
-    file === 'test/unit/runner-recovery.test.ts'
-  )
-    return 11000
+  const known = FILE_WEIGHTS[file]
+  if (known !== undefined) return known
   if (file.startsWith('test/e2e/')) return 2000
   if (file.startsWith('packages/vela/test/unit/s')) return 1200
   return 400
