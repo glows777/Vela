@@ -5,19 +5,21 @@ import { z } from 'zod'
 import { testArgs } from './test-args.ts'
 
 // Coarse Linux wall-time weights (ms) from CI Full Offline runs to guide Bun's sharding.
+// Keep cli.test.ts weighted near its parallel wall time (~50s, not its summed test time)
+// so Bun spreads the three sequential Electron renderer-state suites across separate shards.
 const FILE_WEIGHTS: Record<string, number> = {
-  'test/e2e/cli.test.ts': 105_000,
-  'apps/desktop/test/renderer-state-waves.test.ts': 78_000,
-  'apps/desktop/test/renderer-state-drafts.test.ts': 72_000,
-  'apps/desktop/test/renderer-state.test.ts': 58_000,
+  'apps/desktop/test/renderer-state-waves.test.ts': 95_000,
+  'apps/desktop/test/renderer-state-drafts.test.ts': 90_000,
+  'apps/desktop/test/renderer-state.test.ts': 60_000,
+  'test/e2e/cli.test.ts': 50_000,
   'test/e2e/github-setup.test.ts': 35_000,
-  'packages/vela/test/unit/daemon/installation.test.ts': 34_000,
-  'test/e2e/driver-decision-restart.test.ts': 21_000,
-  'test/e2e/lark-approval-restart.test.ts': 20_000,
-  'test/e2e/update.test.ts': 17_000,
-  'apps/desktop/test/issue-961-962-965.test.ts': 16_000,
+  'packages/vela/test/unit/daemon/installation.test.ts': 30_000,
+  'test/e2e/driver-decision-restart.test.ts': 22_000,
+  'test/e2e/lark-approval-restart.test.ts': 22_000,
+  'test/e2e/update.test.ts': 18_000,
+  'apps/desktop/test/issue-961-962-965.test.ts': 17_000,
   'test/e2e/daemon.test.ts': 13_000,
-  'test/e2e/docker-environment.test.ts': 11_000,
+  'test/e2e/docker-environment.test.ts': 12_000,
   'scripts/eval/graders.test.ts': 11_000,
   'test/unit/runner-recovery.test.ts': 11_000,
 }

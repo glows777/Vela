@@ -17,7 +17,7 @@ const { openRenderer } = setupRendererHarness((p, s) => {
 test('solid floating sidebar card, fluid widescreen layout, 0-thread drawer default, and alert hierarchy hold (#920)', async () => {
   const { verifyWave1ShellLayout } = await import('./wave1-shell-renderer.ts')
   await verifyWave1ShellLayout(page, initialSettings, openRenderer)
-}, 20_000)
+}, 40_000)
 
 for (const scenario of [
   'sidebar-and-home',

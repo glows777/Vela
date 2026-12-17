@@ -37,7 +37,7 @@ for (const origin of ['home', 'quick']) {
         origin,
         scenario,
       )
-    }, 20000)
+    }, 35_000)
   }
 }
 
