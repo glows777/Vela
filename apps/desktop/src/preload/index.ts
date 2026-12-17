@@ -8,6 +8,7 @@ import {
 } from '../shared/bridge.ts'
 
 import { SNAPSHOT, UPDATE } from '../shared/update.ts'
+import { createHerdrBridge } from './herdr.ts'
 
 const ask = <T>(request: Request) =>
   ipcRenderer.invoke(REQUEST, request) as Promise<T>
@@ -151,6 +152,7 @@ const api: DesktopBridge = {
   listApprovals: (sessionId) => ask({ method: 'listApprovals', sessionId }),
   resolveApproval: (input) => ask({ method: 'resolveApproval', input }),
   trayState: () => ask({ method: 'trayState' }),
+  herdr: createHerdrBridge(),
   onEvent: (listener) => {
     const wrapped = (_event: Electron.IpcRendererEvent, value: Event) => {
       listener(value)

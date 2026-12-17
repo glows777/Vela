@@ -1,0 +1,376 @@
+/** Serializable Herdr protocol types and IPC contract shared across Electron processes. */
+
+export const HERDR_REQUEST = 'vela:herdr-request'
+export const HERDR_SNAPSHOT = 'vela:herdr-snapshot'
+export const HERDR_ATTACH_EVENT = 'vela:herdr-attach-event'
+export const HERDR_ATTACH_CONTROL = 'vela:herdr-attach-control'
+
+/** Maximum raw byte length accepted by `terminal.put` (8 MiB). */
+export const HERDR_MAX_PUT_BYTES = 8 * 1024 * 1024
+
+export const HERDR_APP_DOC = 'herdr-app'
+export const HERDR_SEEN_LABEL = 'herdr.seen'
+export const HERDR_PINNED_LABEL = 'herdr.pinned'
+
+export type HerdrConnectionState =
+  | 'connected'
+  | 'disconnected'
+  | 'unavailable'
+  | 'disabled'
+
+export type HerdrStatus = {
+  state: string
+  app?: string
+  title?: string
+  msg?: string
+  kind?: string | null
+  progress?: number | null
+}
+
+export type HerdrForeground = {
+  pid: number
+  name: string
+  argv: string[]
+  cwd: string
+}
+
+export type HerdrFirstMessage = {
+  sent: boolean
+  reason?: string | null
+  started?: boolean | null
+  turn?: number | null
+}
+
+export type HerdrTerminal = {
+  address: string
+  machine: string | null
+  engine: string | null
+  name: string | null
+  title: string
+  labels: Record<string, string>
+  argv: string[]
+  cwd: string
+  state: string
+  created_ms: number
+  finished_ms: number | null
+  pid: number | null
+  parent: string | null
+  cols: number
+  rows: number
+  keep: boolean
+  reason: string | null
+  exit_code: number | null
+  signal: number | null
+  turn: number
+  reported: boolean
+  status: HerdrStatus | null
+  status_ms: number | null
+  records: Record<string, HerdrStatus>
+  foreground: HerdrForeground | null
+  first_message: HerdrFirstMessage | null
+  template: string | null
+  identity: string
+}
+
+export type HerdrMachine = {
+  name: string
+  target: string
+  id: string
+  host: string
+  version: string
+  state: string
+  session: string | null
+  temporary: boolean
+  via: boolean
+  since_ms: number | null
+  why: string | null
+}
+
+export type HerdrTab = {
+  id: string
+  name: string
+  /** Terminal addresses, prefixed with `<machine>/` for remote docs. */
+  terminals: string[]
+}
+
+export type HerdrSpace = {
+  id: string
+  name: string
+  folder: string | null
+  tabs: HerdrTab[]
+}
+
+export type HerdrAppDoc = {
+  machine: string | null
+  version: number
+  spaces: HerdrSpace[]
+}
+
+export type HerdrTemplate = {
+  name: string
+  description: string
+  command: string
+  error: string | null
+}
+
+export type HerdrSnapshot = {
+  connection: HerdrConnectionState
+  socketPath: string | null
+  version: string | null
+  coreName: string | null
+  features: string[]
+  terminals: HerdrTerminal[]
+  machines: HerdrMachine[]
+  /** Keyed by `machine ?? ''` so the empty string cannot collide with a machine name. */
+  docs: Record<string, HerdrAppDoc>
+  templates: HerdrTemplate[]
+  error?: string
+}
+
+export type HerdrAttachMode = 'observe' | 'interactive'
+
+export type HerdrAttachOptions = {
+  terminal: string
+  cols: number
+  rows: number
+  observe?: boolean
+  resizeNotifications?: boolean
+  history?: number
+  resumed?: boolean
+}
+
+export type HerdrAttachInfo = {
+  streamId: string
+  terminal: HerdrTerminal
+  automaticInput: boolean
+  resizeNotifications: boolean
+  mode: HerdrAttachMode
+}
+
+export type HerdrAttachEvent =
+  | { type: 'data'; data: Uint8Array }
+  | { type: 'resize'; cols: number; rows: number }
+  | { type: 'closed'; reason: Record<string, unknown> | null }
+  | { type: 'mode'; mode: HerdrAttachMode; cols?: number; rows?: number }
+
+export type HerdrAttachControl =
+  | {
+      type: 'write'
+      streamId: string
+      data: string | Uint8Array
+      automatic?: boolean
+    }
+  | { type: 'resize'; streamId: string; cols: number; rows: number }
+  | { type: 'focus'; streamId: string; focused: boolean }
+  | { type: 'ack'; streamId: string; bytes: number }
+
+export type HerdrRunInput = {
+  argv?: string[]
+  line?: string
+  cwd?: string
+  env?: Record<string, string>
+  labels?: Record<string, string>
+  name?: string
+  on?: string
+  parent?: string
+  keep?: boolean
+  outliveParent?: boolean
+  noNotify?: boolean
+  rm?: boolean
+  size?: { cols: number; rows: number }
+}
+
+export type HerdrSendOptions = {
+  force?: boolean
+  if?: 'idle' | 'working'
+  wait?: boolean
+  timeout?: number
+}
+
+export type HerdrSendResult = {
+  turn: number
+  started: boolean | null
+  status: string | null
+}
+
+export type HerdrKeysResult = {
+  turn: number
+  status: string | null
+}
+
+export type HerdrInterruptResult = {
+  outcome: string
+  key: string
+}
+
+export type HerdrPutResult = {
+  path: string
+  bytes: number
+}
+
+export type HerdrReadResult = {
+  text: string
+  complete: boolean
+  how: string
+  why: string | null
+}
+
+/** Main-process-only `file.read` input; never exposed directly on `HerdrBridge`. */
+export type HerdrFileReadOptions = {
+  path: string
+  on?: string
+  cwd?: string
+  offset?: number
+  limit?: number
+}
+
+/** Main-process-only `file.read` result; never exposed directly on `HerdrBridge`. */
+export type HerdrFileReadResult = {
+  text: string
+  first: number
+  last: number
+  lines: number
+}
+
+/** Main-process-only `machine.exec` input; never exposed directly on `HerdrBridge`. */
+export type HerdrExecOptions = {
+  argv?: string[]
+  line?: string
+  on?: string
+  cwd?: string
+  env?: Record<string, string>
+  /** Raw stdin bytes (UTF-8 if string), encoded as base64 on the wire; max 8 MiB. */
+  input?: Uint8Array | string
+  timeout?: number
+}
+
+/** Main-process-only `machine.exec` result; never exposed directly on `HerdrBridge`. */
+export type HerdrExecResult = {
+  /** UTF-8 decoded stdout (preserves NUL bytes; use `stdoutBytes` for non-UTF-8 binary). */
+  stdout: string
+  /** UTF-8 decoded stderr. */
+  stderr: string
+  /** Exact raw stdout bytes decoded from wire base64 (Node `Buffer` in main). */
+  stdoutBytes: Uint8Array
+  /** Exact raw stderr bytes decoded from wire base64 (Node `Buffer` in main). */
+  stderrBytes: Uint8Array
+  /** Original wire base64 stdout (up to 8 MiB raw). */
+  stdoutBase64: string
+  /** Original wire base64 stderr (up to 1 MiB raw). */
+  stderrBase64: string
+  code: number | null
+  signal: number | null
+  truncated: boolean
+  timed_out: boolean
+  ms: number
+}
+
+export interface HerdrAttachHandle {
+  readonly terminal: HerdrTerminal
+  readonly automaticInput: boolean
+  readonly resizeNotifications: boolean
+  write(data: string | Uint8Array, automatic?: boolean): void
+  resize(cols: number, rows: number): void
+  focus(focused: boolean): void
+  ack(bytes: number): void
+  close(): Promise<void>
+}
+
+export type HerdrRequest =
+  | { method: 'getSnapshot' }
+  | { method: 'reconnect' }
+  | { method: 'run'; input: HerdrRunInput }
+  | { method: 'get'; terminal: string }
+  | { method: 'kill'; terminal: string }
+  | { method: 'rm'; terminal: string }
+  | { method: 'label'; terminal: string; labels: Record<string, string> }
+  | { method: 'markSeen'; terminal: string; again?: boolean }
+  | { method: 'markUnread'; terminal: string }
+  | { method: 'setPinned'; terminal: string; pinned: boolean }
+  | {
+      method: 'send'
+      terminal: string
+      text: string
+      opts?: HerdrSendOptions
+    }
+  | { method: 'keys'; terminal: string; keys: string[] }
+  | { method: 'interrupt'; terminal: string; timeout?: number }
+  | { method: 'put'; terminal: string; name: string; dataBase64: string }
+  | { method: 'readScreen'; terminal: string }
+  | { method: 'machineConnect'; machine: string }
+  | { method: 'attach'; streamId: string; opts: HerdrAttachOptions }
+  | { method: 'detach'; streamId: string }
+
+/**
+ * Renderer-facing Herdr contract (`window.vela.herdr`).
+ * Intentionally omits raw `fileRead`, `machineExec`, and `doc.set`.
+ */
+export interface HerdrBridge {
+  getSnapshot(): Promise<HerdrSnapshot>
+  onSnapshot(listener: (snapshot: HerdrSnapshot) => void): () => void
+  reconnect(): Promise<void>
+  run(input: HerdrRunInput): Promise<HerdrTerminal>
+  get(terminal: string): Promise<HerdrTerminal>
+  kill(terminal: string): Promise<HerdrTerminal>
+  rm(terminal: string): Promise<void>
+  label(
+    terminal: string,
+    labels: Record<string, string>,
+  ): Promise<HerdrTerminal>
+  markSeen(terminal: string, again?: boolean): Promise<void>
+  markUnread(terminal: string): Promise<void>
+  setPinned(terminal: string, pinned: boolean): Promise<HerdrTerminal>
+  send(
+    terminal: string,
+    text: string,
+    opts?: HerdrSendOptions,
+  ): Promise<HerdrSendResult>
+  keys(terminal: string, keys: string[]): Promise<HerdrKeysResult>
+  interrupt(terminal: string, timeout?: number): Promise<HerdrInterruptResult>
+  put(
+    terminal: string,
+    name: string,
+    dataBase64: string,
+  ): Promise<HerdrPutResult>
+  readScreen(terminal: string): Promise<HerdrReadResult>
+  machineConnect(machine: string): Promise<HerdrMachine>
+  attach(
+    opts: HerdrAttachOptions,
+    onEvent: (event: HerdrAttachEvent) => void,
+  ): Promise<HerdrAttachHandle>
+}
+
+const ENGINE_ALIASES: Readonly<Record<string, string>> = {
+  'claude-code': 'claude',
+  antigravity: 'agy',
+  'kimi-code': 'kimi',
+  'qwen-code': 'qwen',
+  'grok-build': 'grok',
+  'command-code': 'cmd',
+  commandcode: 'cmd',
+}
+
+/** Normalizes a reported OSC 7501 app name or executable path to a canonical engine id. */
+export function normalizeHerdrEngine(
+  raw: string | null | undefined,
+): string | null {
+  if (!raw) return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const normalized = trimmed.replaceAll('\\', '/')
+  const base = normalized.slice(normalized.lastIndexOf('/') + 1)
+  const stripped = base
+    .replace(/^-+/, '')
+    .replace(/\.(?:exe|cmd|js|mjs|cjs)$/i, '')
+    .toLowerCase()
+  if (!stripped) return null
+  return Object.hasOwn(ENGINE_ALIASES, stripped)
+    ? ENGINE_ALIASES[stripped]!
+    : stripped
+}
+
+/** Extracts the `<machine>` prefix from a remote terminal address (`rohan/t7`), or `null` for local. */
+export function terminalMachineOf(address: string): string | null {
+  const slash = address.indexOf('/')
+  return slash > 0 ? address.slice(0, slash) : null
+}

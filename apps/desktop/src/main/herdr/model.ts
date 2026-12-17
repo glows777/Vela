@@ -1,0 +1,458 @@
+/** Normalization and snapshot reduction for `herdr-core` records, events, and `herdr-app` docs. */
+
+import {
+  HERDR_SEEN_LABEL,
+  type HerdrAppDoc,
+  type HerdrFirstMessage,
+  type HerdrForeground,
+  type HerdrMachine,
+  type HerdrRunInput,
+  type HerdrSpace,
+  type HerdrStatus,
+  type HerdrTab,
+  type HerdrTemplate,
+  type HerdrTerminal,
+  normalizeHerdrEngine,
+  terminalMachineOf,
+} from '../../shared/herdr.ts'
+
+export type HerdrCoreEvent = {
+  type: string
+  terminal?: string
+  machine?: string
+  data?: unknown
+}
+
+const INTERPRETERS = new Set(['node', 'bun', 'python', 'python3'])
+const NON_SCRIPT_FLAGS = new Set(['-e', '--eval', '-p', '--print', '-c', '-m'])
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function stringOrNull(value: unknown): string | null {
+  return typeof value === 'string' ? value : null
+}
+
+function numberOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function stringArray(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === 'string')
+    : []
+}
+
+function stringMap(value: unknown): Record<string, string> {
+  if (!isRecord(value)) return {}
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(value)) {
+    if (typeof v === 'string') out[k] = v
+  }
+  return out
+}
+
+function normalizeStatus(value: unknown): HerdrStatus | null {
+  if (!isRecord(value) || typeof value.state !== 'string') return null
+  return {
+    state: value.state,
+    ...(typeof value.app === 'string' ? { app: value.app } : {}),
+    ...(typeof value.title === 'string' ? { title: value.title } : {}),
+    ...(typeof value.msg === 'string' ? { msg: value.msg } : {}),
+    ...(typeof value.kind === 'string' || value.kind === null
+      ? { kind: value.kind }
+      : {}),
+    ...(typeof value.progress === 'number' || value.progress === null
+      ? { progress: value.progress }
+      : {}),
+  }
+}
+
+function normalizeRecords(value: unknown): Record<string, HerdrStatus> {
+  if (!isRecord(value)) return {}
+  const out: Record<string, HerdrStatus> = {}
+  for (const [key, entry] of Object.entries(value)) {
+    const status = normalizeStatus(entry)
+    if (status) out[key] = status
+  }
+  return out
+}
+
+function normalizeForeground(value: unknown): HerdrForeground | null {
+  if (
+    !isRecord(value) ||
+    typeof value.pid !== 'number' ||
+    typeof value.name !== 'string'
+  ) {
+    return null
+  }
+  return {
+    pid: value.pid,
+    name: value.name,
+    argv: stringArray(value.argv),
+    cwd: typeof value.cwd === 'string' ? value.cwd : '',
+  }
+}
+
+function normalizeFirstMessage(value: unknown): HerdrFirstMessage | null {
+  if (!isRecord(value) || typeof value.sent !== 'boolean') return null
+  return {
+    sent: value.sent,
+    ...(typeof value.reason === 'string' || value.reason === null
+      ? { reason: value.reason }
+      : {}),
+    ...(typeof value.started === 'boolean' || value.started === null
+      ? { started: value.started }
+      : {}),
+    ...(typeof value.turn === 'number' || value.turn === null
+      ? { turn: value.turn }
+      : {}),
+  }
+}
+
+function engineFromArgv(argv: readonly string[]): string | null {
+  const first = normalizeHerdrEngine(argv[0])
+  if (!first) return null
+  if (!INTERPRETERS.has(first)) return first
+  for (const word of argv.slice(1)) {
+    if (NON_SCRIPT_FLAGS.has(word) || word === '--') return first
+    if (!word.startsWith('-')) return normalizeHerdrEngine(word) ?? first
+  }
+  return first
+}
+
+function inferEngine(
+  status: HerdrStatus | null,
+  foreground: HerdrForeground | null,
+  argv: readonly string[],
+): string | null {
+  const reported = normalizeHerdrEngine(status?.app)
+  if (reported) return reported
+  if (foreground) {
+    const fg =
+      foreground.argv.length > 0
+        ? engineFromArgv(foreground.argv)
+        : normalizeHerdrEngine(foreground.name)
+    if (fg) return fg
+  }
+  return argv.length > 0 ? engineFromArgv(argv) : null
+}
+
+export function normalizeTerminal(value: unknown): HerdrTerminal | null {
+  if (!isRecord(value) || typeof value.address !== 'string') return null
+  const argv = stringArray(value.argv)
+  const status = normalizeStatus(value.status)
+  const foreground = normalizeForeground(value.foreground)
+  return {
+    address: value.address,
+    machine: terminalMachineOf(value.address),
+    engine: inferEngine(status, foreground, argv),
+    name: stringOrNull(value.name),
+    title: typeof value.title === 'string' ? value.title : '',
+    labels: stringMap(value.labels),
+    argv,
+    cwd: typeof value.cwd === 'string' ? value.cwd : '',
+    state: typeof value.state === 'string' ? value.state : 'live',
+    created_ms: numberOrNull(value.created_ms) ?? 0,
+    finished_ms: numberOrNull(value.finished_ms),
+    pid: numberOrNull(value.pid),
+    parent: stringOrNull(value.parent),
+    cols: numberOrNull(value.cols) ?? 0,
+    rows: numberOrNull(value.rows) ?? 0,
+    keep: value.keep === true,
+    reason: stringOrNull(value.reason),
+    exit_code: numberOrNull(value.exit_code),
+    signal: numberOrNull(value.signal),
+    turn: numberOrNull(value.turn) ?? 0,
+    reported: value.reported === true,
+    status,
+    status_ms: numberOrNull(value.status_ms),
+    records: normalizeRecords(value.records),
+    foreground,
+    first_message: normalizeFirstMessage(value.first_message),
+    template: stringOrNull(value.template),
+    identity: typeof value.identity === 'string' ? value.identity : '',
+  }
+}
+
+export function normalizeMachine(value: unknown): HerdrMachine | null {
+  if (
+    !isRecord(value) ||
+    typeof value.name !== 'string' ||
+    typeof value.target !== 'string' ||
+    typeof value.id !== 'string' ||
+    typeof value.host !== 'string' ||
+    typeof value.version !== 'string' ||
+    typeof value.state !== 'string'
+  ) {
+    return null
+  }
+  return {
+    name: value.name,
+    target: value.target,
+    id: value.id,
+    host: value.host,
+    version: value.version,
+    state: value.state,
+    session: stringOrNull(value.session),
+    temporary: value.temporary === true,
+    via: value.via === true,
+    since_ms: numberOrNull(value.since_ms),
+    why: stringOrNull(value.why),
+  }
+}
+
+export function normalizeTemplate(value: unknown): HerdrTemplate | null {
+  if (
+    !isRecord(value) ||
+    typeof value.name !== 'string' ||
+    typeof value.command !== 'string'
+  ) {
+    return null
+  }
+  return {
+    name: value.name,
+    description: typeof value.description === 'string' ? value.description : '',
+    command: value.command,
+    error: stringOrNull(value.error),
+  }
+}
+
+function collectNodeTerminals(
+  node: unknown,
+  machine: string | null,
+  seen: Set<string>,
+  out: string[],
+): void {
+  if (!isRecord(node)) return
+  const content = node.content
+  if (
+    isRecord(content) &&
+    typeof content.terminal === 'string' &&
+    content.terminal
+  ) {
+    const addr =
+      machine !== null && !content.terminal.includes('/')
+        ? `${machine}/${content.terminal}`
+        : content.terminal
+    if (!seen.has(addr)) {
+      seen.add(addr)
+      out.push(addr)
+    }
+    return
+  }
+  if (!Array.isArray(node.children)) return
+  for (const child of node.children) {
+    collectNodeTerminals(child, machine, seen, out)
+  }
+}
+
+/** Parses a `herdr-app` layout doc and qualifies remote terminal IDs with `<machine>/`. */
+export function parseHerdrAppDoc(
+  machine: string | null,
+  value: unknown,
+  version: number,
+): HerdrAppDoc {
+  const spaces: HerdrSpace[] = []
+  const rawSpaces =
+    isRecord(value) && Array.isArray(value.spaces) ? value.spaces : []
+  for (const rawSpace of rawSpaces) {
+    if (
+      !isRecord(rawSpace) ||
+      typeof rawSpace.id !== 'string' ||
+      !Array.isArray(rawSpace.tabs)
+    ) {
+      continue
+    }
+    const tabs: HerdrTab[] = []
+    for (const rawTab of rawSpace.tabs) {
+      if (!isRecord(rawTab) || typeof rawTab.id !== 'string') continue
+      const terminals: string[] = []
+      collectNodeTerminals(rawTab.root, machine, new Set(), terminals)
+      tabs.push({
+        id: rawTab.id,
+        name: typeof rawTab.name === 'string' ? rawTab.name : '',
+        terminals,
+      })
+    }
+    spaces.push({
+      id: rawSpace.id,
+      name: typeof rawSpace.name === 'string' ? rawSpace.name : '',
+      folder:
+        typeof rawSpace.folder === 'string' && rawSpace.folder
+          ? rawSpace.folder
+          : null,
+      tabs,
+    })
+  }
+  return { machine, version, spaces }
+}
+
+/** Applies a single terminal event from `events.subscribe` to the terminal map. */
+export function applyTerminalEvent(
+  terminals: Map<string, HerdrTerminal>,
+  event: HerdrCoreEvent,
+): boolean {
+  const address = event.terminal
+  switch (event.type) {
+    case 'created':
+    case 'restarted': {
+      const record = normalizeTerminal(event.data)
+      if (!record) return false
+      terminals.set(record.address, record)
+      return true
+    }
+    case 'removed':
+      return address !== undefined && terminals.delete(address)
+    case 'labels': {
+      if (!isRecord(event.data)) return false
+      if (event.data.record !== undefined) {
+        const record = normalizeTerminal(event.data.record)
+        if (record) {
+          terminals.set(record.address, record)
+          return true
+        }
+      }
+      const existing = address ? terminals.get(address) : undefined
+      if (!existing) return false
+      terminals.set(existing.address, {
+        ...existing,
+        labels: stringMap(event.data.labels),
+      })
+      return true
+    }
+    default:
+      break
+  }
+
+  const existing = address ? terminals.get(address) : undefined
+  if (!existing) return false
+  const data = isRecord(event.data) ? event.data : null
+
+  switch (event.type) {
+    case 'lost':
+      if (!data) return false
+      terminals.set(existing.address, {
+        ...existing,
+        state: 'live',
+        reason: stringOrNull(data.reason),
+        exit_code: numberOrNull(data.exit_code),
+        signal: numberOrNull(data.signal),
+        finished_ms: null,
+        pid: null,
+        foreground: null,
+        engine: inferEngine(existing.status, null, existing.argv),
+      })
+      return true
+    case 'finished':
+      if (!data) return false
+      terminals.set(existing.address, {
+        ...existing,
+        state: 'finished',
+        reason: stringOrNull(data.reason),
+        exit_code: numberOrNull(data.exit_code),
+        signal: numberOrNull(data.signal),
+        finished_ms: numberOrNull(data.finished_ms),
+        foreground: null,
+        engine: inferEngine(existing.status, null, existing.argv),
+      })
+      return true
+    case 'keep':
+      if (!data || typeof data.keep !== 'boolean') return false
+      terminals.set(existing.address, { ...existing, keep: data.keep })
+      return true
+    case 'status': {
+      if (!data) return false
+      const status =
+        'status' in data ? normalizeStatus(data.status) : existing.status
+      const records =
+        'records' in data ? normalizeRecords(data.records) : existing.records
+      const reported =
+        typeof data.reported === 'boolean' ? data.reported : existing.reported
+      const status_ms =
+        'status_ms' in data ? numberOrNull(data.status_ms) : existing.status_ms
+      terminals.set(existing.address, {
+        ...existing,
+        status,
+        records,
+        reported,
+        status_ms,
+        engine: inferEngine(status, existing.foreground, existing.argv),
+      })
+      return true
+    }
+    case 'turn':
+      if (!data || typeof data.turn !== 'number') return false
+      terminals.set(existing.address, { ...existing, turn: data.turn })
+      return true
+    case 'title':
+      if (!data || typeof data.title !== 'string') return false
+      terminals.set(existing.address, { ...existing, title: data.title })
+      return true
+    case 'size':
+      if (
+        !data ||
+        typeof data.cols !== 'number' ||
+        typeof data.rows !== 'number'
+      ) {
+        return false
+      }
+      terminals.set(existing.address, {
+        ...existing,
+        cols: data.cols,
+        rows: data.rows,
+      })
+      return true
+    case 'foreground': {
+      const foreground =
+        event.data === null ? null : normalizeForeground(event.data)
+      if (event.data !== null && foreground === null) return false
+      terminals.set(existing.address, {
+        ...existing,
+        foreground,
+        engine: inferEngine(existing.status, foreground, existing.argv),
+      })
+      return true
+    }
+    default:
+      return false
+  }
+}
+
+/** Builds `terminal.run` params, injecting `--no-daemon` for Codex and defaulting `herdr.seen=0`. */
+export function prepareRunParams(
+  input: HerdrRunInput,
+): Record<string, unknown> {
+  const params: Record<string, unknown> = {}
+  if (input.argv !== undefined) {
+    const argv = [...input.argv]
+    if (
+      argv.length > 0 &&
+      normalizeHerdrEngine(argv[0]) === 'codex' &&
+      !argv.includes('--no-daemon')
+    ) {
+      argv.splice(1, 0, '--no-daemon')
+    }
+    params.argv = argv
+  }
+  if (input.line !== undefined) params.line = input.line
+  if (input.cwd !== undefined) params.cwd = input.cwd
+  if (input.env !== undefined) params.env = input.env
+  const labels: Record<string, string> = {
+    [HERDR_SEEN_LABEL]: '0',
+    ...input.labels,
+  }
+  params.labels = labels
+  if (input.name !== undefined) params.name = input.name
+  if (input.on !== undefined) params.on = input.on
+  if (input.parent !== undefined) params.parent = input.parent
+  if (input.keep !== undefined) params.keep = input.keep
+  if (input.outliveParent !== undefined) {
+    params.outlive_parent = input.outliveParent
+  }
+  if (input.noNotify !== undefined) params.no_notify = input.noNotify
+  if (input.rm !== undefined) params.rm = input.rm
+  if (input.size !== undefined) params.size = input.size
+  return params
+}

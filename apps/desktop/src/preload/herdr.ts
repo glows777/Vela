@@ -1,0 +1,129 @@
+import { ipcRenderer } from 'electron'
+import {
+  HERDR_ATTACH_CONTROL,
+  HERDR_ATTACH_EVENT,
+  HERDR_REQUEST,
+  HERDR_SNAPSHOT,
+  type HerdrAttachControl,
+  type HerdrAttachEvent,
+  type HerdrAttachInfo,
+  type HerdrBridge,
+  type HerdrRequest,
+  type HerdrSnapshot,
+} from '../shared/herdr.ts'
+
+const ask = <T>(request: HerdrRequest) =>
+  ipcRenderer.invoke(HERDR_REQUEST, request) as Promise<T>
+
+const sendControl = (control: HerdrAttachControl) => {
+  ipcRenderer.send(HERDR_ATTACH_CONTROL, control)
+}
+
+type StreamSlot = {
+  listener: (event: HerdrAttachEvent) => void
+  ready: boolean
+  queued: HerdrAttachEvent[]
+}
+
+export function createHerdrBridge(): HerdrBridge {
+  const streams = new Map<string, StreamSlot>()
+  let nextStreamId = 1
+
+  const onAttachEvent = (
+    _event: Electron.IpcRendererEvent,
+    streamId: string,
+    payload: HerdrAttachEvent,
+  ) => {
+    const slot = streams.get(streamId)
+    if (!slot) return
+    if (!slot.ready) {
+      slot.queued.push(payload)
+      return
+    }
+    if (payload.type === 'closed') removeStream(streamId)
+    slot.listener(payload)
+  }
+
+  const addStream = (streamId: string, slot: StreamSlot) => {
+    if (streams.size === 0) ipcRenderer.on(HERDR_ATTACH_EVENT, onAttachEvent)
+    streams.set(streamId, slot)
+  }
+
+  const removeStream = (streamId: string) => {
+    if (!streams.delete(streamId)) return
+    if (streams.size === 0) ipcRenderer.off(HERDR_ATTACH_EVENT, onAttachEvent)
+  }
+
+  return {
+    getSnapshot: () => ask({ method: 'getSnapshot' }),
+    onSnapshot(listener) {
+      const wrapped = (
+        _event: Electron.IpcRendererEvent,
+        snapshot: HerdrSnapshot,
+      ) => listener(snapshot)
+      ipcRenderer.on(HERDR_SNAPSHOT, wrapped)
+      return () => {
+        ipcRenderer.off(HERDR_SNAPSHOT, wrapped)
+      }
+    },
+    reconnect: () => ask({ method: 'reconnect' }),
+    run: (input) => ask({ method: 'run', input }),
+    get: (terminal) => ask({ method: 'get', terminal }),
+    kill: (terminal) => ask({ method: 'kill', terminal }),
+    rm: (terminal) => ask({ method: 'rm', terminal }),
+    label: (terminal, labels) => ask({ method: 'label', terminal, labels }),
+    markSeen: (terminal, again) => ask({ method: 'markSeen', terminal, again }),
+    markUnread: (terminal) => ask({ method: 'markUnread', terminal }),
+    setPinned: (terminal, pinned) =>
+      ask({ method: 'setPinned', terminal, pinned }),
+    send: (terminal, text, opts) =>
+      ask({ method: 'send', terminal, text, opts }),
+    keys: (terminal, keys) => ask({ method: 'keys', terminal, keys }),
+    interrupt: (terminal, timeout) =>
+      ask({ method: 'interrupt', terminal, timeout }),
+    put: (terminal, name, dataBase64) =>
+      ask({ method: 'put', terminal, name, dataBase64 }),
+    readScreen: (terminal) => ask({ method: 'readScreen', terminal }),
+    machineConnect: (machine) => ask({ method: 'machineConnect', machine }),
+    attach(opts, onEvent) {
+      const streamId = `hs-${nextStreamId++}`
+      const slot: StreamSlot = { listener: onEvent, ready: false, queued: [] }
+      addStream(streamId, slot)
+      return new Promise((resolve, reject) => {
+        ask<HerdrAttachInfo>({ method: 'attach', streamId, opts }).then(
+          (info) => {
+            resolve({
+              terminal: info.terminal,
+              automaticInput: info.automaticInput,
+              resizeNotifications: info.resizeNotifications,
+              write: (data, automatic) =>
+                sendControl({ type: 'write', streamId, data, automatic }),
+              resize: (cols, rows) =>
+                sendControl({ type: 'resize', streamId, cols, rows }),
+              focus: (focused) =>
+                sendControl({ type: 'focus', streamId, focused }),
+              ack: (bytes) => sendControl({ type: 'ack', streamId, bytes }),
+              close: () => {
+                removeStream(streamId)
+                return ask({ method: 'detach', streamId })
+              },
+            })
+            queueMicrotask(() => {
+              if (streams.get(streamId) !== slot) return
+              slot.ready = true
+              while (slot.queued.length > 0 && streams.get(streamId) === slot) {
+                const next = slot.queued.shift()!
+                if (next.type === 'closed') removeStream(streamId)
+                slot.listener(next)
+              }
+            })
+          },
+          (error) => {
+            removeStream(streamId)
+            reject(error)
+          },
+        )
+      })
+    },
+  }
+}

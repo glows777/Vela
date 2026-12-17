@@ -35,6 +35,7 @@ const env = {
   VELA_DIR: agentDir,
   VELA_MODEL: 'mock',
   VELA_OFFLINE: '1',
+  VELA_HERDR_SOCKET: 'off',
   VELA_DESKTOP_DISABLE_NOTIFICATIONS: '1',
   PATH: bin,
   TERM: 'xterm-256color',
