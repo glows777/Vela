@@ -10,6 +10,7 @@ import {
   type DesktopPreferences,
   EVENT,
   type Event,
+  type Message,
   REQUEST,
   type Request,
   type SettingsState,
@@ -100,6 +101,12 @@ export interface DesktopHostController {
   readonly agentDir: string
   initialTheme(): ThemePreference
   notifyWindowVisibilityChanged(): void
+  fetchSessionMessages(input: {
+    sessionId: string
+    before?: string
+    recent?: boolean
+    limit?: number
+  }): Promise<{ messages: Message[]; prevCursor?: string }>
   dispose(): Promise<void>
   beforeQuit(): Promise<boolean>
 }
@@ -774,6 +781,8 @@ export async function startHost(options?: {
       userDataDir,
       initialTheme: () => loadPreferences(userDataDir).theme,
       notifyWindowVisibilityChanged: () => trayHost?.refreshMenu(),
+      fetchSessionMessages: (input) =>
+        fetchDesktopMessages(conn.runtime(), input, clientIdTracker),
       dispose,
       beforeQuit,
     }

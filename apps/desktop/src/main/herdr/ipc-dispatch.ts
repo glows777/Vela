@@ -20,6 +20,7 @@ import { MAX_FRAME_PAYLOAD_BYTES } from './framing.ts'
 import type { SeenTracker } from './labels.ts'
 import { isRecord } from './model.ts'
 import { openTerminalInHerdr } from './open-herdr.ts'
+import type { HerdrTranscriptService } from './transcript-service.ts'
 
 const MAX_TERMINAL_LENGTH = 256
 const MAX_STREAM_ID_LENGTH = 128
@@ -390,6 +391,7 @@ export async function dispatchHerdrRequest(
   registry: HerdrAttachRegistry,
   sender: HerdrIpcSender,
   request: unknown,
+  transcriptService?: HerdrTranscriptService,
 ): Promise<unknown> {
   if (!isRecord(request) || typeof request.method !== 'string') {
     throw new TypeError('Invalid Herdr IPC request')
@@ -511,6 +513,42 @@ export async function dispatchHerdrRequest(
         sender.id,
         assertIdentifier(request.streamId, 'streamId', MAX_STREAM_ID_LENGTH),
       )
+    case 'getTranscript': {
+      if (!transcriptService) {
+        throw new Error('Herdr transcript service is unavailable')
+      }
+      return transcriptService.getTranscript(
+        assertTerminal(request.terminal),
+        assertOptionalBoolean(request.watch, 'watch') ?? false,
+      )
+    }
+    case 'unwatchTranscript': {
+      if (!transcriptService) return
+      transcriptService.unwatch(assertTerminal(request.terminal))
+      return
+    }
+    case 'loadEarlierTranscript': {
+      if (!transcriptService) {
+        throw new Error('Herdr transcript service is unavailable')
+      }
+      return transcriptService.loadEarlier(assertTerminal(request.terminal))
+    }
+    case 'listTranscriptCandidates': {
+      if (!transcriptService) {
+        throw new Error('Herdr transcript service is unavailable')
+      }
+      return transcriptService.listCandidates(assertTerminal(request.terminal))
+    }
+    case 'bindTranscript': {
+      if (!transcriptService) {
+        throw new Error('Herdr transcript service is unavailable')
+      }
+      return transcriptService.bindTranscript(
+        assertTerminal(request.terminal),
+        assertIdentifier(request.sessionId, 'sessionId', 128),
+        assertString(request.path, 'path', 4096),
+      )
+    }
     default:
       throw new Error(`Unsupported Herdr IPC method: ${request.method}`)
   }

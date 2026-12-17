@@ -1,0 +1,781 @@
+import { afterAll, describe, expect, test } from 'bun:test'
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  parseAgyTranscript,
+  stripAgyUserEnvelope,
+} from '../src/main/herdr/parsers/agy.ts'
+import { parseClaudeTranscript } from '../src/main/herdr/parsers/claude.ts'
+import { parseCodexTranscript } from '../src/main/herdr/parsers/codex.ts'
+import {
+  parseTranscript,
+  toIndexedLines,
+} from '../src/main/herdr/parsers/index.ts'
+import {
+  assertUnderAllowedRoot,
+  DEFAULT_MAX_TOOL_OUTPUT_CHARS,
+  encodeClaudeCwd,
+  encodePiCwd,
+  formatHcText,
+  normalizeEngine,
+  parseHcTags,
+  readLocalFileNoFollow,
+  sanitizeText,
+  stripLargeDataUris,
+  truncateUtf16,
+} from '../src/main/herdr/parsers/normalize.ts'
+import { parsePiTranscript } from '../src/main/herdr/parsers/pi.ts'
+import type {
+  FileSessionBinding,
+  TranscriptIO,
+} from '../src/main/herdr/parsers/types.ts'
+import {
+  createTranscriptTailReader,
+  DEFAULT_TAIL_PAGE_SIZE,
+  splitCompleteLines,
+} from '../src/main/herdr/transcript-tail.ts'
+
+const tempRoots: string[] = []
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tempRoots.push(dir)
+  return dir
+}
+
+afterAll(() => {
+  for (const dir of tempRoots) {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+function jsonl(entries: unknown[], firstLine = 1) {
+  return toIndexedLines(
+    `${entries.map((entry) => (typeof entry === 'string' ? entry : JSON.stringify(entry))).join('\n')}\n`,
+    firstLine,
+  )
+}
+
+function makeMemoryIO(
+  files: Record<string, string>,
+  homeDir = '/home/test',
+): TranscriptIO {
+  return {
+    homeDir,
+    isLocal: (on) => on === null,
+    async readLocalFile(filePath) {
+      return files[filePath] ?? null
+    },
+    async exec() {
+      return { code: 1, stdout: '', stderr: 'not mocked' }
+    },
+    async readLines({ path: filePath, offset, limit }) {
+      const content = files[filePath]
+      if (content === undefined || content.length === 0) {
+        return { text: '', first: 1, last: 0, lines: 0 }
+      }
+      const endsWithNewline = content.endsWith('\n')
+      const raw = (endsWithNewline ? content.slice(0, -1) : content).split('\n')
+      const total = raw.length
+      if (offset > total || limit <= 0) {
+        return { text: '', first: offset, last: offset - 1, lines: total }
+      }
+      const end = Math.min(total, offset + limit - 1)
+      let text = ''
+      for (let i = offset; i <= end; i++) {
+        text += raw[i - 1]!
+        if (i < total || endsWithNewline) text += '\n'
+      }
+      return { text, first: offset, last: end, lines: total }
+    },
+  }
+}
+
+describe('normalize helpers', () => {
+  test('normalizes engine aliases and shells', () => {
+    expect(normalizeEngine('claude')).toBe('claude')
+    expect(normalizeEngine('claude-code')).toBe('claude')
+    expect(normalizeEngine('/usr/local/bin/Claude')).toBe('claude')
+    expect(normalizeEngine('antigravity')).toBe('agy')
+    expect(normalizeEngine('agy')).toBe('agy')
+    expect(normalizeEngine('pi')).toBe('pi')
+    expect(normalizeEngine('codex')).toBe('codex')
+    expect(normalizeEngine('vela')).toBe('vela')
+    for (const sh of ['zsh', '-zsh', '/bin/bash', 'fish', 'sh', 'nu']) {
+      expect(normalizeEngine(sh)).toBe('shell')
+    }
+    expect(normalizeEngine('vim')).toBe('unknown')
+    expect(normalizeEngine(null)).toBe('unknown')
+  })
+
+  test('encodes Claude and Pi working directories accurately', () => {
+    expect(encodeClaudeCwd('/Users/alice/.claude')).toBe('-Users-alice--claude')
+    expect(encodeClaudeCwd('/Users/alice/my_app.v2')).toBe(
+      '-Users-alice-my-app-v2',
+    )
+    const longCwd = `/Users/alice/${'segment-'.repeat(35)}repo`
+    const encodedLong = encodeClaudeCwd(longCwd)
+    expect(encodedLong.length).toBeLessThanOrEqual(215)
+    expect(encodedLong.startsWith('-Users-alice-')).toBe(true)
+    expect(encodedLong).toMatch(/^.{200}-[0-9a-z]+$/)
+
+    expect(encodePiCwd('/Users/alice/repo')).toBe('--Users-alice-repo--')
+    expect(encodePiCwd('/Users/alice/repo/')).toBe('--Users-alice-repo--')
+  })
+
+  test('enforces path allowlist, traversal rejection, and local symlink checks', () => {
+    const home = makeTempDir('vela-herdr-norm-')
+    const claudeDir = join(home, '.claude', 'projects', '-Users-alice-repo')
+    mkdirSync(claudeDir, { recursive: true })
+    const validFile = join(claudeDir, 'sess-1.jsonl')
+    writeFileSync(validFile, '{}\n')
+
+    const outside = join(home, 'secret.txt')
+    writeFileSync(outside, 'secret')
+    const linkFile = join(claudeDir, 'escape.jsonl')
+    symlinkSync(outside, linkFile)
+
+    const customAgy = join(home, 'custom-agy')
+    mkdirSync(join(customAgy, 'brain', 'abc', '.system_generated', 'logs'), {
+      recursive: true,
+    })
+
+    expect(
+      assertUnderAllowedRoot(
+        'claude',
+        '.claude/projects/-Users-alice-repo/sess-1.jsonl',
+        home,
+        {
+          verifyLocal: true,
+        },
+      ),
+    ).toBe(validFile)
+    expect(
+      assertUnderAllowedRoot(
+        'agy',
+        join(
+          customAgy,
+          'brain',
+          'abc',
+          '.system_generated',
+          'logs',
+          'transcript.jsonl',
+        ),
+        home,
+        { agyDataDir: customAgy },
+      ),
+    ).toBe(
+      join(
+        customAgy,
+        'brain',
+        'abc',
+        '.system_generated',
+        'logs',
+        'transcript.jsonl',
+      ),
+    )
+
+    expect(() =>
+      assertUnderAllowedRoot(
+        'claude',
+        '.claude/projects/../sessions/1.json',
+        home,
+      ),
+    ).toThrow(/traversal/i)
+    expect(() =>
+      assertUnderAllowedRoot('claude', '.claude/projects/a\0b.jsonl', home),
+    ).toThrow(/invalid/i)
+    expect(() => assertUnderAllowedRoot('codex', '/etc/passwd', home)).toThrow(
+      /escapes/i,
+    )
+    expect(() =>
+      assertUnderAllowedRoot('claude', linkFile, home, { verifyLocal: true }),
+    ).toThrow(/symlink/i)
+    expect(readLocalFileNoFollow(linkFile)).toBeNull()
+    expect(readLocalFileNoFollow(validFile)).toBe('{}\n')
+  })
+
+  test('strips large base64 data URIs and preserves UTF-16 surrogate pairs', () => {
+    const small = `data:image/png;base64,${'A'.repeat(100)}`
+    expect(stripLargeDataUris(small)).toBe(small)
+
+    const huge = `before data:image/png;base64,${'A'.repeat(60_000)} after`
+    const stripped = stripLargeDataUris(huge)
+    expect(stripped).toContain('[omitted base64 image/png')
+    expect(stripped).toStartWith('before ')
+    expect(stripped).toEndWith(' after')
+
+    const emoji = 'ab😀cd' // 😀 is UTF-16 indices 2..3
+    expect(truncateUtf16(emoji, 3)).toBe('ab')
+    expect(truncateUtf16(emoji, 4)).toBe('ab😀')
+    expect(
+      sanitizeText('x'.repeat(DEFAULT_MAX_TOOL_OUTPUT_CHARS + 10), 100),
+    ).toContain('… [truncated]')
+  })
+
+  test('parses and formats <hc> sub-agent tags without raw XML', () => {
+    const raw =
+      'Intro\n<hc from="t31" reach="parent">Line 1\nLine 2</hc>\nOutro'
+    const segments = parseHcTags(raw)
+    expect(segments).toHaveLength(3)
+    expect(segments[1]).toEqual({
+      kind: 'hc',
+      tag: { from: 't31', reach: 'parent', body: 'Line 1\nLine 2' },
+    })
+    const formatted = formatHcText(raw)
+    expect(formatted).not.toContain('<hc')
+    expect(formatted).toContain('> **From `t31`** (parent)')
+    expect(formatted).toContain('> Line 1')
+    expect(formatHcText('plain <hc>missing from</hc>')).toBe(
+      'plain <hc>missing from</hc>',
+    )
+  })
+})
+
+const TS = '2026-01-01T00:00:01Z'
+
+describe('Claude parser', () => {
+  test('skips metadata/sidechain entries, resolves parentUuid branch, and pairs tools', () => {
+    const c = (
+      uuid: string,
+      parentUuid: string | null,
+      type: string,
+      message?: unknown,
+      extra?: object,
+    ) => ({
+      type,
+      uuid,
+      parentUuid,
+      timestamp: TS,
+      ...(message ? { message } : {}),
+      ...extra,
+    })
+    const lines = jsonl([
+      '{broken json',
+      { type: 'summary', summary: 'Ignored' },
+      { type: 'file-history-snapshot', snapshot: {} },
+      c('u1', null, 'user', { role: 'user', content: 'Run check' }),
+      c('a-dead', 'u1', 'assistant', {
+        id: 'msg-dead',
+        model: 'claude-old',
+        content: [{ type: 'text', text: 'Abandoned reply' }],
+      }),
+      c('p1', 'u1', 'progress', undefined, { data: { step: 1 } }),
+      c('a1', 'p1', 'assistant', {
+        id: 'msg-1',
+        model: 'claude-sonnet-4-5',
+        content: [{ type: 'thinking', thinking: 'Checking tests' }],
+      }),
+      c('a2', 'a1', 'assistant', {
+        id: 'msg-1',
+        model: 'claude-sonnet-4-5',
+        content: [
+          {
+            type: 'tool_use',
+            id: 'tu-1',
+            name: 'Bash',
+            input: { command: 'echo ok' },
+          },
+        ],
+      }),
+      c(
+        'u-side',
+        'a2',
+        'user',
+        { role: 'user', content: 'Sidechain noise' },
+        { isSidechain: true },
+      ),
+      c('u2', 'a2', 'user', {
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'tu-1',
+            content: 'ok',
+            is_error: false,
+          },
+        ],
+      }),
+      c('a3', 'u2', 'assistant', {
+        id: 'msg-2',
+        model: 'claude-sonnet-4-5',
+        content: [{ type: 'text', text: 'All good.' }],
+      }),
+    ])
+
+    const res = parseClaudeTranscript(lines, 's1')
+    expect(res.model).toBe('claude-sonnet-4-5')
+    expect(res.messages).toHaveLength(3)
+    expect(res.messages[0]).toMatchObject({ role: 'user', text: 'Run check' })
+    expect(res.messages[1]).toMatchObject({
+      role: 'assistant',
+      thinking: 'Checking tests',
+      tools: [
+        {
+          id: 'tu-1',
+          name: 'Bash',
+          input: { command: 'echo ok' },
+          output: 'ok',
+          isError: false,
+          status: 'done',
+        },
+      ],
+    })
+    expect(res.messages[2]).toMatchObject({
+      role: 'assistant',
+      text: 'All good.',
+    })
+  })
+})
+
+describe('Agy parser', () => {
+  test('strips envelope, unwraps JSON-stringified tool args, pairs GENERIC, and flags truncated content', () => {
+    expect(
+      stripAgyUserEnvelope(
+        '<USER_REQUEST>\nHello\n</USER_REQUEST>\n<ADDITIONAL_METADATA>meta</ADDITIONAL_METADATA>',
+      ),
+    ).toBe('Hello')
+
+    const lines = jsonl([
+      { type: 'SYSTEM_MESSAGE', step_index: 0, status: 'DONE', content: 'sys' },
+      {
+        type: 'USER_INPUT',
+        step_index: 1,
+        status: 'DONE',
+        created_at: '2026-01-01T00:00:01Z',
+        content:
+          '<USER_REQUEST>Fix bug</USER_REQUEST>\n<USER_SETTINGS_CHANGE>changed</USER_SETTINGS_CHANGE>',
+        truncated_fields: ['content'],
+      },
+      {
+        type: 'PLANNER_RESPONSE',
+        step_index: 2,
+        status: 'RUNNING',
+        content: 'partial',
+      },
+      {
+        type: 'PLANNER_RESPONSE',
+        step_index: 2,
+        status: 'DONE',
+        model: 'gemini-4-neon-high',
+        thinking: 'Inspect file',
+        tool_calls: [
+          {
+            name: 'read_file',
+            args: { Path: '"/repo/a.ts"', StartLine: '1', Flags: '["a"]' },
+          },
+        ],
+      },
+      {
+        type: 'GENERIC',
+        step_index: 3,
+        status: 'DONE',
+        content: 'file contents...',
+        truncated_fields: ['content'],
+      },
+      {
+        type: 'PLANNER_RESPONSE',
+        step_index: 4,
+        status: 'DONE',
+        model: 'gemini-4-neon-high',
+        content: 'Short preview',
+        truncated_fields: ['content'],
+      },
+      'not-json',
+    ])
+
+    const res = parseAgyTranscript(lines, 'agy-1')
+    expect(res.model).toBe('gemini-4-neon-high')
+    // Line 2 is USER_INPUT, line 6 is final PLANNER_RESPONSE; line 5 GENERIC is intentionally excluded.
+    expect(res.truncatedContentLines).toEqual([2, 6])
+    expect(res.messages).toHaveLength(3)
+    expect(res.messages[0]!.text).toBe('Fix bug')
+    expect(res.messages[1]!.tools).toEqual([
+      {
+        id: 'agy:agy-1:s2:t0',
+        name: 'read_file',
+        input: { Path: '/repo/a.ts', StartLine: 1, Flags: ['a'] },
+        output: 'file contents...',
+        status: 'done',
+      },
+    ])
+    expect(res.messages[2]!.text).toBe('Short preview')
+  })
+})
+
+describe('Pi parser', () => {
+  test('walks active parentId branch, respects compaction, tracks model, and attaches tool results', () => {
+    const lines = jsonl([
+      { type: 'session', id: 'sess-root', cwd: '/repo' },
+      {
+        type: 'model_change',
+        id: 'e1',
+        parentId: null,
+        provider: 'anthropic',
+        modelId: 'claude-4',
+      },
+      {
+        type: 'thinking_level_change',
+        id: 'e2',
+        parentId: 'e1',
+        thinkingLevel: 'high',
+      },
+      {
+        type: 'message',
+        id: 'e3',
+        parentId: 'e2',
+        message: { role: 'user', content: 'Old compacted prompt' },
+      },
+      {
+        type: 'message',
+        id: 'e4',
+        parentId: 'e3',
+        message: { role: 'user', content: 'Kept prompt' },
+      },
+      {
+        type: 'compaction',
+        id: 'e5',
+        parentId: 'e4',
+        summary: 'Discussed initial setup',
+        firstKeptEntryId: 'e4',
+      },
+      {
+        type: 'message',
+        id: 'e-dead',
+        parentId: 'e5',
+        message: { role: 'user', content: 'Abandoned branch' },
+      },
+      {
+        type: 'message',
+        id: 'e6',
+        parentId: 'e5',
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'thinking', thinking: 'Checking status' },
+            {
+              type: 'toolCall',
+              id: 'tc-1',
+              name: 'bash',
+              arguments: { command: 'ls' },
+            },
+          ],
+        },
+      },
+      {
+        type: 'message',
+        id: 'e7',
+        parentId: 'e6',
+        message: {
+          role: 'toolResult',
+          toolCallId: 'tc-1',
+          content: [{ type: 'text', text: 'README.md' }],
+          isError: false,
+        },
+      },
+      {
+        type: 'message',
+        id: 'e8',
+        parentId: 'e7',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Done!' }],
+        },
+      },
+    ])
+
+    const res = parsePiTranscript(lines, 'pi-1')
+    expect(res.model).toBe('anthropic/claude-4')
+    expect(res.messages.map((m) => m.text)).toEqual([
+      'Kept prompt',
+      '[Compacted earlier context]\n\nDiscussed initial setup',
+      '',
+      'Done!',
+    ])
+    expect(res.messages[2]!.tools?.[0]).toMatchObject({
+      id: 'tc-1',
+      name: 'bash',
+      output: 'README.md',
+      status: 'done',
+    })
+  })
+})
+
+describe('Codex parser', () => {
+  test('skips developer/context metadata, deduplicates event_msg & response_item, and flags failed calls', () => {
+    const row = (type: string, payload: unknown, timestamp = TS) => ({
+      type,
+      timestamp,
+      payload,
+    })
+    const lines = jsonl([
+      row('session_meta', {
+        model: 'gpt-5-codex',
+        base_instructions: 'SECRET PROMPT',
+      }),
+      row('internal_chat_message_metadata_passthrough', { internal: true }),
+      row('response_item', {
+        type: 'message',
+        role: 'developer',
+        content: [{ type: 'input_text', text: 'Dev system instructions' }],
+      }),
+      row('response_item', {
+        type: 'message',
+        role: 'user',
+        content: [
+          {
+            type: 'input_text',
+            text: '<environment_context><cwd>/repo</cwd></environment_context>',
+          },
+        ],
+      }),
+      row(
+        'event_msg',
+        { type: 'user_message', message: 'Build it' },
+        '2026-01-01T00:00:02Z',
+      ),
+      row(
+        'response_item',
+        {
+          type: 'message',
+          role: 'user',
+          content: [{ type: 'input_text', text: 'Build it' }],
+        },
+        '2026-01-01T00:00:02.200Z',
+      ),
+      row('response_item', {
+        type: 'reasoning',
+        summary: [{ type: 'summary_text', text: 'Running build' }],
+      }),
+      row('response_item', {
+        type: 'function_call',
+        call_id: 'call-1',
+        name: 'exec_command',
+        arguments: '{"cmd":"bun run build"}',
+      }),
+      row('response_item', {
+        type: 'function_call_output',
+        call_id: 'call-1',
+        output: 'Exit code: 1\ncompile error',
+      }),
+      row(
+        'event_msg',
+        { type: 'agent_message', message: 'Build failed.' },
+        '2026-01-01T00:00:06Z',
+      ),
+      row(
+        'response_item',
+        {
+          type: 'message',
+          role: 'assistant',
+          content: [
+            {
+              type: 'output_text',
+              text: 'Build failed.<oai-mem-citation>ref</oai-mem-citation>',
+            },
+          ],
+        },
+        '2026-01-01T00:00:06Z',
+      ),
+    ])
+
+    const res = parseCodexTranscript(lines, 'cx-1')
+    expect(res.model).toBe('gpt-5-codex')
+    expect(res.messages).toHaveLength(2)
+    expect(res.messages[0]).toMatchObject({ role: 'user', text: 'Build it' })
+    expect(res.messages[1]).toMatchObject({
+      role: 'assistant',
+      thinking: 'Running build',
+      text: 'Build failed.',
+      tools: [
+        {
+          id: 'call-1',
+          name: 'exec_command',
+          input: { cmd: 'bun run build' },
+          output: 'Exit code: 1\ncompile error',
+          isError: true,
+          status: 'error',
+        },
+      ],
+    })
+  })
+})
+
+describe('transcript tail reader', () => {
+  test('handles empty file, bounded pagination, loadEarlier, and partial trailing lines', async () => {
+    const home = '/home/test'
+    const claudePath = '.claude/projects/-repo/s1.jsonl'
+    const binding: FileSessionBinding = {
+      kind: 'file',
+      engine: 'claude',
+      sessionId: 's1',
+      path: claudePath,
+      source: 'label',
+    }
+    const files: Record<string, string> = { [claudePath]: '' }
+    const io = makeMemoryIO(files, home)
+    const remoteIo: TranscriptIO = { ...io, isLocal: () => false }
+
+    const reader = createTranscriptTailReader({
+      binding,
+      on: 'remote-1',
+      io: remoteIo,
+      pageSize: 2,
+    })
+    expect(DEFAULT_TAIL_PAGE_SIZE).toBe(200)
+    expect(await reader.open()).toEqual({
+      messages: [],
+      hasEarlier: false,
+      firstLine: 1,
+      totalLines: 0,
+      nextOffset: 1,
+    })
+
+    const mkUser = (n: number) =>
+      JSON.stringify({
+        type: 'user',
+        message: { role: 'user', content: `m${n}` },
+      })
+    files[claudePath] = `${mkUser(1)}\n${mkUser(2)}\n${mkUser(3)}\n`
+
+    const opened = await reader.open()
+    expect(opened.hasEarlier).toBe(true)
+    expect(opened.firstLine).toBe(2)
+    expect(opened.totalLines).toBe(3)
+    expect(opened.nextOffset).toBe(4)
+    expect(opened.messages.map((m) => m.text)).toEqual(['m2', 'm3'])
+
+    // Append an incomplete trailing line without newline.
+    files[claudePath] += '{"type":"user","message":{"role":"user","content":"m4'
+    const partial = await reader.tail()
+    expect(partial.messages.map((m) => m.text)).toEqual(['m2', 'm3'])
+    expect(partial.nextOffset).toBe(4)
+
+    // Finish writing the line.
+    files[claudePath] += '"}}\n'
+    const tailed = await reader.tail()
+    expect(tailed.messages.map((m) => m.text)).toEqual(['m2', 'm3', 'm4'])
+    expect(tailed.nextOffset).toBe(5)
+
+    // Load earlier page.
+    const earlier = await reader.loadEarlier()
+    expect(earlier.hasEarlier).toBe(false)
+    expect(earlier.firstLine).toBe(1)
+    expect(earlier.messages.map((m) => m.text)).toEqual([
+      'm1',
+      'm2',
+      'm3',
+      'm4',
+    ])
+  })
+
+  test('advances nextOffset accurately when file.read stops before requested end', () => {
+    const split = splitCompleteLines(
+      { text: '{"a":1}\n{"b":2}\n', first: 10, last: 11, lines: 50 },
+      10,
+    )
+    expect(split.lines).toHaveLength(2)
+    expect(split.nextOffset).toBe(12)
+
+    const partialEof = splitCompleteLines(
+      { text: '{"a":1}\n{"b":', first: 10, last: 11, lines: 11 },
+      10,
+    )
+    expect(partialEof.lines).toHaveLength(1)
+    expect(partialEof.nextOffset).toBe(11)
+  })
+
+  test('hydrates truncated agy USER_INPUT/PLANNER_RESPONSE lines from transcript_full.jsonl', async () => {
+    const home = '/home/test'
+    const compact =
+      '.gemini/antigravity-cli/brain/id1/.system_generated/logs/transcript.jsonl'
+    const full =
+      '.gemini/antigravity-cli/brain/id1/.system_generated/logs/transcript_full.jsonl'
+    const files: Record<string, string> = {
+      [compact]: `${[
+        JSON.stringify({
+          type: 'USER_INPUT',
+          step_index: 1,
+          status: 'DONE',
+          content: 'short',
+          truncated_fields: ['content'],
+        }),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          step_index: 2,
+          status: 'DONE',
+          content: 'preview',
+          truncated_fields: ['content'],
+        }),
+        JSON.stringify({
+          type: 'GENERIC',
+          step_index: 3,
+          status: 'DONE',
+          content: 'compact tool out',
+          truncated_fields: ['content'],
+        }),
+      ].join('\n')}\n`,
+      [full]: `${[
+        JSON.stringify({
+          type: 'USER_INPUT',
+          step_index: 1,
+          status: 'DONE',
+          content: '<USER_REQUEST>full prompt text</USER_REQUEST>',
+        }),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          step_index: 2,
+          status: 'DONE',
+          content: 'full assistant response',
+        }),
+        JSON.stringify({
+          type: 'GENERIC',
+          step_index: 3,
+          status: 'DONE',
+          content: 'should not be fetched',
+        }),
+      ].join('\n')}\n`,
+    }
+
+    const hydratedOffsets: number[] = []
+    const baseIo = makeMemoryIO(files, home)
+    const io: TranscriptIO = {
+      ...baseIo,
+      isLocal: () => false,
+      async readLines(req) {
+        if (req.path === full) hydratedOffsets.push(req.offset)
+        return baseIo.readLines(req)
+      },
+    }
+
+    const reader = createTranscriptTailReader({
+      binding: {
+        kind: 'file',
+        engine: 'agy',
+        sessionId: 'id1',
+        path: compact,
+        fullPath: full,
+        source: 'label',
+      },
+      on: 'remote-1',
+      io,
+    })
+
+    const snap = await reader.open()
+    expect(hydratedOffsets.sort((a, b) => a - b)).toEqual([1, 2])
+    expect(snap.messages[0]!.text).toBe('full prompt text')
+    expect(snap.messages[1]!.text).toBe('full assistant response')
+    expect(snap.messages[2]!.tools?.[0]?.output).toBe('compact tool out')
+
+    // Subsequent tail does not re-hydrate already hydrated lines.
+    await reader.tail()
+    expect(hydratedOffsets).toHaveLength(2)
+    expect(parseTranscript('claude', [], 'x').messages).toEqual([])
+  })
+})

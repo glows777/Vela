@@ -1,0 +1,429 @@
+import { afterAll, describe, expect, test } from 'bun:test'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { HerdrClient } from '../src/main/herdr/client.ts'
+import {
+  dispatchHerdrRequest,
+  HerdrAttachRegistry,
+  type HerdrIpcSender,
+} from '../src/main/herdr/ipc-dispatch.ts'
+import { SeenTracker } from '../src/main/herdr/labels.ts'
+import { encodeClaudeCwd } from '../src/main/herdr/parsers/normalize.ts'
+import { HerdrTranscriptService } from '../src/main/herdr/transcript-service.ts'
+import type { Message } from '../src/shared/bridge.ts'
+import type {
+  HerdrSnapshot,
+  HerdrTerminal,
+  HerdrTranscriptState,
+} from '../src/shared/herdr.ts'
+
+const UUID_A = '11111111-2222-3333-4444-555555555555'
+const tempDirs: string[] = []
+function makeHome(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'vela-herdr-tsvc-'))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterAll(() => {
+  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true })
+})
+
+function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
+  return {
+    address: 't1',
+    machine: null,
+    engine: 'claude',
+    name: null,
+    title: 'Claude',
+    labels: {},
+    argv: ['/bin/zsh', '-l'],
+    cwd: '/workspace/app',
+    state: 'live',
+    created_ms: 1,
+    finished_ms: null,
+    pid: 100,
+    parent: null,
+    cols: 80,
+    rows: 24,
+    keep: false,
+    reason: null,
+    exit_code: null,
+    signal: null,
+    turn: 1,
+    reported: true,
+    status: { state: 'idle', app: 'claude-code' },
+    status_ms: 1,
+    records: {},
+    foreground: {
+      pid: 200,
+      name: 'claude',
+      argv: ['claude'],
+      cwd: '/workspace/app',
+    },
+    first_message: null,
+    template: null,
+    identity: '',
+    ...overrides,
+  }
+}
+
+function makeFakeClient(
+  initial: HerdrTerminal[],
+  files: Record<string, string>,
+) {
+  let snapshot: HerdrSnapshot = {
+    connection: 'connected',
+    socketPath: '/tmp/fake.sock',
+    version: '0.1.23',
+    coreName: 'local',
+    features: [],
+    terminals: initial,
+    machines: [],
+    docs: {},
+    templates: [],
+    herdrAppAvailable: false,
+  }
+  const listeners = new Set<(snap: HerdrSnapshot) => void>()
+  const readCalls: string[] = []
+
+  const client = {
+    getSnapshot: () => snapshot,
+    subscribe(listener: (snap: HerdrSnapshot) => void) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    async fileRead({
+      path: filePath,
+      offset = 1,
+      limit = 200,
+    }: {
+      path: string
+      offset?: number
+      limit?: number
+    }) {
+      readCalls.push(filePath)
+      const content = files[filePath] ?? ''
+      if (!content) return { text: '', first: 1, last: 0, lines: 0 }
+      const rows = (
+        content.endsWith('\n') ? content.slice(0, -1) : content
+      ).split('\n')
+      if (offset > rows.length) {
+        return { text: '', first: offset, last: offset - 1, lines: rows.length }
+      }
+      const end = Math.min(rows.length, offset + limit - 1)
+      return {
+        text: `${rows.slice(offset - 1, end).join('\n')}\n`,
+        first: offset,
+        last: end,
+        lines: rows.length,
+      }
+    },
+    async machineExec() {
+      return {
+        stdout: '',
+        stderr: '',
+        stdoutBytes: new Uint8Array(),
+        stderrBytes: new Uint8Array(),
+        stdoutBase64: '',
+        stderrBase64: '',
+        code: 1,
+        signal: null,
+        truncated: false,
+        timed_out: false,
+        ms: 1,
+      }
+    },
+  }
+
+  const pushTerminals = (terminals: HerdrTerminal[]) => {
+    snapshot = { ...snapshot, terminals }
+    for (const listener of listeners) listener(snapshot)
+  }
+
+  return { client, readCalls, pushTerminals }
+}
+
+describe('HerdrTranscriptService & IPC wiring', () => {
+  test('zero background/idle reads and dynamic zsh <-> claude switching on watched terminal', async () => {
+    const home = makeHome()
+    const relPath = `.claude/projects/${encodeClaudeCwd('/home/bob/app')}/${UUID_A}.jsonl`
+    const files: Record<string, string> = {
+      [relPath]: `${JSON.stringify({
+        type: 'user',
+        message: { role: 'user', content: 'Hello remote' },
+      })}\n`,
+    }
+
+    const remote = makeTerminal({
+      address: 'box/t1',
+      machine: 'box',
+      cwd: '/home/bob/app',
+      labels: { 'vela.session': `claude:id:${UUID_A}` },
+      foreground: {
+        pid: 300,
+        name: 'claude',
+        argv: ['claude'],
+        cwd: '/home/bob/app',
+      },
+    })
+    const background = makeTerminal({
+      address: 'box/t2',
+      machine: 'box',
+      cwd: '/home/bob/app',
+      labels: { 'vela.session': `claude:id:${UUID_A}` },
+    })
+
+    const { client, readCalls, pushTerminals } = makeFakeClient(
+      [remote, background],
+      files,
+    )
+    const service = new HerdrTranscriptService({ client, homeDir: home })
+    const updates: HerdrTranscriptState<Message>[] = []
+    service.onUpdate((state) => updates.push(state))
+
+    // Unwatched snapshot updates trigger ZERO fileRead calls.
+    pushTerminals([
+      { ...remote, turn: 2 },
+      { ...background, turn: 5 },
+    ])
+    await Bun.sleep(10)
+    expect(readCalls).toEqual([])
+
+    // Opening with watch=true loads transcript.
+    const initial = await service.getTranscript('box/t1', true)
+    expect(initial.binding).toMatchObject({
+      kind: 'file',
+      engine: 'claude',
+      sessionId: UUID_A,
+    })
+    expect(initial.messages.map((m) => m.text)).toEqual(['Hello remote'])
+
+    // Background terminal turn change still causes zero reads.
+    const countBeforeBg = readCalls.length
+    pushTerminals([
+      { ...remote, turn: 2 },
+      { ...background, turn: 6 },
+    ])
+    await Bun.sleep(10)
+    expect(readCalls.length).toBe(countBeforeBg)
+
+    // Watched terminal switches foreground from claude -> zsh (clears label too).
+    pushTerminals([
+      {
+        ...remote,
+        labels: {},
+        status: null,
+        foreground: {
+          pid: 100,
+          name: 'zsh',
+          argv: ['-zsh'],
+          cwd: '/home/bob/app',
+        },
+      },
+      background,
+    ])
+    await Bun.sleep(20)
+    expect(updates.at(-1)?.binding).toEqual({
+      kind: 'unbound',
+      engine: 'shell',
+      reason: 'shell_terminal',
+    })
+
+    service.dispose()
+  })
+
+  test('serves local vela CLI via daemon RPC and supports loadEarlier', async () => {
+    const home = makeHome()
+    const terminal = makeTerminal({
+      address: 't5',
+      machine: null,
+      engine: 'vela',
+      labels: { 'vela.session': 'vela:id:sess-vela-1' },
+      foreground: { pid: 50, name: 'vela', argv: ['vela'], cwd: '/repo' },
+      status: { state: 'idle', app: 'vela' },
+    })
+    const { client } = makeFakeClient([terminal], {})
+    const rpcCalls: { sessionId: string; before?: string; recent?: boolean }[] =
+      []
+    const mkMsg = (id: string, text: string): Message => ({
+      id,
+      sessionId: 'sess-vela-1',
+      role: 'user',
+      text,
+      createdAt: '2026-01-01T00:00:00Z',
+    })
+
+    const service = new HerdrTranscriptService({
+      client,
+      homeDir: home,
+      async fetchVelaMessages(input) {
+        rpcCalls.push(input)
+        if (input.before === 'cursor-1') {
+          return { messages: [mkMsg('m1', 'Earlier')], prevCursor: undefined }
+        }
+        return { messages: [mkMsg('m2', 'Latest')], prevCursor: 'cursor-1' }
+      },
+    })
+
+    const state = await service.getTranscript('t5', false)
+    expect(state.binding).toEqual({
+      kind: 'vela-rpc',
+      engine: 'vela',
+      sessionId: 'sess-vela-1',
+      source: 'label',
+    })
+    expect(state.hasEarlier).toBe(true)
+    expect(state.messages.map((m) => m.text)).toEqual(['Latest'])
+
+    const earlier = await service.loadEarlier('t5')
+    expect(earlier.hasEarlier).toBe(false)
+    expect(earlier.messages.map((m) => m.text)).toEqual(['Earlier', 'Latest'])
+    expect(rpcCalls).toHaveLength(2)
+    service.dispose()
+  })
+
+  test('IPC dispatch validates transcript methods and enforces allowlist on bindTranscript', async () => {
+    const home = makeHome()
+    const projDir = join(
+      home,
+      '.claude',
+      'projects',
+      encodeClaudeCwd('/workspace/app'),
+    )
+    mkdirSync(projDir, { recursive: true })
+    const validPath = join(projDir, `${UUID_A}.jsonl`)
+    const line = `${JSON.stringify({ type: 'user', message: { role: 'user', content: 'Bound msg' } })}\n`
+    writeFileSync(validPath, line)
+
+    const terminal = makeTerminal({ address: 't1', machine: null })
+    const { client } = makeFakeClient([terminal], { [validPath]: line })
+    const service = new HerdrTranscriptService({ client, homeDir: home })
+    const seen = new SeenTracker<HerdrTerminal>(async () => terminal)
+    const registry = new HerdrAttachRegistry()
+    const sender: HerdrIpcSender = {
+      id: 1,
+      isDestroyed: () => false,
+      sendEvent: () => {},
+    }
+
+    const candidates = (await dispatchHerdrRequest(
+      client as unknown as HerdrClient,
+      seen,
+      registry,
+      sender,
+      { method: 'listTranscriptCandidates', terminal: 't1' },
+      service,
+    )) as { sessionId: string; path: string }[]
+    expect(candidates).toHaveLength(1)
+    expect(candidates[0]!.sessionId).toBe(UUID_A)
+
+    // Path traversal is rejected loudly.
+    await expect(
+      dispatchHerdrRequest(
+        client as unknown as HerdrClient,
+        seen,
+        registry,
+        sender,
+        {
+          method: 'bindTranscript',
+          terminal: 't1',
+          sessionId: UUID_A,
+          path: '/etc/passwd',
+        },
+        service,
+      ),
+    ).rejects.toThrow(/escapes/i)
+
+    // Valid candidate binds cleanly.
+    const bound = (await dispatchHerdrRequest(
+      client as unknown as HerdrClient,
+      seen,
+      registry,
+      sender,
+      {
+        method: 'bindTranscript',
+        terminal: 't1',
+        sessionId: UUID_A,
+        path: validPath,
+      },
+      service,
+    )) as HerdrTranscriptState<Message>
+    expect(bound.binding).toEqual({
+      kind: 'file',
+      engine: 'claude',
+      sessionId: UUID_A,
+      source: 'manual',
+    })
+    expect(bound.messages.map((m) => m.text)).toEqual(['Bound msg'])
+
+    service.dispose()
+  })
+
+  test('suspends watches while hidden and resumes live updates on reopen', async () => {
+    const home = makeHome()
+    const relPath = `.claude/projects/${encodeClaudeCwd('/home/bob/app')}/${UUID_A}.jsonl`
+    const files: Record<string, string> = {
+      [relPath]: `${JSON.stringify({
+        type: 'user',
+        message: { role: 'user', content: 'Turn 1' },
+      })}\n`,
+    }
+    const remote = makeTerminal({
+      address: 'box/t9',
+      machine: 'box',
+      cwd: '/home/bob/app',
+      foreground: {
+        pid: 200,
+        name: 'claude',
+        argv: ['claude'],
+        cwd: '/home/bob/app',
+      },
+      labels: { 'vela.session': `claude:id:${UUID_A}` },
+      turn: 1,
+    })
+    const { client, readCalls, pushTerminals } = makeFakeClient([remote], files)
+    const service = new HerdrTranscriptService({ client, homeDir: home })
+    const updates: HerdrTranscriptState<Message>[] = []
+    service.onUpdate((state) => updates.push(state))
+
+    await service.getTranscript('box/t9', true)
+    service.setPaused(true)
+
+    // While hidden, turn changes cause zero reads.
+    const readsWhilePaused = readCalls.length
+    files[relPath] += `${JSON.stringify({
+      type: 'user',
+      message: { role: 'user', content: 'Turn 2' },
+    })}\n`
+    pushTerminals([{ ...remote, turn: 2 }])
+    await Bun.sleep(15)
+    expect(readCalls.length).toBe(readsWhilePaused)
+
+    // Reopening resumes watching and emits the missed turn.
+    service.setPaused(false)
+    await Bun.sleep(20)
+    expect(updates.at(-1)?.messages.map((m) => m.text)).toEqual([
+      'Turn 1',
+      'Turn 2',
+    ])
+
+    // Subsequent turns continue streaming live after reopen.
+    files[relPath] += `${JSON.stringify({
+      type: 'user',
+      message: { role: 'user', content: 'Turn 3' },
+    })}\n`
+    pushTerminals([{ ...remote, turn: 3 }])
+    await Bun.sleep(20)
+    expect(updates.at(-1)?.messages.map((m) => m.text)).toEqual([
+      'Turn 1',
+      'Turn 2',
+      'Turn 3',
+    ])
+
+    service.dispose()
+  })
+})

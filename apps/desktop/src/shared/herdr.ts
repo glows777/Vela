@@ -6,6 +6,7 @@ export const HERDR_REQUEST = 'vela:herdr-request'
 export const HERDR_SNAPSHOT = 'vela:herdr-snapshot'
 export const HERDR_ATTACH_EVENT = 'vela:herdr-attach-event'
 export const HERDR_ATTACH_CONTROL = 'vela:herdr-attach-control'
+export const HERDR_TRANSCRIPT_UPDATE = 'vela:herdr-transcript-update'
 
 /** Maximum raw byte length accepted by `terminal.put` (8 MiB). */
 export const HERDR_MAX_PUT_BYTES = 8 * 1024 * 1024
@@ -279,6 +280,45 @@ export interface HerdrAttachHandle {
   close(): Promise<void>
 }
 
+type HerdrTranscriptEngine = 'claude' | 'agy' | 'pi' | 'codex'
+
+export type HerdrTranscriptBinding =
+  | {
+      kind: 'file'
+      engine: HerdrTranscriptEngine
+      sessionId: string
+      source: 'manual' | 'label' | 'pid' | 'lock' | 'argv'
+    }
+  | {
+      kind: 'vela-rpc'
+      engine: 'vela'
+      sessionId: string
+      source: 'manual' | 'label'
+    }
+  | {
+      kind: 'unbound'
+      engine: string
+      reason: string
+    }
+
+export type HerdrTranscriptCandidate = {
+  engine: HerdrTranscriptEngine
+  sessionId: string
+  path: string
+  title?: string
+  updatedAtMs?: number
+}
+
+export type HerdrTranscriptState<TMessage = unknown> = {
+  terminal: string
+  binding: HerdrTranscriptBinding
+  messages: TMessage[]
+  model?: string
+  hasEarlier: boolean
+  totalLines: number
+  error?: string
+}
+
 export type HerdrRequest =
   | { method: 'getSnapshot' }
   | { method: 'reconnect' }
@@ -305,12 +345,22 @@ export type HerdrRequest =
   | { method: 'machineConnect'; machine: string }
   | { method: 'attach'; streamId: string; opts: HerdrAttachOptions }
   | { method: 'detach'; streamId: string }
+  | { method: 'getTranscript'; terminal: string; watch?: boolean }
+  | { method: 'unwatchTranscript'; terminal: string }
+  | { method: 'loadEarlierTranscript'; terminal: string }
+  | { method: 'listTranscriptCandidates'; terminal: string }
+  | {
+      method: 'bindTranscript'
+      terminal: string
+      sessionId: string
+      path: string
+    }
 
 /**
  * Renderer-facing Herdr contract (`window.vela.herdr`).
  * Intentionally omits raw `fileRead`, `machineExec`, and `doc.set`.
  */
-export interface HerdrBridge {
+export interface HerdrBridge<TMessage = unknown> {
   getSnapshot(): Promise<HerdrSnapshot>
   onSnapshot(listener: (snapshot: HerdrSnapshot) => void): () => void
   reconnect(): Promise<void>
@@ -345,6 +395,25 @@ export interface HerdrBridge {
     opts: HerdrAttachOptions,
     onEvent: (event: HerdrAttachEvent) => void,
   ): Promise<HerdrAttachHandle>
+  getTranscript(
+    terminal: string,
+    watch?: boolean,
+  ): Promise<HerdrTranscriptState<TMessage>>
+  unwatchTranscript(terminal: string): Promise<void>
+  loadEarlierTranscript(
+    terminal: string,
+  ): Promise<HerdrTranscriptState<TMessage>>
+  listTranscriptCandidates(
+    terminal: string,
+  ): Promise<HerdrTranscriptCandidate[]>
+  bindTranscript(
+    terminal: string,
+    sessionId: string,
+    path: string,
+  ): Promise<HerdrTranscriptState<TMessage>>
+  onTranscriptUpdate(
+    listener: (state: HerdrTranscriptState<TMessage>) => void,
+  ): () => void
 }
 
 const ENGINE_ALIASES: Readonly<Record<string, string>> = {
