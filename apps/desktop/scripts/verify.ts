@@ -3635,7 +3635,7 @@ const uxPolishJourney = async (page: Page) => {
   await snapshot(page, 'ux-polish-slash-and-attach')
 
   const sessionComposer = page.getByRole('textbox', {
-    name: 'Message UX Polish',
+    name: 'Message Vela in this project',
     exact: true,
   })
   await sessionComposer.fill('/hotkeys')
@@ -3648,7 +3648,7 @@ const uxPolishJourney = async (page: Page) => {
     .getByRole('button', { name: 'Dismiss command output', exact: true })
     .click()
 
-  await sendIn(page, 'Message UX Polish', 'Attached file check')
+  await sendIn(page, 'Message Vela in this project', 'Attached file check')
   await page
     .getByText('Received attachment ok.', { exact: true })
     .waitFor({ timeout: 30_000 })
