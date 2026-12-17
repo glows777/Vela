@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.13.5] - 2026-12-17
+
 ### Changed
 
 - Refined the Desktop `EnginePicker` (full-width engine switcher, recessed search with animated clear button, auto-height list with overlay scrollbar and edge fades, model/provider columns, sliding hover/keyboard highlight, and footer summary), replaced `ThinkingSlider` with a spring-driven elastic slider, polished `Composer` and `Select` transitions, and extended restrained motion coverage across `HeaderBar`, `ChangesView`, `Calendar`, `WorkspaceHistory`, banners, and dialog alerts.
