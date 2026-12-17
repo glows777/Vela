@@ -3392,7 +3392,12 @@ const m3Pr1Journey = async (page: Page) => {
     .getByRole('heading', { name: 'M3 Project', exact: true })
     .waitFor()
 
-  const card = page.getByRole('region', { name: 'Question from Vela' })
+  await sidebar.getByRole('button', { name: 'Home', exact: true }).click()
+  await page.getByRole('combobox', { name: 'Project', exact: true }).click()
+  await page.getByRole('option', { name: 'M3 Project · Local' }).click()
+
+  const threadsDrawer = page.getByRole('complementary', { name: 'Threads' })
+  const card = threadsDrawer.getByRole('region', { name: 'Question from Vela' })
   await withQuickChatQuestionTrace(
     page,
     { data, evidence, prompt: quickChatPrompt },
@@ -3403,7 +3408,7 @@ const m3Pr1Journey = async (page: Page) => {
       await card.getByText('Recommended', { exact: true }).waitFor()
       await card.getByRole('button', { name: /Use Postgres/ }).waitFor()
       await card.getByRole('button', { name: /Use SQLite/ }).waitFor()
-      await page.locator('form button[aria-label="Stop"]').waitFor()
+      await threadsDrawer.locator('form button[aria-label="Stop"]').waitFor()
     },
   )
 
@@ -3419,8 +3424,16 @@ const m3Pr1Journey = async (page: Page) => {
   const m3Project = await page.evaluate(async () =>
     (await window.vela.projects()).find((p) => p.name === 'M3 Project'),
   )
-  assert(m3Project && m3Project.channel === 'local' && m3Project.hubSessionId)
-  const quickSessionId = m3Project.hubSessionId
+  assert(m3Project && m3Project.channel === 'local')
+  const projectThreads = await page.evaluate(
+    (id) => window.vela.sessions('local', id),
+    m3Project.id,
+  )
+  const threadSession = projectThreads.find(
+    (item) => !item.isHub && item.task === quickChatPrompt,
+  )
+  assert(threadSession, 'One Worker Thread owns the database prompt')
+  const quickSessionId = threadSession.sessionId
   const visibleApprovals = await page.evaluate(
     (id) => window.vela.listApprovals(id),
     quickSessionId,
@@ -3490,16 +3503,16 @@ const m3Pr1Journey = async (page: Page) => {
   // Verify durable clientMessageId survives full renderer reload with zero duplication.
   await page.reload()
   await sidebar.getByRole('button', { name: 'M3 Project Local' }).click()
-  await page
+  await threadsDrawer
     .getByText('Confirmed Postgres for the schema.', { exact: true })
     .waitFor({ timeout: 30_000 })
   assert.equal(
-    await page
+    await threadsDrawer
       .getByRole('region', { name: 'Session messages' })
       .getByText(quickChatPrompt, { exact: true })
       .count(),
     1,
-    'Reloaded project session renders user message once',
+    'Reloaded project thread renders user message once',
   )
   const persistedCidCount = await page.evaluate(
     async ({ id, prompt }) => {
