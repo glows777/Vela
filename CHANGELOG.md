@@ -4,6 +4,11 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+### Fixed
+
+- Redact entire single- or double-quoted multi-word credential values after `:` or `=` (including `x-api-key`, `x-auth-token`, `x-goog-api-key`, and secret/token/password keys) in external driver errors while keeping unquoted allowlisted status words such as `token: expired` readable. [#974](https://github.com/glows777/Vela/issues/974)
+- Apply Unicode case folding to non-ASCII `sessions.activity` queries so uppercase accented queries match lowercase messages without adding a schema migration. [#976](https://github.com/glows777/Vela/issues/976)
+
 ## [0.13.2] - 2026-12-16
 
 ### Added

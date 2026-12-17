@@ -132,11 +132,17 @@ export async function verifyQuickChatSearch(
       await quickCount.click()
       const history = page.getByRole('dialog', { name: 'Quick chats' })
       await history.waitFor({ timeout: 10_000 })
-      // Idle listing keeps every Quick chat without a main-process query.
-      await history
-        .getByRole('option', { name: /Review the backlog/ })
-        .waitFor()
-      expect(activityCalls).toEqual([])
+      // Idle listing loads real previews via quick-scoped workspaceActivity (#975).
+      const idleOption = history.getByRole('option', {
+        name: /Review the backlog/,
+      })
+      await idleOption.waitFor({ timeout: 10_000 })
+      const idleText = (await idleOption.textContent()) ?? ''
+      expect(idleText).toContain('Found the needle. Die ÄPFEL sind im Korb.')
+      expect(idleText).not.toContain('No messages on the current branch')
+      expect(activityCalls).toEqual([
+        { cwd: '', query: '', titleMatches: [], quick: true },
+      ])
       expect(searchCalls).toEqual([])
 
       const search = history.getByLabel('Search titles and messages')
@@ -152,6 +158,7 @@ export async function verifyQuickChatSearch(
         .waitFor({ timeout: 10_000 })
       expect(await history.getByRole('option').count()).toBe(1)
       expect(activityCalls).toEqual([
+        { cwd: '', query: '', titleMatches: [], quick: true },
         { cwd: '', query: 'needle', titleMatches: [], quick: true },
         { cwd: '', query: 'äpfel', titleMatches: [], quick: true },
       ])

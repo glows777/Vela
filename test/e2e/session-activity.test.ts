@@ -26,8 +26,13 @@ test('activity selects visible branches, distinct local dates, and the first use
         )
         for (const [seq, text, parent, role] of [
           [1, 'First user request', null, 'user'],
-          [2, 'Hidden branch', '1', 'assistant'],
-          [3, 'More about the 100% fix', '1', 'user'],
+          [2, 'Hidden branch äpfel', '1', 'assistant'],
+          [
+            3,
+            `More about the 100% fix ${'x'.repeat(60)} äpfel project message`,
+            '1',
+            'user',
+          ],
           [4, 'Second day', '3', 'assistant'],
         ] as const)
           db.run(
@@ -49,6 +54,12 @@ test('activity selects visible branches, distinct local dates, and the first use
     expect(load('HIDDEN')).toEqual([])
     expect(load('100%')).toHaveLength(104)
     expect(load('FIRST')).toHaveLength(104)
+    const unicodeHits = load('ÄPFEL')
+    expect(unicodeHits).toHaveLength(104)
+    expect(unicodeHits[0]?.preview).toContain('äpfel project message')
+    expect('text' in unicodeHits[0]!).toBe(false)
+    expect(load('äpfel')).toHaveLength(104)
+    expect(load('ÄP')).toHaveLength(104)
     expect(
       sessionActivity(db, { sessionIds: [ids[0]!], firstUserOnly: true }),
     ).toEqual([

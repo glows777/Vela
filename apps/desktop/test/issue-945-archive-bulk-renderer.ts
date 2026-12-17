@@ -313,6 +313,7 @@ export async function verifyStandaloneArchiveAndBulk(
           }),
           makeSession('q-1', 'Quick First', isoMinute(30)),
           makeSession('q-2', 'Quick Second', isoMinute(20)),
+          makeSession('q-3', 'Quick Third', isoMinute(10)),
           makeSession('w-1', 'Workspace One', isoMinute(25), {
             workspaceCwd: cwd,
           }),
@@ -336,10 +337,23 @@ export async function verifyStandaloneArchiveAndBulk(
         .getByTitle('Quick First', { exact: true })
         .click({ button: 'right' })
 
-      // Disappears immediately from sidebar before RPC resolves.
+      // Disappears immediately from sidebar before RPC resolves, while the open
+      // conversation stays visible instead of flashing the empty Quick chat draft (#981).
       await sessionsRegion
         .getByTitle('Quick First', { exact: true })
         .waitFor({ state: 'detached' })
+      expect(
+        await page
+          .getByText('Transcript for Quick First', { exact: true })
+          .isVisible(),
+      ).toBe(true)
+      expect(
+        await page
+          .getByText(
+            'Ask Vela anything right away — no project folder required.',
+          )
+          .count(),
+      ).toBe(0)
       const menuLabels = await page.evaluate(
         () => window.archive945!.lastMenuLabels,
       )
@@ -370,7 +384,9 @@ export async function verifyStandaloneArchiveAndBulk(
         .getByText('Transcript for Quick Second', { exact: true })
         .waitFor()
 
-      // Archive the last quick chat q-2 via Cmd+K -> lands on empty quick chat state.
+      // Archive q-2 via Cmd+K with a pending RPC gate while q-3 remains:
+      // sidebar drops q-2, main view keeps q-2 visible (no empty draft flash), then moves to q-3 (#981).
+      await page.evaluate(() => window.archive945!.deferArchive('q-2'))
       await page.keyboard.press(`${mod}+k`)
       const palette = page.getByRole('dialog', { name: /Command/i })
       const paletteInput = palette.getByRole('combobox')
@@ -380,6 +396,32 @@ export async function verifyStandaloneArchiveAndBulk(
         .click()
       await sessionsRegion
         .getByTitle('Quick Second', { exact: true })
+        .waitFor({ state: 'detached' })
+      expect(
+        await page
+          .getByText('Transcript for Quick Second', { exact: true })
+          .isVisible(),
+      ).toBe(true)
+      expect(
+        await page
+          .getByText(
+            'Ask Vela anything right away — no project folder required.',
+          )
+          .count(),
+      ).toBe(0)
+      await page.evaluate(() => window.archive945!.resolveArchive('q-2'))
+      await page
+        .getByText('Transcript for Quick Third', { exact: true })
+        .waitFor()
+
+      // Archive the last quick chat q-3 via Cmd+K -> lands on empty quick chat state.
+      await page.keyboard.press(`${mod}+k`)
+      await paletteInput.fill('archive')
+      await palette
+        .getByRole('option', { name: /Archive current session/ })
+        .click()
+      await sessionsRegion
+        .getByTitle('Quick Third', { exact: true })
         .waitFor({ state: 'detached' })
       await page
         .getByText('Ask Vela anything right away — no project folder required.')
@@ -458,7 +500,7 @@ export async function verifyStandaloneArchiveAndBulk(
         .waitFor()
       expect(
         await page.evaluate(() => window.archive945!.archivedIds()),
-      ).toEqual(['q-1', 'q-2', 'w-1'])
+      ).toEqual(['q-1', 'q-2', 'q-3', 'w-1'])
       return
     }
 

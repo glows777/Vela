@@ -55,7 +55,7 @@ const COOKIE_HEADER_RE = new RegExp(
   'gi',
 )
 const API_KEY_HEADER_RE = new RegExp(
-  `(["']?\\b(?:x-api-key|x-auth-token|x-goog-api-key)["']?\\s*[:=]\\s*["']?)(${HEADER_VALUE})(["']?)`,
+  `(["']?\\b(?:x-api-key|x-auth-token|x-goog-api-key)["']?\\s*[:=]\\s*)(?:${QUOTED_VALUE}|(${HEADER_VALUE})(["']?))`,
   'gi',
 )
 const BEARER_RE = new RegExp(
@@ -64,7 +64,7 @@ const BEARER_RE = new RegExp(
 )
 const URL_USERINFO_RE = /(\b[a-z][a-z0-9+.-]*:\/\/)[^/\s@:]+(?::[^/\s@]+)?@/gi
 const KEY_VALUE_RE = new RegExp(
-  `(["']?)(?<![a-z0-9_-])((?:[a-z0-9_-]*[_-])?(?:${SECRET_KEYS}))(["']?\\s*)([:=])(\\s*)(["']?)(${KV_VALUE})(["']?)`,
+  `(["']?)(?<![a-z0-9_-])((?:[a-z0-9_-]*[_-])?(?:${SECRET_KEYS}))(["']?\\s*)([:=])(\\s*)(?:${QUOTED_VALUE}|(${KV_VALUE})(["']?))`,
   'gi',
 )
 const QUOTED_KEY_VALUE_RE = new RegExp(
@@ -99,6 +99,21 @@ function redactQuoted(
   const quote = isSingle ? "'" : '"'
   const close = isSingle ? (singleClose ?? '') : (doubleClose ?? '')
   return `${prefix}${quote}${REDACTED}${close}`
+}
+
+function redactQuotedOrWrapped(
+  match: string,
+  prefix: string,
+  single: string | undefined,
+  singleClose: string | undefined,
+  double: string | undefined,
+  doubleClose: string | undefined,
+  bare: string | undefined,
+  bareClose: string | undefined,
+): string {
+  return single !== undefined || double !== undefined
+    ? redactQuoted(match, prefix, single, singleClose, double, doubleClose)
+    : redactWrapped(match, prefix, bare ?? '', bareClose ?? '')
 }
 
 function truncate(text: string, maxLength: number): string {
@@ -140,31 +155,9 @@ export function sanitizeErrorDetail(
     .replace(/[\p{Cc}\uFFF9-\uFFFB]+/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .replace(
-      AUTH_HEADER_RE,
-      (
-        match,
-        prefix: string,
-        single: string | undefined,
-        singleClose: string | undefined,
-        double: string | undefined,
-        doubleClose: string | undefined,
-        bare: string | undefined,
-        bareClose: string | undefined,
-      ) =>
-        single !== undefined || double !== undefined
-          ? redactQuoted(
-              match,
-              prefix,
-              single,
-              singleClose,
-              double,
-              doubleClose,
-            )
-          : redactWrapped(match, prefix, bare ?? '', bareClose ?? ''),
-    )
+    .replace(AUTH_HEADER_RE, redactQuotedOrWrapped)
     .replace(COOKIE_HEADER_RE, redactWrapped)
-    .replace(API_KEY_HEADER_RE, redactWrapped)
+    .replace(API_KEY_HEADER_RE, redactQuotedOrWrapped)
     .replace(BEARER_RE, (match, scheme: string, value: string) =>
       value === REDACTED ? match : `${scheme} ${REDACTED}`,
     )
@@ -178,21 +171,34 @@ export function sanitizeErrorDetail(
         afterKey: string,
         sep: string,
         afterSep: string,
-        openQuote: string,
-        value: string,
-        closeQuote: string,
+        single: string | undefined,
+        singleClose: string | undefined,
+        double: string | undefined,
+        doubleClose: string | undefined,
+        bare: string | undefined,
+        bareClose: string | undefined,
       ) => {
+        const prefix = `${keyQuote}${key}${afterKey}${sep}${afterSep}`
+        if (single !== undefined || double !== undefined)
+          return redactQuoted(
+            match,
+            prefix,
+            single,
+            singleClose,
+            double,
+            doubleClose,
+          )
+        const value = bare ?? ''
         if (value === REDACTED) return match
         const keyQuoted = Boolean(keyQuote && afterKey.startsWith(keyQuote))
         if (
           sep === ':' &&
           !keyQuoted &&
-          !openQuote &&
           SAFE_STATUS_KEY.test(key) &&
           SAFE_STATUS_WORDS.has(value.toLowerCase())
         )
           return match
-        return `${keyQuote}${key}${afterKey}${sep}${afterSep}${openQuote}${REDACTED}${closeQuote}`
+        return `${prefix}${REDACTED}${bareClose ?? ''}`
       },
     )
     .replace(QUOTED_KEY_VALUE_RE, redactQuoted)

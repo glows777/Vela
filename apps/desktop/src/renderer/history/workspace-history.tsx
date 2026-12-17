@@ -112,20 +112,7 @@ function useActivity(
     workspace.sessions.map((s) => [s.sessionId, s.updatedAt]),
   ])
   const [response, setResponse] = useState<ActivityResponse>()
-  const quickIdleResponse = useMemo<ActivityResponse | undefined>(() => {
-    if (!isQuickChats || term) return undefined
-    return {
-      key,
-      rows: workspace.sessions.map((s) => ({
-        sessionId: s.sessionId,
-        messageId: '',
-        createdAt: s.updatedAt,
-        preview: '',
-      })),
-    }
-  }, [isQuickChats, key, term, workspace.sessions])
   useEffect(() => {
-    if (isQuickChats && !term) return
     let active = true
     const timer = window.setTimeout(
       () => {
@@ -149,7 +136,6 @@ function useActivity(
       window.clearTimeout(timer)
     }
   }, [isQuickChats, key, term, cwd, titleMatches])
-  if (quickIdleResponse) return quickIdleResponse
   return response?.key === key ? response : undefined
 }
 

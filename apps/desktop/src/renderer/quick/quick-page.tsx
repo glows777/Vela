@@ -14,8 +14,10 @@ import {
   useEngineDraft,
 } from '../components/use-engine-draft.ts'
 import { executeDesktopSlashCommand } from '../components/use-slash-executor.ts'
+import { sessionProjectId } from '../format.ts'
 import {
   groupStandaloneSessions,
+  isSessionArchivePending,
   normalizeWorkspacePath,
   workspaceDisplayName,
 } from '../frame/workspace-groups.ts'
@@ -94,8 +96,19 @@ export function QuickChatPage({
     ? `quick:ws:${normalizedTarget}`
     : 'quick:empty'
   // A background creation must not cover input in the empty composer.
+  // Keep an open standalone session visible while its own archive RPC is still in flight
+  // so the optimistic sidebar hide does not flash the empty Quick chat draft.
+  const pendingArchive =
+    panel.sessionId && isSessionArchivePending(panel.sessionId)
+      ? snapshot.sessions[panel.sessionId]
+      : undefined
   const active = panel.sessionId
-    ? sessions.find((s) => s.sessionId === panel.sessionId)
+    ? (sessions.find((s) => s.sessionId === panel.sessionId) ??
+      (pendingArchive &&
+      pendingArchive.channel === 'local' &&
+      sessionProjectId(pendingArchive) === null
+        ? pendingArchive
+        : undefined))
     : hasComposerDraft(emptyDraftKey)
       ? undefined
       : sessions[0]

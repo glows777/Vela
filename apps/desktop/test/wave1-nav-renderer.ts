@@ -523,6 +523,10 @@ export async function verifyWave1Nav(
         .click()
       const historyDialog = page.getByRole('dialog', { name: 'Quick chats' })
       await historyDialog.waitFor({ timeout: 10_000 })
+      await historyDialog
+        .getByRole('option')
+        .first()
+        .waitFor({ timeout: 10_000 })
       expect(await historyDialog.getByRole('option').count()).toBe(65)
       await historyDialog
         .getByLabel('Search titles and messages')
