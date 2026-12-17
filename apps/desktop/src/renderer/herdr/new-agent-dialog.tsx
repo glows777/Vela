@@ -41,6 +41,8 @@ const BUILTIN_AGENTS: ReadonlyArray<{ value: string; label: string }> = [
 const textareaClass =
   'box-border w-full min-h-[78px] resize-y py-[8px] px-[10px] border border-line rounded-control bg-paper text-ink text-[length:var(--vela-text-sm)] leading-[1.45] placeholder:text-subtle focus:outline-none focus:border-teal'
 
+const DOUBLE_DASH_PROMPT_AGENTS = new Set(['claude', 'codex', 'pi'])
+
 export function buildHerdrRunInput({
   machine,
   agent,
@@ -54,16 +56,21 @@ export function buildHerdrRunInput({
   name: string
   firstMessage: string
 }): HerdrRunInput {
-  const command = agent.startsWith(TEMPLATE_PREFIX)
-    ? agent.slice(TEMPLATE_PREFIX.length)
-    : agent
+  const isTemplate = agent.startsWith(TEMPLATE_PREFIX)
+  const command = isTemplate ? agent.slice(TEMPLATE_PREFIX.length) : agent
   const trimmedMsg = firstMessage.trim()
-  const argv =
-    command === 'zsh'
-      ? [command]
-      : trimmedMsg
-        ? [command, trimmedMsg]
-        : [command]
+  let argv: string[]
+  if (command === 'zsh' || !trimmedMsg) {
+    argv = [command]
+  } else if (isTemplate) {
+    argv = [command, trimmedMsg]
+  } else if (command === 'agy') {
+    argv = ['agy', `--prompt-interactive=${trimmedMsg}`]
+  } else if (DOUBLE_DASH_PROMPT_AGENTS.has(command)) {
+    argv = [command, '--', trimmedMsg]
+  } else {
+    argv = [command, trimmedMsg]
+  }
   const trimmedFolder = folder.trim()
   const trimmedName = name.trim()
   return {

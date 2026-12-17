@@ -636,7 +636,7 @@ export async function verifyHerdrUi(
     )
     expect(runCalls).toEqual([
       {
-        argv: ['claude', 'Audit slice 2b changes'],
+        argv: ['claude', '--', 'Audit slice 2b changes'],
         keep: true,
         cwd: '/fixture/vela',
         name: 'pr-audit',

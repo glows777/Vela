@@ -402,20 +402,89 @@ test('buildHerdrSidebarModel handles cyclic parent pointers without infinite rec
   ])
 })
 
-test('buildHerdrRunInput maps local/remote, built-ins, templates, and shell safely', () => {
+test('buildHerdrRunInput maps local/remote, agy/claude/codex/pi/vela, templates, leading-dash prompts, and shell safely', () => {
   expect(
     buildHerdrRunInput({
       machine: '__local__',
       agent: 'codex',
       folder: '/work/vela',
       name: 'audit',
-      firstMessage: 'Check parser edge cases',
+      firstMessage: '- Check parser edge cases',
     }),
   ).toEqual({
-    argv: ['codex', 'Check parser edge cases'],
+    argv: ['codex', '--', '- Check parser edge cases'],
     keep: true,
     cwd: '/work/vela',
     name: 'audit',
+  })
+
+  expect(
+    buildHerdrRunInput({
+      machine: '__local__',
+      agent: 'claude',
+      folder: '/work/vela',
+      name: '',
+      firstMessage: '- Fix auth race',
+    }),
+  ).toEqual({
+    argv: ['claude', '--', '- Fix auth race'],
+    keep: true,
+    cwd: '/work/vela',
+  })
+
+  expect(
+    buildHerdrRunInput({
+      machine: '__local__',
+      agent: 'pi',
+      folder: '',
+      name: '',
+      firstMessage: '- Inspect diff',
+    }),
+  ).toEqual({
+    argv: ['pi', '--', '- Inspect diff'],
+    keep: true,
+  })
+
+  expect(
+    buildHerdrRunInput({
+      machine: '__local__',
+      agent: 'agy',
+      folder: '/work/vela',
+      name: '',
+      firstMessage: 'Refactor sidebar navigation',
+    }),
+  ).toEqual({
+    argv: ['agy', '--prompt-interactive=Refactor sidebar navigation'],
+    keep: true,
+    cwd: '/work/vela',
+  })
+
+  expect(
+    buildHerdrRunInput({
+      machine: '__local__',
+      agent: 'agy',
+      folder: '/work/vela',
+      name: '',
+      firstMessage: '',
+    }),
+  ).toEqual({
+    argv: ['agy'],
+    keep: true,
+    cwd: '/work/vela',
+  })
+
+  expect(
+    buildHerdrRunInput({
+      machine: '__local__',
+      agent: 'vela',
+      folder: '/work/vela',
+      name: '',
+      firstMessage: 'Summarize repo status',
+    }),
+  ).toEqual({
+    argv: ['vela', 'Summarize repo status'],
+    keep: true,
+    cwd: '/work/vela',
   })
 
   expect(

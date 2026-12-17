@@ -24,7 +24,10 @@ import { useViewFade } from './frame/use-view-fade.ts'
 import { HerdrChatView, type HerdrDrawerTab } from './herdr/herdr-chat-view.tsx'
 import { herdrNeedsYou } from './herdr/herdr-sidebar-model.ts'
 import { getHerdrBridge, useHerdrStoreState } from './herdr/herdr-store.ts'
-import type { NewAgentPrefill } from './herdr/new-agent-dialog.tsx'
+import {
+  buildHerdrRunInput,
+  type NewAgentPrefill,
+} from './herdr/new-agent-dialog.tsx'
 import { SidebarAgents, SidebarHerdrFooter } from './herdr/sidebar-agents.tsx'
 import { Home } from './home/home.tsx'
 import type { MemoryScopeFilter } from './memory/memory-model.ts'
@@ -169,8 +172,18 @@ export function App({ resume }: { resume?: Resume }) {
 
   useEffect(() => {
     if (!herdrReady || view.name !== 'agent' || activeAgent) return
+    if (herdrSnapshot.connection === 'disconnected' && !herdrSnapshot.error) {
+      return
+    }
     navigate({ name: 'home' })
-  }, [herdrReady, view.name, activeAgent, navigate])
+  }, [
+    herdrReady,
+    view.name,
+    activeAgent,
+    herdrSnapshot.connection,
+    herdrSnapshot.error,
+    navigate,
+  ])
 
   const openAgent = useCallback(
     (address: string) => {
@@ -219,11 +232,15 @@ export function App({ resume }: { resume?: Resume }) {
     }): Promise<boolean> => {
       const bridge = getHerdrBridge()
       if (!bridge) return false
-      const created = await bridge.run({
-        argv: [agent, text],
-        keep: true,
-        ...(cwd ? { cwd } : {}),
-      })
+      const created = await bridge.run(
+        buildHerdrRunInput({
+          machine: '',
+          agent,
+          folder: cwd ?? '',
+          name: '',
+          firstMessage: text,
+        }),
+      )
       handleAgentCreated(created)
       return true
     },
