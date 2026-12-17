@@ -59,6 +59,19 @@ export async function verifyM1Streaming(
     },
     {
       channel: 'local',
+      sessionId: 's-fresh',
+      chatId: 'proj-fresh',
+      chatKind: 'direct',
+      projectId: 'proj-fresh',
+      isHub: true,
+      task: '',
+      blank: true,
+      state: 'done',
+      requester: { id: 'local-user', name: 'You' },
+      updatedAt: '2026-12-16T10:06:00.000Z',
+    },
+    {
+      channel: 'local',
       sessionId: 's-code',
       chatId: null,
       chatKind: 'direct',
@@ -147,6 +160,13 @@ export async function verifyM1Streaming(
         connection: async () => ({ connected: true }),
         projects: async () => [
           proj,
+          {
+            channel: 'local',
+            id: 'proj-fresh',
+            name: 'Fresh project',
+            cwd: '/Users/tester/code/m1-fresh',
+            hubSessionId: 's-fresh',
+          },
           {
             channel: 'local',
             id: 'proj-code',
@@ -462,12 +482,13 @@ export async function verifyM1Streaming(
 
     const sidebar = page.getByLabel('Sidebar')
 
-    // #972 (1/5): Brand-new project thread from Home (Home -> created thread -> commit).
-    await page.locator('textarea[data-draft^="home:"]').waitFor()
-    await sendAndProbe('brand-new project thread', 'Brand new quick message')
+    // #972 (1/5): Brand-new empty project session (first message -> commit).
+    await sidebar.getByRole('button', { name: 'Fresh project Local' }).click()
+    await page.locator('textarea[data-draft="session:s-fresh"]').waitFor()
+    await sendAndProbe('brand-new project session', 'Brand new quick message')
 
-    // #972 (2/5): Follow-up in the same thread.
-    await sendAndProbe('thread follow-up', 'Quick chat follow-up message')
+    // #972 (2/5): Follow-up in the same session.
+    await sendAndProbe('session follow-up', 'Quick chat follow-up message')
 
     // #972 (3/5): Existing project session (also starts with historical messages).
     await sidebar.getByRole('button', { name: 'M1Proj Local' }).click()
