@@ -13,6 +13,9 @@ import type {
   HerdrRunInput,
   HerdrSendOptions,
   HerdrSettings,
+  HerdrSideChatAskInput,
+  HerdrSideChatCancelInput,
+  HerdrSideChatCloseInput,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
 import type { SessionDiffOptions } from '../../shared/worktree.ts'
@@ -24,6 +27,8 @@ import { MAX_FRAME_PAYLOAD_BYTES } from './framing.ts'
 import type { SeenTracker } from './labels.ts'
 import { isRecord } from './model.ts'
 import { openTerminalInHerdr } from './open-herdr.ts'
+import type { HerdrSideChatService } from './side-chat.ts'
+import { SIDE_CHAT_MAX_QUESTION_CHARS } from './side-chat-engines.ts'
 import type { HerdrTranscriptService } from './transcript-service.ts'
 
 const MAX_TERMINAL_LENGTH = 256
@@ -338,10 +343,66 @@ function assertSettingsPatch(value: unknown): Partial<HerdrSettings> {
   return out
 }
 
+function assertSideChatAskInput(value: unknown): HerdrSideChatAskInput {
+  if (!isRecord(value)) {
+    throw new TypeError('askSideChat input must be an object')
+  }
+  const terminal = assertTerminal(value.terminal)
+  const rawQuestion = assertString(
+    value.question,
+    'question',
+    SIDE_CHAT_MAX_QUESTION_CHARS * 2,
+  )
+  const question = rawQuestion.trim()
+  if (question.length === 0 || question.length > SIDE_CHAT_MAX_QUESTION_CHARS) {
+    throw new RangeError(
+      `question must be 1..${SIDE_CHAT_MAX_QUESTION_CHARS} characters`,
+    )
+  }
+  const requestId = assertIdentifier(
+    value.requestId,
+    'requestId',
+    MAX_STREAM_ID_LENGTH,
+  )
+  const thread =
+    value.thread === undefined
+      ? undefined
+      : assertIdentifier(value.thread, 'thread', MAX_STREAM_ID_LENGTH)
+  return {
+    terminal,
+    question,
+    requestId,
+    ...(thread !== undefined ? { thread } : {}),
+  }
+}
+
+function assertSideChatCancelInput(value: unknown): HerdrSideChatCancelInput {
+  if (!isRecord(value)) {
+    throw new TypeError('cancelSideChat input must be an object')
+  }
+  return {
+    requestId: assertIdentifier(
+      value.requestId,
+      'requestId',
+      MAX_STREAM_ID_LENGTH,
+    ),
+  }
+}
+
+function assertSideChatCloseInput(value: unknown): HerdrSideChatCloseInput {
+  if (!isRecord(value)) {
+    throw new TypeError('closeSideChat input must be an object')
+  }
+  return {
+    thread: assertIdentifier(value.thread, 'thread', MAX_STREAM_ID_LENGTH),
+  }
+}
+
 export type HerdrDispatchExtras = {
   setActiveTerminal?: (terminal: string | null) => void
   getSettings?: () => HerdrSettings
   saveSettings?: (patch: Partial<HerdrSettings>) => HerdrSettings
+  sideChatService?: Pick<HerdrSideChatService, 'ask' | 'cancel' | 'close'>
 }
 
 export type HerdrIpcSender = {
@@ -654,6 +715,27 @@ export async function dispatchHerdrRequest(
         }
       }
       return extras.saveSettings(patch)
+    }
+    case 'askSideChat': {
+      const input = assertSideChatAskInput(request.input)
+      if (!extras?.sideChatService) {
+        return {
+          ok: false,
+          code: 'side_question_failed',
+          message: 'Herdr side chat service is unavailable.',
+        }
+      }
+      return extras.sideChatService.ask(input)
+    }
+    case 'cancelSideChat': {
+      const input = assertSideChatCancelInput(request.input)
+      extras?.sideChatService?.cancel(input.requestId)
+      return
+    }
+    case 'closeSideChat': {
+      const input = assertSideChatCloseInput(request.input)
+      await extras?.sideChatService?.close(input.thread)
+      return
     }
     default:
       throw new Error(`Unsupported Herdr IPC method: ${request.method}`)

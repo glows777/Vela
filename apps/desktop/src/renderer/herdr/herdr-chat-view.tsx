@@ -36,6 +36,15 @@ import { vela } from '../vela.ts'
 import { HerdrApprovalCard } from './herdr-approval.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 import {
+  appendSideChatQuote,
+  HERDR_SIDE_CHAT_SLASH_COMMANDS,
+  HerdrSideChatButton,
+  HerdrSideChatStack,
+  isSideChatSupportedTerminal,
+  useHerdrSideChat,
+} from './herdr-side-chat.tsx'
+import { trySubmitSideChat } from './herdr-side-chat-store.ts'
+import {
   buildPendingTranscriptState,
   HerdrBindBanner,
   HerdrLiveStatusRow,
@@ -116,6 +125,8 @@ export function HerdrChatView({
   )
   const effectiveTranscript = boundTranscript ?? syntheticPendingState
   const isGuiChat = Boolean(tier1Content || effectiveTranscript)
+  const supportsSideChat = isGuiChat && isSideChatSupportedTerminal(terminal)
+  const sideChat = useHerdrSideChat(terminal.address)
   const awaitingTranscript =
     tier1Content === undefined &&
     isBindable &&
@@ -349,6 +360,11 @@ export function HerdrChatView({
       isCurrent: () => boolean,
     ): Promise<boolean> => {
       setNotice(null)
+      const side = trySubmitSideChat(text, attachments, sideChat.ask)
+      if (side.handled) {
+        if (side.notice && isCurrent()) setNotice(side.notice)
+        return side.accepted
+      }
       const uploadedPaths: string[] = []
       if (attachments?.length) {
         for (const attachment of attachments) {
@@ -406,7 +422,15 @@ export function HerdrChatView({
         }
       }
     },
-    [terminal.address, optimistic.enqueue, optimistic.rollback],
+    [terminal.address, optimistic.enqueue, optimistic.rollback, sideChat.ask],
+  )
+
+  const handleAddSideQuote = useCallback(
+    (quoted: string) => {
+      appendSideChatQuote(terminal.address, quoted)
+      setComposerFocusSignal((n) => n + 1)
+    },
+    [terminal.address],
   )
 
   const handleStop = useCallback(() => {
@@ -651,6 +675,10 @@ export function HerdrChatView({
                   {notice}
                 </div>
               ) : null}
+              <HerdrSideChatStack
+                terminalAddress={terminal.address}
+                onAddToMessage={handleAddSideQuote}
+              />
               <Composer
                 label={`Message ${title}`}
                 runningPlaceholder="Queue a follow-up message…"
@@ -658,6 +686,9 @@ export function HerdrChatView({
                 focusSignal={composerFocusSignal}
                 running={isWorking}
                 allowAttachments
+                slashCommands={
+                  supportsSideChat ? HERDR_SIDE_CHAT_SLASH_COMMANDS : undefined
+                }
                 onSend={handleSend}
                 onStop={isWorking ? handleStop : undefined}
                 renderToolbar={({ pickFiles }) => (
@@ -671,6 +702,13 @@ export function HerdrChatView({
                     >
                       <Paperclip size={15} aria-hidden="true" />
                     </button>
+                    {supportsSideChat ? (
+                      <HerdrSideChatButton
+                        terminalAddress={terminal.address}
+                        className={styles.attachBtn}
+                        onFocus={() => setComposerFocusSignal((n) => n + 1)}
+                      />
+                    ) : null}
                     <span className={styles.engineBadge} title={engineLabel}>
                       {engineLabel}
                     </span>
