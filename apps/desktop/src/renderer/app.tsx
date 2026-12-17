@@ -72,6 +72,8 @@ export function App({ resume }: { resume?: Resume }) {
     address: string
     initialDrawer?: HerdrDrawerTab | null
     initialNotice?: string | null
+    initialPendingMessage?: string | null
+    autoFocusComposer?: boolean
   }>()
   const [projectSettingsTarget, setProjectSettingsTarget] = useState<{
     projectId: string
@@ -185,6 +187,15 @@ export function App({ resume }: { resume?: Resume }) {
     navigate,
   ])
 
+  useEffect(() => {
+    if (
+      agentLaunchHint &&
+      (view.name !== 'agent' || view.address !== agentLaunchHint.address)
+    ) {
+      setAgentLaunchHint(undefined)
+    }
+  }, [view, agentLaunchHint])
+
   const openAgent = useCallback(
     (address: string) => {
       setAgentLaunchHint((prev) =>
@@ -201,7 +212,8 @@ export function App({ resume }: { resume?: Resume }) {
   }, [])
 
   const handleAgentCreated = useCallback(
-    (created: HerdrTerminal) => {
+    (created: HerdrTerminal, firstMessage?: string) => {
+      const trimmedFirst = firstMessage?.trim() || ''
       setLaunchedAgent(created)
       if (created.first_message?.sent === false) {
         const reason = created.first_message.reason
@@ -212,8 +224,16 @@ export function App({ resume }: { resume?: Resume }) {
           initialDrawer: 'terminal',
           initialNotice: `First message was not delivered${reason}. Check Terminal for a startup or trust prompt, then send again.`,
         })
+      } else if (trimmedFirst) {
+        setAgentLaunchHint({
+          address: created.address,
+          initialPendingMessage: trimmedFirst,
+        })
       } else {
-        setAgentLaunchHint(undefined)
+        setAgentLaunchHint({
+          address: created.address,
+          autoFocusComposer: true,
+        })
       }
       navigate({ name: 'agent', address: created.address })
     },
@@ -241,7 +261,7 @@ export function App({ resume }: { resume?: Resume }) {
           firstMessage: text,
         }),
       )
-      handleAgentCreated(created)
+      handleAgentCreated(created, text)
       return true
     },
     [handleAgentCreated],
@@ -636,6 +656,16 @@ export function App({ resume }: { resume?: Resume }) {
               agentLaunchHint?.address === activeAgent.address
                 ? agentLaunchHint.initialNotice
                 : null
+            }
+            initialPendingMessage={
+              agentLaunchHint?.address === activeAgent.address
+                ? agentLaunchHint.initialPendingMessage
+                : null
+            }
+            autoFocusComposer={
+              agentLaunchHint?.address === activeAgent.address
+                ? agentLaunchHint.autoFocusComposer
+                : false
             }
           />
         ) : view.name === 'agent' ? (

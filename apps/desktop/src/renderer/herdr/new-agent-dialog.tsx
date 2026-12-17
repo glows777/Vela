@@ -35,7 +35,7 @@ const BUILTIN_AGENTS: ReadonlyArray<{ value: string; label: string }> = [
   { value: 'codex', label: 'Codex (codex)' },
   { value: 'pi', label: 'pi' },
   { value: 'vela', label: 'Vela CLI (vela)' },
-  { value: 'zsh', label: 'Shell (zsh)' },
+  { value: 'zsh', label: 'Terminal shell (zsh)' },
 ]
 
 const textareaClass =
@@ -93,7 +93,7 @@ export function NewAgentDialog({
   snapshot: HerdrSnapshot
   prefill?: NewAgentPrefill
   onOpenChange: (open: boolean) => void
-  onCreated: (terminal: HerdrTerminal) => void
+  onCreated: (terminal: HerdrTerminal, firstMessage?: string) => void
 }) {
   const [machine, setMachine] = useState(LOCAL_MACHINE_VALUE)
   const [agent, setAgent] = useState('claude')
@@ -168,16 +168,17 @@ export function NewAgentDialog({
     setPending(true)
     setError('')
     try {
+      const trimmedFirstMessage = isShell ? '' : firstMessage.trim()
       const input = buildHerdrRunInput({
         machine,
         agent,
         folder,
         name,
-        firstMessage: isShell ? '' : firstMessage,
+        firstMessage: trimmedFirstMessage,
       })
       const created = await bridge.run(input)
       onOpenChange(false)
-      onCreated(created)
+      onCreated(created, trimmedFirstMessage || undefined)
     } catch (cause) {
       setError(errorMessage(cause))
     } finally {
@@ -189,7 +190,7 @@ export function NewAgentDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         title="New agent"
-        description="Launch a persistent CLI agent or shell in herdr-core."
+        description="Start a local or remote agent chat via herdr-core."
         className="w-[min(520px,calc(100vw-32px))]"
       >
         <form

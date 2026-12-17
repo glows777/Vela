@@ -9,13 +9,17 @@ import {
   type HerdrIpcSender,
 } from '../src/main/herdr/ipc-dispatch.ts'
 import { SeenTracker } from '../src/main/herdr/labels.ts'
-import { encodeClaudeCwd } from '../src/main/herdr/parsers/normalize.ts'
+import {
+  encodeClaudeCwd,
+  encodePiCwd,
+} from '../src/main/herdr/parsers/normalize.ts'
 import { HerdrTranscriptService } from '../src/main/herdr/transcript-service.ts'
 import type { Message } from '../src/shared/bridge.ts'
-import type {
-  HerdrSnapshot,
-  HerdrTerminal,
-  HerdrTranscriptState,
+import {
+  HERDR_GUI_LAUNCH_LABEL,
+  type HerdrSnapshot,
+  type HerdrTerminal,
+  type HerdrTranscriptState,
 } from '../src/shared/herdr.ts'
 
 const UUID_A = '11111111-2222-3333-4444-555555555555'
@@ -563,6 +567,439 @@ describe('HerdrTranscriptService & IPC wiring', () => {
       'Full hydrated assistant reply preserved across EOF tail.',
     )
     expect(updates).toEqual([])
+
+    service.dispose()
+  })
+
+  test('treats missing newly bound claude/vela transcripts as empty without red error, and polls watched pending terminals until bound', async () => {
+    const home = makeHome()
+    const claudeRel = `.claude/projects/${encodeClaudeCwd('/workspace/new-repo')}/${UUID_A}.jsonl`
+    const claudeAbs = join(home, claudeRel)
+    const files: Record<string, string> = {}
+    const labelWrites: Array<[string, Record<string, string>]> = []
+    let readCount = 0
+
+    const claudeTerm = makeTerminal({
+      address: 't-claude',
+      machine: null,
+      cwd: '/workspace/new-repo',
+      argv: ['claude', '--session-id', UUID_A],
+      labels: {
+        'vela.session': `claude:id:${UUID_A}`,
+        [HERDR_GUI_LAUNCH_LABEL]: '1',
+      },
+      foreground: {
+        pid: 301,
+        name: 'claude',
+        argv: ['claude', '--session-id', UUID_A],
+        cwd: '/workspace/new-repo',
+      },
+    })
+    const piTerm = makeTerminal({
+      address: 't-pi',
+      machine: null,
+      engine: 'pi',
+      cwd: '/workspace/new-repo',
+      argv: ['pi', '--session-id', UUID_A],
+      labels: {
+        'vela.session': `pi:id:${UUID_A}`,
+        [HERDR_GUI_LAUNCH_LABEL]: '1',
+      },
+      status: { state: 'working', app: 'pi' },
+      foreground: {
+        pid: 302,
+        name: 'pi',
+        argv: ['pi', '--session-id', UUID_A],
+        cwd: '/workspace/new-repo',
+      },
+    })
+    const codexRemote = makeTerminal({
+      address: 'box/t-codex',
+      machine: 'box',
+      engine: 'codex',
+      cwd: '/srv/app',
+      argv: ['codex', '--no-daemon'],
+      labels: { [HERDR_GUI_LAUNCH_LABEL]: '1' },
+      status: { state: 'working', app: 'codex' },
+      foreground: {
+        pid: 888,
+        name: 'codex',
+        argv: ['codex', '--no-daemon'],
+        cwd: '/srv/app',
+      },
+    })
+    const velaTerm = makeTerminal({
+      address: 't-vela',
+      machine: null,
+      engine: 'vela',
+      cwd: '/workspace/new-repo',
+      argv: ['vela', '--session', 'sess-fresh'],
+      labels: {
+        'vela.session': 'vela:id:sess-fresh',
+        [HERDR_GUI_LAUNCH_LABEL]: '1',
+      },
+      status: { state: 'idle', app: 'vela' },
+      foreground: {
+        pid: 303,
+        name: 'vela',
+        argv: ['vela', '--session', 'sess-fresh'],
+        cwd: '/workspace/new-repo',
+      },
+    })
+
+    let codexReady = false
+    const codexRel = `.codex/sessions/2026/12/17/rollout-2026-12-17T00-00-00-${UUID_A}.jsonl`
+    let velaReady = false
+    const snapshot: HerdrSnapshot = {
+      connection: 'connected',
+      socketPath: '/tmp/fake.sock',
+      version: '0.1.23',
+      coreName: 'local',
+      features: [],
+      terminals: [claudeTerm, piTerm, codexRemote, velaTerm],
+      machines: [],
+      docs: {},
+      templates: [],
+      herdrAppAvailable: false,
+    }
+    const client = {
+      getSnapshot: () => snapshot,
+      subscribe: () => () => {},
+      async label(terminal: string, labels: Record<string, string>) {
+        labelWrites.push([terminal, labels])
+        return codexRemote
+      },
+      async fileRead({
+        path: filePath,
+        offset = 1,
+        limit = 200,
+      }: {
+        path: string
+        offset?: number
+        limit?: number
+      }) {
+        readCount++
+        if (!(filePath in files)) {
+          const err = new Error(
+            `ENOENT: no such file or directory, open '${filePath}'`,
+          ) as NodeJS.ErrnoException
+          err.code = 'ENOENT'
+          throw err
+        }
+        const content = files[filePath]!
+        const rows = (
+          content.endsWith('\n') ? content.slice(0, -1) : content
+        ).split('\n')
+        if (offset > rows.length) {
+          throw new Error(`offset ${offset}: the file has ${rows.length} lines`)
+        }
+        const end = Math.min(rows.length, offset + limit - 1)
+        return {
+          text: `${rows.slice(offset - 1, end).join('\n')}\n`,
+          first: offset,
+          last: end,
+          lines: rows.length,
+        }
+      },
+      async machineExec({ argv }: { argv?: string[] }) {
+        if (argv?.[0] === 'printenv' && argv[1] === 'HOME') {
+          return {
+            stdout: '/home/bob\n',
+            stderr: '',
+            stdoutBytes: new Uint8Array(),
+            stderrBytes: new Uint8Array(),
+            stdoutBase64: '',
+            stderrBase64: '',
+            code: 0,
+            signal: null,
+            truncated: false,
+            timed_out: false,
+            ms: 1,
+          }
+        }
+        if (codexReady && argv?.[0] === 'find' && argv[1] === '/proc/888/fd') {
+          return {
+            stdout: `/home/bob/${codexRel}\n`,
+            stderr: '',
+            stdoutBytes: new Uint8Array(),
+            stderrBytes: new Uint8Array(),
+            stdoutBase64: '',
+            stderrBase64: '',
+            code: 0,
+            signal: null,
+            truncated: false,
+            timed_out: false,
+            ms: 1,
+          }
+        }
+        return {
+          stdout: '',
+          stderr: '',
+          stdoutBytes: new Uint8Array(),
+          stderrBytes: new Uint8Array(),
+          stdoutBase64: '',
+          stderrBase64: '',
+          code: 1,
+          signal: null,
+          truncated: false,
+          timed_out: false,
+          ms: 1,
+        }
+      },
+    }
+
+    const service = new HerdrTranscriptService({
+      client,
+      homeDir: home,
+      pendingPollMs: 25,
+      async fetchVelaMessages() {
+        if (!velaReady) {
+          throw new Error('Session not found: sess-fresh')
+        }
+        return {
+          messages: [
+            {
+              id: 'vm-1',
+              sessionId: 'sess-fresh',
+              role: 'user',
+              text: 'Hello Vela',
+              createdAt: '2026-12-17T00:00:00Z',
+            },
+          ],
+        }
+      },
+    })
+    const updates: HerdrTranscriptState<Message>[] = []
+    service.onUpdate((state) => updates.push(state))
+
+    // 1. Newly launched Claude file does not exist yet (not even parent dir) -> zero error, empty messages.
+    const claudeInit = await service.getTranscript('t-claude', true)
+    expect(claudeInit.binding).toEqual({
+      kind: 'file',
+      engine: 'claude',
+      sessionId: UUID_A,
+      source: 'label',
+    })
+    expect(claudeInit.error).toBeUndefined()
+    expect(claudeInit.messages).toEqual([])
+
+    // Once directory + file materialize, watched poll picks up messages with zero error and stops polling.
+    mkdirSync(
+      join(home, '.claude', 'projects', encodeClaudeCwd('/workspace/new-repo')),
+      {
+        recursive: true,
+      },
+    )
+    const claudeLine = `${JSON.stringify({ type: 'user', message: { role: 'user', content: 'First Claude msg' } })}\n`
+    writeFileSync(claudeAbs, claudeLine)
+    files[claudeAbs] = claudeLine
+    await Bun.sleep(70)
+    expect(
+      updates
+        .filter((u) => u.terminal === 't-claude')
+        .at(-1)
+        ?.messages.map((m) => m.text),
+    ).toEqual(['First Claude msg'])
+    service.unwatch('t-claude')
+
+    // 2. Newly launched Vela session before DB row exists -> zero error, promotes once row exists.
+    const velaInit = await service.getTranscript('t-vela', true)
+    expect(velaInit.binding.kind).toBe('vela-rpc')
+    expect(velaInit.error).toBeUndefined()
+    expect(velaInit.messages).toEqual([])
+    velaReady = true
+    await Bun.sleep(70)
+    expect(
+      updates
+        .filter((u) => u.terminal === 't-vela')
+        .at(-1)
+        ?.messages.map((m) => m.text),
+    ).toEqual(['Hello Vela'])
+    service.unwatch('t-vela')
+
+    // 3. Watched pending pi terminal promotes from pending -> file when JSONL is created.
+    const piInit = await service.getTranscript('t-pi', true)
+    expect(piInit.binding).toEqual({
+      kind: 'pending',
+      engine: 'pi',
+      sessionId: UUID_A,
+      reason: 'awaiting_transcript',
+    })
+    expect(piInit.error).toBeUndefined()
+    const piDir = join(
+      home,
+      '.pi',
+      'agent',
+      'sessions',
+      encodePiCwd('/workspace/new-repo'),
+    )
+    mkdirSync(piDir, { recursive: true })
+    const piFile = join(piDir, `2026-12-17T00-00-00_${UUID_A}.jsonl`)
+    const piLine = `${JSON.stringify({ type: 'message', id: 'p1', message: { role: 'user', content: 'Hello pi' } })}\n`
+    writeFileSync(piFile, piLine)
+    files[piFile] = piLine
+    await Bun.sleep(70)
+    const piLast = updates.filter((u) => u.terminal === 't-pi').at(-1)
+    expect(piLast?.binding).toEqual({
+      kind: 'file',
+      engine: 'pi',
+      sessionId: UUID_A,
+      source: 'label',
+    })
+    expect(piLast?.messages.map((m) => m.text)).toEqual(['Hello pi'])
+    service.unwatch('t-pi')
+
+    // 4. Remote vela.gui=1 codex promotes pending -> file via FD and persists vela.session label.
+    const codexInit = await service.getTranscript('box/t-codex', true)
+    expect(codexInit.binding).toEqual({
+      kind: 'pending',
+      engine: 'codex',
+      reason: 'awaiting_transcript',
+    })
+    codexReady = true
+    files[codexRel] =
+      `${JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: 'Audit codex' } })}\n`
+    await Bun.sleep(70)
+    const codexLast = updates.filter((u) => u.terminal === 'box/t-codex').at(-1)
+    expect(codexLast?.binding).toEqual({
+      kind: 'file',
+      engine: 'codex',
+      sessionId: UUID_A,
+      source: 'pid',
+    })
+    expect(codexLast?.messages.map((m) => m.text)).toEqual(['Audit codex'])
+    expect(labelWrites).toEqual([
+      ['box/t-codex', { 'vela.session': `codex:id:${UUID_A}` }],
+    ])
+
+    // 5. Pausing stops pending polling immediately (zero reads while paused).
+    service.unwatch('box/t-codex')
+    codexReady = false
+    await service.getTranscript('box/t-codex', true)
+    service.setPaused(true)
+    const readsAfterPause = readCount
+    await Bun.sleep(70)
+    expect(readCount).toBe(readsAfterPause)
+
+    service.dispose()
+  })
+
+  test('unwatch/setPaused during in-flight getTranscript(addr, true) leaks zero watchers/polls, and persistent errors do not spin startup polls', async () => {
+    const home = makeHome()
+    const eaccesRel = `.claude/projects/${encodeClaudeCwd('/workspace/locked')}/${UUID_A}.jsonl`
+    const raceTerm = makeTerminal({
+      address: 'box/t-race',
+      machine: 'box',
+      engine: 'codex',
+      cwd: '/srv/app',
+      argv: ['codex', '--no-daemon'],
+      labels: { [HERDR_GUI_LAUNCH_LABEL]: '1' },
+      status: { state: 'working', app: 'codex' },
+      foreground: {
+        pid: 991,
+        name: 'codex',
+        argv: ['codex', '--no-daemon'],
+        cwd: '/srv/app',
+      },
+    })
+    const lockedTerm = makeTerminal({
+      address: 'box/t-eacces',
+      machine: 'box',
+      engine: 'claude',
+      cwd: '/workspace/locked',
+      labels: {
+        'vela.session': `claude:id:${UUID_A}`,
+        [HERDR_GUI_LAUNCH_LABEL]: '1',
+      },
+      status: { state: 'idle', app: 'claude' },
+      foreground: {
+        pid: 992,
+        name: 'claude',
+        argv: ['claude'],
+        cwd: '/workspace/locked',
+      },
+    })
+
+    let releaseRaceExec!: () => void
+    const raceExecGate = new Promise<void>((resolve) => {
+      releaseRaceExec = resolve
+    })
+    let raceExecCalls = 0
+    let eaccesReadCalls = 0
+    const snapshot: HerdrSnapshot = {
+      connection: 'connected',
+      socketPath: '/tmp/fake.sock',
+      version: '0.1.23',
+      coreName: 'local',
+      features: [],
+      terminals: [raceTerm, lockedTerm],
+      machines: [],
+      docs: {},
+      templates: [],
+      herdrAppAvailable: false,
+    }
+    const client = {
+      getSnapshot: () => snapshot,
+      subscribe: () => () => {},
+      async fileRead({ path: filePath }: { path: string }) {
+        if (filePath === eaccesRel) {
+          eaccesReadCalls++
+          const err = new Error(
+            'EACCES: permission denied',
+          ) as NodeJS.ErrnoException
+          err.code = 'EACCES'
+          throw err
+        }
+        return { text: '', first: 1, last: 0, lines: 0 }
+      },
+      async machineExec() {
+        raceExecCalls++
+        if (raceExecCalls === 1) {
+          await raceExecGate
+        }
+        return {
+          stdout: '',
+          stderr: '',
+          stdoutBytes: new Uint8Array(),
+          stderrBytes: new Uint8Array(),
+          stdoutBase64: '',
+          stderrBase64: '',
+          code: 1,
+          signal: null,
+          truncated: false,
+          timed_out: false,
+          ms: 1,
+        }
+      },
+    }
+
+    const service = new HerdrTranscriptService({
+      client,
+      homeDir: home,
+      pendingPollMs: 20,
+    })
+
+    // Start getTranscript(addr, true), then unwatch while resolveSessionBinding is awaiting.
+    const inFlight = service.getTranscript('box/t-race', true)
+    await Bun.sleep(5)
+    expect(raceExecCalls).toBe(1)
+    service.unwatch('box/t-race')
+    releaseRaceExec()
+    await inFlight
+
+    // Wait > 3 poll intervals + pause/resume cycle: zero extra probes must run.
+    await Bun.sleep(80)
+    service.setPaused(true)
+    service.setPaused(false)
+    await Bun.sleep(80)
+    expect(raceExecCalls).toBe(1)
+
+    // Persistent EACCES error must surface error and NOT spin the 800ms startup poll timer.
+    const locked = await service.getTranscript('box/t-eacces', true)
+    expect(locked.error).toContain('EACCES')
+    const readsAfterError = eaccesReadCalls
+    await Bun.sleep(80)
+    expect(eaccesReadCalls).toBe(readsAfterError)
 
     service.dispose()
   })

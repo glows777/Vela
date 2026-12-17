@@ -19,10 +19,11 @@ import {
   isHerdrShell,
 } from '../src/renderer/herdr/herdr-sidebar-model.ts'
 import { buildHerdrRunInput } from '../src/renderer/herdr/new-agent-dialog.tsx'
-import type {
-  HerdrMachine,
-  HerdrSnapshot,
-  HerdrTerminal,
+import {
+  HERDR_GUI_LAUNCH_LABEL,
+  type HerdrMachine,
+  type HerdrSnapshot,
+  type HerdrTerminal,
 } from '../src/shared/herdr.ts'
 
 function makeTerminal(
@@ -400,6 +401,70 @@ test('buildHerdrSidebarModel handles cyclic parent pointers without infinite rec
   const model = buildHerdrSidebarModel(makeSnapshot({ terminals: [a, b] }))
   expect(model.machines[0]!.spaces[0]!.items.map((i) => i.depth)).toEqual([
     0, 0,
+  ])
+})
+
+test('buildHerdrSidebarModel promotes vela.gui=1 roots into foreground spaces while keeping external workers in Background', () => {
+  const guiMatchedDoc = makeTerminal('t-gui-doc', {
+    title: 'Matched space chat',
+    cwd: '/work/vela/',
+    labels: { [HERDR_GUI_LAUNCH_LABEL]: '1' },
+  })
+  const guiNoDoc = makeTerminal('t-gui-fresh', {
+    title: 'Fresh folder chat',
+    cwd: '/tmp/scratch-repo',
+    labels: { [HERDR_GUI_LAUNCH_LABEL]: '1' },
+  })
+  const guiChild = makeTerminal('t-gui-child', {
+    title: 'Spawned worker',
+    parent: 't-ext-bg',
+    cwd: '/tmp/scratch-repo',
+    labels: { [HERDR_GUI_LAUNCH_LABEL]: '1' },
+  })
+  const externalBg = makeTerminal('t-ext-bg', {
+    title: 'External worker',
+    cwd: '/tmp/scratch-repo',
+    labels: {},
+  })
+
+  const model = buildHerdrSidebarModel(
+    makeSnapshot({
+      docs: {
+        '': {
+          machine: null,
+          version: 1,
+          spaces: [
+            {
+              id: 'sp-vela',
+              name: 'vela-app',
+              folder: '/work/vela',
+              tabs: [],
+            },
+          ],
+        },
+      },
+      terminals: [guiMatchedDoc, guiNoDoc, guiChild, externalBg],
+    }),
+  )
+
+  expect(model.machines).toHaveLength(1)
+  expect(
+    model.machines[0]!.spaces.map((s) => ({
+      id: s.spaceId,
+      name: s.name,
+      addrs: s.items.map((i) => i.terminal.address),
+    })),
+  ).toEqual([
+    { id: 'sp-vela', name: 'vela-app', addrs: ['t-gui-doc'] },
+    {
+      id: 'folder:/tmp/scratch-repo',
+      name: 'scratch-repo',
+      addrs: ['t-gui-fresh'],
+    },
+  ])
+  expect(model.background.map((i) => i.terminal.address)).toEqual([
+    't-ext-bg',
+    't-gui-child',
   ])
 })
 

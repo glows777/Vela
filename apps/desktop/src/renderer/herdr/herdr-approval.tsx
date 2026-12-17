@@ -301,11 +301,7 @@ export function HerdrApprovalCard({
             </p>
           ) : (
             <>
-              <TerminalPane
-                address={address}
-                defaultMode="interactive"
-                compact
-              />
+              <TerminalPane address={address} compact />
               {onExpandTerminal ? (
                 <div className={cardStyles.actions}>
                   <Button

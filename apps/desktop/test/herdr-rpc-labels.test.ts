@@ -10,7 +10,9 @@ import {
   isTerminalUnread,
   SeenTracker,
 } from '../src/main/herdr/labels.ts'
+import { prepareRunParams } from '../src/main/herdr/model.ts'
 import {
+  HERDR_GUI_LAUNCH_LABEL,
   HERDR_MAX_PUT_BYTES,
   type HerdrAttachEvent,
   type HerdrSnapshot,
@@ -58,13 +60,28 @@ describe('HerdrClient RPCs, labels, and IPC dispatch', () => {
     await client.run({ argv: ['claude', 'hi'] })
     const runs = core.calls.filter((c) => c.method === 'terminal.run')
     expect(runs[0]!.params.argv).toEqual(['codex', '--no-daemon', 'fix'])
-    expect(runs[0]!.params.labels).toEqual({ 'herdr.seen': '0' })
+    expect(runs[0]!.params.labels).toEqual({
+      'herdr.seen': '0',
+      [HERDR_GUI_LAUNCH_LABEL]: '1',
+    })
     expect(runs[1]!.params.argv).toEqual([
       '/opt/homebrew/bin/codex',
       '--no-daemon',
       'ok',
     ])
-    expect(runs[2]!.params.argv).toEqual(['claude', 'hi'])
+    expect(runs[1]!.params.labels).toEqual({
+      'herdr.seen': '0',
+      [HERDR_GUI_LAUNCH_LABEL]: '1',
+    })
+    const claudeArgv = runs[2]!.params.argv as string[]
+    expect(claudeArgv[0]).toBe('claude')
+    expect(claudeArgv[1]).toBe('--session-id')
+    expect(claudeArgv[3]).toBe('hi')
+    expect(runs[2]!.params.labels).toEqual({
+      'herdr.seen': '0',
+      'vela.session': `claude:id:${claudeArgv[2]}`,
+      [HERDR_GUI_LAUNCH_LABEL]: '1',
+    })
 
     await client.readScreen('t1')
     const readCall = core.calls.find((c) => c.method === 'terminal.read')
@@ -356,5 +373,123 @@ describe('HerdrClient RPCs, labels, and IPC dispatch', () => {
     expect(order).toEqual(['fast', 'slow'])
 
     await expect(client.get('hang')).rejects.toThrow(/timed out/)
+  })
+
+  test('prepareRunParams pre-binds claude/pi/vela, marks AI engines with vela.gui=1, and leaves shells/templates clean', () => {
+    const fixedId = '11111111-2222-4333-8444-555555555555'
+    const opts = { idGenerator: () => fixedId }
+
+    // Claude inserts --session-id before `--` prompt and sets vela.session + vela.gui.
+    expect(
+      prepareRunParams({ argv: ['claude', '--', '--resume later'] }, opts),
+    ).toEqual({
+      argv: ['claude', '--session-id', fixedId, '--', '--resume later'],
+      labels: {
+        'herdr.seen': '0',
+        'vela.session': `claude:id:${fixedId}`,
+        [HERDR_GUI_LAUNCH_LABEL]: '1',
+      },
+    })
+
+    // Claude respects existing --resume / --session-id / -c without duplicating.
+    expect(
+      prepareRunParams({ argv: ['claude', '--resume', 'existing'] }, opts),
+    ).toEqual({
+      argv: ['claude', '--resume', 'existing'],
+      labels: { 'herdr.seen': '0', [HERDR_GUI_LAUNCH_LABEL]: '1' },
+    })
+    expect(
+      prepareRunParams({ argv: ['claude', '--session-id=abc'] }, opts),
+    ).toEqual({
+      argv: ['claude', '--session-id=abc'],
+      labels: { 'herdr.seen': '0', [HERDR_GUI_LAUNCH_LABEL]: '1' },
+    })
+
+    // pi inserts --session-id before `--` prompt and sets pi:id:<uuid> + vela.gui.
+    expect(
+      prepareRunParams({ argv: ['pi', '--', 'Check diff'] }, opts),
+    ).toEqual({
+      argv: ['pi', '--session-id', fixedId, '--', 'Check diff'],
+      labels: {
+        'herdr.seen': '0',
+        'vela.session': `pi:id:${fixedId}`,
+        [HERDR_GUI_LAUNCH_LABEL]: '1',
+      },
+    })
+    expect(prepareRunParams({ argv: ['pi', '--no-session'] }, opts)).toEqual({
+      argv: ['pi', '--no-session'],
+      labels: { 'herdr.seen': '0', [HERDR_GUI_LAUNCH_LABEL]: '1' },
+    })
+
+    // vela inserts --session and sets vela:id:<uuid> + vela.gui for local launches,
+    // but omits vela.gui for remote launches (remote vela RPC is unsupported).
+    expect(prepareRunParams({ argv: ['vela', 'Summarize'] }, opts)).toEqual({
+      argv: ['vela', '--session', fixedId, 'Summarize'],
+      labels: {
+        'herdr.seen': '0',
+        'vela.session': `vela:id:${fixedId}`,
+        [HERDR_GUI_LAUNCH_LABEL]: '1',
+      },
+    })
+    expect(
+      prepareRunParams({ argv: ['vela', 'Summarize'], on: 'buildbox' }, opts),
+    ).toEqual({
+      argv: ['vela', '--session', fixedId, 'Summarize'],
+      on: 'buildbox',
+      labels: {
+        'herdr.seen': '0',
+        'vela.session': `vela:id:${fixedId}`,
+      },
+    })
+    expect(
+      prepareRunParams({ argv: ['vela', '--fork', 'prev'] }, opts),
+    ).toEqual({
+      argv: ['vela', '--fork', 'prev'],
+      labels: { 'herdr.seen': '0', [HERDR_GUI_LAUNCH_LABEL]: '1' },
+    })
+
+    // codex injects --no-daemon (never -c) + vela.gui; agy sets vela.gui only.
+    expect(
+      prepareRunParams({ argv: ['codex', '--', 'Fix bug'] }, opts),
+    ).toEqual({
+      argv: ['codex', '--no-daemon', '--', 'Fix bug'],
+      labels: { 'herdr.seen': '0', [HERDR_GUI_LAUNCH_LABEL]: '1' },
+    })
+    expect(
+      prepareRunParams({ argv: ['agy', '--prompt-interactive=Hi'] }, opts),
+    ).toEqual({
+      argv: ['agy', '--prompt-interactive=Hi'],
+      labels: { 'herdr.seen': '0', [HERDR_GUI_LAUNCH_LABEL]: '1' },
+    })
+
+    // Shell and unknown custom templates get neither session injection nor vela.gui.
+    expect(prepareRunParams({ argv: ['zsh'] }, opts)).toEqual({
+      argv: ['zsh'],
+      labels: { 'herdr.seen': '0' },
+    })
+    expect(
+      prepareRunParams({ argv: ['custom-template', 'review'] }, opts),
+    ).toEqual({
+      argv: ['custom-template', 'review'],
+      labels: { 'herdr.seen': '0' },
+    })
+
+    // Preserves caller-provided vela.session label.
+    expect(
+      prepareRunParams(
+        {
+          argv: ['claude'],
+          labels: { 'vela.session': 'claude:id:custom-1' },
+        },
+        opts,
+      ),
+    ).toEqual({
+      argv: ['claude', '--session-id', fixedId],
+      labels: {
+        'herdr.seen': '0',
+        'vela.session': 'claude:id:custom-1',
+        [HERDR_GUI_LAUNCH_LABEL]: '1',
+      },
+    })
   })
 })

@@ -1,10 +1,10 @@
 /**
- * Embedded `@xterm/xterm` escape hatch for Herdr terminals.
- * Defaults to `observe` mode (`observe: true, resizeNotifications: true`) so it
- * never steals `Herdr.app` column width; clicking or toggling switches to
- * `interactive` mode with `DATA`/`RESIZE`/`FOCUS` framing, post-parse `CREDIT`
- * acks, crisp DOM rendering with live theme sync, Unicode 11 CJK widths, and
- * IME-safe keys.
+ * Embedded `@xterm/xterm` surface for Herdr terminals.
+ * Uses a single always-interactive `terminal.attach` stream (`observe: false`,
+ * `resizeNotifications: true`) with `herdr-core v0.1.23` safe size-leadership:
+ * unfocused panes attach with `resumed: true` and follow the active viewer's
+ * size without sending `RESIZE`; clicking, focusing, or typing engages immediately
+ * with `RESIZE` + `FOCUS(1)` + `DATA` and zero reconnect flicker.
  */
 
 import '@xterm/xterm/css/xterm.css'
@@ -12,7 +12,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { type ITheme, Terminal } from '@xterm/xterm'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { HerdrAttachHandle, HerdrAttachMode } from '../../shared/herdr.ts'
+import type { HerdrAttachHandle } from '../../shared/herdr.ts'
 import { errorMessage } from '../errors.ts'
 import { cn } from '../ui/cn.ts'
 import { vela } from '../vela.ts'
@@ -20,8 +20,8 @@ import { terminalStyles as styles } from './herdr-chat-styles.ts'
 
 export type TerminalPaneProps = {
   address: string
-  defaultMode?: HerdrAttachMode
   compact?: boolean
+  autoFocus?: boolean
   className?: string
 }
 
@@ -80,36 +80,78 @@ function formatCloseReason(reason: Record<string, unknown> | null): string {
 
 export function TerminalPane({
   address,
-  defaultMode = 'observe',
   compact = false,
+  autoFocus = false,
   className,
 }: TerminalPaneProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const termRef = useRef<Terminal | null>(null)
   const fitRef = useRef<FitAddon | null>(null)
   const handleRef = useRef<HerdrAttachHandle | null>(null)
-  const modeRef = useRef<HerdrAttachMode>(defaultMode)
+  const autoFocusRef = useRef(Boolean(autoFocus))
+  const engagedRef = useRef(Boolean(autoFocus))
+  const ptySizeRef = useRef<{ cols: number; rows: number } | null>(null)
   const disconnectedInBackgroundRef = useRef(false)
   const autoReattachedRef = useRef(false)
 
-  const [mode, setMode] = useState<HerdrAttachMode>(defaultMode)
-  const [trackedKey, setTrackedKey] = useState(`${address}:${defaultMode}`)
+  autoFocusRef.current = Boolean(autoFocus)
+
   const [status, setStatus] = useState<AttachStatus>('connecting')
   const [statusDetail, setStatusDetail] = useState<string>('')
   const [reconnectSeq, setReconnectSeq] = useState(0)
-
-  const nextTrackedKey = `${address}:${defaultMode}`
-  if (trackedKey !== nextTrackedKey) {
-    setTrackedKey(nextTrackedKey)
-    setMode(defaultMode)
-  }
-
-  modeRef.current = mode
 
   const triggerReconnect = useCallback(() => {
     disconnectedInBackgroundRef.current = false
     autoReattachedRef.current = false
     setReconnectSeq((n) => n + 1)
+  }, [])
+
+  const fitInteractive = useCallback(() => {
+    const container = containerRef.current
+    const term = termRef.current
+    const fitAddon = fitRef.current
+    if (!container || !term || !fitAddon) return
+    const rect = container.getBoundingClientRect()
+    if (rect.width < 24 || rect.height < 24) return
+    try {
+      fitAddon.fit()
+    } catch {
+      return
+    }
+    if (!engagedRef.current || term.cols <= 0 || term.rows <= 0) return
+    const cur = ptySizeRef.current
+    if (!cur || cur.cols !== term.cols || cur.rows !== term.rows) {
+      ptySizeRef.current = { cols: term.cols, rows: term.rows }
+      handleRef.current?.resize(term.cols, term.rows)
+    }
+  }, [])
+
+  const engage = useCallback(() => {
+    const term = termRef.current
+    const fitAddon = fitRef.current
+    const handle = handleRef.current
+    const wasEngaged = engagedRef.current
+    engagedRef.current = true
+    if (term && fitAddon) {
+      const rect = containerRef.current?.getBoundingClientRect()
+      if (!rect || (rect.width >= 24 && rect.height >= 24)) {
+        try {
+          fitAddon.fit()
+        } catch {
+          // Ignore transient layout measurement failures.
+        }
+      }
+      if (handle && term.cols > 0 && term.rows > 0) {
+        const cur = ptySizeRef.current
+        if (!cur || cur.cols !== term.cols || cur.rows !== term.rows) {
+          ptySizeRef.current = { cols: term.cols, rows: term.rows }
+          handle.resize(term.cols, term.rows)
+        }
+      }
+    }
+    if (!wasEngaged && handle) {
+      handle.focus(true)
+    }
   }, [])
 
   // Mount and configure the xterm instance once per container lifecycle.
@@ -136,23 +178,6 @@ export function TerminalPane({
 
     term.open(container)
 
-    const fitInteractive = () => {
-      const rect = container.getBoundingClientRect()
-      if (rect.width < 24 || rect.height < 24) return
-      try {
-        fitAddon.fit()
-        if (
-          modeRef.current === 'interactive' &&
-          term.cols > 0 &&
-          term.rows > 0
-        ) {
-          handleRef.current?.resize(term.cols, term.rows)
-        }
-      } catch {
-        // Ignore transient layout measurement failures.
-      }
-    }
-
     try {
       fitAddon.fit()
     } catch {
@@ -163,7 +188,7 @@ export function TerminalPane({
     void document.fonts?.ready.then(() => {
       if (disposed) return
       term.options.fontFamily = resolveTerminalFontFamily()
-      if (modeRef.current === 'interactive') {
+      if (engagedRef.current) {
         fitInteractive()
       } else {
         term.refresh(0, Math.max(0, term.rows - 1))
@@ -191,20 +216,6 @@ export function TerminalPane({
       if (ev.isComposing || ev.key === 'Process' || ev.keyCode === 229) {
         return true
       }
-      if (modeRef.current === 'observe') {
-        if (
-          ev.metaKey &&
-          !ev.ctrlKey &&
-          !ev.altKey &&
-          ev.key.toLowerCase() === 'c'
-        ) {
-          if (term.hasSelection()) {
-            void navigator.clipboard?.writeText(term.getSelection())
-          }
-          return false
-        }
-        return false
-      }
       if (ev.metaKey && !ev.ctrlKey && !ev.altKey) {
         const key = ev.key.toLowerCase()
         if (key === 'c') {
@@ -222,22 +233,24 @@ export function TerminalPane({
     })
 
     const dataSub = term.onData((data) => {
-      if (modeRef.current !== 'interactive') return
+      if (!engagedRef.current) engage()
       handleRef.current?.write(data)
     })
 
     const textarea = term.textarea
     const onFocus = () => {
-      if (modeRef.current === 'interactive') handleRef.current?.focus(true)
+      engage()
     }
     const onBlur = () => {
-      if (modeRef.current === 'interactive') handleRef.current?.focus(false)
+      engagedRef.current = false
+      handleRef.current?.focus(false)
     }
     textarea?.addEventListener('focus', onFocus)
     textarea?.addEventListener('blur', onBlur)
 
     const resizeObserver = new ResizeObserver(() => {
-      if (modeRef.current !== 'interactive') return
+      // On herdr-core v0.1.23, RESIZE calls touch() immediately; only resize when actively engaged.
+      if (!engagedRef.current) return
       fitInteractive()
     })
     resizeObserver.observe(container)
@@ -257,9 +270,9 @@ export function TerminalPane({
       termRef.current = null
       fitRef.current = null
     }
-  }, [compact])
+  }, [compact, engage, fitInteractive])
 
-  // Manage the framed `terminal.attach` stream for (address, mode, reconnectSeq).
+  // Manage the single framed `terminal.attach` stream for (address, reconnectSeq).
   useEffect(() => {
     let cancelled = false
     let activeHandle: HerdrAttachHandle | null = null
@@ -268,11 +281,14 @@ export function TerminalPane({
 
     if (!term) return
 
+    const shouldAutoFocus = autoFocusRef.current && reconnectSeq === 0
+    engagedRef.current = shouldAutoFocus
+    ptySizeRef.current = null
     setStatus('connecting')
     setStatusDetail('')
     term.reset()
 
-    if (mode === 'interactive' && fitAddon) {
+    if (fitAddon) {
       try {
         fitAddon.fit()
       } catch {
@@ -282,7 +298,7 @@ export function TerminalPane({
 
     const cols = Math.max(1, term.cols || 80)
     const rows = Math.max(1, term.rows || 24)
-    const isResumed = reconnectSeq > 0
+    const shouldResume = !shouldAutoFocus
 
     void vela.herdr
       .attach(
@@ -290,9 +306,9 @@ export function TerminalPane({
           terminal: address,
           cols,
           rows,
-          observe: mode === 'observe',
+          observe: false,
           resizeNotifications: true,
-          resumed: isResumed || undefined,
+          resumed: shouldResume,
         },
         (event) => {
           if (cancelled) return
@@ -307,11 +323,14 @@ export function TerminalPane({
             return
           }
           if (event.type === 'resize') {
-            if (mode === 'observe' && event.cols > 0 && event.rows > 0) {
-              try {
-                term.resize(event.cols, event.rows)
-              } catch {
-                // Ignore out-of-range resize from remote during teardown.
+            if (event.cols > 0 && event.rows > 0) {
+              ptySizeRef.current = { cols: event.cols, rows: event.rows }
+              if (!engagedRef.current) {
+                try {
+                  term.resize(event.cols, event.rows)
+                } catch {
+                  // Ignore out-of-range resize from remote during teardown.
+                }
               }
             }
             return
@@ -335,23 +354,41 @@ export function TerminalPane({
           }
           activeHandle = handle
           handleRef.current = handle
+          ptySizeRef.current = {
+            cols: handle.terminal.cols,
+            rows: handle.terminal.rows,
+          }
           disconnectedInBackgroundRef.current = false
           autoReattachedRef.current = false
           setStatus('attached')
           setStatusDetail('')
-          if (mode === 'observe') {
+          if (shouldAutoFocus || engagedRef.current) {
+            engagedRef.current = true
+            term.focus()
+            if (
+              term.cols > 0 &&
+              term.rows > 0 &&
+              (handle.terminal.cols !== term.cols ||
+                handle.terminal.rows !== term.rows)
+            ) {
+              ptySizeRef.current = { cols: term.cols, rows: term.rows }
+              handle.resize(term.cols, term.rows)
+            }
+            handle.focus(true)
+          } else {
             const remoteCols = handle.terminal.cols
             const remoteRows = handle.terminal.rows
-            if (remoteCols > 0 && remoteRows > 0) {
+            if (
+              remoteCols > 0 &&
+              remoteRows > 0 &&
+              (remoteCols !== term.cols || remoteRows !== term.rows)
+            ) {
               try {
                 term.resize(remoteCols, remoteRows)
               } catch {
                 // Keep existing dimensions if resize fails.
               }
             }
-          } else {
-            term.focus()
-            handle.focus(true)
           }
         },
         (cause) => {
@@ -373,7 +410,14 @@ export function TerminalPane({
         void toClose.close().catch(() => {})
       }
     }
-  }, [address, mode, reconnectSeq])
+  }, [address, reconnectSeq])
+
+  // Engage cleanly when `autoFocus` flips to true on an already-mounted terminal pane.
+  useEffect(() => {
+    if (!autoFocus) return
+    termRef.current?.focus()
+    engage()
+  }, [autoFocus, engage])
 
   // Auto-reattach once when returning to visible after a background disconnect.
   useEffect(() => {
@@ -395,51 +439,19 @@ export function TerminalPane({
     }
   }, [])
 
-  const handleViewportClick = () => {
-    if (mode === 'observe') {
-      setMode('interactive')
-    } else {
-      termRef.current?.focus()
-    }
-  }
-
   return (
     <div
       className={cn(styles.root, compact && styles.rootCompact, className)}
       data-terminal-address={address}
-      data-terminal-mode={mode}
+      data-terminal-status={status}
     >
-      <div className={styles.toolbar}>
-        <div className={styles.toolbarLeft}>
-          <fieldset className={styles.modeGroup} aria-label="Terminal mode">
-            <button
-              type="button"
-              className={styles.modeBtn}
-              data-active={mode === 'observe' ? 'true' : undefined}
-              aria-pressed={mode === 'observe'}
-              onClick={() => setMode('observe')}
-            >
-              Observe
-            </button>
-            <button
-              type="button"
-              className={styles.modeBtn}
-              data-active={mode === 'interactive' ? 'true' : undefined}
-              aria-pressed={mode === 'interactive'}
-              onClick={() => setMode('interactive')}
-            >
-              Interactive
-            </button>
-          </fieldset>
-          {status !== 'attached' ? (
-            <span className={styles.statusText}>
-              {status === 'connecting'
-                ? 'Connecting…'
-                : statusDetail || 'Disconnected'}
-            </span>
-          ) : null}
-        </div>
-        <div className={styles.toolbarRight}>
+      {status !== 'attached' ? (
+        <div className={styles.statusBar} role="status">
+          <span className={styles.statusText}>
+            {status === 'connecting'
+              ? 'Connecting…'
+              : statusDetail || 'Disconnected'}
+          </span>
           {status === 'closed' || status === 'error' ? (
             <button
               type="button"
@@ -450,23 +462,18 @@ export function TerminalPane({
             </button>
           ) : null}
         </div>
-      </div>
+      ) : null}
       <div
         role="application"
         aria-label="Terminal"
         tabIndex={-1}
         className={styles.viewportWrap}
-        onClick={handleViewportClick}
-        onKeyDown={(ev) => {
-          if (mode === 'observe' && (ev.key === 'Enter' || ev.key === ' ')) {
-            setMode('interactive')
-          }
+        onPointerDown={() => {
+          engage()
+          termRef.current?.focus()
         }}
       >
         <div ref={containerRef} className={styles.viewport} />
-        {mode === 'observe' && status === 'attached' ? (
-          <span className={styles.observeHint}>Click to interact</span>
-        ) : null}
       </div>
     </div>
   )

@@ -20,6 +20,12 @@ import {
   type HerdrDrawerTab,
 } from '../src/renderer/herdr/herdr-chat-view.tsx'
 import {
+  buildPendingTranscriptState,
+  enqueueOptimisticEntry,
+  filterPendingOptimisticEntries,
+  rollbackOptimisticEntry,
+} from '../src/renderer/herdr/herdr-transcript.tsx'
+import {
   TerminalPane,
   type TerminalPaneProps,
 } from '../src/renderer/herdr/terminal-pane.tsx'
@@ -35,7 +41,11 @@ import {
   pathBasename,
   sanitizePutFilename,
 } from '../src/renderer/herdr/view-helpers.ts'
-import type { HerdrTerminal } from '../src/shared/herdr.ts'
+import type { Message } from '../src/shared/bridge.ts'
+import {
+  HERDR_GUI_LAUNCH_LABEL,
+  type HerdrTerminal,
+} from '../src/shared/herdr.ts'
 
 const tempDirs: string[] = []
 
@@ -224,11 +234,92 @@ describe('HerdrChatView & TerminalPane helpers', () => {
     // Verify component exports are wired cleanly.
     const _tab: HerdrDrawerTab = 'changes'
     const _viewProps: Partial<HerdrChatViewProps> = { herdrAppAvailable: true }
-    const _termProps: Partial<TerminalPaneProps> = { defaultMode: 'observe' }
+    const _termProps: Partial<TerminalPaneProps> = { autoFocus: true }
     expect(_tab).toBe('changes')
     expect(_viewProps.herdrAppAvailable).toBe(true)
-    expect(_termProps.defaultMode).toBe('observe')
+    expect(_termProps.autoFocus).toBe(true)
     expect(typeof HerdrChatView).toBe('function')
     expect(typeof TerminalPane).toBe('function')
+  })
+
+  test('buildPendingTranscriptState skips remote vela and optimistic helpers handle concurrent rollback and Load earlier prepends', () => {
+    const localVela = makeTerminal({
+      address: 't-vela-local',
+      machine: null,
+      engine: 'vela',
+      argv: ['vela'],
+      status: { state: 'idle', app: 'vela' },
+      labels: { [HERDR_GUI_LAUNCH_LABEL]: '1' },
+    })
+    expect(buildPendingTranscriptState(localVela)?.binding).toEqual({
+      kind: 'pending',
+      engine: 'vela',
+      reason: 'awaiting_transcript',
+    })
+
+    const remoteVela = makeTerminal({
+      address: 'buildbox/t-vela-remote',
+      machine: 'buildbox',
+      engine: 'vela',
+      argv: ['vela'],
+      status: { state: 'idle', app: 'vela' },
+      labels: { [HERDR_GUI_LAUNCH_LABEL]: '1' },
+    })
+    expect(buildPendingTranscriptState(remoteVela)).toBeNull()
+
+    const mkUser = (id: string, text: string): Message => ({
+      id,
+      sessionId: 't1',
+      role: 'user',
+      text,
+      createdAt: '2026-12-17T00:00:00Z',
+    })
+
+    // Concurrent send failure: Msg 1 fails and rolls back -> Msg 2 shifts down so 1 echoed user msg clears it cleanly.
+    const base = [mkUser('u10', 'Earlier')]
+    let entries = enqueueOptimisticEntry([], base, {
+      id: 'opt-1',
+      text: 'Msg 1',
+      createdAt: '2026-12-17T00:01:00Z',
+    })
+    entries = enqueueOptimisticEntry(entries, base, {
+      id: 'opt-2',
+      text: 'Msg 2',
+      createdAt: '2026-12-17T00:01:01Z',
+    })
+    entries = rollbackOptimisticEntry(entries, 'opt-1')
+    expect(entries.map((e) => [e.id, e.expectedAfterAnchor])).toEqual([
+      ['opt-2', 1],
+    ])
+    expect(
+      filterPendingOptimisticEntries(entries, [
+        ...base,
+        mkUser('u11', 'Msg 2'),
+      ]),
+    ).toEqual([])
+
+    // Load earlier prepends historical user messages without prematurely hiding an in-flight optimistic send.
+    const withPending = enqueueOptimisticEntry([], [mkUser('u10', 'Recent')], {
+      id: 'opt-3',
+      text: 'New ask',
+      createdAt: '2026-12-17T00:02:00Z',
+    })
+    const afterLoadEarlier = [
+      mkUser('u1', 'Old 1'),
+      mkUser('u2', 'Old 2'),
+      mkUser('u10', 'Recent'),
+    ]
+    expect(
+      filterPendingOptimisticEntries(withPending, afterLoadEarlier).map(
+        (e) => e.id,
+      ),
+    ).toEqual(['opt-3'])
+    // Once the new message actually arrives after u10, the optimistic bubble clears.
+    expect(
+      filterPendingOptimisticEntries(withPending, [
+        ...afterLoadEarlier,
+        mkUser('u11', 'New ask'),
+      ]),
+    ).toEqual([])
   })
 })

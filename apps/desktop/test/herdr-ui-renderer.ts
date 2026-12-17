@@ -9,9 +9,11 @@ import type {
   SettingsState,
 } from '../src/shared/bridge.ts'
 import type {
+  HerdrAttachOptions,
   HerdrRunInput,
   HerdrSnapshot,
   HerdrTerminal,
+  HerdrTranscriptState,
 } from '../src/shared/herdr.ts'
 
 declare global {
@@ -20,7 +22,13 @@ declare global {
       runCalls: HerdrRunInput[]
       activeTerminals: Array<string | null>
       openInHerdrCalls: string[]
+      attachCalls: HerdrAttachOptions[]
+      resizeCalls: Array<{ terminal: string; cols: number; rows: number }>
+      focusCalls: Array<{ terminal: string; focused: boolean }>
+      writeCalls: Array<{ terminal: string; data: string }>
+      sendCalls: Array<{ terminal: string; text: string }>
       emitNavigate(address: string): void
+      emitTranscript(state: HerdrTranscriptState<unknown>): void
     }
   }
 }
@@ -273,9 +281,21 @@ export async function verifyHerdrUi(
       let currentHerdr: HerdrSnapshot = structuredClone(herdrSnapshot)
       const snapshotListeners = new Set<(snap: HerdrSnapshot) => void>()
       const navigateListeners = new Set<(address: string) => void>()
+      const transcriptListeners = new Set<
+        (state: HerdrTranscriptState<unknown>) => void
+      >()
       const runCalls: HerdrRunInput[] = []
       const activeTerminals: Array<string | null> = []
       const openInHerdrCalls: string[] = []
+      const attachCalls: HerdrAttachOptions[] = []
+      const resizeCalls: Array<{
+        terminal: string
+        cols: number
+        rows: number
+      }> = []
+      const focusCalls: Array<{ terminal: string; focused: boolean }> = []
+      const writeCalls: Array<{ terminal: string; data: string }> = []
+      const sendCalls: Array<{ terminal: string; text: string }> = []
       let herdrSettings = { suppressWhenHerdrFrontmost: true }
       let nextCreatedId = 50
 
@@ -288,8 +308,16 @@ export async function verifyHerdrUi(
         runCalls,
         activeTerminals,
         openInHerdrCalls,
+        attachCalls,
+        resizeCalls,
+        focusCalls,
+        writeCalls,
+        sendCalls,
         emitNavigate(address: string) {
           for (const listener of navigateListeners) listener(address)
+        },
+        emitTranscript(state: HerdrTranscriptState<unknown>) {
+          for (const listener of transcriptListeners) listener(state)
         },
       }
 
@@ -333,13 +361,28 @@ export async function verifyHerdrUi(
             runCalls.push(input)
             const id = `t${nextCreatedId++}`
             const address = input.on ? `${input.on}/${id}` : id
+            const engine = input.argv?.[0] ?? 'claude'
+            const isAiEngine = [
+              'claude',
+              'agy',
+              'codex',
+              'pi',
+              'vela',
+            ].includes(engine)
+            const trustPromptFail =
+              input.name === 'pr-audit' &&
+              Boolean(input.argv && input.argv.length > 1)
             const created: HerdrTerminal = {
               address,
               machine: input.on ?? null,
-              engine: input.argv?.[0] ?? 'claude',
+              engine,
               name: input.name ?? null,
-              title: input.name ?? input.argv?.[0] ?? 'agent',
-              labels: { 'herdr.space': 'sp-vela', 'herdr.seen': '0' },
+              title: input.name ?? engine,
+              labels: {
+                'herdr.space': 'sp-vela',
+                'herdr.seen': '0',
+                ...(isAiEngine ? { 'vela.gui': '1' } : {}),
+              },
               argv: input.argv ?? ['claude'],
               cwd: input.cwd ?? '/fixture/vela',
               state: 'live',
@@ -355,13 +398,14 @@ export async function verifyHerdrUi(
               signal: null,
               turn: 0,
               reported: false,
-              status: { state: 'idle', app: input.argv?.[0] ?? 'claude' },
+              status: { state: 'idle', app: engine },
               status_ms: Date.now(),
               records: {},
               foreground: null,
-              first_message:
-                input.argv && input.argv.length > 1
-                  ? { sent: false, reason: 'trust_prompt' }
+              first_message: trustPromptFail
+                ? { sent: false, reason: 'trust_prompt' }
+                : input.argv && input.argv.length > 1
+                  ? { sent: true }
                   : null,
               template: null,
               identity: `id-${address}`,
@@ -396,7 +440,10 @@ export async function verifyHerdrUi(
           markUnread: async () => {},
           setPinned: async (addr) =>
             currentHerdr.terminals.find((t) => t.address === addr)!,
-          send: async () => ({ turn: 1, started: true, status: 'working' }),
+          send: async (terminal, text) => {
+            sendCalls.push({ terminal, text })
+            return { turn: 1, started: true, status: 'working' }
+          },
           keys: async () => ({ turn: 1, status: 'working' }),
           interrupt: async () => ({ outcome: 'sent', key: 'ctrl+c' }),
           put: async (_t, name) => ({ path: `/tmp/${name}`, bytes: 10 }),
@@ -416,6 +463,7 @@ export async function verifyHerdrUi(
           },
           machineConnect: async () => currentHerdr.machines[0]!,
           attach: async (opts) => {
+            attachCalls.push(opts)
             const found = currentHerdr.terminals.find(
               (t) => t.address === opts.terminal,
             )!
@@ -423,9 +471,21 @@ export async function verifyHerdrUi(
               terminal: found,
               automaticInput: true,
               resizeNotifications: true,
-              write: () => {},
-              resize: () => {},
-              focus: () => {},
+              write: (data) => {
+                writeCalls.push({
+                  terminal: opts.terminal,
+                  data:
+                    typeof data === 'string'
+                      ? data
+                      : new TextDecoder().decode(data),
+                })
+              },
+              resize: (cols, rows) => {
+                resizeCalls.push({ terminal: opts.terminal, cols, rows })
+              },
+              focus: (focused) => {
+                focusCalls.push({ terminal: opts.terminal, focused })
+              },
               ack: () => {},
               close: async () => {},
             }
@@ -461,9 +521,27 @@ export async function verifyHerdrUi(
                 totalLines: 2,
               }
             }
+            const term = currentHerdr.terminals.find((t) => t.address === addr)
+            if (term?.labels['vela.gui'] === '1') {
+              return {
+                terminal: addr,
+                binding: {
+                  kind: 'pending',
+                  engine: term.engine ?? 'claude',
+                  reason: 'awaiting_transcript',
+                },
+                messages: [],
+                hasEarlier: false,
+                totalLines: 0,
+              }
+            }
             return {
               terminal: addr,
-              binding: { kind: 'unbound', engine: 'claude', reason: 'fresh' },
+              binding: {
+                kind: 'unbound',
+                engine: term?.engine ?? 'claude',
+                reason: 'fresh',
+              },
               messages: [],
               hasEarlier: false,
               totalLines: 0,
@@ -485,7 +563,10 @@ export async function verifyHerdrUi(
             hasEarlier: false,
             totalLines: 0,
           }),
-          onTranscriptUpdate: () => () => {},
+          onTranscriptUpdate(listener) {
+            transcriptListeners.add(listener)
+            return () => transcriptListeners.delete(listener)
+          },
           getApproval: async (addr) =>
             addr === 'buildbox/t10'
               ? {
@@ -563,8 +644,11 @@ export async function verifyHerdrUi(
       0,
     )
 
-    // Selecting a Herdr launcher target updates the Home composer placeholder.
+    // Selecting a Herdr launcher target (incl. pi · Herdr) updates the Home composer placeholder.
     await page.getByRole('combobox', { name: 'Project' }).click()
+    await page
+      .getByRole('option', { name: 'pi · Herdr', exact: true })
+      .waitFor()
     await page
       .getByRole('option', { name: 'Claude Code · Herdr', exact: true })
       .click()
@@ -679,12 +763,17 @@ export async function verifyHerdrUi(
     await page.keyboard.press('Escape')
     await palette.waitFor({ state: 'hidden' })
 
-    // 6. Clicking + opens NewAgentDialog and submits herdr.run, surfacing first_message.sent === false notice.
+    // 6. Clicking + opens NewAgentDialog and submits herdr.run, keeping GUI chat intact when first_message.sent === false and opening Terminal drawer.
     await agentsSection
       .getByRole('button', { name: 'New agent', exact: true })
       .click()
     const newAgentDlg = page.getByRole('dialog', { name: 'New agent' })
     await newAgentDlg.waitFor()
+    await newAgentDlg
+      .getByText('Start a local or remote agent chat via herdr-core.', {
+        exact: true,
+      })
+      .waitFor()
     await newAgentDlg.getByLabel('Folder').fill('/fixture/vela')
     await newAgentDlg.getByLabel('Name').fill('pr-audit')
     await newAgentDlg.getByLabel('First message').fill('Audit slice 2b changes')
@@ -696,6 +785,23 @@ export async function verifyHerdrUi(
       .getByRole('alert')
       .filter({ hasText: /First message was not delivered.*trust_prompt/ })
       .waitFor()
+    // GUI chat stays mounted in main view AND right Terminal drawer opens with autoFocus (resumed: false).
+    await page
+      .getByRole('textbox', { name: 'Message pr-audit', exact: true })
+      .waitFor()
+    await page.getByRole('complementary', { name: 'Terminal drawer' }).waitFor()
+    const t50Attaches = await page.evaluate(
+      () =>
+        window.__herdrUiTest?.attachCalls.filter((c) => c.terminal === 't50') ??
+        [],
+    )
+    expect(t50Attaches.length).toBeGreaterThanOrEqual(1)
+    expect(t50Attaches.at(-1)).toMatchObject({
+      terminal: 't50',
+      observe: false,
+      resizeNotifications: true,
+      resumed: false,
+    })
     const runCalls = await page.evaluate(
       () => window.__herdrUiTest?.runCalls ?? [],
     )
@@ -708,7 +814,236 @@ export async function verifyHerdrUi(
       },
     ])
 
-    // 7. Desktop notification click navigation jumps directly to target agent.
+    // 7. Tier 2 unbound terminal (t2) has strict single input (zero Composer), zero Observe/Interactive toggle, and single attach with unfocused resize guard.
+    await agentsSection
+      .getByRole('button', { name: /Audit diff parser/ })
+      .click()
+    await page
+      .getByRole('heading', { name: 'Audit diff parser', exact: true })
+      .waitFor()
+    await page.getByRole('button', { name: 'Bind transcript' }).waitFor()
+    await page
+      .locator('[data-terminal-address="t2"][data-terminal-status="attached"]')
+      .waitFor()
+    expect(await page.locator('textarea[data-draft]').count()).toBe(0)
+    expect(await page.getByRole('button', { name: 'Observe' }).count()).toBe(0)
+    expect(
+      await page.getByRole('button', { name: 'Interactive' }).count(),
+    ).toBe(0)
+    expect(await page.getByText('Click to interact').count()).toBe(0)
+    const t2AttachesBefore = await page.evaluate(
+      () =>
+        window.__herdrUiTest?.attachCalls.filter((c) => c.terminal === 't2') ??
+        [],
+    )
+    expect(t2AttachesBefore.length).toBeGreaterThanOrEqual(1)
+    for (const call of t2AttachesBefore) {
+      expect(call).toMatchObject({
+        terminal: 't2',
+        observe: false,
+        resizeNotifications: true,
+        resumed: true,
+      })
+    }
+    // Resizing window while unfocused must NOT send RESIZE to herdr-core.
+    await page.setViewportSize({ width: 1100, height: 760 })
+    await settleFrames(page)
+    expect(
+      await page.evaluate(() =>
+        window.__herdrUiTest?.resizeCalls.filter((c) => c.terminal === 't2'),
+      ),
+    ).toEqual([])
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await settleFrames(page)
+
+    // Clicking viewport engages directly on the same attach handle (no reconnect!), syncs size, and forwards keystrokes + blur FOCUS(0).
+    await page.getByRole('application', { name: 'Terminal' }).click()
+    await page.keyboard.type('x')
+    await settleFrames(page)
+    const engagedState = await page.evaluate(() => ({
+      attaches: window.__herdrUiTest?.attachCalls.filter(
+        (c) => c.terminal === 't2',
+      ).length,
+      resizes:
+        window.__herdrUiTest?.resizeCalls.filter((c) => c.terminal === 't2')
+          .length ?? 0,
+      focuses: window.__herdrUiTest?.focusCalls.filter(
+        (c) => c.terminal === 't2',
+      ),
+      writes: window.__herdrUiTest?.writeCalls
+        .filter((c) => c.terminal === 't2')
+        .map((w) => w.data)
+        .join(''),
+    }))
+    expect(engagedState.attaches).toBe(t2AttachesBefore.length)
+    expect(engagedState.resizes).toBeGreaterThanOrEqual(1)
+    expect(engagedState.focuses).toEqual([{ terminal: 't2', focused: true }])
+    expect(engagedState.writes).toBe('x')
+    await page.evaluate(() => {
+      ;(document.activeElement as HTMLElement | null)?.blur()
+    })
+    await settleFrames(page)
+    // After blur, resizing window again must NOT send any new RESIZE.
+    const resizesAfterBlur = await page.evaluate(
+      () =>
+        window.__herdrUiTest?.resizeCalls.filter((c) => c.terminal === 't2')
+          .length ?? 0,
+    )
+    await page.setViewportSize({ width: 1120, height: 760 })
+    await settleFrames(page)
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await settleFrames(page)
+    expect(
+      await page.evaluate(
+        () =>
+          window.__herdrUiTest?.resizeCalls.filter((c) => c.terminal === 't2')
+            .length ?? 0,
+      ),
+    ).toBe(resizesAfterBlur)
+    expect(
+      await page.evaluate(() =>
+        window.__herdrUiTest?.focusCalls.filter((c) => c.terminal === 't2'),
+      ),
+    ).toEqual([
+      { terminal: 't2', focused: true },
+      { terminal: 't2', focused: false },
+    ])
+
+    // 8. Pure shell terminal (t30) renders TerminalPane with zero Composer and zero Bind banner.
+    await agentsSection.getByRole('button', { name: /zsh/ }).click()
+    await page
+      .locator('[data-terminal-address="t30"][data-terminal-status="attached"]')
+      .waitFor()
+    expect(await page.locator('textarea[data-draft]').count()).toBe(0)
+    expect(
+      await page.getByRole('button', { name: 'Bind transcript' }).count(),
+    ).toBe(0)
+
+    // 9. Blank GUI-first launch opens directly in GUI chat, shows calm empty state, auto-focuses Composer, and renders optimistic send.
+    await agentsSection
+      .getByRole('button', { name: 'New agent', exact: true })
+      .click()
+    await newAgentDlg.waitFor()
+    await newAgentDlg.getByLabel('Name').fill('fresh-chat')
+    await newAgentDlg.getByRole('button', { name: 'Launch agent' }).click()
+    await newAgentDlg.waitFor({ state: 'hidden' })
+    await page
+      .getByRole('heading', { name: 'fresh-chat', exact: true })
+      .waitFor()
+    await page
+      .getByText('Start a conversation with Claude…', { exact: true })
+      .waitFor()
+    expect(await page.locator('main [data-terminal-address]').count()).toBe(0)
+    const freshComposer = page.getByRole('textbox', {
+      name: 'Message fresh-chat',
+      exact: true,
+    })
+    await page.waitForFunction(
+      () =>
+        document.activeElement?.getAttribute('aria-label') ===
+        'Message fresh-chat',
+    )
+    await freshComposer.fill('Explain the diff')
+    await freshComposer.press('Enter')
+    await page.getByText('Explain the diff', { exact: true }).waitFor()
+    // Once transcript echoes the user message + reply, optimistic entry clears cleanly (no duplicate user bubble).
+    await page.evaluate(() => {
+      window.__herdrUiTest?.emitTranscript({
+        terminal: 't51',
+        binding: {
+          kind: 'file',
+          engine: 'claude',
+          sessionId: 'sess-51',
+          source: 'label',
+        },
+        messages: [
+          {
+            id: 'u1',
+            sessionId: 'sess-51',
+            role: 'user',
+            text: 'Explain the diff',
+            createdAt: '2026-12-17T15:01:00.000Z',
+          },
+          {
+            id: 'a1',
+            sessionId: 'sess-51',
+            role: 'assistant',
+            text: 'Here is the summary.',
+            createdAt: '2026-12-17T15:01:05.000Z',
+          },
+        ],
+        hasEarlier: false,
+        totalLines: 2,
+      })
+    })
+    await page.getByText('Here is the summary.', { exact: true }).waitFor()
+    expect(
+      await page.getByText('Explain the diff', { exact: true }).count(),
+    ).toBe(1)
+
+    // 10. Launching a pi agent with a first message from Home renders the optimistic bubble immediately in GUI chat.
+    await sidebar.getByRole('button', { name: 'Home', exact: true }).click()
+    await page.getByRole('combobox', { name: 'Project' }).click()
+    await page.getByRole('option', { name: 'pi · Herdr', exact: true }).click()
+    const homePiComposer = page.getByRole('textbox', {
+      name: 'Start a pi session…',
+      exact: true,
+    })
+    await homePiComposer.fill('Inspect parser diffs')
+    await homePiComposer.press('Enter')
+    await page.getByText('Inspect parser diffs', { exact: true }).waitFor()
+    expect(await page.locator('main [data-terminal-address]').count()).toBe(0)
+    await page.evaluate(() => {
+      window.__herdrUiTest?.emitTranscript({
+        terminal: 't52',
+        binding: {
+          kind: 'file',
+          engine: 'pi',
+          sessionId: 'sess-52',
+          source: 'label',
+        },
+        messages: [
+          {
+            id: 'pu1',
+            sessionId: 'sess-52',
+            role: 'user',
+            text: 'Inspect parser diffs',
+            createdAt: '2026-12-17T15:02:00.000Z',
+          },
+          {
+            id: 'pa1',
+            sessionId: 'sess-52',
+            role: 'assistant',
+            text: 'Parser diffs look clean.',
+            createdAt: '2026-12-17T15:02:05.000Z',
+          },
+        ],
+        hasEarlier: false,
+        totalLines: 2,
+      })
+    })
+    await page.getByText('Parser diffs look clean.', { exact: true }).waitFor()
+    expect(
+      await page.getByText('Inspect parser diffs', { exact: true }).count(),
+    ).toBe(1)
+
+    // 11. Revisiting pr-audit (t50) after navigating away does NOT re-open the stale Terminal drawer or stale launch alert.
+    await agentsSection.getByRole('button', { name: /pr-audit/ }).click()
+    await page.getByRole('heading', { name: 'pr-audit', exact: true }).waitFor()
+    await settleFrames(page)
+    expect(
+      await page
+        .getByRole('complementary', { name: 'Terminal drawer' })
+        .count(),
+    ).toBe(0)
+    expect(
+      await page
+        .getByRole('alert')
+        .filter({ hasText: /First message was not delivered/ })
+        .count(),
+    ).toBe(0)
+
+    // 12. Desktop notification click navigation jumps directly to target agent.
     await page.evaluate(() => window.__herdrUiTest?.emitNavigate('t1'))
     await page
       .getByRole('heading', {

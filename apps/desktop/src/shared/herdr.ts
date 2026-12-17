@@ -15,6 +15,7 @@ export const HERDR_MAX_PUT_BYTES = 8 * 1024 * 1024
 export const HERDR_APP_DOC = 'herdr-app'
 export const HERDR_SEEN_LABEL = 'herdr.seen'
 export const HERDR_PINNED_LABEL = 'herdr.pinned'
+export const HERDR_GUI_LAUNCH_LABEL = 'vela.gui'
 
 export type HerdrConnectionState =
   | 'connected'
@@ -295,6 +296,12 @@ export type HerdrTranscriptBinding =
       engine: 'vela'
       sessionId: string
       source: 'manual' | 'label'
+    }
+  | {
+      kind: 'pending'
+      engine: string
+      sessionId?: string
+      reason: 'awaiting_transcript'
     }
   | {
       kind: 'unbound'

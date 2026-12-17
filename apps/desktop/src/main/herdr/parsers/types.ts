@@ -45,6 +45,8 @@ export type BindingTerminal = {
   machine: string | null
   cwd: string
   argv: string[]
+  state?: string
+  pid?: number | null
   foreground?: {
     pid: number
     name: string
@@ -92,6 +94,13 @@ export type FileSessionBinding = {
   source: 'manual' | 'label' | 'pid' | 'lock' | 'argv'
 }
 
+export type PendingSessionBinding = {
+  kind: 'pending'
+  engine: string
+  sessionId?: string
+  reason: 'awaiting_transcript'
+}
+
 export type SessionBinding =
   | FileSessionBinding
   | {
@@ -100,6 +109,7 @@ export type SessionBinding =
       sessionId: string
       source: 'manual' | 'label'
     }
+  | PendingSessionBinding
   | {
       kind: 'unbound'
       engine: string

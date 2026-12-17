@@ -27,11 +27,7 @@ import {
   useState,
 } from 'react'
 import type { ComposerAttachment } from '../../shared/bridge.ts'
-import {
-  HERDR_MAX_PUT_BYTES,
-  type HerdrAttachMode,
-  type HerdrTerminal,
-} from '../../shared/herdr.ts'
+import { HERDR_MAX_PUT_BYTES, type HerdrTerminal } from '../../shared/herdr.ts'
 import { Composer } from '../components/composer.tsx'
 import { errorMessage } from '../errors.ts'
 import { ChangesView } from '../session/changes-view.tsx'
@@ -40,11 +36,13 @@ import { vela } from '../vela.ts'
 import { HerdrApprovalCard } from './herdr-approval.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 import {
+  buildPendingTranscriptState,
   HerdrBindBanner,
   HerdrLiveStatusRow,
   HerdrTranscriptBody,
   isBindableHerdrTerminal,
   useHerdrTranscript,
+  useOptimisticHerdrMessages,
 } from './herdr-transcript.tsx'
 import { TerminalPane } from './terminal-pane.tsx'
 import {
@@ -76,9 +74,11 @@ export type HerdrChatViewProps = {
   sidebarCollapsed?: boolean
   isMac?: boolean
   onToggleSidebar?: () => void
-  /** Initial drawer / notice surfaced right after a launch whose first message was not delivered. */
+  /** Initial drawer / notice / optimistic prompt surfaced right after launching a new agent. */
   initialDrawer?: HerdrDrawerTab | null
   initialNotice?: string | null
+  initialPendingMessage?: string | null
+  autoFocusComposer?: boolean
 }
 
 export function HerdrChatView({
@@ -93,6 +93,8 @@ export function HerdrChatView({
   onToggleSidebar,
   initialDrawer = null,
   initialNotice = null,
+  initialPendingMessage = null,
+  autoFocusComposer = false,
 }: HerdrChatViewProps) {
   const isShell = isPureShellTerminal(terminal)
   const isBindable = isBindableHerdrTerminal(terminal)
@@ -105,40 +107,53 @@ export function HerdrChatView({
     autoTranscript.state && autoTranscript.state.binding.kind !== 'unbound'
       ? autoTranscript.state
       : null
-  const isTier1 = Boolean(tier1Content || boundTranscript)
+  const syntheticPendingState = useMemo(
+    () =>
+      tier1Content === undefined && !boundTranscript && autoTranscript.loading
+        ? buildPendingTranscriptState(terminal)
+        : null,
+    [tier1Content, boundTranscript, autoTranscript.loading, terminal],
+  )
+  const effectiveTranscript = boundTranscript ?? syntheticPendingState
+  const isGuiChat = Boolean(tier1Content || effectiveTranscript)
   const awaitingTranscript =
     tier1Content === undefined &&
     isBindable &&
-    !boundTranscript &&
+    !effectiveTranscript &&
     autoTranscript.loading
 
   const [drawer, setDrawer] = useState<HerdrDrawerTab | null>(initialDrawer)
-  const [terminalDrawerMode, setTerminalDrawerMode] = useState<HerdrAttachMode>(
-    initialDrawer === 'terminal' ? 'interactive' : 'observe',
+  const [terminalDrawerAutoFocus, setTerminalDrawerAutoFocus] = useState(
+    initialDrawer === 'terminal',
   )
   const [drawerWidth, setDrawerWidth] = useState(HERDR_DRAWER_DEFAULT_WIDTH)
   const [shellWidth, setShellWidth] = useState<number | undefined>(undefined)
   const [dragging, setDragging] = useState(false)
   const [recordsOpen, setRecordsOpen] = useState(false)
-  const [pendingSend, setPendingSend] = useState(false)
+  const [pendingSendCount, setPendingSendCount] = useState(0)
   const [notice, setNotice] = useState<string | null>(initialNotice)
+  const [composerFocusSignal, setComposerFocusSignal] = useState(0)
   const [trackedAddress, setTrackedAddress] = useState(terminal.address)
 
   if (trackedAddress !== terminal.address) {
     setTrackedAddress(terminal.address)
     setDrawer(initialDrawer)
-    setTerminalDrawerMode(
-      initialDrawer === 'terminal' ? 'interactive' : 'observe',
-    )
+    setTerminalDrawerAutoFocus(initialDrawer === 'terminal')
     setRecordsOpen(false)
     setNotice(initialNotice)
-    setPendingSend(false)
+    setPendingSendCount(0)
   }
 
+  const optimistic = useOptimisticHerdrMessages(
+    terminal.address,
+    boundTranscript?.messages,
+    initialPendingMessage,
+  )
   const shellRef = useRef<HTMLDivElement>(null)
   const dragCleanupRef = useRef<(() => void) | undefined>(undefined)
   const recordsRef = useRef<HTMLDivElement>(null)
   const seenTurnRef = useRef<string>('')
+  const autoFocusedAddressRef = useRef<string>('')
 
   useEffect(() => {
     const node = shellRef.current
@@ -156,7 +171,20 @@ export function HerdrChatView({
 
   const effectiveDrawerWidth = clampHerdrDrawerWidth(drawerWidth, shellWidth)
   const effectiveDrawer: HerdrDrawerTab | null =
-    drawer === 'terminal' && !isTier1 && !awaitingTranscript ? null : drawer
+    drawer === 'terminal' && !isGuiChat && !awaitingTranscript ? null : drawer
+
+  useEffect(() => {
+    if (
+      !autoFocusComposer ||
+      !isGuiChat ||
+      effectiveDrawer === 'terminal' ||
+      autoFocusedAddressRef.current === terminal.address
+    ) {
+      return
+    }
+    autoFocusedAddressRef.current = terminal.address
+    setComposerFocusSignal((n) => n + 1)
+  }, [autoFocusComposer, isGuiChat, effectiveDrawer, terminal.address])
 
   // Close bg-tasks popover on outside click or Escape.
   useEffect(() => {
@@ -241,12 +269,12 @@ export function HerdrChatView({
   }, [terminal.address, terminal.turn])
 
   const toggleDrawer = (tab: HerdrDrawerTab) => {
-    setTerminalDrawerMode('observe')
+    setTerminalDrawerAutoFocus(false)
     setDrawer((current) => (current === tab ? null : tab))
   }
 
   const closeDrawer = () => {
-    setTerminalDrawerMode('observe')
+    setTerminalDrawerAutoFocus(false)
     setDrawer(null)
   }
 
@@ -361,18 +389,24 @@ export function HerdrChatView({
           : body
       if (!payload) return false
 
-      setPendingSend(true)
+      const optId = optimistic.enqueue(payload)
+      setPendingSendCount((count) => count + 1)
       try {
         await vela.herdr.send(terminal.address, payload)
         return true
       } catch (cause) {
-        if (isCurrent()) setNotice(errorMessage(cause))
+        if (isCurrent()) {
+          optimistic.rollback(optId)
+          setNotice(errorMessage(cause))
+        }
         return false
       } finally {
-        if (isCurrent()) setPendingSend(false)
+        if (isCurrent()) {
+          setPendingSendCount((count) => Math.max(0, count - 1))
+        }
       }
     },
-    [terminal.address],
+    [terminal.address, optimistic.enqueue, optimistic.rollback],
   )
 
   const handleStop = useCallback(() => {
@@ -402,7 +436,7 @@ export function HerdrChatView({
   const diffRevision = `${terminal.turn}:${terminal.status_ms ?? 0}:${cwd}`
   const resolvedBanner =
     bannerSlot ??
-    (!isTier1 &&
+    (!isGuiChat &&
     !isShell &&
     autoTranscript.state?.binding.kind === 'unbound' ? (
       <HerdrBindBanner
@@ -413,7 +447,7 @@ export function HerdrChatView({
     ) : null)
 
   const openInteractiveTerminalDrawer = useCallback(() => {
-    setTerminalDrawerMode('interactive')
+    setTerminalDrawerAutoFocus(true)
     setDrawer('terminal')
   }, [])
   const terminalDrawerOpen = effectiveDrawer === 'terminal'
@@ -425,11 +459,11 @@ export function HerdrChatView({
         key={terminal.address}
         terminal={terminal}
         onExpandTerminal={
-          isTier1 && !terminalDrawerOpen
+          isGuiChat && !terminalDrawerOpen
             ? openInteractiveTerminalDrawer
             : undefined
         }
-        hideInlineTerminal={!isTier1 || terminalDrawerOpen}
+        hideInlineTerminal={!isGuiChat || terminalDrawerOpen}
         inlineTerminalLocation={terminalDrawerOpen ? 'drawer' : 'above'}
       />
     ) : null
@@ -538,7 +572,7 @@ export function HerdrChatView({
               <GitCompareArrows size={14} aria-hidden="true" />
               <span className={styles.toggleLabel}>Changes</span>
             </button>
-            {isTier1 ? (
+            {isGuiChat ? (
               <button
                 type="button"
                 className={styles.toggleBtn}
@@ -574,11 +608,12 @@ export function HerdrChatView({
         <div className={styles.body}>
           {tier1Content ? (
             tier1Content
-          ) : boundTranscript ? (
+          ) : effectiveTranscript ? (
             <HerdrTranscriptBody
               terminal={terminal}
               title={title}
-              state={boundTranscript}
+              state={effectiveTranscript}
+              optimisticMessages={optimistic.messages}
               loadingEarlier={autoTranscript.loadingEarlier}
               onLoadEarlier={autoTranscript.loadEarlier}
               onSelectTerminal={onSelectTerminal}
@@ -590,7 +625,7 @@ export function HerdrChatView({
             </div>
           ) : (
             <div className={styles.tier2Body}>
-              <TerminalPane address={terminal.address} defaultMode="observe" />
+              <TerminalPane address={terminal.address} />
             </div>
           )}
         </div>
@@ -599,14 +634,14 @@ export function HerdrChatView({
           <div className={styles.approvalSlot}>{resolvedApproval}</div>
         ) : null}
 
-        {isTier1 && isWorking ? (
+        {isGuiChat && isWorking ? (
           <HerdrLiveStatusRow terminal={terminal} />
         ) : null}
 
-        {!isShell ? (
+        {isGuiChat ? (
           <div className={styles.composerDock}>
             <div className={styles.composerInner}>
-              {pendingSend ? (
+              {pendingSendCount > 0 ? (
                 <div className={styles.pendingRow} role="status">
                   Waiting for idle…
                 </div>
@@ -620,6 +655,7 @@ export function HerdrChatView({
                 label={`Message ${title}`}
                 runningPlaceholder="Queue a follow-up message…"
                 draftKey={`herdr:${terminal.address}`}
+                focusSignal={composerFocusSignal}
                 running={isWorking}
                 allowAttachments
                 onSend={handleSend}
@@ -635,7 +671,9 @@ export function HerdrChatView({
                     >
                       <Paperclip size={15} aria-hidden="true" />
                     </button>
-                    <span className={styles.engineBadge}>{engineLabel}</span>
+                    <span className={styles.engineBadge} title={engineLabel}>
+                      {engineLabel}
+                    </span>
                   </>
                 )}
               />
@@ -699,7 +737,7 @@ export function HerdrChatView({
               <div className="flex flex-1 min-h-0 p-2.5">
                 <TerminalPane
                   address={terminal.address}
-                  defaultMode={terminalDrawerMode}
+                  autoFocus={terminalDrawerAutoFocus}
                 />
               </div>
             )}
