@@ -118,27 +118,47 @@ export function useHerdrTranscript(
       return
     }
     let cancelled = false
+    let wasHidden =
+      typeof document !== 'undefined' && document.visibilityState === 'hidden'
     setLoading(true)
     const unsubscribe = vela.herdr.onTranscriptUpdate((next) => {
       if (!cancelled && next.terminal === terminal.address) {
         setState(next)
       }
     })
-    void vela.herdr
-      .getTranscript(terminal.address, true)
-      .then((next) => {
-        if (!cancelled) setState(next)
-      })
-      .catch(() => {
-        if (!cancelled) setState(null)
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
+    const fetchWatched = () =>
+      vela.herdr
+        .getTranscript(terminal.address, true)
+        .then((next) => {
+          if (!cancelled) setState(next)
+        })
+        .catch(() => {
+          if (!cancelled) setState(null)
+        })
+
+    void fetchWatched().finally(() => {
+      if (!cancelled) setLoading(false)
+    })
+
+    const onVisibilityChange = () => {
+      if (typeof document === 'undefined') return
+      if (document.visibilityState === 'hidden') {
+        wasHidden = true
+      } else if (document.visibilityState === 'visible' && wasHidden) {
+        wasHidden = false
+        void fetchWatched()
+      }
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange)
+    }
 
     return () => {
       cancelled = true
       unsubscribe()
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange)
+      }
       void vela.herdr.unwatchTranscript(terminal.address).catch(() => {})
     }
   }, [enabled, isShell, terminal.address])

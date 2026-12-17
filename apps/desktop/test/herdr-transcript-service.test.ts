@@ -362,4 +362,68 @@ describe('HerdrTranscriptService & IPC wiring', () => {
 
     service.dispose()
   })
+
+  test('suspends watches while hidden and resumes live updates on reopen', async () => {
+    const home = makeHome()
+    const relPath = `.claude/projects/${encodeClaudeCwd('/home/bob/app')}/${UUID_A}.jsonl`
+    const files: Record<string, string> = {
+      [relPath]: `${JSON.stringify({
+        type: 'user',
+        message: { role: 'user', content: 'Turn 1' },
+      })}\n`,
+    }
+    const remote = makeTerminal({
+      address: 'box/t9',
+      machine: 'box',
+      cwd: '/home/bob/app',
+      foreground: {
+        pid: 200,
+        name: 'claude',
+        argv: ['claude'],
+        cwd: '/home/bob/app',
+      },
+      labels: { 'vela.session': `claude:id:${UUID_A}` },
+      turn: 1,
+    })
+    const { client, readCalls, pushTerminals } = makeFakeClient([remote], files)
+    const service = new HerdrTranscriptService({ client, homeDir: home })
+    const updates: HerdrTranscriptState<Message>[] = []
+    service.onUpdate((state) => updates.push(state))
+
+    await service.getTranscript('box/t9', true)
+    service.setPaused(true)
+
+    // While hidden, turn changes cause zero reads.
+    const readsWhilePaused = readCalls.length
+    files[relPath] += `${JSON.stringify({
+      type: 'user',
+      message: { role: 'user', content: 'Turn 2' },
+    })}\n`
+    pushTerminals([{ ...remote, turn: 2 }])
+    await Bun.sleep(15)
+    expect(readCalls.length).toBe(readsWhilePaused)
+
+    // Reopening resumes watching and emits the missed turn.
+    service.setPaused(false)
+    await Bun.sleep(20)
+    expect(updates.at(-1)?.messages.map((m) => m.text)).toEqual([
+      'Turn 1',
+      'Turn 2',
+    ])
+
+    // Subsequent turns continue streaming live after reopen.
+    files[relPath] += `${JSON.stringify({
+      type: 'user',
+      message: { role: 'user', content: 'Turn 3' },
+    })}\n`
+    pushTerminals([{ ...remote, turn: 3 }])
+    await Bun.sleep(20)
+    expect(updates.at(-1)?.messages.map((m) => m.text)).toEqual([
+      'Turn 1',
+      'Turn 2',
+      'Turn 3',
+    ])
+
+    service.dispose()
+  })
 })

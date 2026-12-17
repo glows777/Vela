@@ -190,6 +190,7 @@ export class HerdrTranscriptService {
   private readonly cache = new Map<string, CacheEntry>()
   private readonly manualBindings = new Map<string, ManualBinding>()
   private readonly watched = new Map<string, WatchEntry>()
+  private readonly pausedAddresses = new Set<string>()
   private readonly lastEmittedSig = new Map<string, string>()
   private readonly listeners = new Set<
     (state: HerdrTranscriptState<Message>) => void
@@ -364,6 +365,7 @@ export class HerdrTranscriptService {
   }
 
   unwatch(address: string): void {
+    this.pausedAddresses.delete(address)
     const entry = this.watched.get(address)
     if (!entry) return
     this.watched.delete(address)
@@ -372,8 +374,34 @@ export class HerdrTranscriptService {
   }
 
   unwatchAll(): void {
+    this.pausedAddresses.clear()
     for (const address of [...this.watched.keys()]) {
       this.unwatch(address)
+    }
+  }
+
+  /** Suspend active watchers while windows are hidden, and resume them on reopen. */
+  setPaused(paused: boolean): void {
+    if (this.disposed) return
+    if (paused) {
+      for (const address of [...this.watched.keys()]) {
+        this.pausedAddresses.add(address)
+        const entry = this.watched.get(address)
+        if (!entry) continue
+        this.watched.delete(address)
+        this.clearWatchTimers(entry)
+        entry.watcher?.close()
+      }
+      return
+    }
+    const toResume = [...this.pausedAddresses]
+    this.pausedAddresses.clear()
+    for (const address of toResume) {
+      void this.loadTranscript(address, true)
+        .then((state) => {
+          this.emitIfChanged(state)
+        })
+        .catch(() => {})
     }
   }
 

@@ -157,11 +157,12 @@ export function setupHerdrIpc(
       if (disposed) return
       if (!anyVisible) {
         paused = true
-        transcriptService.unwatchAll()
+        transcriptService.setPaused(true)
         return
       }
       const wasPaused = paused
       paused = false
+      if (wasPaused) transcriptService.setPaused(false)
       const snap = client.getSnapshot()
       if (
         wasPaused &&
