@@ -7,6 +7,7 @@ export const HERDR_SNAPSHOT = 'vela:herdr-snapshot'
 export const HERDR_ATTACH_EVENT = 'vela:herdr-attach-event'
 export const HERDR_ATTACH_CONTROL = 'vela:herdr-attach-control'
 export const HERDR_TRANSCRIPT_UPDATE = 'vela:herdr-transcript-update'
+export const HERDR_NAVIGATE_TERMINAL = 'vela:herdr-navigate-terminal'
 
 /** Maximum raw byte length accepted by `terminal.put` (8 MiB). */
 export const HERDR_MAX_PUT_BYTES = 8 * 1024 * 1024
@@ -319,6 +320,56 @@ export type HerdrTranscriptState<TMessage = unknown> = {
   error?: string
 }
 
+export type HerdrApprovalKind = 'permission' | 'question' | 'auth'
+
+type HerdrApprovalMode =
+  | 'numbered'
+  | 'confirm'
+  | 'text-input'
+  | 'inline-terminal'
+
+type HerdrApprovalOption = {
+  label: string
+  keys: string[]
+  primary?: boolean
+}
+
+type HerdrParsedApproval = {
+  kind: HerdrApprovalKind
+  mode: HerdrApprovalMode
+  title: string
+  screen: string
+  options?: HerdrApprovalOption[]
+}
+
+export type HerdrApprovalSnapshot = {
+  address: string
+  foregroundPid: number | null
+  turn: number
+  statusKind: HerdrApprovalKind | null
+  parsed: HerdrParsedApproval
+  observedAtMs: number
+}
+
+export type HerdrApprovalAction =
+  | { kind: 'keys'; keys: string[] }
+  | { kind: 'text'; text: string }
+
+export type HerdrResolveApprovalInput = {
+  terminal: string
+  expectedForegroundPid: number | null
+  expectedTurn: number
+  action: HerdrApprovalAction
+}
+
+export type HerdrResolveApprovalResult =
+  | { ok: true; via: 'automatic_input' | 'keys' | 'send' }
+  | { ok: false; stale: boolean; reason: string }
+
+export type HerdrSettings = {
+  suppressWhenHerdrFrontmost: boolean
+}
+
 export type HerdrRequest =
   | { method: 'getSnapshot' }
   | { method: 'reconnect' }
@@ -355,6 +406,11 @@ export type HerdrRequest =
       sessionId: string
       path: string
     }
+  | { method: 'getApproval'; terminal: string }
+  | { method: 'resolveApproval'; input: HerdrResolveApprovalInput }
+  | { method: 'setActiveTerminal'; terminal: string | null }
+  | { method: 'getSettings' }
+  | { method: 'saveSettings'; patch: Partial<HerdrSettings> }
 
 /**
  * Renderer-facing Herdr contract (`window.vela.herdr`).
@@ -414,6 +470,14 @@ export interface HerdrBridge<TMessage = unknown> {
   onTranscriptUpdate(
     listener: (state: HerdrTranscriptState<TMessage>) => void,
   ): () => void
+  getApproval(terminal: string): Promise<HerdrApprovalSnapshot | null>
+  resolveApproval(
+    input: HerdrResolveApprovalInput,
+  ): Promise<HerdrResolveApprovalResult>
+  setActiveTerminal(terminal: string | null): Promise<void>
+  onNavigateTerminal(listener: (address: string) => void): () => void
+  getSettings(): Promise<HerdrSettings>
+  saveSettings(patch: Partial<HerdrSettings>): Promise<HerdrSettings>
 }
 
 const ENGINE_ALIASES: Readonly<Record<string, string>> = {

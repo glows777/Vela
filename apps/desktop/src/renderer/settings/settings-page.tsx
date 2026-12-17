@@ -6,6 +6,7 @@ import {
   ScrollText,
   Settings,
   Sparkles,
+  Terminal,
 } from 'lucide-react'
 import { LayoutGroup, motion, useReducedMotion } from 'motion/react'
 import { useCallback, useEffect, useState } from 'react'
@@ -18,12 +19,14 @@ import { General } from './general.tsx'
 import { Lark } from './lark.tsx'
 import { LogsData } from './logs-data.tsx'
 import { Models } from './models.tsx'
+import { SettingsHerdr } from './settings-herdr.tsx'
 import { styles } from './settings-page-styles.ts'
 
 export type SettingsSection =
   | 'general'
   | 'models'
   | 'lark'
+  | 'herdr'
   | 'environments'
   | 'logs'
   | 'about'
@@ -32,6 +35,7 @@ const SECTIONS: { id: SettingsSection; label: string; icon: LucideIcon }[] = [
   { id: 'general', label: 'General', icon: Settings },
   { id: 'models', label: 'Models', icon: Sparkles },
   { id: 'lark', label: 'Lark', icon: MessagesSquare },
+  { id: 'herdr', label: 'Herdr', icon: Terminal },
   { id: 'environments', label: 'Environments', icon: Box },
   { id: 'logs', label: 'Logs & Data', icon: ScrollText },
   { id: 'about', label: 'About', icon: Info },
@@ -122,6 +126,8 @@ export function SettingsPage({
           >
             {section === 'lark' ? (
               <Lark settings={settings.lark} />
+            ) : section === 'herdr' ? (
+              <SettingsHerdr />
             ) : section === 'models' ? (
               <Models settings={settings} />
             ) : section === 'environments' ? (

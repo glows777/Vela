@@ -4,15 +4,18 @@ import {
   BrowserWindow,
   type IpcMainEvent,
   ipcMain,
+  Notification,
   type WebContents,
 } from 'electron'
 import type { Message } from '../../shared/bridge.ts'
 import {
   HERDR_ATTACH_CONTROL,
   HERDR_ATTACH_EVENT,
+  HERDR_NAVIGATE_TERMINAL,
   HERDR_REQUEST,
   HERDR_SNAPSHOT,
   HERDR_TRANSCRIPT_UPDATE,
+  type HerdrSettings,
   type HerdrSnapshot,
   type HerdrTerminal,
   type HerdrTranscriptState,
@@ -21,9 +24,12 @@ import { HerdrClient, type HerdrClientOptions } from './client.ts'
 import {
   dispatchHerdrRequest,
   HerdrAttachRegistry,
+  type HerdrDispatchExtras,
   type HerdrIpcSender,
 } from './ipc-dispatch.ts'
 import { SeenTracker } from './labels.ts'
+import { HerdrNotificationController } from './notifications.ts'
+import { loadHerdrSettings, saveHerdrSettings } from './preferences.ts'
 import {
   HerdrTranscriptService,
   type VelaMessagesFetcher,
@@ -47,7 +53,12 @@ function wrapSender(contents: WebContents): HerdrIpcSender {
 
 export function setupHerdrIpc(
   options?: HerdrClientOptions,
-  extras?: { fetchVelaMessages?: VelaMessagesFetcher },
+  extras?: {
+    fetchVelaMessages?: VelaMessagesFetcher
+    userDataDir?: string
+    onShowWindow?: () => BrowserWindow | undefined
+    isNotificationsMuted?: () => boolean
+  },
 ): HerdrIpcController {
   const client = new HerdrClient(options)
   const seenTracker = new SeenTracker<HerdrTerminal>((terminal, labels) =>
@@ -58,6 +69,61 @@ export function setupHerdrIpc(
     client,
     fetchVelaMessages: extras?.fetchVelaMessages,
   })
+  let settings: HerdrSettings = loadHerdrSettings(extras?.userDataDir)
+  const sendNavigateTerminal = (address: string) => {
+    const win = extras?.onShowWindow?.()
+    if (win && !win.isDestroyed()) {
+      const deliver = () => {
+        if (!win.isDestroyed()) {
+          win.webContents.send(HERDR_NAVIGATE_TERMINAL, address)
+        }
+      }
+      if (win.webContents.isLoading()) {
+        win.webContents.once('did-finish-load', deliver)
+      } else {
+        deliver()
+      }
+      return
+    }
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) {
+        window.webContents.send(HERDR_NAVIGATE_TERMINAL, address)
+      }
+    }
+  }
+  const notificationController = new HerdrNotificationController({
+    present: (payload, { onClick, onClose }) => {
+      if (!Notification.isSupported()) return undefined
+      const notification = new Notification({
+        title: payload.title,
+        body: payload.body,
+        silent: payload.silent,
+      })
+      notification.once('close', onClose)
+      notification.once('click', onClick)
+      notification.show()
+      return () => {
+        notification.close()
+      }
+    },
+    onNavigateTerminal: sendNavigateTerminal,
+    isWindowFocused: () =>
+      BrowserWindow.getAllWindows().some(
+        (window) => !window.isDestroyed() && window.isFocused(),
+      ),
+    isMuted: () => extras?.isNotificationsMuted?.() === true,
+    isDedupEnabled: () => settings.suppressWhenHerdrFrontmost,
+  })
+  const dispatchExtras: HerdrDispatchExtras = {
+    setActiveTerminal: (address) => {
+      notificationController.setActiveTerminal(address)
+    },
+    getSettings: () => settings,
+    saveSettings: (patch) => {
+      settings = saveHerdrSettings(patch, extras?.userDataDir)
+      return settings
+    },
+  }
   const hookedSenders = new Set<number>()
   let knownAddresses = new Set<string>()
   let paused = false
@@ -70,6 +136,7 @@ export function setupHerdrIpc(
     const cleanup = () => {
       registry.closeSender(id)
       transcriptService.unwatchAll()
+      notificationController.setActiveTerminal(null)
     }
     contents.once('destroyed', () => {
       hookedSenders.delete(id)
@@ -114,6 +181,7 @@ export function setupHerdrIpc(
       if (!nextAddresses.has(address)) seenTracker.forget(address)
     }
     knownAddresses = nextAddresses
+    notificationController.observeSnapshot(snapshot)
     broadcast(snapshot)
   })
 
@@ -136,6 +204,7 @@ export function setupHerdrIpc(
       wrapSender(event.sender),
       request,
       transcriptService,
+      dispatchExtras,
     )
   })
 
@@ -158,6 +227,7 @@ export function setupHerdrIpc(
       if (!anyVisible) {
         paused = true
         transcriptService.setPaused(true)
+        notificationController.setActiveTerminal(null)
         return
       }
       const wasPaused = paused
@@ -178,6 +248,7 @@ export function setupHerdrIpc(
       disposed = true
       unsubscribe()
       unsubscribeTranscript()
+      notificationController.dispose()
       transcriptService.dispose()
       registry.closeAll()
       ipcMain.removeHandler(HERDR_REQUEST)

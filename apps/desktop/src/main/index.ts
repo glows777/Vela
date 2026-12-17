@@ -325,6 +325,10 @@ async function startDesktop() {
     fetchVelaMessages: hostController
       ? (input) => hostController!.fetchSessionMessages(input)
       : undefined,
+    userDataDir: hostController?.userDataDir,
+    onShowWindow: () => showOrCreateMainWindow(hostError),
+    isNotificationsMuted: () =>
+      loadPreferences(hostController?.userDataDir).notificationsMuted === true,
   })
   createWindow(hostError, hostController?.initialTheme())
   configureAppIdentity({

@@ -25,12 +25,17 @@ import {
   useState,
 } from 'react'
 import type { ComposerAttachment } from '../../shared/bridge.ts'
-import { HERDR_MAX_PUT_BYTES, type HerdrTerminal } from '../../shared/herdr.ts'
+import {
+  HERDR_MAX_PUT_BYTES,
+  type HerdrAttachMode,
+  type HerdrTerminal,
+} from '../../shared/herdr.ts'
 import { Composer } from '../components/composer.tsx'
 import { errorMessage } from '../errors.ts'
 import { ChangesView } from '../session/changes-view.tsx'
 import { cn } from '../ui/cn.ts'
 import { vela } from '../vela.ts'
+import { HerdrApprovalCard } from './herdr-approval.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 import {
   HerdrBindBanner,
@@ -87,6 +92,8 @@ export function HerdrChatView({
   const isTier1 = Boolean(tier1Content || boundTranscript)
 
   const [drawer, setDrawer] = useState<HerdrDrawerTab | null>(null)
+  const [terminalDrawerMode, setTerminalDrawerMode] =
+    useState<HerdrAttachMode>('observe')
   const [drawerWidth, setDrawerWidth] = useState(HERDR_DRAWER_DEFAULT_WIDTH)
   const [dragging, setDragging] = useState(false)
   const [recordsOpen, setRecordsOpen] = useState(false)
@@ -96,6 +103,7 @@ export function HerdrChatView({
 
   if (trackedAddress !== terminal.address) {
     setTrackedAddress(terminal.address)
+    setTerminalDrawerMode('observe')
     setRecordsOpen(false)
     setNotice(null)
     setPendingSend(false)
@@ -137,6 +145,32 @@ export function HerdrChatView({
     }
   }, [])
 
+  // Track the actively viewed terminal so background notifications suppress while focused on it.
+  useEffect(() => {
+    const syncActive = () => {
+      const focused =
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'visible' &&
+        document.hasFocus()
+      void vela.herdr
+        .setActiveTerminal(focused ? terminal.address : null)
+        .catch(() => {})
+    }
+    const clearActive = () => {
+      void vela.herdr.setActiveTerminal(null).catch(() => {})
+    }
+    syncActive()
+    window.addEventListener('focus', syncActive)
+    window.addEventListener('blur', clearActive)
+    document.addEventListener('visibilitychange', syncActive)
+    return () => {
+      window.removeEventListener('focus', syncActive)
+      window.removeEventListener('blur', clearActive)
+      document.removeEventListener('visibilitychange', syncActive)
+      clearActive()
+    }
+  }, [terminal.address])
+
   // Mark seen only when visibly mounted AND window is focused (once per turn per labels.md).
   useEffect(() => {
     const maybeMarkSeen = () => {
@@ -165,7 +199,13 @@ export function HerdrChatView({
   }, [terminal.address, terminal.turn])
 
   const toggleDrawer = (tab: HerdrDrawerTab) => {
+    setTerminalDrawerMode('observe')
     setDrawer((current) => (current === tab ? null : tab))
+  }
+
+  const closeDrawer = () => {
+    setTerminalDrawerMode('observe')
+    setDrawer(null)
   }
 
   const beginDrag = (event: ReactPointerEvent<HTMLHRElement>) => {
@@ -321,6 +361,28 @@ export function HerdrChatView({
       />
     ) : null)
 
+  const openInteractiveTerminalDrawer = useCallback(() => {
+    setTerminalDrawerMode('interactive')
+    setDrawer('terminal')
+  }, [])
+  const terminalDrawerOpen = effectiveDrawer === 'terminal'
+  const resolvedApproval =
+    approvalSlot !== undefined ? (
+      approvalSlot
+    ) : terminal.status?.state === 'blocked' ? (
+      <HerdrApprovalCard
+        key={terminal.address}
+        terminal={terminal}
+        onExpandTerminal={
+          isTier1 && !terminalDrawerOpen
+            ? openInteractiveTerminalDrawer
+            : undefined
+        }
+        hideInlineTerminal={!isTier1 || terminalDrawerOpen}
+        inlineTerminalLocation={terminalDrawerOpen ? 'drawer' : 'above'}
+      />
+    ) : null
+
   return (
     <div className={styles.shell} data-herdr-terminal={terminal.address}>
       <div className={styles.main}>
@@ -455,8 +517,8 @@ export function HerdrChatView({
           )}
         </div>
 
-        {approvalSlot ? (
-          <div className={styles.approvalSlot}>{approvalSlot}</div>
+        {resolvedApproval ? (
+          <div className={styles.approvalSlot}>{resolvedApproval}</div>
         ) : null}
 
         {isTier1 && isWorking ? (
@@ -539,7 +601,7 @@ export function HerdrChatView({
               type="button"
               className={styles.drawerClose}
               aria-label="Close drawer"
-              onClick={() => setDrawer(null)}
+              onClick={closeDrawer}
             >
               <X size={14} aria-hidden="true" />
             </button>
@@ -558,7 +620,7 @@ export function HerdrChatView({
               <div className="flex flex-1 min-h-0 p-2.5">
                 <TerminalPane
                   address={terminal.address}
-                  defaultMode="observe"
+                  defaultMode={terminalDrawerMode}
                 />
               </div>
             )}

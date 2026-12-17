@@ -3,6 +3,7 @@ import type { Message } from '../shared/bridge.ts'
 import {
   HERDR_ATTACH_CONTROL,
   HERDR_ATTACH_EVENT,
+  HERDR_NAVIGATE_TERMINAL,
   HERDR_REQUEST,
   HERDR_SNAPSHOT,
   HERDR_TRANSCRIPT_UPDATE,
@@ -150,5 +151,19 @@ export function createHerdrBridge(): HerdrBridge<Message> {
         ipcRenderer.off(HERDR_TRANSCRIPT_UPDATE, wrapped)
       }
     },
+    getApproval: (terminal) => ask({ method: 'getApproval', terminal }),
+    resolveApproval: (input) => ask({ method: 'resolveApproval', input }),
+    setActiveTerminal: (terminal) =>
+      ask({ method: 'setActiveTerminal', terminal }),
+    onNavigateTerminal(listener) {
+      const wrapped = (_event: Electron.IpcRendererEvent, address: string) =>
+        listener(address)
+      ipcRenderer.on(HERDR_NAVIGATE_TERMINAL, wrapped)
+      return () => {
+        ipcRenderer.off(HERDR_NAVIGATE_TERMINAL, wrapped)
+      }
+    },
+    getSettings: () => ask({ method: 'getSettings' }),
+    saveSettings: (patch) => ask({ method: 'saveSettings', patch }),
   }
 }

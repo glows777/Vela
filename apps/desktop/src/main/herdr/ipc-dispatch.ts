@@ -4,15 +4,19 @@
  */
 
 import type {
+  HerdrApprovalAction,
   HerdrAttachEvent,
   HerdrAttachHandle,
   HerdrAttachInfo,
   HerdrAttachOptions,
+  HerdrResolveApprovalInput,
   HerdrRunInput,
   HerdrSendOptions,
+  HerdrSettings,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
 import type { SessionDiffOptions } from '../../shared/worktree.ts'
+import { getHerdrApproval, resolveHerdrApproval } from './approval-service.ts'
 import type { HerdrClient } from './client.ts'
 import { validatePutPayload } from './commands.ts'
 import { readHerdrTerminalDiff } from './diff.ts'
@@ -267,6 +271,79 @@ function assertAttachPayload(value: unknown): string | Uint8Array {
   throw new TypeError('attach write payload must be a string or Uint8Array')
 }
 
+function assertResolveApprovalInput(value: unknown): HerdrResolveApprovalInput {
+  if (!isRecord(value)) {
+    throw new TypeError('resolveApproval input must be an object')
+  }
+  const terminal = assertTerminal(value.terminal)
+  const rawPid = value.expectedForegroundPid
+  if (
+    rawPid !== null &&
+    (typeof rawPid !== 'number' || !Number.isSafeInteger(rawPid) || rawPid <= 0)
+  ) {
+    throw new TypeError(
+      'expectedForegroundPid must be null or a positive integer',
+    )
+  }
+  const rawTurn = value.expectedTurn
+  if (
+    typeof rawTurn !== 'number' ||
+    !Number.isSafeInteger(rawTurn) ||
+    rawTurn < 0
+  ) {
+    throw new TypeError('expectedTurn must be a non-negative integer')
+  }
+  if (!isRecord(value.action)) {
+    throw new TypeError('approval action must be an object')
+  }
+  let action: HerdrApprovalAction
+  if (value.action.kind === 'text') {
+    action = {
+      kind: 'text',
+      text: assertString(value.action.text, 'action.text', MAX_TEXT_LENGTH),
+    }
+  } else if (value.action.kind === 'keys') {
+    if (
+      !Array.isArray(value.action.keys) ||
+      value.action.keys.length === 0 ||
+      value.action.keys.length > MAX_KEYS_COUNT
+    ) {
+      throw new TypeError('action.keys must be a non-empty array of key names')
+    }
+    action = {
+      kind: 'keys',
+      keys: value.action.keys.map((key, i) =>
+        assertIdentifier(key, `action.keys[${i}]`, MAX_KEY_LENGTH),
+      ),
+    }
+  } else {
+    throw new TypeError("action.kind must be 'keys' or 'text'")
+  }
+  return {
+    terminal,
+    expectedForegroundPid: rawPid,
+    expectedTurn: rawTurn,
+    action,
+  }
+}
+
+function assertSettingsPatch(value: unknown): Partial<HerdrSettings> {
+  if (!isRecord(value)) throw new TypeError('settings patch must be an object')
+  const out: Partial<HerdrSettings> = {}
+  const suppress = assertOptionalBoolean(
+    value.suppressWhenHerdrFrontmost,
+    'suppressWhenHerdrFrontmost',
+  )
+  if (suppress !== undefined) out.suppressWhenHerdrFrontmost = suppress
+  return out
+}
+
+export type HerdrDispatchExtras = {
+  setActiveTerminal?: (terminal: string | null) => void
+  getSettings?: () => HerdrSettings
+  saveSettings?: (patch: Partial<HerdrSettings>) => HerdrSettings
+}
+
 export type HerdrIpcSender = {
   id: number
   isDestroyed(): boolean
@@ -392,6 +469,7 @@ export async function dispatchHerdrRequest(
   sender: HerdrIpcSender,
   request: unknown,
   transcriptService?: HerdrTranscriptService,
+  extras?: HerdrDispatchExtras,
 ): Promise<unknown> {
   if (!isRecord(request) || typeof request.method !== 'string') {
     throw new TypeError('Invalid Herdr IPC request')
@@ -548,6 +626,34 @@ export async function dispatchHerdrRequest(
         assertIdentifier(request.sessionId, 'sessionId', 128),
         assertString(request.path, 'path', 4096),
       )
+    }
+    case 'getApproval':
+      return getHerdrApproval(client, assertTerminal(request.terminal))
+    case 'resolveApproval':
+      return resolveHerdrApproval(
+        client,
+        assertResolveApprovalInput(request.input),
+      )
+    case 'setActiveTerminal': {
+      const address =
+        request.terminal === null ? null : assertTerminal(request.terminal)
+      extras?.setActiveTerminal?.(address)
+      return
+    }
+    case 'getSettings':
+      return (
+        extras?.getSettings?.() ?? {
+          suppressWhenHerdrFrontmost: true,
+        }
+      )
+    case 'saveSettings': {
+      const patch = assertSettingsPatch(request.patch)
+      if (!extras?.saveSettings) {
+        return {
+          suppressWhenHerdrFrontmost: patch.suppressWhenHerdrFrontmost ?? true,
+        }
+      }
+      return extras.saveSettings(patch)
     }
     default:
       throw new Error(`Unsupported Herdr IPC method: ${request.method}`)
