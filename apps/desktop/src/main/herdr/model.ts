@@ -1,6 +1,8 @@
 /** Normalization and snapshot reduction for `herdr-core` records, events, and `herdr-app` docs. */
 
+import { randomUUID } from 'node:crypto'
 import {
+  HERDR_GUI_LAUNCH_LABEL,
   HERDR_SEEN_LABEL,
   type HerdrAppDoc,
   type HerdrFirstMessage,
@@ -420,29 +422,109 @@ export function applyTerminalEvent(
   }
 }
 
-/** Builds `terminal.run` params, injecting `--no-daemon` for Codex and defaulting `herdr.seen=0`. */
+const CLAUDE_SESSION_FLAGS = new Set([
+  '--session-id',
+  '--resume',
+  '-r',
+  '--continue',
+  '-c',
+])
+const PI_SESSION_FLAGS = new Set([
+  '--session',
+  '--session-id',
+  '--resume',
+  '-r',
+  '--continue',
+  '-c',
+  '--fork',
+  '--no-session',
+])
+const VELA_SESSION_FLAGS = new Set([
+  '--session',
+  '--resume',
+  '-r',
+  '--continue',
+  '-c',
+  '--fork',
+  '--no-session',
+])
+const CODEX_NO_DAEMON_FLAGS = new Set(['--no-daemon'])
+const GUI_BINDABLE_ENGINES = new Set(['claude', 'agy', 'codex', 'pi', 'vela'])
+
+function hasFlagBeforeDoubleDash(
+  argv: readonly string[],
+  flags: ReadonlySet<string>,
+): boolean {
+  for (let i = 1; i < argv.length; i++) {
+    const arg = argv[i]!
+    if (arg === '--') break
+    if (flags.has(arg)) return true
+    const eq = arg.indexOf('=')
+    if (eq > 0 && flags.has(arg.slice(0, eq))) return true
+  }
+  return false
+}
+
+/**
+ * Builds `terminal.run` params: injects deterministic session pre-binding for
+ * Claude/pi/Vela, `--no-daemon` for Codex, `vela.gui=1` for known bindable AI
+ * engines, and defaults `herdr.seen=0`.
+ */
 export function prepareRunParams(
   input: HerdrRunInput,
+  options?: { idGenerator?: () => string },
 ): Record<string, unknown> {
   const params: Record<string, unknown> = {}
+  const labels: Record<string, string> = {
+    [HERDR_SEEN_LABEL]: '0',
+    ...input.labels,
+  }
+  const nextId = options?.idGenerator ?? randomUUID
+
   if (input.argv !== undefined) {
     const argv = [...input.argv]
+    const engine = argv.length > 0 ? normalizeHerdrEngine(argv[0]) : null
+    if (engine === 'claude') {
+      if (!hasFlagBeforeDoubleDash(argv, CLAUDE_SESSION_FLAGS)) {
+        const id = nextId()
+        argv.splice(1, 0, '--session-id', id)
+        if (!labels['vela.session']) {
+          labels['vela.session'] = `claude:id:${id}`
+        }
+      }
+    } else if (engine === 'pi') {
+      if (!hasFlagBeforeDoubleDash(argv, PI_SESSION_FLAGS)) {
+        const id = nextId()
+        argv.splice(1, 0, '--session-id', id)
+        if (!labels['vela.session']) {
+          labels['vela.session'] = `pi:id:${id}`
+        }
+      }
+    } else if (engine === 'vela') {
+      if (!hasFlagBeforeDoubleDash(argv, VELA_SESSION_FLAGS)) {
+        const id = nextId()
+        argv.splice(1, 0, '--session', id)
+        if (!labels['vela.session']) {
+          labels['vela.session'] = `vela:id:${id}`
+        }
+      }
+    } else if (engine === 'codex') {
+      if (!hasFlagBeforeDoubleDash(argv, CODEX_NO_DAEMON_FLAGS)) {
+        argv.splice(1, 0, '--no-daemon')
+      }
+    }
     if (
-      argv.length > 0 &&
-      normalizeHerdrEngine(argv[0]) === 'codex' &&
-      !argv.includes('--no-daemon')
+      engine &&
+      GUI_BINDABLE_ENGINES.has(engine) &&
+      !(HERDR_GUI_LAUNCH_LABEL in labels)
     ) {
-      argv.splice(1, 0, '--no-daemon')
+      labels[HERDR_GUI_LAUNCH_LABEL] = '1'
     }
     params.argv = argv
   }
   if (input.line !== undefined) params.line = input.line
   if (input.cwd !== undefined) params.cwd = input.cwd
   if (input.env !== undefined) params.env = input.env
-  const labels: Record<string, string> = {
-    [HERDR_SEEN_LABEL]: '0',
-    ...input.labels,
-  }
   params.labels = labels
   if (input.name !== undefined) params.name = input.name
   if (input.on !== undefined) params.on = input.on

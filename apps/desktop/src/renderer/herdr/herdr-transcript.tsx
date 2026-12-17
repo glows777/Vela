@@ -8,6 +8,7 @@ import { ArrowUpRight, ChevronDown, Link2, Loader2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Message } from '../../shared/bridge.ts'
 import {
+  HERDR_GUI_LAUNCH_LABEL,
   type HerdrTerminal,
   type HerdrTranscriptCandidate,
   type HerdrTranscriptState,
@@ -35,9 +36,141 @@ function herdrAssistantLabel(engine: string): string {
   return ASSISTANT_LABELS[normalized] ?? (engine.trim() || 'Agent')
 }
 
+export function buildPendingTranscriptState(
+  terminal: HerdrTerminal,
+): HerdrTranscriptState<Message> | null {
+  if (
+    isPureShellTerminal(terminal) ||
+    terminal.labels[HERDR_GUI_LAUNCH_LABEL] !== '1' ||
+    terminal.state === 'finished'
+  ) {
+    return null
+  }
+  const engine =
+    normalizeHerdrEngine(terminal.status?.app) ??
+    normalizeHerdrEngine(terminal.engine) ??
+    normalizeHerdrEngine(terminal.foreground?.name) ??
+    normalizeHerdrEngine(terminal.argv[0]) ??
+    'agent'
+  return {
+    terminal: terminal.address,
+    binding: {
+      kind: 'pending',
+      engine,
+      reason: 'awaiting_transcript',
+    },
+    messages: [],
+    hasEarlier: false,
+    totalLines: 0,
+  }
+}
+
+type OptimisticEntry = {
+  id: string
+  text: string
+  createdAt: string
+  expectedUserCount: number
+}
+
+function makeLaunchOptimistic(
+  address: string,
+  text?: string | null,
+): OptimisticEntry[] {
+  const trimmed = text?.trim()
+  if (!trimmed) return []
+  return [
+    {
+      id: `pending:launch:${address}`,
+      text: trimmed,
+      createdAt: new Date().toISOString(),
+      expectedUserCount: 1,
+    },
+  ]
+}
+
+/** Tracks optimistic launch/sent user messages until the bound transcript catches up. */
+export function useOptimisticHerdrMessages(
+  address: string,
+  boundMessages: readonly Message[] | undefined,
+  initialPendingMessage?: string | null,
+): {
+  messages: Message[]
+  enqueue: (text: string) => string
+  rollback: (id: string) => void
+} {
+  const [entries, setEntries] = useState<OptimisticEntry[]>(() =>
+    makeLaunchOptimistic(address, initialPendingMessage),
+  )
+  const [trackedAddress, setTrackedAddress] = useState(address)
+  const seqRef = useRef(0)
+
+  if (trackedAddress !== address) {
+    setTrackedAddress(address)
+    setEntries(makeLaunchOptimistic(address, initialPendingMessage))
+  }
+
+  const actualUserCount = useMemo(
+    () => (boundMessages ?? []).filter((m) => m.role === 'user').length,
+    [boundMessages],
+  )
+  const actualUserCountRef = useRef(actualUserCount)
+  actualUserCountRef.current = actualUserCount
+
+  const visible = useMemo(
+    () => entries.filter((entry) => actualUserCount < entry.expectedUserCount),
+    [entries, actualUserCount],
+  )
+  const messages = useMemo<Message[]>(
+    () =>
+      visible.map((entry) => ({
+        id: entry.id,
+        sessionId: address,
+        role: 'user',
+        text: entry.text,
+        createdAt: entry.createdAt,
+      })),
+    [visible, address],
+  )
+
+  useEffect(() => {
+    if (visible.length !== entries.length) {
+      setEntries(visible)
+    }
+  }, [visible, entries.length])
+
+  const enqueue = useCallback(
+    (text: string): string => {
+      const id = `pending:send:${address}:${++seqRef.current}`
+      setEntries((prev) => {
+        const active = prev.filter(
+          (entry) => actualUserCountRef.current < entry.expectedUserCount,
+        )
+        return [
+          ...active,
+          {
+            id,
+            text,
+            createdAt: new Date().toISOString(),
+            expectedUserCount: actualUserCountRef.current + active.length + 1,
+          },
+        ]
+      })
+      return id
+    },
+    [address],
+  )
+
+  const rollback = useCallback((id: string) => {
+    setEntries((prev) => prev.filter((entry) => entry.id !== id))
+  }, [])
+
+  return { messages, enqueue, rollback }
+}
+
 export function isBindableHerdrTerminal(terminal: HerdrTerminal): boolean {
   if (isPureShellTerminal(terminal)) return false
   if (
+    terminal.labels[HERDR_GUI_LAUNCH_LABEL] === '1' ||
     terminal.labels['vela.session'] ||
     terminal.labels['alma.session'] ||
     terminal.labels['pi.session_file']
@@ -239,6 +372,7 @@ export function HerdrTranscriptBody({
   terminal,
   title,
   state,
+  optimisticMessages,
   loadingEarlier,
   onLoadEarlier,
   onSelectTerminal,
@@ -246,6 +380,7 @@ export function HerdrTranscriptBody({
   terminal: HerdrTerminal
   title: string
   state: HerdrTranscriptState<Message>
+  optimisticMessages?: readonly Message[]
   loadingEarlier: boolean
   onLoadEarlier: () => Promise<void>
   onSelectTerminal?: (address: string) => void
@@ -256,6 +391,17 @@ export function HerdrTranscriptBody({
       : from
 
   const assistantLabel = herdrAssistantLabel(state.binding.engine)
+  const displayMessages = useMemo(
+    () =>
+      optimisticMessages && optimisticMessages.length > 0
+        ? [...state.messages, ...optimisticMessages]
+        : state.messages,
+    [state.messages, optimisticMessages],
+  )
+  const emptyPrompt =
+    state.binding.kind === 'pending' && terminal.status?.state === 'working'
+      ? `Starting ${assistantLabel}…`
+      : `Start a conversation with ${assistantLabel}…`
 
   return (
     <Conversation
@@ -293,12 +439,12 @@ export function HerdrTranscriptBody({
           </div>
         ) : null}
 
-        {state.messages.length === 0 ? (
+        {displayMessages.length === 0 ? (
           <div className="py-12 text-center text-muted text-[13px]">
-            No messages yet.
+            {emptyPrompt}
           </div>
         ) : (
-          state.messages.map((message) => {
+          displayMessages.map((message) => {
             const hcReports =
               message.role === 'user' ? extractHcReports(message.text) : []
             if (hcReports.length > 0 && message.role === 'user') {

@@ -58,7 +58,7 @@ export function AppDialogs({
   creatingAgent?: boolean
   agentPrefill?: NewAgentPrefill
   onCreatingAgentChange?: (open: boolean) => void
-  onAgentCreated?: (terminal: HerdrTerminal) => void
+  onAgentCreated?: (terminal: HerdrTerminal, firstMessage?: string) => void
 }) {
   return (
     <>

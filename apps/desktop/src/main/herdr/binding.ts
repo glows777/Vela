@@ -1,7 +1,9 @@
 import type { Dirent } from 'node:fs'
 import { readdir, stat } from 'node:fs/promises'
 import { basename, isAbsolute, join, posix } from 'node:path'
+import { HERDR_GUI_LAUNCH_LABEL } from '../../shared/herdr.ts'
 import { findAgyPresenceLock } from './agy-lock.ts'
+import { findCodexOpenSession } from './codex-fd.ts'
 import { stripAgyUserEnvelope } from './parsers/agy.ts'
 import {
   allowedRootPath,
@@ -25,6 +27,7 @@ import type {
   FileSessionBinding,
   ManualBinding,
   NormalizedEngine,
+  PendingSessionBinding,
   SessionBinding,
   SessionCandidate,
   TranscriptEngine,
@@ -301,12 +304,25 @@ function parseLabelValue(
   return { engine: fallback, sessionId: value }
 }
 
+function pendingBinding(
+  engine: string,
+  sessionId?: string,
+): PendingSessionBinding {
+  return {
+    kind: 'pending',
+    engine,
+    ...(sessionId ? { sessionId } : {}),
+    reason: 'awaiting_transcript',
+  }
+}
+
 async function resolveRef(
   ref: LabelRef,
   cwd: string,
   source: 'manual' | 'label',
   on: string | null,
   io: TranscriptIO,
+  allowPending = false,
 ): Promise<SessionBinding | null> {
   if (ref.engine === 'vela') {
     if (!ref.sessionId || !isValidSessionId(ref.sessionId)) return null
@@ -322,9 +338,24 @@ async function resolveRef(
       ? buildAgyBinding(id, source, on, io, abs)
       : fileBinding(ref.engine, id, abs, source, on, io)
   }
-  return ref.sessionId
-    ? resolveById(ref.engine, ref.sessionId, cwd, source, on, io)
-    : null
+  if (!ref.sessionId) return null
+  const found = await resolveById(
+    ref.engine,
+    ref.sessionId,
+    cwd,
+    source,
+    on,
+    io,
+  )
+  if (found) return found
+  if (
+    allowPending &&
+    (ref.engine === 'pi' || ref.engine === 'codex') &&
+    isValidSessionId(ref.sessionId)
+  ) {
+    return pendingBinding(ref.engine, ref.sessionId)
+  }
+  return null
 }
 
 async function resolveClaudePid(
@@ -394,7 +425,7 @@ function argvHint(
     return val && isValidSessionId(val) ? { sessionId: val } : null
   }
   if (engine === 'pi') {
-    const val = flagValue(argv, ['--session'])
+    const val = flagValue(argv, ['--session', '--session-id'])
     if (!val) return null
     if (val.endsWith('.jsonl') || val.includes('/')) return { path: val }
     return isValidSessionId(val) ? { sessionId: val } : null
@@ -410,7 +441,7 @@ function argvHint(
 
 /**
  * Strictly resolve a terminal's bound transcript without guessing by `cwd + mtime`.
- * Priority: manual -> explicit label -> runtime proof (PID/lock) -> argv hint -> unbound.
+ * Priority: manual -> explicit label -> runtime proof (PID/lock/FD) -> argv hint -> pending (GUI launch) -> unbound.
  */
 export async function resolveSessionBinding(input: {
   terminal: BindingTerminal
@@ -421,10 +452,12 @@ export async function resolveSessionBinding(input: {
   const on = terminal.machine
   const cwd = terminal.foreground?.cwd || terminal.cwd
   const engine = detectTerminalEngine(terminal)
+  const isLive = (terminal.state ?? 'live') === 'live'
+  const isGuiLaunch = terminal.labels[HERDR_GUI_LAUNCH_LABEL] === '1'
 
   if (manual) {
     return (
-      (await resolveRef(manual, cwd, 'manual', on, io)) ?? {
+      (await resolveRef(manual, cwd, 'manual', on, io, false)) ?? {
         kind: 'unbound',
         engine: manual.engine,
         reason: 'invalid_manual_binding',
@@ -441,16 +474,27 @@ export async function resolveSessionBinding(input: {
         ] as [string | undefined, NormalizedEngine, boolean][])
       : []),
   ]
+  let pendingFromLabel: PendingSessionBinding | null = null
   for (const [raw, fallback, fileOnly] of labelChecks) {
     const ref = raw ? parseLabelValue(raw, fallback, fileOnly) : null
-    const bound = ref ? await resolveRef(ref, cwd, 'label', on, io) : null
+    const bound = ref
+      ? await resolveRef(ref, cwd, 'label', on, io, isLive)
+      : null
+    if (bound?.kind === 'pending') {
+      pendingFromLabel ??= bound
+      continue
+    }
     if (bound) return bound
   }
 
   if (engine === 'shell') {
     return { kind: 'unbound', engine: 'shell', reason: 'shell_terminal' }
   }
+  if (pendingFromLabel) return pendingFromLabel
   if (engine === 'vela') {
+    if (io.isLocal(on) && isGuiLaunch && isLive) {
+      return pendingBinding('vela')
+    }
     return {
       kind: 'unbound',
       engine: 'vela',
@@ -463,13 +507,13 @@ export async function resolveSessionBinding(input: {
     return { kind: 'unbound', engine, reason: 'unknown_engine' }
   }
 
-  const fgPid = terminal.foreground?.pid
-  if (isValidPid(fgPid)) {
+  const probePid = terminal.foreground?.pid ?? (isLive ? terminal.pid : null)
+  if (isValidPid(probePid)) {
     if (engine === 'claude') {
-      const bound = await resolveClaudePid(fgPid, on, io)
+      const bound = await resolveClaudePid(probePid, on, io)
       if (bound) return bound
     } else if (engine === 'agy') {
-      const lock = await findAgyPresenceLock({ pid: fgPid, on, io })
+      const lock = await findAgyPresenceLock({ pid: probePid, on, io })
       if (lock && UUID_RE.test(lock.sessionId)) {
         // Remote probes verify containment under remote $HOME and return a home-relative dataDir.
         const compact = io.isLocal(on)
@@ -477,6 +521,25 @@ export async function resolveSessionBinding(input: {
           : undefined
         const bound = buildAgyBinding(lock.sessionId, 'lock', on, io, compact)
         if (bound) return bound
+      }
+    } else if (engine === 'codex') {
+      const open = await findCodexOpenSession({ pid: probePid, on, io })
+      if (open?.kind === 'rollout') {
+        const abs = validate('codex', open.path, on, io)
+        if (abs) {
+          return fileBinding('codex', open.sessionId, abs, 'pid', on, io)
+        }
+      } else if (open?.kind === 'lock') {
+        const bound = await resolveById(
+          'codex',
+          open.sessionId,
+          cwd,
+          'lock',
+          on,
+          io,
+        )
+        if (bound) return bound
+        if (isLive) return pendingBinding('codex', open.sessionId)
       }
     }
   }
@@ -492,6 +555,13 @@ export async function resolveSessionBinding(input: {
   } else if (hint?.sessionId) {
     const bound = await resolveById(engine, hint.sessionId, cwd, 'argv', on, io)
     if (bound) return bound
+    if (isLive && (engine === 'pi' || engine === 'codex')) {
+      return pendingBinding(engine, hint.sessionId)
+    }
+  }
+
+  if (isGuiLaunch && isLive) {
+    return pendingBinding(engine)
   }
 
   return { kind: 'unbound', engine, reason: 'no_session_proof' }

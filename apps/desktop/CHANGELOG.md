@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Changed
+
+- New Herdr AI agents (`claude`, `agy`, `codex`, `pi`, and local `vela`) now open directly into pure GUI chat on Frame 0 with launch-time session pre-binding, strict Codex `--no-daemon` PID-to-FD auto-binding, optimistic launch/sent user messages, calm empty states with auto-focused composer on blank chats, and `pi · Herdr` in the Home launcher.
+- Removed the `Observe / Interactive` toggle, `Click to interact` pill, and persistent toolbar from `TerminalPane` in favor of a single always-interactive `terminal.attach` stream that respects `herdr-core` size leadership while unfocused and engages immediately on click, focus, or keystroke.
+- Enforced strict single-input UX in `HerdrChatView`: unbound Tier 2 terminals and shells use `TerminalPane` as their sole input with no duplicate bottom `Composer`, while bound and pending GUI chats keep `Composer` in the main view and open the right `Terminal` drawer when a startup/trust prompt blocks first-message delivery.
+
+### Fixed
+
+- Eliminated spurious red `ENOENT` / `not found` alerts when opening newly launched Claude, Antigravity, pi, Codex, or Vela Herdr sessions before their transcript files or session rows materialize on disk.
+
 ## [0.14.0] - 2026-12-17
 
 ### Added

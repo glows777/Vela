@@ -1,0 +1,243 @@
+/**
+ * Watch, signature, and `TranscriptIO` helpers for `HerdrTranscriptService`.
+ */
+
+import { type FSWatcher, watch as fsWatch } from 'node:fs'
+import { dirname } from 'node:path'
+import type { Message } from '../../shared/bridge.ts'
+import {
+  HERDR_GUI_LAUNCH_LABEL,
+  type HerdrTerminal,
+  type HerdrTranscriptBinding,
+  type HerdrTranscriptState,
+} from '../../shared/herdr.ts'
+import type { HerdrClient } from './client.ts'
+import { readLocalFileNoFollow } from './parsers/normalize.ts'
+import type {
+  BindingTerminal,
+  SessionBinding,
+  TranscriptIO,
+} from './parsers/types.ts'
+
+export type WatchEntry = {
+  address: string
+  watcher?: FSWatcher
+  watchedPath?: string
+  watchingFile: boolean
+  debounceTimer?: ReturnType<typeof setTimeout>
+  remoteTimer?: ReturnType<typeof setTimeout>
+  pendingTimer?: ReturnType<typeof setTimeout>
+  lastRemoteFetchMs: number
+  lastTurn: number
+  lastBindingSig: string
+}
+
+export function toBindingTerminal(terminal: HerdrTerminal): BindingTerminal {
+  return {
+    address: terminal.address,
+    machine: terminal.machine,
+    cwd: terminal.cwd,
+    argv: terminal.argv,
+    state: terminal.state,
+    pid: terminal.pid,
+    foreground: terminal.foreground,
+    labels: terminal.labels,
+    status: terminal.status,
+    turn: terminal.turn,
+  }
+}
+
+export function toPublicBinding(
+  binding: SessionBinding,
+): HerdrTranscriptBinding {
+  if (binding.kind === 'file') {
+    return {
+      kind: 'file',
+      engine: binding.engine,
+      sessionId: binding.sessionId,
+      source: binding.source,
+    }
+  }
+  return binding
+}
+
+export function bindingKeyOf(binding: SessionBinding): string {
+  if (binding.kind === 'file') {
+    return `file:${binding.engine}:${binding.sessionId}:${binding.path}:${binding.source}`
+  }
+  if (binding.kind === 'vela-rpc') {
+    return `vela:${binding.sessionId}:${binding.source}`
+  }
+  if (binding.kind === 'pending') {
+    return `pending:${binding.engine}:${binding.sessionId ?? ''}:${binding.reason}`
+  }
+  return `unbound:${binding.engine}:${binding.reason}`
+}
+
+export function terminalBindingSignature(terminal: HerdrTerminal): string {
+  const fg = terminal.foreground
+  return JSON.stringify([
+    terminal.machine,
+    terminal.cwd,
+    terminal.state,
+    terminal.pid ?? null,
+    fg?.pid ?? null,
+    fg?.name ?? null,
+    fg?.cwd ?? null,
+    terminal.status?.app ?? null,
+    terminal.labels['vela.session'] ?? null,
+    terminal.labels[HERDR_GUI_LAUNCH_LABEL] ?? null,
+    terminal.labels['alma.session'] ?? null,
+    terminal.labels['pi.session_file'] ?? null,
+  ])
+}
+
+export function stateSignature(state: HerdrTranscriptState<Message>): string {
+  const last = state.messages.at(-1)
+  return JSON.stringify([
+    state.binding,
+    state.model ?? null,
+    state.hasEarlier,
+    state.totalLines,
+    state.messages.length,
+    last?.id ?? null,
+    last?.text.length ?? 0,
+    last?.tools?.length ?? 0,
+    last?.tools?.at(-1)?.status ?? null,
+    state.error ?? null,
+  ])
+}
+
+export function createClientIO(
+  client: Pick<HerdrClient, 'fileRead' | 'machineExec'>,
+  homeDir: string,
+  agyDataDir?: string,
+): TranscriptIO {
+  return {
+    homeDir,
+    ...(agyDataDir ? { agyDataDir } : {}),
+    isLocal: (on) => on === null,
+    async readLines({ on, path, offset, limit }) {
+      return client.fileRead({
+        ...(on !== null ? { on } : {}),
+        path,
+        offset,
+        limit,
+      })
+    },
+    async readLocalFile(filePath, maxBytes) {
+      return readLocalFileNoFollow(filePath, maxBytes)
+    },
+    async exec({ on, argv, cwd, timeout }) {
+      const res = await client.machineExec({
+        ...(on !== null ? { on } : {}),
+        argv,
+        ...(cwd ? { cwd } : {}),
+        ...(timeout !== undefined ? { timeout } : {}),
+      })
+      return {
+        code: res.code,
+        stdout: res.stdout,
+        stderr: res.stderr,
+        timedOut: res.timed_out,
+        truncated: res.truncated,
+      }
+    },
+  }
+}
+
+export function clearWatchTimers(entry: WatchEntry): void {
+  if (entry.debounceTimer) {
+    clearTimeout(entry.debounceTimer)
+    entry.debounceTimer = undefined
+  }
+  if (entry.remoteTimer) {
+    clearTimeout(entry.remoteTimer)
+    entry.remoteTimer = undefined
+  }
+  if (entry.pendingTimer) {
+    clearTimeout(entry.pendingTimer)
+    entry.pendingTimer = undefined
+  }
+}
+
+/**
+ * Attach or upgrade a local `fs.watch` handle for `desiredPath`.
+ * When `desiredPath` does not exist yet, watches its parent directory if present
+ * and leaves `watchingFile = false` so the next refresh upgrades to the file itself.
+ */
+export function syncLocalWatcher(
+  entry: WatchEntry,
+  desiredPath: string | undefined,
+  onLocalChange: () => void,
+): void {
+  if (!desiredPath) {
+    if (entry.watcher || entry.watchedPath) {
+      entry.watcher?.close()
+      entry.watcher = undefined
+      entry.watchedPath = undefined
+      entry.watchingFile = false
+    }
+    return
+  }
+
+  if (entry.watchedPath === desiredPath && entry.watchingFile) return
+
+  const resetOnError = () => {
+    entry.watcher?.close()
+    entry.watcher = undefined
+    entry.watchedPath = undefined
+    entry.watchingFile = false
+  }
+
+  try {
+    const fileWatcher = fsWatch(desiredPath, onLocalChange)
+    entry.watcher?.close()
+    entry.watcher = fileWatcher
+    entry.watchedPath = desiredPath
+    entry.watchingFile = true
+    fileWatcher.on('error', resetOnError)
+    return
+  } catch {
+    // File does not exist yet; fall back to parent directory if present.
+  }
+
+  const parentDir = dirname(desiredPath)
+  if (entry.watcher && !entry.watchingFile && entry.watchedPath === parentDir) {
+    return
+  }
+
+  entry.watcher?.close()
+  entry.watcher = undefined
+  entry.watchedPath = undefined
+  entry.watchingFile = false
+
+  try {
+    const dirWatcher = fsWatch(parentDir, onLocalChange)
+    entry.watcher = dirWatcher
+    entry.watchedPath = parentDir
+    entry.watchingFile = false
+    dirWatcher.on('error', resetOnError)
+  } catch {
+    // Neither file nor parent dir exists yet (e.g. brand new project dir); watched poll will pick it up.
+  }
+}
+
+/** True while an actively viewed terminal still awaits its initial transcript file or first message. */
+export function needsStartupPoll(input: {
+  terminal: HerdrTerminal
+  binding: SessionBinding
+  state: HerdrTranscriptState<Message>
+  entry: WatchEntry
+  isLocal: boolean
+}): boolean {
+  const { terminal, binding, state, entry, isLocal } = input
+  if (terminal.state === 'finished') return false
+  if (binding.kind === 'pending') return true
+  if (binding.kind === 'vela-rpc') return state.messages.length === 0
+  if (binding.kind === 'file') {
+    if (state.totalLines === 0) return true
+    if (isLocal && !entry.watchingFile) return true
+  }
+  return false
+}

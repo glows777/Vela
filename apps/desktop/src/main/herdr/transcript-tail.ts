@@ -12,6 +12,18 @@ export const DEFAULT_TAIL_PAGE_SIZE = 200
 const MAX_HYDRATE_PER_READ = 50
 const MAX_EARLIER_ROUNDS = 4
 const OFFSET_OUT_OF_RANGE_RE = /offset\s+\d+:\s+the file has\s+(\d+)\s+lines/i
+const MISSING_TRANSCRIPT_RE =
+  /\b(?:enoent|no such file|not found|does not exist)\b/i
+
+/** True when a transcript file or newly launched session row has not materialized on disk/DB yet. */
+export function isMissingTranscriptError(error: unknown): boolean {
+  if (error && typeof error === 'object') {
+    const rec = error as { code?: unknown; kind?: unknown }
+    if (rec.code === 'ENOENT' || rec.kind === 'not_found') return true
+  }
+  const message = error instanceof Error ? error.message : String(error)
+  return MISSING_TRANSCRIPT_RE.test(message)
+}
 
 function parseOffsetOutOfRange(error: unknown): number | null {
   const message = error instanceof Error ? error.message : String(error)
@@ -189,7 +201,11 @@ export function createTranscriptTailReader(input: {
           limit: 1,
         })
       } catch (error) {
-        if (parseOffsetOutOfRange(error) === 0) {
+        if (
+          parseOffsetOutOfRange(error) === 0 ||
+          isMissingTranscriptError(error)
+        ) {
+          opened = !isMissingTranscriptError(error)
           firstLine = 1
           totalLines = 0
           nextOffset = 1
@@ -252,9 +268,10 @@ export function createTranscriptTailReader(input: {
         })
       } catch (error) {
         const reportedLines = parseOffsetOutOfRange(error)
-        if (reportedLines === 0) {
+        if (reportedLines === 0 || isMissingTranscriptError(error)) {
           lineStore.clear()
           hydrated.clear()
+          if (isMissingTranscriptError(error)) opened = false
           firstLine = 1
           totalLines = 0
           nextOffset = 1

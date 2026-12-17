@@ -122,6 +122,12 @@ const HERDR_HOME_TARGETS: ReadonlyArray<{
     displayName: 'Codex',
     placeholder: 'Start a Codex session…',
   },
+  {
+    value: `${HERDR_PICK_PREFIX}pi`,
+    label: 'pi · Herdr',
+    displayName: 'pi',
+    placeholder: 'Start a pi session…',
+  },
 ]
 
 /** Desktop workbench: display summary, attention & recent sessions above, composer dock below. */

@@ -224,10 +224,10 @@ describe('HerdrChatView & TerminalPane helpers', () => {
     // Verify component exports are wired cleanly.
     const _tab: HerdrDrawerTab = 'changes'
     const _viewProps: Partial<HerdrChatViewProps> = { herdrAppAvailable: true }
-    const _termProps: Partial<TerminalPaneProps> = { defaultMode: 'observe' }
+    const _termProps: Partial<TerminalPaneProps> = { autoFocus: true }
     expect(_tab).toBe('changes')
     expect(_viewProps.herdrAppAvailable).toBe(true)
-    expect(_termProps.defaultMode).toBe('observe')
+    expect(_termProps.autoFocus).toBe(true)
     expect(typeof HerdrChatView).toBe('function')
     expect(typeof TerminalPane).toBe('function')
   })

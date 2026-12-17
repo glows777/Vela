@@ -20,6 +20,11 @@ import {
   resolveSessionBinding,
 } from '../src/main/herdr/binding.ts'
 import {
+  findCodexOpenSession,
+  parseCodexLsofPaths,
+  selectUniqueCodexSession,
+} from '../src/main/herdr/codex-fd.ts'
+import {
   detectTerminalEngine,
   encodeClaudeCwd,
   encodePiCwd,
@@ -30,6 +35,7 @@ import type {
   TranscriptExecResult,
   TranscriptIO,
 } from '../src/main/herdr/parsers/types.ts'
+import { HERDR_GUI_LAUNCH_LABEL } from '../src/shared/herdr.ts'
 
 const UUID_A = '11111111-2222-3333-4444-555555555555'
 const UUID_B = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
@@ -697,5 +703,301 @@ describe('strict session binding (2A)', () => {
       source: 'label',
     })
     expect(seenFallback.map((a) => a[0])).toEqual(['ls', 'find'])
+  })
+
+  test('codex-fd parses local darwin lsof (incl. child wrapper), linux /proc/fd, remote exec, and rejects ambiguity or escapes', async () => {
+    const home = makeTempHome()
+    const codexDir = join(home, '.codex', 'sessions', '2026', '12', '17')
+    const lockDir = join(home, '.codex', 'thread-writer-locks')
+    mkdirSync(codexDir, { recursive: true })
+    mkdirSync(lockDir, { recursive: true })
+    const rolloutA = join(
+      codexDir,
+      `rollout-2026-12-17T10-00-00-${UUID_A}.jsonl`,
+    )
+    const rolloutB = join(
+      codexDir,
+      `rollout-2026-12-17T10-05-00-${UUID_B}.jsonl`,
+    )
+    const lockA = join(lockDir, `${UUID_A}.lock`)
+    const lockB = join(lockDir, `${UUID_B}.lock`)
+    writeFileSync(rolloutA, '{}\n')
+    writeFileSync(rolloutB, '{}\n')
+    writeFileSync(lockA, '')
+    writeFileSync(lockB, '')
+
+    // lsof parser ignores cwd/txt/(deleted), checks expected PIDs, and rejects truncated output.
+    const lsofOut = [
+      'p500',
+      'fcwd',
+      `n${home}`,
+      'f9',
+      `n${rolloutA}`,
+      'f10',
+      `n${rolloutB} (deleted)`,
+      '',
+    ].join('\n')
+    expect(parseCodexLsofPaths(lsofOut, new Set([500]))).toEqual([rolloutA])
+    expect(parseCodexLsofPaths(lsofOut, new Set([999]))).toBeNull()
+    expect(parseCodexLsofPaths(lsofOut.slice(0, -1), new Set([500]))).toBeNull()
+
+    // Strict uniqueness & path containment.
+    expect(
+      selectUniqueCodexSession([rolloutA], { local: true, homeDir: home }),
+    ).toEqual({ kind: 'rollout', path: rolloutA, sessionId: UUID_A })
+    expect(
+      selectUniqueCodexSession([rolloutA, rolloutB], {
+        local: true,
+        homeDir: home,
+      }),
+    ).toBeNull()
+    expect(
+      selectUniqueCodexSession([rolloutA, rolloutB, lockA], {
+        local: true,
+        homeDir: home,
+      }),
+    ).toBeNull()
+    expect(
+      selectUniqueCodexSession([lockA], { local: true, homeDir: home }),
+    ).toEqual({ kind: 'lock', sessionId: UUID_A })
+    expect(
+      selectUniqueCodexSession([lockA, lockB], { local: true, homeDir: home }),
+    ).toBeNull()
+    expect(
+      selectUniqueCodexSession(
+        [
+          `/tmp/outside/.codex/sessions/2026/12/17/rollout-2026-${UUID_A}.jsonl`,
+        ],
+        { local: true, homeDir: home },
+      ),
+    ).toBeNull()
+    expect(
+      selectUniqueCodexSession([`/tmp/outside/rollout-2026-${UUID_A}.jsonl`], {
+        local: false,
+        homeDir: home,
+      }),
+    ).toBeNull()
+
+    // Local darwin follows direct child PID when wrapper has no codex FDs.
+    const darwinWrapper = await findCodexOpenSession({
+      pid: 500,
+      on: null,
+      io: makeIO(home),
+      platform: 'darwin',
+      async runLocalExec(file, args) {
+        if (file === '/usr/sbin/lsof' && args.includes('500')) {
+          return 'p500\nf0\n/dev/ttys001\n'
+        }
+        if (file === '/usr/bin/pgrep' && args.includes('500')) {
+          return '501\n'
+        }
+        if (file === '/usr/sbin/lsof' && args.includes('501')) {
+          return `p501\nf12\nn${rolloutA}\n`
+        }
+        return null
+      },
+    })
+    expect(darwinWrapper).toEqual({
+      kind: 'rollout',
+      path: rolloutA,
+      sessionId: UUID_A,
+    })
+
+    // Local linux reads /proc/<pid>/fd targets.
+    const linuxFound = await findCodexOpenSession({
+      pid: 600,
+      on: null,
+      io: makeIO(home),
+      platform: 'linux',
+      async readLocalProcFds() {
+        return ['/dev/pts/1', lockA]
+      },
+    })
+    expect(linuxFound).toEqual({ kind: 'lock', sessionId: UUID_A })
+
+    // Remote Linux uses find /proc/<pid>/fd and resolves via resolveSessionBinding.
+    const remoteRel = `.codex/sessions/2026/12/17/rollout-2026-12-17T10-00-00-${UUID_A}.jsonl`
+    const remoteLinuxIo = makeIO('/Users/alice', {
+      onExec(argv) {
+        if (argv[0] === 'find' && argv[1] === '/proc/701/fd') {
+          return {
+            code: 0,
+            stdout: `/dev/pts/0\n/home/bob/${remoteRel}\n`,
+            stderr: '',
+          }
+        }
+        return { code: 1, stdout: '', stderr: '' }
+      },
+    })
+    const remoteCodex = await resolveSessionBinding({
+      terminal: makeTerminal({
+        machine: 'box-2',
+        foreground: {
+          pid: 701,
+          name: 'codex',
+          argv: ['codex', '--no-daemon'],
+          cwd: '/home/bob/repo',
+        },
+      }),
+      io: remoteLinuxIo,
+    })
+    expect(remoteCodex).toEqual({
+      kind: 'file',
+      engine: 'codex',
+      sessionId: UUID_A,
+      path: remoteRel,
+      source: 'pid',
+    })
+
+    // Remote macOS falls back to lsof when /proc/<pid>/fd fails.
+    const remoteMacIo = makeIO('/Users/alice', {
+      onExec(argv) {
+        if (argv[0] === 'find')
+          return { code: 1, stdout: '', stderr: 'no proc' }
+        if (argv[0] === 'lsof') {
+          return {
+            code: 0,
+            stdout: `p702\nf8\nn/Users/bob/${remoteRel}\n`,
+            stderr: '',
+          }
+        }
+        return { code: 1, stdout: '', stderr: '' }
+      },
+    })
+    expect(
+      await findCodexOpenSession({
+        pid: 702,
+        on: 'mac-mini',
+        io: remoteMacIo,
+      }),
+    ).toEqual({ kind: 'rollout', path: remoteRel, sessionId: UUID_A })
+  })
+
+  test('returns pending binding for fresh pi --session-id / vela.session and live vela.gui=1 AI terminals', async () => {
+    const home = makeTempHome()
+    const io = makeIO(home)
+
+    // pi with explicit vela.session before JSONL exists -> pending with sessionId.
+    const piPendingLabel = await resolveSessionBinding({
+      terminal: makeTerminal({
+        state: 'live',
+        labels: {
+          'vela.session': `pi:id:${UUID_A}`,
+          [HERDR_GUI_LAUNCH_LABEL]: '1',
+        },
+        argv: ['pi', '--session-id', UUID_A],
+        foreground: {
+          pid: 101,
+          name: 'pi',
+          argv: ['pi', '--session-id', UUID_A],
+          cwd: '/workspace/app',
+        },
+      }),
+      io,
+    })
+    expect(piPendingLabel).toEqual({
+      kind: 'pending',
+      engine: 'pi',
+      sessionId: UUID_A,
+      reason: 'awaiting_transcript',
+    })
+
+    // pi with --session-id argv hint (no label) before file exists -> pending.
+    const piPendingArgv = await resolveSessionBinding({
+      terminal: makeTerminal({
+        state: 'live',
+        argv: ['pi', '--session-id', UUID_B],
+        foreground: {
+          pid: 102,
+          name: 'pi',
+          argv: ['pi', '--session-id', UUID_B],
+          cwd: '/workspace/app',
+        },
+      }),
+      io,
+    })
+    expect(piPendingArgv).toEqual({
+      kind: 'pending',
+      engine: 'pi',
+      sessionId: UUID_B,
+      reason: 'awaiting_transcript',
+    })
+
+    // Once the pi JSONL materializes, --session-id resolves directly to file.
+    const piDir = join(
+      home,
+      '.pi',
+      'agent',
+      'sessions',
+      encodePiCwd('/workspace/app'),
+    )
+    mkdirSync(piDir, { recursive: true })
+    const piFile = join(piDir, `2026-12-17T00-00-00_${UUID_B}.jsonl`)
+    writeFileSync(piFile, '{}\n')
+    const piBoundArgv = await resolveSessionBinding({
+      terminal: makeTerminal({
+        state: 'live',
+        argv: ['pi', '--session-id', UUID_B],
+        foreground: {
+          pid: 102,
+          name: 'pi',
+          argv: ['pi', '--session-id', UUID_B],
+          cwd: '/workspace/app',
+        },
+      }),
+      io,
+    })
+    expect(piBoundArgv).toEqual({
+      kind: 'file',
+      engine: 'pi',
+      sessionId: UUID_B,
+      path: piFile,
+      source: 'argv',
+    })
+
+    // vela.gui=1 live agy/codex returns pending until lock/FD appears.
+    const agyPending = await resolveSessionBinding({
+      terminal: makeTerminal({
+        state: 'live',
+        labels: { [HERDR_GUI_LAUNCH_LABEL]: '1' },
+        argv: ['agy'],
+        foreground: { pid: 999999, name: 'agy', argv: ['agy'], cwd: '/repo' },
+      }),
+      io,
+    })
+    expect(agyPending).toEqual({
+      kind: 'pending',
+      engine: 'agy',
+      reason: 'awaiting_transcript',
+    })
+
+    // Finished vela.gui=1 terminal or shell foreground leaves pending cleanly.
+    const finishedAgy = await resolveSessionBinding({
+      terminal: makeTerminal({
+        state: 'finished',
+        labels: { [HERDR_GUI_LAUNCH_LABEL]: '1' },
+        argv: ['agy'],
+      }),
+      io,
+    })
+    expect(finishedAgy).toEqual({
+      kind: 'unbound',
+      engine: 'agy',
+      reason: 'no_session_proof',
+    })
+    const exitedToShell = await resolveSessionBinding({
+      terminal: makeTerminal({
+        state: 'live',
+        labels: { [HERDR_GUI_LAUNCH_LABEL]: '1' },
+        argv: ['claude'],
+        foreground: { pid: 10, name: 'zsh', argv: ['-zsh'], cwd: '/repo' },
+      }),
+      io,
+    })
+    expect(exitedToShell).toEqual({
+      kind: 'unbound',
+      engine: 'shell',
+      reason: 'shell_terminal',
+    })
   })
 })
