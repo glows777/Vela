@@ -84,6 +84,8 @@ export function createHerdrBridge(): HerdrBridge {
     put: (terminal, name, dataBase64) =>
       ask({ method: 'put', terminal, name, dataBase64 }),
     readScreen: (terminal) => ask({ method: 'readScreen', terminal }),
+    diff: (terminal, options) => ask({ method: 'diff', terminal, options }),
+    openInHerdr: (terminal) => ask({ method: 'openInHerdr', terminal }),
     machineConnect: (machine) => ask({ method: 'machineConnect', machine }),
     attach(opts, onEvent) {
       const streamId = `hs-${nextStreamId++}`

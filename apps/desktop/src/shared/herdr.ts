@@ -1,5 +1,7 @@
 /** Serializable Herdr protocol types and IPC contract shared across Electron processes. */
 
+import type { SessionDiff, SessionDiffOptions } from './worktree.ts'
+
 export const HERDR_REQUEST = 'vela:herdr-request'
 export const HERDR_SNAPSHOT = 'vela:herdr-snapshot'
 export const HERDR_ATTACH_EVENT = 'vela:herdr-attach-event'
@@ -124,6 +126,7 @@ export type HerdrSnapshot = {
   /** Keyed by `machine ?? ''` so the empty string cannot collide with a machine name. */
   docs: Record<string, HerdrAppDoc>
   templates: HerdrTemplate[]
+  herdrAppAvailable: boolean
   error?: string
 }
 
@@ -297,6 +300,8 @@ export type HerdrRequest =
   | { method: 'interrupt'; terminal: string; timeout?: number }
   | { method: 'put'; terminal: string; name: string; dataBase64: string }
   | { method: 'readScreen'; terminal: string }
+  | { method: 'diff'; terminal: string; options: SessionDiffOptions }
+  | { method: 'openInHerdr'; terminal: string }
   | { method: 'machineConnect'; machine: string }
   | { method: 'attach'; streamId: string; opts: HerdrAttachOptions }
   | { method: 'detach'; streamId: string }
@@ -333,6 +338,8 @@ export interface HerdrBridge {
     dataBase64: string,
   ): Promise<HerdrPutResult>
   readScreen(terminal: string): Promise<HerdrReadResult>
+  diff(terminal: string, options: SessionDiffOptions): Promise<SessionDiff>
+  openInHerdr(terminal: string): Promise<void>
   machineConnect(machine: string): Promise<HerdrMachine>
   attach(
     opts: HerdrAttachOptions,
