@@ -1,0 +1,135 @@
+import type { Message } from '../../../shared/bridge.ts'
+
+export type TranscriptEngine = 'claude' | 'agy' | 'pi' | 'codex'
+
+export type NormalizedEngine = TranscriptEngine | 'vela' | 'shell' | 'unknown'
+
+export type TranscriptReadResult = {
+  text: string
+  first: number
+  last: number
+  lines: number
+}
+
+export type TranscriptExecResult = {
+  code: number | null
+  stdout: string
+  stderr: string
+  timedOut?: boolean
+  truncated?: boolean
+}
+
+/** Narrow I/O contract implemented by the Herdr client wiring layer. */
+export interface TranscriptIO {
+  readLines(input: {
+    on: string | null
+    path: string
+    offset: number
+    limit: number
+  }): Promise<TranscriptReadResult>
+  readLocalFile(path: string, maxBytes?: number): Promise<string | null>
+  exec(input: {
+    on: string | null
+    argv: string[]
+    cwd?: string
+    timeout?: number
+  }): Promise<TranscriptExecResult>
+  readonly homeDir: string
+  isLocal(on: string | null): boolean
+  /** Optional local override mirroring ANTIGRAVITY_APP_DATA_DIR. */
+  readonly agyDataDir?: string
+}
+
+export type BindingTerminal = {
+  address: string
+  machine: string | null
+  cwd: string
+  argv: string[]
+  foreground?: {
+    pid: number
+    name: string
+    argv: string[]
+    cwd: string
+  } | null
+  labels: Record<string, string>
+  status?: {
+    app?: string
+    state: string
+    kind?: string | null
+    msg?: string
+  } | null
+  turn: number
+}
+
+export type IndexedLine = {
+  /** 1-based line number in the source JSONL file. */
+  lineNumber: number
+  text: string
+}
+
+export type EngineParseResult = {
+  messages: Message[]
+  model?: string
+  /** 1-based lines in compact `agy` logs whose `content` was truncated. */
+  truncatedContentLines?: number[]
+}
+
+export type ParsedTranscript = {
+  messages: Message[]
+  model?: string
+  hasEarlier: boolean
+  firstLine: number
+  totalLines: number
+  nextOffset: number
+}
+
+export type FileSessionBinding = {
+  kind: 'file'
+  engine: TranscriptEngine
+  sessionId: string
+  path: string
+  fullPath?: string
+  source: 'manual' | 'label' | 'pid' | 'lock' | 'argv'
+}
+
+export type SessionBinding =
+  | FileSessionBinding
+  | {
+      kind: 'vela-rpc'
+      engine: 'vela'
+      sessionId: string
+      source: 'manual' | 'label'
+    }
+  | {
+      kind: 'unbound'
+      engine: string
+      reason: string
+    }
+
+export type ManualBinding = {
+  engine: TranscriptEngine | 'vela'
+  sessionId: string
+  path?: string
+}
+
+export type SessionCandidate = {
+  engine: TranscriptEngine
+  sessionId: string
+  path: string
+  title?: string
+  updatedAtMs?: number
+}
+
+export type ParsedApprovalOption = {
+  label: string
+  keys: string[]
+  primary?: boolean
+}
+
+export type ParsedApproval = {
+  kind: 'permission' | 'question' | 'auth'
+  mode: 'numbered' | 'confirm' | 'text-input' | 'inline-terminal'
+  title: string
+  screen: string
+  options?: ParsedApprovalOption[]
+}
