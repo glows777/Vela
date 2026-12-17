@@ -31,6 +31,7 @@ import { errorMessage } from '../errors.ts'
 import { ChangesView } from '../session/changes-view.tsx'
 import { cn } from '../ui/cn.ts'
 import { vela } from '../vela.ts'
+import { HerdrApprovalCard } from './herdr-approval.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 import {
   HerdrBindBanner,
@@ -136,6 +137,32 @@ export function HerdrChatView({
       dragCleanupRef.current?.()
     }
   }, [])
+
+  // Track the actively viewed terminal so background notifications suppress while focused on it.
+  useEffect(() => {
+    const syncActive = () => {
+      const focused =
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'visible' &&
+        document.hasFocus()
+      void vela.herdr
+        .setActiveTerminal(focused ? terminal.address : null)
+        .catch(() => {})
+    }
+    const clearActive = () => {
+      void vela.herdr.setActiveTerminal(null).catch(() => {})
+    }
+    syncActive()
+    window.addEventListener('focus', syncActive)
+    window.addEventListener('blur', clearActive)
+    document.addEventListener('visibilitychange', syncActive)
+    return () => {
+      window.removeEventListener('focus', syncActive)
+      window.removeEventListener('blur', clearActive)
+      document.removeEventListener('visibilitychange', syncActive)
+      clearActive()
+    }
+  }, [terminal.address])
 
   // Mark seen only when visibly mounted AND window is focused (once per turn per labels.md).
   useEffect(() => {
@@ -321,6 +348,20 @@ export function HerdrChatView({
       />
     ) : null)
 
+  const openTerminalDrawer = useCallback(() => {
+    setDrawer('terminal')
+  }, [])
+  const resolvedApproval =
+    approvalSlot !== undefined ? (
+      approvalSlot
+    ) : terminal.status?.state === 'blocked' ? (
+      <HerdrApprovalCard
+        terminal={terminal}
+        onExpandTerminal={isTier1 ? openTerminalDrawer : undefined}
+        hideInlineTerminal={!isTier1}
+      />
+    ) : null
+
   return (
     <div className={styles.shell} data-herdr-terminal={terminal.address}>
       <div className={styles.main}>
@@ -455,8 +496,8 @@ export function HerdrChatView({
           )}
         </div>
 
-        {approvalSlot ? (
-          <div className={styles.approvalSlot}>{approvalSlot}</div>
+        {resolvedApproval ? (
+          <div className={styles.approvalSlot}>{resolvedApproval}</div>
         ) : null}
 
         {isTier1 && isWorking ? (

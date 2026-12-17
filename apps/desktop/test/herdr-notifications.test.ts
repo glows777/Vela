@@ -1,0 +1,324 @@
+import { describe, expect, test } from 'bun:test'
+import {
+  HerdrNotificationController,
+  type HerdrNotificationPayload,
+  isHerdrAppFrontmost,
+  parseLsAppInfoName,
+} from '../src/main/herdr/notifications.ts'
+import type { HerdrSnapshot, HerdrTerminal } from '../src/shared/herdr.ts'
+
+function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
+  return {
+    address: 't1',
+    machine: null,
+    engine: 'claude',
+    name: null,
+    title: 'Fix auth bug',
+    labels: {},
+    argv: ['claude'],
+    cwd: '/workspace/app',
+    state: 'live',
+    created_ms: 1,
+    finished_ms: null,
+    pid: 100,
+    parent: null,
+    cols: 80,
+    rows: 24,
+    keep: false,
+    reason: null,
+    exit_code: null,
+    signal: null,
+    turn: 1,
+    reported: true,
+    status: { state: 'working', app: 'claude-code' },
+    status_ms: 100,
+    records: {},
+    foreground: {
+      pid: 200,
+      name: 'claude',
+      argv: ['claude'],
+      cwd: '/workspace/app',
+    },
+    first_message: null,
+    template: null,
+    identity: '',
+    ...overrides,
+  }
+}
+
+function makeSnapshot(
+  terminals: HerdrTerminal[],
+  connection: HerdrSnapshot['connection'] = 'connected',
+): HerdrSnapshot {
+  return {
+    connection,
+    socketPath: '/tmp/fake.sock',
+    version: '0.1.23',
+    coreName: 'local',
+    features: [],
+    terminals,
+    machines: [],
+    docs: {},
+    templates: [],
+    herdrAppAvailable: true,
+  }
+}
+
+describe('Herdr lsappinfo frontmost detection', () => {
+  test('parses LSDisplayName output and probes via pure argv on darwin only', async () => {
+    expect(parseLsAppInfoName('"LSDisplayName"="Herdr"\n')).toBe('Herdr')
+    expect(parseLsAppInfoName('"LSDisplayName"="Google Chrome"\n')).toBe(
+      'Google Chrome',
+    )
+    expect(parseLsAppInfoName('invalid')).toBeNull()
+
+    const calls: { file: string; args: readonly string[] }[] = []
+    const runMock = (async (file: string, args: readonly string[]) => {
+      calls.push({ file, args })
+      if (args[0] === 'front')
+        return { stdout: 'ASN:0x0-0x1ac4dc33:\n', stderr: '' }
+      return { stdout: '"LSDisplayName"="Herdr"\n', stderr: '' }
+    }) as unknown as Parameters<typeof isHerdrAppFrontmost>[1]
+
+    expect(await isHerdrAppFrontmost('darwin', runMock)).toBe(true)
+    expect(calls).toEqual([
+      { file: '/usr/bin/lsappinfo', args: ['front'] },
+      {
+        file: '/usr/bin/lsappinfo',
+        args: ['info', '-only', 'name', 'ASN:0x0-0x1ac4dc33:'],
+      },
+    ])
+
+    // Non-macOS skips lsappinfo completely.
+    const callsBeforeLinux = calls.length
+    expect(await isHerdrAppFrontmost('linux', runMock)).toBe(false)
+    expect(calls.length).toBe(callsBeforeLinux)
+
+    // Non-Herdr app returns false.
+    const chromeMock = (async (_file: string, args: readonly string[]) =>
+      args[0] === 'front'
+        ? { stdout: 'ASN:0x0-0x1234:\n', stderr: '' }
+        : {
+            stdout: '"LSDisplayName"="Google Chrome"\n',
+            stderr: '',
+          }) as unknown as Parameters<typeof isHerdrAppFrontmost>[1]
+    expect(await isHerdrAppFrontmost('darwin', chromeMock)).toBe(false)
+
+    // Failing execFile degrades cleanly to false.
+    const failingMock = (async () => {
+      throw new Error('timeout')
+    }) as unknown as Parameters<typeof isHerdrAppFrontmost>[1]
+    expect(await isHerdrAppFrontmost('darwin', failingMock)).toBe(false)
+  })
+})
+
+describe('HerdrNotificationController', () => {
+  test('never spams on initial connect or reconnect, fires once on live blocked/error transitions', async () => {
+    const shown: {
+      payload: HerdrNotificationPayload
+      onClick: () => void
+      closed: boolean
+    }[] = []
+    const navigated: string[] = []
+
+    const controller = new HerdrNotificationController({
+      present: (payload, { onClick }) => {
+        const record = { payload, onClick, closed: false }
+        shown.push(record)
+        return () => {
+          record.closed = true
+        }
+      },
+      onNavigateTerminal: (address) => navigated.push(address),
+      isWindowFocused: () => false,
+      isHerdrFrontmost: async () => false,
+      env: {},
+    })
+
+    const alreadyBlocked = makeTerminal({
+      address: 't0',
+      status: { state: 'blocked', kind: 'permission', msg: 'Old prompt' },
+      status_ms: 50,
+    })
+    const working = makeTerminal({ address: 't1' })
+
+    // Initial baseline connect: must NOT notify for already-blocked terminal.
+    controller.observeSnapshot(makeSnapshot([alreadyBlocked, working]))
+    await Bun.sleep(10)
+    expect(shown).toEqual([])
+
+    // Live transition working -> blocked fires once.
+    const nowBlocked = makeTerminal({
+      address: 't1',
+      status: { state: 'blocked', kind: 'permission', msg: 'Run bun test?' },
+      status_ms: 200,
+    })
+    controller.observeSnapshot(makeSnapshot([alreadyBlocked, nowBlocked]))
+    await Bun.sleep(10)
+    expect(shown).toHaveLength(1)
+    expect(shown[0]!.payload).toEqual({
+      address: 't1',
+      state: 'blocked',
+      title: 'Needs your input · Fix auth bug',
+      body: 'Run bun test?',
+      silent: false,
+    })
+
+    // Repeated foreground update with same status_ms/turn does NOT duplicate.
+    controller.observeSnapshot(makeSnapshot([alreadyBlocked, nowBlocked]))
+    await Bun.sleep(10)
+    expect(shown).toHaveLength(1)
+
+    // Subsequent prompt with newer status_ms fires once.
+    const nextPrompt = makeTerminal({
+      address: 't1',
+      status: { state: 'blocked', kind: 'question', msg: 'Pick target?' },
+      status_ms: 300,
+    })
+    controller.observeSnapshot(makeSnapshot([alreadyBlocked, nextPrompt]))
+    await Bun.sleep(10)
+    expect(shown).toHaveLength(2)
+    expect(shown[1]!.payload.title).toBe('Question · Fix auth bug')
+
+    // Disconnect and reconnect with the same blocked terminal does NOT re-notify.
+    controller.observeSnapshot(makeSnapshot([], 'disconnected'))
+    controller.observeSnapshot(makeSnapshot([alreadyBlocked, nextPrompt]))
+    await Bun.sleep(10)
+    expect(shown).toHaveLength(2)
+
+    // Live transition into error fires.
+    controller.observeSnapshot(
+      makeSnapshot([
+        alreadyBlocked,
+        makeTerminal({
+          address: 't1',
+          status: { state: 'error', msg: 'API 503' },
+          status_ms: 400,
+        }),
+      ]),
+    )
+    await Bun.sleep(10)
+    expect(shown).toHaveLength(3)
+    expect(shown[2]!.payload).toEqual({
+      address: 't1',
+      state: 'error',
+      title: 'Agent error · Fix auth bug',
+      body: 'API 503',
+      silent: false,
+    })
+
+    // Clicking notification navigates to the terminal address.
+    shown[2]!.onClick()
+    expect(navigated).toEqual(['t1'])
+
+    controller.dispose()
+    expect(shown[0]!.closed).toBe(true)
+    expect(shown[1]!.closed).toBe(true)
+  })
+
+  test('suppresses when Vela focuses that terminal, when Herdr.app is frontmost, or when env disables notifications', async () => {
+    const shown: HerdrNotificationPayload[] = []
+    let windowFocused = true
+    let herdrFront = false
+    let dedupEnabled = true
+    let muted = false
+
+    const controller = new HerdrNotificationController({
+      present: (payload) => {
+        shown.push(payload)
+        return undefined
+      },
+      onNavigateTerminal: () => {},
+      isWindowFocused: () => windowFocused,
+      isDedupEnabled: () => dedupEnabled,
+      isHerdrFrontmost: async () => herdrFront,
+      isMuted: () => muted,
+      env: {},
+    })
+
+    const t1 = makeTerminal({ address: 't1' })
+    const t2 = makeTerminal({ address: 't2', title: 'Other task' })
+    controller.observeSnapshot(makeSnapshot([t1, t2]))
+
+    // Focused on t1 -> t1 suppressed, t2 still notifies.
+    controller.setActiveTerminal('t1')
+    controller.observeSnapshot(
+      makeSnapshot([
+        makeTerminal({
+          address: 't1',
+          status: { state: 'blocked', msg: 'Suppressed on active' },
+          status_ms: 200,
+        }),
+        makeTerminal({
+          address: 't2',
+          title: 'Other task',
+          status: { state: 'blocked', msg: 'Allowed on inactive' },
+          status_ms: 200,
+        }),
+      ]),
+    )
+    await Bun.sleep(10)
+    expect(shown.map((p) => p.address)).toEqual(['t2'])
+
+    // Unfocused, but Herdr.app is frontmost with dedup enabled -> suppressed.
+    windowFocused = false
+    herdrFront = true
+    dedupEnabled = true
+    controller.observeSnapshot(
+      makeSnapshot([
+        makeTerminal({
+          address: 't1',
+          status: { state: 'blocked', msg: 'Suppressed by Herdr.app' },
+          status_ms: 300,
+        }),
+        t2,
+      ]),
+    )
+    await Bun.sleep(10)
+    expect(shown).toHaveLength(1)
+
+    // With dedup turned OFF, Herdr.app frontmost does NOT suppress, and muted sets silent=true.
+    dedupEnabled = false
+    muted = true
+    controller.observeSnapshot(
+      makeSnapshot([
+        makeTerminal({
+          address: 't1',
+          status: { state: 'blocked', msg: 'Allowed with dedup off' },
+          status_ms: 400,
+        }),
+        t2,
+      ]),
+    )
+    await Bun.sleep(10)
+    expect(shown).toHaveLength(2)
+    expect(shown[1]!.silent).toBe(true)
+    controller.dispose()
+
+    // Global test env suppression disables all notifications.
+    const envShown: HerdrNotificationPayload[] = []
+    const suppressed = new HerdrNotificationController({
+      present: (payload) => {
+        envShown.push(payload)
+        return undefined
+      },
+      onNavigateTerminal: () => {},
+      isWindowFocused: () => false,
+      isHerdrFrontmost: async () => false,
+      env: { VELA_DESKTOP_DISABLE_NOTIFICATIONS: '1' },
+    })
+    suppressed.observeSnapshot(makeSnapshot([t1]))
+    suppressed.observeSnapshot(
+      makeSnapshot([
+        makeTerminal({
+          address: 't1',
+          status: { state: 'blocked', msg: 'Ignored in test env' },
+          status_ms: 500,
+        }),
+      ]),
+    )
+    await Bun.sleep(10)
+    expect(envShown).toEqual([])
+    suppressed.dispose()
+  })
+})
