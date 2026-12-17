@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Refined the Desktop `EnginePicker` (full-width engine switcher, recessed search with animated clear button, auto-height list with overlay scrollbar and edge fades, model/provider columns, sliding hover/keyboard highlight, and footer summary), replaced `ThinkingSlider` with a spring-driven elastic slider, polished `Composer` and `Select` transitions, and extended restrained motion coverage across `HeaderBar`, `ChangesView`, `Calendar`, `WorkspaceHistory`, banners, and dialog alerts.
+
+### Fixed
+
+- Redact entire quoted multi-word credential values after `:` or `=` in external driver errors (including `x-api-key` headers) while preserving unquoted allowlisted status words such as `token: expired`. [#974](https://github.com/glows777/Vela/issues/974)
+- Load message previews for the idle **Quick chats → View all** list through the same quick-scoped activity lookup used by workspace history instead of showing **No messages on the current branch** on chats that have messages. [#975](https://github.com/glows777/Vela/issues/975)
+- Match uppercase non-ASCII queries case-insensitively in workspace **View all** history search, aligning with **Cmd+K** and **Quick chats → View all**. [#976](https://github.com/glows777/Vela/issues/976)
+- Keep the currently open Quick chat visible while its archive request from the sidebar or **Cmd+K** is pending instead of flashing the empty Quick chat draft before confirmation. [#981](https://github.com/glows777/Vela/issues/981)
+- Prevent the `EnginePicker` popover from overlapping the Home composer textarea at `800×600` when the Home scroll view is scrolled down.
+
 ## [0.13.4] - 2026-12-16
 
 ### Added

@@ -179,4 +179,22 @@ test('Quick chats history search keeps non-ASCII case folding before the result 
     expect(hits.map((hit) => hit.sessionId)).toEqual([quick.sessionId])
     expect(hits[0]?.preview).toContain('ÄPFEL')
   }
+
+  // Idle Quick chats activity returns the real message preview (#975).
+  const idleQuick = await workspaceActivity(
+    rt,
+    { cwd: '', query: '', titleMatches: [], quick: true },
+    [workspace],
+  )
+  expect(idleQuick.map((hit) => hit.sessionId)).toEqual([quick.sessionId])
+  expect(idleQuick[0]?.preview).toContain('Die ÄPFEL sind im Korb.')
+
+  // Workspace View all search also folds non-ASCII letter case (#976).
+  const workspaceHits = await workspaceActivity(
+    rt,
+    { cwd: workspace, query: 'ÄPFEL', titleMatches: [] },
+    [workspace],
+  )
+  expect(workspaceHits).toHaveLength(31)
+  expect(workspaceHits.every((hit) => hit.preview.includes('äpfel'))).toBe(true)
 }, 30_000)

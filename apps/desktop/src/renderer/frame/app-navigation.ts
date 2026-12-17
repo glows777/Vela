@@ -46,6 +46,7 @@ import {
 import {
   canArchiveStandaloneSession,
   findPinnedHomeWorkspace,
+  markSessionArchivePending,
   normalizeWorkspacePath,
   resolveStandaloneTargetCwd,
 } from './workspace-groups.ts'
@@ -213,6 +214,7 @@ async function archiveSidebarSession(params: {
   const { session, getActiveView, navigate, setPanel, onError } = params
   if (!canArchiveStandaloneSession(session)) return false
   const errorTarget = errorViewFor(getActiveView())
+  markSessionArchivePending(session.sessionId, true)
   try {
     const updated = await setSessionArchived(session.sessionId, true)
     if (updated?.archived !== true) return false
@@ -221,6 +223,8 @@ async function archiveSidebarSession(params: {
   } catch (cause) {
     if (!onError?.(cause)) reportPageError(errorTarget, cause)
     return false
+  } finally {
+    markSessionArchivePending(session.sessionId, false)
   }
 }
 

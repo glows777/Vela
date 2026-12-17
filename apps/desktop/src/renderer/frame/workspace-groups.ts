@@ -402,6 +402,21 @@ export function resolveStandaloneTargetCwd(
     : findPinnedHomeWorkspace(pinnedWorkspaces, homeDir)
 }
 
+const pendingArchiveIds = new Set<string>()
+
+/** Tracks standalone archive RPCs initiated by this window so the active canvas stays put until confirmed. */
+export function markSessionArchivePending(
+  sessionId: string,
+  pending: boolean,
+): void {
+  if (pending) pendingArchiveIds.add(sessionId)
+  else pendingArchiveIds.delete(sessionId)
+}
+
+export function isSessionArchivePending(sessionId: string): boolean {
+  return pendingArchiveIds.has(sessionId)
+}
+
 /** Whether a session is a non-archived standalone local chat eligible for single-session archive. */
 export function canArchiveStandaloneSession(
   session?: Session,

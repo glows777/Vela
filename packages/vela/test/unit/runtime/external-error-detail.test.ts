@@ -404,6 +404,38 @@ test('sanitizeErrorDetail preserves allowlisted status words after token:/secret
       expected:
         'Claude rejected set_model: Unknown model foo; Authorization: Bearer [redacted]',
     },
+    {
+      name: 'double-quoted multi-word credentials after colon (#974)',
+      input:
+        'Codex rejected turn/start (-32000): login failed; secret: "my pass phrase"; password: "correct horse"; api_key: "abc def"',
+      expected:
+        'Codex rejected turn/start (-32000): login failed; secret: "[redacted]"; password: "[redacted]"; api_key: "[redacted]"',
+    },
+    {
+      name: 'x-api-key and header variants with quoted multi-word values (#974)',
+      input:
+        'x-api-key: "abc def"; x-auth-token=\'one two\'; x-goog-api-key="three four"',
+      expected:
+        'x-api-key: "[redacted]"; x-auth-token=\'[redacted]\'; x-goog-api-key="[redacted]"',
+    },
+    {
+      name: 'single-quoted and equals-separated multi-word values (#974)',
+      input:
+        'secret="my pass phrase" password=\'one two three\' "api_key": "a b c" token: "foo" trailing',
+      expected:
+        'secret="[redacted]" password=\'[redacted]\' "api_key": "[redacted]" token: "[redacted]" trailing',
+    },
+    {
+      name: 'escaped and unclosed quoted multi-word values after colon (#974)',
+      input:
+        'secret: "my \\"inner\\" phrase"; password: "unterminated two words',
+      expected: 'secret: "[redacted]"; password: "[redacted]',
+    },
+    {
+      name: 'allowlisted status word stays readable unquoted while quoted is redacted (#974)',
+      input: 'token: expired; token: "expired"; secret: ""',
+      expected: 'token: expired; token: "[redacted]"; secret: ""',
+    },
   ]
 
   for (const { name, input, expected, secrets } of cases) {
@@ -448,6 +480,8 @@ test('sanitizeErrorDetail keeps existing shapes, plain prose, bounds, and linear
   sanitizeErrorDetail(`token '${'\\'.repeat(8001)}`)
   sanitizeErrorDetail(`token '${"\\'".repeat(4000)}`)
   sanitizeErrorDetail(`token "${'a'.repeat(8000)}`)
+  sanitizeErrorDetail(`secret: '${"\\'".repeat(4000)}`)
+  sanitizeErrorDetail(`x-api-key: "${'a'.repeat(8000)}`)
   sanitizeErrorDetail(`Authorization: token '${"\\'".repeat(4000)}`)
   expect(performance.now() - start).toBeLessThan(200)
 })
