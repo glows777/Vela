@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Button } from '../ui/button.tsx'
+import { Collapsible } from '../ui/collapsible.tsx'
 import { styles } from './memory-page-styles.ts'
 
 export type LintIssueItem = {
@@ -20,35 +21,39 @@ export function MemoryLintBanner({
 }) {
   const [expanded, setExpanded] = useState(false)
   if (issues.length === 0) return null
-  const visible = expanded ? issues : issues.slice(0, COLLAPSED_LIMIT)
-  const hiddenCount = issues.length - visible.length
+  const head = issues.slice(0, COLLAPSED_LIMIT)
+  const overflow = issues.slice(COLLAPSED_LIMIT)
+  const renderIssue = (issue: LintIssueItem) => (
+    <li key={issue.key}>
+      {onSelectNote ? (
+        <button type="button" onClick={() => onSelectNote(issue.name)}>
+          <code>{issue.name}</code>
+        </button>
+      ) : (
+        <code>{issue.name}</code>
+      )}
+      : {issue.message}
+    </li>
+  )
 
   return (
     <div className={styles.lintNote} role="status">
       <strong>Memory lint ({issues.length})</strong>
-      <ul className={styles.lintList}>
-        {visible.map((issue) => (
-          <li key={issue.key}>
-            {onSelectNote ? (
-              <button type="button" onClick={() => onSelectNote(issue.name)}>
-                <code>{issue.name}</code>
-              </button>
-            ) : (
-              <code>{issue.name}</code>
-            )}
-            : {issue.message}
-          </li>
-        ))}
-      </ul>
-      {hiddenCount > 0 || expanded ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={() => setExpanded((cur) => !cur)}
-        >
-          {expanded ? 'Show fewer' : `Show ${hiddenCount} more`}
-        </Button>
+      <ul className={styles.lintList}>{head.map(renderIssue)}</ul>
+      {overflow.length > 0 ? (
+        <>
+          <Collapsible open={expanded}>
+            <ul className={styles.lintList}>{overflow.map(renderIssue)}</ul>
+          </Collapsible>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => setExpanded((cur) => !cur)}
+          >
+            {expanded ? 'Show fewer' : `Show ${overflow.length} more`}
+          </Button>
+        </>
       ) : null}
     </div>
   )

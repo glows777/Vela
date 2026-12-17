@@ -9,6 +9,7 @@ import {
   useStoreSelector,
 } from '../store.ts'
 import { Button } from '../ui/button.tsx'
+import { Collapsible } from '../ui/collapsible.tsx'
 import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx'
 import { Select } from '../ui/select.tsx'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs.tsx'
@@ -260,28 +261,32 @@ export function NewProjectDialog({
                   ]}
                   onChange={setEnvironment}
                 />
-                {envError ? (
-                  <div className={styles.envErrorRow} role="alert">
-                    <span className={styles.error}>
-                      Could not load environments: {envError}
-                    </span>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      disabled={pending || envLoading}
-                      onClick={() => void loadEnvironments()}
-                    >
-                      {envLoading ? 'Retrying…' : 'Retry'}
-                    </Button>
-                  </div>
-                ) : null}
+                <Collapsible open={Boolean(envError)} animateOnMount>
+                  {envError ? (
+                    <div className={styles.envErrorRow} role="alert">
+                      <span className={styles.error}>
+                        Could not load environments: {envError}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled={pending || envLoading}
+                        onClick={() => void loadEnvironments()}
+                      >
+                        {envLoading ? 'Retrying…' : 'Retry'}
+                      </Button>
+                    </div>
+                  ) : null}
+                </Collapsible>
               </Field>
-              {error ? (
-                <p className={styles.error} role="alert">
-                  {error}
-                </p>
-              ) : null}
+              <Collapsible open={Boolean(error)} animateOnMount>
+                {error ? (
+                  <p className={styles.error} role="alert">
+                    {error}
+                  </p>
+                ) : null}
+              </Collapsible>
               <footer className={styles.actions}>
                 <DialogClose asChild>
                   <Button type="button" variant="ghost">
@@ -363,11 +368,13 @@ export function NewProjectDialog({
                   </footer>
                 </>
               )}
-              {error ? (
-                <p className={styles.error} role="alert">
-                  {error}
-                </p>
-              ) : null}
+              <Collapsible open={Boolean(error)} animateOnMount>
+                {error ? (
+                  <p className={styles.error} role="alert">
+                    {error}
+                  </p>
+                ) : null}
+              </Collapsible>
             </div>
           </TabsContent>
         </Tabs>

@@ -6,6 +6,7 @@ import type {
 import { seedComposerDraft } from '../components/composer-drafts.ts'
 import { errorMessage, refreshLocalSessions } from '../store.ts'
 import { Button } from '../ui/button.tsx'
+import { Collapsible } from '../ui/collapsible.tsx'
 import { Dialog, DialogContent } from '../ui/dialog.tsx'
 import { vela } from '../vela.ts'
 import { styles } from './branching-styles.ts'
@@ -134,7 +135,9 @@ export function ForkDialog({
               ` Changed paths: ${preview.changedPaths.join(', ')}`}
           </p>
         )}
-        {notice && <p role="alert">{notice}</p>}
+        <Collapsible open={Boolean(notice)} animateOnMount>
+          {notice ? <p role="alert">{notice}</p> : null}
+        </Collapsible>
         <Button
           disabled={
             working ||

@@ -1,4 +1,12 @@
-import { ArrowUp, FileText, Image, RotateCw, Square, X } from 'lucide-react'
+import {
+  ArrowUp,
+  FileText,
+  Image,
+  Paperclip,
+  RotateCw,
+  Square,
+  X,
+} from 'lucide-react'
 import {
   AnimatePresence,
   LayoutGroup,
@@ -20,6 +28,7 @@ import type { ComposerAttachment } from '../../shared/bridge.ts'
 import { errorMessage } from '../errors.ts'
 import { chooseDesktopFiles } from '../owner-api.ts'
 import { cn } from '../ui/cn.ts'
+import { Collapsible } from '../ui/collapsible.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import { composerDraft } from './composer-drafts.ts'
 import { styles } from './composer-styles.ts'
@@ -273,28 +282,30 @@ export function Composer({
 
   return (
     <div className={styles.wrap}>
-      {draft.rejected && canSend && (
+      <Collapsible open={Boolean(draft.rejected && canSend)} animateOnMount>
         <span role="alert" className={styles.hint}>
           Message not sent. Review the restored draft before sending again.
         </span>
-      )}
-      {commandBanner ? (
-        <div
-          className={styles.commandBanner}
-          data-error={commandBanner.isError ? 'true' : undefined}
-          role={commandBanner.isError ? 'alert' : 'status'}
-        >
-          <pre className={styles.commandBannerText}>{commandBanner.text}</pre>
-          <button
-            type="button"
-            className={styles.commandBannerClose}
-            aria-label="Dismiss command output"
-            onClick={() => setCommandBanner(null)}
+      </Collapsible>
+      <Collapsible open={Boolean(commandBanner)} animateOnMount>
+        {commandBanner ? (
+          <div
+            className={styles.commandBanner}
+            data-error={commandBanner.isError ? 'true' : undefined}
+            role={commandBanner.isError ? 'alert' : 'status'}
           >
-            <X size={13} aria-hidden="true" />
-          </button>
-        </div>
-      ) : null}
+            <pre className={styles.commandBannerText}>{commandBanner.text}</pre>
+            <button
+              type="button"
+              className={styles.commandBannerClose}
+              aria-label="Dismiss command output"
+              onClick={() => setCommandBanner(null)}
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
+          </div>
+        ) : null}
+      </Collapsible>
       <form
         ref={formRef}
         data-slash-open={slashDismissible ? 'true' : undefined}
@@ -338,6 +349,32 @@ export function Composer({
           runTextOrCommand()
         }}
       >
+        <AnimatePresence>
+          {dragOver ? (
+            <motion.div
+              key="drop-overlay"
+              aria-hidden="true"
+              className={styles.dropOverlay}
+              initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.985 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={
+                reduced
+                  ? { opacity: 0, transition: velaMotion.instant }
+                  : {
+                      opacity: 0,
+                      scale: 0.985,
+                      transition: { duration: velaMotion.duration.micro },
+                    }
+              }
+              transition={
+                reduced ? velaMotion.instant : velaMotion.spring.snappy
+              }
+            >
+              <Paperclip size={14} aria-hidden="true" />
+              <span>Drop files or images to attach</span>
+            </motion.div>
+          ) : null}
+        </AnimatePresence>
         <SlashMenu
           open={slashOpen && filteredCommands.length > 0}
           items={filteredCommands}
@@ -346,103 +383,116 @@ export function Composer({
           onSelect={selectSlashItem}
         />
         {showAttachStrip ? (
-          <ul className={styles.attachStrip} aria-label="Attachments">
-            <AnimatePresence
-              initial={false}
-              onExitComplete={() => setExitingStripKey(null)}
-            >
-              {attachments.map((att) => (
-                <motion.li
-                  key={att.id}
-                  layout={reduced ? false : 'position'}
-                  className={styles.attachChip}
-                  data-image={att.image || undefined}
-                  title={att.error || att.name}
-                  initial={reduced ? false : { opacity: 0, scale: 0.92, y: 4 }}
-                  animate={{
-                    opacity: 1,
-                    scale: 1,
-                    y: 0,
-                    pointerEvents: 'unset',
-                  }}
-                  exit={
-                    reduced || att.read === chooseDesktopFiles
-                      ? undefined
-                      : {
-                          opacity: 0,
-                          scale: 0.9,
-                          pointerEvents: 'none',
-                          transition: { duration: 0.11 },
-                        }
-                  }
-                  transition={
-                    reduced ? velaMotion.instant : velaMotion.spring.snappy
-                  }
-                >
-                  {att.image && att.ready?.dataBase64 ? (
-                    <ImageViewer
-                      key={draftKey}
-                      name={att.name}
-                      className={styles.thumbnailButton}
-                      load={async () =>
-                        `data:${att.ready?.mimeType};base64,${att.ready?.dataBase64}`
-                      }
-                    >
-                      <img
-                        className={styles.thumbnail}
-                        alt={att.name}
-                        src={`data:${att.ready.mimeType};base64,${att.ready.dataBase64}`}
-                      />
-                    </ImageViewer>
-                  ) : att.image ? (
-                    <Image size={12} aria-hidden="true" />
-                  ) : (
-                    <FileText size={12} aria-hidden="true" />
-                  )}
-                  <span className={styles.attachName}>{att.name}</span>
-                  <span
-                    className={styles.attachSize}
-                    role={att.error ? 'alert' : undefined}
+          <motion.div
+            className="overflow-hidden"
+            initial={reduced ? false : { height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1 }}
+            transition={
+              reduced
+                ? velaMotion.instant
+                : { duration: 0.2, ease: [...velaMotion.ease.out] }
+            }
+          >
+            <ul className={styles.attachStrip} aria-label="Attachments">
+              <AnimatePresence
+                initial={false}
+                onExitComplete={() => setExitingStripKey(null)}
+              >
+                {attachments.map((att) => (
+                  <motion.li
+                    key={att.id}
+                    layout={reduced ? false : 'position'}
+                    className={styles.attachChip}
+                    data-image={att.image || undefined}
+                    title={att.error || att.name}
+                    initial={
+                      reduced ? false : { opacity: 0, scale: 0.92, y: 4 }
+                    }
+                    animate={{
+                      opacity: 1,
+                      scale: 1,
+                      y: 0,
+                      pointerEvents: 'unset',
+                    }}
+                    exit={
+                      reduced || att.read === chooseDesktopFiles
+                        ? undefined
+                        : {
+                            opacity: 0,
+                            scale: 0.9,
+                            pointerEvents: 'none',
+                            transition: { duration: 0.11 },
+                          }
+                    }
+                    transition={
+                      reduced ? velaMotion.instant : velaMotion.spring.snappy
+                    }
                   >
-                    {att.error
-                      ? att.read
-                        ? 'Read failed'
-                        : att.error
-                      : att.ready
-                        ? formatAttachmentSize(att.ready.size)
-                        : 'Reading…'}
-                  </span>
-                  {att.error && att.read && (
+                    {att.image && att.ready?.dataBase64 ? (
+                      <ImageViewer
+                        key={draftKey}
+                        name={att.name}
+                        className={styles.thumbnailButton}
+                        load={async () =>
+                          `data:${att.ready?.mimeType};base64,${att.ready?.dataBase64}`
+                        }
+                      >
+                        <img
+                          className={styles.thumbnail}
+                          alt={att.name}
+                          src={`data:${att.ready.mimeType};base64,${att.ready.dataBase64}`}
+                        />
+                      </ImageViewer>
+                    ) : att.image ? (
+                      <Image size={12} aria-hidden="true" />
+                    ) : (
+                      <FileText size={12} aria-hidden="true" />
+                    )}
+                    <span className={styles.attachName}>{att.name}</span>
+                    <span
+                      className={styles.attachSize}
+                      role={att.error ? 'alert' : undefined}
+                    >
+                      {att.error
+                        ? att.read
+                          ? 'Read failed'
+                          : att.error
+                        : att.ready
+                          ? formatAttachmentSize(att.ready.size)
+                          : 'Reading…'}
+                    </span>
+                    {att.error && att.read && (
+                      <button
+                        type="button"
+                        className={styles.attachRemove}
+                        aria-label={`Retry ${att.name}`}
+                        onClick={() => draft.retry(att)}
+                      >
+                        <RotateCw size={13} aria-hidden="true" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       className={styles.attachRemove}
-                      aria-label={`Retry ${att.name}`}
-                      onClick={() => draft.retry(att)}
+                      aria-label={`Remove ${att.name}`}
+                      onClick={() => {
+                        if (
+                          !reduced &&
+                          attachments.length === 1 &&
+                          att.read !== chooseDesktopFiles
+                        ) {
+                          setExitingStripKey(draftKey)
+                        }
+                        draft.remove(att)
+                      }}
                     >
-                      <RotateCw size={13} aria-hidden="true" />
+                      <X size={11} aria-hidden="true" />
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    className={styles.attachRemove}
-                    aria-label={`Remove ${att.name}`}
-                    onClick={() => {
-                      if (
-                        !reduced &&
-                        attachments.length === 1 &&
-                        att.read !== chooseDesktopFiles
-                      ) {
-                        setExitingStripKey(draftKey)
-                      }
-                      draft.remove(att)
-                    }}
-                  >
-                    <X size={11} aria-hidden="true" />
-                  </button>
-                </motion.li>
-              ))}
-            </AnimatePresence>
-          </ul>
+                  </motion.li>
+                ))}
+              </AnimatePresence>
+            </ul>
+          </motion.div>
         ) : null}
         <textarea
           data-draft={draftKey}
@@ -592,7 +642,12 @@ export function Composer({
                       reduced ? velaMotion.instant : velaMotion.spring.snappy
                     }
                   >
-                    <ArrowUp size={16} strokeWidth={2.5} aria-hidden="true" />
+                    <ArrowUp
+                      size={16}
+                      strokeWidth={2.5}
+                      aria-hidden="true"
+                      className="transition-transform duration-[160ms] ease-vela-spring [button:not(:disabled):hover>&]:-translate-y-px"
+                    />
                   </motion.button>
                 ) : null}
               </AnimatePresence>

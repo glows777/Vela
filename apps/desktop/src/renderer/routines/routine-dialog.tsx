@@ -9,6 +9,7 @@ import { localRoutineInstant } from '../../shared/routine-time.ts'
 import { projectName } from '../format.ts'
 import { errorMessage } from '../store.ts'
 import { Button } from '../ui/button.tsx'
+import { Collapsible } from '../ui/collapsible.tsx'
 import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx'
 import { Select } from '../ui/select.tsx'
 import { vela } from '../vela.ts'
@@ -402,15 +403,17 @@ export function RoutineDialog({
                 <p className={styles.note}>No day selected means every day.</p>
               </>
             )}
-            {scheduleError ? (
-              <p
-                id="routine-schedule-error"
-                className={styles.error}
-                role="alert"
-              >
-                {scheduleError}
-              </p>
-            ) : null}
+            <Collapsible open={Boolean(scheduleError)} animateOnMount>
+              {scheduleError ? (
+                <p
+                  id="routine-schedule-error"
+                  className={styles.error}
+                  role="alert"
+                >
+                  {scheduleError}
+                </p>
+              ) : null}
+            </Collapsible>
             <p className={styles.note}>Times in {timezone}.</p>
           </fieldset>
           {editing ? (
@@ -452,11 +455,13 @@ export function RoutineDialog({
               </p>
             </div>
           )}
-          {error ? (
-            <p className={styles.error} role="alert">
-              {error}
-            </p>
-          ) : null}
+          <Collapsible open={Boolean(error)} animateOnMount>
+            {error ? (
+              <p className={styles.error} role="alert">
+                {error}
+              </p>
+            ) : null}
+          </Collapsible>
           <footer className={styles.actions}>
             <DialogClose asChild>
               <Button type="button" variant="ghost">

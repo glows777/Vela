@@ -1,13 +1,17 @@
 /** Tailwind class map for `thinking-slider.tsx`. */
 export const styles = {
   heading:
-    'flex justify-between mt-2.5 mb-[3px] text-[length:var(--vela-text-xs)] text-muted [&_strong]:text-ink [&_strong]:font-semibold',
+    'flex items-center justify-between mt-2 mb-0.5 px-0.5 text-[11px] font-medium tracking-[0.01em] text-subtle',
+  valueWrap:
+    'relative inline-flex min-w-[44px] justify-end overflow-hidden text-[length:var(--vela-text-xs)] font-semibold text-ink tabular-nums',
   fixed:
     'flex justify-between m-1 text-[length:var(--vela-text-xs)] text-muted',
   slider: 'vela-thinking-slider',
+  trackWrap: 'vela-thinking-track-wrap',
   rail: 'vela-thinking-rail',
-  screen: 'vela-thinking-screen',
   fill: 'vela-thinking-fill',
-  stops: 'vela-thinking-stops',
+  dots: 'vela-thinking-dots',
+  dot: 'vela-thinking-dot',
   thumb: 'vela-thinking-thumb',
+  stops: 'vela-thinking-stops',
 } as const

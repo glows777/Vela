@@ -17,6 +17,7 @@ export interface MacSegmentedProps<T extends string> {
   options: readonly MacSegmentedOption<T>[]
   onChange: (value: T) => void
   disabled?: boolean
+  fullWidth?: boolean
   className?: string
 }
 
@@ -27,6 +28,7 @@ export function MacSegmented<T extends string>({
   options,
   onChange,
   disabled,
+  fullWidth = false,
   className,
 }: MacSegmentedProps<T>) {
   const groupName = useId()
@@ -36,7 +38,8 @@ export function MacSegmented<T extends string>({
         role="radiogroup"
         aria-label={label}
         className={cn(
-          'inline-flex gap-[2px] rounded-control border border-line bg-surface-subtle p-[2px]',
+          'gap-[2px] rounded-[9px] border border-line bg-surface-subtle p-[2.5px]',
+          fullWidth ? 'flex w-full' : 'inline-flex',
           className,
         )}
       >
@@ -48,7 +51,8 @@ export function MacSegmented<T extends string>({
               key={option.value}
               title={option.title}
               className={cn(
-                'relative inline-flex h-[24px] items-center gap-[6px] rounded-[5px] border-0 bg-transparent px-[11px] py-0 text-[length:var(--vela-text-xs)] whitespace-nowrap cursor-default transition-[color] duration-[110ms] ease-vela-out has-[>input:focus-visible]:outline-[2.5px] has-[>input:focus-visible]:outline-solid has-[>input:focus-visible]:outline-focus-ring has-[>input:focus-visible]:outline-offset-0',
+                'relative inline-flex h-[24px] items-center justify-center gap-[6px] rounded-[6.5px] border-0 bg-transparent px-[10px] py-0 text-[length:var(--vela-text-xs)] whitespace-nowrap cursor-default transition-[color] duration-[110ms] ease-vela-out has-[>input:focus-visible]:outline-[2.5px] has-[>input:focus-visible]:outline-solid has-[>input:focus-visible]:outline-focus-ring has-[>input:focus-visible]:outline-offset-0',
+                fullWidth && 'flex-1',
                 active ? 'font-semibold text-ink' : 'font-medium text-muted',
                 !active && !isDisabled && 'hover:text-ink',
                 isDisabled && 'opacity-55',

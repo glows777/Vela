@@ -12,6 +12,7 @@ import {
   SquareTerminal,
   X,
 } from 'lucide-react'
+import { motion } from 'motion/react'
 import {
   Fragment,
   type KeyboardEvent,
@@ -495,7 +496,17 @@ export function WorkspaceHistory({
                   Loading sessions…
                 </div>
               ) : !rows.length ? (
-                <div className={styles.empty}>
+                <motion.div
+                  className={styles.empty}
+                  initial={
+                    window.matchMedia?.('(prefers-reduced-motion: reduce)')
+                      .matches
+                      ? false
+                      : { opacity: 0, y: 4 }
+                  }
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                >
                   <FolderSearch size={30} />
                   <strong>No matching sessions</strong>
                   {dateMode && (
@@ -521,7 +532,7 @@ export function WorkspaceHistory({
                       Clear filters
                     </button>
                   )}
-                </div>
+                </motion.div>
               ) : (
                 rows.map((row, i) => {
                   const { session, hit } = row
