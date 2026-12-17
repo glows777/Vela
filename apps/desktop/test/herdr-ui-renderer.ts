@@ -294,7 +294,7 @@ export async function verifyHerdrUi(
       }
 
       const bridge: Partial<DesktopBridge> = {
-        channels: async () => [{ name: 'local', label: 'Local' }],
+        channels: async () => [{ name: 'local', description: 'Local' }],
         connection: async (channel) => ({
           channel,
           connected: channel === 'local',
@@ -522,6 +522,9 @@ export async function verifyHerdrUi(
         },
       }
       window.vela = { ...window.vela, ...bridge } as DesktopBridge
+      localStorage.removeItem('vela:herdr-sidebar-collapsed')
+      localStorage.removeItem('vela:rail-width')
+      localStorage.removeItem('vela:theme')
     },
     {
       settings: initialSettings,
@@ -531,13 +534,19 @@ export async function verifyHerdrUi(
     },
   )
 
+  const pageErrors: string[] = []
+  const onPageError = (err: Error) => {
+    pageErrors.push(err.stack ?? err.message)
+  }
+  page.on('pageerror', onPageError)
+
   try {
     await page.setViewportSize({ width: 1280, height: 800 })
     await openRenderer()
 
     const sidebar = page.getByLabel('Sidebar')
     const agentsSection = sidebar.getByRole('region', { name: 'Agents' })
-    await agentsSection.waitFor()
+    await agentsSection.waitFor({ timeout: 10_000 })
 
     // 1. Unified Home Needs you badge (1 Vela + 1 Herdr = 2) and cards.
     await page
@@ -651,7 +660,9 @@ export async function verifyHerdrUi(
         exact: true,
       })
       .waitFor()
+    expect(pageErrors).toEqual([])
   } finally {
+    page.off('pageerror', onPageError)
     await script.dispose()
   }
 }
