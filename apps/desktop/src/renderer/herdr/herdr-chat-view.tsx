@@ -10,6 +10,7 @@ import {
   ExternalLink,
   GitCompareArrows,
   Layers,
+  Loader2,
   PanelLeft,
   Paperclip,
   Terminal as TerminalIcon,
@@ -42,6 +43,7 @@ import {
   HerdrBindBanner,
   HerdrLiveStatusRow,
   HerdrTranscriptBody,
+  isBindableHerdrTerminal,
   useHerdrTranscript,
 } from './herdr-transcript.tsx'
 import { TerminalPane } from './terminal-pane.tsx'
@@ -51,7 +53,7 @@ import {
   formatHerdrEngineLabel,
   HERDR_DRAWER_DEFAULT_WIDTH,
   HERDR_DRAWER_MAX_WIDTH,
-  HERDR_DRAWER_MIN_WIDTH,
+  HERDR_DRAWER_NARROW_MIN_WIDTH,
   herdrTerminalTitle,
   isPureShellTerminal,
   sanitizePutFilename,
@@ -93,6 +95,7 @@ export function HerdrChatView({
   initialNotice = null,
 }: HerdrChatViewProps) {
   const isShell = isPureShellTerminal(terminal)
+  const isBindable = isBindableHerdrTerminal(terminal)
   const isWorking = terminal.status?.state === 'working'
   const autoTranscript = useHerdrTranscript(
     terminal,
@@ -103,12 +106,18 @@ export function HerdrChatView({
       ? autoTranscript.state
       : null
   const isTier1 = Boolean(tier1Content || boundTranscript)
+  const awaitingTranscript =
+    tier1Content === undefined &&
+    isBindable &&
+    !boundTranscript &&
+    autoTranscript.loading
 
   const [drawer, setDrawer] = useState<HerdrDrawerTab | null>(initialDrawer)
   const [terminalDrawerMode, setTerminalDrawerMode] = useState<HerdrAttachMode>(
     initialDrawer === 'terminal' ? 'interactive' : 'observe',
   )
   const [drawerWidth, setDrawerWidth] = useState(HERDR_DRAWER_DEFAULT_WIDTH)
+  const [shellWidth, setShellWidth] = useState<number | undefined>(undefined)
   const [dragging, setDragging] = useState(false)
   const [recordsOpen, setRecordsOpen] = useState(false)
   const [pendingSend, setPendingSend] = useState(false)
@@ -126,12 +135,28 @@ export function HerdrChatView({
     setPendingSend(false)
   }
 
+  const shellRef = useRef<HTMLDivElement>(null)
   const dragCleanupRef = useRef<(() => void) | undefined>(undefined)
   const recordsRef = useRef<HTMLDivElement>(null)
   const seenTurnRef = useRef<string>('')
 
+  useEffect(() => {
+    const node = shellRef.current
+    if (!node) return
+    const update = () => {
+      const width = Math.round(node.getBoundingClientRect().width)
+      if (width > 0) setShellWidth(width)
+    }
+    update()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(update)
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [])
+
+  const effectiveDrawerWidth = clampHerdrDrawerWidth(drawerWidth, shellWidth)
   const effectiveDrawer: HerdrDrawerTab | null =
-    drawer === 'terminal' && !isTier1 ? null : drawer
+    drawer === 'terminal' && !isTier1 && !awaitingTranscript ? null : drawer
 
   // Close bg-tasks popover on outside click or Escape.
   useEffect(() => {
@@ -230,14 +255,16 @@ export function HerdrChatView({
     event.preventDefault()
     dragCleanupRef.current?.()
     const startX = event.clientX
-    const startWidth = drawerWidth
+    const startWidth = effectiveDrawerWidth
     setDragging(true)
 
     const onMove = (moveEvent: PointerEvent) => {
+      const containerWidth =
+        shellRef.current?.getBoundingClientRect().width || shellWidth
       setDrawerWidth(
         clampHerdrDrawerWidth(
           startWidth + (startX - moveEvent.clientX),
-          window.innerWidth,
+          containerWidth,
         ),
       )
     }
@@ -264,7 +291,14 @@ export function HerdrChatView({
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       event.preventDefault()
       const delta = event.key === 'ArrowLeft' ? 16 : -16
-      setDrawerWidth((w) => clampHerdrDrawerWidth(w + delta, window.innerWidth))
+      const containerWidth =
+        shellRef.current?.getBoundingClientRect().width || shellWidth
+      setDrawerWidth((w) =>
+        clampHerdrDrawerWidth(
+          clampHerdrDrawerWidth(w, containerWidth) + delta,
+          containerWidth,
+        ),
+      )
     } else if (event.key === 'Home') {
       event.preventDefault()
       setDrawerWidth(HERDR_DRAWER_DEFAULT_WIDTH)
@@ -401,8 +435,12 @@ export function HerdrChatView({
     ) : null
 
   return (
-    <div className={styles.shell} data-herdr-terminal={terminal.address}>
-      <div className={styles.main}>
+    <div
+      ref={shellRef}
+      className={styles.shell}
+      data-herdr-terminal={terminal.address}
+    >
+      <main className={styles.main} aria-label={title}>
         <header
           className={styles.topbar}
           data-sidebar-collapsed={sidebarCollapsed ? 'true' : undefined}
@@ -492,17 +530,19 @@ export function HerdrChatView({
             <button
               type="button"
               className={styles.toggleBtn}
+              title="Changes"
               data-active={effectiveDrawer === 'changes' ? 'true' : undefined}
               aria-pressed={effectiveDrawer === 'changes'}
               onClick={() => toggleDrawer('changes')}
             >
               <GitCompareArrows size={14} aria-hidden="true" />
-              <span>Changes</span>
+              <span className={styles.toggleLabel}>Changes</span>
             </button>
             {isTier1 ? (
               <button
                 type="button"
                 className={styles.toggleBtn}
+                title="Terminal"
                 data-active={
                   effectiveDrawer === 'terminal' ? 'true' : undefined
                 }
@@ -510,16 +550,17 @@ export function HerdrChatView({
                 onClick={() => toggleDrawer('terminal')}
               >
                 <TerminalIcon size={14} aria-hidden="true" />
-                <span>Terminal</span>
+                <span className={styles.toggleLabel}>Terminal</span>
               </button>
             ) : null}
             {herdrAppAvailable ? (
               <button
                 type="button"
                 className={styles.toggleBtn}
+                title="Open in Herdr"
                 onClick={() => void handleOpenInHerdr()}
               >
-                <span>Open in Herdr</span>
+                <span className={styles.toggleLabel}>Open in Herdr</span>
                 <ExternalLink size={13} aria-hidden="true" />
               </button>
             ) : null}
@@ -542,6 +583,11 @@ export function HerdrChatView({
               onLoadEarlier={autoTranscript.loadEarlier}
               onSelectTerminal={onSelectTerminal}
             />
+          ) : awaitingTranscript ? (
+            <div className={styles.loadingBody} role="status" aria-busy="true">
+              <Loader2 size={15} className="animate-spin" aria-hidden="true" />
+              <span>Loading transcript…</span>
+            </div>
           ) : (
             <div className={styles.tier2Body}>
               <TerminalPane address={terminal.address} defaultMode="observe" />
@@ -572,6 +618,7 @@ export function HerdrChatView({
               ) : null}
               <Composer
                 label={`Message ${title}`}
+                runningPlaceholder="Queue a follow-up message…"
                 draftKey={`herdr:${terminal.address}`}
                 running={isWorking}
                 allowAttachments
@@ -601,12 +648,12 @@ export function HerdrChatView({
             </div>
           </div>
         ) : null}
-      </div>
+      </main>
 
       {effectiveDrawer ? (
         <aside
           className={styles.drawer}
-          style={{ width: `${drawerWidth}px` }}
+          style={{ width: `${effectiveDrawerWidth}px` }}
           aria-label={
             effectiveDrawer === 'changes' ? 'Changes drawer' : 'Terminal drawer'
           }
@@ -618,9 +665,9 @@ export function HerdrChatView({
             )}
             aria-label="Resize drawer"
             aria-orientation="vertical"
-            aria-valuemin={HERDR_DRAWER_MIN_WIDTH}
+            aria-valuemin={HERDR_DRAWER_NARROW_MIN_WIDTH}
             aria-valuemax={HERDR_DRAWER_MAX_WIDTH}
-            aria-valuenow={drawerWidth}
+            aria-valuenow={effectiveDrawerWidth}
             tabIndex={0}
             onPointerDown={beginDrag}
             onKeyDown={handleResizerKeyDown}

@@ -382,9 +382,10 @@ test('buildHerdrSidebarModel groups Machine -> Space, flattens multi-pane tabs, 
   expect(herdrDependentChildCount(snapshot, 'buildbox/t10')).toBe(1)
   expect(herdrDependentChildCount(snapshot, 't1')).toBe(0)
   expect(herdrFooterSummary(snapshot)).toEqual({ liveCount: 7, hostCount: 2 })
-  expect(herdrActiveAgents(snapshot).map((t) => t.address)[0]).toBe(
-    'buildbox/t10',
-  )
+  const activeAddrs = herdrActiveAgents(snapshot).map((t) => t.address)
+  expect(activeAddrs).not.toContain('buildbox/t10')
+  expect(activeAddrs).not.toContain('t30')
+  expect(activeAddrs[0]).toBe('buildbox/t11')
 })
 
 test('buildHerdrSidebarModel handles cyclic parent pointers without infinite recursion', () => {

@@ -209,16 +209,17 @@ export function SidebarAgents({
         data-empty={model.totalLive === 0 ? 'true' : undefined}
       >
         <h2 className={sidebarStyles.label}>Agents</h2>
-        <button
-          type="button"
-          className={sidebarStyles.add}
-          aria-label="New agent"
-          title={connected ? 'New agent' : 'Connect to herdr-core to launch'}
-          disabled={!connected}
-          onClick={() => onNewAgent()}
-        >
-          <Plus size={14} aria-hidden="true" />
-        </button>
+        {connected ? (
+          <button
+            type="button"
+            className={sidebarStyles.add}
+            aria-label="New agent"
+            title="New agent"
+            onClick={() => onNewAgent()}
+          >
+            <Plus size={14} aria-hidden="true" />
+          </button>
+        ) : null}
       </div>
 
       {actionError ? (

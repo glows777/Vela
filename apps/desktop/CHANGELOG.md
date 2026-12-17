@@ -10,6 +10,10 @@
 
 - Removed standalone **Quick chat** and **Sessions / Workspace** sidebar entry points, dialogs, and Home/palette targets while leaving an empty `Agents` mount slot between **Projects** and the sidebar footer; persisted `quick` last-views now fall back to **Home**, and standalone waiting sessions are excluded from **Needs you** and menu-bar tray counts. [#989](https://github.com/glows777/Vela/issues/989)
 
+### Fixed
+
+- Fixed Herdr live-dogfooding defects across transcript tailing (avoiding `file.read` out-of-range EOF errors and returning cached transcripts immediately while tailing in the background), crisp `TerminalPane` font/Retina rendering and live theme sync, `800×600` drawer/topbar layout, non-Vela assistant sender labels, `<main>` landmark, loading state without Tier 2 xterm flash, active sidebar status dot contrast, Home agent deduplication/summary/placeholder polish, reading-spine alignment, and fast remote `pi` directory listing. [#992](https://github.com/glows777/Vela/issues/992)
+
 ## [0.13.5] - 2026-12-17
 
 ### Changed

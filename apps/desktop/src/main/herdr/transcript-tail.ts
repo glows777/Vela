@@ -11,6 +11,15 @@ import type {
 export const DEFAULT_TAIL_PAGE_SIZE = 200
 const MAX_HYDRATE_PER_READ = 50
 const MAX_EARLIER_ROUNDS = 4
+const OFFSET_OUT_OF_RANGE_RE = /offset\s+\d+:\s+the file has\s+(\d+)\s+lines/i
+
+function parseOffsetOutOfRange(error: unknown): number | null {
+  const message = error instanceof Error ? error.message : String(error)
+  const match = OFFSET_OUT_OF_RANGE_RE.exec(message)
+  if (!match?.[1]) return null
+  const count = Number.parseInt(match[1], 10)
+  return Number.isSafeInteger(count) && count >= 0 ? count : null
+}
 
 export type SplitLinesResult = {
   lines: IndexedLine[]
@@ -171,12 +180,29 @@ export function createTranscriptTailReader(input: {
       hydrated.clear()
       opened = true
 
-      const probe = await io.readLines({
-        on,
-        path: binding.path,
-        offset: 1,
-        limit: 1,
-      })
+      let probe: TranscriptReadResult
+      try {
+        probe = await io.readLines({
+          on,
+          path: binding.path,
+          offset: 1,
+          limit: 1,
+        })
+      } catch (error) {
+        if (parseOffsetOutOfRange(error) === 0) {
+          firstLine = 1
+          totalLines = 0
+          nextOffset = 1
+          return {
+            messages: [],
+            hasEarlier: false,
+            firstLine: 1,
+            totalLines: 0,
+            nextOffset: 1,
+          }
+        }
+        throw error
+      }
       totalLines = probe.lines
       if (totalLines === 0) {
         firstLine = 1
@@ -210,18 +236,77 @@ export function createTranscriptTailReader(input: {
     async tail(): Promise<ParsedTranscript> {
       if (!opened) return this.open()
       assertPathAllowed()
-      const res = await io.readLines({
-        on,
-        path: binding.path,
-        offset: nextOffset,
-        limit: pageSize,
-      })
+
+      // Real herdr-core rejects `file.read` when `offset > totalLines`. Read from
+      // `nextOffset - 1` (overlap of 1 line) so EOF refreshes succeed cleanly and
+      // file truncation/rewrites are detected in the same RPC.
+      const readOffset = Math.max(1, nextOffset - 1)
+      const readLimit = pageSize + (readOffset < nextOffset ? 1 : 0)
+      let res: TranscriptReadResult
+      try {
+        res = await io.readLines({
+          on,
+          path: binding.path,
+          offset: readOffset,
+          limit: readLimit,
+        })
+      } catch (error) {
+        const reportedLines = parseOffsetOutOfRange(error)
+        if (reportedLines === 0) {
+          lineStore.clear()
+          hydrated.clear()
+          firstLine = 1
+          totalLines = 0
+          nextOffset = 1
+          return buildSnapshot()
+        }
+        if (reportedLines !== null) {
+          return this.open()
+        }
+        throw error
+      }
+
+      if (res.lines === 0) {
+        lineStore.clear()
+        hydrated.clear()
+        firstLine = 1
+        totalLines = 0
+        nextOffset = 1
+        return buildSnapshot()
+      }
+      if (res.lines < readOffset) {
+        return this.open()
+      }
+
+      if (
+        readOffset < nextOffset &&
+        res.last === readOffset &&
+        res.lines >= nextOffset
+      ) {
+        // Overlap line alone filled the file.read byte cap while newer lines exist;
+        // read directly from nextOffset (guaranteed <= res.lines).
+        res = await io.readLines({
+          on,
+          path: binding.path,
+          offset: nextOffset,
+          limit: pageSize,
+        })
+        totalLines = res.lines
+        const split = splitCompleteLines(res, nextOffset)
+        for (const line of split.lines) {
+          lineStore.set(line.lineNumber, line.text)
+        }
+        nextOffset = split.nextOffset
+        return buildSnapshot()
+      }
+
       totalLines = res.lines
-      const split = splitCompleteLines(res, nextOffset)
+      const split = splitCompleteLines(res, readOffset)
       for (const line of split.lines) {
+        if (line.lineNumber < nextOffset) continue
         lineStore.set(line.lineNumber, line.text)
       }
-      nextOffset = split.nextOffset
+      nextOffset = Math.max(nextOffset, split.nextOffset)
       return buildSnapshot()
     },
 

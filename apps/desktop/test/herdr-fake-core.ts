@@ -416,8 +416,29 @@ export class FakeCoreConnection {
       }
       case 'terminal.read':
         return { text: 'screen text', complete: true, how: 'screen', why: null }
-      case 'file.read':
-        return { text: 'line1\nline2\n', first: 1, last: 2, lines: 2 }
+      case 'file.read': {
+        const offset =
+          typeof call.params.offset === 'number' ? call.params.offset : 1
+        const allLines = ['line1', 'line2']
+        if (offset > allLines.length) {
+          throw new FakeRpcError(
+            'invalid_params',
+            `offset ${offset}: the file has ${allLines.length} lines`,
+          )
+        }
+        const limit =
+          typeof call.params.limit === 'number'
+            ? call.params.limit
+            : allLines.length
+        const startIdx = Math.max(0, offset - 1)
+        const slice = allLines.slice(startIdx, startIdx + Math.max(0, limit))
+        return {
+          text: slice.length > 0 ? `${slice.join('\n')}\n` : '',
+          first: startIdx + 1,
+          last: startIdx + slice.length,
+          lines: allLines.length,
+        }
+      }
       case 'machine.exec':
         return {
           stdout: Buffer.from([0x61, 0x00, 0x62, 0xff, 0x00]).toString(

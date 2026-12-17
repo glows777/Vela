@@ -375,7 +375,9 @@ export function SettingsHerdr() {
               <div className={styles.cardMain}>
                 <div className="flex items-center justify-between gap-2">
                   <span className={styles.cardTitle}>
-                    Antigravity CLI (<code>hooks.json</code>)
+                    <span>
+                      Antigravity CLI (<code>hooks.json</code>)
+                    </span>
                   </span>
                   <Button
                     variant="secondary"
@@ -402,7 +404,9 @@ export function SettingsHerdr() {
               <div className={styles.cardMain}>
                 <div className="flex items-center justify-between gap-2">
                   <span className={styles.cardTitle}>
-                    Codex CLI (<code>--no-daemon</code>)
+                    <span>
+                      Codex CLI (<code>--no-daemon</code>)
+                    </span>
                   </span>
                   <Button
                     variant="secondary"

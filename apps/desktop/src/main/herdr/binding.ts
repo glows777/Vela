@@ -189,6 +189,25 @@ async function remoteFind(
     .filter(Boolean)
 }
 
+async function remoteListDir(
+  on: string,
+  relDir: string,
+  io: TranscriptIO,
+): Promise<string[]> {
+  const res = await io
+    .exec({
+      on,
+      argv: ['ls', '-1', '--', relDir],
+      timeout: FIND_TIMEOUT_SEC,
+    })
+    .catch(() => null)
+  if (res?.code !== 0) return []
+  return res.stdout
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => Boolean(line) && !line.includes('/'))
+}
+
 async function findUniqueFile(
   engine: 'pi' | 'codex',
   suffix: string,
@@ -213,6 +232,13 @@ async function findUniqueFile(
   const rel = subDir
     ? `${allowedRootRelative(engine)}/${subDir}`
     : allowedRootRelative(engine)
+  if (!isCodex && subDir) {
+    const names = await remoteListDir(on, rel, io)
+    const hits = names
+      .filter((name) => name.endsWith(suffix))
+      .map((name) => `${rel}/${name}`)
+    return hits.length === 1 ? validate(engine, hits[0]!, on, io) : null
+  }
   const glob = isCodex ? `rollout-*${suffix}` : `*${suffix}`
   const hits = await remoteFind(on, rel, depth, glob, io)
   return hits.length === 1 ? validate(engine, hits[0]!, on, io) : null

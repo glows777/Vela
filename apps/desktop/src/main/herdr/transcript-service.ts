@@ -61,6 +61,8 @@ export type HerdrTranscriptServiceOptions = {
 
 type CacheEntry = {
   bindingKey: string
+  bindingSig: string
+  manualKey: string | null
   binding: SessionBinding
   reader?: TranscriptTailReader
   prevCursor?: string
@@ -191,6 +193,7 @@ export class HerdrTranscriptService {
   private readonly manualBindings = new Map<string, ManualBinding>()
   private readonly watched = new Map<string, WatchEntry>()
   private readonly pausedAddresses = new Set<string>()
+  private readonly backgroundRefreshes = new Set<string>()
   private readonly lastEmittedSig = new Map<string, string>()
   private readonly listeners = new Set<
     (state: HerdrTranscriptState<Message>) => void
@@ -224,6 +227,26 @@ export class HerdrTranscriptService {
     address: string,
     watch = false,
   ): Promise<HerdrTranscriptState<Message>> {
+    if (!this.disposed) {
+      const terminal = this.findTerminal(address)
+      const cached = this.cache.get(address)
+      if (
+        terminal &&
+        cached &&
+        cached.binding.kind !== 'unbound' &&
+        !cached.state.error &&
+        cached.bindingSig === terminalBindingSignature(terminal) &&
+        cached.manualKey === this.manualBindingKey(address)
+      ) {
+        if (watch) {
+          this.ensureWatched(terminal, cached.binding)
+        }
+        this.touchCache(address, cached)
+        this.lastEmittedSig.set(address, stateSignature(cached.state))
+        void this.refreshCachedInBackground(address, cached.bindingKey)
+        return cached.state
+      }
+    }
     const state = await this.loadTranscript(address, watch)
     this.lastEmittedSig.set(address, stateSignature(state))
     return state
@@ -412,8 +435,46 @@ export class HerdrTranscriptService {
     this.unwatchAll()
     this.cache.clear()
     this.manualBindings.clear()
+    this.backgroundRefreshes.clear()
     this.lastEmittedSig.clear()
     this.listeners.clear()
+  }
+
+  private manualBindingKey(address: string): string | null {
+    const manual = this.manualBindings.get(address)
+    if (!manual) return null
+    return `${manual.engine}:${manual.sessionId}:${manual.path ?? ''}`
+  }
+
+  private async refreshCachedInBackground(
+    address: string,
+    expectedBindingKey: string,
+  ): Promise<void> {
+    if (this.disposed || this.backgroundRefreshes.has(address)) return
+    this.backgroundRefreshes.add(address)
+    try {
+      const terminal = this.findTerminal(address)
+      const cached = this.cache.get(address)
+      if (
+        !terminal ||
+        !cached ||
+        cached.bindingKey !== expectedBindingKey ||
+        cached.binding.kind === 'unbound'
+      ) {
+        return
+      }
+      const next = await this.loadForBinding(terminal, cached.binding)
+      if (
+        !this.disposed &&
+        this.cache.get(address)?.bindingKey === expectedBindingKey
+      ) {
+        this.emitIfChanged(next)
+      }
+    } catch {
+      // Background refresh failures are surfaced in HerdrTranscriptState.error when loaded.
+    } finally {
+      this.backgroundRefreshes.delete(address)
+    }
   }
 
   private findTerminal(address: string): HerdrTerminal | undefined {
@@ -439,32 +500,45 @@ export class HerdrTranscriptService {
   ): Promise<HerdrTranscriptState<Message>> {
     const address = terminal.address
     const key = bindingKeyOf(binding)
+    const bindingSig = terminalBindingSignature(terminal)
+    const manualKey = this.manualBindingKey(address)
     const cached = this.cache.get(address)
 
+    const save = (
+      state: HerdrTranscriptState<Message>,
+      extra?: Pick<CacheEntry, 'reader' | 'prevCursor'>,
+    ): HerdrTranscriptState<Message> => {
+      this.touchCache(address, {
+        bindingKey: key,
+        bindingSig,
+        manualKey,
+        binding,
+        ...extra,
+        state,
+      })
+      return state
+    }
+
     if (binding.kind === 'unbound') {
-      const state: HerdrTranscriptState<Message> = {
+      return save({
         terminal: address,
         binding,
         messages: [],
         hasEarlier: false,
         totalLines: 0,
-      }
-      this.touchCache(address, { bindingKey: key, binding, state })
-      return state
+      })
     }
 
     if (binding.kind === 'vela-rpc') {
       if (!this.fetchVelaMessages) {
-        const state: HerdrTranscriptState<Message> = {
+        return save({
           terminal: address,
           binding: toPublicBinding(binding),
           messages: [],
           hasEarlier: false,
           totalLines: 0,
           error: 'Vela daemon is unavailable',
-        }
-        this.touchCache(address, { bindingKey: key, binding, state })
-        return state
+        })
       }
       try {
         const page = await this.fetchVelaMessages({
@@ -472,31 +546,25 @@ export class HerdrTranscriptService {
           recent: true,
           limit: VELA_RPC_PAGE_LIMIT,
         })
-        const state: HerdrTranscriptState<Message> = {
-          terminal: address,
-          binding: toPublicBinding(binding),
-          messages: page.messages,
-          hasEarlier: Boolean(page.prevCursor),
-          totalLines: page.messages.length,
-        }
-        this.touchCache(address, {
-          bindingKey: key,
-          binding,
-          prevCursor: page.prevCursor,
-          state,
-        })
-        return state
+        return save(
+          {
+            terminal: address,
+            binding: toPublicBinding(binding),
+            messages: page.messages,
+            hasEarlier: Boolean(page.prevCursor),
+            totalLines: page.messages.length,
+          },
+          { prevCursor: page.prevCursor },
+        )
       } catch (error) {
-        const state: HerdrTranscriptState<Message> = {
+        return save({
           terminal: address,
           binding: toPublicBinding(binding),
           messages: cached?.state.messages ?? [],
           hasEarlier: cached?.state.hasEarlier ?? false,
           totalLines: cached?.state.totalLines ?? 0,
           error: error instanceof Error ? error.message : String(error),
-        }
-        this.touchCache(address, { bindingKey: key, binding, state })
-        return state
+        })
       }
     }
 
@@ -513,28 +581,30 @@ export class HerdrTranscriptService {
 
     try {
       const parsed = reuse ? await reader.tail() : await reader.open()
-      const state: HerdrTranscriptState<Message> = {
-        terminal: address,
-        binding: toPublicBinding(binding),
-        messages: parsed.messages,
-        ...(parsed.model ? { model: parsed.model } : {}),
-        hasEarlier: parsed.hasEarlier,
-        totalLines: parsed.totalLines,
-      }
-      this.touchCache(address, { bindingKey: key, binding, reader, state })
-      return state
+      return save(
+        {
+          terminal: address,
+          binding: toPublicBinding(binding),
+          messages: parsed.messages,
+          ...(parsed.model ? { model: parsed.model } : {}),
+          hasEarlier: parsed.hasEarlier,
+          totalLines: parsed.totalLines,
+        },
+        { reader },
+      )
     } catch (error) {
-      const state: HerdrTranscriptState<Message> = {
-        terminal: address,
-        binding: toPublicBinding(binding),
-        messages: cached?.state.messages ?? [],
-        ...(cached?.state.model ? { model: cached.state.model } : {}),
-        hasEarlier: cached?.state.hasEarlier ?? false,
-        totalLines: cached?.state.totalLines ?? 0,
-        error: error instanceof Error ? error.message : String(error),
-      }
-      this.touchCache(address, { bindingKey: key, binding, reader, state })
-      return state
+      return save(
+        {
+          terminal: address,
+          binding: toPublicBinding(binding),
+          messages: cached?.state.messages ?? [],
+          ...(cached?.state.model ? { model: cached.state.model } : {}),
+          hasEarlier: cached?.state.hasEarlier ?? false,
+          totalLines: cached?.state.totalLines ?? 0,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        { reader },
+      )
     }
   }
 

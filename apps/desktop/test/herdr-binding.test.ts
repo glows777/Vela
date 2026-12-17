@@ -620,4 +620,82 @@ describe('strict session binding (2A)', () => {
       { id: UUID_A, title: 'Older task' },
     ])
   })
+
+  test('resolves remote pi sessions via fast ls -1 on encoded cwd before falling back to find', async () => {
+    const home = makeTempHome()
+    const encoded = encodePiCwd('/srv/repo')
+    const seenFast: string[][] = []
+    const fastIo = makeIO(home, {
+      onExec(argv) {
+        seenFast.push(argv)
+        if (
+          argv[0] === 'ls' &&
+          argv[1] === '-1' &&
+          argv[2] === '--' &&
+          argv[3] === `.pi/agent/sessions/${encoded}`
+        ) {
+          return {
+            code: 0,
+            stdout: `2026-01-01T00-00-00_${UUID_A}.jsonl\n`,
+            stderr: '',
+          }
+        }
+        return { code: 1, stdout: '', stderr: 'unexpected' }
+      },
+    })
+    const remotePi = makeTerminal({
+      address: 'box/t9',
+      machine: 'box',
+      cwd: '/srv/repo',
+      labels: { 'alma.session': UUID_A },
+      foreground: { pid: 10, name: 'pi', argv: ['pi'], cwd: '/srv/repo' },
+      status: { app: 'pi', state: 'idle' },
+    })
+
+    const boundFast = await resolveSessionBinding({
+      terminal: remotePi,
+      io: fastIo,
+    })
+    expect(boundFast).toEqual({
+      kind: 'file',
+      engine: 'pi',
+      sessionId: UUID_A,
+      path: `.pi/agent/sessions/${encoded}/2026-01-01T00-00-00_${UUID_A}.jsonl`,
+      source: 'label',
+    })
+    expect(seenFast).toEqual([
+      ['ls', '-1', '--', `.pi/agent/sessions/${encoded}`],
+    ])
+
+    // Falls back to recursive find when encoded cwd directory does not contain the session.
+    const seenFallback: string[][] = []
+    const fallbackIo = makeIO(home, {
+      onExec(argv) {
+        seenFallback.push(argv)
+        if (argv[0] === 'ls') {
+          return { code: 1, stdout: '', stderr: 'not found' }
+        }
+        if (argv[0] === 'find') {
+          return {
+            code: 0,
+            stdout: `.pi/agent/sessions/--other--/2026-01-01T00-00-00_${UUID_A}.jsonl\n`,
+            stderr: '',
+          }
+        }
+        return { code: 1, stdout: '', stderr: '' }
+      },
+    })
+    const boundFallback = await resolveSessionBinding({
+      terminal: remotePi,
+      io: fallbackIo,
+    })
+    expect(boundFallback).toEqual({
+      kind: 'file',
+      engine: 'pi',
+      sessionId: UUID_A,
+      path: `.pi/agent/sessions/--other--/2026-01-01T00-00-00_${UUID_A}.jsonl`,
+      source: 'label',
+    })
+    expect(seenFallback.map((a) => a[0])).toEqual(['ls', 'find'])
+  })
 })

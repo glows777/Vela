@@ -31,10 +31,10 @@ export const agentSidebarStyles = {
     'group/nav-row relative flex items-center gap-[7px] w-full min-w-0 min-h-[28px] pr-[8px] pl-[10px] border-0 rounded-[8px] bg-transparent text-ink text-[length:var(--vela-text-sm)] text-left cursor-default [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)] aria-[current=page]:bg-transparent aria-[current=page]:text-on-nav-selected aria-[current=page]:font-semibold [&:hover:not([aria-current=page])]:bg-sidebar-hover [&:active:not([aria-current=page])]:bg-sidebar-selected',
   agentRowChild: 'pl-[8px]',
   dot: 'relative z-[1] flex-none size-[7px] rounded-[var(--vela-radius-round)]',
-  dot_waiting: 'bg-accent group-aria-[current=page]/nav-row:bg-on-nav-selected',
+  dot_waiting: 'bg-accent',
   dot_running:
     'bg-live-dot animate-[vela-live-pulse_var(--vela-duration-pulse)_var(--vela-ease-in-out)_infinite] motion-reduce:animate-none',
-  dot_unread: 'bg-teal group-aria-[current=page]/nav-row:bg-on-nav-selected',
+  dot_unread: 'bg-teal',
   dot_idle: 'bg-line group-aria-[current=page]/nav-row:bg-on-nav-selected-hint',
   agentTitle: 'relative z-[1] flex-1 min-w-0 truncate',
   pinIcon:

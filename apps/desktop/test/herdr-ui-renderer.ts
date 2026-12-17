@@ -548,14 +548,38 @@ export async function verifyHerdrUi(
     const agentsSection = sidebar.getByRole('region', { name: 'Agents' })
     await agentsSection.waitFor({ timeout: 10_000 })
 
-    // 1. Unified Home Needs you badge (1 Vela + 1 Herdr = 2) and cards.
+    // 1. Unified Home Needs you badge (1 Vela + 1 Herdr = 2), non-shell agent count, and deduped Active & recent.
     await page
       .getByRole('heading', { name: 'Two things need you', exact: true })
       .waitFor()
+    await page.getByText('1 project · 5 agents live', { exact: true }).waitFor()
     await page.getByText('Approve shipping the nightly build?').waitFor()
     await page.getByText('Allow running cargo test?').waitFor()
     await page
       .getByRole('heading', { name: 'Active & recent', exact: true })
+      .waitFor()
+    const activeRegion = page.getByRole('region', { name: 'Active & recent' })
+    expect(await activeRegion.getByText('Fix OAuth refresh race').count()).toBe(
+      0,
+    )
+
+    // Selecting a Herdr launcher target updates the Home composer placeholder.
+    await page.getByRole('combobox', { name: 'Project' }).click()
+    await page
+      .getByRole('option', { name: 'Claude Code · Herdr', exact: true })
+      .click()
+    await page
+      .getByRole('textbox', {
+        name: 'Start a Claude Code session…',
+        exact: true,
+      })
+      .waitFor()
+    await page.getByRole('combobox', { name: 'Project' }).click()
+    await page
+      .getByRole('option', { name: 'Vela · Local', exact: true })
+      .click()
+    await page
+      .getByRole('textbox', { name: 'Message Vela', exact: true })
       .waitFor()
 
     // 2. Sidebar grouping: local space without redundant header, remote machine, child row, Background/Shells collapsed.
@@ -590,17 +614,49 @@ export async function verifyHerdrUi(
     await shellsToggle.click()
     await agentsSection.getByRole('button', { name: /zsh/ }).waitFor()
 
-    // 3. Clicking a remote blocked agent opens HerdrChatView with Tier 1 transcript + approval card.
+    // 3. Clicking a remote blocked agent opens HerdrChatView with <main>, Claude label, Tier 1 transcript + approval card.
     await agentsSection
       .getByRole('button', { name: /Fix OAuth refresh race/ })
       .click()
+    await page
+      .getByRole('main', { name: 'Fix OAuth refresh race', exact: true })
+      .waitFor()
     await page
       .getByRole('heading', { name: 'Fix OAuth refresh race', exact: true })
       .waitFor()
     await page
       .getByText('Found concurrent refresh callers', { exact: false })
       .waitFor()
+    expect(
+      await page.evaluate(
+        () =>
+          document.querySelector('main [data-turn-header] span')?.textContent,
+      ),
+    ).toBe('Claude')
     await page.getByRole('button', { name: /1\. Yes/ }).waitFor()
+
+    // 800x600 with Changes drawer open keeps all topbar controls inside header bounds (no clipping).
+    await page.setViewportSize({ width: 800, height: 600 })
+    await page.getByRole('button', { name: 'Changes', exact: true }).click()
+    await page.getByRole('complementary', { name: 'Changes drawer' }).waitFor()
+    const topbarOverflow = await page.evaluate(() => {
+      const header = document.querySelector('main header')
+      if (!header) return 999
+      const hRect = header.getBoundingClientRect()
+      const buttons = [...header.querySelectorAll('button')]
+      return Math.max(
+        0,
+        ...buttons.map((b) =>
+          Math.ceil(b.getBoundingClientRect().right - hRect.right),
+        ),
+      )
+    })
+    expect(topbarOverflow).toBe(0)
+    await page
+      .getByRole('button', { name: 'Close drawer', exact: true })
+      .click()
+    await page.setViewportSize({ width: 1280, height: 800 })
+
     await page.getByRole('button', { name: 'Open in Herdr' }).click()
     expect(
       await page.evaluate(() => window.__herdrUiTest?.openInHerdrCalls),
