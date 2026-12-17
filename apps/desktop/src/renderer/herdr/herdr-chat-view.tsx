@@ -25,7 +25,11 @@ import {
   useState,
 } from 'react'
 import type { ComposerAttachment } from '../../shared/bridge.ts'
-import { HERDR_MAX_PUT_BYTES, type HerdrTerminal } from '../../shared/herdr.ts'
+import {
+  HERDR_MAX_PUT_BYTES,
+  type HerdrAttachMode,
+  type HerdrTerminal,
+} from '../../shared/herdr.ts'
 import { Composer } from '../components/composer.tsx'
 import { errorMessage } from '../errors.ts'
 import { ChangesView } from '../session/changes-view.tsx'
@@ -88,6 +92,8 @@ export function HerdrChatView({
   const isTier1 = Boolean(tier1Content || boundTranscript)
 
   const [drawer, setDrawer] = useState<HerdrDrawerTab | null>(null)
+  const [terminalDrawerMode, setTerminalDrawerMode] =
+    useState<HerdrAttachMode>('observe')
   const [drawerWidth, setDrawerWidth] = useState(HERDR_DRAWER_DEFAULT_WIDTH)
   const [dragging, setDragging] = useState(false)
   const [recordsOpen, setRecordsOpen] = useState(false)
@@ -97,6 +103,7 @@ export function HerdrChatView({
 
   if (trackedAddress !== terminal.address) {
     setTrackedAddress(terminal.address)
+    setTerminalDrawerMode('observe')
     setRecordsOpen(false)
     setNotice(null)
     setPendingSend(false)
@@ -192,7 +199,13 @@ export function HerdrChatView({
   }, [terminal.address, terminal.turn])
 
   const toggleDrawer = (tab: HerdrDrawerTab) => {
+    setTerminalDrawerMode('observe')
     setDrawer((current) => (current === tab ? null : tab))
+  }
+
+  const closeDrawer = () => {
+    setTerminalDrawerMode('observe')
+    setDrawer(null)
   }
 
   const beginDrag = (event: ReactPointerEvent<HTMLHRElement>) => {
@@ -348,17 +361,25 @@ export function HerdrChatView({
       />
     ) : null)
 
-  const openTerminalDrawer = useCallback(() => {
+  const openInteractiveTerminalDrawer = useCallback(() => {
+    setTerminalDrawerMode('interactive')
     setDrawer('terminal')
   }, [])
+  const terminalDrawerOpen = effectiveDrawer === 'terminal'
   const resolvedApproval =
     approvalSlot !== undefined ? (
       approvalSlot
     ) : terminal.status?.state === 'blocked' ? (
       <HerdrApprovalCard
+        key={terminal.address}
         terminal={terminal}
-        onExpandTerminal={isTier1 ? openTerminalDrawer : undefined}
-        hideInlineTerminal={!isTier1}
+        onExpandTerminal={
+          isTier1 && !terminalDrawerOpen
+            ? openInteractiveTerminalDrawer
+            : undefined
+        }
+        hideInlineTerminal={!isTier1 || terminalDrawerOpen}
+        inlineTerminalLocation={terminalDrawerOpen ? 'drawer' : 'above'}
       />
     ) : null
 
@@ -580,7 +601,7 @@ export function HerdrChatView({
               type="button"
               className={styles.drawerClose}
               aria-label="Close drawer"
-              onClick={() => setDrawer(null)}
+              onClick={closeDrawer}
             >
               <X size={14} aria-hidden="true" />
             </button>
@@ -599,7 +620,7 @@ export function HerdrChatView({
               <div className="flex flex-1 min-h-0 p-2.5">
                 <TerminalPane
                   address={terminal.address}
-                  defaultMode="observe"
+                  defaultMode={terminalDrawerMode}
                 />
               </div>
             )}

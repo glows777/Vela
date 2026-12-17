@@ -29,10 +29,12 @@ import { formatHerdrEngineLabel } from './view-helpers.ts'
 
 export type HerdrApprovalCardProps = {
   terminal: HerdrTerminal
-  /** Opens the right `Terminal` escape-hatch drawer (only present in Tier 1). */
+  /** Opens the right `Terminal` escape-hatch drawer (only present in Tier 1 when drawer is closed). */
   onExpandTerminal?: () => void
-  /** Set in Tier 2 where a full-height `TerminalPane` is already mounted above. */
+  /** Set when another `TerminalPane` is already visible (Tier 2 or open Terminal drawer). */
   hideInlineTerminal?: boolean
+  /** Describes where the active `TerminalPane` is shown when `hideInlineTerminal` is true. */
+  inlineTerminalLocation?: 'above' | 'drawer'
 }
 
 function eyebrowForKind(kind: HerdrApprovalKind): string {
@@ -45,6 +47,7 @@ export function HerdrApprovalCard({
   terminal,
   onExpandTerminal,
   hideInlineTerminal = false,
+  inlineTerminalLocation = 'above',
 }: HerdrApprovalCardProps) {
   const blocked = terminal.status?.state === 'blocked'
   const address = terminal.address
@@ -53,6 +56,7 @@ export function HerdrApprovalCard({
   const statusMs = terminal.status_ms ?? 0
   const statusKind = terminal.status?.kind ?? null
 
+  const [trackedAddress, setTrackedAddress] = useState(address)
   const [snapshot, setSnapshot] = useState<HerdrApprovalSnapshot | null>(null)
   const [loading, setLoading] = useState(false)
   const [submitting, setSubmitting] = useState(false)
@@ -60,6 +64,18 @@ export function HerdrApprovalCard({
   const [error, setError] = useState<string | null>(null)
   const [staleNotice, setStaleNotice] = useState<string | null>(null)
   const [refreshSeq, setRefreshSeq] = useState(0)
+
+  if (trackedAddress !== address) {
+    setTrackedAddress(address)
+    setSnapshot(null)
+    setLoading(blocked)
+    setSubmitting(false)
+    setReplyText('')
+    setError(null)
+    setStaleNotice(null)
+  }
+
+  const currentSnapshot = snapshot?.address === address ? snapshot : null
 
   const refresh = useCallback(() => {
     setRefreshSeq((n) => n + 1)
@@ -103,15 +119,15 @@ export function HerdrApprovalCard({
   }, [blocked, address, fetchKey])
 
   const submitAction = async (action: HerdrApprovalAction) => {
-    if (!snapshot || submitting) return
+    if (!currentSnapshot || submitting) return
     setSubmitting(true)
     setError(null)
     setStaleNotice(null)
     try {
       const result = await vela.herdr.resolveApproval({
-        terminal: address,
-        expectedForegroundPid: snapshot.foregroundPid,
-        expectedTurn: snapshot.turn,
+        terminal: currentSnapshot.address,
+        expectedForegroundPid: currentSnapshot.foregroundPid,
+        expectedTurn: currentSnapshot.turn,
         action,
       })
       if (!result.ok) {
@@ -136,7 +152,7 @@ export function HerdrApprovalCard({
   if (!blocked) return null
 
   const engineLabel = formatHerdrEngineLabel(terminal)
-  const parsed = snapshot?.parsed
+  const parsed = currentSnapshot?.parsed
 
   return (
     <section
@@ -279,7 +295,9 @@ export function HerdrApprovalCard({
             </>
           ) : hideInlineTerminal ? (
             <p className={cardStyles.reason}>
-              Respond directly in the live terminal above.
+              {inlineTerminalLocation === 'drawer'
+                ? 'Respond directly in the Terminal drawer.'
+                : 'Respond directly in the live terminal above.'}
             </p>
           ) : (
             <>
