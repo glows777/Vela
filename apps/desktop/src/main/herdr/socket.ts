@@ -1,0 +1,318 @@
+/**
+ * Official 5-level `herdr-core` socket discovery (`herdr-core/docs/security.md`),
+ * plus `VELA_HERDR_SOCKET` override/disable for tests and packaging.
+ */
+
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readSync,
+  statSync,
+} from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+
+const MAX_CONFIG_BYTES = 1024 * 1024
+const DISABLED_VALUES = new Set(['off', 'disabled', '0'])
+
+type HerdrSocketSource =
+  | 'vela-env'
+  | 'hc-env'
+  | 'config'
+  | 'runtime'
+  | 'run-user'
+  | 'state'
+
+export type HerdrSocketResolution =
+  | { kind: 'disabled' }
+  | {
+      kind: 'socket'
+      path: string
+      session: string
+      source: HerdrSocketSource
+    }
+
+export type ResolveHerdrSocketOptions = {
+  env?: Record<string, string | undefined>
+  home?: string
+  platform?: NodeJS.Platform
+  /** Overrides `/run/user/<uid>` existence probe (`null` forces absent). */
+  userRuntimeDir?: string | null
+}
+
+export type SocketErrorClassification = {
+  kind: 'missing' | 'stale' | 'error'
+  code: string | undefined
+  message: string
+}
+
+export function resolveHerdrSocket(
+  options: ResolveHerdrSocketOptions = {},
+): HerdrSocketResolution {
+  const env = options.env ?? process.env
+  const velaOverride = env.VELA_HERDR_SOCKET?.trim()
+  if (velaOverride && DISABLED_VALUES.has(velaOverride.toLowerCase())) {
+    return { kind: 'disabled' }
+  }
+
+  const session = env.HC_SESSION?.trim() || 'default'
+  if (velaOverride) {
+    return { kind: 'socket', path: velaOverride, session, source: 'vela-env' }
+  }
+
+  const hcOverride = env.HC_SOCKET?.trim()
+  if (hcOverride) {
+    return { kind: 'socket', path: hcOverride, session, source: 'hc-env' }
+  }
+
+  const platform = options.platform ?? process.platform
+  const home = options.home ?? (env.HOME || env.USERPROFILE || homedir())
+  const configBase =
+    env.XDG_CONFIG_HOME ||
+    (platform === 'win32'
+      ? env.APPDATA || join(home, 'AppData', 'Roaming')
+      : join(home, '.config'))
+  const configPath = join(configBase, 'herdr-core', 'config.toml')
+  const configured = readConfiguredSocket(configPath)
+  if (configured) {
+    return { kind: 'socket', path: configured, session, source: 'config' }
+  }
+
+  if (platform === 'win32') {
+    const account = (env.USERNAME ?? '').replace(/[^A-Za-z0-9]/g, '')
+    return {
+      kind: 'socket',
+      path: `\\\\.\\pipe\\herdr-core-${account}-${session}.sock`,
+      session,
+      source: 'state',
+    }
+  }
+
+  const xdgRuntime = env.XDG_RUNTIME_DIR?.trim()
+  if (xdgRuntime) {
+    return {
+      kind: 'socket',
+      path: join(xdgRuntime, 'herdr-core', `${session}.sock`),
+      session,
+      source: 'runtime',
+    }
+  }
+
+  const runUser = resolveUserRuntimeDir(options.userRuntimeDir)
+  if (runUser) {
+    return {
+      kind: 'socket',
+      path: join(runUser, 'herdr-core', `${session}.sock`),
+      session,
+      source: 'run-user',
+    }
+  }
+
+  const stateBase = env.XDG_STATE_HOME || join(home, '.local', 'state')
+  return {
+    kind: 'socket',
+    path: join(stateBase, 'herdr-core', session, `${session}.sock`),
+    session,
+    source: 'state',
+  }
+}
+
+function resolveUserRuntimeDir(
+  override: string | null | undefined,
+): string | null {
+  if (override !== undefined) return override
+  const uid = process.getuid?.()
+  if (uid === undefined) return null
+  const dir = `/run/user/${uid}`
+  try {
+    return statSync(dir).isDirectory() ? dir : null
+  } catch {
+    return null
+  }
+}
+
+/** Reads `config.toml` non-blockingly as a regular bounded file (never hangs on a FIFO). */
+function readConfiguredSocket(configPath: string): string | null {
+  let fd: number | undefined
+  try {
+    fd = openSync(configPath, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
+    const stat = fstatSync(fd)
+    if (!stat.isFile() || stat.size > MAX_CONFIG_BYTES) return null
+    const buf = Buffer.allocUnsafe(stat.size + 1)
+    let length = 0
+    while (length < buf.length) {
+      const read = readSync(fd, buf, length, buf.length - length, null)
+      if (read <= 0) break
+      length += read
+    }
+    if (length > stat.size) return null
+    return parseConfigSocket(buf.subarray(0, length).toString('utf8'))
+  } catch {
+    return null
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
+
+/** Extracts a top-level `socket = "..."` (or `'...'`) entry from TOML without Bun-only APIs. */
+export function parseConfigSocket(text: string): string | null {
+  const clean = text.startsWith('\uFEFF') ? text.slice(1) : text
+  let multiline: '"""' | "'''" | null = null
+  for (const rawLine of clean.split(/\r?\n/)) {
+    if (multiline !== null) {
+      multiline = advanceMultiline(rawLine, multiline)
+      continue
+    }
+    const line = rawLine.trimStart()
+    if (line === '' || line.startsWith('#')) continue
+    if (line.startsWith('[')) break
+    const match = /^socket\s*=\s*(.+)$/.exec(line)
+    if (match) {
+      const value = match[1]!
+      if (value.startsWith('"') && !value.startsWith('"""')) {
+        return parseBasicString(value)
+      }
+      if (value.startsWith("'") && !value.startsWith("'''")) {
+        return parseLiteralString(value)
+      }
+    }
+    multiline = enterMultiline(line)
+  }
+  return null
+}
+
+function enterMultiline(line: string): '"""' | "'''" | null {
+  let quote: '"' | "'" | '"""' | "'''" | null = null
+  for (let i = 0; i < line.length; ) {
+    const ch = line[i]
+    if (quote === null) {
+      if (ch === '#') break
+      if (ch === '"' || ch === "'") {
+        const triple = `${ch}${ch}${ch}` as '"""' | "'''"
+        quote = line.startsWith(triple, i) ? triple : ch
+        i += quote.length
+      } else {
+        i++
+      }
+    } else if ((quote === '"' || quote === '"""') && ch === '\\') {
+      i += 2
+    } else if (line.startsWith(quote, i)) {
+      i += quote.length
+      quote = null
+    } else {
+      i++
+    }
+  }
+  return quote === '"""' || quote === "'''" ? quote : null
+}
+
+function advanceMultiline(
+  line: string,
+  quote: '"""' | "'''",
+): '"""' | "'''" | null {
+  for (let i = 0; i < line.length; ) {
+    if (quote === '"""' && line[i] === '\\') {
+      i += 2
+    } else if (line.startsWith(quote, i)) {
+      return null
+    } else {
+      i++
+    }
+  }
+  return quote
+}
+
+function parseBasicString(value: string): string | null {
+  let out = ''
+  for (let i = 1; i < value.length; i++) {
+    const ch = value[i]!
+    if (ch === '"') {
+      const rest = value.slice(i + 1).trim()
+      if (rest !== '' && !rest.startsWith('#')) return null
+      const trimmed = out.trim()
+      return trimmed.length > 0 ? trimmed : null
+    }
+    if (ch === '\\') {
+      const esc = value[++i]
+      if (esc === undefined) return null
+      switch (esc) {
+        case '\\':
+        case '"':
+          out += esc
+          break
+        case 'n':
+          out += '\n'
+          break
+        case 'r':
+          out += '\r'
+          break
+        case 't':
+          out += '\t'
+          break
+        case 'b':
+          out += '\b'
+          break
+        case 'f':
+          out += '\f'
+          break
+        case 'u':
+        case 'U': {
+          const width = esc === 'u' ? 4 : 8
+          const hex = value.slice(i + 1, i + 1 + width)
+          if (!new RegExp(`^[0-9a-fA-F]{${width}}$`).test(hex)) return null
+          const cp = Number.parseInt(hex, 16)
+          if (cp > 0x10_ffff || (cp >= 0xd800 && cp <= 0xdfff)) return null
+          out += String.fromCodePoint(cp)
+          i += width
+          break
+        }
+        default:
+          return null
+      }
+    } else {
+      out += ch
+    }
+  }
+  return null
+}
+
+function parseLiteralString(value: string): string | null {
+  const close = value.indexOf("'", 1)
+  if (close === -1) return null
+  const rest = value.slice(close + 1).trim()
+  if (rest !== '' && !rest.startsWith('#')) return null
+  const trimmed = value.slice(1, close).trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+export function classifySocketError(
+  error: unknown,
+  socketPath: string,
+): SocketErrorClassification {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code)
+      : undefined
+  if (code === 'ENOENT') {
+    return {
+      kind: 'missing',
+      code,
+      message: `herdr-core socket not found at ${socketPath}`,
+    }
+  }
+  if (code === 'ECONNREFUSED') {
+    return {
+      kind: 'stale',
+      code,
+      message: `herdr-core socket refused connection (stale socket at ${socketPath})`,
+    }
+  }
+  const detail = error instanceof Error ? error.message : String(error)
+  return {
+    kind: 'error',
+    code,
+    message: `herdr-core connection failed (${socketPath}): ${detail}`,
+  }
+}

@@ -1,7 +1,10 @@
 // Only the launcher, display server and local build tools need host settings.
 // In particular, do not forward provider keys, sockets or profile overrides.
 export function verificationEnv(scratch: string) {
-  const env: Record<string, string> = { VELA_TEST_ROOT: scratch }
+  const env: Record<string, string> = {
+    VELA_TEST_ROOT: scratch,
+    VELA_HERDR_SOCKET: 'off',
+  }
   for (const key of [
     'PATH',
     'LANG',

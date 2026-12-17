@@ -53,6 +53,7 @@ export function isolatedEnv(
     VELA_TEST_ROOT: root,
     VELA_TEST_RUN_ID: runId,
     VELA_DIR: agentDir,
+    VELA_HERDR_SOCKET: 'off',
     HOME: home,
     USERPROFILE: home,
     TMPDIR: tmp,

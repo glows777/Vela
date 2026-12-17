@@ -1,0 +1,598 @@
+import { afterEach, describe, expect, test } from 'bun:test'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync, unlinkSync } from 'node:fs'
+import { join } from 'node:path'
+import { HerdrClient } from '../src/main/herdr/client.ts'
+import {
+  FRAME_AUTOMATIC_INPUT,
+  FRAME_DATA,
+  FRAME_FOCUS,
+  FRAME_RESIZE,
+} from '../src/main/herdr/framing.ts'
+import { HERDR_APP_DOC, type HerdrAttachHandle } from '../src/shared/herdr.ts'
+import {
+  FakeHerdrCore,
+  makeTerminalRecord,
+  waitFor,
+} from './herdr-fake-core.ts'
+
+const activeCores: FakeHerdrCore[] = []
+const activeClients: HerdrClient[] = []
+const activeDirs: string[] = []
+
+function trackCore(core: FakeHerdrCore): FakeHerdrCore {
+  activeCores.push(core)
+  return core
+}
+
+function trackClient(client: HerdrClient): HerdrClient {
+  activeClients.push(client)
+  return client
+}
+
+function makeTempDir(): string {
+  const dir = mkdtempSync('/tmp/vh-cli-')
+  activeDirs.push(dir)
+  return dir
+}
+
+afterEach(async () => {
+  for (const client of activeClients.splice(0)) client.stop()
+  for (const core of activeCores.splice(0)) await core.close()
+  for (const dir of activeDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+describe('HerdrClient', () => {
+  test('stays disabled when VELA_HERDR_SOCKET=off', async () => {
+    const client = trackClient(
+      new HerdrClient({ env: { VELA_HERDR_SOCKET: 'off' } }),
+    )
+    client.start()
+    expect(client.getSnapshot().connection).toBe('disabled')
+    expect(client.getSnapshot().socketPath).toBeNull()
+    await expect(client.get('t1')).rejects.toThrow(/disabled/)
+  })
+
+  test('reports unavailable on ENOENT and reconnects when core appears', async () => {
+    const dir = makeTempDir()
+    const socketPath = join(dir, 'late.sock')
+    const client = trackClient(
+      new HerdrClient({ socketPath, reconnectBaseMs: 25, reconnectMaxMs: 50 }),
+    )
+    client.start()
+    await waitFor(
+      () => client.getSnapshot().connection === 'unavailable',
+      2000,
+      'unavailable state',
+    )
+
+    const core = trackCore(new FakeHerdrCore({ socketPath }))
+    await core.listen()
+    await waitFor(
+      () => client.getSnapshot().connection === 'connected',
+      2000,
+      'reconnect after socket appears',
+    )
+  })
+
+  test('reports disconnected on stale ECONNREFUSED socket and recovers', async () => {
+    const dir = makeTempDir()
+    const socketPath = join(dir, 'stale.sock')
+    const created = spawnSync('python3', [
+      '-c',
+      'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(1); s.close()',
+      socketPath,
+    ])
+    expect(created.status).toBe(0)
+
+    const client = trackClient(
+      new HerdrClient({ socketPath, reconnectBaseMs: 25, reconnectMaxMs: 50 }),
+    )
+    client.start()
+    await waitFor(
+      () =>
+        client.getSnapshot().connection === 'disconnected' &&
+        (client.getSnapshot().error ?? '').includes('stale'),
+      2000,
+      'stale socket detection',
+    )
+
+    unlinkSync(socketPath)
+    const core = trackCore(new FakeHerdrCore({ socketPath }))
+    await core.listen()
+    await waitFor(
+      () => client.getSnapshot().connection === 'connected',
+      2000,
+      'recovery after replacing stale socket',
+    )
+  })
+
+  test('subscribes unfiltered, loads local + prefixed remote docs, and refetches on doc event', async () => {
+    const core = trackCore(new FakeHerdrCore())
+    core.seq = 10
+    core.terminals.set(
+      't1',
+      makeTerminalRecord('t1', {
+        status: { app: 'claude-code', state: 'idle' },
+        turn: 2,
+      }),
+    )
+    core.terminals.set(
+      'rohan/t9x',
+      makeTerminalRecord('rohan/t9x', {
+        status: { app: 'antigravity', state: 'working' },
+      }),
+    )
+    core.machines = [
+      {
+        name: 'rohan',
+        target: 'rohan.local',
+        id: 'm1',
+        host: 'rohan',
+        version: '0.1.23',
+        state: 'connected',
+      },
+      {
+        name: 'offline-box',
+        target: 'off.local',
+        id: 'm2',
+        host: 'off',
+        version: '0.1.23',
+        state: 'unreachable',
+      },
+    ]
+    core.templates = [
+      {
+        name: 'claude',
+        description: 'Claude Code',
+        command: 'claude',
+        error: null,
+      },
+    ]
+    core.docs.set('', {
+      version: 1,
+      value: {
+        spaces: [
+          {
+            id: 's1',
+            name: 'Local',
+            folder: '/repo',
+            tabs: [
+              {
+                id: 'tab1',
+                name: 'Main',
+                root: { content: { terminal: 't1' } },
+              },
+            ],
+          },
+        ],
+      },
+    })
+    core.docs.set('rohan', {
+      version: 3,
+      value: {
+        spaces: [
+          {
+            id: 'rs1',
+            name: 'Remote',
+            folder: '/srv/app',
+            tabs: [
+              {
+                id: 'rt1',
+                name: 'Split',
+                root: {
+                  type: 'row',
+                  children: [
+                    { content: { terminal: 't9x' } },
+                    { content: { terminal: 'rohan/t9x' } },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      },
+    })
+    await core.listen()
+
+    const client = trackClient(new HerdrClient({ socketPath: core.socketPath }))
+    client.start()
+    await waitFor(
+      () =>
+        client.getSnapshot().docs['']?.version === 1 &&
+        client.getSnapshot().docs.rohan?.version === 3,
+      2000,
+      'initial docs loaded',
+    )
+
+    const subCall = core.calls.find((c) => c.method === 'events.subscribe')
+    expect(subCall?.params).toEqual({})
+    // Subscribed before requesting docs.
+    const subIdx = core.calls.findIndex((c) => c.method === 'events.subscribe')
+    const firstDocIdx = core.calls.findIndex((c) => c.method === 'doc.get')
+    expect(subIdx).toBeGreaterThan(0)
+    expect(firstDocIdx).toBeGreaterThan(subIdx)
+    // Never queries doc.get on unreachable machines.
+    expect(
+      core.calls.some(
+        (c) => c.method === 'doc.get' && c.params.on === 'offline-box',
+      ),
+    ).toBe(false)
+
+    const snap = client.getSnapshot()
+    expect(snap.version).toBe('0.1.23')
+    expect(snap.coreName).toBe('test-core')
+    expect(snap.templates).toHaveLength(1)
+    expect(snap.terminals.find((t) => t.address === 't1')?.engine).toBe(
+      'claude',
+    )
+    expect(snap.terminals.find((t) => t.address === 'rohan/t9x')?.engine).toBe(
+      'agy',
+    )
+    expect(snap.terminals.find((t) => t.address === 'rohan/t9x')?.machine).toBe(
+      'rohan',
+    )
+    expect(snap.docs.rohan?.spaces[0]?.tabs[0]?.terminals).toEqual([
+      'rohan/t9x',
+    ])
+
+    // Remote doc event triggers refetch of only that machine's doc.
+    const localReadsBefore = core.calls.filter(
+      (c) => c.method === 'doc.get' && c.params.on === undefined,
+    ).length
+    core.docs.set('rohan', { version: 4, value: { spaces: [] } })
+    core.latestConnection().sendEvent({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: {
+        seq: 11,
+        type: 'doc',
+        machine: 'rohan',
+        data: { name: HERDR_APP_DOC, version: 4 },
+      },
+    })
+    await waitFor(
+      () => client.getSnapshot().docs.rohan?.version === 4,
+      2000,
+      'remote doc refetch',
+    )
+    const localReadsAfter = core.calls.filter(
+      (c) => c.method === 'doc.get' && c.params.on === undefined,
+    ).length
+    expect(localReadsAfter).toBe(localReadsBefore)
+  })
+
+  test('applies all terminal events and filters seq <= missed.seq', async () => {
+    const core = trackCore(new FakeHerdrCore())
+    core.seq = 5
+    await core.listen()
+
+    const client = trackClient(new HerdrClient({ socketPath: core.socketPath }))
+    client.start()
+    await waitFor(() => client.getSnapshot().connection === 'connected')
+    const conn = core.latestConnection()
+
+    const sendEv = (
+      seq: number,
+      type: string,
+      terminal: string,
+      data: unknown,
+    ) =>
+      conn.sendEvent({
+        jsonrpc: '2.0',
+        method: 'event',
+        params: { seq, type, terminal, data },
+      })
+
+    // Stale event at seq <= 5 is ignored.
+    sendEv(5, 'created', 'stale', makeTerminalRecord('stale'))
+    sendEv(6, 'created', 't1', makeTerminalRecord('t1'))
+    sendEv(7, 'keep', 't1', { keep: true })
+    sendEv(8, 'title', 't1', { title: 'Building' })
+    sendEv(9, 'size', 't1', { cols: 140, rows: 50 })
+    sendEv(10, 'labels', 't1', { labels: { 'herdr.pinned': '1' } })
+    sendEv(11, 'status', 't1', {
+      status: { state: 'working', app: 'claude-code', progress: 40 },
+      records: { r1: { state: 'working' } },
+      reported: true,
+      status_ms: 1234,
+    })
+    // Omitting status_ms preserves last known timestamp.
+    sendEv(12, 'status', 't1', {
+      status: { state: 'idle', app: 'claude-code' },
+    })
+    sendEv(13, 'turn', 't1', { turn: 4, state: 'idle' })
+    sendEv(14, 'foreground', 't1', {
+      pid: 42,
+      name: 'claude',
+      argv: ['claude'],
+      cwd: '/repo',
+    })
+    sendEv(15, 'foreground', 't1', null)
+    sendEv(16, 'lost', 't1', {
+      reason: 'signaled',
+      exit_code: null,
+      signal: 9,
+      finished_ms: null,
+    })
+
+    await waitFor(
+      () =>
+        client.getSnapshot().terminals.find((t) => t.address === 't1')
+          ?.reason === 'signaled',
+    )
+    const t1 = client.getSnapshot().terminals.find((t) => t.address === 't1')!
+    expect(
+      client.getSnapshot().terminals.some((t) => t.address === 'stale'),
+    ).toBe(false)
+    expect(t1.state).toBe('live')
+    expect(t1.pid).toBeNull()
+    expect(t1.foreground).toBeNull()
+    expect(t1.keep).toBe(true)
+    expect(t1.title).toBe('Building')
+    expect(t1.cols).toBe(140)
+    expect(t1.rows).toBe(50)
+    expect(t1.labels).toEqual({ 'herdr.pinned': '1' })
+    expect(t1.status_ms).toBe(1234)
+    expect(t1.turn).toBe(4)
+
+    sendEv(17, 'restarted', 't1', makeTerminalRecord('t1', { pid: 999 }))
+    sendEv(18, 'finished', 't1', {
+      reason: 'exited',
+      exit_code: 0,
+      signal: null,
+      finished_ms: 9999,
+    })
+    sendEv(19, 'removed', 't1', {})
+    await waitFor(() => client.getSnapshot().terminals.length === 0)
+
+    // `missed` replaces snapshot, drops seq <= missed.seq, applies seq > missed.seq, refetches docs.
+    core.docs.set('', { version: 9, value: { spaces: [] } })
+    conn.sendEvent({
+      jsonrpc: '2.0',
+      method: 'missed',
+      params: {
+        seq: 50,
+        terminals: [makeTerminalRecord('t2', { title: 'Fresh' })],
+      },
+    })
+    sendEv(50, 'title', 't2', { title: 'Dropped-Equal' })
+    sendEv(49, 'title', 't2', { title: 'Dropped-Old' })
+    sendEv(51, 'title', 't2', { title: 'Kept-New' })
+    await waitFor(
+      () =>
+        client.getSnapshot().terminals.find((t) => t.address === 't2')
+          ?.title === 'Kept-New' &&
+        client.getSnapshot().docs['']?.version === 9,
+    )
+  })
+
+  test('replenishes CREDIT on event stream past 256 KiB window without stalling', async () => {
+    const core = trackCore(new FakeHerdrCore({ initialCredit: 256 * 1024 }))
+    core.terminals.set('t1', makeTerminalRecord('t1'))
+    await core.listen()
+
+    const client = trackClient(
+      new HerdrClient({
+        socketPath: core.socketPath,
+        eventCreditThresholdBytes: 32 * 1024,
+      }),
+    )
+    client.start()
+    await waitFor(() => client.getSnapshot().connection === 'connected')
+    const conn = core.latestConnection()
+
+    // Send 80 events × 4 KiB title = ~320 KiB (> 256 KiB initial credit).
+    const pad = 'x'.repeat(4096)
+    for (let i = 1; i <= 80; i++) {
+      conn.sendEvent({
+        jsonrpc: '2.0',
+        method: 'event',
+        params: {
+          seq: i,
+          type: 'title',
+          terminal: 't1',
+          data: { title: `${i}:${pad}` },
+        },
+      })
+    }
+    await waitFor(
+      () =>
+        client
+          .getSnapshot()
+          .terminals.find((t) => t.address === 't1')
+          ?.title.startsWith('80:') === true,
+      3000,
+      'all 80 large events delivered',
+    )
+    expect(
+      conn.creditByChannel.get(conn.eventChannel!) ?? 0,
+    ).toBeGreaterThanOrEqual(64 * 1024)
+  })
+
+  test('heartbeat watchdog keeps alive on heartbeat and reconnects when silent', async () => {
+    const core = trackCore(new FakeHerdrCore())
+    await core.listen()
+
+    const client = trackClient(
+      new HerdrClient({
+        socketPath: core.socketPath,
+        heartbeatTimeoutMs: 80,
+        reconnectBaseMs: 20,
+        reconnectMaxMs: 40,
+      }),
+    )
+    client.start()
+    await waitFor(() => client.getSnapshot().connection === 'connected')
+    const first = core.latestConnection()
+
+    // Send 3 heartbeats 35ms apart (> 80ms total) and verify same connection stays open.
+    for (let i = 0; i < 3; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 35))
+      first.sendEvent({
+        jsonrpc: '2.0',
+        method: 'heartbeat',
+        params: { seq: 0 },
+      })
+    }
+    expect(core.latestConnection()).toBe(first)
+
+    // Stop sending heartbeats -> disconnects and reconnects on a new connection.
+    await waitFor(
+      () => core.connections.size === 1 && core.latestConnection() !== first,
+      2000,
+      'watchdog reconnect',
+    )
+  })
+
+  test('handles attach early paint, coalescing, manual ack CREDIT, control frames, and AUTOMATIC_INPUT fallback', async () => {
+    const core = trackCore(
+      new FakeHerdrCore({
+        features: ['automatic_input', 'resize_notifications'],
+        attachAutomaticInput: true,
+        attachEarlyPaint: 'EARLY:',
+      }),
+    )
+    core.terminals.set('t1', makeTerminalRecord('t1'))
+    await core.listen()
+
+    const client = trackClient(
+      new HerdrClient({
+        socketPath: core.socketPath,
+        attachFlushMs: 30,
+        attachMaxBytes: 64,
+      }),
+    )
+    client.start()
+    await waitFor(() => client.getSnapshot().connection === 'connected')
+
+    const dec = new TextDecoder()
+    const chunks: string[] = []
+    const resizes: Array<[number, number]> = []
+    const modes: Array<[string, number | undefined, number | undefined]> = []
+    let handleBoundDuringEarly = false
+    let handle: HerdrAttachHandle | undefined
+
+    handle = await client.attach(
+      {
+        terminal: 't1',
+        cols: 80,
+        rows: 24,
+        observe: true,
+        resizeNotifications: true,
+      },
+      {
+        onData: (data) => {
+          if (chunks.length === 0) handleBoundDuringEarly = handle !== undefined
+          chunks.push(dec.decode(data))
+        },
+        onResize: (c, r) => resizes.push([c, r]),
+        onMode: (m, c, r) => modes.push([m, c, r]),
+      },
+    )
+    expect(handle.automaticInput).toBe(true)
+    expect(handle.resizeNotifications).toBe(true)
+
+    await waitFor(() => chunks.length === 1)
+    expect(chunks).toEqual(['EARLY:'])
+    expect(handleBoundDuringEarly).toBe(true)
+
+    // Locate attach channel (the one that isn't eventChannel).
+    const conn = core.latestConnection()
+    const attachCh = [...conn.streams.keys()].find(
+      (c) => c !== conn.eventChannel,
+    )!
+
+    // Wait past quiet gap -> next chunk arrives immediately, rapid followers coalesce.
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    conn.sendStreamData(attachCh, 'A')
+    await waitFor(() => chunks.length === 2)
+    conn.sendStreamData(attachCh, 'B')
+    conn.sendStreamData(attachCh, 'C')
+    await waitFor(() => chunks.length === 3)
+    expect(chunks).toEqual(['EARLY:', 'A', 'BC'])
+
+    // No CREDIT sent until caller calls ack().
+    expect(conn.creditByChannel.get(attachCh) ?? 0).toBe(0)
+    handle.ack(9)
+    await waitFor(() => conn.creditByChannel.get(attachCh) === 9)
+
+    // Control frames: resize, focus, automatic input vs regular data.
+    handle.resize(100, 30)
+    handle.focus(true)
+    handle.write('auto', true)
+    handle.write('human', false)
+    await waitFor(
+      () => conn.frames.filter((f) => f.channel === attachCh).length >= 5,
+    )
+    const sent = conn.frames.filter((f) => f.channel === attachCh)
+    expect(sent.some((f) => f.kind === FRAME_RESIZE)).toBe(true)
+    expect(sent.some((f) => f.kind === FRAME_FOCUS && f.payload[0] === 1)).toBe(
+      true,
+    )
+    expect(
+      sent.some(
+        (f) =>
+          f.kind === FRAME_AUTOMATIC_INPUT && dec.decode(f.payload) === 'auto',
+      ),
+    ).toBe(true)
+    expect(
+      sent.some(
+        (f) => f.kind === FRAME_DATA && dec.decode(f.payload) === 'human',
+      ),
+    ).toBe(true)
+
+    // Incoming RESIZE and SIZE_CONTROL flush before firing.
+    conn.sendResize(attachCh, 110, 35)
+    conn.sendSizeControl(attachCh, 110, 35, true)
+    await waitFor(() => resizes.length === 1 && modes.length === 1)
+    expect(resizes).toEqual([[110, 35]])
+    expect(modes).toEqual([['interactive', 110, 35]])
+
+    await handle.close()
+
+    // Fallback when attach reply disables automatic_input even though hello advertised it.
+    core.attachAutomaticInput = false
+    core.attachEarlyPaint = undefined
+    const h2 = await client.attach(
+      { terminal: 't1', cols: 80, rows: 24 },
+      { onData: () => {} },
+    )
+    expect(h2.automaticInput).toBe(false)
+    const ch2 = [...conn.streams.keys()].find(
+      (c) => c !== conn.eventChannel && c !== attachCh,
+    )!
+    h2.write('fallback', true)
+    await waitFor(() => conn.frames.some((f) => f.channel === ch2))
+    const f2 = conn.frames.find((f) => f.channel === ch2)!
+    expect(f2.kind).toBe(FRAME_DATA)
+    expect(dec.decode(f2.payload)).toBe('fallback')
+    await h2.close()
+
+    // Fallback when hello omits automatic_input even if attach reply returns true.
+    client.stop()
+    const coreNoFeat = trackCore(
+      new FakeHerdrCore({ features: [], attachAutomaticInput: true }),
+    )
+    coreNoFeat.terminals.set('t1', makeTerminalRecord('t1'))
+    await coreNoFeat.listen()
+    const c2 = trackClient(
+      new HerdrClient({ socketPath: coreNoFeat.socketPath }),
+    )
+    c2.start()
+    await waitFor(() => c2.getSnapshot().connection === 'connected')
+    const h3 = await c2.attach(
+      { terminal: 't1', cols: 80, rows: 24 },
+      { onData: () => {} },
+    )
+    expect(h3.automaticInput).toBe(false)
+    const conn3 = coreNoFeat.latestConnection()
+    const ch3 = [...conn3.streams.keys()].find((c) => c !== conn3.eventChannel)!
+    h3.write('fallback2', true)
+    await waitFor(() => conn3.frames.some((f) => f.channel === ch3))
+    expect(conn3.frames.find((f) => f.channel === ch3)!.kind).toBe(FRAME_DATA)
+    await h3.close()
+  })
+})

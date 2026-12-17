@@ -18,6 +18,7 @@ import {
 import { EVENT, type ThemePreference } from '../shared/bridge.ts'
 import { configureAppIdentity, resolveAppIconPath } from './app-identity.ts'
 import { installDefaultContextMenu } from './context-menu.ts'
+import { type HerdrIpcController, setupHerdrIpc } from './herdr/ipc.ts'
 import { type DesktopHostController, startHost } from './host.ts'
 import { loadPreferences, savePreferences } from './preferences.ts'
 import { createShutdownController } from './shutdown.ts'
@@ -56,13 +57,25 @@ const mainDir = path.dirname(fileURLToPath(import.meta.url))
 let updates: ReturnType<typeof setupUpdates> | undefined
 let switching = false
 let hostController: DesktopHostController | undefined
+let herdrController: HerdrIpcController | undefined
+const syncHerdrVisibility = () => {
+  herdrController?.notifyWindowVisibility(
+    BrowserWindow.getAllWindows().some(
+      (win) => !win.isDestroyed() && win.isVisible(),
+    ),
+  )
+}
 /** The pre-listen trace is what the verification scripts read; keep the wording stable. */
 const trace = (message: string) => {
   if (process.env.VELA_DESKTOP_TRACE === '1') console.log(message)
 }
 const shutdown = createShutdownController({
   // Nothing was hosted yet (startup failed, or the app is still starting): nothing to stop.
-  beforeQuit: async () => (hostController ? hostController.beforeQuit() : true),
+  beforeQuit: async () => {
+    const ok = hostController ? await hostController.beforeQuit() : true
+    if (ok) herdrController?.dispose()
+    return ok
+  },
   quit: () => app.quit(),
   schedule: (task) => setImmediate(task),
   log: trace,
@@ -207,14 +220,19 @@ const createWindow = (
   window.on('show', () => {
     windowHider.cancel(window)
     hostController?.notifyWindowVisibilityChanged()
+    syncHerdrVisibility()
   })
-  window.on('hide', () => hostController?.notifyWindowVisibilityChanged())
+  window.on('hide', () => {
+    hostController?.notifyWindowVisibilityChanged()
+    syncHerdrVisibility()
+  })
   window.on('closed', () => {
     windowHider.cancel(window)
     if (boundsSaveTimer) {
       clearTimeout(boundsSaveTimer)
       boundsSaveTimer = undefined
     }
+    syncHerdrVisibility()
   })
 
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -297,11 +315,13 @@ async function startDesktop() {
     hostReady: !hostError,
     agentDir: hostController?.agentDir,
     async quit() {
+      herdrController?.dispose()
       await hostController?.dispose()
       switching = true
       setImmediate(() => app.quit())
     },
   })
+  herdrController = setupHerdrIpc()
   createWindow(hostError, hostController?.initialTheme())
   configureAppIdentity({
     onCheckUpdates: () => updates?.request(),
