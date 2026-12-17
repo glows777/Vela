@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-17
+
 ### Changed
 
 - New Herdr AI agents (`claude`, `agy`, `codex`, `pi`, and local `vela`) now open directly into pure GUI chat on Frame 0 with launch-time session pre-binding, strict Codex `--no-daemon` PID-to-FD auto-binding, optimistic launch/sent user messages, calm empty states with auto-focused composer on blank chats, and `pi · Herdr` in the Home launcher.
