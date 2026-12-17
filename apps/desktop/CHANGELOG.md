@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-17
+
 ### Added
 
 - Wired the live Herdr **Agents** sidebar (Machine → Space grouping with hover `+`, pinned sorting, child tree indentation, `herdr.seen` unread dots, default-collapsed **Background** and **Shells** buckets, native right-click context menu, and footer status row), the warm **New agent** launch modal, unified **Home** Needs you + Active & recent + launcher integration, **⌘K** `Agents` group and commands, `HerdrChatView` routing, and desktop notification click navigation. [#989](https://github.com/glows777/Vela/issues/989)
