@@ -1,0 +1,541 @@
+/**
+ * Main view for a Herdr terminal (Tier 2 default with full-height `TerminalPane`,
+ * ready for Slice 4 `tier1Content` and Slice 5 `approvalSlot`).
+ * Includes the 52px borderless topbar (zero red controls per C1), mutually-exclusive
+ * resizable `Changes`/`Terminal` right drawer, `Composer` wired to `terminal.send` /
+ * `terminal.put` / `terminal.interrupt`, and visibility/focus-gated `herdr.seen`.
+ */
+
+import {
+  ExternalLink,
+  GitCompareArrows,
+  Layers,
+  Paperclip,
+  Terminal as TerminalIcon,
+  X,
+} from 'lucide-react'
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
+import type { ComposerAttachment } from '../../shared/bridge.ts'
+import { HERDR_MAX_PUT_BYTES, type HerdrTerminal } from '../../shared/herdr.ts'
+import { Composer } from '../components/composer.tsx'
+import { errorMessage } from '../errors.ts'
+import { ChangesView } from '../session/changes-view.tsx'
+import { cn } from '../ui/cn.ts'
+import { vela } from '../vela.ts'
+import { chatStyles as styles } from './herdr-chat-styles.ts'
+import { TerminalPane } from './terminal-pane.tsx'
+import {
+  clampHerdrDrawerWidth,
+  formatHerdrCwd,
+  formatHerdrEngineLabel,
+  HERDR_DRAWER_DEFAULT_WIDTH,
+  HERDR_DRAWER_MAX_WIDTH,
+  HERDR_DRAWER_MIN_WIDTH,
+  herdrTerminalTitle,
+  isPureShellTerminal,
+  sanitizePutFilename,
+} from './view-helpers.ts'
+
+export type HerdrDrawerTab = 'changes' | 'terminal'
+
+export type HerdrChatViewProps = {
+  terminal: HerdrTerminal
+  herdrAppAvailable: boolean
+  /** Tier 1 structured conversation content (Slice 4). When omitted, renders Tier 2 full-height terminal. */
+  tier1Content?: ReactNode
+  /** Blocked-state `ApprovalCard` slot (Slice 5). */
+  approvalSlot?: ReactNode
+  /** Optional top banner slot (e.g. `Bind transcript` in Slice 4). */
+  bannerSlot?: ReactNode
+}
+
+export function HerdrChatView({
+  terminal,
+  herdrAppAvailable,
+  tier1Content,
+  approvalSlot,
+  bannerSlot,
+}: HerdrChatViewProps) {
+  const isTier1 = Boolean(tier1Content)
+  const isShell = isPureShellTerminal(terminal)
+  const isWorking = terminal.status?.state === 'working'
+
+  const [drawer, setDrawer] = useState<HerdrDrawerTab | null>(null)
+  const [drawerWidth, setDrawerWidth] = useState(HERDR_DRAWER_DEFAULT_WIDTH)
+  const [dragging, setDragging] = useState(false)
+  const [recordsOpen, setRecordsOpen] = useState(false)
+  const [pendingSend, setPendingSend] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [trackedAddress, setTrackedAddress] = useState(terminal.address)
+
+  if (trackedAddress !== terminal.address) {
+    setTrackedAddress(terminal.address)
+    setRecordsOpen(false)
+    setNotice(null)
+    setPendingSend(false)
+  }
+
+  const dragCleanupRef = useRef<(() => void) | undefined>(undefined)
+  const recordsRef = useRef<HTMLDivElement>(null)
+  const seenTurnRef = useRef<string>('')
+
+  const effectiveDrawer: HerdrDrawerTab | null =
+    drawer === 'terminal' && !isTier1 ? null : drawer
+
+  // Close bg-tasks popover on outside click or Escape.
+  useEffect(() => {
+    if (!recordsOpen) return
+    const onPointerDown = (event: MouseEvent) => {
+      if (
+        recordsRef.current &&
+        event.target instanceof Node &&
+        !recordsRef.current.contains(event.target)
+      ) {
+        setRecordsOpen(false)
+      }
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setRecordsOpen(false)
+    }
+    window.addEventListener('mousedown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [recordsOpen])
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.()
+    }
+  }, [])
+
+  // Mark seen only when visibly mounted AND window is focused (once per turn per labels.md).
+  useEffect(() => {
+    const maybeMarkSeen = () => {
+      if (
+        typeof document === 'undefined' ||
+        document.visibilityState !== 'visible' ||
+        !document.hasFocus()
+      ) {
+        return
+      }
+      if (terminal.turn <= 0) return
+      const key = `${terminal.address}:${terminal.turn}`
+      if (seenTurnRef.current === key) return
+      seenTurnRef.current = key
+      void vela.herdr.markSeen(terminal.address).catch(() => {
+        if (seenTurnRef.current === key) seenTurnRef.current = ''
+      })
+    }
+    maybeMarkSeen()
+    window.addEventListener('focus', maybeMarkSeen)
+    document.addEventListener('visibilitychange', maybeMarkSeen)
+    return () => {
+      window.removeEventListener('focus', maybeMarkSeen)
+      document.removeEventListener('visibilitychange', maybeMarkSeen)
+    }
+  }, [terminal.address, terminal.turn])
+
+  const toggleDrawer = (tab: HerdrDrawerTab) => {
+    setDrawer((current) => (current === tab ? null : tab))
+  }
+
+  const beginDrag = (event: ReactPointerEvent<HTMLHRElement>) => {
+    if (event.button !== 0) return
+    event.preventDefault()
+    dragCleanupRef.current?.()
+    const startX = event.clientX
+    const startWidth = drawerWidth
+    setDragging(true)
+
+    const onMove = (moveEvent: PointerEvent) => {
+      setDrawerWidth(
+        clampHerdrDrawerWidth(
+          startWidth + (startX - moveEvent.clientX),
+          window.innerWidth,
+        ),
+      )
+    }
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+      dragCleanupRef.current = undefined
+    }
+
+    const onUp = () => {
+      cleanup()
+      setDragging(false)
+    }
+
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+    dragCleanupRef.current = cleanup
+  }
+
+  const handleResizerKeyDown = (event: ReactKeyboardEvent<HTMLHRElement>) => {
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault()
+      const delta = event.key === 'ArrowLeft' ? 16 : -16
+      setDrawerWidth((w) => clampHerdrDrawerWidth(w + delta, window.innerWidth))
+    } else if (event.key === 'Home') {
+      event.preventDefault()
+      setDrawerWidth(HERDR_DRAWER_DEFAULT_WIDTH)
+    }
+  }
+
+  const handleOpenInHerdr = async () => {
+    setNotice(null)
+    try {
+      await vela.herdr.openInHerdr(terminal.address)
+    } catch (cause) {
+      setNotice(errorMessage(cause))
+    }
+  }
+
+  const handleSend = useCallback(
+    async (
+      text: string,
+      attachments: ComposerAttachment[] | undefined,
+      isCurrent: () => boolean,
+    ): Promise<boolean> => {
+      setNotice(null)
+      const uploadedPaths: string[] = []
+      if (attachments?.length) {
+        for (const attachment of attachments) {
+          if (attachment.size > HERDR_MAX_PUT_BYTES) {
+            if (isCurrent()) {
+              setNotice(
+                `${attachment.name} exceeds the 8 MiB Herdr upload limit.`,
+              )
+            }
+            return false
+          }
+          if (!attachment.dataBase64) {
+            if (isCurrent()) {
+              setNotice(`Could not read ${attachment.name} for upload.`)
+            }
+            return false
+          }
+          try {
+            const uploaded = await vela.herdr.put(
+              terminal.address,
+              sanitizePutFilename(attachment.name),
+              attachment.dataBase64,
+            )
+            uploadedPaths.push(uploaded.path)
+          } catch (cause) {
+            if (isCurrent()) setNotice(errorMessage(cause))
+            return false
+          }
+        }
+      }
+
+      const body = text.trim()
+      const payload =
+        uploadedPaths.length > 0
+          ? body
+            ? `${body}\n${uploadedPaths.join('\n')}`
+            : uploadedPaths.join('\n')
+          : body
+      if (!payload) return false
+
+      setPendingSend(true)
+      try {
+        await vela.herdr.send(terminal.address, payload)
+        return true
+      } catch (cause) {
+        if (isCurrent()) setNotice(errorMessage(cause))
+        return false
+      } finally {
+        if (isCurrent()) setPendingSend(false)
+      }
+    },
+    [terminal.address],
+  )
+
+  const handleStop = useCallback(() => {
+    setNotice(null)
+    void vela.herdr.interrupt(terminal.address).catch((cause) => {
+      setNotice(errorMessage(cause))
+    })
+  }, [terminal.address])
+
+  const loadDiff = useCallback(
+    (options: { scope: 'working' | 'branch'; path?: string }) =>
+      vela.herdr.diff(terminal.address, options),
+    [terminal.address],
+  )
+
+  const recordEntries = useMemo(
+    () => Object.entries(terminal.records),
+    [terminal.records],
+  )
+  const title = herdrTerminalTitle(terminal)
+  const cwd = terminal.foreground?.cwd || terminal.cwd
+  const branch = terminal.labels['git.branch'] || terminal.labels.branch || ''
+  const subtitle = [formatHerdrCwd(cwd), branch].filter(Boolean).join(' · ')
+  const engineLabel = formatHerdrEngineLabel(terminal)
+  const diffRevision = `${terminal.turn}:${terminal.status_ms ?? 0}:${cwd}`
+
+  return (
+    <div className={styles.shell} data-herdr-terminal={terminal.address}>
+      <div className={styles.main}>
+        <header className={styles.topbar}>
+          <div className={styles.topbarLeft}>
+            <div className={styles.titleGroup}>
+              <div className={styles.titleRow}>
+                <h1 className={styles.title} title={title}>
+                  {title}
+                </h1>
+                {terminal.machine !== null ? (
+                  <span
+                    className={styles.machinePill}
+                    title={`Remote machine: ${terminal.machine}`}
+                  >
+                    {terminal.machine}
+                  </span>
+                ) : null}
+                {recordEntries.length > 0 ? (
+                  <div ref={recordsRef} className={styles.bgTasksWrap}>
+                    <button
+                      type="button"
+                      className={styles.bgTasksBtn}
+                      aria-expanded={recordsOpen}
+                      onClick={() => setRecordsOpen((open) => !open)}
+                    >
+                      <Layers size={11} aria-hidden="true" />
+                      <span>
+                        {recordEntries.length}{' '}
+                        {recordEntries.length === 1 ? 'bg task' : 'bg tasks'}
+                      </span>
+                    </button>
+                    {recordsOpen ? (
+                      <div
+                        className={styles.bgTasksPopover}
+                        role="dialog"
+                        aria-label="Background tasks"
+                      >
+                        <div className={styles.bgTasksHeader}>
+                          Background tasks ({recordEntries.length})
+                        </div>
+                        {recordEntries.map(([id, record]) => (
+                          <div key={id} className={styles.bgTaskRow}>
+                            <div className={styles.bgTaskTitle}>
+                              <span className="truncate">
+                                {record.title || record.app || id}
+                              </span>
+                              <span className={styles.bgTaskState}>
+                                {record.progress != null
+                                  ? `${record.state} ${record.progress}%`
+                                  : record.state}
+                              </span>
+                            </div>
+                            {record.msg ? (
+                              <span className={styles.bgTaskMsg}>
+                                {record.msg}
+                              </span>
+                            ) : null}
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+              {subtitle ? (
+                <p className={styles.subtitle} title={cwd}>
+                  {subtitle}
+                </p>
+              ) : null}
+            </div>
+          </div>
+
+          <div className={styles.topbarRight}>
+            <button
+              type="button"
+              className={styles.toggleBtn}
+              data-active={effectiveDrawer === 'changes' ? 'true' : undefined}
+              aria-pressed={effectiveDrawer === 'changes'}
+              onClick={() => toggleDrawer('changes')}
+            >
+              <GitCompareArrows size={14} aria-hidden="true" />
+              <span>Changes</span>
+            </button>
+            {isTier1 ? (
+              <button
+                type="button"
+                className={styles.toggleBtn}
+                data-active={
+                  effectiveDrawer === 'terminal' ? 'true' : undefined
+                }
+                aria-pressed={effectiveDrawer === 'terminal'}
+                onClick={() => toggleDrawer('terminal')}
+              >
+                <TerminalIcon size={14} aria-hidden="true" />
+                <span>Terminal</span>
+              </button>
+            ) : null}
+            {herdrAppAvailable ? (
+              <button
+                type="button"
+                className={styles.toggleBtn}
+                onClick={() => void handleOpenInHerdr()}
+              >
+                <span>Open in Herdr</span>
+                <ExternalLink size={13} aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
+        </header>
+
+        {bannerSlot ? (
+          <div className={styles.bannerSlot}>{bannerSlot}</div>
+        ) : null}
+
+        <div className={styles.body}>
+          {isTier1 ? (
+            tier1Content
+          ) : (
+            <div className={styles.tier2Body}>
+              <TerminalPane address={terminal.address} defaultMode="observe" />
+            </div>
+          )}
+        </div>
+
+        {approvalSlot ? (
+          <div className={styles.approvalSlot}>{approvalSlot}</div>
+        ) : null}
+
+        {isTier1 && isWorking && terminal.status ? (
+          <div className={styles.liveRow} role="status">
+            <span className={styles.liveDot} aria-hidden="true" />
+            <span className="truncate">
+              {terminal.status.msg || terminal.status.title || 'Working…'}
+            </span>
+            {terminal.status.progress != null ? (
+              <span className="font-mono tabular-nums">
+                {terminal.status.progress}%
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+
+        {!isShell ? (
+          <div className={styles.composerDock}>
+            <div className={styles.composerInner}>
+              {pendingSend ? (
+                <div className={styles.pendingRow} role="status">
+                  Waiting for idle…
+                </div>
+              ) : null}
+              {notice ? (
+                <div className={styles.noticeRow} role="alert">
+                  {notice}
+                </div>
+              ) : null}
+              <Composer
+                label={`Message ${title}`}
+                draftKey={`herdr:${terminal.address}`}
+                running={isWorking}
+                allowAttachments
+                onSend={handleSend}
+                onStop={isWorking ? handleStop : undefined}
+                renderToolbar={({ pickFiles }) => (
+                  <>
+                    <button
+                      type="button"
+                      className={styles.attachBtn}
+                      aria-label="Attach image or file"
+                      title="Attach image or file (max 8 MiB)"
+                      onClick={pickFiles}
+                    >
+                      <Paperclip size={15} aria-hidden="true" />
+                    </button>
+                    <span className={styles.engineBadge}>{engineLabel}</span>
+                  </>
+                )}
+              />
+            </div>
+          </div>
+        ) : notice ? (
+          <div className={styles.composerDock}>
+            <div className={styles.noticeRow} role="alert">
+              {notice}
+            </div>
+          </div>
+        ) : null}
+      </div>
+
+      {effectiveDrawer ? (
+        <aside
+          className={styles.drawer}
+          style={{ width: `${drawerWidth}px` }}
+          aria-label={
+            effectiveDrawer === 'changes' ? 'Changes drawer' : 'Terminal drawer'
+          }
+        >
+          <hr
+            className={cn(
+              styles.drawerResizer,
+              dragging && styles.drawerDragging,
+            )}
+            aria-label="Resize drawer"
+            aria-orientation="vertical"
+            aria-valuemin={HERDR_DRAWER_MIN_WIDTH}
+            aria-valuemax={HERDR_DRAWER_MAX_WIDTH}
+            aria-valuenow={drawerWidth}
+            tabIndex={0}
+            onPointerDown={beginDrag}
+            onKeyDown={handleResizerKeyDown}
+          />
+          <div className={styles.drawerHead}>
+            <h2 className={styles.drawerTitle}>
+              {effectiveDrawer === 'changes' ? 'Changes' : 'Terminal'}
+            </h2>
+            <button
+              type="button"
+              className={styles.drawerClose}
+              aria-label="Close drawer"
+              onClick={() => setDrawer(null)}
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          </div>
+          <div className={styles.drawerBody}>
+            {effectiveDrawer === 'changes' ? (
+              <div className={styles.drawerChangesBody}>
+                <ChangesView
+                  targetKey={terminal.address}
+                  revision={diffRevision}
+                  hasWorktree={false}
+                  loadDiff={loadDiff}
+                />
+              </div>
+            ) : (
+              <div className="flex flex-1 min-h-0 p-2.5">
+                <TerminalPane
+                  address={terminal.address}
+                  defaultMode="observe"
+                />
+              </div>
+            )}
+          </div>
+        </aside>
+      ) : null}
+    </div>
+  )
+}

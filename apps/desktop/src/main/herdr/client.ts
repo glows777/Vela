@@ -51,6 +51,7 @@ import {
   normalizeTerminal,
   parseHerdrAppDoc,
 } from './model.ts'
+import { isHerdrAppAvailable } from './open-herdr.ts'
 import { classifySocketError, resolveHerdrSocket } from './socket.ts'
 import { HcReplyError, HerdrTransport } from './transport.ts'
 
@@ -102,6 +103,7 @@ export class HerdrClient {
   private machines: HerdrMachine[] = []
   private docs: Record<string, HerdrAppDoc> = {}
   private templates: HerdrTemplate[] = []
+  private herdrAppAvailable: boolean
   private lastError: string | undefined
   private snapshot: HerdrSnapshot
 
@@ -126,6 +128,10 @@ export class HerdrClient {
       options.eventCreditThresholdBytes ?? DEFAULT_EVENT_CREDIT_THRESHOLD
     this.attachFlushMs = options.attachFlushMs ?? DEFAULT_ATTACH_FLUSH_MS
     this.attachMaxBytes = options.attachMaxBytes ?? DEFAULT_ATTACH_MAX_BYTES
+    this.herdrAppAvailable = isHerdrAppAvailable({
+      home: options.home,
+      env: options.env,
+    })
     this.snapshot = this.buildSnapshot()
   }
 
@@ -153,6 +159,10 @@ export class HerdrClient {
   }
 
   reconnect(): void {
+    this.herdrAppAvailable = isHerdrAppAvailable({
+      home: this.options.home,
+      env: this.options.env,
+    })
     this.started = true
     this.stopped = false
     this.attempt = 0
@@ -610,6 +620,7 @@ export class HerdrClient {
       machines: [...this.machines],
       docs: { ...this.docs },
       templates: [...this.templates],
+      herdrAppAvailable: this.herdrAppAvailable,
       ...(this.lastError ? { error: this.lastError } : {}),
     }
   }

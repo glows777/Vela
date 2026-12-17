@@ -1,6 +1,6 @@
 import { RefreshCw } from 'lucide-react'
 import { LayoutGroup } from 'motion/react'
-import { Fragment, useEffect, useId, useState } from 'react'
+import { Fragment, useEffect, useId, useRef, useState } from 'react'
 import type { Session } from '../../shared/bridge.ts'
 import type { SessionDiff, SessionDiffOptions } from '../../shared/worktree.ts'
 import { errorMessage } from '../store.ts'
@@ -29,19 +29,22 @@ export function selectVisibleDiff(
 }
 
 function useDiff(
-  sessionId: string,
+  targetKey: string,
   scope: SessionDiffOptions['scope'],
   refresh: string,
+  loadDiff: (options: SessionDiffOptions) => Promise<SessionDiff>,
   path?: string,
   enabled = true,
 ) {
   const [load, setLoad] = useState<DiffLoad>()
-  const target = JSON.stringify([sessionId, scope, path])
-  const key = JSON.stringify([sessionId, scope, refresh, path])
+  const loadDiffRef = useRef(loadDiff)
+  loadDiffRef.current = loadDiff
+  const target = JSON.stringify([targetKey, scope, path])
+  const key = JSON.stringify([targetKey, scope, refresh, path])
   useEffect(() => {
     if (!enabled) return
     let active = true
-    void vela.sessionDiff(sessionId, { scope, path }).then(
+    void loadDiffRef.current({ scope, path }).then(
       (result) => {
         if (active) setLoad({ target, key, result })
       },
@@ -52,7 +55,7 @@ function useDiff(
     return () => {
       active = false
     }
-  }, [sessionId, scope, path, target, key, enabled])
+  }, [scope, path, target, key, enabled])
   return selectVisibleDiff(load, target, key, enabled)
 }
 
@@ -65,22 +68,53 @@ function patchLineClass(line: string) {
   return styles.diffLine
 }
 
-export function ChangesView({ session }: { session: Session }) {
+export type ChangesViewProps =
+  | {
+      session: Session
+      loadDiff?: (options: SessionDiffOptions) => Promise<SessionDiff>
+      targetKey?: string
+      revision?: string
+      hasWorktree?: boolean
+    }
+  | {
+      session?: undefined
+      targetKey: string
+      revision: string
+      hasWorktree?: boolean
+      loadDiff: (options: SessionDiffOptions) => Promise<SessionDiff>
+    }
+
+export function ChangesView({
+  session,
+  loadDiff,
+  targetKey,
+  revision,
+  hasWorktree,
+}: ChangesViewProps) {
+  const resolvedTargetKey = targetKey ?? session?.sessionId ?? ''
+  const resolvedHasWorktree = hasWorktree ?? Boolean(session?.worktreeId)
   const [scope, setScope] = useState<SessionDiffOptions['scope']>(
-    session.worktreeId ? 'branch' : 'working',
+    resolvedHasWorktree ? 'branch' : 'working',
   )
   const groupId = useId()
   const [selection, select] = useState<string>()
   const [refresh, setRefresh] = useState(0)
-  const effectiveScope = session.worktreeId ? scope : 'working'
-  const revision = `${refresh}:${session.state}:${session.updatedAt}`
-  const list = useDiff(session.sessionId, effectiveScope, revision)
+  const effectiveScope = resolvedHasWorktree ? scope : 'working'
+  const baseRevision =
+    revision ?? (session ? `${session.state}:${session.updatedAt}` : '')
+  const fullRevision = `${refresh}:${baseRevision}`
+  const loader =
+    loadDiff ??
+    ((options: SessionDiffOptions) =>
+      vela.sessionDiff(resolvedTargetKey, options))
+  const list = useDiff(resolvedTargetKey, effectiveScope, fullRevision, loader)
   const files = list?.result?.files
   const file = files?.find((item) => item.path === selection) ?? files?.[0]
   const detail = useDiff(
-    session.sessionId,
+    resolvedTargetKey,
     effectiveScope,
-    revision,
+    fullRevision,
+    loader,
     file?.path,
     Boolean(file && !file.binary),
   )
@@ -88,7 +122,7 @@ export function ChangesView({ session }: { session: Session }) {
   return (
     <section className={styles.changes} aria-label="Checkout changes">
       <div className={styles.tools}>
-        {session.worktreeId ? (
+        {resolvedHasWorktree ? (
           <MacSegmented
             label="Diff scope"
             value={effectiveScope}

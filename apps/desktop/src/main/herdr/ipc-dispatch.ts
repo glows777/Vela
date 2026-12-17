@@ -12,11 +12,14 @@ import type {
   HerdrSendOptions,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
+import type { SessionDiffOptions } from '../../shared/worktree.ts'
 import type { HerdrClient } from './client.ts'
 import { validatePutPayload } from './commands.ts'
+import { readHerdrTerminalDiff } from './diff.ts'
 import { MAX_FRAME_PAYLOAD_BYTES } from './framing.ts'
 import type { SeenTracker } from './labels.ts'
 import { isRecord } from './model.ts'
+import { openTerminalInHerdr } from './open-herdr.ts'
 
 const MAX_TERMINAL_LENGTH = 256
 const MAX_STREAM_ID_LENGTH = 128
@@ -233,6 +236,18 @@ function assertPutName(value: unknown): string {
     throw new TypeError('put name must be a plain filename')
   }
   return name
+}
+
+function assertDiffOptions(value: unknown): SessionDiffOptions {
+  if (!isRecord(value)) throw new TypeError('diff options must be an object')
+  if (value.scope !== 'working' && value.scope !== 'branch') {
+    throw new TypeError("diff options.scope must be 'working' or 'branch'")
+  }
+  const out: SessionDiffOptions = { scope: value.scope }
+  if (value.path !== undefined) {
+    out.path = assertIdentifier(value.path, 'diff.path', 4096)
+  }
+  return out
 }
 
 function assertAttachPayload(value: unknown): string | Uint8Array {
@@ -466,6 +481,14 @@ export async function dispatchHerdrRequest(
     }
     case 'readScreen':
       return client.readScreen(assertTerminal(request.terminal))
+    case 'diff':
+      return readHerdrTerminalDiff(
+        client,
+        assertTerminal(request.terminal),
+        assertDiffOptions(request.options),
+      )
+    case 'openInHerdr':
+      return openTerminalInHerdr(assertTerminal(request.terminal))
     case 'machineConnect':
       return client.machineConnect(
         assertIdentifier(request.machine, 'machine', 256),
