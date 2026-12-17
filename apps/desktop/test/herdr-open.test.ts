@@ -212,6 +212,10 @@ describe('HerdrChatView & TerminalPane helpers', () => {
     expect(clampHerdrDrawerWidth(100)).toBe(HERDR_DRAWER_MIN_WIDTH)
     expect(clampHerdrDrawerWidth(999)).toBe(HERDR_DRAWER_MAX_WIDTH)
     expect(clampHerdrDrawerWidth(Number.NaN)).toBe(HERDR_DRAWER_DEFAULT_WIDTH)
+    // Wide stage (1280px window - 248px sidebar = 1032px) keeps 416-480px band.
+    expect(clampHerdrDrawerWidth(448, 1032)).toBe(448)
+    // Narrow stage (800px window - 220px sidebar = 580px) shrinks drawer to 280px leaving >= 300px main pane.
+    expect(clampHerdrDrawerWidth(448, 580)).toBe(280)
     expect(sanitizePutFilename('../../secret/img\x00.png')).toBe('img_.png')
     expect(sanitizePutFilename('..')).toBe('attachment')
     expect(pathBasename('/a/b/c/')).toBe('c')

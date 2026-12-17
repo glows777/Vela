@@ -3,8 +3,10 @@
 import { type HerdrTerminal, normalizeHerdrEngine } from '../../shared/herdr.ts'
 
 export const HERDR_DRAWER_MIN_WIDTH = 416
+export const HERDR_DRAWER_NARROW_MIN_WIDTH = 280
 export const HERDR_DRAWER_MAX_WIDTH = 480
 export const HERDR_DRAWER_DEFAULT_WIDTH = 448
+const HERDR_MAIN_MIN_WIDTH = 300
 
 const SHELL_NAMES = new Set([
   'zsh',
@@ -29,20 +31,37 @@ const ENGINE_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   vela: 'vela',
 }
 
-/** Clamps the right drawer width to the 416-480px spec band (leaving room on narrow viewports). */
+/**
+ * Clamps the right drawer width to the 416-480px spec band on wide viewports,
+ * shrinking down to `HERDR_DRAWER_NARROW_MIN_WIDTH` on narrow containers (e.g. 800x600)
+ * so the main chat column keeps at least `HERDR_MAIN_MIN_WIDTH` without clipping topbar controls.
+ */
 export function clampHerdrDrawerWidth(
   width: number,
-  viewportWidth?: number,
+  containerWidth?: number,
 ): number {
   const finite = Number.isFinite(width)
     ? Math.round(width)
     : HERDR_DRAWER_DEFAULT_WIDTH
-  const viewportCap =
-    typeof viewportWidth === 'number' && Number.isFinite(viewportWidth)
-      ? Math.max(HERDR_DRAWER_MIN_WIDTH, Math.floor(viewportWidth * 0.55))
-      : HERDR_DRAWER_MAX_WIDTH
-  const max = Math.min(HERDR_DRAWER_MAX_WIDTH, viewportCap)
-  return Math.max(HERDR_DRAWER_MIN_WIDTH, Math.min(finite, max))
+  if (typeof containerWidth !== 'number' || !Number.isFinite(containerWidth)) {
+    return Math.max(
+      HERDR_DRAWER_MIN_WIDTH,
+      Math.min(finite, HERDR_DRAWER_MAX_WIDTH),
+    )
+  }
+  const roomForDrawer = Math.floor(containerWidth - HERDR_MAIN_MIN_WIDTH)
+  const pctCap = Math.floor(containerWidth * 0.55)
+  const max = Math.min(
+    HERDR_DRAWER_MAX_WIDTH,
+    Math.max(0, roomForDrawer),
+    pctCap,
+  )
+  if (max <= 0) return HERDR_DRAWER_NARROW_MIN_WIDTH
+  const min =
+    max >= HERDR_DRAWER_MIN_WIDTH
+      ? HERDR_DRAWER_MIN_WIDTH
+      : Math.min(HERDR_DRAWER_NARROW_MIN_WIDTH, max)
+  return Math.max(min, Math.min(finite, max))
 }
 
 /** Returns the basename of a POSIX/Windows path without throwing on root or empty strings. */

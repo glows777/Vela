@@ -120,13 +120,19 @@ export function herdrNeedsYou(snapshot: HerdrSnapshot): HerdrTerminal[] {
     })
 }
 
-/** Returns non-shell live agents suitable for Home's unified active & recent feed. */
+/** Returns non-shell live agents suitable for Home's unified active & recent feed (excluding blocked/error already shown in Needs you). */
 export function herdrActiveAgents(snapshot: HerdrSnapshot): HerdrTerminal[] {
   if (snapshot.connection !== 'connected') return []
   const rank = (tone: HerdrAgentTone) =>
-    tone === 'waiting' ? 0 : tone === 'running' ? 1 : tone === 'unread' ? 2 : 3
+    tone === 'running' ? 0 : tone === 'unread' ? 1 : 2
   return snapshot.terminals
-    .filter((terminal) => terminal.state === 'live' && !isHerdrShell(terminal))
+    .filter(
+      (terminal) =>
+        terminal.state === 'live' &&
+        !isHerdrShell(terminal) &&
+        terminal.status?.state !== 'blocked' &&
+        terminal.status?.state !== 'error',
+    )
     .sort((a, b) => {
       const toneDiff = rank(herdrTerminalTone(a)) - rank(herdrTerminalTone(b))
       if (toneDiff !== 0) return toneDiff

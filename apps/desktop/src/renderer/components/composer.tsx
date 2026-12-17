@@ -63,6 +63,7 @@ export type ComposerToolbarContext = {
  */
 export function Composer({
   label,
+  runningPlaceholder = 'Steer the running task.',
   hint,
   draftKey,
   running = false,
@@ -77,6 +78,7 @@ export function Composer({
   children,
 }: {
   label: string
+  runningPlaceholder?: string
   hint?: ReactNode
   draftKey: string
   /** Draws the composer edge that marks a live run (app.md, Running). */
@@ -499,7 +501,7 @@ export function Composer({
           ref={field}
           className={styles.text}
           aria-label={label}
-          placeholder={running ? 'Steer the running task.' : label}
+          placeholder={running ? runningPlaceholder : label}
           rows={2}
           value={text}
           onPaste={handlePaste}

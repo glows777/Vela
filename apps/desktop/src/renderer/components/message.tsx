@@ -197,6 +197,7 @@ export const MessageView = memo(function MessageView({
   retryPrompt,
   onRetry,
   hideActions = false,
+  assistantLabel = 'Vela',
   partAnchor,
   activeTodoToolId,
 }: {
@@ -206,6 +207,7 @@ export const MessageView = memo(function MessageView({
   retryPrompt?: string
   onRetry?: (prompt: string, messageId: string) => void
   hideActions?: boolean
+  assistantLabel?: string
   partAnchor?: { id: string; ref: Ref<HTMLDivElement> }
   activeTodoToolId?: string | null
 }) {
@@ -373,7 +375,7 @@ export const MessageView = memo(function MessageView({
     >
       <div className={styles.turnHeader} data-turn-header>
         <span className={styles.sender} aria-hidden="true">
-          Vela
+          {assistantLabel}
         </span>
         {time ? (
           <time

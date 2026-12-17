@@ -7,10 +7,11 @@
 import { ArrowUpRight, ChevronDown, Link2, Loader2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Message } from '../../shared/bridge.ts'
-import type {
-  HerdrTerminal,
-  HerdrTranscriptCandidate,
-  HerdrTranscriptState,
+import {
+  type HerdrTerminal,
+  type HerdrTranscriptCandidate,
+  type HerdrTranscriptState,
+  normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
 import { Conversation } from '../components/conversation.tsx'
 import { MessageView } from '../components/message.tsx'
@@ -20,6 +21,36 @@ import { chatStyles } from './herdr-chat-styles.ts'
 import { isPureShellTerminal } from './view-helpers.ts'
 
 const BINDABLE_ENGINES = new Set(['claude', 'agy', 'pi', 'codex'])
+const AUTO_BINDABLE_ENGINES = new Set(['claude', 'agy', 'pi', 'codex', 'vela'])
+const ASSISTANT_LABELS: Readonly<Record<string, string>> = {
+  claude: 'Claude',
+  agy: 'Antigravity',
+  pi: 'pi',
+  codex: 'Codex',
+  vela: 'Vela',
+}
+
+function herdrAssistantLabel(engine: string): string {
+  const normalized = normalizeHerdrEngine(engine) ?? engine.trim().toLowerCase()
+  return ASSISTANT_LABELS[normalized] ?? (engine.trim() || 'Agent')
+}
+
+export function isBindableHerdrTerminal(terminal: HerdrTerminal): boolean {
+  if (isPureShellTerminal(terminal)) return false
+  if (
+    terminal.labels['vela.session'] ||
+    terminal.labels['alma.session'] ||
+    terminal.labels['pi.session_file']
+  ) {
+    return true
+  }
+  const detected =
+    normalizeHerdrEngine(terminal.status?.app) ??
+    normalizeHerdrEngine(terminal.engine) ??
+    normalizeHerdrEngine(terminal.foreground?.name) ??
+    normalizeHerdrEngine(terminal.argv[0])
+  return Boolean(detected && AUTO_BINDABLE_ENGINES.has(detected))
+}
 const HC_XML_RE = /<hc\b([^>]*)>([\s\S]*?)<\/hc>/g
 const HC_ATTR_RE = /\b(from|reach)=(?:"([^"]*)"|'([^']*)')/g
 const HC_QUOTE_RE = /^>\s+\*\*From `([^`]+)`\*\*(?:\s+\(([^)]+)\))?/m
@@ -107,12 +138,23 @@ export function useHerdrTranscript(
   enabled = true,
 ): HerdrTranscriptController {
   const isShell = isPureShellTerminal(terminal)
+  const shouldLoad = enabled && !isShell
   const [state, setState] = useState<HerdrTranscriptState<Message> | null>(null)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(shouldLoad)
   const [loadingEarlier, setLoadingEarlier] = useState(false)
+  const [trackedKey, setTrackedKey] = useState(
+    `${terminal.address}:${shouldLoad}`,
+  )
+
+  const nextTrackedKey = `${terminal.address}:${shouldLoad}`
+  if (trackedKey !== nextTrackedKey) {
+    setTrackedKey(nextTrackedKey)
+    setState(null)
+    setLoading(shouldLoad)
+  }
 
   useEffect(() => {
-    if (!enabled || isShell) {
+    if (!shouldLoad) {
       setState(null)
       setLoading(false)
       return
@@ -161,7 +203,7 @@ export function useHerdrTranscript(
       }
       void vela.herdr.unwatchTranscript(terminal.address).catch(() => {})
     }
-  }, [enabled, isShell, terminal.address])
+  }, [shouldLoad, terminal.address])
 
   const loadEarlier = useCallback(async () => {
     setLoadingEarlier(true)
@@ -213,12 +255,15 @@ export function HerdrTranscriptBody({
       ? `${terminal.machine}/${from}`
       : from
 
+  const assistantLabel = herdrAssistantLabel(state.binding.engine)
+
   return (
     <Conversation
       label={`Transcript for ${title}`}
       place={`herdr:${terminal.address}`}
+      centered
     >
-      <div className="flex flex-col gap-3 w-full max-w-[760px] mx-auto px-5 py-4">
+      <div className="flex flex-col gap-3 w-full">
         {state.hasEarlier ? (
           <div className="flex justify-center pb-1">
             <button
@@ -294,7 +339,11 @@ export function HerdrTranscriptBody({
             }
             return (
               <div key={message.id} data-reading-id={message.id}>
-                <MessageView message={message} hideActions />
+                <MessageView
+                  message={message}
+                  assistantLabel={assistantLabel}
+                  hideActions
+                />
               </div>
             )
           })

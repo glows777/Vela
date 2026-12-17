@@ -83,7 +83,10 @@ function makeMemoryIO(
       const endsWithNewline = content.endsWith('\n')
       const raw = (endsWithNewline ? content.slice(0, -1) : content).split('\n')
       const total = raw.length
-      if (offset > total || limit <= 0) {
+      if (offset > total) {
+        throw new Error(`offset ${offset}: the file has ${total} lines`)
+      }
+      if (limit <= 0) {
         return { text: '', first: offset, last: offset - 1, lines: total }
       }
       const end = Math.min(total, offset + limit - 1)

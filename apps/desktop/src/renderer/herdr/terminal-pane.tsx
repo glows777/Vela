@@ -3,13 +3,13 @@
  * Defaults to `observe` mode (`observe: true, resizeNotifications: true`) so it
  * never steals `Herdr.app` column width; clicking or toggling switches to
  * `interactive` mode with `DATA`/`RESIZE`/`FOCUS` framing, post-parse `CREDIT`
- * acks, WebGL-with-DOM fallback, Unicode 11 CJK widths, and IME-safe keys.
+ * acks, crisp DOM rendering with live theme sync, Unicode 11 CJK widths, and
+ * IME-safe keys.
  */
 
 import '@xterm/xterm/css/xterm.css'
 import { FitAddon } from '@xterm/addon-fit'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
-import { WebglAddon } from '@xterm/addon-webgl'
 import { type ITheme, Terminal } from '@xterm/xterm'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { HerdrAttachHandle, HerdrAttachMode } from '../../shared/herdr.ts'
@@ -27,6 +27,9 @@ export type TerminalPaneProps = {
 
 type AttachStatus = 'connecting' | 'attached' | 'closed' | 'error'
 
+const FALLBACK_MONO_FONT =
+  '"Geist Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace'
+
 function readTokenColor(token: string, fallback: string): string {
   if (typeof window === 'undefined' || typeof document === 'undefined') {
     return fallback
@@ -35,6 +38,16 @@ function readTokenColor(token: string, fallback: string): string {
     .getPropertyValue(token)
     .trim()
   return value || fallback
+}
+
+function resolveTerminalFontFamily(): string {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return FALLBACK_MONO_FONT
+  }
+  const value = getComputedStyle(document.documentElement)
+    .getPropertyValue('--vela-family-mono')
+    .trim()
+  return value && !value.includes('var(') ? value : FALLBACK_MONO_FONT
 }
 
 function buildTerminalTheme(): ITheme {
@@ -107,8 +120,7 @@ export function TerminalPane({
     const term = new Terminal({
       allowProposedApi: true,
       cursorBlink: true,
-      fontFamily:
-        'var(--vela-family-mono, "Geist Mono", ui-monospace, monospace)',
+      fontFamily: resolveTerminalFontFamily(),
       fontSize: compact ? 12 : 13,
       lineHeight: 1.35,
       scrollback: 5_000,
@@ -124,22 +136,21 @@ export function TerminalPane({
 
     term.open(container)
 
-    // WebGL renderer with automatic DOM fallback on initialization error or context loss.
-    let webglAddon: WebglAddon | null = null
-    try {
-      const addon = new WebglAddon()
-      addon.onContextLoss(() => {
-        try {
-          addon.dispose()
-        } catch {
-          // Ignore disposal errors during context loss recovery.
+    const fitInteractive = () => {
+      const rect = container.getBoundingClientRect()
+      if (rect.width < 24 || rect.height < 24) return
+      try {
+        fitAddon.fit()
+        if (
+          modeRef.current === 'interactive' &&
+          term.cols > 0 &&
+          term.rows > 0
+        ) {
+          handleRef.current?.resize(term.cols, term.rows)
         }
-        if (webglAddon === addon) webglAddon = null
-      })
-      term.loadAddon(addon)
-      webglAddon = addon
-    } catch {
-      webglAddon = null
+      } catch {
+        // Ignore transient layout measurement failures.
+      }
     }
 
     try {
@@ -147,6 +158,33 @@ export function TerminalPane({
     } catch {
       // Container may not have layout dimensions on first paint.
     }
+
+    let disposed = false
+    void document.fonts?.ready.then(() => {
+      if (disposed) return
+      term.options.fontFamily = resolveTerminalFontFamily()
+      if (modeRef.current === 'interactive') {
+        fitInteractive()
+      } else {
+        term.refresh(0, Math.max(0, term.rows - 1))
+      }
+    })
+
+    // Keep terminal colors aligned with Light / Dark / High-contrast theme switches.
+    const syncTheme = () => {
+      if (disposed) return
+      term.options.theme = buildTerminalTheme()
+    }
+    const themeObserver = new MutationObserver(syncTheme)
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'class'],
+    })
+    const colorSchemeQuery =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-color-scheme: dark)')
+        : null
+    colorSchemeQuery?.addEventListener('change', syncTheme)
 
     // IME-safe key handling: never interfere with composition; handle macOS ⌘C / ⌘V cleanly.
     term.attachCustomKeyEventHandler((ev) => {
@@ -200,16 +238,7 @@ export function TerminalPane({
 
     const resizeObserver = new ResizeObserver(() => {
       if (modeRef.current !== 'interactive') return
-      const rect = container.getBoundingClientRect()
-      if (rect.width < 24 || rect.height < 24) return
-      try {
-        fitAddon.fit()
-        if (term.cols > 0 && term.rows > 0) {
-          handleRef.current?.resize(term.cols, term.rows)
-        }
-      } catch {
-        // Ignore transient layout measurement failures.
-      }
+      fitInteractive()
     })
     resizeObserver.observe(container)
 
@@ -217,15 +246,13 @@ export function TerminalPane({
     fitRef.current = fitAddon
 
     return () => {
+      disposed = true
+      themeObserver.disconnect()
+      colorSchemeQuery?.removeEventListener('change', syncTheme)
       resizeObserver.disconnect()
       textarea?.removeEventListener('focus', onFocus)
       textarea?.removeEventListener('blur', onBlur)
       dataSub.dispose()
-      try {
-        webglAddon?.dispose()
-      } catch {
-        // Ignore WebGL cleanup errors on unmount.
-      }
       term.dispose()
       termRef.current = null
       fitRef.current = null
@@ -404,15 +431,13 @@ export function TerminalPane({
               Interactive
             </button>
           </fieldset>
-          <span className={styles.statusText}>
-            {status === 'connecting'
-              ? 'Connecting…'
-              : status === 'attached'
-                ? mode === 'observe'
-                  ? 'Observing (read-only)'
-                  : 'Interactive'
+          {status !== 'attached' ? (
+            <span className={styles.statusText}>
+              {status === 'connecting'
+                ? 'Connecting…'
                 : statusDetail || 'Disconnected'}
-          </span>
+            </span>
+          ) : null}
         </div>
         <div className={styles.toolbarRight}>
           {status === 'closed' || status === 'error' ? (

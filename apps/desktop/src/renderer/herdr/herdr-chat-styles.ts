@@ -2,13 +2,13 @@
 
 export const chatStyles = {
   shell: 'flex flex-1 min-w-0 min-h-0 bg-canvas text-ink',
-  main: 'relative flex flex-1 flex-col min-w-0 min-h-0',
+  main: 'relative flex flex-1 flex-col min-w-0 min-h-0 @container',
   topbar:
-    'flex flex-none items-center justify-between gap-3 h-[var(--vela-header-height)] px-5 app-drag data-[sidebar-collapsed=true]:data-[mac=true]:pl-[84px]',
+    'flex flex-none items-center justify-between gap-2 @[420px]:gap-3 h-[var(--vela-header-height)] px-3 @[420px]:px-5 app-drag data-[sidebar-collapsed=true]:data-[mac=true]:pl-[84px]',
   sidebarToggle:
     'grid flex-none place-items-center size-[28px] p-0 border-0 rounded-[var(--vela-radius-pill)] bg-transparent text-muted hover:bg-fill-quiet hover:text-ink active:bg-sidebar-selected app-no-drag',
   topbarLeft: 'flex items-center gap-2 min-w-0 app-no-drag',
-  topbarRight: 'flex items-center gap-1.5 flex-none app-no-drag',
+  topbarRight: 'flex items-center gap-1 @[420px]:gap-1.5 flex-none app-no-drag',
   titleGroup: 'flex flex-col min-w-0',
   titleRow: 'flex items-center gap-2 min-w-0',
   title:
@@ -31,17 +31,23 @@ export const chatStyles = {
   bgTaskState: 'font-mono text-[10.5px] text-muted flex-none',
   bgTaskMsg: 'text-[11px] text-muted truncate',
   toggleBtn:
-    'inline-flex items-center gap-1.5 h-[28px] px-2.5 border border-transparent rounded-[var(--vela-radius-md)] bg-transparent text-muted text-[length:var(--vela-text-xs)] font-medium hover:bg-menu-hover hover:text-ink data-[active=true]:bg-nav-selected data-[active=true]:text-on-nav-selected',
-  bannerSlot: 'flex-none px-5 pb-2',
+    'inline-flex items-center gap-1.5 h-[28px] px-2 @[420px]:px-2.5 border border-transparent rounded-[var(--vela-radius-md)] bg-transparent text-muted text-[length:var(--vela-text-xs)] font-medium hover:bg-menu-hover hover:text-ink data-[active=true]:bg-nav-selected data-[active=true]:text-on-nav-selected',
+  toggleLabel: 'sr-only @[420px]:not-sr-only',
+  bannerSlot:
+    'flex-none w-full px-[max(24px,calc((100%-var(--vela-chat-max))/2))] pb-2',
   body: 'flex flex-1 flex-col min-h-0 min-w-0 overflow-hidden',
+  loadingBody:
+    'flex flex-1 items-center justify-center gap-2 px-5 text-muted text-[length:var(--vela-text-sm)]',
   tier2Body: 'flex flex-1 flex-col min-h-0 px-5 pb-3',
-  approvalSlot: 'flex-none px-5 pb-2',
+  approvalSlot:
+    'flex-none w-full px-[max(24px,calc((100%-var(--vela-chat-max))/2))] pb-2',
   liveRow:
-    'flex flex-none items-center gap-2 px-5 pb-1.5 text-muted text-[length:var(--vela-text-xs)]',
+    'flex flex-none items-center gap-2 w-full px-[max(24px,calc((100%-var(--vela-chat-max))/2))] pb-1.5 text-muted text-[length:var(--vela-text-xs)]',
   liveDot:
     'inline-block size-[6px] flex-none rounded-[var(--vela-radius-round)] bg-live-dot',
-  composerDock: 'flex flex-none flex-col gap-1.5 px-5 pb-4 pt-1',
-  composerInner: 'w-full max-w-[760px] mx-auto',
+  composerDock:
+    'flex flex-none flex-col gap-1.5 w-full px-[max(24px,calc((100%-var(--vela-chat-max))/2))] pb-4 pt-1',
+  composerInner: 'w-full',
   engineBadge:
     'inline-flex items-center gap-1.5 px-2 h-6 text-subtle font-mono text-[11px] select-none',
   attachBtn:

@@ -38,6 +38,7 @@ import {
   herdrEngineTag,
   herdrNeedsYou,
   herdrTerminalTone,
+  isHerdrShell,
 } from '../herdr/herdr-sidebar-model.ts'
 import type { NewAgentPrefill } from '../herdr/new-agent-dialog.tsx'
 import type { Snapshot } from '../store.ts'
@@ -66,7 +67,9 @@ function homeSummary(
   ).length
   const herdrLive =
     herdrSnapshot?.connection === 'connected'
-      ? herdrSnapshot.terminals.filter((t) => t.state === 'live').length
+      ? herdrSnapshot.terminals.filter(
+          (t) => t.state === 'live' && !isHerdrShell(t),
+        ).length
       : 0
   return [
     running > 0 ? `${plural(running, 'session')} running` : undefined,
@@ -95,10 +98,30 @@ const NEW_AGENT_PICK = '__new_agent__'
 const HERDR_PICK_PREFIX = 'herdr:'
 const RECENT_INITIAL_LIMIT = 8
 
-const HERDR_HOME_TARGETS: ReadonlyArray<{ value: string; label: string }> = [
-  { value: `${HERDR_PICK_PREFIX}claude`, label: 'Claude Code · Herdr' },
-  { value: `${HERDR_PICK_PREFIX}agy`, label: 'Antigravity (agy) · Herdr' },
-  { value: `${HERDR_PICK_PREFIX}codex`, label: 'Codex · Herdr' },
+const HERDR_HOME_TARGETS: ReadonlyArray<{
+  value: string
+  label: string
+  displayName: string
+  placeholder: string
+}> = [
+  {
+    value: `${HERDR_PICK_PREFIX}claude`,
+    label: 'Claude Code · Herdr',
+    displayName: 'Claude Code',
+    placeholder: 'Start a Claude Code session…',
+  },
+  {
+    value: `${HERDR_PICK_PREFIX}agy`,
+    label: 'Antigravity (agy) · Herdr',
+    displayName: 'Antigravity (agy)',
+    placeholder: 'Start an Antigravity session…',
+  },
+  {
+    value: `${HERDR_PICK_PREFIX}codex`,
+    label: 'Codex · Herdr',
+    displayName: 'Codex',
+    placeholder: 'Start a Codex session…',
+  },
 ]
 
 /** Desktop workbench: display summary, attention & recent sessions above, composer dock below. */
@@ -272,7 +295,7 @@ export function Home({
     if (!herdrConnected) return projectOpts
     return [
       ...projectOpts,
-      ...HERDR_HOME_TARGETS,
+      ...HERDR_HOME_TARGETS.map(({ value, label }) => ({ value, label })),
       ...(onNewAgent ? [{ value: NEW_AGENT_PICK, label: 'New agent…' }] : []),
     ]
   }, [snapshot.projects, onNewProject, herdrConnected, onNewAgent])
@@ -295,7 +318,9 @@ export function Home({
             />
             <h1 className={styles.heroTitle}>
               {homeHeadline(
-                snapshot.projects.length + herdrActive.length,
+                snapshot.projects.length +
+                  herdrActive.length +
+                  herdrNeeds.length,
                 totalNeedsCount,
               )}
             </h1>
@@ -310,12 +335,18 @@ export function Home({
                 Start a session
               </h2>
               <Composer
-                label="Message Vela"
+                label={
+                  herdrTargetAgent
+                    ? (HERDR_HOME_TARGETS.find(
+                        (item) => item.value === activePick,
+                      )?.placeholder ?? `Start a ${herdrTargetAgent} session…`)
+                    : 'Message Vela'
+                }
                 draftKey={`home:${activePick}`}
                 focusSignal={focusSignal}
                 hint={
                   herdrTargetAgent
-                    ? `Starts ${herdrTargetAgent} via herdr-core`
+                    ? `Starts ${HERDR_HOME_TARGETS.find((item) => item.value === activePick)?.displayName ?? herdrTargetAgent} via herdr-core`
                     : project?.channel === 'lark'
                       ? larkStartHint(projectName(project))
                       : (setup?.hint ??
