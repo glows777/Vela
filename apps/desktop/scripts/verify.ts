@@ -275,6 +275,7 @@ await Bun.write(
       },
       { text: 'Pick a database option below.' },
       { text: 'Confirmed Postgres for the schema.' },
+      { text: 'M3 hub acknowledged.' },
       { text: 'Received attachment ok.' },
     ],
     // Background requests (memory consolidation) use generateText; without their
@@ -1533,7 +1534,9 @@ const journeyTwo = async (page: Page) => {
     'Submitted steering message persisted in daemon message history',
   )
   await focus.locator('span').getByText('Stopped', { exact: true }).waitFor()
-  assert.equal(await focus.getByRole('button', { name: 'Stop' }).count(), 0)
+  await focus
+    .getByRole('button', { name: 'Stop' })
+    .waitFor({ state: 'detached', timeout: 5_000 })
   checks.push(
     'Stop ends the run: the state word says Stopped and Stop is gone.',
   )
@@ -3461,6 +3464,10 @@ const m3Pr1Journey = async (page: Page) => {
     .waitFor({ timeout: 30_000 })
   await card.waitFor({ state: 'detached' })
   await waitForIdle(page, quickSessionId)
+  if (m3Project.hubSessionId) {
+    await waitForText(page, m3Project.hubSessionId, 'M3 hub acknowledged.')
+    await waitForIdle(page, m3Project.hubSessionId)
+  }
 
   const runtime = await connectRuntime({
     agentDir: data,
@@ -3584,7 +3591,11 @@ const uxPolishJourney = async (page: Page) => {
     .getByRole('heading', { name: 'UX Polish', exact: true })
     .waitFor()
 
-  // Bottom Composer: Thinking selector (drop-up), `/` TUI-parity slash menu, and file attachment.
+  // Bottom Composer on Home: Thinking selector (drop-up), `/` TUI-parity slash menu, and file attachment.
+  await sidebar.getByRole('button', { name: 'Home', exact: true }).click()
+  await page.getByRole('combobox', { name: 'Project', exact: true }).click()
+  await page.getByRole('option', { name: 'UX Polish · Local' }).click()
+
   const thinkingTrigger = page.getByRole('button', {
     name: 'Thinking level',
     exact: true,
@@ -3632,14 +3643,19 @@ const uxPolishJourney = async (page: Page) => {
   await slashMenu.waitFor()
   await slashMenu.getByRole('option', { name: /\/model/ }).waitFor()
   await slashMenu.getByRole('option', { name: /\/thinking/ }).waitFor()
+  assert.equal(
+    await slashMenu.getByRole('option', { name: /\/compact/ }).count(),
+    0,
+    'Empty Home composer hides session-only slash commands',
+  )
   await snapshot(page, 'ux-polish-slash-and-attach')
 
-  const sessionComposer = page.getByRole('textbox', {
-    name: 'Message Vela in this project',
+  const composer = page.getByRole('textbox', {
+    name: 'Message Vela',
     exact: true,
   })
-  await sessionComposer.fill('/hotkeys')
-  await sessionComposer.press('Enter')
+  await composer.fill('/hotkeys')
+  await composer.press('Enter')
   const bannerStatus = page
     .getByRole('status')
     .filter({ hasText: /(?:⌘|Ctrl\+)K Command palette/ })
@@ -3648,19 +3664,24 @@ const uxPolishJourney = async (page: Page) => {
     .getByRole('button', { name: 'Dismiss command output', exact: true })
     .click()
 
-  await sendIn(page, 'Message Vela in this project', 'Attached file check')
-  await page
+  await sendIn(page, 'Message Vela', 'Attached file check')
+  const threadsDrawer = page.getByRole('complementary', { name: 'Threads' })
+  await threadsDrawer
     .getByText('Received attachment ok.', { exact: true })
     .waitFor({ timeout: 30_000 })
 
-  // Run /status on the session to verify persisted thinking level & inspection notice.
+  // Run /status on the created session to verify persisted thinking level & inspection notice.
+  const sessionComposer = threadsDrawer.getByRole('textbox', {
+    name: 'Message Vela',
+    exact: true,
+  })
   await sessionComposer.fill('/status')
   await sessionComposer.press('Enter')
-  await page
+  await threadsDrawer
     .getByRole('status')
     .filter({ hasText: 'Thinking: high' })
     .waitFor({ timeout: 10_000 })
-  await page
+  await threadsDrawer
     .getByRole('button', { name: 'Dismiss command output', exact: true })
     .click()
 
