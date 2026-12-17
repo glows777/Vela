@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { HerdrTerminal } from '../shared/herdr.ts'
 import { styles } from './app-styles.ts'
 import { useApprovalDraftCleanup } from './components/approval-drafts.ts'
 import { needsYou } from './format.ts'
@@ -20,6 +21,14 @@ import {
 import { Sidebar } from './frame/sidebar.tsx'
 import { useAppShortcuts } from './frame/use-app-shortcuts.ts'
 import { useViewFade } from './frame/use-view-fade.ts'
+import { HerdrChatView, type HerdrDrawerTab } from './herdr/herdr-chat-view.tsx'
+import { herdrNeedsYou } from './herdr/herdr-sidebar-model.ts'
+import { getHerdrBridge, useHerdrStoreState } from './herdr/herdr-store.ts'
+import {
+  buildHerdrRunInput,
+  type NewAgentPrefill,
+} from './herdr/new-agent-dialog.tsx'
+import { SidebarAgents, SidebarHerdrFooter } from './herdr/sidebar-agents.tsx'
 import { Home } from './home/home.tsx'
 import type { MemoryScopeFilter } from './memory/memory-model.ts'
 import { MemoryPage } from './memory/memory-page.tsx'
@@ -54,7 +63,16 @@ const EMPTY_PALETTE_ITEMS: ReturnType<typeof buildAppPaletteItems> = []
 /** The frame: a fixed sidebar, command palette, and header bar around Home or one project. */
 export function App({ resume }: { resume?: Resume }) {
   const snapshot = useFrameSnapshot()
+  const { snapshot: herdrSnapshot, ready: herdrReady } = useHerdrStoreState()
   const [creating, setCreating] = useState(false)
+  const [creatingAgent, setCreatingAgent] = useState(false)
+  const [agentPrefill, setAgentPrefill] = useState<NewAgentPrefill>()
+  const [launchedAgent, setLaunchedAgent] = useState<HerdrTerminal>()
+  const [agentLaunchHint, setAgentLaunchHint] = useState<{
+    address: string
+    initialDrawer?: HerdrDrawerTab | null
+    initialNotice?: string | null
+  }>()
   const [projectSettingsTarget, setProjectSettingsTarget] = useState<{
     projectId: string
     tab: ProjectSettingsTab
@@ -84,6 +102,13 @@ export function App({ resume }: { resume?: Resume }) {
   const project =
     view.name === 'project'
       ? snapshot.projects.find((item) => item.id === view.projectId)
+      : undefined
+  const activeAgent =
+    view.name === 'agent'
+      ? (herdrSnapshot.terminals.find(
+          (terminal) => terminal.address === view.address,
+        ) ??
+        (launchedAgent?.address === view.address ? launchedAgent : undefined))
       : undefined
   const {
     threadCounts,
@@ -136,6 +161,98 @@ export function App({ resume }: { resume?: Resume }) {
     }
   }, [snapshot.ready, view.name, project, navigate])
 
+  useEffect(() => {
+    if (
+      launchedAgent &&
+      herdrSnapshot.terminals.some((t) => t.address === launchedAgent.address)
+    ) {
+      setLaunchedAgent(undefined)
+    }
+  }, [herdrSnapshot.terminals, launchedAgent])
+
+  useEffect(() => {
+    if (!herdrReady || view.name !== 'agent' || activeAgent) return
+    if (herdrSnapshot.connection === 'disconnected' && !herdrSnapshot.error) {
+      return
+    }
+    navigate({ name: 'home' })
+  }, [
+    herdrReady,
+    view.name,
+    activeAgent,
+    herdrSnapshot.connection,
+    herdrSnapshot.error,
+    navigate,
+  ])
+
+  const openAgent = useCallback(
+    (address: string) => {
+      setAgentLaunchHint((prev) =>
+        prev?.address === address ? prev : undefined,
+      )
+      navigate({ name: 'agent', address })
+    },
+    [navigate],
+  )
+
+  const openNewAgent = useCallback((prefill?: NewAgentPrefill) => {
+    setAgentPrefill(prefill)
+    setCreatingAgent(true)
+  }, [])
+
+  const handleAgentCreated = useCallback(
+    (created: HerdrTerminal) => {
+      setLaunchedAgent(created)
+      if (created.first_message?.sent === false) {
+        const reason = created.first_message.reason
+          ? ` (${created.first_message.reason})`
+          : ''
+        setAgentLaunchHint({
+          address: created.address,
+          initialDrawer: 'terminal',
+          initialNotice: `First message was not delivered${reason}. Check Terminal for a startup or trust prompt, then send again.`,
+        })
+      } else {
+        setAgentLaunchHint(undefined)
+      }
+      navigate({ name: 'agent', address: created.address })
+    },
+    [navigate],
+  )
+
+  const handleLaunchHerdrAgent = useCallback(
+    async ({
+      agent,
+      text,
+      cwd,
+    }: {
+      agent: string
+      text: string
+      cwd?: string
+    }): Promise<boolean> => {
+      const bridge = getHerdrBridge()
+      if (!bridge) return false
+      const created = await bridge.run(
+        buildHerdrRunInput({
+          machine: '',
+          agent,
+          folder: cwd ?? '',
+          name: '',
+          firstMessage: text,
+        }),
+      )
+      handleAgentCreated(created)
+      return true
+    },
+    [handleAgentCreated],
+  )
+
+  useEffect(() => {
+    return getHerdrBridge()?.onNavigateTerminal((address) => {
+      openAgent(address)
+    })
+  }, [openAgent])
+
   const openProjectPage = useCallback(
     (projectId: string, sessionId?: string) => {
       const target = snapshot.projects.find((item) => item.id === projectId)
@@ -177,8 +294,19 @@ export function App({ resume }: { resume?: Resume }) {
       )
       return
     }
+    if (herdrSnapshot.connection === 'connected') {
+      openNewAgent()
+      return
+    }
     newSession()
-  }, [project, newProjectThread, updateProjectPanel, newSession])
+  }, [
+    project,
+    newProjectThread,
+    updateProjectPanel,
+    herdrSnapshot.connection,
+    openNewAgent,
+    newSession,
+  ])
 
   const openSession = useCallback(
     (projectId: string | null, sessionId: string) => {
@@ -210,6 +338,11 @@ export function App({ resume }: { resume?: Resume }) {
 
   const openLarkSettings = useCallback(
     () => openSettingsSection('lark'),
+    [openSettingsSection],
+  )
+
+  const openHerdrSettings = useCallback(
+    () => openSettingsSection('herdr'),
     [openSettingsSection],
   )
 
@@ -279,6 +412,12 @@ export function App({ resume }: { resume?: Resume }) {
   ])
 
   const stopActiveSession = () => {
+    if (activeAgent?.status?.state === 'working') {
+      void getHerdrBridge()
+        ?.interrupt(activeAgent.address)
+        .catch(() => {})
+      return true
+    }
     const target = resolveActiveStopSession({
       snapshot,
       project,
@@ -316,7 +455,9 @@ export function App({ resume }: { resume?: Resume }) {
     return buildAppPaletteItems({
       projects: snapshot.projects,
       sessions: snapshot.sessions,
+      herdrSnapshot,
       activeProject: project,
+      activeAgent,
       hasSessionsRail,
       panelOpen: threadsOpen && !inProjectFullView,
       sidebarCollapsed,
@@ -326,6 +467,13 @@ export function App({ resume }: { resume?: Resume }) {
       shiftMod,
       openProjectPage,
       openSession,
+      openAgent,
+      openNewAgent: () => openNewAgent(),
+      openAgentInHerdr: (address) => {
+        void getHerdrBridge()
+          ?.openInHerdr(address)
+          .catch(() => {})
+      },
       newSession: newContextualSession,
       openNewProject: () => setCreating(true),
       goHome: () => navigate({ name: 'home' }),
@@ -346,6 +494,8 @@ export function App({ resume }: { resume?: Resume }) {
     paletteOpen,
     snapshot.projects,
     snapshot.sessions,
+    herdrSnapshot,
+    activeAgent,
     hasSessionsRail,
     threadsOpen,
     sidebarCollapsed,
@@ -354,6 +504,8 @@ export function App({ resume }: { resume?: Resume }) {
     inProjectFullView,
     navigate,
     newContextualSession,
+    openAgent,
+    openNewAgent,
     openGeneralSettings,
     openProjectPage,
     openProjectSettings,
@@ -367,6 +519,16 @@ export function App({ resume }: { resume?: Resume }) {
   ])
 
   const allNeeds = needsYou(snapshot)
+  const herdrNeeds = useMemo(
+    () => herdrNeedsYou(herdrSnapshot),
+    [herdrSnapshot],
+  )
+  const sidebarCurrent =
+    view.name === 'project'
+      ? view.projectId
+      : view.name === 'agent'
+        ? `agent:${view.address}`
+        : view.name
 
   if (!snapshot.settings)
     return <BootScreen error={snapshot.error} onRetry={() => void refresh()} />
@@ -421,8 +583,8 @@ export function App({ resume }: { resume?: Resume }) {
         projects={snapshot.projects}
         sessions={snapshot.sessions}
         connections={snapshot.connections}
-        needsCount={allNeeds.length}
-        current={view.name === 'project' ? view.projectId : view.name}
+        needsCount={allNeeds.length + herdrNeeds.length}
+        current={sidebarCurrent}
         collapsed={sidebarCollapsed}
         sidebarShortcut={`${mod}\\`}
         onToggleCollapse={toggleSidebar}
@@ -440,9 +602,47 @@ export function App({ resume }: { resume?: Resume }) {
         onNewSession={newContextualSession}
         onOpenPalette={() => setPaletteOpen(true)}
         onNewProject={() => setCreating(true)}
+        agentsSection={
+          <SidebarAgents
+            snapshot={herdrSnapshot}
+            current={sidebarCurrent}
+            onSelectAgent={openAgent}
+            onNewAgent={openNewAgent}
+          />
+        }
+        footerExtra={
+          <SidebarHerdrFooter
+            snapshot={herdrSnapshot}
+            onOpenSettings={openHerdrSettings}
+          />
+        }
       />
       <InspectorNavigation.Provider value={navigation}>
-        {view.name === 'history' ? (
+        {view.name === 'agent' && activeAgent ? (
+          <HerdrChatView
+            key={activeAgent.address}
+            terminal={activeAgent}
+            herdrAppAvailable={herdrSnapshot.herdrAppAvailable}
+            onSelectTerminal={openAgent}
+            sidebarCollapsed={sidebarCollapsed}
+            isMac={isMac}
+            onToggleSidebar={toggleSidebar}
+            initialDrawer={
+              agentLaunchHint?.address === activeAgent.address
+                ? agentLaunchHint.initialDrawer
+                : null
+            }
+            initialNotice={
+              agentLaunchHint?.address === activeAgent.address
+                ? agentLaunchHint.initialNotice
+                : null
+            }
+          />
+        ) : view.name === 'agent' ? (
+          <div className={styles.main} aria-busy={!herdrReady}>
+            {headerBar}
+          </div>
+        ) : view.name === 'history' ? (
           <div className={styles.main}>
             {headerBar}
             <MessageSearchSession
@@ -496,10 +696,14 @@ export function App({ resume }: { resume?: Resume }) {
                 <Home
                   resumePick={resume?.homePick}
                   snapshot={snapshot}
+                  herdrSnapshot={herdrSnapshot}
                   focusSignal={focusSignal}
                   onOpenProject={openProjectPage}
                   onOpenSession={openSession}
+                  onOpenAgent={openAgent}
                   onNewProject={() => setCreating(true)}
+                  onNewAgent={openNewAgent}
+                  onLaunchHerdrAgent={handleLaunchHerdrAgent}
                   onOpenPalette={() => setPaletteOpen(true)}
                   onOpenModelsSettings={openModelsSettings}
                   onOpenLarkSettings={openLarkSettings}
@@ -532,6 +736,11 @@ export function App({ resume }: { resume?: Resume }) {
         }}
         onRemoveProject={handleRemoveProject}
         mainSession={mainSession}
+        herdrSnapshot={herdrSnapshot}
+        creatingAgent={creatingAgent}
+        agentPrefill={agentPrefill}
+        onCreatingAgentChange={setCreatingAgent}
+        onAgentCreated={handleAgentCreated}
       />
     </div>
   )

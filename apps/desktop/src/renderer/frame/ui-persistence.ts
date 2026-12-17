@@ -12,6 +12,7 @@ const PERSISTABLE_DRAFT_PREFIXES = [
   'project:',
   'session:',
   'quick:',
+  'herdr:',
 ] as const
 
 export type PersistedViewState = {
@@ -55,6 +56,10 @@ function parsePersistedView(
       if (typeof raw.projectId !== 'string' || !raw.projectId.trim())
         return undefined
       return { name: 'project', projectId: raw.projectId }
+    case 'agent':
+      if (typeof raw.address !== 'string' || !raw.address.trim())
+        return undefined
+      return { name: 'agent', address: raw.address }
     default:
       return undefined
   }

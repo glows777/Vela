@@ -12,6 +12,7 @@ import {
   requestSessionFocus,
 } from '../components/composer-drafts.ts'
 import { sessionProjectId } from '../format.ts'
+import { getHerdrSnapshot } from '../herdr/herdr-store.ts'
 import type { Panel } from '../panel.ts'
 import { useInspectorNavigation } from '../session/inspector-navigation.ts'
 import {
@@ -41,7 +42,11 @@ import {
 export type { View } from './view-history.ts'
 
 const errorViewFor = (view: View): string =>
-  view.name === 'project' ? `project:${view.projectId}` : view.name
+  view.name === 'project'
+    ? `project:${view.projectId}`
+    : view.name === 'agent'
+      ? `agent:${view.address}`
+      : view.name
 
 export function pageHeadingFor(
   view: View,
@@ -50,6 +55,7 @@ export function pageHeadingFor(
   if (view.name === 'routines') return { title: 'Routines' }
   if (view.name === 'memory') return { title: 'Memory' }
   if (view.name === 'settings') return { title: 'Settings' }
+  if (view.name === 'agent') return { title: view.address }
   if (view.name === 'history') {
     return {
       title:
@@ -159,6 +165,14 @@ function isHistoryEntryValid(entry: HistoryEntry, snapshot: Snapshot): boolean {
   if (entry.view.name === 'project') {
     const { projectId } = entry.view
     return snapshot.projects.some((item) => item.id === projectId)
+  }
+  if (entry.view.name === 'agent') {
+    const { address } = entry.view
+    const herdr = getHerdrSnapshot()
+    return (
+      herdr.connection === 'connected' &&
+      herdr.terminals.some((terminal) => terminal.address === address)
+    )
   }
   return true
 }

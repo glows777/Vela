@@ -131,6 +131,7 @@ export function Sidebar({
   onOpenPalette,
   onNewProject,
   agentsSection,
+  footerExtra,
 }: {
   projects: Project[]
   sessions: Record<string, Session>
@@ -156,6 +157,8 @@ export function Sidebar({
   onNewProject: () => void
   /** Mount point between Projects and the footer for the Agents section. */
   agentsSection?: ReactNode
+  /** Optional extra footer status row rendered below Lark and above Settings. */
+  footerExtra?: ReactNode
 }) {
   const lark = connections.lark
   const larkGroupCount = projects.filter((p) => p.channel === 'lark').length
@@ -399,6 +402,7 @@ export function Sidebar({
               ) : null}
             </>
           ) : null}
+          {footerExtra}
           <Row
             icon={<SlidersHorizontal size={15} />}
             label="Settings"

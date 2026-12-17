@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Wired the live Herdr **Agents** sidebar (Machine → Space grouping with hover `+`, pinned sorting, child tree indentation, `herdr.seen` unread dots, default-collapsed **Background** and **Shells** buckets, native right-click context menu, and footer status row), the warm **New agent** launch modal, unified **Home** Needs you + Active & recent + launcher integration, **⌘K** `Agents` group and commands, `HerdrChatView` routing, and desktop notification click navigation. [#989](https://github.com/glows777/Vela/issues/989)
+
 ### Changed
 
 - Removed standalone **Quick chat** and **Sessions / Workspace** sidebar entry points, dialogs, and Home/palette targets while leaving an empty `Agents` mount slot between **Projects** and the sidebar footer; persisted `quick` last-views now fall back to **Home**, and standalone waiting sessions are excluded from **Needs you** and menu-bar tray counts. [#989](https://github.com/glows777/Vela/issues/989)

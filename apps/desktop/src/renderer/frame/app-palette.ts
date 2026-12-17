@@ -1,8 +1,26 @@
 import type { Project, Session } from '../../shared/bridge.ts'
+import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import { projectName, sessionProjectId, visibleSession } from '../format.ts'
+import {
+  herdrDisplayTitle,
+  herdrEngineTag,
+  herdrTerminalTone,
+} from '../herdr/herdr-sidebar-model.ts'
+import { formatHerdrCwd } from '../herdr/view-helpers.ts'
 import type { ProjectSettingsTab } from '../project/project-settings.tsx'
 import type { SettingsSection } from '../settings/settings-page.tsx'
 import type { CommandPaletteItem } from './command-palette-model.ts'
+
+const MAX_FINISHED_AGENTS_IN_PALETTE = 20
+
+function agentPaletteTone(
+  terminal: HerdrTerminal,
+): 'waiting' | 'running' | 'idle' {
+  if (terminal.state !== 'live') return 'idle'
+  const tone = herdrTerminalTone(terminal)
+  if (tone === 'waiting' || tone === 'running') return tone
+  return 'idle'
+}
 
 function sessionTone(
   state: 'running' | 'queued' | 'waiting' | 'done' | 'stopped',
@@ -15,7 +33,9 @@ function sessionTone(
 export function buildAppPaletteItems({
   projects,
   sessions,
+  herdrSnapshot,
   activeProject,
+  activeAgent,
   hasSessionsRail,
   panelOpen,
   sidebarCollapsed,
@@ -25,6 +45,9 @@ export function buildAppPaletteItems({
   shiftMod,
   openProjectPage,
   openSession,
+  openAgent,
+  openNewAgent,
+  openAgentInHerdr,
   newSession,
   openNewProject,
   goHome,
@@ -41,7 +64,9 @@ export function buildAppPaletteItems({
 }: {
   projects: readonly Project[]
   sessions: Readonly<Record<string, Session>>
+  herdrSnapshot?: HerdrSnapshot
   activeProject?: Project
+  activeAgent?: HerdrTerminal
   hasSessionsRail: boolean
   panelOpen: boolean
   sidebarCollapsed: boolean
@@ -51,6 +76,9 @@ export function buildAppPaletteItems({
   shiftMod: string
   openProjectPage: (projectId: string, sessionId?: string) => void
   openSession: (projectId: string | null, sessionId: string) => void
+  openAgent?: (address: string) => void
+  openNewAgent?: () => void
+  openAgentInHerdr?: (address: string) => void
   newSession: () => void
   openNewProject: () => void
   goHome: () => void
@@ -75,6 +103,59 @@ export function buildAppPaletteItems({
     keywords: item.channel,
     onSelect: () => openProjectPage(item.id),
   }))
+
+  const herdrConnected = herdrSnapshot?.connection === 'connected'
+  const agentItems: CommandPaletteItem[] =
+    herdrConnected && herdrSnapshot && openAgent
+      ? (() => {
+          const live = herdrSnapshot.terminals
+            .filter((t) => t.state === 'live')
+            .sort(
+              (a, b) =>
+                (b.status_ms ?? b.created_ms) - (a.status_ms ?? a.created_ms),
+            )
+          const finished = herdrSnapshot.terminals
+            .filter((t) => t.state !== 'live')
+            .sort(
+              (a, b) =>
+                (b.finished_ms ?? b.status_ms ?? b.created_ms) -
+                (a.finished_ms ?? a.status_ms ?? a.created_ms),
+            )
+            .slice(0, MAX_FINISHED_AGENTS_IN_PALETTE)
+          return [...live, ...finished].map((terminal) => {
+            const cwd = terminal.foreground?.cwd || terminal.cwd
+            const engineTag = herdrEngineTag(terminal)
+            const detail = [
+              engineTag,
+              terminal.machine ?? undefined,
+              terminal.state !== 'live' ? 'Finished' : undefined,
+              formatHerdrCwd(cwd),
+            ]
+              .filter(Boolean)
+              .join(' · ')
+            return {
+              id: `agent:${terminal.address}`,
+              group: 'Agents' as const,
+              label: herdrDisplayTitle(terminal),
+              detail,
+              iconKind: 'agent' as const,
+              tone: agentPaletteTone(terminal),
+              keywords: [
+                terminal.address,
+                terminal.name ?? '',
+                terminal.title,
+                engineTag,
+                terminal.engine ?? '',
+                terminal.machine ?? 'local',
+                cwd,
+              ]
+                .filter(Boolean)
+                .join(' '),
+              onSelect: () => openAgent(terminal.address),
+            }
+          })
+        })()
+      : []
 
   const sessionItems: CommandPaletteItem[] = Object.values(sessions)
     .filter((item) => {
@@ -155,8 +236,35 @@ export function buildAppPaletteItems({
       ]
     : []
 
+  const agentContextualCommands: CommandPaletteItem[] =
+    activeAgent && herdrSnapshot?.herdrAppAvailable && openAgentInHerdr
+      ? [
+          {
+            id: 'cmd:open-in-herdr',
+            group: 'Commands',
+            label: `Open in Herdr · ${herdrDisplayTitle(activeAgent)}`,
+            iconKind: 'agent',
+            keywords: `herdr terminal focus ${activeAgent.address}`,
+            onSelect: () => openAgentInHerdr(activeAgent.address),
+          },
+        ]
+      : []
+
   const commands: CommandPaletteItem[] = [
     ...contextualCommands,
+    ...agentContextualCommands,
+    ...(herdrConnected && openNewAgent
+      ? [
+          {
+            id: 'cmd:new-agent',
+            group: 'Commands' as const,
+            label: 'New agent…',
+            iconKind: 'agent' as const,
+            keywords: 'launch herdr cli claude agy codex pi shell',
+            onSelect: openNewAgent,
+          },
+        ]
+      : []),
     {
       id: 'cmd:new-session',
       group: 'Commands',
@@ -265,6 +373,18 @@ export function buildAppPaletteItems({
       keywords: 'lark feishu channel bot group chats',
       onSelect: () => openSettingsSection('lark'),
     },
+    ...(herdrSnapshot && herdrSnapshot.connection !== 'disabled'
+      ? [
+          {
+            id: 'cmd:settings-herdr',
+            group: 'Commands' as const,
+            label: 'Settings: Herdr',
+            iconKind: 'agent' as const,
+            keywords: 'herdr hc agents machines socket notifications hooks',
+            onSelect: () => openSettingsSection('herdr'),
+          },
+        ]
+      : []),
     {
       id: 'cmd:settings-environments',
       group: 'Commands',
@@ -315,5 +435,5 @@ export function buildAppPaletteItems({
     },
   ]
 
-  return [...projectItems, ...sessionItems, ...commands]
+  return [...projectItems, ...agentItems, ...sessionItems, ...commands]
 }

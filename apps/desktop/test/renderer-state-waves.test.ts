@@ -92,3 +92,8 @@ test('Wave 2-3 renderer scaling: tail paging, scroll anchor, find hint, LRU, and
   )
   await verifyRendererScaling(page, initialSettings, scratch)
 }, 40_000)
+
+test('Herdr Agents sidebar, unified Home inbox, NewAgentDialog, palette, and HerdrChatView routing work end to end (#989)', async () => {
+  const { verifyHerdrUi } = await import('./herdr-ui-renderer.ts')
+  await verifyHerdrUi(page, initialSettings, openRenderer)
+}, 40_000)

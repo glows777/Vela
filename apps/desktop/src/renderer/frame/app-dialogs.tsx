@@ -1,4 +1,9 @@
 import type { Project, SettingsState } from '../../shared/bridge.ts'
+import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import {
+  NewAgentDialog,
+  type NewAgentPrefill,
+} from '../herdr/new-agent-dialog.tsx'
 import { NewMainSessionDialog } from '../project/new-main-session-dialog.tsx'
 import {
   ProjectSettingsDialog,
@@ -25,6 +30,11 @@ export function AppDialogs({
   onOpenMemoryPage,
   onRemoveProject,
   mainSession,
+  herdrSnapshot,
+  creatingAgent = false,
+  agentPrefill,
+  onCreatingAgentChange,
+  onAgentCreated,
 }: {
   paletteOpen: boolean
   messageSearch: import('./palette-message-search.tsx').PaletteMessageProps
@@ -44,6 +54,11 @@ export function AppDialogs({
   onOpenMemoryPage: (projectId: string) => void
   onRemoveProject: (projectId: string) => Promise<void>
   mainSession?: MainSessionDialogState
+  herdrSnapshot?: HerdrSnapshot
+  creatingAgent?: boolean
+  agentPrefill?: NewAgentPrefill
+  onCreatingAgentChange?: (open: boolean) => void
+  onAgentCreated?: (terminal: HerdrTerminal) => void
 }) {
   return (
     <>
@@ -84,6 +99,15 @@ export function AppDialogs({
           getResetCount={mainSession.getResetCount}
           onRestarted={mainSession.handleRestarted}
           onRefreshAfterFailure={mainSession.handleRefreshAfterFailure}
+        />
+      ) : null}
+      {herdrSnapshot && onCreatingAgentChange && onAgentCreated ? (
+        <NewAgentDialog
+          open={creatingAgent}
+          snapshot={herdrSnapshot}
+          prefill={agentPrefill}
+          onOpenChange={onCreatingAgentChange}
+          onCreated={onAgentCreated}
         />
       ) : null}
       <UndoBar />

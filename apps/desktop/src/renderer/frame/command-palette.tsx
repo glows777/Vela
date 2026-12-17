@@ -12,6 +12,7 @@ import {
   SlidersHorizontal,
   SquarePen,
   SunMoon,
+  Terminal,
 } from 'lucide-react'
 import {
   AnimatePresence,
@@ -62,6 +63,7 @@ function offsetTopWithin(el: HTMLElement, ancestor: HTMLElement): number {
 
 const GROUP_ORDER: readonly CommandPaletteGroup[] = [
   'Projects',
+  'Agents',
   'Sessions',
   'Commands',
   'Messages',
@@ -73,6 +75,8 @@ function itemIcon(kind: CommandPaletteIconKind) {
       return <Folder size={15} aria-hidden="true" />
     case 'lark':
       return <MessageCircle size={15} aria-hidden="true" />
+    case 'agent':
+      return <Terminal size={15} aria-hidden="true" />
     case 'session':
       return <MessageSquare size={15} aria-hidden="true" />
     case 'home':
