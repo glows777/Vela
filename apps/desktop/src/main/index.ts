@@ -321,7 +321,11 @@ async function startDesktop() {
       setImmediate(() => app.quit())
     },
   })
-  herdrController = setupHerdrIpc()
+  herdrController = setupHerdrIpc(undefined, {
+    fetchVelaMessages: hostController
+      ? (input) => hostController!.fetchSessionMessages(input)
+      : undefined,
+  })
   createWindow(hostError, hostController?.initialTheme())
   configureAppIdentity({
     onCheckUpdates: () => updates?.request(),

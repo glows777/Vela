@@ -1,15 +1,18 @@
 import { ipcRenderer } from 'electron'
+import type { Message } from '../shared/bridge.ts'
 import {
   HERDR_ATTACH_CONTROL,
   HERDR_ATTACH_EVENT,
   HERDR_REQUEST,
   HERDR_SNAPSHOT,
+  HERDR_TRANSCRIPT_UPDATE,
   type HerdrAttachControl,
   type HerdrAttachEvent,
   type HerdrAttachInfo,
   type HerdrBridge,
   type HerdrRequest,
   type HerdrSnapshot,
+  type HerdrTranscriptState,
 } from '../shared/herdr.ts'
 
 const ask = <T>(request: HerdrRequest) =>
@@ -25,7 +28,7 @@ type StreamSlot = {
   queued: HerdrAttachEvent[]
 }
 
-export function createHerdrBridge(): HerdrBridge {
+export function createHerdrBridge(): HerdrBridge<Message> {
   const streams = new Map<string, StreamSlot>()
   let nextStreamId = 1
 
@@ -126,6 +129,26 @@ export function createHerdrBridge(): HerdrBridge {
           },
         )
       })
+    },
+    getTranscript: (terminal, watch) =>
+      ask({ method: 'getTranscript', terminal, watch }),
+    unwatchTranscript: (terminal) =>
+      ask({ method: 'unwatchTranscript', terminal }),
+    loadEarlierTranscript: (terminal) =>
+      ask({ method: 'loadEarlierTranscript', terminal }),
+    listTranscriptCandidates: (terminal) =>
+      ask({ method: 'listTranscriptCandidates', terminal }),
+    bindTranscript: (terminal, sessionId, path) =>
+      ask({ method: 'bindTranscript', terminal, sessionId, path }),
+    onTranscriptUpdate(listener) {
+      const wrapped = (
+        _event: Electron.IpcRendererEvent,
+        state: HerdrTranscriptState<Message>,
+      ) => listener(state)
+      ipcRenderer.on(HERDR_TRANSCRIPT_UPDATE, wrapped)
+      return () => {
+        ipcRenderer.off(HERDR_TRANSCRIPT_UPDATE, wrapped)
+      }
     },
   }
 }

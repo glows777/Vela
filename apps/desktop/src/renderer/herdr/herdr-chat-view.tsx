@@ -32,6 +32,12 @@ import { ChangesView } from '../session/changes-view.tsx'
 import { cn } from '../ui/cn.ts'
 import { vela } from '../vela.ts'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
+import {
+  HerdrBindBanner,
+  HerdrLiveStatusRow,
+  HerdrTranscriptBody,
+  useHerdrTranscript,
+} from './herdr-transcript.tsx'
 import { TerminalPane } from './terminal-pane.tsx'
 import {
   clampHerdrDrawerWidth,
@@ -50,24 +56,35 @@ export type HerdrDrawerTab = 'changes' | 'terminal'
 export type HerdrChatViewProps = {
   terminal: HerdrTerminal
   herdrAppAvailable: boolean
-  /** Tier 1 structured conversation content (Slice 4). When omitted, renders Tier 2 full-height terminal. */
+  /** Optional navigation callback for clickable `<hc from="...">` sub-agent quote cards. */
+  onSelectTerminal?: (address: string) => void
+  /** Tier 1 structured conversation content (Slice 4). When omitted, auto-binds via `useHerdrTranscript`. */
   tier1Content?: ReactNode
   /** Blocked-state `ApprovalCard` slot (Slice 5). */
   approvalSlot?: ReactNode
-  /** Optional top banner slot (e.g. `Bind transcript` in Slice 4). */
+  /** Optional top banner slot (overrides default `Bind transcript` banner when provided). */
   bannerSlot?: ReactNode
 }
 
 export function HerdrChatView({
   terminal,
   herdrAppAvailable,
+  onSelectTerminal,
   tier1Content,
   approvalSlot,
   bannerSlot,
 }: HerdrChatViewProps) {
-  const isTier1 = Boolean(tier1Content)
   const isShell = isPureShellTerminal(terminal)
   const isWorking = terminal.status?.state === 'working'
+  const autoTranscript = useHerdrTranscript(
+    terminal,
+    tier1Content === undefined,
+  )
+  const boundTranscript =
+    autoTranscript.state && autoTranscript.state.binding.kind !== 'unbound'
+      ? autoTranscript.state
+      : null
+  const isTier1 = Boolean(tier1Content || boundTranscript)
 
   const [drawer, setDrawer] = useState<HerdrDrawerTab | null>(null)
   const [drawerWidth, setDrawerWidth] = useState(HERDR_DRAWER_DEFAULT_WIDTH)
@@ -288,8 +305,21 @@ export function HerdrChatView({
   const cwd = terminal.foreground?.cwd || terminal.cwd
   const branch = terminal.labels['git.branch'] || terminal.labels.branch || ''
   const subtitle = [formatHerdrCwd(cwd), branch].filter(Boolean).join(' · ')
-  const engineLabel = formatHerdrEngineLabel(terminal)
+  const engineLabel = boundTranscript?.model
+    ? `${formatHerdrEngineLabel(terminal)} · ${boundTranscript.model}`
+    : formatHerdrEngineLabel(terminal)
   const diffRevision = `${terminal.turn}:${terminal.status_ms ?? 0}:${cwd}`
+  const resolvedBanner =
+    bannerSlot ??
+    (!isTier1 &&
+    !isShell &&
+    autoTranscript.state?.binding.kind === 'unbound' ? (
+      <HerdrBindBanner
+        engine={autoTranscript.state.binding.engine}
+        listCandidates={autoTranscript.listCandidates}
+        onBind={autoTranscript.bind}
+      />
+    ) : null)
 
   return (
     <div className={styles.shell} data-herdr-terminal={terminal.address}>
@@ -402,13 +432,22 @@ export function HerdrChatView({
           </div>
         </header>
 
-        {bannerSlot ? (
-          <div className={styles.bannerSlot}>{bannerSlot}</div>
+        {resolvedBanner ? (
+          <div className={styles.bannerSlot}>{resolvedBanner}</div>
         ) : null}
 
         <div className={styles.body}>
-          {isTier1 ? (
+          {tier1Content ? (
             tier1Content
+          ) : boundTranscript ? (
+            <HerdrTranscriptBody
+              terminal={terminal}
+              title={title}
+              state={boundTranscript}
+              loadingEarlier={autoTranscript.loadingEarlier}
+              onLoadEarlier={autoTranscript.loadEarlier}
+              onSelectTerminal={onSelectTerminal}
+            />
           ) : (
             <div className={styles.tier2Body}>
               <TerminalPane address={terminal.address} defaultMode="observe" />
@@ -420,18 +459,8 @@ export function HerdrChatView({
           <div className={styles.approvalSlot}>{approvalSlot}</div>
         ) : null}
 
-        {isTier1 && isWorking && terminal.status ? (
-          <div className={styles.liveRow} role="status">
-            <span className={styles.liveDot} aria-hidden="true" />
-            <span className="truncate">
-              {terminal.status.msg || terminal.status.title || 'Working…'}
-            </span>
-            {terminal.status.progress != null ? (
-              <span className="font-mono tabular-nums">
-                {terminal.status.progress}%
-              </span>
-            ) : null}
-          </div>
+        {isTier1 && isWorking ? (
+          <HerdrLiveStatusRow terminal={terminal} />
         ) : null}
 
         {!isShell ? (

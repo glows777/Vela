@@ -6,13 +6,16 @@ import {
   ipcMain,
   type WebContents,
 } from 'electron'
+import type { Message } from '../../shared/bridge.ts'
 import {
   HERDR_ATTACH_CONTROL,
   HERDR_ATTACH_EVENT,
   HERDR_REQUEST,
   HERDR_SNAPSHOT,
+  HERDR_TRANSCRIPT_UPDATE,
   type HerdrSnapshot,
   type HerdrTerminal,
+  type HerdrTranscriptState,
 } from '../../shared/herdr.ts'
 import { HerdrClient, type HerdrClientOptions } from './client.ts'
 import {
@@ -21,6 +24,10 @@ import {
   type HerdrIpcSender,
 } from './ipc-dispatch.ts'
 import { SeenTracker } from './labels.ts'
+import {
+  HerdrTranscriptService,
+  type VelaMessagesFetcher,
+} from './transcript-service.ts'
 
 export type HerdrIpcController = {
   readonly client: HerdrClient
@@ -40,12 +47,17 @@ function wrapSender(contents: WebContents): HerdrIpcSender {
 
 export function setupHerdrIpc(
   options?: HerdrClientOptions,
+  extras?: { fetchVelaMessages?: VelaMessagesFetcher },
 ): HerdrIpcController {
   const client = new HerdrClient(options)
   const seenTracker = new SeenTracker<HerdrTerminal>((terminal, labels) =>
     client.label(terminal, labels),
   )
   const registry = new HerdrAttachRegistry()
+  const transcriptService = new HerdrTranscriptService({
+    client,
+    fetchVelaMessages: extras?.fetchVelaMessages,
+  })
   const hookedSenders = new Set<number>()
   let knownAddresses = new Set<string>()
   let paused = false
@@ -55,7 +67,10 @@ export function setupHerdrIpc(
     if (hookedSenders.has(contents.id)) return
     hookedSenders.add(contents.id)
     const id = contents.id
-    const cleanup = () => registry.closeSender(id)
+    const cleanup = () => {
+      registry.closeSender(id)
+      transcriptService.unwatchAll()
+    }
     contents.once('destroyed', () => {
       hookedSenders.delete(id)
       cleanup()
@@ -77,6 +92,17 @@ export function setupHerdrIpc(
       }
     }
   }
+
+  const broadcastTranscript = (state: HerdrTranscriptState<Message>) => {
+    if (disposed || paused) return
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed() && window.isVisible()) {
+        window.webContents.send(HERDR_TRANSCRIPT_UPDATE, state)
+      }
+    }
+  }
+
+  const unsubscribeTranscript = transcriptService.onUpdate(broadcastTranscript)
 
   const unsubscribe = client.subscribe((snapshot) => {
     const nextAddresses = new Set<string>()
@@ -109,6 +135,7 @@ export function setupHerdrIpc(
       registry,
       wrapSender(event.sender),
       request,
+      transcriptService,
     )
   })
 
@@ -130,6 +157,7 @@ export function setupHerdrIpc(
       if (disposed) return
       if (!anyVisible) {
         paused = true
+        transcriptService.unwatchAll()
         return
       }
       const wasPaused = paused
@@ -148,6 +176,8 @@ export function setupHerdrIpc(
       if (disposed) return
       disposed = true
       unsubscribe()
+      unsubscribeTranscript()
+      transcriptService.dispose()
       registry.closeAll()
       ipcMain.removeHandler(HERDR_REQUEST)
       ipcMain.removeListener(HERDR_ATTACH_CONTROL, onControl)

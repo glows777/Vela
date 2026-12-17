@@ -1,4 +1,6 @@
+import { spawn } from 'node:child_process'
 import type { TuiAltScreen } from '@earendil-works/pi-tui'
+import type { VelaLogger } from '../../driver/index.ts'
 import type { RunEndStatus, RuntimeEvent } from '../../runtime/events.ts'
 import type { VelaRuntime } from '../../runtime-sdk-types.ts'
 
@@ -31,10 +33,13 @@ export class TerminalProgramStatus {
   private reported?: ProgramState
   private revision = 0
   private lastOutcome?: ProgramState
+  private labeledSessionId?: string
 
   constructor(
     private readonly tui: TuiAltScreen,
     private runtime: VelaRuntime,
+    private readonly logger?: VelaLogger,
+    private readonly spawnCommand: typeof spawn = spawn,
   ) {}
 
   start(): void {
@@ -45,7 +50,32 @@ export class TerminalProgramStatus {
     if (this.sessionId !== sessionId) this.lastOutcome = undefined
     this.runtime = runtime
     this.sessionId = sessionId
+    this.syncHerdrSessionLabel(sessionId)
     this.refreshSession(sessionId)
+  }
+
+  private syncHerdrSessionLabel(sessionId: string): void {
+    const terminalId = process.env.HC_TERMINAL_ID?.trim()
+    if (!terminalId || this.labeledSessionId === sessionId) return
+    this.labeledSessionId = sessionId
+    try {
+      const child = this.spawnCommand(
+        'hc',
+        ['label', terminalId, `vela.session=vela:id:${sessionId}`],
+        { stdio: 'ignore' },
+      )
+      child.on('error', (error) => {
+        this.logger?.warn(`Failed to label Herdr terminal: ${error.message}`)
+      })
+      child.on('close', (code) => {
+        if (code !== null && code !== 0) {
+          this.logger?.warn(`hc label exited with code ${code}`)
+        }
+      })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      this.logger?.warn(`Failed to label Herdr terminal: ${message}`)
+    }
   }
 
   handleEvent(event: RuntimeEvent): void {

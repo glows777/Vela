@@ -636,7 +636,7 @@ export interface DesktopBridge
   listApprovals(sessionId?: string): Promise<PendingApproval[]>
   resolveApproval(input: ResolveApprovalInput): Promise<boolean>
   trayState(): Promise<TraySnapshot>
-  herdr: import('./herdr.ts').HerdrBridge
+  herdr: import('./herdr.ts').HerdrBridge<Message>
   onEvent(listener: (event: Event) => void): () => void
 }
 
