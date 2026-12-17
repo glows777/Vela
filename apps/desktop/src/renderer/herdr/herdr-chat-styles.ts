@@ -4,7 +4,9 @@ export const chatStyles = {
   shell: 'flex flex-1 min-w-0 min-h-0 bg-canvas text-ink',
   main: 'relative flex flex-1 flex-col min-w-0 min-h-0',
   topbar:
-    'flex flex-none items-center justify-between gap-3 h-[var(--vela-header-height)] px-5 app-drag',
+    'flex flex-none items-center justify-between gap-3 h-[var(--vela-header-height)] px-5 app-drag data-[sidebar-collapsed=true]:data-[mac=true]:pl-[84px]',
+  sidebarToggle:
+    'grid flex-none place-items-center size-[28px] p-0 border-0 rounded-[var(--vela-radius-pill)] bg-transparent text-muted hover:bg-fill-quiet hover:text-ink active:bg-sidebar-selected app-no-drag',
   topbarLeft: 'flex items-center gap-2 min-w-0 app-no-drag',
   topbarRight: 'flex items-center gap-1.5 flex-none app-no-drag',
   titleGroup: 'flex flex-col min-w-0',

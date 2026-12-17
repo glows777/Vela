@@ -29,6 +29,8 @@ export const styles = {
     'group/attention flex items-center gap-[12px] w-full border-0 text-ink text-left transition-[background-color] duration-[120ms] ease-standard py-[10px] pr-[12px] pl-[14px] rounded-paper bg-paper shadow-[0_0_0_0.5px_var(--vela-hairline)] hover:bg-sidebar-hover active:bg-sidebar-selected',
   row: 'flex items-center gap-[12px] w-full border-0 bg-transparent text-ink text-left transition-[background-color] duration-[120ms] ease-standard min-h-[48px] py-[7px] px-[14px] hover:bg-sidebar-hover active:bg-sidebar-selected',
   face: 'flex-none w-[26px] h-[26px] rounded-[var(--vela-radius-round)] bg-nav-selected object-cover',
+  agentBadge:
+    'grid flex-none place-items-center w-[26px] h-[26px] rounded-[var(--vela-radius-round)] bg-fill-quiet text-teal',
   what: 'flex flex-auto flex-col gap-[2px] min-w-0',
   attentionTitle:
     'overflow-hidden text-ink text-[length:var(--vela-text-sm)] font-semibold text-ellipsis whitespace-nowrap',
@@ -39,6 +41,7 @@ export const styles = {
   dotWaiting: 'bg-accent shadow-[0_0_0_3px_var(--vela-need-soft)]',
   dotRunning:
     'bg-live-dot animate-[vela-live-pulse_var(--vela-duration-pulse)_var(--vela-ease-in-out)_infinite] motion-reduce:animate-none',
+  dotUnread: 'bg-teal',
   dotIdle: 'bg-line',
   rowBody: 'flex flex-auto flex-col gap-[2px] min-w-0',
   rowTitle:

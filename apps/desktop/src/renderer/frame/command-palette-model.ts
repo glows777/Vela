@@ -1,5 +1,6 @@
 export type CommandPaletteGroup =
   | 'Projects'
+  | 'Agents'
   | 'Sessions'
   | 'Commands'
   | 'Messages'
@@ -7,6 +8,7 @@ export type CommandPaletteGroup =
 export type CommandPaletteIconKind =
   | 'local'
   | 'lark'
+  | 'agent'
   | 'session'
   | 'home'
   | 'routines'

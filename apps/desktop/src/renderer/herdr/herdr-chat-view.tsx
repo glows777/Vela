@@ -10,6 +10,7 @@ import {
   ExternalLink,
   GitCompareArrows,
   Layers,
+  PanelLeft,
   Paperclip,
   Terminal as TerminalIcon,
   X,
@@ -69,6 +70,13 @@ export type HerdrChatViewProps = {
   approvalSlot?: ReactNode
   /** Optional top banner slot (overrides default `Bind transcript` banner when provided). */
   bannerSlot?: ReactNode
+  /** Left sidebar collapse state so macOS traffic lights and Show sidebar toggle stay accessible. */
+  sidebarCollapsed?: boolean
+  isMac?: boolean
+  onToggleSidebar?: () => void
+  /** Initial drawer / notice surfaced right after a launch whose first message was not delivered. */
+  initialDrawer?: HerdrDrawerTab | null
+  initialNotice?: string | null
 }
 
 export function HerdrChatView({
@@ -78,6 +86,11 @@ export function HerdrChatView({
   tier1Content,
   approvalSlot,
   bannerSlot,
+  sidebarCollapsed = false,
+  isMac = false,
+  onToggleSidebar,
+  initialDrawer = null,
+  initialNotice = null,
 }: HerdrChatViewProps) {
   const isShell = isPureShellTerminal(terminal)
   const isWorking = terminal.status?.state === 'working'
@@ -91,21 +104,25 @@ export function HerdrChatView({
       : null
   const isTier1 = Boolean(tier1Content || boundTranscript)
 
-  const [drawer, setDrawer] = useState<HerdrDrawerTab | null>(null)
-  const [terminalDrawerMode, setTerminalDrawerMode] =
-    useState<HerdrAttachMode>('observe')
+  const [drawer, setDrawer] = useState<HerdrDrawerTab | null>(initialDrawer)
+  const [terminalDrawerMode, setTerminalDrawerMode] = useState<HerdrAttachMode>(
+    initialDrawer === 'terminal' ? 'interactive' : 'observe',
+  )
   const [drawerWidth, setDrawerWidth] = useState(HERDR_DRAWER_DEFAULT_WIDTH)
   const [dragging, setDragging] = useState(false)
   const [recordsOpen, setRecordsOpen] = useState(false)
   const [pendingSend, setPendingSend] = useState(false)
-  const [notice, setNotice] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(initialNotice)
   const [trackedAddress, setTrackedAddress] = useState(terminal.address)
 
   if (trackedAddress !== terminal.address) {
     setTrackedAddress(terminal.address)
-    setTerminalDrawerMode('observe')
+    setDrawer(initialDrawer)
+    setTerminalDrawerMode(
+      initialDrawer === 'terminal' ? 'interactive' : 'observe',
+    )
     setRecordsOpen(false)
-    setNotice(null)
+    setNotice(initialNotice)
     setPendingSend(false)
   }
 
@@ -153,11 +170,11 @@ export function HerdrChatView({
         document.visibilityState === 'visible' &&
         document.hasFocus()
       void vela.herdr
-        .setActiveTerminal(focused ? terminal.address : null)
+        ?.setActiveTerminal(focused ? terminal.address : null)
         .catch(() => {})
     }
     const clearActive = () => {
-      void vela.herdr.setActiveTerminal(null).catch(() => {})
+      void vela.herdr?.setActiveTerminal(null).catch(() => {})
     }
     syncActive()
     window.addEventListener('focus', syncActive)
@@ -185,7 +202,7 @@ export function HerdrChatView({
       const key = `${terminal.address}:${terminal.turn}`
       if (seenTurnRef.current === key) return
       seenTurnRef.current = key
-      void vela.herdr.markSeen(terminal.address).catch(() => {
+      void vela.herdr?.markSeen(terminal.address).catch(() => {
         if (seenTurnRef.current === key) seenTurnRef.current = ''
       })
     }
@@ -386,8 +403,23 @@ export function HerdrChatView({
   return (
     <div className={styles.shell} data-herdr-terminal={terminal.address}>
       <div className={styles.main}>
-        <header className={styles.topbar}>
+        <header
+          className={styles.topbar}
+          data-sidebar-collapsed={sidebarCollapsed ? 'true' : undefined}
+          data-mac={isMac ? 'true' : undefined}
+        >
           <div className={styles.topbarLeft}>
+            {sidebarCollapsed && onToggleSidebar ? (
+              <button
+                type="button"
+                className={styles.sidebarToggle}
+                aria-label="Show sidebar"
+                title={`Show sidebar (${isMac ? '⌘\\' : 'Ctrl+\\'})`}
+                onClick={onToggleSidebar}
+              >
+                <PanelLeft size={15} aria-hidden="true" />
+              </button>
+            ) : null}
             <div className={styles.titleGroup}>
               <div className={styles.titleRow}>
                 <h1 className={styles.title} title={title}>
