@@ -44,6 +44,43 @@ describe('tray-model', () => {
     ).toBe('waiting')
   })
 
+  test('buildTraySnapshot excludes standalone quick sessions from waiting, running, and error counts', () => {
+    const snapshot = buildTraySnapshot({
+      sessions: [
+        makeSession({
+          sessionId: 'quick-wait',
+          chatId: null,
+          chatKind: 'quick',
+          projectId: null,
+          state: 'waiting',
+        }),
+        makeSession({
+          sessionId: 'standalone-run',
+          chatId: null,
+          chatKind: 'direct',
+          projectId: null,
+          state: 'running',
+        }),
+        makeSession({
+          sessionId: 'standalone-err',
+          chatId: null,
+          chatKind: 'direct',
+          projectId: null,
+          state: 'stopped',
+          lastFailure: { runId: 'r-err', message: '401 Unauthorized' },
+        }),
+      ],
+      larkEnabled: false,
+      larkConnected: false,
+    })
+
+    expect(snapshot.status).toBe('idle')
+    expect(snapshot.waitingCount).toBe(0)
+    expect(snapshot.runningCount).toBe(0)
+    expect(snapshot.errorCount).toBe(0)
+    expect(snapshot.waitingItems).toEqual([])
+  })
+
   test('buildTraySnapshot computes counts, ignores archived sessions, and caps waitingItems at 6', () => {
     const sessions: Session[] = [
       makeSession({ sessionId: 'run-1', state: 'running' }),

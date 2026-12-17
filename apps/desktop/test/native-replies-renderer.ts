@@ -2,6 +2,7 @@ import { expect } from 'bun:test'
 import type { Page } from 'playwright'
 import type {
   DesktopBridge,
+  LocalProject,
   Message,
   Session,
   SettingsState,
@@ -14,12 +15,20 @@ export async function verifyNativeReplyTargets(
   openRenderer: () => Promise<void>,
 ) {
   const script = await page.addInitScript((settings) => {
+    const project: LocalProject = {
+      channel: 'local',
+      id: 'proj-native',
+      name: 'Native',
+      cwd: '/fixture/native',
+      hubSessionId: 'native-parts',
+    }
     const session: Session = {
       channel: 'local',
       sessionId: 'native-parts',
-      chatKind: 'quick',
+      chatKind: 'direct',
       chatId: null,
-      projectId: null,
+      projectId: project.id,
+      isHub: true,
       requester: { id: 'owner', name: 'You' },
       state: 'done',
       task: 'Two inputs',
@@ -44,7 +53,7 @@ export async function verifyNativeReplyTargets(
     const bridge: Partial<DesktopBridge> = {
       settings: async () => settings,
       channels: async () => [{ name: 'local', description: 'Local' }],
-      projects: async () => [],
+      projects: async () => [project],
       connection: async () => ({ connected: true }),
       sessions: async () => [session],
       messages: async () => ({ messages }),
@@ -84,7 +93,7 @@ export async function verifyNativeReplyTargets(
     await openRenderer()
     const sidebar = page.getByLabel('Sidebar')
     await sidebar
-      .getByRole('button', { name: 'Quick chat', exact: true })
+      .getByRole('button', { name: 'Native Local', exact: true })
       .click()
     const answer = page.locator('article[data-role="assistant"]')
     await answer.waitFor()
@@ -118,7 +127,7 @@ export async function verifyNativeReplyTargets(
             JSON.stringify({
               sessionId: 'native-parts',
               messageId: id,
-              projectId: null,
+              projectId: 'proj-native',
             }),
           ),
         messageId,

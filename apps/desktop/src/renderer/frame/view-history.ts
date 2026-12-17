@@ -2,7 +2,6 @@ import type { MessageTarget } from '../../shared/message-search.ts'
 
 export type View =
   | { name: 'home' }
-  | { name: 'quick'; workspaceCwd?: string }
   | { name: 'routines' }
   | { name: 'memory' }
   | { name: 'settings' }
@@ -23,9 +22,6 @@ export const MAX_VIEW_HISTORY = 50
 
 export function sameView(a: View, b: View): boolean {
   if (a.name !== b.name) return false
-  if (a.name === 'quick' && b.name === 'quick') {
-    return (a.workspaceCwd ?? '') === (b.workspaceCwd ?? '')
-  }
   if (a.name === 'project' && b.name === 'project') {
     return a.projectId === b.projectId
   }

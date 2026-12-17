@@ -23,7 +23,6 @@ import {
   isAllowedRevealPath,
   resolveWorkspaceSessionDefaults,
 } from '../src/main/runtime-owner.ts'
-import { workspaceDisplayName } from '../src/renderer/frame/workspace-groups.ts'
 import {
   collectSettledMemoryScopes,
   filterMemoryNotes,
@@ -74,9 +73,6 @@ test('normalizeWorkspacePreferences and preferences persistence preserve valid w
   expect(resolveWorkspaceSessionDefaults(userDataDir, wsDir)).toEqual({
     model: 'openai/gpt-5',
   })
-  expect(workspaceDisplayName(canonical, loaded.workspacePreferences)).toBe(
-    'Website',
-  )
 })
 
 test('isAllowedRevealPath permits descendants of allowed roots and rejects outside paths', () => {

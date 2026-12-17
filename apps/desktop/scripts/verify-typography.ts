@@ -79,7 +79,10 @@ async function reloadAtXL(page: Page) {
 }
 
 /** Use the same saved conversation for every tier and leave the default in place. */
-export async function verifyTypography(page: Page, session: Locator) {
+export async function verifyTypography(
+  page: Page,
+  session: Locator | (() => Promise<void>),
+) {
   const size = page.getByRole('combobox', { name: 'Chat text size' })
   const initial = await measure(page)
   console.log('Initial chat typography', JSON.stringify(initial))
@@ -121,7 +124,8 @@ export async function verifyTypography(page: Page, session: Locator) {
       label.toLowerCase(),
     )
     if (label === 'XL') await reloadAtXL(page)
-    await session.click()
+    if (typeof session === 'function') await session()
+    else await session.click()
     const { sizes, leading, chrome } = await measure(page)
     assert.deepEqual(sizes, [px, px, px - 2, px, px, px - 1])
     assert(Math.abs(leading - 1.6) < 0.001)

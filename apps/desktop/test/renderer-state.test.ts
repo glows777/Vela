@@ -23,61 +23,23 @@ const { openRenderer } = setupRendererHarness((p, s) => {
   scratch = s
 })
 
-test('a long workspace list scrolls without covering sidebar projects', async () => {
+test('a long project list scrolls cleanly without covering sidebar footer', async () => {
   const script = await page.addInitScript((settings) => {
     const bridge: Partial<DesktopBridge> = {
-      settings: async () => ({ ...settings, pinnedWorkspaces: ['/workspace'] }),
+      settings: async () => settings,
       channels: async () => [{ name: 'local', description: 'Local' }],
       connection: async () => ({ connected: true }),
       projects: async () =>
-        ['Alpha', 'Beta', 'Gamma'].map(
-          (name): Project => ({
-            id: name,
-            channel: 'local',
-            name,
-            cwd: `/${name}`,
-          }),
-        ),
-      sessions: async () =>
         Array.from(
-          { length: 54 },
-          (_, i): Session => ({
+          { length: 24 },
+          (_, i): Project => ({
+            id: `proj-${i + 1}`,
             channel: 'local',
-            sessionId: `session-${i}`,
-            source: i % 2 ? 'CLI' : 'Desktop',
-            chatId: null,
-            chatKind: 'quick',
-            projectId: null,
-            workspaceCwd: '/workspace',
-            task: `Session ${i + 1}`,
-            state: 'done',
-            requester: { id: 'local-user', name: 'You' },
-            updatedAt: '2026-01-01T00:00:00Z',
+            name: `Project ${i + 1}`,
+            cwd: `/fixture/project-${i + 1}`,
           }),
         ),
-      workspaceActivity: async ({ query }) =>
-        Array.from({ length: 54 }, (_, i) => ({
-          sessionId: `session-${i}`,
-          messageId: `message-${i}`,
-          createdAt: new Date().toISOString(),
-          preview: i === 53 ? 'Hidden phrase' : 'Another message',
-        })).filter((row) =>
-          row.preview.toLowerCase().includes(query.toLowerCase()),
-        ),
-      openMessage: async ({ sessionId, messageId }) => ({
-        session: (await bridge.sessions!('local')).find(
-          (s) => s.sessionId === sessionId,
-        )!,
-        messages: [
-          {
-            id: messageId,
-            sessionId,
-            role: 'user',
-            text: 'Hidden phrase',
-            createdAt: new Date().toISOString(),
-          },
-        ],
-      }),
+      sessions: async () => [],
       onEvent: () => () => {},
     }
     window.vela = { ...window.vela, ...bridge }
@@ -86,58 +48,13 @@ test('a long workspace list scrolls without covering sidebar projects', async ()
   await script.dispose()
 
   const sidebar = page.getByLabel('Sidebar')
-  const project = sidebar.getByRole('button', { name: 'Gamma Local' })
-  const sessions = sidebar.getByRole('region', { name: 'Sessions' })
-  const rendered = sessions.getByRole('button', { name: /^Session \d+$/ })
-  await rendered.first().waitFor()
-  expect(await rendered.count()).toBe(5)
-  for (const n of [10, 15, 20]) {
-    await sessions.getByRole('button', { name: 'Show more' }).click()
-    await rendered.nth(n - 1).waitFor()
-    expect(await rendered.count()).toBe(n)
-  }
-  expect(
-    await sessions.getByRole('button', { name: 'Show more' }).count(),
-  ).toBe(0)
-  const last = sessions.getByRole('button', { name: 'Session 20', exact: true })
-  const bottom = await project.evaluate(
-    (row) => row.getBoundingClientRect().bottom,
-  )
-  const top = await sessions.evaluate((el) => el.getBoundingClientRect().top)
-  expect(top).toBeGreaterThanOrEqual(bottom)
-  await project.click({ trial: true })
+  const first = sidebar.getByRole('button', { name: 'Project 1 Local' })
+  const last = sidebar.getByRole('button', { name: 'Project 24 Local' })
+  await first.waitFor()
+  await first.click({ trial: true })
+  await last.scrollIntoViewIfNeeded()
   await last.click({ trial: true })
   await sidebar.getByRole('button', { name: 'Settings' }).click({ trial: true })
-  const dialog = page.getByRole('dialog')
-  const results = dialog.getByRole('listbox', { name: 'Session results' })
-  await sessions.getByRole('button', { name: 'View all', exact: true }).click()
-  await results.getByRole('option').last().waitFor()
-  expect(await results.getByRole('option').count()).toBe(54)
-  await page.keyboard.press('Escape')
-  await sessions.getByRole('button', { name: 'Show less' }).click()
-  await sessions.getByRole('button', { name: /View all 54/ }).click()
-  await dialog.getByText('Calendar', { exact: true }).click()
-  const today = dialog.locator('[aria-current=date]')
-  await dialog.locator('[aria-current=date][title$="54 sessions"]').waitFor()
-  expect(await today.locator('i').count()).toBe(3)
-  await today.click()
-  await dialog.getByRole('combobox', { name: 'Session source' }).click()
-  await dialog.getByRole('option', { name: 'CLI', exact: true }).click()
-  expect(await results.getByRole('option').count()).toBe(27)
-  const search = dialog.getByLabel('Search titles and messages')
-  await search.fill('hidden phrase')
-  await dialog.locator('[aria-current=date][title$="1 session"]').waitFor()
-  expect(await today.locator('i').count()).toBe(1)
-  await search.press('Enter')
-  await page.locator('[data-message-id="message-53"]').waitFor()
-  const selected = sessions.getByRole('button', { name: /Session 54/ })
-  await selected.click({ trial: true })
-  expect(await selected.getAttribute('aria-current')).toBe('page')
-  // History restores across reloads. Return to Home before the next renderer fixture.
-  await sidebar.getByRole('button', { name: 'Home', exact: true }).click()
-  await page
-    .getByRole('button', { name: 'Engine and model', exact: true })
-    .waitFor()
 }, 20_000)
 
 test('saving a model in Settings updates the engine picker on its next open', async () => {
@@ -373,6 +290,7 @@ async function openBranchFixture(project?: Project) {
         chatId: project?.id ?? null,
         chatKind: project ? 'direct' : 'quick',
         projectId: project?.id ?? null,
+        ...(project?.hubSessionId === 'branch-session' ? { isHub: true } : {}),
         task: 'Branch session',
         state: 'done',
         requester: { id: 'local-user', name: 'You' },
@@ -447,7 +365,9 @@ async function openBranchFixture(project?: Project) {
         channels: async () => [{ name: 'local', description: 'Local' }],
         projects: async () => (project ? [project] : []),
         sessions: async () => [
-          ...(project ? [hub] : []),
+          ...(project && project.hubSessionId !== 'branch-session'
+            ? [hub]
+            : []),
           ...(!deleted ? [session] : []),
         ],
         connection: async () => ({ connected: true }),
@@ -567,10 +487,17 @@ const threadAction = async (label: string) => {
 }
 
 test('the open Branch Tree and transcript share branch reads after session updates', async () => {
-  await openBranchFixture()
+  const localProject: Project = {
+    channel: 'local',
+    id: 'branch-proj',
+    name: 'Branch',
+    cwd: '/fixture/branch',
+    hubSessionId: 'branch-session',
+  }
+  await openBranchFixture(localProject)
   await page
     .getByLabel('Sidebar')
-    .getByRole('button', { name: 'Quick chat', exact: true })
+    .getByRole('button', { name: 'Branch Local', exact: true })
     .click()
   const edit = button('Edit & resend')
   await page
@@ -579,10 +506,7 @@ test('the open Branch Tree and transcript share branch reads after session updat
   await page.evaluate(() => {
     window.branchFixture.requests.length = 0
   })
-  const composer = page.getByRole('textbox', {
-    name: 'Message Vela',
-    exact: true,
-  })
+  const composer = page.locator('textarea[data-draft="session:branch-session"]')
   await composer.fill('/tree')
   await composer.press('Enter')
   const tree = page.getByRole('list', { name: 'Session branches' })
@@ -737,15 +661,25 @@ async function installPreviewFixture(failThenTruncate = false) {
         settings: async () => settings,
         channels: async () => [{ name: 'local', description: 'Local' }],
         connection: async () => ({ connected: true }),
-        projects: async () => [],
+        projects: async () =>
+          ['Preview Alpha', 'Preview Beta'].map(
+            (name): Project => ({
+              channel: 'local',
+              id: `proj-${name}`,
+              name,
+              cwd: `/fixture/${name.toLowerCase().replace(/\s+/g, '-')}`,
+              hubSessionId: name,
+            }),
+          ),
         sessions: async () =>
           ['Preview Alpha', 'Preview Beta'].map(
             (sessionId): Session => ({
               sessionId,
               channel: 'local',
               chatId: null,
-              chatKind: 'quick',
-              projectId: null,
+              chatKind: 'direct',
+              projectId: `proj-${sessionId}`,
+              isHub: true,
               requester: { id: 'owner', name: 'You' },
               engine: { driver: 'codex' },
               state: 'done',
@@ -786,7 +720,9 @@ async function installPreviewFixture(failThenTruncate = false) {
 
 const previewRunId = 'preview-run'
 const previewSession = (sessionId: string) =>
-  page.getByLabel('Sidebar').getByTitle(sessionId, { exact: true })
+  page
+    .locator('aside[aria-label="Sidebar"] button')
+    .filter({ hasText: sessionId })
 
 function deliverPreview(...events: Event[]) {
   return page.evaluate((events) => {
@@ -1085,24 +1021,6 @@ for (const scenario of [
     const { verifyDiskDrop } = await import('./image-draft-drop.ts')
     await verifyDiskDrop(page, initialSettings, openRenderer, scratch, scenario)
   }, 15000)
-}
-
-for (const scenario of [
-  'single-archive',
-  'bulk-archive-and-guards',
-  'bulk-delete-and-edges',
-] as const) {
-  test(`standalone session archive and bulk cleanup (#945): ${scenario}`, async () => {
-    const { verifyStandaloneArchiveAndBulk } = await import(
-      './issue-945-archive-bulk-renderer.ts'
-    )
-    await verifyStandaloneArchiveAndBulk(
-      page,
-      initialSettings,
-      openRenderer,
-      scenario,
-    )
-  }, 25_000)
 }
 
 test('Main session restart modal, failures, read-only history, Lark boundary, and reopen persistence (#906)', async () => {

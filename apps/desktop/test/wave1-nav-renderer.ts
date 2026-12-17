@@ -1,7 +1,6 @@
 import { expect } from 'bun:test'
 import { join } from 'node:path'
 import type { Page } from 'playwright'
-import tokens from '../design/tokens.json'
 import type {
   DesktopBridge,
   Message,
@@ -47,17 +46,6 @@ function makeSession(id: string, overrides: Partial<Session> = {}): Session {
     updatedAt: '2026-12-16T10:00:00.000Z',
     ...overrides,
   }
-}
-
-async function resolveCssColor(page: Page, value: string): Promise<string> {
-  return page.evaluate((raw) => {
-    const probe = document.createElement('span')
-    probe.style.color = raw
-    document.body.appendChild(probe)
-    const computed = getComputedStyle(probe).color
-    probe.remove()
-    return computed
-  }, value)
 }
 
 async function settleFrames(page: Page) {
@@ -111,28 +99,7 @@ export async function verifyWave1Nav(
 ) {
   const shotDir = process.env.VELA_NAV_SHOT_DIR
   const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
-  const workspaceCwd = '/fixture/workspace'
 
-  const quickChats: Session[] = Array.from({ length: 65 }, (_, i) =>
-    makeSession(`qc-${i + 1}`, {
-      task:
-        i === 0
-          ? 'Refactor tree lines'
-          : i === 1
-            ? 'Audit keyboard shortcuts'
-            : i === 64
-              ? 'Needle archive quick chat'
-              : `Quick chat item ${i + 1}`,
-      updatedAt: isoMinute(i),
-    }),
-  )
-  const workspaceSessions: Session[] = Array.from({ length: 20 }, (_, i) =>
-    makeSession(`ws-${i + 1}`, {
-      workspaceCwd,
-      task: `Workspace session ${i + 1}`,
-      updatedAt: isoMinute(i + 100),
-    }),
-  )
   const project: Project = {
     id: 'proj-alpha',
     channel: 'local',
@@ -140,6 +107,45 @@ export async function verifyWave1Nav(
     cwd: '/fixture/alpha',
     hubSessionId: 'hub-alpha',
   }
+  const projRefactor: Project = {
+    id: 'proj-refactor',
+    channel: 'local',
+    name: 'Refactor tree lines',
+    cwd: '/fixture/refactor',
+    hubSessionId: 'qc-1',
+  }
+  const projAudit: Project = {
+    id: 'proj-audit',
+    channel: 'local',
+    name: 'Audit keyboard shortcuts',
+    cwd: '/fixture/audit',
+    hubSessionId: 'qc-2',
+  }
+  const recentProjectSessions: Session[] = Array.from({ length: 20 }, (_, i) =>
+    makeSession(`proj-s-${i + 1}`, {
+      chatId: project.id,
+      chatKind: 'direct',
+      projectId: project.id,
+      task: `Project session ${i + 1}`,
+      updatedAt: isoMinute(i),
+    }),
+  )
+  const refactorHub = makeSession('qc-1', {
+    chatId: projRefactor.id,
+    chatKind: 'direct',
+    projectId: projRefactor.id,
+    isHub: true,
+    task: 'Refactor tree lines',
+    updatedAt: isoMinute(200),
+  })
+  const auditHub = makeSession('qc-2', {
+    chatId: projAudit.id,
+    chatKind: 'direct',
+    projectId: projAudit.id,
+    isHub: true,
+    task: 'Audit keyboard shortcuts',
+    updatedAt: isoMinute(201),
+  })
   const hubSession = makeSession('hub-alpha', {
     chatId: project.id,
     chatKind: 'direct',
@@ -199,13 +205,18 @@ export async function verifyWave1Nav(
     ],
   }
 
-  const baseProjects = scenario === 'shortcuts-and-persistence' ? [project] : []
+  const baseProjects =
+    scenario === 'sidebar-and-home'
+      ? [project, projRefactor]
+      : scenario === 'quick-and-messages'
+        ? [projRefactor, projAudit]
+        : [project, projRefactor, projAudit]
   const baseSessions =
     scenario === 'sidebar-and-home'
-      ? [...quickChats, ...workspaceSessions]
+      ? [hubSession, ...recentProjectSessions]
       : scenario === 'quick-and-messages'
-        ? quickChats.slice(0, 6)
-        : [hubSession, ...quickChats.slice(0, 4)]
+        ? [refactorHub, auditHub]
+        : [hubSession, refactorHub, auditHub]
 
   const deletedStorageKey = '__vela_nav_test_deleted__'
 
@@ -362,7 +373,7 @@ export async function verifyWave1Nav(
       projects: baseProjects,
       sessions: baseSessions,
       messages: messagesBySession,
-      pinnedWorkspaces: scenario === 'sidebar-and-home' ? [workspaceCwd] : [],
+      pinnedWorkspaces: [],
       deletedKey: deletedStorageKey,
     },
   )
@@ -374,60 +385,15 @@ export async function verifyWave1Nav(
     await openRenderer()
 
     if (scenario === 'sidebar-and-home') {
-      const sessionsRegion = sidebar.getByRole('region', { name: 'Sessions' })
-      const qcRows = sessionsRegion.getByRole('button', {
-        name: /^(Refactor tree lines|Audit keyboard shortcuts|Quick chat item \d+|Needle archive quick chat)$/,
-      })
-      await qcRows.first().waitFor({ timeout: 10_000 })
-      expect(await qcRows.count()).toBe(5)
-
-      // Visible empty Projects '+' button without hovering.
-      const projectsAddOpacity = await sidebar
-        .getByRole('button', { name: 'New project', exact: true })
-        .evaluate((el) => Number.parseFloat(getComputedStyle(el).opacity))
-      expect(projectsAddOpacity).toBeGreaterThanOrEqual(0.7)
-
-      // Aligned right edges for workspace count (20) and Quick chats count (65).
-      const wsCount = sessionsRegion.getByRole('button', {
-        name: 'View all 20 sessions in workspace',
-      })
-      const qcCount = sessionsRegion.getByRole('button', {
-        name: 'View all 65 quick chats',
-      })
-      const wsBox = (await wsCount.boundingBox())!
-      const qcBox = (await qcCount.boundingBox())!
+      // Quick chat nav row and Sessions section are removed (3B).
       expect(
-        Math.abs(wsBox.x + wsBox.width - (qcBox.x + qcBox.width)),
-      ).toBeLessThanOrEqual(1)
-
-      // Subtle tree guide lines under expanded groups using --vela-tree-guide.
-      await page.evaluate(() => {
-        document.documentElement.dataset.theme = 'light'
-      })
-      const expectedLightGuide = await resolveCssColor(
-        page,
-        tokens.tokens['vela-tree-guide'].light,
-      )
-      await page.waitForFunction(
-        (expected) => {
-          const lists = [
-            ...document.querySelectorAll(
-              'aside[aria-label="Sidebar"] section[aria-label="Sessions"] ul',
-            ),
-          ]
-          return (
-            lists.length >= 2 &&
-            lists.every((ul) => {
-              const cs = getComputedStyle(ul)
-              return (
-                cs.borderLeftWidth === '1px' && cs.borderLeftColor === expected
-              )
-            })
-          )
-        },
-        expectedLightGuide,
-        { timeout: 10_000 },
-      )
+        await sidebar
+          .getByRole('button', { name: 'Quick chat', exact: true })
+          .count(),
+      ).toBe(0)
+      expect(
+        await sidebar.getByRole('region', { name: 'Sessions' }).count(),
+      ).toBe(0)
 
       // Home Recent sessions capped at 8 + Show more toggle.
       const recentRegion = page.getByRole('region', { name: 'Recent sessions' })
@@ -469,11 +435,11 @@ export async function verifyWave1Nav(
 
       // Expand and collapse Home Recent sessions.
       await recentRegion.getByRole('button', { name: 'Show more' }).click()
-      expect(await recentItems.count()).toBe(85)
+      expect(await recentItems.count()).toBe(20)
       await recentRegion.getByRole('button', { name: 'Show less' }).click()
       expect(await recentItems.count()).toBe(8)
 
-      // Home draft preserved across target switches without duplication.
+      // Home draft preserved across project target switches without duplication.
       const homeComposer = page.getByRole('textbox', {
         name: 'Message Vela',
         exact: true,
@@ -485,113 +451,38 @@ export async function verifyWave1Nav(
         exact: true,
       })
       await targetSelect.click()
-      await page.getByRole('option', { name: 'workspace · Workspace' }).click()
+      await page
+        .getByRole('option', { name: 'Refactor tree lines · Local' })
+        .click()
       expect(await homeComposer.inputValue()).toBe(
         'Draft stays intact across switch',
       )
       expect(await homeComposer.getAttribute('data-draft')).toBe(
-        `home:ws:${workspaceCwd}`,
+        'home:proj-refactor',
       )
       await targetSelect.click()
-      await page
-        .getByRole('option', { name: 'Quick chat', exact: true })
-        .click()
+      await page.getByRole('option', { name: 'Alpha · Local' }).click()
       expect(await homeComposer.inputValue()).toBe(
         'Draft stays intact across switch',
       )
-
-      // Quick chats pagination: Show more 5 -> 10 -> 15 -> 20.
-      const quickGroup = qcCount.locator('xpath=../..')
-      for (const expectedCount of [10, 15, 20]) {
-        await quickGroup.getByRole('button', { name: 'Show more' }).click()
-        await page.waitForFunction(
-          (count) =>
-            document.querySelectorAll(
-              'aside[aria-label="Sidebar"] section[aria-label="Sessions"] button[title^="Quick chat item"], aside[aria-label="Sidebar"] section[aria-label="Sessions"] button[title="Refactor tree lines"], aside[aria-label="Sidebar"] section[aria-label="Sessions"] button[title="Audit keyboard shortcuts"]',
-            ).length === count,
-          expectedCount,
-          { timeout: 10_000 },
-        )
-      }
-      expect(
-        await quickGroup.getByRole('button', { name: 'Show more' }).count(),
-      ).toBe(0)
-
-      // View all opens Quick chats history dialog and searches Quick chats through quick-scoped workspaceActivity.
-      await quickGroup
-        .getByRole('button', { name: 'View all', exact: true })
-        .click()
-      const historyDialog = page.getByRole('dialog', { name: 'Quick chats' })
-      await historyDialog.waitFor({ timeout: 10_000 })
-      await historyDialog
-        .getByRole('option')
-        .first()
-        .waitFor({ timeout: 10_000 })
-      expect(await historyDialog.getByRole('option').count()).toBe(65)
-      await historyDialog
-        .getByLabel('Search titles and messages')
-        .fill('secret body')
-      await historyDialog
-        .getByRole('option', { name: /Needle archive quick chat/ })
-        .waitFor({ timeout: 10_000 })
-      await page.keyboard.press('Escape')
-      await historyDialog.waitFor({ state: 'hidden' })
-
-      // Collapse Quick chats and confirm collapse state survives reload.
-      await sessionsRegion
-        .getByRole('button', { name: 'Collapse Quick chats' })
-        .click()
-      await sessionsRegion
-        .getByRole('button', { name: 'Expand Quick chats' })
-        .waitFor({ timeout: 10_000 })
-      await page.reload()
-      await page
-        .getByLabel('Sidebar')
-        .getByRole('button', { name: 'Expand Quick chats' })
-        .waitFor({ timeout: 10_000 })
-      await page
-        .getByLabel('Sidebar')
-        .getByRole('button', { name: 'Expand Quick chats' })
-        .click()
-
-      // Quick chats '+' creates a new Quick chat and focuses it.
-      await page
-        .getByLabel('Sidebar')
-        .getByRole('button', { name: 'New quick chat' })
-        .click()
-      await page.waitForFunction(
-        () => window.__wave1Nav?.created.length === 1,
-        undefined,
-        { timeout: 10_000 },
-      )
-      expect(await page.evaluate(() => window.__wave1Nav?.created[0])).toEqual({
-        projectId: null,
-        cwd: undefined,
-      })
       return
     }
 
     if (scenario === 'quick-and-messages') {
       await sidebar
-        .getByRole('button', { name: 'Refactor tree lines', exact: true })
+        .getByRole('button', { name: 'Refactor tree lines Local', exact: true })
         .click()
       const banner = page.getByRole('banner')
       await banner
         .getByRole('heading', { name: 'Refactor tree lines', exact: true })
         .waitFor({ timeout: 10_000 })
-      await banner.getByText('Quick chat', { exact: true }).waitFor()
 
-      // Single sidebar highlight: only the active Quick chat tree row is aria-current="page".
+      // Single sidebar highlight: only the active project row is aria-current="page".
       const currentButtons = sidebar.locator('[aria-current="page"]')
       expect(await currentButtons.count()).toBe(1)
-      expect((await currentButtons.first().textContent())?.trim()).toBe(
+      expect((await currentButtons.first().textContent())?.trim()).toContain(
         'Refactor tree lines',
       )
-      expect(
-        await sidebar
-          .getByRole('button', { name: 'Quick chat', exact: true })
-          .getAttribute('aria-current'),
-      ).toBeNull()
 
       const opening = page.locator('[data-reading-id="m-opening"]')
       const userMsg = page.locator('[data-reading-id="m-user-1"]')
@@ -809,16 +700,19 @@ export async function verifyWave1Nav(
     // shortcuts-and-persistence
     const banner = page.getByRole('banner')
 
-    // Navigate Home -> qc-1 -> qc-2 -> Alpha -> Settings, then verify Cmd+[ and Cmd+].
+    // Navigate Home -> proj-refactor -> proj-audit -> Alpha -> Settings, then verify Cmd+[ and Cmd+].
     await sidebar
-      .getByRole('button', { name: 'Refactor tree lines', exact: true })
+      .getByRole('button', { name: 'Refactor tree lines Local', exact: true })
       .click()
     await banner
       .getByRole('heading', { name: 'Refactor tree lines', exact: true })
       .waitFor({ timeout: 10_000 })
 
     await sidebar
-      .getByRole('button', { name: 'Audit keyboard shortcuts', exact: true })
+      .getByRole('button', {
+        name: 'Audit keyboard shortcuts Local',
+        exact: true,
+      })
       .click()
     await banner
       .getByRole('heading', { name: 'Audit keyboard shortcuts', exact: true })
@@ -851,17 +745,13 @@ export async function verifyWave1Nav(
       .getByRole('heading', { name: 'Audit keyboard shortcuts', exact: true })
       .waitFor({ timeout: 10_000 })
 
-    // Cmd+N in Quick chat creates a Quick chat in context (does not kick back to Home).
+    // Cmd+N outside a project focuses the Home composer without creating a projectless session.
+    await sidebar.getByRole('button', { name: 'Settings' }).click()
     await page.keyboard.press(`${mod}+n`)
-    await page.waitForFunction(
-      () => window.__wave1Nav?.created.length === 1,
-      undefined,
-      { timeout: 10_000 },
-    )
-    expect(await page.evaluate(() => window.__wave1Nav?.created[0])).toEqual({
-      projectId: null,
-      cwd: undefined,
-    })
+    await banner
+      .getByRole('heading', { name: 'Home', exact: true })
+      .waitFor({ timeout: 10_000 })
+    expect(await page.evaluate(() => window.__wave1Nav?.created.length)).toBe(0)
 
     // Cmd+N in Local project creates a thread in Alpha (does not kick back to Home).
     await sidebar.getByRole('button', { name: 'Alpha Local' }).click()
@@ -870,11 +760,11 @@ export async function verifyWave1Nav(
       .waitFor({ timeout: 10_000 })
     await page.keyboard.press(`${mod}+n`)
     await page.waitForFunction(
-      () => window.__wave1Nav?.created.length === 2,
+      () => window.__wave1Nav?.created.length === 1,
       undefined,
       { timeout: 10_000 },
     )
-    expect(await page.evaluate(() => window.__wave1Nav?.created[1])).toEqual({
+    expect(await page.evaluate(() => window.__wave1Nav?.created[0])).toEqual({
       projectId: 'proj-alpha',
       cwd: undefined,
     })
@@ -889,7 +779,7 @@ export async function verifyWave1Nav(
         JSON.stringify({
           sessionId: 'qc-1',
           messageId: 'm-asst-1',
-          projectId: null,
+          projectId: 'proj-refactor',
           sessionTitle: 'Refactor tree lines',
         }),
       )
@@ -928,9 +818,12 @@ export async function verifyWave1Nav(
       .waitFor({ timeout: 10_000 })
     expect(await composer.inputValue()).toBe('Persist me across restart')
 
-    // Deleted-session fallback restores Home safely without crashing.
+    // Persisted removed 'quick' last-view falls back to Home safely without crashing.
     await page.evaluate(() => {
-      window.__wave1Nav?.deleteSessionFromHost('qc-1')
+      localStorage.setItem(
+        'vela:last-view',
+        JSON.stringify({ view: { name: 'quick' }, panelSessionId: 'qc-1' }),
+      )
     })
     await page.reload()
     await banner

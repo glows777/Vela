@@ -74,7 +74,7 @@ test('shouldToggleCommandPalette toggles closed even while its own dialog is ope
   expect(shouldToggleCommandPalette('n', true, true)).toBe(false)
 })
 
-test('buildAppPaletteItems exposes Archive current session only for non-archived standalone sessions (#945)', () => {
+test('buildAppPaletteItems excludes Quick chat, workspaces, and standalone sessions while keeping project sessions', () => {
   const noop = () => {}
   const makeSession = (overrides: Partial<Session> = {}): Session => ({
     channel: 'local',
@@ -88,55 +88,50 @@ test('buildAppPaletteItems exposes Archive current session only for non-archived
     updatedAt: '2026-12-16T10:00:00.000Z',
     ...overrides,
   })
-  const build = (activeStandaloneSession?: Session) =>
-    buildAppPaletteItems({
-      projects: [],
-      workspaces: [],
-      sessions: activeStandaloneSession
-        ? { [activeStandaloneSession.sessionId]: activeStandaloneSession }
-        : {},
-      workspacePreferences: {},
-      activeStandaloneSession,
-      hasSessionsRail: false,
-      panelOpen: false,
-      sidebarCollapsed: false,
-      canInspect: false,
-      inspectorOpen: false,
-      mod: '⌘',
-      shiftMod: '⇧⌘',
-      standaloneWorkspaceFor: () => ({ preserveNoWorkspace: true }),
-      openProjectPage: noop,
-      openWorkspace: noop,
-      openSession: noop,
-      newSession: noop,
-      openNewProject: noop,
-      openAddWorkspace: noop,
-      goHome: noop,
-      openQuickChat: noop,
-      goRoutines: noop,
-      goMemory: noop,
-      toggleSidebar: noop,
-      togglePanel: noop,
-      toggleInspector: noop,
-      openProjectSettings: noop,
-      openWorkspaceSettings: noop,
-      onArchiveSession: noop,
-      openGeneralSettings: noop,
-      openSettingsSection: noop,
-      setTheme: noop,
-    })
+  const items = buildAppPaletteItems({
+    projects: [
+      {
+        channel: 'local',
+        id: 'proj-1',
+        name: 'Alpha',
+        cwd: '/fixture/alpha',
+      },
+    ],
+    sessions: {
+      's-quick': makeSession({ sessionId: 's-quick' }),
+      's-proj': makeSession({
+        sessionId: 's-proj',
+        chatKind: 'direct',
+        projectId: 'proj-1',
+        task: 'Project thread',
+      }),
+    },
+    hasSessionsRail: false,
+    panelOpen: false,
+    sidebarCollapsed: false,
+    canInspect: false,
+    inspectorOpen: false,
+    mod: '⌘',
+    shiftMod: '⇧⌘',
+    openProjectPage: noop,
+    openSession: noop,
+    newSession: noop,
+    openNewProject: noop,
+    goHome: noop,
+    goRoutines: noop,
+    goMemory: noop,
+    toggleSidebar: noop,
+    togglePanel: noop,
+    toggleInspector: noop,
+    openProjectSettings: noop,
+    openGeneralSettings: noop,
+    openSettingsSection: noop,
+    setTheme: noop,
+  })
 
-  const hasArchive = (session?: Session) =>
-    build(session).some((item) => item.id === 'cmd:archive-session')
-
-  expect(hasArchive(makeSession())).toBe(true)
-  expect(hasArchive(undefined)).toBe(false)
-  expect(hasArchive(makeSession({ archived: true }))).toBe(false)
-  expect(hasArchive(makeSession({ isHub: true }))).toBe(false)
-  expect(
-    hasArchive(makeSession({ projectId: 'proj-1', chatKind: 'direct' })),
-  ).toBe(false)
-  expect(hasArchive(makeSession({ channel: 'lark', chatId: 'oc_1' }))).toBe(
-    false,
-  )
+  expect(items.some((item) => item.id === 'cmd:quick')).toBe(false)
+  expect(items.some((item) => item.id === 'cmd:add-workspace')).toBe(false)
+  expect(items.some((item) => item.id === 'session:s-quick')).toBe(false)
+  expect(items.some((item) => item.id === 'session:s-proj')).toBe(true)
+  expect(items.some((item) => item.id === 'project:proj-1')).toBe(true)
 })

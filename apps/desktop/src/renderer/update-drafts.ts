@@ -8,7 +8,7 @@ import {
 import type { View } from './frame/app-navigation.ts'
 import type { Panel } from './panel.ts'
 import { branchEdits } from './session/branch-drafts.ts'
-import { loadProject, loadQuickChats, type Snapshot } from './store.ts'
+import { loadProject, type Snapshot } from './store.ts'
 import { vela } from './vela.ts'
 
 export type Resume = { view: View; panel: Panel; homePick?: string }
@@ -86,6 +86,5 @@ export function useUpdateLifecycle(
     if (!ready) return
     void vela.update('ready')
     if (resume?.view.name === 'project') void loadProject(resume.view.projectId)
-    if (resume?.view.name === 'quick') void loadQuickChats()
   }, [resume, ready])
 }

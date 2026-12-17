@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { $ } from 'bun'
 import { _electron, type ElectronApplication, type Page } from 'playwright'
-import { resolveProjectPanelOpen } from '../src/renderer/frame/workspace-groups.ts'
+import { resolveProjectPanelOpen } from '../src/renderer/frame/project-panel.ts'
 import { findTextMatches } from '../src/renderer/session/session-find.tsx'
 import type {
   DesktopBridge,
@@ -709,10 +709,10 @@ test('Escape in expanded thread sheet closes slash menu or cancels rename from S
       await drawer.getByRole('button', { name: 'Back to threads' }).isVisible(),
     ).toBe(true)
 
-    // Standalone Rename session dialog still closes on Escape.
-    await sidebar
-      .getByRole('button', { name: 'Quick rename', exact: true })
-      .click({ button: 'right' })
+    // Rename session dialog opened via /name still closes on Escape.
+    const drawerComposer = drawer.getByLabel('Message Vela')
+    await drawerComposer.fill('/name ')
+    await drawerComposer.press('Enter')
     const renameDialog = page.getByRole('dialog', { name: 'Rename session' })
     await renameDialog.waitFor()
     await renameDialog
@@ -728,10 +728,20 @@ test('in-session find matches lowercase Turkish İ queries and closes on Esc aft
   const project = makeProject('proj-find', 'FindProj')
   const sample = 'Second question with İstanbul and İZMİR dotted capital'
   const extra = 'Emoji 😀 and Äpfel and Straße and ıI tail'
+  const findProject = {
+    ...makeProject('proj-find-chat', 'Find chat'),
+    hubSessionId: 'qc-find',
+  }
   const script = await installBridge({
-    projects: [project],
+    projects: [project, findProject],
     sessions: [
-      makeSession('qc-find', { task: 'Find chat' }),
+      makeSession('qc-find', {
+        chatId: findProject.id,
+        chatKind: 'direct',
+        projectId: findProject.id,
+        isHub: true,
+        task: 'Find chat',
+      }),
       makeHub(project.id),
       makeThread('t-find-1', project.id, { task: 'Find thread' }),
     ],
@@ -794,7 +804,7 @@ test('in-session find matches lowercase Turkish İ queries and closes on Esc aft
     await openRenderer()
     await page
       .getByLabel('Sidebar')
-      .getByRole('button', { name: 'Find chat', exact: true })
+      .getByRole('button', { name: 'Find chat Local', exact: true })
       .click()
     await page.getByText(extra, { exact: true }).waitFor()
 

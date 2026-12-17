@@ -232,14 +232,21 @@ test('first send names manually created workspace sessions and project Threads c
     expect(
       listed.find((entry) => entry.sessionId === session.sessionId)?.task,
     ).toBe(text)
-    expect(
-      recentSessions({
-        ...initialSnapshot,
-        sessions: Object.fromEntries(
-          listed.map((entry) => [entry.sessionId, entry]),
-        ),
-      }).find((entry) => entry.sessionId === session.sessionId)?.task,
-    ).toBe(text)
+    const recent = recentSessions({
+      ...initialSnapshot,
+      sessions: Object.fromEntries(
+        listed.map((entry) => [entry.sessionId, entry]),
+      ),
+    })
+    if (session.projectId) {
+      expect(
+        recent.find((entry) => entry.sessionId === session.sessionId)?.task,
+      ).toBe(text)
+    } else {
+      expect(
+        recent.some((entry) => entry.sessionId === session.sessionId),
+      ).toBe(false)
+    }
     const hits = await desktopMessageSearch(
       runtime,
       {

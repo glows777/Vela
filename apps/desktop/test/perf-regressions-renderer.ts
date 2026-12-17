@@ -54,12 +54,20 @@ export async function verifyPerfRegressions(
       return origRect.call(this)
     }
 
+    const project = {
+      channel: 'local' as const,
+      id: 'proj-perf',
+      name: 'Perf',
+      cwd: '/fixture/perf',
+      hubSessionId: 'perf',
+    }
     const session: Session = {
       channel: 'local',
       sessionId: 'perf',
-      chatKind: 'quick',
+      chatKind: 'direct',
       chatId: null,
-      projectId: null,
+      projectId: project.id,
+      isHub: true,
       requester: { id: 'owner', name: 'You' },
       state: 'done',
       task: 'Perf',
@@ -158,7 +166,7 @@ export async function verifyPerfRegressions(
         { name: 'local', description: 'Local' },
         { name: 'lark', description: 'Lark' },
       ],
-      projects: async () => [],
+      projects: async () => [project],
       connection: async () => ({ connected: true }),
       sessions: async (channel) => (channel === 'local' ? [session] : []),
       messages: async (input) =>
@@ -205,7 +213,7 @@ export async function verifyPerfRegressions(
     await openRenderer()
     await page
       .getByLabel('Sidebar')
-      .getByRole('button', { name: 'Quick chat', exact: true })
+      .getByRole('button', { name: 'Perf Local', exact: true })
       .click()
     const chat = page.getByLabel('Session messages', { exact: true })
     await chat.locator('[data-reading-id="m-119"]').waitFor()
@@ -276,9 +284,10 @@ export async function verifyPerfRegressions(
             data: {
               channel: 'local',
               sessionId: 'perf',
-              chatKind: 'quick',
+              chatKind: 'direct',
               chatId: null,
-              projectId: null,
+              projectId: 'proj-perf',
+              isHub: true,
               requester: { id: 'owner', name: 'You' },
               state,
               task: 'Perf',
@@ -398,9 +407,10 @@ export async function verifyPerfRegressions(
             data: {
               channel: 'local',
               sessionId: 'perf',
-              chatKind: 'quick',
+              chatKind: 'direct',
               chatId: null,
-              projectId: null,
+              projectId: 'proj-perf',
+              isHub: true,
               requester: { id: 'owner', name: 'You' },
               state,
               task: 'Perf',

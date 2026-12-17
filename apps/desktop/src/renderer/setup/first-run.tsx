@@ -38,7 +38,7 @@ export function useFirstRun({ settings, sessions }: Snapshot) {
             Object.values(sessions).some(
               (session) =>
                 session.channel === 'local' &&
-                session.chatKind === 'quick' &&
+                !session.archived &&
                 external(session.engine?.driver),
             )))),
   )

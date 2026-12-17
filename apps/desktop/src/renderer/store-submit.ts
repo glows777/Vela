@@ -319,7 +319,7 @@ export function createSubmitActions(deps: SubmitActionsDeps) {
   }
 
   const startSession = async (
-    destination: Project | 'quick' | { workspaceCwd: string },
+    destination: Project,
     text: string,
     openDestination: (sessionId?: string) => void,
     options?: SendPayloadOptions,
@@ -329,28 +329,16 @@ export function createSubmitActions(deps: SubmitActionsDeps) {
     if (!body && !attachments?.length) return false
     const reportHome = deps.pageError('home')
     const generation = deps.getViewGeneration()
-    if (
-      destination === 'quick' ||
-      'workspaceCwd' in destination ||
-      destination.channel === 'local'
-    ) {
-      const projectId =
-        destination === 'quick' || 'workspaceCwd' in destination
-          ? null
-          : destination.id
-      const cwd =
-        typeof destination === 'object' && 'workspaceCwd' in destination
-          ? destination.workspaceCwd
-          : undefined
+    if (destination.channel === 'local') {
       return sendInNewLocalSession(
-        projectId,
+        destination.id,
         body,
         (sessionId) => {
           if (generation === deps.getViewGeneration())
             openDestination(sessionId)
         },
         reportHome,
-        cwd,
+        undefined,
         options,
       )
     }

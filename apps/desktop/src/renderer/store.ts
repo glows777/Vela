@@ -244,19 +244,6 @@ export function loadSession(
   }
 }
 
-export async function loadQuickChats() {
-  const report = pageError('quick')
-  try {
-    const sessions = await vela.sessions('local', 'quick')
-    mergeSessions(sessions)
-    if (sessions[0]) {
-      await loadLocalMessages('quick', sessions[0].sessionId)
-    }
-  } catch (cause) {
-    report(errorMessage(cause))
-  }
-}
-
 /** Reads a project's sessions, ensures a Local hub session exists, and loads initial history. */
 export async function loadProject(projectId: string) {
   const report = pageError(`project:${projectId}`)
@@ -375,13 +362,6 @@ export async function savePreferences(
     throw cause
   }
 }
-export async function pinWorkspace(cwd: string): Promise<string> {
-  const res = await vela.pinWorkspace(cwd)
-  publish({ settings: res.settings })
-  await refreshLocalSessions()
-  return res.cwd
-}
-
 export async function confirmLarkGroup(chatId: string) {
   await vela.confirmLarkGroup()
   await reload()

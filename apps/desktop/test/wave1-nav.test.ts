@@ -10,11 +10,8 @@ import {
 import {
   COMPOSER_DRAFTS_STORAGE_KEY,
   LAST_VIEW_STORAGE_KEY,
-  loadCollapsedGroups,
   loadLastView,
   loadPersistedDrafts,
-  SIDEBAR_GROUPS_STORAGE_KEY,
-  saveCollapsedGroups,
   saveLastView,
   savePersistedDrafts,
 } from '../src/renderer/frame/ui-persistence.ts'
@@ -71,12 +68,12 @@ test('view history deduplicates, truncates forward stack, skips invalid entries,
   expect(history.entries).toHaveLength(1)
 
   history = pushViewHistory(history, {
-    view: { name: 'quick' },
-    panelSessionId: 'q-1',
+    view: { name: 'project', projectId: 'p-0' },
+    panelSessionId: 't-1',
   })
   history = replaceViewHistory(history, {
-    view: { name: 'quick' },
-    panelSessionId: 'q-1',
+    view: { name: 'project', projectId: 'p-0' },
+    panelSessionId: 't-1',
   })
   history = pushViewHistory(history, {
     view: { name: 'project', projectId: 'p-1' },
@@ -89,8 +86,8 @@ test('view history deduplicates, truncates forward stack, skips invalid entries,
     entry.view.name === 'project' ? entry.view.projectId !== 'p-1' : true,
   )
   expect(back?.entry).toEqual({
-    view: { name: 'quick' },
-    panelSessionId: 'q-1',
+    view: { name: 'project', projectId: 'p-0' },
+    panelSessionId: 't-1',
   })
   history = back!.history
 
@@ -98,7 +95,7 @@ test('view history deduplicates, truncates forward stack, skips invalid entries,
   history = pushViewHistory(history, { view: { name: 'memory' } })
   expect(history.entries.map((entry) => entry.view.name)).toEqual([
     'home',
-    'quick',
+    'project',
     'memory',
   ])
   expect(stepViewHistory(history, 1)).toBeUndefined()
@@ -113,41 +110,44 @@ test('view history deduplicates, truncates forward stack, skips invalid entries,
   expect(history.index).toBe(MAX_VIEW_HISTORY - 1)
 })
 
-test('sidebar collapse persistence stores only collapsed entries and discards corrupt payloads', () => {
-  saveCollapsedGroups({ '/fixture/a': true, '/fixture/b': false })
-  expect(loadCollapsedGroups()).toEqual({ '/fixture/a': true })
-
-  saveCollapsedGroups({ '/fixture/a': false })
-  expect(store.has(SIDEBAR_GROUPS_STORAGE_KEY)).toBe(false)
-
-  store.set(SIDEBAR_GROUPS_STORAGE_KEY, '{not-json')
-  expect(loadCollapsedGroups()).toEqual({})
-  expect(store.has(SIDEBAR_GROUPS_STORAGE_KEY)).toBe(false)
-
-  store.set(SIDEBAR_GROUPS_STORAGE_KEY, '["array"]')
-  expect(loadCollapsedGroups()).toEqual({})
-  expect(store.has(SIDEBAR_GROUPS_STORAGE_KEY)).toBe(false)
-})
-
-test('last-view persistence validates payloads, ignores history view, and handles storage failures', () => {
-  saveLastView({ name: 'quick' }, 'q-42', '/fixture/data')
+test('last-view persistence validates payloads, drops removed quick views, ignores history view, and handles storage failures', () => {
+  saveLastView(
+    { name: 'project', projectId: 'proj-1' },
+    't-42',
+    '/fixture/data',
+  )
   expect(loadLastView()).toEqual({
-    view: { name: 'quick' },
-    panelSessionId: 'q-42',
+    view: { name: 'project', projectId: 'proj-1' },
+    panelSessionId: 't-42',
     folder: '/fixture/data',
   })
 
   // History view leaves the saved last-view untouched.
   saveLastView({
     name: 'history',
-    target: { sessionId: 'q-99', messageId: 'm-1', projectId: null },
+    target: { sessionId: 't-99', messageId: 'm-1', projectId: 'proj-1' },
   })
-  expect(loadLastView()?.panelSessionId).toBe('q-42')
+  expect(loadLastView()?.panelSessionId).toBe('t-42')
 
   // Returning Home clears the stored record.
   saveLastView({ name: 'home' })
   expect(store.has(LAST_VIEW_STORAGE_KEY)).toBe(false)
   expect(loadLastView()).toBeUndefined()
+
+  // Persisted removed 'quick' views fall back to Home and clear storage.
+  store.set(
+    LAST_VIEW_STORAGE_KEY,
+    JSON.stringify({ view: { name: 'quick' }, panelSessionId: 'q-42' }),
+  )
+  expect(loadLastView()).toBeUndefined()
+  expect(store.has(LAST_VIEW_STORAGE_KEY)).toBe(false)
+
+  store.set(
+    LAST_VIEW_STORAGE_KEY,
+    JSON.stringify({ view: { name: 'quick', workspaceCwd: '/fixture/ws' } }),
+  )
+  expect(loadLastView()).toBeUndefined()
+  expect(store.has(LAST_VIEW_STORAGE_KEY)).toBe(false)
 
   // Invalid shapes are discarded cleanly.
   store.set(

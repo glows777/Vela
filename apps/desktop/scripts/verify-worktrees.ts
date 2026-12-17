@@ -195,9 +195,8 @@ export async function verifyWorktreeJourney(
     chunkDelayMs: 12,
     responses: [
       {
-        text: 'Workspace checkout ready.\n\n| Branch | Status |\n| --- | --- |\n| main | Ready |\n\n```ts\nconst count = 42\n```',
+        text: 'Home checkout ready.\n\n| Branch | Status |\n| --- | --- |\n| main | Ready |\n\n```ts\nconst count = 42\n```',
       },
-      { text: 'Home checkout ready.' },
       { text: [...sourceParagraphs, 'Checkout ready.'].join('\n\n') },
       {
         text: [
@@ -265,10 +264,11 @@ export async function verifyWorktreeJourney(
     const lark = sidebar.getByRole('button', { name: 'Parallel review Lark' })
     await lark.waitFor()
     rt = await connectRuntime({ agentDir, autoStart: false })
-    const pinWorkspace = async (cwd: string) => {
-      await sidebar.getByRole('button', { name: 'Add workspace' }).click()
+    const createLocalProject = async (cwd: string, name: string) => {
+      await sidebar.getByRole('button', { name: 'New project' }).click()
       await dialog.getByLabel('Folder path').fill(cwd)
-      await dialog.getByRole('button', { name: 'Add workspace' }).click()
+      await dialog.getByLabel('Name').fill(name)
+      await dialog.getByRole('button', { name: 'Create project' }).click()
       await dialog.waitFor({ state: 'hidden' })
     }
     assert.equal(
@@ -276,54 +276,7 @@ export async function verifyWorktreeJourney(
       'master',
     )
     assert.equal(git(noMain, 'remote'), '')
-    await pinWorkspace(noMain)
-    await button('New session in No Main').click()
-    const worktree = button('⎇ Worktree')
-    await worktree.click()
-    assert.equal(await worktree.getAttribute('aria-pressed'), 'true')
-    await themes(page, 'd2-worktree-master-toggle')
-    await send(page, 'Message Vela', 'First worktree message from a workspace')
-    const workspaceReply = page.getByText('Workspace checkout ready.', {
-      exact: true,
-    })
-    const alert = page.getByRole('alert')
-    await workspaceReply.or(alert).first().waitFor()
-    if (await alert.isVisible()) {
-      await themes(page, 'd2-worktree-first-send-error')
-      throw Error(await alert.innerText())
-    }
-    const workspaceSession = sidebar.getByRole('button', {
-      name: 'First worktree message from a workspace',
-      exact: true,
-    })
-    await workspaceSession.waitFor()
-    const worktreeRecord = (await rt.worktrees.list({ projectId: null })).find(
-      (record) => record.repoRoot === noMain,
-    )
-    assert(worktreeRecord?.sessionId)
-    assert.equal(worktreeRecord.workspaceCwd, noMain)
-    assert.equal(worktreeRecord.baseRef, 'refs/heads/master')
-    assert.equal(
-      git(worktreeRecord.path, 'rev-parse', 'HEAD'),
-      git(noMain, 'rev-parse', 'HEAD'),
-    )
-    const events = await rt.events.list({ sessionId: worktreeRecord.sessionId })
-    const fallback = events.find(
-      (event) =>
-        event.type === 'notify' && event.message.endsWith('Using master.'),
-    )
-    assert(fallback?.type === 'notify')
-    await themes(page, 'd2-worktree-first-send')
-    await verifyTypography(page, workspaceSession)
-    console.log(
-      `Desktop first worktree send received "Workspace checkout ready." ${fallback.message}`,
-    )
-
-    await sidebar.getByRole('button', { name: 'New project' }).click()
-    await dialog.getByLabel('Folder path').fill(noMain)
-    await dialog.getByLabel('Name').fill('No Main project')
-    await dialog.getByRole('button', { name: 'Create project' }).click()
-    await dialog.waitFor({ state: 'hidden' })
+    await createLocalProject(noMain, 'No Main project')
     await sidebar.getByRole('button', { name: 'Home', exact: true }).click()
     await page.getByRole('combobox', { name: 'Project', exact: true }).click()
     await page.getByRole('option', { name: 'No Main project · Local' }).click()
@@ -347,6 +300,28 @@ export async function verifyWorktreeJourney(
       git(noMain, 'rev-parse', 'HEAD'),
     )
     await themes(page, 'd2-worktree-home-first-send')
+    const panel = page.getByRole('complementary', { name: 'Threads' })
+    const openNoMainThread = async () => {
+      await sidebar
+        .getByRole('button', { name: 'No Main project Local' })
+        .click()
+      if (await button('Show threads').isVisible())
+        await button('Show threads').click()
+      await panel.waitFor()
+      const back = panel.getByRole('button', {
+        name: 'Back to threads',
+        exact: true,
+      })
+      if (!(await back.isVisible())) {
+        await panel
+          .getByRole('button', {
+            name: 'First worktree message from Home',
+            exact: true,
+          })
+          .click()
+      }
+    }
+    await verifyTypography(page, openNoMainThread)
     console.log(
       'Desktop Local project first send from Home received "Home checkout ready." on a worktree based on refs/heads/master.',
     )
@@ -354,9 +329,11 @@ export async function verifyWorktreeJourney(
     const empty = join(dir, 'Empty')
     await mkdir(empty)
     git(empty, 'init', '-q', '-b', 'master')
-    await pinWorkspace(empty)
-    await button('New session in Empty').click()
-    await worktree.click()
+    await createLocalProject(empty, 'Empty project')
+    await sidebar.getByRole('button', { name: 'Home', exact: true }).click()
+    await page.getByRole('combobox', { name: 'Project', exact: true }).click()
+    await page.getByRole('option', { name: 'Empty project · Local' }).click()
+    const alert = page.getByRole('alert')
     await send(page, 'Message Vela', 'First message in an empty repo')
     await alert.waitFor()
     const errorText = await alert.innerText()
@@ -373,17 +350,12 @@ export async function verifyWorktreeJourney(
 
     await lark.click()
     await verifyEarlierScroll(page)
-    await pinWorkspace(repo)
-    await button('Workspace Settings').click()
-    await button('Workspace engine and model').click()
-    await page.getByRole('radiogroup', { name: 'Engine' }).waitFor()
-    await themes(page, 'd2-workspace-defaults')
-    await page.keyboard.press('Escape')
-    await page
-      .getByRole('dialog', { name: /Atlas · Workspace Settings/ })
-      .waitFor()
+    await createLocalProject(repo, 'Atlas project')
+    await button('Project Settings').click()
+    await button('Worker Threads engine and model').waitFor()
+    await themes(page, 'd2-project-slots')
     await button('Close dialog').click()
-    await button('New session in Atlas').click()
+    await dialog.waitFor({ state: 'hidden' })
     const inspector = page.getByRole('complementary', { name: 'Inspector' })
     const patch = inspector.getByLabel('File diff').locator('pre')
     await writeFile(join(repo, 'standalone.txt'), 'standalone review\n')
@@ -395,44 +367,39 @@ export async function verifyWorktreeJourney(
     await patch.getByText('+standalone review', { exact: false }).waitFor()
     assert.equal(await inspector.getByLabel('Diff scope').count(), 0)
     await button('Close inspector').click()
-    const pill = button('⎇ Worktree')
-    await pill.click()
-    await pill.click()
-    assert.equal(
-      (await rt.worktrees.list()).some((record) => record.repoRoot === repo),
-      false,
-    )
-    await pill.click()
-    assert.equal(await pill.getAttribute('aria-pressed'), 'true')
-    await themes(page, 'd2-worktree-toggle')
+    await sidebar.getByRole('button', { name: 'Home', exact: true }).click()
+    await page.getByRole('combobox', { name: 'Project', exact: true }).click()
+    await page.getByRole('option', { name: 'Atlas project · Local' }).click()
     await send(page, 'Message Vela', 'Prepare checkout')
-    await verifyStreamFollow(page)
+    const drawerScope = 'aside[aria-label="Threads"]'
+    await verifyStreamFollow(page, drawerScope)
     await verifyJumpToBottomDuringStream(
       page,
       lastVisibleParagraph,
       growth.resolve,
+      drawerScope,
     )
     finish.resolve()
-    await page.getByText('Checkout ready.', { exact: true }).last().waitFor()
-    await page
+    await panel.getByText('Checkout ready.', { exact: true }).last().waitFor()
+    await panel
       .locator('[data-role="user"]')
       .getByText('Prepare checkout', { exact: true })
       .waitFor()
     assert.equal(
-      await page
+      await panel
         .locator('[data-role="user"]')
         .filter({ hasText: '[Managed worktree]' })
         .count(),
       0,
     )
     const tree = await until(async () =>
-      (await rt!.worktrees.list({ projectId: null })).find(
-        (record) => record.repoRoot === repo,
+      (await rt!.worktrees.list()).find(
+        (record) => record.projectId && record.repoRoot === repo,
       ),
     )
-    assert.equal(tree.workspaceCwd, repo)
     await writeFile(join(tree.path, 'checkout.txt'), 'workspace checkout\n')
-    await page.getByRole('button', { name: /^Show changes for/ }).click()
+    await panel.getByRole('button', { name: /^Show changes for/ }).click()
+    await panel.waitFor({ state: 'hidden' })
     await patch.getByText('+workspace checkout', { exact: false }).waitFor()
     assert.equal(
       await inspector
@@ -445,8 +412,22 @@ export async function verifyWorktreeJourney(
     assert(tree.sessionId)
     await rt.sessions.rename(tree.sessionId, 'Branching source')
     await verifyBranching(page, rt, tree.sessionId)
-    await sidebar.getByTitle('Branching source', { exact: true }).click()
-    await button('Engine and model').click()
+    await button('Main session').click()
+    if (await button('Show threads').isVisible())
+      await button('Show threads').click()
+    await panel.waitFor()
+    if (
+      await panel
+        .getByRole('button', { name: 'Back to threads', exact: true })
+        .isVisible()
+    )
+      await panel
+        .getByRole('button', { name: 'Back to threads', exact: true })
+        .click()
+    await panel
+      .getByRole('button', { name: 'Branching source', exact: true })
+      .click()
+    await panel.getByRole('button', { name: 'Engine and model' }).click()
     const picker = page.getByRole('dialog', { name: 'Engine and model' })
     await picker.getByRole('slider', { name: 'Thinking level' }).waitFor()
     assert.equal(
@@ -456,20 +437,20 @@ export async function verifyWorktreeJourney(
     await themes(page, 'd2-engine-picker')
     await picker.getByText('Codex', { exact: true }).click()
     await picker
-      .getByRole('button', { name: 'Start new Session with summary' })
+      .getByRole('button', { name: 'Start new Thread with summary' })
       .waitFor()
     await picker.getByRole('group', { name: 'Model' }).waitFor()
     await themes(page, 'd2-engine-handoff')
     await picker
-      .getByRole('button', { name: 'Start new Session with summary' })
+      .getByRole('button', { name: 'Start new Thread with summary' })
       .click()
-    await page
+    await panel
       .locator('[data-role="assistant"]')
       .filter({ hasText: '🌱' })
       .last()
       .waitFor()
-    const target = (await rt.sessions.list({ projectId: null })).find(
-      (s) => s.driver === 'codex',
+    const target = (await rt.sessions.list()).find(
+      (s) => s.driver === 'codex' && s.projectId === tree.projectId,
     )
     assert(target?.worktreeId && target.worktreeId !== tree.id)
     const transcript = await rt.sessions.messages({
@@ -483,23 +464,21 @@ export async function verifyWorktreeJourney(
           m.text.includes('Checkout ready.'),
       ),
     )
-    await sidebar.getByRole('button', { name: 'New project' }).click()
-    await dialog.getByLabel('Folder path').fill(repo)
-    await dialog.getByLabel('Name').fill('Atlas project')
-    await dialog.getByRole('button', { name: 'Create project' }).click()
-    await button('Project Settings').click()
-    await button('Worker Threads engine and model').waitFor()
-    await themes(page, 'd2-project-slots')
-    await button('Close dialog').click()
-    await dialog.waitFor({ state: 'hidden' })
-    const panel = page.getByRole('complementary', { name: 'Threads' })
-    if (await button('Show threads').isVisible())
-      await button('Show threads').click()
-    await panel.waitFor()
-    await panel.getByRole('button', { name: 'New thread' }).click()
+    await panel
+      .getByRole('button', { name: 'Back to threads', exact: true })
+      .click()
+    const seenWorktrees = new Set(
+      (await rt.worktrees.list())
+        .filter((t) => t.projectId && t.repoRoot === repo)
+        .map((t) => t.id),
+    )
+    await panel
+      .locator('header')
+      .getByRole('button', { name: 'New thread', exact: true })
+      .click()
     const local = await until(async () =>
       (await rt!.worktrees.list()).find(
-        (t) => t.projectId && t.repoRoot === repo,
+        (t) => t.projectId && t.repoRoot === repo && !seenWorktrees.has(t.id),
       ),
     )
     git(

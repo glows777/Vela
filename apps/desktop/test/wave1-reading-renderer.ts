@@ -151,13 +151,20 @@ export async function verifyWave1Reading(
   const script = await page.addInitScript(
     ({ settings, markdown, initialPatch, updatedPatch }) => {
       const listeners = new Set<(event: Event) => void>()
+      const readingProject = {
+        channel: 'local' as const,
+        id: 'proj-w1-reading',
+        name: 'Wave 1 Reading',
+        cwd: '/fixture/repo',
+        hubSessionId: 'w1-reading',
+      }
       let session: Session = {
         channel: 'local',
         sessionId: 'w1-reading',
-        chatKind: 'quick',
+        chatKind: 'direct',
         chatId: null,
-        projectId: null,
-        workspaceCwd: '/fixture/repo',
+        projectId: readingProject.id,
+        isHub: true,
         task: 'Wave 1 Reading',
         state: 'stopped',
         runId: 'run-w1-1',
@@ -259,7 +266,7 @@ export async function verifyWave1Reading(
         }),
         channels: async () => [{ name: 'local', description: 'Local' }],
         connection: async () => ({ connected: true }),
-        projects: async () => [],
+        projects: async () => [readingProject],
         sessions: async () => [{ ...session }],
         messages: async () => ({ messages }),
         readUserImage: async () => undefined,
@@ -391,7 +398,7 @@ export async function verifyWave1Reading(
     // Open the fixture session.
     await page
       .getByLabel('Sidebar')
-      .getByRole('button', { name: 'Wave 1 Reading' })
+      .getByRole('button', { name: 'Wave 1 Reading Local' })
       .click()
     const assistant = page.locator('[data-role="assistant"]').first()
     await assistant.locator('pre code').waitFor()
@@ -663,9 +670,10 @@ export async function verifyWave1Reading(
         const next: Session = {
           channel: 'local',
           sessionId: 'w1-reading',
-          chatKind: 'quick',
+          chatKind: 'direct',
           chatId: null,
-          projectId: null,
+          projectId: 'proj-w1-reading',
+          isHub: true,
           workspaceCwd: '/fixture/repo',
           task: 'Wave 1 Reading',
           state: 'stopped',
@@ -811,9 +819,10 @@ export async function verifyWave1Reading(
         const next: Session = {
           channel: 'local',
           sessionId: 'w1-reading',
-          chatKind: 'quick',
+          chatKind: 'direct',
           chatId: null,
-          projectId: null,
+          projectId: 'proj-w1-reading',
+          isHub: true,
           workspaceCwd: '/fixture/repo',
           task: 'Wave 1 Reading',
           state: 'stopped',

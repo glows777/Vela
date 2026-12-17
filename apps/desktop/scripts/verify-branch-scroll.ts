@@ -30,12 +30,12 @@ export async function verifyEarlierScroll(page: Page) {
   )
 }
 
-export async function verifyStreamFollow(page: Page) {
+export async function verifyStreamFollow(page: Page, scope = 'main') {
   // Sample a growing, overflowing live turn on successive animation frames.
   await page.waitForFunction(
-    () => {
+    (container) => {
       const transcript = document.querySelector<HTMLElement>(
-        'main [aria-label="Session messages"]',
+        `${container} [aria-label="Session messages"]`,
       )
       if (!transcript?.querySelector('[data-streaming="true"]')) return false
       const height = transcript.scrollHeight
@@ -45,7 +45,7 @@ export async function verifyStreamFollow(page: Page) {
       transcript.dataset.followStart = String(first)
       return height - first >= 32
     },
-    undefined,
+    scope,
     { timeout: 15000 },
   )
 }
@@ -54,8 +54,9 @@ export async function verifyJumpToBottomDuringStream(
   page: Page,
   lastVisibleParagraph: string,
   releaseGrowth: () => void,
+  scope = 'main',
 ) {
-  const transcript = page.locator('main [aria-label="Session messages"]')
+  const transcript = page.locator(`${scope} [aria-label="Session messages"]`)
   await transcript
     .locator('[data-streaming="true"]')
     .getByText(lastVisibleParagraph, { exact: true })
@@ -66,7 +67,9 @@ export async function verifyJumpToBottomDuringStream(
     return previous
   })
   assert(top > 200, `Expected a live transcript to scroll up from ${top}px`)
-  const jump = page.getByRole('button', { name: 'Jump to bottom' })
+  const jump = page
+    .locator(scope)
+    .getByRole('button', { name: 'Jump to bottom' })
   const { height, distance } = await jump.evaluate(
     (button) => {
       const node = button.previousElementSibling!
@@ -83,9 +86,9 @@ export async function verifyJumpToBottomDuringStream(
   assert(distance <= 4, `Jump to bottom left a ${distance}px gap`)
   releaseGrowth()
   await page.waitForFunction(
-    (startHeight) => {
+    ({ container, startHeight }) => {
       const node = document.querySelector<HTMLElement>(
-        'main [aria-label="Session messages"]',
+        `${container} [aria-label="Session messages"]`,
       )
       if (!node?.querySelector('[data-streaming="true"]')) return false
       return (
@@ -93,7 +96,7 @@ export async function verifyJumpToBottomDuringStream(
         node.scrollHeight - node.clientHeight - node.scrollTop <= 4
       )
     },
-    height,
+    { container: scope, startHeight: height },
     { timeout: 15_000 },
   )
   console.log('Jump to bottom resumed following the streaming reply.')

@@ -14,10 +14,7 @@ import type {
 } from '../../shared/bridge.ts'
 import { ApprovalCard } from '../components/approval-card.tsx'
 import { Composer } from '../components/composer.tsx'
-import {
-  ComposerControls,
-  type ComposerWorkspaceSelector,
-} from '../components/composer-controls.tsx'
+import { ComposerControls } from '../components/composer-controls.tsx'
 import { takeSessionFocus } from '../components/composer-drafts.ts'
 import { Conversation } from '../components/conversation.tsx'
 import { LiveStreamTurn } from '../components/live-turn.tsx'
@@ -52,7 +49,6 @@ import {
 import { Button } from '../ui/button.tsx'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { CheckoutBadge } from './checkout-controls.tsx'
-import { styles as checkoutStyles } from './checkout-controls-styles.ts'
 import { InspectorNavigation } from './inspector-navigation.ts'
 import { currentStage, shouldShowSessionStatusChip } from './progress.ts'
 import {
@@ -77,7 +73,7 @@ const noBranches: SessionBranches = {
   error: undefined,
 }
 
-/** Full-width centered 720px conversation view for Local sessions, Quick chat, and Lark topics. */
+/** Full-width centered 720px conversation view for Local sessions and Lark topics. */
 export function SessionView({
   snapshot,
   place,
@@ -94,7 +90,6 @@ export function SessionView({
   backLabel = 'Back to group chat',
   composerLabel,
   focusSignal,
-  workspaceSelector,
   threadChrome,
   onBack,
   onDeleted,
@@ -122,7 +117,6 @@ export function SessionView({
   backLabel?: string
   composerLabel?: string
   focusSignal?: number
-  workspaceSelector?: ComposerWorkspaceSelector
   threadChrome?: ThreadChrome
   onBack?: () => void
   onDeleted?: () => void
@@ -138,14 +132,6 @@ export function SessionView({
   // A rename left open on this session comes back with its text when the view is mounted again.
   const renamingDraft = renameDraftFor(session.sessionId)
   const [notice, setNotice] = useState('')
-  const [worktreeSession, setWorktreeSession] = useState<string>()
-  const canAttach = Boolean(
-    workspaceSelector?.activeCwd &&
-      session.canAttachWorktree &&
-      session.blank &&
-      !session.worktreeId,
-  )
-  const attach = canAttach && worktreeSession === session.sessionId
   const [renaming, setRenaming] = useState(renamingDraft !== undefined)
   const [renameDialogOpen, setRenameDialogOpen] = useState(false)
   const [draftName, setDraftName] = useState(
@@ -680,23 +666,8 @@ export function SessionView({
                 onAttachFiles={pickFiles}
                 slashOpen={slashOpen}
                 onToggleSlash={toggleSlash}
-                workspaceSelector={workspaceSelector}
                 worktreeControl={
-                  canAttach ? (
-                    <button
-                      className={checkoutStyles.pill}
-                      type="button"
-                      aria-pressed={attach}
-                      title="Use a separate Git checkout for this session"
-                      onClick={() =>
-                        setWorktreeSession(
-                          attach ? undefined : session.sessionId,
-                        )
-                      }
-                    >
-                      ⎇ Worktree
-                    </button>
-                  ) : hideTopbar && session.worktreeId ? (
+                  hideTopbar && session.worktreeId ? (
                     <CheckoutBadge session={session} />
                   ) : undefined
                 }
@@ -743,10 +714,6 @@ export function SessionView({
               if (isCurrent()) setNotice('')
               return sendInSession(project, session, text, setNotice, {
                 attachments,
-                worktree: attach,
-              }).then((sent) => {
-                if (sent && isCurrent()) setWorktreeSession(undefined)
-                return sent
               })
             }}
           />

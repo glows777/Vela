@@ -182,7 +182,15 @@ async function verifyMessageSearch(
   const group = dialog.locator('section[aria-label="Messages"]')
   const open = async () => {
     await page.keyboard.press(shortcut)
-    await dialog.getByRole('combobox').fill(needle)
+    const input = dialog.getByRole('combobox')
+    await input.waitFor()
+    await page.waitForFunction(
+      () =>
+        document.querySelector<HTMLInputElement>(
+          '[role="dialog"] [role="combobox"]',
+        )?.value === '',
+    )
+    await input.fill(needle)
     await group
       .getByRole('option', { name: /Search standalone thread/ })
       .waitFor()
@@ -251,12 +259,12 @@ async function verifyMessageSearch(
     )
   }
   await open()
-  await hit('Search standalone thread').click()
-  await verifyOpened('search-pinned')
+  await hit('Search project thread').click()
+  await verifyOpened('search-project')
   const composer = page.getByRole('textbox', {
     name: 'Send a message to reopen this session',
   })
-  await composer.fill('Continue this standalone conversation')
+  await composer.fill('Continue this project conversation')
   await composer.press('Enter')
   try {
     await page
@@ -264,9 +272,9 @@ async function verifyMessageSearch(
       .last()
       .waitFor({ timeout: 15000 })
   } catch (cause) {
-    const record = await rt.sessions.get('search-pinned')
+    const record = await rt.sessions.get('search-project')
     const transcript = await rt.sessions.messages({
-      sessionId: 'search-pinned',
+      sessionId: 'search-project',
       recent: true,
       limit: 3,
     })
@@ -275,6 +283,6 @@ async function verifyMessageSearch(
       { cause },
     )
   }
-  assert.equal((await rt.sessions.get('search-pinned'))?.archived, false)
-  return 'U1-B Electron passed: keyboard search, All/Current project, hidden sessions filtered before limiting, older visible highlight, read-only project, standalone and Lark sessions, persisted archive on reload and explicit standalone send.'
+  assert.equal((await rt.sessions.get('search-project'))?.archived, false)
+  return 'U1-B Electron passed: keyboard search, All/Current project, hidden sessions filtered before limiting, older visible highlight, read-only project, standalone and Lark sessions, persisted archive on reload and explicit project send.'
 }

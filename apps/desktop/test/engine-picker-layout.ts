@@ -98,10 +98,11 @@ export async function checkPickerLayout(page: Page) {
   await page.keyboard.press('Escape')
   await composer.waitFor({ state: 'hidden' })
 
-  await button('Workspace').click({ button: 'right' })
-  const workspace = await open('Workspace engine and model')
+  await button('Fixture Local').click({ button: 'right' })
+  const mainName = 'Main Session engine and model'
+  const mainPicker = await open(mainName)
   await page.keyboard.press('Escape')
-  await workspace.waitFor({ state: 'hidden' })
+  await mainPicker.waitFor({ state: 'hidden' })
   await page.evaluate(() => {
     const list = window.vela.listDrivers
     window.vela.listDrivers = async () => {
@@ -117,19 +118,17 @@ export async function checkPickerLayout(page: Page) {
       )
     }
   })
-  await open('Workspace engine and model')
-  expect(await workspace.getByRole('alert').count()).toBe(2)
-  const group = workspace.getByRole('group', { name: 'Model' })
+  await open(mainName)
+  expect(await mainPicker.getByRole('alert').count()).toBe(2)
+  const group = mainPicker.getByRole('group', { name: 'Model' })
   expect(await group.evaluate((el) => el.clientHeight)).toBeGreaterThanOrEqual(
     28,
   )
   await group.getByRole('button', { name: 'Model 5' }).click()
-  await expectFooter(workspace)
+  await expectFooter(mainPicker)
   await page.keyboard.press('Escape')
-  await workspace.waitFor({ state: 'hidden' })
-  await button('Close dialog').click()
+  await mainPicker.waitFor({ state: 'hidden' })
 
-  await button('Fixture Local').click({ button: 'right' })
   const name = 'Worker Threads engine and model'
   const worker = await open(name)
   await worker.getByRole('button', { name: 'Use Main Session' }).waitFor()

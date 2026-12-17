@@ -114,7 +114,10 @@ export async function verifyImageHistory(
     })
   let script = await fixture()
   const visit = (name: string) =>
-    page.getByLabel('Sidebar').getByTitle(name, { exact: true }).click()
+    page
+      .getByLabel('Sidebar')
+      .getByRole('button', { name: `${name} Local`, exact: true })
+      .click()
   const field = page.locator('[data-draft="session:Alpha"]')
   const sent = page.locator('[data-reading-id^="sent-"]')
   const frame = () =>

@@ -29,229 +29,255 @@ export async function verifyWave1Parity(
     | 'settings-and-logs'
     | 'open-in-app-and-routines-undo',
 ) {
-  const script = await page.addInitScript((baseSettings: SettingsState) => {
-    const settings: SettingsState = {
-      ...baseSettings,
-      folder: '/fixture/vela',
-      files: {
-        config: '/fixture/vela/config.json',
-        auth: '/fixture/vela/auth.json',
-      },
-      pinnedWorkspaces: ['/fixture/workspace-alpha'],
-      providers: [
+  const script = await page.addInitScript(
+    ({
+      baseSettings,
+      emptyProjects,
+    }: {
+      baseSettings: SettingsState
+      emptyProjects: boolean
+    }) => {
+      const settings: SettingsState = {
+        ...baseSettings,
+        folder: '/fixture/vela',
+        files: {
+          config: '/fixture/vela/config.json',
+          auth: '/fixture/vela/auth.json',
+        },
+        pinnedWorkspaces: ['/fixture/workspace-alpha'],
+        providers: [
+          {
+            name: 'test-provider',
+            models: [{ id: 'original' }, { id: 'replacement' }],
+            credential: 'auth.json',
+            custom: true,
+          },
+        ],
+      }
+      const project: LocalProject = {
+        id: 'proj-local',
+        channel: 'local',
+        name: 'Fixture Repo',
+        cwd: '/fixture/repo',
+        location: { environment: 'local', cwd: '/fixture/repo' },
+        checks: { folderExists: true, hasGit: true, hasAgentsMd: true },
+        defaultDriver: 'vela',
+      }
+      const codexProject: LocalProject = {
+        id: 'proj-codex',
+        channel: 'local',
+        name: 'Codex parity session',
+        cwd: '/fixture/workspace-alpha',
+        hubSessionId: 'sess-codex',
+        location: { environment: 'local', cwd: '/fixture/workspace-alpha' },
+      }
+      const codexSession: Session = {
+        sessionId: 'sess-codex',
+        channel: 'local',
+        chatId: null,
+        chatKind: 'direct',
+        projectId: codexProject.id,
+        isHub: true,
+        engine: { driver: 'codex', model: 'gpt-5-codex' },
+        state: 'running',
+        runId: 'run-codex-1',
+        task: 'Codex parity session',
+        requester: { id: 'local-user', name: 'You' },
+        updatedAt: '2026-12-16T06:00:00.000Z',
+        location: { environment: 'local', cwd: '/fixture/workspace-alpha' },
+      }
+      const listeners = new Set<(event: Event) => void>()
+      const emit = (event: Event) => {
+        for (const listener of listeners) listener(event)
+      }
+      let dbCalls = 0
+      let restartCalls = 0
+      let codexAvailable = true
+      const prefPatches: Record<string, unknown>[] = []
+      const openedFolders: { path: string; target: ExternalAppTarget }[] = []
+      const createdRoutines: {
+        channel: string
+        target: { chatId: string; rootId?: string }
+        message: string
+      }[] = []
+      let routines: Routine[] = [
         {
-          name: 'test-provider',
-          models: [{ id: 'original' }, { id: 'replacement' }],
-          credential: 'auth.json',
-          custom: true,
-        },
-      ],
-    }
-    const project: LocalProject = {
-      id: 'proj-local',
-      channel: 'local',
-      name: 'Fixture Repo',
-      cwd: '/fixture/repo',
-      location: { environment: 'local', cwd: '/fixture/repo' },
-      checks: { folderExists: true, hasGit: true, hasAgentsMd: true },
-      defaultDriver: 'vela',
-    }
-    const codexSession: Session = {
-      sessionId: 'sess-codex',
-      channel: 'local',
-      chatId: null,
-      chatKind: 'quick',
-      projectId: null,
-      engine: { driver: 'codex', model: 'gpt-5-codex' },
-      state: 'running',
-      runId: 'run-codex-1',
-      task: 'Codex parity session',
-      requester: { id: 'local-user', name: 'You' },
-      updatedAt: '2026-12-16T06:00:00.000Z',
-      location: { environment: 'local', cwd: '/fixture/workspace-alpha' },
-    }
-    const listeners = new Set<(event: Event) => void>()
-    const emit = (event: Event) => {
-      for (const listener of listeners) listener(event)
-    }
-    let dbCalls = 0
-    let restartCalls = 0
-    let codexAvailable = true
-    const prefPatches: Record<string, unknown>[] = []
-    const openedFolders: { path: string; target: ExternalAppTarget }[] = []
-    const createdRoutines: {
-      channel: string
-      target: { chatId: string; rootId?: string }
-      message: string
-    }[] = []
-    let routines: Routine[] = [
-      {
-        id: 'rtn-1',
-        message: 'Morning status check',
-        schedule: { time: '09:00' },
-        creator: { id: 'local-user', name: 'You' },
-        timezone: 'UTC',
-        scheduleText: 'Daily at 09:00',
-        target: 'Session: Release thread',
-        rootId: 'om_root_exact_42',
-        nextRun: '2026-12-17 09:00',
-      },
-    ]
-
-    Object.assign(window, {
-      __parity: {
-        emit,
-        setCodexAvailable: (value: boolean) => {
-          codexAvailable = value
-        },
-        stats: () => ({
-          dbCalls,
-          restartCalls,
-          prefPatches,
-          openedFolders,
-          createdRoutines,
-          defaultDriver: settings.defaultDriver,
-          notificationsMuted: settings.notificationsMuted,
-        }),
-      },
-    })
-
-    const bridge: Partial<DesktopBridge> = {
-      settings: async () => ({ ...settings }),
-      savePreferences: async (patch) => {
-        prefPatches.push({ ...patch })
-        if (patch.defaultDriver !== undefined) {
-          settings.defaultDriver =
-            patch.defaultDriver === 'vela' ? undefined : patch.defaultDriver
-        }
-        if (typeof patch.notificationsMuted === 'boolean') {
-          settings.notificationsMuted = patch.notificationsMuted
-        }
-        return { ...settings }
-      },
-      channels: async () => [{ name: 'local', description: 'Local' }],
-      connection: async () => ({ connected: true }),
-      projects: async () => [project],
-      sessions: async () => [codexSession],
-      messages: async ({ sessionId }) => ({
-        messages:
-          sessionId === 'sess-codex'
-            ? [
-                {
-                  id: 'u-1',
-                  sessionId: 'sess-codex',
-                  role: 'user',
-                  text: 'Run the desktop checks',
-                  createdAt: '2026-12-16T06:00:00.000Z',
-                },
-              ]
-            : [],
-      }),
-      branchInfo: async () => ({
-        native: false,
-        busy: false,
-        leafId: null,
-        canClone: false,
-        entries: [],
-      }),
-      listDrivers: async () => [
-        { id: 'vela', available: true },
-        { id: 'claude-code', available: true },
-        {
-          id: 'codex',
-          available: codexAvailable,
-          ...(codexAvailable ? {} : { reason: 'codex binary not found' }),
-        },
-        { id: 'pi', available: false, reason: 'pi CLI not found on PATH' },
-      ],
-      driverModels: async (driver) => {
-        if (driver === 'codex') {
-          return {
-            models: [
-              {
-                id: 'gpt-5-codex',
-                name: 'GPT-5 Codex',
-                thinkingLevels: ['low', 'medium', 'high', 'xhigh'],
-              },
-            ],
-            thinkingLevels: ['low', 'medium', 'high', 'xhigh'],
-          }
-        }
-        return {
-          models: [
-            {
-              id: 'test-provider/original',
-              name: 'Alpha Sonnet',
-              thinkingLevels: ['low', 'medium', 'high', 'max'],
-            },
-            {
-              id: 'test-provider/beta',
-              name: 'Beta Opus',
-              thinkingLevels: ['off', 'high', 'max'],
-            },
-            {
-              id: 'test-provider/lite',
-              name: 'Gamma Lite',
-              thinkingLevels: ['off', 'low'],
-            },
-          ],
-          thinkingLevels: [],
-        }
-      },
-      databaseSize: async () => {
-        dbCalls += 1
-        return {
-          path: '/fixture/vela/vela.db',
-          bytes: Math.round(4.2 * 1024 * 1024),
-          includesWal: true,
-          exists: true,
-        }
-      },
-      restartDaemon: async () => {
-        restartCalls += 1
-      },
-      openFolderInApp: async (path, target) => {
-        openedFolders.push({ path, target })
-      },
-      showContextMenu: async () => 'settings',
-      getProjectUsage: async () => ({
-        runs: 0,
-        records: 0,
-        inputTokens: 0,
-        outputTokens: 0,
-        cacheReadTokens: 0,
-        cacheWriteTokens: 0,
-        knownCostUsd: 0,
-        unknownCostRecords: 0,
-      }),
-      listRoutines: async () => ({ timezone: 'UTC', routines }),
-      cancelRoutine: async (_channel, _chatId, id) => {
-        routines = routines.filter((r) => r.id !== id)
-        return true
-      },
-      createRoutine: async (channel, target, input) => {
-        createdRoutines.push({ channel, target, message: input.message })
-        const created: Routine = {
-          id: `rtn-restored-${createdRoutines.length}`,
-          message: input.message,
-          schedule: input.schedule,
+          id: 'rtn-1',
+          message: 'Morning status check',
+          schedule: { time: '09:00' },
           creator: { id: 'local-user', name: 'You' },
           timezone: 'UTC',
           scheduleText: 'Daily at 09:00',
-          target: target.rootId ? 'Session: Release thread' : 'Project default',
-          ...(target.rootId ? { rootId: target.rootId } : {}),
+          target: 'Session: Release thread',
+          rootId: 'om_root_exact_42',
           nextRun: '2026-12-17 09:00',
-        }
-        routines = [...routines, created]
-        return created
-      },
-      onEvent: (listener) => {
-        listeners.add(listener)
-        return () => listeners.delete(listener)
-      },
-    }
-    window.vela = { ...window.vela, ...bridge }
-  }, initialSettings)
+        },
+      ]
+
+      Object.assign(window, {
+        __parity: {
+          emit,
+          setCodexAvailable: (value: boolean) => {
+            codexAvailable = value
+          },
+          stats: () => ({
+            dbCalls,
+            restartCalls,
+            prefPatches,
+            openedFolders,
+            createdRoutines,
+            defaultDriver: settings.defaultDriver,
+            notificationsMuted: settings.notificationsMuted,
+          }),
+        },
+      })
+
+      const bridge: Partial<DesktopBridge> = {
+        settings: async () => ({ ...settings }),
+        savePreferences: async (patch) => {
+          prefPatches.push({ ...patch })
+          if (patch.defaultDriver !== undefined) {
+            settings.defaultDriver =
+              patch.defaultDriver === 'vela' ? undefined : patch.defaultDriver
+          }
+          if (typeof patch.notificationsMuted === 'boolean') {
+            settings.notificationsMuted = patch.notificationsMuted
+          }
+          return { ...settings }
+        },
+        channels: async () => [{ name: 'local', description: 'Local' }],
+        connection: async () => ({ connected: true }),
+        projects: async () => (emptyProjects ? [] : [project, codexProject]),
+        sessions: async () => [codexSession],
+        messages: async ({ sessionId }) => ({
+          messages:
+            sessionId === 'sess-codex'
+              ? [
+                  {
+                    id: 'u-1',
+                    sessionId: 'sess-codex',
+                    role: 'user',
+                    text: 'Run the desktop checks',
+                    createdAt: '2026-12-16T06:00:00.000Z',
+                  },
+                ]
+              : [],
+        }),
+        branchInfo: async () => ({
+          native: false,
+          busy: false,
+          leafId: null,
+          canClone: false,
+          entries: [],
+        }),
+        listDrivers: async () => [
+          { id: 'vela', available: true },
+          { id: 'claude-code', available: true },
+          {
+            id: 'codex',
+            available: codexAvailable,
+            ...(codexAvailable ? {} : { reason: 'codex binary not found' }),
+          },
+          { id: 'pi', available: false, reason: 'pi CLI not found on PATH' },
+        ],
+        driverModels: async (driver) => {
+          if (driver === 'codex') {
+            return {
+              models: [
+                {
+                  id: 'gpt-5-codex',
+                  name: 'GPT-5 Codex',
+                  thinkingLevels: ['low', 'medium', 'high', 'xhigh'],
+                },
+              ],
+              thinkingLevels: ['low', 'medium', 'high', 'xhigh'],
+            }
+          }
+          return {
+            models: [
+              {
+                id: 'test-provider/original',
+                name: 'Alpha Sonnet',
+                thinkingLevels: ['low', 'medium', 'high', 'max'],
+              },
+              {
+                id: 'test-provider/beta',
+                name: 'Beta Opus',
+                thinkingLevels: ['off', 'high', 'max'],
+              },
+              {
+                id: 'test-provider/lite',
+                name: 'Gamma Lite',
+                thinkingLevels: ['off', 'low'],
+              },
+            ],
+            thinkingLevels: [],
+          }
+        },
+        databaseSize: async () => {
+          dbCalls += 1
+          return {
+            path: '/fixture/vela/vela.db',
+            bytes: Math.round(4.2 * 1024 * 1024),
+            includesWal: true,
+            exists: true,
+          }
+        },
+        restartDaemon: async () => {
+          restartCalls += 1
+        },
+        openFolderInApp: async (path, target) => {
+          openedFolders.push({ path, target })
+        },
+        showContextMenu: async () => 'settings',
+        getProjectUsage: async () => ({
+          runs: 0,
+          records: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          knownCostUsd: 0,
+          unknownCostRecords: 0,
+        }),
+        listRoutines: async (_channel, chatId) => ({
+          timezone: 'UTC',
+          routines: chatId === project.id ? routines : [],
+        }),
+        cancelRoutine: async (_channel, _chatId, id) => {
+          routines = routines.filter((r) => r.id !== id)
+          return true
+        },
+        createRoutine: async (channel, target, input) => {
+          createdRoutines.push({ channel, target, message: input.message })
+          const created: Routine = {
+            id: `rtn-restored-${createdRoutines.length}`,
+            message: input.message,
+            schedule: input.schedule,
+            creator: { id: 'local-user', name: 'You' },
+            timezone: 'UTC',
+            scheduleText: 'Daily at 09:00',
+            target: target.rootId
+              ? 'Session: Release thread'
+              : 'Project default',
+            ...(target.rootId ? { rootId: target.rootId } : {}),
+            nextRun: '2026-12-17 09:00',
+          }
+          routines = [...routines, created]
+          return created
+        },
+        onEvent: (listener) => {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
+      }
+      window.vela = { ...window.vela, ...bridge }
+    },
+    {
+      baseSettings: initialSettings,
+      emptyProjects: scenario === 'settings-and-logs',
+    },
+  )
 
   try {
     await page.setViewportSize({ width: 1280, height: 800 })
@@ -319,34 +345,39 @@ export async function verifyWave1Parity(
       // Non-compact Settings EnginePicker remains staged across model click & engine switch.
       await page
         .getByLabel('Sidebar')
-        .getByRole('button', { name: 'workspace-alpha', exact: true })
+        .getByRole('button', { name: 'Fixture Repo Local', exact: true })
         .click({ button: 'right' })
-      const wsEngine = page.getByRole('button', {
-        name: 'Workspace engine and model',
+      const projEngine = page.getByRole('button', {
+        name: 'Main Session engine and model',
         exact: true,
       })
-      const wsPicker = page.getByRole('dialog', {
-        name: 'Workspace engine and model',
+      const projPicker = page.getByRole('dialog', {
+        name: 'Main Session engine and model',
         exact: true,
       })
-      await wsEngine.click()
-      await wsPicker.getByRole('button', { name: 'Beta Opus' }).click()
-      expect(await wsPicker.isVisible()).toBe(true)
-      await wsPicker.getByText('Codex', { exact: true }).click()
-      await wsPicker.getByText('Vela', { exact: true }).click()
+      await projEngine.click()
+      await projPicker.getByRole('button', { name: 'Beta Opus' }).click()
+      expect(await projPicker.isVisible()).toBe(true)
+      await projPicker.getByText('Codex', { exact: true }).click()
+      await projPicker.getByText('Vela', { exact: true }).click()
       expect(
-        await wsPicker
+        await projPicker
           .getByRole('button', { name: 'Beta Opus' })
           .getAttribute('aria-pressed'),
       ).toBe('true')
       await page.keyboard.press('Escape')
-      await wsPicker.waitFor({ state: 'hidden' })
-      await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+      await projPicker.waitFor({ state: 'hidden' })
+      await page
+        .getByRole('button', { name: 'Close dialog', exact: true })
+        .click()
 
       // 2. Running Codex commandExecution -> RunningBashCard + output tail + run_finished settlement.
       await page
         .getByLabel('Sidebar')
-        .getByRole('button', { name: /Codex parity session/ })
+        .getByRole('button', {
+          name: 'Codex parity session Local',
+          exact: true,
+        })
         .click()
       await page.getByText('Run the desktop checks').waitFor()
       await page.evaluate(() => {
@@ -527,11 +558,11 @@ export async function verifyWave1Parity(
     await projDialog.getByRole('button', { name: 'Close dialog' }).click()
 
     await sidebar
-      .getByRole('button', { name: 'workspace-alpha', exact: true })
+      .getByRole('button', { name: 'Codex parity session Local', exact: true })
       .click({ button: 'right' })
     const wsDialog = page.getByRole('dialog')
     await wsDialog.getByRole('button', { name: 'Open in Terminal' }).click()
-    await wsDialog.getByRole('button', { name: 'Cancel' }).click()
+    await wsDialog.getByRole('button', { name: 'Close dialog' }).click()
 
     await sidebar.getByRole('button', { name: 'Routines', exact: true }).click()
     await page.getByText('Morning status check', { exact: true }).waitFor()
@@ -539,7 +570,9 @@ export async function verifyWave1Parity(
       .getByRole('button', { name: 'Delete routine: Morning status check' })
       .click()
     await page.getByRole('button', { name: 'Undo' }).click()
-    await page.getByText('Morning status check', { exact: true }).waitFor()
+    await page
+      .getByRole('button', { name: 'Delete routine: Morning status check' })
+      .waitFor()
 
     const stats = await page.evaluate(() =>
       (

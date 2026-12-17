@@ -69,22 +69,38 @@ export function installImages(settings: SettingsState) {
       await done
     })
   }
+  const projects = [
+    {
+      channel: 'local' as const,
+      id: 'proj-Alpha',
+      name: 'Alpha',
+      cwd: '/fixture/alpha',
+      hubSessionId: 'Alpha',
+    },
+    {
+      channel: 'local' as const,
+      id: 'proj-Beta',
+      name: 'Beta',
+      cwd: '/fixture/beta',
+      hubSessionId: 'Beta',
+    },
+  ]
   const session = (sessionId: string): Session => ({
     channel: 'local',
     sessionId,
-    chatKind: 'quick',
+    chatKind: 'direct',
     chatId: null,
-    projectId: null,
+    projectId: `proj-${sessionId}`,
+    isHub: sessionId === 'Alpha' || sessionId === 'Beta',
     requester: { id: 'owner', name: 'You' },
     state: 'done',
     task: sessionId,
-    workspaceCwd: '/fixture',
     updatedAt: '2026-01-01T00:00:00Z',
   })
   const bridge: Partial<DesktopBridge> = {
-    settings: async () => ({ ...settings, pinnedWorkspaces: ['/fixture'] }),
+    settings: async () => settings,
     channels: async () => [{ name: 'local', description: 'Local' }],
-    projects: async () => [],
+    projects: async () => projects,
     connection: async () => ({ connected: true }),
     sessions: async () => [session('Alpha'), session('Beta')],
     createSession: async () => session('Created'),
@@ -192,7 +208,11 @@ export function installImages(settings: SettingsState) {
           ),
         )
       }
-      const field = document.querySelector('textarea[data-draft]')!
+      const field = (
+        document.activeElement?.matches?.('textarea[data-draft]')
+          ? document.activeElement
+          : document.querySelector('textarea[data-draft]')
+      )!
       field.dispatchEvent(
         drop
           ? new DragEvent('drop', {
@@ -228,7 +248,7 @@ export async function verifyImageDraft(
     await open()
     await page
       .getByLabel('Sidebar')
-      .getByTitle('Alpha', { exact: true })
+      .getByRole('button', { name: 'Alpha Local', exact: true })
       .click()
     const field = page.locator('textarea[data-draft="session:Alpha"]')
     await field.fill(text)
@@ -286,7 +306,10 @@ export async function verifyDraftRecovery(
   const field = (name: string) =>
     page.locator(`textarea[data-draft="session:${name}"]`)
   const visit = async (name: string) => {
-    await page.getByLabel('Sidebar').getByTitle(name, { exact: true }).click()
+    await page
+      .getByLabel('Sidebar')
+      .getByRole('button', { name: `${name} Local`, exact: true })
+      .click()
     await field(name).waitFor()
   }
   const alpha = field('Alpha')
@@ -482,7 +505,7 @@ export async function verifyDraftNavigation(
   const alpha = page.locator('textarea[data-draft="session:Alpha"]')
   const home = page.locator('textarea[data-draft^="home:"]')
   const select = async () => {
-    await side.getByTitle('Alpha', { exact: true }).click()
+    await side.getByRole('button', { name: 'Alpha Local', exact: true }).click()
     await alpha.waitFor()
   }
   try {
@@ -632,7 +655,7 @@ export async function verifyDraftRestart(
     await open()
     await page
       .getByLabel('Sidebar')
-      .getByTitle('Alpha', { exact: true })
+      .getByRole('button', { name: 'Alpha Local', exact: true })
       .click()
     await alpha.waitFor()
     const png = [redPNG, bluePNG]

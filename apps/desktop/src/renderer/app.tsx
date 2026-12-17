@@ -1,33 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { Session } from '../shared/bridge.ts'
 import { styles } from './app-styles.ts'
 import { useApprovalDraftCleanup } from './components/approval-drafts.ts'
-import { needsYou, unusedSession } from './format.ts'
-import { AppDialogs, type SessionDeleteTarget } from './frame/app-dialogs.tsx'
+import { needsYou } from './format.ts'
+import { AppDialogs } from './frame/app-dialogs.tsx'
 import {
   pageHeadingFor,
   resolveInitialNavigation,
-  unpinSidebarWorkspace,
   useAppNavigation,
   usePendingSessionNavigation,
-  useSidebarSessionActions,
 } from './frame/app-navigation.ts'
 import { buildAppPaletteItems } from './frame/app-palette.ts'
 import { BootScreen } from './frame/boot-screen.tsx'
 import { HeaderBar } from './frame/header-bar.tsx'
+import {
+  resolveActiveStopSession,
+  resolveInspectableSession,
+  useProjectPanel,
+} from './frame/project-panel.ts'
 import { Sidebar } from './frame/sidebar.tsx'
 import { useAppShortcuts } from './frame/use-app-shortcuts.ts'
 import { useViewFade } from './frame/use-view-fade.ts'
-import {
-  QUICK_CHATS_HISTORY_KEY,
-  resolveActiveStandaloneSession,
-  resolveActiveStopSession,
-  resolveInspectableSession,
-  standaloneWorkspaceFor as resolveStandaloneWorkspace,
-  useProjectPanel,
-  useWorkspaceGroups,
-} from './frame/workspace-groups.ts'
-import { WorkspaceHistory } from './history/workspace-history.tsx'
 import { Home } from './home/home.tsx'
 import type { MemoryScopeFilter } from './memory/memory-model.ts'
 import { MemoryPage } from './memory/memory-page.tsx'
@@ -35,7 +27,6 @@ import type { Panel } from './panel.ts'
 import { ProjectPage } from './project/project-page.tsx'
 import type { ProjectSettingsTab } from './project/project-settings.tsx'
 import { useMainSession } from './project/use-main-session.ts'
-import { QuickChatPage } from './quick/quick-page.tsx'
 import { RoutinesPage } from './routines/routines-page.tsx'
 import { CheckoutConfirmationHost } from './session/checkout-controls.tsx'
 import { InspectorNavigation } from './session/inspector-navigation.ts'
@@ -60,23 +51,16 @@ import { type Resume, useUpdateLifecycle } from './update-drafts.ts'
 const isMac = navigator.platform.startsWith('Mac')
 const EMPTY_PALETTE_ITEMS: ReturnType<typeof buildAppPaletteItems> = []
 
-/** The frame: a fixed sidebar, command palette, and header bar around Home, Quick chat, or one project. */
+/** The frame: a fixed sidebar, command palette, and header bar around Home or one project. */
 export function App({ resume }: { resume?: Resume }) {
   const snapshot = useFrameSnapshot()
   const [creating, setCreating] = useState(false)
-  const [addingWorkspace, setAddingWorkspace] = useState(false)
-  const [editingWorkspaceCwd, setEditingWorkspaceCwd] = useState<
-    string | undefined
-  >()
   const [projectSettingsTarget, setProjectSettingsTarget] = useState<{
     projectId: string
     tab: ProjectSettingsTab
     seq: number
   }>()
-  const [historyCwd, setHistoryCwd] = useState<string>()
   const [paletteOpen, setPaletteOpen] = useState(false)
-  const [renamingSession, setRenamingSession] = useState<Session>()
-  const [deleteTarget, setDeleteTarget] = useState<SessionDeleteTarget>()
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [focusSignal, setFocusSignal] = useState(0)
   const [initialNav] = useState(() => resolveInitialNavigation(resume))
@@ -89,13 +73,7 @@ export function App({ resume }: { resume?: Resume }) {
     goBack,
     goForward,
     memoryNavigationGuard,
-    openQuickChat,
-    newWorkspaceSession,
-    newQuickSession,
     newProjectThread,
-    focusSessionId,
-    emptyQuickFocusSeq,
-    consumeComposerFocus,
     inspectorOpen,
     setInspectorOpen,
     fullViewSessionId,
@@ -130,20 +108,7 @@ export function App({ resume }: { resume?: Resume }) {
     seq: number
   }>({ scope: 'all', seq: 0 })
 
-  const selectedId =
-    view.name === 'quick'
-      ? panel.sessionId
-      : view.name === 'history' && !view.target.projectId
-        ? view.target.sessionId
-        : undefined
-  const {
-    workspaces,
-    quickChats,
-    pinnedWorkspaces,
-    workspacePreferences,
-    homeDir,
-    pinnedHomeCwd,
-  } = useWorkspaceGroups(snapshot, selectedId)
+  const homeDir = snapshot.settings?.homeDir
 
   useEffect(() => {
     void start()
@@ -205,19 +170,7 @@ export function App({ resume }: { resume?: Resume }) {
     ],
   )
 
-  const openWorkspace = useCallback(
-    (cwd?: string, preserveNoWorkspace = false) => {
-      openQuickChat(undefined, cwd, preserveNoWorkspace)
-    },
-    [openQuickChat],
-  )
-
   const newContextualSession = useCallback(() => {
-    if (view.name === 'quick') {
-      if (view.workspaceCwd) newWorkspaceSession(view.workspaceCwd)
-      else newQuickSession(quickChats.length > 0)
-      return
-    }
     if (project?.channel === 'local') {
       newProjectThread(project.id, (sessionId) =>
         updateProjectPanel({ open: true, sessionId }),
@@ -225,65 +178,17 @@ export function App({ resume }: { resume?: Resume }) {
       return
     }
     newSession()
-  }, [
-    view,
-    project,
-    quickChats.length,
-    newWorkspaceSession,
-    newQuickSession,
-    newProjectThread,
-    updateProjectPanel,
-    newSession,
-  ])
-
-  const standaloneWorkspaceFor = useCallback(
-    (session: Session) =>
-      resolveStandaloneWorkspace(session, homeDir, pinnedWorkspaces),
-    [homeDir, pinnedWorkspaces],
-  )
-
-  const openStandaloneSession = useCallback(
-    (session: Session) => {
-      const target = standaloneWorkspaceFor(session)
-      openQuickChat(
-        session.sessionId,
-        target.workspaceCwd,
-        target.preserveNoWorkspace,
-      )
-    },
-    [openQuickChat, standaloneWorkspaceFor],
-  )
-
-  const unpinWorkspace = useCallback(
-    (cwd: string) =>
-      unpinSidebarWorkspace({
-        cwd,
-        pinnedWorkspaces,
-        homeDir,
-        view,
-        navigate,
-        setPanel,
-      }),
-    [pinnedWorkspaces, homeDir, view, navigate],
-  )
+  }, [project, newProjectThread, updateProjectPanel, newSession])
 
   const openSession = useCallback(
-    (projectId: string | null, sessionId: string, resolved?: Session) => {
+    (projectId: string | null, sessionId: string) => {
       if (!projectId) {
-        const session = snapshot.sessions[sessionId] ?? resolved
-        const target = session
-          ? standaloneWorkspaceFor(session)
-          : { preserveNoWorkspace: false }
-        openQuickChat(
-          sessionId,
-          target.workspaceCwd,
-          target.preserveNoWorkspace,
-        )
+        navigate({ name: 'home' })
         return
       }
       openProjectPage(projectId, sessionId)
     },
-    [snapshot.sessions, standaloneWorkspaceFor, openProjectPage, openQuickChat],
+    [navigate, openProjectPage],
   )
 
   usePendingSessionNavigation(snapshot, openSession)
@@ -334,19 +239,12 @@ export function App({ resume }: { resume?: Resume }) {
     [navigate, view],
   )
 
-  const frameCtx = {
+  const inspectableSession = resolveInspectableSession({
     snapshot,
-    viewName: view.name,
-    workspaceCwd: view.name === 'quick' ? view.workspaceCwd : undefined,
-    workspaces,
-    quickChats,
     project,
-    panelOpen: threadsOpen,
     panelSessionId: panel.sessionId,
     fullViewSessionId,
-    inspectorOpen,
-  }
-  const inspectableSession = resolveInspectableSession(frameCtx)
+  })
 
   const fullViewCandidate =
     project && fullViewSessionId && panel.sessionId === fullViewSessionId
@@ -380,12 +278,14 @@ export function App({ resume }: { resume?: Resume }) {
     updateProjectPanel,
   ])
 
-  const activeStandaloneSession =
-    view.name === 'quick' ? resolveActiveStandaloneSession(frameCtx) : undefined
   const stopActiveSession = () => {
     const target = resolveActiveStopSession({
-      ...frameCtx,
-      activeStandalone: activeStandaloneSession,
+      snapshot,
+      project,
+      panelOpen: threadsOpen,
+      panelSessionId: panel.sessionId,
+      fullViewSessionId,
+      inspectorOpen,
     })
     if (!target) return false
     void stop(target)
@@ -409,34 +309,14 @@ export function App({ resume }: { resume?: Resume }) {
     onStopSession: stopActiveSession,
   })
 
-  const { removeSession, archiveSession } = useSidebarSessionActions(
-    view,
-    navigate,
-    setPanel,
-  )
-  const requestDeleteSession = useCallback(
-    (session: Session, trigger?: HTMLButtonElement) => {
-      // Worktree deletion has its own checkout confirmation in the store.
-      if (unusedSession(session) || session.worktreeId)
-        void removeSession(session.sessionId)
-      else setDeleteTarget({ session, trigger })
-    },
-    [removeSession],
-  )
-
   const paletteItems = useMemo(() => {
     if (!paletteOpen) return EMPTY_PALETTE_ITEMS
     const mod = isMac ? '⌘' : 'Ctrl+'
     const shiftMod = isMac ? '⇧⌘' : 'Ctrl+Shift+'
     return buildAppPaletteItems({
       projects: snapshot.projects,
-      workspaces,
       sessions: snapshot.sessions,
-      homeDir,
-      workspacePreferences,
       activeProject: project,
-      activeWorkspaceCwd: view.name === 'quick' ? view.workspaceCwd : undefined,
-      activeStandaloneSession,
       hasSessionsRail,
       panelOpen: threadsOpen && !inProjectFullView,
       sidebarCollapsed,
@@ -444,15 +324,11 @@ export function App({ resume }: { resume?: Resume }) {
       inspectorOpen,
       mod,
       shiftMod,
-      standaloneWorkspaceFor,
       openProjectPage,
-      openWorkspace,
       openSession,
       newSession: newContextualSession,
       openNewProject: () => setCreating(true),
-      openAddWorkspace: () => setAddingWorkspace(true),
       goHome: () => navigate({ name: 'home' }),
-      openQuickChat: () => openQuickChat(undefined, undefined, true),
       goRoutines: () => navigate({ name: 'routines' }),
       goMemory: () => navigate({ name: 'memory' }),
       toggleSidebar,
@@ -460,10 +336,6 @@ export function App({ resume }: { resume?: Resume }) {
       toggleInspector: () => setInspectorOpen((cur) => !cur),
       openProjectSettings,
       openNewMainSession: mainSession.openDialog,
-      openWorkspaceSettings: (cwd) => setEditingWorkspaceCwd(cwd),
-      onRenameSession: (target) => setRenamingSession(target),
-      onArchiveSession: archiveSession,
-      onDeleteSession: requestDeleteSession,
       openGeneralSettings,
       openSettingsSection,
       setTheme: (theme) => {
@@ -474,8 +346,6 @@ export function App({ resume }: { resume?: Resume }) {
     paletteOpen,
     snapshot.projects,
     snapshot.sessions,
-    workspaces,
-    homeDir,
     hasSessionsRail,
     threadsOpen,
     sidebarCollapsed,
@@ -488,19 +358,11 @@ export function App({ resume }: { resume?: Resume }) {
     openProjectPage,
     openProjectSettings,
     mainSession.openDialog,
-    openQuickChat,
     openSession,
     openSettingsSection,
-    openWorkspace,
     project,
-    archiveSession,
-    requestDeleteSession,
-    activeStandaloneSession,
-    standaloneWorkspaceFor,
     toggleSidebar,
     toggleThreadsPanel,
-    view,
-    workspacePreferences,
     setInspectorOpen,
   ])
 
@@ -512,35 +374,12 @@ export function App({ resume }: { resume?: Resume }) {
     return <FirstRun settings={snapshot.settings} onContinue={onContinue} />
 
   const mod = isMac ? '⌘' : 'Ctrl+'
-
-  const history =
-    historyCwd === QUICK_CHATS_HISTORY_KEY
-      ? { cwd: '', name: 'Quick chats', pinned: false, sessions: quickChats }
-      : workspaces.find((w) => w.cwd === historyCwd)
-  const activeCwd =
-    view.name === 'quick'
-      ? view.workspaceCwd
-      : workspaces.find((w) =>
-          w.sessions.some((s) => s.sessionId === selectedId),
-        )?.cwd
-  const heading = pageHeadingFor(
-    view,
-    snapshot.sessions,
-    activeStandaloneSession,
-  )
+  const heading = pageHeadingFor(view, snapshot.sessions)
   const headerBar = (
     <HeaderBar
       project={project}
       homeDir={homeDir}
       title={heading.title}
-      subtitle={heading.subtitle}
-      onHistory={
-        activeCwd
-          ? () => setHistoryCwd(activeCwd)
-          : view.name === 'quick' && quickChats.length > 0
-            ? () => setHistoryCwd(QUICK_CHATS_HISTORY_KEY)
-            : undefined
-      }
       fullViewTitle={
         inProjectFullView ? fullViewSession?.task || 'New thread' : undefined
       }
@@ -552,21 +391,6 @@ export function App({ resume }: { resume?: Resume }) {
       panelCount={hasSessionsRail ? threadCounts.active : undefined}
       panelKind="threads"
       inspectorOpen={inspectableSession ? inspectorOpen : undefined}
-      workspaceSwitcher={
-        view.name === 'quick'
-          ? {
-              activeCwd: view.workspaceCwd,
-              hideQuickOption:
-                Boolean(pinnedHomeCwd) && quickChats.length === 0,
-              workspaces,
-              workspacePreferences,
-              onSelectWorkspace: (cwd, preserveNoWorkspace) =>
-                openWorkspace(cwd, preserveNoWorkspace),
-              onAddWorkspace: () => setAddingWorkspace(true),
-              onOpenWorkspaceSettings: (cwd) => setEditingWorkspaceCwd(cwd),
-            }
-          : undefined
-      }
       onToggleSidebar={toggleSidebar}
       onTogglePanel={hasSessionsRail ? toggleThreadsPanel : undefined}
       onToggleInspector={
@@ -597,37 +421,15 @@ export function App({ resume }: { resume?: Resume }) {
         projects={snapshot.projects}
         sessions={snapshot.sessions}
         connections={snapshot.connections}
-        workspaces={workspaces}
-        quickChats={quickChats}
-        onHistory={setHistoryCwd}
-        activeWorkspaceCwd={activeCwd}
-        activeSessionId={selectedId}
         needsCount={allNeeds.length}
-        current={
-          view.name === 'project'
-            ? view.projectId
-            : view.name === 'history' && activeCwd
-              ? 'quick'
-              : view.name
-        }
+        current={view.name === 'project' ? view.projectId : view.name}
         collapsed={sidebarCollapsed}
         sidebarShortcut={`${mod}\\`}
         onToggleCollapse={toggleSidebar}
         onHome={() => navigate({ name: 'home' })}
-        onQuick={() => openQuickChat(undefined, undefined, true)}
         onRoutines={() => navigate({ name: 'routines' })}
         onMemory={() => navigate({ name: 'memory' })}
         onProject={openProjectPage}
-        onOpenWorkspace={(cwd) => openWorkspace(cwd)}
-        onNewWorkspaceSession={newWorkspaceSession}
-        onNewQuickChat={() => newQuickSession(quickChats.length > 0)}
-        onOpenQuickChatsGroup={() => openWorkspace(undefined, true)}
-        onOpenStandaloneSession={openStandaloneSession}
-        onArchiveSession={archiveSession}
-        onDeleteSession={requestDeleteSession}
-        onOpenWorkspaceSettings={(cwd) => setEditingWorkspaceCwd(cwd)}
-        onAddWorkspace={() => setAddingWorkspace(true)}
-        onUnpinWorkspace={unpinWorkspace}
         onSettings={openGeneralSettings}
         onLarkSettings={openLarkSettings}
         onOpenProjectSettings={openProjectSettings}
@@ -651,27 +453,6 @@ export function App({ resume }: { resume?: Resume }) {
               onContinue={openSession}
             />
           </div>
-        ) : view.name === 'quick' ? (
-          <QuickChatPage
-            snapshot={snapshot}
-            focusSessionId={focusSessionId}
-            emptyFocusSignal={emptyQuickFocusSeq}
-            onComposerFocused={consumeComposerFocus}
-            workspaceCwd={view.workspaceCwd}
-            panel={panel}
-            inspectorOpen={inspectorOpen}
-            header={headerBar}
-            onPanel={setPanel}
-            onSelectWorkspace={openWorkspace}
-            onCloseInspector={() => setInspectorOpen(false)}
-            onOpenInspector={() => setInspectorOpen(true)}
-            onOpenWorkspaceSettings={(cwd) => setEditingWorkspaceCwd(cwd)}
-            onUpdateKey={openModelsSettings}
-            onNewSession={newContextualSession}
-            onOpenPalette={() => setPaletteOpen(true)}
-            onOpenModelsSettings={openModelsSettings}
-            onOpenLarkSettings={openLarkSettings}
-          />
         ) : project ? (
           <ProjectPage
             snapshot={snapshot}
@@ -717,11 +498,8 @@ export function App({ resume }: { resume?: Resume }) {
                   snapshot={snapshot}
                   focusSignal={focusSignal}
                   onOpenProject={openProjectPage}
-                  onOpenQuick={openQuickChat}
-                  onOpenWorkspace={(cwd, sessionId) =>
-                    openQuickChat(sessionId, cwd)
-                  }
                   onOpenSession={openSession}
+                  onNewProject={() => setCreating(true)}
                   onOpenPalette={() => setPaletteOpen(true)}
                   onOpenModelsSettings={openModelsSettings}
                   onOpenLarkSettings={openLarkSettings}
@@ -731,18 +509,6 @@ export function App({ resume }: { resume?: Resume }) {
           </div>
         )}
       </InspectorNavigation.Provider>
-      {history && (
-        <WorkspaceHistory
-          workspace={history}
-          onClose={() => setHistoryCwd(undefined)}
-          onOpen={openStandaloneSession}
-          onMessage={(target) => navigate({ name: 'history', target })}
-          onRename={setRenamingSession}
-          onArchive={archiveSession}
-          onDelete={requestDeleteSession}
-          onBulkDelete={removeSession}
-        />
-      )}
       <AppDialogs
         paletteOpen={paletteOpen}
         paletteItems={paletteItems}
@@ -756,14 +522,7 @@ export function App({ resume }: { resume?: Resume }) {
         creatingProject={creating}
         onCreatingProjectChange={setCreating}
         onProjectCreated={(id) => openProjectPage(id)}
-        addingWorkspace={addingWorkspace}
-        onAddingWorkspaceChange={setAddingWorkspace}
-        onWorkspaceAdded={openWorkspace}
-        editingWorkspaceCwd={editingWorkspaceCwd}
-        pinnedWorkspaces={pinnedWorkspaces}
         settings={snapshot.settings}
-        onCloseWorkspaceSettings={() => setEditingWorkspaceCwd(undefined)}
-        onUnpinWorkspace={unpinWorkspace}
         projectSettingsTarget={projectSettingsTarget}
         projects={snapshot.projects}
         onCloseProjectSettings={() => setProjectSettingsTarget(undefined)}
@@ -773,11 +532,6 @@ export function App({ resume }: { resume?: Resume }) {
         }}
         onRemoveProject={handleRemoveProject}
         mainSession={mainSession}
-        renamingSession={renamingSession}
-        onCloseRenameSession={() => setRenamingSession(undefined)}
-        deleteTarget={deleteTarget}
-        onCloseDeleteSession={() => setDeleteTarget(undefined)}
-        onConfirmDeleteSession={removeSession}
       />
     </div>
   )

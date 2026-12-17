@@ -3,6 +3,7 @@ import type { Page } from 'playwright'
 import type {
   DesktopBridge,
   Event,
+  LocalProject,
   Session,
   SettingsState,
 } from '../src/shared/bridge.ts'
@@ -27,12 +28,20 @@ export async function verifyInstalledAgentSetup(
             reason: mode === 'broken' ? 'unknown-model' : 'no-model',
           },
         }
+        const project: LocalProject = {
+          channel: 'local',
+          id: 'proj-setup',
+          name: 'Setup',
+          cwd: '/fixture/setup',
+          hubSessionId: mode === 'restart' ? 'external' : 'hub-setup',
+        }
         const session: Session = {
           sessionId: 'external',
           channel: 'local',
-          chatKind: 'quick',
-          projectId: null,
+          chatKind: 'direct',
+          projectId: project.id,
           chatId: null,
+          ...(mode === 'restart' ? { isHub: true } : {}),
           engine: { driver: 'codex' },
           state: 'done',
           task: 'Standalone',
@@ -48,7 +57,7 @@ export async function verifyInstalledAgentSetup(
           },
           channels: async () => [{ name: 'local', description: 'Local' }],
           connection: async () => ({ connected: true }),
-          projects: async () => [],
+          projects: async () => [project],
           sessions: async () => (created ? [session] : []),
           messages: async () => ({
             messages: [
@@ -79,8 +88,8 @@ export async function verifyInstalledAgentSetup(
           driverModels: async () => ({ models: [], thinkingLevels: [] }),
           createSession: async (input) => {
             document.body.dataset.created = JSON.stringify(input)
-            if (input.driver !== 'codex' || input.projectId !== null)
-              throw Error('Expected the explicitly chosen standalone agent')
+            if (input.driver !== 'codex' || input.projectId !== project.id)
+              throw Error('Expected the explicitly chosen project agent')
             created = true
             return session
           },
@@ -109,10 +118,10 @@ export async function verifyInstalledAgentSetup(
     page.getByRole('button', { name, exact: true })
   const proceed = button('Continue with installed agent')
   const picker = page.getByRole('dialog', { name: 'Engine and model' })
-  const quick = () =>
+  const openProject = () =>
     page
       .getByLabel('Sidebar')
-      .getByRole('button', { name: 'Quick chat', exact: true })
+      .getByRole('button', { name: 'Setup Local', exact: true })
       .click()
   const body = page.locator('body')
   await open('absent')
@@ -135,29 +144,20 @@ export async function verifyInstalledAgentSetup(
   expect(await button('Verify and save').isDisabled()).toBe(true)
   await proceed.click()
   await page.getByRole('navigation', { name: 'Pages' }).waitFor()
-  for (const name of ['Message Vela', 'Quick chat']) {
-    if (name === 'Quick chat') await quick()
-    const input = page.getByRole('textbox', { name, exact: true })
-    await input.fill('Keep this draft')
-    await input.press('Enter')
-    await picker.getByRole('radio', { name: 'Codex' }).waitFor()
-    expect(await input.inputValue()).toBe('Keep this draft')
-    expect(await body.getAttribute('data-created')).toBeNull()
-    expect(await body.getAttribute('data-sent')).toBeNull()
-    if (name === 'Message Vela') {
-      await page.keyboard.press('Escape')
-      await picker.waitFor({ state: 'hidden' })
-    }
-  }
+  const input = page.getByRole('textbox', { name: 'Message Vela', exact: true })
+  await input.fill('Keep this draft')
+  await input.press('Enter')
+  await picker.getByRole('radio', { name: 'Codex' }).waitFor()
+  expect(await input.inputValue()).toBe('Keep this draft')
+  expect(await body.getAttribute('data-created')).toBeNull()
+  expect(await body.getAttribute('data-sent')).toBeNull()
   await picker.getByText('Codex', { exact: true }).click()
   await picker.getByRole('button', { name: 'Apply' }).click()
   await picker.waitFor({ state: 'hidden' })
-  await page
-    .getByRole('textbox', { name: 'Quick chat', exact: true })
-    .press('Enter')
+  await input.press('Enter')
   await page.locator('body[data-sent]').waitFor()
   expect(JSON.parse((await body.getAttribute('data-created'))!)).toMatchObject({
-    projectId: null,
+    projectId: 'proj-setup',
     driver: 'codex',
   })
   expect(JSON.parse((await body.getAttribute('data-sent'))!)).toMatchObject({
@@ -165,10 +165,11 @@ export async function verifyInstalledAgentSetup(
     message: { sessionId: 'external', text: 'Keep this draft' },
   })
   await page
+    .getByRole('complementary', { name: 'Threads' })
     .getByRole('textbox', { name: 'Message Vela', exact: true })
     .waitFor()
   await open('restart')
-  await quick()
+  await openProject()
   await page.getByText('Previously saved answer', { exact: true }).waitFor()
   expect(await button('Engine and model').textContent()).toContain('Codex')
   expect(await body.getAttribute('data-created')).toBeNull()

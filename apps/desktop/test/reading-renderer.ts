@@ -26,12 +26,20 @@ export async function verifyReading(
       sessionStorage.getItem('reading-history') ?? '[]',
     )
     sessionStorage.removeItem('reading-history')
+    const project = {
+      channel: 'local' as const,
+      id: 'proj-read',
+      name: 'Reading',
+      cwd: '/fixture/reading',
+      hubSessionId: 'read',
+    }
     const session: Session = {
       channel: 'local',
       sessionId: 'read',
-      chatKind: 'quick',
+      chatKind: 'direct',
       chatId: null,
-      projectId: null,
+      projectId: project.id,
+      isHub: true,
       requester: { id: 'owner', name: 'You' },
       state: 'done',
       task: 'Read',
@@ -42,7 +50,7 @@ export async function verifyReading(
     const bridge: Partial<DesktopBridge> = {
       settings: async () => settings,
       channels: async () => [{ name: 'local', description: 'Local' }],
-      projects: async () => [],
+      projects: async () => [project],
       connection: async () => ({ connected: true }),
       sessions: async () => [session],
       submit: async (_, message) => {
@@ -85,7 +93,7 @@ export async function verifyReading(
       await open()
       await page
         .getByLabel('Sidebar')
-        .getByRole('button', { name: 'Quick chat', exact: true })
+        .getByRole('button', { name: 'Reading Local', exact: true })
         .click()
       await chat.waitFor()
     }
