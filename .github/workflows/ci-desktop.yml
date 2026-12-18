@@ -61,7 +61,7 @@ jobs:
         with:
           electron: 'true'
       - run: bun scripts/test-offline.ts prepare-desktop "$RUNNER_TEMP/desktop-timings.json"
-      - run: bun run desktop:check --shard=1/2 --parallel=3 --timings="$RUNNER_TEMP/desktop-timings.json"
+      - run: bun run desktop:check --shard=1/2 --parallel=2 --timings="$RUNNER_TEMP/desktop-timings.json"
         env:
           VELA_TEST_SKIP_STATIC: '1'
       - run: bun run desktop:verify --suite core
@@ -88,7 +88,7 @@ jobs:
         with:
           electron: 'true'
       - run: bun scripts/test-offline.ts prepare-desktop "$RUNNER_TEMP/desktop-timings.json"
-      - run: bun run desktop:check --shard=2/2 --parallel=3 --timings="$RUNNER_TEMP/desktop-timings.json"
+      - run: bun run desktop:check --shard=2/2 --parallel=2 --timings="$RUNNER_TEMP/desktop-timings.json"
         env:
           VELA_TEST_SKIP_STATIC: '1'
       - run: bun run desktop:verify --suite extended

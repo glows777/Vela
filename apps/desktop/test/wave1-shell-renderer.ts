@@ -415,8 +415,9 @@ export async function verifyWave1ShellLayout(
     expect(popBox!.x + popBox!.width).toBeLessThanOrEqual(1280)
 
     // Starting in High Contrast: typing valid hex then backspacing to invalid & blurring/escaping restores HC cleanly.
-    // Perform the preview + backspace within one browser evaluation so CI CDP latency cannot exceed
-    // useCustomAccent's 180ms debounce window before Backspace cancels the pending commit.
+    // previewThemeAppearance() runs synchronously inside handleHexChange, so read the preview
+    // immediately before backspacing: awaiting rAF between the two inputs can exceed useCustomAccent's
+    // 180ms debounce window under CI load and commit light/custom before Backspace cancels it.
     const hexInput = popover.getByLabel('Custom theme hex color')
     const previewAndBackspace = async () =>
       hexInput.evaluate(async (node) => {
@@ -428,14 +429,15 @@ export async function verifyWave1ShellLayout(
         input.focus()
         setter.call(input, '#0071e3')
         input.dispatchEvent(new Event('input', { bubbles: true }))
-        await new Promise<void>((r) => requestAnimationFrame(() => r()))
         const preview = {
           theme: document.documentElement.dataset.theme,
           themePreset: document.documentElement.dataset.themePreset,
         }
         setter.call(input, '#0071e')
         input.dispatchEvent(new Event('input', { bubbles: true }))
-        await new Promise<void>((r) => requestAnimationFrame(() => r()))
+        await new Promise<void>((r) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => r())),
+        )
         return preview
       })
     expect(await previewAndBackspace()).toEqual({

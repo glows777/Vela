@@ -34,35 +34,16 @@ const clients = {
   pi: ['@earendil-works/pi-coding-agent', 'dist/bundle/cli.js'],
 } as const
 
-const clientRoot = process.env.VELA_REQUIRED_CLIENTS_DIR ?? dir
-
 async function provision() {
   mkdirSync(dir, { recursive: true })
-  mkdirSync(clientRoot, { recursive: true })
   const targets = selected.filter(
     (id): id is Exclude<Suite, 'docker'> => id !== 'docker',
   )
   await Promise.all(
     targets.map(async (id) => {
-      const [pkg, bin] = clients[id]
+      const [pkg] = clients[id]
       const version = suites[id].version + (id === 'codex' ? '-linux-x64' : '')
-      const prefix = join(clientRoot, id)
-      const binPath = join(prefix, 'node_modules', pkg, bin)
-      if (existsSync(binPath)) {
-        const probe = Bun.spawnSync([binPath, '--version'], {
-          cwd: prefix,
-          env: clientEnv(prefix),
-          timeout: 15_000,
-        })
-        if (
-          probe.success &&
-          matchesVersion(id, probe.stdout.toString().trim())
-        ) {
-          console.log(`Reusing cached ${id} (${suites[id].version})`)
-          return
-        }
-        rmSync(prefix, { recursive: true, force: true })
-      }
+      const prefix = join(dir, id)
       mkdirSync(prefix, { recursive: true })
       const child = Bun.spawn(
         [
@@ -126,8 +107,7 @@ async function run(id: Suite) {
     } else {
       const key = `VELA_TEST_${id.toUpperCase()}`
       const [pkg, bin] = clients[id]
-      const path =
-        process.env[key] ?? join(clientRoot, id, 'node_modules', pkg, bin)
+      const path = process.env[key] ?? join(dir, id, 'node_modules', pkg, bin)
       if (!isAbsolute(path) || !existsSync(path))
         throw Error(`Missing ${key}: ${path}`)
       env[key] = path
