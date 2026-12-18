@@ -8,6 +8,7 @@
 
 ### Changed
 
+- Added a machine-grouped **Space** selector to the **New agent** dialog so local and remote Herdr spaces (including idle `Herdr.app` spaces and folder-grouped remote spaces) can be picked in one click across hosts, defaulting to the active agent's space and revealing **Machine** and **Folder** only when starting a new space with a custom folder.
 - Refined the Herdr **Agents** sidebar tree hierarchy (`1A`): parent workspaces now use `13.5px` semibold ink typography with clear group spacing above indented left-guided `12.5px` AI sessions and `12px` split-pane children (`Workspace > Session > Pane`), and replaced the inline per-project **Terminals** sub-section with an inline `>_ N` chip that opens a viewport-clamped frosted **Terminals** popover (`SidebarTerminalsPopover`) with active workspace highlighting, terminal-only workspace direct open, keyboard navigation, and full context menu actions.
 
 ## [0.14.4] - 2026-12-18

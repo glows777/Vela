@@ -21,6 +21,13 @@ import {
 } from '../src/renderer/herdr/herdr-sidebar-model.ts'
 import { buildHerdrRunInput } from '../src/renderer/herdr/new-agent-dialog.tsx'
 import {
+  CUSTOM_SPACE_VALUE,
+  collectNewAgentSpaces,
+  findSpaceForTerminal,
+  LOCAL_MACHINE_VALUE,
+  resolveInitialSpaceSelection,
+} from '../src/renderer/herdr/new-agent-spaces.ts'
+import {
   classifyHerdrTerminal,
   herdrProcessCommandLabel,
   herdrProcessRuntimeTag,
@@ -972,6 +979,350 @@ test('buildHerdrRunInput maps local/remote, agy/claude/codex/pi/vela, templates,
     argv: ['claude'],
     keep: true,
     cwd: '/work/new',
+  })
+})
+
+test('collectNewAgentSpaces merges live spaces, synthetic folders, and idle Herdr.app doc spaces per machine while excluding offline hosts', () => {
+  const snapshot = makeSnapshot({
+    machines: [
+      makeMachine('100.92.149.22', { state: 'connected', host: 'mac-studio' }),
+      makeMachine('offline-box', { state: 'disconnected', host: 'offline' }),
+    ],
+    docs: {
+      '': {
+        machine: null,
+        version: 1,
+        spaces: [
+          {
+            id: 'sp-vela',
+            name: 'Vela',
+            folder: '/Users/dev/Vela',
+            tabs: [{ id: 'tab-1', name: '1', terminals: ['t1'] }],
+          },
+          {
+            id: 'sp-idle',
+            name: 'vela-website',
+            folder: '/Users/dev/vela-website',
+            tabs: [],
+          },
+          // Mirrored remote space inside local doc must appear ONLY under its remote machine, never under This computer.
+          {
+            id: '100.92.149.22/sp-mirrored',
+            name: 'mirrored-only',
+            folder: '/srv/mirrored',
+            tabs: [],
+          },
+        ],
+      },
+      '100.92.149.22': {
+        machine: '100.92.149.22',
+        version: 1,
+        spaces: [
+          {
+            id: 'sp-leader',
+            name: 'vela-leader',
+            folder: '/Users/dev/vela-leader',
+            tabs: [
+              { id: 'tab-r1', name: '1', terminals: ['100.92.149.22/t10'] },
+            ],
+          },
+          {
+            id: 'sp-remote-idle',
+            name: 'herdr-core',
+            folder: '/Users/dev/herdr-core',
+            tabs: [],
+          },
+          // Third-host mirrored entry inside a remote doc must be ignored (no cross-host leak).
+          {
+            id: 'other-host/sp-leak',
+            name: 'third-host-leak',
+            folder: '/srv/leak',
+            tabs: [],
+          },
+        ],
+      },
+      'offline-box': {
+        machine: 'offline-box',
+        version: 1,
+        spaces: [
+          { id: 'sp-dead', name: 'dead-space', folder: '/srv/dead', tabs: [] },
+        ],
+      },
+    },
+    terminals: [
+      makeTerminal('t1', {
+        cwd: '/Users/dev/Vela',
+        labels: { 'herdr.space': 'sp-vela' },
+      }),
+      // Same folder name (`home-user`) on both local and remote stays strictly separated by machine.
+      makeTerminal('t2', {
+        cwd: '/Users/dev/home-user',
+        labels: {},
+      }),
+      makeTerminal('100.92.149.22/t10', {
+        cwd: '/Users/dev/vela-leader',
+        labels: { 'herdr.space': 'sp-leader' },
+      }),
+      makeTerminal('100.92.149.22/t11', {
+        cwd: '/Users/dev/home-user',
+        labels: {},
+      }),
+      makeTerminal('offline-box/t99', {
+        cwd: '/srv/dead',
+        labels: { 'herdr.space': 'sp-dead' },
+      }),
+    ],
+  })
+
+  const spaces = collectNewAgentSpaces(snapshot)
+  expect(
+    spaces.map((s) => ({
+      key: s.key,
+      machine: s.machine,
+      machineLabel: s.machineLabel,
+      realSpaceId: s.realSpaceId,
+      name: s.name,
+      folder: s.folder,
+      inHerdrDoc: s.inHerdrDoc,
+      empty: s.empty,
+    })),
+  ).toEqual([
+    {
+      key: '::sp-vela',
+      machine: null,
+      machineLabel: 'This computer',
+      realSpaceId: 'sp-vela',
+      name: 'Vela',
+      folder: '/Users/dev/Vela',
+      inHerdrDoc: true,
+      empty: false,
+    },
+    {
+      key: '::folder:/Users/dev/home-user',
+      machine: null,
+      machineLabel: 'This computer',
+      realSpaceId: undefined,
+      name: 'home-user',
+      folder: '/Users/dev/home-user',
+      inHerdrDoc: false,
+      empty: false,
+    },
+    {
+      key: '::sp-idle',
+      machine: null,
+      machineLabel: 'This computer',
+      realSpaceId: 'sp-idle',
+      name: 'vela-website',
+      folder: '/Users/dev/vela-website',
+      inHerdrDoc: true,
+      empty: true,
+    },
+    {
+      key: '100.92.149.22::sp-leader',
+      machine: '100.92.149.22',
+      machineLabel: '100.92.149.22',
+      realSpaceId: 'sp-leader',
+      name: 'vela-leader',
+      folder: '/Users/dev/vela-leader',
+      inHerdrDoc: true,
+      empty: false,
+    },
+    {
+      key: '100.92.149.22::folder:/Users/dev/home-user',
+      machine: '100.92.149.22',
+      machineLabel: '100.92.149.22',
+      realSpaceId: undefined,
+      name: 'home-user',
+      folder: '/Users/dev/home-user',
+      inHerdrDoc: false,
+      empty: false,
+    },
+    {
+      key: '100.92.149.22::sp-remote-idle',
+      machine: '100.92.149.22',
+      machineLabel: '100.92.149.22',
+      realSpaceId: 'sp-remote-idle',
+      name: 'herdr-core',
+      folder: '/Users/dev/herdr-core',
+      inHerdrDoc: true,
+      empty: true,
+    },
+    {
+      key: '100.92.149.22::sp-mirrored',
+      machine: '100.92.149.22',
+      machineLabel: '100.92.149.22',
+      realSpaceId: 'sp-mirrored',
+      name: 'mirrored-only',
+      folder: '/srv/mirrored',
+      inHerdrDoc: true,
+      empty: true,
+    },
+  ])
+
+  expect(
+    collectNewAgentSpaces(makeSnapshot({ connection: 'disconnected' })),
+  ).toEqual([])
+})
+
+test('resolveInitialSpaceSelection handles explicit prefill, active-agent default, first-space fallback, and empty custom mode', () => {
+  const snapshot = makeSnapshot({
+    machines: [makeMachine('buildbox', { state: 'connected' })],
+    docs: {
+      '': {
+        machine: null,
+        version: 1,
+        spaces: [
+          {
+            id: 'sp-vela',
+            name: 'Vela',
+            folder: '/work/vela',
+            tabs: [{ id: 'tab-1', name: '1', terminals: ['t1'] }],
+          },
+        ],
+      },
+      buildbox: {
+        machine: 'buildbox',
+        version: 1,
+        spaces: [
+          {
+            id: 'sp-api',
+            name: 'api-server',
+            folder: '/srv/api',
+            tabs: [{ id: 'tab-r1', name: '1', terminals: ['buildbox/t10'] }],
+          },
+        ],
+      },
+    },
+    terminals: [
+      makeTerminal('t1', {
+        cwd: '/work/vela',
+        labels: { 'herdr.space': 'sp-vela' },
+      }),
+      makeTerminal('buildbox/t10', {
+        cwd: '/srv/api',
+        labels: { 'herdr.space': 'sp-api' },
+      }),
+      makeTerminal('buildbox/t11', {
+        cwd: '/srv/scripts',
+        labels: {},
+      }),
+    ],
+  })
+  const spaces = collectNewAgentSpaces(snapshot)
+
+  // 1. Unprefilled open while viewing a remote agent defaults to that remote agent's space.
+  expect(findSpaceForTerminal(snapshot, spaces, 'buildbox/t10')?.key).toBe(
+    'buildbox::sp-api',
+  )
+  expect(
+    resolveInitialSpaceSelection({
+      snapshot,
+      spaces,
+      activeAgentAddress: 'buildbox/t10',
+    }),
+  ).toEqual({
+    spaceKey: 'buildbox::sp-api',
+    machine: 'buildbox',
+    folder: '/srv/api',
+  })
+
+  // 2. Unprefilled open with no active agent defaults to the first existing space.
+  expect(resolveInitialSpaceSelection({ snapshot, spaces })).toEqual({
+    spaceKey: '::sp-vela',
+    machine: LOCAL_MACHINE_VALUE,
+    folder: '/work/vela',
+  })
+
+  // 3. Explicit sidebar Space `+` prefill matches real remote space (including qualified ID) and synthetic folder space.
+  expect(
+    resolveInitialSpaceSelection({
+      snapshot,
+      spaces,
+      prefill: {
+        machine: 'buildbox',
+        spaceId: 'buildbox/sp-api',
+        cwd: '/srv/api',
+      },
+    }),
+  ).toEqual({
+    spaceKey: 'buildbox::sp-api',
+    machine: 'buildbox',
+    folder: '/srv/api',
+  })
+  expect(
+    resolveInitialSpaceSelection({
+      snapshot,
+      spaces,
+      prefill: { machine: 'buildbox', cwd: '/srv/scripts/' },
+    }),
+  ).toEqual({
+    spaceKey: 'buildbox::folder:/srv/scripts',
+    machine: 'buildbox',
+    folder: '/srv/scripts',
+  })
+
+  // 4. Explicit prefill for an unknown folder opens custom mode preserving machine + cwd.
+  expect(
+    resolveInitialSpaceSelection({
+      snapshot,
+      spaces,
+      prefill: { machine: 'buildbox', cwd: '/srv/brand-new' },
+    }),
+  ).toEqual({
+    spaceKey: CUSTOM_SPACE_VALUE,
+    machine: 'buildbox',
+    folder: '/srv/brand-new',
+  })
+
+  // 5. Same-folder tie-breaking is monotonic: live Herdr.app doc > empty Herdr.app doc > synthetic folder.
+  const tieSnap = makeSnapshot({
+    docs: {
+      '': {
+        machine: null,
+        version: 1,
+        spaces: [
+          {
+            id: 'sp-empty-dup',
+            name: 'Empty Dup',
+            folder: '/work/dup',
+            tabs: [],
+          },
+          {
+            id: 'sp-live-dup',
+            name: 'Live Dup',
+            folder: '/work/dup',
+            tabs: [{ id: 't-1', name: '1', terminals: ['t-dup'] }],
+          },
+        ],
+      },
+    },
+    terminals: [
+      makeTerminal('t-dup', {
+        cwd: '/work/dup',
+        labels: { 'herdr.space': 'sp-live-dup' },
+      }),
+    ],
+  })
+  const tieSpaces = collectNewAgentSpaces(tieSnap)
+  expect(
+    resolveInitialSpaceSelection({
+      snapshot: tieSnap,
+      spaces: tieSpaces,
+      prefill: { machine: null, cwd: '/work/dup' },
+    }).spaceKey,
+  ).toBe('::sp-live-dup')
+
+  // 6. When no spaces exist at all, unprefilled open falls back to custom mode on local machine.
+  const emptySnap = makeSnapshot()
+  expect(
+    resolveInitialSpaceSelection({
+      snapshot: emptySnap,
+      spaces: [],
+    }),
+  ).toEqual({
+    spaceKey: CUSTOM_SPACE_VALUE,
+    machine: LOCAL_MACHINE_VALUE,
+    folder: '',
   })
 })
 

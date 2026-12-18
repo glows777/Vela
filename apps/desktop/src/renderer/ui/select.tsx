@@ -1,6 +1,7 @@
 import { Check, ChevronsUpDown } from 'lucide-react'
 import { LayoutGroup, motion, useReducedMotion } from 'motion/react'
 import {
+  Fragment,
   type KeyboardEvent,
   type ReactNode,
   type Ref,
@@ -23,10 +24,18 @@ const MENU_CLASS =
 /* The hovered item takes the sliding mint selection pill, as rows do in the sidebar. */
 const OPTION_CLASS =
   'relative flex min-h-[24px] w-full items-center justify-between gap-[7px] rounded-[7px] border-0 bg-transparent px-[9px] py-[3px] text-left text-[length:var(--vela-text-sm)] whitespace-nowrap text-inherit cursor-default transition-[color] duration-[90ms] ease-vela-out data-[active]:text-on-nav-selected active:text-on-nav-selected [&>svg]:relative [&>svg]:z-[1] [&>svg]:flex-none [&>svg]:text-teal data-[active]:[&>svg]:text-inherit'
+const GROUP_HEAD_CLASS =
+  'flex items-center gap-[6px] px-[9px] pt-[5px] pb-[3px] text-[11px] font-medium text-subtle select-none'
+const DIVIDER_CLASS = 'my-[4px] mx-[6px] h-px border-0 bg-line'
 
 export type SelectOption<T extends string> = {
   value: T
   label: string
+  detail?: string
+  badge?: string
+  group?: string
+  groupIcon?: ReactNode
+  dividerBefore?: boolean
   icon?: ReactNode
 }
 
@@ -43,7 +52,9 @@ export function Select<T extends string>({
   hideDot,
   displayPrefix,
   displayLabel,
+  displaySuffix,
   className,
+  menuClassName,
   triggerRef,
 }: {
   id?: string
@@ -57,7 +68,9 @@ export function Select<T extends string>({
   hideDot?: boolean
   displayPrefix?: string
   displayLabel?: string
+  displaySuffix?: ReactNode
   className?: string
+  menuClassName?: string
   triggerRef?: Ref<HTMLButtonElement>
 }) {
   const reduced = useReducedMotion() ?? false
@@ -183,6 +196,11 @@ export function Select<T extends string>({
             ) : null}
             {displayLabel ?? options[selected]?.label ?? 'Choose…'}
           </span>
+          {displaySuffix ? (
+            <span className="inline-flex flex-none items-center">
+              {displaySuffix}
+            </span>
+          ) : null}
         </span>
         <ChevronsUpDown size={12} aria-hidden="true" />
       </button>
@@ -193,6 +211,7 @@ export function Select<T extends string>({
         className={cn(
           MENU_CLASS,
           dropUp && 'vela-select-menu-up vela-popover-up',
+          menuClassName,
         )}
         ref={menu}
         popover="auto"
@@ -206,53 +225,106 @@ export function Select<T extends string>({
         }}
       >
         <LayoutGroup id={`${listId}-group`}>
-          {options.map((item, index) => (
-            <button
-              key={item.value}
-              type="button"
-              tabIndex={-1}
-              id={itemId(index)}
-              role="option"
-              aria-selected={index === selected}
-              data-active={index === active || undefined}
-              className={OPTION_CLASS}
-              onPointerDown={(event) => event.preventDefault()}
-              onPointerMove={() => setActive(index)}
-              onClick={() => choose(index)}
-            >
-              {expanded && index === active ? (
-                <NavPill
-                  layoutId="select-active-pill"
-                  dependency={active}
-                  className="bg-nav-selected dark:shadow-[inset_0_0_0_0.5px_var(--vela-nav-selected-edge)]"
-                />
-              ) : null}
-              <span className="relative z-[1] inline-flex min-w-0 items-center gap-1.5">
-                {item.icon ? (
-                  <span
-                    className="inline-flex flex-none items-center"
+          {options.map((item, index) => {
+            const showGroup =
+              Boolean(item.group) && item.group !== options[index - 1]?.group
+            const showDivider = Boolean(item.dividerBefore) && index > 0
+            return (
+              <Fragment key={item.value}>
+                {showDivider ? (
+                  <div
+                    role="presentation"
                     aria-hidden="true"
-                  >
-                    {item.icon}
-                  </span>
+                    className={DIVIDER_CLASS}
+                  />
                 ) : null}
-                <span className="truncate">{item.label}</span>
-              </span>
-              {index === selected ? (
-                <motion.span
-                  aria-hidden="true"
-                  className="relative z-[1] inline-flex flex-none text-teal [[data-active]_&]:text-inherit"
-                  initial={reduced ? false : { opacity: 0, scale: 0.6 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  transition={
-                    reduced ? velaMotion.instant : velaMotion.spring.snappy
-                  }
+                {showGroup ? (
+                  <div
+                    role="presentation"
+                    className={cn(
+                      GROUP_HEAD_CLASS,
+                      index > 0 && !showDivider && 'mt-[4px]',
+                    )}
+                  >
+                    {item.groupIcon ? (
+                      <span
+                        className="inline-flex flex-none items-center"
+                        aria-hidden="true"
+                      >
+                        {item.groupIcon}
+                      </span>
+                    ) : null}
+                    <span className="truncate">{item.group}</span>
+                  </div>
+                ) : null}
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  id={itemId(index)}
+                  role="option"
+                  aria-selected={index === selected}
+                  data-active={index === active || undefined}
+                  className={OPTION_CLASS}
+                  onPointerDown={(event) => event.preventDefault()}
+                  onPointerMove={() => setActive(index)}
+                  onClick={() => choose(index)}
                 >
-                  <Check size={13} aria-hidden="true" />
-                </motion.span>
-              ) : null}
-            </button>
-          ))}
+                  {expanded && index === active ? (
+                    <NavPill
+                      layoutId="select-active-pill"
+                      dependency={active}
+                      className="bg-nav-selected dark:shadow-[inset_0_0_0_0.5px_var(--vela-nav-selected-edge)]"
+                    />
+                  ) : null}
+                  <span className="relative z-[1] flex min-w-0 flex-1 items-center gap-1.5">
+                    {item.icon ? (
+                      <span
+                        className="inline-flex flex-none items-center"
+                        aria-hidden="true"
+                      >
+                        {item.icon}
+                      </span>
+                    ) : null}
+                    <span
+                      className={
+                        item.detail
+                          ? 'shrink-0 max-w-[55%] truncate'
+                          : 'min-w-0 truncate'
+                      }
+                    >
+                      {item.label}
+                    </span>
+                    {item.detail ? (
+                      <span
+                        className="min-w-0 flex-1 truncate font-mono text-[11px] text-subtle [[data-active]_&]:text-on-nav-selected-hint"
+                        title={item.detail}
+                      >
+                        {item.detail}
+                      </span>
+                    ) : null}
+                    {item.badge ? (
+                      <span className="flex-none rounded-[5px] bg-fill-quiet px-1.5 py-px text-[10px] text-subtle [[data-active]_&]:bg-sidebar-selected [[data-active]_&]:text-inherit">
+                        {item.badge}
+                      </span>
+                    ) : null}
+                  </span>
+                  {index === selected ? (
+                    <motion.span
+                      aria-hidden="true"
+                      className="relative z-[1] inline-flex flex-none text-teal [[data-active]_&]:text-inherit"
+                      initial={reduced ? false : { opacity: 0, scale: 0.6 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      transition={
+                        reduced ? velaMotion.instant : velaMotion.spring.snappy
+                      }
+                    >
+                      <Check size={13} aria-hidden="true" />
+                    </motion.span>
+                  ) : null}
+                </button>
+              </Fragment>
+            )
+          })}
         </LayoutGroup>
       </div>
     </>
