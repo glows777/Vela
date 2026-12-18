@@ -3,21 +3,19 @@
  * Only genuinely newly arriving tool rows inside an active, hydrated, bottom-following,
  * non-reduced-motion session may animate in (`0fr -> 1fr`, `translateY(10px -> 0)`).
  * Initial load, session switch, `loadEarlier`, `revalidating`, `silentSyncSeq`, `!following`,
- * and `prefers-reduced-motion: reduce` render in 0ms with zero entrance replay.
+ * remounting expanded history, and `prefers-reduced-motion: reduce` render in 0ms.
  */
 
-import { createContext, useContext, useMemo, useRef } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef } from 'react'
 
 export type LiveMotionScopeValue = {
   allowLiveMotion: boolean
   claimToolEnter: (toolId: string) => boolean
-  seedToolIds: (toolIds: Iterable<string>) => void
 }
 
 const STATIC_SCOPE: LiveMotionScopeValue = {
   allowLiveMotion: false,
   claimToolEnter: () => false,
-  seedToolIds: () => {},
 }
 
 export const LiveMotionContext =
@@ -46,6 +44,7 @@ export type LiveMotionControllerInput = {
 /**
  * Tracks seen tool IDs per session so only genuinely live-arriving tool rows animate in once,
  * and transitions (`live -> settled`) glide smoothly only when bottom-following and un-suppressed.
+ * Pending claims clear right after commit so remounting historical rows never replays entrance.
  */
 export function useLiveMotionScopeValue(
   input: LiveMotionControllerInput,
@@ -62,19 +61,19 @@ export function useLiveMotionScopeValue(
     sessionKey: string
     hydrated: boolean
     seen: Set<string>
-    entered: Set<string>
+    pendingEntered: Set<string>
   }>({
     sessionKey,
     hydrated: false,
     seen: new Set(),
-    entered: new Set(),
+    pendingEntered: new Set(),
   })
 
   if (stateRef.current.sessionKey !== sessionKey) {
     stateRef.current.sessionKey = sessionKey
     stateRef.current.hydrated = false
     stateRef.current.seen.clear()
-    stateRef.current.entered.clear()
+    stateRef.current.pendingEntered.clear()
   }
 
   const reduced = reducedMotion ?? prefersReducedMotion()
@@ -95,20 +94,27 @@ export function useLiveMotionScopeValue(
   const allowRef = useRef(allowLiveMotion)
   allowRef.current = allowLiveMotion
 
+  // Expire per-commit entrance claims after paint so collapsing & re-expanding never replays.
+  useEffect(() => {
+    stateRef.current.pendingEntered.clear()
+  })
+
   return useMemo<LiveMotionScopeValue>(
     () => ({
       allowLiveMotion,
       claimToolEnter(toolId: string) {
         const st = stateRef.current
-        if (st.entered.has(toolId)) return true
+        if (!allowRef.current) {
+          st.seen.add(toolId)
+          return false
+        }
+        // Allows React StrictMode's synchronous double render of the initial mount,
+        // while clearing after commit so future unmount/remount never replays.
+        if (st.pendingEntered.has(toolId)) return true
         if (st.seen.has(toolId)) return false
         st.seen.add(toolId)
-        if (!allowRef.current) return false
-        st.entered.add(toolId)
+        st.pendingEntered.add(toolId)
         return true
-      },
-      seedToolIds(ids: Iterable<string>) {
-        for (const id of ids) stateRef.current.seen.add(id)
       },
     }),
     [allowLiveMotion],

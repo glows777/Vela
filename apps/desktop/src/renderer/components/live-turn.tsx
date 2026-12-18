@@ -4,7 +4,10 @@ import type { LiveStreamState } from '../session/stream-state.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { StatusShimmer } from '../ui/status-shimmer.tsx'
 import { clearStaleCodeBlockHandoff } from './code-block-state.ts'
-import { useNativeStreamMicroPacer } from './live-micro-pacer.ts'
+import {
+  useConversationFollowing,
+  useNativeStreamMicroPacer,
+} from './live-micro-pacer.ts'
 import {
   LiveMotionContext,
   useLiveMotionScopeValue,
@@ -52,15 +55,15 @@ export function hasLiveTurnIndicator(stream?: LiveStreamState): boolean {
 }
 
 function patchTrailingBlockText(
-  blocks: readonly ReplyBlock[] | undefined,
+  blocks: ReplyBlock[] | undefined,
   kind: 'text' | 'thinking',
   targetIndex: number,
   pacedText: string,
 ): ReplyBlock[] | undefined {
-  if (!blocks || targetIndex < 0) return blocks ? [...blocks] : undefined
+  if (!blocks || targetIndex < 0) return blocks
   const block = blocks[targetIndex]
   if (!block || block.type !== kind || block.text === pacedText) {
-    return [...blocks]
+    return blocks
   }
   const next = [...blocks]
   next[targetIndex] = { ...block, text: pacedText }
@@ -114,15 +117,20 @@ export function LiveStreamTurn({
   const rawTrailingText =
     trailingTextIdx >= 0 && rawBlocks?.[trailingTextIdx]?.type === 'text'
       ? rawBlocks[trailingTextIdx]!.text
-      : (stream?.text ?? '')
+      : rawBlocks?.length
+        ? ''
+        : (stream?.text ?? '')
   const rawTrailingThinking =
     trailingThinkingIdx >= 0 &&
     rawBlocks?.[trailingThinkingIdx]?.type === 'thinking'
       ? rawBlocks[trailingThinkingIdx]!.text
-      : (stream?.thinking ?? '')
+      : rawBlocks?.length
+        ? ''
+        : (stream?.thinking ?? '')
 
   const suspended = Boolean(stream?.suspended)
   const activeThinking = Boolean(stream && !suspended && stream.thinkingActive)
+  const following = useConversationFollowing(articleRef)
 
   const pacedText = useNativeStreamMicroPacer({
     key: `${sessionId}:${runId ?? ''}:text:${trailingTextIdx}`,
@@ -147,7 +155,7 @@ export function LiveStreamTurn({
     sessionKey: `${sessionId}:live:${runId ?? ''}`,
     hydrated: true,
     suppress: !stream || suspended,
-    following: true,
+    following,
     currentToolIds: liveToolIds,
   })
 

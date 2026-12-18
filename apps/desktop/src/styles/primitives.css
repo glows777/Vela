@@ -144,7 +144,7 @@
   }
 
   .vela-step-live-window[data-bash-open="true"] {
-    max-height: 210px;
+    max-height: 260px;
   }
 
   .vela-step-live-window[data-masked="true"] {

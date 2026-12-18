@@ -15,6 +15,7 @@ import {
 } from '../src/renderer/components/tool-summary.ts'
 import { groupNativeReplies } from '../src/renderer/session/native-replies.ts'
 import { updateBlocks } from '../src/renderer/session/reply-blocks.ts'
+import { Collapsible } from '../src/renderer/ui/collapsible.tsx'
 import type { Message, MessageToolCall } from '../src/shared/bridge.ts'
 
 describe('tool-summary', () => {
@@ -727,5 +728,23 @@ describe('split native receipts & live commentary preservation', () => {
     expect(flatOpenHtml).not.toContain('data-tool-group=')
     expect(flatOpenHtml).not.toContain('data-thinking-active=')
     expect(flatOpenHtml).not.toContain('data-live-enter="true"')
+
+    // Collapsible `instant` prop forces 0ms data-instant when open and immediate null detach when closed.
+    const instantOpen = renderToStaticMarkup(
+      createElement(
+        Collapsible,
+        { open: true, instant: true },
+        createElement('div', null, 'body'),
+      ),
+    )
+    expect(instantOpen).toContain('data-instant="true"')
+    const instantClosed = renderToStaticMarkup(
+      createElement(
+        Collapsible,
+        { open: false, instant: true },
+        createElement('div', null, 'body'),
+      ),
+    )
+    expect(instantClosed).toBe('')
   })
 })

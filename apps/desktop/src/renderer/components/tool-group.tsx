@@ -1,10 +1,24 @@
 import { ChevronRight, GitBranch, Globe, Terminal, Wrench } from 'lucide-react'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import {
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import type { MessageToolCall } from '../../shared/bridge.ts'
 import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { useLiveMotionScope } from './live-motion-context.ts'
+import {
+  subscribeThinkingOpen,
+  takeThinkingFocus,
+  takeThinkingHandoff,
+  thinkingFocusClaim,
+  thinkingHandoff,
+} from './thinking-state.ts'
 import { styles } from './tool-group-styles.ts'
 import {
   formatStepBlockLabel,
@@ -13,7 +27,16 @@ import {
 } from './tool-summary.ts'
 
 const LIVE_WINDOW_MASK_THRESHOLD_PX = 132
-const LIVE_WINDOW_BASH_THRESHOLD_PX = 210
+const LIVE_WINDOW_BASH_THRESHOLD_PX = 260
+
+const useBeforePaint =
+  typeof window === 'undefined' ? useEffect : useLayoutEffect
+
+function nothingFocused(): boolean {
+  return (
+    document.activeElement === null || document.activeElement === document.body
+  )
+}
 
 function StepIcon({ icon, live }: { icon: StepBlockIconKind; live: boolean }) {
   if (icon === 'thinking') {
@@ -45,8 +68,10 @@ function StepIcon({ icon, live }: { icon: StepBlockIconKind; live: boolean }) {
  * Direction 1B unified flat `Thought + Commands` step block:
  * - Single header line summarizing thinking + duration + tools (`Thought for 23s · Ran 1 command, 2 other steps`).
  * - Single click opens ONE left hairline rail showing thought prose + flat tool rows directly (zero nesting).
- * - While `live`, wraps the rail in a ~3.5-row top-soft-masked rising viewport; clicking header toggles full expansion.
- * - When `live -> settled`, smoothly glides shut (`1fr -> 0fr`) when bottom-following, or snaps in 0ms on history/reduced motion.
+ * - While `live`, wraps the rail in a ~3.5-row top-soft-masked rising viewport; clicking header or any tool unlocks full height.
+ * - When `live -> settled` or `rollup: false -> true`, smoothly glides shut (`1fr -> 0fr`) when bottom-following,
+ *   or snaps in 0ms under `!following` / history / silent sync / `prefers-reduced-motion`.
+ * - Preserves live `ThinkingBlock` open state and keyboard focus handoff when committing into a step block.
  */
 export function ActivityStepBlock({
   label,
@@ -75,27 +100,78 @@ export function ActivityStepBlock({
   const [open, setOpen] = useState(() => Boolean(live || defaultOpen))
   const [expandedFull, setExpandedFull] = useState(() => !live)
   const [masked, setMasked] = useState(false)
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
   const railRef = useRef<HTMLDivElement>(null)
   const wasLiveRef = useRef(live)
+  const wasRollupRef = useRef(rollup)
   const userToggledRef = useRef(false)
 
-  // Handle live <-> settled transitions on the SAME mounted step block.
+  const handoff = useSyncExternalStore(
+    subscribeThinkingOpen,
+    () => (thinkingSessionId ? thinkingHandoff(thinkingSessionId) : 0),
+    () => 0,
+  )
+  const focusClaim = useSyncExternalStore(
+    subscribeThinkingOpen,
+    () => (thinkingSessionId ? thinkingFocusClaim(thinkingSessionId) : 0),
+    () => 0,
+  )
+
+  const isNewestThinkingNode = () => {
+    if (!thinkingSessionId || !wrapRef.current) return false
+    let last: Element | null = null
+    for (const node of document.querySelectorAll('[data-thinking-session]')) {
+      if (node.getAttribute('data-thinking-session') === thinkingSessionId) {
+        last = node
+      }
+    }
+    return last !== null && last === wrapRef.current
+  }
+
+  // Adopt expanded state & focus if a live `ThinkingBlock` handed off when committing into this block.
+  useBeforePaint(() => {
+    if (live || !thinkingSessionId || handoff === 0) return
+    if (!isNewestThinkingNode()) return
+    if (
+      !takeThinkingHandoff(
+        thinkingSessionId,
+        `step:${thinkingSessionId}:${handoff}`,
+      )
+    ) {
+      return
+    }
+    userToggledRef.current = true
+    setExpandedFull(true)
+    setOpen(true)
+  }, [handoff, thinkingSessionId])
+
+  useBeforePaint(() => {
+    if (!thinkingSessionId || focusClaim === 0 || !nothingFocused()) return
+    if (!isNewestThinkingNode()) return
+    if (!takeThinkingFocus(thinkingSessionId)) return
+    triggerRef.current?.focus()
+  }, [focusClaim, thinkingSessionId])
+
+  // Handle `live -> settled` AND Herdr multi-step `rollup: false -> true` transitions on the SAME mounted block.
   useEffect(() => {
     const prevLive = wasLiveRef.current
+    const prevRollup = wasRollupRef.current
     wasLiveRef.current = live
-    if (prevLive === live) return
+    wasRollupRef.current = rollup
+    if (prevLive === live && prevRollup === rollup) return
     if (live) {
       setOpen(true)
       if (!userToggledRef.current) setExpandedFull(false)
-    } else {
+    } else if ((!prevRollup && rollup) || (prevLive && !live)) {
       setExpandedFull(true)
       if (!userToggledRef.current && !defaultOpen) {
         setOpen(false)
       }
     }
-  }, [live, defaultOpen])
+  }, [live, rollup, defaultOpen])
 
-  // Detect whether the live rail overflows the compact ~3.5-row viewport for the top soft mask.
+  // Detect live rail overflow (including dynamic prose/Bash growth) while in compact masked viewport.
   useEffect(() => {
     if (!live || expandedFull || !open) {
       setMasked(false)
@@ -106,8 +182,14 @@ export function ActivityStepBlock({
     const threshold = hasBashRunning
       ? LIVE_WINDOW_BASH_THRESHOLD_PX
       : LIVE_WINDOW_MASK_THRESHOLD_PX
-    const nextMasked = el.scrollHeight > threshold || itemCount >= 4
-    setMasked(nextMasked)
+    const measure = () => {
+      setMasked(el.scrollHeight > threshold || itemCount >= 4)
+    }
+    measure()
+    if (typeof ResizeObserver !== 'function') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
   }, [live, expandedFull, open, hasBashRunning, itemCount])
 
   const handleToggle = () => {
@@ -131,6 +213,7 @@ export function ActivityStepBlock({
 
   return (
     <div
+      ref={wrapRef}
       className={styles.stepWrap}
       data-step-block="true"
       data-step-live={live ? 'true' : 'false'}
@@ -138,6 +221,7 @@ export function ActivityStepBlock({
       data-thinking-session={thinkingSessionId}
     >
       <button
+        ref={triggerRef}
         type="button"
         className={styles.stepTrigger}
         aria-expanded={open}
@@ -156,7 +240,11 @@ export function ActivityStepBlock({
           className={cn(styles.chevron, isExpandedState && styles.chevronOpen)}
         />
       </button>
-      <Collapsible open={open} animateOnMount={false}>
+      <Collapsible
+        open={open}
+        animateOnMount={false}
+        instant={!allowLiveMotion && !userToggledRef.current}
+      >
         <div
           className="vela-step-live-window"
           data-full={!live || expandedFull ? 'true' : 'false'}
@@ -169,8 +257,12 @@ export function ActivityStepBlock({
           <div
             ref={railRef}
             className={styles.stepRail}
-            onClickCapture={() => {
+            onClickCapture={(event) => {
               userToggledRef.current = true
+              const target = event.target
+              if (target instanceof Element && target.closest('button')) {
+                setExpandedFull(true)
+              }
             }}
           >
             {children}

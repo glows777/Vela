@@ -830,6 +830,68 @@ describe('transcript tail reader', () => {
     expect(snap2.messages[1]).toBe(snap1.messages[1])
     expect(snap2.messages[2]!.text).toBe('Third reply')
   })
+
+  test('does not skip agy hydration on EOF tail() while truncated lines remain unhydrated', async () => {
+    const home = '/home/test'
+    const compact =
+      '.gemini/antigravity-cli/brain/id-retry/.system_generated/logs/transcript.jsonl'
+    const full =
+      '.gemini/antigravity-cli/brain/id-retry/.system_generated/logs/transcript_full.jsonl'
+    const files: Record<string, string> = {
+      [compact]: `${JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        step_index: 1,
+        status: 'DONE',
+        content: 'truncated preview',
+        truncated_fields: ['content'],
+      })}\n`,
+      [full]: `${JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        step_index: 1,
+        status: 'DONE',
+        content: 'full hydrated reply after retry',
+      })}\n`,
+    }
+
+    let failFullRead = true
+    const baseIo = makeMemoryIO(files, home)
+    const io: TranscriptIO = {
+      ...baseIo,
+      isLocal: () => false,
+      async readLines(req) {
+        if (req.path === full && failFullRead) {
+          throw new Error('transient read error')
+        }
+        return baseIo.readLines(req)
+      },
+    }
+
+    const reader = createTranscriptTailReader({
+      binding: {
+        kind: 'file',
+        engine: 'agy',
+        sessionId: 'id-retry',
+        path: compact,
+        fullPath: full,
+        source: 'label',
+      },
+      on: 'remote-1',
+      io,
+    })
+
+    const initial = await reader.open()
+    expect(initial.messages[0]!.text).toBe('truncated preview')
+
+    // Even with zero new lines at EOF, tail() must retry hydrating the remaining truncated line.
+    failFullRead = false
+    const retried = await reader.tail()
+    expect(retried).not.toBe(initial)
+    expect(retried.messages[0]!.text).toBe('full hydrated reply after retry')
+
+    // Once hydrated, a subsequent no-op EOF tail() reuses the cached snapshot.
+    const cached = await reader.tail()
+    expect(cached).toBe(retried)
+  })
 })
 
 describe('contextUsage extraction and preservation', () => {

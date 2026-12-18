@@ -296,6 +296,7 @@ export function createTranscriptTailReader(input: {
   let loadEarlierInFlight: Promise<ParsedTranscript> | null = null
   let lastMessages: Message[] = []
   let lastSnapshot: ParsedTranscript | null = null
+  let hasPendingHydration = false
 
   const invalidatePrefetch = (): void => {
     prefetchGen += 1
@@ -410,6 +411,12 @@ export function createTranscriptTailReader(input: {
         )
       }
     }
+    const remainingTruncated = result.truncatedContentLines?.some(
+      (lineNum) => !hydrated.has(lineNum),
+    )
+    hasPendingHydration = Boolean(
+      binding.engine === 'agy' && binding.fullPath && remainingTruncated,
+    )
     const messages = stabilizeParsedMessages(lastMessages, result.messages)
     lastMessages = messages
     const snapshot: ParsedTranscript = {
@@ -438,6 +445,7 @@ export function createTranscriptTailReader(input: {
       hydrated.clear()
       lastMessages = []
       lastSnapshot = null
+      hasPendingHydration = false
       firstLine = 1
       totalLines = 0
       nextOffset = 1
@@ -547,6 +555,7 @@ export function createTranscriptTailReader(input: {
           hydrated.clear()
           lastMessages = []
           lastSnapshot = null
+          hasPendingHydration = false
           if (isMissingTranscriptError(error)) opened = false
           firstLine = 1
           totalLines = 0
@@ -565,6 +574,7 @@ export function createTranscriptTailReader(input: {
         hydrated.clear()
         lastMessages = []
         lastSnapshot = null
+        hasPendingHydration = false
         firstLine = 1
         totalLines = 0
         nextOffset = 1
@@ -611,7 +621,8 @@ export function createTranscriptTailReader(input: {
         addedCount === 0 &&
         totalLines === prevTotalLines &&
         nextOffset === prevNextOffset &&
-        lastSnapshot !== null
+        lastSnapshot !== null &&
+        !hasPendingHydration
       ) {
         return lastSnapshot
       }

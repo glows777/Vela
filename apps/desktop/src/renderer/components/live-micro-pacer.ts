@@ -102,6 +102,31 @@ function isConversationFollowing(node: HTMLElement | null): boolean {
   return wrap ? wrap.getAttribute('data-following') !== 'false' : true
 }
 
+/** Tracks the enclosing `Conversation`'s `data-following` attribute reactively. */
+export function useConversationFollowing(
+  containerRef: RefObject<HTMLElement | null>,
+): boolean {
+  const [following, setFollowing] = useState(true)
+
+  useEffect(() => {
+    const node = containerRef.current
+    const wrap = node?.closest('[data-following]')
+    if (!wrap) return
+    const sync = () =>
+      setFollowing(wrap.getAttribute('data-following') !== 'false')
+    sync()
+    if (typeof MutationObserver !== 'function') return
+    const observer = new MutationObserver(sync)
+    observer.observe(wrap, {
+      attributes: true,
+      attributeFilter: ['data-following'],
+    })
+    return () => observer.disconnect()
+  }, [containerRef])
+
+  return following && isConversationFollowing(containerRef.current)
+}
+
 /** React hook applying low-latency micro-pacing to a single Native Vela streaming text channel. */
 export function useNativeStreamMicroPacer(input: {
   key: string

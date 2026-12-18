@@ -582,13 +582,17 @@ export class Conversation extends Component<
   private readScroll() {
     const node = this.box.current!
     if (node.scrollTop === this.place.top) return
-    // Immediate 0ms release if the user scrolled upward while smooth follow was active.
-    if (this.smoothRaf !== 0 && node.scrollTop < this.place.top - 2) {
-      this.cancelSmoothFollow()
+    if (this.smoothRaf !== 0) {
+      // Immediate 0ms release on upward scroll; keep smooth follow active on downward scroll or <= 2px jitter.
+      if (node.scrollTop < this.place.top - 2) {
+        this.cancelSmoothFollow()
+        this.place.top = node.scrollTop
+        this.place.follow = false
+        this.place.anchor = capture(node)
+        this.emitFollow()
+        return
+      }
       this.place.top = node.scrollTop
-      this.place.follow = false
-      this.place.anchor = capture(node)
-      this.emitFollow()
       return
     }
     const follow = distanceFromBottom(node) <= followTolerance
