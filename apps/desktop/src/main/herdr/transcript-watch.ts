@@ -7,6 +7,7 @@ import { dirname } from 'node:path'
 import type { Message } from '../../shared/bridge.ts'
 import {
   HERDR_GUI_LAUNCH_LABEL,
+  type HerdrContextUsage,
   type HerdrTerminal,
   type HerdrTranscriptBinding,
   type HerdrTranscriptState,
@@ -161,12 +162,19 @@ export function pickTranscriptMeta(source?: {
   model?: string
   effort?: string
   permissionMode?: string
-}): { model?: string; effort?: string; permissionMode?: string } {
+  contextUsage?: HerdrContextUsage
+}): {
+  model?: string
+  effort?: string
+  permissionMode?: string
+  contextUsage?: HerdrContextUsage
+} {
   if (!source) return {}
   return {
     ...(source.model ? { model: source.model } : {}),
     ...(source.effort ? { effort: source.effort } : {}),
     ...(source.permissionMode ? { permissionMode: source.permissionMode } : {}),
+    ...(source.contextUsage ? { contextUsage: source.contextUsage } : {}),
   }
 }
 
@@ -178,6 +186,9 @@ export function stateSignature(state: HerdrTranscriptState<Message>): string {
     state.sessionTitle ?? null,
     state.effort ?? null,
     state.permissionMode ?? null,
+    state.contextUsage?.usedTokens ?? null,
+    state.contextUsage?.maxTokens ?? null,
+    state.contextUsage?.percent ?? null,
     state.hasEarlier,
     state.totalLines,
     state.messages.length,

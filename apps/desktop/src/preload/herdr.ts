@@ -172,5 +172,6 @@ export function createHerdrBridge(): HerdrBridge<Message> {
     getModelControl: (terminal, refresh) =>
       ask({ method: 'getModelControl', terminal, refresh }),
     applyModelChange: (input) => ask({ method: 'applyModelChange', input }),
+    listCommands: (terminal) => ask({ method: 'listCommands', terminal }),
   }
 }

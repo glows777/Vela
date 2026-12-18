@@ -36,6 +36,7 @@ import {
   type VelaSessionTitleFetcher,
 } from './session-titles.ts'
 import { HerdrSideChatService } from './side-chat.ts'
+import { HerdrSlashCommandService } from './slash-commands.ts'
 import {
   HerdrTranscriptService,
   type VelaMessagesFetcher,
@@ -90,6 +91,9 @@ export function setupHerdrIpc(
     resolveActiveBinding: (address) =>
       transcriptService.resolveActiveBinding(address),
     userDataDir: extras?.userDataDir,
+  })
+  const slashCommandService = new HerdrSlashCommandService({
+    homeDir: options?.home,
   })
   const modelControlService = new HerdrModelControlService({
     client,
@@ -163,6 +167,7 @@ export function setupHerdrIpc(
     },
     sideChatService,
     modelControlService,
+    slashCommandService,
     launchOptions: {
       home: options?.home,
       env: options?.env,
@@ -308,6 +313,7 @@ export function setupHerdrIpc(
       unsubscribeTranscript()
       notificationController.dispose()
       modelControlService.dispose()
+      slashCommandService.clear()
       sideChatService.dispose()
       sessionTitleService.dispose()
       transcriptService.dispose()

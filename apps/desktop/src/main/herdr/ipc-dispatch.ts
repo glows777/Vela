@@ -34,6 +34,11 @@ import {
 import { openTerminalInHerdr, renameHerdrTerminal } from './open-herdr.ts'
 import type { HerdrSideChatService } from './side-chat.ts'
 import { SIDE_CHAT_MAX_QUESTION_CHARS } from './side-chat-engines.ts'
+import {
+  dispatchHerdrListCommands,
+  type HerdrSlashCommandServiceLike,
+  shouldCloseMentionForAddress,
+} from './slash-commands.ts'
 import type { HerdrTranscriptService } from './transcript-service.ts'
 
 const MAX_TERMINAL_LENGTH = 256
@@ -48,6 +53,15 @@ const MAX_ARGV_COUNT = 256
 const MAX_HISTORY_LINES = 1_000_000
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject NUL and C0 controls in identifiers
 const CONTROL_CHARS = /[\x00-\x1f\x7f]/
+const TRAILING_MENTION_RE = /(?:^|\s)@\S+$/
+
+/** Appends a trailing space when a non-slash prompt ends with `@mention` so CLI autocomplete does not swallow Enter. */
+export function closeMention(text: string): string {
+  const trimmed = text.trimEnd()
+  if (!trimmed || trimmed.trimStart().startsWith('/')) return text
+  if (!TRAILING_MENTION_RE.test(trimmed)) return text
+  return text[trimmed.length] === ' ' ? text : `${trimmed} `
+}
 
 function assertString(value: unknown, name: string, maxLen: number): string {
   if (typeof value !== 'string') throw new TypeError(`${name} must be a string`)
@@ -411,6 +425,7 @@ export type HerdrDispatchExtras = {
   saveSettings?: (patch: Partial<HerdrSettings>) => HerdrSettings
   sideChatService?: Pick<HerdrSideChatService, 'ask' | 'cancel' | 'close'>
   modelControlService?: HerdrModelServiceLike
+  slashCommandService?: HerdrSlashCommandServiceLike
   launchOptions?: HerdrLaunchOptions
 }
 
@@ -544,6 +559,8 @@ export async function dispatchHerdrRequest(
   if (!isRecord(request) || typeof request.method !== 'string') {
     throw new TypeError('Invalid Herdr IPC request')
   }
+  const findTerminal = (address: string) =>
+    client.getSnapshot().terminals.find((item) => item.address === address)
   switch (request.method) {
     case 'getSnapshot':
       return client.getSnapshot()
@@ -580,22 +597,14 @@ export async function dispatchHerdrRequest(
         assertString(request.title, 'title', 1024),
       )
     case 'markSeen': {
-      const address = assertTerminal(request.terminal)
+      const terminal = findTerminal(assertTerminal(request.terminal))
       const again = assertOptionalBoolean(request.again, 'again') ?? false
-      const terminal = client
-        .getSnapshot()
-        .terminals.find((item) => item.address === address)
-      if (!terminal) return
-      await seenTracker.markSeen(terminal, again)
+      if (terminal) await seenTracker.markSeen(terminal, again)
       return
     }
     case 'markUnread': {
-      const address = assertTerminal(request.terminal)
-      const terminal = client
-        .getSnapshot()
-        .terminals.find((item) => item.address === address)
-      if (!terminal) return
-      await seenTracker.markUnread(terminal)
+      const terminal = findTerminal(assertTerminal(request.terminal))
+      if (terminal) await seenTracker.markUnread(terminal)
       return
     }
     case 'setPinned': {
@@ -607,11 +616,12 @@ export async function dispatchHerdrRequest(
     }
     case 'send': {
       const address = assertTerminal(request.terminal)
-      const result = await client.send(
-        address,
-        assertString(request.text, 'text', MAX_TEXT_LENGTH),
-        assertSendOptions(request.opts),
-      )
+      const raw = assertString(request.text, 'text', MAX_TEXT_LENGTH)
+      const text = shouldCloseMentionForAddress(client, address)
+        ? closeMention(raw)
+        : raw
+      const opts = assertSendOptions(request.opts)
+      const result = await client.send(address, text, opts)
       transcriptService?.notifySent(address)
       return result
     }
@@ -750,22 +760,28 @@ export async function dispatchHerdrRequest(
       }
       return extras.sideChatService.ask(input)
     }
-    case 'cancelSideChat': {
-      const input = assertSideChatCancelInput(request.input)
-      extras?.sideChatService?.cancel(input.requestId)
+    case 'cancelSideChat':
+      extras?.sideChatService?.cancel(
+        assertSideChatCancelInput(request.input).requestId,
+      )
       return
-    }
-    case 'closeSideChat': {
-      const input = assertSideChatCloseInput(request.input)
-      await extras?.sideChatService?.close(input.thread)
+    case 'closeSideChat':
+      await extras?.sideChatService?.close(
+        assertSideChatCloseInput(request.input).thread,
+      )
       return
-    }
     case 'getModelControl':
     case 'applyModelChange':
       return dispatchHerdrModelRequest(
         extras?.modelControlService,
         request.method,
         request,
+      )
+    case 'listCommands':
+      return dispatchHerdrListCommands(
+        client,
+        request,
+        extras?.slashCommandService,
       )
     default:
       throw new Error(`Unsupported Herdr IPC method: ${request.method}`)

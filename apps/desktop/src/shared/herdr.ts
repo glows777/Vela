@@ -352,6 +352,21 @@ export type HerdrTranscriptCandidate = {
   updatedAtMs?: number
 }
 
+export type HerdrContextUsage = {
+  usedTokens: number
+  maxTokens: number | null
+  percent: number | null
+}
+
+type HerdrSlashCommandSource = 'builtin' | 'skill' | 'prompt'
+
+export type HerdrSlashCommand = {
+  name: string
+  description: string
+  source: HerdrSlashCommandSource
+  opensTerminal?: boolean
+}
+
 export type HerdrTranscriptState<TMessage = unknown> = {
   terminal: string
   binding: HerdrTranscriptBinding
@@ -360,6 +375,7 @@ export type HerdrTranscriptState<TMessage = unknown> = {
   sessionTitle?: string
   effort?: string
   permissionMode?: string
+  contextUsage?: HerdrContextUsage
   hasEarlier: boolean
   totalLines: number
   error?: string
@@ -502,6 +518,7 @@ export type HerdrRequest =
   | { method: 'closeSideChat'; input: HerdrSideChatCloseInput }
   | { method: 'getModelControl'; terminal: string; refresh?: boolean }
   | { method: 'applyModelChange'; input: HerdrModelChangeInput }
+  | { method: 'listCommands'; terminal: string }
 
 /**
  * Renderer-facing Herdr contract (`window.vela.herdr`).
@@ -580,6 +597,7 @@ export interface HerdrBridge<TMessage = unknown> {
   applyModelChange(
     input: HerdrModelChangeInput,
   ): Promise<HerdrModelChangeResult>
+  listCommands(terminal: string): Promise<HerdrSlashCommand[]>
 }
 
 const ENGINE_ALIASES: Readonly<Record<string, string>> = {

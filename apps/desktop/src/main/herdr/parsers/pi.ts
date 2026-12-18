@@ -3,10 +3,15 @@ import type {
   MessageToolCall,
   ReplyBlock,
 } from '../../../shared/bridge.ts'
+import type { HerdrContextUsage } from '../../../shared/herdr.ts'
 import {
   asRecord,
+  buildContextUsage,
   extractTextContent,
   formatHcText,
+  inferKnownContextWindow,
+  readNonNegativeNumber,
+  readPositiveNumber,
   readTimestamp,
   sanitizeInput,
   sanitizeText,
@@ -109,6 +114,7 @@ export function parsePiTranscript(
   const pendingTools = new Map<string, MessageToolCall>()
   let model: string | undefined
   let effort: string | undefined
+  let contextUsage: HerdrContextUsage | undefined
 
   for (const entry of branch) {
     const createdAt = readTimestamp(entry.raw.timestamp)
@@ -198,6 +204,22 @@ export function parsePiTranscript(
           ? `${rawProvider}/${rawModel}`
           : rawModel
     }
+    const usage = asRecord(msg.usage)
+    if (usage) {
+      const input = readNonNegativeNumber(usage.input) ?? 0
+      const cacheRead = readNonNegativeNumber(usage.cacheRead) ?? 0
+      const cacheWrite = readNonNegativeNumber(usage.cacheWrite) ?? 0
+      const inputSum = input + cacheRead + cacheWrite
+      const used =
+        inputSum > 0 ? inputSum : (readPositiveNumber(usage.totalTokens) ?? 0)
+      if (used > 0) {
+        const maxTokens =
+          readPositiveNumber(usage.contextWindow) ??
+          readPositiveNumber(usage.maxTokens) ??
+          inferKnownContextWindow(model)
+        contextUsage = buildContextUsage(used, maxTokens)
+      }
+    }
 
     const content = msg.content
     const blocks: ReplyBlock[] = []
@@ -275,5 +297,6 @@ export function parsePiTranscript(
     messages,
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),
+    ...(contextUsage ? { contextUsage } : {}),
   }
 }

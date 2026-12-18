@@ -645,6 +645,7 @@ export function App({ resume }: { resume?: Resume }) {
             headerBar={headerBar}
             onSelectTerminal={openAgent}
             onToggleSidebar={toggleSidebar}
+            onNewAgent={openNewAgent}
           />
         ) : view.name === 'history' ? (
           <div className={styles.main}>

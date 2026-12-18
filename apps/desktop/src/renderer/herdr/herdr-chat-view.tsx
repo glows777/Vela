@@ -31,14 +31,17 @@ import { vela } from '../vela.ts'
 import { HerdrApprovalCard } from './herdr-approval.tsx'
 import { HerdrChatDrawer } from './herdr-chat-drawer.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
+import { HerdrContextRing } from './herdr-context-ring.tsx'
 import {
   HerdrEmptyStageHero,
   HerdrEmptyStarterPills,
 } from './herdr-empty-stage.tsx'
-import { HerdrModelControl } from './herdr-model-picker.tsx'
+import {
+  HerdrModelControl,
+  type HerdrModelControlHandle,
+} from './herdr-model-picker.tsx'
 import {
   appendSideChatQuote,
-  HERDR_SIDE_CHAT_SLASH_COMMANDS,
   HerdrSideChatButton,
   HerdrSideChatStack,
   isSideChatSupportedTerminal,
@@ -61,9 +64,12 @@ import {
   useHerdrTranscript,
   useOptimisticHerdrMessages,
 } from './herdr-transcript.tsx'
+import type { NewAgentPrefill } from './new-agent-dialog.tsx'
 import { RenameAgentDialog } from './rename-agent-dialog.tsx'
 import { TerminalPane } from './terminal-pane.tsx'
+import { useHerdrCommands } from './use-herdr-commands.ts'
 import type { ActiveHerdrStartup } from './use-herdr-launch.ts'
+import { useHerdrShortcuts } from './use-herdr-shortcuts.ts'
 import {
   classifyHerdrTerminal,
   detectHerdrTerminalEngine,
@@ -98,6 +104,7 @@ export type HerdrChatViewProps = {
   snapshot?: HerdrSnapshot
   /** Optional navigation callback for clickable `<hc from="...">` sub-agent quote cards. */
   onSelectTerminal?: (address: string) => void
+  onNewAgent?: (prefill?: NewAgentPrefill) => void
   /** Tier 1 structured conversation content (Slice 4). When omitted, auto-binds via `useHerdrTranscript`. */
   tier1Content?: ReactNode
   /** Blocked-state `ApprovalCard` slot (Slice 5). */
@@ -123,6 +130,7 @@ export function HerdrChatView({
   herdrAppAvailable,
   snapshot,
   onSelectTerminal,
+  onNewAgent,
   tier1Content,
   approvalSlot,
   bannerSlot,
@@ -158,6 +166,7 @@ export function HerdrChatView({
   const isGuiChat = Boolean(tier1Content || effectiveTranscript)
   const supportsSideChat = isGuiChat && isSideChatSupportedTerminal(terminal)
   const sideChat = useHerdrSideChat(terminal.address)
+  const commands = useHerdrCommands(terminal, isGuiChat, supportsSideChat)
   const awaitingTranscript =
     tier1Content === undefined &&
     isBindable &&
@@ -223,6 +232,7 @@ export function HerdrChatView({
   )
   const shellRef = useRef<HTMLDivElement>(null)
   const conversationRef = useRef<Conversation>(null)
+  const modelControlRef = useRef<HerdrModelControlHandle>(null)
   const seenTurnRef = useRef<string>('')
   const autoFocusedAddressRef = useRef<string>('')
   const activeAddressRef = useRef(terminal.address)
@@ -316,6 +326,11 @@ export function HerdrChatView({
     setDrawer(null)
   }
 
+  const openInteractiveTerminalDrawer = useCallback(() => {
+    setTerminalDrawerAutoFocus(true)
+    setDrawer('terminal')
+  }, [])
+
   const handleOpenInHerdr = async () => {
     setNotice(null)
     try {
@@ -357,10 +372,12 @@ export function HerdrChatView({
       )
       const previewText = joinMessageLines(body, attachmentNames)
       if (!previewText) return false
+      const isTuiCommand =
+        attachmentNames.length === 0 && commands.isTuiCommand(body)
 
       // Enqueue optimistic bubble & snap to bottom IMMEDIATELY before awaiting `put` uploads or `send`.
-      const optId = optimistic.enqueue(previewText)
-      conversationRef.current?.jumpToBottom()
+      const optId = isTuiCommand ? null : optimistic.enqueue(previewText)
+      if (optId) conversationRef.current?.jumpToBottom()
       setPendingSendCount((count) => count + 1)
 
       try {
@@ -376,15 +393,16 @@ export function HerdrChatView({
 
         const payload = joinMessageLines(body, uploadedPaths)
         if (!payload) {
-          if (isCurrent()) optimistic.rollback(optId)
+          if (optId && isCurrent()) optimistic.rollback(optId)
           return false
         }
 
         await vela.herdr.send(terminal.address, payload)
+        if (isTuiCommand && isCurrent()) openInteractiveTerminalDrawer()
         return true
       } catch (cause) {
         if (isCurrent()) {
-          optimistic.rollback(optId)
+          if (optId) optimistic.rollback(optId)
           setNotice(errorMessage(cause))
         }
         return false
@@ -394,7 +412,14 @@ export function HerdrChatView({
         }
       }
     },
-    [terminal.address, optimistic.enqueue, optimistic.rollback, sideChat.ask],
+    [
+      terminal.address,
+      optimistic.enqueue,
+      optimistic.rollback,
+      sideChat.ask,
+      commands.isTuiCommand,
+      openInteractiveTerminalDrawer,
+    ],
   )
 
   const handleAddSideQuote = useCallback(
@@ -451,10 +476,14 @@ export function HerdrChatView({
     [terminal, snapshot],
   )
 
-  const openInteractiveTerminalDrawer = useCallback(() => {
-    setTerminalDrawerAutoFocus(true)
-    setDrawer('terminal')
-  }, [])
+  useHerdrShortcuts({
+    enabled: isGuiChat,
+    isMac,
+    terminal,
+    snapshot,
+    modelControlRef,
+    onNewAgent,
+  })
   const terminalDrawerOpen = effectiveDrawer === 'terminal'
   const resolvedApproval =
     approvalSlot !== undefined ? (
@@ -627,10 +656,9 @@ export function HerdrChatView({
                     focusSignal={composerFocusSignal}
                     running={isWorking}
                     allowAttachments
-                    slashCommands={
-                      supportsSideChat
-                        ? HERDR_SIDE_CHAT_SLASH_COMMANDS
-                        : undefined
+                    slashCommands={commands.items}
+                    toolbarEnd={
+                      <HerdrContextRing usage={boundTranscript?.contextUsage} />
                     }
                     onConfirm={() => conversationRef.current?.jumpToBottom()}
                     onSend={handleSend}
@@ -654,6 +682,7 @@ export function HerdrChatView({
                           />
                         ) : null}
                         <HerdrModelControl
+                          controlRef={modelControlRef}
                           terminal={terminal}
                           transcriptModel={boundTranscript?.model}
                           transcriptEffort={boundTranscript?.effort}

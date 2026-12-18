@@ -8,7 +8,10 @@ import {
   realpathSync,
 } from 'node:fs'
 import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
-import { unwrapHerdrShellArgv } from '../../../shared/herdr.ts'
+import {
+  type HerdrContextUsage,
+  unwrapHerdrShellArgv,
+} from '../../../shared/herdr.ts'
 import type {
   BindingTerminal,
   NormalizedEngine,
@@ -444,4 +447,64 @@ export function extractTextContent(value: unknown): string {
     }
   }
   return parts.join('\n')
+}
+
+export function readNonNegativeNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? value
+    : null
+}
+
+export function readPositiveNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? value
+    : null
+}
+
+const ONE_MILLION_MODEL_RE = /\[1m\]|(?:^|[-_/\s])1m$/i
+
+/** Returns true when a model identifier explicitly denotes a 1M context window variant. */
+export function isOneMillionModel(model?: string): boolean {
+  return Boolean(model && ONE_MILLION_MODEL_RE.test(model.trim()))
+}
+
+/**
+ * Best-effort known context window lookup for well-known model identifiers.
+ * Returns `null` when the model family is unrecognized so callers avoid bogus percentages.
+ */
+export function inferKnownContextWindow(model?: string): number | null {
+  if (!model) return null
+  const trimmed = model.trim()
+  if (!trimmed) return null
+  if (isOneMillionModel(trimmed)) return 1_000_000
+  const lower = trimmed.toLowerCase()
+  const base = lower.includes('/')
+    ? lower.slice(lower.lastIndexOf('/') + 1)
+    : lower
+  if (base.startsWith('claude-')) return 200_000
+  if (/^gemini-(?:1\.5|2|3|4)/.test(base)) return 1_000_000
+  if (base.startsWith('gpt-4.1')) return 1_000_000
+  if (base.startsWith('gpt-5') || base.includes('codex')) return 272_000
+  if (/^o[134](?:[-.]|$)/.test(base)) return 200_000
+  if (base.startsWith('gpt-4o')) return 128_000
+  if (base.startsWith('deepseek')) return 128_000
+  return null
+}
+
+/** Constructs a validated `HerdrContextUsage` snapshot from token counts. */
+export function buildContextUsage(
+  usedTokens: number,
+  maxTokens: number | null,
+): HerdrContextUsage | undefined {
+  if (!Number.isFinite(usedTokens) || usedTokens <= 0) return undefined
+  const used = Math.round(usedTokens)
+  const max =
+    maxTokens !== null && Number.isFinite(maxTokens) && maxTokens > 0
+      ? Math.round(maxTokens)
+      : null
+  const percent =
+    max !== null
+      ? Math.min(100, Math.max(0, Math.round((used / max) * 100)))
+      : null
+  return { usedTokens: used, maxTokens: max, percent }
 }
