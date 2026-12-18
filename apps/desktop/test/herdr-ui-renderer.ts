@@ -35,11 +35,15 @@ declare global {
       renameCalls: Array<{ terminal: string; title: string }>
       lastContextMenuItems: ContextMenuItem[]
       copiedTexts: string[]
+      loadEarlierCalls: string[]
       sideChatAskCalls: HerdrSideChatAskInput[]
       sideChatCancelCalls: HerdrSideChatCancelInput[]
       sideChatCloseCalls: HerdrSideChatCloseInput[]
       setNextContextMenuAction(action: string | null): void
       setDeferNextPut(defer: boolean): void
+      setDeferNextLoadEarlier(defer: boolean): void
+      resolvePendingLoadEarlier(state: HerdrTranscriptState<unknown>): void
+      rejectPendingLoadEarlier(message: string): void
       setDeferNextRun(defer: boolean): void
       resolvePendingRun(overrides?: Partial<HerdrTerminal>): void
       rejectPendingRun(message: string): void
@@ -347,7 +351,15 @@ export async function verifyHerdrUi(
       let lastContextMenuItems: ContextMenuItem[] = []
       let nextContextMenuAction: string | null = null
       let deferNextPut = false
+      let deferNextLoadEarlier = false
       let deferNextRun = false
+      const loadEarlierCalls: string[] = []
+      let pendingLoadEarlier:
+        | {
+            resolve: (state: HerdrTranscriptState<unknown>) => void
+            reject: (err: Error) => void
+          }
+        | undefined
       let pendingRun:
         | {
             input: HerdrRunInput
@@ -473,6 +485,7 @@ export async function verifyHerdrUi(
           return lastContextMenuItems
         },
         copiedTexts,
+        loadEarlierCalls,
         sideChatAskCalls,
         sideChatCancelCalls,
         sideChatCloseCalls,
@@ -481,6 +494,19 @@ export async function verifyHerdrUi(
         },
         setDeferNextPut(defer: boolean) {
           deferNextPut = defer
+        },
+        setDeferNextLoadEarlier(defer: boolean) {
+          deferNextLoadEarlier = defer
+        },
+        resolvePendingLoadEarlier(state: HerdrTranscriptState<unknown>) {
+          const cur = pendingLoadEarlier
+          pendingLoadEarlier = undefined
+          cur?.resolve(state)
+        },
+        rejectPendingLoadEarlier(message: string) {
+          const cur = pendingLoadEarlier
+          pendingLoadEarlier = undefined
+          cur?.reject(new Error(message))
         },
         setDeferNextRun(defer: boolean) {
           deferNextRun = defer
@@ -804,13 +830,24 @@ export async function verifyHerdrUi(
             }
           },
           unwatchTranscript: async () => {},
-          loadEarlierTranscript: async (addr) => ({
-            terminal: addr,
-            binding: { kind: 'unbound', engine: 'claude', reason: 'fresh' },
-            messages: [],
-            hasEarlier: false,
-            totalLines: 0,
-          }),
+          loadEarlierTranscript: async (addr) => {
+            loadEarlierCalls.push(addr)
+            if (deferNextLoadEarlier) {
+              deferNextLoadEarlier = false
+              return new Promise<HerdrTranscriptState<unknown>>(
+                (resolve, reject) => {
+                  pendingLoadEarlier = { resolve, reject }
+                },
+              )
+            }
+            return {
+              terminal: addr,
+              binding: { kind: 'unbound', engine: 'claude', reason: 'fresh' },
+              messages: [],
+              hasEarlier: false,
+              totalLines: 0,
+            }
+          },
           listTranscriptCandidates: async () => [],
           bindTranscript: async (addr) => ({
             terminal: addr,
@@ -2091,7 +2128,8 @@ export async function verifyHerdrUi(
     expect(scrolledMetrics.maxScroll).toBeGreaterThan(100)
     expect(scrolledMetrics.topAfter).toBe(0)
 
-    // Defer `put`, attach a file, send -> optimistic bubble + `Sending…` MUST appear BEFORE `put` resolves AND scroll snaps to bottom!
+    // Defer `put`, attach a file, send -> optimistic bubble + compact chip MUST appear cleanly on Frame 0
+    // with ZERO `Sending…` / `Waiting for idle…` clutter AND scroll snaps to bottom!
     const sendCountBefore = await page.evaluate(
       () => window.__herdrUiTest?.sendCalls.length ?? 0,
     )
@@ -2105,14 +2143,16 @@ export async function verifyHerdrUi(
     await scrollComposer.fill('Upload while scrolled up')
     await scrollComposer.press('Enter')
 
-    await page
+    const optRow = page
       .locator('[data-optimistic="true"]')
       .filter({ hasText: 'Upload while scrolled up' })
+    await optRow.waitFor()
+    await optRow
+      .locator('[data-herdr-attachment-chip="true"]')
+      .filter({ hasText: 'note.txt' })
       .waitFor()
-    await page
-      .locator('[data-optimistic="true"]')
-      .getByText('Sending…', { exact: true })
-      .waitFor()
+    expect(await page.getByText('Sending…').count()).toBe(0)
+    expect(await page.getByText('Waiting for idle…').count()).toBe(0)
     // `terminal.send` has NOT been called yet because `put` is still pending!
     expect(
       await page.evaluate(() => window.__herdrUiTest?.sendCalls.length ?? 0),
@@ -2127,7 +2167,7 @@ export async function verifyHerdrUi(
     })
     expect(distFromBottom).toBeLessThanOrEqual(8)
 
-    // Rejecting `put` rolls back the optimistic bubble cleanly and shows an alert.
+    // Rejecting `put` rolls back the optimistic bubble + chip cleanly and shows an alert.
     await page.evaluate(() =>
       window.__herdrUiTest?.rejectPendingPut('Upload rejected in test'),
     )
@@ -2156,6 +2196,316 @@ export async function verifyHerdrUi(
     expect(await spaceCombo.textContent()).toContain('buildbox')
     await page.keyboard.press('Escape')
     await newAgentDlg.waitFor({ state: 'hidden' })
+
+    // 11c. 5A compact attachment chips on persisted Herdr upload paths + 3A auto-load on upward scroll,
+    // cross-page split-turn anchor stability, quiet delayed spinner, and inline error retry.
+    const uploadedImgPath =
+      '/Users/dev/.local/state/herdr-core/default/files/t10/image-8.png'
+    await page.evaluate((imgPath) => {
+      const tailMessages = [
+        {
+          id: 'split-step-2',
+          sessionId: 'sess-oauth',
+          role: 'assistant',
+          text: 'Running checks on trailing step.',
+          tools: [
+            {
+              id: 'tc-split-2',
+              name: 'run_command',
+              input: { CommandLine: 'bun test' },
+              output: 'ok',
+              status: 'done',
+            },
+          ],
+          blocks: [
+            { type: 'text', text: 'Running checks on trailing step.' },
+            { type: 'tool', id: 'tc-split-2' },
+          ],
+          createdAt: '2026-12-17T14:20:02.000Z',
+        },
+        {
+          id: 'split-step-3',
+          sessionId: 'sess-oauth',
+          role: 'assistant',
+          text: 'Anchor target answer after split step.',
+          blocks: [
+            { type: 'text', text: 'Anchor target answer after split step.' },
+          ],
+          createdAt: '2026-12-17T14:20:05.000Z',
+        },
+        ...Array.from({ length: 22 }, (_, idx) => ({
+          id: `tail-msg-${idx}`,
+          sessionId: 'sess-oauth',
+          role: idx % 2 === 0 ? 'user' : 'assistant',
+          text:
+            idx === 20
+              ? `Inspect screenshot\n${imgPath}`
+              : `Tail line ${idx + 1}: ${'context '.repeat(24)}`,
+          createdAt: `2026-12-17T14:${String(21 + idx).padStart(2, '0')}:00.000Z`,
+        })),
+      ]
+      window.__herdrUiTest?.emitTranscript({
+        terminal: 'buildbox/t10',
+        binding: {
+          kind: 'file',
+          engine: 'claude',
+          sessionId: 'sess-oauth',
+          source: 'pid',
+        },
+        messages: tailMessages,
+        model: 'claude-sonnet-4-6',
+        hasEarlier: true,
+        totalLines: 60,
+      })
+    }, uploadedImgPath)
+
+    // Compact chip renders cleanly for persisted upload path (never raw path in bubble text) and copies full path on click.
+    const imgChip = page.locator(
+      `[data-herdr-attachment-chip="true"][data-attachment-path="${uploadedImgPath}"]`,
+    )
+    await imgChip.waitFor()
+    expect(await imgChip.textContent()).toBe('image-8.png')
+    expect(await imgChip.getAttribute('title')).toBe(uploadedImgPath)
+    expect(await imgChip.getAttribute('data-attachment-kind')).toBe('image')
+    expect(
+      await page
+        .locator('.vela-bubble')
+        .filter({ hasText: uploadedImgPath })
+        .count(),
+    ).toBe(0)
+    await imgChip.click()
+    expect(
+      await page.evaluate(() => window.__herdrUiTest?.copiedTexts.at(-1)),
+    ).toBe(uploadedImgPath)
+    expect(await imgChip.getAttribute('data-copied')).toBe('true')
+
+    // Zero manual Load earlier button AND zero auto-load calls while bottom-anchored (`follow === true`).
+    await settleFrames(page)
+    expect(
+      await page.getByRole('button', { name: 'Load earlier' }).count(),
+    ).toBe(0)
+    expect(
+      await page.evaluate(
+        () => window.__herdrUiTest?.loadEarlierCalls.length ?? 0,
+      ),
+    ).toBe(0)
+
+    // Scroll up within 600px of top -> triggers automatic loadEarlier once (deduplicated while in-flight),
+    // shows quiet delayed hairline spinner while uncached, and preserves anchor across split-turn merge!
+    await page.evaluate(() =>
+      window.__herdrUiTest?.setDeferNextLoadEarlier(true),
+    )
+    const preAnchorTop = await page.evaluate(() => {
+      const box = document.querySelector(
+        'section[aria-label="Transcript for Fix OAuth refresh race"]',
+      ) as HTMLElement | null
+      if (!box) return -1
+      box.scrollTop = 10
+      box.dispatchEvent(new Event('scroll'))
+      // Second scroll while in-flight must NOT fire a duplicate call.
+      box.scrollTop = 5
+      box.dispatchEvent(new Event('scroll'))
+      const row = box.querySelector('[data-reading-id="split-step-2"]')
+      const p = row?.querySelector('[data-reading-text] p')
+      return p ? Math.round(p.getBoundingClientRect().top) : -1
+    })
+    expect(preAnchorTop).toBeGreaterThan(0)
+    expect(
+      await page.evaluate(
+        () => window.__herdrUiTest?.loadEarlierCalls.length ?? 0,
+      ),
+    ).toBe(1)
+    await page.locator('[data-loading-earlier="true"]').waitFor()
+    await page.getByText('Loading earlier…', { exact: true }).waitFor()
+
+    // Resolve earlier page prepending older messages + `split-step-1` (merges with `split-step-2` + `split-step-3` -> id changes to `split-step-1`).
+    await page.evaluate((imgPath) => {
+      const earlierMessages = [
+        ...Array.from({ length: 13 }, (_, idx) => ({
+          id: `earlier-msg-${idx}`,
+          sessionId: 'sess-oauth',
+          role: idx % 2 === 0 ? 'user' : 'assistant',
+          text: `Earlier history ${idx + 1}: ${'older '.repeat(26)}`,
+          createdAt: `2026-12-17T14:${String(1 + idx).padStart(2, '0')}:00.000Z`,
+        })),
+        {
+          id: 'split-step-1',
+          sessionId: 'sess-oauth',
+          role: 'assistant',
+          text: 'Inspecting files in prepended step.',
+          tools: [
+            {
+              id: 'tc-split-1',
+              name: 'read_file',
+              input: { Path: '/repo/auth.ts' },
+              output: 'ok',
+              status: 'done',
+            },
+          ],
+          blocks: [
+            { type: 'text', text: 'Inspecting files in prepended step.' },
+            { type: 'tool', id: 'tc-split-1' },
+          ],
+          createdAt: '2026-12-17T14:20:00.000Z',
+        },
+        {
+          id: 'split-step-2',
+          sessionId: 'sess-oauth',
+          role: 'assistant',
+          text: 'Running checks on trailing step.',
+          tools: [
+            {
+              id: 'tc-split-2',
+              name: 'run_command',
+              input: { CommandLine: 'bun test' },
+              output: 'ok',
+              status: 'done',
+            },
+          ],
+          blocks: [
+            { type: 'text', text: 'Running checks on trailing step.' },
+            { type: 'tool', id: 'tc-split-2' },
+          ],
+          createdAt: '2026-12-17T14:20:02.000Z',
+        },
+        {
+          id: 'split-step-3',
+          sessionId: 'sess-oauth',
+          role: 'assistant',
+          text: 'Anchor target answer after split step.',
+          blocks: [
+            { type: 'text', text: 'Anchor target answer after split step.' },
+          ],
+          createdAt: '2026-12-17T14:20:05.000Z',
+        },
+        ...Array.from({ length: 22 }, (_, idx) => ({
+          id: `tail-msg-${idx}`,
+          sessionId: 'sess-oauth',
+          role: idx % 2 === 0 ? 'user' : 'assistant',
+          text:
+            idx === 20
+              ? `Inspect screenshot\n${imgPath}`
+              : `Tail line ${idx + 1}: ${'context '.repeat(24)}`,
+          createdAt: `2026-12-17T14:${String(21 + idx).padStart(2, '0')}:00.000Z`,
+        })),
+      ]
+      window.__herdrUiTest?.resolvePendingLoadEarlier({
+        terminal: 'buildbox/t10',
+        binding: {
+          kind: 'file',
+          engine: 'claude',
+          sessionId: 'sess-oauth',
+          source: 'pid',
+        },
+        messages: earlierMessages,
+        model: 'claude-sonnet-4-6',
+        hasEarlier: true,
+        totalLines: 60,
+      })
+    }, uploadedImgPath)
+
+    await page
+      .locator('[data-reading-id="split-step-1"][data-reading-ids]')
+      .waitFor()
+    await settleFrames(page)
+    expect(await page.locator('[data-loading-earlier="true"]').count()).toBe(0)
+    const postAnchorMetrics = await page.evaluate(() => {
+      const box = document.querySelector(
+        'section[aria-label="Transcript for Fix OAuth refresh race"]',
+      ) as HTMLElement | null
+      const row = box?.querySelector('[data-reading-id="split-step-1"]')
+      const p = row?.querySelector('[data-reading-text] p')
+      return {
+        scrollTop: box ? Math.round(box.scrollTop) : -1,
+        anchorTop: p ? Math.round(p.getBoundingClientRect().top) : -1,
+      }
+    })
+    expect(postAnchorMetrics.scrollTop).toBeGreaterThan(600)
+    expect(
+      Math.abs(postAnchorMetrics.anchorTop - preAnchorTop),
+    ).toBeLessThanOrEqual(4)
+
+    // Scroll near top again -> simulate earlier load failure -> shows Retry loading earlier and pauses auto-retry.
+    await page.evaluate(() =>
+      window.__herdrUiTest?.setDeferNextLoadEarlier(true),
+    )
+    await page.evaluate(() => {
+      const box = document.querySelector(
+        'section[aria-label="Transcript for Fix OAuth refresh race"]',
+      ) as HTMLElement | null
+      if (!box) return
+      box.scrollTop = 40
+      box.dispatchEvent(new Event('scroll'))
+    })
+    expect(
+      await page.evaluate(
+        () => window.__herdrUiTest?.loadEarlierCalls.length ?? 0,
+      ),
+    ).toBe(2)
+    await page.evaluate(() =>
+      window.__herdrUiTest?.rejectPendingLoadEarlier('Remote SSH timeout'),
+    )
+    await page
+      .locator('[data-load-earlier-error="true"]')
+      .filter({ hasText: 'Remote SSH timeout' })
+      .waitFor()
+    const retryEarlierBtn = page.getByRole('button', {
+      name: 'Retry loading earlier',
+      exact: true,
+    })
+    await retryEarlierBtn.waitFor()
+    // Further upward scroll while errored must NOT spin auto-retries.
+    await page.evaluate(() => {
+      const box = document.querySelector(
+        'section[aria-label="Transcript for Fix OAuth refresh race"]',
+      ) as HTMLElement | null
+      if (!box) return
+      box.scrollTop = 10
+      box.dispatchEvent(new Event('scroll'))
+    })
+    await settleFrames(page)
+    expect(
+      await page.evaluate(
+        () => window.__herdrUiTest?.loadEarlierCalls.length ?? 0,
+      ),
+    ).toBe(2)
+    // Clicking Retry loading earlier invokes loadEarlierTranscript and clears the error cleanly.
+    await page.evaluate(() =>
+      window.__herdrUiTest?.setDeferNextLoadEarlier(true),
+    )
+    await retryEarlierBtn.click()
+    expect(
+      await page.evaluate(
+        () => window.__herdrUiTest?.loadEarlierCalls.length ?? 0,
+      ),
+    ).toBe(3)
+    await page.evaluate(() => {
+      window.__herdrUiTest?.resolvePendingLoadEarlier({
+        terminal: 'buildbox/t10',
+        binding: {
+          kind: 'file',
+          engine: 'claude',
+          sessionId: 'sess-oauth',
+          source: 'pid',
+        },
+        messages: [
+          {
+            id: 'oldest-1',
+            sessionId: 'sess-oauth',
+            role: 'user',
+            text: 'Earliest prompt.',
+            createdAt: '2026-12-17T14:00:00.000Z',
+          },
+        ],
+        model: 'claude-sonnet-4-6',
+        hasEarlier: false,
+        totalLines: 60,
+      })
+    })
+    await page.getByText('Earliest prompt.', { exact: true }).waitFor()
+    expect(await page.locator('[data-load-earlier-error="true"]').count()).toBe(
+      0,
+    )
 
     // 12. Desktop notification click navigation jumps directly to target agent.
     await page.evaluate(() => window.__herdrUiTest?.emitNavigate('t1'))

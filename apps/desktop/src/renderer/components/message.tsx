@@ -14,6 +14,7 @@ import type { DisplayMessage } from '../session/native-replies.ts'
 import { committedTextStarts } from '../session/reply-blocks.ts'
 import { CopyIcon } from '../ui/copy-icon.tsx'
 import { vela } from '../vela.ts'
+import { serializeReadingIds } from './conversation.tsx'
 import { TranscriptImage } from './image-preview.tsx'
 import { styles } from './message-styles.ts'
 import { ReplyText } from './streaming-markdown.tsx'
@@ -371,6 +372,11 @@ export const MessageView = memo(function MessageView({
       className={styles.assistant}
       data-role="assistant"
       data-reading-id={message.parts ? undefined : message.id}
+      data-reading-ids={
+        message.parts
+          ? undefined
+          : serializeReadingIds(message.mergedMessageIds)
+      }
       data-run={message.parts ? undefined : message.runId}
     >
       <div className={styles.turnHeader} data-turn-header>

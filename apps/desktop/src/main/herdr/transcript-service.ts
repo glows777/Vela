@@ -28,43 +28,41 @@ import type {
 } from './parsers/types.ts'
 import {
   createTranscriptTailReader,
-  isMissingTranscriptError,
   type TranscriptTailReader,
 } from './transcript-tail.ts'
 import {
   bindingKeyOf,
-  clearWatchTimers,
+  closeWatchEntry,
   countTranscriptUserMessages,
   createClientIO,
   emptyBindingState,
   failedBindingState,
+  invalidateCachedPrefetches,
+  loadVelaRpcEarlierState,
+  loadVelaRpcState,
   needsStartupPoll,
+  parsedToTranscriptState,
   persistAutoSessionLabel,
-  pickTranscriptMeta,
   type ResolvedActiveBinding,
+  scheduleEarlierPrefetchTimer,
   scheduleSendNudgeTimers,
   stateSignature,
   syncLocalWatcher,
   terminalBindingSignature,
   toBindingTerminal,
-  toPublicBinding,
   unboundTranscriptState,
+  type VelaMessagesFetcher,
   type WatchEntry,
 } from './transcript-watch.ts'
+
+export type { VelaMessagesFetcher }
 
 const MAX_CACHE_ENTRIES = 16
 const LOCAL_WATCH_DEBOUNCE_MS = 150
 const REMOTE_WORKING_THROTTLE_MS = 1200
 const DEFAULT_PENDING_POLL_MS = 800
+const DEFAULT_PREFETCH_DELAY_MS = 80
 const DEFAULT_SEND_NUDGE_DELAYS_MS: readonly [number, number] = [350, 1200]
-const VELA_RPC_PAGE_LIMIT = 80
-
-export type VelaMessagesFetcher = (input: {
-  sessionId: string
-  before?: string
-  recent?: boolean
-  limit?: number
-}) => Promise<{ messages: Message[]; prevCursor?: string }>
 
 export type HerdrTranscriptServiceOptions = {
   client: Pick<
@@ -78,6 +76,7 @@ export type HerdrTranscriptServiceOptions = {
   agyDataDir?: string
   pageSize?: number
   pendingPollMs?: number
+  prefetchDelayMs?: number
   sendNudgeDelaysMs?: readonly [number, number]
   onBindingResolved?: (terminal: HerdrTerminal, binding: SessionBinding) => void
   getSessionTitle?: (address: string) => string | undefined
@@ -100,6 +99,7 @@ export class HerdrTranscriptService {
   private readonly io: TranscriptIO
   private readonly pageSize?: number
   private readonly pendingPollMs: number
+  private readonly prefetchDelayMs: number
   private readonly sendNudgeDelaysMs: readonly [number, number]
   private readonly onBindingResolved?: HerdrTranscriptServiceOptions['onBindingResolved']
   private readonly getSessionTitle?: HerdrTranscriptServiceOptions['getSessionTitle']
@@ -128,6 +128,10 @@ export class HerdrTranscriptService {
     this.pendingPollMs = Math.max(
       20,
       options.pendingPollMs ?? DEFAULT_PENDING_POLL_MS,
+    )
+    this.prefetchDelayMs = Math.max(
+      0,
+      options.prefetchDelayMs ?? DEFAULT_PREFETCH_DELAY_MS,
     )
     this.sendNudgeDelaysMs =
       options.sendNudgeDelaysMs ?? DEFAULT_SEND_NUDGE_DELAYS_MS
@@ -241,17 +245,11 @@ export class HerdrTranscriptService {
     if (cached.binding.kind === 'file' && cached.reader) {
       try {
         const parsed = await cached.reader.loadEarlier()
-        const state: HerdrTranscriptState<Message> = {
-          terminal: address,
-          binding: toPublicBinding(cached.binding),
-          messages: parsed.messages,
-          ...pickTranscriptMeta(parsed),
-          hasEarlier: parsed.hasEarlier,
-          totalLines: parsed.totalLines,
-        }
+        const state = parsedToTranscriptState(address, cached.binding, parsed)
         cached.state = state
         this.touchCache(address, cached)
         this.emitIfChanged(state)
+        if (state.hasEarlier) this.scheduleEarlierPrefetch(address, 0)
         return state
       } catch (error) {
         return {
@@ -266,26 +264,18 @@ export class HerdrTranscriptService {
       this.fetchVelaMessages &&
       cached.prevCursor
     ) {
-      const page = await this.fetchVelaMessages({
-        sessionId: cached.binding.sessionId,
-        before: cached.prevCursor,
-        limit: VELA_RPC_PAGE_LIMIT,
+      const loaded = await loadVelaRpcEarlierState({
+        address,
+        binding: cached.binding,
+        prevCursor: cached.prevCursor,
+        currentMessages: cached.state.messages,
+        fetchVelaMessages: this.fetchVelaMessages,
       })
-      const existingIds = new Set(cached.state.messages.map((m) => m.id))
-      const older = page.messages.filter((m) => !existingIds.has(m.id))
-      const merged = [...older, ...cached.state.messages]
-      cached.prevCursor = page.prevCursor
-      const state: HerdrTranscriptState<Message> = {
-        terminal: address,
-        binding: toPublicBinding(cached.binding),
-        messages: merged,
-        hasEarlier: Boolean(page.prevCursor),
-        totalLines: merged.length,
-      }
-      cached.state = state
+      cached.prevCursor = loaded.prevCursor
+      cached.state = loaded.state
       this.touchCache(address, cached)
-      this.emitIfChanged(state)
-      return state
+      this.emitIfChanged(loaded.state)
+      return loaded.state
     }
 
     return cached.state
@@ -347,6 +337,7 @@ export class HerdrTranscriptService {
     })
 
     this.manualBindings.set(address, { engine, sessionId, path })
+    this.cache.get(address)?.reader?.invalidatePrefetch()
     this.cache.delete(address)
     const state = await this.getTranscript(
       address,
@@ -387,11 +378,11 @@ export class HerdrTranscriptService {
     this.bumpWatchGen(address)
     this.pausedAddresses.delete(address)
     this.queuedRefreshes.delete(address)
+    this.cache.get(address)?.reader?.invalidatePrefetch()
     const entry = this.watched.get(address)
     if (!entry) return
     this.watched.delete(address)
-    clearWatchTimers(entry)
-    entry.watcher?.close()
+    closeWatchEntry(entry)
   }
 
   unwatchAll(): void {
@@ -414,6 +405,7 @@ export class HerdrTranscriptService {
     this.paused = paused
     if (paused) {
       this.queuedRefreshes.clear()
+      invalidateCachedPrefetches(this.cache.values())
       for (const address of this.desiredWatched) {
         this.pausedAddresses.add(address)
       }
@@ -421,8 +413,7 @@ export class HerdrTranscriptService {
         const entry = this.watched.get(address)
         if (!entry) continue
         this.watched.delete(address)
-        clearWatchTimers(entry)
-        entry.watcher?.close()
+        closeWatchEntry(entry)
       }
       return
     }
@@ -453,6 +444,7 @@ export class HerdrTranscriptService {
     this.unsubscribeClient()
     this.unwatchAll()
     this.watchGen.clear()
+    invalidateCachedPrefetches(this.cache.values())
     this.cache.clear()
     this.manualBindings.clear()
     this.backgroundRefreshes.clear()
@@ -526,6 +518,7 @@ export class HerdrTranscriptService {
     while (this.cache.size > MAX_CACHE_ENTRIES) {
       const oldest = this.cache.keys().next().value
       if (oldest === undefined) break
+      this.cache.get(oldest)?.reader?.invalidatePrefetch()
       this.cache.delete(oldest)
       this.lastEmittedSig.delete(oldest)
     }
@@ -564,37 +557,18 @@ export class HerdrTranscriptService {
     }
 
     if (binding.kind === 'vela-rpc') {
-      if (!this.fetchVelaMessages) {
-        return save(
-          emptyBindingState(address, binding, 'Vela daemon is unavailable'),
-        )
-      }
-      try {
-        const page = await this.fetchVelaMessages({
-          sessionId: binding.sessionId,
-          recent: true,
-          limit: VELA_RPC_PAGE_LIMIT,
-        })
-        return save(
-          {
-            terminal: address,
-            binding: toPublicBinding(binding),
-            messages: page.messages,
-            hasEarlier: Boolean(page.prevCursor),
-            totalLines: page.messages.length,
-          },
-          { prevCursor: page.prevCursor },
-        )
-      } catch (error) {
-        if (isMissingTranscriptError(error) && !cached?.state.messages.length) {
-          return save(emptyBindingState(address, binding))
-        }
-        return save(failedBindingState(address, binding, cached?.state, error))
-      }
+      const loaded = await loadVelaRpcState({
+        address,
+        binding,
+        fetchVelaMessages: this.fetchVelaMessages,
+        cachedState: cached?.state,
+      })
+      return save(loaded.state, { prevCursor: loaded.prevCursor })
     }
 
     const reuse =
       cached && cached.bindingKey === key && cached.reader !== undefined
+    if (!reuse) cached?.reader?.invalidatePrefetch()
     const reader = reuse
       ? cached.reader!
       : createTranscriptTailReader({
@@ -606,17 +580,7 @@ export class HerdrTranscriptService {
 
     try {
       const parsed = reuse ? await reader.tail() : await reader.open()
-      return save(
-        {
-          terminal: address,
-          binding: toPublicBinding(binding),
-          messages: parsed.messages,
-          ...pickTranscriptMeta(parsed),
-          hasEarlier: parsed.hasEarlier,
-          totalLines: parsed.totalLines,
-        },
-        { reader },
-      )
+      return save(parsedToTranscriptState(address, binding, parsed), { reader })
     } catch (error) {
       return save(failedBindingState(address, binding, cached?.state, error), {
         reader,
@@ -676,6 +640,36 @@ export class HerdrTranscriptService {
       clearTimeout(entry.pendingTimer)
       entry.pendingTimer = undefined
     }
+
+    if (binding.kind === 'file' && state.hasEarlier) {
+      this.scheduleEarlierPrefetch(address, this.prefetchDelayMs)
+    }
+  }
+
+  private scheduleEarlierPrefetch(address: string, delayMs: number): void {
+    if (this.disposed || this.paused) return
+    const entry = this.watched.get(address)
+    const cached = this.cache.get(address)
+    const reader = cached?.binding.kind === 'file' ? cached.reader : undefined
+    if (
+      !entry ||
+      !reader ||
+      !cached?.state.hasEarlier ||
+      reader.hasPrefetchedEarlier()
+    ) {
+      return
+    }
+    scheduleEarlierPrefetchTimer(entry, reader, delayMs, () => {
+      if (
+        this.disposed ||
+        this.paused ||
+        !this.watched.has(address) ||
+        this.cache.get(address)?.reader !== reader
+      ) {
+        return
+      }
+      void reader.prefetchEarlier()
+    })
   }
 
   private scheduleLocalRefresh(address: string): void {

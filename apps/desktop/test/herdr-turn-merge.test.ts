@@ -5,6 +5,10 @@ import { parseAgyTranscript } from '../src/main/herdr/parsers/agy.ts'
 import { toIndexedLines } from '../src/main/herdr/parsers/index.ts'
 import { parsePiTranscript } from '../src/main/herdr/parsers/pi.ts'
 import {
+  findReadingRow,
+  serializeReadingIds,
+} from '../src/renderer/components/conversation.tsx'
+import {
   extractRawToolArg,
   normalizeToolDisplay,
   splitCompletedBlocks,
@@ -987,5 +991,162 @@ describe('agy PascalCase tool args and tool names', () => {
       'Ran 1 command, read 1 file, edited 1 file, searched 1 time',
     )
     expect(summary.icon).toBe('terminal')
+  })
+})
+
+describe('cross-page merge anchor stability and auto-load transcript chrome', () => {
+  test('emits data-reading-ids on merged turns and resolves page-split anchor IDs via findReadingRow', () => {
+    const step1: Message = {
+      id: 'agy:s1:L1',
+      sessionId: 's1',
+      role: 'assistant',
+      text: 'Inspecting files.',
+      tools: [
+        {
+          id: 'tc-1',
+          name: 'read_file',
+          input: { Path: '/repo/a.ts' },
+          output: 'ok',
+          status: 'done',
+        },
+      ],
+      blocks: [
+        { type: 'text', text: 'Inspecting files.' },
+        { type: 'tool', id: 'tc-1' },
+      ],
+      createdAt: '2026-12-18T09:20:00.000Z',
+    }
+    const step2: Message = {
+      id: 'agy:s1:L2',
+      sessionId: 's1',
+      role: 'assistant',
+      text: 'Running checks.',
+      tools: [
+        {
+          id: 'tc-2',
+          name: 'run_command',
+          input: { CommandLine: 'bun test' },
+          output: 'pass',
+          status: 'done',
+        },
+      ],
+      blocks: [
+        { type: 'text', text: 'Running checks.' },
+        { type: 'tool', id: 'tc-2' },
+      ],
+      createdAt: '2026-12-18T09:20:03.000Z',
+    }
+    const step3: Message = {
+      id: 'agy:s1:L3',
+      sessionId: 's1',
+      role: 'assistant',
+      text: 'All checks passed.',
+      blocks: [{ type: 'text', text: 'All checks passed.' }],
+      createdAt: '2026-12-18T09:20:06.000Z',
+    }
+
+    // Trailing page before loadEarlier only contains [step2, step3] -> primary id is step2.
+    const beforeMerge = mergeHerdrAssistantTurns([step2, step3])
+    expect(beforeMerge).toHaveLength(1)
+    expect(beforeMerge[0]!.id).toBe('agy:s1:L2')
+    expect(beforeMerge[0]!.mergedMessageIds).toEqual(['agy:s1:L2', 'agy:s1:L3'])
+
+    // Prepending step1 shifts primary id to step1 while retaining step2 and step3 in mergedMessageIds.
+    const afterMerge = mergeHerdrAssistantTurns([step1, step2, step3])
+    expect(afterMerge).toHaveLength(1)
+    expect(afterMerge[0]!.id).toBe('agy:s1:L1')
+    expect(afterMerge[0]!.mergedMessageIds).toEqual([
+      'agy:s1:L1',
+      'agy:s1:L2',
+      'agy:s1:L3',
+    ])
+
+    const serialized = serializeReadingIds(afterMerge[0]!.mergedMessageIds)
+    expect(serialized).toBe('["agy:s1:L1","agy:s1:L2","agy:s1:L3"]')
+    expect(serializeReadingIds(['single'])).toBeUndefined()
+
+    const html = renderToStaticMarkup(
+      createElement(HerdrTranscriptBody, {
+        terminal: makeTerminal('agy'),
+        title: 'agy session',
+        state: {
+          terminal: 't-agy',
+          binding: {
+            kind: 'file',
+            engine: 'agy',
+            sessionId: 's1',
+            source: 'pid',
+          },
+          messages: [step1, step2, step3],
+          hasEarlier: true,
+          totalLines: 10,
+        },
+        loadingEarlier: false,
+        onLoadEarlier: async () => {},
+      }),
+    )
+
+    expect(html).toContain('data-reading-id="agy:s1:L1"')
+    expect(html).toContain(
+      'data-reading-ids="[&quot;agy:s1:L1&quot;,&quot;agy:s1:L2&quot;,&quot;agy:s1:L3&quot;]"',
+    )
+    // No manual Load earlier button in normal idle state.
+    expect(html).not.toContain('Load earlier')
+    expect(html).not.toContain('Retry loading earlier')
+
+    // Error state surfaces Retry loading earlier button cleanly.
+    const errorHtml = renderToStaticMarkup(
+      createElement(HerdrTranscriptBody, {
+        terminal: makeTerminal('agy'),
+        title: 'agy session',
+        state: {
+          terminal: 't-agy',
+          binding: {
+            kind: 'file',
+            engine: 'agy',
+            sessionId: 's1',
+            source: 'pid',
+          },
+          messages: [step2, step3],
+          hasEarlier: true,
+          totalLines: 10,
+        },
+        loadingEarlier: false,
+        loadEarlierError: 'SSH tunnel dropped',
+        onLoadEarlier: async () => {},
+      }),
+    )
+    expect(errorHtml).toContain('SSH tunnel dropped')
+    expect(errorHtml).toContain('Retry loading earlier')
+
+    // findReadingRow resolves both direct data-reading-id and fallback data-reading-ids.
+    const mergedEl = {
+      dataset: {
+        readingId: 'agy:s1:L1',
+        readingIds: serialized,
+      },
+    } as unknown as HTMLElement
+    const fakeContainer = {
+      querySelector(selector: string) {
+        return selector === '[data-reading-id="agy:s1:L1"]' ? mergedEl : null
+      },
+      querySelectorAll(selector: string) {
+        return selector === '[data-reading-ids]' ? [mergedEl] : []
+      },
+    } as unknown as ParentNode
+
+    expect(findReadingRow(fakeContainer, 'agy:s1:L1')).toEqual({
+      row: mergedEl,
+      matchedByMergedId: false,
+    })
+    expect(findReadingRow(fakeContainer, 'agy:s1:L2')).toEqual({
+      row: mergedEl,
+      matchedByMergedId: true,
+    })
+    expect(findReadingRow(fakeContainer, 'agy:s1:L3')).toEqual({
+      row: mergedEl,
+      matchedByMergedId: true,
+    })
+    expect(findReadingRow(fakeContainer, 'agy:s1:L99')).toBeNull()
   })
 })
