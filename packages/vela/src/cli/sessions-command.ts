@@ -96,9 +96,7 @@ async function runRead(
     return 1
   }
   const [inspect, page] = await Promise.all([
-    runtime.sessions
-      .inspect(command.sessionId, { includeEntries: false })
-      .catch(() => undefined),
+    runtime.sessions.inspect(command.sessionId, { includeEntries: false }),
     runtime.sessions.messages({
       sessionId: command.sessionId,
       ...(command.before !== undefined
@@ -110,19 +108,20 @@ async function runRead(
   const name = record.name?.trim() || undefined
   let title = name
   if (!title && record.leafMessageId) {
-    const activity = await runtime.sessions
-      .activity({ sessionIds: [command.sessionId], firstUserOnly: true })
-      .catch(() => [])
+    const activity = await runtime.sessions.activity({
+      sessionIds: [command.sessionId],
+      firstUserOnly: true,
+    })
     title = normalizeTitle(activity[0]?.preview)
   }
-  const model = inspect?.modelInfo?.ref || record.model || undefined
+  const model = inspect.modelInfo?.ref || record.model || undefined
   const thinkingLevel =
-    inspect?.thinkingLevel || record.thinkingLevel || undefined
+    inspect.thinkingLevel || record.thinkingLevel || undefined
   const session = {
     id: record.id,
     ...(name ? { name } : {}),
     ...(title ? { title } : {}),
-    cwd: inspect?.cwd || record.location?.cwd || '',
+    cwd: inspect.cwd || record.location?.cwd || '',
     ...(model ? { model } : {}),
     ...(thinkingLevel ? { thinkingLevel } : {}),
     createdAt: record.createdAt,

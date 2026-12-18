@@ -369,6 +369,32 @@ test('read supports --recent, --before pagination, metadata/title, missing and i
   expect(larkRead.stderr).toContain('unavailable in the CLI')
 })
 
+test('read propagates inspect and activity failures loudly instead of swallowing them', async () => {
+  const root = tempDir()
+  dirs.push(root)
+
+  const rt = await createTestRuntime([fauxText('hello reply')])
+  await seedStandaloneSession(rt, 'err-sess', root.path, ['hello prompt'])
+
+  const inspectSpy = spyOn(rt.sessions, 'inspect').mockRejectedValueOnce(
+    new Error('inspect boom'),
+  )
+  const inspectFail = await execSessions(rt, ['read', 'err-sess', '--json'])
+  inspectSpy.mockRestore()
+  expect(inspectFail.code).toBe(1)
+  expect(inspectFail.stdout).toBe('')
+  expect(inspectFail.stderr).toContain('inspect boom')
+
+  const activitySpy = spyOn(rt.sessions, 'activity').mockRejectedValueOnce(
+    new Error('activity boom'),
+  )
+  const activityFail = await execSessions(rt, ['read', 'err-sess', '--json'])
+  activitySpy.mockRestore()
+  expect(activityFail.code).toBe(1)
+  expect(activityFail.stdout).toBe('')
+  expect(activityFail.stderr).toContain('activity boom')
+})
+
 test('delete enforces --parent guard, idempotency on missing sessions, and CLI boundary', async () => {
   const root = tempDir()
   dirs.push(root)
