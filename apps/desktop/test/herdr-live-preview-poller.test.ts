@@ -346,6 +346,74 @@ describe('HerdrLivePreviewPoller', () => {
       poller.dispose()
     }
   })
+
+  test('re-arms polling cleanly if turn advances or status bounces working -> blocked -> working while readScreen is in flight', async () => {
+    const updates: HerdrLivePreviewUpdate[] = []
+    let releaseFirst:
+      | ((v: { text: string; complete: boolean }) => void)
+      | null = null
+    let rejectThird: ((e: Error) => void) | null = null
+    let calls = 0
+    const ctx = makeContext({ address: 'ssh/rearm', machine: 'ssh', turn: 1 })
+
+    const poller = new HerdrLivePreviewPoller({
+      pollIntervalMs: 12,
+      blockedSettlingTtlMs: 300,
+      readScreen: () => {
+        calls++
+        if (calls === 1) {
+          return new Promise((resolve) => {
+            releaseFirst = resolve
+          })
+        }
+        if (calls === 2) {
+          return Promise.resolve({
+            text: claudeLive('Turn 2 fresh reply'),
+            complete: true,
+          })
+        }
+        if (calls === 3) {
+          return new Promise((_resolve, reject) => {
+            rejectThird = reject
+          })
+        }
+        return Promise.resolve({
+          text: claudeLive('Resumed after approval'),
+          complete: true,
+        })
+      },
+      getContext: () => ctx,
+      onPreview: (u) => updates.push(u),
+    })
+
+    try {
+      // Path A: turn advances while call #1 is in flight -> stale result dropped, polling re-arms for turn 2!
+      poller.sync('ssh/rearm')
+      await wait(25)
+      expect(calls).toBe(1)
+      ctx.turn = 2
+      poller.sync('ssh/rearm')
+      releaseFirst!({ text: claudeLive('Stale turn 1'), complete: true })
+      await wait(35)
+      expect(calls).toBeGreaterThanOrEqual(2)
+      expect(updates.some((u) => u.text === 'Stale turn 1')).toBe(false)
+      expect(updates.some((u) => u.text === 'Turn 2 fresh reply')).toBe(true)
+
+      // Path B: working -> blocked -> working while call #3 is in flight and rejects -> polling re-arms!
+      await wait(20)
+      expect(calls).toBe(3)
+      ctx.statusState = 'blocked'
+      poller.sync('ssh/rearm')
+      ctx.statusState = 'working'
+      poller.sync('ssh/rearm')
+      rejectThird!(new Error('ssh reset'))
+      await wait(45)
+      expect(calls).toBeGreaterThanOrEqual(4)
+      expect(updates.at(-1)?.text).toBe('Resumed after approval')
+    } finally {
+      poller.dispose()
+    }
+  })
 })
 
 const tempDirs: string[] = []

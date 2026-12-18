@@ -503,7 +503,7 @@ export class HerdrTranscriptService {
         ) {
           this.ensureWatched(terminal, cached.binding, next, true)
         }
-        this.emitIfChanged(next)
+        this.emitIfChanged({ ...next, backgroundRefresh: true })
         this.livePreviewPoller?.sync(address)
       }
     } catch {

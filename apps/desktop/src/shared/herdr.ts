@@ -393,6 +393,8 @@ export type HerdrTranscriptState<TMessage = unknown> = {
   contextUsage?: HerdrContextUsage
   hasEarlier: boolean
   totalLines: number
+  /** Set when pushed from a cached-session background refresh so UI does not replay history. */
+  backgroundRefresh?: boolean
   error?: string
 }
 

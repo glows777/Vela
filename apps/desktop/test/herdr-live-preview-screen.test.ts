@@ -211,6 +211,27 @@ describe('Claude live PTY screen preview', () => {
     )
     expect(next?.text).toBe(prefix)
     expect(next?.tail?.endsWith('🌿 grows')).toBe(true)
+
+    // Poll 1 under cap (200B, tail === undefined) -> Poll 2 jumps over 16 KiB -> freezes at 16 KiB, NOT 200B.
+    const small = extractHerdrLivePreview(
+      'claude',
+      claudeScreen(`● ${'a'.repeat(200)}`),
+    )
+    expect(small?.text.length).toBe(200)
+    expect(small?.tail).toBeUndefined()
+    const crossed = extractHerdrLivePreview(
+      'claude',
+      claudeScreen(`● ${'a'.repeat(17_000)}`),
+      small,
+    )
+    expect(crossed?.text.length).toBe(LIVE_PREVIEW_MAX_BYTES)
+    expect(crossed?.tail?.length).toBe(LIVE_PREVIEW_MAX_BYTES)
+    const afterCrossed = extractHerdrLivePreview(
+      'claude',
+      claudeScreen(`● ${'a'.repeat(17_500)}`),
+      crossed,
+    )
+    expect(afterCrossed?.text.length).toBe(LIVE_PREVIEW_MAX_BYTES)
   })
 
   test('preserves paragraphs, indentation, ⏺ marker, CRLF, and multiline drafts', () => {
@@ -478,6 +499,28 @@ describe('previewMatchesCommittedMessage', () => {
     ).toBe(true)
     expect(previewMatchesCommittedMessage('OK', '**OK**!')).toBe(true)
     expect(previewMatchesCommittedMessage('你好', '你好世界')).toBe(true)
+    // Fenced code blocks with language info strings stripped in PTY
+    for (const lang of ['typescript', 'bash', 'python', 'json']) {
+      expect(
+        previewMatchesCommittedMessage(
+          'Here is code:\nconst x = 1\nDone',
+          `Here is code:\n\`\`\`${lang}\nconst x = 1\n\`\`\`\nDone and verified.`,
+        ),
+      ).toBe(true)
+    }
+    // Inline links followed by URL-initial letters ('h' in here / 's' in shows)
+    expect(
+      previewMatchesCommittedMessage(
+        'See the docs here for deploy steps',
+        'See [the docs](https://docs.example.com/guide/deploy) here for deploy steps and more.',
+      ),
+    ).toBe(true)
+    expect(
+      previewMatchesCommittedMessage(
+        'Check file shows errors',
+        'Check [file](src/foo.ts) shows errors clearly.',
+      ),
+    ).toBe(true)
   })
 
   test('rejects shorter partial commits, word splits, and unrelated replies', () => {

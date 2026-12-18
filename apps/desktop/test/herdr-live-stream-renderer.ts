@@ -943,6 +943,124 @@ export async function verifyHerdrLiveStream(
       return text.length >= expectedLen - 5
     }, agyBurst3.trim().length)
     expect(await page.locator('[data-revealing="true"]').count()).toBe(0)
+
+    // 8. Cached A -> B -> A backgroundRefresh snaps at 0ms (no replay), AND rAF restarts cleanly
+    //    when a new live preview chunk arrives in the exact same frame a prior chunk finishes!
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await page
+      .getByRole('button', { name: /Claude Stream/ })
+      .first()
+      .click()
+    await page.waitForFunction(() =>
+      Boolean(document.querySelector('[data-reading-id="c-a3-tool"]')),
+    )
+    const bgReply =
+      'Background turn finished while viewing another tab must appear at 0ms without replaying. '.repeat(
+        6,
+      )
+    await page.evaluate(
+      ({ earlierMsg, claudeHistoryMsg, bgReply }) => {
+        window.__liveStreamTest!.emitTranscript({
+          terminal: 't-claude',
+          binding: {
+            kind: 'file',
+            engine: 'claude',
+            sessionId: 'sess-claude',
+            source: 'label',
+          },
+          messages: [
+            earlierMsg,
+            claudeHistoryMsg,
+            {
+              id: 'c-bg-u',
+              sessionId: 'sess-claude',
+              role: 'user',
+              text: 'Background prompt',
+              createdAt: '2026-12-18T12:03:00.000Z',
+            },
+            {
+              id: 'c-bg-a',
+              sessionId: 'sess-claude',
+              role: 'assistant',
+              text: bgReply,
+              createdAt: '2026-12-18T12:03:02.000Z',
+            },
+          ],
+          hasEarlier: false,
+          totalLines: 26,
+          backgroundRefresh: true,
+        })
+      },
+      { earlierMsg, claudeHistoryMsg, bgReply },
+    )
+    await page.waitForFunction(
+      (expectedLen) =>
+        (document.querySelector(
+          '[data-reading-id="c-bg-a"] [data-reading-text]',
+        )?.textContent?.length ?? 0) >=
+        expectedLen - 5,
+      bgReply.trim().length,
+    )
+    expect(await page.locator('[data-revealing="true"]').count()).toBe(0)
+
+    // Ensure bottom-follow is active on `t-claude` before testing rAF same-frame restart.
+    const jumpBtn = page.getByRole('button', { name: 'Jump to bottom' })
+    if (await jumpBtn.isVisible().catch(() => false)) {
+      await jumpBtn.click()
+    } else {
+      await page.evaluate(() => {
+        const scroller = document.querySelector(
+          'section[aria-label^="Transcript for"]',
+        )
+        if (scroller) {
+          scroller.scrollTop = scroller.scrollHeight
+          scroller.dispatchEvent(new Event('scroll'))
+        }
+      })
+    }
+
+    // Same-frame done + new chunk rAF restart check: chunk1 finishes in 1 frame, chunk2 pushes
+    // inside the very same rAF tick -> must NOT freeze!
+    await page.evaluate(() => {
+      const api = window.__liveStreamTest!
+      const origRaf = window.requestAnimationFrame.bind(window)
+      let injected = false
+      window.requestAnimationFrame = (cb) =>
+        origRaf((ts) => {
+          cb(ts + 50)
+          if (!injected) {
+            injected = true
+            api.emitLivePreview({
+              terminal: 't-claude',
+              engine: 'claude',
+              text: 'Short burst followed immediately by a batched continuation chunk that must finish cleanly!',
+              phase: 'streaming',
+              baseTotalLines: 26,
+              baseLastMessageId: 'c-bg-a',
+              turn: 4,
+              updatedAt: Date.now(),
+            })
+            window.requestAnimationFrame = origRaf
+          }
+        })
+      api.emitLivePreview({
+        terminal: 't-claude',
+        engine: 'claude',
+        text: 'Short burst',
+        phase: 'streaming',
+        baseTotalLines: 26,
+        baseLastMessageId: 'c-bg-a',
+        turn: 4,
+        updatedAt: Date.now(),
+      })
+    })
+    await page.waitForFunction(() =>
+      document
+        .querySelector('[data-live-preview="true"]')
+        ?.textContent?.includes(
+          'batched continuation chunk that must finish cleanly!',
+        ),
+    )
   } finally {
     await page.emulateMedia({ reducedMotion: 'no-preference' })
   }

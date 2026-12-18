@@ -133,6 +133,8 @@ export type HerdrTranscriptController = {
   livePreview: HerdrLivePreview | null
   loading: boolean
   loadingEarlier: boolean
+  revalidating: boolean
+  silentSyncSeq: number
   loadEarlierError: string | null
   loadEarlier: () => Promise<void>
   listCandidates: () => Promise<HerdrTranscriptCandidate[]>
@@ -203,6 +205,8 @@ export function useHerdrTranscript(
   const [livePreview, setLivePreview] = useState<HerdrLivePreview | null>(null)
   const [loading, setLoading] = useState(shouldLoad)
   const [loadingEarlier, setLoadingEarlier] = useState(false)
+  const [revalidating, setRevalidating] = useState(false)
+  const [silentSyncSeq, setSilentSyncSeq] = useState(0)
   const [loadEarlierError, setLoadEarlierError] = useState<string | null>(null)
   const [trackedKey, setTrackedKey] = useState(
     `${terminal.address}:${shouldLoad}`,
@@ -217,6 +221,8 @@ export function useHerdrTranscript(
     setLivePreview(null)
     setLoading(shouldLoad)
     setLoadingEarlier(false)
+    setRevalidating(false)
+    setSilentSyncSeq((n) => n + 1)
     setLoadEarlierError(null)
     loadEarlierGenRef.current += 1
     loadingEarlierRef.current = false
@@ -227,6 +233,7 @@ export function useHerdrTranscript(
       setState(null)
       setLivePreview(null)
       setLoading(false)
+      setRevalidating(false)
       return
     }
     let cancelled = false
@@ -235,6 +242,7 @@ export function useHerdrTranscript(
     setLoading(true)
     const unsubscribe = vela.herdr.onTranscriptUpdate((next) => {
       if (!cancelled && next.terminal === terminal.address) {
+        if (next.backgroundRefresh) setSilentSyncSeq((n) => n + 1)
         setState(next)
       }
     })
@@ -243,17 +251,20 @@ export function useHerdrTranscript(
         setLivePreview(next.text ? next : null)
       }
     })
-    const fetchWatched = () =>
+    const fetchWatched = (silent = false) =>
       vela.herdr
         .getTranscript(terminal.address, true)
         .then((next) => {
-          if (!cancelled) setState(next)
+          if (!cancelled) {
+            if (silent) setSilentSyncSeq((n) => n + 1)
+            setState(next)
+          }
         })
         .catch(() => {
           if (!cancelled) setState(null)
         })
 
-    void fetchWatched().finally(() => {
+    void fetchWatched(true).finally(() => {
       if (!cancelled) setLoading(false)
     })
 
@@ -263,7 +274,10 @@ export function useHerdrTranscript(
         wasHidden = true
       } else if (document.visibilityState === 'visible' && wasHidden) {
         wasHidden = false
-        void fetchWatched()
+        setRevalidating(true)
+        void fetchWatched(true).finally(() => {
+          if (!cancelled) setRevalidating(false)
+        })
       }
     }
     if (typeof document !== 'undefined') {
@@ -294,6 +308,7 @@ export function useHerdrTranscript(
       if (next.error) {
         setLoadEarlierError(next.error)
       } else {
+        setSilentSyncSeq((n) => n + 1)
         setState(next)
       }
     } catch (cause) {
@@ -320,6 +335,7 @@ export function useHerdrTranscript(
         sessionId,
         path,
       )
+      setSilentSyncSeq((n) => n + 1)
       setState(next)
     },
     [terminal.address],
@@ -330,6 +346,8 @@ export function useHerdrTranscript(
     livePreview,
     loading,
     loadingEarlier,
+    revalidating,
+    silentSyncSeq,
     loadEarlierError,
     loadEarlier,
     listCandidates,
@@ -343,6 +361,8 @@ export function HerdrTranscriptBody({
   state,
   livePreview = null,
   loading = false,
+  revalidating = false,
+  silentSyncSeq = 0,
   optimisticMessages,
   optimisticAttachments,
   loadingEarlier,
@@ -356,6 +376,8 @@ export function HerdrTranscriptBody({
   state: HerdrTranscriptState<Message>
   livePreview?: HerdrLivePreview | null
   loading?: boolean
+  revalidating?: boolean
+  silentSyncSeq?: number
   optimisticMessages?: readonly Message[]
   optimisticAttachments?: ReadonlyMap<string, readonly HerdrMessageAttachment[]>
   loadingEarlier: boolean
@@ -485,10 +507,12 @@ export function HerdrTranscriptBody({
     sessionKey: terminal.address,
     loading,
     loadingEarlier,
+    revalidating,
+    silentSyncSeq,
     committedMessageId: trailing.committedMessageId,
     committedText: trailing.committedText,
     livePreviewText: livePreview?.text ?? null,
-    following,
+    following: following || !canScroll,
     containerRef: transcriptWrapRef,
   })
   const liveRunId = `herdr:${terminal.address}:turn:${livePreview?.turn ?? terminal.turn}`

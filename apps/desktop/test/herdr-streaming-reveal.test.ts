@@ -26,6 +26,12 @@ describe('safeRevealBoundary & Markdown safety', () => {
     expect(accented.slice(0, safeRevealBoundary(accented, 4))).toBe(
       'cafe\u0301',
     )
+
+    // Skin-tone modifier and regional indicator flag pairs stay intact
+    const waved = 'Hi 👋🏽!'
+    expect(waved.slice(0, safeRevealBoundary(waved, 5))).toBe('Hi 👋🏽')
+    const flag = 'Go 🇺🇸!'
+    expect(flag.slice(0, safeRevealBoundary(flag, 5))).toBe('Go 🇺🇸')
   })
 
   test('skips past complete inline markdown link URLs without hanging on unclosed links', () => {
@@ -65,6 +71,46 @@ describe('computeMarkdownPrefixHandoff & reconcileLivePreview', () => {
       'Here is **bold** text, `code`, and [our docs](https://example.com/guide)',
     )
     expect(committedMd.slice(offset)).toBe(', plus final details.')
+
+    // Fenced code blocks with >=4-char language info strings (typescript, bash, python, json)
+    for (const lang of ['typescript', 'bash', 'python', 'json']) {
+      const plainCode = 'Here is code:\nconst value = 42\nNext step'
+      const mdCode = `Here is code:\n\`\`\`${lang}\nconst value = 42\n\`\`\`\nNext step is verification.`
+      const codeOffset = computeMarkdownPrefixHandoff(plainCode, mdCode)
+      expect(codeOffset).toBeGreaterThan(plainCode.length)
+      expect(mdCode.slice(codeOffset)).toBe(' is verification.')
+      expect(reconcileLivePreview(plainCode, mdCode)).toBeNull()
+    }
+
+    // Inline Markdown links followed by URL-initial letters ('h' in here, 's' in shows)
+    const linkPlain = 'See the docs here for deployment'
+    const linkMd =
+      'See [the docs](https://docs.example.com/guide/deploy) here for deployment and logs.'
+    const linkOffset = computeMarkdownPrefixHandoff(linkPlain, linkMd)
+    expect(linkMd.slice(0, linkOffset)).toBe(
+      'See [the docs](https://docs.example.com/guide/deploy) here for deployment',
+    )
+    expect(linkMd.slice(linkOffset)).toBe(' and logs.')
+    expect(reconcileLivePreview(linkPlain, linkMd)).toBeNull()
+
+    const relPlain = 'Check file shows the fix'
+    const relMd = 'Check [file](src/foo.ts) shows the fix cleanly.'
+    const relOffset = computeMarkdownPrefixHandoff(relPlain, relMd)
+    expect(relMd.slice(0, relOffset)).toBe(
+      'Check [file](src/foo.ts) shows the fix',
+    )
+
+    // Ending right on link label snaps past closing `](url)` cleanly
+    const labelEndOffset = computeMarkdownPrefixHandoff(
+      'See the docs',
+      'See [the docs](https://docs.example.com/guide/deploy) here.',
+    )
+    expect(
+      'See [the docs](https://docs.example.com/guide/deploy) here.'.slice(
+        0,
+        labelEndOffset,
+      ),
+    ).toBe('See [the docs](https://docs.example.com/guide/deploy)')
   })
 
   test('returns 0 when committed message does not share the revealed prefix', () => {
@@ -341,26 +387,99 @@ describe('HerdrStreamingRevealState guardrails & Layer 1 -> Layer 2 handoff', ()
     expect(selected.isAnimating).toBe(false)
     expect(selected.committedVisibleText).toBe(freshText)
 
-    // Hidden window snaps and suppresses replay when returning visible after background commit
+    // Hidden window snaps and suppresses replay EVEN when `hidden: false` renders synchronously
+    // with the old committedMessageId BEFORE async `fetchWatched()` resolves!
     const s4 = new HerdrStreamingRevealState()
     s4.sync({
       sessionKey: 't1',
-      committedMessageId: null,
-      committedText: '',
+      committedMessageId: 'm-old',
+      committedText: 'Earlier reply',
       livePreviewText: null,
       following: true,
     })
     s4.markHidden()
+    const syncVisible = s4.sync({
+      sessionKey: 't1',
+      committedMessageId: 'm-old',
+      committedText: 'Earlier reply',
+      livePreviewText: null,
+      following: true,
+      revalidating: true,
+      hidden: false,
+    })
+    expect(syncVisible.isAnimating).toBe(false)
     const resumed = s4.sync({
       sessionKey: 't1',
       committedMessageId: 'm-bg',
       committedText: freshText,
       livePreviewText: null,
       following: true,
+      revalidating: false,
+      silentSyncSeq: 1,
       hidden: false,
     })
     expect(resumed.isAnimating).toBe(false)
     expect(resumed.committedVisibleText).toBe(freshText)
+
+    // Same hidden -> visible race even without `revalidating`/`silentSyncSeq` (pure state machine!)
+    const s5 = new HerdrStreamingRevealState()
+    s5.sync({
+      sessionKey: 't1',
+      committedMessageId: 'm-old',
+      committedText: 'Earlier reply',
+      livePreviewText: null,
+      following: true,
+    })
+    s5.markHidden()
+    s5.sync({
+      sessionKey: 't1',
+      committedMessageId: 'm-old',
+      committedText: 'Earlier reply',
+      livePreviewText: null,
+      following: true,
+      hidden: false,
+    })
+    const delayedBg = s5.sync({
+      sessionKey: 't1',
+      committedMessageId: 'm-bg-2',
+      committedText: freshText,
+      livePreviewText: null,
+      following: true,
+      hidden: false,
+    })
+    expect(delayedBg.isAnimating).toBe(false)
+    expect(delayedBg.committedVisibleText).toBe(freshText)
+
+    // Cached A -> B -> A session switch: stale cache resolves, backgroundRefresh bumps silentSyncSeq -> 0ms snap;
+    // subsequent genuinely live Turn 3 still animates smoothly!
+    const s6 = new HerdrStreamingRevealState()
+    s6.sync({
+      sessionKey: 't-A',
+      committedMessageId: 'a-1',
+      committedText: 'Turn 1 cached',
+      livePreviewText: null,
+      following: true,
+      silentSyncSeq: 1,
+    })
+    const bgRefresh = s6.sync({
+      sessionKey: 't-A',
+      committedMessageId: 'a-2',
+      committedText: freshText,
+      livePreviewText: null,
+      following: true,
+      silentSyncSeq: 2,
+    })
+    expect(bgRefresh.isAnimating).toBe(false)
+    expect(bgRefresh.committedVisibleText).toBe(freshText)
+    const liveTurn3 = s6.sync({
+      sessionKey: 't-A',
+      committedMessageId: 'a-3',
+      committedText: `${freshText} Live turn 3!`,
+      livePreviewText: null,
+      following: true,
+      silentSyncSeq: 2,
+    })
+    expect(liveTurn3.isAnimating).toBe(true)
   })
 
   test('useHerdrStreamingReveal renders cleanly in SSR with 0ms initial history snap', () => {

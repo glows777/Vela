@@ -1,7 +1,7 @@
 /**
  * Layer 2 React hook: 60fps adaptive frontend reveal pacer + seamless Layer 1 -> Layer 2 handoff.
- * Wraps `HerdrStreamingRevealState` with `rAF`, `matchMedia(prefers-reduced-motion)`,
- * `selectionchange`, and `visibilitychange` listeners.
+ * Wraps `HerdrStreamingRevealState` with `rAF` (restart-safe on batched `done: true` + new chunk),
+ * `matchMedia(prefers-reduced-motion)`, `selectionchange`, and `visibilitychange` listeners.
  */
 
 import { type RefObject, useEffect, useRef, useState } from 'react'
@@ -29,6 +29,8 @@ export type StreamingRevealInput = {
   sessionKey: string
   loading?: boolean
   loadingEarlier?: boolean
+  revalidating?: boolean
+  silentSyncSeq?: number
   committedMessageId: string | null
   committedText: string
   livePreviewText: string | null
@@ -70,6 +72,7 @@ export function useHerdrStreamingReveal(
   )
   const machineRef = useRef<HerdrStreamingRevealState | null>(null)
   if (!machineRef.current) machineRef.current = new HerdrStreamingRevealState()
+  const rafIdRef = useRef(0)
 
   useEffect(() => {
     if (
@@ -108,14 +111,21 @@ export function useHerdrStreamingReveal(
     hidden,
   })
 
+  // Ensure rAF stays active whenever animating, including when a new chunk batches with `done: true`.
   useEffect(() => {
-    if (!output.isAnimating || typeof requestAnimationFrame !== 'function')
+    if (!output.isAnimating || typeof requestAnimationFrame !== 'function') {
+      if (rafIdRef.current !== 0) {
+        cancelAnimationFrame(rafIdRef.current)
+        rafIdRef.current = 0
+      }
       return
+    }
+    if (rafIdRef.current !== 0) return
     const machine = machineRef.current!
-    let rafId = 0
     let lastTs = performance.now()
     let lastCommit = lastTs
     const frame = (now: number) => {
+      rafIdRef.current = 0
       const dt = now - lastTs
       lastTs = now
       const { done } = machine.step(dt)
@@ -123,11 +133,20 @@ export function useHerdrStreamingReveal(
         lastCommit = now
         setTick((t) => (t + 1) & 0x3fffffff)
       }
-      if (!done) rafId = requestAnimationFrame(frame)
+      if (!done) rafIdRef.current = requestAnimationFrame(frame)
     }
-    rafId = requestAnimationFrame(frame)
-    return () => cancelAnimationFrame(rafId)
-  }, [output.isAnimating])
+    rafIdRef.current = requestAnimationFrame(frame)
+  })
+
+  useEffect(
+    () => () => {
+      if (rafIdRef.current !== 0) {
+        cancelAnimationFrame(rafIdRef.current)
+        rafIdRef.current = 0
+      }
+    },
+    [],
+  )
 
   return output
 }

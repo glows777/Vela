@@ -286,7 +286,12 @@ export class HerdrLivePreviewPoller {
       res = await this.opts.readScreen(address)
     } catch {
       e.inFlight = false
-      if (this.isStale(address, e, gen)) return
+      if (this.isStale(address, e, gen)) {
+        if (!this.disposed && !this.paused && this.entries.get(address) === e) {
+          this.sync(address)
+        }
+        return
+      }
       const maxBackoff = Math.max(50, this.opts.maxBackoffMs ?? 2000)
       this.schedule(
         address,
@@ -296,7 +301,12 @@ export class HerdrLivePreviewPoller {
       return
     }
     e.inFlight = false
-    if (this.isStale(address, e, gen)) return
+    if (this.isStale(address, e, gen)) {
+      if (!this.disposed && !this.paused && this.entries.get(address) === e) {
+        this.sync(address)
+      }
+      return
+    }
     e.errors = 0
     const ctx = this.opts.getContext(address)
     if (!ctx || !this.canPoll(ctx)) {

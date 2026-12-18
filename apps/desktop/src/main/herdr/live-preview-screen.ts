@@ -5,6 +5,9 @@
  */
 
 import { normalizeHerdrEngine } from '../../shared/herdr.ts'
+import { previewMatchesCommittedMessage } from '../../shared/herdr-live-match.ts'
+
+export { previewMatchesCommittedMessage }
 
 export const LIVE_PREVIEW_MAX_BYTES = 16 * 1024
 
@@ -57,8 +60,6 @@ const WIDE_RANGES: readonly [number, number][] = [
   [0x1f300, 0x1faff],
   [0x20000, 0x3fffd],
 ]
-const MD_LINK_RE = /\[([^\]]+)\]\([^)]+\)/g
-const NON_ALNUM_RE = /[^\p{L}\p{N}]/gu
 const encoder = new TextEncoder()
 
 /** Returns true when `engine` has a verified fail-closed Layer 1 PTY extractor. */
@@ -75,12 +76,6 @@ const plainLines = (s: string) =>
     .split(/\r?\n/)
     .map((l) => l.trimEnd())
 const collapseWs = (s: string) => s.replace(/\s+/g, ' ').trim()
-const normalizeAlnum = (s: string) =>
-  s
-    .replace(MD_LINK_RE, '$1')
-    .normalize('NFKC')
-    .toLowerCase()
-    .replace(NON_ALNUM_RE, '')
 
 function lastIdx<T>(items: readonly T[], fn: (v: T, i: number) => boolean) {
   for (let i = items.length - 1; i >= 0; i--) if (fn(items[i]!, i)) return i
@@ -222,7 +217,10 @@ function extractClaudeSnapshot(
     return { text }
   }
   return {
-    text: prev?.text ?? truncatePreviewUtf8(text, maxBytes),
+    text:
+      prev?.tail !== undefined
+        ? prev.text
+        : truncatePreviewUtf8(text, maxBytes),
     tail: sliceTailSafe(text, maxBytes),
   }
 }
@@ -386,31 +384,4 @@ export function extractHerdrLivePreview(
     return extractClaudeSnapshot(screen, previous, maxBytes)
   if (norm === 'codex') return extractCodexSnapshot(screen, options, maxBytes)
   return null
-}
-
-/**
- * Returns true once committed JSONL assistant text has caught up to (or surpassed) the Layer 1
- * plain-text preview, accounting for TUI wrap/markdown stripping so Layer 1 retires cleanly.
- */
-export function previewMatchesCommittedMessage(
-  previewText: string,
-  lastAssistantText: string | null | undefined,
-): boolean {
-  if (!previewText || !lastAssistantText) return false
-  const wsP = collapseWs(previewText.normalize('NFKC'))
-  const wsC = collapseWs(lastAssistantText.normalize('NFKC'))
-  if (!wsP || !wsC) return false
-  if (wsC === wsP) return true
-  const next = wsC[wsP.length]
-  if (
-    wsC.startsWith(wsP) &&
-    !(next && /[A-Za-z0-9_]$/.test(wsP) && /[A-Za-z0-9_]/.test(next))
-  ) {
-    return true
-  }
-  const aP = normalizeAlnum(previewText)
-  const aC = normalizeAlnum(lastAssistantText)
-  if (!aP || !aC) return false
-  if (aC === aP || (aP.length >= 6 && aC.startsWith(aP))) return true
-  return aP.length >= 24 && aC.includes(aP)
 }
