@@ -334,6 +334,7 @@ describe('Pack A StatusMark 6-state taxonomy (4A)', () => {
     expect(thinkBtn).toContain('data-agent-icon="claude"')
     expect(thinkBtn).toContain('data-status-mark="thinking"')
     expect(thinkBtn).toContain('text-live-dot')
+    expect(thinkBtn).toContain('>Claude Code, Thinking<')
     expect(thinkBtn.indexOf('data-agent-icon="claude"')).toBeLessThan(
       thinkBtn.indexOf('>Think row<'),
     )
@@ -346,6 +347,7 @@ describe('Pack A StatusMark 6-state taxonomy (4A)', () => {
     expect(workBtn).toContain('data-agent-icon="agy"')
     expect(workBtn).toContain('data-status-mark="working"')
     expect(workBtn).toContain('text-live-dot')
+    expect(workBtn).toContain('>Antigravity, Working<')
     expect(workBtn).not.toContain('text-teal')
     expect(workBtn).not.toContain('bg-teal')
     expect(workBtn.indexOf('data-agent-icon="agy"')).toBeLessThan(
@@ -360,12 +362,17 @@ describe('Pack A StatusMark 6-state taxonomy (4A)', () => {
     expect(blockBtn).toContain('data-agent-icon="codex"')
     expect(blockBtn).toContain('data-status-mark="blocked"')
     expect(blockBtn).toContain('text-accent')
+    expect(blockBtn).toContain(
+      'group-aria-[current=page]/nav-row:text-accent-ink',
+    )
+    expect(blockBtn).toContain('>Codex, Needs attention<')
 
     const unreadBtn = buttonOf('Unread done row')
     expect(unreadBtn).toContain('data-agent-status="done"')
     expect(unreadBtn).toContain('data-agent-icon="pi"')
     expect(unreadBtn).toContain('data-status-mark="done"')
     expect(unreadBtn).toContain('text-live-dot')
+    expect(unreadBtn).toContain('>pi, Unread<')
     expect(unreadBtn).not.toContain('text-teal')
     expect(unreadBtn).not.toContain('bg-teal')
 
@@ -374,6 +381,7 @@ describe('Pack A StatusMark 6-state taxonomy (4A)', () => {
     expect(seenBtn).toContain('aria-current="page"')
     expect(seenBtn).toContain('data-agent-status="idle"')
     expect(seenBtn).toContain('data-agent-icon="vela"')
+    expect(seenBtn).toContain('>Vela<')
     expect(seenBtn).not.toContain('data-status-mark')
 
     // Unknown AI engine falls back cleanly to a left shell icon and omits status mark when idle.

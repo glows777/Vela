@@ -53,6 +53,8 @@ export const agentSidebarStyles = {
     'relative z-[1] flex-none font-mono text-[10.5px] text-subtle group-aria-[current=page]/nav-row:text-on-nav-selected-hint',
   engineIcon: 'relative z-[1] flex-none',
   statusMark: 'relative z-[1] flex-none',
+  statusMarkBlocked:
+    'relative z-[1] flex-none group-aria-[current=page]/nav-row:text-accent-ink',
   bucketBtn:
     'flex items-center gap-[6px] w-full min-h-[26px] mt-[8px] px-[6px] border-0 rounded-[8px] bg-transparent text-subtle text-[11.5px] font-medium text-left cursor-default hover:bg-sidebar-hover hover:text-ink [transition:background-color_120ms_var(--vela-ease-standard)]',
   bucketCount: 'ml-auto font-mono text-[10.5px] tabular-nums text-subtle',

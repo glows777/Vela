@@ -313,15 +313,22 @@ export function applyTerminalEvent(
   const qualifyRecord = (
     record: HerdrTerminal | null,
   ): HerdrTerminal | null => {
-    if (!record || !machine || record.address.includes('/')) return record
+    if (!record?.address) return null
+    if (!machine || record.address.includes('/')) return record
     const qualified = `${machine}/${record.address}`
+    const parent =
+      record.parent && !record.parent.includes('/')
+        ? `${machine}/${record.parent}`
+        : record.parent
     return {
       ...record,
       address: qualified,
       machine: terminalMachineOf(qualified),
+      parent,
     }
   }
-  const address = event.terminal ? qualifyAddress(event.terminal) : undefined
+  const rawTerminal = event.terminal?.trim()
+  const address = rawTerminal ? qualifyAddress(rawTerminal) : undefined
   switch (event.type) {
     case 'created':
     case 'restarted': {

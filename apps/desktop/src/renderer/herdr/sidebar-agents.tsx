@@ -83,6 +83,13 @@ const chevronIcon = (open: boolean) => (
   />
 )
 
+const STATUS_MARK_SR_LABEL: Readonly<Record<HerdrSidebarStatusMark, string>> = {
+  thinking: 'Thinking',
+  working: 'Working',
+  blocked: 'Needs attention',
+  done: 'Unread',
+}
+
 function renderAgentStatusMark(statusMark: HerdrSidebarStatusMark | null) {
   if (!statusMark) return null
   if (statusMark === 'thinking') {
@@ -100,7 +107,9 @@ function renderAgentStatusMark(statusMark: HerdrSidebarStatusMark | null) {
       state={statusMark}
       size={13}
       tone={statusMark === 'blocked' ? 'accent' : 'live'}
-      className={styles.statusMark}
+      className={
+        statusMark === 'blocked' ? styles.statusMarkBlocked : styles.statusMark
+      }
     />
   )
 }
@@ -304,7 +313,9 @@ export function SidebarAgents(props: {
           <span className={styles.agentTitle}>{item.title}</span>
           {isAgent && (
             <span className={sidebarStyles.srOnly}>
-              {engineLabel ?? item.engineTag}
+              {item.statusMark
+                ? `${engineLabel ?? item.engineTag}, ${STATUS_MARK_SR_LABEL[item.statusMark]}`
+                : (engineLabel ?? item.engineTag)}
             </span>
           )}
           {item.pinned && (

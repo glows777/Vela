@@ -9,10 +9,7 @@ import {
   FRAME_FOCUS,
   FRAME_RESIZE,
 } from '../src/main/herdr/framing.ts'
-import {
-  applyTerminalEvent,
-  normalizeTerminal,
-} from '../src/main/herdr/model.ts'
+import { applyTerminalEvent } from '../src/main/herdr/model.ts'
 import {
   HERDR_APP_DOC,
   type HerdrAttachHandle,
@@ -607,13 +604,14 @@ describe('HerdrClient', () => {
   test('applyTerminalEvent qualifies unqualified remote terminal addresses when event.machine is set', () => {
     const terminals = new Map<string, HerdrTerminal>()
 
-    // 1. Remote `created` with unqualified record.address qualifies both address and machine.
+    // 1. Remote `created` with unqualified record.address qualifies address, machine, and bare parent.
     expect(
       applyTerminalEvent(terminals, {
         type: 'created',
         machine: 'box',
         terminal: 't7',
         data: makeTerminalRecord('t7', {
+          parent: 't3',
           status: { state: 'idle', app: 'claude' },
         }),
       }),
@@ -621,6 +619,19 @@ describe('HerdrClient', () => {
     expect(terminals.has('t7')).toBe(false)
     expect(terminals.get('box/t7')?.address).toBe('box/t7')
     expect(terminals.get('box/t7')?.machine).toBe('box')
+    expect(terminals.get('box/t7')?.parent).toBe('box/t3')
+
+    // Empty record.address must be rejected instead of producing `'box/'`.
+    expect(
+      applyTerminalEvent(terminals, {
+        type: 'created',
+        machine: 'box',
+        terminal: '',
+        data: makeTerminalRecord(''),
+      }),
+    ).toBe(false)
+    expect(terminals.has('box/')).toBe(false)
+    expect(terminals.has('')).toBe(false)
 
     // 2. Remote `status`, `turn`, `title`, and `labels` events with unqualified `terminal: 't7'` update `box/t7`.
     expect(
@@ -692,9 +703,17 @@ describe('HerdrClient', () => {
     expect(terminals.get('box/t7')?.pid).toBe(888)
     expect(terminals.get('box/t7')?.machine).toBe('box')
 
-    // Already-qualified remote address stays single-prefixed.
-    const preQualified = normalizeTerminal(makeTerminalRecord('box/t8'))!
-    terminals.set(preQualified.address, preQualified)
+    // Already-qualified remote address stays single-prefixed and preserves a bare local cross-machine parent.
+    expect(
+      applyTerminalEvent(terminals, {
+        type: 'created',
+        machine: 'box',
+        terminal: 'box/t8',
+        data: makeTerminalRecord('box/t8', { parent: 't1' }),
+      }),
+    ).toBe(true)
+    expect(terminals.get('box/t8')?.machine).toBe('box')
+    expect(terminals.get('box/t8')?.parent).toBe('t1')
     expect(
       applyTerminalEvent(terminals, {
         type: 'title',
