@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added backend catalog discovery, terminal screen parsers, write-gated control service, IPC bridge (`getModelControl` / `applyModelChange`), and transcript `effort` / `permissionMode` metadata extraction for native GUI Model, Reasoning Effort, and Mode switching on live Herdr agents (`claude`, `agy`, `pi`, and `codex`).
+
 ## [0.14.3] - 2026-12-18
 
 ### Added
