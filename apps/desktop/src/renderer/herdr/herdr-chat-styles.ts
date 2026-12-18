@@ -34,7 +34,11 @@ export const chatStyles = {
   bgTaskMsg: 'text-[11px] text-muted truncate',
   toggleBtn:
     'inline-flex items-center gap-1.5 h-[28px] px-2 @[420px]:px-2.5 border border-transparent rounded-[var(--vela-radius-md)] bg-transparent text-muted text-[length:var(--vela-text-xs)] font-medium hover:bg-menu-hover hover:text-ink data-[active=true]:bg-nav-selected data-[active=true]:text-on-nav-selected',
-  toggleLabel: 'sr-only @[420px]:not-sr-only',
+  toggleLabel: 'sr-only @[520px]:not-sr-only',
+  paneSwitcher:
+    'inline-flex items-center gap-[2px] flex-none m-0 min-w-0 h-[26px] p-[2px] rounded-[var(--vela-radius-md)] border border-hairline bg-fill-quiet',
+  paneBtn:
+    'inline-flex items-center justify-center min-w-[20px] @[420px]:min-w-[22px] h-[20px] px-1 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-muted font-mono text-[11px] font-medium tabular-nums leading-none cursor-default hover:text-ink hover:bg-menu-hover data-[active=true]:bg-paper data-[active=true]:text-ink data-[active=true]:font-semibold data-[active=true]:shadow-tab [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)]',
   bannerSlot:
     'flex-none w-full px-[max(24px,calc((100%-var(--vela-chat-max))/2))] pb-2',
   stageWrap: 'flex flex-1 flex-col min-h-0 min-w-0',

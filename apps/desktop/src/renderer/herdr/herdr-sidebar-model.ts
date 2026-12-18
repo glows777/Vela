@@ -7,7 +7,7 @@
 import {
   HERDR_PINNED_LABEL,
   HERDR_SEEN_LABEL,
-  type HerdrAppDoc,
+  HERDR_SPACE_LABEL,
   type HerdrMachine,
   type HerdrSnapshot,
   type HerdrSpace,
@@ -15,12 +15,21 @@ import {
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
 import {
+  buildTabSiblingMap,
+  type HerdrTabMembership,
+  herdrTabPanesForTerminal,
+  indexHerdrDocSpaces,
+  resolveSpaceTabMembership,
+} from './herdr-tab-panes.ts'
+import {
   classifyHerdrTerminal,
   type HerdrTerminalKind,
   herdrProcessRuntimeTag,
   herdrTerminalTitle,
   pathBasename,
 } from './view-helpers.ts'
+
+export { herdrTabPanesForTerminal }
 
 export type HerdrAgentTone = 'waiting' | 'running' | 'unread' | 'idle'
 
@@ -32,11 +41,15 @@ export type HerdrSidebarItem = {
   tone: HerdrAgentTone
   pinned: boolean
   depth: 0 | 1
+  tabKey?: string
+  paneDepth: 0 | 1
 }
 
 type HerdrSidebarSpaceGroup = {
   key: string
   spaceId: string
+  /** Real `Herdr.app` / `herdr.space` ID when present (`undefined` for synthetic folder spaces). */
+  realSpaceId?: string
   name: string
   folder: string | null
   machine: string | null
@@ -60,8 +73,6 @@ export type HerdrSidebarModel = {
   other: HerdrSidebarItem[]
   totalLive: number
 }
-
-const HERDR_SPACE_LABEL = 'herdr.space'
 
 export function herdrDisplayTitle(
   terminal: HerdrTerminal,
@@ -290,6 +301,8 @@ function makeSidebarItem(
   terminal: HerdrTerminal,
   depth: 0 | 1,
   snapshot: HerdrSnapshot,
+  paneDepth: 0 | 1 = 0,
+  tabKey?: string,
 ): HerdrSidebarItem {
   const kind = classifyHerdrTerminal(terminal)
   const title = herdrDisplayTitle(terminal, snapshot)
@@ -305,6 +318,8 @@ function makeSidebarItem(
     tone: herdrTerminalTone(terminal),
     pinned: isHerdrPinned(terminal),
     depth,
+    ...(tabKey ? { tabKey } : {}),
+    paneDepth,
   }
 }
 
@@ -330,12 +345,14 @@ function compareTerminals(
 
 /**
  * Orders AI agent items within a single group: pinned first, then optional doc tab order,
- * then recent activity, with same-group `parent` children nested 1 level beneath their parent.
+ * then recent activity, nesting same-tab sibling panes `2..N` (`paneDepth: 1`) directly
+ * beneath Pane 1 and same-group `parent` children 1 level beneath their parent.
  */
 function orderAgentItems(
   terminals: readonly HerdrTerminal[],
   snapshot: HerdrSnapshot,
   docOrder?: ReadonlyMap<string, number>,
+  tabMembership?: ReadonlyMap<string, HerdrTabMembership>,
 ): HerdrSidebarItem[] {
   const byAddr = new Map(terminals.map((t) => [t.address, t]))
   const childrenByParent = new Map<string, HerdrTerminal[]>()
@@ -344,7 +361,15 @@ function orderAgentItems(
   const compare = (a: HerdrTerminal, b: HerdrTerminal) =>
     compareTerminals(a, b, docOrder)
 
+  const { tabSiblingsByAnchor, tabAnchorByAddr } = buildTabSiblingMap(
+    terminals,
+    tabMembership,
+    isHerdrPinned,
+    compare,
+  )
+
   for (const terminal of terminals) {
+    if (tabAnchorByAddr.has(terminal.address)) continue
     const parentAddr = terminal.parent
     if (
       parentAddr &&
@@ -360,7 +385,8 @@ function orderAgentItems(
           break
         }
         visited.add(cursor)
-        cursor = byAddr.get(cursor)?.parent ?? null
+        cursor =
+          tabAnchorByAddr.get(cursor) ?? byAddr.get(cursor)?.parent ?? null
       }
       if (!cyclic) {
         const list = childrenByParent.get(parentAddr) ?? []
@@ -375,24 +401,36 @@ function orderAgentItems(
   roots.sort(compare)
   const out: HerdrSidebarItem[] = []
   const emitted = new Set<string>()
+  const tabKeyOf = (addr: string) => tabMembership?.get(addr)?.tabKey
 
-  const appendChildren = (parentAddr: string) => {
-    const children = childrenByParent.get(parentAddr)
+  const appendNested = (anchorAddr: string) => {
+    const siblings = tabSiblingsByAnchor.get(anchorAddr)
+    if (siblings?.length) {
+      for (const sibling of siblings) {
+        if (emitted.has(sibling.address)) continue
+        emitted.add(sibling.address)
+        out.push(
+          makeSidebarItem(sibling, 1, snapshot, 1, tabKeyOf(sibling.address)),
+        )
+        appendNested(sibling.address)
+      }
+    }
+    const children = childrenByParent.get(anchorAddr)
     if (!children?.length) return
     children.sort(compare)
     for (const child of children) {
       if (emitted.has(child.address)) continue
       emitted.add(child.address)
-      out.push(makeSidebarItem(child, 1, snapshot))
-      appendChildren(child.address)
+      out.push(makeSidebarItem(child, 1, snapshot, 0, tabKeyOf(child.address)))
+      appendNested(child.address)
     }
   }
 
   for (const root of roots) {
     if (emitted.has(root.address)) continue
     emitted.add(root.address)
-    out.push(makeSidebarItem(root, 0, snapshot))
-    appendChildren(root.address)
+    out.push(makeSidebarItem(root, 0, snapshot, 0, tabKeyOf(root.address)))
+    appendNested(root.address)
   }
   return out
 }
@@ -402,6 +440,7 @@ function orderNonAgentItems(
   terminals: readonly HerdrTerminal[],
   snapshot: HerdrSnapshot,
   docOrder?: ReadonlyMap<string, number>,
+  tabMembership?: ReadonlyMap<string, HerdrTabMembership>,
 ): HerdrSidebarItem[] {
   const kindRank = (t: HerdrTerminal) =>
     classifyHerdrTerminal(t) === 'process' ? 0 : 1
@@ -410,47 +449,15 @@ function orderNonAgentItems(
       const kd = kindRank(a) - kindRank(b)
       return kd !== 0 ? kd : compareTerminals(a, b, docOrder)
     })
-    .map((terminal) => makeSidebarItem(terminal, 0, snapshot))
-}
-
-function indexDocSpaces(doc: HerdrAppDoc | undefined): {
-  spaces: HerdrSpace[]
-  terminalToSpace: Map<string, HerdrSpace>
-  spaceById: Map<string, HerdrSpace>
-  spaceOrder: Map<string, number>
-  terminalOrder: Map<string, number>
-} {
-  const terminalToSpace = new Map<string, HerdrSpace>()
-  const spaceById = new Map<string, HerdrSpace>()
-  const spaceOrder = new Map<string, number>()
-  const terminalOrder = new Map<string, number>()
-  if (!doc) {
-    return {
-      spaces: [],
-      terminalToSpace,
-      spaceById,
-      spaceOrder,
-      terminalOrder,
-    }
-  }
-  let termIdx = 0
-  doc.spaces.forEach((space, spaceIdx) => {
-    spaceById.set(space.id, space)
-    spaceOrder.set(space.id, spaceIdx)
-    for (const tab of space.tabs) {
-      for (const addr of tab.terminals) {
-        if (!terminalToSpace.has(addr)) terminalToSpace.set(addr, space)
-        if (!terminalOrder.has(addr)) terminalOrder.set(addr, termIdx++)
-      }
-    }
-  })
-  return {
-    spaces: doc.spaces,
-    terminalToSpace,
-    spaceById,
-    spaceOrder,
-    terminalOrder,
-  }
+    .map((terminal) =>
+      makeSidebarItem(
+        terminal,
+        0,
+        snapshot,
+        0,
+        tabMembership?.get(terminal.address)?.tabKey,
+      ),
+    )
 }
 
 function resolvePlacedAncestorSpace(
@@ -510,7 +517,7 @@ export function buildHerdrSidebarModel(
 
   for (const machineKey of machineKeys) {
     const groupTerminals = byMachine.get(machineKey) ?? []
-    const docIndex = indexDocSpaces(snapshot.docs[machineKey])
+    const docIndex = indexHerdrDocSpaces(snapshot.docs[machineKey])
     const byAddr = new Map(groupTerminals.map((t) => [t.address, t]))
     const bySpaceId = new Map<
       string,
@@ -688,9 +695,17 @@ export function buildHerdrSidebarModel(
         entry.docSpace,
         entry.terminals,
       )
+      const tabMembership = resolveSpaceTabMembership(
+        entry.terminals,
+        machineKey,
+        spaceId,
+        snapshot.docs,
+      )
+      const realSpaceId = spaceId.startsWith('folder:') ? undefined : spaceId
       builtSpaces.push({
         key: `${machineKey}::${spaceId}`,
         spaceId,
+        ...(realSpaceId ? { realSpaceId } : {}),
         name: resolveSpaceName(
           entry.docSpace,
           entry.terminals,
@@ -699,11 +714,17 @@ export function buildHerdrSidebarModel(
         ),
         folder: effectiveFolder,
         machine,
-        items: orderAgentItems(agents, snapshot, docIndex.terminalOrder),
+        items: orderAgentItems(
+          agents,
+          snapshot,
+          docIndex.terminalOrder,
+          tabMembership,
+        ),
         terminals: orderNonAgentItems(
           nonAgents,
           snapshot,
           docIndex.terminalOrder,
+          tabMembership,
         ),
       })
     }

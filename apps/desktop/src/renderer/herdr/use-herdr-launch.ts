@@ -1,0 +1,287 @@
+/**
+ * Non-blocking Herdr agent launch controller for `App`.
+ * Closes `NewAgentDialog` on Frame 0, navigates immediately into the startup view,
+ * tracks staged startup state across the `opening` -> `running` transition, supports
+ * `Retry`/`Dismiss` on failure, and never hijacks navigation if the user switches away mid-launch.
+ */
+
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { HerdrRunInput, HerdrTerminal } from '../../shared/herdr.ts'
+import { errorMessage } from '../errors.ts'
+import { sameView, type View } from '../frame/view-history.ts'
+import { getHerdrBridge } from './herdr-store.ts'
+import type { HerdrDrawerTab } from './view-helpers.ts'
+
+export const PENDING_LAUNCH_PREFIX = '__launching__:'
+
+export function isPendingLaunchAddress(address: string): boolean {
+  return address.startsWith(PENDING_LAUNCH_PREFIX)
+}
+
+export type HerdrLaunchRequest = {
+  input: HerdrRunInput
+  engineLabel: string
+  title: string
+  cwd: string
+  machine: string | null
+  firstMessage?: string
+  isShell: boolean
+}
+
+export type ActiveHerdrStartup = {
+  launchId: string
+  viewAddress: string
+  request: HerdrLaunchRequest
+  phase: 'opening' | 'running' | 'failed'
+  startedAtMs: number
+  address?: string
+  error?: string
+}
+
+export type AgentLaunchHint = {
+  address: string
+  initialDrawer?: HerdrDrawerTab | null
+  initialNotice?: string | null
+  initialPendingMessage?: string | null
+  autoFocusComposer?: boolean
+}
+
+type NavigateFn = (
+  next: View,
+  onProceed?: () => void,
+  options?: {
+    recordHistory?: boolean
+    replaceHistory?: boolean
+    panelSessionId?: string
+  },
+) => void
+
+export function useHerdrLaunch({
+  view,
+  navigate,
+  herdrTerminals,
+}: {
+  view: View
+  navigate: NavigateFn
+  herdrTerminals: readonly HerdrTerminal[]
+}) {
+  const [launchedAgent, setLaunchedAgent] = useState<HerdrTerminal>()
+  const [launchHint, setLaunchHint] = useState<AgentLaunchHint>()
+  const [startup, setStartup] = useState<ActiveHerdrStartup | null>(null)
+
+  const seqRef = useRef(0)
+  const attemptRef = useRef(0)
+  const activeAttemptRef = useRef(0)
+  const viewRef = useRef(view)
+  viewRef.current = view
+  const originViewRef = useRef<View | null>(null)
+  const seenLaunchViewRef = useRef(false)
+  const startupRef = useRef<ActiveHerdrStartup | null>(null)
+  startupRef.current = startup
+
+  useEffect(() => {
+    if (
+      launchedAgent &&
+      herdrTerminals.some((t) => t.address === launchedAgent.address)
+    ) {
+      setLaunchedAgent(undefined)
+    }
+  }, [herdrTerminals, launchedAgent])
+
+  useEffect(() => {
+    if (
+      launchHint &&
+      (view.name !== 'agent' || view.address !== launchHint.address)
+    ) {
+      setLaunchHint(undefined)
+    }
+  }, [view, launchHint])
+
+  // Detect when the user navigates away mid-launch (or away from a running startup view)
+  // so stale in-flight promises clean up cleanly and NEVER hijack navigation back.
+  useEffect(() => {
+    if (!startup) {
+      originViewRef.current = null
+      seenLaunchViewRef.current = false
+      return
+    }
+    const onLaunchView =
+      view.name === 'agent' &&
+      (view.address === startup.viewAddress ||
+        (startup.address !== undefined && view.address === startup.address))
+    if (onLaunchView) {
+      seenLaunchViewRef.current = true
+      return
+    }
+    const stillAtOrigin =
+      !seenLaunchViewRef.current &&
+      originViewRef.current !== null &&
+      sameView(view, originViewRef.current)
+    if (stillAtOrigin) return
+    activeAttemptRef.current = 0
+    originViewRef.current = null
+    seenLaunchViewRef.current = false
+    setStartup(null)
+  }, [view, startup])
+
+  const executeLaunch = useCallback(
+    (
+      launchId: string,
+      viewAddress: string,
+      request: HerdrLaunchRequest,
+      startedAtMs: number,
+    ) => {
+      const bridge = getHerdrBridge()
+      const attempt = ++attemptRef.current
+      activeAttemptRef.current = attempt
+
+      if (!bridge) {
+        setStartup({
+          launchId,
+          viewAddress,
+          request,
+          phase: 'failed',
+          startedAtMs,
+          error: 'Herdr bridge is unavailable in this environment.',
+        })
+        return
+      }
+
+      void bridge.run(request.input).then(
+        (created) => {
+          if (activeAttemptRef.current !== attempt) return
+          const trimmedFirst = request.firstMessage?.trim() || ''
+          setLaunchedAgent(created)
+          if (created.first_message?.sent === false) {
+            const reason = created.first_message.reason
+              ? ` (${created.first_message.reason})`
+              : ''
+            setLaunchHint({
+              address: created.address,
+              initialDrawer: 'terminal',
+              initialNotice: `First message was not delivered${reason}. Check Terminal for a startup or trust prompt, then send again.`,
+            })
+            setStartup(null)
+          } else if (trimmedFirst) {
+            setLaunchHint({
+              address: created.address,
+              initialPendingMessage: trimmedFirst,
+            })
+            setStartup(
+              request.isShell
+                ? null
+                : {
+                    launchId,
+                    viewAddress,
+                    request,
+                    phase: 'running',
+                    startedAtMs,
+                    address: created.address,
+                  },
+            )
+          } else {
+            setLaunchHint({
+              address: created.address,
+              autoFocusComposer: true,
+            })
+            setStartup(
+              request.isShell
+                ? null
+                : {
+                    launchId,
+                    viewAddress,
+                    request,
+                    phase: 'running',
+                    startedAtMs,
+                    address: created.address,
+                  },
+            )
+          }
+          navigate({ name: 'agent', address: created.address }, undefined, {
+            replaceHistory: true,
+          })
+        },
+        (cause) => {
+          if (activeAttemptRef.current !== attempt) return
+          setStartup({
+            launchId,
+            viewAddress,
+            request,
+            phase: 'failed',
+            startedAtMs,
+            error: errorMessage(cause),
+          })
+        },
+      )
+    },
+    [navigate],
+  )
+
+  const startLaunch = useCallback(
+    (request: HerdrLaunchRequest) => {
+      const launchId = `${PENDING_LAUNCH_PREFIX}${++seqRef.current}`
+      const startedAtMs = Date.now()
+      originViewRef.current = viewRef.current
+      seenLaunchViewRef.current = false
+      setLaunchHint(undefined)
+      setStartup({
+        launchId,
+        viewAddress: launchId,
+        request,
+        phase: 'opening',
+        startedAtMs,
+      })
+      navigate({ name: 'agent', address: launchId })
+      executeLaunch(launchId, launchId, request, startedAtMs)
+    },
+    [navigate, executeLaunch],
+  )
+
+  const retryLaunch = useCallback(() => {
+    const current = startupRef.current
+    if (current?.phase !== 'failed') return
+    const startedAtMs = Date.now()
+    const nextStartup: ActiveHerdrStartup = {
+      launchId: current.launchId,
+      viewAddress: current.viewAddress,
+      request: current.request,
+      phase: 'opening',
+      startedAtMs,
+    }
+    startupRef.current = nextStartup
+    setStartup(nextStartup)
+    executeLaunch(
+      current.launchId,
+      current.viewAddress,
+      current.request,
+      startedAtMs,
+    )
+  }, [executeLaunch])
+
+  const dismissLaunch = useCallback(() => {
+    activeAttemptRef.current = 0
+    originViewRef.current = null
+    seenLaunchViewRef.current = false
+    setStartup(null)
+    navigate({ name: 'home' }, undefined, { replaceHistory: true })
+  }, [navigate])
+
+  const clearStartup = useCallback(() => {
+    setStartup(null)
+  }, [])
+
+  const clearLaunchHintFor = useCallback((address: string) => {
+    setLaunchHint((prev) => (prev?.address === address ? prev : undefined))
+  }, [])
+
+  return {
+    launchedAgent,
+    launchHint,
+    startup,
+    startLaunch,
+    retryLaunch,
+    dismissLaunch,
+    clearStartup,
+    clearLaunchHintFor,
+  }
+}

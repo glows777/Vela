@@ -40,6 +40,13 @@ declare global {
       sideChatCloseCalls: HerdrSideChatCloseInput[]
       setNextContextMenuAction(action: string | null): void
       setDeferNextPut(defer: boolean): void
+      setDeferNextRun(defer: boolean): void
+      resolvePendingRun(overrides?: Partial<HerdrTerminal>): void
+      rejectPendingRun(message: string): void
+      emitTerminalPatch(address: string, patch: Partial<HerdrTerminal>): void
+      advanceClockMs(deltaMs: number): void
+      resetClockMs(): void
+      activeIntervalCount(): number
       setFailNextRename(message: string | null): void
       emitSnapshotTick(patch?: { address: string; title?: string }): void
       resolvePendingPut(result?: { path: string; bytes: number }): void
@@ -338,6 +345,33 @@ export async function verifyHerdrUi(
       let lastContextMenuItems: ContextMenuItem[] = []
       let nextContextMenuAction: string | null = null
       let deferNextPut = false
+      let deferNextRun = false
+      let pendingRun:
+        | {
+            input: HerdrRunInput
+            resolve: (term: HerdrTerminal) => void
+            reject: (err: Error) => void
+          }
+        | undefined
+      let clockOffsetMs = 0
+      const realDateNow = Date.now.bind(Date)
+      Date.now = () => realDateNow() + clockOffsetMs
+      const trackedIntervals = new Set<number>()
+      const realSetInterval = window.setInterval.bind(window)
+      const realClearInterval = window.clearInterval.bind(window)
+      window.setInterval = ((
+        handler: TimerHandler,
+        timeout?: number,
+        ...args: unknown[]
+      ) => {
+        const id = realSetInterval(handler, timeout, ...args)
+        trackedIntervals.add(id)
+        return id
+      }) as typeof window.setInterval
+      window.clearInterval = ((id?: number) => {
+        if (typeof id === 'number') trackedIntervals.delete(id)
+        return realClearInterval(id)
+      }) as typeof window.clearInterval
       let failNextRename: string | null = null
       let pendingPut:
         | {
@@ -363,6 +397,66 @@ export async function verifyHerdrUi(
         for (const listener of snapshotListeners) listener(copy)
       }
 
+      const createRunTerminal = (
+        input: HerdrRunInput,
+        overrides?: Partial<HerdrTerminal>,
+      ): HerdrTerminal => {
+        const id = `t${nextCreatedId++}`
+        const address = input.on ? `${input.on}/${id}` : id
+        const engine = input.argv?.[0] ?? 'claude'
+        const isAiEngine = ['claude', 'agy', 'codex', 'pi', 'vela'].includes(
+          engine,
+        )
+        const trustPromptFail =
+          input.name === 'pr-audit' &&
+          Boolean(input.argv && input.argv.length > 1)
+        const created: HerdrTerminal = {
+          address,
+          machine: input.on ?? null,
+          engine,
+          name: input.name ?? null,
+          title: input.name ?? engine,
+          labels: {
+            'herdr.space': input.spaceId ?? 'sp-vela',
+            'herdr.seen': '0',
+            ...(isAiEngine ? { 'vela.gui': '1' } : {}),
+          },
+          argv: input.argv ?? ['claude'],
+          cwd: input.cwd ?? '/fixture/vela',
+          state: 'live',
+          created_ms: Date.now(),
+          finished_ms: null,
+          pid: 9001,
+          parent: null,
+          cols: 120,
+          rows: 40,
+          keep: input.keep ?? true,
+          reason: null,
+          exit_code: null,
+          signal: null,
+          turn: 0,
+          reported: false,
+          status: { state: 'idle', app: engine },
+          status_ms: Date.now(),
+          records: {},
+          foreground: null,
+          first_message: trustPromptFail
+            ? { sent: false, reason: 'trust_prompt' }
+            : input.argv && input.argv.length > 1
+              ? { sent: true }
+              : null,
+          template: null,
+          identity: `id-${address}`,
+          ...overrides,
+        }
+        currentHerdr = {
+          ...currentHerdr,
+          terminals: [...currentHerdr.terminals, created],
+        }
+        emitSnapshot()
+        return created
+      }
+
       window.__herdrUiTest = {
         runCalls,
         activeTerminals,
@@ -385,6 +479,38 @@ export async function verifyHerdrUi(
         },
         setDeferNextPut(defer: boolean) {
           deferNextPut = defer
+        },
+        setDeferNextRun(defer: boolean) {
+          deferNextRun = defer
+        },
+        resolvePendingRun(overrides?: Partial<HerdrTerminal>) {
+          const cur = pendingRun
+          pendingRun = undefined
+          if (!cur) return
+          cur.resolve(createRunTerminal(cur.input, overrides))
+        },
+        rejectPendingRun(message: string) {
+          const cur = pendingRun
+          pendingRun = undefined
+          cur?.reject(new Error(message))
+        },
+        emitTerminalPatch(address: string, patch: Partial<HerdrTerminal>) {
+          currentHerdr = {
+            ...currentHerdr,
+            terminals: currentHerdr.terminals.map((t) =>
+              t.address === address ? { ...t, ...patch } : t,
+            ),
+          }
+          emitSnapshot()
+        },
+        advanceClockMs(deltaMs: number) {
+          clockOffsetMs += deltaMs
+        },
+        resetClockMs() {
+          clockOffsetMs = 0
+        },
+        activeIntervalCount() {
+          return trackedIntervals.size
         },
         setFailNextRename(message: string | null) {
           failNextRename = message
@@ -488,63 +614,13 @@ export async function verifyHerdrUi(
           reconnect: async () => {},
           run: async (input) => {
             runCalls.push(input)
-            const id = `t${nextCreatedId++}`
-            const address = input.on ? `${input.on}/${id}` : id
-            const engine = input.argv?.[0] ?? 'claude'
-            const isAiEngine = [
-              'claude',
-              'agy',
-              'codex',
-              'pi',
-              'vela',
-            ].includes(engine)
-            const trustPromptFail =
-              input.name === 'pr-audit' &&
-              Boolean(input.argv && input.argv.length > 1)
-            const created: HerdrTerminal = {
-              address,
-              machine: input.on ?? null,
-              engine,
-              name: input.name ?? null,
-              title: input.name ?? engine,
-              labels: {
-                'herdr.space': 'sp-vela',
-                'herdr.seen': '0',
-                ...(isAiEngine ? { 'vela.gui': '1' } : {}),
-              },
-              argv: input.argv ?? ['claude'],
-              cwd: input.cwd ?? '/fixture/vela',
-              state: 'live',
-              created_ms: Date.now(),
-              finished_ms: null,
-              pid: 9001,
-              parent: null,
-              cols: 120,
-              rows: 40,
-              keep: input.keep ?? true,
-              reason: null,
-              exit_code: null,
-              signal: null,
-              turn: 0,
-              reported: false,
-              status: { state: 'idle', app: engine },
-              status_ms: Date.now(),
-              records: {},
-              foreground: null,
-              first_message: trustPromptFail
-                ? { sent: false, reason: 'trust_prompt' }
-                : input.argv && input.argv.length > 1
-                  ? { sent: true }
-                  : null,
-              template: null,
-              identity: `id-${address}`,
+            if (deferNextRun) {
+              deferNextRun = false
+              return new Promise<HerdrTerminal>((resolve, reject) => {
+                pendingRun = { input, resolve, reject }
+              })
             }
-            currentHerdr = {
-              ...currentHerdr,
-              terminals: [...currentHerdr.terminals, created],
-            }
-            emitSnapshot()
-            return created
+            return createRunTerminal(input)
           },
           get: async (addr) => {
             const found = currentHerdr.terminals.find((t) => t.address === addr)
@@ -883,6 +959,26 @@ export async function verifyHerdrUi(
     await agentsSection
       .getByRole('button', { name: /Refactor sidebar navigation/ })
       .waitFor()
+    // Same-tab multi-pane hierarchy (1A): t2 sits directly beneath t1 at paneDepth=1 with subtle left indent.
+    const paneIndent = await page.evaluate(() => {
+      const t1Row = document.querySelector(
+        'li[data-pane-depth="0"] button[title*="Refactor sidebar navigation"]',
+      )
+      const t2Li = document.querySelector(
+        'li[data-pane-depth="1"]',
+      ) as HTMLElement | null
+      const t2Btn = t2Li?.querySelector('button[title*="Audit diff parser"]')
+      if (!t1Row || !t2Btn) return { found: false, indentPx: 0 }
+      return {
+        found: true,
+        indentPx: Math.round(
+          t2Btn.getBoundingClientRect().left -
+            t1Row.getBoundingClientRect().left,
+        ),
+      }
+    })
+    expect(paneIndent.found).toBe(true)
+    expect(paneIndent.indentPx).toBeGreaterThanOrEqual(16)
     await agentsSection
       .getByRole('button', { name: /Nightly lint sweep/ })
       .waitFor()
@@ -1062,27 +1158,78 @@ export async function verifyHerdrUi(
     ).toBe('Claude')
     await page.getByRole('button', { name: /1\. Yes/ }).waitFor()
 
-    // 800x600 with Changes drawer open keeps all topbar controls inside header bounds (no clipping).
+    // 800x600 with Changes drawer open keeps topbar [ 1 | 2 ] pane switcher and all buttons inside header bounds with zero overlap.
+    const paneSwitcher = page.getByRole('group', { name: 'Tab panes' })
+    await paneSwitcher.waitFor()
+    const pane1Btn = paneSwitcher.getByRole('button', {
+      name: '1',
+      exact: true,
+    })
+    const pane2Btn = paneSwitcher.getByRole('button', {
+      name: '2',
+      exact: true,
+    })
+    expect(await pane1Btn.getAttribute('aria-pressed')).toBe('true')
+    expect(await pane2Btn.getAttribute('aria-pressed')).toBe('false')
+    expect(await pane1Btn.getAttribute('title')).toBe(
+      'Pane 1: Fix OAuth refresh race',
+    )
+    expect(await pane2Btn.getAttribute('title')).toBe(
+      'Pane 2: Verify token tests',
+    )
+
     await page.setViewportSize({ width: 800, height: 600 })
     await page.getByRole('button', { name: 'Changes', exact: true }).click()
     await page.getByRole('complementary', { name: 'Changes drawer' }).waitFor()
-    const topbarOverflow = await page.evaluate(() => {
+    const topbarMetrics = await page.evaluate(() => {
       const header = document.querySelector('main header')
-      if (!header) return 999
+      if (!header) return { overflow: 999, overlap: 999 }
       const hRect = header.getBoundingClientRect()
       const buttons = [...header.querySelectorAll('button')]
-      return Math.max(
+      const overflow = Math.max(
         0,
         ...buttons.map((b) =>
           Math.ceil(b.getBoundingClientRect().right - hRect.right),
         ),
       )
+      const left = header.children[0]
+      const right = header.children[1]
+      const overlap =
+        left && right
+          ? Math.max(
+              0,
+              Math.ceil(
+                left.getBoundingClientRect().right -
+                  right.getBoundingClientRect().left,
+              ),
+            )
+          : 999
+      return { overflow, overlap }
     })
-    expect(topbarOverflow).toBe(0)
+    expect(topbarMetrics).toEqual({ overflow: 0, overlap: 0 })
     await page
       .getByRole('button', { name: 'Close drawer', exact: true })
       .click()
     await page.setViewportSize({ width: 1280, height: 800 })
+
+    // Clicking Pane 2 in topbar switches immediately to buildbox/t11 and back to buildbox/t10.
+    await pane2Btn.click()
+    await page
+      .getByRole('heading', { name: 'Verify token tests', exact: true })
+      .waitFor()
+    expect(
+      await page
+        .getByRole('group', { name: 'Tab panes' })
+        .getByRole('button', { name: '2', exact: true })
+        .getAttribute('aria-pressed'),
+    ).toBe('true')
+    await page
+      .getByRole('group', { name: 'Tab panes' })
+      .getByRole('button', { name: '1', exact: true })
+      .click()
+    await page
+      .getByRole('heading', { name: 'Fix OAuth refresh race', exact: true })
+      .waitFor()
 
     await page.getByRole('button', { name: 'Open in Herdr' }).click()
     expect(
@@ -1707,6 +1854,268 @@ export async function verifyHerdrUi(
         exact: true,
       })
       .waitFor()
+
+    // 13. Space `+` passes `spaceId`, modal closes immediately on Frame 0, HerdrStartupCard steps through real stages + >8s Open Terminal escape hatch, Retry/Dismiss, and mid-launch switch-away.
+    await page.evaluate(() => window.__herdrUiTest?.setDeferNextRun(true))
+    await agentsSection
+      .getByRole('button', { name: 'New agent in vela-app', exact: true })
+      .click()
+    await newAgentDlg.waitFor()
+    expect(await newAgentDlg.getByLabel('Folder').inputValue()).toBe(
+      '/fixture/vela',
+    )
+    await newAgentDlg.getByLabel('Name').fill('staged-run')
+    await newAgentDlg
+      .getByLabel('First message')
+      .fill('Walk through startup stages')
+    await newAgentDlg.getByRole('button', { name: 'Launch agent' }).click()
+    // Modal closes immediately on Frame 0 while `run` is still deferred!
+    await newAgentDlg.waitFor({ state: 'hidden' })
+    await page.locator('[data-herdr-startup-card="opening"]').waitFor()
+    await page
+      .locator('[data-startup-prompt="true"]')
+      .filter({ hasText: 'Walk through startup stages' })
+      .waitFor()
+    expect(
+      await page.evaluate(() => window.__herdrUiTest?.runCalls.at(-1)),
+    ).toEqual({
+      argv: ['claude', '--', 'Walk through startup stages'],
+      keep: true,
+      cwd: '/fixture/vela',
+      name: 'staged-run',
+      spaceId: 'sp-vela',
+    })
+    await captureThemePair(page, shotDir, 'startup-card')
+
+    // Resolve `run` with booting terminal (`status: null`, `first_message: null`) -> advances to `starting`!
+    await page.evaluate(() =>
+      window.__herdrUiTest?.resolvePendingRun({
+        status: null,
+        first_message: null,
+      }),
+    )
+    const startingCard = page.locator('[data-herdr-startup-card="starting"]')
+    await startingCard.waitFor()
+    expect(
+      await startingCard
+        .locator('[data-step-id="opening"]')
+        .getAttribute('data-step-state'),
+    ).toBe('done')
+    expect(
+      await startingCard
+        .locator('[data-step-id="starting"]')
+        .getAttribute('data-step-state'),
+    ).toBe('active')
+    expect(
+      await startingCard.getByRole('button', { name: 'Open Terminal' }).count(),
+    ).toBe(0)
+
+    // Terminal reports idle readiness -> advances to `sending`!
+    await page.evaluate(() =>
+      window.__herdrUiTest?.emitTerminalPatch('t53', {
+        status: { state: 'idle', app: 'claude' },
+      }),
+    )
+    const sendingCard = page.locator('[data-herdr-startup-card="sending"]')
+    await sendingCard.waitFor()
+    expect(
+      await sendingCard
+        .locator('[data-step-id="starting"]')
+        .getAttribute('data-step-state'),
+    ).toBe('done')
+    expect(
+      await sendingCard
+        .locator('[data-step-id="sending"]')
+        .getAttribute('data-step-state'),
+    ).toBe('active')
+
+    // Advance wall clock > 8s and wait for real 1s interval tick -> quiet Open Terminal escape hatch opens Terminal drawer!
+    await page.evaluate(() => window.__herdrUiTest?.advanceClockMs(9_000))
+    const openTermBtn = sendingCard.getByRole('button', {
+      name: 'Open Terminal',
+    })
+    await openTermBtn.waitFor({ timeout: 3_000 })
+    await openTermBtn.click()
+    await page.getByRole('complementary', { name: 'Terminal drawer' }).waitFor()
+    await page
+      .getByRole('button', { name: 'Close drawer', exact: true })
+      .click()
+    await page.evaluate(() => window.__herdrUiTest?.resetClockMs())
+
+    // First assistant message arrives -> HerdrStartupCard disappears cleanly!
+    await page.evaluate(() => {
+      window.__herdrUiTest?.emitTranscript({
+        terminal: 't53',
+        binding: {
+          kind: 'file',
+          engine: 'claude',
+          sessionId: 'sess-53',
+          source: 'label',
+        },
+        messages: [
+          {
+            id: 'su1',
+            sessionId: 'sess-53',
+            role: 'user',
+            text: 'Walk through startup stages',
+            createdAt: '2026-12-18T00:01:00.000Z',
+          },
+          {
+            id: 'sa1',
+            sessionId: 'sess-53',
+            role: 'assistant',
+            text: 'Startup complete and ready.',
+            createdAt: '2026-12-18T00:01:05.000Z',
+          },
+        ],
+        hasEarlier: false,
+        totalLines: 2,
+      })
+    })
+    await page
+      .getByText('Startup complete and ready.', { exact: true })
+      .waitFor()
+    expect(await page.locator('[data-herdr-startup-card]').count()).toBe(0)
+
+    // Blank launch (no first message) renders HerdrStartupCard while booting (NOT HerdrEmptyStage),
+    // then hands off cleanly to HerdrEmptyStage once the agent reports idle readiness.
+    await page.evaluate(() => window.__herdrUiTest?.setDeferNextRun(true))
+    await agentsSection
+      .getByRole('button', { name: 'New agent', exact: true })
+      .click()
+    await newAgentDlg.waitFor()
+    await newAgentDlg.getByLabel('Name').fill('booting-empty')
+    await newAgentDlg.getByRole('button', { name: 'Launch agent' }).click()
+    await page.locator('[data-herdr-startup-card="opening"]').waitFor()
+    expect(await page.locator('[data-herdr-empty-stage="true"]').count()).toBe(
+      0,
+    )
+    await page.evaluate(() =>
+      window.__herdrUiTest?.resolvePendingRun({
+        status: null,
+        first_message: null,
+      }),
+    )
+    await page.locator('[data-herdr-startup-card="starting"]').waitFor()
+    expect(await page.locator('[data-herdr-empty-stage="true"]').count()).toBe(
+      0,
+    )
+    const bootingAddr = await page
+      .locator('[data-herdr-terminal]')
+      .getAttribute('data-herdr-terminal')
+    expect(bootingAddr).toBeTruthy()
+    await page.evaluate((addr) => {
+      window.__herdrUiTest?.emitTerminalPatch(addr!, {
+        status: { state: 'idle', app: 'claude' },
+      })
+    }, bootingAddr)
+    await page.locator('[data-herdr-empty-stage="true"]').waitFor()
+    expect(await page.locator('[data-herdr-startup-card]').count()).toBe(0)
+
+    // Launch failure during opening shows inline error + Retry + Dismiss.
+    await page.evaluate(() => window.__herdrUiTest?.setDeferNextRun(true))
+    await agentsSection
+      .getByRole('button', { name: 'New agent', exact: true })
+      .click()
+    await newAgentDlg.waitFor()
+    await newAgentDlg.getByLabel('Name').fill('fail-launch')
+    await newAgentDlg.getByRole('button', { name: 'Launch agent' }).click()
+    await page.locator('[data-herdr-startup-card="opening"]').waitFor()
+    await page.evaluate(() =>
+      window.__herdrUiTest?.rejectPendingRun('herdr-core timed out'),
+    )
+    const failedCard = page.locator('[data-herdr-startup-card="failed"]')
+    await failedCard.waitFor()
+    await failedCard
+      .getByRole('alert')
+      .filter({ hasText: 'herdr-core timed out' })
+      .waitFor()
+    // Retry re-enters opening stage cleanly and rapid double-click on Retry spawns only ONCE!
+    const runCountBeforeRetry = await page.evaluate(
+      () => window.__herdrUiTest?.runCalls.length ?? 0,
+    )
+    await page.evaluate(() => window.__herdrUiTest?.setDeferNextRun(true))
+    await failedCard.getByRole('button', { name: 'Retry' }).evaluate((btn) => {
+      ;(btn as HTMLButtonElement).click()
+      ;(btn as HTMLButtonElement).click()
+    })
+    await page.locator('[data-herdr-startup-card="opening"]').waitFor()
+    expect(
+      await page.evaluate(() => window.__herdrUiTest?.runCalls.length ?? 0),
+    ).toBe(runCountBeforeRetry + 1)
+    await page.evaluate(() =>
+      window.__herdrUiTest?.rejectPendingRun('still offline'),
+    )
+    await failedCard.waitFor()
+    await failedCard.getByRole('button', { name: 'Dismiss' }).click()
+    await page
+      .getByRole('heading', { name: 'Two things need you', exact: true })
+      .waitFor()
+
+    // Unbound Tier-2 template launch with initial prompt drops cleanly out of HerdrStartupCard into TerminalPane!
+    await agentsSection
+      .getByRole('button', { name: 'New agent', exact: true })
+      .click()
+    await newAgentDlg.waitFor()
+    await newAgentDlg
+      .getByRole('combobox', { name: 'Agent / Template' })
+      .click()
+    await page
+      .getByRole('option', { name: /reviewer · Read-only reviewer/ })
+      .click()
+    await newAgentDlg.getByLabel('Name').fill('tpl-review')
+    await newAgentDlg.getByLabel('First message').fill('Audit template launch')
+    await newAgentDlg.getByRole('button', { name: 'Launch agent' }).click()
+    await newAgentDlg.waitFor({ state: 'hidden' })
+    await page
+      .getByRole('heading', { name: 'tpl-review', exact: true })
+      .waitFor()
+    await page.locator('[data-terminal-status="attached"]').waitFor()
+    expect(await page.locator('[data-herdr-startup-card]').count()).toBe(0)
+
+    // Switching away mid-launch cleans up timer and NEVER hijacks navigation when run later resolves!
+    const intervalsBeforeLaunch = await page.evaluate(
+      () => window.__herdrUiTest?.activeIntervalCount() ?? 0,
+    )
+    await page.evaluate(() => window.__herdrUiTest?.setDeferNextRun(true))
+    await agentsSection
+      .getByRole('button', { name: 'New agent', exact: true })
+      .click()
+    await newAgentDlg.waitFor()
+    await newAgentDlg.getByLabel('Name').fill('abandoned-run')
+    await newAgentDlg.getByRole('button', { name: 'Launch agent' }).click()
+    await page.locator('[data-herdr-startup-card="opening"]').waitFor()
+    // Switch away to t1 while launch is still in flight.
+    await agentsSection
+      .getByRole('button', { name: /Refactor sidebar navigation/ })
+      .click()
+    await page
+      .getByRole('heading', {
+        name: 'Refactor sidebar navigation',
+        exact: true,
+      })
+      .waitFor()
+    await settleFrames(page)
+    expect(
+      await page.evaluate(
+        () => window.__herdrUiTest?.activeIntervalCount() ?? 999,
+      ),
+    ).toBeLessThanOrEqual(intervalsBeforeLaunch)
+    // Late resolution must NOT hijack navigation away from t1!
+    await page.evaluate(() => window.__herdrUiTest?.resolvePendingRun())
+    await settleFrames(page)
+    await page
+      .getByRole('heading', {
+        name: 'Refactor sidebar navigation',
+        exact: true,
+      })
+      .waitFor()
+    expect(
+      await page
+        .getByRole('heading', { name: 'abandoned-run', exact: true })
+        .count(),
+    ).toBe(0)
+
     expect(pageErrors).toEqual([])
   } finally {
     page.off('pageerror', onPageError)

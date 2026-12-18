@@ -1,3 +1,4 @@
+import { isPendingLaunchAddress } from '../herdr/use-herdr-launch.ts'
 import type { View } from './view-history.ts'
 
 export const LAST_VIEW_STORAGE_KEY = 'vela:last-view'
@@ -57,8 +58,13 @@ function parsePersistedView(
         return undefined
       return { name: 'project', projectId: raw.projectId }
     case 'agent':
-      if (typeof raw.address !== 'string' || !raw.address.trim())
+      if (
+        typeof raw.address !== 'string' ||
+        !raw.address.trim() ||
+        isPendingLaunchAddress(raw.address)
+      ) {
         return undefined
+      }
       return { name: 'agent', address: raw.address }
     default:
       return undefined
@@ -116,6 +122,7 @@ export function saveLastView(
   folder?: string,
 ): void {
   if (view.name === 'history') return
+  if (view.name === 'agent' && isPendingLaunchAddress(view.address)) return
   const storage = getStorage()
   if (!storage) return
   const sessionId = view.name === 'project' ? panelSessionId : undefined

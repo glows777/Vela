@@ -1,0 +1,556 @@
+/**
+ * Agent launch orchestration preferring real `Herdr.app` tabs/spaces (`tab.new` / `space.new`
+ * with `focus: false`) and transparently falling back to `herdr-core` `terminal.run`.
+ *
+ * Safety & routing guards:
+ * - Only invokes `herdr-app` when connected to the default `herdr-core` socket (never against
+ *   custom/isolated `VELA_HERDR_SOCKET` / `HC_SOCKET` / non-default `HC_SESSION` sockets).
+ * - Resolves local spaces from `snapshot.docs['']` and remote spaces from `snapshot.docs[machine]`
+ *   (qualifying remote space IDs as `<machine>/<spaceId>` per `herdr-app/src/mirror.rs:95-148`).
+ * - Bypasses `herdr-app` for `herdr-core` templates (which require raw `argv[0]` expansion),
+ *   custom `env`, and `herdr-core`-only flags (`line`, `parent`, `outliveParent`, `noNotify`, `rm`, `size`).
+ * - Omits `argv` for bare default shells (`zsh`, `bash`, `sh`, `fish`) so `Herdr.app` opens its
+ *   native login shell cleanly without nesting `zsh -lic ... zsh`.
+ * - Never spawns a duplicate agent on `herdr-app` timeout or transient post-create `client.label` errors.
+ */
+
+import { execFile } from 'node:child_process'
+import path from 'node:path'
+import {
+  HERDR_SEEN_LABEL,
+  HERDR_SPACE_LABEL,
+  HERDR_TAB_LABEL,
+  HERDR_TITLE_LABEL,
+  type HerdrRunInput,
+  type HerdrSnapshot,
+  type HerdrSpace,
+  type HerdrTemplate,
+  type HerdrTerminal,
+  normalizeHerdrEngine,
+} from '../../shared/herdr.ts'
+import { isRecord, prepareRunParams } from './model.ts'
+import {
+  type FindHerdrAppOptions,
+  findHerdrAppBinary,
+  sanitizeHerdrTitle,
+  validateHerdrAddress,
+} from './open-herdr.ts'
+import { resolveHerdrSocket } from './socket.ts'
+
+const DEFAULT_LAUNCH_TIMEOUT_MS = 5_000
+const DEFAULT_REMOTE_LAUNCH_TIMEOUT_MS = 15_000
+const SYNTHETIC_FOLDER_PREFIX = 'folder:'
+const BARE_DEFAULT_SHELLS = new Set(['zsh', 'bash', 'sh', 'fish'])
+
+type HerdrAppCommandRunner = (
+  binaryPath: string,
+  args: readonly string[],
+  timeoutMs: number,
+) => Promise<{ stdout: string; stderr: string }>
+
+export type HerdrLaunchOptions = FindHerdrAppOptions & {
+  binaryPath?: string
+  timeoutMs?: number
+  runHerdrAppCommand?: HerdrAppCommandRunner
+  idGenerator?: () => string
+  platform?: NodeJS.Platform
+  userRuntimeDir?: string | null
+}
+
+export type HerdrLaunchClient = {
+  getSnapshot(): Pick<
+    HerdrSnapshot,
+    | 'connection'
+    | 'socketPath'
+    | 'docs'
+    | 'terminals'
+    | 'templates'
+    | 'herdrAppAvailable'
+  >
+  run(input: HerdrRunInput): Promise<HerdrTerminal>
+  get(terminal: string): Promise<HerdrTerminal>
+  label(
+    terminal: string,
+    labels: Record<string, string>,
+  ): Promise<HerdrTerminal>
+}
+
+export type ResolvedTargetHerdrSpace = {
+  /** True when the matched space exists in the machine's `Herdr.app` doc (eligible for `tab.new`). */
+  inHerdrDoc: boolean
+  /** `Herdr.app` internal space ID (`<spaceId>` local, `<machine>/<spaceId>` remote). */
+  qualifiedSpaceId?: string
+  /** Unqualified space ID suitable for `herdr.space` label on `herdr-core` fallback. */
+  localSpaceId?: string
+}
+
+function normalizeFolder(folder: string | null | undefined): string {
+  if (!folder) return ''
+  const trimmed = folder.trim().replaceAll('\\', '/')
+  if (!trimmed) return ''
+  return trimmed.length > 1 ? trimmed.replace(/\/+$/, '') : trimmed
+}
+
+function normalizeSocketPath(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed.startsWith('\\\\.\\pipe\\')) return trimmed.toLowerCase()
+  return path.resolve(trimmed)
+}
+
+/**
+ * Returns true ONLY when the active client is connected to the machine's default `herdr-core`
+ * socket (no custom `VELA_HERDR_SOCKET`, `HC_SOCKET`, non-default `HC_SESSION`, or isolated test socket).
+ * Prevents `herdr-app` CLI commands from accidentally mutating the user's live default `Herdr.app`!
+ */
+export function isConnectedToDefaultHerdrSocket(
+  socketPath: string | null | undefined,
+  options?: Pick<
+    HerdrLaunchOptions,
+    'env' | 'home' | 'platform' | 'userRuntimeDir'
+  >,
+): boolean {
+  if (!socketPath?.trim()) return false
+  const env = options?.env ?? process.env
+  const session = env.HC_SESSION?.trim()
+  if (session && session !== 'default') return false
+  const defaultEnv: Record<string, string | undefined> = {
+    ...env,
+    VELA_HERDR_SOCKET: undefined,
+    HC_SOCKET: undefined,
+    HC_SESSION: undefined,
+  }
+  const resolved = resolveHerdrSocket({
+    env: defaultEnv,
+    home: options?.home,
+    platform: options?.platform,
+    userRuntimeDir: options?.userRuntimeDir,
+  })
+  if (resolved.kind !== 'socket') return false
+  return normalizeSocketPath(socketPath) === normalizeSocketPath(resolved.path)
+}
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: reject NUL and C0 controls in space IDs
+const CONTROL_CHARS = /[\x00-\x1f\x7f]/
+
+function cleanExplicitSpaceId(spaceId: string | undefined): string | undefined {
+  const trimmed = spaceId?.trim()
+  if (
+    !trimmed ||
+    trimmed.startsWith(SYNTHETIC_FOLDER_PREFIX) ||
+    CONTROL_CHARS.test(trimmed)
+  ) {
+    return undefined
+  }
+  return trimmed
+}
+
+function stripMachinePrefix(id: string, machine: string | null): string {
+  if (!machine) return id
+  const prefix = `${machine}/`
+  return id.startsWith(prefix) ? id.slice(prefix.length) : id
+}
+
+function qualifySpaceId(id: string, machine: string | null): string {
+  if (!machine) return id
+  const prefix = `${machine}/`
+  return id.startsWith(prefix) ? id : `${prefix}${id}`
+}
+
+function spaceHasLiveTerminals(
+  space: HerdrSpace,
+  machine: string | null,
+  liveByAddr: ReadonlyMap<string, HerdrTerminal>,
+): boolean {
+  for (const tab of space.tabs) {
+    for (const addr of tab.terminals) {
+      if (liveByAddr.has(addr)) return true
+    }
+  }
+  const localId = stripMachinePrefix(space.id, machine)
+  for (const terminal of liveByAddr.values()) {
+    if (
+      terminal.machine === machine &&
+      terminal.labels[HERDR_SPACE_LABEL]?.trim() === localId
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+function pickFolderMatchedSpace(
+  spaces: readonly HerdrSpace[],
+  cwdKey: string,
+  machine: string | null,
+  liveByAddr: ReadonlyMap<string, HerdrTerminal>,
+): HerdrSpace | undefined {
+  if (!cwdKey) return undefined
+  let best: HerdrSpace | undefined
+  let bestHasLive = false
+  for (const space of spaces) {
+    const folderKey = normalizeFolder(space.folder)
+    if (!folderKey || folderKey !== cwdKey) continue
+    const hasLive = spaceHasLiveTerminals(space, machine, liveByAddr)
+    if (!best || (hasLive && !bestHasLive)) {
+      best = space
+      bestHasLive = hasLive
+    }
+  }
+  return best
+}
+
+function collectCandidateDocSpaces(
+  docs: Readonly<Record<string, HerdrSnapshot['docs'][string]>>,
+  machine: string | null,
+): HerdrSpace[] {
+  if (machine === null) {
+    return (docs['']?.spaces ?? []).filter((space) => !space.id.includes('/'))
+  }
+  // Per `herdr-app/src/mirror.rs:95-148`, remote spaces live in `docs[machine]` with unqualified IDs
+  // and are loaded into Herdr.app's live model as `<machine>/<spaceId>`. Also tolerate any pre-qualified
+  // `<machine>/<spaceId>` entries in `docs['']` if present.
+  const out: HerdrSpace[] = []
+  const seenLocalIds = new Set<string>()
+  for (const space of docs[machine]?.spaces ?? []) {
+    const localId = stripMachinePrefix(space.id, machine)
+    if (seenLocalIds.has(localId)) continue
+    seenLocalIds.add(localId)
+    out.push(space)
+  }
+  const prefix = `${machine}/`
+  for (const space of docs['']?.spaces ?? []) {
+    if (!space.id.startsWith(prefix)) continue
+    const localId = stripMachinePrefix(space.id, machine)
+    if (seenLocalIds.has(localId)) continue
+    seenLocalIds.add(localId)
+    out.push(space)
+  }
+  return out
+}
+
+/**
+ * Resolves the target `Herdr.app` space for `(machine, cwd, explicitSpaceId)`.
+ * Checks `snapshot.docs[machine ?? '']` (qualifying remote spaces as `<machine>/<spaceId>`
+ * for `tab.new` while preserving unqualified `localSpaceId` for `herdr-core` `herdr.space`).
+ */
+export function resolveTargetHerdrSpace(
+  snapshot: Pick<HerdrSnapshot, 'docs' | 'terminals'>,
+  machine: string | null,
+  cwd: string | undefined,
+  explicitSpaceId?: string,
+): ResolvedTargetHerdrSpace {
+  const cleanedSpaceId = cleanExplicitSpaceId(explicitSpaceId)
+  const cwdKey = normalizeFolder(cwd)
+  const liveByAddr = new Map<string, HerdrTerminal>()
+  for (const terminal of snapshot.terminals) {
+    if (terminal.state === 'live') liveByAddr.set(terminal.address, terminal)
+  }
+
+  const candidateSpaces = collectCandidateDocSpaces(snapshot.docs, machine)
+
+  if (cleanedSpaceId) {
+    const targetLocalId = stripMachinePrefix(cleanedSpaceId, machine)
+    const matched = candidateSpaces.find(
+      (space) => stripMachinePrefix(space.id, machine) === targetLocalId,
+    )
+    if (matched) {
+      const localId = stripMachinePrefix(matched.id, machine)
+      return {
+        inHerdrDoc: true,
+        qualifiedSpaceId: qualifySpaceId(localId, machine),
+        localSpaceId: localId,
+      }
+    }
+  }
+
+  if (cwdKey) {
+    const folderMatch = pickFolderMatchedSpace(
+      candidateSpaces,
+      cwdKey,
+      machine,
+      liveByAddr,
+    )
+    if (folderMatch) {
+      const localId = stripMachinePrefix(folderMatch.id, machine)
+      return {
+        inHerdrDoc: true,
+        qualifiedSpaceId: qualifySpaceId(localId, machine),
+        localSpaceId: localId,
+      }
+    }
+  }
+
+  if (cleanedSpaceId) {
+    return {
+      inHerdrDoc: false,
+      localSpaceId: stripMachinePrefix(cleanedSpaceId, machine),
+    }
+  }
+
+  return { inHerdrDoc: false }
+}
+
+function isBareDefaultShellArgv(argv: readonly string[]): boolean {
+  if (argv.length !== 1) return false
+  const normalized = normalizeHerdrEngine(argv[0])
+  return Boolean(normalized && BARE_DEFAULT_SHELLS.has(normalized))
+}
+
+/**
+ * Builds the strict single-JSON-argument `herdr-app do` command for creating either a new
+ * tab in an existing space (`tab.new`) or a new space (`space.new`) without stealing focus.
+ */
+export function buildHerdrAppLaunchCommand({
+  targetSpace,
+  machine,
+  cwd,
+  argv,
+}: {
+  targetSpace: ResolvedTargetHerdrSpace
+  machine: string | null
+  cwd?: string
+  argv: readonly string[]
+}): string[] {
+  const trimmedCwd = cwd?.trim()
+  const omitArgv = isBareDefaultShellArgv(argv)
+  if (targetSpace.inHerdrDoc && targetSpace.qualifiedSpaceId) {
+    const payload: Record<string, unknown> = {
+      space: targetSpace.qualifiedSpaceId,
+      ...(trimmedCwd ? { folder: trimmedCwd } : {}),
+      ...(omitArgv ? {} : { argv: [...argv] }),
+      focus: false,
+    }
+    return ['do', 'tab.new', JSON.stringify(payload)]
+  }
+  const payload: Record<string, unknown> = {
+    machine: machine ?? '',
+    ...(trimmedCwd ? { folder: trimmedCwd } : {}),
+    ...(omitArgv ? {} : { argv: [...argv] }),
+    focus: false,
+  }
+  return ['do', 'space.new', JSON.stringify(payload)]
+}
+
+/** Parses `herdr-app do tab.new`/`space.new` JSON stdout and returns a validated terminal address. */
+export function parseHerdrAppLaunchOutput(
+  stdout: string,
+  machine: string | null,
+): string | null {
+  const trimmed = stdout.trim()
+  if (!trimmed) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(trimmed)
+  } catch {
+    return null
+  }
+  if (!isRecord(parsed) || typeof parsed.terminal !== 'string') return null
+  const rawTerminal = parsed.terminal.trim()
+  if (!rawTerminal) return null
+  const qualified =
+    machine && !rawTerminal.includes('/')
+      ? `${machine}/${rawTerminal}`
+      : rawTerminal
+  try {
+    return validateHerdrAddress(qualified)
+  } catch {
+    return null
+  }
+}
+
+function isExecTimeoutError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false
+  const rec = error as {
+    killed?: unknown
+    code?: unknown
+    signal?: unknown
+    message?: unknown
+  }
+  if (rec.code === 'ETIMEDOUT') return true
+  if (rec.killed === true && typeof rec.signal === 'string') return true
+  return false
+}
+
+const defaultRunHerdrAppCommand: HerdrAppCommandRunner = (
+  binaryPath,
+  args,
+  timeoutMs,
+) =>
+  new Promise((resolve, reject) => {
+    execFile(
+      binaryPath,
+      [...args],
+      { timeout: timeoutMs },
+      (error, stdout, stderr) => {
+        if (error) {
+          reject(error)
+          return
+        }
+        resolve({ stdout, stderr })
+      },
+    )
+  })
+
+function canLaunchViaHerdrApp(
+  input: HerdrRunInput,
+  preparedArgv: readonly string[] | undefined,
+  templates: readonly HerdrTemplate[],
+): boolean {
+  if (!preparedArgv || preparedArgv.length === 0) return false
+  if (input.env && Object.keys(input.env).length > 0) return false
+  if (
+    input.line !== undefined ||
+    input.parent !== undefined ||
+    input.outliveParent !== undefined ||
+    input.noNotify !== undefined ||
+    input.rm !== undefined ||
+    input.size !== undefined
+  ) {
+    return false
+  }
+  // `herdr-core` only expands templates when raw `argv[0]` is the template name;
+  // `Herdr.app` shell-wraps `argv` (`zsh -lic` / `sh -c`), which breaks templates.
+  const cmd = preparedArgv[0]?.trim()
+  if (cmd && templates.some((tpl) => !tpl.error && tpl.name.trim() === cmd)) {
+    return false
+  }
+  return true
+}
+
+function buildPostHerdrAppLabels(
+  preparedLabels: Readonly<Record<string, string>>,
+  input: HerdrRunInput,
+): Record<string, string> {
+  const callerLabels = input.labels ?? {}
+  const out: Record<string, string> = {}
+  for (const [key, value] of Object.entries(preparedLabels)) {
+    // Herdr.app already initializes `herdr.space`, `herdr.tab`, and `herdr.seen`;
+    // only forward them if the caller explicitly passed them.
+    if (
+      (key === HERDR_SEEN_LABEL ||
+        key === HERDR_SPACE_LABEL ||
+        key === HERDR_TAB_LABEL) &&
+      !(key in callerLabels)
+    ) {
+      continue
+    }
+    out[key] = value
+  }
+  if (input.name?.trim() && !(HERDR_TITLE_LABEL in out)) {
+    const cleanTitle = sanitizeHerdrTitle(input.name)
+    if (cleanTitle) out[HERDR_TITLE_LABEL] = cleanTitle
+  }
+  return out
+}
+
+/**
+ * Applies Vela labels to an already-created `Herdr.app` terminal, retrying once on a
+ * transient label RPC error and falling back to `client.get` so the live terminal is
+ * preserved instead of triggering a duplicate `Retry` spawn.
+ */
+async function finalizeHerdrAppTerminal(
+  client: HerdrLaunchClient,
+  address: string,
+  velaLabels: Record<string, string>,
+): Promise<HerdrTerminal> {
+  if (Object.keys(velaLabels).length === 0) {
+    return client.get(address)
+  }
+  try {
+    return await client.label(address, velaLabels)
+  } catch {
+    try {
+      return await client.label(address, velaLabels)
+    } catch {
+      return client.get(address)
+    }
+  }
+}
+
+/**
+ * Launches a new agent via `Herdr.app` (`tab.new` / `space.new`, `focus: false`) when
+ * connected to the default `herdr-core` socket and available, falling back transparently
+ * to `herdr-core` `terminal.run` with unqualified `herdr.space`.
+ */
+export async function launchHerdrTerminal(
+  client: HerdrLaunchClient,
+  input: HerdrRunInput,
+  options: HerdrLaunchOptions = {},
+): Promise<HerdrTerminal> {
+  const snapshot = client.getSnapshot()
+  const machine = input.on?.trim() || null
+  const prepared = prepareRunParams(input, { idGenerator: options.idGenerator })
+  const preparedArgv = Array.isArray(prepared.argv)
+    ? (prepared.argv as string[])
+    : undefined
+  const preparedLabels = isRecord(prepared.labels)
+    ? (prepared.labels as Record<string, string>)
+    : {}
+  const targetSpace = resolveTargetHerdrSpace(
+    snapshot,
+    machine,
+    input.cwd,
+    input.spaceId ?? input.labels?.[HERDR_SPACE_LABEL],
+  )
+
+  const canTryHerdrApp =
+    snapshot.connection === 'connected' &&
+    isConnectedToDefaultHerdrSocket(snapshot.socketPath, options) &&
+    canLaunchViaHerdrApp(input, preparedArgv, snapshot.templates) &&
+    (Boolean(options.runHerdrAppCommand) ||
+      Boolean(options.binaryPath) ||
+      snapshot.herdrAppAvailable)
+
+  if (canTryHerdrApp && preparedArgv) {
+    const binary =
+      options.binaryPath ??
+      (options.runHerdrAppCommand ? 'herdr-app' : findHerdrAppBinary(options))
+    if (binary) {
+      const runner = options.runHerdrAppCommand ?? defaultRunHerdrAppCommand
+      const timeoutMs =
+        options.timeoutMs ??
+        (machine ? DEFAULT_REMOTE_LAUNCH_TIMEOUT_MS : DEFAULT_LAUNCH_TIMEOUT_MS)
+      const args = buildHerdrAppLaunchCommand({
+        targetSpace,
+        machine,
+        cwd: input.cwd,
+        argv: preparedArgv,
+      })
+      let launchedAddress: string | null = null
+      try {
+        const { stdout } = await runner(binary, args, timeoutMs)
+        launchedAddress = parseHerdrAppLaunchOutput(stdout, machine)
+      } catch (error) {
+        // Never silently spawn a duplicate remote/local tab when Herdr.app timed out
+        // while an in-flight launch may still complete.
+        if (isExecTimeoutError(error)) {
+          throw new Error(
+            'Timed out waiting for Herdr.app to open the terminal. Check Herdr or retry.',
+          )
+        }
+        // Herdr.app not running, unavailable, or rejected command -> fall back to herdr-core.
+        launchedAddress = null
+      }
+      if (launchedAddress) {
+        const velaLabels = buildPostHerdrAppLabels(preparedLabels, input)
+        return finalizeHerdrAppTerminal(client, launchedAddress, velaLabels)
+      }
+    }
+  }
+
+  // Transparent fallback to `herdr-core` `terminal.run`, tagging `herdr.space`
+  // with the unqualified `localSpaceId` when an existing space matched.
+  const { spaceId: _omittedSpaceId, ...restInput } = input
+  const fallbackLabels: Record<string, string> = {
+    ...(targetSpace.localSpaceId && !input.labels?.[HERDR_SPACE_LABEL]
+      ? { [HERDR_SPACE_LABEL]: targetSpace.localSpaceId }
+      : {}),
+    ...preparedLabels,
+  }
+  const fallbackInput: HerdrRunInput = {
+    ...restInput,
+    ...(preparedArgv ? { argv: preparedArgv } : {}),
+    labels: fallbackLabels,
+  }
+  return client.run(fallbackInput)
+}

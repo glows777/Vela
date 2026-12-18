@@ -7,6 +7,7 @@ import {
   type HerdrTerminal,
   normalizeHerdrEngine,
   resolveHerdrDocTitle,
+  unwrapHerdrShellArgv,
 } from '../../shared/herdr.ts'
 import { stripAgentTitlePrefix } from '../components/agent-icon.tsx'
 
@@ -108,23 +109,30 @@ export function detectHerdrTerminalEngine(
 /** Returns true when the terminal is a plain interactive shell with no detected agent or process. */
 export function isPureShellTerminal(terminal: HerdrTerminal): boolean {
   const engine = normalizeHerdrEngine(terminal.engine)
-  const fg = normalizeHerdrEngine(terminal.foreground?.name)
+  const fgArgv0 = terminal.foreground?.argv.length
+    ? normalizeHerdrEngine(unwrapHerdrShellArgv(terminal.foreground.argv)[0])
+    : null
+  const fg =
+    fgArgv0 && !SHELL_NAMES.has(fgArgv0)
+      ? fgArgv0
+      : normalizeHerdrEngine(terminal.foreground?.name)
   const statusApp = normalizeHerdrEngine(terminal.status?.app)
   if (statusApp && !SHELL_NAMES.has(statusApp)) return false
   if (engine && !SHELL_NAMES.has(engine)) return false
   if (fg && !SHELL_NAMES.has(fg)) return false
-  const argv0 = normalizeHerdrEngine(terminal.argv[0])
+  const argv0 = normalizeHerdrEngine(unwrapHerdrShellArgv(terminal.argv)[0])
   if (argv0 && !SHELL_NAMES.has(argv0) && !fg) return false
   return true
 }
 
 function normalizedScriptFromArgv(argv: readonly string[]): string | null {
-  if (argv.length === 0) return null
-  const first = normalizeHerdrEngine(argv[0])
+  const effective = unwrapHerdrShellArgv(argv)
+  if (effective.length === 0) return null
+  const first = normalizeHerdrEngine(effective[0])
   if (!first) return null
   if (!RUNTIME_INTERPRETERS.has(first)) return first
-  for (let i = 1; i < argv.length; i++) {
-    const arg = argv[i]!
+  for (let i = 1; i < effective.length; i++) {
+    const arg = effective[i]!
     if (NON_SCRIPT_FLAGS.has(arg) || arg === '--') return first
     if (!arg.startsWith('-')) return normalizeHerdrEngine(arg) ?? first
   }

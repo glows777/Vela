@@ -146,6 +146,10 @@ export function setupHerdrIpc(
       return settings
     },
     sideChatService,
+    launchOptions: {
+      home: options?.home,
+      env: options?.env,
+    },
   }
   const hookedSenders = new Set<number>()
   let knownAddresses = new Set<string>()

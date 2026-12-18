@@ -4,12 +4,8 @@
  * Codex automatically receives `--no-daemon` in `main/herdr/model.ts`.
  */
 
-import { useEffect, useMemo, useState } from 'react'
-import type {
-  HerdrRunInput,
-  HerdrSnapshot,
-  HerdrTerminal,
-} from '../../shared/herdr.ts'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { HerdrRunInput, HerdrSnapshot } from '../../shared/herdr.ts'
 import { AgentIcon } from '../components/agent-icon.tsx'
 import { Field, Input } from '../components/field.tsx'
 import { errorMessage } from '../errors.ts'
@@ -18,11 +14,13 @@ import { Button } from '../ui/button.tsx'
 import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx'
 import { Select } from '../ui/select.tsx'
 import { vela } from '../vela.ts'
-import { getHerdrBridge } from './herdr-store.ts'
+import type { HerdrLaunchRequest } from './use-herdr-launch.ts'
+import { pathBasename } from './view-helpers.ts'
 
 export type NewAgentPrefill = {
   machine?: string | null
   cwd?: string
+  spaceId?: string
   agent?: string
   firstMessage?: string
 }
@@ -39,6 +37,29 @@ const BUILTIN_AGENTS: ReadonlyArray<{ value: string; label: string }> = [
   { value: 'zsh', label: 'Terminal shell (zsh)' },
 ]
 
+const ENGINE_DISPLAY_NAMES: Readonly<Record<string, string>> = {
+  claude: 'Claude',
+  agy: 'Antigravity',
+  codex: 'Codex',
+  pi: 'pi',
+  vela: 'Vela',
+  zsh: 'Terminal',
+}
+
+/** Formats a friendly display label for a built-in engine or template selection. */
+export function herdrEngineDisplayName(agent: string): string {
+  const command = agent.startsWith(TEMPLATE_PREFIX)
+    ? agent.slice(TEMPLATE_PREFIX.length)
+    : agent
+  return ENGINE_DISPLAY_NAMES[command] ?? (command.trim() || 'Agent')
+}
+
+function normalizeFolderCompare(value: string | undefined): string {
+  if (!value) return ''
+  const trimmed = value.trim().replaceAll('\\', '/')
+  return trimmed.length > 1 ? trimmed.replace(/\/+$/, '') : trimmed
+}
+
 const textareaClass =
   'box-border w-full min-h-[78px] resize-y py-[8px] px-[10px] border border-line rounded-control bg-paper text-ink text-[length:var(--vela-text-sm)] leading-[1.45] placeholder:text-subtle focus:outline-none focus:border-teal'
 
@@ -50,12 +71,14 @@ export function buildHerdrRunInput({
   folder,
   name,
   firstMessage,
+  spaceId,
 }: {
   machine: string
   agent: string
   folder: string
   name: string
   firstMessage: string
+  spaceId?: string
 }): HerdrRunInput {
   const isTemplate = agent.startsWith(TEMPLATE_PREFIX)
   const command = isTemplate ? agent.slice(TEMPLATE_PREFIX.length) : agent
@@ -74,12 +97,16 @@ export function buildHerdrRunInput({
   }
   const trimmedFolder = folder.trim()
   const trimmedName = name.trim()
+  const trimmedSpaceId = spaceId?.trim()
   return {
     argv,
     keep: true,
     ...(machine && machine !== LOCAL_MACHINE_VALUE ? { on: machine } : {}),
     ...(trimmedFolder ? { cwd: trimmedFolder } : {}),
     ...(trimmedName ? { name: trimmedName } : {}),
+    ...(trimmedSpaceId && !trimmedSpaceId.startsWith('folder:')
+      ? { spaceId: trimmedSpaceId }
+      : {}),
   }
 }
 
@@ -88,30 +115,30 @@ export function NewAgentDialog({
   snapshot,
   prefill,
   onOpenChange,
-  onCreated,
+  onLaunch,
 }: {
   open: boolean
   snapshot: HerdrSnapshot
   prefill?: NewAgentPrefill
   onOpenChange: (open: boolean) => void
-  onCreated: (terminal: HerdrTerminal, firstMessage?: string) => void
+  onLaunch: (request: HerdrLaunchRequest) => void
 }) {
   const [machine, setMachine] = useState(LOCAL_MACHINE_VALUE)
   const [agent, setAgent] = useState('claude')
   const [folder, setFolder] = useState('')
   const [name, setName] = useState('')
   const [firstMessage, setFirstMessage] = useState('')
-  const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
+  const submittedRef = useRef(false)
 
   useEffect(() => {
     if (!open) return
+    submittedRef.current = false
     setMachine(prefill?.machine ?? LOCAL_MACHINE_VALUE)
     setAgent(prefill?.agent ?? 'claude')
     setFolder(prefill?.cwd ?? '')
     setName('')
     setFirstMessage(prefill?.firstMessage ?? '')
-    setPending(false)
     setError('')
   }, [open, prefill])
 
@@ -165,32 +192,40 @@ export function NewAgentDialog({
     }
   }
 
-  const handleSubmit = async () => {
-    if (pending || !connected) return
-    const bridge = getHerdrBridge()
-    if (!bridge) {
-      setError('Herdr bridge is unavailable in this environment.')
-      return
-    }
-    setPending(true)
-    setError('')
-    try {
-      const trimmedFirstMessage = isShell ? '' : firstMessage.trim()
-      const input = buildHerdrRunInput({
-        machine,
-        agent,
-        folder,
-        name,
-        firstMessage: trimmedFirstMessage,
-      })
-      const created = await bridge.run(input)
-      onOpenChange(false)
-      onCreated(created, trimmedFirstMessage || undefined)
-    } catch (cause) {
-      setError(errorMessage(cause))
-    } finally {
-      setPending(false)
-    }
+  const handleSubmit = () => {
+    if (!open || !connected || submittedRef.current) return
+    submittedRef.current = true
+    const trimmedFirstMessage = isShell ? '' : firstMessage.trim()
+    const prefillMachine = prefill?.machine ?? LOCAL_MACHINE_VALUE
+    const spaceStillMatches =
+      Boolean(prefill?.spaceId) &&
+      machine === prefillMachine &&
+      normalizeFolderCompare(folder) === normalizeFolderCompare(prefill?.cwd)
+    const input = buildHerdrRunInput({
+      machine,
+      agent,
+      folder,
+      name,
+      firstMessage: trimmedFirstMessage,
+      ...(spaceStillMatches ? { spaceId: prefill?.spaceId } : {}),
+    })
+    const engineLabel = herdrEngineDisplayName(agent)
+    const trimmedFolder = folder.trim()
+    const title =
+      name.trim() ||
+      (trimmedFolder ? pathBasename(trimmedFolder) : '') ||
+      engineLabel
+    // Close modal immediately on Frame 0 and transition into the staged startup view.
+    onOpenChange(false)
+    onLaunch({
+      input,
+      engineLabel,
+      title,
+      cwd: trimmedFolder,
+      machine: isLocal ? null : machine,
+      ...(trimmedFirstMessage ? { firstMessage: trimmedFirstMessage } : {}),
+      isShell,
+    })
   }
 
   return (
@@ -204,7 +239,7 @@ export function NewAgentDialog({
           className={formStyles.form}
           onSubmit={(event) => {
             event.preventDefault()
-            void handleSubmit()
+            handleSubmit()
           }}
         >
           <Field label="Machine" htmlFor="new-agent-machine">
@@ -297,16 +332,11 @@ export function NewAgentDialog({
 
           <footer className={formStyles.actions}>
             <DialogClose asChild>
-              <Button type="button" variant="secondary" disabled={pending}>
+              <Button type="button" variant="secondary">
                 Cancel
               </Button>
             </DialogClose>
-            <Button
-              type="submit"
-              variant="primary"
-              loading={pending}
-              disabled={pending || !connected}
-            >
+            <Button type="submit" variant="primary" disabled={!connected}>
               Launch agent
             </Button>
           </footer>

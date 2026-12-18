@@ -14,6 +14,7 @@ import {
   herdrEngineTag,
   herdrFooterSummary,
   herdrNeedsYou,
+  herdrTabPanesForTerminal,
   herdrTerminalTone,
   isHerdrPinned,
   isHerdrShell,
@@ -939,6 +940,231 @@ test('buildHerdrRunInput maps local/remote, agy/claude/codex/pi/vela, templates,
     argv: ['zsh'],
     keep: true,
   })
+
+  expect(
+    buildHerdrRunInput({
+      machine: 'buildbox',
+      agent: 'claude',
+      folder: '/srv/api',
+      name: '',
+      firstMessage: '',
+      spaceId: 'sp-api',
+    }),
+  ).toEqual({
+    argv: ['claude'],
+    keep: true,
+    on: 'buildbox',
+    cwd: '/srv/api',
+    spaceId: 'sp-api',
+  })
+
+  // Synthetic folder space IDs are never forwarded as Herdr.app spaceId.
+  expect(
+    buildHerdrRunInput({
+      machine: '__local__',
+      agent: 'claude',
+      folder: '/work/new',
+      name: '',
+      firstMessage: '',
+      spaceId: 'folder:/work/new',
+    }),
+  ).toEqual({
+    argv: ['claude'],
+    keep: true,
+    cwd: '/work/new',
+  })
+})
+
+test('same-tab multi-pane sidebar hierarchy and herdrTabPanesForTerminal cover local docs, remote docs, herdr.tab fallback, and mixed AI/shell panes', () => {
+  // Local doc tab with 3 AI panes + 1 shell pane + 1 finished pane.
+  const a1 = makeTerminal('t1', {
+    title: 'Pane 1 Agent',
+    engine: 'claude',
+    labels: { 'herdr.space': 'sp-vela' },
+    cwd: '/work/vela',
+    created_ms: 100,
+  })
+  const a2 = makeTerminal('t2', {
+    title: 'Pane 2 Agent',
+    engine: 'codex',
+    labels: { 'herdr.space': 'sp-vela' },
+    cwd: '/work/vela',
+    created_ms: 200,
+  })
+  const sh = makeTerminal('t3', {
+    title: 'zsh',
+    engine: 'shell',
+    argv: ['/bin/zsh', '-l'],
+    labels: { 'herdr.space': 'sp-vela' },
+    cwd: '/work/vela',
+    created_ms: 250,
+  })
+  const a3 = makeTerminal('t4', {
+    title: 'Pane 3 Agent',
+    engine: 'pi',
+    labels: { 'herdr.space': 'sp-vela' },
+    cwd: '/work/vela',
+    created_ms: 300,
+  })
+  const dead = makeTerminal('t-dead', {
+    title: 'Closed pane',
+    state: 'finished',
+    labels: { 'herdr.space': 'sp-vela' },
+    cwd: '/work/vela',
+  })
+
+  // Fallback via `herdr.tab` label (no doc entry) within same `(machine, space)`.
+  const f1 = makeTerminal('t10', {
+    title: 'Label Pane 1',
+    engine: 'claude',
+    labels: { 'herdr.space': 'sp-label', 'herdr.tab': 'tab-x' },
+    cwd: '/work/label',
+    created_ms: 100,
+    status_ms: 100,
+  })
+  const f2 = makeTerminal('t11', {
+    title: 'Label Pane 2',
+    engine: 'agy',
+    labels: { 'herdr.space': 'sp-label', 'herdr.tab': 'tab-x' },
+    cwd: '/work/label',
+    created_ms: 200,
+    status_ms: 500,
+  })
+  // Same `herdr.tab: tab-x` in a DIFFERENT space must NEVER collide with sp-label!
+  const otherSpaceSameTab = makeTerminal('t12', {
+    title: 'Other Space Tab X',
+    engine: 'claude',
+    labels: { 'herdr.space': 'sp-other', 'herdr.tab': 'tab-x' },
+    cwd: '/work/other',
+    created_ms: 150,
+  })
+
+  // Remote multi-pane tab with mixed AI + non-AI process in `docs['buildbox']`.
+  const r1 = makeTerminal('buildbox/t1', {
+    title: 'Remote Agent',
+    engine: 'claude',
+    labels: { 'herdr.space': 'sp-api' },
+    cwd: '/srv/api',
+  })
+  const rProc = makeTerminal('buildbox/t2', {
+    title: '',
+    engine: 'cargo',
+    argv: ['cargo', 'watch'],
+    foreground: {
+      pid: 77,
+      name: 'cargo',
+      argv: ['cargo', 'watch'],
+      cwd: '/srv/api',
+    },
+    labels: { 'herdr.space': 'sp-api' },
+    cwd: '/srv/api',
+  })
+
+  const snapshot = makeSnapshot({
+    machines: [makeMachine('buildbox', { state: 'connected' })],
+    docs: {
+      '': {
+        machine: null,
+        version: 1,
+        spaces: [
+          {
+            id: 'sp-vela',
+            name: 'vela',
+            folder: '/work/vela',
+            tabs: [
+              {
+                id: 'tab-split',
+                name: 'main',
+                terminals: ['t1', 't-dead', 't2', 't3', 't4'],
+              },
+            ],
+          },
+        ],
+      },
+      buildbox: {
+        machine: 'buildbox',
+        version: 1,
+        spaces: [
+          {
+            id: 'sp-api',
+            name: 'api',
+            folder: '/srv/api',
+            tabs: [
+              {
+                id: 'tab-r',
+                name: 'dev',
+                terminals: ['buildbox/t1', 'buildbox/t2'],
+              },
+            ],
+          },
+        ],
+      },
+    },
+    terminals: [a1, a2, sh, a3, dead, f1, f2, otherSpaceSameTab, r1, rProc],
+  })
+
+  const model = buildHerdrSidebarModel(snapshot)
+  const velaSpace = model.machines[0]!.spaces.find(
+    (s) => s.spaceId === 'sp-vela',
+  )!
+  // Sidebar AI list nests panes 2 & 3 beneath pane 1 with paneDepth: 1, keeping shell in Terminals!
+  expect(
+    velaSpace.items.map((i) => ({
+      addr: i.terminal.address,
+      depth: i.depth,
+      paneDepth: i.paneDepth,
+      tabKey: i.tabKey,
+    })),
+  ).toEqual([
+    { addr: 't1', depth: 0, paneDepth: 0, tabKey: 'doc::sp-vela:tab-split' },
+    { addr: 't2', depth: 1, paneDepth: 1, tabKey: 'doc::sp-vela:tab-split' },
+    { addr: 't4', depth: 1, paneDepth: 1, tabKey: 'doc::sp-vela:tab-split' },
+  ])
+  expect(velaSpace.terminals.map((t) => t.terminal.address)).toEqual(['t3'])
+
+  // Topbar helper preserves full layout-tree order INCLUDING live shell pane while omitting finished t-dead!
+  expect(herdrTabPanesForTerminal(a2, snapshot)).toEqual([
+    { address: 't1', index: 1, title: 'Pane 1 Agent', kind: 'agent' },
+    { address: 't2', index: 2, title: 'Pane 2 Agent', kind: 'agent' },
+    { address: 't3', index: 3, title: 'zsh', kind: 'shell' },
+    { address: 't4', index: 4, title: 'Pane 3 Agent', kind: 'agent' },
+  ])
+  // Viewing the shell pane still exposes all 4 sibling panes in topbar switcher!
+  expect(herdrTabPanesForTerminal(sh, snapshot)).toHaveLength(4)
+
+  // `herdr.tab` fallback groups f1 -> f2 within `sp-label` and does NOT mix `sp-other`!
+  const labelSpace = model.machines[0]!.spaces.find(
+    (s) => s.spaceId === 'sp-label',
+  )!
+  expect(
+    labelSpace.items.map((i) => ({
+      addr: i.terminal.address,
+      depth: i.depth,
+      paneDepth: i.paneDepth,
+    })),
+  ).toEqual([
+    { addr: 't10', depth: 0, paneDepth: 0 },
+    { addr: 't11', depth: 1, paneDepth: 1 },
+  ])
+  expect(herdrTabPanesForTerminal(f1, snapshot)).toEqual([
+    { address: 't10', index: 1, title: 'Label Pane 1', kind: 'agent' },
+    { address: 't11', index: 2, title: 'Label Pane 2', kind: 'agent' },
+  ])
+  expect(herdrTabPanesForTerminal(otherSpaceSameTab, snapshot)).toEqual([])
+
+  // Remote mixed AI + process tab: sidebar keeps process in Terminals (1), topbar switcher shows [ 1 | 2 ]!
+  const remoteSpace = model.machines[1]!.spaces[0]!
+  expect(
+    remoteSpace.items.map((i) => [i.terminal.address, i.paneDepth]),
+  ).toEqual([['buildbox/t1', 0]])
+  expect(remoteSpace.terminals.map((t) => t.terminal.address)).toEqual([
+    'buildbox/t2',
+  ])
+  expect(herdrTabPanesForTerminal(r1, snapshot)).toEqual([
+    { address: 'buildbox/t1', index: 1, title: 'Remote Agent', kind: 'agent' },
+    { address: 'buildbox/t2', index: 2, title: 'cargo', kind: 'process' },
+  ])
+  expect(herdrTabPanesForTerminal(dead, snapshot)).toEqual([])
 })
 
 test('buildAppPaletteItems includes Agents group (live + recent finished) and Herdr commands when connected', () => {

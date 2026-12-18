@@ -219,14 +219,31 @@ export function SidebarAgents({
     }
   }
 
-  const renderAgentRow = (item: HerdrSidebarItem) => {
+  const renderAgentRow = (
+    item: HerdrSidebarItem,
+    index: number,
+    list: readonly HerdrSidebarItem[],
+  ) => {
     const rowId = `agent:${item.terminal.address}`
     const isCurrent = current === rowId
+    const isPaneChild = item.paneDepth > 0
     const isChild = item.depth > 0
+    const next = list[index + 1]
+    const isLastPaneSibling =
+      !next || next.paneDepth === 0 || next.tabKey !== item.tabKey
+    const wrapClass = isPaneChild
+      ? isLastPaneSibling
+        ? styles.paneChildLast
+        : styles.paneChildMid
+      : isChild
+        ? styles.childWrap
+        : undefined
     return (
       <li
         key={item.terminal.address}
-        className={isChild ? styles.childWrap : undefined}
+        className={wrapClass}
+        data-pane-depth={item.paneDepth}
+        data-tab-key={item.tabKey}
       >
         <button
           type="button"
@@ -451,6 +468,9 @@ export function SidebarAgents({
                           onNewAgent({
                             machine: machineGroup.machine,
                             cwd: space.folder ?? undefined,
+                            ...(space.realSpaceId
+                              ? { spaceId: space.realSpaceId }
+                              : {}),
                           })
                         }
                       >
@@ -529,9 +549,9 @@ export function SidebarAgents({
                 innerClassName={styles.collapsibleInner}
               >
                 <ul className={styles.agentList}>
-                  {model.other.map((item) =>
+                  {model.other.map((item, idx, list) =>
                     item.kind === 'agent'
-                      ? renderAgentRow(item)
+                      ? renderAgentRow(item, idx, list)
                       : renderTerminalRow(item),
                   )}
                 </ul>

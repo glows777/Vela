@@ -6,11 +6,9 @@
  * send feedback, and visibility/focus-gated `herdr.seen`.
  */
 
-import { Paperclip, X } from 'lucide-react'
+import { Paperclip } from 'lucide-react'
 import {
-  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
-  type PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
   useMemo,
@@ -27,11 +25,11 @@ import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { Composer } from '../components/composer.tsx'
 import type { Conversation } from '../components/conversation.tsx'
 import { errorMessage } from '../errors.ts'
-import { ChangesView } from '../session/changes-view.tsx'
 import { cn } from '../ui/cn.ts'
 import { ThinkingMark } from '../ui/thinking-mark.tsx'
 import { vela } from '../vela.ts'
 import { HerdrApprovalCard } from './herdr-approval.tsx'
+import { HerdrChatDrawer } from './herdr-chat-drawer.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 import {
   HerdrEmptyStageHero,
@@ -46,6 +44,11 @@ import {
   useHerdrSideChat,
 } from './herdr-side-chat.tsx'
 import { trySubmitSideChat } from './herdr-side-chat-store.ts'
+import {
+  deriveHerdrStartupState,
+  HerdrStartupBody,
+} from './herdr-startup-card.tsx'
+import { herdrTabPanesForTerminal } from './herdr-tab-panes.ts'
 import { HerdrTopbar } from './herdr-topbar.tsx'
 import {
   buildPendingTranscriptState,
@@ -59,15 +62,12 @@ import {
 } from './herdr-transcript.tsx'
 import { RenameAgentDialog } from './rename-agent-dialog.tsx'
 import { TerminalPane } from './terminal-pane.tsx'
+import type { ActiveHerdrStartup } from './use-herdr-launch.ts'
 import {
-  clampHerdrDrawerWidth,
   classifyHerdrTerminal,
   detectHerdrTerminalEngine,
   formatHerdrCwd,
   formatHerdrEngineLabel,
-  HERDR_DRAWER_DEFAULT_WIDTH,
-  HERDR_DRAWER_MAX_WIDTH,
-  HERDR_DRAWER_NARROW_MIN_WIDTH,
   type HerdrDrawerTab,
   herdrTerminalTitle,
   sanitizePutFilename,
@@ -76,6 +76,19 @@ import {
 export type { HerdrDrawerTab }
 
 const WAITING_FOR_IDLE_DELAY_MS = 1500
+
+function isWindowFocused(): boolean {
+  return (
+    typeof document !== 'undefined' &&
+    document.visibilityState === 'visible' &&
+    document.hasFocus()
+  )
+}
+
+function joinMessageLines(body: string, extras: readonly string[]): string {
+  if (extras.length === 0) return body
+  return body ? `${body}\n${extras.join('\n')}` : extras.join('\n')
+}
 
 export type HerdrChatViewProps = {
   terminal: HerdrTerminal
@@ -99,6 +112,9 @@ export type HerdrChatViewProps = {
   initialNotice?: string | null
   initialPendingMessage?: string | null
   autoFocusComposer?: boolean
+  /** Active staged startup progress state for a newly launched agent. */
+  startupLaunch?: ActiveHerdrStartup | null
+  onStartupComplete?: () => void
 }
 
 export function HerdrChatView({
@@ -116,6 +132,8 @@ export function HerdrChatView({
   initialNotice = null,
   initialPendingMessage = null,
   autoFocusComposer = false,
+  startupLaunch = null,
+  onStartupComplete,
 }: HerdrChatViewProps) {
   const isAgent = classifyHerdrTerminal(terminal) === 'agent'
   const isBindable = isBindableHerdrTerminal(terminal)
@@ -144,14 +162,42 @@ export function HerdrChatView({
     isBindable &&
     !effectiveTranscript &&
     autoTranscript.loading
+  const activeStartup =
+    startupLaunch &&
+    startupLaunch.phase === 'running' &&
+    startupLaunch.address === terminal.address
+      ? startupLaunch
+      : null
+  const startupState = useMemo(() => {
+    if (!activeStartup) return null
+    return deriveHerdrStartupState({
+      phase: 'running',
+      engineLabel: activeStartup.request.engineLabel,
+      hasFirstMessage: Boolean(activeStartup.request.firstMessage?.trim()),
+      terminal,
+      bindingKind: !isAgent
+        ? 'unbound'
+        : (autoTranscript.state?.binding.kind ?? null),
+      transcriptMessages: boundTranscript?.messages ?? [],
+    })
+  }, [
+    activeStartup,
+    isAgent,
+    terminal,
+    autoTranscript.state?.binding.kind,
+    boundTranscript,
+  ])
+
+  useEffect(() => {
+    if (activeStartup && startupState === null) {
+      onStartupComplete?.()
+    }
+  }, [activeStartup, startupState, onStartupComplete])
 
   const [drawer, setDrawer] = useState<HerdrDrawerTab | null>(initialDrawer)
   const [terminalDrawerAutoFocus, setTerminalDrawerAutoFocus] = useState(
     initialDrawer === 'terminal',
   )
-  const [drawerWidth, setDrawerWidth] = useState(HERDR_DRAWER_DEFAULT_WIDTH)
-  const [shellWidth, setShellWidth] = useState<number | undefined>(undefined)
-  const [dragging, setDragging] = useState(false)
   const [pendingSendCount, setPendingSendCount] = useState(0)
   const [showWaitingForIdle, setShowWaitingForIdle] = useState(false)
   const [renameOpen, setRenameOpen] = useState(false)
@@ -176,7 +222,6 @@ export function HerdrChatView({
   )
   const shellRef = useRef<HTMLDivElement>(null)
   const conversationRef = useRef<Conversation>(null)
-  const dragCleanupRef = useRef<(() => void) | undefined>(undefined)
   const seenTurnRef = useRef<string>('')
   const autoFocusedAddressRef = useRef<string>('')
   const activeAddressRef = useRef(terminal.address)
@@ -194,23 +239,10 @@ export function HerdrChatView({
     return () => clearTimeout(timer)
   }, [pendingSendCount])
 
-  useEffect(() => {
-    const node = shellRef.current
-    if (!node) return
-    const update = () => {
-      const width = Math.round(node.getBoundingClientRect().width)
-      if (width > 0) setShellWidth(width)
-    }
-    update()
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(update)
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [])
-
-  const effectiveDrawerWidth = clampHerdrDrawerWidth(drawerWidth, shellWidth)
   const effectiveDrawer: HerdrDrawerTab | null =
-    drawer === 'terminal' && !isGuiChat && !awaitingTranscript ? null : drawer
+    drawer === 'terminal' && !isGuiChat && !awaitingTranscript && !startupState
+      ? null
+      : drawer
 
   useEffect(() => {
     if (
@@ -228,19 +260,14 @@ export function HerdrChatView({
   useEffect(() => {
     return () => {
       activeAddressRef.current = ''
-      dragCleanupRef.current?.()
     }
   }, [])
 
   // Track the actively viewed terminal so background notifications suppress while focused on it.
   useEffect(() => {
     const syncActive = () => {
-      const focused =
-        typeof document !== 'undefined' &&
-        document.visibilityState === 'visible' &&
-        document.hasFocus()
       void vela.herdr
-        ?.setActiveTerminal(focused ? terminal.address : null)
+        ?.setActiveTerminal(isWindowFocused() ? terminal.address : null)
         .catch(() => {})
     }
     const clearActive = () => {
@@ -261,14 +288,7 @@ export function HerdrChatView({
   // Mark seen only when visibly mounted AND window is focused (once per turn per labels.md).
   useEffect(() => {
     const maybeMarkSeen = () => {
-      if (
-        typeof document === 'undefined' ||
-        document.visibilityState !== 'visible' ||
-        !document.hasFocus()
-      ) {
-        return
-      }
-      if (terminal.turn <= 0) return
+      if (!isWindowFocused() || terminal.turn <= 0) return
       const key = `${terminal.address}:${terminal.turn}`
       if (seenTurnRef.current === key) return
       seenTurnRef.current = key
@@ -295,61 +315,6 @@ export function HerdrChatView({
     setDrawer(null)
   }
 
-  const beginDrag = (event: ReactPointerEvent<HTMLHRElement>) => {
-    if (event.button !== 0) return
-    event.preventDefault()
-    dragCleanupRef.current?.()
-    const startX = event.clientX
-    const startWidth = effectiveDrawerWidth
-    setDragging(true)
-
-    const onMove = (moveEvent: PointerEvent) => {
-      const containerWidth =
-        shellRef.current?.getBoundingClientRect().width || shellWidth
-      setDrawerWidth(
-        clampHerdrDrawerWidth(
-          startWidth + (startX - moveEvent.clientX),
-          containerWidth,
-        ),
-      )
-    }
-
-    const cleanup = () => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', onUp)
-      dragCleanupRef.current = undefined
-    }
-
-    const onUp = () => {
-      cleanup()
-      setDragging(false)
-    }
-
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
-    window.addEventListener('pointercancel', onUp)
-    dragCleanupRef.current = cleanup
-  }
-
-  const handleResizerKeyDown = (event: ReactKeyboardEvent<HTMLHRElement>) => {
-    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-      event.preventDefault()
-      const delta = event.key === 'ArrowLeft' ? 16 : -16
-      const containerWidth =
-        shellRef.current?.getBoundingClientRect().width || shellWidth
-      setDrawerWidth((w) =>
-        clampHerdrDrawerWidth(
-          clampHerdrDrawerWidth(w, containerWidth) + delta,
-          containerWidth,
-        ),
-      )
-    } else if (event.key === 'Home') {
-      event.preventDefault()
-      setDrawerWidth(HERDR_DRAWER_DEFAULT_WIDTH)
-    }
-  }
-
   const handleOpenInHerdr = async () => {
     setNotice(null)
     try {
@@ -372,22 +337,16 @@ export function HerdrChatView({
         return side.accepted
       }
 
-      if (attachments?.length) {
-        for (const attachment of attachments) {
-          if (attachment.size > HERDR_MAX_PUT_BYTES) {
-            if (isCurrent()) {
-              setNotice(
-                `${attachment.name} exceeds the 8 MiB Herdr upload limit.`,
-              )
-            }
-            return false
-          }
-          if (!attachment.dataBase64) {
-            if (isCurrent()) {
-              setNotice(`Could not read ${attachment.name} for upload.`)
-            }
-            return false
-          }
+      for (const attachment of attachments ?? []) {
+        const error =
+          attachment.size > HERDR_MAX_PUT_BYTES
+            ? `${attachment.name} exceeds the 8 MiB Herdr upload limit.`
+            : !attachment.dataBase64
+              ? `Could not read ${attachment.name} for upload.`
+              : null
+        if (error) {
+          if (isCurrent()) setNotice(error)
+          return false
         }
       }
 
@@ -395,12 +354,7 @@ export function HerdrChatView({
       const attachmentNames = (attachments ?? []).map((item) =>
         sanitizePutFilename(item.name),
       )
-      const previewText =
-        attachmentNames.length > 0
-          ? body
-            ? `${body}\n${attachmentNames.join('\n')}`
-            : attachmentNames.join('\n')
-          : body
+      const previewText = joinMessageLines(body, attachmentNames)
       if (!previewText) return false
 
       // Enqueue optimistic bubble & snap to bottom IMMEDIATELY before awaiting `put` uploads or `send`.
@@ -410,23 +364,16 @@ export function HerdrChatView({
 
       try {
         const uploadedPaths: string[] = []
-        if (attachments?.length) {
-          for (const attachment of attachments) {
-            const uploaded = await vela.herdr.put(
-              terminal.address,
-              sanitizePutFilename(attachment.name),
-              attachment.dataBase64!,
-            )
-            uploadedPaths.push(uploaded.path)
-          }
+        for (const attachment of attachments ?? []) {
+          const uploaded = await vela.herdr.put(
+            terminal.address,
+            sanitizePutFilename(attachment.name),
+            attachment.dataBase64!,
+          )
+          uploadedPaths.push(uploaded.path)
         }
 
-        const payload =
-          uploadedPaths.length > 0
-            ? body
-              ? `${body}\n${uploadedPaths.join('\n')}`
-              : uploadedPaths.join('\n')
-            : body
+        const payload = joinMessageLines(body, uploadedPaths)
         if (!payload) {
           if (isCurrent()) optimistic.rollback(optId)
           return false
@@ -498,6 +445,11 @@ export function HerdrChatView({
       />
     ) : null)
 
+  const tabPanes = useMemo(
+    () => herdrTabPanesForTerminal(terminal, snapshot),
+    [terminal, snapshot],
+  )
+
   const openInteractiveTerminalDrawer = useCallback(() => {
     setTerminalDrawerAutoFocus(true)
     setDrawer('terminal')
@@ -522,6 +474,7 @@ export function HerdrChatView({
 
   const isEmptyLaunch = Boolean(
     isGuiChat &&
+      !startupState &&
       terminal.state === 'live' &&
       tier1Content === undefined &&
       effectiveTranscript &&
@@ -567,6 +520,8 @@ export function HerdrChatView({
           herdrAppAvailable={herdrAppAvailable}
           sidebarCollapsed={sidebarCollapsed}
           isMac={isMac}
+          tabPanes={tabPanes}
+          onSelectTerminal={onSelectTerminal}
           onToggleSidebar={onToggleSidebar}
           onToggleDrawer={toggleDrawer}
           onOpenInHerdr={() => void handleOpenInHerdr()}
@@ -604,6 +559,13 @@ export function HerdrChatView({
               <div className={styles.body}>
                 {tier1Content ? (
                   tier1Content
+                ) : startupState && activeStartup ? (
+                  <HerdrStartupBody
+                    firstMessage={activeStartup.request.firstMessage}
+                    state={startupState}
+                    startedAtMs={activeStartup.startedAtMs}
+                    onOpenTerminal={openInteractiveTerminalDrawer}
+                  />
                 ) : effectiveTranscript ? (
                   <HerdrTranscriptBody
                     terminal={terminal}
@@ -636,7 +598,7 @@ export function HerdrChatView({
               <div className={styles.approvalSlot}>{resolvedApproval}</div>
             ) : null}
 
-            {isGuiChat && isWorking && !isStartingLaunch ? (
+            {isGuiChat && isWorking && !isStartingLaunch && !startupState ? (
               <HerdrLiveStatusRow terminal={terminal} />
             ) : null}
 
@@ -729,62 +691,15 @@ export function HerdrChatView({
         </div>
       </main>
 
-      {effectiveDrawer ? (
-        <aside
-          className={styles.drawer}
-          style={{ width: `${effectiveDrawerWidth}px` }}
-          aria-label={
-            effectiveDrawer === 'changes' ? 'Changes drawer' : 'Terminal drawer'
-          }
-        >
-          <hr
-            className={cn(
-              styles.drawerResizer,
-              dragging && styles.drawerDragging,
-            )}
-            aria-label="Resize drawer"
-            aria-orientation="vertical"
-            aria-valuemin={HERDR_DRAWER_NARROW_MIN_WIDTH}
-            aria-valuemax={HERDR_DRAWER_MAX_WIDTH}
-            aria-valuenow={effectiveDrawerWidth}
-            tabIndex={0}
-            onPointerDown={beginDrag}
-            onKeyDown={handleResizerKeyDown}
-          />
-          <div className={styles.drawerHead}>
-            <h2 className={styles.drawerTitle}>
-              {effectiveDrawer === 'changes' ? 'Changes' : 'Terminal'}
-            </h2>
-            <button
-              type="button"
-              className={styles.drawerClose}
-              aria-label="Close drawer"
-              onClick={closeDrawer}
-            >
-              <X size={14} aria-hidden="true" />
-            </button>
-          </div>
-          <div className={styles.drawerBody}>
-            {effectiveDrawer === 'changes' ? (
-              <div className={styles.drawerChangesBody}>
-                <ChangesView
-                  targetKey={terminal.address}
-                  revision={diffRevision}
-                  hasWorktree={false}
-                  loadDiff={loadDiff}
-                />
-              </div>
-            ) : (
-              <div className="flex flex-1 min-h-0 p-2.5">
-                <TerminalPane
-                  address={terminal.address}
-                  autoFocus={terminalDrawerAutoFocus}
-                />
-              </div>
-            )}
-          </div>
-        </aside>
-      ) : null}
+      <HerdrChatDrawer
+        drawer={effectiveDrawer}
+        terminalAddress={terminal.address}
+        diffRevision={diffRevision}
+        loadDiff={loadDiff}
+        terminalAutoFocus={terminalDrawerAutoFocus}
+        shellRef={shellRef}
+        onClose={closeDrawer}
+      />
 
       <RenameAgentDialog
         open={renameOpen}

@@ -13,6 +13,8 @@ export const HERDR_NAVIGATE_TERMINAL = 'vela:herdr-navigate-terminal'
 export const HERDR_MAX_PUT_BYTES = 8 * 1024 * 1024
 
 export const HERDR_APP_DOC = 'herdr-app'
+export const HERDR_SPACE_LABEL = 'herdr.space'
+export const HERDR_TAB_LABEL = 'herdr.tab'
 export const HERDR_SEEN_LABEL = 'herdr.seen'
 export const HERDR_PINNED_LABEL = 'herdr.pinned'
 export const HERDR_GUI_LAUNCH_LABEL = 'vela.gui'
@@ -194,6 +196,8 @@ export type HerdrRunInput = {
   noNotify?: boolean
   rm?: boolean
   size?: { cols: number; rows: number }
+  /** Optional target `Herdr.app` space ID (unqualified or `<machine>/<spaceId>`). */
+  spaceId?: string
 }
 
 export type HerdrSendOptions = {
@@ -575,6 +579,36 @@ export function normalizeHerdrEngine(
     : stripped
 }
 
+const WRAPPER_SHELLS = new Set([
+  'sh',
+  'zsh',
+  'bash',
+  'dash',
+  'ksh',
+  'ash',
+  'fish',
+])
+const SHELL_C_FLAG_RE = /^-[a-zA-Z]*c[a-zA-Z]*$/
+const SHELL_WRAPPER_ARGS_RE = /\$(?:[@*1]|argv\b)/
+
+/**
+ * Unwraps `Herdr.app`'s shell-wrapped launch argv (`[shell, '-lic'|'-c', script, arg0, cmd, ...]`)
+ * back to `[cmd, ...]`, while leaving plain interactive shells (`['/bin/zsh', '-li']`)
+ * and direct `sh -c <script>` invocations intact.
+ */
+export function unwrapHerdrShellArgv(
+  argv: readonly string[],
+): readonly string[] {
+  if (argv.length < 5) return argv
+  const shell = normalizeHerdrEngine(argv[0])
+  if (!shell || !WRAPPER_SHELLS.has(shell)) return argv
+  const flag = argv[1]
+  const script = argv[2]
+  if (!flag || !SHELL_C_FLAG_RE.test(flag)) return argv
+  if (!script || !SHELL_WRAPPER_ARGS_RE.test(script)) return argv
+  return argv.slice(4)
+}
+
 /** Extracts the `<machine>` prefix from a remote terminal address (`rohan/t7`), or `null` for local. */
 export function terminalMachineOf(address: string): string | null {
   const slash = address.indexOf('/')
@@ -593,7 +627,9 @@ export function findHerdrDocEntry(
   machine: string | null,
   docs: Readonly<Record<string, HerdrAppDoc>> | undefined,
   localOnly = false,
-): { pane?: HerdrTabPane; tab: HerdrTab } | undefined {
+):
+  | { docKey: string; space: HerdrSpace; pane?: HerdrTabPane; tab: HerdrTab }
+  | undefined {
   if (!docs) return undefined
   const machineKey = machine ?? ''
   const order = localOnly ? [''] : machineKey === '' ? [''] : [machineKey, '']
@@ -604,7 +640,7 @@ export function findHerdrDocEntry(
       for (const tab of space.tabs) {
         const pane = tab.panes?.[address]
         if (pane || tab.terminals.includes(address)) {
-          return { pane, tab }
+          return { docKey: key, space, pane, tab }
         }
       }
     }

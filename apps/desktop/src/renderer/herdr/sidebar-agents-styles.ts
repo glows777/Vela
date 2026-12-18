@@ -27,6 +27,10 @@ export const agentSidebarStyles = {
     'grid flex-none place-items-center size-[20px] p-0 border-0 rounded-control bg-transparent text-subtle opacity-0 group-hover/space:opacity-100 focus-visible:opacity-100 cursor-default hover:bg-sidebar-selected hover:text-ink [transition:opacity_120ms_var(--vela-ease-standard),background-color_120ms_var(--vela-ease-standard)]',
   agentList: 'flex flex-col gap-px w-full min-w-0 m-0 p-0 list-none',
   childWrap: 'min-w-0 ml-[15px] pl-[7px] border-l border-l-tree-guide',
+  paneChildLast:
+    "relative min-w-0 pl-[22px] before:content-[''] before:pointer-events-none before:absolute before:left-[13px] before:top-0 before:w-[8px] before:h-[14px] before:border-l before:border-b before:border-tree-guide before:rounded-bl-[4px]",
+  paneChildMid:
+    "relative min-w-0 pl-[22px] before:content-[''] before:pointer-events-none before:absolute before:left-[13px] before:top-0 before:bottom-0 before:w-px before:bg-tree-guide after:content-[''] after:pointer-events-none after:absolute after:left-[13px] after:top-[14px] after:w-[8px] after:h-px after:bg-tree-guide",
   agentRow:
     'group/nav-row relative flex items-center gap-[7px] w-full min-w-0 min-h-[28px] pr-[8px] pl-[10px] border-0 rounded-[8px] bg-transparent text-ink text-[length:var(--vela-text-sm)] text-left cursor-default [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)] aria-[current=page]:bg-transparent aria-[current=page]:text-on-nav-selected aria-[current=page]:font-semibold [&:hover:not([aria-current=page])]:bg-sidebar-hover [&:active:not([aria-current=page])]:bg-sidebar-selected',
   agentRowChild: 'pl-[8px]',
