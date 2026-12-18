@@ -34,15 +34,20 @@ import {
 import {
   bindingKeyOf,
   clearWatchTimers,
+  countTranscriptUserMessages,
   createClientIO,
+  emptyBindingState,
+  failedBindingState,
   needsStartupPoll,
   persistAutoSessionLabel,
   type ResolvedActiveBinding,
+  scheduleSendNudgeTimers,
   stateSignature,
   syncLocalWatcher,
   terminalBindingSignature,
   toBindingTerminal,
   toPublicBinding,
+  unboundTranscriptState,
   type WatchEntry,
 } from './transcript-watch.ts'
 
@@ -50,6 +55,7 @@ const MAX_CACHE_ENTRIES = 16
 const LOCAL_WATCH_DEBOUNCE_MS = 150
 const REMOTE_WORKING_THROTTLE_MS = 1200
 const DEFAULT_PENDING_POLL_MS = 800
+const DEFAULT_SEND_NUDGE_DELAYS_MS: readonly [number, number] = [350, 1200]
 const VELA_RPC_PAGE_LIMIT = 80
 
 export type VelaMessagesFetcher = (input: {
@@ -71,6 +77,9 @@ export type HerdrTranscriptServiceOptions = {
   agyDataDir?: string
   pageSize?: number
   pendingPollMs?: number
+  sendNudgeDelaysMs?: readonly [number, number]
+  onBindingResolved?: (terminal: HerdrTerminal, binding: SessionBinding) => void
+  getSessionTitle?: (address: string) => string | undefined
   io?: TranscriptIO
 }
 
@@ -90,6 +99,9 @@ export class HerdrTranscriptService {
   private readonly io: TranscriptIO
   private readonly pageSize?: number
   private readonly pendingPollMs: number
+  private readonly sendNudgeDelaysMs: readonly [number, number]
+  private readonly onBindingResolved?: HerdrTranscriptServiceOptions['onBindingResolved']
+  private readonly getSessionTitle?: HerdrTranscriptServiceOptions['getSessionTitle']
   private readonly cache = new Map<string, CacheEntry>()
   private readonly manualBindings = new Map<string, ManualBinding>()
   private readonly watched = new Map<string, WatchEntry>()
@@ -116,6 +128,10 @@ export class HerdrTranscriptService {
       20,
       options.pendingPollMs ?? DEFAULT_PENDING_POLL_MS,
     )
+    this.sendNudgeDelaysMs =
+      options.sendNudgeDelaysMs ?? DEFAULT_SEND_NUDGE_DELAYS_MS
+    this.onBindingResolved = options.onBindingResolved
+    this.getSessionTitle = options.getSessionTitle
     const homeDir = options.homeDir ?? homedir()
     const agyDataDir =
       options.agyDataDir ?? process.env.ANTIGRAVITY_APP_DATA_DIR
@@ -178,29 +194,11 @@ export class HerdrTranscriptService {
     watchMode: 'start' | 'refresh' | 'none',
     expectedWatchGen?: number,
   ): Promise<HerdrTranscriptState<Message>> {
-    if (this.disposed) {
-      return {
-        terminal: address,
-        binding: { kind: 'unbound', engine: 'unknown', reason: 'disposed' },
-        messages: [],
-        hasEarlier: false,
-        totalLines: 0,
-      }
-    }
+    if (this.disposed) return unboundTranscriptState(address, 'disposed')
     const terminal = this.findTerminal(address)
     if (!terminal) {
       this.unwatch(address)
-      return {
-        terminal: address,
-        binding: {
-          kind: 'unbound',
-          engine: 'unknown',
-          reason: 'terminal_not_found',
-        },
-        messages: [],
-        hasEarlier: false,
-        totalLines: 0,
-      }
+      return unboundTranscriptState(address, 'terminal_not_found')
     }
 
     const binding = await resolveSessionBinding({
@@ -208,6 +206,7 @@ export class HerdrTranscriptService {
       io: this.io,
       manual: this.manualBindings.get(address) ?? null,
     })
+    this.onBindingResolved?.(terminal, binding)
 
     const state = await this.loadForBinding(terminal, binding)
     persistAutoSessionLabel({
@@ -353,6 +352,32 @@ export class HerdrTranscriptService {
     )
     this.emit(state)
     return state
+  }
+
+  /** Nudges an actively watched terminal after `terminal.send` so the persisted turn surfaces faster. */
+  notifySent(address: string): void {
+    if (this.disposed || this.paused) return
+    const entry = this.watched.get(address)
+    if (!entry) return
+    const beforeUsers = countTranscriptUserMessages(
+      this.cache.get(address)?.state.messages,
+    )
+    scheduleSendNudgeTimers(
+      entry,
+      this.sendNudgeDelaysMs,
+      () => {
+        if (!this.disposed && !this.paused && this.watched.has(address)) {
+          void this.refreshWatched(address)
+        }
+      },
+      () => {
+        if (this.disposed || this.paused || !this.watched.has(address)) return
+        const nowUsers = countTranscriptUserMessages(
+          this.cache.get(address)?.state.messages,
+        )
+        if (nowUsers <= beforeUsers) void this.refreshWatched(address)
+      },
+    )
   }
 
   unwatch(address: string): void {
@@ -518,37 +543,29 @@ export class HerdrTranscriptService {
       state: HerdrTranscriptState<Message>,
       extra?: Pick<CacheEntry, 'reader' | 'prevCursor'>,
     ): HerdrTranscriptState<Message> => {
+      const sessionTitle = this.getSessionTitle?.(address)
+      const enriched =
+        sessionTitle && !state.sessionTitle ? { ...state, sessionTitle } : state
       this.touchCache(address, {
         bindingKey: key,
         bindingSig,
         manualKey,
         binding,
         ...extra,
-        state,
+        state: enriched,
       })
-      return state
+      return enriched
     }
 
     if (binding.kind === 'unbound' || binding.kind === 'pending') {
-      return save({
-        terminal: address,
-        binding: toPublicBinding(binding),
-        messages: [],
-        hasEarlier: false,
-        totalLines: 0,
-      })
+      return save(emptyBindingState(address, binding))
     }
 
     if (binding.kind === 'vela-rpc') {
       if (!this.fetchVelaMessages) {
-        return save({
-          terminal: address,
-          binding: toPublicBinding(binding),
-          messages: [],
-          hasEarlier: false,
-          totalLines: 0,
-          error: 'Vela daemon is unavailable',
-        })
+        return save(
+          emptyBindingState(address, binding, 'Vela daemon is unavailable'),
+        )
       }
       try {
         const page = await this.fetchVelaMessages({
@@ -568,22 +585,9 @@ export class HerdrTranscriptService {
         )
       } catch (error) {
         if (isMissingTranscriptError(error) && !cached?.state.messages.length) {
-          return save({
-            terminal: address,
-            binding: toPublicBinding(binding),
-            messages: [],
-            hasEarlier: false,
-            totalLines: 0,
-          })
+          return save(emptyBindingState(address, binding))
         }
-        return save({
-          terminal: address,
-          binding: toPublicBinding(binding),
-          messages: cached?.state.messages ?? [],
-          hasEarlier: cached?.state.hasEarlier ?? false,
-          totalLines: cached?.state.totalLines ?? 0,
-          error: error instanceof Error ? error.message : String(error),
-        })
+        return save(failedBindingState(address, binding, cached?.state, error))
       }
     }
 
@@ -612,18 +616,9 @@ export class HerdrTranscriptService {
         { reader },
       )
     } catch (error) {
-      return save(
-        {
-          terminal: address,
-          binding: toPublicBinding(binding),
-          messages: cached?.state.messages ?? [],
-          ...(cached?.state.model ? { model: cached.state.model } : {}),
-          hasEarlier: cached?.state.hasEarlier ?? false,
-          totalLines: cached?.state.totalLines ?? 0,
-          error: error instanceof Error ? error.message : String(error),
-        },
-        { reader },
-      )
+      return save(failedBindingState(address, binding, cached?.state, error), {
+        reader,
+      })
     }
   }
 
@@ -701,17 +696,9 @@ export class HerdrTranscriptService {
       const terminal = byAddress.get(address)
       if (!terminal) {
         this.unwatch(address)
-        this.emitIfChanged({
-          terminal: address,
-          binding: {
-            kind: 'unbound',
-            engine: 'unknown',
-            reason: 'terminal_not_found',
-          },
-          messages: [],
-          hasEarlier: false,
-          totalLines: 0,
-        })
+        this.emitIfChanged(
+          unboundTranscriptState(address, 'terminal_not_found'),
+        )
         continue
       }
 

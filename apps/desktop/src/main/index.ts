@@ -325,6 +325,9 @@ async function startDesktop() {
     fetchVelaMessages: hostController
       ? (input) => hostController!.fetchSessionMessages(input)
       : undefined,
+    fetchVelaSessionTitle: hostController
+      ? (sessionId) => hostController!.fetchSessionTitle(sessionId)
+      : undefined,
     userDataDir: hostController?.userDataDir,
     onShowWindow: () => showOrCreateMainWindow(hostError),
     isNotificationsMuted: () =>

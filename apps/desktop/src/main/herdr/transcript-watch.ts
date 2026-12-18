@@ -27,9 +27,66 @@ export type WatchEntry = {
   debounceTimer?: ReturnType<typeof setTimeout>
   remoteTimer?: ReturnType<typeof setTimeout>
   pendingTimer?: ReturnType<typeof setTimeout>
+  nudgeTimers?: ReturnType<typeof setTimeout>[]
   lastRemoteFetchMs: number
   lastTurn: number
   lastBindingSig: string
+}
+
+export function unboundTranscriptState(
+  address: string,
+  reason: string,
+): HerdrTranscriptState<Message> {
+  return {
+    terminal: address,
+    binding: { kind: 'unbound', engine: 'unknown', reason },
+    messages: [],
+    hasEarlier: false,
+    totalLines: 0,
+  }
+}
+
+export function emptyBindingState(
+  address: string,
+  binding: SessionBinding,
+  error?: string,
+): HerdrTranscriptState<Message> {
+  return {
+    terminal: address,
+    binding: toPublicBinding(binding),
+    messages: [],
+    hasEarlier: false,
+    totalLines: 0,
+    ...(error ? { error } : {}),
+  }
+}
+
+export function failedBindingState(
+  address: string,
+  binding: SessionBinding,
+  cached: HerdrTranscriptState<Message> | undefined,
+  error: unknown,
+): HerdrTranscriptState<Message> {
+  return {
+    terminal: address,
+    binding: toPublicBinding(binding),
+    messages: cached?.messages ?? [],
+    ...(cached?.model ? { model: cached.model } : {}),
+    hasEarlier: cached?.hasEarlier ?? false,
+    totalLines: cached?.totalLines ?? 0,
+    error: error instanceof Error ? error.message : String(error),
+  }
+}
+
+export function countTranscriptUserMessages(
+  messages: readonly Message[] | undefined,
+): number {
+  if (!messages?.length) return 0
+  let count = 0
+  for (const msg of messages) {
+    if (msg.role === 'user') count += 1
+  }
+  return count
 }
 
 export type ResolvedActiveBinding = {
@@ -104,6 +161,7 @@ export function stateSignature(state: HerdrTranscriptState<Message>): string {
   return JSON.stringify([
     state.binding,
     state.model ?? null,
+    state.sessionTitle ?? null,
     state.hasEarlier,
     state.totalLines,
     state.messages.length,
@@ -166,6 +224,39 @@ export function clearWatchTimers(entry: WatchEntry): void {
     clearTimeout(entry.pendingTimer)
     entry.pendingTimer = undefined
   }
+  if (entry.nudgeTimers?.length) {
+    for (const timer of entry.nudgeTimers) clearTimeout(timer)
+    entry.nudgeTimers = undefined
+  }
+}
+
+export function scheduleSendNudgeTimers(
+  entry: WatchEntry,
+  delaysMs: readonly [number, number],
+  onFast: () => void,
+  onFollowUp: () => void,
+): void {
+  if (entry.nudgeTimers?.length) {
+    for (const timer of entry.nudgeTimers) clearTimeout(timer)
+  }
+  const timers: ReturnType<typeof setTimeout>[] = []
+  const remove = (timer: ReturnType<typeof setTimeout>) => {
+    const idx = timers.indexOf(timer)
+    if (idx >= 0) timers.splice(idx, 1)
+    if (timers.length === 0 && entry.nudgeTimers === timers) {
+      entry.nudgeTimers = undefined
+    }
+  }
+  const fastTimer = setTimeout(() => {
+    remove(fastTimer)
+    onFast()
+  }, delaysMs[0])
+  const followUpTimer = setTimeout(() => {
+    remove(followUpTimer)
+    onFollowUp()
+  }, delaysMs[1])
+  timers.push(fastTimer, followUpTimer)
+  entry.nudgeTimers = timers
 }
 
 /**

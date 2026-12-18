@@ -126,6 +126,7 @@ function makeClient(opts: {
     docs: {},
     templates: [],
     herdrAppAvailable: false,
+    sessionTitles: {},
   }
   return {
     getSnapshot: () => snapshot,

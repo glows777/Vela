@@ -136,7 +136,7 @@ export function buildAppPaletteItems({
             return {
               id: `agent:${terminal.address}`,
               group: 'Agents' as const,
-              label: herdrDisplayTitle(terminal),
+              label: herdrDisplayTitle(terminal, herdrSnapshot),
               detail,
               iconKind: 'agent' as const,
               tone: agentPaletteTone(terminal),
@@ -242,7 +242,7 @@ export function buildAppPaletteItems({
           {
             id: 'cmd:open-in-herdr',
             group: 'Commands',
-            label: `Open in Herdr · ${herdrDisplayTitle(activeAgent)}`,
+            label: `Open in Herdr · ${herdrDisplayTitle(activeAgent, herdrSnapshot)}`,
             iconKind: 'agent',
             keywords: `herdr terminal focus ${activeAgent.address}`,
             onSelect: () => openAgentInHerdr(activeAgent.address),

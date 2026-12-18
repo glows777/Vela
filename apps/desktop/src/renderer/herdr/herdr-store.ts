@@ -19,6 +19,7 @@ const DISABLED_HERDR_SNAPSHOT: HerdrSnapshot = {
   docs: {},
   templates: [],
   herdrAppAvailable: false,
+  sessionTitles: {},
 }
 
 type Listener = () => void

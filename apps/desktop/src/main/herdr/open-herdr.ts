@@ -8,12 +8,23 @@ import { execFile } from 'node:child_process'
 import { accessSync, constants, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
+import {
+  findHerdrDocEntry,
+  HERDR_TITLE_LABEL,
+  type HerdrSnapshot,
+  type HerdrTerminal,
+  terminalMachineOf,
+} from '../../shared/herdr.ts'
 
 const MAX_ADDRESS_LENGTH = 256
+const MAX_TITLE_LENGTH = 120
 const DEFAULT_OPEN_TIMEOUT_MS = 5_000
+const DEFAULT_RENAME_TIMEOUT_MS = 3_000
 const MACOS_APP_BINARY = '/Applications/Herdr.app/Contents/MacOS/herdr-app'
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject NUL and C0 controls in terminal addresses
 const CONTROL_CHARS = /[\x00-\x1f\x7f]/
+// biome-ignore lint/suspicious/noControlCharactersInRegex: strip C0/DEL control chars from custom titles
+const CONTROL_CHARS_GLOBAL = /[\x00-\x1f\x7f]/g
 
 export type FindHerdrAppOptions = {
   home?: string
@@ -129,4 +140,97 @@ export async function openTerminalInHerdr(
       },
     )
   })
+}
+
+/** Sanitizes a custom terminal title: collapses newlines/tabs, strips control chars, caps at 120 chars. */
+export function sanitizeHerdrTitle(raw: string): string {
+  if (typeof raw !== 'string') {
+    throw new TypeError('Herdr terminal title must be a string')
+  }
+  return raw
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(CONTROL_CHARS_GLOBAL, '')
+    .trim()
+    .slice(0, MAX_TITLE_LENGTH)
+}
+
+function isSafePaneId(paneId: string): boolean {
+  return (
+    paneId.length > 0 &&
+    paneId.length <= MAX_ADDRESS_LENGTH &&
+    !CONTROL_CHARS.test(paneId) &&
+    !paneId.startsWith('-')
+  )
+}
+
+/**
+ * Best-effort sync of a pane title to a running `Herdr.app` instance via strict `argv`.
+ * Never uses a shell, never mutates `doc.set`, and swallows errors when `Herdr.app` is absent or closed.
+ */
+async function syncPaneRenameToHerdrApp(
+  paneId: string,
+  title: string,
+  options: OpenInHerdrOptions = {},
+): Promise<void> {
+  if (!isSafePaneId(paneId)) return
+  const binary = options.binaryPath ?? findHerdrAppBinary(options)
+  if (!binary) return
+  const timeout = options.timeoutMs ?? DEFAULT_RENAME_TIMEOUT_MS
+  const runExec: ExecFileFn =
+    options.execFileFn ??
+    ((file, args, opts, cb) => {
+      execFile(file, [...args], { timeout: opts.timeout }, cb)
+    })
+
+  await new Promise<void>((resolve) => {
+    try {
+      runExec(
+        binary,
+        ['do', 'pane.rename', '--pane', paneId, '--name', title],
+        { timeout },
+        () => resolve(),
+      )
+    } catch {
+      resolve()
+    }
+  })
+}
+
+export type HerdrRenameClient = {
+  getSnapshot(): Pick<HerdrSnapshot, 'docs' | 'herdrAppAvailable'>
+  label(
+    terminal: string,
+    labels: Record<string, string>,
+  ): Promise<HerdrTerminal>
+}
+
+/**
+ * Persists a custom terminal title in `vela.title` (`""` clears it) and, when `Herdr.app`
+ * is available with a known `paneId`, fires a best-effort `herdr-app do pane.rename`.
+ */
+export async function renameHerdrTerminal(
+  client: HerdrRenameClient,
+  address: string,
+  rawTitle: string,
+  options: OpenInHerdrOptions = {},
+): Promise<HerdrTerminal> {
+  const validAddress = validateHerdrAddress(address)
+  const trimmed = sanitizeHerdrTitle(rawTitle)
+  const updated = await client.label(validAddress, {
+    [HERDR_TITLE_LABEL]: trimmed,
+  })
+  const snapshot = client.getSnapshot()
+  if (snapshot.herdrAppAvailable || options.binaryPath) {
+    const entry = findHerdrDocEntry(
+      validAddress,
+      terminalMachineOf(validAddress),
+      snapshot.docs,
+      true,
+    )
+    const paneId = entry?.pane?.paneId?.trim() ?? ''
+    if (paneId) {
+      await syncPaneRenameToHerdrApp(paneId, trimmed, options)
+    }
+  }
+  return updated
 }

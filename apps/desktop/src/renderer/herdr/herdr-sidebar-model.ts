@@ -5,7 +5,6 @@
  */
 
 import {
-  HERDR_GUI_LAUNCH_LABEL,
   HERDR_PINNED_LABEL,
   HERDR_SEEN_LABEL,
   type HerdrAppDoc,
@@ -16,8 +15,10 @@ import {
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
 import {
+  classifyHerdrTerminal,
+  type HerdrTerminalKind,
+  herdrProcessRuntimeTag,
   herdrTerminalTitle,
-  isPureShellTerminal,
   pathBasename,
 } from './view-helpers.ts'
 
@@ -25,6 +26,7 @@ export type HerdrAgentTone = 'waiting' | 'running' | 'unread' | 'idle'
 
 export type HerdrSidebarItem = {
   terminal: HerdrTerminal
+  kind: HerdrTerminalKind
   title: string
   engineTag: string
   tone: HerdrAgentTone
@@ -38,7 +40,10 @@ type HerdrSidebarSpaceGroup = {
   name: string
   folder: string | null
   machine: string | null
+  /** AI coding agents (`kind === 'agent'`) shown directly under the project folder. */
   items: HerdrSidebarItem[]
+  /** Non-AI processes (`kind === 'process'`, sorted first) and plain shells (`kind === 'shell'`). */
+  terminals: HerdrSidebarItem[]
 }
 
 type HerdrSidebarMachineGroup = {
@@ -51,21 +56,22 @@ type HerdrSidebarMachineGroup = {
 
 export type HerdrSidebarModel = {
   machines: HerdrSidebarMachineGroup[]
-  background: HerdrSidebarItem[]
-  shells: HerdrSidebarItem[]
+  /** Minimal fallback bucket for terminals with neither a space nor a cwd. */
+  other: HerdrSidebarItem[]
   totalLive: number
 }
 
 const HERDR_SPACE_LABEL = 'herdr.space'
 
-export function herdrDisplayTitle(terminal: HerdrTerminal): string {
-  return herdrTerminalTitle(terminal)
+export function herdrDisplayTitle(
+  terminal: HerdrTerminal,
+  snapshot?: Pick<HerdrSnapshot, 'docs' | 'sessionTitles'>,
+): string {
+  return herdrTerminalTitle(terminal, snapshot)
 }
 
 export function isHerdrShell(terminal: HerdrTerminal): boolean {
-  const engine = normalizeHerdrEngine(terminal.engine)
-  if (engine === 'shell') return true
-  return isPureShellTerminal(terminal)
+  return classifyHerdrTerminal(terminal) === 'shell'
 }
 
 export function herdrEngineTag(terminal: HerdrTerminal): string {
@@ -121,7 +127,7 @@ export function herdrNeedsYou(snapshot: HerdrSnapshot): HerdrTerminal[] {
     })
 }
 
-/** Returns non-shell live agents suitable for Home's unified active & recent feed (excluding blocked/error already shown in Needs you). */
+/** Returns live AI agents suitable for Home's unified active & recent feed (excluding blocked/error, processes, and shells). */
 export function herdrActiveAgents(snapshot: HerdrSnapshot): HerdrTerminal[] {
   if (snapshot.connection !== 'connected') return []
   const rank = (tone: HerdrAgentTone) =>
@@ -130,7 +136,7 @@ export function herdrActiveAgents(snapshot: HerdrSnapshot): HerdrTerminal[] {
     .filter(
       (terminal) =>
         terminal.state === 'live' &&
-        !isHerdrShell(terminal) &&
+        classifyHerdrTerminal(terminal) === 'agent' &&
         terminal.status?.state !== 'blocked' &&
         terminal.status?.state !== 'error',
     )
@@ -192,9 +198,63 @@ function whereSpaceSegment(terminal: HerdrTerminal): string {
   return (slash >= 0 ? where.slice(0, slash) : where).trim()
 }
 
+function normalizeFolderKey(folder: string | null | undefined): string {
+  if (!folder) return ''
+  const trimmed = folder.trim().replaceAll('\\', '/')
+  if (!trimmed) return ''
+  return trimmed.length > 1 ? trimmed.replace(/\/+$/, '') : trimmed
+}
+
+function terminalCwdKey(terminal: HerdrTerminal): string {
+  return normalizeFolderKey(terminal.foreground?.cwd || terminal.cwd)
+}
+
+/**
+ * Computes a space's effective root folder from the common path prefix of its terminals'
+ * cwds, falling back to `docSpace.folder`. Guards against collapsing unrelated cwds to `/`.
+ */
+function computeEffectiveSpaceFolder(
+  docSpace: HerdrSpace | undefined,
+  terminals: readonly HerdrTerminal[],
+): string | null {
+  const cwds = terminals.map(terminalCwdKey).filter((c) => c && c !== '/')
+  if (cwds.length > 0) {
+    const splitList = cwds.map((c) => c.split('/').filter(Boolean))
+    const isAbs = cwds.every((c) => c.startsWith('/'))
+    const minLen = Math.min(...splitList.map((parts) => parts.length))
+    const common: string[] = []
+    for (let i = 0; i < minLen; i++) {
+      const seg = splitList[0]![i]!
+      if (splitList.every((parts) => parts[i] === seg)) {
+        common.push(seg)
+      } else {
+        break
+      }
+    }
+    // Accept common prefix when it keeps >=2 segments, or matches the full depth of shallow paths (e.g. /repo).
+    if (
+      common.length >= 2 ||
+      (common.length >= 1 && common.length === minLen)
+    ) {
+      return isAbs ? `/${common.join('/')}` : common.join('/')
+    }
+    const docFolder = normalizeFolderKey(docSpace?.folder)
+    if (docFolder && docFolder !== '/') return docFolder
+    return cwds.reduce((best, cur) => (cur.length < best.length ? cur : best))
+  }
+  const docFolder = normalizeFolderKey(docSpace?.folder)
+  return docFolder || null
+}
+
+function isSameOrSubpath(cwd: string, root: string): boolean {
+  if (!cwd || !root || root === '/') return false
+  return cwd === root || cwd.startsWith(`${root}/`)
+}
+
 function resolveSpaceName(
   docSpace: HerdrSpace | undefined,
   terminals: readonly HerdrTerminal[],
+  effectiveFolder: string | null,
   fallbackId: string,
 ): string {
   const explicit = docSpace?.name.trim()
@@ -202,6 +262,10 @@ function resolveSpaceName(
   for (const terminal of terminals) {
     const seg = whereSpaceSegment(terminal)
     if (seg) return seg
+  }
+  if (effectiveFolder) {
+    const base = pathBasename(effectiveFolder).trim()
+    if (base) return base
   }
   for (const terminal of terminals) {
     const base = pathBasename(terminal.foreground?.cwd || terminal.cwd).trim()
@@ -214,59 +278,63 @@ function resolveSpaceName(
   return fallbackId || 'Workspace'
 }
 
-function resolveSpaceFolder(
-  docSpace: HerdrSpace | undefined,
-  terminals: readonly HerdrTerminal[],
-): string | null {
-  for (const terminal of terminals) {
-    const cwd = (terminal.foreground?.cwd || terminal.cwd).trim()
-    if (cwd) return cwd
-  }
-  return docSpace?.folder ?? null
-}
-
 function makeSidebarItem(
   terminal: HerdrTerminal,
   depth: 0 | 1,
+  snapshot: HerdrSnapshot,
 ): HerdrSidebarItem {
+  const kind = classifyHerdrTerminal(terminal)
+  const title = herdrDisplayTitle(terminal, snapshot)
+  const engineTag =
+    kind === 'process'
+      ? herdrProcessRuntimeTag(terminal, title)
+      : herdrEngineTag(terminal)
   return {
     terminal,
-    title: herdrDisplayTitle(terminal),
-    engineTag: herdrEngineTag(terminal),
+    kind,
+    title,
+    engineTag,
     tone: herdrTerminalTone(terminal),
     pinned: isHerdrPinned(terminal),
     depth,
   }
 }
 
+function compareTerminals(
+  a: HerdrTerminal,
+  b: HerdrTerminal,
+  docOrder?: ReadonlyMap<string, number>,
+): number {
+  const pinDiff = Number(isHerdrPinned(b)) - Number(isHerdrPinned(a))
+  if (pinDiff !== 0) return pinDiff
+  if (docOrder) {
+    const aOrd = docOrder.get(a.address)
+    const bOrd = docOrder.get(b.address)
+    if (aOrd !== undefined && bOrd !== undefined && aOrd !== bOrd) {
+      return aOrd - bOrd
+    }
+    if (aOrd !== undefined && bOrd === undefined) return -1
+    if (aOrd === undefined && bOrd !== undefined) return 1
+  }
+  const timeDiff = (b.status_ms ?? b.created_ms) - (a.status_ms ?? a.created_ms)
+  return timeDiff !== 0 ? timeDiff : a.address.localeCompare(b.address)
+}
+
 /**
- * Orders items within a single group: pinned first, then optional doc tab order,
+ * Orders AI agent items within a single group: pinned first, then optional doc tab order,
  * then recent activity, with same-group `parent` children nested 1 level beneath their parent.
  */
-function orderGroupItems(
+function orderAgentItems(
   terminals: readonly HerdrTerminal[],
+  snapshot: HerdrSnapshot,
   docOrder?: ReadonlyMap<string, number>,
 ): HerdrSidebarItem[] {
   const byAddr = new Map(terminals.map((t) => [t.address, t]))
   const childrenByParent = new Map<string, HerdrTerminal[]>()
   const roots: HerdrTerminal[] = []
 
-  const compare = (a: HerdrTerminal, b: HerdrTerminal): number => {
-    const pinDiff = Number(isHerdrPinned(b)) - Number(isHerdrPinned(a))
-    if (pinDiff !== 0) return pinDiff
-    if (docOrder) {
-      const aOrd = docOrder.get(a.address)
-      const bOrd = docOrder.get(b.address)
-      if (aOrd !== undefined && bOrd !== undefined && aOrd !== bOrd) {
-        return aOrd - bOrd
-      }
-      if (aOrd !== undefined && bOrd === undefined) return -1
-      if (aOrd === undefined && bOrd !== undefined) return 1
-    }
-    const timeDiff =
-      (b.status_ms ?? b.created_ms) - (a.status_ms ?? a.created_ms)
-    return timeDiff !== 0 ? timeDiff : a.address.localeCompare(b.address)
-  }
+  const compare = (a: HerdrTerminal, b: HerdrTerminal) =>
+    compareTerminals(a, b, docOrder)
 
   for (const terminal of terminals) {
     const parentAddr = terminal.parent
@@ -275,7 +343,6 @@ function orderGroupItems(
       parentAddr !== terminal.address &&
       byAddr.has(parentAddr)
     ) {
-      // Guard against cyclic parent pointers before treating as child.
       let cyclic = false
       let cursor: string | null = parentAddr
       const visited = new Set<string>([terminal.address])
@@ -308,7 +375,7 @@ function orderGroupItems(
     for (const child of children) {
       if (emitted.has(child.address)) continue
       emitted.add(child.address)
-      out.push(makeSidebarItem(child, 1))
+      out.push(makeSidebarItem(child, 1, snapshot))
       appendChildren(child.address)
     }
   }
@@ -316,36 +383,44 @@ function orderGroupItems(
   for (const root of roots) {
     if (emitted.has(root.address)) continue
     emitted.add(root.address)
-    out.push(makeSidebarItem(root, 0))
+    out.push(makeSidebarItem(root, 0, snapshot))
     appendChildren(root.address)
   }
   return out
 }
 
-function normalizeFolderKey(folder: string | null | undefined): string {
-  if (!folder) return ''
-  const trimmed = folder.trim()
-  if (!trimmed) return ''
-  return trimmed.length > 1 ? trimmed.replace(/[\\/]+$/, '') : trimmed
+/** Orders non-AI terminals within a space: running processes (`kind === 'process'`) first, then shells. */
+function orderNonAgentItems(
+  terminals: readonly HerdrTerminal[],
+  snapshot: HerdrSnapshot,
+  docOrder?: ReadonlyMap<string, number>,
+): HerdrSidebarItem[] {
+  const kindRank = (t: HerdrTerminal) =>
+    classifyHerdrTerminal(t) === 'process' ? 0 : 1
+  return [...terminals]
+    .sort((a, b) => {
+      const kd = kindRank(a) - kindRank(b)
+      return kd !== 0 ? kd : compareTerminals(a, b, docOrder)
+    })
+    .map((terminal) => makeSidebarItem(terminal, 0, snapshot))
 }
 
 function indexDocSpaces(doc: HerdrAppDoc | undefined): {
+  spaces: HerdrSpace[]
   terminalToSpace: Map<string, HerdrSpace>
   spaceById: Map<string, HerdrSpace>
-  spaceByFolder: Map<string, HerdrSpace>
   spaceOrder: Map<string, number>
   terminalOrder: Map<string, number>
 } {
   const terminalToSpace = new Map<string, HerdrSpace>()
   const spaceById = new Map<string, HerdrSpace>()
-  const spaceByFolder = new Map<string, HerdrSpace>()
   const spaceOrder = new Map<string, number>()
   const terminalOrder = new Map<string, number>()
   if (!doc) {
     return {
+      spaces: [],
       terminalToSpace,
       spaceById,
-      spaceByFolder,
       spaceOrder,
       terminalOrder,
     }
@@ -354,10 +429,6 @@ function indexDocSpaces(doc: HerdrAppDoc | undefined): {
   doc.spaces.forEach((space, spaceIdx) => {
     spaceById.set(space.id, space)
     spaceOrder.set(space.id, spaceIdx)
-    const folderKey = normalizeFolderKey(space.folder)
-    if (folderKey && !spaceByFolder.has(folderKey)) {
-      spaceByFolder.set(folderKey, space)
-    }
     for (const tab of space.tabs) {
       for (const addr of tab.terminals) {
         if (!terminalToSpace.has(addr)) terminalToSpace.set(addr, space)
@@ -366,60 +437,54 @@ function indexDocSpaces(doc: HerdrAppDoc | undefined): {
     }
   })
   return {
+    spaces: doc.spaces,
     terminalToSpace,
     spaceById,
-    spaceByFolder,
     spaceOrder,
     terminalOrder,
   }
 }
 
-/** Builds the complete Machine → Space + Background + Shells sidebar tree from a snapshot. */
+function resolvePlacedAncestorSpace(
+  terminal: HerdrTerminal,
+  byAddr: ReadonlyMap<string, HerdrTerminal>,
+  placedSpaceByAddr: ReadonlyMap<string, string>,
+): string | undefined {
+  let cursor = terminal.parent
+  const seen = new Set<string>([terminal.address])
+  while (cursor && !seen.has(cursor)) {
+    const placed = placedSpaceByAddr.get(cursor)
+    if (placed) return placed
+    seen.add(cursor)
+    cursor = byAddr.get(cursor)?.parent ?? null
+  }
+  return undefined
+}
+
+/**
+ * Builds the project-unified Machine -> Space/Project sidebar tree from a snapshot.
+ * Every live terminal (agent, process, shell) with a space, parent space, or cwd belongs
+ * to its project space; only terminals with neither space nor cwd land in `other`.
+ */
 export function buildHerdrSidebarModel(
   snapshot: HerdrSnapshot,
 ): HerdrSidebarModel {
   if (snapshot.connection !== 'connected') {
-    return { machines: [], background: [], shells: [], totalLive: 0 }
+    return { machines: [], other: [], totalLive: 0 }
   }
 
   const live = snapshot.terminals.filter((t) => t.state === 'live')
-  const shellTerminals: HerdrTerminal[] = []
-  const backgroundTerminals: HerdrTerminal[] = []
-  const foregroundByMachine = new Map<string, HerdrTerminal[]>()
-
-  const docIndexByMachine = new Map<string, ReturnType<typeof indexDocSpaces>>()
-  const getDocIndex = (machineKey: string) => {
-    let cached = docIndexByMachine.get(machineKey)
-    if (!cached) {
-      cached = indexDocSpaces(snapshot.docs[machineKey])
-      docIndexByMachine.set(machineKey, cached)
-    }
-    return cached
-  }
-
+  const byMachine = new Map<string, HerdrTerminal[]>()
   for (const terminal of live) {
-    if (isHerdrShell(terminal)) {
-      shellTerminals.push(terminal)
-      continue
-    }
     const machineKey = terminal.machine ?? ''
-    const docIndex = getDocIndex(machineKey)
-    const spaceLabel = terminal.labels[HERDR_SPACE_LABEL]?.trim()
-    const inDoc = docIndex.terminalToSpace.has(terminal.address)
-    const isVelaGuiRoot =
-      terminal.labels[HERDR_GUI_LAUNCH_LABEL] === '1' && !terminal.parent
-    if (spaceLabel || inDoc || isVelaGuiRoot) {
-      const bucket = foregroundByMachine.get(machineKey) ?? []
-      bucket.push(terminal)
-      foregroundByMachine.set(machineKey, bucket)
-    } else {
-      backgroundTerminals.push(terminal)
-    }
+    const bucket = byMachine.get(machineKey) ?? []
+    bucket.push(terminal)
+    byMachine.set(machineKey, bucket)
   }
 
   const machineMeta = new Map(snapshot.machines.map((m) => [m.name, m]))
   const machineRank = new Map(snapshot.machines.map((m, idx) => [m.name, idx]))
-  const machineKeys = [...foregroundByMachine.keys()].sort((a, b) => {
+  const machineKeys = [...byMachine.keys()].sort((a, b) => {
     if (a === '' && b !== '') return -1
     if (a !== '' && b === '') return 1
     const aRank = machineRank.get(a)
@@ -432,68 +497,224 @@ export function buildHerdrSidebarModel(
     return a.localeCompare(b)
   })
 
-  const machines: HerdrSidebarMachineGroup[] = machineKeys.map((machineKey) => {
-    const groupTerminals = foregroundByMachine.get(machineKey) ?? []
-    const docIndex = getDocIndex(machineKey)
+  const otherTerminals: HerdrTerminal[] = []
+  const machines: HerdrSidebarMachineGroup[] = []
+
+  for (const machineKey of machineKeys) {
+    const groupTerminals = byMachine.get(machineKey) ?? []
+    const docIndex = indexDocSpaces(snapshot.docs[machineKey])
+    const byAddr = new Map(groupTerminals.map((t) => [t.address, t]))
     const bySpaceId = new Map<
       string,
       { docSpace?: HerdrSpace; terminals: HerdrTerminal[] }
     >()
+    const placedSpaceByAddr = new Map<string, string>()
 
-    for (const terminal of groupTerminals) {
-      const labelSpace = terminal.labels[HERDR_SPACE_LABEL]?.trim()
-      const cwdKey = normalizeFolderKey(
-        terminal.foreground?.cwd || terminal.cwd,
-      )
-      const docSpace =
-        docIndex.terminalToSpace.get(terminal.address) ??
-        (labelSpace ? docIndex.spaceById.get(labelSpace) : undefined) ??
-        (!labelSpace && cwdKey ? docIndex.spaceByFolder.get(cwdKey) : undefined)
-      const spaceId =
-        docSpace?.id || labelSpace || (cwdKey ? `folder:${cwdKey}` : 'vela')
-      const entry = bySpaceId.get(spaceId) ?? { docSpace, terminals: [] }
+    const place = (
+      terminal: HerdrTerminal,
+      spaceId: string,
+      docSpace?: HerdrSpace,
+    ) => {
+      const entry = bySpaceId.get(spaceId) ?? {
+        docSpace: docSpace ?? docIndex.spaceById.get(spaceId),
+        terminals: [],
+      }
       entry.terminals.push(terminal)
       bySpaceId.set(spaceId, entry)
+      placedSpaceByAddr.set(terminal.address, spaceId)
     }
 
-    const sortedSpaceIds = [...bySpaceId.keys()].sort((a, b) => {
-      const aOrd = docIndex.spaceOrder.get(a)
-      const bOrd = docIndex.spaceOrder.get(b)
+    // Pass 1: Anchor terminals with explicit `herdr.space` label or `herdr-app` doc membership.
+    let unplaced: HerdrTerminal[] = []
+    for (const terminal of groupTerminals) {
+      const docSpace = docIndex.terminalToSpace.get(terminal.address)
+      const labelSpace = terminal.labels[HERDR_SPACE_LABEL]?.trim()
+      if (docSpace || labelSpace) {
+        const resolvedDoc =
+          docSpace ??
+          (labelSpace ? docIndex.spaceById.get(labelSpace) : undefined)
+        const spaceId = resolvedDoc?.id || labelSpace!
+        place(terminal, spaceId, resolvedDoc)
+      } else {
+        unplaced.push(terminal)
+      }
+    }
+
+    // Compute candidate space roots for Pass 2 cwd matching (Pass-1 effective folders + unused doc spaces).
+    const spaceRoots: Array<{
+      spaceId: string
+      docSpace?: HerdrSpace
+      root: string
+    }> = []
+    for (const [spaceId, entry] of bySpaceId) {
+      const effective = computeEffectiveSpaceFolder(
+        entry.docSpace,
+        entry.terminals,
+      )
+      if (effective && effective !== '/') {
+        spaceRoots.push({ spaceId, docSpace: entry.docSpace, root: effective })
+      }
+    }
+    for (const docSpace of docIndex.spaces) {
+      if (bySpaceId.has(docSpace.id)) continue
+      const root = normalizeFolderKey(docSpace.folder)
+      if (root && root !== '/') {
+        spaceRoots.push({ spaceId: docSpace.id, docSpace, root })
+      }
+    }
+
+    const matchDeepestSpace = (cwdKey: string) => {
+      let best: (typeof spaceRoots)[number] | undefined
+      for (const candidate of spaceRoots) {
+        if (!isSameOrSubpath(cwdKey, candidate.root)) continue
+        if (!best || candidate.root.length > best.root.length) {
+          best = candidate
+        } else if (candidate.root.length === best.root.length) {
+          const aOrd =
+            docIndex.spaceOrder.get(candidate.spaceId) ??
+            Number.MAX_SAFE_INTEGER
+          const bOrd =
+            docIndex.spaceOrder.get(best.spaceId) ?? Number.MAX_SAFE_INTEGER
+          if (
+            aOrd < bOrd ||
+            (aOrd === bOrd && candidate.spaceId < best.spaceId)
+          ) {
+            best = candidate
+          }
+        }
+      }
+      return best
+    }
+
+    // Pass 2a: Place terminals whose ancestor is already placed in a Pass-1 space.
+    const placeByAncestor = (list: HerdrTerminal[]): HerdrTerminal[] => {
+      const remaining: HerdrTerminal[] = []
+      for (const terminal of list) {
+        const ancestorSpace = resolvePlacedAncestorSpace(
+          terminal,
+          byAddr,
+          placedSpaceByAddr,
+        )
+        if (ancestorSpace) {
+          place(terminal, ancestorSpace)
+        } else {
+          remaining.push(terminal)
+        }
+      }
+      return remaining
+    }
+
+    unplaced = placeByAncestor(unplaced)
+
+    // Pass 2b: Match remaining terminals by strict cwd containment into deepest matching space.
+    const afterCwdMatch: HerdrTerminal[] = []
+    for (const terminal of unplaced) {
+      const cwdKey = terminalCwdKey(terminal)
+      const matched = cwdKey ? matchDeepestSpace(cwdKey) : undefined
+      if (matched) {
+        place(terminal, matched.spaceId, matched.docSpace)
+      } else {
+        afterCwdMatch.push(terminal)
+      }
+    }
+
+    // Pass 2c: Re-check parent chains now that Pass 2b placed parents into spaces.
+    let remaining = placeByAncestor(afterCwdMatch)
+
+    // Pass 2d: Create folder spaces for remaining root terminals with non-empty cwd, then pull in their children.
+    const remainingSet = new Set(remaining.map((t) => t.address))
+    const nextRemaining: HerdrTerminal[] = []
+    for (const terminal of remaining) {
+      const hasUnplacedParent = Boolean(
+        terminal.parent &&
+          terminal.parent !== terminal.address &&
+          remainingSet.has(terminal.parent),
+      )
+      const cwdKey = terminalCwdKey(terminal)
+      if (!hasUnplacedParent && cwdKey) {
+        place(terminal, `folder:${cwdKey}`)
+      } else {
+        nextRemaining.push(terminal)
+      }
+    }
+    remaining = placeByAncestor(nextRemaining)
+
+    // Pass 2e: Any remaining terminal with non-empty cwd gets its folder space; truly spaceless/cwd-less go to `other`.
+    for (const terminal of remaining) {
+      const cwdKey = terminalCwdKey(terminal)
+      if (cwdKey) {
+        place(terminal, `folder:${cwdKey}`)
+      } else {
+        otherTerminals.push(terminal)
+      }
+    }
+
+    const machine = machineKey === '' ? null : machineKey
+    const builtSpaces: HerdrSidebarSpaceGroup[] = []
+    for (const [spaceId, entry] of bySpaceId) {
+      const agents: HerdrTerminal[] = []
+      const nonAgents: HerdrTerminal[] = []
+      for (const terminal of entry.terminals) {
+        if (classifyHerdrTerminal(terminal) === 'agent') {
+          agents.push(terminal)
+        } else {
+          nonAgents.push(terminal)
+        }
+      }
+      const effectiveFolder = computeEffectiveSpaceFolder(
+        entry.docSpace,
+        entry.terminals,
+      )
+      builtSpaces.push({
+        key: `${machineKey}::${spaceId}`,
+        spaceId,
+        name: resolveSpaceName(
+          entry.docSpace,
+          entry.terminals,
+          effectiveFolder,
+          spaceId,
+        ),
+        folder: effectiveFolder,
+        machine,
+        items: orderAgentItems(agents, snapshot, docIndex.terminalOrder),
+        terminals: orderNonAgentItems(
+          nonAgents,
+          snapshot,
+          docIndex.terminalOrder,
+        ),
+      })
+    }
+
+    builtSpaces.sort((a, b) => {
+      const aHasAgents = a.items.length > 0 ? 0 : 1
+      const bHasAgents = b.items.length > 0 ? 0 : 1
+      if (aHasAgents !== bHasAgents) return aHasAgents - bHasAgents
+      const aOrd = docIndex.spaceOrder.get(a.spaceId)
+      const bOrd = docIndex.spaceOrder.get(b.spaceId)
       if (aOrd !== undefined && bOrd !== undefined && aOrd !== bOrd) {
         return aOrd - bOrd
       }
       if (aOrd !== undefined && bOrd === undefined) return -1
       if (aOrd === undefined && bOrd !== undefined) return 1
-      return a.localeCompare(b)
+      const nameDiff = a.name.localeCompare(b.name)
+      return nameDiff !== 0 ? nameDiff : a.spaceId.localeCompare(b.spaceId)
     })
 
-    const machine = machineKey === '' ? null : machineKey
-    const spaces: HerdrSidebarSpaceGroup[] = sortedSpaceIds.map((spaceId) => {
-      const entry = bySpaceId.get(spaceId)!
-      return {
-        key: `${machineKey}::${spaceId}`,
-        spaceId,
-        name: resolveSpaceName(entry.docSpace, entry.terminals, spaceId),
-        folder: resolveSpaceFolder(entry.docSpace, entry.terminals),
+    if (builtSpaces.length > 0) {
+      const meta = machine ? machineMeta.get(machine) : undefined
+      machines.push({
         machine,
-        items: orderGroupItems(entry.terminals, docIndex.terminalOrder),
-      }
-    })
-
-    const meta = machine ? machineMeta.get(machine) : undefined
-    return {
-      machine,
-      isLocal: machine === null,
-      state: machine === null ? 'connected' : (meta?.state ?? 'unknown'),
-      host: meta?.host ?? meta?.target ?? null,
-      spaces,
+        isLocal: machine === null,
+        state: machine === null ? 'connected' : (meta?.state ?? 'unknown'),
+        host: meta?.host ?? meta?.target ?? null,
+        spaces: builtSpaces,
+      })
     }
-  })
+  }
 
   return {
     machines,
-    background: orderGroupItems(backgroundTerminals),
-    shells: orderGroupItems(shellTerminals),
+    other: orderAgentItems(otherTerminals, snapshot),
     totalLive: live.length,
   }
 }

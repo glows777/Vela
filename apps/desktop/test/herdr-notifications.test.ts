@@ -61,6 +61,7 @@ function makeSnapshot(
     docs: {},
     templates: [],
     herdrAppAvailable: true,
+    sessionTitles: {},
   }
 }
 

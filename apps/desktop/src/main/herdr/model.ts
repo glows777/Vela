@@ -12,6 +12,7 @@ import {
   type HerdrSpace,
   type HerdrStatus,
   type HerdrTab,
+  type HerdrTabPane,
   type HerdrTemplate,
   type HerdrTerminal,
   normalizeHerdrEngine,
@@ -226,6 +227,7 @@ function collectNodeTerminals(
   machine: string | null,
   seen: Set<string>,
   out: string[],
+  panes: Record<string, HerdrTabPane>,
 ): void {
   if (!isRecord(node)) return
   const content = node.content
@@ -242,11 +244,16 @@ function collectNodeTerminals(
       seen.add(addr)
       out.push(addr)
     }
+    const paneId = typeof node.id === 'string' ? node.id.trim() : ''
+    const title = typeof node.title === 'string' ? node.title.trim() : ''
+    if (!panes[addr] && (paneId || title)) {
+      panes[addr] = title ? { paneId, title } : { paneId }
+    }
     return
   }
   if (!Array.isArray(node.children)) return
   for (const child of node.children) {
-    collectNodeTerminals(child, machine, seen, out)
+    collectNodeTerminals(child, machine, seen, out, panes)
   }
 }
 
@@ -271,11 +278,13 @@ export function parseHerdrAppDoc(
     for (const rawTab of rawSpace.tabs) {
       if (!isRecord(rawTab) || typeof rawTab.id !== 'string') continue
       const terminals: string[] = []
-      collectNodeTerminals(rawTab.root, machine, new Set(), terminals)
+      const panes: Record<string, HerdrTabPane> = {}
+      collectNodeTerminals(rawTab.root, machine, new Set(), terminals, panes)
       tabs.push({
         id: rawTab.id,
         name: typeof rawTab.name === 'string' ? rawTab.name : '',
         terminals,
+        ...(Object.keys(panes).length > 0 ? { panes } : {}),
       })
     }
     spaces.push({

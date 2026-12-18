@@ -30,6 +30,10 @@ export const agentSidebarStyles = {
   agentRow:
     'group/nav-row relative flex items-center gap-[7px] w-full min-w-0 min-h-[28px] pr-[8px] pl-[10px] border-0 rounded-[8px] bg-transparent text-ink text-[length:var(--vela-text-sm)] text-left cursor-default [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)] aria-[current=page]:bg-transparent aria-[current=page]:text-on-nav-selected aria-[current=page]:font-semibold [&:hover:not([aria-current=page])]:bg-sidebar-hover [&:active:not([aria-current=page])]:bg-sidebar-selected',
   agentRowChild: 'pl-[8px]',
+  terminalRow:
+    'group/nav-row relative flex items-center gap-[6px] w-full min-w-0 min-h-[26px] pr-[8px] pl-[18px] border-0 rounded-[8px] bg-transparent text-muted text-[length:var(--vela-text-xs)] text-left cursor-default [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)] aria-[current=page]:bg-transparent aria-[current=page]:text-on-nav-selected aria-[current=page]:font-semibold [&:hover:not([aria-current=page])]:bg-sidebar-hover [&:hover:not([aria-current=page])]:text-ink [&:active:not([aria-current=page])]:bg-sidebar-selected',
+  termIcon:
+    'relative z-[1] flex-none text-subtle group-aria-[current=page]/nav-row:text-on-nav-selected-hint',
   dot: 'relative z-[1] flex-none size-[7px] rounded-[var(--vela-radius-round)]',
   dot_waiting: 'bg-accent',
   dot_running:
@@ -41,6 +45,9 @@ export const agentSidebarStyles = {
     'relative z-[1] flex-none text-subtle group-aria-[current=page]/nav-row:text-on-nav-selected-hint',
   engineTag:
     'relative z-[1] flex-none font-mono text-[10.5px] text-subtle group-aria-[current=page]/nav-row:text-on-nav-selected-hint',
+  terminalsGroup: 'flex flex-col gap-px min-w-0 mt-[2px]',
+  terminalsBtn:
+    'flex items-center gap-[5px] w-full min-h-[24px] pr-[8px] pl-[10px] border-0 rounded-[8px] bg-transparent text-subtle text-[11px] font-medium text-left cursor-default hover:bg-sidebar-hover hover:text-ink [transition:background-color_120ms_var(--vela-ease-standard)]',
   bucketBtn:
     'flex items-center gap-[6px] w-full min-h-[26px] mt-[6px] px-[6px] border-0 rounded-[8px] bg-transparent text-subtle text-[11px] font-medium text-left cursor-default hover:bg-sidebar-hover hover:text-ink [transition:background-color_120ms_var(--vela-ease-standard)]',
   bucketCount: 'ml-auto font-mono text-[10.5px] tabular-nums text-subtle',

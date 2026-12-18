@@ -88,6 +88,7 @@ function makeFakeClient(
     docs: {},
     templates: [],
     herdrAppAvailable: false,
+    sessionTitles: {},
   }
   const listeners = new Set<(snap: HerdrSnapshot) => void>()
   const readCalls: string[] = []
@@ -661,6 +662,7 @@ describe('HerdrTranscriptService & IPC wiring', () => {
       docs: {},
       templates: [],
       herdrAppAvailable: false,
+      sessionTitles: {},
     }
     const client = {
       getSnapshot: () => snapshot,
@@ -937,6 +939,7 @@ describe('HerdrTranscriptService & IPC wiring', () => {
       docs: {},
       templates: [],
       herdrAppAvailable: false,
+      sessionTitles: {},
     }
     const client = {
       getSnapshot: () => snapshot,
@@ -1000,6 +1003,59 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     const readsAfterError = eaccesReadCalls
     await Bun.sleep(80)
     expect(eaccesReadCalls).toBe(readsAfterError)
+
+    service.dispose()
+  })
+
+  test('notifySent nudges actively watched terminals quickly and skips follow-up once echoed', async () => {
+    const home = makeHome()
+    const rel = `.claude/projects/${encodeClaudeCwd('/workspace/app')}/${UUID_A}.jsonl`
+    const term = makeTerminal({
+      address: 'box/t-send',
+      machine: 'box',
+      labels: { 'vela.session': `claude:id:${UUID_A}` },
+    })
+    const files: Record<string, string> = {
+      [rel]: `${JSON.stringify({ type: 'user', uuid: 'u1', timestamp: '2026-12-17T00:00:00Z', message: { role: 'user', content: 'First' } })}\n`,
+    }
+    const fake = makeFakeClient([term], files)
+    const updates: number[] = []
+    const service = new HerdrTranscriptService({
+      client: fake.client,
+      homeDir: home,
+      sendNudgeDelaysMs: [25, 90],
+    })
+    service.onUpdate((state) => updates.push(state.messages.length))
+
+    const initial = await service.getTranscript('box/t-send', true)
+    expect(initial.messages).toHaveLength(1)
+    const readsBefore = fake.readCalls.length
+
+    // Unwatched terminal is a no-op.
+    service.notifySent('box/t-unwatched')
+    await Bun.sleep(40)
+    expect(fake.readCalls.length).toBe(readsBefore)
+
+    // Append new user message before the fast nudge fires; fast nudge catches it and suppresses follow-up.
+    files[rel] +=
+      `${JSON.stringify({ type: 'user', uuid: 'u2', parentUuid: 'u1', timestamp: '2026-12-17T00:00:02Z', message: { role: 'user', content: 'Second' } })}\n`
+    service.notifySent('box/t-send')
+    await Bun.sleep(55)
+    expect(updates).toEqual([2])
+    const readsAfterFast = fake.readCalls.length
+    await Bun.sleep(70)
+    expect(fake.readCalls.length).toBe(readsAfterFast)
+
+    // When fast nudge sees no new user message yet, follow-up nudge fires at delay[1].
+    service.notifySent('box/t-send')
+    await Bun.sleep(50)
+    const readsMid = fake.readCalls.length
+    expect(readsMid).toBeGreaterThan(readsAfterFast)
+    files[rel] +=
+      `${JSON.stringify({ type: 'user', uuid: 'u3', parentUuid: 'u2', timestamp: '2026-12-17T00:00:04Z', message: { role: 'user', content: 'Third' } })}\n`
+    await Bun.sleep(75)
+    expect(fake.readCalls.length).toBeGreaterThan(readsMid)
+    expect(updates).toEqual([2, 3])
 
     service.dispose()
   })
