@@ -75,17 +75,24 @@ function applySgrCodes(codes: readonly number[], currentDim: boolean): boolean {
       (code >= 91 && code <= 97)
     ) {
       dim = false
-    } else if (code === 38) {
+    } else if (code === 38 || code === 48 || code === 58) {
       if (codes[i + 1] === 5 && codes[i + 2] !== undefined) {
-        const idx = codes[i + 2]!
-        dim = idx >= 232 && idx <= 250
+        if (code === 38) {
+          const idx = codes[i + 2]!
+          dim = idx >= 232 && idx <= 250
+        }
         i += 2
       } else if (codes[i + 1] === 2 && codes[i + 4] !== undefined) {
-        const r = codes[i + 2]!
-        const g = codes[i + 3]!
-        const b = codes[i + 4]!
-        dim =
-          Math.abs(r - g) <= 10 && Math.abs(g - b) <= 10 && r >= 80 && r <= 185
+        if (code === 38) {
+          const r = codes[i + 2]!
+          const g = codes[i + 3]!
+          const b = codes[i + 4]!
+          dim =
+            Math.abs(r - g) <= 10 &&
+            Math.abs(g - b) <= 10 &&
+            r >= 80 &&
+            r <= 185
+        }
         i += 4
       }
     }

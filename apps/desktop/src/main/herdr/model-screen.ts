@@ -51,7 +51,9 @@ export const AGY_PROMPT_RE = /^\s*(?:[│┃]\s*)?([>❯›])\s*(.*?)(?:\s*[│�
 export const CODEX_PROMPT_RE = /^\s*(›)\s*(.*)$/
 
 const MODAL_FOOTER_BLOCKER_RE =
-  /(?:↑\/↓\s*(?:to\s+)?navigate|↑↓\s*(?:to\s+)?navigate|\besc\s+to\s+(?:cancel|close|go back|skip)\b|\benter\s+to\s+(?:confirm|select)\b|\bspace\s+to\s+toggle\b|\bselect\s+(?:model|reasoning|an?\s+option)\b|\bswitch\s+model\?|\brewind\b.*\bcheckpoint\b)/i
+  /(?:↑\/↓\s*(?:to\s+)?navigate|↑↓\s*(?:to\s+)?navigate|\besc\s+to\s+(?:cancel|close|go back|skip)\b|\benter\s+to\s+(?:confirm|select)\b|\bspace\s+to\s+toggle\b|\bselect\s+(?:a\s+)?(?:model|reasoning|an?\s+option)\b|\bsearch\s+models\b|\bfilter\s+models\b|\btype\s+to\s+filter\b|\bswitch\s+model\?|\brewind\b.*\bcheckpoint\b)/i
+const PI_BOX_SELECTOR_HINT_RE =
+  /\besc\b.*(?:cancel|close|back)|enter\b.*select/i
 
 export type ParsedScreenModelState = {
   model: string | null
@@ -180,9 +182,34 @@ function findBoxedPromptComposer(
       }
     }
     const searchStart = topDiv >= 0 ? topDiv + 1 : 0
+    if (
+      topDiv >= 0 &&
+      MODAL_FOOTER_BLOCKER_RE.test(
+        lines.slice(searchStart, bottomDiv).join('\n'),
+      )
+    ) {
+      return null
+    }
     for (let i = searchStart; i < bottomDiv; i++) {
       const line = lines[i]!
       if (promptRe.test(line) && !isNumberedPromptRow(line)) {
+        if (
+          topDiv >= 0 &&
+          lines.slice(searchStart, i).some((above) => {
+            const inner = above
+              .trim()
+              .replace(/^[│┃]\s*|\s*[│┃]$/g, '')
+              .trim()
+            return Boolean(inner && !DIVIDER_RE.test(inner))
+          })
+        ) {
+          return null
+        }
+        if (
+          MODAL_FOOTER_BLOCKER_RE.test(lines.slice(i, bottomDiv).join('\n'))
+        ) {
+          return null
+        }
         return {
           bodyStart: i,
           bodyEnd: bottomDiv - 1,
@@ -249,6 +276,14 @@ function findPiComposer(lines: readonly string[]): ComposerBounds | null {
     }
   }
   if (topDiv < 0) return null
+  const boxText = lines.slice(topDiv + 1, bottomDiv).join('\n')
+  if (
+    MODAL_FOOTER_BLOCKER_RE.test(boxText) ||
+    (PI_BOX_SELECTOR_HINT_RE.test(boxText) &&
+      /\(active\)|provider/i.test(boxText))
+  ) {
+    return null
+  }
   return {
     bodyStart: topDiv + 1,
     bodyEnd: bottomDiv - 1,

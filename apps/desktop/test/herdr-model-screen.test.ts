@@ -349,6 +349,32 @@ describe('hasComposerDraft & detectOpenModal', () => {
     ].join('\n')
     expect(hasComposerDraft('claude', ghostAfterDraft)).toBe(true)
 
+    // Extended background (48;2;r;g;b and 48;5;90) and underline color (58;2;...) MUST NOT misparse as dim
+    const darkBgTruecolorDraft = [
+      '────────────────────────────────────',
+      '❯ \x1b[48;2;24;24;27mdeploy prod now\x1b[0m',
+      '────────────────────────────────────',
+      '? for shortcuts',
+    ].join('\n')
+    expect(hasComposerDraft('claude', darkBgTruecolorDraft)).toBe(true)
+
+    const darkBg256Draft = [
+      '────────────────────────────────────',
+      '> \x1b[48;5;90mdeploy prod now\x1b[0m',
+      '────────────────────────────────────',
+      '~/repo     Gemini 4 Neon · high',
+    ].join('\n')
+    expect(hasComposerDraft('agy', darkBg256Draft)).toBe(true)
+
+    const underlineTruecolorPiDraft = [
+      '────────────────────────────────────',
+      '\x1b[58;2;24;24;27mfix parser\x1b[0m',
+      '────────────────────────────────────',
+      '~/repo (main)',
+      '0.0%/262k (magpie) codex/gpt-6.3-astra • high',
+    ].join('\n')
+    expect(hasComposerDraft('pi', underlineTruecolorPiDraft)).toBe(true)
+
     // Multiline drafts taller than 14 lines (Claude) and 12 lines (Pi) are detected across full viewport
     const longClaudeDraft = [
       '────────────────────────────────────',
@@ -401,6 +427,43 @@ describe('hasComposerDraft & detectOpenModal', () => {
     ].join('\n')
     expect(detectPiModelSelector(piChat)).toBe(false)
     expect(detectOpenModal('pi', piChat)).toBe(false)
+  })
+
+  test('detects bordered Pi model selector and bordered unnumbered Claude/Agy modals while rejecting composer anchor', () => {
+    const borderedPiSelector = [
+      '────────────────────────────────────',
+      'Select model',
+      '❯ magpie/codex/gpt-6.3-astra (active)',
+      '↑↓ navigate · enter select · esc cancel',
+      '────────────────────────────────────',
+      '~/codes/vela (main)',
+      '12.4%/272k (magpie) codex/gpt-6.3-astra • high',
+    ].join('\n')
+    expect(detectPiModelSelector(borderedPiSelector)).toBe(true)
+    expect(detectOpenModal('pi', borderedPiSelector)).toBe(true)
+    expect(hasComposerAnchor('pi', borderedPiSelector)).toBe(false)
+
+    const borderedClaudePicker = [
+      '────────────────────────────────────',
+      'Select model',
+      '❯ Claude Opus 5.5',
+      '  Claude Sonnet 5.5',
+      '↑/↓ to navigate · Enter to confirm · Esc to cancel',
+      '────────────────────────────────────',
+      '? for shortcuts',
+    ].join('\n')
+    expect(detectOpenModal('claude', borderedClaudePicker)).toBe(true)
+    expect(hasComposerAnchor('claude', borderedClaudePicker)).toBe(false)
+
+    const borderedAgyPicker = [
+      '╭────────────────────────────────────╮',
+      '│ Choose an option                   │',
+      '│ > Option A                         │',
+      '│   Option B                         │',
+      '╰────────────────────────────────────╯',
+      '~/repo     Gemini 4 Neon · high',
+    ].join('\n')
+    expect(hasComposerAnchor('agy', borderedAgyPicker)).toBe(false)
   })
 })
 
