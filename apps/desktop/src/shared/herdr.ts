@@ -220,6 +220,8 @@ export type HerdrRunInput = {
   size?: { cols: number; rows: number }
   /** Optional target `Herdr.app` space ID (unqualified or `<machine>/<spaceId>`). */
   spaceId?: string
+  /** Optional per-launch override for bypassing tool/sandbox permission prompts (`claude`, `codex`, `agy`). */
+  bypassPermissions?: boolean
 }
 
 export type HerdrSendOptions = {
@@ -448,6 +450,7 @@ export type HerdrResolveApprovalResult =
 
 export type HerdrSettings = {
   suppressWhenHerdrFrontmost: boolean
+  bypassPermissionsByDefault: boolean
 }
 
 export type HerdrSideChatVia = 'fork' | 'native' | 'summary'

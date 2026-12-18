@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -431,12 +431,58 @@ describe('Herdr approval service', () => {
 
   test('IPC dispatch validates approval & settings requests and persists Herdr settings', async () => {
     const dir = makeTempDir()
-    expect(loadHerdrSettings(dir)).toEqual({ suppressWhenHerdrFrontmost: true })
-    expect(
-      saveHerdrSettings({ suppressWhenHerdrFrontmost: false }, dir),
-    ).toEqual({ suppressWhenHerdrFrontmost: false })
+    expect(loadHerdrSettings(dir)).toEqual({
+      suppressWhenHerdrFrontmost: true,
+      bypassPermissionsByDefault: true,
+    })
+
+    // Legacy file missing `bypassPermissionsByDefault` migrates cleanly to `true`.
+    writeFileSync(
+      join(dir, 'herdr-preferences.json'),
+      JSON.stringify({ suppressWhenHerdrFrontmost: false }),
+      'utf8',
+    )
     expect(loadHerdrSettings(dir)).toEqual({
       suppressWhenHerdrFrontmost: false,
+      bypassPermissionsByDefault: true,
+    })
+
+    // Invalid non-boolean values fall back to default `true`.
+    writeFileSync(
+      join(dir, 'herdr-preferences.json'),
+      JSON.stringify({
+        suppressWhenHerdrFrontmost: 'no',
+        bypassPermissionsByDefault: 0,
+      }),
+      'utf8',
+    )
+    expect(loadHerdrSettings(dir)).toEqual({
+      suppressWhenHerdrFrontmost: true,
+      bypassPermissionsByDefault: true,
+    })
+
+    // Independent patches preserve the other field on disk.
+    expect(
+      saveHerdrSettings({ suppressWhenHerdrFrontmost: false }, dir),
+    ).toEqual({
+      suppressWhenHerdrFrontmost: false,
+      bypassPermissionsByDefault: true,
+    })
+    expect(
+      saveHerdrSettings({ bypassPermissionsByDefault: false }, dir),
+    ).toEqual({
+      suppressWhenHerdrFrontmost: false,
+      bypassPermissionsByDefault: false,
+    })
+    expect(
+      saveHerdrSettings({ suppressWhenHerdrFrontmost: true }, dir),
+    ).toEqual({
+      suppressWhenHerdrFrontmost: true,
+      bypassPermissionsByDefault: false,
+    })
+    expect(loadHerdrSettings(dir)).toEqual({
+      suppressWhenHerdrFrontmost: true,
+      bypassPermissionsByDefault: false,
     })
 
     const fake = makeFakeClient({ features: [] })
@@ -449,7 +495,10 @@ describe('Herdr approval service', () => {
       sendEvent: () => {},
     }
     let activeTerminal: string | null = null
-    let settings: HerdrSettings = { suppressWhenHerdrFrontmost: true }
+    let settings: HerdrSettings = {
+      suppressWhenHerdrFrontmost: true,
+      bypassPermissionsByDefault: true,
+    }
     const extras = {
       setActiveTerminal: (addr: string | null) => {
         activeTerminal = addr
@@ -460,6 +509,9 @@ describe('Herdr approval service', () => {
           suppressWhenHerdrFrontmost:
             patch.suppressWhenHerdrFrontmost ??
             settings.suppressWhenHerdrFrontmost,
+          bypassPermissionsByDefault:
+            patch.bypassPermissionsByDefault ??
+            settings.bypassPermissionsByDefault,
         }
         return settings
       },
@@ -500,7 +552,57 @@ describe('Herdr approval service', () => {
         undefined,
         extras,
       ),
-    ).toEqual({ suppressWhenHerdrFrontmost: false })
+    ).toEqual({
+      suppressWhenHerdrFrontmost: false,
+      bypassPermissionsByDefault: true,
+    })
+
+    expect(
+      await dispatchHerdrRequest(
+        fake.client as unknown as HerdrClient,
+        seen,
+        registry,
+        sender,
+        {
+          method: 'saveSettings',
+          patch: { bypassPermissionsByDefault: false },
+        },
+        undefined,
+        extras,
+      ),
+    ).toEqual({
+      suppressWhenHerdrFrontmost: false,
+      bypassPermissionsByDefault: false,
+    })
+
+    // Fallback getSettings/saveSettings without extras still returns both defaults.
+    expect(
+      await dispatchHerdrRequest(
+        fake.client as unknown as HerdrClient,
+        seen,
+        registry,
+        sender,
+        { method: 'getSettings' },
+      ),
+    ).toEqual({
+      suppressWhenHerdrFrontmost: true,
+      bypassPermissionsByDefault: true,
+    })
+
+    await expect(
+      dispatchHerdrRequest(
+        fake.client as unknown as HerdrClient,
+        seen,
+        registry,
+        sender,
+        {
+          method: 'saveSettings',
+          patch: { bypassPermissionsByDefault: 'false' },
+        },
+        undefined,
+        extras,
+      ),
+    ).rejects.toThrow(TypeError)
 
     await expect(
       dispatchHerdrRequest(

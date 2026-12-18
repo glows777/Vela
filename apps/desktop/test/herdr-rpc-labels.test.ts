@@ -533,4 +533,220 @@ describe('HerdrClient RPCs, labels, and IPC dispatch', () => {
       },
     })
   })
+
+  test('prepareRunParams injects permission-bypass flags ONLY when bypassPermissions === true for claude/codex/agy, deduplicates before --, and never affects pi/vela/shells/templates', () => {
+    const fixedId = '11111111-2222-4333-8444-555555555555'
+    const opts = { idGenerator: () => fixedId }
+
+    // bypassPermissions: false never injects flags for any engine.
+    expect(
+      prepareRunParams(
+        { argv: ['claude', '--', 'Check diff'], bypassPermissions: false },
+        opts,
+      ),
+    ).toEqual({
+      argv: ['claude', '--session-id', fixedId, '--', 'Check diff'],
+      labels: {
+        'herdr.seen': '0',
+        'vela.session': `claude:id:${fixedId}`,
+        [HERDR_GUI_LAUNCH_LABEL]: '1',
+      },
+    })
+    expect(
+      prepareRunParams(
+        { argv: ['codex', '--', 'Fix bug'], bypassPermissions: false },
+        opts,
+      ),
+    ).toEqual({
+      argv: ['codex', '--no-daemon', '--', 'Fix bug'],
+      labels: { 'herdr.seen': '0', [HERDR_GUI_LAUNCH_LABEL]: '1' },
+    })
+    expect(
+      prepareRunParams(
+        { argv: ['agy', '--prompt-interactive=Hi'], bypassPermissions: false },
+        opts,
+      ),
+    ).toEqual({
+      argv: ['agy', '--prompt-interactive=Hi'],
+      labels: { 'herdr.seen': '0', [HERDR_GUI_LAUNCH_LABEL]: '1' },
+    })
+
+    // Claude: injects --dangerously-skip-permissions before `--` even if a permission flag appears after `--`, and strips bypassPermissions from wire params.
+    const claudePrepared = prepareRunParams(
+      {
+        argv: ['claude', '--', '--permission-mode', 'plan'],
+        bypassPermissions: true,
+      },
+      opts,
+    )
+    expect(claudePrepared).toEqual({
+      argv: [
+        'claude',
+        '--session-id',
+        fixedId,
+        '--dangerously-skip-permissions',
+        '--',
+        '--permission-mode',
+        'plan',
+      ],
+      labels: {
+        'herdr.seen': '0',
+        'vela.session': `claude:id:${fixedId}`,
+        [HERDR_GUI_LAUNCH_LABEL]: '1',
+      },
+    })
+    expect('bypassPermissions' in claudePrepared).toBe(false)
+    // Idempotent when passed back into prepareRunParams.
+    expect(
+      prepareRunParams(
+        { argv: claudePrepared.argv as string[], bypassPermissions: true },
+        opts,
+      ).argv,
+    ).toEqual(claudePrepared.argv)
+    // Injects alongside --resume.
+    expect(
+      prepareRunParams(
+        { argv: ['claude', '--resume', 'existing'], bypassPermissions: true },
+        opts,
+      ).argv,
+    ).toEqual([
+      'claude',
+      '--dangerously-skip-permissions',
+      '--resume',
+      'existing',
+    ])
+    // Respects existing Claude permission flags before `--`.
+    for (const existing of [
+      ['--dangerously-skip-permissions'],
+      ['--allow-dangerously-skip-permissions'],
+      ['--permission-mode', 'plan'],
+      ['--permission-mode=acceptEdits'],
+    ]) {
+      expect(
+        prepareRunParams(
+          { argv: ['claude', ...existing], bypassPermissions: true },
+          opts,
+        ).argv,
+      ).toEqual(['claude', '--session-id', fixedId, ...existing])
+    }
+
+    // Codex: injects --dangerously-bypass-approvals-and-sandbox alongside --no-daemon (never -c), even if --yolo appears after `--`.
+    const codexPrepared = prepareRunParams(
+      { argv: ['codex', '--', '--yolo'], bypassPermissions: true },
+      opts,
+    )
+    expect(codexPrepared).toEqual({
+      argv: [
+        'codex',
+        '--no-daemon',
+        '--dangerously-bypass-approvals-and-sandbox',
+        '--',
+        '--yolo',
+      ],
+      labels: { 'herdr.seen': '0', [HERDR_GUI_LAUNCH_LABEL]: '1' },
+    })
+    expect(codexPrepared.argv).not.toContain('-c')
+    // Coexists cleanly with caller-provided --no-daemon and is idempotent.
+    expect(
+      prepareRunParams(
+        { argv: ['codex', '--no-daemon', '--', 'Hi'], bypassPermissions: true },
+        opts,
+      ).argv,
+    ).toEqual([
+      'codex',
+      '--dangerously-bypass-approvals-and-sandbox',
+      '--no-daemon',
+      '--',
+      'Hi',
+    ])
+    expect(
+      prepareRunParams(
+        { argv: codexPrepared.argv as string[], bypassPermissions: true },
+        opts,
+      ).argv,
+    ).toEqual(codexPrepared.argv)
+    // Respects all existing Codex permission/sandbox flags before `--`.
+    for (const existing of [
+      ['--dangerously-bypass-approvals-and-sandbox'],
+      ['--yolo'],
+      ['-a', 'on-request'],
+      ['--ask-for-approval', 'never'],
+      ['--ask-for-approval=untrusted'],
+      ['-s', 'workspace-write'],
+      ['--sandbox', 'read-only'],
+      ['--sandbox=danger-full-access'],
+      ['--full-auto'],
+      ['--approve-for-me'],
+    ]) {
+      expect(
+        prepareRunParams(
+          { argv: ['codex', ...existing], bypassPermissions: true },
+          opts,
+        ).argv,
+      ).toEqual(['codex', '--no-daemon', ...existing])
+    }
+
+    // agy: injects --dangerously-skip-permissions keeping --prompt-interactive intact, dedupes before `--`, and ignores after `--`.
+    const agyPrepared = prepareRunParams(
+      {
+        argv: [
+          'agy',
+          '--prompt-interactive=Check --dangerously-skip-permissions',
+        ],
+        bypassPermissions: true,
+      },
+      opts,
+    )
+    expect(agyPrepared).toEqual({
+      argv: [
+        'agy',
+        '--dangerously-skip-permissions',
+        '--prompt-interactive=Check --dangerously-skip-permissions',
+      ],
+      labels: { 'herdr.seen': '0', [HERDR_GUI_LAUNCH_LABEL]: '1' },
+    })
+    expect(
+      prepareRunParams(
+        { argv: agyPrepared.argv as string[], bypassPermissions: true },
+        opts,
+      ).argv,
+    ).toEqual(agyPrepared.argv)
+    expect(
+      prepareRunParams(
+        {
+          argv: ['agy', '--', '--dangerously-skip-permissions'],
+          bypassPermissions: true,
+        },
+        opts,
+      ).argv,
+    ).toEqual([
+      'agy',
+      '--dangerously-skip-permissions',
+      '--',
+      '--dangerously-skip-permissions',
+    ])
+
+    // pi, vela, zsh, and custom templates NEVER receive permission-bypass flags.
+    expect(
+      prepareRunParams(
+        { argv: ['pi', '--', 'Inspect diff'], bypassPermissions: true },
+        opts,
+      ).argv,
+    ).toEqual(['pi', '--session-id', fixedId, '--', 'Inspect diff'])
+    expect(
+      prepareRunParams(
+        { argv: ['vela', 'Summarize'], bypassPermissions: true },
+        opts,
+      ).argv,
+    ).toEqual(['vela', '--session', fixedId, 'Summarize'])
+    expect(
+      prepareRunParams({ argv: ['zsh'], bypassPermissions: true }, opts).argv,
+    ).toEqual(['zsh'])
+    expect(
+      prepareRunParams(
+        { argv: ['custom-template', 'review'], bypassPermissions: true },
+        opts,
+      ).argv,
+    ).toEqual(['custom-template', 'review'])
+  })
 })

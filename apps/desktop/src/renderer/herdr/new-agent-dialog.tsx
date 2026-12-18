@@ -7,7 +7,7 @@
  */
 
 import { Folder, Plus } from 'lucide-react'
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { HerdrRunInput, HerdrSnapshot } from '../../shared/herdr.ts'
 import { AgentIcon } from '../components/agent-icon.tsx'
 import { Field, Input } from '../components/field.tsx'
@@ -17,6 +17,7 @@ import { styles as formStyles } from '../frame/new-project-styles.ts'
 import { Button } from '../ui/button.tsx'
 import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx'
 import { Select, type SelectOption } from '../ui/select.tsx'
+import { Switch } from '../ui/switch.tsx'
 import { vela } from '../vela.ts'
 import {
   CUSTOM_SPACE_VALUE,
@@ -69,8 +70,31 @@ const remoteDotClass =
   'size-[6px] flex-none rounded-[var(--vela-radius-round)] bg-live-dot'
 const machinePillClass =
   'inline-flex items-center gap-[5px] rounded-[var(--vela-radius-pill)] bg-paper px-[7px] py-px text-[11px] font-normal text-muted shadow-[0_0_0_0.5px_var(--vela-line)]'
+const bypassBoxClass =
+  'flex flex-col gap-1 rounded-[var(--vela-radius-md)] bg-canvas px-2.5 py-2 shadow-[0_0_0_0.5px_var(--vela-hairline)]'
+const bypassSwitchClass =
+  'flex-row-reverse justify-between w-full [&_label]:text-[length:var(--vela-text-sm)] [&_label]:font-medium'
+const bypassNoteClass =
+  'm-0 text-muted text-[length:var(--vela-text-xs)] leading-[1.45]'
+const bypassCodeClass = 'font-mono text-[11px] text-ink'
 
 const DOUBLE_DASH_PROMPT_AGENTS = new Set(['claude', 'codex', 'pi'])
+const BYPASS_PERMISSION_ENGINES = new Set(['claude', 'codex', 'agy'])
+
+/** Returns true only for built-in engines that support a launch-time permission bypass flag. */
+export function supportsHerdrBypassPermissions(agent: string): boolean {
+  return BYPASS_PERMISSION_ENGINES.has(agent)
+}
+
+function bypassPermissionsFlagFor(agent: string): string | null {
+  if (agent === 'claude' || agent === 'agy') {
+    return '--dangerously-skip-permissions'
+  }
+  if (agent === 'codex') {
+    return '--dangerously-bypass-approvals-and-sandbox'
+  }
+  return null
+}
 
 export function buildHerdrRunInput({
   machine,
@@ -79,6 +103,7 @@ export function buildHerdrRunInput({
   name,
   firstMessage,
   spaceId,
+  bypassPermissions,
 }: {
   machine: string
   agent: string
@@ -86,6 +111,7 @@ export function buildHerdrRunInput({
   name: string
   firstMessage: string
   spaceId?: string
+  bypassPermissions?: boolean
 }): HerdrRunInput {
   const isTemplate = agent.startsWith(TEMPLATE_PREFIX)
   const command = isTemplate ? agent.slice(TEMPLATE_PREFIX.length) : agent
@@ -118,6 +144,9 @@ export function buildHerdrRunInput({
     ...(trimmedName ? { name: trimmedName } : {}),
     ...(trimmedSpaceId && !trimmedSpaceId.startsWith('folder:')
       ? { spaceId: trimmedSpaceId }
+      : {}),
+    ...(supportsHerdrBypassPermissions(agent) && bypassPermissions !== undefined
+      ? { bypassPermissions }
       : {}),
   }
 }
@@ -154,10 +183,13 @@ export function NewAgentDialog({
   const [folder, setFolder] = useState('')
   const [name, setName] = useState('')
   const [firstMessage, setFirstMessage] = useState('')
+  const [bypassPermissions, setBypassPermissions] = useState(true)
   const [error, setError] = useState('')
   const submittedRef = useRef(false)
   const wasOpenRef = useRef(false)
   const lastPrefillRef = useRef<NewAgentPrefill | undefined>(undefined)
+  const bypassTouchedRef = useRef(false)
+  const bypassLoadedRef = useRef(false)
 
   const spaces = useMemo(
     () => (open ? collectNewAgentSpaces(snapshot) : []),
@@ -175,6 +207,8 @@ export function NewAgentDialog({
     wasOpenRef.current = true
     lastPrefillRef.current = prefill
     submittedRef.current = false
+    bypassTouchedRef.current = false
+    bypassLoadedRef.current = false
     const {
       snapshot: latestSnapshot,
       spaces: latestSpaces,
@@ -192,8 +226,29 @@ export function NewAgentDialog({
     setAgent(prefill?.agent ?? 'claude')
     setName('')
     setFirstMessage(prefill?.firstMessage ?? '')
+    setBypassPermissions(true)
     setError('')
   }, [open, prefill])
+
+  useEffect(() => {
+    if (!open) return
+    const getSettings = vela.herdr?.getSettings
+    if (!getSettings) return
+    let cancelled = false
+    void getSettings().then(
+      (settings) => {
+        if (cancelled) return
+        bypassLoadedRef.current = true
+        if (!bypassTouchedRef.current) {
+          setBypassPermissions(settings.bypassPermissionsByDefault)
+        }
+      },
+      () => {},
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [open])
 
   const selectedSpace =
     selectedSpaceKey === CUSTOM_SPACE_VALUE
@@ -282,6 +337,9 @@ export function NewAgentDialog({
   const isLocal = effectiveMachine === LOCAL_MACHINE_VALUE
   const isShell = agent === 'zsh'
   const connected = snapshot.connection === 'connected'
+  const bypassFlag = supportsHerdrBypassPermissions(agent)
+    ? bypassPermissionsFlagFor(agent)
+    : null
 
   const spaceNote = useMemo(() => {
     if (!selectedSpace) return undefined
@@ -349,6 +407,9 @@ export function NewAgentDialog({
     const targetMachine = effectiveMachine
     const targetFolder = selectedSpace ? (selectedSpace.folder ?? '') : folder
     const targetSpaceId = selectedSpace?.realSpaceId
+    const shouldSendBypass =
+      supportsHerdrBypassPermissions(agent) &&
+      (bypassTouchedRef.current || bypassLoadedRef.current)
     const input = buildHerdrRunInput({
       machine: targetMachine,
       agent,
@@ -356,6 +417,7 @@ export function NewAgentDialog({
       name,
       firstMessage: trimmedFirstMessage,
       ...(targetSpaceId ? { spaceId: targetSpaceId } : {}),
+      ...(shouldSendBypass ? { bypassPermissions } : {}),
     })
     const engineLabel = herdrEngineDisplayName(agent)
     const trimmedFolder = targetFolder.trim()
@@ -469,6 +531,25 @@ export function NewAgentDialog({
               onChange={setAgent}
             />
           </Field>
+
+          {bypassFlag ? (
+            <div className={bypassBoxClass}>
+              <Switch
+                id="new-agent-bypass-permissions"
+                className={bypassSwitchClass}
+                label="Bypass permissions"
+                checked={bypassPermissions}
+                onCheckedChange={(checked) => {
+                  bypassTouchedRef.current = true
+                  setBypassPermissions(checked)
+                }}
+              />
+              <p className={bypassNoteClass}>
+                Starts with{' '}
+                <code className={bypassCodeClass}>{bypassFlag}</code>.
+              </p>
+            </div>
+          ) : null}
 
           <Field
             label="Name"

@@ -761,11 +761,16 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
           navigateListeners.add(listener)
           return () => navigateListeners.delete(listener)
         },
-        getSettings: async () => ({ suppressWhenHerdrFrontmost: true }),
+        getSettings: async () => ({
+          suppressWhenHerdrFrontmost: true,
+          bypassPermissionsByDefault: true,
+        }),
         saveSettings: async (patch: {
           suppressWhenHerdrFrontmost?: boolean
+          bypassPermissionsByDefault?: boolean
         }) => ({
           suppressWhenHerdrFrontmost: patch.suppressWhenHerdrFrontmost ?? true,
+          bypassPermissionsByDefault: patch.bypassPermissionsByDefault ?? true,
         }),
         askSideChat: async () => ({
           ok: true as const,

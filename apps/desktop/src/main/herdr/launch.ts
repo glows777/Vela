@@ -540,7 +540,12 @@ export async function launchHerdrTerminal(
 
   // Transparent fallback to `herdr-core` `terminal.run`, tagging `herdr.space`
   // with the unqualified `localSpaceId` when an existing space matched.
-  const { spaceId: _omittedSpaceId, ...restInput } = input
+  // Omit `bypassPermissions` because `preparedArgv` already incorporates it.
+  const {
+    spaceId: _omittedSpaceId,
+    bypassPermissions: _omittedBypass,
+    ...restInput
+  } = input
   const fallbackLabels: Record<string, string> = {
     ...(targetSpace.localSpaceId && !input.labels?.[HERDR_SPACE_LABEL]
       ? { [HERDR_SPACE_LABEL]: targetSpace.localSpaceId }

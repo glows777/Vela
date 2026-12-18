@@ -12,6 +12,7 @@ import type {
 import type {
   HerdrAttachOptions,
   HerdrRunInput,
+  HerdrSettings,
   HerdrSideChatAskInput,
   HerdrSideChatAskResult,
   HerdrSideChatCancelInput,
@@ -39,6 +40,13 @@ declare global {
       sideChatAskCalls: HerdrSideChatAskInput[]
       sideChatCancelCalls: HerdrSideChatCancelInput[]
       sideChatCloseCalls: HerdrSideChatCloseInput[]
+      saveSettingsCalls: Array<Partial<HerdrSettings>>
+      getHerdrSettings(): HerdrSettings
+      setHerdrSettings(next: HerdrSettings): void
+      setDeferSaveSettings(defer: boolean): void
+      resolveNextSaveSettings(): void
+      setDeferNextGetSettings(defer: boolean): void
+      resolvePendingGetSettings(): void
       setNextContextMenuAction(action: string | null): void
       setDeferNextPut(defer: boolean): void
       setDeferNextLoadEarlier(defer: boolean): void
@@ -403,7 +411,15 @@ export async function verifyHerdrUi(
       >()
       let deferNextSideChat = false
       let sideThreadSeq = 0
-      let herdrSettings = { suppressWhenHerdrFrontmost: true }
+      let herdrSettings: HerdrSettings = {
+        suppressWhenHerdrFrontmost: true,
+        bypassPermissionsByDefault: true,
+      }
+      const saveSettingsCalls: Array<Partial<HerdrSettings>> = []
+      let deferSaveSettings = false
+      const pendingSaveSettings: Array<() => void> = []
+      let deferNextGetSettings = false
+      let pendingGetSettings: (() => void) | undefined
       let nextCreatedId = 50
 
       const emitSnapshot = () => {
@@ -489,6 +505,26 @@ export async function verifyHerdrUi(
         sideChatAskCalls,
         sideChatCancelCalls,
         sideChatCloseCalls,
+        saveSettingsCalls,
+        getHerdrSettings: () => ({ ...herdrSettings }),
+        setHerdrSettings(next: HerdrSettings) {
+          herdrSettings = { ...next }
+        },
+        setDeferSaveSettings(defer: boolean) {
+          deferSaveSettings = defer
+        },
+        resolveNextSaveSettings() {
+          const next = pendingSaveSettings.shift()
+          next?.()
+        },
+        setDeferNextGetSettings(defer: boolean) {
+          deferNextGetSettings = defer
+        },
+        resolvePendingGetSettings() {
+          const next = pendingGetSettings
+          pendingGetSettings = undefined
+          next?.()
+        },
         setNextContextMenuAction(action: string | null) {
           nextContextMenuAction = action
         },
@@ -889,10 +925,25 @@ export async function verifyHerdrUi(
             navigateListeners.add(listener)
             return () => navigateListeners.delete(listener)
           },
-          getSettings: async () => herdrSettings,
+          getSettings: async () => {
+            if (deferNextGetSettings) {
+              deferNextGetSettings = false
+              return new Promise<HerdrSettings>((resolve) => {
+                pendingGetSettings = () => resolve({ ...herdrSettings })
+              })
+            }
+            return { ...herdrSettings }
+          },
           saveSettings: async (patch) => {
+            saveSettingsCalls.push({ ...patch })
             herdrSettings = { ...herdrSettings, ...patch }
-            return herdrSettings
+            const snapshot = { ...herdrSettings }
+            if (deferSaveSettings) {
+              return new Promise<HerdrSettings>((resolve) => {
+                pendingSaveSettings.push(() => resolve(snapshot))
+              })
+            }
+            return snapshot
           },
           askSideChat: async (input) => {
             sideChatAskCalls.push(input)
@@ -1729,11 +1780,47 @@ export async function verifyHerdrUi(
       ),
     ).toBe(2)
 
-    // 4. Clicking footer Herdr row opens Settings > Herdr.
+    // 4. Clicking footer Herdr row opens Settings > Herdr with independent, concurrency-safe switches.
     await sidebar.getByRole('button', { name: /Herdr.*2 hosts · 7/ }).click()
     await page
       .getByText('Connected · herdr-core 0.1.23 (default)', { exact: true })
       .waitFor()
+    const bypassDefaultSwitch = page.getByRole('switch', {
+      name: 'Bypass permissions by default',
+      exact: true,
+    })
+    const dedupSwitch = page.getByRole('switch', {
+      name: 'Suppress Herdr alerts while Herdr.app is active',
+      exact: true,
+    })
+    await bypassDefaultSwitch.waitFor()
+    expect(await bypassDefaultSwitch.getAttribute('aria-checked')).toBe('true')
+    expect(await dedupSwitch.getAttribute('aria-checked')).toBe('true')
+
+    // Concurrent toggles: toggle dedup off, then toggle bypass off before the first save resolves.
+    // Resolving the first (stale-snapshot) save must NOT overwrite the second switch!
+    await page.evaluate(() => window.__herdrUiTest?.setDeferSaveSettings(true))
+    await dedupSwitch.click()
+    await bypassDefaultSwitch.click()
+    expect(await dedupSwitch.getAttribute('aria-checked')).toBe('false')
+    expect(await bypassDefaultSwitch.getAttribute('aria-checked')).toBe('false')
+    await page.evaluate(() => window.__herdrUiTest?.resolveNextSaveSettings())
+    await settleFrames(page)
+    expect(await dedupSwitch.getAttribute('aria-checked')).toBe('false')
+    expect(await bypassDefaultSwitch.getAttribute('aria-checked')).toBe('false')
+    await page.evaluate(() => {
+      window.__herdrUiTest?.resolveNextSaveSettings()
+      window.__herdrUiTest?.setDeferSaveSettings(false)
+    })
+    await settleFrames(page)
+    expect(await dedupSwitch.getAttribute('aria-checked')).toBe('false')
+    expect(await bypassDefaultSwitch.getAttribute('aria-checked')).toBe('false')
+    expect(
+      await page.evaluate(() => window.__herdrUiTest?.getHerdrSettings()),
+    ).toEqual({
+      suppressWhenHerdrFrontmost: false,
+      bypassPermissionsByDefault: false,
+    })
 
     // 5. ⌘K palette lists Agents group and New agent…
     await page.keyboard.press(`${mod}+k`)
@@ -1827,9 +1914,62 @@ export async function verifyHerdrUi(
     ).toBe(0)
     expect(await newAgentDlg.getByLabel('Folder').count()).toBe(0)
 
-    // Switch back to local vela-app and submit launch.
+    // Switch back to local vela-app, verify engine-specific Bypass permissions switch visibility + override, and submit launch.
     await spaceCombo.click()
     await spaceList.getByRole('option', { name: /vela-app/ }).click()
+
+    // Persisted setting from section 4 is `bypassPermissionsByDefault: false`; Claude shows switch unchecked + claude flag hint.
+    const dlgBypassSwitch = newAgentDlg.getByRole('switch', {
+      name: 'Bypass permissions',
+      exact: true,
+    })
+    await dlgBypassSwitch.waitFor()
+    await newAgentDlg
+      .locator('#new-agent-bypass-permissions[aria-checked="false"]')
+      .waitFor()
+    await newAgentDlg
+      .getByText('--dangerously-skip-permissions', { exact: true })
+      .waitFor()
+
+    // Codex shows --dangerously-bypass-approvals-and-sandbox; agy shows --dangerously-skip-permissions; pi/vela/zsh/template hide the switch.
+    const agentCombo = newAgentDlg.getByRole('combobox', {
+      name: 'Agent / Template',
+    })
+    await agentCombo.click()
+    await page.getByRole('option', { name: 'Codex (codex)' }).click()
+    await dlgBypassSwitch.waitFor()
+    await newAgentDlg
+      .getByText('--dangerously-bypass-approvals-and-sandbox', { exact: true })
+      .waitFor()
+
+    await agentCombo.click()
+    await page.getByRole('option', { name: 'Antigravity (agy)' }).click()
+    await dlgBypassSwitch.waitFor()
+    await newAgentDlg
+      .getByText('--dangerously-skip-permissions', { exact: true })
+      .waitFor()
+
+    for (const nonBypassOption of [
+      'pi',
+      'Vela CLI (vela)',
+      'Terminal shell (zsh)',
+      'reviewer · Read-only reviewer',
+    ]) {
+      await agentCombo.click()
+      await page
+        .getByRole('option', { name: nonBypassOption, exact: true })
+        .click()
+      expect(await dlgBypassSwitch.count()).toBe(0)
+    }
+
+    // Return to Claude, override Bypass permissions ON for this launch, and submit.
+    await agentCombo.click()
+    await page.getByRole('option', { name: 'Claude Code (claude)' }).click()
+    await dlgBypassSwitch.waitFor()
+    expect(await dlgBypassSwitch.getAttribute('aria-checked')).toBe('false')
+    await dlgBypassSwitch.click()
+    expect(await dlgBypassSwitch.getAttribute('aria-checked')).toBe('true')
+
     await newAgentDlg.getByLabel('Name').fill('pr-audit')
     await newAgentDlg.getByLabel('First message').fill('Audit slice 2b changes')
     await newAgentDlg.getByRole('button', { name: 'Launch agent' }).click()
@@ -1867,8 +2007,30 @@ export async function verifyHerdrUi(
         cwd: '/fixture/vela',
         name: 'pr-audit',
         spaceId: 'sp-vela',
+        bypassPermissions: true,
       },
     ])
+
+    // 6b. Async getSettings() resolve must NOT clobber an immediate user toggle right after opening NewAgentDialog.
+    await page.evaluate(() => {
+      window.__herdrUiTest?.setHerdrSettings({
+        suppressWhenHerdrFrontmost: true,
+        bypassPermissionsByDefault: true,
+      })
+      window.__herdrUiTest?.setDeferNextGetSettings(true)
+    })
+    await agentsSection
+      .getByRole('button', { name: 'New agent', exact: true })
+      .click()
+    await newAgentDlg.waitFor()
+    expect(await dlgBypassSwitch.getAttribute('aria-checked')).toBe('true')
+    await dlgBypassSwitch.click()
+    expect(await dlgBypassSwitch.getAttribute('aria-checked')).toBe('false')
+    await page.evaluate(() => window.__herdrUiTest?.resolvePendingGetSettings())
+    await settleFrames(page)
+    expect(await dlgBypassSwitch.getAttribute('aria-checked')).toBe('false')
+    await newAgentDlg.getByRole('button', { name: 'Cancel' }).click()
+    await newAgentDlg.waitFor({ state: 'hidden' })
 
     // 7. Tier 2 unbound terminal (t2) has strict single input (zero Composer), zero Observe/Interactive toggle, and single attach with unfocused resize guard.
     await agentsSection
@@ -2731,6 +2893,7 @@ export async function verifyHerdrUi(
       cwd: '/fixture/vela',
       name: 'staged-run',
       spaceId: 'sp-vela',
+      bypassPermissions: true,
     })
     await captureThemePair(page, shotDir, 'startup-card')
 
@@ -3145,6 +3308,7 @@ export async function verifyHerdrUi(
       keep: true,
       cwd: '/fixture/custom-override',
       name: 'custom-dir-run',
+      bypassPermissions: true,
     })
 
     // Verify remote space submit forwards `on: 'buildbox'`, `cwd: '/srv/api'`, and `spaceId: 'sp-api'`.
@@ -3171,6 +3335,7 @@ export async function verifyHerdrUi(
       cwd: '/srv/api',
       name: 'remote-api-run',
       spaceId: 'sp-api',
+      bypassPermissions: true,
     })
 
     await page.evaluate(() => window.__herdrUiTest?.removeTerminal('t98'))
