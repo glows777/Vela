@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.14.3] - 2026-12-18
+
 ### Added
 
 - Added a one-click **Appearance** popover beside **Settings** in the sidebar footer, five hand-tuned Light/Dark theme palettes (**Vela**, **Mono**, **Linen**, **Pacific**, **Dusk**), OKLCH custom theme color derivation with automatic WCAG AA (≥ 4.5:1) contrast enforcement and optional surface tinting, matching **Settings › General › Appearance** controls, **⌘K** palette commands, Electron solid window canvas synchronization, and live embedded `@xterm/xterm` theme sync.
