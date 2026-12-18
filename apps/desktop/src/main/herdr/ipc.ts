@@ -1,5 +1,6 @@
 /** Electron main-process wiring for `window.vela.herdr`. */
 
+import type { StreamDeltaEvent } from '@glows777/vela'
 import {
   BrowserWindow,
   type IpcMainEvent,
@@ -51,6 +52,7 @@ export type HerdrIpcController = {
   readonly client: HerdrClient
   notifyWindowVisibility(anyVisible: boolean): void
   notifyVelaSessionChanged(sessionId: string): void
+  notifyVelaStreamDelta(delta: StreamDeltaEvent): void
   dispose(): void
 }
 
@@ -343,6 +345,10 @@ export function setupHerdrIpc(
     notifyVelaSessionChanged(sessionId: string) {
       if (disposed) return
       transcriptService.notifyVelaSessionChanged(sessionId)
+    },
+    notifyVelaStreamDelta(delta: StreamDeltaEvent) {
+      if (disposed) return
+      transcriptService.notifyVelaStreamDelta(delta)
     },
     dispose() {
       if (disposed) return

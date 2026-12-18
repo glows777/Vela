@@ -96,14 +96,13 @@ describe('HerdrLivePreviewPoller', () => {
     }
   })
 
-  test('never polls idle, unwatched, paused, unbound, or unsupported engines (agy/pi/vela)', async () => {
+  test('never polls idle, unwatched, paused, unbound, or unsupported engines (pi without styled/attach, vela)', async () => {
     let reads = 0
     const cases: LivePreviewTerminalContext[] = [
       makeContext({ address: 'idle', statusState: 'idle' }),
       makeContext({ address: 'unwatched', watched: false }),
       makeContext({ address: 'unbound', bound: false }),
       makeContext({ address: 'not-awaiting', awaitingReply: false }),
-      makeContext({ address: 'agy', engine: 'agy' }),
       makeContext({ address: 'pi', engine: 'pi' }),
       makeContext({ address: 'vela', engine: 'vela' }),
       makeContext({ address: 'finished', state: 'finished' }),
@@ -254,6 +253,7 @@ describe('HerdrLivePreviewPoller', () => {
 
     const poller = new HerdrLivePreviewPoller({
       pollIntervalMs: 12,
+      nullHoldMs: 25,
       localSettlingTtlMs: 200,
       readScreen: async () => {
         reads++

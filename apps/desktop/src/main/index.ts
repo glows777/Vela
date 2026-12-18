@@ -317,6 +317,8 @@ async function startDesktop() {
       onShowWindow: () => showOrCreateMainWindow(hostError),
       onVelaSessionChanged: (sessionId) =>
         herdrController?.notifyVelaSessionChanged(sessionId),
+      onVelaStreamDelta: (delta) =>
+        herdrController?.notifyVelaStreamDelta(delta),
     })
   } catch (error) {
     hostError = true

@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import {
   extractHerdrLivePreview,
   LIVE_PREVIEW_MAX_BYTES,
+  LIVE_PREVIEW_STREAM_MAX_BYTES,
   previewMatchesCommittedMessage,
   supportsLivePreviewEngine,
   truncatePreviewUtf8,
@@ -59,8 +60,8 @@ describe('supportsLivePreviewEngine & width/UTF-8 helpers', () => {
     expect(supportsLivePreviewEngine('claude-code')).toBe(true)
     expect(supportsLivePreviewEngine('codex')).toBe(true)
     expect(supportsLivePreviewEngine('pi')).toBe(true)
-    expect(supportsLivePreviewEngine('agy')).toBe(false)
-    expect(supportsLivePreviewEngine('antigravity')).toBe(false)
+    expect(supportsLivePreviewEngine('agy')).toBe(true)
+    expect(supportsLivePreviewEngine('antigravity')).toBe(true)
     expect(supportsLivePreviewEngine('vela')).toBe(false)
     expect(supportsLivePreviewEngine('zsh')).toBe(false)
     expect(supportsLivePreviewEngine(null)).toBe(false)
@@ -196,11 +197,38 @@ describe('Claude live PTY screen preview', () => {
     ).toBeNull()
   })
 
-  test('bounds oversized frames at 16 KiB UTF-8 and retains rolling tail for scrolling', () => {
+  test('streams smoothly past 16 KiB up to 64 KiB and enforces explicit maxBytes with rolling tail', () => {
+    // Long replies (>16 KiB) keep streaming smoothly without freezing at 16 KiB.
+    const twentyK = 'a'.repeat(20_000)
+    const growing1 = extractHerdrLivePreview(
+      'claude',
+      claudeScreen(`● ${twentyK}`),
+    )
+    expect(growing1?.text.length).toBe(20_000)
+    expect(growing1?.tail).toBeUndefined()
+    const growing2 = extractHerdrLivePreview(
+      'claude',
+      claudeScreen(`● ${twentyK} more text`),
+      growing1,
+    )
+    expect(growing2?.text).toBe(`${twentyK} more text`)
+
+    // Bounded at 64 KiB UTF-8 default cap with rolling tail.
+    const huge = 'a'.repeat(LIVE_PREVIEW_STREAM_MAX_BYTES + 1000)
+    const cappedDefault = extractHerdrLivePreview(
+      'claude',
+      claudeScreen(`● ${huge}`),
+    )
+    expect(cappedDefault?.text.length).toBe(LIVE_PREVIEW_STREAM_MAX_BYTES)
+    expect(cappedDefault?.tail?.length).toBe(LIVE_PREVIEW_STREAM_MAX_BYTES)
+
+    // Explicit maxBytes cap is still honored without splitting Hangul or surrogates.
     const prefix = '가'.repeat(5461)
     const first = extractHerdrLivePreview(
       'claude',
       claudeScreen(`● ${prefix}🌿`),
+      null,
+      { maxBytes: LIVE_PREVIEW_MAX_BYTES },
     )
     expect(first?.text).toBe(prefix)
     expect(first?.tail).toBeDefined()
@@ -208,30 +236,29 @@ describe('Claude live PTY screen preview', () => {
       'claude',
       claudeScreen(`● ${prefix}🌿 grows`),
       first,
+      { maxBytes: LIVE_PREVIEW_MAX_BYTES },
     )
     expect(next?.text).toBe(prefix)
     expect(next?.tail?.endsWith('🌿 grows')).toBe(true)
+  })
 
-    // Poll 1 under cap (200B, tail === undefined) -> Poll 2 jumps over 16 KiB -> freezes at 16 KiB, NOT 200B.
-    const small = extractHerdrLivePreview(
-      'claude',
-      claudeScreen(`● ${'a'.repeat(200)}`),
+  test('strips trailing (ctrl+o to expand) hint lines without wiping streamed prose', () => {
+    const withHint = claudeScreen(
+      '● Detailed analysis paragraph one.',
+      '  More context on line two.',
+      '  … +12 lines (ctrl+o to expand)',
     )
-    expect(small?.text.length).toBe(200)
-    expect(small?.tail).toBeUndefined()
-    const crossed = extractHerdrLivePreview(
-      'claude',
-      claudeScreen(`● ${'a'.repeat(17_000)}`),
-      small,
+    expect(extractHerdrLivePreview('claude', withHint)?.text).toBe(
+      'Detailed analysis paragraph one.\nMore context on line two.',
     )
-    expect(crossed?.text.length).toBe(LIVE_PREVIEW_MAX_BYTES)
-    expect(crossed?.tail?.length).toBe(LIVE_PREVIEW_MAX_BYTES)
-    const afterCrossed = extractHerdrLivePreview(
-      'claude',
-      claudeScreen(`● ${'a'.repeat(17_500)}`),
-      crossed,
+
+    const withBareHint = claudeScreen(
+      '● Detailed analysis paragraph one.',
+      '  (ctrl+o to expand)',
     )
-    expect(afterCrossed?.text.length).toBe(LIVE_PREVIEW_MAX_BYTES)
+    expect(extractHerdrLivePreview('claude', withBareHint)?.text).toBe(
+      'Detailed analysis paragraph one.',
+    )
   })
 
   test('preserves paragraphs, indentation, ⏺ marker, CRLF, and multiline drafts', () => {
@@ -442,8 +469,108 @@ describe('Codex live PTY screen preview', () => {
     }
   })
 
-  test('bounds Codex preview at 16 KiB UTF-8', () => {
-    const huge = 'a'.repeat(LIVE_PREVIEW_MAX_BYTES + 200)
+  test('allows box-drawing │ inside Markdown tables and directory trees while still rejecting split panes', () => {
+    const withTableAndTree = codexScreen(
+      '• Project layout and summary:',
+      '',
+      '  │ Layer   │ File                  │',
+      '  ├─────────┼───────────────────────┤',
+      '  │ Main    │ live-preview-stream   │',
+      '',
+      '  ├── apps/',
+      '  │   └── desktop/',
+      '  └── packages/',
+    )
+    expect(
+      extractHerdrLivePreview('codex', withTableAndTree, null, {
+        lastUserPrompt: CODEX_PROMPT,
+      })?.text,
+    ).toBe(
+      [
+        'Project layout and summary:',
+        '',
+        '│ Layer   │ File                  │',
+        '├─────────┼───────────────────────┤',
+        '│ Main    │ live-preview-stream   │',
+        '',
+        '├── apps/',
+        '│   └── desktop/',
+        '└── packages/',
+      ].join('\n'),
+    )
+  })
+
+  test('stitches scrolled-past-prompt Codex replies seamlessly and fails closed without anchor', () => {
+    const prev = {
+      text: 'Paragraph one intro.\nAnchor paragraph two line A.\nAnchor paragraph two line B.',
+    }
+    // Case 1: Prompt scrolled off top, leading `• ` still visible.
+    const scrolledWithBullet = [
+      '• Paragraph one intro.',
+      '  Anchor paragraph two line A.',
+      '  Anchor paragraph two line B.',
+      '  New paragraph three.',
+      '',
+      CODEX_RULE,
+      '› Ask Codex to do anything',
+      CODEX_RULE,
+      CODEX_MODEL,
+      CODEX_WORKING,
+    ].join('\n')
+    expect(
+      extractHerdrLivePreview('codex', scrolledWithBullet, prev, {
+        lastUserPrompt: CODEX_PROMPT,
+      })?.text,
+    ).toBe(`${prev.text}\nNew paragraph three.`)
+
+    // Case 2: Both prompt and `• ` bullet scrolled off top, leaving 2-space continuation lines.
+    const scrolledContinuation = [
+      '  Anchor paragraph two line A.',
+      '  Anchor paragraph two line B.',
+      '  Paragraph three arrives smoothly.',
+      '',
+      CODEX_RULE,
+      '› Ask Codex to do anything',
+      CODEX_RULE,
+      CODEX_MODEL,
+      CODEX_WORKING,
+    ].join('\n')
+    expect(
+      extractHerdrLivePreview('codex', scrolledContinuation, prev, {
+        lastUserPrompt: CODEX_PROMPT,
+      })?.text,
+    ).toBe(`${prev.text}\nParagraph three arrives smoothly.`)
+
+    // Unanchored scrolled screen without previous fails closed.
+    expect(
+      extractHerdrLivePreview('codex', scrolledContinuation, null, {
+        lastUserPrompt: CODEX_PROMPT,
+      }),
+    ).toBeNull()
+
+    // Post-tool continuation when user prompt scrolled off above tool output.
+    const postToolScrolled = [
+      '• Ran ls -la',
+      '  └ README.md',
+      '',
+      '• Found README.md in the root.',
+      '',
+      CODEX_RULE,
+      '› Ask Codex to do anything',
+      CODEX_RULE,
+      CODEX_MODEL,
+      CODEX_WORKING,
+    ].join('\n')
+    expect(
+      extractHerdrLivePreview('codex', postToolScrolled, null, {
+        lastUserPrompt: CODEX_PROMPT,
+        afterToolStep: true,
+      })?.text,
+    ).toBe('Found README.md in the root.')
+  })
+
+  test('bounds Codex preview at 64 KiB default and honors explicit maxBytes', () => {
+    const huge = 'a'.repeat(LIVE_PREVIEW_STREAM_MAX_BYTES + 200)
     const result = extractHerdrLivePreview(
       'codex',
       codexScreen(`• ${huge}`),
@@ -452,20 +579,203 @@ describe('Codex live PTY screen preview', () => {
         lastUserPrompt: CODEX_PROMPT,
       },
     )
-    expect(result?.text.length).toBe(LIVE_PREVIEW_MAX_BYTES)
+    expect(result?.text.length).toBe(LIVE_PREVIEW_STREAM_MAX_BYTES)
+    const custom = extractHerdrLivePreview(
+      'codex',
+      codexScreen(`• ${huge}`),
+      null,
+      {
+        lastUserPrompt: CODEX_PROMPT,
+        maxBytes: LIVE_PREVIEW_MAX_BYTES,
+      },
+    )
+    expect(custom?.text.length).toBe(LIVE_PREVIEW_MAX_BYTES)
   })
 })
 
-describe('Agy & Pi fail-closed extraction', () => {
-  test('returns null cleanly for agy and pi screens so zero terminal chrome leaks', () => {
-    const agyScreen = [
-      '✦ Looking into the repository now.',
-      '────────────────────────────────────────────────',
-      '> ',
-      '────────────────────────────────────────────────',
-      '~/repo (main)     Gemini 4 Neon · medium · esc to interrupt',
-    ].join('\n')
-    const piScreen = [
+describe('Agy live PTY screen preview (real Antigravity CLI 1.6.0 fixtures)', () => {
+  const AGY_RULE = '─'.repeat(120)
+  const AGY_USER_RULE = '─'.repeat(60)
+  const AGY_WORKING_FOOTER =
+    'esc to cancel                                                                       auto · Gemini 4 Carbon · medium'
+  const AGY_IDLE_FOOTER =
+    '? for shortcuts                                                                     auto · Gemini 4 Carbon · medium'
+  const agyScreen = (body: readonly string[], footer = AGY_WORKING_FOOTER) =>
+    [...body, AGY_RULE, '>', AGY_RULE, footer].join('\n')
+
+  test('extracts streaming prose after tool card and collapsed Thought header', () => {
+    const frame1 = agyScreen([
+      AGY_USER_RULE,
+      '> Read hello.txt first, then write two short paragraphs about Amberlake.',
+      '',
+      '● Explored 1 file (hello.txt) (ctrl+o to expand)',
+      '',
+      '▸ Thought for 21s',
+      '',
+      '  Nestled between pine-covered ridges, Amberlake is a quiet ba',
+      '⣟  Language request requires English output based on the user... 2s',
+      '└ Tip: Use /btw to ask a question without breaking context.',
+    ])
+    const s1 = extractHerdrLivePreview('agy', frame1, null, {
+      lastUserPrompt:
+        'Read hello.txt first, then write two short paragraphs about Amberlake.',
+    })
+    expect(s1).toEqual({
+      text: 'Nestled between pine-covered ridges, Amberlake is a quiet ba',
+    })
+
+    const frame2 = agyScreen([
+      AGY_USER_RULE,
+      '> Read hello.txt first, then write two short paragraphs about Amberlake.',
+      '',
+      '● Explored 1 file (hello.txt) (ctrl+o to expand)',
+      '',
+      '▸ Thought for 21s, 366 tokens',
+      '',
+      '  Nestled between pine-covered ridges, Amberlake is a quiet basin.',
+      '',
+      '  Late each evening, the station locks onto signal 42.',
+      '⣾  Language request requires English output based on the user... 2s',
+      '└ Tip: Use /btw to ask a question without breaking context.',
+    ])
+    const s2 = extractHerdrLivePreview('antigravity', frame2, s1, {
+      lastUserPrompt:
+        'Read hello.txt first, then write two short paragraphs about Amberlake.',
+    })
+    expect(s2).toEqual({
+      text: 'Nestled between pine-covered ridges, Amberlake is a quiet basin.\n\nLate each evening, the station locks onto signal 42.',
+    })
+  })
+
+  test('extracts direct prose with Markdown headings, bullets, and indented code blocks', () => {
+    const mdScreen = agyScreen([
+      AGY_USER_RULE,
+      '> Reply with a heading, bullets, and a code block.',
+      '',
+      '  Quick Summary',
+      '',
+      '  • Keep helpers focused and easy to read.',
+      '  • Return early when inputs are empty.',
+      '',
+      '    const greet = (name) => "Hello, " + name;',
+      '    console.log(greet("world"));',
+      '⡿  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', mdScreen, null, {
+        lastUserPrompt: 'Reply with a heading, bullets, and a code block.',
+      })?.text,
+    ).toBe(
+      [
+        'Quick Summary',
+        '',
+        '• Keep helpers focused and easy to read.',
+        '• Return early when inputs are empty.',
+        '',
+        '  const greet = (name) => "Hello, " + name;',
+        '  console.log(greet("world"));',
+      ].join('\n'),
+    )
+  })
+
+  test('separates expanded dim/italic thinking from prose and stitches scrolled-past-prompt replies', () => {
+    const expanded = agyScreen([
+      AGY_USER_RULE,
+      '> Explain 97',
+      '',
+      '▾ Thought for 5s',
+      '  \x1b[2mChecking divisors 2, 3, 5, 7.\x1b[0m',
+      '',
+      '  97 is a prime number.',
+      '⣷  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', expanded, null, {
+        lastUserPrompt: 'Explain 97',
+      }),
+    ).toEqual({
+      text: '97 is a prime number.',
+      thinking: 'Checking divisors 2, 3, 5, 7.',
+    })
+
+    // Unstyled expanded Thought fails closed so reasoning cannot leak as prose.
+    const unstyledExpanded = agyScreen([
+      AGY_USER_RULE,
+      '> Explain 97',
+      '',
+      '▾ Thought for 5s',
+      '  Checking divisors 2, 3, 5, 7.',
+      '⣷  Generating...',
+    ])
+    expect(extractHerdrLivePreview('agy', unstyledExpanded)).toBeNull()
+
+    // Scrolled past user prompt stitches cleanly with previous snapshot.
+    const prev = {
+      text: 'Paragraph one.\nAnchor paragraph two stays visible.',
+    }
+    const scrolled = agyScreen([
+      '  Anchor paragraph two stays visible.',
+      '  Paragraph three arrives.',
+      '⡿  Generating...',
+    ])
+    expect(extractHerdrLivePreview('agy', scrolled, prev)?.text).toBe(
+      'Paragraph one.\nAnchor paragraph two stays visible.\nParagraph three arrives.',
+    )
+    expect(extractHerdrLivePreview('agy', scrolled, null)).toBeNull()
+  })
+
+  test('fails closed on idle footer, tool/spinner only, modals, alt buffer, prompt mismatch, and unsupported vela', () => {
+    const validBody = [
+      AGY_USER_RULE,
+      '> Write two lines',
+      '',
+      '  First line of answer.',
+      '⡿  Generating...',
+    ]
+    // Idle footer (`? for shortcuts`)
+    expect(
+      extractHerdrLivePreview('agy', agyScreen(validBody, AGY_IDLE_FOOTER)),
+    ).toBeNull()
+    // Alternate screen buffer (workspace trust dialog)
+    expect(
+      extractHerdrLivePreview('agy', agyScreen(validBody), null, {
+        isAltBuffer: true,
+      }),
+    ).toBeNull()
+    // Tool-only / spinner-only
+    expect(
+      extractHerdrLivePreview(
+        'agy',
+        agyScreen([
+          AGY_USER_RULE,
+          '> Read hello.txt',
+          '',
+          '● Explored 1 file (hello.txt) (ctrl+o to expand)',
+          '⣯  Reading file...',
+        ]),
+      ),
+    ).toBeNull()
+    // Numbered picker inside composer
+    expect(
+      extractHerdrLivePreview(
+        'agy',
+        [
+          ...validBody,
+          AGY_RULE,
+          '> 1. Allow once',
+          AGY_RULE,
+          AGY_WORKING_FOOTER,
+        ].join('\n'),
+      ),
+    ).toBeNull()
+    // Stale user prompt mismatch on Frame 0
+    expect(
+      extractHerdrLivePreview('agy', agyScreen(validBody), null, {
+        lastUserPrompt: 'A completely different question',
+      }),
+    ).toBeNull()
+    // Idle pi and vela PTY still fail closed
+    const idlePi = [
       'Here is a response line at column zero.',
       '────────────────────────────────────────────────',
       '',
@@ -473,10 +783,7 @@ describe('Agy & Pi fail-closed extraction', () => {
       '~/repo (main)',
       '12.4%/272k $0.08  (anthropic) claude-sonnet-4-5 • high',
     ].join('\n')
-    expect(extractHerdrLivePreview('agy', agyScreen)).toBeNull()
-    expect(extractHerdrLivePreview('antigravity', agyScreen)).toBeNull()
-    // Idle pi screen (no active `Working` border) still fails closed.
-    expect(extractHerdrLivePreview('pi', piScreen)).toBeNull()
+    expect(extractHerdrLivePreview('pi', idlePi)).toBeNull()
     expect(extractHerdrLivePreview('vela', claudeScreen('● Hello'))).toBeNull()
   })
 })
@@ -643,11 +950,13 @@ describe('Pi live PTY screen preview (ANSI-styled attach)', () => {
       thinking: 'Reasoning live.',
     })
 
-    // Enforces 16 KiB UTF-8 cap independently on thinking and text.
+    // Enforces explicit 16 KiB and default 64 KiB UTF-8 caps independently on thinking and text.
     const big = '思'.repeat(6000)
     const capped = extractHerdrLivePreview(
       'pi',
       piScreen([piBoxRow(' Big '), '', piThinkRow(big), '', ` ${big}`]),
+      null,
+      { maxBytes: LIVE_PREVIEW_MAX_BYTES },
     )
     expect(capped).not.toBeNull()
     expect(Buffer.byteLength(capped!.text, 'utf8')).toBeLessThanOrEqual(

@@ -1,7 +1,11 @@
 /**
- * Layer 1 bounded live PTY preview poller for watched `working` Herdr terminals.
- * Guarantees single-flight RPC dedup (slow SSH never piles up), bounded memory (<= 16 KiB per
- * terminal), settling hold + TTL across `working -> idle` JSONL flushes, and zero timer leaks.
+ * Layer 1 bounded live PTY preview controller for watched `working` Herdr terminals.
+ *
+ * Drives persistent `observe: true` `@xterm/headless` PTY streams when `client.attach` is
+ * available (zero RPC round-trips per frame, ~50ms dirty extraction, native SGR styling for
+ * `pi` and `agy`), with graceful fallback to single-flight `readScreen` polling when `attach`
+ * is unavailable or fails persistently. Includes a brief null-frame grace hold window so
+ * transient TUI redraws never white-flash already-streamed prose.
  */
 
 import type { Message } from '../../shared/bridge.ts'
@@ -14,20 +18,22 @@ import {
 } from '../../shared/herdr.ts'
 import type { HerdrClient } from './client.ts'
 import {
-  createStyledScreenReader,
-  type StyledScreenReader,
-} from './live-preview-pi.ts'
-import {
   extractHerdrLivePreview,
   type LivePreviewSnapshot,
   previewMatchesCommittedMessage,
   supportsLivePreviewEngine,
 } from './live-preview-screen.ts'
+import {
+  HerdrLivePreviewStream,
+  type LivePreviewStreamFrame,
+} from './live-preview-stream.ts'
 import { detectTerminalEngine } from './parsers/normalize.ts'
 import type { SessionBinding } from './parsers/types.ts'
 
 export type { HerdrLivePreviewPhase }
 export type HerdrLivePreviewUpdate = HerdrLivePreview
+
+const DEFAULT_NULL_HOLD_MS = 900
 
 export type LivePreviewTerminalContext = {
   address: string
@@ -48,16 +54,23 @@ export type LivePreviewTerminalContext = {
 }
 
 export type HerdrLivePreviewPollerOptions = {
-  readScreen: (address: string) => Promise<{ text: string; complete: boolean }>
-  /** Optional ANSI-styled observe-attach reader required for `pi` thinking/prose separation. */
+  readScreen?: (address: string) => Promise<{ text: string; complete: boolean }>
+  /** Optional ANSI-styled screen reader used for fallback `pi` polling when `attach` is absent. */
   readStyledScreen?: (
     address: string,
   ) => Promise<{ text: string; complete: boolean }>
+  /** Optional persistent `observe: true` attach transport backed by `@xterm/headless`. */
+  attach?: HerdrClient['attach']
+  findTerminal?: (address: string) => HerdrTerminal | undefined
+  isStopped?: () => boolean
   getContext: (address: string) => LivePreviewTerminalContext | null
   onPreview: (update: HerdrLivePreviewUpdate) => void
   onSettlingRefresh?: (address: string) => void
   pollIntervalMs?: number
   styledPollIntervalMs?: number
+  streamExtractIntervalMs?: number
+  streamReconnectBaseMs?: number
+  nullHoldMs?: number
   maxBackoffMs?: number
   localSettlingTtlMs?: number
   remoteSettlingTtlMs?: number
@@ -69,6 +82,7 @@ type PollEntry = {
   gen: number
   timer?: ReturnType<typeof setTimeout>
   settling?: ReturnType<typeof setTimeout>
+  nullGraceTimer?: ReturnType<typeof setTimeout>
   snapshot: LivePreviewSnapshot | null
   text: string | null
   thinking: string | null
@@ -79,6 +93,7 @@ type PollEntry = {
   engine: string
   errors: number
   nulls: number
+  firstNullAt: number | null
 }
 
 function hasLiveContent(e: PollEntry): boolean {
@@ -88,13 +103,37 @@ function hasLiveContent(e: PollEntry): boolean {
 export class HerdrLivePreviewPoller {
   private readonly entries = new Map<string, PollEntry>()
   private readonly inFlightAddresses = new Set<string>()
+  private readonly streamFallbackAddresses = new Set<string>()
+  private readonly stream?: HerdrLivePreviewStream
   private paused = false
   private disposed = false
 
-  constructor(private readonly opts: HerdrLivePreviewPollerOptions) {}
+  constructor(private readonly opts: HerdrLivePreviewPollerOptions) {
+    if (opts.attach && opts.findTerminal) {
+      this.stream = new HerdrLivePreviewStream({
+        attach: opts.attach,
+        findTerminal: opts.findTerminal,
+        isStopped: () =>
+          this.disposed || this.paused || Boolean(opts.isStopped?.()),
+        onFrame: (address, frame) => this.handleStreamFrame(address, frame),
+        onFallback: (address) => {
+          if (this.disposed || this.paused) return
+          this.streamFallbackAddresses.add(address)
+          this.sync(address)
+        },
+        extractIntervalMs: opts.streamExtractIntervalMs,
+        reconnectBaseMs: opts.streamReconnectBaseMs,
+        now: opts.now,
+      })
+    }
+  }
 
   get activeCount(): number {
     return this.entries.size
+  }
+
+  get activeStreamCount(): number {
+    return this.stream?.activeCount ?? 0
   }
 
   getPreview(address: string): HerdrLivePreviewUpdate | null {
@@ -111,16 +150,19 @@ export class HerdrLivePreviewPoller {
       return
     }
 
-    if (this.canPoll(ctx)) {
+    if (this.canTrack(ctx)) {
       const e = this.getOrCreate(ctx)
       if (e.turn !== ctx.turn || e.engine !== ctx.engine) {
         const had = hasLiveContent(e)
         e.gen++
         this.clearTimers(e)
+        this.stream?.close(address)
+        this.streamFallbackAddresses.delete(address)
         Object.assign(e, {
           snapshot: null,
           errors: 0,
           nulls: 0,
+          firstNullAt: null,
           turn: ctx.turn,
           engine: ctx.engine!,
           baseTotalLines: ctx.totalLines,
@@ -138,16 +180,35 @@ export class HerdrLivePreviewPoller {
         this.clear(address)
         return
       }
-      if (!this.inFlightAddresses.has(address) && !e.timer) {
+      const normEngine = normalizeHerdrEngine(ctx.engine)!
+      if (this.canUseStream(address, normEngine)) {
+        if (e.timer) {
+          clearTimeout(e.timer)
+          e.timer = undefined
+        }
+        if (this.stream!.ensureAttached(address, normEngine)) {
+          return
+        }
+      }
+      if (
+        this.canPollFallback(normEngine) &&
+        !this.inFlightAddresses.has(address) &&
+        !e.timer
+      ) {
         this.schedule(address, e, this.pollDelayFor(ctx.engine))
       }
       return
     }
 
     const e = this.entries.get(address)
-    if (!e) return
+    if (!e) {
+      this.stream?.close(address)
+      return
+    }
+    this.stream?.close(address)
     if (e.timer) clearTimeout(e.timer)
     e.timer = undefined
+    this.clearNullGraceTimer(e)
     e.gen++
     const done =
       (e.text !== null &&
@@ -205,10 +266,12 @@ export class HerdrLivePreviewPoller {
   }
 
   unwatch(address: string): void {
+    this.streamFallbackAddresses.delete(address)
     this.clear(address)
   }
 
   clear(address: string): void {
+    this.stream?.close(address)
     const e = this.entries.get(address)
     if (!e) return
     e.gen++
@@ -220,21 +283,29 @@ export class HerdrLivePreviewPoller {
   setPaused(paused: boolean): void {
     if (this.paused === paused) return
     this.paused = paused
-    if (paused)
+    if (paused) {
+      this.stream?.closeAll()
       for (const address of [...this.entries.keys()]) this.clear(address)
+    }
   }
 
   dispose(): void {
     this.disposed = true
+    this.stream?.dispose()
     for (const e of this.entries.values()) {
       e.gen++
       this.clearTimers(e)
     }
     this.entries.clear()
+    this.streamFallbackAddresses.clear()
   }
 
   private get pollMs() {
     return Math.max(10, this.opts.pollIntervalMs ?? 220)
+  }
+
+  private get nullHoldMs() {
+    return Math.max(0, this.opts.nullHoldMs ?? DEFAULT_NULL_HOLD_MS)
   }
 
   private pollDelayFor(engine: string | null | undefined): number {
@@ -258,7 +329,21 @@ export class HerdrLivePreviewPoller {
     )
   }
 
-  private canPoll(ctx: LivePreviewTerminalContext): boolean {
+  private canUseStream(address: string, normEngine: string): boolean {
+    return (
+      Boolean(this.stream) &&
+      supportsLivePreviewEngine(normEngine) &&
+      !this.streamFallbackAddresses.has(address)
+    )
+  }
+
+  private canPollFallback(normEngine: string): boolean {
+    if (normEngine === 'pi')
+      return typeof this.opts.readStyledScreen === 'function'
+    return typeof this.opts.readScreen === 'function'
+  }
+
+  private canTrack(ctx: LivePreviewTerminalContext): boolean {
     if (
       !ctx.watched ||
       ctx.state !== 'live' ||
@@ -269,12 +354,8 @@ export class HerdrLivePreviewPoller {
     ) {
       return false
     }
-    if (
-      normalizeHerdrEngine(ctx.engine) === 'pi' &&
-      !this.opts.readStyledScreen
-    )
-      return false
-    return true
+    const norm = normalizeHerdrEngine(ctx.engine)!
+    return this.canUseStream(ctx.address, norm) || this.canPollFallback(norm)
   }
 
   private getOrCreate(ctx: LivePreviewTerminalContext): PollEntry {
@@ -292,10 +373,107 @@ export class HerdrLivePreviewPoller {
         engine: ctx.engine!,
         errors: 0,
         nulls: 0,
+        firstNullAt: null,
       }
       this.entries.set(ctx.address, e)
     }
     return e
+  }
+
+  private handleStreamFrame(
+    address: string,
+    frame: LivePreviewStreamFrame,
+  ): void {
+    if (this.disposed || this.paused) return
+    const e = this.entries.get(address)
+    if (!e) {
+      this.stream?.close(address)
+      return
+    }
+    const ctx = this.opts.getContext(address)
+    if (!ctx || !this.canTrack(ctx)) {
+      this.sync(address)
+      return
+    }
+    this.applyScreenSnapshot(address, e, ctx, frame.text, frame.isAltBuffer)
+  }
+
+  private applyScreenSnapshot(
+    address: string,
+    e: PollEntry,
+    ctx: LivePreviewTerminalContext,
+    screen: string,
+    isAltBuffer?: boolean,
+  ): void {
+    const next = extractHerdrLivePreview(ctx.engine, screen, e.snapshot, {
+      lastUserPrompt: ctx.lastUserPrompt,
+      afterToolStep: ctx.afterToolStep,
+      isAltBuffer,
+    })
+    if (next) {
+      e.nulls = 0
+      e.firstNullAt = null
+      this.clearNullGraceTimer(e)
+      if (
+        next.text &&
+        previewMatchesCommittedMessage(next.text, ctx.lastAssistantText)
+      ) {
+        this.clear(address)
+        return
+      }
+      e.snapshot = next
+      const nextThinking = next.thinking ?? null
+      if (
+        next.text !== e.text ||
+        nextThinking !== e.thinking ||
+        e.phase !== 'streaming'
+      ) {
+        e.text = next.text
+        e.thinking = nextThinking
+        e.phase = 'streaming'
+        e.baseTotalLines = ctx.totalLines
+        e.baseLastMessageId = ctx.lastMessageId
+        e.turn = ctx.turn
+        this.opts.onPreview(
+          this.makeUpdate(address, e, next.text, nextThinking, 'streaming'),
+        )
+      }
+      return
+    }
+
+    if (!hasLiveContent(e)) return
+    const now = (this.opts.now ?? Date.now)()
+    e.nulls++
+    e.firstNullAt ??= now
+    const holdMs = this.nullHoldMs
+    const elapsed = now - e.firstNullAt
+    if (e.nulls >= 2 && elapsed >= holdMs) {
+      this.clearNullGraceTimer(e)
+      e.snapshot = null
+      e.nulls = 0
+      e.firstNullAt = null
+      this.emitClear(address, e)
+      return
+    }
+    if (!e.nullGraceTimer && holdMs > 0) {
+      const remaining = Math.max(5, holdMs - elapsed)
+      e.nullGraceTimer = setTimeout(() => {
+        e.nullGraceTimer = undefined
+        if (
+          !this.disposed &&
+          !this.paused &&
+          this.entries.get(address) === e &&
+          hasLiveContent(e) &&
+          e.firstNullAt !== null
+        ) {
+          e.snapshot = null
+          e.nulls = 0
+          e.firstNullAt = null
+          this.emitClear(address, e)
+        }
+      }, remaining)
+      e.nullGraceTimer.unref?.()
+    }
   }
 
   private schedule(address: string, e: PollEntry, delayMs: number): void {
@@ -316,16 +494,23 @@ export class HerdrLivePreviewPoller {
     )
       return
     const before = this.opts.getContext(address)
-    if (!before || !this.canPoll(before)) {
+    if (!before || !this.canTrack(before)) {
+      this.sync(address)
+      return
+    }
+    const normEngine = normalizeHerdrEngine(before.engine)!
+    if (this.canUseStream(address, normEngine)) {
+      this.sync(address)
+      return
+    }
+    const reader =
+      normEngine === 'pi' ? this.opts.readStyledScreen : this.opts.readScreen
+    if (!reader) {
       this.sync(address)
       return
     }
     const gen = e.gen
     this.inFlightAddresses.add(address)
-    const reader =
-      normalizeHerdrEngine(before.engine) === 'pi'
-        ? this.opts.readStyledScreen!
-        : this.opts.readScreen
     let res: { text: string; complete: boolean }
     try {
       res = await reader(address)
@@ -357,47 +542,13 @@ export class HerdrLivePreviewPoller {
     }
     e.errors = 0
     const ctx = this.opts.getContext(address)
-    if (!ctx || !this.canPoll(ctx)) {
+    if (!ctx || !this.canTrack(ctx)) {
       this.sync(address)
       return
     }
 
     if (res.complete) {
-      const next = extractHerdrLivePreview(ctx.engine, res.text, e.snapshot, {
-        lastUserPrompt: ctx.lastUserPrompt,
-        afterToolStep: ctx.afterToolStep,
-      })
-      if (next) {
-        e.nulls = 0
-        if (
-          next.text &&
-          previewMatchesCommittedMessage(next.text, ctx.lastAssistantText)
-        ) {
-          this.clear(address)
-          return
-        }
-        e.snapshot = next
-        const nextThinking = next.thinking ?? null
-        if (
-          next.text !== e.text ||
-          nextThinking !== e.thinking ||
-          e.phase !== 'streaming'
-        ) {
-          e.text = next.text
-          e.thinking = nextThinking
-          e.phase = 'streaming'
-          e.baseTotalLines = ctx.totalLines
-          e.baseLastMessageId = ctx.lastMessageId
-          e.turn = ctx.turn
-          this.opts.onPreview(
-            this.makeUpdate(address, e, next.text, nextThinking, 'streaming'),
-          )
-        }
-      } else if (hasLiveContent(e) && ++e.nulls >= 2) {
-        e.snapshot = null
-        e.nulls = 0
-        this.emitClear(address, e)
-      }
+      this.applyScreenSnapshot(address, e, ctx, res.text)
     }
     if (!this.isStale(address, e, gen)) {
       this.schedule(address, e, this.pollDelayFor(ctx.engine))
@@ -410,9 +561,17 @@ export class HerdrLivePreviewPoller {
     this.entries.get(address) !== e ||
     e.gen !== gen
 
+  private clearNullGraceTimer(e: PollEntry): void {
+    if (e.nullGraceTimer) {
+      clearTimeout(e.nullGraceTimer)
+      e.nullGraceTimer = undefined
+    }
+  }
+
   private clearTimers(e: PollEntry): void {
     if (e.timer) clearTimeout(e.timer)
     if (e.settling) clearTimeout(e.settling)
+    this.clearNullGraceTimer(e)
     e.timer = undefined
     e.settling = undefined
   }
@@ -560,14 +719,16 @@ export function buildLivePreviewContext(input: {
   }
 }
 
-/** Wires `HerdrLivePreviewPoller` with optional `pi` observe-attach styled screen reading. */
+/**
+ * Wires `HerdrLivePreviewPoller` with persistent `observe: true` `@xterm/headless` streaming
+ * whenever `client.attach` is available, falling back to `readScreen` polling otherwise.
+ */
 export function createTranscriptLivePreviewPoller(input: {
   client: {
     readScreen?: HerdrClient['readScreen']
     attach?: HerdrClient['attach']
   }
   findTerminal: (address: string) => HerdrTerminal | undefined
-  isLocal: (machine: string | null) => boolean
   isStopped: () => boolean
   getContext: (address: string) => LivePreviewTerminalContext | null
   onPreview: (update: HerdrLivePreviewUpdate) => void
@@ -577,21 +738,29 @@ export function createTranscriptLivePreviewPoller(input: {
   localSettlingTtlMs?: number
 }): {
   poller?: HerdrLivePreviewPoller
-  styledReader?: StyledScreenReader
 } {
-  if (typeof input.client.readScreen !== 'function') return {}
-  const styledReader =
-    typeof input.client.attach === 'function'
-      ? createStyledScreenReader({
-          attach: input.client.attach.bind(input.client),
-          findTerminal: input.findTerminal,
-          isLocal: input.isLocal,
-          isStopped: input.isStopped,
-        })
-      : undefined
+  const hasRead = typeof input.client.readScreen === 'function'
+  const hasAttach = typeof input.client.attach === 'function'
+  if (!hasRead && !hasAttach) return {}
   const poller = new HerdrLivePreviewPoller({
-    readScreen: input.client.readScreen.bind(input.client),
-    readStyledScreen: styledReader?.read,
+    ...(hasRead
+      ? { readScreen: input.client.readScreen!.bind(input.client) }
+      : {}),
+    ...(hasAttach
+      ? {
+          attach: input.client.attach!.bind(input.client),
+          findTerminal: input.findTerminal,
+          isStopped: input.isStopped,
+          streamExtractIntervalMs:
+            input.pollIntervalMs !== undefined
+              ? Math.min(50, Math.max(5, input.pollIntervalMs))
+              : undefined,
+          streamReconnectBaseMs:
+            input.styledPollIntervalMs !== undefined
+              ? Math.max(10, input.styledPollIntervalMs)
+              : undefined,
+        }
+      : {}),
     getContext: input.getContext,
     onPreview: input.onPreview,
     onSettlingRefresh: input.onSettlingRefresh,
@@ -599,5 +768,5 @@ export function createTranscriptLivePreviewPoller(input: {
     styledPollIntervalMs: input.styledPollIntervalMs,
     localSettlingTtlMs: input.localSettlingTtlMs,
   })
-  return { poller, styledReader }
+  return { poller }
 }
