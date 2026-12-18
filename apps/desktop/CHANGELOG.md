@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.14.6] - 2026-12-18
+
 ### Added
 
 - Added two-layer live streaming text in Herdr structured transcripts (`HerdrLivePreviewPoller` + `useHerdrStreamingReveal`): Layer 1 pulls fail-closed live PTY screen reply previews (`claude` and `codex`, bounded at `16 KiB` UTF-8 with single-flight remote SSH dedup, scrolled-off prefix anchor stitching, and a dedicated `HERDR_LIVE_PREVIEW` IPC channel with settling hold across `working → idle` JSONL flushes), and Layer 2 paces both live preview chunks and sudden single-chunk JSONL replies (`agy`, `pi`, and fast bursts) at 60fps with seamless Markdown-aware Layer 1 → Layer 2 prefix handoff (zero duplicate text, reset, or blank flash) and instant 0ms snaps on initial load, session switch, upward-scroll history loading, scroll-up (`!follow`), active text selection, hidden windows, and `prefers-reduced-motion`.
