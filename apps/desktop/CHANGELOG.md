@@ -6,6 +6,7 @@
 
 - Fixed macOS `⌘=` (Zoom In) doing nothing in Electron by binding `View › Zoom In` to `CommandOrControl+=` alongside `before-input-event` support for `⌘⇧=` / Numpad `+`/`-`/`0`, and persisted the window zoom level across reloads and restarts in `desktop-preferences.json`.
 - Widened `Chat text size` tiers to distinct 2px steps (`12px` / `14px` / `16px` / `18px`), scaled embedded `TerminalPane` instances (reacting live to `data-chat-size` changes), `<hc>` sub-agent report cards, thinking blocks, and tool outputs alongside chat prose, and added a quick `Text size` segmented control to the bottom-left Appearance popover.
+- Hardened Claude Code Herdr model, effort, and mode switching to accept custom `statusLine` footers on boxed prompts (while still failing closed on modals, approvals, and `Ctrl+R` overlays), verify ANSI dim ghost prompt suggestions via bounded observe-only attach with post-probe re-verification, parse non-Claude dual-gateway banners and `with <effort> effort` / `● <effort> · /effort` hints accurately, and render closed-popover model errors in a full-width banner above the Composer without truncating text or wrapping the Send button.
 
 ## [0.14.6] - 2026-12-18
 
