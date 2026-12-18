@@ -4,7 +4,7 @@
  */
 
 import { ChevronRight, Folder, Pin, Plus, Terminal } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ContextMenuItem } from '../../shared/bridge.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import { errorMessage } from '../errors.ts'
@@ -87,12 +87,11 @@ export function SidebarAgents({
 
   const model = useMemo(() => buildHerdrSidebarModel(snapshot), [snapshot])
   const connected = snapshot.connection === 'connected'
+  const lastAutoExpandedRef = useRef('')
 
-  // Auto-expand any space or `Terminals` sub-section containing the newly selected terminal.
-  useEffect(() => {
-    if (!current.startsWith('agent:')) return
+  const activeContainer = useMemo(() => {
+    if (!current.startsWith('agent:')) return null
     const targetAddr = current.slice('agent:'.length)
-    const keysToExpand: string[] = []
     for (const machineGroup of model.machines) {
       for (const space of machineGroup.spaces) {
         const inAgents = space.items.some(
@@ -102,21 +101,39 @@ export function SidebarAgents({
           (item) => item.terminal.address === targetAddr,
         )
         if (inAgents || inTerminals) {
-          keysToExpand.push(space.key)
-          if (inTerminals) keysToExpand.push(`${space.key}::terminals`)
+          return {
+            sig: `${current}|${space.key}|${inTerminals ? 't' : 'a'}`,
+            keys: inTerminals
+              ? [space.key, `${space.key}::terminals`]
+              : [space.key],
+          }
         }
       }
     }
     if (model.other.some((item) => item.terminal.address === targetAddr)) {
-      keysToExpand.push(OTHER_BUCKET_KEY)
+      return {
+        sig: `${current}|${OTHER_BUCKET_KEY}`,
+        keys: [OTHER_BUCKET_KEY],
+      }
     }
-    if (keysToExpand.length === 0) return
+    return null
+  }, [current, model])
+
+  // Auto-expand the containing space / `Terminals` sub-section ONLY when selection
+  // or its containing group actually changes, preserving manual collapses across snapshot ticks.
+  useEffect(() => {
+    if (!activeContainer) {
+      lastAutoExpandedRef.current = ''
+      return
+    }
+    if (lastAutoExpandedRef.current === activeContainer.sig) return
+    lastAutoExpandedRef.current = activeContainer.sig
     setCollapsed((prev) => {
       let changed = false
       const next = { ...prev }
-      for (const key of keysToExpand) {
-        if (next[key] !== false) {
-          next[key] = false
+      for (const key of activeContainer.keys) {
+        if (next[key] === true) {
+          delete next[key]
           changed = true
         }
       }
@@ -124,7 +141,7 @@ export function SidebarAgents({
       saveCollapsedState(next)
       return next
     })
-  }, [current, model])
+  }, [activeContainer])
 
   const toggleKey = (key: string, defaultCollapsed: boolean) => {
     setCollapsed((prev) => {

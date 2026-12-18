@@ -217,8 +217,18 @@ function computeEffectiveSpaceFolder(
   docSpace: HerdrSpace | undefined,
   terminals: readonly HerdrTerminal[],
 ): string | null {
+  const docFolder = normalizeFolderKey(docSpace?.folder)
   const cwds = terminals.map(terminalCwdKey).filter((c) => c && c !== '/')
   if (cwds.length > 0) {
+    // Keep docSpace.folder when at least one live terminal actually sits inside it
+    // (prevents a stray shell tab in $HOME from widening a valid project space).
+    if (
+      docFolder &&
+      docFolder !== '/' &&
+      cwds.some((cwd) => isSameOrSubpath(cwd, docFolder))
+    ) {
+      return docFolder
+    }
     const splitList = cwds.map((c) => c.split('/').filter(Boolean))
     const isAbs = cwds.every((c) => c.startsWith('/'))
     const minLen = Math.min(...splitList.map((parts) => parts.length))
@@ -238,11 +248,9 @@ function computeEffectiveSpaceFolder(
     ) {
       return isAbs ? `/${common.join('/')}` : common.join('/')
     }
-    const docFolder = normalizeFolderKey(docSpace?.folder)
     if (docFolder && docFolder !== '/') return docFolder
     return cwds.reduce((best, cur) => (cur.length < best.length ? cur : best))
   }
-  const docFolder = normalizeFolderKey(docSpace?.folder)
   return docFolder || null
 }
 
@@ -545,6 +553,7 @@ export function buildHerdrSidebarModel(
       spaceId: string
       docSpace?: HerdrSpace
       root: string
+      hasLive: boolean
     }> = []
     for (const [spaceId, entry] of bySpaceId) {
       const effective = computeEffectiveSpaceFolder(
@@ -552,14 +561,24 @@ export function buildHerdrSidebarModel(
         entry.terminals,
       )
       if (effective && effective !== '/') {
-        spaceRoots.push({ spaceId, docSpace: entry.docSpace, root: effective })
+        spaceRoots.push({
+          spaceId,
+          docSpace: entry.docSpace,
+          root: effective,
+          hasLive: true,
+        })
       }
     }
     for (const docSpace of docIndex.spaces) {
       if (bySpaceId.has(docSpace.id)) continue
       const root = normalizeFolderKey(docSpace.folder)
       if (root && root !== '/') {
-        spaceRoots.push({ spaceId: docSpace.id, docSpace, root })
+        spaceRoots.push({
+          spaceId: docSpace.id,
+          docSpace,
+          root,
+          hasLive: false,
+        })
       }
     }
 
@@ -570,6 +589,10 @@ export function buildHerdrSidebarModel(
         if (!best || candidate.root.length > best.root.length) {
           best = candidate
         } else if (candidate.root.length === best.root.length) {
+          if (candidate.hasLive !== best.hasLive) {
+            if (candidate.hasLive) best = candidate
+            continue
+          }
           const aOrd =
             docIndex.spaceOrder.get(candidate.spaceId) ??
             Number.MAX_SAFE_INTEGER

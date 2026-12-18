@@ -40,6 +40,8 @@ declare global {
       sideChatCloseCalls: HerdrSideChatCloseInput[]
       setNextContextMenuAction(action: string | null): void
       setDeferNextPut(defer: boolean): void
+      setFailNextRename(message: string | null): void
+      emitSnapshotTick(patch?: { address: string; title?: string }): void
       resolvePendingPut(result?: { path: string; bytes: number }): void
       rejectPendingPut(message: string): void
       resolvePendingSideChat(
@@ -336,6 +338,7 @@ export async function verifyHerdrUi(
       let lastContextMenuItems: ContextMenuItem[] = []
       let nextContextMenuAction: string | null = null
       let deferNextPut = false
+      let failNextRename: string | null = null
       let pendingPut:
         | {
             resolve: (res: { path: string; bytes: number }) => void
@@ -382,6 +385,24 @@ export async function verifyHerdrUi(
         },
         setDeferNextPut(defer: boolean) {
           deferNextPut = defer
+        },
+        setFailNextRename(message: string | null) {
+          failNextRename = message
+        },
+        emitSnapshotTick(patch?: { address: string; title?: string }) {
+          currentHerdr = {
+            ...currentHerdr,
+            terminals: currentHerdr.terminals.map((t) => ({
+              ...t,
+              status_ms: (t.status_ms ?? now) + 1000,
+              ...(patch &&
+              t.address === patch.address &&
+              patch.title !== undefined
+                ? { title: patch.title }
+                : {}),
+            })),
+          }
+          emitSnapshot()
         },
         resolvePendingPut(result = { path: '/tmp/note.txt', bytes: 16 }) {
           const cur = pendingPut
@@ -545,6 +566,11 @@ export async function verifyHerdrUi(
           label: async (addr) =>
             currentHerdr.terminals.find((t) => t.address === addr)!,
           rename: async (addr, title) => {
+            if (failNextRename) {
+              const msg = failNextRename
+              failNextRename = null
+              throw new Error(msg)
+            }
             const trimmed = title.trim()
             renameCalls.push({ terminal: addr, title: trimmed })
             let updated: HerdrTerminal | undefined
@@ -910,7 +936,33 @@ export async function verifyHerdrUi(
       .waitFor()
     expect(await terminalsToggle.getAttribute('aria-expanded')).toBe('true')
 
-    // 2b. Rename via sidebar right-click context menu (`Rename…` right below `Open in Herdr ↗`) updates sidebar + topbar live.
+    // Manually collapsing Terminals (2) while t30 is active MUST persist across subsequent snapshot ticks!
+    await terminalsToggle.click()
+    expect(await terminalsToggle.getAttribute('aria-expanded')).toBe('false')
+    await page.evaluate(() => window.__herdrUiTest?.emitSnapshotTick())
+    await settleFrames(page)
+    expect(await terminalsToggle.getAttribute('aria-expanded')).toBe('false')
+    // Manually collapsing the active space (`vela-app`) MUST also persist across snapshot ticks!
+    const collapseSpaceBtn = agentsSection.getByRole('button', {
+      name: 'Collapse vela-app',
+      exact: true,
+    })
+    await collapseSpaceBtn.click()
+    const expandSpaceBtn = agentsSection.getByRole('button', {
+      name: 'Expand vela-app',
+      exact: true,
+    })
+    expect(await expandSpaceBtn.getAttribute('aria-expanded')).toBe('false')
+    await page.evaluate(() => window.__herdrUiTest?.emitSnapshotTick())
+    await settleFrames(page)
+    expect(await expandSpaceBtn.getAttribute('aria-expanded')).toBe('false')
+    // Re-expand space + Terminals so later assertions can interact with vela-app rows.
+    await expandSpaceBtn.click()
+    await terminalsToggle.click()
+    expect(await terminalsToggle.getAttribute('aria-expanded')).toBe('true')
+
+    // 2b. Rename via sidebar right-click context menu (`Rename…` right below `Open in Herdr ↗`) updates sidebar + topbar live,
+    // and live Herdr snapshot ticks while open do NOT wipe user input or clear inline error state.
     await page.evaluate(() =>
       window.__herdrUiTest?.setNextContextMenuAction('rename'),
     )
@@ -928,6 +980,39 @@ export async function verifyHerdrUi(
     const titleInput = renameDlg.getByLabel('Title')
     expect(await titleInput.inputValue()).toBe('Refactor sidebar navigation')
     await titleInput.fill('Sidebar polish')
+    // Trigger snapshot tick with new terminal object identity & changed OSC title -> must NOT overwrite draft!
+    await page.evaluate(() =>
+      window.__herdrUiTest?.emitSnapshotTick({
+        address: 't1',
+        title: 'Live OSC update',
+      }),
+    )
+    await settleFrames(page)
+    expect(await titleInput.inputValue()).toBe('Sidebar polish')
+    // Trigger a rename error, then fire a snapshot tick -> inline error must survive the tick!
+    await page.evaluate(() =>
+      window.__herdrUiTest?.setFailNextRename('Temporary label error'),
+    )
+    await renameDlg.getByRole('button', { name: 'Save' }).click()
+    await renameDlg
+      .getByRole('alert')
+      .filter({ hasText: 'Temporary label error' })
+      .waitFor()
+    await page.evaluate(() =>
+      window.__herdrUiTest?.emitSnapshotTick({
+        address: 't1',
+        title: 'Refactor sidebar navigation',
+      }),
+    )
+    await settleFrames(page)
+    expect(await titleInput.inputValue()).toBe('Sidebar polish')
+    expect(
+      await renameDlg
+        .getByRole('alert')
+        .filter({ hasText: 'Temporary label error' })
+        .count(),
+    ).toBe(1)
+    // Submitting again succeeds and updates sidebar + topbar live.
     await renameDlg.getByRole('button', { name: 'Save' }).click()
     await renameDlg.waitFor({ state: 'hidden' })
     await agentsSection

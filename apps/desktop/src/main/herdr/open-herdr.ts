@@ -13,7 +13,6 @@ import {
   HERDR_TITLE_LABEL,
   type HerdrSnapshot,
   type HerdrTerminal,
-  terminalMachineOf,
 } from '../../shared/herdr.ts'
 
 const MAX_ADDRESS_LENGTH = 256
@@ -186,7 +185,7 @@ async function syncPaneRenameToHerdrApp(
     try {
       runExec(
         binary,
-        ['do', 'pane.rename', '--pane', paneId, '--name', title],
+        ['do', 'pane.rename', JSON.stringify({ pane: paneId, name: title })],
         { timeout },
         () => resolve(),
       )
@@ -221,12 +220,9 @@ export async function renameHerdrTerminal(
   })
   const snapshot = client.getSnapshot()
   if (snapshot.herdrAppAvailable || options.binaryPath) {
-    const entry = findHerdrDocEntry(
-      validAddress,
-      terminalMachineOf(validAddress),
-      snapshot.docs,
-      true,
-    )
+    // Only look up paneId in the local Herdr.app doc (`docs['']`) so remote pane IDs
+    // from `docs[machine]` never collide with and rename an unrelated local pane.
+    const entry = findHerdrDocEntry(validAddress, null, snapshot.docs, true)
     const paneId = entry?.pane?.paneId?.trim() ?? ''
     if (paneId) {
       await syncPaneRenameToHerdrApp(paneId, trimmed, options)

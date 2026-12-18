@@ -22,13 +22,22 @@ export function RenameAgentDialog({
 }) {
   const inputId = useId()
   const inputRef = useRef<HTMLInputElement>(null)
+  const initialTitleRef = useRef(initialTitle)
+  initialTitleRef.current = initialTitle
+  const initializedAddrRef = useRef<string | null>(null)
   const [value, setValue] = useState(initialTitle)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
+  const targetAddress = terminal?.address ?? null
 
   useEffect(() => {
-    if (!open || !terminal) return
-    setValue(initialTitle)
+    if (!open || !targetAddress) {
+      initializedAddrRef.current = null
+      return
+    }
+    if (initializedAddrRef.current === targetAddress) return
+    initializedAddrRef.current = targetAddress
+    setValue(initialTitleRef.current)
     setPending(false)
     setError('')
     const frame = requestAnimationFrame(() => {
@@ -36,7 +45,7 @@ export function RenameAgentDialog({
       inputRef.current?.select()
     })
     return () => cancelAnimationFrame(frame)
-  }, [open, initialTitle, terminal])
+  }, [open, targetAddress])
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault()

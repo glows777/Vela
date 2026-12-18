@@ -69,8 +69,11 @@ function hasExplicitUserRename(
 }
 
 function titleCacheKey(terminal: HerdrTerminal): string {
-  const turnBucket = terminal.turn <= 2 ? String(terminal.turn) : 'settled'
-  return `${terminalBindingSignature(terminal)}:${turnBucket}`
+  if (terminal.turn <= 2) {
+    const phase = terminal.status?.state === 'working' ? 'w' : 'i'
+    return `${terminalBindingSignature(terminal)}:${terminal.turn}:${phase}`
+  }
+  return `${terminalBindingSignature(terminal)}:settled`
 }
 
 type CacheRecord = {
@@ -155,6 +158,9 @@ export class HerdrSessionTitleService {
         if (this.titles.delete(address)) changed = true
       }
     }
+    for (const address of [...this.queued.keys()]) {
+      if (!liveAddresses.has(address)) this.queued.delete(address)
+    }
     if (changed) this.publishTitles()
     if (this.paused) return
 
@@ -188,7 +194,14 @@ export class HerdrSessionTitleService {
     const cacheKey = titleCacheKey(terminal)
     const bKey = bindingKeyOf(binding)
     const cached = this.cache.get(terminal.address)
-    if (cached && cached.key === cacheKey && cached.bindingKey === bKey) return
+    if (
+      cached &&
+      cached.key === cacheKey &&
+      cached.bindingKey === bKey &&
+      cached.title !== undefined
+    ) {
+      return
+    }
     const active = this.inFlight.get(terminal.address)
     if (active && active.cacheKey === cacheKey && active.bindingKey === bKey) {
       return

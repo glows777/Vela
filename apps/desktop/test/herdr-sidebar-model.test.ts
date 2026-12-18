@@ -553,6 +553,107 @@ test('buildHerdrSidebarModel matches deepest space boundary, groups folder space
   expect(model.other.map((i) => i.terminal.address)).toEqual(['t-orphan'])
 })
 
+test('buildHerdrSidebarModel preserves valid docSpace.folder despite stray $HOME shell and prefers live Pass-1 spaces on equal-depth ties', () => {
+  // Edge case (a): valid docSpace.folder `/Users/me/codes/Vela` has an agent inside it plus a stray shell in `/Users/me`.
+  // Space root must stay `/Users/me/codes/Vela` (NOT widen to `/Users/me` and swallow unrelated `/Users/me/codes/other-repo`).
+  const velaAgent = makeTerminal('t-vela', {
+    title: 'Vela lead',
+    cwd: '/Users/me/codes/Vela',
+    labels: { 'herdr.space': 'sp-vela' },
+  })
+  const strayHomeShell = makeTerminal('t-home-shell', {
+    title: 'zsh',
+    engine: 'shell',
+    argv: ['/bin/zsh'],
+    cwd: '/Users/me',
+    labels: { 'herdr.space': 'sp-vela' },
+  })
+  const unrelatedRepoAgent = makeTerminal('t-other', {
+    title: 'Other repo agent',
+    cwd: '/Users/me/codes/other-repo',
+    labels: {},
+  })
+
+  // Edge case (b): earlier empty doc space has stale folder `/work/api`, while a later active Pass-1 space owns `/work/api`.
+  // Spaceless worker at `/work/api/src` must join the active Pass-1 space, not the empty earlier doc space.
+  const activeApiAgent = makeTerminal('t-api-live', {
+    title: 'API lead',
+    cwd: '/work/api',
+    labels: { 'herdr.space': 'sp-api-live' },
+  })
+  const spacelessApiWorker = makeTerminal('t-api-bg', {
+    title: 'API bg',
+    cwd: '/work/api/src',
+    labels: {},
+  })
+
+  const model = buildHerdrSidebarModel(
+    makeSnapshot({
+      docs: {
+        '': {
+          machine: null,
+          version: 1,
+          spaces: [
+            {
+              id: 'sp-vela',
+              name: 'Vela',
+              folder: '/Users/me/codes/Vela',
+              tabs: [],
+            },
+            {
+              id: 'sp-api-empty',
+              name: 'stale-api',
+              folder: '/work/api',
+              tabs: [],
+            },
+            {
+              id: 'sp-api-live',
+              name: 'api-live',
+              folder: '/work/api',
+              tabs: [],
+            },
+          ],
+        },
+      },
+      terminals: [
+        velaAgent,
+        strayHomeShell,
+        unrelatedRepoAgent,
+        activeApiAgent,
+        spacelessApiWorker,
+      ],
+    }),
+  )
+
+  expect(
+    model.machines[0]!.spaces.map((s) => ({
+      id: s.spaceId,
+      folder: s.folder,
+      items: s.items.map((i) => i.terminal.address),
+      terminals: s.terminals.map((t) => t.terminal.address),
+    })),
+  ).toEqual([
+    {
+      id: 'sp-vela',
+      folder: '/Users/me/codes/Vela',
+      items: ['t-vela'],
+      terminals: ['t-home-shell'],
+    },
+    {
+      id: 'sp-api-live',
+      folder: '/work/api',
+      items: ['t-api-bg', 't-api-live'],
+      terminals: [],
+    },
+    {
+      id: 'folder:/Users/me/codes/other-repo',
+      folder: '/Users/me/codes/other-repo',
+      items: ['t-other'],
+      terminals: [],
+    },
+  ])
+})
+
 test('classifyHerdrTerminal, herdrProcessCommandLabel, and herdrDisplayTitle priority chain work cleanly', () => {
   const pyMod = makeTerminal('t-py', {
     title: '',

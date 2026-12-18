@@ -74,8 +74,13 @@ export async function fetchDesktopSessionTitle(
   if (!record) return undefined
   const named = record.name?.trim()
   if (named) return named
-  const titles = await firstTitles(rt, [record])
-  return titles.get(record.id)?.trim() || undefined
+  if (!record.leafMessageId) return undefined
+  const rows = await rt.sessions.activity({
+    sessionIds: [record.id],
+    firstUserOnly: true,
+  })
+  const preview = rows.find((r) => r.sessionId === record.id)?.preview
+  return preview ? firstMessageTitle(preview).trim() || undefined : undefined
 }
 
 export async function buildDesktopSession(

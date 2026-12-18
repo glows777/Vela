@@ -14,6 +14,7 @@ import {
   unescapePbtxtString,
 } from '../src/main/herdr/session-title-extract.ts'
 import { HerdrSessionTitleService } from '../src/main/herdr/session-titles.ts'
+import { fetchDesktopSessionTitle } from '../src/main/runtime-listing.ts'
 import {
   HERDR_TITLE_LABEL,
   type HerdrSnapshot,
@@ -695,5 +696,196 @@ describe('HerdrSessionTitleService caching, invalidation, concurrency, and skips
     expect(snapshot.sessionTitles['box/t1']).toBe('Turn 1 refined title')
 
     service.dispose()
+  })
+
+  test('refreshes turn=1 empty cache when status settles working -> idle or notifyBinding arrives, and rejects remote path traversal', async () => {
+    const home = makeTempDir()
+    const relA = `.claude/projects/-work-vela/${UUID_1}.jsonl`
+    const relB = `.claude/projects/-work-vela/${UUID_2}.jsonl`
+    const files: Record<string, string> = {}
+    const readPaths: string[] = []
+
+    const io: TranscriptIO = {
+      homeDir: home,
+      isLocal: (on) => on === null,
+      async readLines({ path: relPath }) {
+        readPaths.push(relPath)
+        const text = files[relPath]
+        if (!text) throw new Error('ENOENT')
+        const lines = text.replace(/\n$/, '').split('\n')
+        return { text, first: 1, last: lines.length, lines: lines.length }
+      },
+      readLocalFile: async () => null,
+      exec: async () => ({ code: 1, stdout: '', stderr: '' }),
+    }
+
+    // Defense-in-depth: remote path traversal rejected BEFORE calling io.readLines.
+    expect(
+      await extractSessionTitleForBinding({
+        binding: {
+          kind: 'file',
+          engine: 'claude',
+          sessionId: UUID_1,
+          path: '../../etc/passwd',
+          source: 'manual',
+        },
+        on: 'box',
+        io,
+      }),
+    ).toBeUndefined()
+    expect(readPaths).toEqual([])
+
+    let snapshot: HerdrSnapshot = {
+      connection: 'connected',
+      socketPath: '/tmp/fake.sock',
+      version: '0.1.23',
+      coreName: 'default',
+      features: [],
+      machines: [],
+      docs: {},
+      templates: [],
+      herdrAppAvailable: false,
+      sessionTitles: {},
+      terminals: [
+        makeTerminal('box/t-settle', {
+          turn: 1,
+          status: { state: 'working', app: 'claude' },
+          labels: { 'vela.session': `claude:id:${UUID_1}` },
+        }),
+        makeTerminal('box/t-notify', {
+          turn: 1,
+          status: { state: 'working', app: 'claude' },
+          labels: { 'vela.session': `claude:id:${UUID_2}` },
+        }),
+      ],
+    }
+
+    const service = new HerdrSessionTitleService({
+      client: {
+        getSnapshot: () => snapshot,
+        fileRead: async () => ({ text: '', first: 1, last: 0, lines: 0 }),
+        machineExec: async () => ({
+          stdout: '',
+          stderr: '',
+          stdoutBytes: new Uint8Array(),
+          stderrBytes: new Uint8Array(),
+          stdoutBase64: '',
+          stderrBase64: '',
+          code: 1,
+          signal: null,
+          truncated: false,
+          timed_out: false,
+          ms: 1,
+        }),
+        setSessionTitles: (next) => {
+          snapshot = { ...snapshot, sessionTitles: { ...next } }
+        },
+      },
+      io,
+      maxConcurrency: 2,
+    })
+
+    // Initial probe at turn=1 while working finds no file yet -> caches undefined under `:1:w`.
+    service.observeSnapshot(snapshot)
+    await flushMicrotasks(6)
+    expect(snapshot.sessionTitles).toEqual({})
+
+    // Both transcripts now flush to disk while turn is STILL 1.
+    files[relA] =
+      `${JSON.stringify({ type: 'summary', summary: 'Settled Turn 1 Title' })}\n`
+    files[relB] =
+      `${JSON.stringify({ type: 'summary', summary: 'Notified Turn 1 Title' })}\n`
+
+    // Path A: status transitions working -> idle at turn=1 -> re-probes once and picks up title!
+    snapshot = {
+      ...snapshot,
+      terminals: snapshot.terminals.map((t) =>
+        t.address === 'box/t-settle'
+          ? { ...t, status: { state: 'idle', app: 'claude' } }
+          : t,
+      ),
+    }
+    service.observeSnapshot(snapshot)
+    await flushMicrotasks(6)
+    expect(snapshot.sessionTitles['box/t-settle']).toBe('Settled Turn 1 Title')
+
+    // Path B: notifyBinding while still `working` at turn=1 DOES NOT skip cached `undefined` -> extracts title!
+    const notifyTerm = snapshot.terminals.find(
+      (t) => t.address === 'box/t-notify',
+    )!
+    service.notifyBinding(notifyTerm, {
+      kind: 'file',
+      engine: 'claude',
+      sessionId: UUID_2,
+      path: relB,
+      source: 'label',
+    })
+    await flushMicrotasks(6)
+    expect(snapshot.sessionTitles['box/t-notify']).toBe('Notified Turn 1 Title')
+
+    service.dispose()
+  })
+
+  test('fetchDesktopSessionTitle resolves project-bound unnamed Vela CLI sessions via first-user activity', async () => {
+    const records: Record<
+      string,
+      {
+        id: string
+        name?: string
+        projectId?: string
+        leafMessageId?: string
+      }
+    > = {
+      'sess-named': {
+        id: 'sess-named',
+        name: '  Custom Vela Name  ',
+        projectId: 'proj-1',
+        leafMessageId: 'msg-1',
+      },
+      'sess-proj-unnamed': {
+        id: 'sess-proj-unnamed',
+        projectId: 'proj-1',
+        leafMessageId: 'msg-2',
+      },
+      'sess-empty': {
+        id: 'sess-empty',
+        projectId: 'proj-1',
+      },
+    }
+    const activityCalls: Array<{
+      sessionIds: string[]
+      firstUserOnly?: boolean
+    }> = []
+    const fakeRt = {
+      sessions: {
+        get: async (id: string) => records[id],
+        activity: async (opts: {
+          sessionIds: string[]
+          firstUserOnly?: boolean
+        }) => {
+          activityCalls.push(opts)
+          return [
+            {
+              sessionId: 'sess-proj-unnamed',
+              preview: 'Audit the sidebar grouping logic',
+            },
+          ]
+        },
+      },
+    } as unknown as Parameters<typeof fetchDesktopSessionTitle>[0]
+
+    expect(await fetchDesktopSessionTitle(fakeRt, 'sess-named')).toBe(
+      'Custom Vela Name',
+    )
+    expect(await fetchDesktopSessionTitle(fakeRt, 'sess-proj-unnamed')).toBe(
+      'Audit the sidebar grouping logic',
+    )
+    expect(await fetchDesktopSessionTitle(fakeRt, 'sess-empty')).toBeUndefined()
+    expect(
+      await fetchDesktopSessionTitle(fakeRt, 'sess-missing'),
+    ).toBeUndefined()
+    expect(activityCalls).toEqual([
+      { sessionIds: ['sess-proj-unnamed'], firstUserOnly: true },
+    ])
   })
 })

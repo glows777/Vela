@@ -318,14 +318,107 @@ describe('herdr-app discovery and Open in Herdr', () => {
         args: [
           'do',
           'pane.rename',
-          '--pane',
-          'pane-local-1',
-          '--name',
-          'Fix sidebar layout',
+          JSON.stringify({ pane: 'pane-local-1', name: 'Fix sidebar layout' }),
         ],
         timeout: 3_000,
       },
     ])
+
+    // Titles starting with `-` or JSON literals (`true`, `null`, `123`) pass safely inside single JSON payload.
+    execCalls.length = 0
+    await renameHerdrTerminal(fakeClient, 't1', '-flag true', {
+      binaryPath: '/opt/herdr-app',
+      execFileFn: (file, args, opts, cb) => {
+        execCalls.push({ file, args, timeout: opts.timeout })
+        cb(null, '', '')
+      },
+    })
+    expect(execCalls).toEqual([
+      {
+        file: '/opt/herdr-app',
+        args: [
+          'do',
+          'pane.rename',
+          JSON.stringify({ pane: 'pane-local-1', name: '-flag true' }),
+        ],
+        timeout: 3_000,
+      },
+    ])
+
+    // Remote terminal present ONLY in `docs['rohan']` (NOT local `docs['']`) must NEVER invoke local `pane.rename`
+    // even if `rohan`'s pane ID collides with a local pane ID (`pane-local-1`).
+    const remoteOnlyClient = {
+      getSnapshot: () => ({
+        herdrAppAvailable: true,
+        docs: {
+          '': parseHerdrAppDoc(
+            null,
+            {
+              spaces: [
+                {
+                  id: 's1',
+                  name: 'vela',
+                  folder: '/work/vela',
+                  tabs: [
+                    {
+                      id: 'tab-local',
+                      name: '1',
+                      root: {
+                        id: 'p1',
+                        title: 'Local pane',
+                        content: { terminal: 't1' },
+                      },
+                    },
+                  ],
+                },
+              ],
+            },
+            1,
+          ),
+          rohan: parseHerdrAppDoc(
+            'rohan',
+            {
+              spaces: [
+                {
+                  id: 'sp-rohan',
+                  name: 'api',
+                  folder: '/srv/api',
+                  tabs: [
+                    {
+                      id: 'tab-r1',
+                      name: '1',
+                      root: {
+                        id: 'p1',
+                        title: 'Remote pane',
+                        content: { terminal: 't7' },
+                      },
+                    },
+                  ],
+                },
+              ],
+            },
+            1,
+          ),
+        },
+      }),
+      label: async (terminal: string, labels: Record<string, string>) =>
+        makeTerminal({ address: terminal, labels }),
+    }
+    execCalls.length = 0
+    const remoteRenamed = await renameHerdrTerminal(
+      remoteOnlyClient,
+      'rohan/t7',
+      'Remote Title',
+      {
+        binaryPath: '/opt/herdr-app',
+        execFileFn: (file, args, opts, cb) => {
+          execCalls.push({ file, args, timeout: opts.timeout })
+          cb(null, '', '')
+        },
+      },
+    )
+    expect(remoteRenamed.labels[HERDR_TITLE_LABEL]).toBe('Remote Title')
+    expect(execCalls).toEqual([])
 
     // Clearing title writes empty label and does NOT fail even if herdr-app exits with error or is missing!
     const cleared = await renameHerdrTerminal(fakeClient, 't1', '   ', {

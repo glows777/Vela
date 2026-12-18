@@ -584,24 +584,19 @@ export function terminalMachineOf(address: string): string | null {
 const DEFAULT_NUMERIC_TAB_NAME_RE = /^\d+$/
 
 /**
- * Looks up a terminal's `Herdr.app` layout entry (pane metadata and enclosing tab)
- * across the target machine's doc (falling back to the local doc for remote panes).
+ * Looks up a terminal's `Herdr.app` layout entry (pane metadata and enclosing tab).
+ * When `localOnly` is true, inspects only the local `Herdr.app` doc (`docs['']`),
+ * which already holds qualified remote addresses for remote panes opened locally.
  */
 export function findHerdrDocEntry(
   address: string,
   machine: string | null,
   docs: Readonly<Record<string, HerdrAppDoc>> | undefined,
-  preferLocal = false,
+  localOnly = false,
 ): { pane?: HerdrTabPane; tab: HerdrTab } | undefined {
   if (!docs) return undefined
   const machineKey = machine ?? ''
-  const order = preferLocal
-    ? machineKey === ''
-      ? ['']
-      : ['', machineKey]
-    : machineKey === ''
-      ? ['']
-      : [machineKey, '']
+  const order = localOnly ? [''] : machineKey === '' ? [''] : [machineKey, '']
   for (const key of order) {
     const doc = docs[key]
     if (!doc) continue

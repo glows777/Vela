@@ -403,6 +403,11 @@ async function readHeadAndTail(
       return { head: null, tail: null }
     }
   }
+  try {
+    assertUnderAllowedRoot(engine, filePath, io.homeDir)
+  } catch {
+    return { head: null, tail: null }
+  }
   const headRes = await io
     .readLines({ on, path: filePath, offset: 1, limit: REMOTE_HEAD_LINES })
     .catch(() => null)
@@ -470,6 +475,11 @@ async function resolveAgyTitle(
   if (pbtxtRes && pbtxtRes.last >= pbtxtRes.first) {
     const fromPbtxt = parsePbtxtTitle(pbtxtRes.text)
     if (fromPbtxt) return fromPbtxt
+  }
+  try {
+    assertUnderAllowedRoot('agy', transcriptPath, io.homeDir)
+  } catch {
+    return undefined
   }
   const headRes = await io
     .readLines({
@@ -539,6 +549,11 @@ async function resolveCodexTitle(
     if (fromIndex) return fromIndex
   }
 
+  try {
+    assertUnderAllowedRoot('codex', rolloutPath, io.homeDir)
+  } catch {
+    return undefined
+  }
   const headRes = await io
     .readLines({
       on,
