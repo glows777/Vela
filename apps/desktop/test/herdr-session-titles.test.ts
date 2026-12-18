@@ -937,4 +937,92 @@ describe('HerdrSessionTitleService caching, invalidation, concurrency, and skips
       { sessionIds: ['sess-proj-unnamed'], firstUserOnly: true },
     ])
   })
+
+  test('coalesces burst title broadcasts and shares remote codex session_index.jsonl reads across terminals', async () => {
+    const home = makeTempDir()
+    const uuids = Array.from(
+      { length: 6 },
+      (_, i) => `11111111-2222-4333-8444-55555555550${i}`,
+    )
+    const indexLines = uuids
+      .map((id, i) => JSON.stringify({ id, thread_name: `Codex Task ${i}` }))
+      .join('\n')
+    const remote = makeRemoteIO(home, {
+      '.codex/session_index.jsonl': `${indexLines}\n`,
+    })
+    const io: TranscriptIO = {
+      ...remote.io,
+      async exec({ argv }) {
+        const pattern = argv.at(-1) ?? ''
+        const id = uuids.find((u) => pattern.includes(u))
+        if (id) {
+          return {
+            code: 0,
+            stdout: `.codex/sessions/2026/12/18/rollout-2026-12-18-${id}.jsonl\n`,
+            stderr: '',
+          }
+        }
+        return { code: 1, stdout: '', stderr: '' }
+      },
+    }
+    let broadcasts = 0
+    let snapshot: HerdrSnapshot = {
+      connection: 'connected',
+      socketPath: '/tmp/fake.sock',
+      version: '0.1.23',
+      coreName: 'default',
+      features: [],
+      machines: [],
+      docs: {},
+      templates: [],
+      herdrAppAvailable: false,
+      sessionTitles: {},
+      terminals: uuids.map((id, i) =>
+        makeTerminal(`box/t-${i}`, {
+          engine: 'codex',
+          turn: 3,
+          labels: { 'vela.session': `codex:id:${id}` },
+          argv: ['codex'],
+          status: { state: 'idle', app: 'codex' },
+        }),
+      ),
+    }
+
+    const service = new HerdrSessionTitleService({
+      client: {
+        getSnapshot: () => snapshot,
+        fileRead: async () => ({ text: '', first: 1, last: 0, lines: 0 }),
+        machineExec: async () => ({
+          stdout: '',
+          stderr: '',
+          stdoutBytes: new Uint8Array(),
+          stderrBytes: new Uint8Array(),
+          stdoutBase64: '',
+          stderrBase64: '',
+          code: 1,
+          signal: null,
+          truncated: false,
+          timed_out: false,
+          ms: 1,
+        }),
+        setSessionTitles: (next) => {
+          broadcasts += 1
+          snapshot = { ...snapshot, sessionTitles: { ...next } }
+        },
+      },
+      io,
+      maxConcurrency: 2,
+    })
+    try {
+      service.observeSnapshot(snapshot)
+      await flushMicrotasks(10)
+      expect(Object.keys(snapshot.sessionTitles)).toHaveLength(6)
+      expect(snapshot.sessionTitles['box/t-0']).toBe('Codex Task 0')
+      expect(snapshot.sessionTitles['box/t-5']).toBe('Codex Task 5')
+      expect(remote.readCalls).toEqual(['.codex/session_index.jsonl'])
+      expect(broadcasts).toBeLessThanOrEqual(2)
+    } finally {
+      service.dispose()
+    }
+  })
 })

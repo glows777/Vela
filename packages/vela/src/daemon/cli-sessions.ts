@@ -1,7 +1,12 @@
 import type { VelaDatabase } from '../db/index.ts'
 import type { RuntimeSummary } from '../driver/runtime-types.ts'
-import { getSessionChannel } from '../driver/session/db-store.ts'
+import {
+  getSessionChannel,
+  loadAllSessionChannels,
+} from '../driver/session/db-store.ts'
 import type { VelaRuntime } from '../runtime-sdk-types.ts'
+
+const ELIGIBLE_BATCH_SIZE = 400
 
 export const cliAdmission = Symbol('cliAdmission')
 
@@ -46,6 +51,30 @@ export function registerCliSessions(runtime: VelaRuntime, db: VelaDatabase) {
     return true
   }
 
+  function filterEligibleIds(ids: readonly string[]): Set<string> {
+    const allowed = new Set<string>()
+    if (ids.length === 0) return allowed
+    const channels = loadAllSessionChannels(db)
+    for (let i = 0; i < ids.length; i += ELIGIBLE_BATCH_SIZE) {
+      const chunk = ids.slice(i, i + ELIGIBLE_BATCH_SIZE)
+      const placeholders = chunk.map(() => '?').join(', ')
+      const rows = db.all<{ id: string }>(
+        `SELECT id FROM sessions
+         WHERE id IN (${placeholders})
+           AND driver = 'vela'
+           AND project_id IS NULL
+           AND kind IN ('chat', 'work')
+           AND (location_json IS NULL OR json_extract(location_json, '$.environment') = 'local')
+           AND NOT EXISTS (SELECT 1 FROM channel_bindings WHERE session_id = sessions.id)`,
+        ...chunk,
+      )
+      for (const row of rows) {
+        if (!channels.has(row.id)) allowed.add(row.id)
+      }
+    }
+    return allowed
+  }
+
   cliSessionReaders.set(runtime, {
     check: async (id, allowMissing) => check(id, allowMissing),
     async list(cwd) {
@@ -54,7 +83,8 @@ export function registerCliSessions(runtime: VelaRuntime, db: VelaDatabase) {
         ...(cwd !== undefined ? { cwd } : {}),
         excludeChannels: true,
       })
-      return summaries.filter((s) => eligible(s.id))
+      const allowed = filterEligibleIds(summaries.map((s) => s.id))
+      return summaries.filter((s) => allowed.has(s.id))
     },
     prompt(id, input) {
       const guarded = { ...input, [cliAdmission]: () => check(id) }

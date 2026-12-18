@@ -1215,4 +1215,58 @@ describe('HerdrTranscriptService + HerdrLivePreviewPoller integration', () => {
       service.dispose()
     }
   })
+
+  test('createStyledScreenReader detects sync boundary split byte-by-byte across chunks and ignores pre-newline sync', async () => {
+    const liveTerm = {
+      address: 't-pi-split',
+      machine: null,
+      state: 'live',
+      cols: 120,
+      rows: 40,
+    } as unknown as HerdrTerminal
+    let closed = false
+    const reader = createStyledScreenReader({
+      attach: async (_opts, handlers) => {
+        // Pre-newline sync must NOT settle; split post-newline `\x1b[?2026h` MUST settle immediately.
+        const parts = [
+          '\x1b[?1049h\x1b[H\x1b[?2026hrow0',
+          '\nfirst-paint-row',
+          '\x1b',
+          '[',
+          '?',
+          '2',
+          '0',
+          '2',
+          '6',
+          'h',
+          'trailing-live-delta',
+        ]
+        for (const part of parts) {
+          handlers.onData(Buffer.from(part, 'utf8'))
+        }
+        return {
+          ack: () => {},
+          resize: () => {},
+          send: () => {},
+          close: async () => {
+            closed = true
+          },
+        }
+      },
+      findTerminal: () => liveTerm,
+      isLocal: () => true,
+      isStopped: () => false,
+      idleMs: 250,
+      localTimeoutMs: 500,
+    })
+
+    const started = Date.now()
+    const res = await reader.read('t-pi-split')
+    expect(res.complete).toBe(true)
+    expect(res.text).toContain('first-paint-row')
+    expect(res.text).not.toContain('trailing-live-delta')
+    expect(closed).toBe(true)
+    // Settled immediately on sync boundary rather than waiting for 250ms idle timer.
+    expect(Date.now() - started).toBeLessThan(150)
+  })
 })

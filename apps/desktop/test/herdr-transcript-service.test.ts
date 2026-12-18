@@ -1642,4 +1642,131 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     await Bun.sleep(10)
     expect(updates.length).toBe(updatesBeforeDispose)
   })
+
+  test('deduplicates concurrent cold getTranscript loads and reuses cached binding across working polls until turn changes', async () => {
+    const home = makeHome()
+    const rel = `.claude/projects/${encodeClaudeCwd('/home/bob/app')}/${UUID_A}.jsonl`
+    const mkUser = (text: string) =>
+      `${JSON.stringify({ type: 'user', message: { role: 'user', content: text } })}\n`
+    const files: Record<string, string> = {
+      [rel]: mkUser('turn-1'),
+    }
+    let term = makeTerminal({
+      address: 'box/t-dedup',
+      machine: 'box',
+      cwd: '/home/bob/app',
+      labels: {},
+      turn: 1,
+      status: { state: 'working', app: 'claude-code' },
+      foreground: {
+        pid: 4242,
+        name: 'claude',
+        argv: ['claude'],
+        cwd: '/home/bob/app',
+      },
+    })
+    let snapshot: HerdrSnapshot = {
+      connection: 'connected',
+      socketPath: '/tmp/fake.sock',
+      version: '0.1.23',
+      coreName: 'local',
+      features: [],
+      terminals: [term],
+      machines: [],
+      docs: {},
+      templates: [],
+      herdrAppAvailable: false,
+      sessionTitles: {},
+    }
+    const listeners = new Set<(snap: HerdrSnapshot) => void>()
+    let execCalls = 0
+    let fileReads = 0
+    const client = {
+      getSnapshot: () => snapshot,
+      subscribe(listener: (snap: HerdrSnapshot) => void) {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+      async fileRead({
+        path: filePath,
+        offset = 1,
+        limit = 200,
+      }: {
+        path: string
+        offset?: number
+        limit?: number
+      }) {
+        fileReads += 1
+        await Bun.sleep(15)
+        if (filePath === '.claude/sessions/4242.json') {
+          execCalls += 1
+          const text = JSON.stringify({
+            sessionId: UUID_A,
+            cwd: '/home/bob/app',
+          })
+          return { text: `${text}\n`, first: 1, last: 1, lines: 1 }
+        }
+        const content = files[filePath] ?? ''
+        if (!content) return { text: '', first: 1, last: 0, lines: 0 }
+        const rows = content.trimEnd().split('\n')
+        const end = Math.min(rows.length, offset + limit - 1)
+        return {
+          text: `${rows.slice(offset - 1, end).join('\n')}\n`,
+          first: offset,
+          last: end,
+          lines: rows.length,
+        }
+      },
+      async machineExec() {
+        execCalls += 1
+        return {
+          stdout: '',
+          stderr: '',
+          stdoutBytes: new Uint8Array(),
+          stderrBytes: new Uint8Array(),
+          stdoutBase64: '',
+          stderrBase64: '',
+          code: 1,
+          signal: null,
+          truncated: false,
+          timed_out: false,
+          ms: 1,
+        }
+      },
+    }
+
+    const service = new HerdrTranscriptService({
+      client,
+      homeDir: home,
+      remoteWorkingPollMs: 40,
+    })
+    try {
+      // Concurrent cold calls (watch=false then watch=true) share one binding + one open read,
+      // and the watch=true caller still attaches the working poll watcher.
+      const [first, second] = await Promise.all([
+        service.getTranscript('box/t-dedup', false),
+        service.getTranscript('box/t-dedup', true),
+      ])
+      expect(first.messages.map((m) => m.text)).toEqual(['turn-1'])
+      expect(second.messages.map((m) => m.text)).toEqual(['turn-1'])
+      expect(execCalls).toBe(1)
+      expect(fileReads).toBe(2) // 1 PID metadata read + 1 transcript open read
+
+      // Working polls read transcript directly without re-running binding resolution.
+      const bindingProbesBeforePoll = execCalls
+      const readsBeforePoll = fileReads
+      await Bun.sleep(130)
+      expect(fileReads).toBeGreaterThan(readsBeforePoll)
+      expect(execCalls).toBe(bindingProbesBeforePoll)
+
+      // Advancing turn forces binding re-probe cleanly.
+      term = { ...term, turn: 2 }
+      snapshot = { ...snapshot, terminals: [term] }
+      for (const listener of listeners) listener(snapshot)
+      await Bun.sleep(60)
+      expect(execCalls).toBeGreaterThan(bindingProbesBeforePoll)
+    } finally {
+      service.dispose()
+    }
+  })
 })

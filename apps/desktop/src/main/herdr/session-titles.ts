@@ -32,6 +32,7 @@ import {
 export type { VelaSessionTitleFetcher }
 
 const DEFAULT_MAX_CONCURRENCY = 2
+const PUBLISH_COALESCE_MS = 40
 
 export type HerdrSessionTitleServiceOptions = {
   client: Pick<
@@ -109,6 +110,8 @@ export class HerdrSessionTitleService {
   >()
   private paused = false
   private disposed = false
+  private publishDirty = false
+  private publishTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(options: HerdrSessionTitleServiceOptions) {
     this.client = options.client
@@ -139,7 +142,7 @@ export class HerdrSessionTitleService {
       this.cache.clear()
       if (this.titles.size > 0) {
         this.titles.clear()
-        this.publishTitles()
+        this.publishTitlesNow()
       }
       return
     }
@@ -161,7 +164,7 @@ export class HerdrSessionTitleService {
     for (const address of [...this.queued.keys()]) {
       if (!liveAddresses.has(address)) this.queued.delete(address)
     }
-    if (changed) this.publishTitles()
+    if (changed) this.publishTitlesNow()
     if (this.paused) return
 
     for (const terminal of snapshot.terminals) {
@@ -198,7 +201,7 @@ export class HerdrSessionTitleService {
       cached &&
       cached.key === cacheKey &&
       cached.bindingKey === bKey &&
-      cached.title !== undefined
+      (cached.title !== undefined || terminal.turn > 2)
     ) {
       return
     }
@@ -221,6 +224,7 @@ export class HerdrSessionTitleService {
     this.paused = paused
     if (paused) {
       this.queued.clear()
+      this.flushPendingPublish()
       return
     }
     this.observeSnapshot(this.client.getSnapshot())
@@ -229,6 +233,8 @@ export class HerdrSessionTitleService {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    this.clearPublishTimer()
+    this.publishDirty = false
     this.queued.clear()
     this.inFlight.clear()
     this.cache.clear()
@@ -248,6 +254,13 @@ export class HerdrSessionTitleService {
           this.inFlight.delete(address)
         }
         this.drainQueue()
+        if (
+          this.publishDirty &&
+          this.inFlight.size === 0 &&
+          this.queued.size === 0
+        ) {
+          this.flushPendingPublish()
+        }
       })
     }
   }
@@ -286,11 +299,11 @@ export class HerdrSessionTitleService {
       if (title) {
         if (prev !== title) {
           this.titles.set(address, title)
-          this.publishTitles()
+          this.schedulePublishTitles()
         }
       } else if (prev !== undefined) {
         this.titles.delete(address)
-        this.publishTitles()
+        this.schedulePublishTitles()
       }
     } catch {
       if (!this.disposed) {
@@ -299,7 +312,35 @@ export class HerdrSessionTitleService {
     }
   }
 
-  private publishTitles(): void {
+  private clearPublishTimer(): void {
+    if (this.publishTimer) {
+      clearTimeout(this.publishTimer)
+      this.publishTimer = null
+    }
+  }
+
+  private schedulePublishTitles(): void {
+    if (this.disposed) return
+    this.publishDirty = true
+    if (!this.publishTimer) {
+      this.publishTimer = setTimeout(() => {
+        this.publishTimer = null
+        this.flushPendingPublish()
+      }, PUBLISH_COALESCE_MS)
+      this.publishTimer.unref?.()
+    }
+  }
+
+  private flushPendingPublish(): void {
+    this.clearPublishTimer()
+    if (!this.publishDirty || this.disposed) return
+    this.publishDirty = false
+    this.publishTitlesNow()
+  }
+
+  private publishTitlesNow(): void {
+    this.clearPublishTimer()
+    this.publishDirty = false
     if (this.disposed) return
     const record = this.getTitles()
     this.client.setSessionTitles(record)

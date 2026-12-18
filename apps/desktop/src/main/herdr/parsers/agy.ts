@@ -9,6 +9,7 @@ import {
   buildContextUsage,
   formatHcText,
   inferKnownContextWindow,
+  parseIndexedLineRecord,
   readNonNegativeNumber,
   readPositiveNumber,
   readTimestamp,
@@ -154,15 +155,7 @@ export function parseAgyTranscript(
   const truncatedContentLines: number[] = []
 
   for (const line of lines) {
-    const trimmed = line.text.trim()
-    if (!trimmed) continue
-    let value: unknown
-    try {
-      value = JSON.parse(trimmed)
-    } catch {
-      continue
-    }
-    const raw = asRecord(value)
+    const raw = parseIndexedLineRecord(line)
     if (!raw || typeof raw.type !== 'string') continue
     if (typeof raw.status === 'string' && raw.status !== 'DONE') continue
 

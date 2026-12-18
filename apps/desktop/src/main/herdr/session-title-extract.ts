@@ -34,6 +34,29 @@ const REMOTE_HEAD_LINES = 12
 const REMOTE_TAIL_LINES = 40
 const REMOTE_CODEX_HEAD_LINES = 30
 const REMOTE_CODEX_INDEX_LINES = 200
+const REMOTE_CODEX_INDEX_TTL_MS = 5_000
+const MAX_CODEX_INDEX_MACHINES = 32
+
+type CachedLocalCodexIndex = {
+  path: string
+  mtimeMs: number
+  size: number
+  titles: Map<string, string>
+}
+type CachedRemoteCodexIndex = {
+  expiresAt: number
+  titles: Map<string, string>
+}
+
+const localCodexIndexCache = new Map<string, CachedLocalCodexIndex>()
+const remoteCodexIndexCacheByIo = new WeakMap<
+  TranscriptIO,
+  Map<string, CachedRemoteCodexIndex>
+>()
+const remoteCodexIndexInFlightByIo = new WeakMap<
+  TranscriptIO,
+  Map<string, Promise<Map<string, string>>>
+>()
 
 const PBTXT_TITLE_RE = /(?:^|\r?\n)\s*title\s*:\s*"((?:[^"\\]|\\.)*)"/
 const CODEX_CONTEXT_ONLY_RE =
@@ -335,18 +358,117 @@ function titleFromAgyTranscript(headText: string | null): string | undefined {
   return undefined
 }
 
-function titleFromCodexIndex(
-  indexText: string | null,
-  sessionId: string,
-): string | undefined {
-  let latest: string | undefined
+function parseCodexIndexTitles(indexText: string | null): Map<string, string> {
+  const titles = new Map<string, string>()
   for (const rec of parseJsonLines(indexText)) {
-    if (rec.id === sessionId && typeof rec.thread_name === 'string') {
+    if (typeof rec.id === 'string' && typeof rec.thread_name === 'string') {
       const norm = normalizeSessionTitle(rec.thread_name)
-      if (norm) latest = norm
+      if (norm) titles.set(rec.id, norm)
     }
   }
-  return latest
+  return titles
+}
+
+function loadLocalCodexIndexTitles(
+  homeDir: string,
+): Map<string, string> | null {
+  const codexDir = resolve(homeDir, '.codex')
+  const indexPath = resolve(codexDir, 'session_index.jsonl')
+  if (!isSafeLocalRegularPath(codexDir, indexPath)) return null
+  const stat = lstatSync(indexPath, { throwIfNoEntry: false })
+  if (!stat?.isFile()) return null
+  const cached = localCodexIndexCache.get(indexPath)
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    return cached.titles
+  }
+  const idxText = readLocalSliceNoFollow(
+    indexPath,
+    CODEX_INDEX_TAIL_BYTES,
+    true,
+  )
+  const titles = parseCodexIndexTitles(idxText)
+  if (localCodexIndexCache.size >= MAX_CODEX_INDEX_MACHINES) {
+    const oldest = localCodexIndexCache.keys().next().value
+    if (oldest !== undefined) localCodexIndexCache.delete(oldest)
+  }
+  localCodexIndexCache.set(indexPath, {
+    path: indexPath,
+    mtimeMs: stat.mtimeMs,
+    size: stat.size,
+    titles,
+  })
+  return titles
+}
+
+async function loadRemoteCodexIndexTitles(
+  on: string,
+  io: TranscriptIO,
+): Promise<Map<string, string>> {
+  const now = Date.now()
+  let cache = remoteCodexIndexCacheByIo.get(io)
+  const hit = cache?.get(on)
+  if (hit && hit.expiresAt > now) return hit.titles
+
+  let inFlight = remoteCodexIndexInFlightByIo.get(io)
+  const existing = inFlight?.get(on)
+  if (existing) return existing
+
+  if (!inFlight) {
+    inFlight = new Map()
+    remoteCodexIndexInFlightByIo.set(io, inFlight)
+  }
+
+  const pending = (async (): Promise<Map<string, string>> => {
+    const indexRel = '.codex/session_index.jsonl'
+    const probe = await io
+      .readLines({
+        on,
+        path: indexRel,
+        offset: 1,
+        limit: REMOTE_CODEX_INDEX_LINES,
+      })
+      .catch(() => null)
+    if (!probe || probe.lines <= 0) return new Map()
+
+    let idxText: string | null = null
+    if (probe.last >= probe.lines && probe.last >= probe.first) {
+      idxText = probe.text
+    } else {
+      const offset = Math.max(1, probe.lines - REMOTE_CODEX_INDEX_LINES + 1)
+      const tailRes = await io
+        .readLines({
+          on,
+          path: indexRel,
+          offset,
+          limit: REMOTE_CODEX_INDEX_LINES,
+        })
+        .catch(() => null)
+      idxText = tailRes && tailRes.last >= tailRes.first ? tailRes.text : null
+    }
+    const titles = parseCodexIndexTitles(idxText)
+    if (titles.size > 0) {
+      if (!cache) {
+        cache = new Map()
+        remoteCodexIndexCacheByIo.set(io, cache)
+      }
+      if (cache.size >= MAX_CODEX_INDEX_MACHINES) {
+        const oldest = cache.keys().next().value
+        if (oldest !== undefined) cache.delete(oldest)
+      }
+      cache.set(on, {
+        expiresAt: Date.now() + REMOTE_CODEX_INDEX_TTL_MS,
+        titles,
+      })
+    }
+    return titles
+  })()
+
+  inFlight.set(on, pending)
+  try {
+    return await pending
+  } finally {
+    if (inFlight.get(on) === pending) inFlight.delete(on)
+  }
 }
 
 function titleFromCodexRollout(headText: string | null): string | undefined {
@@ -486,17 +608,8 @@ async function resolveCodexTitle(
 ): Promise<string | undefined> {
   if (!isValidSessionId(sessionId)) return undefined
   if (io.isLocal(on)) {
-    const codexDir = resolve(io.homeDir, '.codex')
-    const indexPath = resolve(codexDir, 'session_index.jsonl')
-    if (isSafeLocalRegularPath(codexDir, indexPath)) {
-      const idxText = readLocalSliceNoFollow(
-        indexPath,
-        CODEX_INDEX_TAIL_BYTES,
-        true,
-      )
-      const fromIndex = titleFromCodexIndex(idxText, sessionId)
-      if (fromIndex) return fromIndex
-    }
+    const fromIndex = loadLocalCodexIndexTitles(io.homeDir)?.get(sessionId)
+    if (fromIndex) return fromIndex
     try {
       const safe = assertUnderAllowedRoot('codex', rolloutPath, io.homeDir, {
         verifyLocal: true,
@@ -509,27 +622,8 @@ async function resolveCodexTitle(
     }
   }
 
-  const indexRel = '.codex/session_index.jsonl'
-  const probe = await io
-    .readLines({ on, path: indexRel, offset: 1, limit: 1 })
-    .catch(() => null)
-  if (probe && probe.lines > 0) {
-    let idxText: string | null = null
-    if (probe.lines === 1 && probe.last >= probe.first) {
-      idxText = probe.text
-    } else {
-      const offset = Math.max(1, probe.lines - REMOTE_CODEX_INDEX_LINES + 1)
-      const tailRes = await io
-        .readLines({
-          on,
-          path: indexRel,
-          offset,
-          limit: REMOTE_CODEX_INDEX_LINES,
-        })
-        .catch(() => null)
-      idxText = tailRes && tailRes.last >= tailRes.first ? tailRes.text : null
-    }
-    const fromIndex = titleFromCodexIndex(idxText, sessionId)
+  if (on !== null) {
+    const fromIndex = (await loadRemoteCodexIndexTitles(on, io)).get(sessionId)
     if (fromIndex) return fromIndex
   }
 

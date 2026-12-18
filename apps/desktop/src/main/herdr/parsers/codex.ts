@@ -7,6 +7,7 @@ import {
   asRecord,
   buildContextUsage,
   formatHcText,
+  parseIndexedLineRecord,
   readNonNegativeNumber,
   readPositiveNumber,
   readTimestamp,
@@ -235,15 +236,7 @@ export function parseCodexTranscript(
   }
 
   for (const line of lines) {
-    const trimmed = line.text.trim()
-    if (!trimmed) continue
-    let value: unknown
-    try {
-      value = JSON.parse(trimmed)
-    } catch {
-      continue
-    }
-    const entry = asRecord(value)
+    const entry = parseIndexedLineRecord(line)
     if (!entry || typeof entry.type !== 'string') continue
     if (entry.type === 'internal_chat_message_metadata_passthrough') continue
 

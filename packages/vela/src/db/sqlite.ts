@@ -1,6 +1,10 @@
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
-import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
+import {
+  DatabaseSync,
+  type SQLInputValue,
+  type StatementSync,
+} from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
 import { types } from 'node:util'
 import { applyMigrations } from './migrations.ts'
@@ -64,6 +68,8 @@ function chmodIfExists(path: string, mode: number): void {
   if (existsSync(path)) chmodSync(path, mode)
 }
 
+const MAX_STMT_CACHE = 128
+
 /**
  * Thin cross-runtime SQLite wrapper backed by built-in `node:sqlite` (works natively
  * in Node >= 22.18, Bun >= 1.4, and Electron without native addons or shared libraries).
@@ -72,6 +78,7 @@ export class VelaDatabase {
   readonly path: string
   readonly readonly: boolean
   private readonly raw: DatabaseSync
+  private readonly stmtCache = new Map<string, StatementSync>()
   private closed = false
   private txDepth = 0
   private savepointSeq = 0
@@ -107,12 +114,13 @@ export class VelaDatabase {
 
   exec(sql: string): void {
     this.assertOpen()
+    this.stmtCache.clear()
     this.raw.exec(sql)
   }
 
   run(sql: string, ...params: SqlParam[]): RunResult {
     this.assertOpen()
-    const result = this.raw.prepare(sql).run(...params)
+    const result = this.prepareCached(sql).run(...params)
     return {
       changes: Number(result.changes),
       lastInsertRowid: result.lastInsertRowid,
@@ -124,7 +132,7 @@ export class VelaDatabase {
     ...params: SqlParam[]
   ): T | undefined {
     this.assertOpen()
-    const row = this.raw.prepare(sql).get(...params) as
+    const row = this.prepareCached(sql).get(...params) as
       | Record<string, unknown>
       | undefined
     return normalizeRow<T>(row)
@@ -135,11 +143,27 @@ export class VelaDatabase {
     ...params: SqlParam[]
   ): T[] {
     this.assertOpen()
-    const rows = this.raw.prepare(sql).all(...params) as Record<
+    const rows = this.prepareCached(sql).all(...params) as Record<
       string,
       unknown
     >[]
     return rows.map((row) => ({ ...row }) as T)
+  }
+
+  private prepareCached(sql: string): StatementSync {
+    const cached = this.stmtCache.get(sql)
+    if (cached) {
+      this.stmtCache.delete(sql)
+      this.stmtCache.set(sql, cached)
+      return cached
+    }
+    const stmt = this.raw.prepare(sql)
+    if (this.stmtCache.size >= MAX_STMT_CACHE) {
+      const oldest = this.stmtCache.keys().next().value
+      if (oldest !== undefined) this.stmtCache.delete(oldest)
+    }
+    this.stmtCache.set(sql, stmt)
+    return stmt
   }
 
   /**
@@ -210,6 +234,7 @@ export class VelaDatabase {
   close(): void {
     if (this.closed) return
     this.closed = true
+    this.stmtCache.clear()
     this.raw.close()
   }
 

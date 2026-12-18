@@ -14,9 +14,37 @@ import {
 } from '../../../shared/herdr.ts'
 import type {
   BindingTerminal,
+  IndexedLine,
   NormalizedEngine,
   TranscriptEngine,
 } from './types.ts'
+
+const parsedLineCache = new WeakMap<
+  IndexedLine,
+  Record<string, unknown> | null
+>()
+
+/** Parse and cache a JSONL `IndexedLine` as a read-only plain object, keyed by line object identity. */
+export function parseIndexedLineRecord(
+  line: IndexedLine,
+): Record<string, unknown> | null {
+  if (parsedLineCache.has(line)) return parsedLineCache.get(line) ?? null
+  const trimmed = line.text.trim()
+  if (!trimmed) {
+    parsedLineCache.set(line, null)
+    return null
+  }
+  let value: unknown
+  try {
+    value = JSON.parse(trimmed)
+  } catch {
+    parsedLineCache.set(line, null)
+    return null
+  }
+  const rec = asRecord(value)
+  parsedLineCache.set(line, rec)
+  return rec
+}
 
 export const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

@@ -10,6 +10,7 @@ import {
   type VelaDatabase,
 } from '../../../src/db/index.ts'
 import { INITIAL_SCHEMA_SQL } from '../../../src/db/schema.ts'
+import { queryBranchRows } from '../../../src/driver/session/db-store.ts'
 
 const cleanup: { dir?: { cleanup(): void }; db?: VelaDatabase }[] = []
 
@@ -756,4 +757,39 @@ test('readonly open succeeds on a cleanly checkpointed WAL database without -wal
       now,
     ),
   ).toThrow(/read-only|readonly/i)
+})
+
+test('VelaDatabase statement cache survives DDL via exec() and queryBranchRows terminates on parent cycles', () => {
+  const { db } = openTempDb('stmt-cache-and-cycle.db')
+  const now = '2026-12-18T00:00:00Z'
+
+  // Repeated queries reuse cached prepared statements cleanly, and exec() DDL invalidates cache.
+  db.exec('CREATE TABLE stmt_cache_probe (id INTEGER PRIMARY KEY, val TEXT)')
+  db.run('INSERT INTO stmt_cache_probe (id, val) VALUES (?, ?)', 1, 'a')
+  expect(
+    db.get<{ val: string }>('SELECT val FROM stmt_cache_probe WHERE id = ?', 1),
+  ).toEqual({ val: 'a' })
+  db.exec('ALTER TABLE stmt_cache_probe ADD COLUMN extra TEXT DEFAULT "ok"')
+  expect(
+    db.get<{ id: number; val: string; extra: string }>(
+      'SELECT * FROM stmt_cache_probe WHERE id = ?',
+      1,
+    ),
+  ).toEqual({ id: 1, val: 'a', extra: 'ok' })
+
+  // queryBranchRows terminates cleanly even on malformed cyclic parent_id links.
+  db.run(
+    "INSERT INTO sessions (id, kind, state, created_at, updated_at) VALUES ('sess-cyc', 'chat', 'idle', ?, ?)",
+    now,
+    now,
+  )
+  db.run(
+    `INSERT INTO vela_messages (session_id, id, parent_id, seq, kind, role, content_json, created_at)
+     VALUES ('sess-cyc', 'm1', 'm2', 1, 'message', 'user', '{"role":"user","content":"a"}', ?),
+            ('sess-cyc', 'm2', 'm1', 2, 'message', 'assistant', '{"role":"assistant","content":"b"}', ?)`,
+    now,
+    now,
+  )
+  const rows = queryBranchRows(db, 'sess-cyc', 'm2')
+  expect(rows.map((r) => r.id)).toEqual(['m1', 'm2'])
 })

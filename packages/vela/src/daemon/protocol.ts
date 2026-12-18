@@ -232,8 +232,26 @@ export function deserializeError(err: SerializedError): Error {
   return out
 }
 
+function hasBinaryValue(value: unknown): boolean {
+  if (value === null || typeof value !== 'object') return false
+  if (value instanceof Uint8Array) return true
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      if (hasBinaryValue(value[i])) return true
+    }
+    return false
+  }
+  const record = value as Record<string, unknown>
+  for (const key in record) {
+    if (Object.hasOwn(record, key) && hasBinaryValue(record[key])) {
+      return true
+    }
+  }
+  return false
+}
+
 export function encodeWireLine(message: DaemonWireMessage): string {
-  return `${JSON.stringify(encodeIpcValue(message))}\n`
+  return `${JSON.stringify(hasBinaryValue(message) ? encodeIpcValue(message) : message)}\n`
 }
 
 /** Incremental NDJSON line parser over a byte/string stream using streaming UTF-8 decoding and bounded frames. */
@@ -246,17 +264,24 @@ export function createNdjsonParser(
   let buffer = ''
   let oversized = false
   let aborted = false
+  const exceedsLimit = (text: string): boolean =>
+    text.length * 3 > maxFrameBytes &&
+    Buffer.byteLength(text, 'utf8') > maxFrameBytes
+
   return (chunk) => {
     if (aborted) return
     const text = typeof chunk === 'string' ? chunk : decoder.write(chunk)
     buffer += text
+    let cursor = 0
     for (;;) {
       if (aborted) break
-      const newlineIdx = buffer.indexOf('\n')
+      const newlineIdx = buffer.indexOf('\n', cursor)
       if (newlineIdx === -1) {
-        if (Buffer.byteLength(buffer, 'utf8') > maxFrameBytes) {
+        const remaining = cursor > 0 ? buffer.slice(cursor) : buffer
+        if (exceedsLimit(remaining)) {
           oversized = true
           buffer = ''
+          cursor = 0
           if (
             onParseError?.(
               new Error(`IPC frame exceeded ${maxFrameBytes} byte limit`),
@@ -265,17 +290,20 @@ export function createNdjsonParser(
           ) {
             aborted = true
           }
+        } else if (cursor > 0) {
+          buffer = remaining
+          cursor = 0
         }
         break
       }
-      const line = buffer.slice(0, newlineIdx).trim()
-      buffer = buffer.slice(newlineIdx + 1)
+      const line = buffer.slice(cursor, newlineIdx).trim()
+      cursor = newlineIdx + 1
       if (oversized) {
         oversized = false
         continue
       }
       if (!line.length) continue
-      if (Buffer.byteLength(line, 'utf8') > maxFrameBytes) {
+      if (exceedsLimit(line)) {
         if (
           onParseError?.(
             new Error(`IPC frame exceeded ${maxFrameBytes} byte limit`),
@@ -289,7 +317,10 @@ export function createNdjsonParser(
       }
       let parsed: DaemonWireMessage
       try {
-        parsed = decodeIpcValue(JSON.parse(line)) as DaemonWireMessage
+        const raw = JSON.parse(line)
+        parsed = (
+          line.includes('"__velaBytes"') ? decodeIpcValue(raw) : raw
+        ) as DaemonWireMessage
       } catch (error) {
         if (onParseError?.(error, line) === false) {
           aborted = true
@@ -310,6 +341,11 @@ export function createNdjsonParser(
         continue
       }
       onMessage(parsed)
+    }
+    if (aborted) {
+      buffer = ''
+    } else if (cursor > 0) {
+      buffer = cursor >= buffer.length ? '' : buffer.slice(cursor)
     }
   }
 }

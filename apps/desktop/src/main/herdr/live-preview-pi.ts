@@ -8,7 +8,6 @@
  * (`48;...`), italic reasoning rows (`SGR 3`), and normal assistant prose deterministically.
  */
 
-import type { HerdrTerminal } from '../../shared/herdr.ts'
 import {
   edgeChar,
   LIVE_PREVIEW_MAX_BYTES,
@@ -17,25 +16,23 @@ import {
   truncatePreviewUtf8,
   visualWidth,
 } from '../../shared/herdr-live-match.ts'
-import type { HerdrClient } from './client.ts'
+import {
+  createStyledScreenReader,
+  isolatePiAttachScreen,
+  type StyledScreenReader,
+} from './live-preview-pi-reader.ts'
 
-const STYLED_SCREEN_MAX_BYTES = 256 * 1024
-const DEFAULT_LOCAL_IDLE_MS = 30
-const DEFAULT_LOCAL_TIMEOUT_MS = 600
-const DEFAULT_REMOTE_TIMEOUT_MS = 1500
-const SYNC_UPDATE_START = '\x1b[?2026h'
-const ALT_SCREEN_ENTER_RE =
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: locate alternate-screen enter escape in attach first paint
-  /\x1b\[\?(?:1049|1047|47)h/g
+export { createStyledScreenReader, type StyledScreenReader }
+
 const ANSI_RE =
   // biome-ignore lint/suspicious/noControlCharactersInRegex: strip ECMA-48 CSI/OSC/charset sequences and CAN control
   /\x18|\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\r\n]*(?:\x07|\x1b\\)|[()][A-Za-z0-9])/g
 const SGR_AT_START_RE =
   // biome-ignore lint/suspicious/noControlCharactersInRegex: parse SGR sequences for bg-fill and italic classification
-  /^\x1b\[([0-9;]*)m/
+  /\x1b\[([0-9;]*)m/y
 const OTHER_ANSI_AT_START_RE =
   // biome-ignore lint/suspicious/noControlCharactersInRegex: skip non-SGR ECMA-48 CSI/OSC/CAN sequences
-  /^(?:\x18|\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\r\n]*(?:\x07|\x1b\\)|[()][A-Za-z0-9]))/
+  /\x18|\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\r\n]*(?:\x07|\x1b\\)|[()][A-Za-z0-9])/y
 
 const SOLID_RULE_RE = /^[─━]{8,}$/
 const PI_WORKING_TOP_BORDER_RE =
@@ -73,46 +70,6 @@ function collapseWs(s: string): string {
   return s.replace(/\s+/g, ' ').trim()
 }
 
-function sliceAfterAltScreen(rawAttach: string): string {
-  let screen = rawAttach
-  ALT_SCREEN_ENTER_RE.lastIndex = 0
-  let lastAltEnd = -1
-  for (
-    let m = ALT_SCREEN_ENTER_RE.exec(screen);
-    m;
-    m = ALT_SCREEN_ENTER_RE.exec(screen)
-  ) {
-    lastAltEnd = m.index + m[0].length
-  }
-  if (lastAltEnd >= 0) {
-    screen = screen.slice(lastAltEnd)
-    // Strip mode/tab-stop setup sequences up to the initial cursor-home before row 0.
-    const homeIdx = screen.indexOf('\x1b[H')
-    if (homeIdx >= 0 && homeIdx < 1024) {
-      screen = screen.slice(homeIdx + 3)
-    }
-  }
-  return screen
-}
-
-function hasPostAltSyncBoundary(rawAttach: string): boolean {
-  const screen = sliceAfterAltScreen(rawAttach)
-  const firstNewline = screen.indexOf('\n')
-  return (
-    firstNewline >= 0 && screen.indexOf(SYNC_UPDATE_START, firstNewline) >= 0
-  )
-}
-
-function isolatePiAttachScreen(rawAttach: string): string {
-  const screen = sliceAfterAltScreen(rawAttach)
-  const firstNewline = screen.indexOf('\n')
-  if (firstNewline >= 0) {
-    const syncIdx = screen.indexOf(SYNC_UPDATE_START, firstNewline)
-    if (syncIdx >= 0) return screen.slice(0, syncIdx)
-  }
-  return screen
-}
-
 type PiRowStyle = {
   startsWithBg: boolean
   isThinkingRow: boolean
@@ -121,6 +78,15 @@ type PiRowStyle = {
 }
 
 function analyzePiRowStyle(rawLine: string): PiRowStyle {
+  if (!rawLine.includes('\x1b') && !rawLine.includes('\x18')) {
+    const hasVisible = /\S/.test(rawLine)
+    return {
+      startsWithBg: false,
+      isThinkingRow: false,
+      hasPlainDefaultProse: hasVisible,
+      hasVisible,
+    }
+  }
   let bg = false
   let fg = false
   let faint = false
@@ -133,8 +99,10 @@ function analyzePiRowStyle(rawLine: string): PiRowStyle {
 
   let pos = 0
   while (pos < rawLine.length) {
-    if (rawLine[pos] === '\x1b' || rawLine[pos] === '\x18') {
-      const sgr = SGR_AT_START_RE.exec(rawLine.slice(pos))
+    const code = rawLine.charCodeAt(pos)
+    if (code === 0x1b || code === 0x18) {
+      SGR_AT_START_RE.lastIndex = pos
+      const sgr = SGR_AT_START_RE.exec(rawLine)
       if (sgr) {
         const codes = sgr[1] ? sgr[1].split(';').map(Number) : [0]
         for (let i = 0; i < codes.length; i++) {
@@ -175,18 +143,22 @@ function analyzePiRowStyle(rawLine: string): PiRowStyle {
         pos += sgr[0].length
         continue
       }
-      const other = OTHER_ANSI_AT_START_RE.exec(rawLine.slice(pos))
+      OTHER_ANSI_AT_START_RE.lastIndex = pos
+      const other = OTHER_ANSI_AT_START_RE.exec(rawLine)
       if (other) {
         pos += other[0].length
         continue
       }
     }
-    const ch = rawLine[pos]!
     if (!sawFirstCell) {
       sawFirstCell = true
       startsWithBg = bg
     }
-    if (!/\s/.test(ch)) {
+    const isWs =
+      code === 0x20 ||
+      (code >= 0x09 && code <= 0x0d) ||
+      (code >= 0xa0 && /\s/.test(rawLine[pos]!))
+    if (!isWs) {
       hasVisible = true
       if (italic && (fg || faint)) italicStyledChars++
       else if (!italic && !fg && !faint) plainDefaultChars++
@@ -606,184 +578,5 @@ export function extractPiSnapshot(
     ...(thinkingCapped.text ? { thinking: thinkingCapped.text } : {}),
     ...(proseCapped.tail ? { tail: proseCapped.tail } : {}),
     ...(thinkingCapped.tail ? { thinkingTail: thinkingCapped.tail } : {}),
-  }
-}
-
-export type StyledScreenReader = {
-  read: (address: string) => Promise<{ text: string; complete: boolean }>
-  abortAll: () => void
-}
-
-/**
- * Creates a bounded observe-only `terminal.attach({ observe: true, history: 0 })` reader
- * for `HerdrLivePreviewPoller` (`pi`), racing `attach()` against timeout/abort, closing
- * late-resolving handles, and failing closed on 256 KiB cap truncation before sync boundary.
- */
-export function createStyledScreenReader(input: {
-  attach: HerdrClient['attach']
-  findTerminal: (address: string) => HerdrTerminal | undefined
-  isLocal: (machine: string | null) => boolean
-  isStopped: () => boolean
-  idleMs?: number
-  localTimeoutMs?: number
-  remoteTimeoutMs?: number
-}): StyledScreenReader {
-  const activeAborts = new Set<() => void>()
-  const idleMs = Math.max(5, input.idleMs ?? DEFAULT_LOCAL_IDLE_MS)
-  const localTimeoutMs = Math.max(
-    20,
-    input.localTimeoutMs ?? DEFAULT_LOCAL_TIMEOUT_MS,
-  )
-  const remoteTimeoutMs = Math.max(
-    20,
-    input.remoteTimeoutMs ?? DEFAULT_REMOTE_TIMEOUT_MS,
-  )
-
-  return {
-    abortAll() {
-      for (const abort of [...activeAborts]) abort()
-      activeAborts.clear()
-    },
-    async read(address: string): Promise<{ text: string; complete: boolean }> {
-      if (input.isStopped()) return { text: '', complete: false }
-      const terminal = input.findTerminal(address)
-      if (terminal?.state !== 'live') {
-        return { text: '', complete: false }
-      }
-      const timeoutMs = input.isLocal(terminal.machine)
-        ? localTimeoutMs
-        : remoteTimeoutMs
-      const chunks: Uint8Array[] = []
-      let totalBytes = 0
-      let unackedBytes = 0
-      let hitByteCap = false
-      let settled = false
-      let aborted = false
-      let settleReason: 'idle' | 'close' | 'sync' | 'cap' | 'abort' | null =
-        null
-      let settleResolve: (() => void) | null = null
-      let abortResolve: (() => void) | null = null
-      let idleTimer: ReturnType<typeof setTimeout> | undefined
-      let hardTimer: ReturnType<typeof setTimeout> | undefined
-
-      const finish = (reason: 'idle' | 'close' | 'sync' | 'cap' | 'abort') => {
-        if (settled) return
-        settled = true
-        settleReason = reason
-        activeAborts.delete(abort)
-        if (idleTimer !== undefined) {
-          clearTimeout(idleTimer)
-          idleTimer = undefined
-        }
-        if (hardTimer !== undefined) {
-          clearTimeout(hardTimer)
-          hardTimer = undefined
-        }
-        settleResolve?.()
-      }
-      const abort = () => {
-        aborted = true
-        abortResolve?.()
-        finish('abort')
-      }
-      activeAborts.add(abort)
-
-      let handle: Awaited<ReturnType<HerdrClient['attach']>> | null = null
-      try {
-        const done = new Promise<void>((resolve) => {
-          settleResolve = resolve
-        })
-        const abortedSignal = new Promise<void>((resolve) => {
-          abortResolve = resolve
-        })
-        hardTimer = setTimeout(abort, timeoutMs)
-        hardTimer.unref?.()
-        const attachPromise = input.attach(
-          {
-            terminal: terminal.address,
-            cols: terminal.cols > 0 ? terminal.cols : 120,
-            rows: terminal.rows > 0 ? terminal.rows : 40,
-            observe: true,
-            history: 0,
-          },
-          {
-            onData: (data) => {
-              if (settled || input.isStopped()) return
-              const remaining = STYLED_SCREEN_MAX_BYTES - totalBytes
-              if (remaining > 0) {
-                const truncated = data.byteLength > remaining
-                const slice = truncated ? data.subarray(0, remaining) : data
-                chunks.push(slice)
-                totalBytes += slice.byteLength
-                if (truncated) hitByteCap = true
-                if (handle) {
-                  handle.ack(data.byteLength)
-                } else {
-                  unackedBytes += data.byteLength
-                }
-              }
-              if (totalBytes >= STYLED_SCREEN_MAX_BYTES) {
-                hitByteCap = true
-                finish('cap')
-                return
-              }
-              // Finish immediately once a live sync-update frame begins after the alt-screen first paint
-              // so fast token streams (>35 tok/s) never starve the idle timer until `hardTimer`.
-              if (
-                data.includes(0x1b) &&
-                hasPostAltSyncBoundary(Buffer.concat(chunks).toString('utf8'))
-              ) {
-                finish('sync')
-                return
-              }
-              if (idleTimer !== undefined) clearTimeout(idleTimer)
-              idleTimer = setTimeout(() => finish('idle'), idleMs)
-              idleTimer.unref?.()
-            },
-            onClose: () => finish('close'),
-          },
-        )
-        const raced = await Promise.race([
-          attachPromise.then(
-            (attached) => ({ kind: 'attached' as const, handle: attached }),
-            (error) => ({ kind: 'error' as const, error }),
-          ),
-          abortedSignal.then(() => ({ kind: 'aborted' as const })),
-        ])
-        if (raced.kind === 'error') {
-          if (!input.isStopped() && !aborted) throw raced.error
-          return { text: '', complete: false }
-        }
-        if (raced.kind !== 'attached') {
-          void attachPromise.then(
-            (late) => late.close().catch(() => {}),
-            () => {},
-          )
-          return { text: '', complete: false }
-        }
-        handle = raced.handle
-        if (input.isStopped() || aborted) {
-          finish('abort')
-          return { text: '', complete: false }
-        }
-        if (unackedBytes > 0) {
-          handle.ack(unackedBytes)
-          unackedBytes = 0
-        }
-        await done
-        if (input.isStopped() || totalBytes === 0) {
-          return { text: '', complete: false }
-        }
-        const raw = Buffer.concat(chunks).toString('utf8')
-        const hasSync = hasPostAltSyncBoundary(raw)
-        if ((settleReason === 'abort' || hitByteCap) && !hasSync) {
-          return { text: '', complete: false }
-        }
-        return { text: raw, complete: true }
-      } finally {
-        finish('abort')
-        await handle?.close().catch(() => {})
-      }
-    },
   }
 }

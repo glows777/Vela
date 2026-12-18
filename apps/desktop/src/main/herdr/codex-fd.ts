@@ -20,6 +20,15 @@ const PROBE_TIMEOUT_SEC = 3
 const MAX_LSOF_BYTES = 1024 * 1024
 const MAX_FD_ENTRIES = 4_096
 const MAX_CHILD_PIDS = 16
+const REMOTE_HOME_TTL_MS = 5 * 60_000
+const MAX_REMOTE_HOME_CACHE = 64
+
+type CachedRemoteHome = { value: string; expiresAt: number }
+const remoteHomeCacheByIo = new WeakMap<object, Map<string, CachedRemoteHome>>()
+const remoteHomeInFlightByIo = new WeakMap<
+  object,
+  Map<string, Promise<string | null>>
+>()
 
 const CODEX_ROLLOUT_RE =
   /^rollout-.*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i
@@ -316,15 +325,52 @@ async function resolveRemoteHome(
   on: string,
   io: Pick<TranscriptIO, 'exec'>,
 ): Promise<string | null> {
-  const res = await io
-    .exec({
-      on,
-      argv: ['printenv', 'HOME'],
-      timeout: PROBE_TIMEOUT_SEC,
-    })
-    .catch(() => null)
-  if (res?.code !== 0 || res.timedOut || res.truncated) return null
-  return normalizeRemoteHome(res.stdout)
+  const now = Date.now()
+  let cache = remoteHomeCacheByIo.get(io)
+  const hit = cache?.get(on)
+  if (hit && hit.expiresAt > now) return hit.value
+
+  let inFlightMap = remoteHomeInFlightByIo.get(io)
+  const existing = inFlightMap?.get(on)
+  if (existing) return existing
+
+  if (!inFlightMap) {
+    inFlightMap = new Map()
+    remoteHomeInFlightByIo.set(io, inFlightMap)
+  }
+  const pending = (async (): Promise<string | null> => {
+    const res = await io
+      .exec({
+        on,
+        argv: ['printenv', 'HOME'],
+        timeout: PROBE_TIMEOUT_SEC,
+      })
+      .catch(() => null)
+    if (res?.code !== 0 || res.timedOut || res.truncated) return null
+    const normalized = normalizeRemoteHome(res.stdout)
+    if (normalized) {
+      if (!cache) {
+        cache = new Map()
+        remoteHomeCacheByIo.set(io, cache)
+      }
+      if (cache.size >= MAX_REMOTE_HOME_CACHE) {
+        const oldest = cache.keys().next().value
+        if (oldest !== undefined) cache.delete(oldest)
+      }
+      cache.set(on, {
+        value: normalized,
+        expiresAt: Date.now() + REMOTE_HOME_TTL_MS,
+      })
+    }
+    return normalized
+  })()
+
+  inFlightMap.set(on, pending)
+  try {
+    return await pending
+  } finally {
+    if (inFlightMap.get(on) === pending) inFlightMap.delete(on)
+  }
 }
 
 async function readRemoteChildPids(

@@ -760,3 +760,36 @@ test('daemon startDaemonServer works when process.umask throws ERR_WORKER_UNSUPP
     ;(process as { umask: typeof origUmask }).umask = origUmask
   }
 })
+
+test('encodeWireLine and createNdjsonParser handle plain, nested Buffer/Uint8Array, and multi-line batched frames', () => {
+  const received: unknown[] = []
+  const parse = createNdjsonParser((msg) => received.push(msg))
+  const plain = {
+    type: 'res' as const,
+    id: 1,
+    ok: true as const,
+    result: { text: 'hello', nested: [1, 2, { flag: true }] },
+  }
+  const binary = {
+    type: 'res' as const,
+    id: 2,
+    ok: true as const,
+    result: {
+      bytes: new Uint8Array([0, 1, 255]),
+      buf: Buffer.from('vela-bin', 'utf8'),
+    },
+  }
+  const batch = `${encodeWireLine(plain)}${encodeWireLine(binary)}${encodeWireLine(plain)}`
+  parse(batch.slice(0, 25))
+  parse(batch.slice(25))
+  expect(received).toHaveLength(3)
+  expect(received[0]).toEqual(plain)
+  expect(received[2]).toEqual(plain)
+  const decodedBin = received[1] as {
+    result: { bytes: Uint8Array; buf: Uint8Array }
+  }
+  expect(decodedBin.result.bytes).toBeInstanceOf(Uint8Array)
+  expect([...decodedBin.result.bytes]).toEqual([0, 1, 255])
+  expect(decodedBin.result.buf).toBeInstanceOf(Uint8Array)
+  expect(Buffer.from(decodedBin.result.buf).toString('utf8')).toBe('vela-bin')
+})

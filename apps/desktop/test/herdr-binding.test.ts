@@ -1194,4 +1194,70 @@ describe('strict session binding (2A)', () => {
       reason: 'no_session_proof',
     })
   })
+
+  test('caches remote printenv HOME and uname -s per io/machine without caching failures', async () => {
+    const remoteRel = `.codex/sessions/2026/12/18/rollout-2026-12-18-${UUID_A}.jsonl`
+    let homeExecs = 0
+    let failFirstHome = true
+    const codexIo = makeIO('/Users/alice', {
+      onExec(argv) {
+        if (argv[0] === 'printenv' && argv[1] === 'HOME') {
+          homeExecs += 1
+          if (failFirstHome) {
+            failFirstHome = false
+            return { code: 1, stdout: '', stderr: 'transient' }
+          }
+          return { code: 0, stdout: '/home/bob\n', stderr: '' }
+        }
+        if (argv[0] === 'find') {
+          return { code: 0, stdout: `/home/bob/${remoteRel}\n`, stderr: '' }
+        }
+        return { code: 1, stdout: '', stderr: '' }
+      },
+    })
+    // Transient failure is NOT cached; subsequent calls succeed and share cached HOME.
+    expect(
+      await findCodexOpenSession({ pid: 901, on: 'devbox', io: codexIo }),
+    ).toBeNull()
+    expect(
+      await findCodexOpenSession({ pid: 901, on: 'devbox', io: codexIo }),
+    ).toEqual({ kind: 'rollout', path: remoteRel, sessionId: UUID_A })
+    expect(
+      await findCodexOpenSession({ pid: 902, on: 'devbox', io: codexIo }),
+    ).toEqual({ kind: 'rollout', path: remoteRel, sessionId: UUID_A })
+    expect(homeExecs).toBe(2)
+
+    let unameExecs = 0
+    let failFirstUname = true
+    const agyIo = makeIO('/Users/alice', {
+      onExec(argv) {
+        if (argv[0] === 'uname' && argv[1] === '-s') {
+          unameExecs += 1
+          if (failFirstUname) {
+            failFirstUname = false
+            return { code: 1, stdout: '', stderr: 'transient' }
+          }
+          return { code: 0, stdout: 'Linux\n', stderr: '' }
+        }
+        if (argv[0] === 'python3') {
+          return {
+            code: 0,
+            stdout: `.gemini/antigravity-cli/presence/${UUID_A}.lock\n`,
+            stderr: '',
+          }
+        }
+        return { code: 1, stdout: '', stderr: '' }
+      },
+    })
+    expect(
+      await findAgyPresenceLock({ pid: 901, on: 'devbox', io: agyIo }),
+    ).toBeNull()
+    expect(
+      await findAgyPresenceLock({ pid: 901, on: 'devbox', io: agyIo }),
+    ).toMatchObject({ sessionId: UUID_A })
+    expect(
+      await findAgyPresenceLock({ pid: 902, on: 'devbox', io: agyIo }),
+    ).toMatchObject({ sessionId: UUID_A })
+    expect(unameExecs).toBe(2)
+  })
 })
