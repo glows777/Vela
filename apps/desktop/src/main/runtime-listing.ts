@@ -1,14 +1,18 @@
 import type { ProjectRecord, SessionRecord, VelaRuntime } from '@glows777/vela'
 import type {
   LocalProject,
+  Message,
   Project,
   Session,
   TraySnapshot,
 } from '../shared/bridge.ts'
+import type { HerdrTranscriptCandidate } from '../shared/herdr.ts'
 import { firstMessageTitle } from '../shared/local-submit.ts'
 import { toLocalProject } from './local-project.ts'
 import { toPendingApproval } from './runtime-approvals.ts'
 import {
+  type DesktopClientIdTracker,
+  fetchDesktopMessages,
   getLarkProjectIds,
   resolveSessionOwnership,
   toDesktopSession,
@@ -81,6 +85,94 @@ export async function fetchDesktopSessionTitle(
   })
   const preview = rows.find((r) => r.sessionId === record.id)?.preview
   return preview ? firstMessageTitle(preview).trim() || undefined : undefined
+}
+
+const MAX_VELA_CANDIDATE_TITLE_CHARS = 120
+
+/** Fetches a local Vela CLI session page plus best-effort model and thinking level metadata. */
+export async function fetchLocalVelaSessionMessages(
+  rt: VelaRuntime,
+  input: Parameters<typeof fetchDesktopMessages>[1],
+  clientIdsByMessage: Pick<DesktopClientIdTracker, 'getForMessage'>,
+): Promise<{
+  messages: Message[]
+  prevCursor?: string
+  model?: string
+  effort?: string
+}> {
+  const [page, inspect] = await Promise.all([
+    fetchDesktopMessages(rt, input, clientIdsByMessage),
+    rt.sessions
+      .inspect(input.sessionId, { includeEntries: false })
+      .catch(() => undefined),
+  ])
+  const model = inspect?.modelInfo?.ref?.trim() || undefined
+  const effort = inspect?.thinkingLevel?.trim() || undefined
+  return {
+    messages: page.messages,
+    ...(page.prevCursor ? { prevCursor: page.prevCursor } : {}),
+    ...(model ? { model } : {}),
+    ...(effort ? { effort } : {}),
+  }
+}
+
+/** Lists recent standalone local Vela CLI sessions for the Herdr `Bind transcript` picker. */
+export async function listLocalVelaCandidates(
+  rt: VelaRuntime,
+  cwd: string,
+  limit: number,
+): Promise<HerdrTranscriptCandidate[]> {
+  if (limit <= 0) return []
+  const trimmedCwd = cwd.trim()
+  const [summaries, sessions, bindings] = await Promise.all([
+    rt.sessions.listSummaries({
+      projectId: null,
+      ...(trimmedCwd ? { cwd: trimmedCwd } : {}),
+      excludeChannels: true,
+    }),
+    rt.sessions.list({ projectId: null, includeArchived: false }),
+    rt.bindings.list(),
+  ])
+  const boundSessionIds = new Set(
+    bindings
+      .map((binding) => binding.sessionId)
+      .filter((id): id is string => Boolean(id)),
+  )
+  const eligibleIds = new Set(
+    sessions
+      .filter(
+        (session) =>
+          session.driver === 'vela' &&
+          session.projectId === null &&
+          (session.kind === 'chat' || session.kind === 'work') &&
+          !session.archived &&
+          (!session.location || session.location.environment === 'local') &&
+          !boundSessionIds.has(session.id),
+      )
+      .map((session) => session.id),
+  )
+  const capped = Math.min(Math.trunc(limit), 50)
+  return summaries
+    .filter((item) => !item.archived && eligibleIds.has(item.id))
+    .map((item) => {
+      const single = (item.name?.trim() || item.firstMessage?.trim() || '')
+        .replace(/\s+/g, ' ')
+        .trim()
+      const title =
+        single.length > MAX_VELA_CANDIDATE_TITLE_CHARS
+          ? `${single.slice(0, MAX_VELA_CANDIDATE_TITLE_CHARS - 1)}…`
+          : single || undefined
+      const updatedAtMs = Date.parse(item.updatedAt)
+      return {
+        engine: 'vela' as const,
+        sessionId: item.id,
+        path: item.id,
+        ...(title ? { title } : {}),
+        ...(Number.isFinite(updatedAtMs) ? { updatedAtMs } : {}),
+      }
+    })
+    .sort((a, b) => (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0))
+    .slice(0, capped)
 }
 
 export async function buildDesktopSession(

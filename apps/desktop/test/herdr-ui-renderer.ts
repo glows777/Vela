@@ -985,10 +985,13 @@ export async function verifyHerdrUi(
       0,
     )
 
-    // Selecting a Herdr launcher target (incl. pi · Herdr) updates the Home composer placeholder.
+    // Selecting a Herdr launcher target (incl. pi · Herdr and Vela · Herdr) updates the Home composer placeholder.
     await page.getByRole('combobox', { name: 'Project' }).click()
     await page
       .getByRole('option', { name: 'pi · Herdr', exact: true })
+      .waitFor()
+    await page
+      .getByRole('option', { name: 'Vela · Herdr', exact: true })
       .waitFor()
     await page
       .getByRole('option', { name: 'Claude Code · Herdr', exact: true })

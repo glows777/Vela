@@ -78,9 +78,6 @@ export function buildPendingTranscriptState(
     normalizeHerdrEngine(terminal.foreground?.name) ??
     normalizeHerdrEngine(terminal.argv[0]) ??
     'agent'
-  if (engine === 'vela' && terminal.machine !== null) {
-    return null
-  }
   return {
     terminal: terminal.address,
     binding: {

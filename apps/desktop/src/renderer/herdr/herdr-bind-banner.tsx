@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { HerdrTranscriptCandidate } from '../../shared/herdr.ts'
 import { errorMessage } from '../errors.ts'
 
-const BINDABLE_ENGINES = new Set(['claude', 'agy', 'pi', 'codex'])
+const BINDABLE_ENGINES = new Set(['claude', 'agy', 'pi', 'codex', 'vela'])
 
 function formatCandidateTime(updatedAtMs?: number): string {
   if (!updatedAtMs || !Number.isFinite(updatedAtMs)) return ''

@@ -22,6 +22,7 @@ export const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const SESSION_ID_RE = /^[A-Za-z0-9._-]{1,128}$/
+const VELA_SESSION_ID_RE = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,127}$/
 const SHELL_NAMES = new Set(['zsh', 'bash', 'fish', 'sh', 'nu'])
 const RUNTIME_WRAPPERS = new Set(['node', 'bun'])
 const TRANSCRIPT_ENGINES = new Set<TranscriptEngine>([
@@ -131,6 +132,11 @@ export function isValidSessionId(value: string): boolean {
     value !== '..' &&
     !value.includes('..')
   )
+}
+
+/** Strict Vela CLI session ID validator (no leading dash or dots, matching `vela sessions`). */
+export function isValidVelaSessionId(value: string): boolean {
+  return VELA_SESSION_ID_RE.test(value)
 }
 
 export function isValidPid(value: unknown): value is number {
@@ -434,6 +440,26 @@ export function readTimestamp(value: unknown): string {
     return new Date(value).toISOString()
   }
   return ''
+}
+
+const MAX_TITLE_CHARS = 80
+// biome-ignore lint/suspicious/noControlCharactersInRegex: strip C0/DEL control chars from extracted session titles
+const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]+/g
+
+/** Normalizes a raw extracted title: strips control chars & markdown noise, collapses spaces, caps at 80 chars. */
+export function normalizeSessionTitle(raw: string): string | undefined {
+  let text = raw.replace(CONTROL_CHARS_RE, ' ').replace(/\s+/g, ' ').trim()
+  if (!text) return undefined
+  text = text
+    .replace(/^(?:#{1,6}\s+|>\s*|[-*+]\s+)+/, '')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!text) return undefined
+  if (text.length <= MAX_TITLE_CHARS) return text
+  return `${truncateUtf16(text, MAX_TITLE_CHARS - 1).trimEnd()}…`
 }
 
 export function extractTextContent(value: unknown): string {

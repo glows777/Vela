@@ -427,7 +427,7 @@ describe('strict session binding (2A)', () => {
     })
     expect(codexLast.kind).toBe('unbound')
 
-    // Local vela CLI uses RPC; remote stays unbound.
+    // Both local and remote vela CLI bind as vela-rpc (label, --session argv, pending GUI launch, or manual).
     const velaLocal = await resolveSessionBinding({
       terminal: makeTerminal({
         labels: { 'vela.session': 'vela:id:sess-42' },
@@ -460,9 +460,88 @@ describe('strict session binding (2A)', () => {
       io,
     })
     expect(velaRemote).toEqual({
-      kind: 'unbound',
+      kind: 'vela-rpc',
       engine: 'vela',
-      reason: 'remote_vela_unsupported',
+      sessionId: 'sess-42',
+      source: 'label',
+    })
+    const velaRemoteArgv = await resolveSessionBinding({
+      terminal: makeTerminal({
+        machine: 'box-2',
+        argv: ['vela', '--session', 'sess-argv-9'],
+        foreground: {
+          pid: 12,
+          name: 'vela',
+          argv: ['vela', '--session', 'sess-argv-9'],
+          cwd: '/workspace/app',
+        },
+      }),
+      io,
+    })
+    expect(velaRemoteArgv).toEqual({
+      kind: 'vela-rpc',
+      engine: 'vela',
+      sessionId: 'sess-argv-9',
+      source: 'argv',
+    })
+    const velaLeadingUnderscore = await resolveSessionBinding({
+      terminal: makeTerminal({
+        machine: 'box-2',
+        argv: ['vela', '--session', '_scratch'],
+        foreground: {
+          pid: 12,
+          name: 'vela',
+          argv: ['vela', '--session', '_scratch'],
+          cwd: '/workspace/app',
+        },
+      }),
+      io,
+    })
+    expect(velaLeadingUnderscore).toEqual({
+      kind: 'vela-rpc',
+      engine: 'vela',
+      sessionId: '_scratch',
+      source: 'argv',
+    })
+    const velaRemotePending = await resolveSessionBinding({
+      terminal: makeTerminal({
+        machine: 'box-2',
+        state: 'live',
+        labels: { [HERDR_GUI_LAUNCH_LABEL]: '1' },
+        argv: ['vela'],
+        foreground: {
+          pid: 12,
+          name: 'vela',
+          argv: ['vela'],
+          cwd: '/workspace/app',
+        },
+      }),
+      io,
+    })
+    expect(velaRemotePending).toEqual({
+      kind: 'pending',
+      engine: 'vela',
+      reason: 'awaiting_transcript',
+    })
+    const velaManual = await resolveSessionBinding({
+      terminal: makeTerminal({
+        machine: 'box-2',
+        argv: ['vela'],
+        foreground: {
+          pid: 12,
+          name: 'vela',
+          argv: ['vela'],
+          cwd: '/workspace/app',
+        },
+      }),
+      io,
+      manual: { engine: 'vela', sessionId: 'sess-manual-1' },
+    })
+    expect(velaManual).toEqual({
+      kind: 'vela-rpc',
+      engine: 'vela',
+      sessionId: 'sess-manual-1',
+      source: 'manual',
     })
 
     // Malicious session ID is rejected.

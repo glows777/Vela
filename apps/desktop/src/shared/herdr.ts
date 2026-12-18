@@ -331,7 +331,7 @@ export type HerdrTranscriptBinding =
       kind: 'vela-rpc'
       engine: 'vela'
       sessionId: string
-      source: 'manual' | 'label'
+      source: 'manual' | 'label' | 'argv'
     }
   | {
       kind: 'pending'
@@ -346,7 +346,7 @@ export type HerdrTranscriptBinding =
     }
 
 export type HerdrTranscriptCandidate = {
-  engine: HerdrTranscriptEngine
+  engine: HerdrTranscriptEngine | 'vela'
   sessionId: string
   path: string
   title?: string

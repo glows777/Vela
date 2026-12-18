@@ -102,7 +102,7 @@ const NEW_AGENT_PICK = '__new_agent__'
 const HERDR_PICK_PREFIX = 'herdr:'
 const RECENT_INITIAL_LIMIT = 8
 
-const HERDR_HOME_TARGETS: ReadonlyArray<{
+export const HERDR_HOME_TARGETS: ReadonlyArray<{
   value: string
   agent: string
   label: string
@@ -136,6 +136,13 @@ const HERDR_HOME_TARGETS: ReadonlyArray<{
     label: 'pi · Herdr',
     displayName: 'pi',
     placeholder: 'Start a pi session…',
+  },
+  {
+    value: `${HERDR_PICK_PREFIX}vela`,
+    agent: 'vela',
+    label: 'Vela · Herdr',
+    displayName: 'Vela',
+    placeholder: 'Start a Vela CLI session…',
   },
 ]
 

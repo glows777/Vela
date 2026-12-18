@@ -594,7 +594,7 @@ describe('HerdrChatView & TerminalPane helpers', () => {
     expect(typeof TerminalPane).toBe('function')
   })
 
-  test('buildPendingTranscriptState skips remote vela and optimistic helpers handle concurrent rollback and Load earlier prepends', () => {
+  test('buildPendingTranscriptState supports local and remote vela and optimistic helpers handle concurrent rollback and Load earlier prepends', () => {
     const localVela = makeTerminal({
       address: 't-vela-local',
       machine: null,
@@ -617,7 +617,11 @@ describe('HerdrChatView & TerminalPane helpers', () => {
       status: { state: 'idle', app: 'vela' },
       labels: { [HERDR_GUI_LAUNCH_LABEL]: '1' },
     })
-    expect(buildPendingTranscriptState(remoteVela)).toBeNull()
+    expect(buildPendingTranscriptState(remoteVela)?.binding).toEqual({
+      kind: 'pending',
+      engine: 'vela',
+      reason: 'awaiting_transcript',
+    })
 
     const mkUser = (id: string, text: string): Message => ({
       id,

@@ -99,6 +99,11 @@ export function buildHerdrRunInput({
     argv = ['agy', `--prompt-interactive=${trimmedMsg}`]
   } else if (DOUBLE_DASH_PROMPT_AGENTS.has(command)) {
     argv = [command, '--', trimmedMsg]
+  } else if (command === 'vela') {
+    argv =
+      trimmedMsg.startsWith('-') && trimmedMsg.length > 1
+        ? ['vela', '--', trimmedMsg]
+        : ['vela', trimmedMsg]
   } else {
     argv = [command, trimmedMsg]
   }

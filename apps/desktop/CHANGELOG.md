@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added full local and remote Vela CLI session support in the Herdr client GUI: `Home` **Vela · Herdr** launcher, local daemon RPC (`vela-rpc`) with event-driven instant transcript refresh, remote session listing/tail reading/cross-page tool-call folding/title resolution over `herdr-core` `machine.exec` (`vela sessions`), and manual **Bind transcript** support for `vela` terminals.
+
 ## [0.14.7] - 2026-12-18
 
 ### Fixed
