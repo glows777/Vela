@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.14.8] - 2026-12-18
+
 ### Added
 
 - Added native Herdr GUI live **Model** and **Thinking** switching (`/model` and `/thinking`, reusing `vela --list-models` + local daemon RPC, `$HOME`-safe footer anchoring, `SearchSelect` modal detection + `Esc` bailout, and `state=done` slash-command support) and `/btw` / `/side` read-only Side Chat for Vela terminals (idle `vela --fork` with strict `--parent` ownership cleanup + crash-recovery ledger, and automatic stateless `vela --no-session` summary fallback while the main turn is busy).
