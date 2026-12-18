@@ -636,9 +636,12 @@ export function HerdrChatView({
               <div className={styles.approvalSlot}>{resolvedApproval}</div>
             ) : null}
 
-            {isGuiChat && isWorking && !isStartingLaunch && !startupState ? (
-              <HerdrLiveStatusRow terminal={terminal} />
-            ) : null}
+            <HerdrLiveStatusRow
+              terminal={terminal}
+              visible={Boolean(
+                isGuiChat && isWorking && !isStartingLaunch && !startupState,
+              )}
+            />
 
             {isGuiChat ? (
               <div className={styles.composerDock}>

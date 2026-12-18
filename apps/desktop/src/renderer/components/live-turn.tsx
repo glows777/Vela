@@ -1,8 +1,14 @@
-import { useEffect } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
+import type { ReplyBlock } from '../../shared/bridge.ts'
 import type { LiveStreamState } from '../session/stream-state.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { StatusShimmer } from '../ui/status-shimmer.tsx'
 import { clearStaleCodeBlockHandoff } from './code-block-state.ts'
+import { useNativeStreamMicroPacer } from './live-micro-pacer.ts'
+import {
+  LiveMotionContext,
+  useLiveMotionScopeValue,
+} from './live-motion-context.ts'
 import { AssistantBody } from './message.tsx'
 import { styles } from './message-styles.ts'
 
@@ -45,6 +51,22 @@ export function hasLiveTurnIndicator(stream?: LiveStreamState): boolean {
   return Boolean(stream.text.trim()) && stream.tools.length === 0
 }
 
+function patchTrailingBlockText(
+  blocks: readonly ReplyBlock[] | undefined,
+  kind: 'text' | 'thinking',
+  targetIndex: number,
+  pacedText: string,
+): ReplyBlock[] | undefined {
+  if (!blocks || targetIndex < 0) return blocks ? [...blocks] : undefined
+  const block = blocks[targetIndex]
+  if (!block || block.type !== kind || block.text === pacedText) {
+    return [...blocks]
+  }
+  const next = [...blocks]
+  next[targetIndex] = { ...block, text: pacedText }
+  return next
+}
+
 export function LiveStreamTurn({
   stream,
   sessionId,
@@ -56,65 +78,145 @@ export function LiveStreamTurn({
   group?: boolean
   activeTodoToolId?: string | null
 }) {
+  const articleRef = useRef<HTMLElement>(null)
   const runId = stream?.runId
   useEffect(() => {
     if (runId) clearStaleCodeBlockHandoff(sessionId, runId)
   }, [sessionId, runId])
 
+  const rawBlocks = useMemo(() => {
+    if (!stream) return undefined
+    const waiting =
+      !stream.thinking.trim() &&
+      !stream.thinkingActive &&
+      !stream.text.trim() &&
+      !stream.tools.length
+    if (waiting) return undefined
+    const merged = [
+      ...(stream.pendingCommits?.flatMap((c) => c.blocks ?? []) ?? []),
+      ...(stream.blocks ?? []),
+    ]
+    return merged.length > 0 ? merged : undefined
+  }, [stream])
+
+  // Identify trailing prose & thinking targets for lightweight SSE jitter micro-pacing.
+  const trailingTextIdx = useMemo(() => {
+    if (!rawBlocks?.length) return -1
+    const lastIdx = rawBlocks.length - 1
+    return rawBlocks[lastIdx]?.type === 'text' ? lastIdx : -1
+  }, [rawBlocks])
+
+  const trailingThinkingIdx = useMemo(() => {
+    if (!rawBlocks?.length) return -1
+    return rawBlocks.findLastIndex((b) => b.type === 'thinking')
+  }, [rawBlocks])
+
+  const rawTrailingText =
+    trailingTextIdx >= 0 && rawBlocks?.[trailingTextIdx]?.type === 'text'
+      ? rawBlocks[trailingTextIdx]!.text
+      : (stream?.text ?? '')
+  const rawTrailingThinking =
+    trailingThinkingIdx >= 0 &&
+    rawBlocks?.[trailingThinkingIdx]?.type === 'thinking'
+      ? rawBlocks[trailingThinkingIdx]!.text
+      : (stream?.thinking ?? '')
+
+  const suspended = Boolean(stream?.suspended)
+  const activeThinking = Boolean(stream && !suspended && stream.thinkingActive)
+
+  const pacedText = useNativeStreamMicroPacer({
+    key: `${sessionId}:${runId ?? ''}:text:${trailingTextIdx}`,
+    text: rawTrailingText,
+    streaming: Boolean(stream && !suspended),
+    disabled: !stream || suspended,
+    containerRef: articleRef,
+  })
+  const pacedThinking = useNativeStreamMicroPacer({
+    key: `${sessionId}:${runId ?? ''}:thinking:${trailingThinkingIdx}`,
+    text: rawTrailingThinking,
+    streaming: activeThinking,
+    disabled: !stream || suspended,
+    containerRef: articleRef,
+  })
+
+  const liveToolIds = useMemo(
+    () => (stream?.tools ?? []).map((t) => t.id),
+    [stream?.tools],
+  )
+  const motionScope = useLiveMotionScopeValue({
+    sessionKey: `${sessionId}:live:${runId ?? ''}`,
+    hydrated: true,
+    suppress: !stream || suspended,
+    following: true,
+    currentToolIds: liveToolIds,
+  })
+
   if (!stream) return null
-  const { thinking, thinkingActive, text, tools, suspended } = stream
+  const { thinking, thinkingActive, text, tools } = stream
   const waiting =
     !thinking.trim() && !thinkingActive && !text.trim() && !tools.length
   if (waiting && suspended) return null
-  const activeThinking = !suspended && thinkingActive
   const statusLabel = waiting
     ? 'Waiting for response…'
     : activeThinking && !thinking.trim()
       ? 'Thinking…'
       : undefined
-  const blocks = waiting
-    ? undefined
-    : [
-        ...(stream.pendingCommits?.flatMap((c) => c.blocks ?? []) ?? []),
-        ...(stream.blocks ?? []),
-      ]
+
+  let blocks = rawBlocks
+  if (blocks) {
+    blocks = patchTrailingBlockText(
+      blocks,
+      'thinking',
+      trailingThinkingIdx,
+      pacedThinking,
+    )
+    blocks = patchTrailingBlockText(blocks, 'text', trailingTextIdx, pacedText)
+  }
+
   return (
-    <article
-      className={styles.assistant}
-      data-role="assistant"
-      data-streaming="true"
-      data-run={stream.runId}
-    >
-      {!waiting ? (
-        <div className={styles.turnHeader} aria-hidden="true" data-turn-header>
-          <span className={styles.sender}>Vela</span>
-          {group && !suspended ? (
-            <span className={styles.liveTag}>Live</span>
-          ) : null}
-        </div>
-      ) : null}
-      {statusLabel ? (
-        <span className={styles.liveTag} role="status">
-          <StatusMark state="thinking" size={14} tone="live" />
-          <StatusShimmer label={statusLabel} active />
-        </span>
-      ) : null}
-      {!waiting ? (
-        <AssistantBody
-          message={{
-            sessionId,
-            runId: stream.runId,
-            text,
-            thinking,
-            tools,
-            blocks,
-          }}
-          active={activeThinking}
-          live={!suspended}
-          suppressRollup={Boolean(suspended)}
-          activeTodoToolId={suspended ? null : activeTodoToolId}
-        />
-      ) : null}
-    </article>
+    <LiveMotionContext.Provider value={motionScope}>
+      <article
+        ref={articleRef}
+        className={styles.assistant}
+        data-role="assistant"
+        data-streaming="true"
+        data-run={stream.runId}
+      >
+        {!waiting ? (
+          <div
+            className={styles.turnHeader}
+            aria-hidden="true"
+            data-turn-header
+          >
+            <span className={styles.sender}>Vela</span>
+            {group && !suspended ? (
+              <span className={styles.liveTag}>Live</span>
+            ) : null}
+          </div>
+        ) : null}
+        {statusLabel ? (
+          <span className={styles.liveTag} role="status">
+            <StatusMark state="thinking" size={14} tone="live" />
+            <StatusShimmer label={statusLabel} active />
+          </span>
+        ) : null}
+        {!waiting ? (
+          <AssistantBody
+            message={{
+              sessionId,
+              runId: stream.runId,
+              text: trailingTextIdx >= 0 ? text : pacedText,
+              thinking: trailingThinkingIdx >= 0 ? thinking : pacedThinking,
+              tools,
+              blocks,
+            }}
+            active={activeThinking}
+            live={!suspended}
+            suppressRollup={Boolean(suspended)}
+            activeTodoToolId={suspended ? null : activeTodoToolId}
+          />
+        ) : null}
+      </article>
+    </LiveMotionContext.Provider>
   )
 }

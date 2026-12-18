@@ -25,7 +25,7 @@ type MarkdownRoot = Extract<Parameters<AllowElement>[2], { type: 'root' }>
 type MarkdownChild = MarkdownRoot['children'][number]
 type MarkdownElement = Extract<MarkdownChild, { type: 'element' }>
 
-type InkSlice = { start: number; end: number; delayMs: number }
+type InkSlice = { start: number; end: number; delayMs: number; addedAt: number }
 type MarkdownSegment = { text: string; offset: number }
 
 const REF_LINK_DEF_RE = /^\s{0,3}\[[^\]]+\]:/m
@@ -60,10 +60,11 @@ const EMPTY_SLICES: readonly InkSlice[] = []
 const REMARK_PLUGINS = [remarkGfm]
 const EMPTY_REHYPE_PLUGINS: Array<() => (tree: MarkdownRoot) => void> = []
 const REHYDRATE_SKIP_LEN = 160
-const IDLE_RESET_MS = 220
 const MAX_BURST_SEGMENTS = 40
-const STAGGER_STEP_MS = 18
-const STAGGER_CAP_MS = 90
+const MAX_ACTIVE_SLICES = 64
+const SETTLED_SLICE_TTL_MS = 600
+const STAGGER_STEP_MS = 16
+const STAGGER_CAP_MS = 80
 const CJK_CHUNK_SIZE = 3
 
 function MessageLink({ children, href }: ComponentPropsWithoutRef<'a'>) {
@@ -420,7 +421,8 @@ const MarkdownBlock = memo(function MarkdownBlock({
 
 /**
  * Renders assistant Markdown with block-prefix memoization while streaming and
- * arrival-driven inline ink reveals on bursty `2..40`-segment tail deltas.
+ * unified subtle inline ink-in on single-token and multi-segment tail deltas
+ * without remounting previously painted spans.
  */
 export const ReplyText = memo(function ReplyText({
   text,
@@ -456,7 +458,6 @@ export const ReplyText = memo(function ReplyText({
     text.length > REHYDRATE_SKIP_LEN ? text.length : 0,
   )
   const lastTailOffsetRef = useRef(split.tail.offset)
-  const lastDeltaAtRef = useRef(0)
   const slicesRef = useRef<readonly InkSlice[]>(EMPTY_SLICES)
   const lastTextRef = useRef<string | null>(null)
   const lastLiveRef = useRef(live)
@@ -479,9 +480,7 @@ export const ReplyText = memo(function ReplyText({
       let nextSlices = slicesRef.current
       if (
         text.length < paintedLenRef.current ||
-        split.tail.offset !== lastTailOffsetRef.current ||
-        (lastDeltaAtRef.current > 0 &&
-          now - lastDeltaAtRef.current > IDLE_RESET_MS)
+        split.tail.offset !== lastTailOffsetRef.current
       ) {
         nextSlices = EMPTY_SLICES
         if (text.length < paintedLenRef.current) paintedLenRef.current = 0
@@ -494,16 +493,23 @@ export const ReplyText = memo(function ReplyText({
         const segments = segmentInkDelta(deltaText, deltaStart)
         if (segments.length > MAX_BURST_SEGMENTS) {
           nextSlices = EMPTY_SLICES
-        } else if (segments.length >= 2) {
+        } else if (segments.length >= 1) {
+          const baseList =
+            nextSlices.length > MAX_ACTIVE_SLICES
+              ? nextSlices.filter((s) => now - s.addedAt < SETTLED_SLICE_TTL_MS)
+              : nextSlices
           const added: InkSlice[] = segments.map((seg, i) => ({
             start: seg.start,
             end: seg.end,
-            delayMs: Math.min(i * STAGGER_STEP_MS, STAGGER_CAP_MS),
+            delayMs:
+              segments.length === 1
+                ? 0
+                : Math.min(i * STAGGER_STEP_MS, STAGGER_CAP_MS),
+            addedAt: now,
           }))
-          nextSlices = [...nextSlices, ...added]
+          nextSlices = [...baseList, ...added]
         }
         paintedLenRef.current = text.length
-        lastDeltaAtRef.current = now
       }
       slicesRef.current = nextSlices
     }

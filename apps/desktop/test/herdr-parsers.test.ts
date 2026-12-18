@@ -785,6 +785,51 @@ describe('transcript tail reader', () => {
     expect(hydratedOffsets).toHaveLength(2)
     expect(parseTranscript('claude', [], 'x').messages).toEqual([])
   })
+
+  test('preserves structural sharing for unchanged historical messages across incremental tail()', async () => {
+    const home = '/home/test'
+    const claudePath = '.claude/projects/-repo/s-share.jsonl'
+    const mkRow = (id: string, text: string) =>
+      JSON.stringify({
+        type: 'assistant',
+        uuid: id,
+        message: {
+          id,
+          role: 'assistant',
+          content: [{ type: 'text', text }],
+        },
+      })
+    const files: Record<string, string> = {
+      [claudePath]: `${mkRow('m1', 'First reply')}\n${mkRow('m2', 'Second reply')}\n`,
+    }
+    const baseIo = makeMemoryIO(files, home)
+    const reader = createTranscriptTailReader({
+      binding: {
+        kind: 'file',
+        engine: 'claude',
+        sessionId: 's-share',
+        path: claudePath,
+        source: 'label',
+      },
+      on: null,
+      io: baseIo,
+    })
+
+    const snap1 = await reader.open()
+    expect(snap1.messages).toHaveLength(2)
+
+    // No-op EOF tail returns the exact cached snapshot.
+    const noop = await reader.tail()
+    expect(noop).toBe(snap1)
+
+    // Incremental append reuses exact Message references for unchanged m1 & m2.
+    files[claudePath] += `${mkRow('m3', 'Third reply')}\n`
+    const snap2 = await reader.tail()
+    expect(snap2.messages).toHaveLength(3)
+    expect(snap2.messages[0]).toBe(snap1.messages[0])
+    expect(snap2.messages[1]).toBe(snap1.messages[1])
+    expect(snap2.messages[2]!.text).toBe('Third reply')
+  })
 })
 
 describe('contextUsage extraction and preservation', () => {

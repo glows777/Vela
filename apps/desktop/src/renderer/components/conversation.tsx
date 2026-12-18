@@ -86,11 +86,37 @@ const places = new Map<string, Place>()
 const jumpDistance = 160
 const followTolerance = 4
 const DEFAULT_TOP_THRESHOLD_PX = 600
+const SMOOTH_FOLLOW_SNAP_PX = 4
+const SMOOTH_FOLLOW_MAX_DELTA_PX = 76
+const SMOOTH_FOLLOW_GAIN = 0.48
+const SMOOTH_FOLLOW_MIN_STEP_PX = 4
 const mutationOptions: MutationObserverInit = {
   childList: true,
   subtree: true,
   attributes: true,
   attributeFilter: ['style', 'class', 'hidden', 'open', 'width', 'height'],
+}
+
+function isInsideScrollableDescendantUpward(
+  target: EventTarget | null,
+  boundary: HTMLElement,
+): boolean {
+  let el = target instanceof HTMLElement ? target : null
+  while (el && el !== boundary) {
+    if (el.scrollHeight > el.clientHeight + 1 && el.scrollTop > 0) {
+      const overflowY = getComputedStyle(el).overflowY
+      if (overflowY === 'auto' || overflowY === 'scroll') return true
+    }
+    el = el.parentElement
+  }
+  return false
+}
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
+  )
 }
 
 type ConversationProps = {
@@ -293,6 +319,8 @@ export class Conversation extends Component<
   private lastFade = -1
   private lastScrollable?: boolean
   private lastFollow?: boolean
+  private smoothRaf = 0
+  private smoothLastTs = 0
 
   componentDidMount() {
     const node = this.box.current!
@@ -300,14 +328,9 @@ export class Conversation extends Component<
     const observer = new ResizeObserver(() => this.restore(true))
     this.observer = observer
     observer.observe(node)
-    // Keep messages as direct children of `<section>` (CSS/selectors expect it), and avoid
-    // O(N) ResizeObserver registrations by observing only the viewport, the active live turn,
-    // DOM mutations, and capturing image loads.
-    const live = node.querySelector(':scope > [data-streaming]')
-    if (live) {
-      this.streaming = live
-      observer.observe(live)
-    }
+    // Observe the viewport plus the active live turn (direct or nested inside Herdr's list wrapper)
+    // while keeping O(1) ResizeObserver registrations.
+    this.reconcileStreamingObserver()
     this.children = new MutationObserver((records) => {
       this.syncStreaming(records)
       // A scroll event may still be queued when a descendant mutates.
@@ -319,33 +342,97 @@ export class Conversation extends Component<
   }
 
   componentWillUnmount() {
+    this.cancelSmoothFollow()
     this.box.current?.removeEventListener('keydown', this.onKeyDown)
     this.children?.disconnect()
     this.observer?.disconnect()
     this.streaming = undefined
   }
 
-  private syncStreaming(records: readonly MutationRecord[]) {
+  private cancelSmoothFollow() {
+    if (this.smoothRaf !== 0) {
+      cancelAnimationFrame(this.smoothRaf)
+      this.smoothRaf = 0
+    }
+  }
+
+  private reconcileStreamingObserver() {
     const node = this.box.current
     const observer = this.observer
     if (!node || !observer) return
+    const live =
+      node.querySelector('[data-streaming]') ??
+      node.querySelector('[data-revealing="true"]') ??
+      undefined
+    if (live === this.streaming) return
+    if (this.streaming) observer.unobserve(this.streaming)
+    this.streaming = live
+    if (live) observer.observe(live)
+  }
+
+  private syncStreaming(records: readonly MutationRecord[]) {
+    let sawChildList = false
     for (const record of records) {
-      if (record.target !== node || record.type !== 'childList') continue
-      for (const removed of record.removedNodes) {
-        if (this.streaming && removed === this.streaming) {
-          observer.unobserve(this.streaming)
-          this.streaming = undefined
-        }
-      }
-      for (const added of record.addedNodes) {
-        if (added instanceof Element && added.hasAttribute('data-streaming')) {
-          if (this.streaming && this.streaming !== added)
-            observer.unobserve(this.streaming)
-          this.streaming = added
-          observer.observe(added)
-        }
+      if (record.type === 'childList') {
+        sawChildList = true
+        break
       }
     }
+    if (sawChildList || (this.streaming && !this.streaming.isConnected)) {
+      this.reconcileStreamingObserver()
+    }
+  }
+
+  private startSmoothFollow() {
+    const startNode = this.box.current
+    if (!startNode || !this.place.follow) return
+    if (this.smoothRaf === 0) {
+      const initialTarget = Math.max(
+        0,
+        startNode.scrollHeight - startNode.clientHeight,
+      )
+      const initialDiff = initialTarget - startNode.scrollTop
+      if (initialDiff > 1) {
+        const initialStep = Math.max(
+          SMOOTH_FOLLOW_MIN_STEP_PX,
+          initialDiff * 0.35,
+        )
+        startNode.scrollTop = Math.min(
+          initialTarget,
+          startNode.scrollTop + initialStep,
+        )
+        this.place.top = startNode.scrollTop
+      }
+    }
+    if (this.smoothRaf !== 0 || typeof requestAnimationFrame !== 'function') {
+      return
+    }
+    this.smoothLastTs =
+      typeof performance !== 'undefined' ? performance.now() : Date.now()
+    const tick = (now: number) => {
+      this.smoothRaf = 0
+      const node = this.box.current
+      if (!node || !this.place.follow) return
+      const targetTop = Math.max(0, node.scrollHeight - node.clientHeight)
+      const diff = targetTop - node.scrollTop
+      if (diff <= 1 || prefersReducedMotion()) {
+        node.scrollTop = targetTop
+        this.place.top = node.scrollTop
+        this.updateJump()
+        return
+      }
+      const dt = Math.min(48, Math.max(4, now - this.smoothLastTs))
+      this.smoothLastTs = now
+      const factor = 1 - (1 - SMOOTH_FOLLOW_GAIN) ** (dt / 16.67)
+      const step = Math.max(SMOOTH_FOLLOW_MIN_STEP_PX, diff * factor)
+      node.scrollTop = Math.min(targetTop, node.scrollTop + step)
+      this.place.top = node.scrollTop
+      this.updateJump()
+      if (targetTop - node.scrollTop > 1) {
+        this.smoothRaf = requestAnimationFrame(tick)
+      }
+    }
+    this.smoothRaf = requestAnimationFrame(tick)
   }
 
   getSnapshotBeforeUpdate(previous: ConversationProps) {
@@ -378,22 +465,27 @@ export class Conversation extends Component<
   }
 
   private open() {
+    this.cancelSmoothFollow()
     this.place = places.get(this.props.place) ?? { top: 0, follow: true }
     places.set(this.props.place, this.place)
     this.lastScrollable = undefined
     this.lastFollow = undefined
     this.emitFollow()
     this.box.current!.scrollTop = this.place.top
-    this.restore(true)
+    this.restore(true, true)
   }
 
   private emitFollow() {
     if (this.lastFollow === this.place.follow) return
     this.lastFollow = this.place.follow
+    this.wrap.current?.setAttribute(
+      'data-following',
+      this.place.follow ? 'true' : 'false',
+    )
     this.props.onFollowChange?.(this.place.follow)
   }
 
-  private restore(force = false) {
+  private restore(force = false, instant = false) {
     const node = this.box.current
     if (!node) return
     const { scrollHeight, clientHeight, scrollTop } = node
@@ -412,7 +504,22 @@ export class Conversation extends Component<
     this.lastHeight = scrollHeight
     this.lastClient = clientHeight
     if (follow) {
-      if (targetTop - scrollTop > 0.5) node.scrollTop = scrollHeight
+      const delta = targetTop - scrollTop
+      if (delta > 0.5) {
+        const shouldSmooth =
+          !instant &&
+          Boolean(this.streaming) &&
+          delta > SMOOTH_FOLLOW_SNAP_PX &&
+          delta <= Math.min(SMOOTH_FOLLOW_MAX_DELTA_PX, clientHeight * 0.5) &&
+          !prefersReducedMotion() &&
+          typeof requestAnimationFrame === 'function'
+        if (shouldSmooth) {
+          this.startSmoothFollow()
+        } else {
+          this.cancelSmoothFollow()
+          node.scrollTop = scrollHeight
+        }
+      }
     } else if (anchor) {
       const found = anchor.id ? findReadingRow(node, anchor.id) : null
       const matchedByMergedId = found?.matchedByMergedId ?? false
@@ -475,7 +582,17 @@ export class Conversation extends Component<
   private readScroll() {
     const node = this.box.current!
     if (node.scrollTop === this.place.top) return
+    // Immediate 0ms release if the user scrolled upward while smooth follow was active.
+    if (this.smoothRaf !== 0 && node.scrollTop < this.place.top - 2) {
+      this.cancelSmoothFollow()
+      this.place.top = node.scrollTop
+      this.place.follow = false
+      this.place.anchor = capture(node)
+      this.emitFollow()
+      return
+    }
     const follow = distanceFromBottom(node) <= followTolerance
+    if (!follow) this.cancelSmoothFollow()
     this.place.top = node.scrollTop
     this.place.follow = follow
     this.place.anchor = follow ? undefined : capture(node)
@@ -511,19 +628,47 @@ export class Conversation extends Component<
     }
   }
 
+  private releaseFollowUpward = () => {
+    const node = this.box.current
+    if (!node) return
+    this.cancelSmoothFollow()
+    if (
+      this.place.follow &&
+      node.scrollHeight > node.clientHeight + followTolerance
+    ) {
+      this.place.follow = false
+      this.place.anchor = capture(node)
+      this.emitFollow()
+    }
+  }
+
   private onWheel = (event: WheelEvent<HTMLElement>) => {
-    if (event.deltaY < 0) this.triggerNonScrollableEarlier()
+    if (event.deltaY < 0) {
+      const node = this.box.current
+      if (node && !isInsideScrollableDescendantUpward(event.target, node)) {
+        this.releaseFollowUpward()
+      }
+      this.triggerNonScrollableEarlier()
+    }
   }
 
   private onKeyDown = (event: KeyboardEvent) => {
-    if (event.key === 'PageUp' || event.key === 'Home') {
-      this.triggerNonScrollableEarlier()
+    if (
+      event.key === 'PageUp' ||
+      event.key === 'Home' ||
+      event.key === 'ArrowUp'
+    ) {
+      this.releaseFollowUpward()
+      if (event.key === 'PageUp' || event.key === 'Home') {
+        this.triggerNonScrollableEarlier()
+      }
     }
   }
 
   breakFollowForEarlier = () => {
     const node = this.box.current
     if (!node) return
+    this.cancelSmoothFollow()
     this.place.follow = false
     this.place.anchor = capture(node)
     this.emitFollow()
@@ -538,16 +683,21 @@ export class Conversation extends Component<
   }
 
   jumpToBottom = () => {
+    this.cancelSmoothFollow()
     this.place.follow = true
     this.place.anchor = undefined
     this.emitFollow()
-    this.restore(true)
+    this.restore(true, true)
   }
 
   render() {
     const { label, centered, children, place } = this.props
     return (
-      <div ref={this.wrap} className={styles.wrap}>
+      <div
+        ref={this.wrap}
+        className={styles.wrap}
+        data-following={this.place.follow ? 'true' : 'false'}
+      >
         <section
           ref={this.box}
           className={cn(styles.conversation, centered && styles.centered)}

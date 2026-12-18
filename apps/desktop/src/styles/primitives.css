@@ -105,6 +105,124 @@
     transition: none;
   }
 
+  /* Direction 1B: bottom-up 0fr -> 1fr rise for newly arriving live tool rows. */
+  .vela-rise-slot {
+    display: grid;
+    grid-template-rows: 1fr;
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  .vela-rise-slot-inner {
+    overflow: hidden;
+    min-height: 0;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .vela-rise-slot[data-live-enter="true"] {
+      transition:
+        grid-template-rows 250ms var(--vela-ease-spring),
+        opacity 200ms var(--vela-ease-calm),
+        transform 250ms var(--vela-ease-spring);
+
+      @starting-style {
+        grid-template-rows: 0fr;
+        opacity: 0;
+        transform: translateY(10px);
+      }
+    }
+  }
+
+  /* Direction 1B: ~3.5-row top-soft-masked rising viewport for live step blocks. */
+  .vela-step-live-window {
+    max-height: 132px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    transition: max-height 240ms var(--vela-ease-standard);
+  }
+
+  .vela-step-live-window[data-bash-open="true"] {
+    max-height: 210px;
+  }
+
+  .vela-step-live-window[data-masked="true"] {
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      transparent 0%,
+      rgba(0, 0, 0, 0.5) 18%,
+      #000 38%,
+      #000 100%
+    );
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0%,
+      rgba(0, 0, 0, 0.5) 18%,
+      #000 38%,
+      #000 100%
+    );
+  }
+
+  .vela-step-live-window[data-full="true"] {
+    max-height: none;
+    overflow: visible;
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+
+  /* Direction 1B: smooth in-place Running -> Done status morph on the same mounted row. */
+  .vela-status-slot {
+    position: relative;
+    width: 14px;
+    height: 14px;
+    flex: none;
+    display: grid;
+    place-items: center;
+  }
+
+  .vela-status-live,
+  .vela-status-done {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    transition:
+      opacity 190ms var(--vela-ease-calm),
+      transform 220ms var(--vela-ease-spring);
+  }
+
+  .vela-status-done {
+    opacity: 0;
+    transform: scale(0.65);
+  }
+
+  .vela-status-slot[data-settled="true"] .vela-status-live {
+    opacity: 0;
+    transform: scale(0.5);
+  }
+
+  .vela-status-slot[data-settled="true"] .vela-status-done {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .vela-shimmer-text {
+      background: linear-gradient(
+        90deg,
+        var(--vela-ink) 0%,
+        var(--vela-subtle) 50%,
+        var(--vela-ink) 100%
+      );
+      background-size: 200% 100%;
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+      animation: vela-text-shimmer 1.75s linear infinite;
+    }
+  }
+
   .vela-popover {
     --vela-pop-y: -4px;
     transform-origin: top left;
@@ -195,6 +313,10 @@
   @media (prefers-reduced-motion: reduce) {
     .vela-collapsible,
     .vela-collapsible > .vela-collapsible-inner,
+    .vela-rise-slot,
+    .vela-step-live-window,
+    .vela-status-live,
+    .vela-status-done,
     .vela-popover,
     .vela-popover:popover-open,
     .vela-tactile {
@@ -1251,16 +1373,24 @@
 
   .vela-conversation
     > article[data-role="assistant"]
+    + article[data-role="assistant"],
+  .vela-conversation
+    .vela-transcript-list
+    > article[data-role="assistant"]
+    + article[data-role="assistant"],
+  .vela-conversation
+    .vela-transcript-list
+    > [data-transcript-item]:has(> article[data-role="assistant"])
     + article[data-role="assistant"] {
     margin-top: -14px;
   }
 
   @media (prefers-reduced-motion: no-preference) {
-    .vela-conversation > [data-role="user"][data-enter="true"] {
+    .vela-conversation [data-role="user"][data-enter="true"] {
       animation: vela-message-in 240ms var(--vela-ease-standard);
     }
 
-    .vela-conversation > [data-streaming="true"] {
+    .vela-conversation [data-streaming="true"] {
       animation: reply-in 240ms var(--vela-ease-standard);
     }
   }
@@ -1526,6 +1656,10 @@
 
   .vela-prose p {
     text-wrap: pretty;
+  }
+
+  .vela-prose[data-typing] p {
+    text-wrap: wrap;
   }
 
   .vela-prose :is(h1, h2, h3, h4) {

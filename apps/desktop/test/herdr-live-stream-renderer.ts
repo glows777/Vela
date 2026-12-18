@@ -794,7 +794,7 @@ export async function verifyHerdrLiveStream(
       )
     }, agyBurst1.trim().length)
 
-    // 6. !follow instant 0ms snap: start a long reveal, scroll up -> snaps immediately!
+    // 6. !follow instant 0ms snap: start a long reveal, scroll up via upward wheel -> releases follow & snaps immediately!
     const agyBurst2 =
       'Second long single-chunk reply that must snap immediately when the user scrolls upward away from bottom. '.repeat(
         20,
@@ -847,15 +847,25 @@ export async function verifyHerdrLiveStream(
       { agyHistoryMessages, agyBurst1, agyBurst2 },
     )
     await page.locator('[data-revealing="true"]').waitFor()
-    await page.evaluate(() => {
+    const releasedImmediately = await page.evaluate(() => {
       const scroller = document.querySelector(
         'section[aria-label^="Transcript for"]',
       )
-      if (scroller) {
-        scroller.scrollTop = 0
-        scroller.dispatchEvent(new Event('scroll'))
-      }
+      const wrap = scroller?.parentElement
+      if (!scroller || !wrap) return false
+      scroller.dispatchEvent(
+        new WheelEvent('wheel', {
+          deltaY: -40,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+      const releasedOnWheel = wrap.getAttribute('data-following') === 'false'
+      scroller.scrollTop = 0
+      scroller.dispatchEvent(new Event('scroll'))
+      return releasedOnWheel
     })
+    expect(releasedImmediately).toBe(true)
     await page.waitForFunction((expectedLen) => {
       const text =
         document.querySelector(

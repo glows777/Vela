@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- Upgraded Desktop streaming smoothness across Herdr and Native Vela (Direction 1B):
+  - Replaced the fixed `160 cps` reveal floor with an EMA incoming-velocity tracking pacer (`~22 cps` soft floor, `~170ms` elastic streaming cushion, bounded `<= 0.85s` drain on finish/settling), added a second paced channel for live `thinking` previews (`pi` / `agy`), moved reveal ticks onto native `requestAnimationFrame` via a leaf-level external store (re-rendering only the active streaming leaf), and added a lightweight `~75ms` micro-pacer to Native Vela `LiveStreamTurn` prose and thinking.
+  - Replaced 3-layer nested turn rollups (`TurnRollup -> Thought -> ToolGroupRow`) with a single flat collapsible `Thought + Commands` step block (`ActivityStepBlock`) featuring a concise unified summary header, a `~3.5`-row top-soft-masked rising live viewport, GPU-composited `0fr -> 1fr` bottom-up row rise (`--vela-ease-spring`), in-place `Running -> Done` status morphing, a smooth collapsible dark Bash output drawer on the same mounted row, smooth `1fr -> 0fr` settlement when the final answer begins, and strict 0ms guardrails on history, session switch, pagination, `!following`, and `prefers-reduced-motion`.
+  - Added line-level incremental syntax highlighting cache for streaming code blocks, structural sharing for unchanged historical messages across `TranscriptTailReader.tail()` and `mergeHerdrAssistantTurns()`, smooth `0fr <-> 1fr` disclosure for `HerdrLiveStatusRow`, smooth rAF damped bottom-follow in `Conversation` with 0ms upward-scroll release, and fixed Herdr nested `[data-streaming]` observation and CSS child selectors.
+
 ## [0.14.8] - 2026-12-18
 
 ### Added

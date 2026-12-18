@@ -1149,4 +1149,70 @@ describe('cross-page merge anchor stability and auto-load transcript chrome', ()
     })
     expect(findReadingRow(fakeContainer, 'agy:s1:L99')).toBeNull()
   })
+
+  test('mergeHerdrAssistantTurns preserves exact object references for unchanged historical turns', () => {
+    const u1: Message = {
+      id: 'u1',
+      sessionId: 's1',
+      role: 'user',
+      text: 'First prompt',
+      createdAt: '2026-12-18T09:00:00.000Z',
+    }
+    const a1a: Message = {
+      id: 'a1a',
+      sessionId: 's1',
+      role: 'assistant',
+      text: '',
+      tools: [
+        { id: 't1', name: 'read', input: { path: 'a.ts' }, status: 'done' },
+      ],
+      blocks: [{ type: 'tool', id: 't1' }],
+      createdAt: '2026-12-18T09:00:01.000Z',
+    }
+    const a1b: Message = {
+      id: 'a1b',
+      sessionId: 's1',
+      role: 'assistant',
+      text: 'Turn 1 answer.',
+      blocks: [{ type: 'text', text: 'Turn 1 answer.' }],
+      createdAt: '2026-12-18T09:00:04.000Z',
+    }
+    const u2: Message = {
+      id: 'u2',
+      sessionId: 's1',
+      role: 'user',
+      text: 'Second prompt',
+      createdAt: '2026-12-18T09:01:00.000Z',
+    }
+    const a2: Message = {
+      id: 'a2',
+      sessionId: 's1',
+      role: 'assistant',
+      text: 'Streaming turn 2.',
+      createdAt: '2026-12-18T09:01:02.000Z',
+    }
+
+    const first = mergeHerdrAssistantTurns([u1, a1a, a1b, u2])
+    // Simulate IPC structured-cloned identical messages + newly appended turn 2.
+    const clonedWithNew = [
+      structuredClone(u1),
+      structuredClone(a1a),
+      structuredClone(a1b),
+      structuredClone(u2),
+      a2,
+    ]
+    const second = mergeHerdrAssistantTurns(clonedWithNew, first)
+    expect(second).toHaveLength(4)
+    expect(second[0]).toBe(first[0])
+    expect(second[1]).toBe(first[1])
+    expect(second[2]).toBe(first[2])
+    expect(second[3]).toBe(a2)
+
+    // Identical re-run preserves the array reference itself.
+    const unchanged = mergeHerdrAssistantTurns(
+      structuredClone(clonedWithNew),
+      second,
+    )
+    expect(unchanged).toBe(second)
+  })
 })

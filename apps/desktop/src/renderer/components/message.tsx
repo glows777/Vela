@@ -21,9 +21,13 @@ import { ReplyText } from './streaming-markdown.tsx'
 import { ThinkingBlock } from './thinking-block.tsx'
 import { LIVE_THINKING_BLOCK } from './thinking-state.ts'
 import { ToolCard } from './tool-card.tsx'
-import { RunningToolRow, ToolGroupRow, TurnRollup } from './tool-group.tsx'
+import { ActivityStepBlock, TurnRollup } from './tool-group.tsx'
+import { styles as stepStyles } from './tool-group-styles.ts'
 import {
+  collectProcessStepMetrics,
+  formatStepBlockLabel,
   groupCompletedParts,
+  pickStepBlockIcon,
   resolveMessageBlocks,
   splitCompletedBlocks,
 } from './tool-summary.ts'
@@ -436,6 +440,11 @@ export const MessageView = memo(function MessageView({
                 toolCount={segment.toolCount}
                 failedCount={segment.failedCount}
                 hasCommentary={segment.hasCommentary}
+                hasThinking={segment.hasThinking}
+                tools={segment.tools}
+                thinkingSessionId={
+                  segment.hasThinking ? answerPart.sessionId : undefined
+                }
                 defaultOpen={anchorInRollup}
               >
                 {processParts.map((part) => (
@@ -452,6 +461,7 @@ export const MessageView = memo(function MessageView({
                     <AssistantBody
                       message={part}
                       suppressRollup
+                      inStepBlock
                       activeTodoToolId={activeTodoToolId}
                     />
                     {part.id === message.id
@@ -463,6 +473,7 @@ export const MessageView = memo(function MessageView({
                   <AssistantBody
                     message={processMessage}
                     suppressRollup
+                    inStepBlock
                     activeTodoToolId={activeTodoToolId}
                   />
                 ) : null}
@@ -534,6 +545,7 @@ export const AssistantBody = memo(function AssistantBody({
   live = false,
   liveAnswer = false,
   suppressRollup = false,
+  inStepBlock = false,
   defaultRollupOpen = false,
   activeTodoToolId,
   initialPreviousCall,
@@ -554,6 +566,7 @@ export const AssistantBody = memo(function AssistantBody({
   live?: boolean
   liveAnswer?: boolean
   suppressRollup?: boolean
+  inStepBlock?: boolean
   defaultRollupOpen?: boolean
   activeTodoToolId?: string | null
   initialPreviousCall?: string
@@ -568,6 +581,7 @@ export const AssistantBody = memo(function AssistantBody({
     opts: {
       isLiveTurn: boolean
       lastBlockIsTyping: boolean
+      flatInStepBlock: boolean
       initialPreviousCall?: string
       initialTextOrdinal?: number
     },
@@ -578,72 +592,25 @@ export const AssistantBody = memo(function AssistantBody({
     const keys = new Set<string>()
     const nodes: ReactNode[] = []
 
-    const isGroupableTool = (block: ReplyBlock | undefined) => {
-      if (block?.type !== 'tool') return false
-      const tool = tools.get(block.id)
-      if (!tool) return false
-      if (tool.status === 'running' || tool.status === 'pending') return false
-      if (tool.name === 'todo' && !tool.isError && tool.status !== 'error')
-        return false
-      return true
-    }
-
     for (let i = 0; i < list.length; i++) {
       const block = list[i]!
       if (block.type === 'tool') {
-        if (isGroupableTool(block)) {
-          const wave = [tools.get(block.id)!]
-          let j = i + 1
-          while (j < list.length && isGroupableTool(list[j])) {
-            wave.push(tools.get((list[j] as { type: 'tool'; id: string }).id)!)
-            j++
-          }
-          previousCall = wave.at(-1)!.id
-          textOrdinal = 0
-          if (wave.length >= 2) {
-            nodes.push(
-              <ToolGroupRow
-                key={`group-${wave[0]!.id}`}
-                tools={wave}
-                sessionId={message.sessionId}
-              />,
-            )
-          } else {
-            nodes.push(
-              <ToolCard
-                key={`call-${wave[0]!.id}`}
-                tool={wave[0]!}
-                sessionId={message.sessionId}
-              />,
-            )
-          }
-          i = j - 1
-          continue
-        }
         previousCall = block.id
         textOrdinal = 0
         const tool = tools.get(block.id)
         if (!tool) continue
-        if (
-          tool.status === 'running' &&
-          tool.name !== 'bash' &&
-          tool.name !== 'commandExecution'
-        ) {
-          nodes.push(<RunningToolRow key={`call-${block.id}`} tool={tool} />)
-        } else {
-          nodes.push(
-            <ToolCard
-              key={`call-${block.id}`}
-              tool={tool}
-              sessionId={message.sessionId}
-              active={
-                tool.name === 'todo' && activeTodoToolId !== undefined
-                  ? tool.id === activeTodoToolId
-                  : opts.isLiveTurn
-              }
-            />,
-          )
-        }
+        nodes.push(
+          <ToolCard
+            key={`call-${block.id}`}
+            tool={tool}
+            sessionId={message.sessionId}
+            active={
+              tool.name === 'todo' && activeTodoToolId !== undefined
+                ? tool.id === activeTodoToolId
+                : opts.isLiveTurn
+            }
+          />,
+        )
         continue
       }
       if (block.type === 'image') {
@@ -666,19 +633,27 @@ export const AssistantBody = memo(function AssistantBody({
       const key = keys.has(source) ? `${source}-${i}` : source
       keys.add(source)
       if (block.type === 'thinking') {
-        nodes.push(
-          <ThinkingBlock
-            key={key}
-            text={block.text}
-            active={active && opts.isLiveTurn && i === lastThinking}
-            sessionId={message.sessionId}
-            blockId={
-              i === lastThinking
-                ? (message.id ?? LIVE_THINKING_BLOCK)
-                : `${message.id ?? 'live'}:${i}`
-            }
-          />,
-        )
+        if (opts.flatInStepBlock) {
+          nodes.push(
+            <p key={key} className={stepStyles.thoughtProse}>
+              {block.text.trim()}
+            </p>,
+          )
+        } else {
+          nodes.push(
+            <ThinkingBlock
+              key={key}
+              text={block.text}
+              active={active && opts.isLiveTurn && i === lastThinking}
+              sessionId={message.sessionId}
+              blockId={
+                i === lastThinking
+                  ? (message.id ?? LIVE_THINKING_BLOCK)
+                  : `${message.id ?? 'live'}:${i}`
+              }
+            />,
+          )
+        }
         continue
       }
       const blockKey = JSON.stringify([previousCall, textOrdinal++])
@@ -700,74 +675,106 @@ export const AssistantBody = memo(function AssistantBody({
     return nodes
   }
 
-  const hasActiveTool = Boolean(
-    message.tools?.some(
-      (t) => t.status === 'running' || t.status === 'pending',
-    ),
-  )
-  if (!live && !active && !suppressRollup && !hasActiveTool) {
-    const split = splitCompletedBlocks(blocks)
-    if (split.shouldRollup) {
-      let toolCount = 0
-      let failedCount = 0
-      let summedDuration = 0
-      let hasToolDuration = false
-      let hasCommentary = false
-      for (const block of split.processBlocks) {
-        if (block.type === 'tool') {
-          const tool = tools.get(block.id)
-          if (tool) {
-            toolCount++
-            if (tool.status === 'error' || tool.isError) failedCount++
-            if (
-              tool.durationMs !== undefined &&
-              Number.isFinite(tool.durationMs)
-            ) {
-              summedDuration += tool.durationMs
-              hasToolDuration = true
-            }
+  if (inStepBlock || suppressRollup) {
+    return renderBlocks(blocks, {
+      isLiveTurn: live || active || liveAnswer,
+      lastBlockIsTyping: (live && !message.id) || liveAnswer,
+      flatInStepBlock: inStepBlock,
+      initialPreviousCall,
+      initialTextOrdinal,
+    })
+  }
+
+  const split = splitCompletedBlocks(blocks)
+  const processBlocks = split.shouldRollup ? split.processBlocks : blocks
+  const answerBlocks = split.shouldRollup ? split.answerBlocks : []
+
+  const {
+    stepTools,
+    failedCount,
+    summedDuration,
+    hasToolDuration,
+    hasCommentary,
+    nonEmptyThinkingCount,
+    hasRunningTool,
+    hasBashRunning,
+    nonTodoToolCount,
+  } = collectProcessStepMetrics(processBlocks, tools, split.shouldRollup)
+
+  const hasProcessStepWave = split.shouldRollup
+    ? true
+    : nonTodoToolCount > 0 || hasCommentary || nonEmptyThinkingCount > 1
+
+  if (hasProcessStepWave) {
+    const hasThinking = nonEmptyThinkingCount > 0
+    const stepLive =
+      hasRunningTool || ((live || active) && answerBlocks.length === 0)
+    const isAnswerlessSettled = !stepLive && answerBlocks.length === 0
+    const hasLiveNonCommentaryReply =
+      live &&
+      processBlocks.some(
+        (b) => b.type === 'text' && !b.commentary && b.text.trim().length > 0,
+      )
+    const durationMs =
+      message.durationMs ?? (hasToolDuration ? summedDuration : undefined)
+    const label = formatStepBlockLabel({
+      tools: stepTools,
+      hasThinking,
+      hasCommentary,
+      durationMs: stepLive ? undefined : durationMs,
+      live: stepLive,
+    })
+    const processCursor = advanceBlockCursor(
+      processBlocks,
+      initialPreviousCall,
+      initialTextOrdinal,
+    )
+    const itemCount =
+      stepTools.length + nonEmptyThinkingCount + (hasCommentary ? 1 : 0)
+
+    return (
+      <>
+        <ActivityStepBlock
+          key="step-block"
+          label={label}
+          icon={pickStepBlockIcon(stepTools, hasThinking)}
+          live={stepLive}
+          failedCount={failedCount}
+          defaultOpen={
+            defaultRollupOpen ||
+            isAnswerlessSettled ||
+            hasLiveNonCommentaryReply
           }
-        } else if (block.type === 'text' && block.text.trim()) {
-          hasCommentary = true
-        }
-      }
-      const processCursor = advanceBlockCursor(
-        split.processBlocks,
-        initialPreviousCall,
-        initialTextOrdinal,
-      )
-      const durationMs =
-        message.durationMs ?? (hasToolDuration ? summedDuration : undefined)
-      return (
-        <>
-          <TurnRollup
-            durationMs={durationMs}
-            toolCount={toolCount}
-            failedCount={failedCount}
-            hasCommentary={hasCommentary}
-            defaultOpen={defaultRollupOpen}
-          >
-            {renderBlocks(split.processBlocks, {
-              isLiveTurn: false,
-              lastBlockIsTyping: false,
-              initialPreviousCall,
-              initialTextOrdinal,
-            })}
-          </TurnRollup>
-          {renderBlocks(split.answerBlocks, {
-            isLiveTurn: liveAnswer,
-            lastBlockIsTyping: liveAnswer,
-            initialPreviousCall: processCursor.previousCall,
-            initialTextOrdinal: processCursor.textOrdinal,
+          hasBashRunning={hasBashRunning}
+          itemCount={itemCount}
+          thinkingSessionId={hasThinking ? message.sessionId : undefined}
+          rollup={!stepLive && answerBlocks.length > 0}
+        >
+          {renderBlocks(processBlocks, {
+            isLiveTurn: live || active || hasRunningTool,
+            lastBlockIsTyping: false,
+            flatInStepBlock: true,
+            initialPreviousCall,
+            initialTextOrdinal,
           })}
-        </>
-      )
-    }
+        </ActivityStepBlock>
+        {answerBlocks.length > 0
+          ? renderBlocks(answerBlocks, {
+              isLiveTurn: live || liveAnswer,
+              lastBlockIsTyping: (live && !message.id) || liveAnswer,
+              flatInStepBlock: false,
+              initialPreviousCall: processCursor.previousCall,
+              initialTextOrdinal: processCursor.textOrdinal,
+            })
+          : null}
+      </>
+    )
   }
 
   return renderBlocks(blocks, {
     isLiveTurn: live || active || liveAnswer,
     lastBlockIsTyping: (live && !message.id) || liveAnswer,
+    flatInStepBlock: false,
     initialPreviousCall,
     initialTextOrdinal,
   })
