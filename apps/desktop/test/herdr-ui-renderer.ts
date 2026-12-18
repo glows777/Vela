@@ -1090,6 +1090,73 @@ export async function verifyHerdrUi(
     expect(hierarchy.rowIndentFromSpacePx).toBeGreaterThanOrEqual(16)
     expect(hierarchy.titleIndentFromSpaceNamePx).toBeGreaterThan(0)
     expect(hierarchy.paneIndentPx).toBeGreaterThanOrEqual(16)
+
+    // 2A Sidebar icon swap & Pack A StatusMark check: AgentIcon left of title, StatusMark right of title,
+    // semantic `text-live-dot` / `text-accent` classes (never `text-teal` / `bg-teal` Mono collision).
+    const sidebarMarks = await page.evaluate(() => {
+      const inspectRow = (substr: string) => {
+        const btn = document.querySelector<HTMLButtonElement>(
+          `section[aria-label="Agents"] button[title*="${substr}"]`,
+        )
+        const icon = btn?.querySelector<HTMLElement>('[data-agent-icon]')
+        const titleSpan = btn?.querySelector<HTMLElement>('span:nth-of-type(2)')
+        const mark = btn?.querySelector<HTMLElement>('[data-status-mark]')
+        const innerThinking = mark?.querySelector<HTMLElement>(
+          '[data-thinking-mark]',
+        )
+        const iconRect = icon?.getBoundingClientRect()
+        const titleRect = titleSpan?.getBoundingClientRect()
+        const markRect = mark?.getBoundingClientRect()
+        return {
+          status: btn?.getAttribute('data-agent-status') ?? null,
+          icon: icon?.getAttribute('data-agent-icon') ?? null,
+          markState: mark?.getAttribute('data-status-mark') ?? null,
+          markClasses: `${mark?.className ?? ''} ${innerThinking?.className ?? ''}`,
+          iconBeforeTitle: Boolean(
+            iconRect && titleRect && iconRect.right <= titleRect.left + 1,
+          ),
+          titleBeforeMark: Boolean(
+            titleRect && markRect && titleRect.right <= markRect.left + 1,
+          ),
+        }
+      }
+      return {
+        thinking: inspectRow('Nightly lint sweep'),
+        working: inspectRow('Refactor sidebar navigation'),
+        blocked: inspectRow('Fix OAuth refresh race'),
+        done: inspectRow('Audit diff parser'),
+      }
+    })
+    expect(sidebarMarks.thinking.status).toBe('thinking')
+    expect(sidebarMarks.thinking.icon).toBe('claude')
+    expect(sidebarMarks.thinking.markState).toBe('thinking')
+    expect(sidebarMarks.thinking.markClasses).toContain('text-live-dot')
+    expect(sidebarMarks.thinking.iconBeforeTitle).toBe(true)
+    expect(sidebarMarks.thinking.titleBeforeMark).toBe(true)
+
+    expect(sidebarMarks.working.status).toBe('working')
+    expect(sidebarMarks.working.icon).toBe('agy')
+    expect(sidebarMarks.working.markState).toBe('working')
+    expect(sidebarMarks.working.markClasses).toContain('text-live-dot')
+    expect(sidebarMarks.working.markClasses).not.toContain('text-teal')
+    expect(sidebarMarks.working.iconBeforeTitle).toBe(true)
+    expect(sidebarMarks.working.titleBeforeMark).toBe(true)
+
+    expect(sidebarMarks.blocked.status).toBe('blocked')
+    expect(sidebarMarks.blocked.icon).toBe('claude')
+    expect(sidebarMarks.blocked.markState).toBe('blocked')
+    expect(sidebarMarks.blocked.markClasses).toContain('text-accent')
+    expect(sidebarMarks.blocked.iconBeforeTitle).toBe(true)
+    expect(sidebarMarks.blocked.titleBeforeMark).toBe(true)
+
+    expect(sidebarMarks.done.status).toBe('done')
+    expect(sidebarMarks.done.icon).toBe('codex')
+    expect(sidebarMarks.done.markState).toBe('done')
+    expect(sidebarMarks.done.markClasses).toContain('text-live-dot')
+    expect(sidebarMarks.done.markClasses).not.toContain('text-teal')
+    expect(sidebarMarks.done.iconBeforeTitle).toBe(true)
+    expect(sidebarMarks.done.titleBeforeMark).toBe(true)
+
     await agentsSection
       .getByRole('button', { name: /Nightly lint sweep/ })
       .waitFor()
@@ -3112,6 +3179,66 @@ export async function verifyHerdrUi(
     await page.evaluate(() => window.__herdrUiTest?.removeTerminal('t99'))
     await scriptsPopover.waitFor({ state: 'hidden' })
     expect(await page.locator('[data-terminals-popover]').count()).toBe(0)
+
+    // 15. Live sidebar status transitions on `t20` (thinking -> working -> blocked -> unread done -> seen done/idle),
+    // verifying clean absence of right-side StatusMark on idle/seen rows even while selected.
+    const t20Row = agentsSection.locator('button[title*="Nightly lint sweep"]')
+    expect(await t20Row.getAttribute('data-agent-status')).toBe('thinking')
+    expect(await t20Row.locator('[data-status-mark="thinking"]').count()).toBe(
+      1,
+    )
+
+    await page.evaluate(() =>
+      window.__herdrUiTest?.emitTerminalPatch('t20', {
+        status: { state: 'working', app: 'claude', msg: 'Running bun test' },
+      }),
+    )
+    await t20Row.locator('[data-status-mark="working"]').waitFor()
+    expect(await t20Row.getAttribute('data-agent-status')).toBe('working')
+
+    await page.evaluate(() =>
+      window.__herdrUiTest?.emitTerminalPatch('t20', {
+        status: { state: 'blocked', app: 'claude', kind: 'permission' },
+      }),
+    )
+    await t20Row.locator('[data-status-mark="blocked"]').waitFor()
+    expect(await t20Row.getAttribute('data-agent-status')).toBe('blocked')
+
+    await page.evaluate(() =>
+      window.__herdrUiTest?.emitTerminalPatch('t20', {
+        turn: 5,
+        labels: { 'herdr.seen': '4' },
+        status: { state: 'done', app: 'claude' },
+      }),
+    )
+    await t20Row.locator('[data-status-mark="done"]').waitFor()
+    expect(await t20Row.getAttribute('data-agent-status')).toBe('done')
+
+    await page.evaluate(() =>
+      window.__herdrUiTest?.emitTerminalPatch('t20', {
+        turn: 5,
+        labels: { 'herdr.seen': '5' },
+        status: { state: 'done', app: 'claude' },
+      }),
+    )
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('button[title*="Nightly lint sweep"]')
+          ?.getAttribute('data-agent-status') === 'idle',
+    )
+    expect(await t20Row.locator('[data-status-mark]').count()).toBe(0)
+
+    // Selecting the idle/seen row must keep the right side completely clean (zero status mark).
+    await t20Row.click()
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('button[title*="Nightly lint sweep"]')
+          ?.getAttribute('aria-current') === 'page',
+    )
+    expect(await t20Row.getAttribute('data-agent-status')).toBe('idle')
+    expect(await t20Row.locator('[data-status-mark]').count()).toBe(0)
 
     expect(pageErrors).toEqual([])
   } finally {

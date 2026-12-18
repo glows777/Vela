@@ -14,6 +14,7 @@ import {
   herdrEngineTag,
   herdrFooterSummary,
   herdrNeedsYou,
+  herdrSidebarStatusMark,
   herdrTabPanesForTerminal,
   herdrTerminalTone,
   isHerdrPinned,
@@ -170,6 +171,129 @@ test('herdrTerminalTone strictly enforces labels.md priority and missing herdr.s
       }),
     ),
   ).toBe('waiting')
+})
+
+test('herdrSidebarStatusMark derives Pack A live states and hides calm idle/seen-done sessions', () => {
+  // Missing herdr.seen with turn > 0 stays null (labels.md: missing !== 0).
+  expect(
+    herdrSidebarStatusMark(
+      makeTerminal('t1', {
+        turn: 4,
+        labels: {},
+        status: { state: 'done' },
+      }),
+    ),
+  ).toBeNull()
+
+  // Already-seen done or plain idle returns null.
+  expect(
+    herdrSidebarStatusMark(
+      makeTerminal('t1', {
+        turn: 4,
+        labels: { 'herdr.seen': '4' },
+        status: { state: 'done' },
+      }),
+    ),
+  ).toBeNull()
+  expect(
+    herdrSidebarStatusMark(
+      makeTerminal('t1', {
+        turn: 0,
+        labels: { 'herdr.seen': '0' },
+        status: { state: 'idle' },
+      }),
+    ),
+  ).toBeNull()
+  expect(
+    herdrSidebarStatusMark(makeTerminal('t1', { status: null })),
+  ).toBeNull()
+
+  // Unread finished turn (herdr.seen present && turn > seen) -> 'done'.
+  expect(
+    herdrSidebarStatusMark(
+      makeTerminal('t1', {
+        turn: 4,
+        labels: { 'herdr.seen': '3' },
+        status: { state: 'done' },
+      }),
+    ),
+  ).toBe('done')
+  expect(
+    herdrSidebarStatusMark(
+      makeTerminal('t1', {
+        turn: 1,
+        labels: { 'herdr.seen': '0' },
+        status: { state: 'idle' },
+      }),
+    ),
+  ).toBe('done')
+
+  // Working splits cleanly into 'thinking' vs 'working' via resolveHerdrLiveStatus.
+  expect(
+    herdrSidebarStatusMark(
+      makeTerminal('t1', {
+        status: { state: 'working' },
+        records: {},
+      }),
+    ),
+  ).toBe('thinking')
+  expect(
+    herdrSidebarStatusMark(
+      makeTerminal('t1', {
+        status: { state: 'working', msg: 'Thinking…' },
+        records: { r1: { state: 'working' } },
+      }),
+    ),
+  ).toBe('thinking')
+  expect(
+    herdrSidebarStatusMark(
+      makeTerminal('t1', {
+        status: { state: 'working', msg: 'Running bun test' },
+      }),
+    ),
+  ).toBe('working')
+  expect(
+    herdrSidebarStatusMark(
+      makeTerminal('t1', {
+        status: { state: 'working', kind: 'tool' },
+      }),
+    ),
+  ).toBe('working')
+  expect(
+    herdrSidebarStatusMark(
+      makeTerminal('t1', {
+        status: { state: 'working', progress: 60 },
+      }),
+    ),
+  ).toBe('working')
+  expect(
+    herdrSidebarStatusMark(
+      makeTerminal('t1', {
+        status: { state: 'working' },
+        records: { r1: { state: 'working' } },
+      }),
+    ),
+  ).toBe('working')
+
+  // Blocked and error take highest priority (even over unread).
+  expect(
+    herdrSidebarStatusMark(
+      makeTerminal('t1', {
+        turn: 5,
+        labels: { 'herdr.seen': '1' },
+        status: { state: 'blocked', kind: 'permission' },
+      }),
+    ),
+  ).toBe('blocked')
+  expect(
+    herdrSidebarStatusMark(
+      makeTerminal('t1', {
+        turn: 5,
+        labels: { 'herdr.seen': '1' },
+        status: { state: 'error', msg: 'boom' },
+      }),
+    ),
+  ).toBe('blocked')
 })
 
 test('herdrDisplayTitle, isHerdrPinned, isHerdrShell, and herdrEngineTag normalize metadata', () => {
@@ -412,10 +536,21 @@ test('buildHerdrSidebarModel unifies agents, processes, and shells under Machine
       address: i.terminal.address,
       depth: i.depth,
       tone: i.tone,
+      statusMark: i.statusMark,
     })),
   ).toEqual([
-    { address: 'buildbox/t10', depth: 0, tone: 'waiting' },
-    { address: 'buildbox/t11', depth: 1, tone: 'running' },
+    {
+      address: 'buildbox/t10',
+      depth: 0,
+      tone: 'waiting',
+      statusMark: 'blocked',
+    },
+    {
+      address: 'buildbox/t11',
+      depth: 1,
+      tone: 'running',
+      statusMark: 'thinking',
+    },
   ])
 
   // Zero detached orphan terminals when every terminal has a space or cwd.

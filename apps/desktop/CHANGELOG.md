@@ -7,8 +7,13 @@
 - Extended Herdr Layer 1 live streaming to `pi` via bounded observe-only styled PTY snapshots (`terminal.attach({ observe: true, history: 0 })`), streaming live thinking into `<ThinkingBlock>` and live prose into `<ReplyText live>` before `pi` writes `.jsonl` at `message_end`, with seamless commit handoff preserving expanded thinking state and zero blank flashes.
 - Added full local and remote Vela CLI session support in the Herdr client GUI: `Home` **Vela · Herdr** launcher, local daemon RPC (`vela-rpc`) with event-driven instant transcript refresh, remote session listing/tail reading/cross-page tool-call folding/title resolution over `herdr-core` `machine.exec` (`vela sessions`), and manual **Bind transcript** support for `vela` terminals.
 
+### Changed
+
+- Swapped Herdr **Agents** sidebar row icons to match **Projects** (brand `<AgentIcon>` on the left, title in the middle, and Pack A `<StatusMark>` on the right only for active `thinking`, `working`, `blocked`, and unread `done` sessions), using semantic `--vela-live-dot` / `--vela-accent` tones across all themes including **Mono Dark** / **Mono Light** and omitting idle/seen dots even on selected rows.
+
 ### Fixed
 
+- Normalized unqualified remote `herdr-core` event terminal addresses and `created` / `restarted` / `labels` records using `event.machine` in `applyTerminalEvent` so remote agent status updates propagate live to the sidebar and chat views.
 - Kept remote and non-`fs.watch` `working` Herdr transcripts continuously polling at a throttled post-completion cadence (`1.2s`, single-flight deduplicated and gated strictly to bound `file` / `vela-rpc` sessions) so quiet remote agents such as `pi` surface intermediate tool steps live instead of waiting for `done`.
 
 ## [0.14.7] - 2026-12-18

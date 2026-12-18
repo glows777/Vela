@@ -18,11 +18,13 @@ import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { NavPill } from '../ui/nav-pill.tsx'
+import { StatusMark } from '../ui/status-mark.tsx'
 import { vela } from '../vela.ts'
 import {
   buildHerdrSidebarModel,
   type HerdrSidebarItem,
   type HerdrSidebarModel,
+  type HerdrSidebarStatusMark,
   herdrDependentChildCount,
   herdrDisplayTitle,
   herdrFooterSummary,
@@ -80,6 +82,37 @@ const chevronIcon = (open: boolean) => (
     aria-hidden="true"
   />
 )
+
+const STATUS_MARK_SR_LABEL: Readonly<Record<HerdrSidebarStatusMark, string>> = {
+  thinking: 'Thinking',
+  working: 'Working',
+  blocked: 'Needs attention',
+  done: 'Unread',
+}
+
+function renderAgentStatusMark(statusMark: HerdrSidebarStatusMark | null) {
+  if (!statusMark) return null
+  if (statusMark === 'thinking') {
+    return (
+      <StatusMark
+        state="thinking"
+        size={12}
+        tone="live"
+        className={styles.statusMark}
+      />
+    )
+  }
+  return (
+    <StatusMark
+      state={statusMark}
+      size={13}
+      tone={statusMark === 'blocked' ? 'accent' : 'live'}
+      className={
+        statusMark === 'blocked' ? styles.statusMarkBlocked : styles.statusMark
+      }
+    />
+  )
+}
 
 export function SidebarAgents(props: {
   snapshot: HerdrSnapshot
@@ -246,6 +279,7 @@ export function SidebarAgents(props: {
         <button
           type="button"
           className={btnClass}
+          data-agent-status={isAgent ? (item.statusMark ?? 'idle') : undefined}
           data-terminal-kind={isAgent ? undefined : item.kind}
           aria-current={isCurrent ? 'page' : undefined}
           title={`${item.title} (${addr})`}
@@ -263,9 +297,11 @@ export function SidebarAgents(props: {
             />
           )}
           {isAgent ? (
-            <span
-              className={cn(styles.dot, styles[`dot_${item.tone}`])}
-              aria-hidden="true"
+            <AgentIcon
+              engine={item.engineTag}
+              size={item.paneDepth > 0 ? 13 : 14}
+              className={engineLabel ? styles.engineIcon : styles.termIcon}
+              title={engineLabel ?? item.engineTag}
             />
           ) : (
             <Terminal
@@ -275,19 +311,18 @@ export function SidebarAgents(props: {
             />
           )}
           <span className={styles.agentTitle}>{item.title}</span>
+          {isAgent && (
+            <span className={sidebarStyles.srOnly}>
+              {item.statusMark
+                ? `${engineLabel ?? item.engineTag}, ${STATUS_MARK_SR_LABEL[item.statusMark]}`
+                : (engineLabel ?? item.engineTag)}
+            </span>
+          )}
           {item.pinned && (
             <Pin size={10} className={styles.pinIcon} aria-label="Pinned" />
           )}
-          {engineLabel ? (
-            <>
-              <AgentIcon
-                engine={item.engineTag}
-                size={13}
-                className={styles.engineIcon}
-                title={engineLabel}
-              />
-              <span className={sidebarStyles.srOnly}>{engineLabel}</span>
-            </>
+          {isAgent ? (
+            renderAgentStatusMark(item.statusMark)
           ) : (
             <span className={styles.engineTag}>{item.engineTag}</span>
           )}

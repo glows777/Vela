@@ -14,6 +14,7 @@ import {
   type HerdrTerminal,
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
+import { resolveHerdrLiveStatus } from '../ui/status-mark.tsx'
 import {
   buildTabSiblingMap,
   type HerdrTabMembership,
@@ -32,6 +33,7 @@ import {
 export { herdrTabPanesForTerminal }
 
 export type HerdrAgentTone = 'waiting' | 'running' | 'unread' | 'idle'
+export type HerdrSidebarStatusMark = 'thinking' | 'working' | 'blocked' | 'done'
 
 export type HerdrSidebarItem = {
   terminal: HerdrTerminal
@@ -39,6 +41,7 @@ export type HerdrSidebarItem = {
   title: string
   engineTag: string
   tone: HerdrAgentTone
+  statusMark: HerdrSidebarStatusMark | null
   pinned: boolean
   depth: 0 | 1
   tabKey?: string
@@ -119,6 +122,26 @@ export function herdrTerminalTone(terminal: HerdrTerminal): HerdrAgentTone {
     if (Number.isFinite(seen) && terminal.turn > seen) return 'unread'
   }
   return 'idle'
+}
+
+/**
+ * Derives the Pack A right-side status mark for a sidebar AI agent row,
+ * staying synchronized with `HerdrLiveStatusRow` via `resolveHerdrLiveStatus`
+ * and returning `null` for calm `idle` or already-seen `done` sessions.
+ */
+export function herdrSidebarStatusMark(
+  terminal: HerdrTerminal,
+): HerdrSidebarStatusMark | null {
+  const status = terminal.status
+  if (status?.state === 'blocked' || status?.state === 'error') return 'blocked'
+  if (status?.state === 'working') {
+    return resolveHerdrLiveStatus(
+      status,
+      Object.keys(terminal.records).length,
+      '',
+    ).state
+  }
+  return herdrTerminalTone(terminal) === 'unread' ? 'done' : null
 }
 
 /** Returns live terminals needing immediate human attention (`blocked` or `error`). */
@@ -316,6 +339,7 @@ function makeSidebarItem(
     title,
     engineTag,
     tone: herdrTerminalTone(terminal),
+    statusMark: herdrSidebarStatusMark(terminal),
     pinned: isHerdrPinned(terminal),
     depth,
     ...(tabKey ? { tabKey } : {}),

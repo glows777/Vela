@@ -307,11 +307,32 @@ export function applyTerminalEvent(
   terminals: Map<string, HerdrTerminal>,
   event: HerdrCoreEvent,
 ): boolean {
-  const address = event.terminal
+  const machine = event.machine?.trim() || undefined
+  const qualifyAddress = (raw: string): string =>
+    machine && !raw.includes('/') ? `${machine}/${raw}` : raw
+  const qualifyRecord = (
+    record: HerdrTerminal | null,
+  ): HerdrTerminal | null => {
+    if (!record?.address) return null
+    if (!machine || record.address.includes('/')) return record
+    const qualified = `${machine}/${record.address}`
+    const parent =
+      record.parent && !record.parent.includes('/')
+        ? `${machine}/${record.parent}`
+        : record.parent
+    return {
+      ...record,
+      address: qualified,
+      machine: terminalMachineOf(qualified),
+      parent,
+    }
+  }
+  const rawTerminal = event.terminal?.trim()
+  const address = rawTerminal ? qualifyAddress(rawTerminal) : undefined
   switch (event.type) {
     case 'created':
     case 'restarted': {
-      const record = normalizeTerminal(event.data)
+      const record = qualifyRecord(normalizeTerminal(event.data))
       if (!record) return false
       terminals.set(record.address, record)
       return true
@@ -321,7 +342,7 @@ export function applyTerminalEvent(
     case 'labels': {
       if (!isRecord(event.data)) return false
       if (event.data.record !== undefined) {
-        const record = normalizeTerminal(event.data.record)
+        const record = qualifyRecord(normalizeTerminal(event.data.record))
         if (record) {
           terminals.set(record.address, record)
           return true
