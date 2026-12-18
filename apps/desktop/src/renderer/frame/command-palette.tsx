@@ -31,6 +31,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { AgentIcon } from '../components/agent-icon.tsx'
 import { cn } from '../ui/cn.ts'
 import { isStaleOutsidePointer } from '../ui/dialog.tsx'
 import { velaMotion } from '../ui/motion.ts'
@@ -69,14 +70,18 @@ const GROUP_ORDER: readonly CommandPaletteGroup[] = [
   'Messages',
 ]
 
-function itemIcon(kind: CommandPaletteIconKind) {
+function itemIcon(kind: CommandPaletteIconKind, agentEngine?: string) {
   switch (kind) {
     case 'local':
       return <Folder size={15} aria-hidden="true" />
     case 'lark':
       return <MessageCircle size={15} aria-hidden="true" />
     case 'agent':
-      return <Terminal size={15} aria-hidden="true" />
+      return agentEngine ? (
+        <AgentIcon engine={agentEngine} size={15} />
+      ) : (
+        <Terminal size={15} aria-hidden="true" />
+      )
     case 'session':
       return <MessageSquare size={15} aria-hidden="true" />
     case 'home':
@@ -553,7 +558,10 @@ export function CommandPalette({
                                 >
                                   <span className={styles.itemLeft}>
                                     <span className={styles.itemIcon}>
-                                      {itemIcon(entry.item.iconKind)}
+                                      {itemIcon(
+                                        entry.item.iconKind,
+                                        entry.item.agentEngine,
+                                      )}
                                     </span>
                                     <span className={styles.itemLabel}>
                                       {entry.item.label}

@@ -9,7 +9,6 @@ import {
   ChevronDown,
   ChevronRight,
   CornerDownRight,
-  Loader2,
   MessageSquarePlus,
   X,
 } from 'lucide-react'
@@ -27,6 +26,7 @@ import { ReplyText } from '../components/streaming-markdown.tsx'
 import { cn } from '../ui/cn.ts'
 import { CopyIcon } from '../ui/copy-icon.tsx'
 import { StatusShimmer } from '../ui/status-shimmer.tsx'
+import { ThinkingMark } from '../ui/thinking-mark.tsx'
 import { vela } from '../vela.ts'
 import {
   askNewSideQuestion,
@@ -362,11 +362,7 @@ function HerdrSideChatCard({
             <p className={styles.question}>{latest.question}</p>
             {latest.status === 'asking' ? (
               <div className={styles.askingRow} role="status" aria-busy="true">
-                <Loader2
-                  size={13}
-                  className="animate-spin text-teal"
-                  aria-hidden="true"
-                />
+                <ThinkingMark active size={13} tone="teal" />
                 <StatusShimmer label="Thinking…" active />
               </div>
             ) : latest.status === 'answered' ? (
@@ -477,11 +473,7 @@ export function HerdrSideChatStack({
                 onClick={() => toggleFold(card.id)}
               >
                 {asking ? (
-                  <Loader2
-                    size={11}
-                    className="flex-none animate-spin text-teal"
-                    aria-hidden="true"
-                  />
+                  <ThinkingMark active size={11} tone="teal" />
                 ) : (
                   <CornerDownRight
                     size={11}

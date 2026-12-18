@@ -1,9 +1,13 @@
-import { Terminal } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import velaFaceUrl from '../../assets/vela-icon-180.png'
 import velaPortraitUrl from '../../assets/vela-rest.webp'
 import { workerChoice } from '../../shared/engine.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import {
+  AgentIcon,
+  agentDisplayName,
+  stripAgentTitlePrefix,
+} from '../components/agent-icon.tsx'
 import { Composer } from '../components/composer.tsx'
 import { ComposerControls } from '../components/composer-controls.tsx'
 import { transferComposerDraft } from '../components/composer-drafts.ts'
@@ -100,30 +104,35 @@ const RECENT_INITIAL_LIMIT = 8
 
 const HERDR_HOME_TARGETS: ReadonlyArray<{
   value: string
+  agent: string
   label: string
   displayName: string
   placeholder: string
 }> = [
   {
     value: `${HERDR_PICK_PREFIX}claude`,
+    agent: 'claude',
     label: 'Claude Code · Herdr',
     displayName: 'Claude Code',
     placeholder: 'Start a Claude Code session…',
   },
   {
     value: `${HERDR_PICK_PREFIX}agy`,
+    agent: 'agy',
     label: 'Antigravity (agy) · Herdr',
     displayName: 'Antigravity (agy)',
     placeholder: 'Start an Antigravity session…',
   },
   {
     value: `${HERDR_PICK_PREFIX}codex`,
+    agent: 'codex',
     label: 'Codex · Herdr',
     displayName: 'Codex',
     placeholder: 'Start a Codex session…',
   },
   {
     value: `${HERDR_PICK_PREFIX}pi`,
+    agent: 'pi',
     label: 'pi · Herdr',
     displayName: 'pi',
     placeholder: 'Start a pi session…',
@@ -301,7 +310,11 @@ export function Home({
     if (!herdrConnected) return projectOpts
     return [
       ...projectOpts,
-      ...HERDR_HOME_TARGETS.map(({ value, label }) => ({ value, label })),
+      ...HERDR_HOME_TARGETS.map(({ value, label, agent }) => ({
+        value,
+        label,
+        icon: <AgentIcon engine={agent} size={13} />,
+      })),
       ...(onNewAgent ? [{ value: NEW_AGENT_PICK, label: 'New agent…' }] : []),
     ]
   }, [snapshot.projects, onNewProject, herdrConnected, onNewAgent])
@@ -563,13 +576,16 @@ export function Home({
                     terminal,
                     herdrSnapshot,
                   )
+                  const rawStatusTitle = terminal.status?.title?.trim() ?? ''
+                  const cleanStatusTitle = rawStatusTitle
+                    ? stripAgentTitlePrefix(rawStatusTitle)
+                    : ''
                   const title =
-                    terminal.status?.msg ||
-                    terminal.status?.title ||
-                    displayTitle
+                    terminal.status?.msg || cleanStatusTitle || displayTitle
+                  const engineTag = herdrEngineTag(terminal)
                   const meta = [
                     displayTitle,
-                    herdrEngineTag(terminal),
+                    agentDisplayName(engineTag),
                     terminal.machine ?? 'Local',
                     isError ? 'Error' : 'Needs input',
                   ]
@@ -586,7 +602,7 @@ export function Home({
                         onClick={() => onOpenAgent?.(terminal.address)}
                       >
                         <span className={styles.agentBadge} aria-hidden="true">
-                          <Terminal size={13} />
+                          <AgentIcon engine={engineTag} size={15} />
                         </span>
                         <span className={styles.what}>
                           <span className={styles.attentionTitle}>{title}</span>
@@ -645,8 +661,9 @@ export function Home({
                       ? new Date(entry.timestampMs).toISOString()
                       : ''
                     const when = stampIso ? formatShortTime(stampIso) : ''
+                    const engineTag = herdrEngineTag(terminal)
                     const meta = [
-                      herdrEngineTag(terminal),
+                      agentDisplayName(engineTag),
                       terminal.machine ?? 'Local',
                       herdrAgentStatusLabel(terminal),
                     ]
@@ -672,6 +689,7 @@ export function Home({
                             ].join(' ')}
                             aria-hidden="true"
                           />
+                          <AgentIcon engine={engineTag} size={14} />
                           <span className={styles.rowBody}>
                             <span className={styles.rowTitle}>
                               {herdrDisplayTitle(terminal, herdrSnapshot)}

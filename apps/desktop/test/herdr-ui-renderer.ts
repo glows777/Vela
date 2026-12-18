@@ -1232,6 +1232,9 @@ export async function verifyHerdrUi(
     await t10Composer.fill('/btw Long running check')
     await t10Composer.press('Enter')
     await sideCard.getByText('Thinking…', { exact: true }).waitFor()
+    expect(
+      await sideCard.locator('[data-thinking-mark="active"]').count(),
+    ).toBeGreaterThan(0)
     await sideCard.getByRole('button', { name: 'Cancel', exact: true }).click()
     await sideCard.getByText('Cancelled.', { exact: true }).waitFor()
     expect(
@@ -1425,7 +1428,8 @@ export async function verifyHerdrUi(
       await page.getByRole('button', { name: 'Bind transcript' }).count(),
     ).toBe(0)
 
-    // 9. Blank GUI-first launch opens directly in GUI chat, shows calm empty state, auto-focuses Composer, and renders optimistic send.
+    // 9. Blank GUI-first launch opens directly in GUI chat, shows calm empty state, auto-focuses Composer,
+    // stays scrollable without top clipping at narrow 800x600 with drawer open, and supports starter pill clicks.
     await agentsSection
       .getByRole('button', { name: 'New agent', exact: true })
       .click()
@@ -1436,9 +1440,17 @@ export async function verifyHerdrUi(
     await page
       .getByRole('heading', { name: 'fresh-chat', exact: true })
       .waitFor()
+    await page.locator('[data-herdr-empty-stage="true"]').waitFor()
     await page
-      .getByText('Start a conversation with Claude…', { exact: true })
+      .getByRole('heading', { name: 'Start with Claude', exact: true })
       .waitFor()
+    expect(
+      await page.locator('header [data-agent-icon="claude"]').count(),
+    ).toBeGreaterThan(0)
+    expect(
+      await agentsSection.locator('[data-agent-icon="claude"]').count(),
+    ).toBeGreaterThan(0)
+    expect(await page.getByText(/\/btw/).count()).toBe(0)
     expect(await page.locator('main [data-terminal-address]').count()).toBe(0)
     const freshComposer = page.getByRole('textbox', {
       name: 'Message fresh-chat',
@@ -1449,9 +1461,44 @@ export async function verifyHerdrUi(
         document.activeElement?.getAttribute('aria-label') ===
         'Message fresh-chat',
     )
-    await freshComposer.fill('Explain the diff')
-    await freshComposer.press('Enter')
-    await page.getByText('Explain the diff', { exact: true }).waitFor()
+
+    // Verify 800x600 narrow viewport with Changes drawer open never clips hero top or wrapped starter pills.
+    await page.setViewportSize({ width: 800, height: 600 })
+    await page.getByRole('button', { name: 'Changes', exact: true }).click()
+    await page.getByRole('complementary', { name: 'Changes drawer' }).waitFor()
+    await settleFrames(page)
+    const emptyNarrowCheck = await page.evaluate(() => {
+      const hero = document.querySelector('[data-herdr-empty-stage="true"]')
+      const stage = hero?.parentElement?.parentElement
+      const pill = [...document.querySelectorAll('main button')].find((b) =>
+        b.textContent?.includes('Summarize this repository'),
+      )
+      if (!hero || !stage || !pill) {
+        return { topClipped: true, pillOverflowY: 999 }
+      }
+      stage.scrollTop = 0
+      const topClipped =
+        hero.getBoundingClientRect().top < stage.getBoundingClientRect().top - 1
+      const pillOverflowY = Math.max(0, pill.scrollHeight - pill.clientHeight)
+      return { topClipped, pillOverflowY }
+    })
+    expect(emptyNarrowCheck).toEqual({ topClipped: false, pillOverflowY: 0 })
+    await page
+      .getByRole('button', { name: 'Close drawer', exact: true })
+      .click()
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await settleFrames(page)
+
+    // Clicking a starter prompt pill sends it directly and docks out of empty launch stage.
+    await page
+      .getByRole('button', { name: 'Review the current git diff', exact: true })
+      .click()
+    await page
+      .getByText('Review the current git diff', { exact: true })
+      .waitFor()
+    expect(await page.locator('[data-herdr-empty-stage="true"]').count()).toBe(
+      0,
+    )
     // Once transcript echoes the user message + reply, optimistic entry clears cleanly (no duplicate user bubble).
     await page.evaluate(() => {
       window.__herdrUiTest?.emitTranscript({
@@ -1467,7 +1514,7 @@ export async function verifyHerdrUi(
             id: 'u1',
             sessionId: 'sess-51',
             role: 'user',
-            text: 'Explain the diff',
+            text: 'Review the current git diff',
             createdAt: '2026-12-17T15:01:00.000Z',
           },
           {
@@ -1484,8 +1531,11 @@ export async function verifyHerdrUi(
     })
     await page.getByText('Here is the summary.', { exact: true }).waitFor()
     expect(
-      await page.getByText('Explain the diff', { exact: true }).count(),
+      await page
+        .getByText('Review the current git diff', { exact: true })
+        .count(),
     ).toBe(1)
+    expect(await freshComposer.isVisible()).toBe(true)
 
     // 10. Launching a pi agent with a first message from Home renders the optimistic bubble immediately in GUI chat.
     await sidebar.getByRole('button', { name: 'Home', exact: true }).click()

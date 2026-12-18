@@ -10,6 +10,7 @@ import type {
   HerdrSnapshot,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
+import { AgentIcon } from '../components/agent-icon.tsx'
 import { Field, Input } from '../components/field.tsx'
 import { errorMessage } from '../errors.ts'
 import { styles as formStyles } from '../frame/new-project-styles.ts'
@@ -142,7 +143,13 @@ export function NewAgentDialog({
           ? `${tpl.name} · ${tpl.description}`
           : `${tpl.name} (template)`,
       }))
-    return [...BUILTIN_AGENTS, ...validTemplates]
+    return [
+      ...BUILTIN_AGENTS.map((item) => ({
+        ...item,
+        icon: <AgentIcon engine={item.value} size={14} />,
+      })),
+      ...validTemplates,
+    ]
   }, [snapshot.templates])
 
   const isLocal = machine === LOCAL_MACHINE_VALUE

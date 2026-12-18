@@ -12,12 +12,16 @@ import type {
   Session,
   SessionInspectionSummary,
 } from '../../shared/bridge.ts'
+import { AgentIcon } from '../components/agent-icon.tsx'
 import { ApprovalCard } from '../components/approval-card.tsx'
 import { Composer } from '../components/composer.tsx'
 import { ComposerControls } from '../components/composer-controls.tsx'
 import { takeSessionFocus } from '../components/composer-drafts.ts'
 import { Conversation } from '../components/conversation.tsx'
-import { LiveStreamTurn } from '../components/live-turn.tsx'
+import {
+  hasLiveTurnIndicator,
+  LiveStreamTurn,
+} from '../components/live-turn.tsx'
 import { MessageView, messageRenderKey } from '../components/message.tsx'
 import { PageError } from '../components/page-error.tsx'
 import { buildDesktopSlashCommands } from '../components/slash-commands.ts'
@@ -48,6 +52,8 @@ import {
 } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
+import { StatusShimmer } from '../ui/status-shimmer.tsx'
+import { ThinkingMark } from '../ui/thinking-mark.tsx'
 import { CheckoutBadge } from './checkout-controls.tsx'
 import { InspectorNavigation } from './inspector-navigation.ts'
 import { currentStage, shouldShowSessionStatusChip } from './progress.ts'
@@ -524,10 +530,13 @@ export function SessionView({
           emptyState ? (
             emptyState
           ) : (
-            <p className={styles.empty}>
-              {emptyCopy ??
-                'Ask Vela anything here. Your conversation stays in this session.'}
-            </p>
+            <div className={styles.empty}>
+              <AgentIcon engine="vela" size={28} />
+              <p className="m-0 max-w-[420px]">
+                {emptyCopy ??
+                  'Ask Vela anything here. Your conversation stays in this session.'}
+              </p>
+            </div>
           )
         ) : (
           messages.map((message) => (
@@ -586,6 +595,18 @@ export function SessionView({
       </Conversation>
       {branching.dialog}
       <div className={styles.composerDock}>
+        {session.state === 'running' &&
+        !stream?.suspended &&
+        !activeApproval &&
+        !hasLiveTurnIndicator(stream) ? (
+          <div className={styles.liveThinkingRow} role="status">
+            <ThinkingMark active size={14} tone="live" />
+            <StatusShimmer
+              label={stage ? `Working · ${stage}` : 'Thinking…'}
+              active
+            />
+          </div>
+        ) : null}
         {edit ? (
           <>
             <Composer

@@ -8,6 +8,7 @@ import {
   normalizeHerdrEngine,
   resolveHerdrDocTitle,
 } from '../../shared/herdr.ts'
+import { stripAgentTitlePrefix } from '../components/agent-icon.tsx'
 
 export const HERDR_DRAWER_MIN_WIDTH = 416
 export const HERDR_DRAWER_NARROW_MIN_WIDTH = 280
@@ -89,6 +90,19 @@ export function pathBasename(rawPath: string): string {
   const normalized = trimmed.replaceAll('\\', '/')
   const idx = normalized.lastIndexOf('/')
   return idx >= 0 ? normalized.slice(idx + 1) : normalized
+}
+
+/** Resolves the normalized engine identifier for a Herdr terminal (or `undefined` if unknown). */
+export function detectHerdrTerminalEngine(
+  terminal: HerdrTerminal,
+): string | undefined {
+  return (
+    normalizeHerdrEngine(terminal.status?.app) ??
+    normalizeHerdrEngine(terminal.engine) ??
+    normalizeHerdrEngine(terminal.foreground?.name) ??
+    normalizeHerdrEngine(terminal.argv[0]) ??
+    undefined
+  )
 }
 
 /** Returns true when the terminal is a plain interactive shell with no detected agent or process. */
@@ -276,11 +290,14 @@ export function herdrTerminalTitle(
     snapshot?.sessionTitles?.[terminal.address]?.trim() ||
     fallbackSessionTitle?.trim()
   if (sessionTitle) return sessionTitle
-  const title = terminal.title.trim()
+  const kind = classifyHerdrTerminal(terminal)
+  const rawTitle = terminal.title.trim()
+  const title =
+    kind === 'agent' && rawTitle ? stripAgentTitlePrefix(rawTitle) : rawTitle
   if (title) return title
   const name = terminal.name?.trim()
   if (name) return name
-  if (classifyHerdrTerminal(terminal) === 'process') {
+  if (kind === 'process') {
     return herdrProcessCommandLabel(terminal)
   }
   const cwdBase = pathBasename(terminal.foreground?.cwd || terminal.cwd)

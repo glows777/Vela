@@ -19,13 +19,17 @@ import type {
   HerdrApprovalSnapshot,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
+import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { styles as cardStyles } from '../components/approval-card-styles.ts'
 import { errorMessage } from '../errors.ts'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { vela } from '../vela.ts'
 import { TerminalPane } from './terminal-pane.tsx'
-import { formatHerdrEngineLabel } from './view-helpers.ts'
+import {
+  detectHerdrTerminalEngine,
+  formatHerdrEngineLabel,
+} from './view-helpers.ts'
 
 export type HerdrApprovalCardProps = {
   terminal: HerdrTerminal
@@ -151,6 +155,7 @@ export function HerdrApprovalCard({
 
   if (!blocked) return null
 
+  const detectedEngine = detectHerdrTerminalEngine(terminal)
   const engineLabel = formatHerdrEngineLabel(terminal)
   const parsed = currentSnapshot?.parsed
 
@@ -168,7 +173,16 @@ export function HerdrApprovalCard({
           {eyebrowForKind(parsed?.kind ?? 'permission')}
         </p>
         <div className={cardStyles.headerMeta}>
-          <span className={cardStyles.toolChip}>{engineLabel}</span>
+          <span
+            className={cn(
+              cardStyles.toolChip,
+              'inline-flex items-center gap-1.5',
+            )}
+            title={engineLabel}
+          >
+            <AgentIcon engine={detectedEngine} size={12} />
+            <span>{agentDisplayName(detectedEngine)}</span>
+          </span>
           <button
             type="button"
             aria-label="Refresh prompt"

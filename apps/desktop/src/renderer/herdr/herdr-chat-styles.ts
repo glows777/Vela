@@ -37,6 +37,10 @@ export const chatStyles = {
   toggleLabel: 'sr-only @[420px]:not-sr-only',
   bannerSlot:
     'flex-none w-full px-[max(24px,calc((100%-var(--vela-chat-max))/2))] pb-2',
+  stageWrap: 'flex flex-1 flex-col min-h-0 min-w-0',
+  stageCentered: 'overflow-y-auto py-6 pb-10',
+  stageInner: 'flex flex-1 flex-col min-h-0 min-w-0',
+  stageInnerCentered: 'my-auto flex-none',
   body: 'flex flex-1 flex-col min-h-0 min-w-0 overflow-hidden',
   loadingBody:
     'flex flex-1 items-center justify-center gap-2 px-5 text-muted text-[length:var(--vela-text-sm)]',
@@ -45,13 +49,11 @@ export const chatStyles = {
     'flex-none w-full px-[max(24px,calc((100%-var(--vela-chat-max))/2))] pb-2',
   liveRow:
     'flex flex-none items-center gap-2 w-full px-[max(24px,calc((100%-var(--vela-chat-max))/2))] pb-1.5 text-muted text-[length:var(--vela-text-xs)]',
-  liveDot:
-    'inline-block size-[6px] flex-none rounded-[var(--vela-radius-round)] bg-live-dot',
   composerDock:
     'flex flex-none flex-col gap-1.5 w-full px-[max(24px,calc((100%-var(--vela-chat-max))/2))] pb-4 pt-1',
   composerInner: 'w-full',
   engineBadge:
-    'block min-w-0 truncate px-2 h-6 leading-6 text-subtle font-mono text-[11px] select-none',
+    'inline-flex items-center gap-1.5 min-w-0 max-w-[260px] px-2 h-6 text-subtle font-mono text-[11px] select-none',
   attachBtn:
     'grid place-items-center size-7 p-0 border-0 rounded-[var(--vela-radius-md)] bg-transparent text-muted hover:bg-menu-hover hover:text-ink',
   pendingRow: 'flex items-center gap-1.5 px-2 text-muted text-[11px]',

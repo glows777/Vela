@@ -8,7 +8,7 @@ export const styles = {
   title:
     'm-0 text-ink text-[length:var(--vela-text-md)] font-bold tracking-[-0.015em] truncate',
   state:
-    'vela-session-state inline-flex items-center gap-[6px] flex-none h-[26px] m-0 py-0 px-[10px] rounded-[var(--vela-radius-pill)] text-[length:var(--vela-text-xs)] font-semibold [&[data-state=running]_svg]:text-mint [&[data-state=queued]_svg]:text-mint [&[data-state=done]_svg]:text-on-nav-selected',
+    'vela-session-state inline-flex items-center gap-[6px] flex-none h-[26px] m-0 py-0 px-[10px] rounded-[var(--vela-radius-pill)] text-[length:var(--vela-text-xs)] font-semibold [&[data-state=running]_[data-thinking-mark]]:text-mint [&[data-state=queued]_svg]:text-mint [&[data-state=done]_svg]:text-on-nav-selected',
   progress: 'font-mono text-[length:var(--vela-text-xs)] truncate',
   right: 'vela-session-right flex items-center flex-none',
   renameForm: 'flex items-center gap-[6px]',
@@ -26,7 +26,9 @@ export const styles = {
   quietState:
     'inline-flex items-center gap-[6px] flex-none min-w-0 max-w-[180px] m-0 text-muted text-[length:var(--vela-text-xs)] data-[failed=true]:text-accent-ink',
   empty:
-    'm-0 text-muted text-[length:var(--vela-text-base)] leading-[var(--vela-leading-body)]',
+    'm-0 my-auto flex flex-col items-center gap-2.5 py-12 text-center text-muted text-[length:var(--vela-text-base)] leading-[var(--vela-leading-body)]',
+  liveThinkingRow:
+    'flex items-center gap-2 px-1 pb-0.5 text-muted text-[length:var(--vela-text-xs)]',
   notice: 'm-0 text-accent-ink text-[length:var(--vela-text-sm)]',
   errorCard:
     'flex flex-none flex-wrap items-start justify-between gap-y-[10px] gap-x-[14px] w-full py-[11px] px-[14px] border border-need-ring border-l-[3px] border-l-accent rounded-inner bg-need-soft',

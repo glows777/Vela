@@ -6,7 +6,7 @@
  * send feedback, and visibility/focus-gated `herdr.seen`.
  */
 
-import { Loader2, Paperclip, X } from 'lucide-react'
+import { Paperclip, X } from 'lucide-react'
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
@@ -23,14 +23,20 @@ import {
   type HerdrSnapshot,
   type HerdrTerminal,
 } from '../../shared/herdr.ts'
+import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { Composer } from '../components/composer.tsx'
 import type { Conversation } from '../components/conversation.tsx'
 import { errorMessage } from '../errors.ts'
 import { ChangesView } from '../session/changes-view.tsx'
 import { cn } from '../ui/cn.ts'
+import { ThinkingMark } from '../ui/thinking-mark.tsx'
 import { vela } from '../vela.ts'
 import { HerdrApprovalCard } from './herdr-approval.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
+import {
+  HerdrEmptyStageHero,
+  HerdrEmptyStarterPills,
+} from './herdr-empty-stage.tsx'
 import {
   appendSideChatQuote,
   HERDR_SIDE_CHAT_SLASH_COMMANDS,
@@ -46,6 +52,7 @@ import {
   HerdrBindBanner,
   HerdrLiveStatusRow,
   HerdrTranscriptBody,
+  herdrAssistantLabel,
   isBindableHerdrTerminal,
   useHerdrTranscript,
   useOptimisticHerdrMessages,
@@ -55,6 +62,7 @@ import { TerminalPane } from './terminal-pane.tsx'
 import {
   clampHerdrDrawerWidth,
   classifyHerdrTerminal,
+  detectHerdrTerminalEngine,
   formatHerdrCwd,
   formatHerdrEngineLabel,
   HERDR_DRAWER_DEFAULT_WIDTH,
@@ -171,6 +179,8 @@ export function HerdrChatView({
   const dragCleanupRef = useRef<(() => void) | undefined>(undefined)
   const seenTurnRef = useRef<string>('')
   const autoFocusedAddressRef = useRef<string>('')
+  const activeAddressRef = useRef(terminal.address)
+  activeAddressRef.current = terminal.address
 
   // Delay `Waiting for idle…` dock hint so fast sends have zero layout shift.
   useEffect(() => {
@@ -217,6 +227,7 @@ export function HerdrChatView({
 
   useEffect(() => {
     return () => {
+      activeAddressRef.current = ''
       dragCleanupRef.current?.()
     }
   }, [])
@@ -464,12 +475,16 @@ export function HerdrChatView({
     snapshot,
     boundTranscript?.sessionTitle,
   )
+  const detectedEngine =
+    effectiveTranscript?.binding.engine ?? detectHerdrTerminalEngine(terminal)
+  const detectedEngineName = agentDisplayName(detectedEngine)
   const cwd = terminal.foreground?.cwd || terminal.cwd
   const branch = terminal.labels['git.branch'] || terminal.labels.branch || ''
   const subtitle = [formatHerdrCwd(cwd), branch].filter(Boolean).join(' · ')
   const engineLabel = boundTranscript?.model
     ? `${formatHerdrEngineLabel(terminal)} · ${boundTranscript.model}`
     : formatHerdrEngineLabel(terminal)
+  const compactModelText = boundTranscript?.model || ''
   const diffRevision = `${terminal.turn}:${terminal.status_ms ?? 0}:${cwd}`
   const resolvedBanner =
     bannerSlot ??
@@ -505,6 +520,35 @@ export function HerdrChatView({
       />
     ) : null
 
+  const isEmptyLaunch = Boolean(
+    isGuiChat &&
+      terminal.state === 'live' &&
+      tier1Content === undefined &&
+      effectiveTranscript &&
+      !effectiveTranscript.hasEarlier &&
+      !effectiveTranscript.error &&
+      effectiveTranscript.messages.length === 0 &&
+      optimistic.messages.length === 0 &&
+      !resolvedApproval &&
+      sideChat.cards.length === 0,
+  )
+  const isStartingLaunch = Boolean(
+    isEmptyLaunch &&
+      effectiveTranscript?.binding.kind === 'pending' &&
+      isWorking,
+  )
+  const handlePickStarter = useCallback(
+    (prompt: string) => {
+      const targetAddress = terminal.address
+      void handleSend(
+        prompt,
+        undefined,
+        () => activeAddressRef.current === targetAddress,
+      )
+    },
+    [terminal.address, handleSend],
+  )
+
   return (
     <div
       ref={shellRef}
@@ -514,6 +558,7 @@ export function HerdrChatView({
       <main className={styles.main} aria-label={title}>
         <HerdrTopbar
           terminal={terminal}
+          engine={detectedEngine}
           title={title}
           subtitle={subtitle}
           cwd={cwd}
@@ -532,103 +577,156 @@ export function HerdrChatView({
           <div className={styles.bannerSlot}>{resolvedBanner}</div>
         ) : null}
 
-        <div className={styles.body}>
-          {tier1Content ? (
-            tier1Content
-          ) : effectiveTranscript ? (
-            <HerdrTranscriptBody
-              terminal={terminal}
-              title={title}
-              state={effectiveTranscript}
-              optimisticMessages={optimistic.messages}
-              loadingEarlier={autoTranscript.loadingEarlier}
-              onLoadEarlier={autoTranscript.loadEarlier}
-              onSelectTerminal={onSelectTerminal}
-              conversationRef={conversationRef}
-            />
-          ) : awaitingTranscript ? (
-            <div className={styles.loadingBody} role="status" aria-busy="true">
-              <Loader2 size={15} className="animate-spin" aria-hidden="true" />
-              <span>Loading transcript…</span>
-            </div>
-          ) : (
-            <div className={styles.tier2Body}>
-              <TerminalPane address={terminal.address} />
-            </div>
+        <div
+          className={cn(
+            styles.stageWrap,
+            isEmptyLaunch && styles.stageCentered,
           )}
-        </div>
+        >
+          <div
+            className={cn(
+              styles.stageInner,
+              isEmptyLaunch && styles.stageInnerCentered,
+            )}
+          >
+            {isEmptyLaunch && effectiveTranscript ? (
+              <HerdrEmptyStageHero
+                terminal={terminal}
+                engine={detectedEngine ?? 'agent'}
+                assistantLabel={herdrAssistantLabel(
+                  effectiveTranscript.binding.engine,
+                )}
+                starting={isStartingLaunch}
+                cwd={cwd}
+                branch={branch}
+              />
+            ) : (
+              <div className={styles.body}>
+                {tier1Content ? (
+                  tier1Content
+                ) : effectiveTranscript ? (
+                  <HerdrTranscriptBody
+                    terminal={terminal}
+                    title={title}
+                    state={effectiveTranscript}
+                    optimisticMessages={optimistic.messages}
+                    loadingEarlier={autoTranscript.loadingEarlier}
+                    onLoadEarlier={autoTranscript.loadEarlier}
+                    onSelectTerminal={onSelectTerminal}
+                    conversationRef={conversationRef}
+                  />
+                ) : awaitingTranscript ? (
+                  <div
+                    className={styles.loadingBody}
+                    role="status"
+                    aria-busy="true"
+                  >
+                    <ThinkingMark active size={15} tone="live" />
+                    <span>Loading transcript…</span>
+                  </div>
+                ) : (
+                  <div className={styles.tier2Body}>
+                    <TerminalPane address={terminal.address} />
+                  </div>
+                )}
+              </div>
+            )}
 
-        {resolvedApproval ? (
-          <div className={styles.approvalSlot}>{resolvedApproval}</div>
-        ) : null}
+            {resolvedApproval ? (
+              <div className={styles.approvalSlot}>{resolvedApproval}</div>
+            ) : null}
 
-        {isGuiChat && isWorking ? (
-          <HerdrLiveStatusRow terminal={terminal} />
-        ) : null}
+            {isGuiChat && isWorking && !isStartingLaunch ? (
+              <HerdrLiveStatusRow terminal={terminal} />
+            ) : null}
 
-        {isGuiChat ? (
-          <div className={styles.composerDock}>
-            <div className={styles.composerInner}>
-              {showWaitingForIdle ? (
-                <div className={styles.pendingRow} role="status">
-                  Waiting for idle…
+            {isGuiChat ? (
+              <div className={styles.composerDock}>
+                <div className={styles.composerInner}>
+                  {showWaitingForIdle ? (
+                    <div className={styles.pendingRow} role="status">
+                      Waiting for idle…
+                    </div>
+                  ) : null}
+                  {notice ? (
+                    <div className={styles.noticeRow} role="alert">
+                      {notice}
+                    </div>
+                  ) : null}
+                  <HerdrSideChatStack
+                    terminalAddress={terminal.address}
+                    onAddToMessage={handleAddSideQuote}
+                  />
+                  <Composer
+                    label={`Message ${title}`}
+                    runningPlaceholder="Queue a follow-up message…"
+                    draftKey={`herdr:${terminal.address}`}
+                    focusSignal={composerFocusSignal}
+                    running={isWorking}
+                    allowAttachments
+                    slashCommands={
+                      supportsSideChat
+                        ? HERDR_SIDE_CHAT_SLASH_COMMANDS
+                        : undefined
+                    }
+                    onConfirm={() => conversationRef.current?.jumpToBottom()}
+                    onSend={handleSend}
+                    onStop={isWorking ? handleStop : undefined}
+                    renderToolbar={({ pickFiles }) => (
+                      <>
+                        <button
+                          type="button"
+                          className={styles.attachBtn}
+                          aria-label="Attach image or file"
+                          title="Attach image or file (max 8 MiB)"
+                          onClick={pickFiles}
+                        >
+                          <Paperclip size={15} aria-hidden="true" />
+                        </button>
+                        {supportsSideChat ? (
+                          <HerdrSideChatButton
+                            terminalAddress={terminal.address}
+                            className={styles.attachBtn}
+                            onFocus={() => setComposerFocusSignal((n) => n + 1)}
+                          />
+                        ) : null}
+                        <span
+                          className={styles.engineBadge}
+                          title={engineLabel}
+                        >
+                          <AgentIcon
+                            engine={detectedEngine}
+                            size={compactModelText ? 13 : 14}
+                          />
+                          {compactModelText ? (
+                            <span className="truncate">{compactModelText}</span>
+                          ) : (
+                            <span className="sr-only">
+                              {detectedEngineName}
+                            </span>
+                          )}
+                        </span>
+                      </>
+                    )}
+                  />
                 </div>
-              ) : null}
-              {notice ? (
+              </div>
+            ) : notice ? (
+              <div className={styles.composerDock}>
                 <div className={styles.noticeRow} role="alert">
                   {notice}
                 </div>
-              ) : null}
-              <HerdrSideChatStack
-                terminalAddress={terminal.address}
-                onAddToMessage={handleAddSideQuote}
+              </div>
+            ) : null}
+
+            {isEmptyLaunch ? (
+              <HerdrEmptyStarterPills
+                disabled={pendingSendCount > 0}
+                onPickStarter={handlePickStarter}
               />
-              <Composer
-                label={`Message ${title}`}
-                runningPlaceholder="Queue a follow-up message…"
-                draftKey={`herdr:${terminal.address}`}
-                focusSignal={composerFocusSignal}
-                running={isWorking}
-                allowAttachments
-                slashCommands={
-                  supportsSideChat ? HERDR_SIDE_CHAT_SLASH_COMMANDS : undefined
-                }
-                onConfirm={() => conversationRef.current?.jumpToBottom()}
-                onSend={handleSend}
-                onStop={isWorking ? handleStop : undefined}
-                renderToolbar={({ pickFiles }) => (
-                  <>
-                    <button
-                      type="button"
-                      className={styles.attachBtn}
-                      aria-label="Attach image or file"
-                      title="Attach image or file (max 8 MiB)"
-                      onClick={pickFiles}
-                    >
-                      <Paperclip size={15} aria-hidden="true" />
-                    </button>
-                    {supportsSideChat ? (
-                      <HerdrSideChatButton
-                        terminalAddress={terminal.address}
-                        className={styles.attachBtn}
-                        onFocus={() => setComposerFocusSignal((n) => n + 1)}
-                      />
-                    ) : null}
-                    <span className={styles.engineBadge} title={engineLabel}>
-                      {engineLabel}
-                    </span>
-                  </>
-                )}
-              />
-            </div>
+            ) : null}
           </div>
-        ) : notice ? (
-          <div className={styles.composerDock}>
-            <div className={styles.noticeRow} role="alert">
-              {notice}
-            </div>
-          </div>
-        ) : null}
+        </div>
       </main>
 
       {effectiveDrawer ? (

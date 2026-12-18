@@ -1,6 +1,13 @@
 import { Check, ChevronsUpDown } from 'lucide-react'
 import { LayoutGroup, motion, useReducedMotion } from 'motion/react'
-import { type KeyboardEvent, type Ref, useId, useRef, useState } from 'react'
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  type Ref,
+  useId,
+  useRef,
+  useState,
+} from 'react'
 import { cn } from './cn.ts'
 import { velaMotion } from './motion.ts'
 import { NavPill } from './nav-pill.tsx'
@@ -17,7 +24,11 @@ const MENU_CLASS =
 const OPTION_CLASS =
   'relative flex min-h-[24px] w-full items-center justify-between gap-[7px] rounded-[7px] border-0 bg-transparent px-[9px] py-[3px] text-left text-[length:var(--vela-text-sm)] whitespace-nowrap text-inherit cursor-default transition-[color] duration-[90ms] ease-vela-out data-[active]:text-on-nav-selected active:text-on-nav-selected [&>svg]:relative [&>svg]:z-[1] [&>svg]:flex-none [&>svg]:text-teal data-[active]:[&>svg]:text-inherit'
 
-export type SelectOption<T extends string> = { value: T; label: string }
+export type SelectOption<T extends string> = {
+  value: T
+  label: string
+  icon?: ReactNode
+}
 
 /** A custom warm macOS pop-up menu backed by the native top-layer popover API. */
 export function Select<T extends string>({
@@ -157,11 +168,21 @@ export function Select<T extends string>({
         onKeyDown={keyDown}
         onBlur={() => menu.current?.hidePopover()}
       >
-        <span className="truncate">
-          {displayPrefix ? (
-            <span className="font-normal text-muted">{displayPrefix} </span>
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          {options[selected]?.icon ? (
+            <span
+              className="inline-flex flex-none items-center"
+              aria-hidden="true"
+            >
+              {options[selected]?.icon}
+            </span>
           ) : null}
-          {displayLabel ?? options[selected]?.label ?? 'Choose…'}
+          <span className="truncate">
+            {displayPrefix ? (
+              <span className="font-normal text-muted">{displayPrefix} </span>
+            ) : null}
+            {displayLabel ?? options[selected]?.label ?? 'Choose…'}
+          </span>
         </span>
         <ChevronsUpDown size={12} aria-hidden="true" />
       </button>
@@ -206,7 +227,17 @@ export function Select<T extends string>({
                   className="bg-nav-selected dark:shadow-[inset_0_0_0_0.5px_rgba(215,246,226,0.14)]"
                 />
               ) : null}
-              <span className="relative z-[1]">{item.label}</span>
+              <span className="relative z-[1] inline-flex min-w-0 items-center gap-1.5">
+                {item.icon ? (
+                  <span
+                    className="inline-flex flex-none items-center"
+                    aria-hidden="true"
+                  >
+                    {item.icon}
+                  </span>
+                ) : null}
+                <span className="truncate">{item.label}</span>
+              </span>
               {index === selected ? (
                 <motion.span
                   aria-hidden="true"

@@ -13,7 +13,10 @@ import { ApprovalCard } from '../components/approval-card.tsx'
 import { Composer } from '../components/composer.tsx'
 import { ComposerControls } from '../components/composer-controls.tsx'
 import { Conversation } from '../components/conversation.tsx'
-import { LiveStreamTurn } from '../components/live-turn.tsx'
+import {
+  hasLiveTurnIndicator,
+  LiveStreamTurn,
+} from '../components/live-turn.tsx'
 import { MessageView, messageRenderKey } from '../components/message.tsx'
 import { PageError } from '../components/page-error.tsx'
 import { buildDesktopSlashCommands } from '../components/slash-commands.ts'
@@ -51,6 +54,8 @@ import {
   watchLarkProject,
 } from '../store.ts'
 import { Button } from '../ui/button.tsx'
+import { StatusShimmer } from '../ui/status-shimmer.tsx'
+import { ThinkingMark } from '../ui/thinking-mark.tsx'
 import { LarkOff } from './lark-off.tsx'
 import * as mainHistory from './previous-main-history.tsx'
 import { styles } from './project-page-styles.ts'
@@ -652,6 +657,18 @@ export function ProjectPage({
                 />
               </Conversation>
               <div className={styles.composerDock}>
+                {groupSession?.state === 'running' &&
+                !groupStream?.suspended &&
+                !groupApproval &&
+                !hasLiveTurnIndicator(groupStream) ? (
+                  <div
+                    className="flex items-center gap-2 px-1 pb-0.5 text-muted text-[length:var(--vela-text-xs)]"
+                    role="status"
+                  >
+                    <ThinkingMark active size={14} tone="live" />
+                    <StatusShimmer label="Thinking…" active />
+                  </div>
+                ) : null}
                 <Composer
                   key={project.id}
                   label="Message Vela in this group"

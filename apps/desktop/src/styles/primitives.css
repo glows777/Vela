@@ -1708,6 +1708,64 @@
     }
   }
 
+  /* 3x3 halftone ink-matrix thinking mark. */
+  .vela-thinking-mark {
+    --vela-thinking-size: 14px;
+    display: inline-grid;
+    flex: none;
+    grid-template-columns: repeat(3, 1fr);
+    gap: calc(var(--vela-thinking-size) * 0.14);
+    width: var(--vela-thinking-size);
+    height: var(--vela-thinking-size);
+    padding: 1px;
+  }
+
+  .vela-thinking-mark > i {
+    display: block;
+    border-radius: var(--vela-radius-round);
+    background: currentColor;
+    opacity: 0.55;
+    transform: scale(0.86);
+  }
+
+  .vela-thinking-mark[data-thinking-mark="active"] > i {
+    opacity: 0.24;
+    transform: scale(0.72);
+    animation: vela-thinking-dot 1.5s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+  }
+
+  .vela-thinking-mark[data-thinking-mark="active"] > i:nth-child(1) {
+    animation-delay: 0ms;
+  }
+
+  .vela-thinking-mark[data-thinking-mark="active"] > i:nth-child(2),
+  .vela-thinking-mark[data-thinking-mark="active"] > i:nth-child(4) {
+    animation-delay: 150ms;
+  }
+
+  .vela-thinking-mark[data-thinking-mark="active"] > i:nth-child(3),
+  .vela-thinking-mark[data-thinking-mark="active"] > i:nth-child(5),
+  .vela-thinking-mark[data-thinking-mark="active"] > i:nth-child(7) {
+    animation-delay: 300ms;
+  }
+
+  .vela-thinking-mark[data-thinking-mark="active"] > i:nth-child(6),
+  .vela-thinking-mark[data-thinking-mark="active"] > i:nth-child(8) {
+    animation-delay: 450ms;
+  }
+
+  .vela-thinking-mark[data-thinking-mark="active"] > i:nth-child(9) {
+    animation-delay: 600ms;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .vela-thinking-mark[data-thinking-mark="active"] > i {
+      opacity: 0.72;
+      transform: scale(0.9);
+      animation: none;
+    }
+  }
+
   /* ThinkingSlider stepped halftone rail. */
   .vela-thinking-slider {
     --vela-slider-edge: 8px;

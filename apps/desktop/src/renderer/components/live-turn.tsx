@@ -1,9 +1,49 @@
 import { useEffect } from 'react'
 import type { LiveStreamState } from '../session/stream-state.ts'
 import { StatusShimmer } from '../ui/status-shimmer.tsx'
+import { ThinkingMark } from '../ui/thinking-mark.tsx'
 import { clearStaleCodeBlockHandoff } from './code-block-state.ts'
 import { AssistantBody } from './message.tsx'
 import { styles } from './message-styles.ts'
+
+/**
+ * Returns true when `LiveStreamTurn` itself is already rendering active live feedback
+ * (initial wait row, active thinking block, running/pending tool card, or actively
+ * streaming trailing reply text). Returns false during inter-step gaps (e.g. after a
+ * tool finishes while waiting for the next model token, or before a stream starts).
+ */
+export function hasLiveTurnIndicator(stream?: LiveStreamState): boolean {
+  if (!stream || stream.suspended) return false
+  const waiting =
+    !stream.thinking.trim() &&
+    !stream.thinkingActive &&
+    !stream.text.trim() &&
+    !stream.tools.length
+  if (waiting || stream.thinkingActive) return true
+  if (
+    stream.tools.some(
+      (tool) => tool.status === 'running' || tool.status === 'pending',
+    )
+  ) {
+    return true
+  }
+  const blocks = stream.blocks
+  if (blocks && blocks.length > 0) {
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      const block = blocks[i]!
+      if (block.type === 'text') {
+        if (block.text.trim()) return true
+        continue
+      }
+      if (block.type === 'thinking') {
+        if (block.text.trim()) return false
+        continue
+      }
+      return false
+    }
+  }
+  return Boolean(stream.text.trim()) && stream.tools.length === 0
+}
 
 export function LiveStreamTurn({
   stream,
@@ -55,6 +95,7 @@ export function LiveStreamTurn({
       ) : null}
       {statusLabel ? (
         <span className={styles.liveTag} role="status">
+          <ThinkingMark active size={14} tone="live" />
           <StatusShimmer label={statusLabel} active />
         </span>
       ) : null}

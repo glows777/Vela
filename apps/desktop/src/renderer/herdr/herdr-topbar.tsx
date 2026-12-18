@@ -14,11 +14,13 @@ import {
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
+import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 import type { HerdrDrawerTab } from './view-helpers.ts'
 
 export function HerdrTopbar({
   terminal,
+  engine,
   title,
   subtitle,
   cwd,
@@ -33,6 +35,7 @@ export function HerdrTopbar({
   onRename,
 }: {
   terminal: HerdrTerminal
+  engine?: string
   title: string
   subtitle: string
   cwd: string
@@ -102,6 +105,13 @@ export function HerdrTopbar({
         ) : null}
         <div className={styles.titleGroup}>
           <div className={styles.titleRow}>
+            {engine ? (
+              <AgentIcon
+                engine={engine}
+                size={16}
+                title={agentDisplayName(engine)}
+              />
+            ) : null}
             <h1
               className={styles.title}
               title={`${title} (double-click to rename)`}

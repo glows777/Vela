@@ -9,10 +9,12 @@ import { velaMotion } from './motion.ts'
 export function StatusShimmer({
   label,
   active,
+  truncate = false,
   className,
 }: {
   label: string
   active: boolean
+  truncate?: boolean
   className?: string
 }) {
   const reduced = useReducedMotion() ?? false
@@ -20,13 +22,17 @@ export function StatusShimmer({
     <span
       className={cn(
         'relative inline-flex items-center align-baseline',
+        truncate && 'min-w-0 max-w-full overflow-hidden',
         className,
       )}
     >
       <AnimatePresence mode="popLayout" initial={false}>
         <motion.span
           key={label}
-          className="vela-shimmer pointer-events-none"
+          className={cn(
+            'vela-shimmer pointer-events-none',
+            truncate && 'block min-w-0 max-w-full truncate',
+          )}
           data-active={active ? 'true' : undefined}
           initial={reduced ? false : { opacity: 0, y: 4, filter: 'blur(2px)' }}
           animate={

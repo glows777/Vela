@@ -7,6 +7,11 @@ import { ChevronRight, Folder, Pin, Plus, Terminal } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ContextMenuItem } from '../../shared/bridge.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import {
+  AgentIcon,
+  agentDisplayName,
+  isKnownAgentIconEngine,
+} from '../components/agent-icon.tsx'
 import { errorMessage } from '../errors.ts'
 import { styles as sidebarStyles } from '../frame/sidebar-styles.ts'
 import { cn } from '../ui/cn.ts'
@@ -249,7 +254,21 @@ export function SidebarAgents({
           {item.pinned ? (
             <Pin size={10} className={styles.pinIcon} aria-label="Pinned" />
           ) : null}
-          <span className={styles.engineTag}>{item.engineTag}</span>
+          {isKnownAgentIconEngine(item.engineTag) ? (
+            <>
+              <AgentIcon
+                engine={item.engineTag}
+                size={13}
+                className={styles.engineIcon}
+                title={agentDisplayName(item.engineTag)}
+              />
+              <span className={sidebarStyles.srOnly}>
+                {agentDisplayName(item.engineTag)}
+              </span>
+            </>
+          ) : (
+            <span className={styles.engineTag}>{item.engineTag}</span>
+          )}
         </button>
       </li>
     )

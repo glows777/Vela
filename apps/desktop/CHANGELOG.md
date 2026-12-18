@@ -9,6 +9,9 @@
 ### Changed
 
 - Unified the Herdr **Agents** sidebar under **Machine → Space / Project**, matching spaceless background agents (`hc run --bg`) by parent/deepest `cwd` into their project space, classifying non-AI foreground processes (`nr`, `python -m …`, `vite`, `cargo`) separately from AI agents with crisp command labels, and nesting per-project processes and shells inside a collapsible **Terminals** sub-group instead of detached global **Background** and **Shells** buckets.
+- Centered empty Herdr conversations (`1A`) around a calm launch hero (brand icon, greeting/starting indicator, folder/branch/machine context pill, centered composer, and starter prompt pills) that docks cleanly once the first message is sent, and vertically centered empty Project threads.
+- Added a unified 3×3 halftone ink-matrix `<ThinkingMark>` (`2A`) across Herdr live status rows (replacing the static dot and adding `StatusShimmer` + `Thinking ·` status verb), Project `LiveStreamTurn`, shared `ThinkingBlock`, composer-top Project thinking gaps, `StateMark` (`running`), and `/btw` Side Chat cards.
+- Bundled offline MIT brand-color SVG agent icons (`4A`: Antigravity, Claude Code, Codex, pi, and Vela) and stripped redundant CLI prefixes (`Antigravity CLI ·`, `Claude Code ·`, `✳ `, etc.) from agent OSC terminal titles: compact surfaces (sidebar rows, topbar, composer chip) show icon-only marks (with model when known) while Home, empty-stage hero, New Agent dialog, approval cards, and `⌘K` show icon + full name.
 
 ### Fixed
 
