@@ -26,8 +26,8 @@ import { stripAgentTitlePrefix } from '../components/agent-icon.tsx'
 import { Conversation } from '../components/conversation.tsx'
 import { MessageView } from '../components/message.tsx'
 import { errorMessage } from '../errors.ts'
+import { resolveHerdrLiveStatus, StatusMark } from '../ui/status-mark.tsx'
 import { StatusShimmer } from '../ui/status-shimmer.tsx'
-import { ThinkingMark } from '../ui/thinking-mark.tsx'
 import { vela } from '../vela.ts'
 import {
   HerdrAttachmentChips,
@@ -631,20 +631,19 @@ export function HerdrLiveStatusRow({ terminal }: { terminal: HerdrTerminal }) {
   }, [startedMs])
 
   const status = terminal.status
-  const recordCount = useMemo(
-    () => Object.keys(terminal.records).length,
-    [terminal.records],
-  )
   if (status?.state !== 'working') return null
 
+  const recordCount = Object.keys(terminal.records).length
   const elapsed = startedMs ? formatElapsed(now - startedMs) : ''
-  const rawMsg = status.msg?.trim() ?? ''
   const rawTitle = status.title ? stripAgentTitlePrefix(status.title) : ''
-  const liveLabel =
-    rawMsg || (rawTitle ? `Thinking · ${rawTitle}` : 'Thinking…')
+  const { state: markState, label: liveLabel } = resolveHerdrLiveStatus(
+    status,
+    recordCount,
+    rawTitle,
+  )
   return (
     <div className={chatStyles.liveRow} role="status">
-      <ThinkingMark active size={14} tone="live" />
+      <StatusMark state={markState} size={14} />
       <StatusShimmer label={liveLabel} active truncate />
       {status.progress != null ? (
         <span className="font-mono tabular-nums">{status.progress}%</span>

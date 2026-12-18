@@ -97,3 +97,8 @@ test('Herdr Agents sidebar, unified Home inbox, NewAgentDialog, palette, and Her
   const { verifyHerdrUi } = await import('./herdr-ui-renderer.ts')
   await verifyHerdrUi(page, initialSettings, openRenderer)
 }, 40_000)
+
+test('Pack A StatusMark 6-state taxonomy, right drawer wide drag/maximize/scroll/⌘J tabs, and sidebar resize work end to end', async () => {
+  const { verifyMotionAndResize } = await import('./motion-resize-renderer.ts')
+  await verifyMotionAndResize(page, initialSettings, openRenderer)
+}, 40_000)

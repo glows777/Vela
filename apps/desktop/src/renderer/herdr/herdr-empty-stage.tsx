@@ -6,8 +6,8 @@
 
 import type { HerdrTerminal } from '../../shared/herdr.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
+import { StatusMark } from '../ui/status-mark.tsx'
 import { StatusShimmer } from '../ui/status-shimmer.tsx'
-import { ThinkingMark } from '../ui/thinking-mark.tsx'
 import { formatHerdrCwd } from './view-helpers.ts'
 
 const STARTER_PROMPTS: readonly string[] = [
@@ -48,7 +48,7 @@ export function HerdrEmptyStageHero({
       <h2 className="m-0 flex items-center justify-center gap-2 text-[21px] font-bold tracking-[-0.025em] leading-[1.22] text-ink text-balance">
         {starting ? (
           <>
-            <ThinkingMark active size={16} tone="live" />
+            <StatusMark state="thinking" size={16} tone="live" />
             <StatusShimmer label={`Starting ${assistantLabel}…`} active />
           </>
         ) : (

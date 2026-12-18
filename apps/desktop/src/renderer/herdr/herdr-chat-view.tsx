@@ -26,7 +26,7 @@ import { Composer } from '../components/composer.tsx'
 import type { Conversation } from '../components/conversation.tsx'
 import { errorMessage } from '../errors.ts'
 import { cn } from '../ui/cn.ts'
-import { ThinkingMark } from '../ui/thinking-mark.tsx'
+import { StatusMark } from '../ui/status-mark.tsx'
 import { vela } from '../vela.ts'
 import { HerdrApprovalCard } from './herdr-approval.tsx'
 import { isImageAttachmentName } from './herdr-attachment-chips.tsx'
@@ -34,6 +34,7 @@ import { HerdrBindBanner } from './herdr-bind-banner.tsx'
 import { HerdrChatDrawer } from './herdr-chat-drawer.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 import { HerdrContextRing } from './herdr-context-ring.tsx'
+import { useHerdrDrawerController } from './herdr-drawer-terminal-tabs.tsx'
 import {
   HerdrEmptyStageHero,
   HerdrEmptyStarterPills,
@@ -208,10 +209,15 @@ export function HerdrChatView({
     }
   }, [activeStartup, startupState, onStartupComplete])
 
-  const [drawer, setDrawer] = useState<HerdrDrawerTab | null>(initialDrawer)
-  const [terminalDrawerAutoFocus, setTerminalDrawerAutoFocus] = useState(
-    initialDrawer === 'terminal',
-  )
+  const drawerCtrl = useHerdrDrawerController({
+    terminal,
+    snapshot,
+    initialDrawer,
+    isGuiChat,
+    awaitingTranscript,
+    startupActive: Boolean(startupState),
+    isMac,
+  })
   const [pendingSendCount, setPendingSendCount] = useState(0)
   const [renameOpen, setRenameOpen] = useState(false)
   const [notice, setNotice] = useState<string | null>(initialNotice)
@@ -220,8 +226,6 @@ export function HerdrChatView({
 
   if (trackedAddress !== terminal.address) {
     setTrackedAddress(terminal.address)
-    setDrawer(initialDrawer)
-    setTerminalDrawerAutoFocus(initialDrawer === 'terminal')
     setNotice(initialNotice)
     setPendingSendCount(0)
     setRenameOpen(false)
@@ -240,10 +244,7 @@ export function HerdrChatView({
   const activeAddressRef = useRef(terminal.address)
   activeAddressRef.current = terminal.address
 
-  const effectiveDrawer: HerdrDrawerTab | null =
-    drawer === 'terminal' && !isGuiChat && !awaitingTranscript && !startupState
-      ? null
-      : drawer
+  const effectiveDrawer = drawerCtrl.effectiveDrawer
 
   useEffect(() => {
     if (
@@ -306,21 +307,7 @@ export function HerdrChatView({
     }
   }, [terminal.address, terminal.turn])
 
-  const toggleDrawer = (tab: HerdrDrawerTab) => {
-    setTerminalDrawerAutoFocus(false)
-    setDrawer((current) => (current === tab ? null : tab))
-  }
-
-  const closeDrawer = () => {
-    setTerminalDrawerAutoFocus(false)
-    setDrawer(null)
-  }
-
-  const openInteractiveTerminalDrawer = useCallback(() => {
-    setTerminalDrawerAutoFocus(true)
-    setDrawer('terminal')
-  }, [])
-
+  const openInteractiveTerminalDrawer = drawerCtrl.openInteractiveTerminal
   const handleOpenInHerdr = async () => {
     setNotice(null)
     try {
@@ -533,7 +520,10 @@ export function HerdrChatView({
       className={styles.shell}
       data-herdr-terminal={terminal.address}
     >
-      <main className={styles.main} aria-label={title}>
+      <main
+        className={cn(styles.main, drawerCtrl.isMaximized && 'hidden')}
+        aria-label={title}
+      >
         <HerdrTopbar
           terminal={terminal}
           engine={detectedEngine}
@@ -548,7 +538,7 @@ export function HerdrChatView({
           tabPanes={tabPanes}
           onSelectTerminal={onSelectTerminal}
           onToggleSidebar={onToggleSidebar}
-          onToggleDrawer={toggleDrawer}
+          onToggleDrawer={drawerCtrl.toggleDrawer}
           onOpenInHerdr={() => void handleOpenInHerdr()}
           onRename={() => setRenameOpen(true)}
         />
@@ -610,7 +600,7 @@ export function HerdrChatView({
                     role="status"
                     aria-busy="true"
                   >
-                    <ThinkingMark active size={15} tone="live" />
+                    <StatusMark state="loading" size={15} />
                     <span>Loading transcript…</span>
                   </div>
                 ) : (
@@ -727,13 +717,13 @@ export function HerdrChatView({
       </main>
 
       <HerdrChatDrawer
-        drawer={effectiveDrawer}
-        terminalAddress={terminal.address}
+        controller={drawerCtrl}
+        sidebarCollapsed={sidebarCollapsed}
+        isMac={isMac}
+        terminal={terminal}
         diffRevision={diffRevision}
         loadDiff={loadDiff}
-        terminalAutoFocus={terminalDrawerAutoFocus}
         shellRef={shellRef}
-        onClose={closeDrawer}
       />
 
       <RenameAgentDialog

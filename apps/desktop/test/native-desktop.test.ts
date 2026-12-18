@@ -1508,18 +1508,22 @@ test('hasLiveTurnIndicator suppresses composer-top thinking during active text/t
       blocks: [{ type: 'tool', id: 't1' }],
     }),
   ).toBe(true)
-  // StateMark running and ThinkingBlock settled render the expected ThinkingMark states.
-  expect(
-    renderToStaticMarkup(createElement(StateMark, { state: 'running' })),
-  ).toContain('data-thinking-mark="active"')
-  expect(
-    renderToStaticMarkup(
-      createElement(ThinkingBlock, {
-        text: 'Completed reasoning',
-        active: false,
-        sessionId: 's-settled',
-        blockId: 'm-settled',
-      }),
-    ),
-  ).toContain('data-thinking-mark="settled"')
+  // StateMark running renders working arc (NOT 3x3 ThinkingMark) and collapsed ThinkingBlock renders static thought spark.
+  const runningMarkHtml = renderToStaticMarkup(
+    createElement(StateMark, { state: 'running' }),
+  )
+  expect(runningMarkHtml).toContain('data-status-mark="working"')
+  expect(runningMarkHtml).not.toContain('data-thinking-mark')
+
+  const settledThoughtHtml = renderToStaticMarkup(
+    createElement(ThinkingBlock, {
+      text: 'Completed reasoning',
+      active: false,
+      sessionId: 's-settled',
+      blockId: 'm-settled',
+    }),
+  )
+  expect(settledThoughtHtml).toContain('data-status-mark="thought"')
+  expect(settledThoughtHtml).not.toContain('data-thinking-mark')
+  expect(settledThoughtHtml).not.toContain('vela-thinking-mark')
 })

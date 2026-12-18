@@ -3,6 +3,14 @@ import type { View } from './view-history.ts'
 
 export const LAST_VIEW_STORAGE_KEY = 'vela:last-view'
 export const COMPOSER_DRAFTS_STORAGE_KEY = 'vela:composer-drafts'
+export const SIDEBAR_WIDTH_STORAGE_KEY = 'vela:sidebar-width'
+
+export const SIDEBAR_MIN_WIDTH = 180
+export const SIDEBAR_DEFAULT_WIDTH = 240
+export const SIDEBAR_NARROW_DEFAULT_WIDTH = 220
+export const SIDEBAR_MAX_WIDTH = 420
+const SIDEBAR_NARROW_BREAKPOINT = 900
+const SIDEBAR_MIN_MAIN_WIDTH = 520
 
 const MAX_PERSISTED_DRAFTS = 50
 const MAX_DRAFT_CHARS = 32_768
@@ -203,6 +211,91 @@ export function savePersistedDrafts(drafts: ReadonlyMap<string, string>): void {
       COMPOSER_DRAFTS_STORAGE_KEY,
       JSON.stringify(Object.fromEntries(entries)),
     )
+  } catch {
+    // Ignore storage quota or security errors safely.
+  }
+}
+
+/** Returns the default unresized sidebar width (`240px` desktop, `220px` at `<= 900px`). */
+export function defaultSidebarWidth(viewportWidth?: number): number {
+  if (
+    typeof viewportWidth === 'number' &&
+    Number.isFinite(viewportWidth) &&
+    viewportWidth > 0 &&
+    viewportWidth <= SIDEBAR_NARROW_BREAKPOINT
+  ) {
+    return SIDEBAR_NARROW_DEFAULT_WIDTH
+  }
+  return SIDEBAR_DEFAULT_WIDTH
+}
+
+/** Returns the maximum allowed sidebar width for the given viewport width. */
+export function maxSidebarWidth(viewportWidth?: number): number {
+  if (
+    typeof viewportWidth === 'number' &&
+    Number.isFinite(viewportWidth) &&
+    viewportWidth > 0 &&
+    viewportWidth <= SIDEBAR_NARROW_BREAKPOINT
+  ) {
+    return Math.max(
+      SIDEBAR_MIN_WIDTH,
+      Math.min(
+        SIDEBAR_MAX_WIDTH,
+        Math.floor(viewportWidth - SIDEBAR_MIN_MAIN_WIDTH),
+      ),
+    )
+  }
+  return SIDEBAR_MAX_WIDTH
+}
+
+/** Clamps a user-resized left sidebar width into `[180, 420]` (or narrower on `<= 900px` viewports). */
+export function clampSidebarWidth(
+  width: number,
+  viewportWidth?: number,
+): number {
+  const finite = Number.isFinite(width)
+    ? Math.round(width)
+    : defaultSidebarWidth(viewportWidth)
+  const upper = maxSidebarWidth(viewportWidth)
+  return Math.max(SIDEBAR_MIN_WIDTH, Math.min(finite, upper))
+}
+
+/** Loads the persisted left sidebar width override, or `null` when using the `240px` default. */
+export function loadSidebarWidth(): number | null {
+  const storage = getStorage()
+  if (!storage) return null
+  let raw: string | null
+  try {
+    raw = storage.getItem(SIDEBAR_WIDTH_STORAGE_KEY)
+  } catch {
+    return null
+  }
+  if (!raw) return null
+  const parsed = Number.parseInt(raw, 10)
+  if (
+    !Number.isFinite(parsed) ||
+    parsed < SIDEBAR_MIN_WIDTH ||
+    parsed > SIDEBAR_MAX_WIDTH
+  ) {
+    safeRemove(storage, SIDEBAR_WIDTH_STORAGE_KEY)
+    return null
+  }
+  return parsed
+}
+
+/** Persists a custom left sidebar width, or clears it back to the `240px` default when `null`. */
+export function saveSidebarWidth(width: number | null): void {
+  const storage = getStorage()
+  if (!storage) return
+  try {
+    if (width === null) {
+      storage.removeItem(SIDEBAR_WIDTH_STORAGE_KEY)
+    } else if (Number.isFinite(width)) {
+      storage.setItem(
+        SIDEBAR_WIDTH_STORAGE_KEY,
+        String(clampSidebarWidth(width)),
+      )
+    }
   } catch {
     // Ignore storage quota or security errors safely.
   }

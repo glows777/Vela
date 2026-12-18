@@ -70,6 +70,18 @@
   }
 }
 
+@keyframes vela-blocked-ring {
+  0%,
+  100% {
+    opacity: 0.72;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 0.24;
+    transform: scale(1.16);
+  }
+}
+
 @keyframes vela-thinking-dot {
   0%,
   100% {

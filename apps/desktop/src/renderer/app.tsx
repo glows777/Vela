@@ -19,7 +19,7 @@ import {
   resolveInspectableSession,
   useProjectPanel,
 } from './frame/project-panel.ts'
-import { Sidebar } from './frame/sidebar.tsx'
+import { Sidebar, useSidebarWidth } from './frame/sidebar.tsx'
 import { useAppShortcuts } from './frame/use-app-shortcuts.ts'
 import { useViewFade } from './frame/use-view-fade.ts'
 import {
@@ -82,6 +82,7 @@ export function App({ resume }: { resume?: Resume }) {
   }>()
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const sidebarResize = useSidebarWidth()
   const [focusSignal, setFocusSignal] = useState(0)
   const [initialNav] = useState(() => resolveInitialNavigation(resume))
   const [panel, setPanel] = useState<Panel>(initialNav.panel)
@@ -588,7 +589,9 @@ export function App({ resume }: { resume?: Resume }) {
     <div
       ref={appRef}
       className={styles.app}
+      style={sidebarResize.appStyle}
       data-sidebar-collapsed={sidebarCollapsed ? 'true' : undefined}
+      data-sidebar-resizing={sidebarResize.resizing ? 'true' : undefined}
     >
       <CheckoutConfirmationHost />
       <Sidebar
@@ -598,6 +601,11 @@ export function App({ resume }: { resume?: Resume }) {
         needsCount={allNeeds.length + herdrNeeds.length}
         current={sidebarCurrent}
         collapsed={sidebarCollapsed}
+        sidebarWidth={sidebarResize.effectiveWidth}
+        viewportWidth={sidebarResize.viewportWidth}
+        resizing={sidebarResize.resizing}
+        onResizeWidth={sidebarResize.onResizeWidth}
+        onResizingChange={sidebarResize.onResizingChange}
         sidebarShortcut={`${mod}\\`}
         onToggleCollapse={toggleSidebar}
         onHome={() => navigate({ name: 'home' })}

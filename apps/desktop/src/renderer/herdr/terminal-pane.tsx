@@ -84,6 +84,7 @@ export function TerminalPane({
   autoFocus = false,
   className,
 }: TerminalPaneProps) {
+  const viewportWrapRef = useRef<HTMLDivElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const termRef = useRef<Terminal | null>(null)
   const fitRef = useRef<FitAddon | null>(null)
@@ -96,6 +97,7 @@ export function TerminalPane({
 
   autoFocusRef.current = Boolean(autoFocus)
 
+  const [engaged, setEngaged] = useState(Boolean(autoFocus))
   const [status, setStatus] = useState<AttachStatus>('connecting')
   const [statusDetail, setStatusDetail] = useState<string>('')
   const [reconnectSeq, setReconnectSeq] = useState(0)
@@ -132,6 +134,10 @@ export function TerminalPane({
     const handle = handleRef.current
     const wasEngaged = engagedRef.current
     engagedRef.current = true
+    setEngaged(true)
+    if (viewportWrapRef.current) {
+      viewportWrapRef.current.scrollLeft = 0
+    }
     if (term && fitAddon) {
       const rect = containerRef.current?.getBoundingClientRect()
       if (!rect || (rect.width >= 24 && rect.height >= 24)) {
@@ -238,6 +244,10 @@ export function TerminalPane({
           // Return false so Electron/Chromium fires the native paste event into xterm's textarea.
           return false
         }
+        if (key === 'j' && !ev.shiftKey) {
+          // Let ⌘J bubble to HerdrChatView so it cleanly closes the Terminal drawer.
+          return false
+        }
       }
       return true
     })
@@ -253,6 +263,7 @@ export function TerminalPane({
     }
     const onBlur = () => {
       engagedRef.current = false
+      setEngaged(false)
       handleRef.current?.focus(false)
     }
     textarea?.addEventListener('focus', onFocus)
@@ -295,6 +306,7 @@ export function TerminalPane({
 
     const shouldAutoFocus = autoFocusRef.current && reconnectSeq === 0
     engagedRef.current = shouldAutoFocus
+    setEngaged(shouldAutoFocus)
     ptySizeRef.current = null
     setStatus('connecting')
     setStatusDetail('')
@@ -376,6 +388,7 @@ export function TerminalPane({
           setStatusDetail('')
           if (shouldAutoFocus || engagedRef.current) {
             engagedRef.current = true
+            setEngaged(true)
             term.focus()
             if (
               term.cols > 0 &&
@@ -454,6 +467,7 @@ export function TerminalPane({
   return (
     <div
       className={cn(styles.root, compact && styles.rootCompact, className)}
+      data-terminal-pane="true"
       data-terminal-address={address}
       data-terminal-status={status}
     >
@@ -476,11 +490,24 @@ export function TerminalPane({
         </div>
       ) : null}
       <div
+        ref={viewportWrapRef}
         role="application"
         aria-label="Terminal"
         tabIndex={-1}
-        className={styles.viewportWrap}
-        onPointerDown={() => {
+        className={cn(
+          styles.viewportWrap,
+          !engaged && styles.viewportWrapScrollable,
+        )}
+        data-terminal-engaged={engaged ? 'true' : 'false'}
+        onPointerDown={(event) => {
+          const wrap = event.currentTarget
+          const rect = wrap.getBoundingClientRect()
+          if (
+            event.clientY > rect.top + wrap.clientHeight ||
+            event.clientX > rect.left + wrap.clientWidth
+          ) {
+            return
+          }
           engage()
           termRef.current?.focus()
         }}

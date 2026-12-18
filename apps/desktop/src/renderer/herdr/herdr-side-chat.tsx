@@ -25,8 +25,8 @@ import type { SlashCommandItem } from '../components/slash-commands.ts'
 import { ReplyText } from '../components/streaming-markdown.tsx'
 import { cn } from '../ui/cn.ts'
 import { CopyIcon } from '../ui/copy-icon.tsx'
+import { StatusMark } from '../ui/status-mark.tsx'
 import { StatusShimmer } from '../ui/status-shimmer.tsx'
-import { ThinkingMark } from '../ui/thinking-mark.tsx'
 import { vela } from '../vela.ts'
 import {
   askNewSideQuestion,
@@ -362,7 +362,7 @@ function HerdrSideChatCard({
             <p className={styles.question}>{latest.question}</p>
             {latest.status === 'asking' ? (
               <div className={styles.askingRow} role="status" aria-busy="true">
-                <ThinkingMark active size={13} tone="teal" />
+                <StatusMark state="thinking" size={13} tone="teal" />
                 <StatusShimmer label="Thinking…" active />
               </div>
             ) : latest.status === 'answered' ? (
@@ -473,7 +473,7 @@ export function HerdrSideChatStack({
                 onClick={() => toggleFold(card.id)}
               >
                 {asking ? (
-                  <ThinkingMark active size={11} tone="teal" />
+                  <StatusMark state="thinking" size={11} tone="teal" />
                 ) : (
                   <CornerDownRight
                     size={11}

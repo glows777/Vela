@@ -1,6 +1,8 @@
 export const styles = {
   sidebar:
     'vela-sidebar relative z-[2] flex min-w-0 min-h-0 bg-canvas text-ink',
+  resizer: 'vela-sidebar-resizer app-no-drag',
+  resizerDragging: 'vela-sidebar-resizer-dragging',
   // Use an arbitrary box-shadow property rather than shadow-sidebar so computed boxShadow
   // matches tokens.json verbatim (including `none` in high-contrast) without TW4's empty slots.
   panel:

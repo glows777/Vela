@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import type { LiveStreamState } from '../session/stream-state.ts'
+import { StatusMark } from '../ui/status-mark.tsx'
 import { StatusShimmer } from '../ui/status-shimmer.tsx'
-import { ThinkingMark } from '../ui/thinking-mark.tsx'
 import { clearStaleCodeBlockHandoff } from './code-block-state.ts'
 import { AssistantBody } from './message.tsx'
 import { styles } from './message-styles.ts'
@@ -95,7 +95,7 @@ export function LiveStreamTurn({
       ) : null}
       {statusLabel ? (
         <span className={styles.liveTag} role="status">
-          <ThinkingMark active size={14} tone="live" />
+          <StatusMark state="thinking" size={14} tone="live" />
           <StatusShimmer label={statusLabel} active />
         </span>
       ) : null}
