@@ -18,6 +18,7 @@ import {
   type HerdrInterruptResult,
   type HerdrKeysResult,
   type HerdrMachine,
+  type HerdrMachineAddInput,
   type HerdrPutResult,
   type HerdrReadResult,
   type HerdrRunInput,
@@ -52,12 +53,19 @@ import {
   parseHerdrAppDoc,
 } from './model.ts'
 import { isHerdrAppAvailable } from './open-herdr.ts'
-import { classifySocketError, resolveHerdrSocket } from './socket.ts'
+import {
+  classifySocketError,
+  type HerdrSocketResolution,
+  resetLoginShellHerdrEnvCache,
+  resolveHerdrSocket,
+  resolveHerdrSocketAsync,
+} from './socket.ts'
 import { HcReplyError, HerdrTransport } from './transport.ts'
 
 export { HcReplyError }
 
 const DEFAULT_RPC_TIMEOUT_MS = 15_000
+const MACHINE_ADD_TIMEOUT_MS = 60_000
 const DEFAULT_HELLO_TIMEOUT_MS = 10_000
 /** Core emits heartbeats every 15s when idle; 45s tolerates scheduling jitter. */
 const DEFAULT_HEARTBEAT_TIMEOUT_MS = 45_000
@@ -113,6 +121,7 @@ export class HerdrClient {
   private heartbeatTimer: ReturnType<typeof setTimeout> | undefined
   private started = false
   private stopped = true
+  private connectGen = 0
   private attempt = 0
   private lastSeq = -1
   private metadataGen = 0
@@ -149,6 +158,7 @@ export class HerdrClient {
       return
     }
     this.stopped = true
+    this.connectGen += 1
     this.clearTimers()
     const current = this.transport
     this.transport = null
@@ -160,6 +170,7 @@ export class HerdrClient {
   }
 
   reconnect(): void {
+    resetLoginShellHerdrEnvCache()
     this.herdrAppAvailable = isHerdrAppAvailable({
       home: this.options.home,
       env: this.options.env,
@@ -294,6 +305,78 @@ export class HerdrClient {
     return normalized
   }
 
+  async machineAdd(input: HerdrMachineAddInput): Promise<HerdrMachine> {
+    const transport = this.requireTransport()
+    const params: Record<string, unknown> = {}
+    if (input.target !== undefined) params.target = input.target
+    if (input.via !== undefined) params.via = input.via
+    if (input.name !== undefined) params.name = input.name
+    if (input.session !== undefined) params.session = input.session
+    if (input.temporary !== undefined) params.temporary = input.temporary
+    const result = await transport.call<unknown>(
+      'machine.add',
+      params,
+      Math.max(this.rpcTimeoutMs, MACHINE_ADD_TIMEOUT_MS),
+    )
+    const normalized = normalizeMachine(result, 'connected')
+    if (!normalized) {
+      throw new Error('herdr-core machine.add returned an invalid machine')
+    }
+    if (this.transport === transport) {
+      await this.refreshMetadata(transport)
+      const refreshed = this.machines.find((m) => m.name === normalized.name)
+      if (refreshed) return refreshed
+      this.machines = [
+        ...this.machines.filter((m) => m.name !== normalized.name),
+        normalized,
+      ]
+      this.emitSnapshot()
+    }
+    return normalized
+  }
+
+  async machineRename(machine: string, newName: string): Promise<HerdrMachine> {
+    const transport = this.requireTransport()
+    const result = await transport.call<unknown>('machine.rename', {
+      machine,
+      new_name: newName,
+    })
+    const prev = this.machines.find((m) => m.name === machine)
+    const normalized = normalizeMachine(result, prev?.state ?? 'connected')
+    if (!normalized) {
+      throw new Error('herdr-core machine.rename returned an invalid machine')
+    }
+    if (this.transport === transport) {
+      await this.refreshMetadata(transport)
+      const refreshed = this.machines.find((m) => m.name === normalized.name)
+      if (refreshed) return refreshed
+      this.machines = [
+        ...this.machines.filter(
+          (m) => m.name !== machine && m.name !== normalized.name,
+        ),
+        normalized,
+      ]
+      this.emitSnapshot()
+    }
+    return normalized
+  }
+
+  async machineRm(machine: string): Promise<void> {
+    const transport = this.requireTransport()
+    await transport.call('machine.rm', { machine })
+    if (this.transport === transport) {
+      this.machines = this.machines.filter((m) => m.name !== machine)
+      if (machine in this.docs) {
+        const nextDocs = { ...this.docs }
+        delete nextDocs[machine]
+        this.docs = nextDocs
+        this.appliedDocGen.delete(machine)
+      }
+      this.emitSnapshot()
+      await this.refreshMetadata(transport)
+    }
+  }
+
   attach(
     opts: HerdrAttachOptions,
     handlers: HerdrAttachHandlers,
@@ -314,10 +397,32 @@ export class HerdrClient {
 
   private connect(): void {
     if (this.stopped) return
-    const resolution = this.options.socketPath
-      ? ({ kind: 'socket', path: this.options.socketPath } as const)
-      : resolveHerdrSocket({ env: this.options.env, home: this.options.home })
+    const gen = ++this.connectGen
+    if (this.options.socketPath) {
+      this.openResolvedSocket({
+        kind: 'socket',
+        path: this.options.socketPath,
+        session: 'default',
+        source: 'vela-env',
+      })
+      return
+    }
+    if (this.options.env !== undefined) {
+      this.openResolvedSocket(
+        resolveHerdrSocket({ env: this.options.env, home: this.options.home }),
+      )
+      return
+    }
+    void resolveHerdrSocketAsync({ home: this.options.home }).then(
+      (resolution) => {
+        if (this.stopped || this.connectGen !== gen) return
+        this.openResolvedSocket(resolution)
+      },
+    )
+  }
 
+  private openResolvedSocket(resolution: HerdrSocketResolution): void {
+    if (this.stopped) return
     if (resolution.kind === 'disabled') {
       this.socketPath = null
       this.connection = 'disabled'
@@ -488,7 +593,7 @@ export class HerdrClient {
       Array.isArray(machinesRes.value?.machines)
     ) {
       this.machines = machinesRes.value.machines
-        .map(normalizeMachine)
+        .map((entry) => normalizeMachine(entry))
         .filter((m): m is HerdrMachine => m !== null)
     }
     if (

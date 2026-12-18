@@ -133,6 +133,15 @@ export function HerdrTopbar({
             >
               <Pencil size={12} aria-hidden="true" />
             </button>
+            {terminal.state !== 'live' ? (
+              <span
+                className={styles.machinePill}
+                data-herdr-finished-badge="true"
+                title="Terminal has finished"
+              >
+                Finished
+              </span>
+            ) : null}
             {terminal.machine !== null ? (
               <span
                 className={styles.machinePill}
@@ -229,7 +238,7 @@ export function HerdrTopbar({
           <GitCompareArrows size={14} aria-hidden="true" />
           <span className={styles.toggleLabel}>Changes</span>
         </button>
-        {isGuiChat ? (
+        {isGuiChat && terminal.state === 'live' ? (
           <button
             type="button"
             className={styles.toggleBtn}

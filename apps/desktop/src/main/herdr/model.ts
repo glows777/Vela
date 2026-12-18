@@ -181,30 +181,44 @@ export function normalizeTerminal(value: unknown): HerdrTerminal | null {
   }
 }
 
-export function normalizeMachine(value: unknown): HerdrMachine | null {
+export function normalizeMachine(
+  value: unknown,
+  fallbackState?: string,
+): HerdrMachine | null {
   if (
     !isRecord(value) ||
     typeof value.name !== 'string' ||
     typeof value.target !== 'string' ||
     typeof value.id !== 'string' ||
     typeof value.host !== 'string' ||
-    typeof value.version !== 'string' ||
-    typeof value.state !== 'string'
+    typeof value.version !== 'string'
   ) {
     return null
   }
+  const state =
+    typeof value.state === 'string' ? value.state : (fallbackState ?? null)
+  if (state === null) return null
+  const keepsRunning =
+    typeof value.keeps_running_after_logout === 'boolean'
+      ? value.keeps_running_after_logout
+      : null
+  const lingerUser = stringOrNull(value.logout_linger_user)
   return {
     name: value.name,
     target: value.target,
     id: value.id,
     host: value.host,
     version: value.version,
-    state: value.state,
+    state,
     session: stringOrNull(value.session),
     temporary: value.temporary === true,
     via: value.via === true,
     since_ms: numberOrNull(value.since_ms),
     why: stringOrNull(value.why),
+    ...(keepsRunning !== null
+      ? { keeps_running_after_logout: keepsRunning }
+      : {}),
+    ...(lingerUser !== null ? { logout_linger_user: lingerUser } : {}),
   }
 }
 

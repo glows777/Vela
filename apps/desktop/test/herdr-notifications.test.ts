@@ -3,9 +3,15 @@ import {
   HerdrNotificationController,
   type HerdrNotificationPayload,
   isHerdrAppFrontmost,
+  isHerdrTerminalMuted,
   parseLsAppInfoName,
+  resolveHerdrTerminalSpaceKeys,
 } from '../src/main/herdr/notifications.ts'
-import type { HerdrSnapshot, HerdrTerminal } from '../src/shared/herdr.ts'
+import type {
+  HerdrSettings,
+  HerdrSnapshot,
+  HerdrTerminal,
+} from '../src/shared/herdr.ts'
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
   return {
@@ -321,5 +327,299 @@ describe('HerdrNotificationController', () => {
     await Bun.sleep(10)
     expect(envShown).toEqual([])
     suppressed.dispose()
+  })
+
+  test('notifies on live working -> done/idle transitions and honors notifyOnTurnComplete + per-terminal/per-space mutes', async () => {
+    const shown: HerdrNotificationPayload[] = []
+    let settings: HerdrSettings = {
+      suppressWhenHerdrFrontmost: true,
+      bypassPermissionsByDefault: true,
+      notifyOnTurnComplete: true,
+      mutedTerminals: [],
+      mutedSpaces: [],
+    }
+    const docSnapshot = (terminals: HerdrTerminal[]): HerdrSnapshot => ({
+      ...makeSnapshot(terminals),
+      docs: {
+        '': {
+          machine: null,
+          version: 1,
+          spaces: [
+            {
+              id: 'sp-app',
+              name: 'app',
+              folder: '/workspace/app',
+              tabs: [{ id: 'tab-1', name: '1', terminals: ['t1'] }],
+            },
+          ],
+        },
+      },
+    })
+
+    const controller = new HerdrNotificationController({
+      present: (payload) => {
+        shown.push(payload)
+        return undefined
+      },
+      onNavigateTerminal: () => {},
+      isWindowFocused: () => false,
+      isHerdrFrontmost: async () => false,
+      getSettings: () => settings,
+      env: {},
+    })
+
+    const t1Working = makeTerminal({
+      address: 't1',
+      status: { state: 'working', app: 'claude-code' },
+      status_ms: 100,
+    })
+    const tChild = makeTerminal({
+      address: 't-child',
+      parent: 't1',
+      title: 'Subagent',
+      status: { state: 'working', app: 'claude-code' },
+      status_ms: 100,
+    })
+    const t2Idle = makeTerminal({
+      address: 't2',
+      title: 'Already idle',
+      status: { state: 'idle', app: 'claude-code' },
+      status_ms: 100,
+    })
+    // Baseline connect does NOT notify for already-idle t2.
+    controller.observeSnapshot(docSnapshot([t1Working, tChild, t2Idle]))
+    await Bun.sleep(10)
+    expect(shown).toEqual([])
+
+    // Verify space key resolution including child inheriting parent's space.
+    const snap = docSnapshot([t1Working, tChild, t2Idle])
+    expect([...resolveHerdrTerminalSpaceKeys(t1Working, snap)]).toContain(
+      '::sp-app',
+    )
+    expect([...resolveHerdrTerminalSpaceKeys(tChild, snap)]).toContain(
+      '::sp-app',
+    )
+    expect(
+      isHerdrTerminalMuted(tChild, snap, {
+        ...settings,
+        mutedSpaces: ['::sp-app'],
+      }),
+    ).toBe(true)
+
+    // Live transition working -> idle fires 'done' notification once.
+    controller.observeSnapshot(
+      docSnapshot([
+        makeTerminal({
+          address: 't1',
+          status: { state: 'idle', app: 'claude-code', msg: 'Tests passed' },
+          status_ms: 200,
+          turn: 2,
+        }),
+        tChild,
+        t2Idle,
+      ]),
+    )
+    await Bun.sleep(10)
+    expect(shown).toHaveLength(1)
+    expect(shown[0]).toEqual({
+      address: 't1',
+      state: 'done',
+      title: 'Agent finished · Fix auth bug',
+      body: 'Tests passed',
+      silent: false,
+    })
+
+    // Muting t1 suppresses both done and blocked notifications for t1.
+    settings = { ...settings, mutedTerminals: ['t1'] }
+    controller.observeSnapshot(
+      docSnapshot([
+        makeTerminal({
+          address: 't1',
+          status: { state: 'blocked', kind: 'permission', msg: 'Run rm?' },
+          status_ms: 300,
+        }),
+        tChild,
+        t2Idle,
+      ]),
+    )
+    await Bun.sleep(10)
+    expect(shown).toHaveLength(1)
+
+    // Muting space `::sp-app` suppresses child terminal notifications too.
+    settings = {
+      ...settings,
+      mutedTerminals: [],
+      mutedSpaces: ['::sp-app'],
+    }
+    controller.observeSnapshot(
+      docSnapshot([
+        t1Working,
+        makeTerminal({
+          address: 't-child',
+          parent: 't1',
+          title: 'Subagent',
+          status: { state: 'done', app: 'claude-code' },
+          status_ms: 350,
+          turn: 2,
+        }),
+        t2Idle,
+      ]),
+    )
+    await Bun.sleep(10)
+    expect(shown).toHaveLength(1)
+
+    // Turning off notifyOnTurnComplete suppresses working -> done while still allowing blocked.
+    settings = {
+      ...settings,
+      notifyOnTurnComplete: false,
+      mutedSpaces: [],
+    }
+    controller.observeSnapshot(
+      docSnapshot([
+        makeTerminal({
+          address: 't1',
+          status: { state: 'working', app: 'claude-code' },
+          status_ms: 400,
+        }),
+      ]),
+    )
+    controller.observeSnapshot(
+      docSnapshot([
+        makeTerminal({
+          address: 't1',
+          status: { state: 'done', app: 'claude-code' },
+          status_ms: 450,
+          turn: 3,
+        }),
+      ]),
+    )
+    await Bun.sleep(10)
+    expect(shown).toHaveLength(1)
+
+    controller.observeSnapshot(
+      docSnapshot([
+        makeTerminal({
+          address: 't1',
+          status: { state: 'blocked', msg: 'Approve tool?' },
+          status_ms: 500,
+          turn: 3,
+        }),
+      ]),
+    )
+    await Bun.sleep(10)
+    expect(shown).toHaveLength(2)
+    expect(shown[1]!.state).toBe('blocked')
+
+    controller.dispose()
+  })
+
+  test('space mute matches only the terminal resolved space without bleeding across shared or overlapping folders', () => {
+    const tAlpha = makeTerminal({
+      address: 't-alpha',
+      cwd: '/workspace/shared',
+      foreground: null,
+      labels: { 'herdr.space': 'sp-alpha' },
+    })
+    const tBeta = makeTerminal({
+      address: 't-beta',
+      cwd: '/workspace/shared',
+      foreground: null,
+      labels: { 'herdr.space': 'sp-beta' },
+    })
+    const tDeep = makeTerminal({
+      address: 't-deep',
+      cwd: '/workspace/mono/packages/app',
+      foreground: null,
+      labels: {},
+    })
+    const tSynthetic = makeTerminal({
+      address: 't-synth',
+      cwd: '/workspace/untracked/sub',
+      foreground: null,
+      labels: {},
+    })
+    const snap: HerdrSnapshot = {
+      ...makeSnapshot([tAlpha, tBeta, tDeep, tSynthetic]),
+      docs: {
+        '': {
+          machine: null,
+          version: 1,
+          spaces: [
+            {
+              id: 'sp-alpha',
+              name: 'Alpha',
+              folder: '/workspace/shared',
+              tabs: [{ id: 'tab-a', name: '1', terminals: ['t-alpha'] }],
+            },
+            {
+              id: 'sp-beta',
+              name: 'Beta',
+              folder: '/workspace/shared',
+              tabs: [{ id: 'tab-b', name: '1', terminals: ['t-beta'] }],
+            },
+            {
+              id: 'sp-root',
+              name: 'Mono',
+              folder: '/workspace/mono',
+              tabs: [],
+            },
+            {
+              id: 'sp-sub',
+              name: 'App',
+              folder: '/workspace/mono/packages/app',
+              tabs: [],
+            },
+          ],
+        },
+      },
+    }
+
+    // Two explicit spaces sharing `/workspace/shared` never bleed mutes across each other or synthetic folder mutes.
+    expect(resolveHerdrTerminalSpaceKeys(tAlpha, snap)).toEqual(['::sp-alpha'])
+    expect(resolveHerdrTerminalSpaceKeys(tBeta, snap)).toEqual(['::sp-beta'])
+    expect(
+      isHerdrTerminalMuted(tBeta, snap, {
+        mutedTerminals: [],
+        mutedSpaces: ['::sp-alpha'],
+      }),
+    ).toBe(false)
+    expect(
+      isHerdrTerminalMuted(tBeta, snap, {
+        mutedTerminals: [],
+        mutedSpaces: ['::folder:/workspace/shared'],
+      }),
+    ).toBe(false)
+    expect(
+      isHerdrTerminalMuted(tAlpha, snap, {
+        mutedTerminals: [],
+        mutedSpaces: ['::sp-alpha'],
+      }),
+    ).toBe(true)
+
+    // Spaceless terminal resolves to deepest matching doc space only (`sp-sub`, not parent `sp-root`).
+    expect(resolveHerdrTerminalSpaceKeys(tDeep, snap)).toEqual(['::sp-sub'])
+    expect(
+      isHerdrTerminalMuted(tDeep, snap, {
+        mutedTerminals: [],
+        mutedSpaces: ['::sp-root'],
+      }),
+    ).toBe(false)
+    expect(
+      isHerdrTerminalMuted(tDeep, snap, {
+        mutedTerminals: [],
+        mutedSpaces: ['::sp-sub'],
+      }),
+    ).toBe(true)
+
+    // Synthetic folder space still matches ancestor synthetic folder mutes.
+    expect(resolveHerdrTerminalSpaceKeys(tSynthetic, snap)).toEqual([
+      '::folder:/workspace/untracked/sub',
+    ])
+    expect(
+      isHerdrTerminalMuted(tSynthetic, snap, {
+        mutedTerminals: [],
+        mutedSpaces: ['::folder:/workspace/untracked'],
+      }),
+    ).toBe(true)
   })
 })

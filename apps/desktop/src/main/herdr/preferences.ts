@@ -1,5 +1,6 @@
 /** Persistent Herdr-specific desktop preferences (isolated from `shared/bridge.ts`). */
 
+import { randomUUID } from 'node:crypto'
 import {
   mkdirSync,
   readFileSync,
@@ -8,11 +9,50 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { dirname, join } from 'node:path'
-import type { HerdrSettings } from '../../shared/herdr.ts'
+import {
+  DEFAULT_HERDR_SETTINGS,
+  type HerdrSettings,
+} from '../../shared/herdr.ts'
 
-export const DEFAULT_HERDR_SETTINGS: HerdrSettings = {
-  suppressWhenHerdrFrontmost: true,
-  bypassPermissionsByDefault: true,
+export { DEFAULT_HERDR_SETTINGS }
+
+const MAX_MUTED_ENTRIES = 500
+const MAX_MUTED_ENTRY_LEN = 512
+// biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0/DEL control chars in mute keys
+const CONTROL_CHARS = /[\x00-\x1f\x7f]/
+
+function sanitizeStringList(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const item of value) {
+    if (out.length >= MAX_MUTED_ENTRIES) break
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (
+      !trimmed ||
+      trimmed.length > MAX_MUTED_ENTRY_LEN ||
+      CONTROL_CHARS.test(trimmed) ||
+      seen.has(trimmed)
+    ) {
+      continue
+    }
+    seen.add(trimmed)
+    out.push(trimmed)
+  }
+  return out
+}
+
+function defaultSettings(): HerdrSettings {
+  return {
+    suppressWhenHerdrFrontmost:
+      DEFAULT_HERDR_SETTINGS.suppressWhenHerdrFrontmost,
+    bypassPermissionsByDefault:
+      DEFAULT_HERDR_SETTINGS.bypassPermissionsByDefault,
+    notifyOnTurnComplete: DEFAULT_HERDR_SETTINGS.notifyOnTurnComplete,
+    mutedTerminals: [],
+    mutedSpaces: [],
+  }
 }
 
 function resolveHerdrSettingsPath(userDataDir?: string): string {
@@ -31,24 +71,27 @@ export function loadHerdrSettings(userDataDir?: string): HerdrSettings {
     raw = readFileSync(filePath, 'utf8')
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
-      return { ...DEFAULT_HERDR_SETTINGS }
+      return defaultSettings()
     }
     console.error(`Could not read Herdr settings at ${filePath}:`, error)
-    return { ...DEFAULT_HERDR_SETTINGS }
+    return defaultSettings()
   }
 
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
   } catch {
-    return { ...DEFAULT_HERDR_SETTINGS }
+    return defaultSettings()
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { ...DEFAULT_HERDR_SETTINGS }
+    return defaultSettings()
   }
   const rec = parsed as {
     suppressWhenHerdrFrontmost?: unknown
     bypassPermissionsByDefault?: unknown
+    notifyOnTurnComplete?: unknown
+    mutedTerminals?: unknown
+    mutedSpaces?: unknown
   }
   return {
     suppressWhenHerdrFrontmost:
@@ -59,6 +102,12 @@ export function loadHerdrSettings(userDataDir?: string): HerdrSettings {
       typeof rec.bypassPermissionsByDefault === 'boolean'
         ? rec.bypassPermissionsByDefault
         : DEFAULT_HERDR_SETTINGS.bypassPermissionsByDefault,
+    notifyOnTurnComplete:
+      typeof rec.notifyOnTurnComplete === 'boolean'
+        ? rec.notifyOnTurnComplete
+        : DEFAULT_HERDR_SETTINGS.notifyOnTurnComplete,
+    mutedTerminals: sanitizeStringList(rec.mutedTerminals) ?? [],
+    mutedSpaces: sanitizeStringList(rec.mutedSpaces) ?? [],
   }
 }
 
@@ -77,9 +126,16 @@ export function saveHerdrSettings(
       typeof patch.bypassPermissionsByDefault === 'boolean'
         ? patch.bypassPermissionsByDefault
         : current.bypassPermissionsByDefault,
+    notifyOnTurnComplete:
+      typeof patch.notifyOnTurnComplete === 'boolean'
+        ? patch.notifyOnTurnComplete
+        : current.notifyOnTurnComplete,
+    mutedTerminals:
+      sanitizeStringList(patch.mutedTerminals) ?? current.mutedTerminals,
+    mutedSpaces: sanitizeStringList(patch.mutedSpaces) ?? current.mutedSpaces,
   }
   mkdirSync(dirname(filePath), { recursive: true })
-  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`
+  const tmpPath = `${filePath}.tmp.${process.pid}.${randomUUID()}`
   try {
     writeFileSync(tmpPath, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
     renameSync(tmpPath, filePath)

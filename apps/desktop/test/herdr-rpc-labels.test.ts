@@ -140,6 +140,33 @@ describe('HerdrClient RPCs, labels, and IPC dispatch', () => {
     expect((await client.interrupt('t1')).outcome).toBe('interrupted')
     expect((await client.label('t1', { foo: 'bar' })).labels.foo).toBe('bar')
     expect((await client.machineConnect('rohan')).state).toBe('connected')
+
+    // Remote machine lifecycle RPCs (machine.add / machine.rename / machine.rm) refresh metadata.
+    const added = await client.machineAdd({
+      target: 'dev@gpu-box',
+      name: 'gpu',
+      session: 'work',
+      temporary: true,
+    })
+    expect(added.name).toBe('gpu')
+    expect(added.target).toBe('dev@gpu-box')
+    expect(added.session).toBe('work')
+    expect(added.temporary).toBe(true)
+    expect(client.getSnapshot().machines.some((m) => m.name === 'gpu')).toBe(
+      true,
+    )
+
+    const renamedMachine = await client.machineRename('gpu', 'gpu-a100')
+    expect(renamedMachine.name).toBe('gpu-a100')
+    expect(
+      client.getSnapshot().machines.some((m) => m.name === 'gpu-a100'),
+    ).toBe(true)
+
+    await client.machineRm('gpu-a100')
+    expect(
+      client.getSnapshot().machines.some((m) => m.name === 'gpu-a100'),
+    ).toBe(false)
+
     expect((await client.kill('t1')).state).toBe('finished')
     await client.rm('t1')
     expect(core.terminals.has('t1')).toBe(false)
@@ -348,6 +375,62 @@ describe('HerdrClient RPCs, labels, and IPC dispatch', () => {
     registry.control(7, { type: 'ack', streamId: 's1', bytes: 4 })
     registry.closeSender(7)
     expect(events.length).toBe(0)
+
+    // Machine management IPC dispatch & strict input validation.
+    await expect(
+      dispatchHerdrRequest(client, seen, registry, sender, {
+        method: 'machineAdd',
+        input: {},
+      }),
+    ).rejects.toThrow(TypeError)
+    await expect(
+      dispatchHerdrRequest(client, seen, registry, sender, {
+        method: 'machineAdd',
+        input: { target: 'user@host', via: ['ssh', 'host'] },
+      }),
+    ).rejects.toThrow(TypeError)
+    await expect(
+      dispatchHerdrRequest(client, seen, registry, sender, {
+        method: 'machineAdd',
+        input: { target: 'user@host', name: 'bad/name' },
+      }),
+    ).rejects.toThrow(TypeError)
+    await expect(
+      dispatchHerdrRequest(client, seen, registry, sender, {
+        method: 'machineRename',
+        input: { machine: 'a', newName: 'a' },
+      }),
+    ).rejects.toThrow(TypeError)
+    await expect(
+      dispatchHerdrRequest(client, seen, registry, sender, {
+        method: 'saveSettings',
+        patch: { mutedTerminals: ['-bad'] },
+      }),
+    ).rejects.toThrow(TypeError)
+
+    const addedViaIpc = (await dispatchHerdrRequest(
+      client,
+      seen,
+      registry,
+      sender,
+      {
+        method: 'machineAdd',
+        input: { via: 'docker exec -i devbox', name: 'devbox' },
+      },
+    )) as { name: string; via: boolean }
+    expect(addedViaIpc.name).toBe('devbox')
+    expect(addedViaIpc.via).toBe(true)
+    await dispatchHerdrRequest(client, seen, registry, sender, {
+      method: 'machineRename',
+      input: { machine: 'devbox', newName: 'devbox2' },
+    })
+    await dispatchHerdrRequest(client, seen, registry, sender, {
+      method: 'machineRm',
+      machine: 'devbox2',
+    })
+    expect(
+      client.getSnapshot().machines.some((m) => m.name === 'devbox2'),
+    ).toBe(false)
   })
 
   test('multiplexes concurrent channel-0 RPCs with out-of-order replies and timeout', async () => {

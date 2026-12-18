@@ -416,6 +416,9 @@ export async function verifyHerdrUi(
       let herdrSettings: HerdrSettings = {
         suppressWhenHerdrFrontmost: true,
         bypassPermissionsByDefault: true,
+        notifyOnTurnComplete: true,
+        mutedTerminals: [],
+        mutedSpaces: [],
       }
       const saveSettingsCalls: Array<Partial<HerdrSettings>> = []
       let deferSaveSettings = false
@@ -792,7 +795,11 @@ export async function verifyHerdrUi(
           openInHerdr: async (addr) => {
             openInHerdrCalls.push(addr)
           },
+          renameSpace: async () => {},
           machineConnect: async () => currentHerdr.machines[0]!,
+          machineAdd: async () => currentHerdr.machines[0]!,
+          machineRename: async () => currentHerdr.machines[0]!,
+          machineRm: async () => {},
           attach: async (opts) => {
             attachCalls.push(opts)
             const found = currentHerdr.terminals.find(
@@ -1315,6 +1322,7 @@ export async function verifyHerdrUi(
       'open-herdr',
       'rename',
       'pin',
+      'mute',
       'mark-unread',
       'sep',
       'copy-address',
@@ -1839,6 +1847,9 @@ export async function verifyHerdrUi(
     ).toEqual({
       suppressWhenHerdrFrontmost: false,
       bypassPermissionsByDefault: false,
+      notifyOnTurnComplete: true,
+      mutedTerminals: [],
+      mutedSpaces: [],
     })
 
     // Rapid double-toggle when both writes fail must roll back to last persisted state (`false`), never unconfirmed optimistic `true`.
@@ -2068,6 +2079,9 @@ export async function verifyHerdrUi(
       window.__herdrUiTest?.setHerdrSettings({
         suppressWhenHerdrFrontmost: true,
         bypassPermissionsByDefault: true,
+        notifyOnTurnComplete: true,
+        mutedTerminals: [],
+        mutedSpaces: [],
       })
       window.__herdrUiTest?.setDeferNextGetSettings(true)
     })

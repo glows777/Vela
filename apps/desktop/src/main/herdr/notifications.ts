@@ -1,5 +1,6 @@
 /**
- * Deduped native desktop notifications for Herdr terminals entering `blocked` or `error`.
+ * Deduped native desktop notifications for Herdr terminals entering `blocked`, `error`,
+ * or completing a turn (`working` -> `done` / `idle`), with per-terminal and per-space mute.
  * Pure Node (no direct `electron` import) so transitions, suppression, and click navigation
  * can be verified directly under Bun. Uses `/usr/bin/lsappinfo` via `execFile` on macOS
  * (no shell, no Apple Events permission prompt) to detect when `Herdr.app` is frontmost.
@@ -8,7 +9,11 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import {
+  DEFAULT_HERDR_SETTINGS,
+  findHerdrDocEntry,
+  HERDR_SPACE_LABEL,
   HERDR_TITLE_LABEL,
+  type HerdrSettings,
   type HerdrSnapshot,
   type HerdrTerminal,
   resolveHerdrDocTitle,
@@ -20,9 +25,11 @@ const LSAPPINFO_PATH = '/usr/bin/lsappinfo'
 const LSAPPINFO_TIMEOUT_MS = 500
 const ASN_TOKEN_RE = /^ASN:0x[0-9a-f]+-0x[0-9a-f]+:?$/i
 
+export type HerdrNotificationState = 'blocked' | 'error' | 'done'
+
 export type HerdrNotificationPayload = {
   address: string
-  state: 'blocked' | 'error'
+  state: HerdrNotificationState
   title: string
   body: string
   silent: boolean
@@ -39,6 +46,7 @@ export type HerdrNotificationControllerOptions = {
   isWindowFocused: () => boolean
   isMuted?: () => boolean
   isDedupEnabled?: () => boolean
+  getSettings?: () => HerdrSettings
   isHerdrFrontmost?: () => Promise<boolean>
   env?: Record<string, string | undefined>
 }
@@ -84,6 +92,135 @@ export async function isHerdrAppFrontmost(
   }
 }
 
+function normalizeFolder(folder: string | null | undefined): string {
+  if (!folder) return ''
+  const trimmed = folder.trim().replaceAll('\\', '/')
+  if (!trimmed) return ''
+  return trimmed.length > 1 ? trimmed.replace(/\/+$/, '') : trimmed
+}
+
+function isSameOrSubpath(cwd: string, root: string): boolean {
+  if (!cwd || !root || root === '/') return false
+  return cwd === root || cwd.startsWith(`${root}/`)
+}
+
+function findExplicitSpaceId(
+  target: HerdrTerminal,
+  snapshot?: HerdrSnapshot,
+): string | null {
+  const docEntry = findHerdrDocEntry(
+    target.address,
+    target.machine,
+    snapshot?.docs,
+  )
+  if (docEntry?.space.id) return docEntry.space.id
+  const labelSpace = target.labels[HERDR_SPACE_LABEL]?.trim()
+  return labelSpace || null
+}
+
+function findDeepestDocSpaceId(
+  machineKey: string,
+  cwd: string,
+  snapshot?: HerdrSnapshot,
+): string | null {
+  const doc = snapshot?.docs?.[machineKey]
+  if (!doc || !cwd) return null
+  const liveSet = new Set<string>()
+  for (const item of snapshot?.terminals ?? []) {
+    if (item.state === 'live' && (item.machine ?? '') === machineKey) {
+      liveSet.add(item.address)
+    }
+  }
+  let best: { id: string; rootLen: number; hasLive: boolean } | null = null
+  for (const space of doc.spaces) {
+    const root = normalizeFolder(space.folder)
+    if (!root || !isSameOrSubpath(cwd, root)) continue
+    const hasLive = space.tabs.some((tab) =>
+      tab.terminals.some((addr) => liveSet.has(addr)),
+    )
+    if (
+      !best ||
+      root.length > best.rootLen ||
+      (root.length === best.rootLen && hasLive && !best.hasLive)
+    ) {
+      best = { id: space.id, rootLen: root.length, hasLive }
+    }
+  }
+  return best?.id ?? null
+}
+
+/**
+ * Resolves the terminal's single enclosing `<machineKey>::<spaceId>` key using the same
+ * precedence as `buildHerdrSidebarModel`:
+ * 1. Explicit `Herdr.app` doc membership or `herdr.space` label on the terminal
+ * 2. Nearest ancestor's explicit space on the same machine
+ * 3. Deepest matching `Herdr.app` doc space folder containment (self, then ancestor)
+ * 4. Synthetic `folder:<cwd>` space (root ancestor or self)
+ */
+export function resolveHerdrTerminalSpaceKeys(
+  terminal: HerdrTerminal,
+  snapshot?: HerdrSnapshot,
+): string[] {
+  const machineKey = terminal.machine ?? ''
+  const ownExplicit = findExplicitSpaceId(terminal, snapshot)
+  if (ownExplicit) return [`${machineKey}::${ownExplicit}`]
+
+  const byAddr = new Map<string, HerdrTerminal>()
+  for (const item of snapshot?.terminals ?? []) {
+    byAddr.set(item.address, item)
+  }
+
+  const chain: HerdrTerminal[] = [terminal]
+  let cursor = terminal.parent
+  const visited = new Set<string>([terminal.address])
+  while (cursor && !visited.has(cursor)) {
+    visited.add(cursor)
+    const parent = byAddr.get(cursor)
+    if (!parent || (parent.machine ?? '') !== machineKey) break
+    const parentExplicit = findExplicitSpaceId(parent, snapshot)
+    if (parentExplicit) return [`${machineKey}::${parentExplicit}`]
+    chain.push(parent)
+    cursor = parent.parent
+  }
+
+  for (const member of chain) {
+    const cwd = normalizeFolder(member.foreground?.cwd || member.cwd)
+    const deepest = findDeepestDocSpaceId(machineKey, cwd, snapshot)
+    if (deepest) return [`${machineKey}::${deepest}`]
+  }
+
+  for (let idx = chain.length - 1; idx >= 0; idx -= 1) {
+    const cwd = normalizeFolder(chain[idx]!.foreground?.cwd || chain[idx]!.cwd)
+    if (cwd) return [`${machineKey}::folder:${cwd}`]
+  }
+
+  return []
+}
+
+/** True when notifications for `terminal` are muted directly or via its resolved space. */
+export function isHerdrTerminalMuted(
+  terminal: HerdrTerminal,
+  snapshot: HerdrSnapshot | undefined,
+  settings: Pick<HerdrSettings, 'mutedTerminals' | 'mutedSpaces'>,
+): boolean {
+  if (settings.mutedTerminals.includes(terminal.address)) return true
+  if (settings.mutedSpaces.length === 0) return false
+  const mutedSpaceSet = new Set(settings.mutedSpaces)
+  const spaceKeys = resolveHerdrTerminalSpaceKeys(terminal, snapshot)
+  if (spaceKeys.some((key) => mutedSpaceSet.has(key))) return true
+  const resolved = spaceKeys[0]
+  const folderPrefix = `${terminal.machine ?? ''}::folder:`
+  if (resolved?.startsWith(folderPrefix)) {
+    const resolvedFolder = resolved.slice(folderPrefix.length)
+    for (const key of settings.mutedSpaces) {
+      if (!key.startsWith(folderPrefix)) continue
+      const root = key.slice(folderPrefix.length)
+      if (isSameOrSubpath(resolvedFolder, root)) return true
+    }
+  }
+  return false
+}
+
 function terminalLabel(
   terminal: HerdrTerminal,
   snapshot?: HerdrSnapshot,
@@ -105,11 +242,23 @@ function terminalLabel(
 
 function buildPayload(
   terminal: HerdrTerminal,
-  alertState: 'blocked' | 'error',
+  alertState: HerdrNotificationState,
   silent: boolean,
   snapshot?: HerdrSnapshot,
 ): HerdrNotificationPayload {
   const label = terminalLabel(terminal, snapshot)
+  if (alertState === 'done') {
+    return {
+      address: terminal.address,
+      state: 'done',
+      title: `Agent finished · ${label}`,
+      body:
+        terminal.status?.msg?.trim() ||
+        terminal.status?.title?.trim() ||
+        'Ready for your next message.',
+      silent,
+    }
+  }
   if (alertState === 'error') {
     return {
       address: terminal.address,
@@ -141,7 +290,7 @@ function buildPayload(
 }
 
 function alertKeyOf(
-  alertState: 'blocked' | 'error',
+  alertState: HerdrNotificationState,
   terminal: HerdrTerminal,
 ): string {
   return `${alertState}:${terminal.status_ms ?? ''}:${terminal.turn}`
@@ -175,6 +324,7 @@ export class HerdrNotificationController {
 
     const isBaseline = !this.wasConnected
     this.wasConnected = true
+    const settings = this.currentSettings()
 
     const seenAddresses = new Set<string>()
     for (const terminal of snapshot.terminals) {
@@ -188,28 +338,45 @@ export class HerdrNotificationController {
         turn: terminal.turn,
       })
 
-      if (currentState !== 'blocked' && currentState !== 'error') {
-        this.notifiedKeys.delete(terminal.address)
-        continue
-      }
+      if (currentState === 'blocked' || currentState === 'error') {
+        const key = alertKeyOf(currentState, terminal)
+        if (isBaseline) {
+          // Seed baseline on initial connect/reconnect so existing prompts never spam.
+          this.notifiedKeys.set(terminal.address, key)
+          continue
+        }
 
-      const key = alertKeyOf(currentState, terminal)
-      if (isBaseline) {
-        // Seed baseline on initial connect/reconnect so existing prompts never spam.
+        if (this.notifiedKeys.get(terminal.address) === key) continue
+        const transitioned =
+          !prev ||
+          prev.state !== currentState ||
+          prev.statusMs !== terminal.status_ms ||
+          prev.turn !== terminal.turn
+        if (!transitioned) continue
+
         this.notifiedKeys.set(terminal.address, key)
+        void this.maybeNotify(terminal, currentState, snapshot)
         continue
       }
 
-      if (this.notifiedKeys.get(terminal.address) === key) continue
-      const transitioned =
-        !prev ||
-        prev.state !== currentState ||
-        prev.statusMs !== terminal.status_ms ||
-        prev.turn !== terminal.turn
-      if (!transitioned) continue
+      const completedTurn =
+        !isBaseline &&
+        settings.notifyOnTurnComplete &&
+        terminal.state === 'live' &&
+        prev?.state === 'working' &&
+        (currentState === 'done' || currentState === 'idle')
+      if (completedTurn) {
+        const key = alertKeyOf('done', terminal)
+        if (this.notifiedKeys.get(terminal.address) !== key) {
+          this.notifiedKeys.set(terminal.address, key)
+          void this.maybeNotify(terminal, 'done', snapshot)
+        }
+        continue
+      }
 
-      this.notifiedKeys.set(terminal.address, key)
-      void this.maybeNotify(terminal, currentState, snapshot)
+      if (currentState === 'working' || currentState === 'finished') {
+        this.notifiedKeys.delete(terminal.address)
+      }
     }
 
     for (const address of [...this.prevStates.keys()]) {
@@ -235,20 +402,31 @@ export class HerdrNotificationController {
     this.activeCleanups.clear()
   }
 
+  private currentSettings(): HerdrSettings {
+    return this.options.getSettings?.() ?? DEFAULT_HERDR_SETTINGS
+  }
+
+  private isDedupEnabled(): boolean {
+    if (this.options.isDedupEnabled) return this.options.isDedupEnabled()
+    return this.currentSettings().suppressWhenHerdrFrontmost
+  }
+
   private isFocusingTerminal(address: string): boolean {
     return this.options.isWindowFocused() && this.activeTerminal === address
   }
 
   private async maybeNotify(
     terminal: HerdrTerminal,
-    alertState: 'blocked' | 'error',
+    alertState: HerdrNotificationState,
     snapshot?: HerdrSnapshot,
   ): Promise<void> {
     if (this.disposed) return
     if (shouldSuppressNotifications(this.options.env)) return
     if (this.isFocusingTerminal(terminal.address)) return
+    const settings = this.currentSettings()
+    if (isHerdrTerminalMuted(terminal, snapshot, settings)) return
 
-    if (this.options.isDedupEnabled?.() !== false) {
+    if (this.isDedupEnabled()) {
       const herdrFront = await this.isHerdrFrontmostFn().catch(() => false)
       if (this.disposed || herdrFront) return
       if (this.isFocusingTerminal(terminal.address)) return

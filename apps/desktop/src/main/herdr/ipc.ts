@@ -180,6 +180,7 @@ export function setupHerdrIpc(
       ),
     isMuted: () => extras?.isNotificationsMuted?.() === true,
     isDedupEnabled: () => settings.suppressWhenHerdrFrontmost,
+    getSettings: () => settings,
   })
   const dispatchExtras: HerdrDispatchExtras = {
     setActiveTerminal: (address) => {

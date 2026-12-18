@@ -230,3 +230,61 @@ export async function renameHerdrTerminal(
   }
   return updated
 }
+
+/** Validates a `Herdr.app` space ID (`<spaceId>` local or `<machine>/<spaceId>` remote). */
+export function validateHerdrSpaceId(spaceId: string): string {
+  if (typeof spaceId !== 'string') {
+    throw new TypeError('Herdr space ID must be a string')
+  }
+  const trimmed = spaceId.trim()
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MAX_ADDRESS_LENGTH ||
+    CONTROL_CHARS.test(trimmed) ||
+    trimmed.startsWith('-') ||
+    trimmed.startsWith('folder:')
+  ) {
+    throw new TypeError('Invalid Herdr space ID')
+  }
+  return trimmed
+}
+
+/**
+ * Renames a real `Herdr.app` space via strict argv (`herdr-app do space.rename`).
+ * Never uses a shell and never mutates `doc.set`. Passing an empty name restores
+ * automatic folder-based naming in `Herdr.app`.
+ */
+export async function renameHerdrSpace(
+  spaceId: string,
+  rawName: string,
+  options: OpenInHerdrOptions = {},
+): Promise<void> {
+  const validId = validateHerdrSpaceId(spaceId)
+  const name = sanitizeHerdrTitle(rawName)
+  const binary = options.binaryPath ?? findHerdrAppBinary(options)
+  if (!binary) {
+    throw new Error('Herdr.app is not installed on this computer')
+  }
+  const timeout = options.timeoutMs ?? DEFAULT_OPEN_TIMEOUT_MS
+  const runExec: ExecFileFn =
+    options.execFileFn ??
+    ((file, args, opts, cb) => {
+      execFile(file, [...args], { timeout: opts.timeout }, cb)
+    })
+
+  await new Promise<void>((resolve, reject) => {
+    runExec(
+      binary,
+      ['do', 'space.rename', JSON.stringify({ id: validId, name })],
+      { timeout },
+      (error, _stdout, stderr) => {
+        if (!error) {
+          resolve()
+          return
+        }
+        const detail = stderr.trim() || error.message
+        reject(new Error(`Could not rename space in Herdr: ${detail}`))
+      },
+    )
+  })
+}

@@ -4,6 +4,11 @@
 
 ### Added
 
+- Closed six Herdr client capability gaps across remote host management, notifications, sidebar triage, search, navigation, and finished-session lifecycle:
+  - Added full remote machine management in **Settings › Herdr** (`machine.add` via SSH target or `--via` command, `machine.rename`, `machine.rm`, live connection states, and shell-safe copyable `hc machine login` / `loginctl enable-linger` diagnostics) plus interactive login-shell `HERDR_SOCKET` discovery fallback.
+  - Added turn-completion desktop notifications (`working → done/idle`, enabled by default and toggleable in **Settings › Herdr**) alongside per-agent and per-space notification mutes synced between the **Agents** sidebar menus and **Settings › Herdr**.
+  - Added **Agents** sidebar sorting (`By space` / `By status` / `A–Z`), space context menus (**New agent here**, **Rename space**, **Mute space notifications**, **Stop all agents in space**), and clickable **Finished** terminal lifecycle inspection (read-only transcript/final output via `terminal.read`, **New agent here** space-preserving relaunch, and `terminal.rm` cleanup).
+  - Enabled in-session find (`⌘F` / `Ctrl+F`) inside Herdr structured chats and added global Herdr navigation shortcuts (`⌥⌘]` Jump to next agent needing attention, `⌥⌘↑` / `⌥⌘↓` previous/next live agent) in both shortcuts and the `⌘K` command palette.
 - Added a **Bypass permissions by default** setting (enabled by default) in **Settings › Herdr** with a per-launch **Bypass permissions** override in **New agent**, injecting `--dangerously-skip-permissions` for Claude Code and Antigravity (`agy`) and `--dangerously-bypass-approvals-and-sandbox` for Codex without duplicating existing permission flags or affecting `pi`, Vela CLI, shells, or templates.
 - Upgraded Desktop streaming smoothness across Herdr and Native Vela (Direction 1B):
   - Replaced the fixed `160 cps` reveal floor with an EMA incoming-velocity tracking pacer (`~22 cps` soft floor, `~170ms` elastic streaming cushion, bounded `<= 0.85s` drain on finish/settling), added a second paced channel for live `thinking` previews (`pi` / `agy`), moved reveal ticks onto native `requestAnimationFrame` via a leaf-level external store (re-rendering only the active streaming leaf), and added a lightweight `~75ms` micro-pacer to Native Vela `LiveStreamTurn` prose and thinking.

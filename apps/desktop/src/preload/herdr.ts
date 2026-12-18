@@ -93,7 +93,11 @@ export function createHerdrBridge(): HerdrBridge<Message> {
     readScreen: (terminal) => ask({ method: 'readScreen', terminal }),
     diff: (terminal, options) => ask({ method: 'diff', terminal, options }),
     openInHerdr: (terminal) => ask({ method: 'openInHerdr', terminal }),
+    renameSpace: (input) => ask({ method: 'renameSpace', input }),
     machineConnect: (machine) => ask({ method: 'machineConnect', machine }),
+    machineAdd: (input) => ask({ method: 'machineAdd', input }),
+    machineRename: (input) => ask({ method: 'machineRename', input }),
+    machineRm: (machine) => ask({ method: 'machineRm', machine }),
     attach(opts, onEvent) {
       const streamId = `hs-${nextStreamId++}`
       const slot: StreamSlot = { listener: onEvent, ready: false, queued: [] }

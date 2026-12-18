@@ -434,9 +434,12 @@ describe('Herdr approval service', () => {
     expect(loadHerdrSettings(dir)).toEqual({
       suppressWhenHerdrFrontmost: true,
       bypassPermissionsByDefault: true,
+      notifyOnTurnComplete: true,
+      mutedTerminals: [],
+      mutedSpaces: [],
     })
 
-    // Legacy file missing `bypassPermissionsByDefault` migrates cleanly to `true`.
+    // Legacy file missing newer fields migrates cleanly to defaults.
     writeFileSync(
       join(dir, 'herdr-preferences.json'),
       JSON.stringify({ suppressWhenHerdrFrontmost: false }),
@@ -445,6 +448,9 @@ describe('Herdr approval service', () => {
     expect(loadHerdrSettings(dir)).toEqual({
       suppressWhenHerdrFrontmost: false,
       bypassPermissionsByDefault: true,
+      notifyOnTurnComplete: true,
+      mutedTerminals: [],
+      mutedSpaces: [],
     })
 
     // Invalid non-boolean values fall back to default `true`.
@@ -459,30 +465,53 @@ describe('Herdr approval service', () => {
     expect(loadHerdrSettings(dir)).toEqual({
       suppressWhenHerdrFrontmost: true,
       bypassPermissionsByDefault: true,
+      notifyOnTurnComplete: true,
+      mutedTerminals: [],
+      mutedSpaces: [],
     })
 
-    // Independent patches preserve the other field on disk.
+    // Independent patches preserve other fields on disk.
     expect(
       saveHerdrSettings({ suppressWhenHerdrFrontmost: false }, dir),
     ).toEqual({
       suppressWhenHerdrFrontmost: false,
       bypassPermissionsByDefault: true,
+      notifyOnTurnComplete: true,
+      mutedTerminals: [],
+      mutedSpaces: [],
     })
     expect(
-      saveHerdrSettings({ bypassPermissionsByDefault: false }, dir),
+      saveHerdrSettings(
+        {
+          bypassPermissionsByDefault: false,
+          notifyOnTurnComplete: false,
+          mutedTerminals: ['t1', 't1', 'buildbox/t2'],
+          mutedSpaces: ['local:sp-1'],
+        },
+        dir,
+      ),
     ).toEqual({
       suppressWhenHerdrFrontmost: false,
       bypassPermissionsByDefault: false,
+      notifyOnTurnComplete: false,
+      mutedTerminals: ['t1', 'buildbox/t2'],
+      mutedSpaces: ['local:sp-1'],
     })
     expect(
       saveHerdrSettings({ suppressWhenHerdrFrontmost: true }, dir),
     ).toEqual({
       suppressWhenHerdrFrontmost: true,
       bypassPermissionsByDefault: false,
+      notifyOnTurnComplete: false,
+      mutedTerminals: ['t1', 'buildbox/t2'],
+      mutedSpaces: ['local:sp-1'],
     })
     expect(loadHerdrSettings(dir)).toEqual({
       suppressWhenHerdrFrontmost: true,
       bypassPermissionsByDefault: false,
+      notifyOnTurnComplete: false,
+      mutedTerminals: ['t1', 'buildbox/t2'],
+      mutedSpaces: ['local:sp-1'],
     })
 
     const fake = makeFakeClient({ features: [] })
@@ -498,6 +527,9 @@ describe('Herdr approval service', () => {
     let settings: HerdrSettings = {
       suppressWhenHerdrFrontmost: true,
       bypassPermissionsByDefault: true,
+      notifyOnTurnComplete: true,
+      mutedTerminals: [],
+      mutedSpaces: [],
     }
     const extras = {
       setActiveTerminal: (addr: string | null) => {
@@ -512,6 +544,10 @@ describe('Herdr approval service', () => {
           bypassPermissionsByDefault:
             patch.bypassPermissionsByDefault ??
             settings.bypassPermissionsByDefault,
+          notifyOnTurnComplete:
+            patch.notifyOnTurnComplete ?? settings.notifyOnTurnComplete,
+          mutedTerminals: patch.mutedTerminals ?? settings.mutedTerminals,
+          mutedSpaces: patch.mutedSpaces ?? settings.mutedSpaces,
         }
         return settings
       },
@@ -547,7 +583,11 @@ describe('Herdr approval service', () => {
         sender,
         {
           method: 'saveSettings',
-          patch: { suppressWhenHerdrFrontmost: false },
+          patch: {
+            suppressWhenHerdrFrontmost: false,
+            notifyOnTurnComplete: false,
+            mutedTerminals: ['t1'],
+          },
         },
         undefined,
         extras,
@@ -555,6 +595,9 @@ describe('Herdr approval service', () => {
     ).toEqual({
       suppressWhenHerdrFrontmost: false,
       bypassPermissionsByDefault: true,
+      notifyOnTurnComplete: false,
+      mutedTerminals: ['t1'],
+      mutedSpaces: [],
     })
 
     expect(
@@ -573,9 +616,12 @@ describe('Herdr approval service', () => {
     ).toEqual({
       suppressWhenHerdrFrontmost: false,
       bypassPermissionsByDefault: false,
+      notifyOnTurnComplete: false,
+      mutedTerminals: ['t1'],
+      mutedSpaces: [],
     })
 
-    // Fallback getSettings/saveSettings without extras still returns both defaults.
+    // Fallback getSettings/saveSettings without extras still returns all defaults.
     expect(
       await dispatchHerdrRequest(
         fake.client as unknown as HerdrClient,
@@ -587,6 +633,9 @@ describe('Herdr approval service', () => {
     ).toEqual({
       suppressWhenHerdrFrontmost: true,
       bypassPermissionsByDefault: true,
+      notifyOnTurnComplete: true,
+      mutedTerminals: [],
+      mutedSpaces: [],
     })
 
     await expect(

@@ -16,22 +16,23 @@ import {
   useState,
 } from 'react'
 import type { ComposerAttachment } from '../../shared/bridge.ts'
-import {
-  HERDR_MAX_PUT_BYTES,
-  type HerdrSnapshot,
-  type HerdrTerminal,
-} from '../../shared/herdr.ts'
+import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { Composer } from '../components/composer.tsx'
 import type { Conversation } from '../components/conversation.tsx'
 import { errorMessage } from '../errors.ts'
+import { SessionFindBar } from '../session/session-find.tsx'
 import { cn } from '../ui/cn.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { vela } from '../vela.ts'
 import { HerdrApprovalCard } from './herdr-approval.tsx'
-import { isImageAttachmentName } from './herdr-attachment-chips.tsx'
 import { HerdrBindBanner } from './herdr-bind-banner.tsx'
 import { HerdrChatDrawer } from './herdr-chat-drawer.tsx'
+import {
+  joinHerdrMessageLines,
+  prepareHerdrSendAttachments,
+  useHerdrFindInSession,
+} from './herdr-chat-hooks.ts'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 import { HerdrContextRing } from './herdr-context-ring.tsx'
 import { useHerdrDrawerController } from './herdr-drawer-terminal-tabs.tsx'
@@ -39,6 +40,7 @@ import {
   HerdrEmptyStageHero,
   HerdrEmptyStarterPills,
 } from './herdr-empty-stage.tsx'
+import { HerdrFinishedBar, HerdrFinishedScreen } from './herdr-finished-bar.tsx'
 import {
   HerdrModelControl,
   type HerdrModelControlHandle,
@@ -90,11 +92,6 @@ export type { HerdrDrawerTab }
 
 const LOADING_TRANSCRIPT_DELAY_MS = 140
 
-function joinMessageLines(body: string, extras: readonly string[]): string {
-  if (extras.length === 0) return body
-  return body ? `${body}\n${extras.join('\n')}` : extras.join('\n')
-}
-
 export type HerdrChatViewProps = {
   terminal: HerdrTerminal
   herdrAppAvailable: boolean
@@ -121,6 +118,7 @@ export type HerdrChatViewProps = {
   /** Active staged startup progress state for a newly launched agent. */
   startupLaunch?: ActiveHerdrStartup | null
   onStartupComplete?: () => void
+  onRemoved?: () => void
 }
 
 export function HerdrChatView({
@@ -141,10 +139,12 @@ export function HerdrChatView({
   autoFocusComposer = false,
   startupLaunch = null,
   onStartupComplete,
+  onRemoved,
 }: HerdrChatViewProps) {
+  const isLive = terminal.state === 'live'
   const isAgent = classifyHerdrTerminal(terminal) === 'agent'
   const isBindable = isBindableHerdrTerminal(terminal)
-  const isWorking = terminal.status?.state === 'working'
+  const isWorking = isLive && terminal.status?.state === 'working'
   const autoTranscript = useHerdrTranscript(
     terminal,
     tier1Content === undefined,
@@ -263,6 +263,7 @@ export function HerdrChatView({
     initialPendingMessage,
   )
   const shellRef = useRef<HTMLDivElement>(null)
+  const mainRef = useRef<HTMLElement>(null)
   const conversationRef = useRef<Conversation>(null)
   const modelControlRef = useRef<HerdrModelControlHandle>(null)
   const autoFocusedAddressRef = useRef<string>('')
@@ -270,6 +271,11 @@ export function HerdrChatView({
   activeAddressRef.current = terminal.address
 
   const effectiveDrawer = drawerCtrl.effectiveDrawer
+  const { findOpen, findFocusSeq, closeFind } = useHerdrFindInSession(
+    mainRef,
+    terminal.address,
+    isGuiChat,
+  )
 
   useEffect(() => {
     if (
@@ -316,27 +322,14 @@ export function HerdrChatView({
         return side.accepted
       }
 
-      for (const attachment of attachments ?? []) {
-        const error =
-          attachment.size > HERDR_MAX_PUT_BYTES
-            ? `${attachment.name} exceeds the 8 MiB Herdr upload limit.`
-            : !attachment.dataBase64
-              ? `Could not read ${attachment.name} for upload.`
-              : null
-        if (error) {
-          if (isCurrent()) setNotice(error)
-          return false
-        }
+      const prepared = prepareHerdrSendAttachments(attachments)
+      if (!prepared.ok) {
+        if (isCurrent()) setNotice(prepared.error)
+        return false
       }
 
       const body = text.trim()
-      const optimisticAttachments = (attachments ?? []).map((item) => {
-        const name = sanitizePutFilename(item.name)
-        return {
-          name,
-          isImage: item.isImage || isImageAttachmentName(name),
-        }
-      })
+      const optimisticAttachments = prepared.items
       if (!body && optimisticAttachments.length === 0) return false
       const isTuiCommand =
         optimisticAttachments.length === 0 && commands.isTuiCommand(body)
@@ -359,7 +352,7 @@ export function HerdrChatView({
           uploadedPaths.push(uploaded.path)
         }
 
-        const payload = joinMessageLines(body, uploadedPaths)
+        const payload = joinHerdrMessageLines(body, uploadedPaths)
         if (!payload) {
           if (optId && isCurrent()) optimistic.rollback(optId)
           return false
@@ -449,7 +442,7 @@ export function HerdrChatView({
   )
 
   useHerdrShortcuts({
-    enabled: isGuiChat,
+    enabled: isGuiChat && isLive,
     isMac,
     terminal,
     snapshot,
@@ -460,7 +453,7 @@ export function HerdrChatView({
   const resolvedApproval =
     approvalSlot !== undefined ? (
       approvalSlot
-    ) : terminal.status?.state === 'blocked' ? (
+    ) : isLive && terminal.status?.state === 'blocked' ? (
       <HerdrApprovalCard
         key={terminal.address}
         terminal={terminal}
@@ -521,7 +514,14 @@ export function HerdrChatView({
       data-herdr-terminal={terminal.address}
     >
       <main
-        className={cn(styles.main, drawerCtrl.isMaximized && 'hidden')}
+        ref={mainRef}
+        className={cn(
+          styles.main,
+          'vela-session-wrap',
+          drawerCtrl.isMaximized && 'hidden',
+        )}
+        data-has-topbar="true"
+        data-session-view={isGuiChat ? 'true' : undefined}
         aria-label={title}
       >
         <HerdrTopbar
@@ -542,6 +542,17 @@ export function HerdrChatView({
           onOpenInHerdr={() => void handleOpenInHerdr()}
           onRename={() => setRenameOpen(true)}
         />
+
+        {isGuiChat ? (
+          <SessionFindBar
+            open={findOpen}
+            containerRef={mainRef}
+            contentVersion={`${terminal.address}:${boundTranscript?.messages.length ?? 0}:${boundTranscript?.totalLines ?? 0}`}
+            focusSeq={findFocusSeq}
+            hasEarlier={Boolean(boundTranscript?.hasEarlier)}
+            onClose={closeFind}
+          />
+        ) : null}
 
         {resolvedBanner ? (
           <div className={styles.bannerSlot}>{resolvedBanner}</div>
@@ -611,10 +622,12 @@ export function HerdrChatView({
                   ) : (
                     <div className={styles.loadingBody} aria-busy="true" />
                   )
-                ) : (
+                ) : isLive ? (
                   <div className={styles.tier2Body}>
                     <TerminalPane address={terminal.address} />
                   </div>
+                ) : (
+                  <HerdrFinishedScreen address={terminal.address} />
                 )}
               </div>
             )}
@@ -630,7 +643,23 @@ export function HerdrChatView({
               )}
             />
 
-            {isGuiChat ? (
+            {!isLive ? (
+              <div className={styles.composerDock}>
+                <div className={styles.composerInner}>
+                  {notice ? (
+                    <div className={styles.noticeRow} role="alert">
+                      {notice}
+                    </div>
+                  ) : null}
+                  <HerdrFinishedBar
+                    terminal={terminal}
+                    snapshot={snapshot}
+                    onNewAgent={onNewAgent}
+                    onRemoved={onRemoved}
+                  />
+                </div>
+              </div>
+            ) : isGuiChat ? (
               <div className={styles.composerDock}>
                 <div className={styles.composerInner}>
                   {notice ? (

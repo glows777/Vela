@@ -56,6 +56,9 @@ export function buildAppPaletteItems({
   openAgent,
   openNewAgent,
   openAgentInHerdr,
+  jumpNextAttentionAgent,
+  jumpNextAgent,
+  jumpPrevAgent,
   newSession,
   openNewProject,
   goHome,
@@ -89,6 +92,9 @@ export function buildAppPaletteItems({
   openAgent?: (address: string) => void
   openNewAgent?: () => void
   openAgentInHerdr?: (address: string) => void
+  jumpNextAttentionAgent?: () => void
+  jumpNextAgent?: () => void
+  jumpPrevAgent?: () => void
   newSession: () => void
   openNewProject: () => void
   goHome: () => void
@@ -263,6 +269,7 @@ export function buildAppPaletteItems({
         ]
       : []
 
+  const altMod = mod === '⌘' ? '⌥⌘' : 'Alt+Ctrl+'
   const commands: CommandPaletteItem[] = [
     ...contextualCommands,
     ...agentContextualCommands,
@@ -275,6 +282,43 @@ export function buildAppPaletteItems({
             iconKind: 'agent' as const,
             keywords: 'launch herdr cli claude agy codex pi shell',
             onSelect: openNewAgent,
+          },
+        ]
+      : []),
+    ...(herdrConnected && jumpNextAttentionAgent
+      ? [
+          {
+            id: 'cmd:next-attention-agent',
+            group: 'Commands' as const,
+            label: 'Agents: Jump to next needing input',
+            shortcut: `${altMod}]`,
+            iconKind: 'agent' as const,
+            keywords: 'herdr attention blocked approval unread waiting next',
+            onSelect: jumpNextAttentionAgent,
+          },
+        ]
+      : []),
+    ...(herdrConnected && jumpNextAgent
+      ? [
+          {
+            id: 'cmd:next-agent',
+            group: 'Commands' as const,
+            label: 'Agents: Next agent',
+            iconKind: 'agent' as const,
+            keywords: 'herdr cycle switch next live agent',
+            onSelect: jumpNextAgent,
+          },
+        ]
+      : []),
+    ...(herdrConnected && jumpPrevAgent
+      ? [
+          {
+            id: 'cmd:prev-agent',
+            group: 'Commands' as const,
+            label: 'Agents: Previous agent',
+            iconKind: 'agent' as const,
+            keywords: 'herdr cycle switch previous live agent',
+            onSelect: jumpPrevAgent,
           },
         ]
       : []),

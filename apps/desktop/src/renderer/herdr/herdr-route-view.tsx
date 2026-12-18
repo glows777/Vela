@@ -39,6 +39,7 @@ type HerdrRouteViewProps = {
   onSelectTerminal: (address: string) => void
   onToggleSidebar: () => void
   onNewAgent?: (prefill?: NewAgentPrefill) => void
+  onAgentRemoved?: () => void
 }
 
 export function HerdrRouteView({
@@ -54,6 +55,7 @@ export function HerdrRouteView({
   onSelectTerminal,
   onToggleSidebar,
   onNewAgent,
+  onAgentRemoved,
 }: HerdrRouteViewProps) {
   if (pendingLaunch) {
     return (
@@ -106,6 +108,7 @@ export function HerdrRouteView({
         autoFocusComposer={hint?.autoFocusComposer ?? false}
         startupLaunch={herdrLaunch.startup}
         onStartupComplete={herdrLaunch.clearStartup}
+        onRemoved={onAgentRemoved}
       />
     )
   }

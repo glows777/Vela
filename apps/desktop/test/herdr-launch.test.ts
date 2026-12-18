@@ -1118,6 +1118,9 @@ describe('Herdr.app tab/space launch with safety guards and herdr-core fallback'
       getSettings: () => ({
         suppressWhenHerdrFrontmost: true,
         bypassPermissionsByDefault: bypassByDefault,
+        notifyOnTurnComplete: true,
+        mutedTerminals: [],
+        mutedSpaces: [],
       }),
       launchOptions: { idGenerator: () => fixedId },
     }
@@ -1246,6 +1249,9 @@ describe('Herdr.app tab/space launch with safety guards and herdr-core fallback'
       getSettings: () => ({
         suppressWhenHerdrFrontmost: true,
         bypassPermissionsByDefault: true,
+        notifyOnTurnComplete: true,
+        mutedTerminals: [],
+        mutedSpaces: [],
       }),
       launchOptions: { idGenerator: () => fixedId },
     }

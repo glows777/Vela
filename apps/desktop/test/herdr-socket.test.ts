@@ -4,7 +4,9 @@ import { join } from 'node:path'
 import {
   classifySocketError,
   parseConfigSocket,
+  parseLoginShellHerdrEnv,
   resolveHerdrSocket,
+  resolveHerdrSocketAsync,
 } from '../src/main/herdr/socket.ts'
 
 const temps: string[] = []
@@ -190,5 +192,115 @@ describe('herdr 5-level socket discovery', () => {
         '/tmp/x.sock',
       ).kind,
     ).toBe('error')
+  })
+
+  test('login-shell fallback parses allowlisted env vars and triggers only when default socket is missing', () => {
+    expect(
+      parseLoginShellHerdrEnv(
+        'noise before\n__VELA_HC_ENV_START__\nHC_SOCKET=/custom/shell.sock\nHC_SESSION=work\nUNRELATED=ignored\nPATH=/usr/bin\n__VELA_HC_ENV_END__\nafter\n',
+      ),
+    ).toEqual({
+      HC_SOCKET: '/custom/shell.sock',
+      HC_SESSION: 'work',
+    })
+    expect(parseLoginShellHerdrEnv('no sentinel here\nHC_SOCKET=/x\n')).toEqual(
+      {},
+    )
+
+    // When default socket already exists, login-shell fallback is NOT used.
+    expect(
+      resolveHerdrSocket({
+        env: { HOME: '/Users/example' },
+        platform: 'darwin',
+        userRuntimeDir: null,
+        socketExists: () => true,
+        loginShellEnv: { HC_SOCKET: '/from/login.sock' },
+      }),
+    ).toEqual({
+      kind: 'socket',
+      path: '/Users/example/.local/state/herdr-core/default/default.sock',
+      session: 'default',
+      source: 'state',
+    })
+
+    // When default socket is missing, login-shell HC_SOCKET/HC_SESSION resolves cleanly.
+    expect(
+      resolveHerdrSocket({
+        env: { HOME: '/Users/example' },
+        platform: 'darwin',
+        userRuntimeDir: null,
+        socketExists: () => false,
+        loginShellEnv: { HC_SOCKET: '/from/login.sock', HC_SESSION: 'work' },
+      }),
+    ).toEqual({
+      kind: 'socket',
+      path: '/from/login.sock',
+      session: 'work',
+      source: 'hc-env',
+    })
+
+    // Login-shell XDG_STATE_HOME + HC_SESSION resolves cleanly when default socket is missing.
+    expect(
+      resolveHerdrSocket({
+        env: { HOME: '/Users/example' },
+        platform: 'darwin',
+        userRuntimeDir: null,
+        socketExists: () => false,
+        loginShellEnv: { XDG_STATE_HOME: '/custom/state', HC_SESSION: 'work' },
+      }),
+    ).toEqual({
+      kind: 'socket',
+      path: '/custom/state/herdr-core/work/work.sock',
+      session: 'work',
+      source: 'state',
+    })
+
+    // Explicit process HC_SOCKET still wins over login-shell env even when socket does not exist yet.
+    expect(
+      resolveHerdrSocket({
+        env: { HOME: '/Users/example', HC_SOCKET: '/explicit/hc.sock' },
+        platform: 'darwin',
+        userRuntimeDir: null,
+        socketExists: () => false,
+        loginShellEnv: { HC_SOCKET: '/from/login.sock' },
+      }),
+    ).toEqual({
+      kind: 'socket',
+      path: '/explicit/hc.sock',
+      session: 'default',
+      source: 'hc-env',
+    })
+  })
+
+  test('resolveHerdrSocketAsync resolves login-shell fallback asynchronously without blocking', async () => {
+    expect(
+      await resolveHerdrSocketAsync({
+        env: { HOME: '/Users/example' },
+        platform: 'darwin',
+        userRuntimeDir: null,
+        socketExists: () => false,
+        loginShellEnv: { HC_SOCKET: '/async/shell.sock', HC_SESSION: 'dev' },
+      }),
+    ).toEqual({
+      kind: 'socket',
+      path: '/async/shell.sock',
+      session: 'dev',
+      source: 'hc-env',
+    })
+
+    expect(
+      await resolveHerdrSocketAsync({
+        env: { HOME: '/Users/example' },
+        platform: 'darwin',
+        userRuntimeDir: null,
+        socketExists: () => true,
+        loginShellEnv: { HC_SOCKET: '/ignored.sock' },
+      }),
+    ).toEqual({
+      kind: 'socket',
+      path: '/Users/example/.local/state/herdr-core/default/default.sock',
+      session: 'default',
+      source: 'state',
+    })
   })
 })

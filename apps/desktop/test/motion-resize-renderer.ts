@@ -317,6 +317,7 @@ export async function verifyMotionAndResize(
           herdrState.terminals.find((t) => t.address === address) ??
           herdrState.terminals[0]!,
         openInHerdr: async () => {},
+        renameSpace: async () => {},
         machineConnect: async (machine) => ({
           name: machine,
           target: machine,
@@ -330,6 +331,33 @@ export async function verifyMotionAndResize(
           since_ms: Date.now(),
           why: null,
         }),
+        machineAdd: async (input) => ({
+          name: input.name ?? input.target ?? 'remote',
+          target: input.target ?? input.via ?? 'remote',
+          id: 'm-new',
+          host: input.name ?? 'remote',
+          version: '0.1.23',
+          state: 'connected',
+          session: input.session ?? null,
+          temporary: Boolean(input.temporary),
+          via: Boolean(input.via),
+          since_ms: null,
+          why: null,
+        }),
+        machineRename: async (input) => ({
+          name: input.newName,
+          target: input.newName,
+          id: `m-${input.newName}`,
+          host: input.newName,
+          version: '0.1.23',
+          state: 'connected',
+          session: null,
+          temporary: false,
+          via: false,
+          since_ms: null,
+          why: null,
+        }),
+        machineRm: async () => {},
         run: async (input) => {
           runCalls.push(input)
           const addr = `t${++spawnSeq}`
@@ -444,10 +472,16 @@ export async function verifyMotionAndResize(
         getSettings: async () => ({
           suppressWhenHerdrFrontmost: true,
           bypassPermissionsByDefault: true,
+          notifyOnTurnComplete: true,
+          mutedTerminals: [],
+          mutedSpaces: [],
         }),
         saveSettings: async (patch) => ({
           suppressWhenHerdrFrontmost: patch.suppressWhenHerdrFrontmost ?? true,
           bypassPermissionsByDefault: patch.bypassPermissionsByDefault ?? true,
+          notifyOnTurnComplete: patch.notifyOnTurnComplete ?? true,
+          mutedTerminals: patch.mutedTerminals ?? [],
+          mutedSpaces: patch.mutedSpaces ?? [],
         }),
         getModelControl: async (terminal) =>
           terminal === 't1'
