@@ -40,7 +40,7 @@ import {
 import {
   HerdrLivePreviewLeaf,
   HerdrLiveStatusRow,
-  HerdrRevealingTailMessage,
+  HerdrTranscriptMessageItem,
   inspectTrailingAssistant,
 } from './herdr-live-preview-turn.tsx'
 import { mergeHerdrAssistantTurns } from './herdr-turn-merge.ts'
@@ -690,33 +690,18 @@ export function HerdrTranscriptBody({
                   )
                 }
               }
-              if (
-                idx === trailing.messageIndex &&
-                trailing.committedMessageId
-              ) {
-                return (
-                  <HerdrRevealingTailMessage
-                    key={message.id}
-                    store={revealStore}
-                    message={message}
-                    trailing={trailing}
-                    assistantLabel={assistantLabel}
-                    isPending={isPending}
-                  />
-                )
-              }
+              const isRevealingTarget = Boolean(
+                idx === trailing.messageIndex && trailing.committedMessageId,
+              )
               return (
-                <div
+                <HerdrTranscriptMessageItem
                   key={message.id}
-                  data-transcript-item="true"
-                  data-optimistic={isPending ? 'true' : undefined}
-                >
-                  <MessageView
-                    message={message}
-                    assistantLabel={assistantLabel}
-                    hideActions
-                  />
-                </div>
+                  store={isRevealingTarget ? revealStore : null}
+                  message={message}
+                  trailing={isRevealingTarget ? trailing : null}
+                  assistantLabel={assistantLabel}
+                  isPending={isPending}
+                />
               )
             })
           )}

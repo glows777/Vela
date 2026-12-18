@@ -3,7 +3,7 @@
  * for `HerdrTranscriptBody`. Reuses `MessageView` typography and `ReplyText` streaming markdown.
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import type {
   HerdrLivePreviewPhase,
   HerdrTerminal,
@@ -191,42 +191,50 @@ function HerdrLivePreviewTurn({
 }
 
 /**
- * Leaf-level subscriber for the trailing committed assistant message so 60/120fps rAF
- * reveal ticks ONLY re-render this single message instead of the entire transcript body.
+ * Consistent message row wrapper for all standard Herdr transcript items.
+ * When `store` and `trailing` are provided (active trailing assistant message), subscribes
+ * directly to `HerdrRevealStore` so 60/120fps rAF ticks ONLY re-render this leaf; when `null`
+ * (historical / non-tail messages), uses a no-op subscription while keeping the exact same
+ * component type so appending a new message never unmounts the previous assistant turn.
  */
-export function HerdrRevealingTailMessage({
-  store,
-  message,
-  trailing,
-  assistantLabel,
-  isPending,
-}: {
-  store: HerdrRevealStore
-  message: DisplayMessage
-  trailing: TrailingAssistantTarget
-  assistantLabel: string
-  isPending: boolean
-}) {
-  const reveal = useHerdrRevealSnapshot(store)
-  const isRevealingTail = reveal.isRevealingCommitted
-  const renderedMessage = isRevealingTail
-    ? applyRevealedTailText(message, trailing, reveal.committedVisibleText)
-    : message
-  return (
-    <div
-      data-transcript-item="true"
-      data-optimistic={isPending ? 'true' : undefined}
-      data-revealing={isRevealingTail ? 'true' : undefined}
-    >
-      <MessageView
-        message={renderedMessage}
-        assistantLabel={assistantLabel}
-        liveAnswer={isRevealingTail}
-        hideActions
-      />
-    </div>
-  )
-}
+export const HerdrTranscriptMessageItem = memo(
+  function HerdrTranscriptMessageItem({
+    store,
+    message,
+    trailing,
+    assistantLabel,
+    isPending,
+  }: {
+    store: HerdrRevealStore | null
+    message: DisplayMessage
+    trailing: TrailingAssistantTarget | null
+    assistantLabel: string
+    isPending: boolean
+  }) {
+    const reveal = useHerdrRevealSnapshot(store)
+    const isRevealingTail = Boolean(
+      store && trailing && reveal?.isRevealingCommitted,
+    )
+    const renderedMessage =
+      isRevealingTail && trailing && reveal
+        ? applyRevealedTailText(message, trailing, reveal.committedVisibleText)
+        : message
+    return (
+      <div
+        data-transcript-item="true"
+        data-optimistic={isPending ? 'true' : undefined}
+        data-revealing={isRevealingTail ? 'true' : undefined}
+      >
+        <MessageView
+          message={renderedMessage}
+          assistantLabel={assistantLabel}
+          liveAnswer={isRevealingTail}
+          hideActions
+        />
+      </div>
+    )
+  },
+)
 
 /**
  * Leaf-level subscriber for Layer 1 live PTY preview (both prose & thinking channels).

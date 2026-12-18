@@ -8,6 +8,7 @@
 import {
   type RefObject,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -76,6 +77,9 @@ function outputsEqual(
   )
 }
 
+const useBeforePaint =
+  typeof window === 'undefined' ? useEffect : useLayoutEffect
+
 /**
  * External store driving native-rAF reveal steps so only subscribed leaf components
  * re-render on 60/120fps animation frames.
@@ -84,6 +88,7 @@ export class HerdrRevealStore {
   private readonly machine = new HerdrStreamingRevealState()
   private readonly listeners = new Set<() => void>()
   private current: StreamingRevealOutput = this.machine.snapshot()
+  private pendingNotify = false
   private rafId = 0
   private lastTs = 0
 
@@ -143,8 +148,17 @@ export class HerdrRevealStore {
     })
     if (!outputsEqual(this.current, next)) {
       this.current = next
+      this.pendingNotify = true
     }
     return this.current
+  }
+
+  flushAndEnsureRaf(): void {
+    if (this.pendingNotify) {
+      this.pendingNotify = false
+      this.emit()
+    }
+    this.ensureRaf()
   }
 
   markHidden(): void {
@@ -153,6 +167,7 @@ export class HerdrRevealStore {
     this.cancelRaf()
     if (!outputsEqual(this.current, next)) {
       this.current = next
+      this.pendingNotify = false
       this.emit()
     }
   }
@@ -223,9 +238,9 @@ export function useHerdrRevealStore(
     hidden,
   })
 
-  // Keep rAF running whenever animating, including when a new chunk batches with `done: true`.
-  useEffect(() => {
-    store.ensureRaf()
+  // Flush snapshot updates to memoized leaf subscribers before paint and keep rAF active.
+  useBeforePaint(() => {
+    store.flushAndEnsureRaf()
   })
 
   useEffect(() => () => store.dispose(), [store])
@@ -233,14 +248,23 @@ export function useHerdrRevealStore(
   return store
 }
 
+const NOOP_SUBSCRIBE = () => () => {}
+const RETURN_NULL = () => null
+
 /** Leaf-level subscription to per-frame reveal state (only the leaf re-renders on rAF). */
 export function useHerdrRevealSnapshot(
   store: HerdrRevealStore,
-): StreamingRevealOutput {
+): StreamingRevealOutput
+export function useHerdrRevealSnapshot(
+  store: HerdrRevealStore | null,
+): StreamingRevealOutput | null
+export function useHerdrRevealSnapshot(
+  store: HerdrRevealStore | null,
+): StreamingRevealOutput | null {
   return useSyncExternalStore(
-    store.subscribe,
-    store.getSnapshot,
-    store.getSnapshot,
+    store ? store.subscribe : NOOP_SUBSCRIBE,
+    store ? store.getSnapshot : RETURN_NULL,
+    store ? store.getSnapshot : RETURN_NULL,
   )
 }
 

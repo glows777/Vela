@@ -1350,6 +1350,86 @@ export async function verifyHerdrLiveStream(
     await r1Turn.locator('[data-tool-name="read"]').waitFor()
     expect(await r1Turn.locator('[data-live-enter="true"]').count()).toBe(0)
 
+    // Codex P2 regression: expanding the ActivityStepBlock + ToolCard on the trailing assistant turn
+    // and then appending a new user message MUST preserve DOM identity, expanded state, and focus!
+    const r1ToolBtn = r1Turn.locator('[data-tool-name="read"] > button')
+    await r1ToolBtn.click()
+    await r1ToolBtn.focus()
+    expect(await r1ToolBtn.getAttribute('aria-expanded')).toBe('true')
+    await page.evaluate(() => {
+      const node = document.querySelector('[data-reading-id="c-r1-step1"]')
+      ;(window as unknown as { __r1PrevTail?: Element | null }).__r1PrevTail =
+        node
+    })
+    await page.evaluate((msgs) => {
+      window.__liveStreamTest!.emitTranscript({
+        terminal: 't-claude',
+        binding: {
+          kind: 'file',
+          engine: 'claude',
+          sessionId: 'sess-claude',
+          source: 'label',
+        },
+        messages: [
+          ...msgs,
+          {
+            id: 'c-r1-step1',
+            sessionId: 'sess-claude',
+            role: 'assistant',
+            text: '',
+            tools: [
+              {
+                id: 'r1-tool-1',
+                name: 'read',
+                input: { path: 'src/a.ts' },
+                output: 'export const a = 1',
+                status: 'done',
+              },
+            ],
+            blocks: [{ type: 'tool', id: 'r1-tool-1' }],
+            createdAt: '2026-12-18T12:05:01.000Z',
+          },
+          {
+            id: 'c-r1-step2',
+            sessionId: 'sess-claude',
+            role: 'assistant',
+            text: 'R1 final answer landed cleanly.',
+            blocks: [{ type: 'text', text: 'R1 final answer landed cleanly.' }],
+            createdAt: '2026-12-18T12:05:04.000Z',
+          },
+          {
+            id: 'c-r1-followup-u',
+            sessionId: 'sess-claude',
+            role: 'user',
+            text: 'Follow-up after inspecting expanded tool',
+            createdAt: '2026-12-18T12:05:06.000Z',
+          },
+        ],
+        hasEarlier: false,
+        totalLines: 31,
+      })
+    }, baseMsgs)
+    await page.locator('[data-reading-id="c-r1-followup-u"]').waitFor()
+    const preserved = await page.evaluate(() => {
+      const node = document.querySelector('[data-reading-id="c-r1-step1"]')
+      const prev = (window as unknown as { __r1PrevTail?: Element | null })
+        .__r1PrevTail
+      const stepBtn = node?.querySelector('[data-turn-rollup="true"] > button')
+      const toolBtn = node?.querySelector('[data-tool-name="read"] > button')
+      return {
+        sameNode: Boolean(node && node === prev),
+        stepExpanded: stepBtn?.getAttribute('aria-expanded'),
+        toolExpanded: toolBtn?.getAttribute('aria-expanded'),
+        toolFocused: Boolean(toolBtn && document.activeElement === toolBtn),
+      }
+    })
+    expect(preserved).toEqual({
+      sameNode: true,
+      stepExpanded: 'true',
+      toolExpanded: 'true',
+      toolFocused: true,
+    })
+
     // 8b. Live Bash drawer (260px max-height) + ResizeObserver dynamic mask + tool click unlocks full height
     await page.evaluate((msgs) => {
       window.__liveStreamTest!.emitTranscript({
