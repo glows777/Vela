@@ -7,6 +7,7 @@ import { parsePiTranscript } from '../src/main/herdr/parsers/pi.ts'
 import {
   extractRawToolArg,
   normalizeToolDisplay,
+  splitCompletedBlocks,
   summarizeToolGroup,
 } from '../src/renderer/components/tool-summary.ts'
 import { HerdrTranscriptBody } from '../src/renderer/herdr/herdr-transcript.tsx'
@@ -275,6 +276,226 @@ describe('mergeHerdrAssistantTurns', () => {
       { type: 'tool', id: 'dup-1' },
       { type: 'tool', id: 'call-2' },
     ])
+  })
+
+  test('keeps final visible text non-commentary when followed by a trailing image step', () => {
+    const imgRef = { kind: 'message' as const, messageId: 'a3', part: 0 }
+    const messages: Message[] = [
+      {
+        id: 'a1',
+        sessionId: 's1',
+        role: 'assistant',
+        text: '',
+        tools: [
+          {
+            id: 't1',
+            name: 'run_command',
+            input: { CommandLine: 'plot.py' },
+            status: 'done',
+          },
+        ],
+        blocks: [{ type: 'tool', id: 't1' }],
+        createdAt: '2026-12-18T09:20:00.000Z',
+      },
+      {
+        id: 'a2',
+        sessionId: 's1',
+        role: 'assistant',
+        text: 'Here is the chart.',
+        blocks: [{ type: 'text', text: 'Here is the chart.' }],
+        createdAt: '2026-12-18T09:20:03.000Z',
+      },
+      {
+        id: 'a3',
+        sessionId: 's1',
+        role: 'assistant',
+        text: '',
+        blocks: [
+          {
+            type: 'image',
+            index: 0,
+            image: { name: 'chart.png', ref: imgRef },
+          },
+        ],
+        createdAt: '2026-12-18T09:20:04.000Z',
+      },
+    ]
+
+    const [merged] = mergeHerdrAssistantTurns(messages)
+    expect(merged?.blocks).toEqual([
+      { type: 'tool', id: 't1' },
+      { type: 'text', text: 'Here is the chart.' },
+      { type: 'image', index: 0, image: { name: 'chart.png', ref: imgRef } },
+    ])
+    const split = splitCompletedBlocks(merged!.blocks!)
+    expect(split.shouldRollup).toBe(true)
+    expect(split.processBlocks).toEqual([{ type: 'tool', id: 't1' }])
+    expect(split.answerBlocks).toEqual([
+      { type: 'text', text: 'Here is the chart.' },
+      { type: 'image', index: 0, image: { name: 'chart.png', ref: imgRef } },
+    ])
+  })
+
+  test('keeps final answer non-commentary when trailing step only repeats a duplicate tool and preserves blockless tool-before-text order', () => {
+    const messages: Message[] = [
+      {
+        id: 'a1',
+        sessionId: 's1',
+        role: 'assistant',
+        text: '',
+        tools: [
+          {
+            id: 't1',
+            name: 'read_file',
+            input: { Path: '/repo/a.ts' },
+            status: 'pending',
+          },
+        ],
+        blocks: [{ type: 'tool', id: 't1' }],
+        createdAt: '2026-12-18T09:20:00.000Z',
+      },
+      {
+        id: 'a2',
+        sessionId: 's1',
+        role: 'assistant',
+        text: 'All done.',
+        createdAt: '2026-12-18T09:20:02.000Z',
+      },
+      {
+        id: 'a3',
+        sessionId: 's1',
+        role: 'assistant',
+        text: '',
+        tools: [
+          {
+            id: 't1',
+            name: 'read_file',
+            output: 'contents',
+            status: 'done',
+          },
+        ],
+        blocks: [{ type: 'tool', id: 't1' }],
+        createdAt: '2026-12-18T09:20:03.000Z',
+      },
+    ]
+
+    const [merged] = mergeHerdrAssistantTurns(messages)
+    expect(merged?.tools).toEqual([
+      {
+        id: 't1',
+        name: 'read_file',
+        input: { Path: '/repo/a.ts' },
+        output: 'contents',
+        status: 'done',
+      },
+    ])
+    expect(merged?.blocks).toEqual([
+      { type: 'tool', id: 't1' },
+      { type: 'text', text: 'All done.' },
+    ])
+    const split = splitCompletedBlocks(merged!.blocks!)
+    expect(split.shouldRollup).toBe(true)
+    expect(split.processBlocks).toEqual([{ type: 'tool', id: 't1' }])
+    expect(split.answerBlocks).toEqual([{ type: 'text', text: 'All done.' }])
+
+    // Step without `blocks` that stays the final answer keeps its own tools before its text.
+    const [blocklessFinal] = mergeHerdrAssistantTurns([
+      {
+        id: 'b1',
+        sessionId: 's1',
+        role: 'assistant',
+        text: 'All done.',
+        tools: [
+          {
+            id: 'tb1',
+            name: 'read_file',
+            input: { Path: '/repo/b.ts' },
+            status: 'pending',
+          },
+        ],
+        createdAt: '2026-12-18T09:20:00.000Z',
+      },
+      {
+        id: 'b2',
+        sessionId: 's1',
+        role: 'assistant',
+        text: '   ',
+        tools: [
+          {
+            id: 'tb1',
+            name: 'read_file',
+            status: 'running',
+          },
+        ],
+        createdAt: '2026-12-18T09:20:01.000Z',
+      },
+    ])
+    expect(blocklessFinal?.tools).toEqual([
+      {
+        id: 'tb1',
+        name: 'read_file',
+        input: { Path: '/repo/b.ts' },
+        status: 'running',
+      },
+    ])
+    expect(blocklessFinal?.blocks).toEqual([
+      { type: 'tool', id: 'tb1' },
+      { type: 'text', text: 'All done.' },
+    ])
+  })
+
+  test('re-indexes image blocks sequentially across merged steps and handles empty input and hc user boundaries', () => {
+    expect(mergeHerdrAssistantTurns([])).toEqual([])
+
+    const ref1 = { kind: 'message' as const, messageId: 'img-1', part: 0 }
+    const ref2 = { kind: 'message' as const, messageId: 'img-2', part: 0 }
+    const hcUser: Message = {
+      id: 'u-hc',
+      sessionId: 's1',
+      role: 'user',
+      text: '<hc from="worker-1">done</hc>',
+      createdAt: '2026-12-18T09:21:00.000Z',
+    }
+    const merged = mergeHerdrAssistantTurns([
+      {
+        id: 'img-1',
+        sessionId: 's1',
+        role: 'assistant',
+        text: '',
+        blocks: [
+          { type: 'image', index: 0, image: { name: 'first.png', ref: ref1 } },
+        ],
+        createdAt: '2026-12-18T09:20:00.000Z',
+      },
+      {
+        id: 'img-2',
+        sessionId: 's1',
+        role: 'assistant',
+        text: 'Both screenshots ready.',
+        blocks: [
+          { type: 'image', index: 0, image: { name: 'second.png', ref: ref2 } },
+          { type: 'text', text: 'Both screenshots ready.' },
+        ],
+        createdAt: '2026-12-18T09:20:02.000Z',
+      },
+      hcUser,
+      {
+        id: 'after-hc',
+        sessionId: 's1',
+        role: 'assistant',
+        text: 'Acknowledged.',
+        createdAt: '2026-12-18T09:21:05.000Z',
+      },
+    ])
+
+    expect(merged).toHaveLength(3)
+    expect(merged[0]?.blocks).toEqual([
+      { type: 'image', index: 0, image: { name: 'first.png', ref: ref1 } },
+      { type: 'image', index: 1, image: { name: 'second.png', ref: ref2 } },
+      { type: 'text', text: 'Both screenshots ready.' },
+    ])
+    expect(merged[1]).toBe(hcUser)
+    expect(merged[2]?.id).toBe('after-hc')
   })
 })
 
@@ -705,12 +926,30 @@ describe('agy PascalCase tool args and tool names', () => {
       arg: '/repo/apps',
     })
 
-    expect(extractRawToolArg('view_file', { AbsolutePath: '/repo/x.ts' })).toBe(
-      '/repo/x.ts',
-    )
-    expect(extractRawToolArg('search_web', { Query: 'vela herdr' })).toBe(
-      'vela herdr',
-    )
+    expect(
+      normalizeToolDisplay({
+        id: 'v1',
+        name: 'view_file',
+        input: { AbsolutePath: '/repo/x.ts' },
+        status: 'done',
+      }),
+    ).toEqual({
+      kind: 'Read',
+      category: 'read',
+      arg: '/repo/x.ts',
+    })
+    expect(
+      normalizeToolDisplay({
+        id: 'w1',
+        name: 'search_web',
+        input: { Query: 'vela herdr' },
+        status: 'done',
+      }),
+    ).toEqual({
+      kind: 'Search',
+      category: 'search',
+      arg: 'vela herdr',
+    })
     expect(
       extractRawToolArg('read_url_content', { Url: 'https://velab.si' }),
     ).toBe('https://velab.si')

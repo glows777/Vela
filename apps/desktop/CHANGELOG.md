@@ -13,6 +13,7 @@
 ### Fixed
 
 - Delivered instant optimistic send feedback in Herdr chats by snapping scrolled-up transcripts to the bottom on submit, showing the optimistic user bubble with a subtle **Sending…** state before attachment uploads complete (with clean rollback on upload/send failure), delaying the **Waiting for idle…** hint by 1.5s to prevent layout jump on fast sends, and nudging watched transcripts right after `terminal.send`.
+- Merged consecutive multi-step assistant turns in Herdr structured transcripts (`agy`, `pi`, `claude`, `codex`) under a single speaker header with automatic `TurnRollup` folding, and normalized Antigravity (`agy`) PascalCase tool arguments and tool names so tool rows show their target paths, commands, and categories.
 
 ## [0.14.2] - 2026-12-17
 

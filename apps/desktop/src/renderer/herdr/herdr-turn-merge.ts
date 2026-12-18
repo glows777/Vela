@@ -5,6 +5,22 @@ import type {
 } from '../../shared/bridge.ts'
 import type { DisplayMessage } from '../session/native-replies.ts'
 
+const TOOL_STATUS_RANK: Readonly<Record<MessageToolCall['status'], number>> = {
+  pending: 0,
+  running: 1,
+  done: 2,
+  error: 2,
+}
+
+function stepHasNonEmptyText(msg: Message): boolean {
+  if (msg.blocks?.length) {
+    return msg.blocks.some(
+      (block) => block.type === 'text' && block.text.trim().length > 0,
+    )
+  }
+  return msg.text.trim().length > 0
+}
+
 function blocksOfMessage(
   msg: Message,
   treatTextAsCommentary: boolean,
@@ -67,27 +83,61 @@ function mergeAssistantSpan(span: readonly Message[]): DisplayMessage {
         tools.push(tool)
       } else {
         const existing = tools[existingIdx]!
-        if (
-          (existing.status === 'pending' || existing.status === 'running') &&
-          (tool.status === 'done' || tool.status === 'error')
-        ) {
-          tools[existingIdx] = tool
+        if (TOOL_STATUS_RANK[tool.status] > TOOL_STATUS_RANK[existing.status]) {
+          const input = tool.input ?? existing.input
+          tools[existingIdx] = {
+            ...existing,
+            ...tool,
+            ...(input !== undefined ? { input } : {}),
+          }
         }
       }
     }
   }
 
+  const seenToolIds = new Set<string>()
+  const stepHasNewTool = span.map((msg) => {
+    let added = false
+    for (const block of msg.blocks ?? []) {
+      if (block.type === 'tool' && !seenToolIds.has(block.id)) {
+        seenToolIds.add(block.id)
+        added = true
+      }
+    }
+    for (const tool of msg.tools ?? []) {
+      if (!seenToolIds.has(tool.id)) {
+        seenToolIds.add(tool.id)
+        added = true
+      }
+    }
+    return added
+  })
+
+  const hasLaterTextOrTool = new Array<boolean>(span.length).fill(false)
+  let seenLater = false
+  for (let idx = span.length - 1; idx >= 0; idx--) {
+    hasLaterTextOrTool[idx] = seenLater
+    if (stepHasNonEmptyText(span[idx]!) || stepHasNewTool[idx]) {
+      seenLater = true
+    }
+  }
+
+  let nextImageIndex = 0
   const seenToolBlocks = new Set<string>()
   const blocks: ReplyBlock[] = []
   for (let idx = 0; idx < span.length; idx++) {
     const msg = span[idx]!
-    const stepBlocks = blocksOfMessage(msg, idx < span.length - 1)
+    const stepBlocks = blocksOfMessage(msg, hasLaterTextOrTool[idx]!)
     for (const block of stepBlocks) {
       if (block.type === 'tool') {
         if (seenToolBlocks.has(block.id)) continue
         seenToolBlocks.add(block.id)
+        blocks.push(block)
+      } else if (block.type === 'image') {
+        blocks.push({ ...block, index: nextImageIndex++ })
+      } else {
+        blocks.push(block)
       }
-      blocks.push(block)
     }
   }
 
@@ -125,6 +175,7 @@ function mergeAssistantSpan(span: readonly Message[]): DisplayMessage {
     ...base
   } = first
 
+  // Keeps first.id so live-appended steps never remount TurnRollup; prepending via Load earlier may shift a page-split turn's anchor.
   return {
     ...base,
     createdAt,

@@ -90,7 +90,7 @@ export function normalizeToolDisplay(tool: MessageToolCall): NormalizedTool {
   if (lower === 'websearch' || lower === 'web_search') {
     return { kind: 'Web search', category: 'web', arg: rawArg }
   }
-  if (lower === 'read' || lower === 'read_file') {
+  if (lower === 'read' || lower === 'read_file' || lower === 'view_file') {
     return { kind: 'Read', category: 'read', arg: rawArg }
   }
   if (
@@ -112,7 +112,8 @@ export function normalizeToolDisplay(tool: MessageToolCall): NormalizedTool {
     lower === 'glob' ||
     lower === 'grep_search' ||
     lower === 'find_by_name' ||
-    lower === 'list_dir'
+    lower === 'list_dir' ||
+    lower === 'search_web'
   ) {
     return { kind: 'Search', category: 'search', arg: rawArg }
   }
