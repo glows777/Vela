@@ -998,13 +998,19 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
     ).toBe(1)
     await composer.fill('')
 
-    // ⇧⌘N opens NewAgentDialog prefilled with cwd=/fixture/vela-app
+    // ⇧⌘N opens NewAgentDialog prefilled with Vela Workspace (/fixture/vela-app)
     await page.keyboard.press(`${modShift}+N`)
     const dialog = page.getByRole('dialog', { name: 'New agent' })
     await dialog.waitFor()
-    expect(await dialog.locator('#new-agent-folder').inputValue()).toBe(
-      '/fixture/vela-app',
-    )
+    await dialog
+      .getByText('Opens a new tab in this space · /fixture/vela-app', {
+        exact: true,
+      })
+      .waitFor()
+    const spaceCombo = dialog.locator('#new-agent-space')
+    expect(await spaceCombo.textContent()).toContain('Vela Workspace')
+    expect(await spaceCombo.textContent()).toContain('This computer')
+    expect(await dialog.locator('#new-agent-folder').count()).toBe(0)
 
     // While modal is open, ⇧⌘M does NOT open the Model popover
     await page.keyboard.press(`${modShift}+M`)

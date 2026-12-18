@@ -32,6 +32,7 @@ export function AppDialogs({
   onRemoveProject,
   mainSession,
   herdrSnapshot,
+  activeAgentAddress,
   creatingAgent = false,
   agentPrefill,
   onCreatingAgentChange,
@@ -56,6 +57,7 @@ export function AppDialogs({
   onRemoveProject: (projectId: string) => Promise<void>
   mainSession?: MainSessionDialogState
   herdrSnapshot?: HerdrSnapshot
+  activeAgentAddress?: string
   creatingAgent?: boolean
   agentPrefill?: NewAgentPrefill
   onCreatingAgentChange?: (open: boolean) => void
@@ -107,6 +109,8 @@ export function AppDialogs({
           open={creatingAgent}
           snapshot={herdrSnapshot}
           prefill={agentPrefill}
+          activeAgentAddress={activeAgentAddress}
+          homeDir={settings.homeDir}
           onOpenChange={onCreatingAgentChange}
           onLaunch={onLaunchAgent}
         />

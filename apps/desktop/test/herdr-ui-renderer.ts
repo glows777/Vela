@@ -1638,7 +1638,8 @@ export async function verifyHerdrUi(
     await page.keyboard.press('Escape')
     await palette.waitFor({ state: 'hidden' })
 
-    // 6. Clicking + opens NewAgentDialog and submits herdr.run, keeping GUI chat intact when first_message.sent === false and opening Terminal drawer.
+    // 6. Clicking + opens NewAgentDialog with machine-grouped Space selector (1B + 2A + active/first default),
+    // supports switching across machines and custom folder expansion, and submits herdr.run keeping GUI chat intact when first_message.sent === false.
     await agentsSection
       .getByRole('button', { name: 'New agent', exact: true })
       .click()
@@ -1649,7 +1650,78 @@ export async function verifyHerdrUi(
         exact: true,
       })
       .waitFor()
-    await newAgentDlg.getByLabel('Folder').fill('/fixture/vela')
+    const spaceCombo = newAgentDlg.getByRole('combobox', { name: 'Space' })
+    await newAgentDlg
+      .getByText('Opens a new tab in this space · /fixture/vela', {
+        exact: true,
+      })
+      .waitFor()
+    expect(await spaceCombo.textContent()).toContain('vela-app')
+    expect(await spaceCombo.textContent()).toContain('This computer')
+    expect(
+      await newAgentDlg.getByRole('combobox', { name: 'Machine' }).count(),
+    ).toBe(0)
+    expect(await newAgentDlg.getByLabel('Folder').count()).toBe(0)
+    await captureThemePair(page, shotDir, 'new-agent-space-dialog')
+
+    // Open Space menu to verify machine-grouped sections (This computer + buildbox), valid listbox ARIA (no role="separator"/<hr>), and New space option.
+    await spaceCombo.click()
+    const spaceList = page.getByRole('listbox', { name: 'Space' })
+    await spaceList.waitFor()
+    expect(await spaceList.locator('[role="separator"], hr').count()).toBe(0)
+    await spaceList.getByText('This computer', { exact: true }).waitFor()
+    await spaceList.getByText('buildbox', { exact: true }).waitFor()
+    await spaceList.getByRole('option', { name: /vela-app/ }).waitFor()
+    await spaceList.getByRole('option', { name: /api-server/ }).waitFor()
+    await captureThemePair(page, shotDir, 'new-agent-space-menu')
+
+    // Picking New space (custom folder)… reveals Machine + Folder + Choose folder, re-selecting it preserves typed Folder, and switching Machine clears stale folder.
+    await spaceList
+      .getByRole('option', { name: 'New space (custom folder)…' })
+      .click()
+    const machineCombo = newAgentDlg.getByRole('combobox', { name: 'Machine' })
+    await machineCombo.waitFor()
+    const folderInput = newAgentDlg.getByLabel('Folder')
+    await folderInput.waitFor()
+    await newAgentDlg
+      .getByRole('button', { name: 'Choose folder', exact: true })
+      .waitFor()
+    await folderInput.fill('/tmp/local-stale')
+    // Re-picking New space (custom folder)… while already in custom mode must NOT wipe Folder.
+    await spaceCombo.click()
+    await spaceList
+      .getByRole('option', { name: 'New space (custom folder)…' })
+      .click()
+    expect(await folderInput.inputValue()).toBe('/tmp/local-stale')
+    await machineCombo.click()
+    await page
+      .getByRole('option', { name: /buildbox \(buildbox\.internal\)/ })
+      .click()
+    expect(await folderInput.inputValue()).toBe('')
+    expect(
+      await newAgentDlg
+        .getByRole('button', { name: 'Choose folder', exact: true })
+        .count(),
+    ).toBe(0)
+
+    // Switch Space to remote api-server in one click -> collapses Machine + Folder and targets buildbox.
+    await spaceCombo.click()
+    await spaceList.getByRole('option', { name: /api-server/ }).click()
+    await newAgentDlg
+      .getByText('Opens a new tab in this space on buildbox · /srv/api', {
+        exact: true,
+      })
+      .waitFor()
+    expect(await spaceCombo.textContent()).toContain('api-server')
+    expect(await spaceCombo.textContent()).toContain('buildbox')
+    expect(
+      await newAgentDlg.getByRole('combobox', { name: 'Machine' }).count(),
+    ).toBe(0)
+    expect(await newAgentDlg.getByLabel('Folder').count()).toBe(0)
+
+    // Switch back to local vela-app and submit launch.
+    await spaceCombo.click()
+    await spaceList.getByRole('option', { name: /vela-app/ }).click()
     await newAgentDlg.getByLabel('Name').fill('pr-audit')
     await newAgentDlg.getByLabel('First message').fill('Audit slice 2b changes')
     await newAgentDlg.getByRole('button', { name: 'Launch agent' }).click()
@@ -1686,6 +1758,7 @@ export async function verifyHerdrUi(
         keep: true,
         cwd: '/fixture/vela',
         name: 'pr-audit',
+        spaceId: 'sp-vela',
       },
     ])
 
@@ -2069,6 +2142,21 @@ export async function verifyHerdrUi(
         .count(),
     ).toBe(0)
 
+    // Opening Agents `+` while viewing a remote agent (buildbox/t10) defaults Space to that active agent's space (api-server on buildbox).
+    await agentsSection
+      .getByRole('button', { name: 'New agent', exact: true })
+      .click()
+    await newAgentDlg.waitFor()
+    await newAgentDlg
+      .getByText('Opens a new tab in this space on buildbox · /srv/api', {
+        exact: true,
+      })
+      .waitFor()
+    expect(await spaceCombo.textContent()).toContain('api-server')
+    expect(await spaceCombo.textContent()).toContain('buildbox')
+    await page.keyboard.press('Escape')
+    await newAgentDlg.waitFor({ state: 'hidden' })
+
     // 12. Desktop notification click navigation jumps directly to target agent.
     await page.evaluate(() => window.__herdrUiTest?.emitNavigate('t1'))
     await page
@@ -2084,9 +2172,14 @@ export async function verifyHerdrUi(
       .getByRole('button', { name: 'New agent in vela-app', exact: true })
       .click()
     await newAgentDlg.waitFor()
-    expect(await newAgentDlg.getByLabel('Folder').inputValue()).toBe(
-      '/fixture/vela',
-    )
+    await newAgentDlg
+      .getByText('Opens a new tab in this space · /fixture/vela', {
+        exact: true,
+      })
+      .waitFor()
+    expect(await spaceCombo.textContent()).toContain('vela-app')
+    expect(await spaceCombo.textContent()).toContain('This computer')
+    expect(await newAgentDlg.getByLabel('Folder').count()).toBe(0)
     await newAgentDlg.getByLabel('Name').fill('staged-run')
     await newAgentDlg
       .getByLabel('First message')
@@ -2402,22 +2495,154 @@ export async function verifyHerdrUi(
     await killDialog.waitFor()
     await killDialog.getByRole('button', { name: 'Cancel' }).click()
     await killDialog.waitFor({ state: 'hidden' })
-    expect(
-      await page.evaluate(() =>
-        document.activeElement?.getAttribute('data-terminals-chip'),
-      ),
-    ).toBe('folder:/fixture/scripts')
+    await page.waitForFunction(
+      () =>
+        document.activeElement?.getAttribute('data-terminals-chip') ===
+        'folder:/fixture/scripts',
+    )
 
     await scriptsGroup
       .getByRole('button', { name: 'New agent in scripts', exact: true })
       .click()
     await newAgentDlg.waitFor()
-    expect(await newAgentDlg.getByLabel('Folder').inputValue()).toBe(
-      '/fixture/scripts',
-    )
-    await page.keyboard.press('Escape')
-    await newAgentDlg.waitFor({ state: 'hidden' })
+    await newAgentDlg
+      .getByText('Starts in this folder group · /fixture/scripts', {
+        exact: true,
+      })
+      .waitFor()
+    expect(await spaceCombo.textContent()).toContain('scripts')
+    expect(await spaceCombo.textContent()).toContain('This computer')
+    expect(await newAgentDlg.getByLabel('Folder').count()).toBe(0)
 
+    // Regression (#1): If the selected space disappears mid-dialog and the user edits custom Folder,
+    // re-adding that space must NOT hijack the user's custom Folder edit back to the old space.
+    await page.evaluate(() => window.__herdrUiTest?.removeTerminal('t99'))
+    const fallbackFolder = newAgentDlg.getByLabel('Folder')
+    await fallbackFolder.waitFor()
+    await fallbackFolder.fill('/fixture/custom-override')
+    await page.evaluate(() =>
+      window.__herdrUiTest?.addTerminal({
+        address: 't99',
+        machine: null,
+        engine: 'shell',
+        name: null,
+        title: 'ops-shell',
+        labels: {},
+        argv: ['/bin/zsh', '-l'],
+        cwd: '/fixture/scripts',
+        state: 'live',
+        created_ms: Date.now() - 5_000,
+        finished_ms: null,
+        pid: 4999,
+        parent: null,
+        cols: 120,
+        rows: 40,
+        keep: true,
+        reason: null,
+        exit_code: null,
+        signal: null,
+        turn: 0,
+        reported: false,
+        status: null,
+        status_ms: null,
+        records: {},
+        foreground: null,
+        first_message: null,
+        template: null,
+        identity: 'id-t99',
+      }),
+    )
+    await settleFrames(page)
+    expect(await fallbackFolder.inputValue()).toBe('/fixture/custom-override')
+
+    // Regression (#4): A very long space path detail must truncate the path FIRST without shrinking short space names.
+    await page.evaluate(() =>
+      window.__herdrUiTest?.addTerminal({
+        address: 't98',
+        machine: null,
+        engine: 'shell',
+        name: null,
+        title: 'deep-shell',
+        labels: {},
+        argv: ['/bin/zsh', '-l'],
+        cwd: '/Users/developer/workspace/organization/monorepo/packages/nested/very-long-directory-segment/Vela',
+        state: 'live',
+        created_ms: Date.now() - 4_000,
+        finished_ms: null,
+        pid: 4998,
+        parent: null,
+        cols: 120,
+        rows: 40,
+        keep: true,
+        reason: null,
+        exit_code: null,
+        signal: null,
+        turn: 0,
+        reported: false,
+        status: null,
+        status_ms: null,
+        records: {},
+        foreground: null,
+        first_message: null,
+        template: null,
+        identity: 'id-t98',
+      }),
+    )
+    await spaceCombo.click()
+    const longPathOption = spaceList.getByRole('option', {
+      name: /very-long-directory-segment\/Vela/,
+    })
+    await longPathOption.waitFor()
+    const labelNotClipped = await longPathOption.evaluate((btn) => {
+      const labelSpan = btn.querySelector('span > span:nth-of-type(2)')
+      return labelSpan
+        ? labelSpan.scrollWidth <= labelSpan.clientWidth + 1
+        : false
+    })
+    expect(labelNotClipped).toBe(true)
+    await page.keyboard.press('Escape')
+    await spaceList.waitFor({ state: 'hidden' })
+
+    // Verify custom folder submit omits spaceId and preserves the user's custom cwd.
+    await newAgentDlg.getByLabel('Name').fill('custom-dir-run')
+    await newAgentDlg.getByRole('button', { name: 'Launch agent' }).click()
+    await newAgentDlg.waitFor({ state: 'hidden' })
+    expect(
+      await page.evaluate(() => window.__herdrUiTest?.runCalls.at(-1)),
+    ).toEqual({
+      argv: ['claude'],
+      keep: true,
+      cwd: '/fixture/custom-override',
+      name: 'custom-dir-run',
+    })
+
+    // Verify remote space submit forwards `on: 'buildbox'`, `cwd: '/srv/api'`, and `spaceId: 'sp-api'`.
+    await agentsSection
+      .getByRole('button', { name: 'New agent', exact: true })
+      .click()
+    await newAgentDlg.waitFor()
+    await spaceCombo.click()
+    await spaceList.getByRole('option', { name: /api-server/ }).click()
+    await newAgentDlg
+      .getByText('Opens a new tab in this space on buildbox · /srv/api', {
+        exact: true,
+      })
+      .waitFor()
+    await newAgentDlg.getByLabel('Name').fill('remote-api-run')
+    await newAgentDlg.getByRole('button', { name: 'Launch agent' }).click()
+    await newAgentDlg.waitFor({ state: 'hidden' })
+    expect(
+      await page.evaluate(() => window.__herdrUiTest?.runCalls.at(-1)),
+    ).toEqual({
+      argv: ['claude'],
+      keep: true,
+      on: 'buildbox',
+      cwd: '/srv/api',
+      name: 'remote-api-run',
+      spaceId: 'sp-api',
+    })
+
+    await page.evaluate(() => window.__herdrUiTest?.removeTerminal('t98'))
     await scriptsChip.click()
     await scriptsPopover.waitFor()
     await page.evaluate(() => window.__herdrUiTest?.removeTerminal('t99'))

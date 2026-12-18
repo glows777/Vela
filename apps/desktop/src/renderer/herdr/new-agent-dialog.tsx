@@ -1,19 +1,29 @@
 /**
  * Warm 520px dialog for launching a new local or remote agent through `herdr-core`.
- * Passes built-in engines or configured templates to `window.vela.herdr.run` (`keep: true`);
+ * Groups existing local and remote spaces into a single machine-scoped `Space` picker
+ * (hiding `Machine` and `Folder` unless creating a new space with a custom folder) and
+ * passes built-in engines or configured templates to `window.vela.herdr.run` (`keep: true`).
  * Codex automatically receives `--no-daemon` in `main/herdr/model.ts`.
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Folder, Plus } from 'lucide-react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { HerdrRunInput, HerdrSnapshot } from '../../shared/herdr.ts'
 import { AgentIcon } from '../components/agent-icon.tsx'
 import { Field, Input } from '../components/field.tsx'
 import { errorMessage } from '../errors.ts'
+import { shortHomePath } from '../format.ts'
 import { styles as formStyles } from '../frame/new-project-styles.ts'
 import { Button } from '../ui/button.tsx'
 import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx'
-import { Select } from '../ui/select.tsx'
+import { Select, type SelectOption } from '../ui/select.tsx'
 import { vela } from '../vela.ts'
+import {
+  CUSTOM_SPACE_VALUE,
+  collectNewAgentSpaces,
+  LOCAL_MACHINE_VALUE,
+  resolveInitialSpaceSelection,
+} from './new-agent-spaces.ts'
 import type { HerdrLaunchRequest } from './use-herdr-launch.ts'
 import { pathBasename } from './view-helpers.ts'
 
@@ -25,7 +35,6 @@ export type NewAgentPrefill = {
   firstMessage?: string
 }
 
-const LOCAL_MACHINE_VALUE = '__local__'
 const TEMPLATE_PREFIX = 'template:'
 
 const BUILTIN_AGENTS: ReadonlyArray<{ value: string; label: string }> = [
@@ -54,14 +63,12 @@ export function herdrEngineDisplayName(agent: string): string {
   return ENGINE_DISPLAY_NAMES[command] ?? (command.trim() || 'Agent')
 }
 
-function normalizeFolderCompare(value: string | undefined): string {
-  if (!value) return ''
-  const trimmed = value.trim().replaceAll('\\', '/')
-  return trimmed.length > 1 ? trimmed.replace(/\/+$/, '') : trimmed
-}
-
 const textareaClass =
   'box-border w-full min-h-[78px] resize-y py-[8px] px-[10px] border border-line rounded-control bg-paper text-ink text-[length:var(--vela-text-sm)] leading-[1.45] placeholder:text-subtle focus:outline-none focus:border-teal'
+const remoteDotClass =
+  'size-[6px] flex-none rounded-[var(--vela-radius-round)] bg-live-dot'
+const machinePillClass =
+  'inline-flex items-center gap-[5px] rounded-[var(--vela-radius-pill)] bg-paper px-[7px] py-px text-[11px] font-normal text-muted shadow-[0_0_0_0.5px_var(--vela-line)]'
 
 const DOUBLE_DASH_PROMPT_AGENTS = new Set(['claude', 'codex', 'pi'])
 
@@ -110,19 +117,33 @@ export function buildHerdrRunInput({
   }
 }
 
+function formatSpacePath(
+  folder: string | null,
+  machine: string | null,
+  homeDir?: string,
+): string | undefined {
+  if (!folder) return undefined
+  return machine === null ? shortHomePath(folder, homeDir) : folder
+}
+
 export function NewAgentDialog({
   open,
   snapshot,
   prefill,
+  activeAgentAddress,
+  homeDir,
   onOpenChange,
   onLaunch,
 }: {
   open: boolean
   snapshot: HerdrSnapshot
   prefill?: NewAgentPrefill
+  activeAgentAddress?: string
+  homeDir?: string
   onOpenChange: (open: boolean) => void
   onLaunch: (request: HerdrLaunchRequest) => void
 }) {
+  const [selectedSpaceKey, setSelectedSpaceKey] = useState(CUSTOM_SPACE_VALUE)
   const [machine, setMachine] = useState(LOCAL_MACHINE_VALUE)
   const [agent, setAgent] = useState('claude')
   const [folder, setFolder] = useState('')
@@ -130,17 +151,90 @@ export function NewAgentDialog({
   const [firstMessage, setFirstMessage] = useState('')
   const [error, setError] = useState('')
   const submittedRef = useRef(false)
+  const wasOpenRef = useRef(false)
+  const lastPrefillRef = useRef<NewAgentPrefill | undefined>(undefined)
 
-  useEffect(() => {
-    if (!open) return
+  const spaces = useMemo(
+    () => (open ? collectNewAgentSpaces(snapshot) : []),
+    [open, snapshot],
+  )
+  const latestRef = useRef({ snapshot, spaces, activeAgentAddress })
+  latestRef.current = { snapshot, spaces, activeAgentAddress }
+
+  useLayoutEffect(() => {
+    if (!open) {
+      wasOpenRef.current = false
+      return
+    }
+    if (wasOpenRef.current && prefill === lastPrefillRef.current) return
+    wasOpenRef.current = true
+    lastPrefillRef.current = prefill
     submittedRef.current = false
-    setMachine(prefill?.machine ?? LOCAL_MACHINE_VALUE)
+    const {
+      snapshot: latestSnapshot,
+      spaces: latestSpaces,
+      activeAgentAddress: latestActiveAddr,
+    } = latestRef.current
+    const initial = resolveInitialSpaceSelection({
+      snapshot: latestSnapshot,
+      spaces: latestSpaces,
+      prefill,
+      activeAgentAddress: latestActiveAddr,
+    })
+    setSelectedSpaceKey(initial.spaceKey)
+    setMachine(initial.machine)
+    setFolder(initial.folder)
     setAgent(prefill?.agent ?? 'claude')
-    setFolder(prefill?.cwd ?? '')
     setName('')
     setFirstMessage(prefill?.firstMessage ?? '')
     setError('')
   }, [open, prefill])
+
+  const selectedSpace =
+    selectedSpaceKey === CUSTOM_SPACE_VALUE
+      ? undefined
+      : spaces.find((item) => item.key === selectedSpaceKey)
+  const effectiveSpaceKey = selectedSpace
+    ? selectedSpace.key
+    : CUSTOM_SPACE_VALUE
+  const isCustomSpace = !selectedSpace
+  const effectiveMachine = selectedSpace
+    ? (selectedSpace.machine ?? LOCAL_MACHINE_VALUE)
+    : machine
+
+  const spaceOptions = useMemo<SelectOption<string>[]>(() => {
+    const existing: SelectOption<string>[] = spaces.map((space) => ({
+      value: space.key,
+      label: space.name,
+      detail: formatSpacePath(space.folder, space.machine, homeDir),
+      badge: space.empty ? 'empty' : !space.inHerdrDoc ? 'folder' : undefined,
+      group: space.machineLabel,
+      groupIcon:
+        space.machine !== null ? (
+          <span className={remoteDotClass} />
+        ) : undefined,
+      icon: (
+        <Folder
+          size={13}
+          className="text-subtle [[data-active]_&]:text-inherit"
+        />
+      ),
+    }))
+    return [
+      ...existing,
+      {
+        value: CUSTOM_SPACE_VALUE,
+        label: 'New space (custom folder)…',
+        dividerBefore: existing.length > 0,
+        icon: (
+          <Plus
+            size={13}
+            className="text-teal [[data-active]_&]:text-inherit"
+          />
+        ),
+      },
+    ]
+  }, [spaces, homeDir])
 
   const machineOptions = useMemo(() => {
     const connectedRemotes = snapshot.machines
@@ -148,11 +242,12 @@ export function NewAgentDialog({
       .map((m) => ({
         value: m.name,
         label: m.host && m.host !== m.name ? `${m.name} (${m.host})` : m.name,
+        icon: <span className={remoteDotClass} />,
       }))
     const extras =
       machine !== LOCAL_MACHINE_VALUE &&
       !connectedRemotes.some((m) => m.value === machine)
-        ? [{ value: machine, label: machine }]
+        ? [{ value: machine, label: `${machine} (offline)` }]
         : []
     return [
       { value: LOCAL_MACHINE_VALUE, label: 'This computer' },
@@ -179,14 +274,64 @@ export function NewAgentDialog({
     ]
   }, [snapshot.templates])
 
-  const isLocal = machine === LOCAL_MACHINE_VALUE
+  const isLocal = effectiveMachine === LOCAL_MACHINE_VALUE
   const isShell = agent === 'zsh'
   const connected = snapshot.connection === 'connected'
+
+  const spaceNote = useMemo(() => {
+    if (!selectedSpace) return undefined
+    const action = selectedSpace.inHerdrDoc
+      ? 'Opens a new tab in this space'
+      : 'Starts in this folder group'
+    const hostSuffix =
+      selectedSpace.machine !== null ? ` on ${selectedSpace.machineLabel}` : ''
+    const displayPath = formatSpacePath(
+      selectedSpace.folder,
+      selectedSpace.machine,
+      homeDir,
+    )
+    return displayPath
+      ? `${action}${hostSuffix} · ${displayPath}`
+      : `${action}${hostSuffix}.`
+  }, [selectedSpace, homeDir])
+
+  const handleSpaceChange = (nextKey: string) => {
+    if (nextKey === CUSTOM_SPACE_VALUE) {
+      if (!selectedSpace) {
+        setSelectedSpaceKey(CUSTOM_SPACE_VALUE)
+        return
+      }
+      setMachine(effectiveMachine)
+      setFolder('')
+      setSelectedSpaceKey(CUSTOM_SPACE_VALUE)
+      return
+    }
+    const target = spaces.find((item) => item.key === nextKey)
+    if (!target) return
+    setSelectedSpaceKey(target.key)
+    setMachine(target.machine ?? LOCAL_MACHINE_VALUE)
+    setFolder(target.folder ?? '')
+  }
+
+  const handleMachineChange = (nextMachine: string) => {
+    setSelectedSpaceKey(CUSTOM_SPACE_VALUE)
+    if (nextMachine === machine) return
+    setMachine(nextMachine)
+    setFolder('')
+  }
+
+  const handleFolderChange = (nextFolder: string) => {
+    setSelectedSpaceKey(CUSTOM_SPACE_VALUE)
+    setFolder(nextFolder)
+  }
 
   const handleChooseFolder = async () => {
     try {
       const picked = await vela.chooseFolder()
-      if (picked) setFolder(picked)
+      if (picked) {
+        setSelectedSpaceKey(CUSTOM_SPACE_VALUE)
+        setFolder(picked)
+      }
     } catch (cause) {
       setError(errorMessage(cause))
     }
@@ -196,23 +341,22 @@ export function NewAgentDialog({
     if (!open || !connected || submittedRef.current) return
     submittedRef.current = true
     const trimmedFirstMessage = isShell ? '' : firstMessage.trim()
-    const prefillMachine = prefill?.machine ?? LOCAL_MACHINE_VALUE
-    const spaceStillMatches =
-      Boolean(prefill?.spaceId) &&
-      machine === prefillMachine &&
-      normalizeFolderCompare(folder) === normalizeFolderCompare(prefill?.cwd)
+    const targetMachine = effectiveMachine
+    const targetFolder = selectedSpace ? (selectedSpace.folder ?? '') : folder
+    const targetSpaceId = selectedSpace?.realSpaceId
     const input = buildHerdrRunInput({
-      machine,
+      machine: targetMachine,
       agent,
-      folder,
+      folder: targetFolder,
       name,
       firstMessage: trimmedFirstMessage,
-      ...(spaceStillMatches ? { spaceId: prefill?.spaceId } : {}),
+      ...(targetSpaceId ? { spaceId: targetSpaceId } : {}),
     })
     const engineLabel = herdrEngineDisplayName(agent)
-    const trimmedFolder = folder.trim()
+    const trimmedFolder = targetFolder.trim()
     const title =
       name.trim() ||
+      selectedSpace?.name ||
       (trimmedFolder ? pathBasename(trimmedFolder) : '') ||
       engineLabel
     // Close modal immediately on Frame 0 and transition into the staged startup view.
@@ -222,7 +366,7 @@ export function NewAgentDialog({
       engineLabel,
       title,
       cwd: trimmedFolder,
-      machine: isLocal ? null : machine,
+      machine: targetMachine === LOCAL_MACHINE_VALUE ? null : targetMachine,
       ...(trimmedFirstMessage ? { firstMessage: trimmedFirstMessage } : {}),
       isShell,
     })
@@ -242,15 +386,74 @@ export function NewAgentDialog({
             handleSubmit()
           }}
         >
-          <Field label="Machine" htmlFor="new-agent-machine">
+          <Field label="Space" htmlFor="new-agent-space" note={spaceNote}>
             <Select
-              id="new-agent-machine"
-              label="Machine"
-              value={machine}
-              options={machineOptions}
-              onChange={setMachine}
+              id="new-agent-space"
+              label="Space"
+              value={effectiveSpaceKey}
+              options={spaceOptions}
+              displayLabel={
+                selectedSpace ? selectedSpace.name : 'New space (custom folder)'
+              }
+              displaySuffix={
+                selectedSpace ? (
+                  <span className={machinePillClass}>
+                    {selectedSpace.machine !== null ? (
+                      <span className={remoteDotClass} aria-hidden="true" />
+                    ) : null}
+                    <span>{selectedSpace.machineLabel}</span>
+                  </span>
+                ) : undefined
+              }
+              menuClassName="w-[anchor-size(width)]"
+              onChange={handleSpaceChange}
             />
           </Field>
+
+          {isCustomSpace ? (
+            <>
+              <Field label="Machine" htmlFor="new-agent-machine">
+                <Select
+                  id="new-agent-machine"
+                  label="Machine"
+                  value={machine}
+                  options={machineOptions}
+                  onChange={handleMachineChange}
+                />
+              </Field>
+
+              <Field
+                label="Folder"
+                htmlFor="new-agent-folder"
+                note={
+                  isLocal
+                    ? 'Optional. Leave blank to start in the default folder.'
+                    : 'Optional remote path. Defaults to that machine’s home directory.'
+                }
+              >
+                <div className={formStyles.row}>
+                  <Input
+                    id="new-agent-folder"
+                    className={formStyles.grow}
+                    value={folder}
+                    onChange={(event) => handleFolderChange(event.target.value)}
+                    placeholder={isLocal ? '/path/to/repo' : '/srv/app'}
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                  {isLocal ? (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => void handleChooseFolder()}
+                    >
+                      Choose folder
+                    </Button>
+                  ) : null}
+                </div>
+              </Field>
+            </>
+          ) : null}
 
           <Field label="Agent / Template" htmlFor="new-agent-engine">
             <Select
@@ -260,37 +463,6 @@ export function NewAgentDialog({
               options={agentOptions}
               onChange={setAgent}
             />
-          </Field>
-
-          <Field
-            label="Folder"
-            htmlFor="new-agent-folder"
-            note={
-              isLocal
-                ? 'Optional. Leave blank to start in the default folder.'
-                : 'Optional remote path. Defaults to that machine’s home directory.'
-            }
-          >
-            <div className={formStyles.row}>
-              <Input
-                id="new-agent-folder"
-                className={formStyles.grow}
-                value={folder}
-                onChange={(event) => setFolder(event.target.value)}
-                placeholder={isLocal ? '/path/to/repo' : '/srv/app'}
-                autoComplete="off"
-                spellCheck={false}
-              />
-              {isLocal ? (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={() => void handleChooseFolder()}
-                >
-                  Choose folder
-                </Button>
-              ) : null}
-            </div>
           </Field>
 
           <Field

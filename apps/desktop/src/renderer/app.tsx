@@ -742,6 +742,7 @@ export function App({ resume }: { resume?: Resume }) {
         onRemoveProject={handleRemoveProject}
         mainSession={mainSession}
         herdrSnapshot={herdrSnapshot}
+        activeAgentAddress={activeAgent?.address}
         creatingAgent={creatingAgent}
         agentPrefill={agentPrefill}
         onCreatingAgentChange={setCreatingAgent}
