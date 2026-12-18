@@ -3,19 +3,86 @@
  * plus `VELA_HERDR_SOCKET` override/disable for tests and packaging.
  */
 
+import { execFileSync } from 'node:child_process'
 import {
   closeSync,
   constants,
+  existsSync,
   fstatSync,
   openSync,
   readSync,
   statSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, isAbsolute, join } from 'node:path'
 
 const MAX_CONFIG_BYTES = 1024 * 1024
+const LOGIN_SHELL_ENV_TIMEOUT_MS = 1_500
+const ENV_START_MARK = '__VELA_HC_ENV_START__'
+const ENV_END_MARK = '__VELA_HC_ENV_END__'
+const LOGIN_SHELL_ENV_KEYS = [
+  'HC_SOCKET',
+  'HC_SESSION',
+  'XDG_CONFIG_HOME',
+  'XDG_RUNTIME_DIR',
+  'XDG_STATE_HOME',
+] as const
 const DISABLED_VALUES = new Set(['off', 'disabled', '0'])
+
+let cachedLoginShellHerdrEnv: Record<string, string> | null = null
+
+/** Clears the cached login-shell Herdr env probe (called on explicit `Reconnect`). */
+export function resetLoginShellHerdrEnvCache(): void {
+  cachedLoginShellHerdrEnv = null
+}
+
+/** Parses allowlisted `KEY=VALUE` lines captured between sentinel markers. */
+export function parseLoginShellHerdrEnv(
+  stdout: string,
+): Record<string, string> {
+  const start = stdout.indexOf(ENV_START_MARK)
+  if (start < 0) return {}
+  const bodyStart = start + ENV_START_MARK.length
+  const end = stdout.indexOf(ENV_END_MARK, bodyStart)
+  if (end < 0) return {}
+  const allowed = new Set<string>(LOGIN_SHELL_ENV_KEYS)
+  const out: Record<string, string> = {}
+  for (const line of stdout.slice(bodyStart, end).split(/\r?\n/)) {
+    const eq = line.indexOf('=')
+    if (eq <= 0) continue
+    const key = line.slice(0, eq).trim()
+    if (!allowed.has(key)) continue
+    const value = line.slice(eq + 1).trim()
+    if (value) out[key] = value
+  }
+  return out
+}
+
+function readLoginShellHerdrEnv(
+  env: Record<string, string | undefined>,
+): Record<string, string> {
+  if (cachedLoginShellHerdrEnv !== null) return cachedLoginShellHerdrEnv
+  const shell = env.SHELL?.trim()
+  if (!shell || !isAbsolute(shell)) {
+    cachedLoginShellHerdrEnv = {}
+    return cachedLoginShellHerdrEnv
+  }
+  const isFish = basename(shell).toLowerCase() === 'fish'
+  const cmd = isFish
+    ? `printf '${ENV_START_MARK}\\n'; for k in ${LOGIN_SHELL_ENV_KEYS.join(' ')}; if set -q $k; printf '%s=%s\\n' $k "$$k"; end; end; printf '${ENV_END_MARK}\\n'`
+    : `printf '${ENV_START_MARK}\\n'; ${LOGIN_SHELL_ENV_KEYS.map((k) => `printf '${k}=%s\\n' "\${${k}:-}"`).join('; ')}; printf '${ENV_END_MARK}\\n'`
+  try {
+    const out = execFileSync(shell, ['-lc', cmd], {
+      timeout: LOGIN_SHELL_ENV_TIMEOUT_MS,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    cachedLoginShellHerdrEnv = parseLoginShellHerdrEnv(out)
+  } catch {
+    cachedLoginShellHerdrEnv = {}
+  }
+  return cachedLoginShellHerdrEnv
+}
 
 type HerdrSocketSource =
   | 'vela-env'
@@ -40,6 +107,10 @@ export type ResolveHerdrSocketOptions = {
   platform?: NodeJS.Platform
   /** Overrides `/run/user/<uid>` existence probe (`null` forces absent). */
   userRuntimeDir?: string | null
+  /** Optional login-shell env fallback map (bypasses spawning `$SHELL -lc` in tests). */
+  loginShellEnv?: Record<string, string | undefined> | null
+  /** Optional socket existence check (for deterministic fallback unit tests). */
+  socketExists?: (socketPath: string) => boolean
 }
 
 export type SocketErrorClassification = {
@@ -48,10 +119,13 @@ export type SocketErrorClassification = {
   message: string
 }
 
-export function resolveHerdrSocket(
-  options: ResolveHerdrSocketOptions = {},
+function resolveHerdrSocketFromEnv(
+  env: Record<string, string | undefined>,
+  options: Pick<
+    ResolveHerdrSocketOptions,
+    'home' | 'platform' | 'userRuntimeDir'
+  >,
 ): HerdrSocketResolution {
-  const env = options.env ?? process.env
   const velaOverride = env.VELA_HERDR_SOCKET?.trim()
   if (velaOverride && DISABLED_VALUES.has(velaOverride.toLowerCase())) {
     return { kind: 'disabled' }
@@ -117,6 +191,55 @@ export function resolveHerdrSocket(
     session,
     source: 'state',
   }
+}
+
+export function resolveHerdrSocket(
+  options: ResolveHerdrSocketOptions = {},
+): HerdrSocketResolution {
+  const env = options.env ?? process.env
+  const initial = resolveHerdrSocketFromEnv(env, options)
+  if (
+    initial.kind !== 'socket' ||
+    initial.source === 'vela-env' ||
+    initial.source === 'hc-env'
+  ) {
+    return initial
+  }
+
+  const platform = options.platform ?? process.platform
+  if (platform !== 'darwin' && platform !== 'linux') {
+    return initial
+  }
+
+  // Only probe login-shell env when launched without explicit overrides and the
+  // default socket does not currently exist on disk (e.g. macOS Dock launch with
+  // HC_SOCKET or HC_SESSION configured in ~/.zshrc).
+  const checkExists = options.socketExists ?? existsSync
+  if (checkExists(initial.path)) {
+    return initial
+  }
+
+  const canProbeProcessShell =
+    options.env === undefined && options.loginShellEnv === undefined
+  const loginEnv =
+    options.loginShellEnv !== undefined
+      ? options.loginShellEnv
+      : canProbeProcessShell
+        ? readLoginShellHerdrEnv(env)
+        : null
+  if (!loginEnv) return initial
+
+  let mergedChanged = false
+  const merged: Record<string, string | undefined> = { ...env }
+  for (const key of LOGIN_SHELL_ENV_KEYS) {
+    if (merged[key]?.trim()) continue
+    const fromShell = loginEnv[key]?.trim()
+    if (fromShell) {
+      merged[key] = fromShell
+      mergedChanged = true
+    }
+  }
+  return mergedChanged ? resolveHerdrSocketFromEnv(merged, options) : initial
 }
 
 function resolveUserRuntimeDir(

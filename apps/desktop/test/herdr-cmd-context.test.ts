@@ -683,9 +683,17 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
           stats: { files: 0, additions: 0, deletions: 0 },
         }),
         openInHerdr: async () => {},
+        renameSpace: async () => {},
         machineConnect: async () => {
           throw new Error('no remote')
         },
+        machineAdd: async () => {
+          throw new Error('no remote')
+        },
+        machineRename: async () => {
+          throw new Error('no remote')
+        },
+        machineRm: async () => {},
         attach: async (opts: { terminal: string }) => ({
           terminal: (liveSnapshot.terminals.find(
             (t) => t.address === opts.terminal,
@@ -720,13 +728,22 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
         getSettings: async () => ({
           suppressWhenHerdrFrontmost: true,
           bypassPermissionsByDefault: true,
+          notifyOnTurnComplete: true,
+          mutedTerminals: [],
+          mutedSpaces: [],
         }),
         saveSettings: async (patch: {
           suppressWhenHerdrFrontmost?: boolean
           bypassPermissionsByDefault?: boolean
+          notifyOnTurnComplete?: boolean
+          mutedTerminals?: string[]
+          mutedSpaces?: string[]
         }) => ({
           suppressWhenHerdrFrontmost: patch.suppressWhenHerdrFrontmost ?? true,
           bypassPermissionsByDefault: patch.bypassPermissionsByDefault ?? true,
+          notifyOnTurnComplete: patch.notifyOnTurnComplete ?? true,
+          mutedTerminals: patch.mutedTerminals ?? [],
+          mutedSpaces: patch.mutedSpaces ?? [],
         }),
         askSideChat: async () => ({
           ok: true as const,

@@ -1,5 +1,12 @@
 /** Serializable Herdr protocol types and IPC contract shared across Electron processes. */
 
+import {
+  DEFAULT_HERDR_SETTINGS,
+  type HerdrMachineAddInput,
+  type HerdrMachineRenameInput,
+  type HerdrSettings,
+  type HerdrSpaceRenameInput,
+} from './herdr-machines.ts'
 import type {
   HerdrControlCapability,
   HerdrModeChoice,
@@ -14,6 +21,8 @@ import type { SessionDiff, SessionDiffOptions } from './worktree.ts'
 
 export type {
   HerdrControlCapability,
+  HerdrMachineAddInput,
+  HerdrMachineRenameInput,
   HerdrModeChoice,
   HerdrModelChangeErrorCode,
   HerdrModelChangeInput,
@@ -21,7 +30,10 @@ export type {
   HerdrModelChoice,
   HerdrModelState,
   HerdrModelVia,
+  HerdrSettings,
+  HerdrSpaceRenameInput,
 }
+export { DEFAULT_HERDR_SETTINGS }
 
 export const HERDR_REQUEST = 'vela:herdr-request'
 export const HERDR_SNAPSHOT = 'vela:herdr-snapshot'
@@ -114,6 +126,8 @@ export type HerdrMachine = {
   via: boolean
   since_ms: number | null
   why: string | null
+  keeps_running_after_logout?: boolean | null
+  logout_linger_user?: string | null
 }
 
 export type HerdrTabPane = {
@@ -448,11 +462,6 @@ export type HerdrResolveApprovalResult =
   | { ok: true; via: 'automatic_input' | 'keys' | 'send' }
   | { ok: false; stale: boolean; reason: string }
 
-export type HerdrSettings = {
-  suppressWhenHerdrFrontmost: boolean
-  bypassPermissionsByDefault: boolean
-}
-
 export type HerdrSideChatVia = 'fork' | 'native' | 'summary'
 
 export type HerdrSideChatErrorCode =
@@ -517,7 +526,11 @@ export type HerdrRequest =
   | { method: 'readScreen'; terminal: string }
   | { method: 'diff'; terminal: string; options: SessionDiffOptions }
   | { method: 'openInHerdr'; terminal: string }
+  | { method: 'renameSpace'; input: HerdrSpaceRenameInput }
   | { method: 'machineConnect'; machine: string }
+  | { method: 'machineAdd'; input: HerdrMachineAddInput }
+  | { method: 'machineRename'; input: HerdrMachineRenameInput }
+  | { method: 'machineRm'; machine: string }
   | { method: 'attach'; streamId: string; opts: HerdrAttachOptions }
   | { method: 'detach'; streamId: string }
   | { method: 'getTranscript'; terminal: string; watch?: boolean }
@@ -577,7 +590,11 @@ export interface HerdrBridge<TMessage = unknown> {
   readScreen(terminal: string): Promise<HerdrReadResult>
   diff(terminal: string, options: SessionDiffOptions): Promise<SessionDiff>
   openInHerdr(terminal: string): Promise<void>
+  renameSpace(input: HerdrSpaceRenameInput): Promise<void>
   machineConnect(machine: string): Promise<HerdrMachine>
+  machineAdd(input: HerdrMachineAddInput): Promise<HerdrMachine>
+  machineRename(input: HerdrMachineRenameInput): Promise<HerdrMachine>
+  machineRm(machine: string): Promise<void>
   attach(
     opts: HerdrAttachOptions,
     onEvent: (event: HerdrAttachEvent) => void,

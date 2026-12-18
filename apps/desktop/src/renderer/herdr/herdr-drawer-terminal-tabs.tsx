@@ -310,8 +310,10 @@ export function useHerdrDrawerController({
     }
   }, [pendingSpawn, spaceContext.spaceTerminals, snapshot?.terminals])
 
+  const isLive = terminal.state === 'live'
   const effectiveDrawer: HerdrDrawerTab | null =
-    drawer === 'terminal' && !isGuiChat && !awaitingTranscript && !startupActive
+    drawer === 'terminal' &&
+    (!isLive || (!isGuiChat && !awaitingTranscript && !startupActive))
       ? null
       : drawer
 
@@ -324,6 +326,7 @@ export function useHerdrDrawerController({
 
   const toggleDrawer = useCallback(
     (tab: HerdrDrawerTab) => {
+      if (tab === 'terminal' && !isLive) return
       setTerminalAutoFocus(false)
       if (drawer === tab) {
         setMaximized(false)
@@ -333,14 +336,15 @@ export function useHerdrDrawerController({
       if (tab === 'terminal') setSelectedAddress(terminal.address)
       setDrawer(tab)
     },
-    [drawer, terminal.address],
+    [drawer, isLive, terminal.address],
   )
 
   const openInteractiveTerminal = useCallback(() => {
+    if (!isLive) return
     setTerminalAutoFocus(true)
     setSelectedAddress(terminal.address)
     setDrawer('terminal')
-  }, [terminal.address])
+  }, [isLive, terminal.address])
 
   const closeDrawer = useCallback(() => {
     setTerminalAutoFocus(false)
@@ -406,7 +410,7 @@ export function useHerdrDrawerController({
   ])
 
   useHerdrTerminalDrawerShortcut({
-    enabled: isGuiChat,
+    enabled: isGuiChat && isLive,
     isMac,
     onToggle: toggleTerminalShortcut,
   })

@@ -17,6 +17,7 @@ import type {
 import type { SessionDiffOptions } from '../../shared/worktree.ts'
 import { MAX_FRAME_PAYLOAD_BYTES } from './framing.ts'
 import { isRecord } from './model.ts'
+import { validateHerdrAddress } from './open-herdr.ts'
 import { SIDE_CHAT_MAX_QUESTION_CHARS } from './side-chat-engines.ts'
 
 const MAX_TERMINAL_LENGTH = 256
@@ -335,6 +336,39 @@ export function assertResolveApprovalInput(
   }
 }
 
+const MAX_MUTED_ENTRIES = 500
+const MAX_MUTED_ENTRY_LENGTH = 512
+
+function assertMutedList(
+  value: unknown,
+  field: string,
+  validateItem?: (entry: string) => string,
+): string[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value)) {
+    throw new TypeError(`${field} must be an array of strings`)
+  }
+  if (value.length > MAX_MUTED_ENTRIES) {
+    throw new RangeError(`${field} exceeds ${MAX_MUTED_ENTRIES} entries`)
+  }
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (let i = 0; i < value.length; i++) {
+    const raw = assertIdentifier(
+      value[i],
+      `${field}[${i}]`,
+      MAX_MUTED_ENTRY_LENGTH,
+    ).trim()
+    if (!raw) throw new TypeError(`${field}[${i}] must not be empty`)
+    const entry = validateItem ? validateItem(raw) : raw
+    if (!seen.has(entry)) {
+      seen.add(entry)
+      out.push(entry)
+    }
+  }
+  return out
+}
+
 export function assertSettingsPatch(value: unknown): Partial<HerdrSettings> {
   if (!isRecord(value)) throw new TypeError('settings patch must be an object')
   const out: Partial<HerdrSettings> = {}
@@ -348,6 +382,19 @@ export function assertSettingsPatch(value: unknown): Partial<HerdrSettings> {
     'bypassPermissionsByDefault',
   )
   if (bypass !== undefined) out.bypassPermissionsByDefault = bypass
+  const turnComplete = assertOptionalBoolean(
+    value.notifyOnTurnComplete,
+    'notifyOnTurnComplete',
+  )
+  if (turnComplete !== undefined) out.notifyOnTurnComplete = turnComplete
+  const mutedTerminals = assertMutedList(
+    value.mutedTerminals,
+    'mutedTerminals',
+    validateHerdrAddress,
+  )
+  if (mutedTerminals !== undefined) out.mutedTerminals = mutedTerminals
+  const mutedSpaces = assertMutedList(value.mutedSpaces, 'mutedSpaces')
+  if (mutedSpaces !== undefined) out.mutedSpaces = mutedSpaces
   return out
 }
 

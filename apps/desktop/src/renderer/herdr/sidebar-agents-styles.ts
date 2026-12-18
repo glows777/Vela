@@ -2,6 +2,9 @@
 
 export const agentSidebarStyles = {
   section: 'flex flex-none flex-col gap-[2px] min-w-0 mt-[14px]',
+  headerActions: 'flex items-center gap-[2px] flex-none',
+  sortSelect:
+    'min-h-[22px] h-[22px] px-[6px] gap-[3px] rounded-control text-[11px] font-medium text-subtle hover:not-disabled:bg-sidebar-hover hover:not-disabled:text-ink',
   machineGroup: 'flex flex-col gap-[2px] min-w-0',
   machineHead:
     'relative z-[1] flex items-center gap-[6px] min-h-[22px] mt-[10px] first:mt-[2px] px-[8px] font-mono text-subtle text-[11px] font-semibold select-none',
@@ -49,6 +52,16 @@ export const agentSidebarStyles = {
   agentTitle: 'relative z-[1] flex-1 min-w-0 truncate',
   pinIcon:
     'relative z-[1] flex-none text-subtle group-aria-[current=page]/nav-row:text-on-nav-selected-hint',
+  muteIcon:
+    'relative z-[1] flex-none text-subtle opacity-75 group-aria-[current=page]/nav-row:text-on-nav-selected-hint',
+  spaceMuteIcon: 'flex-none text-subtle opacity-75',
+  statusGroup: 'flex flex-col gap-px min-w-0 mt-[8px] first:mt-[2px]',
+  statusHead:
+    'flex items-center justify-between gap-[6px] min-h-[20px] px-[8px] text-[10.5px] font-semibold uppercase tracking-[0.04em] text-subtle select-none',
+  statusCount: 'font-mono text-[10px] font-medium tabular-nums text-subtle',
+  statusList: 'flex flex-col gap-px min-w-0 m-0 p-0 list-none',
+  statusMeta:
+    'relative z-[1] max-w-[74px] truncate text-[10.5px] text-subtle group-aria-[current=page]/nav-row:text-on-nav-selected-hint',
   engineTag:
     'relative z-[1] flex-none font-mono text-[10.5px] text-subtle group-aria-[current=page]/nav-row:text-on-nav-selected-hint',
   engineIcon: 'relative z-[1] flex-none',

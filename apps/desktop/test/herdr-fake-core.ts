@@ -345,6 +345,84 @@ export class FakeCoreConnection {
         ]
         return updated
       }
+      case 'machine.add': {
+        const target =
+          typeof call.params.target === 'string' ? call.params.target : ''
+        const via = typeof call.params.via === 'string' ? call.params.via : ''
+        const name =
+          typeof call.params.name === 'string' && call.params.name
+            ? call.params.name
+            : target.replace(/^.*@/, '') || 'remote'
+        const session =
+          typeof call.params.session === 'string' ? call.params.session : null
+        const temporary = call.params.temporary === true
+        const stored = {
+          name,
+          target: target || via || name,
+          id: `id-${name}`,
+          host: name,
+          version: this.core.version,
+          state: 'connected',
+          session,
+          temporary,
+          via: Boolean(via),
+          since_ms: null,
+          why: null,
+          keeps_running_after_logout: null,
+          logout_linger_user: null,
+        }
+        this.core.machines = [
+          ...this.core.machines.filter((m) => m.name !== name),
+          stored,
+        ]
+        // `machine.add` returns a `Machine` profile (no `state` property).
+        return {
+          name: stored.name,
+          target: stored.target,
+          id: stored.id,
+          host: stored.host,
+          version: stored.version,
+          session: stored.session,
+          temporary: stored.temporary,
+          via: stored.via,
+          keeps_running_after_logout: stored.keeps_running_after_logout,
+          logout_linger_user: stored.logout_linger_user,
+        }
+      }
+      case 'machine.rename': {
+        const name = String(call.params.machine)
+        const newName = String(call.params.new_name)
+        const existing = this.core.machines.find((m) => m.name === name)
+        if (!existing) {
+          throw new FakeRpcError('not_found', `no machine ${name}`)
+        }
+        const updated = { ...existing, name: newName }
+        this.core.machines = this.core.machines.map((m) =>
+          m.name === name ? updated : m,
+        )
+        return {
+          name: newName,
+          target: updated.target,
+          id: updated.id,
+          host: updated.host,
+          version: updated.version,
+          session: updated.session ?? null,
+          temporary: updated.temporary === true,
+          via: updated.via === true,
+          keeps_running_after_logout:
+            updated.keeps_running_after_logout ?? null,
+          logout_linger_user: updated.logout_linger_user ?? null,
+        }
+      }
+      case 'machine.rm': {
+        const name = String(call.params.machine)
+        const existing = this.core.machines.find((m) => m.name === name)
+        if (!existing) {
+          throw new FakeRpcError('not_found', `no machine ${name}`)
+        }
+        this.core.machines = this.core.machines.filter((m) => m.name !== name)
+        return { removed: name }
+      }
       case 'templates.list':
         return { templates: this.core.templates }
       case 'doc.get': {

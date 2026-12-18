@@ -317,9 +317,17 @@ export async function verifyHerdrLiveStream(
         }),
         diff: async () => ({ scope: 'working' as const, files: [] }),
         openInHerdr: async () => {},
+        renameSpace: async () => {},
         machineConnect: async () => {
           throw new Error('unused')
         },
+        machineAdd: async () => {
+          throw new Error('unused')
+        },
+        machineRename: async () => {
+          throw new Error('unused')
+        },
+        machineRm: async () => {},
         attach: async () => ({
           terminal: currentSnapshot.terminals[0]!,
           automaticInput: true,
@@ -366,10 +374,16 @@ export async function verifyHerdrLiveStream(
         getSettings: async () => ({
           suppressWhenHerdrFrontmost: true,
           bypassPermissionsByDefault: true,
+          notifyOnTurnComplete: true,
+          mutedTerminals: [],
+          mutedSpaces: [],
         }),
         saveSettings: async () => ({
           suppressWhenHerdrFrontmost: true,
           bypassPermissionsByDefault: true,
+          notifyOnTurnComplete: true,
+          mutedTerminals: [],
+          mutedSpaces: [],
         }),
         askSideChat: async () => ({
           ok: false as const,

@@ -77,6 +77,13 @@ export function findTextMatches(
   return spans
 }
 
+const SCROLL_BOX_SELECTOR =
+  'section[aria-label="Session messages"], [data-conversation-scroll="true"]'
+
+function findScrollBox(root: HTMLElement | null): HTMLElement | null {
+  return root?.querySelector<HTMLElement>(SCROLL_BOX_SELECTOR) ?? null
+}
+
 function clearHighlights(root: HTMLElement | null) {
   if (typeof CSS !== 'undefined' && CSS.highlights) {
     CSS.highlights.delete(HIGHLIGHT_ALL)
@@ -180,10 +187,7 @@ export function SessionFindBar({
 
   const applyActive = useCallback(
     (ranges: Range[], index: number, scroll: boolean) => {
-      const root = containerRef.current
-      const box = root?.querySelector<HTMLElement>(
-        'section[aria-label="Session messages"]',
-      )
+      const box = findScrollBox(containerRef.current)
       if (!box) return
       for (const el of box.querySelectorAll('[data-find-current]')) {
         el.removeAttribute('data-find-current')
@@ -221,11 +225,7 @@ export function SessionFindBar({
 
   useEffect(() => {
     void contentVersion
-    const root = containerRef.current
-    const box =
-      root?.querySelector<HTMLElement>(
-        'section[aria-label="Session messages"]',
-      ) ?? null
+    const box = findScrollBox(containerRef.current)
     clearHighlights(box)
     if (!open || !box || !term) {
       rangesRef.current = []
@@ -303,11 +303,7 @@ export function SessionFindBar({
   useEffect(() => {
     const root = containerRef.current
     return () => {
-      const box =
-        root?.querySelector<HTMLElement>(
-          'section[aria-label="Session messages"]',
-        ) ?? null
-      clearHighlights(box)
+      clearHighlights(findScrollBox(root))
     }
   }, [containerRef])
 

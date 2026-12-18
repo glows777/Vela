@@ -26,6 +26,10 @@ import {
   pendingHerdrLaunchForAddress,
 } from './herdr/herdr-route-view.tsx'
 import { herdrNeedsYou } from './herdr/herdr-sidebar-model.ts'
+import {
+  findAdjacentLiveAgent,
+  findNextAttentionAgent,
+} from './herdr/herdr-sidebar-sort.ts'
 import { getHerdrBridge, useHerdrStoreState } from './herdr/herdr-store.ts'
 import {
   buildHerdrRunInput,
@@ -422,6 +426,25 @@ export function App({ resume }: { resume?: Resume }) {
     return true
   }
 
+  const jumpNextAttentionAgent = useCallback(() => {
+    const next = findNextAttentionAgent(herdrSnapshot, activeAgent?.address)
+    if (!next) return false
+    openAgent(next)
+    return true
+  }, [herdrSnapshot, activeAgent?.address, openAgent])
+
+  const jumpAdjacentAgent = useCallback(
+    (delta: 1 | -1) => {
+      const next = findAdjacentLiveAgent(
+        herdrSnapshot,
+        activeAgent?.address,
+        delta,
+      )
+      if (next) openAgent(next)
+    },
+    [herdrSnapshot, activeAgent?.address, openAgent],
+  )
+
   useAppShortcuts({
     ready,
     isMac,
@@ -437,6 +460,7 @@ export function App({ resume }: { resume?: Resume }) {
     onGoBack: goBack,
     onGoForward: goForward,
     onStopSession: stopActiveSession,
+    onJumpNextAttentionAgent: jumpNextAttentionAgent,
   })
 
   const saveAppearance = useCallback(
@@ -474,6 +498,11 @@ export function App({ resume }: { resume?: Resume }) {
           ?.openInHerdr(address)
           .catch(() => {})
       },
+      jumpNextAttentionAgent: () => {
+        jumpNextAttentionAgent()
+      },
+      jumpNextAgent: () => jumpAdjacentAgent(1),
+      jumpPrevAgent: () => jumpAdjacentAgent(-1),
       newSession: newContextualSession,
       openNewProject: () => setCreating(true),
       goHome: () => navigate({ name: 'home' }),
@@ -511,6 +540,8 @@ export function App({ resume }: { resume?: Resume }) {
     newContextualSession,
     openAgent,
     openNewAgent,
+    jumpNextAttentionAgent,
+    jumpAdjacentAgent,
     openGeneralSettings,
     openProjectPage,
     openProjectSettings,
@@ -650,6 +681,7 @@ export function App({ resume }: { resume?: Resume }) {
             onSelectTerminal={openAgent}
             onToggleSidebar={toggleSidebar}
             onNewAgent={openNewAgent}
+            onAgentRemoved={() => navigate({ name: 'home' })}
           />
         ) : view.name === 'history' ? (
           <div className={styles.main}>

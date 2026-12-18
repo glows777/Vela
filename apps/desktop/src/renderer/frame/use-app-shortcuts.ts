@@ -17,7 +17,7 @@ function dispatchFindInActiveSession(): boolean {
   return true
 }
 
-/** Global keyboard shortcuts for the desktop frame (⌘K, ⌘., ⌘,, ⌘\, ⌘I, ⇧⌘I, ⌘N, ⌘F, ⌘[/⌘]). */
+/** Global keyboard shortcuts for the desktop frame (⌘K, ⌘., ⌘,, ⌘\, ⌘I, ⇧⌘I, ⌘N, ⌘F, ⌘[/⌘], ⌥⌘]). */
 export function useAppShortcuts({
   ready,
   isMac,
@@ -33,6 +33,7 @@ export function useAppShortcuts({
   onGoBack,
   onGoForward,
   onStopSession,
+  onJumpNextAttentionAgent,
 }: {
   ready: boolean
   isMac: boolean
@@ -48,9 +49,12 @@ export function useAppShortcuts({
   onGoBack: () => boolean
   onGoForward: () => boolean
   onStopSession?: () => boolean
+  onJumpNextAttentionAgent?: () => boolean
 }) {
   const stopSessionRef = useRef(onStopSession)
   stopSessionRef.current = onStopSession
+  const jumpAttentionRef = useRef(onJumpNextAttentionAgent)
+  jumpAttentionRef.current = onJumpNextAttentionAgent
 
   useEffect(() => {
     if (!ready) return
@@ -91,6 +95,20 @@ export function useAppShortcuts({
           onGoForward()
           return
         }
+      }
+
+      if (
+        event.altKey &&
+        !event.shiftKey &&
+        event.metaKey === isMac &&
+        event.ctrlKey !== isMac &&
+        !paletteOpen &&
+        !hasOpenDialog &&
+        (event.code === 'BracketRight' || event.key === ']') &&
+        jumpAttentionRef.current?.()
+      ) {
+        event.preventDefault()
+        return
       }
 
       if (event.altKey || event.metaKey !== isMac || event.ctrlKey === isMac) {

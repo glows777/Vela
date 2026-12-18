@@ -15,9 +15,11 @@ import {
   findHerdrAppBinary,
   isHerdrAppAvailable,
   openTerminalInHerdr,
+  renameHerdrSpace,
   renameHerdrTerminal,
   sanitizeHerdrTitle,
   validateHerdrAddress,
+  validateHerdrSpaceId,
 } from '../src/main/herdr/open-herdr.ts'
 import {
   agentDisplayName,
@@ -438,6 +440,33 @@ describe('herdr-app discovery and Open in Herdr', () => {
       },
     })
     expect(cleared.labels[HERDR_TITLE_LABEL]).toBe('')
+
+    // renameHerdrSpace strictly validates space IDs and passes JSON argv to `herdr-app do space.rename`.
+    expect(validateHerdrSpaceId('sp-1')).toBe('sp-1')
+    expect(validateHerdrSpaceId('buildbox/sp_2')).toBe('buildbox/sp_2')
+    expect(() => validateHerdrSpaceId('')).toThrow(TypeError)
+    expect(() => validateHerdrSpaceId('-flag')).toThrow(TypeError)
+    expect(() => validateHerdrSpaceId('sp\n1')).toThrow(TypeError)
+
+    execCalls.length = 0
+    await renameHerdrSpace('buildbox/sp-1', '  API\nCluster  ', {
+      binaryPath: '/opt/herdr-app',
+      execFileFn: (file, args, opts, cb) => {
+        execCalls.push({ file, args, timeout: opts.timeout })
+        cb(null, '', '')
+      },
+    })
+    expect(execCalls).toEqual([
+      {
+        file: '/opt/herdr-app',
+        args: [
+          'do',
+          'space.rename',
+          JSON.stringify({ id: 'buildbox/sp-1', name: 'API Cluster' }),
+        ],
+        timeout: 5_000,
+      },
+    ])
   })
 })
 

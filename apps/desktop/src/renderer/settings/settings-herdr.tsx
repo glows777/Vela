@@ -1,18 +1,29 @@
 /**
- * `Settings › Herdr` section: connection status, socket path, machines & reconnect,
- * default permission-bypass and notification dedup preferences, and copyable optional hook snippets.
- * Never auto-starts, stops, or restarts `herdr-core`.
+ * `Settings › Herdr` section: connection status, socket path, remote machine management
+ * (`HerdrMachinesSection`), default permission-bypass, notification toggles + muted spaces/agents,
+ * and optional hook snippets. Never auto-starts, stops, or restarts `herdr-core`.
  */
 
-import { ChevronDown, ChevronRight, RefreshCw } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { BellOff, ChevronDown, ChevronRight, RefreshCw, X } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
 import type { HerdrSettings, HerdrSnapshot } from '../../shared/herdr.ts'
 import { errorMessage } from '../errors.ts'
+import {
+  refreshHerdrSettings,
+  toggleMutedEntry,
+  updateHerdrSettings,
+  useHerdrSettings,
+} from '../herdr/herdr-settings-store.ts'
+import {
+  buildHerdrSidebarModel,
+  herdrDisplayTitle,
+} from '../herdr/herdr-sidebar-model.ts'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { CopyIcon } from '../ui/copy-icon.tsx'
 import { Switch } from '../ui/switch.tsx'
 import { vela } from '../vela.ts'
+import { HerdrMachinesSection } from './herdr-machines-section.tsx'
 import { styles } from './settings-page-styles.ts'
 
 const AGY_HOOK_SNIPPET = JSON.stringify(
@@ -88,39 +99,30 @@ function formatConnectionSummary(snapshot: HerdrSnapshot | null): {
   }
 }
 
+function formatMutedSpaceLabel(
+  key: string,
+  spaceLabels: ReadonlyMap<string, string>,
+): string {
+  const known = spaceLabels.get(key)
+  if (known) return known
+  const sep = key.indexOf('::')
+  if (sep < 0) return key
+  const machine = key.slice(0, sep)
+  const rawId = key.slice(sep + 2)
+  const cleanId = rawId.startsWith('folder:') ? rawId.slice(7) : rawId
+  return machine ? `${machine} · ${cleanId}` : cleanId
+}
+
 export function SettingsHerdr() {
   const [snapshot, setSnapshot] = useState<HerdrSnapshot | null>(null)
-  const [herdrSettings, setHerdrSettings] = useState<HerdrSettings>({
-    suppressWhenHerdrFrontmost: true,
-    bypassPermissionsByDefault: true,
-  })
-  const settingsRef = useRef<HerdrSettings>(herdrSettings)
-  const persistedRef = useRef<HerdrSettings>(herdrSettings)
-  const keySeqRef = useRef<Record<keyof HerdrSettings, number>>({
-    suppressWhenHerdrFrontmost: 0,
-    bypassPermissionsByDefault: 0,
-  })
-  const savedSeqRef = useRef<Record<keyof HerdrSettings, number>>({
-    suppressWhenHerdrFrontmost: 0,
-    bypassPermissionsByDefault: 0,
-  })
-  const mountedRef = useRef(true)
+  const herdrSettings = useHerdrSettings()
   const [reconnecting, setReconnecting] = useState(false)
-  const [connectingMachine, setConnectingMachine] = useState<string | null>(
-    null,
-  )
   const [hooksOpen, setHooksOpen] = useState(false)
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  const applySettings = useCallback((next: HerdrSettings) => {
-    settingsRef.current = next
-    setHerdrSettings(next)
-  }, [])
-
   useEffect(() => {
     let active = true
-    mountedRef.current = true
     const off = vela.herdr.onSnapshot((next) => {
       if (active) setSnapshot(next)
     })
@@ -132,38 +134,12 @@ export function SettingsHerdr() {
         if (active) setError(errorMessage(cause))
       },
     )
-    void vela.herdr.getSettings().then(
-      (next) => {
-        if (!active) return
-        persistedRef.current = {
-          suppressWhenHerdrFrontmost:
-            savedSeqRef.current.suppressWhenHerdrFrontmost === 0
-              ? next.suppressWhenHerdrFrontmost
-              : persistedRef.current.suppressWhenHerdrFrontmost,
-          bypassPermissionsByDefault:
-            savedSeqRef.current.bypassPermissionsByDefault === 0
-              ? next.bypassPermissionsByDefault
-              : persistedRef.current.bypassPermissionsByDefault,
-        }
-        applySettings({
-          suppressWhenHerdrFrontmost:
-            keySeqRef.current.suppressWhenHerdrFrontmost === 0
-              ? next.suppressWhenHerdrFrontmost
-              : settingsRef.current.suppressWhenHerdrFrontmost,
-          bypassPermissionsByDefault:
-            keySeqRef.current.bypassPermissionsByDefault === 0
-              ? next.bypassPermissionsByDefault
-              : settingsRef.current.bypassPermissionsByDefault,
-        })
-      },
-      () => {},
-    )
+    void refreshHerdrSettings()
     return () => {
       active = false
-      mountedRef.current = false
       off()
     }
-  }, [applySettings])
+  }, [])
 
   const liveCounts = useMemo(() => {
     const counts = new Map<string, number>()
@@ -173,6 +149,30 @@ export function SettingsHerdr() {
       counts.set(key, (counts.get(key) ?? 0) + 1)
     }
     return counts
+  }, [snapshot])
+
+  const spaceLabels = useMemo(() => {
+    const map = new Map<string, string>()
+    if (!snapshot) return map
+    const model = buildHerdrSidebarModel(snapshot)
+    for (const group of model.machines) {
+      for (const space of group.spaces) {
+        map.set(
+          space.key,
+          group.machine ? `${group.machine} · ${space.name}` : space.name,
+        )
+      }
+    }
+    return map
+  }, [snapshot])
+
+  const terminalLabels = useMemo(() => {
+    const map = new Map<string, string>()
+    if (!snapshot) return map
+    for (const terminal of snapshot.terminals) {
+      map.set(terminal.address, herdrDisplayTitle(terminal, snapshot))
+    }
+    return map
   }, [snapshot])
 
   const summary = formatConnectionSummary(snapshot)
@@ -190,44 +190,12 @@ export function SettingsHerdr() {
     }
   }
 
-  const handleMachineConnect = async (machine: string) => {
+  const handleSaveSettings = async (patch: Partial<HerdrSettings>) => {
     setError(null)
-    setConnectingMachine(machine)
     try {
-      await vela.herdr.machineConnect(machine)
+      await updateHerdrSettings(patch)
     } catch (cause) {
       setError(errorMessage(cause))
-    } finally {
-      setConnectingMachine(null)
-    }
-  }
-
-  const handleToggleSetting = async <K extends keyof HerdrSettings>(
-    key: K,
-    checked: HerdrSettings[K],
-  ) => {
-    setError(null)
-    const seq = ++keySeqRef.current[key]
-    applySettings({ ...settingsRef.current, [key]: checked })
-    try {
-      const saved = await vela.herdr.saveSettings({ [key]: checked })
-      if (!mountedRef.current) return
-      if (seq >= savedSeqRef.current[key]) {
-        savedSeqRef.current[key] = seq
-        persistedRef.current = { ...persistedRef.current, [key]: saved[key] }
-      }
-      if (keySeqRef.current[key] === seq) {
-        applySettings({ ...settingsRef.current, [key]: saved[key] })
-      }
-    } catch (cause) {
-      if (!mountedRef.current) return
-      if (keySeqRef.current[key] === seq) {
-        applySettings({
-          ...settingsRef.current,
-          [key]: persistedRef.current[key],
-        })
-        setError(errorMessage(cause))
-      }
     }
   }
 
@@ -242,6 +210,9 @@ export function SettingsHerdr() {
       setError(errorMessage(cause))
     }
   }
+
+  const totalMuted =
+    herdrSettings.mutedSpaces.length + herdrSettings.mutedTerminals.length
 
   return (
     <>
@@ -299,78 +270,15 @@ export function SettingsHerdr() {
         </div>
       </div>
 
-      <p className={styles.groupLabel}>Machines</p>
-      <div className={styles.card}>
-        <div className={styles.cardRow}>
-          <div className={styles.cardMain}>
-            <div className={styles.cardTitle}>
-              <span>This computer</span>
-              <span
-                className={cn(
-                  styles.badge,
-                  summary.connected && styles.badgeDefault,
-                )}
-              >
-                {summary.connected
-                  ? 'connected'
-                  : (snapshot?.connection ?? 'offline')}
-              </span>
-            </div>
-            <span className={styles.cardSub}>
-              {localLive} live {localLive === 1 ? 'terminal' : 'terminals'}
-            </span>
-          </div>
-        </div>
-
-        {(snapshot?.machines ?? []).map((machine) => {
-          const count = liveCounts.get(machine.name) ?? 0
-          const isOnline = machine.state === 'connected'
-          const busy = connectingMachine === machine.name
-          return (
-            <div key={machine.name} className={styles.cardRow}>
-              <div className={styles.cardMain}>
-                <div className={styles.cardTitle}>
-                  <span>{machine.name}</span>
-                  <span
-                    className={cn(
-                      styles.badge,
-                      isOnline && styles.badgeDefault,
-                    )}
-                  >
-                    {machine.state}
-                  </span>
-                </div>
-                <span className={styles.cardSub}>
-                  {machine.host || machine.target} · {count} live{' '}
-                  {count === 1 ? 'terminal' : 'terminals'}
-                  {machine.why ? ` · ${machine.why}` : ''}
-                </span>
-              </div>
-              <div className={styles.rowActions}>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  loading={busy}
-                  disabled={busy || !summary.connected}
-                  onClick={() => void handleMachineConnect(machine.name)}
-                >
-                  Reconnect
-                </Button>
-              </div>
-            </div>
-          )
-        })}
-
-        <div className={styles.cardRow}>
-          <span className={styles.cardSub}>
-            Add another machine from your shell with{' '}
-            <code className={styles.monoPath}>
-              hc machine add &lt;user@host&gt;
-            </code>
-            .
-          </span>
-        </div>
-      </div>
+      <HerdrMachinesSection
+        snapshot={snapshot}
+        connected={summary.connected}
+        localLive={localLive}
+        liveCounts={liveCounts}
+        copiedId={copiedId}
+        onCopy={(id, text) => void handleCopy(id, text)}
+        onError={setError}
+      />
 
       <p className={styles.groupLabel}>Permissions</p>
       <div className={styles.card}>
@@ -381,7 +289,7 @@ export function SettingsHerdr() {
               label="Bypass permissions by default"
               checked={herdrSettings.bypassPermissionsByDefault}
               onCheckedChange={(checked) =>
-                void handleToggleSetting('bypassPermissionsByDefault', checked)
+                void handleSaveSettings({ bypassPermissionsByDefault: checked })
               }
             />
             <span className={styles.cardSub}>
@@ -400,10 +308,27 @@ export function SettingsHerdr() {
           <div className={styles.cardMain}>
             <Switch
               className={styles.rowSwitch}
+              label="Notify when an agent finishes a turn"
+              checked={herdrSettings.notifyOnTurnComplete}
+              onCheckedChange={(checked) =>
+                void handleSaveSettings({ notifyOnTurnComplete: checked })
+              }
+            />
+            <span className={styles.cardSub}>
+              Sends a desktop alert when a working agent completes its turn
+              while Vela is unfocused.
+            </span>
+          </div>
+        </div>
+
+        <div className={styles.cardRow}>
+          <div className={styles.cardMain}>
+            <Switch
+              className={styles.rowSwitch}
               label="Suppress Herdr alerts while Herdr.app is active"
               checked={herdrSettings.suppressWhenHerdrFrontmost}
               onCheckedChange={(checked) =>
-                void handleToggleSetting('suppressWhenHerdrFrontmost', checked)
+                void handleSaveSettings({ suppressWhenHerdrFrontmost: checked })
               }
             />
             <span className={styles.cardSub}>
@@ -413,6 +338,88 @@ export function SettingsHerdr() {
             </span>
           </div>
         </div>
+
+        {totalMuted > 0 ? (
+          <div className={styles.cardRow} data-herdr-muted-list="true">
+            <div className={styles.cardMain}>
+              <div className="flex items-center justify-between gap-2">
+                <span className={styles.cardTitle}>
+                  <BellOff
+                    size={13}
+                    className="text-muted"
+                    aria-hidden="true"
+                  />
+                  <span>Muted spaces &amp; agents ({totalMuted})</span>
+                </span>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() =>
+                    void handleSaveSettings({
+                      mutedSpaces: [],
+                      mutedTerminals: [],
+                    })
+                  }
+                >
+                  Unmute all
+                </Button>
+              </div>
+              <div className={styles.credList}>
+                {herdrSettings.mutedSpaces.map((spaceKey) => {
+                  const label = formatMutedSpaceLabel(spaceKey, spaceLabels)
+                  return (
+                    <button
+                      key={`space:${spaceKey}`}
+                      type="button"
+                      className={cn(
+                        styles.credItem,
+                        'inline-flex items-center gap-1.5 hover:text-ink hover:border-border-strong',
+                      )}
+                      title={`Unmute space ${label}`}
+                      onClick={() =>
+                        void handleSaveSettings({
+                          mutedSpaces: toggleMutedEntry(
+                            herdrSettings.mutedSpaces,
+                            spaceKey,
+                          ),
+                        })
+                      }
+                    >
+                      <span>Space: {label}</span>
+                      <X size={11} aria-hidden="true" />
+                    </button>
+                  )
+                })}
+                {herdrSettings.mutedTerminals.map((address) => {
+                  const label = terminalLabels.get(address) ?? address
+                  return (
+                    <button
+                      key={`term:${address}`}
+                      type="button"
+                      className={cn(
+                        styles.credItem,
+                        'inline-flex items-center gap-1.5 hover:text-ink hover:border-border-strong',
+                      )}
+                      title={`Unmute agent ${label} (${address})`}
+                      onClick={() =>
+                        void handleSaveSettings({
+                          mutedTerminals: toggleMutedEntry(
+                            herdrSettings.mutedTerminals,
+                            address,
+                          ),
+                        })
+                      }
+                    >
+                      <span>{label}</span>
+                      <X size={11} aria-hidden="true" />
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          </div>
+        ) : null}
       </div>
 
       <p className={styles.groupLabel}>Optional hooks &amp; tips</p>

@@ -706,6 +706,7 @@ export class Conversation extends Component<
           ref={this.box}
           className={cn(styles.conversation, centered && styles.centered)}
           aria-label={label}
+          data-conversation-scroll="true"
           onScroll={this.onScroll}
           onWheel={this.onWheel}
           onLoadCapture={this.onLoad}

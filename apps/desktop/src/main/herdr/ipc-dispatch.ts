@@ -44,6 +44,7 @@ import {
 } from './ipc-validate.ts'
 import type { SeenTracker } from './labels.ts'
 import { type HerdrLaunchOptions, launchHerdrTerminal } from './launch.ts'
+import { dispatchHerdrMachineOrSpaceRequest } from './machine-ipc.ts'
 import { isRecord } from './model.ts'
 import {
   dispatchHerdrModelRequest,
@@ -319,6 +320,16 @@ export async function dispatchHerdrRequest(
       )
     case 'openInHerdr':
       return openTerminalInHerdr(assertTerminal(request.terminal))
+    case 'renameSpace':
+    case 'machineAdd':
+    case 'machineRename':
+    case 'machineRm':
+      return dispatchHerdrMachineOrSpaceRequest(
+        client,
+        request.method,
+        request,
+        extras?.launchOptions,
+      )
     case 'machineConnect':
       return client.machineConnect(
         assertIdentifier(request.machine, 'machine', 256),
@@ -396,12 +407,8 @@ export async function dispatchHerdrRequest(
       const patch = assertSettingsPatch(request.patch)
       if (!extras?.saveSettings) {
         return {
-          suppressWhenHerdrFrontmost:
-            patch.suppressWhenHerdrFrontmost ??
-            DEFAULT_HERDR_SETTINGS.suppressWhenHerdrFrontmost,
-          bypassPermissionsByDefault:
-            patch.bypassPermissionsByDefault ??
-            DEFAULT_HERDR_SETTINGS.bypassPermissionsByDefault,
+          ...DEFAULT_HERDR_SETTINGS,
+          ...patch,
         }
       }
       return extras.saveSettings(patch)
