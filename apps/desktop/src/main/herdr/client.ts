@@ -55,8 +55,10 @@ import {
 import { isHerdrAppAvailable } from './open-herdr.ts'
 import {
   classifySocketError,
+  type HerdrSocketResolution,
   resetLoginShellHerdrEnvCache,
   resolveHerdrSocket,
+  resolveHerdrSocketAsync,
 } from './socket.ts'
 import { HcReplyError, HerdrTransport } from './transport.ts'
 
@@ -119,6 +121,7 @@ export class HerdrClient {
   private heartbeatTimer: ReturnType<typeof setTimeout> | undefined
   private started = false
   private stopped = true
+  private connectGen = 0
   private attempt = 0
   private lastSeq = -1
   private metadataGen = 0
@@ -155,6 +158,7 @@ export class HerdrClient {
       return
     }
     this.stopped = true
+    this.connectGen += 1
     this.clearTimers()
     const current = this.transport
     this.transport = null
@@ -393,10 +397,32 @@ export class HerdrClient {
 
   private connect(): void {
     if (this.stopped) return
-    const resolution = this.options.socketPath
-      ? ({ kind: 'socket', path: this.options.socketPath } as const)
-      : resolveHerdrSocket({ env: this.options.env, home: this.options.home })
+    const gen = ++this.connectGen
+    if (this.options.socketPath) {
+      this.openResolvedSocket({
+        kind: 'socket',
+        path: this.options.socketPath,
+        session: 'default',
+        source: 'vela-env',
+      })
+      return
+    }
+    if (this.options.env !== undefined) {
+      this.openResolvedSocket(
+        resolveHerdrSocket({ env: this.options.env, home: this.options.home }),
+      )
+      return
+    }
+    void resolveHerdrSocketAsync({ home: this.options.home }).then(
+      (resolution) => {
+        if (this.stopped || this.connectGen !== gen) return
+        this.openResolvedSocket(resolution)
+      },
+    )
+  }
 
+  private openResolvedSocket(resolution: HerdrSocketResolution): void {
+    if (this.stopped) return
     if (resolution.kind === 'disabled') {
       this.socketPath = null
       this.connection = 'disabled'

@@ -6,6 +6,7 @@ import {
   parseConfigSocket,
   parseLoginShellHerdrEnv,
   resolveHerdrSocket,
+  resolveHerdrSocketAsync,
 } from '../src/main/herdr/socket.ts'
 
 const temps: string[] = []
@@ -268,6 +269,38 @@ describe('herdr 5-level socket discovery', () => {
       path: '/explicit/hc.sock',
       session: 'default',
       source: 'hc-env',
+    })
+  })
+
+  test('resolveHerdrSocketAsync resolves login-shell fallback asynchronously without blocking', async () => {
+    expect(
+      await resolveHerdrSocketAsync({
+        env: { HOME: '/Users/example' },
+        platform: 'darwin',
+        userRuntimeDir: null,
+        socketExists: () => false,
+        loginShellEnv: { HC_SOCKET: '/async/shell.sock', HC_SESSION: 'dev' },
+      }),
+    ).toEqual({
+      kind: 'socket',
+      path: '/async/shell.sock',
+      session: 'dev',
+      source: 'hc-env',
+    })
+
+    expect(
+      await resolveHerdrSocketAsync({
+        env: { HOME: '/Users/example' },
+        platform: 'darwin',
+        userRuntimeDir: null,
+        socketExists: () => true,
+        loginShellEnv: { HC_SOCKET: '/ignored.sock' },
+      }),
+    ).toEqual({
+      kind: 'socket',
+      path: '/Users/example/.local/state/herdr-core/default/default.sock',
+      session: 'default',
+      source: 'state',
     })
   })
 })

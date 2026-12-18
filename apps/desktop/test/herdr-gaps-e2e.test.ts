@@ -583,6 +583,21 @@ test('Herdr client gaps E2E: remote machines, mute/notifications, sidebar sort +
       name: 'Rename machine',
     })
     await renameMachineDlg.waitFor()
+    // Trigger validation error, cancel, and reopen same machine -> draft & error must reset cleanly.
+    await renameMachineDlg.getByLabel('Machine name').fill('   ')
+    await renameMachineDlg.getByRole('button', { name: 'Save' }).click()
+    await renameMachineDlg.getByText('Enter a machine name.').waitFor()
+    await renameMachineDlg.getByRole('button', { name: 'Cancel' }).click()
+    await renameMachineDlg.waitFor({ state: 'hidden' })
+
+    await page.getByRole('button', { name: 'Rename edge' }).click()
+    await renameMachineDlg.waitFor()
+    expect(await renameMachineDlg.getByLabel('Machine name').inputValue()).toBe(
+      'edge',
+    )
+    expect(
+      await renameMachineDlg.getByText('Enter a machine name.').count(),
+    ).toBe(0)
     await renameMachineDlg.getByLabel('Machine name').fill('edge-prod')
     await renameMachineDlg.getByRole('button', { name: 'Save' }).click()
     await renameMachineDlg.waitFor({ state: 'hidden' })

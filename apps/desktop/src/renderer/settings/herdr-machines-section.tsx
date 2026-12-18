@@ -30,6 +30,24 @@ const TRANSPORT_OPTIONS: ReadonlyArray<{
   { value: 'via', label: 'Custom command (--via)' },
 ]
 
+const SAFE_MACHINE_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+const SAFE_POSIX_USER_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/
+
+/** Builds copyable CLI hints with strict allowlist sanitization against remote command injection. */
+export function buildSafeMachineCommands(
+  machine: Pick<HerdrMachine, 'name' | 'logout_linger_user'>,
+): { loginCmd: string; lingerCmd: string } {
+  const safeName = SAFE_MACHINE_TOKEN_RE.test(machine.name)
+    ? machine.name
+    : '<machine>'
+  const rawUser = machine.logout_linger_user?.trim() ?? ''
+  const safeUser = SAFE_POSIX_USER_RE.test(rawUser) ? rawUser : '<user>'
+  return {
+    loginCmd: `hc machine login ${safeName}`,
+    lingerCmd: `sudo loginctl enable-linger -- ${safeUser}`,
+  }
+}
+
 function RenameMachineDialog({
   machine,
   onOpenChange,
@@ -38,14 +56,15 @@ function RenameMachineDialog({
   onOpenChange: (open: boolean) => void
 }) {
   const inputId = useId()
-  const [value, setValue] = useState(machine?.name ?? '')
-  const [tracked, setTracked] = useState(machine?.name ?? '')
+  const targetName = machine?.name ?? ''
+  const [value, setValue] = useState(targetName)
+  const [tracked, setTracked] = useState(targetName)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
 
-  if (machine && tracked !== machine.name) {
-    setTracked(machine.name)
-    setValue(machine.name)
+  if (tracked !== targetName) {
+    setTracked(targetName)
+    setValue(targetName)
     setError('')
     setPending(false)
   }
@@ -286,8 +305,7 @@ export function HerdrMachinesSection({
           const busy =
             connectingMachine === machine.name ||
             removingMachine === machine.name
-          const loginCmd = `hc machine login ${machine.name}`
-          const lingerCmd = `sudo loginctl enable-linger -- ${machine.logout_linger_user || '<user>'}`
+          const { loginCmd, lingerCmd } = buildSafeMachineCommands(machine)
           return (
             <div
               key={machine.name}

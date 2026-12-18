@@ -7,6 +7,7 @@ import {
   HerdrFinishedBar,
 } from '../src/renderer/herdr/herdr-finished-bar.tsx'
 import {
+  createHerdrSettingsStore,
   normalizeHerdrSettings,
   toggleMutedEntry,
 } from '../src/renderer/herdr/herdr-settings-store.ts'
@@ -17,7 +18,12 @@ import {
   findNextAttentionAgent,
   sortHerdrSidebarModel,
 } from '../src/renderer/herdr/herdr-sidebar-sort.ts'
-import type { HerdrSnapshot, HerdrTerminal } from '../src/shared/herdr.ts'
+import { buildSafeMachineCommands } from '../src/renderer/settings/herdr-machines-section.tsx'
+import type {
+  HerdrSettings,
+  HerdrSnapshot,
+  HerdrTerminal,
+} from '../src/shared/herdr.ts'
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
   return {
@@ -269,5 +275,90 @@ describe('Herdr finished terminal lifecycle & settings helpers', () => {
     })
     expect(toggleMutedEntry(['t1'], 't2')).toEqual(['t1', 't2'])
     expect(toggleMutedEntry(['t1', 't2'], 't1')).toEqual(['t2'])
+  })
+
+  test('buildSafeMachineCommands sanitizes remote logout_linger_user and machine name against shell injection', () => {
+    expect(
+      buildSafeMachineCommands({
+        name: 'gpu-box.1',
+        logout_linger_user: 'dev_user-1',
+      }),
+    ).toEqual({
+      loginCmd: 'hc machine login gpu-box.1',
+      lingerCmd: 'sudo loginctl enable-linger -- dev_user-1',
+    })
+
+    for (const badUser of [
+      'dev; rm -rf /',
+      '$(whoami)',
+      'dev`id`',
+      '-flag',
+      'user name',
+      '',
+    ]) {
+      expect(
+        buildSafeMachineCommands({
+          name: 'gpu',
+          logout_linger_user: badUser,
+        }).lingerCmd,
+      ).toBe('sudo loginctl enable-linger -- <user>')
+    }
+
+    expect(
+      buildSafeMachineCommands({
+        name: 'bad;id',
+        logout_linger_user: 'dev',
+      }).loginCmd,
+    ).toBe('hc machine login <machine>')
+  })
+
+  test('createHerdrSettingsStore guards against stale refresh overwrites and preserves sibling updates on failure', async () => {
+    let resolveSlowRefresh!: (value: HerdrSettings) => void
+    let serverState: HerdrSettings = {
+      suppressWhenHerdrFrontmost: true,
+      notifyOnTurnComplete: true,
+      mutedTerminals: [],
+      mutedSpaces: [],
+    }
+    let failNextSave = false
+    const store = createHerdrSettingsStore(() => ({
+      getSettings: () =>
+        new Promise<HerdrSettings>((resolve) => {
+          resolveSlowRefresh = resolve
+        }),
+      saveSettings: async (patch) => {
+        if (failNextSave) {
+          failNextSave = false
+          throw new Error('disk full')
+        }
+        serverState = { ...serverState, ...patch }
+        return structuredClone(serverState)
+      },
+    }))
+
+    // Start slow initial refresh, then mutate before refresh settles -> stale refresh must NOT clobber mutation.
+    const refreshP = store.refresh()
+    await store.update({ notifyOnTurnComplete: false })
+    expect(store.getSnapshot().notifyOnTurnComplete).toBe(false)
+    resolveSlowRefresh({
+      suppressWhenHerdrFrontmost: true,
+      notifyOnTurnComplete: true,
+      mutedTerminals: [],
+      mutedSpaces: [],
+    })
+    await refreshP
+    expect(store.getSnapshot().notifyOnTurnComplete).toBe(false)
+
+    // Sibling save succeeds while a subsequent queued save fails -> only the failed patch rolls back.
+    const p1 = store.update({ mutedTerminals: ['t1'] })
+    failNextSave = false
+    const p2 = p1.then(() => {
+      failNextSave = true
+      return store.update({ mutedSpaces: ['::sp-1'] })
+    })
+    await p1
+    await expect(p2).rejects.toThrow('disk full')
+    expect(store.getSnapshot().mutedTerminals).toEqual(['t1'])
+    expect(store.getSnapshot().mutedSpaces).toEqual([])
   })
 })

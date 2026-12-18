@@ -3,7 +3,7 @@
  * plus `VELA_HERDR_SOCKET` override/disable for tests and packaging.
  */
 
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import {
   closeSync,
   constants,
@@ -15,7 +15,9 @@ import {
 } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, join } from 'node:path'
+import { promisify } from 'node:util'
 
+const execFileAsync = promisify(execFile)
 const MAX_CONFIG_BYTES = 1024 * 1024
 const LOGIN_SHELL_ENV_TIMEOUT_MS = 1_500
 const ENV_START_MARK = '__VELA_HC_ENV_START__'
@@ -30,10 +32,12 @@ const LOGIN_SHELL_ENV_KEYS = [
 const DISABLED_VALUES = new Set(['off', 'disabled', '0'])
 
 let cachedLoginShellHerdrEnv: Record<string, string> | null = null
+let inFlightLoginShellEnv: Promise<Record<string, string>> | null = null
 
 /** Clears the cached login-shell Herdr env probe (called on explicit `Reconnect`). */
 export function resetLoginShellHerdrEnvCache(): void {
   cachedLoginShellHerdrEnv = null
+  inFlightLoginShellEnv = null
 }
 
 /** Parses allowlisted `KEY=VALUE` lines captured between sentinel markers. */
@@ -58,10 +62,11 @@ export function parseLoginShellHerdrEnv(
   return out
 }
 
-function readLoginShellHerdrEnv(
+async function readLoginShellHerdrEnvAsync(
   env: Record<string, string | undefined>,
-): Record<string, string> {
+): Promise<Record<string, string>> {
   if (cachedLoginShellHerdrEnv !== null) return cachedLoginShellHerdrEnv
+  if (inFlightLoginShellEnv !== null) return inFlightLoginShellEnv
   const shell = env.SHELL?.trim()
   if (!shell || !isAbsolute(shell)) {
     cachedLoginShellHerdrEnv = {}
@@ -71,17 +76,21 @@ function readLoginShellHerdrEnv(
   const cmd = isFish
     ? `printf '${ENV_START_MARK}\\n'; for k in ${LOGIN_SHELL_ENV_KEYS.join(' ')}; if set -q $k; printf '%s=%s\\n' $k "$$k"; end; end; printf '${ENV_END_MARK}\\n'`
     : `printf '${ENV_START_MARK}\\n'; ${LOGIN_SHELL_ENV_KEYS.map((k) => `printf '${k}=%s\\n' "\${${k}:-}"`).join('; ')}; printf '${ENV_END_MARK}\\n'`
-  try {
-    const out = execFileSync(shell, ['-lc', cmd], {
-      timeout: LOGIN_SHELL_ENV_TIMEOUT_MS,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
+  const probe = execFileAsync(shell, ['-lc', cmd], {
+    timeout: LOGIN_SHELL_ENV_TIMEOUT_MS,
+    encoding: 'utf8',
+  })
+    .then(({ stdout }) => parseLoginShellHerdrEnv(stdout))
+    .catch(() => ({}))
+    .then((parsed) => {
+      if (inFlightLoginShellEnv === probe) {
+        cachedLoginShellHerdrEnv = parsed
+        inFlightLoginShellEnv = null
+      }
+      return parsed
     })
-    cachedLoginShellHerdrEnv = parseLoginShellHerdrEnv(out)
-  } catch {
-    cachedLoginShellHerdrEnv = {}
-  }
-  return cachedLoginShellHerdrEnv
+  inFlightLoginShellEnv = probe
+  return probe
 }
 
 type HerdrSocketSource =
@@ -193,42 +202,13 @@ function resolveHerdrSocketFromEnv(
   }
 }
 
-export function resolveHerdrSocket(
-  options: ResolveHerdrSocketOptions = {},
+function mergeLoginShellEnv(
+  env: Record<string, string | undefined>,
+  loginEnv: Record<string, string | undefined> | null | undefined,
+  options: ResolveHerdrSocketOptions,
+  initial: HerdrSocketResolution,
 ): HerdrSocketResolution {
-  const env = options.env ?? process.env
-  const initial = resolveHerdrSocketFromEnv(env, options)
-  if (
-    initial.kind !== 'socket' ||
-    initial.source === 'vela-env' ||
-    initial.source === 'hc-env'
-  ) {
-    return initial
-  }
-
-  const platform = options.platform ?? process.platform
-  if (platform !== 'darwin' && platform !== 'linux') {
-    return initial
-  }
-
-  // Only probe login-shell env when launched without explicit overrides and the
-  // default socket does not currently exist on disk (e.g. macOS Dock launch with
-  // HC_SOCKET or HC_SESSION configured in ~/.zshrc).
-  const checkExists = options.socketExists ?? existsSync
-  if (checkExists(initial.path)) {
-    return initial
-  }
-
-  const canProbeProcessShell =
-    options.env === undefined && options.loginShellEnv === undefined
-  const loginEnv =
-    options.loginShellEnv !== undefined
-      ? options.loginShellEnv
-      : canProbeProcessShell
-        ? readLoginShellHerdrEnv(env)
-        : null
   if (!loginEnv) return initial
-
   let mergedChanged = false
   const merged: Record<string, string | undefined> = { ...env }
   for (const key of LOGIN_SHELL_ENV_KEYS) {
@@ -240,6 +220,65 @@ export function resolveHerdrSocket(
     }
   }
   return mergedChanged ? resolveHerdrSocketFromEnv(merged, options) : initial
+}
+
+function shouldUseLoginShellFallback(
+  initial: HerdrSocketResolution,
+  options: ResolveHerdrSocketOptions,
+): boolean {
+  if (
+    initial.kind !== 'socket' ||
+    initial.source === 'vela-env' ||
+    initial.source === 'hc-env'
+  ) {
+    return false
+  }
+  const platform = options.platform ?? process.platform
+  if (platform !== 'darwin' && platform !== 'linux') {
+    return false
+  }
+  const checkExists = options.socketExists ?? existsSync
+  return !checkExists(initial.path)
+}
+
+/**
+ * Non-blocking synchronous socket resolution: uses explicit env/config/defaults, plus
+ * `options.loginShellEnv` (or an already-cached probe) when the default socket is missing.
+ * Never spawns a subprocess synchronously.
+ */
+export function resolveHerdrSocket(
+  options: ResolveHerdrSocketOptions = {},
+): HerdrSocketResolution {
+  const env = options.env ?? process.env
+  const initial = resolveHerdrSocketFromEnv(env, options)
+  if (!shouldUseLoginShellFallback(initial, options)) return initial
+  const loginEnv =
+    options.loginShellEnv !== undefined
+      ? options.loginShellEnv
+      : options.env === undefined
+        ? cachedLoginShellHerdrEnv
+        : null
+  return mergeLoginShellEnv(env, loginEnv, options, initial)
+}
+
+/**
+ * Async socket resolution for `HerdrClient`: performs a single bounded non-blocking
+ * `$SHELL -lc` probe (cached until `resetLoginShellHerdrEnvCache()`) only when explicit
+ * overrides are unset and the default socket is missing on macOS/Linux.
+ */
+export async function resolveHerdrSocketAsync(
+  options: ResolveHerdrSocketOptions = {},
+): Promise<HerdrSocketResolution> {
+  const env = options.env ?? process.env
+  const initial = resolveHerdrSocketFromEnv(env, options)
+  if (!shouldUseLoginShellFallback(initial, options)) return initial
+  const loginEnv =
+    options.loginShellEnv !== undefined
+      ? options.loginShellEnv
+      : options.env === undefined
+        ? await readLoginShellHerdrEnvAsync(env)
+        : null
+  return mergeLoginShellEnv(env, loginEnv, options, initial)
 }
 
 function resolveUserRuntimeDir(

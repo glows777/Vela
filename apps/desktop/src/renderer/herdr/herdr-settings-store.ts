@@ -1,6 +1,8 @@
 /**
  * Lightweight shared renderer store for `HerdrSettings` (`window.vela.herdr.getSettings` / `saveSettings`)
  * so `SidebarAgents` and `SettingsHerdr` stay immediately in sync when muting/unmuting or toggling alerts.
+ * Uses a revision guard against stale `refresh()` responses and a serialized save queue so concurrent
+ * or failing mutations never clobber sibling updates.
  */
 
 import { useEffect, useSyncExternalStore } from 'react'
@@ -10,14 +12,10 @@ import {
 } from '../../shared/herdr.ts'
 import { getHerdrBridge } from './herdr-store.ts'
 
-const listeners = new Set<() => void>()
-let currentSettings: HerdrSettings = {
-  ...DEFAULT_HERDR_SETTINGS,
-  mutedTerminals: [],
-  mutedSpaces: [],
+type HerdrSettingsApi = {
+  getSettings(): Promise<HerdrSettings>
+  saveSettings(patch: Partial<HerdrSettings>): Promise<HerdrSettings>
 }
-let loaded = false
-let inFlightLoad: Promise<HerdrSettings> | null = null
 
 export function normalizeHerdrSettings(
   raw: Partial<HerdrSettings> | null | undefined,
@@ -44,57 +42,127 @@ export function normalizeHerdrSettings(
   }
 }
 
-function emit(): void {
-  for (const listener of listeners) listener()
+export function createHerdrSettingsStore(
+  getApi: () => HerdrSettingsApi | null,
+) {
+  const listeners = new Set<() => void>()
+  let confirmed: HerdrSettings = normalizeHerdrSettings(undefined)
+  let current: HerdrSettings = confirmed
+  let loaded = false
+  let revision = 0
+  let nextPatchId = 1
+  const pendingPatches: Array<{ id: number; patch: Partial<HerdrSettings> }> =
+    []
+  let inFlightLoad: Promise<HerdrSettings> | null = null
+  let saveChain: Promise<void> = Promise.resolve()
+
+  const emit = () => {
+    for (const listener of listeners) listener()
+  }
+
+  const recompute = () => {
+    let next = confirmed
+    for (const entry of pendingPatches) {
+      next = normalizeHerdrSettings({ ...next, ...entry.patch })
+    }
+    current = next
+    emit()
+  }
+
+  const removePending = (id: number) => {
+    const idx = pendingPatches.findIndex((entry) => entry.id === id)
+    if (idx >= 0) pendingPatches.splice(idx, 1)
+  }
+
+  const getSnapshot = () => current
+
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener)
+    return () => {
+      listeners.delete(listener)
+    }
+  }
+
+  const refresh = (): Promise<HerdrSettings> => {
+    const api = getApi()
+    if (!api) return Promise.resolve(current)
+    if (inFlightLoad) return inFlightLoad
+    const startRev = revision
+    const load = api
+      .getSettings()
+      .then((raw) => {
+        loaded = true
+        // Ignore stale refresh if a mutation started or committed while loading.
+        if (revision === startRev && pendingPatches.length === 0) {
+          confirmed = normalizeHerdrSettings(raw)
+          recompute()
+        }
+        return current
+      })
+      .catch(() => current)
+      .finally(() => {
+        if (inFlightLoad === load) inFlightLoad = null
+      })
+    inFlightLoad = load
+    return load
+  }
+
+  const update = (patch: Partial<HerdrSettings>): Promise<HerdrSettings> => {
+    const api = getApi()
+    if (!api) {
+      return Promise.reject(new Error('Herdr integration is unavailable.'))
+    }
+    revision += 1
+    const id = nextPatchId++
+    pendingPatches.push({ id, patch })
+    recompute()
+
+    const run = saveChain.then(async () => {
+      try {
+        const saved = normalizeHerdrSettings(await api.saveSettings(patch))
+        revision += 1
+        removePending(id)
+        confirmed = saved
+        loaded = true
+        recompute()
+        return saved
+      } catch (error) {
+        revision += 1
+        removePending(id)
+        recompute()
+        throw error
+      }
+    })
+    saveChain = run.then(
+      () => {},
+      () => {},
+    )
+    return run
+  }
+
+  return {
+    getSnapshot,
+    subscribe,
+    refresh,
+    update,
+    isLoaded: () => loaded,
+  }
 }
 
-function setSettings(next: HerdrSettings): void {
-  currentSettings = next
-  emit()
-}
+const defaultStore = createHerdrSettingsStore(() => getHerdrBridge() ?? null)
 
 export function getHerdrSettingsSnapshot(): HerdrSettings {
-  return currentSettings
+  return defaultStore.getSnapshot()
 }
 
 export function refreshHerdrSettings(): Promise<HerdrSettings> {
-  const bridge = getHerdrBridge()
-  if (!bridge) return Promise.resolve(currentSettings)
-  if (inFlightLoad) return inFlightLoad
-  inFlightLoad = bridge
-    .getSettings()
-    .then((raw) => {
-      loaded = true
-      const normalized = normalizeHerdrSettings(raw)
-      setSettings(normalized)
-      return normalized
-    })
-    .catch(() => currentSettings)
-    .finally(() => {
-      inFlightLoad = null
-    })
-  return inFlightLoad
+  return defaultStore.refresh()
 }
 
-export async function updateHerdrSettings(
+export function updateHerdrSettings(
   patch: Partial<HerdrSettings>,
 ): Promise<HerdrSettings> {
-  const bridge = getHerdrBridge()
-  if (!bridge) {
-    throw new Error('Herdr integration is unavailable.')
-  }
-  const previous = currentSettings
-  const optimistic = normalizeHerdrSettings({ ...previous, ...patch })
-  setSettings(optimistic)
-  try {
-    const saved = normalizeHerdrSettings(await bridge.saveSettings(patch))
-    loaded = true
-    setSettings(saved)
-    return saved
-  } catch (error) {
-    setSettings(previous)
-    throw error
-  }
+  return defaultStore.update(patch)
 }
 
 export function toggleMutedEntry(
@@ -108,19 +176,14 @@ export function toggleMutedEntry(
 
 export function useHerdrSettings(): HerdrSettings {
   const settings = useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener)
-      return () => {
-        listeners.delete(listener)
-      }
-    },
-    getHerdrSettingsSnapshot,
-    getHerdrSettingsSnapshot,
+    defaultStore.subscribe,
+    defaultStore.getSnapshot,
+    defaultStore.getSnapshot,
   )
 
   useEffect(() => {
-    if (!loaded) {
-      void refreshHerdrSettings()
+    if (!defaultStore.isLoaded()) {
+      void defaultStore.refresh()
     }
   }, [])
 
