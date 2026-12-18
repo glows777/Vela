@@ -28,6 +28,7 @@ import {
   type HerdrIpcSender,
 } from './ipc-dispatch.ts'
 import { SeenTracker } from './labels.ts'
+import { HerdrModelControlService } from './model-service.ts'
 import { HerdrNotificationController } from './notifications.ts'
 import { loadHerdrSettings, saveHerdrSettings } from './preferences.ts'
 import {
@@ -90,6 +91,17 @@ export function setupHerdrIpc(
       transcriptService.resolveActiveBinding(address),
     userDataDir: extras?.userDataDir,
   })
+  const modelControlService = new HerdrModelControlService({
+    client,
+    readTranscriptMeta: async (address) => {
+      const state = await transcriptService.getTranscript(address, false)
+      return {
+        model: state.model,
+        effort: state.effort,
+        permissionMode: state.permissionMode,
+      }
+    },
+  })
   void sideChatService.sweepStale('local').catch(() => {})
   let settings: HerdrSettings = loadHerdrSettings(extras?.userDataDir)
   const sendNavigateTerminal = (address: string) => {
@@ -146,6 +158,7 @@ export function setupHerdrIpc(
       return settings
     },
     sideChatService,
+    modelControlService,
     launchOptions: {
       home: options?.home,
       env: options?.env,
@@ -290,6 +303,7 @@ export function setupHerdrIpc(
       unsubscribe()
       unsubscribeTranscript()
       notificationController.dispose()
+      modelControlService.dispose()
       sideChatService.dispose()
       sessionTitleService.dispose()
       transcriptService.dispose()

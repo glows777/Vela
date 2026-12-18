@@ -71,7 +71,8 @@ export function failedBindingState(
     terminal: address,
     binding: toPublicBinding(binding),
     messages: cached?.messages ?? [],
-    ...(cached?.model ? { model: cached.model } : {}),
+    ...pickTranscriptMeta(cached),
+    ...(cached?.sessionTitle ? { sessionTitle: cached.sessionTitle } : {}),
     hasEarlier: cached?.hasEarlier ?? false,
     totalLines: cached?.totalLines ?? 0,
     error: error instanceof Error ? error.message : String(error),
@@ -156,12 +157,27 @@ export function terminalBindingSignature(terminal: HerdrTerminal): string {
   ])
 }
 
+export function pickTranscriptMeta(source?: {
+  model?: string
+  effort?: string
+  permissionMode?: string
+}): { model?: string; effort?: string; permissionMode?: string } {
+  if (!source) return {}
+  return {
+    ...(source.model ? { model: source.model } : {}),
+    ...(source.effort ? { effort: source.effort } : {}),
+    ...(source.permissionMode ? { permissionMode: source.permissionMode } : {}),
+  }
+}
+
 export function stateSignature(state: HerdrTranscriptState<Message>): string {
   const last = state.messages.at(-1)
   return JSON.stringify([
     state.binding,
     state.model ?? null,
     state.sessionTitle ?? null,
+    state.effort ?? null,
+    state.permissionMode ?? null,
     state.hasEarlier,
     state.totalLines,
     state.messages.length,

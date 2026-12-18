@@ -108,6 +108,7 @@ export function parsePiTranscript(
   const messages: Message[] = []
   const pendingTools = new Map<string, MessageToolCall>()
   let model: string | undefined
+  let effort: string | undefined
 
   for (const entry of branch) {
     const createdAt = readTimestamp(entry.raw.timestamp)
@@ -119,7 +120,7 @@ export function parsePiTranscript(
         typeof entry.raw.provider === 'string' ? entry.raw.provider.trim() : ''
       if (modelId) {
         model =
-          provider && !modelId.includes('/')
+          provider && !modelId.startsWith(`${provider}/`)
             ? `${provider}/${modelId}`
             : modelId
       }
@@ -127,6 +128,13 @@ export function parsePiTranscript(
     }
 
     if (entry.type === 'thinking_level_change') {
+      const level =
+        typeof entry.raw.thinkingLevel === 'string'
+          ? entry.raw.thinkingLevel.trim().toLowerCase()
+          : typeof entry.raw.level === 'string'
+            ? entry.raw.level.trim().toLowerCase()
+            : ''
+      if (level) effort = level
       continue
     }
 
@@ -186,7 +194,7 @@ export function parsePiTranscript(
       typeof msg.provider === 'string' ? msg.provider.trim() : ''
     if (rawModel) {
       model =
-        rawProvider && !rawModel.includes('/')
+        rawProvider && !rawModel.startsWith(`${rawProvider}/`)
           ? `${rawProvider}/${rawModel}`
           : rawModel
     }
@@ -263,5 +271,9 @@ export function parsePiTranscript(
     }
   }
 
-  return { messages, ...(model ? { model } : {}) }
+  return {
+    messages,
+    ...(model ? { model } : {}),
+    ...(effort ? { effort } : {}),
+  }
 }

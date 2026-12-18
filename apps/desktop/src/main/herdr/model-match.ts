@@ -1,0 +1,439 @@
+/**
+ * Pure model/effort/mode matching, state assembly, and target validation helpers
+ * for `HerdrModelControlService`. Kept free of `electron` imports.
+ */
+
+import type {
+  HerdrControlCapability,
+  HerdrModeChoice,
+  HerdrModelChangeErrorCode,
+  HerdrModelChangeInput,
+  HerdrModelChoice,
+  HerdrModelState,
+  HerdrModelVia,
+  HerdrTerminal,
+} from '../../shared/herdr.ts'
+import { CODEX_TERMINAL_HINT } from './model-catalog.ts'
+import type { ParsedScreenModelState } from './model-screen.ts'
+import { detectTerminalEngine } from './parsers/normalize.ts'
+import { toBindingTerminal } from './transcript-watch.ts'
+
+const AGY_SPLIT_EFFORT_RE =
+  /^(.+?)-(extra-low|none|minimal|low|medium|high|xhigh|max)$/i
+const CLAUDE_CTX_SUFFIX_RE = /\[[^\]]+\]$/
+const CLAUDE_LABEL_CTX_RE = /\s*\([^)]*context\)\s*$/i
+
+const CLAUDE_DEFAULT_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
+const CLAUDE_BASE_MODES: readonly HerdrModeChoice[] = [
+  { id: 'default', label: 'Default' },
+  { id: 'acceptEdits', label: 'Accept edits' },
+  { id: 'plan', label: 'Plan' },
+  { id: 'auto', label: 'Auto' },
+]
+const CLAUDE_BYPASS_MODE: HerdrModeChoice = {
+  id: 'bypassPermissions',
+  label: 'Bypass',
+}
+const AGY_MODES: readonly HerdrModeChoice[] = [
+  { id: 'default', label: 'Default' },
+  { id: 'accept-edits', label: 'Accept edits' },
+  { id: 'plan', label: 'Plan' },
+  { id: 'auto', label: 'Auto' },
+]
+const CODEX_MODES: readonly HerdrModeChoice[] = [
+  { id: 'default', label: 'Default' },
+  { id: 'plan', label: 'Plan' },
+]
+
+export type TranscriptModelMeta = {
+  model?: string
+  effort?: string
+  permissionMode?: string
+}
+
+export function isSupportedVia(engine: string): engine is HerdrModelVia {
+  return (
+    engine === 'claude' ||
+    engine === 'agy' ||
+    engine === 'pi' ||
+    engine === 'codex'
+  )
+}
+
+export function isLiveTerminal(terminal: HerdrTerminal): boolean {
+  return terminal.state === 'live' && terminal.finished_ms === null
+}
+
+export function validateGateTerminal(
+  live: HerdrTerminal,
+  expectedBinding: string,
+):
+  | { ok: true; via: HerdrModelVia }
+  | { ok: false; code: HerdrModelChangeErrorCode; message: string } {
+  if (!isLiveTerminal(live)) {
+    return { ok: false, code: 'stale', message: 'Terminal is not running.' }
+  }
+  const engine = detectTerminalEngine(toBindingTerminal(live))
+  if (!isSupportedVia(engine)) {
+    return {
+      ok: false,
+      code: 'unsupported',
+      message: `Live model switching is not supported for ${engine}.`,
+    }
+  }
+  if (buildBindingToken(live, engine) !== expectedBinding) {
+    return {
+      ok: false,
+      code: 'stale',
+      message: 'Active agent process changed; refresh and try again.',
+    }
+  }
+  return { ok: true, via: engine }
+}
+
+export function checkIdleStatus(
+  live: HerdrTerminal,
+): { code: HerdrModelChangeErrorCode; message: string } | null {
+  const status = live.status?.state
+  if (status === 'idle' || status === 'done') return null
+  if (status === 'working') {
+    return {
+      code: 'busy',
+      message: 'Agent is busy. Wait for the current turn to finish.',
+    }
+  }
+  if (status === 'blocked') {
+    return {
+      code: 'blocked',
+      message: 'Agent is waiting for approval or input.',
+    }
+  }
+  return {
+    code: 'busy',
+    message: 'Agent is not idle yet. Wait a moment and try again.',
+  }
+}
+
+function buildBindingToken(
+  terminal: HerdrTerminal,
+  via: HerdrModelVia,
+): string {
+  return `${via}:${terminal.created_ms}:${terminal.pid ?? ''}:${terminal.foreground?.pid ?? ''}`
+}
+
+function normalizeClaudeId(raw: string): string {
+  return raw.trim().replace(CLAUDE_CTX_SUFFIX_RE, '').toLowerCase()
+}
+
+function extractAnthropicFamilyVersion(text: string): string | null {
+  const m = /\b(opus|sonnet|haiku|fable)[\s-]+(\d+(?:[.-]\d+)?)\b/i.exec(text)
+  if (!m) return null
+  return `${m[1]!.toLowerCase()}-${m[2]!.replaceAll('-', '.')}`
+}
+
+export function resolveClaudeModelId(
+  raw: string | null | undefined,
+  models: readonly HerdrModelChoice[],
+): string | null {
+  const trimmed = raw?.trim()
+  if (!trimmed) return null
+  const norm = normalizeClaudeId(trimmed)
+  const labelNorm = trimmed.replace(CLAUDE_LABEL_CTX_RE, '').toLowerCase()
+
+  for (const choice of models) {
+    if (normalizeClaudeId(choice.id) === norm) return choice.id
+  }
+  for (const choice of models) {
+    const choiceLabel = choice.label
+      .replace(CLAUDE_LABEL_CTX_RE, '')
+      .toLowerCase()
+    if (choiceLabel === labelNorm) return choice.id
+  }
+  const familyVer = extractAnthropicFamilyVersion(trimmed)
+  if (familyVer) {
+    const hits = models.filter(
+      (choice) =>
+        extractAnthropicFamilyVersion(choice.id) === familyVer ||
+        extractAnthropicFamilyVersion(choice.label) === familyVer,
+    )
+    if (hits.length === 1) return hits[0]!.id
+  }
+  return trimmed
+}
+
+export function matchesClaudeTarget(
+  candidate: string | null | undefined,
+  targetId: string,
+  targetChoice: HerdrModelChoice | undefined,
+  models: readonly HerdrModelChoice[],
+): boolean {
+  const trimmed = candidate?.trim()
+  if (!trimmed) return false
+  const resolved = resolveClaudeModelId(trimmed, models)
+  if (resolved && normalizeClaudeId(resolved) === normalizeClaudeId(targetId)) {
+    return true
+  }
+  const low = trimmed.toLowerCase()
+  const targetNorm = normalizeClaudeId(targetId)
+  if (low === targetNorm || low.includes(targetNorm)) return true
+  const shortId = targetNorm.includes('/')
+    ? targetNorm.slice(targetNorm.lastIndexOf('/') + 1)
+    : targetNorm
+  if (shortId && low.includes(shortId)) return true
+  if (targetChoice) {
+    const labelLow = targetChoice.label.toLowerCase()
+    if (low === labelLow || low.startsWith(labelLow)) return true
+    const primaryLabel = labelLow.split('·')[0]!.trim()
+    if (
+      primaryLabel &&
+      (low === primaryLabel ||
+        low.startsWith(`${primaryLabel} `) ||
+        low.startsWith(`${primaryLabel}·`))
+    ) {
+      return true
+    }
+  }
+  const targetFam =
+    extractAnthropicFamilyVersion(targetId) ??
+    (targetChoice ? extractAnthropicFamilyVersion(targetChoice.label) : null)
+  const candFam = extractAnthropicFamilyVersion(trimmed)
+  return Boolean(targetFam && candFam && targetFam === candFam)
+}
+
+export function resolveAgyFromLabel(
+  label: string | null | undefined,
+  models: readonly HerdrModelChoice[],
+): string | null {
+  const trimmed = label?.trim().toLowerCase()
+  if (!trimmed) return null
+  const hit = models.find((m) => m.label.toLowerCase() === trimmed)
+  return hit ? hit.id : null
+}
+
+function resolveAgyFromTranscriptModel(
+  raw: string | null | undefined,
+  models: readonly HerdrModelChoice[],
+): { model: string | null; effort: string | null } {
+  const trimmed = raw?.trim()
+  if (!trimmed) return { model: null, effort: null }
+  const direct = models.find(
+    (m) => m.id.toLowerCase() === trimmed.toLowerCase(),
+  )
+  if (direct) return { model: direct.id, effort: null }
+  const m = AGY_SPLIT_EFFORT_RE.exec(trimmed)
+  if (m) {
+    const base = m[1]!
+    const level = m[2]!.toLowerCase()
+    const grouped = models.find(
+      (choice) => choice.id.toLowerCase() === base.toLowerCase(),
+    )
+    return { model: grouped ? grouped.id : base, effort: level }
+  }
+  return { model: trimmed, effort: null }
+}
+
+export function resolvePiModelId(
+  raw: string | null | undefined,
+  models: readonly HerdrModelChoice[],
+): string | null {
+  const trimmed = raw?.trim()
+  if (!trimmed) return null
+  const exact = models.find((m) => m.id.toLowerCase() === trimmed.toLowerCase())
+  return exact ? exact.id : trimmed
+}
+
+function modesFor(
+  via: HerdrModelVia,
+  currentMode: string | null,
+): HerdrModeChoice[] {
+  if (via === 'claude') {
+    const modes = [...CLAUDE_BASE_MODES]
+    if (currentMode === 'bypassPermissions') modes.push(CLAUDE_BYPASS_MODE)
+    return modes
+  }
+  if (via === 'agy') return [...AGY_MODES]
+  if (via === 'codex') return [...CODEX_MODES]
+  return []
+}
+
+function capabilitiesFor(
+  via: HerdrModelVia,
+  efforts: readonly string[],
+): HerdrModelState['capabilities'] {
+  if (via === 'codex') {
+    return { model: 'terminal_only', effort: 'terminal_only', mode: 'live' }
+  }
+  const effortCap: HerdrControlCapability =
+    efforts.length > 0 ? 'live' : 'unsupported'
+  if (via === 'pi') {
+    return { model: 'live', effort: effortCap, mode: 'unsupported' }
+  }
+  return { model: 'live', effort: effortCap, mode: 'live' }
+}
+
+export function assembleHerdrModelState(input: {
+  terminal: HerdrTerminal
+  via: HerdrModelVia
+  models: HerdrModelChoice[]
+  parsed: ParsedScreenModelState
+  meta: TranscriptModelMeta | null
+  catalogError?: string
+  overrideCurrent?: Partial<HerdrModelState['current']>
+}): HerdrModelState {
+  const { terminal, via, models, parsed, meta, catalogError, overrideCurrent } =
+    input
+
+  let currentModel: string | null = null
+  let currentEffort: string | null = null
+  let currentMode: string | null = null
+
+  if (via === 'claude') {
+    currentModel =
+      resolveClaudeModelId(meta?.model, models) ??
+      resolveClaudeModelId(parsed.setModelText, models) ??
+      resolveClaudeModelId(parsed.modelLabel, models)
+    currentEffort = meta?.effort ?? parsed.setEffortText ?? parsed.effort
+    currentMode = parsed.mode ?? meta?.permissionMode ?? null
+  } else if (via === 'agy') {
+    const fromLabel = resolveAgyFromLabel(parsed.modelLabel, models)
+    if (fromLabel) {
+      currentModel = fromLabel
+      currentEffort = parsed.effort
+    } else {
+      const fallback = resolveAgyFromTranscriptModel(meta?.model, models)
+      currentModel = fallback.model ?? parsed.modelLabel
+      currentEffort = parsed.effort ?? fallback.effort
+    }
+    currentMode = parsed.mode
+  } else if (via === 'pi') {
+    const screenModel = resolvePiModelId(parsed.model, models)
+    const screenExact =
+      screenModel !== null &&
+      models.some((m) => m.id.toLowerCase() === screenModel.toLowerCase())
+    currentModel = screenExact
+      ? screenModel
+      : (resolvePiModelId(meta?.model, models) ?? screenModel)
+    currentEffort = parsed.effort ?? meta?.effort ?? null
+    currentMode = null
+  } else {
+    currentModel = parsed.model ?? meta?.model ?? null
+    currentEffort = parsed.effort ?? meta?.effort ?? null
+    currentMode = parsed.mode ?? meta?.permissionMode ?? null
+  }
+
+  if (overrideCurrent?.model !== undefined) currentModel = overrideCurrent.model
+  if (overrideCurrent?.effort !== undefined) {
+    currentEffort = overrideCurrent.effort
+  }
+  if (overrideCurrent?.mode !== undefined) currentMode = overrideCurrent.mode
+
+  const activeChoice = currentModel
+    ? models.find((m) => m.id === currentModel)
+    : undefined
+  const efforts =
+    via === 'codex'
+      ? []
+      : activeChoice?.efforts !== undefined
+        ? [...activeChoice.efforts]
+        : via === 'claude'
+          ? [...(models[0]?.efforts ?? CLAUDE_DEFAULT_EFFORTS)]
+          : [...(models[0]?.efforts ?? [])]
+
+  const defaultEffort = activeChoice?.defaultEffort
+  const modes = modesFor(via, currentMode)
+  const capabilities = capabilitiesFor(via, efforts)
+
+  return {
+    terminal: terminal.address,
+    via,
+    binding: buildBindingToken(terminal, via),
+    capabilities,
+    models,
+    efforts,
+    ...(defaultEffort ? { defaultEffort } : {}),
+    modes,
+    current: {
+      model: currentModel,
+      effort: currentEffort,
+      mode: currentMode,
+    },
+    ...(via === 'claude' || via === 'agy' ? { persistsDefault: true } : {}),
+    ...(via === 'pi' ? { persistsDefault: false } : {}),
+    ...(via === 'codex' ? { terminalHint: CODEX_TERMINAL_HINT } : {}),
+    ...(catalogError ? { error: catalogError } : {}),
+  }
+}
+
+export function validateChangeTarget(
+  via: HerdrModelVia,
+  change: HerdrModelChangeInput['change'],
+  state: HerdrModelState,
+): { code: HerdrModelChangeErrorCode; message: string } | null {
+  if (change.kind === 'mode') {
+    if (!state.modes.some((m) => m.id === change.mode)) {
+      return {
+        code: 'unsupported',
+        message: `Mode "${change.mode}" is not supported for ${via}.`,
+      }
+    }
+    return null
+  }
+  if (change.kind === 'effort') {
+    const level = change.effort.toLowerCase()
+    if (state.capabilities.effort !== 'live' || state.efforts.length === 0) {
+      return {
+        code: 'unsupported',
+        message: `Effort switching is not supported for the current ${via} model.`,
+      }
+    }
+    if (!state.efforts.includes(level)) {
+      return {
+        code: 'unsupported',
+        message: `Effort "${level}" is not supported for the current ${via} model.`,
+      }
+    }
+    return null
+  }
+  if (
+    state.models.length > 0 &&
+    !state.models.some((m) => m.id === change.model)
+  ) {
+    return {
+      code: 'unsupported',
+      message: `Model "${change.model}" is not in the ${via} catalog.`,
+    }
+  }
+  return null
+}
+
+export function classifySendError(
+  error: unknown,
+  live: HerdrTerminal | null,
+): { code: HerdrModelChangeErrorCode; message: string } {
+  if (live?.status?.state === 'working') {
+    return {
+      code: 'busy',
+      message: 'Agent is busy. Wait for the current turn to finish.',
+    }
+  }
+  if (live?.status?.state === 'blocked') {
+    return {
+      code: 'blocked',
+      message: 'Agent is waiting for approval or input.',
+    }
+  }
+  const msg = error instanceof Error ? error.message : String(error)
+  if (/\b(?:not idle|busy|working)\b/i.test(msg)) {
+    return {
+      code: 'busy',
+      message: 'Agent is busy. Wait for the current turn to finish.',
+    }
+  }
+  if (/\bblocked\b/i.test(msg)) {
+    return {
+      code: 'blocked',
+      message: 'Agent is waiting for approval or input.',
+    }
+  }
+  return { code: 'failed', message: msg || 'Failed to send model command.' }
+}

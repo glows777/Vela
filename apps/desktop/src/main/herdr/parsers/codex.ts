@@ -119,6 +119,8 @@ export function parseCodexTranscript(
   const recent: SeenText[] = []
   let currentAssistant: AssistantDraft | null = null
   let model: string | undefined
+  let effort: string | undefined
+  let permissionMode: string | undefined
 
   const ensureAssistant = (lineNumber: number, ts: string): AssistantDraft => {
     if (!currentAssistant) {
@@ -226,12 +228,32 @@ export function parseCodexTranscript(
     const ts = readTimestamp(entry.timestamp)
 
     if (entry.type === 'session_meta' || entry.type === 'turn_context') {
-      if (
-        payload &&
-        typeof payload.model === 'string' &&
-        payload.model.trim()
-      ) {
-        model = payload.model.trim()
+      if (payload) {
+        if (typeof payload.model === 'string' && payload.model.trim()) {
+          model = payload.model.trim()
+        }
+        const collab = asRecord(payload.collaboration_mode)
+        const collabSettings = asRecord(collab?.settings)
+        const rawEffort =
+          (typeof payload.effort === 'string' && payload.effort.trim()) ||
+          (typeof payload.reasoning_effort === 'string' &&
+            payload.reasoning_effort.trim()) ||
+          (typeof payload.model_reasoning_effort === 'string' &&
+            payload.model_reasoning_effort.trim()) ||
+          (typeof collabSettings?.reasoning_effort === 'string' &&
+            collabSettings.reasoning_effort.trim()) ||
+          ''
+        if (rawEffort) effort = rawEffort.toLowerCase()
+        const rawMode =
+          typeof collab?.mode === 'string'
+            ? collab.mode.trim().toLowerCase()
+            : typeof payload.collaboration_mode === 'string'
+              ? payload.collaboration_mode.trim().toLowerCase()
+              : ''
+        if (rawMode === 'plan') permissionMode = 'plan'
+        else if (rawMode === 'default' || rawMode === 'code') {
+          permissionMode = 'default'
+        }
       }
       continue
     }
@@ -364,5 +386,10 @@ export function parseCodexTranscript(
     }
   }
 
-  return { messages, ...(model ? { model } : {}) }
+  return {
+    messages,
+    ...(model ? { model } : {}),
+    ...(effort ? { effort } : {}),
+    ...(permissionMode ? { permissionMode } : {}),
+  }
 }

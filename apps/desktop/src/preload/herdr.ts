@@ -169,5 +169,8 @@ export function createHerdrBridge(): HerdrBridge<Message> {
     askSideChat: (input) => ask({ method: 'askSideChat', input }),
     cancelSideChat: (input) => ask({ method: 'cancelSideChat', input }),
     closeSideChat: (input) => ask({ method: 'closeSideChat', input }),
+    getModelControl: (terminal, refresh) =>
+      ask({ method: 'getModelControl', terminal, refresh }),
+    applyModelChange: (input) => ask({ method: 'applyModelChange', input }),
   }
 }

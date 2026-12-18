@@ -72,6 +72,8 @@ export type IndexedLine = {
 export type EngineParseResult = {
   messages: Message[]
   model?: string
+  effort?: string
+  permissionMode?: string
   /** 1-based lines in compact `agy` logs whose `content` was truncated. */
   truncatedContentLines?: number[]
 }
@@ -79,6 +81,8 @@ export type EngineParseResult = {
 export type ParsedTranscript = {
   messages: Message[]
   model?: string
+  effort?: string
+  permissionMode?: string
   hasEarlier: boolean
   firstLine: number
   totalLines: number

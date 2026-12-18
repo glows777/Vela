@@ -1,0 +1,356 @@
+import { describe, expect, test } from 'bun:test'
+import {
+  CATALOG_MISS_TTL_MS,
+  CATALOG_SUCCESS_TTL_MS,
+  HerdrModelCatalog,
+  parseAgyModels,
+  parseClaudeInitializeModels,
+  parsePiModels,
+  sortEfforts,
+} from '../src/main/herdr/model-catalog.ts'
+import type { HerdrExecOptions, HerdrExecResult } from '../src/shared/herdr.ts'
+
+function makeExecResult(
+  overrides: Partial<HerdrExecResult> = {},
+): HerdrExecResult {
+  const stdout = overrides.stdout ?? ''
+  const stderr = overrides.stderr ?? ''
+  return {
+    stdout,
+    stderr,
+    stdoutBytes: Buffer.from(stdout, 'utf8'),
+    stderrBytes: Buffer.from(stderr, 'utf8'),
+    stdoutBase64: Buffer.from(stdout, 'utf8').toString('base64'),
+    stderrBase64: Buffer.from(stderr, 'utf8').toString('base64'),
+    code: overrides.code ?? 0,
+    signal: null,
+    truncated: false,
+    timed_out: overrides.timed_out ?? false,
+    ms: 12,
+  }
+}
+
+describe('sortEfforts', () => {
+  test('orders known effort levels canonically and deduplicates case-insensitively', () => {
+    expect(
+      sortEfforts(['High', 'xhigh', 'low', 'MEDIUM', 'high', 'off']),
+    ).toEqual(['off', 'low', 'medium', 'high', 'xhigh'])
+  })
+})
+
+describe('parseClaudeInitializeModels', () => {
+  test('skips default, dedupes Magpie/Flashway gateway aliases by resolvedModel, and sorts efforts', () => {
+    const stdout = [
+      'Warning: ignoring unused experimental flag',
+      JSON.stringify({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: 'vela-models',
+          response: {
+            models: [
+              {
+                value: 'default',
+                resolvedModel: 'flashway/claude-opus-5-5',
+                displayName: 'Default (recommended)',
+                supportsEffort: true,
+                supportedEffortLevels: [
+                  'low',
+                  'medium',
+                  'high',
+                  'xhigh',
+                  'max',
+                ],
+              },
+              {
+                value: 'flashway/claude-fable-5-2[1m]',
+                resolvedModel: 'flashway/claude-fable-5-2',
+                displayName: 'Claude Fable 5.2 · Flashway',
+                supportsEffort: true,
+                supportedEffortLevels: [
+                  'high',
+                  'low',
+                  'medium',
+                  'max',
+                  'xhigh',
+                ],
+              },
+              {
+                value: 'flashway/claude-opus-5-5[1m]',
+                resolvedModel: 'flashway/claude-opus-5-5',
+                displayName: 'Claude Opus 5.5 · Flashway',
+                supportsEffort: true,
+                supportedEffortLevels: [
+                  'low',
+                  'medium',
+                  'high',
+                  'xhigh',
+                  'max',
+                ],
+              },
+              {
+                value: 'opus',
+                resolvedModel: 'flashway/claude-opus-5-5',
+                displayName: 'Claude Opus 5.5 · Flashway (Opus)',
+                supportsEffort: true,
+                supportedEffortLevels: ['low', 'medium', 'high'],
+              },
+              {
+                value: 'sonnet',
+                resolvedModel: 'flashway/claude-opus-5-5',
+                displayName: 'Claude Opus 5.5 · Flashway (Sonnet)',
+                supportsEffort: true,
+                supportedEffortLevels: ['low', 'medium', 'high'],
+              },
+              {
+                value: 'haiku',
+                resolvedModel: 'flashway/claude-opus-5-5',
+                displayName: 'Claude Opus 5.5 · Flashway (Haiku)',
+                supportsEffort: true,
+                supportedEffortLevels: ['low', 'medium', 'high'],
+              },
+            ],
+          },
+        },
+      }),
+    ].join('\n')
+
+    expect(parseClaudeInitializeModels(stdout)).toEqual([
+      {
+        id: 'flashway/claude-fable-5-2',
+        label: 'Claude Fable 5.2 · Flashway',
+        efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      },
+      {
+        id: 'flashway/claude-opus-5-5',
+        label: 'Claude Opus 5.5 · Flashway',
+        efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      },
+    ])
+  })
+
+  test('prefers canonical entry even if alias appears first and handles supportsEffort: false', () => {
+    const stdout = JSON.stringify({
+      type: 'control_response',
+      response: {
+        subtype: 'success',
+        request_id: 'vela-models',
+        response: {
+          models: [
+            {
+              value: 'opus',
+              resolvedModel: 'flashway/claude-opus-5-5',
+              displayName: 'Claude Opus 5.5 · Flashway (Opus)',
+              supportedEffortLevels: ['low', 'high'],
+            },
+            {
+              value: 'flashway/claude-opus-5-5[1m]',
+              resolvedModel: 'flashway/claude-opus-5-5',
+              displayName: 'Claude Opus 5.5 · Flashway',
+              supportedEffortLevels: ['low', 'medium', 'high'],
+              defaultEffort: 'medium',
+            },
+            {
+              value: 'claude-haiku-4-5',
+              displayName: 'Haiku 4.5',
+              supportsEffort: false,
+            },
+          ],
+        },
+      },
+    })
+
+    expect(parseClaudeInitializeModels(stdout)).toEqual([
+      {
+        id: 'flashway/claude-opus-5-5',
+        label: 'Claude Opus 5.5 · Flashway',
+        efforts: ['low', 'medium', 'high'],
+        defaultEffort: 'medium',
+      },
+      {
+        id: 'claude-haiku-4-5',
+        label: 'Haiku 4.5',
+        efforts: [],
+      },
+    ])
+  })
+})
+
+describe('parseAgyModels', () => {
+  test('groups effort variants under shared base slug, orders efforts, and keeps standalone models', () => {
+    const stdout = [
+      '\r⠋ Fetching available models...\rgemini-4-neon-high\tGemini 4 Neon (High)',
+      'gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)',
+      'gemini-4-neon-medium\tGemini 4 Neon (Medium)',
+      'gemini-4-neon-low\tGemini 4 Neon (Low)',
+      'gemini-4-neon-extra-low\tGemini 4 Neon (Extra Low)',
+      'gemini-pro-orchestrator-neon\tOrchestrator (Neon)',
+      'gemini-pro-orchestrator\tOrchestrator (Carbon)',
+      'claude-opus-5-5-high          Claude Opus 5.5 (High)',
+      'claude-opus-5-5-low           Claude Opus 5.5 (Low)',
+    ].join('\n')
+
+    expect(parseAgyModels(stdout)).toEqual([
+      {
+        id: 'gemini-4-neon',
+        label: 'Gemini 4 Neon',
+        efforts: ['extra-low', 'low', 'medium', 'high', 'xhigh'],
+      },
+      {
+        id: 'gemini-pro-orchestrator-neon',
+        label: 'Orchestrator (Neon)',
+        efforts: [],
+      },
+      {
+        id: 'gemini-pro-orchestrator',
+        label: 'Orchestrator (Carbon)',
+        efforts: [],
+      },
+      {
+        id: 'claude-opus-5-5',
+        label: 'Claude Opus 5.5',
+        efforts: ['low', 'high'],
+      },
+    ])
+  })
+
+  test('drops ambiguous slug/label collisions', () => {
+    const stdout = [
+      // Colliding standalone + grouped base slug
+      'foo-model\tFoo Model',
+      'foo-model-high\tFoo Model (High)',
+      // Conflicting labels under same base slug
+      'bar-model-low\tBar Alpha (Low)',
+      'bar-model-high\tBar Beta (High)',
+      // Two distinct slugs sharing the exact same display label
+      'dup-a-low\tShared Label (Low)',
+      'dup-b-low\tShared Label (Low)',
+      // Clean model survives
+      'clean-model-medium\tClean Model (Medium)',
+      'clean-model-high\tClean Model (High)',
+    ].join('\n')
+
+    expect(parseAgyModels(stdout)).toEqual([
+      {
+        id: 'clean-model',
+        label: 'Clean Model',
+        efforts: ['medium', 'high'],
+      },
+    ])
+  })
+})
+
+describe('parsePiModels', () => {
+  test('parses provider/model preserving slashes inside model and thinking capabilities', () => {
+    const stdout = [
+      'Loading providers...',
+      'provider  model                       context  max-out  thinking  images',
+      'magpie    codex/gpt-6.3-astra         272K     128K     yes       yes   ',
+      'magpie    flashway/claude-opus-5-5    1M       128K     yes       yes   ',
+      'openai    gpt-4o-mini                 128K     16K      no        yes   ',
+      'magpie    codex/gpt-6.3-astra         272K     128K     yes       yes   ',
+    ].join('\n')
+
+    expect(parsePiModels(stdout)).toEqual([
+      {
+        id: 'magpie/codex/gpt-6.3-astra',
+        label: 'magpie/codex/gpt-6.3-astra',
+        efforts: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+      },
+      {
+        id: 'magpie/flashway/claude-opus-5-5',
+        label: 'magpie/flashway/claude-opus-5-5',
+        efforts: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+      },
+      {
+        id: 'openai/gpt-4o-mini',
+        label: 'openai/gpt-4o-mini',
+        efforts: [],
+      },
+    ])
+  })
+})
+
+describe('HerdrModelCatalog', () => {
+  test('caches successes for 10m and misses for 30s, isolated by (machine, engine), with refresh bypass', async () => {
+    let clock = 1_000_000
+    const calls: HerdrExecOptions[] = []
+    let agyShouldFail = false
+
+    const catalog = new HerdrModelCatalog({
+      client: {
+        machineExec: async (opts) => {
+          calls.push(opts)
+          const bin = opts.argv?.[0] ?? ''
+          if (bin.endsWith('agy')) {
+            if (agyShouldFail) {
+              return makeExecResult({ code: 1, stderr: 'agy server down' })
+            }
+            return makeExecResult({
+              stdout: 'gemini-4-neon-high\tGemini 4 Neon (High)\n',
+            })
+          }
+          return makeExecResult({
+            stdout:
+              'provider model context max-out thinking images\nmagpie codex/gpt-6.3-astra 272K 128K yes yes\n',
+          })
+        },
+      },
+      now: () => clock,
+      resolveBinary: (cmd) => `/opt/custom/bin/${cmd}`,
+      buildSpawnPath: (bin) => `${bin.slice(0, bin.lastIndexOf('/'))}:/usr/bin`,
+      localEnv: {
+        ANTIGRAVITY_APP_DATA_DIR: '/tmp/agy-local',
+        PI_CODING_AGENT_DIR: '/tmp/pi-local',
+      },
+    })
+
+    // Local probe resolves binary + PATH + local config env
+    const first = await catalog.get(null, 'agy')
+    expect(first.models).toEqual([
+      { id: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['high'] },
+    ])
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.on).toBeUndefined()
+    expect(calls[0]!.argv).toEqual(['/opt/custom/bin/agy', 'models'])
+    expect(calls[0]!.env).toEqual({
+      PATH: '/opt/custom/bin:/usr/bin',
+      ANTIGRAVITY_APP_DATA_DIR: '/tmp/agy-local',
+    })
+
+    // Cached within 10m TTL
+    clock += CATALOG_SUCCESS_TTL_MS - 1_000
+    await catalog.get(null, 'agy')
+    expect(calls).toHaveLength(1)
+
+    // Remote machine uses separate cache key and bare argv with `on` (never leaks local env)
+    await catalog.get('buildbox', 'agy')
+    expect(calls).toHaveLength(2)
+    expect(calls[1]!.on).toBe('buildbox')
+    expect(calls[1]!.argv).toEqual(['agy', 'models'])
+    expect(calls[1]!.env).toBeUndefined()
+
+    // Codex never calls machineExec
+    const codexRes = await catalog.get(null, 'codex')
+    expect(codexRes).toEqual({ models: [] })
+    expect(calls).toHaveLength(2)
+
+    // Force refresh bypasses TTL and caches misses for 30s
+    agyShouldFail = true
+    const miss = await catalog.get(null, 'agy', true)
+    expect(miss.models).toEqual([])
+    expect(miss.error).toContain('agy server down')
+    expect(calls).toHaveLength(3)
+
+    clock += CATALOG_MISS_TTL_MS - 1_000
+    await catalog.get(null, 'agy')
+    expect(calls).toHaveLength(3)
+
+    // After 30s miss TTL expires, re-probes
+    agyShouldFail = false
+    clock += 2_000
+    const recovered = await catalog.get(null, 'agy')
+    expect(recovered.models).toHaveLength(1)
+    expect(calls).toHaveLength(4)
+  })
+})
