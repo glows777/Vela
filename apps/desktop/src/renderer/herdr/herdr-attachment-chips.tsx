@@ -17,9 +17,13 @@ export type HerdrMessageAttachment = {
 const IMAGE_EXT_RE =
   /\.(?:png|jpe?g|gif|webp|svg|bmp|ico|heic|heif|avif|tiff?)$/i
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})/
+const HERDR_FAST_PATH_RE = /herdr-core[\\/]/i
+const HERDR_FILES_FAST_RE = /[\\/]files[\\/]/i
 const HERDR_ATTACHMENT_PATH_RE =
-  /^(?:~\/|\/)(?:[^\r\n]*\/)?herdr-core\/(?:[^/\r\n]+\/)*files\/([^/\s\r\n]+)\/([^/\r\n]+)$/
-const EXT_TRAILING_PROSE_RE = /\.[a-zA-Z0-9]{1,10}\s+\S/
+  /^(?:~[\\/]|\\\\\?\\[A-Za-z]:[\\/]|[A-Za-z]:[\\/]|[\\/])(?:[^\r\n]*[\\/])?herdr-core[\\/](?:[^/\\\r\n]+[\\/])*files[\\/]([^/\\\s\r\n]+)[\\/]([^/\\\r\n]+)$/
+const UNQUOTED_SECOND_ROOT_RE =
+  /\s(?:~[\\/]|\\\\\?\\[A-Za-z]:[\\/]|[A-Za-z]:[\\/]|[\\/])/
+const EXT_TRAILING_PROSE_RE = /\.[a-zA-Z][a-zA-Z0-9]{0,9}\s+\S/
 const COPY_FEEDBACK_MS = 1500
 
 const CHIP_BASE_CLASS =
@@ -31,20 +35,26 @@ export function isImageAttachmentName(name: string): boolean {
   return IMAGE_EXT_RE.test(name.trim())
 }
 
-function unwrapStandaloneQuotes(value: string): string {
-  if (value.length < 2) return value
+function unwrapStandaloneQuotes(value: string): {
+  value: string
+  quoted: boolean
+} {
+  if (value.length < 2) return { value, quoted: false }
   const quote = value[0]
   if ((quote !== '"' && quote !== "'") || value.at(-1) !== quote) {
-    return value
+    return { value, quoted: false }
   }
   const inner = value.slice(1, -1)
-  return inner.includes(quote) ? value : inner
+  return inner.includes(quote)
+    ? { value, quoted: false }
+    : { value: inner, quoted: true }
 }
 
 function parseAttachmentLine(line: string): HerdrMessageAttachment | null {
   const trimmed = line.trim()
   if (!trimmed) return null
-  const candidate = unwrapStandaloneQuotes(trimmed)
+  const { value: candidate, quoted } = unwrapStandaloneQuotes(trimmed)
+  if (!quoted && UNQUOTED_SECOND_ROOT_RE.test(candidate)) return null
   const match = HERDR_ATTACHMENT_PATH_RE.exec(candidate)
   if (!match?.[2]) return null
   const name = match[2]
@@ -53,7 +63,7 @@ function parseAttachmentLine(line: string): HerdrMessageAttachment | null {
     name.length > 200 ||
     name === '.' ||
     name === '..' ||
-    EXT_TRAILING_PROSE_RE.test(name)
+    (!quoted && EXT_TRAILING_PROSE_RE.test(name))
   ) {
     return null
   }
@@ -72,7 +82,7 @@ export function parseHerdrMessageAttachments(text: string): {
   text: string
   attachments: HerdrMessageAttachment[]
 } {
-  if (!text.includes('herdr-core/') || !text.includes('/files/')) {
+  if (!HERDR_FAST_PATH_RE.test(text) || !HERDR_FILES_FAST_RE.test(text)) {
     return { text, attachments: [] }
   }
 

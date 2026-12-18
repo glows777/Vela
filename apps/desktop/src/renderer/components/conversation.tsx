@@ -5,6 +5,7 @@ import {
   createRef,
   type ReactNode,
   type SyntheticEvent,
+  type WheelEvent,
 } from 'react'
 import { cn } from '../ui/cn.ts'
 import { velaMotion } from '../ui/motion.ts'
@@ -98,6 +99,8 @@ type ConversationProps = {
   centered?: boolean
   /** Called when the user scrolls up (`follow === false`) within `topThresholdPx` of the top. */
   onScrollNearTop?: () => void
+  /** Notifies when the scroll container transitions between non-scrollable and scrollable. */
+  onScrollabilityChange?: (scrollable: boolean) => void
   topThresholdPx?: number
   children: ReactNode
 }
@@ -286,9 +289,11 @@ export class Conversation extends Component<
   private lastHeight = -1
   private lastClient = -1
   private lastFade = -1
+  private lastScrollable?: boolean
 
   componentDidMount() {
     const node = this.box.current!
+    node.addEventListener('keydown', this.onKeyDown)
     const observer = new ResizeObserver(() => this.restore(true))
     this.observer = observer
     observer.observe(node)
@@ -311,6 +316,7 @@ export class Conversation extends Component<
   }
 
   componentWillUnmount() {
+    this.box.current?.removeEventListener('keydown', this.onKeyDown)
     this.children?.disconnect()
     this.observer?.disconnect()
     this.streaming = undefined
@@ -371,6 +377,7 @@ export class Conversation extends Component<
   private open() {
     this.place = places.get(this.props.place) ?? { top: 0, follow: true }
     places.set(this.props.place, this.place)
+    this.lastScrollable = undefined
     this.box.current!.scrollTop = this.place.top
     this.restore(true)
   }
@@ -447,6 +454,11 @@ export class Conversation extends Component<
     }
     const showJump = distanceFromBottom(node) > jumpDistance
     if (this.state.showJump !== showJump) this.setState({ showJump })
+    const scrollable = node.scrollHeight > node.clientHeight + followTolerance
+    if (this.lastScrollable !== scrollable) {
+      this.lastScrollable = scrollable
+      this.props.onScrollabilityChange?.(scrollable)
+    }
   }
 
   private readScroll() {
@@ -476,6 +488,34 @@ export class Conversation extends Component<
     }
   }
 
+  private triggerNonScrollableEarlier = () => {
+    const node = this.box.current
+    if (!node || !this.props.onScrollNearTop) return
+    const nonScrollable =
+      node.scrollHeight <= node.clientHeight + followTolerance
+    if (nonScrollable && node.scrollTop <= followTolerance) {
+      this.breakFollowForEarlier()
+      this.props.onScrollNearTop()
+    }
+  }
+
+  private onWheel = (event: WheelEvent<HTMLElement>) => {
+    if (event.deltaY < 0) this.triggerNonScrollableEarlier()
+  }
+
+  private onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === 'PageUp' || event.key === 'Home') {
+      this.triggerNonScrollableEarlier()
+    }
+  }
+
+  breakFollowForEarlier = () => {
+    const node = this.box.current
+    if (!node) return
+    this.place.follow = false
+    this.place.anchor = capture(node)
+  }
+
   isNearTop = (thresholdPx = DEFAULT_TOP_THRESHOLD_PX): boolean => {
     const node = this.box.current
     if (!node || this.place.follow) return false
@@ -497,6 +537,7 @@ export class Conversation extends Component<
           className={cn(styles.conversation, centered && styles.centered)}
           aria-label={label}
           onScroll={this.onScroll}
+          onWheel={this.onWheel}
           onLoadCapture={this.onLoad}
         >
           <ImageViewerScope

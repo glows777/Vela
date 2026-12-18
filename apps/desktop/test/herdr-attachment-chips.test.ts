@@ -64,7 +64,11 @@ describe('parseHerdrMessageAttachments', () => {
       '/home/bob/.local/state/herdr-core/work/files/t7/design spec (v2).pdf'
     const tildePath = '~/.local/state/herdr-core/files/t3/trace.log'
     const quotedPath =
-      "'/Users/alice/Library/Application Support/herdr-core/default/files/t1/Screenshot 2026-12-18 at 10.12.png'"
+      "'/Users/alice/Library/Application Support/herdr-core/default/files/t1/Screenshot 2026-12-18 at 10.12.34 AM.png'"
+    const macScreenshot =
+      '/Users/glows777/.local/state/herdr-core/default/files/t12/Screenshot 2026-12-18 at 10.12.34 AM.png'
+    const versionedFile =
+      '/Users/glows777/.local/state/herdr-core/default/files/t12/spec v1.2 final.pdf'
 
     const parsed = parseHerdrMessageAttachments(
       [
@@ -74,6 +78,8 @@ describe('parseHerdrMessageAttachments', () => {
         pdfPath,
         tildePath,
         quotedPath,
+        macScreenshot,
+        versionedFile,
       ].join('\n'),
     )
 
@@ -83,11 +89,74 @@ describe('parseHerdrMessageAttachments', () => {
       { name: 'design spec (v2).pdf', path: pdfPath, isImage: false },
       { name: 'trace.log', path: tildePath, isImage: false },
       {
-        name: 'Screenshot 2026-12-18 at 10.12.png',
+        name: 'Screenshot 2026-12-18 at 10.12.34 AM.png',
         path: quotedPath.slice(1, -1),
         isImage: true,
       },
+      {
+        name: 'Screenshot 2026-12-18 at 10.12.34 AM.png',
+        path: macScreenshot,
+        isImage: true,
+      },
+      {
+        name: 'spec v1.2 final.pdf',
+        path: versionedFile,
+        isImage: false,
+      },
     ])
+  })
+
+  test('extracts Windows drive and extended-length herdr-core upload paths while preserving original paths', () => {
+    const winBackslash =
+      'C:\\Users\\alice\\.local\\state\\herdr-core\\default\\files\\t12\\image-8.png'
+    const winForward =
+      'C:/Users/alice/AppData/Local/herdr-core/work/files/t7/report v2.1 final.pdf'
+    const winExtended =
+      '\\\\?\\C:\\Users\\Alice Smith\\AppData\\Local\\herdr-core\\default\\files\\t4\\Screenshot 2026-12-18 at 10.12.34 AM.png'
+
+    const parsed = parseHerdrMessageAttachments(
+      ['Windows uploads:', winBackslash, winForward, winExtended].join('\n'),
+    )
+    expect(parsed.text).toBe('Windows uploads:')
+    expect(parsed.attachments).toEqual([
+      { name: 'image-8.png', path: winBackslash, isImage: true },
+      { name: 'report v2.1 final.pdf', path: winForward, isImage: false },
+      {
+        name: 'Screenshot 2026-12-18 at 10.12.34 AM.png',
+        path: winExtended,
+        isImage: true,
+      },
+    ])
+  })
+
+  test('preserves /cmd + path, multi-path lines, and /etc/hosts vs path verbatim without dropping text', () => {
+    const slashCmdPath =
+      '/review /Users/me/.local/state/herdr-core/default/files/t12/image-8.png'
+    expect(parseHerdrMessageAttachments(slashCmdPath)).toEqual({
+      text: slashCmdPath,
+      attachments: [],
+    })
+
+    const multiPath =
+      '/Users/me/.local/state/herdr-core/default/files/t12/a.png /Users/me/.local/state/herdr-core/default/files/t12/b.png'
+    expect(parseHerdrMessageAttachments(multiPath)).toEqual({
+      text: multiPath,
+      attachments: [],
+    })
+
+    const comparePaths =
+      '/etc/hosts vs /Users/me/.local/state/herdr-core/default/files/t12/a.png'
+    expect(parseHerdrMessageAttachments(comparePaths)).toEqual({
+      text: comparePaths,
+      attachments: [],
+    })
+
+    const multiWinPath =
+      'C:\\foo C:\\Users\\alice\\herdr-core\\default\\files\\t12\\a.png'
+    expect(parseHerdrMessageAttachments(multiWinPath)).toEqual({
+      text: multiWinPath,
+      attachments: [],
+    })
   })
 
   test('handles attachment-only messages cleanly with empty body text', () => {

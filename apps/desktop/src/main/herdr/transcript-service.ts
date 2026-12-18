@@ -245,13 +245,22 @@ export class HerdrTranscriptService {
     if (cached.binding.kind === 'file' && cached.reader) {
       try {
         const parsed = await cached.reader.loadEarlier()
-        const state = parsedToTranscriptState(address, cached.binding, parsed)
+        const base = parsedToTranscriptState(address, cached.binding, parsed)
+        const state = cached.state.sessionTitle
+          ? { ...base, sessionTitle: cached.state.sessionTitle }
+          : base
+        if (this.disposed || this.cache.get(address) !== cached) {
+          return this.cache.get(address)?.state ?? state
+        }
         cached.state = state
         this.touchCache(address, cached)
         this.emitIfChanged(state)
         if (state.hasEarlier) this.scheduleEarlierPrefetch(address, 0)
         return state
       } catch (error) {
+        if (this.disposed || this.cache.get(address) !== cached) {
+          return this.cache.get(address)?.state ?? cached.state
+        }
         return {
           ...cached.state,
           error: error instanceof Error ? error.message : String(error),
@@ -271,11 +280,17 @@ export class HerdrTranscriptService {
         currentMessages: cached.state.messages,
         fetchVelaMessages: this.fetchVelaMessages,
       })
+      const state = cached.state.sessionTitle
+        ? { ...loaded.state, sessionTitle: cached.state.sessionTitle }
+        : loaded.state
+      if (this.disposed || this.cache.get(address) !== cached) {
+        return this.cache.get(address)?.state ?? state
+      }
       cached.prevCursor = loaded.prevCursor
-      cached.state = loaded.state
+      cached.state = state
       this.touchCache(address, cached)
-      this.emitIfChanged(loaded.state)
-      return loaded.state
+      this.emitIfChanged(state)
+      return state
     }
 
     return cached.state
@@ -533,6 +548,9 @@ export class HerdrTranscriptService {
     const bindingSig = terminalBindingSignature(terminal)
     const manualKey = this.manualBindingKey(address)
     const cached = this.cache.get(address)
+    if (cached && cached.bindingKey !== key) {
+      cached.reader?.invalidatePrefetch()
+    }
 
     const save = (
       state: HerdrTranscriptState<Message>,
@@ -568,7 +586,6 @@ export class HerdrTranscriptService {
 
     const reuse =
       cached && cached.bindingKey === key && cached.reader !== undefined
-    if (!reuse) cached?.reader?.invalidatePrefetch()
     const reader = reuse
       ? cached.reader!
       : createTranscriptTailReader({
@@ -655,7 +672,7 @@ export class HerdrTranscriptService {
       !entry ||
       !reader ||
       !cached?.state.hasEarlier ||
-      reader.hasPrefetchedEarlier()
+      !reader.shouldPrefetchEarlier()
     ) {
       return
     }

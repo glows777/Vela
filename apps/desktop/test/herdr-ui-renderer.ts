@@ -2507,6 +2507,116 @@ export async function verifyHerdrUi(
       0,
     )
 
+    // 11d. Short non-scrollable page (`scrollHeight <= clientHeight + 4`) with `hasEarlier: true`:
+    // zero unsolicited load on mount, quiet fallback appears, and upward wheel triggers auto-load cleanly.
+    await page.evaluate(() => {
+      window.__herdrUiTest?.emitTranscript({
+        terminal: 'buildbox/t10',
+        binding: {
+          kind: 'file',
+          engine: 'claude',
+          sessionId: 'sess-oauth',
+          source: 'pid',
+        },
+        messages: [
+          {
+            id: 'short-u1',
+            sessionId: 'sess-oauth',
+            role: 'user',
+            text: 'Compact trailing turn',
+            createdAt: '2026-12-17T14:58:00.000Z',
+          },
+          {
+            id: 'short-a1',
+            sessionId: 'sess-oauth',
+            role: 'assistant',
+            text: 'Short collapsed summary.',
+            createdAt: '2026-12-17T14:59:00.000Z',
+          },
+        ],
+        model: 'claude-sonnet-4-6',
+        hasEarlier: true,
+        totalLines: 240,
+      })
+    })
+    await page.getByText('Short collapsed summary.', { exact: true }).waitFor()
+    await settleFrames(page)
+    // Non-scrollable short page must NOT fire unsolicited loadEarlier while idle,
+    // and surfaces the quiet fallback link until scrollable.
+    expect(
+      await page.evaluate(
+        () => window.__herdrUiTest?.loadEarlierCalls.length ?? 0,
+      ),
+    ).toBe(3)
+    const nonScrollCheck = await page.evaluate(() => {
+      const box = document.querySelector(
+        'section[aria-label="Transcript for Fix OAuth refresh race"]',
+      ) as HTMLElement | null
+      return box ? box.scrollHeight <= box.clientHeight + 4 : false
+    })
+    expect(nonScrollCheck).toBe(true)
+    await page.locator('[data-earlier-fallback="true"]').waitFor()
+
+    // Explicit upward wheel gesture breaks follow and invokes loadEarlier immediately.
+    await page.evaluate(() =>
+      window.__herdrUiTest?.setDeferNextLoadEarlier(true),
+    )
+    await page.evaluate(() => {
+      const box = document.querySelector(
+        'section[aria-label="Transcript for Fix OAuth refresh race"]',
+      ) as HTMLElement | null
+      box?.dispatchEvent(
+        new WheelEvent('wheel', { deltaY: -120, bubbles: true }),
+      )
+    })
+    expect(
+      await page.evaluate(
+        () => window.__herdrUiTest?.loadEarlierCalls.length ?? 0,
+      ),
+    ).toBe(4)
+    await page.evaluate(() => {
+      const expanded = [
+        ...Array.from({ length: 18 }, (_, idx) => ({
+          id: `short-older-${idx}`,
+          sessionId: 'sess-oauth',
+          role: idx % 2 === 0 ? 'user' : 'assistant',
+          text: `Loaded older turn ${idx + 1}: ${'history '.repeat(24)}`,
+          createdAt: `2026-12-17T14:${String(10 + idx).padStart(2, '0')}:00.000Z`,
+        })),
+        {
+          id: 'short-u1',
+          sessionId: 'sess-oauth',
+          role: 'user',
+          text: 'Compact trailing turn',
+          createdAt: '2026-12-17T14:58:00.000Z',
+        },
+        {
+          id: 'short-a1',
+          sessionId: 'sess-oauth',
+          role: 'assistant',
+          text: 'Short collapsed summary.',
+          createdAt: '2026-12-17T14:59:00.000Z',
+        },
+      ]
+      window.__herdrUiTest?.resolvePendingLoadEarlier({
+        terminal: 'buildbox/t10',
+        binding: {
+          kind: 'file',
+          engine: 'claude',
+          sessionId: 'sess-oauth',
+          source: 'pid',
+        },
+        messages: expanded,
+        model: 'claude-sonnet-4-6',
+        hasEarlier: true,
+        totalLines: 240,
+      })
+    })
+    await page.getByText('Loaded older turn 18:', { exact: false }).waitFor()
+    await settleFrames(page)
+    // Once scrollable again, the quiet fallback hides cleanly.
+    expect(await page.locator('[data-earlier-fallback="true"]').count()).toBe(0)
+
     // 12. Desktop notification click navigation jumps directly to target agent.
     await page.evaluate(() => window.__herdrUiTest?.emitNavigate('t1'))
     await page

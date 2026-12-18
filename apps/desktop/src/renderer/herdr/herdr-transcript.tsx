@@ -198,9 +198,8 @@ export function useHerdrTranscript(
   const [trackedKey, setTrackedKey] = useState(
     `${terminal.address}:${shouldLoad}`,
   )
-  const activeAddressRef = useRef(terminal.address)
+  const loadEarlierGenRef = useRef(0)
   const loadingEarlierRef = useRef(false)
-  activeAddressRef.current = terminal.address
 
   const nextTrackedKey = `${terminal.address}:${shouldLoad}`
   if (trackedKey !== nextTrackedKey) {
@@ -209,6 +208,7 @@ export function useHerdrTranscript(
     setLoading(shouldLoad)
     setLoadingEarlier(false)
     setLoadEarlierError(null)
+    loadEarlierGenRef.current += 1
     loadingEarlierRef.current = false
   }
 
@@ -267,23 +267,24 @@ export function useHerdrTranscript(
   const loadEarlier = useCallback(async () => {
     if (loadingEarlierRef.current) return
     const targetAddress = terminal.address
+    const requestGen = ++loadEarlierGenRef.current
     loadingEarlierRef.current = true
     setLoadingEarlier(true)
     setLoadEarlierError(null)
     try {
       const next = await vela.herdr.loadEarlierTranscript(targetAddress)
-      if (activeAddressRef.current !== targetAddress) return
+      if (loadEarlierGenRef.current !== requestGen) return
       if (next.error) {
         setLoadEarlierError(next.error)
       } else {
         setState(next)
       }
     } catch (cause) {
-      if (activeAddressRef.current === targetAddress) {
+      if (loadEarlierGenRef.current === requestGen) {
         setLoadEarlierError(errorMessage(cause))
       }
     } finally {
-      if (activeAddressRef.current === targetAddress) {
+      if (loadEarlierGenRef.current === requestGen) {
         loadingEarlierRef.current = false
         setLoadingEarlier(false)
       }
@@ -346,6 +347,7 @@ export function HerdrTranscriptBody({
   const prevOptimisticCountRef = useRef(optimisticMessages?.length ?? 0)
   const optimisticCount = optimisticMessages?.length ?? 0
   const [showLoadingEarlier, setShowLoadingEarlier] = useState(false)
+  const [canScroll, setCanScroll] = useState(true)
   const emptyAutoLoadsRef = useRef(0)
   const prevLoadingEarlierRef = useRef(loadingEarlier)
   const prevMessageCountRef = useRef(state.messages.length)
@@ -387,10 +389,21 @@ export function HerdrTranscriptBody({
     void onLoadEarlier()
   }, [state.hasEarlier, loadingEarlier, loadEarlierError, onLoadEarlier])
 
+  const handleManualEarlierFallback = useCallback(() => {
+    emptyAutoLoadsRef.current = 0
+    if (!state.hasEarlier || loadingEarlier) return
+    activeConversationRef.current?.breakFollowForEarlier()
+    void onLoadEarlier()
+  }, [state.hasEarlier, loadingEarlier, activeConversationRef, onLoadEarlier])
+
   // If a sparse page left the viewport pinned within 600px of the top, keep loading cleanly.
   useEffect(() => {
     const wasLoading = prevLoadingEarlierRef.current
     prevLoadingEarlierRef.current = loadingEarlier
+    if (!wasLoading && loadingEarlier) {
+      prevMessageCountRef.current = state.messages.length
+      return
+    }
     if (!wasLoading || loadingEarlier) return
     const grew = state.messages.length > prevMessageCountRef.current
     prevMessageCountRef.current = state.messages.length
@@ -453,6 +466,7 @@ export function HerdrTranscriptBody({
       centered
       topThresholdPx={AUTO_LOAD_TOP_THRESHOLD_PX}
       onScrollNearTop={state.hasEarlier ? handleScrollNearTop : undefined}
+      onScrollabilityChange={setCanScroll}
     >
       <div className="flex flex-1 flex-col gap-3 w-full">
         {state.hasEarlier && loadEarlierError ? (
@@ -465,7 +479,7 @@ export function HerdrTranscriptBody({
             <button
               type="button"
               className="inline-flex flex-none items-center gap-1.5 h-7 px-3 rounded-[var(--vela-radius-pill)] border border-hairline bg-paper text-ink text-[12px] font-medium hover:bg-menu-hover"
-              onClick={() => void onLoadEarlier()}
+              onClick={handleManualEarlierFallback}
             >
               Retry loading earlier
             </button>
@@ -481,6 +495,21 @@ export function HerdrTranscriptBody({
               <Loader2 size={11} className="animate-spin" aria-hidden="true" />
               <span>Loading earlier…</span>
             </span>
+            <span className="h-px flex-1 bg-hairline" aria-hidden="true" />
+          </div>
+        ) : state.hasEarlier && !canScroll ? (
+          <div
+            className="flex items-center gap-2.5 py-1 text-[11px] text-subtle select-none"
+            data-earlier-fallback="true"
+          >
+            <span className="h-px flex-1 bg-hairline" aria-hidden="true" />
+            <button
+              type="button"
+              className="flex-none border-0 bg-transparent px-1.5 py-0.5 rounded-[var(--vela-radius-sm)] text-[11px] text-subtle hover:text-ink hover:bg-menu-hover transition-colors duration-micro ease-standard"
+              onClick={handleManualEarlierFallback}
+            >
+              Show earlier messages
+            </button>
             <span className="h-px flex-1 bg-hairline" aria-hidden="true" />
           </div>
         ) : null}

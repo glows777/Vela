@@ -1326,10 +1326,23 @@ describe('HerdrTranscriptService & IPC wiring', () => {
       readOps.filter((op) => op.offset === 3 && op.limit === 2),
     ).toHaveLength(1)
 
-    // Failed silent background prefetch of 1..2 must NOT emit an error update,
-    // while explicit loadEarlier surfaces the real error loudly.
+    // Failed silent background prefetch of 1..2 must NOT emit an error update
+    // AND must NOT retry on subsequent watched refreshes (zero SSH retry storm),
+    // while explicit loadEarlier still retries and surfaces the real error loudly.
     await Bun.sleep(25)
     expect(updates.every((u) => !u.error)).toBe(true)
+    const offset1AttemptsAfterFail = readOps.filter(
+      (op) => op.offset === 1 && op.limit === 2,
+    ).length
+    expect(offset1AttemptsAfterFail).toBe(1)
+    for (const turn of [2, 3, 4]) {
+      snapshot = { ...snapshot, terminals: [{ ...term, turn }] }
+      for (const listener of listeners) listener(snapshot)
+      await Bun.sleep(20)
+    }
+    expect(
+      readOps.filter((op) => op.offset === 1 && op.limit === 2).length,
+    ).toBe(offset1AttemptsAfterFail)
     const failed = await service.loadEarlier('box/t-sf')
     expect(failed.error).toContain('SSH read failed')
 
@@ -1402,5 +1415,231 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     expect(readOps.length).toBe(countAfterDispose)
 
     service.dispose()
+  })
+
+  test('guards truncation open() race, undetected file shrinkage, and stale loadEarlier writeback after rebind or dispose', async () => {
+    const home = makeHome()
+    const uuidB = '22222222-3333-4444-5555-666666666666'
+    const relA = `.claude/projects/${encodeClaudeCwd('/workspace/app')}/${UUID_A}.jsonl`
+    const relB = `.claude/projects/${encodeClaudeCwd('/workspace/app')}/${uuidB}.jsonl`
+    const mkUser = (n: number) =>
+      `${JSON.stringify({
+        type: 'user',
+        uuid: `u${n}`,
+        timestamp: `2026-12-17T00:00:${String(n).padStart(2, '0')}Z`,
+        message: { role: 'user', content: `m${n}` },
+      })}\n`
+    const files: Record<string, string> = {
+      [relA]: [1, 2, 3, 4, 5, 6].map(mkUser).join(''),
+      [relB]: [50, 51].map(mkUser).join(''),
+    }
+    const termA = makeTerminal({
+      address: 'box/t-race2',
+      machine: 'box',
+      labels: { 'vela.session': `claude:id:${UUID_A}` },
+      turn: 1,
+    })
+    const termVela = makeTerminal({
+      address: 't-vela-race',
+      machine: null,
+      engine: 'vela',
+      labels: { 'vela.session': 'vela:id:sess-race' },
+      foreground: { pid: 55, name: 'vela', argv: ['vela'], cwd: '/repo' },
+      status: { state: 'idle', app: 'vela' },
+    })
+
+    let gateEarlierRead = false
+    let releaseEarlierRead: (() => void) | null = null
+    let gateTruncateProbe = false
+    let releaseTruncateProbe: (() => void) | null = null
+    let snapshot: HerdrSnapshot = {
+      connection: 'connected',
+      socketPath: '/tmp/fake.sock',
+      version: '0.1.23',
+      coreName: 'local',
+      features: [],
+      terminals: [termA, termVela],
+      machines: [],
+      docs: {},
+      templates: [],
+      herdrAppAvailable: false,
+      sessionTitles: {},
+    }
+    const listeners = new Set<(snap: HerdrSnapshot) => void>()
+    const client = {
+      getSnapshot: () => snapshot,
+      subscribe(listener: (snap: HerdrSnapshot) => void) {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+      async fileRead({
+        path: filePath,
+        offset = 1,
+        limit = 200,
+      }: {
+        path: string
+        offset?: number
+        limit?: number
+      }) {
+        if (
+          filePath === relA &&
+          offset === 3 &&
+          limit === 2 &&
+          gateEarlierRead
+        ) {
+          gateEarlierRead = false
+          await new Promise<void>((resolve) => {
+            releaseEarlierRead = resolve
+          })
+        }
+        if (
+          filePath === relA &&
+          offset === 1 &&
+          limit === 1 &&
+          gateTruncateProbe
+        ) {
+          gateTruncateProbe = false
+          await new Promise<void>((resolve) => {
+            releaseTruncateProbe = resolve
+          })
+        }
+        const content = files[filePath] ?? ''
+        const rows = content.trimEnd().split('\n')
+        if (offset > rows.length) {
+          throw new Error(`offset ${offset}: the file has ${rows.length} lines`)
+        }
+        const end = Math.min(rows.length, offset + limit - 1)
+        return {
+          text: `${rows.slice(offset - 1, end).join('\n')}\n`,
+          first: offset,
+          last: end,
+          lines: rows.length,
+        }
+      },
+      async machineExec() {
+        return {
+          stdout: '',
+          stderr: '',
+          stdoutBytes: new Uint8Array(),
+          stderrBytes: new Uint8Array(),
+          stdoutBase64: '',
+          stderrBase64: '',
+          code: 1,
+          signal: null,
+          truncated: false,
+          timed_out: false,
+          ms: 1,
+        }
+      },
+    }
+
+    let releaseVelaEarlier: (() => void) | null = null
+    const service = new HerdrTranscriptService({
+      client,
+      homeDir: home,
+      pageSize: 2,
+      prefetchDelayMs: 500,
+      async fetchVelaMessages(input) {
+        if (input.before === 'c1') {
+          await new Promise<void>((resolve) => {
+            releaseVelaEarlier = resolve
+          })
+          return {
+            messages: [
+              {
+                id: 'v1',
+                sessionId: 'sess-race',
+                role: 'user',
+                text: 'Vela earlier',
+                createdAt: '2026-12-17T00:00:00Z',
+              },
+            ],
+          }
+        }
+        return {
+          messages: [
+            {
+              id: 'v2',
+              sessionId: 'sess-race',
+              role: 'user',
+              text: 'Vela latest',
+              createdAt: '2026-12-17T00:00:01Z',
+            },
+          ],
+          prevCursor: 'c1',
+        }
+      },
+    })
+    const updates: HerdrTranscriptState<Message>[] = []
+    service.onUpdate((s) => updates.push(s))
+
+    // 1. Truncation open() racing with in-flight + fresh loadEarlier() returns the freshly opened file, never an empty half-cleared snapshot.
+    const init = await service.getTranscript('box/t-race2', true)
+    expect(init.messages.map((m) => m.text)).toEqual(['m5', 'm6'])
+
+    gateEarlierRead = true
+    const inFlightEarlier = service.loadEarlier('box/t-race2')
+    await Bun.sleep(10)
+    expect(releaseEarlierRead).not.toBeNull()
+
+    // File truncates to 3 lines while loadEarlier is in flight; trigger watched tail() which calls open().
+    files[relA] = [20, 21, 22].map(mkUser).join('')
+    gateTruncateProbe = true
+    snapshot = { ...snapshot, terminals: [{ ...termA, turn: 2 }, termVela] }
+    for (const listener of listeners) listener(snapshot)
+    await Bun.sleep(10)
+    expect(releaseTruncateProbe).not.toBeNull()
+
+    // Start a fresh loadEarlier while open() is mid-await AND release the stale earlier read.
+    const freshDuringOpen = service.loadEarlier('box/t-race2')
+    releaseEarlierRead!()
+    await Bun.sleep(5)
+    releaseTruncateProbe!()
+
+    const [resOld, resFresh] = await Promise.all([
+      inFlightEarlier,
+      freshDuringOpen,
+    ])
+    expect(resOld.messages.map((m) => m.text)).toEqual(['m21', 'm22'])
+    expect(resFresh.messages.map((m) => m.text)).toEqual(['m21', 'm22'])
+
+    // 2. Undetected shrinkage during direct loadEarlier (without tail()) recovers via open() instead of mixing stale lines.
+    files[relA] = [1, 2, 3, 4, 5, 6].map(mkUser).join('')
+    await service.getTranscript('box/t-race2', true, true)
+    files[relA] = [30, 31, 32, 33, 34].map(mkUser).join('') // shrank 6 -> 5 while firstLine === 5
+    const shrunkRecovered = await service.loadEarlier('box/t-race2')
+    expect(shrunkRecovered.messages.map((m) => m.text)).toEqual(['m33', 'm34'])
+
+    // 3. Rebinding via bindTranscript while a slow file loadEarlier is in-flight must NOT overwrite the new session.
+    files[relA] = [1, 2, 3, 4, 5, 6].map(mkUser).join('')
+    await service.getTranscript('box/t-race2', true, true)
+    gateEarlierRead = true
+    const staleFileEarlier = service.loadEarlier('box/t-race2')
+    await Bun.sleep(10)
+    expect(releaseEarlierRead).not.toBeNull()
+    const rebound = await service.bindTranscript('box/t-race2', uuidB, relB)
+    expect(rebound.messages.map((m) => m.text)).toEqual(['m50', 'm51'])
+    const updatesAfterRebind = updates.length
+    releaseEarlierRead!()
+    await staleFileEarlier
+    await Bun.sleep(10)
+    expect(updates.length).toBe(updatesAfterRebind)
+    const currentAfterRebind = await service.getTranscript('box/t-race2', true)
+    expect(currentAfterRebind.messages.map((m) => m.text)).toEqual([
+      'm50',
+      'm51',
+    ])
+
+    // 4. Disposing while a vela-rpc loadEarlier is in-flight must NOT resurrect cache or emit updates.
+    await service.getTranscript('t-vela-race', false)
+    const staleVelaEarlier = service.loadEarlier('t-vela-race')
+    await Bun.sleep(10)
+    expect(releaseVelaEarlier).not.toBeNull()
+    const updatesBeforeDispose = updates.length
+    service.dispose()
+    releaseVelaEarlier!()
+    await staleVelaEarlier
+    await Bun.sleep(10)
+    expect(updates.length).toBe(updatesBeforeDispose)
   })
 })
