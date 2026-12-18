@@ -48,7 +48,7 @@ export const styles = {
     'min-w-0 overflow-hidden text-ink text-[length:var(--vela-text-sm)] font-medium text-ellipsis whitespace-nowrap',
   time: 'flex-none text-subtle text-[length:var(--vela-text-xs)] tabular-nums',
   meta: 'overflow-hidden text-subtle text-[length:var(--vela-text-xs)] text-ellipsis whitespace-nowrap',
-  dock: 'flex-none [&_form:not(:has(:focus-visible))]:shadow-[0_1px_3px_rgba(12,30,30,0.05),0_14px_34px_-14px_rgba(12,30,30,0.12),0_0_0_0.5px_rgba(12,30,30,0.09)] dark:[&_form:not(:has(:focus-visible))]:shadow-[0_14px_38px_-12px_rgba(0,0,0,0.58),0_0_0_0.5px_rgba(230,242,236,0.11),inset_0_1px_0_rgba(255,255,255,0.05)] hc:[&_form:not(:has(:focus-visible))]:shadow-[0_0_0_1px_var(--vela-border-strong)]',
+  dock: 'flex-none [&_form:not(:has(:focus-visible))]:shadow-[0_1px_3px_rgba(0,0,0,0.05),0_14px_34px_-14px_rgba(0,0,0,0.12),0_0_0_0.5px_var(--vela-hairline)] dark:[&_form:not(:has(:focus-visible))]:shadow-[0_14px_38px_-12px_rgba(0,0,0,0.58),0_0_0_0.5px_var(--vela-hairline),inset_0_1px_0_rgba(255,255,255,0.05)] hc:[&_form:not(:has(:focus-visible))]:shadow-[0_0_0_1px_var(--vela-border-strong)]',
   dockInner: 'flex flex-col gap-[8px] w-full',
   error: 'm-0 text-accent-ink text-[length:var(--vela-text-sm)]',
 } as const

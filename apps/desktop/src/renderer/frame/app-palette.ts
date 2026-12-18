@@ -1,5 +1,11 @@
-import type { Project, Session } from '../../shared/bridge.ts'
+import type {
+  Project,
+  Session,
+  ThemeAppearance,
+  ThemePreference,
+} from '../../shared/bridge.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import { THEME_PRESET_LIST } from '../../shared/theme-palettes.ts'
 import { agentDisplayName } from '../components/agent-icon.tsx'
 import { projectName, sessionProjectId, visibleSession } from '../format.ts'
 import {
@@ -10,6 +16,7 @@ import {
 import { formatHerdrCwd } from '../herdr/view-helpers.ts'
 import type { ProjectSettingsTab } from '../project/project-settings.tsx'
 import type { SettingsSection } from '../settings/settings-page.tsx'
+import { resolveRenderedThemeMode } from '../theme.ts'
 import type { CommandPaletteItem } from './command-palette-model.ts'
 
 const MAX_FINISHED_AGENTS_IN_PALETTE = 20
@@ -62,6 +69,8 @@ export function buildAppPaletteItems({
   openGeneralSettings,
   openSettingsSection,
   setTheme,
+  appearance,
+  updateAppearance,
 }: {
   projects: readonly Project[]
   sessions: Readonly<Record<string, Session>>
@@ -92,7 +101,9 @@ export function buildAppPaletteItems({
   openNewMainSession?: (project: Project) => void
   openGeneralSettings: () => void
   openSettingsSection: (section: SettingsSection) => void
-  setTheme: (theme: 'light' | 'dark' | 'system') => void
+  setTheme: (theme: ThemePreference) => void
+  appearance?: ThemeAppearance
+  updateAppearance?: (patch: Partial<ThemeAppearance>) => void
 }): CommandPaletteItem[] {
   const projectMap = new Map(projects.map((item) => [item.id, item]))
   const projectItems: CommandPaletteItem[] = projects.map((item) => ({
@@ -412,6 +423,17 @@ export function buildAppPaletteItems({
       onSelect: () => openSettingsSection('about'),
     },
     {
+      id: 'cmd:theme-toggle',
+      group: 'Commands',
+      label: 'Theme: Toggle Light / Dark',
+      iconKind: 'theme',
+      keywords: 'appearance toggle flip dark light mode',
+      onSelect: () => {
+        const resolved = resolveRenderedThemeMode(appearance?.theme ?? 'system')
+        setTheme(resolved === 'dark' ? 'light' : 'dark')
+      },
+    },
+    {
       id: 'cmd:theme-light',
       group: 'Commands',
       label: 'Theme: Light',
@@ -435,6 +457,47 @@ export function buildAppPaletteItems({
       keywords: 'appearance auto system',
       onSelect: () => setTheme('system'),
     },
+    {
+      id: 'cmd:theme-high-contrast',
+      group: 'Commands',
+      label: 'Theme: High contrast',
+      iconKind: 'theme',
+      keywords: 'appearance high contrast hc accessibility',
+      onSelect: () => setTheme('high-contrast'),
+    },
+    ...(updateAppearance
+      ? [
+          ...THEME_PRESET_LIST.map((preset) => ({
+            id: `cmd:theme-preset-${preset.id}`,
+            group: 'Commands' as const,
+            label: `Theme preset: ${preset.label}`,
+            detail: preset.description,
+            iconKind: 'theme' as const,
+            keywords: `theme palette preset color appearance ${preset.id} ${preset.label} ${preset.description}`,
+            onSelect: () =>
+              updateAppearance({
+                ...(resolveRenderedThemeMode(appearance?.theme ?? 'system') ===
+                'high-contrast'
+                  ? { theme: 'light' }
+                  : {}),
+                themePreset: preset.id,
+                themeAccent: '',
+              }),
+          })),
+          ...(appearance?.themeAccent
+            ? [
+                {
+                  id: 'cmd:theme-reset-accent',
+                  group: 'Commands' as const,
+                  label: 'Theme: Reset custom color',
+                  iconKind: 'theme' as const,
+                  keywords: 'theme accent custom color reset default',
+                  onSelect: () => updateAppearance({ themeAccent: '' }),
+                },
+              ]
+            : []),
+        ]
+      : []),
   ]
 
   return [...projectItems, ...agentItems, ...sessionItems, ...commands]

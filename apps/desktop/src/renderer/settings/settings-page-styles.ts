@@ -5,7 +5,7 @@ export const styles = {
   body: 'grid grid-cols-[184px_minmax(0,1fr)] gap-[32px] items-start [@media(width<=900px)]:grid-cols-[minmax(0,1fr)] [@media(width<=900px)]:gap-[var(--vela-space-4)]',
   nav: 'flex flex-col gap-[2px] [@media(width<=900px)]:flex-row [@media(width<=900px)]:gap-[2px] [@media(width<=900px)]:overflow-x-auto [@media(width<=900px)]:[scrollbar-width:none] [@media(width<=900px)]:[&::-webkit-scrollbar]:hidden',
   navPill:
-    'bg-nav-selected dark:shadow-[inset_0_0_0_0.5px_rgba(215,246,226,0.14)]',
+    'bg-nav-selected dark:shadow-[inset_0_0_0_0.5px_var(--vela-nav-selected-edge)]',
   navRow:
     'group/nav-row relative flex items-center gap-[9px] min-h-[32px] px-[8px] border-0 rounded-[8px] bg-transparent text-ink text-[length:var(--vela-text-sm)] text-left transition-[background-color,color] duration-[120ms] ease-standard hover:not-aria-[current=page]:bg-sidebar-hover aria-[current=page]:bg-transparent aria-[current=page]:text-on-nav-selected aria-[current=page]:font-semibold [@media(width<=900px)]:flex-none [@media(width<=900px)]:gap-[6px] [@media(width<=900px)]:px-[8px] [@media(width<=900px)]:text-[length:var(--vela-text-xs)] [@media(width<=900px)]:whitespace-nowrap',
   navIcon:
@@ -36,7 +36,7 @@ export const styles = {
   badge:
     'inline-flex items-center py-[1px] px-[7px] border-0 rounded-[var(--vela-radius-pill)] bg-surface-subtle text-muted text-[11px] font-medium',
   badgeDefault:
-    'bg-nav-selected text-on-nav-selected font-semibold dark:shadow-[inset_0_0_0_0.5px_rgba(215,246,226,0.14)]',
+    'bg-nav-selected text-on-nav-selected font-semibold dark:shadow-[inset_0_0_0_0.5px_var(--vela-nav-selected-edge)]',
   credList: 'flex flex-wrap gap-[6px] mt-[4px]',
   credItem:
     'py-[2px] px-[7px] border border-line rounded-[var(--vela-radius-sm)] bg-canvas text-muted font-mono text-[11px]',

@@ -15,7 +15,7 @@ export const styles = {
   navList:
     'flex flex-col gap-[2px] [@media(width<=720px)]:flex-row [@media(width<=720px)]:flex-wrap',
   navPill:
-    'bg-nav-selected dark:shadow-[inset_0_0_0_0.5px_rgba(215,246,226,0.14)]',
+    'bg-nav-selected dark:shadow-[inset_0_0_0_0.5px_var(--vela-nav-selected-edge)]',
   navBtn:
     'relative flex items-center gap-[9px] w-full h-[32px] px-[10px] border-0 rounded-[8px] bg-transparent text-muted text-[length:var(--vela-text-sm)] font-medium text-left transition-[background-color,color] duration-fast ease-vela-out hover:not-aria-[current=page]:bg-menu-hover hover:not-aria-[current=page]:text-ink aria-[current=page]:bg-transparent aria-[current=page]:text-on-nav-selected aria-[current=page]:font-semibold',
   mainPane: 'flex flex-col min-w-0 min-h-0 bg-paper',
@@ -52,7 +52,7 @@ export const styles = {
   engineSlots:
     'grid grid-cols-[repeat(2,minmax(0,1fr))] p-[12px] gap-[12px] [&>div]:grid [&>div]:content-start [&>div]:gap-[6px] [&>div]:min-w-0',
   activeBadge:
-    'py-[3px] px-[9px] rounded-[var(--vela-radius-pill)] bg-nav-selected text-on-nav-selected text-[11.5px] font-semibold dark:shadow-[inset_0_0_0_0.5px_rgba(215,246,226,0.14)]',
+    'py-[3px] px-[9px] rounded-[var(--vela-radius-pill)] bg-nav-selected text-on-nav-selected text-[11.5px] font-semibold dark:shadow-[inset_0_0_0_0.5px_var(--vela-nav-selected-edge)]',
   statusBadge: 'text-teal text-[length:var(--vela-text-xs)] font-semibold',
   errorBanner:
     'm-0 py-[8px] px-[12px] border border-paper-edge rounded-control bg-accent-soft text-accent-ink text-[length:var(--vela-text-xs)]',

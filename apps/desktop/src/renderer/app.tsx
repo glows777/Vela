@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { ThemeAppearance } from '../shared/bridge.ts'
 import type { HerdrTerminal } from '../shared/herdr.ts'
 import { styles } from './app-styles.ts'
 import { useApprovalDraftCleanup } from './components/approval-drafts.ts'
 import { needsYou } from './format.ts'
 import { AppDialogs } from './frame/app-dialogs.tsx'
 import {
+  errorViewFor,
   pageHeadingFor,
   resolveInitialNavigation,
   useAppNavigation,
@@ -50,6 +52,7 @@ import {
   loadProject,
   refresh,
   removeProject,
+  reportPageError,
   savePreferences,
   start,
   stop,
@@ -468,6 +471,15 @@ export function App({ resume }: { resume?: Resume }) {
     onStopSession: stopActiveSession,
   })
 
+  const saveAppearance = useCallback(
+    (patch: Partial<ThemeAppearance>) =>
+      savePreferences(patch).catch((cause) => {
+        reportPageError(errorViewFor(view), cause)
+        throw cause
+      }),
+    [view],
+  )
+
   const paletteItems = useMemo(() => {
     if (!paletteOpen) return EMPTY_PALETTE_ITEMS
     const mod = isMac ? '⌘' : 'Ctrl+'
@@ -507,13 +519,18 @@ export function App({ resume }: { resume?: Resume }) {
       openGeneralSettings,
       openSettingsSection,
       setTheme: (theme) => {
-        void savePreferences({ theme })
+        void saveAppearance({ theme }).catch(() => {})
+      },
+      appearance: snapshot.settings,
+      updateAppearance: (patch) => {
+        void saveAppearance(patch).catch(() => {})
       },
     })
   }, [
     paletteOpen,
     snapshot.projects,
     snapshot.sessions,
+    snapshot.settings,
     herdrSnapshot,
     activeAgent,
     hasSessionsRail,
@@ -533,6 +550,7 @@ export function App({ resume }: { resume?: Resume }) {
     openSession,
     openSettingsSection,
     project,
+    saveAppearance,
     toggleSidebar,
     toggleThreadsPanel,
     setInspectorOpen,
@@ -636,6 +654,8 @@ export function App({ resume }: { resume?: Resume }) {
             onOpenSettings={openHerdrSettings}
           />
         }
+        appearance={snapshot.settings}
+        onUpdateAppearance={saveAppearance}
       />
       <InspectorNavigation.Provider value={navigation}>
         {view.name === 'agent' && activeAgent ? (

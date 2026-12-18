@@ -4,6 +4,7 @@
 
 ### Added
 
+- Added a one-click **Appearance** popover beside **Settings** in the sidebar footer, five hand-tuned Light/Dark theme palettes (**Vela**, **Mono**, **Linen**, **Pacific**, **Dusk**), OKLCH custom theme color derivation with automatic WCAG AA (≥ 4.5:1) contrast enforcement and optional surface tinting, matching **Settings › General › Appearance** controls, **⌘K** palette commands, Electron solid window canvas synchronization, and live embedded `@xterm/xterm` theme sync.
 - Auto-resolved real session titles across `agy` (`.pbtxt` with UTF-8 octal unescaping and transcript fallback), `claude` (`custom-title` → `summary` → first user), `pi` (`session_info.name` → first user), `codex` (`session_index.jsonl` `thread_name` → rollout prompt), and local `vela` CLI sessions, alongside `Herdr.app` pane/tab title parsing and live rename (`vela.title` + best-effort `herdr-app do pane.rename`) from both the sidebar context menu and chat topbar.
 
 ### Changed

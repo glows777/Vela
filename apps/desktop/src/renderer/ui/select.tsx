@@ -224,7 +224,7 @@ export function Select<T extends string>({
                 <NavPill
                   layoutId="select-active-pill"
                   dependency={active}
-                  className="bg-nav-selected dark:shadow-[inset_0_0_0_0.5px_rgba(215,246,226,0.14)]"
+                  className="bg-nav-selected dark:shadow-[inset_0_0_0_0.5px_var(--vela-nav-selected-edge)]"
                 />
               ) : null}
               <span className="relative z-[1] inline-flex min-w-0 items-center gap-1.5">

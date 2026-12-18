@@ -83,7 +83,7 @@ export function Switch({
       >
         <SwitchPrimitive.Thumb asChild>
           <motion.span
-            className="block h-[12px] rounded-[var(--vela-radius-round)] bg-canvas shadow-[0_1px_2px_rgba(10,34,36,0.22)]"
+            className="block h-[12px] rounded-[var(--vela-radius-round)] bg-canvas shadow-[0_1px_2px_rgba(0,0,0,0.22)]"
             initial={false}
             animate={{
               width: stretch ? THUMB_STRETCH : THUMB_REST,

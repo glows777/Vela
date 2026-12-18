@@ -18,7 +18,7 @@ export const styles = {
   optionHead: 'flex flex-wrap items-center gap-[var(--vela-space-2)]',
   optionLabel: 'text-[length:var(--vela-text-sm)] font-semibold text-ink',
   recommended:
-    'py-px px-[7px] rounded-[var(--vela-radius-pill)] bg-nav-selected text-on-nav-selected text-[length:var(--vela-text-xs)] font-semibold dark:shadow-[inset_0_0_0_0.5px_rgba(215,246,226,0.14)]',
+    'py-px px-[7px] rounded-[var(--vela-radius-pill)] bg-nav-selected text-on-nav-selected text-[length:var(--vela-text-xs)] font-semibold dark:shadow-[inset_0_0_0_0.5px_var(--vela-nav-selected-edge)]',
   optionDesc: 'text-muted text-[length:var(--vela-text-xs)] leading-[1.45]',
   payload:
     'm-0 py-3 px-3.5 overflow-x-auto border border-terminal-border rounded-inner bg-inverse text-on-inverse shadow-bash font-mono text-[length:var(--vela-text-xs)] whitespace-pre-wrap [word-break:break-word]',

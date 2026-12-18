@@ -1,22 +1,12 @@
 import { useState } from 'react'
-import type {
-  ChatTextSize,
-  SettingsState,
-  ThemePreference,
-} from '../../shared/bridge.ts'
+import type { ChatTextSize, SettingsState } from '../../shared/bridge.ts'
 import { savePreferences } from '../store.ts'
 import { Select } from '../ui/select.tsx'
 import { Switch } from '../ui/switch.tsx'
+import { AppearanceControls } from './appearance-controls.tsx'
 import { Row } from './row.tsx'
 import { styles } from './settings-page-styles.ts'
 import { Terminal } from './terminal.tsx'
-
-const THEME_OPTIONS: { value: ThemePreference; label: string }[] = [
-  { value: 'system', label: 'System' },
-  { value: 'light', label: 'Light' },
-  { value: 'dark', label: 'Dark' },
-  { value: 'high-contrast', label: 'High contrast' },
-]
 
 const CHAT_SIZE_OPTIONS: { value: ChatTextSize; label: string }[] = [
   { value: 'small', label: 'Small' },
@@ -32,7 +22,13 @@ export function General({ settings }: { settings: SettingsState }) {
     patch: Partial<
       Pick<
         SettingsState,
-        'theme' | 'chatTextSize' | 'stopDaemonOnQuit' | 'notificationsMuted'
+        | 'theme'
+        | 'themePreset'
+        | 'themeAccent'
+        | 'themeSurfaceTint'
+        | 'chatTextSize'
+        | 'stopDaemonOnQuit'
+        | 'notificationsMuted'
       >
     >,
   ) => {
@@ -67,25 +63,7 @@ export function General({ settings }: { settings: SettingsState }) {
       </dl>
       <p className={styles.groupLabel}>Appearance</p>
       <div className={styles.card}>
-        <div className={styles.cardRow}>
-          <div className={styles.cardMain}>
-            <label className={styles.cardTitle} htmlFor="general-theme">
-              Theme
-            </label>
-            <span className={styles.cardSub}>
-              Follows your system appearance by default.
-            </span>
-          </div>
-          <Select
-            id="general-theme"
-            label="Theme"
-            value={settings.theme}
-            options={THEME_OPTIONS}
-            hideDot
-            className={styles.rowControl}
-            onChange={(theme) => updatePref({ theme })}
-          />
-        </div>
+        <AppearanceControls settings={settings} onUpdate={updatePref} />
         <div className={styles.cardRow}>
           <label className={styles.cardTitle} htmlFor="general-chat-size">
             Chat text size

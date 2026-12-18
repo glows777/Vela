@@ -15,7 +15,7 @@ import {
   screen,
   session,
 } from 'electron'
-import { EVENT, type ThemePreference } from '../shared/bridge.ts'
+import { EVENT, type ThemeAppearance } from '../shared/bridge.ts'
 import { configureAppIdentity, resolveAppIconPath } from './app-identity.ts'
 import { installDefaultContextMenu } from './context-menu.ts'
 import { type HerdrIpcController, setupHerdrIpc } from './herdr/ipc.ts'
@@ -126,15 +126,14 @@ const windowHider = createFullscreenHideController(
   process.platform === 'darwin',
 )
 
-const createWindow = (
-  hostError = false,
-  preferredTheme: ThemePreference = 'system',
-) => {
-  applyWindowTheme([], preferredTheme)
+const createWindow = (hostError = false, initial?: ThemeAppearance) => {
+  const prefs = loadPreferences(hostController?.userDataDir)
+  const effective: ThemeAppearance = initial ?? prefs
+  const preferredTheme = effective.theme ?? 'system'
+  applyWindowTheme([], preferredTheme, { appearance: effective })
   const theme = resolveTheme(preferredTheme)
   const isMac = process.platform === 'darwin'
   const iconPath = isMac ? undefined : resolveAppIconPath(mainDir)
-  const prefs = loadPreferences(hostController?.userDataDir)
   const bounds = resolveWindowBounds(
     prefs.windowBounds,
     screen.getAllDisplays().map((display) => display.workArea),
@@ -145,7 +144,7 @@ const createWindow = (
     minWidth: MIN_WINDOW_WIDTH,
     minHeight: MIN_WINDOW_HEIGHT,
     show: false,
-    ...windowMaterialOptions(theme),
+    ...windowMaterialOptions(theme, effective),
     ...(iconPath ? { icon: iconPath } : {}),
     ...(isMac
       ? {
@@ -302,9 +301,12 @@ async function startDesktop() {
     (_contents, _permission, respond) => respond(false),
   )
   nativeTheme.on('updated', () => {
-    const preferred = loadPreferences(hostController?.userDataDir).theme
+    const prefs = loadPreferences(hostController?.userDataDir)
     const windows = BrowserWindow.getAllWindows()
-    applyWindowTheme(windows, preferred, { syncThemeSource: false })
+    applyWindowTheme(windows, prefs.theme, {
+      syncThemeSource: false,
+      appearance: prefs,
+    })
     for (const window of windows) {
       if (window.isDestroyed()) continue
       window.webContents.send(EVENT, { type: 'system_theme_changed' })

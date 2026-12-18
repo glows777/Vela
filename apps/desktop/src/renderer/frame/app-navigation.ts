@@ -41,7 +41,7 @@ import {
 
 export type { View } from './view-history.ts'
 
-const errorViewFor = (view: View): string =>
+export const errorViewFor = (view: View): string =>
   view.name === 'project'
     ? `project:${view.projectId}`
     : view.name === 'agent'
