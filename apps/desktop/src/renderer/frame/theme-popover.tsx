@@ -16,6 +16,7 @@ import {
   CURATED_ACCENT_SWATCHES,
   THEME_PRESET_LIST,
 } from '../../shared/theme-palettes.ts'
+import { errorMessage } from '../errors.ts'
 import { useResolvedThemeMode } from '../theme.ts'
 import { cn } from '../ui/cn.ts'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
@@ -42,10 +43,11 @@ export function ThemePopover({
 }: {
   appearance: ThemeAppearance
   collapsed?: boolean
-  onUpdate: (patch: Partial<ThemeAppearance>) => void
+  onUpdate: (patch: Partial<ThemeAppearance>) => unknown
 }) {
   const reduced = useReducedMotion() ?? false
   const [open, setOpen] = useState(false)
+  const [error, setError] = useState('')
   const [position, setPosition] = useState<{ left: number; bottom: number }>({
     left: 14,
     bottom: 52,
@@ -53,6 +55,16 @@ export function ThemePopover({
   const triggerRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const resolvedMode = useResolvedThemeMode(appearance.theme)
+
+  const commitUpdate = useCallback(
+    (patch: Partial<ThemeAppearance>) => {
+      setError('')
+      void Promise.resolve(onUpdate(patch)).catch((cause) => {
+        setError(errorMessage(cause))
+      })
+    },
+    [onUpdate],
+  )
 
   const {
     activeAccent,
@@ -67,11 +79,12 @@ export function ThemePopover({
     updateWithPending,
     flush,
     settle,
-  } = useCustomAccent({ appearance, resolvedMode, onUpdate })
+  } = useCustomAccent({ appearance, resolvedMode, onUpdate: commitUpdate })
 
   const closePopover = useCallback(
     (restoreFocus = false) => {
       settle()
+      setError('')
       setOpen(false)
       if (restoreFocus && !collapsed) triggerRef.current?.focus()
     },
@@ -161,7 +174,7 @@ export function ThemePopover({
 
   const selectPreset = (presetId: ThemePresetId) => {
     cancelAndClear()
-    onUpdate({
+    commitUpdate({
       ...(isHighContrast ? { theme: 'light' } : {}),
       themePreset: presetId,
       themeAccent: '',
@@ -344,6 +357,11 @@ export function ThemePopover({
                         }
                       />
                     </div>
+                    {error ? (
+                      <p className={styles.error} role="alert">
+                        {error}
+                      </p>
+                    ) : null}
                   </div>
                 </motion.div>
               ) : null}

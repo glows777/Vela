@@ -56,6 +56,16 @@ export function useCustomAccent({
     pendingRef.current = undefined
   }, [])
 
+  const restoreCommittedPreview = useCallback(() => {
+    const current = appearanceRef.current
+    previewThemeAppearance({
+      theme: current.theme,
+      themePreset: current.themePreset ?? 'vela',
+      themeAccent: normalizeThemeAccent(current.themeAccent) ?? '',
+      themeSurfaceTint: current.themeSurfaceTint !== false,
+    })
+  }, [])
+
   const flush = useCallback(
     (relatedTarget?: EventTarget | null) => {
       if (
@@ -83,8 +93,8 @@ export function useCustomAccent({
       normalizeThemeAccent(appearanceRef.current.themeAccent) ?? ''
     setLiveAccent(committed)
     setDraftHex(committed ? committed.toUpperCase() : '')
-    previewThemeAppearance(appearanceRef.current)
-  }, [clearTimer])
+    restoreCommittedPreview()
+  }, [clearTimer, restoreCommittedPreview])
 
   useEffect(() => settle, [settle])
 
@@ -193,16 +203,22 @@ export function useCustomAccent({
         if (committedAccent) {
           onUpdateRef.current({ themeAccent: '' })
         } else {
-          previewThemeAppearance({ ...appearanceRef.current, themeAccent: '' })
+          restoreCommittedPreview()
         }
         return
       }
       clearTimer()
       setLiveAccent(committedAccent)
       setDraftHex(committedAccent ? committedAccent.toUpperCase() : '')
-      previewThemeAppearance(appearanceRef.current)
+      restoreCommittedPreview()
     },
-    [clearTimer, committedAccent, draftHex, resolvedMode],
+    [
+      clearTimer,
+      committedAccent,
+      draftHex,
+      resolvedMode,
+      restoreCommittedPreview,
+    ],
   )
 
   const handleHueChange = useCallback(

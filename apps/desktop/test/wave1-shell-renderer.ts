@@ -214,7 +214,8 @@ export async function verifyWave1ShellLayout(
         listEnvironments: async () => [],
         savePreferences: async (patch) => {
           Object.assign(settings, patch)
-          return settings
+          if (patch.themeAccent === '') delete settings.themeAccent
+          return { ...settings }
         },
         onEvent: () => () => {},
         onNavigateSession: () => () => {},
@@ -456,6 +457,23 @@ export async function verifyWave1ShellLayout(
       )
     }, monoBg)
 
+    // Mono has omitted themeAccent (undefined): previewing valid hex then invalidating on blur restores Mono cleanly.
+    await hexInput.fill('#0071e3')
+    await page.waitForFunction(
+      () => document.documentElement.dataset.themePreset === 'custom',
+    )
+    await hexInput.press('Backspace')
+    await hexInput.press('Enter')
+    await page.waitForFunction((expectedBg) => {
+      const aside = document.querySelector('aside[aria-label="Sidebar"]')
+      const panel = aside?.firstElementChild as HTMLElement | null
+      return (
+        document.documentElement.dataset.themePreset === 'mono' &&
+        panel !== null &&
+        getComputedStyle(panel).backgroundColor === expectedBg
+      )
+    }, monoBg)
+
     // Typing a valid hex then immediately picking a preset cancels the pending debounce cleanly.
     await hexInput.fill('#0071e3')
     await popover.getByRole('button', { name: 'Pacific' }).click()
@@ -469,6 +487,23 @@ export async function verifyWave1ShellLayout(
         .getAttribute('aria-pressed'),
     ).toBe('true')
     expect(await hexInput.inputValue()).toBe('')
+
+    // Failed preference persistence surfaces an actionable alert inside the popover and rolls back.
+    await page.evaluate(() => {
+      const orig = window.vela.savePreferences
+      window.vela.savePreferences = async () => {
+        window.vela.savePreferences = orig
+        throw new Error('Preferences file is read-only')
+      }
+    })
+    await popover.getByRole('button', { name: 'Linen' }).click()
+    await popover
+      .getByRole('alert')
+      .filter({ hasText: 'Preferences file is read-only' })
+      .waitFor()
+    await page.waitForFunction(
+      () => document.documentElement.dataset.themePreset === 'pacific',
+    )
 
     // Apply a custom hex seed color, verify override + Reset back to Pacific.
     await hexInput.fill('#0071e3')

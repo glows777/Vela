@@ -33,4 +33,5 @@ export const styles = {
     'flex items-center justify-between gap-2 text-[11.5px] text-muted transition-opacity duration-[120ms]',
   tintSwitch:
     'flex-row-reverse justify-between w-full text-[11.5px] text-muted',
+  error: 'm-0 text-[11px] leading-[1.35] text-accent-ink break-words',
 } as const

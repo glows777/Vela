@@ -166,7 +166,7 @@ export function Sidebar({
   /** Current theme appearance for the compact sidebar footer theme switcher. */
   appearance?: ThemeAppearance
   /** Persists updates made from the sidebar footer theme switcher. */
-  onUpdateAppearance?: (patch: Partial<ThemeAppearance>) => void
+  onUpdateAppearance?: (patch: Partial<ThemeAppearance>) => unknown
 }) {
   const lark = connections.lark
   const larkGroupCount = projects.filter((p) => p.channel === 'lark').length
