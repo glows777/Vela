@@ -3,10 +3,15 @@ import type {
   MessageToolCall,
   ReplyBlock,
 } from '../../../shared/bridge.ts'
+import type { HerdrContextUsage } from '../../../shared/herdr.ts'
 import {
   asRecord,
+  buildContextUsage,
   extractTextContent,
   formatHcText,
+  isOneMillionModel,
+  readNonNegativeNumber,
+  readPositiveNumber,
   readTimestamp,
   sanitizeInput,
   sanitizeText,
@@ -178,6 +183,8 @@ export function parseClaudeTranscript(
   let model: string | undefined
   let effort: string | undefined
   let permissionMode: string | undefined
+  let contextUsage: HerdrContextUsage | undefined
+  let sessionOneMillion = false
 
   const getOrCreateAssistant = (
     apiId: string | null,
@@ -238,8 +245,32 @@ export function parseClaudeTranscript(
     if (!msg) continue
 
     if (entry.type === 'assistant') {
-      if (typeof msg.model === 'string' && msg.model.trim()) {
-        model = msg.model.trim()
+      const rowModel =
+        typeof msg.model === 'string' && msg.model.trim()
+          ? msg.model.trim()
+          : undefined
+      if (rowModel) {
+        model = rowModel
+        if (isOneMillionModel(rowModel)) sessionOneMillion = true
+      }
+      const usage = asRecord(msg.usage)
+      if (usage) {
+        const input = readNonNegativeNumber(usage.input_tokens) ?? 0
+        const cacheRead =
+          readNonNegativeNumber(usage.cache_read_input_tokens) ?? 0
+        const cacheCreate =
+          readNonNegativeNumber(usage.cache_creation_input_tokens) ?? 0
+        const used = input + cacheRead + cacheCreate
+        if (used > 0) {
+          const explicitMax = readPositiveNumber(usage.context_window)
+          const activeModel = rowModel ?? model
+          const is1m =
+            sessionOneMillion ||
+            isOneMillionModel(activeModel) ||
+            used > 200_000
+          const maxTokens = explicitMax ?? (is1m ? 1_000_000 : 200_000)
+          contextUsage = buildContextUsage(used, maxTokens)
+        }
       }
       const apiId = typeof msg.id === 'string' && msg.id ? msg.id : null
       const draft = getOrCreateAssistant(apiId, entry.lineNumber, createdAt)
@@ -302,7 +333,10 @@ export function parseClaudeTranscript(
 
     if (entry.type === 'user') {
       const cmdMeta = parseClaudeLocalStdout(msg.content)
-      if (cmdMeta.model) model = cmdMeta.model
+      if (cmdMeta.model) {
+        model = cmdMeta.model
+        sessionOneMillion = isOneMillionModel(cmdMeta.model)
+      }
       if (cmdMeta.effort) effort = cmdMeta.effort
       if (entry.raw.isMeta === true) continue
       const content = msg.content
@@ -368,5 +402,6 @@ export function parseClaudeTranscript(
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),
     ...(permissionMode ? { permissionMode } : {}),
+    ...(contextUsage ? { contextUsage } : {}),
   }
 }

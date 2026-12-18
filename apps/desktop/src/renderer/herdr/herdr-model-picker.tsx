@@ -9,8 +9,10 @@ import { useReducedMotion } from 'motion/react'
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
+  type Ref,
   useEffect,
   useId,
+  useImperativeHandle,
   useMemo,
   useRef,
   useState,
@@ -67,6 +69,13 @@ function modeOptionList(modes: readonly HerdrModeChoice[]) {
   return modes.map((mode) => ({ value: mode.id, label: mode.label }))
 }
 
+export type HerdrModelControlHandle = {
+  openModel: () => boolean
+  openEffort: () => boolean
+  openMode: () => boolean
+  cycleMode: () => boolean
+}
+
 export type HerdrModelControlProps = {
   terminal: HerdrTerminal
   transcriptModel?: string
@@ -77,6 +86,7 @@ export type HerdrModelControlProps = {
   /** Optional custom read-only fallback node (e.g. brand `<AgentIcon />` chip). */
   fallback?: ReactNode
   onOpenTerminal?: () => void
+  controlRef?: Ref<HerdrModelControlHandle>
   api?: Partial<HerdrModelApi>
 }
 
@@ -89,6 +99,7 @@ export function HerdrModelControl({
   fallbackClassName,
   fallback,
   onOpenTerminal,
+  controlRef,
   api,
 }: HerdrModelControlProps) {
   const reduced = useReducedMotion() ?? false
@@ -101,6 +112,9 @@ export function HerdrModelControl({
   const effortPopId = useId()
   const modelPopRef = useRef<HTMLDialogElement>(null)
   const effortPopRef = useRef<HTMLDialogElement>(null)
+  const modelTriggerRef = useRef<HTMLButtonElement>(null)
+  const effortTriggerRef = useRef<HTMLButtonElement>(null)
+  const modeTriggerRef = useRef<HTMLButtonElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
 
@@ -169,6 +183,54 @@ export function HerdrModelControl({
     return () => window.removeEventListener('blur', dismiss)
   }, [effortOpen, canSwitchEffort])
 
+  const busy = model.changing !== null
+
+  useImperativeHandle(
+    controlRef,
+    () => ({
+      openModel: () => {
+        if (!showControl || !model.via || busy || !modelTriggerRef.current)
+          return false
+        modelTriggerRef.current.click()
+        return true
+      },
+      openEffort: () => {
+        if (!showControl || !canSwitchEffort || busy) return false
+        const btn = effortTriggerRef.current
+        if (!btn) return false
+        btn.click()
+        return true
+      },
+      openMode: () => {
+        if (!showControl || !canSwitchMode || busy || !modeTriggerRef.current)
+          return false
+        modeTriggerRef.current.focus()
+        modeTriggerRef.current.click()
+        return true
+      },
+      cycleMode: () => {
+        if (!showControl || !canSwitchMode || !state || busy) return false
+        if (state.modes.length < 2) return false
+        const currentId = model.current.mode ?? state.modes[0]!.id
+        const idx = state.modes.findIndex((m) => m.id === currentId)
+        const next = state.modes[(idx + 1) % state.modes.length]!
+        if (next.id === model.current.mode) return false
+        void model.applyChange({ kind: 'mode', mode: next.id })
+        return true
+      },
+    }),
+    [
+      showControl,
+      model.via,
+      model.current.mode,
+      model.applyChange,
+      busy,
+      canSwitchEffort,
+      canSwitchMode,
+      state,
+    ],
+  )
+
   if (!showControl || !model.via) {
     if (fallback !== undefined) return <>{fallback}</>
     return (
@@ -190,7 +252,6 @@ export function HerdrModelControl({
   const meterIdx = activeMeterIndex(model.activeEfforts, displayedEffort)
   const matchedMode = state?.modes.find((m) => m.id === model.current.mode)
   const activeModeLabel = matchedMode?.label ?? state?.modes[0]?.label ?? 'Mode'
-  const busy = model.changing !== null
 
   const handleOpenTerminal = () => {
     modelPopRef.current?.hidePopover()
@@ -284,6 +345,7 @@ export function HerdrModelControl({
     <span className={styles.root} data-herdr-model-control={model.via}>
       <span className={styles.triggerGroup}>
         <button
+          ref={modelTriggerRef}
           type="button"
           aria-label="Model"
           aria-haspopup="dialog"
@@ -313,6 +375,7 @@ export function HerdrModelControl({
               ·
             </span>
             <button
+              ref={effortTriggerRef}
               type="button"
               aria-label="Reasoning effort"
               aria-haspopup="dialog"
@@ -376,6 +439,7 @@ export function HerdrModelControl({
                 />
               ) : null}
               <Select
+                triggerRef={modeTriggerRef}
                 compact
                 dropUp
                 label="Mode"

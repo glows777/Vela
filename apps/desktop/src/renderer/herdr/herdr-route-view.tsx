@@ -12,6 +12,7 @@ import {
   deriveHerdrStartupState,
   HerdrLaunchingView,
 } from './herdr-startup-card.tsx'
+import type { NewAgentPrefill } from './new-agent-dialog.tsx'
 import type { ActiveHerdrStartup, useHerdrLaunch } from './use-herdr-launch.ts'
 
 export function pendingHerdrLaunchForAddress(
@@ -37,6 +38,7 @@ type HerdrRouteViewProps = {
   headerBar: ReactNode
   onSelectTerminal: (address: string) => void
   onToggleSidebar: () => void
+  onNewAgent?: (prefill?: NewAgentPrefill) => void
 }
 
 export function HerdrRouteView({
@@ -51,6 +53,7 @@ export function HerdrRouteView({
   headerBar,
   onSelectTerminal,
   onToggleSidebar,
+  onNewAgent,
 }: HerdrRouteViewProps) {
   if (pendingLaunch) {
     return (
@@ -94,6 +97,7 @@ export function HerdrRouteView({
         snapshot={herdrSnapshot}
         herdrAppAvailable={herdrSnapshot.herdrAppAvailable}
         onSelectTerminal={onSelectTerminal}
+        onNewAgent={onNewAgent}
         sidebarCollapsed={sidebarCollapsed}
         isMac={isMac}
         onToggleSidebar={onToggleSidebar}

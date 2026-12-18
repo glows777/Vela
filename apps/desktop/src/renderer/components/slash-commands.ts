@@ -8,6 +8,8 @@ type SlashCommandCategory =
   | 'prompt'
   | 'extension'
   | 'app'
+  | 'builtin'
+  | 'terminal'
 
 export type SlashCommandItem = {
   name: string

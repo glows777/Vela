@@ -75,6 +75,7 @@ export function Composer({
   onSend,
   onStop,
   renderToolbar,
+  toolbarEnd,
   children,
 }: {
   label: string
@@ -96,6 +97,8 @@ export function Composer({
   /** When running, queued, or waiting, shows a Stop square (beside Send while a draft or attachment is present). */
   onStop?: () => void
   renderToolbar?: (ctx: ComposerToolbarContext) => ReactNode
+  /** Optional compact status element rendered on the right of the toolbar before Send/Stop. */
+  toolbarEnd?: ReactNode
   children?: ReactNode
 }) {
   const draft = composerDraft(draftKey)
@@ -198,7 +201,7 @@ export function Composer({
   const selectSlashItem = (item: SlashCommandItem) => {
     setSlashForcedOpen(false)
     setDismissedSlashText(null)
-    if (item.submitAsPrompt || item.takesArgs || !onSlashCommand) {
+    if (item.submitAsPrompt || item.takesArgs) {
       write(`/${item.name} `)
       requestAnimationFrame(() => field.current?.focus())
       return
@@ -571,6 +574,7 @@ export function Composer({
           })}
           {children}
           <span className={styles.spacer} />
+          {toolbarEnd}
           {waiting && !waiting.command && (
             <span className={styles.attachSize} role="status">
               Sending when ready…

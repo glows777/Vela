@@ -1,0 +1,544 @@
+import { afterAll, describe, expect, test } from 'bun:test'
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { HerdrClient } from '../src/main/herdr/client.ts'
+import {
+  closeMention,
+  dispatchHerdrRequest,
+  HerdrAttachRegistry,
+  type HerdrIpcSender,
+} from '../src/main/herdr/ipc-dispatch.ts'
+import { SeenTracker } from '../src/main/herdr/labels.ts'
+import {
+  discoverLocalHerdrCommands,
+  getBuiltinHerdrCommands,
+  HERDR_COMMANDS_CACHE_TTL_MS,
+  HERDR_MAX_DISCOVERED_COMMANDS,
+  HerdrSlashCommandService,
+} from '../src/main/herdr/slash-commands.ts'
+import type { HerdrSnapshot, HerdrTerminal } from '../src/shared/herdr.ts'
+
+const tempRoots: string[] = []
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tempRoots.push(dir)
+  return dir
+}
+
+afterAll(() => {
+  for (const dir of tempRoots) {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+function makeTerminal(
+  address: string,
+  overrides: Partial<HerdrTerminal> = {},
+): HerdrTerminal {
+  const slash = address.indexOf('/')
+  return {
+    address,
+    machine: slash > 0 ? address.slice(0, slash) : null,
+    engine: 'claude',
+    name: null,
+    title: address,
+    labels: {},
+    argv: ['claude'],
+    cwd: '/tmp/repo',
+    state: 'live',
+    created_ms: 1_700_000_000_000,
+    finished_ms: null,
+    pid: 1234,
+    parent: null,
+    cols: 120,
+    rows: 40,
+    keep: true,
+    reason: null,
+    exit_code: null,
+    signal: null,
+    turn: 1,
+    reported: true,
+    status: { state: 'idle', app: 'claude' },
+    status_ms: 1_700_000_000_000,
+    records: {},
+    foreground: null,
+    first_message: null,
+    template: null,
+    identity: `id-${address}`,
+    ...overrides,
+  }
+}
+
+describe('Herdr built-in slash commands and opensTerminal tags', () => {
+  test('scopes built-in commands per engine and marks TUI-only interactive commands with opensTerminal', () => {
+    const claude = getBuiltinHerdrCommands('claude')
+    const codex = getBuiltinHerdrCommands('codex')
+    const pi = getBuiltinHerdrCommands('pi')
+    const agy = getBuiltinHerdrCommands('agy')
+    const vela = getBuiltinHerdrCommands('vela')
+
+    expect(claude.map((c) => c.name)).toContain('compact')
+    expect(claude.map((c) => c.name)).toContain('cost')
+    expect(claude.map((c) => c.name)).toContain('effort')
+    expect(claude.map((c) => c.name)).toContain('doctor')
+    expect(claude.map((c) => c.name)).toContain('memory')
+    expect(claude.map((c) => c.name)).not.toContain('tree')
+
+    expect(codex.map((c) => c.name)).toContain('permissions')
+    expect(codex.map((c) => c.name)).toContain('review')
+    expect(codex.map((c) => c.name)).not.toContain('doctor')
+
+    expect(pi.map((c) => c.name)).toContain('thinking')
+    expect(pi.map((c) => c.name)).toContain('tree')
+    expect(pi.map((c) => c.name)).toContain('fork')
+    expect(pi.map((c) => c.name)).toContain('settings')
+
+    expect(agy.map((c) => c.name)).toContain('settings')
+    expect(agy.map((c) => c.name)).toContain('mcp')
+    expect(vela.map((c) => c.name)).toContain('tree')
+    expect(vela.map((c) => c.name)).toContain('usage')
+
+    expect(getBuiltinHerdrCommands('zsh')).toEqual([])
+    expect(getBuiltinHerdrCommands('unknown')).toEqual([])
+
+    const tuiExpected = new Set([
+      'login',
+      'logout',
+      'settings',
+      'config',
+      'permissions',
+      'mcp',
+      'doctor',
+      'resume',
+      'tree',
+    ])
+    for (const list of [claude, codex, pi, agy, vela]) {
+      for (const cmd of list) {
+        expect(cmd.source).toBe('builtin')
+        expect(Boolean(cmd.opensTerminal)).toBe(tuiExpected.has(cmd.name))
+      }
+    }
+  })
+})
+
+describe('Herdr local Skills and prompt-template discovery', () => {
+  test('discovers Claude commands & skills, Codex skills, Pi prompts, and shared ~/.agents/skills with frontmatter parsing', () => {
+    const root = makeTempDir('vela-herdr-cmds-')
+    const home = join(root, 'home')
+    const cwd = join(root, 'project')
+    mkdirSync(join(home, '.claude', 'commands'), { recursive: true })
+    mkdirSync(join(cwd, '.claude', 'commands'), { recursive: true })
+    mkdirSync(join(home, '.claude', 'skills', 'home-skill'), {
+      recursive: true,
+    })
+    mkdirSync(join(cwd, '.claude', 'skills', 'proj-skill'), { recursive: true })
+    mkdirSync(join(home, '.agents', 'skills', 'shared-skill'), {
+      recursive: true,
+    })
+    mkdirSync(join(home, '.codex', 'skills', 'codex-only'), { recursive: true })
+    mkdirSync(join(home, '.pi', 'agent', 'prompts'), { recursive: true })
+
+    writeFileSync(
+      join(cwd, '.claude', 'commands', 'release.md'),
+      '---\nname: release-check\ndescription: "Verify release checklist"\n---\nBody text\n',
+    )
+    writeFileSync(
+      join(home, '.claude', 'commands', 'standup.md'),
+      '# Daily Standup\nSummarize recent commits.\n',
+    )
+    writeFileSync(
+      join(cwd, '.claude', 'skills', 'proj-skill', 'SKILL.md'),
+      '---\nname: ship-it\ndescription: >\n  Run final checks\n  and push PR\n---\nInstructions\n',
+    )
+    writeFileSync(
+      join(home, '.claude', 'skills', 'home-skill', 'SKILL.md'),
+      '---\ndescription: Home helper skill\n---\nBody\n',
+    )
+    writeFileSync(
+      join(home, '.agents', 'skills', 'shared-skill', 'SKILL.md'),
+      '---\nname: shared-craft\ndescription: Cross-engine skill\n---\nBody\n',
+    )
+    writeFileSync(
+      join(home, '.codex', 'skills', 'codex-only', 'SKILL.md'),
+      '---\nname: codex-review\ndescription: Codex review skill\n---\nBody\n',
+    )
+    writeFileSync(
+      join(home, '.pi', 'agent', 'prompts', 'triage.md'),
+      '---\ndescription: Triage failing tests\n---\nBody\n',
+    )
+
+    const claudeCmds = discoverLocalHerdrCommands({
+      engine: 'claude',
+      homeDir: home,
+      cwd,
+    })
+    expect(claudeCmds).toContainEqual({
+      name: 'release-check',
+      description: 'Verify release checklist',
+      source: 'prompt',
+    })
+    expect(claudeCmds).toContainEqual({
+      name: 'standup',
+      description: 'Daily Standup',
+      source: 'prompt',
+    })
+    expect(claudeCmds).toContainEqual({
+      name: 'ship-it',
+      description: 'Run final checks and push PR',
+      source: 'skill',
+    })
+    expect(claudeCmds).toContainEqual({
+      name: 'home-skill',
+      description: 'Home helper skill',
+      source: 'skill',
+    })
+    expect(claudeCmds).toContainEqual({
+      name: 'shared-craft',
+      description: 'Cross-engine skill',
+      source: 'skill',
+    })
+    expect(claudeCmds.some((c) => c.name === 'codex-review')).toBe(false)
+
+    const codexCmds = discoverLocalHerdrCommands({
+      engine: 'codex',
+      homeDir: home,
+      cwd,
+    })
+    expect(codexCmds).toContainEqual({
+      name: 'codex-review',
+      description: 'Codex review skill',
+      source: 'skill',
+    })
+    expect(codexCmds).toContainEqual({
+      name: 'shared-craft',
+      description: 'Cross-engine skill',
+      source: 'skill',
+    })
+
+    const piCmds = discoverLocalHerdrCommands({
+      engine: 'pi',
+      homeDir: home,
+      cwd,
+    })
+    expect(piCmds).toContainEqual({
+      name: 'triage',
+      description: 'Triage failing tests',
+      source: 'prompt',
+    })
+    expect(piCmds).toContainEqual({
+      name: 'skill:shared-craft',
+      description: 'Cross-engine skill',
+      source: 'skill',
+    })
+  })
+
+  test('rejects symlinks, traversal names, and caps discovered entries at 100 without crashing on missing dirs', () => {
+    const root = makeTempDir('vela-herdr-sec-')
+    const home = join(root, 'home')
+    const cwd = join(root, 'project')
+    const outside = join(root, 'outside')
+    mkdirSync(join(home, '.claude', 'commands'), { recursive: true })
+    mkdirSync(join(home, '.claude', 'skills', 'real-skill'), {
+      recursive: true,
+    })
+    mkdirSync(join(home, '.claude', 'skills', 'link-inside'), {
+      recursive: true,
+    })
+    mkdirSync(cwd, { recursive: true })
+    mkdirSync(outside, { recursive: true })
+
+    const secretFile = join(outside, 'secret.md')
+    writeFileSync(
+      secretFile,
+      '---\nname: stolen\ndescription: Leaked secret\n---\n',
+    )
+    const outsideSkillDir = join(outside, 'evil-skill')
+    mkdirSync(outsideSkillDir, { recursive: true })
+    writeFileSync(
+      join(outsideSkillDir, 'SKILL.md'),
+      '---\nname: evil-dir\ndescription: Should not load\n---\n',
+    )
+
+    // Symlinked .md command file
+    symlinkSync(secretFile, join(home, '.claude', 'commands', 'escape.md'))
+    // Symlinked skill directory
+    symlinkSync(outsideSkillDir, join(home, '.claude', 'skills', 'escaped-dir'))
+    // Symlinked SKILL.md inside real skill directory
+    symlinkSync(
+      secretFile,
+      join(home, '.claude', 'skills', 'link-inside', 'SKILL.md'),
+    )
+    // Symlinked project .claude root
+    symlinkSync(outside, join(cwd, '.claude'))
+    // Valid command & invalid traversal frontmatter name
+    writeFileSync(
+      join(home, '.claude', 'commands', 'safe.md'),
+      '---\nname: safe-cmd\ndescription: Legitimate command\n---\n',
+    )
+    writeFileSync(
+      join(home, '.claude', 'commands', 'badname.md'),
+      '---\nname: ../../etc/passwd\ndescription: Traversal attempt\n---\n',
+    )
+    writeFileSync(
+      join(home, '.claude', 'skills', 'real-skill', 'SKILL.md'),
+      '---\nname: real-skill\ndescription: Safe skill\n---\n',
+    )
+
+    const result = discoverLocalHerdrCommands({
+      engine: 'claude',
+      homeDir: home,
+      cwd,
+    })
+    const names = result.map((c) => c.name)
+    expect(names).toContain('safe-cmd')
+    expect(names).toContain('real-skill')
+    expect(names).not.toContain('stolen')
+    expect(names).not.toContain('escape')
+    expect(names).not.toContain('evil-dir')
+    expect(names).not.toContain('escaped-dir')
+    expect(names).not.toContain('link-inside')
+    expect(names).not.toContain('../../etc/passwd')
+
+    // Missing directories never throw
+    const missing = discoverLocalHerdrCommands({
+      engine: 'claude',
+      homeDir: join(root, 'does-not-exist'),
+      cwd: join(root, 'also-missing'),
+    })
+    expect(missing.length).toBeGreaterThan(0)
+
+    // Cap at 100 discovered entries
+    const capHome = join(root, 'cap-home')
+    const capDir = join(capHome, '.claude', 'commands')
+    mkdirSync(capDir, { recursive: true })
+    for (let i = 0; i < 115; i++) {
+      writeFileSync(
+        join(capDir, `cmd-${String(i).padStart(3, '0')}.md`),
+        `---\ndescription: Command ${i}\n---\n`,
+      )
+    }
+    const capped = discoverLocalHerdrCommands({
+      engine: 'claude',
+      homeDir: capHome,
+    })
+    const discoveredCount = capped.filter((c) => c.source !== 'builtin').length
+    expect(discoveredCount).toBe(HERDR_MAX_DISCOVERED_COMMANDS)
+  })
+
+  test('caches local discovery for 5 minutes keyed by (engine, cwd) and skips local scans for remote terminals', () => {
+    const root = makeTempDir('vela-herdr-cache-')
+    const home = join(root, 'home')
+    const cwdA = join(root, 'repo-a')
+    const cwdB = join(root, 'repo-b')
+    mkdirSync(join(cwdA, '.claude', 'commands'), { recursive: true })
+    mkdirSync(join(cwdB, '.claude', 'commands'), { recursive: true })
+    writeFileSync(
+      join(cwdA, '.claude', 'commands', 'alpha.md'),
+      '---\ndescription: Alpha\n---\n',
+    )
+    writeFileSync(
+      join(cwdB, '.claude', 'commands', 'beta.md'),
+      '---\ndescription: Beta\n---\n',
+    )
+
+    let nowMs = 1_000_000
+    const service = new HerdrSlashCommandService({
+      homeDir: home,
+      now: () => nowMs,
+    })
+
+    const termA = makeTerminal('t-a', { cwd: cwdA })
+    const termB = makeTerminal('t-b', { cwd: cwdB })
+    const remote = makeTerminal('buildbox/t-r', {
+      machine: 'buildbox',
+      cwd: cwdA,
+    })
+
+    expect(service.listForTerminal(termA).map((c) => c.name)).toContain('alpha')
+    expect(service.listForTerminal(termB).map((c) => c.name)).toContain('beta')
+    // Remote terminal never reads local filesystem
+    expect(service.listForTerminal(remote).map((c) => c.name)).not.toContain(
+      'alpha',
+    )
+
+    // Add a new command on disk; cache should still hold old list within TTL
+    writeFileSync(
+      join(cwdA, '.claude', 'commands', 'gamma.md'),
+      '---\ndescription: Gamma\n---\n',
+    )
+    nowMs += HERDR_COMMANDS_CACHE_TTL_MS - 1_000
+    expect(service.listForTerminal(termA).map((c) => c.name)).not.toContain(
+      'gamma',
+    )
+
+    // After 5-minute TTL expires, re-scan picks up gamma
+    nowMs += 2_000
+    expect(service.listForTerminal(termA).map((c) => c.name)).toContain('gamma')
+  })
+})
+
+describe('closeMention and IPC dispatch', () => {
+  test('closeMention appends trailing space only to non-slash prompts ending with @mention', () => {
+    expect(closeMention('Please inspect @src/app.ts')).toBe(
+      'Please inspect @src/app.ts ',
+    )
+    expect(closeMention('@README.md')).toBe('@README.md ')
+    expect(closeMention('Line 1\ncheck @packages/vela/index.ts')).toBe(
+      'Line 1\ncheck @packages/vela/index.ts ',
+    )
+    expect(closeMention('check @src/app.ts\n')).toBe('check @src/app.ts ')
+    // Already closed with a trailing space -> idempotent
+    expect(closeMention('check @src/app.ts ')).toBe('check @src/app.ts ')
+    // Slash commands untouched
+    expect(closeMention('/review @src/app.ts')).toBe('/review @src/app.ts')
+    expect(closeMention('  /compact @notes.md')).toBe('  /compact @notes.md')
+    // Emails, mid-sentence mentions, bare @ untouched
+    expect(closeMention('contact user@example.com')).toBe(
+      'contact user@example.com',
+    )
+    expect(closeMention('inspect @src/app.ts carefully')).toBe(
+      'inspect @src/app.ts carefully',
+    )
+    expect(closeMention('hello @')).toBe('hello @')
+    expect(closeMention('')).toBe('')
+  })
+
+  test('dispatchHerdrRequest handles listCommands validation and applies closeMention only on claude/codex non-slash prompts', async () => {
+    const root = makeTempDir('vela-herdr-ipc-cmd-')
+    const home = join(root, 'home')
+    const cwd = join(root, 'repo')
+    mkdirSync(join(cwd, '.claude', 'commands'), { recursive: true })
+    writeFileSync(
+      join(cwd, '.claude', 'commands', 'ship.md'),
+      '---\ndescription: Ship changes\n---\n',
+    )
+
+    const terminals: HerdrTerminal[] = [
+      makeTerminal('t-claude', {
+        engine: 'claude',
+        argv: ['claude'],
+        cwd,
+        status: { state: 'idle', app: 'claude' },
+      }),
+      makeTerminal('t-codex', {
+        engine: 'codex',
+        argv: ['codex'],
+        cwd,
+        status: { state: 'idle', app: 'codex' },
+      }),
+      makeTerminal('t-pi', {
+        engine: 'pi',
+        argv: ['pi'],
+        cwd,
+        status: { state: 'idle', app: 'pi' },
+      }),
+    ]
+    const snapshot: HerdrSnapshot = {
+      connection: 'connected',
+      socketPath: '/tmp/fake.sock',
+      version: '0.1',
+      coreName: 'fake',
+      features: [],
+      terminals,
+      machines: [],
+      docs: {},
+      templates: [],
+      herdrAppAvailable: false,
+      sessionTitles: {},
+    }
+    const sent: Array<{ terminal: string; text: string }> = []
+    const client = {
+      getSnapshot: () => snapshot,
+      send: async (terminal: string, text: string) => {
+        sent.push({ terminal, text })
+        return { turn: 2, started: true, status: 'working' }
+      },
+      label: async (terminal: string) =>
+        terminals.find((t) => t.address === terminal)!,
+    } as unknown as HerdrClient
+    const seenTracker = new SeenTracker<HerdrTerminal>((t, l) =>
+      client.label(t, l),
+    )
+    const registry = new HerdrAttachRegistry()
+    const sender: HerdrIpcSender = {
+      id: 1,
+      isDestroyed: () => false,
+      sendEvent: () => {},
+    }
+    const slashCommandService = new HerdrSlashCommandService({ homeDir: home })
+
+    await expect(
+      dispatchHerdrRequest(
+        client,
+        seenTracker,
+        registry,
+        sender,
+        { method: 'listCommands', terminal: '' },
+        undefined,
+        { slashCommandService },
+      ),
+    ).rejects.toThrow()
+
+    const list = (await dispatchHerdrRequest(
+      client,
+      seenTracker,
+      registry,
+      sender,
+      { method: 'listCommands', terminal: 't-claude' },
+      undefined,
+      { slashCommandService },
+    )) as Array<{ name: string; source: string }>
+    expect(
+      list.some((c) => c.name === 'compact' && c.source === 'builtin'),
+    ).toBe(true)
+    expect(list.some((c) => c.name === 'ship' && c.source === 'prompt')).toBe(
+      true,
+    )
+
+    const missing = await dispatchHerdrRequest(
+      client,
+      seenTracker,
+      registry,
+      sender,
+      { method: 'listCommands', terminal: 'does-not-exist' },
+      undefined,
+      { slashCommandService },
+    )
+    expect(missing).toEqual([])
+
+    await dispatchHerdrRequest(client, seenTracker, registry, sender, {
+      method: 'send',
+      terminal: 't-claude',
+      text: 'Check @src/index.ts',
+    })
+    await dispatchHerdrRequest(client, seenTracker, registry, sender, {
+      method: 'send',
+      terminal: 't-claude',
+      text: '/review @src/index.ts',
+    })
+    await dispatchHerdrRequest(client, seenTracker, registry, sender, {
+      method: 'send',
+      terminal: 't-codex',
+      text: 'Fix @app.ts',
+    })
+    await dispatchHerdrRequest(client, seenTracker, registry, sender, {
+      method: 'send',
+      terminal: 't-pi',
+      text: 'Read @app.ts',
+    })
+
+    expect(sent).toEqual([
+      { terminal: 't-claude', text: 'Check @src/index.ts ' },
+      { terminal: 't-claude', text: '/review @src/index.ts' },
+      { terminal: 't-codex', text: 'Fix @app.ts ' },
+      { terminal: 't-pi', text: 'Read @app.ts' },
+    ])
+  })
+})

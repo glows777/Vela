@@ -41,6 +41,10 @@ import {
   DEFAULT_TAIL_PAGE_SIZE,
   splitCompleteLines,
 } from '../src/main/herdr/transcript-tail.ts'
+import {
+  failedBindingState,
+  stateSignature,
+} from '../src/main/herdr/transcript-watch.ts'
 
 const tempRoots: string[] = []
 function makeTempDir(prefix: string): string {
@@ -780,5 +784,392 @@ describe('transcript tail reader', () => {
     await reader.tail()
     expect(hydratedOffsets).toHaveLength(2)
     expect(parseTranscript('claude', [], 'x').messages).toEqual([])
+  })
+})
+
+describe('contextUsage extraction and preservation', () => {
+  test('extracts Claude context usage for 200k default and 1m models without clobbering on zero-usage rows', () => {
+    const lines = jsonl([
+      {
+        type: 'assistant',
+        uuid: 'a1',
+        parentUuid: null,
+        message: {
+          id: 'msg-1',
+          role: 'assistant',
+          model: 'claude-sonnet-4-6',
+          usage: {
+            input_tokens: 1_000,
+            cache_read_input_tokens: 40_000,
+            cache_creation_input_tokens: 9_000,
+            output_tokens: 300,
+          },
+          content: [{ type: 'text', text: 'First reply' }],
+        },
+      },
+      {
+        type: 'assistant',
+        uuid: 'a2',
+        parentUuid: 'a1',
+        message: {
+          id: 'msg-2',
+          role: 'assistant',
+          model: 'claude-sonnet-4-6',
+          usage: {
+            input_tokens: 420,
+            cache_read_input_tokens: 100_000,
+            cache_creation_input_tokens: 13_000,
+            output_tokens: 600,
+          },
+          content: [{ type: 'text', text: 'Second reply' }],
+        },
+      },
+      {
+        type: 'assistant',
+        uuid: 'a3',
+        parentUuid: 'a2',
+        message: {
+          id: 'msg-3',
+          role: 'assistant',
+          model: 'claude-sonnet-4-6',
+          usage: { input_tokens: 0 },
+          content: [{ type: 'text', text: 'Zero-usage synthetic row' }],
+        },
+      },
+    ])
+    const res = parseClaudeTranscript(lines, 'c-200k')
+    expect(res.contextUsage).toEqual({
+      usedTokens: 113_420,
+      maxTokens: 200_000,
+      percent: 57,
+    })
+
+    const oneM = parseClaudeTranscript(
+      jsonl([
+        {
+          type: 'assistant',
+          message: {
+            id: 'msg-1m',
+            role: 'assistant',
+            model: 'claude-opus-4-6[1m]',
+            usage: {
+              input_tokens: 500,
+              cache_read_input_tokens: 249_500,
+              cache_creation_input_tokens: 0,
+            },
+            content: [{ type: 'text', text: 'Big context' }],
+          },
+        },
+      ]),
+      'c-1m',
+    )
+    expect(oneM.contextUsage).toEqual({
+      usedTokens: 250_000,
+      maxTokens: 1_000_000,
+      percent: 25,
+    })
+
+    // Session switched to opus[1m] keeps 1M window even when API rows emit base model id,
+    // and > 200k usage promotes to 1M even without an explicit [1m] tag.
+    const stickyOneM = parseClaudeTranscript(
+      jsonl([
+        {
+          type: 'user',
+          isMeta: true,
+          message: {
+            role: 'user',
+            content:
+              '<local-command-stdout>Set model to opus[1m]</local-command-stdout>',
+          },
+        },
+        {
+          type: 'assistant',
+          message: {
+            id: 'msg-sticky',
+            role: 'assistant',
+            model: 'claude-opus-4-6',
+            usage: { input_tokens: 150_000 },
+            content: [{ type: 'text', text: 'Sticky 1m' }],
+          },
+        },
+      ]),
+      'c-1m-sticky',
+    )
+    expect(stickyOneM.contextUsage).toEqual({
+      usedTokens: 150_000,
+      maxTokens: 1_000_000,
+      percent: 15,
+    })
+
+    const inferredOneM = parseClaudeTranscript(
+      jsonl([
+        {
+          type: 'assistant',
+          message: {
+            id: 'msg-over-200k',
+            role: 'assistant',
+            model: 'claude-opus-4-6',
+            usage: { input_tokens: 250_000 },
+            content: [{ type: 'text', text: 'Over 200k' }],
+          },
+        },
+      ]),
+      'c-1m-over',
+    )
+    expect(inferredOneM.contextUsage).toEqual({
+      usedTokens: 250_000,
+      maxTokens: 1_000_000,
+      percent: 25,
+    })
+  })
+
+  test('extracts Codex context usage from token_count / turn_context and applies model fallbacks', () => {
+    const withWindow = parseCodexTranscript(
+      jsonl([
+        {
+          type: 'turn_context',
+          payload: { model: 'gpt-5-codex', model_context_window: 272_000 },
+        },
+        {
+          type: 'event_msg',
+          payload: {
+            type: 'token_count',
+            info: {
+              last_token_usage: {
+                input_tokens: 120_000,
+                cached_input_tokens: 90_000,
+                output_tokens: 2_400,
+                total_tokens: 122_400,
+              },
+              model_context_window: 272_000,
+            },
+          },
+        },
+      ]),
+      'cx-win',
+    )
+    expect(withWindow.contextUsage).toEqual({
+      usedTokens: 122_400,
+      maxTokens: 272_000,
+      percent: 45,
+    })
+
+    const fallbackO3 = parseCodexTranscript(
+      jsonl([
+        { type: 'session_meta', payload: { model: 'o3' } },
+        {
+          type: 'event_msg',
+          payload: {
+            type: 'token_count',
+            info: {
+              last_token_usage: {
+                input_tokens: 160_000,
+                output_tokens: 4_000,
+              },
+            },
+          },
+        },
+      ]),
+      'cx-o3',
+    )
+    expect(fallbackO3.contextUsage).toEqual({
+      usedTokens: 164_000,
+      maxTokens: 200_000,
+      percent: 82,
+    })
+  })
+
+  test('extracts Pi and Agy context usage and leaves unknown maxTokens as null or absent', () => {
+    const piKnown = parsePiTranscript(
+      jsonl([
+        {
+          type: 'message',
+          id: 'p1',
+          parentId: null,
+          message: {
+            role: 'assistant',
+            provider: 'anthropic',
+            model: 'claude-sonnet-4-6',
+            usage: {
+              input: 2_000,
+              cacheRead: 78_000,
+              cacheWrite: 10_000,
+              output: 500,
+              totalTokens: 90_500,
+            },
+            content: [{ type: 'text', text: 'Done' }],
+          },
+        },
+      ]),
+      'pi-known',
+    )
+    expect(piKnown.contextUsage).toEqual({
+      usedTokens: 90_000,
+      maxTokens: 200_000,
+      percent: 45,
+    })
+
+    const piUnknown = parsePiTranscript(
+      jsonl([
+        {
+          type: 'message',
+          id: 'p2',
+          parentId: null,
+          message: {
+            role: 'assistant',
+            provider: 'local',
+            model: 'custom-7b',
+            usage: { totalTokens: 42_000 },
+            content: [{ type: 'text', text: 'Local reply' }],
+          },
+        },
+      ]),
+      'pi-unknown',
+    )
+    expect(piUnknown.contextUsage).toEqual({
+      usedTokens: 42_000,
+      maxTokens: null,
+      percent: null,
+    })
+
+    const agyAbsent = parseAgyTranscript(
+      jsonl([
+        {
+          type: 'PLANNER_RESPONSE',
+          step_index: 1,
+          status: 'DONE',
+          model: 'gemini-4-pro',
+          content: 'No usage field',
+        },
+      ]),
+      'agy-no-usage',
+    )
+    expect(agyAbsent.contextUsage).toBeUndefined()
+
+    const agyWithUsage = parseAgyTranscript(
+      jsonl([
+        {
+          type: 'PLANNER_RESPONSE',
+          step_index: 1,
+          status: 'DONE',
+          model: 'gemini-4-pro',
+          usage: { input_tokens: 150_000, cache_read_input_tokens: 50_000 },
+          content: 'With usage',
+        },
+      ]),
+      'agy-usage',
+    )
+    expect(agyWithUsage.contextUsage).toEqual({
+      usedTokens: 200_000,
+      maxTokens: 1_000_000,
+      percent: 20,
+    })
+
+    // cached_input_tokens is a subset of prompt_tokens (not additive), and inherits running session model.
+    const agySubsetAndInherited = parseAgyTranscript(
+      jsonl([
+        {
+          type: 'PLANNER_RESPONSE',
+          step_index: 1,
+          status: 'DONE',
+          model: 'gemini-4-pro',
+          content: 'Step 1 sets model',
+        },
+        {
+          type: 'PLANNER_RESPONSE',
+          step_index: 2,
+          status: 'DONE',
+          usage: { prompt_tokens: 120_000, cached_input_tokens: 80_000 },
+          content: 'Step 2 inherits model',
+        },
+      ]),
+      'agy-subset',
+    )
+    expect(agySubsetAndInherited.contextUsage).toEqual({
+      usedTokens: 120_000,
+      maxTokens: 1_000_000,
+      percent: 12,
+    })
+  })
+
+  test('preserves contextUsage across tail updates, failedBindingState, and stateSignature', async () => {
+    const home = '/home/test'
+    const claudePath = '.claude/projects/-repo/ctx.jsonl'
+    const row1 = JSON.stringify({
+      type: 'assistant',
+      message: {
+        id: 'a1',
+        role: 'assistant',
+        model: 'claude-sonnet-4-6',
+        usage: { input_tokens: 20_000, cache_read_input_tokens: 20_000 },
+        content: [{ type: 'text', text: 'Turn 1' }],
+      },
+    })
+    const row2 = JSON.stringify({
+      type: 'assistant',
+      message: {
+        id: 'a2',
+        role: 'assistant',
+        model: 'claude-sonnet-4-6',
+        usage: { input_tokens: 10_000, cache_read_input_tokens: 150_000 },
+        content: [{ type: 'text', text: 'Turn 2' }],
+      },
+    })
+    const files: Record<string, string> = { [claudePath]: `${row1}\n` }
+    const io: TranscriptIO = {
+      ...makeMemoryIO(files, home),
+      isLocal: () => false,
+    }
+    const binding: FileSessionBinding = {
+      kind: 'file',
+      engine: 'claude',
+      sessionId: 'ctx',
+      path: claudePath,
+      source: 'label',
+    }
+    const reader = createTranscriptTailReader({ binding, on: 'remote', io })
+    const first = await reader.open()
+    expect(first.contextUsage).toEqual({
+      usedTokens: 40_000,
+      maxTokens: 200_000,
+      percent: 20,
+    })
+
+    files[claudePath] += `${row2}\n`
+    const second = await reader.tail()
+    expect(second.contextUsage).toEqual({
+      usedTokens: 160_000,
+      maxTokens: 200_000,
+      percent: 80,
+    })
+
+    const cachedState = {
+      terminal: 't1',
+      binding: {
+        kind: 'file' as const,
+        engine: 'claude' as const,
+        sessionId: 'ctx',
+        source: 'label' as const,
+      },
+      messages: second.messages,
+      model: second.model,
+      contextUsage: second.contextUsage,
+      hasEarlier: false,
+      totalLines: 2,
+    }
+    const failed = failedBindingState(
+      't1',
+      binding,
+      cachedState,
+      new Error('transient'),
+    )
+    expect(failed.contextUsage).toEqual(second.contextUsage)
+
+    const sigA = stateSignature(cachedState)
+    const sigB = stateSignature({
+      ...cachedState,
+      contextUsage: { usedTokens: 170_000, maxTokens: 200_000, percent: 85 },
+    })
+    expect(sigB).not.toBe(sigA)
   })
 })

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added a compact circular context usage ring (`113k · 56%`) in the Herdr Composer toolbar extracted from Claude, Codex, pi, and Antigravity transcripts (with responsive `800×600` layout and `--vela-accent` emphasis at ≥ 80%), per-engine `/` slash command & local Skills/prompt-template discovery with automatic interactive `Terminal` drawer opening for TUI-only commands (`/login`, `/logout`, `/settings`, `/config`, `/permissions`, `/mcp`, `/doctor`, `/resume`, `/tree`), trailing `@file` mention closing on Claude and Codex prompts, and global Herdr GUI chat shortcuts (`⇧⌘M`, `⇧⌘T`, `⇧⌘A`, `⇧Tab`, and `⇧⌘N`).
+
 ## [0.14.4] - 2026-12-18
 
 ### Added

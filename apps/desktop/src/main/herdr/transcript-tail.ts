@@ -182,6 +182,7 @@ export function createTranscriptTailReader(input: {
       ...(result.permissionMode
         ? { permissionMode: result.permissionMode }
         : {}),
+      ...(result.contextUsage ? { contextUsage: result.contextUsage } : {}),
       hasEarlier: firstLine > 1 && totalLines > 0,
       firstLine,
       totalLines,

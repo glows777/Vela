@@ -1,4 +1,5 @@
 import type { Message } from '../../../shared/bridge.ts'
+import type { HerdrContextUsage } from '../../../shared/herdr.ts'
 
 export type TranscriptEngine = 'claude' | 'agy' | 'pi' | 'codex'
 
@@ -74,6 +75,7 @@ export type EngineParseResult = {
   model?: string
   effort?: string
   permissionMode?: string
+  contextUsage?: HerdrContextUsage
   /** 1-based lines in compact `agy` logs whose `content` was truncated. */
   truncatedContentLines?: number[]
 }
@@ -83,6 +85,7 @@ export type ParsedTranscript = {
   model?: string
   effort?: string
   permissionMode?: string
+  contextUsage?: HerdrContextUsage
   hasEarlier: boolean
   firstLine: number
   totalLines: number

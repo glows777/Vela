@@ -3,9 +3,14 @@ import type {
   MessageToolCall,
   ReplyBlock,
 } from '../../../shared/bridge.ts'
+import type { HerdrContextUsage } from '../../../shared/herdr.ts'
 import {
   asRecord,
+  buildContextUsage,
   formatHcText,
+  inferKnownContextWindow,
+  readNonNegativeNumber,
+  readPositiveNumber,
   readTimestamp,
   sanitizeInput,
   sanitizeText,
@@ -29,6 +34,7 @@ type ParsedAgyStep = {
   toolCalls: unknown[]
   toolCallId: string | null
   truncatedContent: boolean
+  rawUsage?: Record<string, unknown>
 }
 
 type PendingGeneric = {
@@ -85,6 +91,55 @@ function hasTruncatedContent(entry: Record<string, unknown>): boolean {
   )
 }
 
+function readAgyUsageRecord(
+  raw: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  const meta = asRecord(raw.metadata)
+  return (
+    asRecord(raw.usage) ??
+    asRecord(raw.token_usage) ??
+    asRecord(meta?.usage) ??
+    asRecord(meta?.token_usage) ??
+    undefined
+  )
+}
+
+function buildAgyUsage(
+  usage: Record<string, unknown>,
+  model?: string,
+): HerdrContextUsage | undefined {
+  const input =
+    readNonNegativeNumber(usage.input_tokens) ??
+    readNonNegativeNumber(usage.prompt_tokens) ??
+    readNonNegativeNumber(usage.inputTokens) ??
+    readNonNegativeNumber(usage.promptTokens) ??
+    0
+  // Only add Anthropic-style additive cache fields; OpenAI/Gemini `cached_input_tokens`
+  // is already a subset of `input_tokens`/`prompt_tokens`.
+  const cacheRead =
+    readNonNegativeNumber(usage.cache_read_input_tokens) ??
+    readNonNegativeNumber(usage.cacheRead) ??
+    0
+  const cacheWrite =
+    readNonNegativeNumber(usage.cache_creation_input_tokens) ??
+    readNonNegativeNumber(usage.cacheWrite) ??
+    0
+  const inputSum = input + cacheRead + cacheWrite
+  const used =
+    inputSum > 0
+      ? inputSum
+      : (readPositiveNumber(usage.total_tokens) ??
+        readPositiveNumber(usage.totalTokens) ??
+        0)
+  if (used <= 0) return undefined
+  const maxTokens =
+    readPositiveNumber(usage.context_window) ??
+    readPositiveNumber(usage.contextWindow) ??
+    readPositiveNumber(usage.max_tokens) ??
+    inferKnownContextWindow(model)
+  return buildContextUsage(used, maxTokens)
+}
+
 /**
  * Parse Antigravity CLI (`agy`) `transcript.jsonl` lines without touching `.db` files.
  * Reports 1-based line numbers where `USER_INPUT` or `PLANNER_RESPONSE` has truncated
@@ -120,16 +175,18 @@ export function parseAgyTranscript(
       typeof raw.step_index === 'number' && Number.isSafeInteger(raw.step_index)
         ? raw.step_index
         : null
+    const stepModel =
+      typeof raw.model === 'string' && raw.model.trim()
+        ? raw.model.trim()
+        : null
+    const rawUsage = readAgyUsageRecord(raw)
     const step: ParsedAgyStep = {
       lineNumber: line.lineNumber,
       stepIndex,
       type,
       content: typeof raw.content === 'string' ? raw.content : '',
       thinking: typeof raw.thinking === 'string' ? raw.thinking : '',
-      model:
-        typeof raw.model === 'string' && raw.model.trim()
-          ? raw.model.trim()
-          : null,
+      model: stepModel,
       createdAt: readTimestamp(raw.created_at),
       toolCalls: Array.isArray(raw.tool_calls) ? raw.tool_calls : [],
       toolCallId:
@@ -137,6 +194,7 @@ export function parseAgyTranscript(
           ? raw.tool_call_id
           : null,
       truncatedContent,
+      ...(rawUsage ? { rawUsage } : {}),
     }
 
     if (stepIndex !== null) {
@@ -152,6 +210,7 @@ export function parseAgyTranscript(
 
   const messages: Message[] = []
   let model: string | undefined
+  let contextUsage: HerdrContextUsage | undefined
   let pendingBatch: PendingBatch | null = null
 
   const emitStandaloneToolOutput = (item: PendingGeneric): void => {
@@ -212,6 +271,11 @@ export function parseAgyTranscript(
   }
 
   for (const step of steps) {
+    if (step.model) model = step.model
+    if (step.rawUsage) {
+      const nextUsage = buildAgyUsage(step.rawUsage, step.model ?? model)
+      if (nextUsage) contextUsage = nextUsage
+    }
     if (step.truncatedContent) {
       truncatedContentLines.push(step.lineNumber)
     }
@@ -314,6 +378,7 @@ export function parseAgyTranscript(
   return {
     messages,
     ...(model ? { model } : {}),
+    ...(contextUsage ? { contextUsage } : {}),
     ...(truncatedContentLines.length > 0 ? { truncatedContentLines } : {}),
   }
 }

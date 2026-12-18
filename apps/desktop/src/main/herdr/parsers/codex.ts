@@ -5,7 +5,10 @@ import type {
 } from '../../../shared/bridge.ts'
 import {
   asRecord,
+  buildContextUsage,
   formatHcText,
+  readNonNegativeNumber,
+  readPositiveNumber,
   readTimestamp,
   sanitizeInput,
   sanitizeText,
@@ -121,6 +124,26 @@ export function parseCodexTranscript(
   let model: string | undefined
   let effort: string | undefined
   let permissionMode: string | undefined
+  let contextWindow: number | null = null
+  let latestUsedTokens: number | null = null
+
+  const observeTokenInfo = (
+    info: Record<string, unknown> | null,
+    fallbackWindow?: unknown,
+  ): void => {
+    const win =
+      readPositiveNumber(info?.model_context_window) ??
+      readPositiveNumber(info?.context_window) ??
+      readPositiveNumber(fallbackWindow)
+    if (win !== null) contextWindow = win
+    const last = asRecord(info?.last_token_usage)
+    if (!last) return
+    const total = readPositiveNumber(last.total_tokens)
+    const input = readNonNegativeNumber(last.input_tokens)
+    const output = readNonNegativeNumber(last.output_tokens)
+    const used = total ?? (input !== null ? input + (output ?? 0) : null)
+    if (used !== null && used > 0) latestUsedTokens = used
+  }
 
   const ensureAssistant = (lineNumber: number, ts: string): AssistantDraft => {
     if (!currentAssistant) {
@@ -254,6 +277,10 @@ export function parseCodexTranscript(
         else if (rawMode === 'default' || rawMode === 'code') {
           permissionMode = 'default'
         }
+        observeTokenInfo(
+          asRecord(payload.info),
+          payload.model_context_window ?? payload.context_window,
+        )
       }
       continue
     }
@@ -291,6 +318,11 @@ export function parseCodexTranscript(
           extractCodexText(payload.text ?? payload.message),
           line.lineNumber,
           ts,
+        )
+      } else if (evType === 'token_count') {
+        observeTokenInfo(
+          asRecord(payload.info),
+          payload.model_context_window ?? payload.context_window,
         )
       } else if (evType === 'task_complete') {
         const errMsg = asRecord(payload.error)?.message
@@ -386,10 +418,18 @@ export function parseCodexTranscript(
     }
   }
 
+  const maxTokens =
+    contextWindow ?? (model && /gpt-5|codex/i.test(model) ? 272_000 : 200_000)
+  const contextUsage =
+    latestUsedTokens !== null
+      ? buildContextUsage(latestUsedTokens, maxTokens)
+      : undefined
+
   return {
     messages,
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),
     ...(permissionMode ? { permissionMode } : {}),
+    ...(contextUsage ? { contextUsage } : {}),
   }
 }
