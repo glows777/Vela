@@ -1,0 +1,123 @@
+# Vela Desktop
+
+Vela Desktop combines **Projects (Local + Lark)** over `vela daemon` with a multi-machine **Herdr client** for AI coding agents over `herdr-core`.
+
+## Download and updates
+
+Choose a `desktop-v…` release on [GitHub Releases](https://github.com/glows777/Vela/releases):
+
+- **macOS (Apple Silicon):** download the `.dmg` bundle and follow [Personal Mac installation](upgrading.md#personal-mac-installation) before opening it. (The macOS `.tar.gz` archive is used by the in-app updater.)
+- **Linux (x64):** extract the `linux-x64.tar.gz` archive and run `Vela` from the extracted directory.
+
+Desktop releases are versioned independently of the `@glows777/vela` npm package and ship signed Ed25519 update manifests (`desktop-update.json`). Check for updates from **Vela → Check for Updates…** (macOS), **Help → Check for Updates…** (Linux), or **Settings → About**. See [Updating Desktop](upgrading.md#updating-desktop).
+
+Released macOS and Linux bundles also include the full `vela` CLI. Open **Settings → General → Command line** to install or remove the optional `~/.local/bin/vela` launcher. See [Run the CLI from Desktop](cli.md#run-the-cli-from-desktop).
+
+## Dual-layer architecture
+
+Vela Desktop connects its main process directly to two independent local backends behind one Paper & Ink interface:
+
+- **Projects (`vela daemon`):** Persistent Local Workspace projects and Lark group projects backed by `<VELA_DIR>/vela.db` (SQLite WAL) over `<VELA_DIR>/vela-ipc.sock`.
+- **Herdr client (`herdr-core`):** Live local and remote SSH coding agent terminals connected over `herdr-core`'s framed OpenRPC Unix socket.
+
+`herdr-core` is optional. If `herdr-core` is not installed or not running, the sidebar footer shows **Herdr offline** and Projects continue to work normally. Quitting Vela Desktop only closes its socket connection — your `herdr-core` terminals stay alive.
+
+## Projects (Local + Lark)
+
+Projects organize long-running work around either a local folder/repository or an enabled Lark group chat.
+
+- **Coordinator Main Session and Threads drawer:** Each project has one Main coordinator session (its Hub) plus a Threads drawer for spawned worker threads and Lark topics. Use **New Main session…** to start a fresh Main context while keeping earlier Main conversations browsable read-only under **Previous Main conversations**.
+- **Multi-engine support:** Run the built-in `vela` engine or your installed `claude-code`, `codex`, or `pi` CLI as the default engine for Main Session or Worker Threads in **Project Settings**. See [Local agents](settings.md#local-agents).
+- **Managed Git worktrees and Changes diff:** Worker threads and topics in Git repositories automatically run in isolated managed worktrees. Press `⌘I` (macOS) or `Ctrl+I` (Linux) to open **Inspector → Changes** (and **Branch changes** for managed worktrees) to review diffs in place.
+- **Decision and approval cards:** Tool approvals, choices, and `wait_for_input` questions render inline in the conversation and aggregate in **Home → Needs you**.
+- **Branching, search, memory, and routines:** Edit and resend saved user messages, navigate conversation branches in **Inspector → Branch Tree**, search messages across engines with `⌘K` / `Ctrl+K` (backed by SQLite FTS5), inspect project/global memory and Dream consolidation, and manage scheduled routines.
+- **Docker execution environments:** Bind a `vela` project or Lark group to a configured Docker environment in `config.json` to run file, search, and shell tools inside a container. See [Docker execution environment](docker.md).
+
+## Herdr client
+
+When `herdr-core` is running, the **Agents** section in the sidebar and the unified **Home** view turn Vela Desktop into a structured GUI client for AI coding agents across your local machine and remote SSH hosts.
+
+### Multi-machine sidebar, triage, and workspace launcher
+
+- **Machine → Space / Project hierarchy and sorting:** Switch the **Agents** sidebar sort between **By space** (default: local machine first, then remote SSH machines), **By status** (Needs input / Working / Unread / Idle, plus collapsed Terminals), and **By name**. Background agents without an explicit `herdr.space` label are matched by `cwd` into their project space.
+- **Multi-pane tabs, Space actions, and Terminals popover:** Split AI panes in the same tab nest beneath Pane 1 with a compact `[ 1 | 2 ]` tab-pane switcher in the chat topbar. Non-AI processes (dev servers, test runners) and shells stay tucked inside each workspace's inline `>_ N` **Terminals** popover. Right-click any Space row for **New agent…**, **New terminal**, **Rename space…** (via `herdr-app do space.rename`), **Mute / Unmute notifications**, **Copy folder path**, or **Close all in space…**.
+- **Non-destructive `Herdr.app` sync:** Vela reads the `herdr-app` layout document read-only and syncs `herdr.seen` unread state and `herdr.pinned` pins bidirectionally. Launching a new agent uses `Herdr.app` (`tab.new` / `space.new`) when available and falls back to `herdr-core` `terminal.run`. Click **Open in Herdr ↗** in any chat topbar or context menu to jump directly to that terminal in `Herdr.app`.
+- **Unified Home, New agent dialog, and finished sessions:** **Home** combines Project approvals and Herdr `blocked`/`error` prompts under **Needs you**, lists active/recent projects and agents, and lets you start a Project or Herdr session directly. The **New agent** dialog (`⌘N` / `⇧⌘N`) groups existing local and remote spaces by machine and includes a per-launch **Bypass permissions** toggle (for `claude`, `agy`, and `codex`). Opening a finished terminal via `⌘K` displays a read-only view with exit status, transcript or final screen output, **New agent here**, and **Remove** (`terminal.rm`).
+- **Notifications and muting:** Vela sends desktop notifications for `blocked`/`error` prompts and turn completions (`working → done/idle`, enabled by default and toggleable in **Settings → Herdr**), deduplicated when `Herdr.app` is frontmost or the chat is focused, with per-agent and per-space mute controls synced between sidebar menus and **Settings → Herdr**.
+
+### Supported engines and strict transcript binding
+
+Vela Desktop renders structured GUI conversations for five CLI coding agents:
+
+| Agent | Transcript source | Live streaming | Model / Effort / Mode | `/btw` Side Chat |
+| --- | --- | --- | --- | --- |
+| **Claude Code** (`claude`) | Session JSONL (local or remote SSH) | Observe-only PTY stream + velocity-paced 60fps reveal | Live Model, Effort, and Mode | Yes |
+| **Codex** (`codex`) | Rollout JSONL (`--no-daemon` PID-to-FD binding) | Observe-only PTY stream + velocity-paced 60fps reveal | Live `Default ↔ Plan` Mode; terminal-guided Model/Effort | Yes |
+| **`pi`** | Session JSONL (active `parentId` branch) | Observe-only PTY live thinking & prose + 60fps reveal | Live Model and Effort | Yes |
+| **Antigravity** (`agy`) | `transcript.jsonl` + on-demand `transcript_full.jsonl` | Observe-only PTY live thinking & prose + 60fps reveal | Live Model, Effort, and Mode | Yes |
+| **Vela CLI** (`vela`) | Local `vela daemon` RPC or remote `vela sessions` over `machine.exec` | Live `vela daemon` deltas (local) / throttled remote polling | Live Model and Thinking | Yes |
+
+Binding is **strict**: Vela only binds a terminal to a transcript using explicit session labels, verified PID metadata/locks, or initial CLI session arguments — never by guessing from `cwd` and file timestamps. If an existing terminal cannot be uniquely matched, Vela stays usable in Terminal view (**Terminal first**) and offers a topbar **Bind transcript** picker. Pure shells and non-AI processes open directly in the embedded terminal without a duplicate chat composer.
+
+### Live streaming, activity blocks, and history reading
+
+- **Real-time streaming across all five engines:** For `claude`, `codex`, `pi`, and `agy`, a persistent observe-only PTY stream (`@xterm/headless`) surfaces live prose (and live thinking for `pi` and `agy`) ahead of disk flushes; for local `vela` CLI terminals, Vela streams token deltas directly from `vela daemon`. An incoming-velocity-tracking pacer reveals text smoothly at 60fps with unified collapsible **Thought + Commands** step blocks and instant 0ms snaps on initial load, session switches, upward scrolling, active text selection, hidden windows, and `prefers-reduced-motion`.
+- **Automatic history pagination and in-chat find:** Scrolling up near the top of a structured transcript automatically loads earlier pages with single-page background prefetching and scroll-anchor stability. Press `⌘F` / `Ctrl+F` inside any Herdr GUI chat to search within the conversation.
+
+### Composer controls, `/btw` Side Chat, and `/` commands
+
+- **Native Model, Reasoning Effort, and Mode pickers:** Switch models, reasoning effort, and execution mode from the Herdr composer toolbar. Every change is write-gated against busy, blocked, or unsent-draft states and falls back to **Switch in Terminal** when an engine requires interactive selection.
+- **`/btw` and `/side` Side Chat:** Type `/btw <question>` or `/side <question>` in any supported Herdr agent chat (`claude`, `codex`, `pi`, `agy`, or `vela`) to ask read-only side questions and multi-turn follow-ups in a collapsible card above the composer without interrupting the main session. Copy answers or insert them into the composer with **Add to message**.
+- **Context Usage Ring:** Displays live context utilization (`113k · 56%`) in the composer toolbar with accent emphasis at 80% and above.
+- **Slash commands and Skills:** Type `/` for per-engine commands and discovered local Skills/prompt templates. TUI-only commands (`/login`, `/logout`, `/settings`, `/config`, `/permissions`, `/mcp`, `/doctor`, `/resume`, `/tree`) automatically open the interactive **Terminal** drawer.
+- **Truth-driven `blocked` approval cards:** When an agent reports OSC 7501 `blocked`, Vela reads the current screen (`lines: 0`) and renders the prompt verbatim — with option buttons for numbered/confirmation menus, or an embedded interactive terminal fallback for complex TUI prompts.
+
+### Right drawer: Changes and `⌘J` Space Terminals
+
+- **Changes:** Review local or remote Git working-tree diffs (`git -C <cwd> ...` over `machine.exec`) alongside the conversation.
+- **Terminal (`⌘J` / `Ctrl+J`):** Opens an always-interactive `@xterm/xterm` terminal drawer synced to the active theme, with a Space **Terminals** sub-tab strip for switching between the agent PTY and workspace shells/processes, plus a `+` button to open a new workspace login shell.
+- **Flexible sizing:** Drag the right drawer from `280px` up to ~80% of wide viewports (double-click the divider to reset to `448px`), or click **Expand drawer / Restore split view**. The left sidebar also resizes smoothly from `180px` to `420px` (default `240px`).
+
+### Socket discovery and remote machine management
+
+Vela Desktop discovers `herdr-core` using the standard socket order (plus `VELA_HERDR_SOCKET` for overrides or `VELA_HERDR_SOCKET=off` to disable). When launched from macOS Finder/Spotlight without explicit socket environment variables and the default socket is absent, Vela falls back once (non-blocking) to your login shell's `HC_SOCKET`, `HC_SESSION`, and `XDG_*` variables:
+
+1. `VELA_HERDR_SOCKET` (override path, or `off` / `disabled` / `0`)
+2. `HC_SOCKET`
+3. `socket` in `~/.config/herdr-core/config.toml` (respecting `XDG_CONFIG_HOME`)
+4. `$XDG_RUNTIME_DIR/herdr-core/<session>.sock`
+5. `/run/user/<uid>/herdr-core/<session>.sock`
+6. `${XDG_STATE_HOME:-~/.local/state}/herdr-core/<session>/<session>.sock`
+
+Open **Settings → Herdr** to inspect connection status and socket path, add, rename, remove, or reconnect remote SSH / `--via` machines (with copyable `hc machine login` and Linux `loginctl enable-linger` diagnostics when needed), toggle turn-completion alerts and **Bypass permissions by default**, and manage muted agents and spaces.
+
+## Appearance, themes, and scaling
+
+Click the **Appearance** button beside **Settings** in the sidebar footer (or open **Settings → General → Appearance**):
+
+- **Color mode:** System, Light, Dark, or High contrast.
+- **Five Light/Dark palettes:** **Vela** (Paper & ink), **Mono**, **Linen**, **Pacific**, and **Dusk**.
+- **Custom OKLCH accent color:** Pick a curated swatch or custom color with automatic WCAG AA (≥ 4.5:1) contrast enforcement, synced live across the window canvas and embedded terminals.
+- **Text size and zoom:** Choose **Small (12px)**, **Default (14px)**, **Large (16px)**, or **Extra large (18px)** to scale prose, thinking blocks, tool outputs, `<hc>` sub-agent cards, and embedded terminals together. Window zoom (`⌘=` / `⌘-` / `⌘0`) persists across restarts.
+
+## Keyboard shortcuts
+
+| Shortcut (macOS / Linux) | Scope | Action |
+| --- | --- | --- |
+| `⌘K` / `Ctrl+K` | Global | Command palette, agent/project switcher, agent cycling (`Next`/`Previous agent`), and FTS5 message search |
+| `⌘N` / `Ctrl+N` | Global | Start a new agent or item |
+| `⌘F` / `Ctrl+F` | Active chat | Find within the current Project or Herdr conversation |
+| `⌥⌘]` / `Alt+Ctrl+]` | Global (Herdr) | Jump to the next Herdr agent needing input |
+| `⌘I` / `Ctrl+I` | Projects | Toggle Inspector (**Changes** and **Branch Tree**) |
+| `⌘J` / `Ctrl+J` | Herdr chats | Toggle the Space **Terminals** drawer |
+| `⇧⌘M` / `Ctrl+Shift+M` | Herdr chats | Open Model picker |
+| `⇧⌘T` / `Ctrl+Shift+T` | Herdr chats | Open Reasoning Effort picker |
+| `⇧⌘A` / `Ctrl+Shift+A` | Herdr chats | Open Mode picker |
+| `⇧Tab` | Empty Herdr composer | Cycle live execution Mode |
+| `⇧⌘N` / `Ctrl+Shift+N` | Herdr chats | Open **New agent** prefilled with the active machine, space, and folder |
+| `⌘=` / `⌘-` / `⌘0` · `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Global | Zoom in, zoom out, or reset zoom |
+
+## Security and isolation
+
+- **Projects** follow the host and Docker boundaries described in [Security](security.md) and [Docker execution environment](docker.md).
+- **Herdr client** connects to your existing `herdr-core` daemon and runs with the host permissions of the local or remote user executing those coding agents. **Bypass permissions by default** is enabled in **Settings → Herdr** (with a per-launch toggle in **New agent**), passing `--dangerously-skip-permissions` to Claude Code and Antigravity (`agy`) and `--dangerously-bypass-approvals-and-sandbox` to Codex when launched from Vela — turn it off in **Settings → Herdr** if you want interactive permission prompts by default. Transcript file paths are resolved and allowlisted strictly in the Electron main process (never supplied directly by the renderer), and Vela never opens `agy`'s internal `conversations/*.db` files.

@@ -1,6 +1,6 @@
 # Vela documentation
 
-Vela is a self-hosted AI coworker for your team's group chats. You run it on your own machine with the model you choose; Lark ships built in. It is built on a terminal agent and TypeScript SDK. In a group chat it answers short questions, opens a topic for each larger task and keeps that topic's progress up to date. On its own, the same agent takes a task and a working folder, and reads files, runs commands, edits code and searches until the task is done.
+Vela is a self-hosted AI coworker and multi-agent workbench. Run **Projects** for your team's Lark group chats or local repositories on a durable SQLite WAL daemon, manage local and remote coding agents across machines in Vela Desktop's **Herdr client**, or use the `pi`-style terminal CLI and TypeScript SDK directly.
 
 ## Run Vela in group chats
 
@@ -21,6 +21,8 @@ New to Vela? Follow the [Quickstart](quickstart.md) to install it, connect a mod
 - [Upgrading Vela](upgrading.md): v0.10.x to v0.11.0 notes and v0.9 breaking migration guide.
 
 ## Run Vela Desktop
+
+- [Vela Desktop](desktop.md): dual-layer Electron workbench combining **Projects (Local + Lark)** (Coordinator Main Session, Threads drawer, multi-engine drivers, managed Git worktrees, decision cards, FTS5 search, memory, and routines) with the multi-machine **Herdr client** (`herdr-core` local & SSH coding agents, live streaming, Model/Effort/Mode controls, `/btw` Side Chat, Context Usage Ring, `/` commands & Skills, multi-pane & `⌘J` Space Terminals drawer, `Changes` diff, and Paper & Ink themes).
 
 Choose a `desktop-v…` release on [GitHub Releases](https://github.com/glows777/Vela/releases). On Apple Silicon, follow the [personal Mac installation instructions](upgrading.md#personal-mac-installation) before opening a DMG. The macOS tar archive is for the updater. On x64 Linux, extract the `linux-x64.tar.gz` and run `Vela` from the extracted directory.
 
