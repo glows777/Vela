@@ -725,6 +725,12 @@ describe('HerdrClient RPCs, labels, and IPC dispatch', () => {
       '--',
       '--dangerously-skip-permissions',
     ])
+    expect(
+      prepareRunParams(
+        { argv: ['agy', '--sandbox'], bypassPermissions: true },
+        opts,
+      ).argv,
+    ).toEqual(['agy', '--sandbox'])
 
     // pi, vela, zsh, and custom templates NEVER receive permission-bypass flags.
     expect(

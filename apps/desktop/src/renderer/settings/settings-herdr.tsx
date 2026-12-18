@@ -95,7 +95,12 @@ export function SettingsHerdr() {
     bypassPermissionsByDefault: true,
   })
   const settingsRef = useRef<HerdrSettings>(herdrSettings)
+  const persistedRef = useRef<HerdrSettings>(herdrSettings)
   const keySeqRef = useRef<Record<keyof HerdrSettings, number>>({
+    suppressWhenHerdrFrontmost: 0,
+    bypassPermissionsByDefault: 0,
+  })
+  const savedSeqRef = useRef<Record<keyof HerdrSettings, number>>({
     suppressWhenHerdrFrontmost: 0,
     bypassPermissionsByDefault: 0,
   })
@@ -130,6 +135,16 @@ export function SettingsHerdr() {
     void vela.herdr.getSettings().then(
       (next) => {
         if (!active) return
+        persistedRef.current = {
+          suppressWhenHerdrFrontmost:
+            savedSeqRef.current.suppressWhenHerdrFrontmost === 0
+              ? next.suppressWhenHerdrFrontmost
+              : persistedRef.current.suppressWhenHerdrFrontmost,
+          bypassPermissionsByDefault:
+            savedSeqRef.current.bypassPermissionsByDefault === 0
+              ? next.bypassPermissionsByDefault
+              : persistedRef.current.bypassPermissionsByDefault,
+        }
         applySettings({
           suppressWhenHerdrFrontmost:
             keySeqRef.current.suppressWhenHerdrFrontmost === 0
@@ -193,20 +208,26 @@ export function SettingsHerdr() {
   ) => {
     setError(null)
     const seq = ++keySeqRef.current[key]
-    const previousValue = settingsRef.current[key]
     applySettings({ ...settingsRef.current, [key]: checked })
     try {
       const saved = await vela.herdr.saveSettings({ [key]: checked })
       if (!mountedRef.current) return
+      if (seq >= savedSeqRef.current[key]) {
+        savedSeqRef.current[key] = seq
+        persistedRef.current = { ...persistedRef.current, [key]: saved[key] }
+      }
       if (keySeqRef.current[key] === seq) {
         applySettings({ ...settingsRef.current, [key]: saved[key] })
       }
     } catch (cause) {
       if (!mountedRef.current) return
       if (keySeqRef.current[key] === seq) {
-        applySettings({ ...settingsRef.current, [key]: previousValue })
+        applySettings({
+          ...settingsRef.current,
+          [key]: persistedRef.current[key],
+        })
+        setError(errorMessage(cause))
       }
-      setError(errorMessage(cause))
     }
   }
 

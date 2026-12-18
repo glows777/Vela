@@ -45,6 +45,8 @@ declare global {
       setHerdrSettings(next: HerdrSettings): void
       setDeferSaveSettings(defer: boolean): void
       resolveNextSaveSettings(): void
+      rejectNextSaveSettings(message: string): void
+      resolveSaveSettingsAt(index: number): void
       setDeferNextGetSettings(defer: boolean): void
       resolvePendingGetSettings(): void
       setNextContextMenuAction(action: string | null): void
@@ -417,7 +419,10 @@ export async function verifyHerdrUi(
       }
       const saveSettingsCalls: Array<Partial<HerdrSettings>> = []
       let deferSaveSettings = false
-      const pendingSaveSettings: Array<() => void> = []
+      const pendingSaveSettings: Array<{
+        resolve: () => void
+        reject: (message: string) => void
+      }> = []
       let deferNextGetSettings = false
       let pendingGetSettings: (() => void) | undefined
       let nextCreatedId = 50
@@ -515,7 +520,15 @@ export async function verifyHerdrUi(
         },
         resolveNextSaveSettings() {
           const next = pendingSaveSettings.shift()
-          next?.()
+          next?.resolve()
+        },
+        rejectNextSaveSettings(message: string) {
+          const next = pendingSaveSettings.shift()
+          next?.reject(message)
+        },
+        resolveSaveSettingsAt(index: number) {
+          const [item] = pendingSaveSettings.splice(index, 1)
+          item?.resolve()
         },
         setDeferNextGetSettings(defer: boolean) {
           deferNextGetSettings = defer
@@ -936,14 +949,20 @@ export async function verifyHerdrUi(
           },
           saveSettings: async (patch) => {
             saveSettingsCalls.push({ ...patch })
-            herdrSettings = { ...herdrSettings, ...patch }
-            const snapshot = { ...herdrSettings }
             if (deferSaveSettings) {
-              return new Promise<HerdrSettings>((resolve) => {
-                pendingSaveSettings.push(() => resolve(snapshot))
+              const nextPatch = { ...patch }
+              return new Promise<HerdrSettings>((resolve, reject) => {
+                pendingSaveSettings.push({
+                  resolve: () => {
+                    herdrSettings = { ...herdrSettings, ...nextPatch }
+                    resolve({ ...herdrSettings })
+                  },
+                  reject: (message) => reject(new Error(message)),
+                })
               })
             }
-            return snapshot
+            herdrSettings = { ...herdrSettings, ...patch }
+            return { ...herdrSettings }
           },
           askSideChat: async (input) => {
             sideChatAskCalls.push(input)
@@ -1821,6 +1840,39 @@ export async function verifyHerdrUi(
       suppressWhenHerdrFrontmost: false,
       bypassPermissionsByDefault: false,
     })
+
+    // Rapid double-toggle when both writes fail must roll back to last persisted state (`false`), never unconfirmed optimistic `true`.
+    await page.evaluate(() => window.__herdrUiTest?.setDeferSaveSettings(true))
+    await bypassDefaultSwitch.click() // false -> true (seq 1)
+    await bypassDefaultSwitch.click() // true -> false (seq 2)
+    expect(await bypassDefaultSwitch.getAttribute('aria-checked')).toBe('false')
+    await page.evaluate(() => {
+      window.__herdrUiTest?.rejectNextSaveSettings('EACCES seq 1')
+      window.__herdrUiTest?.rejectNextSaveSettings('EACCES seq 2')
+    })
+    await settleFrames(page)
+    expect(await bypassDefaultSwitch.getAttribute('aria-checked')).toBe('false')
+    await page.getByRole('alert').filter({ hasText: 'EACCES seq 2' }).waitFor()
+
+    // Stale rejection from an earlier toggle (seq 1) arriving AFTER a newer toggle (seq 2) succeeded must NOT roll back or flash an error.
+    await bypassDefaultSwitch.click() // false -> true (seq 1, will reject)
+    await bypassDefaultSwitch.click() // true -> false (seq 2, will succeed)
+    await page.evaluate(() => {
+      window.__herdrUiTest?.resolveSaveSettingsAt(1)
+    })
+    await settleFrames(page)
+    await page.evaluate(() => {
+      window.__herdrUiTest?.rejectNextSaveSettings('stale seq 1 error')
+      window.__herdrUiTest?.setDeferSaveSettings(false)
+    })
+    await settleFrames(page)
+    expect(await bypassDefaultSwitch.getAttribute('aria-checked')).toBe('false')
+    expect(
+      await page
+        .getByRole('alert')
+        .filter({ hasText: 'stale seq 1 error' })
+        .count(),
+    ).toBe(0)
 
     // 5. ⌘K palette lists Agents group and New agent…
     await page.keyboard.press(`${mod}+k`)

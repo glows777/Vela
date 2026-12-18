@@ -496,7 +496,10 @@ const CODEX_PERMISSION_FLAGS = new Set([
   '--full-auto',
   '--approve-for-me',
 ])
-const AGY_PERMISSION_FLAGS = new Set(['--dangerously-skip-permissions'])
+const AGY_PERMISSION_FLAGS = new Set([
+  '--dangerously-skip-permissions',
+  '--sandbox',
+])
 const GUI_BINDABLE_ENGINES = new Set(['claude', 'agy', 'codex', 'pi', 'vela'])
 
 function hasFlagBeforeDoubleDash(

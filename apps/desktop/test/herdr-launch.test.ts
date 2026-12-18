@@ -1202,5 +1202,121 @@ describe('Herdr.app tab/space launch with safety guards and herdr-core fallback'
         extras,
       ),
     ).rejects.toThrow(TypeError)
+
+    // 3. Valid herdr-core templates named claude/codex/agy NEVER receive injected bypass flags
+    // even when bypassPermissionsByDefault is true; errored templates do NOT suppress normal launches.
+    const tplCore = new FakeHerdrCore()
+    activeCores.push(tplCore)
+    tplCore.templates = [
+      {
+        name: 'claude',
+        description: 'Custom claude template',
+        command: 'claude',
+        error: null,
+      },
+      {
+        name: 'codex',
+        description: 'Custom codex template',
+        command: 'codex',
+        error: null,
+      },
+      {
+        name: 'agy',
+        description: 'Custom agy template',
+        command: 'agy',
+        error: null,
+      },
+    ]
+    await tplCore.listen()
+
+    const tplClient = new HerdrClient({ socketPath: tplCore.socketPath })
+    activeClients.push(tplClient)
+    tplClient.start()
+    await waitFor(
+      () =>
+        tplClient.getSnapshot().connection === 'connected' &&
+        tplClient.getSnapshot().templates.length === 3,
+    )
+
+    const tplSeen = new SeenTracker<HerdrTerminal>((t, l) =>
+      tplClient.label(t, l),
+    )
+    const tplRegistry = new HerdrAttachRegistry()
+    const tplExtras = {
+      getSettings: () => ({
+        suppressWhenHerdrFrontmost: true,
+        bypassPermissionsByDefault: true,
+      }),
+      launchOptions: { idGenerator: () => fixedId },
+    }
+
+    const claudeTpl = (await dispatchHerdrRequest(
+      tplClient,
+      tplSeen,
+      tplRegistry,
+      sender,
+      { method: 'run', input: { argv: ['claude', 'Review PR'], keep: true } },
+      undefined,
+      tplExtras,
+    )) as HerdrTerminal
+    expect(claudeTpl.argv).not.toContain('--dangerously-skip-permissions')
+
+    const codexTpl = (await dispatchHerdrRequest(
+      tplClient,
+      tplSeen,
+      tplRegistry,
+      sender,
+      { method: 'run', input: { argv: ['codex', 'Audit'], keep: true } },
+      undefined,
+      tplExtras,
+    )) as HerdrTerminal
+    expect(codexTpl.argv).not.toContain(
+      '--dangerously-bypass-approvals-and-sandbox',
+    )
+
+    const agyTpl = (await dispatchHerdrRequest(
+      tplClient,
+      tplSeen,
+      tplRegistry,
+      sender,
+      { method: 'run', input: { argv: ['agy', 'Summarize'], keep: true } },
+      undefined,
+      tplExtras,
+    )) as HerdrTerminal
+    expect(agyTpl.argv).toEqual(['agy', 'Summarize'])
+
+    // Broken template (non-null error) does not block normal claude bypass injection.
+    const brokenTplClient = makeFakeLaunchClient({
+      templates: [
+        {
+          name: 'claude',
+          description: 'Broken',
+          command: 'claude',
+          error: 'invalid syntax',
+        },
+      ],
+    })
+    const brokenCmds: string[][] = []
+    await launchHerdrTerminal(
+      brokenTplClient.client,
+      { argv: ['claude'], bypassPermissions: true },
+      {
+        home: TEST_HOME,
+        env: TEST_ENV,
+        binaryPath: '/opt/herdr-app',
+        idGenerator: () => fixedId,
+        runHerdrAppCommand: async (_bin, args) => {
+          brokenCmds.push([...args])
+          return { stdout: JSON.stringify({ terminal: 't21' }), stderr: '' }
+        },
+      },
+    )
+    expect(brokenCmds).toHaveLength(1)
+    expect(JSON.parse(brokenCmds[0]![2]!).argv).toEqual([
+      'claude',
+      '--session-id',
+      fixedId,
+      '--dangerously-skip-permissions',
+    ])
   })
 })
