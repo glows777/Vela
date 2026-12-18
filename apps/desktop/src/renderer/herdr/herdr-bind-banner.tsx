@@ -1,0 +1,158 @@
+/** Manual transcript picker banner shown for unbound bindable Herdr agent terminals. */
+
+import { ChevronDown, Link2, Loader2 } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import type { HerdrTranscriptCandidate } from '../../shared/herdr.ts'
+import { errorMessage } from '../errors.ts'
+
+const BINDABLE_ENGINES = new Set(['claude', 'agy', 'pi', 'codex'])
+
+function formatCandidateTime(updatedAtMs?: number): string {
+  if (!updatedAtMs || !Number.isFinite(updatedAtMs)) return ''
+  const diffSec = Math.max(0, Math.floor((Date.now() - updatedAtMs) / 1000))
+  if (diffSec < 60) return 'just now'
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`
+  if (diffSec < 86_400) return `${Math.floor(diffSec / 3600)}h ago`
+  return `${Math.floor(diffSec / 86_400)}d ago`
+}
+
+export function HerdrBindBanner({
+  engine,
+  listCandidates,
+  onBind,
+}: {
+  engine: string
+  listCandidates: () => Promise<HerdrTranscriptCandidate[]>
+  onBind: (sessionId: string, path: string) => Promise<void>
+}) {
+  const [open, setOpen] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [candidates, setCandidates] = useState<HerdrTranscriptCandidate[]>([])
+  const [error, setError] = useState<string | null>(null)
+  const wrapRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onDown = (event: MouseEvent) => {
+      if (
+        wrapRef.current &&
+        event.target instanceof Node &&
+        !wrapRef.current.contains(event.target)
+      ) {
+        setOpen(false)
+      }
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false)
+    }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+
+  if (!BINDABLE_ENGINES.has(engine)) return null
+
+  const handleToggle = async () => {
+    if (open) {
+      setOpen(false)
+      return
+    }
+    setOpen(true)
+    setBusy(true)
+    setError(null)
+    try {
+      setCandidates(await listCandidates())
+    } catch (cause) {
+      setError(errorMessage(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleSelect = async (candidate: HerdrTranscriptCandidate) => {
+    setBusy(true)
+    setError(null)
+    try {
+      await onBind(candidate.sessionId, candidate.path)
+      setOpen(false)
+    } catch (cause) {
+      setError(errorMessage(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div
+      ref={wrapRef}
+      className="relative flex items-center justify-between gap-3 px-3 py-2 rounded-inner border border-hairline bg-paper text-[12px] text-muted"
+    >
+      <div className="flex items-center gap-2 min-w-0">
+        <Link2 size={13} className="flex-none text-subtle" aria-hidden="true" />
+        <span className="truncate">
+          Showing live terminal — transcript for{' '}
+          <span className="font-mono text-ink">{engine}</span> could not be
+          bound automatically.
+        </span>
+      </div>
+      <button
+        type="button"
+        className="inline-flex items-center gap-1 flex-none h-7 px-2.5 rounded-[var(--vela-radius-md)] border border-hairline bg-canvas text-ink text-[12px] font-medium hover:bg-menu-hover"
+        aria-expanded={open}
+        onClick={() => void handleToggle()}
+      >
+        <span>Bind transcript</span>
+        <ChevronDown size={12} aria-hidden="true" />
+      </button>
+
+      {open ? (
+        <div
+          className="absolute right-0 top-[calc(100%+6px)] z-20 w-[380px] max-h-[300px] overflow-y-auto p-1.5 rounded-inner border border-paper-edge bg-paper shadow-popover"
+          role="dialog"
+          aria-label="Bind transcript"
+        >
+          {busy ? (
+            <div className="flex items-center gap-2 px-2.5 py-3 text-muted text-[12px]">
+              <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+              <span>Loading sessions…</span>
+            </div>
+          ) : error ? (
+            <div className="px-2.5 py-2 text-accent-ink text-[12px]">
+              {error}
+            </div>
+          ) : candidates.length === 0 ? (
+            <div className="px-2.5 py-3 text-muted text-[12px]">
+              No recent {engine} sessions found.
+            </div>
+          ) : (
+            candidates.map((item) => (
+              <button
+                key={`${item.sessionId}:${item.path}`}
+                type="button"
+                className="flex flex-col gap-0.5 w-full text-left px-2.5 py-2 rounded-[var(--vela-radius-sm)] hover:bg-menu-hover"
+                onClick={() => void handleSelect(item)}
+              >
+                <div className="flex items-center justify-between gap-2 text-[12px] text-ink font-medium">
+                  <span className="truncate">
+                    {item.title || item.sessionId}
+                  </span>
+                  {item.updatedAtMs ? (
+                    <span className="flex-none font-mono text-[10.5px] text-subtle">
+                      {formatCandidateTime(item.updatedAtMs)}
+                    </span>
+                  ) : null}
+                </div>
+                <span className="font-mono text-[10.5px] text-muted truncate">
+                  {item.sessionId}
+                </span>
+              </button>
+            ))
+          )}
+        </div>
+      ) : null}
+    </div>
+  )
+}

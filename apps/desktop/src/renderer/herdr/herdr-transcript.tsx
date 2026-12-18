@@ -1,10 +1,10 @@
 /**
  * Tier 1 structured transcript UI for `HerdrChatView`:
  * `Conversation` + `MessageView`, clickable `<hc from="...">` sub-agent quote cards,
- * `Load earlier`, `Bind transcript` picker banner, and live `working` status row.
+ * automatic upward-scroll history loading, compact attachment pills, and live `working` status row.
  */
 
-import { ArrowUpRight, ChevronDown, Link2, Loader2 } from 'lucide-react'
+import { ArrowUpRight, Loader2 } from 'lucide-react'
 import {
   type RefObject,
   useCallback,
@@ -29,12 +29,19 @@ import { errorMessage } from '../errors.ts'
 import { StatusShimmer } from '../ui/status-shimmer.tsx'
 import { ThinkingMark } from '../ui/thinking-mark.tsx'
 import { vela } from '../vela.ts'
+import {
+  HerdrAttachmentChips,
+  type HerdrMessageAttachment,
+  parseHerdrMessageAttachments,
+} from './herdr-attachment-chips.tsx'
 import { chatStyles } from './herdr-chat-styles.ts'
 import { mergeHerdrAssistantTurns } from './herdr-turn-merge.ts'
 import { classifyHerdrTerminal, isPureShellTerminal } from './view-helpers.ts'
 
-const BINDABLE_ENGINES = new Set(['claude', 'agy', 'pi', 'codex'])
 const AUTO_BINDABLE_ENGINES = new Set(['claude', 'agy', 'pi', 'codex', 'vela'])
+const AUTO_LOAD_TOP_THRESHOLD_PX = 600
+const LOADING_EARLIER_INDICATOR_DELAY_MS = 120
+const MAX_CONSECUTIVE_EMPTY_AUTOLOADS = 3
 const ASSISTANT_LABELS: Readonly<Record<string, string>> = {
   claude: 'Claude',
   agy: 'Antigravity',
@@ -80,170 +87,12 @@ export function buildPendingTranscriptState(
   }
 }
 
-export type OptimisticUserEntry = {
-  id: string
-  text: string
-  createdAt: string
-  /** ID of the last persisted user message present when queued (`null` if empty). */
-  anchorUserId: string | null
-  /** 1-based ordinal among optimistic sends queued after `anchorUserId`. */
-  expectedAfterAnchor: number
-}
-
-function makeLaunchOptimistic(
-  address: string,
-  text?: string | null,
-): OptimisticUserEntry[] {
-  const trimmed = text?.trim()
-  if (!trimmed) return []
-  return [
-    {
-      id: `pending:launch:${address}`,
-      text: trimmed,
-      createdAt: new Date().toISOString(),
-      anchorUserId: null,
-      expectedAfterAnchor: 1,
-    },
-  ]
-}
-
-function countUserMessagesAfter(
-  userMessages: readonly Message[],
-  anchorUserId: string | null,
-): number {
-  if (anchorUserId === null) return userMessages.length
-  const anchorIdx = userMessages.findIndex((m) => m.id === anchorUserId)
-  if (anchorIdx < 0) return userMessages.length
-  return userMessages.length - 1 - anchorIdx
-}
-
-/** Filters out optimistic user entries once persisted user messages after their tail anchor catch up. */
-export function filterPendingOptimisticEntries(
-  entries: readonly OptimisticUserEntry[],
-  boundMessages: readonly Message[] | undefined,
-): OptimisticUserEntry[] {
-  if (entries.length === 0) return []
-  const userMessages = (boundMessages ?? []).filter((m) => m.role === 'user')
-  return entries.filter(
-    (entry) =>
-      countUserMessagesAfter(userMessages, entry.anchorUserId) <
-      entry.expectedAfterAnchor,
-  )
-}
-
-/** Queues a new optimistic user message anchored to the current tail user message ID. */
-export function enqueueOptimisticEntry(
-  prev: readonly OptimisticUserEntry[],
-  boundMessages: readonly Message[] | undefined,
-  entry: { id: string; text: string; createdAt: string },
-): OptimisticUserEntry[] {
-  const active = filterPendingOptimisticEntries(prev, boundMessages)
-  const userMessages = (boundMessages ?? []).filter((m) => m.role === 'user')
-  const anchorUserId = userMessages.at(-1)?.id ?? null
-  const sameAnchorCount = active.filter(
-    (item) => item.anchorUserId === anchorUserId,
-  ).length
-  return [
-    ...active,
-    {
-      ...entry,
-      anchorUserId,
-      expectedAfterAnchor: sameAnchorCount + 1,
-    },
-  ]
-}
-
-/** Removes a failed optimistic entry and shifts later same-anchor concurrent entries down by 1. */
-export function rollbackOptimisticEntry(
-  prev: readonly OptimisticUserEntry[],
-  id: string,
-): OptimisticUserEntry[] {
-  const idx = prev.findIndex((entry) => entry.id === id)
-  if (idx < 0) return [...prev]
-  const removed = prev[idx]!
-  const out: OptimisticUserEntry[] = []
-  for (let i = 0; i < prev.length; i++) {
-    if (i === idx) continue
-    const item = prev[i]!
-    if (i > idx && item.anchorUserId === removed.anchorUserId) {
-      out.push({
-        ...item,
-        expectedAfterAnchor: Math.max(1, item.expectedAfterAnchor - 1),
-      })
-    } else {
-      out.push(item)
-    }
-  }
-  return out
-}
-
-/** Tracks optimistic launch/sent user messages until the bound transcript catches up. */
-export function useOptimisticHerdrMessages(
-  address: string,
-  boundMessages: readonly Message[] | undefined,
-  initialPendingMessage?: string | null,
-): {
-  messages: Message[]
-  enqueue: (text: string) => string
-  rollback: (id: string) => void
-} {
-  const [entries, setEntries] = useState<OptimisticUserEntry[]>(() =>
-    makeLaunchOptimistic(address, initialPendingMessage),
-  )
-  const [trackedAddress, setTrackedAddress] = useState(address)
-  const seqRef = useRef(0)
-
-  if (trackedAddress !== address) {
-    setTrackedAddress(address)
-    setEntries(makeLaunchOptimistic(address, initialPendingMessage))
-  }
-
-  const boundMessagesRef = useRef(boundMessages)
-  boundMessagesRef.current = boundMessages
-
-  const visible = useMemo(
-    () => filterPendingOptimisticEntries(entries, boundMessages),
-    [entries, boundMessages],
-  )
-  const messages = useMemo<Message[]>(
-    () =>
-      visible.map((entry) => ({
-        id: entry.id,
-        sessionId: address,
-        role: 'user',
-        text: entry.text,
-        createdAt: entry.createdAt,
-      })),
-    [visible, address],
-  )
-
-  useEffect(() => {
-    if (visible.length !== entries.length) {
-      setEntries(visible)
-    }
-  }, [visible, entries.length])
-
-  const enqueue = useCallback(
-    (text: string): string => {
-      const id = `pending:send:${address}:${++seqRef.current}`
-      setEntries((prev) =>
-        enqueueOptimisticEntry(prev, boundMessagesRef.current, {
-          id,
-          text,
-          createdAt: new Date().toISOString(),
-        }),
-      )
-      return id
-    },
-    [address],
-  )
-
-  const rollback = useCallback((id: string) => {
-    setEntries((prev) => rollbackOptimisticEntry(prev, id))
-  }, [])
-
-  return { messages, enqueue, rollback }
-}
+export {
+  enqueueOptimisticEntry,
+  filterPendingOptimisticEntries,
+  rollbackOptimisticEntry,
+  useOptimisticHerdrMessages,
+} from './herdr-optimistic.ts'
 
 export function isBindableHerdrTerminal(terminal: HerdrTerminal): boolean {
   if (isPureShellTerminal(terminal)) return false
@@ -276,6 +125,7 @@ export type HerdrTranscriptController = {
   state: HerdrTranscriptState<Message> | null
   loading: boolean
   loadingEarlier: boolean
+  loadEarlierError: string | null
   loadEarlier: () => Promise<void>
   listCandidates: () => Promise<HerdrTranscriptCandidate[]>
   bind: (sessionId: string, path: string) => Promise<void>
@@ -334,15 +184,6 @@ function formatElapsed(ms: number): string {
   return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`
 }
 
-function formatCandidateTime(updatedAtMs?: number): string {
-  if (!updatedAtMs || !Number.isFinite(updatedAtMs)) return ''
-  const diffSec = Math.max(0, Math.floor((Date.now() - updatedAtMs) / 1000))
-  if (diffSec < 60) return 'just now'
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`
-  if (diffSec < 86_400) return `${Math.floor(diffSec / 3600)}h ago`
-  return `${Math.floor(diffSec / 86_400)}d ago`
-}
-
 /** Subscribe to a Herdr terminal's structured transcript and re-bind on foreground/label changes. */
 export function useHerdrTranscript(
   terminal: HerdrTerminal,
@@ -353,15 +194,22 @@ export function useHerdrTranscript(
   const [state, setState] = useState<HerdrTranscriptState<Message> | null>(null)
   const [loading, setLoading] = useState(shouldLoad)
   const [loadingEarlier, setLoadingEarlier] = useState(false)
+  const [loadEarlierError, setLoadEarlierError] = useState<string | null>(null)
   const [trackedKey, setTrackedKey] = useState(
     `${terminal.address}:${shouldLoad}`,
   )
+  const loadEarlierGenRef = useRef(0)
+  const loadingEarlierRef = useRef(false)
 
   const nextTrackedKey = `${terminal.address}:${shouldLoad}`
   if (trackedKey !== nextTrackedKey) {
     setTrackedKey(nextTrackedKey)
     setState(null)
     setLoading(shouldLoad)
+    setLoadingEarlier(false)
+    setLoadEarlierError(null)
+    loadEarlierGenRef.current += 1
+    loadingEarlierRef.current = false
   }
 
   useEffect(() => {
@@ -417,12 +265,29 @@ export function useHerdrTranscript(
   }, [shouldLoad, terminal.address])
 
   const loadEarlier = useCallback(async () => {
+    if (loadingEarlierRef.current) return
+    const targetAddress = terminal.address
+    const requestGen = ++loadEarlierGenRef.current
+    loadingEarlierRef.current = true
     setLoadingEarlier(true)
+    setLoadEarlierError(null)
     try {
-      const next = await vela.herdr.loadEarlierTranscript(terminal.address)
-      setState(next)
+      const next = await vela.herdr.loadEarlierTranscript(targetAddress)
+      if (loadEarlierGenRef.current !== requestGen) return
+      if (next.error) {
+        setLoadEarlierError(next.error)
+      } else {
+        setState(next)
+      }
+    } catch (cause) {
+      if (loadEarlierGenRef.current === requestGen) {
+        setLoadEarlierError(errorMessage(cause))
+      }
     } finally {
-      setLoadingEarlier(false)
+      if (loadEarlierGenRef.current === requestGen) {
+        loadingEarlierRef.current = false
+        setLoadingEarlier(false)
+      }
     }
   }, [terminal.address])
 
@@ -443,7 +308,15 @@ export function useHerdrTranscript(
     [terminal.address],
   )
 
-  return { state, loading, loadingEarlier, loadEarlier, listCandidates, bind }
+  return {
+    state,
+    loading,
+    loadingEarlier,
+    loadEarlierError,
+    loadEarlier,
+    listCandidates,
+    bind,
+  }
 }
 
 export function HerdrTranscriptBody({
@@ -451,7 +324,9 @@ export function HerdrTranscriptBody({
   title,
   state,
   optimisticMessages,
+  optimisticAttachments,
   loadingEarlier,
+  loadEarlierError = null,
   onLoadEarlier,
   onSelectTerminal,
   conversationRef,
@@ -460,7 +335,9 @@ export function HerdrTranscriptBody({
   title: string
   state: HerdrTranscriptState<Message>
   optimisticMessages?: readonly Message[]
+  optimisticAttachments?: ReadonlyMap<string, readonly HerdrMessageAttachment[]>
   loadingEarlier: boolean
+  loadEarlierError?: string | null
   onLoadEarlier: () => Promise<void>
   onSelectTerminal?: (address: string) => void
   conversationRef?: RefObject<Conversation | null>
@@ -469,6 +346,19 @@ export function HerdrTranscriptBody({
   const activeConversationRef = conversationRef ?? internalConversationRef
   const prevOptimisticCountRef = useRef(optimisticMessages?.length ?? 0)
   const optimisticCount = optimisticMessages?.length ?? 0
+  const [showLoadingEarlier, setShowLoadingEarlier] = useState(false)
+  const [canScroll, setCanScroll] = useState(true)
+  const emptyAutoLoadsRef = useRef(0)
+  const prevLoadingEarlierRef = useRef(loadingEarlier)
+  const prevMessageCountRef = useRef(state.messages.length)
+  const prevTerminalRef = useRef(terminal.address)
+
+  if (prevTerminalRef.current !== terminal.address) {
+    prevTerminalRef.current = terminal.address
+    emptyAutoLoadsRef.current = 0
+    prevLoadingEarlierRef.current = loadingEarlier
+    prevMessageCountRef.current = state.messages.length
+  }
 
   useLayoutEffect(() => {
     const prev = prevOptimisticCountRef.current
@@ -480,6 +370,69 @@ export function HerdrTranscriptBody({
     })
     return () => cancelAnimationFrame(frame)
   }, [optimisticCount, activeConversationRef])
+
+  // Delay the hairline spinner so prefetched cached pages prepend silently with zero flash.
+  useEffect(() => {
+    if (!loadingEarlier) {
+      setShowLoadingEarlier(false)
+      return
+    }
+    const timer = setTimeout(() => {
+      setShowLoadingEarlier(true)
+    }, LOADING_EARLIER_INDICATOR_DELAY_MS)
+    return () => clearTimeout(timer)
+  }, [loadingEarlier])
+
+  const handleScrollNearTop = useCallback(() => {
+    emptyAutoLoadsRef.current = 0
+    if (!state.hasEarlier || loadingEarlier || loadEarlierError) return
+    void onLoadEarlier()
+  }, [state.hasEarlier, loadingEarlier, loadEarlierError, onLoadEarlier])
+
+  const handleManualEarlierFallback = useCallback(() => {
+    emptyAutoLoadsRef.current = 0
+    if (!state.hasEarlier || loadingEarlier) return
+    activeConversationRef.current?.breakFollowForEarlier()
+    void onLoadEarlier()
+  }, [state.hasEarlier, loadingEarlier, activeConversationRef, onLoadEarlier])
+
+  // If a sparse page left the viewport pinned within 600px of the top, keep loading cleanly.
+  useEffect(() => {
+    const wasLoading = prevLoadingEarlierRef.current
+    prevLoadingEarlierRef.current = loadingEarlier
+    if (!wasLoading && loadingEarlier) {
+      prevMessageCountRef.current = state.messages.length
+      return
+    }
+    if (!wasLoading || loadingEarlier) return
+    const grew = state.messages.length > prevMessageCountRef.current
+    prevMessageCountRef.current = state.messages.length
+    if (!state.hasEarlier || loadEarlierError) {
+      emptyAutoLoadsRef.current = 0
+      return
+    }
+    if (grew) {
+      emptyAutoLoadsRef.current = 0
+    } else {
+      emptyAutoLoadsRef.current += 1
+      if (emptyAutoLoadsRef.current >= MAX_CONSECUTIVE_EMPTY_AUTOLOADS) return
+    }
+    const frame = requestAnimationFrame(() => {
+      if (
+        activeConversationRef.current?.isNearTop(AUTO_LOAD_TOP_THRESHOLD_PX)
+      ) {
+        void onLoadEarlier()
+      }
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [
+    loadingEarlier,
+    state.hasEarlier,
+    state.messages.length,
+    loadEarlierError,
+    activeConversationRef,
+    onLoadEarlier,
+  ])
 
   const resolveTarget = (from: string): string =>
     terminal.machine && !from.includes('/')
@@ -511,25 +464,53 @@ export function HerdrTranscriptBody({
       label={`Transcript for ${title}`}
       place={`herdr:${terminal.address}`}
       centered
+      topThresholdPx={AUTO_LOAD_TOP_THRESHOLD_PX}
+      onScrollNearTop={state.hasEarlier ? handleScrollNearTop : undefined}
+      onScrollabilityChange={setCanScroll}
     >
       <div className="flex flex-1 flex-col gap-3 w-full">
-        {state.hasEarlier ? (
-          <div className="flex justify-center pb-1">
+        {state.hasEarlier && loadEarlierError ? (
+          <div
+            className="flex items-center justify-center gap-2 py-1.5 text-[12px] text-accent-ink"
+            role="alert"
+            data-load-earlier-error="true"
+          >
+            <span className="truncate">{loadEarlierError}</span>
             <button
               type="button"
-              disabled={loadingEarlier}
-              className="inline-flex items-center gap-1.5 h-7 px-3 rounded-[var(--vela-radius-pill)] border border-hairline bg-paper text-muted text-[12px] font-medium hover:bg-menu-hover hover:text-ink disabled:opacity-50"
-              onClick={() => void onLoadEarlier()}
+              className="inline-flex flex-none items-center gap-1.5 h-7 px-3 rounded-[var(--vela-radius-pill)] border border-hairline bg-paper text-ink text-[12px] font-medium hover:bg-menu-hover"
+              onClick={handleManualEarlierFallback}
             >
-              {loadingEarlier ? (
-                <Loader2
-                  size={12}
-                  className="animate-spin"
-                  aria-hidden="true"
-                />
-              ) : null}
-              <span>{loadingEarlier ? 'Loading…' : 'Load earlier'}</span>
+              Retry loading earlier
             </button>
+          </div>
+        ) : state.hasEarlier && showLoadingEarlier ? (
+          <div
+            className="flex items-center gap-2.5 py-1.5 text-[11px] text-subtle select-none"
+            role="status"
+            data-loading-earlier="true"
+          >
+            <span className="h-px flex-1 bg-hairline" aria-hidden="true" />
+            <span className="inline-flex flex-none items-center gap-1.5">
+              <Loader2 size={11} className="animate-spin" aria-hidden="true" />
+              <span>Loading earlier…</span>
+            </span>
+            <span className="h-px flex-1 bg-hairline" aria-hidden="true" />
+          </div>
+        ) : state.hasEarlier && !canScroll ? (
+          <div
+            className="flex items-center gap-2.5 py-1 text-[11px] text-subtle select-none"
+            data-earlier-fallback="true"
+          >
+            <span className="h-px flex-1 bg-hairline" aria-hidden="true" />
+            <button
+              type="button"
+              className="flex-none border-0 bg-transparent px-1.5 py-0.5 rounded-[var(--vela-radius-sm)] text-[11px] text-subtle hover:text-ink hover:bg-menu-hover transition-colors duration-micro ease-standard"
+              onClick={handleManualEarlierFallback}
+            >
+              Show earlier messages
+            </button>
+            <span className="h-px flex-1 bg-hairline" aria-hidden="true" />
           </div>
         ) : null}
 
@@ -552,7 +533,11 @@ export function HerdrTranscriptBody({
               message.role === 'user' ? extractHcReports(message.text) : []
             if (hcReports.length > 0 && message.role === 'user') {
               return (
-                <div key={message.id} className="flex flex-col gap-1.5">
+                <div
+                  key={message.id}
+                  data-reading-id={message.id}
+                  className="flex flex-col gap-1.5"
+                >
                   {hcReports.map((report) => (
                     <div
                       key={`${message.id}:hc:${report.from}:${report.body.slice(0, 24)}`}
@@ -587,173 +572,50 @@ export function HerdrTranscriptBody({
               )
             }
             const isPending = optimisticIds.has(message.id)
+            if (message.role === 'user') {
+              const parsed = parseHerdrMessageAttachments(message.text)
+              const extra = optimisticAttachments?.get(message.id)
+              const attachments = extra?.length
+                ? [...parsed.attachments, ...extra]
+                : parsed.attachments
+              if (attachments.length > 0) {
+                return (
+                  <div
+                    key={message.id}
+                    data-reading-id={parsed.text ? undefined : message.id}
+                    data-optimistic={isPending ? 'true' : undefined}
+                    className="flex flex-col items-end gap-1.5 w-full"
+                  >
+                    <HerdrAttachmentChips attachments={attachments} />
+                    {parsed.text ? (
+                      <div className="w-full">
+                        <MessageView
+                          message={{ ...message, text: parsed.text }}
+                          assistantLabel={assistantLabel}
+                          hideActions
+                        />
+                      </div>
+                    ) : null}
+                  </div>
+                )
+              }
+            }
             return (
               <div
                 key={message.id}
-                data-reading-id={message.id}
                 data-optimistic={isPending ? 'true' : undefined}
-                className={isPending ? 'group/pending relative' : undefined}
               >
                 <MessageView
                   message={message}
                   assistantLabel={assistantLabel}
                   hideActions
                 />
-                {isPending ? (
-                  <span
-                    className="pointer-events-none absolute right-1 bottom-2.5 text-[11px] text-subtle select-none transition-opacity duration-150 group-hover/pending:opacity-0"
-                    role="status"
-                  >
-                    Sending…
-                  </span>
-                ) : null}
               </div>
             )
           })
         )}
       </div>
     </Conversation>
-  )
-}
-
-export function HerdrBindBanner({
-  engine,
-  listCandidates,
-  onBind,
-}: {
-  engine: string
-  listCandidates: () => Promise<HerdrTranscriptCandidate[]>
-  onBind: (sessionId: string, path: string) => Promise<void>
-}) {
-  const [open, setOpen] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [candidates, setCandidates] = useState<HerdrTranscriptCandidate[]>([])
-  const [error, setError] = useState<string | null>(null)
-  const wrapRef = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    if (!open) return
-    const onDown = (event: MouseEvent) => {
-      if (
-        wrapRef.current &&
-        event.target instanceof Node &&
-        !wrapRef.current.contains(event.target)
-      ) {
-        setOpen(false)
-      }
-    }
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false)
-    }
-    window.addEventListener('mousedown', onDown)
-    window.addEventListener('keydown', onKey)
-    return () => {
-      window.removeEventListener('mousedown', onDown)
-      window.removeEventListener('keydown', onKey)
-    }
-  }, [open])
-
-  if (!BINDABLE_ENGINES.has(engine)) return null
-
-  const handleToggle = async () => {
-    if (open) {
-      setOpen(false)
-      return
-    }
-    setOpen(true)
-    setBusy(true)
-    setError(null)
-    try {
-      setCandidates(await listCandidates())
-    } catch (cause) {
-      setError(errorMessage(cause))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const handleSelect = async (candidate: HerdrTranscriptCandidate) => {
-    setBusy(true)
-    setError(null)
-    try {
-      await onBind(candidate.sessionId, candidate.path)
-      setOpen(false)
-    } catch (cause) {
-      setError(errorMessage(cause))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <div
-      ref={wrapRef}
-      className="relative flex items-center justify-between gap-3 px-3 py-2 rounded-inner border border-hairline bg-paper text-[12px] text-muted"
-    >
-      <div className="flex items-center gap-2 min-w-0">
-        <Link2 size={13} className="flex-none text-subtle" aria-hidden="true" />
-        <span className="truncate">
-          Showing live terminal — transcript for{' '}
-          <span className="font-mono text-ink">{engine}</span> could not be
-          bound automatically.
-        </span>
-      </div>
-      <button
-        type="button"
-        className="inline-flex items-center gap-1 flex-none h-7 px-2.5 rounded-[var(--vela-radius-md)] border border-hairline bg-canvas text-ink text-[12px] font-medium hover:bg-menu-hover"
-        aria-expanded={open}
-        onClick={() => void handleToggle()}
-      >
-        <span>Bind transcript</span>
-        <ChevronDown size={12} aria-hidden="true" />
-      </button>
-
-      {open ? (
-        <div
-          className="absolute right-0 top-[calc(100%+6px)] z-20 w-[380px] max-h-[300px] overflow-y-auto p-1.5 rounded-inner border border-paper-edge bg-paper shadow-popover"
-          role="dialog"
-          aria-label="Bind transcript"
-        >
-          {busy ? (
-            <div className="flex items-center gap-2 px-2.5 py-3 text-muted text-[12px]">
-              <Loader2 size={13} className="animate-spin" aria-hidden="true" />
-              <span>Loading sessions…</span>
-            </div>
-          ) : error ? (
-            <div className="px-2.5 py-2 text-accent-ink text-[12px]">
-              {error}
-            </div>
-          ) : candidates.length === 0 ? (
-            <div className="px-2.5 py-3 text-muted text-[12px]">
-              No recent {engine} sessions found.
-            </div>
-          ) : (
-            candidates.map((item) => (
-              <button
-                key={`${item.sessionId}:${item.path}`}
-                type="button"
-                className="flex flex-col gap-0.5 w-full text-left px-2.5 py-2 rounded-[var(--vela-radius-sm)] hover:bg-menu-hover"
-                onClick={() => void handleSelect(item)}
-              >
-                <div className="flex items-center justify-between gap-2 text-[12px] text-ink font-medium">
-                  <span className="truncate">
-                    {item.title || item.sessionId}
-                  </span>
-                  {item.updatedAtMs ? (
-                    <span className="flex-none font-mono text-[10.5px] text-subtle">
-                      {formatCandidateTime(item.updatedAtMs)}
-                    </span>
-                  ) : null}
-                </div>
-                <span className="font-mono text-[10.5px] text-muted truncate">
-                  {item.sessionId}
-                </span>
-              </button>
-            ))
-          )}
-        </div>
-      ) : null}
-    </div>
   )
 }
 

@@ -5,6 +5,7 @@ import {
   createRef,
   type ReactNode,
   type SyntheticEvent,
+  type WheelEvent,
 } from 'react'
 import { cn } from '../ui/cn.ts'
 import { velaMotion } from '../ui/motion.ts'
@@ -71,10 +72,12 @@ type Anchor = {
   run?: string
   previous?: Set<string>
   offset: number
+  bottomOffset: number
   block?: {
     element: WeakRef<Element>
     source?: string
     index: number
+    fromEnd: number
     offset: number
   }
 }
@@ -82,6 +85,7 @@ type Place = { top: number; follow: boolean; anchor?: Anchor }
 const places = new Map<string, Place>()
 const jumpDistance = 160
 const followTolerance = 4
+const DEFAULT_TOP_THRESHOLD_PX = 600
 const mutationOptions: MutationObserverInit = {
   childList: true,
   subtree: true,
@@ -93,7 +97,61 @@ type ConversationProps = {
   label: string
   place: string
   centered?: boolean
+  /** Called when the user scrolls up (`follow === false`) within `topThresholdPx` of the top. */
+  onScrollNearTop?: () => void
+  /** Notifies when the scroll container transitions between non-scrollable and scrollable. */
+  onScrollabilityChange?: (scrollable: boolean) => void
+  topThresholdPx?: number
   children: ReactNode
+}
+
+/** Serialize merged source message IDs for `data-reading-ids` cross-page anchor fallback. */
+export function serializeReadingIds(
+  ids: readonly string[] | undefined,
+): string | undefined {
+  return ids && ids.length > 1 ? JSON.stringify(ids) : undefined
+}
+
+function readingIdsContain(raw: string | undefined, id: string): boolean {
+  if (!raw) return false
+  if (raw.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(raw) as unknown
+      return Array.isArray(parsed) && parsed.includes(id)
+    } catch {
+      return false
+    }
+  }
+  return raw.split(' ').includes(id)
+}
+
+function escapeAttrValue(value: string): string {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+    return CSS.escape(value)
+  }
+  return value.replaceAll('\\', '\\\\').replaceAll('"', '\\"')
+}
+
+/**
+ * Resolve a reading anchor row by primary `data-reading-id`, falling back to
+ * `data-reading-ids` when an earlier page prepends steps into a merged assistant turn
+ * (changing its primary id from `step_k` to `step_1`).
+ */
+export function findReadingRow(
+  node: ParentNode,
+  id: string,
+): { row: HTMLElement; matchedByMergedId: boolean } | null {
+  const direct = node.querySelector<HTMLElement>(
+    `[data-reading-id="${escapeAttrValue(id)}"]`,
+  )
+  if (direct) return { row: direct, matchedByMergedId: false }
+  const merged = node.querySelectorAll<HTMLElement>('[data-reading-ids]')
+  for (const el of merged) {
+    if (readingIdsContain(el.dataset.readingIds, id)) {
+      return { row: el, matchedByMergedId: true }
+    }
+  }
+  return null
 }
 
 function distanceFromBottom(node: HTMLElement) {
@@ -133,12 +191,14 @@ function visibleBlock(
   top: number,
   bottom: number,
 ): Anchor['block'] {
-  const hit = firstVisible(row.querySelectorAll(readingBlocks), top, bottom)
+  const blocks = row.querySelectorAll(readingBlocks)
+  const hit = firstVisible(blocks, top, bottom)
   if (!hit) return
   return {
     element: new WeakRef(hit.element),
     source: hit.element.getAttribute('data-source') ?? undefined,
     index: hit.index,
+    fromEnd: Math.max(0, blocks.length - 1 - hit.index),
     offset: hit.rect.top - top,
   }
 }
@@ -161,7 +221,7 @@ function capture(node: HTMLElement): Anchor | undefined {
       ? new Set(
           Array.from(
             node.querySelectorAll<HTMLElement>(
-              `[data-run="${CSS.escape(run)}"][data-reading-id]`,
+              `[data-run="${escapeAttrValue(run)}"][data-reading-id]`,
             ),
             (el) => el.dataset.readingId!,
           ),
@@ -172,17 +232,27 @@ function capture(node: HTMLElement): Anchor | undefined {
     run,
     previous,
     offset: readingTop(row) - top,
+    bottomOffset: row.getBoundingClientRect().bottom - top,
     block: visibleBlock(row, top, bottom),
   }
 }
 
-function readingTarget(row: HTMLElement, anchor: Anchor) {
+function readingTarget(
+  row: HTMLElement,
+  anchor: Anchor,
+  matchedByMergedId: boolean,
+) {
   const block = anchor.block
   if (block) {
     let element = block.element.deref()
     if (!element || !row.contains(element)) {
       const blocks = Array.from(row.querySelectorAll(readingBlocks))
-      if (block.source) {
+      if (matchedByMergedId) {
+        const tailIdx = blocks.length - 1 - block.fromEnd
+        if (tailIdx >= 0 && tailIdx < blocks.length) {
+          block.index = tailIdx
+        }
+      } else if (block.source) {
         const matches = blocks.filter(
           (el) => el.getAttribute('data-source') === block.source,
         )
@@ -192,6 +262,9 @@ function readingTarget(row: HTMLElement, anchor: Anchor) {
       if (element) block.element = new WeakRef(element)
     }
     if (element) return element.getBoundingClientRect().top - block.offset
+  }
+  if (matchedByMergedId) {
+    return row.getBoundingClientRect().bottom - anchor.bottomOffset
   }
   return readingTop(row) - anchor.offset
 }
@@ -216,9 +289,11 @@ export class Conversation extends Component<
   private lastHeight = -1
   private lastClient = -1
   private lastFade = -1
+  private lastScrollable?: boolean
 
   componentDidMount() {
     const node = this.box.current!
+    node.addEventListener('keydown', this.onKeyDown)
     const observer = new ResizeObserver(() => this.restore(true))
     this.observer = observer
     observer.observe(node)
@@ -241,6 +316,7 @@ export class Conversation extends Component<
   }
 
   componentWillUnmount() {
+    this.box.current?.removeEventListener('keydown', this.onKeyDown)
     this.children?.disconnect()
     this.observer?.disconnect()
     this.streaming = undefined
@@ -301,6 +377,7 @@ export class Conversation extends Component<
   private open() {
     this.place = places.get(this.props.place) ?? { top: 0, follow: true }
     places.set(this.props.place, this.place)
+    this.lastScrollable = undefined
     this.box.current!.scrollTop = this.place.top
     this.restore(true)
   }
@@ -326,24 +403,24 @@ export class Conversation extends Component<
     if (follow) {
       if (targetTop - scrollTop > 0.5) node.scrollTop = scrollHeight
     } else if (anchor) {
-      const row = anchor.id
-        ? node.querySelector<HTMLElement>(
-            `[data-reading-id="${CSS.escape(anchor.id)}"]`,
-          )
-        : anchor.run
+      const found = anchor.id ? findReadingRow(node, anchor.id) : null
+      const matchedByMergedId = found?.matchedByMergedId ?? false
+      const row =
+        found?.row ??
+        (!anchor.id && anchor.run
           ? Array.from(
               node.querySelectorAll<HTMLElement>(
-                `[data-run="${CSS.escape(anchor.run)}"]`,
+                `[data-run="${escapeAttrValue(anchor.run)}"]`,
               ),
             ).find(
               (r) =>
                 !r.dataset.readingId ||
                 !anchor.previous?.has(r.dataset.readingId),
             )
-          : null
+          : null)
       if (row) {
-        const drift =
-          readingTarget(row, anchor) - node.getBoundingClientRect().top
+        const nodeTop = node.getBoundingClientRect().top
+        const drift = readingTarget(row, anchor, matchedByMergedId) - nodeTop
         if (Math.abs(drift) > 0.5) {
           node.scrollTop += drift
           // Earlier indexed text may have added paragraphs before this one.
@@ -351,12 +428,17 @@ export class Conversation extends Component<
           const block = anchor.block
           const element = block?.element.deref()
           if (block && element && row.contains(element)) {
-            block.index = Array.from(
-              row.querySelectorAll(readingBlocks),
-            ).indexOf(element)
+            const blocks = Array.from(row.querySelectorAll(readingBlocks))
+            block.index = blocks.indexOf(element)
+            block.fromEnd = Math.max(0, blocks.length - 1 - block.index)
           }
         }
         if (row.dataset.readingId) anchor.id = row.dataset.readingId
+        if (matchedByMergedId) {
+          const nextTop = node.getBoundingClientRect().top
+          anchor.offset = readingTop(row) - nextTop
+          anchor.bottomOffset = row.getBoundingClientRect().bottom - nextTop
+        }
       }
     }
     this.place.top = node.scrollTop
@@ -372,6 +454,11 @@ export class Conversation extends Component<
     }
     const showJump = distanceFromBottom(node) > jumpDistance
     if (this.state.showJump !== showJump) this.setState({ showJump })
+    const scrollable = node.scrollHeight > node.clientHeight + followTolerance
+    if (this.lastScrollable !== scrollable) {
+      this.lastScrollable = scrollable
+      this.props.onScrollabilityChange?.(scrollable)
+    }
   }
 
   private readScroll() {
@@ -390,6 +477,49 @@ export class Conversation extends Component<
   private onScroll = () => {
     this.readScroll()
     this.updateJump()
+    const node = this.box.current
+    if (
+      node &&
+      !this.place.follow &&
+      this.props.onScrollNearTop &&
+      node.scrollTop <= (this.props.topThresholdPx ?? DEFAULT_TOP_THRESHOLD_PX)
+    ) {
+      this.props.onScrollNearTop()
+    }
+  }
+
+  private triggerNonScrollableEarlier = () => {
+    const node = this.box.current
+    if (!node || !this.props.onScrollNearTop) return
+    const nonScrollable =
+      node.scrollHeight <= node.clientHeight + followTolerance
+    if (nonScrollable && node.scrollTop <= followTolerance) {
+      this.breakFollowForEarlier()
+      this.props.onScrollNearTop()
+    }
+  }
+
+  private onWheel = (event: WheelEvent<HTMLElement>) => {
+    if (event.deltaY < 0) this.triggerNonScrollableEarlier()
+  }
+
+  private onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === 'PageUp' || event.key === 'Home') {
+      this.triggerNonScrollableEarlier()
+    }
+  }
+
+  breakFollowForEarlier = () => {
+    const node = this.box.current
+    if (!node) return
+    this.place.follow = false
+    this.place.anchor = capture(node)
+  }
+
+  isNearTop = (thresholdPx = DEFAULT_TOP_THRESHOLD_PX): boolean => {
+    const node = this.box.current
+    if (!node || this.place.follow) return false
+    return node.scrollTop <= thresholdPx
   }
 
   jumpToBottom = () => {
@@ -407,6 +537,7 @@ export class Conversation extends Component<
           className={cn(styles.conversation, centered && styles.centered)}
           aria-label={label}
           onScroll={this.onScroll}
+          onWheel={this.onWheel}
           onLoadCapture={this.onLoad}
         >
           <ImageViewerScope

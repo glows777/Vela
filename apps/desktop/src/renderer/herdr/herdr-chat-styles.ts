@@ -60,7 +60,6 @@ export const chatStyles = {
     'inline-flex items-center gap-1.5 min-w-0 max-w-[260px] px-2 h-6 text-subtle font-mono text-[11px] select-none',
   attachBtn:
     'grid place-items-center size-7 p-0 border-0 rounded-[var(--vela-radius-md)] bg-transparent text-muted hover:bg-menu-hover hover:text-ink',
-  pendingRow: 'flex items-center gap-1.5 px-2 text-muted text-[11px]',
   noticeRow: 'px-2 text-accent-ink text-[length:var(--vela-text-xs)]',
   drawer:
     'relative flex flex-none flex-col min-h-0 border-l border-l-line bg-paper text-ink',

@@ -19,6 +19,16 @@ import type {
   SessionBinding,
   TranscriptIO,
 } from './parsers/types.ts'
+import { isMissingTranscriptError } from './transcript-tail.ts'
+
+const VELA_RPC_PAGE_LIMIT = 80
+
+export type VelaMessagesFetcher = (input: {
+  sessionId: string
+  before?: string
+  recent?: boolean
+  limit?: number
+}) => Promise<{ messages: Message[]; prevCursor?: string }>
 
 export type WatchEntry = {
   address: string
@@ -28,6 +38,8 @@ export type WatchEntry = {
   debounceTimer?: ReturnType<typeof setTimeout>
   remoteTimer?: ReturnType<typeof setTimeout>
   pendingTimer?: ReturnType<typeof setTimeout>
+  prefetchTimer?: ReturnType<typeof setTimeout>
+  prefetchReader?: unknown
   nudgeTimers?: ReturnType<typeof setTimeout>[]
   lastRemoteFetchMs: number
   lastTurn: number
@@ -113,9 +125,7 @@ export function toBindingTerminal(terminal: HerdrTerminal): BindingTerminal {
   }
 }
 
-export function toPublicBinding(
-  binding: SessionBinding,
-): HerdrTranscriptBinding {
+function toPublicBinding(binding: SessionBinding): HerdrTranscriptBinding {
   if (binding.kind === 'file') {
     return {
       kind: 'file',
@@ -158,7 +168,7 @@ export function terminalBindingSignature(terminal: HerdrTerminal): string {
   ])
 }
 
-export function pickTranscriptMeta(source?: {
+function pickTranscriptMeta(source?: {
   model?: string
   effort?: string
   permissionMode?: string
@@ -238,7 +248,7 @@ export function createClientIO(
   }
 }
 
-export function clearWatchTimers(entry: WatchEntry): void {
+function clearWatchTimers(entry: WatchEntry): void {
   if (entry.debounceTimer) {
     clearTimeout(entry.debounceTimer)
     entry.debounceTimer = undefined
@@ -251,10 +261,144 @@ export function clearWatchTimers(entry: WatchEntry): void {
     clearTimeout(entry.pendingTimer)
     entry.pendingTimer = undefined
   }
+  if (entry.prefetchTimer) {
+    clearTimeout(entry.prefetchTimer)
+    entry.prefetchTimer = undefined
+  }
+  entry.prefetchReader = undefined
   if (entry.nudgeTimers?.length) {
     for (const timer of entry.nudgeTimers) clearTimeout(timer)
     entry.nudgeTimers = undefined
   }
+}
+
+export function closeWatchEntry(entry: WatchEntry): void {
+  clearWatchTimers(entry)
+  entry.watcher?.close()
+}
+
+export function parsedToTranscriptState(
+  address: string,
+  binding: SessionBinding,
+  parsed: {
+    messages: Message[]
+    model?: string
+    effort?: string
+    permissionMode?: string
+    contextUsage?: HerdrContextUsage
+    hasEarlier: boolean
+    totalLines: number
+  },
+): HerdrTranscriptState<Message> {
+  return {
+    terminal: address,
+    binding: toPublicBinding(binding),
+    messages: parsed.messages,
+    ...pickTranscriptMeta(parsed),
+    hasEarlier: parsed.hasEarlier,
+    totalLines: parsed.totalLines,
+  }
+}
+
+export function invalidateCachedPrefetches(
+  entries: Iterable<{ reader?: { invalidatePrefetch(): void } }>,
+): void {
+  for (const entry of entries) {
+    entry.reader?.invalidatePrefetch()
+  }
+}
+
+export async function loadVelaRpcState(input: {
+  address: string
+  binding: Extract<SessionBinding, { kind: 'vela-rpc' }>
+  fetchVelaMessages?: VelaMessagesFetcher
+  cachedState?: HerdrTranscriptState<Message>
+}): Promise<{
+  state: HerdrTranscriptState<Message>
+  prevCursor?: string
+}> {
+  const { address, binding, fetchVelaMessages, cachedState } = input
+  if (!fetchVelaMessages) {
+    return {
+      state: emptyBindingState(address, binding, 'Vela daemon is unavailable'),
+    }
+  }
+  try {
+    const page = await fetchVelaMessages({
+      sessionId: binding.sessionId,
+      recent: true,
+      limit: VELA_RPC_PAGE_LIMIT,
+    })
+    return {
+      state: {
+        terminal: address,
+        binding: toPublicBinding(binding),
+        messages: page.messages,
+        hasEarlier: Boolean(page.prevCursor),
+        totalLines: page.messages.length,
+      },
+      prevCursor: page.prevCursor,
+    }
+  } catch (error) {
+    if (isMissingTranscriptError(error) && !cachedState?.messages.length) {
+      return { state: emptyBindingState(address, binding) }
+    }
+    return {
+      state: failedBindingState(address, binding, cachedState, error),
+    }
+  }
+}
+
+export async function loadVelaRpcEarlierState(input: {
+  address: string
+  binding: Extract<SessionBinding, { kind: 'vela-rpc' }>
+  prevCursor: string
+  currentMessages: readonly Message[]
+  fetchVelaMessages: VelaMessagesFetcher
+}): Promise<{
+  state: HerdrTranscriptState<Message>
+  prevCursor?: string
+}> {
+  const { address, binding, prevCursor, currentMessages, fetchVelaMessages } =
+    input
+  const page = await fetchVelaMessages({
+    sessionId: binding.sessionId,
+    before: prevCursor,
+    limit: VELA_RPC_PAGE_LIMIT,
+  })
+  const existingIds = new Set(currentMessages.map((m) => m.id))
+  const older = page.messages.filter((m) => !existingIds.has(m.id))
+  const merged = [...older, ...currentMessages]
+  return {
+    state: {
+      terminal: address,
+      binding: toPublicBinding(binding),
+      messages: merged,
+      hasEarlier: Boolean(page.prevCursor),
+      totalLines: merged.length,
+    },
+    prevCursor: page.prevCursor,
+  }
+}
+
+export function scheduleEarlierPrefetchTimer(
+  entry: WatchEntry,
+  reader: unknown,
+  delayMs: number,
+  onPrefetch: () => void,
+): void {
+  if (entry.prefetchTimer) {
+    if (entry.prefetchReader === reader && delayMs > 0) return
+    clearTimeout(entry.prefetchTimer)
+    entry.prefetchTimer = undefined
+    entry.prefetchReader = undefined
+  }
+  entry.prefetchReader = reader
+  entry.prefetchTimer = setTimeout(() => {
+    entry.prefetchTimer = undefined
+    entry.prefetchReader = undefined
+    onPrefetch()
+  }, delayMs)
 }
 
 export function scheduleSendNudgeTimers(

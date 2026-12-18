@@ -175,7 +175,9 @@ function mergeAssistantSpan(span: readonly Message[]): DisplayMessage {
     ...base
   } = first
 
-  // Keeps first.id so live-appended steps never remount TurnRollup; prepending via Load earlier may shift a page-split turn's anchor.
+  // Keeps first.id so live-appended steps never remount TurnRollup; `mergedMessageIds`
+  // is emitted as `data-reading-ids` so `Conversation.restore()` keeps reading anchors
+  // stable when an earlier page prepends steps into a page-split assistant turn.
   return {
     ...base,
     createdAt,

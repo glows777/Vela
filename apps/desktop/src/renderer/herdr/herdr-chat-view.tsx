@@ -29,6 +29,8 @@ import { cn } from '../ui/cn.ts'
 import { ThinkingMark } from '../ui/thinking-mark.tsx'
 import { vela } from '../vela.ts'
 import { HerdrApprovalCard } from './herdr-approval.tsx'
+import { isImageAttachmentName } from './herdr-attachment-chips.tsx'
+import { HerdrBindBanner } from './herdr-bind-banner.tsx'
 import { HerdrChatDrawer } from './herdr-chat-drawer.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 import { HerdrContextRing } from './herdr-context-ring.tsx'
@@ -56,7 +58,6 @@ import { herdrTabPanesForTerminal } from './herdr-tab-panes.ts'
 import { HerdrTopbar } from './herdr-topbar.tsx'
 import {
   buildPendingTranscriptState,
-  HerdrBindBanner,
   HerdrLiveStatusRow,
   HerdrTranscriptBody,
   herdrAssistantLabel,
@@ -81,8 +82,6 @@ import {
 } from './view-helpers.ts'
 
 export type { HerdrDrawerTab }
-
-const WAITING_FOR_IDLE_DELAY_MS = 1500
 
 function isWindowFocused(): boolean {
   return (
@@ -214,7 +213,6 @@ export function HerdrChatView({
     initialDrawer === 'terminal',
   )
   const [pendingSendCount, setPendingSendCount] = useState(0)
-  const [showWaitingForIdle, setShowWaitingForIdle] = useState(false)
   const [renameOpen, setRenameOpen] = useState(false)
   const [notice, setNotice] = useState<string | null>(initialNotice)
   const [composerFocusSignal, setComposerFocusSignal] = useState(0)
@@ -226,7 +224,6 @@ export function HerdrChatView({
     setTerminalDrawerAutoFocus(initialDrawer === 'terminal')
     setNotice(initialNotice)
     setPendingSendCount(0)
-    setShowWaitingForIdle(false)
     setRenameOpen(false)
   }
 
@@ -242,18 +239,6 @@ export function HerdrChatView({
   const autoFocusedAddressRef = useRef<string>('')
   const activeAddressRef = useRef(terminal.address)
   activeAddressRef.current = terminal.address
-
-  // Delay `Waiting for idle…` dock hint so fast sends have zero layout shift.
-  useEffect(() => {
-    if (pendingSendCount === 0) {
-      setShowWaitingForIdle(false)
-      return
-    }
-    const timer = setTimeout(() => {
-      setShowWaitingForIdle(true)
-    }, WAITING_FOR_IDLE_DELAY_MS)
-    return () => clearTimeout(timer)
-  }, [pendingSendCount])
 
   const effectiveDrawer: HerdrDrawerTab | null =
     drawer === 'terminal' && !isGuiChat && !awaitingTranscript && !startupState
@@ -372,16 +357,21 @@ export function HerdrChatView({
       }
 
       const body = text.trim()
-      const attachmentNames = (attachments ?? []).map((item) =>
-        sanitizePutFilename(item.name),
-      )
-      const previewText = joinMessageLines(body, attachmentNames)
-      if (!previewText) return false
+      const optimisticAttachments = (attachments ?? []).map((item) => {
+        const name = sanitizePutFilename(item.name)
+        return {
+          name,
+          isImage: item.isImage || isImageAttachmentName(name),
+        }
+      })
+      if (!body && optimisticAttachments.length === 0) return false
       const isTuiCommand =
-        attachmentNames.length === 0 && commands.isTuiCommand(body)
+        optimisticAttachments.length === 0 && commands.isTuiCommand(body)
 
       // Enqueue optimistic bubble & snap to bottom IMMEDIATELY before awaiting `put` uploads or `send`.
-      const optId = isTuiCommand ? null : optimistic.enqueue(previewText)
+      const optId = isTuiCommand
+        ? null
+        : optimistic.enqueue(body, optimisticAttachments)
       if (optId) conversationRef.current?.jumpToBottom()
       setPendingSendCount((count) => count + 1)
 
@@ -607,7 +597,9 @@ export function HerdrChatView({
                     title={title}
                     state={effectiveTranscript}
                     optimisticMessages={optimistic.messages}
+                    optimisticAttachments={optimistic.attachmentsById}
                     loadingEarlier={autoTranscript.loadingEarlier}
+                    loadEarlierError={autoTranscript.loadEarlierError}
                     onLoadEarlier={autoTranscript.loadEarlier}
                     onSelectTerminal={onSelectTerminal}
                     conversationRef={conversationRef}
@@ -640,11 +632,6 @@ export function HerdrChatView({
             {isGuiChat ? (
               <div className={styles.composerDock}>
                 <div className={styles.composerInner}>
-                  {showWaitingForIdle ? (
-                    <div className={styles.pendingRow} role="status">
-                      Waiting for idle…
-                    </div>
-                  ) : null}
                   {notice ? (
                     <div className={styles.noticeRow} role="alert">
                       {notice}
