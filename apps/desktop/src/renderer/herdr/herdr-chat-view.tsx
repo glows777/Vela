@@ -35,6 +35,7 @@ import {
   HerdrEmptyStageHero,
   HerdrEmptyStarterPills,
 } from './herdr-empty-stage.tsx'
+import { HerdrModelControl } from './herdr-model-picker.tsx'
 import {
   appendSideChatQuote,
   HERDR_SIDE_CHAT_SLASH_COMMANDS,
@@ -652,22 +653,35 @@ export function HerdrChatView({
                             onFocus={() => setComposerFocusSignal((n) => n + 1)}
                           />
                         ) : null}
-                        <span
-                          className={styles.engineBadge}
-                          title={engineLabel}
-                        >
-                          <AgentIcon
-                            engine={detectedEngine}
-                            size={compactModelText ? 13 : 14}
-                          />
-                          {compactModelText ? (
-                            <span className="truncate">{compactModelText}</span>
-                          ) : (
-                            <span className="sr-only">
-                              {detectedEngineName}
+                        <HerdrModelControl
+                          terminal={terminal}
+                          transcriptModel={boundTranscript?.model}
+                          transcriptEffort={boundTranscript?.effort}
+                          transcriptMode={boundTranscript?.permissionMode}
+                          fallbackLabel={engineLabel}
+                          fallbackClassName={styles.engineBadge}
+                          onOpenTerminal={openInteractiveTerminalDrawer}
+                          fallback={
+                            <span
+                              className={styles.engineBadge}
+                              title={engineLabel}
+                            >
+                              <AgentIcon
+                                engine={detectedEngine}
+                                size={compactModelText ? 13 : 14}
+                              />
+                              {compactModelText ? (
+                                <span className="truncate">
+                                  {compactModelText}
+                                </span>
+                              ) : (
+                                <span className="sr-only">
+                                  {detectedEngineName}
+                                </span>
+                              )}
                             </span>
-                          )}
-                        </span>
+                          }
+                        />
                       </>
                     )}
                   />

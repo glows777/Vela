@@ -4,7 +4,7 @@
 
 ### Added
 
-- Added backend catalog discovery, terminal screen parsers, write-gated control service, IPC bridge (`getModelControl` / `applyModelChange`), and transcript `effort` / `permissionMode` metadata extraction for native GUI Model, Reasoning Effort, and Mode switching on live Herdr agents (`claude`, `agy`, `pi`, and `codex`).
+- Added native GUI **Model**, **Reasoning Effort**, and **Mode** switching in the Herdr Composer toolbar for live agents (`claude`, `agy`, and `pi` live model/effort/mode switching; `codex` `terminal_only` Model/Effort guidance with live `Default ↔ Plan` mode switching), reusing Vela's searchable model popover, `<ThinkingSlider>`, `<MacSegmented>`, and drop-up mode picker with `Persists as default` transparency, `Switch in Terminal` fallback, write-gated backend execution, and transcript `effort` / `permissionMode` sync.
 
 ## [0.14.3] - 2026-12-18
 
