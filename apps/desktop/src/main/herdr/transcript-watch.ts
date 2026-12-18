@@ -18,6 +18,7 @@ import {
   detectTerminalEngine,
   isTranscriptEngine,
   isValidSessionId,
+  isValidVelaSessionId,
   readLocalFileNoFollow,
 } from './parsers/normalize.ts'
 import type {
@@ -26,17 +27,15 @@ import type {
   SessionBinding,
   TranscriptIO,
 } from './parsers/types.ts'
-import type { TranscriptTailReader } from './transcript-tail.ts'
-import { isMissingTranscriptError } from './transcript-tail.ts'
-
-const VELA_RPC_PAGE_LIMIT = 80
-
-export type VelaMessagesFetcher = (input: {
-  sessionId: string
-  before?: string
-  recent?: boolean
-  limit?: number
-}) => Promise<{ messages: Message[]; prevCursor?: string }>
+import {
+  createTranscriptTailReader,
+  type TranscriptTailReader,
+} from './transcript-tail.ts'
+import {
+  loadVelaRpcEarlierState,
+  type RemoteVelaToolRow,
+  type VelaMessagesFetcher,
+} from './vela-remote.ts'
 
 export type WatchEntry = {
   address: string
@@ -285,7 +284,7 @@ export function closeWatchEntry(entry: WatchEntry): void {
   entry.watcher?.close()
 }
 
-export function parsedToTranscriptState(
+function parsedToTranscriptState(
   address: string,
   binding: SessionBinding,
   parsed: {
@@ -316,76 +315,166 @@ export function invalidateCachedPrefetches(
   }
 }
 
-export async function loadVelaRpcState(input: {
+export async function loadFileTranscriptState(input: {
   address: string
-  binding: Extract<SessionBinding, { kind: 'vela-rpc' }>
-  fetchVelaMessages?: VelaMessagesFetcher
+  terminal: HerdrTerminal
+  binding: Extract<SessionBinding, { kind: 'file' }>
+  cachedReader?: TranscriptTailReader
   cachedState?: HerdrTranscriptState<Message>
+  io: TranscriptIO
+  pageSize?: number
 }): Promise<{
   state: HerdrTranscriptState<Message>
-  prevCursor?: string
+  reader: TranscriptTailReader
 }> {
-  const { address, binding, fetchVelaMessages, cachedState } = input
-  if (!fetchVelaMessages) {
-    return {
-      state: emptyBindingState(address, binding, 'Vela daemon is unavailable'),
-    }
-  }
-  try {
-    const page = await fetchVelaMessages({
-      sessionId: binding.sessionId,
-      recent: true,
-      limit: VELA_RPC_PAGE_LIMIT,
+  const reader =
+    input.cachedReader ??
+    createTranscriptTailReader({
+      binding: input.binding,
+      on: input.terminal.machine,
+      io: input.io,
+      ...(input.pageSize ? { pageSize: input.pageSize } : {}),
     })
+  try {
+    const parsed = input.cachedReader
+      ? await reader.tail()
+      : await reader.open()
     return {
-      state: {
-        terminal: address,
-        binding: toPublicBinding(binding),
-        messages: page.messages,
-        hasEarlier: Boolean(page.prevCursor),
-        totalLines: page.messages.length,
-      },
-      prevCursor: page.prevCursor,
+      state: parsedToTranscriptState(input.address, input.binding, parsed),
+      reader,
     }
   } catch (error) {
-    if (isMissingTranscriptError(error) && !cachedState?.messages.length) {
-      return { state: emptyBindingState(address, binding) }
-    }
     return {
-      state: failedBindingState(address, binding, cachedState, error),
+      state: failedBindingState(
+        input.address,
+        input.binding,
+        input.cachedState,
+        error,
+      ),
+      reader,
     }
   }
 }
 
-async function loadVelaRpcEarlierState(input: {
-  address: string
-  binding: Extract<SessionBinding, { kind: 'vela-rpc' }>
-  prevCursor: string
-  currentMessages: readonly Message[]
-  fetchVelaMessages: VelaMessagesFetcher
-}): Promise<{
+export function syncWatchedEntry(input: {
+  watched: Map<string, WatchEntry>
+  terminal: HerdrTerminal
+  binding: SessionBinding
   state: HerdrTranscriptState<Message>
-  prevCursor?: string
-}> {
-  const { address, binding, prevCursor, currentMessages, fetchVelaMessages } =
-    input
-  const page = await fetchVelaMessages({
-    sessionId: binding.sessionId,
-    before: prevCursor,
-    limit: VELA_RPC_PAGE_LIMIT,
+  isLocal: boolean
+  pendingPollMs: number
+  onLocalChange: () => void
+  onPoll: () => void
+}): void {
+  const entry = upsertWatchEntry(input.watched, input.terminal)
+  const desiredPath =
+    input.binding.kind === 'file' && input.isLocal
+      ? input.binding.path
+      : undefined
+  syncLocalWatcher(entry, desiredPath, input.onLocalChange)
+  const shouldPoll = needsStartupPoll({
+    terminal: input.terminal,
+    binding: input.binding,
+    state: input.state,
+    entry,
+    isLocal: input.isLocal,
   })
-  const existingIds = new Set(currentMessages.map((m) => m.id))
-  const older = page.messages.filter((m) => !existingIds.has(m.id))
-  const merged = [...older, ...currentMessages]
-  return {
-    state: {
-      terminal: address,
-      binding: toPublicBinding(binding),
-      messages: merged,
-      hasEarlier: Boolean(page.prevCursor),
-      totalLines: merged.length,
-    },
-    prevCursor: page.prevCursor,
+  syncPendingPollTimer(entry, shouldPoll, input.pendingPollMs, input.onPoll)
+}
+
+function upsertWatchEntry(
+  watched: Map<string, WatchEntry>,
+  terminal: HerdrTerminal,
+): WatchEntry {
+  const sig = terminalBindingSignature(terminal)
+  const existing = watched.get(terminal.address)
+  if (existing) {
+    existing.lastTurn = terminal.turn
+    existing.lastBindingSig = sig
+    return existing
+  }
+  const created: WatchEntry = {
+    address: terminal.address,
+    watchingFile: false,
+    lastRemoteFetchMs: Date.now(),
+    lastTurn: terminal.turn,
+    lastBindingSig: sig,
+  }
+  watched.set(terminal.address, created)
+  return created
+}
+
+function syncPendingPollTimer(
+  entry: WatchEntry,
+  shouldPoll: boolean,
+  delayMs: number,
+  onPoll: () => void,
+): void {
+  if (shouldPoll) {
+    if (!entry.pendingTimer) {
+      entry.pendingTimer = setTimeout(() => {
+        entry.pendingTimer = undefined
+        onPoll()
+      }, delayMs)
+    }
+    return
+  }
+  if (entry.pendingTimer) {
+    clearTimeout(entry.pendingTimer)
+    entry.pendingTimer = undefined
+  }
+}
+
+export function isReusableTranscriptCache(
+  terminal: HerdrTerminal | undefined,
+  cached:
+    | {
+        binding: SessionBinding
+        bindingSig: string
+        manualKey: string | null
+        state: HerdrTranscriptState<Message>
+      }
+    | undefined,
+  manual: ManualBinding | undefined,
+): boolean {
+  return Boolean(
+    terminal &&
+      cached &&
+      cached.binding.kind !== 'unbound' &&
+      cached.binding.kind !== 'pending' &&
+      !cached.state.error &&
+      cached.bindingSig === terminalBindingSignature(terminal) &&
+      cached.manualKey === manualBindingKeyOf(manual),
+  )
+}
+
+export function scheduleDebouncedRefresh(
+  entry: WatchEntry,
+  delayMs: number,
+  onRefresh: () => void,
+): void {
+  if (entry.debounceTimer) clearTimeout(entry.debounceTimer)
+  entry.debounceTimer = setTimeout(() => {
+    entry.debounceTimer = undefined
+    onRefresh()
+  }, delayMs)
+}
+
+export function scheduleThrottledRemoteRefresh(
+  entry: WatchEntry,
+  throttleMs: number,
+  onRefresh: () => void,
+): void {
+  const elapsed = Date.now() - entry.lastRemoteFetchMs
+  if (elapsed >= throttleMs) {
+    entry.lastRemoteFetchMs = Date.now()
+    onRefresh()
+  } else if (!entry.remoteTimer) {
+    entry.remoteTimer = setTimeout(() => {
+      entry.remoteTimer = undefined
+      entry.lastRemoteFetchMs = Date.now()
+      onRefresh()
+    }, throttleMs - elapsed)
   }
 }
 
@@ -443,7 +532,7 @@ export function scheduleSendNudgeTimers(
  * When `desiredPath` does not exist yet, watches its parent directory if present
  * and leaves `watchingFile = false` so the next refresh upgrades to the file itself.
  */
-export function syncLocalWatcher(
+function syncLocalWatcher(
   entry: WatchEntry,
   desiredPath: string | undefined,
   onLocalChange: () => void,
@@ -501,7 +590,7 @@ export function syncLocalWatcher(
 }
 
 /** True while an actively viewed terminal still awaits its initial transcript file or first message. */
-export function needsStartupPoll(input: {
+function needsStartupPoll(input: {
   terminal: HerdrTerminal
   binding: SessionBinding
   state: HerdrTranscriptState<Message>
@@ -576,25 +665,6 @@ export function touchTranscriptCache<
   }
 }
 
-/** Schedules throttled remote/fallback transcript polling while a watched terminal is `working`. */
-export function scheduleThrottledRemoteRefresh(
-  entry: WatchEntry,
-  throttleMs: number,
-  onRefresh: () => void,
-): void {
-  const elapsed = Date.now() - entry.lastRemoteFetchMs
-  if (elapsed >= throttleMs) {
-    entry.lastRemoteFetchMs = Date.now()
-    onRefresh()
-  } else if (!entry.remoteTimer) {
-    entry.remoteTimer = setTimeout(() => {
-      entry.remoteTimer = undefined
-      entry.lastRemoteFetchMs = Date.now()
-      onRefresh()
-    }, throttleMs - elapsed)
-  }
-}
-
 /** Validates and builds a manual transcript binding under the engine's allowed root. */
 export function validateManualBinding(input: {
   address: string
@@ -606,8 +676,17 @@ export function validateManualBinding(input: {
   const { address, terminal, sessionId, path, io } = input
   if (!terminal) throw new Error(`Herdr terminal not found: ${address}`)
   const engine = detectTerminalEngine(toBindingTerminal(terminal))
-  if (!isTranscriptEngine(engine)) {
+  if (engine !== 'vela' && !isTranscriptEngine(engine)) {
     throw new Error(`Cannot bind transcript for engine: ${engine}`)
+  }
+  if (engine === 'vela') {
+    if (!isValidVelaSessionId(sessionId)) {
+      throw new TypeError(`Invalid transcript sessionId: ${sessionId}`)
+    }
+    if (path && path !== sessionId) {
+      throw new TypeError(`Invalid transcript path for vela: ${path}`)
+    }
+    return { engine: 'vela', sessionId }
   }
   if (!isValidSessionId(sessionId)) {
     throw new TypeError(`Invalid transcript sessionId: ${sessionId}`)
@@ -622,23 +701,30 @@ export function validateManualBinding(input: {
 /** Loads an older page for a cached `file` or `vela-rpc` transcript binding. */
 export async function loadEarlierCachedPage(input: {
   address: string
+  terminal?: HerdrTerminal
   binding: SessionBinding
   reader?: TranscriptTailReader
   prevCursor?: string
+  pendingRemoteToolRows?: readonly RemoteVelaToolRow[]
   currentState: HerdrTranscriptState<Message>
+  io: TranscriptIO
   fetchVelaMessages?: VelaMessagesFetcher
 }): Promise<{
   kind: 'file' | 'vela-rpc' | 'none'
   state: HerdrTranscriptState<Message>
   prevCursor?: string
+  pendingRemoteToolRows?: RemoteVelaToolRow[]
   failed?: boolean
 }> {
   const {
     address,
+    terminal,
     binding,
     reader,
     prevCursor,
+    pendingRemoteToolRows,
     currentState,
+    io,
     fetchVelaMessages,
   } = input
   if (binding.kind === 'file' && reader) {
@@ -660,18 +746,34 @@ export async function loadEarlierCachedPage(input: {
       }
     }
   }
-  if (binding.kind === 'vela-rpc' && fetchVelaMessages && prevCursor) {
-    const loaded = await loadVelaRpcEarlierState({
-      address,
-      binding,
-      prevCursor,
-      currentMessages: currentState.messages,
-      fetchVelaMessages,
-    })
-    const state = currentState.sessionTitle
-      ? { ...loaded.state, sessionTitle: currentState.sessionTitle }
-      : loaded.state
-    return { kind: 'vela-rpc', state, prevCursor: loaded.prevCursor }
+  if (binding.kind === 'vela-rpc' && prevCursor && terminal) {
+    try {
+      const loaded = await loadVelaRpcEarlierState({
+        address,
+        terminal,
+        binding,
+        prevCursor,
+        cached: currentState,
+        pendingRemoteToolRows,
+        io,
+        fetchVelaMessages,
+      })
+      return {
+        kind: 'vela-rpc',
+        state: loaded.state,
+        prevCursor: loaded.prevCursor,
+        pendingRemoteToolRows: loaded.pendingRemoteToolRows,
+      }
+    } catch (error) {
+      return {
+        kind: 'vela-rpc',
+        failed: true,
+        state: {
+          ...currentState,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      }
+    }
   }
   return { kind: 'none', state: currentState }
 }

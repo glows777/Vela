@@ -114,7 +114,7 @@ export type SessionBinding =
       kind: 'vela-rpc'
       engine: 'vela'
       sessionId: string
-      source: 'manual' | 'label'
+      source: 'manual' | 'label' | 'argv'
     }
   | PendingSessionBinding
   | {
@@ -130,7 +130,7 @@ export type ManualBinding = {
 }
 
 export type SessionCandidate = {
-  engine: TranscriptEngine
+  engine: TranscriptEngine | 'vela'
   sessionId: string
   path: string
   title?: string

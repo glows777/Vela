@@ -448,8 +448,7 @@ describe('HerdrClient RPCs, labels, and IPC dispatch', () => {
       labels: { 'herdr.seen': '0', [HERDR_GUI_LAUNCH_LABEL]: '1' },
     })
 
-    // vela inserts --session and sets vela:id:<uuid> + vela.gui for local launches,
-    // but omits vela.gui for remote launches (remote vela RPC is unsupported).
+    // vela inserts --session and sets vela:id:<uuid> + vela.gui for both local and remote launches.
     expect(prepareRunParams({ argv: ['vela', 'Summarize'] }, opts)).toEqual({
       argv: ['vela', '--session', fixedId, 'Summarize'],
       labels: {
@@ -466,6 +465,21 @@ describe('HerdrClient RPCs, labels, and IPC dispatch', () => {
       labels: {
         'herdr.seen': '0',
         'vela.session': `vela:id:${fixedId}`,
+        [HERDR_GUI_LAUNCH_LABEL]: '1',
+      },
+    })
+    expect(
+      prepareRunParams(
+        { argv: ['vela', '--', '- Check logs'], on: 'buildbox' },
+        opts,
+      ),
+    ).toEqual({
+      argv: ['vela', '--session', fixedId, '--', '- Check logs'],
+      on: 'buildbox',
+      labels: {
+        'herdr.seen': '0',
+        'vela.session': `vela:id:${fixedId}`,
+        [HERDR_GUI_LAUNCH_LABEL]: '1',
       },
     })
     expect(

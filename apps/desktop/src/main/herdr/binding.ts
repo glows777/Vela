@@ -1,7 +1,10 @@
 import type { Dirent } from 'node:fs'
 import { readdir, stat } from 'node:fs/promises'
 import { basename, isAbsolute, join, posix } from 'node:path'
-import { HERDR_GUI_LAUNCH_LABEL } from '../../shared/herdr.ts'
+import {
+  HERDR_GUI_LAUNCH_LABEL,
+  unwrapHerdrShellArgv,
+} from '../../shared/herdr.ts'
 import { findAgyPresenceLock } from './agy-lock.ts'
 import { findCodexOpenSession } from './codex-fd.ts'
 import { stripAgyUserEnvelope } from './parsers/agy.ts'
@@ -17,6 +20,7 @@ import {
   isTranscriptEngine,
   isValidPid,
   isValidSessionId,
+  isValidVelaSessionId,
   normalizeEngine,
   readLocalFileNoFollow,
   toHomeRelative,
@@ -33,6 +37,12 @@ import type {
   TranscriptEngine,
   TranscriptIO,
 } from './parsers/types.ts'
+import { listRemoteVelaCandidates } from './vela-remote.ts'
+
+export type LocalVelaCandidatesLister = (
+  cwd: string,
+  limit: number,
+) => Promise<SessionCandidate[]>
 
 const MAX_META_BYTES = 64 * 1024
 const FIND_TIMEOUT_SEC = 5
@@ -325,10 +335,13 @@ async function resolveRef(
   allowPending = false,
 ): Promise<SessionBinding | null> {
   if (ref.engine === 'vela') {
-    if (!ref.sessionId || !isValidSessionId(ref.sessionId)) return null
-    return io.isLocal(on)
-      ? { kind: 'vela-rpc', engine: 'vela', sessionId: ref.sessionId, source }
-      : { kind: 'unbound', engine: 'vela', reason: 'remote_vela_unsupported' }
+    if (!ref.sessionId || !isValidVelaSessionId(ref.sessionId)) return null
+    return {
+      kind: 'vela-rpc',
+      engine: 'vela',
+      sessionId: ref.sessionId,
+      source,
+    }
   }
   if (ref.path) {
     const abs = validate(ref.engine, ref.path, on, io)
@@ -413,10 +426,14 @@ function flagValue(
 }
 
 function argvHint(
-  engine: TranscriptEngine,
+  engine: TranscriptEngine | 'vela',
   argv: readonly string[],
 ): { sessionId?: string; path?: string } | null {
   if (argv.length < 2) return null
+  if (engine === 'vela') {
+    const val = flagValue(argv, ['--session'])
+    return val && isValidVelaSessionId(val) ? { sessionId: val } : null
+  }
   if (engine === 'claude') {
     const val = flagValue(argv, ['--resume', '-r', '--session-id'])
     return val && isValidSessionId(val) ? { sessionId: val } : null
@@ -494,15 +511,27 @@ export async function resolveSessionBinding(input: {
 
   if (pendingFromLabel) return pendingFromLabel
   if (engine === 'vela') {
-    if (io.isLocal(on) && isGuiLaunch && isLive) {
+    const velaArgv = unwrapHerdrShellArgv(
+      terminal.foreground?.argv.length
+        ? terminal.foreground.argv
+        : terminal.argv,
+    )
+    const hint = argvHint('vela', velaArgv)
+    if (hint?.sessionId) {
+      return {
+        kind: 'vela-rpc',
+        engine: 'vela',
+        sessionId: hint.sessionId,
+        source: 'argv',
+      }
+    }
+    if (isGuiLaunch && isLive) {
       return pendingBinding('vela')
     }
     return {
       kind: 'unbound',
       engine: 'vela',
-      reason: io.isLocal(on)
-        ? 'missing_vela_session_label'
-        : 'remote_vela_unsupported',
+      reason: 'missing_vela_session_label',
     }
   }
   if (!isTranscriptEngine(engine)) {
@@ -662,15 +691,27 @@ async function readTitle(
     : undefined
 }
 
-/** List up to `limit` recent candidate transcript files for the `Bind transcript` picker. */
+/** List up to `limit` recent candidate transcript sessions for the `Bind transcript` picker. */
 export async function listCandidates(
   terminal: BindingTerminal,
   io: TranscriptIO,
   limit = DEFAULT_LIMIT,
+  options?: { listLocalVelaCandidates?: LocalVelaCandidatesLister },
 ): Promise<SessionCandidate[]> {
+  if (limit <= 0) return []
   const engine = detectTerminalEngine(terminal)
-  if (!isTranscriptEngine(engine) || limit <= 0) return []
   const on = terminal.machine
+  if (engine === 'vela') {
+    const cwd = terminal.foreground?.cwd || terminal.cwd
+    const capped = Math.min(limit, 50)
+    if (io.isLocal(on)) {
+      return options?.listLocalVelaCandidates
+        ? options.listLocalVelaCandidates(cwd, capped)
+        : []
+    }
+    return on !== null ? listRemoteVelaCandidates(io, on, cwd, capped) : []
+  }
+  if (!isTranscriptEngine(engine)) return []
   const raw: { sessionId: string; path: string; updatedAtMs?: number }[] = []
 
   if (io.isLocal(on)) {

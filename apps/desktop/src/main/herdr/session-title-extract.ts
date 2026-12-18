@@ -1,7 +1,7 @@
 /**
  * Read-only, bounded session title extraction helpers for Herdr AI transcripts:
  * `agy` (`.pbtxt` with UTF-8 octal unescaping + transcript fallback), `claude`,
- * `pi`, `codex` (`session_index.jsonl` + rollout fallback), and local `vela` CLI.
+ * `pi`, `codex` (`session_index.jsonl` + rollout fallback), and local/remote `vela` CLI.
  */
 
 import {
@@ -20,11 +20,13 @@ import {
   assertUnderAllowedRoot,
   extractTextContent,
   isValidSessionId,
-  truncateUtf16,
+  normalizeSessionTitle,
 } from './parsers/normalize.ts'
 import type { SessionBinding, TranscriptIO } from './parsers/types.ts'
+import { fetchRemoteVelaTitle } from './vela-remote.ts'
 
-const MAX_TITLE_CHARS = 80
+export { normalizeSessionTitle }
+
 const HEAD_BYTES = 16 * 1024
 const TAIL_BYTES = 32 * 1024
 const CODEX_INDEX_TAIL_BYTES = 512 * 1024
@@ -36,8 +38,6 @@ const REMOTE_CODEX_INDEX_LINES = 200
 const PBTXT_TITLE_RE = /(?:^|\r?\n)\s*title\s*:\s*"((?:[^"\\]|\\.)*)"/
 const CODEX_CONTEXT_ONLY_RE =
   /^(?:# AGENTS\.md instructions(?: for [^\r\n]+)?\r?\n\s*<INSTRUCTIONS>[\s\S]*<\/INSTRUCTIONS>(?:\s*<environment_context>[\s\S]*<\/environment_context>)?|<(environment_context|permissions instructions|turn_aborted|subagent_notification)>[\s\S]*<\/\1>)$/
-// biome-ignore lint/suspicious/noControlCharactersInRegex: strip C0/DEL control chars from extracted session titles
-const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]+/g
 
 export type VelaSessionTitleFetcher = (
   sessionId: string,
@@ -150,22 +150,6 @@ export function unescapePbtxtString(raw: string): string {
     }
   }
   return Buffer.from(bytes).toString('utf8')
-}
-
-/** Normalizes a raw extracted title: strips control chars & markdown noise, collapses spaces, caps at 80 chars. */
-export function normalizeSessionTitle(raw: string): string | undefined {
-  let text = raw.replace(CONTROL_CHARS_RE, ' ').replace(/\s+/g, ' ').trim()
-  if (!text) return undefined
-  text = text
-    .replace(/^(?:#{1,6}\s+|>\s*|[-*+]\s+)+/, '')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/__([^_]+)__/g, '$1')
-    .replace(/\s+/g, ' ')
-    .trim()
-  if (!text) return undefined
-  if (text.length <= MAX_TITLE_CHARS) return text
-  return `${truncateUtf16(text, MAX_TITLE_CHARS - 1).trimEnd()}…`
 }
 
 /** Extracts and normalizes `title: "..."` from an `agy` `.pbtxt` annotation file. */
@@ -576,8 +560,15 @@ export async function extractSessionTitleForBinding(input: {
 }): Promise<string | undefined> {
   const { binding, on, io, fetchVelaSessionTitle } = input
   if (binding.kind === 'vela-rpc') {
-    if (!fetchVelaSessionTitle || !io.isLocal(on)) return undefined
-    const raw = await fetchVelaSessionTitle(binding.sessionId).catch(
+    if (io.isLocal(on)) {
+      if (!fetchVelaSessionTitle) return undefined
+      const raw = await fetchVelaSessionTitle(binding.sessionId).catch(
+        () => undefined,
+      )
+      return raw ? normalizeSessionTitle(raw) : undefined
+    }
+    if (on === null) return undefined
+    const raw = await fetchRemoteVelaTitle(io, on, binding.sessionId).catch(
       () => undefined,
     )
     return raw ? normalizeSessionTitle(raw) : undefined

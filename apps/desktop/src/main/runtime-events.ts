@@ -30,6 +30,39 @@ export function logAndBuildDroppedEventError(
   }
 }
 
+export function buildMessageProvenanceError(cause: unknown): Event {
+  return {
+    type: 'error',
+    channel: 'local',
+    value: {
+      code: 'MESSAGE_PROVENANCE_FAILED',
+      message: cause instanceof Error ? cause.message : String(cause),
+    },
+  }
+}
+
+/** True when a durable runtime event affects a standalone local Vela CLI transcript. */
+export function isStandaloneVelaChangeEvent(event: RuntimeEvent): boolean {
+  return (
+    event.projectId === null &&
+    (event.type === 'message_committed' ||
+      event.type === 'run_finished' ||
+      event.type === 'session_reset' ||
+      event.type === 'branch_changed')
+  )
+}
+
+export function shouldRefreshTrayForEvent(event: RuntimeEvent): boolean {
+  return (
+    event.type === 'run_started' ||
+    event.type === 'run_finished' ||
+    event.type === 'approval_requested' ||
+    event.type === 'approval_resolved' ||
+    event.type === 'session_reset' ||
+    event.type === 'thread_updated'
+  )
+}
+
 /** Builds `connection` and `channel_status` desktop events from a runtime status event. */
 export function mapChannelStatusEvents(event: {
   channel: string

@@ -52,19 +52,24 @@ import {
   safeUserDataDir,
 } from './runtime-connection.ts'
 import {
+  buildMessageProvenanceError,
+  isStandaloneVelaChangeEvent,
   logAndBuildDroppedEventError,
   mapChannelHistoryChangedEvent,
   mapChannelStatusEvents,
   mapThreadUpdatedEvent,
   publishDesktopRuntimeEvent,
+  shouldRefreshTrayForEvent,
 } from './runtime-events.ts'
 import { localCommitMetadata } from './runtime-history.ts'
 import {
   buildDesktopSession,
   fetchDesktopSessionTitle,
   fetchDesktopTraySnapshot,
+  fetchLocalVelaSessionMessages,
   listDesktopProjects,
   listDesktopSessions,
+  listLocalVelaCandidates,
 } from './runtime-listing.ts'
 import {
   handleDesktopOwnerRequest,
@@ -102,15 +107,20 @@ export interface DesktopHostController {
   initialTheme(): ThemeAppearance
   notifyWindowVisibilityChanged(): void
   fetchSessionMessages(
-    input: Parameters<typeof fetchDesktopMessages>[1],
-  ): ReturnType<typeof fetchDesktopMessages>
+    input: Parameters<typeof fetchLocalVelaSessionMessages>[1],
+  ): ReturnType<typeof fetchLocalVelaSessionMessages>
   fetchSessionTitle(sessionId: string): Promise<string | undefined>
+  listVelaCandidates(
+    cwd: string,
+    limit: number,
+  ): ReturnType<typeof listLocalVelaCandidates>
   dispose(): Promise<void>
   beforeQuit(): Promise<boolean>
 }
 
 export async function startHost(options?: {
   onShowWindow?: () => BrowserWindow | undefined
+  onVelaSessionChanged?: (sessionId: string) => void
 }): Promise<DesktopHostController> {
   const clientIdTracker = new DesktopClientIdTracker()
   const eventCatchUp = createReconnectableEventCatchUp()
@@ -274,6 +284,9 @@ export async function startHost(options?: {
               if (disposed || conn.runtime() !== rt) return
               observeSessionHistoryEvent(rt, event)
               ownershipCache.onRuntimeEvent(event)
+              if (isStandaloneVelaChangeEvent(event)) {
+                options?.onVelaSessionChanged?.(event.sessionId)
+              }
               if (event.type === 'session_reset') {
                 evictSessionEventHistory(rt, event.sessionId)
                 dispatcher.invalidateSession(event.sessionId)
@@ -336,17 +349,7 @@ export async function startHost(options?: {
                   persistedMeta = meta
                 } catch (cause) {
                   if (!disposed && conn.runtime() === rt) {
-                    publish({
-                      type: 'error',
-                      channel: 'local',
-                      value: {
-                        code: 'MESSAGE_PROVENANCE_FAILED',
-                        message:
-                          cause instanceof Error
-                            ? cause.message
-                            : String(cause),
-                      },
-                    })
+                    publish(buildMessageProvenanceError(cause))
                   }
                   throw cause
                 }
@@ -381,14 +384,7 @@ export async function startHost(options?: {
                 windowFocused: isAnyWindowFocused(),
                 replayed: deliveryMeta.replayed,
               })
-              if (
-                event.type === 'run_started' ||
-                event.type === 'run_finished' ||
-                event.type === 'approval_requested' ||
-                event.type === 'approval_resolved' ||
-                event.type === 'session_reset' ||
-                event.type === 'thread_updated'
-              ) {
+              if (shouldRefreshTrayForEvent(event)) {
                 void refreshTray(rt).catch(() => {})
               }
             }),
@@ -782,9 +778,11 @@ export async function startHost(options?: {
       initialTheme: () => loadPreferences(userDataDir),
       notifyWindowVisibilityChanged: () => trayHost?.refreshMenu(),
       fetchSessionMessages: (input) =>
-        fetchDesktopMessages(conn.runtime(), input, clientIdTracker),
+        fetchLocalVelaSessionMessages(conn.runtime(), input, clientIdTracker),
       fetchSessionTitle: (sessionId) =>
         fetchDesktopSessionTitle(conn.runtime(), sessionId),
+      listVelaCandidates: (cwd, limit) =>
+        listLocalVelaCandidates(conn.runtime(), cwd, limit),
       dispose,
       beforeQuit,
     }

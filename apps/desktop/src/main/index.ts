@@ -315,6 +315,8 @@ async function startDesktop() {
   try {
     hostController = await startHost({
       onShowWindow: () => showOrCreateMainWindow(hostError),
+      onVelaSessionChanged: (sessionId) =>
+        herdrController?.notifyVelaSessionChanged(sessionId),
     })
   } catch (error) {
     hostError = true
@@ -363,6 +365,9 @@ async function startDesktop() {
       : undefined,
     fetchVelaSessionTitle: hostController
       ? (sessionId) => hostController!.fetchSessionTitle(sessionId)
+      : undefined,
+    listVelaCandidates: hostController
+      ? (cwd, limit) => hostController!.listVelaCandidates(cwd, limit)
       : undefined,
     userDataDir: hostController?.userDataDir,
     onShowWindow: () => showOrCreateMainWindow(hostError),

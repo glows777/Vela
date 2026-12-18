@@ -22,6 +22,7 @@ import {
   type HerdrTerminal,
   type HerdrTranscriptState,
 } from '../../shared/herdr.ts'
+import type { LocalVelaCandidatesLister } from './binding.ts'
 import { HerdrClient, type HerdrClientOptions } from './client.ts'
 import {
   dispatchHerdrRequest,
@@ -47,6 +48,7 @@ import {
 export type HerdrIpcController = {
   readonly client: HerdrClient
   notifyWindowVisibility(anyVisible: boolean): void
+  notifyVelaSessionChanged(sessionId: string): void
   dispose(): void
 }
 
@@ -65,6 +67,7 @@ export function setupHerdrIpc(
   extras?: {
     fetchVelaMessages?: VelaMessagesFetcher
     fetchVelaSessionTitle?: VelaSessionTitleFetcher
+    listVelaCandidates?: LocalVelaCandidatesLister
     userDataDir?: string
     onShowWindow?: () => BrowserWindow | undefined
     isNotificationsMuted?: () => boolean
@@ -83,6 +86,7 @@ export function setupHerdrIpc(
   const transcriptService = new HerdrTranscriptService({
     client,
     fetchVelaMessages: extras?.fetchVelaMessages,
+    listLocalVelaCandidates: extras?.listVelaCandidates,
     onBindingResolved: (terminal, binding) => {
       sessionTitleService.notifyBinding(terminal, binding)
     },
@@ -318,6 +322,10 @@ export function setupHerdrIpc(
         client.reconnect()
       }
       broadcast(snap)
+    },
+    notifyVelaSessionChanged(sessionId: string) {
+      if (disposed) return
+      transcriptService.notifyVelaSessionChanged(sessionId)
     },
     dispose() {
       if (disposed) return

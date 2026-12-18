@@ -923,6 +923,34 @@ test('buildHerdrRunInput maps local/remote, agy/claude/codex/pi/vela, templates,
   expect(
     buildHerdrRunInput({
       machine: 'buildbox',
+      agent: 'vela',
+      folder: '/srv/vela',
+      name: '',
+      firstMessage: '- Check daemon logs',
+    }),
+  ).toEqual({
+    argv: ['vela', '--', '- Check daemon logs'],
+    keep: true,
+    on: 'buildbox',
+    cwd: '/srv/vela',
+  })
+
+  expect(
+    buildHerdrRunInput({
+      machine: '__local__',
+      agent: 'vela',
+      folder: '',
+      name: '',
+      firstMessage: '-',
+    }),
+  ).toEqual({
+    argv: ['vela', '-'],
+    keep: true,
+  })
+
+  expect(
+    buildHerdrRunInput({
+      machine: 'buildbox',
       agent: 'template:reviewer',
       folder: '/srv/api',
       name: '',

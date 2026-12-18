@@ -506,7 +506,7 @@ describe('Per-engine session title extraction', () => {
     ).toBe('Remote Codex Title')
   })
 
-  test('local vela-rpc uses fetchVelaSessionTitle callback', async () => {
+  test('local and remote vela-rpc resolve session titles via daemon callback or remote vela sessions read', async () => {
     const home = makeTempDir()
     const io = makeLocalIO(home)
     expect(
@@ -523,6 +523,55 @@ describe('Per-engine session title extraction', () => {
           id === 'sess-vela-1' ? '  Vela CLI Session  ' : undefined,
       }),
     ).toBe('Vela CLI Session')
+
+    const seenArgv: string[][] = []
+    const remoteIo: TranscriptIO = {
+      homeDir: home,
+      isLocal: (on) => on === null,
+      readLines: async () => {
+        throw new Error('unexpected readLines')
+      },
+      readLocalFile: async () => null,
+      async exec({ on, argv }) {
+        expect(on).toBe('buildbox')
+        seenArgv.push(argv)
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            session: {
+              id: 'sess-remote-1',
+              title: '##  **Remote** `Vela`  Title\n',
+            },
+            messages: [],
+          }),
+          stderr: '',
+        }
+      },
+    }
+    expect(
+      await extractSessionTitleForBinding({
+        binding: {
+          kind: 'vela-rpc',
+          engine: 'vela',
+          sessionId: 'sess-remote-1',
+          source: 'label',
+        },
+        on: 'buildbox',
+        io: remoteIo,
+      }),
+    ).toBe('Remote Vela Title')
+    expect(seenArgv).toEqual([
+      [
+        'vela',
+        'sessions',
+        'read',
+        'sess-remote-1',
+        '--recent',
+        '--limit',
+        '1',
+        '--json',
+      ],
+    ])
   })
 })
 
