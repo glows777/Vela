@@ -27,6 +27,10 @@ import { MAX_FRAME_PAYLOAD_BYTES } from './framing.ts'
 import type { SeenTracker } from './labels.ts'
 import { type HerdrLaunchOptions, launchHerdrTerminal } from './launch.ts'
 import { isRecord } from './model.ts'
+import {
+  dispatchHerdrModelRequest,
+  type HerdrModelServiceLike,
+} from './model-ipc.ts'
 import { openTerminalInHerdr, renameHerdrTerminal } from './open-herdr.ts'
 import type { HerdrSideChatService } from './side-chat.ts'
 import { SIDE_CHAT_MAX_QUESTION_CHARS } from './side-chat-engines.ts'
@@ -406,6 +410,7 @@ export type HerdrDispatchExtras = {
   getSettings?: () => HerdrSettings
   saveSettings?: (patch: Partial<HerdrSettings>) => HerdrSettings
   sideChatService?: Pick<HerdrSideChatService, 'ask' | 'cancel' | 'close'>
+  modelControlService?: HerdrModelServiceLike
   launchOptions?: HerdrLaunchOptions
 }
 
@@ -755,6 +760,13 @@ export async function dispatchHerdrRequest(
       await extras?.sideChatService?.close(input.thread)
       return
     }
+    case 'getModelControl':
+    case 'applyModelChange':
+      return dispatchHerdrModelRequest(
+        extras?.modelControlService,
+        request.method,
+        request,
+      )
     default:
       throw new Error(`Unsupported Herdr IPC method: ${request.method}`)
   }

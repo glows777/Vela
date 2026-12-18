@@ -40,6 +40,7 @@ import {
   failedBindingState,
   needsStartupPoll,
   persistAutoSessionLabel,
+  pickTranscriptMeta,
   type ResolvedActiveBinding,
   scheduleSendNudgeTimers,
   stateSignature,
@@ -153,13 +154,14 @@ export class HerdrTranscriptService {
   async getTranscript(
     address: string,
     watch = false,
+    fresh = false,
   ): Promise<HerdrTranscriptState<Message>> {
     let expectedWatchGen: number | undefined
     if (watch && !this.disposed) {
       this.desiredWatched.add(address)
       expectedWatchGen = this.bumpWatchGen(address)
     }
-    if (!this.disposed) {
+    if (!this.disposed && !fresh) {
       const terminal = this.findTerminal(address)
       const cached = this.cache.get(address)
       if (
@@ -243,7 +245,7 @@ export class HerdrTranscriptService {
           terminal: address,
           binding: toPublicBinding(cached.binding),
           messages: parsed.messages,
-          ...(parsed.model ? { model: parsed.model } : {}),
+          ...pickTranscriptMeta(parsed),
           hasEarlier: parsed.hasEarlier,
           totalLines: parsed.totalLines,
         }
@@ -609,7 +611,7 @@ export class HerdrTranscriptService {
           terminal: address,
           binding: toPublicBinding(binding),
           messages: parsed.messages,
-          ...(parsed.model ? { model: parsed.model } : {}),
+          ...pickTranscriptMeta(parsed),
           hasEarlier: parsed.hasEarlier,
           totalLines: parsed.totalLines,
         },

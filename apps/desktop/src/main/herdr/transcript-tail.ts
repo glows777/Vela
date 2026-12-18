@@ -178,6 +178,10 @@ export function createTranscriptTailReader(input: {
     return {
       messages: result.messages,
       ...(result.model ? { model: result.model } : {}),
+      ...(result.effort ? { effort: result.effort } : {}),
+      ...(result.permissionMode
+        ? { permissionMode: result.permissionMode }
+        : {}),
       hasEarlier: firstLine > 1 && totalLines > 0,
       firstLine,
       totalLines,

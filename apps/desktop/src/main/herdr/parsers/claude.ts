@@ -24,6 +24,65 @@ const SKIPPED_TYPES = new Set([
   'agent-name',
 ])
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: strip ANSI escape codes from local-command-stdout
+const ANSI_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g
+const LOCAL_STDOUT_RE =
+  /<local-command-stdout>([\s\S]*?)<\/local-command-stdout>/gi
+const SET_MODEL_RE = /\bSet model to\s+(?:`([^`]+)`|"([^"]+)"|([^\r\n]+))/i
+const SET_EFFORT_RE =
+  /\b(?:Set effort(?: level)? to|Effort(?: level)? set to)\s+(off|none|minimal|extra-low|low|medium|high|xhigh|max)\b/i
+
+function trimTrailingSentence(text: string): string {
+  const breakIdx = text.search(/\.(?:\s+(?=[A-Z])|\s*$)/)
+  return (breakIdx >= 0 ? text.slice(0, breakIdx) : text).trim()
+}
+
+function extractClaudeSetModel(raw: string): string | null {
+  const m = SET_MODEL_RE.exec(raw)
+  if (!m) return null
+  const quoted = (m[1] ?? m[2])?.trim()
+  if (quoted) return quoted
+  const rest = trimTrailingSentence(m[3] ?? '')
+  if (!rest) return null
+  const paren = /^(.+?)\s*\(([^()]+)\)\s*$/.exec(rest)
+  if (paren) {
+    const head = paren[1]!.trim()
+    const inner = paren[2]!.trim()
+    if (
+      /^(?:default|opus|sonnet|haiku)$/i.test(head) &&
+      /[/-]/.test(inner) &&
+      !/\s/.test(inner)
+    ) {
+      return inner
+    }
+    return head
+  }
+  return rest
+}
+
+function parseClaudeLocalStdout(content: unknown): {
+  model?: string
+  effort?: string
+} {
+  const rawText = extractTextContent(content)
+  if (!rawText.includes('<local-command-stdout>')) return {}
+  let model: string | undefined
+  let effort: string | undefined
+  LOCAL_STDOUT_RE.lastIndex = 0
+  for (
+    let match = LOCAL_STDOUT_RE.exec(rawText);
+    match;
+    match = LOCAL_STDOUT_RE.exec(rawText)
+  ) {
+    const body = match[1]!.replace(ANSI_RE, '').trim()
+    const nextModel = extractClaudeSetModel(body)
+    if (nextModel) model = nextModel
+    const effortMatch = SET_EFFORT_RE.exec(body)
+    if (effortMatch?.[1]) effort = effortMatch[1].toLowerCase()
+  }
+  return { ...(model ? { model } : {}), ...(effort ? { effort } : {}) }
+}
+
 type ParsedEntry = {
   lineNumber: number
   type: string
@@ -117,6 +176,8 @@ export function parseClaudeTranscript(
   const assistantByApiId = new Map<string, AssistantDraft>()
   const pendingTools = new Map<string, MessageToolCall>()
   let model: string | undefined
+  let effort: string | undefined
+  let permissionMode: string | undefined
 
   const getOrCreateAssistant = (
     apiId: string | null,
@@ -153,6 +214,25 @@ export function parseClaudeTranscript(
 
   for (const entry of active) {
     if (SKIPPED_TYPES.has(entry.type)) continue
+    if (entry.type === 'permission-mode') {
+      const modeVal =
+        typeof entry.raw.permissionMode === 'string'
+          ? entry.raw.permissionMode.trim()
+          : typeof entry.raw.mode === 'string'
+            ? entry.raw.mode.trim()
+            : ''
+      if (modeVal) permissionMode = modeVal
+      continue
+    }
+    if (typeof entry.raw.effort === 'string' && entry.raw.effort.trim()) {
+      effort = entry.raw.effort.trim().toLowerCase()
+    }
+    if (
+      typeof entry.raw.permissionMode === 'string' &&
+      entry.raw.permissionMode.trim()
+    ) {
+      permissionMode = entry.raw.permissionMode.trim()
+    }
     const createdAt = readTimestamp(entry.raw.timestamp)
     const msg = asRecord(entry.raw.message)
     if (!msg) continue
@@ -221,6 +301,9 @@ export function parseClaudeTranscript(
     }
 
     if (entry.type === 'user') {
+      const cmdMeta = parseClaudeLocalStdout(msg.content)
+      if (cmdMeta.model) model = cmdMeta.model
+      if (cmdMeta.effort) effort = cmdMeta.effort
       if (entry.raw.isMeta === true) continue
       const content = msg.content
       const textParts: string[] = []
@@ -280,5 +363,10 @@ export function parseClaudeTranscript(
     return true
   })
 
-  return { messages: filtered, ...(model ? { model } : {}) }
+  return {
+    messages: filtered,
+    ...(model ? { model } : {}),
+    ...(effort ? { effort } : {}),
+    ...(permissionMode ? { permissionMode } : {}),
+  }
 }

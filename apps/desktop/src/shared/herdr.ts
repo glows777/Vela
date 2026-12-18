@@ -1,6 +1,27 @@
 /** Serializable Herdr protocol types and IPC contract shared across Electron processes. */
 
+import type {
+  HerdrControlCapability,
+  HerdrModeChoice,
+  HerdrModelChangeErrorCode,
+  HerdrModelChangeInput,
+  HerdrModelChangeResult,
+  HerdrModelChoice,
+  HerdrModelState,
+  HerdrModelVia,
+} from './herdr-model.ts'
 import type { SessionDiff, SessionDiffOptions } from './worktree.ts'
+
+export type {
+  HerdrControlCapability,
+  HerdrModeChoice,
+  HerdrModelChangeErrorCode,
+  HerdrModelChangeInput,
+  HerdrModelChangeResult,
+  HerdrModelChoice,
+  HerdrModelState,
+  HerdrModelVia,
+}
 
 export const HERDR_REQUEST = 'vela:herdr-request'
 export const HERDR_SNAPSHOT = 'vela:herdr-snapshot'
@@ -337,6 +358,8 @@ export type HerdrTranscriptState<TMessage = unknown> = {
   messages: TMessage[]
   model?: string
   sessionTitle?: string
+  effort?: string
+  permissionMode?: string
   hasEarlier: boolean
   totalLines: number
   error?: string
@@ -477,6 +500,8 @@ export type HerdrRequest =
   | { method: 'askSideChat'; input: HerdrSideChatAskInput }
   | { method: 'cancelSideChat'; input: HerdrSideChatCancelInput }
   | { method: 'closeSideChat'; input: HerdrSideChatCloseInput }
+  | { method: 'getModelControl'; terminal: string; refresh?: boolean }
+  | { method: 'applyModelChange'; input: HerdrModelChangeInput }
 
 /**
  * Renderer-facing Herdr contract (`window.vela.herdr`).
@@ -548,6 +573,13 @@ export interface HerdrBridge<TMessage = unknown> {
   askSideChat(input: HerdrSideChatAskInput): Promise<HerdrSideChatAskResult>
   cancelSideChat(input: HerdrSideChatCancelInput): Promise<void>
   closeSideChat(input: HerdrSideChatCloseInput): Promise<void>
+  getModelControl(
+    terminal: string,
+    refresh?: boolean,
+  ): Promise<HerdrModelState | null>
+  applyModelChange(
+    input: HerdrModelChangeInput,
+  ): Promise<HerdrModelChangeResult>
 }
 
 const ENGINE_ALIASES: Readonly<Record<string, string>> = {
