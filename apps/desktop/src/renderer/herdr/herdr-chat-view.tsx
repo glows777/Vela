@@ -223,6 +223,9 @@ export function HerdrChatView({
   const [renameOpen, setRenameOpen] = useState(false)
   const [notice, setNotice] = useState<string | null>(initialNotice)
   const [composerFocusSignal, setComposerFocusSignal] = useState(0)
+  const [modelErrorSlot, setModelErrorSlot] = useState<HTMLDivElement | null>(
+    null,
+  )
   const [trackedAddress, setTrackedAddress] = useState(terminal.address)
 
   if (trackedAddress !== terminal.address) {
@@ -516,6 +519,15 @@ export function HerdrChatView({
     [terminal.address, handleSend],
   )
 
+  const modelFallback = (
+    <span className={styles.engineBadge} title={engineLabel}>
+      <AgentIcon engine={detectedEngine} size={compactModelText ? 13 : 14} />
+      <span className={compactModelText ? 'truncate' : 'sr-only'}>
+        {compactModelText || detectedEngineName}
+      </span>
+    </span>
+  )
+
   return (
     <div
       ref={shellRef}
@@ -637,6 +649,7 @@ export function HerdrChatView({
                     terminalAddress={terminal.address}
                     onAddToMessage={handleAddSideQuote}
                   />
+                  <div ref={setModelErrorSlot} className="mb-2 empty:hidden" />
                   <Composer
                     label={`Message ${title}`}
                     runningPlaceholder="Queue a follow-up message…"
@@ -678,26 +691,8 @@ export function HerdrChatView({
                           fallbackLabel={engineLabel}
                           fallbackClassName={styles.engineBadge}
                           onOpenTerminal={openInteractiveTerminalDrawer}
-                          fallback={
-                            <span
-                              className={styles.engineBadge}
-                              title={engineLabel}
-                            >
-                              <AgentIcon
-                                engine={detectedEngine}
-                                size={compactModelText ? 13 : 14}
-                              />
-                              {compactModelText ? (
-                                <span className="truncate">
-                                  {compactModelText}
-                                </span>
-                              ) : (
-                                <span className="sr-only">
-                                  {detectedEngineName}
-                                </span>
-                              )}
-                            </span>
-                          }
+                          errorContainer={modelErrorSlot}
+                          fallback={modelFallback}
                         />
                       </>
                     )}

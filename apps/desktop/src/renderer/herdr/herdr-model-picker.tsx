@@ -17,13 +17,9 @@ import {
   useRef,
   useState,
 } from 'react'
-import { flushSync } from 'react-dom'
+import { createPortal, flushSync } from 'react-dom'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
-import type {
-  HerdrControlCapability,
-  HerdrModeChoice,
-  HerdrModelVia,
-} from '../../shared/herdr-model.ts'
+import type { HerdrModelVia } from '../../shared/herdr-model.ts'
 import { AgentIcon } from '../components/agent-icon.tsx'
 import { levelName, ThinkingSlider } from '../components/thinking-slider.tsx'
 import { Button } from '../ui/button.tsx'
@@ -46,10 +42,14 @@ const ENGINE_TITLES: Readonly<Record<HerdrModelVia, string>> = {
 
 const SEARCH_THRESHOLD = 6
 const METER_BARS = [0, 1, 2, 3, 4] as const
-
-function isLiveCapability(cap: HerdrControlCapability | undefined): boolean {
-  return cap === 'live'
-}
+const SPINNER_ICON = (
+  <Loader2
+    size={12}
+    className={styles.spinner}
+    aria-hidden="true"
+    data-herdr-model-spinner="true"
+  />
+)
 
 function activeMeterIndex(
   efforts: readonly string[],
@@ -63,10 +63,6 @@ function activeMeterIndex(
   const activeCount = Math.max(1, efforts.length - (hasOff ? 1 : 0))
   if (activeCount <= 1) return METER_BARS.length - 1
   return Math.round((activeIdx / (activeCount - 1)) * (METER_BARS.length - 1))
-}
-
-function modeOptionList(modes: readonly HerdrModeChoice[]) {
-  return modes.map((mode) => ({ value: mode.id, label: mode.label }))
 }
 
 export type HerdrModelControlHandle = {
@@ -86,6 +82,8 @@ export type HerdrModelControlProps = {
   /** Optional custom read-only fallback node (e.g. brand `<AgentIcon />` chip). */
   fallback?: ReactNode
   onOpenTerminal?: () => void
+  /** Optional portal host outside the Composer toolbar so model errors render full-width without wrapping Send. */
+  errorContainer?: Element | null
   controlRef?: Ref<HerdrModelControlHandle>
   api?: Partial<HerdrModelApi>
 }
@@ -99,6 +97,7 @@ export function HerdrModelControl({
   fallbackClassName,
   fallback,
   onOpenTerminal,
+  errorContainer,
   controlRef,
   api,
 }: HerdrModelControlProps) {
@@ -124,13 +123,12 @@ export function HerdrModelControl({
   const [activeIndex, setActiveIndex] = useState(-1)
 
   const state = model.state
-  const canSwitchModel = isLiveCapability(state?.capabilities.model)
+  const canSwitchModel = state?.capabilities.model === 'live'
   const isTerminalOnlyModel = state?.capabilities.model === 'terminal_only'
   const canSwitchEffort =
-    isLiveCapability(state?.capabilities.effort) &&
-    model.activeEfforts.length > 1
+    state?.capabilities.effort === 'live' && model.activeEfforts.length > 1
   const canSwitchMode =
-    isLiveCapability(state?.capabilities.mode) && (state?.modes.length ?? 0) > 1
+    state?.capabilities.mode === 'live' && (state?.modes.length ?? 0) > 1
   const hasSearch =
     canSwitchModel && (state?.models.length ?? 0) > SEARCH_THRESHOLD
 
@@ -139,7 +137,8 @@ export function HerdrModelControl({
     [state, query],
   )
   const modeOptions = useMemo(
-    () => (state ? modeOptionList(state.modes) : []),
+    () =>
+      state ? state.modes.map((m) => ({ value: m.id, label: m.label })) : [],
     [state],
   )
 
@@ -340,6 +339,53 @@ export function HerdrModelControl({
   const showFooter = Boolean(
     state?.persistsDefault || isTerminalOnlyModel || model.error,
   )
+  const usePortalError = Boolean(errorContainer)
+  const closedErrorNode =
+    model.error && !modelOpen && !effortOpen ? (
+      <div
+        className={usePortalError ? styles.errorBanner : styles.inlineError}
+        role="alert"
+        data-herdr-model-error={model.error.code}
+      >
+        <span
+          className={
+            usePortalError ? styles.errorBannerMsg : styles.inlineErrorMsg
+          }
+          title={model.error.message}
+        >
+          {model.error.message}
+        </span>
+        <span className={styles.errorBannerActions}>
+          {model.error.retryable ? (
+            <button
+              type="button"
+              className={styles.inlineAction}
+              disabled={busy}
+              onClick={() => void model.retry()}
+            >
+              Retry
+            </button>
+          ) : null}
+          {onOpenTerminal ? (
+            <button
+              type="button"
+              className={styles.inlineAction}
+              onClick={handleOpenTerminal}
+            >
+              Switch in Terminal
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className={styles.inlineDismiss}
+            aria-label="Dismiss model error"
+            onClick={model.dismissError}
+          >
+            <X size={11} aria-hidden="true" />
+          </button>
+        </span>
+      </div>
+    ) : null
 
   return (
     <span className={styles.root} data-herdr-model-control={model.via}>
@@ -356,12 +402,7 @@ export function HerdrModelControl({
           className={styles.trigger}
         >
           {model.showSpinner && model.changing === 'model' ? (
-            <Loader2
-              size={12}
-              className={styles.spinner}
-              aria-hidden="true"
-              data-herdr-model-spinner="true"
-            />
+            SPINNER_ICON
           ) : (
             <AgentIcon engine={model.via} size={13} />
           )}
@@ -391,12 +432,7 @@ export function HerdrModelControl({
               className={styles.effortTrigger}
             >
               {model.showSpinner && model.changing === 'effort' ? (
-                <Loader2
-                  size={12}
-                  className={styles.spinner}
-                  aria-hidden="true"
-                  data-herdr-model-spinner="true"
-                />
+                SPINNER_ICON
               ) : (
                 <span aria-hidden="true" className={styles.meter}>
                   {METER_BARS.map((bar, idx) => (
@@ -430,14 +466,9 @@ export function HerdrModelControl({
               ·
             </span>
             <span className={styles.modeWrap}>
-              {model.showSpinner && model.changing === 'mode' ? (
-                <Loader2
-                  size={12}
-                  className={styles.spinner}
-                  aria-hidden="true"
-                  data-herdr-model-spinner="true"
-                />
-              ) : null}
+              {model.showSpinner && model.changing === 'mode'
+                ? SPINNER_ICON
+                : null}
               <Select
                 triggerRef={modeTriggerRef}
                 compact
@@ -655,44 +686,11 @@ export function HerdrModelControl({
         ) : null}
       </span>
 
-      {model.error && !modelOpen && !effortOpen ? (
-        <div
-          className={styles.inlineError}
-          role="alert"
-          data-herdr-model-error={model.error.code}
-        >
-          <span className={styles.inlineErrorMsg} title={model.error.message}>
-            {model.error.message}
-          </span>
-          {model.error.retryable ? (
-            <button
-              type="button"
-              className={styles.inlineAction}
-              disabled={busy}
-              onClick={() => void model.retry()}
-            >
-              Retry
-            </button>
-          ) : null}
-          {onOpenTerminal ? (
-            <button
-              type="button"
-              className={styles.inlineAction}
-              onClick={handleOpenTerminal}
-            >
-              Switch in Terminal
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className={styles.inlineDismiss}
-            aria-label="Dismiss model error"
-            onClick={model.dismissError}
-          >
-            <X size={11} aria-hidden="true" />
-          </button>
-        </div>
-      ) : null}
+      {closedErrorNode
+        ? errorContainer
+          ? createPortal(closedErrorNode, errorContainer)
+          : closedErrorNode
+        : null}
     </span>
   )
 }

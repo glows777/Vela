@@ -1220,6 +1220,468 @@ describe('HerdrModelControlService', () => {
     expect(keyCalls).toEqual([{ terminal: 't-gw', keys: ['esc'] }])
   })
 
+  test('Claude: custom statusLine, non-Claude dual-gateway banner, and observe-attach ANSI ghost-suggestion verification', async () => {
+    const deepseekCatalog = JSON.stringify({
+      type: 'control_response',
+      response: {
+        subtype: 'success',
+        request_id: 'vela-models',
+        response: {
+          models: [
+            {
+              value: 'http-47-80-3-199-8382/deepseek-flash[1m]',
+              resolvedModel: 'http-47-80-3-199-8382/deepseek-flash',
+              displayName: 'DeepSeek V4.1 Flash · xinze-ant',
+              supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+            },
+            {
+              value: 'xinze-oai/deepseek-flash[1m]',
+              resolvedModel: 'xinze-oai/deepseek-flash',
+              displayName: 'DeepSeek V4.1 Flash · xinze-oai',
+              supportedEffortLevels: ['low', 'medium'],
+            },
+          ],
+        },
+      },
+    })
+
+    let plainScreen = [
+      ' ▐▛███▛█   Claude Code v2.1.351',
+      '▝▜██████▀  DeepSeek V4.1 Flash · xinze-ant · API Usage Billing',
+      ' ▝▝   ▝▝   ~/codes/xinze/duplex-ai-extension',
+      '────────────────────────────────────',
+      '❯\u00a0直接对单声道跑停顿统一 1s。',
+      '────────────────────────────────────',
+      '  duplex-ai-extension on main DeepSeek V4.1 Flash · xinze-ant',
+      '  ⏵⏵ bypass permissions on (shift+tab to cycle)',
+    ].join('\n')
+
+    let styledPaint: string | null = [
+      '\x18\x1b[!p\x1b[H\x1b[2J────────────────────────────────────\x1b[0m',
+      '\x1b[0m\x1b[38;2;95;95;95m❯\u00a0\x1b[0m\x1b[2m直接对单声道跑停顿统一 1s。\x1b[0m',
+      '\x1b[0m────────────────────────────────────\x1b[0m',
+      '  duplex-ai-extension on main DeepSeek V4.1 Flash · xinze-ant',
+      '  ⏵⏵ bypass permissions on (shift+tab to cycle)',
+    ].join('\r\n')
+    let attachOpenCount = 0
+    let attachCloseCount = 0
+    let attachThrows = false
+    const sends: string[] = []
+    const term = makeTerminal('t-ds')
+
+    const client: HerdrModelClient = {
+      getSnapshot: (): HerdrSnapshot => ({
+        connection: 'connected',
+        socketPath: '/tmp/herdr.sock',
+        version: '0.1.23',
+        coreName: 'local',
+        features: [],
+        terminals: [term],
+        machines: [],
+        docs: {},
+        templates: [],
+        herdrAppAvailable: false,
+      }),
+      get: async () => term,
+      readScreen: async () => ({
+        text: plainScreen,
+        complete: true,
+        how: 'screen',
+        why: null,
+      }),
+      send: async (_t, text) => {
+        sends.push(text)
+        if (text === '/effort xhigh') {
+          plainScreen = [
+            'Set effort level to xhigh',
+            '────────────────────────────────────',
+            '❯\u00a0',
+            '────────────────────────────────────',
+            '  duplex-ai-extension on main DeepSeek V4.1 Flash · xinze-ant',
+            '  ⏵⏵ bypass permissions on (shift+tab to cycle)',
+          ].join('\n')
+        }
+        return { turn: 1, started: true, status: 'idle' }
+      },
+      keys: async () => ({ turn: 1, status: 'idle' }),
+      machineExec: async () => execOk(deepseekCatalog),
+      attach: async (opts, handlers) => {
+        expect(opts.observe).toBe(true)
+        expect(opts.history).toBe(0)
+        attachOpenCount++
+        if (attachThrows) throw new Error('attach unavailable')
+        queueMicrotask(() => {
+          if (styledPaint !== null) {
+            handlers.onData(Buffer.from(styledPaint, 'utf8'))
+          }
+        })
+        return {
+          terminal: term,
+          automaticInput: false,
+          resizeNotifications: false,
+          write: () => {},
+          resize: () => {},
+          focus: () => {},
+          ack: () => {},
+          close: async () => {
+            attachCloseCount++
+          },
+        }
+      },
+    }
+
+    const service = new HerdrModelControlService({
+      client,
+      catalogOptions: { resolveBinary: () => null },
+      pollIntervalMs: 5,
+      confirmTimeoutMs: 60,
+      styledScreenIdleMs: 5,
+      styledScreenTimeoutMs: 40,
+      sleep: async () => {
+        await Promise.resolve()
+      },
+    })
+
+    // 1. Non-Claude dual-gateway banner resolves exact catalog ID + per-model efforts
+    const state = (await service.read('t-ds'))!
+    expect(state.current.model).toBe('http-47-80-3-199-8382/deepseek-flash')
+    expect(state.current.mode).toBe('bypassPermissions')
+    expect(state.efforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
+
+    // 2. Real plain-text ghost suggestion is verified dim via observe-only attach -> switch succeeds & closes stream
+    const okRes = await service.apply({
+      terminal: 't-ds',
+      binding: state.binding,
+      change: { kind: 'effort', effort: 'xhigh' },
+    })
+    expect(okRes.ok).toBe(true)
+    expect(sends).toEqual(['/effort xhigh'])
+    expect(attachOpenCount).toBe(1)
+    expect(attachCloseCount).toBe(1)
+
+    // 3. Real non-dim user draft in attach first paint MUST still fail closed with draft_present
+    plainScreen = [
+      '────────────────────────────────────',
+      '❯\u00a0请帮我重构这个模块',
+      '────────────────────────────────────',
+      '  duplex-ai-extension on main DeepSeek V4.1 Flash · xinze-ant',
+      '  ⏵⏵ bypass permissions on (shift+tab to cycle)',
+    ].join('\n')
+    styledPaint = [
+      '────────────────────────────────────',
+      '❯\u00a0请帮我重构这个模块',
+      '────────────────────────────────────',
+      '  duplex-ai-extension on main DeepSeek V4.1 Flash · xinze-ant',
+      '  ⏵⏵ bypass permissions on (shift+tab to cycle)',
+    ].join('\r\n')
+    const realDraft = await service.apply({
+      terminal: 't-ds',
+      binding: state.binding,
+      change: { kind: 'effort', effort: 'low' },
+    })
+    expect(realDraft.ok).toBe(false)
+    if (!realDraft.ok) expect(realDraft.code).toBe('draft_present')
+    expect(sends).toEqual(['/effort xhigh'])
+    expect(attachOpenCount).toBe(2)
+    expect(attachCloseCount).toBe(2)
+
+    // 4. Attach failure fails closed with draft_present (zero writes)
+    attachThrows = true
+    const attachErr = await service.apply({
+      terminal: 't-ds',
+      binding: state.binding,
+      change: { kind: 'effort', effort: 'low' },
+    })
+    expect(attachErr.ok).toBe(false)
+    if (!attachErr.ok) expect(attachErr.code).toBe('draft_present')
+    expect(sends).toEqual(['/effort xhigh'])
+  })
+
+  test('styled-screen probe fails closed on TOCTOU mutations, in-flight attach timeout/dispose, and 256 KiB truncation', async () => {
+    const dimGhostPlain = (footerTick = '10:00:00') =>
+      [
+        '────────────────────────────────────',
+        '❯\u00a0直接对单声道跑停顿统一 1s。',
+        '────────────────────────────────────',
+        `  duplex-ai-extension main ${footerTick}`,
+        '  ⏵⏵ bypass permissions on (shift+tab to cycle)',
+      ].join('\n')
+    const dimGhostStyled = [
+      '\x18\x1b[!p\x1b[H\x1b[2J────────────────────────────────────\x1b[0m',
+      '\x1b[0m\x1b[38;2;95;95;95m❯\u00a0\x1b[0m\x1b[2m直接对单声道跑停顿统一 1s。\x1b[0m',
+      '\x1b[0m────────────────────────────────────\x1b[0m',
+      '  duplex-ai-extension main 10:00:00',
+      '  ⏵⏵ bypass permissions on (shift+tab to cycle)',
+    ].join('\r\n')
+
+    let liveTerm = makeTerminal('t-race')
+    let currentScreen = dimGhostPlain()
+    let onAttachHook: (() => void) | null = null
+    let attachOverride: HerdrModelClient['attach'] | null = null
+    const writes: string[] = []
+    const keyWrites: string[][] = []
+
+    const makeClient = (): HerdrModelClient => ({
+      getSnapshot: (): HerdrSnapshot => ({
+        connection: 'connected',
+        socketPath: '/tmp/herdr.sock',
+        version: '0.1.23',
+        coreName: 'local',
+        features: [],
+        terminals: [liveTerm],
+        machines: [],
+        docs: {},
+        templates: [],
+        herdrAppAvailable: false,
+      }),
+      get: async () => liveTerm,
+      readScreen: async () => ({
+        text: currentScreen,
+        complete: true,
+        how: 'screen',
+        why: null,
+      }),
+      send: async (_t, text) => {
+        writes.push(text)
+        return { turn: 1, started: true, status: 'idle' }
+      },
+      keys: async (_t, keys) => {
+        keyWrites.push([...keys])
+        currentScreen = currentScreen.replace(
+          '⏵⏵ bypass permissions on (shift+tab to cycle)',
+          '⏸ plan mode on (shift+tab to cycle)',
+        )
+        return { turn: 1, status: 'idle' }
+      },
+      attach: async (opts, handlers) => {
+        if (attachOverride) return attachOverride(opts, handlers)
+        onAttachHook?.()
+        queueMicrotask(() => {
+          handlers.onData(Buffer.from(dimGhostStyled, 'utf8'))
+        })
+        return {
+          terminal: liveTerm,
+          automaticInput: false,
+          resizeNotifications: false,
+          write: () => {},
+          resize: () => {},
+          focus: () => {},
+          ack: () => {},
+          close: async () => {},
+        }
+      },
+    })
+
+    const service = new HerdrModelControlService({
+      client: makeClient(),
+      catalogOptions: { resolveBinary: () => null },
+      pollIntervalMs: 5,
+      confirmTimeoutMs: 60,
+      modeStepDelayMs: 5,
+      styledScreenIdleMs: 5,
+      styledScreenTimeoutMs: 30,
+      sleep: async () => {
+        await Promise.resolve()
+      },
+    })
+    const initialState = (await service.read('t-race'))!
+
+    // 1. TOCTOU: terminal becomes working during readStyledScreen -> busy, zero writes
+    onAttachHook = () => {
+      liveTerm = makeTerminal('t-race', {
+        status: { state: 'working', app: 'claude' },
+      })
+    }
+    const busyRace = await service.apply({
+      terminal: 't-race',
+      binding: initialState.binding,
+      change: { kind: 'mode', mode: 'plan' },
+    })
+    expect(busyRace.ok).toBe(false)
+    if (!busyRace.ok) expect(busyRace.code).toBe('busy')
+    expect(writes).toEqual([])
+    expect(keyWrites).toEqual([])
+
+    // 2. TOCTOU: foreground PID changes during readStyledScreen -> stale, zero writes
+    liveTerm = makeTerminal('t-race')
+    onAttachHook = () => {
+      liveTerm = makeTerminal('t-race', {
+        foreground: { pid: 99999, name: 'claude', argv: ['claude'] },
+      })
+    }
+    const pidRace = await service.apply({
+      terminal: 't-race',
+      binding: initialState.binding,
+      change: { kind: 'mode', mode: 'plan' },
+    })
+    expect(pidRace.ok).toBe(false)
+    if (!pidRace.ok) expect(pidRace.code).toBe('stale')
+    expect(keyWrites).toEqual([])
+
+    // 3. TOCTOU: modal opens during readStyledScreen -> blocked, zero writes
+    liveTerm = makeTerminal('t-race')
+    currentScreen = dimGhostPlain()
+    onAttachHook = () => {
+      currentScreen =
+        '────────────\n❯ \n────────────\nEnter to submit · Esc to exit'
+    }
+    const modalRace = await service.apply({
+      terminal: 't-race',
+      binding: initialState.binding,
+      change: { kind: 'mode', mode: 'plan' },
+    })
+    expect(modalRace.ok).toBe(false)
+    if (!modalRace.ok) expect(modalRace.code).toBe('blocked')
+    expect(keyWrites).toEqual([])
+
+    // 4. TOCTOU: user types a real draft during readStyledScreen -> draft_present, zero writes
+    currentScreen = dimGhostPlain()
+    onAttachHook = () => {
+      currentScreen = [
+        '────────────────────────────────────',
+        '❯\u00a0real user draft typed mid-probe',
+        '────────────────────────────────────',
+        '  duplex-ai-extension main 10:00:01',
+        '  ⏵⏵ bypass permissions on (shift+tab to cycle)',
+      ].join('\n')
+    }
+    const draftRace = await service.apply({
+      terminal: 't-race',
+      binding: initialState.binding,
+      change: { kind: 'mode', mode: 'plan' },
+    })
+    expect(draftRace.ok).toBe(false)
+    if (!draftRace.ok) expect(draftRace.code).toBe('draft_present')
+    expect(keyWrites).toEqual([])
+
+    // 5. Benign custom statusLine clock tick while composer body stays unchanged -> succeeds
+    currentScreen = dimGhostPlain('10:00:00')
+    onAttachHook = () => {
+      currentScreen = dimGhostPlain('10:00:01')
+    }
+    const clockTickOk = await service.apply({
+      terminal: 't-race',
+      binding: initialState.binding,
+      change: { kind: 'mode', mode: 'plan' },
+    })
+    expect(clockTickOk.ok).toBe(true)
+    expect(keyWrites).toEqual([['shift+tab']])
+
+    // 6. 256 KiB byte-cap truncation without a sync frame boundary fails closed (draft_present)
+    keyWrites.length = 0
+    onAttachHook = null
+    currentScreen = dimGhostPlain()
+    attachOverride = async (_opts, handlers) => {
+      queueMicrotask(() => {
+        const oversize = Buffer.alloc(260 * 1024, 'a')
+        const head = Buffer.from(`${dimGhostStyled}\r\n`, 'utf8')
+        head.copy(oversize, 0)
+        handlers.onData(oversize)
+      })
+      return {
+        terminal: liveTerm,
+        automaticInput: false,
+        resizeNotifications: false,
+        write: () => {},
+        resize: () => {},
+        focus: () => {},
+        ack: () => {},
+        close: async () => {},
+      }
+    }
+    const cappedRes = await service.apply({
+      terminal: 't-race',
+      binding: initialState.binding,
+      change: { kind: 'mode', mode: 'plan' },
+    })
+    expect(cappedRes.ok).toBe(false)
+    if (!cappedRes.ok) expect(cappedRes.code).toBe('draft_present')
+    expect(keyWrites).toEqual([])
+
+    // 7. Hanging client.attach() times out at styledScreenTimeoutMs AND closes late-resolving handle
+    let lateCloseCount = 0
+    let resolveLateAttach:
+      | ((
+          handle: Awaited<ReturnType<NonNullable<HerdrModelClient['attach']>>>,
+        ) => void)
+      | null = null
+    attachOverride = () =>
+      new Promise((resolve) => {
+        resolveLateAttach = resolve
+      })
+    const t0 = Date.now()
+    const timeoutRes = await service.apply({
+      terminal: 't-race',
+      binding: initialState.binding,
+      change: { kind: 'mode', mode: 'plan' },
+    })
+    expect(Date.now() - t0).toBeLessThan(250)
+    expect(timeoutRes.ok).toBe(false)
+    if (!timeoutRes.ok) expect(timeoutRes.code).toBe('draft_present')
+    resolveLateAttach!({
+      terminal: liveTerm,
+      automaticInput: false,
+      resizeNotifications: false,
+      write: () => {},
+      resize: () => {},
+      focus: () => {},
+      ack: () => {},
+      close: async () => {
+        lateCloseCount++
+      },
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(lateCloseCount).toBe(1)
+
+    // 8. dispose() while client.attach() is in-flight aborts immediately and closes late handle
+    let disposeLateCloseCount = 0
+    let resolveDisposeAttach:
+      | ((
+          handle: Awaited<ReturnType<NonNullable<HerdrModelClient['attach']>>>,
+        ) => void)
+      | null = null
+    attachOverride = () =>
+      new Promise((resolve) => {
+        resolveDisposeAttach = resolve
+      })
+    const disposableService = new HerdrModelControlService({
+      client: makeClient(),
+      catalogOptions: { resolveBinary: () => null },
+      styledScreenIdleMs: 5,
+      styledScreenTimeoutMs: 5_000,
+    })
+    const dispState = (await disposableService.read('t-race'))!
+    const t1 = Date.now()
+    const inFlight = disposableService.apply({
+      terminal: 't-race',
+      binding: dispState.binding,
+      change: { kind: 'mode', mode: 'plan' },
+    })
+    // Wait until attach is entered, then dispose
+    await new Promise((r) => setTimeout(r, 10))
+    disposableService.dispose()
+    const disposedRes = await inFlight
+    expect(Date.now() - t1).toBeLessThan(250)
+    expect(disposedRes.ok).toBe(false)
+    if (!disposedRes.ok) expect(disposedRes.code).toBe('failed')
+    resolveDisposeAttach!({
+      terminal: liveTerm,
+      automaticInput: false,
+      resizeNotifications: false,
+      write: () => {},
+      resize: () => {},
+      focus: () => {},
+      ack: () => {},
+      close: async () => {
+        disposeLateCloseCount++
+      },
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(disposeLateCloseCount).toBe(1)
+  })
+
   test('IPC dispatch validates getModelControl and applyModelChange', async () => {
     const calls: string[] = []
     const client = {
@@ -1352,5 +1814,145 @@ describe('HerdrModelControlService', () => {
     ).toEqual({ ok: false, code: 'unsupported', message: 'nope' })
 
     expect(calls).toEqual(['read:t1:true', 'apply:t1:mode'])
+  })
+
+  test('state=done terminals omit { if: "idle" } when sending slash commands and Agy cycles past Best-of-N with colon placeholders', async () => {
+    const agyDone = makeTerminal('t-agy-done', {
+      engine: 'agy',
+      argv: ['agy'],
+      foreground: { pid: 4100, name: 'agy', argv: ['agy'], cwd: '/repo' },
+      status: { state: 'done', app: 'antigravity', msg: 'Finished turn' },
+    })
+
+    let modeIdx = 0
+    let currentLabel = 'Gemini 4 Neon'
+    let currentEffort = 'xhigh'
+    const cycle: Array<{ placeholder: string; footerMode: string }> = [
+      {
+        placeholder:
+          '> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)',
+        footerMode: 'auto · ',
+      },
+      {
+        placeholder: '> Plan mode: research & plan only (shift+tab to cycle)',
+        footerMode: 'plan · ',
+      },
+      { placeholder: '>', footerMode: '' },
+      {
+        placeholder:
+          '> Best-of-N mode: parallel arms, /model to pick models (shift+tab to cycle)',
+        footerMode: 'best-of-n · ',
+      },
+      {
+        placeholder:
+          '> Accept-edits mode: file edits auto-approved (shift+tab to cycle)',
+        footerMode: 'accept-edits · ',
+      },
+    ]
+
+    const renderAgyScreen = () => {
+      const m = cycle[modeIdx]!
+      return [
+        '────────────────────────────────────',
+        m.placeholder,
+        '────────────────────────────────────',
+        `? for shortcuts        ${m.footerMode}${currentLabel} · ${currentEffort}`,
+      ].join('\n')
+    }
+
+    const harness = createMockHarness({
+      terminals: [agyDone],
+      screens: renderAgyScreen,
+      onSend: (_term, text, sendOpts) => {
+        // Mirror real herdr-core v0.1.23 behavior: `{ if: 'idle' }` rejects `state=done`.
+        if (sendOpts?.if === 'idle' && agyDone.status?.state === 'done') {
+          throw new Error('t-agy-done is done, not idle')
+        }
+        if (text === '/effort medium') currentEffort = 'medium'
+        if (text === '/model claude-opus-5-5') {
+          currentLabel = 'Claude Opus 5.5'
+          currentEffort = 'high'
+        }
+      },
+      onKeys: (_term, keys) => {
+        if (keys[0] === 'shift+tab') {
+          modeIdx = (modeIdx + 1) % cycle.length
+        }
+      },
+    })
+
+    const initial = (await harness.service.read('t-agy-done'))!
+    expect(initial.current).toEqual({
+      model: 'gemini-4-neon',
+      effort: 'xhigh',
+      mode: 'auto',
+    })
+
+    // 1. Effort switch succeeds on state=done without sending `{ if: 'idle' }`
+    const effortRes = await harness.service.apply({
+      terminal: 't-agy-done',
+      binding: initial.binding,
+      change: { kind: 'effort', effort: 'medium' },
+    })
+    expect(effortRes.ok).toBe(true)
+    if (effortRes.ok) expect(effortRes.state.current.effort).toBe('medium')
+    expect(harness.sends[0]).toEqual({
+      terminal: 't-agy-done',
+      text: '/effort medium',
+      opts: undefined,
+    })
+
+    // 2. Model switch succeeds on state=done
+    const modelRes = await harness.service.apply({
+      terminal: 't-agy-done',
+      binding: initial.binding,
+      change: { kind: 'model', model: 'claude-opus-5-5' },
+    })
+    expect(modelRes.ok).toBe(true)
+    if (modelRes.ok) {
+      expect(modelRes.state.current.model).toBe('claude-opus-5-5')
+    }
+
+    // 3. Mode cycle steps cleanly across default + best-of-n to reach accept-edits
+    const modeRes = await harness.service.apply({
+      terminal: 't-agy-done',
+      binding: initial.binding,
+      change: { kind: 'mode', mode: 'accept-edits' },
+    })
+    expect(modeRes.ok).toBe(true)
+    if (modeRes.ok) expect(modeRes.state.current.mode).toBe('accept-edits')
+
+    // 4. Fail-closed on state=done if terminal flips to working before send
+    let getCount = 0
+    const raceTerm = makeTerminal('t-claude-done-race', {
+      status: { state: 'done', app: 'claude' },
+    })
+    const raceScreen = [
+      '────────────────────────────────────',
+      '❯ ',
+      '────────────────────────────────────',
+      '? for shortcuts',
+    ].join('\n')
+    const raceHarness = createMockHarness({
+      terminals: [raceTerm],
+      screens: () => raceScreen,
+      meta: () => {
+        // Terminal flips to working while reading baseline transcript meta before send
+        getCount++
+        if (getCount >= 2) {
+          raceTerm.status = { state: 'working', app: 'claude' }
+        }
+        return { model: 'flashway/claude-opus-5-5', effort: 'high' }
+      },
+    })
+    const raceInit = (await raceHarness.service.read('t-claude-done-race'))!
+    const raceRes = await raceHarness.service.apply({
+      terminal: 't-claude-done-race',
+      binding: raceInit.binding,
+      change: { kind: 'effort', effort: 'medium' },
+    })
+    expect(raceRes.ok).toBe(false)
+    if (!raceRes.ok) expect(raceRes.code).toBe('busy')
+    expect(raceHarness.sends).toHaveLength(0)
   })
 })

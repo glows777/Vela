@@ -40,6 +40,10 @@ const AGY_MODES: readonly HerdrModeChoice[] = [
   { id: 'plan', label: 'Plan' },
   { id: 'auto', label: 'Auto' },
 ]
+const AGY_BEST_OF_N_MODE: HerdrModeChoice = {
+  id: 'best-of-n',
+  label: 'Best-of-N',
+}
 const CODEX_MODES: readonly HerdrModeChoice[] = [
   { id: 'default', label: 'Default' },
   { id: 'plan', label: 'Plan' },
@@ -308,7 +312,11 @@ function modesFor(
     if (currentMode === 'bypassPermissions') modes.push(CLAUDE_BYPASS_MODE)
     return modes
   }
-  if (via === 'agy') return [...AGY_MODES]
+  if (via === 'agy') {
+    const modes = [...AGY_MODES]
+    if (currentMode === 'best-of-n') modes.push(AGY_BEST_OF_N_MODE)
+    return modes
+  }
   if (via === 'codex') return [...CODEX_MODES]
   return []
 }
@@ -483,7 +491,10 @@ export function classifySendError(
     }
   }
   const msg = error instanceof Error ? error.message : String(error)
-  if (/\b(?:not idle|busy|working)\b/i.test(msg)) {
+  if (
+    live?.status?.state !== 'done' &&
+    /\b(?:not idle|busy|working)\b/i.test(msg)
+  ) {
     return {
       code: 'busy',
       message: 'Agent is busy. Wait for the current turn to finish.',

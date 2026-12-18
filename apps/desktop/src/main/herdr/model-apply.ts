@@ -63,6 +63,8 @@ export type ModelApplyContext = {
     address: string,
     command: string,
     fallbackState: HerdrModelState,
+    expectedBinding: string,
+    liveStatus?: string | null,
   ) => Promise<HerdrModelChangeResult | null>
   verifyLiveAndSafeScreen: (
     address: string,
@@ -114,6 +116,8 @@ export async function executeModelSwitch(
     terminal.address,
     `/model ${targetModel}`,
     initialState,
+    expectedBinding,
+    terminal.status?.state,
   )
   if (sendErr) return sendErr
 
@@ -274,6 +278,7 @@ export async function executeEffortChange(
   ctx: ModelApplyContext,
   terminal: HerdrTerminal,
   via: Exclude<HerdrModelVia, 'codex'>,
+  expectedBinding: string,
   targetEffort: string,
   baselineScreen: string,
   initialState: HerdrModelState,
@@ -296,6 +301,8 @@ export async function executeEffortChange(
     terminal.address,
     command,
     initialState,
+    expectedBinding,
+    terminal.status?.state,
   )
   if (sendErr) return sendErr
 
@@ -376,6 +383,8 @@ export async function executeModeChange(
       terminal.address,
       '/plan',
       initialState,
+      expectedBinding,
+      terminal.status?.state,
     )
     if (sendErr) return sendErr
     const deadline = ctx.now() + ctx.confirmTimeoutMs
