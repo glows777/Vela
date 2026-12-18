@@ -8,6 +8,8 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { parseHerdrAppDoc } from '../src/main/herdr/model.ts'
 import {
   findHerdrAppBinary,
@@ -18,6 +20,12 @@ import {
   validateHerdrAddress,
 } from '../src/main/herdr/open-herdr.ts'
 import {
+  agentDisplayName,
+  isKnownAgentIconEngine,
+  normalizeAgentIconEngine,
+  stripAgentTitlePrefix,
+} from '../src/renderer/components/agent-icon.tsx'
+import {
   HerdrChatView,
   type HerdrChatViewProps,
   type HerdrDrawerTab,
@@ -26,6 +34,7 @@ import {
   buildPendingTranscriptState,
   enqueueOptimisticEntry,
   filterPendingOptimisticEntries,
+  HerdrLiveStatusRow,
   rollbackOptimisticEntry,
 } from '../src/renderer/herdr/herdr-transcript.tsx'
 import {
@@ -34,6 +43,7 @@ import {
 } from '../src/renderer/herdr/terminal-pane.tsx'
 import {
   clampHerdrDrawerWidth,
+  detectHerdrTerminalEngine,
   formatHerdrCwd,
   formatHerdrEngineLabel,
   HERDR_DRAWER_DEFAULT_WIDTH,
@@ -446,6 +456,94 @@ describe('HerdrChatView & TerminalPane helpers', () => {
     })
     expect(isPureShellTerminal(shell)).toBe(true)
     expect(herdrTerminalTitle(shell)).toBe('work')
+
+    // Strips redundant OSC CLI/brand prefixes while never emptying standalone titles or corrupting kebab-case names.
+    const agyOsc = makeTerminal({
+      engine: 'agy',
+      status: { state: 'idle', app: 'agy' },
+      title: 'Antigravity CLI · Desktop UI Bug Fixes',
+    })
+    expect(herdrTerminalTitle(agyOsc)).toBe('Desktop UI Bug Fixes')
+    expect(stripAgentTitlePrefix('Claude Code · Fix tests')).toBe('Fix tests')
+    expect(stripAgentTitlePrefix('✳ Fix tests')).toBe('Fix tests')
+    expect(stripAgentTitlePrefix('✳ Claude Code · Fix tests')).toBe('Fix tests')
+    expect(stripAgentTitlePrefix('Codex · Refactor watch')).toBe(
+      'Refactor watch',
+    )
+    expect(
+      stripAgentTitlePrefix('Antigravity CLI · Vela - desktop polish'),
+    ).toBe('Vela - desktop polish')
+    expect(stripAgentTitlePrefix('Antigravity CLI · ')).toBe(
+      'Antigravity CLI ·',
+    )
+    expect(stripAgentTitlePrefix('Antigravity')).toBe('Antigravity')
+    // Kebab-case repo/branch titles must remain intact.
+    expect(stripAgentTitlePrefix('vela-leader')).toBe('vela-leader')
+    expect(stripAgentTitlePrefix('vela-website')).toBe('vela-website')
+    expect(stripAgentTitlePrefix('pi-mono')).toBe('pi-mono')
+    expect(stripAgentTitlePrefix('claude-code')).toBe('claude-code')
+    expect(stripAgentTitlePrefix('codex-cli')).toBe('codex-cli')
+    // Pure shell terminals preserve their literal OSC title without brand stripping.
+    const shellWithBrandLikeTitle = makeTerminal({
+      engine: null,
+      status: null,
+      title: 'vela - dev shell',
+      argv: ['/bin/zsh', '-l'],
+      foreground: { pid: 10, name: 'zsh', argv: ['-zsh'], cwd: '/tmp/work' },
+    })
+    expect(herdrTerminalTitle(shellWithBrandLikeTitle)).toBe('vela - dev shell')
+
+    expect(normalizeAgentIconEngine('antigravity')).toBe('agy')
+    expect(normalizeAgentIconEngine('claude-code')).toBe('claude')
+    expect(normalizeAgentIconEngine('codex')).toBe('codex')
+    expect(normalizeAgentIconEngine('pi')).toBe('pi')
+    expect(normalizeAgentIconEngine('vela')).toBe('vela')
+    expect(normalizeAgentIconEngine('zsh')).toBe('shell')
+    expect(isKnownAgentIconEngine('agy')).toBe(true)
+    expect(isKnownAgentIconEngine('zsh')).toBe(false)
+    expect(agentDisplayName('agy')).toBe('Antigravity')
+    expect(agentDisplayName('claude')).toBe('Claude Code')
+    expect(agentDisplayName('kimi')).toBe('kimi')
+    expect(agentDisplayName('qwen')).toBe('qwen')
+    expect(agentDisplayName('reviewer')).toBe('reviewer')
+    expect(agentDisplayName('zsh')).toBe('Terminal')
+    expect(agentDisplayName('')).toBe('Terminal')
+    expect(detectHerdrTerminalEngine(agyOsc)).toBe('agy')
+    expect(
+      detectHerdrTerminalEngine(
+        makeTerminal({
+          engine: null,
+          status: null,
+          argv: ['codex', '--no-daemon'],
+        }),
+      ),
+    ).toBe('codex')
+
+    // HerdrLiveStatusRow renders ThinkingMark + Thinking · <stripped title> when msg is absent.
+    const workingTitleOnly = renderToStaticMarkup(
+      createElement(HerdrLiveStatusRow, {
+        terminal: makeTerminal({
+          engine: 'agy',
+          status: {
+            state: 'working',
+            app: 'agy',
+            title: 'Antigravity CLI · Refactor tokens',
+          },
+        }),
+      }),
+    )
+    expect(workingTitleOnly).toContain('data-thinking-mark="active"')
+    expect(workingTitleOnly).toContain('Thinking · Refactor tokens')
+    const workingFallback = renderToStaticMarkup(
+      createElement(HerdrLiveStatusRow, {
+        terminal: makeTerminal({
+          engine: 'claude',
+          status: { state: 'working', app: 'claude' },
+        }),
+      }),
+    )
+    expect(workingFallback).toContain('data-thinking-mark="active"')
+    expect(workingFallback).toContain('Thinking…')
   })
 
   test('clamps drawer width, sanitizes filenames, and exposes view components', () => {

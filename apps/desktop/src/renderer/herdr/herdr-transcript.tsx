@@ -22,9 +22,12 @@ import {
   type HerdrTranscriptState,
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
+import { stripAgentTitlePrefix } from '../components/agent-icon.tsx'
 import { Conversation } from '../components/conversation.tsx'
 import { MessageView } from '../components/message.tsx'
 import { errorMessage } from '../errors.ts'
+import { StatusShimmer } from '../ui/status-shimmer.tsx'
+import { ThinkingMark } from '../ui/thinking-mark.tsx'
 import { vela } from '../vela.ts'
 import { chatStyles } from './herdr-chat-styles.ts'
 import { classifyHerdrTerminal, isPureShellTerminal } from './view-helpers.ts'
@@ -39,7 +42,7 @@ const ASSISTANT_LABELS: Readonly<Record<string, string>> = {
   vela: 'Vela',
 }
 
-function herdrAssistantLabel(engine: string): string {
+export function herdrAssistantLabel(engine: string): string {
   const normalized = normalizeHerdrEngine(engine) ?? engine.trim().toLowerCase()
   return ASSISTANT_LABELS[normalized] ?? (engine.trim() || 'Agent')
 }
@@ -506,7 +509,7 @@ export function HerdrTranscriptBody({
       place={`herdr:${terminal.address}`}
       centered
     >
-      <div className="flex flex-col gap-3 w-full">
+      <div className="flex flex-1 flex-col gap-3 w-full">
         {state.hasEarlier ? (
           <div className="flex justify-center pb-1">
             <button
@@ -537,7 +540,7 @@ export function HerdrTranscriptBody({
         ) : null}
 
         {displayMessages.length === 0 ? (
-          <div className="py-12 text-center text-muted text-[13px]">
+          <div className="my-auto py-12 text-center text-muted text-[13px]">
             {emptyPrompt}
           </div>
         ) : (
@@ -770,12 +773,14 @@ export function HerdrLiveStatusRow({ terminal }: { terminal: HerdrTerminal }) {
   if (status?.state !== 'working') return null
 
   const elapsed = startedMs ? formatElapsed(now - startedMs) : ''
+  const rawMsg = status.msg?.trim() ?? ''
+  const rawTitle = status.title ? stripAgentTitlePrefix(status.title) : ''
+  const liveLabel =
+    rawMsg || (rawTitle ? `Thinking · ${rawTitle}` : 'Thinking…')
   return (
     <div className={chatStyles.liveRow} role="status">
-      <span className={chatStyles.liveDot} aria-hidden="true" />
-      <span className="truncate">
-        {status.msg || status.title || 'Working…'}
-      </span>
+      <ThinkingMark active size={14} tone="live" />
+      <StatusShimmer label={liveLabel} active truncate />
       {status.progress != null ? (
         <span className="font-mono tabular-nums">{status.progress}%</span>
       ) : null}

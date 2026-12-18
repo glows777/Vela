@@ -45,6 +45,7 @@ export const agentSidebarStyles = {
     'relative z-[1] flex-none text-subtle group-aria-[current=page]/nav-row:text-on-nav-selected-hint',
   engineTag:
     'relative z-[1] flex-none font-mono text-[10.5px] text-subtle group-aria-[current=page]/nav-row:text-on-nav-selected-hint',
+  engineIcon: 'relative z-[1] flex-none',
   terminalsGroup: 'flex flex-col gap-px min-w-0 mt-[2px]',
   terminalsBtn:
     'flex items-center gap-[5px] w-full min-h-[24px] pr-[8px] pl-[10px] border-0 rounded-[8px] bg-transparent text-subtle text-[11px] font-medium text-left cursor-default hover:bg-sidebar-hover hover:text-ink [transition:background-color_120ms_var(--vela-ease-standard)]',

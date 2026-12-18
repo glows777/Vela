@@ -1,5 +1,6 @@
 import type { Project, Session } from '../../shared/bridge.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import { agentDisplayName } from '../components/agent-icon.tsx'
 import { projectName, sessionProjectId, visibleSession } from '../format.ts'
 import {
   herdrDisplayTitle,
@@ -126,7 +127,7 @@ export function buildAppPaletteItems({
             const cwd = terminal.foreground?.cwd || terminal.cwd
             const engineTag = herdrEngineTag(terminal)
             const detail = [
-              engineTag,
+              agentDisplayName(engineTag),
               terminal.machine ?? undefined,
               terminal.state !== 'live' ? 'Finished' : undefined,
               formatHerdrCwd(cwd),
@@ -139,6 +140,7 @@ export function buildAppPaletteItems({
               label: herdrDisplayTitle(terminal, herdrSnapshot),
               detail,
               iconKind: 'agent' as const,
+              agentEngine: engineTag,
               tone: agentPaletteTone(terminal),
               keywords: [
                 terminal.address,

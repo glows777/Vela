@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { StatusShimmer } from '../ui/status-shimmer.tsx'
+import { ThinkingMark } from '../ui/thinking-mark.tsx'
 import { styles } from './thinking-block-styles.ts'
 import {
   claimThinkingFocus,
@@ -143,7 +144,11 @@ export function ThinkingBlock({
         }}
         onClick={() => setThinkingOpen(sessionId, blockId, !open)}
       >
-        {active ? <span className={styles.liveDot} aria-hidden="true" /> : null}
+        <ThinkingMark
+          active={active}
+          size={active ? 14 : 13}
+          tone={active ? 'live' : 'subtle'}
+        />
         <StatusShimmer
           className={styles.label}
           label={active ? 'Thinking…' : 'Thought'}

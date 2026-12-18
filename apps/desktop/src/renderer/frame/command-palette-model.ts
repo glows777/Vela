@@ -25,6 +25,7 @@ export interface CommandPaletteItem {
   detail?: string
   shortcut?: string
   iconKind: CommandPaletteIconKind
+  agentEngine?: string
   tone?: 'waiting' | 'running' | 'idle'
   keywords?: string
   onSelect: () => void

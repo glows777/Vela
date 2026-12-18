@@ -19,7 +19,12 @@ import {
 import { mapStreamRuntimeEvent } from '../src/main/runtime-stream.ts'
 import { createSessionStreamDispatcher } from '../src/main/runtime-stream-dispatcher.ts'
 import { ApprovalCard } from '../src/renderer/components/approval-card.tsx'
-import { LiveStreamTurn } from '../src/renderer/components/live-turn.tsx'
+import {
+  hasLiveTurnIndicator,
+  LiveStreamTurn,
+} from '../src/renderer/components/live-turn.tsx'
+import { StateMark } from '../src/renderer/components/state-mark.tsx'
+import { ThinkingBlock } from '../src/renderer/components/thinking-block.tsx'
 import { visibleMessages } from '../src/renderer/format.ts'
 import {
   applyStreamEvent,
@@ -235,6 +240,7 @@ test('native activity replays without fake summaries and ends at commit or stop'
   })
   apply({ ...turn, type: 'run_started' })
   expect(html()).toContain('Waiting for response')
+  expect(html()).toContain('data-thinking-mark="active"')
   expect(html()).not.toContain('Thinking')
   const activity = {
     ...turn,
@@ -244,6 +250,7 @@ test('native activity replays without fake summaries and ends at commit or stop'
   }
   await dispatcher.hydrateSession(sessionId, runId, async () => [activity])
   expect(html()).toContain('Thinking…')
+  expect(html()).toContain('data-thinking-mark="active"')
   expect(html()).not.toContain('aria-expanded')
   expect(state.streams[sessionId]?.thinking).toBe('')
   apply({ ...turn, type: 'run_finished', suspended: true })
@@ -702,6 +709,7 @@ test('Codex approval pause keeps reply text and completed shell row through reat
   expect(pausedHtml).toContain('data-tool-status="done"')
   expect(pausedHtml).not.toContain('Thinking…')
   expect(pausedHtml).not.toContain('Waiting for response')
+  expect(pausedHtml).not.toContain('data-thinking-mark="active"')
   expect(pausedHtml).not.toContain('data-typing="true"')
   expect(pausedHtml).not.toContain('Worked for')
 
@@ -1426,4 +1434,92 @@ test('Lark suspended run_finished drops already-committed wait_for_input preview
     thinkingActive: false,
   })
   expect(open.streams[openSid]?.tools.map((t) => t.id)).toEqual(['c1'])
+})
+
+test('hasLiveTurnIndicator suppresses composer-top thinking during active text/thinking/tools and triggers only on inter-step gaps', () => {
+  expect(hasLiveTurnIndicator(undefined)).toBe(false)
+  expect(
+    hasLiveTurnIndicator({
+      runId: 'r1',
+      thinking: '',
+      thinkingActive: false,
+      text: '',
+      tools: [],
+      suspended: true,
+    }),
+  ).toBe(false)
+  // Initial waiting stream is already rendered by LiveStreamTurn.
+  expect(
+    hasLiveTurnIndicator({
+      runId: 'r1',
+      thinking: '',
+      thinkingActive: false,
+      text: '',
+      tools: [],
+    }),
+  ).toBe(true)
+  // Active text_delta stream has its own typing indicator (no duplicate composer-top Thinking…).
+  expect(
+    hasLiveTurnIndicator({
+      runId: 'r1',
+      thinking: '',
+      thinkingActive: false,
+      text: 'Streaming answer',
+      tools: [],
+      blocks: [{ type: 'text', text: 'Streaming answer', index: 0 }],
+    }),
+  ).toBe(true)
+  // Completed tool with no trailing text/thinking is an inter-step gap -> composer-top Thinking… should show.
+  expect(
+    hasLiveTurnIndicator({
+      runId: 'r1',
+      thinking: '',
+      thinkingActive: false,
+      text: 'Checking tests…',
+      tools: [
+        {
+          id: 't1',
+          name: 'shell',
+          status: 'done',
+          input: 'bun test',
+        },
+      ],
+      blocks: [
+        { type: 'text', text: 'Checking tests…', index: 0 },
+        { type: 'tool', id: 't1' },
+      ],
+    }),
+  ).toBe(false)
+  // Active running tool already renders its own live indicator.
+  expect(
+    hasLiveTurnIndicator({
+      runId: 'r1',
+      thinking: '',
+      thinkingActive: false,
+      text: '',
+      tools: [
+        {
+          id: 't1',
+          name: 'shell',
+          status: 'running',
+          input: 'bun test',
+        },
+      ],
+      blocks: [{ type: 'tool', id: 't1' }],
+    }),
+  ).toBe(true)
+  // StateMark running and ThinkingBlock settled render the expected ThinkingMark states.
+  expect(
+    renderToStaticMarkup(createElement(StateMark, { state: 'running' })),
+  ).toContain('data-thinking-mark="active"')
+  expect(
+    renderToStaticMarkup(
+      createElement(ThinkingBlock, {
+        text: 'Completed reasoning',
+        active: false,
+        sessionId: 's-settled',
+        blockId: 'm-settled',
+      }),
+    ),
+  ).toContain('data-thinking-mark="settled"')
 })

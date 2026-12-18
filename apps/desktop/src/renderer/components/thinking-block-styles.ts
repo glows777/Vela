@@ -3,8 +3,6 @@ export const styles = {
   wrap: 'vela-thinking-wrap flex flex-col gap-1.5',
   header:
     'inline-flex items-center gap-1.5 self-start py-0.5 pr-1.5 pl-0 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-muted font-sans text-[length:var(--vela-text-sm)] transition-[color] duration-quick ease-vela-out hover:text-ink motion-reduce:[transition-property:opacity] motion-reduce:duration-quick',
-  liveDot:
-    'size-1.5 rounded-[var(--vela-radius-round)] bg-live animate-[vela-live-pulse_var(--vela-duration-pulse)_var(--vela-ease-in-out)_infinite] motion-reduce:animate-none',
   label: 'vela-thinking-label font-medium',
   chevron:
     'transition-[transform] duration-[200ms] ease-standard motion-reduce:[transition-property:opacity] motion-reduce:duration-quick',

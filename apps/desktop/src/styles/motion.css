@@ -70,6 +70,22 @@
   }
 }
 
+@keyframes vela-thinking-dot {
+  0%,
+  100% {
+    opacity: 0.22;
+    transform: scale(0.68);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+  70% {
+    opacity: 0.35;
+    transform: scale(0.8);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   html:root:root:root *,
   html:root:root:root *::before,
