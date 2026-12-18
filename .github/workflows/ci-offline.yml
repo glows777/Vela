@@ -34,8 +34,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
+        with:
+          electron: 'true'
       - run: sudo apt-get install -y ripgrep fd-find
-      - run: node apps/desktop/node_modules/electron/install.js
       - run: bun run build
       - run: bun scripts/test-offline.ts prepare "$RUNNER_TEMP/report" ${{ matrix.index }}
       - name: Run one isolated offline shard
@@ -45,7 +46,7 @@ jobs:
           status=0
           # uutils date 0.10.0 drops leading fractional zeros with %3N.
           start=$(node -p 'Date.now()')
-          env -u CLAUDECODE -u NO_COLOR bun run test --shard=${{ matrix.index }}/4 \
+          env -u CLAUDECODE -u NO_COLOR bun run test --shard=${{ matrix.index }}/4 --parallel=3 \
             --timings="$REPORT/timings.json" --reporter-outfile="$REPORT/results.xml" || status=$?
           end=$(node -p 'Date.now()')
           echo "Shard wall time = $((end - start)) ms, start = $start, end = $end, exit = $status"

@@ -55,9 +55,13 @@ jobs:
       - uses: ./.github/actions/setup
       - run: bun run test:core ./test/unit/managed-run.test.ts ./test/unit/runner-recovery.test.ts
 
-  check:
+  test-core:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        index: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,7 +69,34 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
       - run: sudo apt-get install -y ripgrep fd-find
-      - run: bun run core:check
+      - run: bun run test:core --shard=${{ matrix.index }}/2 --parallel=4
+
+  journeys:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: sudo apt-get install -y ripgrep fd-find
+      - run: bun run verify:journeys
+
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: sudo apt-get install -y ripgrep fd-find
+      - run: bun run typecheck
+      - run: bun run lint
+      - run: bun run quality
+      - run: bun run smoke:consumer core
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24

@@ -35,36 +35,40 @@ const clients = {
 } as const
 
 async function provision() {
-  mkdirSync(dir)
-  for (const id of selected) {
-    if (id === 'docker') continue
-    const [pkg] = clients[id]
-    const version = suites[id].version + (id === 'codex' ? '-linux-x64' : '')
-    const prefix = join(dir, id)
-    mkdirSync(prefix)
-    const child = Bun.spawn(
-      [
-        'npm',
-        'install',
-        '--no-audit',
-        '--no-fund',
-        '--ignore-scripts',
-        '--prefix',
-        prefix,
-        `${pkg}@${version}`,
-      ],
-      {
-        cwd: prefix,
-        env: { HOME: prefix, PATH: process.env.PATH },
-        stdout: 'inherit',
-        stderr: 'inherit',
-      },
-    )
-    if (await child.exited) {
-      console.error(`Failed to install ${pkg}@${version}`)
-      process.exitCode = 1
-    }
-  }
+  mkdirSync(dir, { recursive: true })
+  const targets = selected.filter(
+    (id): id is Exclude<Suite, 'docker'> => id !== 'docker',
+  )
+  await Promise.all(
+    targets.map(async (id) => {
+      const [pkg] = clients[id]
+      const version = suites[id].version + (id === 'codex' ? '-linux-x64' : '')
+      const prefix = join(dir, id)
+      mkdirSync(prefix, { recursive: true })
+      const child = Bun.spawn(
+        [
+          'npm',
+          'install',
+          '--no-audit',
+          '--no-fund',
+          '--ignore-scripts',
+          '--prefix',
+          prefix,
+          `${pkg}@${version}`,
+        ],
+        {
+          cwd: prefix,
+          env: { HOME: prefix, PATH: process.env.PATH },
+          stdout: 'inherit',
+          stderr: 'inherit',
+        },
+      )
+      if (await child.exited) {
+        console.error(`Failed to install ${pkg}@${version}`)
+        process.exitCode = 1
+      }
+    }),
+  )
 }
 
 async function run(id: Suite) {
@@ -172,9 +176,10 @@ async function run(id: Suite) {
 }
 
 if (action === 'install') await provision()
-else if (action === 'clients' || action === 'docker') {
-  for (const id of all)
-    if ((id === 'docker') === (action === 'docker')) await run(id)
+else if (action === 'clients') {
+  await Promise.all(all.filter((id) => id !== 'docker').map((id) => run(id)))
+} else if (action === 'docker') {
+  await run('docker')
 } else if (action === 'check') {
   for (const id of all) {
     const report = await Bun.file(join(dir, `${id}.json`)).json()

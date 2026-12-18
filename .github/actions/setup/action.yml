@@ -1,5 +1,14 @@
 name: Install Vela CI dependencies
-description: Set up the supported Node and Bun versions and install the locked workspace dependencies.
+description: Set up the supported Node and Bun versions, restore caches, and install locked workspace dependencies.
+inputs:
+  electron:
+    description: Restore Electron binary cache and run Electron postinstall
+    required: false
+    default: 'false'
+  node-version:
+    description: Node.js version to install
+    required: false
+    default: '22.18.0'
 runs:
   using: composite
   steps:
@@ -8,6 +17,21 @@ runs:
         bun-version: 1.4.2
     - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
       with:
-        node-version: 22.18.0
+        node-version: ${{ inputs.node-version }}
+        package-manager-cache: false
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.bun/install/cache
+        key: bun-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+        restore-keys: |
+          bun-cache-v1-${{ runner.os }}-${{ runner.arch }}-
     - run: bun install --frozen-lockfile
       shell: bash
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: inputs.electron == 'true'
+      with:
+        path: ~/.cache/electron
+        key: electron-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/package.json', 'bun.lock') }}
+    - if: inputs.electron == 'true'
+      shell: bash
+      run: electron_config_cache="$HOME/.cache/electron" node apps/desktop/node_modules/electron/install.js

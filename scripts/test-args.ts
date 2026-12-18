@@ -82,28 +82,41 @@ export async function testArgs(scope: string, args: string[]) {
     }
   }
   const selected = files.length ? files : await defaults(scope)
-  if (scope === 'all') flags.push(shard ? '--isolate' : '--parallel=4')
-  // Four concurrent Electron+Vite suites contend on 3-vCPU macOS CI runners and
-  // can push afterAll teardown past its 15s deadline; keep Linux and local at 4.
-  if (scope === 'desktop')
+  const hasParallel = flags.some(
+    (flag) => flag === '--parallel' || flag.startsWith('--parallel='),
+  )
+  const hasMaxConcurrency = flags.some(
+    (flag) =>
+      flag === '--max-concurrency' || flag.startsWith('--max-concurrency='),
+  )
+  if (scope === 'all' && !hasParallel)
+    flags.push(shard ? '--isolate' : '--parallel=4')
+  // Three concurrent Electron+Vite-free suites (shared prebuilt test-renderer bundle)
+  // run cleanly on 3-vCPU macOS CI runners; keep Linux and local at 4.
+  if (scope === 'desktop' && !hasParallel)
     flags.push(
       shard
         ? '--isolate'
         : process.env.CI && process.platform === 'darwin'
-          ? '--parallel=2'
+          ? '--parallel=3'
           : '--parallel=4',
     )
+  if (scope === 'core' || scope === 'cli') {
+    flags.push('--isolate')
+    if (!hasParallel && !shard && files.length !== 1)
+      flags.push(
+        process.env.CI && process.platform === 'darwin'
+          ? '--parallel=2'
+          : '--parallel=4',
+      )
+  }
   // Four workers can each start 20 concurrent CLI or daemon cases by default.
-  // Keep the full run within a single Bun process's usual total of 20 cases.
+  // Keep parallel runs within a single Bun process's usual total of 20 cases.
   if (
-    scope === 'all' &&
-    !flags.some(
-      (flag) =>
-        flag === '--max-concurrency' || flag.startsWith('--max-concurrency='),
-    )
+    (scope === 'all' || scope === 'core' || scope === 'cli') &&
+    !hasMaxConcurrency
   )
     flags.push('--max-concurrency=5')
-  if (scope === 'core' || scope === 'cli') flags.push('--isolate')
   const explicit = shard || files.length > 0 || flags.includes('-t')
   return { selected, flags, explicit, reportOutput }
 }

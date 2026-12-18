@@ -31,19 +31,39 @@ export async function verifyEarlierScroll(page: Page) {
 }
 
 export async function verifyStreamFollow(page: Page, scope = 'main') {
-  // Sample a growing, overflowing live turn on successive animation frames.
+  // Sample a growing, overflowing live turn while smooth-follow (up to 76px lag + 4px snap)
+  // tracks the bottom, then confirm smooth-follow converges to <= 4px from bottom.
   await page.waitForFunction(
     (container) => {
       const transcript = document.querySelector<HTMLElement>(
         `${container} [aria-label="Session messages"]`,
       )
       if (!transcript?.querySelector('[data-streaming="true"]')) return false
+      if (!transcript.closest('[data-following="true"]')) return false
       const height = transcript.scrollHeight
       const distance = height - transcript.clientHeight - transcript.scrollTop
-      if (height <= transcript.clientHeight + 4 || distance > 4) return false
+      if (height <= transcript.clientHeight + 4 || distance > 80) return false
       const first = Number(transcript.dataset.followStart ?? height)
+      const firstTop = Number(
+        transcript.dataset.followTop ?? transcript.scrollTop,
+      )
       transcript.dataset.followStart = String(first)
-      return height - first >= 32
+      transcript.dataset.followTop = String(firstTop)
+      return height - first >= 32 && transcript.scrollTop - firstTop >= 16
+    },
+    scope,
+    { timeout: 15000 },
+  )
+  await page.waitForFunction(
+    (container) => {
+      const transcript = document.querySelector<HTMLElement>(
+        `${container} [aria-label="Session messages"]`,
+      )
+      if (!transcript?.querySelector('[data-streaming="true"]')) return false
+      if (!transcript.closest('[data-following="true"]')) return false
+      const distance =
+        transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop
+      return distance <= 4
     },
     scope,
     { timeout: 15000 },

@@ -224,9 +224,18 @@ export async function verifyNarrowWidthPolish(
     for (const width of [1360, 1280, 1024, 800]) {
       await page.setViewportSize({ width, height: 700 })
       await settle()
+      if (width <= 1000) {
+        // Narrow resize auto-collapses the drawer with an exit animation; wait for unmount
+        // before reopening so metrics never sample a mid-exit 0px drawer.
+        await drawer.waitFor({ state: 'detached' })
+      }
       if ((await drawer.count()) === 0) {
         await page.getByRole('button', { name: 'Show threads' }).click()
-        await badgeBtn.waitFor()
+        await badgeBtn.waitFor({ state: 'visible' })
+        await page.waitForFunction(() => {
+          const panel = document.querySelector('aside[aria-label="Threads"]')
+          return panel !== null && panel.getBoundingClientRect().width >= 200
+        })
         await settle()
       }
       const metrics = await drawer.evaluate((panel) => {

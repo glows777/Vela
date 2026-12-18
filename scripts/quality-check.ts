@@ -37,10 +37,16 @@ const MAX_CYCLES = 0
 /** Files that were already over the limit when the ratchet landed, pinned at their size that day. */
 const LINE_CEILINGS = new Map<string, number>()
 
+interface CheckResult {
+  ok: boolean
+  summary: string
+  details?: string[]
+}
+
 const failures: string[] = []
 let checks = 0
 
-function report(ok: boolean, summary: string, details: string[] = []) {
+function report({ ok, summary, details = [] }: CheckResult) {
   checks++
   console.log(`${ok ? '✓' : '✗'} ${summary}`)
   for (const line of details) console.log(`  ${line}`.trimEnd())
@@ -53,38 +59,45 @@ function countLines(source: string): number {
   return source.endsWith('\n') ? newlines : newlines + 1
 }
 
-async function checkDeadCode() {
+async function checkDeadCode(): Promise<CheckResult> {
   // --no-install: run the knip from the lockfile and never download one mid-check
   const knip = await $`bunx --no-install knip`.cwd(ROOT).quiet().nothrow()
   const output = `${knip.stdout.toString()}${knip.stderr.toString()}`.trim()
   if (knip.exitCode === 0) {
-    report(true, 'knip: no unused files, exports or dependencies')
-    return
+    return {
+      ok: true,
+      summary: 'knip: no unused files, exports or dependencies',
+    }
   }
-  report(false, 'knip: unused code found (the ratchet allows none)', [
-    ...output.split('\n'),
-    '',
-    'Remove what knip lists. If the code is really reached from an entry knip cannot see, declare that',
-    'entry in knip.json and say why in the PR; do not configure away a finding that is actually unused.',
-  ])
+  return {
+    ok: false,
+    summary: 'knip: unused code found (the ratchet allows none)',
+    details: [
+      ...output.split('\n'),
+      '',
+      'Remove what knip lists. If the code is really reached from an entry knip cannot see, declare that',
+      'entry in knip.json and say why in the PR; do not configure away a finding that is actually unused.',
+    ],
+  }
 }
 
-async function checkRuntimeDependencies() {
+async function checkRuntimeDependencies(): Promise<CheckResult> {
   const result =
     await $`bunx --no-install knip --production --strict --workspace 'packages/*'`
       .cwd(ROOT)
       .quiet()
       .nothrow()
   const output = `${result.stdout.toString()}${result.stderr.toString()}`.trim()
-  report(
-    result.exitCode === 0,
-    'strict workspace runtime dependencies: ' +
+  return {
+    ok: result.exitCode === 0,
+    summary:
+      'strict workspace runtime dependencies: ' +
       (result.exitCode === 0 ? 'ok' : 'failed'),
-    result.exitCode === 0 ? [] : output.split('\n'),
-  )
+    details: result.exitCode === 0 ? [] : output.split('\n'),
+  }
 }
 
-async function checkCycles() {
+async function checkCycles(): Promise<CheckResult> {
   const paths: Record<string, string[]> = {}
   for (const [alias, targets] of Object.entries(
     desktopConfig.compilerOptions.paths,
@@ -116,16 +129,15 @@ async function checkCycles() {
   })
   const cycles: string[][] = graph.circular()
   if (cycles.length <= MAX_CYCLES) {
-    report(
-      true,
-      `circular dependencies: ${cycles.length}, ceiling ${MAX_CYCLES}`,
-    )
-    return
+    return {
+      ok: true,
+      summary: `circular dependencies: ${cycles.length}, ceiling ${MAX_CYCLES}`,
+    }
   }
-  report(
-    false,
-    `circular dependencies: ${cycles.length}, ceiling ${MAX_CYCLES}`,
-    [
+  return {
+    ok: false,
+    summary: `circular dependencies: ${cycles.length}, ceiling ${MAX_CYCLES}`,
+    details: [
       ...cycles.map((cycle) => {
         const path = cycle.map((file) => relative(ROOT, resolve(ROOT, file)))
         return [...path, path[0]].join(' → ')
@@ -135,10 +147,10 @@ async function checkCycles() {
       'reasoned about, tested or deleted on its own.',
       'Move the shared code into a module both import, or pass the value in (#131 removed the last cycle).',
     ],
-  )
+  }
 }
 
-async function checkFileSizes() {
+async function checkFileSizes(): Promise<CheckResult> {
   const grown: string[] = []
   const shrunk: string[] = []
   const untracked: string[] = []
@@ -174,8 +186,10 @@ async function checkFileSizes() {
     const closest = largest
       ? `, largest ${largest.path} at ${largest.lines}/${largest.ceiling}`
       : ''
-    report(true, `file size: ${files} files within limits${closest}`)
-    return
+    return {
+      ok: true,
+      summary: `file size: ${files} files within limits${closest}`,
+    }
   }
 
   const details = [...outside, '']
@@ -194,48 +208,64 @@ async function checkFileSizes() {
       `Split files before they reach ${LINE_LIMIT} lines; the allowlist only holds files that were already over it.`,
     )
   }
-  report(
-    false,
-    `file size: ${outside.length} file(s) outside their limits`,
+  return {
+    ok: false,
+    summary: `file size: ${outside.length} file(s) outside their limits`,
     details,
-  )
+  }
 }
 
 const started = performance.now()
-await checkDeadCode()
-await checkRuntimeDependencies()
-await checkCycles()
-await checkFileSizes()
-const boundaries = await checkBoundaries(ROOT)
-report(
-  boundaries.length === 0,
-  `package boundaries: ${boundaries.length === 0 ? 'ok' : 'failed'}`,
+const [
+  deadCode,
+  runtimeDeps,
+  cycles,
+  fileSizes,
   boundaries,
-)
-const execution = await checkExecutionBoundaries(ROOT)
-report(
-  execution.length === 0,
-  `execution boundaries: ${execution.length === 0 ? 'ok' : 'failed'}`,
   execution,
-)
-const links = await checkDocLinks(ROOT)
-report(
-  links.length === 0,
-  `doc links: ${links.length === 0 ? 'ok' : `${links.length} broken`}`,
   links,
-)
-const docs = await checkDocsConsistency(ROOT)
-report(
-  docs.length === 0,
-  `docs consistency: ${docs.length === 0 ? 'ok' : `${docs.length} mismatch(es)`}`,
   docs,
-)
-const hygiene = await checkRepoHygiene(ROOT)
-report(
-  hygiene.length === 0,
-  `repo hygiene: ${hygiene.length === 0 ? 'ok' : `${hygiene.length} issue(s)`}`,
   hygiene,
-)
+] = await Promise.all([
+  checkDeadCode(),
+  checkRuntimeDependencies(),
+  checkCycles(),
+  checkFileSizes(),
+  checkBoundaries(ROOT),
+  checkExecutionBoundaries(ROOT),
+  checkDocLinks(ROOT),
+  checkDocsConsistency(ROOT),
+  checkRepoHygiene(ROOT),
+])
+report(deadCode)
+report(runtimeDeps)
+report(cycles)
+report(fileSizes)
+report({
+  ok: boundaries.length === 0,
+  summary: `package boundaries: ${boundaries.length === 0 ? 'ok' : 'failed'}`,
+  details: boundaries,
+})
+report({
+  ok: execution.length === 0,
+  summary: `execution boundaries: ${execution.length === 0 ? 'ok' : 'failed'}`,
+  details: execution,
+})
+report({
+  ok: links.length === 0,
+  summary: `doc links: ${links.length === 0 ? 'ok' : `${links.length} broken`}`,
+  details: links,
+})
+report({
+  ok: docs.length === 0,
+  summary: `docs consistency: ${docs.length === 0 ? 'ok' : `${docs.length} mismatch(es)`}`,
+  details: docs,
+})
+report({
+  ok: hygiene.length === 0,
+  summary: `repo hygiene: ${hygiene.length === 0 ? 'ok' : `${hygiene.length} issue(s)`}`,
+  details: hygiene,
+})
 const elapsed = ((performance.now() - started) / 1000).toFixed(1)
 
 if (failures.length > 0) {

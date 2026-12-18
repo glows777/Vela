@@ -19,63 +19,108 @@ const SKIP = new Set([
   'workspace.ts',
 ])
 
+// Start the slowest real-clock journey (`lark-journeys.ts`) first so shorter scripts
+// finish inside its wait window rather than adding to total wall time.
 const scripts = readdirSync(HERE)
   .filter((name) => name.endsWith('.ts') && !SKIP.has(name))
   .sort()
+const queue = [...scripts].sort((a, b) =>
+  a === 'lark-journeys.ts'
+    ? -1
+    : b === 'lark-journeys.ts'
+      ? 1
+      : a.localeCompare(b),
+)
+const indexByScript = new Map(scripts.map((s, i) => [s, i]))
 
+const MAX_CONCURRENCY = 4
 const failures: string[] = []
-try {
-  for (const script of scripts) {
-    const started = Date.now()
+const results = new Array<{
+  script: string
+  ok: boolean
+  seconds: string
+  tail: string
+}>(scripts.length)
+
+let nextIndex = 0
+async function worker() {
+  while (true) {
+    const pos = nextIndex++
+    if (pos >= queue.length) return
+    const script = queue[pos]!
+    const idx = indexByScript.get(script)!
     const name = script.replace(/\.ts$/, '')
-    const proc = Bun.spawn(
-      ['bash', HELPER, 'exec', RUN, name, 'bun', join(HERE, script)],
-      {
+    const scriptRun = `${RUN}-${name}`
+    const scriptEvidence = join(process.env.VELA_EVIDENCE_ROOT!, scriptRun)
+    const started = Date.now()
+    let ok = false
+    let tail = ''
+    try {
+      const proc = Bun.spawn(
+        ['bash', HELPER, 'exec', scriptRun, name, 'bun', join(HERE, script)],
+        {
+          cwd: REPO,
+          env: process.env,
+          stdin: 'ignore',
+          stdout: 'pipe',
+          stderr: 'pipe',
+          signal: AbortSignal.timeout(300_000),
+        },
+      )
+      const [stdout, stderr, code] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+        proc.exited,
+      ])
+      if (code === 0) {
+        ok = true
+      } else {
+        const captured = ['stdout', 'stderr'].map((stream) => {
+          const file = join(scriptEvidence, `${name}.${stream}`)
+          return existsSync(file) ? readFileSync(file, 'utf8') : ''
+        })
+        tail = [...captured, stderr, stdout]
+          .map((text) => text.trim())
+          .filter(Boolean)
+          .join('\n')
+          .split('\n')
+          .slice(-40)
+          .join('\n')
+      }
+    } finally {
+      const cleanup = Bun.spawnSync(['bash', HELPER, 'cleanup', scriptRun], {
         cwd: REPO,
-        env: process.env,
-        stdin: 'ignore',
-        stdout: 'pipe',
-        stderr: 'pipe',
-        signal: AbortSignal.timeout(300_000),
-      },
-    )
-    const [stdout, stderr, code] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-      proc.exited,
-    ])
-    const seconds = ((Date.now() - started) / 1000).toFixed(1)
-    if (code === 0) {
-      console.log(`PASS ${script} (${seconds}s)`)
-      continue
+        stdout: 'ignore',
+        stderr: 'inherit',
+      })
+      if (!cleanup.success) {
+        ok = false
+        tail = `${tail}\ncleanup failed for ${scriptRun}`.trim()
+      }
     }
-    failures.push(script)
-    console.error(`FAIL ${script} (exit ${code}, ${seconds}s)`)
-    // exec captures the script's own output in evidence files; a CI runner is gone afterwards, so print
-    // their tail here. stderr last: that's where a failed assertion lands.
-    const captured = ['stdout', 'stderr'].map((stream) => {
-      const file = join(EVIDENCE, `${name}.${stream}`)
-      return existsSync(file) ? readFileSync(file, 'utf8') : ''
-    })
-    const tail = [...captured, stderr, stdout]
-      .map((text) => text.trim())
-      .filter(Boolean)
-      .join('\n')
-      .split('\n')
-      .slice(-40)
-      .join('\n')
-    if (tail) console.error(tail)
+    const seconds = ((Date.now() - started) / 1000).toFixed(1)
+    results[idx] = { script, ok, seconds, tail }
   }
-} finally {
-  const cleanup = Bun.spawnSync(['bash', HELPER, 'cleanup', RUN], {
-    cwd: REPO,
-    stdout: 'ignore',
-    stderr: 'inherit',
-  })
-  if (!cleanup.success) failures.push(`cleanup for ${RUN}`)
-  if (!EVIDENCE.startsWith(`${process.env.VELA_TEST_ROOT}/`))
-    console.log(`Evidence: ${EVIDENCE}`)
 }
+
+await Promise.all(
+  Array.from({ length: Math.min(MAX_CONCURRENCY, scripts.length) }, () =>
+    worker(),
+  ),
+)
+
+for (const result of results) {
+  if (result.ok) {
+    console.log(`PASS ${result.script} (${result.seconds}s)`)
+  } else {
+    failures.push(result.script)
+    console.error(`FAIL ${result.script} (${result.seconds}s)`)
+    if (result.tail) console.error(result.tail)
+  }
+}
+
+if (!EVIDENCE.startsWith(`${process.env.VELA_TEST_ROOT}/`))
+  console.log(`Evidence: ${EVIDENCE}`)
 
 if (failures.length) {
   console.error(

@@ -26,6 +26,7 @@ import {
 import { managedScript } from '../../../scripts/managed-script.ts'
 import tokens from '../design/tokens.json'
 import type { DesktopBridge } from '../src/shared/bridge.ts'
+import { type DevSession, startDevSession } from './dev-session.ts'
 import { runQuitJourney } from './quit-journey.ts'
 import { verificationEnv } from './verification-env.ts'
 import { withTimeout } from './verification-timeout.ts'
@@ -50,6 +51,18 @@ managedScript('verify')
 delete process.env.VELA_DAEMON_SOCKET
 const root = resolve(import.meta.dir, '..')
 const packagedOption = process.argv.indexOf('--packaged')
+const suiteOption = process.argv.indexOf('--suite')
+const suite = suiteOption >= 0 ? process.argv[suiteOption + 1] : 'all'
+if (
+  suite !== 'all' &&
+  suite !== 'core' &&
+  suite !== 'startup' &&
+  suite !== 'extended'
+) {
+  throw new Error(
+    `Unknown --suite value "${suite}"; expected all, core, startup, or extended`,
+  )
+}
 const evidence = process.env.VELA_DESKTOP_EVIDENCE!
 const scratch = await realpath(
   await mkdtemp(resolve(tmpdir(), 'vela-desktop-')),
@@ -2794,16 +2807,27 @@ function journeyEnv(overrides: Record<string, string | undefined>) {
   return merged as Record<string, string>
 }
 
-/** One development Electron, from Forge start to a closed process. */
+let devSession: DevSession | undefined
+
+async function ensureDevSession(): Promise<DevSession> {
+  if (!devSession) {
+    console.log('Desktop verification: starting shared Vite dev session')
+    devSession = await startDevSession(root)
+    console.log(
+      `Desktop verification: shared Vite dev session ready at ${devSession.devServerUrl}`,
+    )
+  }
+  return devSession
+}
+
+/** One development Electron, using the shared Vite dev server and prebuilt `.vite/build/`. */
 async function launchDev(overrides: Record<string, string | undefined> = {}) {
+  const session = await ensureDevSession()
   console.log('Desktop verification: launching development Electron')
   const child = spawn(
-    'bunx',
+    session.electronPath,
     [
-      '--no-install',
-      'electron-forge',
-      'start',
-      '--',
+      root,
       ...(badConfig ? [] : ['--vela-specimen']),
       '--remote-debugging-port=0',
       `--user-data-dir=${profile}`,
@@ -2926,7 +2950,7 @@ async function launchDev(overrides: Record<string, string | undefined> = {}) {
   }
 }
 
-async function development() {
+async function developmentCore() {
   // The stale-model mode has no model handed to the host, or there would be nothing to check.
   const first = await launchDev(staleModel ? { VELA_MODEL: undefined } : {})
 
@@ -3035,7 +3059,9 @@ async function development() {
   await verifyReasoningCommit()
   console.log('Desktop verification: journey 7 passed')
   await restartJourney()
-  await firstRunJourney()
+}
+
+async function developmentExtended() {
   await larkJourneys()
   await larkOffJourney()
   await groupDiscoveryJourney()
@@ -5990,11 +6016,30 @@ try {
   ) {
     await groupDiscoveryJourney()
   } else {
-    await development()
-    // The development build exists by now, so the quit journey can launch it directly. The
-    // failure modes above run a different window and their own checks.
-    if (!badConfig && !staleModel && !brokenAuth)
-      await runQuitJourney({ root, evidence, checks })
+    const failureMode = badConfig || staleModel || brokenAuth || disabledConfig
+    if (suite === 'all' || suite === 'core' || failureMode) {
+      await developmentCore()
+    }
+    if (!failureMode && (suite === 'all' || suite === 'startup')) {
+      await firstRunJourney()
+    }
+    if (!failureMode && (suite === 'all' || suite === 'extended')) {
+      await developmentExtended()
+    }
+    if (
+      !badConfig &&
+      !staleModel &&
+      !brokenAuth &&
+      (suite === 'all' || suite === 'startup' || disabledConfig)
+    ) {
+      const session = await ensureDevSession()
+      await runQuitJourney({
+        root,
+        evidence,
+        devElectronPath: session.electronPath,
+        checks,
+      })
+    }
   }
   assert.deepEqual(errors, [], 'No renderer console, page, or resource errors')
   assert.deepEqual(teardownIssues, [], 'Desktop teardown failed')
@@ -6035,6 +6080,10 @@ try {
   )
   throw error
 } finally {
+  if (devSession) {
+    await devSession.close().catch(() => {})
+    devSession = undefined
+  }
   // Leave failed stops and their identities intact for the supervisor's
   // handshake and leak report, including launches that never opened a page.
   const records = new Bun.Glob('**/daemon.{owner,pid,lock}').scanSync({
