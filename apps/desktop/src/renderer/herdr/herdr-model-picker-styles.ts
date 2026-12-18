@@ -9,15 +9,15 @@ import { cn } from '../ui/cn.ts'
 export const pickerStyles = {
   ...engineStyles,
   root: 'inline-flex flex-wrap items-center gap-0.5 min-w-0 max-w-full',
-  triggerGroup: `${engineStyles.triggerGroup} gap-0.5`,
+  triggerGroup: `${engineStyles.triggerGroup} flex-wrap gap-x-0.5 gap-y-[2px]`,
   trigger: `${engineStyles.trigger} disabled:opacity-55`,
   effortTrigger: cn(
     engineStyles.thinkingTrigger,
     'cursor-default disabled:opacity-55',
   ),
-  modeWrap: 'inline-flex items-center gap-1 min-w-0',
+  modeWrap: 'inline-flex flex-none items-center gap-1 max-w-full',
   modeSelect:
-    'h-[25px] min-h-[25px] px-2 hover:not-disabled:bg-fill-quiet hover:not-disabled:text-ink',
+    'shrink-0 h-[25px] min-h-[25px] px-2 hover:not-disabled:bg-fill-quiet hover:not-disabled:text-ink',
   dot: 'flex-none px-0.5 text-[11px] text-subtle/60 select-none',
   spinner: 'size-3 flex-none animate-spin text-teal',
   sectionGap: 'mt-2',

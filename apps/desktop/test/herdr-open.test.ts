@@ -47,10 +47,10 @@ import {
   formatHerdrCwd,
   formatHerdrEngineLabel,
   HERDR_DRAWER_DEFAULT_WIDTH,
-  HERDR_DRAWER_MAX_WIDTH,
   HERDR_DRAWER_MIN_WIDTH,
   herdrTerminalTitle,
   isPureShellTerminal,
+  maxHerdrDrawerWidth,
   pathBasename,
   sanitizePutFilename,
 } from '../src/renderer/herdr/view-helpers.ts'
@@ -543,15 +543,39 @@ describe('HerdrChatView & TerminalPane helpers', () => {
       }),
     )
     expect(workingFallback).toContain('data-thinking-mark="active"')
+    expect(workingFallback).toContain('data-status-mark="thinking"')
     expect(workingFallback).toContain('Thinking…')
+    // Concrete tool/command msg or numeric progress renders the `working` hairline arc (NOT 3x3 matrix).
+    const workingToolMsg = renderToStaticMarkup(
+      createElement(HerdrLiveStatusRow, {
+        terminal: makeTerminal({
+          engine: 'claude',
+          status: {
+            state: 'working',
+            app: 'claude',
+            msg: 'Running bun test',
+          },
+        }),
+      }),
+    )
+    expect(workingToolMsg).toContain('data-status-mark="working"')
+    expect(workingToolMsg).not.toContain('data-thinking-mark')
+    expect(workingToolMsg).toContain('Running bun test')
   })
 
-  test('clamps drawer width, sanitizes filenames, and exposes view components', () => {
+  test('clamps drawer width dynamically without 480px cap, sanitizes filenames, and exposes view components', () => {
+    expect(HERDR_DRAWER_MIN_WIDTH).toBe(280)
+    expect(HERDR_DRAWER_DEFAULT_WIDTH).toBe(448)
     expect(clampHerdrDrawerWidth(100)).toBe(HERDR_DRAWER_MIN_WIDTH)
-    expect(clampHerdrDrawerWidth(999)).toBe(HERDR_DRAWER_MAX_WIDTH)
+    expect(clampHerdrDrawerWidth(720)).toBe(720)
+    expect(clampHerdrDrawerWidth(9999)).toBe(maxHerdrDrawerWidth())
     expect(clampHerdrDrawerWidth(Number.NaN)).toBe(HERDR_DRAWER_DEFAULT_WIDTH)
-    // Wide stage (1280px window - 248px sidebar = 1032px) keeps 416-480px band.
+    // Wide stage (1280px window - 248px sidebar = 1032px) drags past 480px while preserving >= 300px main pane.
     expect(clampHerdrDrawerWidth(448, 1032)).toBe(448)
+    expect(clampHerdrDrawerWidth(680, 1032)).toBe(680)
+    expect(clampHerdrDrawerWidth(900, 1032)).toBe(732)
+    // Ultrawide stage (1920px - 240px = 1680px) caps at ~80% (1344px).
+    expect(clampHerdrDrawerWidth(1500, 1680)).toBe(1344)
     // Narrow stage (800px window - 220px sidebar = 580px) shrinks drawer to 280px leaving >= 300px main pane.
     expect(clampHerdrDrawerWidth(448, 580)).toBe(280)
     expect(sanitizePutFilename('../../secret/img\x00.png')).toBe('img_.png')

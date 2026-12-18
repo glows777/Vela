@@ -62,13 +62,15 @@ export const chatStyles = {
     'grid place-items-center size-7 p-0 border-0 rounded-[var(--vela-radius-md)] bg-transparent text-muted hover:bg-menu-hover hover:text-ink',
   noticeRow: 'px-2 text-accent-ink text-[length:var(--vela-text-xs)]',
   drawer:
-    'relative flex flex-none flex-col min-h-0 border-l border-l-line bg-paper text-ink',
+    'relative flex flex-none flex-col min-h-0 border-l border-l-line bg-paper text-ink data-[dragging=true]:transition-none',
+  drawerMaximized: 'flex-1 min-w-0 border-l-0',
   drawerResizer: 'vela-panel-resizer app-no-drag',
   drawerDragging: 'vela-panel-resizer-dragging',
   drawerHead:
-    'flex flex-none items-center justify-between gap-2 h-[var(--vela-header-height)] px-3.5 border-b border-b-hairline',
+    'flex flex-none items-center justify-between gap-2 h-[var(--vela-header-height)] px-3.5 border-b border-b-hairline data-[maximized=true]:app-drag data-[maximized=true]:data-[sidebar-collapsed=true]:data-[mac=true]:pl-[84px]',
   drawerTitle:
     'm-0 text-ink text-[length:var(--vela-text-sm)] font-semibold tracking-[-0.015em]',
+  drawerActions: 'flex flex-none items-center gap-1 app-no-drag',
   drawerClose:
     'grid flex-none place-items-center size-[var(--vela-control-xs)] p-0 border-0 rounded-control bg-transparent text-muted hover:bg-menu-hover hover:text-ink',
   drawerBody: 'flex flex-1 flex-col min-h-0 overflow-hidden',
@@ -84,5 +86,7 @@ export const terminalStyles = {
   reconnectBtn:
     'px-2 py-0.5 border border-terminal-border rounded-[4px] bg-transparent text-on-inverse text-[11px] font-medium hover:bg-inverse',
   viewportWrap: 'relative flex-1 min-h-0 min-w-0 p-2 overflow-hidden',
+  viewportWrapScrollable:
+    'vela-terminal-scroll overflow-x-auto overflow-y-hidden',
   viewport: 'w-full h-full min-h-0 min-w-0',
 } as const

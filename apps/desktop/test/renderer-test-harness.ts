@@ -63,7 +63,7 @@ export function setupRendererHarness(
     )
     await Bun.write(
       join(scratch, 'clear.html'),
-      '<!doctype html><meta charset="utf-8"><script>for(const k of ["vela:sidebar-groups-collapsed","vela:last-view","vela:composer-drafts","vela:appearance"])try{localStorage.removeItem(k)}catch{}</script>',
+      '<!doctype html><meta charset="utf-8"><script>for(const k of ["vela:sidebar-groups-collapsed","vela:sidebar-width","vela.herdr.drawerWidth","vela:last-view","vela:composer-drafts","vela:appearance"])try{localStorage.removeItem(k)}catch{}</script>',
     )
     await $`bun build ./test/image-draft-main.ts --target=node --format=cjs --external electron --outdir ${scratch}`
       .cwd(desktop)
@@ -130,6 +130,8 @@ app.whenReady().then(() => {
         window.dispatchEvent(new Event('pagehide'))
         for (const key of [
           'vela:sidebar-groups-collapsed',
+          'vela:sidebar-width',
+          'vela.herdr.drawerWidth',
           'vela:last-view',
           'vela:composer-drafts',
           'vela:appearance',

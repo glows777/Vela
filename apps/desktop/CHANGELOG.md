@@ -5,6 +5,9 @@
 ### Added
 
 - Added a compact circular context usage ring (`113k · 56%`) in the Herdr Composer toolbar extracted from Claude, Codex, pi, and Antigravity transcripts (with responsive `800×600` layout and `--vela-accent` emphasis at ≥ 80%), per-engine `/` slash command & local Skills/prompt-template discovery with automatic interactive `Terminal` drawer opening for TUI-only commands (`/login`, `/logout`, `/settings`, `/config`, `/permissions`, `/mcp`, `/doctor`, `/resume`, `/tree`), trailing `@file` mention closing on Claude and Codex prompts, and global Herdr GUI chat shortcuts (`⇧⌘M`, `⇧⌘T`, `⇧⌘A`, `⇧Tab`, and `⇧⌘N`).
+- Added the **Pack A (Print & Signal)** 6-state semantic `<StatusMark>` taxonomy cleanly separating live AI `thinking` (3×3 halftone ink-matrix diagonal wave), active tool/command `working` (rotating `--vela-teal` hairline arc), `blocked` (`--vela-accent` double-ring pulsing dot), collapsed `thought` (static 4-point hairline spark with zero animation), static `done` checkmark, and neutral `loading` spinner for UI transcript fetches.
+- Added unrestricted right-drawer resizing (from `280px` up to ~80% of wide viewports while keeping `>= 300px` for the chat topbar) with `localStorage` persistence, double-click reset to `448px`, one-click **Expand drawer / Restore split view** (`Maximize2` / `Minimize2`) preserving main chat state, unfocused horizontal scrolling in `TerminalPane` for wider `Herdr.app` PTYs, and a `⌘J` / `Ctrl+J` Space **Terminals** drawer with a multi-terminal sub-tab strip, `+` new workspace login shell button, and safe confirmation close.
+- Added smooth 60fps drag-to-resize (`180px`–`420px`) on the left `Sidebar` with `localStorage` persistence, keyboard arrow/`Home` and double-click reset to the exact `240px` default, and narrow-viewport clamping.
 
 ### Changed
 

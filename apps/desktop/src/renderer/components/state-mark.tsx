@@ -1,20 +1,16 @@
-import { Check, CircleDashed, CircleHelp, CircleSlash } from 'lucide-react'
+import { CircleDashed, CircleSlash } from 'lucide-react'
 import { cn } from '../ui/cn.ts'
-import { ThinkingMark } from '../ui/thinking-mark.tsx'
+import { StatusMark } from '../ui/status-mark.tsx'
 
 const styles = {
   mark: 'flex-none',
   unstarted: 'text-muted',
   queued: 'text-muted',
-  waiting: 'text-accent',
-  done: 'text-teal',
   stopped: 'text-muted',
 } as const
 
 const marks = {
   queued: CircleDashed,
-  waiting: CircleHelp,
-  done: Check,
   unstarted: CircleDashed,
   stopped: CircleSlash,
 } as const
@@ -25,16 +21,36 @@ export function StateMark({
   size = 16,
   quiet = false,
 }: {
-  state: 'running' | keyof typeof marks
+  state: 'running' | 'waiting' | 'done' | keyof typeof marks
   size?: number
   quiet?: boolean
 }) {
   if (state === 'running') {
     return (
-      <ThinkingMark
-        active
-        size={Math.max(12, size - 2)}
-        tone={quiet ? 'subtle' : 'live'}
+      <StatusMark
+        state="working"
+        size={size}
+        tone={quiet ? 'subtle' : 'teal'}
+        className={styles.mark}
+      />
+    )
+  }
+  if (state === 'waiting') {
+    return (
+      <StatusMark
+        state="blocked"
+        size={size}
+        tone={quiet ? 'subtle' : 'accent'}
+        className={styles.mark}
+      />
+    )
+  }
+  if (state === 'done') {
+    return (
+      <StatusMark
+        state="done"
+        size={size}
+        tone={quiet ? 'subtle' : 'teal'}
         className={styles.mark}
       />
     )

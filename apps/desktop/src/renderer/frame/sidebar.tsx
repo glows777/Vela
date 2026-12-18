@@ -11,7 +11,16 @@ import {
   SquarePen,
 } from 'lucide-react'
 import { LayoutGroup, motion } from 'motion/react'
-import { type ReactNode, useState } from 'react'
+import {
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react'
 import velaFaceUrl from '../../assets/vela-icon-180.png'
 import type {
   Connection,
@@ -33,9 +42,56 @@ import { NavPill } from '../ui/nav-pill.tsx'
 import { vela } from '../vela.ts'
 import { styles } from './sidebar-styles.ts'
 import { ThemePopover } from './theme-popover.tsx'
+import {
+  clampSidebarWidth,
+  defaultSidebarWidth,
+  loadSidebarWidth,
+  maxSidebarWidth,
+  SIDEBAR_MIN_WIDTH,
+  saveSidebarWidth,
+} from './ui-persistence.ts'
 import { Wordmark } from './wordmark.tsx'
 
 const SIDEBAR_PILL_ID = 'sidebar-nav-pill'
+
+/** Manages persisted left sidebar width, viewport clamping, and active drag state for `App`. */
+export function useSidebarWidth() {
+  const [savedWidth, setSavedWidth] = useState<number | null>(() =>
+    loadSidebarWidth(),
+  )
+  const [resizing, setResizing] = useState(false)
+  const [viewportWidth, setViewportWidth] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280,
+  )
+
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth)
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
+  const onResizeWidth = useCallback((next: number | null, commit: boolean) => {
+    setSavedWidth(next)
+    if (commit) saveSidebarWidth(next)
+  }, [])
+
+  const effectiveWidth =
+    savedWidth === null ? null : clampSidebarWidth(savedWidth, viewportWidth)
+
+  const appStyle: CSSProperties | undefined =
+    effectiveWidth !== null
+      ? ({ '--vela-sidebar-width': `${effectiveWidth}px` } as CSSProperties)
+      : undefined
+
+  return {
+    effectiveWidth,
+    viewportWidth,
+    resizing,
+    appStyle,
+    onResizeWidth,
+    onResizingChange: setResizing,
+  }
+}
 
 function Row({
   icon,
@@ -116,6 +172,11 @@ export function Sidebar({
   needsCount = 0,
   current,
   collapsed: sidebarCollapsed = false,
+  sidebarWidth = null,
+  viewportWidth,
+  resizing = false,
+  onResizeWidth,
+  onResizingChange,
   sidebarShortcut,
   onToggleCollapse,
   onHome,
@@ -143,6 +204,11 @@ export function Sidebar({
   needsCount?: number
   current: string
   collapsed?: boolean
+  sidebarWidth?: number | null
+  viewportWidth?: number
+  resizing?: boolean
+  onResizeWidth?: (width: number | null, commit: boolean) => void
+  onResizingChange?: (resizing: boolean) => void
   sidebarShortcut?: string
   onToggleCollapse?: () => void
   onHome: () => void
@@ -174,6 +240,87 @@ export function Sidebar({
     project: LocalProject
     trigger: HTMLButtonElement
   }>()
+  const asideRef = useRef<HTMLElement>(null)
+  const dragCleanupRef = useRef<(() => void) | undefined>(undefined)
+
+  useEffect(() => {
+    if (sidebarCollapsed) {
+      dragCleanupRef.current?.()
+      onResizingChange?.(false)
+    }
+  }, [sidebarCollapsed, onResizingChange])
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.()
+    }
+  }, [])
+
+  const resolvedWidth =
+    sidebarWidth !== null
+      ? clampSidebarWidth(sidebarWidth, viewportWidth)
+      : defaultSidebarWidth(viewportWidth)
+  const upperWidth = maxSidebarWidth(viewportWidth)
+
+  const resetWidth = () => {
+    onResizeWidth?.(null, true)
+  }
+
+  const beginDrag = (event: ReactPointerEvent<HTMLHRElement>) => {
+    if (sidebarCollapsed || !onResizeWidth || event.button !== 0) return
+    event.preventDefault()
+    dragCleanupRef.current?.()
+    const startX = event.clientX
+    const measured = asideRef.current?.getBoundingClientRect().width
+    const startWidth =
+      measured && measured > 0 ? Math.round(measured) : resolvedWidth
+    let latestWidth = startWidth
+    let moved = false
+    onResizingChange?.(true)
+
+    const onMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.clientX === startX && !moved) return
+      moved = true
+      const vw =
+        typeof window !== 'undefined' ? window.innerWidth : viewportWidth
+      latestWidth = clampSidebarWidth(
+        startWidth + (moveEvent.clientX - startX),
+        vw,
+      )
+      onResizeWidth(latestWidth, false)
+    }
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+      dragCleanupRef.current = undefined
+    }
+
+    const onUp = () => {
+      cleanup()
+      onResizingChange?.(false)
+      if (moved) onResizeWidth(latestWidth, true)
+    }
+
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+    dragCleanupRef.current = cleanup
+  }
+
+  const handleResizerKeyDown = (event: ReactKeyboardEvent<HTMLHRElement>) => {
+    if (sidebarCollapsed || !onResizeWidth) return
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault()
+      const delta = event.key === 'ArrowRight' ? 16 : -16
+      const next = clampSidebarWidth(resolvedWidth + delta, viewportWidth)
+      onResizeWidth(next, true)
+    } else if (event.key === 'Home') {
+      event.preventDefault()
+      resetWidth()
+    }
+  }
 
   const handleProjectContextMenu = async (
     project: Project,
@@ -210,6 +357,7 @@ export function Sidebar({
 
   return (
     <aside
+      ref={asideRef}
       className={styles.sidebar}
       aria-label="Sidebar"
       data-collapsed={sidebarCollapsed ? 'true' : undefined}
@@ -429,6 +577,21 @@ export function Sidebar({
           </div>
         </div>
       </div>
+      {!sidebarCollapsed && onResizeWidth ? (
+        <hr
+          className={cn(styles.resizer, resizing && styles.resizerDragging)}
+          aria-label="Resize sidebar"
+          aria-orientation="vertical"
+          aria-valuemin={SIDEBAR_MIN_WIDTH}
+          aria-valuemax={upperWidth}
+          aria-valuenow={resolvedWidth}
+          title="Drag to resize · Double-click to reset"
+          tabIndex={0}
+          onPointerDown={beginDrag}
+          onDoubleClick={resetWidth}
+          onKeyDown={handleResizerKeyDown}
+        />
+      ) : null}
       {confirmRemove && onRemoveProject ? (
         <ConfirmDialog
           title="Remove project"

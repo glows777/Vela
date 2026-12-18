@@ -761,6 +761,44 @@
     }
   }
 
+  [data-sidebar-resizing="true"] .vela-sidebar,
+  [data-sidebar-resizing="true"] .vela-sidebar-panel {
+    transition: none;
+  }
+
+  .vela-sidebar-resizer {
+    position: absolute;
+    top: var(--vela-space-4);
+    bottom: var(--vela-space-4);
+    right: -3px;
+    z-index: 25;
+    width: 7px;
+    height: auto;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: col-resize;
+  }
+
+  .vela-sidebar-resizer::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 2.5px;
+    width: 2px;
+    border-radius: var(--vela-radius-pill);
+    background: transparent;
+    transition: background-color var(--vela-duration-micro) var(--vela-ease-out);
+  }
+
+  .vela-sidebar-resizer:hover::after,
+  .vela-sidebar-resizer:focus-visible::after,
+  .vela-sidebar-resizer-dragging::after {
+    background: var(--vela-border-strong);
+  }
+
   .vela-sidebar-add {
     opacity: 0;
   }
@@ -1761,6 +1799,48 @@
       transform: scale(0.9);
       animation: none;
     }
+  }
+
+  /* Pack A (Print & Signal) 6-state semantic status marks. */
+  .vela-status-mark {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    line-height: 0;
+  }
+
+  .vela-status-mark-working > svg {
+    animation: vela-busy-spin 0.9s linear infinite;
+  }
+
+  .vela-status-mark-loading > svg {
+    animation: vela-busy-spin 1.05s linear infinite;
+  }
+
+  .vela-status-mark-blocked-ring {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: vela-blocked-ring 2s var(--vela-ease-in-out) infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .vela-status-mark-working > svg,
+    .vela-status-mark-loading > svg {
+      animation: none;
+    }
+
+    .vela-status-mark-blocked-ring {
+      opacity: 0.55;
+      transform: scale(1);
+      animation: none;
+    }
+  }
+
+  /* Unfocused terminal horizontal scroll matches dark terminal surface cleanly. */
+  .vela-terminal-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: var(--vela-terminal-border) transparent;
   }
 
   /* ThinkingSlider stepped halftone rail. */

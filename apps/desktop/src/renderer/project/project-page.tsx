@@ -54,8 +54,8 @@ import {
   watchLarkProject,
 } from '../store.ts'
 import { Button } from '../ui/button.tsx'
+import { StatusMark } from '../ui/status-mark.tsx'
 import { StatusShimmer } from '../ui/status-shimmer.tsx'
-import { ThinkingMark } from '../ui/thinking-mark.tsx'
 import { LarkOff } from './lark-off.tsx'
 import * as mainHistory from './previous-main-history.tsx'
 import { styles } from './project-page-styles.ts'
@@ -665,7 +665,7 @@ export function ProjectPage({
                     className="flex items-center gap-2 px-1 pb-0.5 text-muted text-[length:var(--vela-text-xs)]"
                     role="status"
                   >
-                    <ThinkingMark active size={14} tone="live" />
+                    <StatusMark state="thinking" size={14} tone="live" />
                     <StatusShimmer label="Thinking…" active />
                   </div>
                 ) : null}

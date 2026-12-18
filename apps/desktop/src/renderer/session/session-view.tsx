@@ -52,8 +52,8 @@ import {
 } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
+import { StatusMark } from '../ui/status-mark.tsx'
 import { StatusShimmer } from '../ui/status-shimmer.tsx'
-import { ThinkingMark } from '../ui/thinking-mark.tsx'
 import { CheckoutBadge } from './checkout-controls.tsx'
 import { InspectorNavigation } from './inspector-navigation.ts'
 import { currentStage, shouldShowSessionStatusChip } from './progress.ts'
@@ -600,7 +600,11 @@ export function SessionView({
         !activeApproval &&
         !hasLiveTurnIndicator(stream) ? (
           <div className={styles.liveThinkingRow} role="status">
-            <ThinkingMark active size={14} tone="live" />
+            <StatusMark
+              state={stage ? 'working' : 'thinking'}
+              size={14}
+              tone={stage ? 'teal' : 'live'}
+            />
             <StatusShimmer
               label={stage ? `Working · ${stage}` : 'Thinking…'}
               active

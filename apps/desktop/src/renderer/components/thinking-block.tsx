@@ -2,8 +2,8 @@ import { ChevronRight } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
+import { StatusMark } from '../ui/status-mark.tsx'
 import { StatusShimmer } from '../ui/status-shimmer.tsx'
-import { ThinkingMark } from '../ui/thinking-mark.tsx'
 import { styles } from './thinking-block-styles.ts'
 import {
   claimThinkingFocus,
@@ -144,8 +144,8 @@ export function ThinkingBlock({
         }}
         onClick={() => setThinkingOpen(sessionId, blockId, !open)}
       >
-        <ThinkingMark
-          active={active}
+        <StatusMark
+          state={active ? 'thinking' : 'thought'}
           size={active ? 14 : 13}
           tone={active ? 'live' : 'subtle'}
         />
