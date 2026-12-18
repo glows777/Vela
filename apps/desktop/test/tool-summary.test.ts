@@ -4,7 +4,9 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { mapStreamDeltaEvent } from '../src/main/runtime-stream.ts'
 import { MessageView } from '../src/renderer/components/message.tsx'
 import {
+  formatCompactStepTools,
   formatRollupLabel,
+  formatStepBlockLabel,
   groupCompletedParts,
   normalizeToolDisplay,
   splitCompletedBlocks,
@@ -13,6 +15,7 @@ import {
 } from '../src/renderer/components/tool-summary.ts'
 import { groupNativeReplies } from '../src/renderer/session/native-replies.ts'
 import { updateBlocks } from '../src/renderer/session/reply-blocks.ts'
+import { Collapsible } from '../src/renderer/ui/collapsible.tsx'
 import type { Message, MessageToolCall } from '../src/shared/bridge.ts'
 
 describe('tool-summary', () => {
@@ -375,7 +378,7 @@ describe('split native receipts & live commentary preservation', () => {
       }),
     )
     expect(closedHtml).toContain('data-turn-rollup="true"')
-    expect(closedHtml).toContain('Worked · 1 step')
+    expect(closedHtml).toContain('Ran 1 command')
     expect(closedHtml).toContain('Final answer after terminal tool.')
     expect(closedHtml).not.toContain('data-tool-name=')
     expect(closedHtml).toContain('data-message-id="ext-2"')
@@ -634,5 +637,114 @@ describe('split native receipts & live commentary preservation', () => {
     expect(html).toContain('aria-expanded="true"')
     expect(html).toContain('Let me check.')
     expect(html).toContain('data-action-for="a1"')
+  })
+
+  test('formats Direction 1B unified Thought + Commands labels and flattens nested rollups with 0ms history guardrails', () => {
+    const mixedTools: MessageToolCall[] = [
+      { id: 't1', name: 'post_message', status: 'done' },
+      { id: 't2', name: 'swarm', input: 'dogfood2a', status: 'done' },
+      {
+        id: 't3',
+        name: 'Bash',
+        input: { command: 'gh pr checks' },
+        status: 'done',
+      },
+    ]
+    expect(formatCompactStepTools(mixedTools, false)).toBe(
+      'Ran 1 command, 2 other steps',
+    )
+    expect(formatCompactStepTools(mixedTools, true)).toBe(
+      'Running 1 command, 2 other steps',
+    )
+    expect(
+      formatStepBlockLabel({
+        tools: mixedTools,
+        hasThinking: true,
+        durationMs: 23_000,
+      }),
+    ).toBe('Thought for 23s · Ran 1 command, 2 other steps')
+    expect(
+      formatStepBlockLabel({
+        tools: mixedTools,
+        hasThinking: true,
+      }),
+    ).toBe('Thought · Ran 1 command, 2 other steps')
+    expect(
+      formatStepBlockLabel({
+        tools: [],
+        hasThinking: true,
+        durationMs: 8_000,
+      }),
+    ).toBe('Thought for 8s')
+    expect(
+      formatStepBlockLabel({
+        tools: mixedTools,
+        hasThinking: false,
+      }),
+    ).toBe('Ran 1 command, 2 other steps')
+    expect(
+      formatStepBlockLabel({
+        tools: mixedTools,
+        hasThinking: true,
+        live: true,
+      }),
+    ).toBe('Thought · Running 1 command, 2 other steps…')
+
+    // Flat merged block: single click reveals thought prose + all 3 tool rows directly
+    // (zero nested ToolGroupRow, zero nested ThinkingBlock toggle, zero data-live-enter on history).
+    const flatOpenHtml = renderToStaticMarkup(
+      createElement(MessageView, {
+        message: {
+          id: 'm-flat-1',
+          sessionId: 's-flat',
+          role: 'assistant',
+          text: 'Final summary answer.',
+          thinking: 'All primary build checks passed.',
+          durationMs: 23_000,
+          createdAt: '2026-12-18T12:00:00.000Z',
+          mergedMessageIds: ['m-flat-0', 'm-flat-1'],
+          tools: mixedTools,
+          blocks: [
+            { type: 'thinking', text: 'All primary build checks passed.' },
+            { type: 'tool', id: 't1' },
+            { type: 'tool', id: 't2' },
+            { type: 'tool', id: 't3' },
+            { type: 'text', text: 'Final summary answer.' },
+          ],
+        },
+        partAnchor: { id: 'm-flat-0', ref: null },
+      }),
+    )
+    expect(flatOpenHtml).toContain('data-turn-rollup="true"')
+    expect(flatOpenHtml).toContain('data-step-block="true"')
+    expect(flatOpenHtml).toContain('data-thinking-session="s-flat"')
+    expect(flatOpenHtml).toContain(
+      'Thought for 23s · Ran 1 command, 2 other steps',
+    )
+    expect(flatOpenHtml).toContain('All primary build checks passed.')
+    expect(flatOpenHtml).toContain('data-tool-name="post_message"')
+    expect(flatOpenHtml).toContain('data-tool-name="swarm"')
+    expect(flatOpenHtml).toContain('data-tool-name="Bash"')
+    expect(flatOpenHtml).not.toContain('data-tool-group=')
+    expect(flatOpenHtml).not.toContain('data-thinking-active=')
+    expect(flatOpenHtml).not.toContain('data-live-enter="true"')
+
+    // Collapsible `instant` prop forces 0ms data-instant when open and immediate null detach when closed.
+    const instantOpen = renderToStaticMarkup(
+      createElement(
+        Collapsible,
+        { open: true, instant: true },
+        createElement('div', null, 'body'),
+      ),
+    )
+    expect(instantOpen).toContain('data-instant="true"')
+    const instantClosed = renderToStaticMarkup(
+      createElement(
+        Collapsible,
+        { open: false, instant: true },
+        createElement('div', null, 'body'),
+      ),
+    )
+    expect(instantClosed).toBe('')
   })
 })

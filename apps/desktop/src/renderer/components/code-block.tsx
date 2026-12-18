@@ -22,8 +22,11 @@ import {
 import {
   normalizeCodeLanguage,
   type SyntaxTokenKind,
-  tokenizeCode,
 } from './code-highlight.ts'
+import {
+  type IncrementalTokenState,
+  tokenizeCodeIncremental,
+} from './code-highlight-incremental.ts'
 
 const useBeforePaint =
   typeof window === 'undefined' ? useEffect : useLayoutEffect
@@ -133,10 +136,17 @@ export function CodeBlock({
 
   const { className, source } = extractCodeChild(children)
   const language = normalizeCodeLanguage(className)
-  const tokens = useMemo(
-    () => (source !== undefined ? tokenizeCode(source, language) : undefined),
-    [source, language],
-  )
+  const tokenCacheRef = useRef<IncrementalTokenState | null>(null)
+  const tokens = useMemo(() => {
+    if (source === undefined) return undefined
+    const next = tokenizeCodeIncremental(
+      tokenCacheRef.current,
+      source,
+      language,
+    )
+    tokenCacheRef.current = next
+    return next.tokens
+  }, [source, language])
 
   const handleCopy = () => {
     const text = source ?? block.current?.textContent ?? ''

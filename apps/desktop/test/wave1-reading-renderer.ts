@@ -561,7 +561,7 @@ export async function verifyWave1Reading(
         }, theme)
         const colors = await page.evaluate(() => {
           const card = document.querySelector<HTMLElement>(
-            '[data-tool-name="bash"][data-tool-status="running"]',
+            '[data-tool-name="bash"][data-tool-status="running"] [data-bash-drawer="true"]',
           )!
           const head = card.firstElementChild as HTMLElement
           const dot = head.querySelector<HTMLElement>('span span')!

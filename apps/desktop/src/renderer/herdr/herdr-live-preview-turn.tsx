@@ -3,12 +3,34 @@
  * for `HerdrTranscriptBody`. Reuses `MessageView` typography and `ReplyText` streaming markdown.
  */
 
-import type { HerdrLivePreviewPhase } from '../../shared/herdr.ts'
+import { memo, useEffect, useRef, useState } from 'react'
+import type {
+  HerdrLivePreviewPhase,
+  HerdrTerminal,
+} from '../../shared/herdr.ts'
+import { stripAgentTitlePrefix } from '../components/agent-icon.tsx'
+import { MessageView } from '../components/message.tsx'
 import { styles } from '../components/message-styles.ts'
 import { ReplyText } from '../components/streaming-markdown.tsx'
 import { ThinkingBlock } from '../components/thinking-block.tsx'
 import { LIVE_THINKING_BLOCK } from '../components/thinking-state.ts'
 import type { DisplayMessage } from '../session/native-replies.ts'
+import { Collapsible } from '../ui/collapsible.tsx'
+import { resolveHerdrLiveStatus, StatusMark } from '../ui/status-mark.tsx'
+import { StatusShimmer } from '../ui/status-shimmer.tsx'
+import { chatStyles } from './herdr-chat-styles.ts'
+import {
+  type HerdrRevealStore,
+  useHerdrRevealSnapshot,
+} from './use-herdr-streaming-reveal.ts'
+
+function formatStatusElapsed(ms: number): string {
+  const secs = Math.max(0, Math.floor(ms / 1000))
+  if (secs < 60) return `${secs}s`
+  const mins = Math.floor(secs / 60)
+  const rem = secs % 60
+  return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`
+}
 
 const HIDDEN_THINKING_LABEL_RE = /^thinking(?:\.{3}|…)$/i
 
@@ -86,7 +108,7 @@ export function inspectTrailingAssistant(
 }
 
 /** Patches only the trailing assistant answer text while Layer 2 progressive reveal is active. */
-export function applyRevealedTailText(
+function applyRevealedTailText(
   message: DisplayMessage,
   target: TrailingAssistantTarget,
   visibleText: string,
@@ -103,7 +125,7 @@ export function applyRevealedTailText(
   return { ...message, text: visibleText }
 }
 
-export function HerdrLivePreviewTurn({
+function HerdrLivePreviewTurn({
   text,
   thinking,
   phase = 'streaming',
@@ -165,5 +187,165 @@ export function HerdrLivePreviewTurn({
         />
       ) : null}
     </article>
+  )
+}
+
+/**
+ * Consistent message row wrapper for all standard Herdr transcript items.
+ * When `store` and `trailing` are provided (active trailing assistant message), subscribes
+ * directly to `HerdrRevealStore` so 60/120fps rAF ticks ONLY re-render this leaf; when `null`
+ * (historical / non-tail messages), uses a no-op subscription while keeping the exact same
+ * component type so appending a new message never unmounts the previous assistant turn.
+ */
+export const HerdrTranscriptMessageItem = memo(
+  function HerdrTranscriptMessageItem({
+    store,
+    message,
+    trailing,
+    assistantLabel,
+    isPending,
+  }: {
+    store: HerdrRevealStore | null
+    message: DisplayMessage
+    trailing: TrailingAssistantTarget | null
+    assistantLabel: string
+    isPending: boolean
+  }) {
+    const reveal = useHerdrRevealSnapshot(store)
+    const isRevealingTail = Boolean(
+      store && trailing && reveal?.isRevealingCommitted,
+    )
+    const renderedMessage =
+      isRevealingTail && trailing && reveal
+        ? applyRevealedTailText(message, trailing, reveal.committedVisibleText)
+        : message
+    return (
+      <div
+        data-transcript-item="true"
+        data-optimistic={isPending ? 'true' : undefined}
+        data-revealing={isRevealingTail ? 'true' : undefined}
+      >
+        <MessageView
+          message={renderedMessage}
+          assistantLabel={assistantLabel}
+          liveAnswer={isRevealingTail}
+          hideActions
+        />
+      </div>
+    )
+  },
+)
+
+/**
+ * Leaf-level subscriber for Layer 1 live PTY preview (both prose & thinking channels).
+ */
+export function HerdrLivePreviewLeaf({
+  store,
+  phase,
+  assistantLabel,
+  showHeader,
+  runId,
+  sessionId,
+  thinkingSessionId,
+}: {
+  store: HerdrRevealStore
+  phase?: HerdrLivePreviewPhase
+  assistantLabel: string
+  showHeader: boolean
+  runId: string
+  sessionId: string
+  thinkingSessionId?: string
+}) {
+  const reveal = useHerdrRevealSnapshot(store)
+  if (!reveal.previewText && !reveal.previewThinking) return null
+  return (
+    <HerdrLivePreviewTurn
+      text={reveal.previewText ?? ''}
+      thinking={reveal.previewThinking}
+      phase={phase}
+      assistantLabel={assistantLabel}
+      showHeader={showHeader}
+      runId={runId}
+      sessionId={sessionId}
+      thinkingSessionId={thinkingSessionId}
+    />
+  )
+}
+
+/** Smooth `0fr <-> 1fr` disclosure for the Herdr live working status row (zero 28px jump on settle). */
+export function HerdrLiveStatusRow({
+  terminal,
+  visible = true,
+}: {
+  terminal: HerdrTerminal
+  visible?: boolean
+}) {
+  const startedMs = terminal.status_ms
+  const [now, setNow] = useState(() => Date.now())
+  const isWorking = visible && terminal.status?.state === 'working'
+  const lastAddressRef = useRef(terminal.address)
+  const lastContentRef = useRef<{
+    markState: ReturnType<typeof resolveHerdrLiveStatus>['state']
+    liveLabel: string
+    progress: number | null | undefined
+    recordCount: number
+    elapsed: string
+  } | null>(null)
+
+  if (lastAddressRef.current !== terminal.address) {
+    lastAddressRef.current = terminal.address
+    lastContentRef.current = null
+  }
+
+  useEffect(() => {
+    if (!isWorking || !startedMs) return
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [isWorking, startedMs])
+
+  if (isWorking && terminal.status) {
+    const recordCount = Object.keys(terminal.records).length
+    const elapsed = startedMs ? formatStatusElapsed(now - startedMs) : ''
+    const rawTitle = terminal.status.title
+      ? stripAgentTitlePrefix(terminal.status.title)
+      : ''
+    const { state: markState, label: liveLabel } = resolveHerdrLiveStatus(
+      terminal.status,
+      recordCount,
+      rawTitle,
+    )
+    lastContentRef.current = {
+      markState,
+      liveLabel,
+      progress: terminal.status.progress,
+      recordCount,
+      elapsed,
+    }
+  }
+
+  const content = lastContentRef.current
+  if (!content) return null
+  return (
+    <Collapsible open={isWorking} animateOnMount>
+      <div className={chatStyles.liveRow} role="status">
+        <StatusMark state={content.markState} size={14} />
+        <StatusShimmer label={content.liveLabel} active={isWorking} truncate />
+        {content.progress != null ? (
+          <span className="font-mono tabular-nums">{content.progress}%</span>
+        ) : null}
+        {content.recordCount > 0 ? (
+          <span className="font-mono text-subtle">
+            · {content.recordCount}{' '}
+            {content.recordCount === 1 ? 'task' : 'tasks'}
+          </span>
+        ) : null}
+        {content.elapsed ? (
+          <span className="font-mono tabular-nums text-subtle">
+            · {content.elapsed}
+          </span>
+        ) : null}
+      </div>
+    </Collapsible>
   )
 }

@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { NativeStreamMicroPacer } from '../src/renderer/components/live-micro-pacer.ts'
 import { ReplyText } from '../src/renderer/components/streaming-markdown.tsx'
 import {
   computeMarkdownPrefixHandoff,
+  HerdrRevealStore,
   HerdrStreamingRevealState,
   reconcileLivePreview,
   StreamingRevealPacer,
@@ -169,6 +171,185 @@ describe('StreamingRevealPacer adaptive velocity', () => {
     }
     expect(pacer.currentText).toBe(longBurst)
     expect(longMs).toBeLessThanOrEqual(1250)
+  })
+
+  test('EMA velocity tracking avoids 160cps drain stalls on steady 40cps chunked streams and drains cleanly on settling', () => {
+    const pacer = new StreamingRevealPacer('')
+    const chunks = [
+      'Streaming ',
+      'prose at a',
+      ' steady 40',
+      ' chars per',
+      ' second sh',
+      'ould never',
+      ' stall mid',
+      ' poll tick',
+      ' in Herdr.',
+    ]
+    let full = ''
+    let totalFrames = 0
+    let activeFrames = 0
+
+    for (let c = 0; c < chunks.length; c++) {
+      full += chunks[c]!
+      pacer.setTarget(full, { streaming: true })
+      // Simulate 250ms between poll ticks (~15 frames at 60fps).
+      for (let f = 0; f < 15; f++) {
+        const wasAnimating = pacer.isAnimating
+        pacer.step(16.67)
+        if (c > 0) {
+          totalFrames++
+          if (wasAnimating) activeFrames++
+        }
+      }
+    }
+
+    // With EMA velocity + ~170ms cushion, duty cycle stays high (old 160cps floor starved to ~30%).
+    expect(activeFrames / totalFrames).toBeGreaterThanOrEqual(0.85)
+    expect(pacer.estimatedCps).not.toBeNull()
+    expect(pacer.estimatedCps!).toBeGreaterThanOrEqual(25)
+    expect(pacer.estimatedCps!).toBeLessThanOrEqual(70)
+
+    // Transition to settling -> drains cleanly to 0 within <= 0.85s.
+    pacer.setTarget(full, { streaming: false })
+    let drainMs = 0
+    while (pacer.isAnimating && drainMs < 1500) {
+      pacer.step(16.67)
+      drainMs += 16.67
+    }
+    expect(pacer.currentText).toBe(full)
+    expect(drainMs).toBeLessThanOrEqual(850)
+  })
+
+  test('HerdrStreamingRevealState paces livePreviewThinking smoothly and enforces 0ms snap guardrails', () => {
+    const state = new HerdrStreamingRevealState()
+    state.sync({
+      sessionKey: 't-pi',
+      committedMessageId: 'm0',
+      committedText: 'Earlier reply',
+      livePreviewText: null,
+      livePreviewThinking: null,
+      following: true,
+    })
+
+    const thoughtText =
+      'Analyzing candidate modules for incremental syntax caching and checking edge cases.'
+    const started = state.sync({
+      sessionKey: 't-pi',
+      committedMessageId: 'm0',
+      committedText: 'Earlier reply',
+      livePreviewText: null,
+      livePreviewThinking: thoughtText,
+      livePreviewPhase: 'streaming',
+      following: true,
+    })
+    expect(started.isAnimating).toBe(true)
+    expect(started.previewThinking).not.toBeNull()
+    expect(started.previewThinking!.length).toBeLessThan(thoughtText.length)
+
+    // Advance frames until thinking completes.
+    for (let i = 0; i < 120; i++) state.step(16.67)
+    expect(state.snapshot().previewThinking).toBe(thoughtText)
+
+    // Hidden "Thinking..." placeholder passes through without partial slicing.
+    const placeholder = state.sync({
+      sessionKey: 't-pi',
+      committedMessageId: 'm0',
+      committedText: 'Earlier reply',
+      livePreviewText: null,
+      livePreviewThinking: 'Thinking...',
+      livePreviewPhase: 'streaming',
+      following: true,
+    })
+    expect(placeholder.previewThinking).toBe('Thinking...')
+    expect(placeholder.isAnimating).toBe(false)
+
+    // Reduced motion snaps thinking immediately at 0ms.
+    const snapped = state.sync({
+      sessionKey: 't-pi',
+      committedMessageId: 'm0',
+      committedText: 'Earlier reply',
+      livePreviewText: null,
+      livePreviewThinking: `${thoughtText} More reasoning details.`,
+      livePreviewPhase: 'streaming',
+      following: true,
+      reducedMotion: true,
+    })
+    expect(snapped.isAnimating).toBe(false)
+    expect(snapped.previewThinking).toBe(
+      `${thoughtText} More reasoning details.`,
+    )
+  })
+
+  test('HerdrRevealStore isolates subscriptions and NativeStreamMicroPacer smooths SSE jitter with 0ms first-token paint', () => {
+    const store = new HerdrRevealStore()
+    let notifications = 0
+    const unsub = store.subscribe(() => {
+      notifications++
+    })
+    store.sync({
+      sessionKey: 't-leaf',
+      committedMessageId: 'm0',
+      committedText: 'History',
+      livePreviewText: null,
+      following: true,
+    })
+    expect(store.getSnapshot().isAnimating).toBe(false)
+    store.sync({
+      sessionKey: 't-leaf',
+      committedMessageId: 'm1',
+      committedText: 'Brand new single-chunk reply arriving live.',
+      livePreviewText: null,
+      following: true,
+    })
+    expect(store.getSnapshot().isAnimating).toBe(true)
+    expect(notifications).toBe(0) // sync itself does not spam parent subscribers before rAF
+    store.markHidden()
+    expect(store.getSnapshot().isAnimating).toBe(false)
+    expect(notifications).toBe(1)
+    unsub()
+    store.dispose()
+
+    // NativeStreamMicroPacer: 0ms first-token paint, smooth follow-up chunks, instant snap on guardrail.
+    const micro = new NativeStreamMicroPacer()
+    const first = micro.sync({
+      key: 's1:r1:text:0',
+      text: 'Hello ',
+      streaming: true,
+      snap: false,
+      nowMs: 0,
+    })
+    expect(first).toBe('Hello ')
+    expect(micro.isAnimating).toBe(false)
+
+    const delta = micro.sync({
+      key: 's1:r1:text:0',
+      text: 'Hello world from native SSE stream!',
+      streaming: true,
+      snap: false,
+      nowMs: 80,
+    })
+    expect(delta).toBe('Hello ')
+    expect(micro.isAnimating).toBe(true)
+
+    let ms = 0
+    while (micro.isAnimating && ms < 500) {
+      micro.step(16.67)
+      ms += 16.67
+    }
+    expect(micro.currentText).toBe('Hello world from native SSE stream!')
+    expect(ms).toBeLessThanOrEqual(250)
+
+    // Guardrail snap (`!following` / `reducedMotion` / `suspended`) snaps immediately at 0ms.
+    const snapped = micro.sync({
+      key: 's1:r1:text:0',
+      text: 'Hello world from native SSE stream! Immediate snap.',
+      streaming: true,
+      snap: true,
+      nowMs: 400,
+    })
+    expect(snapped).toBe('Hello world from native SSE stream! Immediate snap.')
+    expect(micro.isAnimating).toBe(false)
   })
 })
 

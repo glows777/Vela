@@ -3,6 +3,10 @@ import {
   normalizeCodeLanguage,
   tokenizeCode,
 } from '../src/renderer/components/code-highlight.ts'
+import {
+  type IncrementalTokenState,
+  tokenizeCodeIncremental,
+} from '../src/renderer/components/code-highlight-incremental.ts'
 
 const reconstruct = (code: string, lang?: string) =>
   tokenizeCode(code, lang)
@@ -109,4 +113,37 @@ test('tokenizeCode handles unknown languages, empty input, oversized blocks, and
   expect(tokenizeCode('$', 'bash')).toEqual([
     { kind: 'plain', text: '$', offset: 0 },
   ])
+})
+
+test('tokenizeCodeIncremental matches full tokenizeCode losslessly while reusing unchanged prefix lines', () => {
+  const cases: Array<[string, string]> = [
+    [
+      'ts',
+      `const a = 1\n/* multi\nline comment */\nexport function greet(name: string) {\n  return \`hi \${name}\`\n}\n`,
+    ],
+    [
+      'python',
+      `@cache\ndef fib(n: int) -> int:\n  """triple\n  docstring"""\n  return n\n`,
+    ],
+    ['bash', `#!/usr/bin/env bash\nexport FOO="bar"\necho $FOO # note\n`],
+    [
+      'html',
+      `<!-- comment -->\n<div\n  class="card"\n  data-id="1">\n  <span>ok</span>\n</div>\n`,
+    ],
+    ['yaml', `---\nname: vela\nenabled: true\ncount: 42\n`],
+    ['diff', `--- a.ts\n+++ b.ts\n@@ -1 +1 @@\n-old\n+new\n`],
+    ['css', `.box {\n  /* note */\n  color: #fff;\n  padding: 8px;\n}\n`],
+  ]
+
+  for (const [lang, full] of cases) {
+    let state: IncrementalTokenState | null = null
+    let sawReuse = false
+    for (let len = 1; len <= full.length; len++) {
+      const prefix = full.slice(0, len)
+      state = tokenizeCodeIncremental(state, prefix, lang)
+      expect(state.tokens, `${lang}@${len}`).toEqual(tokenizeCode(prefix, lang))
+      if (state.reusedTokens > 0) sawReuse = true
+    }
+    expect(sawReuse, `${lang} should reuse prefix tokens`).toBe(true)
+  }
 })

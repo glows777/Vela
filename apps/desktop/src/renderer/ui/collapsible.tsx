@@ -20,12 +20,15 @@ export function Collapsible({
   className,
   innerClassName,
   animateOnMount = false,
+  instant = false,
 }: {
   open: boolean
   children: ReactNode
   className?: string
   innerClassName?: string
   animateOnMount?: boolean
+  /** Forces 0ms open/close with immediate detach on close (e.g. `!following` / silent sync). */
+  instant?: boolean
 }) {
   const motionReduced = useReducedMotion()
   const reduced =
@@ -34,19 +37,20 @@ export function Collapsible({
       : (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ??
         motionReduced ??
         false)
+  const immediate = reduced || instant
   const [rendered, setRendered] = useState(open)
   const [skipInitial, setSkipInitial] = useState(
-    () => open && !animateOnMount && !reduced,
+    () => open && !animateOnMount && !immediate,
   )
   const [settled, setSettled] = useState(
-    () => open && (!animateOnMount || reduced),
+    () => open && (!animateOnMount || immediate),
   )
 
   if (open && !rendered) {
     setRendered(true)
-    if (reduced) setSettled(true)
+    if (immediate) setSettled(true)
   }
-  if (!open && rendered && reduced) {
+  if (!open && rendered && immediate) {
     setRendered(false)
     if (settled) setSettled(false)
   } else if (!open && settled) {
@@ -60,7 +64,7 @@ export function Collapsible({
   }, [skipInitial])
 
   useEffect(() => {
-    if (!rendered || reduced) return
+    if (!rendered || immediate) return
     if (open) {
       if (settled) return
       const timer = setTimeout(
@@ -74,9 +78,9 @@ export function Collapsible({
       velaMotion.exitFallbackMs(CLOSE_SECONDS),
     )
     return () => clearTimeout(timer)
-  }, [open, rendered, reduced, settled])
+  }, [open, rendered, immediate, settled])
 
-  if (!rendered || (!open && reduced)) return null
+  if (!rendered || (!open && immediate)) return null
 
   const handleTransitionEnd = (event: TransitionEvent<HTMLDivElement>) => {
     if (
@@ -93,7 +97,7 @@ export function Collapsible({
     <div
       className={cn('vela-collapsible', className)}
       data-open={open ? 'true' : 'false'}
-      data-instant={skipInitial || reduced || undefined}
+      data-instant={skipInitial || immediate || undefined}
       data-settled={open && settled ? 'true' : undefined}
       onTransitionEnd={handleTransitionEnd}
     >

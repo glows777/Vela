@@ -420,7 +420,7 @@ export async function verifyWave1Parity(
         })
       })
       const card = page.locator(
-        'section[data-tool-name="commandExecution"][data-tool-status="running"]',
+        '[data-tool-name="commandExecution"][data-tool-status="running"]',
       )
       await card.waitFor()
       expect(await card.textContent()).toContain('bun test apps/desktop')

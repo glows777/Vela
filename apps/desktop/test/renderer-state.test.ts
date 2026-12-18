@@ -963,7 +963,7 @@ test('a live Codex tool preview stays open through commit and closes on session 
         'Session messages',
     )
 
-    await page.getByRole('button', { name: 'Worked · 1 step' }).click()
+    await page.locator('[data-turn-rollup="true"] > button').first().click()
     await tool.getByRole('button').click()
     await preview.click()
     await image.waitFor()

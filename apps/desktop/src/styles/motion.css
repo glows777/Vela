@@ -98,6 +98,15 @@
   }
 }
 
+@keyframes vela-text-shimmer {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   html:root:root:root *,
   html:root:root:root *::before,

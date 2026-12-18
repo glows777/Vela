@@ -135,7 +135,7 @@ export async function verifyReading(
         }
         await settle()
         for (const button of box.querySelectorAll<HTMLButtonElement>(
-          '[data-tool-group] button[aria-expanded="false"]',
+          '[data-step-block="true"] > button[aria-expanded="false"]',
         ))
           button.click()
         await settle()
@@ -314,7 +314,7 @@ export async function verifyReading(
           await settle()
           if (mode === 'expanded') {
             for (const button of box.querySelectorAll<HTMLButtonElement>(
-              '[data-streaming] [data-tool-group] button[aria-expanded="false"]',
+              '[data-streaming] [data-step-block="true"] > button[aria-expanded="false"]',
             ))
               button.click()
             await settle()
@@ -397,11 +397,6 @@ export async function verifyReading(
           '[data-turn-rollup="true"] > button[aria-expanded="false"]',
         )
         rollupToggle?.click()
-        await settle()
-        const groupToggle = row().querySelector<HTMLButtonElement>(
-          '[data-tool-group="true"] > button[aria-expanded="false"]',
-        )
-        groupToggle?.click()
         await settle()
         if (row().querySelectorAll('[data-tool-name]').length !== 5)
           throw Error('Missing committed tool rows inside rollup')

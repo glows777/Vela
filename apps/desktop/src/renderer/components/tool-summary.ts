@@ -244,6 +244,184 @@ export function formatRollupLabel(opts: {
   return opts.hasCommentary ? 'Worked' : 'Thought'
 }
 
+export type StepBlockIconKind =
+  | 'terminal'
+  | 'globe'
+  | 'github'
+  | 'wrench'
+  | 'thinking'
+
+function pluralUnit(n: number, one: string, many: string): string {
+  return n === 1 ? `1 ${one}` : `${n} ${many}`
+}
+
+/**
+ * Formats a concise single-line summary for tools inside a flat `ActivityStepBlock`,
+ * e.g. `Ran 1 command, 2 other steps` (settled) or `Running 1 command, 2 other steps` (live).
+ */
+export function formatCompactStepTools(
+  tools: readonly MessageToolCall[],
+  live = false,
+): string {
+  if (tools.length === 0) return ''
+  let commandCount = 0
+  const categories = new Set<ToolCategory>()
+  for (const tool of tools) {
+    const { category } = normalizeToolDisplay(tool)
+    categories.add(category)
+    if (category === 'command') commandCount++
+  }
+  const otherSteps = tools.length - commandCount
+  if (commandCount > 0 && otherSteps > 0) {
+    const verb = live ? 'Running' : 'Ran'
+    return `${verb} ${pluralUnit(commandCount, 'command', 'commands')}, ${pluralUnit(otherSteps, 'other step', 'other steps')}`
+  }
+  if (commandCount > 0) {
+    const verb = live ? 'Running' : 'Ran'
+    return `${verb} ${pluralUnit(commandCount, 'command', 'commands')}`
+  }
+  if (live) {
+    return `Running ${pluralUnit(tools.length, 'step', 'steps')}`
+  }
+  if (categories.size === 1) {
+    return summarizeToolGroup(tools).label
+  }
+  return `Completed ${pluralUnit(tools.length, 'step', 'steps')}`
+}
+
+/**
+ * Formats the unified flat `Thought + Commands` step header label:
+ * - `Thought for 23s · Ran 1 command, 2 other steps`
+ * - `Thought · Ran 1 command, 2 other steps`
+ * - `Thought for 8s`
+ * - `Ran 1 command, 2 other steps`
+ * - `Worked for 10s · Ran 1 command, 1 other step`
+ */
+export function formatStepBlockLabel(opts: {
+  tools?: readonly MessageToolCall[]
+  toolCount?: number
+  hasThinking?: boolean
+  hasCommentary?: boolean
+  durationMs?: number
+  live?: boolean
+}): string {
+  const dur = formatTurnDuration(opts.durationMs)
+  const toolList = opts.tools ?? []
+  const count = toolList.length > 0 ? toolList.length : (opts.toolCount ?? 0)
+  const toolPhrase =
+    toolList.length > 0
+      ? formatCompactStepTools(toolList, Boolean(opts.live))
+      : count > 0
+        ? opts.live
+          ? `Running ${pluralUnit(count, 'step', 'steps')}`
+          : `Completed ${pluralUnit(count, 'step', 'steps')}`
+        : ''
+
+  if (opts.live) {
+    if (toolPhrase) {
+      return opts.hasThinking ? `Thought · ${toolPhrase}…` : `${toolPhrase}…`
+    }
+    return opts.hasThinking ? 'Thinking…' : 'Working…'
+  }
+
+  if (opts.hasThinking && toolPhrase) {
+    return dur
+      ? `Thought for ${dur} · ${toolPhrase}`
+      : `Thought · ${toolPhrase}`
+  }
+  if (opts.hasThinking) {
+    return dur ? `Thought for ${dur}` : 'Thought'
+  }
+  if (toolPhrase) {
+    return dur ? `Worked for ${dur} · ${toolPhrase}` : toolPhrase
+  }
+  if (opts.hasCommentary) {
+    return dur ? `Worked for ${dur}` : 'Worked'
+  }
+  return dur ? `Thought for ${dur}` : 'Thought'
+}
+
+export function pickStepBlockIcon(
+  tools: readonly MessageToolCall[],
+  hasThinking: boolean,
+): StepBlockIconKind {
+  if (tools.length === 0) return hasThinking ? 'thinking' : 'wrench'
+  return summarizeToolGroup(tools).icon
+}
+
+export type ProcessStepMetrics = {
+  stepTools: MessageToolCall[]
+  failedCount: number
+  summedDuration: number
+  hasToolDuration: boolean
+  hasCommentary: boolean
+  nonEmptyThinkingCount: number
+  hasRunningTool: boolean
+  hasBashRunning: boolean
+  nonTodoToolCount: number
+}
+
+/** Collects display metrics for a unified flat `ActivityStepBlock` from process blocks. */
+export function collectProcessStepMetrics(
+  processBlocks: readonly ReplyBlock[],
+  tools: ReadonlyMap<string, MessageToolCall>,
+  treatAllTextAsCommentary: boolean,
+): ProcessStepMetrics {
+  const stepTools: MessageToolCall[] = []
+  let failedCount = 0
+  let summedDuration = 0
+  let hasToolDuration = false
+  let hasCommentary = false
+  let nonEmptyThinkingCount = 0
+  let hasRunningTool = false
+  let hasBashRunning = false
+  let nonTodoToolCount = 0
+
+  for (const block of processBlocks) {
+    if (block.type === 'tool') {
+      const tool = tools.get(block.id)
+      if (!tool) continue
+      stepTools.push(tool)
+      if (tool.status === 'error' || tool.isError) failedCount++
+      if (tool.status === 'running' || tool.status === 'pending') {
+        hasRunningTool = true
+        const lower = tool.name.toLowerCase()
+        if (
+          tool.status === 'running' &&
+          (lower === 'bash' ||
+            lower === 'commandexecution' ||
+            lower === 'run_command')
+        ) {
+          hasBashRunning = true
+        }
+      }
+      if (tool.name !== 'todo' || tool.isError || tool.status === 'error') {
+        nonTodoToolCount++
+      }
+      if (tool.durationMs !== undefined && Number.isFinite(tool.durationMs)) {
+        summedDuration += tool.durationMs
+        hasToolDuration = true
+      }
+    } else if (block.type === 'thinking' && block.text.trim()) {
+      nonEmptyThinkingCount++
+    } else if (block.type === 'text' && block.text.trim()) {
+      if (treatAllTextAsCommentary || block.commentary) hasCommentary = true
+    }
+  }
+
+  return {
+    stepTools,
+    failedCount,
+    summedDuration,
+    hasToolDuration,
+    hasCommentary,
+    nonEmptyThinkingCount,
+    hasRunningTool,
+    hasBashRunning,
+    nonTodoToolCount,
+  }
+}
+
 export type CompletedSplit = {
   shouldRollup: boolean
   processBlocks: ReplyBlock[]
@@ -353,6 +531,8 @@ export type PartSegment =
       toolCount: number
       failedCount: number
       hasCommentary: boolean
+      hasThinking: boolean
+      tools: MessageToolCall[]
     }
   | {
       kind: 'plain'
@@ -374,6 +554,8 @@ function summarizeProcessMetrics(
   let totalDuration = 0
   let hasDuration = false
   let hasCommentary = false
+  let hasThinking = false
+  const collectedTools: MessageToolCall[] = []
 
   const visit = (
     blocks: readonly ReplyBlock[],
@@ -386,6 +568,7 @@ function summarizeProcessMetrics(
         const tool = tools.get(block.id)
         if (tool) {
           toolCount++
+          collectedTools.push(tool)
           if (tool.status === 'error' || tool.isError) failedCount++
           const dur = finiteDuration(tool.durationMs)
           if (dur !== undefined) {
@@ -393,6 +576,8 @@ function summarizeProcessMetrics(
             hasToolDuration = true
           }
         }
+      } else if (block.type === 'thinking' && block.text.trim()) {
+        hasThinking = true
       } else if (block.type === 'text' && block.text.trim()) {
         hasCommentary = true
       }
@@ -421,6 +606,8 @@ function summarizeProcessMetrics(
     toolCount,
     failedCount,
     hasCommentary,
+    hasThinking,
+    tools: collectedTools,
     durationMs: hasDuration ? totalDuration : undefined,
   }
 }
@@ -478,6 +665,8 @@ export function groupCompletedParts(parts: readonly Message[]): PartSegment[] {
         toolCount: metrics.toolCount,
         failedCount: metrics.failedCount,
         hasCommentary: metrics.hasCommentary,
+        hasThinking: metrics.hasThinking,
+        tools: metrics.tools,
       })
       pending = []
       continue

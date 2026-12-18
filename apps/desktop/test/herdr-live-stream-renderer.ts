@@ -794,7 +794,7 @@ export async function verifyHerdrLiveStream(
       )
     }, agyBurst1.trim().length)
 
-    // 6. !follow instant 0ms snap: start a long reveal, scroll up -> snaps immediately!
+    // 6. !follow instant 0ms snap: start a long reveal, scroll up via upward wheel -> releases follow & snaps immediately!
     const agyBurst2 =
       'Second long single-chunk reply that must snap immediately when the user scrolls upward away from bottom. '.repeat(
         20,
@@ -847,15 +847,25 @@ export async function verifyHerdrLiveStream(
       { agyHistoryMessages, agyBurst1, agyBurst2 },
     )
     await page.locator('[data-revealing="true"]').waitFor()
-    await page.evaluate(() => {
+    const releasedImmediately = await page.evaluate(() => {
       const scroller = document.querySelector(
         'section[aria-label^="Transcript for"]',
       )
-      if (scroller) {
-        scroller.scrollTop = 0
-        scroller.dispatchEvent(new Event('scroll'))
-      }
+      const wrap = scroller?.parentElement
+      if (!scroller || !wrap) return false
+      scroller.dispatchEvent(
+        new WheelEvent('wheel', {
+          deltaY: -40,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+      const releasedOnWheel = wrap.getAttribute('data-following') === 'false'
+      scroller.scrollTop = 0
+      scroller.dispatchEvent(new Event('scroll'))
+      return releasedOnWheel
     })
+    expect(releasedImmediately).toBe(true)
     await page.waitForFunction((expectedLen) => {
       const text =
         document.querySelector(
@@ -1223,6 +1233,460 @@ export async function verifyHerdrLiveStream(
     })
     await page.waitForTimeout(80)
     expect(await page.locator('[data-live-preview="true"]').count()).toBe(0)
+
+    // 8. R1 regressions:
+    //    (a) Herdr multi-step turn with completed tool (rollup: false -> true) auto-collapses when final answer lands,
+    //        and re-expanding the settled step block NEVER replays `data-live-enter="true"` on remounted tools.
+    //    (b) Live Bash drawer allows 260px height, dynamic rail growth triggers top mask, and clicking a tool unlocks full height.
+    //    (c) Expanded & focused live ThinkingBlock hands off open state AND focus to committed ActivityStepBlock.
+    //    (d) Smooth follow in Conversation survives -1px subpixel jitter while keeping `data-following="true"`.
+    const baseMsgs = [
+      earlierMsg,
+      claudeHistoryMsg,
+      {
+        id: 'c-r1-u1',
+        sessionId: 'sess-claude',
+        role: 'user' as const,
+        text: 'Run R1 step checks',
+        createdAt: '2026-12-18T12:05:00.000Z',
+      },
+    ]
+
+    // 8a. Step 1: tool already done (answerBlocks empty -> live=false, rollup=false, open=true)
+    await page.evaluate((msgs) => {
+      window.__liveStreamTest!.emitTranscript({
+        terminal: 't-claude',
+        binding: {
+          kind: 'file',
+          engine: 'claude',
+          sessionId: 'sess-claude',
+          source: 'label',
+        },
+        messages: [
+          ...msgs,
+          {
+            id: 'c-r1-step1',
+            sessionId: 'sess-claude',
+            role: 'assistant',
+            text: '',
+            tools: [
+              {
+                id: 'r1-tool-1',
+                name: 'read',
+                input: { path: 'src/a.ts' },
+                output: 'export const a = 1',
+                status: 'done',
+              },
+            ],
+            blocks: [{ type: 'tool', id: 'r1-tool-1' }],
+            createdAt: '2026-12-18T12:05:01.000Z',
+          },
+        ],
+        hasEarlier: false,
+        totalLines: 29,
+      })
+    }, baseMsgs)
+    const r1Turn = page.locator('[data-reading-id="c-r1-step1"]')
+    const r1StepBtn = r1Turn.locator('[data-step-block="true"] > button')
+    await r1StepBtn.waitFor()
+    expect(await r1StepBtn.getAttribute('aria-expanded')).toBe('true')
+
+    // Step 2: final answer lands on same merged `first.id` (rollup: false -> true) -> MUST auto-collapse!
+    await page.evaluate((msgs) => {
+      window.__liveStreamTest!.emitTranscript({
+        terminal: 't-claude',
+        binding: {
+          kind: 'file',
+          engine: 'claude',
+          sessionId: 'sess-claude',
+          source: 'label',
+        },
+        messages: [
+          ...msgs,
+          {
+            id: 'c-r1-step1',
+            sessionId: 'sess-claude',
+            role: 'assistant',
+            text: '',
+            tools: [
+              {
+                id: 'r1-tool-1',
+                name: 'read',
+                input: { path: 'src/a.ts' },
+                output: 'export const a = 1',
+                status: 'done',
+              },
+            ],
+            blocks: [{ type: 'tool', id: 'r1-tool-1' }],
+            createdAt: '2026-12-18T12:05:01.000Z',
+          },
+          {
+            id: 'c-r1-step2',
+            sessionId: 'sess-claude',
+            role: 'assistant',
+            text: 'R1 final answer landed cleanly.',
+            blocks: [{ type: 'text', text: 'R1 final answer landed cleanly.' }],
+            createdAt: '2026-12-18T12:05:04.000Z',
+          },
+        ],
+        hasEarlier: false,
+        totalLines: 30,
+      })
+    }, baseMsgs)
+    await page.waitForFunction(() => {
+      const btn = document.querySelector(
+        '[data-reading-id="c-r1-step1"] [data-turn-rollup="true"] > button',
+      )
+      return btn?.getAttribute('aria-expanded') === 'false'
+    })
+    // Wait for collapse unmount, then re-expand and verify zero `data-live-enter="true"` replay!
+    await page.waitForFunction(
+      () =>
+        !document.querySelector(
+          '[data-reading-id="c-r1-step1"] [data-tool-name="read"]',
+        ),
+    )
+    await r1StepBtn.click()
+    await r1Turn.locator('[data-tool-name="read"]').waitFor()
+    expect(await r1Turn.locator('[data-live-enter="true"]').count()).toBe(0)
+
+    // Codex P2 regression: expanding the ActivityStepBlock + ToolCard on the trailing assistant turn
+    // and then appending a new user message MUST preserve DOM identity, expanded state, and focus!
+    const r1ToolBtn = r1Turn.locator('[data-tool-name="read"] > button')
+    await r1ToolBtn.click()
+    await r1ToolBtn.focus()
+    expect(await r1ToolBtn.getAttribute('aria-expanded')).toBe('true')
+    await page.evaluate(() => {
+      const node = document.querySelector('[data-reading-id="c-r1-step1"]')
+      ;(window as unknown as { __r1PrevTail?: Element | null }).__r1PrevTail =
+        node
+    })
+    await page.evaluate((msgs) => {
+      window.__liveStreamTest!.emitTranscript({
+        terminal: 't-claude',
+        binding: {
+          kind: 'file',
+          engine: 'claude',
+          sessionId: 'sess-claude',
+          source: 'label',
+        },
+        messages: [
+          ...msgs,
+          {
+            id: 'c-r1-step1',
+            sessionId: 'sess-claude',
+            role: 'assistant',
+            text: '',
+            tools: [
+              {
+                id: 'r1-tool-1',
+                name: 'read',
+                input: { path: 'src/a.ts' },
+                output: 'export const a = 1',
+                status: 'done',
+              },
+            ],
+            blocks: [{ type: 'tool', id: 'r1-tool-1' }],
+            createdAt: '2026-12-18T12:05:01.000Z',
+          },
+          {
+            id: 'c-r1-step2',
+            sessionId: 'sess-claude',
+            role: 'assistant',
+            text: 'R1 final answer landed cleanly.',
+            blocks: [{ type: 'text', text: 'R1 final answer landed cleanly.' }],
+            createdAt: '2026-12-18T12:05:04.000Z',
+          },
+          {
+            id: 'c-r1-followup-u',
+            sessionId: 'sess-claude',
+            role: 'user',
+            text: 'Follow-up after inspecting expanded tool',
+            createdAt: '2026-12-18T12:05:06.000Z',
+          },
+        ],
+        hasEarlier: false,
+        totalLines: 31,
+      })
+    }, baseMsgs)
+    await page.locator('[data-reading-id="c-r1-followup-u"]').waitFor()
+    const preserved = await page.evaluate(() => {
+      const node = document.querySelector('[data-reading-id="c-r1-step1"]')
+      const prev = (window as unknown as { __r1PrevTail?: Element | null })
+        .__r1PrevTail
+      const stepBtn = node?.querySelector('[data-turn-rollup="true"] > button')
+      const toolBtn = node?.querySelector('[data-tool-name="read"] > button')
+      return {
+        sameNode: Boolean(node && node === prev),
+        stepExpanded: stepBtn?.getAttribute('aria-expanded'),
+        toolExpanded: toolBtn?.getAttribute('aria-expanded'),
+        toolFocused: Boolean(toolBtn && document.activeElement === toolBtn),
+      }
+    })
+    expect(preserved).toEqual({
+      sameNode: true,
+      stepExpanded: 'true',
+      toolExpanded: 'true',
+      toolFocused: true,
+    })
+
+    // 8b. Live Bash drawer (260px max-height) + ResizeObserver dynamic mask + tool click unlocks full height
+    await page.evaluate((msgs) => {
+      window.__liveStreamTest!.emitTranscript({
+        terminal: 't-claude',
+        binding: {
+          kind: 'file',
+          engine: 'claude',
+          sessionId: 'sess-claude',
+          source: 'label',
+        },
+        messages: [
+          ...msgs,
+          {
+            id: 'c-r1-live-bash',
+            sessionId: 'sess-claude',
+            role: 'assistant',
+            text: '',
+            thinking: 'Long reasoning line\n'.repeat(12),
+            tools: [
+              {
+                id: 'r1-bash-live',
+                name: 'bash',
+                input: { command: 'bun test' },
+                output:
+                  'PASS line 1\nPASS line 2\nPASS line 3\nPASS line 4\nPASS line 5',
+                status: 'running',
+              },
+            ],
+            blocks: [
+              { type: 'thinking', text: 'Long reasoning line\n'.repeat(12) },
+              { type: 'tool', id: 'r1-bash-live' },
+            ],
+            createdAt: '2026-12-18T12:05:10.000Z',
+          },
+        ],
+        hasEarlier: false,
+        totalLines: 31,
+      })
+    }, baseMsgs)
+    const bashWin = page.locator(
+      '[data-reading-id="c-r1-live-bash"] .vela-step-live-window',
+    )
+    await bashWin.waitFor()
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector(
+            '[data-reading-id="c-r1-live-bash"] .vela-step-live-window',
+          )
+          ?.getAttribute('data-masked') === 'true',
+    )
+    const bashWinMaxH = await bashWin.evaluate(
+      (el) => getComputedStyle(el).maxHeight,
+    )
+    expect(bashWinMaxH).toBe('260px')
+    // Clicking the tool row inside the masked rail immediately unlocks full height (`data-full="true"`).
+    await page
+      .locator(
+        '[data-reading-id="c-r1-live-bash"] [data-tool-name="bash"] > button',
+      )
+      .click()
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector(
+            '[data-reading-id="c-r1-live-bash"] .vela-step-live-window',
+          )
+          ?.getAttribute('data-full') === 'true',
+    )
+
+    // 8c. Expanded & focused live ThinkingBlock hands off open state AND focus to committed ActivityStepBlock.
+    await page.evaluate(() => {
+      window.__liveStreamTest!.emitLivePreview({
+        terminal: 't-claude',
+        engine: 'pi',
+        text: '',
+        thinking: 'Checking tool handoff and focus transfer.',
+        phase: 'streaming',
+        baseTotalLines: 31,
+        baseLastMessageId: 'c-r1-live-bash',
+        turn: 7,
+        updatedAt: Date.now(),
+      })
+    })
+    const handoffThinkingBtn = page
+      .locator(
+        '[data-live-preview="true"] [data-thinking-active="true"] button',
+      )
+      .first()
+    await handoffThinkingBtn.waitFor()
+    await handoffThinkingBtn.click()
+    await handoffThinkingBtn.focus()
+    expect(await handoffThinkingBtn.getAttribute('aria-expanded')).toBe('true')
+
+    await page.evaluate((msgs) => {
+      const api = window.__liveStreamTest!
+      api.emitTranscript({
+        terminal: 't-claude',
+        binding: {
+          kind: 'file',
+          engine: 'pi',
+          sessionId: 'sess-claude',
+          source: 'label',
+        },
+        messages: [
+          ...msgs,
+          {
+            id: 'c-r1-handoff-u',
+            sessionId: 'sess-claude',
+            role: 'user',
+            text: 'Check handoff into step block',
+            createdAt: '2026-12-18T12:05:20.000Z',
+          },
+          {
+            id: 'c-r1-handoff-a',
+            sessionId: 'sess-claude',
+            role: 'assistant',
+            text: 'Committed answer with thinking and tool.',
+            thinking: 'Checking tool handoff and focus transfer.',
+            tools: [
+              {
+                id: 'r1-handoff-tool',
+                name: 'read',
+                input: { path: 'src/b.ts' },
+                output: 'ok',
+                status: 'done',
+              },
+            ],
+            blocks: [
+              {
+                type: 'thinking',
+                text: 'Checking tool handoff and focus transfer.',
+              },
+              { type: 'tool', id: 'r1-handoff-tool' },
+              {
+                type: 'text',
+                text: 'Committed answer with thinking and tool.',
+              },
+            ],
+            createdAt: '2026-12-18T12:05:22.000Z',
+          },
+        ],
+        hasEarlier: false,
+        totalLines: 33,
+      })
+      api.emitLivePreview({
+        terminal: 't-claude',
+        engine: 'pi',
+        text: null,
+        thinking: null,
+        phase: 'settling',
+        baseTotalLines: 33,
+        baseLastMessageId: 'c-r1-handoff-a',
+        turn: 7,
+        updatedAt: Date.now(),
+      })
+    }, baseMsgs)
+    await page
+      .locator('[data-live-preview="true"]')
+      .waitFor({ state: 'hidden' })
+    const handoffStepBtn = page
+      .locator(
+        '[data-reading-id="c-r1-handoff-a"] [data-turn-rollup="true"] > button',
+      )
+      .first()
+    await handoffStepBtn.waitFor()
+    expect(await handoffStepBtn.getAttribute('aria-expanded')).toBe('true')
+    const focusedOnStepBtn = await handoffStepBtn.evaluate(
+      (btn) => document.activeElement === btn,
+    )
+    expect(focusedOnStepBtn).toBe(true)
+
+    // 8d. Smooth follow survives -1px subpixel jitter & downward scroll while `smoothRaf` is active (`distanceFromBottom > 4`).
+    const paddedMsgs = Array.from({ length: 14 }, (_, i) => ({
+      id: `c-r1-pad-${i}`,
+      sessionId: 'sess-claude',
+      role: (i % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+      text: `Padding message ${i + 1} so transcript overflows viewport height cleanly for smooth-follow verification.`,
+      createdAt: `2026-12-18T12:06:${String(i).padStart(2, '0')}.000Z`,
+    }))
+    await page.evaluate((msgs) => {
+      window.__liveStreamTest!.emitTranscript({
+        terminal: 't-claude',
+        binding: {
+          kind: 'file',
+          engine: 'claude',
+          sessionId: 'sess-claude',
+          source: 'label',
+        },
+        messages: msgs,
+        hasEarlier: false,
+        totalLines: 50,
+        backgroundRefresh: true,
+      })
+    }, paddedMsgs)
+    await page.waitForFunction(() => {
+      const scroller = document.querySelector<HTMLElement>(
+        'section[aria-label^="Transcript for"]',
+      )
+      return Boolean(
+        scroller && scroller.scrollHeight > scroller.clientHeight + 50,
+      )
+    })
+    const jitterState = await page.evaluate(async () => {
+      const scroller = document.querySelector<HTMLElement>(
+        'section[aria-label^="Transcript for"]',
+      )!
+      const wrap = scroller.parentElement!
+      scroller.scrollTop = scroller.scrollHeight
+      scroller.dispatchEvent(new Event('scroll'))
+      await new Promise<void>((r) => requestAnimationFrame(() => r()))
+
+      // Emit a 2-line streaming preview (height delta ~50px -> starts `smoothRaf`, leaving `distanceFromBottom > 4`).
+      window.__liveStreamTest!.emitLivePreview({
+        terminal: 't-claude',
+        engine: 'claude',
+        text: 'First line of smooth follow check that starts rAF easing.\n\nSecond paragraph adding height.',
+        phase: 'streaming',
+        baseTotalLines: 50,
+        baseLastMessageId: 'c-r1-pad-13',
+        turn: 8,
+        updatedAt: Date.now(),
+      })
+      // Wait 1 microtask/frame for React commit + MutationObserver -> `startSmoothFollow()`
+      await new Promise<void>((r) => setTimeout(r, 8))
+      const gapBeforeJitter =
+        scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop
+      // Simulate a -1px subpixel rounding jitter AND a +2px downward nudge while smoothRaf is active.
+      scroller.scrollTop = Math.max(0, scroller.scrollTop - 1)
+      scroller.dispatchEvent(new Event('scroll'))
+      const afterJitter = wrap.getAttribute('data-following')
+      scroller.scrollTop = scroller.scrollTop + 2
+      scroller.dispatchEvent(new Event('scroll'))
+      const afterDown = wrap.getAttribute('data-following')
+
+      // Wait for smoothRaf to settle at bottom cleanly.
+      await new Promise<void>((r) => setTimeout(r, 200))
+      const finalGap =
+        scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop
+      window.__liveStreamTest!.emitLivePreview({
+        terminal: 't-claude',
+        engine: 'claude',
+        text: null,
+        phase: 'settling',
+        baseTotalLines: 50,
+        baseLastMessageId: 'c-r1-pad-13',
+        turn: 8,
+        updatedAt: Date.now(),
+      })
+      return { gapBeforeJitter, afterJitter, afterDown, finalGap }
+    })
+    expect(jitterState.afterJitter, JSON.stringify(jitterState)).toBe('true')
+    expect(jitterState.afterDown, JSON.stringify(jitterState)).toBe('true')
+    expect(
+      jitterState.finalGap,
+      JSON.stringify(jitterState),
+    ).toBeLessThanOrEqual(4)
   } finally {
     await page.emulateMedia({ reducedMotion: 'no-preference' })
   }
