@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.14.7] - 2026-12-18
+
 ### Fixed
 
 - Fixed macOS `⌘=` (Zoom In) doing nothing in Electron by binding `View › Zoom In` to `CommandOrControl+=` alongside `before-input-event` support for `⌘⇧=` / Numpad `+`/`-`/`0`, and persisted the window zoom level across reloads and restarts in `desktop-preferences.json`.
