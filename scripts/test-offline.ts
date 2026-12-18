@@ -8,17 +8,17 @@ import { testArgs } from './test-args.ts'
 // Bun partitions the sorted manifest into four contiguous slices by cumulative weight,
 // so keep weights aligned with real isolated wall times (not summed concurrent test times).
 const FILE_WEIGHTS: Record<string, number> = {
-  'apps/desktop/test/renderer-state-waves.test.ts': 76_000,
-  'apps/desktop/test/renderer-state.test.ts': 60_000,
-  'apps/desktop/test/renderer-state-drafts.test.ts': 45_000,
+  'apps/desktop/test/renderer-state-waves.test.ts': 86_000,
+  'apps/desktop/test/renderer-state.test.ts': 62_000,
+  'apps/desktop/test/renderer-state-drafts.test.ts': 52_000,
   'test/e2e/github-setup.test.ts': 44_000,
   'test/e2e/cli.test.ts': 36_000,
   'packages/vela/test/unit/daemon/installation.test.ts': 28_000,
   'test/e2e/lark-approval-restart.test.ts': 25_000,
   'test/e2e/driver-decision-restart.test.ts': 20_000,
   'test/e2e/update.test.ts': 19_000,
-  'apps/desktop/test/herdr-model-picker.test.ts': 16_000,
-  'apps/desktop/test/issue-961-962-965.test.ts': 14_000,
+  'apps/desktop/test/herdr-model-picker.test.ts': 22_000,
+  'apps/desktop/test/issue-961-962-965.test.ts': 20_000,
   'test/e2e/daemon.test.ts': 13_000,
   'test/unit/runner-recovery.test.ts': 12_000,
   'test/e2e/tui-program-status.test.ts': 12_000,
@@ -31,7 +31,7 @@ const FILE_WEIGHTS: Record<string, number> = {
   'test/e2e/memory-dream.test.ts': 7_000,
   'apps/desktop/test/verify-quick-chat-trace.test.ts': 6_000,
   'test/e2e/tools.test.ts': 6_000,
-  'apps/desktop/test/herdr-cmd-context.test.ts': 5_000,
+  'apps/desktop/test/herdr-cmd-context.test.ts': 8_000,
   'test/e2e/driver-transports.test.ts': 5_000,
   'test/e2e/background-adoption.test.ts': 4_500,
   'test/e2e/execution-location.test.ts': 4_500,
@@ -152,14 +152,32 @@ export function checkOffline(
 if (import.meta.main) {
   const [action, dir, index] = process.argv.slice(2)
   if (!dir) throw Error('Expected offline report directory')
+  const pattern = new Bun.Glob(
+    '**/*{.test,.spec,_test,_spec}.{ts,js,tsx,jsx,mjs,cjs,mts,cts}',
+  )
+  if (action === 'prepare-desktop') {
+    const desktopManifest = (
+      await $`git ls-files -z -- apps/desktop/test test/unit/desktop-drafts.test.ts`.text()
+    )
+      .split('\0')
+      .filter((f) => pattern.match(f))
+      .sort()
+    const files = Object.fromEntries(
+      desktopManifest.map((f) => [
+        f.startsWith('apps/desktop/')
+          ? f.slice('apps/desktop/'.length)
+          : `../../${f}`,
+        weight(f),
+      ]),
+    )
+    await Bun.write(dir, JSON.stringify({ version: 1, files }))
+    process.exit(0)
+  }
   const { GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA } = process.env
   const sha = (await $`git rev-parse HEAD`.text()).trim()
   if (!GITHUB_RUN_ID || !GITHUB_RUN_ATTEMPT || sha !== GITHUB_SHA)
     throw Error('Missing run identity or wrong checkout')
   const roots = (await testArgs('all', [])).selected
-  const pattern = new Bun.Glob(
-    '**/*{.test,.spec,_test,_spec}.{ts,js,tsx,jsx,mjs,cjs,mts,cts}',
-  )
   const manifest = (await $`git ls-files -z -- ${roots}`.text())
     .split('\0')
     .filter((f) => pattern.match(f))

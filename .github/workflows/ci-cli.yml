@@ -76,7 +76,7 @@ jobs:
       - run: sudo apt-get install -y ripgrep fd-find
       - run: bun run test:cli --shard=${{ matrix.index }}/2 --parallel=4
 
-  check:
+  consumer-cli:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -86,7 +86,17 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
       - run: sudo apt-get install -y ripgrep fd-find
+      - run: bun run smoke:consumer cli
+
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup
       - run: bun run typecheck
       - run: bun run lint
       - run: bun run quality
-      - run: bun run smoke:consumer cli

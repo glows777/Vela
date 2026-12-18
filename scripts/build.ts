@@ -1,8 +1,12 @@
 /** Build real workspace artifacts in dependency order; public imports resolve through export maps. */
+import { existsSync } from 'node:fs'
 import { chmod, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { $ } from 'bun'
-import { checkoutBuild } from '../packages/vela/src/shared/environment.ts'
+import {
+  builtCheckout,
+  checkoutBuild,
+} from '../packages/vela/src/shared/environment.ts'
 import { buildAgents } from './build-agents.ts'
 import { buildDockerGuest } from './build-docker-guest.ts'
 
@@ -35,6 +39,17 @@ export async function copyPackageAssets(
 
 if (import.meta.main) {
   const source = checkoutBuild(root).revision
+  if (
+    process.argv.includes('--if-needed') &&
+    existsSync(join(root, 'packages/vela/dist/index.js')) &&
+    existsSync(join(root, 'packages/vela/dist/agents/claude-history.mjs')) &&
+    existsSync(join(root, 'packages/vela/dist/docker/guest.cjs')) &&
+    existsSync(join(root, 'packages/vela/README.md')) &&
+    existsSync(join(root, 'packages/vela/docs')) &&
+    builtCheckout(root).revision === source
+  ) {
+    process.exit(0)
+  }
   for (const name of ['vela']) {
     const dir = join(root, 'packages', name)
     await rm(join(dir, 'dist'), { recursive: true, force: true })

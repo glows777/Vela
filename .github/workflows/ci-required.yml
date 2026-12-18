@@ -27,7 +27,6 @@ jobs:
           path: ~/.cache/vela-required-clients
           key: required-clients-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/required-suites.ts') }}
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: docker-cache
         with:
           path: ~/.cache/vela-docker-image
           key: required-docker-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/vela/src/runtime/docker/Dockerfile') }}
@@ -48,7 +47,6 @@ jobs:
         if: always() && steps.plan.outcome == 'success'
         env:
           SUITES: ${{ steps.plan.outputs.suites }}
-          DOCKER_CACHE_HIT: ${{ steps.docker-cache.outputs.cache-hit }}
         run: |
           if [[ "$SUITES" == *docker* ]]; then
             export VELA_TEST_DOCKER_IMAGE="vela-test-$(uuidgen | tr '[:upper:]' '[:lower:]')"
@@ -65,10 +63,11 @@ jobs:
             CACHE_TAR="$HOME/.cache/vela-docker-image/base.tar"
             if [[ -s "$CACHE_TAR" ]]; then
               docker load -i "$CACHE_TAR"
-              docker build --build-arg BUILDKIT_INLINE_CACHE=1 --cache-from vela-test-cached-base --iidfile "$RUNNER_TEMP/$VELA_TEST_DOCKER_IMAGE" -t "$VELA_TEST_DOCKER_IMAGE" - < packages/vela/src/runtime/docker/Dockerfile
+              docker tag vela-test-cached-base "$VELA_TEST_DOCKER_IMAGE"
+              docker image inspect --format '{{.Id}}' "$VELA_TEST_DOCKER_IMAGE" > "$RUNNER_TEMP/$VELA_TEST_DOCKER_IMAGE"
               docker image rm --no-prune vela-test-cached-base
             else
-              docker build --build-arg BUILDKIT_INLINE_CACHE=1 --iidfile "$RUNNER_TEMP/$VELA_TEST_DOCKER_IMAGE" -t "$VELA_TEST_DOCKER_IMAGE" - < packages/vela/src/runtime/docker/Dockerfile
+              docker build --iidfile "$RUNNER_TEMP/$VELA_TEST_DOCKER_IMAGE" -t "$VELA_TEST_DOCKER_IMAGE" - < packages/vela/src/runtime/docker/Dockerfile
               mkdir -p "$(dirname "$CACHE_TAR")"
               docker tag "$VELA_TEST_DOCKER_IMAGE" vela-test-cached-base
               docker save -o "$CACHE_TAR" vela-test-cached-base

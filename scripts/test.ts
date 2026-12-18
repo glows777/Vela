@@ -163,7 +163,7 @@ try {
         '--no-env-file',
         join(repo, 'scripts/build.ts'),
       ])
-    if (scope === 'desktop')
+    if (scope === 'desktop' && process.env.VELA_TEST_SKIP_STATIC !== '1')
       commands.push([process.execPath, 'run', 'check:static'])
   }
   commands.push(

@@ -22,7 +22,7 @@
     "package": "bun run sdk:build && electron-forge package",
     "verify": "bun ../../scripts/test.ts verify",
     "verify:quit": "bun ../../scripts/test.ts quit",
-    "sdk:build": "bun ../../scripts/build.ts"
+    "sdk:build": "bun ../../scripts/build.ts --if-needed"
   },
   "dependencies": {
     "@glows777/vela": "workspace:*",

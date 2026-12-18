@@ -6015,18 +6015,23 @@ try {
     const failureMode = badConfig || staleModel || brokenAuth || disabledConfig
     if (suite === 'all' || suite === 'core' || failureMode) {
       await developmentCore()
-      if (!badConfig && !staleModel && !brokenAuth) {
-        const session = await ensureDevSession()
-        await runQuitJourney({
-          root,
-          evidence,
-          devElectronPath: session.electronPath,
-          checks,
-        })
-      }
     }
     if (!failureMode && (suite === 'all' || suite === 'extended')) {
       await developmentExtended()
+    }
+    if (
+      !badConfig &&
+      !staleModel &&
+      !brokenAuth &&
+      (suite === 'all' || suite === 'extended' || disabledConfig)
+    ) {
+      const session = await ensureDevSession()
+      await runQuitJourney({
+        root,
+        evidence,
+        devElectronPath: session.electronPath,
+        checks,
+      })
     }
   }
   assert.deepEqual(errors, [], 'No renderer console, page, or resource errors')

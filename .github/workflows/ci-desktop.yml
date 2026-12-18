@@ -47,38 +47,8 @@ jobs:
       - uses: ./.github/actions/setup
       - run: bun run lint
       - run: bun run quality
-
-  desktop-check:
-    runs-on: macos-15
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup
-        with:
-          electron: 'true'
-      - run: bun run desktop:check
-
-  desktop-verify:
-    runs-on: macos-15
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup
-        with:
-          electron: 'true'
-      - run: bun run desktop:verify --suite core
-        env:
-          VELA_DESKTOP_EVIDENCE: ${{ runner.temp }}/vela-desktop-evidence
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: desktop-worktree-screenshots-core
-          path: |
-            ${{ runner.temp }}/vela-desktop-evidence/d2-*.png
-          if-no-files-found: error
+      - run: bun run build
+      - run: bun run --cwd apps/desktop check:static
 
   desktop-package:
     runs-on: macos-15
@@ -90,6 +60,37 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           electron: 'true'
+      - run: bun scripts/test-offline.ts prepare-desktop "$RUNNER_TEMP/desktop-timings.json"
+      - run: bun run desktop:check --shard=1/2 --parallel=3 --timings="$RUNNER_TEMP/desktop-timings.json"
+        env:
+          VELA_TEST_SKIP_STATIC: '1'
+      - run: bun run desktop:verify --suite core
+        env:
+          VELA_DESKTOP_EVIDENCE: ${{ runner.temp }}/vela-desktop-evidence
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-worktree-screenshots-core
+          path: |
+            ${{ runner.temp }}/vela-desktop-evidence/d2-*.png
+          if-no-files-found: error
+      - run: bun run desktop:package
+      - run: bun run desktop:verify --packaged apps/desktop/out/Vela-darwin-arm64/Vela.app
+      - run: bun test/fixtures/message-search.mjs
+
+  desktop-verify:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          electron: 'true'
+      - run: bun scripts/test-offline.ts prepare-desktop "$RUNNER_TEMP/desktop-timings.json"
+      - run: bun run desktop:check --shard=2/2 --parallel=3 --timings="$RUNNER_TEMP/desktop-timings.json"
+        env:
+          VELA_TEST_SKIP_STATIC: '1'
       - run: bun run desktop:verify --suite extended
         env:
           VELA_DESKTOP_EVIDENCE: ${{ runner.temp }}/vela-desktop-evidence
@@ -100,9 +101,20 @@ jobs:
             ${{ runner.temp }}/vela-desktop-evidence/d2-*.png
             ${{ runner.temp }}/vela-desktop-evidence/u1b-*.png
           if-no-files-found: error
-      - run: bun run desktop:package
-      - run: bun run desktop:verify --packaged apps/desktop/out/Vela-darwin-arm64/Vela.app
-      - run: bun test/fixtures/message-search.mjs
+
+  linux-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          electron: 'true'
+      - run: bun run desktop:check
+        env:
+          VELA_TEST_SKIP_STATIC: '1'
 
   linux-package:
     runs-on: ubuntu-24.04
@@ -114,6 +126,5 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           electron: 'true'
-      - run: bun run desktop:check
       - run: bun run desktop:package
       - uses: ./.github/actions/verify-linux-desktop
