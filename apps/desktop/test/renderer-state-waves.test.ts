@@ -102,3 +102,10 @@ test('Pack A StatusMark 6-state taxonomy, right drawer wide drag/maximize/scroll
   const { verifyMotionAndResize } = await import('./motion-resize-renderer.ts')
   await verifyMotionAndResize(page, initialSettings, openRenderer)
 }, 40_000)
+
+test('Herdr two-layer live streaming text, seamless prefix handoff, and reveal guardrails work end to end', async () => {
+  const { verifyHerdrLiveStream } = await import(
+    './herdr-live-stream-renderer.ts'
+  )
+  await verifyHerdrLiveStream(page, initialSettings, openRenderer)
+}, 40_000)

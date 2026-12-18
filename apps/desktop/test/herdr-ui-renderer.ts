@@ -860,6 +860,7 @@ export async function verifyHerdrUi(
             transcriptListeners.add(listener)
             return () => transcriptListeners.delete(listener)
           },
+          onLivePreview: () => () => {},
           getApproval: async (addr) =>
             addr === 'buildbox/t10'
               ? {

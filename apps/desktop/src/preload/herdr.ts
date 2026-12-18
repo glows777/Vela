@@ -3,6 +3,7 @@ import type { Message } from '../shared/bridge.ts'
 import {
   HERDR_ATTACH_CONTROL,
   HERDR_ATTACH_EVENT,
+  HERDR_LIVE_PREVIEW,
   HERDR_NAVIGATE_TERMINAL,
   HERDR_REQUEST,
   HERDR_SNAPSHOT,
@@ -11,6 +12,7 @@ import {
   type HerdrAttachEvent,
   type HerdrAttachInfo,
   type HerdrBridge,
+  type HerdrLivePreview,
   type HerdrRequest,
   type HerdrSnapshot,
   type HerdrTranscriptState,
@@ -150,6 +152,16 @@ export function createHerdrBridge(): HerdrBridge<Message> {
       ipcRenderer.on(HERDR_TRANSCRIPT_UPDATE, wrapped)
       return () => {
         ipcRenderer.off(HERDR_TRANSCRIPT_UPDATE, wrapped)
+      }
+    },
+    onLivePreview(listener) {
+      const wrapped = (
+        _event: Electron.IpcRendererEvent,
+        preview: HerdrLivePreview,
+      ) => listener(preview)
+      ipcRenderer.on(HERDR_LIVE_PREVIEW, wrapped)
+      return () => {
+        ipcRenderer.off(HERDR_LIVE_PREVIEW, wrapped)
       }
     },
     getApproval: (terminal) => ask({ method: 'getApproval', terminal }),

@@ -494,6 +494,7 @@ export function HerdrChatView({
       !effectiveTranscript.error &&
       effectiveTranscript.messages.length === 0 &&
       optimistic.messages.length === 0 &&
+      !autoTranscript.livePreview?.text &&
       !resolvedApproval &&
       sideChat.cards.length === 0,
   )
@@ -586,6 +587,8 @@ export function HerdrChatView({
                     terminal={terminal}
                     title={title}
                     state={effectiveTranscript}
+                    livePreview={autoTranscript.livePreview}
+                    loading={autoTranscript.loading}
                     optimisticMessages={optimistic.messages}
                     optimisticAttachments={optimistic.attachmentsById}
                     loadingEarlier={autoTranscript.loadingEarlier}

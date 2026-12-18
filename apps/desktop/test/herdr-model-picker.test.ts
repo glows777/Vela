@@ -689,6 +689,7 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
         listTranscriptCandidates: async () => [],
         bindTranscript: async (addr: string) => makeTranscript(addr),
         onTranscriptUpdate: () => () => {},
+        onLivePreview: () => () => {},
         getApproval: async () => null,
         resolveApproval: async () => ({
           ok: true as const,

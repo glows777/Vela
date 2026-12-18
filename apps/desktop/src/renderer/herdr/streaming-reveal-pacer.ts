@@ -271,6 +271,13 @@ export class StreamingRevealPacer {
     } else if (text.length < base) {
       base = text.length
     }
+    if (base === 0 && text.trim().length > 0) {
+      const firstNonWs = text.search(/\S/)
+      base = safeRevealBoundary(
+        text,
+        Math.min(text.length, Math.max(3, firstNonWs + 3)),
+      )
+    }
     const backlog = Math.max(0, text.length - base)
     if (backlog > 0) {
       this.burstFloorCps = Math.max(this.burstFloorCps, backlog / MAX_BURST_SEC)
@@ -342,6 +349,7 @@ export class HerdrStreamingRevealState {
   private hydratedKey: string | null = null
   private readonly seenIds = new Set<string>()
   private activeCommitId: string | null = null
+  private lastPreviewShown = ''
   private suppressNextCommit = false
   private forceSnap = false
   private readonly previewPacer = new StreamingRevealPacer('')
@@ -373,6 +381,7 @@ export class HerdrStreamingRevealState {
     if (this.hydratedKey !== sessionKey) {
       this.seenIds.clear()
       this.activeCommitId = committedMessageId
+      this.lastPreviewShown = ''
       this.suppressNextCommit = false
       this.previewPacer.reset(activePreview ?? '')
       this.committedPacer.reset(committedText)
@@ -399,7 +408,9 @@ export class HerdrStreamingRevealState {
     } else if (isFreshCommitted) {
       this.seenIds.add(committedMessageId)
       this.activeCommitId = committedMessageId
-      const shownPreview = this.previewPacer.currentText
+      const shownPreview =
+        this.previewPacer.currentText || this.lastPreviewShown
+      this.lastPreviewShown = ''
       const handoff = shownPreview
         ? computeMarkdownPrefixHandoff(shownPreview, committedText)
         : 0
@@ -409,7 +420,9 @@ export class HerdrStreamingRevealState {
       })
       if (handoff > 0) activePreview = null
     } else if (committedGrew) {
-      const shownPreview = this.previewPacer.currentText
+      const shownPreview =
+        this.previewPacer.currentText || this.lastPreviewShown
+      this.lastPreviewShown = ''
       const handoff = shownPreview
         ? Math.max(
             this.committedPacer.revealedLength,
@@ -431,6 +444,9 @@ export class HerdrStreamingRevealState {
 
     if (activePreview) {
       this.previewPacer.setTarget(activePreview, { snap: this.forceSnap })
+      if (this.previewPacer.currentText) {
+        this.lastPreviewShown = this.previewPacer.currentText
+      }
     } else {
       this.previewPacer.reset('')
     }
@@ -448,6 +464,7 @@ export class HerdrStreamingRevealState {
       return { done: true, output: this.snapshot() }
     }
     const p = this.previewPacer.step(dtMs)
+    if (p.text) this.lastPreviewShown = p.text
     const c = this.committedPacer.step(dtMs)
     return { done: p.done && c.done, output: this.snapshot() }
   }

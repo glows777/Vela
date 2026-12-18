@@ -4,25 +4,24 @@
  * terminal), settling hold + TTL across `working -> idle` JSONL flushes, and zero timer leaks.
  */
 
+import type { Message } from '../../shared/bridge.ts'
+import type {
+  HerdrLivePreview,
+  HerdrLivePreviewPhase,
+  HerdrTerminal,
+  HerdrTranscriptState,
+} from '../../shared/herdr.ts'
 import {
   extractHerdrLivePreview,
   type LivePreviewSnapshot,
   previewMatchesCommittedMessage,
   supportsLivePreviewEngine,
 } from './live-preview-screen.ts'
+import { detectTerminalEngine } from './parsers/normalize.ts'
+import type { SessionBinding } from './parsers/types.ts'
 
-export type HerdrLivePreviewPhase = 'streaming' | 'settling'
-
-export type HerdrLivePreviewUpdate = {
-  terminal: string
-  engine: string
-  text: string | null
-  phase: HerdrLivePreviewPhase
-  baseTotalLines: number
-  baseLastMessageId: string | null
-  turn: number
-  updatedAt: number
-}
+export type { HerdrLivePreviewPhase }
+export type HerdrLivePreviewUpdate = HerdrLivePreview
 
 export type LivePreviewTerminalContext = {
   address: string
@@ -370,5 +369,113 @@ export class HerdrLivePreviewPoller {
       turn: e.turn,
       updatedAt: (this.opts.now ?? Date.now)(),
     }
+  }
+}
+
+/** True when a bound transcript awaits an assistant prose reply (initial, post-user, or post-tool). */
+export function isTranscriptAwaitingReply(
+  state: HerdrTranscriptState<Message> | undefined,
+): boolean {
+  if (!state || state.messages.length === 0) return true
+  const last = state.messages.at(-1)!
+  if (last.role !== 'assistant') return true
+  if (last.blocks?.length) {
+    const tail = last.blocks.at(-1)!
+    if (tail.type === 'tool' || tail.type === 'thinking') return true
+    if (tail.type === 'text')
+      return Boolean(tail.commentary) || !tail.text.trim()
+    return false
+  }
+  if (
+    last.tools?.some((t) => t.status === 'running' || t.status === 'pending')
+  ) {
+    return true
+  }
+  return !last.text.trim()
+}
+
+/** Extracts the active turn's last user prompt and trailing post-tool assistant text (if any). */
+export function extractLastTurnPrompts(
+  messages: readonly Message[] | undefined,
+): { lastUserPrompt: string | null; lastAssistantText: string | null } {
+  if (!messages?.length) {
+    return { lastUserPrompt: null, lastAssistantText: null }
+  }
+  let lastUserIdx = -1
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]!.role === 'user') {
+      lastUserIdx = i
+      break
+    }
+  }
+  const lastUserPrompt =
+    lastUserIdx >= 0 ? messages[lastUserIdx]!.text.trim() || null : null
+  const tail = messages.at(-1)
+  if (tail?.role !== 'assistant' || messages.length - 1 <= lastUserIdx) {
+    return { lastUserPrompt, lastAssistantText: null }
+  }
+  if (tail.blocks?.length) {
+    const lastBlock = tail.blocks.at(-1)!
+    if (
+      lastBlock.type === 'text' &&
+      !lastBlock.commentary &&
+      lastBlock.text.trim()
+    ) {
+      return { lastUserPrompt, lastAssistantText: lastBlock.text }
+    }
+    return { lastUserPrompt, lastAssistantText: null }
+  }
+  if (
+    tail.tools?.some((t) => t.status === 'running' || t.status === 'pending')
+  ) {
+    return { lastUserPrompt, lastAssistantText: null }
+  }
+  return {
+    lastUserPrompt,
+    lastAssistantText: tail.text.trim() ? tail.text : null,
+  }
+}
+
+/** Builds a `LivePreviewTerminalContext` snapshot for `HerdrLivePreviewPoller`. */
+export function buildLivePreviewContext(input: {
+  terminal: HerdrTerminal | undefined
+  binding: SessionBinding | undefined
+  state: HerdrTranscriptState<Message> | undefined
+  watched: boolean
+}): LivePreviewTerminalContext | null {
+  const { terminal, binding, state, watched } = input
+  if (!terminal) return null
+  const engine =
+    binding?.kind === 'file' || binding?.kind === 'pending'
+      ? binding.engine
+      : detectTerminalEngine({
+          address: terminal.address,
+          machine: terminal.machine,
+          cwd: terminal.cwd,
+          argv: terminal.argv,
+          state: terminal.state,
+          pid: terminal.pid,
+          foreground: terminal.foreground,
+          labels: terminal.labels,
+          status: terminal.status,
+          turn: terminal.turn,
+        })
+  const { lastUserPrompt, lastAssistantText } = extractLastTurnPrompts(
+    state?.messages,
+  )
+  return {
+    address: terminal.address,
+    engine,
+    machine: terminal.machine,
+    state: terminal.state,
+    statusState: terminal.status?.state ?? null,
+    turn: terminal.turn,
+    watched,
+    bound: binding ? binding.kind !== 'unbound' : false,
+    awaitingReply: isTranscriptAwaitingReply(state),
+    totalLines: state?.totalLines ?? 0,
+    lastMessageId: state?.messages.at(-1)?.id ?? null,
+    lastUserPrompt,
+    lastAssistantText,
   }
 }

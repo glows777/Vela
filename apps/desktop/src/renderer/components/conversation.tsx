@@ -101,6 +101,8 @@ type ConversationProps = {
   onScrollNearTop?: () => void
   /** Notifies when the scroll container transitions between non-scrollable and scrollable. */
   onScrollabilityChange?: (scrollable: boolean) => void
+  /** Notifies when bottom-follow state changes (e.g. user scrolls up or jumps to bottom). */
+  onFollowChange?: (following: boolean) => void
   topThresholdPx?: number
   children: ReactNode
 }
@@ -290,6 +292,7 @@ export class Conversation extends Component<
   private lastClient = -1
   private lastFade = -1
   private lastScrollable?: boolean
+  private lastFollow?: boolean
 
   componentDidMount() {
     const node = this.box.current!
@@ -378,8 +381,16 @@ export class Conversation extends Component<
     this.place = places.get(this.props.place) ?? { top: 0, follow: true }
     places.set(this.props.place, this.place)
     this.lastScrollable = undefined
+    this.lastFollow = undefined
+    this.emitFollow()
     this.box.current!.scrollTop = this.place.top
     this.restore(true)
+  }
+
+  private emitFollow() {
+    if (this.lastFollow === this.place.follow) return
+    this.lastFollow = this.place.follow
+    this.props.onFollowChange?.(this.place.follow)
   }
 
   private restore(force = false) {
@@ -468,6 +479,7 @@ export class Conversation extends Component<
     this.place.top = node.scrollTop
     this.place.follow = follow
     this.place.anchor = follow ? undefined : capture(node)
+    this.emitFollow()
   }
 
   private onLoad = (event: SyntheticEvent<HTMLElement>) => {
@@ -514,7 +526,10 @@ export class Conversation extends Component<
     if (!node) return
     this.place.follow = false
     this.place.anchor = capture(node)
+    this.emitFollow()
   }
+
+  isFollowing = (): boolean => this.place.follow
 
   isNearTop = (thresholdPx = DEFAULT_TOP_THRESHOLD_PX): boolean => {
     const node = this.box.current
@@ -525,6 +540,7 @@ export class Conversation extends Component<
   jumpToBottom = () => {
     this.place.follow = true
     this.place.anchor = undefined
+    this.emitFollow()
     this.restore(true)
   }
 

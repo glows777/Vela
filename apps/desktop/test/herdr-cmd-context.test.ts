@@ -709,6 +709,7 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
           transcriptListeners.add(listener)
           return () => transcriptListeners.delete(listener)
         },
+        onLivePreview: () => () => {},
         getApproval: async () => null,
         resolveApproval: async () => ({
           ok: true as const,

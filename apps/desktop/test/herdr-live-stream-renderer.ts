@@ -1,0 +1,949 @@
+import { expect } from 'bun:test'
+import type { Page } from 'playwright'
+import type {
+  DesktopBridge,
+  Message,
+  Project,
+  Session,
+  SettingsState,
+} from '../src/shared/bridge.ts'
+import type {
+  HerdrBridge,
+  HerdrLivePreview,
+  HerdrSnapshot,
+  HerdrTerminal,
+  HerdrTranscriptState,
+} from '../src/shared/herdr.ts'
+
+declare global {
+  interface Window {
+    __liveStreamTest?: {
+      emitLivePreview(preview: HerdrLivePreview): void
+      emitTranscript(state: HerdrTranscriptState<Message>): void
+      emitTerminalPatch(address: string, patch: Partial<HerdrTerminal>): void
+      livePreviewSubscriberCount(): number
+    }
+  }
+}
+
+/**
+ * End-to-end Electron Playwright verification for Herdr Live Streaming Text (v0.14.6):
+ * - Layer 1 live PTY preview streaming + settling hold + seamless Layer 1 -> Layer 2 Markdown handoff
+ * - Multi-step tool turn header dedup (no duplicate speaker header) + empty launch hero hide
+ * - Layer 2 sudden single-chunk JSONL burst adaptive reveal (`agy`)
+ * - All 4 instant-0ms-snap guardrails (initial mount, session switch, `loadEarlier`, `!follow`, `prefers-reduced-motion`)
+ */
+export async function verifyHerdrLiveStream(
+  page: Page,
+  initialSettings: SettingsState,
+  openRenderer: () => Promise<void>,
+) {
+  const now = Date.UTC(2026, 11, 18, 12, 0, 0)
+  const project: Project = {
+    id: 'proj-ls',
+    channel: 'local',
+    name: 'LiveStream',
+    cwd: '/fixture/live-stream',
+    hubSessionId: 'hub-ls',
+  }
+  const hubSession: Session = {
+    channel: 'local',
+    sessionId: 'hub-ls',
+    chatId: project.id,
+    chatKind: 'direct',
+    projectId: project.id,
+    isHub: true,
+    task: '',
+    state: 'done',
+    hasActivity: true,
+    requester: { id: 'local-user', name: 'You' },
+    updatedAt: '2026-12-18T11:55:00.000Z',
+  }
+
+  const baseTerminal = (
+    address: string,
+    overrides: Partial<HerdrTerminal>,
+  ): HerdrTerminal => ({
+    address,
+    machine: null,
+    engine: 'claude',
+    name: null,
+    title: '',
+    labels: {},
+    argv: ['claude'],
+    cwd: '/fixture/live-stream',
+    state: 'live',
+    created_ms: now - 300_000,
+    finished_ms: null,
+    pid: 3100,
+    parent: null,
+    cols: 120,
+    rows: 40,
+    keep: true,
+    reason: null,
+    exit_code: null,
+    signal: null,
+    turn: 1,
+    reported: true,
+    status: { state: 'idle', app: 'claude-code' },
+    status_ms: now - 5_000,
+    records: {},
+    foreground: {
+      pid: 3100,
+      name: 'claude',
+      argv: ['claude'],
+      cwd: '/fixture/live-stream',
+    },
+    first_message: null,
+    template: null,
+    identity: `id-${address}`,
+    ...overrides,
+  })
+
+  const claudeHistoryMsg: Message = {
+    id: 'c-hist-a1',
+    sessionId: 'sess-claude',
+    role: 'assistant',
+    text: 'Initial historical reply in Claude session that must appear at 0ms with zero reveal animation.',
+    createdAt: '2026-12-18T11:50:00.000Z',
+  }
+  const earlierMsg: Message = {
+    id: 'c-old-a0',
+    sessionId: 'sess-claude',
+    role: 'assistant',
+    text: 'Archived older message loaded via loadEarlier must never animate.',
+    createdAt: '2026-12-18T11:40:00.000Z',
+  }
+  const agyHistoryText =
+    'Historical Antigravity analysis already persisted on disk before opening this session. '.repeat(
+      14,
+    )
+  const agyHistoryMessages: Message[] = [
+    ...Array.from({ length: 11 }, (_, i) => ({
+      id: `a-hist-pad-${i}`,
+      sessionId: 'sess-agy',
+      role: (i % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+      text: `Earlier conversation turn ${i + 1} adding enough vertical height to test scroll-up !follow snap cleanly.`,
+      createdAt: '2026-12-18T11:45:00.000Z',
+    })),
+    {
+      id: 'a-hist-a1',
+      sessionId: 'sess-agy',
+      role: 'assistant',
+      text: agyHistoryText,
+      createdAt: '2026-12-18T11:52:00.000Z',
+    },
+  ]
+
+  const terminals: HerdrTerminal[] = [
+    baseTerminal('t-claude', {
+      title: 'Claude Stream',
+      labels: { 'herdr.space': 'sp-ls', 'herdr.tab': 'tab-1' },
+    }),
+    baseTerminal('t-agy', {
+      engine: 'agy',
+      title: 'Agy Burst',
+      argv: ['agy'],
+      status: { state: 'idle', app: 'agy' },
+      foreground: {
+        pid: 3101,
+        name: 'agy',
+        argv: ['agy'],
+        cwd: '/fixture/live-stream',
+      },
+      labels: { 'herdr.space': 'sp-ls', 'herdr.tab': 'tab-2' },
+    }),
+    baseTerminal('t-empty', {
+      engine: 'claude',
+      title: 'Empty Launch',
+      labels: {
+        'herdr.space': 'sp-ls',
+        'herdr.tab': 'tab-3',
+        'vela.gui': '1',
+      },
+      status: { state: 'working', app: 'claude-code' },
+    }),
+  ]
+
+  const initialSnapshot: HerdrSnapshot = {
+    connection: 'connected',
+    socketPath: '/tmp/fake-live-stream.sock',
+    version: '0.1.23',
+    coreName: 'herdr-core',
+    features: [],
+    terminals,
+    machines: [],
+    docs: {
+      '': {
+        machine: null,
+        version: 1,
+        spaces: [
+          {
+            id: 'sp-ls',
+            name: 'LiveStream',
+            folder: '/fixture/live-stream',
+            tabs: [
+              { id: 'tab-1', name: 'Claude Stream', terminals: ['t-claude'] },
+              { id: 'tab-2', name: 'Agy Burst', terminals: ['t-agy'] },
+              { id: 'tab-3', name: 'Empty Launch', terminals: ['t-empty'] },
+            ],
+          },
+        ],
+      },
+    },
+    templates: [],
+    herdrAppAvailable: false,
+    sessionTitles: {},
+  }
+
+  const transcripts: Record<string, HerdrTranscriptState<Message>> = {
+    't-claude': {
+      terminal: 't-claude',
+      binding: {
+        kind: 'file',
+        engine: 'claude',
+        sessionId: 'sess-claude',
+        source: 'label',
+      },
+      messages: [
+        {
+          id: 'c-hist-u1',
+          sessionId: 'sess-claude',
+          role: 'user',
+          text: 'Summarize the repo',
+          createdAt: '2026-12-18T11:49:00.000Z',
+        },
+        claudeHistoryMsg,
+      ],
+      hasEarlier: true,
+      totalLines: 20,
+    },
+    't-agy': {
+      terminal: 't-agy',
+      binding: {
+        kind: 'file',
+        engine: 'agy',
+        sessionId: 'sess-agy',
+        source: 'lock',
+      },
+      messages: agyHistoryMessages,
+      hasEarlier: false,
+      totalLines: 14,
+    },
+    't-empty': {
+      terminal: 't-empty',
+      binding: {
+        kind: 'pending',
+        engine: 'claude',
+        reason: 'awaiting_transcript',
+      },
+      messages: [],
+      hasEarlier: false,
+      totalLines: 0,
+    },
+  }
+
+  await page.addInitScript(
+    ({
+      settings,
+      project,
+      hubSession,
+      initialSnapshot,
+      transcripts,
+      earlierMsg,
+    }) => {
+      let currentSnapshot = structuredClone(initialSnapshot)
+      const currentTranscripts = structuredClone(transcripts)
+      const snapshotListeners = new Set<(snap: HerdrSnapshot) => void>()
+      const transcriptListeners = new Set<
+        (state: HerdrTranscriptState<Message>) => void
+      >()
+      const livePreviewListeners = new Set<
+        (preview: HerdrLivePreview) => void
+      >()
+
+      window.__liveStreamTest = {
+        emitLivePreview(preview) {
+          for (const listener of livePreviewListeners) listener(preview)
+        },
+        emitTranscript(state) {
+          currentTranscripts[state.terminal] = structuredClone(state)
+          for (const listener of transcriptListeners)
+            listener(structuredClone(state))
+        },
+        emitTerminalPatch(address, patch) {
+          currentSnapshot = {
+            ...currentSnapshot,
+            terminals: currentSnapshot.terminals.map((t) =>
+              t.address === address ? { ...t, ...patch } : t,
+            ),
+          }
+          for (const listener of snapshotListeners) {
+            listener(structuredClone(currentSnapshot))
+          }
+        },
+        livePreviewSubscriberCount() {
+          return livePreviewListeners.size
+        },
+      }
+
+      const herdr = {
+        getSnapshot: async () => structuredClone(currentSnapshot),
+        onSnapshot(listener) {
+          snapshotListeners.add(listener)
+          return () => snapshotListeners.delete(listener)
+        },
+        reconnect: async () => {},
+        run: async () => currentSnapshot.terminals[0]!,
+        get: async (addr) =>
+          currentSnapshot.terminals.find((t) => t.address === addr) ??
+          currentSnapshot.terminals[0]!,
+        kill: async () => currentSnapshot.terminals[0]!,
+        rm: async () => {},
+        label: async () => currentSnapshot.terminals[0]!,
+        rename: async () => currentSnapshot.terminals[0]!,
+        markSeen: async () => {},
+        markUnread: async () => {},
+        setPinned: async () => currentSnapshot.terminals[0]!,
+        send: async () => ({ turn: 2, started: true, status: 'working' }),
+        keys: async () => ({ turn: 2, status: 'working' }),
+        interrupt: async () => ({ outcome: 'sent', key: 'escape' }),
+        put: async (_t, name) => ({ path: `/tmp/${name}`, bytes: 1 }),
+        readScreen: async () => ({
+          text: '',
+          complete: true,
+          how: 'screen',
+          why: null,
+        }),
+        diff: async () => ({ scope: 'working' as const, files: [] }),
+        openInHerdr: async () => {},
+        machineConnect: async () => {
+          throw new Error('unused')
+        },
+        attach: async () => ({
+          terminal: currentSnapshot.terminals[0]!,
+          automaticInput: true,
+          resizeNotifications: false,
+          write: () => {},
+          resize: () => {},
+          focus: () => {},
+          ack: () => {},
+          close: async () => {},
+        }),
+        getTranscript: async (addr) =>
+          structuredClone(
+            currentTranscripts[addr] ?? currentTranscripts['t-claude']!,
+          ),
+        unwatchTranscript: async () => {},
+        loadEarlierTranscript: async (addr) => {
+          const cur = currentTranscripts[addr]!
+          const next: HerdrTranscriptState<Message> = {
+            ...cur,
+            messages: [earlierMsg, ...cur.messages],
+            hasEarlier: false,
+          }
+          currentTranscripts[addr] = next
+          return structuredClone(next)
+        },
+        listTranscriptCandidates: async () => [],
+        bindTranscript: async (addr) =>
+          structuredClone(currentTranscripts[addr]!),
+        onTranscriptUpdate(listener) {
+          transcriptListeners.add(listener)
+          return () => transcriptListeners.delete(listener)
+        },
+        onLivePreview(listener) {
+          livePreviewListeners.add(listener)
+          return () => livePreviewListeners.delete(listener)
+        },
+        getApproval: async () => null,
+        resolveApproval: async () => ({
+          ok: true as const,
+          via: 'keys' as const,
+        }),
+        setActiveTerminal: async () => {},
+        onNavigateTerminal: () => () => {},
+        getSettings: async () => ({ suppressWhenHerdrFrontmost: true }),
+        saveSettings: async () => ({ suppressWhenHerdrFrontmost: true }),
+        askSideChat: async () => ({
+          ok: false as const,
+          code: 'side_question_unsupported' as const,
+          message: 'unused',
+        }),
+        cancelSideChat: async () => {},
+        closeSideChat: async () => {},
+        getModelControl: async () => null,
+        applyModelChange: async () => ({
+          ok: false as const,
+          code: 'unsupported' as const,
+          message: 'unused',
+        }),
+        listCommands: async () => [],
+      } as HerdrBridge<Message>
+
+      const bridge: Partial<DesktopBridge> = {
+        settings: async () => ({ ...settings, homeDir: '/fixture/home' }),
+        savePreferences: async (patch) => ({ ...settings, ...patch }),
+        channels: async () => [{ name: 'local', description: 'Local' }],
+        connection: async (channel) => ({
+          channel,
+          connected: channel === 'local',
+        }),
+        projects: async () => [project],
+        sessions: async (channel, projectId) =>
+          [hubSession].filter((s) => {
+            if (s.channel !== channel) return false
+            if (!projectId) return true
+            return s.projectId === projectId || s.chatId === projectId
+          }),
+        messages: async () => ({ messages: [] }),
+        branchInfo: async () => ({
+          native: false,
+          busy: false,
+          leafId: null,
+          canClone: false,
+          entries: [],
+        }),
+        inspectSession: async (sessionId) => ({
+          sessionId,
+          cwd: '/fixture/live-stream',
+          modelLabel: 'test-provider/original',
+          thinkingLevel: 'off',
+          availableThinkingLevels: ['off', 'low', 'medium', 'high'],
+          usage: { tokens: 10, contextWindow: 1000, percent: 1, costTotal: 0 },
+          activeTools: [],
+          skills: [],
+          promptTemplates: [],
+          commands: [],
+          extensions: [],
+          hooks: { pre: [], post: [] },
+          runningJobs: [],
+          trusted: true,
+        }),
+        listDrivers: async () => [
+          { id: 'vela', label: 'Vela', available: true },
+        ],
+        driverModels: async () => ({
+          driver: 'vela',
+          models: [{ id: 'test-provider/original', name: 'Original' }],
+          thinkingLevels: ['off', 'low', 'medium', 'high'],
+        }),
+        listApprovals: async () => [],
+        listEnvironments: async () => [],
+        listRoutines: async () => ({ timezone: 'UTC', routines: [] }),
+        listMemory: async () => [],
+        getProjectUsage: async () => ({
+          runs: 0,
+          records: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          knownCostUsd: 0,
+          unknownCostRecords: 0,
+        }),
+        onEvent: () => () => {},
+        onNavigateSession: () => () => {},
+        onOpenSettings: () => () => {},
+        herdr,
+      }
+      window.vela = { ...window.vela, ...bridge } as DesktopBridge
+    },
+    {
+      settings: initialSettings,
+      project,
+      hubSession,
+      initialSnapshot,
+      transcripts,
+      earlierMsg,
+    },
+  )
+
+  try {
+    await openRenderer()
+
+    // 1. Open Claude Stream -> initial history renders at 0ms with ZERO reveal animation
+    await page
+      .getByRole('button', { name: /Claude Stream/ })
+      .first()
+      .click()
+    await page.getByText(claudeHistoryMsg.text).waitFor()
+    expect(await page.locator('[data-revealing="true"]').count()).toBe(0)
+    expect(await page.locator('[data-live-preview="true"]').count()).toBe(0)
+
+    // Verify loadEarlier prepends older history with ZERO animation
+    const fallbackBtn = page.getByRole('button', {
+      name: 'Show earlier messages',
+    })
+    if (await fallbackBtn.isVisible().catch(() => false)) {
+      await fallbackBtn.click()
+    } else {
+      await page.evaluate(() => {
+        const scroller = document.querySelector(
+          'section[aria-label^="Transcript for"]',
+        )
+        if (scroller) scroller.scrollTop = 0
+      })
+    }
+    await page.getByText(earlierMsg.text).waitFor()
+    expect(await page.locator('[data-revealing="true"]').count()).toBe(0)
+
+    // 2. Layer 1 live PTY streaming -> Settling Hold -> Seamless Layer 1->Layer 2 Markdown handoff
+    const prefix240 =
+      'Amberlake opens beside a long quiet valley where the westbound train pauses every morning and the platform overlooks fresh water and narrow footpaths leading toward the timber bridge across the river where villagers gather at dawn for fresh bread.'
+    const committed340 = `${prefix240.replace('Amberlake', '**Amberlake**')} The ferry bell rings twice before sunrise as fog lifts cleanly over the silent northern hills and harbor.`
+
+    await page.evaluate((prefix) => {
+      const api = window.__liveStreamTest!
+      api.emitTerminalPatch('t-claude', {
+        turn: 2,
+        status: { state: 'working', app: 'claude-code' },
+      })
+      api.emitLivePreview({
+        terminal: 't-claude',
+        engine: 'claude',
+        text: prefix,
+        phase: 'streaming',
+        baseTotalLines: 20,
+        baseLastMessageId: 'c-hist-a1',
+        turn: 2,
+        updatedAt: Date.now(),
+      })
+    }, prefix240)
+
+    const previewEl = page.locator('[data-live-preview="true"]')
+    await previewEl.waitFor()
+    // Wait until Layer 1 pacer finishes revealing the 240-char preview
+    await page.waitForFunction(
+      (expected) =>
+        document
+          .querySelector('[data-live-preview="true"]')
+          ?.textContent?.includes(expected),
+      'villagers gather at dawn for fresh bread.',
+    )
+
+    // Transition working -> idle (settling phase): preview MUST stay visible (zero blank flash!)
+    await page.evaluate((prefix) => {
+      const api = window.__liveStreamTest!
+      api.emitTerminalPatch('t-claude', {
+        status: { state: 'idle', app: 'claude-code' },
+      })
+      api.emitLivePreview({
+        terminal: 't-claude',
+        engine: 'claude',
+        text: prefix,
+        phase: 'settling',
+        baseTotalLines: 20,
+        baseLastMessageId: 'c-hist-a1',
+        turn: 2,
+        updatedAt: Date.now(),
+      })
+    }, prefix240)
+    expect(await previewEl.isVisible()).toBe(true)
+
+    // Commit JSONL message FIRST, clear preview SECOND -> verify zero duplicate & seamless handoff (>= 220 chars!)
+    const handoffCheck = await page.evaluate(
+      ({ claudeHistoryMsg, earlierMsg, committed340 }) => {
+        const api = window.__liveStreamTest!
+        api.emitTranscript({
+          terminal: 't-claude',
+          binding: {
+            kind: 'file',
+            engine: 'claude',
+            sessionId: 'sess-claude',
+            source: 'label',
+          },
+          messages: [
+            earlierMsg,
+            {
+              id: 'c-hist-u1',
+              sessionId: 'sess-claude',
+              role: 'user',
+              text: 'Summarize the repo',
+              createdAt: '2026-12-18T11:49:00.000Z',
+            },
+            claudeHistoryMsg,
+            {
+              id: 'c-u2',
+              sessionId: 'sess-claude',
+              role: 'user',
+              text: 'Describe Amberlake',
+              createdAt: '2026-12-18T12:00:01.000Z',
+            },
+            {
+              id: 'c-a2',
+              sessionId: 'sess-claude',
+              role: 'assistant',
+              text: committed340,
+              createdAt: '2026-12-18T12:00:03.000Z',
+            },
+          ],
+          hasEarlier: false,
+          totalLines: 22,
+        })
+        api.emitLivePreview({
+          terminal: 't-claude',
+          engine: 'claude',
+          text: null,
+          phase: 'settling',
+          baseTotalLines: 22,
+          baseLastMessageId: 'c-a2',
+          turn: 2,
+          updatedAt: Date.now(),
+        })
+        return true
+      },
+      { claudeHistoryMsg, earlierMsg, committed340 },
+    )
+    expect(handoffCheck).toBe(true)
+
+    // Wait for committed row to appear & finish seamlessly with zero duplicate preview
+    await page.waitForFunction(() => {
+      const preview = document.querySelector('[data-live-preview="true"]')
+      const row = document.querySelector('[data-reading-id="c-a2"]')
+      return !preview && Boolean(row)
+    })
+    const initialCommittedLen = await page.evaluate(() => {
+      const row = document.querySelector(
+        '[data-reading-id="c-a2"] [data-reading-text]',
+      )
+      return row?.textContent?.length ?? 0
+    })
+    // Proves seamless handoff from Layer 1 (~240 chars), never reset to 0!
+    expect(initialCommittedLen).toBeGreaterThanOrEqual(220)
+
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('[data-reading-id="c-a2"]')
+          ?.textContent?.includes('silent northern hills and harbor.') &&
+        !document.querySelector('[data-revealing="true"]'),
+    )
+    // Verify zero duplicate occurrence of the prefix in the DOM
+    const occurrences = await page.evaluate(
+      () =>
+        (
+          document.body.innerText.match(
+            /villagers gather at dawn for fresh bread\./g,
+          ) ?? []
+        ).length,
+    )
+    expect(occurrences).toBe(1)
+
+    // 3. Multi-step tool turn: open trailing assistant turn shows live preview with NO duplicate header
+    await page.evaluate(
+      ({ earlierMsg, claudeHistoryMsg, committed340 }) => {
+        const api = window.__liveStreamTest!
+        api.emitTranscript({
+          terminal: 't-claude',
+          binding: {
+            kind: 'file',
+            engine: 'claude',
+            sessionId: 'sess-claude',
+            source: 'label',
+          },
+          messages: [
+            earlierMsg,
+            claudeHistoryMsg,
+            {
+              id: 'c-a2',
+              sessionId: 'sess-claude',
+              role: 'assistant',
+              text: committed340,
+              createdAt: '2026-12-18T12:00:03.000Z',
+            },
+            {
+              id: 'c-u3',
+              sessionId: 'sess-claude',
+              role: 'user',
+              text: 'Run tests',
+              createdAt: '2026-12-18T12:01:00.000Z',
+            },
+            {
+              id: 'c-a3-tool',
+              sessionId: 'sess-claude',
+              role: 'assistant',
+              text: '',
+              tools: [
+                {
+                  id: 'tool-1',
+                  name: 'Bash',
+                  input: { command: 'bun test' },
+                  status: 'running',
+                },
+              ],
+              blocks: [{ type: 'tool', id: 'tool-1' }],
+              createdAt: '2026-12-18T12:01:01.000Z',
+            },
+          ],
+          hasEarlier: false,
+          totalLines: 24,
+        })
+        api.emitLivePreview({
+          terminal: 't-claude',
+          engine: 'claude',
+          text: 'All 62 checks passed cleanly.',
+          phase: 'streaming',
+          baseTotalLines: 24,
+          baseLastMessageId: 'c-a3-tool',
+          turn: 3,
+          updatedAt: Date.now(),
+        })
+      },
+      { earlierMsg, claudeHistoryMsg, committed340 },
+    )
+    await previewEl.waitFor()
+    expect(
+      await page
+        .locator('[data-live-preview="true"] [data-turn-header]')
+        .count(),
+    ).toBe(0)
+
+    // 4. Empty GUI-launched session hides empty launch hero once Layer 1 preview arrives
+    await page
+      .getByRole('button', { name: /Empty Launch/ })
+      .first()
+      .click()
+    await page
+      .getByText(/Starting Claude…|Start a conversation/)
+      .first()
+      .waitFor()
+    await page.evaluate(() => {
+      window.__liveStreamTest!.emitLivePreview({
+        terminal: 't-empty',
+        engine: 'claude',
+        text: 'First live reply before JSONL exists!',
+        phase: 'streaming',
+        baseTotalLines: 0,
+        baseLastMessageId: null,
+        turn: 1,
+        updatedAt: Date.now(),
+      })
+    })
+    await page.waitForFunction(() =>
+      document
+        .querySelector('[data-live-preview="true"]')
+        ?.textContent?.includes('First live reply before JSONL exists!'),
+    )
+
+    // 5. Switch to Agy Burst -> historical long reply snaps at 0ms, sudden single-chunk JSONL animates smoothly
+    await page
+      .getByRole('button', { name: /Agy Burst/ })
+      .first()
+      .click()
+    await page.waitForFunction(() =>
+      Boolean(document.querySelector('[data-reading-id="a-hist-a1"]')),
+    )
+    expect(await page.locator('[data-revealing="true"]').count()).toBe(0)
+
+    const agyBurst1 =
+      'Antigravity single-chunk burst verification paragraph with smooth 60fps reveal pacing. '.repeat(
+        18,
+      )
+    await page.evaluate(
+      ({ agyHistoryMessages, agyBurst1 }) => {
+        window.__liveStreamTest!.emitTranscript({
+          terminal: 't-agy',
+          binding: {
+            kind: 'file',
+            engine: 'agy',
+            sessionId: 'sess-agy',
+            source: 'lock',
+          },
+          messages: [
+            ...agyHistoryMessages,
+            {
+              id: 'a-u2',
+              sessionId: 'sess-agy',
+              role: 'user',
+              text: 'Explain architecture',
+              createdAt: '2026-12-18T12:02:00.000Z',
+            },
+            {
+              id: 'a-burst-1',
+              sessionId: 'sess-agy',
+              role: 'assistant',
+              text: agyBurst1,
+              createdAt: '2026-12-18T12:02:02.000Z',
+            },
+          ],
+          hasEarlier: false,
+          totalLines: 16,
+        })
+      },
+      { agyHistoryMessages, agyBurst1 },
+    )
+    // Verify it enters active reveal first (partial < full), then completes cleanly!
+    await page.locator('[data-revealing="true"]').waitFor()
+    const midRevealLen = await page.evaluate(
+      () =>
+        document.querySelector(
+          '[data-reading-id="a-burst-1"] [data-reading-text]',
+        )?.textContent?.length ?? 0,
+    )
+    expect(midRevealLen).toBeGreaterThan(0)
+    expect(midRevealLen).toBeLessThan(agyBurst1.length)
+    await page.waitForFunction((expectedLen) => {
+      const text =
+        document.querySelector(
+          '[data-reading-id="a-burst-1"] [data-reading-text]',
+        )?.textContent ?? ''
+      return (
+        text.length >= expectedLen - 5 &&
+        !document.querySelector('[data-revealing="true"]')
+      )
+    }, agyBurst1.trim().length)
+
+    // 6. !follow instant 0ms snap: start a long reveal, scroll up -> snaps immediately!
+    const agyBurst2 =
+      'Second long single-chunk reply that must snap immediately when the user scrolls upward away from bottom. '.repeat(
+        20,
+      )
+    await page.evaluate(
+      ({ agyHistoryMessages, agyBurst1, agyBurst2 }) => {
+        window.__liveStreamTest!.emitTranscript({
+          terminal: 't-agy',
+          binding: {
+            kind: 'file',
+            engine: 'agy',
+            sessionId: 'sess-agy',
+            source: 'lock',
+          },
+          messages: [
+            ...agyHistoryMessages,
+            {
+              id: 'a-u2',
+              sessionId: 'sess-agy',
+              role: 'user',
+              text: 'Explain architecture',
+              createdAt: '2026-12-18T12:02:00.000Z',
+            },
+            {
+              id: 'a-burst-1',
+              sessionId: 'sess-agy',
+              role: 'assistant',
+              text: agyBurst1,
+              createdAt: '2026-12-18T12:02:02.000Z',
+            },
+            {
+              id: 'a-u3',
+              sessionId: 'sess-agy',
+              role: 'user',
+              text: 'Follow up question',
+              createdAt: '2026-12-18T12:02:04.000Z',
+            },
+            {
+              id: 'a-burst-2',
+              sessionId: 'sess-agy',
+              role: 'assistant',
+              text: agyBurst2,
+              createdAt: '2026-12-18T12:02:05.000Z',
+            },
+          ],
+          hasEarlier: false,
+          totalLines: 17,
+        })
+      },
+      { agyHistoryMessages, agyBurst1, agyBurst2 },
+    )
+    await page.locator('[data-revealing="true"]').waitFor()
+    await page.evaluate(() => {
+      const scroller = document.querySelector(
+        'section[aria-label^="Transcript for"]',
+      )
+      if (scroller) {
+        scroller.scrollTop = 0
+        scroller.dispatchEvent(new Event('scroll'))
+      }
+    })
+    await page.waitForFunction((expectedLen) => {
+      const text =
+        document.querySelector(
+          '[data-reading-id="a-burst-2"] [data-reading-text]',
+        )?.textContent ?? ''
+      return (
+        !document.querySelector('[data-revealing="true"]') &&
+        text.length >= expectedLen - 5
+      )
+    }, agyBurst2.trim().length)
+
+    // 7. prefers-reduced-motion: reduce -> 0ms snap immediately on brand-new burst
+    await page.getByRole('button', { name: 'Jump to bottom' }).click()
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const agyBurst3 =
+      'Reduced motion reply must appear in full at 0ms with zero reveal animation. '.repeat(
+        14,
+      )
+    await page.evaluate(
+      ({ agyHistoryMessages, agyBurst1, agyBurst2, agyBurst3 }) => {
+        window.__liveStreamTest!.emitTranscript({
+          terminal: 't-agy',
+          binding: {
+            kind: 'file',
+            engine: 'agy',
+            sessionId: 'sess-agy',
+            source: 'lock',
+          },
+          messages: [
+            ...agyHistoryMessages,
+            {
+              id: 'a-u2',
+              sessionId: 'sess-agy',
+              role: 'user',
+              text: 'Explain architecture',
+              createdAt: '2026-12-18T12:02:00.000Z',
+            },
+            {
+              id: 'a-burst-1',
+              sessionId: 'sess-agy',
+              role: 'assistant',
+              text: agyBurst1,
+              createdAt: '2026-12-18T12:02:02.000Z',
+            },
+            {
+              id: 'a-u3',
+              sessionId: 'sess-agy',
+              role: 'user',
+              text: 'Follow up question',
+              createdAt: '2026-12-18T12:02:04.000Z',
+            },
+            {
+              id: 'a-burst-2',
+              sessionId: 'sess-agy',
+              role: 'assistant',
+              text: agyBurst2,
+              createdAt: '2026-12-18T12:02:05.000Z',
+            },
+            {
+              id: 'a-u4',
+              sessionId: 'sess-agy',
+              role: 'user',
+              text: 'Reduced motion check',
+              createdAt: '2026-12-18T12:02:08.000Z',
+            },
+            {
+              id: 'a-burst-3',
+              sessionId: 'sess-agy',
+              role: 'assistant',
+              text: agyBurst3,
+              createdAt: '2026-12-18T12:02:09.000Z',
+            },
+          ],
+          hasEarlier: false,
+          totalLines: 18,
+        })
+      },
+      { agyHistoryMessages, agyBurst1, agyBurst2, agyBurst3 },
+    )
+    await page.waitForFunction((expectedLen) => {
+      const text =
+        document.querySelector(
+          '[data-reading-id="a-burst-3"] [data-reading-text]',
+        )?.textContent ?? ''
+      return text.length >= expectedLen - 5
+    }, agyBurst3.trim().length)
+    expect(await page.locator('[data-revealing="true"]').count()).toBe(0)
+  } finally {
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+  }
+}

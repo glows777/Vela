@@ -1,9 +1,27 @@
-import { describe, expect, test } from 'bun:test'
+import { afterAll, describe, expect, test } from 'bun:test'
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {
   HerdrLivePreviewPoller,
   type HerdrLivePreviewUpdate,
   type LivePreviewTerminalContext,
 } from '../src/main/herdr/live-preview-poller.ts'
+import { encodeClaudeCwd } from '../src/main/herdr/parsers/normalize.ts'
+import { HerdrTranscriptService } from '../src/main/herdr/transcript-service.ts'
+import type {
+  HerdrLivePreview,
+  HerdrSnapshot,
+  HerdrTerminal,
+  HerdrTranscriptState,
+} from '../src/shared/herdr.ts'
 
 const RULE = '─'.repeat(80)
 const claudeLive = (body: string) =>
@@ -326,6 +344,181 @@ describe('HerdrLivePreviewPoller', () => {
       expect(updates.at(-1)?.text).toBe('Recovered reply')
     } finally {
       poller.dispose()
+    }
+  })
+})
+
+const tempDirs: string[] = []
+afterAll(() => {
+  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true })
+})
+
+describe('HerdrTranscriptService + HerdrLivePreviewPoller integration', () => {
+  test('streams Layer 1 preview while working, holds settling on idle, commits JSONL first, then clears preview', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'vela-live-preview-svc-'))
+    tempDirs.push(home)
+    const cwd = '/workspace/live-demo'
+    const sessionId = '11111111-2222-3333-4444-555555555555'
+    const dir = join(home, '.claude', 'projects', encodeClaudeCwd(cwd))
+    mkdirSync(dir, { recursive: true })
+    const filePath = join(dir, `${sessionId}.jsonl`)
+    writeFileSync(
+      filePath,
+      `${JSON.stringify({
+        type: 'user',
+        uuid: 'u1',
+        timestamp: '2026-12-18T10:00:00.000Z',
+        message: { role: 'user', content: 'Describe Amberlake.' },
+      })}\n`,
+      'utf8',
+    )
+
+    let terminal: HerdrTerminal = {
+      address: 't1',
+      machine: null,
+      engine: 'claude',
+      name: null,
+      title: 'Claude',
+      labels: { 'vela.session': `claude:id:${sessionId}` },
+      argv: ['claude'],
+      cwd,
+      state: 'live',
+      created_ms: 1,
+      finished_ms: null,
+      pid: 100,
+      parent: null,
+      cols: 100,
+      rows: 30,
+      keep: false,
+      reason: null,
+      exit_code: null,
+      signal: null,
+      turn: 1,
+      reported: true,
+      status: { state: 'working', app: 'claude-code' },
+      status_ms: 1,
+      records: {},
+      foreground: { pid: 200, name: 'claude', argv: ['claude'], cwd },
+      first_message: null,
+      template: null,
+      identity: 'id-t1',
+    }
+    const listeners = new Set<(snap: HerdrSnapshot) => void>()
+    const makeSnapshot = (): HerdrSnapshot => ({
+      connection: 'connected',
+      socketPath: '/tmp/fake.sock',
+      version: '0.1.23',
+      coreName: 'herdr-core',
+      features: [],
+      terminals: [terminal],
+      machines: [],
+      docs: {},
+      templates: [],
+      herdrAppAvailable: false,
+      sessionTitles: {},
+    })
+    const emitSnapshot = () => {
+      const snap = makeSnapshot()
+      for (const listener of listeners) listener(snap)
+    }
+
+    let readCount = 0
+    const screenText = claudeLive('Amberlake opens beside a quiet valley')
+    const service = new HerdrTranscriptService({
+      homeDir: home,
+      livePreviewPollMs: 15,
+      livePreviewSettlingTtlMs: 300,
+      client: {
+        getSnapshot: makeSnapshot,
+        subscribe: (l) => {
+          listeners.add(l)
+          return () => listeners.delete(l)
+        },
+        fileRead: async ({ path: target, offset = 1, limit = 200 }) => {
+          const raw = readFileSync(target, 'utf8')
+          const rows = (raw.endsWith('\n') ? raw.slice(0, -1) : raw).split('\n')
+          const end = Math.min(rows.length, offset + limit - 1)
+          return {
+            text: `${rows.slice(offset - 1, end).join('\n')}\n`,
+            first: offset,
+            last: end,
+            lines: rows.length,
+          }
+        },
+        machineExec: async () => {
+          throw new Error('local read only')
+        },
+        readScreen: async () => {
+          readCount++
+          return { text: screenText, complete: true, how: 'screen', why: null }
+        },
+      },
+    })
+
+    const timeline: string[] = []
+    const previews: HerdrLivePreview[] = []
+    const transcripts: HerdrTranscriptState[] = []
+    service.onUpdate((state) => {
+      transcripts.push(state)
+      timeline.push(`transcript:${state.messages.length}`)
+    })
+    service.onLivePreview((preview) => {
+      previews.push(preview)
+      timeline.push(
+        `preview:${preview.phase}:${preview.text === null ? 'null' : 'text'}`,
+      )
+    })
+
+    try {
+      await service.getTranscript('t1', true)
+      await wait(50)
+      expect(readCount).toBeGreaterThanOrEqual(1)
+      expect(previews.at(-1)?.text).toBe(
+        'Amberlake opens beside a quiet valley',
+      )
+      expect(previews.at(-1)?.phase).toBe('streaming')
+      // Live preview must use dedicated channel, NOT re-emit full transcript state.
+      expect(transcripts).toHaveLength(0)
+
+      // Append final assistant JSONL right as terminal leaves `working` -> settling refresh commits first, clears preview second!
+      appendFileSync(
+        filePath,
+        `${JSON.stringify({
+          type: 'assistant',
+          uuid: 'a1',
+          timestamp: '2026-12-18T10:00:02.000Z',
+          message: {
+            role: 'assistant',
+            content: [
+              {
+                type: 'text',
+                text: '**Amberlake** opens beside a quiet valley with a timber bridge.',
+              },
+            ],
+          },
+        })}\n`,
+        'utf8',
+      )
+      terminal = {
+        ...terminal,
+        status: { state: 'idle', app: 'claude-code' },
+      }
+      emitSnapshot()
+      await wait(60)
+
+      expect(transcripts.length).toBeGreaterThanOrEqual(1)
+      expect(previews.at(-1)?.text).toBeNull()
+      // Verify commit-first, clear-second ordering (zero 1-frame blank flash!).
+      const commitIdx = timeline.indexOf('transcript:2')
+      const clearIdx = timeline.lastIndexOf('preview:settling:null')
+      expect(commitIdx).toBeGreaterThanOrEqual(0)
+      expect(clearIdx).toBeGreaterThan(commitIdx)
+
+      const readsAfterCommit = readCount
+      await wait(45)
+      expect(readCount).toBe(readsAfterCommit)
+    } finally {
+      service.dispose()
     }
   })
 })

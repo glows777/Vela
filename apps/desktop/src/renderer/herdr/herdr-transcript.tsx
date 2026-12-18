@@ -17,6 +17,7 @@ import {
 import type { Message } from '../../shared/bridge.ts'
 import {
   HERDR_GUI_LAUNCH_LABEL,
+  type HerdrLivePreview,
   type HerdrTerminal,
   type HerdrTranscriptCandidate,
   type HerdrTranscriptState,
@@ -35,7 +36,13 @@ import {
   parseHerdrMessageAttachments,
 } from './herdr-attachment-chips.tsx'
 import { chatStyles } from './herdr-chat-styles.ts'
+import {
+  applyRevealedTailText,
+  HerdrLivePreviewTurn,
+  inspectTrailingAssistant,
+} from './herdr-live-preview-turn.tsx'
 import { mergeHerdrAssistantTurns } from './herdr-turn-merge.ts'
+import { useHerdrStreamingReveal } from './use-herdr-streaming-reveal.ts'
 import { classifyHerdrTerminal, isPureShellTerminal } from './view-helpers.ts'
 
 const AUTO_BINDABLE_ENGINES = new Set(['claude', 'agy', 'pi', 'codex', 'vela'])
@@ -123,6 +130,7 @@ type HcReport = {
 
 export type HerdrTranscriptController = {
   state: HerdrTranscriptState<Message> | null
+  livePreview: HerdrLivePreview | null
   loading: boolean
   loadingEarlier: boolean
   loadEarlierError: string | null
@@ -192,6 +200,7 @@ export function useHerdrTranscript(
   const isAgent = classifyHerdrTerminal(terminal) === 'agent'
   const shouldLoad = enabled && isAgent
   const [state, setState] = useState<HerdrTranscriptState<Message> | null>(null)
+  const [livePreview, setLivePreview] = useState<HerdrLivePreview | null>(null)
   const [loading, setLoading] = useState(shouldLoad)
   const [loadingEarlier, setLoadingEarlier] = useState(false)
   const [loadEarlierError, setLoadEarlierError] = useState<string | null>(null)
@@ -205,6 +214,7 @@ export function useHerdrTranscript(
   if (trackedKey !== nextTrackedKey) {
     setTrackedKey(nextTrackedKey)
     setState(null)
+    setLivePreview(null)
     setLoading(shouldLoad)
     setLoadingEarlier(false)
     setLoadEarlierError(null)
@@ -215,6 +225,7 @@ export function useHerdrTranscript(
   useEffect(() => {
     if (!shouldLoad) {
       setState(null)
+      setLivePreview(null)
       setLoading(false)
       return
     }
@@ -225,6 +236,11 @@ export function useHerdrTranscript(
     const unsubscribe = vela.herdr.onTranscriptUpdate((next) => {
       if (!cancelled && next.terminal === terminal.address) {
         setState(next)
+      }
+    })
+    const unsubscribePreview = vela.herdr.onLivePreview((next) => {
+      if (!cancelled && next.terminal === terminal.address) {
+        setLivePreview(next.text ? next : null)
       }
     })
     const fetchWatched = () =>
@@ -257,6 +273,7 @@ export function useHerdrTranscript(
     return () => {
       cancelled = true
       unsubscribe()
+      unsubscribePreview()
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibilityChange)
       }
@@ -310,6 +327,7 @@ export function useHerdrTranscript(
 
   return {
     state,
+    livePreview,
     loading,
     loadingEarlier,
     loadEarlierError,
@@ -323,6 +341,8 @@ export function HerdrTranscriptBody({
   terminal,
   title,
   state,
+  livePreview = null,
+  loading = false,
   optimisticMessages,
   optimisticAttachments,
   loadingEarlier,
@@ -334,6 +354,8 @@ export function HerdrTranscriptBody({
   terminal: HerdrTerminal
   title: string
   state: HerdrTranscriptState<Message>
+  livePreview?: HerdrLivePreview | null
+  loading?: boolean
   optimisticMessages?: readonly Message[]
   optimisticAttachments?: ReadonlyMap<string, readonly HerdrMessageAttachment[]>
   loadingEarlier: boolean
@@ -344,10 +366,12 @@ export function HerdrTranscriptBody({
 }) {
   const internalConversationRef = useRef<Conversation>(null)
   const activeConversationRef = conversationRef ?? internalConversationRef
+  const transcriptWrapRef = useRef<HTMLDivElement>(null)
   const prevOptimisticCountRef = useRef(optimisticMessages?.length ?? 0)
   const optimisticCount = optimisticMessages?.length ?? 0
   const [showLoadingEarlier, setShowLoadingEarlier] = useState(false)
   const [canScroll, setCanScroll] = useState(true)
+  const [following, setFollowing] = useState(true)
   const emptyAutoLoadsRef = useRef(0)
   const prevLoadingEarlierRef = useRef(loadingEarlier)
   const prevMessageCountRef = useRef(state.messages.length)
@@ -453,6 +477,21 @@ export function HerdrTranscriptBody({
       ),
     [state.messages, optimisticMessages],
   )
+  const trailing = useMemo(
+    () => inspectTrailingAssistant(displayMessages),
+    [displayMessages],
+  )
+  const reveal = useHerdrStreamingReveal({
+    sessionKey: terminal.address,
+    loading,
+    loadingEarlier,
+    committedMessageId: trailing.committedMessageId,
+    committedText: trailing.committedText,
+    livePreviewText: livePreview?.text ?? null,
+    following,
+    containerRef: transcriptWrapRef,
+  })
+  const liveRunId = `herdr:${terminal.address}:turn:${livePreview?.turn ?? terminal.turn}`
   const emptyPrompt =
     state.binding.kind === 'pending' && terminal.status?.state === 'working'
       ? `Starting ${assistantLabel}…`
@@ -467,8 +506,12 @@ export function HerdrTranscriptBody({
       topThresholdPx={AUTO_LOAD_TOP_THRESHOLD_PX}
       onScrollNearTop={state.hasEarlier ? handleScrollNearTop : undefined}
       onScrollabilityChange={setCanScroll}
+      onFollowChange={setFollowing}
     >
-      <div className="flex flex-1 flex-col gap-3 w-full">
+      <div
+        ref={transcriptWrapRef}
+        className="flex flex-1 flex-col gap-3 w-full"
+      >
         {state.hasEarlier && loadEarlierError ? (
           <div
             className="flex items-center justify-center gap-2 py-1.5 text-[12px] text-accent-ink"
@@ -523,12 +566,12 @@ export function HerdrTranscriptBody({
           </div>
         ) : null}
 
-        {displayMessages.length === 0 ? (
+        {displayMessages.length === 0 && !reveal.previewText ? (
           <div className="my-auto py-12 text-center text-muted text-[13px]">
             {emptyPrompt}
           </div>
         ) : (
-          displayMessages.map((message) => {
+          displayMessages.map((message, idx) => {
             const hcReports =
               message.role === 'user' ? extractHcReports(message.text) : []
             if (hcReports.length > 0 && message.role === 'user') {
@@ -600,20 +643,40 @@ export function HerdrTranscriptBody({
                 )
               }
             }
+            const isRevealingTail =
+              idx === trailing.messageIndex && reveal.isRevealingCommitted
+            const renderedMessage = isRevealingTail
+              ? applyRevealedTailText(
+                  message,
+                  trailing,
+                  reveal.committedVisibleText,
+                )
+              : message
             return (
               <div
                 key={message.id}
                 data-optimistic={isPending ? 'true' : undefined}
+                data-revealing={isRevealingTail ? 'true' : undefined}
               >
                 <MessageView
-                  message={message}
+                  message={renderedMessage}
                   assistantLabel={assistantLabel}
+                  liveAnswer={isRevealingTail}
                   hideActions
                 />
               </div>
             )
           })
         )}
+        {reveal.previewText ? (
+          <HerdrLivePreviewTurn
+            text={reveal.previewText}
+            assistantLabel={assistantLabel}
+            showHeader={!trailing.openAssistantTurn}
+            runId={liveRunId}
+            sessionId={terminal.address}
+          />
+        ) : null}
       </div>
     </Conversation>
   )

@@ -28,6 +28,7 @@ export const HERDR_SNAPSHOT = 'vela:herdr-snapshot'
 export const HERDR_ATTACH_EVENT = 'vela:herdr-attach-event'
 export const HERDR_ATTACH_CONTROL = 'vela:herdr-attach-control'
 export const HERDR_TRANSCRIPT_UPDATE = 'vela:herdr-transcript-update'
+export const HERDR_LIVE_PREVIEW = 'vela:herdr-live-preview'
 export const HERDR_NAVIGATE_TERMINAL = 'vela:herdr-navigate-terminal'
 
 /** Maximum raw byte length accepted by `terminal.put` (8 MiB). */
@@ -367,6 +368,20 @@ export type HerdrSlashCommand = {
   opensTerminal?: boolean
 }
 
+export type HerdrLivePreviewPhase = 'streaming' | 'settling'
+
+export type HerdrLivePreview = {
+  terminal: string
+  engine: string
+  /** Live PTY screen preview text (<= 16 KiB UTF-8), or `null` when cleared. */
+  text: string | null
+  phase: HerdrLivePreviewPhase
+  baseTotalLines: number
+  baseLastMessageId: string | null
+  turn: number
+  updatedAt: number
+}
+
 export type HerdrTranscriptState<TMessage = unknown> = {
   terminal: string
   binding: HerdrTranscriptBinding
@@ -579,6 +594,7 @@ export interface HerdrBridge<TMessage = unknown> {
   onTranscriptUpdate(
     listener: (state: HerdrTranscriptState<TMessage>) => void,
   ): () => void
+  onLivePreview(listener: (preview: HerdrLivePreview) => void): () => void
   getApproval(terminal: string): Promise<HerdrApprovalSnapshot | null>
   resolveApproval(
     input: HerdrResolveApprovalInput,
