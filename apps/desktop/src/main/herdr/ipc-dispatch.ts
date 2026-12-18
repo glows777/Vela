@@ -26,7 +26,7 @@ import { readHerdrTerminalDiff } from './diff.ts'
 import { MAX_FRAME_PAYLOAD_BYTES } from './framing.ts'
 import type { SeenTracker } from './labels.ts'
 import { isRecord } from './model.ts'
-import { openTerminalInHerdr } from './open-herdr.ts'
+import { openTerminalInHerdr, renameHerdrTerminal } from './open-herdr.ts'
 import type { HerdrSideChatService } from './side-chat.ts'
 import { SIDE_CHAT_MAX_QUESTION_CHARS } from './side-chat-engines.ts'
 import type { HerdrTranscriptService } from './transcript-service.ts'
@@ -560,6 +560,12 @@ export async function dispatchHerdrRequest(
           MAX_LABEL_VALUE_LENGTH,
         ),
       )
+    case 'rename':
+      return renameHerdrTerminal(
+        client,
+        assertTerminal(request.terminal),
+        assertString(request.title, 'title', 1024),
+      )
     case 'markSeen': {
       const address = assertTerminal(request.terminal)
       const again = assertOptionalBoolean(request.again, 'again') ?? false
@@ -586,12 +592,16 @@ export async function dispatchHerdrRequest(
       }
       return seenTracker.setPinned(address, request.pinned)
     }
-    case 'send':
-      return client.send(
-        assertTerminal(request.terminal),
+    case 'send': {
+      const address = assertTerminal(request.terminal)
+      const result = await client.send(
+        address,
         assertString(request.text, 'text', MAX_TEXT_LENGTH),
         assertSendOptions(request.opts),
       )
+      transcriptService?.notifySent(address)
+      return result
+    }
     case 'keys': {
       const terminal = assertTerminal(request.terminal)
       if (

@@ -65,6 +65,24 @@ export async function standaloneTitle(
   )
 }
 
+/** Resolves a local Vela CLI session's display title (`session.name` or first user message) via daemon RPC. */
+export async function fetchDesktopSessionTitle(
+  rt: VelaRuntime,
+  sessionId: string,
+): Promise<string | undefined> {
+  const record = await rt.sessions.get(sessionId)
+  if (!record) return undefined
+  const named = record.name?.trim()
+  if (named) return named
+  if (!record.leafMessageId) return undefined
+  const rows = await rt.sessions.activity({
+    sessionIds: [record.id],
+    firstUserOnly: true,
+  })
+  const preview = rows.find((r) => r.sessionId === record.id)?.preview
+  return preview ? firstMessageTitle(preview).trim() || undefined : undefined
+}
+
 export async function buildDesktopSession(
   recordOrId: SessionRecord | string,
   context: LarkContext | undefined,

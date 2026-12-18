@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Added
+
+- Auto-resolved real session titles across `agy` (`.pbtxt` with UTF-8 octal unescaping and transcript fallback), `claude` (`custom-title` → `summary` → first user), `pi` (`session_info.name` → first user), `codex` (`session_index.jsonl` `thread_name` → rollout prompt), and local `vela` CLI sessions, alongside `Herdr.app` pane/tab title parsing and live rename (`vela.title` + best-effort `herdr-app do pane.rename`) from both the sidebar context menu and chat topbar.
+
+### Changed
+
+- Unified the Herdr **Agents** sidebar under **Machine → Space / Project**, matching spaceless background agents (`hc run --bg`) by parent/deepest `cwd` into their project space, classifying non-AI foreground processes (`nr`, `python -m …`, `vite`, `cargo`) separately from AI agents with crisp command labels, and nesting per-project processes and shells inside a collapsible **Terminals** sub-group instead of detached global **Background** and **Shells** buckets.
+
+### Fixed
+
+- Delivered instant optimistic send feedback in Herdr chats by snapping scrolled-up transcripts to the bottom on submit, showing the optimistic user bubble with a subtle **Sending…** state before attachment uploads complete (with clean rollback on upload/send failure), delaying the **Waiting for idle…** hint by 1.5s to prevent layout jump on fast sends, and nudging watched transcripts right after `terminal.send`.
+
 ## [0.14.2] - 2026-12-17
 
 ### Added

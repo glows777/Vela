@@ -10,9 +10,11 @@ export const chatStyles = {
   topbarLeft: 'flex items-center gap-2 min-w-0 app-no-drag',
   topbarRight: 'flex items-center gap-1 @[420px]:gap-1.5 flex-none app-no-drag',
   titleGroup: 'flex flex-col min-w-0',
-  titleRow: 'flex items-center gap-2 min-w-0',
+  titleRow: 'group/title flex items-center gap-1.5 min-w-0',
   title:
-    'm-0 text-ink text-[length:var(--vela-text-md)] font-bold tracking-[-0.015em] truncate',
+    'm-0 text-ink text-[length:var(--vela-text-md)] font-bold tracking-[-0.015em] truncate cursor-default select-none',
+  renameBtn:
+    'grid flex-none place-items-center size-[22px] p-0 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-subtle opacity-0 group-hover/title:opacity-100 focus-visible:opacity-100 hover:bg-menu-hover hover:text-ink [transition:opacity_120ms_var(--vela-ease-standard),background-color_120ms_var(--vela-ease-standard)]',
   subtitle:
     'm-0 text-muted font-mono text-[11px] leading-[1.3] truncate max-w-[360px]',
   machinePill:

@@ -16,6 +16,7 @@ export const HERDR_APP_DOC = 'herdr-app'
 export const HERDR_SEEN_LABEL = 'herdr.seen'
 export const HERDR_PINNED_LABEL = 'herdr.pinned'
 export const HERDR_GUI_LAUNCH_LABEL = 'vela.gui'
+export const HERDR_TITLE_LABEL = 'vela.title'
 
 export type HerdrConnectionState =
   | 'connected'
@@ -91,11 +92,18 @@ export type HerdrMachine = {
   why: string | null
 }
 
+export type HerdrTabPane = {
+  paneId: string
+  title?: string
+}
+
 export type HerdrTab = {
   id: string
   name: string
   /** Terminal addresses, prefixed with `<machine>/` for remote docs. */
   terminals: string[]
+  /** Pane metadata keyed by qualified terminal address (when parsed from `herdr-app` doc). */
+  panes?: Record<string, HerdrTabPane>
 }
 
 export type HerdrSpace = {
@@ -130,6 +138,8 @@ export type HerdrSnapshot = {
   docs: Record<string, HerdrAppDoc>
   templates: HerdrTemplate[]
   herdrAppAvailable: boolean
+  /** Auto-resolved session titles keyed by qualified terminal address. */
+  sessionTitles: Record<string, string>
   error?: string
 }
 
@@ -322,6 +332,7 @@ export type HerdrTranscriptState<TMessage = unknown> = {
   binding: HerdrTranscriptBinding
   messages: TMessage[]
   model?: string
+  sessionTitle?: string
   hasEarlier: boolean
   totalLines: number
   error?: string
@@ -425,6 +436,7 @@ export type HerdrRequest =
   | { method: 'kill'; terminal: string }
   | { method: 'rm'; terminal: string }
   | { method: 'label'; terminal: string; labels: Record<string, string> }
+  | { method: 'rename'; terminal: string; title: string }
   | { method: 'markSeen'; terminal: string; again?: boolean }
   | { method: 'markUnread'; terminal: string }
   | { method: 'setPinned'; terminal: string; pinned: boolean }
@@ -478,6 +490,7 @@ export interface HerdrBridge<TMessage = unknown> {
     terminal: string,
     labels: Record<string, string>,
   ): Promise<HerdrTerminal>
+  rename(terminal: string, title: string): Promise<HerdrTerminal>
   markSeen(terminal: string, again?: boolean): Promise<void>
   markUnread(terminal: string): Promise<void>
   setPinned(terminal: string, pinned: boolean): Promise<HerdrTerminal>
@@ -566,4 +579,59 @@ export function normalizeHerdrEngine(
 export function terminalMachineOf(address: string): string | null {
   const slash = address.indexOf('/')
   return slash > 0 ? address.slice(0, slash) : null
+}
+
+const DEFAULT_NUMERIC_TAB_NAME_RE = /^\d+$/
+
+/**
+ * Looks up a terminal's `Herdr.app` layout entry (pane metadata and enclosing tab).
+ * When `localOnly` is true, inspects only the local `Herdr.app` doc (`docs['']`),
+ * which already holds qualified remote addresses for remote panes opened locally.
+ */
+export function findHerdrDocEntry(
+  address: string,
+  machine: string | null,
+  docs: Readonly<Record<string, HerdrAppDoc>> | undefined,
+  localOnly = false,
+): { pane?: HerdrTabPane; tab: HerdrTab } | undefined {
+  if (!docs) return undefined
+  const machineKey = machine ?? ''
+  const order = localOnly ? [''] : machineKey === '' ? [''] : [machineKey, '']
+  for (const key of order) {
+    const doc = docs[key]
+    if (!doc) continue
+    for (const space of doc.spaces) {
+      for (const tab of space.tabs) {
+        const pane = tab.panes?.[address]
+        if (pane || tab.terminals.includes(address)) {
+          return { pane, tab }
+        }
+      }
+    }
+  }
+  return undefined
+}
+
+/**
+ * Resolves an explicit `Herdr.app` pane or single-pane tab title for `terminal`.
+ * Multi-pane tabs only use per-pane `node.title`; single-pane tabs fall back to
+ * `tab.name` when non-empty and not an auto-numbered default (`"1"`, `"2"`, …).
+ */
+export function resolveHerdrDocTitle(
+  terminal: Pick<HerdrTerminal, 'address' | 'machine'>,
+  snapshot?: Pick<HerdrSnapshot, 'docs'>,
+): string | undefined {
+  const entry = findHerdrDocEntry(
+    terminal.address,
+    terminal.machine,
+    snapshot?.docs,
+  )
+  if (!entry) return undefined
+  const paneTitle = entry.pane?.title?.trim()
+  if (paneTitle) return paneTitle
+  if (entry.tab.terminals.length === 1) {
+    const tabName = entry.tab.name.trim()
+    if (tabName && !DEFAULT_NUMERIC_TAB_NAME_RE.test(tabName)) return tabName
+  }
+  return undefined
 }

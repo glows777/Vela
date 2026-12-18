@@ -10,7 +10,6 @@ import {
   type DesktopPreferences,
   EVENT,
   type Event,
-  type Message,
   REQUEST,
   type Request,
   type SettingsState,
@@ -62,6 +61,7 @@ import {
 import { localCommitMetadata } from './runtime-history.ts'
 import {
   buildDesktopSession,
+  fetchDesktopSessionTitle,
   fetchDesktopTraySnapshot,
   listDesktopProjects,
   listDesktopSessions,
@@ -101,12 +101,10 @@ export interface DesktopHostController {
   readonly agentDir: string
   initialTheme(): ThemePreference
   notifyWindowVisibilityChanged(): void
-  fetchSessionMessages(input: {
-    sessionId: string
-    before?: string
-    recent?: boolean
-    limit?: number
-  }): Promise<{ messages: Message[]; prevCursor?: string }>
+  fetchSessionMessages(
+    input: Parameters<typeof fetchDesktopMessages>[1],
+  ): ReturnType<typeof fetchDesktopMessages>
+  fetchSessionTitle(sessionId: string): Promise<string | undefined>
   dispose(): Promise<void>
   beforeQuit(): Promise<boolean>
 }
@@ -783,6 +781,8 @@ export async function startHost(options?: {
       notifyWindowVisibilityChanged: () => trayHost?.refreshMenu(),
       fetchSessionMessages: (input) =>
         fetchDesktopMessages(conn.runtime(), input, clientIdTracker),
+      fetchSessionTitle: (sessionId) =>
+        fetchDesktopSessionTitle(conn.runtime(), sessionId),
       dispose,
       beforeQuit,
     }

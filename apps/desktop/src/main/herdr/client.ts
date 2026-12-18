@@ -103,6 +103,7 @@ export class HerdrClient {
   private machines: HerdrMachine[] = []
   private docs: Record<string, HerdrAppDoc> = {}
   private templates: HerdrTemplate[] = []
+  private sessionTitles: Record<string, string> = {}
   private herdrAppAvailable: boolean
   private lastError: string | undefined
   private snapshot: HerdrSnapshot
@@ -182,6 +183,20 @@ export class HerdrClient {
     return () => {
       this.listeners.delete(listener)
     }
+  }
+
+  /** Replaces cached auto-resolved session titles and emits a snapshot only when values change. */
+  setSessionTitles(next: Readonly<Record<string, string>>): void {
+    const prevKeys = Object.keys(this.sessionTitles)
+    const nextKeys = Object.keys(next)
+    if (
+      prevKeys.length === nextKeys.length &&
+      nextKeys.every((key) => this.sessionTitles[key] === next[key])
+    ) {
+      return
+    }
+    this.sessionTitles = { ...next }
+    this.emitSnapshot()
   }
 
   async run(input: HerdrRunInput): Promise<HerdrTerminal> {
@@ -571,6 +586,7 @@ export class HerdrClient {
     this.machines = []
     this.docs = {}
     this.templates = []
+    this.sessionTitles = {}
     this.version = null
     this.coreName = null
     this.features = []
@@ -621,6 +637,7 @@ export class HerdrClient {
       docs: { ...this.docs },
       templates: [...this.templates],
       herdrAppAvailable: this.herdrAppAvailable,
+      sessionTitles: { ...this.sessionTitles },
       ...(this.lastError ? { error: this.lastError } : {}),
     }
   }

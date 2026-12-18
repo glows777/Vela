@@ -5,7 +5,15 @@
  */
 
 import { ArrowUpRight, ChevronDown, Link2, Loader2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import type { Message } from '../../shared/bridge.ts'
 import {
   HERDR_GUI_LAUNCH_LABEL,
@@ -19,7 +27,7 @@ import { MessageView } from '../components/message.tsx'
 import { errorMessage } from '../errors.ts'
 import { vela } from '../vela.ts'
 import { chatStyles } from './herdr-chat-styles.ts'
-import { isPureShellTerminal } from './view-helpers.ts'
+import { classifyHerdrTerminal, isPureShellTerminal } from './view-helpers.ts'
 
 const BINDABLE_ENGINES = new Set(['claude', 'agy', 'pi', 'codex'])
 const AUTO_BINDABLE_ENGINES = new Set(['claude', 'agy', 'pi', 'codex', 'vela'])
@@ -336,8 +344,8 @@ export function useHerdrTranscript(
   terminal: HerdrTerminal,
   enabled = true,
 ): HerdrTranscriptController {
-  const isShell = isPureShellTerminal(terminal)
-  const shouldLoad = enabled && !isShell
+  const isAgent = classifyHerdrTerminal(terminal) === 'agent'
+  const shouldLoad = enabled && isAgent
   const [state, setState] = useState<HerdrTranscriptState<Message> | null>(null)
   const [loading, setLoading] = useState(shouldLoad)
   const [loadingEarlier, setLoadingEarlier] = useState(false)
@@ -442,6 +450,7 @@ export function HerdrTranscriptBody({
   loadingEarlier,
   onLoadEarlier,
   onSelectTerminal,
+  conversationRef,
 }: {
   terminal: HerdrTerminal
   title: string
@@ -450,13 +459,34 @@ export function HerdrTranscriptBody({
   loadingEarlier: boolean
   onLoadEarlier: () => Promise<void>
   onSelectTerminal?: (address: string) => void
+  conversationRef?: RefObject<Conversation | null>
 }) {
+  const internalConversationRef = useRef<Conversation>(null)
+  const activeConversationRef = conversationRef ?? internalConversationRef
+  const prevOptimisticCountRef = useRef(optimisticMessages?.length ?? 0)
+  const optimisticCount = optimisticMessages?.length ?? 0
+
+  useLayoutEffect(() => {
+    const prev = prevOptimisticCountRef.current
+    prevOptimisticCountRef.current = optimisticCount
+    if (optimisticCount <= prev) return
+    activeConversationRef.current?.jumpToBottom()
+    const frame = requestAnimationFrame(() => {
+      activeConversationRef.current?.jumpToBottom()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [optimisticCount, activeConversationRef])
+
   const resolveTarget = (from: string): string =>
     terminal.machine && !from.includes('/')
       ? `${terminal.machine}/${from}`
       : from
 
   const assistantLabel = herdrAssistantLabel(state.binding.engine)
+  const optimisticIds = useMemo(
+    () => new Set((optimisticMessages ?? []).map((m) => m.id)),
+    [optimisticMessages],
+  )
   const displayMessages = useMemo(
     () =>
       optimisticMessages && optimisticMessages.length > 0
@@ -471,6 +501,7 @@ export function HerdrTranscriptBody({
 
   return (
     <Conversation
+      ref={activeConversationRef}
       label={`Transcript for ${title}`}
       place={`herdr:${terminal.address}`}
       centered
@@ -549,13 +580,27 @@ export function HerdrTranscriptBody({
                 </div>
               )
             }
+            const isPending = optimisticIds.has(message.id)
             return (
-              <div key={message.id} data-reading-id={message.id}>
+              <div
+                key={message.id}
+                data-reading-id={message.id}
+                data-optimistic={isPending ? 'true' : undefined}
+                className={isPending ? 'group/pending relative' : undefined}
+              >
                 <MessageView
                   message={message}
                   assistantLabel={assistantLabel}
                   hideActions
                 />
+                {isPending ? (
+                  <span
+                    className="pointer-events-none absolute right-1 bottom-2.5 text-[11px] text-subtle select-none transition-opacity duration-150 group-hover/pending:opacity-0"
+                    role="status"
+                  >
+                    Sending…
+                  </span>
+                ) : null}
               </div>
             )
           })

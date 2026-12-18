@@ -1,21 +1,12 @@
 /**
  * Main view for a Herdr terminal (Tier 2 default with full-height `TerminalPane`,
- * ready for Slice 4 `tier1Content` and Slice 5 `approvalSlot`).
- * Includes the 52px borderless topbar (zero red controls per C1), mutually-exclusive
- * resizable `Changes`/`Terminal` right drawer, `Composer` wired to `terminal.send` /
- * `terminal.put` / `terminal.interrupt`, and visibility/focus-gated `herdr.seen`.
+ * Tier 1 structured transcript when bound, and blocked-state `ApprovalCard`).
+ * Includes the 52px borderless `HerdrTopbar` (with rename), mutually-exclusive
+ * resizable `Changes`/`Terminal` right drawer, `Composer` with instant optimistic
+ * send feedback, and visibility/focus-gated `herdr.seen`.
  */
 
-import {
-  ExternalLink,
-  GitCompareArrows,
-  Layers,
-  Loader2,
-  PanelLeft,
-  Paperclip,
-  Terminal as TerminalIcon,
-  X,
-} from 'lucide-react'
+import { Loader2, Paperclip, X } from 'lucide-react'
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
@@ -27,8 +18,13 @@ import {
   useState,
 } from 'react'
 import type { ComposerAttachment } from '../../shared/bridge.ts'
-import { HERDR_MAX_PUT_BYTES, type HerdrTerminal } from '../../shared/herdr.ts'
+import {
+  HERDR_MAX_PUT_BYTES,
+  type HerdrSnapshot,
+  type HerdrTerminal,
+} from '../../shared/herdr.ts'
 import { Composer } from '../components/composer.tsx'
+import type { Conversation } from '../components/conversation.tsx'
 import { errorMessage } from '../errors.ts'
 import { ChangesView } from '../session/changes-view.tsx'
 import { cn } from '../ui/cn.ts'
@@ -44,6 +40,7 @@ import {
   useHerdrSideChat,
 } from './herdr-side-chat.tsx'
 import { trySubmitSideChat } from './herdr-side-chat-store.ts'
+import { HerdrTopbar } from './herdr-topbar.tsx'
 import {
   buildPendingTranscriptState,
   HerdrBindBanner,
@@ -53,24 +50,30 @@ import {
   useHerdrTranscript,
   useOptimisticHerdrMessages,
 } from './herdr-transcript.tsx'
+import { RenameAgentDialog } from './rename-agent-dialog.tsx'
 import { TerminalPane } from './terminal-pane.tsx'
 import {
   clampHerdrDrawerWidth,
+  classifyHerdrTerminal,
   formatHerdrCwd,
   formatHerdrEngineLabel,
   HERDR_DRAWER_DEFAULT_WIDTH,
   HERDR_DRAWER_MAX_WIDTH,
   HERDR_DRAWER_NARROW_MIN_WIDTH,
+  type HerdrDrawerTab,
   herdrTerminalTitle,
-  isPureShellTerminal,
   sanitizePutFilename,
 } from './view-helpers.ts'
 
-export type HerdrDrawerTab = 'changes' | 'terminal'
+export type { HerdrDrawerTab }
+
+const WAITING_FOR_IDLE_DELAY_MS = 1500
 
 export type HerdrChatViewProps = {
   terminal: HerdrTerminal
   herdrAppAvailable: boolean
+  /** Current Herdr snapshot for consistent doc/session title resolution. */
+  snapshot?: HerdrSnapshot
   /** Optional navigation callback for clickable `<hc from="...">` sub-agent quote cards. */
   onSelectTerminal?: (address: string) => void
   /** Tier 1 structured conversation content (Slice 4). When omitted, auto-binds via `useHerdrTranscript`. */
@@ -93,6 +96,7 @@ export type HerdrChatViewProps = {
 export function HerdrChatView({
   terminal,
   herdrAppAvailable,
+  snapshot,
   onSelectTerminal,
   tier1Content,
   approvalSlot,
@@ -105,7 +109,7 @@ export function HerdrChatView({
   initialPendingMessage = null,
   autoFocusComposer = false,
 }: HerdrChatViewProps) {
-  const isShell = isPureShellTerminal(terminal)
+  const isAgent = classifyHerdrTerminal(terminal) === 'agent'
   const isBindable = isBindableHerdrTerminal(terminal)
   const isWorking = terminal.status?.state === 'working'
   const autoTranscript = useHerdrTranscript(
@@ -140,8 +144,9 @@ export function HerdrChatView({
   const [drawerWidth, setDrawerWidth] = useState(HERDR_DRAWER_DEFAULT_WIDTH)
   const [shellWidth, setShellWidth] = useState<number | undefined>(undefined)
   const [dragging, setDragging] = useState(false)
-  const [recordsOpen, setRecordsOpen] = useState(false)
   const [pendingSendCount, setPendingSendCount] = useState(0)
+  const [showWaitingForIdle, setShowWaitingForIdle] = useState(false)
+  const [renameOpen, setRenameOpen] = useState(false)
   const [notice, setNotice] = useState<string | null>(initialNotice)
   const [composerFocusSignal, setComposerFocusSignal] = useState(0)
   const [trackedAddress, setTrackedAddress] = useState(terminal.address)
@@ -150,9 +155,10 @@ export function HerdrChatView({
     setTrackedAddress(terminal.address)
     setDrawer(initialDrawer)
     setTerminalDrawerAutoFocus(initialDrawer === 'terminal')
-    setRecordsOpen(false)
     setNotice(initialNotice)
     setPendingSendCount(0)
+    setShowWaitingForIdle(false)
+    setRenameOpen(false)
   }
 
   const optimistic = useOptimisticHerdrMessages(
@@ -161,10 +167,22 @@ export function HerdrChatView({
     initialPendingMessage,
   )
   const shellRef = useRef<HTMLDivElement>(null)
+  const conversationRef = useRef<Conversation>(null)
   const dragCleanupRef = useRef<(() => void) | undefined>(undefined)
-  const recordsRef = useRef<HTMLDivElement>(null)
   const seenTurnRef = useRef<string>('')
   const autoFocusedAddressRef = useRef<string>('')
+
+  // Delay `Waiting for idle…` dock hint so fast sends have zero layout shift.
+  useEffect(() => {
+    if (pendingSendCount === 0) {
+      setShowWaitingForIdle(false)
+      return
+    }
+    const timer = setTimeout(() => {
+      setShowWaitingForIdle(true)
+    }, WAITING_FOR_IDLE_DELAY_MS)
+    return () => clearTimeout(timer)
+  }, [pendingSendCount])
 
   useEffect(() => {
     const node = shellRef.current
@@ -196,29 +214,6 @@ export function HerdrChatView({
     autoFocusedAddressRef.current = terminal.address
     setComposerFocusSignal((n) => n + 1)
   }, [autoFocusComposer, isGuiChat, effectiveDrawer, terminal.address])
-
-  // Close bg-tasks popover on outside click or Escape.
-  useEffect(() => {
-    if (!recordsOpen) return
-    const onPointerDown = (event: MouseEvent) => {
-      if (
-        recordsRef.current &&
-        event.target instanceof Node &&
-        !recordsRef.current.contains(event.target)
-      ) {
-        setRecordsOpen(false)
-      }
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setRecordsOpen(false)
-    }
-    window.addEventListener('mousedown', onPointerDown)
-    window.addEventListener('keydown', onKeyDown)
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown)
-      window.removeEventListener('keydown', onKeyDown)
-    }
-  }, [recordsOpen])
 
   useEffect(() => {
     return () => {
@@ -365,7 +360,7 @@ export function HerdrChatView({
         if (side.notice && isCurrent()) setNotice(side.notice)
         return side.accepted
       }
-      const uploadedPaths: string[] = []
+
       if (attachments?.length) {
         for (const attachment of attachments) {
           if (attachment.size > HERDR_MAX_PUT_BYTES) {
@@ -382,32 +377,50 @@ export function HerdrChatView({
             }
             return false
           }
-          try {
-            const uploaded = await vela.herdr.put(
-              terminal.address,
-              sanitizePutFilename(attachment.name),
-              attachment.dataBase64,
-            )
-            uploadedPaths.push(uploaded.path)
-          } catch (cause) {
-            if (isCurrent()) setNotice(errorMessage(cause))
-            return false
-          }
         }
       }
 
       const body = text.trim()
-      const payload =
-        uploadedPaths.length > 0
+      const attachmentNames = (attachments ?? []).map((item) =>
+        sanitizePutFilename(item.name),
+      )
+      const previewText =
+        attachmentNames.length > 0
           ? body
-            ? `${body}\n${uploadedPaths.join('\n')}`
-            : uploadedPaths.join('\n')
+            ? `${body}\n${attachmentNames.join('\n')}`
+            : attachmentNames.join('\n')
           : body
-      if (!payload) return false
+      if (!previewText) return false
 
-      const optId = optimistic.enqueue(payload)
+      // Enqueue optimistic bubble & snap to bottom IMMEDIATELY before awaiting `put` uploads or `send`.
+      const optId = optimistic.enqueue(previewText)
+      conversationRef.current?.jumpToBottom()
       setPendingSendCount((count) => count + 1)
+
       try {
+        const uploadedPaths: string[] = []
+        if (attachments?.length) {
+          for (const attachment of attachments) {
+            const uploaded = await vela.herdr.put(
+              terminal.address,
+              sanitizePutFilename(attachment.name),
+              attachment.dataBase64!,
+            )
+            uploadedPaths.push(uploaded.path)
+          }
+        }
+
+        const payload =
+          uploadedPaths.length > 0
+            ? body
+              ? `${body}\n${uploadedPaths.join('\n')}`
+              : uploadedPaths.join('\n')
+            : body
+        if (!payload) {
+          if (isCurrent()) optimistic.rollback(optId)
+          return false
+        }
+
         await vela.herdr.send(terminal.address, payload)
         return true
       } catch (cause) {
@@ -446,11 +459,11 @@ export function HerdrChatView({
     [terminal.address],
   )
 
-  const recordEntries = useMemo(
-    () => Object.entries(terminal.records),
-    [terminal.records],
+  const title = herdrTerminalTitle(
+    terminal,
+    snapshot,
+    boundTranscript?.sessionTitle,
   )
-  const title = herdrTerminalTitle(terminal)
   const cwd = terminal.foreground?.cwd || terminal.cwd
   const branch = terminal.labels['git.branch'] || terminal.labels.branch || ''
   const subtitle = [formatHerdrCwd(cwd), branch].filter(Boolean).join(' · ')
@@ -461,7 +474,7 @@ export function HerdrChatView({
   const resolvedBanner =
     bannerSlot ??
     (!isGuiChat &&
-    !isShell &&
+    isAgent &&
     autoTranscript.state?.binding.kind === 'unbound' ? (
       <HerdrBindBanner
         engine={autoTranscript.state.binding.engine}
@@ -499,131 +512,21 @@ export function HerdrChatView({
       data-herdr-terminal={terminal.address}
     >
       <main className={styles.main} aria-label={title}>
-        <header
-          className={styles.topbar}
-          data-sidebar-collapsed={sidebarCollapsed ? 'true' : undefined}
-          data-mac={isMac ? 'true' : undefined}
-        >
-          <div className={styles.topbarLeft}>
-            {sidebarCollapsed && onToggleSidebar ? (
-              <button
-                type="button"
-                className={styles.sidebarToggle}
-                aria-label="Show sidebar"
-                title={`Show sidebar (${isMac ? '⌘\\' : 'Ctrl+\\'})`}
-                onClick={onToggleSidebar}
-              >
-                <PanelLeft size={15} aria-hidden="true" />
-              </button>
-            ) : null}
-            <div className={styles.titleGroup}>
-              <div className={styles.titleRow}>
-                <h1 className={styles.title} title={title}>
-                  {title}
-                </h1>
-                {terminal.machine !== null ? (
-                  <span
-                    className={styles.machinePill}
-                    title={`Remote machine: ${terminal.machine}`}
-                  >
-                    {terminal.machine}
-                  </span>
-                ) : null}
-                {recordEntries.length > 0 ? (
-                  <div ref={recordsRef} className={styles.bgTasksWrap}>
-                    <button
-                      type="button"
-                      className={styles.bgTasksBtn}
-                      aria-expanded={recordsOpen}
-                      onClick={() => setRecordsOpen((open) => !open)}
-                    >
-                      <Layers size={11} aria-hidden="true" />
-                      <span>
-                        {recordEntries.length}{' '}
-                        {recordEntries.length === 1 ? 'bg task' : 'bg tasks'}
-                      </span>
-                    </button>
-                    {recordsOpen ? (
-                      <div
-                        className={styles.bgTasksPopover}
-                        role="dialog"
-                        aria-label="Background tasks"
-                      >
-                        <div className={styles.bgTasksHeader}>
-                          Background tasks ({recordEntries.length})
-                        </div>
-                        {recordEntries.map(([id, record]) => (
-                          <div key={id} className={styles.bgTaskRow}>
-                            <div className={styles.bgTaskTitle}>
-                              <span className="truncate">
-                                {record.title || record.app || id}
-                              </span>
-                              <span className={styles.bgTaskState}>
-                                {record.progress != null
-                                  ? `${record.state} ${record.progress}%`
-                                  : record.state}
-                              </span>
-                            </div>
-                            {record.msg ? (
-                              <span className={styles.bgTaskMsg}>
-                                {record.msg}
-                              </span>
-                            ) : null}
-                          </div>
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
-              </div>
-              {subtitle ? (
-                <p className={styles.subtitle} title={cwd}>
-                  {subtitle}
-                </p>
-              ) : null}
-            </div>
-          </div>
-
-          <div className={styles.topbarRight}>
-            <button
-              type="button"
-              className={styles.toggleBtn}
-              title="Changes"
-              data-active={effectiveDrawer === 'changes' ? 'true' : undefined}
-              aria-pressed={effectiveDrawer === 'changes'}
-              onClick={() => toggleDrawer('changes')}
-            >
-              <GitCompareArrows size={14} aria-hidden="true" />
-              <span className={styles.toggleLabel}>Changes</span>
-            </button>
-            {isGuiChat ? (
-              <button
-                type="button"
-                className={styles.toggleBtn}
-                title="Terminal"
-                data-active={
-                  effectiveDrawer === 'terminal' ? 'true' : undefined
-                }
-                aria-pressed={effectiveDrawer === 'terminal'}
-                onClick={() => toggleDrawer('terminal')}
-              >
-                <TerminalIcon size={14} aria-hidden="true" />
-                <span className={styles.toggleLabel}>Terminal</span>
-              </button>
-            ) : null}
-            {herdrAppAvailable ? (
-              <button
-                type="button"
-                className={styles.toggleBtn}
-                title="Open in Herdr"
-                onClick={() => void handleOpenInHerdr()}
-              >
-                <span className={styles.toggleLabel}>Open in Herdr</span>
-                <ExternalLink size={13} aria-hidden="true" />
-              </button>
-            ) : null}
-          </div>
-        </header>
+        <HerdrTopbar
+          terminal={terminal}
+          title={title}
+          subtitle={subtitle}
+          cwd={cwd}
+          isGuiChat={isGuiChat}
+          effectiveDrawer={effectiveDrawer}
+          herdrAppAvailable={herdrAppAvailable}
+          sidebarCollapsed={sidebarCollapsed}
+          isMac={isMac}
+          onToggleSidebar={onToggleSidebar}
+          onToggleDrawer={toggleDrawer}
+          onOpenInHerdr={() => void handleOpenInHerdr()}
+          onRename={() => setRenameOpen(true)}
+        />
 
         {resolvedBanner ? (
           <div className={styles.bannerSlot}>{resolvedBanner}</div>
@@ -641,6 +544,7 @@ export function HerdrChatView({
               loadingEarlier={autoTranscript.loadingEarlier}
               onLoadEarlier={autoTranscript.loadEarlier}
               onSelectTerminal={onSelectTerminal}
+              conversationRef={conversationRef}
             />
           ) : awaitingTranscript ? (
             <div className={styles.loadingBody} role="status" aria-busy="true">
@@ -665,7 +569,7 @@ export function HerdrChatView({
         {isGuiChat ? (
           <div className={styles.composerDock}>
             <div className={styles.composerInner}>
-              {pendingSendCount > 0 ? (
+              {showWaitingForIdle ? (
                 <div className={styles.pendingRow} role="status">
                   Waiting for idle…
                 </div>
@@ -689,6 +593,7 @@ export function HerdrChatView({
                 slashCommands={
                   supportsSideChat ? HERDR_SIDE_CHAT_SLASH_COMMANDS : undefined
                 }
+                onConfirm={() => conversationRef.current?.jumpToBottom()}
                 onSend={handleSend}
                 onStop={isWorking ? handleStop : undefined}
                 renderToolbar={({ pickFiles }) => (
@@ -782,6 +687,13 @@ export function HerdrChatView({
           </div>
         </aside>
       ) : null}
+
+      <RenameAgentDialog
+        open={renameOpen}
+        terminal={terminal}
+        initialTitle={title}
+        onOpenChange={setRenameOpen}
+      />
     </div>
   )
 }

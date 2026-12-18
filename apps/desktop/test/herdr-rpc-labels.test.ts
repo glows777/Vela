@@ -14,6 +14,7 @@ import { prepareRunParams } from '../src/main/herdr/model.ts'
 import {
   HERDR_GUI_LAUNCH_LABEL,
   HERDR_MAX_PUT_BYTES,
+  HERDR_TITLE_LABEL,
   type HerdrAttachEvent,
   type HerdrSnapshot,
   type HerdrTerminal,
@@ -309,6 +310,32 @@ describe('HerdrClient RPCs, labels, and IPC dispatch', () => {
       method: 'getSnapshot',
     })) as HerdrSnapshot
     expect(snap.connection).toBe('connected')
+
+    const renamed = (await dispatchHerdrRequest(
+      client,
+      seen,
+      registry,
+      sender,
+      {
+        method: 'rename',
+        terminal: 't1',
+        title: '  Renamed via IPC  ',
+      },
+    )) as HerdrTerminal
+    expect(renamed.labels[HERDR_TITLE_LABEL]).toBe('Renamed via IPC')
+
+    const nudged: string[] = []
+    await dispatchHerdrRequest(
+      client,
+      seen,
+      registry,
+      sender,
+      { method: 'send', terminal: 't1', text: 'ping' },
+      {
+        notifySent: (addr: string) => nudged.push(addr),
+      } as never,
+    )
+    expect(nudged).toEqual(['t1'])
 
     await dispatchHerdrRequest(client, seen, registry, sender, {
       method: 'attach',

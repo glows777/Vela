@@ -103,6 +103,7 @@ function makeFakeClient(options: {
     docs: {},
     templates: [],
     herdrAppAvailable: false,
+    sessionTitles: {},
   }
 
   const readCalls: string[] = []

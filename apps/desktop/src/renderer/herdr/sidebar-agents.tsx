@@ -3,8 +3,8 @@
  * and `SidebarHerdrFooter` status row.
  */
 
-import { ChevronRight, Folder, Pin, Plus } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { ChevronRight, Folder, Pin, Plus, Terminal } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ContextMenuItem } from '../../shared/bridge.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import { errorMessage } from '../errors.ts'
@@ -23,12 +23,12 @@ import {
 } from './herdr-sidebar-model.ts'
 import { getHerdrBridge } from './herdr-store.ts'
 import type { NewAgentPrefill } from './new-agent-dialog.tsx'
+import { RenameAgentDialog } from './rename-agent-dialog.tsx'
 import { agentSidebarStyles as styles } from './sidebar-agents-styles.ts'
 
 const SIDEBAR_PILL_ID = 'sidebar-nav-pill'
 const COLLAPSED_STORAGE_KEY = 'vela:herdr-sidebar-collapsed'
-const BACKGROUND_BUCKET_KEY = '__background__'
-const SHELLS_BUCKET_KEY = '__shells__'
+const OTHER_BUCKET_KEY = '__other__'
 
 function loadCollapsedState(): Record<string, boolean> {
   if (typeof localStorage === 'undefined') return {}
@@ -83,9 +83,65 @@ export function SidebarAgents({
     terminal: HerdrTerminal
     trigger: HTMLButtonElement
   }>()
+  const [renameTarget, setRenameTarget] = useState<HerdrTerminal | null>(null)
 
   const model = useMemo(() => buildHerdrSidebarModel(snapshot), [snapshot])
   const connected = snapshot.connection === 'connected'
+  const lastAutoExpandedRef = useRef('')
+
+  const activeContainer = useMemo(() => {
+    if (!current.startsWith('agent:')) return null
+    const targetAddr = current.slice('agent:'.length)
+    for (const machineGroup of model.machines) {
+      for (const space of machineGroup.spaces) {
+        const inAgents = space.items.some(
+          (item) => item.terminal.address === targetAddr,
+        )
+        const inTerminals = space.terminals.some(
+          (item) => item.terminal.address === targetAddr,
+        )
+        if (inAgents || inTerminals) {
+          return {
+            sig: `${current}|${space.key}|${inTerminals ? 't' : 'a'}`,
+            keys: inTerminals
+              ? [space.key, `${space.key}::terminals`]
+              : [space.key],
+          }
+        }
+      }
+    }
+    if (model.other.some((item) => item.terminal.address === targetAddr)) {
+      return {
+        sig: `${current}|${OTHER_BUCKET_KEY}`,
+        keys: [OTHER_BUCKET_KEY],
+      }
+    }
+    return null
+  }, [current, model])
+
+  // Auto-expand the containing space / `Terminals` sub-section ONLY when selection
+  // or its containing group actually changes, preserving manual collapses across snapshot ticks.
+  useEffect(() => {
+    if (!activeContainer) {
+      lastAutoExpandedRef.current = ''
+      return
+    }
+    if (lastAutoExpandedRef.current === activeContainer.sig) return
+    lastAutoExpandedRef.current = activeContainer.sig
+    setCollapsed((prev) => {
+      let changed = false
+      const next = { ...prev }
+      for (const key of activeContainer.keys) {
+        if (next[key] === true) {
+          delete next[key]
+          changed = true
+        }
+      }
+      if (!changed) return prev
+      saveCollapsedState(next)
+      return next
+    })
+  }, [activeContainer])
 
   const toggleKey = (key: string, defaultCollapsed: boolean) => {
     setCollapsed((prev) => {
@@ -107,6 +163,7 @@ export function SidebarAgents({
       ...(snapshot.herdrAppAvailable
         ? [{ id: 'open-herdr', label: 'Open in Herdr ↗' }]
         : []),
+      { id: 'rename', label: 'Rename…' },
       { id: 'pin', label: pinned ? 'Unpin' : 'Pin' },
       {
         id: 'mark-unread',
@@ -125,6 +182,8 @@ export function SidebarAgents({
     try {
       if (action === 'open-herdr') {
         await bridge.openInHerdr(terminal.address)
+      } else if (action === 'rename') {
+        setRenameTarget(terminal)
       } else if (action === 'pin') {
         await bridge.setPinned(terminal.address, !pinned)
       } else if (action === 'mark-unread') {
@@ -196,11 +255,52 @@ export function SidebarAgents({
     )
   }
 
-  const bgCollapsed = collapsed[BACKGROUND_BUCKET_KEY] ?? true
-  const shellsCollapsed = collapsed[SHELLS_BUCKET_KEY] ?? true
+  const renderTerminalRow = (item: HerdrSidebarItem) => {
+    const rowId = `agent:${item.terminal.address}`
+    const isCurrent = current === rowId
+    return (
+      <li key={item.terminal.address}>
+        <button
+          type="button"
+          className={styles.terminalRow}
+          data-terminal-kind={item.kind}
+          aria-current={isCurrent ? 'page' : undefined}
+          title={`${item.title} (${item.terminal.address})`}
+          onClick={() => onSelectAgent(item.terminal.address)}
+          onContextMenu={(event) => {
+            event.preventDefault()
+            void handleAgentContextMenu(item, event.currentTarget)
+          }}
+        >
+          {isCurrent ? (
+            <NavPill
+              layoutId={SIDEBAR_PILL_ID}
+              dependency={current}
+              className={sidebarStyles.navPill}
+            />
+          ) : null}
+          <Terminal size={12} className={styles.termIcon} aria-hidden="true" />
+          <span className={styles.agentTitle}>{item.title}</span>
+          {item.pinned ? (
+            <Pin size={10} className={styles.pinIcon} aria-label="Pinned" />
+          ) : null}
+          <span className={styles.engineTag}>{item.engineTag}</span>
+        </button>
+      </li>
+    )
+  }
+
+  const hasCurrentInOther = model.other.some(
+    (item) => current === `agent:${item.terminal.address}`,
+  )
+  const otherCollapsed = collapsed[OTHER_BUCKET_KEY] ?? !hasCurrentInOther
   const killChildCount = confirmKill
     ? herdrDependentChildCount(snapshot, confirmKill.terminal.address)
     : 0
+  const liveRenameTarget = renameTarget
+    ? (snapshot.terminals.find((t) => t.address === renameTarget.address) ??
+      renameTarget)
+    : null
 
   return (
     <section className={styles.section} aria-label="Agents">
@@ -266,9 +366,27 @@ export function SidebarAgents({
               ) : null}
 
               {machineGroup.spaces.map((space) => {
-                const isCollapsed = collapsed[space.key] ?? false
+                const isTerminalOnly =
+                  space.items.length === 0 && space.terminals.length > 0
+                const hasCurrentAgent = space.items.some(
+                  (item) => current === `agent:${item.terminal.address}`,
+                )
+                const hasCurrentTerminal = space.terminals.some(
+                  (item) => current === `agent:${item.terminal.address}`,
+                )
+                const defaultSpaceCollapsed =
+                  isTerminalOnly && !hasCurrentAgent && !hasCurrentTerminal
+                const isCollapsed =
+                  collapsed[space.key] ?? defaultSpaceCollapsed
+                const terminalsKey = `${space.key}::terminals`
+                const isTerminalsCollapsed =
+                  collapsed[terminalsKey] ?? !hasCurrentTerminal
                 return (
-                  <div key={space.key} className={styles.spaceGroup}>
+                  <div
+                    key={space.key}
+                    className={styles.spaceGroup}
+                    data-space-id={space.spaceId}
+                  >
                     <div className={styles.spaceRow}>
                       <button
                         type="button"
@@ -279,7 +397,9 @@ export function SidebarAgents({
                             : `Collapse ${space.name}`
                         }
                         aria-expanded={!isCollapsed}
-                        onClick={() => toggleKey(space.key, false)}
+                        onClick={() =>
+                          toggleKey(space.key, defaultSpaceCollapsed)
+                        }
                       >
                         <ChevronRight
                           size={12}
@@ -292,7 +412,9 @@ export function SidebarAgents({
                         type="button"
                         className={styles.spaceToggle}
                         title={space.folder ?? space.name}
-                        onClick={() => toggleKey(space.key, false)}
+                        onClick={() =>
+                          toggleKey(space.key, defaultSpaceCollapsed)
+                        }
                       >
                         <Folder
                           size={13}
@@ -321,9 +443,43 @@ export function SidebarAgents({
                       className={styles.collapsible}
                       innerClassName={styles.collapsibleInner}
                     >
-                      <ul className={styles.agentList}>
-                        {space.items.map(renderAgentRow)}
-                      </ul>
+                      {space.items.length > 0 ? (
+                        <ul className={styles.agentList}>
+                          {space.items.map(renderAgentRow)}
+                        </ul>
+                      ) : null}
+                      {space.terminals.length > 0 ? (
+                        <div className={styles.terminalsGroup}>
+                          <button
+                            type="button"
+                            className={styles.terminalsBtn}
+                            aria-expanded={!isTerminalsCollapsed}
+                            onClick={() =>
+                              toggleKey(terminalsKey, !hasCurrentTerminal)
+                            }
+                          >
+                            <ChevronRight
+                              size={11}
+                              className={styles.chevron}
+                              data-open={!isTerminalsCollapsed}
+                              aria-hidden="true"
+                            />
+                            <span>Terminals</span>
+                            <span className={styles.bucketCount}>
+                              {space.terminals.length}
+                            </span>
+                          </button>
+                          <Collapsible
+                            open={!isTerminalsCollapsed}
+                            className={styles.collapsible}
+                            innerClassName={styles.collapsibleInner}
+                          >
+                            <ul className={styles.agentList}>
+                              {space.terminals.map(renderTerminalRow)}
+                            </ul>
+                          </Collapsible>
+                        </div>
+                      ) : null}
                     </Collapsible>
                   </div>
                 )
@@ -331,63 +487,34 @@ export function SidebarAgents({
             </div>
           ))}
 
-          {model.background.length > 0 ? (
+          {model.other.length > 0 ? (
             <div>
               <button
                 type="button"
                 className={styles.bucketBtn}
-                aria-expanded={!bgCollapsed}
-                onClick={() => toggleKey(BACKGROUND_BUCKET_KEY, true)}
+                aria-expanded={!otherCollapsed}
+                onClick={() => toggleKey(OTHER_BUCKET_KEY, !hasCurrentInOther)}
               >
                 <ChevronRight
                   size={12}
                   className={styles.chevron}
-                  data-open={!bgCollapsed}
+                  data-open={!otherCollapsed}
                   aria-hidden="true"
                 />
-                <span>Background</span>
-                <span className={styles.bucketCount}>
-                  {model.background.length}
-                </span>
+                <span>Other</span>
+                <span className={styles.bucketCount}>{model.other.length}</span>
               </button>
               <Collapsible
-                open={!bgCollapsed}
+                open={!otherCollapsed}
                 className={styles.collapsible}
                 innerClassName={styles.collapsibleInner}
               >
                 <ul className={styles.agentList}>
-                  {model.background.map(renderAgentRow)}
-                </ul>
-              </Collapsible>
-            </div>
-          ) : null}
-
-          {model.shells.length > 0 ? (
-            <div>
-              <button
-                type="button"
-                className={styles.bucketBtn}
-                aria-expanded={!shellsCollapsed}
-                onClick={() => toggleKey(SHELLS_BUCKET_KEY, true)}
-              >
-                <ChevronRight
-                  size={12}
-                  className={styles.chevron}
-                  data-open={!shellsCollapsed}
-                  aria-hidden="true"
-                />
-                <span>Shells</span>
-                <span className={styles.bucketCount}>
-                  {model.shells.length}
-                </span>
-              </button>
-              <Collapsible
-                open={!shellsCollapsed}
-                className={styles.collapsible}
-                innerClassName={styles.collapsibleInner}
-              >
-                <ul className={styles.agentList}>
-                  {model.shells.map(renderAgentRow)}
+                  {model.other.map((item) =>
+                    item.kind === 'agent'
+                      ? renderAgentRow(item)
+                      : renderTerminalRow(item),
+                  )}
                 </ul>
               </Collapsible>
             </div>
@@ -400,14 +527,25 @@ export function SidebarAgents({
           title="Close agent"
           description={
             killChildCount > 0
-              ? `Close “${herdrDisplayTitle(confirmKill.terminal)}” (${confirmKill.terminal.address})? This ends the process and ${killChildCount} dependent child ${killChildCount === 1 ? 'terminal' : 'terminals'}.`
-              : `Close “${herdrDisplayTitle(confirmKill.terminal)}” (${confirmKill.terminal.address})? This ends the process and any dependent child terminals.`
+              ? `Close “${herdrDisplayTitle(confirmKill.terminal, snapshot)}” (${confirmKill.terminal.address})? This ends the process and ${killChildCount} dependent child ${killChildCount === 1 ? 'terminal' : 'terminals'}.`
+              : `Close “${herdrDisplayTitle(confirmKill.terminal, snapshot)}” (${confirmKill.terminal.address})? This ends the process and any dependent child terminals.`
           }
           trigger={confirmKill.trigger}
           onCancel={() => setConfirmKill(undefined)}
           onConfirm={() => void handleConfirmKill()}
         />
       ) : null}
+
+      <RenameAgentDialog
+        open={liveRenameTarget !== null}
+        terminal={liveRenameTarget}
+        initialTitle={
+          liveRenameTarget ? herdrDisplayTitle(liveRenameTarget, snapshot) : ''
+        }
+        onOpenChange={(open) => {
+          if (!open) setRenameTarget(null)
+        }}
+      />
     </section>
   )
 }

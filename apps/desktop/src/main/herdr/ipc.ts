@@ -30,6 +30,10 @@ import {
 import { SeenTracker } from './labels.ts'
 import { HerdrNotificationController } from './notifications.ts'
 import { loadHerdrSettings, saveHerdrSettings } from './preferences.ts'
+import {
+  HerdrSessionTitleService,
+  type VelaSessionTitleFetcher,
+} from './session-titles.ts'
 import { HerdrSideChatService } from './side-chat.ts'
 import {
   HerdrTranscriptService,
@@ -56,6 +60,7 @@ export function setupHerdrIpc(
   options?: HerdrClientOptions,
   extras?: {
     fetchVelaMessages?: VelaMessagesFetcher
+    fetchVelaSessionTitle?: VelaSessionTitleFetcher
     userDataDir?: string
     onShowWindow?: () => BrowserWindow | undefined
     isNotificationsMuted?: () => boolean
@@ -66,9 +71,18 @@ export function setupHerdrIpc(
     client.label(terminal, labels),
   )
   const registry = new HerdrAttachRegistry()
+  const sessionTitleService = new HerdrSessionTitleService({
+    client,
+    fetchVelaSessionTitle: extras?.fetchVelaSessionTitle,
+    homeDir: options?.home,
+  })
   const transcriptService = new HerdrTranscriptService({
     client,
     fetchVelaMessages: extras?.fetchVelaMessages,
+    onBindingResolved: (terminal, binding) => {
+      sessionTitleService.notifyBinding(terminal, binding)
+    },
+    getSessionTitle: (address) => sessionTitleService.getTitle(address),
   })
   const sideChatService = new HerdrSideChatService({
     client,
@@ -199,6 +213,7 @@ export function setupHerdrIpc(
       if (!nextAddresses.has(address)) seenTracker.forget(address)
     }
     knownAddresses = nextAddresses
+    sessionTitleService.observeSnapshot(snapshot)
     notificationController.observeSnapshot(snapshot)
     broadcast(snapshot)
   })
@@ -245,12 +260,16 @@ export function setupHerdrIpc(
       if (!anyVisible) {
         paused = true
         transcriptService.setPaused(true)
+        sessionTitleService.setPaused(true)
         notificationController.setActiveTerminal(null)
         return
       }
       const wasPaused = paused
       paused = false
-      if (wasPaused) transcriptService.setPaused(false)
+      if (wasPaused) {
+        transcriptService.setPaused(false)
+        sessionTitleService.setPaused(false)
+      }
       const snap = client.getSnapshot()
       if (
         wasPaused &&
@@ -268,6 +287,7 @@ export function setupHerdrIpc(
       unsubscribeTranscript()
       notificationController.dispose()
       sideChatService.dispose()
+      sessionTitleService.dispose()
       transcriptService.dispose()
       registry.closeAll()
       ipcMain.removeHandler(HERDR_REQUEST)

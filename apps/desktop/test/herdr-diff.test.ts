@@ -77,6 +77,7 @@ function makeSnapshot(terminals: HerdrTerminal[]): HerdrSnapshot {
     docs: {},
     templates: [],
     herdrAppAvailable: false,
+    sessionTitles: {},
   }
 }
 

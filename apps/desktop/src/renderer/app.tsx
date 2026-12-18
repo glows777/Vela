@@ -642,6 +642,7 @@ export function App({ resume }: { resume?: Resume }) {
           <HerdrChatView
             key={activeAgent.address}
             terminal={activeAgent}
+            snapshot={herdrSnapshot}
             herdrAppAvailable={herdrSnapshot.herdrAppAvailable}
             onSelectTerminal={openAgent}
             sidebarCollapsed={sidebarCollapsed}

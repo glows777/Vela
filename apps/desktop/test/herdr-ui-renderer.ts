@@ -3,6 +3,7 @@ import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Page } from 'playwright'
 import type {
+  ContextMenuItem,
   DesktopBridge,
   Project,
   Session,
@@ -31,10 +32,18 @@ declare global {
       focusCalls: Array<{ terminal: string; focused: boolean }>
       writeCalls: Array<{ terminal: string; data: string }>
       sendCalls: Array<{ terminal: string; text: string }>
+      renameCalls: Array<{ terminal: string; title: string }>
+      lastContextMenuItems: ContextMenuItem[]
       copiedTexts: string[]
       sideChatAskCalls: HerdrSideChatAskInput[]
       sideChatCancelCalls: HerdrSideChatCancelInput[]
       sideChatCloseCalls: HerdrSideChatCloseInput[]
+      setNextContextMenuAction(action: string | null): void
+      setDeferNextPut(defer: boolean): void
+      setFailNextRename(message: string | null): void
+      emitSnapshotTick(patch?: { address: string; title?: string }): void
+      resolvePendingPut(result?: { path: string; bytes: number }): void
+      rejectPendingPut(message: string): void
       resolvePendingSideChat(
         requestId: string,
         result: HerdrSideChatAskResult,
@@ -172,6 +181,7 @@ export async function verifyHerdrUi(
     coreName: 'default',
     features: ['automatic_input'],
     herdrAppAvailable: true,
+    sessionTitles: {},
     machines: [
       {
         name: 'buildbox',
@@ -286,6 +296,21 @@ export async function verifyHerdrUi(
         status: null,
         status_ms: now - 120_000,
       }),
+      baseTerminal('t31', {
+        title: '',
+        engine: 'nr',
+        argv: ['/bin/zsh', '-l'],
+        foreground: {
+          pid: 4200,
+          name: 'node',
+          argv: ['node', '/Users/dev/.nvm/versions/node/v22/bin/nr', 'dev'],
+          cwd: '/fixture/vela',
+        },
+        labels: {},
+        cwd: '/fixture/vela',
+        status: null,
+        status_ms: now - 90_000,
+      }),
     ],
   }
 
@@ -309,6 +334,17 @@ export async function verifyHerdrUi(
       const focusCalls: Array<{ terminal: string; focused: boolean }> = []
       const writeCalls: Array<{ terminal: string; data: string }> = []
       const sendCalls: Array<{ terminal: string; text: string }> = []
+      const renameCalls: Array<{ terminal: string; title: string }> = []
+      let lastContextMenuItems: ContextMenuItem[] = []
+      let nextContextMenuAction: string | null = null
+      let deferNextPut = false
+      let failNextRename: string | null = null
+      let pendingPut:
+        | {
+            resolve: (res: { path: string; bytes: number }) => void
+            reject: (err: Error) => void
+          }
+        | undefined
       const copiedTexts: string[] = []
       const sideChatAskCalls: HerdrSideChatAskInput[] = []
       const sideChatCancelCalls: HerdrSideChatCancelInput[] = []
@@ -336,10 +372,48 @@ export async function verifyHerdrUi(
         focusCalls,
         writeCalls,
         sendCalls,
+        renameCalls,
+        get lastContextMenuItems() {
+          return lastContextMenuItems
+        },
         copiedTexts,
         sideChatAskCalls,
         sideChatCancelCalls,
         sideChatCloseCalls,
+        setNextContextMenuAction(action: string | null) {
+          nextContextMenuAction = action
+        },
+        setDeferNextPut(defer: boolean) {
+          deferNextPut = defer
+        },
+        setFailNextRename(message: string | null) {
+          failNextRename = message
+        },
+        emitSnapshotTick(patch?: { address: string; title?: string }) {
+          currentHerdr = {
+            ...currentHerdr,
+            terminals: currentHerdr.terminals.map((t) => ({
+              ...t,
+              status_ms: (t.status_ms ?? now) + 1000,
+              ...(patch &&
+              t.address === patch.address &&
+              patch.title !== undefined
+                ? { title: patch.title }
+                : {}),
+            })),
+          }
+          emitSnapshot()
+        },
+        resolvePendingPut(result = { path: '/tmp/note.txt', bytes: 16 }) {
+          const cur = pendingPut
+          pendingPut = undefined
+          cur?.resolve(result)
+        },
+        rejectPendingPut(message: string) {
+          const cur = pendingPut
+          pendingPut = undefined
+          cur?.reject(new Error(message))
+        },
         resolvePendingSideChat(
           requestId: string,
           result: HerdrSideChatAskResult,
@@ -393,7 +467,12 @@ export async function verifyHerdrUi(
             dataBase64: 'aGVsbG8=',
           },
         ],
-        showContextMenu: async () => null,
+        showContextMenu: async (items) => {
+          lastContextMenuItems = items
+          const action = nextContextMenuAction
+          nextContextMenuAction = null
+          return action
+        },
         copyMessageCode: async (text: string) => {
           copiedTexts.push(text)
         },
@@ -486,6 +565,29 @@ export async function verifyHerdrUi(
           rm: async () => {},
           label: async (addr) =>
             currentHerdr.terminals.find((t) => t.address === addr)!,
+          rename: async (addr, title) => {
+            if (failNextRename) {
+              const msg = failNextRename
+              failNextRename = null
+              throw new Error(msg)
+            }
+            const trimmed = title.trim()
+            renameCalls.push({ terminal: addr, title: trimmed })
+            let updated: HerdrTerminal | undefined
+            currentHerdr = {
+              ...currentHerdr,
+              terminals: currentHerdr.terminals.map((t) => {
+                if (t.address !== addr) return t
+                updated = {
+                  ...t,
+                  labels: { ...t.labels, 'vela.title': trimmed },
+                }
+                return updated
+              }),
+            }
+            emitSnapshot()
+            return updated!
+          },
           markSeen: async () => {},
           markUnread: async () => {},
           setPinned: async (addr) =>
@@ -496,7 +598,17 @@ export async function verifyHerdrUi(
           },
           keys: async () => ({ turn: 1, status: 'working' }),
           interrupt: async () => ({ outcome: 'sent', key: 'ctrl+c' }),
-          put: async (_t, name) => ({ path: `/tmp/${name}`, bytes: 10 }),
+          put: async (_t, name) => {
+            if (deferNextPut) {
+              deferNextPut = false
+              return new Promise<{ path: string; bytes: number }>(
+                (resolve, reject) => {
+                  pendingPut = { resolve, reject }
+                },
+              )
+            }
+            return { path: `/tmp/${name}`, bytes: 10 }
+          },
           readScreen: async () => ({
             text: 'Allow running cargo test?',
             complete: true,
@@ -763,7 +875,8 @@ export async function verifyHerdrUi(
       .getByRole('textbox', { name: 'Message Vela', exact: true })
       .waitFor()
 
-    // 2. Sidebar grouping: local space without redundant header, remote machine, child row, Background/Shells collapsed.
+    // 2. Project-unified sidebar grouping: no detached Background/Shells buckets, spaceless cwd-matched t20 sits inside vela-app,
+    // and per-project Terminals (2) starts collapsed and reveals non-AI process (`nr dev`) before shell (`zsh`).
     await agentsSection.getByText('vela-app', { exact: true }).waitFor()
     expect(await agentsSection.getByText('This computer').count()).toBe(0)
     await agentsSection.getByText('buildbox', { exact: true }).waitFor()
@@ -771,29 +884,162 @@ export async function verifyHerdrUi(
       .getByRole('button', { name: /Refactor sidebar navigation/ })
       .waitFor()
     await agentsSection
+      .getByRole('button', { name: /Nightly lint sweep/ })
+      .waitFor()
+    await agentsSection
       .getByRole('button', { name: /Fix OAuth refresh race/ })
       .waitFor()
     await agentsSection
       .getByRole('button', { name: /Verify token tests/ })
       .waitFor()
-    // Background & Shells start collapsed.
-    const bgToggle = agentsSection.getByRole('button', { name: /Background/ })
-    expect(await bgToggle.getAttribute('aria-expanded')).toBe('false')
-    const shellsToggle = agentsSection.getByRole('button', { name: /Shells/ })
-    expect(await shellsToggle.getAttribute('aria-expanded')).toBe('false')
-    // Footer shows Herdr · 2 hosts · 6.
-    await sidebar.getByRole('button', { name: /Herdr.*2 hosts · 6/ }).waitFor()
+    // Zero detached global Background or Shells buckets.
+    expect(
+      await agentsSection.getByRole('button', { name: /Background/ }).count(),
+    ).toBe(0)
+    expect(
+      await agentsSection.getByRole('button', { name: /Shells/ }).count(),
+    ).toBe(0)
+    // Per-project Terminals (2) starts collapsed.
+    const terminalsToggle = agentsSection.getByRole('button', {
+      name: /Terminals\s*2/,
+    })
+    expect(await terminalsToggle.getAttribute('aria-expanded')).toBe('false')
+    // Footer shows Herdr · 2 hosts · 7 (5 agents + 1 process + 1 shell).
+    await sidebar.getByRole('button', { name: /Herdr.*2 hosts · 7/ }).waitFor()
 
     // Capture Light + Dark full-window screenshots of Home + live Agents sidebar.
     await captureThemePair(page, shotDir, 'slice2b-herdr')
 
-    // Expand Background & Shells buckets.
-    await bgToggle.click()
-    await agentsSection
-      .getByRole('button', { name: /Nightly lint sweep/ })
-      .waitFor()
-    await shellsToggle.click()
+    // Expand per-project Terminals (2) -> shows non-AI process `nr dev` (`node`) BEFORE `zsh`.
+    await terminalsToggle.click()
+    expect(await terminalsToggle.getAttribute('aria-expanded')).toBe('true')
+    await agentsSection.getByRole('button', { name: /nr dev.*node/ }).waitFor()
     await agentsSection.getByRole('button', { name: /zsh/ }).waitFor()
+
+    // Clicking non-AI process (`t31`) opens clean Tier 2 TerminalPane with zero Bind banner & zero Composer.
+    await agentsSection.getByRole('button', { name: /nr dev.*node/ }).click()
+    await page.getByRole('heading', { name: 'nr dev', exact: true }).waitFor()
+    await page
+      .locator('[data-terminal-address="t31"][data-terminal-status="attached"]')
+      .waitFor()
+    expect(await page.locator('textarea[data-draft]').count()).toBe(0)
+    expect(
+      await page.getByRole('button', { name: 'Bind transcript' }).count(),
+    ).toBe(0)
+
+    // Collapse Terminals (2), then navigate via notification to t30 -> Terminals auto-expands!
+    await terminalsToggle.click()
+    expect(await terminalsToggle.getAttribute('aria-expanded')).toBe('false')
+    await page.evaluate(() => window.__herdrUiTest?.emitNavigate('t30'))
+    await page
+      .locator('[data-terminal-address="t30"][data-terminal-status="attached"]')
+      .waitFor()
+    expect(await terminalsToggle.getAttribute('aria-expanded')).toBe('true')
+
+    // Manually collapsing Terminals (2) while t30 is active MUST persist across subsequent snapshot ticks!
+    await terminalsToggle.click()
+    expect(await terminalsToggle.getAttribute('aria-expanded')).toBe('false')
+    await page.evaluate(() => window.__herdrUiTest?.emitSnapshotTick())
+    await settleFrames(page)
+    expect(await terminalsToggle.getAttribute('aria-expanded')).toBe('false')
+    // Manually collapsing the active space (`vela-app`) MUST also persist across snapshot ticks!
+    const collapseSpaceBtn = agentsSection.getByRole('button', {
+      name: 'Collapse vela-app',
+      exact: true,
+    })
+    await collapseSpaceBtn.click()
+    const expandSpaceBtn = agentsSection.getByRole('button', {
+      name: 'Expand vela-app',
+      exact: true,
+    })
+    expect(await expandSpaceBtn.getAttribute('aria-expanded')).toBe('false')
+    await page.evaluate(() => window.__herdrUiTest?.emitSnapshotTick())
+    await settleFrames(page)
+    expect(await expandSpaceBtn.getAttribute('aria-expanded')).toBe('false')
+    // Re-expand space + Terminals so later assertions can interact with vela-app rows.
+    await expandSpaceBtn.click()
+    await terminalsToggle.click()
+    expect(await terminalsToggle.getAttribute('aria-expanded')).toBe('true')
+
+    // 2b. Rename via sidebar right-click context menu (`Rename…` right below `Open in Herdr ↗`) updates sidebar + topbar live,
+    // and live Herdr snapshot ticks while open do NOT wipe user input or clear inline error state.
+    await page.evaluate(() =>
+      window.__herdrUiTest?.setNextContextMenuAction('rename'),
+    )
+    await agentsSection
+      .getByRole('button', { name: /Refactor sidebar navigation/ })
+      .click({ button: 'right' })
+    const menuIds = await page.evaluate(() =>
+      (window.__herdrUiTest?.lastContextMenuItems ?? []).map((item) =>
+        'id' in item ? item.id : 'sep',
+      ),
+    )
+    expect(menuIds.slice(0, 3)).toEqual(['open-herdr', 'rename', 'pin'])
+    const renameDlg = page.getByRole('dialog', { name: 'Rename agent' })
+    await renameDlg.waitFor()
+    const titleInput = renameDlg.getByLabel('Title')
+    expect(await titleInput.inputValue()).toBe('Refactor sidebar navigation')
+    await titleInput.fill('Sidebar polish')
+    // Trigger snapshot tick with new terminal object identity & changed OSC title -> must NOT overwrite draft!
+    await page.evaluate(() =>
+      window.__herdrUiTest?.emitSnapshotTick({
+        address: 't1',
+        title: 'Live OSC update',
+      }),
+    )
+    await settleFrames(page)
+    expect(await titleInput.inputValue()).toBe('Sidebar polish')
+    // Trigger a rename error, then fire a snapshot tick -> inline error must survive the tick!
+    await page.evaluate(() =>
+      window.__herdrUiTest?.setFailNextRename('Temporary label error'),
+    )
+    await renameDlg.getByRole('button', { name: 'Save' }).click()
+    await renameDlg
+      .getByRole('alert')
+      .filter({ hasText: 'Temporary label error' })
+      .waitFor()
+    await page.evaluate(() =>
+      window.__herdrUiTest?.emitSnapshotTick({
+        address: 't1',
+        title: 'Refactor sidebar navigation',
+      }),
+    )
+    await settleFrames(page)
+    expect(await titleInput.inputValue()).toBe('Sidebar polish')
+    expect(
+      await renameDlg
+        .getByRole('alert')
+        .filter({ hasText: 'Temporary label error' })
+        .count(),
+    ).toBe(1)
+    // Submitting again succeeds and updates sidebar + topbar live.
+    await renameDlg.getByRole('button', { name: 'Save' }).click()
+    await renameDlg.waitFor({ state: 'hidden' })
+    await agentsSection
+      .getByRole('button', { name: /Sidebar polish/ })
+      .waitFor()
+
+    // Open renamed agent and double-click topbar title to clear custom rename back to automatic title.
+    await agentsSection.getByRole('button', { name: /Sidebar polish/ }).click()
+    await page
+      .getByRole('heading', { name: 'Sidebar polish', exact: true })
+      .waitFor()
+    await page
+      .getByRole('heading', { name: 'Sidebar polish', exact: true })
+      .dblclick()
+    await renameDlg.waitFor()
+    await renameDlg.getByLabel('Title').fill('')
+    await renameDlg.getByRole('button', { name: 'Save' }).click()
+    await renameDlg.waitFor({ state: 'hidden' })
+    await page
+      .getByRole('heading', {
+        name: 'Refactor sidebar navigation',
+        exact: true,
+      })
+      .waitFor()
+    await agentsSection
+      .getByRole('button', { name: /Refactor sidebar navigation/ })
+      .waitFor()
 
     // 3. Clicking a remote blocked agent opens HerdrChatView with <main>, Claude label, Tier 1 transcript + approval card.
     await agentsSection
@@ -1007,7 +1253,7 @@ export async function verifyHerdrUi(
     ).toBe(2)
 
     // 4. Clicking footer Herdr row opens Settings > Herdr.
-    await sidebar.getByRole('button', { name: /Herdr.*2 hosts · 6/ }).click()
+    await sidebar.getByRole('button', { name: /Herdr.*2 hosts · 7/ }).click()
     await page
       .getByText('Connected · herdr-core 0.1.23 (default)', { exact: true })
       .waitFor()
@@ -1300,6 +1546,106 @@ export async function verifyHerdrUi(
       await page
         .getByRole('alert')
         .filter({ hasText: /First message was not delivered/ })
+        .count(),
+    ).toBe(0)
+
+    // 11b. 4A instant optimistic send feedback: scrolled-up conversation jumps to bottom on send,
+    // and attachment send shows optimistic bubble IMMEDIATELY before `put` resolves and rolls back cleanly on `put` failure.
+    await agentsSection
+      .getByRole('button', { name: /Fix OAuth refresh race/ })
+      .click()
+    await page
+      .getByRole('heading', { name: 'Fix OAuth refresh race', exact: true })
+      .waitFor()
+    // Emit a long transcript so the conversation overflows and can be scrolled up.
+    await page.evaluate(() => {
+      const many = Array.from({ length: 24 }, (_, idx) => ({
+        id: `long-${idx}`,
+        sessionId: 'sess-oauth',
+        role: idx % 2 === 0 ? 'user' : 'assistant',
+        text: `History line ${idx + 1}: ${'context '.repeat(24)}`,
+        createdAt: `2026-12-17T14:${String(10 + idx).padStart(2, '0')}:00.000Z`,
+      }))
+      window.__herdrUiTest?.emitTranscript({
+        terminal: 'buildbox/t10',
+        binding: {
+          kind: 'file',
+          engine: 'claude',
+          sessionId: 'sess-oauth',
+          source: 'pid',
+        },
+        messages: many,
+        model: 'claude-sonnet-4-6',
+        hasEarlier: false,
+        totalLines: many.length,
+      })
+    })
+    await page.getByText('History line 24:', { exact: false }).waitFor()
+    await settleFrames(page)
+    // Scroll to the very top of the conversation so follow=false.
+    const scrolledMetrics = await page.evaluate(() => {
+      const box = document.querySelector(
+        'section[aria-label="Transcript for Fix OAuth refresh race"]',
+      ) as HTMLElement | null
+      if (!box) return { maxScroll: 0, topAfter: -1 }
+      box.scrollTop = 0
+      box.dispatchEvent(new Event('scroll'))
+      return {
+        maxScroll: box.scrollHeight - box.clientHeight,
+        topAfter: box.scrollTop,
+      }
+    })
+    expect(scrolledMetrics.maxScroll).toBeGreaterThan(100)
+    expect(scrolledMetrics.topAfter).toBe(0)
+
+    // Defer `put`, attach a file, send -> optimistic bubble + `Sending…` MUST appear BEFORE `put` resolves AND scroll snaps to bottom!
+    const sendCountBefore = await page.evaluate(
+      () => window.__herdrUiTest?.sendCalls.length ?? 0,
+    )
+    await page.evaluate(() => window.__herdrUiTest?.setDeferNextPut(true))
+    await page.getByRole('button', { name: 'Attach image or file' }).click()
+    await page.getByText('note.txt', { exact: true }).waitFor()
+    const scrollComposer = page.getByRole('textbox', {
+      name: 'Message Fix OAuth refresh race',
+      exact: true,
+    })
+    await scrollComposer.fill('Upload while scrolled up')
+    await scrollComposer.press('Enter')
+
+    await page
+      .locator('[data-optimistic="true"]')
+      .filter({ hasText: 'Upload while scrolled up' })
+      .waitFor()
+    await page
+      .locator('[data-optimistic="true"]')
+      .getByText('Sending…', { exact: true })
+      .waitFor()
+    // `terminal.send` has NOT been called yet because `put` is still pending!
+    expect(
+      await page.evaluate(() => window.__herdrUiTest?.sendCalls.length ?? 0),
+    ).toBe(sendCountBefore)
+    await settleFrames(page)
+    const distFromBottom = await page.evaluate(() => {
+      const box = document.querySelector(
+        'section[aria-label="Transcript for Fix OAuth refresh race"]',
+      ) as HTMLElement | null
+      if (!box) return 999
+      return Math.round(box.scrollHeight - box.clientHeight - box.scrollTop)
+    })
+    expect(distFromBottom).toBeLessThanOrEqual(8)
+
+    // Rejecting `put` rolls back the optimistic bubble cleanly and shows an alert.
+    await page.evaluate(() =>
+      window.__herdrUiTest?.rejectPendingPut('Upload rejected in test'),
+    )
+    await page
+      .getByRole('alert')
+      .filter({ hasText: /Upload rejected in test/ })
+      .waitFor()
+    expect(
+      await page
+        .locator('[data-optimistic="true"]')
+        .filter({ hasText: 'Upload while scrolled up' })
         .count(),
     ).toBe(0)
 

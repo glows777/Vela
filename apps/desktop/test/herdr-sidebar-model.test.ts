@@ -20,7 +20,13 @@ import {
 } from '../src/renderer/herdr/herdr-sidebar-model.ts'
 import { buildHerdrRunInput } from '../src/renderer/herdr/new-agent-dialog.tsx'
 import {
+  classifyHerdrTerminal,
+  herdrProcessCommandLabel,
+  herdrProcessRuntimeTag,
+} from '../src/renderer/herdr/view-helpers.ts'
+import {
   HERDR_GUI_LAUNCH_LABEL,
+  HERDR_TITLE_LABEL,
   type HerdrMachine,
   type HerdrSnapshot,
   type HerdrTerminal,
@@ -96,6 +102,7 @@ function makeSnapshot(overrides: Partial<HerdrSnapshot> = {}): HerdrSnapshot {
     docs: {},
     templates: [],
     herdrAppAvailable: true,
+    sessionTitles: {},
     ...overrides,
   }
 }
@@ -234,7 +241,7 @@ test('herdrDisplayTitle, isHerdrPinned, isHerdrShell, and herdrEngineTag normali
   ).toBe('agy')
 })
 
-test('buildHerdrSidebarModel groups Machine -> Space, flattens multi-pane tabs, pins first, nests children, and splits Background & Shells', () => {
+test('buildHerdrSidebarModel unifies agents, processes, and shells under Machine -> Space with cwd matching and per-project Terminals', () => {
   const localPinned = makeTerminal('t2', {
     title: 'Pinned agent',
     engine: 'agy',
@@ -273,13 +280,29 @@ test('buildHerdrSidebarModel groups Machine -> Space, flattens multi-pane tabs, 
     status: { state: 'working' },
     status_ms: 600,
   })
+  // Spaceless `hc run --bg` worker in a subdirectory of `/work/vela` joins `sp-local` via effectiveSpaceFolder (overriding stale docSpace.folder `/Users/example`).
   const bgWorker = makeTerminal('t20', {
     title: 'Background worker',
     engine: 'claude',
     labels: {},
-    cwd: '/work/vela',
+    cwd: '/work/vela/apps/desktop',
     status: { state: 'working' },
     status_ms: 300,
+  })
+  // Non-AI process running inside `/work/vela/apps/desktop` joins `sp-local.terminals` sorted BEFORE shells.
+  const devServerProc = makeTerminal('t25', {
+    title: '',
+    engine: 'nr',
+    argv: ['/bin/zsh', '-l'],
+    foreground: {
+      pid: 4100,
+      name: 'node',
+      argv: ['node', '/Users/dev/.nvm/versions/node/v22/bin/nr', 'dev'],
+      cwd: '/work/vela/apps/desktop',
+    },
+    labels: {},
+    cwd: '/work/vela',
+    created_ms: 180,
   })
   const shellTerm = makeTerminal('t30', {
     title: 'zsh',
@@ -287,6 +310,7 @@ test('buildHerdrSidebarModel groups Machine -> Space, flattens multi-pane tabs, 
     argv: ['/bin/zsh', '-l'],
     labels: { 'herdr.space': 'sp-local' },
     cwd: '/work/vela',
+    created_ms: 250,
   })
   const finishedTerm = makeTerminal('t99', {
     title: 'Finished run',
@@ -336,18 +360,20 @@ test('buildHerdrSidebarModel groups Machine -> Space, flattens multi-pane tabs, 
       remoteParent,
       remoteChild,
       bgWorker,
+      devServerProc,
       shellTerm,
       finishedTerm,
     ],
   })
 
   const model = buildHerdrSidebarModel(snapshot)
-  expect(model.totalLive).toBe(7)
+  expect(model.totalLive).toBe(8)
   expect(model.machines.map((m) => m.machine)).toEqual([null, 'buildbox'])
   expect(model.machines[0]!.isLocal).toBe(true)
   expect(model.machines[1]!.state).toBe('connected')
 
-  // Local space uses labels.where first segment when doc space.name is blank, flattens multi-pane tab, pinned sorted first.
+  // Local space uses labels.where first segment when doc space.name is blank, absorbs spaceless cwd-matched bgWorker,
+  // and places non-AI process (`nr dev`) before shell (`zsh`) inside per-project `terminals`.
   const localSpace = model.machines[0]!.spaces[0]!
   expect(localSpace.name).toBe('vela-app')
   expect(localSpace.folder).toBe('/work/vela')
@@ -355,8 +381,20 @@ test('buildHerdrSidebarModel groups Machine -> Space, flattens multi-pane tabs, 
     't2',
     't1',
     't3',
+    't20',
   ])
   expect(localSpace.items[0]!.pinned).toBe(true)
+  expect(
+    localSpace.terminals.map((t) => ({
+      address: t.terminal.address,
+      kind: t.kind,
+      title: t.title,
+      tag: t.engineTag,
+    })),
+  ).toEqual([
+    { address: 't25', kind: 'process', title: 'nr dev', tag: 'node' },
+    { address: 't30', kind: 'shell', title: 'zsh', tag: 'zsh' },
+  ])
 
   // Remote space nests child 1 level directly beneath parent.
   const remoteSpace = model.machines[1]!.spaces[0]!
@@ -372,19 +410,19 @@ test('buildHerdrSidebarModel groups Machine -> Space, flattens multi-pane tabs, 
     { address: 'buildbox/t11', depth: 1, tone: 'running' },
   ])
 
-  // Background and Shells split cleanly; finished terminals excluded from sidebar.
-  expect(model.background.map((i) => i.terminal.address)).toEqual(['t20'])
-  expect(model.shells.map((i) => i.terminal.address)).toEqual(['t30'])
+  // Zero detached orphan terminals when every terminal has a space or cwd.
+  expect(model.other).toEqual([])
 
-  // Needs you, dependent child count, active agents, footer summary.
+  // Needs you, dependent child count, active agents (excludes process & shell!), footer summary.
   expect(herdrNeedsYou(snapshot).map((t) => t.address)).toEqual([
     'buildbox/t10',
   ])
   expect(herdrDependentChildCount(snapshot, 'buildbox/t10')).toBe(1)
   expect(herdrDependentChildCount(snapshot, 't1')).toBe(0)
-  expect(herdrFooterSummary(snapshot)).toEqual({ liveCount: 7, hostCount: 2 })
+  expect(herdrFooterSummary(snapshot)).toEqual({ liveCount: 8, hostCount: 2 })
   const activeAddrs = herdrActiveAgents(snapshot).map((t) => t.address)
   expect(activeAddrs).not.toContain('buildbox/t10')
+  expect(activeAddrs).not.toContain('t25')
   expect(activeAddrs).not.toContain('t30')
   expect(activeAddrs[0]).toBe('buildbox/t11')
 })
@@ -404,26 +442,148 @@ test('buildHerdrSidebarModel handles cyclic parent pointers without infinite rec
   ])
 })
 
-test('buildHerdrSidebarModel promotes vela.gui=1 roots into foreground spaces while keeping external workers in Background', () => {
-  const guiMatchedDoc = makeTerminal('t-gui-doc', {
-    title: 'Matched space chat',
+test('buildHerdrSidebarModel matches deepest space boundary, groups folder spaces, sorts terminal-only spaces below AI spaces, and isolates truly cwd-less orphans in other', () => {
+  const inParentRoot = makeTerminal('t-parent-root', {
+    title: 'Workspace root agent',
+    cwd: '/work',
+    labels: { 'herdr.space': 'sp-root' },
+  })
+  const inVela = makeTerminal('t-vela', {
+    title: 'Vela agent',
     cwd: '/work/vela/',
     labels: { [HERDR_GUI_LAUNCH_LABEL]: '1' },
   })
-  const guiNoDoc = makeTerminal('t-gui-fresh', {
-    title: 'Fresh folder chat',
-    cwd: '/tmp/scratch-repo',
-    labels: { [HERDR_GUI_LAUNCH_LABEL]: '1' },
+  const deepBg = makeTerminal('t-deep-bg', {
+    title: 'Deep worker',
+    cwd: '/work/vela/packages/vela',
+    labels: {},
   })
-  const guiChild = makeTerminal('t-gui-child', {
-    title: 'Spawned worker',
-    parent: 't-ext-bg',
-    cwd: '/tmp/scratch-repo',
-    labels: { [HERDR_GUI_LAUNCH_LABEL]: '1' },
+  // Sibling prefix `/work/vela-website` must NOT match `/work/vela` (strict boundary),
+  // but DOES match `/work` if `sp-root` is `/work`. Use `/other/vela-website` to verify new folder space,
+  // plus check `/work/vela-website` lands in `sp-root`, not `sp-vela`!
+  const siblingPrefix = makeTerminal('t-sibling', {
+    title: 'Website agent',
+    cwd: '/work/vela-website',
+    labels: {},
   })
-  const externalBg = makeTerminal('t-ext-bg', {
-    title: 'External worker',
-    cwd: '/tmp/scratch-repo',
+  const pyGateway = makeTerminal('t-py', {
+    title: '',
+    engine: 'python3',
+    argv: ['/bin/zsh'],
+    foreground: {
+      pid: 5500,
+      name: 'Python',
+      argv: ['/usr/bin/python3', '-m', 'pipecat_gateway.app', '--port', '8080'],
+      cwd: '/srv/gateway',
+    },
+    cwd: '/srv/gateway',
+    labels: {},
+  })
+  const parentedNoCwd = makeTerminal('t-child-nocwd', {
+    title: 'Spawned child',
+    parent: 't-vela',
+    cwd: '',
+    labels: {},
+  })
+  const trueOrphan = makeTerminal('t-orphan', {
+    title: 'No space no cwd',
+    cwd: '',
+    labels: {},
+  })
+
+  const model = buildHerdrSidebarModel(
+    makeSnapshot({
+      docs: {
+        '': {
+          machine: null,
+          version: 1,
+          spaces: [
+            { id: 'sp-root', name: 'work-root', folder: '/work', tabs: [] },
+            { id: 'sp-vela', name: 'vela-app', folder: '/work/vela', tabs: [] },
+          ],
+        },
+      },
+      terminals: [
+        inParentRoot,
+        inVela,
+        deepBg,
+        siblingPrefix,
+        pyGateway,
+        parentedNoCwd,
+        trueOrphan,
+      ],
+    }),
+  )
+
+  expect(model.machines).toHaveLength(1)
+  expect(
+    model.machines[0]!.spaces.map((s) => ({
+      id: s.spaceId,
+      name: s.name,
+      items: s.items.map((i) => i.terminal.address),
+      terminals: s.terminals.map((t) => ({
+        addr: t.terminal.address,
+        title: t.title,
+        tag: t.engineTag,
+      })),
+    })),
+  ).toEqual([
+    {
+      id: 'sp-root',
+      name: 'work-root',
+      items: ['t-parent-root', 't-sibling'],
+      terminals: [],
+    },
+    {
+      id: 'sp-vela',
+      name: 'vela-app',
+      items: ['t-deep-bg', 't-vela', 't-child-nocwd'],
+      terminals: [],
+    },
+    // Terminal-only space (`gateway`) sorted BELOW AI-agent spaces!
+    {
+      id: 'folder:/srv/gateway',
+      name: 'gateway',
+      items: [],
+      terminals: [
+        { addr: 't-py', title: 'pipecat_gateway.app', tag: 'python' },
+      ],
+    },
+  ])
+  expect(model.other.map((i) => i.terminal.address)).toEqual(['t-orphan'])
+})
+
+test('buildHerdrSidebarModel preserves valid docSpace.folder despite stray $HOME shell and prefers live Pass-1 spaces on equal-depth ties', () => {
+  // Edge case (a): valid docSpace.folder `/Users/me/codes/Vela` has an agent inside it plus a stray shell in `/Users/me`.
+  // Space root must stay `/Users/me/codes/Vela` (NOT widen to `/Users/me` and swallow unrelated `/Users/me/codes/other-repo`).
+  const velaAgent = makeTerminal('t-vela', {
+    title: 'Vela lead',
+    cwd: '/Users/me/codes/Vela',
+    labels: { 'herdr.space': 'sp-vela' },
+  })
+  const strayHomeShell = makeTerminal('t-home-shell', {
+    title: 'zsh',
+    engine: 'shell',
+    argv: ['/bin/zsh'],
+    cwd: '/Users/me',
+    labels: { 'herdr.space': 'sp-vela' },
+  })
+  const unrelatedRepoAgent = makeTerminal('t-other', {
+    title: 'Other repo agent',
+    cwd: '/Users/me/codes/other-repo',
+    labels: {},
+  })
+
+  // Edge case (b): earlier empty doc space has stale folder `/work/api`, while a later active Pass-1 space owns `/work/api`.
+  // Spaceless worker at `/work/api/src` must join the active Pass-1 space, not the empty earlier doc space.
+  const activeApiAgent = makeTerminal('t-api-live', {
+    title: 'API lead',
+    cwd: '/work/api',
+    labels: { 'herdr.space': 'sp-api-live' },
+  })
+  const spacelessApiWorker = makeTerminal('t-api-bg', {
+    title: 'API bg',
+    cwd: '/work/api/src',
     labels: {},
   })
 
@@ -436,36 +596,235 @@ test('buildHerdrSidebarModel promotes vela.gui=1 roots into foreground spaces wh
           spaces: [
             {
               id: 'sp-vela',
-              name: 'vela-app',
-              folder: '/work/vela',
+              name: 'Vela',
+              folder: '/Users/me/codes/Vela',
+              tabs: [],
+            },
+            {
+              id: 'sp-api-empty',
+              name: 'stale-api',
+              folder: '/work/api',
+              tabs: [],
+            },
+            {
+              id: 'sp-api-live',
+              name: 'api-live',
+              folder: '/work/api',
               tabs: [],
             },
           ],
         },
       },
-      terminals: [guiMatchedDoc, guiNoDoc, guiChild, externalBg],
+      terminals: [
+        velaAgent,
+        strayHomeShell,
+        unrelatedRepoAgent,
+        activeApiAgent,
+        spacelessApiWorker,
+      ],
     }),
   )
 
-  expect(model.machines).toHaveLength(1)
   expect(
     model.machines[0]!.spaces.map((s) => ({
       id: s.spaceId,
-      name: s.name,
-      addrs: s.items.map((i) => i.terminal.address),
+      folder: s.folder,
+      items: s.items.map((i) => i.terminal.address),
+      terminals: s.terminals.map((t) => t.terminal.address),
     })),
   ).toEqual([
-    { id: 'sp-vela', name: 'vela-app', addrs: ['t-gui-doc'] },
     {
-      id: 'folder:/tmp/scratch-repo',
-      name: 'scratch-repo',
-      addrs: ['t-gui-fresh'],
+      id: 'sp-vela',
+      folder: '/Users/me/codes/Vela',
+      items: ['t-vela'],
+      terminals: ['t-home-shell'],
+    },
+    {
+      id: 'sp-api-live',
+      folder: '/work/api',
+      items: ['t-api-bg', 't-api-live'],
+      terminals: [],
+    },
+    {
+      id: 'folder:/Users/me/codes/other-repo',
+      folder: '/Users/me/codes/other-repo',
+      items: ['t-other'],
+      terminals: [],
     },
   ])
-  expect(model.background.map((i) => i.terminal.address)).toEqual([
-    't-ext-bg',
-    't-gui-child',
-  ])
+})
+
+test('classifyHerdrTerminal, herdrProcessCommandLabel, and herdrDisplayTitle priority chain work cleanly', () => {
+  const pyMod = makeTerminal('t-py', {
+    title: '',
+    engine: 'python3',
+    argv: ['/bin/zsh'],
+    foreground: {
+      pid: 10,
+      name: 'Python',
+      argv: ['python3', '-u', '-m', 'pipecat_gateway.app'],
+      cwd: '/repo',
+    },
+  })
+  expect(classifyHerdrTerminal(pyMod)).toBe('process')
+  expect(herdrProcessCommandLabel(pyMod)).toBe('pipecat_gateway.app')
+  expect(herdrProcessRuntimeTag(pyMod, 'pipecat_gateway.app')).toBe('python')
+
+  const nodeNr = makeTerminal('t-nr', {
+    title: '',
+    engine: 'nr',
+    argv: ['/bin/zsh'],
+    foreground: {
+      pid: 11,
+      name: 'node',
+      argv: ['node', '/Users/dev/.nvm/versions/node/v22/bin/nr'],
+      cwd: '/repo',
+    },
+  })
+  expect(classifyHerdrTerminal(nodeNr)).toBe('process')
+  expect(herdrProcessCommandLabel(nodeNr)).toBe('nr')
+  expect(herdrProcessRuntimeTag(nodeNr, 'nr')).toBe('node')
+
+  const viteDev = makeTerminal('t-vite', {
+    title: '',
+    engine: 'vite',
+    argv: ['node', '/repo/node_modules/.bin/vite.js', 'dev', '--host'],
+    foreground: null,
+  })
+  expect(classifyHerdrTerminal(viteDev)).toBe('process')
+  expect(herdrProcessCommandLabel(viteDev)).toBe('vite dev')
+
+  const cargo = makeTerminal('t-cargo', {
+    title: '',
+    engine: 'cargo',
+    argv: ['cargo', 'test'],
+    foreground: {
+      pid: 12,
+      name: 'cargo',
+      argv: ['cargo', 'test'],
+      cwd: '/repo',
+    },
+  })
+  expect(classifyHerdrTerminal(cargo)).toBe('process')
+  expect(herdrProcessCommandLabel(cargo)).toBe('cargo')
+  expect(herdrProcessRuntimeTag(cargo, 'cargo')).toBe('proc')
+
+  // Title priority: vela.title > pane.title > single-pane tab.name (non-numeric) > sessionTitle > OSC title > name > process cmd > cwd
+  const base = makeTerminal('t1', {
+    title: 'OSC title',
+    name: 'named-term',
+    cwd: '/work/vela',
+    labels: {},
+  })
+  const docWithPane = makeSnapshot({
+    sessionTitles: { t1: 'Auto session title' },
+    docs: {
+      '': {
+        machine: null,
+        version: 1,
+        spaces: [
+          {
+            id: 's1',
+            name: 'vela',
+            folder: '/work/vela',
+            tabs: [
+              {
+                id: 'tab1',
+                name: 'Single Tab Name',
+                terminals: ['t1'],
+                panes: { t1: { paneId: 'p1', title: 'Herdr Pane Title' } },
+              },
+            ],
+          },
+        ],
+      },
+    },
+  })
+  expect(
+    herdrDisplayTitle(
+      { ...base, labels: { [HERDR_TITLE_LABEL]: 'Vela Custom Title' } },
+      docWithPane,
+    ),
+  ).toBe('Vela Custom Title')
+  expect(herdrDisplayTitle(base, docWithPane)).toBe('Herdr Pane Title')
+
+  // Without pane.title, single-pane custom tab.name wins over sessionTitle; numeric default tab.name ("1") falls through to sessionTitle!
+  const singleTabCustom = makeSnapshot({
+    sessionTitles: { t1: 'Auto session title' },
+    docs: {
+      '': {
+        machine: null,
+        version: 1,
+        spaces: [
+          {
+            id: 's1',
+            name: 'vela',
+            folder: '/work/vela',
+            tabs: [
+              {
+                id: 'tab1',
+                name: 'Auth Tab',
+                terminals: ['t1'],
+                panes: { t1: { paneId: 'p1' } },
+              },
+            ],
+          },
+        ],
+      },
+    },
+  })
+  expect(herdrDisplayTitle(base, singleTabCustom)).toBe('Auth Tab')
+
+  const singleTabNumeric = makeSnapshot({
+    sessionTitles: { t1: 'Auto session title' },
+    docs: {
+      '': {
+        machine: null,
+        version: 1,
+        spaces: [
+          {
+            id: 's1',
+            name: 'vela',
+            folder: '/work/vela',
+            tabs: [
+              {
+                id: 'tab1',
+                name: '1',
+                terminals: ['t1'],
+                panes: { t1: { paneId: 'p1' } },
+              },
+            ],
+          },
+        ],
+      },
+    },
+  })
+  expect(herdrDisplayTitle(base, singleTabNumeric)).toBe('Auto session title')
+
+  // Multi-pane tab without pane.title falls through to sessionTitle (never clobbers panes with tab.name).
+  const multiPaneDoc = makeSnapshot({
+    sessionTitles: { t1: 'Auto session title' },
+    docs: {
+      '': {
+        machine: null,
+        version: 1,
+        spaces: [
+          {
+            id: 's1',
+            name: 'vela',
+            folder: '/work/vela',
+            tabs: [{ id: 'tab1', name: 'main', terminals: ['t1', 't2'] }],
+          },
+        ],
+      },
+    },
+  })
+  expect(herdrDisplayTitle(base, multiPaneDoc)).toBe('Auto session title')
+  expect(herdrDisplayTitle(base, makeSnapshot())).toBe('OSC title')
+  expect(herdrDisplayTitle({ ...base, title: '' }, makeSnapshot())).toBe(
+    'named-term',
+  )
+  expect(herdrDisplayTitle(pyMod, makeSnapshot())).toBe('pipecat_gateway.app')
 })
 
 test('buildHerdrRunInput maps local/remote, agy/claude/codex/pi/vela, templates, leading-dash prompts, and shell safely', () => {

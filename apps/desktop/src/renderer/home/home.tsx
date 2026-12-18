@@ -38,9 +38,9 @@ import {
   herdrEngineTag,
   herdrNeedsYou,
   herdrTerminalTone,
-  isHerdrShell,
 } from '../herdr/herdr-sidebar-model.ts'
 import type { NewAgentPrefill } from '../herdr/new-agent-dialog.tsx'
+import { classifyHerdrTerminal } from '../herdr/view-helpers.ts'
 import type { Snapshot } from '../store.ts'
 import { startSession, useStoreSelector } from '../store.ts'
 import { Select } from '../ui/select.tsx'
@@ -68,7 +68,7 @@ function homeSummary(
   const herdrLive =
     herdrSnapshot?.connection === 'connected'
       ? herdrSnapshot.terminals.filter(
-          (t) => t.state === 'live' && !isHerdrShell(t),
+          (t) => t.state === 'live' && classifyHerdrTerminal(t) === 'agent',
         ).length
       : 0
   return [
@@ -559,12 +559,16 @@ export function Home({
                     ? new Date(stampMs).toISOString()
                     : ''
                   const when = stampIso ? formatApprovalAge(stampIso) : ''
+                  const displayTitle = herdrDisplayTitle(
+                    terminal,
+                    herdrSnapshot,
+                  )
                   const title =
                     terminal.status?.msg ||
                     terminal.status?.title ||
-                    herdrDisplayTitle(terminal)
+                    displayTitle
                   const meta = [
-                    herdrDisplayTitle(terminal),
+                    displayTitle,
                     herdrEngineTag(terminal),
                     terminal.machine ?? 'Local',
                     isError ? 'Error' : 'Needs input',
@@ -670,7 +674,7 @@ export function Home({
                           />
                           <span className={styles.rowBody}>
                             <span className={styles.rowTitle}>
-                              {herdrDisplayTitle(terminal)}
+                              {herdrDisplayTitle(terminal, herdrSnapshot)}
                             </span>
                             <span className={styles.meta}>{meta}</span>
                           </span>

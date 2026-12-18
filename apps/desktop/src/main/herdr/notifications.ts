@@ -7,7 +7,12 @@
 
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import {
+  HERDR_TITLE_LABEL,
+  type HerdrSnapshot,
+  type HerdrTerminal,
+  resolveHerdrDocTitle,
+} from '../../shared/herdr.ts'
 import { shouldSuppressNotifications } from '../notifications-model.ts'
 
 const execFileAsync = promisify(execFile)
@@ -79,7 +84,16 @@ export async function isHerdrAppFrontmost(
   }
 }
 
-function terminalLabel(terminal: HerdrTerminal): string {
+function terminalLabel(
+  terminal: HerdrTerminal,
+  snapshot?: HerdrSnapshot,
+): string {
+  const custom = terminal.labels[HERDR_TITLE_LABEL]?.trim()
+  if (custom) return custom
+  const docTitle = resolveHerdrDocTitle(terminal, snapshot)
+  if (docTitle) return docTitle
+  const sessionTitle = snapshot?.sessionTitles?.[terminal.address]?.trim()
+  if (sessionTitle) return sessionTitle
   const title = terminal.title.trim()
   if (title) return title
   const name = terminal.name?.trim()
@@ -93,8 +107,9 @@ function buildPayload(
   terminal: HerdrTerminal,
   alertState: 'blocked' | 'error',
   silent: boolean,
+  snapshot?: HerdrSnapshot,
 ): HerdrNotificationPayload {
-  const label = terminalLabel(terminal)
+  const label = terminalLabel(terminal, snapshot)
   if (alertState === 'error') {
     return {
       address: terminal.address,
@@ -194,7 +209,7 @@ export class HerdrNotificationController {
       if (!transitioned) continue
 
       this.notifiedKeys.set(terminal.address, key)
-      void this.maybeNotify(terminal, currentState)
+      void this.maybeNotify(terminal, currentState, snapshot)
     }
 
     for (const address of [...this.prevStates.keys()]) {
@@ -227,6 +242,7 @@ export class HerdrNotificationController {
   private async maybeNotify(
     terminal: HerdrTerminal,
     alertState: 'blocked' | 'error',
+    snapshot?: HerdrSnapshot,
   ): Promise<void> {
     if (this.disposed) return
     if (shouldSuppressNotifications(this.options.env)) return
@@ -242,6 +258,7 @@ export class HerdrNotificationController {
       terminal,
       alertState,
       this.options.isMuted?.() === true,
+      snapshot,
     )
     let cleanup: (() => void) | undefined
     const removeCleanup = () => {

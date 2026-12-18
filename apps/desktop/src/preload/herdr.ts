@@ -76,6 +76,7 @@ export function createHerdrBridge(): HerdrBridge<Message> {
     kill: (terminal) => ask({ method: 'kill', terminal }),
     rm: (terminal) => ask({ method: 'rm', terminal }),
     label: (terminal, labels) => ask({ method: 'label', terminal, labels }),
+    rename: (terminal, title) => ask({ method: 'rename', terminal, title }),
     markSeen: (terminal, again) => ask({ method: 'markSeen', terminal, again }),
     markUnread: (terminal) => ask({ method: 'markUnread', terminal }),
     setPinned: (terminal, pinned) =>
