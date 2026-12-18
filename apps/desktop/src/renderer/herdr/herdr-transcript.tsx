@@ -245,7 +245,7 @@ export function useHerdrTranscript(
     })
     const unsubscribePreview = vela.herdr.onLivePreview((next) => {
       if (!cancelled && next.terminal === terminal.address) {
-        setLivePreview(next.text ? next : null)
+        setLivePreview(next.text || next.thinking ? next : null)
       }
     })
     const fetchWatched = (silent = false) =>
@@ -508,7 +508,7 @@ export function HerdrTranscriptBody({
     silentSyncSeq,
     committedMessageId: trailing.committedMessageId,
     committedText: trailing.committedText,
-    livePreviewText: livePreview?.text ?? null,
+    livePreviewText: livePreview?.text || null,
     following: following || !canScroll,
     containerRef: transcriptWrapRef,
   })
@@ -587,7 +587,9 @@ export function HerdrTranscriptBody({
           </div>
         ) : null}
 
-        {displayMessages.length === 0 && !reveal.previewText ? (
+        {displayMessages.length === 0 &&
+        !reveal.previewText &&
+        !livePreview?.thinking ? (
           <div className="my-auto py-12 text-center text-muted text-[13px]">
             {emptyPrompt}
           </div>
@@ -689,13 +691,21 @@ export function HerdrTranscriptBody({
             )
           })
         )}
-        {reveal.previewText ? (
+        {reveal.previewText || livePreview?.thinking ? (
           <HerdrLivePreviewTurn
-            text={reveal.previewText}
+            text={reveal.previewText ?? ''}
+            thinking={livePreview?.thinking}
+            phase={livePreview?.phase}
             assistantLabel={assistantLabel}
             showHeader={!trailing.openAssistantTurn}
             runId={liveRunId}
             sessionId={terminal.address}
+            thinkingSessionId={
+              state.binding.kind === 'file' ||
+              (state.binding.kind === 'pending' && state.binding.sessionId)
+                ? state.binding.sessionId
+                : terminal.address
+            }
           />
         ) : null}
       </div>

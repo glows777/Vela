@@ -9,6 +9,8 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { HerdrClient } from '../src/main/herdr/client.ts'
+import { createStyledScreenReader } from '../src/main/herdr/live-preview-pi.ts'
 import {
   HerdrLivePreviewPoller,
   type HerdrLivePreviewUpdate,
@@ -585,6 +587,630 @@ describe('HerdrTranscriptService + HerdrLivePreviewPoller integration', () => {
       const readsAfterCommit = readCount
       await wait(45)
       expect(readCount).toBe(readsAfterCommit)
+    } finally {
+      service.dispose()
+    }
+  })
+
+  test('streams pi thinking and prose via observe-only attach and keeps remote working transcripts polling continuously', async () => {
+    const PI_RULE = '─'.repeat(80)
+    const PI_TOP = `\x1b[0m── ⠸ Working ${'─'.repeat(66)}\x1b[0m`
+    const piStyled = (rows: string[]) =>
+      [
+        '\x18\x1b[!p\x1b[?1049h\x1b[H',
+        '\x1b[0m\x1b[48;2;45;59;71m Explain 97 \x1b[0m',
+        '',
+        ...rows,
+        '',
+        PI_TOP,
+        '',
+        PI_RULE,
+        '~/repo (main)',
+        '1.0%/1.0M (auto)   claude-sonnet-5-5 • medium',
+      ].join('\r\n')
+
+    let currentStyled = piStyled([
+      ' \x1b[0m\x1b[3m\x1b[38;2;157;157;157mChecking primes 2, 3, 5, 7.\x1b[0m',
+    ])
+    let jsonlRows = [
+      JSON.stringify({
+        type: 'session',
+        id: 'sess-pi-remote',
+        cwd: '/srv/repo',
+        timestamp: '2026-12-18T12:00:00.000Z',
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'u1',
+        timestamp: '2026-12-18T12:00:01.000Z',
+        message: {
+          role: 'user',
+          content: [{ type: 'text', text: 'Explain 97' }],
+        },
+      }),
+    ]
+
+    let terminal: HerdrTerminal = {
+      address: 'buildbox/t-pi',
+      machine: 'buildbox',
+      engine: 'pi',
+      name: null,
+      title: 'pi',
+      labels: { 'pi.session_file': '/home/dev/.pi/agent/sessions/s1.jsonl' },
+      argv: ['pi'],
+      cwd: '/srv/repo',
+      state: 'live',
+      created_ms: 1_700_000_000_000,
+      finished_ms: null,
+      pid: 7100,
+      parent: null,
+      cols: 100,
+      rows: 36,
+      keep: true,
+      reason: null,
+      exit_code: null,
+      signal: null,
+      turn: 1,
+      reported: true,
+      status: { state: 'working', app: 'pi' },
+      status_ms: 1_700_000_001_000,
+      records: {},
+      foreground: { pid: 7100, name: 'pi', argv: ['pi'], cwd: '/srv/repo' },
+      first_message: null,
+      template: null,
+      identity: 'id-pi-remote',
+    }
+    const listeners = new Set<(snap: HerdrSnapshot) => void>()
+    const emitSnapshot = () => {
+      const snap: HerdrSnapshot = {
+        connection: 'connected',
+        socketPath: '/tmp/herdr.sock',
+        version: '0.1.23',
+        coreName: 'herdr-core',
+        features: [],
+        terminals: [terminal],
+        machines: [],
+        docs: {},
+        templates: [],
+        herdrAppAvailable: false,
+        sessionTitles: {},
+      }
+      for (const l of listeners) l(snap)
+    }
+
+    let fileReadCount = 0
+    let attachCount = 0
+    let attachCloses = 0
+    const service = new HerdrTranscriptService({
+      homeDir: '/home/dev',
+      livePreviewPollMs: 15,
+      livePreviewStyledPollMs: 25,
+      livePreviewSettlingTtlMs: 200,
+      remoteWorkingPollMs: 35,
+      client: {
+        getSnapshot: () => ({
+          connection: 'connected',
+          socketPath: '/tmp/herdr.sock',
+          version: '0.1.23',
+          coreName: 'herdr-core',
+          features: [],
+          terminals: [terminal],
+          machines: [],
+          docs: {},
+          templates: [],
+          herdrAppAvailable: false,
+          sessionTitles: {},
+        }),
+        subscribe: (fn) => {
+          listeners.add(fn)
+          return () => listeners.delete(fn)
+        },
+        fileRead: async ({ offset, limit }) => {
+          fileReadCount++
+          const end = Math.min(jsonlRows.length, offset - 1 + limit)
+          return {
+            text: `${jsonlRows.slice(offset - 1, end).join('\n')}\n`,
+            first: offset,
+            last: end,
+            lines: jsonlRows.length,
+          }
+        },
+        machineExec: async () => {
+          throw new Error('no exec needed when pi.session_file label is set')
+        },
+        readScreen: async () => ({
+          text: '',
+          complete: true,
+          how: 'screen',
+          why: null,
+        }),
+        attach: async (_opts, handlers) => {
+          attachCount++
+          queueMicrotask(() => {
+            handlers.onData(Buffer.from(currentStyled, 'utf8'))
+            handlers.onClose()
+          })
+          return {
+            terminal,
+            automaticInput: false,
+            resizeNotifications: false,
+            write: () => {},
+            resize: () => {},
+            focus: () => {},
+            ack: () => {},
+            close: async () => {
+              attachCloses++
+            },
+          }
+        },
+      },
+    })
+
+    const previews: HerdrLivePreview[] = []
+    const transcripts: HerdrTranscriptState[] = []
+    service.onLivePreview((p) => previews.push(p))
+    service.onUpdate((s) => transcripts.push(s))
+
+    try {
+      await service.getTranscript('buildbox/t-pi', true)
+      await wait(70)
+      // 1. Live thinking-only preview streams via styled attach BEFORE any JSONL commit.
+      expect(attachCount).toBeGreaterThanOrEqual(1)
+      expect(attachCloses).toBe(attachCount)
+      expect(
+        previews.some(
+          (p) =>
+            p.engine === 'pi' &&
+            p.text === '' &&
+            p.thinking === 'Checking primes 2, 3, 5, 7.' &&
+            p.phase === 'streaming',
+        ),
+      ).toBe(true)
+
+      // 2. Prose begins streaming below thinking.
+      currentStyled = piStyled([
+        ' \x1b[0m\x1b[3m\x1b[38;2;157;157;157mChecking primes 2, 3, 5, 7.\x1b[0m',
+        '',
+        ' 97 is prime because none of 2, 3, 5, 7 divide it.',
+      ])
+      await wait(70)
+      expect(
+        previews.some(
+          (p) =>
+            p.text === '97 is prime because none of 2, 3, 5, 7 divide it.' &&
+            p.thinking === 'Checking primes 2, 3, 5, 7.',
+        ),
+      ).toBe(true)
+
+      // 3. Continuous remote working polling picks up mid-turn JSONL tool-step flush with ZERO snapshot events.
+      const readsBefore = fileReadCount
+      jsonlRows = [
+        ...jsonlRows,
+        JSON.stringify({
+          type: 'message',
+          id: 'a-tool-step',
+          timestamp: '2026-12-18T12:00:02.000Z',
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'thinking', thinking: 'Checking primes 2, 3, 5, 7.' },
+              {
+                type: 'toolCall',
+                id: 'tc1',
+                name: 'bash',
+                arguments: { command: 'echo 97' },
+              },
+            ],
+          },
+        }),
+      ]
+      await wait(95)
+      expect(fileReadCount).toBeGreaterThan(readsBefore)
+      expect(transcripts.some((t) => t.totalLines === 3)).toBe(true)
+
+      // 4. Final message_end + status -> done commits JSONL, clears live preview, and stops remote working poll.
+      jsonlRows = [
+        ...jsonlRows,
+        JSON.stringify({
+          type: 'message',
+          id: 'a-final',
+          timestamp: '2026-12-18T12:00:03.000Z',
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'thinking', thinking: 'Checking primes 2, 3, 5, 7.' },
+              {
+                type: 'text',
+                text: '97 is prime because none of 2, 3, 5, 7 divide it.',
+              },
+            ],
+          },
+        }),
+      ]
+      terminal = { ...terminal, status: { state: 'done', app: 'pi' } }
+      emitSnapshot()
+      await wait(80)
+      expect(previews.at(-1)?.text).toBeNull()
+      expect(previews.at(-1)?.thinking).toBeNull()
+
+      const readsAfterDone = fileReadCount
+      const attachesAfterDone = attachCount
+      await wait(95)
+      expect(fileReadCount).toBe(readsAfterDone)
+      expect(attachCount).toBe(attachesAfterDone)
+    } finally {
+      service.dispose()
+    }
+  })
+
+  test('createStyledScreenReader enforces timeout, abortAll, late handle close, and 256 KiB truncation fail-closed', async () => {
+    const liveTerm = {
+      address: 't-pi',
+      machine: null,
+      state: 'live',
+      cols: 100,
+      rows: 36,
+    } as HerdrTerminal
+    let lateClosed = 0
+    let resolveAttach:
+      | ((h: Awaited<ReturnType<HerdrClient['attach']>>) => void)
+      | null = null
+    const reader = createStyledScreenReader({
+      attach: () =>
+        new Promise((resolve) => {
+          resolveAttach = resolve
+        }),
+      findTerminal: () => liveTerm,
+      isLocal: () => true,
+      isStopped: () => false,
+      idleMs: 10,
+      localTimeoutMs: 30,
+    })
+    const timedOut = await reader.read('t-pi')
+    expect(timedOut).toEqual({ text: '', complete: false })
+    resolveAttach!({
+      terminal: liveTerm,
+      automaticInput: false,
+      resizeNotifications: false,
+      write: () => {},
+      resize: () => {},
+      focus: () => {},
+      ack: () => {},
+      close: async () => {
+        lateClosed++
+      },
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(lateClosed).toBe(1)
+
+    // 256 KiB byte-cap truncation without sync frame boundary returns complete: false
+    const cappedReader = createStyledScreenReader({
+      attach: async (_opts, handlers) => {
+        queueMicrotask(() => {
+          handlers.onData(Buffer.alloc(260 * 1024, 'x'))
+        })
+        return {
+          terminal: liveTerm,
+          automaticInput: false,
+          resizeNotifications: false,
+          write: () => {},
+          resize: () => {},
+          focus: () => {},
+          ack: () => {},
+          close: async () => {},
+        }
+      },
+      findTerminal: () => liveTerm,
+      isLocal: () => true,
+      isStopped: () => false,
+      idleMs: 10,
+      localTimeoutMs: 100,
+    })
+    expect(await cappedReader.read('t-pi')).toEqual({
+      text: '',
+      complete: false,
+    })
+
+    // Post-alt sync boundary (\x1b[?2026h after alt-screen newline) completes immediately without waiting for timeout.
+    const syncFrame =
+      '\x1b[?1049h\x1b[H\x1b[0m\x1b[48;2;45;59;71m Hi \x1b[0m\r\n OK\x1b[?2026h'
+    const syncReader = createStyledScreenReader({
+      attach: async (_opts, handlers) => {
+        queueMicrotask(() => {
+          handlers.onData(Buffer.from(syncFrame, 'utf8'))
+        })
+        return {
+          terminal: liveTerm,
+          automaticInput: false,
+          resizeNotifications: false,
+          write: () => {},
+          resize: () => {},
+          focus: () => {},
+          ack: () => {},
+          close: async () => {},
+        }
+      },
+      findTerminal: () => liveTerm,
+      isLocal: () => true,
+      isStopped: () => false,
+      idleMs: 500,
+      localTimeoutMs: 1000,
+    })
+    const t0 = Date.now()
+    const syncRes = await syncReader.read('t-pi')
+    expect(syncRes.complete).toBe(true)
+    expect(syncRes.text).toContain('OK')
+    expect(Date.now() - t0).toBeLessThan(250)
+
+    // Mid-transfer timeout with partial bytes (no sync boundary / no idle settle) fails closed.
+    let partialTick: ReturnType<typeof setInterval> | undefined
+    const partialReader = createStyledScreenReader({
+      attach: async (_opts, handlers) => {
+        handlers.onData(Buffer.from('\x1b[?1049h\x1b[Hpartial', 'utf8'))
+        partialTick = setInterval(() => {
+          handlers.onData(Buffer.from('.', 'utf8'))
+        }, 8)
+        return {
+          terminal: liveTerm,
+          automaticInput: false,
+          resizeNotifications: false,
+          write: () => {},
+          resize: () => {},
+          focus: () => {},
+          ack: () => {},
+          close: async () => {
+            if (partialTick) clearInterval(partialTick)
+          },
+        }
+      },
+      findTerminal: () => liveTerm,
+      isLocal: () => true,
+      isStopped: () => false,
+      idleMs: 40,
+      localTimeoutMs: 35,
+    })
+    expect(await partialReader.read('t-pi')).toEqual({
+      text: '',
+      complete: false,
+    })
+    if (partialTick) clearInterval(partialTick)
+
+    // Unexpected attach() RPC rejection re-throws so HerdrLivePreviewPoller backoff engages.
+    const failingReader = createStyledScreenReader({
+      attach: async () => {
+        throw new Error('ssh attach broken')
+      },
+      findTerminal: () => liveTerm,
+      isLocal: () => true,
+      isStopped: () => false,
+    })
+    await expect(failingReader.read('t-pi')).rejects.toThrow(
+      'ssh attach broken',
+    )
+  })
+
+  test('clears pi step-1 preview immediately on mid-turn tool commit and normalizes pi engine casing', async () => {
+    const updates: HerdrLivePreviewUpdate[] = []
+    const PI_TOP = `\x1b[0m── ⠸ Working ${'─'.repeat(66)}\x1b[0m`
+    let styledStep = [
+      '\x1b[?1049h\x1b[H',
+      '\x1b[0m\x1b[48;2;45;59;71m Run tests \x1b[0m',
+      '',
+      ' \x1b[0m\x1b[3m\x1b[38;2;157;157;157mRunning the test suite first.\x1b[0m',
+      '',
+      ' Let me run the tests.',
+      '',
+      PI_TOP,
+      '',
+      '─'.repeat(80),
+      '~/repo (main)',
+      '1.0%/1.0M   claude-sonnet-5-5 • medium',
+    ].join('\r\n')
+    const ctx = makeContext({
+      engine: 'PI',
+      lastMessageId: 'u1',
+      lastUserPrompt: 'Run tests',
+    })
+    let styledReads = 0
+    const poller = new HerdrLivePreviewPoller({
+      pollIntervalMs: 12,
+      styledPollIntervalMs: 15,
+      readScreen: async () => {
+        throw new Error('pi must use readStyledScreen')
+      },
+      readStyledScreen: async () => {
+        styledReads++
+        return { text: styledStep, complete: true }
+      },
+      getContext: () => ctx,
+      onPreview: (u) => updates.push(u),
+    })
+
+    try {
+      poller.sync('t1')
+      await wait(40)
+      expect(styledReads).toBeGreaterThanOrEqual(1)
+      expect(updates.at(-1)?.thinking).toBe('Running the test suite first.')
+      expect(updates.at(-1)?.text).toBe('Let me run the tests.')
+
+      // Mid-turn tool-call commit advances lastMessageId while still working & awaitingReply.
+      ctx.lastMessageId = 'a1-tool'
+      ctx.totalLines = 5
+      ctx.afterToolStep = true
+      poller.notifyTranscriptCommitted('t1', {
+        totalLines: 5,
+        lastMessageId: 'a1-tool',
+        awaitingReply: true,
+        lastAssistantText: null,
+      })
+      expect(updates.at(-1)?.text).toBeNull()
+      expect(updates.at(-1)?.thinking).toBeNull()
+
+      // Step 2 streams cleanly even when the tool box scrolled the user prompt off-screen!
+      styledStep = [
+        '\x1b[?1049h\x1b[H',
+        '\x1b[0m\x1b[48;2;57;61;25m $ bun test \x1b[0m',
+        '\x1b[0m\x1b[48;2;57;61;25m 42 pass \x1b[0m',
+        '',
+        ' \x1b[0m\x1b[3m\x1b[38;2;157;157;157mTests passed, writing summary.\x1b[0m',
+        '',
+        ' All 42 tests passed.',
+        '',
+        PI_TOP,
+        '',
+        '─'.repeat(80),
+        '~/repo (main)',
+        '1.0%/1.0M   claude-sonnet-5-5 • medium',
+      ].join('\r\n')
+      await wait(45)
+      expect(updates.at(-1)?.thinking).toBe('Tests passed, writing summary.')
+      expect(updates.at(-1)?.text).toBe('All 42 tests passed.')
+    } finally {
+      poller.dispose()
+    }
+  })
+
+  test('does not poll unbound working terminals and respects post-completion cooldown after slow remote refreshes', async () => {
+    const unboundTerm: HerdrTerminal = {
+      address: 'buildbox/shell',
+      machine: 'buildbox',
+      engine: null,
+      name: null,
+      title: 'zsh',
+      labels: {},
+      argv: ['zsh'],
+      cwd: '/srv/repo',
+      state: 'live',
+      created_ms: 1,
+      finished_ms: null,
+      pid: 10,
+      parent: null,
+      cols: 100,
+      rows: 30,
+      keep: false,
+      reason: null,
+      exit_code: null,
+      signal: null,
+      turn: 1,
+      reported: true,
+      status: { state: 'working', app: 'make' },
+      status_ms: 1,
+      records: {},
+      foreground: { pid: 11, name: 'make', argv: ['make'], cwd: '/srv/repo' },
+      first_message: null,
+      template: null,
+      identity: 'id-shell',
+    }
+    const remotePiTerm: HerdrTerminal = {
+      ...unboundTerm,
+      address: 'buildbox/slow-pi',
+      engine: 'pi',
+      title: 'pi',
+      labels: { 'pi.session_file': '/home/dev/.pi/agent/sessions/slow.jsonl' },
+      argv: ['pi'],
+      status: { state: 'working', app: 'pi' },
+      foreground: { pid: 12, name: 'pi', argv: ['pi'], cwd: '/srv/repo' },
+      identity: 'id-slow-pi',
+    }
+    let execCalls = 0
+    let slowFileReads = 0
+    const slowReadStarts: number[] = []
+    const slowReadEnds: number[] = []
+    const jsonlRows = [
+      JSON.stringify({
+        type: 'session',
+        id: 'slow-pi',
+        cwd: '/srv/repo',
+        timestamp: '2026-12-18T12:00:00.000Z',
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'u1',
+        timestamp: '2026-12-18T12:00:01.000Z',
+        message: { role: 'user', content: [{ type: 'text', text: 'hi' }] },
+      }),
+    ]
+    const snap: HerdrSnapshot = {
+      connection: 'connected',
+      socketPath: '/tmp/herdr.sock',
+      version: '0.1.23',
+      coreName: 'herdr-core',
+      features: [],
+      terminals: [unboundTerm, remotePiTerm],
+      machines: [],
+      docs: {},
+      templates: [],
+      herdrAppAvailable: false,
+      sessionTitles: {},
+    }
+    let trackPolls = false
+    const service = new HerdrTranscriptService({
+      homeDir: '/home/dev',
+      remoteWorkingPollMs: 70,
+      client: {
+        getSnapshot: () => snap,
+        subscribe: () => () => {},
+        fileRead: async ({ offset = 1, limit = 200 }) => {
+          if (trackPolls) {
+            slowFileReads++
+            slowReadStarts.push(Date.now())
+            // Deliberately slower than remoteWorkingPollMs (90ms > 70ms)
+            await wait(90)
+            slowReadEnds.push(Date.now())
+          }
+          if (offset > jsonlRows.length) {
+            return {
+              text: '',
+              first: offset,
+              last: jsonlRows.length,
+              lines: jsonlRows.length,
+            }
+          }
+          const end = Math.min(jsonlRows.length, offset - 1 + limit)
+          return {
+            text: `${jsonlRows.slice(offset - 1, end).join('\n')}\n`,
+            first: offset,
+            last: end,
+            lines: jsonlRows.length,
+          }
+        },
+        machineExec: async () => {
+          execCalls++
+          return {
+            stdout: '',
+            stderr: '',
+            stdoutBytes: new Uint8Array(),
+            stderrBytes: new Uint8Array(),
+            stdoutBase64: '',
+            stderrBase64: '',
+            code: 0,
+            signal: null,
+            truncated: false,
+            timed_out: false,
+            ms: 1,
+          }
+        },
+      },
+    })
+
+    try {
+      await service.getTranscript('buildbox/shell', true)
+      const execAfterInitial = execCalls
+      await wait(160)
+      // Unbound working shell must NEVER trigger remote working polling.
+      expect(execCalls).toBe(execAfterInitial)
+
+      await service.getTranscript('buildbox/slow-pi', true)
+      trackPolls = true
+      await wait(360)
+      // Expect >= 2 poll refreshes, and each subsequent poll must wait a full
+      // post-completion cooldown (~70ms) instead of spinning every 10ms!
+      expect(slowFileReads).toBeGreaterThanOrEqual(2)
+      for (let i = 1; i < slowReadStarts.length; i++) {
+        const gapAfterPrevEnd = slowReadStarts[i]! - slowReadEnds[i - 1]!
+        expect(gapAfterPrevEnd).toBeGreaterThanOrEqual(55)
+      }
     } finally {
       service.dispose()
     }

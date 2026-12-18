@@ -3,9 +3,14 @@
  * for `HerdrTranscriptBody`. Reuses `MessageView` typography and `ReplyText` streaming markdown.
  */
 
+import type { HerdrLivePreviewPhase } from '../../shared/herdr.ts'
 import { styles } from '../components/message-styles.ts'
 import { ReplyText } from '../components/streaming-markdown.tsx'
+import { ThinkingBlock } from '../components/thinking-block.tsx'
+import { LIVE_THINKING_BLOCK } from '../components/thinking-state.ts'
 import type { DisplayMessage } from '../session/native-replies.ts'
+
+const HIDDEN_THINKING_LABEL_RE = /^thinking(?:\.{3}|…)$/i
 
 export type TrailingAssistantTarget = {
   messageIndex: number
@@ -100,17 +105,32 @@ export function applyRevealedTailText(
 
 export function HerdrLivePreviewTurn({
   text,
+  thinking,
+  phase = 'streaming',
   assistantLabel,
   showHeader,
   runId,
   sessionId,
+  thinkingSessionId,
 }: {
   text: string
+  thinking?: string | null
+  phase?: HerdrLivePreviewPhase
   assistantLabel: string
   showHeader: boolean
   runId: string
   sessionId: string
+  thinkingSessionId?: string
 }) {
+  const trimmedThinking = thinking?.trim() ?? ''
+  const thinkingBody = HIDDEN_THINKING_LABEL_RE.test(trimmedThinking)
+    ? ''
+    : trimmedThinking
+  const thinkingActive = !text && phase === 'streaming'
+  const showThinking = Boolean(
+    thinkingBody || (trimmedThinking && thinkingActive),
+  )
+  if (!text && !showThinking) return null
   return (
     <article
       className={styles.assistant}
@@ -126,14 +146,24 @@ export function HerdrLivePreviewTurn({
           </span>
         </div>
       ) : null}
-      <ReplyText
-        text={text}
-        live
-        inLiveTurn
-        sessionId={sessionId}
-        runId={runId}
-        blockKey="herdr-live-preview"
-      />
+      {showThinking ? (
+        <ThinkingBlock
+          text={thinkingBody}
+          active={thinkingActive}
+          sessionId={thinkingSessionId ?? sessionId}
+          blockId={LIVE_THINKING_BLOCK}
+        />
+      ) : null}
+      {text ? (
+        <ReplyText
+          text={text}
+          live
+          inLiveTurn
+          sessionId={sessionId}
+          runId={runId}
+          blockKey="herdr-live-preview"
+        />
+      ) : null}
     </article>
   )
 }

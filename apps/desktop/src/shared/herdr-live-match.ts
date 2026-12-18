@@ -4,6 +4,74 @@
  * Zero `node:*`, `electron`, or `bun:*` imports so both `main/` and `renderer/` share one source of truth.
  */
 
+export const LIVE_PREVIEW_MAX_BYTES = 16 * 1024
+
+const WIDE_RANGES: readonly [number, number][] = [
+  [0x1100, 0x115f],
+  [0x2329, 0x232a],
+  [0x2e80, 0x303e],
+  [0x3040, 0xa4cf],
+  [0xac00, 0xd7a3],
+  [0xf900, 0xfaff],
+  [0xfe10, 0xfe19],
+  [0xfe30, 0xfe6f],
+  [0xff00, 0xff60],
+  [0xffe0, 0xffe6],
+  [0x1f300, 0x1faff],
+  [0x20000, 0x3fffd],
+]
+const utf8Encoder = new TextEncoder()
+
+/** Pure-JS terminal column width (East-Asian fullwidth + emoji = 2, combining/control = 0). */
+export function visualWidth(text: string): number {
+  let width = 0
+  for (const ch of text) {
+    const cp = ch.codePointAt(0)!
+    if (
+      cp <= 0x1f ||
+      (cp >= 0x7f && cp <= 0x9f) ||
+      (cp >= 0x0300 && cp <= 0x036f) ||
+      cp === 0x200d ||
+      (cp >= 0xfe00 && cp <= 0xfe0f)
+    )
+      continue
+    width += WIDE_RANGES.some(([lo, hi]) => cp >= lo && cp <= hi) ? 2 : 1
+  }
+  return width
+}
+
+/** Truncates `text` to at most `maxBytes` UTF-8 bytes without splitting multi-byte chars/surrogates. */
+export function truncatePreviewUtf8(
+  text: string,
+  maxBytes = LIVE_PREVIEW_MAX_BYTES,
+): string {
+  if (maxBytes <= 0 || !text) return ''
+  if (text.length * 3 <= maxBytes) return text
+  const { read } = utf8Encoder.encodeInto(text, new Uint8Array(maxBytes))
+  return read === text.length ? text : text.slice(0, read)
+}
+
+/** Slices the trailing `maxUnits` UTF-16 code units without starting on a lone low surrogate. */
+export function sliceTailSafe(text: string, maxUnits: number): string {
+  if (text.length <= maxUnits) return text
+  let start = text.length - maxUnits
+  const code = text.charCodeAt(start)
+  if (code >= 0xdc00 && code <= 0xdfff) start++
+  return text.slice(start)
+}
+
+/** Returns the first or last full Unicode scalar value of `text` (surrogate-pair safe). */
+export function edgeChar(text: string, atEnd: boolean): string {
+  if (!text) return ''
+  if (!atEnd) return String.fromCodePoint(text.codePointAt(0)!)
+  const lo = text.charCodeAt(text.length - 1)
+  if (lo >= 0xdc00 && lo <= 0xdfff && text.length >= 2) {
+    const hi = text.charCodeAt(text.length - 2)
+    if (hi >= 0xd800 && hi <= 0xdbff) return text.slice(-2)
+  }
+  return text.slice(-1)
+}
+
 const MAX_INLINE_LINK_LOOKAHEAD = 240
 const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})([^\r\n]*)$/
 const FENCE_CLOSE_RE = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/
@@ -283,6 +351,18 @@ function stripFences(text: string): string {
 const toAlnum = (s: string) =>
   s.normalize('NFKC').toLowerCase().replace(NON_ALNUM_RE, '')
 
+/** Markdown-stripped alphanumeric forms of `text` (link labels only, and with link URLs). */
+export function markdownAlnumForms(text: string): {
+  stripped: string
+  withUrls: string
+} {
+  const noFences = stripFences(text)
+  return {
+    stripped: toAlnum(noFences.replace(MD_LINK_RE, '$1')),
+    withUrls: toAlnum(noFences),
+  }
+}
+
 /**
  * Returns true once committed JSONL assistant text has caught up to (or surpassed) the Layer 1
  * plain-text preview, accounting for TUI wrap, fenced code info strings, and Markdown link targets.
@@ -303,16 +383,12 @@ export function previewMatchesCommittedMessage(
   ) {
     return true
   }
-  const previewNoFences = stripFences(previewText)
-  const committedNoFences = stripFences(lastAssistantText)
-  const aP = toAlnum(previewNoFences.replace(MD_LINK_RE, '$1'))
-  const aPWithUrls = toAlnum(previewNoFences)
-  const aC = toAlnum(committedNoFences.replace(MD_LINK_RE, '$1'))
-  const aCWithUrls = toAlnum(committedNoFences)
-  const matches = (p: string, c: string) =>
-    Boolean(p && c) &&
-    (c === p ||
-      (p.length >= 6 && c.startsWith(p)) ||
-      (p.length >= 24 && c.includes(p)))
-  return matches(aP, aC) || matches(aPWithUrls, aCWithUrls)
+  const p = markdownAlnumForms(previewText)
+  const c = markdownAlnumForms(lastAssistantText)
+  const matches = (a: string, b: string) =>
+    Boolean(a && b) &&
+    (b === a ||
+      (a.length >= 6 && b.startsWith(a)) ||
+      (a.length >= 24 && b.includes(a)))
+  return matches(p.stripped, c.stripped) || matches(p.withUrls, c.withUrls)
 }

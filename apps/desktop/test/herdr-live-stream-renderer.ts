@@ -1061,6 +1061,168 @@ export async function verifyHerdrLiveStream(
           'batched continuation chunk that must finish cleanly!',
         ),
     )
+
+    // Pi live thinking -> thinking+prose -> committed Thought + seamless prose handoff:
+    // Clear previous Claude preview first, then verify live ThinkingBlock expands & preserves open state across commit.
+    await page.evaluate(() => {
+      const api = window.__liveStreamTest!
+      api.emitLivePreview({
+        terminal: 't-claude',
+        engine: 'claude',
+        text: null,
+        thinking: null,
+        phase: 'settling',
+        baseTotalLines: 26,
+        baseLastMessageId: 'c-bg-a',
+        turn: 4,
+        updatedAt: Date.now(),
+      })
+      api.emitLivePreview({
+        terminal: 't-claude',
+        engine: 'pi',
+        text: '',
+        thinking: 'Step 1: checking primes 2, 3, 5, 7 for 97.',
+        phase: 'streaming',
+        baseTotalLines: 26,
+        baseLastMessageId: 'c-bg-a',
+        turn: 5,
+        updatedAt: Date.now(),
+      })
+    })
+    const liveTurn = page.locator('[data-live-preview="true"]')
+    await liveTurn.waitFor()
+    const liveThinking = liveTurn.locator('[data-thinking-active="true"]')
+    await liveThinking.waitFor()
+    // Expand the live ThinkingBlock and verify live reasoning text renders immediately.
+    await liveThinking.getByRole('button').click()
+    await liveThinking
+      .getByText('Step 1: checking primes 2, 3, 5, 7 for 97.')
+      .waitFor()
+
+    // Now prose streams below thinking: ThinkingBlock becomes Thought (`active=false`) while prose streams.
+    await page.evaluate(() => {
+      window.__liveStreamTest!.emitLivePreview({
+        terminal: 't-claude',
+        engine: 'pi',
+        text: '97 is prime because no prime up to 7 divides it.',
+        thinking: 'Step 1: checking primes 2, 3, 5, 7 for 97.',
+        phase: 'streaming',
+        baseTotalLines: 26,
+        baseLastMessageId: 'c-bg-a',
+        turn: 5,
+        updatedAt: Date.now(),
+      })
+    })
+    await liveTurn.locator('[data-thinking-active="false"]').waitFor()
+    await page.waitForFunction(() =>
+      document
+        .querySelector('[data-live-preview="true"]')
+        ?.textContent?.includes(
+          '97 is prime because no prime up to 7 divides it.',
+        ),
+    )
+
+    // Commit pi message_end (thinking + text) and clear live preview: expanded Thought state must hand off cleanly.
+    await page.evaluate(
+      ({ earlierMsg, claudeHistoryMsg, bgReply }) => {
+        const api = window.__liveStreamTest!
+        api.emitTranscript({
+          terminal: 't-claude',
+          binding: {
+            kind: 'file',
+            engine: 'pi',
+            sessionId: 'sess-claude',
+            source: 'label',
+          },
+          messages: [
+            earlierMsg,
+            claudeHistoryMsg,
+            {
+              id: 'c-bg-u',
+              sessionId: 'sess-claude',
+              role: 'user',
+              text: 'Background prompt',
+              createdAt: '2026-12-18T12:03:00.000Z',
+            },
+            {
+              id: 'c-bg-a',
+              sessionId: 'sess-claude',
+              role: 'assistant',
+              text: bgReply,
+              createdAt: '2026-12-18T12:03:02.000Z',
+            },
+            {
+              id: 'pi-u',
+              sessionId: 'sess-claude',
+              role: 'user',
+              text: 'Why is 97 prime?',
+              createdAt: '2026-12-18T12:03:50.000Z',
+            },
+            {
+              id: 'pi-final-a',
+              sessionId: 'sess-claude',
+              role: 'assistant',
+              text: '97 is prime because no prime up to 7 divides it. Verified completely.',
+              blocks: [
+                {
+                  type: 'thinking',
+                  text: 'Step 1: checking primes 2, 3, 5, 7 for 97.',
+                },
+                {
+                  type: 'text',
+                  text: '97 is prime because no prime up to 7 divides it. Verified completely.',
+                },
+              ],
+              createdAt: '2026-12-18T12:04:00.000Z',
+            },
+          ],
+          hasEarlier: false,
+          totalLines: 27,
+        })
+        api.emitLivePreview({
+          terminal: 't-claude',
+          engine: 'pi',
+          text: null,
+          thinking: null,
+          phase: 'settling',
+          baseTotalLines: 27,
+          baseLastMessageId: 'pi-final-a',
+          turn: 5,
+          updatedAt: Date.now(),
+        })
+      },
+      { earlierMsg, claudeHistoryMsg, bgReply },
+    )
+    await liveTurn.waitFor({ state: 'hidden' })
+    const committedThoughtBtn = page
+      .locator(
+        '[data-reading-id="pi-final-a"] [data-thinking-session="sess-claude"] button',
+      )
+      .first()
+    await committedThoughtBtn.waitFor()
+    expect(await committedThoughtBtn.getAttribute('aria-expanded')).toBe('true')
+    await page.waitForFunction(() =>
+      document
+        .querySelector('[data-reading-id="pi-final-a"]')
+        ?.textContent?.includes('Verified completely.'),
+    )
+
+    // 7. Hidden thinking label ("Thinking...") entering settling without prose must not leave a dangling empty header.
+    await page.evaluate(() => {
+      window.__liveStreamTest!.emitLivePreview({
+        terminal: 't-claude',
+        engine: 'pi',
+        text: '',
+        thinking: 'Thinking...',
+        phase: 'settling',
+        baseTotalLines: 27,
+        baseLastMessageId: 'pi-final-a',
+        turn: 6,
+        updatedAt: Date.now(),
+      })
+    })
+    await page.waitForTimeout(80)
+    expect(await page.locator('[data-live-preview="true"]').count()).toBe(0)
   } finally {
     await page.emulateMedia({ reducedMotion: 'no-preference' })
   }

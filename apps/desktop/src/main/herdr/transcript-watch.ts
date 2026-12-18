@@ -13,29 +13,13 @@ import {
   type HerdrTranscriptState,
 } from '../../shared/herdr.ts'
 import type { HerdrClient } from './client.ts'
-import {
-  assertUnderAllowedRoot,
-  detectTerminalEngine,
-  isTranscriptEngine,
-  isValidSessionId,
-  isValidVelaSessionId,
-  readLocalFileNoFollow,
-} from './parsers/normalize.ts'
+import { readLocalFileNoFollow } from './parsers/normalize.ts'
 import type {
   BindingTerminal,
   ManualBinding,
   SessionBinding,
   TranscriptIO,
 } from './parsers/types.ts'
-import {
-  createTranscriptTailReader,
-  type TranscriptTailReader,
-} from './transcript-tail.ts'
-import {
-  loadVelaRpcEarlierState,
-  type RemoteVelaToolRow,
-  type VelaMessagesFetcher,
-} from './vela-remote.ts'
 
 export type WatchEntry = {
   address: string
@@ -284,7 +268,7 @@ export function closeWatchEntry(entry: WatchEntry): void {
   entry.watcher?.close()
 }
 
-function parsedToTranscriptState(
+export function parsedToTranscriptState(
   address: string,
   binding: SessionBinding,
   parsed: {
@@ -312,47 +296,6 @@ export function invalidateCachedPrefetches(
 ): void {
   for (const entry of entries) {
     entry.reader?.invalidatePrefetch()
-  }
-}
-
-export async function loadFileTranscriptState(input: {
-  address: string
-  terminal: HerdrTerminal
-  binding: Extract<SessionBinding, { kind: 'file' }>
-  cachedReader?: TranscriptTailReader
-  cachedState?: HerdrTranscriptState<Message>
-  io: TranscriptIO
-  pageSize?: number
-}): Promise<{
-  state: HerdrTranscriptState<Message>
-  reader: TranscriptTailReader
-}> {
-  const reader =
-    input.cachedReader ??
-    createTranscriptTailReader({
-      binding: input.binding,
-      on: input.terminal.machine,
-      io: input.io,
-      ...(input.pageSize ? { pageSize: input.pageSize } : {}),
-    })
-  try {
-    const parsed = input.cachedReader
-      ? await reader.tail()
-      : await reader.open()
-    return {
-      state: parsedToTranscriptState(input.address, input.binding, parsed),
-      reader,
-    }
-  } catch (error) {
-    return {
-      state: failedBindingState(
-        input.address,
-        input.binding,
-        input.cachedState,
-        error,
-      ),
-      reader,
-    }
   }
 }
 
@@ -416,6 +359,7 @@ function syncPendingPollTimer(
         entry.pendingTimer = undefined
         onPoll()
       }, delayMs)
+      entry.pendingTimer.unref?.()
     }
     return
   }
@@ -460,22 +404,71 @@ export function scheduleDebouncedRefresh(
   }, delayMs)
 }
 
-export function scheduleThrottledRemoteRefresh(
+/** Schedules throttled remote/fallback transcript polling while a watched terminal is `working`. */
+function scheduleThrottledRemoteRefresh(
   entry: WatchEntry,
   throttleMs: number,
   onRefresh: () => void,
+  options?: {
+    needsPoll?: boolean
+    inFlight?: boolean
+    allowImmediate?: boolean
+  },
 ): void {
+  if (options?.needsPoll === false) {
+    if (entry.remoteTimer) {
+      clearTimeout(entry.remoteTimer)
+      entry.remoteTimer = undefined
+    }
+    return
+  }
+  if (options?.inFlight) return
   const elapsed = Date.now() - entry.lastRemoteFetchMs
-  if (elapsed >= throttleMs) {
+  const allowImmediate = options?.allowImmediate ?? true
+  if (allowImmediate && elapsed >= throttleMs) {
     entry.lastRemoteFetchMs = Date.now()
     onRefresh()
   } else if (!entry.remoteTimer) {
-    entry.remoteTimer = setTimeout(() => {
-      entry.remoteTimer = undefined
-      entry.lastRemoteFetchMs = Date.now()
-      onRefresh()
-    }, throttleMs - elapsed)
+    entry.remoteTimer = setTimeout(
+      () => {
+        entry.remoteTimer = undefined
+        entry.lastRemoteFetchMs = Date.now()
+        onRefresh()
+      },
+      Math.max(10, throttleMs - elapsed),
+    )
+    entry.remoteTimer.unref?.()
   }
+}
+
+/** Keeps a remote / non-`fs.watch` working terminal refreshing continuously without piling up RPCs. */
+export function syncRemoteWorkingTimer(input: {
+  entry: WatchEntry | undefined
+  terminal: HerdrTerminal | undefined
+  bindingKind: SessionBinding['kind'] | undefined
+  isLocal: boolean
+  inFlight: boolean
+  throttleMs: number
+  allowImmediate: boolean
+  markCompleted?: boolean
+  onRefresh: () => void
+}): void {
+  const { entry, terminal } = input
+  if (!entry) return
+  if (input.markCompleted) entry.lastRemoteFetchMs = Date.now()
+  const needsPoll = Boolean(
+    terminal &&
+      terminal.state === 'live' &&
+      terminal.status?.state === 'working' &&
+      (input.bindingKind === 'vela-rpc' ||
+        (input.bindingKind === 'file' &&
+          (!input.isLocal || !entry.watchingFile))),
+  )
+  scheduleThrottledRemoteRefresh(entry, input.throttleMs, input.onRefresh, {
+    needsPoll,
+    inFlight: input.inFlight,
+    allowImmediate: input.allowImmediate,
+  })
 }
 
 export function scheduleEarlierPrefetchTimer(
@@ -608,34 +601,6 @@ function needsStartupPoll(input: {
   return false
 }
 
-/** Best-effort persist `vela.session` once when a GUI-launched `codex`/`agy` terminal binds via FD/lock. */
-export function persistAutoSessionLabel(input: {
-  terminal: HerdrTerminal
-  binding: SessionBinding
-  labelFn?: HerdrClient['label']
-  persisted: Set<string>
-}): void {
-  const { terminal, binding, labelFn, persisted } = input
-  if (
-    terminal.labels[HERDR_GUI_LAUNCH_LABEL] !== '1' ||
-    terminal.labels['vela.session'] ||
-    binding.kind !== 'file' ||
-    (binding.engine !== 'codex' && binding.engine !== 'agy') ||
-    (binding.source !== 'pid' && binding.source !== 'lock') ||
-    typeof labelFn !== 'function'
-  ) {
-    return
-  }
-  const key = `${terminal.address}:${binding.engine}:${binding.sessionId}`
-  if (persisted.has(key)) return
-  persisted.add(key)
-  void labelFn(terminal.address, {
-    'vela.session': `${binding.engine}:id:${binding.sessionId}`,
-  }).catch(() => {
-    persisted.delete(key)
-  })
-}
-
 export function manualBindingKeyOf(
   manual: ManualBinding | undefined,
 ): string | null {
@@ -663,119 +628,6 @@ export function touchTranscriptCache<
     cache.delete(oldest)
     lastEmittedSig.delete(oldest)
   }
-}
-
-/** Validates and builds a manual transcript binding under the engine's allowed root. */
-export function validateManualBinding(input: {
-  address: string
-  terminal: HerdrTerminal | undefined
-  sessionId: string
-  path: string
-  io: TranscriptIO
-}): ManualBinding {
-  const { address, terminal, sessionId, path, io } = input
-  if (!terminal) throw new Error(`Herdr terminal not found: ${address}`)
-  const engine = detectTerminalEngine(toBindingTerminal(terminal))
-  if (engine !== 'vela' && !isTranscriptEngine(engine)) {
-    throw new Error(`Cannot bind transcript for engine: ${engine}`)
-  }
-  if (engine === 'vela') {
-    if (!isValidVelaSessionId(sessionId)) {
-      throw new TypeError(`Invalid transcript sessionId: ${sessionId}`)
-    }
-    if (path && path !== sessionId) {
-      throw new TypeError(`Invalid transcript path for vela: ${path}`)
-    }
-    return { engine: 'vela', sessionId }
-  }
-  if (!isValidSessionId(sessionId)) {
-    throw new TypeError(`Invalid transcript sessionId: ${sessionId}`)
-  }
-  assertUnderAllowedRoot(engine, path, io.homeDir, {
-    agyDataDir: io.isLocal(terminal.machine) ? io.agyDataDir : undefined,
-    verifyLocal: io.isLocal(terminal.machine),
-  })
-  return { engine, sessionId, path }
-}
-
-/** Loads an older page for a cached `file` or `vela-rpc` transcript binding. */
-export async function loadEarlierCachedPage(input: {
-  address: string
-  terminal?: HerdrTerminal
-  binding: SessionBinding
-  reader?: TranscriptTailReader
-  prevCursor?: string
-  pendingRemoteToolRows?: readonly RemoteVelaToolRow[]
-  currentState: HerdrTranscriptState<Message>
-  io: TranscriptIO
-  fetchVelaMessages?: VelaMessagesFetcher
-}): Promise<{
-  kind: 'file' | 'vela-rpc' | 'none'
-  state: HerdrTranscriptState<Message>
-  prevCursor?: string
-  pendingRemoteToolRows?: RemoteVelaToolRow[]
-  failed?: boolean
-}> {
-  const {
-    address,
-    terminal,
-    binding,
-    reader,
-    prevCursor,
-    pendingRemoteToolRows,
-    currentState,
-    io,
-    fetchVelaMessages,
-  } = input
-  if (binding.kind === 'file' && reader) {
-    try {
-      const parsed = await reader.loadEarlier()
-      const base = parsedToTranscriptState(address, binding, parsed)
-      const state = currentState.sessionTitle
-        ? { ...base, sessionTitle: currentState.sessionTitle }
-        : base
-      return { kind: 'file', state }
-    } catch (error) {
-      return {
-        kind: 'file',
-        failed: true,
-        state: {
-          ...currentState,
-          error: error instanceof Error ? error.message : String(error),
-        },
-      }
-    }
-  }
-  if (binding.kind === 'vela-rpc' && prevCursor && terminal) {
-    try {
-      const loaded = await loadVelaRpcEarlierState({
-        address,
-        terminal,
-        binding,
-        prevCursor,
-        cached: currentState,
-        pendingRemoteToolRows,
-        io,
-        fetchVelaMessages,
-      })
-      return {
-        kind: 'vela-rpc',
-        state: loaded.state,
-        prevCursor: loaded.prevCursor,
-        pendingRemoteToolRows: loaded.pendingRemoteToolRows,
-      }
-    } catch (error) {
-      return {
-        kind: 'vela-rpc',
-        failed: true,
-        state: {
-          ...currentState,
-          error: error instanceof Error ? error.message : String(error),
-        },
-      }
-    }
-  }
-  return { kind: 'none', state: currentState }
 }
 
 /** Suspends all active `WatchEntry` handles into `pausedAddresses` while windows are hidden. */

@@ -5,12 +5,18 @@
  */
 
 import type { Message } from '../../shared/bridge.ts'
-import type {
-  HerdrLivePreview,
-  HerdrLivePreviewPhase,
-  HerdrTerminal,
-  HerdrTranscriptState,
+import {
+  type HerdrLivePreview,
+  type HerdrLivePreviewPhase,
+  type HerdrTerminal,
+  type HerdrTranscriptState,
+  normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
+import type { HerdrClient } from './client.ts'
+import {
+  createStyledScreenReader,
+  type StyledScreenReader,
+} from './live-preview-pi.ts'
 import {
   extractHerdrLivePreview,
   type LivePreviewSnapshot,
@@ -37,14 +43,21 @@ export type LivePreviewTerminalContext = {
   lastMessageId: string | null
   lastUserPrompt?: string | null
   lastAssistantText?: string | null
+  /** True when awaiting post-tool continuation (the turn's user prompt may have scrolled off). */
+  afterToolStep?: boolean
 }
 
 export type HerdrLivePreviewPollerOptions = {
   readScreen: (address: string) => Promise<{ text: string; complete: boolean }>
+  /** Optional ANSI-styled observe-attach reader required for `pi` thinking/prose separation. */
+  readStyledScreen?: (
+    address: string,
+  ) => Promise<{ text: string; complete: boolean }>
   getContext: (address: string) => LivePreviewTerminalContext | null
   onPreview: (update: HerdrLivePreviewUpdate) => void
   onSettlingRefresh?: (address: string) => void
   pollIntervalMs?: number
+  styledPollIntervalMs?: number
   maxBackoffMs?: number
   localSettlingTtlMs?: number
   remoteSettlingTtlMs?: number
@@ -54,11 +67,11 @@ export type HerdrLivePreviewPollerOptions = {
 
 type PollEntry = {
   gen: number
-  inFlight: boolean
   timer?: ReturnType<typeof setTimeout>
   settling?: ReturnType<typeof setTimeout>
   snapshot: LivePreviewSnapshot | null
   text: string | null
+  thinking: string | null
   phase: HerdrLivePreviewPhase | null
   baseTotalLines: number
   baseLastMessageId: string | null
@@ -68,8 +81,13 @@ type PollEntry = {
   nulls: number
 }
 
+function hasLiveContent(e: PollEntry): boolean {
+  return e.text !== null || e.thinking !== null
+}
+
 export class HerdrLivePreviewPoller {
   private readonly entries = new Map<string, PollEntry>()
+  private readonly inFlightAddresses = new Set<string>()
   private paused = false
   private disposed = false
 
@@ -81,8 +99,8 @@ export class HerdrLivePreviewPoller {
 
   getPreview(address: string): HerdrLivePreviewUpdate | null {
     const e = this.entries.get(address)
-    if (!e || e.text === null || !e.phase) return null
-    return this.makeUpdate(address, e, e.text, e.phase)
+    if (!e || !hasLiveContent(e) || !e.phase) return null
+    return this.makeUpdate(address, e, e.text, e.thinking, e.phase)
   }
 
   sync(address: string): void {
@@ -96,7 +114,7 @@ export class HerdrLivePreviewPoller {
     if (this.canPoll(ctx)) {
       const e = this.getOrCreate(ctx)
       if (e.turn !== ctx.turn || e.engine !== ctx.engine) {
-        const had = e.text !== null
+        const had = hasLiveContent(e)
         e.gen++
         this.clearTimers(e)
         Object.assign(e, {
@@ -114,13 +132,15 @@ export class HerdrLivePreviewPoller {
         e.settling = undefined
       }
       if (
-        e.snapshot &&
+        e.snapshot?.text &&
         previewMatchesCommittedMessage(e.snapshot.text, ctx.lastAssistantText)
       ) {
         this.clear(address)
         return
       }
-      if (!e.inFlight && !e.timer) this.schedule(address, e, this.pollMs)
+      if (!this.inFlightAddresses.has(address) && !e.timer) {
+        this.schedule(address, e, this.pollDelayFor(ctx.engine))
+      }
       return
     }
 
@@ -137,7 +157,7 @@ export class HerdrLivePreviewPoller {
           ctx.lastMessageId !== e.baseLastMessageId))
     const ttl = this.settlingTtl(ctx)
     if (
-      e.text === null ||
+      !hasLiveContent(e) ||
       !ctx.bound ||
       !supportsLivePreviewEngine(ctx.engine) ||
       done ||
@@ -148,7 +168,9 @@ export class HerdrLivePreviewPoller {
     }
     if (e.phase !== 'settling') {
       e.phase = 'settling'
-      this.opts.onPreview(this.makeUpdate(address, e, e.text, 'settling'))
+      this.opts.onPreview(
+        this.makeUpdate(address, e, e.text, e.thinking, 'settling'),
+      )
       this.opts.onSettlingRefresh?.(address)
     }
     if (!e.settling) {
@@ -169,13 +191,14 @@ export class HerdrLivePreviewPoller {
     },
   ): void {
     const e = this.entries.get(address)
-    if (e && e.text !== null) {
+    if (e && hasLiveContent(e)) {
       const committed =
         !state.awaitingReply ||
-        previewMatchesCommittedMessage(e.text, state.lastAssistantText) ||
-        (e.phase === 'settling' &&
-          (state.totalLines > e.baseTotalLines ||
-            state.lastMessageId !== e.baseLastMessageId))
+        (state.lastMessageId !== null &&
+          state.lastMessageId !== e.baseLastMessageId) ||
+        (e.text !== null &&
+          previewMatchesCommittedMessage(e.text, state.lastAssistantText)) ||
+        (e.phase === 'settling' && state.totalLines > e.baseTotalLines)
       if (committed) this.clear(address)
     }
     if (!this.disposed && !this.paused) this.sync(address)
@@ -191,7 +214,7 @@ export class HerdrLivePreviewPoller {
     e.gen++
     this.clearTimers(e)
     this.entries.delete(address)
-    if (!this.disposed && e.text !== null) this.emitClear(address, e)
+    if (!this.disposed && hasLiveContent(e)) this.emitClear(address, e)
   }
 
   setPaused(paused: boolean): void {
@@ -214,6 +237,16 @@ export class HerdrLivePreviewPoller {
     return Math.max(10, this.opts.pollIntervalMs ?? 220)
   }
 
+  private pollDelayFor(engine: string | null | undefined): number {
+    if (normalizeHerdrEngine(engine) === 'pi') {
+      return Math.max(
+        10,
+        this.opts.styledPollIntervalMs ?? Math.max(this.pollMs, 320),
+      )
+    }
+    return this.pollMs
+  }
+
   private settlingTtl(ctx: LivePreviewTerminalContext): number {
     if (ctx.statusState === 'blocked')
       return Math.max(0, this.opts.blockedSettlingTtlMs ?? 800)
@@ -226,14 +259,22 @@ export class HerdrLivePreviewPoller {
   }
 
   private canPoll(ctx: LivePreviewTerminalContext): boolean {
-    return (
-      ctx.watched &&
-      ctx.state === 'live' &&
-      ctx.statusState === 'working' &&
-      ctx.bound &&
-      ctx.awaitingReply &&
-      supportsLivePreviewEngine(ctx.engine)
+    if (
+      !ctx.watched ||
+      ctx.state !== 'live' ||
+      ctx.statusState !== 'working' ||
+      !ctx.bound ||
+      !ctx.awaitingReply ||
+      !supportsLivePreviewEngine(ctx.engine)
+    ) {
+      return false
+    }
+    if (
+      normalizeHerdrEngine(ctx.engine) === 'pi' &&
+      !this.opts.readStyledScreen
     )
+      return false
+    return true
   }
 
   private getOrCreate(ctx: LivePreviewTerminalContext): PollEntry {
@@ -241,9 +282,9 @@ export class HerdrLivePreviewPoller {
     if (!e) {
       e = {
         gen: 0,
-        inFlight: false,
         snapshot: null,
         text: null,
+        thinking: null,
         phase: null,
         baseTotalLines: ctx.totalLines,
         baseLastMessageId: ctx.lastMessageId,
@@ -270,7 +311,7 @@ export class HerdrLivePreviewPoller {
     if (
       this.disposed ||
       this.paused ||
-      e.inFlight ||
+      this.inFlightAddresses.has(address) ||
       this.entries.get(address) !== e
     )
       return
@@ -280,14 +321,18 @@ export class HerdrLivePreviewPoller {
       return
     }
     const gen = e.gen
-    e.inFlight = true
+    this.inFlightAddresses.add(address)
+    const reader =
+      normalizeHerdrEngine(before.engine) === 'pi'
+        ? this.opts.readStyledScreen!
+        : this.opts.readScreen
     let res: { text: string; complete: boolean }
     try {
-      res = await this.opts.readScreen(address)
+      res = await reader(address)
     } catch {
-      e.inFlight = false
+      this.inFlightAddresses.delete(address)
       if (this.isStale(address, e, gen)) {
-        if (!this.disposed && !this.paused && this.entries.get(address) === e) {
+        if (!this.disposed && !this.paused && this.entries.has(address)) {
           this.sync(address)
         }
         return
@@ -296,13 +341,16 @@ export class HerdrLivePreviewPoller {
       this.schedule(
         address,
         e,
-        Math.min(maxBackoff, this.pollMs * 2 ** Math.min(++e.errors, 4)),
+        Math.min(
+          maxBackoff,
+          this.pollDelayFor(before.engine) * 2 ** Math.min(++e.errors, 4),
+        ),
       )
       return
     }
-    e.inFlight = false
+    this.inFlightAddresses.delete(address)
     if (this.isStale(address, e, gen)) {
-      if (!this.disposed && !this.paused && this.entries.get(address) === e) {
+      if (!this.disposed && !this.paused && this.entries.has(address)) {
         this.sync(address)
       }
       return
@@ -317,31 +365,43 @@ export class HerdrLivePreviewPoller {
     if (res.complete) {
       const next = extractHerdrLivePreview(ctx.engine, res.text, e.snapshot, {
         lastUserPrompt: ctx.lastUserPrompt,
+        afterToolStep: ctx.afterToolStep,
       })
       if (next) {
         e.nulls = 0
-        if (previewMatchesCommittedMessage(next.text, ctx.lastAssistantText)) {
+        if (
+          next.text &&
+          previewMatchesCommittedMessage(next.text, ctx.lastAssistantText)
+        ) {
           this.clear(address)
           return
         }
         e.snapshot = next
-        if (next.text !== e.text || e.phase !== 'streaming') {
+        const nextThinking = next.thinking ?? null
+        if (
+          next.text !== e.text ||
+          nextThinking !== e.thinking ||
+          e.phase !== 'streaming'
+        ) {
           e.text = next.text
+          e.thinking = nextThinking
           e.phase = 'streaming'
           e.baseTotalLines = ctx.totalLines
           e.baseLastMessageId = ctx.lastMessageId
           e.turn = ctx.turn
           this.opts.onPreview(
-            this.makeUpdate(address, e, next.text, 'streaming'),
+            this.makeUpdate(address, e, next.text, nextThinking, 'streaming'),
           )
         }
-      } else if (e.text !== null && ++e.nulls >= 2) {
+      } else if (hasLiveContent(e) && ++e.nulls >= 2) {
         e.snapshot = null
         e.nulls = 0
         this.emitClear(address, e)
       }
     }
-    if (!this.isStale(address, e, gen)) this.schedule(address, e, this.pollMs)
+    if (!this.isStale(address, e, gen)) {
+      this.schedule(address, e, this.pollDelayFor(ctx.engine))
+    }
   }
 
   private isStale = (address: string, e: PollEntry, gen: number) =>
@@ -359,20 +419,27 @@ export class HerdrLivePreviewPoller {
 
   private emitClear(address: string, e: PollEntry): void {
     e.text = null
+    e.thinking = null
     e.phase = null
-    this.opts.onPreview(this.makeUpdate(address, e, null, 'settling'))
+    this.opts.onPreview(this.makeUpdate(address, e, null, null, 'settling'))
   }
 
   private makeUpdate(
     terminal: string,
     e: PollEntry,
     text: string | null,
+    thinking: string | null,
     phase: HerdrLivePreviewPhase,
   ): HerdrLivePreviewUpdate {
     return {
       terminal,
       engine: e.engine,
       text,
+      ...(thinking !== null
+        ? { thinking }
+        : text === null
+          ? { thinking: null }
+          : {}),
       phase,
       baseTotalLines: e.baseTotalLines,
       baseLastMessageId: e.baseLastMessageId,
@@ -473,6 +540,8 @@ export function buildLivePreviewContext(input: {
   const { lastUserPrompt, lastAssistantText } = extractLastTurnPrompts(
     state?.messages,
   )
+  const awaitingReply = isTranscriptAwaitingReply(state)
+  const lastMsg = state?.messages.at(-1)
   return {
     address: terminal.address,
     engine,
@@ -482,10 +551,53 @@ export function buildLivePreviewContext(input: {
     turn: terminal.turn,
     watched,
     bound: binding ? binding.kind !== 'unbound' : false,
-    awaitingReply: isTranscriptAwaitingReply(state),
+    awaitingReply,
     totalLines: state?.totalLines ?? 0,
-    lastMessageId: state?.messages.at(-1)?.id ?? null,
+    lastMessageId: lastMsg?.id ?? null,
     lastUserPrompt,
     lastAssistantText,
+    afterToolStep: Boolean(awaitingReply && lastMsg?.role === 'assistant'),
   }
+}
+
+/** Wires `HerdrLivePreviewPoller` with optional `pi` observe-attach styled screen reading. */
+export function createTranscriptLivePreviewPoller(input: {
+  client: {
+    readScreen?: HerdrClient['readScreen']
+    attach?: HerdrClient['attach']
+  }
+  findTerminal: (address: string) => HerdrTerminal | undefined
+  isLocal: (machine: string | null) => boolean
+  isStopped: () => boolean
+  getContext: (address: string) => LivePreviewTerminalContext | null
+  onPreview: (update: HerdrLivePreviewUpdate) => void
+  onSettlingRefresh: (address: string) => void
+  pollIntervalMs?: number
+  styledPollIntervalMs?: number
+  localSettlingTtlMs?: number
+}): {
+  poller?: HerdrLivePreviewPoller
+  styledReader?: StyledScreenReader
+} {
+  if (typeof input.client.readScreen !== 'function') return {}
+  const styledReader =
+    typeof input.client.attach === 'function'
+      ? createStyledScreenReader({
+          attach: input.client.attach.bind(input.client),
+          findTerminal: input.findTerminal,
+          isLocal: input.isLocal,
+          isStopped: input.isStopped,
+        })
+      : undefined
+  const poller = new HerdrLivePreviewPoller({
+    readScreen: input.client.readScreen.bind(input.client),
+    readStyledScreen: styledReader?.read,
+    getContext: input.getContext,
+    onPreview: input.onPreview,
+    onSettlingRefresh: input.onSettlingRefresh,
+    pollIntervalMs: input.pollIntervalMs,
+    styledPollIntervalMs: input.styledPollIntervalMs,
+    localSettlingTtlMs: input.localSettlingTtlMs,
+  })
+  return { poller, styledReader }
 }
