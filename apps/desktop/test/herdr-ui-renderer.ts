@@ -45,6 +45,7 @@ declare global {
       rejectPendingRun(message: string): void
       emitTerminalPatch(address: string, patch: Partial<HerdrTerminal>): void
       addTerminal(terminal: HerdrTerminal): void
+      removeTerminal(address: string): void
       advanceClockMs(deltaMs: number): void
       resetClockMs(): void
       activeIntervalCount(): number
@@ -508,6 +509,15 @@ export async function verifyHerdrUi(
           currentHerdr = {
             ...currentHerdr,
             terminals: [...currentHerdr.terminals, terminal],
+          }
+          emitSnapshot()
+        },
+        removeTerminal(address: string) {
+          currentHerdr = {
+            ...currentHerdr,
+            terminals: currentHerdr.terminals.filter(
+              (t) => t.address !== address,
+            ),
           }
           emitSnapshot()
         },
@@ -1135,7 +1145,10 @@ export async function verifyHerdrUi(
       'kill',
     ])
 
-    // Escape dismisses popover and restores focus to `>_ 2` chip; outside click also dismisses cleanly.
+    // Escape dismisses popover and restores focus to `>_ 2` chip; re-clicking chip toggles closed without flicker; outside click dismisses cleanly.
+    expect(await terminalsPopover.getAttribute('data-update-blocked')).toBe(
+      'false',
+    )
     await page.keyboard.press('Escape')
     await terminalsPopover.waitFor({ state: 'hidden' })
     expect(await terminalsChip.getAttribute('aria-expanded')).toBe('false')
@@ -1146,8 +1159,57 @@ export async function verifyHerdrUi(
     ).toBe('sp-vela')
     await terminalsChip.click()
     await terminalsPopover.waitFor()
+    await terminalsChip.click()
+    await terminalsPopover.waitFor({ state: 'hidden' })
+    expect(await terminalsChip.getAttribute('aria-expanded')).toBe('false')
+    await terminalsChip.click()
+    await terminalsPopover.waitFor()
     await page.mouse.click(900, 120)
     await terminalsPopover.waitFor({ state: 'hidden' })
+
+    // Scrolling the sidebar inner container so the anchor scrolls behind the fixed Sidebar header dismisses the popover!
+    await terminalsChip.click()
+    await terminalsPopover.waitFor()
+    const scrollDismissed = await page.evaluate(() => {
+      const chip = document.querySelector<HTMLElement>(
+        '[data-terminals-chip="sp-vela"]',
+      )
+      const aside = chip?.closest<HTMLElement>('aside[aria-label="Sidebar"]')
+      let scroller = chip?.parentElement ?? null
+      while (scroller && scroller !== aside) {
+        if (/auto|scroll|overlay/.test(getComputedStyle(scroller).overflowY))
+          break
+        scroller = scroller.parentElement
+      }
+      if (!chip || !scroller || scroller === aside) return false
+      scroller.dataset.testPrevPad = scroller.style.paddingBottom
+      scroller.style.paddingBottom = '1200px'
+      const chipTop = chip.getBoundingClientRect().top
+      const scrollerTop = scroller.getBoundingClientRect().top
+      scroller.scrollTop = Math.max(0, chipTop - scrollerTop + 80)
+      scroller.dispatchEvent(new Event('scroll'))
+      return true
+    })
+    expect(scrollDismissed).toBe(true)
+    await terminalsPopover.waitFor({ state: 'hidden' })
+    expect(await terminalsChip.getAttribute('aria-expanded')).toBe('false')
+    await page.evaluate(() => {
+      const chip = document.querySelector<HTMLElement>(
+        '[data-terminals-chip="sp-vela"]',
+      )
+      const aside = chip?.closest<HTMLElement>('aside[aria-label="Sidebar"]')
+      let scroller = chip?.parentElement ?? null
+      while (scroller && scroller !== aside) {
+        if (/auto|scroll|overlay/.test(getComputedStyle(scroller).overflowY))
+          break
+        scroller = scroller.parentElement
+      }
+      if (!scroller || scroller === aside) return
+      scroller.scrollTop = 0
+      scroller.style.paddingBottom = scroller.dataset.testPrevPad ?? ''
+      delete scroller.dataset.testPrevPad
+    })
+    await settleFrames(page)
 
     // Re-open popover and click non-AI process (`t31`) -> opens clean Tier 2 TerminalPane, closes popover, highlights chip!
     await terminalsChip.click()
@@ -2311,14 +2373,41 @@ export async function verifyHerdrUi(
     await scriptsPopover.getByText('Terminals · 1', { exact: true }).waitFor()
     await page.keyboard.press('Escape')
     await scriptsPopover.waitFor({ state: 'hidden' })
+
+    // Direct space-to-space popover switch (`sp-vela` -> `scripts`) must NOT clobber panelRef after exit animation (>160ms)!
+    await terminalsChip.click()
+    await terminalsPopover.waitFor()
     await scriptsChip.click()
     await scriptsPopover.waitFor()
+    await page.waitForTimeout(220)
     await scriptsPopover.getByRole('button', { name: /ops-shell/ }).click()
     await scriptsPopover.waitFor({ state: 'hidden' })
     await page
       .locator('[data-terminal-address="t99"][data-terminal-status="attached"]')
       .waitFor()
     expect(await scriptsChip.getAttribute('data-has-active')).toBe('true')
+
+    // Context-menu `Close / Kill` from popover closes popover, opens ConfirmDialog, and restores focus to live chip on Cancel;
+    // removing the last terminal while popover is open auto-closes the popover cleanly.
+    await scriptsChip.click()
+    await scriptsPopover.waitFor()
+    await page.evaluate(() =>
+      window.__herdrUiTest?.setNextContextMenuAction('kill'),
+    )
+    await scriptsPopover
+      .getByRole('button', { name: /ops-shell/ })
+      .click({ button: 'right' })
+    await scriptsPopover.waitFor({ state: 'hidden' })
+    const killDialog = page.getByRole('dialog', { name: 'Close agent' })
+    await killDialog.waitFor()
+    await killDialog.getByRole('button', { name: 'Cancel' }).click()
+    await killDialog.waitFor({ state: 'hidden' })
+    expect(
+      await page.evaluate(() =>
+        document.activeElement?.getAttribute('data-terminals-chip'),
+      ),
+    ).toBe('folder:/fixture/scripts')
+
     await scriptsGroup
       .getByRole('button', { name: 'New agent in scripts', exact: true })
       .click()
@@ -2328,6 +2417,12 @@ export async function verifyHerdrUi(
     )
     await page.keyboard.press('Escape')
     await newAgentDlg.waitFor({ state: 'hidden' })
+
+    await scriptsChip.click()
+    await scriptsPopover.waitFor()
+    await page.evaluate(() => window.__herdrUiTest?.removeTerminal('t99'))
+    await scriptsPopover.waitFor({ state: 'hidden' })
+    expect(await page.locator('[data-terminals-popover]').count()).toBe(0)
 
     expect(pageErrors).toEqual([])
   } finally {

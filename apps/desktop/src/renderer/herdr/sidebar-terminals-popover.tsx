@@ -18,6 +18,7 @@ import { velaMotion } from '../ui/motion.ts'
 import type { HerdrSidebarItem } from './herdr-sidebar-model.ts'
 import { agentSidebarStyles as styles } from './sidebar-agents-styles.ts'
 
+const MODAL_OPEN = '[role="dialog"][data-state="open"]'
 const POPOVER_WIDTH = 252
 const EDGE_MARGIN = 12
 const clamp = (v: number, lo: number, hi: number) =>
@@ -52,6 +53,18 @@ function computePosition(anchor: HTMLElement, panelH: number) {
   return { left, top: clamp(rect.top - panelH - 6, EDGE_MARGIN, maxT) }
 }
 
+function findScrollContainer(
+  anchor: HTMLElement,
+  aside: HTMLElement | null,
+): HTMLElement | null {
+  let el = anchor.parentElement
+  while (el && el !== aside) {
+    if (/auto|scroll|overlay/.test(getComputedStyle(el).overflowY)) return el
+    el = el.parentElement
+  }
+  return aside
+}
+
 function handleArrowKey(panel: HTMLElement | null, event: KeyboardEvent) {
   const { key } = event
   if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key)) return
@@ -83,34 +96,44 @@ export function SidebarTerminalsPopover(props: {
 }) {
   const { space, current, anchorEl, onClose } = props
   const reduced = useReducedMotion() ?? false
-  const panelRef = useRef<HTMLDivElement>(null)
+  const panelRef = useRef<HTMLDivElement | null>(null)
+  const bindPanelRef = useCallback((node: HTMLDivElement | null) => {
+    if (node) panelRef.current = node
+    return () => {
+      if (panelRef.current === node) panelRef.current = null
+    }
+  }, [])
   const [pos, setPos] = useState({ left: EDGE_MARGIN, top: EDGE_MARGIN })
   const terminals = space?.terminals ?? []
   const visible = space !== null && terminals.length > 0 && anchorEl !== null
+  const spaceKey = space?.key ?? ''
   const terminalOnly = space !== null && space.items.length === 0
 
   const updatePosition = useCallback(() => {
     if (!anchorEl?.isConnected) return
-    const measured = panelRef.current?.offsetHeight ?? 0
     const est = Math.min(
       320,
-      Math.floor(window.innerHeight * 0.55),
+      window.innerHeight * 0.55,
       34 + terminals.length * 29,
     )
-    setPos(computePosition(anchorEl, measured || est))
+    setPos(computePosition(anchorEl, panelRef.current?.offsetHeight || est))
   }, [anchorEl, terminals.length])
 
   useLayoutEffect(() => {
-    if (!visible) return
-    updatePosition()
+    if (visible) updatePosition()
+  }, [visible, updatePosition])
+
+  useEffect(() => {
+    if (!visible || !spaceKey || document.querySelector(MODAL_OPEN)) return
     if (!panelRef.current?.contains(document.activeElement)) {
       panelRef.current?.focus({ preventScroll: true })
     }
-  }, [visible, updatePosition])
+  }, [visible, spaceKey])
 
   useEffect(() => {
     if (!visible || !anchorEl) return
     const aside = anchorEl.closest<HTMLElement>('aside[aria-label="Sidebar"]')
+    const scrollBox = findScrollContainer(anchorEl, aside)
     const rowToggle = terminalOnly
       ? anchorEl
           .closest('[data-space-row]')
@@ -119,50 +142,50 @@ export function SidebarTerminalsPopover(props: {
     const onPointerDown = (e: PointerEvent) => {
       const t = e.target as Node | null
       if (!t || panelRef.current?.contains(t) || anchorEl.contains(t)) return
-      if (rowToggle?.contains(t)) return
-      onClose(false)
+      if (!rowToggle?.contains(t)) onClose(false)
     }
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return
-      if (document.querySelector('[role="dialog"][data-state="open"]')) return
+      if (document.querySelector(MODAL_OPEN)) return
       e.preventDefault()
       e.stopPropagation()
       onClose(true)
     }
+    const syncOrClose = (clipEl: HTMLElement | null) => {
+      if (!anchorEl.isConnected || aside?.dataset.collapsed === 'true')
+        return onClose(false)
+      const cr = clipEl?.getBoundingClientRect()
+      const r = anchorEl.getBoundingClientRect()
+      if (cr && (r.bottom <= cr.top || r.top >= cr.bottom)) onClose(false)
+      else updatePosition()
+    }
     const onScroll = (e: Event) => {
       if (e.target instanceof Node && panelRef.current?.contains(e.target))
         return
-      const r = anchorEl.getBoundingClientRect()
-      const ar = aside?.getBoundingClientRect()
-      if (
-        !anchorEl.isConnected ||
-        aside?.dataset.collapsed === 'true' ||
-        (ar && (r.bottom < ar.top || r.top > ar.bottom))
-      ) {
-        onClose(false)
-      } else updatePosition()
+      const target = e.target instanceof HTMLElement ? e.target : null
+      syncOrClose(target?.contains(anchorEl) ? target : scrollBox)
     }
-    const observer =
-      aside && typeof MutationObserver !== 'undefined'
-        ? new MutationObserver(() => {
-            if (aside.dataset.collapsed === 'true') onClose(false)
-          })
-        : null
-    if (aside)
-      observer?.observe(aside, {
+    const onResize = () => syncOrClose(scrollBox)
+    let observer: MutationObserver | null = null
+    if (aside && typeof MutationObserver !== 'undefined') {
+      observer = new MutationObserver(() => {
+        if (aside.dataset.collapsed === 'true') onClose(false)
+      })
+      observer.observe(aside, {
         attributes: true,
         attributeFilter: ['data-collapsed'],
       })
+    }
     document.addEventListener('pointerdown', onPointerDown, true)
     document.addEventListener('keydown', onKeyDown)
     document.addEventListener('scroll', onScroll, true)
-    window.addEventListener('resize', updatePosition)
+    window.addEventListener('resize', onResize)
     return () => {
       observer?.disconnect()
       document.removeEventListener('pointerdown', onPointerDown, true)
       document.removeEventListener('keydown', onKeyDown)
       document.removeEventListener('scroll', onScroll, true)
-      window.removeEventListener('resize', updatePosition)
+      window.removeEventListener('resize', onResize)
     }
   }, [visible, anchorEl, terminalOnly, onClose, updatePosition])
 
@@ -173,19 +196,24 @@ export function SidebarTerminalsPopover(props: {
       {visible && space ? (
         <motion.div
           key={space.key}
-          ref={panelRef}
+          ref={bindPanelRef}
           role="dialog"
           aria-label={`Terminals in ${space.name}`}
           data-terminals-popover={space.spaceId}
+          data-update-blocked="false"
           tabIndex={-1}
           className={styles.popoverPanel}
-          style={{ left: pos.left, top: pos.top }}
+          style={pos}
           onKeyDown={(e) => handleArrowKey(panelRef.current, e)}
           initial={
             reduced ? { opacity: 0 } : { opacity: 0, y: -3, scale: 0.975 }
           }
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.98 }}
+          animate={{ opacity: 1, y: 0, scale: 1, pointerEvents: 'auto' }}
+          exit={{
+            opacity: 0,
+            pointerEvents: 'none',
+            ...(reduced ? {} : { scale: 0.98 }),
+          }}
           transition={
             reduced
               ? velaMotion.instant
@@ -199,48 +227,47 @@ export function SidebarTerminalsPopover(props: {
             </span>
           </div>
           <ul className={styles.popoverList}>
-            {terminals.map((item) => {
-              const addr = item.terminal.address
-              return (
-                <li key={addr}>
-                  <button
-                    type="button"
-                    className={styles.popoverRow}
-                    data-popover-terminal-row="true"
-                    data-terminal-kind={item.kind}
-                    aria-current={
-                      current === `agent:${addr}` ? 'page' : undefined
-                    }
-                    title={`${item.title} (${addr})`}
-                    onClick={() => {
-                      props.onSelectTerminal(addr)
-                      onClose(false)
-                    }}
-                    onContextMenu={(e) => {
-                      e.preventDefault()
-                      void props.onContextMenu(item, e.currentTarget)
-                    }}
-                  >
-                    <Terminal
-                      size={12}
-                      className={styles.popoverTermIcon}
-                      aria-hidden="true"
+            {terminals.map((item) => (
+              <li key={item.terminal.address}>
+                <button
+                  type="button"
+                  className={styles.popoverRow}
+                  data-popover-terminal-row="true"
+                  data-terminal-kind={item.kind}
+                  aria-current={
+                    current === `agent:${item.terminal.address}`
+                      ? 'page'
+                      : undefined
+                  }
+                  title={`${item.title} (${item.terminal.address})`}
+                  onClick={() => {
+                    props.onSelectTerminal(item.terminal.address)
+                    onClose(false)
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault()
+                    void props.onContextMenu(item, e.currentTarget)
+                  }}
+                >
+                  <Terminal
+                    size={12}
+                    className={styles.popoverTermIcon}
+                    aria-hidden="true"
+                  />
+                  <span className={styles.agentTitle}>{item.title}</span>
+                  {item.pinned && (
+                    <Pin
+                      size={10}
+                      className={styles.popoverPinIcon}
+                      aria-label="Pinned"
                     />
-                    <span className={styles.agentTitle}>{item.title}</span>
-                    {item.pinned && (
-                      <Pin
-                        size={10}
-                        className={styles.popoverPinIcon}
-                        aria-label="Pinned"
-                      />
-                    )}
-                    <span className={styles.popoverEngineTag}>
-                      {item.engineTag}
-                    </span>
-                  </button>
-                </li>
-              )
-            })}
+                  )}
+                  <span className={styles.popoverEngineTag}>
+                    {item.engineTag}
+                  </span>
+                </button>
+              </li>
+            ))}
           </ul>
         </motion.div>
       ) : null}
