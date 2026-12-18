@@ -113,27 +113,47 @@ export function HerdrModelControl({
     [state],
   )
 
-  useEffect(() => {
-    void terminal.address
-    modelPopRef.current?.hidePopover()
-    effortPopRef.current?.hidePopover()
-  }, [terminal.address])
-
-  useEffect(() => {
-    if (!effortOpen) return
-    const dismiss = () => effortPopRef.current?.hidePopover()
-    window.addEventListener('blur', dismiss)
-    return () => window.removeEventListener('blur', dismiss)
-  }, [effortOpen])
-
   const allUnsupported =
     state !== null &&
     state.capabilities.model === 'unsupported' &&
     state.capabilities.effort === 'unsupported' &&
     state.capabilities.mode === 'unsupported' &&
     !model.error
+  const showControl = model.supported && model.via !== null && !allUnsupported
+  const scopeKey = `${terminal.address}\0${model.via ?? ''}`
 
-  if (!model.supported || !model.via || allUnsupported) {
+  useEffect(() => {
+    void scopeKey
+    modelPopRef.current?.hidePopover()
+    effortPopRef.current?.hidePopover()
+    setModelOpen(false)
+    setEffortOpen(false)
+  }, [scopeKey])
+
+  useEffect(() => {
+    if (!canSwitchEffort) {
+      effortPopRef.current?.hidePopover()
+      setEffortOpen(false)
+    }
+  }, [canSwitchEffort])
+
+  useEffect(() => {
+    if (!showControl) {
+      modelPopRef.current?.hidePopover()
+      effortPopRef.current?.hidePopover()
+      setModelOpen(false)
+      setEffortOpen(false)
+    }
+  }, [showControl])
+
+  useEffect(() => {
+    if (!effortOpen || !canSwitchEffort) return
+    const dismiss = () => effortPopRef.current?.hidePopover()
+    window.addEventListener('blur', dismiss)
+    return () => window.removeEventListener('blur', dismiss)
+  }, [effortOpen, canSwitchEffort])
+
+  if (!showControl || !model.via) {
     return (
       <span className={fallbackClassName} title={fallbackLabel}>
         {fallbackLabel}
@@ -205,17 +225,19 @@ export function HerdrModelControl({
       return
     }
     if (!canSwitchModel || filteredModels.length === 0) return
-    if (targetEl?.closest('input[type="range"], [role="radiogroup"], footer')) {
-      return
-    }
+    const isSearchTarget = targetEl === searchRef.current
     const focusedIndexAttr = targetEl?.getAttribute('data-model-index')
-    const baseIndex =
-      activeIndex >= 0
-        ? activeIndex
-        : focusedIndexAttr !== null && focusedIndexAttr !== undefined
-          ? Number(focusedIndexAttr)
-          : -1
+    const focusedIndex =
+      focusedIndexAttr !== null && focusedIndexAttr !== undefined
+        ? Number(focusedIndexAttr)
+        : -1
+    const isDialogTarget = targetEl === modelPopRef.current
+    const clampedActive =
+      activeIndex >= 0 && activeIndex < filteredModels.length ? activeIndex : -1
+    const baseIndex = focusedIndex >= 0 ? focusedIndex : clampedActive
+
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (!isSearchTarget && !isDialogTarget && focusedIndex < 0) return
       event.preventDefault()
       const next =
         event.key === 'ArrowDown'
@@ -229,13 +251,10 @@ export function HerdrModelControl({
       )
       btn?.scrollIntoView({ block: 'nearest' })
       if (!hasSearch) btn?.focus({ preventScroll: true })
-    } else if (
-      event.key === 'Enter' &&
-      (targetEl === searchRef.current || baseIndex >= 0)
-    ) {
+    } else if (event.key === 'Enter' && isSearchTarget) {
       event.preventDefault()
       const picked =
-        baseIndex >= 0 ? filteredModels[baseIndex] : filteredModels[0]
+        clampedActive >= 0 ? filteredModels[clampedActive] : filteredModels[0]
       if (picked) void handleModelSelect(picked.id)
     }
   }

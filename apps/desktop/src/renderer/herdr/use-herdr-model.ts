@@ -117,9 +117,10 @@ export function useHerdrModel(
   const api = apiOverride ?? resolveDefaultModelApi()
   const via = detectHerdrModelVia(terminal)
   const hasGetApi = typeof api?.getModelControl === 'function'
-  const enabled = via !== null && hasGetApi
+  const enabled = terminal.state === 'live' && via !== null && hasGetApi
+  const scopeKey = `${terminal.address}\0${via ?? ''}`
 
-  const [trackedAddress, setTrackedAddress] = useState(terminal.address)
+  const [trackedScope, setTrackedScope] = useState(scopeKey)
   const [state, setState] = useState<HerdrModelState | null>(null)
   const [hasLoaded, setHasLoaded] = useState(false)
   const [loading, setLoading] = useState(enabled)
@@ -135,6 +136,8 @@ export function useHerdrModel(
 
   const activeAddressRef = useRef(terminal.address)
   activeAddressRef.current = terminal.address
+  const activeScopeRef = useRef(scopeKey)
+  activeScopeRef.current = scopeKey
   const turnRef = useRef(terminal.turn)
   turnRef.current = terminal.turn
   const apiRef = useRef(api)
@@ -163,9 +166,9 @@ export function useHerdrModel(
     }
   }, [])
 
-  // Reset synchronously on terminal switch so previous terminal state never flashes.
-  if (trackedAddress !== terminal.address) {
-    setTrackedAddress(terminal.address)
+  // Reset synchronously on terminal or engine transition so previous state never flashes.
+  if (trackedScope !== scopeKey) {
+    setTrackedScope(scopeKey)
     setState(null)
     setHasLoaded(false)
     setLoading(enabled)
@@ -177,27 +180,33 @@ export function useHerdrModel(
     setLastFailedChange(null)
   }
 
-  // Cancel timers and invalidate in-flight requests on terminal switch or unmount.
+  // Cancel timers and invalidate in-flight requests on terminal/engine switch or unmount.
   useEffect(() => {
-    const address = terminal.address
+    void scopeKey
     return () => {
-      void address
       fetchSeqRef.current++
       changeSeqRef.current++
       inFlightRef.current = false
       clearChangeTimers()
     }
-  }, [terminal.address, clearChangeTimers])
+  }, [scopeKey, clearChangeTimers])
 
   const fetchControl = useCallback(
-    async (address: string, force = false): Promise<HerdrModelState | null> => {
+    async (
+      address: string,
+      force = false,
+      expectedScope = activeScopeRef.current,
+    ): Promise<HerdrModelState | null> => {
       const getModelControl = apiRef.current?.getModelControl
       if (!getModelControl) return null
       const seq = ++fetchSeqRef.current
       setLoading(true)
       try {
         const next = await getModelControl(address, force)
-        if (seq !== fetchSeqRef.current || activeAddressRef.current !== address)
+        if (
+          seq !== fetchSeqRef.current ||
+          activeScopeRef.current !== expectedScope
+        )
           return null
         setState(next)
         setHasLoaded(true)
@@ -220,7 +229,10 @@ export function useHerdrModel(
         }
         return next
       } catch (cause) {
-        if (seq !== fetchSeqRef.current || activeAddressRef.current !== address)
+        if (
+          seq !== fetchSeqRef.current ||
+          activeScopeRef.current !== expectedScope
+        )
           return null
         setHasLoaded(true)
         setLoading(false)
@@ -235,18 +247,36 @@ export function useHerdrModel(
     [],
   )
 
-  // Fetch on terminal address, turn, or transcript model updates for supported engines.
+  // Fetch on terminal address, engine, turn, or transcript model updates for live supported engines.
   useEffect(() => {
     if (!enabled) {
+      fetchSeqRef.current++
+      changeSeqRef.current++
+      inFlightRef.current = false
+      clearChangeTimers()
       setState(null)
       setHasLoaded(false)
       setLoading(false)
+      setChanging(null)
+      setShowSpinner(false)
+      setPending({})
+      setConfirmed(null)
+      setError(null)
+      setLastFailedChange(null)
       return
     }
     void transcriptModel
     void terminal.turn
-    void fetchControl(terminal.address, false)
-  }, [enabled, terminal.address, terminal.turn, transcriptModel, fetchControl])
+    void fetchControl(terminal.address, false, scopeKey)
+  }, [
+    enabled,
+    terminal.address,
+    scopeKey,
+    terminal.turn,
+    transcriptModel,
+    fetchControl,
+    clearChangeTimers,
+  ])
 
   const applyChange = useCallback(
     async (
@@ -268,7 +298,7 @@ export function useHerdrModel(
       if (binding === undefined) return false
 
       const address = activeAddressRef.current
-      const turnAtStart = turnRef.current
+      const expectedScope = activeScopeRef.current
       const seq = ++changeSeqRef.current
       const targetValue = changeValueOf(change)
       inFlightRef.current = true
@@ -279,23 +309,34 @@ export function useHerdrModel(
       setPending({ [change.kind]: targetValue })
 
       clearChangeTimers()
-      spinnerTimerRef.current = setTimeout(() => {
+      const spinnerTimer = setTimeout(() => {
+        if (spinnerTimerRef.current === spinnerTimer)
+          spinnerTimerRef.current = undefined
         if (
           changeSeqRef.current === seq &&
-          activeAddressRef.current === address
+          activeScopeRef.current === expectedScope
         )
           setShowSpinner(true)
       }, SPINNER_DELAY_MS)
+      spinnerTimerRef.current = spinnerTimer
 
       const result = await new Promise<HerdrModelChangeResult>((resolve) => {
         let settled = false
+        let timeoutTimer: ReturnType<typeof setTimeout> | undefined
         const finish = (res: HerdrModelChangeResult) => {
           if (settled) return
           settled = true
-          clearChangeTimers()
+          clearTimeout(spinnerTimer)
+          if (spinnerTimerRef.current === spinnerTimer)
+            spinnerTimerRef.current = undefined
+          if (timeoutTimer !== undefined) {
+            clearTimeout(timeoutTimer)
+            if (timeoutTimerRef.current === timeoutTimer)
+              timeoutTimerRef.current = undefined
+          }
           resolve(res)
         }
-        timeoutTimerRef.current = setTimeout(() => {
+        timeoutTimer = setTimeout(() => {
           finish({
             ok: false,
             code: 'timeout',
@@ -303,6 +344,7 @@ export function useHerdrModel(
               'Model switch timed out. Try again or switch in the terminal.',
           })
         }, CHANGE_TIMEOUT_MS)
+        timeoutTimerRef.current = timeoutTimer
         applyModelChange({ terminal: address, binding, change }).then(
           finish,
           (cause) =>
@@ -314,7 +356,10 @@ export function useHerdrModel(
         )
       })
 
-      if (changeSeqRef.current !== seq || activeAddressRef.current !== address)
+      if (
+        changeSeqRef.current !== seq ||
+        activeScopeRef.current !== expectedScope
+      )
         return false
 
       inFlightRef.current = false
@@ -323,6 +368,8 @@ export function useHerdrModel(
       setPending({})
 
       if (result.ok) {
+        fetchSeqRef.current++
+        setLoading(false)
         setState(result.state)
         setHasLoaded(true)
         setConfirmed((prev) => {
@@ -335,7 +382,7 @@ export function useHerdrModel(
             delete nextValues[change.kind]
           }
           return Object.keys(nextValues).length > 0
-            ? { turn: turnAtStart, values: nextValues }
+            ? { turn: turnRef.current, values: nextValues }
             : null
         })
         setError(
@@ -348,6 +395,8 @@ export function useHerdrModel(
       }
 
       if (result.state) {
+        fetchSeqRef.current++
+        setLoading(false)
         setState(result.state)
         setConfirmed((prev) => {
           if (!prev) return null
@@ -414,7 +463,7 @@ export function useHerdrModel(
   )
 
   const activeEfforts = useMemo<readonly string[]>(() => {
-    if (activeModelChoice?.efforts && activeModelChoice.efforts.length > 0)
+    if (activeModelChoice?.efforts !== undefined)
       return activeModelChoice.efforts
     return state?.efforts ?? []
   }, [activeModelChoice, state])

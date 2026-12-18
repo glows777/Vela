@@ -178,7 +178,7 @@ test('HerdrModelControl renders read-only fallback markup for unsupported engine
   }
   expect(getCalls).toBe(0)
 
-  // Supported engine with missing API also falls back cleanly without buttons.
+  // Supported engine with missing API or finished state also falls back cleanly without buttons.
   const noApiHtml = renderToStaticMarkup(
     createElement(HerdrModelControl, {
       terminal: makeTerminal('t-claude'),
@@ -189,6 +189,18 @@ test('HerdrModelControl renders read-only fallback markup for unsupported engine
   )
   expect(noApiHtml).toContain('claude · via herdr-core')
   expect(noApiHtml).not.toContain('<button')
+
+  const finishedHtml = renderToStaticMarkup(
+    createElement(HerdrModelControl, {
+      terminal: makeTerminal('t-finished', { state: 'finished' }),
+      fallbackLabel: 'claude · via herdr-core',
+      fallbackClassName: 'engine-badge-test',
+      api: spyApi,
+    }),
+  )
+  expect(finishedHtml).toContain('claude · via herdr-core')
+  expect(finishedHtml).not.toContain('<button')
+  expect(getCalls).toBe(0)
 })
 
 test('Herdr model picker source files use only design/tokens.json CSS variables and obey ceilings', () => {
@@ -224,8 +236,12 @@ type ModelUiHarness = {
   applyCalls: HerdrModelChangeInput[]
   setNextApplyResult(result: HerdrModelChangeResult | null): void
   setDeferNextApply(defer: boolean): void
-  resolveDeferredApply(result: HerdrModelChangeResult): void
+  resolveDeferredApply(result: HerdrModelChangeResult, terminal?: string): void
+  setDeferNextGet(defer: boolean): void
+  resolveDeferredGet(state: HerdrModelState | null): void
   setStateFor(terminal: string, state: HerdrModelState | null): void
+  emitNavigate(address: string): void
+  bumpTerminalTurn(address: string): void
 }
 
 declare global {
@@ -443,6 +459,9 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
       snapshot: HerdrSnapshot
       states: Record<string, HerdrModelState | null>
     }) => {
+      const liveSnapshot = structuredClone(snapshot)
+      const snapshotListeners = new Set<(snap: HerdrSnapshot) => void>()
+      const navigateListeners = new Set<(address: string) => void>()
       const modelStates = new Map<string, HerdrModelState | null>(
         Object.entries(structuredClone(states)),
       )
@@ -450,7 +469,13 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
       const applyCalls: HerdrModelChangeInput[] = []
       let nextApplyResult: HerdrModelChangeResult | null = null
       let deferNextApply = false
-      let deferredResolve: ((res: HerdrModelChangeResult) => void) | null = null
+      const deferredApplies = new Map<
+        string,
+        (res: HerdrModelChangeResult) => void
+      >()
+      let deferNextGet = false
+      let deferredGetResolve: ((state: HerdrModelState | null) => void) | null =
+        null
 
       window.__herdrModelTest = {
         getCalls,
@@ -461,13 +486,36 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
         setDeferNextApply(defer) {
           deferNextApply = defer
         },
-        resolveDeferredApply(result) {
-          const resolve = deferredResolve
-          deferredResolve = null
+        resolveDeferredApply(result, terminal) {
+          const key =
+            terminal ?? deferredApplies.keys().next().value ?? undefined
+          if (!key) return
+          const resolve = deferredApplies.get(key)
+          deferredApplies.delete(key)
           resolve?.(structuredClone(result))
+        },
+        setDeferNextGet(defer) {
+          deferNextGet = defer
+        },
+        resolveDeferredGet(state) {
+          const resolve = deferredGetResolve
+          deferredGetResolve = null
+          resolve?.(state ? structuredClone(state) : null)
         },
         setStateFor(terminal, state) {
           modelStates.set(terminal, state ? structuredClone(state) : null)
+        },
+        emitNavigate(address) {
+          for (const listener of navigateListeners) listener(address)
+        },
+        bumpTerminalTurn(address) {
+          const found = liveSnapshot.terminals.find(
+            (t) => t.address === address,
+          )
+          if (!found) return
+          found.turn += 1
+          const copy = structuredClone(liveSnapshot)
+          for (const listener of snapshotListeners) listener(copy)
         },
       }
 
@@ -520,8 +568,11 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
       }
 
       const herdrBridge = {
-        getSnapshot: async () => structuredClone(snapshot),
-        onSnapshot: () => () => {},
+        getSnapshot: async () => structuredClone(liveSnapshot),
+        onSnapshot: (listener: (snap: HerdrSnapshot) => void) => {
+          snapshotListeners.add(listener)
+          return () => snapshotListeners.delete(listener)
+        },
         reconnect: async () => {},
         run: async () => snapshot.terminals[0]!,
         get: async (addr: string) =>
@@ -581,7 +632,10 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
           via: 'keys' as const,
         }),
         setActiveTerminal: async () => {},
-        onNavigateTerminal: () => () => {},
+        onNavigateTerminal: (listener: (address: string) => void) => {
+          navigateListeners.add(listener)
+          return () => navigateListeners.delete(listener)
+        },
         getSettings: async () => ({ suppressWhenHerdrFrontmost: true }),
         saveSettings: async (patch: {
           suppressWhenHerdrFrontmost?: boolean
@@ -601,6 +655,12 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
           refresh = false,
         ): Promise<HerdrModelState | null> => {
           getCalls.push({ terminal, refresh })
+          if (deferNextGet) {
+            deferNextGet = false
+            return new Promise<HerdrModelState | null>((resolve) => {
+              deferredGetResolve = resolve
+            })
+          }
           const found = modelStates.get(terminal) ?? null
           return found ? structuredClone(found) : null
         },
@@ -611,7 +671,7 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
           if (deferNextApply) {
             deferNextApply = false
             return new Promise<HerdrModelChangeResult>((resolve) => {
-              deferredResolve = resolve
+              deferredApplies.set(input.terminal, resolve)
             })
           }
           if (nextApplyResult) {
@@ -1047,7 +1107,7 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
     await modelDialog.waitFor({ state: 'hidden' })
     expect(await modelBtn.textContent()).toContain('Haiku 4.5')
 
-    // Narrow 800x600 layout sanity: toolbar stays within composer bounds in Light and Dark themes.
+    // Narrow 800x600 layout sanity: toolbar and open Model / Effort popovers stay within viewport bounds in Light and Dark.
     await page.setViewportSize({ width: 800, height: 600 })
     for (const theme of ['light', 'dark'] as const) {
       await page.evaluate((t) => {
@@ -1066,11 +1126,379 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
         )
       })
       expect(overflow).toBe(0)
+
+      await modelBtn.click()
+      await modelDialog.waitFor()
+      const modelBounds = await modelDialog.evaluate((el) => {
+        const r = el.getBoundingClientRect()
+        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }
+      })
+      expect(modelBounds.left).toBeGreaterThanOrEqual(0)
+      expect(modelBounds.top).toBeGreaterThanOrEqual(0)
+      expect(modelBounds.right).toBeLessThanOrEqual(800)
+      expect(modelBounds.bottom).toBeLessThanOrEqual(600)
+      await page.keyboard.press('Escape')
+      await modelDialog.waitFor({ state: 'hidden' })
+
+      await effortBtn.click()
+      await effortDialog.waitFor()
+      const effortBounds = await effortDialog.evaluate((el) => {
+        const r = el.getBoundingClientRect()
+        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }
+      })
+      expect(effortBounds.left).toBeGreaterThanOrEqual(0)
+      expect(effortBounds.top).toBeGreaterThanOrEqual(0)
+      expect(effortBounds.right).toBeLessThanOrEqual(800)
+      expect(effortBounds.bottom).toBeLessThanOrEqual(600)
+      await page.keyboard.press('Escape')
+      await effortDialog.waitFor({ state: 'hidden' })
     }
     await page.evaluate(() => {
       delete document.documentElement.dataset.theme
     })
     await page.setViewportSize({ width: 1280, height: 800 })
+
+    // 6b. Regression #1: Stale terminal A's applyChange resolving must NOT clear terminal B's active 1s spinner timer.
+    await agents.getByRole('button', { name: /Claude Agent/ }).click()
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('button[aria-label="Model"]')
+          ?.textContent?.trim() === 'Haiku 4.5',
+    )
+    await page.evaluate(() => window.__herdrModelTest?.setDeferNextApply(true))
+    await modelBtn.click()
+    await modelDialog.waitFor()
+    await modelDialog.getByRole('button', { name: /Sonnet 4\.6/ }).click()
+    // Navigate to Pi while Claude's change is pending, then start a deferred change on Pi.
+    await page.evaluate(() => window.__herdrModelTest?.emitNavigate('t-pi'))
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('button[aria-label="Model"]')
+          ?.textContent?.trim() === 'GPT-5.4',
+    )
+    await page.evaluate(() => window.__herdrModelTest?.setDeferNextApply(true))
+    await modelBtn.click()
+    await modelDialog.waitFor()
+    await modelDialog.getByRole('button', { name: /Gemini 3 Pro/ }).click()
+    // Resolve Claude's stale deferred promise AFTER Pi's timers are armed.
+    await page.evaluate(() => {
+      window.__herdrModelTest?.resolveDeferredApply(
+        { ok: false, code: 'failed', message: 'Late stale Claude error' },
+        't-claude',
+      )
+    })
+    // Pi's own 1s spinner timer must still fire cleanly!
+    await page.locator('[data-herdr-model-spinner]').waitFor({ timeout: 2_500 })
+    await page.evaluate(() => {
+      window.__herdrModelTest?.resolveDeferredApply(
+        {
+          ok: true,
+          applied: true,
+          state: {
+            terminal: 't-pi',
+            via: 'pi',
+            binding: 'bind-pi-1',
+            capabilities: {
+              model: 'live',
+              effort: 'live',
+              mode: 'unsupported',
+            },
+            models: [
+              { id: 'anthropic/claude-sonnet-4-6', label: 'Sonnet 4.6' },
+              { id: 'openai/gpt-5.4', label: 'GPT-5.4' },
+              { id: 'google/gemini-3-pro', label: 'Gemini 3 Pro' },
+            ],
+            efforts: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'],
+            modes: [],
+            current: {
+              model: 'google/gemini-3-pro',
+              effort: 'off',
+              mode: null,
+            },
+            persistsDefault: false,
+          },
+        },
+        't-pi',
+      )
+    })
+    await page.waitForFunction(
+      () =>
+        !document
+          .querySelector('button[aria-label="Model"]')
+          ?.hasAttribute('disabled'),
+    )
+    expect(await modelBtn.textContent()).toContain('Gemini 3 Pro')
+
+    // 6c. Regression #2: Older mid-switch fetchControl resolving after applyChange must NOT overwrite newer state or binding.
+    await page.evaluate(() => {
+      window.__herdrModelTest?.setStateFor('t-claude', {
+        terminal: 't-claude',
+        via: 'claude',
+        binding: 'bind-claude-2',
+        capabilities: { model: 'live', effort: 'live', mode: 'live' },
+        models: [
+          {
+            id: 'claude-sonnet-4-6',
+            label: 'Sonnet 4.6',
+            efforts: ['low', 'medium', 'high', 'max'],
+          },
+          { id: 'claude-haiku-4-5', label: 'Haiku 4.5', efforts: [] },
+        ],
+        efforts: ['low', 'medium', 'high', 'max'],
+        modes: [
+          { id: 'default', label: 'Default' },
+          { id: 'auto', label: 'Auto' },
+        ],
+        current: {
+          model: 'claude-haiku-4-5',
+          effort: 'high',
+          mode: 'auto',
+        },
+        persistsDefault: true,
+      })
+    })
+    await agents.getByRole('button', { name: /Claude Agent/ }).click()
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('button[aria-label="Model"]')
+          ?.textContent?.trim() === 'Haiku 4.5',
+    )
+    await page.evaluate(() => {
+      window.__herdrModelTest?.setDeferNextGet(true)
+      window.__herdrModelTest?.bumpTerminalTurn('t-claude')
+    })
+    await page.evaluate(() => {
+      window.__herdrModelTest?.setNextApplyResult({
+        ok: true,
+        applied: true,
+        state: {
+          terminal: 't-claude',
+          via: 'claude',
+          binding: 'bind-claude-fresh',
+          capabilities: { model: 'live', effort: 'live', mode: 'live' },
+          models: [
+            {
+              id: 'claude-sonnet-4-6',
+              label: 'Sonnet 4.6',
+              efforts: ['low', 'medium', 'high', 'max'],
+            },
+            { id: 'claude-haiku-4-5', label: 'Haiku 4.5', efforts: [] },
+          ],
+          efforts: ['low', 'medium', 'high', 'max'],
+          modes: [
+            { id: 'default', label: 'Default' },
+            { id: 'auto', label: 'Auto' },
+          ],
+          current: {
+            model: 'claude-sonnet-4-6',
+            effort: 'high',
+            mode: 'auto',
+          },
+          persistsDefault: true,
+        },
+      })
+    })
+    await modelBtn.click()
+    await modelDialog.waitFor()
+    await modelDialog.getByRole('button', { name: /Sonnet 4\.6/ }).click()
+    await modelDialog.waitFor({ state: 'hidden' })
+    expect(await modelBtn.textContent()).toContain('Sonnet 4.6')
+    // Now resolve the older pre-switch fetchControl with stale Haiku + old binding.
+    await page.evaluate(() => {
+      window.__herdrModelTest?.resolveDeferredGet({
+        terminal: 't-claude',
+        via: 'claude',
+        binding: 'bind-claude-stale',
+        capabilities: { model: 'live', effort: 'live', mode: 'live' },
+        models: [
+          {
+            id: 'claude-sonnet-4-6',
+            label: 'Sonnet 4.6',
+            efforts: ['low', 'medium', 'high', 'max'],
+          },
+          { id: 'claude-haiku-4-5', label: 'Haiku 4.5', efforts: [] },
+        ],
+        efforts: ['low', 'medium', 'high', 'max'],
+        modes: [
+          { id: 'default', label: 'Default' },
+          { id: 'auto', label: 'Auto' },
+        ],
+        current: {
+          model: 'claude-haiku-4-5',
+          effort: 'high',
+          mode: 'auto',
+        },
+        persistsDefault: true,
+      })
+    })
+    await page.waitForTimeout(50)
+    expect(await modelBtn.textContent()).toContain('Sonnet 4.6')
+
+    // 6d. Regression #5: Explicit empty `choice.efforts: []` hides Effort pill immediately during optimistic switch.
+    await page.evaluate(() => window.__herdrModelTest?.setDeferNextApply(true))
+    await modelBtn.click()
+    await modelDialog.waitFor()
+    await modelDialog.getByRole('button', { name: /Haiku 4\.5/ }).click()
+    expect(
+      await page
+        .getByRole('button', { name: 'Reasoning effort', exact: true })
+        .count(),
+    ).toBe(0)
+    // Verify the apply used the fresh binding from #2, not the discarded stale fetch.
+    expect(
+      await page.evaluate(() => window.__herdrModelTest?.applyCalls.at(-1)),
+    ).toEqual({
+      terminal: 't-claude',
+      binding: 'bind-claude-fresh',
+      change: { kind: 'model', model: 'claude-haiku-4-5' },
+    })
+    await page.evaluate(() => {
+      window.__herdrModelTest?.resolveDeferredApply(
+        {
+          ok: true,
+          applied: true,
+          state: {
+            terminal: 't-claude',
+            via: 'claude',
+            binding: 'bind-claude-fresh',
+            capabilities: { model: 'live', effort: 'live', mode: 'live' },
+            models: [
+              {
+                id: 'claude-sonnet-4-6',
+                label: 'Sonnet 4.6',
+                efforts: ['low', 'medium', 'high', 'max'],
+              },
+              { id: 'claude-haiku-4-5', label: 'Haiku 4.5', efforts: [] },
+            ],
+            efforts: ['low', 'medium', 'high', 'max'],
+            modes: [
+              { id: 'default', label: 'Default' },
+              { id: 'auto', label: 'Auto' },
+            ],
+            current: {
+              model: 'claude-haiku-4-5',
+              effort: null,
+              mode: 'auto',
+            },
+            persistsDefault: true,
+          },
+        },
+        't-claude',
+      )
+    })
+    await page.waitForFunction(
+      () =>
+        !document
+          .querySelector('button[aria-label="Model"]')
+          ?.hasAttribute('disabled'),
+    )
+    expect(
+      await page
+        .getByRole('button', { name: 'Reasoning effort', exact: true })
+        .count(),
+    ).toBe(0)
+    // Switching back to Sonnet 4.6 restores the Reasoning effort pill.
+    await modelBtn.click()
+    await modelDialog.waitFor()
+    await modelDialog.getByRole('button', { name: /Sonnet 4\.6/ }).click()
+    await modelDialog.waitFor({ state: 'hidden' })
+    await effortBtn.waitFor()
+
+    // 6e. Regression #4: Navigating away while Effort popover is open must reset effortOpen so Codex inline errors stay visible.
+    await effortBtn.click()
+    await effortDialog.waitFor()
+    await page.evaluate(() => window.__herdrModelTest?.emitNavigate('t-codex'))
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('button[aria-label="Model"]')
+          ?.textContent?.trim() === 'gpt-5.4',
+    )
+    await page.evaluate(() => {
+      window.__herdrModelTest?.setNextApplyResult({
+        ok: false,
+        code: 'draft_present',
+        message: 'Codex draft blocks mode switch.',
+      })
+    })
+    await modeBtn.click()
+    await page.getByRole('option', { name: 'Default', exact: true }).click()
+    await page.locator('[data-herdr-model-error="draft_present"]').waitFor()
+    await page
+      .getByRole('button', { name: 'Dismiss model error', exact: true })
+      .click()
+
+    // 6f. Regression #3: Enter on Tab-focused Clear filter clears search instead of switching model; Tab-focused option activates itself.
+    await agents.getByRole('button', { name: /Agy Agent/ }).click()
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('button[aria-label="Model"]')
+          ?.textContent?.trim() === 'Gemini 4 Ultra',
+    )
+    const applyBeforeClear = await page.evaluate(
+      () => window.__herdrModelTest?.applyCalls.length ?? 0,
+    )
+    await modelBtn.click()
+    await modelDialog.waitFor()
+    await search.fill('pro')
+    await search.press('ArrowDown')
+    const clearBtn = modelDialog.getByRole('button', {
+      name: 'Clear filter',
+      exact: true,
+    })
+    await clearBtn.focus()
+    await page.keyboard.press('Enter')
+    expect(await search.inputValue()).toBe('')
+    expect(await modelDialog.isVisible()).toBe(true)
+    expect(
+      await page.evaluate(
+        () => window.__herdrModelTest?.applyCalls.length ?? 0,
+      ),
+    ).toBe(applyBeforeClear)
+    // Hover option 0, then focus option 1 (Gemini 4 Pro) and press Enter -> selects Gemini 4 Pro, NOT option 0.
+    await modelDialog.locator('[data-model-index="0"]').hover()
+    const optionOne = modelDialog.locator('[data-model-index="1"]')
+    await optionOne.focus()
+    expect(await optionOne.getAttribute('data-active')).toBe('true')
+    await page.keyboard.press('Enter')
+    await modelDialog.waitFor({ state: 'hidden' })
+    expect(await modelBtn.textContent()).toContain('Gemini 4 Pro')
+
+    // Empty-catalog copy: live model list with models: [] and empty query renders "No models available."
+    await page.evaluate(() => {
+      window.__herdrModelTest?.setStateFor('t-pi', {
+        terminal: 't-pi',
+        via: 'pi',
+        binding: 'bind-pi-empty',
+        capabilities: {
+          model: 'live',
+          effort: 'unsupported',
+          mode: 'unsupported',
+        },
+        models: [],
+        efforts: [],
+        modes: [],
+        current: { model: null, effort: null, mode: null },
+      })
+    })
+    await agents.getByRole('button', { name: /Pi Agent/ }).click()
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('button[aria-label="Model"]')
+          ?.textContent?.trim() === 'pi',
+    )
+    await modelBtn.click()
+    await modelDialog.waitFor()
+    await modelDialog
+      .getByText('No models available.', { exact: true })
+      .waitFor()
+    await page.keyboard.press('Escape')
+    await modelDialog.waitFor({ state: 'hidden' })
 
     // 7. Unsupported engine (vela) & getModelControl -> null render read-only fallback without extra IPC.
     await agents.getByRole('button', { name: /Vela Agent/ }).click()

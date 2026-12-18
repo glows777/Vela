@@ -4,13 +4,17 @@
  */
 
 import { styles as engineStyles } from '../components/engine-picker-styles.ts'
+import { cn } from '../ui/cn.ts'
 
 export const pickerStyles = {
   ...engineStyles,
   root: 'inline-flex flex-wrap items-center gap-0.5 min-w-0 max-w-full',
   triggerGroup: `${engineStyles.triggerGroup} gap-0.5`,
   trigger: `${engineStyles.trigger} disabled:opacity-55`,
-  effortTrigger: `${engineStyles.thinkingTrigger} cursor-default disabled:opacity-55`,
+  effortTrigger: cn(
+    engineStyles.thinkingTrigger,
+    'cursor-default disabled:opacity-55',
+  ),
   modeWrap: 'inline-flex items-center gap-1 min-w-0',
   modeSelect:
     'h-[25px] min-h-[25px] px-2 hover:not-disabled:bg-fill-quiet hover:not-disabled:text-ink',

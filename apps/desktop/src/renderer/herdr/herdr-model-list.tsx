@@ -245,6 +245,7 @@ export function HerdrModelList({
                     disabled={disabled}
                     aria-pressed={isSelected}
                     onPointerEnter={() => onActiveIndexChange(idx)}
+                    onFocus={() => onActiveIndexChange(idx)}
                     onClick={() => onSelect(choice.id)}
                   >
                     <span className={styles.optionName}>{choice.label}</span>
@@ -276,7 +277,9 @@ export function HerdrModelList({
               })
             ) : (
               <div className={styles.empty} role="status">
-                No models match “{trimmedQuery}”.
+                {trimmedQuery
+                  ? `No models match “${trimmedQuery}”.`
+                  : 'No models available.'}
               </div>
             )}
           </div>
