@@ -6,10 +6,10 @@ import {
 } from '../src/main/herdr/ipc-dispatch.ts'
 import { SeenTracker } from '../src/main/herdr/labels.ts'
 import { CODEX_TERMINAL_HINT } from '../src/main/herdr/model-catalog.ts'
+import type { TranscriptModelMeta } from '../src/main/herdr/model-match.ts'
 import {
   type HerdrModelClient,
   HerdrModelControlService,
-  type TranscriptModelMeta,
 } from '../src/main/herdr/model-service.ts'
 import { parseClaudeTranscript } from '../src/main/herdr/parsers/claude.ts'
 import { parseCodexTranscript } from '../src/main/herdr/parsers/codex.ts'
@@ -136,10 +136,12 @@ const PI_CATALOG_STDOUT = [
 function createMockHarness(opts: {
   terminals: HerdrTerminal[]
   screens: () => string
-  meta?: () => TranscriptModelMeta | null
+  meta?: (fresh?: boolean) => TranscriptModelMeta | null
   onSend?: (terminal: string, text: string, sendOpts?: HerdrSendOptions) => void
   onKeys?: (terminal: string, keys: string[]) => void
-  onExec?: (execOpts: HerdrExecOptions) => HerdrExecResult
+  onExec?: (
+    execOpts: HerdrExecOptions,
+  ) => HerdrExecResult | Promise<HerdrExecResult>
 }) {
   const terminals = new Map(opts.terminals.map((t) => [t.address, t]))
   const sends: Array<{
@@ -198,7 +200,8 @@ function createMockHarness(opts: {
 
   const service = new HerdrModelControlService({
     client,
-    readTranscriptMeta: async () => opts.meta?.() ?? null,
+    readTranscriptMeta: async (_addr, metaOpts) =>
+      opts.meta?.(metaOpts?.fresh) ?? null,
     catalogOptions: { resolveBinary: () => null },
     pollIntervalMs: 10,
     confirmTimeoutMs: 100,
@@ -265,6 +268,25 @@ describe('Transcript parser metadata (effort & permissionMode)', () => {
     expect(res.model).toBe('flashway/claude-sonnet-5-5')
     expect(res.effort).toBe('high')
     expect(res.permissionMode).toBe('plan')
+
+    // Unquoted decimal model names are not truncated at decimal points
+    const unquoted = parseClaudeTranscript(
+      jsonl([
+        {
+          type: 'user',
+          uuid: 'u1',
+          parentUuid: null,
+          isMeta: true,
+          message: {
+            role: 'user',
+            content:
+              '<local-command-stdout>Set model to Opus 4.6. Prompt cache cleared.</local-command-stdout>',
+          },
+        },
+      ]),
+      's2',
+    )
+    expect(unquoted.model).toBe('Opus 4.6')
   })
 
   test('Codex parser extracts effort and collaboration_mode from turn_context', () => {
@@ -892,6 +914,312 @@ describe('HerdrModelControlService', () => {
     expect(getCount).toBeGreaterThanOrEqual(4)
   })
 
+  test('fails closed on readScreen errors/empty screen, closes catalog-await TOCTOU, and blocks post-dispose queued writes', async () => {
+    let screen = '────────────\n❯ \n────────────\n? for shortcuts'
+    let failReadScreen = false
+    const sends: string[] = []
+    const term = makeTerminal('t-hard')
+
+    const client: HerdrModelClient = {
+      getSnapshot: (): HerdrSnapshot => ({
+        connection: 'connected',
+        socketPath: '/tmp/herdr.sock',
+        version: '0.1.23',
+        coreName: 'local',
+        features: [],
+        terminals: [term],
+        machines: [],
+        docs: {},
+        templates: [],
+        herdrAppAvailable: false,
+      }),
+      get: async () => term,
+      readScreen: async () => {
+        if (failReadScreen) throw new Error('socket closed')
+        return { text: screen, complete: true, how: 'screen', why: null }
+      },
+      send: async (_t, text) => {
+        sends.push(text)
+        return { turn: 1, started: true, status: 'idle' }
+      },
+      keys: async () => ({ turn: 1, status: 'idle' }),
+      machineExec: async () => execOk(CLAUDE_CATALOG_STDOUT),
+    }
+
+    const service = new HerdrModelControlService({
+      client,
+      readTranscriptMeta: async () => ({
+        model: 'flashway/claude-opus-5-5',
+        effort: 'medium',
+      }),
+      catalogOptions: { resolveBinary: () => null },
+      pollIntervalMs: 5,
+      confirmTimeoutMs: 40,
+      sleep: async () => {
+        await Promise.resolve()
+      },
+    })
+
+    const binding = (await service.read('t-hard'))!.binding
+
+    // 1. Fail-closed on readScreen error
+    failReadScreen = true
+    const errRes = await service.apply({
+      terminal: 't-hard',
+      binding,
+      change: { kind: 'effort', effort: 'high' },
+    })
+    expect(errRes.ok).toBe(false)
+    if (!errRes.ok) expect(errRes.code).toBe('failed')
+
+    // 2. Fail-closed on empty screen
+    failReadScreen = false
+    screen = '   \n  '
+    const emptyRes = await service.apply({
+      terminal: 't-hard',
+      binding,
+      change: { kind: 'effort', effort: 'high' },
+    })
+    expect(emptyRes.ok).toBe(false)
+    if (!emptyRes.ok) expect(emptyRes.code).toBe('failed')
+    expect(sends).toHaveLength(0)
+
+    // 3. Stale-screen TOCTOU: user types draft WHILE catalog.get() is awaiting
+    let toctouResolve!: () => void
+    let notifyCatalogStarted!: () => void
+    const catalogStarted = new Promise<void>((resolve) => {
+      notifyCatalogStarted = resolve
+    })
+    const toctouService = new HerdrModelControlService({
+      client: {
+        ...client,
+        machineExec: async () => {
+          notifyCatalogStarted()
+          await new Promise<void>((resolve) => {
+            toctouResolve = resolve
+          })
+          return execOk(CLAUDE_CATALOG_STDOUT)
+        },
+      },
+      readTranscriptMeta: async () => ({
+        model: 'flashway/claude-opus-5-5',
+        effort: 'medium',
+      }),
+      catalogOptions: { resolveBinary: () => null },
+      pollIntervalMs: 5,
+      confirmTimeoutMs: 40,
+      sleep: async () => {
+        await Promise.resolve()
+      },
+    })
+    screen = '────────────\n❯ \n────────────\n? for shortcuts'
+    const toctouPromise = toctouService.apply({
+      terminal: 't-hard',
+      binding,
+      change: { kind: 'effort', effort: 'high' },
+    })
+    await catalogStarted
+    screen =
+      '────────────\n❯ do not overwrite me\n────────────\n? for shortcuts'
+    toctouResolve()
+    const toctouRes = await toctouPromise
+    expect(toctouRes.ok).toBe(false)
+    if (!toctouRes.ok) expect(toctouRes.code).toBe('draft_present')
+    expect(sends).toHaveLength(0)
+
+    // 3b. Pre-step shift+tab TOCTOU: user types draft between step 1 and step 2 of mode cycle
+    let modeStep = 0
+    const stepKeys: string[][] = []
+    const stepService = new HerdrModelControlService({
+      client: {
+        ...client,
+        readScreen: async () => ({
+          text:
+            modeStep === 0
+              ? '────────────\n❯ \n────────────\n? for shortcuts'
+              : '────────────\n❯ user started typing\n────────────\n⏵⏵ accept edits on (shift+tab to cycle)',
+          complete: true,
+          how: 'screen',
+          why: null,
+        }),
+        keys: async (_t, keys) => {
+          stepKeys.push(keys)
+          modeStep++
+          return { turn: 1, status: 'idle' }
+        },
+      },
+      catalogOptions: { resolveBinary: () => null },
+      pollIntervalMs: 5,
+      modeStepDelayMs: 0,
+      modeStepPollMs: 20,
+      sleep: async () => {
+        await Promise.resolve()
+      },
+    })
+    const stepRes = await stepService.apply({
+      terminal: 't-hard',
+      binding,
+      change: { kind: 'mode', mode: 'plan' },
+    })
+    expect(stepRes.ok).toBe(false)
+    if (!stepRes.ok) expect(stepRes.code).toBe('draft_present')
+    expect(stepKeys).toHaveLength(1)
+
+    // 4. Empty catalog rejects model switches instead of bypassing allowlist
+    const emptyCatService = new HerdrModelControlService({
+      client: {
+        ...client,
+        machineExec: async () => execOk(''),
+      },
+      catalogOptions: { resolveBinary: () => null },
+    })
+    screen = '────────────\n❯ \n────────────\n? for shortcuts'
+    const emptyCatRes = await emptyCatService.apply({
+      terminal: 't-hard',
+      binding,
+      change: { kind: 'model', model: 'arbitrary-model' },
+    })
+    expect(emptyCatRes.ok).toBe(false)
+    if (!emptyCatRes.ok) expect(emptyCatRes.code).toBe('unsupported')
+    expect(sends).toHaveLength(0)
+
+    // 5. Queued apply() behind an in-flight apply() must NOT write after dispose()
+    let releaseFirstPoll!: () => void
+    let firstPollArmed = false
+    const disposeService = new HerdrModelControlService({
+      client,
+      readTranscriptMeta: async () => ({
+        model: 'flashway/claude-opus-5-5',
+        effort: 'medium',
+      }),
+      catalogOptions: { resolveBinary: () => null },
+      pollIntervalMs: 5,
+      confirmTimeoutMs: 50,
+      sleep: async () => {
+        if (!firstPollArmed) {
+          firstPollArmed = true
+          await new Promise<void>((resolve) => {
+            releaseFirstPoll = resolve
+          })
+        }
+      },
+    })
+    const pFirst = disposeService.apply({
+      terminal: 't-hard',
+      binding,
+      change: { kind: 'effort', effort: 'high' },
+    })
+    const pQueued = disposeService.apply({
+      terminal: 't-hard',
+      binding,
+      change: { kind: 'effort', effort: 'low' },
+    })
+    for (let i = 0; i < 10 && !firstPollArmed; i++) {
+      await new Promise((r) => setTimeout(r, 1))
+    }
+    disposeService.dispose()
+    releaseFirstPoll()
+    const [resFirst, resQueued] = await Promise.all([pFirst, pQueued])
+    expect(resFirst.ok).toBe(false)
+    expect(resQueued.ok).toBe(false)
+    expect(sends).toEqual(['/effort high'])
+  })
+
+  test('Claude: live Set model/effort overrides stale cached transcript and cross-gateway dialog mismatch is rejected', async () => {
+    const dualGatewayCatalog = JSON.stringify({
+      type: 'control_response',
+      response: {
+        subtype: 'success',
+        request_id: 'vela-models',
+        response: {
+          models: [
+            {
+              value: 'flashway/claude-sonnet-5-5[1m]',
+              resolvedModel: 'flashway/claude-sonnet-5-5',
+              displayName: 'Claude Sonnet 5.5 · Flashway',
+              supportedEffortLevels: ['low', 'medium', 'high'],
+            },
+            {
+              value: 'bedrock/claude-sonnet-5-5[1m]',
+              resolvedModel: 'bedrock/claude-sonnet-5-5',
+              displayName: 'Claude Sonnet 5.5 · Bedrock',
+              supportedEffortLevels: ['low', 'medium', 'high'],
+            },
+            {
+              value: 'flashway/claude-opus-5-5[1m]',
+              resolvedModel: 'flashway/claude-opus-5-5',
+              displayName: 'Claude Opus 5.5 · Flashway',
+              supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+            },
+          ],
+        },
+      },
+    })
+
+    let screen = '────────────\n❯ \n────────────\n? for shortcuts'
+    const freshMetaCalls: boolean[] = []
+    let crossGatewayDialog = false
+    const { service, keyCalls } = createMockHarness({
+      terminals: [makeTerminal('t-gw')],
+      screens: () => screen,
+      meta: (fresh) => {
+        freshMetaCalls.push(Boolean(fresh))
+        return { model: 'flashway/claude-sonnet-5-5', effort: 'medium' }
+      },
+      onExec: () => execOk(dualGatewayCatalog),
+      onSend: (_t, text) => {
+        if (text === '/model flashway/claude-opus-5-5') {
+          screen =
+            'Set model to Claude Opus 5.5 · Flashway\n────────────\n❯ \n────────────\n? for shortcuts'
+        } else if (text === '/effort xhigh') {
+          screen =
+            'Set model to Claude Opus 5.5 · Flashway\nSet effort level to xhigh\n────────────\n❯ \n────────────\n? for shortcuts'
+        } else if (
+          text === '/model flashway/claude-sonnet-5-5' &&
+          crossGatewayDialog
+        ) {
+          screen = [
+            'Switch model?',
+            '❯ 1. Yes, switch to Claude Sonnet 5.5 · Bedrock',
+            '  2. No, go back',
+          ].join('\n')
+        }
+      },
+    })
+
+    const s0 = (await service.read('t-gw'))!
+    expect(s0.current.model).toBe('flashway/claude-sonnet-5-5')
+
+    const toOpus = await service.apply({
+      terminal: 't-gw',
+      binding: s0.binding,
+      change: { kind: 'model', model: 'flashway/claude-opus-5-5' },
+    })
+    expect(toOpus.ok).toBe(true)
+    expect(freshMetaCalls).toContain(true)
+
+    const afterSwitch = (await service.read('t-gw'))!
+    expect(afterSwitch.current.model).toBe('flashway/claude-opus-5-5')
+    expect(afterSwitch.efforts).toContain('xhigh')
+
+    const toXhigh = await service.apply({
+      terminal: 't-gw',
+      binding: afterSwitch.binding,
+      change: { kind: 'effort', effort: 'xhigh' },
+    })
+    expect(toXhigh.ok).toBe(true)
+
+    crossGatewayDialog = true
+    const mismatch = await service.apply({
+      terminal: 't-gw',
+      binding: afterSwitch.binding,
+      change: { kind: 'model', model: 'flashway/claude-sonnet-5-5' },
+    })
+    expect(mismatch.ok).toBe(false)
+    if (!mismatch.ok) expect(mismatch.code).toBe('failed')
+    expect(keyCalls).toEqual([{ terminal: 't-gw', keys: ['esc'] }])
+  })
+
   test('IPC dispatch validates getModelControl and applyModelChange', async () => {
     const calls: string[] = []
     const client = {
@@ -965,6 +1293,26 @@ describe('HerdrModelControlService', () => {
             terminal: 't1',
             binding: 'b1',
             change: { kind: 'effort', effort: 'high\nrm -rf /' },
+          },
+        },
+        undefined,
+        extras,
+      ),
+    ).rejects.toThrow()
+
+    // Rejects C1 8-bit CSI control character (\x9b)
+    await expect(
+      dispatchHerdrRequest(
+        client,
+        seen,
+        registry,
+        sender,
+        {
+          method: 'applyModelChange',
+          input: {
+            terminal: 't1',
+            binding: 'b1',
+            change: { kind: 'model', model: 'claude\u009b31m' },
           },
         },
         undefined,

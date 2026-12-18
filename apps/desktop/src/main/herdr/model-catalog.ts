@@ -51,7 +51,6 @@ const AGY_LABEL_EFFORT_RE =
   /^(.+?)\s*\((extra[\s-]low|none|minimal|low|medium|high|xhigh|max)\)$/i
 const PI_TABLE_HEADER_RE = /^provider\s+model\s+context\b/i
 const CLAUDE_ALIAS_VALUES = new Set(['opus', 'sonnet', 'haiku'])
-const CLAUDE_ALIAS_SUFFIX_RE = /\s*\((?:Opus|Sonnet|Haiku)\)\s*$/i
 
 const CLAUDE_INITIALIZE_STDIN = `${JSON.stringify({
   type: 'control_request',
@@ -173,8 +172,7 @@ export function parseClaudeInitializeModels(
     const isAlias =
       CLAUDE_ALIAS_VALUES.has(value.toLowerCase()) &&
       resolvedModel.length > 0 &&
-      resolvedModel.toLowerCase() !== value.toLowerCase() &&
-      CLAUDE_ALIAS_SUFFIX_RE.test(displayName)
+      resolvedModel.toLowerCase() !== value.toLowerCase()
 
     const existing = byId.get(id)
     if (!existing) {
@@ -368,6 +366,8 @@ export class HerdrModelCatalog {
   private readonly localEnv: Record<string, string | undefined>
   private readonly cache = new Map<string, CacheRecord>()
   private readonly inFlight = new Map<string, Promise<CatalogLookupResult>>()
+  private readonly keyGen = new Map<string, number>()
+  private clearGen = 0
 
   constructor(options: HerdrModelCatalogOptions) {
     this.client = options.client
@@ -400,12 +400,21 @@ export class HerdrModelCatalog {
       if (pending) return pending
     }
 
+    const nextKeyGen = (this.keyGen.get(key) ?? 0) + 1
+    this.keyGen.set(key, nextKeyGen)
+    const startClearGen = this.clearGen
+
     const promise = this.probe(machine, via).then((result) => {
-      const ttl =
-        result.models.length > 0 && !result.error
-          ? this.successTtlMs
-          : this.missTtlMs
-      this.cache.set(key, { result, expiresAtMs: this.now() + ttl })
+      if (
+        this.clearGen === startClearGen &&
+        this.keyGen.get(key) === nextKeyGen
+      ) {
+        const ttl =
+          result.models.length > 0 && !result.error
+            ? this.successTtlMs
+            : this.missTtlMs
+        this.cache.set(key, { result, expiresAtMs: this.now() + ttl })
+      }
       return result
     })
 
@@ -419,6 +428,8 @@ export class HerdrModelCatalog {
   }
 
   clear(): void {
+    this.clearGen++
+    this.keyGen.clear()
     this.cache.clear()
     this.inFlight.clear()
   }

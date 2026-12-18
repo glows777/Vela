@@ -161,6 +161,16 @@ export function resolveClaudeModelId(
   return trimmed
 }
 
+function gatewayTagOfLabel(label: string): string | null {
+  const parts = label.split('·').map((p) => p.trim().toLowerCase())
+  return parts.length >= 2 && parts[1] ? parts[1] : null
+}
+
+function providerPrefixOfId(id: string): string | null {
+  const slash = id.indexOf('/')
+  return slash > 0 ? id.slice(0, slash).toLowerCase() : null
+}
+
 export function matchesClaudeTarget(
   candidate: string | null | undefined,
   targetId: string,
@@ -169,35 +179,82 @@ export function matchesClaudeTarget(
 ): boolean {
   const trimmed = candidate?.trim()
   if (!trimmed) return false
-  const resolved = resolveClaudeModelId(trimmed, models)
-  if (resolved && normalizeClaudeId(resolved) === normalizeClaudeId(targetId)) {
-    return true
-  }
-  const low = trimmed.toLowerCase()
+
   const targetNorm = normalizeClaudeId(targetId)
+  const resolved = resolveClaudeModelId(trimmed, models)
+  if (resolved) {
+    if (normalizeClaudeId(resolved) === targetNorm) return true
+    if (
+      models.some(
+        (m) => normalizeClaudeId(m.id) === normalizeClaudeId(resolved),
+      )
+    ) {
+      return false
+    }
+  }
+
+  const low = trimmed.toLowerCase()
+  const targetPrefix = providerPrefixOfId(targetNorm)
+  const candPrefix = providerPrefixOfId(normalizeClaudeId(trimmed))
+  if (candPrefix && targetPrefix && candPrefix !== targetPrefix) return false
+
+  const targetGateway = targetChoice
+    ? gatewayTagOfLabel(targetChoice.label)
+    : null
+  const candGateway = gatewayTagOfLabel(trimmed)
+  if (candGateway && targetGateway && candGateway !== targetGateway) {
+    return false
+  }
+
   if (low === targetNorm || low.includes(targetNorm)) return true
-  const shortId = targetNorm.includes('/')
-    ? targetNorm.slice(targetNorm.lastIndexOf('/') + 1)
-    : targetNorm
-  if (shortId && low.includes(shortId)) return true
   if (targetChoice) {
     const labelLow = targetChoice.label.toLowerCase()
     if (low === labelLow || low.startsWith(labelLow)) return true
-    const primaryLabel = labelLow.split('·')[0]!.trim()
+  }
+
+  // Fallback shortId / primaryLabel / family-version matching ONLY when unambiguous across catalog gateways.
+  const shortId = targetNorm.includes('/')
+    ? targetNorm.slice(targetNorm.lastIndexOf('/') + 1)
+    : targetNorm
+  if (shortId && low.includes(shortId)) {
+    const sameShortCount = models.filter((m) => {
+      const mNorm = normalizeClaudeId(m.id)
+      const mShort = mNorm.includes('/')
+        ? mNorm.slice(mNorm.lastIndexOf('/') + 1)
+        : mNorm
+      return mShort === shortId
+    }).length
+    if (sameShortCount <= 1) return true
+  }
+
+  if (targetChoice) {
+    const primaryLabel = targetChoice.label.toLowerCase().split('·')[0]!.trim()
     if (
       primaryLabel &&
       (low === primaryLabel ||
         low.startsWith(`${primaryLabel} `) ||
         low.startsWith(`${primaryLabel}·`))
     ) {
-      return true
+      const samePrimaryCount = models.filter(
+        (m) => m.label.toLowerCase().split('·')[0]!.trim() === primaryLabel,
+      ).length
+      if (samePrimaryCount <= 1) return true
     }
   }
+
   const targetFam =
     extractAnthropicFamilyVersion(targetId) ??
     (targetChoice ? extractAnthropicFamilyVersion(targetChoice.label) : null)
   const candFam = extractAnthropicFamilyVersion(trimmed)
-  return Boolean(targetFam && candFam && targetFam === candFam)
+  if (targetFam && candFam && targetFam === candFam) {
+    const sameFamCount = models.filter(
+      (m) =>
+        extractAnthropicFamilyVersion(m.id) === targetFam ||
+        extractAnthropicFamilyVersion(m.label) === targetFam,
+    ).length
+    return sameFamCount <= 1
+  }
+  return false
 }
 
 export function resolveAgyFromLabel(
@@ -289,10 +346,10 @@ export function assembleHerdrModelState(input: {
 
   if (via === 'claude') {
     currentModel =
-      resolveClaudeModelId(meta?.model, models) ??
       resolveClaudeModelId(parsed.setModelText, models) ??
+      resolveClaudeModelId(meta?.model, models) ??
       resolveClaudeModelId(parsed.modelLabel, models)
-    currentEffort = meta?.effort ?? parsed.setEffortText ?? parsed.effort
+    currentEffort = parsed.setEffortText ?? meta?.effort ?? parsed.effort
     currentMode = parsed.mode ?? meta?.permissionMode ?? null
   } else if (via === 'agy') {
     const fromLabel = resolveAgyFromLabel(parsed.modelLabel, models)
@@ -394,10 +451,13 @@ export function validateChangeTarget(
     }
     return null
   }
-  if (
-    state.models.length > 0 &&
-    !state.models.some((m) => m.id === change.model)
-  ) {
+  if (state.models.length === 0) {
+    return {
+      code: 'unsupported',
+      message: `No models are available in the ${via} catalog.`,
+    }
+  }
+  if (!state.models.some((m) => m.id === change.model)) {
     return {
       code: 'unsupported',
       message: `Model "${change.model}" is not in the ${via} catalog.`,

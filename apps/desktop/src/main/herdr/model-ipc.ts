@@ -15,10 +15,10 @@ const MAX_BINDING_LENGTH = 256
 const MAX_MODEL_LENGTH = 256
 const MAX_TOKEN_LENGTH = 64
 
-// biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0 controls in identifiers
-const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
-// biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0 controls and whitespace in model/effort/mode tokens
-const UNSAFE_TOKEN_RE = /[\s\x00-\x1f\x7f]/
+// biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0/C1 controls in identifiers
+const CONTROL_CHARS_RE = /[\x00-\x1f\x7f-\x9f]/
+// biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0/C1 controls and whitespace in model/effort/mode tokens
+const UNSAFE_TOKEN_RE = /[\s\x00-\x1f\x7f-\x9f]/
 
 export type HerdrModelServiceLike = {
   read(terminal: string, refresh?: boolean): Promise<HerdrModelState | null>

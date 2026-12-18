@@ -2,12 +2,15 @@ import { describe, expect, test } from 'bun:test'
 import {
   countClaudeSetEffortLines,
   countClaudeSetModelLines,
-  detectOpenModal,
-  detectPiModelSelector,
-  hasComposerDraft,
-  parseClaudeSwitchConfirmDialog,
   parseModelScreen,
 } from '../src/main/herdr/model-screen.ts'
+import {
+  detectOpenModal,
+  detectPiModelSelector,
+  hasComposerAnchor,
+  hasComposerDraft,
+  parseClaudeSwitchConfirmDialog,
+} from '../src/main/herdr/model-screen-safety.ts'
 
 describe('parseModelScreen', () => {
   test('parses Claude modes, Set model/effort confirmations, and start banner', () => {
@@ -64,6 +67,60 @@ describe('parseModelScreen', () => {
       parseModelScreen('claude', '──────────\n❯\n──────────\n? for shortcuts')
         .mode,
     ).toBe('default')
+
+    // Unquoted Claude Set model preserves decimals (4.6, 5.5) while trimming trailing sentence punctuation
+    expect(
+      parseModelScreen(
+        'claude',
+        'Set model to Opus 4.6\n──────────\n❯ \n──────────\n? for shortcuts',
+      ).setModelText,
+    ).toBe('Opus 4.6')
+    expect(
+      parseModelScreen(
+        'claude',
+        'Set model to Claude Sonnet 5.5 · Flashway. Cache reset.\n──────────\n❯ \n──────────\n? for shortcuts',
+      ).setModelText,
+    ).toBe('Claude Sonnet 5.5 · Flashway')
+    expect(
+      parseModelScreen(
+        'claude',
+        'Set model to default (claude-opus-4.6).\n──────────\n❯ \n──────────\n? for shortcuts',
+      ).setModelText,
+    ).toBe('claude-opus-4.6')
+  })
+
+  test('anchors footer mode parsing below composer so prose mentioning plan mode never pollutes mode', () => {
+    const claudeProse = [
+      'Assistant: Next we should enable plan mode on this branch.',
+      'We can also try accept edits on the docs.',
+      '────────────────────────────────────',
+      '❯ ',
+      '────────────────────────────────────',
+      '? for shortcuts',
+    ].join('\n')
+    expect(parseModelScreen('claude', claudeProse).mode).toBe('default')
+
+    const agyProse = [
+      'Assistant: Remember to test plan mode before merging.',
+      '────────────────────────────────────',
+      '> ',
+      '────────────────────────────────────',
+      '~/repo (main)     Gemini 4 Neon · Extra Low',
+    ].join('\n')
+    expect(parseModelScreen('agy', agyProse)).toEqual({
+      model: null,
+      modelLabel: 'Gemini 4 Neon',
+      effort: 'extra-low',
+      mode: 'default',
+    })
+
+    const codexProse = [
+      'Assistant: Let us stay out of plan mode for now.',
+      '› ',
+      '  GPT-5.4 high · 95% left',
+      '  ? for shortcuts',
+    ].join('\n')
+    expect(parseModelScreen('codex', codexProse).mode).toBe('default')
   })
 
   test('parses Agy footer stripping tasks/usage suffixes and handles 2-part, 3-part, and standalone rows', () => {
@@ -263,15 +320,98 @@ describe('hasComposerDraft & detectOpenModal', () => {
     const ynConfirm = 'Overwrite existing file? [y/N]'
     expect(detectOpenModal('agy', ynConfirm)).toBe(true)
   })
+
+  test('detects drafts with dim right borders, trailing ghost text, and >14-line multiline input; fails closed without anchor', () => {
+    // Boxed Agy draft with dim right border must NOT be mistaken for dim placeholder
+    const boxedAgyDraft = [
+      '╭────────────────────────────────────────╮',
+      '\x1b[90m│\x1b[0m > deploy prod now   \x1b[90m│\x1b[0m',
+      '╰────────────────────────────────────────╯',
+      '~/repo     Gemini 4 Neon · high',
+    ].join('\n')
+    expect(hasComposerDraft('agy', boxedAgyDraft)).toBe(true)
+
+    // Boxed Agy genuine dim placeholder IS allowed
+    const boxedAgyPlaceholder = [
+      '╭────────────────────────────────────────╮',
+      '\x1b[90m│\x1b[0m > \x1b[90mAsk anything\x1b[0m \x1b[90m│\x1b[0m',
+      '╰────────────────────────────────────────╯',
+      '~/repo     Gemini 4 Neon · high',
+    ].join('\n')
+    expect(hasComposerDraft('agy', boxedAgyPlaceholder)).toBe(false)
+
+    // Non-dim user text followed by dim ghost completion is a real draft
+    const ghostAfterDraft = [
+      '────────────────────────────────────',
+      '❯ fix bug\x1b[2m in auth.ts\x1b[0m',
+      '────────────────────────────────────',
+      '? for shortcuts',
+    ].join('\n')
+    expect(hasComposerDraft('claude', ghostAfterDraft)).toBe(true)
+
+    // Multiline drafts taller than 14 lines (Claude) and 12 lines (Pi) are detected across full viewport
+    const longClaudeDraft = [
+      '────────────────────────────────────',
+      '❯ line 1',
+      ...Array.from({ length: 18 }, (_, i) => `line ${i + 2}`),
+      '────────────────────────────────────',
+      '? for shortcuts',
+    ].join('\n')
+    expect(hasComposerDraft('claude', longClaudeDraft)).toBe(true)
+
+    const longPiDraft = [
+      '────────────────────────────────────',
+      ...Array.from({ length: 18 }, (_, i) => `draft row ${i + 1}`),
+      '────────────────────────────────────',
+      '~/repo (main)',
+      '0.0%/262k (magpie) codex/gpt-6.3-astra • high',
+    ].join('\n')
+    expect(hasComposerDraft('pi', longPiDraft)).toBe(true)
+
+    // Missing composer anchor fails closed
+    expect(hasComposerAnchor('claude', '')).toBe(false)
+    expect(hasComposerAnchor('claude', 'Just some arbitrary log output')).toBe(
+      false,
+    )
+    expect(
+      hasComposerAnchor(
+        'pi',
+        'overflowed text line 1\noverflowed text line 2\n────────────────────\n0.0%/262k (magpie) codex/gpt-6.3-astra • high',
+      ),
+    ).toBe(false)
+  })
+
+  test('ignores modal/selector keywords in chat prose above an intact idle composer', () => {
+    const claudeChat = [
+      'Assistant: Use /model to select model or answer Switch model? when prompted.',
+      '────────────────────────────────────',
+      '❯ ',
+      '────────────────────────────────────',
+      '? for shortcuts',
+    ].join('\n')
+    expect(detectOpenModal('claude', claudeChat)).toBe(false)
+
+    const piChat = [
+      'Assistant: You can open Select model with ↑↓ navigate to pick one.',
+      '────────────────────────────────────',
+      '',
+      '────────────────────────────────────',
+      '~/repo (main)',
+      '0.0%/262k (magpie) codex/gpt-6.3-astra • high',
+    ].join('\n')
+    expect(detectPiModelSelector(piChat)).toBe(false)
+    expect(detectOpenModal('pi', piChat)).toBe(false)
+  })
 })
 
 describe('parseClaudeSwitchConfirmDialog & detectPiModelSelector', () => {
-  test('parses Claude Switch model? confirmation dialog with cursor position', () => {
+  test('parses bottom-anchored Claude Switch model? dialog and rejects unanchored or cursorless matches', () => {
     const yesDefault = [
       'Switch model?',
       'Switching models will invalidate the prompt cache.',
       '❯ 1. Yes, switch to Claude Sonnet 5.5 · Flashway',
       '  2. No, go back',
+      'Enter to confirm · Esc to cancel',
     ].join('\n')
     expect(parseClaudeSwitchConfirmDialog(yesDefault)).toEqual({
       confirmLabel: 'Claude Sonnet 5.5 · Flashway',
@@ -289,6 +429,26 @@ describe('parseClaudeSwitchConfirmDialog & detectPiModelSelector', () => {
       yesSelected: false,
       noSelected: true,
     })
+
+    // Cursorless dialog MUST return null (never guess Enter)
+    const noCursor = [
+      'Switch model?',
+      '  1. Yes, switch to Opus 4.6',
+      '  2. No, go back',
+    ].join('\n')
+    expect(parseClaudeSwitchConfirmDialog(noCursor)).toBeNull()
+
+    // Scrollback Switch model? above an unrelated active tool approval prompt MUST return null
+    const scrollbackAboveApproval = [
+      'Switch model?',
+      '❯ 1. Yes, switch to Claude Sonnet 5.5 · Flashway',
+      '  2. No, go back',
+      '',
+      'Allow running rm -rf build?',
+      '❯ 1. Yes',
+      '  2. No',
+    ].join('\n')
+    expect(parseClaudeSwitchConfirmDialog(scrollbackAboveApproval)).toBeNull()
 
     expect(
       parseClaudeSwitchConfirmDialog('Allow bash?\n1. Yes\n2. No'),

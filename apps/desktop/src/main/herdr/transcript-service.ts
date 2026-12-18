@@ -154,13 +154,14 @@ export class HerdrTranscriptService {
   async getTranscript(
     address: string,
     watch = false,
+    fresh = false,
   ): Promise<HerdrTranscriptState<Message>> {
     let expectedWatchGen: number | undefined
     if (watch && !this.disposed) {
       this.desiredWatched.add(address)
       expectedWatchGen = this.bumpWatchGen(address)
     }
-    if (!this.disposed) {
+    if (!this.disposed && !fresh) {
       const terminal = this.findTerminal(address)
       const cached = this.cache.get(address)
       if (

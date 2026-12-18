@@ -93,8 +93,12 @@ export function setupHerdrIpc(
   })
   const modelControlService = new HerdrModelControlService({
     client,
-    readTranscriptMeta: async (address) => {
-      const state = await transcriptService.getTranscript(address, false)
+    readTranscriptMeta: async (address, opts) => {
+      const state = await transcriptService.getTranscript(
+        address,
+        false,
+        opts?.fresh ?? false,
+      )
       return {
         model: state.model,
         effort: state.effort,

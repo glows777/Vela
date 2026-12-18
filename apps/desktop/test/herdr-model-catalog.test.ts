@@ -129,7 +129,7 @@ describe('parseClaudeInitializeModels', () => {
     ])
   })
 
-  test('prefers canonical entry even if alias appears first and handles supportsEffort: false', () => {
+  test('prefers canonical entry even if bare alias without suffix appears first and handles supportsEffort: false', () => {
     const stdout = JSON.stringify({
       type: 'control_response',
       response: {
@@ -140,7 +140,7 @@ describe('parseClaudeInitializeModels', () => {
             {
               value: 'opus',
               resolvedModel: 'flashway/claude-opus-5-5',
-              displayName: 'Claude Opus 5.5 · Flashway (Opus)',
+              displayName: 'Opus',
               supportedEffortLevels: ['low', 'high'],
             },
             {
@@ -352,5 +352,55 @@ describe('HerdrModelCatalog', () => {
     const recovered = await catalog.get(null, 'agy')
     expect(recovered.models).toHaveLength(1)
     expect(calls).toHaveLength(4)
+  })
+
+  test('ignores stale slow probe completions after newer refresh or clear()', async () => {
+    const resolvers: Array<(res: HerdrExecResult) => void> = []
+    const catalog = new HerdrModelCatalog({
+      client: {
+        machineExec: () =>
+          new Promise<HerdrExecResult>((resolve) => {
+            resolvers.push(resolve)
+          }),
+      },
+      resolveBinary: () => null,
+    })
+
+    // Start slow probe #1, then trigger refresh #2 which resolves first
+    const slowP1 = catalog.get(null, 'agy')
+    const fastP2 = catalog.get(null, 'agy', true)
+    expect(resolvers).toHaveLength(2)
+
+    resolvers[1]!(
+      makeExecResult({ stdout: 'fresh-model-high\tFresh Model (High)\n' }),
+    )
+    expect((await fastP2).models[0]?.id).toBe('fresh-model')
+
+    // Now resolve slow probe #1 with stale data; cache must retain fresh-model
+    resolvers[0]!(
+      makeExecResult({ stdout: 'stale-model-low\tStale Model (Low)\n' }),
+    )
+    await slowP1
+    expect((await catalog.get(null, 'agy')).models[0]?.id).toBe('fresh-model')
+
+    // Start probe #3, call clear(), then resolve #3; cache must stay empty (not repopulated)
+    const p3 = catalog.get(null, 'pi')
+    catalog.clear()
+    resolvers[2]!(
+      makeExecResult({
+        stdout:
+          'provider model context max-out thinking images\nmagpie x 100K 10K yes yes\n',
+      }),
+    )
+    await p3
+    const p4 = catalog.get(null, 'pi')
+    expect(resolvers).toHaveLength(4)
+    resolvers[3]!(
+      makeExecResult({
+        stdout:
+          'provider model context max-out thinking images\nmagpie y 100K 10K yes yes\n',
+      }),
+    )
+    expect((await p4).models[0]?.id).toBe('magpie/y')
   })
 })
