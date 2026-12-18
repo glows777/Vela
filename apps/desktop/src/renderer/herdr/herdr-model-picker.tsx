@@ -408,7 +408,9 @@ export function HerdrModelControl({
             })
           }}
           onToggle={(event) => {
-            setModelOpen(event.newState === 'open')
+            const opened = event.newState === 'open'
+            setModelOpen(opened)
+            if (opened) model.refresh()
           }}
         >
           {modelOpen && model.error ? (
@@ -537,7 +539,9 @@ export function HerdrModelControl({
             aria-label="Reasoning effort"
             className={`${styles.popover} ${styles.above} ${styles.quick}`}
             onToggle={(event) => {
-              setEffortOpen(event.newState === 'open')
+              const opened = event.newState === 'open'
+              setEffortOpen(opened)
+              if (opened) model.refresh()
             }}
           >
             {effortOpen && model.error ? (

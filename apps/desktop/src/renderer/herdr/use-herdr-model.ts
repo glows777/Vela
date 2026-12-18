@@ -29,6 +29,7 @@ export type HerdrModelApi = Pick<
 
 const SPINNER_DELAY_MS = 1000
 const CHANGE_TIMEOUT_MS = 15_000
+const BOOT_PAINT_RETRY_MS = 800
 
 const SUPPORTED_VIAS = new Set<HerdrModelVia>(['claude', 'agy', 'pi', 'codex'])
 
@@ -161,12 +162,23 @@ export function useHerdrModel(
   const fetchSeqRef = useRef(0)
   const changeSeqRef = useRef(0)
   const inFlightRef = useRef(false)
+  const bootRetriedKeyRef = useRef<string | null>(null)
   const spinnerTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   )
   const timeoutTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   )
+  const bootRetryTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  )
+
+  const clearBootRetryTimer = useCallback(() => {
+    if (bootRetryTimerRef.current !== undefined) {
+      clearTimeout(bootRetryTimerRef.current)
+      bootRetryTimerRef.current = undefined
+    }
+  }, [])
 
   const clearChangeTimers = useCallback(() => {
     if (spinnerTimerRef.current !== undefined) {
@@ -200,9 +212,11 @@ export function useHerdrModel(
       fetchSeqRef.current++
       changeSeqRef.current++
       inFlightRef.current = false
+      bootRetriedKeyRef.current = null
       clearChangeTimers()
+      clearBootRetryTimer()
     }
-  }, [scopeKey, clearChangeTimers])
+  }, [scopeKey, clearChangeTimers, clearBootRetryTimer])
 
   const fetchControl = useCallback(
     async (
@@ -260,13 +274,18 @@ export function useHerdrModel(
     [],
   )
 
-  // Fetch on terminal address, engine, turn, or transcript model updates for live supported engines.
+  const statusState = terminal.status?.state ?? null
+  const foregroundPid = terminal.foreground?.pid ?? null
+
+  // Fetch on terminal address, engine, boot/idle state, foreground PID, turn, or transcript updates.
   useEffect(() => {
     if (!enabled) {
       fetchSeqRef.current++
       changeSeqRef.current++
       inFlightRef.current = false
+      bootRetriedKeyRef.current = null
       clearChangeTimers()
+      clearBootRetryTimer()
       setState(null)
       setHasLoaded(false)
       setLoading(false)
@@ -278,21 +297,66 @@ export function useHerdrModel(
       setLastFailedChange(null)
       return
     }
+    if (inFlightRef.current) return
     void transcriptModel
     void transcriptEffort
     void transcriptMode
     void terminal.turn
+    void statusState
+    void foregroundPid
     void fetchControl(terminal.address, false, scopeKey)
   }, [
     enabled,
     terminal.address,
     scopeKey,
     terminal.turn,
+    statusState,
+    foregroundPid,
     transcriptModel,
     transcriptEffort,
     transcriptMode,
     fetchControl,
     clearChangeTimers,
+    clearBootRetryTimer,
+  ])
+
+  // Single bounded retry per (scope, statusState) when a blank launch (turn 0) hasn't painted its model banner yet.
+  useEffect(() => {
+    clearBootRetryTimer()
+    const retryKey = `${scopeKey}\0${statusState ?? 'none'}`
+    if (
+      !enabled ||
+      loading ||
+      changing !== null ||
+      terminal.turn !== 0 ||
+      !state ||
+      state.models.length === 0 ||
+      state.current.model !== null ||
+      bootRetriedKeyRef.current === retryKey
+    ) {
+      return
+    }
+    const address = terminal.address
+    const expectedScope = scopeKey
+    bootRetryTimerRef.current = setTimeout(() => {
+      bootRetryTimerRef.current = undefined
+      if (inFlightRef.current || activeScopeRef.current !== expectedScope)
+        return
+      bootRetriedKeyRef.current = retryKey
+      void fetchControl(address, false, expectedScope)
+    }, BOOT_PAINT_RETRY_MS)
+    return clearBootRetryTimer
+  }, [
+    enabled,
+    loading,
+    changing,
+    terminal.address,
+    terminal.turn,
+    statusState,
+    scopeKey,
+    state,
+    fetchControl,
+    clearBootRetryTimer,
   ])
 
   const applyChange = useCallback(
@@ -455,6 +519,11 @@ export function useHerdrModel(
     setLastFailedChange(null)
   }, [])
 
+  const refresh = useCallback(() => {
+    if (!enabled || inFlightRef.current) return
+    void fetchControl(activeAddressRef.current, false, activeScopeRef.current)
+  }, [enabled, fetchControl])
+
   const current = useMemo<HerdrModelState['current']>(
     () => ({
       model:
@@ -504,6 +573,7 @@ export function useHerdrModel(
     lastFailedKind: lastFailedChange?.kind ?? null,
     applyChange,
     retry,
+    refresh,
     dismissError,
   }
 }

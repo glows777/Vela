@@ -242,6 +242,7 @@ type ModelUiHarness = {
   setStateFor(terminal: string, state: HerdrModelState | null): void
   emitNavigate(address: string): void
   bumpTerminalTurn(address: string): void
+  patchTerminal(address: string, patch: Partial<HerdrTerminal>): void
 }
 
 declare global {
@@ -381,6 +382,28 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
       current: { model: 'gemini-4-neon', effort: 'medium', mode: null },
       persistsDefault: true,
     },
+    't-boot': {
+      terminal: 't-boot',
+      via: 'claude',
+      binding: 'bind-boot-0',
+      capabilities: cap('live', 'live', 'live'),
+      models: [
+        {
+          id: 'claude-sonnet-4-6',
+          label: 'Claude Sonnet 4.6',
+          efforts: ['low', 'medium', 'high', 'max'],
+        },
+        {
+          id: 'claude-opus-4-6',
+          label: 'Claude Opus 4.6',
+          efforts: ['low', 'medium', 'high', 'max'],
+        },
+      ],
+      efforts: ['low', 'medium', 'high', 'max'],
+      modes: claudeModes,
+      current: { model: null, effort: null, mode: 'default' },
+      persistsDefault: true,
+    },
     't-null': null,
   }
 
@@ -426,6 +449,15 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
       argv: ['agy'],
       status: { state: 'idle', app: 'agy' },
       created_ms: now - 12_000,
+    }),
+    makeTerminal('t-boot', {
+      title: 'Booting Claude',
+      engine: 'claude',
+      argv: ['claude'],
+      turn: 0,
+      status: null,
+      foreground: null,
+      created_ms: now - 11_000,
     }),
     makeTerminal('t-null', {
       title: 'Unbound Claude',
@@ -536,6 +568,15 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
           const copy = structuredClone(liveSnapshot)
           for (const listener of snapshotListeners) listener(copy)
         },
+        patchTerminal(address, patch) {
+          const found = liveSnapshot.terminals.find(
+            (t) => t.address === address,
+          )
+          if (!found) return
+          Object.assign(found, structuredClone(patch))
+          const copy = structuredClone(liveSnapshot)
+          for (const listener of snapshotListeners) listener(copy)
+        },
       }
 
       const makeTranscript = (addr: string): HerdrTranscriptState<unknown> => {
@@ -572,7 +613,7 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
             source: 'pid',
           },
           messages:
-            addr === 't-empty'
+            addr === 't-empty' || addr === 't-boot'
               ? []
               : [
                   {
@@ -585,7 +626,7 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
                 ],
           model: modelStates.get(addr)?.current.model ?? undefined,
           hasEarlier: false,
-          totalLines: addr === 't-empty' ? 0 : 1,
+          totalLines: addr === 't-empty' || addr === 't-boot' ? 0 : 1,
         }
       }
 
@@ -1288,6 +1329,8 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
           .querySelector('button[aria-label="Model"]')
           ?.textContent?.trim() === 'Haiku 4.5',
     )
+    await modelBtn.click()
+    await modelDialog.waitFor()
     await page.evaluate(() => {
       window.__herdrModelTest?.setDeferNextGet(true)
       window.__herdrModelTest?.bumpTerminalTurn('t-claude')
@@ -1323,8 +1366,6 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
         },
       })
     })
-    await modelBtn.click()
-    await modelDialog.waitFor()
     await modelDialog.getByRole('button', { name: /Sonnet 4\.6/ }).click()
     await modelDialog.waitFor({ state: 'hidden' })
     expect(await modelBtn.textContent()).toContain('Sonnet 4.6')
@@ -1539,6 +1580,110 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
       .click()
     await modelDialog.waitFor({ state: 'hidden' })
     expect(await modelBtn.textContent()).toContain('Gemini 4 Pro')
+
+    // 7b. Blank-launch boot-race regression (J1b): HerdrEmptyStage booting status null -> idle + foreground.pid syncs automatically,
+    // and opening the popover refreshes manual terminal switches without flashing.
+    await agents.getByRole('button', { name: /Booting Claude/ }).click()
+    await page.locator('[data-herdr-empty-stage="true"]').waitFor()
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('button[aria-label="Model"]')
+          ?.textContent?.trim() === 'Claude',
+    )
+    expect(await effortBtn.textContent()).toContain('Effort')
+    await page.evaluate(() => {
+      window.__herdrModelTest?.setStateFor('t-boot', {
+        terminal: 't-boot',
+        via: 'claude',
+        binding: 'bind-boot-ready',
+        capabilities: { model: 'live', effort: 'live', mode: 'live' },
+        models: [
+          {
+            id: 'claude-sonnet-4-6',
+            label: 'Claude Sonnet 4.6',
+            efforts: ['low', 'medium', 'high', 'max'],
+          },
+          {
+            id: 'claude-opus-4-6',
+            label: 'Claude Opus 4.6',
+            efforts: ['low', 'medium', 'high', 'max'],
+          },
+        ],
+        efforts: ['low', 'medium', 'high', 'max'],
+        modes: [
+          { id: 'default', label: 'Default' },
+          { id: 'plan', label: 'Plan' },
+        ],
+        current: {
+          model: 'claude-sonnet-4-6',
+          effort: 'medium',
+          mode: 'default',
+        },
+        persistsDefault: true,
+      })
+      window.__herdrModelTest?.patchTerminal('t-boot', {
+        status: { state: 'idle', app: 'claude' },
+        foreground: {
+          pid: 20074,
+          name: 'claude',
+          argv: ['claude'],
+          cwd: '/fixture/vela',
+        },
+      })
+    })
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('button[aria-label="Model"]')
+          ?.textContent?.trim() === 'Claude Sonnet 4.6',
+    )
+    expect(await effortBtn.textContent()).toContain('Medium')
+
+    // Manual terminal /model switch refreshes quietly when opening the Model popover.
+    await page.evaluate(() => {
+      window.__herdrModelTest?.setStateFor('t-boot', {
+        terminal: 't-boot',
+        via: 'claude',
+        binding: 'bind-boot-manual',
+        capabilities: { model: 'live', effort: 'live', mode: 'live' },
+        models: [
+          {
+            id: 'claude-sonnet-4-6',
+            label: 'Claude Sonnet 4.6',
+            efforts: ['low', 'medium', 'high', 'max'],
+          },
+          {
+            id: 'claude-opus-4-6',
+            label: 'Claude Opus 4.6',
+            efforts: ['low', 'medium', 'high', 'max'],
+          },
+        ],
+        efforts: ['low', 'medium', 'high', 'max'],
+        modes: [
+          { id: 'default', label: 'Default' },
+          { id: 'plan', label: 'Plan' },
+        ],
+        current: {
+          model: 'claude-opus-4-6',
+          effort: 'high',
+          mode: 'plan',
+        },
+        persistsDefault: true,
+      })
+    })
+    await modelBtn.click()
+    await modelDialog.waitFor()
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('button[aria-label="Model"]')
+          ?.textContent?.trim() === 'Claude Opus 4.6',
+    )
+    expect(await effortBtn.textContent()).toContain('High')
+    expect(await modeBtn.textContent()).toContain('Plan')
+    await page.keyboard.press('Escape')
+    await modelDialog.waitFor({ state: 'hidden' })
 
     // 8. Unsupported engine (vela) & getModelControl -> null render PR #1008 <AgentIcon> read-only fallback without extra IPC.
     await agents.getByRole('button', { name: /Vela Agent/ }).click()
