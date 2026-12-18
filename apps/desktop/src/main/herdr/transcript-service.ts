@@ -330,7 +330,8 @@ export class HerdrTranscriptService {
     if (!terminal) return null
     const cached = this.cache.get(address)
     const reuse =
-      cached?.binding.kind === 'file' &&
+      (cached?.binding.kind === 'file' ||
+        cached?.binding.kind === 'vela-rpc') &&
       cached.bindingSig === terminalBindingSignature(terminal) &&
       cached.manualKey === manualBindingKeyOf(this.manualBindings.get(address))
     const binding = reuse

@@ -133,6 +133,13 @@ const PI_CATALOG_STDOUT = [
   'openai    gpt-4o-mini               128K     16K      no        yes',
 ].join('\n')
 
+const VELA_CATALOG_STDOUT = [
+  'provider   model              context  thinking',
+  'anthropic  claude-sonnet-4-5  200K     yes',
+  'openai     gpt-5.4            272K     yes',
+  'openai     gpt-4o-mini        128K     no',
+].join('\n')
+
 function createMockHarness(opts: {
   terminals: HerdrTerminal[]
   screens: () => string
@@ -194,6 +201,7 @@ function createMockHarness(opts: {
       if (cmd.endsWith('claude')) return execOk(CLAUDE_CATALOG_STDOUT)
       if (cmd.endsWith('agy')) return execOk(AGY_CATALOG_STDOUT)
       if (cmd.endsWith('pi')) return execOk(PI_CATALOG_STDOUT)
+      if (cmd.endsWith('vela')) return execOk(VELA_CATALOG_STDOUT)
       return execOk('')
     },
   }
@@ -1954,5 +1962,225 @@ describe('HerdrModelControlService', () => {
     expect(raceRes.ok).toBe(false)
     if (!raceRes.ok) expect(raceRes.code).toBe('busy')
     expect(raceHarness.sends).toHaveLength(0)
+  })
+
+  test('Vela: switches model (/model) and thinking (/thinking), disables effort for non-reasoning models, rejects mode, and bails on SearchSelect', async () => {
+    let screen = [
+      '────────────────────────────────────────────────',
+      '',
+      '────────────────────────────────────────────────',
+      ' ~/codes/vela · 20261218-153000-a1b2',
+      ' ↑1.2k ↓340 $0.08 12%     anthropic/claude-sonnet-4-5 · medium',
+    ].join('\n')
+    let triggerSelector = false
+    let clampEffort = false
+
+    const velaTerm = makeTerminal('t-vela', {
+      engine: 'vela',
+      argv: ['vela'],
+      status: { state: 'idle', app: 'vela' },
+      foreground: { pid: 2100, name: 'vela', argv: ['vela'], cwd: '/repo' },
+    })
+
+    const { service, sends, keyCalls } = createMockHarness({
+      terminals: [velaTerm],
+      screens: () => screen,
+      onSend: (_t, text) => {
+        if (text === '/model openai/gpt-5.4') {
+          if (triggerSelector) {
+            screen = [
+              '───',
+              ' Select Model',
+              ' Search: ',
+              ' → anthropic/claude-sonnet-4-5 ✓',
+              ' Type to search · ↑↓ navigate · Enter switch session · Esc cancel',
+              ' ~/codes/vela · 20261218-153000-a1b2',
+              ' ↑1.2k ↓340 $0.08 12%     anthropic/claude-sonnet-4-5 · medium',
+            ].join('\n')
+          } else {
+            screen = [
+              '[model] Session now uses openai/gpt-5.4',
+              '────────────────────────────────────────────────',
+              '',
+              '────────────────────────────────────────────────',
+              ' ~/codes/vela · 20261218-153000-a1b2',
+              ' ↑1.2k ↓340 $0.08 12%     openai/gpt-5.4 · medium · ChatGPT plan',
+            ].join('\n')
+          }
+        } else if (text === '/model openai/gpt-4o-mini') {
+          screen = [
+            '[model] Session now uses openai/gpt-4o-mini',
+            '────────────────────────────────────────────────',
+            '',
+            '────────────────────────────────────────────────',
+            ' ~/codes/vela · 20261218-153000-a1b2',
+            ' ↑1.2k ↓340 $0.08 12%     openai/gpt-4o-mini · off',
+          ].join('\n')
+        } else if (text === '/thinking high') {
+          screen = [
+            '[thinking] Session now uses: high',
+            '────────────────────────────────────────────────',
+            '',
+            '────────────────────────────────────────────────',
+            ' ~/codes/vela · 20261218-153000-a1b2',
+            ' ↑1.2k ↓340 $0.08 12%     openai/gpt-5.4 · high · ChatGPT plan',
+          ].join('\n')
+        } else if (text === '/thinking max' && clampEffort) {
+          screen = [
+            '[thinking] openai/gpt-5.4 does not support max; using xhigh (switching to a model that supports max uses it)',
+            '────────────────────────────────────────────────',
+            '',
+            '────────────────────────────────────────────────',
+            ' ~/codes/vela · 20261218-153000-a1b2',
+            ' ↑1.2k ↓340 $0.08 12%     openai/gpt-5.4 · xhigh · ChatGPT plan',
+          ].join('\n')
+        }
+      },
+    })
+
+    const s0 = (await service.read('t-vela'))!
+    expect(s0.via).toBe('vela')
+    expect(s0.capabilities).toEqual({
+      model: 'live',
+      effort: 'live',
+      mode: 'unsupported',
+    })
+    expect(s0.persistsDefault).toBe(false)
+    expect(s0.current).toEqual({
+      model: 'anthropic/claude-sonnet-4-5',
+      effort: 'medium',
+      mode: null,
+    })
+
+    // Mode switch is rejected as unsupported
+    const modeRes = await service.apply({
+      terminal: 't-vela',
+      binding: s0.binding,
+      change: { kind: 'mode', mode: 'plan' },
+    })
+    expect(modeRes).toMatchObject({ ok: false, code: 'unsupported' })
+
+    // Unexpected SearchSelect bails out immediately with Esc
+    triggerSelector = true
+    const bailRes = await service.apply({
+      terminal: 't-vela',
+      binding: s0.binding,
+      change: { kind: 'model', model: 'openai/gpt-5.4' },
+    })
+    expect(bailRes).toMatchObject({ ok: false, code: 'failed' })
+    expect(keyCalls).toEqual([{ terminal: 't-vela', keys: ['esc'] }])
+
+    // Reset screen to idle and perform clean model + thinking switches
+    triggerSelector = false
+    screen = [
+      '────────────────────────────────────────────────',
+      '',
+      '────────────────────────────────────────────────',
+      ' ~/codes/vela · 20261218-153000-a1b2',
+      ' ↑1.2k ↓340 $0.08 12%     anthropic/claude-sonnet-4-5 · medium',
+    ].join('\n')
+
+    const mRes = await service.apply({
+      terminal: 't-vela',
+      binding: s0.binding,
+      change: { kind: 'model', model: 'openai/gpt-5.4' },
+    })
+    expect(mRes.ok).toBe(true)
+    if (mRes.ok) {
+      expect(mRes.applied).toBe(true)
+      expect(mRes.state.current.model).toBe('openai/gpt-5.4')
+    }
+
+    const eRes = await service.apply({
+      terminal: 't-vela',
+      binding: s0.binding,
+      change: { kind: 'effort', effort: 'high' },
+    })
+    expect(eRes.ok).toBe(true)
+    if (eRes.ok) {
+      expect(eRes.applied).toBe(true)
+      expect(eRes.state.current.effort).toBe('high')
+    }
+
+    // Unsupported effort notice fails fast instead of timing out
+    clampEffort = true
+    const clampRes = await service.apply({
+      terminal: 't-vela',
+      binding: s0.binding,
+      change: { kind: 'effort', effort: 'max' },
+    })
+    expect(clampRes.ok).toBe(false)
+    if (!clampRes.ok) {
+      expect(clampRes.code).toBe('unsupported')
+      expect(clampRes.message).toContain('does not support max; using xhigh')
+    }
+
+    // Switching to non-reasoning model disables effort capability
+    const nonReasonRes = await service.apply({
+      terminal: 't-vela',
+      binding: s0.binding,
+      change: { kind: 'model', model: 'openai/gpt-4o-mini' },
+    })
+    expect(nonReasonRes.ok).toBe(true)
+    if (nonReasonRes.ok) {
+      expect(nonReasonRes.state.capabilities.effort).toBe('unsupported')
+    }
+
+    expect(sends.map((s) => s.text)).toEqual([
+      '/model openai/gpt-5.4',
+      '/model openai/gpt-5.4',
+      '/thinking high',
+      '/thinking max',
+      '/model openai/gpt-4o-mini',
+    ])
+  })
+
+  test('Vela: omits { if: "idle" } when terminal reports OSC 7501 state=done after a finished turn', async () => {
+    const velaDone = makeTerminal('t-vela-done', {
+      engine: 'vela',
+      argv: ['vela'],
+      foreground: { pid: 5100, name: 'vela', argv: ['vela'], cwd: '/repo' },
+      status: { state: 'done', app: 'vela' },
+    })
+    let screen = [
+      '────────────────────────────────────────────────',
+      '',
+      '────────────────────────────────────────────────',
+      ' ~/codes/vela · 20261218-153000-a1b2',
+      ' ↑1.2k ↓340 $0.08 12%     anthropic/claude-sonnet-4-5 · medium',
+    ].join('\n')
+    const { service, sends } = createMockHarness({
+      terminals: [velaDone],
+      screens: () => screen,
+      onSend: (_term, text, sendOpts) => {
+        if (sendOpts?.if === 'idle' && velaDone.status?.state === 'done') {
+          throw new Error('t-vela-done is done, not idle')
+        }
+        if (text === '/model openai/gpt-5.4') {
+          screen = [
+            '────────────────────────────────────────────────',
+            '',
+            '────────────────────────────────────────────────',
+            ' ~/codes/vela · 20261218-153000-a1b2',
+            ' ↑1.2k ↓340 $0.08 12%     openai/gpt-5.4 · medium',
+          ].join('\n')
+        }
+      },
+    })
+    const initial = (await service.read('t-vela-done'))!
+    const res = await service.apply({
+      terminal: 't-vela-done',
+      binding: initial.binding,
+      change: { kind: 'model', model: 'openai/gpt-5.4' },
+    })
+    expect(res.ok).toBe(true)
+    if (res.ok) expect(res.state.current.model).toBe('openai/gpt-5.4')
+    expect(sends).toEqual([
+      {
+        terminal: 't-vela-done',
+        text: '/model openai/gpt-5.4',
+        opts: undefined,
+      },
+    ])
   })
 })

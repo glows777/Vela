@@ -9,6 +9,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import type { SessionRecord, VelaRuntime } from '@glows777/vela'
 import type { HerdrClient } from '../src/main/herdr/client.ts'
 import {
   dispatchHerdrRequest,
@@ -23,6 +24,7 @@ import type {
   LocalSpawnInput,
 } from '../src/main/herdr/side-chat-io.ts'
 import type { ResolvedActiveBinding } from '../src/main/herdr/transcript-watch.ts'
+import { deleteLocalVelaSideSession } from '../src/main/runtime-listing.ts'
 import type {
   HerdrExecOptions,
   HerdrExecResult,
@@ -144,13 +146,12 @@ describe('HerdrSideChatService', () => {
   test('returns side_question_unsupported and side_question_no_conversation appropriately', async () => {
     const bindings = new Map<string, ResolvedActiveBinding>()
     const home = makeTempDir('vela-sc-home-')
-    bindings.set('t-vela', {
-      terminal: makeTerminal('t-vela', { engine: 'vela' }),
+    bindings.set('t-vela-pending', {
+      terminal: makeTerminal('t-vela-pending', { engine: 'vela' }),
       binding: {
-        kind: 'vela-rpc',
+        kind: 'pending',
         engine: 'vela',
-        sessionId: 'v-1',
-        source: 'label',
+        reason: 'awaiting_transcript',
       },
       homeDir: home,
     })
@@ -177,11 +178,11 @@ describe('HerdrSideChatService', () => {
 
     expect(
       await service.ask({
-        terminal: 't-vela',
+        terminal: 't-vela-pending',
         question: 'Hi?',
         requestId: 'r1',
       }),
-    ).toMatchObject({ ok: false, code: 'side_question_unsupported' })
+    ).toMatchObject({ ok: false, code: 'side_question_no_conversation' })
     expect(
       await service.ask({
         terminal: 't-shell',
@@ -1157,5 +1158,573 @@ describe('HerdrSideChatService', () => {
     expect(new SideChatLedger(userData).load()).toEqual([])
 
     service.dispose()
+  })
+
+  test('runs local and remote Vela side chat (--fork / --session), handles late remote settle cancel, and cleans up via callback or remote CLI', async () => {
+    const home = makeTempDir('vela-sc-vela-home-')
+    const userData = makeTempDir('vela-sc-vela-ud-')
+    const parentLocal = '20261218-140000-aaaa'
+    const copyLocal = '20261218-140005-bbbb'
+    const parentRemote = '20261218-150000-cccc'
+    const copyRemote = '20261218-150005-dddd'
+    const copyRemoteLate = '20261218-150010-eeee'
+
+    const localCalls: LocalSpawnInput[] = []
+    const localDeleted: Array<{ id: string; parentSessionId: string }> = []
+    const remoteExecs: HerdrExecOptions[] = []
+    let finishLateRemote!: (res: HerdrExecResult) => void
+    let remoteCallIdx = 0
+
+    const bindings = new Map<string, ResolvedActiveBinding>([
+      [
+        't-vela-local',
+        {
+          terminal: makeTerminal('t-vela-local', {
+            engine: 'vela',
+            argv: ['vela'],
+            cwd: '/repo/vela',
+          }),
+          binding: {
+            kind: 'vela-rpc',
+            engine: 'vela',
+            sessionId: parentLocal,
+            source: 'label',
+          },
+          homeDir: home,
+        },
+      ],
+      [
+        'buildbox/t-vela-rem',
+        {
+          terminal: makeTerminal('buildbox/t-vela-rem', {
+            engine: 'vela',
+            argv: ['vela'],
+            cwd: '/srv/vela',
+          }),
+          binding: {
+            kind: 'vela-rpc',
+            engine: 'vela',
+            sessionId: parentRemote,
+            source: 'label',
+          },
+          homeDir: home,
+        },
+      ],
+    ])
+
+    const service = new HerdrSideChatService({
+      client: makeClient({
+        onMachineExec: async (opts) => {
+          remoteExecs.push(opts)
+          if (opts.argv?.[1] === 'sessions' && opts.argv?.[2] === 'delete') {
+            return makeExecResult({
+              stdout: JSON.stringify({ ok: true, deleted: true }),
+            })
+          }
+          remoteCallIdx++
+          if (remoteCallIdx === 1) {
+            return makeExecResult({
+              stdout: [
+                JSON.stringify({ type: 'session', id: copyRemote }),
+                JSON.stringify({
+                  type: 'message_committed',
+                  message: { role: 'assistant', content: 'Remote answer.' },
+                }),
+                JSON.stringify({ type: 'run_finished', status: 'completed' }),
+              ].join('\n'),
+            })
+          }
+          return new Promise<HerdrExecResult>((resolve) => {
+            finishLateRemote = resolve
+          })
+        },
+      }),
+      resolveActiveBinding: async (addr) => bindings.get(addr) ?? null,
+      velaAgentDir: '/tmp/vela-local-agent',
+      deleteLocalVelaSideSession: async (id, parentId) => {
+        localDeleted.push({ id, parentSessionId: parentId })
+        return true
+      },
+      userDataDir: userData,
+      homeDir: home,
+      runLocal: async (input) => {
+        localCalls.push(input)
+        const isFork = input.argv.includes('--fork')
+        return {
+          stdout: [
+            JSON.stringify({ type: 'session', id: copyLocal }),
+            JSON.stringify({
+              type: 'message_committed',
+              message: {
+                role: 'assistant',
+                content: isFork ? 'Local fork answer.' : 'Local follow-up.',
+              },
+            }),
+            JSON.stringify({ type: 'run_finished', status: 'completed' }),
+          ].join('\n'),
+          stderr: '',
+          code: 0,
+          timedOut: false,
+          aborted: false,
+        }
+      },
+    })
+
+    // 1. Local Vela first turn + follow-up + close cleanup via host callback
+    const localFirst = await service.ask({
+      terminal: 't-vela-local',
+      question: 'What port is used?',
+      requestId: 'vl-1',
+    })
+    expect(localFirst.ok).toBe(true)
+    if (!localFirst.ok) throw new Error('expected ok')
+    expect(localFirst.answer).toBe('Local fork answer.')
+    expect(localFirst.via).toBe('fork')
+    expect(localFirst.thread).toBeTruthy()
+    expect(localCalls[0]!.argv).toEqual([
+      'vela',
+      '--fork',
+      parentLocal,
+      '-p',
+      '--mode',
+      'json',
+      '--no-extensions',
+      '--no-approve',
+      '-t',
+      'read,grep,find,ls',
+    ])
+    expect(localCalls[0]!.env).toEqual({ VELA_DIR: '/tmp/vela-local-agent' })
+    expect(localCalls[0]!.stdin).toContain('What port is used?')
+
+    const localFollow = await service.ask({
+      terminal: 't-vela-local',
+      question: 'And which host?',
+      requestId: 'vl-2',
+      thread: localFirst.thread!,
+    })
+    expect(localFollow).toEqual({
+      ok: true,
+      answer: 'Local follow-up.',
+      via: 'fork',
+      thread: localFirst.thread!,
+    })
+    expect(localCalls[1]!.argv).toContain('--session')
+    expect(localCalls[1]!.argv).toContain(copyLocal)
+
+    await service.close(localFirst.thread!)
+    expect(localDeleted).toEqual([
+      { id: copyLocal, parentSessionId: parentLocal },
+    ])
+    expect(new SideChatLedger(userData).load()).toEqual([])
+
+    // 2. Remote Vela first turn + close cleans up via `vela sessions delete --parent --json`
+    const remoteFirst = await service.ask({
+      terminal: 'buildbox/t-vela-rem',
+      question: 'Check remote config',
+      requestId: 'vr-1',
+    })
+    expect(remoteFirst.ok).toBe(true)
+    if (!remoteFirst.ok) throw new Error('expected ok')
+    expect(remoteFirst.answer).toBe('Remote answer.')
+    expect(remoteExecs[0]!.on).toBe('buildbox')
+    expect(remoteExecs[0]!.env).toBeUndefined()
+
+    await service.close(remoteFirst.thread!)
+    expect(
+      remoteExecs.some(
+        (c) =>
+          c.on === 'buildbox' &&
+          c.argv?.join(' ') ===
+            `vela sessions delete ${copyRemote} --parent ${parentRemote} --json`,
+      ),
+    ).toBe(true)
+
+    // 3. Remote Vela cancelled mid-flight cleans up immediately on late remote settle
+    const lateAsk = service.ask({
+      terminal: 'buildbox/t-vela-rem',
+      question: 'Slow remote check',
+      requestId: 'vr-2',
+    })
+    await Bun.sleep(10)
+    service.cancel('vr-2')
+    expect(await lateAsk).toMatchObject({
+      ok: false,
+      code: 'side_question_cancelled',
+    })
+    finishLateRemote(
+      makeExecResult({
+        stdout: JSON.stringify({ type: 'session', id: copyRemoteLate }),
+      }),
+    )
+    await Bun.sleep(20)
+    expect(
+      remoteExecs.some(
+        (c) =>
+          c.on === 'buildbox' &&
+          c.argv?.join(' ') ===
+            `vela sessions delete ${copyRemoteLate} --parent ${parentRemote} --json`,
+      ),
+    ).toBe(true)
+    expect(new SideChatLedger(userData).load()).toEqual([])
+
+    service.dispose()
+  })
+
+  test('Vela side chat validates IDs, surfaces stderr on non-zero exit, and runs stateless --no-session when busy with multi-turn follow-up', async () => {
+    const home = makeTempDir('vela-sc-vela-busy-home-')
+    const userData = makeTempDir('vela-sc-vela-busy-ud-')
+    const parentId = '20261218-160000-aaaa'
+    const calls: LocalSpawnInput[] = []
+    let summaryText = 'User: What DB?\n\nAssistant: Uses Postgres 16.'
+    let nextResult: {
+      stdout: string
+      stderr: string
+      code: number
+    } = { stdout: '', stderr: '', code: 0 }
+
+    const termMap = new Map<string, ResolvedActiveBinding>([
+      [
+        't-vela-bad-id',
+        {
+          terminal: makeTerminal('t-vela-bad-id', {
+            engine: 'vela',
+            argv: ['vela'],
+            cwd: '/repo/vela',
+          }),
+          binding: {
+            kind: 'vela-rpc',
+            engine: 'vela',
+            sessionId: '--help',
+            source: 'label',
+          },
+          homeDir: home,
+        },
+      ],
+      [
+        't-vela-idle',
+        {
+          terminal: makeTerminal('t-vela-idle', {
+            engine: 'vela',
+            argv: ['vela'],
+            cwd: '/repo/vela',
+            status: { state: 'idle', app: 'vela' },
+          }),
+          binding: {
+            kind: 'vela-rpc',
+            engine: 'vela',
+            sessionId: parentId,
+            source: 'label',
+          },
+          homeDir: home,
+        },
+      ],
+      [
+        't-vela-working',
+        {
+          terminal: makeTerminal('t-vela-working', {
+            engine: 'vela',
+            argv: ['vela'],
+            cwd: '/repo/vela',
+            status: { state: 'working', app: 'vela' },
+          }),
+          binding: {
+            kind: 'vela-rpc',
+            engine: 'vela',
+            sessionId: parentId,
+            source: 'label',
+          },
+          homeDir: home,
+        },
+      ],
+    ])
+
+    let forkCallCount = 0
+    const service = new HerdrSideChatService({
+      client: makeClient({}),
+      resolveActiveBinding: async (addr) => termMap.get(addr) ?? null,
+      readTranscriptSummary: async () => summaryText,
+      userDataDir: userData,
+      homeDir: home,
+      runLocal: async (input) => {
+        calls.push(input)
+        if (
+          input.argv.includes('--fork') &&
+          nextResult.stderr.includes('is running')
+        ) {
+          forkCallCount++
+          const res = nextResult
+          // Subsequent `--no-session` fallback returns a valid answer
+          nextResult = {
+            stdout: [
+              JSON.stringify({
+                type: 'message_committed',
+                message: {
+                  role: 'assistant',
+                  content: 'Busy fallback answer.',
+                },
+              }),
+              JSON.stringify({ type: 'run_finished', status: 'completed' }),
+            ].join('\n'),
+            stderr: '',
+            code: 0,
+          }
+          return { ...res, timedOut: false, aborted: false }
+        }
+        return { ...nextResult, timedOut: false, aborted: false }
+      },
+    })
+
+    // 1. Flag-like parentSessionId is rejected before spawning any command
+    const badRes = await service.ask({
+      terminal: 't-vela-bad-id',
+      question: 'Check?',
+      requestId: 'vb-bad',
+    })
+    expect(badRes).toMatchObject({ ok: false, code: 'side_question_invalid' })
+    expect(calls.length).toBe(0)
+
+    // 2. Non-zero exit without structured run_finished surfaces first meaningful stderr line
+    nextResult = {
+      stdout: '',
+      stderr: '\nNo model available. Run `vela setup`.\nStack trace...',
+      code: 1,
+    }
+    const errModel = await service.ask({
+      terminal: 't-vela-idle',
+      question: 'Check?',
+      requestId: 'vb-err-1',
+    })
+    expect(errModel).toEqual({
+      ok: false,
+      code: 'side_question_failed',
+      message: 'No model available. Run `vela setup`.',
+    })
+
+    nextResult = {
+      stdout: '',
+      stderr: 'vela: command not found',
+      code: 127,
+    }
+    const err127 = await service.ask({
+      terminal: 't-vela-idle',
+      question: 'Check?',
+      requestId: 'vb-err-2',
+    })
+    expect(err127).toEqual({
+      ok: false,
+      code: 'side_question_failed',
+      message: 'vela: command not found',
+    })
+
+    // Structured run_finished error still takes precedence over generic stderr
+    nextResult = {
+      stdout: JSON.stringify({
+        type: 'run_finished',
+        status: 'failed',
+        error: 'Rate limited',
+      }),
+      stderr: 'some warning on stderr',
+      code: 1,
+    }
+    const errStructured = await service.ask({
+      terminal: 't-vela-idle',
+      question: 'Check?',
+      requestId: 'vb-err-3',
+    })
+    expect(errStructured).toEqual({
+      ok: false,
+      code: 'side_question_failed',
+      message: 'Rate limited',
+    })
+
+    // 3. Working Vela terminal skips --fork and runs stateless --no-session (`via: 'summary'`), zero cleanup ledger
+    calls.length = 0
+    nextResult = {
+      stdout: [
+        JSON.stringify({ type: 'session', id: 'ephemeral-in-mem' }),
+        JSON.stringify({
+          type: 'message_committed',
+          message: { role: 'assistant', content: 'Uses Postgres 16.' },
+        }),
+        JSON.stringify({ type: 'run_finished', status: 'completed' }),
+      ].join('\n'),
+      stderr: '',
+      code: 0,
+    }
+    const busyFirst = await service.ask({
+      terminal: 't-vela-working',
+      question: 'Which DB?',
+      requestId: 'vb-work-1',
+    })
+    expect(busyFirst.ok).toBe(true)
+    if (!busyFirst.ok) throw new Error('expected ok')
+    expect(busyFirst.via).toBe('summary')
+    expect(busyFirst.answer).toBe('Uses Postgres 16.')
+    expect(busyFirst.thread).toBeTruthy()
+    expect(calls[0]!.argv).toEqual([
+      'vela',
+      '--no-session',
+      '-p',
+      '--mode',
+      'json',
+      '--no-extensions',
+      '--no-approve',
+      '-t',
+      'read,grep,find,ls',
+    ])
+    expect(calls[0]!.stdin).toContain('Uses Postgres 16.')
+    expect(new SideChatLedger(userData).load()).toEqual([])
+
+    // 4. Multi-turn follow-up on `via: 'summary'` thread sends refreshed summary + prior Q/A via --no-session
+    nextResult = {
+      stdout: [
+        JSON.stringify({
+          type: 'message_committed',
+          message: { role: 'assistant', content: 'Port 5432.' },
+        }),
+        JSON.stringify({ type: 'run_finished', status: 'completed' }),
+      ].join('\n'),
+      stderr: '',
+      code: 0,
+    }
+    const busyFollow = await service.ask({
+      terminal: 't-vela-working',
+      question: 'Which port?',
+      requestId: 'vb-work-2',
+      thread: busyFirst.thread!,
+    })
+    expect(busyFollow).toEqual({
+      ok: true,
+      answer: 'Port 5432.',
+      via: 'summary',
+      thread: busyFirst.thread!,
+    })
+    expect(calls[1]!.argv).toContain('--no-session')
+    expect(calls[1]!.stdin).toContain('Prior side Q: Which DB?')
+    expect(calls[1]!.stdin).toContain('Prior side A: Uses Postgres 16.')
+    expect(calls[1]!.stdin).toContain('Which port?')
+
+    // Closing a summary thread leaves zero cleanup calls
+    const beforeClose = calls.length
+    await service.close(busyFirst.thread!)
+    expect(calls.length).toBe(beforeClose)
+
+    // 5. Idle terminal whose `--fork` hits running-session race automatically falls back to `--no-session`
+    calls.length = 0
+    summaryText = ''
+    nextResult = {
+      stdout: '',
+      stderr: `[fork] Session ${parentId} is running; wait for it to finish or stop it before forking`,
+      code: 1,
+    }
+    const raceRes = await service.ask({
+      terminal: 't-vela-idle',
+      question: 'Quick question?',
+      requestId: 'vb-race-1',
+    })
+    expect(forkCallCount).toBe(1)
+    expect(raceRes).toMatchObject({
+      ok: true,
+      answer: 'Busy fallback answer.',
+      via: 'summary',
+    })
+    expect(calls[0]!.argv).toContain('--fork')
+    expect(calls[1]!.argv).toContain('--no-session')
+    expect(calls[1]!.stdin).toContain('Quick question?')
+    expect(new SideChatLedger(userData).load()).toEqual([])
+
+    service.dispose()
+  })
+
+  test('deleteLocalVelaSideSession verifies full standalone ownership, never passes force, and handles missing sessions idempotently', async () => {
+    const deleteCalls: Array<{ id: string; options?: { force?: boolean } }> = []
+    const baseSession = (
+      id: string,
+      overrides: Partial<SessionRecord> = {},
+    ): SessionRecord => ({
+      id,
+      worktreeId: null,
+      projectId: null,
+      kind: 'chat',
+      driver: 'vela',
+      externalSessionId: null,
+      name: null,
+      archived: false,
+      model: null,
+      thinkingLevel: null,
+      location: { environment: 'local', cwd: '/repo' },
+      leafMessageId: null,
+      discoveredTools: [],
+      parentSessionId: 'parent-1',
+      state: 'idle',
+      waitingReason: null,
+      followupStreak: 0,
+      createdAt: '2026-12-18T00:00:00Z',
+      updatedAt: '2026-12-18T00:00:00Z',
+      ...overrides,
+    })
+    const sessions = new Map<string, SessionRecord>([
+      ['child-ok', baseSession('child-ok')],
+      [
+        'child-wrong-parent',
+        baseSession('child-wrong-parent', { parentSessionId: 'parent-other' }),
+      ],
+      ['child-project', baseSession('child-project', { projectId: 'proj-1' })],
+      ['child-codex', baseSession('child-codex', { driver: 'codex' })],
+      ['child-topic', baseSession('child-topic', { kind: 'topic' })],
+      ['child-hub', baseSession('child-hub', { kind: 'hub' })],
+      [
+        'child-docker',
+        baseSession('child-docker', {
+          location: {
+            environment: 'docker',
+            cwd: '/workspace',
+            containerName: 'vela-box',
+          } as SessionRecord['location'],
+        }),
+      ],
+      ['child-bound', baseSession('child-bound')],
+    ])
+    const mockRt = {
+      sessions: {
+        get: async (id: string) => sessions.get(id),
+        delete: async (id: string, options?: { force?: boolean }) => {
+          deleteCalls.push({ id, options })
+          return sessions.delete(id)
+        },
+      },
+      bindings: {
+        list: async () => [{ sessionId: 'child-bound', channel: 'lark' }],
+      },
+    } as unknown as VelaRuntime
+
+    // Refuses invalid IDs, parent collision, parent mismatch, project, non-vela, topic/hub, docker, and bound sessions
+    for (const [id, parent] of [
+      ['--help', 'parent-1'],
+      ['child-ok', '--parent'],
+      ['sess.1', 'parent-1'],
+      ['parent-1', 'parent-1'],
+      ['child-wrong-parent', 'parent-1'],
+      ['child-project', 'parent-1'],
+      ['child-codex', 'parent-1'],
+      ['child-topic', 'parent-1'],
+      ['child-hub', 'parent-1'],
+      ['child-docker', 'parent-1'],
+      ['child-bound', 'parent-1'],
+    ] as const) {
+      expect(await deleteLocalVelaSideSession(mockRt, id, parent)).toBe(false)
+    }
+    expect(deleteCalls).toEqual([])
+
+    // Already missing session succeeds idempotently
+    expect(
+      await deleteLocalVelaSideSession(mockRt, 'already-gone', 'parent-1'),
+    ).toBe(true)
+
+    // Matching standalone Vela fork deletes without `{ force: true }`
+    expect(
+      await deleteLocalVelaSideSession(mockRt, 'child-ok', 'parent-1'),
+    ).toBe(true)
+    expect(deleteCalls).toEqual([{ id: 'child-ok', options: undefined }])
   })
 })

@@ -369,6 +369,14 @@ async function startDesktop() {
     listVelaCandidates: hostController
       ? (cwd, limit) => hostController!.listVelaCandidates(cwd, limit)
       : undefined,
+    listLocalVelaModels: hostController
+      ? () => hostController!.herdrVela.listModels()
+      : undefined,
+    deleteLocalVelaSideSession: hostController
+      ? (id, parentSessionId) =>
+          hostController!.herdrVela.deleteSideSession(id, parentSessionId)
+      : undefined,
+    velaAgentDir: hostController?.agentDir,
     userDataDir: hostController?.userDataDir,
     onShowWindow: () => showOrCreateMainWindow(hostError),
     isNotificationsMuted: () =>

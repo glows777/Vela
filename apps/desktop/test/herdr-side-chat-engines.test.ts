@@ -8,7 +8,9 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { isValidVelaSessionId } from '../src/main/herdr/parsers/normalize.ts'
 import {
+  executeSideChatCleanup,
   SideChatLedger,
   verifyCleanupOwnership,
 } from '../src/main/herdr/side-chat-cleanup.ts'
@@ -43,8 +45,19 @@ import {
   resolvePiForkArg,
   SIDE_CHAT_MAX_ANSWER_CHARS,
 } from '../src/main/herdr/side-chat-engines.ts'
+import {
+  buildVelaEnv,
+  buildVelaForkArgv,
+  buildVelaNoSessionArgv,
+  buildVelaResumeArgv,
+  formatVelaTranscriptSummary,
+  parseVelaSideOutput,
+} from '../src/main/herdr/side-chat-vela.ts'
 import { filterSlashCommands } from '../src/renderer/components/slash-commands.ts'
-import { HERDR_SIDE_CHAT_SLASH_COMMANDS } from '../src/renderer/herdr/herdr-side-chat.tsx'
+import {
+  HERDR_SIDE_CHAT_SLASH_COMMANDS,
+  isSideChatSupportedTerminal,
+} from '../src/renderer/herdr/herdr-side-chat.tsx'
 import {
   askNewSideQuestion,
   askSideFollowUp,
@@ -55,6 +68,7 @@ import {
   quoteSideExchanges,
   trySubmitSideChat,
 } from '../src/renderer/herdr/herdr-side-chat-store.ts'
+import type { HerdrTerminal } from '../src/shared/herdr.ts'
 
 const tempDirs: string[] = []
 
@@ -929,5 +943,415 @@ describe('Herdr side-chat renderer helpers & slash command filtering', () => {
         ;(globalThis as { window?: unknown }).window = prevWindow
       }
     }
+  })
+
+  test('isSideChatSupportedTerminal supports vela alongside claude/codex/agy/pi and rejects shells', () => {
+    const makeTerm = (engine: string): HerdrTerminal => ({
+      address: `t-${engine}`,
+      machine: null,
+      engine,
+      name: null,
+      title: engine,
+      labels: {},
+      argv: [engine],
+      cwd: '/repo',
+      state: 'live',
+      created_ms: 1_700_000_000_000,
+      finished_ms: null,
+      pid: 1,
+      parent: null,
+      cols: 120,
+      rows: 40,
+      keep: false,
+      reason: null,
+      exit_code: null,
+      signal: null,
+      turn: 1,
+      reported: true,
+      status: { state: 'idle', app: engine },
+      status_ms: 1_700_000_000_000,
+      records: {},
+      foreground: null,
+      first_message: null,
+      template: null,
+      identity: `id:${engine}`,
+    })
+    expect(isSideChatSupportedTerminal(makeTerm('vela'))).toBe(true)
+    expect(isSideChatSupportedTerminal(makeTerm('claude'))).toBe(true)
+    expect(isSideChatSupportedTerminal(makeTerm('zsh'))).toBe(false)
+    expect(isSideChatSupportedTerminal(makeTerm('custom-tool'))).toBe(false)
+  })
+})
+
+describe('Vela side-chat builders, NDJSON parser, and cleanup ownership', () => {
+  test('builds read-only fork/resume argv and VELA_DIR env', () => {
+    expect(buildVelaForkArgv('20261218-120000-aaaa')).toEqual([
+      'vela',
+      '--fork',
+      '20261218-120000-aaaa',
+      '-p',
+      '--mode',
+      'json',
+      '--no-extensions',
+      '--no-approve',
+      '-t',
+      'read,grep,find,ls',
+    ])
+    expect(buildVelaResumeArgv('20261218-120005-bbbb')).toEqual([
+      'vela',
+      '--session',
+      '20261218-120005-bbbb',
+      '-p',
+      '--mode',
+      'json',
+      '--no-extensions',
+      '--no-approve',
+      '-t',
+      'read,grep,find,ls',
+    ])
+    expect(buildVelaNoSessionArgv()).toEqual([
+      'vela',
+      '--no-session',
+      '-p',
+      '--mode',
+      'json',
+      '--no-extensions',
+      '--no-approve',
+      '-t',
+      'read,grep,find,ls',
+    ])
+    expect(buildVelaEnv('/tmp/vela-dir')).toEqual({ VELA_DIR: '/tmp/vela-dir' })
+    expect(buildVelaEnv(undefined)).toEqual({})
+
+    // Strict Vela session ID validation rejects CLI flag injection and dots (allows leading underscore)
+    expect(isValidVelaSessionId('20261218-120000-aaaa')).toBe(true)
+    expect(isValidVelaSessionId('ses_123')).toBe(true)
+    expect(isValidVelaSessionId('_scratch')).toBe(true)
+    for (const bad of ['--help', '--agent-dir', '--parent', 'sess.1', '../x']) {
+      expect(isValidVelaSessionId(bad)).toBe(false)
+    }
+
+    // Transcript summary keeps recent user/assistant turns, prior side exchanges, and bounds total size
+    const manyTurns = Array.from({ length: 16 }, (_, idx) => ({
+      role: idx % 2 === 0 ? 'user' : 'assistant',
+      text: `turn-${idx}`,
+    }))
+    const summary = formatVelaTranscriptSummary(manyTurns, [
+      { question: 'Follow Q?', answer: 'Follow A.' },
+    ])
+    expect(summary).not.toContain('turn-0')
+    expect(summary).toContain('User: turn-4')
+    expect(summary).toContain('Assistant: turn-15')
+    expect(summary).toContain('Prior side Q: Follow Q?')
+    expect(summary).toContain('Prior side A: Follow A.')
+    const longSummary = formatVelaTranscriptSummary([
+      { role: 'user', text: 'x'.repeat(10_000) },
+    ])
+    expect(longSummary.startsWith('… [earlier turns omitted]')).toBe(true)
+    expect(longSummary.length).toBeLessThan(8_100)
+  })
+
+  test('parses Vela print-mode JSONL events, rejects parent ID collision, and reports run_finished errors', () => {
+    const parentId = '20261218-120000-aaaa'
+    const copyId = '20261218-120005-bbbb'
+
+    const okStdout = [
+      JSON.stringify({ type: 'session', id: copyId, cwd: '/repo' }),
+      JSON.stringify({
+        type: 'message_committed',
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'text', text: 'Let me check that.' },
+            {
+              type: 'tool_call',
+              toolCallId: 'tc1',
+              toolName: 'read',
+              input: { path: 'a.ts' },
+            },
+          ],
+        },
+      }),
+      JSON.stringify({
+        type: 'message_committed',
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'text', text: 'Port is ' },
+            { type: 'text', text: '8080.' },
+          ],
+        },
+      }),
+      JSON.stringify({ type: 'run_finished', status: 'completed' }),
+    ].join('\n')
+    expect(parseVelaSideOutput(okStdout, parentId)).toEqual({
+      ok: true,
+      answer: 'Port is 8080.',
+      copyId,
+    })
+
+    // Rejects parent ID collision (never records parent session as disposable copyId)
+    const sameIdStdout = [
+      JSON.stringify({ type: 'session', id: parentId }),
+      JSON.stringify({
+        type: 'message_committed',
+        message: { role: 'assistant', content: 'Answer text' },
+      }),
+    ].join('\n')
+    expect(parseVelaSideOutput(sameIdStdout, parentId)).toEqual({
+      ok: true,
+      answer: 'Answer text',
+      copyId: null,
+    })
+
+    // Rejects invalid session IDs (flag injection, dots, path traversal)
+    for (const badId of [
+      '../escape',
+      '--help',
+      '--agent-dir',
+      '--parent',
+      'sess.1',
+    ]) {
+      const badIdStdout = JSON.stringify({ type: 'session', id: badId })
+      expect(parseVelaSideOutput(badIdStdout, parentId)).toEqual({
+        ok: false,
+        message: 'Vela did not return a text answer.',
+        copyId: null,
+        hadStructuredError: false,
+      })
+    }
+
+    // Captures run_finished failures with errorHint while preserving copyId for cleanup
+    const failedStdout = [
+      JSON.stringify({ type: 'session', id: copyId }),
+      JSON.stringify({
+        type: 'run_finished',
+        status: 'failed',
+        error: 'Rate limited',
+        errorHint: 'Retry shortly',
+      }),
+    ].join('\n')
+    expect(parseVelaSideOutput(failedStdout, parentId)).toEqual({
+      ok: false,
+      message: 'Rate limited (Retry shortly)',
+      copyId,
+      hadStructuredError: true,
+    })
+
+    const waitingStdout = [
+      JSON.stringify({ type: 'session', id: copyId }),
+      JSON.stringify({ type: 'run_finished', status: 'waiting_human' }),
+    ].join('\n')
+    expect(parseVelaSideOutput(waitingStdout, parentId)).toEqual({
+      ok: false,
+      message: 'Vela side question requires interactive approval or input.',
+      copyId,
+      hadStructuredError: true,
+    })
+  })
+
+  test('verifies and executes local callback, local CLI fallback, remote CLI cleanup, and ledger round-trip for vela', async () => {
+    const parentId = '20261218-120000-aaaa'
+    const copyId = '20261218-120005-bbbb'
+
+    // Rejects parent collision, flag-like / dotted IDs, and relative or leading-dash agentDir
+    expect(
+      verifyCleanupOwnership({
+        kind: 'vela',
+        id: parentId,
+        parentSessionId: parentId,
+        machine: null,
+        sinceMs: Date.now(),
+      }).ok,
+    ).toBe(false)
+    for (const badId of [
+      '../bad',
+      '--help',
+      '--agent-dir',
+      '--parent',
+      'sess.1',
+    ]) {
+      expect(
+        verifyCleanupOwnership({
+          kind: 'vela',
+          id: badId,
+          parentSessionId: parentId,
+          machine: null,
+          sinceMs: Date.now(),
+        }).ok,
+      ).toBe(false)
+      expect(
+        verifyCleanupOwnership({
+          kind: 'vela',
+          id: copyId,
+          parentSessionId: badId,
+          machine: null,
+          sinceMs: Date.now(),
+        }).ok,
+      ).toBe(false)
+    }
+    for (const badAgentDir of ['relative/dir', '--evil', '', '   ']) {
+      expect(
+        verifyCleanupOwnership({
+          kind: 'vela',
+          id: copyId,
+          parentSessionId: parentId,
+          machine: null,
+          agentDir: badAgentDir,
+          sinceMs: Date.now(),
+        }).ok,
+      ).toBe(false)
+    }
+
+    // Local callback path does not invoke execFn
+    const execCalls: Array<{
+      machine: string | null
+      argv: string[]
+      env?: Record<string, string>
+    }> = []
+    const callbackCalls: Array<{ id: string; parentSessionId: string }> = []
+    const localOk = await executeSideChatCleanup(
+      {
+        kind: 'vela',
+        id: copyId,
+        parentSessionId: parentId,
+        machine: null,
+        agentDir: '/tmp/vela-dir',
+        sinceMs: Date.now(),
+      },
+      async (input) => {
+        execCalls.push(input)
+        return { code: 0 }
+      },
+      {
+        deleteLocalVelaSideSession: async (id, pId) => {
+          callbackCalls.push({ id, parentSessionId: pId })
+          return true
+        },
+      },
+    )
+    expect(localOk).toBe(true)
+    expect(callbackCalls).toEqual([{ id: copyId, parentSessionId: parentId }])
+    expect(execCalls).toEqual([])
+
+    // Local fallback without callback invokes vela --agent-dir ... sessions delete ... --parent ... --json
+    const fallbackOk = await executeSideChatCleanup(
+      {
+        kind: 'vela',
+        id: copyId,
+        parentSessionId: parentId,
+        machine: null,
+        agentDir: '/tmp/vela-dir',
+        sinceMs: Date.now(),
+      },
+      async (input) => {
+        execCalls.push(input)
+        return { code: 0 }
+      },
+    )
+    expect(fallbackOk).toBe(true)
+    expect(execCalls[0]).toMatchObject({
+      machine: null,
+      argv: [
+        'vela',
+        '--agent-dir',
+        '/tmp/vela-dir',
+        'sessions',
+        'delete',
+        copyId,
+        '--parent',
+        parentId,
+        '--json',
+      ],
+      env: { VELA_DIR: '/tmp/vela-dir' },
+    })
+
+    // Remote cleanup omits local agentDir and targets remote machine
+    const remoteOk = await executeSideChatCleanup(
+      {
+        kind: 'vela',
+        id: copyId,
+        parentSessionId: parentId,
+        machine: 'buildbox',
+        agentDir: '/tmp/should-not-leak',
+        sinceMs: Date.now(),
+      },
+      async (input) => {
+        execCalls.push(input)
+        return { code: 0 }
+      },
+    )
+    expect(remoteOk).toBe(true)
+    expect(execCalls[1]).toMatchObject({
+      machine: 'buildbox',
+      argv: [
+        'vela',
+        'sessions',
+        'delete',
+        copyId,
+        '--parent',
+        parentId,
+        '--json',
+      ],
+    })
+    expect(execCalls[1]!.env).toBeUndefined()
+
+    // Ledger round-trips valid vela records and filters invalid ones on reload
+    const dir = makeTempDir('vela-side-vela-ledger-')
+    const ledger = new SideChatLedger(dir)
+    ledger.record({
+      kind: 'vela',
+      id: copyId,
+      parentSessionId: parentId,
+      machine: 'buildbox',
+      sinceMs: 12345,
+    })
+    expect(new SideChatLedger(dir).load()).toEqual([
+      {
+        kind: 'vela',
+        id: copyId,
+        parentSessionId: parentId,
+        machine: 'buildbox',
+        sinceMs: 12345,
+      },
+    ])
+    writeFileSync(
+      path.join(dir, 'herdr-side-questions.json'),
+      JSON.stringify({
+        version: 1,
+        entries: [
+          {
+            kind: 'vela',
+            id: parentId,
+            parentSessionId: parentId,
+            machine: null,
+            sinceMs: 1,
+          },
+          {
+            kind: 'vela',
+            id: '--help',
+            parentSessionId: parentId,
+            machine: null,
+            sinceMs: 1,
+          },
+          {
+            kind: 'vela',
+            id: copyId,
+            parentSessionId: parentId,
+            machine: null,
+            agentDir: 'relative/path',
+            sinceMs: 1,
+          },
+          {
+            kind: 'vela',
+            id: copyId,
+            parentSessionId: parentId,
+            machine: null,
+            sinceMs: 2,
+          },
+        ],
+      }),
+    )
+    expect(new SideChatLedger(dir).load().map((e) => e.id)).toEqual([copyId])
   })
 })

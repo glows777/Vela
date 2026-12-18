@@ -1,6 +1,6 @@
 /** Serializable model, reasoning-effort, and execution-mode control types for Herdr agents. */
 
-export type HerdrModelVia = 'claude' | 'agy' | 'pi' | 'codex'
+export type HerdrModelVia = 'claude' | 'agy' | 'pi' | 'codex' | 'vela'
 
 export type HerdrControlCapability = 'live' | 'terminal_only' | 'unsupported'
 

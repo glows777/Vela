@@ -60,7 +60,8 @@ export function isSupportedVia(engine: string): engine is HerdrModelVia {
     engine === 'claude' ||
     engine === 'agy' ||
     engine === 'pi' ||
-    engine === 'codex'
+    engine === 'codex' ||
+    engine === 'vela'
   )
 }
 
@@ -328,6 +329,13 @@ function capabilitiesFor(
   if (via === 'codex') {
     return { model: 'terminal_only', effort: 'terminal_only', mode: 'live' }
   }
+  if (via === 'vela') {
+    return {
+      model: 'live',
+      effort: efforts.length > 1 ? 'live' : 'unsupported',
+      mode: 'unsupported',
+    }
+  }
   const effortCap: HerdrControlCapability =
     efforts.length > 0 ? 'live' : 'unsupported'
   if (via === 'pi') {
@@ -370,15 +378,20 @@ export function assembleHerdrModelState(input: {
       currentEffort = parsed.effort ?? fallback.effort
     }
     currentMode = parsed.mode
-  } else if (via === 'pi') {
+  } else if (via === 'pi' || via === 'vela') {
     const screenModel = resolvePiModelId(parsed.model, models)
     const screenExact =
       screenModel !== null &&
       models.some((m) => m.id.toLowerCase() === screenModel.toLowerCase())
     currentModel = screenExact
       ? screenModel
-      : (resolvePiModelId(meta?.model, models) ?? screenModel)
-    currentEffort = parsed.effort ?? meta?.effort ?? null
+      : (resolvePiModelId(meta?.model, models) ??
+        screenModel ??
+        (via === 'vela' ? resolvePiModelId(parsed.setModelText, models) : null))
+    currentEffort =
+      parsed.effort ??
+      meta?.effort ??
+      (via === 'vela' ? (parsed.setEffortText ?? null) : null)
     currentMode = null
   } else {
     currentModel = parsed.model ?? meta?.model ?? null
@@ -423,7 +436,7 @@ export function assembleHerdrModelState(input: {
       mode: currentMode,
     },
     ...(via === 'claude' || via === 'agy' ? { persistsDefault: true } : {}),
-    ...(via === 'pi' ? { persistsDefault: false } : {}),
+    ...(via === 'pi' || via === 'vela' ? { persistsDefault: false } : {}),
     ...(via === 'codex' ? { terminalHint: CODEX_TERMINAL_HINT } : {}),
     ...(catalogError ? { error: catalogError } : {}),
   }

@@ -32,19 +32,7 @@ import { createDesktopNotificationController } from './notifications.ts'
 import { createSessionOwnershipCache } from './ownership-cache.ts'
 import { loadPreferences, pinWorkspacePreference } from './preferences.ts'
 import * as attachments from './runtime-attachments.ts'
-import {
-  createDesktopSession,
-  DesktopClientIdTracker,
-  deleteDesktopSession,
-  ensureLocalProjectHub,
-  fetchDesktopMessages,
-  openLocalDesktopProject,
-  removeDesktopProject,
-  renameDesktopSession,
-  setDesktopSessionArchived,
-  stopDesktopTarget,
-  submitDesktopMessage,
-} from './runtime-bridge.ts'
+import * as bridge from './runtime-bridge.ts'
 import {
   createManagedDaemonClient,
   isDisconnectError,
@@ -62,15 +50,7 @@ import {
   shouldRefreshTrayForEvent,
 } from './runtime-events.ts'
 import { localCommitMetadata } from './runtime-history.ts'
-import {
-  buildDesktopSession,
-  fetchDesktopSessionTitle,
-  fetchDesktopTraySnapshot,
-  fetchLocalVelaSessionMessages,
-  listDesktopProjects,
-  listDesktopSessions,
-  listLocalVelaCandidates,
-} from './runtime-listing.ts'
+import * as listing from './runtime-listing.ts'
 import {
   handleDesktopOwnerRequest,
   isOwnerRequestMethod,
@@ -107,13 +87,14 @@ export interface DesktopHostController {
   initialTheme(): ThemeAppearance
   notifyWindowVisibilityChanged(): void
   fetchSessionMessages(
-    input: Parameters<typeof fetchLocalVelaSessionMessages>[1],
-  ): ReturnType<typeof fetchLocalVelaSessionMessages>
+    input: Parameters<typeof listing.fetchLocalVelaSessionMessages>[1],
+  ): ReturnType<typeof listing.fetchLocalVelaSessionMessages>
   fetchSessionTitle(sessionId: string): Promise<string | undefined>
   listVelaCandidates(
     cwd: string,
     limit: number,
-  ): ReturnType<typeof listLocalVelaCandidates>
+  ): ReturnType<typeof listing.listLocalVelaCandidates>
+  readonly herdrVela: ReturnType<typeof listing.createDesktopHerdrVelaHelpers>
   dispose(): Promise<void>
   beforeQuit(): Promise<boolean>
 }
@@ -122,7 +103,7 @@ export async function startHost(options?: {
   onShowWindow?: () => BrowserWindow | undefined
   onVelaSessionChanged?: (sessionId: string) => void
 }): Promise<DesktopHostController> {
-  const clientIdTracker = new DesktopClientIdTracker()
+  const clientIdTracker = new bridge.DesktopClientIdTracker()
   const eventCatchUp = createReconnectableEventCatchUp()
   const liveSeq = () => eventCatchUp.liveSeq()
   const ownershipCache = createSessionOwnershipCache()
@@ -169,9 +150,7 @@ export async function startHost(options?: {
     activeDispatcher = undefined
     activeDispatcherRt = undefined
     hydratedSenders.reset()
-    for (const timer of retryTimersBySession.values()) {
-      clearTimeout(timer)
-    }
+    for (const timer of retryTimersBySession.values()) clearTimeout(timer)
     retryTimersBySession.clear()
     cachedLocalProjectRoots = []
   }
@@ -302,7 +281,7 @@ export async function startHost(options?: {
                 clientIdTracker.onRunFinished(event.runId)
               }
               const throughSeq = deliveryMeta.replayed ? undefined : event.seq
-              const info = await buildDesktopSession(
+              const info = await listing.buildDesktopSession(
                 event.sessionId,
                 undefined,
                 rt,
@@ -320,7 +299,7 @@ export async function startHost(options?: {
                 const threadInfo =
                   event.reason === 'deleted'
                     ? undefined
-                    : await buildDesktopSession(
+                    : await listing.buildDesktopSession(
                         event.threadSessionId,
                         undefined,
                         rt,
@@ -449,9 +428,7 @@ export async function startHost(options?: {
           activeDispatcherRt = undefined
         }
         dispatcher.dispose()
-        for (const unsub of subs.splice(0)) {
-          unsub()
-        }
+        for (const unsub of subs.splice(0)) unsub()
       }
     }
 
@@ -537,7 +514,7 @@ export async function startHost(options?: {
           pendingLarkDiscovery = undefined
           return rt.settings.cancelLarkSetup()
         case 'sessions':
-          return listDesktopSessions(
+          return listing.listDesktopSessions(
             rt,
             request.channel,
             request.chatId,
@@ -553,16 +530,16 @@ export async function startHost(options?: {
                 request.input.cwd,
                 request.input.environment,
               )
-          return createDesktopSession(rt, request.input, wsDefaults)
+          return bridge.createDesktopSession(rt, request.input, wsDefaults)
         }
         case 'renameSession':
-          return renameDesktopSession(rt, request.input, liveSeq())
+          return bridge.renameDesktopSession(rt, request.input, liveSeq())
         case 'setSessionArchived':
-          return setDesktopSessionArchived(rt, request.input, liveSeq())
+          return bridge.setDesktopSessionArchived(rt, request.input, liveSeq())
         case 'ensureProjectHub':
-          return ensureLocalProjectHub(rt, request.input)
+          return bridge.ensureLocalProjectHub(rt, request.input)
         case 'deleteSession': {
-          const deleted = await deleteDesktopSession(rt, request.input)
+          const deleted = await bridge.deleteDesktopSession(rt, request.input)
           if (deleted) {
             const { sessionId } = request.input
             activeDispatcher?.invalidateSession(sessionId, 'deleted')
@@ -587,7 +564,7 @@ export async function startHost(options?: {
             userDataDir,
             request,
           )
-          return submitDesktopMessage(
+          return bridge.submitDesktopMessage(
             rt,
             await isLarkEnabled(rt),
             clientIdTracker,
@@ -596,14 +573,14 @@ export async function startHost(options?: {
           )
         }
         case 'stop':
-          return stopDesktopTarget(rt, request)
+          return bridge.stopDesktopTarget(rt, request)
         case 'projects': {
-          const projects = await listDesktopProjects(rt)
+          const projects = await listing.listDesktopProjects(rt)
           cachedLocalProjectRoots = maintenance.localProjectRootsFrom(projects)
           return projects
         }
         case 'openProject':
-          return openLocalDesktopProject(
+          return bridge.openLocalDesktopProject(
             rt,
             request.input,
             !request.input.environment || request.input.environment === 'local'
@@ -611,7 +588,7 @@ export async function startHost(options?: {
               : undefined,
           )
         case 'removeProject': {
-          const removed = await removeDesktopProject(rt, request.input)
+          const removed = await bridge.removeDesktopProject(rt, request.input)
           if (removed) {
             cachedLocalProjectRoots = []
             evictSessionEventHistory(rt)
@@ -636,7 +613,7 @@ export async function startHost(options?: {
           if (activeDispatcher && activeDispatcherRt === rt) {
             await activeDispatcher.settle(request.input.sessionId)
           }
-          return fetchDesktopMessages(rt, request.input, clientIdTracker)
+          return bridge.fetchDesktopMessages(rt, request.input, clientIdTracker)
         }
         case 'openLarkChat':
           return maintenance.openEnabledLarkChat(
@@ -646,7 +623,11 @@ export async function startHost(options?: {
             (url) => shell.openExternal(url),
           )
         case 'trayState':
-          return fetchDesktopTraySnapshot(rt, pinnedWorkspaces, liveSeq())
+          return listing.fetchDesktopTraySnapshot(
+            rt,
+            pinnedWorkspaces,
+            liveSeq(),
+          )
         case 'listRoutines':
         case 'createRoutine':
         case 'editRoutine':
@@ -766,9 +747,7 @@ export async function startHost(options?: {
     const beforeQuit = async (): Promise<boolean> => {
       const prefs = loadPreferences(userDataDir)
       const quitOk = await conn.confirmAndStopBeforeQuit(prefs.stopDaemonOnQuit)
-      if (quitOk) {
-        await cleanupHostResources()
-      }
+      if (quitOk) await cleanupHostResources()
       return quitOk
     }
 
@@ -778,11 +757,16 @@ export async function startHost(options?: {
       initialTheme: () => loadPreferences(userDataDir),
       notifyWindowVisibilityChanged: () => trayHost?.refreshMenu(),
       fetchSessionMessages: (input) =>
-        fetchLocalVelaSessionMessages(conn.runtime(), input, clientIdTracker),
+        listing.fetchLocalVelaSessionMessages(
+          conn.runtime(),
+          input,
+          clientIdTracker,
+        ),
       fetchSessionTitle: (sessionId) =>
-        fetchDesktopSessionTitle(conn.runtime(), sessionId),
+        listing.fetchDesktopSessionTitle(conn.runtime(), sessionId),
       listVelaCandidates: (cwd, limit) =>
-        listLocalVelaCandidates(conn.runtime(), cwd, limit),
+        listing.listLocalVelaCandidates(conn.runtime(), cwd, limit),
+      herdrVela: listing.createDesktopHerdrVelaHelpers(() => conn.runtime()),
       dispose,
       beforeQuit,
     }

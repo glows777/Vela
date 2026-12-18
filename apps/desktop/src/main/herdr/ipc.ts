@@ -17,6 +17,7 @@ import {
   HERDR_SNAPSHOT,
   HERDR_TRANSCRIPT_UPDATE,
   type HerdrLivePreview,
+  type HerdrModelChoice,
   type HerdrSettings,
   type HerdrSnapshot,
   type HerdrTerminal,
@@ -39,6 +40,7 @@ import {
   type VelaSessionTitleFetcher,
 } from './session-titles.ts'
 import { HerdrSideChatService } from './side-chat.ts'
+import { formatVelaTranscriptSummary } from './side-chat-vela.ts'
 import { HerdrSlashCommandService } from './slash-commands.ts'
 import {
   HerdrTranscriptService,
@@ -68,6 +70,12 @@ export function setupHerdrIpc(
     fetchVelaMessages?: VelaMessagesFetcher
     fetchVelaSessionTitle?: VelaSessionTitleFetcher
     listVelaCandidates?: LocalVelaCandidatesLister
+    listLocalVelaModels?: () => Promise<HerdrModelChoice[]>
+    deleteLocalVelaSideSession?: (
+      id: string,
+      parentSessionId: string,
+    ) => Promise<boolean>
+    velaAgentDir?: string
     userDataDir?: string
     onShowWindow?: () => BrowserWindow | undefined
     isNotificationsMuted?: () => boolean
@@ -96,6 +104,12 @@ export function setupHerdrIpc(
     client,
     resolveActiveBinding: (address) =>
       transcriptService.resolveActiveBinding(address),
+    velaAgentDir: extras?.velaAgentDir,
+    deleteLocalVelaSideSession: extras?.deleteLocalVelaSideSession,
+    readTranscriptSummary: async (address) => {
+      const state = await transcriptService.getTranscript(address, false, false)
+      return formatVelaTranscriptSummary(state.messages)
+    },
     userDataDir: extras?.userDataDir,
   })
   const slashCommandService = new HerdrSlashCommandService({
@@ -103,6 +117,9 @@ export function setupHerdrIpc(
   })
   const modelControlService = new HerdrModelControlService({
     client,
+    catalogOptions: {
+      listLocalVelaModels: extras?.listLocalVelaModels,
+    },
     readTranscriptMeta: async (address, opts) => {
       const state = await transcriptService.getTranscript(
         address,

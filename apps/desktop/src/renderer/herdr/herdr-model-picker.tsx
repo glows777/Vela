@@ -38,6 +38,7 @@ const ENGINE_TITLES: Readonly<Record<HerdrModelVia, string>> = {
   agy: 'Antigravity',
   pi: 'pi',
   codex: 'Codex',
+  vela: 'Vela',
 }
 
 const SEARCH_THRESHOLD = 6

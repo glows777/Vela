@@ -5,12 +5,16 @@ import {
   parseModelScreen,
 } from '../src/main/herdr/model-screen.ts'
 import {
+  countVelaSetEffortLines,
+  countVelaSetModelLines,
   detectOpenModal,
   detectPiModelSelector,
+  detectVelaModelSelector,
   extractAttachFirstPaint,
   hasComposerAnchor,
   hasComposerDraft,
   parseClaudeSwitchConfirmDialog,
+  readVelaUnsupportedEffortLines,
 } from '../src/main/herdr/model-screen-safety.ts'
 
 describe('parseModelScreen', () => {
@@ -227,6 +231,86 @@ describe('parseModelScreen', () => {
       modelLabel: 'o3',
       effort: 'ultra',
       mode: 'plan',
+    })
+  })
+
+  test('parses Vela footer (standard, planLabel, (no model), slash-in-model, background tasks) and confirmation lines', () => {
+    const velaStandard = [
+      '[model] Session now uses anthropic/claude-sonnet-4-5',
+      '[thinking] Session now uses: high',
+      '────────────────────────────────────────────────',
+      '',
+      '────────────────────────────────────────────────',
+      ' ~/codes/vela · 20261218-153000-a1b2',
+      ' ↑1.2k ↓340 $0.08 12%        anthropic/claude-sonnet-4-5 · high',
+    ].join('\n')
+    expect(parseModelScreen('vela', velaStandard)).toEqual({
+      model: 'anthropic/claude-sonnet-4-5',
+      modelLabel: 'anthropic/claude-sonnet-4-5',
+      effort: 'high',
+      mode: null,
+      setModelText: 'anthropic/claude-sonnet-4-5',
+      setEffortText: 'high',
+    })
+    expect(countVelaSetModelLines(velaStandard)).toBe(1)
+    expect(countVelaSetEffortLines(velaStandard)).toBe(1)
+
+    const velaPlanAndBg = [
+      '────────────────────────────────────────────────',
+      '',
+      '────────────────────────────────────────────────',
+      ' ~/codes/vela · my-session',
+      ' ↑4.2k ↓910 38%     openrouter/anthropic/claude-opus-4-5 · xhigh · ChatGPT plan',
+      ' 2 background tasks · bg-1, bg-2',
+    ].join('\n')
+    expect(parseModelScreen('vela', velaPlanAndBg)).toEqual({
+      model: 'openrouter/anthropic/claude-opus-4-5',
+      modelLabel: 'openrouter/anthropic/claude-opus-4-5',
+      effort: 'xhigh',
+      mode: null,
+      setModelText: null,
+      setEffortText: null,
+    })
+
+    const velaNoModel = [
+      '────────────────────────────────────────────────',
+      '',
+      '────────────────────────────────────────────────',
+      ' ~/codes/vela · new-session',
+      ' ↑0 ↓0 0%                 (no model) · medium',
+    ].join('\n')
+    expect(parseModelScreen('vela', velaNoModel)).toEqual({
+      model: null,
+      modelLabel: null,
+      effort: 'medium',
+      mode: null,
+      setModelText: null,
+      setEffortText: null,
+    })
+
+    const unsupported = readVelaUnsupportedEffortLines(
+      '[thinking] openai/gpt-4o-mini does not support xhigh; using off (switching to a model that supports xhigh uses it)',
+    )
+    expect(unsupported).toEqual({
+      count: 1,
+      lastMessage:
+        'openai/gpt-4o-mini does not support xhigh; using off (switching to a model that supports xhigh uses it)',
+      lastTarget: 'xhigh',
+    })
+
+    // 80-col wrapped unsupported-effort notice collapses whitespace to a clean single line
+    const wrappedUnsupported = readVelaUnsupportedEffortLines(
+      [
+        '[thinking] openai/gpt-4o-mini does not support',
+        '  xhigh; using off   (switching to a model that',
+        '  supports xhigh uses it)',
+      ].join('\n'),
+    )
+    expect(wrappedUnsupported).toEqual({
+      count: 1,
+      lastMessage:
+        'openai/gpt-4o-mini does not support xhigh; using off (switching to a model that supports xhigh uses it)',
+      lastTarget: 'xhigh',
     })
   })
 })
@@ -733,5 +817,75 @@ describe('parseClaudeSwitchConfirmDialog & detectPiModelSelector', () => {
       '? for shortcuts        auto · Gemini 4 Neon · xhigh',
     ].join('\n')
     expect(hasComposerDraft('agy', realDraft)).toBe(true)
+  })
+
+  test('detects Vela composer anchor, drafts, and SearchSelect picker without prose false-positives', () => {
+    const idleVela = [
+      'Assistant: Search: check packages/vela/src/cli/tui/footer.ts for details.',
+      '────────────────────────────────────────────────',
+      '',
+      '────────────────────────────────────────────────',
+      ' ~/codes/vela · session-1',
+      ' ↑1.2k ↓340 $0.08 12%     anthropic/claude-sonnet-4-5 · medium',
+    ].join('\n')
+    expect(hasComposerAnchor('vela', idleVela)).toBe(true)
+    expect(hasComposerDraft('vela', idleVela)).toBe(false)
+    expect(detectVelaModelSelector(idleVela)).toBe(false)
+    expect(detectOpenModal('vela', idleVela)).toBe(false)
+
+    const draftVela = [
+      '────────────────────────────────────────────────',
+      ' refactor the model service',
+      '────────────────────────────────────────────────',
+      ' ~/codes/vela · session-1',
+      ' ↑1.2k ↓340 $0.08 12%     anthropic/claude-sonnet-4-5 · medium',
+    ].join('\n')
+    expect(hasComposerAnchor('vela', draftVela)).toBe(true)
+    expect(hasComposerDraft('vela', draftVela)).toBe(true)
+
+    const velaSearchSelect = [
+      '───',
+      ' Select Model',
+      ' Current: anthropic/claude-sonnet-4-5',
+      '',
+      ' Search: ',
+      ' → anthropic/claude-sonnet-4-5 ✓',
+      '   openai/gpt-5.4',
+      '',
+      ' Type to search · ↑↓ navigate · Enter switch session · Esc cancel',
+      ' ~/codes/vela · session-1',
+      ' ↑1.2k ↓340 $0.08 12%     anthropic/claude-sonnet-4-5 · medium',
+    ].join('\n')
+    expect(hasComposerAnchor('vela', velaSearchSelect)).toBe(false)
+    expect(detectVelaModelSelector(velaSearchSelect)).toBe(true)
+    expect(detectOpenModal('vela', velaSearchSelect)).toBe(true)
+
+    const velaSearchOnly = [
+      ' Search: opus',
+      ' → anthropic/claude-opus-4-6',
+      ' ~/codes/vela · session-1',
+      ' ↑1.2k ↓340 $0.08 12%     anthropic/claude-sonnet-4-5 · medium',
+    ].join('\n')
+    expect(hasComposerAnchor('vela', velaSearchOnly)).toBe(false)
+    expect(detectVelaModelSelector(velaSearchOnly)).toBe(true)
+    expect(detectOpenModal('vela', velaSearchOnly)).toBe(true)
+
+    // Bare `~` footer when cwd === homedir() (no trailing slash) anchors composer and ignores prose above
+    const homeDirVela = [
+      'Assistant: Search: run rg in your home directory to inspect dotfiles.',
+      '────────────────────────────────────────────────',
+      '',
+      '────────────────────────────────────────────────',
+      ' ~ · ses_123',
+      ' ↑800 ↓200 $0.02 4%      anthropic/claude-sonnet-4-5 · high',
+    ].join('\n')
+    expect(hasComposerAnchor('vela', homeDirVela)).toBe(true)
+    expect(hasComposerDraft('vela', homeDirVela)).toBe(false)
+    expect(detectVelaModelSelector(homeDirVela)).toBe(false)
+    expect(detectOpenModal('vela', homeDirVela)).toBe(false)
+    expect(parseModelScreen('vela', homeDirVela)).toMatchObject({
+      model: 'anthropic/claude-sonnet-4-5',
+      effort: 'high',
+    })
   })
 })
