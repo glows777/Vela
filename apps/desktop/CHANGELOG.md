@@ -4,6 +4,7 @@
 
 ### Added
 
+- Added native Herdr GUI live **Model** and **Thinking** switching (`/model` and `/thinking`, reusing `vela --list-models` + local daemon RPC, `$HOME`-safe footer anchoring, `SearchSelect` modal detection + `Esc` bailout, and `state=done` slash-command support) and `/btw` / `/side` read-only Side Chat for Vela terminals (idle `vela --fork` with strict `--parent` ownership cleanup + crash-recovery ledger, and automatic stateless `vela --no-session` summary fallback while the main turn is busy).
 - Extended Herdr Layer 1 live streaming to `pi` via bounded observe-only styled PTY snapshots (`terminal.attach({ observe: true, history: 0 })`), streaming live thinking into `<ThinkingBlock>` and live prose into `<ReplyText live>` before `pi` writes `.jsonl` at `message_end`, with seamless commit handoff preserving expanded thinking state and zero blank flashes.
 - Added full local and remote Vela CLI session support in the Herdr client GUI: `Home` **Vela · Herdr** launcher, local daemon RPC (`vela-rpc`) with event-driven instant transcript refresh, remote session listing/tail reading/cross-page tool-call folding/title resolution over `herdr-core` `machine.exec` (`vela sessions`), and manual **Bind transcript** support for `vela` terminals.
 

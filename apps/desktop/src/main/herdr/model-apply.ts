@@ -26,9 +26,13 @@ import {
   parseModelScreen,
 } from './model-screen.ts'
 import {
+  countVelaSetEffortLines,
+  countVelaSetModelLines,
   detectOpenModal,
   detectPiModelSelector,
+  detectVelaModelSelector,
   parseClaudeSwitchConfirmDialog,
+  readVelaUnsupportedEffortLines,
 } from './model-screen-safety.ts'
 
 const MAX_MODE_CYCLE_STEPS = 5
@@ -95,20 +99,24 @@ export async function executeModelSwitch(
 ): Promise<HerdrModelChangeResult> {
   const targetChoice = initialState.models.find((m) => m.id === targetModel)
   const baselineCount =
-    via === 'claude' ? countClaudeSetModelLines(baselineScreen) : 0
-  const baselineText =
     via === 'claude'
-      ? (parseModelScreen('claude', baselineScreen).setModelText ?? null)
+      ? countClaudeSetModelLines(baselineScreen)
+      : via === 'vela'
+        ? countVelaSetModelLines(baselineScreen)
+        : 0
+  const baselineText =
+    via === 'claude' || via === 'vela'
+      ? (parseModelScreen(via, baselineScreen).setModelText ?? null)
       : null
   const baselineMeta =
-    via === 'claude' || via === 'pi'
+    via === 'claude' || via === 'pi' || via === 'vela'
       ? await ctx.safeReadTranscriptMeta(terminal.address, true)
       : null
   if (ctx.isDisposed()) return ctx.disposedResult
   const baselineMetaModel =
     via === 'claude'
       ? resolveClaudeModelId(baselineMeta?.model, initialState.models)
-      : via === 'pi'
+      : via === 'pi' || via === 'vela'
         ? resolvePiModelId(baselineMeta?.model, initialState.models)
         : null
 
@@ -218,25 +226,36 @@ export async function executeModelSwitch(
       continue
     }
 
-    if (via === 'pi') {
-      if (detectPiModelSelector(screen)) {
+    if (via === 'pi' || via === 'vela') {
+      const selectorOpen =
+        via === 'pi'
+          ? detectPiModelSelector(screen)
+          : detectVelaModelSelector(screen)
+      if (selectorOpen) {
         await ctx.client.keys(terminal.address, ['esc']).catch(() => {})
         if (ctx.isDisposed()) return ctx.disposedResult
         const fresh = await ctx.buildState(terminal, via)
         return fail(
           'failed',
-          `pi opened its interactive model selector instead of switching directly to "${targetModel}".`,
+          `${via} opened its interactive model selector instead of switching directly to "${targetModel}".`,
           fresh,
         )
       }
-      const parsed = parseModelScreen('pi', screen)
+      const parsed = parseModelScreen(via, screen)
       const screenModel = resolvePiModelId(parsed.model, initialState.models)
+      const sawNewVelaNotice =
+        via === 'vela' &&
+        Boolean(parsed.setModelText) &&
+        (countVelaSetModelLines(screen) > baselineCount ||
+          parsed.setModelText !== baselineText) &&
+        resolvePiModelId(parsed.setModelText, initialState.models) ===
+          targetModel
       const meta = await ctx.safeReadTranscriptMeta(terminal.address, true)
       if (ctx.isDisposed()) return ctx.disposedResult
       const metaModel = resolvePiModelId(meta?.model, initialState.models)
       const metaMatched =
         baselineMetaModel !== targetModel && metaModel === targetModel
-      if (screenModel === targetModel || metaMatched) {
+      if (screenModel === targetModel || sawNewVelaNotice || metaMatched) {
         const fresh = await ctx.buildState(terminal, via, {
           screen,
           freshTranscript: true,
@@ -284,14 +303,24 @@ export async function executeEffortChange(
   initialState: HerdrModelState,
 ): Promise<HerdrModelChangeResult> {
   const command =
-    via === 'pi' ? `/thinking ${targetEffort}` : `/effort ${targetEffort}`
+    via === 'pi' || via === 'vela'
+      ? `/thinking ${targetEffort}`
+      : `/effort ${targetEffort}`
   const baselineCount =
-    via === 'claude' ? countClaudeSetEffortLines(baselineScreen) : 0
+    via === 'claude'
+      ? countClaudeSetEffortLines(baselineScreen)
+      : via === 'vela'
+        ? countVelaSetEffortLines(baselineScreen)
+        : 0
+  const baselineUnsupportedCount =
+    via === 'vela' ? readVelaUnsupportedEffortLines(baselineScreen).count : 0
   const baselineParsed = parseModelScreen(via, baselineScreen)
   const baselineText =
-    via === 'claude' ? (baselineParsed.setEffortText ?? null) : null
+    via === 'claude' || via === 'vela'
+      ? (baselineParsed.setEffortText ?? null)
+      : null
   const baselineMeta =
-    via === 'claude' || via === 'pi'
+    via === 'claude' || via === 'pi' || via === 'vela'
       ? await ctx.safeReadTranscriptMeta(terminal.address, true)
       : null
   if (ctx.isDisposed()) return ctx.disposedResult
@@ -336,12 +365,45 @@ export async function executeEffortChange(
       continue
     }
 
-    if (via === 'pi') {
+    if (via === 'pi' || via === 'vela') {
+      if (via === 'vela') {
+        if (detectVelaModelSelector(screen)) {
+          await ctx.client.keys(terminal.address, ['esc']).catch(() => {})
+          if (ctx.isDisposed()) return ctx.disposedResult
+          const fresh = await ctx.buildState(terminal, via)
+          return fail(
+            'failed',
+            `vela opened its interactive thinking selector instead of switching directly to "${targetEffort}".`,
+            fresh,
+          )
+        }
+        const unsupported = readVelaUnsupportedEffortLines(screen)
+        if (
+          unsupported.count > baselineUnsupportedCount &&
+          unsupported.lastTarget === targetEffort
+        ) {
+          const fresh = await ctx.buildState(terminal, via, {
+            screen,
+            freshTranscript: true,
+          })
+          return fail(
+            'unsupported',
+            unsupported.lastMessage ??
+              `Effort "${targetEffort}" is not supported by the current vela model.`,
+            fresh,
+          )
+        }
+      }
+      const sawNewVelaNotice =
+        via === 'vela' &&
+        parsed.setEffortText === targetEffort &&
+        (countVelaSetEffortLines(screen) > baselineCount ||
+          parsed.setEffortText !== baselineText)
       const meta = await ctx.safeReadTranscriptMeta(terminal.address, true)
       if (ctx.isDisposed()) return ctx.disposedResult
       const metaChanged =
         baselineMetaEffort !== targetEffort && meta?.effort === targetEffort
-      if (parsed.effort === targetEffort || metaChanged) {
+      if (parsed.effort === targetEffort || sawNewVelaNotice || metaChanged) {
         const fresh = await ctx.buildState(terminal, via, {
           screen,
           freshTranscript: true,
@@ -373,7 +435,7 @@ export async function executeEffortChange(
 export async function executeModeChange(
   ctx: ModelApplyContext,
   terminal: HerdrTerminal,
-  via: Exclude<HerdrModelVia, 'pi'>,
+  via: Exclude<HerdrModelVia, 'pi' | 'vela'>,
   expectedBinding: string,
   targetMode: string,
   initialState: HerdrModelState,

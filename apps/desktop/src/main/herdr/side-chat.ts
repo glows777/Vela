@@ -15,7 +15,11 @@ import type {
   HerdrTerminal,
 } from '../../shared/herdr.ts'
 import { isTranscriptEngine } from './parsers/normalize.ts'
-import type { FileSessionBinding, TranscriptEngine } from './parsers/types.ts'
+import type {
+  FileSessionBinding,
+  SessionBinding,
+  TranscriptEngine,
+} from './parsers/types.ts'
 import {
   type AgyRunnerHost,
   runAgyFirstTurn,
@@ -64,6 +68,11 @@ import {
   sideChatFail,
   spawnLocalSideCommand,
 } from './side-chat-io.ts'
+import {
+  runVelaFirstTurn,
+  runVelaFollowUpTurn,
+  type VelaSideServiceOptions,
+} from './side-chat-vela.ts'
 import type { ResolvedActiveBinding } from './transcript-watch.ts'
 
 const DEFAULT_MAX_ASKING = 4
@@ -73,7 +82,7 @@ const DEFAULT_IDLE_MS = 30 * 60_000
 const DEFAULT_AGY_OPEN_MS = 20_000
 const DEFAULT_AGY_POLL_MS = 250
 
-export type HerdrSideChatServiceOptions = {
+export type HerdrSideChatServiceOptions = VelaSideServiceOptions & {
   client: HerdrSideChatClient
   resolveActiveBinding: (
     address: string,
@@ -95,7 +104,7 @@ type SideChatThread = {
   id: string
   terminalAddress: string
   machine: string | null
-  engine: TranscriptEngine
+  engine: TranscriptEngine | 'vela'
   parentSessionId: string
   parentPath: string
   parentFullPath?: string
@@ -113,14 +122,18 @@ type SideChatThread = {
   idleTimer?: ReturnType<typeof setTimeout>
 }
 
+type VelaRpcBinding = Extract<SessionBinding, { kind: 'vela-rpc' }>
+
 type InFlightEntry = {
   controller: AbortController
   threadId?: string
 }
 
-type FirstTurnCtx = {
+type FirstTurnCtx<
+  TBinding extends FileSessionBinding | VelaRpcBinding = FileSessionBinding,
+> = {
   terminal: HerdrTerminal
-  binding: FileSessionBinding
+  binding: TBinding
   homeDir: string
   agyDataDir?: string
   question: string
@@ -135,11 +148,9 @@ export class HerdrSideChatService {
   private readonly resolveActiveBinding: (
     address: string,
   ) => Promise<ResolvedActiveBinding | null>
+  private readonly velaOpts: VelaSideServiceOptions
   private readonly homeDir: string
   private readonly tmpDir: string
-  private readonly runLocalFn: (
-    input: LocalSpawnInput,
-  ) => Promise<CommandRunResult>
   private readonly runCommand: SideChatCommandRunner
   private readonly runCleanupExec: CleanupExecFn
   private readonly readTextFile: SideChatFileReader
@@ -159,19 +170,21 @@ export class HerdrSideChatService {
   constructor(options: HerdrSideChatServiceOptions) {
     this.client = options.client
     this.resolveActiveBinding = options.resolveActiveBinding
+    this.velaOpts = {
+      velaAgentDir: options.velaAgentDir,
+      deleteLocalVelaSideSession: options.deleteLocalVelaSideSession,
+      readTranscriptSummary: options.readTranscriptSummary,
+    }
     this.homeDir = options.homeDir ?? homedir()
     this.tmpDir = options.tmpDir ?? tmpdir()
     const resolveBin =
       options.resolveBinary ??
       ((cmd) => resolveLocalBinary(cmd, { homeDir: this.homeDir }))
-    this.runLocalFn =
+    const runLocalFn =
       options.runLocal ??
       ((input) => spawnLocalSideCommand(input, resolveBin, this.homeDir))
-    this.runCommand = createSideChatCommandRunner(this.client, this.runLocalFn)
-    this.runCleanupExec = createSideChatCleanupExec(
-      this.client,
-      this.runLocalFn,
-    )
+    this.runCommand = createSideChatCommandRunner(this.client, runLocalFn)
+    this.runCleanupExec = createSideChatCleanupExec(this.client, runLocalFn)
     this.readTextFile = createSideChatFileReader(this.client)
     this.ledger = new SideChatLedger(options.userDataDir)
     this.maxAsking = options.maxAsking ?? DEFAULT_MAX_ASKING
@@ -233,14 +246,8 @@ export class HerdrSideChatService {
         return fail('side_question_cancelled', 'Side question cancelled.')
       }
       const { terminal, binding, homeDir, agyDataDir } = resolved
-      if (binding.kind === 'vela-rpc') {
-        return fail(
-          'side_question_unsupported',
-          'Side questions are not supported for Vela CLI sessions.',
-        )
-      }
       if (binding.kind === 'pending' || binding.kind === 'unbound') {
-        if (isTranscriptEngine(binding.engine)) {
+        if (isTranscriptEngine(binding.engine) || binding.engine === 'vela') {
           return fail(
             'side_question_no_conversation',
             binding.kind === 'pending'
@@ -437,12 +444,13 @@ export class HerdrSideChatService {
     const ok = await executeSideChatCleanup(record, this.runCleanupExec, {
       homeDir: this.homeDir,
       tmpDir: this.tmpDir,
+      deleteLocalVelaSideSession: this.velaOpts.deleteLocalVelaSideSession,
     }).catch(() => false)
     if (ok) this.ledger.remove(record)
   }
 
   private saveThread(
-    ctx: FirstTurnCtx,
+    ctx: FirstTurnCtx<FileSessionBinding | VelaRpcBinding>,
     extra: {
       cwd: string
       via: HerdrSideChatVia
@@ -459,8 +467,10 @@ export class HerdrSideChatService {
       machine: ctx.terminal.machine,
       engine: ctx.binding.engine,
       parentSessionId: ctx.binding.sessionId,
-      parentPath: ctx.binding.path,
-      ...(ctx.binding.fullPath ? { parentFullPath: ctx.binding.fullPath } : {}),
+      parentPath: ctx.binding.kind === 'file' ? ctx.binding.path : '',
+      ...(ctx.binding.kind === 'file' && ctx.binding.fullPath
+        ? { parentFullPath: ctx.binding.fullPath }
+        : {}),
       cwd: extra.cwd,
       homeDir: ctx.homeDir,
       ...(ctx.agyDataDir ? { agyDataDir: ctx.agyDataDir } : {}),
@@ -476,14 +486,34 @@ export class HerdrSideChatService {
   }
 
   private async runFirstTurn(
-    ctx: FirstTurnCtx,
+    ctx: FirstTurnCtx<FileSessionBinding | VelaRpcBinding>,
   ): Promise<HerdrSideChatAskResult> {
-    const { engine } = ctx.binding
-    if (engine === 'claude') return this.runClaudeFirst(ctx)
-    if (engine === 'codex') return this.runCodexFirst(ctx)
-    if (engine === 'pi') return this.runPiFirst(ctx)
+    if (ctx.binding.kind === 'vela-rpc') {
+      return runVelaFirstTurn(
+        {
+          runCommand: this.runCommand,
+          trackCleanup: (rec) => this.trackCleanup(rec),
+          cleanupRecord: (rec) => this.cleanupRecord(rec),
+          readTranscriptSummary: this.velaOpts.readTranscriptSummary,
+          saveThread: (extra) => this.saveThread(ctx, extra),
+        },
+        {
+          terminal: ctx.terminal,
+          parentSessionId: ctx.binding.sessionId,
+          question: ctx.question,
+          deadlineMs: ctx.deadlineMs,
+          signal: ctx.signal,
+          agentDir: this.velaOpts.velaAgentDir,
+        },
+      )
+    }
+    const fileCtx = ctx as FirstTurnCtx<FileSessionBinding>
+    const { engine } = fileCtx.binding
+    if (engine === 'claude') return this.runClaudeFirst(fileCtx)
+    if (engine === 'codex') return this.runCodexFirst(fileCtx)
+    if (engine === 'pi') return this.runPiFirst(fileCtx)
 
-    const outcome = await runAgyFirstTurn(this.agyHost(), ctx)
+    const outcome = await runAgyFirstTurn(this.agyHost(), fileCtx)
     if (!outcome.ok) return outcome
     const cwd = ctx.terminal.foreground?.cwd || ctx.terminal.cwd
     const threadId = outcome.copyId
@@ -738,6 +768,19 @@ export class HerdrSideChatService {
           this.activeCleanupKeys.delete(sideChatCleanupKey(thread.cleanup))
         }
       }
+    }
+    if (thread.engine === 'vela') {
+      return runVelaFollowUpTurn(
+        this.runCommand,
+        thread,
+        question,
+        deadlineMs,
+        signal,
+        {
+          localAgentDir: this.velaOpts.velaAgentDir,
+          readTranscriptSummary: this.velaOpts.readTranscriptSummary,
+        },
+      )
     }
     return runForkFollowUpTurn(
       this.runCommand,

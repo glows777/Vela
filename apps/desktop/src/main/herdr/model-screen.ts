@@ -1,6 +1,6 @@
 /**
  * Pure terminal screen (`terminal.read({ lines: 0 })`) parsers and composer/footer
- * anchoring helpers for Herdr model/effort/mode switching (`claude`, `agy`, `pi`, `codex`).
+ * anchoring helpers for Herdr model/effort/mode switching (`claude`, `agy`, `pi`, `codex`, `vela`).
  * Kept free of `electron` imports so unit tests can exercise every parser directly under Bun.
  */
 
@@ -51,6 +51,16 @@ export const AGY_EFFORT_TOKEN_RE =
 const PI_FOOTER_MODEL_RE =
   /\(([^()\s]+)\)\s+([A-Za-z0-9._:/-]+)(?:\s+[•·]\s+(?:thinking\s+)?(off|minimal|low|medium|high|xhigh|max))?\s*$/i
 
+// Vela footer & command confirmations (`packages/vela/src/cli/tui/footer.ts`, `commands/model.ts`)
+const VELA_FOOTER_MODEL_RE =
+  /(?:^|\s)(\(no model\)|[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._:@-]+)+)\s*·\s*(off|minimal|low|medium|high|xhigh|max)(?:\s*·\s*[^·\r\n]+)?\s*$/i
+export const VELA_SET_MODEL_LINE_RE =
+  /\[model\]\s+Session\s+now\s+uses\s+([^\s\r\n]+)/gi
+export const VELA_SET_EFFORT_LINE_RE =
+  /\[thinking\]\s+Session\s+now\s+uses:\s*(off|minimal|low|medium|high|xhigh|max)\b/gi
+export const VELA_UNSUPPORTED_EFFORT_RE =
+  /\[thinking\]\s+((?:current\s+model|[^\s[\]]+)\s+does\s+not\s+support\s+(off|minimal|low|medium|high|xhigh|max);\s+using\s+(?:off|minimal|low|medium|high|xhigh|max)(?:\s*\([^)]*\))?)/gi
+
 // Codex footer / mode
 const CODEX_FOOTER_MODEL_RE =
   /^([A-Za-z0-9._:/-]+)\s+(none|minimal|low|medium|high|xhigh|max|ultra|persistent)\s*·/i
@@ -62,7 +72,7 @@ export const AGY_PROMPT_RE = /^\s*(?:[│┃]\s*)?([>❯›])\s*(.*?)(?:\s*[│�
 export const CODEX_PROMPT_RE = /^\s*(›)\s*(.*)$/
 
 export const MODAL_OVERLAY_HINT_RE =
-  /(?:↑\/↓\s*(?:to\s+)?navigate|↑↓\s*(?:to\s+)?navigate|(?:←\/→|←\s*→)\s*(?:to\s+)?(?:adjust|navigate|switch|move)|\besc\s+to\s+(?:cancel|close|exit|go back|skip)\b|\benter\s+to\s+(?:confirm|select|submit|accept)\b|\bpress\s+(?:enter|esc|a key|any key)\b|\bspace\s+to\s+toggle\b|\bselect\s+(?:a\s+)?(?:model|reasoning|an?\s+option)\b|\bsearch\s+models\b|\bfilter\s+models\b|\btype\s+to\s+filter\b|\bswitch\s+model\?|\brewind\b.*\bcheckpoint\b|\(reverse-i-search\)|\bbck-i-search:)/i
+  /(?:↑\/↓\s*(?:to\s+)?navigate|↑↓\s*(?:to\s+)?navigate|(?:←\/→|←\s*→)\s*(?:to\s+)?(?:adjust|navigate|switch|move)|\besc\s+to\s+(?:cancel|close|exit|go back|skip)\b|\benter\s+to\s+(?:confirm|select|submit|accept)\b|\bpress\s+(?:enter|esc|a key|any key)\b|\bspace\s+to\s+toggle\b|\bselect\s+(?:a\s+)?(?:model|reasoning|an?\s+option)\b|\bsearch\s+models\b|\bfilter\s+models\b|\btype\s+to\s+(?:filter|search)\b|\bswitch\s+model\?|\brewind\b.*\bcheckpoint\b|\(reverse-i-search\)|\bbck-i-search:)/i
 const PI_BOX_SELECTOR_HINT_RE =
   /\besc\b.*(?:cancel|close|back)|enter\b.*select/i
 
@@ -82,7 +92,7 @@ export type ComposerBounds = {
   footerStart: number
 }
 
-function stripAnsi(text: string): string {
+export function stripAnsi(text: string): string {
   return text.replace(ANSI_RE, '')
 }
 
@@ -183,6 +193,17 @@ function isPiFooterLine(trimmed: string): boolean {
     PI_FOOTER_MODEL_RE.test(trimmed) ||
     /^\s*(?:~\/|\/|[A-Za-z]:\\)/.test(trimmed) ||
     /\d+(?:\.\d+)?%\/|\$\d+\.\d+/.test(trimmed)
+  )
+}
+
+function isVelaFooterLine(trimmed: string): boolean {
+  if (!trimmed) return true
+  if (MODAL_OVERLAY_HINT_RE.test(trimmed)) return false
+  return (
+    VELA_FOOTER_MODEL_RE.test(trimmed) ||
+    /^\s*(?:~(?:\/|\s*·|\s|$)|\/|[A-Za-z]:\\)/.test(trimmed) ||
+    /(?:↑\d|↓\d|\d+%)/.test(trimmed) ||
+    /^\d+\s+background\s+tasks?\b/i.test(trimmed)
   )
 }
 
@@ -295,7 +316,10 @@ function findBoxedPromptComposer(
   return null
 }
 
-function findPiComposer(lines: readonly string[]): ComposerBounds | null {
+function findBoxedEditorComposer(
+  lines: readonly string[],
+  isFooter: (trimmed: string) => boolean,
+): ComposerBounds | null {
   let bottomDiv = -1
   let footerLines = 0
   for (let i = lines.length - 1; i >= 0 && footerLines <= 4; i--) {
@@ -305,7 +329,7 @@ function findPiComposer(lines: readonly string[]): ComposerBounds | null {
       bottomDiv = i
       break
     }
-    if (!isPiFooterLine(trimmed)) return null
+    if (!isFooter(trimmed)) return null
     footerLines++
   }
   if (bottomDiv < 1) return null
@@ -322,7 +346,7 @@ function findPiComposer(lines: readonly string[]): ComposerBounds | null {
   if (
     MODAL_OVERLAY_HINT_RE.test(boxText) ||
     (PI_BOX_SELECTOR_HINT_RE.test(boxText) &&
-      /\(active\)|provider/i.test(boxText))
+      /\(active\)|provider|Search:/i.test(boxText))
   ) {
     return null
   }
@@ -360,7 +384,9 @@ export function findComposerBounds(
         isCodexFooterLine,
       )
     case 'pi':
-      return findPiComposer(cleanLines)
+      return findBoxedEditorComposer(cleanLines, isPiFooterLine)
+    case 'vela':
+      return findBoxedEditorComposer(cleanLines, isVelaFooterLine)
   }
 }
 
@@ -697,6 +723,55 @@ function parseCodexScreen(lines: readonly string[]): ParsedScreenModelState {
   return { model, modelLabel: model, effort, mode }
 }
 
+function parseVelaScreen(lines: readonly string[]): ParsedScreenModelState {
+  const bounds = findComposerBounds('vela', lines)
+  const footer = bounds ? lines.slice(bounds.footerStart) : lines.slice(-6)
+  let model: string | null = null
+  let effort: string | null = null
+
+  for (let i = footer.length - 1; i >= 0; i--) {
+    const line = footer[i]!.trim()
+    if (!line || DIVIDER_RE.test(line)) continue
+    const match = VELA_FOOTER_MODEL_RE.exec(line)
+    if (!match) continue
+    const rawModel = match[1]!.trim()
+    model = rawModel.toLowerCase() === '(no model)' ? null : rawModel
+    effort = match[2]!.trim().toLowerCase()
+    break
+  }
+
+  const fullText = lines.join('\n')
+  let setModelText: string | null = null
+  VELA_SET_MODEL_LINE_RE.lastIndex = 0
+  for (
+    let m = VELA_SET_MODEL_LINE_RE.exec(fullText);
+    m;
+    m = VELA_SET_MODEL_LINE_RE.exec(fullText)
+  ) {
+    const target = m[1]?.trim()
+    if (target) setModelText = target
+  }
+
+  let setEffortText: string | null = null
+  VELA_SET_EFFORT_LINE_RE.lastIndex = 0
+  for (
+    let m = VELA_SET_EFFORT_LINE_RE.exec(fullText);
+    m;
+    m = VELA_SET_EFFORT_LINE_RE.exec(fullText)
+  ) {
+    if (m[1]) setEffortText = m[1].toLowerCase()
+  }
+
+  return {
+    model,
+    modelLabel: model,
+    effort,
+    mode: null,
+    setModelText,
+    setEffortText,
+  }
+}
+
 export function parseModelScreen(
   via: HerdrModelVia,
   rawScreen: string,
@@ -711,5 +786,7 @@ export function parseModelScreen(
       return parsePiScreen(lines)
     case 'codex':
       return parseCodexScreen(lines)
+    case 'vela':
+      return parseVelaScreen(lines)
   }
 }

@@ -20,6 +20,10 @@ import {
   PROMPT_QUESTION_RE,
   splitCleanLines,
   splitRawLines,
+  stripAnsi,
+  VELA_SET_EFFORT_LINE_RE,
+  VELA_SET_MODEL_LINE_RE,
+  VELA_UNSUPPORTED_EFFORT_RE,
 } from './model-screen.ts'
 
 const CLAUDE_SWITCH_HEADING_RE = /\bSwitch model\?/i
@@ -29,8 +33,9 @@ const CLAUDE_SWITCH_NO_RE =
   /^\s*([❯›>▸•])?\s*2\.\s+No,\s+(?:go\s+back|keep|cancel)/i
 
 const PI_SELECTOR_NAV_RE =
-  /(?:↑↓\s*(?:to\s+)?navigate|↑\/↓\s*(?:to\s+)?navigate|select\s+(?:a\s+)?model|search\s+models|filter\s+models|type\s+to\s+filter)/i
+  /(?:↑↓\s*(?:to\s+)?navigate|↑\/↓\s*(?:to\s+)?navigate|select\s+(?:a\s+)?model|search\s+models|filter\s+models|type\s+to\s+(?:filter|search))/i
 const PI_SELECTOR_HINT_RE = /\besc\b.*(?:cancel|close|back)|enter\b.*select/i
+const VELA_SEARCH_SELECT_RE = /^\s*(?:>\s*)?Search:\s*/m
 
 const CLAUDE_PLACEHOLDER_RE =
   /^(?:Try\s+".*"|Ask\s+anything\.\.\.|Type\s+a\s+message\.\.\.)$/i
@@ -298,6 +303,21 @@ export function detectPiModelSelector(rawScreen: string): boolean {
   return false
 }
 
+/** Detect an unexpected `vela` `SearchSelect` interactive picker (ignoring chat prose above an intact editor). */
+export function detectVelaModelSelector(rawScreen: string): boolean {
+  const lines = splitCleanLines(rawScreen)
+  if (lines.length === 0) return false
+  const bounds = findComposerBounds('vela', lines)
+  const region = bounds ? lines.slice(bounds.footerStart) : lines.slice(-20)
+  const text = region.join('\n')
+  if (VELA_SEARCH_SELECT_RE.test(text)) return true
+  if (PI_SELECTOR_NAV_RE.test(text)) return true
+  if (PI_SELECTOR_HINT_RE.test(text) && /\(active\)|provider|✓/i.test(text)) {
+    return true
+  }
+  return false
+}
+
 /**
  * Return true when an interactive approval, confirmation, rewind, or picker modal
  * is visible at the bottom of the screen. Ignores chat prose strictly above an intact composer.
@@ -312,6 +332,7 @@ export function detectOpenModal(
     return true
   }
   if (via === 'pi' && detectPiModelSelector(rawScreen)) return true
+  if (via === 'vela' && detectVelaModelSelector(rawScreen)) return true
 
   const bounds = findComposerBounds(via, lines)
   const region = bounds ? lines.slice(bounds.footerStart) : lines.slice(-16)
@@ -419,7 +440,7 @@ export function hasComposerDraft(
           ? CODEX_PLACEHOLDER_RE
           : PI_PLACEHOLDER_RE
 
-  if (via === 'pi') {
+  if (via === 'pi' || via === 'vela') {
     for (let i = bounds.bodyStart; i <= bounds.bodyEnd; i++) {
       const text = cleanLines[i]!.trim()
       if (!text) continue
@@ -466,4 +487,42 @@ export function hasComposerDraft(
   }
 
   return false
+}
+
+export function countVelaSetModelLines(rawScreen: string): number {
+  const plain = stripAnsi(rawScreen)
+  let count = 0
+  VELA_SET_MODEL_LINE_RE.lastIndex = 0
+  while (VELA_SET_MODEL_LINE_RE.exec(plain)) count++
+  return count
+}
+
+export function countVelaSetEffortLines(rawScreen: string): number {
+  const plain = stripAnsi(rawScreen)
+  let count = 0
+  VELA_SET_EFFORT_LINE_RE.lastIndex = 0
+  while (VELA_SET_EFFORT_LINE_RE.exec(plain)) count++
+  return count
+}
+
+export function readVelaUnsupportedEffortLines(rawScreen: string): {
+  count: number
+  lastMessage: string | null
+  lastTarget: string | null
+} {
+  const plain = stripAnsi(rawScreen)
+  let count = 0
+  let lastMessage: string | null = null
+  let lastTarget: string | null = null
+  VELA_UNSUPPORTED_EFFORT_RE.lastIndex = 0
+  for (
+    let m = VELA_UNSUPPORTED_EFFORT_RE.exec(plain);
+    m;
+    m = VELA_UNSUPPORTED_EFFORT_RE.exec(plain)
+  ) {
+    count++
+    lastMessage = m[1]?.replace(/\s+/g, ' ').trim() ?? null
+    lastTarget = m[2]?.toLowerCase() ?? null
+  }
+  return { count, lastMessage, lastTarget }
 }

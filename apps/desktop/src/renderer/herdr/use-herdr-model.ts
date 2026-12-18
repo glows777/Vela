@@ -31,7 +31,13 @@ const SPINNER_DELAY_MS = 1000
 const CHANGE_TIMEOUT_MS = 15_000
 const BOOT_PAINT_RETRY_MS = 800
 
-const SUPPORTED_VIAS = new Set<HerdrModelVia>(['claude', 'agy', 'pi', 'codex'])
+const SUPPORTED_VIAS = new Set<HerdrModelVia>([
+  'claude',
+  'agy',
+  'pi',
+  'codex',
+  'vela',
+])
 
 const RETRYABLE_ERROR_CODES = new Set<HerdrModelChangeErrorCode>([
   'busy',
@@ -56,7 +62,7 @@ type ConfirmedOverride = {
   values: Partial<HerdrModelState['current']>
 }
 
-/** Detects a supported Herdr model-control engine, or `null` for shells / Vela / unknown. */
+/** Detects a supported Herdr model-control engine, or `null` for shells / unknown. */
 export function detectHerdrModelVia(
   terminal: HerdrTerminal,
 ): HerdrModelVia | null {

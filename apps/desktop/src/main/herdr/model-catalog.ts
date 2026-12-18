@@ -1,6 +1,6 @@
 /**
  * Model and reasoning-effort catalog discovery + TTL cache for Herdr agents
- * (`claude`, `agy`, `pi`, `codex`).
+ * (`claude`, `agy`, `pi`, `codex`, `vela`).
  * Kept free of `electron` imports so unit tests can exercise parsers and caching directly under Bun.
  */
 
@@ -74,6 +74,7 @@ const CLAUDE_MODELS_ARGV = [
 
 const AGY_MODELS_ARGV = ['agy', 'models']
 const PI_MODELS_ARGV = ['pi', '--list-models']
+const VELA_MODELS_ARGV = ['vela', '--list-models']
 
 export function sortEfforts(efforts: readonly string[]): string[] {
   const seen = new Set<string>()
@@ -298,13 +299,15 @@ export function parseAgyModels(stdout: string): HerdrModelChoice[] {
 }
 
 /**
- * Parse `pi --list-models` tabular output starting after `^provider\s+model\s+context\b`.
- * Preserves slashes inside `model` via `id = "${provider}/${model}"`.
+ * Parse `pi --list-models` and `vela --list-models` tabular output starting after
+ * `^provider\s+model\s+context\b`. Preserves slashes inside `model` via
+ * `id = "${provider}/${model}"` and locates the `thinking` column from the header.
  */
 export function parsePiModels(stdout: string): HerdrModelChoice[] {
   const clean = stdout.replace(ANSI_RE, '')
   const lines = clean.split(/\r?\n/)
   let headerFound = false
+  let thinkingCol = 4
   const seen = new Set<string>()
   const out: HerdrModelChoice[] = []
 
@@ -312,22 +315,27 @@ export function parsePiModels(stdout: string): HerdrModelChoice[] {
     const trimmed = rawLine.trim()
     if (!trimmed) continue
     if (!headerFound) {
-      if (PI_TABLE_HEADER_RE.test(trimmed)) headerFound = true
+      if (PI_TABLE_HEADER_RE.test(trimmed)) {
+        headerFound = true
+        const headerCols = trimmed.toLowerCase().split(/\s+/)
+        const idx = headerCols.indexOf('thinking')
+        if (idx >= 2) thinkingCol = idx
+      }
       continue
     }
     const cols = trimmed.split(/\s+/)
-    if (cols.length < 5) continue
+    if (cols.length <= thinkingCol) continue
     const provider = cols[0]!
     const model = cols[1]!
-    const thinking = cols[4]!.toLowerCase()
-    if (thinking !== 'yes' && thinking !== 'no') continue
+    const thinking = cols[thinkingCol]!.toLowerCase()
+    if (thinking !== 'yes' && thinking !== 'no' && thinking !== '-') continue
     const id = `${provider}/${model}`
     if (seen.has(id)) continue
     seen.add(id)
     out.push({
       id,
       label: id,
-      efforts: thinking === 'yes' ? [...PI_THINKING_EFFORTS] : [],
+      efforts: thinking === 'no' ? [] : [...PI_THINKING_EFFORTS],
     })
   }
 
@@ -346,6 +354,7 @@ type CacheRecord = {
 
 export type HerdrModelCatalogOptions = {
   client: Pick<HerdrClient, 'machineExec'>
+  listLocalVelaModels?: () => Promise<HerdrModelChoice[]>
   successTtlMs?: number
   missTtlMs?: number
   timeoutSec?: number
@@ -357,6 +366,7 @@ export type HerdrModelCatalogOptions = {
 
 export class HerdrModelCatalog {
   private readonly client: Pick<HerdrClient, 'machineExec'>
+  private readonly listLocalVelaModels?: () => Promise<HerdrModelChoice[]>
   private readonly successTtlMs: number
   private readonly missTtlMs: number
   private readonly timeoutSec: number
@@ -371,6 +381,7 @@ export class HerdrModelCatalog {
 
   constructor(options: HerdrModelCatalogOptions) {
     this.client = options.client
+    this.listLocalVelaModels = options.listLocalVelaModels
     this.successTtlMs = options.successTtlMs ?? CATALOG_SUCCESS_TTL_MS
     this.missTtlMs = options.missTtlMs ?? CATALOG_MISS_TTL_MS
     this.timeoutSec = options.timeoutSec ?? CATALOG_PROBE_TIMEOUT_S
@@ -447,7 +458,9 @@ export class HerdrModelCatalog {
         ? CLAUDE_MODELS_ARGV
         : via === 'agy'
           ? AGY_MODELS_ARGV
-          : PI_MODELS_ARGV
+          : via === 'vela'
+            ? VELA_MODELS_ARGV
+            : PI_MODELS_ARGV
     const input = via === 'claude' ? CLAUDE_INITIALIZE_STDIN : undefined
 
     if (machine !== null) {
@@ -467,7 +480,9 @@ export class HerdrModelCatalog {
         ? 'CLAUDE_CONFIG_DIR'
         : via === 'agy'
           ? 'ANTIGRAVITY_APP_DATA_DIR'
-          : 'PI_CODING_AGENT_DIR'
+          : via === 'vela'
+            ? 'VELA_DIR'
+            : 'PI_CODING_AGENT_DIR'
     const configVal = this.localEnv[configVar]?.trim()
     if (configVal) env[configVar] = configVal
 
@@ -482,6 +497,18 @@ export class HerdrModelCatalog {
     machine: string | null,
     via: Exclude<HerdrModelVia, 'codex'>,
   ): Promise<CatalogLookupResult> {
+    if (via === 'vela' && machine === null && this.listLocalVelaModels) {
+      try {
+        const models = await this.listLocalVelaModels()
+        if (models.length > 0) return { models }
+        return { models: [], error: 'No models returned by vela.' }
+      } catch (error) {
+        return {
+          models: [],
+          error: error instanceof Error ? error.message : String(error),
+        }
+      }
+    }
     const spec = this.buildProbeSpec(machine, via)
     try {
       const res = await this.client.machineExec({

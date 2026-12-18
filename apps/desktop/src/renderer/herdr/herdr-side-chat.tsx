@@ -42,7 +42,7 @@ import {
   toggleFoldSideQuestion,
 } from './herdr-side-chat-store.ts'
 
-const SIDE_CHAT_ENGINES = new Set(['claude', 'codex', 'agy', 'pi'])
+const SIDE_CHAT_ENGINES = new Set(['claude', 'codex', 'agy', 'pi', 'vela'])
 const CLAMP_CHAR_THRESHOLD = 420
 const CLAMP_LINE_THRESHOLD = 6
 

@@ -17,7 +17,11 @@ import {
 } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
-import { allowedRootPath, UUID_RE } from './parsers/normalize.ts'
+import {
+  allowedRootPath,
+  isValidVelaSessionId,
+  UUID_RE,
+} from './parsers/normalize.ts'
 
 export const REMOTE_PI_SCRATCH_RE = /^\/tmp\/vela-side-[A-Za-z0-9._-]+$/
 const PI_SCRATCH_NAME_RE = /^vela-side-[A-Za-z0-9._-]+$/
@@ -61,6 +65,14 @@ export type SideChatCleanupRecord =
       agyDataDir?: string
       sinceMs: number
     }
+  | {
+      kind: 'vela'
+      id: string
+      parentSessionId: string
+      machine: string | null
+      agentDir?: string
+      sinceMs: number
+    }
 
 export type CleanupProofResult =
   | { ok: true; alreadyGone?: boolean; targets?: string[] }
@@ -69,6 +81,10 @@ export type CleanupProofResult =
 export type OwnershipVerifyOptions = {
   homeDir?: string
   tmpDir?: string
+  deleteLocalVelaSideSession?: (
+    id: string,
+    parentSessionId: string,
+  ) => Promise<boolean>
 }
 
 type CleanupExecInput = {
@@ -284,6 +300,29 @@ export function verifyCleanupOwnership(
     return { ok: true, targets: [resolvedScratch] }
   }
 
+  if (record.kind === 'vela') {
+    if (!isValidVelaSessionId(record.id)) {
+      return { ok: false, reason: `Invalid vela side session id: ${record.id}` }
+    }
+    if (!isValidVelaSessionId(record.parentSessionId)) {
+      return {
+        ok: false,
+        reason: `Invalid vela parent session id: ${record.parentSessionId}`,
+      }
+    }
+    if (record.agentDir !== undefined) {
+      const trimmedDir = record.agentDir.trim()
+      if (
+        !trimmedDir ||
+        record.agentDir.includes('\0') ||
+        !path.isAbsolute(trimmedDir)
+      ) {
+        return { ok: false, reason: 'Invalid vela agentDir.' }
+      }
+    }
+    return { ok: true }
+  }
+
   if (!UUID_RE.test(record.id)) {
     return {
       ok: false,
@@ -451,6 +490,35 @@ export async function executeSideChatCleanup(
     return res.code === 0
   }
 
+  if (record.kind === 'vela') {
+    if (record.machine === null && options.deleteLocalVelaSideSession) {
+      return options.deleteLocalVelaSideSession(
+        record.id,
+        record.parentSessionId,
+      )
+    }
+    const agentDir =
+      record.machine === null && record.agentDir?.trim()
+        ? record.agentDir.trim()
+        : undefined
+    const res = await execFn({
+      machine: record.machine,
+      argv: [
+        'vela',
+        ...(agentDir ? ['--agent-dir', agentDir] : []),
+        'sessions',
+        'delete',
+        record.id,
+        '--parent',
+        record.parentSessionId,
+        '--json',
+      ],
+      ...(agentDir ? { env: { VELA_DIR: agentDir } } : {}),
+      timeoutMs: 20_000,
+    })
+    return res.code === 0
+  }
+
   if (record.kind === 'codex') {
     const env =
       record.machine === null && record.codexHome
@@ -522,6 +590,20 @@ function isCleanupRecord(value: unknown): value is SideChatCleanupRecord {
   if (rec.kind === 'pi') return typeof rec.scratchDir === 'string'
   if (rec.kind === 'agy') {
     return typeof rec.agyRoot === 'string' && isOptionalString(rec.agyDataDir)
+  }
+  if (rec.kind === 'vela') {
+    const validAgentDir =
+      rec.agentDir === undefined ||
+      (typeof rec.agentDir === 'string' &&
+        Boolean(rec.agentDir.trim()) &&
+        !rec.agentDir.includes('\0') &&
+        path.isAbsolute(rec.agentDir.trim()))
+    return (
+      isValidVelaSessionId(rec.id) &&
+      isValidVelaSessionId(rec.parentSessionId) &&
+      rec.id.toLowerCase() !== rec.parentSessionId.toLowerCase() &&
+      validAgentDir
+    )
   }
   return false
 }

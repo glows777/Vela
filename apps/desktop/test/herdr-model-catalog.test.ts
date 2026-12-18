@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import type { ModelInfo, VelaRuntime } from '@glows777/vela'
 import {
   CATALOG_MISS_TTL_MS,
   CATALOG_SUCCESS_TTL_MS,
@@ -8,6 +9,7 @@ import {
   parsePiModels,
   sortEfforts,
 } from '../src/main/herdr/model-catalog.ts'
+import { listLocalVelaModels } from '../src/main/runtime-listing.ts'
 import type { HerdrExecOptions, HerdrExecResult } from '../src/shared/herdr.ts'
 
 function makeExecResult(
@@ -269,6 +271,33 @@ describe('parsePiModels', () => {
       },
     ])
   })
+
+  test('parses 4-column vela --list-models output including unspecified thinking ("-")', () => {
+    const stdout = [
+      'provider    model                       context  thinking',
+      'anthropic   claude-sonnet-4-5           200K     yes     ',
+      'openai      gpt-4o-mini                 128K     no      ',
+      'openrouter  anthropic/claude-opus-4-5   1M       -       ',
+    ].join('\n')
+
+    expect(parsePiModels(stdout)).toEqual([
+      {
+        id: 'anthropic/claude-sonnet-4-5',
+        label: 'anthropic/claude-sonnet-4-5',
+        efforts: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+      },
+      {
+        id: 'openai/gpt-4o-mini',
+        label: 'openai/gpt-4o-mini',
+        efforts: [],
+      },
+      {
+        id: 'openrouter/anthropic/claude-opus-4-5',
+        label: 'openrouter/anthropic/claude-opus-4-5',
+        efforts: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+      },
+    ])
+  })
 })
 
 describe('HerdrModelCatalog', () => {
@@ -402,5 +431,164 @@ describe('HerdrModelCatalog', () => {
       }),
     )
     expect((await p4).models[0]?.id).toBe('magpie/y')
+  })
+
+  test('probes vela locally via listLocalVelaModels callback, local CLI fallback with VELA_DIR, and remote machineExec', async () => {
+    const execCalls: HerdrExecOptions[] = []
+    let localCallbackCalls = 0
+    const withCallback = new HerdrModelCatalog({
+      client: {
+        machineExec: async (opts) => {
+          execCalls.push(opts)
+          return makeExecResult({
+            stdout: [
+              'provider   model              context  thinking',
+              'anthropic  claude-sonnet-4-5  200K     yes',
+              'openai     gpt-4o-mini        128K     no',
+            ].join('\n'),
+          })
+        },
+      },
+      listLocalVelaModels: async () => {
+        localCallbackCalls++
+        return [
+          {
+            id: 'anthropic/claude-opus-4-6',
+            label: 'Claude Opus 4.6 · anthropic',
+            efforts: ['off', 'minimal', 'low', 'medium', 'high', 'max'],
+          },
+        ]
+      },
+      resolveBinary: (cmd) => `/opt/vela/bin/${cmd}`,
+      buildSpawnPath: (bin) => `${bin.slice(0, bin.lastIndexOf('/'))}:/usr/bin`,
+      localEnv: { VELA_DIR: '/tmp/vela-local-dir' },
+    })
+
+    // Local uses callback without spawning subprocess
+    const localRes = await withCallback.get(null, 'vela')
+    expect(localRes.models).toEqual([
+      {
+        id: 'anthropic/claude-opus-4-6',
+        label: 'Claude Opus 4.6 · anthropic',
+        efforts: ['off', 'minimal', 'low', 'medium', 'high', 'max'],
+      },
+    ])
+    expect(localCallbackCalls).toBe(1)
+    expect(execCalls).toHaveLength(0)
+
+    // Remote uses machineExec with bare vela --list-models and never leaks local VELA_DIR
+    const remoteRes = await withCallback.get('buildbox', 'vela')
+    expect(remoteRes.models).toEqual([
+      {
+        id: 'anthropic/claude-sonnet-4-5',
+        label: 'anthropic/claude-sonnet-4-5',
+        efforts: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+      },
+      {
+        id: 'openai/gpt-4o-mini',
+        label: 'openai/gpt-4o-mini',
+        efforts: [],
+      },
+    ])
+    expect(execCalls).toHaveLength(1)
+    expect(execCalls[0]!.on).toBe('buildbox')
+    expect(execCalls[0]!.argv).toEqual(['vela', '--list-models'])
+    expect(execCalls[0]!.env).toBeUndefined()
+
+    // Local CLI fallback honors VELA_DIR when listLocalVelaModels callback is omitted
+    const fallbackCalls: HerdrExecOptions[] = []
+    const withoutCallback = new HerdrModelCatalog({
+      client: {
+        machineExec: async (opts) => {
+          fallbackCalls.push(opts)
+          return makeExecResult({
+            stdout:
+              'provider model context thinking\nanthropic claude-sonnet-4-5 200K yes\n',
+          })
+        },
+      },
+      resolveBinary: (cmd) => `/opt/vela/bin/${cmd}`,
+      buildSpawnPath: (bin) => `${bin.slice(0, bin.lastIndexOf('/'))}:/usr/bin`,
+      localEnv: { VELA_DIR: '/tmp/vela-local-dir' },
+    })
+    const fallbackRes = await withoutCallback.get(null, 'vela')
+    expect(fallbackRes.models).toHaveLength(1)
+    expect(fallbackCalls[0]!.on).toBeUndefined()
+    expect(fallbackCalls[0]!.argv).toEqual([
+      '/opt/vela/bin/vela',
+      '--list-models',
+    ])
+    expect(fallbackCalls[0]!.env).toEqual({
+      PATH: '/opt/vela/bin:/usr/bin',
+      VELA_DIR: '/tmp/vela-local-dir',
+    })
+  })
+})
+
+describe('listLocalVelaModels', () => {
+  test('maps Vela runtime.models() to HerdrModelChoice honoring reasoning and thinkingLevelMap', async () => {
+    const rawModels: ModelInfo[] = [
+      {
+        provider: 'anthropic',
+        id: 'claude-opus-5-5',
+        ref: 'anthropic/claude-opus-5-5',
+        name: 'Claude Opus 5.5',
+        reasoning: true,
+        thinkingLevelMap: {
+          off: null,
+          minimal: null,
+          low: 'low',
+          medium: 'medium',
+          high: 'high',
+          xhigh: 'xhigh',
+          max: 'max',
+        },
+      },
+      {
+        provider: 'openai',
+        id: 'gpt-4o-mini',
+        ref: 'openai/gpt-4o-mini',
+        name: 'GPT-4o mini',
+        reasoning: false,
+      },
+      {
+        provider: 'anthropic',
+        id: 'claude-haiku-4-5',
+        ref: 'anthropic/claude-haiku-4-5',
+        name: 'Claude Haiku 4.5',
+        reasoning: true,
+      },
+      {
+        provider: 'custom',
+        id: 'unlisted-model',
+        ref: 'custom/unlisted-model',
+      },
+    ]
+    const mockRt = {
+      models: async () => rawModels,
+    } as unknown as VelaRuntime
+
+    expect(await listLocalVelaModels(mockRt)).toEqual([
+      {
+        id: 'anthropic/claude-opus-5-5',
+        label: 'Claude Opus 5.5 · anthropic',
+        efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      },
+      {
+        id: 'openai/gpt-4o-mini',
+        label: 'GPT-4o mini · openai',
+        efforts: ['off'],
+      },
+      {
+        id: 'anthropic/claude-haiku-4-5',
+        label: 'Claude Haiku 4.5 · anthropic',
+        efforts: ['off', 'minimal', 'low', 'medium', 'high'],
+      },
+      {
+        id: 'custom/unlisted-model',
+        label: 'custom/unlisted-model',
+        efforts: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+      },
+    ])
   })
 })

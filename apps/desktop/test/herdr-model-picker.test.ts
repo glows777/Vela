@@ -120,7 +120,7 @@ test('detectHerdrModelVia and filterHerdrModels normalize engines and match toke
         status: { state: 'idle', app: 'vela' },
       }),
     ),
-  ).toBeNull()
+  ).toBe('vela')
   expect(
     detectHerdrModelVia(
       makeTerminal('t7', {
@@ -156,7 +156,6 @@ test('HerdrModelControl renders read-only fallback markup for unsupported engine
   }
   for (const [addr, engine, label] of [
     ['t-zsh', 'zsh', 'zsh · via herdr-core'],
-    ['t-vela', 'vela', 'vela · via herdr-core'],
     ['t-unk', 'mystery', 'mystery · via herdr-core'],
   ] as const) {
     const html = renderToStaticMarkup(
@@ -177,6 +176,22 @@ test('HerdrModelControl renders read-only fallback markup for unsupported engine
     expect(html).not.toContain('<dialog')
   }
   expect(getCalls).toBe(0)
+
+  // Vela is now a supported live model-control engine (renders control root, not fallback badge).
+  const velaHtml = renderToStaticMarkup(
+    createElement(HerdrModelControl, {
+      terminal: makeTerminal('t-vela', {
+        engine: 'vela',
+        argv: ['vela'],
+        status: { state: 'idle', app: 'vela' },
+      }),
+      fallbackLabel: 'vela · via herdr-core',
+      fallbackClassName: 'engine-badge-test',
+      api: spyApi,
+    }),
+  )
+  expect(velaHtml).toContain('data-herdr-model-control="vela"')
+  expect(velaHtml).toContain('aria-label="Model"')
 
   // Supported engine with missing API or finished state also falls back cleanly without buttons.
   const noApiHtml = renderToStaticMarkup(
@@ -370,6 +385,32 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
       current: { model: 'gpt-5.4', effort: 'high', mode: 'default' },
       terminalHint: 'Run /model inside the Codex terminal to switch models.',
     },
+    't-vela': {
+      terminal: 't-vela',
+      via: 'vela',
+      binding: 'bind-vela-1',
+      capabilities: cap('live', 'live', 'unsupported'),
+      models: [
+        {
+          id: 'anthropic/claude-sonnet-4-5',
+          label: 'Claude Sonnet 4.5 · anthropic',
+          efforts: ['off', 'minimal', 'low', 'medium', 'high'],
+        },
+        {
+          id: 'openai/gpt-5.4',
+          label: 'GPT-5.4 · openai',
+          efforts: ['off', 'low', 'medium', 'high', 'xhigh'],
+        },
+      ],
+      efforts: ['off', 'minimal', 'low', 'medium', 'high'],
+      modes: [],
+      current: {
+        model: 'anthropic/claude-sonnet-4-5',
+        effort: 'medium',
+        mode: null,
+      },
+      persistsDefault: false,
+    },
     't-empty': {
       terminal: 't-empty',
       via: 'agy',
@@ -442,6 +483,13 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
       argv: ['vela'],
       status: { state: 'idle', app: 'vela' },
       created_ms: now - 15_000,
+    }),
+    makeTerminal('t-kimi', {
+      title: 'Kimi Agent',
+      engine: 'kimi',
+      argv: ['kimi'],
+      status: { state: 'idle', app: 'kimi' },
+      created_ms: now - 14_000,
     }),
     makeTerminal('t-empty', {
       title: 'Fresh Agy',
@@ -604,11 +652,24 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
             totalLines: 1,
           }
         }
+        if (engine === 'kimi') {
+          return {
+            terminal: addr,
+            binding: {
+              kind: 'pending',
+              engine: 'kimi',
+              reason: 'awaiting_transcript',
+            },
+            messages: [],
+            hasEarlier: false,
+            totalLines: 0,
+          }
+        }
         return {
           terminal: addr,
           binding: {
             kind: 'file',
-            engine: engine as HerdrModelVia,
+            engine: engine as 'claude' | 'agy' | 'pi' | 'codex',
             sessionId: `sess-${addr}`,
             source: 'pid',
           },
@@ -1710,26 +1771,88 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
     await page.keyboard.press('Escape')
     await modelDialog.waitFor({ state: 'hidden' })
 
-    // 8. Unsupported engine (vela) & getModelControl -> null render PR #1008 <AgentIcon> read-only fallback without extra IPC.
+    // 8. Vela renders live Model + Effort pickers (no Mode, no persistsDefault) and switches cleanly;
+    // unsupported engine (kimi) & getModelControl -> null render PR #1008 <AgentIcon> read-only fallback without extra IPC.
     await agents.getByRole('button', { name: /Vela Agent/ }).click()
+    await page.locator('[data-herdr-model-control="vela"]').waitFor()
+    expect(
+      await page
+        .locator('[data-herdr-model-control="vela"] [data-agent-icon="vela"]')
+        .count(),
+    ).toBe(1)
+    const velaModelBtn = page.getByRole('button', {
+      name: 'Model',
+      exact: true,
+    })
+    const velaEffortBtn = page.getByRole('button', {
+      name: 'Reasoning effort',
+      exact: true,
+    })
+    await velaModelBtn.waitFor()
+    await velaEffortBtn.waitFor()
+    expect(await velaModelBtn.textContent()).toContain(
+      'Claude Sonnet 4.5 · anthropic',
+    )
+    expect(await velaEffortBtn.textContent()).toContain('Medium')
+    expect(
+      await page.getByRole('button', { name: 'Mode', exact: true }).count(),
+    ).toBe(0)
+    expect(
+      await page
+        .getByRole('button', { name: 'Side question (/btw)', exact: true })
+        .count(),
+    ).toBe(1)
+
+    await velaModelBtn.click()
+    const velaModelDialog = page.locator('dialog[aria-label="Model"]')
+    await velaModelDialog.waitFor({ state: 'visible' })
+    expect(await velaModelDialog.textContent()).not.toContain(
+      'Persists as default',
+    )
+    await velaModelDialog
+      .getByRole('button', { name: /GPT-5\.4 · openai/ })
+      .click()
+    await velaModelDialog.waitFor({ state: 'hidden' })
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('button[aria-label="Model"]')
+          ?.textContent?.includes('GPT-5.4 · openai') === true,
+    )
+
+    await velaEffortBtn.click()
+    const velaEffortDialog = page.locator(
+      'dialog[aria-label="Reasoning effort"]',
+    )
+    await velaEffortDialog.waitFor({ state: 'visible' })
+    await velaEffortDialog.locator('[data-stop]', { hasText: /^High$/ }).click()
+    await velaEffortDialog.waitFor({ state: 'hidden' })
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('button[aria-label="Reasoning effort"]')
+          ?.textContent?.includes('High') === true,
+    )
+
+    await agents.getByRole('button', { name: /Kimi Agent/ }).click()
     await page
-      .locator('form.vela-composer-anchor [title="vela · via herdr-core"]')
+      .locator('form.vela-composer-anchor [title="kimi · via herdr-core"]')
       .waitFor()
     expect(
       await page
-        .locator('form.vela-composer-anchor [data-agent-icon="vela"]')
+        .locator('form.vela-composer-anchor [data-agent-icon="shell"]')
         .count(),
     ).toBe(1)
     expect(
       await page.getByRole('button', { name: 'Model', exact: true }).count(),
     ).toBe(0)
     expect(await page.locator('[data-herdr-model-control]').count()).toBe(0)
-    const velaGetCalls = await page.evaluate(
+    const kimiGetCalls = await page.evaluate(
       () =>
-        window.__herdrModelTest?.getCalls.filter((c) => c.terminal === 't-vela')
+        window.__herdrModelTest?.getCalls.filter((c) => c.terminal === 't-kimi')
           .length ?? 0,
     )
-    expect(velaGetCalls).toBe(0)
+    expect(kimiGetCalls).toBe(0)
 
     await agents.getByRole('button', { name: /Unbound Claude/ }).click()
     await page

@@ -1,4 +1,10 @@
-import type { ProjectRecord, SessionRecord, VelaRuntime } from '@glows777/vela'
+import type {
+  ModelInfo,
+  ProjectRecord,
+  SessionRecord,
+  ThinkingLevel,
+  VelaRuntime,
+} from '@glows777/vela'
 import type {
   LocalProject,
   Message,
@@ -7,7 +13,9 @@ import type {
   TraySnapshot,
 } from '../shared/bridge.ts'
 import type { HerdrTranscriptCandidate } from '../shared/herdr.ts'
+import type { HerdrModelChoice } from '../shared/herdr-model.ts'
 import { firstMessageTitle } from '../shared/local-submit.ts'
+import { isValidVelaSessionId } from './herdr/parsers/normalize.ts'
 import { toLocalProject } from './local-project.ts'
 import { toPendingApproval } from './runtime-approvals.ts'
 import {
@@ -175,6 +183,92 @@ export async function listLocalVelaCandidates(
     .slice(0, capped)
 }
 
+const VELA_THINKING_LEVELS: readonly ThinkingLevel[] = [
+  'off',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]
+
+function velaEffortsForModel(model: ModelInfo): string[] {
+  if (model.reasoning === false) return ['off']
+  if (model.reasoning === undefined) return [...VELA_THINKING_LEVELS]
+  return VELA_THINKING_LEVELS.filter((level) => {
+    const mapped = model.thinkingLevelMap?.[level]
+    if (mapped === null) return false
+    if (level === 'xhigh' || level === 'max') return mapped !== undefined
+    return true
+  })
+}
+
+/** Lists configured local Vela models via daemon RPC without spawning a `vela` subprocess. */
+export async function listLocalVelaModels(
+  rt: VelaRuntime,
+): Promise<HerdrModelChoice[]> {
+  const models = await rt.models()
+  const seen = new Set<string>()
+  const choices: HerdrModelChoice[] = []
+  for (const model of models) {
+    if (!model.ref || seen.has(model.ref)) continue
+    seen.add(model.ref)
+    const name = model.name?.trim()
+    const label =
+      name && name !== model.ref ? `${name} · ${model.provider}` : model.ref
+    choices.push({
+      id: model.ref,
+      label,
+      efforts: velaEffortsForModel(model),
+    })
+  }
+  return choices
+}
+
+/**
+ * Deletes a temporary local Vela `/btw` side-chat fork after verifying standalone ownership.
+ * Never passes `{ force: true }` so dirty-worktree guards stay intact.
+ * Returns `true` when deleted or already absent; returns `false` on ownership mismatch.
+ */
+export async function deleteLocalVelaSideSession(
+  rt: VelaRuntime,
+  id: string,
+  parentSessionId: string,
+): Promise<boolean> {
+  if (
+    !isValidVelaSessionId(id) ||
+    !isValidVelaSessionId(parentSessionId) ||
+    id.toLowerCase() === parentSessionId.toLowerCase()
+  ) {
+    return false
+  }
+  const record = await rt.sessions.get(id)
+  if (!record) return true
+  if (
+    record.parentSessionId !== parentSessionId ||
+    record.projectId !== null ||
+    record.driver !== 'vela' ||
+    (record.kind !== 'chat' && record.kind !== 'work') ||
+    (record.location !== null && record.location.environment !== 'local')
+  ) {
+    return false
+  }
+  const bindings = await rt.bindings.list()
+  if (bindings.some((binding) => binding.sessionId === id)) {
+    return false
+  }
+  await rt.sessions.delete(id)
+  return true
+}
+
+export function createDesktopHerdrVelaHelpers(getRuntime: () => VelaRuntime) {
+  return {
+    listModels: () => listLocalVelaModels(getRuntime()),
+    deleteSideSession: (id: string, parentSessionId: string) =>
+      deleteLocalVelaSideSession(getRuntime(), id, parentSessionId),
+  }
+}
 export async function buildDesktopSession(
   recordOrId: SessionRecord | string,
   context: LarkContext | undefined,

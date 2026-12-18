@@ -398,7 +398,6 @@ export class HerdrModelControlService {
       await handle?.close().catch(() => {})
     }
   }
-
   private async fetchIdleGateTerminal(
     address: string,
     expectedBinding: string,
@@ -678,9 +677,13 @@ export class HerdrModelControlService {
       const state = await this.buildState(live, via, { freshTranscript: true })
       return fail('unsupported', CODEX_TERMINAL_HINT, state)
     }
-    if (via === 'pi' && input.change.kind === 'mode') {
+    if ((via === 'pi' || via === 'vela') && input.change.kind === 'mode') {
       const state = await this.buildState(live, via, { freshTranscript: true })
-      return fail('unsupported', 'pi does not support permission modes.', state)
+      return fail(
+        'unsupported',
+        `${via} does not support permission modes.`,
+        state,
+      )
     }
 
     const earlyStatusErr = checkIdleStatus(live)
@@ -737,10 +740,10 @@ export class HerdrModelControlService {
 
     const ctx = this.applyContext()
     if (input.change.kind === 'mode') {
-      if (verified.via === 'pi') {
+      if (verified.via === 'pi' || verified.via === 'vela') {
         return fail(
           'unsupported',
-          'pi does not support permission modes.',
+          `${verified.via} does not support permission modes.`,
           initialState,
         )
       }
