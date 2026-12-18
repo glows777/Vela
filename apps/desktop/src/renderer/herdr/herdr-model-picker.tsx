@@ -1,0 +1,592 @@
+/**
+ * Refined Paper & Ink live Model / Effort / Mode toolbar controls for `HerdrChatView`.
+ * Reuses Vela's `<ThinkingSlider>`, `<MacSegmented>`, `<Select>`, `<Button>`, and
+ * native `<dialog popover="auto">` primitives, with graceful read-only fallback.
+ */
+
+import { ChevronDown, ChevronsUpDown, Loader2, X } from 'lucide-react'
+import { useReducedMotion } from 'motion/react'
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
+import { flushSync } from 'react-dom'
+import type { HerdrTerminal } from '../../shared/herdr.ts'
+import { levelName, ThinkingSlider } from '../components/thinking-slider.tsx'
+import { Button } from '../ui/button.tsx'
+import { MacSegmented } from '../ui/mac-segmented.tsx'
+import { Select } from '../ui/select.tsx'
+import { HerdrModelList } from './herdr-model-list.tsx'
+import { pickerStyles as styles } from './herdr-model-picker-styles.ts'
+import type {
+  HerdrControlCapability,
+  HerdrModeChoice,
+  HerdrModelApi,
+  HerdrModelVia,
+} from './herdr-model-types.ts'
+import { filterHerdrModels, useHerdrModel } from './use-herdr-model.ts'
+
+const ENGINE_TITLES: Readonly<Record<HerdrModelVia, string>> = {
+  claude: 'Claude',
+  agy: 'Antigravity',
+  pi: 'pi',
+  codex: 'Codex',
+}
+
+const SEARCH_THRESHOLD = 6
+const METER_BARS = [0, 1, 2, 3, 4] as const
+
+function isLiveCapability(cap: HerdrControlCapability | undefined): boolean {
+  return cap === 'live'
+}
+
+function activeMeterIndex(
+  efforts: readonly string[],
+  current: string | null,
+): number {
+  if (!current || current === 'off') return -1
+  const idx = efforts.indexOf(current)
+  if (idx < 0) return -1
+  const hasOff = efforts[0] === 'off'
+  const activeIdx = hasOff ? idx - 1 : idx
+  const activeCount = Math.max(1, efforts.length - (hasOff ? 1 : 0))
+  if (activeCount <= 1) return METER_BARS.length - 1
+  return Math.round((activeIdx / (activeCount - 1)) * (METER_BARS.length - 1))
+}
+
+function modeOptionList(modes: readonly HerdrModeChoice[]) {
+  return modes.map((mode) => ({ value: mode.id, label: mode.label }))
+}
+
+export type HerdrModelControlProps = {
+  terminal: HerdrTerminal
+  transcriptModel?: string
+  fallbackLabel: string
+  fallbackClassName: string
+  onOpenTerminal?: () => void
+  api?: Partial<HerdrModelApi>
+}
+
+export function HerdrModelControl({
+  terminal,
+  transcriptModel,
+  fallbackLabel,
+  fallbackClassName,
+  onOpenTerminal,
+  api,
+}: HerdrModelControlProps) {
+  const reduced = useReducedMotion() ?? false
+  const model = useHerdrModel(terminal, transcriptModel, api)
+  const modelPopId = useId()
+  const effortPopId = useId()
+  const modelPopRef = useRef<HTMLDialogElement>(null)
+  const effortPopRef = useRef<HTMLDialogElement>(null)
+  const searchRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+
+  const [modelOpen, setModelOpen] = useState(false)
+  const [effortOpen, setEffortOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [activeIndex, setActiveIndex] = useState(-1)
+
+  const state = model.state
+  const canSwitchModel = isLiveCapability(state?.capabilities.model)
+  const isTerminalOnlyModel = state?.capabilities.model === 'terminal_only'
+  const canSwitchEffort =
+    isLiveCapability(state?.capabilities.effort) &&
+    model.activeEfforts.length > 1
+  const canSwitchMode =
+    isLiveCapability(state?.capabilities.mode) && (state?.modes.length ?? 0) > 1
+  const hasSearch =
+    canSwitchModel && (state?.models.length ?? 0) > SEARCH_THRESHOLD
+
+  const filteredModels = useMemo(
+    () => (state ? filterHerdrModels(state.models, query) : []),
+    [state, query],
+  )
+  const modeOptions = useMemo(
+    () => (state ? modeOptionList(state.modes) : []),
+    [state],
+  )
+
+  useEffect(() => {
+    void terminal.address
+    modelPopRef.current?.hidePopover()
+    effortPopRef.current?.hidePopover()
+  }, [terminal.address])
+
+  useEffect(() => {
+    if (!effortOpen) return
+    const dismiss = () => effortPopRef.current?.hidePopover()
+    window.addEventListener('blur', dismiss)
+    return () => window.removeEventListener('blur', dismiss)
+  }, [effortOpen])
+
+  const allUnsupported =
+    state !== null &&
+    state.capabilities.model === 'unsupported' &&
+    state.capabilities.effort === 'unsupported' &&
+    state.capabilities.mode === 'unsupported' &&
+    !model.error
+
+  if (!model.supported || !model.via || allUnsupported) {
+    return (
+      <span className={fallbackClassName} title={fallbackLabel}>
+        {fallbackLabel}
+      </span>
+    )
+  }
+
+  const engineTitle = ENGINE_TITLES[model.via]
+  const matchedModel = state?.models.find((m) => m.id === model.current.model)
+  const modelLabel = matchedModel?.label ?? model.current.model ?? engineTitle
+  const displayedEffort =
+    model.current.effort ??
+    (model.activeDefaultEffort &&
+    model.activeEfforts.includes(model.activeDefaultEffort)
+      ? model.activeDefaultEffort
+      : null)
+  const meterIdx = activeMeterIndex(model.activeEfforts, displayedEffort)
+  const matchedMode = state?.modes.find((m) => m.id === model.current.mode)
+  const activeModeLabel = matchedMode?.label ?? state?.modes[0]?.label ?? 'Mode'
+  const busy = model.changing !== null
+
+  const handleOpenTerminal = () => {
+    modelPopRef.current?.hidePopover()
+    effortPopRef.current?.hidePopover()
+    onOpenTerminal?.()
+  }
+
+  const handleModelSelect = async (modelId: string) => {
+    if (busy || !canSwitchModel) return
+    if (modelId === model.current.model) {
+      modelPopRef.current?.hidePopover()
+      return
+    }
+    const ok = await model.applyChange({ kind: 'model', model: modelId })
+    if (ok) modelPopRef.current?.hidePopover()
+  }
+
+  const handleEffortSelect = async (level: string, close?: boolean) => {
+    if (busy || !canSwitchEffort) return
+    if (level === model.current.effort) {
+      if (close) effortPopRef.current?.hidePopover()
+      return
+    }
+    const ok = await model.applyChange({ kind: 'effort', effort: level })
+    if (ok) effortPopRef.current?.hidePopover()
+  }
+
+  const handleRetryInModelPopover = async () => {
+    const failedKind = model.lastFailedKind
+    const ok = await model.retry()
+    if (ok && failedKind === 'model') modelPopRef.current?.hidePopover()
+  }
+
+  const handleRetryInEffortPopover = async () => {
+    const ok = await model.retry()
+    if (ok) effortPopRef.current?.hidePopover()
+  }
+
+  const handleModelDialogKeyDown = (
+    event: ReactKeyboardEvent<HTMLDialogElement>,
+  ) => {
+    if (event.nativeEvent.isComposing || event.key === 'Process') return
+    const targetEl = event.target instanceof Element ? event.target : null
+    if (event.key === 'Escape' && query && targetEl === searchRef.current) {
+      event.preventDefault()
+      event.stopPropagation()
+      setQuery('')
+      setActiveIndex(-1)
+      return
+    }
+    if (!canSwitchModel || filteredModels.length === 0) return
+    if (targetEl?.closest('input[type="range"], [role="radiogroup"], footer')) {
+      return
+    }
+    const focusedIndexAttr = targetEl?.getAttribute('data-model-index')
+    const baseIndex =
+      activeIndex >= 0
+        ? activeIndex
+        : focusedIndexAttr !== null && focusedIndexAttr !== undefined
+          ? Number(focusedIndexAttr)
+          : -1
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      const next =
+        event.key === 'ArrowDown'
+          ? (baseIndex + 1) % filteredModels.length
+          : baseIndex <= 0
+            ? filteredModels.length - 1
+            : baseIndex - 1
+      setActiveIndex(next)
+      const btn = listRef.current?.querySelector<HTMLButtonElement>(
+        `[data-model-index="${next}"]`,
+      )
+      btn?.scrollIntoView({ block: 'nearest' })
+      if (!hasSearch) btn?.focus({ preventScroll: true })
+    } else if (
+      event.key === 'Enter' &&
+      (targetEl === searchRef.current || baseIndex >= 0)
+    ) {
+      event.preventDefault()
+      const picked =
+        baseIndex >= 0 ? filteredModels[baseIndex] : filteredModels[0]
+      if (picked) void handleModelSelect(picked.id)
+    }
+  }
+
+  const showFooter = Boolean(
+    state?.persistsDefault || isTerminalOnlyModel || model.error,
+  )
+
+  return (
+    <span className={styles.root} data-herdr-model-control={model.via}>
+      <span className={styles.triggerGroup}>
+        <button
+          type="button"
+          aria-label="Model"
+          aria-haspopup="dialog"
+          aria-expanded={modelOpen}
+          popoverTarget={modelPopId}
+          disabled={busy}
+          title={`${engineTitle} · ${modelLabel}`}
+          className={styles.trigger}
+        >
+          {model.showSpinner && model.changing === 'model' ? (
+            <Loader2
+              size={12}
+              className={styles.spinner}
+              aria-hidden="true"
+              data-herdr-model-spinner="true"
+            />
+          ) : null}
+          <span>{modelLabel}</span>
+          <ChevronsUpDown size={12} aria-hidden="true" />
+        </button>
+
+        {canSwitchEffort ? (
+          <>
+            <span aria-hidden="true" className={styles.dot}>
+              ·
+            </span>
+            <button
+              type="button"
+              aria-label="Reasoning effort"
+              aria-haspopup="dialog"
+              aria-expanded={effortOpen}
+              aria-controls={effortPopId}
+              popoverTarget={effortPopId}
+              disabled={busy}
+              title={
+                displayedEffort
+                  ? `Effort: ${levelName(displayedEffort)}`
+                  : 'Effort: Default'
+              }
+              className={styles.effortTrigger}
+            >
+              {model.showSpinner && model.changing === 'effort' ? (
+                <Loader2
+                  size={12}
+                  className={styles.spinner}
+                  aria-hidden="true"
+                  data-herdr-model-spinner="true"
+                />
+              ) : (
+                <span aria-hidden="true" className={styles.meter}>
+                  {METER_BARS.map((bar, idx) => (
+                    <i
+                      key={bar}
+                      style={{
+                        height: 3 + (8 * idx) / (METER_BARS.length - 1),
+                        opacity: idx <= meterIdx ? 1 : 0.28,
+                        transform:
+                          idx === meterIdx ? 'scaleY(1.12)' : 'scaleY(1)',
+                      }}
+                    />
+                  ))}
+                </span>
+              )}
+              <span>
+                {displayedEffort ? levelName(displayedEffort) : 'Effort'}
+              </span>
+              <ChevronDown
+                size={12}
+                aria-hidden="true"
+                className={styles.chevron}
+              />
+            </button>
+          </>
+        ) : null}
+
+        {canSwitchMode && state ? (
+          <>
+            <span aria-hidden="true" className={styles.dot}>
+              ·
+            </span>
+            <span className={styles.modeWrap}>
+              {model.showSpinner && model.changing === 'mode' ? (
+                <Loader2
+                  size={12}
+                  className={styles.spinner}
+                  aria-hidden="true"
+                  data-herdr-model-spinner="true"
+                />
+              ) : null}
+              <Select
+                compact
+                dropUp
+                label="Mode"
+                value={model.current.mode ?? state.modes[0]!.id}
+                displayLabel={activeModeLabel}
+                options={modeOptions}
+                disabled={busy}
+                className={styles.modeSelect}
+                onChange={(nextMode) => {
+                  if (nextMode !== model.current.mode)
+                    void model.applyChange({ kind: 'mode', mode: nextMode })
+                }}
+              />
+            </span>
+          </>
+        ) : null}
+
+        <dialog
+          ref={modelPopRef}
+          id={modelPopId}
+          popover="auto"
+          aria-label="Model"
+          className={`${styles.popover} ${styles.above}`}
+          onKeyDown={handleModelDialogKeyDown}
+          onBeforeToggle={(event) => {
+            if (event.newState !== 'open') return
+            flushSync(() => {
+              setQuery('')
+              setActiveIndex(-1)
+            })
+          }}
+          onToggle={(event) => {
+            setModelOpen(event.newState === 'open')
+          }}
+        >
+          {modelOpen && model.error ? (
+            <p
+              role="alert"
+              className={styles.alert}
+              data-herdr-model-error={model.error.code}
+            >
+              {model.error.message}
+            </p>
+          ) : null}
+          {!state && model.loading && !model.error ? (
+            <p role="status">Loading models…</p>
+          ) : null}
+          {state && canSwitchModel ? (
+            <HerdrModelList
+              open={modelOpen}
+              models={filteredModels}
+              totalCount={state.models.length}
+              selectedId={model.current.model}
+              hasSearch={hasSearch}
+              query={query}
+              onQueryChange={setQuery}
+              activeIndex={activeIndex}
+              onActiveIndexChange={setActiveIndex}
+              disabled={busy}
+              reduced={reduced}
+              searchRef={searchRef}
+              listRef={listRef}
+              onSelect={(id) => void handleModelSelect(id)}
+            />
+          ) : null}
+          {state && isTerminalOnlyModel ? (
+            <>
+              <div className={styles.heading}>
+                <span>Model</span>
+                <span className={styles.headingCount}>{modelLabel}</span>
+              </div>
+              <p className={styles.terminalHint}>
+                {state.terminalHint ||
+                  `Switch ${engineTitle} models directly in the terminal.`}
+              </p>
+            </>
+          ) : null}
+          {state && canSwitchEffort ? (
+            <ThinkingSlider
+              key={`${state.via}:${model.current.model ?? ''}`}
+              levels={model.activeEfforts}
+              value={displayedEffort ?? undefined}
+              disabled={busy}
+              onChange={(level) => {
+                if (level !== model.current.effort)
+                  void model.applyChange({ kind: 'effort', effort: level })
+              }}
+            />
+          ) : null}
+          {state && canSwitchMode ? (
+            <div className={styles.sectionGap}>
+              <div className={styles.heading}>
+                <span>Mode</span>
+              </div>
+              <MacSegmented
+                label="Mode"
+                value={model.current.mode ?? state.modes[0]!.id}
+                options={modeOptions}
+                fullWidth={state.modes.length <= 3}
+                className={
+                  state.modes.length > 3 ? styles.modeSegmented : undefined
+                }
+                disabled={busy}
+                onChange={(nextMode) => {
+                  if (nextMode !== model.current.mode)
+                    void model.applyChange({ kind: 'mode', mode: nextMode })
+                }}
+              />
+            </div>
+          ) : null}
+          {showFooter ? (
+            <footer>
+              <span className={styles.footSummary}>
+                {state?.persistsDefault ? (
+                  <span className={styles.persistsNote}>
+                    Persists as default
+                  </span>
+                ) : (
+                  <>
+                    <b>{engineTitle}</b>
+                    {displayedEffort ? ` · ${levelName(displayedEffort)}` : ''}
+                  </>
+                )}
+              </span>
+              <div className={styles.footActions}>
+                {model.error?.retryable ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={busy}
+                    onClick={() => void handleRetryInModelPopover()}
+                  >
+                    Retry
+                  </Button>
+                ) : null}
+                {(isTerminalOnlyModel || model.error) && onOpenTerminal ? (
+                  <Button
+                    size="sm"
+                    variant={
+                      isTerminalOnlyModel && !model.error
+                        ? 'primary'
+                        : 'secondary'
+                    }
+                    onClick={handleOpenTerminal}
+                  >
+                    Switch in Terminal
+                  </Button>
+                ) : null}
+              </div>
+            </footer>
+          ) : null}
+        </dialog>
+
+        {canSwitchEffort ? (
+          <dialog
+            ref={effortPopRef}
+            id={effortPopId}
+            popover="auto"
+            aria-label="Reasoning effort"
+            className={`${styles.popover} ${styles.above} ${styles.quick}`}
+            onToggle={(event) => {
+              setEffortOpen(event.newState === 'open')
+            }}
+          >
+            {effortOpen && model.error ? (
+              <p
+                role="alert"
+                className={styles.alert}
+                data-herdr-model-error={model.error.code}
+              >
+                {model.error.message}
+              </p>
+            ) : null}
+            {effortOpen ? (
+              <ThinkingSlider
+                quick
+                disabled={busy}
+                levels={model.activeEfforts}
+                value={displayedEffort ?? undefined}
+                onChange={(level, close) =>
+                  void handleEffortSelect(level, close)
+                }
+              />
+            ) : null}
+            {effortOpen && model.error ? (
+              <div className={styles.quickFooter}>
+                {model.error.retryable ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={busy}
+                    onClick={() => void handleRetryInEffortPopover()}
+                  >
+                    Retry
+                  </Button>
+                ) : null}
+                {onOpenTerminal ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={handleOpenTerminal}
+                  >
+                    Switch in Terminal
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
+          </dialog>
+        ) : null}
+      </span>
+
+      {model.error && !modelOpen && !effortOpen ? (
+        <div
+          className={styles.inlineError}
+          role="alert"
+          data-herdr-model-error={model.error.code}
+        >
+          <span className={styles.inlineErrorMsg} title={model.error.message}>
+            {model.error.message}
+          </span>
+          {model.error.retryable ? (
+            <button
+              type="button"
+              className={styles.inlineAction}
+              disabled={busy}
+              onClick={() => void model.retry()}
+            >
+              Retry
+            </button>
+          ) : null}
+          {onOpenTerminal ? (
+            <button
+              type="button"
+              className={styles.inlineAction}
+              onClick={handleOpenTerminal}
+            >
+              Switch in Terminal
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className={styles.inlineDismiss}
+            aria-label="Dismiss model error"
+            onClick={model.dismissError}
+          >
+            <X size={11} aria-hidden="true" />
+          </button>
+        </div>
+      ) : null}
+    </span>
+  )
+}
