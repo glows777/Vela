@@ -8,6 +8,7 @@ import { ChevronDown, ChevronsUpDown, Loader2, X } from 'lucide-react'
 import { useReducedMotion } from 'motion/react'
 import {
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
   useEffect,
   useId,
   useMemo,
@@ -16,19 +17,23 @@ import {
 } from 'react'
 import { flushSync } from 'react-dom'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
+import type {
+  HerdrControlCapability,
+  HerdrModeChoice,
+  HerdrModelVia,
+} from '../../shared/herdr-model.ts'
+import { AgentIcon } from '../components/agent-icon.tsx'
 import { levelName, ThinkingSlider } from '../components/thinking-slider.tsx'
 import { Button } from '../ui/button.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { Select } from '../ui/select.tsx'
 import { HerdrModelList } from './herdr-model-list.tsx'
 import { pickerStyles as styles } from './herdr-model-picker-styles.ts'
-import type {
-  HerdrControlCapability,
-  HerdrModeChoice,
-  HerdrModelApi,
-  HerdrModelVia,
-} from './herdr-model-types.ts'
-import { filterHerdrModels, useHerdrModel } from './use-herdr-model.ts'
+import {
+  filterHerdrModels,
+  type HerdrModelApi,
+  useHerdrModel,
+} from './use-herdr-model.ts'
 
 const ENGINE_TITLES: Readonly<Record<HerdrModelVia, string>> = {
   claude: 'Claude',
@@ -65,8 +70,12 @@ function modeOptionList(modes: readonly HerdrModeChoice[]) {
 export type HerdrModelControlProps = {
   terminal: HerdrTerminal
   transcriptModel?: string
+  transcriptEffort?: string
+  transcriptMode?: string
   fallbackLabel: string
   fallbackClassName: string
+  /** Optional custom read-only fallback node (e.g. brand `<AgentIcon />` chip). */
+  fallback?: ReactNode
   onOpenTerminal?: () => void
   api?: Partial<HerdrModelApi>
 }
@@ -74,13 +83,20 @@ export type HerdrModelControlProps = {
 export function HerdrModelControl({
   terminal,
   transcriptModel,
+  transcriptEffort,
+  transcriptMode,
   fallbackLabel,
   fallbackClassName,
+  fallback,
   onOpenTerminal,
   api,
 }: HerdrModelControlProps) {
   const reduced = useReducedMotion() ?? false
-  const model = useHerdrModel(terminal, transcriptModel, api)
+  const model = useHerdrModel(
+    terminal,
+    { model: transcriptModel, effort: transcriptEffort, mode: transcriptMode },
+    api,
+  )
   const modelPopId = useId()
   const effortPopId = useId()
   const modelPopRef = useRef<HTMLDialogElement>(null)
@@ -154,6 +170,7 @@ export function HerdrModelControl({
   }, [effortOpen, canSwitchEffort])
 
   if (!showControl || !model.via) {
+    if (fallback !== undefined) return <>{fallback}</>
     return (
       <span className={fallbackClassName} title={fallbackLabel}>
         {fallbackLabel}
@@ -283,7 +300,9 @@ export function HerdrModelControl({
               aria-hidden="true"
               data-herdr-model-spinner="true"
             />
-          ) : null}
+          ) : (
+            <AgentIcon engine={model.via} size={13} />
+          )}
           <span>{modelLabel}</span>
           <ChevronsUpDown size={12} aria-hidden="true" />
         </button>

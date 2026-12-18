@@ -6,18 +6,26 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { type HerdrTerminal, normalizeHerdrEngine } from '../../shared/herdr.ts'
-import { errorMessage } from '../errors.ts'
-import { vela } from '../vela.ts'
+import {
+  type HerdrBridge,
+  type HerdrTerminal,
+  normalizeHerdrEngine,
+} from '../../shared/herdr.ts'
 import type {
-  HerdrModelApi,
   HerdrModelChangeErrorCode,
   HerdrModelChangeInput,
   HerdrModelChangeResult,
   HerdrModelChoice,
   HerdrModelState,
   HerdrModelVia,
-} from './herdr-model-types.ts'
+} from '../../shared/herdr-model.ts'
+import { errorMessage } from '../errors.ts'
+import { vela } from '../vela.ts'
+
+export type HerdrModelApi = Pick<
+  HerdrBridge,
+  'getModelControl' | 'applyModelChange'
+>
 
 const SPINNER_DELAY_MS = 1000
 const CHANGE_TIMEOUT_MS = 15_000
@@ -75,11 +83,9 @@ export function filterHerdrModels(
 }
 
 function resolveDefaultModelApi(): Partial<HerdrModelApi> | undefined {
-  const bridge =
-    typeof window !== 'undefined' && window.vela?.herdr
-      ? window.vela.herdr
-      : vela?.herdr
-  return bridge as unknown as Partial<HerdrModelApi> | undefined
+  return typeof window !== 'undefined' && window.vela?.herdr
+    ? window.vela.herdr
+    : vela?.herdr
 }
 
 function changeValueOf(change: HerdrModelChange): string {
@@ -111,9 +117,16 @@ function reconcileConfirmed(
 
 export function useHerdrModel(
   terminal: HerdrTerminal,
-  transcriptModel?: string,
+  transcriptMeta?: {
+    model?: string
+    effort?: string
+    mode?: string
+  },
   apiOverride?: Partial<HerdrModelApi>,
 ) {
+  const transcriptModel = transcriptMeta?.model
+  const transcriptEffort = transcriptMeta?.effort
+  const transcriptMode = transcriptMeta?.mode
   const api = apiOverride ?? resolveDefaultModelApi()
   const via = detectHerdrModelVia(terminal)
   const hasGetApi = typeof api?.getModelControl === 'function'
@@ -266,6 +279,8 @@ export function useHerdrModel(
       return
     }
     void transcriptModel
+    void transcriptEffort
+    void transcriptMode
     void terminal.turn
     void fetchControl(terminal.address, false, scopeKey)
   }, [
@@ -274,6 +289,8 @@ export function useHerdrModel(
     scopeKey,
     terminal.turn,
     transcriptModel,
+    transcriptEffort,
+    transcriptMode,
     fetchControl,
     clearChangeTimers,
   ])

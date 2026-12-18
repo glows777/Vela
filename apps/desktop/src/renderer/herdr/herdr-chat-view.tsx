@@ -31,11 +31,11 @@ import { vela } from '../vela.ts'
 import { HerdrApprovalCard } from './herdr-approval.tsx'
 import { HerdrChatDrawer } from './herdr-chat-drawer.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
-import { HerdrModelControl } from './herdr-model-picker.tsx'
 import {
   HerdrEmptyStageHero,
   HerdrEmptyStarterPills,
 } from './herdr-empty-stage.tsx'
+import { HerdrModelControl } from './herdr-model-picker.tsx'
 import {
   appendSideChatQuote,
   HERDR_SIDE_CHAT_SLASH_COMMANDS,
@@ -656,6 +656,8 @@ export function HerdrChatView({
                         <HerdrModelControl
                           terminal={terminal}
                           transcriptModel={boundTranscript?.model}
+                          transcriptEffort={boundTranscript?.effort}
+                          transcriptMode={boundTranscript?.permissionMode}
                           fallbackLabel={engineLabel}
                           fallbackClassName={styles.engineBadge}
                           onOpenTerminal={openInteractiveTerminalDrawer}

@@ -6,10 +6,10 @@
 import { Check, Search, X } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
+import type { HerdrModelChoice } from '../../shared/herdr-model.ts'
 import { levelName } from '../components/thinking-slider.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import { pickerStyles as styles } from './herdr-model-picker-styles.ts'
-import type { HerdrModelChoice } from './herdr-model-types.ts'
 
 function formatEffortTag(efforts: readonly string[]): string {
   return efforts.length === 1

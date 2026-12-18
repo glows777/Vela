@@ -6,20 +6,10 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import tokensJson from '../design/tokens.json'
 import { HerdrModelControl } from '../src/renderer/herdr/herdr-model-picker.tsx'
-import type {
-  HerdrControlCapability,
-  HerdrModeChoice,
-  HerdrModelApi,
-  HerdrModelChangeErrorCode,
-  HerdrModelChangeInput,
-  HerdrModelChangeResult,
-  HerdrModelChoice,
-  HerdrModelState,
-  HerdrModelVia,
-} from '../src/renderer/herdr/herdr-model-types.ts'
 import {
   detectHerdrModelVia,
   filterHerdrModels,
+  type HerdrModelApi,
 } from '../src/renderer/herdr/use-herdr-model.ts'
 import type { DesktopBridge, SettingsState } from '../src/shared/bridge.ts'
 import type {
@@ -27,6 +17,16 @@ import type {
   HerdrTerminal,
   HerdrTranscriptState,
 } from '../src/shared/herdr.ts'
+import type {
+  HerdrControlCapability,
+  HerdrModeChoice,
+  HerdrModelChangeErrorCode,
+  HerdrModelChangeInput,
+  HerdrModelChangeResult,
+  HerdrModelChoice,
+  HerdrModelState,
+  HerdrModelVia,
+} from '../src/shared/herdr-model.ts'
 import {
   initialSettings,
   setupRendererHarness,
@@ -207,7 +207,7 @@ test('Herdr model picker source files use only design/tokens.json CSS variables 
   const desktopRoot = resolve(import.meta.dir, '..')
   const knownTokens = new Set(Object.keys(tokensJson.tokens))
   const files = [
-    'src/renderer/herdr/herdr-model-types.ts',
+    'src/shared/herdr-model.ts',
     'src/renderer/herdr/use-herdr-model.ts',
     'src/renderer/herdr/herdr-model-picker-styles.ts',
     'src/renderer/herdr/herdr-model-list.tsx',
@@ -221,7 +221,7 @@ test('Herdr model picker source files use only design/tokens.json CSS variables 
       : src.split('\n').length
     expect(lineCount).toBeLessThanOrEqual(800)
     if (rel.endsWith('herdr-chat-view.tsx')) {
-      expect(lineCount).toBeLessThanOrEqual(795)
+      expect(lineCount).toBeLessThanOrEqual(760)
     }
     for (const match of src.matchAll(/var\(\s*(--[\w-]+)/g)) {
       const tokenKey = match[1]!.slice(2)
@@ -369,6 +369,18 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
       current: { model: 'gpt-5.4', effort: 'high', mode: 'default' },
       terminalHint: 'Run /model inside the Codex terminal to switch models.',
     },
+    't-empty': {
+      terminal: 't-empty',
+      via: 'agy',
+      binding: 'bind-empty-1',
+      capabilities: cap('live', 'live', 'unsupported'),
+      models: agyModels.slice(0, 3),
+      efforts: ['minimal', 'low', 'medium', 'high'],
+      defaultEffort: 'medium',
+      modes: [],
+      current: { model: 'gemini-4-neon', effort: 'medium', mode: null },
+      persistsDefault: true,
+    },
     't-null': null,
   }
 
@@ -407,6 +419,13 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
       argv: ['vela'],
       status: { state: 'idle', app: 'vela' },
       created_ms: now - 15_000,
+    }),
+    makeTerminal('t-empty', {
+      title: 'Fresh Agy',
+      engine: 'agy',
+      argv: ['agy'],
+      status: { state: 'idle', app: 'agy' },
+      created_ms: now - 12_000,
     }),
     makeTerminal('t-null', {
       title: 'Unbound Claude',
@@ -552,18 +571,21 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
             sessionId: `sess-${addr}`,
             source: 'pid',
           },
-          messages: [
-            {
-              id: `m-${addr}`,
-              sessionId: `sess-${addr}`,
-              role: 'assistant',
-              text: `Hello from ${engine}.`,
-              createdAt: '2026-12-18T02:00:00.000Z',
-            },
-          ],
+          messages:
+            addr === 't-empty'
+              ? []
+              : [
+                  {
+                    id: `m-${addr}`,
+                    sessionId: `sess-${addr}`,
+                    role: 'assistant',
+                    text: `Hello from ${engine}.`,
+                    createdAt: '2026-12-18T02:00:00.000Z',
+                  },
+                ],
           model: modelStates.get(addr)?.current.model ?? undefined,
           hasEarlier: false,
-          totalLines: 1,
+          totalLines: addr === 't-empty' ? 0 : 1,
         }
       }
 
@@ -1500,9 +1522,34 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
     await page.keyboard.press('Escape')
     await modelDialog.waitFor({ state: 'hidden' })
 
-    // 7. Unsupported engine (vela) & getModelControl -> null render read-only fallback without extra IPC.
+    // 7. Empty-stage HerdrEmptyStage shares Composer toolbar with <AgentIcon> + live Model/Effort controls.
+    await agents.getByRole('button', { name: /Fresh Agy/ }).click()
+    await page.locator('[data-herdr-empty-stage="true"]').waitFor()
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('button[aria-label="Model"]')
+          ?.textContent?.trim() === 'Gemini 4 Neon',
+    )
+    expect(await modelBtn.locator('[data-agent-icon="agy"]').count()).toBe(1)
+    await modelBtn.click()
+    await modelDialog.waitFor()
+    await modelDialog
+      .getByRole('button', { name: /^Gemini 4 Pro(?! Fast)/ })
+      .click()
+    await modelDialog.waitFor({ state: 'hidden' })
+    expect(await modelBtn.textContent()).toContain('Gemini 4 Pro')
+
+    // 8. Unsupported engine (vela) & getModelControl -> null render PR #1008 <AgentIcon> read-only fallback without extra IPC.
     await agents.getByRole('button', { name: /Vela Agent/ }).click()
-    await page.getByText('vela · via herdr-core', { exact: true }).waitFor()
+    await page
+      .locator('form.vela-composer-anchor [title="vela · via herdr-core"]')
+      .waitFor()
+    expect(
+      await page
+        .locator('form.vela-composer-anchor [data-agent-icon="vela"]')
+        .count(),
+    ).toBe(1)
     expect(
       await page.getByRole('button', { name: 'Model', exact: true }).count(),
     ).toBe(0)
@@ -1515,7 +1562,14 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
     expect(velaGetCalls).toBe(0)
 
     await agents.getByRole('button', { name: /Unbound Claude/ }).click()
-    await page.getByText('claude · via herdr-core', { exact: true }).waitFor()
+    await page
+      .locator('form.vela-composer-anchor [title="claude · via herdr-core"]')
+      .waitFor()
+    expect(
+      await page
+        .locator('form.vela-composer-anchor [data-agent-icon="claude"]')
+        .count(),
+    ).toBe(1)
     expect(
       await page.getByRole('button', { name: 'Model', exact: true }).count(),
     ).toBe(0)
