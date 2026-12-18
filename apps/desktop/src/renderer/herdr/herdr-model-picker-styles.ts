@@ -26,9 +26,13 @@ export const pickerStyles = {
     'm-0 px-2.5 py-2 rounded-[var(--vela-radius-inner)] bg-group text-muted text-[length:var(--vela-text-xs)] leading-[1.45] shadow-[inset_0_0_0_0.5px_var(--vela-line)]',
   alert:
     'mt-1.5 mb-1 px-2.5 py-2 rounded-[var(--vela-radius-md)] bg-accent-soft text-accent-ink text-[length:var(--vela-text-xs)] leading-[1.4]',
+  errorBanner:
+    'flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 w-full px-3 py-1.5 rounded-[var(--vela-radius-md)] bg-accent-soft text-accent-ink text-[length:var(--vela-text-xs)] leading-[1.4]',
+  errorBannerMsg: 'flex-1 min-w-[min(180px,100%)] break-words',
+  errorBannerActions: 'inline-flex flex-none items-center gap-1.5 ml-auto',
   inlineError:
     'inline-flex flex-wrap items-center gap-1.5 min-w-0 max-w-full px-2 py-0.5 rounded-[var(--vela-radius-md)] bg-accent-soft text-accent-ink text-[11.5px]',
-  inlineErrorMsg: 'min-w-0 truncate max-w-[260px]',
+  inlineErrorMsg: 'min-w-0 break-words',
   inlineAction:
     'inline-flex items-center h-5 px-1.5 border-0 rounded-[var(--vela-radius-sm)] bg-paper text-ink text-[11px] font-medium hover:bg-menu-hover disabled:opacity-50',
   inlineDismiss:

@@ -7,12 +7,16 @@
 import type { HerdrModelVia } from '../../shared/herdr.ts'
 
 const ANSI_RE =
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: strip ANSI CSI/OSC/charset sequences from screen snapshots
-  /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()][A-Za-z0-9])/g
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: strip ECMA-48 CSI/OSC/charset sequences and CAN control from screen snapshots
+  /\x18|\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\r\n]*(?:\x07|\x1b\\)|[()][A-Za-z0-9])/g
 
 export const DIVIDER_RE = /^[\s─━═\-_*·╭╮╰╯┌┐└┘┬┴┼]+$/
 const BOX_DIVIDER_RE = /[─━═]{8,}/
 export const NUMBERED_OPTION_RE = /^\s*(?:([❯›>▸•])\s+)?(\d+)\.\s+(.+)$/
+export const MODAL_CONFIRM_RE =
+  /(?:\[(?:Y\/n|y\/N|y\/n|Y\/N)\]|\((?:Y\/n|y\/N|y\/n|Y\/N)\))\s*[:?]?\s*$/
+export const PROMPT_QUESTION_RE =
+  /^(?:do you want|would you like|allow|approve|run|proceed|confirm|switch model\?|select|choose)\b/i
 export const MODAL_FOOTER_LINE_RE =
   /^(?:↑\/↓\s|↑↓\s|esc\s+to\s+(?:cancel|close|skip|go back)|enter\s+to\s+(?:confirm|select|submit)|press\s+(?:enter|esc|a key)|ctrl\+[a-z]\b|shift\+tab\b|use\s+(?:arrow|up\/down)|navigate\b|select\s+an?\s+option|\?\s+for\s+shortcuts)/i
 
@@ -26,6 +30,13 @@ const CLAUDE_SET_MODEL_LINE_RE =
 const CLAUDE_SET_EFFORT_LINE_RE =
   /\b(?:Set effort(?: level)? to|Effort(?: level)? set to)\s+(off|none|minimal|extra-low|low|medium|high|xhigh|max)\b/gi
 const CLAUDE_BANNER_HEADER_RE = /\bClaude Code\s+v[\d.]+/i
+const CLAUDE_BANNER_META_RE =
+  /^(?:Claude\s+(?:Max|Pro|Team|Enterprise|API)\b|API\s+Usage\s+Billing\b|API\s+Key\b|Anthropic\s+(?:API|Console)\b|(?:AWS\s+)?Bedrock\b|(?:Google\s+)?Vertex(?:\s+AI)?\b|(?:Microsoft\s+|Azure\s+)?Foundry\b|Organization\b|Console\b|Free\b)|\bOrganization$/i
+const CLAUDE_WITH_EFFORT_RE =
+  /\s+with\s+(low|medium|high|xhigh|max)\s+effort\s*$/i
+const CLAUDE_CONTEXT_SUFFIX_RE = /\s*\([^)]*context\)\s*$/i
+const CLAUDE_TOP_EFFORT_RE =
+  /(?:^|\s)[●•○◐]\s*(low|medium|high|xhigh|max)\s*·\s*\/effort\b/i
 const CLAUDE_EFFORT_HINT_RE =
   /(?:\beffort(?:\s+level)?\s*[:=]\s*|\b(low|medium|high|xhigh|max)\s+effort\b)/i
 
@@ -50,8 +61,8 @@ export const CLAUDE_PROMPT_RE = /^\s*(❯)\s*(.*)$/
 export const AGY_PROMPT_RE = /^\s*(?:[│┃]\s*)?([>❯›])\s*(.*?)(?:\s*[│┃])?$/
 export const CODEX_PROMPT_RE = /^\s*(›)\s*(.*)$/
 
-const MODAL_FOOTER_BLOCKER_RE =
-  /(?:↑\/↓\s*(?:to\s+)?navigate|↑↓\s*(?:to\s+)?navigate|\besc\s+to\s+(?:cancel|close|go back|skip)\b|\benter\s+to\s+(?:confirm|select)\b|\bspace\s+to\s+toggle\b|\bselect\s+(?:a\s+)?(?:model|reasoning|an?\s+option)\b|\bsearch\s+models\b|\bfilter\s+models\b|\btype\s+to\s+filter\b|\bswitch\s+model\?|\brewind\b.*\bcheckpoint\b)/i
+export const MODAL_OVERLAY_HINT_RE =
+  /(?:↑\/↓\s*(?:to\s+)?navigate|↑↓\s*(?:to\s+)?navigate|(?:←\/→|←\s*→)\s*(?:to\s+)?(?:adjust|navigate|switch|move)|\besc\s+to\s+(?:cancel|close|exit|go back|skip)\b|\benter\s+to\s+(?:confirm|select|submit|accept)\b|\bpress\s+(?:enter|esc|a key|any key)\b|\bspace\s+to\s+toggle\b|\bselect\s+(?:a\s+)?(?:model|reasoning|an?\s+option)\b|\bsearch\s+models\b|\bfilter\s+models\b|\btype\s+to\s+filter\b|\bswitch\s+model\?|\brewind\b.*\bcheckpoint\b|\(reverse-i-search\)|\bbck-i-search:)/i
 const PI_BOX_SELECTOR_HINT_RE =
   /\besc\b.*(?:cancel|close|back)|enter\b.*select/i
 
@@ -95,7 +106,7 @@ function isNumberedPromptRow(line: string): boolean {
 
 function isClaudeFooterLine(trimmed: string): boolean {
   if (!trimmed || DIVIDER_RE.test(trimmed)) return true
-  if (MODAL_FOOTER_BLOCKER_RE.test(trimmed)) return false
+  if (MODAL_OVERLAY_HINT_RE.test(trimmed)) return false
   return (
     /\?\s+for\s+shortcuts/i.test(trimmed) ||
     /shift\+tab/i.test(trimmed) ||
@@ -108,9 +119,29 @@ function isClaudeFooterLine(trimmed: string): boolean {
   )
 }
 
+/**
+ * Allow user-configured Claude Code `statusLine` rows below a closed boxed composer
+ * while rejecting modals, approvals, numbered choices, prompts, and question lines.
+ */
+function isClaudeCustomFooterLine(trimmed: string): boolean {
+  if (
+    MODAL_OVERLAY_HINT_RE.test(trimmed) ||
+    MODAL_CONFIRM_RE.test(trimmed) ||
+    NUMBERED_OPTION_RE.test(trimmed) ||
+    CLAUDE_PROMPT_RE.test(trimmed) ||
+    PROMPT_QUESTION_RE.test(trimmed)
+  ) {
+    return false
+  }
+  if (trimmed.endsWith('?') && !/\?\s+for\s+shortcuts/i.test(trimmed)) {
+    return false
+  }
+  return true
+}
+
 function isAgyFooterLine(trimmed: string): boolean {
   if (!trimmed || DIVIDER_RE.test(trimmed)) return true
-  if (MODAL_FOOTER_BLOCKER_RE.test(trimmed)) return false
+  if (MODAL_OVERLAY_HINT_RE.test(trimmed)) return false
   const cleaned = trimmed
     .replace(AGY_TASKS_SUFFIX_RE, '')
     .replace(AGY_USAGE_SUFFIX_RE, '')
@@ -135,7 +166,7 @@ function isAgyFooterLine(trimmed: string): boolean {
 
 function isCodexFooterLine(trimmed: string): boolean {
   if (!trimmed || DIVIDER_RE.test(trimmed)) return true
-  if (MODAL_FOOTER_BLOCKER_RE.test(trimmed)) return false
+  if (MODAL_OVERLAY_HINT_RE.test(trimmed)) return false
   return (
     /\?\s+for\s+shortcuts/i.test(trimmed) ||
     /shift\+tab/i.test(trimmed) ||
@@ -147,7 +178,7 @@ function isCodexFooterLine(trimmed: string): boolean {
 
 function isPiFooterLine(trimmed: string): boolean {
   if (!trimmed) return true
-  if (MODAL_FOOTER_BLOCKER_RE.test(trimmed)) return false
+  if (MODAL_OVERLAY_HINT_RE.test(trimmed)) return false
   return (
     PI_FOOTER_MODEL_RE.test(trimmed) ||
     /^\s*(?:~\/|\/|[A-Za-z]:\\)/.test(trimmed) ||
@@ -159,9 +190,11 @@ function findBoxedPromptComposer(
   lines: readonly string[],
   promptRe: RegExp,
   isFooter: (trimmed: string) => boolean,
+  isExtraBoxedFooter?: (trimmed: string) => boolean,
 ): ComposerBounds | null {
   let bottomDiv = -1
   let nonEmptyAfter = 0
+  let usedExtraFooter = false
   for (let i = lines.length - 1; i >= 0 && nonEmptyAfter <= 6; i--) {
     const trimmed = lines[i]!.trim()
     if (!trimmed) continue
@@ -169,8 +202,16 @@ function findBoxedPromptComposer(
       bottomDiv = i
       break
     }
-    if (!isFooter(trimmed)) break
-    nonEmptyAfter++
+    if (isFooter(trimmed)) {
+      nonEmptyAfter++
+      continue
+    }
+    if (isExtraBoxedFooter?.(trimmed)) {
+      usedExtraFooter = true
+      nonEmptyAfter++
+      continue
+    }
+    break
   }
 
   if (bottomDiv >= 0) {
@@ -181,12 +222,12 @@ function findBoxedPromptComposer(
         break
       }
     }
+    // Custom statusLine tolerance requires a complete top+bottom boxed composer above it.
+    if (usedExtraFooter && topDiv < 0) return null
     const searchStart = topDiv >= 0 ? topDiv + 1 : 0
     if (
       topDiv >= 0 &&
-      MODAL_FOOTER_BLOCKER_RE.test(
-        lines.slice(searchStart, bottomDiv).join('\n'),
-      )
+      MODAL_OVERLAY_HINT_RE.test(lines.slice(searchStart, bottomDiv).join('\n'))
     ) {
       return null
     }
@@ -205,9 +246,7 @@ function findBoxedPromptComposer(
         ) {
           return null
         }
-        if (
-          MODAL_FOOTER_BLOCKER_RE.test(lines.slice(i, bottomDiv).join('\n'))
-        ) {
+        if (MODAL_OVERLAY_HINT_RE.test(lines.slice(i, bottomDiv).join('\n'))) {
           return null
         }
         return {
@@ -237,6 +276,9 @@ function findBoxedPromptComposer(
     }
     break
   }
+
+  // Dividerless compact composer (e.g. `❯ \n? for shortcuts` or Codex) requires at least one known footer line.
+  if (skipped === 0) return null
 
   for (let i = footerStart - 1; i >= 0; i--) {
     const line = lines[i]!
@@ -278,7 +320,7 @@ function findPiComposer(lines: readonly string[]): ComposerBounds | null {
   if (topDiv < 0) return null
   const boxText = lines.slice(topDiv + 1, bottomDiv).join('\n')
   if (
-    MODAL_FOOTER_BLOCKER_RE.test(boxText) ||
+    MODAL_OVERLAY_HINT_RE.test(boxText) ||
     (PI_BOX_SELECTOR_HINT_RE.test(boxText) &&
       /\(active\)|provider/i.test(boxText))
   ) {
@@ -307,6 +349,7 @@ export function findComposerBounds(
         cleanLines,
         CLAUDE_PROMPT_RE,
         isClaudeFooterLine,
+        isClaudeCustomFooterLine,
       )
     case 'agy':
       return findBoxedPromptComposer(cleanLines, AGY_PROMPT_RE, isAgyFooterLine)
@@ -363,6 +406,21 @@ export function countClaudeSetEffortLines(rawScreen: string): number {
   return count
 }
 
+function stripClaudeBannerSegment(raw: string): {
+  text: string
+  effort: string | null
+} {
+  let text = raw.trim()
+  let effort: string | null = null
+  const effortMatch = CLAUDE_WITH_EFFORT_RE.exec(text)
+  if (effortMatch?.[1]) {
+    effort = effortMatch[1].toLowerCase()
+    text = text.slice(0, effortMatch.index).trim()
+  }
+  text = text.replace(CLAUDE_CONTEXT_SUFFIX_RE, '').trim()
+  return { text, effort }
+}
+
 function parseClaudeScreen(lines: readonly string[]): ParsedScreenModelState {
   const bounds = findComposerBounds('claude', lines)
   const footer = bounds ? lines.slice(bounds.footerStart) : lines.slice(-6)
@@ -408,6 +466,7 @@ function parseClaudeScreen(lines: readonly string[]): ParsedScreenModelState {
   }
 
   let modelLabel: string | null = null
+  let bannerEffort: string | null = null
   let effort: string | null = setEffortText
 
   for (let i = 0; i < Math.min(lines.length, 15); i++) {
@@ -420,12 +479,19 @@ function parseClaudeScreen(lines: readonly string[]): ParsedScreenModelState {
         .map((p) => p.trim())
         .filter(Boolean)
       if (parts.length >= 2) {
-        const first = parts[0]!.replace(/\s*\([^)]*context\)\s*$/i, '').trim()
+        const firstPart = stripClaudeBannerSegment(parts[0]!)
+        const first = firstPart.text
+        if (firstPart.effort) bannerEffort = firstPart.effort
         if (first && !first.startsWith('/') && !first.startsWith('~')) {
-          const second = parts[1]!
+          const secondPart = stripClaudeBannerSegment(parts[1]!)
+          if (secondPart.effort) bannerEffort ??= secondPart.effort
+          const second = secondPart.text
+          // Real Claude Code dual-gateway banners use 3+ parts (`Model · Gateway · Billing/Effort`);
+          // 2-part banners carry account/org/cloud-provider metadata in `parts[1]`.
           if (
-            /^Claude\b/i.test(first) &&
-            !/^Claude\s+(?:Max|Pro|Team|Enterprise|API)/i.test(second) &&
+            parts.length >= 3 &&
+            second &&
+            !CLAUDE_BANNER_META_RE.test(second) &&
             !AGY_EFFORT_TOKEN_RE.test(second)
           ) {
             modelLabel = `${first} · ${second}`
@@ -437,6 +503,20 @@ function parseClaudeScreen(lines: readonly string[]): ParsedScreenModelState {
       }
     }
     break
+  }
+
+  if (!effort && bounds) {
+    for (
+      let i = bounds.bodyStart - 1;
+      i >= Math.max(0, bounds.bodyStart - 4);
+      i--
+    ) {
+      const m = CLAUDE_TOP_EFFORT_RE.exec(lines[i]!)
+      if (m?.[1]) {
+        effort = m[1].toLowerCase()
+        break
+      }
+    }
   }
 
   if (!effort) {
@@ -460,6 +540,8 @@ function parseClaudeScreen(lines: readonly string[]): ParsedScreenModelState {
       }
     }
   }
+
+  if (!effort && bannerEffort) effort = bannerEffort
 
   return {
     model: null,

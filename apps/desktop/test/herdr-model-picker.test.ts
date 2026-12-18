@@ -1112,12 +1112,13 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
       change: { kind: 'model', model: 'claude-sonnet-4-6' },
     })
 
-    // Mode refusal (draft_present) surfaces inline error strip with Retry + Switch in Terminal + Dismiss.
+    // Mode refusal (draft_present) surfaces full-width error banner outside the Composer toolbar without wrapping Send or truncating text.
     await page.evaluate(() => {
       window.__herdrModelTest?.setNextApplyResult({
         ok: false,
         code: 'draft_present',
-        message: 'Clear existing terminal input before switching modes.',
+        message:
+          'Could not verify an empty prompt box in Terminal; switch in Terminal instead.',
       })
     })
     await modeBtn.click()
@@ -1125,6 +1126,29 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
     const inlineAlert = page.locator('[data-herdr-model-error="draft_present"]')
     await inlineAlert.waitFor()
     expect(await page.locator('[data-herdr-model-error]').count()).toBe(1)
+    const bannerLayout = await page.evaluate(() => {
+      const form = document.querySelector('form.vela-composer-anchor')
+      const alert = document.querySelector('[data-herdr-model-error]')
+      const msg = alert?.querySelector('span')
+      const modelEl = document.querySelector('button[aria-label="Model"]')
+      const sendEl = document.querySelector('button[aria-label="Send"]')
+      if (!form || !alert || !msg || !modelEl || !sendEl) return null
+      const f = form.getBoundingClientRect()
+      const a = alert.getBoundingClientRect()
+      const m = modelEl.getBoundingClientRect()
+      const s = sendEl.getBoundingClientRect()
+      return {
+        insideForm: form.contains(alert),
+        aboveForm: a.bottom <= f.top + 1,
+        truncated: msg.scrollWidth > msg.clientWidth + 1,
+        sendRowDelta: Math.abs(s.top - m.top),
+      }
+    })
+    expect(bannerLayout).not.toBeNull()
+    expect(bannerLayout!.insideForm).toBe(false)
+    expect(bannerLayout!.aboveForm).toBe(true)
+    expect(bannerLayout!.truncated).toBe(false)
+    expect(bannerLayout!.sendRowDelta).toBeLessThan(12)
     await inlineAlert
       .getByRole('button', { name: 'Switch in Terminal', exact: true })
       .click()

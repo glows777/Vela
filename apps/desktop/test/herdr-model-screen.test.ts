@@ -7,6 +7,7 @@ import {
 import {
   detectOpenModal,
   detectPiModelSelector,
+  extractAttachFirstPaint,
   hasComposerAnchor,
   hasComposerDraft,
   parseClaudeSwitchConfirmDialog,
@@ -534,5 +535,155 @@ describe('parseClaudeSwitchConfirmDialog & detectPiModelSelector', () => {
       '0.0%/262k (magpie) codex/gpt-6.3-astra • high',
     ].join('\n')
     expect(detectPiModelSelector(idlePi)).toBe(false)
+  })
+
+  test('supports Claude custom statusLine footers, non-Claude gateway banners, with-effort/top-effort hints, and ANSI faint+color dim placeholders', () => {
+    // Turn-0 remote Claude with custom statusLine (no ctx/%/$) and non-Claude gateway banner
+    const remoteCustomStatusLine = [
+      ' ▐▛███▛█   Claude Code v2.1.351',
+      '▝▜██████▀  DeepSeek V4.1 Flash · xinze-ant · API Usage Billing',
+      ' ▝▝   ▝▝   ~/codes/xinze/duplex-ai-extension',
+      '────────────────────────────────────────────────────',
+      '❯\u00a0Try "fix typecheck errors"',
+      '────────────────────────────────────────────────────',
+      '  duplex-ai-extension on main DeepSeek V4.1 Flash · xinze-ant',
+      '  ⏵⏵ bypass permissions on (shift+tab to cycle)',
+    ].join('\n')
+    expect(hasComposerAnchor('claude', remoteCustomStatusLine)).toBe(true)
+    expect(hasComposerDraft('claude', remoteCustomStatusLine)).toBe(false)
+    expect(detectOpenModal('claude', remoteCustomStatusLine)).toBe(false)
+    expect(parseModelScreen('claude', remoteCustomStatusLine)).toEqual({
+      model: null,
+      modelLabel: 'DeepSeek V4.1 Flash · xinze-ant',
+      effort: null,
+      mode: 'bypassPermissions',
+      setModelText: null,
+      setEffortText: null,
+    })
+
+    // Turn-0 local Claude with custom statusLine alone in default mode + `with high effort` banner + top `● high · /effort`
+    const localDefaultCustomStatusLine = [
+      ' ▐▛███▛█   Claude Code v2.1.347',
+      '▝▜██████▀  Claude Opus 5.5 · Flashway with high effort · API Usage Billing',
+      ' ▝▝   ▝▝   ~/codes/wcg/vela-leader/Vela',
+      '                                         ● xhigh · /effort',
+      '────────────────────────────────────────────────────',
+      '❯\u00a0',
+      '────────────────────────────────────────────────────',
+      '  ~/codes/wcg/vela-leader/Vela main Opus 5.5',
+    ].join('\n')
+    expect(hasComposerAnchor('claude', localDefaultCustomStatusLine)).toBe(true)
+    expect(parseModelScreen('claude', localDefaultCustomStatusLine)).toEqual({
+      model: null,
+      modelLabel: 'Claude Opus 5.5 · Flashway',
+      effort: 'xhigh',
+      mode: 'default',
+      setModelText: null,
+      setEffortText: null,
+    })
+
+    // Built-in Anthropic billing banner still drops `API Usage Billing` while keeping `with medium effort`
+    const builtInBanner = [
+      ' ▐▛███▛█   Claude Code v2.1.347',
+      '▝▜██████▀  Opus 4.6 with medium effort · API Usage Billing',
+      '────────────────────────────────────────────────────',
+      '❯ ',
+      '────────────────────────────────────────────────────',
+      '? for shortcuts',
+    ].join('\n')
+    expect(parseModelScreen('claude', builtInBanner)).toMatchObject({
+      modelLabel: 'Opus 4.6',
+      effort: 'medium',
+      mode: 'default',
+    })
+
+    // Context window suffix `(1M context)` preceding `with <effort> effort` is stripped cleanly for built-in and dual-gateway banners
+    const contextWithEffort = [
+      ' ▐▛███▛█   Claude Code v2.1.351',
+      '▝▜██████▀  Opus 4.6 (1M context) with medium effort · Claude Max',
+      '────────────────────────────────────────────────────',
+      '❯ ',
+      '────────────────────────────────────────────────────',
+      '? for shortcuts',
+    ].join('\n')
+    expect(parseModelScreen('claude', contextWithEffort)).toMatchObject({
+      modelLabel: 'Opus 4.6',
+      effort: 'medium',
+    })
+
+    const gatewayContextWithEffort = [
+      ' ▐▛███▛█   Claude Code v2.1.351',
+      '▝▜██████▀  DeepSeek V4.1 Flash (1M context) with high effort · xinze-ant · API Usage Billing',
+      '────────────────────────────────────────────────────',
+      '❯ ',
+      '────────────────────────────────────────────────────',
+      '? for shortcuts',
+    ].join('\n')
+    expect(parseModelScreen('claude', gatewayContextWithEffort)).toMatchObject({
+      modelLabel: 'DeepSeek V4.1 Flash · xinze-ant',
+      effort: 'high',
+    })
+
+    // 2-part org / cloud-provider banners do not append account/provider metadata onto modelLabel
+    for (const [bannerLine, expectedLabel] of [
+      ["Opus 4.6 · Acme's Organization", 'Opus 4.6'],
+      ['Sonnet 4.6 · AWS Bedrock', 'Sonnet 4.6'],
+      ['Opus 4.6 · Vertex AI', 'Opus 4.6'],
+      ['Sonnet 4.6 · Foundry', 'Sonnet 4.6'],
+      ['Opus 4.6 · Anthropic Console', 'Opus 4.6'],
+      ['Opus 4.6 · Acme Corp', 'Opus 4.6'],
+    ] as const) {
+      const screen = [
+        ' ▐▛███▛█   Claude Code v2.1.351',
+        `▝▜██████▀  ${bannerLine}`,
+        '────────────────────────────────────────────────────',
+        '❯ ',
+        '────────────────────────────────────────────────────',
+        '? for shortcuts',
+      ].join('\n')
+      expect(parseModelScreen('claude', screen).modelLabel).toBe(expectedLabel)
+    }
+
+    // Fail-closed: approvals, Y/N prompts, questions, interactive overlays (Ctrl+R / modal footers), extra prompts below a divider, or top-clipped fragments must NOT anchor
+    for (const unsafeScreen of [
+      '────────────\n❯ \n────────────\nAllow bash?\n1. Yes\n2. No',
+      '────────────\n❯ \n────────────\nOverwrite file? [y/N]',
+      '────────────\n❯ \n────────────\nProceed with destructive push?',
+      '────────────\n❯ \n────────────\n❯ sub-prompt',
+      '❯ \n────────────\n  custom status line without top divider',
+    ]) {
+      expect(hasComposerAnchor('claude', unsafeScreen)).toBe(false)
+    }
+
+    for (const overlayScreen of [
+      "────────────\n❯ \n────────────\n(reverse-i-search)`': ",
+      '────────────\n❯ \n────────────\nEnter to submit · Esc to exit',
+      '────────────\n❯ \n────────────\n← → to adjust · Enter to confirm · Esc to exit',
+      '────────────\n❯ \n────────────\nPress Esc to return',
+    ]) {
+      expect(hasComposerAnchor('claude', overlayScreen)).toBe(false)
+      expect(detectOpenModal('claude', overlayScreen)).toBe(true)
+    }
+
+    // Attach first-paint extraction strips trailing live CSI ?2026h frames and preserves ECMA-48 CSI/CAN + orthogonal SGR faint+color
+    const rawAttach = [
+      '\x18\x1b[!p\x1b[H\x1b[2J\x1b[=0;1u────────────────────────────────────\x1b[0m',
+      '\x1b[0m\x1b[38;2;95;95;95m❯\u00a0\x1b[0m\x1b[2m\x1b[38;5;5m直接对单声道跑停顿统一 1s。\x1b[0m',
+      '\x1b[0m\x1b[38;2;138;138;138m────────────────────────────────────\x1b[0m',
+      '  \x1b[1m\x1b[38;5;4mduplex-ai-extension \x1b[0m\x1b[2mDeepSeek\x1b[0m\x1b[>4;2m\x1b[47;3H\x1b[=5;1u\x1b]7501;state=idle\x1b\\\x1b[?2026h\x1b[10;1Hstale live frame',
+    ].join('\r\n')
+    const paint = extractAttachFirstPaint(rawAttach)
+    expect(paint).not.toContain('stale live frame')
+    expect(hasComposerAnchor('claude', paint)).toBe(true)
+    expect(hasComposerDraft('claude', paint)).toBe(false)
+
+    // Non-dim user text (including near-black 256-color 38;5;233) is still rejected as a real draft
+    const nearBlackDraft = [
+      '────────────────────────────────────',
+      '❯\u00a0\x1b[38;5;233mhello world\x1b[0m',
+      '────────────────────────────────────',
+      '  ~/repo main Opus 5.5',
+    ].join('\n')
+    expect(hasComposerDraft('claude', nearBlackDraft)).toBe(true)
   })
 })

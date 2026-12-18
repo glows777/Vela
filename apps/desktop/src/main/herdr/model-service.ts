@@ -37,6 +37,8 @@ import {
 import { parseModelScreen } from './model-screen.ts'
 import {
   detectOpenModal,
+  extractAttachFirstPaint,
+  extractComposerBodyText,
   hasComposerAnchor,
   hasComposerDraft,
 } from './model-screen-safety.ts'
@@ -48,6 +50,9 @@ const DEFAULT_POLL_INTERVAL_MS = 250
 const DEFAULT_CONFIRM_TIMEOUT_MS = 8_000
 const DEFAULT_MODE_STEP_DELAY_MS = 150
 const DEFAULT_MODE_STEP_POLL_MS = 1_000
+const DEFAULT_STYLED_IDLE_MS = 45
+const DEFAULT_STYLED_TIMEOUT_MS = 500
+const STYLED_SCREEN_MAX_BYTES = 256 * 1024
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0/C1 controls and whitespace in slash command arguments
 const UNSAFE_TOKEN_RE = /[\s\x00-\x1f\x7f-\x9f]/
@@ -55,7 +60,9 @@ const UNSAFE_TOKEN_RE = /[\s\x00-\x1f\x7f-\x9f]/
 export type HerdrModelClient = Pick<
   HerdrClient,
   'getSnapshot' | 'get' | 'readScreen' | 'send' | 'keys' | 'machineExec'
->
+> & {
+  attach?: HerdrClient['attach']
+}
 
 export type HerdrModelControlServiceOptions = {
   client: HerdrModelClient
@@ -69,6 +76,8 @@ export type HerdrModelControlServiceOptions = {
   confirmTimeoutMs?: number
   modeStepDelayMs?: number
   modeStepPollMs?: number
+  styledScreenIdleMs?: number
+  styledScreenTimeoutMs?: number
   sleep?: (ms: number) => Promise<void>
   now?: () => number
 }
@@ -102,8 +111,11 @@ export class HerdrModelControlService {
   private readonly confirmTimeoutMs: number
   private readonly modeStepDelayMs: number
   private readonly modeStepPollMs: number
+  private readonly styledScreenIdleMs: number
+  private readonly styledScreenTimeoutMs: number
   private readonly sleepFn: (ms: number) => Promise<void>
   private readonly now: () => number
+  private readonly abortStyled = new Set<() => void>()
   private disposed = false
 
   constructor(options: HerdrModelControlServiceOptions) {
@@ -130,6 +142,14 @@ export class HerdrModelControlService {
     this.modeStepPollMs = Math.max(
       10,
       options.modeStepPollMs ?? DEFAULT_MODE_STEP_POLL_MS,
+    )
+    this.styledScreenIdleMs = Math.max(
+      5,
+      options.styledScreenIdleMs ?? DEFAULT_STYLED_IDLE_MS,
+    )
+    this.styledScreenTimeoutMs = Math.max(
+      20,
+      options.styledScreenTimeoutMs ?? DEFAULT_STYLED_TIMEOUT_MS,
     )
     this.sleepFn =
       options.sleep ??
@@ -159,6 +179,8 @@ export class HerdrModelControlService {
 
   dispose(): void {
     this.disposed = true
+    for (const abort of this.abortStyled) abort()
+    this.abortStyled.clear()
     this.catalog.clear()
   }
 
@@ -252,12 +274,137 @@ export class HerdrModelControlService {
     })
   }
 
-  private async verifyLiveAndSafeScreen(
+  /**
+   * Capture a one-shot ANSI-styled screen snapshot via observe-only `terminal.attach`
+   * so dim ghost suggestions (stripped by plain-text `terminal.read`) can be verified
+   * without mistaking them for user-typed drafts. Fails closed (`null`) on any error.
+   */
+  private async readStyledScreen(
+    terminal: HerdrTerminal,
+  ): Promise<string | null> {
+    if (this.disposed || typeof this.client.attach !== 'function') return null
+    const chunks: Uint8Array[] = []
+    let totalBytes = 0
+    let unackedBytes = 0
+    let hitByteCap = false
+    let settleResolve: (() => void) | null = null
+    let abortResolve: (() => void) | null = null
+    let settled = false
+    let aborted = false
+    let idleTimer: ReturnType<typeof setTimeout> | undefined
+    let hardTimer: ReturnType<typeof setTimeout> | undefined
+
+    const finish = () => {
+      if (settled) return
+      settled = true
+      this.abortStyled.delete(abort)
+      if (idleTimer !== undefined) {
+        clearTimeout(idleTimer)
+        idleTimer = undefined
+      }
+      if (hardTimer !== undefined) {
+        clearTimeout(hardTimer)
+        hardTimer = undefined
+      }
+      settleResolve?.()
+    }
+    const abort = () => {
+      aborted = true
+      abortResolve?.()
+      finish()
+    }
+    this.abortStyled.add(abort)
+
+    let handle: Awaited<ReturnType<HerdrClient['attach']>> | null = null
+    try {
+      const done = new Promise<void>((resolve) => {
+        settleResolve = resolve
+      })
+      const abortedSignal = new Promise<void>((resolve) => {
+        abortResolve = resolve
+      })
+      hardTimer = setTimeout(abort, this.styledScreenTimeoutMs)
+      const attachPromise = this.client.attach(
+        {
+          terminal: terminal.address,
+          cols: terminal.cols > 0 ? terminal.cols : 120,
+          rows: terminal.rows > 0 ? terminal.rows : 40,
+          observe: true,
+          history: 0,
+        },
+        {
+          onData: (data) => {
+            if (settled || this.disposed) return
+            const remaining = STYLED_SCREEN_MAX_BYTES - totalBytes
+            if (remaining > 0) {
+              const truncated = data.byteLength > remaining
+              const slice = truncated ? data.subarray(0, remaining) : data
+              chunks.push(slice)
+              totalBytes += slice.byteLength
+              if (truncated) hitByteCap = true
+              if (handle) {
+                handle.ack(data.byteLength)
+              } else {
+                unackedBytes += data.byteLength
+              }
+            }
+            if (totalBytes >= STYLED_SCREEN_MAX_BYTES) {
+              hitByteCap = true
+              finish()
+              return
+            }
+            if (idleTimer !== undefined) clearTimeout(idleTimer)
+            idleTimer = setTimeout(finish, this.styledScreenIdleMs)
+          },
+          onClose: finish,
+        },
+      )
+      const raced = await Promise.race([
+        attachPromise.then(
+          (attached) => ({ kind: 'attached' as const, handle: attached }),
+          () => ({ kind: 'error' as const }),
+        ),
+        abortedSignal.then(() => ({ kind: 'aborted' as const })),
+      ])
+      if (raced.kind !== 'attached') {
+        if (raced.kind === 'aborted') {
+          void attachPromise.then(
+            (late) => late.close().catch(() => {}),
+            () => {},
+          )
+        }
+        return null
+      }
+      handle = raced.handle
+      if (this.disposed || aborted) {
+        finish()
+        return null
+      }
+      if (unackedBytes > 0) {
+        handle.ack(unackedBytes)
+        unackedBytes = 0
+      }
+      await done
+      if (this.disposed || totalBytes === 0) return null
+      const raw = Buffer.concat(chunks).toString('utf8')
+      const paint = extractAttachFirstPaint(raw)
+      // Fail closed if the byte cap truncated the first paint before a sync frame boundary.
+      if (hitByteCap && paint.length === raw.length) return null
+      return paint.trim() ? paint : null
+    } catch {
+      return null
+    } finally {
+      finish()
+      await handle?.close().catch(() => {})
+    }
+  }
+
+  private async fetchIdleGateTerminal(
     address: string,
     expectedBinding: string,
     fallbackState?: HerdrModelState,
   ): Promise<
-    | { ok: true; live: HerdrTerminal; via: HerdrModelVia; screen: string }
+    | { ok: true; live: HerdrTerminal; via: HerdrModelVia }
     | { ok: false; result: HerdrModelChangeResult }
   > {
     if (this.disposed) return { ok: false, result: DISPOSED_RESULT }
@@ -283,6 +430,23 @@ export class HerdrModelControlService {
         result: fail(statusErr.code, statusErr.message, fallbackState),
       }
     }
+    return { ok: true, live, via: gate.via }
+  }
+
+  private async verifyLiveAndSafeScreen(
+    address: string,
+    expectedBinding: string,
+    fallbackState?: HerdrModelState,
+  ): Promise<
+    | { ok: true; live: HerdrTerminal; via: HerdrModelVia; screen: string }
+    | { ok: false; result: HerdrModelChangeResult }
+  > {
+    const initial = await this.fetchIdleGateTerminal(
+      address,
+      expectedBinding,
+      fallbackState,
+    )
+    if (!initial.ok) return initial
 
     const readRes = await this.readScreenOrFail(address)
     if (this.disposed) return { ok: false, result: DISPOSED_RESULT }
@@ -293,7 +457,7 @@ export class HerdrModelControlService {
       }
     }
 
-    if (detectOpenModal(gate.via, readRes.text)) {
+    if (detectOpenModal(initial.via, readRes.text)) {
       return {
         ok: false,
         result: fail(
@@ -303,17 +467,88 @@ export class HerdrModelControlService {
         ),
       }
     }
-    if (hasComposerDraft(gate.via, readRes.text)) {
+    if (hasComposerDraft(initial.via, readRes.text)) {
+      let styledBody: string | null = null
+      if (!readRes.text.includes('\x1b')) {
+        const styled = await this.readStyledScreen(initial.live)
+        if (this.disposed) return { ok: false, result: DISPOSED_RESULT }
+        if (
+          styled !== null &&
+          !detectOpenModal(initial.via, styled) &&
+          hasComposerAnchor(initial.via, styled) &&
+          !hasComposerDraft(initial.via, styled)
+        ) {
+          styledBody = extractComposerBodyText(initial.via, styled)
+        }
+      }
+      if (styledBody === null) {
+        return {
+          ok: false,
+          result: fail(
+            'draft_present',
+            'Clear the unsent draft in Terminal before switching.',
+            fallbackState,
+          ),
+        }
+      }
+
+      // Re-verify terminal state and screen after the async styled attach to prevent TOCTOU.
+      const fresh = await this.fetchIdleGateTerminal(
+        address,
+        expectedBinding,
+        fallbackState,
+      )
+      if (!fresh.ok) return fresh
+      const postRead = await this.readScreenOrFail(address)
+      if (this.disposed) return { ok: false, result: DISPOSED_RESULT }
+      if (!postRead.ok) {
+        return {
+          ok: false,
+          result: fail('failed', postRead.message, fallbackState),
+        }
+      }
+      if (detectOpenModal(fresh.via, postRead.text)) {
+        return {
+          ok: false,
+          result: fail(
+            'blocked',
+            'Close the active prompt or dialog in Terminal before switching.',
+            fallbackState,
+          ),
+        }
+      }
+      if (!hasComposerAnchor(fresh.via, postRead.text)) {
+        return {
+          ok: false,
+          result: fail(
+            'blocked',
+            'Could not verify an empty prompt box in Terminal; switch in Terminal instead.',
+            fallbackState,
+          ),
+        }
+      }
+      if (
+        hasComposerDraft(fresh.via, postRead.text) &&
+        (fresh.via !== initial.via ||
+          extractComposerBodyText(fresh.via, postRead.text) !== styledBody)
+      ) {
+        return {
+          ok: false,
+          result: fail(
+            'draft_present',
+            'Clear the unsent draft in Terminal before switching.',
+            fallbackState,
+          ),
+        }
+      }
       return {
-        ok: false,
-        result: fail(
-          'draft_present',
-          'Clear the unsent draft in Terminal before switching.',
-          fallbackState,
-        ),
+        ok: true,
+        live: fresh.live,
+        via: fresh.via,
+        screen: postRead.text,
       }
     }
-    if (!hasComposerAnchor(gate.via, readRes.text)) {
+    if (!hasComposerAnchor(initial.via, readRes.text)) {
       return {
         ok: false,
         result: fail(
@@ -324,7 +559,12 @@ export class HerdrModelControlService {
       }
     }
 
-    return { ok: true, live, via: gate.via, screen: readRes.text }
+    return {
+      ok: true,
+      live: initial.live,
+      via: initial.via,
+      screen: readRes.text,
+    }
   }
 
   private async sendSlashCommand(
