@@ -214,18 +214,36 @@ function HerdrSideChatCard({
     const node = answerRef.current
     if (!node || !latestAnswer || !latestId) return
     const measure = () => {
+      const computed = getComputedStyle(node)
+      const fontSize = Number.parseFloat(computed.fontSize) || 14
       const lineHeight =
-        Number.parseFloat(getComputedStyle(node).lineHeight) || 21
-      const maxUnclampedHeight = lineHeight * 6.5
+        Number.parseFloat(computed.lineHeight) || fontSize * 1.5
+      const vhCap =
+        typeof window !== 'undefined' && window.innerHeight > 0
+          ? window.innerHeight * 0.2
+          : Number.POSITIVE_INFINITY
+      const maxUnclampedHeight = Math.min(
+        lineHeight * 6.5,
+        fontSize * 10.5,
+        vhCap,
+      )
       setOverflowForId(
         node.scrollHeight > maxUnclampedHeight + 4 ? latestId : null,
       )
     }
     measure()
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(measure)
-    observer.observe(node)
-    return () => observer.disconnect()
+    const observer =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
+    observer?.observe(node)
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', measure)
+    }
+    return () => {
+      observer?.disconnect()
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('resize', measure)
+      }
+    }
   }, [latestId, latestAnswer])
 
   useEffect(

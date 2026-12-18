@@ -292,11 +292,14 @@ export function HerdrChatView({
 
   const openInteractiveTerminalDrawer = drawerCtrl.openInteractiveTerminal
   const handleOpenInHerdr = async () => {
+    const targetAddress = terminal.address
     setNotice(null)
     try {
-      await vela.herdr.openInHerdr(terminal.address)
+      await vela.herdr.openInHerdr(targetAddress)
     } catch (cause) {
-      setNotice(errorMessage(cause))
+      if (activeAddressRef.current === targetAddress) {
+        setNotice(errorMessage(cause))
+      }
     }
   }
 
@@ -396,9 +399,12 @@ export function HerdrChatView({
   )
 
   const handleStop = useCallback(() => {
+    const targetAddress = terminal.address
     setNotice(null)
-    void vela.herdr.interrupt(terminal.address).catch((cause) => {
-      setNotice(errorMessage(cause))
+    void vela.herdr.interrupt(targetAddress).catch((cause) => {
+      if (activeAddressRef.current === targetAddress) {
+        setNotice(errorMessage(cause))
+      }
     })
   }, [terminal.address])
 
@@ -430,6 +436,7 @@ export function HerdrChatView({
     isAgent &&
     autoTranscript.state?.binding.kind === 'unbound' ? (
       <HerdrBindBanner
+        key={terminal.address}
         engine={autoTranscript.state.binding.engine}
         listCandidates={autoTranscript.listCandidates}
         onBind={autoTranscript.bind}

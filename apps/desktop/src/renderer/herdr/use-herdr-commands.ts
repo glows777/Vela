@@ -129,8 +129,8 @@ export function useHerdrCommands(
   }
 
   useEffect(() => {
+    const seq = ++seqRef.current
     if (!enabled) {
-      seqRef.current++
       setCommands([])
       setLoaded(false)
       return
@@ -152,7 +152,6 @@ export function useHerdrCommands(
       setLoaded(false)
       return
     }
-    const seq = ++seqRef.current
     void bridge
       .listCommands(terminal.address)
       .then((list) => {
@@ -172,6 +171,9 @@ export function useHerdrCommands(
         setCommands([])
         setLoaded(false)
       })
+    return () => {
+      seqRef.current++
+    }
   }, [enabled, inSnapshot, scopeKey, terminal.address])
 
   const items = useMemo(() => {

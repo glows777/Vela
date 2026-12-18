@@ -147,6 +147,20 @@ test('smooth local/remote/project switching, #983 dialog exit safety, and polish
       },
       turn: 8,
     })
+    const tUnbound = makeTerm({
+      address: 'gpu-box/t-unbound',
+      machine: 'gpu-box',
+      title: 'Remote Unbound',
+      cwd: '/srv/ml-engine',
+      labels: { 'herdr.space': 'sp-remote' },
+      foreground: {
+        pid: 2002,
+        name: 'claude',
+        argv: ['claude'],
+        cwd: '/srv/ml-engine',
+      },
+      turn: 3,
+    })
 
     const herdrSnapshot: HerdrSnapshot = {
       connection: 'connected',
@@ -154,7 +168,7 @@ test('smooth local/remote/project switching, #983 dialog exit safety, and polish
       version: '0.1.23',
       coreName: 'herdr-core',
       features: ['docs', 'transcripts'],
-      terminals: [tLocal, tRemote],
+      terminals: [tLocal, tRemote, tUnbound],
       machines: [
         { name: 'gpu-box', state: 'connected', version: '0.1.23', error: null },
       ],
@@ -191,6 +205,11 @@ test('smooth local/remote/project switching, #983 dialog exit safety, and polish
                   name: 'Remote Kernel Run',
                   terminals: ['gpu-box/t-remote'],
                 },
+                {
+                  id: 'tab-u',
+                  name: 'Remote Unbound',
+                  terminals: ['gpu-box/t-unbound'],
+                },
               ],
             },
           ],
@@ -204,10 +223,19 @@ test('smooth local/remote/project switching, #983 dialog exit safety, and polish
     const transcripts: Record<string, HerdrTranscriptState<Message>> = {
       't-local': makeTranscript('t-local', 14),
       'gpu-box/t-remote': makeTranscript('gpu-box/t-remote', 16),
+      'gpu-box/t-unbound': {
+        terminal: 'gpu-box/t-unbound',
+        binding: { kind: 'unbound', engine: 'claude', reason: 'not_found' },
+        messages: [],
+        hasEarlier: false,
+        totalLines: 0,
+      },
     }
+    const boundUnboundTranscript = makeTranscript('gpu-box/t-unbound', 2)
     const models: Record<string, HerdrModelState> = {
       't-local': makeModel('t-local'),
       'gpu-box/t-remote': makeModel('gpu-box/t-remote'),
+      'gpu-box/t-unbound': makeModel('gpu-box/t-unbound'),
     }
 
     const sessionMsg: Message = {
@@ -222,7 +250,15 @@ test('smooth local/remote/project switching, #983 dialog exit safety, and polish
       'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg=='
 
     await page.addInitScript(
-      ({ settings, herdr, transcriptMap, modelMap, projMsg, pngUrl }) => {
+      ({
+        settings,
+        herdr,
+        transcriptMap,
+        boundUnbound,
+        modelMap,
+        projMsg,
+        pngUrl,
+      }) => {
         const projects = [
           {
             id: 'proj-1',
@@ -250,6 +286,19 @@ test('smooth local/remote/project switching, #983 dialog exit safety, and polish
         let currentSettings = { ...settings }
         const noop = () => () => {}
         const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+        let resolveStaleBind: (() => void) | null = null
+        let resolveStaleCommands: (() => void) | null = null
+        let rejectStaleOpen: (() => void) | null = null
+        ;(window as unknown as Record<string, unknown>).__uxRace = {
+          settleStale: () => {
+            resolveStaleBind?.()
+            resolveStaleBind = null
+            resolveStaleCommands?.()
+            resolveStaleCommands = null
+            rejectStaleOpen?.()
+            rejectStaleOpen = null
+          },
+        }
         window.vela = {
           settings: async () => currentSettings,
           savePreferences: async (patch: Record<string, unknown>) => {
@@ -349,22 +398,68 @@ test('smooth local/remote/project switching, #983 dialog exit safety, and polish
               await sleep(addr.includes('remote') ? 90 : 30)
               return modelMap[addr] ?? null
             },
-            listCommands: async () => [
+            listCommands: async (addr: string) => {
+              if (addr === 'gpu-box/t-remote') {
+                await new Promise<void>((resolve) => {
+                  resolveStaleCommands = resolve
+                })
+                return [
+                  {
+                    name: 'stale-remote-cmd',
+                    description: 'Should never bleed into t-local',
+                    source: 'builtin',
+                  },
+                ]
+              }
+              return [
+                {
+                  name: 'compact',
+                  description: 'Compact conversation',
+                  source: 'builtin',
+                },
+              ]
+            },
+            listTranscriptCandidates: async () => [
               {
-                name: 'compact',
-                description: 'Compact conversation',
-                source: 'builtin',
+                engine: 'claude',
+                sessionId: 'sess-unbound-1',
+                path: '/srv/unbound.jsonl',
+                title: 'Unbound session candidate',
               },
             ],
+            bindTranscript: async (addr: string) => {
+              await new Promise<void>((resolve) => {
+                resolveStaleBind = resolve
+              })
+              transcriptMap[addr] = boundUnbound
+              return boundUnbound
+            },
             askSideChat: async () => ({
               ok: true,
-              answer: 'Side chat answer scales cleanly.',
+              answer:
+                'Side chat answer scales cleanly.\n\n- The renderer wipes state to null on every switch.\n- Removing key plus adding a renderer LRU cache fixes the flash.',
               via: 'direct',
               thread: { engine: 'claude', id: 'side-1' },
             }),
+            attach: async () => ({
+              terminal: herdr.terminals[0],
+              automaticInput: false,
+              resizeNotifications: false,
+              write: () => undefined,
+              resize: () => undefined,
+              focus: () => undefined,
+              ack: () => undefined,
+              close: async () => undefined,
+            }),
             setActiveTerminal: async () => undefined,
             markSeen: async () => undefined,
-            openInHerdr: async () => undefined,
+            openInHerdr: async (addr: string) => {
+              if (addr === 'gpu-box/t-unbound') {
+                await new Promise<void>((_, reject) => {
+                  rejectStaleOpen = () => reject(new Error('Stale open failed'))
+                })
+              }
+            },
             send: async () => undefined,
             interrupt: async () => undefined,
           },
@@ -374,6 +469,7 @@ test('smooth local/remote/project switching, #983 dialog exit safety, and polish
         settings: initialSettings,
         herdr: herdrSnapshot,
         transcriptMap: transcripts,
+        boundUnbound: boundUnboundTranscript,
         modelMap: models,
         projMsg: sessionMsg,
         pngUrl: tinyPngDataUrl,
@@ -519,6 +615,41 @@ test('smooth local/remote/project switching, #983 dialog exit safety, and polish
     expect(warmSwitch.droppedEffortBtn).toBe(false)
     expect(warmSwitch.composerYs.length).toBe(1)
 
+    // 3b. Cross-agent race guard: in-flight bindTranscript, listCommands, and failing openInHerdr
+    // from other agents must never overwrite t-local's messages, slash commands, or notice banner.
+    await sidebar.locator('button[title*="(gpu-box/t-unbound)"]').click()
+    await page.getByRole('button', { name: 'Bind transcript' }).click()
+    await page
+      .getByRole('button', { name: /Unbound session candidate/ })
+      .click()
+    await page.locator('header button[title="Open in Herdr"]').click()
+    await sidebar.locator('button[title*="(t-local)"]').click()
+    await page.getByText('t-local message #13', { exact: true }).waitFor()
+    await page.evaluate(() => {
+      ;(
+        window as unknown as { __uxRace?: { settleStale: () => void } }
+      ).__uxRace?.settleStale()
+    })
+    await page.waitForTimeout(60)
+    expect(
+      await page.getByText('t-local message #13', { exact: true }).count(),
+    ).toBe(1)
+    expect(
+      await page
+        .getByText('gpu-box/t-unbound message #1', { exact: true })
+        .count(),
+    ).toBe(0)
+    expect(await page.getByText('Stale open failed').count()).toBe(0)
+    const localSlashCheck = page.locator('textarea[data-draft="herdr:t-local"]')
+    await localSlashCheck.fill('/')
+    const slashBox = page.locator(
+      '[role="listbox"][aria-label="Slash commands"]',
+    )
+    await slashBox.waitFor()
+    expect(await slashBox.textContent()).toContain('/compact')
+    expect(await slashBox.textContent()).not.toContain('stale-remote-cmd')
+    await localSlashCheck.fill('')
+
     // 4. Verify primitives.css `both` fill-mode on incoming user message animation (#17).
     const fillMode = await page.evaluate(() => {
       const host = document.createElement('div')
@@ -534,7 +665,8 @@ test('smooth local/remote/project switching, #983 dialog exit safety, and polish
     })
     expect(fillMode).toBe('both')
 
-    // 5. Verify XL text-size scales /btw side-chat question font-size to 18px + 800x600 topbar title isn't crushed.
+    // 5. Verify XL text-size scales /btw side-chat question font-size to 18px, clamps cleanly at 800x600
+    // with unobstructed "Show more" button, and 800x600 topbar title isn't crushed.
     const localComposer = page.locator('textarea[data-draft="herdr:t-local"]')
     await localComposer.fill('/btw Why does switching flash?')
     await localComposer.press('Enter')
@@ -554,11 +686,26 @@ test('smooth local/remote/project switching, #983 dialog exit safety, and polish
     expect(sideQSize).toBe('18px')
 
     await page.setViewportSize({ width: 800, height: 600 })
-    const titleWidth = await page.evaluate(() => {
+    const showMoreBtn = page
+      .locator('[data-side-chat-card]')
+      .getByRole('button', { name: 'Show more', exact: true })
+    await showMoreBtn.waitFor()
+    const narrowCheck = await page.evaluate(() => {
       const h1 = document.querySelector<HTMLElement>('header h1')
-      return h1 ? Math.round(h1.getBoundingClientRect().width) : 0
+      const card = document.querySelector<HTMLElement>('[data-side-chat-card]')
+      const form = card?.querySelector<HTMLElement>('form')
+      const more = Array.from(card?.querySelectorAll('button') ?? []).find(
+        (btn) => btn.textContent?.trim() === 'Show more',
+      )
+      return {
+        titleWidth: h1 ? Math.round(h1.getBoundingClientRect().width) : 0,
+        moreBottom: more ? Math.round(more.getBoundingClientRect().bottom) : 0,
+        formTop: form ? Math.round(form.getBoundingClientRect().top) : 0,
+      }
     })
-    expect(titleWidth).toBeGreaterThanOrEqual(80)
+    expect(narrowCheck.titleWidth).toBeGreaterThanOrEqual(80)
+    expect(narrowCheck.moreBottom).toBeGreaterThan(0)
+    expect(narrowCheck.moreBottom).toBeLessThanOrEqual(narrowCheck.formTop)
     await page.setViewportSize({ width: 1280, height: 800 })
 
     // 6. #983 Stress: rapid mid-enter Escape on NewAgentDialog (DialogContent) & CommandPalette.

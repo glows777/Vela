@@ -37,6 +37,7 @@ import {
   type HerdrMessageAttachment,
   parseHerdrMessageAttachments,
 } from './herdr-attachment-chips.tsx'
+import { extractHcReports } from './herdr-hc-reports.ts'
 import {
   HerdrLivePreviewLeaf,
   HerdrLiveStatusRow,
@@ -126,16 +127,6 @@ export function isBindableHerdrTerminal(terminal: HerdrTerminal): boolean {
     normalizeHerdrEngine(terminal.argv[0])
   return Boolean(detected && AUTO_BINDABLE_ENGINES.has(detected))
 }
-const HC_XML_RE = /<hc\b([^>]*)>([\s\S]*?)<\/hc>/g
-const HC_ATTR_RE = /\b(from|reach)=(?:"([^"]*)"|'([^']*)')/g
-const HC_QUOTE_RE = /^>\s+\*\*From `([^`]+)`\*\*(?:\s+\(([^)]+)\))?/m
-
-type HcReport = {
-  from: string
-  reach?: string
-  body: string
-}
-
 export type HerdrTranscriptController = {
   state: HerdrTranscriptState<Message> | null
   livePreview: HerdrLivePreview | null
@@ -147,51 +138,6 @@ export type HerdrTranscriptController = {
   loadEarlier: () => Promise<void>
   listCandidates: () => Promise<HerdrTranscriptCandidate[]>
   bind: (sessionId: string, path: string) => Promise<void>
-}
-
-function extractHcReports(text: string): HcReport[] {
-  const reports: HcReport[] = []
-  if (text.includes('<hc')) {
-    HC_XML_RE.lastIndex = 0
-    for (let m = HC_XML_RE.exec(text); m; m = HC_XML_RE.exec(text)) {
-      let from = ''
-      let reach = ''
-      HC_ATTR_RE.lastIndex = 0
-      for (
-        let a = HC_ATTR_RE.exec(m[1] ?? '');
-        a;
-        a = HC_ATTR_RE.exec(m[1] ?? '')
-      ) {
-        const val = (a[2] ?? a[3] ?? '').trim()
-        if (a[1] === 'from') from = val
-        if (a[1] === 'reach') reach = val
-      }
-      if (from) {
-        reports.push({
-          from,
-          ...(reach ? { reach } : {}),
-          body: (m[2] ?? '').trim(),
-        })
-      }
-    }
-    if (reports.length > 0) return reports
-  }
-
-  const quoteMatch = HC_QUOTE_RE.exec(text)
-  if (!quoteMatch?.[1]) return reports
-  const lines = text.slice(quoteMatch.index).split('\n')
-  const bodyLines: string[] = []
-  for (let i = 1; i < lines.length; i++) {
-    const line = lines[i]!
-    if (!line.startsWith('>')) break
-    bodyLines.push(line.replace(/^>\s?/, ''))
-  }
-  reports.push({
-    from: quoteMatch[1],
-    ...(quoteMatch[2] ? { reach: quoteMatch[2] } : {}),
-    body: bodyLines.join('\n').trim(),
-  })
-  return reports
 }
 
 /** Subscribe to a Herdr terminal's structured transcript and re-bind on foreground/label changes. */
@@ -220,8 +166,18 @@ export function useHerdrTranscript(
   const [loadEarlierError, setLoadEarlierError] = useState<string | null>(null)
   const nextTrackedKey = `${terminal.address}\0${cacheIdentity}\0${shouldLoad}`
   const [trackedKey, setTrackedKey] = useState(nextTrackedKey)
+  const activeKeyRef = useRef(nextTrackedKey)
+  activeKeyRef.current = nextTrackedKey
   const loadEarlierGenRef = useRef(0)
   const loadingEarlierRef = useRef(false)
+
+  useEffect(() => {
+    return () => {
+      activeKeyRef.current = ''
+      loadEarlierGenRef.current += 1
+      loadingEarlierRef.current = false
+    }
+  }, [])
 
   if (trackedKey !== nextTrackedKey) {
     setTrackedKey(nextTrackedKey)
@@ -357,15 +313,20 @@ export function useHerdrTranscript(
 
   const bind = useCallback(
     async (sessionId: string, path: string) => {
+      const targetAddress = terminal.address
+      const targetIdentity = cacheIdentity
+      const targetKey = nextTrackedKey
       const next = await vela.herdr.bindTranscript(
-        terminal.address,
+        targetAddress,
         sessionId,
         path,
       )
+      writeCachedHerdrTranscript(targetAddress, targetIdentity, next)
+      if (activeKeyRef.current !== targetKey) return
       setSilentSyncSeq((n) => n + 1)
-      commitTranscript(terminal.address, next)
+      commitTranscript(targetAddress, next)
     },
-    [terminal.address, commitTranscript],
+    [terminal.address, cacheIdentity, nextTrackedKey, commitTranscript],
   )
 
   return {
