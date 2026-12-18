@@ -4,6 +4,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+## [0.13.3] - 2026-12-18
+
 ### Added
 
 - Add `vela sessions list`, `vela sessions read`, and `vela sessions delete` CLI subcommands (with `--json`, `--cwd`, `--recent`/`--before` pagination, and `--parent` deletion guards) for standalone local Vela sessions over daemon IPC, plus `--` option termination for prompts starting with `-`.
