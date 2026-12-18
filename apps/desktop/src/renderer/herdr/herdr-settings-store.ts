@@ -1,8 +1,9 @@
 /**
  * Lightweight shared renderer store for `HerdrSettings` (`window.vela.herdr.getSettings` / `saveSettings`)
  * so `SidebarAgents` and `SettingsHerdr` stay immediately in sync when muting/unmuting or toggling alerts.
- * Uses a revision guard against stale `refresh()` responses and a serialized save queue so concurrent
- * or failing mutations never clobber sibling updates.
+ * Tracks per-key optimistic & persisted sequence numbers so concurrent toggles, rapid double-toggles,
+ * slow `refresh()` responses, and out-of-order failures never clobber sibling keys or roll back to
+ * unconfirmed values.
  */
 
 import { useEffect, useSyncExternalStore } from 'react'
@@ -15,6 +16,26 @@ import { getHerdrBridge } from './herdr-store.ts'
 type HerdrSettingsApi = {
   getSettings(): Promise<HerdrSettings>
   saveSettings(patch: Partial<HerdrSettings>): Promise<HerdrSettings>
+}
+
+type HerdrSettingsKey = keyof HerdrSettings
+
+const SETTINGS_KEYS: readonly HerdrSettingsKey[] = [
+  'suppressWhenHerdrFrontmost',
+  'bypassPermissionsByDefault',
+  'notifyOnTurnComplete',
+  'mutedTerminals',
+  'mutedSpaces',
+]
+
+function makeZeroSeqs(): Record<HerdrSettingsKey, number> {
+  return {
+    suppressWhenHerdrFrontmost: 0,
+    bypassPermissionsByDefault: 0,
+    notifyOnTurnComplete: 0,
+    mutedTerminals: 0,
+    mutedSpaces: 0,
+  }
 }
 
 export function normalizeHerdrSettings(
@@ -42,36 +63,27 @@ export function normalizeHerdrSettings(
   }
 }
 
+function assignSettingKey<K extends HerdrSettingsKey>(
+  target: HerdrSettings,
+  key: K,
+  value: HerdrSettings[K],
+): void {
+  target[key] = value
+}
+
 export function createHerdrSettingsStore(
   getApi: () => HerdrSettingsApi | null,
 ) {
   const listeners = new Set<() => void>()
-  let confirmed: HerdrSettings = normalizeHerdrSettings(undefined)
-  let current: HerdrSettings = confirmed
+  let persisted: HerdrSettings = normalizeHerdrSettings(undefined)
+  let current: HerdrSettings = { ...persisted }
+  const keySeq = makeZeroSeqs()
+  const savedSeq = makeZeroSeqs()
   let loaded = false
-  let revision = 0
-  let nextPatchId = 1
-  const pendingPatches: Array<{ id: number; patch: Partial<HerdrSettings> }> =
-    []
   let inFlightLoad: Promise<HerdrSettings> | null = null
-  let saveChain: Promise<void> = Promise.resolve()
 
   const emit = () => {
     for (const listener of listeners) listener()
-  }
-
-  const recompute = () => {
-    let next = confirmed
-    for (const entry of pendingPatches) {
-      next = normalizeHerdrSettings({ ...next, ...entry.patch })
-    }
-    current = next
-    emit()
-  }
-
-  const removePending = (id: number) => {
-    const idx = pendingPatches.findIndex((entry) => entry.id === id)
-    if (idx >= 0) pendingPatches.splice(idx, 1)
   }
 
   const getSnapshot = () => current
@@ -85,17 +97,33 @@ export function createHerdrSettingsStore(
 
   const refresh = (): Promise<HerdrSettings> => {
     const api = getApi()
-    if (!api) return Promise.resolve(current)
+    if (!api || typeof api.getSettings !== 'function') {
+      return Promise.resolve(current)
+    }
     if (inFlightLoad) return inFlightLoad
-    const startRev = revision
+    const startKeySeq = { ...keySeq }
+    const startSavedSeq = { ...savedSeq }
     const load = api
       .getSettings()
       .then((raw) => {
         loaded = true
-        // Ignore stale refresh if a mutation started or committed while loading.
-        if (revision === startRev && pendingPatches.length === 0) {
-          confirmed = normalizeHerdrSettings(raw)
-          recompute()
+        const fetched = normalizeHerdrSettings(raw)
+        const nextPersisted: HerdrSettings = { ...persisted }
+        const nextCurrent: HerdrSettings = { ...current }
+        let changed = false
+        for (const key of SETTINGS_KEYS) {
+          if (savedSeq[key] === startSavedSeq[key]) {
+            assignSettingKey(nextPersisted, key, fetched[key])
+          }
+          if (keySeq[key] === startKeySeq[key]) {
+            assignSettingKey(nextCurrent, key, fetched[key])
+            changed = true
+          }
+        }
+        persisted = nextPersisted
+        if (changed) {
+          current = nextCurrent
+          emit()
         }
         return current
       })
@@ -107,37 +135,67 @@ export function createHerdrSettingsStore(
     return load
   }
 
-  const update = (patch: Partial<HerdrSettings>): Promise<HerdrSettings> => {
+  const update = async (
+    patch: Partial<HerdrSettings>,
+  ): Promise<HerdrSettings> => {
     const api = getApi()
-    if (!api) {
-      return Promise.reject(new Error('Herdr integration is unavailable.'))
+    if (!api || typeof api.saveSettings !== 'function') {
+      throw new Error('Herdr integration is unavailable.')
     }
-    revision += 1
-    const id = nextPatchId++
-    pendingPatches.push({ id, patch })
-    recompute()
+    const touchedKeys = SETTINGS_KEYS.filter((key) => patch[key] !== undefined)
+    if (touchedKeys.length === 0) return current
 
-    const run = saveChain.then(async () => {
-      try {
-        const saved = normalizeHerdrSettings(await api.saveSettings(patch))
-        revision += 1
-        removePending(id)
-        confirmed = saved
-        loaded = true
-        recompute()
-        return saved
-      } catch (error) {
-        revision += 1
-        removePending(id)
-        recompute()
-        throw error
+    const normalized = normalizeHerdrSettings({ ...current, ...patch })
+    const reqSeq: Partial<Record<HerdrSettingsKey, number>> = {}
+    const optimistic: HerdrSettings = { ...current }
+    for (const key of touchedKeys) {
+      const nextSeq = ++keySeq[key]
+      reqSeq[key] = nextSeq
+      assignSettingKey(optimistic, key, normalized[key])
+    }
+    current = optimistic
+    emit()
+
+    try {
+      const saved = normalizeHerdrSettings(await api.saveSettings(patch))
+      loaded = true
+      const nextPersisted: HerdrSettings = { ...persisted }
+      const nextCurrent: HerdrSettings = { ...current }
+      let changed = false
+      for (const key of touchedKeys) {
+        const seq = reqSeq[key]!
+        if (seq >= savedSeq[key]) {
+          savedSeq[key] = seq
+          assignSettingKey(nextPersisted, key, saved[key])
+        }
+        if (keySeq[key] === seq) {
+          assignSettingKey(nextCurrent, key, saved[key])
+          changed = true
+        }
       }
-    })
-    saveChain = run.then(
-      () => {},
-      () => {},
-    )
-    return run
+      persisted = nextPersisted
+      if (changed) {
+        current = nextCurrent
+        emit()
+      }
+      return current
+    } catch (error) {
+      const nextCurrent: HerdrSettings = { ...current }
+      let hasActiveKey = false
+      for (const key of touchedKeys) {
+        if (keySeq[key] === reqSeq[key]) {
+          hasActiveKey = true
+          assignSettingKey(nextCurrent, key, persisted[key])
+        }
+      }
+      if (!hasActiveKey) {
+        // Every key in this failed request was already superseded by a newer mutation.
+        return current
+      }
+      current = nextCurrent
+      emit()
+      throw error
+    }
   }
 
   return {

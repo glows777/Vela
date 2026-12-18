@@ -54,8 +54,8 @@ import {
 import {
   ConfirmCloseSpaceDialog,
   type ConfirmCloseSpaceTarget,
-  handleHerdrSpaceContextMenu,
   HerdrStatusSidebarList,
+  handleHerdrSpaceContextMenu,
   RenameSpaceDialog,
   type RenameSpaceTarget,
 } from './herdr-space-menu.tsx'

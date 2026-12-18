@@ -5,7 +5,7 @@
  */
 
 import { BellOff, ChevronDown, ChevronRight, RefreshCw, X } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { HerdrSettings, HerdrSnapshot } from '../../shared/herdr.ts'
 import { errorMessage } from '../errors.ts'
 import {
@@ -120,9 +120,11 @@ export function SettingsHerdr() {
   const [hooksOpen, setHooksOpen] = useState(false)
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const mountedRef = useRef(true)
 
   useEffect(() => {
     let active = true
+    mountedRef.current = true
     const off = vela.herdr.onSnapshot((next) => {
       if (active) setSnapshot(next)
     })
@@ -137,6 +139,7 @@ export function SettingsHerdr() {
     void refreshHerdrSettings()
     return () => {
       active = false
+      mountedRef.current = false
       off()
     }
   }, [])
@@ -195,7 +198,7 @@ export function SettingsHerdr() {
     try {
       await updateHerdrSettings(patch)
     } catch (cause) {
-      setError(errorMessage(cause))
+      if (mountedRef.current) setError(errorMessage(cause))
     }
   }
 

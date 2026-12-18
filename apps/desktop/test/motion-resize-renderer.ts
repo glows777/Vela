@@ -472,10 +472,16 @@ export async function verifyMotionAndResize(
         getSettings: async () => ({
           suppressWhenHerdrFrontmost: true,
           bypassPermissionsByDefault: true,
+          notifyOnTurnComplete: true,
+          mutedTerminals: [],
+          mutedSpaces: [],
         }),
         saveSettings: async (patch) => ({
           suppressWhenHerdrFrontmost: patch.suppressWhenHerdrFrontmost ?? true,
           bypassPermissionsByDefault: patch.bypassPermissionsByDefault ?? true,
+          notifyOnTurnComplete: patch.notifyOnTurnComplete ?? true,
+          mutedTerminals: patch.mutedTerminals ?? [],
+          mutedSpaces: patch.mutedSpaces ?? [],
         }),
         getModelControl: async (terminal) =>
           terminal === 't1'

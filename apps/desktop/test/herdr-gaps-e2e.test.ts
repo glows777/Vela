@@ -277,6 +277,7 @@ test('Herdr client gaps E2E: remote machines, mute/notifications, sidebar sort +
       let nextContextMenuAction: string | null = null
       let herdrSettings: HerdrSettings = {
         suppressWhenHerdrFrontmost: true,
+        bypassPermissionsByDefault: true,
         notifyOnTurnComplete: true,
         mutedTerminals: [],
         mutedSpaces: [],

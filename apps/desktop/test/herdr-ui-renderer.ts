@@ -1847,6 +1847,9 @@ export async function verifyHerdrUi(
     ).toEqual({
       suppressWhenHerdrFrontmost: false,
       bypassPermissionsByDefault: false,
+      notifyOnTurnComplete: true,
+      mutedTerminals: [],
+      mutedSpaces: [],
     })
 
     // Rapid double-toggle when both writes fail must roll back to last persisted state (`false`), never unconfirmed optimistic `true`.
@@ -2076,6 +2079,9 @@ export async function verifyHerdrUi(
       window.__herdrUiTest?.setHerdrSettings({
         suppressWhenHerdrFrontmost: true,
         bypassPermissionsByDefault: true,
+        notifyOnTurnComplete: true,
+        mutedTerminals: [],
+        mutedSpaces: [],
       })
       window.__herdrUiTest?.setDeferNextGetSettings(true)
     })

@@ -235,21 +235,40 @@ describe('Herdr finished terminal lifecycle & settings helpers', () => {
       ),
     ).toEqual({ label: 'Stopped · signal SIGTERM', failed: true })
 
-    const prefill = buildRelaunchPrefill(
-      makeTerminal({
-        address: 'gpu/t9',
-        machine: 'gpu',
-        engine: 'codex',
-        status: { state: 'idle', app: 'codex' },
-        cwd: '/srv/repo',
-        state: 'finished',
-      }),
-    )
-    expect(prefill).toMatchObject({
-      machine: 'gpu',
-      cwd: '/srv/repo',
-      agent: 'codex',
+    const finishedWithDoc = makeTerminal({
+      address: 't-fin-doc',
+      engine: 'claude',
+      status: { state: 'idle', app: 'claude-code' },
+      cwd: '/work/alpha',
+      labels: {},
+      state: 'finished',
     })
+    const finishedWithLabel = makeTerminal({
+      address: 'gpu/t9',
+      machine: 'gpu',
+      engine: 'codex',
+      status: { state: 'idle', app: 'codex' },
+      cwd: '/srv/repo',
+      labels: { 'herdr.space': 'sp-remote-api' },
+      state: 'finished',
+    })
+    const finishedSnap = makeSnapshot([finishedWithDoc, finishedWithLabel])
+    finishedSnap.docs['']!.spaces[1]!.tabs[0]!.terminals.push('t-fin-doc')
+
+    expect(buildRelaunchPrefill(finishedWithDoc, finishedSnap)).toMatchObject({
+      machine: null,
+      cwd: '/work/alpha',
+      spaceId: 'sp-a',
+      agent: 'claude',
+    })
+    expect(buildRelaunchPrefill(finishedWithLabel, finishedSnap)).toMatchObject(
+      {
+        machine: 'gpu',
+        cwd: '/srv/repo',
+        spaceId: 'sp-remote-api',
+        agent: 'codex',
+      },
+    )
 
     const markup = renderToStaticMarkup(
       createElement(HerdrFinishedBar, {
@@ -269,6 +288,7 @@ describe('Herdr finished terminal lifecycle & settings helpers', () => {
   test('normalizes partial HerdrSettings and toggles muted entries cleanly', () => {
     expect(normalizeHerdrSettings(undefined)).toEqual({
       suppressWhenHerdrFrontmost: true,
+      bypassPermissionsByDefault: true,
       notifyOnTurnComplete: true,
       mutedTerminals: [],
       mutedSpaces: [],
@@ -316,6 +336,7 @@ describe('Herdr finished terminal lifecycle & settings helpers', () => {
     let resolveSlowRefresh!: (value: HerdrSettings) => void
     let serverState: HerdrSettings = {
       suppressWhenHerdrFrontmost: true,
+      bypassPermissionsByDefault: true,
       notifyOnTurnComplete: true,
       mutedTerminals: [],
       mutedSpaces: [],
@@ -342,6 +363,7 @@ describe('Herdr finished terminal lifecycle & settings helpers', () => {
     expect(store.getSnapshot().notifyOnTurnComplete).toBe(false)
     resolveSlowRefresh({
       suppressWhenHerdrFrontmost: true,
+      bypassPermissionsByDefault: true,
       notifyOnTurnComplete: true,
       mutedTerminals: [],
       mutedSpaces: [],

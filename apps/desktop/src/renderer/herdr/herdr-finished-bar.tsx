@@ -6,8 +6,13 @@
  */
 
 import { CheckCircle2, Loader2, Plus, Trash2, XCircle } from 'lucide-react'
-import { useEffect, useState } from 'react'
-import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import { useEffect, useRef, useState } from 'react'
+import {
+  findHerdrDocEntry,
+  HERDR_SPACE_LABEL,
+  type HerdrSnapshot,
+  type HerdrTerminal,
+} from '../../shared/herdr.ts'
 import { errorMessage } from '../errors.ts'
 import { formatApprovalAge } from '../format.ts'
 import { Button } from '../ui/button.tsx'
@@ -57,14 +62,80 @@ export function formatFinishedSummary(terminal: HerdrTerminal): {
   return { label: parts.join(' · '), failed }
 }
 
+function normalizeSpaceFolder(folder: string | null | undefined): string {
+  if (!folder) return ''
+  const trimmed = folder.trim().replaceAll('\\', '/')
+  if (!trimmed) return ''
+  return trimmed.length > 1 ? trimmed.replace(/\/+$/, '') : trimmed
+}
+
+function resolveFinishedSpaceId(
+  terminal: HerdrTerminal,
+  snapshot?: HerdrSnapshot,
+): string | undefined {
+  const fromTarget = (target: HerdrTerminal): string | undefined => {
+    const docId = findHerdrDocEntry(
+      target.address,
+      target.machine,
+      snapshot?.docs,
+    )?.space.id?.trim()
+    if (docId && !docId.startsWith('folder:')) return docId
+    const labelId = target.labels[HERDR_SPACE_LABEL]?.trim()
+    if (labelId && !labelId.startsWith('folder:')) return labelId
+    return undefined
+  }
+
+  const direct = fromTarget(terminal)
+  if (direct) return direct
+
+  const machineKey = terminal.machine ?? ''
+  if (snapshot) {
+    const byAddr = new Map(
+      snapshot.terminals.map((item) => [item.address, item]),
+    )
+    let cursor = terminal.parent
+    const visited = new Set<string>([terminal.address])
+    while (cursor && !visited.has(cursor)) {
+      visited.add(cursor)
+      const parent = byAddr.get(cursor)
+      if (!parent || (parent.machine ?? '') !== machineKey) break
+      const parentSpace = fromTarget(parent)
+      if (parentSpace) return parentSpace
+      cursor = parent.parent
+    }
+
+    const cwd = normalizeSpaceFolder(terminal.foreground?.cwd || terminal.cwd)
+    const spaces = snapshot.docs[machineKey]?.spaces ?? []
+    let best: { id: string; len: number } | undefined
+    for (const space of spaces) {
+      const root = normalizeSpaceFolder(space.folder)
+      if (
+        !root ||
+        root === '/' ||
+        (cwd !== root && !cwd.startsWith(`${root}/`))
+      ) {
+        continue
+      }
+      if (!best || root.length > best.len) {
+        best = { id: space.id, len: root.length }
+      }
+    }
+    if (best && !best.id.startsWith('folder:')) return best.id
+  }
+
+  return undefined
+}
+
 export function buildRelaunchPrefill(
   terminal: HerdrTerminal,
   snapshot?: HerdrSnapshot,
 ): NewAgentPrefill {
   const base = buildNewAgentPrefillForTerminal(terminal, snapshot)
+  const spaceId = base.spaceId ?? resolveFinishedSpaceId(terminal, snapshot)
   const detected = detectHerdrTerminalEngine(terminal)
   return {
     ...base,
+    ...(spaceId ? { spaceId } : {}),
     ...(detected && RELAUNCHABLE_ENGINES.has(detected)
       ? { agent: detected }
       : {}),
@@ -82,21 +153,36 @@ export function HerdrFinishedBar({
   onNewAgent?: (prefill?: NewAgentPrefill) => void
   onRemoved?: () => void
 }) {
+  const [trackedAddress, setTrackedAddress] = useState(terminal.address)
   const [removing, setRemoving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const latestAddressRef = useRef(terminal.address)
+  latestAddressRef.current = terminal.address
+
+  if (trackedAddress !== terminal.address) {
+    setTrackedAddress(terminal.address)
+    setRemoving(false)
+    setError(null)
+  }
+
   const summary = formatFinishedSummary(terminal)
 
   const handleRemove = async () => {
     const bridge = getHerdrBridge()
     if (!bridge || removing) return
+    const targetAddress = terminal.address
     setRemoving(true)
     setError(null)
     try {
-      await bridge.rm(terminal.address)
-      onRemoved?.()
+      await bridge.rm(targetAddress)
+      if (latestAddressRef.current === targetAddress) {
+        onRemoved?.()
+      }
     } catch (cause) {
-      setError(errorMessage(cause))
-      setRemoving(false)
+      if (latestAddressRef.current === targetAddress) {
+        setError(errorMessage(cause))
+        setRemoving(false)
+      }
     }
   }
 

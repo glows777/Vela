@@ -333,6 +333,7 @@ describe('HerdrNotificationController', () => {
     const shown: HerdrNotificationPayload[] = []
     let settings: HerdrSettings = {
       suppressWhenHerdrFrontmost: true,
+      bypassPermissionsByDefault: true,
       notifyOnTurnComplete: true,
       mutedTerminals: [],
       mutedSpaces: [],
@@ -510,5 +511,115 @@ describe('HerdrNotificationController', () => {
     expect(shown[1]!.state).toBe('blocked')
 
     controller.dispose()
+  })
+
+  test('space mute matches only the terminal resolved space without bleeding across shared or overlapping folders', () => {
+    const tAlpha = makeTerminal({
+      address: 't-alpha',
+      cwd: '/workspace/shared',
+      foreground: null,
+      labels: { 'herdr.space': 'sp-alpha' },
+    })
+    const tBeta = makeTerminal({
+      address: 't-beta',
+      cwd: '/workspace/shared',
+      foreground: null,
+      labels: { 'herdr.space': 'sp-beta' },
+    })
+    const tDeep = makeTerminal({
+      address: 't-deep',
+      cwd: '/workspace/mono/packages/app',
+      foreground: null,
+      labels: {},
+    })
+    const tSynthetic = makeTerminal({
+      address: 't-synth',
+      cwd: '/workspace/untracked/sub',
+      foreground: null,
+      labels: {},
+    })
+    const snap: HerdrSnapshot = {
+      ...makeSnapshot([tAlpha, tBeta, tDeep, tSynthetic]),
+      docs: {
+        '': {
+          machine: null,
+          version: 1,
+          spaces: [
+            {
+              id: 'sp-alpha',
+              name: 'Alpha',
+              folder: '/workspace/shared',
+              tabs: [{ id: 'tab-a', name: '1', terminals: ['t-alpha'] }],
+            },
+            {
+              id: 'sp-beta',
+              name: 'Beta',
+              folder: '/workspace/shared',
+              tabs: [{ id: 'tab-b', name: '1', terminals: ['t-beta'] }],
+            },
+            {
+              id: 'sp-root',
+              name: 'Mono',
+              folder: '/workspace/mono',
+              tabs: [],
+            },
+            {
+              id: 'sp-sub',
+              name: 'App',
+              folder: '/workspace/mono/packages/app',
+              tabs: [],
+            },
+          ],
+        },
+      },
+    }
+
+    // Two explicit spaces sharing `/workspace/shared` never bleed mutes across each other or synthetic folder mutes.
+    expect(resolveHerdrTerminalSpaceKeys(tAlpha, snap)).toEqual(['::sp-alpha'])
+    expect(resolveHerdrTerminalSpaceKeys(tBeta, snap)).toEqual(['::sp-beta'])
+    expect(
+      isHerdrTerminalMuted(tBeta, snap, {
+        mutedTerminals: [],
+        mutedSpaces: ['::sp-alpha'],
+      }),
+    ).toBe(false)
+    expect(
+      isHerdrTerminalMuted(tBeta, snap, {
+        mutedTerminals: [],
+        mutedSpaces: ['::folder:/workspace/shared'],
+      }),
+    ).toBe(false)
+    expect(
+      isHerdrTerminalMuted(tAlpha, snap, {
+        mutedTerminals: [],
+        mutedSpaces: ['::sp-alpha'],
+      }),
+    ).toBe(true)
+
+    // Spaceless terminal resolves to deepest matching doc space only (`sp-sub`, not parent `sp-root`).
+    expect(resolveHerdrTerminalSpaceKeys(tDeep, snap)).toEqual(['::sp-sub'])
+    expect(
+      isHerdrTerminalMuted(tDeep, snap, {
+        mutedTerminals: [],
+        mutedSpaces: ['::sp-root'],
+      }),
+    ).toBe(false)
+    expect(
+      isHerdrTerminalMuted(tDeep, snap, {
+        mutedTerminals: [],
+        mutedSpaces: ['::sp-sub'],
+      }),
+    ).toBe(true)
+
+    // Synthetic folder space still matches ancestor synthetic folder mutes.
+    expect(resolveHerdrTerminalSpaceKeys(tSynthetic, snap)).toEqual([
+      '::folder:/workspace/untracked/sub',
+    ])
+    expect(
+      isHerdrTerminalMuted(tSynthetic, snap, {
+        mutedTerminals: [],
+        mutedSpaces: ['::folder:/workspace/untracked'],
+      }),
+    ).toBe(true)
   })
 })

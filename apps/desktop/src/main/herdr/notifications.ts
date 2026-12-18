@@ -104,63 +104,100 @@ function isSameOrSubpath(cwd: string, root: string): boolean {
   return cwd === root || cwd.startsWith(`${root}/`)
 }
 
+function findExplicitSpaceId(
+  target: HerdrTerminal,
+  snapshot?: HerdrSnapshot,
+): string | null {
+  const docEntry = findHerdrDocEntry(
+    target.address,
+    target.machine,
+    snapshot?.docs,
+  )
+  if (docEntry?.space.id) return docEntry.space.id
+  const labelSpace = target.labels[HERDR_SPACE_LABEL]?.trim()
+  return labelSpace || null
+}
+
+function findDeepestDocSpaceId(
+  machineKey: string,
+  cwd: string,
+  snapshot?: HerdrSnapshot,
+): string | null {
+  const doc = snapshot?.docs?.[machineKey]
+  if (!doc || !cwd) return null
+  const liveSet = new Set<string>()
+  for (const item of snapshot?.terminals ?? []) {
+    if (item.state === 'live' && (item.machine ?? '') === machineKey) {
+      liveSet.add(item.address)
+    }
+  }
+  let best: { id: string; rootLen: number; hasLive: boolean } | null = null
+  for (const space of doc.spaces) {
+    const root = normalizeFolder(space.folder)
+    if (!root || !isSameOrSubpath(cwd, root)) continue
+    const hasLive = space.tabs.some((tab) =>
+      tab.terminals.some((addr) => liveSet.has(addr)),
+    )
+    if (
+      !best ||
+      root.length > best.rootLen ||
+      (root.length === best.rootLen && hasLive && !best.hasLive)
+    ) {
+      best = { id: space.id, rootLen: root.length, hasLive }
+    }
+  }
+  return best?.id ?? null
+}
+
 /**
- * Resolves the candidate `<machineKey>::<spaceId>` keys for a terminal so space-level
- * notification mutes match explicit `Herdr.app` spaces, `herdr.space` labels, parent
- * spaces, doc-folder containment, and synthetic `folder:<cwd>` spaces.
+ * Resolves the terminal's single enclosing `<machineKey>::<spaceId>` key using the same
+ * precedence as `buildHerdrSidebarModel`:
+ * 1. Explicit `Herdr.app` doc membership or `herdr.space` label on the terminal
+ * 2. Nearest ancestor's explicit space on the same machine
+ * 3. Deepest matching `Herdr.app` doc space folder containment (self, then ancestor)
+ * 4. Synthetic `folder:<cwd>` space (root ancestor or self)
  */
 export function resolveHerdrTerminalSpaceKeys(
   terminal: HerdrTerminal,
   snapshot?: HerdrSnapshot,
 ): string[] {
-  const keys = new Set<string>()
+  const machineKey = terminal.machine ?? ''
+  const ownExplicit = findExplicitSpaceId(terminal, snapshot)
+  if (ownExplicit) return [`${machineKey}::${ownExplicit}`]
+
   const byAddr = new Map<string, HerdrTerminal>()
   for (const item of snapshot?.terminals ?? []) {
     byAddr.set(item.address, item)
   }
 
-  const collect = (target: HerdrTerminal) => {
-    const machineKey = target.machine ?? ''
-    const docEntry = findHerdrDocEntry(
-      target.address,
-      target.machine,
-      snapshot?.docs,
-    )
-    if (docEntry?.space.id) {
-      keys.add(`${machineKey}::${docEntry.space.id}`)
-    }
-    const labelSpace = target.labels[HERDR_SPACE_LABEL]?.trim()
-    if (labelSpace) {
-      keys.add(`${machineKey}::${labelSpace}`)
-    }
-    const cwd = normalizeFolder(target.foreground?.cwd || target.cwd)
-    if (cwd) {
-      keys.add(`${machineKey}::folder:${cwd}`)
-      const doc = snapshot?.docs?.[machineKey]
-      for (const space of doc?.spaces ?? []) {
-        const root = normalizeFolder(space.folder)
-        if (root && isSameOrSubpath(cwd, root)) {
-          keys.add(`${machineKey}::${space.id}`)
-        }
-      }
-    }
-  }
-
-  collect(terminal)
+  const chain: HerdrTerminal[] = [terminal]
   let cursor = terminal.parent
   const visited = new Set<string>([terminal.address])
   while (cursor && !visited.has(cursor)) {
     visited.add(cursor)
     const parent = byAddr.get(cursor)
-    if (!parent) break
-    collect(parent)
+    if (!parent || (parent.machine ?? '') !== machineKey) break
+    const parentExplicit = findExplicitSpaceId(parent, snapshot)
+    if (parentExplicit) return [`${machineKey}::${parentExplicit}`]
+    chain.push(parent)
     cursor = parent.parent
   }
 
-  return [...keys]
+  for (const member of chain) {
+    const cwd = normalizeFolder(member.foreground?.cwd || member.cwd)
+    const deepest = findDeepestDocSpaceId(machineKey, cwd, snapshot)
+    if (deepest) return [`${machineKey}::${deepest}`]
+  }
+
+  for (let idx = chain.length - 1; idx >= 0; idx -= 1) {
+    const cwd = normalizeFolder(chain[idx]!.foreground?.cwd || chain[idx]!.cwd)
+    if (cwd) return [`${machineKey}::folder:${cwd}`]
+  }
+
+  return []
 }
 
-/** True when notifications for `terminal` are muted directly or via its enclosing space. */
+/** True when notifications for `terminal` are muted directly or via its resolved space. */
 export function isHerdrTerminalMuted(
   terminal: HerdrTerminal,
   snapshot: HerdrSnapshot | undefined,
@@ -171,14 +208,14 @@ export function isHerdrTerminalMuted(
   const mutedSpaceSet = new Set(settings.mutedSpaces)
   const spaceKeys = resolveHerdrTerminalSpaceKeys(terminal, snapshot)
   if (spaceKeys.some((key) => mutedSpaceSet.has(key))) return true
-  const machineKey = terminal.machine ?? ''
-  const cwd = normalizeFolder(terminal.foreground?.cwd || terminal.cwd)
-  if (cwd) {
-    const folderPrefix = `${machineKey}::folder:`
+  const resolved = spaceKeys[0]
+  const folderPrefix = `${terminal.machine ?? ''}::folder:`
+  if (resolved?.startsWith(folderPrefix)) {
+    const resolvedFolder = resolved.slice(folderPrefix.length)
     for (const key of settings.mutedSpaces) {
       if (!key.startsWith(folderPrefix)) continue
       const root = key.slice(folderPrefix.length)
-      if (isSameOrSubpath(cwd, root)) return true
+      if (isSameOrSubpath(resolvedFolder, root)) return true
     }
   }
   return false

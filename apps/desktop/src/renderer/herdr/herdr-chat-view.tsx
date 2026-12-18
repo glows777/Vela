@@ -16,11 +16,7 @@ import {
   useState,
 } from 'react'
 import type { ComposerAttachment } from '../../shared/bridge.ts'
-import {
-  HERDR_MAX_PUT_BYTES,
-  type HerdrSnapshot,
-  type HerdrTerminal,
-} from '../../shared/herdr.ts'
+import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { Composer } from '../components/composer.tsx'
 import type { Conversation } from '../components/conversation.tsx'
@@ -30,10 +26,11 @@ import { cn } from '../ui/cn.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { vela } from '../vela.ts'
 import { HerdrApprovalCard } from './herdr-approval.tsx'
-import { isImageAttachmentName } from './herdr-attachment-chips.tsx'
 import { HerdrBindBanner } from './herdr-bind-banner.tsx'
 import { HerdrChatDrawer } from './herdr-chat-drawer.tsx'
 import {
+  joinHerdrMessageLines,
+  prepareHerdrSendAttachments,
   useHerdrFindInSession,
 } from './herdr-chat-hooks.ts'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
@@ -94,11 +91,6 @@ import {
 export type { HerdrDrawerTab }
 
 const LOADING_TRANSCRIPT_DELAY_MS = 140
-
-function joinMessageLines(body: string, extras: readonly string[]): string {
-  if (extras.length === 0) return body
-  return body ? `${body}\n${extras.join('\n')}` : extras.join('\n')
-}
 
 export type HerdrChatViewProps = {
   terminal: HerdrTerminal
@@ -330,27 +322,14 @@ export function HerdrChatView({
         return side.accepted
       }
 
-      for (const attachment of attachments ?? []) {
-        const error =
-          attachment.size > HERDR_MAX_PUT_BYTES
-            ? `${attachment.name} exceeds the 8 MiB Herdr upload limit.`
-            : !attachment.dataBase64
-              ? `Could not read ${attachment.name} for upload.`
-              : null
-        if (error) {
-          if (isCurrent()) setNotice(error)
-          return false
-        }
+      const prepared = prepareHerdrSendAttachments(attachments)
+      if (!prepared.ok) {
+        if (isCurrent()) setNotice(prepared.error)
+        return false
       }
 
       const body = text.trim()
-      const optimisticAttachments = (attachments ?? []).map((item) => {
-        const name = sanitizePutFilename(item.name)
-        return {
-          name,
-          isImage: item.isImage || isImageAttachmentName(name),
-        }
-      })
+      const optimisticAttachments = prepared.items
       if (!body && optimisticAttachments.length === 0) return false
       const isTuiCommand =
         optimisticAttachments.length === 0 && commands.isTuiCommand(body)
@@ -373,7 +352,7 @@ export function HerdrChatView({
           uploadedPaths.push(uploaded.path)
         }
 
-        const payload = joinMessageLines(body, uploadedPaths)
+        const payload = joinHerdrMessageLines(body, uploadedPaths)
         if (!payload) {
           if (optId && isCurrent()) optimistic.rollback(optId)
           return false
