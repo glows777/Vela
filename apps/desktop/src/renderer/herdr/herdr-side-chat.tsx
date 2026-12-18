@@ -137,20 +137,22 @@ const styles = {
     'grid place-items-center size-6 p-0 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-muted hover:bg-menu-hover hover:text-ink',
   body: 'flex flex-1 flex-col gap-2.5 px-3.5 py-2.5 min-h-0 overflow-y-auto',
   priorTurn:
-    'flex flex-col gap-1 pl-2.5 border-l-2 border-l-hairline text-[length:var(--vela-text-xs)]',
+    'flex flex-col gap-1 pl-2.5 border-l-2 border-l-hairline text-[length:calc(var(--vela-chat-text-size)-1px)]',
   priorQuestion: 'm-0 font-medium text-muted',
-  priorAnswer: 'text-ink/85 text-[12.5px] leading-[1.5]',
+  priorAnswer:
+    'text-ink/85 text-[length:calc(var(--vela-chat-text-size)-1px)] leading-[1.5]',
   latestWrap: 'flex flex-col gap-1.5',
-  question: 'm-0 text-[length:var(--vela-text-sm)] font-medium text-ink',
+  question:
+    'm-0 text-[length:var(--vela-chat-text-size)] font-medium leading-[1.45] text-ink',
   askingRow:
     'flex items-center gap-2 text-muted text-[length:var(--vela-text-xs)]',
   answerBox:
-    'text-[length:var(--vela-text-sm)] leading-[var(--vela-leading-body)] text-ink',
-  answerClamped: 'relative max-h-[10.5em] overflow-hidden',
+    'text-[length:var(--vela-chat-text-size)] leading-[var(--vela-leading-body)] text-ink',
+  answerClamped: 'relative max-h-[min(10.5em,20vh)] overflow-hidden',
   answerFade:
     'pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-paper to-transparent',
   moreBtn:
-    'self-start mt-1 p-0 border-0 bg-transparent text-teal text-[length:var(--vela-text-xs)] font-medium hover:underline',
+    'self-start flex-none mt-1 p-0 border-0 bg-transparent text-teal text-[length:var(--vela-text-xs)] font-medium hover:underline',
   errorText:
     'm-0 text-accent-ink text-[length:var(--vela-text-xs)] leading-[1.45]',
   cancelledText: 'm-0 text-subtle text-[length:var(--vela-text-xs)]',

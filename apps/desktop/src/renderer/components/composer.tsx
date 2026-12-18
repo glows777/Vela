@@ -116,9 +116,22 @@ export function Composer({
     text: string
     isError?: boolean
   } | null>(null)
+  const [trackedDraftKey, setTrackedDraftKey] = useState(draftKey)
   const formRef = useRef<HTMLFormElement>(null)
   const field = useRef<HTMLTextAreaElement>(null)
   const composingRef = useRef(false)
+
+  // Reset per-chat ephemeral composer state synchronously so staying mounted across
+  // Herdr/session switches never bleeds slash menus, drop state, or command banners.
+  if (trackedDraftKey !== draftKey) {
+    setTrackedDraftKey(draftKey)
+    setDragOver(false)
+    setExitingStripKey(null)
+    setSlashForcedOpen(false)
+    setDismissedSlashText(null)
+    setSlashIndex(0)
+    setCommandBanner(null)
+  }
 
   const write = (next: string) => {
     draft.write(next)
@@ -381,6 +394,7 @@ export function Composer({
           ) : null}
         </AnimatePresence>
         <SlashMenu
+          key={draftKey}
           open={slashOpen && filteredCommands.length > 0}
           items={filteredCommands}
           activeIndex={Math.min(slashIndex, filteredCommands.length - 1)}

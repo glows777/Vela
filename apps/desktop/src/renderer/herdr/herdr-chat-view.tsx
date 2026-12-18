@@ -71,6 +71,10 @@ import { RenameAgentDialog } from './rename-agent-dialog.tsx'
 import { TerminalPane } from './terminal-pane.tsx'
 import { useHerdrCommands } from './use-herdr-commands.ts'
 import type { ActiveHerdrStartup } from './use-herdr-launch.ts'
+import {
+  useDelayedFlag,
+  useHerdrTerminalPresence,
+} from './use-herdr-presence.ts'
 import { useHerdrShortcuts } from './use-herdr-shortcuts.ts'
 import {
   classifyHerdrTerminal,
@@ -84,13 +88,7 @@ import {
 
 export type { HerdrDrawerTab }
 
-function isWindowFocused(): boolean {
-  return (
-    typeof document !== 'undefined' &&
-    document.visibilityState === 'visible' &&
-    document.hasFocus()
-  )
-}
+const LOADING_TRANSCRIPT_DELAY_MS = 140
 
 function joinMessageLines(body: string, extras: readonly string[]): string {
   if (extras.length === 0) return body
@@ -155,15 +153,34 @@ export function HerdrChatView({
     autoTranscript.state && autoTranscript.state.binding.kind !== 'unbound'
       ? autoTranscript.state
       : null
+  const isFreshGuiLaunch =
+    terminal.turn === 0 &&
+    (!terminal.first_message?.sent || Boolean(initialPendingMessage))
   const syntheticPendingState = useMemo(
     () =>
-      tier1Content === undefined && !boundTranscript && autoTranscript.loading
+      tier1Content === undefined &&
+      !boundTranscript &&
+      autoTranscript.loading &&
+      isFreshGuiLaunch
         ? buildPendingTranscriptState(terminal)
         : null,
-    [tier1Content, boundTranscript, autoTranscript.loading, terminal],
+    [
+      tier1Content,
+      boundTranscript,
+      autoTranscript.loading,
+      isFreshGuiLaunch,
+      terminal,
+    ],
   )
   const effectiveTranscript = boundTranscript ?? syntheticPendingState
-  const isGuiChat = Boolean(tier1Content || effectiveTranscript)
+  const awaitingTranscript =
+    tier1Content === undefined &&
+    isBindable &&
+    !effectiveTranscript &&
+    autoTranscript.loading
+  const isGuiChat = Boolean(
+    tier1Content || effectiveTranscript || awaitingTranscript,
+  )
   const supportsSideChat = isGuiChat && isSideChatSupportedTerminal(terminal)
   const sideChat = useHerdrSideChat(terminal.address)
   const commands = useHerdrCommands(
@@ -172,11 +189,6 @@ export function HerdrChatView({
     supportsSideChat,
     snapshot,
   )
-  const awaitingTranscript =
-    tier1Content === undefined &&
-    isBindable &&
-    !effectiveTranscript &&
-    autoTranscript.loading
   const activeStartup =
     startupLaunch &&
     startupLaunch.phase === 'running' &&
@@ -238,6 +250,13 @@ export function HerdrChatView({
     setRenameOpen(false)
   }
 
+  const showColdLoading = useDelayedFlag(
+    awaitingTranscript,
+    LOADING_TRANSCRIPT_DELAY_MS,
+    terminal.address,
+  )
+  useHerdrTerminalPresence(terminal.address, terminal.turn)
+
   const optimistic = useOptimisticHerdrMessages(
     terminal.address,
     boundTranscript?.messages,
@@ -246,7 +265,6 @@ export function HerdrChatView({
   const shellRef = useRef<HTMLDivElement>(null)
   const conversationRef = useRef<Conversation>(null)
   const modelControlRef = useRef<HerdrModelControlHandle>(null)
-  const seenTurnRef = useRef<string>('')
   const autoFocusedAddressRef = useRef<string>('')
   const activeAddressRef = useRef(terminal.address)
   activeAddressRef.current = terminal.address
@@ -271,48 +289,6 @@ export function HerdrChatView({
       activeAddressRef.current = ''
     }
   }, [])
-
-  // Track the actively viewed terminal so background notifications suppress while focused on it.
-  useEffect(() => {
-    const syncActive = () => {
-      void vela.herdr
-        ?.setActiveTerminal(isWindowFocused() ? terminal.address : null)
-        .catch(() => {})
-    }
-    const clearActive = () => {
-      void vela.herdr?.setActiveTerminal(null).catch(() => {})
-    }
-    syncActive()
-    window.addEventListener('focus', syncActive)
-    window.addEventListener('blur', clearActive)
-    document.addEventListener('visibilitychange', syncActive)
-    return () => {
-      window.removeEventListener('focus', syncActive)
-      window.removeEventListener('blur', clearActive)
-      document.removeEventListener('visibilitychange', syncActive)
-      clearActive()
-    }
-  }, [terminal.address])
-
-  // Mark seen only when visibly mounted AND window is focused (once per turn per labels.md).
-  useEffect(() => {
-    const maybeMarkSeen = () => {
-      if (!isWindowFocused() || terminal.turn <= 0) return
-      const key = `${terminal.address}:${terminal.turn}`
-      if (seenTurnRef.current === key) return
-      seenTurnRef.current = key
-      void vela.herdr?.markSeen(terminal.address).catch(() => {
-        if (seenTurnRef.current === key) seenTurnRef.current = ''
-      })
-    }
-    maybeMarkSeen()
-    window.addEventListener('focus', maybeMarkSeen)
-    document.addEventListener('visibilitychange', maybeMarkSeen)
-    return () => {
-      window.removeEventListener('focus', maybeMarkSeen)
-      document.removeEventListener('visibilitychange', maybeMarkSeen)
-    }
-  }, [terminal.address, terminal.turn])
 
   const openInteractiveTerminalDrawer = drawerCtrl.openInteractiveTerminal
   const handleOpenInHerdr = async () => {
@@ -616,14 +592,18 @@ export function HerdrChatView({
                     conversationRef={conversationRef}
                   />
                 ) : awaitingTranscript ? (
-                  <div
-                    className={styles.loadingBody}
-                    role="status"
-                    aria-busy="true"
-                  >
-                    <StatusMark state="loading" size={15} />
-                    <span>Loading transcript…</span>
-                  </div>
+                  showColdLoading ? (
+                    <div
+                      className={styles.loadingBody}
+                      role="status"
+                      aria-busy="true"
+                    >
+                      <StatusMark state="loading" size={15} />
+                      <span>Loading transcript…</span>
+                    </div>
+                  ) : (
+                    <div className={styles.loadingBody} aria-busy="true" />
+                  )
                 ) : (
                   <div className={styles.tier2Body}>
                     <TerminalPane address={terminal.address} />

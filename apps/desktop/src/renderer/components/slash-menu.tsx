@@ -1,18 +1,13 @@
-import {
-  AnimatePresence,
-  animate,
-  motion,
-  useMotionValue,
-  useReducedMotion,
-} from 'motion/react'
-import { useEffect, useLayoutEffect, useRef } from 'react'
+import { animate, motion, useMotionValue, useReducedMotion } from 'motion/react'
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
+import { useDialogPresence } from '../ui/dialog.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import type { SlashCommandItem } from './slash-commands.ts'
 
 const SCROLL_HOVER_GUARD_MS = 120
 
 const styles = {
-  menu: 'absolute right-0 bottom-[calc(100%+8px)] left-0 z-20 flex flex-col max-h-64 p-[5px] overflow-y-auto border-0 rounded-[12px] bg-popover backdrop-blur-[28px] backdrop-saturate-[1.8] text-ink shadow-popover overscroll-contain origin-bottom',
+  menu: 'vela-slash-menu absolute right-0 bottom-[calc(100%+8px)] left-0 z-20 flex flex-col max-h-64 p-[5px] overflow-y-auto border-0 rounded-[12px] bg-popover backdrop-blur-[28px] backdrop-saturate-[1.8] text-ink shadow-popover overscroll-contain origin-bottom',
   highlight:
     'pointer-events-none absolute top-0 right-[5px] left-[5px] z-0 rounded-[7px] bg-nav-selected dark:shadow-[inset_0_0_0_0.5px_var(--vela-nav-selected-edge)]',
   item: 'group/slash relative z-[1] flex items-baseline justify-between gap-2.5 w-full min-h-[29px] py-[5px] px-[9px] border-0 rounded-[7px] bg-transparent text-inherit text-left cursor-default transition-[color] duration-[90ms] ease-vela-out data-[active]:not-active:text-on-nav-selected active:bg-surface-active',
@@ -54,6 +49,14 @@ export function SlashMenu({
   const scrollingUntilRef = useRef(0)
   const lastPointerRef = useRef({ x: -1, y: -1 })
   const visible = open && items.length > 0
+  const { present, contentRef } = useDialogPresence(visible, 105)
+  const setListRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      listRef.current = node
+      contentRef(node)
+    },
+    [contentRef],
+  )
   if (visible) lastItemsRef.current = items
   const shown = visible ? items : lastItemsRef.current
   const safeIndex =
@@ -114,93 +117,61 @@ export function SlashMenu({
     highlightOpacity,
   ])
 
+  if (!present) return null
+
   return (
-    <AnimatePresence>
-      {visible ? (
-        <motion.div
-          key="slash-menu"
-          ref={listRef}
-          role="listbox"
-          aria-label="Slash commands"
-          className={styles.menu}
-          onScroll={() => {
-            scrollingUntilRef.current =
-              performance.now() + SCROLL_HOVER_GUARD_MS
+    <div
+      ref={setListRef}
+      role="listbox"
+      aria-label="Slash commands"
+      data-state={visible ? 'open' : 'closed'}
+      className={styles.menu}
+      onScroll={() => {
+        scrollingUntilRef.current = performance.now() + SCROLL_HOVER_GUARD_MS
+      }}
+    >
+      <motion.div
+        aria-hidden="true"
+        className={styles.highlight}
+        style={{
+          y: highlightY,
+          height: highlightH,
+          opacity: highlightOpacity,
+        }}
+      />
+      {shown.map((item, index) => (
+        <button
+          key={item.name}
+          type="button"
+          role="option"
+          tabIndex={-1}
+          aria-selected={index === safeIndex}
+          data-active={index === safeIndex || undefined}
+          data-slash-idx={index}
+          className={styles.item}
+          onPointerDown={(event) => event.preventDefault()}
+          onPointerMove={(event) => {
+            const prev = lastPointerRef.current
+            if (event.clientX === prev.x && event.clientY === prev.y) return
+            lastPointerRef.current = {
+              x: event.clientX,
+              y: event.clientY,
+            }
+            if (performance.now() < scrollingUntilRef.current) return
+            onHover(index)
           }}
-          initial={reduced ? { opacity: 0 } : { opacity: 0, y: 5, scale: 0.98 }}
-          animate={{ opacity: 1, y: 0, scale: 1, pointerEvents: 'unset' }}
-          exit={
-            reduced
-              ? {
-                  opacity: 0,
-                  pointerEvents: 'none',
-                  transition: velaMotion.instant,
-                }
-              : {
-                  opacity: 0,
-                  y: 3,
-                  scale: 0.98,
-                  pointerEvents: 'none',
-                  transition: {
-                    duration: 0.105,
-                    ease: [...velaMotion.ease.standard],
-                  },
-                }
-          }
-          transition={
-            reduced
-              ? velaMotion.instant
-              : {
-                  opacity: { duration: 0.14, ease: [...velaMotion.ease.calm] },
-                  y: velaMotion.spring.snappy,
-                  scale: velaMotion.spring.snappy,
-                }
-          }
+          onClick={() => onSelect(item)}
         >
-          <motion.div
-            aria-hidden="true"
-            className={styles.highlight}
-            style={{
-              y: highlightY,
-              height: highlightH,
-              opacity: highlightOpacity,
-            }}
-          />
-          {shown.map((item, index) => (
-            <button
-              key={item.name}
-              type="button"
-              role="option"
-              tabIndex={-1}
-              aria-selected={index === safeIndex}
-              data-active={index === safeIndex || undefined}
-              data-slash-idx={index}
-              className={styles.item}
-              onPointerDown={(event) => event.preventDefault()}
-              onPointerMove={(event) => {
-                const prev = lastPointerRef.current
-                if (event.clientX === prev.x && event.clientY === prev.y) return
-                lastPointerRef.current = {
-                  x: event.clientX,
-                  y: event.clientY,
-                }
-                if (performance.now() < scrollingUntilRef.current) return
-                onHover(index)
-              }}
-              onClick={() => onSelect(item)}
-            >
-              <span className={styles.left}>
-                <span className={styles.name}>/{item.name}</span>
-                {item.argumentHint ? (
-                  <span className={styles.hint}>{item.argumentHint}</span>
-                ) : null}
-                <span className={styles.desc}>{item.description}</span>
-              </span>
-              <span className={styles.cat}>{item.category}</span>
-            </button>
-          ))}
-        </motion.div>
-      ) : null}
-    </AnimatePresence>
+          <span className={styles.left}>
+            <span className={styles.name}>/{item.name}</span>
+            {item.argumentHint ? (
+              <span className={styles.hint}>{item.argumentHint}</span>
+            ) : null}
+            <span className={styles.desc}>{item.description}</span>
+          </span>
+          <span className={styles.cat}>{item.category}</span>
+        </button>
+      ))}
+    </div>
   )
 }

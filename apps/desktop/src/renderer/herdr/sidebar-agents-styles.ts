@@ -4,7 +4,7 @@ export const agentSidebarStyles = {
   section: 'flex flex-none flex-col gap-[2px] min-w-0 mt-[14px]',
   machineGroup: 'flex flex-col gap-[2px] min-w-0',
   machineHead:
-    'flex items-center gap-[6px] min-h-[22px] mt-[10px] first:mt-[2px] px-[8px] font-mono text-subtle text-[11px] font-semibold select-none',
+    'relative z-[1] flex items-center gap-[6px] min-h-[22px] mt-[10px] first:mt-[2px] px-[8px] font-mono text-subtle text-[11px] font-semibold select-none',
   machineDot: 'flex-none size-[6px] rounded-[var(--vela-radius-round)]',
   machineDotOnline: 'bg-live-dot',
   machineDotWarn: 'bg-accent',
@@ -15,7 +15,7 @@ export const agentSidebarStyles = {
   collapsible: 'grid-cols-[minmax(0,1fr)] min-w-0',
   collapsibleInner: 'min-w-0',
   spaceRow:
-    'group/space flex items-center gap-[2px] min-h-[30px] pr-[4px] pl-[2px] rounded-[8px] text-ink hover:bg-sidebar-hover [transition:background-color_120ms_var(--vela-ease-standard)]',
+    'group/space relative z-[1] flex items-center gap-[2px] min-h-[30px] pr-[4px] pl-[2px] rounded-[8px] text-ink hover:bg-sidebar-hover [transition:background-color_120ms_var(--vela-ease-standard)]',
   chevronBtn:
     'grid flex-none place-items-center w-[18px] h-[24px] p-0 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-subtle cursor-default hover:text-ink [transition:color_120ms_var(--vela-ease-standard)]',
   chevronSpacer: 'flex-none w-[18px] h-[24px]',
@@ -56,7 +56,7 @@ export const agentSidebarStyles = {
   statusMarkBlocked:
     'relative z-[1] flex-none group-aria-[current=page]/nav-row:text-accent-ink',
   bucketBtn:
-    'flex items-center gap-[6px] w-full min-h-[26px] mt-[8px] px-[6px] border-0 rounded-[8px] bg-transparent text-subtle text-[11.5px] font-medium text-left cursor-default hover:bg-sidebar-hover hover:text-ink [transition:background-color_120ms_var(--vela-ease-standard)]',
+    'relative z-[1] flex items-center gap-[6px] w-full min-h-[26px] mt-[8px] px-[6px] border-0 rounded-[8px] bg-transparent text-subtle text-[11.5px] font-medium text-left cursor-default hover:bg-sidebar-hover hover:text-ink [transition:background-color_120ms_var(--vela-ease-standard)]',
   bucketCount: 'ml-auto font-mono text-[10.5px] tabular-nums text-subtle',
   popoverPanel:
     'fixed z-[45] w-[252px] max-w-[calc(100dvw-24px)] max-h-[min(320px,55dvh)] flex flex-col rounded-[12px] border-0 bg-popover p-[6px] text-ink shadow-popover backdrop-blur-[28px] backdrop-saturate-[1.8] outline-none origin-top-left',

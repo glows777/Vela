@@ -34,7 +34,7 @@ export const chatStyles = {
   bgTaskMsg: 'text-[11px] text-muted truncate',
   toggleBtn:
     'inline-flex items-center gap-1.5 h-[28px] px-2 @[420px]:px-2.5 border border-transparent rounded-[var(--vela-radius-md)] bg-transparent text-muted text-[length:var(--vela-text-xs)] font-medium hover:bg-menu-hover hover:text-ink data-[active=true]:bg-nav-selected data-[active=true]:text-on-nav-selected',
-  toggleLabel: 'sr-only @[520px]:not-sr-only',
+  toggleLabel: 'sr-only @[680px]:not-sr-only',
   paneSwitcher:
     'inline-flex items-center gap-[2px] flex-none m-0 min-w-0 h-[26px] p-[2px] rounded-[var(--vela-radius-md)] border border-hairline bg-fill-quiet',
   paneBtn:

@@ -1,6 +1,7 @@
 import {
   createContext,
   type ReactNode,
+  useCallback,
   useContext,
   useEffect,
   useRef,
@@ -58,15 +59,18 @@ function FullImage({ name, load }: { name: string; load: LoadImage }) {
 
 type ViewerImage = { name: string; load: LoadImage }
 type OpenedImage = ViewerImage & { trigger: HTMLButtonElement }
+type OpenedImageEntry = OpenedImage & { openSeq: number }
 const ImageViewerContext = createContext<((image: OpenedImage) => void) | null>(
   null,
 )
 
 function ImageViewerContent({
   image,
+  openSeq,
   onCloseAutoFocus,
 }: {
   image?: ViewerImage
+  openSeq?: number
   onCloseAutoFocus?: DialogContentProps['onCloseAutoFocus']
 }) {
   return (
@@ -76,7 +80,13 @@ function ImageViewerContent({
       aria-describedby={undefined}
       onCloseAutoFocus={onCloseAutoFocus}
     >
-      {image && <FullImage name={image.name} load={image.load} />}
+      {image && (
+        <FullImage
+          key={openSeq ?? image.name}
+          name={image.name}
+          load={image.load}
+        />
+      )}
     </DialogContent>
   )
 }
@@ -88,9 +98,16 @@ export function ImageViewerScope({
   children: ReactNode
   focusTranscript: () => void
 }) {
-  const [image, setImage] = useState<OpenedImage>()
+  const [image, setImage] = useState<OpenedImageEntry>()
+  const openSeqRef = useRef(0)
+  const lastImageRef = useRef<OpenedImageEntry | undefined>(undefined)
+  if (image) lastImageRef.current = image
+  const activeImage = image ?? lastImageRef.current
+  const openImage = useCallback((next: OpenedImage) => {
+    setImage({ ...next, openSeq: ++openSeqRef.current })
+  }, [])
   return (
-    <ImageViewerContext.Provider value={setImage}>
+    <ImageViewerContext.Provider value={openImage}>
       {children}
       <Dialog
         open={image !== undefined}
@@ -99,11 +116,12 @@ export function ImageViewerScope({
         }}
       >
         <ImageViewerContent
-          image={image}
+          image={activeImage}
+          openSeq={activeImage?.openSeq}
           onCloseAutoFocus={(event) => {
             event.preventDefault()
-            if (image?.trigger.isConnected)
-              image.trigger.focus({ preventScroll: true })
+            const trigger = lastImageRef.current?.trigger
+            if (trigger?.isConnected) trigger.focus({ preventScroll: true })
             else focusTranscript()
           }}
         />

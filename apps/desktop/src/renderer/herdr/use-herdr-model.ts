@@ -21,6 +21,11 @@ import type {
 } from '../../shared/herdr-model.ts'
 import { errorMessage } from '../errors.ts'
 import { vela } from '../vela.ts'
+import {
+  herdrTerminalCacheIdentity,
+  readCachedHerdrModel,
+  writeCachedHerdrModel,
+} from './herdr-transcript-cache.ts'
 
 export type HerdrModelApi = Pick<
   HerdrBridge,
@@ -135,15 +140,23 @@ export function useHerdrModel(
   const transcriptEffort = transcriptMeta?.effort
   const transcriptMode = transcriptMeta?.mode
   const api = apiOverride ?? resolveDefaultModelApi()
+  const useCache = apiOverride === undefined
   const via = detectHerdrModelVia(terminal)
   const hasGetApi = typeof api?.getModelControl === 'function'
   const enabled = terminal.state === 'live' && via !== null && hasGetApi
-  const scopeKey = `${terminal.address}\0${via ?? ''}`
+  const cacheIdentity = herdrTerminalCacheIdentity(terminal)
+  const scopeKey = `${terminal.address}\0${via ?? ''}\0${cacheIdentity}`
+  const initialCached =
+    enabled && useCache ? readCachedHerdrModel(scopeKey, cacheIdentity) : null
 
   const [trackedScope, setTrackedScope] = useState(scopeKey)
-  const [state, setState] = useState<HerdrModelState | null>(null)
-  const [hasLoaded, setHasLoaded] = useState(false)
-  const [loading, setLoading] = useState(enabled)
+  const [state, setState] = useState<HerdrModelState | null>(
+    () => initialCached,
+  )
+  const [hasLoaded, setHasLoaded] = useState(() => initialCached !== null)
+  const [loading, setLoading] = useState(
+    () => enabled && initialCached === null,
+  )
   const [changing, setChanging] = useState<HerdrModelChangeKind | null>(null)
   const [showSpinner, setShowSpinner] = useState(false)
   const [pending, setPending] = useState<Partial<HerdrModelState['current']>>(
@@ -158,6 +171,10 @@ export function useHerdrModel(
   activeAddressRef.current = terminal.address
   const activeScopeRef = useRef(scopeKey)
   activeScopeRef.current = scopeKey
+  const cacheIdentityRef = useRef(cacheIdentity)
+  cacheIdentityRef.current = cacheIdentity
+  const useCacheRef = useRef(useCache)
+  useCacheRef.current = useCache
   const turnRef = useRef(terminal.turn)
   turnRef.current = terminal.turn
   const apiRef = useRef(api)
@@ -197,12 +214,14 @@ export function useHerdrModel(
     }
   }, [])
 
-  // Reset synchronously on terminal or engine transition so previous state never flashes.
+  // Reset synchronously on terminal or engine transition, hydrating from LRU cache on warm switches.
   if (trackedScope !== scopeKey) {
     setTrackedScope(scopeKey)
-    setState(null)
-    setHasLoaded(false)
-    setLoading(enabled)
+    const cached =
+      enabled && useCache ? readCachedHerdrModel(scopeKey, cacheIdentity) : null
+    setState(cached)
+    setHasLoaded(cached !== null)
+    setLoading(enabled && cached === null)
     setChanging(null)
     setShowSpinner(false)
     setPending({})
@@ -233,7 +252,11 @@ export function useHerdrModel(
       const getModelControl = apiRef.current?.getModelControl
       if (!getModelControl) return null
       const seq = ++fetchSeqRef.current
-      setLoading(true)
+      const silentRevalidate =
+        !force &&
+        activeScopeRef.current === expectedScope &&
+        stateRef.current !== null
+      if (!silentRevalidate) setLoading(true)
       try {
         const next = await getModelControl(address, force)
         if (
@@ -241,6 +264,9 @@ export function useHerdrModel(
           activeScopeRef.current !== expectedScope
         )
           return null
+        if (useCacheRef.current) {
+          writeCachedHerdrModel(expectedScope, cacheIdentityRef.current, next)
+        }
         setState(next)
         setHasLoaded(true)
         setLoading(false)
@@ -457,6 +483,13 @@ export function useHerdrModel(
       if (result.ok) {
         fetchSeqRef.current++
         setLoading(false)
+        if (useCacheRef.current) {
+          writeCachedHerdrModel(
+            expectedScope,
+            cacheIdentityRef.current,
+            result.state,
+          )
+        }
         setState(result.state)
         setHasLoaded(true)
         setConfirmed((prev) => {
@@ -484,6 +517,13 @@ export function useHerdrModel(
       if (result.state) {
         fetchSeqRef.current++
         setLoading(false)
+        if (useCacheRef.current) {
+          writeCachedHerdrModel(
+            expectedScope,
+            cacheIdentityRef.current,
+            result.state,
+          )
+        }
         setState(result.state)
         setConfirmed((prev) => {
           if (!prev) return null

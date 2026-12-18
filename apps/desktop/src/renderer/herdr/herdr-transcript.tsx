@@ -43,6 +43,13 @@ import {
   HerdrTranscriptMessageItem,
   inspectTrailingAssistant,
 } from './herdr-live-preview-turn.tsx'
+import {
+  herdrTerminalCacheIdentity,
+  readCachedHerdrTranscript,
+  reconcileDisplayMessages,
+  reconcileTranscriptState,
+  writeCachedHerdrTranscript,
+} from './herdr-transcript-cache.ts'
 import { mergeHerdrAssistantTurns } from './herdr-turn-merge.ts'
 import { useHerdrRevealStore } from './use-herdr-streaming-reveal.ts'
 import { classifyHerdrTerminal, isPureShellTerminal } from './view-helpers.ts'
@@ -194,32 +201,54 @@ export function useHerdrTranscript(
 ): HerdrTranscriptController {
   const isAgent = classifyHerdrTerminal(terminal) === 'agent'
   const shouldLoad = enabled && isAgent
-  const [state, setState] = useState<HerdrTranscriptState<Message> | null>(null)
+  const cacheIdentity = herdrTerminalCacheIdentity(terminal)
+  const initialCached = shouldLoad
+    ? readCachedHerdrTranscript(terminal.address, cacheIdentity)
+    : null
+  const [state, setState] = useState<HerdrTranscriptState<Message> | null>(
+    () => initialCached,
+  )
   const [livePreview, setLivePreview] = useState<HerdrLivePreview | null>(null)
-  const [loading, setLoading] = useState(shouldLoad)
+  const [loading, setLoading] = useState(
+    () => shouldLoad && initialCached === null,
+  )
   const [loadingEarlier, setLoadingEarlier] = useState(false)
-  const [revalidating, setRevalidating] = useState(false)
+  const [revalidating, setRevalidating] = useState(
+    () => shouldLoad && initialCached !== null,
+  )
   const [silentSyncSeq, setSilentSyncSeq] = useState(0)
   const [loadEarlierError, setLoadEarlierError] = useState<string | null>(null)
-  const [trackedKey, setTrackedKey] = useState(
-    `${terminal.address}:${shouldLoad}`,
-  )
+  const nextTrackedKey = `${terminal.address}\0${cacheIdentity}\0${shouldLoad}`
+  const [trackedKey, setTrackedKey] = useState(nextTrackedKey)
   const loadEarlierGenRef = useRef(0)
   const loadingEarlierRef = useRef(false)
 
-  const nextTrackedKey = `${terminal.address}:${shouldLoad}`
   if (trackedKey !== nextTrackedKey) {
     setTrackedKey(nextTrackedKey)
-    setState(null)
+    const cached = shouldLoad
+      ? readCachedHerdrTranscript(terminal.address, cacheIdentity)
+      : null
+    setState(cached)
     setLivePreview(null)
-    setLoading(shouldLoad)
+    setLoading(shouldLoad && cached === null)
     setLoadingEarlier(false)
-    setRevalidating(false)
+    setRevalidating(shouldLoad && cached !== null)
     setSilentSyncSeq((n) => n + 1)
     setLoadEarlierError(null)
     loadEarlierGenRef.current += 1
     loadingEarlierRef.current = false
   }
+
+  const commitTranscript = useCallback(
+    (targetAddress: string, next: HerdrTranscriptState<Message>) => {
+      setState((prev) => {
+        const reconciled = reconcileTranscriptState(prev, next)
+        writeCachedHerdrTranscript(targetAddress, cacheIdentity, reconciled)
+        return reconciled
+      })
+    },
+    [cacheIdentity],
+  )
 
   useEffect(() => {
     if (!shouldLoad) {
@@ -232,11 +261,13 @@ export function useHerdrTranscript(
     let cancelled = false
     let wasHidden =
       typeof document !== 'undefined' && document.visibilityState === 'hidden'
-    setLoading(true)
+    const cached = readCachedHerdrTranscript(terminal.address, cacheIdentity)
+    setLoading(cached === null)
+    setRevalidating(cached !== null)
     const unsubscribe = vela.herdr.onTranscriptUpdate((next) => {
       if (!cancelled && next.terminal === terminal.address) {
         if (next.backgroundRefresh) setSilentSyncSeq((n) => n + 1)
-        setState(next)
+        commitTranscript(terminal.address, next)
       }
     })
     const unsubscribePreview = vela.herdr.onLivePreview((next) => {
@@ -250,15 +281,18 @@ export function useHerdrTranscript(
         .then((next) => {
           if (!cancelled) {
             if (silent) setSilentSyncSeq((n) => n + 1)
-            setState(next)
+            commitTranscript(terminal.address, next)
           }
         })
         .catch(() => {
-          if (!cancelled) setState(null)
+          if (!cancelled && cached === null) setState(null)
         })
 
     void fetchWatched(true).finally(() => {
-      if (!cancelled) setLoading(false)
+      if (!cancelled) {
+        setLoading(false)
+        setRevalidating(false)
+      }
     })
 
     const onVisibilityChange = () => {
@@ -286,7 +320,7 @@ export function useHerdrTranscript(
       }
       void vela.herdr.unwatchTranscript(terminal.address).catch(() => {})
     }
-  }, [shouldLoad, terminal.address])
+  }, [shouldLoad, terminal.address, cacheIdentity, commitTranscript])
 
   const loadEarlier = useCallback(async () => {
     if (loadingEarlierRef.current) return
@@ -302,7 +336,7 @@ export function useHerdrTranscript(
         setLoadEarlierError(next.error)
       } else {
         setSilentSyncSeq((n) => n + 1)
-        setState(next)
+        commitTranscript(targetAddress, next)
       }
     } catch (cause) {
       if (loadEarlierGenRef.current === requestGen) {
@@ -314,7 +348,7 @@ export function useHerdrTranscript(
         setLoadingEarlier(false)
       }
     }
-  }, [terminal.address])
+  }, [terminal.address, commitTranscript])
 
   const listCandidates = useCallback(
     () => vela.herdr.listTranscriptCandidates(terminal.address),
@@ -329,9 +363,9 @@ export function useHerdrTranscript(
         path,
       )
       setSilentSyncSeq((n) => n + 1)
-      setState(next)
+      commitTranscript(terminal.address, next)
     },
-    [terminal.address],
+    [terminal.address, commitTranscript],
   )
 
   return {
@@ -399,8 +433,10 @@ export function HerdrTranscriptBody({
     emptyAutoLoadsRef.current = 0
     prevLoadingEarlierRef.current = loadingEarlier
     prevMessageCountRef.current = state.messages.length
+    prevOptimisticCountRef.current = optimisticCount
     prevDisplayRef.current = []
     prevSilentSyncRef.current = silentSyncSeq
+    if (showLoadingEarlier) setShowLoadingEarlier(false)
   }
 
   useLayoutEffect(() => {
@@ -488,14 +524,15 @@ export function HerdrTranscriptBody({
     [optimisticMessages],
   )
   const displayMessages = useMemo(() => {
-    const next = mergeHerdrAssistantTurns(
+    const merged = mergeHerdrAssistantTurns(
       optimisticMessages && optimisticMessages.length > 0
         ? [...state.messages, ...optimisticMessages]
         : state.messages,
       prevDisplayRef.current,
     )
-    prevDisplayRef.current = next
-    return next
+    const reconciled = reconcileDisplayMessages(prevDisplayRef.current, merged)
+    prevDisplayRef.current = reconciled
+    return reconciled
   }, [state.messages, optimisticMessages])
   const trailing = useMemo(
     () => inspectTrailingAssistant(displayMessages),

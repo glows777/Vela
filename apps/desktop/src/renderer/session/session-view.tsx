@@ -522,7 +522,8 @@ export function SessionView({
             Show earlier messages
           </Button>
         ) : null}
-        {messages.length === 0 &&
+        {(sessionMessages !== undefined || Boolean(session.blank)) &&
+        messages.length === 0 &&
         !earlier &&
         !visibleFailure &&
         !stream &&

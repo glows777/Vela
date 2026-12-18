@@ -1,6 +1,6 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { motion, useReducedMotion } from 'motion/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
   Project,
@@ -17,11 +17,12 @@ import {
 } from '../owner-api.ts'
 import { errorMessage, updateProjectSettings } from '../store.ts'
 import { Button } from '../ui/button.tsx'
+import { cn } from '../ui/cn.ts'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import {
-  dialogMotion,
   escapeClosesPopoverFirst,
   isStaleOutsidePointer,
+  useDialogPresence,
 } from '../ui/dialog.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import { vela } from '../vela.ts'
@@ -66,6 +67,7 @@ export function ProjectSettingsDialog({
   onNewMainSession?: (project: Project) => void
 }) {
   const reduced = useReducedMotion() ?? false
+  const { present, contentRef } = useDialogPresence(open, 125)
   const [tab, setTab] = useState<ProjectSettingsTab>(initialTab)
   const [nameInput, setNameInput] = useState('')
   const [generalPending, setGeneralPending] = useState(false)
@@ -239,7 +241,6 @@ export function ProjectSettingsDialog({
           projectEnv === 'local' ? settings.homeDir : undefined,
         )
 
-  const preset = dialogMotion(reduced)
   const mod = navigator.platform.startsWith('Mac') ? '⌘S' : 'Ctrl+S'
 
   return (
@@ -257,421 +258,411 @@ export function ProjectSettingsDialog({
         onOpenChange(true)
       }}
     >
-      <AnimatePresence>
-        {open ? (
-          <DialogPrimitive.Portal key="project-settings" forceMount>
-            <DialogPrimitive.Overlay asChild forceMount>
-              <motion.div className={styles.overlay} {...preset.overlay} />
-            </DialogPrimitive.Overlay>
-            <DialogPrimitive.Content
-              aria-describedby={undefined}
-              onEscapeKeyDown={escapeClosesPopoverFirst}
-              onPointerDownOutside={(event) => {
-                if (isStaleOutsidePointer(event, openedAtRef.current)) {
-                  event.preventDefault()
-                }
+      {present ? (
+        <DialogPrimitive.Portal forceMount>
+          <DialogPrimitive.Overlay
+            className={cn('vela-dialog-overlay', styles.overlay)}
+            forceMount
+          />
+          <DialogPrimitive.Content
+            ref={contentRef}
+            className={cn('vela-dialog-content', styles.dialog)}
+            data-update-blocked={
+              activeTabDirty ||
+              instructionsSaving ||
+              generalPending ||
+              (Boolean(localProject) && nameInput.trim() !== currentTitle)
+            }
+            aria-label={`${displayTitle} · Project Settings`}
+            aria-describedby={undefined}
+            onEscapeKeyDown={escapeClosesPopoverFirst}
+            onPointerDownOutside={(event) => {
+              if (isStaleOutsidePointer(event, openedAtRef.current)) {
+                event.preventDefault()
+              }
+            }}
+            forceMount
+          >
+            <ProjectSettingsNav
+              channel={activeProject.channel}
+              title={displayTitle}
+              tab={tab}
+              onSelect={(nextTab, trigger) => {
+                guardDiscard(() => {
+                  setInstructionsDirty(false)
+                  setMemoryDirty(false)
+                  setTab(nextTab)
+                }, trigger)
               }}
-              asChild
-              forceMount
-            >
-              <motion.div
-                className={styles.dialog}
-                data-update-blocked={
-                  activeTabDirty ||
-                  instructionsSaving ||
-                  generalPending ||
-                  (Boolean(localProject) && nameInput.trim() !== currentTitle)
-                }
-                aria-label={`${displayTitle} · Project Settings`}
-                {...preset.content}
-              >
-                <ProjectSettingsNav
-                  channel={activeProject.channel}
-                  title={displayTitle}
-                  tab={tab}
-                  onSelect={(nextTab, trigger) => {
-                    guardDiscard(() => {
-                      setInstructionsDirty(false)
-                      setMemoryDirty(false)
-                      setTab(nextTab)
-                    }, trigger)
-                  }}
-                />
+            />
 
-                <div className={styles.mainPane}>
-                  <header className={styles.paneHeader}>
-                    <DialogPrimitive.Title className={styles.paneTitle}>
-                      {activeNav.label}
-                    </DialogPrimitive.Title>
-                    <div className={styles.paneHeaderRight}>
-                      {tab === 'instructions' ? (
-                        <Button
-                          type="button"
-                          variant="primary"
-                          size="sm"
-                          disabled={instructionsSaving || !instructionsCanSave}
-                          onClick={() => void instructionsRef.current?.save()}
-                        >
-                          {instructionsFlash ? '✓ Saved' : `Save ${mod}`}
-                        </Button>
-                      ) : tab === 'memory' ? (
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          onClick={(event) => {
-                            guardDiscard(() => {
-                              setMemoryDirty(false)
-                              onOpenChange(false)
-                              onOpenMemoryPage(activeProject.id)
-                            }, event.currentTarget)
-                          }}
-                        >
-                          Open Memory page
-                        </Button>
-                      ) : tab === 'routines' ? (
-                        <Button
-                          type="button"
-                          variant="primary"
-                          size="sm"
-                          onClick={() => setAddRoutineSeq((s) => s + 1)}
-                        >
-                          + Add
-                        </Button>
-                      ) : null}
-                      <DialogPrimitive.Close
-                        className={styles.closeBtn}
-                        aria-label="Close dialog"
-                      >
-                        <X size={16} aria-hidden="true" />
-                      </DialogPrimitive.Close>
-                    </div>
-                  </header>
-
-                  <div className={styles.paneScroll}>
-                    <motion.div
-                      key={tab}
-                      initial={reduced ? false : { opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      transition={
-                        reduced
-                          ? { duration: 0 }
-                          : {
-                              duration: 0.13,
-                              ease: [...velaMotion.ease.out],
-                            }
-                      }
+            <div className={styles.mainPane}>
+              <header className={styles.paneHeader}>
+                <DialogPrimitive.Title className={styles.paneTitle}>
+                  {activeNav.label}
+                </DialogPrimitive.Title>
+                <div className={styles.paneHeaderRight}>
+                  {tab === 'instructions' ? (
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      disabled={instructionsSaving || !instructionsCanSave}
+                      onClick={() => void instructionsRef.current?.save()}
                     >
-                      {tab === 'general' ? (
-                        <div className={styles.tabBody}>
-                          {generalError ? (
-                            <p className={styles.errorBanner} role="alert">
-                              {generalError}
-                            </p>
-                          ) : null}
+                      {instructionsFlash ? '✓ Saved' : `Save ${mod}`}
+                    </Button>
+                  ) : tab === 'memory' ? (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={(event) => {
+                        guardDiscard(() => {
+                          setMemoryDirty(false)
+                          onOpenChange(false)
+                          onOpenMemoryPage(activeProject.id)
+                        }, event.currentTarget)
+                      }}
+                    >
+                      Open Memory page
+                    </Button>
+                  ) : tab === 'routines' ? (
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      onClick={() => setAddRoutineSeq((s) => s + 1)}
+                    >
+                      + Add
+                    </Button>
+                  ) : null}
+                  <DialogPrimitive.Close
+                    className={styles.closeBtn}
+                    aria-label="Close dialog"
+                  >
+                    <X size={16} aria-hidden="true" />
+                  </DialogPrimitive.Close>
+                </div>
+              </header>
 
-                          <div>
-                            <div className={styles.groupHeadRow}>
-                              <span className={styles.groupLabel}>Project</span>
-                              {savedFlash ? (
-                                <span className={styles.statusBadge}>
-                                  ✓ Saved
-                                </span>
-                              ) : null}
-                            </div>
-                            <div className={styles.card}>
-                              <div className={styles.row}>
-                                <label
-                                  className={styles.rowTitle}
-                                  htmlFor="proj-settings-name"
-                                >
-                                  Name
-                                </label>
-                                {localProject ? (
-                                  <div className={styles.rowControl}>
-                                    <Input
-                                      id="proj-settings-name"
-                                      className={styles.nameInput}
-                                      value={nameInput}
-                                      onChange={(event) =>
-                                        setNameInput(event.target.value)
-                                      }
-                                      onKeyDown={(event) => {
-                                        if (
-                                          event.nativeEvent.isComposing ||
-                                          event.key === 'Process'
-                                        ) {
-                                          return
-                                        }
-                                        if (event.key === 'Enter') {
-                                          event.preventDefault()
-                                          void handleRenameSave()
-                                        }
-                                      }}
-                                    />
-                                    <Button
-                                      type="button"
-                                      variant="secondary"
-                                      size="sm"
-                                      disabled={
-                                        generalPending ||
-                                        !nameInput.trim() ||
-                                        nameInput.trim() === currentTitle
-                                      }
-                                      onClick={() => void handleRenameSave()}
-                                    >
-                                      Save
-                                    </Button>
-                                  </div>
-                                ) : (
-                                  <span className={styles.rowSub}>
-                                    {displayTitle}
-                                  </span>
-                                )}
-                              </div>
+              <div className={styles.paneScroll}>
+                <motion.div
+                  key={tab}
+                  initial={reduced ? false : { opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  transition={
+                    reduced
+                      ? { duration: 0 }
+                      : {
+                          duration: 0.13,
+                          ease: [...velaMotion.ease.out],
+                        }
+                  }
+                >
+                  {tab === 'general' ? (
+                    <div className={styles.tabBody}>
+                      {generalError ? (
+                        <p className={styles.errorBanner} role="alert">
+                          {generalError}
+                        </p>
+                      ) : null}
 
-                              <div className={styles.row}>
-                                <div className={styles.rowText}>
-                                  <span className={styles.rowTitle}>
-                                    {activeProject.channel === 'lark'
-                                      ? 'Lark group'
-                                      : 'Folder'}
-                                  </span>
-                                  <span
-                                    className={`${styles.rowSub} ${styles.mono}`}
-                                    title={pathDisplay}
-                                  >
-                                    {pathDisplay}
-                                  </span>
-                                </div>
-                                {activeProject.channel === 'lark' ? (
-                                  <Button
-                                    type="button"
-                                    variant="secondary"
-                                    size="sm"
-                                    onClick={() => {
-                                      void vela
-                                        .copyMessageCode(activeProject.id)
-                                        .then(() => {
-                                          setCopiedId(true)
-                                        })
-                                        .catch((cause) =>
-                                          setGeneralError(errorMessage(cause)),
-                                        )
-                                    }}
-                                  >
-                                    {copiedId ? '✓ Copied' : 'Copy Group ID'}
-                                  </Button>
-                                ) : projectEnv === 'local' &&
-                                  activeProject.channel === 'local' &&
-                                  activeProject.cwd ? (
-                                  <div className={styles.folderActions}>
-                                    <Button
-                                      type="button"
-                                      variant="secondary"
-                                      size="sm"
-                                      onClick={() => {
-                                        void openDesktopFolder(
-                                          activeProject.cwd,
-                                          'editor',
-                                        ).catch((cause) =>
-                                          setGeneralError(errorMessage(cause)),
-                                        )
-                                      }}
-                                    >
-                                      Open in Editor
-                                    </Button>
-                                    <Button
-                                      type="button"
-                                      variant="secondary"
-                                      size="sm"
-                                      onClick={() => {
-                                        void openDesktopFolder(
-                                          activeProject.cwd,
-                                          'terminal',
-                                        ).catch((cause) =>
-                                          setGeneralError(errorMessage(cause)),
-                                        )
-                                      }}
-                                    >
-                                      Open in Terminal
-                                    </Button>
-                                    <Button
-                                      type="button"
-                                      variant="secondary"
-                                      size="sm"
-                                      onClick={() => {
-                                        void revealDesktopPath(
-                                          activeProject.cwd,
-                                        ).catch((cause) =>
-                                          setGeneralError(errorMessage(cause)),
-                                        )
-                                      }}
-                                    >
-                                      {navigator.platform.startsWith('Mac')
-                                        ? 'Reveal in Finder'
-                                        : 'Show in folder'}
-                                    </Button>
-                                  </div>
-                                ) : null}
-                              </div>
-
-                              <CoordinatorRow
-                                project={activeProject}
-                                onClose={() => onOpenChange(false)}
-                                onNewMainSession={onNewMainSession}
-                              />
-                            </div>
-                          </div>
-
-                          {
-                            <div>
-                              <div className={styles.groupLabel}>
-                                Defaults &amp; Visibility
-                              </div>
-                              <div className={styles.card}>
-                                <div className={styles.engineSlots}>
-                                  <div>
-                                    <span className={styles.rowTitle}>
-                                      Main Session
-                                    </span>
-                                    <EnginePicker
-                                      label="Main Session engine and model"
-                                      value={{
-                                        driver:
-                                          activeProject.defaultDriver ?? 'vela',
-                                        model:
-                                          activeProject.defaultModel ??
-                                          undefined,
-                                        thinkingLevel:
-                                          activeProject.defaultThinkingLevel ??
-                                          undefined,
-                                      }}
-                                      sessionId={
-                                        activeProject.channel === 'local'
-                                          ? activeProject.hubSessionId
-                                          : activeProject.sessionId
-                                      }
-                                      environment={
-                                        activeProject.location?.environment ??
-                                        'local'
-                                      }
-                                      disabled={generalPending}
-                                      onChange={(choice) =>
-                                        handleProjectDefaultPatch({
-                                          defaultDriver: choice.driver,
-                                          defaultModel: choice.model ?? null,
-                                          defaultThinkingLevel:
-                                            choice.thinkingLevel ?? null,
-                                        })
-                                      }
-                                    />
-                                  </div>
-                                  <div>
-                                    <span className={styles.rowTitle}>
-                                      Worker Threads
-                                    </span>
-                                    <EnginePicker
-                                      label="Worker Threads engine and model"
-                                      value={activeProject.workerEngine ?? {}}
-                                      inheritLabel="Use Main Session"
-                                      inheritDriver={
-                                        activeProject.defaultDriver
-                                      }
-                                      sessionId={
-                                        activeProject.channel === 'local'
-                                          ? activeProject.hubSessionId
-                                          : activeProject.sessionId
-                                      }
-                                      environment={
-                                        activeProject.location?.environment ??
-                                        'local'
-                                      }
-                                      disabled={generalPending}
-                                      onChange={(choice) =>
-                                        handleProjectDefaultPatch({
-                                          workerEngine: choice,
-                                        })
-                                      }
-                                    />
-                                  </div>
-                                </div>
-                              </div>
-                            </div>
-                          }
-
-                          <ProjectSettingsUsage
-                            usage={usage}
-                            error={usageError}
-                            onRetry={() => setUsageReloadSeq((cur) => cur + 1)}
-                          />
-
-                          {localProject ? (
-                            <section aria-labelledby="proj-settings-danger">
-                              <h3
-                                id="proj-settings-danger"
-                                className={`${styles.groupLabel} ${styles.dangerLabel}`}
-                              >
-                                Danger zone
-                              </h3>
-                              <div
-                                className={`${styles.card} ${styles.dangerCard}`}
-                              >
-                                <div className={styles.row}>
-                                  <div className={styles.rowText}>
-                                    <span className={styles.rowTitle}>
-                                      Remove project
-                                    </span>
-                                    <span className={styles.rowSub}>
-                                      Remove from Vela and delete its Vela chat
-                                      history (files on disk stay untouched)
-                                    </span>
-                                  </div>
-                                  <Button
-                                    type="button"
-                                    variant="danger"
-                                    size="sm"
-                                    onClick={(event) =>
-                                      setConfirmRemove(event.currentTarget)
-                                    }
-                                  >
-                                    Remove project
-                                  </Button>
-                                </div>
-                              </div>
-                            </section>
+                      <div>
+                        <div className={styles.groupHeadRow}>
+                          <span className={styles.groupLabel}>Project</span>
+                          {savedFlash ? (
+                            <span className={styles.statusBadge}>✓ Saved</span>
                           ) : null}
                         </div>
-                      ) : tab === 'instructions' ? (
-                        <ProjectSettingsInstructions
-                          ref={instructionsRef}
-                          projectId={activeProject.id}
-                          onSavingChange={setInstructionsSaving}
-                          onCanSaveChange={setInstructionsCanSave}
-                          onDirtyChange={setInstructionsDirty}
-                          onSavedFlash={() => triggerSavedFlash('instructions')}
-                        />
-                      ) : tab === 'environment' ? (
-                        <ProjectSettingsEnvironment project={activeProject} />
-                      ) : tab === 'memory' ? (
-                        <ProjectSettingsMemory
-                          projectId={activeProject.id}
-                          onDirtyChange={setMemoryDirty}
-                        />
-                      ) : (
-                        <ProjectSettingsRoutines
-                          project={activeProject}
-                          addTriggerSeq={addRoutineSeq}
-                        />
-                      )}
-                    </motion.div>
-                  </div>
-                </div>
-              </motion.div>
-            </DialogPrimitive.Content>
-          </DialogPrimitive.Portal>
-        ) : null}
-      </AnimatePresence>
+                        <div className={styles.card}>
+                          <div className={styles.row}>
+                            <label
+                              className={styles.rowTitle}
+                              htmlFor="proj-settings-name"
+                            >
+                              Name
+                            </label>
+                            {localProject ? (
+                              <div className={styles.rowControl}>
+                                <Input
+                                  id="proj-settings-name"
+                                  className={styles.nameInput}
+                                  value={nameInput}
+                                  onChange={(event) =>
+                                    setNameInput(event.target.value)
+                                  }
+                                  onKeyDown={(event) => {
+                                    if (
+                                      event.nativeEvent.isComposing ||
+                                      event.key === 'Process'
+                                    ) {
+                                      return
+                                    }
+                                    if (event.key === 'Enter') {
+                                      event.preventDefault()
+                                      void handleRenameSave()
+                                    }
+                                  }}
+                                />
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  size="sm"
+                                  disabled={
+                                    generalPending ||
+                                    !nameInput.trim() ||
+                                    nameInput.trim() === currentTitle
+                                  }
+                                  onClick={() => void handleRenameSave()}
+                                >
+                                  Save
+                                </Button>
+                              </div>
+                            ) : (
+                              <span className={styles.rowSub}>
+                                {displayTitle}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className={styles.row}>
+                            <div className={styles.rowText}>
+                              <span className={styles.rowTitle}>
+                                {activeProject.channel === 'lark'
+                                  ? 'Lark group'
+                                  : 'Folder'}
+                              </span>
+                              <span
+                                className={`${styles.rowSub} ${styles.mono}`}
+                                title={pathDisplay}
+                              >
+                                {pathDisplay}
+                              </span>
+                            </div>
+                            {activeProject.channel === 'lark' ? (
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => {
+                                  void vela
+                                    .copyMessageCode(activeProject.id)
+                                    .then(() => {
+                                      setCopiedId(true)
+                                    })
+                                    .catch((cause) =>
+                                      setGeneralError(errorMessage(cause)),
+                                    )
+                                }}
+                              >
+                                {copiedId ? '✓ Copied' : 'Copy Group ID'}
+                              </Button>
+                            ) : projectEnv === 'local' &&
+                              activeProject.channel === 'local' &&
+                              activeProject.cwd ? (
+                              <div className={styles.folderActions}>
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  size="sm"
+                                  onClick={() => {
+                                    void openDesktopFolder(
+                                      activeProject.cwd,
+                                      'editor',
+                                    ).catch((cause) =>
+                                      setGeneralError(errorMessage(cause)),
+                                    )
+                                  }}
+                                >
+                                  Open in Editor
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  size="sm"
+                                  onClick={() => {
+                                    void openDesktopFolder(
+                                      activeProject.cwd,
+                                      'terminal',
+                                    ).catch((cause) =>
+                                      setGeneralError(errorMessage(cause)),
+                                    )
+                                  }}
+                                >
+                                  Open in Terminal
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  size="sm"
+                                  onClick={() => {
+                                    void revealDesktopPath(
+                                      activeProject.cwd,
+                                    ).catch((cause) =>
+                                      setGeneralError(errorMessage(cause)),
+                                    )
+                                  }}
+                                >
+                                  {navigator.platform.startsWith('Mac')
+                                    ? 'Reveal in Finder'
+                                    : 'Show in folder'}
+                                </Button>
+                              </div>
+                            ) : null}
+                          </div>
+
+                          <CoordinatorRow
+                            project={activeProject}
+                            onClose={() => onOpenChange(false)}
+                            onNewMainSession={onNewMainSession}
+                          />
+                        </div>
+                      </div>
+
+                      {
+                        <div>
+                          <div className={styles.groupLabel}>
+                            Defaults &amp; Visibility
+                          </div>
+                          <div className={styles.card}>
+                            <div className={styles.engineSlots}>
+                              <div>
+                                <span className={styles.rowTitle}>
+                                  Main Session
+                                </span>
+                                <EnginePicker
+                                  label="Main Session engine and model"
+                                  value={{
+                                    driver:
+                                      activeProject.defaultDriver ?? 'vela',
+                                    model:
+                                      activeProject.defaultModel ?? undefined,
+                                    thinkingLevel:
+                                      activeProject.defaultThinkingLevel ??
+                                      undefined,
+                                  }}
+                                  sessionId={
+                                    activeProject.channel === 'local'
+                                      ? activeProject.hubSessionId
+                                      : activeProject.sessionId
+                                  }
+                                  environment={
+                                    activeProject.location?.environment ??
+                                    'local'
+                                  }
+                                  disabled={generalPending}
+                                  onChange={(choice) =>
+                                    handleProjectDefaultPatch({
+                                      defaultDriver: choice.driver,
+                                      defaultModel: choice.model ?? null,
+                                      defaultThinkingLevel:
+                                        choice.thinkingLevel ?? null,
+                                    })
+                                  }
+                                />
+                              </div>
+                              <div>
+                                <span className={styles.rowTitle}>
+                                  Worker Threads
+                                </span>
+                                <EnginePicker
+                                  label="Worker Threads engine and model"
+                                  value={activeProject.workerEngine ?? {}}
+                                  inheritLabel="Use Main Session"
+                                  inheritDriver={activeProject.defaultDriver}
+                                  sessionId={
+                                    activeProject.channel === 'local'
+                                      ? activeProject.hubSessionId
+                                      : activeProject.sessionId
+                                  }
+                                  environment={
+                                    activeProject.location?.environment ??
+                                    'local'
+                                  }
+                                  disabled={generalPending}
+                                  onChange={(choice) =>
+                                    handleProjectDefaultPatch({
+                                      workerEngine: choice,
+                                    })
+                                  }
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      }
+
+                      <ProjectSettingsUsage
+                        usage={usage}
+                        error={usageError}
+                        onRetry={() => setUsageReloadSeq((cur) => cur + 1)}
+                      />
+
+                      {localProject ? (
+                        <section aria-labelledby="proj-settings-danger">
+                          <h3
+                            id="proj-settings-danger"
+                            className={`${styles.groupLabel} ${styles.dangerLabel}`}
+                          >
+                            Danger zone
+                          </h3>
+                          <div
+                            className={`${styles.card} ${styles.dangerCard}`}
+                          >
+                            <div className={styles.row}>
+                              <div className={styles.rowText}>
+                                <span className={styles.rowTitle}>
+                                  Remove project
+                                </span>
+                                <span className={styles.rowSub}>
+                                  Remove from Vela and delete its Vela chat
+                                  history (files on disk stay untouched)
+                                </span>
+                              </div>
+                              <Button
+                                type="button"
+                                variant="danger"
+                                size="sm"
+                                onClick={(event) =>
+                                  setConfirmRemove(event.currentTarget)
+                                }
+                              >
+                                Remove project
+                              </Button>
+                            </div>
+                          </div>
+                        </section>
+                      ) : null}
+                    </div>
+                  ) : tab === 'instructions' ? (
+                    <ProjectSettingsInstructions
+                      ref={instructionsRef}
+                      projectId={activeProject.id}
+                      onSavingChange={setInstructionsSaving}
+                      onCanSaveChange={setInstructionsCanSave}
+                      onDirtyChange={setInstructionsDirty}
+                      onSavedFlash={() => triggerSavedFlash('instructions')}
+                    />
+                  ) : tab === 'environment' ? (
+                    <ProjectSettingsEnvironment project={activeProject} />
+                  ) : tab === 'memory' ? (
+                    <ProjectSettingsMemory
+                      projectId={activeProject.id}
+                      onDirtyChange={setMemoryDirty}
+                    />
+                  ) : (
+                    <ProjectSettingsRoutines
+                      project={activeProject}
+                      addTriggerSeq={addRoutineSeq}
+                    />
+                  )}
+                </motion.div>
+              </div>
+            </div>
+          </DialogPrimitive.Content>
+        </DialogPrimitive.Portal>
+      ) : null}
 
       {confirmRemove ? (
         <ConfirmDialog
