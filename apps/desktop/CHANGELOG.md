@@ -4,7 +4,12 @@
 
 ### Added
 
+- Extended Herdr Layer 1 live streaming to `pi` via bounded observe-only styled PTY snapshots (`terminal.attach({ observe: true, history: 0 })`), streaming live thinking into `<ThinkingBlock>` and live prose into `<ReplyText live>` before `pi` writes `.jsonl` at `message_end`, with seamless commit handoff preserving expanded thinking state and zero blank flashes.
 - Added full local and remote Vela CLI session support in the Herdr client GUI: `Home` **Vela · Herdr** launcher, local daemon RPC (`vela-rpc`) with event-driven instant transcript refresh, remote session listing/tail reading/cross-page tool-call folding/title resolution over `herdr-core` `machine.exec` (`vela sessions`), and manual **Bind transcript** support for `vela` terminals.
+
+### Fixed
+
+- Kept remote and non-`fs.watch` `working` Herdr transcripts continuously polling at a throttled post-completion cadence (`1.2s`, single-flight deduplicated and gated strictly to bound `file` / `vela-rpc` sessions) so quiet remote agents such as `pi` surface intermediate tool steps live instead of waiting for `done`.
 
 ## [0.14.7] - 2026-12-18
 

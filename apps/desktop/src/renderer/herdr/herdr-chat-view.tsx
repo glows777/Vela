@@ -183,8 +183,11 @@ export function HerdrChatView({
     startupLaunch.address === terminal.address
       ? startupLaunch
       : null
+  const hasLivePreview = Boolean(
+    autoTranscript.livePreview?.text || autoTranscript.livePreview?.thinking,
+  )
   const startupState = useMemo(() => {
-    if (!activeStartup || autoTranscript.livePreview?.text) return null
+    if (!activeStartup || hasLivePreview) return null
     return deriveHerdrStartupState({
       phase: 'running',
       engineLabel: activeStartup.request.engineLabel,
@@ -197,7 +200,7 @@ export function HerdrChatView({
     })
   }, [
     activeStartup,
-    autoTranscript.livePreview?.text,
+    hasLivePreview,
     isAgent,
     terminal,
     autoTranscript.state?.binding.kind,
@@ -498,7 +501,7 @@ export function HerdrChatView({
       !effectiveTranscript.error &&
       effectiveTranscript.messages.length === 0 &&
       optimistic.messages.length === 0 &&
-      !autoTranscript.livePreview?.text &&
+      !hasLivePreview &&
       !resolvedApproval &&
       sideChat.cards.length === 0,
   )

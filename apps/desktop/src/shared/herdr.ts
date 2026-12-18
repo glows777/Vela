@@ -375,6 +375,8 @@ export type HerdrLivePreview = {
   engine: string
   /** Live PTY screen preview text (<= 16 KiB UTF-8), or `null` when cleared. */
   text: string | null
+  /** Optional live PTY streaming reasoning text (<= 16 KiB UTF-8), e.g. `pi` italic thinking block. */
+  thinking?: string | null
   phase: HerdrLivePreviewPhase
   baseTotalLines: number
   baseLastMessageId: string | null

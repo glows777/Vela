@@ -20,10 +20,12 @@ import {
   resolveSessionBinding,
 } from './binding.ts'
 import type { HerdrClient } from './client.ts'
+import type { StyledScreenReader } from './live-preview-pi.ts'
 import {
   buildLivePreviewContext,
+  createTranscriptLivePreviewPoller,
   extractLastTurnPrompts,
-  HerdrLivePreviewPoller,
+  type HerdrLivePreviewPoller,
   isTranscriptAwaitingReply,
 } from './live-preview-poller.ts'
 import type {
@@ -31,39 +33,35 @@ import type {
   SessionBinding,
   TranscriptIO,
 } from './parsers/types.ts'
-import type { TranscriptTailReader } from './transcript-tail.ts'
 import {
-  bindingKeyOf,
+  loadEarlierCachedPage,
+  loadTranscriptForBinding,
+  persistAutoSessionLabel,
+  type TranscriptCacheEntry,
+  validateManualBinding,
+} from './transcript-load.ts'
+import {
   closeWatchEntry,
   countTranscriptUserMessages,
   createClientIO,
-  emptyBindingState,
   invalidateCachedPrefetches,
   isReusableTranscriptCache,
-  loadEarlierCachedPage,
-  loadFileTranscriptState,
   manualBindingKeyOf,
-  persistAutoSessionLabel,
   type ResolvedActiveBinding,
   scheduleDebouncedRefresh,
   scheduleEarlierPrefetchTimer,
   scheduleSendNudgeTimers,
-  scheduleThrottledRemoteRefresh,
   stateSignature,
   suspendWatchedEntries,
+  syncRemoteWorkingTimer,
   syncWatchedEntry,
   terminalBindingSignature,
   toBindingTerminal,
   touchTranscriptCache,
   unboundTranscriptState,
-  validateManualBinding,
   type WatchEntry,
 } from './transcript-watch.ts'
-import {
-  loadVelaRpcState,
-  type RemoteVelaToolRow,
-  type VelaMessagesFetcher,
-} from './vela-remote.ts'
+import type { VelaMessagesFetcher } from './vela-remote.ts'
 
 export type { VelaMessagesFetcher }
 
@@ -81,6 +79,7 @@ export type HerdrTranscriptServiceOptions = {
   > & {
     label?: HerdrClient['label']
     readScreen?: HerdrClient['readScreen']
+    attach?: HerdrClient['attach']
   }
   fetchVelaMessages?: VelaMessagesFetcher
   listLocalVelaCandidates?: LocalVelaCandidatesLister
@@ -88,24 +87,15 @@ export type HerdrTranscriptServiceOptions = {
   agyDataDir?: string
   pageSize?: number
   pendingPollMs?: number
+  remoteWorkingPollMs?: number
   prefetchDelayMs?: number
   livePreviewPollMs?: number
+  livePreviewStyledPollMs?: number
   livePreviewSettlingTtlMs?: number
   sendNudgeDelaysMs?: readonly [number, number]
   onBindingResolved?: (terminal: HerdrTerminal, binding: SessionBinding) => void
   getSessionTitle?: (address: string) => string | undefined
   io?: TranscriptIO
-}
-
-type CacheEntry = {
-  bindingKey: string
-  bindingSig: string
-  manualKey: string | null
-  binding: SessionBinding
-  reader?: TranscriptTailReader
-  prevCursor?: string
-  pendingRemoteToolRows?: RemoteVelaToolRow[]
-  state: HerdrTranscriptState<Message>
 }
 
 export class HerdrTranscriptService {
@@ -115,11 +105,12 @@ export class HerdrTranscriptService {
   private readonly io: TranscriptIO
   private readonly pageSize?: number
   private readonly pendingPollMs: number
+  private readonly remoteWorkingPollMs: number
   private readonly prefetchDelayMs: number
   private readonly sendNudgeDelaysMs: readonly [number, number]
   private readonly onBindingResolved?: HerdrTranscriptServiceOptions['onBindingResolved']
   private readonly getSessionTitle?: HerdrTranscriptServiceOptions['getSessionTitle']
-  private readonly cache = new Map<string, CacheEntry>()
+  private readonly cache = new Map<string, TranscriptCacheEntry>()
   private readonly manualBindings = new Map<string, ManualBinding>()
   private readonly watched = new Map<string, WatchEntry>()
   private readonly desiredWatched = new Set<string>()
@@ -137,6 +128,7 @@ export class HerdrTranscriptService {
     (preview: HerdrLivePreview) => void
   >()
   private readonly livePreviewPoller?: HerdrLivePreviewPoller
+  private readonly styledScreenReader?: StyledScreenReader
   private readonly unsubscribeClient: () => void
   private paused = false
   private disposed = false
@@ -150,6 +142,10 @@ export class HerdrTranscriptService {
       20,
       options.pendingPollMs ?? DEFAULT_PENDING_POLL_MS,
     )
+    this.remoteWorkingPollMs = Math.max(
+      20,
+      options.remoteWorkingPollMs ?? REMOTE_WORKING_THROTTLE_MS,
+    )
     this.prefetchDelayMs = Math.max(
       0,
       options.prefetchDelayMs ?? DEFAULT_PREFETCH_DELAY_MS,
@@ -162,22 +158,26 @@ export class HerdrTranscriptService {
     const agyDataDir =
       options.agyDataDir ?? process.env.ANTIGRAVITY_APP_DATA_DIR
     this.io = options.io ?? createClientIO(options.client, homeDir, agyDataDir)
-    if (typeof options.client.readScreen === 'function') {
-      this.livePreviewPoller = new HerdrLivePreviewPoller({
-        readScreen: options.client.readScreen.bind(options.client),
-        getContext: (address) => this.livePreviewContext(address),
-        onPreview: (p) => {
-          for (const listener of this.livePreviewListeners) listener(p)
-        },
-        onSettlingRefresh: (address) => {
-          if (!this.disposed && !this.paused && this.watched.has(address)) {
-            void this.refreshWatched(address)
-          }
-        },
-        pollIntervalMs: options.livePreviewPollMs,
-        localSettlingTtlMs: options.livePreviewSettlingTtlMs,
-      })
-    }
+    const preview = createTranscriptLivePreviewPoller({
+      client: options.client,
+      findTerminal: (address) => this.findTerminal(address),
+      isLocal: (machine) => this.io.isLocal(machine),
+      isStopped: () => this.disposed || this.paused,
+      getContext: (address) => this.livePreviewContext(address),
+      onPreview: (p) => {
+        for (const listener of this.livePreviewListeners) listener(p)
+      },
+      onSettlingRefresh: (address) => {
+        if (!this.disposed && !this.paused && this.watched.has(address)) {
+          void this.refreshWatched(address)
+        }
+      },
+      pollIntervalMs: options.livePreviewPollMs,
+      styledPollIntervalMs: options.livePreviewStyledPollMs,
+      localSettlingTtlMs: options.livePreviewSettlingTtlMs,
+    })
+    this.livePreviewPoller = preview.poller
+    this.styledScreenReader = preview.styledReader
     this.unsubscribeClient = this.client.subscribe((snapshot) => {
       this.handleSnapshot(snapshot)
     })
@@ -450,6 +450,7 @@ export class HerdrTranscriptService {
     this.paused = paused
     this.livePreviewPoller?.setPaused(paused)
     if (paused) {
+      this.styledScreenReader?.abortAll()
       this.queuedRefreshes.clear()
       invalidateCachedPrefetches(this.cache.values())
       suspendWatchedEntries(
@@ -484,6 +485,7 @@ export class HerdrTranscriptService {
     if (this.disposed) return
     this.disposed = true
     this.unsubscribeClient()
+    this.styledScreenReader?.abortAll()
     this.livePreviewPoller?.dispose()
     this.livePreviewListeners.clear()
     this.unwatchAll()
@@ -556,65 +558,18 @@ export class HerdrTranscriptService {
     binding: SessionBinding,
   ): Promise<HerdrTranscriptState<Message>> {
     const address = terminal.address
-    const key = bindingKeyOf(binding)
-    const bindingSig = terminalBindingSignature(terminal)
-    const manualKey = manualBindingKeyOf(this.manualBindings.get(address))
-    const cached = this.cache.get(address)
-    if (cached && cached.bindingKey !== key) {
-      cached.reader?.invalidatePrefetch()
-    }
-
-    const save = (
-      state: HerdrTranscriptState<Message>,
-      extra?: Pick<
-        CacheEntry,
-        'reader' | 'prevCursor' | 'pendingRemoteToolRows'
-      >,
-    ): HerdrTranscriptState<Message> => {
-      const sessionTitle = this.getSessionTitle?.(address)
-      const enriched =
-        sessionTitle && !state.sessionTitle ? { ...state, sessionTitle } : state
-      this.touchCache(address, {
-        bindingKey: key,
-        bindingSig,
-        manualKey,
-        binding,
-        ...extra,
-        state: enriched,
-      })
-      return enriched
-    }
-
-    if (binding.kind === 'unbound' || binding.kind === 'pending') {
-      return save(emptyBindingState(address, binding))
-    }
-
-    if (binding.kind === 'vela-rpc') {
-      const loaded = await loadVelaRpcState({
-        address,
-        terminal,
-        binding,
-        io: this.io,
-        fetchVelaMessages: this.fetchVelaMessages,
-        cachedState: cached?.state,
-      })
-      return save(loaded.state, {
-        prevCursor: loaded.prevCursor,
-        pendingRemoteToolRows: loaded.pendingRemoteToolRows,
-      })
-    }
-
-    const loaded = await loadFileTranscriptState({
-      address,
+    const loaded = await loadTranscriptForBinding({
       terminal,
       binding,
-      cachedReader:
-        cached && cached.bindingKey === key ? cached.reader : undefined,
-      cachedState: cached?.state,
+      cached: this.cache.get(address),
+      manualKey: manualBindingKeyOf(this.manualBindings.get(address)),
       io: this.io,
       pageSize: this.pageSize,
+      fetchVelaMessages: this.fetchVelaMessages,
+      getSessionTitle: this.getSessionTitle,
     })
-    return save(loaded.state, { reader: loaded.reader })
+    this.touchCache(address, loaded.entry)
+    return loaded.state
   }
 
   private ensureWatched(
@@ -643,6 +598,7 @@ export class HerdrTranscriptService {
     if (binding.kind === 'file' && state.hasEarlier) {
       this.scheduleEarlierPrefetch(address, this.prefetchDelayMs)
     }
+    this.syncRemoteWorkingPoll(address, false)
     if (!deferLivePreviewSync) this.livePreviewPoller?.sync(address)
   }
 
@@ -699,7 +655,6 @@ export class HerdrTranscriptService {
       const sig = terminalBindingSignature(terminal)
       const bindingChanged = sig !== entry.lastBindingSig
       const turnChanged = terminal.turn !== entry.lastTurn
-      const working = terminal.status?.state === 'working'
 
       entry.lastBindingSig = sig
       entry.lastTurn = terminal.turn
@@ -711,19 +666,30 @@ export class HerdrTranscriptService {
       }
 
       this.livePreviewPoller?.sync(address)
-
-      // Remote terminals and vela-rpc lack local fs.watch; throttle refreshes while working.
-      const needsPoll =
-        working &&
-        (!this.io.isLocal(terminal.machine) ||
-          this.cache.get(address)?.binding.kind === 'vela-rpc' ||
-          !entry.watchingFile)
-      if (!needsPoll) continue
-
-      scheduleThrottledRemoteRefresh(entry, REMOTE_WORKING_THROTTLE_MS, () => {
-        void this.refreshWatched(address)
-      })
+      this.syncRemoteWorkingPoll(address, true)
     }
+  }
+
+  private syncRemoteWorkingPoll(
+    address: string,
+    allowImmediate: boolean,
+    markCompleted = false,
+  ): void {
+    if (this.disposed || this.paused) return
+    const terminal = this.findTerminal(address)
+    syncRemoteWorkingTimer({
+      entry: this.watched.get(address),
+      terminal,
+      bindingKind: this.cache.get(address)?.binding.kind,
+      isLocal: terminal ? this.io.isLocal(terminal.machine) : true,
+      inFlight: this.inFlightRefreshes.has(address),
+      throttleMs: this.remoteWorkingPollMs,
+      allowImmediate,
+      markCompleted,
+      onRefresh: () => {
+        void this.refreshWatched(address)
+      },
+    })
   }
 
   private async refreshWatched(address: string): Promise<void> {
@@ -750,6 +716,8 @@ export class HerdrTranscriptService {
         this.watched.has(address)
       ) {
         void this.refreshWatched(address)
+      } else {
+        this.syncRemoteWorkingPoll(address, false, true)
       }
     }
   }
@@ -768,7 +736,7 @@ export class HerdrTranscriptService {
     })
   }
 
-  private touchCache(address: string, entry: CacheEntry): void {
+  private touchCache(address: string, entry: TranscriptCacheEntry): void {
     touchTranscriptCache(
       this.cache,
       this.lastEmittedSig,

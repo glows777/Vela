@@ -58,9 +58,9 @@ describe('supportsLivePreviewEngine & width/UTF-8 helpers', () => {
     expect(supportsLivePreviewEngine('claude')).toBe(true)
     expect(supportsLivePreviewEngine('claude-code')).toBe(true)
     expect(supportsLivePreviewEngine('codex')).toBe(true)
+    expect(supportsLivePreviewEngine('pi')).toBe(true)
     expect(supportsLivePreviewEngine('agy')).toBe(false)
     expect(supportsLivePreviewEngine('antigravity')).toBe(false)
-    expect(supportsLivePreviewEngine('pi')).toBe(false)
     expect(supportsLivePreviewEngine('vela')).toBe(false)
     expect(supportsLivePreviewEngine('zsh')).toBe(false)
     expect(supportsLivePreviewEngine(null)).toBe(false)
@@ -475,8 +475,361 @@ describe('Agy & Pi fail-closed extraction', () => {
     ].join('\n')
     expect(extractHerdrLivePreview('agy', agyScreen)).toBeNull()
     expect(extractHerdrLivePreview('antigravity', agyScreen)).toBeNull()
+    // Idle pi screen (no active `Working` border) still fails closed.
     expect(extractHerdrLivePreview('pi', piScreen)).toBeNull()
     expect(extractHerdrLivePreview('vela', claudeScreen('● Hello'))).toBeNull()
+  })
+})
+
+describe('Pi live PTY screen preview (ANSI-styled attach)', () => {
+  const PI_RULE = '─'.repeat(80)
+  const PI_WORKING_TOP = `\x1b[0m\x1b[38;2;97;147;140m── ⠸\x1b[0m \x1b[0m\x1b[38;2;97;147;140mWorking ${'─'.repeat(68)}\x1b[0m`
+  const PI_FOOTER = [
+    `\x1b[0m\x1b[38;2;97;147;140m${PI_RULE}\x1b[0m`,
+    '\x1b[0m\x1b[38;2;134;134;134m~/codes/vela (main)\x1b[0m',
+    '\x1b[0m\x1b[38;2;134;134;134m1.0%/1.0M (auto)     flashway/claude-sonnet-5-5 • medium\x1b[0m\x1b[34;1H\x1b]7501;state=working:app=pi\x1b\\',
+  ]
+  const piBoxRow = (text: string, bg = '48;2;45;59;71') =>
+    `\x1b[0m\x1b[${bg}m${text}\x1b[0m`
+  const piThinkRow = (text: string) =>
+    ` \x1b[0m\x1b[3m\x1b[38;2;157;157;157m${text}\x1b[0m`
+  const piScreen = (
+    bodyRows: readonly string[],
+    topBorder = PI_WORKING_TOP,
+    prefix = '\x18\x1b[!p\x1b[HWarning: normal screen noise\x1b[?1049h\x1b[!p\x1b[H',
+  ) => `${prefix}${[...bodyRows, '', topBorder, '', ...PI_FOOTER].join('\r\n')}`
+
+  test('streams italic thinking first, then prose below it, stripping pre-alt-screen noise and inline emphasis inside prose', () => {
+    const thinkingOnly = piScreen([
+      piBoxRow('                                                    '),
+      piBoxRow(' Think carefully about 97                           '),
+      piBoxRow('                                                    '),
+      '',
+      piThinkRow("I'm checking primes up to sqrt(97): 2, 3, 5, 7."),
+    ])
+    const s1 = extractHerdrLivePreview('pi', thinkingOnly)
+    expect(s1).toEqual({
+      text: '',
+      thinking: "I'm checking primes up to sqrt(97): 2, 3, 5, 7.",
+    })
+
+    const thinkingAndProse = piScreen([
+      piBoxRow(' Think carefully about 97                           '),
+      '',
+      piThinkRow("I'm checking primes up to sqrt(97): 2, 3, 5, 7."),
+      '',
+      ' \x1b[0m\x1b[38;2;180;152;189m- \x1b[0m97 is prime.',
+      ' \x1b[0m\x1b[3mNote: verified inline italic stays in prose.\x1b[0m',
+    ])
+    const s2 = extractHerdrLivePreview('pi', thinkingAndProse, s1)
+    expect(s2).toEqual({
+      text: '- 97 is prime.\nNote: verified inline italic stays in prose.',
+      thinking: "I'm checking primes up to sqrt(97): 2, 3, 5, 7.",
+    })
+  })
+
+  test('seals step 1 behind boxed tool execution and extracts only fresh post-tool step 2', () => {
+    const duringTool = piScreen([
+      piBoxRow(' Run bash echo hi '),
+      '',
+      piThinkRow('Step 1 thinking before running bash.'),
+      '',
+      piBoxRow(' $ echo hi ', '48;2;57;61;25'),
+      piBoxRow(' hi ', '48;2;57;61;25'),
+      piBoxRow(' Took 0.0s ', '48;2;57;61;25'),
+    ])
+    expect(extractHerdrLivePreview('pi', duringTool)).toBeNull()
+
+    const afterTool = piScreen([
+      piBoxRow(' Run bash echo hi '),
+      '',
+      piThinkRow('Step 1 thinking before running bash.'),
+      '',
+      piBoxRow(' $ echo hi ', '48;2;57;61;25'),
+      piBoxRow(' Took 0.0s ', '48;2;57;61;25'),
+      '',
+      ' The command printed hi cleanly.',
+    ])
+    expect(extractHerdrLivePreview('pi', afterTool)).toEqual({
+      text: 'The command printed hi cleanly.',
+    })
+  })
+
+  test('strips queued Steering/Follow-up lines, handles scrolled-off continuation, and falls back to lastUserPrompt when theme has no bg fill', () => {
+    const withQueue = piScreen([
+      piBoxRow(' Explain pi '),
+      '',
+      ' Streaming answer line one.',
+      '',
+      ' Steering: also mention sessions',
+      ' Follow-up: keep it concise',
+      ' ↳ alt+up to edit all queued messages',
+    ])
+    expect(extractHerdrLivePreview('pi', withQueue)).toEqual({
+      text: 'Streaming answer line one.',
+    })
+
+    // Scrolled off top of viewport: preserves earlier thinking and stitches prose uniquely.
+    const prev = {
+      text: 'Paragraph one line A.\nAnchor paragraph two starts here.',
+      thinking: 'Earlier reasoning that scrolled off top.',
+    }
+    const scrolledProse = piScreen([
+      ' Anchor paragraph two starts here.',
+      ' Newly streamed paragraph three.',
+    ])
+    expect(extractHerdrLivePreview('pi', scrolledProse, prev)).toEqual({
+      text: 'Paragraph one line A.\nAnchor paragraph two starts here.\nNewly streamed paragraph three.',
+      thinking: 'Earlier reasoning that scrolled off top.',
+    })
+
+    // Unanchored scrolled screen with no previous snapshot fails closed.
+    expect(extractHerdrLivePreview('pi', scrolledProse, null)).toBeNull()
+
+    // Transparent custom theme (no 48; bg fill) anchored via lastUserPrompt.
+    const noBgScreen = piScreen([
+      ' [Extensions]',
+      '   magpie.ts',
+      '',
+      ' Explain why 97 is prime',
+      '',
+      piThinkRow('Checking 2, 3, 5, 7.'),
+      '',
+      ' 97 has no divisors.',
+    ])
+    expect(
+      extractHerdrLivePreview('pi', noBgScreen, null, {
+        lastUserPrompt: 'Explain why 97 is prime',
+      }),
+    ).toEqual({
+      text: '97 has no divisors.',
+      thinking: 'Checking 2, 3, 5, 7.',
+    })
+    // Without matching prompt below startup banner, fails closed (never leaks [Extensions]).
+    expect(extractHerdrLivePreview('pi', noBgScreen, null)).toBeNull()
+  })
+
+  test('fails closed on idle borders, Retrying/Compacting status, open selectors, and caps text/thinking at 16 KiB UTF-8', () => {
+    const retrying = piScreen(
+      [piBoxRow(' Hi '), '', ' Stale reply'],
+      `\x1b[0m── ⠸ Retrying (1/3) in 2s... ${'─'.repeat(48)}\x1b[0m`,
+    )
+    expect(extractHerdrLivePreview('pi', retrying)).toBeNull()
+
+    const selectorOpen = [
+      piBoxRow(' Hi '),
+      '',
+      ' Old text',
+      PI_WORKING_TOP,
+      '  claude-sonnet-5-5 (active)',
+      '  ↑↓ to navigate · enter to select · esc to cancel',
+      ...PI_FOOTER,
+    ].join('\r\n')
+    expect(extractHerdrLivePreview('pi', selectorOpen)).toBeNull()
+
+    // Standalone Working indicator fallback (embedWorkingStatus: false).
+    const standaloneWorking = [
+      piBoxRow(' Hi '),
+      '',
+      piThinkRow('Reasoning live.'),
+      '',
+      ' ⠋ Working...',
+      PI_RULE,
+      '',
+      ...PI_FOOTER,
+    ].join('\r\n')
+    expect(extractHerdrLivePreview('pi', standaloneWorking)).toEqual({
+      text: '',
+      thinking: 'Reasoning live.',
+    })
+
+    // Enforces 16 KiB UTF-8 cap independently on thinking and text.
+    const big = '思'.repeat(6000)
+    const capped = extractHerdrLivePreview(
+      'pi',
+      piScreen([piBoxRow(' Big '), '', piThinkRow(big), '', ` ${big}`]),
+    )
+    expect(capped).not.toBeNull()
+    expect(Buffer.byteLength(capped!.text, 'utf8')).toBeLessThanOrEqual(
+      LIVE_PREVIEW_MAX_BYTES,
+    )
+    expect(Buffer.byteLength(capped!.thinking!, 'utf8')).toBeLessThanOrEqual(
+      LIVE_PREVIEW_MAX_BYTES,
+    )
+  })
+
+  test('keeps inline codespans/bullets inside pi thinking, stitches indented scrolled lines, blocks stale Frame 0 turns, and ignores pre-alt sync markers', () => {
+    // 1. Inline codespan + list bullet inside pi thinking (non-italic styled fg tokens) stay in thinking;
+    //    prose italic with default fg stays in prose.
+    const richThinking = piScreen([
+      piBoxRow(' Check foo.ts '),
+      '',
+      ' \x1b[0m\x1b[38;2;180;152;189m- \x1b[0m\x1b[3m\x1b[38;2;157;157;157mCheck \x1b[0m\x1b[38;2;97;175;239m`foo.ts`\x1b[0m\x1b[3m\x1b[38;2;157;157;157m carefully.\x1b[0m',
+      ' \x1b[0m\x1b[38;2;180;152;189m1. \x1b[0m\x1b[3m\x1b[38;2;157;157;157mVerify \x1b[0m\x1b[38;2;97;175;239m`bar()`\x1b[0m\x1b[3m\x1b[38;2;157;157;157m return value.\x1b[0m',
+      '',
+      ' \x1b[0m\x1b[3mNote:\x1b[0m Everything in foo.ts looks clean.',
+    ])
+    expect(extractHerdrLivePreview('pi', richThinking)).toEqual({
+      text: 'Note: Everything in foo.ts looks clean.',
+      thinking: '- Check `foo.ts` carefully.\n1. Verify `bar()` return value.',
+    })
+
+    // 2. Scrolled indented code block preserves indentation and stitches cleanly;
+    //    scrolled prose starting with an italic line does not create phantom thinking.
+    const prevCode = {
+      text: 'function demo() {\n  const x = 1\n  return x',
+    }
+    const scrolledCode = piScreen(['   const x = 1', '   return x', ' }'])
+    expect(extractHerdrLivePreview('pi', scrolledCode, prevCode)).toEqual({
+      text: 'function demo() {\n  const x = 1\n  return x\n}',
+    })
+
+    const prevProseOnly = {
+      text: 'Intro line.\nNote: watch indentation.',
+    }
+    const scrolledItalicProse = piScreen([
+      ' \x1b[0m\x1b[3m\x1b[38;2;157;157;157mNote: watch indentation.\x1b[0m',
+      ' Next prose line.',
+    ])
+    expect(
+      extractHerdrLivePreview('pi', scrolledItalicProse, prevProseOnly),
+    ).toEqual({
+      text: 'Intro line.\nNote: watch indentation.\nNext prose line.',
+    })
+
+    // 3. Frame 0 multi-turn: Turn 1's boxed prompt + reply must NOT leak when lastUserPrompt is Turn 2.
+    const staleTurnOne = piScreen([
+      piBoxRow(' Explain 97 '),
+      '',
+      piThinkRow('Checking 97.'),
+      '',
+      ' 97 is prime.',
+    ])
+    expect(
+      extractHerdrLivePreview('pi', staleTurnOne, null, {
+        lastUserPrompt: 'Explain 101',
+      }),
+    ).toBeNull()
+
+    // 4. Pre-alt-screen newline + \x1b[?2026h before \x1b[?1049h must NOT wipe alt-screen rows.
+    const withPreAltSync = piScreen(
+      [piBoxRow(' Explain 101 '), '', ' 101 is prime.'],
+      PI_WORKING_TOP,
+      '\x18\x1b[!pnormal line 1\r\n\x1b[?2026h\x1b[?1049h\x1b[H',
+    )
+    expect(
+      extractHerdrLivePreview('pi', withPreAltSync, null, {
+        lastUserPrompt: 'Explain 101',
+      }),
+    ).toEqual({
+      text: '101 is prime.',
+    })
+  })
+
+  test('streams pi Frame 0 with Markdown, multi-paragraph, >9-row, top-clipped prompts, and post-tool Step 2 when prompt scrolled off', () => {
+    // 1. Markdown user prompt rendered by pi-tui (backticks, bold, link stripped on screen).
+    const mdPrompt =
+      'Fix `live-preview-pi.ts` **please** and check [docs](https://example.com/guide)'
+    const mdScreen = piScreen([
+      piBoxRow('                                                    '),
+      piBoxRow(' Fix live-preview-pi.ts please and check docs       '),
+      piBoxRow('                                                    '),
+      '',
+      piThinkRow('Inspecting live-preview-pi.ts now.'),
+      '',
+      ' I found the issue.',
+    ])
+    expect(
+      extractHerdrLivePreview('pi', mdScreen, null, {
+        lastUserPrompt: mdPrompt,
+      }),
+    ).toEqual({
+      text: 'I found the issue.',
+      thinking: 'Inspecting live-preview-pi.ts now.',
+    })
+
+    // 2. Multi-paragraph + >9-row wrapped prompt inside contiguous bg box AND unboxed transparent theme.
+    const longParagraphs = [
+      'First paragraph explains the architecture in detail across lines.',
+      '',
+      ...Array.from(
+        { length: 10 },
+        (_, idx) => `Requirement line number ${idx + 1} for pi streaming.`,
+      ),
+    ]
+    const rawMultiPrompt = longParagraphs.join('\n')
+    const boxedMulti = piScreen([
+      piBoxRow(' '),
+      ...longParagraphs.map((line) => piBoxRow(` ${line} `)),
+      piBoxRow(' '),
+      '',
+      ' Understood all 10 requirements.',
+    ])
+    expect(
+      extractHerdrLivePreview('pi', boxedMulti, null, {
+        lastUserPrompt: rawMultiPrompt,
+      }),
+    ).toEqual({
+      text: 'Understood all 10 requirements.',
+    })
+
+    const unboxedMulti = piScreen([
+      ' [Extensions]',
+      '   magpie.ts',
+      '',
+      ...longParagraphs.map((line) => (line ? ` ${line}` : '')),
+      '',
+      ' Unboxed prompt matched.',
+    ])
+    expect(
+      extractHerdrLivePreview('pi', unboxedMulti, null, {
+        lastUserPrompt: rawMultiPrompt,
+      }),
+    ).toEqual({
+      text: 'Unboxed prompt matched.',
+    })
+
+    // 3. Very long prompt partially scrolled off row 0 (`boxStart === 0` suffix match).
+    const clippedPromptBox = piScreen([
+      piBoxRow(' Requirement line number 9 for pi streaming. '),
+      piBoxRow(' Requirement line number 10 for pi streaming. '),
+      piBoxRow(' '),
+      '',
+      ' Clipped long prompt matched.',
+    ])
+    expect(
+      extractHerdrLivePreview('pi', clippedPromptBox, null, {
+        lastUserPrompt: rawMultiPrompt,
+      }),
+    ).toEqual({
+      text: 'Clipped long prompt matched.',
+    })
+
+    // 4. Post-tool Step 2+ (`afterToolStep: true`): user prompt scrolled completely off-screen behind tool boxes.
+    const postToolScrolledPrompt = piScreen([
+      piBoxRow(' $ bun test ', '48;2;57;61;25'),
+      piBoxRow(' 42 pass, 0 fail ', '48;2;57;61;25'),
+      piBoxRow(' Took 1.2s ', '48;2;57;61;25'),
+      '',
+      piThinkRow('All 42 tests passed, summarizing results.'),
+      '',
+      ' All 42 tests passed with zero failures.',
+    ])
+    expect(
+      extractHerdrLivePreview('pi', postToolScrolledPrompt, null, {
+        lastUserPrompt: 'Run tests and summarize',
+        afterToolStep: true,
+      }),
+    ).toEqual({
+      text: 'All 42 tests passed with zero failures.',
+      thinking: 'All 42 tests passed, summarizing results.',
+    })
+    // Without `afterToolStep`, a screen lacking the active user prompt still fails closed on Frame 0.
+    expect(
+      extractHerdrLivePreview('pi', postToolScrolledPrompt, null, {
+        lastUserPrompt: 'Run tests and summarize',
+      }),
+    ).toBeNull()
   })
 })
 

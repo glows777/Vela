@@ -1,24 +1,41 @@
 /**
- * Pure Layer 1 live PTY screen preview extractors (`claude`, `codex`) and commit matching.
+ * Pure Layer 1 live PTY screen preview extractors (`claude`, `codex`, `pi`) and commit matching.
  * Node/Electron-safe TypeScript (zero `bun:*`/`electron` imports), aligned with MIT `ovis-sh/ovis`.
- * Unsupported/ambiguous engines (`agy`, `pi`) fail closed (`null`) so zero chrome leaks into chat.
+ * Unsupported/ambiguous engines (`agy`) fail closed (`null`) so zero chrome leaks into chat.
  */
 
 import { normalizeHerdrEngine } from '../../shared/herdr.ts'
-import { previewMatchesCommittedMessage } from '../../shared/herdr-live-match.ts'
+import {
+  edgeChar,
+  LIVE_PREVIEW_MAX_BYTES,
+  previewMatchesCommittedMessage,
+  sliceTailSafe,
+  truncatePreviewUtf8,
+  visualWidth,
+} from '../../shared/herdr-live-match.ts'
+import { extractPiSnapshot } from './live-preview-pi.ts'
 
-export { previewMatchesCommittedMessage }
+export {
+  LIVE_PREVIEW_MAX_BYTES,
+  previewMatchesCommittedMessage,
+  truncatePreviewUtf8,
+  visualWidth,
+}
 
-export const LIVE_PREVIEW_MAX_BYTES = 16 * 1024
-
-export type LivePreviewEngine = 'claude' | 'codex'
-export type LivePreviewSnapshot = { text: string; tail?: string }
+export type LivePreviewEngine = 'claude' | 'codex' | 'pi'
+export type LivePreviewSnapshot = {
+  text: string
+  thinking?: string
+  tail?: string
+  thinkingTail?: string
+}
 export type ExtractLivePreviewOptions = {
   lastUserPrompt?: string | null
+  afterToolStep?: boolean
   maxBytes?: number
 }
 
-const LIVE_ENGINES = new Set<LivePreviewEngine>(['claude', 'codex'])
+const LIVE_ENGINES = new Set<LivePreviewEngine>(['claude', 'codex', 'pi'])
 const ANSI_RE =
   // biome-ignore lint/suspicious/noControlCharactersInRegex: strip ANSI CSI/OSC/charset sequences
   /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()][A-Za-z0-9])/g
@@ -46,22 +63,6 @@ const CODEX_PANEL_RE =
 const CODEX_TURN_FOOTER_RE =
   /^[ \t]*Worked for <?\d+(?:ms|s|m|h)(?: \d+(?:ms|s|m|h))*(?: • (?:[A-Z][a-z]{2} \d{1,2}(?:, \d{4})? at )?(?:(?:1[0-2]|[1-9]):[0-5]\d [AP]M|(?:[01]\d|2[0-3]):[0-5]\d))?[ \t]*\r?$/
 
-const WIDE_RANGES: readonly [number, number][] = [
-  [0x1100, 0x115f],
-  [0x2329, 0x232a],
-  [0x2e80, 0x303e],
-  [0x3040, 0xa4cf],
-  [0xac00, 0xd7a3],
-  [0xf900, 0xfaff],
-  [0xfe10, 0xfe19],
-  [0xfe30, 0xfe6f],
-  [0xff00, 0xff60],
-  [0xffe0, 0xffe6],
-  [0x1f300, 0x1faff],
-  [0x20000, 0x3fffd],
-]
-const encoder = new TextEncoder()
-
 /** Returns true when `engine` has a verified fail-closed Layer 1 PTY extractor. */
 export function supportsLivePreviewEngine(
   engine: string | null | undefined,
@@ -80,54 +81,6 @@ const collapseWs = (s: string) => s.replace(/\s+/g, ' ').trim()
 function lastIdx<T>(items: readonly T[], fn: (v: T, i: number) => boolean) {
   for (let i = items.length - 1; i >= 0; i--) if (fn(items[i]!, i)) return i
   return -1
-}
-
-/** Pure-JS terminal column width (East-Asian fullwidth + emoji = 2, combining/control = 0). */
-export function visualWidth(text: string): number {
-  let width = 0
-  for (const ch of text) {
-    const cp = ch.codePointAt(0)!
-    if (
-      cp <= 0x1f ||
-      (cp >= 0x7f && cp <= 0x9f) ||
-      (cp >= 0x0300 && cp <= 0x036f) ||
-      cp === 0x200d ||
-      (cp >= 0xfe00 && cp <= 0xfe0f)
-    )
-      continue
-    width += WIDE_RANGES.some(([lo, hi]) => cp >= lo && cp <= hi) ? 2 : 1
-  }
-  return width
-}
-
-/** Truncates `text` to at most `maxBytes` UTF-8 bytes without splitting multi-byte chars/surrogates. */
-export function truncatePreviewUtf8(
-  text: string,
-  maxBytes = LIVE_PREVIEW_MAX_BYTES,
-): string {
-  if (maxBytes <= 0 || !text) return ''
-  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text
-  const { read } = encoder.encodeInto(text, new Uint8Array(maxBytes))
-  return text.slice(0, read)
-}
-
-function sliceTailSafe(text: string, maxUnits: number): string {
-  if (text.length <= maxUnits) return text
-  let start = text.length - maxUnits
-  const code = text.charCodeAt(start)
-  if (code >= 0xdc00 && code <= 0xdfff) start++
-  return text.slice(start)
-}
-
-function edgeChar(text: string, atEnd: boolean): string {
-  if (!text) return ''
-  if (!atEnd) return String.fromCodePoint(text.codePointAt(0)!)
-  const lo = text.charCodeAt(text.length - 1)
-  if (lo >= 0xdc00 && lo <= 0xdfff && text.length >= 2) {
-    const hi = text.charCodeAt(text.length - 2)
-    if (hi >= 0xd800 && hi <= 0xdbff) return text.slice(-2)
-  }
-  return text.slice(-1)
 }
 
 function aboveNonEmpty(rows: readonly string[], end: number): number {
@@ -369,7 +322,7 @@ function extractCodexSnapshot(
 
 /**
  * Extracts a fail-closed live reply preview from a PTY screen snapshot.
- * Returns `null` when idle, modal, tool-only, ambiguous, or unsupported (`agy`/`pi`).
+ * Returns `null` when idle, modal, tool-only, ambiguous, or unsupported (`agy`).
  */
 export function extractHerdrLivePreview(
   engine: string | null | undefined,
@@ -383,5 +336,12 @@ export function extractHerdrLivePreview(
   if (norm === 'claude')
     return extractClaudeSnapshot(screen, previous, maxBytes)
   if (norm === 'codex') return extractCodexSnapshot(screen, options, maxBytes)
+  if (norm === 'pi') {
+    return extractPiSnapshot(screen, previous, {
+      lastUserPrompt: options?.lastUserPrompt,
+      afterToolStep: options?.afterToolStep,
+      maxBytes,
+    })
+  }
   return null
 }
