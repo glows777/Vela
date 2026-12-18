@@ -721,7 +721,8 @@ describe('Herdr local vela-rpc direct daemon live stream', () => {
       expect(commitIdx).toBeGreaterThanOrEqual(0)
       expect(clearIdx).toBeGreaterThan(commitIdx)
 
-      // 4. Regression: mid-stream user message commit (`u2`) and fast `<50ms` tool commit must NOT wipe active streaming tokens!
+      // 4. Regression: mid-stream user message commit (`u2`) landing via notifyVelaSessionChanged BEFORE any
+      //    subsequent delta must NOT flip active streaming to settling or clear streamed prefix tokens!
       terminal = {
         ...terminal,
         turn: 2,
@@ -735,8 +736,10 @@ describe('Herdr local vela-rpc direct daemon live stream', () => {
         delta: 'Opening sentence ',
         seq: 1,
       })
+      const previewsBeforeU2 = previews.length
       expect(previews.at(-1)?.text).toBe('Opening sentence ')
-      // User message u2 lands via 50ms debounced refresh while run-2 is actively streaming.
+      expect(previews.at(-1)?.phase).toBe('streaming')
+      // User message u2 lands via 50ms debounced refresh with NO intervening delta while terminal is still working.
       persistedMessages = [
         ...persistedMessages,
         {
@@ -748,7 +751,18 @@ describe('Herdr local vela-rpc direct daemon live stream', () => {
         },
       ]
       service.notifyVelaSessionChanged(sessionId)
-      // Simulate next streaming delta arriving right before/as u2 commits.
+      await wait(80)
+      expect(
+        transcripts.some(
+          (t) => t.terminal === 't-vela' && t.messages.at(-1)?.id === 'u2',
+        ),
+      ).toBe(true)
+      expect(
+        previews.slice(previewsBeforeU2).some((p) => p.text === null),
+      ).toBe(false)
+      expect(previews.at(-1)?.text).toBe('Opening sentence ')
+      expect(previews.at(-1)?.phase).toBe('streaming')
+      // Next delta appends cleanly onto the preserved prefix!
       sendDelta({
         type: 'text_delta',
         sessionId,
@@ -757,7 +771,6 @@ describe('Herdr local vela-rpc direct daemon live stream', () => {
         delta: 'continues intact.',
         seq: 2,
       })
-      await wait(80)
       expect(previews.at(-1)?.text).toBe('Opening sentence continues intact.')
       expect(previews.at(-1)?.phase).toBe('streaming')
 

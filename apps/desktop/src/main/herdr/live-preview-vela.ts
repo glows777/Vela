@@ -202,10 +202,11 @@ export class LocalVelaLivePreviewBridge {
     }
   }
 
-  notifySessionChanged(sessionId: string): void {
+  notifySessionChanged(sessionId: string, address?: string): void {
     if (this.disposed || this.paused || !sessionId) return
     for (const entry of this.entries.values()) {
       if (entry.sessionId !== sessionId) continue
+      if (address !== undefined && entry.address !== address) continue
       if (hasContent(entry)) {
         this.enterSettling(entry, false)
       }

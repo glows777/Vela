@@ -442,7 +442,6 @@ export class HerdrTranscriptService {
   /** Triggers a debounced refresh for any watched local `vela-rpc` terminal bound to `sessionId`. */
   notifyVelaSessionChanged(sessionId: string): void {
     if (this.disposed || this.paused || !sessionId) return
-    this.localVelaPreview.notifySessionChanged(sessionId)
     for (const address of this.watched.keys()) {
       const cached = this.cache.get(address)
       if (
@@ -453,6 +452,9 @@ export class HerdrTranscriptService {
       }
       const terminal = this.findTerminal(address)
       if (!terminal || !this.io.isLocal(terminal.machine)) continue
+      if (terminal.status?.state !== 'working') {
+        this.localVelaPreview.notifySessionChanged(sessionId, address)
+      }
       this.scheduleLocalRefresh(address)
     }
   }
