@@ -25,6 +25,15 @@ const MAX_LSOF_BYTES = 1024 * 1024
 const PROBE_TIMEOUT_MS = 3000
 const PROBE_TIMEOUT_SEC = 3
 const DARWIN_O_SHLOCK = 0x10
+const REMOTE_OS_TTL_MS = 5 * 60_000
+const MAX_REMOTE_OS_CACHE = 64
+
+type CachedRemoteOs = { value: string; expiresAt: number }
+const remoteOsCacheByIo = new WeakMap<object, Map<string, CachedRemoteOs>>()
+const remoteOsInFlightByIo = new WeakMap<
+  object,
+  Map<string, Promise<string | null>>
+>()
 
 export type DarwinLsofRecord = {
   pid: number
@@ -367,17 +376,58 @@ function selectRemotePresenceLock(
   return lock?.dataDir === REMOTE_AGY_DATA_DIR ? lock : null
 }
 
+async function resolveRemoteOs(
+  on: string,
+  io: Pick<TranscriptIO, 'exec'>,
+): Promise<string | null> {
+  const now = Date.now()
+  let cache = remoteOsCacheByIo.get(io)
+  const hit = cache?.get(on)
+  if (hit && hit.expiresAt > now) return hit.value
+
+  let inFlightMap = remoteOsInFlightByIo.get(io)
+  const existing = inFlightMap?.get(on)
+  if (existing) return existing
+
+  if (!inFlightMap) {
+    inFlightMap = new Map()
+    remoteOsInFlightByIo.set(io, inFlightMap)
+  }
+  const pending = (async (): Promise<string | null> => {
+    const uname = await io
+      .exec({ on, argv: ['uname', '-s'], timeout: PROBE_TIMEOUT_SEC })
+      .catch(() => null)
+    if (uname?.code !== 0) return null
+    const osName = uname.stdout.trim()
+    if (!osName) return null
+    if (!cache) {
+      cache = new Map()
+      remoteOsCacheByIo.set(io, cache)
+    }
+    if (cache.size >= MAX_REMOTE_OS_CACHE) {
+      const oldest = cache.keys().next().value
+      if (oldest !== undefined) cache.delete(oldest)
+    }
+    cache.set(on, { value: osName, expiresAt: Date.now() + REMOTE_OS_TTL_MS })
+    return osName
+  })()
+
+  inFlightMap.set(on, pending)
+  try {
+    return await pending
+  } finally {
+    if (inFlightMap.get(on) === pending) inFlightMap.delete(on)
+  }
+}
+
 async function findRemoteLock(
   pid: number,
   on: string,
   io: Pick<TranscriptIO, 'exec'>,
 ): Promise<AgyPresenceLock | null> {
   const pidArg = String(pid)
-  const uname = await io
-    .exec({ on, argv: ['uname', '-s'], timeout: PROBE_TIMEOUT_SEC })
-    .catch(() => null)
-  if (uname?.code !== 0) return null
-  const osName = uname.stdout.trim()
+  const osName = await resolveRemoteOs(on, io)
+  if (!osName) return null
 
   if (osName === 'Linux') {
     const res = await io

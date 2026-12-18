@@ -9,6 +9,7 @@ import {
   type HerdrTerminal,
   type HerdrTranscriptState,
 } from '../../shared/herdr.ts'
+import type { LocalVelaCandidatesLister } from './binding.ts'
 import type { HerdrClient } from './client.ts'
 import {
   assertUnderAllowedRoot,
@@ -40,6 +41,32 @@ import {
   type RemoteVelaToolRow,
   type VelaMessagesFetcher,
 } from './vela-remote.ts'
+
+export type HerdrTranscriptServiceOptions = {
+  client: Pick<
+    HerdrClient,
+    'getSnapshot' | 'subscribe' | 'fileRead' | 'machineExec'
+  > & {
+    label?: HerdrClient['label']
+    readScreen?: HerdrClient['readScreen']
+    attach?: HerdrClient['attach']
+  }
+  fetchVelaMessages?: VelaMessagesFetcher
+  listLocalVelaCandidates?: LocalVelaCandidatesLister
+  homeDir?: string
+  agyDataDir?: string
+  pageSize?: number
+  pendingPollMs?: number
+  remoteWorkingPollMs?: number
+  prefetchDelayMs?: number
+  livePreviewPollMs?: number
+  livePreviewStyledPollMs?: number
+  livePreviewSettlingTtlMs?: number
+  sendNudgeDelaysMs?: readonly [number, number]
+  onBindingResolved?: (terminal: HerdrTerminal, binding: SessionBinding) => void
+  getSessionTitle?: (address: string) => string | undefined
+  io?: TranscriptIO
+}
 
 export type TranscriptCacheEntry = {
   bindingKey: string

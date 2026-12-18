@@ -1,8 +1,4 @@
-import type {
-  Message,
-  MessageToolCall,
-  ReplyBlock,
-} from '../../shared/bridge.ts'
+import type { Message } from '../../shared/bridge.ts'
 import { parseTranscript } from './parsers/index.ts'
 import { assertUnderAllowedRoot } from './parsers/normalize.ts'
 import type {
@@ -12,134 +8,15 @@ import type {
   TranscriptIO,
   TranscriptReadResult,
 } from './parsers/types.ts'
+import { stabilizeParsedMessages } from './transcript-stabilize.ts'
 
 export const DEFAULT_TAIL_PAGE_SIZE = 200
+const OPEN_PROBE_LIMIT = 100
 const MAX_HYDRATE_PER_READ = 50
 const MAX_EARLIER_ROUNDS = 4
 const OFFSET_OUT_OF_RANGE_RE = /offset\s+\d+:\s+the file has\s+(\d+)\s+lines/i
 const MISSING_TRANSCRIPT_RE =
   /\b(?:enoent|no such file|not found|does not exist)\b/i
-
-function toolsEqual(
-  a: readonly MessageToolCall[] | undefined,
-  b: readonly MessageToolCall[] | undefined,
-): boolean {
-  if (a === b) return true
-  if (!a || !b || a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) {
-    const x = a[i]!
-    const y = b[i]!
-    if (
-      x.id !== y.id ||
-      x.name !== y.name ||
-      x.status !== y.status ||
-      x.isError !== y.isError ||
-      x.durationMs !== y.durationMs ||
-      x.output !== y.output
-    ) {
-      return false
-    }
-    if (x.input !== y.input) {
-      if (
-        typeof x.input !== 'object' ||
-        typeof y.input !== 'object' ||
-        x.input === null ||
-        y.input === null ||
-        JSON.stringify(x.input) !== JSON.stringify(y.input)
-      ) {
-        return false
-      }
-    }
-    if (x.resultBlocks !== y.resultBlocks) {
-      if (
-        !x.resultBlocks ||
-        !y.resultBlocks ||
-        x.resultBlocks.length !== y.resultBlocks.length ||
-        JSON.stringify(x.resultBlocks) !== JSON.stringify(y.resultBlocks)
-      ) {
-        return false
-      }
-    }
-  }
-  return true
-}
-
-function blocksEqual(
-  a: readonly ReplyBlock[] | undefined,
-  b: readonly ReplyBlock[] | undefined,
-): boolean {
-  if (a === b) return true
-  if (!a || !b || a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) {
-    const x = a[i]!
-    const y = b[i]!
-    if (x.type !== y.type) return false
-    if (x.type === 'tool' && y.type === 'tool') {
-      if (x.id !== y.id) return false
-    } else if (x.type === 'thinking' && y.type === 'thinking') {
-      if (x.text !== y.text || x.index !== y.index) return false
-    } else if (x.type === 'text' && y.type === 'text') {
-      if (
-        x.text !== y.text ||
-        x.index !== y.index ||
-        x.commentary !== y.commentary
-      ) {
-        return false
-      }
-    } else if (x.type === 'image' && y.type === 'image') {
-      if (
-        x.index !== y.index ||
-        JSON.stringify(x.image) !== JSON.stringify(y.image)
-      ) {
-        return false
-      }
-    }
-  }
-  return true
-}
-
-function messagesStructurallyEqual(a: Message, b: Message): boolean {
-  if (a === b) return true
-  return (
-    a.id === b.id &&
-    a.sessionId === b.sessionId &&
-    a.role === b.role &&
-    a.text === b.text &&
-    a.thinking === b.thinking &&
-    a.createdAt === b.createdAt &&
-    a.durationMs === b.durationMs &&
-    a.runId === b.runId &&
-    a.senderName === b.senderName &&
-    a.postedByApp === b.postedByApp &&
-    toolsEqual(a.tools, b.tools) &&
-    blocksEqual(a.blocks, b.blocks) &&
-    (a.images === b.images ||
-      JSON.stringify(a.images) === JSON.stringify(b.images))
-  )
-}
-
-function stabilizeParsedMessages(
-  prev: readonly Message[],
-  next: Message[],
-): Message[] {
-  if (prev.length === 0 || next.length === 0) return next
-  const prevById = new Map<string, Message>()
-  for (const msg of prev) prevById.set(msg.id, msg)
-  let changed = prev.length !== next.length
-  const out = new Array<Message>(next.length)
-  for (let i = 0; i < next.length; i++) {
-    const candidate = next[i]!
-    const existing = prevById.get(candidate.id)
-    if (existing && messagesStructurallyEqual(existing, candidate)) {
-      out[i] = existing
-      if (prev[i] !== existing) changed = true
-    } else {
-      out[i] = candidate
-      changed = true
-    }
-  }
-  return changed ? out : (prev as Message[])
-}
 
 /** True when a transcript file or newly launched session row has not materialized on disk/DB yet. */
 export function isMissingTranscriptError(error: unknown): boolean {
@@ -199,10 +76,10 @@ async function hydrateAgyLines(input: {
   on: string | null
   io: TranscriptIO
   lineNumbers: readonly number[]
-  target: Map<number, string>
+  storeLine: (lineNumber: number, text: string) => boolean
   hydrated: Set<number>
 }): Promise<boolean> {
-  const { binding, on, io, lineNumbers, target, hydrated } = input
+  const { binding, on, io, lineNumbers, storeLine, hydrated } = input
   if (binding.engine !== 'agy' || !binding.fullPath) return false
   assertUnderAllowedRoot('agy', binding.fullPath, io.homeDir, {
     agyDataDir: io.isLocal(on) ? io.agyDataDir : undefined,
@@ -228,8 +105,9 @@ async function hydrateAgyLines(input: {
       const fullLine = res.text.replace(/\r?\n$/, '')
       if (fullLine) {
         hydrated.add(lineNumber)
-        target.set(lineNumber, fullLine)
-        updated = true
+        if (storeLine(lineNumber, fullLine)) {
+          updated = true
+        }
       }
     }),
   )
@@ -277,8 +155,13 @@ export function createTranscriptTailReader(input: {
 }): TranscriptTailReader {
   const { binding, on, io } = input
   const pageSize = Math.max(1, input.pageSize ?? DEFAULT_TAIL_PAGE_SIZE)
-  const lineStore = new Map<number, string>()
+  const lineStore = new Map<number, IndexedLine>()
   const hydrated = new Set<number>()
+  const hydratedRawLines = new Map<number, string>()
+  let sortedLines: IndexedLine[] | null = null
+  let lastSortedLineNumber = 0
+  let lastSnapshot: ParsedTranscript | null = null
+  let hasPendingAgyHydration = false
   let firstLine = 1
   let totalLines = 0
   let nextOffset = 1
@@ -295,8 +178,33 @@ export function createTranscriptTailReader(input: {
   let openInFlight: Promise<ParsedTranscript> | null = null
   let loadEarlierInFlight: Promise<ParsedTranscript> | null = null
   let lastMessages: Message[] = []
-  let lastSnapshot: ParsedTranscript | null = null
-  let hasPendingHydration = false
+
+  const storeLine = (lineNumber: number, text: string): boolean => {
+    const existing = lineStore.get(lineNumber)
+    if (existing && existing.text === text) return false
+    const entry: IndexedLine = { lineNumber, text }
+    lineStore.set(lineNumber, entry)
+    if (sortedLines !== null) {
+      if (lineNumber > lastSortedLineNumber) {
+        sortedLines.push(entry)
+        lastSortedLineNumber = lineNumber
+      } else {
+        sortedLines = null
+      }
+    }
+    return true
+  }
+
+  const clearLineStore = (): void => {
+    lineStore.clear()
+    hydrated.clear()
+    hydratedRawLines.clear()
+    sortedLines = null
+    lastSortedLineNumber = 0
+    lastMessages = []
+    lastSnapshot = null
+    hasPendingAgyHydration = false
+  }
 
   const invalidatePrefetch = (): void => {
     prefetchGen += 1
@@ -367,11 +275,12 @@ export function createTranscriptTailReader(input: {
   const applyEarlierPage = (page: PrefetchedPage): void => {
     totalLines = Math.max(totalLines, page.totalLines)
     for (const line of page.lines) {
-      lineStore.set(line.lineNumber, line.text)
+      storeLine(line.lineNumber, line.text)
     }
     if (page.complete) {
       firstLine = page.targetStart
     }
+    lastSnapshot = null
     failedPrefetchForFirstLine = null
   }
 
@@ -382,10 +291,16 @@ export function createTranscriptTailReader(input: {
     })
   }
 
-  const orderedLines = (): IndexedLine[] =>
-    [...lineStore.entries()]
-      .sort((a, b) => a[0] - b[0])
-      .map(([lineNumber, text]) => ({ lineNumber, text }))
+  const orderedLines = (): IndexedLine[] => {
+    if (sortedLines !== null) return sortedLines
+    const ordered = [...lineStore.values()].sort(
+      (a, b) => a.lineNumber - b.lineNumber,
+    )
+    sortedLines = ordered
+    lastSortedLineNumber =
+      ordered.length > 0 ? ordered[ordered.length - 1]!.lineNumber : 0
+    return ordered
+  }
 
   const buildSnapshot = async (): Promise<ParsedTranscript> => {
     const firstPass = parseTranscript(
@@ -400,7 +315,13 @@ export function createTranscriptTailReader(input: {
         on,
         io,
         lineNumbers: firstPass.truncatedContentLines,
-        target: lineStore,
+        storeLine: (lineNumber, fullText) => {
+          const prevRaw = lineStore.get(lineNumber)?.text
+          if (prevRaw !== undefined && !hydratedRawLines.has(lineNumber)) {
+            hydratedRawLines.set(lineNumber, prevRaw)
+          }
+          return storeLine(lineNumber, fullText)
+        },
         hydrated,
       })
       if (changed) {
@@ -411,12 +332,10 @@ export function createTranscriptTailReader(input: {
         )
       }
     }
-    const remainingTruncated = result.truncatedContentLines?.some(
-      (lineNum) => !hydrated.has(lineNum),
-    )
-    hasPendingHydration = Boolean(
-      binding.engine === 'agy' && binding.fullPath && remainingTruncated,
-    )
+    hasPendingAgyHydration =
+      binding.engine === 'agy' &&
+      Boolean(binding.fullPath) &&
+      Boolean(result.truncatedContentLines?.some((num) => !hydrated.has(num)))
     const messages = stabilizeParsedMessages(lastMessages, result.messages)
     lastMessages = messages
     const snapshot: ParsedTranscript = {
@@ -441,24 +360,24 @@ export function createTranscriptTailReader(input: {
       assertPathAllowed()
       resetPagingState()
       const myResetGen = resetGen
-      lineStore.clear()
-      hydrated.clear()
-      lastMessages = []
-      lastSnapshot = null
-      hasPendingHydration = false
+      clearLineStore()
       firstLine = 1
       totalLines = 0
       nextOffset = 1
       opened = false
 
       const run = (async (): Promise<ParsedTranscript> => {
+        const probeLimit = Math.max(
+          1,
+          Math.min(Math.floor(pageSize / 2), OPEN_PROBE_LIMIT),
+        )
         let probe: TranscriptReadResult
         try {
           probe = await io.readLines({
             on,
             path: binding.path,
             offset: 1,
-            limit: 1,
+            limit: probeLimit,
           })
         } catch (error) {
           if (resetGen !== myResetGen) {
@@ -472,13 +391,15 @@ export function createTranscriptTailReader(input: {
             firstLine = 1
             totalLines = 0
             nextOffset = 1
-            return {
+            const empty: ParsedTranscript = {
               messages: [],
               hasEarlier: false,
               firstLine: 1,
               totalLines: 0,
               nextOffset: 1,
             }
+            lastSnapshot = empty
+            return empty
           }
           throw error
         }
@@ -490,29 +411,77 @@ export function createTranscriptTailReader(input: {
         if (totalLines === 0) {
           firstLine = 1
           nextOffset = 1
-          return {
+          const empty: ParsedTranscript = {
             messages: [],
             hasEarlier: false,
             firstLine: 1,
             totalLines: 0,
             nextOffset: 1,
           }
+          lastSnapshot = empty
+          return empty
         }
 
         const start = Math.max(1, totalLines - pageSize + 1)
-        const res = await io.readLines({
-          on,
-          path: binding.path,
-          offset: start,
-          limit: pageSize,
-        })
+        if (start === 1 && probe.last >= totalLines) {
+          const split = splitCompleteLines(probe, 1)
+          for (const line of split.lines) {
+            storeLine(line.lineNumber, line.text)
+          }
+          firstLine = 1
+          nextOffset = split.nextOffset
+          return buildSnapshot()
+        }
+
+        const probeSplit =
+          start <= probe.last ? splitCompleteLines(probe, 1) : null
+        const canReuseProbe =
+          probeSplit !== null &&
+          probeSplit.lines.length > 0 &&
+          start < probeSplit.nextOffset &&
+          probeSplit.nextOffset <= totalLines
+        const secondOffset = canReuseProbe ? probeSplit.nextOffset : start
+        const secondLimit = canReuseProbe
+          ? Math.max(1, start + pageSize - secondOffset)
+          : pageSize
+
+        let res: TranscriptReadResult
+        try {
+          res = await io.readLines({
+            on,
+            path: binding.path,
+            offset: secondOffset,
+            limit: secondLimit,
+          })
+        } catch (error) {
+          if (resetGen !== myResetGen) {
+            return openInFlight ? openInFlight : buildSnapshot()
+          }
+          if (canReuseProbe && parseOffsetOutOfRange(error) !== null) {
+            return this.open()
+          }
+          throw error
+        }
         if (resetGen !== myResetGen) {
           return openInFlight ? openInFlight : buildSnapshot()
         }
+        if (
+          canReuseProbe &&
+          (res.lines < secondOffset || res.lines < totalLines)
+        ) {
+          return this.open()
+        }
         totalLines = res.lines
-        const split = splitCompleteLines(res, start)
+        if (canReuseProbe) {
+          for (const line of probeSplit.lines) {
+            if (line.lineNumber >= start) {
+              storeLine(line.lineNumber, line.text)
+            }
+          }
+        }
+        const split = splitCompleteLines(res, secondOffset)
         for (const line of split.lines) {
-          lineStore.set(line.lineNumber, line.text)
+          storeLine(line.lineNumber, line.text)
         }
         firstLine = start
         nextOffset = split.nextOffset
@@ -537,6 +506,7 @@ export function createTranscriptTailReader(input: {
       // Real herdr-core rejects `file.read` when `offset > totalLines`. Read from
       // `nextOffset - 1` (overlap of 1 line) so EOF refreshes succeed cleanly and
       // file truncation/rewrites are detected in the same RPC.
+      const myResetGen = resetGen
       const readOffset = Math.max(1, nextOffset - 1)
       const readLimit = pageSize + (readOffset < nextOffset ? 1 : 0)
       let res: TranscriptReadResult
@@ -548,14 +518,13 @@ export function createTranscriptTailReader(input: {
           limit: readLimit,
         })
       } catch (error) {
+        if (resetGen !== myResetGen) {
+          return openInFlight ? openInFlight : buildSnapshot()
+        }
         const reportedLines = parseOffsetOutOfRange(error)
         if (reportedLines === 0 || isMissingTranscriptError(error)) {
           resetPagingState()
-          lineStore.clear()
-          hydrated.clear()
-          lastMessages = []
-          lastSnapshot = null
-          hasPendingHydration = false
+          clearLineStore()
           if (isMissingTranscriptError(error)) opened = false
           firstLine = 1
           totalLines = 0
@@ -567,14 +536,13 @@ export function createTranscriptTailReader(input: {
         }
         throw error
       }
+      if (resetGen !== myResetGen) {
+        return openInFlight ? openInFlight : buildSnapshot()
+      }
 
       if (res.lines === 0) {
         resetPagingState()
-        lineStore.clear()
-        hydrated.clear()
-        lastMessages = []
-        lastSnapshot = null
-        hasPendingHydration = false
+        clearLineStore()
         firstLine = 1
         totalLines = 0
         nextOffset = 1
@@ -584,11 +552,26 @@ export function createTranscriptTailReader(input: {
         return this.open()
       }
 
+      const overlapExpected =
+        readOffset < nextOffset
+          ? (hydratedRawLines.get(readOffset) ??
+            lineStore.get(readOffset)?.text)
+          : undefined
+
       if (
         readOffset < nextOffset &&
         res.last === readOffset &&
         res.lines >= nextOffset
       ) {
+        if (overlapExpected !== undefined) {
+          if (res.text.endsWith('\n')) {
+            const raw = res.text.slice(0, -1)
+            const overlapText = raw.endsWith('\r') ? raw.slice(0, -1) : raw
+            if (overlapText !== overlapExpected) return this.open()
+          } else if (!overlapExpected.startsWith(res.text)) {
+            return this.open()
+          }
+        }
         // Overlap line alone filled the file.read byte cap while newer lines exist;
         // read directly from nextOffset (guaranteed <= res.lines).
         res = await io.readLines({
@@ -597,42 +580,69 @@ export function createTranscriptTailReader(input: {
           offset: nextOffset,
           limit: pageSize,
         })
+        if (resetGen !== myResetGen) {
+          return openInFlight ? openInFlight : buildSnapshot()
+        }
         totalLines = res.lines
         const split = splitCompleteLines(res, nextOffset)
         for (const line of split.lines) {
-          lineStore.set(line.lineNumber, line.text)
+          storeLine(line.lineNumber, line.text)
         }
         nextOffset = split.nextOffset
+        lastSnapshot = null
         return buildSnapshot()
       }
 
       const prevTotalLines = totalLines
       const prevNextOffset = nextOffset
-      totalLines = res.lines
       const split = splitCompleteLines(res, readOffset)
-      let addedCount = 0
+      if (overlapExpected !== undefined) {
+        const firstParsed = split.lines[0]
+        if (firstParsed && firstParsed.lineNumber === readOffset) {
+          if (firstParsed.text !== overlapExpected) {
+            return this.open()
+          }
+        } else if (
+          split.lines.length === 0 &&
+          res.first === readOffset &&
+          res.last >= readOffset &&
+          !res.text.endsWith('\n') &&
+          !overlapExpected.startsWith(res.text)
+        ) {
+          return this.open()
+        }
+      }
+
+      totalLines = res.lines
+      let changed = false
       for (const line of split.lines) {
         if (line.lineNumber < nextOffset) continue
-        lineStore.set(line.lineNumber, line.text)
-        addedCount++
+        if (storeLine(line.lineNumber, line.text)) {
+          changed = true
+        }
       }
       nextOffset = Math.max(nextOffset, split.nextOffset)
       if (
-        addedCount === 0 &&
+        !changed &&
         totalLines === prevTotalLines &&
         nextOffset === prevNextOffset &&
         lastSnapshot !== null &&
-        !hasPendingHydration
+        !hasPendingAgyHydration
       ) {
         return lastSnapshot
       }
+      lastSnapshot = null
       return buildSnapshot()
     },
 
     async loadEarlier(): Promise<ParsedTranscript> {
       if (openInFlight) return openInFlight
       if (!opened) return this.open()
-      if (firstLine <= 1) return buildSnapshot()
+      if (firstLine <= 1) {
+        return lastSnapshot !== null && !hasPendingAgyHydration
+          ? lastSnapshot
+          : buildSnapshot()
+      }
       if (loadEarlierInFlight) return loadEarlierInFlight
 
       const run = (async (): Promise<ParsedTranscript> => {

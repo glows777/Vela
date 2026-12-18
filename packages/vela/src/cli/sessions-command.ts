@@ -95,7 +95,8 @@ async function runRead(
     await writeErr(`Session ${command.sessionId} not found\n`)
     return 1
   }
-  const [inspect, page] = await Promise.all([
+  const name = record.name?.trim() || undefined
+  const [inspect, page, activity] = await Promise.all([
     runtime.sessions.inspect(command.sessionId, { includeEntries: false }),
     runtime.sessions.messages({
       sessionId: command.sessionId,
@@ -104,16 +105,14 @@ async function runRead(
         : { recent: true }),
       limit: command.limit,
     }),
+    !name && record.leafMessageId
+      ? runtime.sessions.activity({
+          sessionIds: [command.sessionId],
+          firstUserOnly: true,
+        })
+      : Promise.resolve(undefined),
   ])
-  const name = record.name?.trim() || undefined
-  let title = name
-  if (!title && record.leafMessageId) {
-    const activity = await runtime.sessions.activity({
-      sessionIds: [command.sessionId],
-      firstUserOnly: true,
-    })
-    title = normalizeTitle(activity[0]?.preview)
-  }
+  const title = name ?? normalizeTitle(activity?.[0]?.preview)
   const model = inspect.modelInfo?.ref || record.model || undefined
   const thinkingLevel =
     inspect.thinkingLevel || record.thinkingLevel || undefined

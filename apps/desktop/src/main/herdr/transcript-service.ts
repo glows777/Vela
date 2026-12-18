@@ -19,7 +19,6 @@ import {
   listCandidates,
   resolveSessionBinding,
 } from './binding.ts'
-import type { HerdrClient } from './client.ts'
 import type { StyledScreenReader } from './live-preview-pi.ts'
 import {
   buildLivePreviewContext,
@@ -34,6 +33,7 @@ import type {
   TranscriptIO,
 } from './parsers/types.ts'
 import {
+  type HerdrTranscriptServiceOptions,
   loadEarlierCachedPage,
   loadTranscriptForBinding,
   persistAutoSessionLabel,
@@ -63,40 +63,14 @@ import {
 } from './transcript-watch.ts'
 import type { VelaMessagesFetcher } from './vela-remote.ts'
 
-export type { VelaMessagesFetcher }
+export type { HerdrTranscriptServiceOptions, VelaMessagesFetcher }
 
-const MAX_CACHE_ENTRIES = 16
+const MAX_CACHE_ENTRIES = 32
 const LOCAL_WATCH_DEBOUNCE_MS = 150
 const REMOTE_WORKING_THROTTLE_MS = 1200
 const DEFAULT_PENDING_POLL_MS = 800
 const DEFAULT_PREFETCH_DELAY_MS = 80
 const DEFAULT_SEND_NUDGE_DELAYS_MS: readonly [number, number] = [350, 1200]
-
-export type HerdrTranscriptServiceOptions = {
-  client: Pick<
-    HerdrClient,
-    'getSnapshot' | 'subscribe' | 'fileRead' | 'machineExec'
-  > & {
-    label?: HerdrClient['label']
-    readScreen?: HerdrClient['readScreen']
-    attach?: HerdrClient['attach']
-  }
-  fetchVelaMessages?: VelaMessagesFetcher
-  listLocalVelaCandidates?: LocalVelaCandidatesLister
-  homeDir?: string
-  agyDataDir?: string
-  pageSize?: number
-  pendingPollMs?: number
-  remoteWorkingPollMs?: number
-  prefetchDelayMs?: number
-  livePreviewPollMs?: number
-  livePreviewStyledPollMs?: number
-  livePreviewSettlingTtlMs?: number
-  sendNudgeDelaysMs?: readonly [number, number]
-  onBindingResolved?: (terminal: HerdrTerminal, binding: SessionBinding) => void
-  getSessionTitle?: (address: string) => string | undefined
-  io?: TranscriptIO
-}
 
 export class HerdrTranscriptService {
   private readonly client: HerdrTranscriptServiceOptions['client']
@@ -117,8 +91,12 @@ export class HerdrTranscriptService {
   private readonly watchGen = new Map<string, number>()
   private readonly pausedAddresses = new Set<string>()
   private readonly backgroundRefreshes = new Set<string>()
+  private readonly inFlightLoads = new Map<
+    string,
+    Promise<HerdrTranscriptState<Message>>
+  >()
   private readonly inFlightRefreshes = new Set<string>()
-  private readonly queuedRefreshes = new Set<string>()
+  private readonly queuedRefreshes = new Map<string, boolean>()
   private readonly persistedSessionLabels = new Set<string>()
   private readonly lastEmittedSig = new Map<string, string>()
   private readonly listeners = new Set<
@@ -230,19 +208,50 @@ export class HerdrTranscriptService {
         return cached.state
       }
     }
-    const state = await this.loadTranscript(
+    const existingLoad = !fresh ? this.inFlightLoads.get(address) : undefined
+    if (existingLoad) {
+      const state = await existingLoad
+      if (watch && this.isWatchStillDesired(address, expectedWatchGen)) {
+        const terminal = this.findTerminal(address)
+        const cached = this.cache.get(address)
+        if (terminal && cached) {
+          this.ensureWatched(terminal, cached.binding, state)
+        }
+      }
+      this.lastEmittedSig.set(address, stateSignature(state))
+      return state
+    }
+    const promise = this.loadTranscript(
       address,
       watch ? 'start' : 'none',
       expectedWatchGen,
+      true,
     )
-    this.lastEmittedSig.set(address, stateSignature(state))
-    return state
+    this.inFlightLoads.set(address, promise)
+    try {
+      const state = await promise
+      this.lastEmittedSig.set(address, stateSignature(state))
+      return state
+    } finally {
+      if (this.inFlightLoads.get(address) === promise) {
+        this.inFlightLoads.delete(address)
+      }
+    }
+  }
+
+  private isWatchStillDesired(address: string, gen?: number): boolean {
+    return (
+      !this.disposed &&
+      this.desiredWatched.has(address) &&
+      (gen === undefined || this.watchGen.get(address) === gen)
+    )
   }
 
   private async loadTranscript(
     address: string,
     watchMode: 'start' | 'refresh' | 'none',
     expectedWatchGen?: number,
+    forceRebind = true,
   ): Promise<HerdrTranscriptState<Message>> {
     if (this.disposed) return unboundTranscriptState(address, 'disposed')
     const terminal = this.findTerminal(address)
@@ -251,12 +260,20 @@ export class HerdrTranscriptService {
       return unboundTranscriptState(address, 'terminal_not_found')
     }
 
-    const binding = await resolveSessionBinding({
-      terminal: toBindingTerminal(terminal),
-      io: this.io,
-      manual: this.manualBindings.get(address) ?? null,
-    })
-    this.onBindingResolved?.(terminal, binding)
+    const cached = this.cache.get(address)
+    const manual = this.manualBindings.get(address)
+    const canReuseBinding =
+      watchMode === 'refresh' &&
+      !forceRebind &&
+      isReusableTranscriptCache(terminal, cached, manual)
+    const binding = canReuseBinding
+      ? cached!.binding
+      : await resolveSessionBinding({
+          terminal: toBindingTerminal(terminal),
+          io: this.io,
+          manual: manual ?? null,
+        })
+    if (!canReuseBinding) this.onBindingResolved?.(terminal, binding)
 
     const state = await this.loadForBinding(terminal, binding)
     persistAutoSessionLabel({
@@ -265,11 +282,7 @@ export class HerdrTranscriptService {
       labelFn: this.client.label?.bind(this.client),
       persisted: this.persistedSessionLabels,
     })
-    const stillDesired =
-      !this.disposed &&
-      this.desiredWatched.has(address) &&
-      (expectedWatchGen === undefined ||
-        this.watchGen.get(address) === expectedWatchGen)
+    const stillDesired = this.isWatchStillDesired(address, expectedWatchGen)
     if (
       (watchMode === 'start' && stillDesired) ||
       (watchMode === 'refresh' &&
@@ -365,6 +378,7 @@ export class HerdrTranscriptService {
     this.livePreviewPoller?.clear(address)
     this.cache.get(address)?.reader?.invalidatePrefetch()
     this.cache.delete(address)
+    this.inFlightLoads.delete(address)
     const state = await this.getTranscript(
       address,
       this.desiredWatched.has(address),
@@ -495,6 +509,7 @@ export class HerdrTranscriptService {
     this.cache.clear()
     this.manualBindings.clear()
     this.backgroundRefreshes.clear()
+    this.inFlightLoads.clear()
     this.inFlightRefreshes.clear()
     this.queuedRefreshes.clear()
     this.persistedSessionLabels.clear()
@@ -661,7 +676,7 @@ export class HerdrTranscriptService {
       entry.lastTurn = terminal.turn
 
       if (bindingChanged || turnChanged) {
-        void this.refreshWatched(address)
+        void this.refreshWatched(address, true)
         this.livePreviewPoller?.sync(address)
         continue
       }
@@ -693,15 +708,24 @@ export class HerdrTranscriptService {
     })
   }
 
-  private async refreshWatched(address: string): Promise<void> {
+  private async refreshWatched(
+    address: string,
+    forceRebind = false,
+  ): Promise<void> {
     if (this.disposed || this.paused || !this.watched.has(address)) return
     if (this.inFlightRefreshes.has(address)) {
-      this.queuedRefreshes.add(address)
+      const prev = this.queuedRefreshes.get(address) ?? false
+      this.queuedRefreshes.set(address, prev || forceRebind)
       return
     }
     this.inFlightRefreshes.add(address)
     try {
-      const state = await this.loadTranscript(address, 'refresh')
+      const state = await this.loadTranscript(
+        address,
+        'refresh',
+        undefined,
+        forceRebind,
+      )
       if (!this.disposed && !this.paused && this.watched.has(address)) {
         this.emitIfChanged(state)
         this.livePreviewPoller?.sync(address)
@@ -710,13 +734,15 @@ export class HerdrTranscriptService {
       // Errors are surfaced inside HerdrTranscriptState.error.
     } finally {
       this.inFlightRefreshes.delete(address)
+      const queuedForceRebind = this.queuedRefreshes.get(address)
       if (
+        queuedForceRebind !== undefined &&
         this.queuedRefreshes.delete(address) &&
         !this.disposed &&
         !this.paused &&
         this.watched.has(address)
       ) {
-        void this.refreshWatched(address)
+        void this.refreshWatched(address, queuedForceRebind)
       } else {
         this.syncRemoteWorkingPoll(address, false, true)
       }

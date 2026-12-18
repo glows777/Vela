@@ -26,6 +26,7 @@ import {
 } from '../src/main/runtime-bridge.ts'
 import {
   fetchDesktopTraySnapshot,
+  listDesktopProjects,
   listDesktopSessions,
 } from '../src/main/runtime-listing.ts'
 import { runDesktopSessionCommand } from '../src/main/runtime-session-actions.ts'
@@ -956,5 +957,122 @@ describe('normalizeWorkspacePathKey TTL cache (#943)', () => {
     } finally {
       nowSpy.mockRestore()
     }
+  })
+})
+
+describe('runtime-listing RPC batching and deduplication', () => {
+  test('reuses projects in listDesktopProjects, batches worktrees, skips status for idle/stopped, and shares LarkContext in tray snapshot', async () => {
+    const calls: Record<string, number> = {}
+    const bump = (k: string) => {
+      calls[k] = (calls[k] ?? 0) + 1
+    }
+    const sessions: SessionRecord[] = [
+      makeSession('idle-wt-1', {
+        projectId: null,
+        worktreeId: 'wt-1',
+        state: 'idle',
+      }),
+      makeSession('stopped-wt-2', {
+        projectId: null,
+        worktreeId: 'wt-2',
+        state: 'stopped',
+      }),
+      makeSession('running-proj', {
+        projectId: 'proj-1',
+        state: 'running',
+      }),
+      makeSession('waiting-proj', {
+        projectId: 'proj-1',
+        state: 'waiting_human',
+      }),
+      makeSession('lark-active', {
+        projectId: 'proj-lark',
+        state: 'running',
+      }),
+    ]
+    const statusIds: string[] = []
+    const rt = {
+      settings: {
+        get: async () => {
+          bump('settings.get')
+          return { lark: { enabled: true } }
+        },
+      },
+      channels: {
+        list: async () => {
+          bump('channels.list')
+          return [{ name: 'lark', enabled: true, connected: true }]
+        },
+        chats: async () => {
+          bump('channels.chats')
+          return [{ chatId: 'oc_1', name: 'Ops' }]
+        },
+      },
+      bindings: {
+        list: async () => {
+          bump('bindings.list')
+          return [makeLarkBinding('lark-active')]
+        },
+      },
+      projects: {
+        list: async () => {
+          bump('projects.list')
+          return [makeProject('proj-1'), makeProject('proj-lark')]
+        },
+      },
+      worktrees: {
+        list: async () => {
+          bump('worktrees.list')
+          return [
+            { id: 'wt-1', workspaceCwd: '/tmp/wt-1', repoRoot: '/tmp/repo' },
+            { id: 'wt-2', workspaceCwd: '/tmp/wt-2', repoRoot: '/tmp/repo' },
+          ]
+        },
+        get: async () => {
+          bump('worktrees.get')
+          return undefined
+        },
+      },
+      approvals: {
+        list: async () => [],
+      },
+      sessions: {
+        list: async () => {
+          bump('sessions.list')
+          return sessions
+        },
+        status: async (id: string) => {
+          bump('sessions.status')
+          statusIds.push(id)
+          return { activeRunId: id.includes('running') ? 'run-1' : null }
+        },
+        activity: async () => [],
+      },
+      events: {
+        list: async () => [],
+      },
+    } as unknown as VelaRuntime
+
+    // 1. listDesktopProjects calls projects.list once (reuses LarkContext projectsById).
+    const projects = await listDesktopProjects(rt)
+    expect(projects.length).toBe(2)
+    expect(calls['projects.list']).toBe(1)
+
+    // 2. listDesktopSessions batches worktrees.list once and skips sessions.status for idle/stopped.
+    for (const k of Object.keys(calls)) delete calls[k]
+    statusIds.length = 0
+    const local = await listDesktopSessions(rt, 'local')
+    expect(local.length).toBe(4)
+    expect(calls['worktrees.list']).toBe(1)
+    expect(calls['worktrees.get']).toBeUndefined()
+    expect(statusIds.sort()).toEqual(['running-proj', 'waiting-proj'])
+
+    // 3. fetchDesktopTraySnapshot shares one LarkContext & settings.get across local + lark.
+    for (const k of Object.keys(calls)) delete calls[k]
+    const tray = await fetchDesktopTraySnapshot(rt)
+    expect(tray.larkConnected).toBe(true)
+    expect(calls['settings.get']).toBe(1)
+    expect(calls['bindings.list']).toBe(1)
+    expect(calls['projects.list']).toBe(1)
   })
 })

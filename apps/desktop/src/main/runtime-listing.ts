@@ -4,6 +4,7 @@ import type {
   SessionRecord,
   ThinkingLevel,
   VelaRuntime,
+  WorktreeRecord,
 } from '@glows777/vela'
 import type {
   LocalProject,
@@ -46,10 +47,29 @@ export type LarkContext = Awaited<ReturnType<typeof getLarkContext>>
 export async function standaloneWorkspace(
   rt: VelaRuntime,
   record: SessionRecord,
+  worktreesById?: ReadonlyMap<string, WorktreeRecord>,
 ) {
   if (record.projectId || !record.worktreeId) return undefined
-  const tree = await rt.worktrees.get(record.worktreeId)
+  const tree = worktreesById
+    ? worktreesById.get(record.worktreeId)
+    : await rt.worktrees.get(record.worktreeId)
   return tree?.workspaceCwd ?? tree?.repoRoot
+}
+
+async function loadStandaloneWorktrees(
+  rt: VelaRuntime,
+  records: readonly SessionRecord[],
+): Promise<ReadonlyMap<string, WorktreeRecord> | undefined> {
+  if (
+    typeof rt.worktrees?.list !== 'function' ||
+    !records.some((r) => !r.projectId && Boolean(r.worktreeId))
+  ) {
+    return undefined
+  }
+  const trees = await rt.worktrees
+    .list({ includeArchived: true })
+    .catch(() => undefined)
+  return trees ? new Map(trees.map((t) => [t.id, t])) : undefined
 }
 
 export async function firstTitles(rt: VelaRuntime, records: SessionRecord[]) {
@@ -276,6 +296,7 @@ export async function buildDesktopSession(
   eventSeq?: number,
   pinnedWorkspaces: readonly string[] = [],
   titles?: ReadonlyMap<string, string>,
+  worktreesById?: ReadonlyMap<string, WorktreeRecord>,
 ) {
   const record =
     typeof recordOrId === 'string'
@@ -283,7 +304,7 @@ export async function buildDesktopSession(
       : recordOrId
   if (!record) return undefined
   const ctx = context ?? (await getLarkContext(rt))
-  const workspaceCwd = await standaloneWorkspace(rt, record)
+  const workspaceCwd = await standaloneWorkspace(rt, record, worktreesById)
   const ownership = resolveSessionOwnership(
     record,
     ctx.bindings,
@@ -300,7 +321,10 @@ export async function buildDesktopSession(
     record.kind !== 'hub'
   if (record.archived && !isArchivedLocalThread) return undefined
 
-  const status = await rt.sessions.status(record.id).catch(() => undefined)
+  const status =
+    record.state === 'idle' || record.state === 'stopped'
+      ? undefined
+      : await rt.sessions.status(record.id).catch(() => undefined)
   let fallbackTask: string | undefined
   if (ownership.chatKind === 'quick')
     fallbackTask = await standaloneTitle(rt, record, titles)
@@ -385,10 +409,15 @@ export async function listDesktopSessions(
   chatId?: string,
   pinnedWorkspaces: readonly string[] = [],
   throughSeq?: number,
+  sharedCtx?: LarkContext,
+  larkAlreadyEnabled?: boolean,
 ): Promise<Session[]> {
-  const ctx = await getLarkContext(rt)
   if (channel === 'lark') {
-    if (!(await isLarkEnabled(rt))) return []
+    const [ctx, enabled] = await Promise.all([
+      sharedCtx ? Promise.resolve(sharedCtx) : getLarkContext(rt),
+      larkAlreadyEnabled ? Promise.resolve(true) : isLarkEnabled(rt),
+    ])
+    if (!enabled) return []
     const all = await rt.sessions.list({ includeArchived: false })
     const matching = all.filter((record) => {
       const ownership = resolveSessionOwnership(
@@ -402,9 +431,18 @@ export async function listDesktopSessions(
         (!chatId || ownership.chatId === chatId)
       )
     })
+    const worktreesById = await loadStandaloneWorktrees(rt, matching)
     const built = await Promise.all(
       matching.map((record) =>
-        buildDesktopSession(record, ctx, rt, throughSeq),
+        buildDesktopSession(
+          record,
+          ctx,
+          rt,
+          throughSeq,
+          [],
+          undefined,
+          worktreesById,
+        ),
       ),
     )
     return built
@@ -418,7 +456,10 @@ export async function listDesktopSessions(
       .map((entry) => entry.session)
   }
   if (channel === 'local') {
-    const all = await rt.sessions.list({ includeArchived: true })
+    const [ctx, all] = await Promise.all([
+      sharedCtx ? Promise.resolve(sharedCtx) : getLarkContext(rt),
+      rt.sessions.list({ includeArchived: true }),
+    ])
     const matching = all.filter((record) => {
       const ownership = resolveSessionOwnership(
         record,
@@ -433,7 +474,10 @@ export async function listDesktopSessions(
         ? ownership.chatKind === 'quick'
         : ownership.chatId === chatId
     })
-    const titles = await firstTitles(rt, matching)
+    const [titles, worktreesById] = await Promise.all([
+      firstTitles(rt, matching),
+      loadStandaloneWorktrees(rt, matching),
+    ])
     const built = await Promise.all(
       matching.map((record) =>
         buildDesktopSession(
@@ -443,6 +487,7 @@ export async function listDesktopSessions(
           throughSeq,
           pinnedWorkspaces,
           titles,
+          worktreesById,
         ),
       ),
     )
@@ -462,17 +507,19 @@ export async function listDesktopSessions(
 import { projectEngines } from './engine-selection.ts'
 
 export async function listDesktopProjects(rt: VelaRuntime): Promise<Project[]> {
-  const ctx = await getLarkContext(rt)
-  const allProjects = await rt.projects.list({ includeArchived: false })
+  const [ctx, larkEnabled] = await Promise.all([
+    getLarkContext(rt),
+    isLarkEnabled(rt),
+  ])
   const localProjects: LocalProject[] = []
-  for (const p of allProjects) {
+  for (const p of ctx.projectsById.values()) {
+    if (p.archived) continue
     if (ctx.larkProjectIds.has(p.id)) continue
     if (p.config?.cliImplicit === true) continue
     const local = toLocalProject(p)
     if (local.cwd) localProjects.push(local)
   }
 
-  const larkEnabled = await isLarkEnabled(rt)
   const larkProjects: Project[] = []
   if (larkEnabled) {
     const adapterChats = await rt.channels.chats('lark').catch(() => [])
@@ -506,12 +553,22 @@ export async function fetchDesktopTraySnapshot(
   pinnedWorkspaces: readonly string[] = [],
   throughSeq?: number,
 ): Promise<TraySnapshot> {
-  const settings = await rt.settings.get()
+  const [settings, ctx] = await Promise.all([
+    rt.settings.get(),
+    getLarkContext(rt),
+  ])
   const larkEnabled = settings.lark.enabled
   const [localSessions, larkSessions, statuses] = await Promise.all([
-    listDesktopSessions(rt, 'local', undefined, pinnedWorkspaces, throughSeq),
+    listDesktopSessions(
+      rt,
+      'local',
+      undefined,
+      pinnedWorkspaces,
+      throughSeq,
+      ctx,
+    ),
     larkEnabled
-      ? listDesktopSessions(rt, 'lark', undefined, [], throughSeq)
+      ? listDesktopSessions(rt, 'lark', undefined, [], throughSeq, ctx, true)
       : Promise.resolve([]),
     larkEnabled ? rt.channels.list() : Promise.resolve([]),
   ])

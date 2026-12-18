@@ -10,6 +10,7 @@ import {
   extractTextContent,
   formatHcText,
   isOneMillionModel,
+  parseIndexedLineRecord,
   readNonNegativeNumber,
   readPositiveNumber,
   readTimestamp,
@@ -153,15 +154,7 @@ export function parseClaudeTranscript(
 ): EngineParseResult {
   const parsed: ParsedEntry[] = []
   for (const line of lines) {
-    const trimmed = line.text.trim()
-    if (!trimmed) continue
-    let value: unknown
-    try {
-      value = JSON.parse(trimmed)
-    } catch {
-      continue
-    }
-    const raw = asRecord(value)
+    const raw = parseIndexedLineRecord(line)
     if (!raw || raw.isSidechain === true) continue
     const type = typeof raw.type === 'string' ? raw.type : ''
     parsed.push({

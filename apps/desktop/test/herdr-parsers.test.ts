@@ -1279,4 +1279,65 @@ describe('contextUsage extraction and preservation', () => {
     })
     expect(sigB).not.toBe(sigA)
   })
+
+  test('tail reader memoizes no-op tails, resets on same-length overlap rewrite, and opens <=100 lines in 1 RPC', async () => {
+    const home = '/home/test'
+    const claudePath = '.claude/projects/-repo/perf.jsonl'
+    const mkUser = (n: number) =>
+      JSON.stringify({
+        type: 'user',
+        message: { role: 'user', content: `msg-${n}` },
+      })
+    const files: Record<string, string> = {
+      [claudePath]: `${Array.from({ length: 60 }, (_, i) => mkUser(i + 1)).join('\n')}\n`,
+    }
+    const readCalls: Array<{ offset: number; limit: number }> = []
+    const baseIo = makeMemoryIO(files, home)
+    const io: TranscriptIO = {
+      ...baseIo,
+      isLocal: () => false,
+      async readLines(req) {
+        readCalls.push({ offset: req.offset, limit: req.limit })
+        return baseIo.readLines(req)
+      },
+    }
+    const binding: FileSessionBinding = {
+      kind: 'file',
+      engine: 'claude',
+      sessionId: 'perf',
+      path: claudePath,
+      source: 'label',
+    }
+
+    const reader = createTranscriptTailReader({ binding, on: 'remote', io })
+    const opened = await reader.open()
+    expect(readCalls).toHaveLength(1)
+    expect(opened.messages).toHaveLength(60)
+    expect(opened.hasEarlier).toBe(false)
+
+    // No-op tail returns exact cached snapshot reference with zero re-parse.
+    const noop = await reader.tail()
+    expect(noop).toBe(opened)
+
+    // Rotating/rewriting file in place with the SAME line count changes overlap line -> resets via open().
+    files[claudePath] =
+      `${Array.from({ length: 60 }, (_, i) => mkUser(1000 + i + 1)).join('\n')}\n`
+    const rotated = await reader.tail()
+    expect(rotated).not.toBe(opened)
+    expect(rotated.messages[0]?.text).toBe('msg-1001')
+    expect(rotated.messages[59]?.text).toBe('msg-1060')
+
+    // 140-line file reuses probe lines 1..100 and fetches only 101..140 in the second RPC.
+    readCalls.length = 0
+    files[claudePath] =
+      `${Array.from({ length: 140 }, (_, i) => mkUser(i + 1)).join('\n')}\n`
+    const reopened = await reader.open()
+    expect(reopened.messages).toHaveLength(140)
+    expect(reopened.messages[0]?.text).toBe('msg-1')
+    expect(reopened.messages[139]?.text).toBe('msg-140')
+    expect(readCalls).toEqual([
+      { offset: 1, limit: 100 },
+      { offset: 101, limit: 100 },
+    ])
+  })
 })
