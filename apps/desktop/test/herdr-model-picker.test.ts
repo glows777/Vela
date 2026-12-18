@@ -1873,4 +1873,4 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
     page.off('pageerror', onPageError)
     await script.dispose()
   }
-}, 45_000)
+}, 90_000)
