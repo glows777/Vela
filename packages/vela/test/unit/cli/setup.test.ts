@@ -9,7 +9,9 @@ import {
   parseArgs,
   RetiredCommandError,
   resolveTrust,
+  SESSIONS_HELP,
   selectTools,
+  USAGE,
 } from '../../../src/cli/setup.ts'
 import { BUILTIN_NATIVE_EXTENSIONS } from '../../../src/driver/builtin-profile.ts'
 import { loadConfig } from '../../../src/load-config.ts'
@@ -435,4 +437,226 @@ test('--list-models prints the configured models sorted, with a fuzzy search (li
     'No models available: sign in with /login',
   )
   expect(formatModelList([])).toContain('DEEPSEEK_API_KEY')
+})
+
+test('-- terminates option parsing so prompts starting with - work without relaxing conflict checks', () => {
+  expect(parseArgs(['--', '-foo', '--bar'])).toMatchObject({
+    messages: ['-foo', '--bar'],
+  })
+  expect(parseArgs(['-p', '--', '--help', '-x'])).toMatchObject({
+    print: true,
+    messages: ['--help', '-x'],
+  })
+  expect(parseArgs(['-p', '--', '--help']).help).toBeUndefined()
+  expect(parseArgs(['--', 'sessions', 'list'])).toMatchObject({
+    messages: ['sessions', 'list'],
+  })
+  expect(parseArgs(['--', 'sessions', 'list']).sessions).toBeUndefined()
+  expect(() => parseArgs(['-c', '--session', 'x', '--', '-foo'])).toThrow(
+    'Use only one of -c, -r, --session and --fork',
+  )
+  expect(() => parseArgs(['daemon', 'status', '--', 'hi'])).toThrow(
+    'vela daemon does not accept positional prompts',
+  )
+})
+
+test('parseArgs parses vela sessions list|read|delete and rejects invalid inputs', () => {
+  expect(USAGE).toContain('vela sessions <list | read | delete>')
+  expect(HELP).toContain('sessions <list|read|delete>')
+  expect(HELP).toContain('--                            Stop parsing options')
+  expect(SESSIONS_HELP).toContain('vela sessions list')
+  expect(SESSIONS_HELP).toContain('vela sessions read')
+  expect(SESSIONS_HELP).toContain('vela sessions delete')
+
+  // Help forms
+  for (const argv of [
+    ['sessions', '--help'],
+    ['sessions', '-h'],
+    ['sessions', 'list', '--help'],
+    ['sessions', 'read', '-h'],
+    ['sessions', 'delete', '--help'],
+  ]) {
+    expect(parseArgs(argv)).toMatchObject({ sessionsHelp: true })
+  }
+  expect(
+    parseArgs(['--agent-dir', '/tmp/custom', 'sessions', '--help']),
+  ).toMatchObject({
+    agentDir: '/tmp/custom',
+    sessionsHelp: true,
+  })
+
+  // list
+  expect(parseArgs(['sessions', 'list'])).toMatchObject({
+    sessions: { action: 'list', limit: 20, json: false },
+  })
+  expect(
+    parseArgs([
+      '--agent-dir',
+      '/tmp/custom',
+      'sessions',
+      'list',
+      '--cwd',
+      '/work/repo',
+      '--limit',
+      '50',
+      '--json',
+    ]),
+  ).toMatchObject({
+    agentDir: '/tmp/custom',
+    sessions: {
+      action: 'list',
+      cwd: '/work/repo',
+      limit: 50,
+      json: true,
+    },
+  })
+  expect(
+    parseArgs(['sessions', 'list', '--agent-dir', '/tmp/after']),
+  ).toMatchObject({
+    agentDir: '/tmp/after',
+    sessions: { action: 'list', limit: 20, json: false },
+  })
+  expect(() => parseArgs(['sessions', 'list', '--limit', '0'])).toThrow(
+    '--limit must be an integer between 1 and 50',
+  )
+  expect(() => parseArgs(['sessions', 'list', '--limit', '51'])).toThrow(
+    '--limit must be an integer between 1 and 50',
+  )
+  expect(() => parseArgs(['sessions', 'list', '--limit', '10abc'])).toThrow(
+    '--limit must be an integer between 1 and 50',
+  )
+  expect(() => parseArgs(['sessions', 'list', '--cwd', '   '])).toThrow(
+    '--cwd requires a value',
+  )
+  expect(() => parseArgs(['sessions', 'list', 'extra'])).toThrow(
+    'vela sessions list does not accept positional arguments',
+  )
+  expect(() => parseArgs(['sessions', 'list', '--wat'])).toThrow(
+    'Unknown sessions list option --wat',
+  )
+
+  // read
+  expect(parseArgs(['sessions', 'read', 'sess_1'])).toMatchObject({
+    sessions: {
+      action: 'read',
+      sessionId: 'sess_1',
+      recent: true,
+      limit: 80,
+      json: false,
+    },
+  })
+  expect(
+    parseArgs([
+      'sessions',
+      'read',
+      'sess_1',
+      '--before',
+      '42',
+      '--limit',
+      '500',
+      '--json',
+    ]),
+  ).toMatchObject({
+    sessions: {
+      action: 'read',
+      sessionId: 'sess_1',
+      before: '42',
+      recent: false,
+      limit: 500,
+      json: true,
+    },
+  })
+  expect(
+    parseArgs(['sessions', 'read', 'sess_1', '--before', '0']),
+  ).toMatchObject({
+    sessions: {
+      action: 'read',
+      sessionId: 'sess_1',
+      before: '0',
+      recent: false,
+    },
+  })
+  expect(
+    parseArgs(['sessions', 'read', '--recent', '--json', 'sess_1']),
+  ).toMatchObject({
+    sessions: {
+      action: 'read',
+      sessionId: 'sess_1',
+      recent: true,
+      json: true,
+    },
+  })
+  expect(() =>
+    parseArgs(['sessions', 'read', 'sess_1', '--recent', '--before', '10']),
+  ).toThrow('Use only one of --recent and --before')
+  expect(() => parseArgs(['sessions', 'read'])).toThrow(
+    'vela sessions read requires a <sessionId>',
+  )
+  expect(() => parseArgs(['sessions', 'read', '.bad'])).toThrow(
+    'Invalid session id ".bad"',
+  )
+  expect(() =>
+    parseArgs(['sessions', 'read', 'sess_1', '--before', '-1']),
+  ).toThrow('Invalid --before cursor "-1"')
+  expect(() =>
+    parseArgs(['sessions', 'read', 'sess_1', '--before', '12x']),
+  ).toThrow('Invalid --before cursor "12x"')
+  expect(() =>
+    parseArgs(['sessions', 'read', 'sess_1', '--limit', '501']),
+  ).toThrow('--limit must be an integer between 1 and 500')
+  expect(() => parseArgs(['sessions', 'read', 'a', 'b'])).toThrow(
+    'vela sessions read takes a single session id',
+  )
+
+  // delete
+  expect(parseArgs(['sessions', 'delete', 'child_1'])).toMatchObject({
+    sessions: {
+      action: 'delete',
+      sessionId: 'child_1',
+      json: false,
+    },
+  })
+  expect(
+    parseArgs([
+      'sessions',
+      'delete',
+      'child_1',
+      '--parent',
+      'parent_1',
+      '--json',
+    ]),
+  ).toMatchObject({
+    sessions: {
+      action: 'delete',
+      sessionId: 'child_1',
+      parentId: 'parent_1',
+      json: true,
+    },
+  })
+  expect(() => parseArgs(['sessions', 'delete'])).toThrow(
+    'vela sessions delete requires a <sessionId>',
+  )
+  expect(() => parseArgs(['sessions', 'delete', '../bad'])).toThrow(
+    'Invalid session id "../bad"',
+  )
+  expect(() =>
+    parseArgs(['sessions', 'delete', 'child_1', '--parent', '.bad']),
+  ).toThrow('Invalid session id ".bad"')
+  expect(() => parseArgs(['sessions', 'delete', 'a', 'b'])).toThrow(
+    'vela sessions delete takes a single session id',
+  )
+
+  // subcommand dispatch boundaries
+  expect(() => parseArgs(['sessions'])).toThrow('Missing sessions subcommand')
+  expect(() => parseArgs(['sessions', 'wat'])).toThrow(
+    'Unknown sessions subcommand "wat"',
+  )
+  expect(parseArgs(['-p', 'sessions'])).toMatchObject({
+    print: true,
+    messages: ['sessions'],
+  })
+  expect(parseArgs(['-p', 'sessions']).sessions).toBeUndefined()
+  expect(parseArgs(['hi', 'sessions'])).toMatchObject({
+    messages: ['hi', 'sessions'],
+  })
 })

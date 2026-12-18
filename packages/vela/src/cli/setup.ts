@@ -11,6 +11,28 @@ export { selectTools }
 
 type DaemonSubcommand = 'start' | 'stop' | 'status' | 'run' | 'transfer'
 
+export type SessionsCommand =
+  | {
+      action: 'list'
+      cwd?: string
+      limit: number
+      json: boolean
+    }
+  | {
+      action: 'read'
+      sessionId: string
+      before?: string
+      recent: boolean
+      limit: number
+      json: boolean
+    }
+  | {
+      action: 'delete'
+      sessionId: string
+      parentId?: string
+      json: boolean
+    }
+
 export class RetiredCommandError extends Error {
   readonly exitCode = 2
   constructor(message: string) {
@@ -24,6 +46,8 @@ export interface CliArgs {
   agentDir?: string
   daemon?: DaemonSubcommand
   daemonHelp?: boolean
+  sessions?: SessionsCommand
+  sessionsHelp?: boolean
   setup?: boolean
   setupTarget?: 'lark' | 'github'
   setupRepositories?: string[]
@@ -77,7 +101,27 @@ export interface CliArgs {
 }
 
 export const USAGE =
-  'Usage: vela [prompt...] [-p | --mode text|json] [-c | -r | --session <id> | --fork <id>] [--export <id> [output]] [--agent-dir <dir>] [-e <extension>]... [--no-extensions] [--no-session] [--approve | --no-approve] [--model provider/id] [--thinking <level>] [--system-prompt <text|file>]... [--append-system-prompt <text|file>]... [--no-context-files] [-t <tools>] [-nt] [-xt <tools>] [--list-models [search]] [-h | --help] [-v | --version]\n       vela daemon [start | stop | status | run | transfer --confirm]\n       vela update [--check]\n       vela setup [lark]\n       vela setup github owner/repo [owner/repo...] --url https://origin'
+  'Usage: vela [prompt...] [-p | --mode text|json] [-c | -r | --session <id> | --fork <id>] [--export <id> [output]] [--agent-dir <dir>] [-e <extension>]... [--no-extensions] [--no-session] [--approve | --no-approve] [--model provider/id] [--thinking <level>] [--system-prompt <text|file>]... [--append-system-prompt <text|file>]... [--no-context-files] [-t <tools>] [-nt] [-xt <tools>] [--list-models [search]] [-h | --help] [-v | --version] [-- prompt...]\n       vela sessions <list | read | delete> [options]\n       vela daemon [start | stop | status | run | transfer --confirm]\n       vela update [--check]\n       vela setup [lark]\n       vela setup github owner/repo [owner/repo...] --url https://origin'
+
+export const SESSIONS_HELP = `vela sessions - inspect and manage standalone local Vela sessions
+
+Usage:
+  vela sessions list [--cwd <dir>] [--limit <n>] [--json]
+  vela sessions read <sessionId> [--recent | --before <seq>] [--limit <n>] [--json]
+  vela sessions delete <sessionId> [--parent <parentId>] [--json]
+
+Options:
+  --cwd <dir>         Filter listed sessions by working directory
+  --limit <n>         Max results (list: 1-50, default 20; read: 1-500, default 80)
+  --recent            Read the latest messages (default for read)
+  --before <seq>      Read messages strictly before this sequence cursor
+  --parent <parentId> Delete only if the session is a child of <parentId>
+  --agent-dir <dir>   Override VELA_DIR (owner data directory)
+  --json              Write machine-readable JSON to stdout
+  -h, --help          Show this help
+
+Only standalone local Vela sessions without channel bindings are accessible.
+`
 
 export const DAEMON_HELP = `vela daemon - manage the local single-writer Vela background daemon
 
@@ -93,7 +137,8 @@ Usage:
 export const HELP = `vela - terminal agent with pi-style extensions
 
 Usage:
-  vela [options] [prompt...]
+  vela [options] [--] [prompt...]
+  vela sessions <list | read | delete> [options]
   vela update [--check]          Review this installation or only check for updates
   vela daemon [start | stop | status | run | transfer --confirm]
   vela setup [lark]
@@ -112,6 +157,7 @@ GitHub setup:
 
 Modes:
   (default)                     Interactive TUI when stdin and stdout are a terminal
+  sessions <list|read|delete>   Inspect or delete standalone local Vela sessions
   daemon [start|stop|status]    Manage the local single-writer background daemon
   setup                         Configure a model provider interactively
   -p, --print                   Run the prompts and exit; stdout gets only the last answer
@@ -145,6 +191,7 @@ Options:
   -ne, --no-extensions          Skip built-in and discovered extensions (-e still loads)
   --approve                     Trust project config, extensions, skills and prompts for this run (not saved)
   --no-approve                  Ignore project config, extensions, skills and prompts for this run (not saved)
+  --                            Stop parsing options; treat remaining arguments as prompts
   -h, --help                    Show this help
   -v, --version                 Show the version number
 
@@ -219,6 +266,129 @@ function assertCliSessionId(id: string): void {
   }
 }
 
+function parseBoundedInt(
+  flag: string,
+  raw: string,
+  min: number,
+  max: number,
+): number {
+  if (!/^\d+$/.test(raw)) {
+    throw new Error(`${flag} must be an integer between ${min} and ${max}`)
+  }
+  const value = Number(raw)
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new Error(`${flag} must be an integer between ${min} and ${max}`)
+  }
+  return value
+}
+
+function parseNonNegativeSeq(flag: string, raw: string): string {
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+    throw new Error(
+      `Invalid ${flag} cursor "${raw}": expected a non-negative integer`,
+    )
+  }
+  return raw
+}
+
+function parseSessionsArgs(rest: string[], args: CliArgs): void {
+  const sub = rest[0]
+  if (!sub) {
+    throw new Error(
+      'Missing sessions subcommand: expected list, read, or delete',
+    )
+  }
+  if (sub === '-h' || sub === '--help') {
+    args.sessionsHelp = true
+    return
+  }
+  if (sub !== 'list' && sub !== 'read' && sub !== 'delete') {
+    throw new Error(
+      `Unknown sessions subcommand "${sub}": expected list, read, or delete`,
+    )
+  }
+  const takeValue = (flag: string, index: number): string => {
+    const next = rest[index]
+    if (next === undefined) throw new Error(`${flag} requires a value`)
+    return next
+  }
+  let cwd: string | undefined
+  let sessionId: string | undefined
+  let parentId: string | undefined
+  let before: string | undefined
+  let explicitRecent = false
+  let limit = sub === 'list' ? 20 : 80
+  let json = false
+  for (let i = 1; i < rest.length; i++) {
+    const arg = rest[i]!
+    if (arg === '-h' || arg === '--help') {
+      args.sessionsHelp = true
+      return
+    }
+    if (arg === '--agent-dir') args.agentDir = takeValue(arg, ++i)
+    else if (arg === '--json') json = true
+    else if (sub === 'list' && arg === '--cwd') {
+      const dir = takeValue(arg, ++i)
+      if (!dir.trim()) throw new Error('--cwd requires a value')
+      cwd = dir
+    } else if (sub === 'list' && arg === '--limit') {
+      limit = parseBoundedInt('--limit', takeValue(arg, ++i), 1, 50)
+    } else if (sub === 'read' && arg === '--recent') {
+      explicitRecent = true
+    } else if (sub === 'read' && arg === '--before') {
+      before = parseNonNegativeSeq('--before', takeValue(arg, ++i))
+    } else if (sub === 'read' && arg === '--limit') {
+      limit = parseBoundedInt('--limit', takeValue(arg, ++i), 1, 500)
+    } else if (sub === 'delete' && arg === '--parent') {
+      parentId = takeValue(arg, ++i)
+      assertCliSessionId(parentId)
+    } else if (arg.startsWith('-')) {
+      throw new Error(`Unknown sessions ${sub} option ${arg}`)
+    } else if (sub === 'list') {
+      throw new Error(
+        `vela sessions list does not accept positional arguments: ${arg}`,
+      )
+    } else {
+      if (sessionId !== undefined)
+        throw new Error(
+          `vela sessions ${sub} takes a single session id, got extra argument "${arg}"`,
+        )
+      assertCliSessionId(arg)
+      sessionId = arg
+    }
+  }
+  if (sub === 'list') {
+    args.sessions = {
+      action: 'list',
+      ...(cwd !== undefined ? { cwd } : {}),
+      limit,
+      json,
+    }
+    return
+  }
+  if (sub === 'read') {
+    if (explicitRecent && before !== undefined) {
+      throw new Error('Use only one of --recent and --before')
+    }
+    if (!sessionId) throw new Error('vela sessions read requires a <sessionId>')
+    args.sessions = {
+      action: 'read',
+      sessionId,
+      ...(before !== undefined ? { before, recent: false } : { recent: true }),
+      limit,
+      json,
+    }
+    return
+  }
+  if (!sessionId) throw new Error('vela sessions delete requires a <sessionId>')
+  args.sessions = {
+    action: 'delete',
+    sessionId,
+    ...(parentId !== undefined ? { parentId } : {}),
+    json,
+  }
+}
+
 function toolList(value: string): string[] {
   return value
     .split(',')
@@ -252,6 +422,17 @@ export function parseArgs(argv: string[]): CliArgs {
     throw new RetiredCommandError(
       '`vela serve` was retired in v0.9: use `vela daemon start` (or `vela daemon status|stop`) and `connectRuntime()` instead.',
     )
+  }
+  const sessionsStart =
+    argv[0] === 'sessions'
+      ? 0
+      : argv[0] === '--agent-dir' && argv[2] === 'sessions'
+        ? 2
+        : -1
+  if (sessionsStart !== -1) {
+    if (sessionsStart === 2) args.agentDir = argv[1]
+    parseSessionsArgs(argv.slice(sessionsStart + 1), args)
+    return args
   }
   if (argv[0] === 'setup' && argv[1] === 'github') {
     args.setup = true
@@ -381,6 +562,9 @@ export function parseArgs(argv: string[]): CliArgs {
           `--thinking must be one of ${THINKING_LEVELS.join(' / ')}`,
         )
       args.thinking = level as ThinkingLevel
+    } else if (arg === '--') {
+      args.messages.push(...argv.slice(i + 1))
+      break
     } else if (arg.startsWith('-') && arg !== '-')
       throw new Error(`Unknown option ${arg}`)
     else args.messages.push(arg)

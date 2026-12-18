@@ -71,7 +71,7 @@ export function createDaemonHandlers(deps: {
   return {
     'daemon.hello': () => hello,
     'cli.checkSession': (p) => cliSessions(runtime).check(p.id, p.allowMissing),
-    'cli.listSessions': (p) => cliSessions(runtime).list(p.cwd),
+    'cli.listSessions': (p) => cliSessions(runtime).list(p?.cwd),
     'cli.prompt': (p) => cliSessions(runtime).prompt(p.id, p.input),
     'cli.recovery': (p) => readCliRecovery(runtime, p.sessionId, p.keys),
     'desktop.mainPreflight': (p) =>

@@ -4,6 +4,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+### Added
+
+- Add `vela sessions list`, `vela sessions read`, and `vela sessions delete` CLI subcommands (with `--json`, `--cwd`, `--recent`/`--before` pagination, and `--parent` deletion guards) for standalone local Vela sessions over daemon IPC, plus `--` option termination for prompts starting with `-`.
+
 ### Fixed
 
 - Redact entire single- or double-quoted multi-word credential values after `:` or `=` (including `x-api-key`, `x-auth-token`, `x-goog-api-key`, and secret/token/password keys) in external driver errors while keeping unquoted allowlisted status words such as `token: expired` readable. [#974](https://github.com/glows777/Vela/issues/974)

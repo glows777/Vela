@@ -45,6 +45,7 @@ import {
   parseArgs,
   RetiredCommandError,
   resolveTrust,
+  SESSIONS_HELP,
   USAGE,
 } from './setup.ts'
 
@@ -95,6 +96,10 @@ if (args.help || args.version) {
 }
 if (args.daemonHelp) {
   process.stdout.write(DAEMON_HELP)
+  process.exit(0)
+}
+if (args.sessionsHelp) {
+  process.stdout.write(SESSIONS_HELP)
   process.exit(0)
 }
 
@@ -220,6 +225,24 @@ if (args.setupTarget === 'github') {
       url: args.setupUrl,
       interactive,
       input,
+    }),
+  )
+}
+
+if (args.sessions) {
+  if (args.sessions.json) redirectConsoleToStderr()
+  const { runSessionsCommand } = await import('./sessions-command.ts')
+  const logger = createConsoleLogger({
+    debug: env.VELA_DEBUG === '1',
+    stderr: true,
+  })
+  process.exit(
+    await runSessionsCommand({
+      command: args.sessions,
+      agentDir,
+      cwd,
+      hostEnv: env,
+      logger,
     }),
   )
 }

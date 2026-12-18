@@ -7,7 +7,7 @@ export const cliAdmission = Symbol('cliAdmission')
 
 interface CliSessions {
   check(id: string, allowMissing?: boolean): Promise<boolean>
-  list(cwd: string): Promise<RuntimeSummary[]>
+  list(cwd?: string): Promise<RuntimeSummary[]>
   prompt: VelaRuntime['prompt']
 }
 
@@ -51,7 +51,7 @@ export function registerCliSessions(runtime: VelaRuntime, db: VelaDatabase) {
     async list(cwd) {
       const summaries = await runtime.sessions.listSummaries({
         projectId: null,
-        cwd,
+        ...(cwd !== undefined ? { cwd } : {}),
         excludeChannels: true,
       })
       return summaries.filter((s) => eligible(s.id))

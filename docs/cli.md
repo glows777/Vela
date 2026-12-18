@@ -6,14 +6,15 @@ This page documents the `vela` command: its options, run modes, the interactive 
 vela [prompt...] [-p | --mode text|json] [-c | -r | --session <id> | --fork <id>]
      [-e <extension>]... [--no-extensions] [--no-session]
      [--approve | --no-approve] [--model provider/id] [--thinking <level>]
-     [--agent-dir <dir>] [-h | --help] [-v | --version]
+     [--agent-dir <dir>] [-h | --help] [-v | --version] [-- prompt...]
+vela sessions <list | read | delete> [options]
 vela daemon [start | stop | status | run | transfer --confirm]
 vela update [--check]
 vela setup [lark]
 vela setup github [owner/repo...] [--url https://public-origin]
 ```
 
-An unknown option or a bad value prints the usage line and exits with code 2. Retired commands (`vela serve` and `--mode rpc`) also exit with code 2 and point to `vela daemon` and `connectRuntime()`. There is no `--` separator: every argument that starts with `-` (except a lone `-`) is read as an option. To send a prompt that starts with `-`, pipe it through stdin.
+An unknown option or a bad value prints the usage line and exits with code 2. Retired commands (`vela serve` and `--mode rpc`) also exit with code 2 and point to `vela daemon` and `connectRuntime()`. Use `--` to stop option parsing and treat every remaining argument as a prompt (for example, a prompt starting with `-`).
 
 ## Run the CLI from Desktop
 
@@ -31,6 +32,7 @@ Choose **Remove launcher** before moving or deleting the app. Reinstalling the a
 
 | Option | Description |
 |---|---|
+| `sessions <list\|read\|delete> [options]` | List, read, or delete standalone local Vela sessions over the daemon IPC socket. See [Managing sessions from the CLI](#managing-sessions-from-the-cli). |
 | `daemon [start\|stop\|status\|run\|transfer --confirm]` | Manage the resident single-writer local daemon (`<VELA_DIR>/vela-ipc.sock`). Default subcommand is `status`. See [daemon](#daemon). |
 | `update [--check]` | Check the invoked installation or review an update. See [Updating Vela](#updating-vela). |
 | `prompt...` | Outside management commands, every argument that is not an option is a prompt. Several prompts are sent one after another. |
@@ -58,6 +60,7 @@ Choose **Remove launcher** before moving or deleting the app. Reinstalling the a
 | `--list-models [search]` | Print the models listed in `config.json` (`providers`) and by extension providers (provider, model, context window, thinking support), optionally fuzzy-filtered, then exit. If an extension failed to load, the models that did load are still listed, but the exit code is 1. |
 | `--approve` | Trust this project's `.vela/config.json`, `.vela/extensions/`, `.vela/prompts/`, `.vela/SYSTEM.md`, `.vela/APPEND_SYSTEM.md` and project skills (`.vela/skills/`, `.agents/skills/`, `.skills/`) for this run, without saving the decision. |
 | `--no-approve` | Do not trust them for this run, without saving the decision. |
+| `--` | Stop option parsing; treat every following argument as a prompt (allowing prompts that start with `-`). |
 | `-h`, `--help` | Print the usage, every option, the run modes, examples and environment variables to stdout, then exit with code 0. |
 | `-v`, `--version` | Print the package version to stdout, then exit with code 0. |
 
@@ -180,6 +183,14 @@ vela -c
 ```
 
 A resumed session restores its history, name, thinking level and model (if the model was chosen by name and is still available). `--model`, `--thinking` and `VELA_MODEL` still win over the saved values. See [Sessions](sessions.md).
+
+### Managing sessions from the CLI
+
+`vela sessions` connects to the resident local daemon (it never opens `vela.db` directly) and operates strictly on standalone local Vela sessions without channel bindings. Project, channel and external agent sessions are never listed, read or deleted. Pass `--json` for single-line machine-readable JSON on stdout (diagnostics go to stderr).
+
+- `vela sessions list [--cwd <dir>] [--limit <n>] [--json]`: list saved standalone sessions, optionally filtered by working directory (`--limit` defaults to `20`, range `1`–`50`).
+- `vela sessions read <sessionId> [--recent | --before <seq>] [--limit <n>] [--json]`: read active-branch messages and session metadata (`--recent` by default, `--limit` defaults to `80`, range `1`–`500`; `--recent` and `--before` are mutually exclusive). Exits `1` if the session does not exist or is ineligible.
+- `vela sessions delete <sessionId> [--parent <parentId>] [--json]`: delete a standalone session. Missing sessions succeed idempotently (exit `0`). Passing `--parent <parentId>` refuses to delete the parent itself or any session whose `parentSessionId` does not match `<parentId>` (exit `1`).
 
 ## Interactive mode
 
