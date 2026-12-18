@@ -451,7 +451,38 @@ export async function verifyMotionAndResize(
           notifications: true,
           ...patch,
         }),
-        getModelControl: async () => null,
+        getModelControl: async (terminal) =>
+          terminal === 't1'
+            ? {
+                terminal: 't1',
+                via: 'agy',
+                binding: 'file:agy:sess-t1',
+                capabilities: {
+                  model: 'live',
+                  effort: 'live',
+                  mode: 'live',
+                },
+                models: [
+                  {
+                    id: 'claude-sonnet-4-6',
+                    label: 'Claude Sonnet 4.6',
+                    efforts: ['low', 'medium', 'high'],
+                    defaultEffort: 'medium',
+                  },
+                ],
+                efforts: ['low', 'medium', 'high'],
+                defaultEffort: 'medium',
+                modes: [
+                  { id: 'default', label: 'Default' },
+                  { id: 'plan', label: 'Plan' },
+                ],
+                current: {
+                  model: 'claude-sonnet-4-6',
+                  effort: 'medium',
+                  mode: 'default',
+                },
+              }
+            : null,
         applyModelChange: async () => ({
           ok: true,
           mode: 'live',
@@ -939,7 +970,41 @@ export async function verifyMotionAndResize(
       .locator('[data-terminal-address="t30"][data-terminal-status="attached"]')
       .waitFor()
 
-    // `+` New terminal in workspace sits OUTSIDE role="tablist" (always reachable) and guards rapid double-click!
+    // Narrow 800x600 craft check: (1) model/effort/mode toolbar wraps cleanly with readable
+    // Default mode label (no orphan 0px chevron!), and (2) spawning a 4th+ tab in the narrow
+    // 280px drawer auto-scrolls the newly active tab pill inside the tablist bounding box!
+    await page.setViewportSize({ width: 800, height: 600 })
+    await settleFrames(page)
+
+    const narrowToolbarCheck = await page.evaluate(() => {
+      const modelBtn = document.querySelector<HTMLButtonElement>(
+        'button[aria-label="Model"]',
+      )
+      const modeBtn = document.querySelector<HTMLButtonElement>(
+        'button[role="combobox"][aria-label="Mode"]',
+      )
+      const modelSpan = modelBtn?.querySelector<HTMLElement>(
+        ':scope > span:not([data-agent-icon])',
+      )
+      const modeSpan = modeBtn?.querySelector<HTMLElement>('span.truncate')
+      return {
+        modelText: modelSpan?.textContent?.trim() ?? '',
+        modelLabelWidth: Math.round(
+          modelSpan?.getBoundingClientRect().width ?? 0,
+        ),
+        modeText: modeSpan?.textContent?.trim() ?? '',
+        modeLabelWidth: Math.round(
+          modeSpan?.getBoundingClientRect().width ?? 0,
+        ),
+      }
+    })
+    expect(narrowToolbarCheck.modelText).toBe('Claude Sonnet 4.6')
+    expect(narrowToolbarCheck.modelLabelWidth).toBeGreaterThanOrEqual(40)
+    expect(narrowToolbarCheck.modeText).toBe('Default')
+    expect(narrowToolbarCheck.modeLabelWidth).toBeGreaterThanOrEqual(30)
+
+    // `+` New terminal in workspace sits OUTSIDE role="tablist" (always reachable), guards
+    // rapid double-click, and auto-scrolls the newly active tab into view when narrow!
     const newTermBtn = termDrawer.getByRole('button', {
       name: 'New terminal in workspace',
     })
@@ -955,6 +1020,51 @@ export async function verifyMotionAndResize(
     await termDrawer
       .locator('[data-terminal-address="t41"][data-terminal-status="attached"]')
       .waitFor()
+    await settleFrames(page)
+
+    const narrowActiveTabRect = await tablist.evaluate((list) => {
+      const active = list.querySelector<HTMLElement>(
+        '[data-drawer-terminal-tab="t41"]',
+      )
+      const item =
+        active?.closest<HTMLElement>('[data-drawer-tab-item]') ?? active
+      const listRect = list.getBoundingClientRect()
+      const itemRect = item?.getBoundingClientRect()
+      return {
+        selected: active?.getAttribute('aria-selected'),
+        overflows: list.scrollWidth > list.clientWidth,
+        scrollLeft: list.scrollLeft,
+        inView: Boolean(
+          itemRect &&
+            itemRect.left >= listRect.left - 1 &&
+            itemRect.right <= listRect.right + 1,
+        ),
+      }
+    })
+    expect(narrowActiveTabRect.selected).toBe('true')
+    expect(narrowActiveTabRect.overflows).toBe(true)
+    expect(narrowActiveTabRect.scrollLeft).toBeGreaterThan(0)
+    expect(narrowActiveTabRect.inView).toBe(true)
+
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await settleFrames(page)
+
+    const wideToolbarSingleLine = await page.evaluate(() => {
+      const modelRect = document
+        .querySelector('button[aria-label="Model"]')
+        ?.getBoundingClientRect()
+      const modeRect = document
+        .querySelector('button[role="combobox"][aria-label="Mode"]')
+        ?.getBoundingClientRect()
+      return {
+        hasBoth: Boolean(modelRect && modeRect),
+        rowDelta:
+          modelRect && modeRect ? Math.abs(modelRect.top - modeRect.top) : 999,
+      }
+    })
+    expect(wideToolbarSingleLine.hasBoth).toBe(true)
+    expect(wideToolbarSingleLine.rowDelta).toBeLessThanOrEqual(2)
+
     expect(
       await page.evaluate(() => window.__motionResizeTest?.runCalls ?? []),
     ).toEqual([

@@ -458,6 +458,7 @@ export function HerdrDrawerTerminalTabs({
   const spawningRef = useRef(false)
   const spawnSeqRef = useRef(0)
   const closeSeqRef = useRef(0)
+  const tablistRef = useRef<HTMLDivElement>(null)
 
   if (trackedAddress !== terminal.address) {
     setTrackedAddress(terminal.address)
@@ -499,6 +500,20 @@ export function HerdrDrawerTerminalTabs({
   ) {
     tabs.push(pendingSpawn)
   }
+
+  useEffect(() => {
+    void tabs.length
+    const list = tablistRef.current
+    if (!list || !activeAddress) return
+    const activeTab = list.querySelector<HTMLElement>(
+      '[role="tab"][aria-selected="true"]',
+    )
+    const scrollTarget =
+      activeTab?.closest<HTMLElement>('[data-drawer-tab-item]') ?? activeTab
+    if (typeof scrollTarget?.scrollIntoView === 'function') {
+      scrollTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    }
+  }, [activeAddress, tabs.length])
 
   const handleSpawnShell = async () => {
     if (spawningRef.current || spaceContext.connection !== 'connected') return
@@ -550,6 +565,7 @@ export function HerdrDrawerTerminalTabs({
     <div className="flex flex-none flex-col border-b border-b-line bg-paper">
       <div className="flex items-center gap-1.5 h-[32px] px-2.5 min-w-0">
         <div
+          ref={tablistRef}
           className="flex flex-1 items-center gap-1 min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           role="tablist"
           aria-label="Workspace terminals"
@@ -576,6 +592,7 @@ export function HerdrDrawerTerminalTabs({
             return (
               <div
                 key={tab.address}
+                data-drawer-tab-item="true"
                 className={cn(
                   'group/ttab inline-flex flex-none items-center h-[24px] rounded-[var(--vela-radius-sm)] [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)]',
                   selected
