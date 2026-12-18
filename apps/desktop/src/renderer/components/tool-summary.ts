@@ -39,20 +39,34 @@ export function stripShellWrapper(raw: string): string {
   return inner
 }
 
+const TOOL_ARG_KEYS = [
+  'path',
+  'file_path',
+  'Path',
+  'AbsolutePath',
+  'TargetFile',
+  'SearchPath',
+  'DirectoryPath',
+  'command',
+  'CommandLine',
+  'pattern',
+  'Pattern',
+  'query',
+  'Query',
+  'url',
+  'Url',
+  'id',
+] as const
+
 export function extractRawToolArg(name: string, input: unknown): string {
   if (typeof input === 'string') return input.trim().replace(/\s+/g, ' ')
   if (typeof input !== 'object' || input === null) return ''
   const rec = input as Record<string, unknown>
-  const primary =
-    rec.path ??
-    rec.file_path ??
-    rec.command ??
-    rec.pattern ??
-    rec.query ??
-    rec.url ??
-    rec.id
-  if (typeof primary === 'string' && primary.trim()) {
-    return primary.trim().replace(/\s+/g, ' ')
+  for (const key of TOOL_ARG_KEYS) {
+    const value = rec[key]
+    if (typeof value === 'string' && value.trim()) {
+      return value.trim().replace(/\s+/g, ' ')
+    }
   }
   if (name === 'ls' && rec.directory === undefined) return '.'
   return ''
@@ -62,7 +76,11 @@ export function normalizeToolDisplay(tool: MessageToolCall): NormalizedTool {
   const rawArg = extractRawToolArg(tool.name, tool.input)
   const lower = tool.name.toLowerCase()
 
-  if (lower === 'bash' || lower === 'commandexecution') {
+  if (
+    lower === 'bash' ||
+    lower === 'commandexecution' ||
+    lower === 'run_command'
+  ) {
     return {
       kind: 'Shell',
       category: 'command',
@@ -79,7 +97,11 @@ export function normalizeToolDisplay(tool: MessageToolCall): NormalizedTool {
     lower === 'edit' ||
     lower === 'write' ||
     lower === 'filechange' ||
-    lower === 'write_file'
+    lower === 'write_file' ||
+    lower === 'edit_file' ||
+    lower === 'replace_file_content' ||
+    lower === 'multi_replace_file_content' ||
+    lower === 'write_to_file'
   ) {
     return { kind: 'Edit', category: 'edit', arg: rawArg }
   }
@@ -87,7 +109,10 @@ export function normalizeToolDisplay(tool: MessageToolCall): NormalizedTool {
     lower === 'grep' ||
     lower === 'find' ||
     lower === 'ls' ||
-    lower === 'glob'
+    lower === 'glob' ||
+    lower === 'grep_search' ||
+    lower === 'find_by_name' ||
+    lower === 'list_dir'
   ) {
     return { kind: 'Search', category: 'search', arg: rawArg }
   }

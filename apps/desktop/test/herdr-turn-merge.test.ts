@@ -1,0 +1,752 @@
+import { describe, expect, test } from 'bun:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { parseAgyTranscript } from '../src/main/herdr/parsers/agy.ts'
+import { toIndexedLines } from '../src/main/herdr/parsers/index.ts'
+import { parsePiTranscript } from '../src/main/herdr/parsers/pi.ts'
+import {
+  extractRawToolArg,
+  normalizeToolDisplay,
+  summarizeToolGroup,
+} from '../src/renderer/components/tool-summary.ts'
+import { HerdrTranscriptBody } from '../src/renderer/herdr/herdr-transcript.tsx'
+import { mergeHerdrAssistantTurns } from '../src/renderer/herdr/herdr-turn-merge.ts'
+import type { Message } from '../src/shared/bridge.ts'
+import type {
+  HerdrTerminal,
+  HerdrTranscriptState,
+} from '../src/shared/herdr.ts'
+
+function makeTerminal(engine: 'agy' | 'pi'): HerdrTerminal {
+  return {
+    address: `t-${engine}`,
+    machine: null,
+    engine,
+    name: null,
+    title: `${engine} session`,
+    labels: {},
+    argv: [engine],
+    cwd: '/repo',
+    state: 'live',
+    created_ms: 1_700_000_000_000,
+    finished_ms: null,
+    pid: 1234,
+    parent: null,
+    cols: 120,
+    rows: 40,
+    keep: true,
+    reason: null,
+    exit_code: null,
+    signal: null,
+    turn: 1,
+    reported: true,
+    status: { state: 'done', app: engine },
+    status_ms: 1_700_000_000_000,
+    records: {},
+    foreground: null,
+    first_message: null,
+    template: null,
+    identity: `id-${engine}`,
+  }
+}
+
+describe('mergeHerdrAssistantTurns', () => {
+  test('collapses a multi-step agy turn into one DisplayMessage with commentary marked on earlier steps', () => {
+    const messages: Message[] = [
+      {
+        id: 'agy:s1:L1',
+        sessionId: 's1',
+        role: 'user',
+        text: 'Inspect repo state',
+        createdAt: '2026-12-18T09:20:00.000Z',
+      },
+      {
+        id: 'agy:s1:L2',
+        sessionId: 's1',
+        role: 'assistant',
+        text: 'Let me read the file first.',
+        thinking: 'Checking a.ts',
+        tools: [
+          {
+            id: 'call-1',
+            name: 'read_file',
+            input: { Path: '/repo/a.ts' },
+            output: 'export const a = 1',
+            status: 'done',
+          },
+        ],
+        blocks: [
+          { type: 'thinking', text: 'Checking a.ts' },
+          {
+            type: 'text',
+            text: 'Let me read the file first.',
+            commentary: true,
+          },
+          { type: 'tool', id: 'call-1' },
+        ],
+        createdAt: '2026-12-18T09:20:02.000Z',
+      },
+      {
+        id: 'agy:s1:L4',
+        sessionId: 's1',
+        role: 'assistant',
+        text: 'Running git status now.',
+        thinking: 'Verify working tree',
+        tools: [
+          {
+            id: 'call-2',
+            name: 'run_command',
+            input: { CommandLine: 'git status' },
+            output: 'nothing to commit',
+            status: 'done',
+          },
+        ],
+        blocks: [
+          { type: 'thinking', text: 'Verify working tree' },
+          { type: 'text', text: 'Running git status now.' },
+          { type: 'tool', id: 'call-2' },
+        ],
+        createdAt: '2026-12-18T09:20:10.000Z',
+      },
+      {
+        id: 'agy:s1:L6',
+        sessionId: 's1',
+        role: 'assistant',
+        text: 'The repo is clean.',
+        blocks: [{ type: 'text', text: 'The repo is clean.' }],
+        createdAt: '2026-12-18T09:20:17.000Z',
+      },
+    ]
+
+    const merged = mergeHerdrAssistantTurns(messages)
+    expect(merged).toHaveLength(2)
+    expect(merged[0]).toBe(messages[0])
+
+    const turn = merged[1]!
+    expect(turn.id).toBe('agy:s1:L2')
+    expect(turn.createdAt).toBe('2026-12-18T09:20:02.000Z')
+    expect(turn.text).toBe('The repo is clean.')
+    expect(turn.thinking).toBe('Checking a.ts\n\nVerify working tree')
+    expect(turn.durationMs).toBe(15_000)
+    expect(turn.mergedMessageIds).toEqual([
+      'agy:s1:L2',
+      'agy:s1:L4',
+      'agy:s1:L6',
+    ])
+    expect(turn.tools?.map((t) => t.id)).toEqual(['call-1', 'call-2'])
+    expect(turn.blocks).toEqual([
+      { type: 'thinking', text: 'Checking a.ts' },
+      { type: 'text', text: 'Let me read the file first.', commentary: true },
+      { type: 'tool', id: 'call-1' },
+      { type: 'thinking', text: 'Verify working tree' },
+      { type: 'text', text: 'Running git status now.', commentary: true },
+      { type: 'tool', id: 'call-2' },
+      { type: 'text', text: 'The repo is clean.' },
+    ])
+  })
+
+  test('breaks turns on user and system messages and leaves single assistant messages untouched', () => {
+    const u1: Message = {
+      id: 'u1',
+      sessionId: 's1',
+      role: 'user',
+      text: 'First prompt',
+      createdAt: '2026-12-18T18:26:00.000Z',
+    }
+    const single: Message = {
+      id: 'a-single',
+      sessionId: 's1',
+      role: 'assistant',
+      text: 'Quick reply.',
+      createdAt: '2026-12-18T18:26:02.000Z',
+    }
+    const sys: Message = {
+      id: 'sys-compact',
+      sessionId: 's1',
+      role: 'system',
+      text: '[Compacted earlier context]',
+      createdAt: '2026-12-18T18:27:00.000Z',
+    }
+    const a1: Message = {
+      id: 'pi:s1:e1',
+      sessionId: 's1',
+      role: 'assistant',
+      text: 'Checking files.',
+      tools: [
+        { id: 'tc-1', name: 'read', input: { path: 'a.ts' }, status: 'done' },
+      ],
+      createdAt: '2026-12-18T18:28:00.000Z',
+    }
+    const a2: Message = {
+      id: 'pi:s1:e2',
+      sessionId: 's1',
+      role: 'assistant',
+      text: 'All set.',
+      createdAt: '2026-12-18T18:28:05.000Z',
+    }
+    const u2: Message = {
+      id: 'u2',
+      sessionId: 's1',
+      role: 'user',
+      text: 'Second prompt',
+      createdAt: '2026-12-18T18:29:00.000Z',
+    }
+    const a3: Message = {
+      id: 'pi:s1:e3',
+      sessionId: 's1',
+      role: 'assistant',
+      text: 'Final single.',
+      createdAt: '2026-12-18T18:29:03.000Z',
+    }
+
+    const merged = mergeHerdrAssistantTurns([u1, single, sys, a1, a2, u2, a3])
+    expect(merged).toHaveLength(6)
+    expect(merged[0]).toBe(u1)
+    expect(merged[1]).toBe(single)
+    expect(merged[1]!.mergedMessageIds).toBeUndefined()
+    expect(merged[2]).toBe(sys)
+    expect(merged[3]!.id).toBe('pi:s1:e1')
+    expect(merged[3]!.mergedMessageIds).toEqual(['pi:s1:e1', 'pi:s1:e2'])
+    expect(merged[3]!.blocks).toEqual([
+      { type: 'text', text: 'Checking files.', commentary: true },
+      { type: 'tool', id: 'tc-1' },
+      { type: 'text', text: 'All set.' },
+    ])
+    expect(merged[4]).toBe(u2)
+    expect(merged[5]).toBe(a3)
+    expect(merged[5]!.mergedMessageIds).toBeUndefined()
+  })
+
+  test('deduplicates repeated tool IDs across merged steps and keeps last non-empty text on tool-only tails', () => {
+    const step1: Message = {
+      id: 'a1',
+      sessionId: 's1',
+      role: 'assistant',
+      text: 'Starting inspection.',
+      tools: [
+        {
+          id: 'dup-1',
+          name: 'read_file',
+          input: { Path: '/repo/a.ts' },
+          status: 'pending',
+        },
+      ],
+      blocks: [
+        { type: 'text', text: 'Starting inspection.' },
+        { type: 'tool', id: 'dup-1' },
+      ],
+      createdAt: '2026-12-18T09:20:00.000Z',
+    }
+    const step2: Message = {
+      id: 'a2',
+      sessionId: 's1',
+      role: 'assistant',
+      text: '',
+      tools: [
+        {
+          id: 'dup-1',
+          name: 'read_file',
+          input: { Path: '/repo/a.ts' },
+          output: 'ok',
+          status: 'done',
+        },
+        {
+          id: 'call-2',
+          name: 'run_command',
+          input: { CommandLine: 'git status' },
+          status: 'pending',
+        },
+      ],
+      blocks: [
+        { type: 'tool', id: 'dup-1' },
+        { type: 'tool', id: 'call-2' },
+      ],
+      createdAt: '2026-12-18T09:20:04.000Z',
+    }
+
+    const [merged] = mergeHerdrAssistantTurns([step1, step2])
+    expect(merged?.id).toBe('a1')
+    expect(merged?.text).toBe('Starting inspection.')
+    expect(merged?.tools).toHaveLength(2)
+    expect(merged?.tools?.[0]?.status).toBe('done')
+    expect(merged?.tools?.[1]?.id).toBe('call-2')
+    expect(merged?.blocks).toEqual([
+      { type: 'text', text: 'Starting inspection.', commentary: true },
+      { type: 'tool', id: 'dup-1' },
+      { type: 'tool', id: 'call-2' },
+    ])
+  })
+})
+
+describe('HerdrTranscriptBody turn merging and agy tool rendering', () => {
+  test('renders multi-step agy turn with one Antigravity header, rollup, and final reply', () => {
+    const state: HerdrTranscriptState<Message> = {
+      terminal: 't-agy',
+      binding: {
+        kind: 'file',
+        engine: 'agy',
+        sessionId: 'agy-1',
+        source: 'pid',
+      },
+      messages: [
+        {
+          id: 'u1',
+          sessionId: 'agy-1',
+          role: 'user',
+          text: 'Check a.ts and git status',
+          createdAt: '2026-12-18T09:20:00.000Z',
+        },
+        {
+          id: 'a1',
+          sessionId: 'agy-1',
+          role: 'assistant',
+          text: 'Reading a.ts',
+          tools: [
+            {
+              id: 't1',
+              name: 'read_file',
+              input: { Path: '/repo/a.ts' },
+              output: 'const x = 1',
+              status: 'done',
+            },
+          ],
+          blocks: [
+            { type: 'text', text: 'Reading a.ts', commentary: true },
+            { type: 'tool', id: 't1' },
+          ],
+          createdAt: '2026-12-18T09:20:01.000Z',
+        },
+        {
+          id: 'a2',
+          sessionId: 'agy-1',
+          role: 'assistant',
+          text: '',
+          tools: [
+            {
+              id: 't2',
+              name: 'run_command',
+              input: { CommandLine: 'git status' },
+              output: 'clean',
+              status: 'done',
+            },
+          ],
+          blocks: [{ type: 'tool', id: 't2' }],
+          createdAt: '2026-12-18T09:20:06.000Z',
+        },
+        {
+          id: 'a3',
+          sessionId: 'agy-1',
+          role: 'assistant',
+          text: 'Everything looks clean.',
+          blocks: [{ type: 'text', text: 'Everything looks clean.' }],
+          createdAt: '2026-12-18T09:20:11.000Z',
+        },
+      ],
+      hasEarlier: false,
+      totalLines: 4,
+    }
+
+    const html = renderToStaticMarkup(
+      createElement(HerdrTranscriptBody, {
+        terminal: makeTerminal('agy'),
+        title: 'agy session',
+        state,
+        loadingEarlier: false,
+        onLoadEarlier: async () => {},
+      }),
+    )
+
+    expect(html.match(/data-turn-header="true"/g) ?? []).toHaveLength(1)
+    expect(html.match(/data-role="assistant"/g) ?? []).toHaveLength(1)
+    expect(html).toContain('Antigravity')
+    expect(html).toContain('data-turn-rollup="true"')
+    expect(html).toContain('Worked for 10s')
+    expect(html).toContain('Everything looks clean.')
+  })
+
+  test('renders multi-step pi turn under one pi header and exposes agy args while mid-turn', () => {
+    const piState: HerdrTranscriptState<Message> = {
+      terminal: 't-pi',
+      binding: {
+        kind: 'file',
+        engine: 'pi',
+        sessionId: 'pi-1',
+        source: 'pid',
+      },
+      messages: [
+        {
+          id: 'p1',
+          sessionId: 'pi-1',
+          role: 'assistant',
+          text: 'Inspecting workspace.',
+          tools: [
+            {
+              id: 'pt1',
+              name: 'read',
+              input: { path: '/repo/README.md' },
+              output: '# Vela',
+              status: 'done',
+            },
+          ],
+          blocks: [
+            { type: 'text', text: 'Inspecting workspace.' },
+            { type: 'tool', id: 'pt1' },
+          ],
+          createdAt: '2026-12-18T18:26:00.000Z',
+        },
+        {
+          id: 'p2',
+          sessionId: 'pi-1',
+          role: 'assistant',
+          text: 'Summary ready.',
+          blocks: [{ type: 'text', text: 'Summary ready.' }],
+          createdAt: '2026-12-18T18:26:08.000Z',
+        },
+      ],
+      hasEarlier: false,
+      totalLines: 2,
+    }
+
+    const piHtml = renderToStaticMarkup(
+      createElement(HerdrTranscriptBody, {
+        terminal: makeTerminal('pi'),
+        title: 'pi session',
+        state: piState,
+        loadingEarlier: false,
+        onLoadEarlier: async () => {},
+      }),
+    )
+
+    expect(piHtml.match(/data-turn-header="true"/g) ?? []).toHaveLength(1)
+    expect(piHtml.match(/data-role="assistant"/g) ?? []).toHaveLength(1)
+    expect(piHtml).toContain('data-turn-rollup="true"')
+    expect(piHtml).toContain('Summary ready.')
+
+    const agyInProgress: HerdrTranscriptState<Message> = {
+      terminal: 't-agy',
+      binding: {
+        kind: 'file',
+        engine: 'agy',
+        sessionId: 'agy-live',
+        source: 'pid',
+      },
+      messages: [
+        {
+          id: 'live-1',
+          sessionId: 'agy-live',
+          role: 'assistant',
+          text: '',
+          tools: [
+            {
+              id: 'lt1',
+              name: 'read_file',
+              input: { Path: '/repo/a.ts' },
+              output: 'ok',
+              status: 'done',
+            },
+          ],
+          blocks: [{ type: 'tool', id: 'lt1' }],
+          createdAt: '2026-12-18T09:20:00.000Z',
+        },
+        {
+          id: 'live-2',
+          sessionId: 'agy-live',
+          role: 'assistant',
+          text: '',
+          tools: [
+            {
+              id: 'lt2',
+              name: 'run_command',
+              input: { CommandLine: 'git status' },
+              status: 'pending',
+            },
+          ],
+          blocks: [{ type: 'tool', id: 'lt2' }],
+          createdAt: '2026-12-18T09:20:03.000Z',
+        },
+      ],
+      hasEarlier: false,
+      totalLines: 2,
+    }
+
+    const liveHtml = renderToStaticMarkup(
+      createElement(HerdrTranscriptBody, {
+        terminal: makeTerminal('agy'),
+        title: 'agy session',
+        state: agyInProgress,
+        loadingEarlier: false,
+        onLoadEarlier: async () => {},
+      }),
+    )
+
+    expect(liveHtml.match(/data-turn-header="true"/g) ?? []).toHaveLength(1)
+    expect(liveHtml.match(/data-role="assistant"/g) ?? []).toHaveLength(1)
+    expect(liveHtml).not.toContain('data-turn-rollup="true"')
+    expect(liveHtml).toContain('/repo/a.ts')
+    expect(liveHtml).toContain('git status')
+  })
+
+  test('merges real parseAgyTranscript and parsePiTranscript multi-step JSONL output into single turns', () => {
+    const agyLines = toIndexedLines(
+      [
+        JSON.stringify({
+          type: 'USER_INPUT',
+          step_index: 1,
+          status: 'DONE',
+          created_at: '2026-12-18T09:20:00Z',
+          content: '<USER_REQUEST>Check file</USER_REQUEST>',
+        }),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          step_index: 2,
+          status: 'DONE',
+          created_at: '2026-12-18T09:20:01Z',
+          thinking: 'Read target file',
+          tool_calls: [
+            {
+              name: 'read_file',
+              args: { Path: '"/repo/a.ts"' },
+            },
+          ],
+        }),
+        JSON.stringify({
+          type: 'GENERIC',
+          step_index: 3,
+          status: 'DONE',
+          content: 'export const ok = true',
+        }),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          step_index: 4,
+          status: 'DONE',
+          created_at: '2026-12-18T09:20:07Z',
+          content: 'File looks good.',
+        }),
+      ].join('\n'),
+    )
+    const parsedAgy = parseAgyTranscript(agyLines, 'agy-e2e')
+    expect(parsedAgy.messages).toHaveLength(3)
+    const mergedAgy = mergeHerdrAssistantTurns(parsedAgy.messages)
+    expect(mergedAgy).toHaveLength(2)
+    expect(mergedAgy[1]!.id).toBe(parsedAgy.messages[1]!.id)
+    expect(mergedAgy[1]!.createdAt).toBe('2026-12-18T09:20:01Z')
+    expect(mergedAgy[1]!.durationMs).toBe(6000)
+    expect(mergedAgy[1]!.text).toBe('File looks good.')
+    expect(normalizeToolDisplay(mergedAgy[1]!.tools![0]!)).toEqual({
+      kind: 'Read',
+      category: 'read',
+      arg: '/repo/a.ts',
+    })
+
+    const piLines = toIndexedLines(
+      [
+        JSON.stringify({ type: 'session', id: 'pi-e2e', cwd: '/repo' }),
+        JSON.stringify({
+          type: 'message',
+          id: 'e1',
+          parentId: null,
+          timestamp: '2026-12-18T18:26:00Z',
+          message: { role: 'user', content: 'Run tests' },
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'e2',
+          parentId: 'e1',
+          timestamp: '2026-12-18T18:26:01Z',
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'text', text: 'Running tests now.' },
+              {
+                type: 'toolCall',
+                id: 'tc-pi-1',
+                name: 'bash',
+                arguments: { command: 'bun test' },
+              },
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'e3',
+          parentId: 'e2',
+          timestamp: '2026-12-18T18:26:03Z',
+          message: {
+            role: 'toolResult',
+            toolCallId: 'tc-pi-1',
+            content: [{ type: 'text', text: 'all pass' }],
+            isError: false,
+          },
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'e4',
+          parentId: 'e3',
+          timestamp: '2026-12-18T18:26:05Z',
+          message: {
+            role: 'assistant',
+            content: [{ type: 'text', text: 'All tests passed.' }],
+          },
+        }),
+      ].join('\n'),
+    )
+    const parsedPi = parsePiTranscript(piLines, 'pi-e2e')
+    expect(parsedPi.messages).toHaveLength(3)
+    const mergedPi = mergeHerdrAssistantTurns(parsedPi.messages)
+    expect(mergedPi).toHaveLength(2)
+    expect(mergedPi[1]!.id).toBe(parsedPi.messages[1]!.id)
+    expect(mergedPi[1]!.createdAt).toBe('2026-12-18T18:26:01Z')
+    expect(mergedPi[1]!.durationMs).toBe(4000)
+    expect(mergedPi[1]!.text).toBe('All tests passed.')
+    expect(mergedPi[1]!.blocks).toEqual([
+      { type: 'text', text: 'Running tests now.', commentary: true },
+      { type: 'tool', id: 'tc-pi-1' },
+      { type: 'text', text: 'All tests passed.' },
+    ])
+  })
+})
+
+describe('agy PascalCase tool args and tool names', () => {
+  test('extracts PascalCase args and maps agy tool names without regressing lowercase tools', () => {
+    expect(
+      normalizeToolDisplay({
+        id: '1',
+        name: 'read_file',
+        input: { Path: '/repo/a.ts' },
+        status: 'done',
+      }),
+    ).toEqual({
+      kind: 'Read',
+      category: 'read',
+      arg: '/repo/a.ts',
+    })
+
+    expect(
+      normalizeToolDisplay({
+        id: '2',
+        name: 'run_command',
+        input: { CommandLine: 'git status' },
+        status: 'done',
+      }),
+    ).toEqual({
+      kind: 'Shell',
+      category: 'command',
+      arg: 'git status',
+    })
+
+    expect(
+      normalizeToolDisplay({
+        id: '3',
+        name: 'run_command',
+        input: { CommandLine: "/bin/zsh -lc 'git diff --stat'" },
+        status: 'done',
+      }),
+    ).toEqual({
+      kind: 'Shell',
+      category: 'command',
+      arg: 'git diff --stat',
+    })
+
+    for (const [name, input, expectedArg] of [
+      ['edit_file', { Path: '/repo/a.ts' }, '/repo/a.ts'],
+      ['replace_file_content', { TargetFile: '/repo/b.ts' }, '/repo/b.ts'],
+      [
+        'multi_replace_file_content',
+        { TargetFile: '/repo/c.ts' },
+        '/repo/c.ts',
+      ],
+      ['write_to_file', { TargetFile: '/repo/d.ts' }, '/repo/d.ts'],
+    ] as const) {
+      expect(
+        normalizeToolDisplay({ id: name, name, input, status: 'done' }),
+      ).toEqual({
+        kind: 'Edit',
+        category: 'edit',
+        arg: expectedArg,
+      })
+    }
+
+    expect(
+      normalizeToolDisplay({
+        id: 's1',
+        name: 'grep_search',
+        input: { SearchPath: '/repo/src', Query: 'merge' },
+        status: 'done',
+      }),
+    ).toEqual({
+      kind: 'Search',
+      category: 'search',
+      arg: '/repo/src',
+    })
+
+    expect(
+      normalizeToolDisplay({
+        id: 's2',
+        name: 'find_by_name',
+        input: { Pattern: '*.test.ts' },
+        status: 'done',
+      }),
+    ).toEqual({
+      kind: 'Search',
+      category: 'search',
+      arg: '*.test.ts',
+    })
+
+    expect(
+      normalizeToolDisplay({
+        id: 's3',
+        name: 'list_dir',
+        input: { DirectoryPath: '/repo/apps' },
+        status: 'done',
+      }),
+    ).toEqual({
+      kind: 'Search',
+      category: 'search',
+      arg: '/repo/apps',
+    })
+
+    expect(extractRawToolArg('view_file', { AbsolutePath: '/repo/x.ts' })).toBe(
+      '/repo/x.ts',
+    )
+    expect(extractRawToolArg('search_web', { Query: 'vela herdr' })).toBe(
+      'vela herdr',
+    )
+    expect(
+      extractRawToolArg('read_url_content', { Url: 'https://velab.si' }),
+    ).toBe('https://velab.si')
+    expect(
+      extractRawToolArg('read_file', { path: '/lower.ts', Path: '/upper.ts' }),
+    ).toBe('/lower.ts')
+
+    const summary = summarizeToolGroup([
+      {
+        id: 'g1',
+        name: 'read_file',
+        input: { Path: '/repo/a.ts' },
+        status: 'done',
+      },
+      {
+        id: 'g2',
+        name: 'run_command',
+        input: { CommandLine: 'git status' },
+        status: 'done',
+      },
+      {
+        id: 'g3',
+        name: 'edit_file',
+        input: { Path: '/repo/a.ts' },
+        status: 'done',
+      },
+      {
+        id: 'g4',
+        name: 'grep_search',
+        input: { SearchPath: '/repo' },
+        status: 'done',
+      },
+    ])
+    expect(summary.label).toBe(
+      'Ran 1 command, read 1 file, edited 1 file, searched 1 time',
+    )
+    expect(summary.icon).toBe('terminal')
+  })
+})
