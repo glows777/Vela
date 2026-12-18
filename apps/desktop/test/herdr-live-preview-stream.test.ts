@@ -238,6 +238,8 @@ describe('HerdrLivePreviewStream & persistent observe attach', () => {
 
       const chunk1 = Buffer.from(claudeFrame('First persistent chunk'), 'utf8')
       activeHandlers!.onData(chunk1)
+      // True backpressure: ack fires only after @xterm/headless parses the chunk, never synchronously.
+      expect(totalAcked).toBe(0)
       await wait(30)
       expect(updates.at(-1)?.text).toBe('First persistent chunk')
       expect(totalAcked).toBe(chunk1.byteLength)
@@ -374,6 +376,126 @@ describe('HerdrLivePreviewStream & persistent observe attach', () => {
       // Sustained null beyond nullHoldMs (real tool execution) clears cleanly.
       screen = claudeFrame('Bash(ls)')
       await wait(130)
+      expect(updates.at(-1)?.text).toBeNull()
+    } finally {
+      poller.dispose()
+    }
+  })
+
+  test('falls back to readScreen after repeated empty attach closes (no infinite reconnect loop)', async () => {
+    const updates: HerdrLivePreviewUpdate[] = []
+    const terminal = makeTerminal()
+    const ctx = makeContext()
+    let attachAttempts = 0
+    let readScreenCalls = 0
+
+    const poller = new HerdrLivePreviewPoller({
+      pollIntervalMs: 15,
+      streamReconnectBaseMs: 10,
+      attach: async (_opts, handlers): Promise<HerdrAttachHandle> => {
+        attachAttempts++
+        queueMicrotask(() => {
+          handlers.onClose?.(null)
+        })
+        return {
+          terminal,
+          automaticInput: false,
+          resizeNotifications: true,
+          write: () => {},
+          resize: () => {},
+          focus: () => {},
+          ack: () => {},
+          close: async () => {},
+        }
+      },
+      readScreen: async () => {
+        readScreenCalls++
+        return {
+          text: claudeFrame('Recovered via readScreen fallback'),
+          complete: true,
+        }
+      },
+      findTerminal: () => terminal,
+      getContext: () => ctx,
+      onPreview: (u) => updates.push(u),
+    })
+
+    try {
+      poller.sync('t1')
+      await wait(160)
+      expect(attachAttempts).toBe(3)
+      expect(poller.activeStreamCount).toBe(0)
+      expect(readScreenCalls).toBeGreaterThanOrEqual(1)
+      expect(updates.at(-1)?.text).toBe('Recovered via readScreen fallback')
+    } finally {
+      poller.dispose()
+    }
+  })
+
+  test('resets prior-turn snapshot when ctx.turn advances before sync() arrives on a stream frame', async () => {
+    const updates: HerdrLivePreviewUpdate[] = []
+    const terminal = makeTerminal()
+    const ctx = makeContext({ turn: 1 })
+    let activeHandlers: HerdrAttachHandlers | null = null
+    let attachCount = 0
+
+    const poller = new HerdrLivePreviewPoller({
+      streamExtractIntervalMs: 10,
+      attach: async (_opts, handlers): Promise<HerdrAttachHandle> => {
+        attachCount++
+        activeHandlers = handlers
+        return {
+          terminal,
+          automaticInput: false,
+          resizeNotifications: true,
+          write: () => {},
+          resize: () => {},
+          focus: () => {},
+          ack: () => {},
+          close: async () => {},
+        }
+      },
+      findTerminal: () => terminal,
+      getContext: () => ctx,
+      onPreview: (u) => updates.push(u),
+    })
+
+    try {
+      poller.sync('t1')
+      await wait(15)
+      activeHandlers!.onData(
+        Buffer.from(
+          claudeFrame('Turn 1 line A\r\n  Turn 1 anchor line'),
+          'utf8',
+        ),
+      )
+      await wait(30)
+      expect(updates.at(-1)?.text).toBe('Turn 1 line A\nTurn 1 anchor line')
+
+      // Turn advances in context BEFORE sync() is called; stale Turn-1 scrolled frame must trigger reset, not stitch!
+      ctx.turn = 2
+      activeHandlers!.onData(
+        Buffer.from(
+          [
+            '\x1b[2J\x1b[H',
+            '  Turn 1 anchor line',
+            '  Stale Turn 1 tail',
+            '',
+            '✢ Thinking… (2s)',
+            '',
+            RULE_80,
+            '❯',
+            RULE_80,
+            '  ⏵⏵ auto mode on · esc to interrupt',
+          ].join('\r\n'),
+          'utf8',
+        ),
+      )
+      await wait(35)
+      expect(attachCount).toBeGreaterThanOrEqual(2)
+      expect(updates.some((u) => u.text?.includes('Stale Turn 1 tail'))).toBe(
+        false,
+      )
       expect(updates.at(-1)?.text).toBeNull()
     } finally {
       poller.dispose()
@@ -598,6 +720,99 @@ describe('Herdr local vela-rpc direct daemon live stream', () => {
       const clearIdx = timeline.lastIndexOf('preview:t-vela:settling:null')
       expect(commitIdx).toBeGreaterThanOrEqual(0)
       expect(clearIdx).toBeGreaterThan(commitIdx)
+
+      // 4. Regression: mid-stream user message commit (`u2`) and fast `<50ms` tool commit must NOT wipe active streaming tokens!
+      terminal = {
+        ...terminal,
+        turn: 2,
+        status: { state: 'working', app: 'vela' },
+      }
+      sendDelta({
+        type: 'text_delta',
+        sessionId,
+        runId: 'run-2',
+        contentIndex: 0,
+        delta: 'Opening sentence ',
+        seq: 1,
+      })
+      expect(previews.at(-1)?.text).toBe('Opening sentence ')
+      // User message u2 lands via 50ms debounced refresh while run-2 is actively streaming.
+      persistedMessages = [
+        ...persistedMessages,
+        {
+          id: 'u2',
+          sessionId,
+          role: 'user',
+          text: 'Second turn',
+          createdAt: '2026-12-18T10:01:00.000Z',
+        },
+      ]
+      service.notifyVelaSessionChanged(sessionId)
+      // Simulate next streaming delta arriving right before/as u2 commits.
+      sendDelta({
+        type: 'text_delta',
+        sessionId,
+        runId: 'run-2',
+        contentIndex: 0,
+        delta: 'continues intact.',
+        seq: 2,
+      })
+      await wait(80)
+      expect(previews.at(-1)?.text).toBe('Opening sentence continues intact.')
+      expect(previews.at(-1)?.phase).toBe('streaming')
+
+      // Fast tool step: toolcall_end -> Step 2 delta arrives BEFORE Step 1 tool message commits.
+      sendDelta({
+        type: 'toolcall_end',
+        sessionId,
+        runId: 'run-2',
+        contentIndex: 1,
+        toolCall: {
+          toolCallId: 'tc2',
+          toolName: 'bash',
+          input: { command: 'pwd' },
+        },
+        seq: 3,
+      })
+      sendDelta({
+        type: 'text_delta',
+        sessionId,
+        runId: 'run-2',
+        contentIndex: 0,
+        delta: 'Step 2 answer ',
+        seq: 4,
+      })
+      persistedMessages = [
+        ...persistedMessages,
+        {
+          id: 'a2-tool',
+          sessionId,
+          role: 'assistant',
+          text: '',
+          tools: [
+            {
+              id: 'tc2',
+              name: 'bash',
+              input: { command: 'pwd' },
+              status: 'done',
+            },
+          ],
+          blocks: [{ type: 'tool', id: 'tc2' }],
+          createdAt: '2026-12-18T10:01:01.000Z',
+        },
+      ]
+      await wait(80)
+      // Step 2 active streaming preview must survive Step 1's late tool commit!
+      expect(previews.at(-1)?.text).toBe('Step 2 answer ')
+      sendDelta({
+        type: 'text_delta',
+        sessionId,
+        runId: 'run-2',
+        contentIndex: 0,
+        delta: 'done.',
+        seq: 5,
+      })
+      expect(previews.at(-1)?.text).toBe('Step 2 answer done.')
     } finally {
       service.dispose()
     }

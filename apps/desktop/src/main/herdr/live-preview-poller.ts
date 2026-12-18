@@ -391,7 +391,12 @@ export class HerdrLivePreviewPoller {
       return
     }
     const ctx = this.opts.getContext(address)
-    if (!ctx || !this.canTrack(ctx)) {
+    if (
+      !ctx ||
+      !this.canTrack(ctx) ||
+      e.turn !== ctx.turn ||
+      e.engine !== ctx.engine
+    ) {
       this.sync(address)
       return
     }
@@ -494,7 +499,12 @@ export class HerdrLivePreviewPoller {
     )
       return
     const before = this.opts.getContext(address)
-    if (!before || !this.canTrack(before)) {
+    if (
+      !before ||
+      !this.canTrack(before) ||
+      e.turn !== before.turn ||
+      e.engine !== before.engine
+    ) {
       this.sync(address)
       return
     }
@@ -542,7 +552,12 @@ export class HerdrLivePreviewPoller {
     }
     e.errors = 0
     const ctx = this.opts.getContext(address)
-    if (!ctx || !this.canTrack(ctx)) {
+    if (
+      !ctx ||
+      !this.canTrack(ctx) ||
+      e.turn !== ctx.turn ||
+      e.engine !== ctx.engine
+    ) {
       this.sync(address)
       return
     }

@@ -56,6 +56,8 @@ const AGY_MODAL_HINT_RE =
   /(?:↑\/↓\s*(?:to\s+)?navigate|↑↓\s*(?:to\s+)?navigate|(?:←\/→|←\s*→)\s*(?:to\s+)?(?:adjust|navigate|switch|move)|\benter\s+to\s+(?:confirm|select|submit|accept)\b|\bpress\s+(?:enter|esc|a key|any key)\b|\bspace\s+to\s+toggle\b|\bselect\s+(?:a\s+)?(?:model|reasoning|an?\s+option)\b|\bsearch\s+models\b|\bfilter\s+models\b|\btype\s+to\s+filter\b|\bswitch\s+model\?|\bdo\s+you\s+trust\b|\(reverse-i-search\)|\bbck-i-search:)/i
 const AGY_BANNER_RE = /\bAntigravity\s+CLI\b/i
 const AGY_EXPAND_RE = /\(ctrl\+o\s+to\s+expand\)/iu
+const AGY_PROSE_TOOL_LINE_RE = /^\s*[└⎿]/u
+const AGY_TOOL_CONNECTOR_LINE_RE = /^\s*[└⎿├│]/u
 const CJK_RE = /[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}]/u
 
 function stripAnsi(s: string): string {
@@ -276,12 +278,9 @@ function capTextWithTail(
   if (prevTail === undefined && Buffer.byteLength(full, 'utf8') <= maxBytes) {
     return { text: full }
   }
-  const keepPrev =
-    prevTail !== undefined &&
-    prevText &&
-    Buffer.byteLength(prevText, 'utf8') >= maxBytes
+  const keepPrev = prevTail !== undefined && Boolean(prevText)
   return {
-    text: keepPrev ? prevText : truncatePreviewUtf8(full, maxBytes),
+    text: keepPrev ? prevText! : truncatePreviewUtf8(full, maxBytes),
     tail: sliceTailSafe(full, maxBytes),
   }
 }
@@ -389,6 +388,7 @@ export function extractAgySnapshot(
 
   let scrolled = false
   let expandedThinking = false
+  let anchoredToTool = false
   if (anchorIdx < 0) {
     if (!previous || (!previous.text && !previous.thinking)) return null
     scrolled = true
@@ -400,10 +400,11 @@ export function extractAgySnapshot(
       AGY_THOUGHT_COLLAPSED_RE.test(anchorLine) ||
       AGY_TOOL_ROW_RE.test(anchorLine)
     ) {
+      anchoredToTool = AGY_TOOL_ROW_RE.test(anchorLine)
       if (!previous && !options?.afterToolStep && options?.lastUserPrompt) {
         const visiblePrompt = findLatestVisiblePrompt(cleanLines, anchorIdx - 1)
         if (
-          visiblePrompt &&
+          !visiblePrompt ||
           !promptTextMatches(visiblePrompt, options.lastUserPrompt)
         ) {
           return null
@@ -429,7 +430,7 @@ export function extractAgySnapshot(
   ) {
     const visiblePrompt = findLatestVisiblePrompt(cleanLines, anchorIdx - 1)
     if (
-      visiblePrompt &&
+      !visiblePrompt ||
       !promptTextMatches(visiblePrompt, options.lastUserPrompt)
     ) {
       return null
@@ -440,11 +441,14 @@ export function extractAgySnapshot(
   while (startIdx <= chatEnd && !cleanLines[startIdx]!.trim()) startIdx++
   if (startIdx > chatEnd) return null
 
-  // 5. Partition expanded thinking (if under `▾ Thought`) vs normal 2-space-indented prose.
+  // 5. Partition expanded thinking (if under `▾ Thought` or continuing scrolled thinking)
+  //    vs normal 2-space-indented prose.
   const thinkingEntries: { text: string; rawClean: string }[] = []
   const proseEntries: { text: string; rawClean: string }[] = []
   const pendingBlanks: { text: string; rawClean: string }[] = []
-  let inProse = !expandedThinking
+  let inProse = scrolled
+    ? Boolean(previous?.text && !previous.thinking)
+    : !expandedThinking
 
   for (let i = startIdx; i <= chatEnd; i++) {
     const clean = cleanLines[i]!
@@ -460,7 +464,9 @@ export function extractAgySnapshot(
       const style = analyzeAgyRowStyle(rawLines[i]!)
       if (
         style.isMutedThinking ||
-        (!style.hasPlainDefaultProse && !proseEntries.length)
+        (thinkingEntries.length > 0 &&
+          pendingBlanks.length === 0 &&
+          !style.hasPlainDefaultProse)
       ) {
         if (pendingBlanks.length > 0) {
           thinkingEntries.push(...pendingBlanks)
@@ -472,6 +478,12 @@ export function extractAgySnapshot(
       inProse = true
       pendingBlanks.length = 0
     }
+    if (
+      AGY_PROSE_TOOL_LINE_RE.test(unindented) ||
+      (anchoredToTool && AGY_TOOL_CONNECTOR_LINE_RE.test(unindented))
+    ) {
+      return null
+    }
     proseEntries.push({ text: unindented, rawClean: clean })
   }
 
@@ -479,20 +491,19 @@ export function extractAgySnapshot(
 
   let visibleThinking = joinAgyLines(thinkingEntries, screenWidth)
   let visibleProse = joinAgyLines(proseEntries, screenWidth)
-  if (visibleProse && AGY_EXPAND_RE.test(visibleProse.split('\n')[0] ?? '')) {
+  if (visibleProse && AGY_EXPAND_RE.test(visibleProse)) {
     return null
   }
   if (!visibleThinking && !visibleProse) return null
 
   if (scrolled) {
-    if (visibleProse) {
-      const stitched = stitchScrolled(
-        previous?.tail ?? previous?.text,
-        visibleProse,
+    if (visibleThinking && visibleProse) {
+      const stitchedThinking = stitchScrolled(
+        previous?.thinkingTail ?? previous?.thinking,
+        visibleThinking,
       )
-      if (!stitched) return null
-      visibleProse = stitched
-      if (previous?.thinking) visibleThinking = previous.thinking
+      visibleThinking =
+        stitchedThinking ?? previous?.thinking ?? visibleThinking
     } else if (visibleThinking) {
       const stitched = stitchScrolled(
         previous?.thinkingTail ?? previous?.thinking,
@@ -500,6 +511,14 @@ export function extractAgySnapshot(
       )
       if (!stitched) return null
       visibleThinking = stitched
+    } else {
+      const stitched = stitchScrolled(
+        previous?.tail ?? previous?.text,
+        visibleProse,
+      )
+      if (!stitched) return null
+      visibleProse = stitched
+      if (previous?.thinking) visibleThinking = previous.thinking
     }
   }
 

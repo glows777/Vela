@@ -240,6 +240,26 @@ describe('Claude live PTY screen preview', () => {
     )
     expect(next?.text).toBe(prefix)
     expect(next?.tail?.endsWith('🌿 grows')).toBe(true)
+
+    // Regression: CJK > 64 KiB lands at 65535 bytes (< 65536); scrolled frames must NOT overwrite prefix with tail!
+    const cjkPrefix = '가'.repeat(21846) // 65538 bytes -> truncates to 65535 bytes (< 65536)
+    const cjk1 = extractHerdrLivePreview(
+      'claude',
+      claudeScreen(`● ${cjkPrefix}`, '  ANCHOR_LINE_KEEP', '  ANCHOR_LINE_TWO'),
+    )
+    expect(cjk1?.tail).toBeDefined()
+    expect(Buffer.byteLength(cjk1!.text, 'utf8')).toBe(65535)
+    const cjkScrolled = extractHerdrLivePreview(
+      'claude',
+      claudeScreen(
+        '  ANCHOR_LINE_KEEP',
+        '  ANCHOR_LINE_TWO',
+        '  Trailing scrolled line',
+      ),
+      cjk1,
+    )
+    expect(cjkScrolled?.text).toBe(cjk1!.text)
+    expect(cjkScrolled?.tail?.endsWith('Trailing scrolled line')).toBe(true)
   })
 
   test('strips trailing (ctrl+o to expand) hint lines without wiping streamed prose', () => {
@@ -548,6 +568,25 @@ describe('Codex live PTY screen preview', () => {
       }),
     ).toBeNull()
 
+    // Visible mismatched prompt must STILL fail closed even when `previous` is provided.
+    const visibleMismatchedPrompt = [
+      '› Unrelated older prompt',
+      '',
+      '• Paragraph one intro.',
+      '  Anchor paragraph two line A.',
+      '',
+      CODEX_RULE,
+      '› Ask Codex to do anything',
+      CODEX_RULE,
+      CODEX_MODEL,
+      CODEX_WORKING,
+    ].join('\n')
+    expect(
+      extractHerdrLivePreview('codex', visibleMismatchedPrompt, prev, {
+        lastUserPrompt: CODEX_PROMPT,
+      }),
+    ).toBeNull()
+
     // Post-tool continuation when user prompt scrolled off above tool output.
     const postToolScrolled = [
       '• Ran ls -la',
@@ -722,6 +761,166 @@ describe('Agy live PTY screen preview (real Antigravity CLI 1.6.0 fixtures)', ()
       'Paragraph one.\nAnchor paragraph two stays visible.\nParagraph three arrives.',
     )
     expect(extractHerdrLivePreview('agy', scrolled, null)).toBeNull()
+
+    // Regression: scrolled expanded `▾ Thought` continues thinking and transitions cleanly to prose.
+    const prevThinking = {
+      text: '',
+      thinking: 'Step one reasoning.\nAnchor thinking line remains visible.',
+    }
+    const scrolledThinkingOnly = agyScreen([
+      '  \x1b[2mAnchor thinking line remains visible.\x1b[0m',
+      '  \x1b[2mMore reasoning arrives.\x1b[0m',
+      '⡿  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', scrolledThinkingOnly, prevThinking),
+    ).toEqual({
+      text: '',
+      thinking:
+        'Step one reasoning.\nAnchor thinking line remains visible.\nMore reasoning arrives.',
+    })
+
+    const scrolledThinkingAndProse = agyScreen([
+      '  \x1b[2mAnchor thinking line remains visible.\x1b[0m',
+      '',
+      '  Final answer begins here.',
+      '⡿  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', scrolledThinkingAndProse, prevThinking),
+    ).toEqual({
+      text: 'Final answer begins here.',
+      thinking: 'Step one reasoning.\nAnchor thinking line remains visible.',
+    })
+
+    // Regression: colored Markdown heading after blank line under `▾ Thought` transitions to prose.
+    const coloredHeadingAfterThinking = agyScreen([
+      AGY_USER_RULE,
+      '> Summarize',
+      '',
+      '▾ Thought for 3s',
+      '  \x1b[2mChecking structure.\x1b[0m',
+      '',
+      '  \x1b[36mSummary\x1b[0m',
+      '  All checks pass.',
+      '⡿  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', coloredHeadingAfterThinking, null, {
+        lastUserPrompt: 'Summarize',
+      }),
+    ).toEqual({
+      text: 'Summary\nAll checks pass.',
+      thinking: 'Checking structure.',
+    })
+
+    // Regression: CJK > 64 KiB in agy preserves exact prefix (65535B) across scrolled frames.
+    const agyCjk1 = extractHerdrLivePreview(
+      'agy',
+      agyScreen([
+        AGY_USER_RULE,
+        '> Long CJK',
+        '',
+        `  ${'가'.repeat(21846)}`,
+        '  AGY_ANCHOR_LINE',
+        '⡿  Generating...',
+      ]),
+      null,
+      { lastUserPrompt: 'Long CJK' },
+    )
+    expect(agyCjk1?.tail).toBeDefined()
+    expect(Buffer.byteLength(agyCjk1!.text, 'utf8')).toBe(65535)
+    const agyCjkScrolled = extractHerdrLivePreview(
+      'agy',
+      agyScreen([
+        '  AGY_ANCHOR_LINE',
+        '  Scrolled continuation',
+        '⡿  Generating...',
+      ]),
+      agyCjk1,
+    )
+    expect(agyCjkScrolled?.text).toBe(agyCjk1!.text)
+    expect(agyCjkScrolled?.tail?.endsWith('Scrolled continuation')).toBe(true)
+  })
+
+  test('fails closed on tool stdout connectors, mid-prose ctrl+o expand, and stale Frame 0 when prompt scrolled off', () => {
+    // Tool stdout / tree connectors under `● Tool` must fail closed.
+    expect(
+      extractHerdrLivePreview(
+        'agy',
+        agyScreen([
+          AGY_USER_RULE,
+          '> Run command',
+          '',
+          '● Ran ls -la',
+          '  └ README.md',
+          '⡿  Generating...',
+        ]),
+        null,
+        { lastUserPrompt: 'Run command' },
+      ),
+    ).toBeNull()
+    expect(
+      extractHerdrLivePreview(
+        'agy',
+        agyScreen([
+          AGY_USER_RULE,
+          '> Run command',
+          '',
+          '● Explored files',
+          '  ├── src/',
+          '  │   └── index.ts',
+          '⡿  Generating...',
+        ]),
+        null,
+        { lastUserPrompt: 'Run command' },
+      ),
+    ).toBeNull()
+    // `(ctrl+o to expand)` on a later prose line fails closed.
+    expect(
+      extractHerdrLivePreview(
+        'agy',
+        agyScreen([
+          AGY_USER_RULE,
+          '> Inspect repo',
+          '',
+          '● Explored 3 files',
+          '  First summary line',
+          '  … +4 lines (ctrl+o to expand)',
+          '⡿  Generating...',
+        ]),
+        null,
+        { lastUserPrompt: 'Inspect repo' },
+      ),
+    ).toBeNull()
+    // Stale Turn-1 prose with old prompt scrolled off top must fail closed on Frame 0.
+    expect(
+      extractHerdrLivePreview(
+        'agy',
+        agyScreen([
+          '▸ Thought for 8s',
+          '',
+          '  Old turn 1 answer still visible.',
+          '⡿  Generating...',
+        ]),
+        null,
+        { lastUserPrompt: 'Brand new turn 2 question' },
+      ),
+    ).toBeNull()
+    expect(
+      extractHerdrLivePreview(
+        'agy',
+        agyScreen([
+          '▾ Thought for 8s',
+          '  \x1b[2mOld turn 1 thinking.\x1b[0m',
+          '',
+          '  Old turn 1 answer.',
+          '⡿  Generating...',
+        ]),
+        null,
+        { lastUserPrompt: 'Brand new turn 2 question' },
+      ),
+    ).toBeNull()
   })
 
   test('fails closed on idle footer, tool/spinner only, modals, alt buffer, prompt mismatch, and unsupported vela', () => {

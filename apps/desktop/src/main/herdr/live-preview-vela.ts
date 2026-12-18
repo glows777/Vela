@@ -151,6 +151,8 @@ export class LocalVelaLivePreviewBridge {
         if (entry.resetOnNextDelta) {
           entry.text = ''
           entry.thinking = ''
+          entry.baseTotalLines = target.totalLines
+          entry.baseLastMessageId = target.lastMessageId
           entry.resetOnNextDelta = false
         }
         const nextThinking = truncatePreviewUtf8(
@@ -171,6 +173,8 @@ export class LocalVelaLivePreviewBridge {
         if (entry.resetOnNextDelta) {
           entry.text = ''
           entry.thinking = ''
+          entry.baseTotalLines = target.totalLines
+          entry.baseLastMessageId = target.lastMessageId
           entry.resetOnNextDelta = false
         }
         const nextText = truncatePreviewUtf8(entry.text + delta.delta, maxBytes)
@@ -219,13 +223,25 @@ export class LocalVelaLivePreviewBridge {
   ): void {
     const entry = this.entries.get(address)
     if (!entry || !hasContent(entry)) return
+    const matchedCommittedText =
+      entry.text.length > 0 &&
+      previewMatchesCommittedMessage(entry.text, state.lastAssistantText)
+    if (
+      entry.phase === 'streaming' &&
+      state.awaitingReply &&
+      !matchedCommittedText
+    ) {
+      entry.baseLastMessageId = state.lastMessageId
+      entry.baseTotalLines = state.totalLines
+      return
+    }
     const committed =
       !state.awaitingReply ||
-      (state.lastMessageId !== null &&
-        state.lastMessageId !== entry.baseLastMessageId) ||
-      (entry.text.length > 0 &&
-        previewMatchesCommittedMessage(entry.text, state.lastAssistantText)) ||
-      (entry.phase === 'settling' && state.totalLines > entry.baseTotalLines)
+      matchedCommittedText ||
+      (entry.phase === 'settling' &&
+        ((state.lastMessageId !== null &&
+          state.lastMessageId !== entry.baseLastMessageId) ||
+          state.totalLines > entry.baseTotalLines))
     if (committed) this.clear(address)
   }
 

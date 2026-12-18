@@ -134,8 +134,7 @@ function capSnapshotText(
   if (prev?.tail === undefined && Buffer.byteLength(text, 'utf8') <= maxBytes) {
     return { text }
   }
-  const keepPrev =
-    prev?.tail !== undefined && Buffer.byteLength(prev.text, 'utf8') >= maxBytes
+  const keepPrev = prev?.tail !== undefined && Boolean(prev.text)
   return {
     text: keepPrev ? prev.text : truncatePreviewUtf8(text, maxBytes),
     tail: sliceTailSafe(text, maxBytes),
@@ -388,7 +387,9 @@ function extractCodexSnapshot(
       .trimEnd()
     if (!text) return null
     if (promptValid) return capSnapshotText(text, prev, maxBytes)
-    // User prompt scrolled off top: continue if anchored to `prev` or immediately after a visible tool block.
+    // Only fall back when the user prompt genuinely scrolled off the viewport;
+    // a visible mismatched prompt must fail closed.
+    if (questionIdx >= 0) return null
     if (prevRef) {
       if (text.startsWith(prevRef)) return capSnapshotText(text, prev, maxBytes)
       const stitched = stitchScrolledText(prevRef, text)

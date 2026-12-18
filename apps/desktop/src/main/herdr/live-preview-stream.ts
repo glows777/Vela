@@ -429,13 +429,15 @@ export class HerdrLivePreviewStream {
           if (!this.isCurrent(entry, gen)) return
           entry.receivedData = true
           entry.consecutiveFailures = 0
-          if (entry.handle) {
-            entry.handle.ack(data.byteLength)
-          } else {
-            entry.unackedBytes += data.byteLength
-          }
+          const bytes = data.byteLength
           entry.buffer.write(data, () => {
-            if (this.isCurrent(entry, gen)) this.markDirty(entry, gen)
+            if (!this.isCurrent(entry, gen) || entry.remoteClosed) return
+            if (entry.handle) {
+              entry.handle.ack(bytes)
+            } else {
+              entry.unackedBytes += bytes
+            }
+            this.markDirty(entry, gen)
           })
         },
         onResize: (cols, rows) => {
@@ -466,6 +468,13 @@ export class HerdrLivePreviewStream {
                 this.emitFrame(entry)
               }
             })
+          } else {
+            entry.consecutiveFailures++
+            if (entry.consecutiveFailures >= this.maxConsecutiveFailures) {
+              this.close(entry.address)
+              this.opts.onFallback?.(entry.address)
+              return
+            }
           }
           this.scheduleReconnect(entry, gen, entry.receivedData)
         },
