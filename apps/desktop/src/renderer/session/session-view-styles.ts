@@ -8,7 +8,7 @@ export const styles = {
   title:
     'm-0 text-ink text-[length:var(--vela-text-md)] font-bold tracking-[-0.015em] truncate',
   state:
-    'vela-session-state inline-flex items-center gap-[6px] flex-none h-[26px] m-0 py-0 px-[10px] rounded-[var(--vela-radius-pill)] text-[length:var(--vela-text-xs)] font-semibold [&[data-state=running]_[data-thinking-mark]]:text-mint [&[data-state=queued]_svg]:text-mint [&[data-state=done]_svg]:text-on-nav-selected',
+    'vela-session-state inline-flex items-center gap-[6px] flex-none h-[26px] m-0 py-0 px-[10px] rounded-[var(--vela-radius-pill)] text-[length:var(--vela-text-xs)] font-semibold [&[data-state=running]_svg]:text-mint [&[data-state=queued]_svg]:text-mint [&[data-state=done]_svg]:text-on-nav-selected',
   progress: 'font-mono text-[length:var(--vela-text-xs)] truncate',
   right: 'vela-session-right flex items-center flex-none',
   renameForm: 'flex items-center gap-[6px]',

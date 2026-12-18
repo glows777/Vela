@@ -17,6 +17,7 @@ import {
 } from '../src/renderer/frame/ui-persistence.ts'
 import {
   buildNewSpaceShellInput,
+  herdrDrawerConnectionLabel,
   pickSmartSpaceTerminalAddress,
   resolveActiveDrawerTerminalAddress,
   resolveHerdrSpaceContext,
@@ -235,6 +236,12 @@ describe('Pack A StatusMark 6-state taxonomy (4A)', () => {
       state: 'working',
       label: 'Working · Verify',
     })
+    expect(
+      resolveHerdrLiveStatus({ msg: 'Thinking…' }, 2, 'Refactor tokens'),
+    ).toEqual({
+      state: 'thinking',
+      label: 'Thinking…',
+    })
   })
 })
 
@@ -263,8 +270,16 @@ describe('Right drawer dynamic width, persistence, and space terminals (6A)', ()
 
     store.set(HERDR_DRAWER_WIDTH_STORAGE_KEY, 'not-a-number')
     expect(loadHerdrDrawerWidth()).toBe(HERDR_DRAWER_DEFAULT_WIDTH)
+    expect(store.has(HERDR_DRAWER_WIDTH_STORAGE_KEY)).toBe(false)
+    store.set(HERDR_DRAWER_WIDTH_STORAGE_KEY, '300abc')
+    expect(loadHerdrDrawerWidth()).toBe(HERDR_DRAWER_DEFAULT_WIDTH)
+    expect(store.has(HERDR_DRAWER_WIDTH_STORAGE_KEY)).toBe(false)
+    store.set(HERDR_DRAWER_WIDTH_STORAGE_KEY, '999999')
+    expect(loadHerdrDrawerWidth()).toBe(HERDR_DRAWER_DEFAULT_WIDTH)
+    expect(store.has(HERDR_DRAWER_WIDTH_STORAGE_KEY)).toBe(false)
     store.set(HERDR_DRAWER_WIDTH_STORAGE_KEY, '120')
     expect(loadHerdrDrawerWidth()).toBe(HERDR_DRAWER_DEFAULT_WIDTH)
+    expect(store.has(HERDR_DRAWER_WIDTH_STORAGE_KEY)).toBe(false)
   })
 
   test('resolves space terminals, smart ⌘J selection, dead-tab fallback, and new shell payload', () => {
@@ -344,16 +359,34 @@ describe('Right drawer dynamic width, persistence, and space terminals (6A)', ()
     ).toBe('t31')
     expect(pickSmartSpaceTerminalAddress('t1', [], null)).toBe('t1')
 
-    // Active terminal resolution preserves live/pending tabs and falls back to Tab 1 if removed.
-    expect(resolveActiveDrawerTerminalAddress('t1', 't31', snapshot)).toBe(
-      't31',
-    )
-    expect(resolveActiveDrawerTerminalAddress('t1', 't-gone', snapshot)).toBe(
-      't1',
-    )
+    // Active terminal resolution preserves live/pending drawer tabs and falls back to Tab 1
+    // when removed OR promoted out of space.terminals (e.g. launching claude in a shell).
     expect(
-      resolveActiveDrawerTerminalAddress('t1', 't-new', snapshot, 't-new'),
+      resolveActiveDrawerTerminalAddress('t1', 't31', ctx.spaceTerminals),
+    ).toBe('t31')
+    expect(
+      resolveActiveDrawerTerminalAddress('t1', 't-gone', ctx.spaceTerminals),
+    ).toBe('t1')
+    expect(
+      resolveActiveDrawerTerminalAddress(
+        't1',
+        't31',
+        ctx.spaceTerminals.filter((item) => item.terminal.address !== 't31'),
+      ),
+    ).toBe('t1')
+    expect(
+      resolveActiveDrawerTerminalAddress(
+        't1',
+        't-new',
+        ctx.spaceTerminals,
+        't-new',
+      ),
     ).toBe('t-new')
+
+    expect(herdrDrawerConnectionLabel('connected')).toBe('Connected')
+    expect(herdrDrawerConnectionLabel('disconnected')).toBe('Offline')
+    expect(herdrDrawerConnectionLabel('unavailable')).toBe('Unavailable')
+    expect(herdrDrawerConnectionLabel('disabled')).toBe('Disabled')
 
     expect(buildNewSpaceShellInput(ctx)).toEqual({
       cwd: '/work/vela',
@@ -403,8 +436,11 @@ describe('Left sidebar drag-to-resize persistence and clamping (7A)', () => {
     expect(store.has(SIDEBAR_WIDTH_STORAGE_KEY)).toBe(false)
     expect(loadSidebarWidth()).toBeNull()
 
-    // Out-of-range persisted values clean themselves up and fall back to default.
+    // Out-of-range and trailing-garbage persisted values clean themselves up and fall back to default.
     store.set(SIDEBAR_WIDTH_STORAGE_KEY, '999')
+    expect(loadSidebarWidth()).toBeNull()
+    expect(store.has(SIDEBAR_WIDTH_STORAGE_KEY)).toBe(false)
+    store.set(SIDEBAR_WIDTH_STORAGE_KEY, '300px')
     expect(loadSidebarWidth()).toBeNull()
     expect(store.has(SIDEBAR_WIDTH_STORAGE_KEY)).toBe(false)
   })

@@ -100,6 +100,7 @@ export function HerdrChatDrawer({
   if (!drawer) return null
 
   const maxWidth = maxHerdrDrawerWidth(shellWidth)
+  const minWidth = Math.min(HERDR_DRAWER_MIN_WIDTH, maxWidth)
   const effectiveDrawerWidth = clampHerdrDrawerWidth(drawerWidth, shellWidth)
 
   const resetWidth = () => {
@@ -183,7 +184,7 @@ export function HerdrChatDrawer({
           )}
           aria-label="Resize drawer"
           aria-orientation="vertical"
-          aria-valuemin={HERDR_DRAWER_MIN_WIDTH}
+          aria-valuemin={minWidth}
           aria-valuemax={maxWidth}
           aria-valuenow={effectiveDrawerWidth}
           title="Drag to resize · Double-click to reset"

@@ -11,6 +11,7 @@ export const SIDEBAR_NARROW_DEFAULT_WIDTH = 220
 export const SIDEBAR_MAX_WIDTH = 420
 const SIDEBAR_NARROW_BREAKPOINT = 900
 const SIDEBAR_MIN_MAIN_WIDTH = 520
+const STRICT_INT_RE = /^\d+$/
 
 const MAX_PERSISTED_DRAFTS = 50
 const MAX_DRAFT_CHARS = 32_768
@@ -271,7 +272,12 @@ export function loadSidebarWidth(): number | null {
     return null
   }
   if (!raw) return null
-  const parsed = Number.parseInt(raw, 10)
+  const trimmed = raw.trim()
+  if (!STRICT_INT_RE.test(trimmed)) {
+    safeRemove(storage, SIDEBAR_WIDTH_STORAGE_KEY)
+    return null
+  }
+  const parsed = Number.parseInt(trimmed, 10)
   if (
     !Number.isFinite(parsed) ||
     parsed < SIDEBAR_MIN_WIDTH ||

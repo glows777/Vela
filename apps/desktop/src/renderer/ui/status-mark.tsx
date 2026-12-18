@@ -46,11 +46,12 @@ export function resolveHerdrLiveStatus(
 ): { state: 'thinking' | 'working'; label: string } {
   const rawMsg = status.msg?.trim() ?? ''
   const kind = status.kind?.trim() ?? ''
+  const explicitThinking = Boolean(rawMsg) && THINKING_MSG_RE.test(rawMsg)
   const hasConcreteWork =
     status.progress != null ||
-    recordCount > 0 ||
     (Boolean(kind) && WORKING_KIND_RE.test(kind)) ||
-    (Boolean(rawMsg) && !THINKING_MSG_RE.test(rawMsg))
+    (Boolean(rawMsg) && !explicitThinking) ||
+    (recordCount > 0 && !explicitThinking)
 
   if (hasConcreteWork) {
     return {

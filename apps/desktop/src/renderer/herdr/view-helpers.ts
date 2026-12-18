@@ -17,6 +17,8 @@ export const HERDR_DRAWER_WIDTH_STORAGE_KEY = 'vela.herdr.drawerWidth'
 const HERDR_MAIN_MIN_WIDTH = 300
 const HERDR_DRAWER_MAX_RATIO = 0.8
 const HERDR_DRAWER_FALLBACK_MAX_WIDTH = 1200
+const HERDR_DRAWER_PERSIST_MAX_WIDTH = 4000
+const STRICT_INT_RE = /^\d+$/
 
 export type HerdrDrawerTab = 'changes' | 'terminal'
 export type HerdrTerminalKind = 'agent' | 'process' | 'shell'
@@ -94,10 +96,21 @@ export function loadHerdrDrawerWidth(): number {
   try {
     const raw = localStorage.getItem(HERDR_DRAWER_WIDTH_STORAGE_KEY)
     if (!raw) return HERDR_DRAWER_DEFAULT_WIDTH
-    const parsed = Number.parseInt(raw, 10)
-    return Number.isFinite(parsed) && parsed >= HERDR_DRAWER_MIN_WIDTH
-      ? parsed
-      : HERDR_DRAWER_DEFAULT_WIDTH
+    const trimmed = raw.trim()
+    if (!STRICT_INT_RE.test(trimmed)) {
+      localStorage.removeItem(HERDR_DRAWER_WIDTH_STORAGE_KEY)
+      return HERDR_DRAWER_DEFAULT_WIDTH
+    }
+    const parsed = Number.parseInt(trimmed, 10)
+    if (
+      !Number.isFinite(parsed) ||
+      parsed < HERDR_DRAWER_MIN_WIDTH ||
+      parsed > HERDR_DRAWER_PERSIST_MAX_WIDTH
+    ) {
+      localStorage.removeItem(HERDR_DRAWER_WIDTH_STORAGE_KEY)
+      return HERDR_DRAWER_DEFAULT_WIDTH
+    }
+    return parsed
   } catch {
     return HERDR_DRAWER_DEFAULT_WIDTH
   }

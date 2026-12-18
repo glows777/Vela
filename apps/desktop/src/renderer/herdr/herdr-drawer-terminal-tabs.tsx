@@ -7,6 +7,7 @@
 import { Plus, Terminal as TerminalIcon, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  type HerdrConnectionState,
   type HerdrRunInput,
   type HerdrSnapshot,
   type HerdrTerminal,
@@ -129,12 +130,12 @@ export function pickSmartSpaceTerminalAddress(
 /**
  * Resolves the effective terminal address mounted in the drawer, gracefully falling
  * back to Tab 1 (`agentAddress`) when a previously selected space terminal disappears
- * from `snapshot.terminals`.
+ * from the workspace terminal tabs (exited, killed, or promoted to an AI agent).
  */
 export function resolveActiveDrawerTerminalAddress(
   agentAddress: string,
   requestedAddress: string | null,
-  snapshot?: HerdrSnapshot,
+  spaceTerminals: readonly HerdrSidebarItem[],
   pendingSpawnAddress?: string | null,
 ): string {
   if (!requestedAddress || requestedAddress === agentAddress) {
@@ -143,11 +144,26 @@ export function resolveActiveDrawerTerminalAddress(
   if (pendingSpawnAddress && requestedAddress === pendingSpawnAddress) {
     return requestedAddress
   }
-  if (!snapshot) return requestedAddress
-  const alive = snapshot.terminals.some(
-    (item) => item.address === requestedAddress && item.state !== 'dead',
+  const inTabs = spaceTerminals.some(
+    (item) => item.terminal.address === requestedAddress,
   )
-  return alive ? requestedAddress : agentAddress
+  return inTabs ? requestedAddress : agentAddress
+}
+
+/** Formats the right-edge connection indicator label for every `HerdrConnectionState`. */
+export function herdrDrawerConnectionLabel(
+  connection: HerdrConnectionState,
+): string {
+  switch (connection) {
+    case 'connected':
+      return 'Connected'
+    case 'unavailable':
+      return 'Unavailable'
+    case 'disabled':
+      return 'Disabled'
+    case 'disconnected':
+      return 'Offline'
+  }
 }
 
 /** Builds the `vela.herdr.run` payload for spawning a bare login shell in a workspace. */
@@ -279,13 +295,20 @@ export function useHerdrDrawerController({
   )
 
   useEffect(() => {
-    if (
-      pendingSpawn &&
-      snapshot?.terminals.some((item) => item.address === pendingSpawn.address)
-    ) {
+    if (!pendingSpawn) return
+    const inSpaceTabs = spaceContext.spaceTerminals.some(
+      (item) => item.terminal.address === pendingSpawn.address,
+    )
+    const deadInSnapshot = Boolean(
+      snapshot?.terminals.some(
+        (item) =>
+          item.address === pendingSpawn.address && item.state === 'dead',
+      ),
+    )
+    if (inSpaceTabs || deadInSnapshot) {
       setPendingSpawn(null)
     }
-  }, [pendingSpawn, snapshot?.terminals])
+  }, [pendingSpawn, spaceContext.spaceTerminals, snapshot?.terminals])
 
   const effectiveDrawer: HerdrDrawerTab | null =
     drawer === 'terminal' && !isGuiChat && !awaitingTranscript && !startupActive
@@ -295,23 +318,22 @@ export function useHerdrDrawerController({
   const activeTerminalAddress = resolveActiveDrawerTerminalAddress(
     terminal.address,
     selectedAddress,
-    snapshot,
+    spaceContext.spaceTerminals,
     pendingSpawn?.address,
   )
 
   const toggleDrawer = useCallback(
     (tab: HerdrDrawerTab) => {
       setTerminalAutoFocus(false)
+      if (drawer === tab) {
+        setMaximized(false)
+        setDrawer(null)
+        return
+      }
       if (tab === 'terminal') setSelectedAddress(terminal.address)
-      setDrawer((current) => {
-        if (current === tab) {
-          setMaximized(false)
-          return null
-        }
-        return tab
-      })
+      setDrawer(tab)
     },
-    [terminal.address],
+    [drawer, terminal.address],
   )
 
   const openInteractiveTerminal = useCallback(() => {
@@ -433,22 +455,27 @@ export function HerdrDrawerTerminalTabs({
   const [error, setError] = useState<string | null>(null)
   const [confirmClose, setConfirmClose] = useState<PendingClose | null>(null)
   const [trackedAddress, setTrackedAddress] = useState(terminal.address)
-  const mountedAddressRef = useRef<string | null>(terminal.address)
-  mountedAddressRef.current = terminal.address
-
-  useEffect(() => {
-    mountedAddressRef.current = terminal.address
-    return () => {
-      mountedAddressRef.current = null
-    }
-  }, [terminal.address])
+  const spawningRef = useRef(false)
+  const spawnSeqRef = useRef(0)
+  const closeSeqRef = useRef(0)
 
   if (trackedAddress !== terminal.address) {
     setTrackedAddress(terminal.address)
+    spawnSeqRef.current += 1
+    closeSeqRef.current += 1
+    spawningRef.current = false
     setError(null)
     setConfirmClose(null)
     setSpawning(false)
   }
+
+  useEffect(() => {
+    return () => {
+      spawnSeqRef.current += 1
+      closeSeqRef.current += 1
+      spawningRef.current = false
+    }
+  }, [])
 
   const agent = agentTabLabel(terminal)
   const folderBase = pathBasename(spaceContext.cwd ?? '')
@@ -474,23 +501,25 @@ export function HerdrDrawerTerminalTabs({
   }
 
   const handleSpawnShell = async () => {
-    if (spawning) return
-    const originAddress = terminal.address
+    if (spawningRef.current || spaceContext.connection !== 'connected') return
+    spawningRef.current = true
+    const seq = ++spawnSeqRef.current
     setError(null)
     setSpawning(true)
     try {
       const created = await vela.herdr.run(
         buildNewSpaceShellInput(spaceContext),
       )
-      if (mountedAddressRef.current === originAddress) {
+      if (spawnSeqRef.current === seq) {
         onSpawnedTerminal(created)
       }
     } catch (cause) {
-      if (mountedAddressRef.current === originAddress) {
+      if (spawnSeqRef.current === seq) {
         setError(errorMessage(cause))
       }
     } finally {
-      if (mountedAddressRef.current === originAddress) {
+      if (spawnSeqRef.current === seq) {
+        spawningRef.current = false
         setSpawning(false)
       }
     }
@@ -499,28 +528,23 @@ export function HerdrDrawerTerminalTabs({
   const handleConfirmClose = async () => {
     if (!confirmClose) return
     const target = confirmClose
-    const originAddress = terminal.address
+    const seq = ++closeSeqRef.current
     setConfirmClose(null)
     setError(null)
     try {
       await vela.herdr.kill(target.address)
-      if (mountedAddressRef.current === originAddress) {
+      if (closeSeqRef.current === seq) {
         onKilledAddress(target.address)
       }
     } catch (cause) {
-      if (mountedAddressRef.current === originAddress) {
+      if (closeSeqRef.current === seq) {
         setError(errorMessage(cause))
       }
     }
   }
 
   const isConnected = spaceContext.connection === 'connected'
-  const isDisconnected = spaceContext.connection === 'disconnected'
-  const statusLabel = isConnected
-    ? 'Connected'
-    : isDisconnected
-      ? 'Offline'
-      : 'Connecting…'
+  const statusLabel = herdrDrawerConnectionLabel(spaceContext.connection)
 
   return (
     <div className="flex flex-none flex-col border-b border-b-line bg-paper">
@@ -565,7 +589,7 @@ export function HerdrDrawerTerminalTabs({
                   aria-selected={selected}
                   data-drawer-terminal-tab={tab.address}
                   title={tab.title}
-                  className="inline-flex items-center gap-1.5 h-full pl-2 pr-1 border-0 bg-transparent text-inherit text-[11.5px] font-inherit leading-none cursor-default select-none"
+                  className="inline-flex items-center gap-1.5 h-full pl-2 pr-1 border-0 bg-transparent text-inherit text-[11.5px] leading-none cursor-default select-none"
                   onClick={() => onSelectAddress(tab.address)}
                 >
                   <TerminalIcon
@@ -599,22 +623,22 @@ export function HerdrDrawerTerminalTabs({
               </div>
             )
           })}
-
-          <button
-            type="button"
-            aria-label="New terminal in workspace"
-            title={`New terminal in ${spaceContext.spaceName}`}
-            disabled={spawning || isDisconnected}
-            className="grid flex-none place-items-center size-[22px] p-0 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-muted hover:bg-menu-hover hover:text-ink disabled:opacity-45"
-            onClick={() => void handleSpawnShell()}
-          >
-            {spawning ? (
-              <StatusMark state="loading" size={11} />
-            ) : (
-              <Plus size={12.5} aria-hidden="true" />
-            )}
-          </button>
         </div>
+
+        <button
+          type="button"
+          aria-label="New terminal in workspace"
+          title={`New terminal in ${spaceContext.spaceName}`}
+          disabled={spawning || !isConnected}
+          className="grid flex-none place-items-center size-[22px] p-0 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-muted hover:bg-menu-hover hover:text-ink disabled:opacity-45"
+          onClick={() => void handleSpawnShell()}
+        >
+          {spawning ? (
+            <StatusMark state="loading" size={11} />
+          ) : (
+            <Plus size={12.5} aria-hidden="true" />
+          )}
+        </button>
 
         <span
           className="flex flex-none items-center gap-1.5 pl-1.5 text-[11px] font-medium text-muted select-none"

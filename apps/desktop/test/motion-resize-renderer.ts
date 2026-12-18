@@ -1,5 +1,6 @@
 import { expect } from 'bun:test'
 import type { Page } from 'playwright'
+import { styles as sessionStyles } from '../src/renderer/session/session-view-styles.ts'
 import type {
   DesktopBridge,
   Message,
@@ -24,6 +25,7 @@ declare global {
       runCalls: HerdrRunInput[]
       killCalls: string[]
       emitTerminalPatch(address: string, patch: Partial<HerdrTerminal>): void
+      emitConnectionState(connection: HerdrSnapshot['connection']): void
       resolveDeferredTranscript(): void
     }
   }
@@ -283,6 +285,10 @@ export async function verifyMotionAndResize(
               t.address === address ? { ...t, ...patch } : t,
             ),
           }
+          emitHerdr()
+        },
+        emitConnectionState(connection) {
+          herdrState = { ...herdrState, connection }
           emitHerdr()
         },
         resolveDeferredTranscript() {
@@ -682,6 +688,36 @@ export async function verifyMotionAndResize(
       await threads.locator('[data-status-mark="blocked"]').count(),
     ).toBeGreaterThan(0)
 
+    // Verify compiled SessionTopbar running pill renders high-contrast mint SVG (`--vela-mint`)
+    // on the dark `--vela-inverse` pill background (regression guard for WCAG 3:1 contrast).
+    const runningPillContrast = await page.evaluate((stateClass) => {
+      const pill = document.createElement('p')
+      pill.className = stateClass
+      pill.dataset.state = 'running'
+      const mark = document.createElement('span')
+      mark.className = 'vela-status-mark vela-status-mark-working text-teal'
+      mark.dataset.statusMark = 'working'
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+      mark.appendChild(svg)
+      pill.appendChild(mark)
+      document.body.appendChild(pill)
+      const probe = document.createElement('span')
+      probe.style.color = 'var(--vela-mint)'
+      probe.style.backgroundColor = 'var(--vela-inverse)'
+      document.body.appendChild(probe)
+      const result = {
+        svgColor: getComputedStyle(svg).color,
+        mintColor: getComputedStyle(probe).color,
+        pillBg: getComputedStyle(pill).backgroundColor,
+        inverseBg: getComputedStyle(probe).backgroundColor,
+      }
+      pill.remove()
+      probe.remove()
+      return result
+    }, sessionStyles.state)
+    expect(runningPillContrast.svgColor).toBe(runningPillContrast.mintColor)
+    expect(runningPillContrast.pillBg).toBe(runningPillContrast.inverseBg)
+
     // --- 4A + 6A: Open Herdr agent t1 -> Loading mark -> Thinking vs Working -> Drawer ---
     await sidebar
       .getByRole('button', { name: /Polish motion and resize/ })
@@ -903,10 +939,19 @@ export async function verifyMotionAndResize(
       .locator('[data-terminal-address="t30"][data-terminal-status="attached"]')
       .waitFor()
 
-    // Click `+` New terminal in workspace spawns login shell in space and auto-selects it!
-    await termDrawer
-      .getByRole('button', { name: 'New terminal in workspace' })
-      .click()
+    // `+` New terminal in workspace sits OUTSIDE role="tablist" (always reachable) and guards rapid double-click!
+    const newTermBtn = termDrawer.getByRole('button', {
+      name: 'New terminal in workspace',
+    })
+    expect(
+      await newTermBtn.evaluate((btn) =>
+        Boolean(btn.closest('[role="tablist"]')),
+      ),
+    ).toBe(false)
+    await newTermBtn.evaluate((btn) => {
+      ;(btn as HTMLButtonElement).click()
+      ;(btn as HTMLButtonElement).click()
+    })
     await termDrawer
       .locator('[data-terminal-address="t41"][data-terminal-status="attached"]')
       .waitFor()
@@ -920,6 +965,23 @@ export async function verifyMotionAndResize(
         keep: true,
       },
     ])
+
+    // Unavailable / disabled connection states show accurate labels and disable `+`.
+    await page.evaluate(() =>
+      window.__motionResizeTest?.emitConnectionState('unavailable'),
+    )
+    await termDrawer.getByText('Unavailable', { exact: true }).waitFor()
+    expect(await newTermBtn.isDisabled()).toBe(true)
+    await page.evaluate(() =>
+      window.__motionResizeTest?.emitConnectionState('disabled'),
+    )
+    await termDrawer.getByText('Disabled', { exact: true }).waitFor()
+    expect(await newTermBtn.isDisabled()).toBe(true)
+    await page.evaluate(() =>
+      window.__motionResizeTest?.emitConnectionState('connected'),
+    )
+    await termDrawer.getByText('Connected', { exact: true }).waitFor()
+    expect(await newTermBtn.isDisabled()).toBe(false)
 
     // Click `×` on `nr dev` opens ConfirmDialog and confirming calls `herdr.kill('t31')`.
     await termDrawer
