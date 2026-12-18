@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.14.4] - 2026-12-18
+
 ### Added
 
 - Added native GUI **Model**, **Reasoning Effort**, and **Mode** switching in the Herdr Composer toolbar for live agents (`claude`, `agy`, and `pi` live model/effort/mode switching; `codex` `terminal_only` Model/Effort guidance with live `Default ↔ Plan` mode switching), reusing Vela's searchable model popover, `<ThinkingSlider>`, `<MacSegmented>`, and drop-up mode picker with `Persists as default` transparency, `Switch in Terminal` fallback, write-gated backend execution, and transcript `effort` / `permissionMode` sync.
