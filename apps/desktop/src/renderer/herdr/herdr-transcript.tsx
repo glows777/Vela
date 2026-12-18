@@ -27,6 +27,7 @@ import { MessageView } from '../components/message.tsx'
 import { errorMessage } from '../errors.ts'
 import { vela } from '../vela.ts'
 import { chatStyles } from './herdr-chat-styles.ts'
+import { mergeHerdrAssistantTurns } from './herdr-turn-merge.ts'
 import { classifyHerdrTerminal, isPureShellTerminal } from './view-helpers.ts'
 
 const BINDABLE_ENGINES = new Set(['claude', 'agy', 'pi', 'codex'])
@@ -489,9 +490,11 @@ export function HerdrTranscriptBody({
   )
   const displayMessages = useMemo(
     () =>
-      optimisticMessages && optimisticMessages.length > 0
-        ? [...state.messages, ...optimisticMessages]
-        : state.messages,
+      mergeHerdrAssistantTurns(
+        optimisticMessages && optimisticMessages.length > 0
+          ? [...state.messages, ...optimisticMessages]
+          : state.messages,
+      ),
     [state.messages, optimisticMessages],
   )
   const emptyPrompt =
