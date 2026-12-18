@@ -1,11 +1,11 @@
 /**
  * `Settings › Herdr` section: connection status, socket path, machines & reconnect,
- * notification dedup preference, and copyable optional hook snippets.
+ * default permission-bypass and notification dedup preferences, and copyable optional hook snippets.
  * Never auto-starts, stops, or restarts `herdr-core`.
  */
 
 import { ChevronDown, ChevronRight, RefreshCw } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { HerdrSettings, HerdrSnapshot } from '../../shared/herdr.ts'
 import { errorMessage } from '../errors.ts'
 import { Button } from '../ui/button.tsx'
@@ -92,18 +92,35 @@ export function SettingsHerdr() {
   const [snapshot, setSnapshot] = useState<HerdrSnapshot | null>(null)
   const [herdrSettings, setHerdrSettings] = useState<HerdrSettings>({
     suppressWhenHerdrFrontmost: true,
+    bypassPermissionsByDefault: true,
   })
+  const settingsRef = useRef<HerdrSettings>(herdrSettings)
+  const persistedRef = useRef<HerdrSettings>(herdrSettings)
+  const keySeqRef = useRef<Record<keyof HerdrSettings, number>>({
+    suppressWhenHerdrFrontmost: 0,
+    bypassPermissionsByDefault: 0,
+  })
+  const savedSeqRef = useRef<Record<keyof HerdrSettings, number>>({
+    suppressWhenHerdrFrontmost: 0,
+    bypassPermissionsByDefault: 0,
+  })
+  const mountedRef = useRef(true)
   const [reconnecting, setReconnecting] = useState(false)
   const [connectingMachine, setConnectingMachine] = useState<string | null>(
     null,
   )
-  const [savingSettings, setSavingSettings] = useState(false)
   const [hooksOpen, setHooksOpen] = useState(false)
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
+  const applySettings = useCallback((next: HerdrSettings) => {
+    settingsRef.current = next
+    setHerdrSettings(next)
+  }, [])
+
   useEffect(() => {
     let active = true
+    mountedRef.current = true
     const off = vela.herdr.onSnapshot((next) => {
       if (active) setSnapshot(next)
     })
@@ -117,15 +134,36 @@ export function SettingsHerdr() {
     )
     void vela.herdr.getSettings().then(
       (next) => {
-        if (active) setHerdrSettings(next)
+        if (!active) return
+        persistedRef.current = {
+          suppressWhenHerdrFrontmost:
+            savedSeqRef.current.suppressWhenHerdrFrontmost === 0
+              ? next.suppressWhenHerdrFrontmost
+              : persistedRef.current.suppressWhenHerdrFrontmost,
+          bypassPermissionsByDefault:
+            savedSeqRef.current.bypassPermissionsByDefault === 0
+              ? next.bypassPermissionsByDefault
+              : persistedRef.current.bypassPermissionsByDefault,
+        }
+        applySettings({
+          suppressWhenHerdrFrontmost:
+            keySeqRef.current.suppressWhenHerdrFrontmost === 0
+              ? next.suppressWhenHerdrFrontmost
+              : settingsRef.current.suppressWhenHerdrFrontmost,
+          bypassPermissionsByDefault:
+            keySeqRef.current.bypassPermissionsByDefault === 0
+              ? next.bypassPermissionsByDefault
+              : settingsRef.current.bypassPermissionsByDefault,
+        })
       },
       () => {},
     )
     return () => {
       active = false
+      mountedRef.current = false
       off()
     }
-  }, [])
+  }, [applySettings])
 
   const liveCounts = useMemo(() => {
     const counts = new Map<string, number>()
@@ -164,21 +202,32 @@ export function SettingsHerdr() {
     }
   }
 
-  const handleToggleDedup = async (checked: boolean) => {
+  const handleToggleSetting = async <K extends keyof HerdrSettings>(
+    key: K,
+    checked: HerdrSettings[K],
+  ) => {
     setError(null)
-    setSavingSettings(true)
-    const previous = herdrSettings
-    setHerdrSettings({ suppressWhenHerdrFrontmost: checked })
+    const seq = ++keySeqRef.current[key]
+    applySettings({ ...settingsRef.current, [key]: checked })
     try {
-      const saved = await vela.herdr.saveSettings({
-        suppressWhenHerdrFrontmost: checked,
-      })
-      setHerdrSettings(saved)
+      const saved = await vela.herdr.saveSettings({ [key]: checked })
+      if (!mountedRef.current) return
+      if (seq >= savedSeqRef.current[key]) {
+        savedSeqRef.current[key] = seq
+        persistedRef.current = { ...persistedRef.current, [key]: saved[key] }
+      }
+      if (keySeqRef.current[key] === seq) {
+        applySettings({ ...settingsRef.current, [key]: saved[key] })
+      }
     } catch (cause) {
-      setHerdrSettings(previous)
-      setError(errorMessage(cause))
-    } finally {
-      setSavingSettings(false)
+      if (!mountedRef.current) return
+      if (keySeqRef.current[key] === seq) {
+        applySettings({
+          ...settingsRef.current,
+          [key]: persistedRef.current[key],
+        })
+        setError(errorMessage(cause))
+      }
     }
   }
 
@@ -323,6 +372,28 @@ export function SettingsHerdr() {
         </div>
       </div>
 
+      <p className={styles.groupLabel}>Permissions</p>
+      <div className={styles.card}>
+        <div className={styles.cardRow}>
+          <div className={styles.cardMain}>
+            <Switch
+              className={styles.rowSwitch}
+              label="Bypass permissions by default"
+              checked={herdrSettings.bypassPermissionsByDefault}
+              onCheckedChange={(checked) =>
+                void handleToggleSetting('bypassPermissionsByDefault', checked)
+              }
+            />
+            <span className={styles.cardSub}>
+              Starts new Claude Code, Codex, and Antigravity (<code>agy</code>)
+              chats with permission prompts bypassed. Does not affect{' '}
+              <code>pi</code>, Vela CLI, shells, or templates, and can be
+              overridden per launch in New agent.
+            </span>
+          </div>
+        </div>
+      </div>
+
       <p className={styles.groupLabel}>Notifications</p>
       <div className={styles.card}>
         <div className={styles.cardRow}>
@@ -331,8 +402,9 @@ export function SettingsHerdr() {
               className={styles.rowSwitch}
               label="Suppress Herdr alerts while Herdr.app is active"
               checked={herdrSettings.suppressWhenHerdrFrontmost}
-              disabled={savingSettings}
-              onCheckedChange={(checked) => void handleToggleDedup(checked)}
+              onCheckedChange={(checked) =>
+                void handleToggleSetting('suppressWhenHerdrFrontmost', checked)
+              }
             />
             <span className={styles.cardSub}>
               Avoids duplicate desktop notifications when Herdr.app is already

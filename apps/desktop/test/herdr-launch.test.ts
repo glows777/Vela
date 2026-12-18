@@ -972,10 +972,351 @@ describe('Herdr.app tab/space launch with safety guards and herdr-core fallback'
         JSON.stringify({
           space: 'sp-ipc',
           folder: '/work/ipc',
-          argv: ['agy'],
+          argv: ['agy', '--dangerously-skip-permissions'],
           focus: false,
         }),
       ],
+    ])
+  })
+
+  test('launchHerdrTerminal and dispatchHerdrRequest propagate bypassPermissions across Herdr.app tab.new/space.new, herdr-core fallback, and getSettings default', async () => {
+    const fixedId = '11111111-2222-4333-8444-555555555555'
+    const docs: Record<string, HerdrAppDoc> = {
+      '': {
+        machine: null,
+        version: 1,
+        spaces: [
+          { id: 'sp-vela', name: 'vela', folder: '/work/vela', tabs: [] },
+        ],
+      },
+    }
+
+    // 1. Herdr.app tab.new & space.new receive injected bypass flags when bypassPermissions: true, and omit when false.
+    const { client } = makeFakeLaunchClient({ docs })
+    const cmdCalls: string[][] = []
+    await launchHerdrTerminal(
+      client,
+      {
+        argv: ['claude', '--', 'Inspect'],
+        cwd: '/work/vela',
+        bypassPermissions: true,
+      },
+      {
+        home: TEST_HOME,
+        env: TEST_ENV,
+        binaryPath: '/opt/herdr-app',
+        idGenerator: () => fixedId,
+        runHerdrAppCommand: async (_bin, args) => {
+          cmdCalls.push([...args])
+          return { stdout: JSON.stringify({ terminal: 't11' }), stderr: '' }
+        },
+      },
+    )
+    await launchHerdrTerminal(
+      client,
+      {
+        argv: ['codex', '--', 'Check API'],
+        cwd: '/work/brand-new',
+        bypassPermissions: true,
+      },
+      {
+        home: TEST_HOME,
+        env: TEST_ENV,
+        binaryPath: '/opt/herdr-app',
+        runHerdrAppCommand: async (_bin, args) => {
+          cmdCalls.push([...args])
+          return { stdout: JSON.stringify({ terminal: 't12' }), stderr: '' }
+        },
+      },
+    )
+    await launchHerdrTerminal(
+      client,
+      {
+        argv: ['agy', '--prompt-interactive=Hello'],
+        cwd: '/work/vela',
+        bypassPermissions: false,
+      },
+      {
+        home: TEST_HOME,
+        env: TEST_ENV,
+        binaryPath: '/opt/herdr-app',
+        runHerdrAppCommand: async (_bin, args) => {
+          cmdCalls.push([...args])
+          return { stdout: JSON.stringify({ terminal: 't13' }), stderr: '' }
+        },
+      },
+    )
+    expect(cmdCalls).toEqual([
+      [
+        'do',
+        'tab.new',
+        JSON.stringify({
+          space: 'sp-vela',
+          folder: '/work/vela',
+          argv: [
+            'claude',
+            '--session-id',
+            fixedId,
+            '--dangerously-skip-permissions',
+            '--',
+            'Inspect',
+          ],
+          focus: false,
+        }),
+      ],
+      [
+        'do',
+        'space.new',
+        JSON.stringify({
+          machine: '',
+          folder: '/work/brand-new',
+          argv: [
+            'codex',
+            '--no-daemon',
+            '--dangerously-bypass-approvals-and-sandbox',
+            '--',
+            'Check API',
+          ],
+          focus: false,
+        }),
+      ],
+      [
+        'do',
+        'tab.new',
+        JSON.stringify({
+          space: 'sp-vela',
+          folder: '/work/vela',
+          argv: ['agy', '--prompt-interactive=Hello'],
+          focus: false,
+        }),
+      ],
+    ])
+
+    // 2. Fallback to herdr-core (FakeHerdrCore) neither duplicates flags when true nor re-injects when false,
+    // and dispatchHerdrRequest resolves default from getSettings() with per-launch override + type validation.
+    const core = new FakeHerdrCore()
+    activeCores.push(core)
+    await core.listen()
+
+    const realClient = new HerdrClient({ socketPath: core.socketPath })
+    activeClients.push(realClient)
+    realClient.start()
+    await waitFor(() => realClient.getSnapshot().connection === 'connected')
+
+    const seen = new SeenTracker<HerdrTerminal>((t, l) =>
+      realClient.label(t, l),
+    )
+    const registry = new HerdrAttachRegistry()
+    const sender: HerdrIpcSender = {
+      id: 1,
+      isDestroyed: () => false,
+      sendEvent: () => {},
+    }
+
+    let bypassByDefault = true
+    const extras = {
+      getSettings: () => ({
+        suppressWhenHerdrFrontmost: true,
+        bypassPermissionsByDefault: bypassByDefault,
+      }),
+      launchOptions: { idGenerator: () => fixedId },
+    }
+
+    // Default true -> injects once (no duplicate on fallback runTerminal -> prepareRunParams).
+    const tDefaultOn = (await dispatchHerdrRequest(
+      realClient,
+      seen,
+      registry,
+      sender,
+      { method: 'run', input: { argv: ['claude', '--', 'Go'], keep: true } },
+      undefined,
+      extras,
+    )) as HerdrTerminal
+    expect(tDefaultOn.argv).toEqual([
+      'claude',
+      '--session-id',
+      fixedId,
+      '--dangerously-skip-permissions',
+      '--',
+      'Go',
+    ])
+
+    // Explicit false overrides default true.
+    const tOverrideOff = (await dispatchHerdrRequest(
+      realClient,
+      seen,
+      registry,
+      sender,
+      {
+        method: 'run',
+        input: {
+          argv: ['codex', '--', 'Review'],
+          keep: true,
+          bypassPermissions: false,
+        },
+      },
+      undefined,
+      extras,
+    )) as HerdrTerminal
+    expect(tOverrideOff.argv).toEqual(['codex', '--no-daemon', '--', 'Review'])
+
+    // Default false -> omits bypass flag unless explicitly overridden to true.
+    bypassByDefault = false
+    const tDefaultOff = (await dispatchHerdrRequest(
+      realClient,
+      seen,
+      registry,
+      sender,
+      { method: 'run', input: { argv: ['agy'], keep: true } },
+      undefined,
+      extras,
+    )) as HerdrTerminal
+    expect(tDefaultOff.argv).toEqual(['agy'])
+
+    const tOverrideOn = (await dispatchHerdrRequest(
+      realClient,
+      seen,
+      registry,
+      sender,
+      {
+        method: 'run',
+        input: { argv: ['agy'], keep: true, bypassPermissions: true },
+      },
+      undefined,
+      extras,
+    )) as HerdrTerminal
+    expect(tOverrideOn.argv).toEqual(['agy', '--dangerously-skip-permissions'])
+
+    // Invalid bypassPermissions type fails loudly.
+    await expect(
+      dispatchHerdrRequest(
+        realClient,
+        seen,
+        registry,
+        sender,
+        {
+          method: 'run',
+          input: { argv: ['claude'], bypassPermissions: 'yes' },
+        },
+        undefined,
+        extras,
+      ),
+    ).rejects.toThrow(TypeError)
+
+    // 3. Valid herdr-core templates named claude/codex/agy NEVER receive injected bypass flags
+    // even when bypassPermissionsByDefault is true; errored templates do NOT suppress normal launches.
+    const tplCore = new FakeHerdrCore()
+    activeCores.push(tplCore)
+    tplCore.templates = [
+      {
+        name: 'claude',
+        description: 'Custom claude template',
+        command: 'claude',
+        error: null,
+      },
+      {
+        name: 'codex',
+        description: 'Custom codex template',
+        command: 'codex',
+        error: null,
+      },
+      {
+        name: 'agy',
+        description: 'Custom agy template',
+        command: 'agy',
+        error: null,
+      },
+    ]
+    await tplCore.listen()
+
+    const tplClient = new HerdrClient({ socketPath: tplCore.socketPath })
+    activeClients.push(tplClient)
+    tplClient.start()
+    await waitFor(
+      () =>
+        tplClient.getSnapshot().connection === 'connected' &&
+        tplClient.getSnapshot().templates.length === 3,
+    )
+
+    const tplSeen = new SeenTracker<HerdrTerminal>((t, l) =>
+      tplClient.label(t, l),
+    )
+    const tplRegistry = new HerdrAttachRegistry()
+    const tplExtras = {
+      getSettings: () => ({
+        suppressWhenHerdrFrontmost: true,
+        bypassPermissionsByDefault: true,
+      }),
+      launchOptions: { idGenerator: () => fixedId },
+    }
+
+    const claudeTpl = (await dispatchHerdrRequest(
+      tplClient,
+      tplSeen,
+      tplRegistry,
+      sender,
+      { method: 'run', input: { argv: ['claude', 'Review PR'], keep: true } },
+      undefined,
+      tplExtras,
+    )) as HerdrTerminal
+    expect(claudeTpl.argv).not.toContain('--dangerously-skip-permissions')
+
+    const codexTpl = (await dispatchHerdrRequest(
+      tplClient,
+      tplSeen,
+      tplRegistry,
+      sender,
+      { method: 'run', input: { argv: ['codex', 'Audit'], keep: true } },
+      undefined,
+      tplExtras,
+    )) as HerdrTerminal
+    expect(codexTpl.argv).not.toContain(
+      '--dangerously-bypass-approvals-and-sandbox',
+    )
+
+    const agyTpl = (await dispatchHerdrRequest(
+      tplClient,
+      tplSeen,
+      tplRegistry,
+      sender,
+      { method: 'run', input: { argv: ['agy', 'Summarize'], keep: true } },
+      undefined,
+      tplExtras,
+    )) as HerdrTerminal
+    expect(agyTpl.argv).toEqual(['agy', 'Summarize'])
+
+    // Broken template (non-null error) does not block normal claude bypass injection.
+    const brokenTplClient = makeFakeLaunchClient({
+      templates: [
+        {
+          name: 'claude',
+          description: 'Broken',
+          command: 'claude',
+          error: 'invalid syntax',
+        },
+      ],
+    })
+    const brokenCmds: string[][] = []
+    await launchHerdrTerminal(
+      brokenTplClient.client,
+      { argv: ['claude'], bypassPermissions: true },
+      {
+        home: TEST_HOME,
+        env: TEST_ENV,
+        binaryPath: '/opt/herdr-app',
+        idGenerator: () => fixedId,
+        runHerdrAppCommand: async (_bin, args) => {
+          brokenCmds.push([...args])
+          return { stdout: JSON.stringify({ terminal: 't21' }), stderr: '' }
+        },
+      },
+    )
+    expect(brokenCmds).toHaveLength(1)
+    expect(JSON.parse(brokenCmds[0]![2]!).argv).toEqual([
+      'claude',
+      '--session-id',
+      fixedId,
+      '--dangerously-skip-permissions',
     ])
   })
 })

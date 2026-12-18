@@ -20,7 +20,10 @@ import {
   isHerdrPinned,
   isHerdrShell,
 } from '../src/renderer/herdr/herdr-sidebar-model.ts'
-import { buildHerdrRunInput } from '../src/renderer/herdr/new-agent-dialog.tsx'
+import {
+  buildHerdrRunInput,
+  supportsHerdrBypassPermissions,
+} from '../src/renderer/herdr/new-agent-dialog.tsx'
 import {
   CUSTOM_SPACE_VALUE,
   collectNewAgentSpaces,
@@ -1143,6 +1146,79 @@ test('buildHerdrRunInput maps local/remote, agy/claude/codex/pi/vela, templates,
     keep: true,
     cwd: '/work/new',
   })
+
+  // supportsHerdrBypassPermissions is true ONLY for claude/codex/agy and buildHerdrRunInput forwards bypassPermissions ONLY for those engines.
+  expect(supportsHerdrBypassPermissions('claude')).toBe(true)
+  expect(supportsHerdrBypassPermissions('codex')).toBe(true)
+  expect(supportsHerdrBypassPermissions('agy')).toBe(true)
+  expect(supportsHerdrBypassPermissions('pi')).toBe(false)
+  expect(supportsHerdrBypassPermissions('vela')).toBe(false)
+  expect(supportsHerdrBypassPermissions('zsh')).toBe(false)
+  expect(supportsHerdrBypassPermissions('template:claude')).toBe(false)
+  expect(supportsHerdrBypassPermissions('template:reviewer')).toBe(false)
+
+  expect(
+    buildHerdrRunInput({
+      machine: '__local__',
+      agent: 'claude',
+      folder: '/work/vela',
+      name: '',
+      firstMessage: 'Check diff',
+      bypassPermissions: true,
+    }),
+  ).toEqual({
+    argv: ['claude', '--', 'Check diff'],
+    keep: true,
+    cwd: '/work/vela',
+    bypassPermissions: true,
+  })
+  expect(
+    buildHerdrRunInput({
+      machine: '__local__',
+      agent: 'codex',
+      folder: '/work/vela',
+      name: '',
+      firstMessage: '',
+      bypassPermissions: false,
+    }),
+  ).toEqual({
+    argv: ['codex'],
+    keep: true,
+    cwd: '/work/vela',
+    bypassPermissions: false,
+  })
+  expect(
+    buildHerdrRunInput({
+      machine: '__local__',
+      agent: 'agy',
+      folder: '/work/vela',
+      name: '',
+      firstMessage: 'Hi',
+      bypassPermissions: true,
+    }),
+  ).toEqual({
+    argv: ['agy', '--prompt-interactive=Hi'],
+    keep: true,
+    cwd: '/work/vela',
+    bypassPermissions: true,
+  })
+  for (const agent of [
+    'pi',
+    'vela',
+    'zsh',
+    'template:reviewer',
+    'template:claude',
+  ]) {
+    const built = buildHerdrRunInput({
+      machine: '__local__',
+      agent,
+      folder: '/work/vela',
+      name: '',
+      firstMessage: '',
+      bypassPermissions: true,
+    })
+    expect('bypassPermissions' in built).toBe(false)
+  }
 })
 
 test('collectNewAgentSpaces merges live spaces, synthetic folders, and idle Herdr.app doc spaces per machine while excluding offline hosts', () => {

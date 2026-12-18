@@ -10,8 +10,9 @@ import {
 import { dirname, join } from 'node:path'
 import type { HerdrSettings } from '../../shared/herdr.ts'
 
-const DEFAULT_HERDR_SETTINGS: HerdrSettings = {
+export const DEFAULT_HERDR_SETTINGS: HerdrSettings = {
   suppressWhenHerdrFrontmost: true,
+  bypassPermissionsByDefault: true,
 }
 
 function resolveHerdrSettingsPath(userDataDir?: string): string {
@@ -45,12 +46,19 @@ export function loadHerdrSettings(userDataDir?: string): HerdrSettings {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return { ...DEFAULT_HERDR_SETTINGS }
   }
-  const rec = parsed as { suppressWhenHerdrFrontmost?: unknown }
+  const rec = parsed as {
+    suppressWhenHerdrFrontmost?: unknown
+    bypassPermissionsByDefault?: unknown
+  }
   return {
     suppressWhenHerdrFrontmost:
       typeof rec.suppressWhenHerdrFrontmost === 'boolean'
         ? rec.suppressWhenHerdrFrontmost
         : DEFAULT_HERDR_SETTINGS.suppressWhenHerdrFrontmost,
+    bypassPermissionsByDefault:
+      typeof rec.bypassPermissionsByDefault === 'boolean'
+        ? rec.bypassPermissionsByDefault
+        : DEFAULT_HERDR_SETTINGS.bypassPermissionsByDefault,
   }
 }
 
@@ -65,6 +73,10 @@ export function saveHerdrSettings(
       typeof patch.suppressWhenHerdrFrontmost === 'boolean'
         ? patch.suppressWhenHerdrFrontmost
         : current.suppressWhenHerdrFrontmost,
+    bypassPermissionsByDefault:
+      typeof patch.bypassPermissionsByDefault === 'boolean'
+        ? patch.bypassPermissionsByDefault
+        : current.bypassPermissionsByDefault,
   }
   mkdirSync(dirname(filePath), { recursive: true })
   const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`

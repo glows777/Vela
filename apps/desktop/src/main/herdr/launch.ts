@@ -391,12 +391,25 @@ const defaultRunHerdrAppCommand: HerdrAppCommandRunner = (
     )
   })
 
+function isValidHerdrTemplateCommand(
+  command: string | undefined,
+  templates: readonly HerdrTemplate[],
+): boolean {
+  const cmd = command?.trim()
+  return Boolean(
+    cmd && templates.some((tpl) => !tpl.error && tpl.name.trim() === cmd),
+  )
+}
+
 function canLaunchViaHerdrApp(
   input: HerdrRunInput,
   preparedArgv: readonly string[] | undefined,
-  templates: readonly HerdrTemplate[],
+  isTemplate: boolean,
 ): boolean {
   if (!preparedArgv || preparedArgv.length === 0) return false
+  // `herdr-core` only expands templates when raw `argv[0]` is the template name;
+  // `Herdr.app` shell-wraps `argv` (`zsh -lic` / `sh -c`), which breaks templates.
+  if (isTemplate) return false
   if (input.env && Object.keys(input.env).length > 0) return false
   if (
     input.line !== undefined ||
@@ -406,12 +419,6 @@ function canLaunchViaHerdrApp(
     input.rm !== undefined ||
     input.size !== undefined
   ) {
-    return false
-  }
-  // `herdr-core` only expands templates when raw `argv[0]` is the template name;
-  // `Herdr.app` shell-wraps `argv` (`zsh -lic` / `sh -c`), which breaks templates.
-  const cmd = preparedArgv[0]?.trim()
-  if (cmd && templates.some((tpl) => !tpl.error && tpl.name.trim() === cmd)) {
     return false
   }
   return true
@@ -479,7 +486,16 @@ export async function launchHerdrTerminal(
 ): Promise<HerdrTerminal> {
   const snapshot = client.getSnapshot()
   const machine = input.on?.trim() || null
-  const prepared = prepareRunParams(input, { idGenerator: options.idGenerator })
+  const isTemplate = isValidHerdrTemplateCommand(
+    input.argv?.[0],
+    snapshot.templates,
+  )
+  const effectiveInput = isTemplate
+    ? { ...input, bypassPermissions: false }
+    : input
+  const prepared = prepareRunParams(effectiveInput, {
+    idGenerator: options.idGenerator,
+  })
   const preparedArgv = Array.isArray(prepared.argv)
     ? (prepared.argv as string[])
     : undefined
@@ -496,7 +512,7 @@ export async function launchHerdrTerminal(
   const canTryHerdrApp =
     snapshot.connection === 'connected' &&
     isConnectedToDefaultHerdrSocket(snapshot.socketPath, options) &&
-    canLaunchViaHerdrApp(input, preparedArgv, snapshot.templates) &&
+    canLaunchViaHerdrApp(input, preparedArgv, isTemplate) &&
     (Boolean(options.runHerdrAppCommand) ||
       Boolean(options.binaryPath) ||
       snapshot.herdrAppAvailable)
@@ -540,7 +556,12 @@ export async function launchHerdrTerminal(
 
   // Transparent fallback to `herdr-core` `terminal.run`, tagging `herdr.space`
   // with the unqualified `localSpaceId` when an existing space matched.
-  const { spaceId: _omittedSpaceId, ...restInput } = input
+  // Omit `bypassPermissions` because `preparedArgv` already incorporates it.
+  const {
+    spaceId: _omittedSpaceId,
+    bypassPermissions: _omittedBypass,
+    ...restInput
+  } = input
   const fallbackLabels: Record<string, string> = {
     ...(targetSpace.localSpaceId && !input.labels?.[HERDR_SPACE_LABEL]
       ? { [HERDR_SPACE_LABEL]: targetSpace.localSpaceId }

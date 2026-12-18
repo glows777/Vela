@@ -363,8 +363,14 @@ export async function verifyHerdrLiveStream(
         }),
         setActiveTerminal: async () => {},
         onNavigateTerminal: () => () => {},
-        getSettings: async () => ({ suppressWhenHerdrFrontmost: true }),
-        saveSettings: async () => ({ suppressWhenHerdrFrontmost: true }),
+        getSettings: async () => ({
+          suppressWhenHerdrFrontmost: true,
+          bypassPermissionsByDefault: true,
+        }),
+        saveSettings: async () => ({
+          suppressWhenHerdrFrontmost: true,
+          bypassPermissionsByDefault: true,
+        }),
         askSideChat: async () => ({
           ok: false as const,
           code: 'side_question_unsupported' as const,

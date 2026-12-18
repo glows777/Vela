@@ -717,11 +717,16 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
         }),
         setActiveTerminal: async () => {},
         onNavigateTerminal: () => () => {},
-        getSettings: async () => ({ suppressWhenHerdrFrontmost: true }),
+        getSettings: async () => ({
+          suppressWhenHerdrFrontmost: true,
+          bypassPermissionsByDefault: true,
+        }),
         saveSettings: async (patch: {
           suppressWhenHerdrFrontmost?: boolean
+          bypassPermissionsByDefault?: boolean
         }) => ({
           suppressWhenHerdrFrontmost: patch.suppressWhenHerdrFrontmost ?? true,
+          bypassPermissionsByDefault: patch.bypassPermissionsByDefault ?? true,
         }),
         askSideChat: async () => ({
           ok: true as const,

@@ -442,15 +442,12 @@ export async function verifyMotionAndResize(
         getApproval: async () => null,
         resolveApproval: async () => ({ turn: 3, status: 'working' }),
         getSettings: async () => ({
-          enabled: true,
-          socketPath: '',
-          notifications: true,
+          suppressWhenHerdrFrontmost: true,
+          bypassPermissionsByDefault: true,
         }),
         saveSettings: async (patch) => ({
-          enabled: true,
-          socketPath: '',
-          notifications: true,
-          ...patch,
+          suppressWhenHerdrFrontmost: patch.suppressWhenHerdrFrontmost ?? true,
+          bypassPermissionsByDefault: patch.bypassPermissionsByDefault ?? true,
         }),
         getModelControl: async (terminal) =>
           terminal === 't1'
