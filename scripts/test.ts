@@ -115,13 +115,16 @@ try {
     inherit('VELA_EVIDENCE_ROOT')
     env.VELA_EVIDENCE_ROOT ??= join(root, 'evidence')
   }
-  if (desktop)
+  if (desktop) {
     inherit(
       'DISPLAY',
       'WAYLAND_DISPLAY',
       'XAUTHORITY',
       'ELECTRON_OVERRIDE_DIST_PATH',
+      'VELA_TEST_RENDERER_DIR',
     )
+    env.VELA_TEST_RENDERER_DIR ??= join(root, 'renderer-bundle')
+  }
   if (scope === 'verify' || scope === 'quit') {
     inherit(
       'GITHUB_ACTIONS',
@@ -149,12 +152,12 @@ try {
   if (desktop) {
     // Desktop resolves the SDK through its built exports. A fresh checkout
     // also needs the agent and Docker assets for the daemon bundle test.
-    if (
-      scope === 'desktop' ||
-      scope === 'verify' ||
-      !existsSync(join(repo, 'packages/vela/dist/index.js')) ||
-      builtCheckout(repo).revision !== checkoutBuild(repo).revision
-    )
+    const distReady =
+      existsSync(join(repo, 'packages/vela/dist/index.js')) &&
+      existsSync(join(repo, 'packages/vela/dist/agents/claude-history.mjs')) &&
+      existsSync(join(repo, 'packages/vela/dist/docker/guest.cjs')) &&
+      builtCheckout(repo).revision === checkoutBuild(repo).revision
+    if (!distReady)
       commands.push([
         process.execPath,
         '--no-env-file',

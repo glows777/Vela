@@ -1,5 +1,6 @@
 import { afterAll, beforeAll } from 'bun:test'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { existsSync, mkdirSync } from 'node:fs'
+import { cp, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -8,6 +9,82 @@ import { $ } from 'bun'
 import { _electron, type ElectronApplication, type Page } from 'playwright'
 import type { SettingsState } from '../src/shared/bridge.ts'
 import { installUpdates } from './renderer-updates.ts'
+
+async function buildRendererAssets(desktop: string, outDir: string) {
+  // Build via Vite in a fresh process so Tailwind v4 compiles identically to production
+  // and Vite's signal handlers never collide with the Bun test runner.
+  await $`bunx --no-install vite build --config vite.test-renderer.config.mjs --outDir ${outDir} --mode development --logLevel error`
+    .cwd(desktop)
+    .quiet()
+  await $`bun build ./test/image-draft-main.ts --target=node --format=cjs --external electron --outdir ${outDir}`
+    .cwd(desktop)
+    .quiet()
+}
+
+/**
+ * Populates `scratch` with the compiled renderer test bundle (`main.js`, `main.css`,
+ * `assets/`, `image-draft-main.js`). When `VELA_TEST_RENDERER_DIR` is set by `scripts/test.ts`,
+ * compiles once per test run under an atomic directory lock and copies into each shard's
+ * isolated `scratch` directory so parallel Electron test files don't repeat identical Vite builds.
+ */
+export async function ensureTestRendererBundle(
+  desktop: string,
+  scratch: string,
+): Promise<void> {
+  const shared = process.env.VELA_TEST_RENDERER_DIR
+  if (!shared) {
+    await buildRendererAssets(desktop, scratch)
+    return
+  }
+  mkdirSync(shared, { recursive: true })
+  const readyMarker = join(shared, '.ready')
+  const failMarker = join(shared, '.failed')
+  const lockDir = join(shared, '.lock')
+  const deadline = Date.now() + 90_000
+  while (!existsSync(readyMarker)) {
+    if (existsSync(failMarker)) {
+      const reason = await Bun.file(failMarker)
+        .text()
+        .catch(() => 'unknown')
+      throw new Error(`Shared test-renderer build failed: ${reason}`)
+    }
+    let acquired = false
+    try {
+      mkdirSync(lockDir)
+      acquired = true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    }
+    if (acquired) {
+      try {
+        if (!existsSync(readyMarker)) {
+          await buildRendererAssets(desktop, shared)
+          await Bun.write(readyMarker, 'ok')
+        }
+      } catch (error) {
+        await Bun.write(failMarker, String(error)).catch(() => {})
+        throw error
+      } finally {
+        await rm(lockDir, { recursive: true, force: true }).catch(() => {})
+      }
+      break
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `Timed out waiting for shared test-renderer build in ${shared}`,
+      )
+    }
+    await Bun.sleep(100)
+  }
+  const entries = await readdir(shared)
+  await Promise.all(
+    entries
+      .filter((entry) => !entry.startsWith('.'))
+      .map((entry) =>
+        cp(join(shared, entry), join(scratch, entry), { recursive: true }),
+      ),
+  )
+}
 
 export const initialSettings: SettingsState = {
   model: 'test-provider/original',
@@ -52,11 +129,7 @@ export function setupRendererHarness(
   beforeAll(async () => {
     scratch = await mkdtemp(join(tmpdir(), 'vela-renderer-test-'))
     const desktop = resolve(import.meta.dir, '..')
-    // Build via Vite in a fresh process so Tailwind v4 compiles identically to production
-    // and Vite's signal handlers never collide with the Bun test runner.
-    await $`bunx --no-install vite build --config vite.test-renderer.config.mjs --outDir ${scratch} --mode development --logLevel error`
-      .cwd(desktop)
-      .quiet()
+    await ensureTestRendererBundle(desktop, scratch)
     await Bun.write(
       join(scratch, 'index.html'),
       '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="main.css"><div id="root"></div><script defer src="main.js"></script>',
@@ -65,9 +138,6 @@ export function setupRendererHarness(
       join(scratch, 'clear.html'),
       '<!doctype html><meta charset="utf-8"><script>for(const k of ["vela:sidebar-groups-collapsed","vela:sidebar-width","vela.herdr.drawerWidth","vela:last-view","vela:composer-drafts","vela:appearance"])try{localStorage.removeItem(k)}catch{}</script>',
     )
-    await $`bun build ./test/image-draft-main.ts --target=node --format=cjs --external electron --outdir ${scratch}`
-      .cwd(desktop)
-      .quiet()
     await Bun.write(
       join(scratch, 'preload.cjs'),
       `
@@ -107,7 +177,7 @@ app.whenReady().then(() => {
     page = await app.firstWindow()
     await page.addInitScript(installUpdates)
     await page.setViewportSize({ width: 1280, height: 800 })
-    page.setDefaultTimeout(5_000)
+    page.setDefaultTimeout(process.env.CI ? 15_000 : 8_000)
     onReady(page, scratch)
   }, 60_000)
 

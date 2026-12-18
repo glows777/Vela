@@ -26,6 +26,7 @@ import { resolve } from 'node:path'
 import { getDaemonStatus, stopDaemon } from '@glows777/vela'
 import { type Browser, chromium, type Page } from 'playwright'
 import { managedScript } from '../../../scripts/managed-script.ts'
+import { type DevSession, startDevSession } from './dev-session.ts'
 import { verificationEnv } from './verification-env.ts'
 
 const TRACE = 'Desktop shutdown: '
@@ -37,6 +38,8 @@ export interface QuitJourneyOptions {
   evidence: string
   /** Packaged executable; omitted for the development binary. */
   executablePath?: string
+  /** Active dev-session Electron binary (when caller already runs the shared Vite dev server). */
+  devElectronPath?: string
   /** Shared with the caller, so these checks land in the same report. */
   checks: string[]
 }
@@ -69,55 +72,6 @@ function daemonPids(agentDir: string): number[] {
     .filter((pid) => Number.isFinite(pid))
 }
 
-interface ProcessRow {
-  pid: number
-  ppid: number
-  command: string
-}
-
-/**
- * The Electron main process a launcher started: the descendant that holds this run's user-data
- * directory and is not one of Chromium's helpers. Signals must reach the main process, never the
- * Forge wrapper or a helper.
- */
-async function mainPidUnder(
-  launcher: number,
-  profile: string,
-  binary: string,
-): Promise<number> {
-  const deadline = Date.now() + 90_000
-  while (Date.now() < deadline) {
-    const listing = spawnSync('ps', ['-Ao', 'pid=,ppid=,command='], {
-      encoding: 'utf8',
-    }).stdout
-    const rows: ProcessRow[] = []
-    for (const line of listing.split('\n')) {
-      const match = line.match(/^\s*(\d+)\s+(\d+)\s+(.*)$/)
-      if (match)
-        rows.push({
-          pid: Number(match[1]),
-          ppid: Number(match[2]),
-          command: match[3]!,
-        })
-    }
-    const queue = [launcher]
-    while (queue.length > 0) {
-      const parent = queue.shift()!
-      for (const row of rows) {
-        if (row.ppid !== parent) continue
-        if (
-          row.command.startsWith(binary) &&
-          row.command.includes(`--user-data-dir=${profile}`) &&
-          !row.command.includes('--type=')
-        )
-          return row.pid
-        queue.push(row.pid)
-      }
-    }
-    await sleep(200)
-  }
-  throw new Error(`no Electron main process under ${launcher} in 90 s`)
-}
 const count = (haystack: string, needle: string) =>
   haystack.split(needle).length - 1
 
@@ -169,39 +123,35 @@ export async function runQuitJourney(
     return { data, profile, env }
   }
 
-  const binary =
-    options.executablePath ?? String((await import('electron')).default)
+  let ownedDevSession: DevSession | undefined
+  let devElectronPath = options.devElectronPath
   const launch = async (
     label: string,
     env: Record<string, string>,
     profile: string,
   ) => {
-    // A packaged app is its own main process. The development build loads its windows from the
-    // Vite dev server, which only `electron-forge start` runs, so it is started through Forge
-    // and its Electron is found in the process tree.
+    if (!options.executablePath && !devElectronPath) {
+      ownedDevSession = await startDevSession(root)
+      devElectronPath = ownedDevSession.electronPath
+    }
+    const binary = options.executablePath ?? devElectronPath!
     const child = spawn(
-      options.executablePath ?? 'bunx',
+      binary,
       options.executablePath
         ? ['--remote-debugging-port=0', `--user-data-dir=${profile}`]
-        : [
-            '--no-install',
-            'electron-forge',
-            'start',
-            '--',
-            '--remote-debugging-port=0',
-            `--user-data-dir=${profile}`,
-          ],
+        : [root, '--remote-debugging-port=0', `--user-data-dir=${profile}`],
       {
         cwd: root,
         env,
         stdio: ['ignore', 'pipe', 'pipe'],
-        // Forge owns a group of its own, so this run can end everything it started.
+        // Give each dev Electron its own process group so cleanup ends any helpers cleanly.
         detached: !options.executablePath,
       },
     )
     const run: Run = {
       label,
       launcher: child.pid!,
+      mainPid: child.pid!,
       exited: false,
       trace: '',
     }
@@ -215,9 +165,6 @@ export async function runQuitJourney(
     }
     child.stdout?.on('data', collect)
     child.stderr?.on('data', collect)
-    run.mainPid = options.executablePath
-      ? child.pid!
-      : await mainPidUnder(child.pid!, profile, binary)
     const browser = await chromium.connectOverCDP(await waitForEndpoint(run))
     run.browser = browser
     run.page = await firstWindow(browser)
@@ -482,6 +429,8 @@ export async function runQuitJourney(
    */
   const cleanUp = async () => {
     for (const run of runs) stopRun(run)
+    await ownedDevSession?.close().catch(() => {})
+    ownedDevSession = undefined
     await Promise.all(dataDirs.map(stopCheckDaemon))
     await rm(scratch, { recursive: true, force: true })
   }

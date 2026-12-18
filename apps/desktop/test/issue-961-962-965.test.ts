@@ -4,7 +4,6 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { $ } from 'bun'
 import { _electron, type ElectronApplication, type Page } from 'playwright'
 import { resolveProjectPanelOpen } from '../src/renderer/frame/project-panel.ts'
 import { findTextMatches } from '../src/renderer/session/session-find.tsx'
@@ -15,6 +14,7 @@ import type {
   Session,
   SettingsState,
 } from '../src/shared/bridge.ts'
+import { ensureTestRendererBundle } from './renderer-test-harness.ts'
 import { installUpdates } from './renderer-updates.ts'
 
 test('resolveProjectPanelOpen applies transient autoCollapsed without mutating stored choices (#961)', () => {
@@ -204,9 +204,7 @@ let page: Page
 beforeAll(async () => {
   scratch = await mkdtemp(join(tmpdir(), 'vela-p3-ux-test-'))
   const desktop = resolve(import.meta.dir, '..')
-  await $`bunx --no-install vite build --config vite.test-renderer.config.mjs --outDir ${scratch} --mode development --logLevel error`
-    .cwd(desktop)
-    .quiet()
+  await ensureTestRendererBundle(desktop, scratch)
   await Bun.write(
     join(scratch, 'index.html'),
     '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="main.css"><div id="root"></div><script defer src="main.js"></script>',
@@ -242,7 +240,7 @@ app.whenReady().then(() => {
   page = await app.firstWindow()
   await page.addInitScript(installUpdates)
   await page.setViewportSize({ width: 1280, height: 800 })
-  page.setDefaultTimeout(5_000)
+  page.setDefaultTimeout(process.env.CI ? 15_000 : 8_000)
 }, 60_000)
 
 afterAll(async () => {
@@ -544,7 +542,7 @@ test('narrow-width Threads drawer auto-close stays transient while explicit Hide
     await page.setViewportSize({ width: 1280, height: 800 })
     await script.dispose()
   }
-}, 30_000)
+}, 60_000)
 
 test('Escape in expanded thread sheet closes slash menu or cancels rename from Save without closing sheet (#962)', async () => {
   const project = makeProject('proj-esc', 'EscProj')

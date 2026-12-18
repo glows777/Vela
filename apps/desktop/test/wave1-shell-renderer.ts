@@ -415,14 +415,33 @@ export async function verifyWave1ShellLayout(
     expect(popBox!.x + popBox!.width).toBeLessThanOrEqual(1280)
 
     // Starting in High Contrast: typing valid hex then backspacing to invalid & blurring/escaping restores HC cleanly.
+    // Perform the preview + backspace within one browser evaluation so CI CDP latency cannot exceed
+    // useCustomAccent's 180ms debounce window before Backspace cancels the pending commit.
     const hexInput = popover.getByLabel('Custom theme hex color')
-    await hexInput.fill('#0071e3')
-    await page.waitForFunction(
-      () =>
-        document.documentElement.dataset.theme === 'light' &&
-        document.documentElement.dataset.themePreset === 'custom',
-    )
-    await hexInput.press('Backspace')
+    const previewAndBackspace = async () =>
+      hexInput.evaluate(async (node) => {
+        const input = node as HTMLInputElement
+        const setter = Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          'value',
+        )!.set!
+        input.focus()
+        setter.call(input, '#0071e3')
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        await new Promise<void>((r) => requestAnimationFrame(() => r()))
+        const preview = {
+          theme: document.documentElement.dataset.theme,
+          themePreset: document.documentElement.dataset.themePreset,
+        }
+        setter.call(input, '#0071e')
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        await new Promise<void>((r) => requestAnimationFrame(() => r()))
+        return preview
+      })
+    expect(await previewAndBackspace()).toEqual({
+      theme: 'light',
+      themePreset: 'custom',
+    })
     await hexInput.press('Enter')
     await page.waitForFunction(
       () =>
@@ -431,8 +450,10 @@ export async function verifyWave1ShellLayout(
     )
     expect(await hexInput.inputValue()).toBe('')
 
-    await hexInput.fill('#0071e3')
-    await hexInput.press('Backspace')
+    expect(await previewAndBackspace()).toEqual({
+      theme: 'light',
+      themePreset: 'custom',
+    })
     await page.keyboard.press('Escape')
     await popover.waitFor({ state: 'hidden' })
     await page.waitForFunction(

@@ -1,0 +1,77 @@
+import { resolve } from 'node:path'
+
+const desktopRoot = resolve(import.meta.dir, '..')
+
+interface CheckCommand {
+  label: string
+  cmd: string[]
+}
+
+const checks: CheckCommand[] = [
+  {
+    label: 'tokens --check',
+    cmd: [process.execPath, 'scripts/tokens.ts', '--check'],
+  },
+  {
+    label: 'tsc main',
+    cmd: [
+      process.execPath,
+      'x',
+      '--no-install',
+      'tsc',
+      '-p',
+      'tsconfig.main.json',
+    ],
+  },
+  {
+    label: 'tsc renderer',
+    cmd: [process.execPath, 'x', '--no-install', 'tsc', '-p', 'tsconfig.json'],
+  },
+  {
+    label: 'tsc tools',
+    cmd: [
+      process.execPath,
+      'x',
+      '--no-install',
+      'tsc',
+      '-p',
+      'tsconfig.tools.json',
+    ],
+  },
+  {
+    label: 'boundaries & security',
+    cmd: [process.execPath, 'scripts/check.ts'],
+  },
+]
+
+const results = await Promise.all(
+  checks.map(async ({ label, cmd }) => {
+    const proc = Bun.spawn(cmd, {
+      cwd: desktopRoot,
+      env: process.env,
+      stdin: 'ignore',
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ])
+    return { label, exitCode, stdout, stderr }
+  }),
+)
+
+let failed = false
+for (const result of results) {
+  if (result.stdout.trim()) process.stdout.write(`${result.stdout.trimEnd()}\n`)
+  if (result.stderr.trim()) process.stderr.write(`${result.stderr.trimEnd()}\n`)
+  if (result.exitCode !== 0) {
+    console.error(
+      `check:static failed (${result.label}, exit ${result.exitCode})`,
+    )
+    failed = true
+  }
+}
+
+if (failed) process.exit(1)

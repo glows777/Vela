@@ -60,9 +60,13 @@ jobs:
       # Starting 20 CLI cases and their daemons at once can push the continue tests past 20 s.
       - run: bun run test:cli ./test/e2e/cli.test.ts --max-concurrency=5
 
-  check:
+  test-cli:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        index: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,4 +74,19 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
       - run: sudo apt-get install -y ripgrep fd-find
-      - run: bun run cli:check
+      - run: bun run test:cli --shard=${{ matrix.index }}/2 --parallel=4
+
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: sudo apt-get install -y ripgrep fd-find
+      - run: bun run typecheck
+      - run: bun run lint
+      - run: bun run quality
+      - run: bun run smoke:consumer cli

@@ -37,6 +37,49 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  lint-quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bun run lint
+      - run: bun run quality
+
+  desktop-check:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          electron: 'true'
+      - run: bun run desktop:check
+
+  desktop-verify:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          electron: 'true'
+      - run: bun run desktop:verify --suite core
+        env:
+          VELA_DESKTOP_EVIDENCE: ${{ runner.temp }}/vela-desktop-evidence
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-worktree-screenshots-core
+          path: |
+            ${{ runner.temp }}/vela-desktop-evidence/d2-*.png
+          if-no-files-found: error
+
   desktop-package:
     runs-on: macos-15
     timeout-minutes: 15
@@ -45,11 +88,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - run: node apps/desktop/node_modules/electron/install.js
-      - run: bun run lint
-      - run: bun run quality
-      - run: bun run desktop:check
-      - run: bun run desktop:verify
+        with:
+          electron: 'true'
+      - run: bun run desktop:verify --suite extended
         env:
           VELA_DESKTOP_EVIDENCE: ${{ runner.temp }}/vela-desktop-evidence
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -71,7 +112,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - run: node apps/desktop/node_modules/electron/install.js
+        with:
+          electron: 'true'
       - run: bun run desktop:check
       - run: bun run desktop:package
       - uses: ./.github/actions/verify-linux-desktop

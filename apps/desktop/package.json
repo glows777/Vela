@@ -18,7 +18,7 @@
     "preview": "bun run sdk:build && electron-forge start -- --vela-specimen",
     "tokens": "bun scripts/tokens.ts",
     "check": "bun ../../scripts/test.ts desktop",
-    "check:static": "bun scripts/tokens.ts --check && tsc -p tsconfig.main.json && tsc -p tsconfig.json && tsc -p tsconfig.tools.json && bun scripts/check.ts",
+    "check:static": "bun scripts/check-static.ts",
     "package": "bun run sdk:build && electron-forge package",
     "verify": "bun ../../scripts/test.ts verify",
     "verify:quit": "bun ../../scripts/test.ts quit",
