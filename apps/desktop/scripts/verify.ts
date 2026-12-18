@@ -3057,7 +3057,6 @@ async function developmentCore() {
 }
 
 async function developmentExtended() {
-  await firstRunJourney()
   await larkJourneys()
   await larkOffJourney()
   await groupDiscoveryJourney()
@@ -6015,6 +6014,7 @@ try {
     const failureMode = badConfig || staleModel || brokenAuth || disabledConfig
     if (suite === 'all' || suite === 'core' || failureMode) {
       await developmentCore()
+      if (!failureMode) await firstRunJourney()
     }
     if (!failureMode && (suite === 'all' || suite === 'extended')) {
       await developmentExtended()

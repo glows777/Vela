@@ -88,7 +88,9 @@ jobs:
         with:
           electron: 'true'
       - run: bun scripts/test-offline.ts prepare-desktop "$RUNNER_TEMP/desktop-timings.json"
-      - run: bun run desktop:check --shard=2/2 --parallel=2 --timings="$RUNNER_TEMP/desktop-timings.json"
+      # Shard 2/2 holds both heavy renderer-state*.test.ts Electron suites; rely on default --isolate
+      # so two Electron windows never contend on 3-vCPU macOS WindowServer/compositor frames.
+      - run: bun run desktop:check --shard=2/2 --timings="$RUNNER_TEMP/desktop-timings.json"
         env:
           VELA_TEST_SKIP_STATIC: '1'
       - run: bun run desktop:verify --suite extended
