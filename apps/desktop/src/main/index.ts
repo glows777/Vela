@@ -33,6 +33,12 @@ import {
   resolveTheme,
   windowMaterialOptions,
 } from './window-material.ts'
+import {
+  resolveSecondaryZoomShortcut,
+  stepZoomLevel,
+  type ZoomDirection,
+  zoomLevelToFactor,
+} from './window-zoom.ts'
 
 const environment = selectEnvironment(process.env)
 resolveDaemonPaths(environment.agentDir, undefined, process.env)
@@ -58,6 +64,21 @@ let updates: ReturnType<typeof setupUpdates> | undefined
 let switching = false
 let hostController: DesktopHostController | undefined
 let herdrController: HerdrIpcController | undefined
+let activeZoomLevel = 0
+
+const applyWindowZoom = (direction: ZoomDirection) => {
+  activeZoomLevel = stepZoomLevel(activeZoomLevel, direction)
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) {
+      win.webContents.setZoomLevel(activeZoomLevel)
+    }
+  }
+  try {
+    savePreferences({ zoomLevel: activeZoomLevel }, hostController?.userDataDir)
+  } catch (error) {
+    console.error('Failed to save window zoom level:', error)
+  }
+}
 const syncHerdrVisibility = () => {
   herdrController?.notifyWindowVisibility(
     BrowserWindow.getAllWindows().some(
@@ -128,6 +149,7 @@ const windowHider = createFullscreenHideController(
 
 const createWindow = (hostError = false, initial?: ThemeAppearance) => {
   const prefs = loadPreferences(hostController?.userDataDir)
+  activeZoomLevel = prefs.zoomLevel ?? 0
   const effective: ThemeAppearance = initial ?? prefs
   const preferredTheme = effective.theme ?? 'system'
   applyWindowTheme([], preferredTheme, { appearance: effective })
@@ -157,6 +179,7 @@ const createWindow = (hostError = false, initial?: ThemeAppearance) => {
       contextIsolation: true,
       sandbox: true,
       preload: path.join(mainDir, 'preload.cjs'),
+      zoomFactor: zoomLevelToFactor(activeZoomLevel),
     },
   })
 
@@ -236,6 +259,17 @@ const createWindow = (hostError = false, initial?: ThemeAppearance) => {
 
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (event) => event.preventDefault())
+  window.webContents.on('dom-ready', () => {
+    if (!window.isDestroyed()) {
+      window.webContents.setZoomLevel(activeZoomLevel)
+    }
+  })
+  window.webContents.on('before-input-event', (event, input) => {
+    const direction = resolveSecondaryZoomShortcut(input, process.platform)
+    if (!direction) return
+    event.preventDefault()
+    applyWindowZoom(direction)
+  })
   installDefaultContextMenu(window.webContents)
   if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
     const entry = process.argv.includes('--vela-specimen')
@@ -339,6 +373,7 @@ async function startDesktop() {
   configureAppIdentity({
     onCheckUpdates: () => updates?.request(),
     mainDir,
+    onZoom: applyWindowZoom,
     onOpenSettings: (section) => {
       const win = showOrCreateMainWindow(hostError)
       const send = () => {

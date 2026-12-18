@@ -437,7 +437,7 @@ export async function verifyReading(
         copies: box.textContent?.split('trailing').length,
       }
     })
-    const px = { small: 13, default: 14, large: 15, xl: 16 }[
+    const px = { small: 12, default: 14, large: 16, xl: 18 }[
       settings.chatTextSize
     ]
     expect(result.streaming.map(([size]) => size)).toEqual([

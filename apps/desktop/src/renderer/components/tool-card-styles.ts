@@ -22,9 +22,9 @@ export const styles = {
   chevronOpen: 'vela-tool-chevron-open opacity-100 [transform:rotate(90deg)]',
   details:
     'flex flex-col gap-[var(--vela-space-2)] pt-[var(--vela-space-2)] px-[var(--vela-space-3)] pb-[var(--vela-space-3)] border-t-[0.5px] border-hairline',
-  pre: 'm-0 p-[var(--vela-space-2)] rounded-[var(--vela-radius-sm)] bg-bubble text-ink font-mono text-[length:var(--vela-text-xs)] leading-[1.5] max-h-56 overflow-auto whitespace-pre-wrap wrap-anywhere select-text',
+  pre: 'm-0 p-[var(--vela-space-2)] rounded-[var(--vela-radius-sm)] bg-bubble text-ink font-mono text-[length:calc(var(--vela-chat-text-size)-2px)] leading-[1.5] max-h-56 overflow-auto whitespace-pre-wrap wrap-anywhere select-text',
   preError: 'text-accent-ink',
-  diff: 'flex flex-col rounded-[var(--vela-radius-sm)] overflow-auto max-h-56 font-mono text-[length:var(--vela-text-xs)] leading-[1.5]',
+  diff: 'flex flex-col rounded-[var(--vela-radius-sm)] overflow-auto max-h-56 font-mono text-[length:calc(var(--vela-chat-text-size)-2px)] leading-[1.5]',
   diffAdd: `${diffLine} bg-selected text-on-selected`,
   diffRemove: `${diffLine} bg-diff-remove text-muted`,
   bashCard:
@@ -38,5 +38,5 @@ export const styles = {
   bashDot:
     'size-1.5 rounded-[var(--vela-radius-round)] bg-mint animate-[vela-live-pulse_var(--vela-duration-pulse)_var(--vela-ease-in-out)_infinite] motion-reduce:animate-none',
   bashOutput:
-    'm-0 py-2.5 px-3 max-h-52 overflow-auto font-mono text-[length:var(--vela-text-xs)] leading-[1.55] whitespace-pre-wrap wrap-anywhere select-text',
+    'm-0 py-2.5 px-3 max-h-52 overflow-auto font-mono text-[length:calc(var(--vela-chat-text-size)-2px)] leading-[1.55] whitespace-pre-wrap wrap-anywhere select-text',
 } as const

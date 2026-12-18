@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed macOS `⌘=` (Zoom In) doing nothing in Electron by binding `View › Zoom In` to `CommandOrControl+=` alongside `before-input-event` support for `⌘⇧=` / Numpad `+`/`-`/`0`, and persisted the window zoom level across reloads and restarts in `desktop-preferences.json`.
+- Widened `Chat text size` tiers to distinct 2px steps (`12px` / `14px` / `16px` / `18px`), scaled embedded `TerminalPane` instances (reacting live to `data-chat-size` changes), `<hc>` sub-agent report cards, thinking blocks, and tool outputs alongside chat prose, and added a quick `Text size` segmented control to the bottom-left Appearance popover.
+
 ## [0.14.6] - 2026-12-18
 
 ### Added

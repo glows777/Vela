@@ -15,6 +15,9 @@ export type AppMenuAction =
   | 'check_updates'
   | 'open_website'
   | 'open_repository'
+  | 'zoom_in'
+  | 'zoom_out'
+  | 'zoom_reset'
 
 type AppMenuRole =
   | 'about'
@@ -32,9 +35,6 @@ type AppMenuRole =
   | 'reload'
   | 'forceReload'
   | 'toggleDevTools'
-  | 'resetZoom'
-  | 'zoomIn'
-  | 'zoomOut'
   | 'togglefullscreen'
   | 'minimize'
   | 'zoom'
@@ -170,9 +170,21 @@ export function buildApplicationMenuDescriptors(
           { type: 'separator' },
         ] satisfies AppMenuDescriptor[])
       : []),
-    { role: 'resetZoom' },
-    { role: 'zoomIn' },
-    { role: 'zoomOut' },
+    {
+      label: 'Actual Size',
+      accelerator: 'CommandOrControl+0',
+      action: 'zoom_reset',
+    },
+    {
+      label: 'Zoom In',
+      accelerator: 'CommandOrControl+=',
+      action: 'zoom_in',
+    },
+    {
+      label: 'Zoom Out',
+      accelerator: 'CommandOrControl+-',
+      action: 'zoom_out',
+    },
     { type: 'separator' },
     { role: 'togglefullscreen' },
   ]

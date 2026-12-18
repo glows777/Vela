@@ -158,11 +158,11 @@
 
 /* Keep unlayered so overrides beat tokens.generated.css's unlayered :root defaults. */
 :root[data-chat-size="small"] {
-  --vela-chat-text-size: var(--vela-text-sm);
+  --vela-chat-text-size: var(--vela-chat-text-sm);
 }
 
 :root[data-chat-size="large"] {
-  --vela-chat-text-size: var(--vela-text-base);
+  --vela-chat-text-size: var(--vela-chat-text-lg);
 }
 
 :root[data-chat-size="xl"] {

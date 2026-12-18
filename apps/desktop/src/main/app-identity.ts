@@ -17,6 +17,7 @@ import {
   buildApplicationMenuDescriptors,
   formatAboutCredits,
 } from './app-identity-model.ts'
+import type { ZoomDirection } from './window-zoom.ts'
 
 /** Validates that a URL is HTTP/HTTPS and opens it in the OS browser. */
 export async function openExternalHttpUrl(rawUrl: unknown): Promise<void> {
@@ -87,6 +88,7 @@ export function configureAppIdentity(options: {
   mainDir: string
   onCheckUpdates: () => void
   onOpenSettings: (section?: 'general' | 'about') => void
+  onZoom?: (direction: ZoomDirection) => void
 }): void {
   const info = getAppInfo()
   const iconPath = resolveAppIconPath(options.mainDir)
@@ -133,6 +135,15 @@ export function configureAppIdentity(options: {
         break
       case 'open_repository':
         openMenuLink(APP_IDENTITY.repository)
+        break
+      case 'zoom_in':
+        options.onZoom?.('in')
+        break
+      case 'zoom_out':
+        options.onZoom?.('out')
+        break
+      case 'zoom_reset':
+        options.onZoom?.('reset')
         break
     }
   }

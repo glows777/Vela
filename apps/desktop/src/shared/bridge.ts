@@ -267,6 +267,7 @@ export type DesktopPreferences = ThemeAppearance & {
   defaultDriver?: EngineId
   stopDaemonOnQuit: boolean
   chatTextSize: ChatTextSize
+  zoomLevel?: number
   sidebarCollapsed?: boolean
   windowBounds?: WindowBounds
   pinnedWorkspaces?: string[]

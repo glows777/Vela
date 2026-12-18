@@ -74,7 +74,7 @@ async function reloadAtXL(page: Page) {
   await page.locator('#root > *').first().waitFor({ state: 'attached' })
   assert.equal(
     await page.locator('html').getAttribute('data-first-size'),
-    '16px',
+    '18px',
   )
 }
 
@@ -134,9 +134,9 @@ export async function verifyTypography(
   console.log('Local fonts', fonts)
   assert.equal(new Set(fonts).size, 2)
   for (const [label, px] of [
-    ['Small', 13],
-    ['Large', 15],
-    ['XL', 16],
+    ['Small', 12],
+    ['Large', 16],
+    ['XL', 18],
     ['Default', 14],
   ] as const) {
     await page
