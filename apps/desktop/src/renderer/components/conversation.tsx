@@ -731,6 +731,7 @@ export class Conversation extends Component<
           </ImageViewerScope>
         </section>
         <JumpToBottom
+          key={place}
           visible={this.state.showJump}
           onClick={this.jumpToBottom}
         />

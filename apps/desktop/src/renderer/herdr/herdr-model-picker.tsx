@@ -158,6 +158,8 @@ export function HerdrModelControl({
     effortPopRef.current?.hidePopover()
     setModelOpen(false)
     setEffortOpen(false)
+    setQuery('')
+    setActiveIndex(-1)
   }, [scopeKey])
 
   useEffect(() => {

@@ -67,6 +67,9 @@ export function applyStoreLocalEvent(params: {
     onSessionReset: params.clearLocalSessionState,
   })
   if (value.type === 'session_reset' && value.sessionId) {
+    params.publish({
+      messages: { ...params.snapshot.messages, [value.sessionId]: [] },
+    })
     emitSessionReset(value.sessionId)
   }
 }

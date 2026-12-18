@@ -1,10 +1,16 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { useReducedMotion } from 'motion/react'
 import type { ComponentPropsWithoutRef, ReactNode } from 'react'
-import { createContext, useCallback, useContext, useRef, useState } from 'react'
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from 'react'
 import { cn } from './cn.ts'
-import { velaMotion } from './motion.ts'
 
 const OpenContext = createContext<boolean | null>(null)
 
@@ -57,65 +63,73 @@ export function escapeClosesPopoverFirst(event: KeyboardEvent) {
   }
 }
 
-const DIALOG_OVERLAY_CLASS = 'fixed inset-0 z-50 bg-scrim'
+const DIALOG_OVERLAY_CLASS = 'vela-dialog-overlay fixed inset-0 z-50 bg-scrim'
 const DIALOG_CONTENT_CLASS =
-  'fixed top-1/2 left-1/2 z-51 flex max-h-[calc(100dvh-48px)] w-[min(480px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-y-auto rounded-dialog border-0 bg-paper p-5 text-ink shadow-dialog focus:outline-none'
+  'vela-dialog-content fixed top-1/2 left-1/2 z-51 flex max-h-[calc(100dvh-48px)] w-[min(480px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-y-auto rounded-dialog border-0 bg-paper p-5 text-ink shadow-dialog focus:outline-none'
 
-/** Shared asymmetric enter/exit presets for modal dialogs (unblurred scrim, zero overshoot). */
-export function dialogMotion(reduced: boolean) {
-  const easeStandard = [...velaMotion.ease.standard] as [
-    number,
-    number,
-    number,
-    number,
-  ]
-  const easeCalm = [...velaMotion.ease.calm] as [number, number, number, number]
-  return {
-    overlay: {
-      initial: { opacity: 0 },
-      animate: { opacity: 1, pointerEvents: 'auto' as const },
-      exit: {
-        opacity: 0,
-        pointerEvents: 'none' as const,
-        transition: reduced
-          ? velaMotion.instant
-          : { duration: 0.125, ease: easeStandard },
-      },
-      transition: reduced
-        ? velaMotion.instant
-        : {
-            duration: velaMotion.duration.micro,
-            ease: easeCalm,
-          },
-    },
-    content: {
-      initial: reduced ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.965 },
-      animate: { opacity: 1, y: 0, scale: 1, pointerEvents: 'auto' as const },
-      exit: reduced
-        ? {
-            opacity: 0,
-            pointerEvents: 'none' as const,
-            transition: velaMotion.instant,
-          }
-        : {
-            opacity: 0,
-            y: 4,
-            scale: 0.985,
-            pointerEvents: 'none' as const,
-            transition: {
-              duration: 0.125,
-              ease: easeStandard,
-            },
-          },
-      transition: reduced
-        ? velaMotion.instant
-        : {
-            opacity: { duration: 0.15, ease: easeCalm },
-            y: velaMotion.spring.smooth,
-            scale: velaMotion.spring.smooth,
-          },
-    },
+function isReducedMotionActive(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
+  )
+}
+
+/**
+ * Keeps a Radix Portal mounted briefly while `[data-state="closed"]` CSS transitions run,
+ * then guarantees unmount via `transitionend` + a hard deadline timer so a closed dialog
+ * can never stall in the DOM (fixes #983).
+ */
+export function useDialogPresence(open: boolean, exitMs = 125) {
+  const reduced = useReducedMotion() ?? false
+  const [present, setPresent] = useState(open)
+  const [trackedOpen, setTrackedOpen] = useState(open)
+  const contentElRef = useRef<HTMLElement | null>(null)
+
+  if (trackedOpen !== open) {
+    setTrackedOpen(open)
+    if (open) {
+      setPresent(true)
+    } else if (reduced || isReducedMotionActive()) {
+      setPresent(false)
+    }
   }
+
+  useEffect(() => {
+    if (open) {
+      setPresent(true)
+      return
+    }
+    if (!present) return
+    if (reduced || isReducedMotionActive()) {
+      setPresent(false)
+      return
+    }
+    let finished = false
+    const finish = () => {
+      if (finished) return
+      finished = true
+      setPresent(false)
+    }
+    const el = contentElRef.current
+    const onEnd = (event: TransitionEvent) => {
+      if (event.target === el && event.propertyName === 'opacity') {
+        finish()
+      }
+    }
+    el?.addEventListener('transitionend', onEnd)
+    const timer = setTimeout(finish, exitMs + 35)
+    return () => {
+      finished = true
+      el?.removeEventListener('transitionend', onEnd)
+      clearTimeout(timer)
+    }
+  }, [open, present, reduced, exitMs])
+
+  const contentRef = useCallback((node: HTMLElement | null) => {
+    contentElRef.current = node
+  }, [])
+
+  return { present: open || present, contentRef }
 }
 
 /** Prevents a pointerdown from the gesture that reopened an exiting dialog from dismissing it. */
@@ -138,7 +152,7 @@ export function DialogContent({
   ...props
 }: DialogContentProps) {
   const open = useContext(OpenContext)
-  const reduced = useReducedMotion() ?? false
+  const { present, contentRef } = useDialogPresence(Boolean(open), 125)
   const wasOpenRef = useRef(false)
   const openedAtRef = useRef(0)
   if (open && !wasOpenRef.current) openedAtRef.current = performance.now()
@@ -198,28 +212,21 @@ export function DialogContent({
     )
   }
 
-  const preset = dialogMotion(reduced)
+  if (!present) return null
 
   return (
-    <AnimatePresence>
-      {open ? (
-        <DialogPrimitive.Portal key="dialog" forceMount>
-          <DialogPrimitive.Overlay asChild forceMount>
-            <motion.div className={DIALOG_OVERLAY_CLASS} {...preset.overlay} />
-          </DialogPrimitive.Overlay>
-          <DialogPrimitive.Content
-            {...props}
-            onEscapeKeyDown={handleEscape}
-            onPointerDownOutside={handlePointerDownOutside}
-            asChild
-            forceMount
-          >
-            <motion.div className={classes} {...preset.content}>
-              {inner}
-            </motion.div>
-          </DialogPrimitive.Content>
-        </DialogPrimitive.Portal>
-      ) : null}
-    </AnimatePresence>
+    <DialogPrimitive.Portal forceMount>
+      <DialogPrimitive.Overlay className={DIALOG_OVERLAY_CLASS} forceMount />
+      <DialogPrimitive.Content
+        {...props}
+        ref={contentRef}
+        className={classes}
+        onEscapeKeyDown={handleEscape}
+        onPointerDownOutside={handlePointerDownOutside}
+        forceMount
+      >
+        {inner}
+      </DialogPrimitive.Content>
+    </DialogPrimitive.Portal>
   )
 }

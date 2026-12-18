@@ -6,10 +6,8 @@ import {
   PanelRight,
   Settings,
 } from 'lucide-react'
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import type { Project } from '../../shared/bridge.ts'
 import { projectName, projectTag, shortHomePath } from '../format.ts'
-import { velaMotion } from '../ui/motion.ts'
 import { styles } from './header-bar-styles.ts'
 
 /** 52px conversation bar: optional sidebar expand toggle, page/project title, and right actions. */
@@ -55,7 +53,6 @@ export function HeaderBar({
   onTogglePreviousMain?: () => void
   onOpenProjectSettings?: (projectId: string) => void
 }) {
-  const reduced = useReducedMotion() ?? false
   const fullDetail = project?.channel === 'lark' ? project.id : project?.cwd
   const detail =
     project?.channel === 'local'
@@ -86,27 +83,9 @@ export function HeaderBar({
         </button>
       ) : null}
       <div className={styles.titles}>
-        <AnimatePresence mode="wait" initial={false}>
-          <motion.h2
-            key={heading}
-            className={styles.title}
-            title={fullDetail}
-            initial={reduced ? false : { opacity: 0, y: 2 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={
-              reduced
-                ? { opacity: 0, transition: velaMotion.instant }
-                : { opacity: 0, y: -2, transition: { duration: 0.08 } }
-            }
-            transition={
-              reduced
-                ? velaMotion.instant
-                : { duration: 0.12, ease: [...velaMotion.ease.out] }
-            }
-          >
-            {heading}
-          </motion.h2>
-        </AnimatePresence>
+        <h2 className={styles.title} title={fullDetail}>
+          {heading}
+        </h2>
         {project ? (
           <div className={styles.subtitle}>
             {project.channel === 'local' || fullViewTitle ? (

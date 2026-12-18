@@ -14,13 +14,7 @@ import {
   SunMoon,
   Terminal,
 } from 'lucide-react'
-import {
-  AnimatePresence,
-  animate,
-  motion,
-  useMotionValue,
-  useReducedMotion,
-} from 'motion/react'
+import { animate, motion, useMotionValue, useReducedMotion } from 'motion/react'
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   useCallback,
@@ -33,7 +27,7 @@ import {
 } from 'react'
 import { AgentIcon } from '../components/agent-icon.tsx'
 import { cn } from '../ui/cn.ts'
-import { isStaleOutsidePointer } from '../ui/dialog.tsx'
+import { isStaleOutsidePointer, useDialogPresence } from '../ui/dialog.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import {
   type CommandPaletteGroup,
@@ -355,257 +349,208 @@ export function CommandPalette({
     }
   }
 
+  const { present, contentRef: dialogContentRef } = useDialogPresence(open, 115)
+
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
-      <AnimatePresence>
-        {open ? (
-          <DialogPrimitive.Portal key="command-palette" forceMount>
-            <DialogPrimitive.Overlay asChild forceMount>
-              <motion.div
-                className={styles.overlay}
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1, pointerEvents: 'auto' }}
-                exit={{ opacity: 0, pointerEvents: 'none' }}
-                transition={velaMotion.instant}
+      {present ? (
+        <DialogPrimitive.Portal forceMount>
+          <DialogPrimitive.Overlay
+            className={cn(
+              styles.overlay,
+              'data-[state=closed]:pointer-events-none',
+            )}
+            forceMount
+          />
+          <DialogPrimitive.Content
+            ref={dialogContentRef}
+            className={cn('vela-palette-content', styles.palette)}
+            forceMount
+            onOpenAutoFocus={(event) => {
+              event.preventDefault()
+              inputRef.current?.focus()
+            }}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault()
+              restorePreviousFocus()
+            }}
+            onPointerDownOutside={(event) => {
+              if (isStaleOutsidePointer(event, openedAtRef.current)) {
+                event.preventDefault()
+              }
+            }}
+            onEscapeKeyDown={(event) => {
+              if (composingRef.current) event.preventDefault()
+            }}
+            onKeyDown={handleKeyDown}
+          >
+            <DialogPrimitive.Title className={styles.srOnly}>
+              Command palette
+            </DialogPrimitive.Title>
+            <DialogPrimitive.Description className={styles.srOnly}>
+              Search projects, sessions, commands, and messages.
+            </DialogPrimitive.Description>
+            <div className={styles.head}>
+              <Search
+                size={15}
+                className={styles.searchIcon}
+                aria-hidden="true"
               />
-            </DialogPrimitive.Overlay>
-            <DialogPrimitive.Content
-              asChild
-              forceMount
-              onOpenAutoFocus={(event) => {
-                event.preventDefault()
-                inputRef.current?.focus()
-              }}
-              onCloseAutoFocus={(event) => {
-                event.preventDefault()
-                restorePreviousFocus()
-              }}
-              onPointerDownOutside={(event) => {
-                if (isStaleOutsidePointer(event, openedAtRef.current)) {
-                  event.preventDefault()
+              <input
+                ref={inputRef}
+                type="text"
+                role="combobox"
+                aria-expanded="true"
+                aria-controls={listId}
+                aria-activedescendant={
+                  flatItems[safeActiveIndex]
+                    ? optionId(safeActiveIndex)
+                    : undefined
                 }
-              }}
-              onEscapeKeyDown={(event) => {
-                if (composingRef.current) event.preventDefault()
-              }}
-              onKeyDown={handleKeyDown}
-            >
-              <motion.div
-                className={styles.palette}
-                initial={
-                  reduced ? { opacity: 0 } : { opacity: 0, y: -6, scale: 0.98 }
-                }
-                animate={{ opacity: 1, y: 0, scale: 1, pointerEvents: 'auto' }}
-                exit={
-                  reduced
-                    ? {
-                        opacity: 0,
-                        pointerEvents: 'none',
-                        transition: velaMotion.instant,
-                      }
-                    : {
-                        opacity: 0,
-                        y: -3,
-                        scale: 0.985,
-                        pointerEvents: 'none',
-                        transition: {
-                          duration: 0.115,
-                          ease: [...velaMotion.ease.standard],
-                        },
-                      }
-                }
-                transition={
-                  reduced
-                    ? velaMotion.instant
-                    : {
-                        opacity: {
-                          duration: 0.14,
-                          ease: [...velaMotion.ease.calm],
-                        },
-                        y: velaMotion.spring.smooth,
-                        scale: velaMotion.spring.smooth,
-                      }
-                }
-              >
-                <DialogPrimitive.Title className={styles.srOnly}>
-                  Command palette
-                </DialogPrimitive.Title>
-                <DialogPrimitive.Description className={styles.srOnly}>
-                  Search projects, sessions, commands, and messages.
-                </DialogPrimitive.Description>
-                <div className={styles.head}>
-                  <Search
-                    size={15}
-                    className={styles.searchIcon}
-                    aria-hidden="true"
-                  />
-                  <input
-                    ref={inputRef}
-                    type="text"
-                    role="combobox"
-                    aria-expanded="true"
-                    aria-controls={listId}
-                    aria-activedescendant={
-                      flatItems[safeActiveIndex]
-                        ? optionId(safeActiveIndex)
-                        : undefined
-                    }
-                    aria-label="Command palette search"
-                    className={styles.input}
-                    placeholder="Search projects, sessions, commands, or messages…"
-                    value={query}
-                    onCompositionStart={() => {
-                      composingRef.current = true
-                    }}
-                    onCompositionEnd={() => {
-                      composingRef.current = false
-                    }}
-                    onChange={(event) => {
-                      setQuery(event.target.value)
-                      setActiveIndex(0)
-                    }}
-                  />
-                  <span className={styles.esc} aria-hidden="true">
-                    Esc
-                  </span>
-                </div>
-                {query.trim() && (
-                  <div className={styles.searchScope}>
-                    {messages.controls}
-                    {messages.pending && (
-                      <span role="status">Searching messages…</span>
-                    )}
-                    {messages.error && (
-                      <span role="alert">{messages.error}</span>
-                    )}
-                    {!messages.pending &&
-                      !messages.error &&
-                      !messages.items.length && (
-                        <span>No matching messages.</span>
-                      )}
-                  </div>
+                aria-label="Command palette search"
+                className={styles.input}
+                placeholder="Search projects, sessions, commands, or messages…"
+                value={query}
+                onCompositionStart={() => {
+                  composingRef.current = true
+                }}
+                onCompositionEnd={() => {
+                  composingRef.current = false
+                }}
+                onChange={(event) => {
+                  setQuery(event.target.value)
+                  setActiveIndex(0)
+                }}
+              />
+              <span className={styles.esc} aria-hidden="true">
+                Esc
+              </span>
+            </div>
+            {query.trim() && (
+              <div className={styles.searchScope}>
+                {messages.controls}
+                {messages.pending && (
+                  <span role="status">Searching messages…</span>
                 )}
-                <motion.div
-                  className={styles.resultsFrame}
-                  style={{ height: frameHeight }}
-                >
-                  <div
-                    id={listId}
-                    role="listbox"
-                    className={styles.list}
-                    onScroll={() => {
-                      scrollingUntilRef.current =
-                        performance.now() + SCROLL_HOVER_GUARD_MS
+                {messages.error && <span role="alert">{messages.error}</span>}
+                {!messages.pending &&
+                  !messages.error &&
+                  !messages.items.length && <span>No matching messages.</span>}
+              </div>
+            )}
+            <motion.div
+              className={styles.resultsFrame}
+              style={{ height: frameHeight }}
+            >
+              <div
+                id={listId}
+                role="listbox"
+                className={styles.list}
+                onScroll={() => {
+                  scrollingUntilRef.current =
+                    performance.now() + SCROLL_HOVER_GUARD_MS
+                }}
+              >
+                <div ref={contentRef} className="relative">
+                  <motion.div
+                    aria-hidden="true"
+                    className={styles.highlight}
+                    style={{
+                      y: highlightY,
+                      height: highlightH,
+                      opacity: highlightOpacity,
                     }}
-                  >
-                    <div ref={contentRef} className="relative">
-                      <motion.div
-                        aria-hidden="true"
-                        className={styles.highlight}
-                        style={{
-                          y: highlightY,
-                          height: highlightH,
-                          opacity: highlightOpacity,
-                        }}
-                      />
-                      {orderedSections.length === 0 ? (
-                        <p className={styles.empty}>
-                          No matching projects, sessions, or commands.
-                        </p>
-                      ) : (
-                        orderedSections.map((section) => (
-                          <section
-                            key={section.group}
-                            aria-label={section.group}
-                          >
-                            <div className={styles.groupLabel}>
-                              {section.group}
-                            </div>
-                            {section.entries.map((entry) => {
-                              const active = entry.flatIndex === safeActiveIndex
-                              return (
-                                <button
-                                  key={entry.item.id}
-                                  id={optionId(entry.flatIndex)}
-                                  type="button"
-                                  tabIndex={-1}
-                                  role="option"
-                                  aria-selected={active}
-                                  className={cn(
-                                    styles.item,
-                                    active && styles.active,
+                  />
+                  {orderedSections.length === 0 ? (
+                    <p className={styles.empty}>
+                      No matching projects, sessions, or commands.
+                    </p>
+                  ) : (
+                    orderedSections.map((section) => (
+                      <section key={section.group} aria-label={section.group}>
+                        <div className={styles.groupLabel}>{section.group}</div>
+                        {section.entries.map((entry) => {
+                          const active = entry.flatIndex === safeActiveIndex
+                          return (
+                            <button
+                              key={entry.item.id}
+                              id={optionId(entry.flatIndex)}
+                              type="button"
+                              tabIndex={-1}
+                              role="option"
+                              aria-selected={active}
+                              className={cn(
+                                styles.item,
+                                active && styles.active,
+                              )}
+                              onPointerMove={(event) => {
+                                const prev = lastPointerRef.current
+                                if (
+                                  event.clientX === prev.x &&
+                                  event.clientY === prev.y
+                                ) {
+                                  return
+                                }
+                                lastPointerRef.current = {
+                                  x: event.clientX,
+                                  y: event.clientY,
+                                }
+                                if (
+                                  performance.now() < scrollingUntilRef.current
+                                )
+                                  return
+                                setActiveIndex(entry.flatIndex)
+                              }}
+                              onClick={() => choose(entry)}
+                            >
+                              <span className={styles.itemLeft}>
+                                <span className={styles.itemIcon}>
+                                  {itemIcon(
+                                    entry.item.iconKind,
+                                    entry.item.agentEngine,
                                   )}
-                                  onPointerMove={(event) => {
-                                    const prev = lastPointerRef.current
-                                    if (
-                                      event.clientX === prev.x &&
-                                      event.clientY === prev.y
-                                    ) {
-                                      return
-                                    }
-                                    lastPointerRef.current = {
-                                      x: event.clientX,
-                                      y: event.clientY,
-                                    }
-                                    if (
-                                      performance.now() <
-                                      scrollingUntilRef.current
-                                    )
-                                      return
-                                    setActiveIndex(entry.flatIndex)
-                                  }}
-                                  onClick={() => choose(entry)}
-                                >
-                                  <span className={styles.itemLeft}>
-                                    <span className={styles.itemIcon}>
-                                      {itemIcon(
-                                        entry.item.iconKind,
-                                        entry.item.agentEngine,
-                                      )}
-                                    </span>
-                                    <span className={styles.itemLabel}>
-                                      {entry.item.label}
-                                    </span>
-                                    {entry.item.detail ? (
-                                      <span className={styles.itemDetail}>
-                                        {entry.item.detail}
-                                      </span>
-                                    ) : null}
+                                </span>
+                                <span className={styles.itemLabel}>
+                                  {entry.item.label}
+                                </span>
+                                {entry.item.detail ? (
+                                  <span className={styles.itemDetail}>
+                                    {entry.item.detail}
                                   </span>
-                                  <span className={styles.itemRight}>
-                                    {entry.item.tone ? (
-                                      <span
-                                        className={`${styles.dot} ${toneClass(entry.item.tone)}`}
-                                        aria-hidden="true"
-                                      />
-                                    ) : null}
-                                    {entry.item.shortcut ? (
-                                      <kbd className={styles.shortcut}>
-                                        {entry.item.shortcut}
-                                      </kbd>
-                                    ) : null}
-                                  </span>
-                                </button>
-                              )
-                            })}
-                          </section>
-                        ))
-                      )}
-                    </div>
-                  </div>
-                </motion.div>
-                <div className={styles.foot} aria-hidden="true">
-                  <span>↑↓ Navigate · ↵ Open · Esc Close</span>
-                  <span>
-                    {flatItems.length}{' '}
-                    {flatItems.length === 1 ? 'result' : 'results'}
-                  </span>
+                                ) : null}
+                              </span>
+                              <span className={styles.itemRight}>
+                                {entry.item.tone ? (
+                                  <span
+                                    className={`${styles.dot} ${toneClass(entry.item.tone)}`}
+                                    aria-hidden="true"
+                                  />
+                                ) : null}
+                                {entry.item.shortcut ? (
+                                  <kbd className={styles.shortcut}>
+                                    {entry.item.shortcut}
+                                  </kbd>
+                                ) : null}
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </section>
+                    ))
+                  )}
                 </div>
-              </motion.div>
-            </DialogPrimitive.Content>
-          </DialogPrimitive.Portal>
-        ) : null}
-      </AnimatePresence>
+              </div>
+            </motion.div>
+            <div className={styles.foot} aria-hidden="true">
+              <span>↑↓ Navigate · ↵ Open · Esc Close</span>
+              <span>
+                {flatItems.length}{' '}
+                {flatItems.length === 1 ? 'result' : 'results'}
+              </span>
+            </div>
+          </DialogPrimitive.Content>
+        </DialogPrimitive.Portal>
+      ) : null}
     </DialogPrimitive.Root>
   )
 }

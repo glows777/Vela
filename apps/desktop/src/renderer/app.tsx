@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ChatTextSize, ThemeAppearance } from '../shared/bridge.ts'
 import { styles } from './app-styles.ts'
 import { useApprovalDraftCleanup } from './components/approval-drafts.ts'
@@ -21,7 +21,6 @@ import {
 } from './frame/project-panel.ts'
 import { Sidebar, useSidebarWidth } from './frame/sidebar.tsx'
 import { useAppShortcuts } from './frame/use-app-shortcuts.ts'
-import { useViewFade } from './frame/use-view-fade.ts'
 import {
   HerdrRouteView,
   pendingHerdrLaunchForAddress,
@@ -86,7 +85,6 @@ export function App({ resume }: { resume?: Resume }) {
   const [focusSignal, setFocusSignal] = useState(0)
   const [initialNav] = useState(() => resolveInitialNavigation(resume))
   const [panel, setPanel] = useState<Panel>(initialNav.panel)
-  const appRef = useRef<HTMLDivElement>(null)
   const { ready, onContinue } = useFirstRun(snapshot)
   const {
     view,
@@ -133,11 +131,6 @@ export function App({ resume }: { resume?: Resume }) {
   } = useProjectPanel(snapshot, project, panel, setPanel, resume)
   useUpdateLifecycle(resume, snapshot, view, projectPanel, fullViewSessionId)
   useApprovalDraftCleanup(snapshot)
-  useViewFade(
-    appRef,
-    view,
-    view.name === 'project' ? fullViewSessionId : panel.sessionId,
-  )
   const [settingsRequest, setSettingsRequest] = useState<{
     section: SettingsSection
     seq: number
@@ -587,7 +580,6 @@ export function App({ resume }: { resume?: Resume }) {
 
   return (
     <div
-      ref={appRef}
       className={styles.app}
       style={sidebarResize.appStyle}
       data-sidebar-collapsed={sidebarCollapsed ? 'true' : undefined}

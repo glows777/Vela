@@ -92,7 +92,6 @@ export function HerdrRouteView({
         : null
     return (
       <HerdrChatView
-        key={activeAgent.address}
         terminal={activeAgent}
         snapshot={herdrSnapshot}
         herdrAppAvailable={herdrSnapshot.herdrAppAvailable}
