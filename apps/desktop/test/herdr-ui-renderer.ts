@@ -44,6 +44,8 @@ declare global {
       resolvePendingRun(overrides?: Partial<HerdrTerminal>): void
       rejectPendingRun(message: string): void
       emitTerminalPatch(address: string, patch: Partial<HerdrTerminal>): void
+      addTerminal(terminal: HerdrTerminal): void
+      removeTerminal(address: string): void
       advanceClockMs(deltaMs: number): void
       resetClockMs(): void
       activeIntervalCount(): number
@@ -503,6 +505,22 @@ export async function verifyHerdrUi(
           }
           emitSnapshot()
         },
+        addTerminal(terminal: HerdrTerminal) {
+          currentHerdr = {
+            ...currentHerdr,
+            terminals: [...currentHerdr.terminals, terminal],
+          }
+          emitSnapshot()
+        },
+        removeTerminal(address: string) {
+          currentHerdr = {
+            ...currentHerdr,
+            terminals: currentHerdr.terminals.filter(
+              (t) => t.address !== address,
+            ),
+          }
+          emitSnapshot()
+        },
         advanceClockMs(deltaMs: number) {
           clockOffsetMs += deltaMs
         },
@@ -951,34 +969,86 @@ export async function verifyHerdrUi(
       .getByRole('textbox', { name: 'Message Vela', exact: true })
       .waitFor()
 
-    // 2. Project-unified sidebar grouping: no detached Background/Shells buckets, spaceless cwd-matched t20 sits inside vela-app,
-    // and per-project Terminals (2) starts collapsed and reveals non-AI process (`nr dev`) before shell (`zsh`).
+    // 2. Refined 1A Workspace > Session > Pane hierarchy & inline `>_ N` Terminals Popover:
+    // no detached Background/Shells buckets, no inline Terminals sub-section, spaceless cwd-matched t20 sits inside vela-app.
     await agentsSection.getByText('vela-app', { exact: true }).waitFor()
     expect(await agentsSection.getByText('This computer').count()).toBe(0)
     await agentsSection.getByText('buildbox', { exact: true }).waitFor()
     await agentsSection
       .getByRole('button', { name: /Refactor sidebar navigation/ })
       .waitFor()
-    // Same-tab multi-pane hierarchy (1A): t2 sits directly beneath t1 at paneDepth=1 with subtle left indent.
-    const paneIndent = await page.evaluate(() => {
+    // Strict DOM typographic & spatial hierarchy: Workspace (13.5px semibold) > Session (12.5px) > Split Pane 2 (12px),
+    // with indented left-guided tree list and >= 16px pane indent.
+    const hierarchy = await page.evaluate(() => {
+      const spaceGroup = document.querySelector('[data-space-id="sp-vela"]')
+      const spaceRow = spaceGroup?.querySelector('[data-space-row="true"]')
+      const spaceToggle = spaceGroup?.querySelector(
+        '[data-space-toggle="true"]',
+      )
+      const spaceName = spaceToggle?.querySelector('span')
+      const treeList = spaceGroup?.querySelector('ul')
       const t1Row = document.querySelector(
         'li[data-pane-depth="0"] button[title*="Refactor sidebar navigation"]',
       )
+      const t1Title = t1Row?.querySelector('span:nth-of-type(2)')
       const t2Li = document.querySelector(
         'li[data-pane-depth="1"]',
       ) as HTMLElement | null
       const t2Btn = t2Li?.querySelector('button[title*="Audit diff parser"]')
-      if (!t1Row || !t2Btn) return { found: false, indentPx: 0 }
+      if (
+        !spaceRow ||
+        !spaceName ||
+        !treeList ||
+        !t1Row ||
+        !t1Title ||
+        !t2Btn
+      ) {
+        return { found: false }
+      }
       return {
         found: true,
-        indentPx: Math.round(
+        workspaceFontSize: Number.parseFloat(
+          getComputedStyle(spaceName).fontSize,
+        ),
+        workspaceFontWeight: Number.parseInt(
+          getComputedStyle(spaceName).fontWeight,
+          10,
+        ),
+        sessionFontSize: Number.parseFloat(getComputedStyle(t1Row).fontSize),
+        sessionFontWeight: Number.parseInt(
+          getComputedStyle(t1Row).fontWeight,
+          10,
+        ),
+        pane2FontSize: Number.parseFloat(getComputedStyle(t2Btn).fontSize),
+        treeBorderLeftPx: Number.parseFloat(
+          getComputedStyle(treeList).borderLeftWidth,
+        ),
+        rowIndentFromSpacePx: Math.round(
+          t1Row.getBoundingClientRect().left -
+            spaceRow.getBoundingClientRect().left,
+        ),
+        titleIndentFromSpaceNamePx: Math.round(
+          t1Title.getBoundingClientRect().left -
+            spaceName.getBoundingClientRect().left,
+        ),
+        paneIndentPx: Math.round(
           t2Btn.getBoundingClientRect().left -
             t1Row.getBoundingClientRect().left,
         ),
       }
     })
-    expect(paneIndent.found).toBe(true)
-    expect(paneIndent.indentPx).toBeGreaterThanOrEqual(16)
+    expect(hierarchy.found).toBe(true)
+    expect(hierarchy.workspaceFontSize).toBeGreaterThan(
+      hierarchy.sessionFontSize!,
+    )
+    expect(hierarchy.sessionFontSize).toBeGreaterThan(hierarchy.pane2FontSize!)
+    expect(hierarchy.workspaceFontWeight).toBeGreaterThan(
+      hierarchy.sessionFontWeight!,
+    )
+    expect(hierarchy.treeBorderLeftPx).toBeGreaterThanOrEqual(1)
+    expect(hierarchy.rowIndentFromSpacePx).toBeGreaterThanOrEqual(16)
+    expect(hierarchy.titleIndentFromSpaceNamePx).toBeGreaterThan(0)
+    expect(hierarchy.paneIndentPx).toBeGreaterThanOrEqual(16)
     await agentsSection
       .getByRole('button', { name: /Nightly lint sweep/ })
       .waitFor()
@@ -988,32 +1058,164 @@ export async function verifyHerdrUi(
     await agentsSection
       .getByRole('button', { name: /Verify token tests/ })
       .waitFor()
-    // Zero detached global Background or Shells buckets.
+    // Zero detached global Background / Shells buckets and zero inline Terminals tree section.
     expect(
       await agentsSection.getByRole('button', { name: /Background/ }).count(),
     ).toBe(0)
     expect(
       await agentsSection.getByRole('button', { name: /Shells/ }).count(),
     ).toBe(0)
-    // Per-project Terminals (2) starts collapsed.
-    const terminalsToggle = agentsSection.getByRole('button', {
-      name: /Terminals\s*2/,
-    })
-    expect(await terminalsToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(
+      await agentsSection
+        .getByRole('button', { name: /^Terminals\s*\d/ })
+        .count(),
+    ).toBe(0)
+    // Inline `>_ 2` chip sits on vela-app (and is absent on api-server with 0 terminals).
+    const terminalsChip = agentsSection.locator(
+      '[data-terminals-chip="sp-vela"]',
+    )
+    await terminalsChip.waitFor()
+    expect(await terminalsChip.getAttribute('aria-label')).toBe(
+      'Terminals in vela-app (2)',
+    )
+    expect(await terminalsChip.getAttribute('aria-expanded')).toBe('false')
+    expect(await terminalsChip.getAttribute('data-has-active')).toBeNull()
+    expect(
+      await agentsSection.locator('[data-terminals-chip="sp-api"]').count(),
+    ).toBe(0)
     // Footer shows Herdr · 2 hosts · 7 (5 agents + 1 process + 1 shell).
     await sidebar.getByRole('button', { name: /Herdr.*2 hosts · 7/ }).waitFor()
 
     // Capture Light + Dark full-window screenshots of Home + live Agents sidebar.
     await captureThemePair(page, shotDir, 'slice2b-herdr')
 
-    // Expand per-project Terminals (2) -> shows non-AI process `nr dev` (`node`) BEFORE `zsh`.
-    await terminalsToggle.click()
-    expect(await terminalsToggle.getAttribute('aria-expanded')).toBe('true')
-    await agentsSection.getByRole('button', { name: /nr dev.*node/ }).waitFor()
-    await agentsSection.getByRole('button', { name: /zsh/ }).waitFor()
+    // Click `>_ 2` chip -> floating viewport-clamped popover shows `nr dev` (`node`) BEFORE `zsh`.
+    await terminalsChip.click()
+    expect(await terminalsChip.getAttribute('aria-expanded')).toBe('true')
+    const terminalsPopover = page.getByRole('dialog', {
+      name: 'Terminals in vela-app',
+    })
+    await terminalsPopover.waitFor()
+    await terminalsPopover.getByText('Terminals · 2', { exact: true }).waitFor()
+    await terminalsPopover
+      .getByRole('button', { name: /nr dev.*node/ })
+      .waitFor()
+    await terminalsPopover.getByRole('button', { name: /zsh/ }).waitFor()
+    const popoverMetrics = await page.evaluate(() => {
+      const pop = document.querySelector('[data-terminals-popover="sp-vela"]')
+      const rows = [
+        ...(pop?.querySelectorAll('[data-popover-terminal-row]') ?? []),
+      ].map((el) => el.textContent ?? '')
+      const rect = pop?.getBoundingClientRect()
+      return {
+        rows,
+        inBounds: Boolean(
+          rect &&
+            rect.left >= 0 &&
+            rect.top >= 0 &&
+            rect.right <= window.innerWidth &&
+            rect.bottom <= window.innerHeight &&
+            rect.width >= 200,
+        ),
+      }
+    })
+    expect(popoverMetrics.inBounds).toBe(true)
+    expect(popoverMetrics.rows[0]).toContain('nr dev')
+    expect(popoverMetrics.rows[1]).toContain('zsh')
+    await captureThemePair(page, shotDir, 'terminals-popover')
 
-    // Clicking non-AI process (`t31`) opens clean Tier 2 TerminalPane with zero Bind banner & zero Composer.
-    await agentsSection.getByRole('button', { name: /nr dev.*node/ }).click()
+    // Right-click inside popover exposes full context menu (`Open in Herdr ↗`, `Rename…`, `Pin`, ..., `Close / Kill`).
+    await terminalsPopover
+      .getByRole('button', { name: /nr dev.*node/ })
+      .click({ button: 'right' })
+    const popoverMenuIds = await page.evaluate(() =>
+      (window.__herdrUiTest?.lastContextMenuItems ?? []).map((item) =>
+        'id' in item ? item.id : 'sep',
+      ),
+    )
+    expect(popoverMenuIds).toEqual([
+      'open-herdr',
+      'rename',
+      'pin',
+      'mark-unread',
+      'sep',
+      'copy-address',
+      'interrupt',
+      'sep',
+      'kill',
+    ])
+
+    // Escape dismisses popover and restores focus to `>_ 2` chip; re-clicking chip toggles closed without flicker; outside click dismisses cleanly.
+    expect(await terminalsPopover.getAttribute('data-update-blocked')).toBe(
+      'false',
+    )
+    await page.keyboard.press('Escape')
+    await terminalsPopover.waitFor({ state: 'hidden' })
+    expect(await terminalsChip.getAttribute('aria-expanded')).toBe('false')
+    expect(
+      await page.evaluate(() =>
+        document.activeElement?.getAttribute('data-terminals-chip'),
+      ),
+    ).toBe('sp-vela')
+    await terminalsChip.click()
+    await terminalsPopover.waitFor()
+    await terminalsChip.click()
+    await terminalsPopover.waitFor({ state: 'hidden' })
+    expect(await terminalsChip.getAttribute('aria-expanded')).toBe('false')
+    await terminalsChip.click()
+    await terminalsPopover.waitFor()
+    await page.mouse.click(900, 120)
+    await terminalsPopover.waitFor({ state: 'hidden' })
+
+    // Scrolling the sidebar inner container so the anchor scrolls behind the fixed Sidebar header dismisses the popover!
+    await terminalsChip.click()
+    await terminalsPopover.waitFor()
+    const scrollDismissed = await page.evaluate(() => {
+      const chip = document.querySelector<HTMLElement>(
+        '[data-terminals-chip="sp-vela"]',
+      )
+      const aside = chip?.closest<HTMLElement>('aside[aria-label="Sidebar"]')
+      let scroller = chip?.parentElement ?? null
+      while (scroller && scroller !== aside) {
+        if (/auto|scroll|overlay/.test(getComputedStyle(scroller).overflowY))
+          break
+        scroller = scroller.parentElement
+      }
+      if (!chip || !scroller || scroller === aside) return false
+      scroller.dataset.testPrevPad = scroller.style.paddingBottom
+      scroller.style.paddingBottom = '1200px'
+      const chipTop = chip.getBoundingClientRect().top
+      const scrollerTop = scroller.getBoundingClientRect().top
+      scroller.scrollTop = Math.max(0, chipTop - scrollerTop + 80)
+      scroller.dispatchEvent(new Event('scroll'))
+      return true
+    })
+    expect(scrollDismissed).toBe(true)
+    await terminalsPopover.waitFor({ state: 'hidden' })
+    expect(await terminalsChip.getAttribute('aria-expanded')).toBe('false')
+    await page.evaluate(() => {
+      const chip = document.querySelector<HTMLElement>(
+        '[data-terminals-chip="sp-vela"]',
+      )
+      const aside = chip?.closest<HTMLElement>('aside[aria-label="Sidebar"]')
+      let scroller = chip?.parentElement ?? null
+      while (scroller && scroller !== aside) {
+        if (/auto|scroll|overlay/.test(getComputedStyle(scroller).overflowY))
+          break
+        scroller = scroller.parentElement
+      }
+      if (!scroller || scroller === aside) return
+      scroller.scrollTop = 0
+      scroller.style.paddingBottom = scroller.dataset.testPrevPad ?? ''
+      delete scroller.dataset.testPrevPad
+    })
+    await settleFrames(page)
+
+    // Re-open popover and click non-AI process (`t31`) -> opens clean Tier 2 TerminalPane, closes popover, highlights chip!
+    await terminalsChip.click()
+    await terminalsPopover.waitFor()
+    await terminalsPopover.getByRole('button', { name: /nr dev.*node/ }).click()
+    await terminalsPopover.waitFor({ state: 'hidden' })
     await page.getByRole('heading', { name: 'nr dev', exact: true }).waitFor()
     await page
       .locator('[data-terminal-address="t31"][data-terminal-status="attached"]')
@@ -1022,23 +1224,28 @@ export async function verifyHerdrUi(
     expect(
       await page.getByRole('button', { name: 'Bind transcript' }).count(),
     ).toBe(0)
+    expect(await terminalsChip.getAttribute('data-has-active')).toBe('true')
+    expect(await terminalsChip.getAttribute('aria-expanded')).toBe('false')
 
-    // Collapse Terminals (2), then navigate via notification to t30 -> Terminals auto-expands!
-    await terminalsToggle.click()
-    expect(await terminalsToggle.getAttribute('aria-expanded')).toBe('false')
+    // Navigating via notification to t30 does NOT pop open popover unsolicited; chip stays highlighted and active inside popover!
     await page.evaluate(() => window.__herdrUiTest?.emitNavigate('t30'))
     await page
       .locator('[data-terminal-address="t30"][data-terminal-status="attached"]')
       .waitFor()
-    expect(await terminalsToggle.getAttribute('aria-expanded')).toBe('true')
+    expect(await terminalsChip.getAttribute('aria-expanded')).toBe('false')
+    expect(await terminalsChip.getAttribute('data-has-active')).toBe('true')
+    expect(await page.locator('[data-terminals-popover]').count()).toBe(0)
+    await terminalsChip.click()
+    await terminalsPopover.waitFor()
+    expect(
+      await terminalsPopover
+        .getByRole('button', { name: /zsh/ })
+        .getAttribute('aria-current'),
+    ).toBe('page')
+    await page.keyboard.press('Escape')
+    await terminalsPopover.waitFor({ state: 'hidden' })
 
-    // Manually collapsing Terminals (2) while t30 is active MUST persist across subsequent snapshot ticks!
-    await terminalsToggle.click()
-    expect(await terminalsToggle.getAttribute('aria-expanded')).toBe('false')
-    await page.evaluate(() => window.__herdrUiTest?.emitSnapshotTick())
-    await settleFrames(page)
-    expect(await terminalsToggle.getAttribute('aria-expanded')).toBe('false')
-    // Manually collapsing the active space (`vela-app`) MUST also persist across snapshot ticks!
+    // Manually collapsing `vela-app` persists across snapshot ticks; selecting an AI agent in it auto-expands it!
     const collapseSpaceBtn = agentsSection.getByRole('button', {
       name: 'Collapse vela-app',
       exact: true,
@@ -1052,10 +1259,22 @@ export async function verifyHerdrUi(
     await page.evaluate(() => window.__herdrUiTest?.emitSnapshotTick())
     await settleFrames(page)
     expect(await expandSpaceBtn.getAttribute('aria-expanded')).toBe('false')
-    // Re-expand space + Terminals so later assertions can interact with vela-app rows.
+    await page.evaluate(() => window.__herdrUiTest?.emitNavigate('t1'))
+    await page
+      .getByRole('heading', {
+        name: 'Refactor sidebar navigation',
+        exact: true,
+      })
+      .waitFor()
+    expect(await collapseSpaceBtn.getAttribute('aria-expanded')).toBe('true')
+    // Manual collapse while t1 is active MUST also persist across snapshot ticks!
+    await collapseSpaceBtn.click()
+    expect(await expandSpaceBtn.getAttribute('aria-expanded')).toBe('false')
+    await page.evaluate(() => window.__herdrUiTest?.emitSnapshotTick())
+    await settleFrames(page)
+    expect(await expandSpaceBtn.getAttribute('aria-expanded')).toBe('false')
     await expandSpaceBtn.click()
-    await terminalsToggle.click()
-    expect(await terminalsToggle.getAttribute('aria-expanded')).toBe('true')
+    expect(await collapseSpaceBtn.getAttribute('aria-expanded')).toBe('true')
 
     // 2b. Rename via sidebar right-click context menu (`Rename…` right below `Open in Herdr ↗`) updates sidebar + topbar live,
     // and live Herdr snapshot ticks while open do NOT wipe user input or clear inline error state.
@@ -1565,11 +1784,15 @@ export async function verifyHerdrUi(
       { terminal: 't2', focused: false },
     ])
 
-    // 8. Pure shell terminal (t30) renders TerminalPane with zero Composer and zero Bind banner.
-    await agentsSection.getByRole('button', { name: /zsh/ }).click()
+    // 8. Pure shell terminal (t30) selected via `>_ 2` Terminals Popover renders TerminalPane with zero Composer and zero Bind banner.
+    await terminalsChip.click()
+    await terminalsPopover.waitFor()
+    await terminalsPopover.getByRole('button', { name: /zsh/ }).click()
+    await terminalsPopover.waitFor({ state: 'hidden' })
     await page
       .locator('[data-terminal-address="t30"][data-terminal-status="attached"]')
       .waitFor()
+    expect(await terminalsChip.getAttribute('data-has-active')).toBe('true')
     expect(await page.locator('textarea[data-draft]').count()).toBe(0)
     expect(
       await page.getByRole('button', { name: 'Bind transcript' }).count(),
@@ -2115,6 +2338,91 @@ export async function verifyHerdrUi(
         .getByRole('heading', { name: 'abandoned-run', exact: true })
         .count(),
     ).toBe(0)
+
+    // 14. Terminal-only workspace renders no dead chevron; clicking either the workspace row or `>_ 1` opens the popover directly,
+    // and its `+` button still launches an AI agent prefilled with that workspace folder.
+    await page.evaluate(
+      (term) => window.__herdrUiTest?.addTerminal(term),
+      baseTerminal('t99', {
+        title: 'ops-shell',
+        engine: 'shell',
+        argv: ['/bin/zsh', '-l'],
+        cwd: '/fixture/scripts',
+        labels: {},
+        status: null,
+      }),
+    )
+    const scriptsGroup = agentsSection.locator(
+      '[data-space-id="folder:/fixture/scripts"]',
+    )
+    await scriptsGroup.waitFor()
+    expect(
+      await scriptsGroup
+        .getByRole('button', { name: /(Expand|Collapse) scripts/ })
+        .count(),
+    ).toBe(0)
+    const scriptsRowBtn = scriptsGroup.locator('[data-space-toggle="true"]')
+    const scriptsChip = scriptsGroup.locator(
+      '[data-terminals-chip="folder:/fixture/scripts"]',
+    )
+    await scriptsRowBtn.click()
+    const scriptsPopover = page.getByRole('dialog', {
+      name: 'Terminals in scripts',
+    })
+    await scriptsPopover.waitFor()
+    await scriptsPopover.getByText('Terminals · 1', { exact: true }).waitFor()
+    await page.keyboard.press('Escape')
+    await scriptsPopover.waitFor({ state: 'hidden' })
+
+    // Direct space-to-space popover switch (`sp-vela` -> `scripts`) must NOT clobber panelRef after exit animation (>160ms)!
+    await terminalsChip.click()
+    await terminalsPopover.waitFor()
+    await scriptsChip.click()
+    await scriptsPopover.waitFor()
+    await page.waitForTimeout(220)
+    await scriptsPopover.getByRole('button', { name: /ops-shell/ }).click()
+    await scriptsPopover.waitFor({ state: 'hidden' })
+    await page
+      .locator('[data-terminal-address="t99"][data-terminal-status="attached"]')
+      .waitFor()
+    expect(await scriptsChip.getAttribute('data-has-active')).toBe('true')
+
+    // Context-menu `Close / Kill` from popover closes popover, opens ConfirmDialog, and restores focus to live chip on Cancel;
+    // removing the last terminal while popover is open auto-closes the popover cleanly.
+    await scriptsChip.click()
+    await scriptsPopover.waitFor()
+    await page.evaluate(() =>
+      window.__herdrUiTest?.setNextContextMenuAction('kill'),
+    )
+    await scriptsPopover
+      .getByRole('button', { name: /ops-shell/ })
+      .click({ button: 'right' })
+    await scriptsPopover.waitFor({ state: 'hidden' })
+    const killDialog = page.getByRole('dialog', { name: 'Close agent' })
+    await killDialog.waitFor()
+    await killDialog.getByRole('button', { name: 'Cancel' }).click()
+    await killDialog.waitFor({ state: 'hidden' })
+    expect(
+      await page.evaluate(() =>
+        document.activeElement?.getAttribute('data-terminals-chip'),
+      ),
+    ).toBe('folder:/fixture/scripts')
+
+    await scriptsGroup
+      .getByRole('button', { name: 'New agent in scripts', exact: true })
+      .click()
+    await newAgentDlg.waitFor()
+    expect(await newAgentDlg.getByLabel('Folder').inputValue()).toBe(
+      '/fixture/scripts',
+    )
+    await page.keyboard.press('Escape')
+    await newAgentDlg.waitFor({ state: 'hidden' })
+
+    await scriptsChip.click()
+    await scriptsPopover.waitFor()
+    await page.evaluate(() => window.__herdrUiTest?.removeTerminal('t99'))
+    await scriptsPopover.waitFor({ state: 'hidden' })
+    expect(await page.locator('[data-terminals-popover]').count()).toBe(0)
 
     expect(pageErrors).toEqual([])
   } finally {

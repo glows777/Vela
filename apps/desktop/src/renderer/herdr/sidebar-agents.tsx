@@ -4,7 +4,7 @@
  */
 
 import { ChevronRight, Folder, Pin, Plus, Terminal } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ContextMenuItem } from '../../shared/bridge.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import {
@@ -22,6 +22,7 @@ import { vela } from '../vela.ts'
 import {
   buildHerdrSidebarModel,
   type HerdrSidebarItem,
+  type HerdrSidebarModel,
   herdrDependentChildCount,
   herdrDisplayTitle,
   herdrFooterSummary,
@@ -30,151 +31,168 @@ import { getHerdrBridge } from './herdr-store.ts'
 import type { NewAgentPrefill } from './new-agent-dialog.tsx'
 import { RenameAgentDialog } from './rename-agent-dialog.tsx'
 import { agentSidebarStyles as styles } from './sidebar-agents-styles.ts'
+import { SidebarTerminalsPopover } from './sidebar-terminals-popover.tsx'
 
-const SIDEBAR_PILL_ID = 'sidebar-nav-pill'
-const COLLAPSED_STORAGE_KEY = 'vela:herdr-sidebar-collapsed'
-const OTHER_BUCKET_KEY = '__other__'
+const PILL_ID = 'sidebar-nav-pill'
+const COLLAPSED_KEY = 'vela:herdr-sidebar-collapsed'
+const OTHER_KEY = '__other__'
+const COLLAPSIBLE_PROPS = {
+  className: styles.collapsible,
+  innerClassName: styles.collapsibleInner,
+} as const
+const MACHINE_DOT: Record<string, string> = {
+  connected: styles.machineDotOnline,
+  needs_login: styles.machineDotWarn,
+}
 
-function loadCollapsedState(): Record<string, boolean> {
-  if (typeof localStorage === 'undefined') return {}
+type SidebarSpace = HerdrSidebarModel['machines'][number]['spaces'][number]
+type OpenPopover = {
+  spaceKey: string
+  anchorEl: HTMLButtonElement
+  invokerEl: HTMLButtonElement
+}
+
+function loadCollapsed(): Record<string, boolean> {
   try {
-    const raw = localStorage.getItem(COLLAPSED_STORAGE_KEY)
-    if (!raw) return {}
-    const parsed: unknown = JSON.parse(raw)
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return {}
-    }
-    const out: Record<string, boolean> = {}
-    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-      if (typeof v === 'boolean') out[k] = v
-    }
-    return out
+    const v: unknown = JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? '')
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return {}
+    return Object.fromEntries(
+      Object.entries(v).filter(([, x]) => typeof x === 'boolean'),
+    ) as Record<string, boolean>
   } catch {
     return {}
   }
 }
 
-function saveCollapsedState(state: Record<string, boolean>): void {
-  if (typeof localStorage === 'undefined') return
-  try {
-    localStorage.setItem(COLLAPSED_STORAGE_KEY, JSON.stringify(state))
-  } catch {
-    // Ignore storage quota or sandbox errors.
-  }
+function rowWrapClass(item: HerdrSidebarItem, next?: HerdrSidebarItem) {
+  if (item.kind !== 'agent') return undefined
+  if (item.paneDepth === 0) return item.depth > 0 ? styles.childWrap : undefined
+  return !next || next.paneDepth === 0 || next.tabKey !== item.tabKey
+    ? styles.paneChildLast
+    : styles.paneChildMid
 }
 
-function machineDotClass(state: string): string {
-  if (state === 'connected') return styles.machineDotOnline
-  if (state === 'needs_login') return styles.machineDotWarn
-  return styles.machineDotOffline
-}
+const chevronIcon = (open: boolean) => (
+  <ChevronRight
+    size={12}
+    className={styles.chevron}
+    data-open={open}
+    aria-hidden="true"
+  />
+)
 
-export function SidebarAgents({
-  snapshot,
-  current,
-  onSelectAgent,
-  onNewAgent,
-}: {
+export function SidebarAgents(props: {
   snapshot: HerdrSnapshot
   current: string
   onSelectAgent: (address: string) => void
   onNewAgent: (prefill?: NewAgentPrefill) => void
 }) {
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() =>
-    loadCollapsedState(),
-  )
+  const { snapshot, current, onSelectAgent, onNewAgent } = props
+  const [collapsed, setCollapsed] = useState(loadCollapsed)
+  const [openPopover, setOpenPopover] = useState<OpenPopover | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
-  const [confirmKill, setConfirmKill] = useState<{
-    terminal: HerdrTerminal
-    trigger: HTMLButtonElement
-  }>()
+  const [confirmKill, setConfirmKill] = useState<
+    { terminal: HerdrTerminal; trigger: HTMLButtonElement } | undefined
+  >()
   const [renameTarget, setRenameTarget] = useState<HerdrTerminal | null>(null)
-
-  const model = useMemo(() => buildHerdrSidebarModel(snapshot), [snapshot])
-  const connected = snapshot.connection === 'connected'
   const lastAutoExpandedRef = useRef('')
 
-  const activeContainer = useMemo(() => {
-    if (!current.startsWith('agent:')) return null
-    const targetAddr = current.slice('agent:'.length)
-    for (const machineGroup of model.machines) {
-      for (const space of machineGroup.spaces) {
-        const inAgents = space.items.some(
-          (item) => item.terminal.address === targetAddr,
-        )
-        const inTerminals = space.terminals.some(
-          (item) => item.terminal.address === targetAddr,
-        )
-        if (inAgents || inTerminals) {
-          return {
-            sig: `${current}|${space.key}|${inTerminals ? 't' : 'a'}`,
-            keys: inTerminals
-              ? [space.key, `${space.key}::terminals`]
-              : [space.key],
-          }
-        }
-      }
-    }
-    if (model.other.some((item) => item.terminal.address === targetAddr)) {
-      return {
-        sig: `${current}|${OTHER_BUCKET_KEY}`,
-        keys: [OTHER_BUCKET_KEY],
-      }
-    }
-    return null
-  }, [current, model])
+  const model = useMemo(() => buildHerdrSidebarModel(snapshot), [snapshot])
+  const allSpaces = useMemo(
+    () => model.machines.flatMap((g) => g.spaces),
+    [model],
+  )
+  const connected = snapshot.connection === 'connected'
 
-  // Auto-expand the containing space / `Terminals` sub-section ONLY when selection
-  // or its containing group actually changes, preserving manual collapses across snapshot ticks.
+  const setCollapsedKey = useCallback(
+    (key: string, value: boolean | undefined) =>
+      setCollapsed((prev) => {
+        if ((value === undefined && !(key in prev)) || prev[key] === value)
+          return prev
+        const next = { ...prev }
+        if (value === undefined) delete next[key]
+        else next[key] = value
+        try {
+          localStorage.setItem(COLLAPSED_KEY, JSON.stringify(next))
+        } catch {}
+        return next
+      }),
+    [],
+  )
+
+  // Auto-expand the containing space (or Other bucket) only when an AI agent
+  // selection changes, preserving manual collapses across snapshot ticks.
   useEffect(() => {
-    if (!activeContainer) {
+    const addr = current.startsWith('agent:') ? current.slice(6) : ''
+    const key = addr
+      ? (allSpaces.find((s) => s.items.some((i) => i.terminal.address === addr))
+          ?.key ??
+        (model.other.some((i) => i.terminal.address === addr) ? OTHER_KEY : ''))
+      : ''
+    if (!key) {
       lastAutoExpandedRef.current = ''
       return
     }
-    if (lastAutoExpandedRef.current === activeContainer.sig) return
-    lastAutoExpandedRef.current = activeContainer.sig
-    setCollapsed((prev) => {
-      let changed = false
-      const next = { ...prev }
-      for (const key of activeContainer.keys) {
-        if (next[key] === true) {
-          delete next[key]
-          changed = true
-        }
-      }
-      if (!changed) return prev
-      saveCollapsedState(next)
-      return next
-    })
-  }, [activeContainer])
+    const sig = `${current}|${key}`
+    if (lastAutoExpandedRef.current === sig) return
+    lastAutoExpandedRef.current = sig
+    setCollapsedKey(key, undefined)
+  }, [current, allSpaces, model.other, setCollapsedKey])
 
-  const toggleKey = (key: string, defaultCollapsed: boolean) => {
-    setCollapsed((prev) => {
-      const currentlyCollapsed = prev[key] ?? defaultCollapsed
-      const next = { ...prev, [key]: !currentlyCollapsed }
-      saveCollapsedState(next)
-      return next
+  const openSpace = openPopover
+    ? (allSpaces.find(
+        (s) => s.key === openPopover.spaceKey && s.terminals.length > 0,
+      ) ?? null)
+    : null
+
+  useEffect(() => {
+    if (openPopover && !openSpace) setOpenPopover(null)
+  }, [openPopover, openSpace])
+
+  const closePopover = useCallback(
+    (restoreFocus = false) => {
+      const invoker = openPopover?.invokerEl
+      setOpenPopover(null)
+      if (restoreFocus && invoker?.isConnected) invoker.focus()
+    },
+    [openPopover],
+  )
+
+  const togglePopover = (spaceKey: string, invoker: HTMLButtonElement) =>
+    setOpenPopover((prev) => {
+      if (prev?.spaceKey === spaceKey) return null
+      const chip =
+        invoker
+          .closest('[data-space-row]')
+          ?.querySelector<HTMLButtonElement>('[data-terminals-chip]') ?? invoker
+      return { spaceKey, anchorEl: chip, invokerEl: invoker }
     })
+
+  const runAction = async (fn: () => Promise<unknown>) => {
+    setActionError(null)
+    try {
+      await fn()
+    } catch (cause) {
+      setActionError(errorMessage(cause))
+    }
   }
 
-  const handleAgentContextMenu = async (
+  const handleContextMenu = async (
     item: HerdrSidebarItem,
     trigger: HTMLButtonElement,
+    popover?: { close: () => void; fallback: HTMLButtonElement | null },
   ) => {
     const bridge = getHerdrBridge()
     if (!bridge) return
     const { terminal, pinned } = item
+    const addr = terminal.address
     const items: ContextMenuItem[] = [
       ...(snapshot.herdrAppAvailable
         ? [{ id: 'open-herdr', label: 'Open in Herdr ↗' }]
         : []),
       { id: 'rename', label: 'Rename…' },
       { id: 'pin', label: pinned ? 'Unpin' : 'Pin' },
-      {
-        id: 'mark-unread',
-        label: 'Mark unread',
-        enabled: terminal.turn > 0,
-      },
+      { id: 'mark-unread', label: 'Mark unread', enabled: terminal.turn > 0 },
       { type: 'separator' },
       { id: 'copy-address', label: 'Copy address' },
       { id: 'interrupt', label: 'Interrupt' },
@@ -183,105 +201,92 @@ export function SidebarAgents({
     ]
     const action = await vela.showContextMenu(items)
     if (!action) return
-    setActionError(null)
-    try {
-      if (action === 'open-herdr') {
-        await bridge.openInHerdr(terminal.address)
-      } else if (action === 'rename') {
-        setRenameTarget(terminal)
-      } else if (action === 'pin') {
-        await bridge.setPinned(terminal.address, !pinned)
-      } else if (action === 'mark-unread') {
-        if (terminal.turn > 0) await bridge.markUnread(terminal.address)
-      } else if (action === 'copy-address') {
-        await vela.copyMessageCode(terminal.address)
-      } else if (action === 'interrupt') {
-        await bridge.interrupt(terminal.address)
-      } else if (action === 'kill') {
-        setConfirmKill({ terminal, trigger })
-      }
-    } catch (cause) {
-      setActionError(errorMessage(cause))
-    }
+    if (action === 'open-herdr' || action === 'rename' || action === 'kill')
+      popover?.close()
+    await runAction(async () => {
+      if (action === 'open-herdr') await bridge.openInHerdr(addr)
+      else if (action === 'rename') setRenameTarget(terminal)
+      else if (action === 'pin') await bridge.setPinned(addr, !pinned)
+      else if (action === 'mark-unread' && terminal.turn > 0)
+        await bridge.markUnread(addr)
+      else if (action === 'copy-address') await vela.copyMessageCode(addr)
+      else if (action === 'interrupt') await bridge.interrupt(addr)
+      else if (action === 'kill')
+        setConfirmKill({ terminal, trigger: popover?.fallback ?? trigger })
+    })
   }
 
-  const handleConfirmKill = async () => {
-    const target = confirmKill
-    setConfirmKill(undefined)
-    if (!target) return
-    const bridge = getHerdrBridge()
-    if (!bridge) return
-    setActionError(null)
-    try {
-      await bridge.kill(target.terminal.address)
-    } catch (cause) {
-      setActionError(errorMessage(cause))
-    }
-  }
-
-  const renderAgentRow = (
+  const renderRow = (
     item: HerdrSidebarItem,
     index: number,
     list: readonly HerdrSidebarItem[],
   ) => {
-    const rowId = `agent:${item.terminal.address}`
-    const isCurrent = current === rowId
-    const isPaneChild = item.paneDepth > 0
-    const isChild = item.depth > 0
-    const next = list[index + 1]
-    const isLastPaneSibling =
-      !next || next.paneDepth === 0 || next.tabKey !== item.tabKey
-    const wrapClass = isPaneChild
-      ? isLastPaneSibling
-        ? styles.paneChildLast
-        : styles.paneChildMid
-      : isChild
-        ? styles.childWrap
-        : undefined
+    const isAgent = item.kind === 'agent'
+    const addr = item.terminal.address
+    const isCurrent = current === `agent:${addr}`
+    const btnClass = isAgent
+      ? cn(
+          styles.agentRow,
+          item.paneDepth > 0
+            ? styles.agentRowPaneChild
+            : item.depth > 0 && styles.agentRowChild,
+        )
+      : styles.terminalRow
+    const engineLabel =
+      isAgent && isKnownAgentIconEngine(item.engineTag)
+        ? agentDisplayName(item.engineTag)
+        : null
     return (
       <li
-        key={item.terminal.address}
-        className={wrapClass}
-        data-pane-depth={item.paneDepth}
-        data-tab-key={item.tabKey}
+        key={addr}
+        className={rowWrapClass(item, list[index + 1])}
+        data-pane-depth={isAgent ? item.paneDepth : undefined}
+        data-tab-key={isAgent ? item.tabKey : undefined}
       >
         <button
           type="button"
-          className={cn(styles.agentRow, isChild && styles.agentRowChild)}
+          className={btnClass}
+          data-terminal-kind={isAgent ? undefined : item.kind}
           aria-current={isCurrent ? 'page' : undefined}
-          title={`${item.title} (${item.terminal.address})`}
-          onClick={() => onSelectAgent(item.terminal.address)}
-          onContextMenu={(event) => {
-            event.preventDefault()
-            void handleAgentContextMenu(item, event.currentTarget)
+          title={`${item.title} (${addr})`}
+          onClick={() => onSelectAgent(addr)}
+          onContextMenu={(e) => {
+            e.preventDefault()
+            void handleContextMenu(item, e.currentTarget)
           }}
         >
-          {isCurrent ? (
+          {isCurrent && (
             <NavPill
-              layoutId={SIDEBAR_PILL_ID}
+              layoutId={PILL_ID}
               dependency={current}
               className={sidebarStyles.navPill}
             />
-          ) : null}
-          <span
-            className={cn(styles.dot, styles[`dot_${item.tone}`])}
-            aria-hidden="true"
-          />
+          )}
+          {isAgent ? (
+            <span
+              className={cn(styles.dot, styles[`dot_${item.tone}`])}
+              aria-hidden="true"
+            />
+          ) : (
+            <Terminal
+              size={12}
+              className={styles.termIcon}
+              aria-hidden="true"
+            />
+          )}
           <span className={styles.agentTitle}>{item.title}</span>
-          {item.pinned ? (
+          {item.pinned && (
             <Pin size={10} className={styles.pinIcon} aria-label="Pinned" />
-          ) : null}
-          {isKnownAgentIconEngine(item.engineTag) ? (
+          )}
+          {engineLabel ? (
             <>
               <AgentIcon
                 engine={item.engineTag}
                 size={13}
                 className={styles.engineIcon}
-                title={agentDisplayName(item.engineTag)}
+                title={engineLabel}
               />
-              <span className={sidebarStyles.srOnly}>
-                {agentDisplayName(item.engineTag)}
-              </span>
+              <span className={sidebarStyles.srOnly}>{engineLabel}</span>
             </>
           ) : (
             <span className={styles.engineTag}>{item.engineTag}</span>
@@ -291,49 +296,111 @@ export function SidebarAgents({
     )
   }
 
-  const renderTerminalRow = (item: HerdrSidebarItem) => {
-    const rowId = `agent:${item.terminal.address}`
-    const isCurrent = current === rowId
+  const launch = (prefill?: NewAgentPrefill) => {
+    setOpenPopover(null)
+    onNewAgent(prefill)
+  }
+
+  const renderSpace = (space: SidebarSpace, machine: string | null) => {
+    const hasAgents = space.items.length > 0
+    const hasTerms = space.terminals.length > 0
+    const termOnly = !hasAgents && hasTerms
+    const activeTerm = space.terminals.some(
+      (i) => current === `agent:${i.terminal.address}`,
+    )
+    const isCollapsed = hasAgents ? (collapsed[space.key] ?? false) : true
+    const isOpen = openPopover?.spaceKey === space.key
+    const termLabel = `Terminals in ${space.name} (${space.terminals.length})`
+    const newLabel = `New agent in ${space.name}`
     return (
-      <li key={item.terminal.address}>
-        <button
-          type="button"
-          className={styles.terminalRow}
-          data-terminal-kind={item.kind}
-          aria-current={isCurrent ? 'page' : undefined}
-          title={`${item.title} (${item.terminal.address})`}
-          onClick={() => onSelectAgent(item.terminal.address)}
-          onContextMenu={(event) => {
-            event.preventDefault()
-            void handleAgentContextMenu(item, event.currentTarget)
-          }}
-        >
-          {isCurrent ? (
-            <NavPill
-              layoutId={SIDEBAR_PILL_ID}
-              dependency={current}
-              className={sidebarStyles.navPill}
-            />
-          ) : null}
-          <Terminal size={12} className={styles.termIcon} aria-hidden="true" />
-          <span className={styles.agentTitle}>{item.title}</span>
-          {item.pinned ? (
-            <Pin size={10} className={styles.pinIcon} aria-label="Pinned" />
-          ) : null}
-          <span className={styles.engineTag}>{item.engineTag}</span>
-        </button>
-      </li>
+      <div
+        key={space.key}
+        className={styles.spaceGroup}
+        data-space-id={space.spaceId}
+      >
+        <div className={styles.spaceRow} data-space-row="true">
+          {hasAgents ? (
+            <button
+              type="button"
+              className={styles.chevronBtn}
+              aria-label={`${isCollapsed ? 'Expand' : 'Collapse'} ${space.name}`}
+              aria-expanded={!isCollapsed}
+              onClick={() => setCollapsedKey(space.key, !isCollapsed)}
+            >
+              {chevronIcon(!isCollapsed)}
+            </button>
+          ) : (
+            <span className={styles.chevronSpacer} aria-hidden="true" />
+          )}
+          <button
+            type="button"
+            className={styles.spaceToggle}
+            data-space-toggle="true"
+            aria-haspopup={termOnly ? 'dialog' : undefined}
+            aria-expanded={termOnly ? isOpen : undefined}
+            title={space.folder ?? space.name}
+            onClick={(e) => {
+              if (termOnly) togglePopover(space.key, e.currentTarget)
+              else if (hasAgents) setCollapsedKey(space.key, !isCollapsed)
+            }}
+          >
+            <Folder size={14} className={styles.spaceIcon} aria-hidden="true" />
+            <span className={styles.spaceName}>{space.name}</span>
+          </button>
+          {hasTerms && (
+            <button
+              type="button"
+              className={styles.terminalsChip}
+              aria-label={termLabel}
+              aria-haspopup="dialog"
+              aria-expanded={isOpen}
+              data-has-active={activeTerm ? 'true' : undefined}
+              data-terminals-chip={space.spaceId}
+              title={termLabel}
+              onClick={(e) => togglePopover(space.key, e.currentTarget)}
+            >
+              {activeTerm && (
+                <span
+                  className={styles.terminalsActiveDot}
+                  aria-hidden="true"
+                />
+              )}
+              <span aria-hidden="true">&gt;_</span>
+              <span>{space.terminals.length}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className={styles.spaceAdd}
+            aria-label={newLabel}
+            title={newLabel}
+            onClick={() =>
+              launch({
+                machine,
+                cwd: space.folder ?? undefined,
+                ...(space.realSpaceId && { spaceId: space.realSpaceId }),
+              })
+            }
+          >
+            <Plus size={12} aria-hidden="true" />
+          </button>
+        </div>
+        {hasAgents && (
+          <Collapsible open={!isCollapsed} {...COLLAPSIBLE_PROPS}>
+            <ul className={styles.treeList}>{space.items.map(renderRow)}</ul>
+          </Collapsible>
+        )}
+      </div>
     )
   }
 
-  const hasCurrentInOther = model.other.some(
-    (item) => current === `agent:${item.terminal.address}`,
-  )
-  const otherCollapsed = collapsed[OTHER_BUCKET_KEY] ?? !hasCurrentInOther
-  const killChildCount = confirmKill
+  const otherCollapsed =
+    collapsed[OTHER_KEY] ??
+    !model.other.some((i) => current === `agent:${i.terminal.address}`)
+  const killChildren = confirmKill
     ? herdrDependentChildCount(snapshot, confirmKill.terminal.address)
     : 0
-  const liveRenameTarget = renameTarget
+  const liveRename = renameTarget
     ? (snapshot.terminals.find((t) => t.address === renameTarget.address) ??
       renameTarget)
     : null
@@ -345,26 +412,27 @@ export function SidebarAgents({
         data-empty={model.totalLive === 0 ? 'true' : undefined}
       >
         <h2 className={sidebarStyles.label}>Agents</h2>
-        {connected ? (
+        {connected && (
           <button
             type="button"
             className={sidebarStyles.add}
             aria-label="New agent"
             title="New agent"
-            onClick={() => onNewAgent()}
+            onClick={() => launch()}
           >
             <Plus size={14} aria-hidden="true" />
           </button>
-        ) : null}
+        )}
       </div>
 
-      {actionError ? (
+      {actionError && (
         <p className={styles.error} role="alert" title={actionError}>
           {actionError}
         </p>
-      ) : null}
+      )}
 
-      {snapshot.connection === 'disabled' ? (
+      {snapshot.connection === 'disabled' ||
+      (connected && model.totalLive === 0) ? (
         <p className={sidebarStyles.empty}>No live agents.</p>
       ) : !connected ? (
         <div className={styles.offlineBox}>
@@ -374,245 +442,116 @@ export function SidebarAgents({
             open Herdr.
           </p>
         </div>
-      ) : model.totalLive === 0 ? (
-        <p className={sidebarStyles.empty}>No live agents.</p>
       ) : (
         <>
-          {model.machines.map((machineGroup) => (
+          {model.machines.map((group) => (
             <div
-              key={machineGroup.machine ?? '__local__'}
+              key={group.machine ?? '__local__'}
               className={styles.machineGroup}
             >
-              {!machineGroup.isLocal && machineGroup.machine ? (
+              {!group.isLocal && group.machine && (
                 <div
                   className={styles.machineHead}
-                  title={`${machineGroup.machine} · ${machineGroup.state}${machineGroup.host ? ` (${machineGroup.host})` : ''}`}
+                  title={`${group.machine} · ${group.state}${group.host ? ` (${group.host})` : ''}`}
                 >
                   <span
                     className={cn(
                       styles.machineDot,
-                      machineDotClass(machineGroup.state),
+                      MACHINE_DOT[group.state] ?? styles.machineDotOffline,
                     )}
                     aria-hidden="true"
                   />
-                  <span className={styles.machineName}>
-                    {machineGroup.machine}
-                  </span>
+                  <span className={styles.machineName}>{group.machine}</span>
                 </div>
-              ) : null}
-
-              {machineGroup.spaces.map((space) => {
-                const isTerminalOnly =
-                  space.items.length === 0 && space.terminals.length > 0
-                const hasCurrentAgent = space.items.some(
-                  (item) => current === `agent:${item.terminal.address}`,
-                )
-                const hasCurrentTerminal = space.terminals.some(
-                  (item) => current === `agent:${item.terminal.address}`,
-                )
-                const defaultSpaceCollapsed =
-                  isTerminalOnly && !hasCurrentAgent && !hasCurrentTerminal
-                const isCollapsed =
-                  collapsed[space.key] ?? defaultSpaceCollapsed
-                const terminalsKey = `${space.key}::terminals`
-                const isTerminalsCollapsed =
-                  collapsed[terminalsKey] ?? !hasCurrentTerminal
-                return (
-                  <div
-                    key={space.key}
-                    className={styles.spaceGroup}
-                    data-space-id={space.spaceId}
-                  >
-                    <div className={styles.spaceRow}>
-                      <button
-                        type="button"
-                        className={styles.chevronBtn}
-                        aria-label={
-                          isCollapsed
-                            ? `Expand ${space.name}`
-                            : `Collapse ${space.name}`
-                        }
-                        aria-expanded={!isCollapsed}
-                        onClick={() =>
-                          toggleKey(space.key, defaultSpaceCollapsed)
-                        }
-                      >
-                        <ChevronRight
-                          size={12}
-                          className={styles.chevron}
-                          data-open={!isCollapsed}
-                          aria-hidden="true"
-                        />
-                      </button>
-                      <button
-                        type="button"
-                        className={styles.spaceToggle}
-                        title={space.folder ?? space.name}
-                        onClick={() =>
-                          toggleKey(space.key, defaultSpaceCollapsed)
-                        }
-                      >
-                        <Folder
-                          size={13}
-                          className={styles.spaceIcon}
-                          aria-hidden="true"
-                        />
-                        <span className={styles.spaceName}>{space.name}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className={styles.spaceAdd}
-                        aria-label={`New agent in ${space.name}`}
-                        title={`New agent in ${space.name}`}
-                        onClick={() =>
-                          onNewAgent({
-                            machine: machineGroup.machine,
-                            cwd: space.folder ?? undefined,
-                            ...(space.realSpaceId
-                              ? { spaceId: space.realSpaceId }
-                              : {}),
-                          })
-                        }
-                      >
-                        <Plus size={12} aria-hidden="true" />
-                      </button>
-                    </div>
-                    <Collapsible
-                      open={!isCollapsed}
-                      className={styles.collapsible}
-                      innerClassName={styles.collapsibleInner}
-                    >
-                      {space.items.length > 0 ? (
-                        <ul className={styles.agentList}>
-                          {space.items.map(renderAgentRow)}
-                        </ul>
-                      ) : null}
-                      {space.terminals.length > 0 ? (
-                        <div className={styles.terminalsGroup}>
-                          <button
-                            type="button"
-                            className={styles.terminalsBtn}
-                            aria-expanded={!isTerminalsCollapsed}
-                            onClick={() =>
-                              toggleKey(terminalsKey, !hasCurrentTerminal)
-                            }
-                          >
-                            <ChevronRight
-                              size={11}
-                              className={styles.chevron}
-                              data-open={!isTerminalsCollapsed}
-                              aria-hidden="true"
-                            />
-                            <span>Terminals</span>
-                            <span className={styles.bucketCount}>
-                              {space.terminals.length}
-                            </span>
-                          </button>
-                          <Collapsible
-                            open={!isTerminalsCollapsed}
-                            className={styles.collapsible}
-                            innerClassName={styles.collapsibleInner}
-                          >
-                            <ul className={styles.agentList}>
-                              {space.terminals.map(renderTerminalRow)}
-                            </ul>
-                          </Collapsible>
-                        </div>
-                      ) : null}
-                    </Collapsible>
-                  </div>
-                )
-              })}
+              )}
+              <div className={styles.spaceList}>
+                {group.spaces.map((s) => renderSpace(s, group.machine))}
+              </div>
             </div>
           ))}
 
-          {model.other.length > 0 ? (
+          {model.other.length > 0 && (
             <div>
               <button
                 type="button"
                 className={styles.bucketBtn}
                 aria-expanded={!otherCollapsed}
-                onClick={() => toggleKey(OTHER_BUCKET_KEY, !hasCurrentInOther)}
+                onClick={() => setCollapsedKey(OTHER_KEY, !otherCollapsed)}
               >
-                <ChevronRight
-                  size={12}
-                  className={styles.chevron}
-                  data-open={!otherCollapsed}
-                  aria-hidden="true"
-                />
+                {chevronIcon(!otherCollapsed)}
                 <span>Other</span>
                 <span className={styles.bucketCount}>{model.other.length}</span>
               </button>
-              <Collapsible
-                open={!otherCollapsed}
-                className={styles.collapsible}
-                innerClassName={styles.collapsibleInner}
-              >
-                <ul className={styles.agentList}>
-                  {model.other.map((item, idx, list) =>
-                    item.kind === 'agent'
-                      ? renderAgentRow(item, idx, list)
-                      : renderTerminalRow(item),
-                  )}
+              <Collapsible open={!otherCollapsed} {...COLLAPSIBLE_PROPS}>
+                <ul className={styles.treeList}>
+                  {model.other.map(renderRow)}
                 </ul>
               </Collapsible>
             </div>
-          ) : null}
+          )}
         </>
       )}
 
-      {confirmKill ? (
+      <SidebarTerminalsPopover
+        space={openSpace}
+        current={current}
+        anchorEl={openPopover?.anchorEl ?? null}
+        onClose={closePopover}
+        onSelectTerminal={onSelectAgent}
+        onContextMenu={(item, trigger) =>
+          handleContextMenu(item, trigger, {
+            close: () => setOpenPopover(null),
+            fallback: openPopover?.invokerEl ?? null,
+          })
+        }
+      />
+
+      {confirmKill && (
         <ConfirmDialog
           title="Close agent"
-          description={
-            killChildCount > 0
-              ? `Close “${herdrDisplayTitle(confirmKill.terminal, snapshot)}” (${confirmKill.terminal.address})? This ends the process and ${killChildCount} dependent child ${killChildCount === 1 ? 'terminal' : 'terminals'}.`
-              : `Close “${herdrDisplayTitle(confirmKill.terminal, snapshot)}” (${confirmKill.terminal.address})? This ends the process and any dependent child terminals.`
-          }
+          description={`Close “${herdrDisplayTitle(confirmKill.terminal, snapshot)}” (${confirmKill.terminal.address})? This ends the process and ${killChildren > 0 ? `${killChildren} dependent child ${killChildren === 1 ? 'terminal' : 'terminals'}` : 'any dependent child terminals'}.`}
           trigger={confirmKill.trigger}
           onCancel={() => setConfirmKill(undefined)}
-          onConfirm={() => void handleConfirmKill()}
+          onConfirm={() => {
+            const addr = confirmKill.terminal.address
+            setConfirmKill(undefined)
+            void runAction(async () => getHerdrBridge()?.kill(addr))
+          }}
         />
-      ) : null}
+      )}
 
       <RenameAgentDialog
-        open={liveRenameTarget !== null}
-        terminal={liveRenameTarget}
-        initialTitle={
-          liveRenameTarget ? herdrDisplayTitle(liveRenameTarget, snapshot) : ''
-        }
-        onOpenChange={(open) => {
-          if (!open) setRenameTarget(null)
-        }}
+        open={liveRename !== null}
+        terminal={liveRename}
+        initialTitle={liveRename ? herdrDisplayTitle(liveRename, snapshot) : ''}
+        onOpenChange={(open) => !open && setRenameTarget(null)}
       />
     </section>
   )
 }
 
-export function SidebarHerdrFooter({
-  snapshot,
-  onOpenSettings,
-}: {
+export function SidebarHerdrFooter(props: {
   snapshot: HerdrSnapshot
   onOpenSettings: () => void
 }) {
-  if (snapshot.connection === 'disabled') return null
-  const connected = snapshot.connection === 'connected'
-  const { liveCount, hostCount } = herdrFooterSummary(snapshot)
-  const rightLabel = connected
-    ? `${hostCount} ${hostCount === 1 ? 'host' : 'hosts'} · ${liveCount}`
-    : 'offline'
+  if (props.snapshot.connection === 'disabled') return null
+  const connected = props.snapshot.connection === 'connected'
+  const { liveCount, hostCount } = herdrFooterSummary(props.snapshot)
   return (
     <button
       type="button"
       className={sidebarStyles.larkRow}
       data-connected={connected}
-      title={snapshot.error || 'Open Herdr settings'}
-      onClick={onOpenSettings}
+      title={props.snapshot.error || 'Open Herdr settings'}
+      onClick={props.onOpenSettings}
     >
       <span className={sidebarStyles.connectionDot} aria-hidden="true" />
       <span className={sidebarStyles.larkText}>Herdr</span>
-      <span className={sidebarStyles.larkGroups}>{rightLabel}</span>
+      <span className={sidebarStyles.larkGroups}>
+        {connected
+          ? `${hostCount} host${hostCount === 1 ? '' : 's'} · ${liveCount}`
+          : 'offline'}
+      </span>
     </button>
   )
 }
