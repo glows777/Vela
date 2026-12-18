@@ -90,18 +90,47 @@ export async function verifyTypography(
   assert.deepEqual(initial.families, ['Geist', 'Geist Mono'])
   assert.equal(initial.chrome.at(-1), '4px 12px')
   await verifyBundledFonts(page)
-  const fonts = await page.evaluate(() =>
-    performance
-      .getEntriesByType('resource')
-      .map((entry) => new URL(entry.name))
-      .filter(
-        (url) =>
-          url.pathname.includes('geist') &&
-          url.pathname.endsWith('.woff2') &&
-          url.origin === location.origin,
-      )
-      .map((url) => url.pathname),
-  )
+  const fonts = await page.evaluate(async () => {
+    const localFonts = new Set<string>()
+    for (const entry of performance.getEntriesByType('resource')) {
+      const url = new URL(entry.name)
+      if (
+        url.pathname.includes('geist') &&
+        url.pathname.endsWith('.woff2') &&
+        url.origin === location.origin
+      ) {
+        localFonts.add(url.pathname)
+      }
+    }
+    // Vite dev mode serves >250 unbundled ESM modules, which can saturate
+    // Chromium's default 250-entry ResourceTiming buffer before lazy font loads.
+    if (localFonts.size < 2) {
+      for (const sheet of document.styleSheets) {
+        let rules: CSSRuleList
+        try {
+          rules = sheet.cssRules
+        } catch {
+          continue
+        }
+        for (const rule of rules) {
+          if (!(rule instanceof CSSFontFaceRule)) continue
+          const src = rule.style.getPropertyValue('src')
+          for (const match of src.matchAll(/url\(["']?([^"')]+)["']?\)/g)) {
+            const url = new URL(match[1]!, sheet.href || location.href)
+            if (
+              url.pathname.includes('geist') &&
+              url.pathname.endsWith('.woff2') &&
+              url.origin === location.origin
+            ) {
+              const res = await fetch(url.href)
+              if (res.ok) localFonts.add(url.pathname)
+            }
+          }
+        }
+      }
+    }
+    return [...localFonts]
+  })
   console.log('Local fonts', fonts)
   assert.equal(new Set(fonts).size, 2)
   for (const [label, px] of [
