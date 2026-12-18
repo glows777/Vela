@@ -79,6 +79,8 @@ describe('HerdrContextRing, slash command helpers, and shortcut classifier', () 
     expect(formatContextTokens(850)).toBe('850')
     expect(formatContextTokens(4_200)).toBe('4.2k')
     expect(formatContextTokens(113_420)).toBe('113k')
+    expect(formatContextTokens(999_499)).toBe('999k')
+    expect(formatContextTokens(999_500)).toBe('1M')
     expect(formatContextTokens(1_250_000)).toBe('1.3M')
     expect(
       formatContextTooltip({
@@ -245,6 +247,108 @@ describe('HerdrContextRing, slash command helpers, and shortcut classifier', () 
       cwd: '/srv/app',
       spaceId: 'sp-remote',
     })
+
+    // With snapshot: remote terminal inside local docs[''] space MUST NOT leak local spaceId,
+    // while spaceless local background agent matched by cwd preserves realSpaceId.
+    const remoteInLocalDoc = makeTerminal('buildbox/t9', {
+      machine: 'buildbox',
+      cwd: '/srv/app',
+      labels: { 'vela.gui': '1' },
+    })
+    const spacelessBg = makeTerminal('t-bg', {
+      machine: null,
+      cwd: '/fixture/vela/packages/core',
+      labels: { 'vela.gui': '1' },
+    })
+    const remoteInRemoteDoc = makeTerminal('buildbox/t10', {
+      machine: 'buildbox',
+      cwd: '/srv/real',
+      labels: { 'vela.gui': '1' },
+    })
+    const prefillSnapshot: HerdrSnapshot = {
+      connection: 'connected',
+      socketPath: '/tmp/test.sock',
+      version: '0.1',
+      coreName: 'herdr',
+      features: [],
+      terminals: [remoteInLocalDoc, spacelessBg, remoteInRemoteDoc],
+      machines: [
+        {
+          name: 'buildbox',
+          target: 'buildbox',
+          id: 'm1',
+          host: 'buildbox',
+          version: '0.1',
+          state: 'connected',
+          session: null,
+          temporary: false,
+          via: false,
+          since_ms: null,
+          why: null,
+        },
+      ],
+      docs: {
+        '': {
+          machine: null,
+          version: 1,
+          spaces: [
+            {
+              id: 'sp-local-only',
+              name: 'Local Space',
+              folder: '/fixture/vela',
+              tabs: [
+                {
+                  id: 'tab-l',
+                  name: 'Tab',
+                  terminals: ['buildbox/t9'],
+                },
+              ],
+            },
+          ],
+        },
+        buildbox: {
+          machine: 'buildbox',
+          version: 1,
+          spaces: [
+            {
+              id: 'sp-remote-real',
+              name: 'Remote Space',
+              folder: '/srv/real',
+              tabs: [
+                {
+                  id: 'tab-r',
+                  name: 'Tab',
+                  terminals: ['buildbox/t10'],
+                },
+              ],
+            },
+          ],
+        },
+      },
+      templates: [],
+      herdrAppAvailable: true,
+      sessionTitles: {},
+    }
+    expect(
+      buildNewAgentPrefillForTerminal(remoteInLocalDoc, prefillSnapshot),
+    ).toEqual({
+      machine: 'buildbox',
+      cwd: '/srv/app',
+    })
+    expect(
+      buildNewAgentPrefillForTerminal(spacelessBg, prefillSnapshot),
+    ).toEqual({
+      machine: null,
+      cwd: '/fixture/vela/packages/core',
+      spaceId: 'sp-local-only',
+    })
+    expect(
+      buildNewAgentPrefillForTerminal(remoteInRemoteDoc, prefillSnapshot),
+    ).toEqual({
+      machine: 'buildbox',
+      cwd: '/srv/real',
+      spaceId: 'sp-remote-real',
+    })
   })
 
   test('new and touched files obey token rules and line ceilings', () => {
@@ -280,6 +384,8 @@ type CmdContextTestHarness = {
   applyCalls: HerdrModelChangeInput[]
   listCommandsCalls: string[]
   pushUsage(address: string, usage?: HerdrContextUsage): void
+  setFailNextSend(message: string | null): void
+  addLaunchedTerminalToSnapshot(address: string): void
 }
 
 declare global {
@@ -405,6 +511,11 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
       opensTerminal: true,
     },
     {
+      name: 'memory',
+      description: 'View or edit CLAUDE.md memory files',
+      source: 'builtin',
+    },
+    {
       name: 'ship-it',
       description: 'Verify checks and open PR',
       source: 'skill',
@@ -433,9 +544,13 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
       const sendCalls: Array<{ terminal: string; text: string }> = []
       const applyCalls: HerdrModelChangeInput[] = []
       const listCommandsCalls: string[] = []
+      const snapshotListeners = new Set<(snap: HerdrSnapshot) => void>()
       const transcriptListeners = new Set<
         (state: HerdrTranscriptState) => void
       >()
+      const liveSnapshot = structuredClone(snapshot)
+      const pendingRunTerminals = new Map<string, HerdrTerminal>()
+      let failNextSend: string | null = null
       const liveModel = structuredClone(modelState)
       const usageByAddress = new Map<string, HerdrContextUsage | undefined>([
         ['t-claude', { usedTokens: 113_420, maxTokens: 200_000, percent: 56 }],
@@ -444,7 +559,9 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
       ])
 
       const buildTranscript = (address: string): HerdrTranscriptState => {
-        const term = snapshot.terminals.find((t) => t.address === address)
+        const term =
+          liveSnapshot.terminals.find((t) => t.address === address) ??
+          pendingRunTerminals.get(address)
         const engine = (term?.engine ?? 'claude') as
           | 'claude'
           | 'pi'
@@ -491,27 +608,60 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
           const next = buildTranscript(address)
           for (const listener of transcriptListeners) listener(next)
         },
+        setFailNextSend(message) {
+          failNextSend = message
+        },
+        addLaunchedTerminalToSnapshot(address) {
+          const pending = pendingRunTerminals.get(address)
+          if (!pending) return
+          if (!liveSnapshot.terminals.some((t) => t.address === address)) {
+            liveSnapshot.terminals.push(pending)
+          }
+          const copy = structuredClone(liveSnapshot)
+          for (const listener of snapshotListeners) listener(copy)
+        },
       }
 
       const herdrBridge = {
-        getSnapshot: async () => structuredClone(snapshot),
-        onSnapshot: () => () => {},
+        getSnapshot: async () => structuredClone(liveSnapshot),
+        onSnapshot: (listener: (snap: HerdrSnapshot) => void) => {
+          snapshotListeners.add(listener)
+          return () => snapshotListeners.delete(listener)
+        },
         reconnect: async () => {},
-        run: async () => snapshot.terminals[0]!,
+        run: async (input: { cwd?: string; name?: string }) => {
+          const launched: HerdrTerminal = {
+            ...structuredClone(liveSnapshot.terminals[0]!),
+            address: 't-launched',
+            name: input.name ?? 't-launched',
+            title: input.name || 'Launched Claude',
+            cwd: input.cwd || '/fixture/vela-app',
+            identity: 'id-t-launched',
+          }
+          // Deliberately withhold from liveSnapshot.terminals until addLaunchedTerminalToSnapshot runs.
+          pendingRunTerminals.set('t-launched', launched)
+          return structuredClone(launched)
+        },
         get: async (addr: string) =>
-          snapshot.terminals.find((t) => t.address === addr)!,
+          (liveSnapshot.terminals.find((t) => t.address === addr) ??
+            pendingRunTerminals.get(addr))!,
         kill: async (addr: string) =>
-          snapshot.terminals.find((t) => t.address === addr)!,
+          liveSnapshot.terminals.find((t) => t.address === addr)!,
         rm: async () => {},
         label: async (addr: string) =>
-          snapshot.terminals.find((t) => t.address === addr)!,
+          liveSnapshot.terminals.find((t) => t.address === addr)!,
         rename: async (addr: string) =>
-          snapshot.terminals.find((t) => t.address === addr)!,
+          liveSnapshot.terminals.find((t) => t.address === addr)!,
         markSeen: async () => {},
         markUnread: async () => {},
         setPinned: async (addr: string) =>
-          snapshot.terminals.find((t) => t.address === addr)!,
+          liveSnapshot.terminals.find((t) => t.address === addr)!,
         send: async (terminal: string, text: string) => {
+          if (failNextSend) {
+            const msg = failNextSend
+            failNextSend = null
+            throw new Error(msg)
+          }
           sendCalls.push({ terminal, text })
           return { turn: 2, started: true, status: 'working' }
         },
@@ -537,9 +687,9 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
           throw new Error('no remote')
         },
         attach: async (opts: { terminal: string }) => ({
-          terminal: snapshot.terminals.find(
+          terminal: (liveSnapshot.terminals.find(
             (t) => t.address === opts.terminal,
-          )!,
+          ) ?? pendingRunTerminals.get(opts.terminal))!,
           automaticInput: true,
           resizeNotifications: true,
           write: () => {},
@@ -593,7 +743,12 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
         },
         listCommands: async (addr: string) => {
           listCommandsCalls.push(addr)
-          return addr === 't-claude' ? structuredClone(commands) : []
+          if (!liveSnapshot.terminals.some((t) => t.address === addr)) {
+            return []
+          }
+          return addr === 't-claude' || addr === 't-launched'
+            ? structuredClone(commands)
+            : []
         },
       }
 
@@ -719,24 +874,50 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
     expect(menuText).toContain('prompt')
     expect(menuText).toContain('terminal')
 
-    // Submitting /compact sends directly WITHOUT opening the Terminal drawer.
+    // Submitting /compact and /memory (non-TUI) send directly WITHOUT opening the Terminal drawer.
     await composer.fill('/compact')
     await composer.press('Enter')
     await page.waitForFunction(
       () => (window.__herdrCmdCtxTest?.sendCalls.length ?? 0) === 1,
     )
-    expect(await page.locator('[data-herdr-drawer="terminal"]').count()).toBe(0)
+    expect(
+      await page.getByRole('complementary', { name: 'Terminal' }).count(),
+    ).toBe(0)
 
-    // Submitting /login (opensTerminal: true) sends AND auto-opens the Terminal drawer cleanly.
-    await composer.fill('/login')
+    await composer.fill('/memory')
     await composer.press('Enter')
     await page.waitForFunction(
       () => (window.__herdrCmdCtxTest?.sendCalls.length ?? 0) === 2,
     )
     expect(
+      await page.getByRole('complementary', { name: 'Terminal' }).count(),
+    ).toBe(0)
+
+    // Failed send('/login') MUST NOT open the Terminal drawer and surfaces the error notice.
+    await page.evaluate(() =>
+      window.__herdrCmdCtxTest?.setFailNextSend('Terminal disconnected'),
+    )
+    await composer.fill('/login')
+    await composer.press('Enter')
+    await page
+      .getByRole('alert')
+      .filter({ hasText: 'Terminal disconnected' })
+      .waitFor()
+    expect(
+      await page.getByRole('complementary', { name: 'Terminal' }).count(),
+    ).toBe(0)
+
+    // Submitting /login (opensTerminal: true) sends AND auto-opens the Terminal drawer cleanly.
+    await composer.fill('/login')
+    await composer.press('Enter')
+    await page.waitForFunction(
+      () => (window.__herdrCmdCtxTest?.sendCalls.length ?? 0) === 3,
+    )
+    expect(
       await page.evaluate(() => window.__herdrCmdCtxTest?.sendCalls),
     ).toEqual([
       { terminal: 't-claude', text: '/compact' },
+      { terminal: 't-claude', text: '/memory' },
       { terminal: 't-claude', text: '/login' },
     ])
     await page
@@ -835,6 +1016,39 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
         ),
       ),
     ).toBe(false)
+
+    // 3b. Launch-before-snapshot regression: launching creates t-launched before snapshot includes it;
+    // listCommands must not cache [] and must refetch once snapshot adds t-launched.
+    await dialog.getByRole('button', { name: 'Launch agent' }).click()
+    const launchedComposer = page.locator(
+      'textarea[data-draft="herdr:t-launched"]',
+    )
+    await launchedComposer.waitFor({ timeout: 5_000 })
+    // Even before snapshot arrives, /login falls back to DEFAULT_TUI_OPENING_COMMANDS and auto-opens Terminal drawer.
+    await launchedComposer.fill('/login')
+    await launchedComposer.press('Enter')
+    await page
+      .getByRole('complementary', { name: 'Terminal' })
+      .waitFor({ timeout: 5_000 })
+    await page
+      .getByRole('button', { name: 'Close drawer', exact: true })
+      .click()
+
+    // Snapshot now delivers t-launched -> useHerdrCommands fetches real engine commands + skills!
+    await page.evaluate(() =>
+      window.__herdrCmdCtxTest?.addLaunchedTerminalToSnapshot('t-launched'),
+    )
+    await page.waitForFunction(() =>
+      Boolean(
+        window.__herdrCmdCtxTest?.listCommandsCalls.includes('t-launched'),
+      ),
+    )
+    await launchedComposer.fill('/')
+    const launchedMenu = page.getByRole('listbox', { name: 'Slash commands' })
+    await launchedMenu.waitFor()
+    const launchedMenuText = await launchedMenu.textContent()
+    expect(launchedMenuText).toContain('/compact')
+    expect(launchedMenuText).toContain('/ship-it')
     await page.keyboard.press('Escape')
 
     // 4. Unknown maxTokens renders compact `42k` without `%`; missing usage hides ring cleanly.

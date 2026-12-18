@@ -868,6 +868,59 @@ describe('contextUsage extraction and preservation', () => {
       maxTokens: 1_000_000,
       percent: 25,
     })
+
+    // Session switched to opus[1m] keeps 1M window even when API rows emit base model id,
+    // and > 200k usage promotes to 1M even without an explicit [1m] tag.
+    const stickyOneM = parseClaudeTranscript(
+      jsonl([
+        {
+          type: 'user',
+          isMeta: true,
+          message: {
+            role: 'user',
+            content:
+              '<local-command-stdout>Set model to opus[1m]</local-command-stdout>',
+          },
+        },
+        {
+          type: 'assistant',
+          message: {
+            id: 'msg-sticky',
+            role: 'assistant',
+            model: 'claude-opus-4-6',
+            usage: { input_tokens: 150_000 },
+            content: [{ type: 'text', text: 'Sticky 1m' }],
+          },
+        },
+      ]),
+      'c-1m-sticky',
+    )
+    expect(stickyOneM.contextUsage).toEqual({
+      usedTokens: 150_000,
+      maxTokens: 1_000_000,
+      percent: 15,
+    })
+
+    const inferredOneM = parseClaudeTranscript(
+      jsonl([
+        {
+          type: 'assistant',
+          message: {
+            id: 'msg-over-200k',
+            role: 'assistant',
+            model: 'claude-opus-4-6',
+            usage: { input_tokens: 250_000 },
+            content: [{ type: 'text', text: 'Over 200k' }],
+          },
+        },
+      ]),
+      'c-1m-over',
+    )
+    expect(inferredOneM.contextUsage).toEqual({
+      usedTokens: 250_000,
+      maxTokens: 1_000_000,
+      percent: 25,
+    })
   })
 
   test('extracts Codex context usage from token_count / turn_context and applies model fallbacks', () => {
@@ -1010,6 +1063,32 @@ describe('contextUsage extraction and preservation', () => {
       usedTokens: 200_000,
       maxTokens: 1_000_000,
       percent: 20,
+    })
+
+    // cached_input_tokens is a subset of prompt_tokens (not additive), and inherits running session model.
+    const agySubsetAndInherited = parseAgyTranscript(
+      jsonl([
+        {
+          type: 'PLANNER_RESPONSE',
+          step_index: 1,
+          status: 'DONE',
+          model: 'gemini-4-pro',
+          content: 'Step 1 sets model',
+        },
+        {
+          type: 'PLANNER_RESPONSE',
+          step_index: 2,
+          status: 'DONE',
+          usage: { prompt_tokens: 120_000, cached_input_tokens: 80_000 },
+          content: 'Step 2 inherits model',
+        },
+      ]),
+      'agy-subset',
+    )
+    expect(agySubsetAndInherited.contextUsage).toEqual({
+      usedTokens: 120_000,
+      maxTokens: 1_000_000,
+      percent: 12,
     })
   })
 

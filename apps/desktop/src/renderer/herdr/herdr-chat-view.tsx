@@ -166,7 +166,12 @@ export function HerdrChatView({
   const isGuiChat = Boolean(tier1Content || effectiveTranscript)
   const supportsSideChat = isGuiChat && isSideChatSupportedTerminal(terminal)
   const sideChat = useHerdrSideChat(terminal.address)
-  const commands = useHerdrCommands(terminal, isGuiChat, supportsSideChat)
+  const commands = useHerdrCommands(
+    terminal,
+    isGuiChat,
+    supportsSideChat,
+    snapshot,
+  )
   const awaitingTranscript =
     tier1Content === undefined &&
     isBindable &&

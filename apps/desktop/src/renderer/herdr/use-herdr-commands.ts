@@ -4,7 +4,11 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { HerdrSlashCommand, HerdrTerminal } from '../../shared/herdr.ts'
+import type {
+  HerdrSlashCommand,
+  HerdrSnapshot,
+  HerdrTerminal,
+} from '../../shared/herdr.ts'
 import type { SlashCommandItem } from '../components/slash-commands.ts'
 import { HERDR_SIDE_CHAT_SLASH_COMMANDS } from './herdr-side-chat.tsx'
 import { getHerdrBridge } from './herdr-store.ts'
@@ -99,9 +103,13 @@ export function useHerdrCommands(
   terminal: HerdrTerminal,
   enabled: boolean,
   supportsSideChat: boolean,
+  snapshot?: HerdrSnapshot,
 ) {
   const engine = detectHerdrTerminalEngine(terminal) ?? ''
   const cwd = (terminal.foreground?.cwd || terminal.cwd).trim()
+  const inSnapshot =
+    !snapshot ||
+    snapshot.terminals.some((item) => item.address === terminal.address)
   const scopeKey = `${terminal.address}\0${engine}\0${cwd}`
 
   const [trackedScope, setTrackedScope] = useState(scopeKey)
@@ -133,6 +141,11 @@ export function useHerdrCommands(
       setLoaded(true)
       return
     }
+    if (!inSnapshot) {
+      setCommands([])
+      setLoaded(false)
+      return
+    }
     const bridge = getHerdrBridge()
     if (typeof bridge?.listCommands !== 'function') {
       setCommands([])
@@ -145,6 +158,11 @@ export function useHerdrCommands(
       .then((list) => {
         if (seq !== seqRef.current) return
         const safe = Array.isArray(list) ? list : []
+        if (safe.length === 0) {
+          setCommands([])
+          setLoaded(false)
+          return
+        }
         writeCached(scopeKey, safe)
         setCommands(safe)
         setLoaded(true)
@@ -154,7 +172,7 @@ export function useHerdrCommands(
         setCommands([])
         setLoaded(false)
       })
-  }, [enabled, scopeKey, terminal.address])
+  }, [enabled, inSnapshot, scopeKey, terminal.address])
 
   const items = useMemo(() => {
     const merged = toHerdrSlashMenuItems(commands, supportsSideChat)

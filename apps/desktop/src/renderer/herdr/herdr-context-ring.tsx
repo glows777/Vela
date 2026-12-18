@@ -15,7 +15,7 @@ const HIGH_USAGE_PERCENT = 80
 /** Formats token counts concisely (`850`, `4.2k`, `113k`, `1.2M`). */
 export function formatContextTokens(tokens: number): string {
   if (!Number.isFinite(tokens) || tokens <= 0) return '0'
-  if (tokens >= 1_000_000) {
+  if (tokens >= 999_500) {
     return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`
   }
   if (tokens >= 10_000) {

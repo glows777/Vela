@@ -184,6 +184,7 @@ export function parseClaudeTranscript(
   let effort: string | undefined
   let permissionMode: string | undefined
   let contextUsage: HerdrContextUsage | undefined
+  let sessionOneMillion = false
 
   const getOrCreateAssistant = (
     apiId: string | null,
@@ -250,6 +251,7 @@ export function parseClaudeTranscript(
           : undefined
       if (rowModel) {
         model = rowModel
+        if (isOneMillionModel(rowModel)) sessionOneMillion = true
       }
       const usage = asRecord(msg.usage)
       if (usage) {
@@ -262,9 +264,11 @@ export function parseClaudeTranscript(
         if (used > 0) {
           const explicitMax = readPositiveNumber(usage.context_window)
           const activeModel = rowModel ?? model
-          const maxTokens =
-            explicitMax ??
-            (isOneMillionModel(activeModel) ? 1_000_000 : 200_000)
+          const is1m =
+            sessionOneMillion ||
+            isOneMillionModel(activeModel) ||
+            used > 200_000
+          const maxTokens = explicitMax ?? (is1m ? 1_000_000 : 200_000)
           contextUsage = buildContextUsage(used, maxTokens)
         }
       }
@@ -329,7 +333,10 @@ export function parseClaudeTranscript(
 
     if (entry.type === 'user') {
       const cmdMeta = parseClaudeLocalStdout(msg.content)
-      if (cmdMeta.model) model = cmdMeta.model
+      if (cmdMeta.model) {
+        model = cmdMeta.model
+        sessionOneMillion = isOneMillionModel(cmdMeta.model)
+      }
       if (cmdMeta.effort) effort = cmdMeta.effort
       if (entry.raw.isMeta === true) continue
       const content = msg.content

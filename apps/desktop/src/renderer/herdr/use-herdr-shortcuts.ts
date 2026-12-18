@@ -9,12 +9,12 @@
 
 import { type RefObject, useEffect, useRef } from 'react'
 import {
-  findHerdrDocEntry,
   HERDR_SPACE_LABEL,
   type HerdrSnapshot,
   type HerdrTerminal,
 } from '../../shared/herdr.ts'
 import type { HerdrModelControlHandle } from './herdr-model-picker.tsx'
+import { buildHerdrSidebarModel } from './herdr-sidebar-model.ts'
 import type { NewAgentPrefill } from './new-agent-dialog.tsx'
 
 export type HerdrShortcutAction =
@@ -86,23 +86,42 @@ export function matchHerdrShortcut(
   }
 }
 
+function sanitizeSpaceLabel(terminal: HerdrTerminal): string | undefined {
+  const raw = terminal.labels[HERDR_SPACE_LABEL]?.trim() ?? ''
+  return raw && !raw.startsWith('folder:') ? raw : undefined
+}
+
 /** Builds a `NewAgentDialog` prefill matching the active terminal's location and space. */
 export function buildNewAgentPrefillForTerminal(
   terminal: HerdrTerminal,
   snapshot?: HerdrSnapshot,
 ): NewAgentPrefill {
   const cwd = (terminal.foreground?.cwd || terminal.cwd).trim()
-  const docEntry = findHerdrDocEntry(
-    terminal.address,
-    terminal.machine,
-    snapshot?.docs,
-  )
-  const rawSpaceId =
-    docEntry?.space.id?.trim() ||
-    terminal.labels[HERDR_SPACE_LABEL]?.trim() ||
-    ''
-  const spaceId =
-    rawSpaceId && !rawSpaceId.startsWith('folder:') ? rawSpaceId : undefined
+  let spaceId: string | undefined
+  if (snapshot) {
+    const sidebarModel = buildHerdrSidebarModel(snapshot)
+    const machineGroup = sidebarModel.machines.find(
+      (group) => group.machine === terminal.machine,
+    )
+    const matchedSpace = machineGroup?.spaces.find(
+      (space) =>
+        space.items.some(
+          (item) => item.terminal.address === terminal.address,
+        ) ||
+        space.terminals.some(
+          (item) => item.terminal.address === terminal.address,
+        ),
+    )
+    if (matchedSpace) {
+      spaceId = matchedSpace.realSpaceId
+    } else if (
+      !snapshot.terminals.some((item) => item.address === terminal.address)
+    ) {
+      spaceId = sanitizeSpaceLabel(terminal)
+    }
+  } else {
+    spaceId = sanitizeSpaceLabel(terminal)
+  }
   return {
     machine: terminal.machine,
     ...(cwd ? { cwd } : {}),

@@ -11,6 +11,7 @@ import {
   type HerdrSlashCommand,
   type HerdrTerminal,
   normalizeHerdrEngine,
+  terminalMachineOf,
 } from '../../shared/herdr.ts'
 import type { HerdrClient } from './client.ts'
 import {
@@ -340,7 +341,14 @@ function readContainedRegularFile(
   } catch {
     return null
   }
-  if (!stat || stat.isSymbolicLink() || !stat.isFile()) return null
+  if (
+    !stat ||
+    stat.isSymbolicLink() ||
+    !stat.isFile() ||
+    stat.size > MAX_COMMAND_FILE_BYTES
+  ) {
+    return null
+  }
   let realFile: string
   try {
     realFile = realpathSync(filePath)
@@ -595,7 +603,10 @@ export class HerdrSlashCommandService implements HerdrSlashCommandServiceLike {
   listForTerminal(terminal: HerdrTerminal): HerdrSlashCommand[] {
     const engine = resolveHerdrSlashEngine(terminal)
     if (!isSupportedCommandEngine(engine)) return []
-    if (terminal.machine !== null) {
+    if (
+      terminal.machine !== null ||
+      terminalMachineOf(terminal.address) !== null
+    ) {
       return getBuiltinHerdrCommands(engine)
     }
     const cwd = (terminal.foreground?.cwd || terminal.cwd).trim()

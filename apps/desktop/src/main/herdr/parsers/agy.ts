@@ -34,7 +34,7 @@ type ParsedAgyStep = {
   toolCalls: unknown[]
   toolCallId: string | null
   truncatedContent: boolean
-  contextUsage?: HerdrContextUsage
+  rawUsage?: Record<string, unknown>
 }
 
 type PendingGeneric = {
@@ -91,26 +91,33 @@ function hasTruncatedContent(entry: Record<string, unknown>): boolean {
   )
 }
 
-function extractAgyUsage(
+function readAgyUsageRecord(
   raw: Record<string, unknown>,
-  model: string | null,
-): HerdrContextUsage | undefined {
+): Record<string, unknown> | undefined {
   const meta = asRecord(raw.metadata)
-  const usage =
+  return (
     asRecord(raw.usage) ??
     asRecord(raw.token_usage) ??
     asRecord(meta?.usage) ??
-    asRecord(meta?.token_usage)
-  if (!usage) return undefined
+    asRecord(meta?.token_usage) ??
+    undefined
+  )
+}
+
+function buildAgyUsage(
+  usage: Record<string, unknown>,
+  model?: string,
+): HerdrContextUsage | undefined {
   const input =
     readNonNegativeNumber(usage.input_tokens) ??
     readNonNegativeNumber(usage.prompt_tokens) ??
     readNonNegativeNumber(usage.inputTokens) ??
     readNonNegativeNumber(usage.promptTokens) ??
     0
+  // Only add Anthropic-style additive cache fields; OpenAI/Gemini `cached_input_tokens`
+  // is already a subset of `input_tokens`/`prompt_tokens`.
   const cacheRead =
     readNonNegativeNumber(usage.cache_read_input_tokens) ??
-    readNonNegativeNumber(usage.cached_input_tokens) ??
     readNonNegativeNumber(usage.cacheRead) ??
     0
   const cacheWrite =
@@ -129,7 +136,7 @@ function extractAgyUsage(
     readPositiveNumber(usage.context_window) ??
     readPositiveNumber(usage.contextWindow) ??
     readPositiveNumber(usage.max_tokens) ??
-    inferKnownContextWindow(model ?? undefined)
+    inferKnownContextWindow(model)
   return buildContextUsage(used, maxTokens)
 }
 
@@ -172,7 +179,7 @@ export function parseAgyTranscript(
       typeof raw.model === 'string' && raw.model.trim()
         ? raw.model.trim()
         : null
-    const stepUsage = extractAgyUsage(raw, stepModel)
+    const rawUsage = readAgyUsageRecord(raw)
     const step: ParsedAgyStep = {
       lineNumber: line.lineNumber,
       stepIndex,
@@ -187,7 +194,7 @@ export function parseAgyTranscript(
           ? raw.tool_call_id
           : null,
       truncatedContent,
-      ...(stepUsage ? { contextUsage: stepUsage } : {}),
+      ...(rawUsage ? { rawUsage } : {}),
     }
 
     if (stepIndex !== null) {
@@ -264,7 +271,11 @@ export function parseAgyTranscript(
   }
 
   for (const step of steps) {
-    if (step.contextUsage) contextUsage = step.contextUsage
+    if (step.model) model = step.model
+    if (step.rawUsage) {
+      const nextUsage = buildAgyUsage(step.rawUsage, step.model ?? model)
+      if (nextUsage) contextUsage = nextUsage
+    }
     if (step.truncatedContent) {
       truncatedContentLines.push(step.lineNumber)
     }
