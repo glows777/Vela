@@ -1,6 +1,6 @@
 # Run Vela Desktop
 
-Electron desktop app hosting the Vela UI over the single-writer daemon (`connectRuntime()` + `daemon.mjs`).
+Electron desktop app hosting **Projects (Local + Lark)** over the single-writer `vela daemon` (`connectRuntime()` + `daemon.mjs`) and the multi-machine **Herdr client** over `herdr-core`'s framed OpenRPC socket. See the [Vela Desktop user guide](../../docs/desktop.md) for the full feature overview.
 
 Released macOS and Linux apps include the [terminal CLI](../../docs/cli.md#run-the-cli-from-desktop). Choose **Settings → General → Command line** to install or remove its optional launcher.
 
@@ -21,35 +21,20 @@ Development, `bun run desktop:preview` and double-clicking a locally packaged ap
 
 For a focused macOS isolation check, build the local package and run `bun apps/desktop/scripts/verify-isolation.ts apps/desktop/out/Vela-darwin-arm64/Vela.app /path/to/unpacked/npm/package`. Use a trusted unpacked 0.12.x Vela release. The script copies its code into a temporary fixture, uses the checkout's dependencies and runs a faux background job alongside Dev and two Test apps. It also checks linked worktrees, rebuilds, reconnect and schema upgrades. Verification passes `VELA_TEST_ROOT` to its child processes with a disposable HOME and `VELA_DIR` inside the root. Keep that variable local to the test process.
 
-### Reading conversations
+### Reading conversations and appearance
 
-Choose **Settings → General → Appearance → Chat text size** to resize messages, tables and the composer. Small, Default, Large and XL use 13, 14, 15 and 16 pixels respectively. Code blocks stay one pixel smaller and table headers two pixels smaller. Desktop remembers your choice in `desktop-preferences.json` and keeps the surrounding controls at their usual size.
+Choose **Appearance** in the sidebar footer or **Settings → General → Appearance** to switch between **System**, **Light**, **Dark**, and **High contrast** modes, five Light/Dark palettes (**Vela**, **Mono**, **Linen**, **Pacific**, **Dusk**), custom **OKLCH** accent colors (with WCAG AA contrast enforcement), and **Chat text size**. Small, Default, Large, and XL use 12, 14, 16, and 18 pixels respectively, scaling chat prose, thinking blocks, tool outputs, `<hc>` sub-agent cards, and embedded `@xterm/xterm` terminals together. Window zoom (`⌘=` / `⌘-` / `⌘0`) persists across restarts in `desktop-preferences.json`.
 
 Desktop ships [Geist](https://www.npmjs.com/package/@fontsource-variable/geist/v/5.3.1) and [Geist Mono](https://www.npmjs.com/package/@fontsource-variable/geist-mono/v/5.3.1) under the [SIL Open Font License](src/assets/fonts/Geist-LICENSE.txt). Both files are the unmodified `files/*-latin-wght-normal.woff2` subsets. Chinese and Japanese text uses local system fonts.
 
-### Workspace history
+### Projects and Herdr agents
 
-Add a folder under **Sessions** to see its independent CLI and Desktop conversations. Project threads stay separate. The sidebar shows five recent sessions. **Show more** adds five at a time up to 20. Click the workspace count or **View all** to open history, search titles and messages, and filter by Desktop or CLI. Arrow keys select a result and Enter opens it. Use the row menu to rename or delete a session.
+Vela Desktop organizes the sidebar around **Projects** (Local Workspace projects and Lark group projects over `vela daemon`) and **Agents** (multi-machine local and remote SSH coding agents over `herdr-core`).
 
-To remove a local project, right-click its sidebar row or open **Project Settings** and choose **Remove project**. Confirming deletes the project's Vela chat history and leaves its folder and files on disk.
-
-Switch to **Calendar** to browse by local message date. A conversation appears on every day it was active and counts once in each selected range. One dot means 1–3 conversations, two mean 4–9 and three mean 10 or more. Hover for the exact count. Filters update the dots. Opening a result shows the matching exchange. Select its sidebar row to return to the full conversation.
-
-A first message gives a new session its initial title. A configured native Vela model can refine it once in the background. Existing unnamed conversations show their first user message without rewriting history. Unused blank sessions stay hidden until selected or drafted. Editing the first message keeps the original branch reachable. Deleting a session with draft text, attachments, a pending edit or saved history requires confirmation.
-
-Press **Cmd+K** on macOS or **Ctrl+K** on Linux and Windows and type part of a message. The Messages group searches visible conversation text across Vela, Claude Code, Codex and pi. Choose **Current project** to restrict the results. Selecting a hit opens its session at the highlighted message. A resolved thread stays archived while you read, including after refresh. Sending a new message resumes the conversation.
-
-If you have an installed agent and no Vela model, choose **Continue with installed agent** on the setup screen. In Quick chat, open **Engine and model**, choose your agent and click **Apply** before sending. The agent uses its own sign-in. This leaves your defaults unchanged. You can set up Vela later in **Settings → Models**.
-
-In a local workspace, open **Engine and model** to choose Vela or an installed Claude Code, Codex or pi. The engine switcher stays hidden when only Vela is available. Use **Workspace Settings** to save a workspace default or **Project Settings** to set Main Session and Worker Threads defaults. Reopen the picker after changing a CLI installation. If a probe fails, fix the [local agent](../../docs/settings.md#local-agents) and choose **Retry**. A missing selection stays visible until you change it.
-
-To adjust thinking effort, drag the level next to the model name left or right. Click it or run `/thinking` to see the available levels. Click a label, drag the slider, or use the arrow keys and press Enter. Escape discards a preview. To change the model and level together, open the model picker and apply both choices.
-
-While Codex or Claude Code is working, **Waiting for response…** means no activity has arrived yet. **Thinking…** appears when the agent reports reasoning. Expand it to read a summary when the agent provides one.
-
-If the agent accepts a follow-up while it is working, Desktop shows the answers together in order. Each part keeps its own **Fork** action when the agent supports that fork point. A queued message starts a separate turn.
-
-A conversation follows new messages and streamed replies while you are near the bottom. Scroll up to read earlier messages in place. **Jump to bottom** moves immediately to the newest message and resumes following the reply.
+- **Projects:** To remove a local project, right-click its sidebar row or open **Project Settings** and choose **Remove project**. Confirming deletes the project's Vela chat history and leaves its folder and files on disk. Use **Project Settings** to set Main Session and Worker Threads defaults (`vela`, `claude-code`, `codex`, or `pi`). Reopen the engine picker after changing a CLI installation; if a probe fails, fix the [local agent](../../docs/settings.md#local-agents) and choose **Retry**.
+- **Search (`⌘K` / `Ctrl+K`):** Press **Cmd+K** on macOS or **Ctrl+K** on Linux and Windows to jump across Projects, Herdr Agents, and persisted messages (FTS5 search across Vela, Claude Code, Codex, and pi in Projects). Choose **Current project** to restrict message results. Selecting a hit opens its session at the highlighted message.
+- **Herdr client:** Connects to `herdr-core` via standard socket discovery with async login-shell fallback (override or disable with `VELA_HERDR_SOCKET=off` in tests and packaging). Supports structured GUI chat for Claude Code, Codex, `pi`, Antigravity (`agy`), and local/remote Vela CLI, real-time streaming across all five engines, native Model/Effort/Mode switching, `/btw` Side Chat across all five engines, Context Usage Ring, `/` commands & Skills, sidebar sorting (`By space` / `By status` / `By name`), Space context menus, remote machine management & turn-completion notifications with muting in **Settings → Herdr**, `⌘F` in-chat find, `⌥⌘]` jump-to-attention, multi-pane `[ 1 | 2 ]` switching, resizable `⌘J` Space **Terminals** drawer, local/remote **Changes** diffs, and read-only finished-terminal inspection/removal.
+- **Thinking effort and live streaming:** In Projects, drag or click the effort slider next to the model name (or run `/thinking`) to adjust thinking effort; while Codex or Claude Code is working, **Waiting for response…** and **Thinking…** reflect live status, and accepted follow-ups keep their own **Fork** points. A conversation follows new messages and streamed replies while you are near the bottom; scroll up to read in place and click **Jump to bottom** to resume following.
 
 Run `VELA_DESKTOP_VERIFY_MESSAGE_SEARCH=1 bun run desktop:verify` for the focused Electron search journey or `VELA_DESKTOP_VERIFY_BRANCHING=1 bun run desktop:verify` for the branching and worktree journey. The default development verification runs both.
 

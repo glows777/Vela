@@ -1,16 +1,39 @@
 # Vela
 
-Website: [velab.si](https://velab.si) · Package: [@glows777/vela](https://www.npmjs.com/package/@glows777/vela)
+Website: [velab.si](https://velab.si) · Package: [@glows777/vela](https://www.npmjs.com/package/@glows777/vela) · Desktop: [GitHub Releases](https://github.com/glows777/Vela/releases)
 
-Vela is a self-hosted AI coworker for your team's group chats. You run it on your own machine with the model you choose; Lark ships built in. It is built on a terminal agent and TypeScript SDK.
+Vela is a self-hosted AI coworker and multi-agent workbench. Run **Projects** for your team's Lark group chats or local repositories over a durable daemon, steer local and remote coding agents across machines through Vela Desktop's **Herdr client**, or use the **terminal CLI** and **TypeScript SDK** directly.
 
-Add Vela to a group chat and it works like a teammate: it answers short questions in the group, opens a topic for each larger task, keeps the topic's progress card up to date, remembers what the group told it and can wake itself on a schedule. Chat platforms plug in through a standard [channel](docs/channels-reference.md) interface; Lark (Feishu) ships built in. Configure your model and channels on a machine you trust and enable the chats you want it in.
+The CLI and SDK follow [pi](https://github.com/earendil-works/pi): the same agent loop with no turn limit, and pi's CLI modes and keybindings. On top of that foundation, Vela adds a resident single-writer SQLite WAL daemon (`vela daemon`), Local and Lark **Projects** with managed Git worktrees and multi-engine drivers (`vela`, `claude-code`, `codex`, `pi`), a native Electron **Desktop** app (`desktop-v…` releases) with a multi-machine **Herdr client**, a standard [`ChannelAdapter`](docs/channels-reference.md) interface with Lark built in, TypeScript [extensions](docs/extensions.md), [MCP servers](docs/mcp.md), scoped memory, routines, and optional [Docker execution environments](docs/docker.md).
 
-Underneath is a general agent you can also use on its own. Give it a task and a working folder, and it reads files, runs commands, edits code and fetches web pages until the task is done. Use it in your terminal, script it with JSON mode, connect over the local daemon socket with `connectRuntime()`, or embed it as an SDK that runs many sessions in one process. Extend it with plain TypeScript [extensions](docs/extensions.md) that add tools, slash commands and model providers, plug in chat platforms through [`ChannelAdapter`](docs/channels-reference.md), or connect [MCP servers](docs/mcp.md).
+## Projects (Local + Lark)
 
-The CLI and SDK follow [pi](https://github.com/earendil-works/pi): the same agent loop with no turn limit, and pi's CLI modes and keybindings. Vela adds concurrent sessions, a resident single-writer daemon (`vela daemon`), first-class managed Git worktrees, pluggable external agent drivers (`claude-code`, `codex`, `pi`) alongside the built-in `vela` driver, a native Desktop workbench (`desktop-v…` releases on [GitHub Releases](https://github.com/glows777/Vela/releases)), a standard channel interface with enabled-chat lists, per-chat and per-session `tools`, and built-in memory, web, MCP and background task support.
+Organize ongoing work in **Local Workspace projects** (pointing at a folder or repository on your machine) or **Lark group projects** (connected over Lark's outbound WebSocket long connection — no public URL required):
+
+- **Coordinator Main Session + Threads drawer:** Each project has one persistent Main coordinator session (its Hub) plus a Threads drawer for spawned worker threads and Lark topics. In Lark, quick questions are answered in the group while larger jobs open a topic with a live progress card, Steer/Stop controls, group notes, and scheduled wake-ups.
+- **Multi-engine support:** Run the built-in `vela` engine or your installed `claude-code`, `codex`, or `pi` CLI as a project's Main Session or Worker Thread engine.
+- **Managed Git worktrees & Changes diff:** Worker threads and topics in Git repositories run in isolated managed worktrees with in-app **Changes** and **Branch changes** diff review.
+- **Decision cards & durable runtime:** Pending tool approvals, choices, and `wait_for_input` questions surface inline and in the unified **Home → Needs you** inbox. Sessions, branches, FTS5 full-text search, memory (with Dream consolidation), routines, and usage all persist in SQLite WAL (`~/.vela/vela.db`) under `vela daemon`.
+
+## Vela Desktop & Herdr client
+
+[Vela Desktop](docs/desktop.md) (`desktop-v…` macOS Apple Silicon `.dmg` and Linux x64 `.tar.gz` bundles on [GitHub Releases](https://github.com/glows777/Vela/releases), with signed Ed25519 updates and the bundled `vela` CLI) pairs **Projects** with a full **Herdr client** over `herdr-core`:
+
+- **Multi-machine GUI for coding agents:** Connect to `herdr-core` on your local machine and remote SSH hosts to view and steer **Claude Code**, **Codex**, **`pi`**, **Antigravity (`agy`)**, and local or remote **Vela CLI** sessions in one Paper & Ink interface. Sort **Agents** by space, status, or name, manage remote SSH/`--via` machines and notifications (including turn-completion alerts and per-agent/space muting) in **Settings → Herdr**, use Space context menus, and jump straight to `Herdr.app` with **Open in Herdr ↗**.
+- **Real-time live streaming across all five engines:** Persistent observe-only PTY streaming (`@xterm/headless`) for `claude`, `codex`, `pi`, and `agy` (including live thinking and prose for `pi` and `agy`) plus direct `vela daemon` delta streaming for local `vela` CLI sessions, velocity-paced at 60fps with unified collapsible `Thought + Commands` blocks, automatic upward-scroll history pagination, and in-chat search (`⌘F` / `Ctrl+F`).
+- **Native controls, `/btw` Side Chat, and `/` Skills:** Switch Model, Reasoning Effort / Thinking, and Mode from the composer toolbar (`claude`, `agy`, and `pi` live Model/Effort/Mode; `vela` live Model/Thinking; `codex` live `Default ↔ Plan` Mode with terminal-guided Model/Effort), ask read-only `/btw` & `/side` parallel side questions across all five engines, monitor the circular **Context Usage Ring**, and invoke per-engine `/` commands and Skills (with auto-opening Terminal drawer for TUI-only commands).
+- **Multi-pane, `⌘J` Space Terminals, `Changes` diff, and finished sessions:** Switch split panes in the active tab (`[ 1 | 2 ]`), toggle the resizable `@xterm/xterm` Space **Terminals** drawer (`⌘J` / `Ctrl+J`, with multi-terminal tabs and `+` new shell), review local or remote **Changes** Git diffs, respond to truth-driven `blocked` approval cards (or jump straight to the next agent needing input with `⌥⌘]`), and inspect, relaunch, or remove finished sessions cleanly.
+- **Paper & Ink themes:** Switch among five Light/Dark palettes (**Vela**, **Mono**, **Linen**, **Pacific**, **Dusk**), customize an **OKLCH accent color** with WCAG AA contrast enforcement, and scale chat/terminal text (`12px`–`18px`) and persisted window zoom.
+
+See the [Vela Desktop guide](docs/desktop.md) for setup, socket discovery, shortcuts, and security boundaries.
 
 ## Getting started
+
+### Desktop app
+
+Download the latest `desktop-v…` release for macOS (Apple Silicon) or Linux (x64) from [GitHub Releases](https://github.com/glows777/Vela/releases). On Apple Silicon, follow [Personal Mac installation](docs/upgrading.md#personal-mac-installation) first. The Desktop app includes the `vela` CLI (installable from **Settings → General → Command line**).
+
+### CLI & daemon
 
 Vela needs Node.js 22.18 or newer, or Bun 1.4 or newer.
 
@@ -81,20 +104,21 @@ The SDK reads no environment variables by default (`hostEnv` defaults to `{}`). 
 
 ## Use it from the terminal
 
-Vela is also an agent in the folder you start it in: ask for a task and it reads files, runs commands and edits code until it is done, showing each tool call. Run it non-interactively with `-p`, or pipe input in:
+Vela is also an agent in the folder you start it in: ask for a task and it reads files, runs commands and edits code until it is done, showing each tool call. Run it non-interactively with `-p`, pipe input in, or manage standalone sessions via `vela sessions`:
 
 ```bash
 vela -p "List the TODOs in src/"
 git diff | vela -p "Review this change"
+vela sessions list --json
 ```
 
-See [CLI](docs/cli.md) for flags, run modes and keys.
+See [CLI](docs/cli.md) for flags, run modes, `vela sessions`, and keys.
 
 ## Documentation
 
 - [Quickstart](docs/quickstart.md)
-- Using the CLI: [CLI](docs/cli.md), [settings](docs/settings.md) (including managed worktrees & external drivers), [models](docs/models.md), [tools](docs/tools.md), [sessions](docs/sessions.md)
-- Running Vela Desktop: `desktop-v…` macOS `.dmg` & Linux `.tar.gz` bundles on [GitHub Releases](https://github.com/glows777/Vela/releases)
+- [Vela Desktop & Herdr client](docs/desktop.md): Projects (Local + Lark), multi-machine Herdr client, live streaming, Model/Effort/Mode controls, `/btw` Side Chat, `⌘J` Terminals, themes, and shortcuts
+- Using the CLI: [CLI](docs/cli.md), [settings](docs/settings.md) (including managed worktrees & external drivers), [models](docs/models.md), [tools](docs/tools.md), [sessions](docs/sessions.md), [upgrading](docs/upgrading.md)
 - Automating: [JSON mode](docs/json.md), [SDK](docs/sdk.md) (`connectRuntime()`, `createRuntime()`)
 - Serving chats & background service: [channels](docs/channels.md), [Docker execution environment](docs/docker.md), [deploy `vela daemon`](docs/deploy.md) under a dedicated user with systemd
 - Building on Vela: [SDK](docs/sdk.md), [extensions](docs/extensions.md), [built-in extensions](docs/built-in-extensions.md), [MCP servers](docs/mcp.md), [channel reference](docs/channels-reference.md), [testing](docs/testing.md), [session format](docs/session-format.md)
