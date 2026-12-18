@@ -19,10 +19,9 @@ import {
 import {
   createStyledScreenReader,
   isolatePiAttachScreen,
-  type StyledScreenReader,
 } from './live-preview-pi-reader.ts'
 
-export { createStyledScreenReader, type StyledScreenReader }
+export { createStyledScreenReader }
 
 const ANSI_RE =
   // biome-ignore lint/suspicious/noControlCharactersInRegex: strip ECMA-48 CSI/OSC/charset sequences and CAN control

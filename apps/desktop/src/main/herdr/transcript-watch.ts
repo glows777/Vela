@@ -8,6 +8,7 @@ import type { Message } from '../../shared/bridge.ts'
 import {
   HERDR_GUI_LAUNCH_LABEL,
   type HerdrContextUsage,
+  type HerdrSnapshot,
   type HerdrTerminal,
   type HerdrTranscriptBinding,
   type HerdrTranscriptState,
@@ -83,7 +84,7 @@ export function failedBindingState(
   }
 }
 
-export function countTranscriptUserMessages(
+function countTranscriptUserMessages(
   messages: readonly Message[] | undefined,
 ): number {
   if (!messages?.length) return 0
@@ -471,7 +472,7 @@ export function syncRemoteWorkingTimer(input: {
   })
 }
 
-export function scheduleEarlierPrefetchTimer(
+function scheduleEarlierPrefetchTimer(
   entry: WatchEntry,
   reader: unknown,
   delayMs: number,
@@ -491,12 +492,15 @@ export function scheduleEarlierPrefetchTimer(
   }, delayMs)
 }
 
-export function scheduleSendNudgeTimers(
-  entry: WatchEntry,
-  delaysMs: readonly [number, number],
-  onFast: () => void,
-  onFollowUp: () => void,
-): void {
+export function scheduleSendNudgeTimers(input: {
+  entry: WatchEntry
+  delaysMs: readonly [number, number]
+  getMessages: () => readonly Message[] | undefined
+  isActive: () => boolean
+  onRefresh: () => void
+}): void {
+  const { entry, delaysMs, getMessages, isActive, onRefresh } = input
+  const beforeUsers = countTranscriptUserMessages(getMessages())
   if (entry.nudgeTimers?.length) {
     for (const timer of entry.nudgeTimers) clearTimeout(timer)
   }
@@ -510,11 +514,16 @@ export function scheduleSendNudgeTimers(
   }
   const fastTimer = setTimeout(() => {
     remove(fastTimer)
-    onFast()
+    if (isActive()) onRefresh()
   }, delaysMs[0])
   const followUpTimer = setTimeout(() => {
     remove(followUpTimer)
-    onFollowUp()
+    if (
+      isActive() &&
+      countTranscriptUserMessages(getMessages()) <= beforeUsers
+    ) {
+      onRefresh()
+    }
   }, delaysMs[1])
   timers.push(fastTimer, followUpTimer)
   entry.nudgeTimers = timers
@@ -640,5 +649,65 @@ export function suspendWatchedEntries(
   for (const [address, entry] of [...watched.entries()]) {
     watched.delete(address)
     closeWatchEntry(entry)
+  }
+}
+
+/** Schedules background prefetching for an active file-backed transcript reader when eligible. */
+export function maybeScheduleEarlierPrefetch(input: {
+  entry: WatchEntry | undefined
+  cached:
+    | {
+        binding: SessionBinding
+        reader?: {
+          shouldPrefetchEarlier(): boolean
+          prefetchEarlier(): Promise<void>
+        }
+        state: { hasEarlier: boolean }
+      }
+    | undefined
+  delayMs: number
+  isStillValid: (reader: object) => boolean
+}): void {
+  const { entry, cached, delayMs, isStillValid } = input
+  const reader = cached?.binding.kind === 'file' ? cached.reader : undefined
+  if (
+    !entry ||
+    !reader ||
+    !cached?.state.hasEarlier ||
+    !reader.shouldPrefetchEarlier()
+  ) {
+    return
+  }
+  scheduleEarlierPrefetchTimer(entry, reader, delayMs, () => {
+    if (isStillValid(reader)) void reader.prefetchEarlier()
+  })
+}
+
+/** Reconciles watched terminal entries against a fresh `HerdrSnapshot`. */
+export function reconcileWatchedSnapshot(input: {
+  snapshot: HerdrSnapshot
+  watched: Map<string, WatchEntry>
+  onMissing: (address: string) => void
+  onSyncLocalVela: (address: string, terminal: HerdrTerminal) => void
+  onBindingOrTurnChanged: (address: string) => void
+  onSteady: (address: string) => void
+}): void {
+  const byAddress = new Map(
+    input.snapshot.terminals.map((item) => [item.address, item]),
+  )
+  for (const [address, entry] of [...input.watched.entries()]) {
+    const terminal = byAddress.get(address)
+    if (!terminal) {
+      input.onMissing(address)
+      continue
+    }
+    const sig = terminalBindingSignature(terminal)
+    const changed =
+      sig !== entry.lastBindingSig || terminal.turn !== entry.lastTurn
+    entry.lastBindingSig = sig
+    entry.lastTurn = terminal.turn
+    input.onSyncLocalVela(address, terminal)
+    if (changed) input.onBindingOrTurnChanged(address)
+    else input.onSteady(address)
   }
 }

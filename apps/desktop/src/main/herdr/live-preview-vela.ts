@@ -69,6 +69,61 @@ export function collectLocalVelaStreamTargets(input: {
   return targets
 }
 
+/** Pipes a local `vela daemon` delta to matching watched `vela-rpc` terminals. */
+export function dispatchLocalVelaStreamDelta(input: {
+  delta: StreamDeltaEvent
+  watchedAddresses: Iterable<string>
+  getCached: Parameters<typeof collectLocalVelaStreamTargets>[0]['getCached']
+  findTerminal: Parameters<
+    typeof collectLocalVelaStreamTargets
+  >[0]['findTerminal']
+  isLocal: (machine: string | null) => boolean
+  bridge: LocalVelaLivePreviewBridge
+}): void {
+  if (!input.delta.sessionId) return
+  const targets = collectLocalVelaStreamTargets({
+    sessionId: input.delta.sessionId,
+    watchedAddresses: input.watchedAddresses,
+    getCached: input.getCached,
+    findTerminal: input.findTerminal,
+    isLocal: input.isLocal,
+  })
+  if (targets.length > 0) input.bridge.handleDelta(input.delta, targets)
+}
+
+/** Notifies watched local `vela-rpc` terminals for `sessionId` of a persisted transcript change. */
+export function dispatchLocalVelaSessionChanged(input: {
+  sessionId: string
+  watchedAddresses: Iterable<string>
+  getCached: (
+    address: string,
+  ) => { binding: { kind: string; sessionId?: string } } | undefined
+  findTerminal: (
+    address: string,
+  ) =>
+    | { machine: string | null; status?: { state?: string } | null }
+    | undefined
+  isLocal: (machine: string | null) => boolean
+  bridge: LocalVelaLivePreviewBridge
+  onRefresh: (address: string) => void
+}): void {
+  for (const address of input.watchedAddresses) {
+    const cached = input.getCached(address)
+    if (
+      cached?.binding.kind !== 'vela-rpc' ||
+      cached.binding.sessionId !== input.sessionId
+    ) {
+      continue
+    }
+    const terminal = input.findTerminal(address)
+    if (!terminal || !input.isLocal(terminal.machine)) continue
+    if (terminal.status?.state !== 'working') {
+      input.bridge.notifySessionChanged(input.sessionId, address)
+    }
+    input.onRefresh(address)
+  }
+}
+
 export type LocalVelaLivePreviewBridgeOptions = {
   onPreview: (preview: HerdrLivePreview) => void
   onSettlingRefresh?: (address: string) => void
