@@ -571,10 +571,28 @@ export class HerdrModelControlService {
     address: string,
     command: string,
     fallbackState: HerdrModelState,
+    expectedBinding: string,
+    liveStatus?: string | null,
   ): Promise<HerdrModelChangeResult | null> {
     if (this.disposed) return DISPOSED_RESULT
+    // herdr-core's `terminal.send` `if` guard only accepts `"idle" | "working"` and
+    // rejects OSC 7501 `state=done` (agy, claude-code, vela after a finished turn).
+    // When the terminal is `done`, re-verify the live idle gate immediately before
+    // sending without `{ if: 'idle' }` (preserving herdr-core's blocked-dialog guard).
+    let useIdleGuard = liveStatus !== 'done'
+    if (liveStatus === 'done') {
+      const freshGate = await this.fetchIdleGateTerminal(
+        address,
+        expectedBinding,
+        fallbackState,
+      )
+      if (!freshGate.ok) return freshGate.result
+      useIdleGuard = freshGate.live.status?.state === 'idle'
+    }
     try {
-      await this.client.send(address, command, { if: 'idle' })
+      await (useIdleGuard
+        ? this.client.send(address, command, { if: 'idle' })
+        : this.client.send(address, command))
       return null
     } catch (error) {
       if (this.disposed) return DISPOSED_RESULT
@@ -603,8 +621,20 @@ export class HerdrModelControlService {
       safeReadTranscriptMeta: (address, fresh) =>
         this.safeReadTranscriptMeta(address, fresh),
       buildState: (terminal, via, opts) => this.buildState(terminal, via, opts),
-      sendSlashCommand: (address, command, fallbackState) =>
-        this.sendSlashCommand(address, command, fallbackState),
+      sendSlashCommand: (
+        address,
+        command,
+        fallbackState,
+        expectedBinding,
+        liveStatus,
+      ) =>
+        this.sendSlashCommand(
+          address,
+          command,
+          fallbackState,
+          expectedBinding,
+          liveStatus,
+        ),
       verifyLiveAndSafeScreen: (address, expectedBinding, fallbackState) =>
         this.verifyLiveAndSafeScreen(address, expectedBinding, fallbackState),
     }
@@ -731,6 +761,7 @@ export class HerdrModelControlService {
         ctx,
         verified.live,
         verified.via,
+        input.binding,
         input.change.effort.toLowerCase(),
         verified.screen,
         initialState,

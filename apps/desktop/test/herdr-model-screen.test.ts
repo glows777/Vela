@@ -686,4 +686,52 @@ describe('parseClaudeSwitchConfirmDialog & detectPiModelSelector', () => {
     ].join('\n')
     expect(hasComposerDraft('claude', nearBlackDraft)).toBe(true)
   })
+
+  test('Agy 1.6.0 colon mode placeholders and Best-of-N mode parse cleanly without draft_present', () => {
+    for (const [placeholder, footer, expectedMode] of [
+      [
+        '> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)',
+        '? for shortcuts        auto · Gemini 4 Neon · xhigh',
+        'auto',
+      ],
+      [
+        '> Plan mode: research & plan only (shift+tab to cycle)',
+        '? for shortcuts        plan · Gemini 4 Neon · xhigh',
+        'plan',
+      ],
+      [
+        '> Accept-edits mode: file edits auto-approved (shift+tab to cycle)',
+        '? for shortcuts        accept-edits · Gemini 4 Neon · xhigh',
+        'accept-edits',
+      ],
+      [
+        '> Best-of-N mode: parallel arms, /model to pick models (shift+tab to cycle)',
+        '? for shortcuts        best-of-n · Gemini 4 Neon · xhigh',
+        'best-of-n',
+      ],
+    ] as const) {
+      const screen = [
+        '────────────────────────────────────',
+        placeholder,
+        '────────────────────────────────────',
+        footer,
+      ].join('\n')
+      expect(hasComposerAnchor('agy', screen)).toBe(true)
+      expect(hasComposerDraft('agy', screen)).toBe(false)
+      expect(parseModelScreen('agy', screen)).toMatchObject({
+        modelLabel: 'Gemini 4 Neon',
+        effort: 'xhigh',
+        mode: expectedMode,
+      })
+    }
+
+    // Real user draft mentioning a mode name is still rejected
+    const realDraft = [
+      '────────────────────────────────────',
+      '> auto mode broke on this repo',
+      '────────────────────────────────────',
+      '? for shortcuts        auto · Gemini 4 Neon · xhigh',
+    ].join('\n')
+    expect(hasComposerDraft('agy', realDraft)).toBe(true)
+  })
 })

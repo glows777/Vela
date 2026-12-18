@@ -151,7 +151,7 @@ function isAgyFooterLine(trimmed: string): boolean {
   const lastDot = right.split(/\s*·\s*/).at(-1) ?? ''
   if (AGY_EFFORT_TOKEN_RE.test(lastDot)) return true
   if (
-    /\?\s+for\s+shortcuts|shift\+tab|\baccept[\s-]?edits\b|\bplan\s+mode\b|\bauto\s+mode\b|\/tasks\b/i.test(
+    /\?\s+for\s+shortcuts|shift\+tab|\baccept[\s-]?edits\b|\bplan\s+mode\b|\bauto\s+mode\b|\bbest[\s-]?of[\s-]?n(?:\s+mode)?\b|\/tasks\b/i.test(
       trimmed,
     )
   ) {
@@ -558,6 +558,7 @@ function normalizeAgyMode(raw: string): string | null {
   if (/^accept[\s-]?edits(?:\s+mode)?$/.test(lower)) return 'accept-edits'
   if (/^plan(?:\s+mode)?$/.test(lower)) return 'plan'
   if (/^auto(?:\s+mode)?$/.test(lower)) return 'auto'
+  if (/^best[\s-]?of[\s-]?n(?:\s+mode)?$/.test(lower)) return 'best-of-n'
   if (/^(?:default|normal|ask)(?:\s+mode)?$/.test(lower)) return 'default'
   return null
 }
@@ -629,6 +630,10 @@ function parseAgyScreen(lines: readonly string[]): ParsedScreenModelState {
       }
       if (/\bauto\s+mode\b/i.test(line)) {
         mode = 'auto'
+        break
+      }
+      if (/\bbest[\s-]?of[\s-]?n(?:\s+mode)?\b/i.test(line)) {
+        mode = 'best-of-n'
         break
       }
     }

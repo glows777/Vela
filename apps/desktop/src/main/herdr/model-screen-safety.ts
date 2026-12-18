@@ -35,7 +35,7 @@ const PI_SELECTOR_HINT_RE = /\besc\b.*(?:cancel|close|back)|enter\b.*select/i
 const CLAUDE_PLACEHOLDER_RE =
   /^(?:Try\s+".*"|Ask\s+anything\.\.\.|Type\s+a\s+message\.\.\.)$/i
 const AGY_PLACEHOLDER_RE =
-  /^(?:Ask\s+anything|Type\s+(?:a\s+|your\s+)?message|Describe\s+a\s+task|Message\s+Antigravity|Press\s+\/|What\s+would\s+you\s+like\s+to|shift\+tab\s+to\s+(?:cycle|switch)|(?:plan|auto|accept\s+edits)\s+mode\s*[—–-])/i
+  /^(?:Ask\s+anything|Type\s+(?:a\s+|your\s+)?message|Describe\s+a\s+task|Message\s+Antigravity|Press\s+\/|What\s+would\s+you\s+like\s+to|shift\+tab\s+to\s+(?:cycle|switch)|(?:plan|auto|accept[\s-]edits|best[\s-]of[\s-]n)\s+mode\s*[:—–-])/i
 const CODEX_PLACEHOLDER_RE =
   /^(?:Ask\s+Codex|Explain\s+this\s+codebase|Improve\s+documentation\s+in\s+@|Find\s+and\s+fix\s+a\s+bug\s+in\s+@|Summarize\s+recent\s+commits|Write\s+tests\s+for\s+@|Implement\s+\{feature\})/i
 const PI_PLACEHOLDER_RE = /^(?:Type\s+a\s+message|Ask\s+anything)/i

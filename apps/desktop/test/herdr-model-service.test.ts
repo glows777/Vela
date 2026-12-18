@@ -1815,4 +1815,144 @@ describe('HerdrModelControlService', () => {
 
     expect(calls).toEqual(['read:t1:true', 'apply:t1:mode'])
   })
+
+  test('state=done terminals omit { if: "idle" } when sending slash commands and Agy cycles past Best-of-N with colon placeholders', async () => {
+    const agyDone = makeTerminal('t-agy-done', {
+      engine: 'agy',
+      argv: ['agy'],
+      foreground: { pid: 4100, name: 'agy', argv: ['agy'], cwd: '/repo' },
+      status: { state: 'done', app: 'antigravity', msg: 'Finished turn' },
+    })
+
+    let modeIdx = 0
+    let currentLabel = 'Gemini 4 Neon'
+    let currentEffort = 'xhigh'
+    const cycle: Array<{ placeholder: string; footerMode: string }> = [
+      {
+        placeholder:
+          '> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)',
+        footerMode: 'auto · ',
+      },
+      {
+        placeholder: '> Plan mode: research & plan only (shift+tab to cycle)',
+        footerMode: 'plan · ',
+      },
+      { placeholder: '>', footerMode: '' },
+      {
+        placeholder:
+          '> Best-of-N mode: parallel arms, /model to pick models (shift+tab to cycle)',
+        footerMode: 'best-of-n · ',
+      },
+      {
+        placeholder:
+          '> Accept-edits mode: file edits auto-approved (shift+tab to cycle)',
+        footerMode: 'accept-edits · ',
+      },
+    ]
+
+    const renderAgyScreen = () => {
+      const m = cycle[modeIdx]!
+      return [
+        '────────────────────────────────────',
+        m.placeholder,
+        '────────────────────────────────────',
+        `? for shortcuts        ${m.footerMode}${currentLabel} · ${currentEffort}`,
+      ].join('\n')
+    }
+
+    const harness = createMockHarness({
+      terminals: [agyDone],
+      screens: renderAgyScreen,
+      onSend: (_term, text, sendOpts) => {
+        // Mirror real herdr-core v0.1.23 behavior: `{ if: 'idle' }` rejects `state=done`.
+        if (sendOpts?.if === 'idle' && agyDone.status?.state === 'done') {
+          throw new Error('t-agy-done is done, not idle')
+        }
+        if (text === '/effort medium') currentEffort = 'medium'
+        if (text === '/model claude-opus-5-5') {
+          currentLabel = 'Claude Opus 5.5'
+          currentEffort = 'high'
+        }
+      },
+      onKeys: (_term, keys) => {
+        if (keys[0] === 'shift+tab') {
+          modeIdx = (modeIdx + 1) % cycle.length
+        }
+      },
+    })
+
+    const initial = (await harness.service.read('t-agy-done'))!
+    expect(initial.current).toEqual({
+      model: 'gemini-4-neon',
+      effort: 'xhigh',
+      mode: 'auto',
+    })
+
+    // 1. Effort switch succeeds on state=done without sending `{ if: 'idle' }`
+    const effortRes = await harness.service.apply({
+      terminal: 't-agy-done',
+      binding: initial.binding,
+      change: { kind: 'effort', effort: 'medium' },
+    })
+    expect(effortRes.ok).toBe(true)
+    if (effortRes.ok) expect(effortRes.state.current.effort).toBe('medium')
+    expect(harness.sends[0]).toEqual({
+      terminal: 't-agy-done',
+      text: '/effort medium',
+      opts: undefined,
+    })
+
+    // 2. Model switch succeeds on state=done
+    const modelRes = await harness.service.apply({
+      terminal: 't-agy-done',
+      binding: initial.binding,
+      change: { kind: 'model', model: 'claude-opus-5-5' },
+    })
+    expect(modelRes.ok).toBe(true)
+    if (modelRes.ok) {
+      expect(modelRes.state.current.model).toBe('claude-opus-5-5')
+    }
+
+    // 3. Mode cycle steps cleanly across default + best-of-n to reach accept-edits
+    const modeRes = await harness.service.apply({
+      terminal: 't-agy-done',
+      binding: initial.binding,
+      change: { kind: 'mode', mode: 'accept-edits' },
+    })
+    expect(modeRes.ok).toBe(true)
+    if (modeRes.ok) expect(modeRes.state.current.mode).toBe('accept-edits')
+
+    // 4. Fail-closed on state=done if terminal flips to working before send
+    let getCount = 0
+    const raceTerm = makeTerminal('t-claude-done-race', {
+      status: { state: 'done', app: 'claude' },
+    })
+    const raceScreen = [
+      '────────────────────────────────────',
+      '❯ ',
+      '────────────────────────────────────',
+      '? for shortcuts',
+    ].join('\n')
+    const raceHarness = createMockHarness({
+      terminals: [raceTerm],
+      screens: () => raceScreen,
+      meta: () => {
+        // Terminal flips to working while reading baseline transcript meta before send
+        getCount++
+        if (getCount >= 2) {
+          raceTerm.status = { state: 'working', app: 'claude' }
+        }
+        return { model: 'flashway/claude-opus-5-5', effort: 'high' }
+      },
+    })
+    const raceInit = (await raceHarness.service.read('t-claude-done-race'))!
+    const raceRes = await raceHarness.service.apply({
+      terminal: 't-claude-done-race',
+      binding: raceInit.binding,
+      change: { kind: 'effort', effort: 'medium' },
+    })
+    expect(raceRes.ok).toBe(false)
+    if (!raceRes.ok) expect(raceRes.code).toBe('busy')
+    expect(raceHarness.sends).toHaveLength(0)
+  })
 })
