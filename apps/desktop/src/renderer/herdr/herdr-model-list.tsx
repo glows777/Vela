@@ -95,6 +95,11 @@ export function HerdrModelList({
       )
       selectedBtn?.scrollIntoView({ block: 'center' })
       syncScrollEdge()
+      const dialog = listRef.current?.closest('dialog')
+      const active = document.activeElement
+      if (dialog && active && active !== dialog && dialog.contains(active)) {
+        return
+      }
       if (hasSearch) {
         searchRef.current?.focus({ preventScroll: true })
       } else {
