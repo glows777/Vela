@@ -17,6 +17,7 @@ import {
   type HerdrTerminal,
   normalizeHerdrEngine,
   terminalMachineOf,
+  unwrapHerdrShellArgv,
 } from '../../shared/herdr.ts'
 
 export type HerdrCoreEvent = {
@@ -115,10 +116,11 @@ function normalizeFirstMessage(value: unknown): HerdrFirstMessage | null {
 }
 
 function engineFromArgv(argv: readonly string[]): string | null {
-  const first = normalizeHerdrEngine(argv[0])
+  const effective = unwrapHerdrShellArgv(argv)
+  const first = normalizeHerdrEngine(effective[0])
   if (!first) return null
   if (!INTERPRETERS.has(first)) return first
-  for (const word of argv.slice(1)) {
+  for (const word of effective.slice(1)) {
     if (NON_SCRIPT_FLAGS.has(word) || word === '--') return first
     if (!word.startsWith('-')) return normalizeHerdrEngine(word) ?? first
   }

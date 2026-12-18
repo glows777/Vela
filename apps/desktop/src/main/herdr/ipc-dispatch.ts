@@ -25,6 +25,7 @@ import { validatePutPayload } from './commands.ts'
 import { readHerdrTerminalDiff } from './diff.ts'
 import { MAX_FRAME_PAYLOAD_BYTES } from './framing.ts'
 import type { SeenTracker } from './labels.ts'
+import { type HerdrLaunchOptions, launchHerdrTerminal } from './launch.ts'
 import { isRecord } from './model.ts'
 import { openTerminalInHerdr, renameHerdrTerminal } from './open-herdr.ts'
 import type { HerdrSideChatService } from './side-chat.ts'
@@ -189,6 +190,8 @@ function assertRunInput(value: unknown): HerdrRunInput {
       rows: assertIntRange(value.size.rows, 'size.rows', 1, 65_535),
     }
   }
+  const spaceId = assertOptionalString(value.spaceId, 'spaceId', 256)
+  if (spaceId !== undefined) out.spaceId = spaceId
   return out
 }
 
@@ -403,6 +406,7 @@ export type HerdrDispatchExtras = {
   getSettings?: () => HerdrSettings
   saveSettings?: (patch: Partial<HerdrSettings>) => HerdrSettings
   sideChatService?: Pick<HerdrSideChatService, 'ask' | 'cancel' | 'close'>
+  launchOptions?: HerdrLaunchOptions
 }
 
 export type HerdrIpcSender = {
@@ -542,7 +546,11 @@ export async function dispatchHerdrRequest(
       client.reconnect()
       return
     case 'run':
-      return client.run(assertRunInput(request.input))
+      return launchHerdrTerminal(
+        client,
+        assertRunInput(request.input),
+        extras?.launchOptions,
+      )
     case 'get':
       return client.get(assertTerminal(request.terminal))
     case 'kill':

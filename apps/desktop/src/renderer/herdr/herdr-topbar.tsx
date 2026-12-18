@@ -16,6 +16,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
+import type { HerdrTabPaneInfo } from './herdr-tab-panes.ts'
 import type { HerdrDrawerTab } from './view-helpers.ts'
 
 export function HerdrTopbar({
@@ -29,6 +30,8 @@ export function HerdrTopbar({
   herdrAppAvailable,
   sidebarCollapsed,
   isMac,
+  tabPanes,
+  onSelectTerminal,
   onToggleSidebar,
   onToggleDrawer,
   onOpenInHerdr,
@@ -44,6 +47,8 @@ export function HerdrTopbar({
   herdrAppAvailable: boolean
   sidebarCollapsed: boolean
   isMac: boolean
+  tabPanes?: readonly HerdrTabPaneInfo[]
+  onSelectTerminal?: (address: string) => void
   onToggleSidebar?: () => void
   onToggleDrawer: (tab: HerdrDrawerTab) => void
   onOpenInHerdr: () => void
@@ -190,6 +195,29 @@ export function HerdrTopbar({
       </div>
 
       <div className={styles.topbarRight}>
+        {tabPanes && tabPanes.length > 1 && onSelectTerminal ? (
+          <fieldset className={styles.paneSwitcher} aria-label="Tab panes">
+            {tabPanes.map((pane) => {
+              const active = pane.address === terminal.address
+              return (
+                <button
+                  key={pane.address}
+                  type="button"
+                  className={styles.paneBtn}
+                  aria-pressed={active}
+                  data-active={active ? 'true' : undefined}
+                  data-pane-address={pane.address}
+                  title={`Pane ${pane.index}: ${pane.title}`}
+                  onClick={() => {
+                    if (!active) onSelectTerminal(pane.address)
+                  }}
+                >
+                  {pane.index}
+                </button>
+              )
+            })}
+          </fieldset>
+        ) : null}
         <button
           type="button"
           className={styles.toggleBtn}

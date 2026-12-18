@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ThemeAppearance } from '../shared/bridge.ts'
-import type { HerdrTerminal } from '../shared/herdr.ts'
 import { styles } from './app-styles.ts'
 import { useApprovalDraftCleanup } from './components/approval-drafts.ts'
 import { needsYou } from './format.ts'
@@ -23,14 +22,20 @@ import {
 import { Sidebar } from './frame/sidebar.tsx'
 import { useAppShortcuts } from './frame/use-app-shortcuts.ts'
 import { useViewFade } from './frame/use-view-fade.ts'
-import { HerdrChatView, type HerdrDrawerTab } from './herdr/herdr-chat-view.tsx'
+import {
+  HerdrRouteView,
+  pendingHerdrLaunchForAddress,
+} from './herdr/herdr-route-view.tsx'
 import { herdrNeedsYou } from './herdr/herdr-sidebar-model.ts'
 import { getHerdrBridge, useHerdrStoreState } from './herdr/herdr-store.ts'
 import {
   buildHerdrRunInput,
+  herdrEngineDisplayName,
   type NewAgentPrefill,
 } from './herdr/new-agent-dialog.tsx'
 import { SidebarAgents, SidebarHerdrFooter } from './herdr/sidebar-agents.tsx'
+import { useHerdrLaunch } from './herdr/use-herdr-launch.ts'
+import { pathBasename } from './herdr/view-helpers.ts'
 import { Home } from './home/home.tsx'
 import type { MemoryScopeFilter } from './memory/memory-model.ts'
 import { MemoryPage } from './memory/memory-page.tsx'
@@ -70,14 +75,6 @@ export function App({ resume }: { resume?: Resume }) {
   const [creating, setCreating] = useState(false)
   const [creatingAgent, setCreatingAgent] = useState(false)
   const [agentPrefill, setAgentPrefill] = useState<NewAgentPrefill>()
-  const [launchedAgent, setLaunchedAgent] = useState<HerdrTerminal>()
-  const [agentLaunchHint, setAgentLaunchHint] = useState<{
-    address: string
-    initialDrawer?: HerdrDrawerTab | null
-    initialNotice?: string | null
-    initialPendingMessage?: string | null
-    autoFocusComposer?: boolean
-  }>()
   const [projectSettingsTarget, setProjectSettingsTarget] = useState<{
     projectId: string
     tab: ProjectSettingsTab
@@ -108,12 +105,23 @@ export function App({ resume }: { resume?: Resume }) {
     view.name === 'project'
       ? snapshot.projects.find((item) => item.id === view.projectId)
       : undefined
+  const herdrLaunch = useHerdrLaunch({
+    view,
+    navigate,
+    herdrTerminals: herdrSnapshot.terminals,
+  })
+  const activePendingLaunch =
+    view.name === 'agent'
+      ? pendingHerdrLaunchForAddress(herdrLaunch.startup, view.address)
+      : null
   const activeAgent =
     view.name === 'agent'
       ? (herdrSnapshot.terminals.find(
           (terminal) => terminal.address === view.address,
         ) ??
-        (launchedAgent?.address === view.address ? launchedAgent : undefined))
+        (herdrLaunch.launchedAgent?.address === view.address
+          ? herdrLaunch.launchedAgent
+          : undefined))
       : undefined
   const {
     threadCounts,
@@ -168,15 +176,13 @@ export function App({ resume }: { resume?: Resume }) {
 
   useEffect(() => {
     if (
-      launchedAgent &&
-      herdrSnapshot.terminals.some((t) => t.address === launchedAgent.address)
+      !herdrReady ||
+      view.name !== 'agent' ||
+      activeAgent ||
+      activePendingLaunch
     ) {
-      setLaunchedAgent(undefined)
+      return
     }
-  }, [herdrSnapshot.terminals, launchedAgent])
-
-  useEffect(() => {
-    if (!herdrReady || view.name !== 'agent' || activeAgent) return
     if (herdrSnapshot.connection === 'disconnected' && !herdrSnapshot.error) {
       return
     }
@@ -185,63 +191,24 @@ export function App({ resume }: { resume?: Resume }) {
     herdrReady,
     view.name,
     activeAgent,
+    activePendingLaunch,
     herdrSnapshot.connection,
     herdrSnapshot.error,
     navigate,
   ])
 
-  useEffect(() => {
-    if (
-      agentLaunchHint &&
-      (view.name !== 'agent' || view.address !== agentLaunchHint.address)
-    ) {
-      setAgentLaunchHint(undefined)
-    }
-  }, [view, agentLaunchHint])
-
   const openAgent = useCallback(
     (address: string) => {
-      setAgentLaunchHint((prev) =>
-        prev?.address === address ? prev : undefined,
-      )
+      herdrLaunch.clearLaunchHintFor(address)
       navigate({ name: 'agent', address })
     },
-    [navigate],
+    [navigate, herdrLaunch.clearLaunchHintFor],
   )
 
   const openNewAgent = useCallback((prefill?: NewAgentPrefill) => {
     setAgentPrefill(prefill)
     setCreatingAgent(true)
   }, [])
-
-  const handleAgentCreated = useCallback(
-    (created: HerdrTerminal, firstMessage?: string) => {
-      const trimmedFirst = firstMessage?.trim() || ''
-      setLaunchedAgent(created)
-      if (created.first_message?.sent === false) {
-        const reason = created.first_message.reason
-          ? ` (${created.first_message.reason})`
-          : ''
-        setAgentLaunchHint({
-          address: created.address,
-          initialDrawer: 'terminal',
-          initialNotice: `First message was not delivered${reason}. Check Terminal for a startup or trust prompt, then send again.`,
-        })
-      } else if (trimmedFirst) {
-        setAgentLaunchHint({
-          address: created.address,
-          initialPendingMessage: trimmedFirst,
-        })
-      } else {
-        setAgentLaunchHint({
-          address: created.address,
-          autoFocusComposer: true,
-        })
-      }
-      navigate({ name: 'agent', address: created.address })
-    },
-    [navigate],
-  )
 
   const handleLaunchHerdrAgent = useCallback(
     async ({
@@ -253,21 +220,28 @@ export function App({ resume }: { resume?: Resume }) {
       text: string
       cwd?: string
     }): Promise<boolean> => {
-      const bridge = getHerdrBridge()
-      if (!bridge) return false
-      const created = await bridge.run(
-        buildHerdrRunInput({
+      if (!getHerdrBridge()) return false
+      const trimmedFirst = text.trim()
+      const trimmedCwd = cwd?.trim() ?? ''
+      const engineLabel = herdrEngineDisplayName(agent)
+      herdrLaunch.startLaunch({
+        input: buildHerdrRunInput({
           machine: '',
           agent,
-          folder: cwd ?? '',
+          folder: trimmedCwd,
           name: '',
-          firstMessage: text,
+          firstMessage: trimmedFirst,
         }),
-      )
-      handleAgentCreated(created, text)
+        engineLabel,
+        title: (trimmedCwd ? pathBasename(trimmedCwd) : '') || engineLabel,
+        cwd: trimmedCwd,
+        machine: null,
+        ...(trimmedFirst ? { firstMessage: trimmedFirst } : {}),
+        isShell: agent === 'zsh',
+      })
       return true
     },
-    [handleAgentCreated],
+    [herdrLaunch.startLaunch],
   )
 
   useEffect(() => {
@@ -658,41 +632,20 @@ export function App({ resume }: { resume?: Resume }) {
         onUpdateAppearance={saveAppearance}
       />
       <InspectorNavigation.Provider value={navigation}>
-        {view.name === 'agent' && activeAgent ? (
-          <HerdrChatView
-            key={activeAgent.address}
-            terminal={activeAgent}
-            snapshot={herdrSnapshot}
-            herdrAppAvailable={herdrSnapshot.herdrAppAvailable}
-            onSelectTerminal={openAgent}
+        {view.name === 'agent' ? (
+          <HerdrRouteView
+            pendingLaunch={activePendingLaunch}
+            activeAgent={activeAgent}
+            herdrSnapshot={herdrSnapshot}
+            herdrReady={herdrReady}
+            herdrLaunch={herdrLaunch}
             sidebarCollapsed={sidebarCollapsed}
             isMac={isMac}
+            fallbackClassName={styles.main}
+            headerBar={headerBar}
+            onSelectTerminal={openAgent}
             onToggleSidebar={toggleSidebar}
-            initialDrawer={
-              agentLaunchHint?.address === activeAgent.address
-                ? agentLaunchHint.initialDrawer
-                : null
-            }
-            initialNotice={
-              agentLaunchHint?.address === activeAgent.address
-                ? agentLaunchHint.initialNotice
-                : null
-            }
-            initialPendingMessage={
-              agentLaunchHint?.address === activeAgent.address
-                ? agentLaunchHint.initialPendingMessage
-                : null
-            }
-            autoFocusComposer={
-              agentLaunchHint?.address === activeAgent.address
-                ? agentLaunchHint.autoFocusComposer
-                : false
-            }
           />
-        ) : view.name === 'agent' ? (
-          <div className={styles.main} aria-busy={!herdrReady}>
-            {headerBar}
-          </div>
         ) : view.name === 'history' ? (
           <div className={styles.main}>
             {headerBar}
@@ -791,7 +744,7 @@ export function App({ resume }: { resume?: Resume }) {
         creatingAgent={creatingAgent}
         agentPrefill={agentPrefill}
         onCreatingAgentChange={setCreatingAgent}
-        onAgentCreated={handleAgentCreated}
+        onLaunchAgent={herdrLaunch.startLaunch}
       />
     </div>
   )

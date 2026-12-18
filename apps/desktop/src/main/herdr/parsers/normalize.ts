@@ -8,6 +8,7 @@ import {
   realpathSync,
 } from 'node:fs'
 import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
+import { unwrapHerdrShellArgv } from '../../../shared/herdr.ts'
 import type {
   BindingTerminal,
   NormalizedEngine,
@@ -57,15 +58,16 @@ export function normalizeEngine(raw?: string | null): NormalizedEngine {
 }
 
 function engineFromArgv(argv: readonly string[]): NormalizedEngine {
-  if (argv.length === 0) return 'unknown'
-  const first = normalizeEngine(argv[0])
+  const effective = unwrapHerdrShellArgv(argv)
+  if (effective.length === 0) return 'unknown'
+  const first = normalizeEngine(effective[0])
   if (first !== 'unknown') return first
   const cmd = posix
-    .basename((argv[0] ?? '').trim().replaceAll('\\', '/'))
+    .basename((effective[0] ?? '').trim().replaceAll('\\', '/'))
     .toLowerCase()
     .replace(/\.exe$/, '')
-  if (RUNTIME_WRAPPERS.has(cmd) && argv[1]) {
-    return normalizeEngine(argv[1])
+  if (RUNTIME_WRAPPERS.has(cmd) && effective[1]) {
+    return normalizeEngine(effective[1])
   }
   return 'unknown'
 }
@@ -75,11 +77,14 @@ export function detectTerminalEngine(
   terminal: BindingTerminal,
 ): NormalizedEngine {
   const fg = terminal.foreground
-  const fgEngine = fg
-    ? normalizeEngine(fg.name) !== 'unknown'
-      ? normalizeEngine(fg.name)
-      : engineFromArgv(fg.argv)
-    : 'unknown'
+  const fgFromArgv = fg?.argv.length ? engineFromArgv(fg.argv) : 'unknown'
+  const fgFromName = fg ? normalizeEngine(fg.name) : 'unknown'
+  const fgEngine =
+    fgFromArgv !== 'unknown' && fgFromArgv !== 'shell'
+      ? fgFromArgv
+      : fgFromName !== 'unknown'
+        ? fgFromName
+        : fgFromArgv
   const statusEngine = normalizeEngine(terminal.status?.app)
   const activeStatus =
     terminal.status?.state === 'working' || terminal.status?.state === 'blocked'
