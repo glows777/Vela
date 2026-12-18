@@ -53,7 +53,7 @@ Vela Desktop renders structured GUI conversations for five CLI coding agents:
 | --- | --- | --- | --- | --- |
 | **Claude Code** (`claude`) | Session JSONL (local or remote SSH) | Observe-only PTY stream + velocity-paced 60fps reveal | Live Model, Effort, and Mode | Yes |
 | **Codex** (`codex`) | Rollout JSONL (`--no-daemon` PID-to-FD binding) | Observe-only PTY stream + velocity-paced 60fps reveal | Live `Default ↔ Plan` Mode; terminal-guided Model/Effort | Yes |
-| **`pi`** | Session JSONL (active `parentId` branch) | Observe-only PTY live thinking & prose + 60fps reveal | Live Model, Effort, and Mode | Yes |
+| **`pi`** | Session JSONL (active `parentId` branch) | Observe-only PTY live thinking & prose + 60fps reveal | Live Model and Effort | Yes |
 | **Antigravity** (`agy`) | `transcript.jsonl` + on-demand `transcript_full.jsonl` | Observe-only PTY live thinking & prose + 60fps reveal | Live Model, Effort, and Mode | Yes |
 | **Vela CLI** (`vela`) | Local `vela daemon` RPC or remote `vela sessions` over `machine.exec` | Live `vela daemon` deltas (local) / throttled remote polling | Live Model and Thinking | Yes |
 
@@ -115,7 +115,7 @@ Click the **Appearance** button beside **Settings** in the sidebar footer (or op
 | `⇧⌘A` / `Ctrl+Shift+A` | Herdr chats | Open Mode picker |
 | `⇧Tab` | Empty Herdr composer | Cycle live execution Mode |
 | `⇧⌘N` / `Ctrl+Shift+N` | Herdr chats | Open **New agent** prefilled with the active machine, space, and folder |
-| `⌘=` / `⌘-` / `⌘0` | Global | Zoom in, zoom out, or reset zoom |
+| `⌘=` / `⌘-` / `⌘0` · `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Global | Zoom in, zoom out, or reset zoom |
 
 ## Security and isolation
 
