@@ -6,6 +6,10 @@
 
 - Added a compact circular context usage ring (`113k · 56%`) in the Herdr Composer toolbar extracted from Claude, Codex, pi, and Antigravity transcripts (with responsive `800×600` layout and `--vela-accent` emphasis at ≥ 80%), per-engine `/` slash command & local Skills/prompt-template discovery with automatic interactive `Terminal` drawer opening for TUI-only commands (`/login`, `/logout`, `/settings`, `/config`, `/permissions`, `/mcp`, `/doctor`, `/resume`, `/tree`), trailing `@file` mention closing on Claude and Codex prompts, and global Herdr GUI chat shortcuts (`⇧⌘M`, `⇧⌘T`, `⇧⌘A`, `⇧Tab`, and `⇧⌘N`).
 
+### Changed
+
+- Refined the Herdr **Agents** sidebar tree hierarchy (`1A`): parent workspaces now use `13.5px` semibold ink typography with clear group spacing above indented left-guided `12.5px` AI sessions and `12px` split-pane children (`Workspace > Session > Pane`), and replaced the inline per-project **Terminals** sub-section with an inline `>_ N` chip that opens a viewport-clamped frosted **Terminals** popover (`SidebarTerminalsPopover`) with active workspace highlighting, terminal-only workspace direct open, keyboard navigation, and full context menu actions.
+
 ## [0.14.4] - 2026-12-18
 
 ### Added
