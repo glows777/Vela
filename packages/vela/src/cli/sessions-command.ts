@@ -161,31 +161,35 @@ async function runRead(
   return 0
 }
 
+async function writeAlreadyGone(
+  command: Extract<SessionsCommand, { action: 'delete' }>,
+  writeOut: (text: string) => Promise<void> | void,
+): Promise<number> {
+  if (command.json) {
+    await writeOut(
+      toJsonLine({
+        ok: true,
+        deleted: false,
+        alreadyGone: true,
+        sessionId: command.sessionId,
+      }),
+    )
+  } else {
+    await writeOut(`Session ${command.sessionId} not found (already deleted)\n`)
+  }
+  return 0
+}
+
 async function runDelete(
   runtime: VelaRuntime,
   command: Extract<SessionsCommand, { action: 'delete' }>,
   writeOut: (text: string) => Promise<void> | void,
   writeErr: (text: string) => Promise<void> | void,
 ): Promise<number> {
+  const exists = await cliSessions(runtime).check(command.sessionId, true)
+  if (!exists) return writeAlreadyGone(command, writeOut)
   const record = await runtime.sessions.get(command.sessionId)
-  if (!record) {
-    if (command.json) {
-      await writeOut(
-        toJsonLine({
-          ok: true,
-          deleted: false,
-          alreadyGone: true,
-          sessionId: command.sessionId,
-        }),
-      )
-    } else {
-      await writeOut(
-        `Session ${command.sessionId} not found (already deleted)\n`,
-      )
-    }
-    return 0
-  }
-  await cliSessions(runtime).check(command.sessionId)
+  if (!record) return writeAlreadyGone(command, writeOut)
   if (
     command.parentId !== undefined &&
     record.parentSessionId !== command.parentId
@@ -195,28 +199,14 @@ async function runDelete(
     )
     return 1
   }
-  const deleted = await runtime.sessions.delete(command.sessionId, {
-    force: true,
-  })
+  const deleted = await runtime.sessions.delete(command.sessionId)
+  if (!deleted) return writeAlreadyGone(command, writeOut)
   if (command.json) {
     await writeOut(
-      toJsonLine(
-        deleted
-          ? { ok: true, deleted: true, sessionId: command.sessionId }
-          : {
-              ok: true,
-              deleted: false,
-              alreadyGone: true,
-              sessionId: command.sessionId,
-            },
-      ),
+      toJsonLine({ ok: true, deleted: true, sessionId: command.sessionId }),
     )
   } else {
-    await writeOut(
-      deleted
-        ? `Deleted session ${command.sessionId}\n`
-        : `Session ${command.sessionId} not found (already deleted)\n`,
-    )
+    await writeOut(`Deleted session ${command.sessionId}\n`)
   }
   return 0
 }

@@ -1,5 +1,6 @@
-import { afterEach, expect, test } from 'bun:test'
-import { mkdirSync } from 'node:fs'
+import { afterEach, expect, spyOn, test } from 'bun:test'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tempDir } from '../../../../../test/support/vela.ts'
 import { runSessionsCommand } from '../../../src/cli/sessions-command.ts'
@@ -311,6 +312,32 @@ test('read supports --recent, --before pagination, metadata/title, missing and i
   expect(missing.stdout).toBe('')
   expect(missing.stderr).toContain('Session does-not-exist not found')
 
+  // Existing 0-message blank standalone session (leafMessageId === null)
+  await rt.sessions.create({
+    id: 'blank-sess',
+    driver: 'vela',
+    projectId: null,
+    location: { environment: 'local', cwd: root.path },
+  })
+  const blankJsonRes = await execSessions(rt, ['read', 'blank-sess', '--json'])
+  expect(blankJsonRes.code, blankJsonRes.stderr).toBe(0)
+  const blankJson = JSON.parse(blankJsonRes.stdout) as {
+    session: { id: string; name?: string; title?: string; createdAt: string }
+    messages: unknown[]
+    prevCursor?: string
+  }
+  expect(blankJson.session.id).toBe('blank-sess')
+  expect(blankJson.session.name).toBeUndefined()
+  expect(blankJson.session.title).toBeUndefined()
+  expect(blankJson.session.createdAt).toBeTruthy()
+  expect(blankJson.messages).toEqual([])
+  expect(blankJson.prevCursor).toBeUndefined()
+
+  const blankPlainRes = await execSessions(rt, ['read', 'blank-sess'])
+  expect(blankPlainRes.code, blankPlainRes.stderr).toBe(0)
+  expect(blankPlainRes.stdout).toContain('Session: blank-sess')
+  expect(blankPlainRes.stdout).toContain('(no messages)')
+
   // Ineligible Project and Lark sessions are refused
   const project = await rt.projects.create({ name: 'Proj', cwd: root.path })
   await rt.sessions.create({
@@ -463,12 +490,95 @@ test('delete enforces --parent guard, idempotency on missing sessions, and CLI b
   expect(larkDel.stderr).toContain('unavailable in the CLI')
   expect(await rt.sessions.get('lark-del')).toBeDefined()
 
-  // Deletes standalone session without --parent (plain text)
+  // Refuses deleting an external-driver standalone session before calling sessions.get
+  await rt.sessions.create({
+    id: 'external-pi-del',
+    driver: 'pi',
+    projectId: null,
+    location: { environment: 'local', cwd: root.path },
+  })
+  const getSpy = spyOn(rt.sessions, 'get')
+  const extDel = await execSessions(rt, ['delete', 'external-pi-del', '--json'])
+  expect(extDel.code).toBe(1)
+  expect(extDel.stdout).toBe('')
+  expect(extDel.stderr).toContain('unavailable in the CLI')
+  expect(getSpy).not.toHaveBeenCalled()
+  getSpy.mockRestore()
+  expect(await rt.sessions.get('external-pi-del')).toBeDefined()
+
+  // Deletes standalone session without --parent (plain text) and without force: true
+  const deleteSpy = spyOn(rt.sessions, 'delete')
   const plainDel = await execSessions(rt, ['delete', 'parent-sess'])
   expect(plainDel.code, plainDel.stderr).toBe(0)
   expect(plainDel.stdout).toBe('Deleted session parent-sess\n')
+  expect(deleteSpy).toHaveBeenCalledWith('parent-sess')
+  deleteSpy.mockRestore()
   expect(await rt.sessions.get('parent-sess')).toBeUndefined()
 })
+
+test('delete preserves lossless dirty-worktree guard and never forces worktree removal', async () => {
+  const root = tempDir()
+  dirs.push(root)
+  const repo = join(realpathSync(root.path), 'repo')
+  mkdirSync(repo)
+  const git = (...args: string[]) =>
+    execFileSync(
+      'git',
+      [
+        '-C',
+        repo,
+        '-c',
+        'user.name=Fixture',
+        '-c',
+        'user.email=fixture@example.invalid',
+        ...args,
+      ],
+      { encoding: 'utf8' },
+    ).trim()
+  git('init', '-q', '-b', 'main')
+  git('commit', '--allow-empty', '-qm', 'initial')
+
+  const owner = join(root.path, 'owner')
+  mkdirSync(owner)
+  writeFileSync(
+    join(owner, 'config.json'),
+    JSON.stringify({ worktreeBasePath: join(root.path, 'trees') }),
+  )
+  const rt = createRuntime({
+    agentDir: owner,
+    offline: true,
+    defaultModel: createFauxModel({ responses: [fauxText('worktree reply')] }),
+  })
+  runtimes.push(rt)
+  await rt.ready()
+
+  await rt.sessions.create({
+    id: 'wt-standalone',
+    driver: 'vela',
+    projectId: null,
+    location: { environment: 'local', cwd: repo },
+  })
+  await rt.prompt('wt-standalone', { text: 'work in tree', worktree: true })
+  await rt.waitForIdle('wt-standalone')
+
+  const record = await rt.sessions.get('wt-standalone')
+  expect(record?.worktreeId).toBeTruthy()
+  const worktreeCwd = record?.location?.cwd
+  expect(worktreeCwd).toBeTruthy()
+  const dirtyFile = join(worktreeCwd!, 'uncommitted.txt')
+  writeFileSync(dirtyFile, 'keep my uncommitted work\n')
+
+  const deleteSpy = spyOn(rt.sessions, 'delete')
+  const res = await execSessions(rt, ['delete', 'wt-standalone', '--json'])
+  expect(deleteSpy).toHaveBeenCalledWith('wt-standalone')
+  deleteSpy.mockRestore()
+
+  expect(res.code).toBe(1)
+  expect(res.stdout).toBe('')
+  expect(res.stderr.trim().length).toBeGreaterThan(0)
+  expect(existsSync(dirtyFile)).toBe(true)
+  expect(await rt.sessions.get('wt-standalone')).toBeDefined()
+}, 15_000)
 
 test('CLI spawn supports -- flag terminator and vela sessions list|read|delete over daemon IPC', async () => {
   const root = tempDir()
