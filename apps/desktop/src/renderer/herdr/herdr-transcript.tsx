@@ -608,7 +608,7 @@ export function HerdrTranscriptBody({
                   {hcReports.map((report) => (
                     <div
                       key={`${message.id}:hc:${report.from}:${report.body.slice(0, 24)}`}
-                      className="rounded-inner border border-hairline bg-paper px-3.5 py-2.5 text-[13px] text-ink"
+                      className="rounded-inner border border-hairline bg-paper px-3.5 py-2.5 text-[length:calc(var(--vela-chat-text-size)-1px)] text-ink"
                     >
                       <div className="flex items-center justify-between gap-2 pb-1 text-[11px] text-muted">
                         <span className="font-mono font-medium text-ink">

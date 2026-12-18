@@ -67,9 +67,13 @@ test('desktop preferences persist edits and ignore invalid or corrupt values', (
   })
   expect(loadPreferences(dir)).toEqual(saved)
 
-  const hc = savePreferences({ theme: 'high-contrast' }, dir)
-  expect(hc).toEqual({ ...saved, theme: 'high-contrast' })
+  const hc = savePreferences({ theme: 'high-contrast', zoomLevel: 1.5 }, dir)
+  expect(hc).toEqual({ ...saved, theme: 'high-contrast', zoomLevel: 1.5 })
   expect(loadPreferences(dir)).toEqual(hc)
+
+  const resetZoom = savePreferences({ zoomLevel: 0 }, dir)
+  expect(resetZoom).toEqual({ ...saved, theme: 'high-contrast' })
+  expect(loadPreferences(dir)).toEqual(resetZoom)
 
   writeFileSync(
     join(dir, 'desktop-preferences.json'),
@@ -77,6 +81,7 @@ test('desktop preferences persist edits and ignore invalid or corrupt values', (
       stopDaemonOnQuit: true,
       theme: 'sepia',
       chatTextSize: '20px',
+      zoomLevel: 'big',
     }),
   )
   expect(loadPreferences(dir)).toEqual({

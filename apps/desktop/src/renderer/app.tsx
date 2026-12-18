@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ThemeAppearance } from '../shared/bridge.ts'
+import type { ChatTextSize, ThemeAppearance } from '../shared/bridge.ts'
 import { styles } from './app-styles.ts'
 import { useApprovalDraftCleanup } from './components/approval-drafts.ts'
 import { needsYou } from './format.ts'
@@ -447,7 +447,7 @@ export function App({ resume }: { resume?: Resume }) {
   })
 
   const saveAppearance = useCallback(
-    (patch: Partial<ThemeAppearance>) =>
+    (patch: Partial<ThemeAppearance & { chatTextSize: ChatTextSize }>) =>
       savePreferences(patch).catch((cause) => {
         reportPageError(errorViewFor(view), cause)
         throw cause
@@ -637,7 +637,11 @@ export function App({ resume }: { resume?: Resume }) {
           />
         }
         appearance={snapshot.settings}
+        chatTextSize={snapshot.settings.chatTextSize}
         onUpdateAppearance={saveAppearance}
+        onUpdateChatTextSize={(chatTextSize) =>
+          saveAppearance({ chatTextSize })
+        }
       />
       <InspectorNavigation.Provider value={navigation}>
         {view.name === 'agent' ? (

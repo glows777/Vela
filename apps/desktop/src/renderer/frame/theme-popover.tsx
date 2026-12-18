@@ -8,6 +8,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import type {
+  ChatTextSize,
   ThemeAppearance,
   ThemePreference,
   ThemePresetId,
@@ -32,18 +33,40 @@ const MODE_OPTIONS: readonly { value: ThemePreference; label: string }[] = [
   { value: 'high-contrast', label: 'HC' },
 ]
 
+const CHAT_SIZE_OPTIONS: readonly {
+  value: ChatTextSize
+  label: string
+  title: string
+}[] = [
+  { value: 'small', label: 'S', title: 'Small (12px)' },
+  { value: 'default', label: 'M', title: 'Default (14px)' },
+  { value: 'large', label: 'L', title: 'Large (16px)' },
+  { value: 'xl', label: 'XL', title: 'Extra large (18px)' },
+]
+
+const CHAT_SIZE_PX: Record<ChatTextSize, number> = {
+  small: 12,
+  default: 14,
+  large: 16,
+  xl: 18,
+}
+
 const POPOVER_WIDTH = 280
 const EDGE_MARGIN = 12
 
 /** Compact one-click theme switcher anchored to the sidebar footer next to Settings. */
 export function ThemePopover({
   appearance,
+  chatTextSize,
   collapsed = false,
   onUpdate,
+  onUpdateChatTextSize,
 }: {
   appearance: ThemeAppearance
+  chatTextSize?: ChatTextSize
   collapsed?: boolean
   onUpdate: (patch: Partial<ThemeAppearance>) => unknown
+  onUpdateChatTextSize?: (chatTextSize: ChatTextSize) => unknown
 }) {
   const reduced = useReducedMotion() ?? false
   const [open, setOpen] = useState(false)
@@ -363,6 +386,33 @@ export function ThemePopover({
                       </p>
                     ) : null}
                   </div>
+                  {chatTextSize && onUpdateChatTextSize ? (
+                    <>
+                      <div className={styles.divider} aria-hidden="true" />
+                      <div className={styles.sizeBlock}>
+                        <div className={styles.customHead}>
+                          <span>Text size</span>
+                          <span className={styles.sizeValue}>
+                            {CHAT_SIZE_PX[chatTextSize]}px
+                          </span>
+                        </div>
+                        <MacSegmented
+                          label="Text size"
+                          value={chatTextSize}
+                          options={CHAT_SIZE_OPTIONS}
+                          fullWidth
+                          onChange={(next) => {
+                            setError('')
+                            void Promise.resolve(
+                              onUpdateChatTextSize(next),
+                            ).catch((cause) => {
+                              setError(errorMessage(cause))
+                            })
+                          }}
+                        />
+                      </div>
+                    </>
+                  ) : null}
                 </motion.div>
               ) : null}
             </AnimatePresence>,

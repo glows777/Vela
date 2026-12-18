@@ -529,9 +529,24 @@ export async function verifyWave1ShellLayout(
           ?.getAttribute('data-collapsed') === null,
     )
 
-    // Re-open popover and verify Escape dismisses it cleanly.
+    // Re-open popover, verify quick Text size segmented control updates `--vela-chat-text-size`, then Escape dismisses cleanly.
     await appearanceBtn.click()
     await popover.waitFor()
+    const sizeGroup = popover.getByRole('radiogroup', { name: 'Text size' })
+    for (const [label, expectedPx] of [
+      ['S', '12px'],
+      ['XL', '18px'],
+      ['M', '14px'],
+    ] as const) {
+      await sizeGroup.getByText(label, { exact: true }).click()
+      await page.waitForFunction(
+        (px) =>
+          getComputedStyle(document.documentElement)
+            .getPropertyValue('--vela-chat-text-size')
+            .trim() === px,
+        expectedPx,
+      )
+    }
     await page.keyboard.press('Escape')
     await popover.waitFor({ state: 'hidden' })
 

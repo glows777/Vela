@@ -50,6 +50,20 @@ function resolveTerminalFontFamily(): string {
   return value && !value.includes('var(') ? value : FALLBACK_MONO_FONT
 }
 
+/** Derives xterm font size from the active `--vela-chat-text-size` token. */
+function resolveTerminalFontSize(compact: boolean): number {
+  const offset = compact ? 2 : 1
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return 14 - offset
+  }
+  const raw = getComputedStyle(document.documentElement)
+    .getPropertyValue('--vela-chat-text-size')
+    .trim()
+  const parsed = Number.parseFloat(raw)
+  const chatPx = Number.isFinite(parsed) && parsed > 0 ? parsed : 14
+  return Math.max(10, Math.round(chatPx) - offset)
+}
+
 function buildTerminalTheme(): ITheme {
   const background = readTokenColor('--vela-inverse', '#141918')
   const foreground = readTokenColor('--vela-on-inverse', '#f5f5f0')
@@ -169,7 +183,7 @@ export function TerminalPane({
       allowProposedApi: true,
       cursorBlink: true,
       fontFamily: resolveTerminalFontFamily(),
-      fontSize: compact ? 12 : 13,
+      fontSize: resolveTerminalFontSize(compact),
       lineHeight: 1.35,
       scrollback: 5_000,
       theme: buildTerminalTheme(),
@@ -201,15 +215,29 @@ export function TerminalPane({
       }
     })
 
-    // Keep terminal colors aligned with Light / Dark / High-contrast and palette/accent switches.
-    const syncTheme = () => {
+    // Keep terminal colors and font size aligned with theme and text-size switches.
+    const syncAppearance = () => {
       if (disposed) return
       term.options.theme = buildTerminalTheme()
+      const nextFontSize = resolveTerminalFontSize(compact)
+      if (term.options.fontSize !== nextFontSize) {
+        term.options.fontSize = nextFontSize
+        if (engagedRef.current) {
+          fitInteractive()
+        } else {
+          term.refresh(0, Math.max(0, term.rows - 1))
+        }
+      }
     }
-    const themeObserver = new MutationObserver(syncTheme)
+    const themeObserver = new MutationObserver(syncAppearance)
     themeObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ['data-theme', 'data-theme-preset', 'style'],
+      attributeFilter: [
+        'data-theme',
+        'data-theme-preset',
+        'data-chat-size',
+        'style',
+      ],
     })
     const colorSchemeQuery =
       typeof window.matchMedia === 'function'
@@ -223,9 +251,9 @@ export function TerminalPane({
       typeof window.matchMedia === 'function'
         ? window.matchMedia('(forced-colors: active)')
         : null
-    colorSchemeQuery?.addEventListener('change', syncTheme)
-    contrastQuery?.addEventListener('change', syncTheme)
-    forcedColorsQuery?.addEventListener('change', syncTheme)
+    colorSchemeQuery?.addEventListener('change', syncAppearance)
+    contrastQuery?.addEventListener('change', syncAppearance)
+    forcedColorsQuery?.addEventListener('change', syncAppearance)
 
     // IME-safe key handling: never interfere with composition; handle macOS ⌘C / ⌘V cleanly.
     term.attachCustomKeyEventHandler((ev) => {
@@ -282,9 +310,9 @@ export function TerminalPane({
     return () => {
       disposed = true
       themeObserver.disconnect()
-      colorSchemeQuery?.removeEventListener('change', syncTheme)
-      contrastQuery?.removeEventListener('change', syncTheme)
-      forcedColorsQuery?.removeEventListener('change', syncTheme)
+      colorSchemeQuery?.removeEventListener('change', syncAppearance)
+      contrastQuery?.removeEventListener('change', syncAppearance)
+      forcedColorsQuery?.removeEventListener('change', syncAppearance)
       resizeObserver.disconnect()
       textarea?.removeEventListener('focus', onFocus)
       textarea?.removeEventListener('blur', onBlur)

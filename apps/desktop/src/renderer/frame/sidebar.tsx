@@ -23,6 +23,7 @@ import {
 } from 'react'
 import velaFaceUrl from '../../assets/vela-icon-180.png'
 import type {
+  ChatTextSize,
   Connection,
   LocalProject,
   Project,
@@ -196,7 +197,9 @@ export function Sidebar({
   agentsSection,
   footerExtra,
   appearance,
+  chatTextSize,
   onUpdateAppearance,
+  onUpdateChatTextSize,
 }: {
   projects: Project[]
   sessions: Record<string, Session>
@@ -231,8 +234,12 @@ export function Sidebar({
   footerExtra?: ReactNode
   /** Current theme appearance for the compact sidebar footer theme switcher. */
   appearance?: ThemeAppearance
+  /** Active chat text size tier surfaced in the compact appearance popover. */
+  chatTextSize?: ChatTextSize
   /** Persists updates made from the sidebar footer theme switcher. */
   onUpdateAppearance?: (patch: Partial<ThemeAppearance>) => unknown
+  /** Persists chat text size updates from the compact appearance popover. */
+  onUpdateChatTextSize?: (chatTextSize: ChatTextSize) => unknown
 }) {
   const lark = connections.lark
   const larkGroupCount = projects.filter((p) => p.channel === 'lark').length
@@ -570,8 +577,10 @@ export function Sidebar({
             {appearance && onUpdateAppearance ? (
               <ThemePopover
                 appearance={appearance}
+                chatTextSize={chatTextSize}
                 collapsed={sidebarCollapsed}
                 onUpdate={onUpdateAppearance}
+                onUpdateChatTextSize={onUpdateChatTextSize}
               />
             ) : null}
           </div>

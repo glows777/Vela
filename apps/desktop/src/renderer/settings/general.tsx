@@ -65,9 +65,14 @@ export function General({ settings }: { settings: SettingsState }) {
       <div className={styles.card}>
         <AppearanceControls settings={settings} onUpdate={updatePref} />
         <div className={styles.cardRow}>
-          <label className={styles.cardTitle} htmlFor="general-chat-size">
-            Chat text size
-          </label>
+          <div className={styles.cardMain}>
+            <label className={styles.cardTitle} htmlFor="general-chat-size">
+              Chat text size
+            </label>
+            <span className={styles.cardSub}>
+              Scales messages, code blocks, and embedded terminals.
+            </span>
+          </div>
           <Select
             id="general-chat-size"
             label="Chat text size"

@@ -23,6 +23,7 @@ import {
   normalizeThemeAccent,
 } from '../shared/theme-engine.ts'
 import { isValidWindowBounds } from './window-bounds.ts'
+import { normalizeZoomLevel } from './window-zoom.ts'
 
 export type { DesktopPreferences }
 
@@ -237,6 +238,7 @@ function readPreferences(filePath: string): {
     themeAccent?: unknown
     themeSurfaceTint?: unknown
     chatTextSize?: unknown
+    zoomLevel?: unknown
     sidebarCollapsed?: unknown
     windowBounds?: unknown
     pinnedWorkspaces?: unknown
@@ -256,6 +258,7 @@ function readPreferences(filePath: string): {
       ? parsed.themePreset
       : undefined
   const themeAccent = normalizeThemeAccent(parsed.themeAccent)
+  const zoomLevel = normalizeZoomLevel(parsed.zoomLevel)
   return {
     prefs: {
       ...(parsed.automaticUpdates === false ? { automaticUpdates: false } : {}),
@@ -273,6 +276,7 @@ function readPreferences(filePath: string): {
       chatTextSize: isChatTextSize(parsed.chatTextSize)
         ? parsed.chatTextSize
         : DEFAULT_PREFERENCES.chatTextSize,
+      ...(zoomLevel !== undefined ? { zoomLevel } : {}),
       ...(typeof parsed.sidebarCollapsed === 'boolean'
         ? { sidebarCollapsed: parsed.sidebarCollapsed }
         : {}),
@@ -338,6 +342,10 @@ export function savePreferences(
         ? false
         : undefined
       : current.themeSurfaceTint
+  const zoomLevel =
+    patch.zoomLevel !== undefined
+      ? normalizeZoomLevel(patch.zoomLevel)
+      : current.zoomLevel
   const next: DesktopPreferences = {
     ...((patch.automaticUpdates ?? current.automaticUpdates) === false
       ? { automaticUpdates: false }
@@ -355,6 +363,7 @@ export function savePreferences(
     chatTextSize: isChatTextSize(patch.chatTextSize)
       ? patch.chatTextSize
       : current.chatTextSize,
+    ...(zoomLevel !== undefined ? { zoomLevel } : {}),
     ...(typeof sidebarCollapsed === 'boolean' ? { sidebarCollapsed } : {}),
     ...(patchedBounds ? { windowBounds: patchedBounds } : {}),
     ...(pinnedWorkspaces.length > 0 ? { pinnedWorkspaces } : {}),

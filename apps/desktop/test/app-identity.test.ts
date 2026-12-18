@@ -5,6 +5,14 @@ import {
   buildApplicationMenuDescriptors,
   formatAboutCredits,
 } from '../src/main/app-identity-model.ts'
+import {
+  MAX_ZOOM_LEVEL,
+  MIN_ZOOM_LEVEL,
+  normalizeZoomLevel,
+  resolveSecondaryZoomShortcut,
+  stepZoomLevel,
+  zoomLevelToFactor,
+} from '../src/main/window-zoom.ts'
 
 describe('app identity metadata and menu model', () => {
   test('buildAppInfo populates canonical Vela identity and normalizes blanks', () => {
@@ -82,6 +90,30 @@ describe('app identity metadata and menu model', () => {
         (item) => 'role' in item && item.role === 'toggleDevTools',
       ),
     ).toBe(false)
+    expect(
+      viewProdSub.some(
+        (item) =>
+          'action' in item &&
+          item.action === 'zoom_in' &&
+          item.accelerator === 'CommandOrControl+=',
+      ),
+    ).toBe(true)
+    expect(
+      viewProdSub.some(
+        (item) =>
+          'action' in item &&
+          item.action === 'zoom_out' &&
+          item.accelerator === 'CommandOrControl+-',
+      ),
+    ).toBe(true)
+    expect(
+      viewProdSub.some(
+        (item) =>
+          'action' in item &&
+          item.action === 'zoom_reset' &&
+          item.accelerator === 'CommandOrControl+0',
+      ),
+    ).toBe(true)
 
     const dev = buildApplicationMenuDescriptors('darwin', { isDev: true })
     const viewDev = dev.find((item) => 'label' in item && item.label === 'View')
@@ -129,5 +161,103 @@ describe('app identity metadata and menu model', () => {
         (item) => 'action' in item && item.action === 'open_repository',
       ),
     ).toBe(true)
+  })
+
+  test('window zoom helpers clamp, step, convert factor, and match secondary zoom shortcuts without double-firing menu accelerators', () => {
+    expect(normalizeZoomLevel(0)).toBeUndefined()
+    expect(normalizeZoomLevel(-0)).toBeUndefined()
+    expect(normalizeZoomLevel(Number.NaN)).toBeUndefined()
+    expect(normalizeZoomLevel('1.5')).toBeUndefined()
+    expect(normalizeZoomLevel(1.26)).toBe(1.5)
+    expect(normalizeZoomLevel(99)).toBe(MAX_ZOOM_LEVEL)
+    expect(normalizeZoomLevel(-99)).toBe(MIN_ZOOM_LEVEL)
+
+    expect(stepZoomLevel(0, 'in')).toBe(0.5)
+    expect(stepZoomLevel(0.5, 'out')).toBe(0)
+    expect(stepZoomLevel(MAX_ZOOM_LEVEL, 'in')).toBe(MAX_ZOOM_LEVEL)
+    expect(stepZoomLevel(MIN_ZOOM_LEVEL, 'out')).toBe(MIN_ZOOM_LEVEL)
+    expect(stepZoomLevel(2, 'reset')).toBe(0)
+    expect(zoomLevelToFactor(0)).toBe(1)
+    expect(zoomLevelToFactor(1)).toBeCloseTo(1.2, 6)
+
+    const base = {
+      type: 'keyDown',
+      key: '',
+      code: '',
+      meta: false,
+      control: false,
+      shift: false,
+      alt: false,
+    }
+    // Primary menu accelerators (Cmd+=, Cmd+-, Cmd+0) are not intercepted in before-input-event
+    expect(
+      resolveSecondaryZoomShortcut(
+        { ...base, key: '=', code: 'Equal', meta: true },
+        'darwin',
+      ),
+    ).toBeNull()
+    expect(
+      resolveSecondaryZoomShortcut(
+        { ...base, key: '-', code: 'Minus', meta: true },
+        'darwin',
+      ),
+    ).toBeNull()
+    expect(
+      resolveSecondaryZoomShortcut(
+        { ...base, key: '0', code: 'Digit0', meta: true },
+        'darwin',
+      ),
+    ).toBeNull()
+
+    // Secondary shortcuts (Cmd+Shift+= / '+', Numpad +/-/0, and Ctrl+Shift+= on Linux/Win)
+    expect(
+      resolveSecondaryZoomShortcut(
+        { ...base, key: '+', code: 'Equal', meta: true, shift: true },
+        'darwin',
+      ),
+    ).toBe('in')
+    expect(
+      resolveSecondaryZoomShortcut(
+        { ...base, key: '+', code: 'BracketRight', meta: true },
+        'darwin',
+      ),
+    ).toBe('in')
+    expect(
+      resolveSecondaryZoomShortcut(
+        { ...base, key: '+', code: 'NumpadAdd', meta: true },
+        'darwin',
+      ),
+    ).toBe('in')
+    expect(
+      resolveSecondaryZoomShortcut(
+        { ...base, key: '-', code: 'NumpadSubtract', meta: true },
+        'darwin',
+      ),
+    ).toBe('out')
+    expect(
+      resolveSecondaryZoomShortcut(
+        { ...base, key: '0', code: 'Numpad0', meta: true },
+        'darwin',
+      ),
+    ).toBe('reset')
+    expect(
+      resolveSecondaryZoomShortcut(
+        { ...base, key: '+', code: 'Equal', control: true, shift: true },
+        'linux',
+      ),
+    ).toBe('in')
+    expect(
+      resolveSecondaryZoomShortcut(
+        {
+          ...base,
+          type: 'keyUp',
+          key: '+',
+          code: 'Equal',
+          meta: true,
+          shift: true,
+        },
+        'darwin',
+      ),
+    ).toBeNull()
   })
 })
