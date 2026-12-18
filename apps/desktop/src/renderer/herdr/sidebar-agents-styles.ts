@@ -46,18 +46,13 @@ export const agentSidebarStyles = {
     'group/nav-row relative flex items-center gap-[6px] w-full min-w-0 min-h-[26px] pr-[8px] pl-[8px] border-0 rounded-[7px] bg-transparent text-muted text-[12px] text-left cursor-default [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)] aria-[current=page]:bg-transparent aria-[current=page]:text-on-nav-selected aria-[current=page]:font-medium [&:hover:not([aria-current=page])]:bg-sidebar-hover [&:hover:not([aria-current=page])]:text-ink [&:active:not([aria-current=page])]:bg-sidebar-selected',
   termIcon:
     'relative z-[1] flex-none text-subtle group-aria-[current=page]/nav-row:text-on-nav-selected-hint',
-  dot: 'relative z-[1] flex-none size-[7px] mx-[2px] rounded-[var(--vela-radius-round)]',
-  dot_waiting: 'bg-accent',
-  dot_running:
-    'bg-live-dot animate-[vela-live-pulse_var(--vela-duration-pulse)_var(--vela-ease-in-out)_infinite] motion-reduce:animate-none',
-  dot_unread: 'bg-teal',
-  dot_idle: 'bg-line group-aria-[current=page]/nav-row:bg-on-nav-selected-hint',
   agentTitle: 'relative z-[1] flex-1 min-w-0 truncate',
   pinIcon:
     'relative z-[1] flex-none text-subtle group-aria-[current=page]/nav-row:text-on-nav-selected-hint',
   engineTag:
     'relative z-[1] flex-none font-mono text-[10.5px] text-subtle group-aria-[current=page]/nav-row:text-on-nav-selected-hint',
   engineIcon: 'relative z-[1] flex-none',
+  statusMark: 'relative z-[1] flex-none',
   bucketBtn:
     'flex items-center gap-[6px] w-full min-h-[26px] mt-[8px] px-[6px] border-0 rounded-[8px] bg-transparent text-subtle text-[11.5px] font-medium text-left cursor-default hover:bg-sidebar-hover hover:text-ink [transition:background-color_120ms_var(--vela-ease-standard)]',
   bucketCount: 'ml-auto font-mono text-[10.5px] tabular-nums text-subtle',

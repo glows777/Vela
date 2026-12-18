@@ -22,6 +22,7 @@ import {
   resolveActiveDrawerTerminalAddress,
   resolveHerdrSpaceContext,
 } from '../src/renderer/herdr/herdr-drawer-terminal-tabs.tsx'
+import { SidebarAgents } from '../src/renderer/herdr/sidebar-agents.tsx'
 import {
   clampHerdrDrawerWidth,
   HERDR_DRAWER_DEFAULT_WIDTH,
@@ -242,6 +243,147 @@ describe('Pack A StatusMark 6-state taxonomy (4A)', () => {
       state: 'thinking',
       label: 'Thinking…',
     })
+  })
+
+  test('SidebarAgents places AgentIcon left and Pack A StatusMark right with semantic live/accent tones and hides idle marks even when selected', () => {
+    const snapshot: HerdrSnapshot = {
+      connection: 'connected',
+      socketPath: '/tmp/herdr.sock',
+      version: '0.1.23',
+      coreName: 'default',
+      features: ['automatic_input'],
+      machines: [],
+      docs: {},
+      templates: [],
+      herdrAppAvailable: false,
+      sessionTitles: {},
+      terminals: [
+        makeTerminal({
+          address: 't-think',
+          engine: 'claude',
+          title: 'Think row',
+          status: { state: 'working', app: 'claude' },
+          status_ms: 5_000,
+        }),
+        makeTerminal({
+          address: 't-work',
+          engine: 'agy',
+          title: 'Work row',
+          status: { state: 'working', app: 'agy', msg: 'Running tests' },
+          status_ms: 4_000,
+        }),
+        makeTerminal({
+          address: 't-block',
+          engine: 'codex',
+          title: 'Blocked row',
+          status: { state: 'blocked', app: 'codex', kind: 'permission' },
+          status_ms: 3_000,
+        }),
+        makeTerminal({
+          address: 't-unread',
+          engine: 'pi',
+          title: 'Unread done row',
+          turn: 3,
+          labels: { 'herdr.seen': '2' },
+          status: { state: 'done', app: 'pi' },
+          status_ms: 2_000,
+        }),
+        makeTerminal({
+          address: 't-seen',
+          engine: 'vela',
+          title: 'Seen done row',
+          turn: 3,
+          labels: { 'herdr.seen': '3' },
+          status: { state: 'done', app: 'vela' },
+          status_ms: 1_500,
+        }),
+        makeTerminal({
+          address: 't-custom',
+          engine: 'aider',
+          argv: ['aider'],
+          title: 'Custom agent row',
+          labels: { 'vela.gui': '1' },
+          status: { state: 'idle' },
+          status_ms: 1_000,
+        }),
+      ],
+    }
+
+    const html = renderToStaticMarkup(
+      createElement(SidebarAgents, {
+        snapshot,
+        current: 'agent:t-seen',
+        onSelectAgent: () => {},
+        onNewAgent: () => {},
+      }),
+    )
+
+    const buttonOf = (title: string) => {
+      const match = html.match(
+        new RegExp(
+          `<button[^>]*title="${title} \\([^"]+\\)"[^>]*>.*?</button>`,
+        ),
+      )
+      expect(match).not.toBeNull()
+      return match![0]
+    }
+
+    // Active rows place brand AgentIcon BEFORE title and Pack A StatusMark AFTER title.
+    const thinkBtn = buttonOf('Think row')
+    expect(thinkBtn).toContain('data-agent-status="thinking"')
+    expect(thinkBtn).toContain('data-agent-icon="claude"')
+    expect(thinkBtn).toContain('data-status-mark="thinking"')
+    expect(thinkBtn).toContain('text-live-dot')
+    expect(thinkBtn.indexOf('data-agent-icon="claude"')).toBeLessThan(
+      thinkBtn.indexOf('>Think row<'),
+    )
+    expect(thinkBtn.indexOf('>Think row<')).toBeLessThan(
+      thinkBtn.indexOf('data-status-mark="thinking"'),
+    )
+
+    const workBtn = buttonOf('Work row')
+    expect(workBtn).toContain('data-agent-status="working"')
+    expect(workBtn).toContain('data-agent-icon="agy"')
+    expect(workBtn).toContain('data-status-mark="working"')
+    expect(workBtn).toContain('text-live-dot')
+    expect(workBtn).not.toContain('text-teal')
+    expect(workBtn).not.toContain('bg-teal')
+    expect(workBtn.indexOf('data-agent-icon="agy"')).toBeLessThan(
+      workBtn.indexOf('>Work row<'),
+    )
+    expect(workBtn.indexOf('>Work row<')).toBeLessThan(
+      workBtn.indexOf('data-status-mark="working"'),
+    )
+
+    const blockBtn = buttonOf('Blocked row')
+    expect(blockBtn).toContain('data-agent-status="blocked"')
+    expect(blockBtn).toContain('data-agent-icon="codex"')
+    expect(blockBtn).toContain('data-status-mark="blocked"')
+    expect(blockBtn).toContain('text-accent')
+
+    const unreadBtn = buttonOf('Unread done row')
+    expect(unreadBtn).toContain('data-agent-status="done"')
+    expect(unreadBtn).toContain('data-agent-icon="pi"')
+    expect(unreadBtn).toContain('data-status-mark="done"')
+    expect(unreadBtn).toContain('text-live-dot')
+    expect(unreadBtn).not.toContain('text-teal')
+    expect(unreadBtn).not.toContain('bg-teal')
+
+    // Selected already-seen `done` row renders ZERO right-side status indicator.
+    const seenBtn = buttonOf('Seen done row')
+    expect(seenBtn).toContain('aria-current="page"')
+    expect(seenBtn).toContain('data-agent-status="idle"')
+    expect(seenBtn).toContain('data-agent-icon="vela"')
+    expect(seenBtn).not.toContain('data-status-mark')
+
+    // Unknown AI engine falls back cleanly to a left shell icon and omits status mark when idle.
+    const customBtn = buttonOf('Custom agent row')
+    expect(customBtn).toContain('data-agent-status="idle"')
+    expect(customBtn).toContain('data-agent-icon="shell"')
+    expect(customBtn).not.toContain('data-status-mark')
+    expect(customBtn.indexOf('data-agent-icon="shell"')).toBeLessThan(
+      customBtn.indexOf('>Custom agent row<'),
+    )
   })
 })
 

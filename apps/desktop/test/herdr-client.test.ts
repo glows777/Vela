@@ -9,7 +9,15 @@ import {
   FRAME_FOCUS,
   FRAME_RESIZE,
 } from '../src/main/herdr/framing.ts'
-import { HERDR_APP_DOC, type HerdrAttachHandle } from '../src/shared/herdr.ts'
+import {
+  applyTerminalEvent,
+  normalizeTerminal,
+} from '../src/main/herdr/model.ts'
+import {
+  HERDR_APP_DOC,
+  type HerdrAttachHandle,
+  type HerdrTerminal,
+} from '../src/shared/herdr.ts'
 import {
   FakeHerdrCore,
   makeTerminalRecord,
@@ -594,5 +602,119 @@ describe('HerdrClient', () => {
     await waitFor(() => conn3.frames.some((f) => f.channel === ch3))
     expect(conn3.frames.find((f) => f.channel === ch3)!.kind).toBe(FRAME_DATA)
     await h3.close()
+  })
+
+  test('applyTerminalEvent qualifies unqualified remote terminal addresses when event.machine is set', () => {
+    const terminals = new Map<string, HerdrTerminal>()
+
+    // 1. Remote `created` with unqualified record.address qualifies both address and machine.
+    expect(
+      applyTerminalEvent(terminals, {
+        type: 'created',
+        machine: 'box',
+        terminal: 't7',
+        data: makeTerminalRecord('t7', {
+          status: { state: 'idle', app: 'claude' },
+        }),
+      }),
+    ).toBe(true)
+    expect(terminals.has('t7')).toBe(false)
+    expect(terminals.get('box/t7')?.address).toBe('box/t7')
+    expect(terminals.get('box/t7')?.machine).toBe('box')
+
+    // 2. Remote `status`, `turn`, `title`, and `labels` events with unqualified `terminal: 't7'` update `box/t7`.
+    expect(
+      applyTerminalEvent(terminals, {
+        type: 'status',
+        machine: 'box',
+        terminal: 't7',
+        data: {
+          status: { state: 'working', app: 'claude', msg: 'Running tests' },
+          records: { r1: { state: 'working' } },
+          status_ms: 4200,
+        },
+      }),
+    ).toBe(true)
+    expect(terminals.get('box/t7')?.status).toEqual({
+      state: 'working',
+      app: 'claude',
+      msg: 'Running tests',
+    })
+    expect(terminals.get('box/t7')?.status_ms).toBe(4200)
+
+    expect(
+      applyTerminalEvent(terminals, {
+        type: 'turn',
+        machine: 'box',
+        terminal: 't7',
+        data: { turn: 3 },
+      }),
+    ).toBe(true)
+    expect(terminals.get('box/t7')?.turn).toBe(3)
+
+    expect(
+      applyTerminalEvent(terminals, {
+        type: 'labels',
+        machine: 'box',
+        terminal: 't7',
+        data: { labels: { 'herdr.seen': '2' } },
+      }),
+    ).toBe(true)
+    expect(terminals.get('box/t7')?.labels).toEqual({ 'herdr.seen': '2' })
+
+    // 3. Remote `labels.record` and `restarted` qualify unqualified record.address and do not double-prefix already-qualified ones.
+    expect(
+      applyTerminalEvent(terminals, {
+        type: 'labels',
+        machine: 'box',
+        terminal: 't7',
+        data: {
+          record: makeTerminalRecord('t7', {
+            labels: { 'herdr.seen': '3', 'herdr.pinned': '1' },
+          }),
+        },
+      }),
+    ).toBe(true)
+    expect(terminals.get('box/t7')?.labels).toEqual({
+      'herdr.seen': '3',
+      'herdr.pinned': '1',
+    })
+    expect(terminals.get('box/t7')?.machine).toBe('box')
+
+    expect(
+      applyTerminalEvent(terminals, {
+        type: 'restarted',
+        machine: 'box',
+        terminal: 't7',
+        data: makeTerminalRecord('t7', { pid: 888 }),
+      }),
+    ).toBe(true)
+    expect(terminals.get('box/t7')?.pid).toBe(888)
+    expect(terminals.get('box/t7')?.machine).toBe('box')
+
+    // Already-qualified remote address stays single-prefixed.
+    const preQualified = normalizeTerminal(makeTerminalRecord('box/t8'))!
+    terminals.set(preQualified.address, preQualified)
+    expect(
+      applyTerminalEvent(terminals, {
+        type: 'title',
+        machine: 'box',
+        terminal: 'box/t8',
+        data: { title: 'Already qualified' },
+      }),
+    ).toBe(true)
+    expect(terminals.get('box/t8')?.title).toBe('Already qualified')
+    expect(terminals.has('box/box/t8')).toBe(false)
+
+    // 4. Remote `removed` with unqualified `terminal: 't7'` deletes `box/t7`.
+    expect(
+      applyTerminalEvent(terminals, {
+        type: 'removed',
+        machine: 'box',
+        terminal: 't7',
+        data: {},
+      }),
+    ).toBe(true)
+    expect(terminals.has('box/t7')).toBe(false)
   })
 })
