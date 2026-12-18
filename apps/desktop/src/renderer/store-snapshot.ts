@@ -1,6 +1,6 @@
 import { useRef, useSyncExternalStore } from 'react'
 import { initialSnapshot, type Snapshot } from './store-state.ts'
-import { applyChatTextSize, applyTheme } from './theme.ts'
+import { applyAppearance, applyChatTextSize } from './theme.ts'
 
 // Reducers read the latest input immediately. React sees only published snapshots.
 export let snapshot = initialSnapshot
@@ -17,7 +17,7 @@ function notify() {
 
 export function publish(change: Partial<Snapshot>, batch = false) {
   if (change.settings) {
-    applyTheme(change.settings.theme)
+    applyAppearance(change.settings)
     applyChatTextSize(change.settings.chatTextSize)
   }
   snapshot = { ...snapshot, ...change }

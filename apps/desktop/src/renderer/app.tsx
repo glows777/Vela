@@ -507,13 +507,18 @@ export function App({ resume }: { resume?: Resume }) {
       openGeneralSettings,
       openSettingsSection,
       setTheme: (theme) => {
-        void savePreferences({ theme })
+        void savePreferences({ theme }).catch(() => {})
+      },
+      appearance: snapshot.settings,
+      updateAppearance: (patch) => {
+        void savePreferences(patch).catch(() => {})
       },
     })
   }, [
     paletteOpen,
     snapshot.projects,
     snapshot.sessions,
+    snapshot.settings,
     herdrSnapshot,
     activeAgent,
     hasSessionsRail,
@@ -636,6 +641,10 @@ export function App({ resume }: { resume?: Resume }) {
             onOpenSettings={openHerdrSettings}
           />
         }
+        appearance={snapshot.settings}
+        onUpdateAppearance={(patch) => {
+          void savePreferences(patch).catch(() => {})
+        }}
       />
       <InspectorNavigation.Provider value={navigation}>
         {view.name === 'agent' && activeAgent ? (

@@ -167,7 +167,7 @@ export function ChangesView({
                         <NavPill
                           layoutId="changes-file-pill"
                           dependency={file?.path}
-                          className="bg-nav-selected dark:shadow-[inset_0_0_0_0.5px_rgba(215,246,226,0.14)]"
+                          className="bg-nav-selected dark:shadow-[inset_0_0_0_0.5px_var(--vela-nav-selected-edge)]"
                         />
                       ) : null}
                       <span

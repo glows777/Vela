@@ -170,6 +170,9 @@
   --vela-ease-spring: linear(0, 0.0399, 0.1308, 0.2424, 0.357, 0.4651, 0.5617, 0.6454, 0.7161, 0.7747, 0.8226, 0.8614, 0.8925, 0.9172, 0.9367, 0.9521, 0.9641, 0.9735, 0.9807, 0.9863, 0.9907, 0.994, 0.9965, 0.9985, 1);
   --vela-nav-selected: #d6efe0;
   --vela-on-nav-selected: #0f3331;
+  --vela-nav-selected-edge: transparent;
+  --vela-thinking-start: #5da991;
+  --vela-thinking-end: #1e5f5a;
   --vela-done: #1f7a53;
   --vela-need-soft: #fdeee9;
   --vela-need-ring: rgba(224, 90, 62, 0.36);
@@ -254,6 +257,9 @@
   --vela-tab-shadow: 0 1px 2px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.05);
   --vela-nav-selected: #1c312b;
   --vela-on-nav-selected: #d7f6e2;
+  --vela-nav-selected-edge: rgba(215, 246, 226, 0.14);
+  --vela-thinking-start: #3b7d6f;
+  --vela-thinking-end: #8fd0ca;
   --vela-done: #7fdca4;
   --vela-need-soft: rgba(244, 124, 91, 0.12);
   --vela-need-ring: rgba(244, 124, 91, 0.34);
@@ -338,6 +344,9 @@
   --vela-tab-shadow: 0 0 0 1px #4a6965;
   --vela-nav-selected: #c2efcf;
   --vela-on-nav-selected: #0a2224;
+  --vela-nav-selected-edge: #4a6965;
+  --vela-thinking-start: #1b4750;
+  --vela-thinking-end: #0a2224;
   --vela-done: #166341;
   --vela-need-soft: #fde3da;
   --vela-need-ring: #9a2a12;
@@ -423,6 +432,9 @@
   --vela-tab-shadow: 0 1px 2px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.05);
   --vela-nav-selected: #1c312b;
   --vela-on-nav-selected: #d7f6e2;
+  --vela-nav-selected-edge: rgba(215, 246, 226, 0.14);
+  --vela-thinking-start: #3b7d6f;
+  --vela-thinking-end: #8fd0ca;
   --vela-done: #7fdca4;
   --vela-need-soft: rgba(244, 124, 91, 0.12);
   --vela-need-ring: rgba(244, 124, 91, 0.34);
@@ -509,6 +521,9 @@
   --vela-tab-shadow: 0 0 0 1px #4a6965;
   --vela-nav-selected: #c2efcf;
   --vela-on-nav-selected: #0a2224;
+  --vela-nav-selected-edge: #4a6965;
+  --vela-thinking-start: #1b4750;
+  --vela-thinking-end: #0a2224;
   --vela-done: #166341;
   --vela-need-soft: #fde3da;
   --vela-need-ring: #9a2a12;
@@ -587,6 +602,9 @@
   --color-popover: var(--vela-popover-bg);
   --color-nav-selected: var(--vela-nav-selected);
   --color-on-nav-selected: var(--vela-on-nav-selected);
+  --color-nav-selected-edge: var(--vela-nav-selected-edge);
+  --color-thinking-start: var(--vela-thinking-start);
+  --color-thinking-end: var(--vela-thinking-end);
   --color-done: var(--vela-done);
   --color-need-soft: var(--vela-need-soft);
   --color-need-ring: var(--vela-need-ring);

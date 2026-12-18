@@ -13,12 +13,15 @@ import { dirname, join } from 'node:path'
 import {
   type DesktopPreferences,
   isChatTextSize,
-  THEME_PREFERENCES,
-  type ThemePreference,
   type WindowBounds,
   type WorkspacePreference,
 } from '../shared/bridge.ts'
 import { type EngineId, isEngine } from '../shared/engine.ts'
+import {
+  isThemePreference,
+  isThemePreset,
+  normalizeThemeAccent,
+} from '../shared/theme-engine.ts'
 import { isValidWindowBounds } from './window-bounds.ts'
 
 export type { DesktopPreferences }
@@ -27,13 +30,6 @@ const DEFAULT_PREFERENCES: DesktopPreferences = {
   stopDaemonOnQuit: false,
   theme: 'system',
   chatTextSize: 'default',
-}
-
-function isThemePreference(value: unknown): value is ThemePreference {
-  return (
-    typeof value === 'string' &&
-    (THEME_PREFERENCES as readonly string[]).includes(value)
-  )
 }
 
 function resolvePreferencesPath(userDataDir?: string): string {
@@ -237,6 +233,9 @@ function readPreferences(filePath: string): {
     defaultDriver?: unknown
     stopDaemonOnQuit?: unknown
     theme?: unknown
+    themePreset?: unknown
+    themeAccent?: unknown
+    themeSurfaceTint?: unknown
     chatTextSize?: unknown
     sidebarCollapsed?: unknown
     windowBounds?: unknown
@@ -252,6 +251,11 @@ function readPreferences(filePath: string): {
     isEngine(parsed.defaultDriver) && parsed.defaultDriver !== 'vela'
       ? parsed.defaultDriver
       : undefined
+  const themePreset =
+    isThemePreset(parsed.themePreset) && parsed.themePreset !== 'vela'
+      ? parsed.themePreset
+      : undefined
+  const themeAccent = normalizeThemeAccent(parsed.themeAccent)
   return {
     prefs: {
       ...(parsed.automaticUpdates === false ? { automaticUpdates: false } : {}),
@@ -263,6 +267,9 @@ function readPreferences(filePath: string): {
       theme: isThemePreference(parsed.theme)
         ? parsed.theme
         : DEFAULT_PREFERENCES.theme,
+      ...(themePreset ? { themePreset } : {}),
+      ...(themeAccent ? { themeAccent } : {}),
+      ...(parsed.themeSurfaceTint === false ? { themeSurfaceTint: false } : {}),
       chatTextSize: isChatTextSize(parsed.chatTextSize)
         ? parsed.chatTextSize
         : DEFAULT_PREFERENCES.chatTextSize,
@@ -315,6 +322,22 @@ export function savePreferences(
         ? patch.defaultDriver
         : undefined
       : current.defaultDriver
+  const themePreset =
+    patch.themePreset !== undefined
+      ? isThemePreset(patch.themePreset) && patch.themePreset !== 'vela'
+        ? patch.themePreset
+        : undefined
+      : current.themePreset
+  const themeAccent =
+    patch.themeAccent !== undefined
+      ? normalizeThemeAccent(patch.themeAccent)
+      : current.themeAccent
+  const themeSurfaceTint =
+    typeof patch.themeSurfaceTint === 'boolean'
+      ? patch.themeSurfaceTint === false
+        ? false
+        : undefined
+      : current.themeSurfaceTint
   const next: DesktopPreferences = {
     ...((patch.automaticUpdates ?? current.automaticUpdates) === false
       ? { automaticUpdates: false }
@@ -326,6 +349,9 @@ export function savePreferences(
         ? patch.stopDaemonOnQuit
         : current.stopDaemonOnQuit,
     theme: isThemePreference(patch.theme) ? patch.theme : current.theme,
+    ...(themePreset ? { themePreset } : {}),
+    ...(themeAccent ? { themeAccent } : {}),
+    ...(themeSurfaceTint === false ? { themeSurfaceTint: false } : {}),
     chatTextSize: isChatTextSize(patch.chatTextSize)
       ? patch.chatTextSize
       : current.chatTextSize,

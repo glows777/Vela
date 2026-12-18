@@ -223,6 +223,7 @@ export async function verifyWave1ShellLayout(
       window.vela = { ...window.vela, ...bridge } as DesktopBridge
       localStorage.removeItem('vela:rail-width')
       localStorage.removeItem('vela:theme')
+      localStorage.removeItem('vela:appearance')
     },
     {
       baseSettings: initialSettings,
@@ -400,6 +401,114 @@ export async function verifyWave1ShellLayout(
       expect(Math.round(sidebarCheck.dragHeight), detail).toBe(34)
       expect(Math.round(sidebarCheck.dragCenterY), detail).toBe(26)
     }
+
+    // One-click sidebar Appearance popover + preset switching + custom OKLCH hex color & Reset.
+    const appearanceBtn = sidebar.getByRole('button', { name: 'Appearance' })
+    await appearanceBtn.click()
+    const popover = page.getByRole('dialog', { name: 'Appearance switcher' })
+    await popover.waitFor()
+    const popBox = await popover.boundingBox()
+    expect(popBox).not.toBeNull()
+    expect(popBox!.x).toBeGreaterThanOrEqual(0)
+    expect(popBox!.y).toBeGreaterThanOrEqual(0)
+    expect(popBox!.x + popBox!.width).toBeLessThanOrEqual(1280)
+
+    // Starting in High Contrast: typing valid hex then backspacing to invalid & blurring/escaping restores HC cleanly.
+    const hexInput = popover.getByLabel('Custom theme hex color')
+    await hexInput.fill('#0071e3')
+    await page.waitForFunction(
+      () =>
+        document.documentElement.dataset.theme === 'light' &&
+        document.documentElement.dataset.themePreset === 'custom',
+    )
+    await hexInput.press('Backspace')
+    await hexInput.press('Enter')
+    await page.waitForFunction(
+      () =>
+        document.documentElement.dataset.theme === 'high-contrast' &&
+        document.documentElement.dataset.themePreset === undefined,
+    )
+    expect(await hexInput.inputValue()).toBe('')
+
+    await hexInput.fill('#0071e3')
+    await hexInput.press('Backspace')
+    await page.keyboard.press('Escape')
+    await popover.waitFor({ state: 'hidden' })
+    await page.waitForFunction(
+      () =>
+        document.documentElement.dataset.theme === 'high-contrast' &&
+        document.documentElement.dataset.themePreset === undefined,
+    )
+    await appearanceBtn.click()
+    await popover.waitFor()
+
+    // Switch from High Contrast into Mono preset (auto-exits HC into Light).
+    await popover.getByRole('button', { name: 'Mono' }).click()
+    const monoBg = await resolveCssColor(page, '#f5f5f7')
+    await page.waitForFunction((expectedBg) => {
+      const aside = document.querySelector('aside[aria-label="Sidebar"]')
+      const panel = aside?.firstElementChild as HTMLElement | null
+      return (
+        document.documentElement.dataset.theme === 'light' &&
+        document.documentElement.dataset.themePreset === 'mono' &&
+        panel !== null &&
+        getComputedStyle(panel).backgroundColor === expectedBg
+      )
+    }, monoBg)
+
+    // Typing a valid hex then immediately picking a preset cancels the pending debounce cleanly.
+    await hexInput.fill('#0071e3')
+    await popover.getByRole('button', { name: 'Pacific' }).click()
+    await page.waitForTimeout(260)
+    await page.waitForFunction(
+      () => document.documentElement.dataset.themePreset === 'pacific',
+    )
+    expect(
+      await popover
+        .getByRole('button', { name: 'Pacific' })
+        .getAttribute('aria-pressed'),
+    ).toBe('true')
+    expect(await hexInput.inputValue()).toBe('')
+
+    // Apply a custom hex seed color, verify override + Reset back to Pacific.
+    await hexInput.fill('#0071e3')
+    await hexInput.press('Enter')
+    await page.waitForFunction(
+      () => document.documentElement.dataset.themePreset === 'custom',
+    )
+    await popover.getByRole('button', { name: 'Reset' }).click()
+    await page.waitForFunction(
+      () => document.documentElement.dataset.themePreset === 'pacific',
+    )
+
+    // Collapsing the sidebar via keyboard shortcut auto-closes an open Appearance popover.
+    const sidebarToggleKey =
+      process.platform === 'darwin' ? 'Meta+Backslash' : 'Control+Backslash'
+    await page.keyboard.press(sidebarToggleKey)
+    await popover.waitFor({ state: 'hidden' })
+    await page.getByRole('button', { name: 'Show sidebar' }).click()
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('aside[aria-label="Sidebar"]')
+          ?.getAttribute('data-collapsed') === null,
+    )
+
+    // Re-open popover and verify Escape dismisses it cleanly.
+    await appearanceBtn.click()
+    await popover.waitFor()
+    await page.keyboard.press('Escape')
+    await popover.waitFor({ state: 'hidden' })
+
+    // Switch back to Vela default via Settings › General › Appearance palette card.
+    const palettes = page.getByRole('group', { name: 'Theme palettes' })
+    await palettes.getByRole('button', { name: /Vela/ }).click()
+    await page.waitForFunction(
+      () =>
+        document.documentElement.dataset.themePreset === undefined &&
+        document.documentElement.style.getPropertyValue('--vela-sidebar') ===
+          '',
+    )
 
     await selectTheme('dark')
 
@@ -655,6 +764,7 @@ export async function verifyWave1ShellLayout(
       document.documentElement.classList.remove('theme-switching')
       localStorage.removeItem('vela:rail-width')
       localStorage.removeItem('vela:theme')
+      localStorage.removeItem('vela:appearance')
     })
     await page.setViewportSize({ width: 1280, height: 800 })
     await script.dispose()

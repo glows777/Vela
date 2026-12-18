@@ -18,6 +18,7 @@ import type {
   LocalProject,
   Project,
   Session,
+  ThemeAppearance,
 } from '../../shared/bridge.ts'
 import {
   projectIsUnnamed,
@@ -31,6 +32,7 @@ import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { NavPill } from '../ui/nav-pill.tsx'
 import { vela } from '../vela.ts'
 import { styles } from './sidebar-styles.ts'
+import { ThemePopover } from './theme-popover.tsx'
 import { Wordmark } from './wordmark.tsx'
 
 const SIDEBAR_PILL_ID = 'sidebar-nav-pill'
@@ -132,6 +134,8 @@ export function Sidebar({
   onNewProject,
   agentsSection,
   footerExtra,
+  appearance,
+  onUpdateAppearance,
 }: {
   projects: Project[]
   sessions: Record<string, Session>
@@ -159,6 +163,10 @@ export function Sidebar({
   agentsSection?: ReactNode
   /** Optional extra footer status row rendered below Lark and above Settings. */
   footerExtra?: ReactNode
+  /** Current theme appearance for the compact sidebar footer theme switcher. */
+  appearance?: ThemeAppearance
+  /** Persists updates made from the sidebar footer theme switcher. */
+  onUpdateAppearance?: (patch: Partial<ThemeAppearance>) => void
 }) {
   const lark = connections.lark
   const larkGroupCount = projects.filter((p) => p.channel === 'lark').length
@@ -403,13 +411,22 @@ export function Sidebar({
             </>
           ) : null}
           {footerExtra}
-          <Row
-            icon={<SlidersHorizontal size={15} />}
-            label="Settings"
-            hint={settingsShortcut}
-            current={current === 'settings'}
-            onClick={onSettings}
-          />
+          <div className={styles.footerBottom}>
+            <Row
+              icon={<SlidersHorizontal size={15} />}
+              label="Settings"
+              hint={settingsShortcut}
+              current={current === 'settings'}
+              onClick={onSettings}
+            />
+            {appearance && onUpdateAppearance ? (
+              <ThemePopover
+                appearance={appearance}
+                collapsed={sidebarCollapsed}
+                onUpdate={onUpdateAppearance}
+              />
+            ) : null}
+          </div>
         </div>
       </div>
       {confirmRemove && onRemoveProject ? (

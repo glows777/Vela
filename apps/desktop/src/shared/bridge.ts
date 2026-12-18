@@ -33,6 +33,12 @@ import type {
 import type { BranchBridge, BranchRequest } from './session-branching.ts'
 import type { StreamEvent } from './stream-event.ts'
 import type { TerminalAction, TerminalStatus } from './terminal.ts'
+import type { ThemeAppearance } from './theme-engine.ts'
+import {
+  THEME_PREFERENCES,
+  type ThemePreference,
+  type ThemePresetId,
+} from './theme-palettes.ts'
 import type { UpdateBridge } from './update.ts'
 import type { SessionDiff, SessionDiffOptions } from './worktree.ts'
 
@@ -234,14 +240,12 @@ type SettingsProvider = {
   models: SettingsModel[]
 }
 
-export const THEME_PREFERENCES = [
-  'system',
-  'light',
-  'dark',
-  'high-contrast',
-] as const
-
-export type ThemePreference = (typeof THEME_PREFERENCES)[number]
+export {
+  THEME_PREFERENCES,
+  type ThemeAppearance,
+  type ThemePreference,
+  type ThemePresetId,
+}
 
 const CHAT_TEXT_SIZES = ['small', 'default', 'large', 'xl'] as const
 export type ChatTextSize = (typeof CHAT_TEXT_SIZES)[number]
@@ -257,12 +261,11 @@ export type WindowBounds = {
   height: number
 }
 
-export type DesktopPreferences = {
+export type DesktopPreferences = ThemeAppearance & {
   automaticUpdates?: boolean
   notificationsMuted?: boolean
   defaultDriver?: EngineId
   stopDaemonOnQuit: boolean
-  theme: ThemePreference
   chatTextSize: ChatTextSize
   sidebarCollapsed?: boolean
   windowBounds?: WindowBounds
@@ -271,7 +274,7 @@ export type DesktopPreferences = {
 }
 
 /** What the pages show of Vela's configuration. Keys never cross this boundary. */
-export type SettingsState = {
+export type SettingsState = ThemeAppearance & {
   /** Daemon log file path exposed by Core settings. */
   logPath?: string
   /** The user directory (VELA_DIR). */
@@ -291,7 +294,6 @@ export type SettingsState = {
   notificationsMuted?: boolean
   thinkingLevel?: ThinkingLevel | 'max'
   stopDaemonOnQuit: boolean
-  theme: ThemePreference
   chatTextSize: ChatTextSize
   sidebarCollapsed?: boolean
   pinnedWorkspaces: string[]

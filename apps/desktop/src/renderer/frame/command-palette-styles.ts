@@ -11,7 +11,7 @@ export const styles = {
   resultsFrame: 'overflow-hidden',
   list: 'relative max-h-[320px] p-[6px] pb-[18px] overflow-y-auto [mask-image:linear-gradient(to_bottom,#000_calc(100%-18px),transparent)] hc:[mask-image:none]',
   highlight:
-    'pointer-events-none absolute top-0 right-0 left-0 z-0 rounded-[var(--vela-radius-md)] bg-nav-selected dark:shadow-[inset_0_0_0_0.5px_rgba(215,246,226,0.14)]',
+    'pointer-events-none absolute top-0 right-0 left-0 z-0 rounded-[var(--vela-radius-md)] bg-nav-selected dark:shadow-[inset_0_0_0_0.5px_var(--vela-nav-selected-edge)]',
   groupLabel:
     'relative z-[1] mt-2 mx-[10px] mb-[3px] text-subtle text-[11px] font-semibold',
   item: 'group/palette relative z-[1] flex items-center justify-between gap-[10px] w-full min-h-[32px] py-[5px] px-[10px] border-0 rounded-[var(--vela-radius-md)] bg-transparent text-ink text-[length:var(--vela-text-sm)] text-left cursor-default [transition:color_80ms_var(--vela-ease-standard)] hover:bg-fill-quiet',

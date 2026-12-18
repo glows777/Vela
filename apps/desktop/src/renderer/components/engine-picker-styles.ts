@@ -6,7 +6,7 @@ export const styles = {
   triggerGroup:
     'vela-engine-trigger-group inline-flex items-center min-w-0 max-w-full rounded-[var(--vela-radius-pill)] bg-transparent',
   trigger: `vela-engine-trigger ${triggerBase} [&_span]:overflow-hidden [&_span]:whitespace-nowrap [&_span]:text-ellipsis [&_svg]:flex-none hover:bg-fill-quiet hover:text-ink`,
-  thinkingTrigger: `vela-thinking-trigger ${triggerBase} flex-none touch-pan-y select-none cursor-ew-resize aria-expanded:bg-nav-selected aria-expanded:text-on-nav-selected aria-expanded:dark:shadow-[inset_0_0_0_0.5px_rgba(215,246,226,0.14)] hover:not-aria-expanded:bg-fill-quiet hover:not-aria-expanded:text-ink`,
+  thinkingTrigger: `vela-thinking-trigger ${triggerBase} flex-none touch-pan-y select-none cursor-ew-resize aria-expanded:bg-nav-selected aria-expanded:text-on-nav-selected aria-expanded:dark:shadow-[inset_0_0_0_0.5px_var(--vela-nav-selected-edge)] hover:not-aria-expanded:bg-fill-quiet hover:not-aria-expanded:text-ink`,
   meter:
     'inline-flex items-end gap-[1.5px] h-[11px] [&_i]:w-[2px] [&_i]:rounded-[1px] [&_i]:bg-current [&_i]:origin-bottom [&_i]:transition-[opacity,transform] [&_i]:duration-[180ms] [&_i]:ease-vela-spring',
   chevron:
@@ -33,7 +33,7 @@ export const styles = {
   hoverPill:
     'pointer-events-none absolute right-1 left-1 top-0 z-0 rounded-[7px] bg-menu-hover',
   option:
-    'relative z-[1] flex items-center justify-between gap-2 min-h-[27px] py-[2px] px-2 border-0 rounded-[7px] bg-transparent text-inherit text-[length:var(--vela-text-xs)] text-left w-full cursor-default transition-[background-color,color,transform] duration-[110ms] ease-vela-out active:scale-[0.99] aria-pressed:bg-nav-selected aria-pressed:text-on-nav-selected aria-pressed:font-[560] aria-pressed:dark:shadow-[inset_0_0_0_0.5px_rgba(215,246,226,0.16)]',
+    'relative z-[1] flex items-center justify-between gap-2 min-h-[27px] py-[2px] px-2 border-0 rounded-[7px] bg-transparent text-inherit text-[length:var(--vela-text-xs)] text-left w-full cursor-default transition-[background-color,color,transform] duration-[110ms] ease-vela-out active:scale-[0.99] aria-pressed:bg-nav-selected aria-pressed:text-on-nav-selected aria-pressed:font-[560] aria-pressed:dark:shadow-[inset_0_0_0_0.5px_var(--vela-nav-selected-edge)]',
   optionName: 'min-w-0 truncate',
   optionMeta: 'inline-flex flex-none items-center gap-1.5',
   optionProvider:

@@ -13,7 +13,7 @@ import {
   REQUEST,
   type Request,
   type SettingsState,
-  type ThemePreference,
+  type ThemeAppearance,
 } from '../shared/bridge.ts'
 import { getAppInfo, openExternalHttpUrl } from './app-identity.ts'
 import { pickNativeDialogPaths, showNativeContextMenu } from './context-menu.ts'
@@ -99,7 +99,7 @@ import { applyWindowTheme } from './window-material.ts'
 export interface DesktopHostController {
   readonly userDataDir: string
   readonly agentDir: string
-  initialTheme(): ThemePreference
+  initialTheme(): ThemeAppearance
   notifyWindowVisibilityChanged(): void
   fetchSessionMessages(
     input: Parameters<typeof fetchDesktopMessages>[1],
@@ -193,7 +193,9 @@ export async function startHost(options?: {
   const applySavedPreferences = (saved: DesktopPreferences) => {
     syncPinned(saved.pinnedWorkspaces)
     notificationsMuted = saved.notificationsMuted === true
-    applyWindowTheme(BrowserWindow.getAllWindows(), saved.theme)
+    applyWindowTheme(BrowserWindow.getAllWindows(), saved.theme, {
+      appearance: saved,
+    })
   }
   const withPreferences = (state: RuntimeSettingsState): SettingsState => {
     lastRuntimeSettings = state
@@ -777,7 +779,7 @@ export async function startHost(options?: {
     return {
       agentDir: conn.agentDir,
       userDataDir,
-      initialTheme: () => loadPreferences(userDataDir).theme,
+      initialTheme: () => loadPreferences(userDataDir),
       notifyWindowVisibilityChanged: () => trayHost?.refreshMenu(),
       fetchSessionMessages: (input) =>
         fetchDesktopMessages(conn.runtime(), input, clientIdTracker),

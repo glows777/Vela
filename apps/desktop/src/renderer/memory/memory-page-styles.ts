@@ -20,7 +20,7 @@ export const styles = {
   noteListItem:
     'vela-mem-note-item [&+.vela-mem-note-item]:border-t-[0.5px] [&+.vela-mem-note-item]:border-t-hairline',
   noteItem:
-    'group/note flex flex-col gap-[3px] w-full py-[10px] px-[14px] border-0 bg-transparent text-ink text-left hover:bg-menu-hover aria-[current=true]:bg-nav-selected aria-[current=true]:dark:shadow-[inset_0_0_0_0.5px_rgba(215,246,226,0.14)]',
+    'group/note flex flex-col gap-[3px] w-full py-[10px] px-[14px] border-0 bg-transparent text-ink text-left hover:bg-menu-hover aria-[current=true]:bg-nav-selected aria-[current=true]:dark:shadow-[inset_0_0_0_0.5px_var(--vela-nav-selected-edge)]',
   noteTitle:
     'font-mono text-[length:var(--vela-text-xs)] font-semibold text-ink overflow-hidden text-ellipsis whitespace-nowrap group-aria-[current=true]/note:text-on-nav-selected',
   noteMeta:

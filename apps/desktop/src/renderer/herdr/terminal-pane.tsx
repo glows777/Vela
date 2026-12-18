@@ -195,7 +195,7 @@ export function TerminalPane({
       }
     })
 
-    // Keep terminal colors aligned with Light / Dark / High-contrast theme switches.
+    // Keep terminal colors aligned with Light / Dark / High-contrast and palette/accent switches.
     const syncTheme = () => {
       if (disposed) return
       term.options.theme = buildTerminalTheme()
@@ -203,13 +203,23 @@ export function TerminalPane({
     const themeObserver = new MutationObserver(syncTheme)
     themeObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ['data-theme', 'class'],
+      attributeFilter: ['data-theme', 'data-theme-preset', 'style'],
     })
     const colorSchemeQuery =
       typeof window.matchMedia === 'function'
         ? window.matchMedia('(prefers-color-scheme: dark)')
         : null
+    const contrastQuery =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-contrast: more)')
+        : null
+    const forcedColorsQuery =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(forced-colors: active)')
+        : null
     colorSchemeQuery?.addEventListener('change', syncTheme)
+    contrastQuery?.addEventListener('change', syncTheme)
+    forcedColorsQuery?.addEventListener('change', syncTheme)
 
     // IME-safe key handling: never interfere with composition; handle macOS ⌘C / ⌘V cleanly.
     term.attachCustomKeyEventHandler((ev) => {
@@ -262,6 +272,8 @@ export function TerminalPane({
       disposed = true
       themeObserver.disconnect()
       colorSchemeQuery?.removeEventListener('change', syncTheme)
+      contrastQuery?.removeEventListener('change', syncTheme)
+      forcedColorsQuery?.removeEventListener('change', syncTheme)
       resizeObserver.disconnect()
       textarea?.removeEventListener('focus', onFocus)
       textarea?.removeEventListener('blur', onBlur)

@@ -6,7 +6,7 @@ export const styles = {
   appName:
     'm-0 text-ink text-[length:var(--vela-text-lg)] font-bold tracking-[var(--vela-tracking-heading)] text-balance',
   versionBadge:
-    'inline-flex items-center py-[2px] px-[8px] rounded-[var(--vela-radius-pill)] bg-nav-selected text-on-nav-selected font-mono text-[11px] font-semibold tabular-nums dark:shadow-[inset_0_0_0_0.5px_rgba(215,246,226,0.14)]',
+    'inline-flex items-center py-[2px] px-[8px] rounded-[var(--vela-radius-pill)] bg-nav-selected text-on-nav-selected font-mono text-[11px] font-semibold tabular-nums dark:shadow-[inset_0_0_0_0.5px_var(--vela-nav-selected-edge)]',
   tagline: 'm-0 text-muted text-[length:var(--vela-text-sm)]',
   legal: 'm-0 text-muted text-[length:var(--vela-text-xs)]',
   sectionBar:

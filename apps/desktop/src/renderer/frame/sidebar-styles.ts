@@ -32,8 +32,8 @@ export const styles = {
   list: 'flex flex-col gap-[2px] m-0 p-0 list-none',
   /* Mint marks where you are. */
   navPill:
-    'bg-nav-selected dark:shadow-[inset_0_0_0_0.5px_rgba(215,246,226,0.14)]',
-  row: 'group/nav-row relative flex items-center gap-2 w-full min-h-[30px] px-[10px] border-0 rounded-[8px] bg-transparent text-ink text-[length:var(--vela-text-sm)] text-left cursor-default [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)] aria-[current=page]:bg-nav-selected aria-[current=page]:text-on-nav-selected aria-[current=page]:font-semibold aria-[current=page]:dark:shadow-[inset_0_0_0_0.5px_rgba(215,246,226,0.14)] [&:hover:not(:disabled):not([aria-current=page])]:bg-sidebar-hover [&:active:not(:disabled):not([aria-current=page])]:bg-sidebar-selected [&:disabled]:text-muted',
+    'bg-nav-selected dark:shadow-[inset_0_0_0_0.5px_var(--vela-nav-selected-edge)]',
+  row: 'group/nav-row relative flex items-center gap-2 w-full min-h-[30px] px-[10px] border-0 rounded-[8px] bg-transparent text-ink text-[length:var(--vela-text-sm)] text-left cursor-default [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)] aria-[current=page]:bg-nav-selected aria-[current=page]:text-on-nav-selected aria-[current=page]:font-semibold aria-[current=page]:dark:shadow-[inset_0_0_0_0.5px_var(--vela-nav-selected-edge)] [&:hover:not(:disabled):not([aria-current=page])]:bg-sidebar-hover [&:active:not(:disabled):not([aria-current=page])]:bg-sidebar-selected [&:disabled]:text-muted',
   rowPill:
     'aria-[current=page]:bg-transparent aria-[current=page]:dark:shadow-none',
   rowHint:
@@ -50,6 +50,8 @@ export const styles = {
   empty: 'm-0 py-[6px] px-[10px] text-muted text-[length:var(--vela-text-xs)]',
   footer:
     'flex flex-col gap-[2px] mt-auto p-[var(--vela-space-2)] border-t border-t-sidebar-edge',
+  footerBottom:
+    'flex items-center gap-[4px] min-w-0 [&>button:first-child]:flex-1 [&>button:first-child]:min-w-0',
   larkRow:
     'group/lark flex items-center gap-[7px] w-full min-h-[28px] px-[10px] border-0 rounded-[8px] bg-transparent text-muted text-[length:var(--vela-text-xs)] text-left cursor-default [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)] hover:bg-sidebar-hover hover:text-ink data-[connected=true]:text-teal',
   connectionDot:
