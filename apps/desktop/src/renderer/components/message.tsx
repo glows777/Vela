@@ -201,6 +201,7 @@ export const MessageView = memo(function MessageView({
   assistantLabel = 'Vela',
   partAnchor,
   activeTodoToolId,
+  liveAnswer = false,
 }: {
   message: DisplayMessage
   group?: boolean
@@ -211,6 +212,8 @@ export const MessageView = memo(function MessageView({
   assistantLabel?: string
   partAnchor?: { id: string; ref: Ref<HTMLDivElement> }
   activeTodoToolId?: string | null
+  /** Marks only the trailing answer prose as actively revealing without unrolling `TurnRollup`. */
+  liveAnswer?: boolean
 }) {
   const [enteringUser, setEnteringUser] = useState(() =>
     shouldAnimateUserEntrance(message),
@@ -409,6 +412,7 @@ export const MessageView = memo(function MessageView({
                 <AssistantBody
                   message={part}
                   suppressRollup
+                  liveAnswer={liveAnswer && segment === segments.at(-1)}
                   activeTodoToolId={activeTodoToolId}
                 />
                 {part.id === message.id ? actions : actionsForPart?.(part.id)}
@@ -475,6 +479,7 @@ export const MessageView = memo(function MessageView({
                 <AssistantBody
                   message={answerMessage}
                   suppressRollup
+                  liveAnswer={liveAnswer && segment === segments.at(-1)}
                   activeTodoToolId={activeTodoToolId}
                   initialPreviousCall={answerCursor?.previousCall}
                   initialTextOrdinal={answerCursor?.textOrdinal}
@@ -490,6 +495,7 @@ export const MessageView = memo(function MessageView({
         <>
           <AssistantBody
             message={message}
+            liveAnswer={liveAnswer}
             activeTodoToolId={activeTodoToolId}
             defaultRollupOpen={Boolean(
               partAnchor &&
@@ -526,6 +532,7 @@ export const AssistantBody = memo(function AssistantBody({
   message,
   active = false,
   live = false,
+  liveAnswer = false,
   suppressRollup = false,
   defaultRollupOpen = false,
   activeTodoToolId,
@@ -545,6 +552,7 @@ export const AssistantBody = memo(function AssistantBody({
   > & { id?: string }
   active?: boolean
   live?: boolean
+  liveAnswer?: boolean
   suppressRollup?: boolean
   defaultRollupOpen?: boolean
   activeTodoToolId?: string | null
@@ -747,8 +755,8 @@ export const AssistantBody = memo(function AssistantBody({
             })}
           </TurnRollup>
           {renderBlocks(split.answerBlocks, {
-            isLiveTurn: false,
-            lastBlockIsTyping: false,
+            isLiveTurn: liveAnswer,
+            lastBlockIsTyping: liveAnswer,
             initialPreviousCall: processCursor.previousCall,
             initialTextOrdinal: processCursor.textOrdinal,
           })}
@@ -758,8 +766,8 @@ export const AssistantBody = memo(function AssistantBody({
   }
 
   return renderBlocks(blocks, {
-    isLiveTurn: live || active,
-    lastBlockIsTyping: live && !message.id,
+    isLiveTurn: live || active || liveAnswer,
+    lastBlockIsTyping: (live && !message.id) || liveAnswer,
     initialPreviousCall,
     initialTextOrdinal,
   })

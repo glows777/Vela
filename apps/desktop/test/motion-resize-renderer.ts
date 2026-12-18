@@ -438,6 +438,7 @@ export async function verifyMotionAndResize(
             transcriptListeners.delete(listener)
           }
         },
+        onLivePreview: () => () => {},
         getApproval: async () => null,
         resolveApproval: async () => ({ turn: 3, status: 'working' }),
         getSettings: async () => ({

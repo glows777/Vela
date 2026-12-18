@@ -1,0 +1,504 @@
+import { describe, expect, test } from 'bun:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { ReplyText } from '../src/renderer/components/streaming-markdown.tsx'
+import {
+  computeMarkdownPrefixHandoff,
+  HerdrStreamingRevealState,
+  reconcileLivePreview,
+  StreamingRevealPacer,
+  safeRevealBoundary,
+  useHerdrStreamingReveal,
+} from '../src/renderer/herdr/use-herdr-streaming-reveal.ts'
+
+describe('safeRevealBoundary & Markdown safety', () => {
+  test('never splits UTF-16 surrogate pairs, ZWJ emojis, or combining marks', () => {
+    const emoji = 'Hi 🌿 ok'
+    // 🌿 sits at UTF-16 indices 3 and 4; cutting at 4 must snap to 5.
+    expect(safeRevealBoundary(emoji, 4)).toBe(5)
+    expect(emoji.slice(0, safeRevealBoundary(emoji, 4))).toBe('Hi 🌿')
+
+    const family = 'A👨‍👩‍👧‍👦B'
+    const cut = safeRevealBoundary(family, 2)
+    expect(family.slice(0, cut)).toBe('A👨‍👩‍👧‍👦')
+
+    const accented = 'cafe\u0301!'
+    expect(accented.slice(0, safeRevealBoundary(accented, 4))).toBe(
+      'cafe\u0301',
+    )
+
+    // Skin-tone modifier and regional indicator flag pairs stay intact
+    const waved = 'Hi 👋🏽!'
+    expect(waved.slice(0, safeRevealBoundary(waved, 5))).toBe('Hi 👋🏽')
+    const flag = 'Go 🇺🇸!'
+    expect(flag.slice(0, safeRevealBoundary(flag, 5))).toBe('Go 🇺🇸')
+  })
+
+  test('skips past complete inline markdown link URLs without hanging on unclosed links', () => {
+    const complete = 'See [the guide](https://example.com/docs) today.'
+    const midUrl = complete.indexOf('example')
+    expect(complete.slice(0, safeRevealBoundary(complete, midUrl))).toBe(
+      'See [the guide](https://example.com/docs)',
+    )
+
+    const unclosed = 'See [the guide](https://example.com/in-progress'
+    expect(safeRevealBoundary(unclosed, unclosed.length)).toBe(unclosed.length)
+  })
+
+  test('ReplyText renders partial/unclosed markdown fences, links, and tables safely', () => {
+    const partials = [
+      'Here is code:\n```ts\nconst x = 1',
+      'Check [the docs](https://example.com/par',
+      '| Col A | Col B |\n| --- | --- |\n| val1',
+      'Some **unclosed bold and `inline code',
+    ]
+    for (const text of partials) {
+      const html = renderToStaticMarkup(
+        createElement(ReplyText, { text, live: true }),
+      )
+      expect(html.length).toBeGreaterThan(0)
+    }
+  })
+})
+
+describe('computeMarkdownPrefixHandoff & reconcileLivePreview', () => {
+  test('maps plain TUI prefix onto equivalent raw Markdown offset with zero reset', () => {
+    const revealedPlain = 'Here is bold text, code, and our docs'
+    const committedMd =
+      'Here is **bold** text, `code`, and [our docs](https://example.com/guide), plus final details.'
+    const offset = computeMarkdownPrefixHandoff(revealedPlain, committedMd)
+    expect(committedMd.slice(0, offset)).toBe(
+      'Here is **bold** text, `code`, and [our docs](https://example.com/guide)',
+    )
+    expect(committedMd.slice(offset)).toBe(', plus final details.')
+
+    // Fenced code blocks with >=4-char language info strings (typescript, bash, python, json)
+    for (const lang of ['typescript', 'bash', 'python', 'json']) {
+      const plainCode = 'Here is code:\nconst value = 42\nNext step'
+      const mdCode = `Here is code:\n\`\`\`${lang}\nconst value = 42\n\`\`\`\nNext step is verification.`
+      const codeOffset = computeMarkdownPrefixHandoff(plainCode, mdCode)
+      expect(codeOffset).toBeGreaterThan(plainCode.length)
+      expect(mdCode.slice(codeOffset)).toBe(' is verification.')
+      expect(reconcileLivePreview(plainCode, mdCode)).toBeNull()
+    }
+
+    // Inline Markdown links followed by URL-initial letters ('h' in here, 's' in shows)
+    const linkPlain = 'See the docs here for deployment'
+    const linkMd =
+      'See [the docs](https://docs.example.com/guide/deploy) here for deployment and logs.'
+    const linkOffset = computeMarkdownPrefixHandoff(linkPlain, linkMd)
+    expect(linkMd.slice(0, linkOffset)).toBe(
+      'See [the docs](https://docs.example.com/guide/deploy) here for deployment',
+    )
+    expect(linkMd.slice(linkOffset)).toBe(' and logs.')
+    expect(reconcileLivePreview(linkPlain, linkMd)).toBeNull()
+
+    const relPlain = 'Check file shows the fix'
+    const relMd = 'Check [file](src/foo.ts) shows the fix cleanly.'
+    const relOffset = computeMarkdownPrefixHandoff(relPlain, relMd)
+    expect(relMd.slice(0, relOffset)).toBe(
+      'Check [file](src/foo.ts) shows the fix',
+    )
+
+    // Ending right on link label snaps past closing `](url)` cleanly
+    const labelEndOffset = computeMarkdownPrefixHandoff(
+      'See the docs',
+      'See [the docs](https://docs.example.com/guide/deploy) here.',
+    )
+    expect(
+      'See [the docs](https://docs.example.com/guide/deploy) here.'.slice(
+        0,
+        labelEndOffset,
+      ),
+    ).toBe('See [the docs](https://docs.example.com/guide/deploy)')
+  })
+
+  test('returns 0 when committed message does not share the revealed prefix', () => {
+    expect(
+      computeMarkdownPrefixHandoff(
+        'Amberlake opens beside a valley',
+        'Completely unrelated response text.',
+      ),
+    ).toBe(0)
+    expect(computeMarkdownPrefixHandoff('Hi', 'Hello')).toBe(0)
+  })
+
+  test('reconcileLivePreview suppresses duplicate preview once committed text catches up', () => {
+    expect(
+      reconcileLivePreview(
+        'Hello bold world',
+        'Hello **bold** world and more!',
+      ),
+    ).toBeNull()
+    expect(reconcileLivePreview('Hello bold world', 'Hello')).toBe(
+      'Hello bold world',
+    )
+  })
+})
+
+describe('StreamingRevealPacer adaptive velocity', () => {
+  test('starts snapped on initial text and finishes short & long bursts within UX timing budgets', () => {
+    const pacer = new StreamingRevealPacer('Existing history text')
+    expect(pacer.isAnimating).toBe(false)
+    expect(pacer.currentText).toBe('Existing history text')
+
+    // Short 45-char burst (typical 220ms PTY chunk) finishes smoothly in ~250-380ms.
+    pacer.reset('')
+    const shortBurst = 'The westbound train pauses at Amberlake dock.'
+    pacer.setTarget(shortBurst)
+    let elapsedMs = 0
+    while (pacer.isAnimating && elapsedMs < 2000) {
+      pacer.step(16.67)
+      elapsedMs += 16.67
+    }
+    expect(pacer.currentText).toBe(shortBurst)
+    expect(elapsedMs).toBeGreaterThanOrEqual(200)
+    expect(elapsedMs).toBeLessThanOrEqual(450)
+
+    // Large 4000-char single-chunk JSONL dump (agy/pi) completes cleanly within ~1.2s.
+    pacer.reset('')
+    const longBurst = '测试段落 Hello world 🌿 '.repeat(220)
+    pacer.setTarget(longBurst)
+    let longMs = 0
+    while (pacer.isAnimating && longMs < 3000) {
+      const { text } = pacer.step(16.67)
+      // Verify no broken lone high surrogate on any frame!
+      const lastCode = text.charCodeAt(text.length - 1)
+      expect(lastCode >= 0xd800 && lastCode <= 0xdbff).toBe(false)
+      longMs += 16.67
+    }
+    expect(pacer.currentText).toBe(longBurst)
+    expect(longMs).toBeLessThanOrEqual(1250)
+  })
+})
+
+describe('HerdrStreamingRevealState guardrails & Layer 1 -> Layer 2 handoff', () => {
+  test('Guardrail 1: zero animation on initial mount, loading hydration, session switch, and loadEarlier', () => {
+    const state = new HerdrStreamingRevealState()
+
+    // Initial mount with history -> 0ms snap
+    const mount = state.sync({
+      sessionKey: 't1',
+      loading: false,
+      committedMessageId: 'a1',
+      committedText: 'Historical assistant reply.',
+      livePreviewText: null,
+      following: true,
+    })
+    expect(mount.isAnimating).toBe(false)
+    expect(mount.committedVisibleText).toBe('Historical assistant reply.')
+
+    // Switch to another session starting in loading -> then resolves with history -> 0ms snap
+    const switching = state.sync({
+      sessionKey: 't2',
+      loading: true,
+      committedMessageId: null,
+      committedText: '',
+      livePreviewText: null,
+      following: true,
+    })
+    expect(switching.isAnimating).toBe(false)
+    const hydrated = state.sync({
+      sessionKey: 't2',
+      loading: false,
+      committedMessageId: 'b9',
+      committedText: 'Loaded session t2 history.',
+      livePreviewText: null,
+      following: true,
+    })
+    expect(hydrated.isAnimating).toBe(false)
+    expect(hydrated.committedVisibleText).toBe('Loaded session t2 history.')
+
+    // loadEarlier prepends older history -> never animates
+    const earlier = state.sync({
+      sessionKey: 't2',
+      loadingEarlier: true,
+      committedMessageId: 'b9',
+      committedText: 'Loaded session t2 history.',
+      livePreviewText: null,
+      following: true,
+    })
+    expect(earlier.isAnimating).toBe(false)
+  })
+
+  test('Guardrail 3: seamless Layer 1 -> Layer 2 handoff (240 -> 320 chars, zero reset/blink/duplicate)', () => {
+    const state = new HerdrStreamingRevealState()
+    state.sync({
+      sessionKey: 't1',
+      committedMessageId: 'old',
+      committedText: 'Earlier turn.',
+      livePreviewText: null,
+      following: true,
+    })
+
+    // Layer 1 streams 240 plain chars
+    const prefix240 =
+      'Amberlake opens beside a long quiet valley where the westbound train pauses every morning and the platform overlooks fresh water and narrow footpaths leading toward the timber bridge across the river where villagers gather at dawn for bread.'
+    expect(prefix240.length).toBeGreaterThanOrEqual(240)
+    state.sync({
+      sessionKey: 't1',
+      committedMessageId: 'old',
+      committedText: 'Earlier turn.',
+      livePreviewText: prefix240,
+      following: true,
+    })
+    // Advance frames until all 240 chars of Layer 1 preview are revealed
+    for (let i = 0; i < 60; i++) state.step(16.67)
+    const beforeCommit = state.snapshot()
+    expect(beforeCommit.previewText).toBe(prefix240)
+
+    // Now JSONL commits real assistant message (~320 chars with Markdown + 80 new tail chars)
+    const committed320 = `${prefix240.replace('Amberlake', '**Amberlake**')} The ferry bell rings twice before sunrise as fog lifts cleanly over the valley.`
+    const handedOff = state.sync({
+      sessionKey: 't1',
+      committedMessageId: 'new-msg-2',
+      committedText: committed320,
+      livePreviewText: prefix240, // even if stale preview hasn't cleared yet!
+      following: true,
+    })
+
+    // Same render pass: Layer 1 retired (no duplicate), Layer 2 starts at ~244 (never resets to 0!)
+    expect(handedOff.previewText).toBeNull()
+    expect(handedOff.isRevealingCommitted).toBe(true)
+    expect(handedOff.committedVisibleText.length).toBeGreaterThanOrEqual(240)
+    expect(handedOff.committedVisibleText.length).toBeLessThan(
+      committed320.length,
+    )
+
+    // Smoothly finishes remaining ~244 -> 320 chars
+    for (let i = 0; i < 40; i++) state.step(16.67)
+    const finished = state.snapshot()
+    expect(finished.committedVisibleText).toBe(committed320)
+    expect(finished.isAnimating).toBe(false)
+
+    // Mid-reveal handoff: Layer 1 still mid-flight when JSONL commits -> continues from exact revealed char
+    const mid = new HerdrStreamingRevealState()
+    mid.sync({
+      sessionKey: 't-mid',
+      committedMessageId: null,
+      committedText: '',
+      livePreviewText: null,
+      following: true,
+    })
+    mid.sync({
+      sessionKey: 't-mid',
+      committedMessageId: null,
+      committedText: '',
+      livePreviewText: prefix240,
+      following: true,
+    })
+    for (let i = 0; i < 10; i++) mid.step(16.67)
+    const partialShownLen = mid.snapshot().previewText?.length ?? 0
+    expect(partialShownLen).toBeGreaterThan(40)
+    expect(partialShownLen).toBeLessThan(prefix240.length)
+    const midHandoff = mid.sync({
+      sessionKey: 't-mid',
+      committedMessageId: 'm-mid',
+      committedText: committed320,
+      livePreviewText: prefix240,
+      following: true,
+    })
+    expect(midHandoff.previewText).toBeNull()
+    expect(midHandoff.isRevealingCommitted).toBe(true)
+    expect(midHandoff.committedVisibleText.length).toBeGreaterThanOrEqual(
+      partialShownLen,
+    )
+    expect(midHandoff.committedVisibleText.length).toBeLessThan(
+      committed320.length,
+    )
+  })
+
+  test('Guardrail 2: instant 0ms snap on !following, reducedMotion, selection, and hidden tab', () => {
+    const freshText =
+      'A brand new single-chunk JSONL reply from Antigravity or pi!'.repeat(4)
+
+    // !following mid-reveal snaps immediately
+    const s1 = new HerdrStreamingRevealState()
+    s1.sync({
+      sessionKey: 't1',
+      committedMessageId: null,
+      committedText: '',
+      livePreviewText: null,
+      following: true,
+    })
+    const started = s1.sync({
+      sessionKey: 't1',
+      committedMessageId: 'm1',
+      committedText: freshText,
+      livePreviewText: null,
+      following: true,
+    })
+    expect(started.isAnimating).toBe(true)
+    const scrolledUp = s1.sync({
+      sessionKey: 't1',
+      committedMessageId: 'm1',
+      committedText: freshText,
+      livePreviewText: null,
+      following: false,
+    })
+    expect(scrolledUp.isAnimating).toBe(false)
+    expect(scrolledUp.committedVisibleText).toBe(freshText)
+
+    // prefers-reduced-motion snaps immediately
+    const s2 = new HerdrStreamingRevealState()
+    s2.sync({
+      sessionKey: 't1',
+      committedMessageId: null,
+      committedText: '',
+      livePreviewText: null,
+      following: true,
+      reducedMotion: true,
+    })
+    const reduced = s2.sync({
+      sessionKey: 't1',
+      committedMessageId: 'm1',
+      committedText: freshText,
+      livePreviewText: null,
+      following: true,
+      reducedMotion: true,
+    })
+    expect(reduced.isAnimating).toBe(false)
+    expect(reduced.committedVisibleText).toBe(freshText)
+
+    // Active text selection snaps immediately
+    const s3 = new HerdrStreamingRevealState()
+    s3.sync({
+      sessionKey: 't1',
+      committedMessageId: null,
+      committedText: '',
+      livePreviewText: null,
+      following: true,
+    })
+    s3.sync({
+      sessionKey: 't1',
+      committedMessageId: 'm1',
+      committedText: freshText,
+      livePreviewText: null,
+      following: true,
+    })
+    const selected = s3.sync({
+      sessionKey: 't1',
+      committedMessageId: 'm1',
+      committedText: freshText,
+      livePreviewText: null,
+      following: true,
+      selecting: true,
+    })
+    expect(selected.isAnimating).toBe(false)
+    expect(selected.committedVisibleText).toBe(freshText)
+
+    // Hidden window snaps and suppresses replay EVEN when `hidden: false` renders synchronously
+    // with the old committedMessageId BEFORE async `fetchWatched()` resolves!
+    const s4 = new HerdrStreamingRevealState()
+    s4.sync({
+      sessionKey: 't1',
+      committedMessageId: 'm-old',
+      committedText: 'Earlier reply',
+      livePreviewText: null,
+      following: true,
+    })
+    s4.markHidden()
+    const syncVisible = s4.sync({
+      sessionKey: 't1',
+      committedMessageId: 'm-old',
+      committedText: 'Earlier reply',
+      livePreviewText: null,
+      following: true,
+      revalidating: true,
+      hidden: false,
+    })
+    expect(syncVisible.isAnimating).toBe(false)
+    const resumed = s4.sync({
+      sessionKey: 't1',
+      committedMessageId: 'm-bg',
+      committedText: freshText,
+      livePreviewText: null,
+      following: true,
+      revalidating: false,
+      silentSyncSeq: 1,
+      hidden: false,
+    })
+    expect(resumed.isAnimating).toBe(false)
+    expect(resumed.committedVisibleText).toBe(freshText)
+
+    // Same hidden -> visible race even without `revalidating`/`silentSyncSeq` (pure state machine!)
+    const s5 = new HerdrStreamingRevealState()
+    s5.sync({
+      sessionKey: 't1',
+      committedMessageId: 'm-old',
+      committedText: 'Earlier reply',
+      livePreviewText: null,
+      following: true,
+    })
+    s5.markHidden()
+    s5.sync({
+      sessionKey: 't1',
+      committedMessageId: 'm-old',
+      committedText: 'Earlier reply',
+      livePreviewText: null,
+      following: true,
+      hidden: false,
+    })
+    const delayedBg = s5.sync({
+      sessionKey: 't1',
+      committedMessageId: 'm-bg-2',
+      committedText: freshText,
+      livePreviewText: null,
+      following: true,
+      hidden: false,
+    })
+    expect(delayedBg.isAnimating).toBe(false)
+    expect(delayedBg.committedVisibleText).toBe(freshText)
+
+    // Cached A -> B -> A session switch: stale cache resolves, backgroundRefresh bumps silentSyncSeq -> 0ms snap;
+    // subsequent genuinely live Turn 3 still animates smoothly!
+    const s6 = new HerdrStreamingRevealState()
+    s6.sync({
+      sessionKey: 't-A',
+      committedMessageId: 'a-1',
+      committedText: 'Turn 1 cached',
+      livePreviewText: null,
+      following: true,
+      silentSyncSeq: 1,
+    })
+    const bgRefresh = s6.sync({
+      sessionKey: 't-A',
+      committedMessageId: 'a-2',
+      committedText: freshText,
+      livePreviewText: null,
+      following: true,
+      silentSyncSeq: 2,
+    })
+    expect(bgRefresh.isAnimating).toBe(false)
+    expect(bgRefresh.committedVisibleText).toBe(freshText)
+    const liveTurn3 = s6.sync({
+      sessionKey: 't-A',
+      committedMessageId: 'a-3',
+      committedText: `${freshText} Live turn 3!`,
+      livePreviewText: null,
+      following: true,
+      silentSyncSeq: 2,
+    })
+    expect(liveTurn3.isAnimating).toBe(true)
+  })
+
+  test('useHerdrStreamingReveal renders cleanly in SSR with 0ms initial history snap', () => {
+    function Probe() {
+      const out = useHerdrStreamingReveal({
+        sessionKey: 't-ssr',
+        committedMessageId: 'm1',
+        committedText: 'SSR initial history',
+        livePreviewText: null,
+        following: true,
+      })
+      return createElement(
+        'div',
+        { 'data-anim': String(out.isAnimating) },
+        out.committedVisibleText,
+      )
+    }
+    const html = renderToStaticMarkup(createElement(Probe))
+    expect(html).toContain('data-anim="false"')
+    expect(html).toContain('SSR initial history')
+  })
+})

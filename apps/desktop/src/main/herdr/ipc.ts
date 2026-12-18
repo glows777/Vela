@@ -11,10 +11,12 @@ import type { Message } from '../../shared/bridge.ts'
 import {
   HERDR_ATTACH_CONTROL,
   HERDR_ATTACH_EVENT,
+  HERDR_LIVE_PREVIEW,
   HERDR_NAVIGATE_TERMINAL,
   HERDR_REQUEST,
   HERDR_SNAPSHOT,
   HERDR_TRANSCRIPT_UPDATE,
+  type HerdrLivePreview,
   type HerdrSettings,
   type HerdrSnapshot,
   type HerdrTerminal,
@@ -218,7 +220,18 @@ export function setupHerdrIpc(
     }
   }
 
+  const broadcastLivePreview = (preview: HerdrLivePreview) => {
+    if (disposed || paused) return
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed() && window.isVisible()) {
+        window.webContents.send(HERDR_LIVE_PREVIEW, preview)
+      }
+    }
+  }
+
   const unsubscribeTranscript = transcriptService.onUpdate(broadcastTranscript)
+  const unsubscribeLivePreview =
+    transcriptService.onLivePreview(broadcastLivePreview)
 
   let lastConnection = client.getSnapshot().connection
   if (lastConnection === 'connected') {
@@ -311,6 +324,7 @@ export function setupHerdrIpc(
       disposed = true
       unsubscribe()
       unsubscribeTranscript()
+      unsubscribeLivePreview()
       notificationController.dispose()
       modelControlService.dispose()
       slashCommandService.clear()
