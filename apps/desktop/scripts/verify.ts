@@ -53,9 +53,14 @@ const root = resolve(import.meta.dir, '..')
 const packagedOption = process.argv.indexOf('--packaged')
 const suiteOption = process.argv.indexOf('--suite')
 const suite = suiteOption >= 0 ? process.argv[suiteOption + 1] : 'all'
-if (suite !== 'all' && suite !== 'core' && suite !== 'extended') {
+if (
+  suite !== 'all' &&
+  suite !== 'core' &&
+  suite !== 'startup' &&
+  suite !== 'extended'
+) {
   throw new Error(
-    `Unknown --suite value "${suite}"; expected all, core, or extended`,
+    `Unknown --suite value "${suite}"; expected all, core, startup, or extended`,
   )
 }
 const evidence = process.env.VELA_DESKTOP_EVIDENCE!
@@ -6014,7 +6019,9 @@ try {
     const failureMode = badConfig || staleModel || brokenAuth || disabledConfig
     if (suite === 'all' || suite === 'core' || failureMode) {
       await developmentCore()
-      if (!failureMode) await firstRunJourney()
+    }
+    if (!failureMode && (suite === 'all' || suite === 'startup')) {
+      await firstRunJourney()
     }
     if (!failureMode && (suite === 'all' || suite === 'extended')) {
       await developmentExtended()
@@ -6023,7 +6030,7 @@ try {
       !badConfig &&
       !staleModel &&
       !brokenAuth &&
-      (suite === 'all' || suite === 'extended' || disabledConfig)
+      (suite === 'all' || suite === 'startup' || disabledConfig)
     ) {
       const session = await ensureDevSession()
       await runQuitJourney({

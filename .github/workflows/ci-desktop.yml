@@ -61,7 +61,29 @@ jobs:
         with:
           electron: 'true'
       - run: bun scripts/test-offline.ts prepare-desktop "$RUNNER_TEMP/desktop-timings.json"
-      - run: bun run desktop:check --shard=1/2 --parallel=2 --timings="$RUNNER_TEMP/desktop-timings.json"
+      - run: bun run desktop:check --shard=1/3 --parallel=2 --timings="$RUNNER_TEMP/desktop-timings.json"
+        env:
+          VELA_TEST_SKIP_STATIC: '1'
+      - run: bun run desktop:verify --suite startup
+        env:
+          VELA_DESKTOP_EVIDENCE: ${{ runner.temp }}/vela-desktop-evidence
+      - run: bun run desktop:package
+      - run: bun run desktop:verify --packaged apps/desktop/out/Vela-darwin-arm64/Vela.app
+      - run: bun test/fixtures/message-search.mjs
+
+  desktop-verify-core:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          electron: 'true'
+      - run: bun scripts/test-offline.ts prepare-desktop "$RUNNER_TEMP/desktop-timings.json"
+      # Shard 3/3 holds renderer-state.test.ts + fast unit files; isolated avoids Electron contention.
+      - run: bun run desktop:check --shard=3/3 --timings="$RUNNER_TEMP/desktop-timings.json"
         env:
           VELA_TEST_SKIP_STATIC: '1'
       - run: bun run desktop:verify --suite core
@@ -73,11 +95,8 @@ jobs:
           path: |
             ${{ runner.temp }}/vela-desktop-evidence/d2-*.png
           if-no-files-found: error
-      - run: bun run desktop:package
-      - run: bun run desktop:verify --packaged apps/desktop/out/Vela-darwin-arm64/Vela.app
-      - run: bun test/fixtures/message-search.mjs
 
-  desktop-verify:
+  desktop-verify-extended:
     runs-on: macos-15
     timeout-minutes: 15
     steps:
@@ -88,9 +107,8 @@ jobs:
         with:
           electron: 'true'
       - run: bun scripts/test-offline.ts prepare-desktop "$RUNNER_TEMP/desktop-timings.json"
-      # Shard 2/2 holds both heavy renderer-state*.test.ts Electron suites; rely on default --isolate
-      # so two Electron windows never contend on 3-vCPU macOS WindowServer/compositor frames.
-      - run: bun run desktop:check --shard=2/2 --timings="$RUNNER_TEMP/desktop-timings.json"
+      # Shard 2/3 runs renderer-state-waves.test.ts alone on its own 3-vCPU macOS runner.
+      - run: bun run desktop:check --shard=2/3 --timings="$RUNNER_TEMP/desktop-timings.json"
         env:
           VELA_TEST_SKIP_STATIC: '1'
       - run: bun run desktop:verify --suite extended

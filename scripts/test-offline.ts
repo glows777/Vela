@@ -156,6 +156,18 @@ if (import.meta.main) {
     '**/*{.test,.spec,_test,_spec}.{ts,js,tsx,jsx,mjs,cjs,mts,cts}',
   )
   if (action === 'prepare-desktop') {
+    // Keep the three monolithic renderer-state*.test.ts Electron suites on separate
+    // 3-way macOS shards so two Electron windows never contend on 3-vCPU runners.
+    const desktopWeights: Record<string, number> = {
+      'test/renderer-state-drafts.test.ts': 35_000,
+      'test/renderer-state-waves.test.ts': 160_000,
+      'test/renderer-state.test.ts': 160_000,
+      'test/issue-961-962-965.test.ts': 38_000,
+      'test/herdr-model-picker.test.ts': 28_000,
+      'test/herdr-cmd-context.test.ts': 14_000,
+      'test/post-s4-fixes.test.ts': 6_400,
+      'test/verify-quick-chat-trace.test.ts': 6_000,
+    }
     const desktopManifest = (
       await $`git ls-files -z -- apps/desktop/test test/unit/desktop-drafts.test.ts`.text()
     )
@@ -163,12 +175,12 @@ if (import.meta.main) {
       .filter((f) => pattern.match(f))
       .sort()
     const files = Object.fromEntries(
-      desktopManifest.map((f) => [
-        f.startsWith('apps/desktop/')
+      desktopManifest.map((f) => {
+        const key = f.startsWith('apps/desktop/')
           ? f.slice('apps/desktop/'.length)
-          : `../../${f}`,
-        weight(f),
-      ]),
+          : `../../${f}`
+        return [key, desktopWeights[key] ?? 500]
+      }),
     )
     await Bun.write(dir, JSON.stringify({ version: 1, files }))
     process.exit(0)
