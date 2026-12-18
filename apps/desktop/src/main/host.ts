@@ -1,4 +1,8 @@
-import type { RuntimeSettingsState, VelaRuntime } from '@glows777/vela'
+import type {
+  RuntimeSettingsState,
+  StreamDeltaEvent,
+  VelaRuntime,
+} from '@glows777/vela'
 import {
   BrowserWindow,
   clipboard,
@@ -102,6 +106,7 @@ export interface DesktopHostController {
 export async function startHost(options?: {
   onShowWindow?: () => BrowserWindow | undefined
   onVelaSessionChanged?: (sessionId: string) => void
+  onVelaStreamDelta?: (delta: StreamDeltaEvent) => void
 }): Promise<DesktopHostController> {
   const clientIdTracker = new bridge.DesktopClientIdTracker()
   const eventCatchUp = createReconnectableEventCatchUp()
@@ -137,9 +142,7 @@ export async function startHost(options?: {
 
   let notificationsMuted = false
   const notificationsController = createDesktopNotificationController({
-    onNavigateSession: (sessionId, channel) => {
-      revealAndNavigate(sessionId, channel)
-    },
+    onNavigateSession: revealAndNavigate,
     isMuted: () => notificationsMuted,
   })
 
@@ -418,6 +421,7 @@ export async function startHost(options?: {
       subs.push(
         rt.events.subscribeDeltas((delta) => {
           if (disposed || conn.runtime() !== rt) return
+          options?.onVelaStreamDelta?.(delta)
           dispatcher.enqueueDelta(delta)
         }),
       )

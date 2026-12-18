@@ -1693,6 +1693,64 @@ export async function verifyHerdrLiveStream(
       jitterState.finalGap,
       JSON.stringify(jitterState),
     ).toBeLessThanOrEqual(4)
+
+    // 8e. Continuous rapid streaming growth does not lag > 4px behind the bottom fold.
+    const sustainedResult = await page.evaluate(async () => {
+      const scroller = document.querySelector<HTMLElement>(
+        'section[aria-label^="Transcript for"]',
+      )!
+      scroller.scrollTop = scroller.scrollHeight
+      scroller.dispatchEvent(new Event('scroll'))
+      await new Promise<void>((r) => requestAnimationFrame(() => r()))
+
+      let text = 'Rapid line 1.'
+      let firstNearBottomHeight: number | null = null
+      let lastNearBottomHeight: number | null = null
+      for (let i = 2; i <= 14; i++) {
+        text += `\n\nRapid paragraph ${i} adding sustained height.`
+        window.__liveStreamTest!.emitLivePreview({
+          terminal: 't-claude',
+          engine: 'claude',
+          text,
+          phase: 'streaming',
+          baseTotalLines: 50,
+          baseLastMessageId: 'c-r1-pad-13',
+          turn: 9,
+          updatedAt: Date.now(),
+        })
+        await new Promise<void>((r) => setTimeout(r, 24))
+        const distance =
+          scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop
+        if (distance <= 4) {
+          if (firstNearBottomHeight === null) {
+            firstNearBottomHeight = scroller.scrollHeight
+          }
+          lastNearBottomHeight = scroller.scrollHeight
+        }
+      }
+      window.__liveStreamTest!.emitLivePreview({
+        terminal: 't-claude',
+        engine: 'claude',
+        text: null,
+        phase: 'settling',
+        baseTotalLines: 50,
+        baseLastMessageId: 'c-r1-pad-13',
+        turn: 9,
+        updatedAt: Date.now(),
+      })
+      return {
+        firstNearBottomHeight,
+        lastNearBottomHeight,
+        growthWhileNearBottom:
+          firstNearBottomHeight !== null && lastNearBottomHeight !== null
+            ? lastNearBottomHeight - firstNearBottomHeight
+            : 0,
+      }
+    })
+    expect(
+      sustainedResult.growthWhileNearBottom,
+      JSON.stringify(sustainedResult),
+    ).toBeGreaterThanOrEqual(32)
   } finally {
     await page.emulateMedia({ reducedMotion: 'no-preference' })
   }

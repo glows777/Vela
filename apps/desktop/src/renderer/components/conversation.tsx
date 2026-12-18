@@ -88,8 +88,9 @@ const followTolerance = 4
 const DEFAULT_TOP_THRESHOLD_PX = 600
 const SMOOTH_FOLLOW_SNAP_PX = 4
 const SMOOTH_FOLLOW_MAX_DELTA_PX = 76
-const SMOOTH_FOLLOW_GAIN = 0.48
-const SMOOTH_FOLLOW_MIN_STEP_PX = 4
+const SMOOTH_FOLLOW_GAIN = 0.62
+const SMOOTH_FOLLOW_MIN_STEP_PX = 6
+const SMOOTH_FOLLOW_INITIAL_RATIO = 0.45
 const mutationOptions: MutationObserverInit = {
   childList: true,
   subtree: true,
@@ -395,7 +396,7 @@ export class Conversation extends Component<
       if (initialDiff > 1) {
         const initialStep = Math.max(
           SMOOTH_FOLLOW_MIN_STEP_PX,
-          initialDiff * 0.35,
+          initialDiff * SMOOTH_FOLLOW_INITIAL_RATIO,
         )
         startNode.scrollTop = Math.min(
           initialTarget,
@@ -491,8 +492,9 @@ export class Conversation extends Component<
     const { scrollHeight, clientHeight, scrollTop } = node
     const { follow, anchor } = this.place
     const targetTop = Math.max(0, scrollHeight - clientHeight)
+    const prevHeight = this.lastHeight
     const sizeChanged =
-      scrollHeight !== this.lastHeight || clientHeight !== this.lastClient
+      scrollHeight !== prevHeight || clientHeight !== this.lastClient
     if (
       !force &&
       !sizeChanged &&
@@ -501,13 +503,19 @@ export class Conversation extends Component<
     ) {
       return
     }
+    const heightGrew = prevHeight >= 0 && scrollHeight > prevHeight
     this.lastHeight = scrollHeight
     this.lastClient = clientHeight
     if (follow) {
       const delta = targetTop - scrollTop
       if (delta > 0.5) {
+        // Discrete line/tool growth glides smoothly; back-to-back growth while a
+        // glide is still in flight means sustained rapid streaming, so track 1:1
+        // instead of lagging behind and clipping the active bottom line.
+        const sustainedGrowth = this.smoothRaf !== 0 && heightGrew
         const shouldSmooth =
           !instant &&
+          !sustainedGrowth &&
           Boolean(this.streaming) &&
           delta > SMOOTH_FOLLOW_SNAP_PX &&
           delta <= Math.min(SMOOTH_FOLLOW_MAX_DELTA_PX, clientHeight * 0.5) &&
