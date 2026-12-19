@@ -424,12 +424,33 @@ export function prunePersistedDrafts(
   if (removed) flushPersistedDrafts()
 }
 
+const focusListeners = new Set<(sessionId: string) => void>()
+
 export function requestSessionFocus(sessionId: string) {
   pendingFocusSessionId = sessionId
+  for (const listener of focusListeners) listener(sessionId)
+}
+
+export function subscribeSessionFocus(listener: (sessionId: string) => void) {
+  focusListeners.add(listener)
+  return () => {
+    focusListeners.delete(listener)
+  }
 }
 
 export function takeSessionFocus(sessionId: string): boolean {
   if (pendingFocusSessionId !== sessionId) return false
   pendingFocusSessionId = undefined
   return true
+}
+
+/** Appends `@<relPath> ` into a session's Composer draft and requests Composer focus. */
+export function appendSessionFileMention(sessionId: string, relPath: string) {
+  const trimmed = relPath.trim()
+  if (!trimmed) return
+  const draft = composerDraft(`session:${sessionId}`)
+  const current = draft.text
+  const sep = current.length === 0 || /\s$/.test(current) ? '' : ' '
+  draft.write(`${current}${sep}@${trimmed} `)
+  requestSessionFocus(sessionId)
 }

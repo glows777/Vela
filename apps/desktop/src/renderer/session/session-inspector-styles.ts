@@ -1,9 +1,15 @@
 export const styles = {
   inspector:
     'vela-inspector-panel flex-none flex flex-col min-h-0 border-l border-l-line bg-paper text-ink',
+  inspectorMaximized:
+    'absolute inset-0 z-[25] w-auto max-w-none border-l-0 shadow-none',
   resizer: 'vela-panel-resizer app-no-drag',
   dragging: 'vela-panel-resizer-dragging',
   head: 'flex flex-none items-center justify-between gap-[var(--vela-space-2)] h-[var(--vela-header-height)] py-0 pr-[10px] pl-[14px] app-drag',
+  headActions: 'flex flex-none items-center gap-[2px] app-no-drag',
+  tabs: 'flex-none mt-1 mx-3 mb-2 overflow-x-auto max-w-full [&_button]:flex-1 [&_button]:shrink-0 [&_button]:justify-center [&_button]:whitespace-nowrap [&_button]:px-2',
+  tabContent:
+    'data-[state=active]:flex data-[state=active]:flex-col data-[state=active]:flex-1 data-[state=active]:min-h-0 data-[state=active]:mt-0',
   storageError:
     'flex flex-none items-center justify-between gap-[var(--vela-space-2)] py-[6px] pr-[10px] pl-[14px] border-b border-b-line bg-paper text-accent-ink text-[length:var(--vela-text-xs)] leading-[1.4]',
   storageErrorText: 'flex-1 min-w-0',

@@ -3,9 +3,6 @@ export const styles = {
     'vela-changes flex flex-1 flex-col min-h-0 gap-[var(--vela-space-2)] p-[var(--vela-space-3)] overflow-hidden text-[length:var(--vela-text-xs)]',
   tools:
     'vela-changes-tools flex items-center justify-between gap-[var(--vela-space-2)]',
-  tabs: 'flex-none mt-1 mx-3 mb-0 [&_button]:flex-1 [&_button]:justify-center',
-  content:
-    'data-[state=active]:flex data-[state=active]:flex-col data-[state=active]:flex-1 data-[state=active]:min-h-0 data-[state=active]:mt-0',
   files:
     'vela-changes-files flex-none max-h-[28%] overflow-auto m-0 p-0 list-none',
   path: 'truncate',

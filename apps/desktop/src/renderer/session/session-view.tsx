@@ -16,7 +16,10 @@ import { AgentIcon } from '../components/agent-icon.tsx'
 import { ApprovalCard } from '../components/approval-card.tsx'
 import { Composer } from '../components/composer.tsx'
 import { ComposerControls } from '../components/composer-controls.tsx'
-import { takeSessionFocus } from '../components/composer-drafts.ts'
+import {
+  subscribeSessionFocus,
+  takeSessionFocus,
+} from '../components/composer-drafts.ts'
 import { Conversation } from '../components/conversation.tsx'
 import {
   hasLiveTurnIndicator,
@@ -177,9 +180,15 @@ export function SessionView({
   }, [session.task, session.sessionId])
 
   useEffect(() => {
-    if (takeSessionFocus(session.sessionId)) {
-      setAutoFocusSeq((value) => value + 1)
+    const focusIfPending = () => {
+      if (takeSessionFocus(session.sessionId)) {
+        setAutoFocusSeq((value) => value + 1)
+      }
     }
+    focusIfPending()
+    return subscribeSessionFocus((id) => {
+      if (id === session.sessionId) focusIfPending()
+    })
   }, [session.sessionId])
 
   useEffect(() => {

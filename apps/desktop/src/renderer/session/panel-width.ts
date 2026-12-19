@@ -5,10 +5,13 @@ export const RAIL_NARROW_DEFAULT = 380
 const RAIL_WIDE_BREAKPOINT = 1280
 export const RAIL_OVERLAY_BREAKPOINT = 980
 export const INSPECTOR_MIN_WIDTH = 320
-export const INSPECTOR_MAX_WIDTH = 760
+export const INSPECTOR_MAX_WIDTH = 1200
 export const INSPECTOR_DEFAULT_WIDTH = 480
+export const INSPECTOR_WIDE_BREAKPOINT = 580
 const DEFAULT_SIDEBAR_WIDTH = 240
 const MIN_CENTER_WIDTH = 420
+const INSPECTOR_MIN_CENTER_WIDTH = 320
+const INSPECTOR_MAX_RATIO = 0.75
 const RAIL_WIDTH_STORAGE_KEY = 'vela:rail-width'
 const INSPECTOR_WIDTH_STORAGE_KEY = 'vela:inspector-width'
 
@@ -59,21 +62,37 @@ export function resolveRailWidth(
   return Math.max(RAIL_MIN_WIDTH, Math.min(base, upper))
 }
 
+function defaultInspectorWidth(
+  viewportWidth: number,
+  sidebarWidth: number,
+): number {
+  const comfortable = Math.max(
+    INSPECTOR_MIN_WIDTH,
+    viewportWidth - sidebarWidth - MIN_CENTER_WIDTH,
+  )
+  return Math.min(INSPECTOR_DEFAULT_WIDTH, comfortable)
+}
+
+/**
+ * Computes the maximum Inspector panel width: allows wide dragging up to 75% of the
+ * viewport (capped at 1200px) while preserving at least 320px for the main chat pane.
+ */
 export function maxInspectorWidth(
   viewportWidth: number,
   sidebarWidth = DEFAULT_SIDEBAR_WIDTH,
 ): number {
-  return maxPanelWidth(
+  const roomForInspector =
+    viewportWidth - sidebarWidth - INSPECTOR_MIN_CENTER_WIDTH
+  const pctCap = Math.round(viewportWidth * INSPECTOR_MAX_RATIO)
+  return Math.max(
     INSPECTOR_MIN_WIDTH,
-    INSPECTOR_MAX_WIDTH,
-    viewportWidth,
-    sidebarWidth,
+    Math.min(INSPECTOR_MAX_WIDTH, roomForInspector, pctCap),
   )
 }
 
 /**
- * Resolves the Inspector panel width: user drag override when present, otherwise 480px,
- * clamped to `[320, 760]` while leaving the center column at least 420px wide.
+ * Resolves the Inspector panel width: user drag override when present, otherwise up to 480px
+ * (shrinking gracefully below 480px on narrower windows), clamped to `[320, maxInspectorWidth]`.
  */
 export function resolveInspectorWidth(
   savedWidth: number | null,
@@ -83,7 +102,7 @@ export function resolveInspectorWidth(
   const base =
     typeof savedWidth === 'number' && Number.isFinite(savedWidth)
       ? Math.round(savedWidth)
-      : INSPECTOR_DEFAULT_WIDTH
+      : defaultInspectorWidth(viewportWidth, sidebarWidth)
   const upper = maxInspectorWidth(viewportWidth, sidebarWidth)
   return Math.max(INSPECTOR_MIN_WIDTH, Math.min(base, upper))
 }
