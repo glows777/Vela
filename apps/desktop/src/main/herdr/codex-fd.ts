@@ -34,53 +34,165 @@ const CODEX_ROLLOUT_RE =
   /^rollout-.*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i
 const CODEX_LOCK_RE =
   /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.lock$/i
+const CODEX_FRESHNESS_GRACE_MS = 60_000
+const UUID_V7_RE =
+  /^([0-9a-f]{8})-([0-9a-f]{4})-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+const CODEX_ROLLOUT_TS_RE =
+  /^rollout-(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})-/
+
+const REMOTE_LINUX_PROC_FD_SCRIPT = [
+  '[ -d /proc/$$/fd ] || exit 42',
+  "nl='\n'",
+  'for p in "$@"; do',
+  '  [ -d "/proc/$p/fd" ] || continue',
+  '  for d in "/proc/$p/fd"/*; do',
+  '    [ -L "$d" ] || continue',
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: POSIX sh parameter expansion
+  '    n=${d##*/}',
+  '    case "$n" in ""|*[!0-9]*) continue ;; esac',
+  '    t=$(readlink "$d" 2>/dev/null) || continue',
+  '    case "$t" in *"$nl"*) continue ;; *"/.codex/"*) ;; *) continue ;; esac',
+  '    f=',
+  '    if [ -r "/proc/$p/fdinfo/$n" ]; then',
+  '      { while read -r k v _; do',
+  '        if [ "$k" = "flags:" ]; then f=$v; break; fi',
+  '      done < "/proc/$p/fdinfo/$n"; } 2>/dev/null',
+  '    fi',
+  '    printf \'%s\\t%s\\n\' "$f" "$t"',
+  '  done',
+  'done',
+  'exit 0',
+].join('\n')
+
+export type CodexOpenFd = {
+  path: string
+  writable: boolean
+}
 
 export type CodexOpenSession =
-  | { kind: 'rollout'; path: string; sessionId: string }
+  | {
+      kind: 'rollout'
+      path: string
+      sessionId: string
+      lockVerified: boolean
+    }
   | { kind: 'lock'; sessionId: string }
 
 export type SelectCodexSessionOptions =
   | { local: true; homeDir: string }
   | { local: false; homeDir: string; remoteHome: string }
 
-/** Parse `lsof -nPbw -a -p <pids> -Ffn` output for numeric file descriptors of `expectedPids`. */
-export function parseCodexLsofPaths(
+/**
+ * Parse Linux `O_ACCMODE` (`O_RDONLY=0`, `O_WRONLY=1`, `O_RDWR=2`) from either
+ * a raw octal `flags` token (e.g. `0100002`) or full `/proc/<pid>/fdinfo/<fd>` text.
+ * Fails closed (`false`) on missing, malformed, or read-only flags.
+ */
+export function parseLinuxFdFlagsWritable(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (!trimmed) return false
+  let octal: string | null = null
+  if (/^[0-7]+$/.test(trimmed)) {
+    octal = trimmed
+  } else {
+    for (const line of raw.split('\n')) {
+      if (line.startsWith('flags:')) {
+        const match = /^flags:\s*([0-7]+)\s*$/.exec(line)
+        octal = match?.[1] ?? null
+        break
+      }
+    }
+  }
+  if (!octal || octal.length > 17) return false
+  const flags = Number.parseInt(octal, 8)
+  if (!Number.isSafeInteger(flags)) return false
+  const accMode = flags & 3
+  return accMode === 1 || accMode === 2
+}
+
+/** Parse `lsof -nPbw -a -p <pids> -Ffan` output for numeric file descriptors of `expectedPids`. */
+export function parseCodexLsofFds(
   stdout: string,
   expectedPids: ReadonlySet<number>,
-): string[] | null {
+): CodexOpenFd[] | null {
   if (!stdout) return []
   if (stdout.length > MAX_LSOF_BYTES || !stdout.endsWith('\n')) return null
-  const paths: string[] = []
+  const entries: CodexOpenFd[] = []
   let currentPid: number | null = null
   let currentFd: string | null = null
+  let currentAccess: string | null = null
+  let currentName: string | null = null
+
+  const flush = (): boolean => {
+    if (
+      currentFd !== null &&
+      /^\d+$/.test(currentFd) &&
+      currentName !== null &&
+      !currentName.endsWith(' (deleted)')
+    ) {
+      if (entries.length >= MAX_FD_ENTRIES) return false
+      entries.push({
+        path: currentName,
+        writable: currentAccess === 'w' || currentAccess === 'u',
+      })
+    }
+    currentFd = null
+    currentAccess = null
+    currentName = null
+    return true
+  }
 
   for (const line of stdout.slice(0, -1).split('\n')) {
     if (!line) continue
     const tag = line[0]
     const value = line.slice(1)
     if (tag === 'p') {
+      if (!flush()) return null
       if (!/^\d+$/.test(value)) return null
       const pid = Number(value)
       if (!isValidPid(pid) || !expectedPids.has(pid)) return null
       currentPid = pid
-      currentFd = null
     } else if (tag === 'f') {
+      if (!flush()) return null
       if (currentPid === null) return null
       currentFd = value
+    } else if (tag === 'a') {
+      if (currentFd === null) return null
+      currentAccess = value
     } else if (tag === 'n') {
-      if (currentFd !== null && /^\d+$/.test(currentFd)) {
-        if (paths.length >= MAX_FD_ENTRIES) return null
-        if (!value.endsWith(' (deleted)')) paths.push(value)
-      }
+      if (currentFd === null) return null
+      currentName = value
     }
   }
-  return paths
+  if (!flush()) return null
+  return entries
+}
+
+function parseRemoteLinuxProcOutput(stdout: string): CodexOpenFd[] | null {
+  if (!stdout) return []
+  if (stdout.length > MAX_LSOF_BYTES || !stdout.endsWith('\n')) return null
+  const entries: CodexOpenFd[] = []
+  for (const line of stdout.slice(0, -1).split('\n')) {
+    if (!line) continue
+    const tab = line.indexOf('\t')
+    if (tab < 0) continue
+    const rawFlags = line.slice(0, tab)
+    const filePath = line.slice(tab + 1)
+    if (hasUnsafePathChars(filePath)) continue
+    if (entries.length >= MAX_FD_ENTRIES) return null
+    entries.push({
+      path: filePath,
+      writable: parseLinuxFdFlagsWritable(rawFlags),
+    })
+  }
+  return entries
 }
 
 function hasUnsafePathChars(filePath: string): boolean {
   return (
     !filePath ||
     filePath.includes('\0') ||
+    filePath.includes('\n') ||
+    filePath.includes('\r') ||
     filePath.includes('\\') ||
     filePath.endsWith(' (deleted)') ||
     filePath.split('/').some((segment) => segment === '..')
@@ -165,45 +277,144 @@ function matchLockUuid(
 }
 
 /**
- * Select a unique Codex rollout JSONL (preferred) or thread-writer lock UUID
- * from open descriptor paths strictly contained under `$HOME/.codex/`.
- * Returns `null` on 0 or >1 unique matches.
+ * Select a unique writable Codex session from open descriptor entries strictly
+ * contained under `$HOME/.codex/`. `thread-writer-locks/<uuid>.lock` is
+ * authoritative when present; non-writable descriptors are always ignored.
  */
 export function selectUniqueCodexSession(
-  paths: readonly string[],
+  entries: readonly CodexOpenFd[],
   options: SelectCodexSessionOptions,
 ): CodexOpenSession | null {
   const rollouts = new Map<string, string>()
-  const locks = new Set<string>()
-  for (const filePath of paths) {
-    const rollout = matchRolloutPath(filePath, options)
+  const locks = new Map<string, string>()
+  for (const entry of entries) {
+    if (!entry.writable) continue
+    const rollout = matchRolloutPath(entry.path, options)
     if (rollout) {
       rollouts.set(rollout.path, rollout.sessionId)
       continue
     }
-    const lockId = matchLockUuid(filePath, options)
-    if (lockId) locks.add(lockId)
+    const lockId = matchLockUuid(entry.path, options)
+    if (lockId) {
+      const key = lockId.toLowerCase()
+      if (!locks.has(key)) locks.set(key, lockId)
+    }
   }
-  if (rollouts.size > 1) return null
+
+  if (locks.size > 1) return null
+  if (locks.size === 1) {
+    const [lockKey, lockId] = locks.entries().next().value!
+    const matching = [...rollouts.entries()].filter(
+      ([, sessionId]) => sessionId.toLowerCase() === lockKey,
+    )
+    if (matching.length === 1) {
+      return {
+        kind: 'rollout',
+        path: matching[0]![0],
+        sessionId: lockId,
+        lockVerified: true,
+      }
+    }
+    if (matching.length === 0) {
+      return { kind: 'lock', sessionId: lockId }
+    }
+    return null
+  }
+
   if (rollouts.size === 1) {
     const [path, sessionId] = rollouts.entries().next().value!
-    return { kind: 'rollout', path, sessionId }
-  }
-  if (locks.size === 1) {
-    return { kind: 'lock', sessionId: locks.values().next().value! }
+    return { kind: 'rollout', path, sessionId, lockVerified: false }
   }
   return null
 }
 
 function hasAnyCodexCandidate(
-  paths: readonly string[],
+  entries: readonly CodexOpenFd[],
   options: SelectCodexSessionOptions,
 ): boolean {
-  return paths.some(
-    (filePath) =>
-      matchRolloutPath(filePath, options) !== null ||
-      matchLockUuid(filePath, options) !== null,
+  return entries.some(
+    (entry) =>
+      entry.writable &&
+      (matchRolloutPath(entry.path, options) !== null ||
+        matchLockUuid(entry.path, options) !== null),
   )
+}
+
+/** Extract the 48-bit UTC Unix millisecond timestamp from an RFC 9562 UUIDv7. */
+export function extractUuidV7TimestampMs(uuid: string): number | null {
+  const match = UUID_V7_RE.exec(uuid.trim())
+  if (!match?.[1] || !match[2]) return null
+  const ms = Number.parseInt(`${match[1]}${match[2]}`, 16)
+  return Number.isSafeInteger(ms) && ms > 0 ? ms : null
+}
+
+function extractLocalRolloutFilenameMs(filePath: string): number | null {
+  const match = CODEX_ROLLOUT_TS_RE.exec(basename(filePath))
+  if (!match) return null
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const hour = Number(match[4])
+  const minute = Number(match[5])
+  const second = Number(match[6])
+  const date = new Date(year, month - 1, day, hour, minute, second)
+  if (
+    Number.isNaN(date.getTime()) ||
+    date.getFullYear() !== year ||
+    date.getMonth() !== month - 1 ||
+    date.getDate() !== day ||
+    date.getHours() !== hour ||
+    date.getMinutes() !== minute ||
+    date.getSeconds() !== second
+  ) {
+    return null
+  }
+  return date.getTime()
+}
+
+/** True when Codex CLI `argv` explicitly requests resuming a session before `--`. */
+export function hasCodexResumeIntent(argv: readonly string[]): boolean {
+  for (let i = 1; i < argv.length; i++) {
+    const arg = argv[i]!
+    if (arg === '--') break
+    if (
+      arg === 'resume' ||
+      arg === '--resume' ||
+      arg.startsWith('--resume=') ||
+      arg === '-r'
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Reject an uncorroborated (`lockVerified: false`) Codex rollout on a fresh GUI launch
+ * when the session predates `createdMs` beyond the 60s skew window and `argv` has no
+ * resume intent. Never rejects lock-verified rollouts (preserving in-terminal `/resume`).
+ */
+export function isStaleUncorroboratedCodexLaunch(input: {
+  open: Extract<CodexOpenSession, { kind: 'rollout' }>
+  isGuiLaunch: boolean
+  createdMs?: number
+  argv: readonly string[]
+  local: boolean
+}): boolean {
+  if (input.open.lockVerified || !input.isGuiLaunch) return false
+  if (
+    typeof input.createdMs !== 'number' ||
+    !Number.isFinite(input.createdMs) ||
+    input.createdMs <= 0
+  ) {
+    return false
+  }
+  if (hasCodexResumeIntent(input.argv)) return false
+  const sessionCreatedMs =
+    extractUuidV7TimestampMs(input.open.sessionId) ??
+    (input.local ? extractLocalRolloutFilenameMs(input.open.path) : null)
+  if (sessionCreatedMs === null) return false
+  return sessionCreatedMs < input.createdMs - CODEX_FRESHNESS_GRACE_MS
 }
 
 function parseChildPids(raw: string, parentPid: number): number[] {
@@ -234,25 +445,37 @@ async function defaultLocalExec(
   }
 }
 
-async function defaultReadProcFds(pid: number): Promise<string[]> {
+/** Read numeric descriptors and write-access flags from Linux `/proc/<pid>/fd` + `fdinfo`. */
+export async function readLinuxProcFds(
+  pid: number,
+  procRoot = '/proc',
+): Promise<CodexOpenFd[]> {
   let names: string[]
   try {
-    names = await readdir(`/proc/${pid}/fd`)
+    names = await readdir(`${procRoot}/${pid}/fd`)
   } catch {
     return []
   }
   if (names.length > MAX_FD_ENTRIES) return []
-  const targets: string[] = []
+  const entries: CodexOpenFd[] = []
   for (const name of names) {
     if (!/^\d+$/.test(name)) continue
     try {
-      const target = await readlink(`/proc/${pid}/fd/${name}`)
-      if (!target.endsWith(' (deleted)')) targets.push(target)
+      const target = await readlink(`${procRoot}/${pid}/fd/${name}`)
+      if (target.endsWith(' (deleted)')) continue
+      const info = await readFile(
+        `${procRoot}/${pid}/fdinfo/${name}`,
+        'utf8',
+      ).catch(() => '')
+      entries.push({
+        path: target,
+        writable: parseLinuxFdFlagsWritable(info),
+      })
     } catch {
       // Descriptor closed between readdir and readlink.
     }
   }
-  return targets
+  return entries
 }
 
 async function readLinuxDirectChildren(pid: number): Promise<number[]> {
@@ -275,13 +498,13 @@ async function findLocalDarwinSession(
     '-a',
     '-p',
     String(pid),
-    '-Ffn',
+    '-Ffan',
   ])
   if (stdout !== null) {
-    const paths = parseCodexLsofPaths(stdout, new Set([pid]))
-    if (paths === null) return null
-    if (hasAnyCodexCandidate(paths, opts)) {
-      return selectUniqueCodexSession(paths, opts)
+    const entries = parseCodexLsofFds(stdout, new Set([pid]))
+    if (entries === null) return null
+    if (hasAnyCodexCandidate(entries, opts)) {
+      return selectUniqueCodexSession(entries, opts)
     }
   }
 
@@ -296,29 +519,29 @@ async function findLocalDarwinSession(
     '-a',
     '-p',
     children.join(','),
-    '-Ffn',
+    '-Ffan',
   ])
   if (!childLsof) return null
-  const childPaths = parseCodexLsofPaths(childLsof, new Set(children))
-  return childPaths ? selectUniqueCodexSession(childPaths, opts) : null
+  const childEntries = parseCodexLsofFds(childLsof, new Set(children))
+  return childEntries ? selectUniqueCodexSession(childEntries, opts) : null
 }
 
 async function findLocalLinuxSession(
   pid: number,
   homeDir: string,
-  readProcFds: (targetPid: number) => Promise<string[]>,
+  readProcFds: (targetPid: number) => Promise<CodexOpenFd[]>,
 ): Promise<CodexOpenSession | null> {
   const opts: SelectCodexSessionOptions = { local: true, homeDir }
-  const ownPaths = await readProcFds(pid)
-  if (hasAnyCodexCandidate(ownPaths, opts)) {
-    return selectUniqueCodexSession(ownPaths, opts)
+  const ownFds = await readProcFds(pid)
+  if (hasAnyCodexCandidate(ownFds, opts)) {
+    return selectUniqueCodexSession(ownFds, opts)
   }
   const children = await readLinuxDirectChildren(pid)
   if (children.length === 0) return null
-  const childPaths = (
+  const childFds = (
     await Promise.all(children.map((child) => readProcFds(child)))
   ).flat()
-  return selectUniqueCodexSession(childPaths, opts)
+  return selectUniqueCodexSession(childFds, opts)
 }
 
 async function resolveRemoteHome(
@@ -420,7 +643,7 @@ async function runRemoteLsof(
     const res = await io
       .exec({
         on,
-        argv: [binary, '-nPbw', '-a', '-p', pidList, '-Ffn'],
+        argv: [binary, '-nPbw', '-a', '-p', pidList, '-Ffan'],
         timeout: PROBE_TIMEOUT_SEC,
       })
       .catch(() => null)
@@ -429,6 +652,30 @@ async function runRemoteLsof(
     }
   }
   return null
+}
+
+async function runRemoteLinuxProcFds(
+  on: string,
+  pids: readonly number[],
+  io: Pick<TranscriptIO, 'exec'>,
+): Promise<
+  | { kind: 'ok'; entries: CodexOpenFd[] }
+  | { kind: 'no-proc' }
+  | { kind: 'error' }
+> {
+  if (pids.length === 0 || !pids.every(isValidPid)) return { kind: 'error' }
+  const res = await io
+    .exec({
+      on,
+      argv: ['sh', '-c', REMOTE_LINUX_PROC_FD_SCRIPT, '_', ...pids.map(String)],
+      timeout: PROBE_TIMEOUT_SEC,
+    })
+    .catch(() => null)
+  if (!res || res.timedOut || res.truncated) return { kind: 'error' }
+  if (res.code === 42) return { kind: 'no-proc' }
+  if (res.code !== 0) return { kind: 'error' }
+  const entries = parseRemoteLinuxProcOutput(res.stdout)
+  return entries ? { kind: 'ok', entries } : { kind: 'error' }
 }
 
 async function findRemoteSession(
@@ -444,85 +691,33 @@ async function findRemoteSession(
     remoteHome,
   }
 
-  const procRes = await io
-    .exec({
-      on,
-      argv: [
-        'find',
-        `/proc/${pid}/fd`,
-        '-maxdepth',
-        '1',
-        '-type',
-        'l',
-        '-exec',
-        'readlink',
-        '{}',
-        '+',
-      ],
-      timeout: PROBE_TIMEOUT_SEC,
-    })
-    .catch(() => null)
-  if (
-    procRes &&
-    !procRes.timedOut &&
-    !procRes.truncated &&
-    (procRes.code === 0 || procRes.stdout.trim().length > 0)
-  ) {
-    const lines = procRes.stdout
-      .split('\n')
-      .map((line) => line.trim())
-      .filter((line) => Boolean(line) && !line.endsWith(' (deleted)'))
-    if (hasAnyCodexCandidate(lines, opts)) {
-      return selectUniqueCodexSession(lines, opts)
+  const procRes = await runRemoteLinuxProcFds(on, [pid], io)
+  if (procRes.kind === 'ok') {
+    if (hasAnyCodexCandidate(procRes.entries, opts)) {
+      return selectUniqueCodexSession(procRes.entries, opts)
     }
     const children = await readRemoteChildPids(pid, on, io, true)
     if (children.length === 0) return null
-    const childProc = await io
-      .exec({
-        on,
-        argv: [
-          'find',
-          ...children.map((child) => `/proc/${child}/fd`),
-          '-maxdepth',
-          '1',
-          '-type',
-          'l',
-          '-exec',
-          'readlink',
-          '{}',
-          '+',
-        ],
-        timeout: PROBE_TIMEOUT_SEC,
-      })
-      .catch(() => null)
-    if (
-      !childProc ||
-      childProc.timedOut ||
-      childProc.truncated ||
-      (childProc.code !== 0 && !childProc.stdout.trim())
-    ) {
-      return null
-    }
-    const childLines = childProc.stdout
-      .split('\n')
-      .map((line) => line.trim())
-      .filter((line) => Boolean(line) && !line.endsWith(' (deleted)'))
-    return selectUniqueCodexSession(childLines, opts)
+    const childProc = await runRemoteLinuxProcFds(on, children, io)
+    return childProc.kind === 'ok'
+      ? selectUniqueCodexSession(childProc.entries, opts)
+      : null
   }
+  if (procRes.kind === 'error') return null
 
   const lsof = await runRemoteLsof(on, String(pid), io)
   if (!lsof) return null
-  const paths = parseCodexLsofPaths(lsof.stdout, new Set([pid]))
-  if (paths === null) return null
-  if (hasAnyCodexCandidate(paths, opts)) {
-    return selectUniqueCodexSession(paths, opts)
+  const entries = parseCodexLsofFds(lsof.stdout, new Set([pid]))
+  if (entries === null) return null
+  if (hasAnyCodexCandidate(entries, opts)) {
+    return selectUniqueCodexSession(entries, opts)
   }
   const children = await readRemoteChildPids(pid, on, io, false)
   if (children.length === 0) return null
   const childLsof = await runRemoteLsof(on, children.join(','), io, lsof.binary)
   if (!childLsof) return null
-  const childPaths = parseCodexLsofPaths(childLsof.stdout, new Set(children))
-  return childPaths ? selectUniqueCodexSession(childPaths, opts) : null
+  const childEntries = parseCodexLsofFds(childLsof.stdout, new Set(children))
+  return childEntries ? selectUniqueCodexSession(childEntries, opts) : null
 }
 
 /**
@@ -535,7 +730,7 @@ export async function findCodexOpenSession(input: {
   io: Pick<TranscriptIO, 'exec' | 'isLocal' | 'homeDir'>
   platform?: NodeJS.Platform
   runLocalExec?: (file: string, args: string[]) => Promise<string | null>
-  readLocalProcFds?: (pid: number) => Promise<string[]>
+  readLocalProcFds?: (pid: number) => Promise<CodexOpenFd[]>
 }): Promise<CodexOpenSession | null> {
   if (!isValidPid(input.pid)) return null
   try {
@@ -554,7 +749,7 @@ export async function findCodexOpenSession(input: {
       return await findLocalLinuxSession(
         input.pid,
         input.io.homeDir,
-        input.readLocalProcFds ?? defaultReadProcFds,
+        input.readLocalProcFds ?? ((targetPid) => readLinuxProcFds(targetPid)),
       )
     }
     return null

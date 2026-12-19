@@ -719,9 +719,15 @@ describe('HerdrTranscriptService & IPC wiring', () => {
             ms: 1,
           }
         }
-        if (codexReady && argv?.[0] === 'find' && argv[1] === '/proc/888/fd') {
+        if (
+          codexReady &&
+          argv?.[0] === 'sh' &&
+          argv[1] === '-c' &&
+          argv[3] === '_' &&
+          argv[4] === '888'
+        ) {
           return {
-            stdout: `/home/bob/${codexRel}\n`,
+            stdout: `0100002\t/home/bob/${codexRel}\n`,
             stderr: '',
             stdoutBytes: new Uint8Array(),
             stderrBytes: new Uint8Array(),
