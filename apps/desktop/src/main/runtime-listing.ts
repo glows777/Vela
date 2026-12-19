@@ -27,6 +27,7 @@ import {
   toDesktopSession,
 } from './runtime-bridge.ts'
 import { fetchLastRunSummary } from './runtime-session-history.ts'
+import { requireLocalSession } from './runtime-session-scope.ts'
 import { isLarkChannelEnabled as isLarkEnabled } from './runtime-stream.ts'
 import { buildTraySnapshot } from './tray-model.ts'
 
@@ -280,6 +281,58 @@ export async function deleteLocalVelaSideSession(
   }
   await rt.sessions.delete(id)
   return true
+}
+
+/** Resolves a local Vela session's active workspace directory (worktree, session location, or project). */
+export async function resolveLocalSessionWorkspaceCwd(
+  rt: VelaRuntime,
+  sessionId: string,
+): Promise<string> {
+  const session = await requireLocalSession(rt, sessionId)
+  if (session.worktreeId) {
+    const tree = await rt.worktrees.get(session.worktreeId)
+    if (tree && tree.status === 'active') {
+      if (tree.environment && tree.environment !== 'local') {
+        throw new Error(
+          `Workspace inspector is not available for ${tree.environment} worktree sessions`,
+        )
+      }
+      const treePath = tree.path?.trim()
+      if (treePath) return treePath
+    }
+  }
+  if (session.location) {
+    if (
+      session.location.environment &&
+      session.location.environment !== 'local'
+    ) {
+      throw new Error(
+        `Workspace inspector is not available for ${session.location.environment} sessions`,
+      )
+    }
+    const locCwd = session.location.cwd?.trim()
+    if (locCwd) return locCwd
+  }
+  if (session.projectId) {
+    const project = await rt.projects.get(session.projectId)
+    if (project) {
+      if (project.defaultLocation) {
+        if (
+          project.defaultLocation.environment &&
+          project.defaultLocation.environment !== 'local'
+        ) {
+          throw new Error(
+            `Workspace inspector is not available for ${project.defaultLocation.environment} project sessions`,
+          )
+        }
+        const defaultCwd = project.defaultLocation.cwd?.trim()
+        if (defaultCwd) return defaultCwd
+      }
+      const projectCwd = project.cwd?.trim()
+      if (projectCwd) return projectCwd
+    }
+  }
+  throw new Error(`Session ${sessionId} has no local workspace directory`)
 }
 
 export function createDesktopHerdrVelaHelpers(getRuntime: () => VelaRuntime) {

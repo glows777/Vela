@@ -94,6 +94,7 @@ export interface DesktopHostController {
     input: Parameters<typeof listing.fetchLocalVelaSessionMessages>[1],
   ): ReturnType<typeof listing.fetchLocalVelaSessionMessages>
   fetchSessionTitle(sessionId: string): Promise<string | undefined>
+  resolveSessionWorkspaceCwd(sessionId: string): Promise<string>
   listVelaCandidates(
     cwd: string,
     limit: number,
@@ -768,6 +769,8 @@ export async function startHost(options?: {
         ),
       fetchSessionTitle: (sessionId) =>
         listing.fetchDesktopSessionTitle(conn.runtime(), sessionId),
+      resolveSessionWorkspaceCwd: (sessionId) =>
+        listing.resolveLocalSessionWorkspaceCwd(conn.runtime(), sessionId),
       listVelaCandidates: (cwd, limit) =>
         listing.listLocalVelaCandidates(conn.runtime(), cwd, limit),
       herdrVela: listing.createDesktopHerdrVelaHelpers(() => conn.runtime()),
