@@ -235,6 +235,7 @@ export function ChangePanel({
 
   const statusSeqRef = useRef(0)
   const hasStatusRef = useRef(false)
+  const appliedInitialKeyRef = useRef<string | undefined>(undefined)
 
   const applyStatus = useCallback((next: WorkspaceGitStatus) => {
     hasStatusRef.current = true
@@ -248,6 +249,7 @@ export function ChangePanel({
     void targetKey
     statusSeqRef.current += 1
     hasStatusRef.current = false
+    appliedInitialKeyRef.current = undefined
     setStatus(null)
     setStatusError(undefined)
     setBusy(false)
@@ -260,12 +262,19 @@ export function ChangePanel({
   }, [targetKey])
 
   useEffect(() => {
-    if (!initialPath || !status) return
+    if (!initialPath) {
+      appliedInitialKeyRef.current = undefined
+      return
+    }
+    if (!status) return
+    const key = `${targetKey}:${initialPath}`
+    if (appliedInitialKeyRef.current === key) return
+    appliedInitialKeyRef.current = key
     const match =
       status.files.find((f) => !f.staged && f.path === initialPath) ??
       status.files.find((f) => f.path === initialPath)
     if (match) setSelectedKey(fileSelectionKey(match))
-  }, [initialPath, status])
+  }, [targetKey, initialPath, status])
 
   useEffect(() => {
     void refreshKey
