@@ -9,6 +9,7 @@ import {
 
 import { SNAPSHOT, UPDATE } from '../shared/update.ts'
 import { createHerdrBridge } from './herdr.ts'
+import { createWorkspaceInspectorBridge } from './workspace-inspector.ts'
 
 const ask = <T>(request: Request) =>
   ipcRenderer.invoke(REQUEST, request) as Promise<T>
@@ -153,6 +154,7 @@ const api: DesktopBridge = {
   resolveApproval: (input) => ask({ method: 'resolveApproval', input }),
   trayState: () => ask({ method: 'trayState' }),
   herdr: createHerdrBridge(),
+  workspaceInspector: createWorkspaceInspectorBridge(),
   onEvent: (listener) => {
     const wrapped = (_event: Electron.IpcRendererEvent, value: Event) => {
       listener(value)
