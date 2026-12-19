@@ -49,6 +49,14 @@ function fileSelectionKey(file: Pick<WorkspaceChangedFile, 'path' | 'staged'>) {
   return `${file.staged ? 'staged' : 'working'}:${file.path}`
 }
 
+function unstagePathsForFile(
+  file: Pick<WorkspaceChangedFile, 'path' | 'origPath'>,
+): string[] {
+  return file.origPath && file.origPath !== file.path
+    ? [file.origPath, file.path]
+    : [file.path]
+}
+
 function ChangedFileGroup({
   label,
   heading,
@@ -71,7 +79,7 @@ function ChangedFileGroup({
   onBulkAction: () => void
   onSelect: (key: string) => void
   onStage?: (path: string) => void
-  onUnstage?: (path: string) => void
+  onUnstage?: (file: WorkspaceChangedFile) => void
   onDiscard?: (
     file: WorkspaceChangedFile,
     trigger: HTMLButtonElement | null,
@@ -141,7 +149,7 @@ function ChangedFileGroup({
                     aria-label={`Unstage ${file.path}`}
                     title="Unstage"
                     disabled={busy}
-                    onClick={() => onUnstage(file.path)}
+                    onClick={() => onUnstage(file)}
                   >
                     <Minus size={12} aria-hidden="true" />
                   </button>
@@ -602,7 +610,9 @@ export function ChangePanel({
                       busy={busy}
                       onBulkAction={() => handleUnstage('all')}
                       onSelect={setSelectedKey}
-                      onUnstage={(path) => handleUnstage([path])}
+                      onUnstage={(file) =>
+                        handleUnstage(unstagePathsForFile(file))
+                      }
                     />
                     <ChangedFileGroup
                       label="Unstaged changes"
@@ -645,7 +655,7 @@ export function ChangePanel({
                         disabled={busy}
                         onClick={() =>
                           selectedFile.staged
-                            ? handleUnstage([selectedFile.path])
+                            ? handleUnstage(unstagePathsForFile(selectedFile))
                             : handleStage([selectedFile.path])
                         }
                       >

@@ -41,6 +41,7 @@ function parseUnifiedDiff(text: string): ParsedDiffRow[] {
   const seen = new Map<string, number>()
   let oldCursor: number | null = null
   let newCursor: number | null = null
+  let inHunk = false
 
   for (const line of lines) {
     let kind: DiffLineKind = 'ctx'
@@ -50,17 +51,25 @@ function parseUnifiedDiff(text: string): ParsedDiffRow[] {
     const hunk = HUNK_HEADER_RE.exec(line)
     if (hunk) {
       kind = 'hunk'
+      inHunk = true
       oldCursor = Number(hunk[1])
       newCursor = Number(hunk[2])
-    } else if (isMetaLine(line)) {
+    } else if (line.startsWith('diff --git ')) {
       kind = 'meta'
-    } else if (line.startsWith('+') && !line.startsWith('+++')) {
+      inHunk = false
+      oldCursor = null
+      newCursor = null
+    } else if (!inHunk) {
+      kind = isMetaLine(line) ? 'meta' : 'ctx'
+    } else if (line.startsWith('\\ ')) {
+      kind = 'meta'
+    } else if (line.startsWith('+')) {
       kind = 'add'
       if (newCursor !== null) {
         newLine = newCursor
         newCursor += 1
       }
-    } else if (line.startsWith('-') && !line.startsWith('---')) {
+    } else if (line.startsWith('-')) {
       kind = 'del'
       if (oldCursor !== null) {
         oldLine = oldCursor

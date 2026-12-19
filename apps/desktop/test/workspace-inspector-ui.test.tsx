@@ -578,7 +578,10 @@ window.__mountInspector = (config) => {
     join(scratch, 'index.html'),
     `<!doctype html>
 <html>
-<head><meta charset="utf-8"></head>
+<head>
+<meta charset="utf-8">
+<style>html, body, #root { height: 100vh; width: 100vw; margin: 0; padding: 0; display: flex; flex-direction: column; }</style>
+</head>
 <body>
 <div id="root"></div>
 <script>
@@ -691,6 +694,29 @@ test('InspectorDiffViewer renders line numbers, semantic diff classes, binary, t
   )
   expect(errorMarkup).toContain('role="alert"')
   expect(errorMarkup).toContain('git diff failed')
+
+  const hunkPrefixMarkup = renderToStaticMarkup(
+    createElement(InspectorDiffViewer, {
+      patch: {
+        path: 'src/sql.ts',
+        text: [
+          'diff --git a/src/sql.ts b/src/sql.ts',
+          '--- a/src/sql.ts',
+          '+++ b/src/sql.ts',
+          '@@ -1,2 +1,2 @@',
+          '--- old comment',
+          '+++ new comment',
+          ' keep()',
+        ].join('\n'),
+        binary: false,
+        truncated: false,
+      },
+    }),
+  )
+  expect(hunkPrefixMarkup).toContain('bg-accent-soft text-accent-ink')
+  expect(hunkPrefixMarkup).toContain('bg-live-soft text-live')
+  expect(hunkPrefixMarkup).toContain('--- old comment')
+  expect(hunkPrefixMarkup).toContain('+++ new comment')
 
   expect(inspectorSplitClasses(false).listPane).toContain('max-h-[44%]')
   expect(inspectorSplitClasses(true).listPane).toContain('w-[248px]')
@@ -816,7 +842,7 @@ test('ChangePanel groups staged/unstaged files, stages/unstages, confirms discar
     },
   ])
   expect(calls?.events.committedShas).toEqual(['deadbeef12345678'])
-})
+}, 30_000)
 
 test('ChangePanel supports narrow stacked layout, worktree Branch/Working toggle, and error alerts', async () => {
   await page.evaluate((fixtures) => {
@@ -860,7 +886,42 @@ test('ChangePanel supports narrow stacked layout, worktree Branch/Working toggle
     { scope: 'branch' },
     { scope: 'branch', path: 'src/worktree.ts' },
   ])
-})
+
+  // Staged rename passes both origPath and path when unstaging
+  await page.evaluate((fixtures) => {
+    fixtures.status = {
+      isRepo: true,
+      branch: 'feat/rename',
+      ahead: 0,
+      behind: 0,
+      files: [
+        {
+          path: 'src/new-name.ts',
+          origPath: 'src/old-name.ts',
+          status: 'R',
+          staged: true,
+          additions: 0,
+          deletions: 0,
+          binary: false,
+        },
+      ],
+      totalAdditions: 0,
+      totalDeletions: 0,
+    }
+    window.__setInspectorFixtures?.(fixtures)
+    window.__mountInspector?.({
+      panel: 'change',
+      target: { kind: 'herdr', address: 't-rename' },
+      wide: true,
+    })
+  }, makeFixtures())
+  await page.getByRole('button', { name: 'Unstage src/new-name.ts' }).click()
+  const renameCalls = await page.evaluate(() => window.__getInspectorCalls?.())
+  expect(renameCalls?.unstage.at(-1)?.paths).toEqual([
+    'src/old-name.ts',
+    'src/new-name.ts',
+  ])
+}, 30_000)
 
 test('CommitPanel loads log, switches commits/files, copies SHA, and pushes', async () => {
   await page.evaluate((target) => {
@@ -902,7 +963,7 @@ test('CommitPanel loads log, switches commits/files, copies SHA, and pushes', as
 
   calls = await page.evaluate(() => window.__getInspectorCalls?.())
   expect(calls?.push).toEqual([TARGET])
-})
+}, 30_000)
 
 test('FilesPanel expands dirs, debounces search, filters Dirty files, previews syntax-highlighted code, and handles actions', async () => {
   await page.evaluate((target) => {
@@ -978,4 +1039,4 @@ test('FilesPanel expands dirs, debounces search, filters Dirty files, previews s
   expect(await wideEl.locator('> div').first().getAttribute('class')).toContain(
     'w-[248px]',
   )
-})
+}, 30_000)

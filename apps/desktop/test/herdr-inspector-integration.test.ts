@@ -752,6 +752,10 @@ test('Herdr 1A + 2A + 4B inspector integration works end to end', async () => {
     await page.keyboard.press(`${mod}+j`)
     await termStage.waitFor()
     expect(await commitsDrawer.isVisible()).toBe(true)
+    if (!isMac) {
+      // On Linux/Windows, Ctrl+J inside [data-terminal-pane] is intentionally forwarded to the shell.
+      await commitsDrawer.getByRole('heading', { name: 'Commits' }).click()
+    }
     await page.keyboard.press(`${mod}+j`)
     await termStage.waitFor({ state: 'detached' })
 

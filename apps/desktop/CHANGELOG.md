@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- Redesigned the Desktop right sidebar across both Herdr agents (local and remote via `herdr-core`) and Vela Projects (`SessionInspector`, `⌘I`) with shared **Changes** (staged/unstaged diffs, per-file/bulk stage, unstage, confirm-discard, inline commit, and worktree Working/Branch scope), **Commits** (branch history, ahead/behind status, per-commit file diffs, copy SHA, and push), and **Files** (lazy tree, debounced search, `Dirty` filter, syntax-highlighted preview, `View diff` jump, and `@ Mention` composer insertion) panels that adapt automatically between stacked (`< 580px`) and left-right split (`≥ 580px` / maximized) layouts. [#1031](https://github.com/glows777/Vela/issues/1031)
+- Promoted Herdr **Terminal** to a top-right `[ Chat | Terminal ]` segmented mode switch (`⌘J` / `Ctrl+J`) with Space Terminals sub-tabs (`Agent PTY | workspace shells | +`) on the main stage so the right sidebar stays open side by side in both modes, paired with direct topbar **Files**, **Changes** (with live dirty count), **Commits**, and `⋯` overflow controls. [#1031](https://github.com/glows777/Vela/issues/1031)
+
 ## [0.14.10] - 2026-12-19
 
 ### Fixed

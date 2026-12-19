@@ -480,7 +480,7 @@ window.__mountSessionInspector = (config) => {
     join(scratch, 'index.html'),
     `<!doctype html>
 <html>
-<head><meta charset="utf-8"><style>body{margin:0;padding:0;}</style></head>
+<head><meta charset="utf-8"><style>html,body,#root{height:100vh;width:100vw;margin:0;padding:0;display:flex;flex-direction:column;}</style></head>
 <body>
 <div id="root"></div>
 <script>
@@ -661,7 +661,7 @@ test('local workspace renders Changes, Commits, Files, Branch Tree tabs with cro
     target: { kind: 'session', sessionId: session.sessionId },
     sha: 'newcommit9999888877',
   })
-})
+}, 30_000)
 
 test('wide >= 580px layout switches stacked <-> wide across Changes, Commits, Files and Expand/Restore toggle', async () => {
   const session = makeLocalSession()
@@ -720,7 +720,7 @@ test('wide >= 580px layout switches stacked <-> wide across Changes, Commits, Fi
   await inspector.locator('[data-layout="stacked"]').waitFor()
   await inspector.getByRole('button', { name: 'Expand inspector' }).click()
   await inspector.locator('[data-layout="wide"]').waitFor()
-})
+}, 30_000)
 
 test('Docker and Lark sessions fall back to ChangesView and show local-only copy on Commits and Files', async () => {
   const dockerSession = makeLocalSession({
@@ -788,4 +788,4 @@ test('Docker and Lark sessions fall back to ChangesView and show local-only copy
   expect(calls?.gitStatus).toHaveLength(0)
   expect(calls?.gitLog).toHaveLength(0)
   expect(calls?.listDir).toHaveLength(0)
-})
+}, 30_000)

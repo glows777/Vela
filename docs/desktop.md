@@ -69,14 +69,17 @@ Binding is **strict**: Vela only binds a terminal to a transcript using explicit
 - **Native Model, Reasoning Effort, and Mode pickers:** Switch models, reasoning effort, and execution mode from the Herdr composer toolbar. Every change is write-gated against busy, blocked, or unsent-draft states and falls back to **Switch in Terminal** when an engine requires interactive selection.
 - **`/btw` and `/side` Side Chat:** Type `/btw <question>` or `/side <question>` in any supported Herdr agent chat (`claude`, `codex`, `pi`, `agy`, or `vela`) to ask read-only side questions and multi-turn follow-ups in a collapsible card above the composer without interrupting the main session. Copy answers or insert them into the composer with **Add to message**.
 - **Context Usage Ring:** Displays live context utilization (`113k · 56%`) in the composer toolbar with accent emphasis at 80% and above.
-- **Slash commands and Skills:** Type `/` for per-engine commands and discovered local Skills/prompt templates. TUI-only commands (`/login`, `/logout`, `/settings`, `/config`, `/permissions`, `/mcp`, `/doctor`, `/resume`, `/tree`) automatically open the interactive **Terminal** drawer.
+- **Slash commands and Skills:** Type `/` for per-engine commands and discovered local Skills/prompt templates. TUI-only commands (`/login`, `/logout`, `/settings`, `/config`, `/permissions`, `/mcp`, `/doctor`, `/resume`, `/tree`) automatically switch the main stage to interactive **Terminal** mode.
 - **Truth-driven `blocked` approval cards:** When an agent reports OSC 7501 `blocked`, Vela reads the current screen (`lines: 0`) and renders the prompt verbatim — with option buttons for numbered/confirmation menus, or an embedded interactive terminal fallback for complex TUI prompts.
 
-### Right drawer: Changes and `⌘J` Space Terminals
+### `[ Chat | Terminal ]` mode switch and Right Sidebar (`Files`, `Changes`, `Commits`)
 
-- **Changes:** Review local or remote Git working-tree diffs (`git -C <cwd> ...` over `machine.exec`) alongside the conversation.
-- **Terminal (`⌘J` / `Ctrl+J`):** Opens an always-interactive `@xterm/xterm` terminal drawer synced to the active theme, with a Space **Terminals** sub-tab strip for switching between the agent PTY and workspace shells/processes, plus a `+` button to open a new workspace login shell.
-- **Flexible sizing:** Drag the right drawer from `280px` up to ~80% of wide viewports (double-click the divider to reset to `448px`), or click **Expand drawer / Restore split view**. The left sidebar also resizes smoothly from `180px` to `420px` (default `240px`).
+- **Topbar `[ Chat | Terminal ]` mode (`⌘J` / `Ctrl+J`):** For live structured Herdr agents, switch the main stage freely between GUI **Chat** and full-stage interactive **Terminal** (`@xterm/xterm`, synced to the active theme). Terminal mode hosts a Space **Terminals** sub-tab strip (`Agent PTY | workspace shells | +`) while keeping the right sidebar open side by side. Pure shells and unbound terminals stay in Terminal mode without a duplicate chat composer.
+- **Workspace Inspector right sidebar (Herdr + Projects):** Access **Files**, **Changes** (with live dirty count), and **Commits** directly from the Herdr topbar icons (with **Open in Herdr** and **Copy terminal address** in `⋯`), or from the Projects **Inspector** (`⌘I` / `Ctrl+I`: **Overview**, **Changes**, **Commits**, **Files**, and **Branch Tree**):
+  - **Changes:** Review staged and unstaged local or remote Git changes, inspect line-numbered unified diffs, stage/unstage or confirm-discard individual files, and commit directly from the docked commit box (with a **Working / Branch** scope switch for Project worktrees).
+  - **Commits:** Browse branch commit history, ahead/behind status, per-commit changed files and diffs, copy commit SHAs, and push unpushed commits.
+  - **Files:** Browse and filter the workspace tree (local or remote over `herdr-core`) with Git dirty badges, read-only syntax-highlighted previews, **View diff** jumps, and **`@ Mention`** insertion straight into the chat composer.
+- **Adaptive width and sizing:** Drag the right sidebar from `280px` up to ~80% of wide viewports (double-click the divider to reset to `448px`), or click **Expand / Restore split view**. All three panels automatically switch from stacked vertical layout (`< 580px`) to side-by-side left-right split (`≥ 580px` or maximized). The left sidebar also resizes smoothly from `180px` to `420px` (default `240px`).
 
 ### Socket discovery and remote machine management
 
@@ -108,8 +111,8 @@ Click the **Appearance** button beside **Settings** in the sidebar footer (or op
 | `⌘N` / `Ctrl+N` | Global | Start a new agent or item |
 | `⌘F` / `Ctrl+F` | Active chat | Find within the current Project or Herdr conversation |
 | `⌥⌘]` / `Alt+Ctrl+]` | Global (Herdr) | Jump to the next Herdr agent needing input |
-| `⌘I` / `Ctrl+I` | Projects | Toggle Inspector (**Changes** and **Branch Tree**) |
-| `⌘J` / `Ctrl+J` | Herdr chats | Toggle the Space **Terminals** drawer |
+| `⌘I` / `Ctrl+I` | Projects | Toggle Inspector (**Overview**, **Changes**, **Commits**, **Files**, and **Branch Tree**) |
+| `⌘J` / `Ctrl+J` | Herdr chats | Toggle main-stage **Chat ↔ Terminal** mode (with Space Terminals sub-tabs) |
 | `⇧⌘M` / `Ctrl+Shift+M` | Herdr chats | Open Model picker |
 | `⇧⌘T` / `Ctrl+Shift+T` | Herdr chats | Open Reasoning Effort picker |
 | `⇧⌘A` / `Ctrl+Shift+A` | Herdr chats | Open Mode picker |
