@@ -3,6 +3,7 @@ import {
   mkdirSync,
   mkdtempSync,
   rmSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs'
@@ -20,8 +21,13 @@ import {
   resolveSessionBinding,
 } from '../src/main/herdr/binding.ts'
 import {
+  extractUuidV7TimestampMs,
   findCodexOpenSession,
-  parseCodexLsofPaths,
+  hasCodexResumeIntent,
+  isStaleUncorroboratedCodexLaunch,
+  parseCodexLsofFds,
+  parseLinuxFdFlagsWritable,
+  readLinuxProcFds,
   selectUniqueCodexSession,
 } from '../src/main/herdr/codex-fd.ts'
 import {
@@ -35,10 +41,19 @@ import type {
   TranscriptExecResult,
   TranscriptIO,
 } from '../src/main/herdr/parsers/types.ts'
+import { persistAutoSessionLabel } from '../src/main/herdr/transcript-load.ts'
 import { HERDR_GUI_LAUNCH_LABEL } from '../src/shared/herdr.ts'
 
 const UUID_A = '11111111-2222-3333-4444-555555555555'
 const UUID_B = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+
+function makeUuidV7(ms: number, tailHex = '000000000001'): string {
+  const hex = ms.toString(16).padStart(12, '0')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-7abc-9def-${tailHex.padStart(12, '0')}`
+}
+
+const wFd = (path: string) => ({ path, writable: true })
+const rFd = (path: string) => ({ path, writable: false })
 
 const tempRoots: string[] = []
 function makeTempHome(): string {
@@ -805,63 +820,134 @@ describe('strict session binding (2A)', () => {
     writeFileSync(lockA, '')
     writeFileSync(lockB, '')
 
-    // lsof parser ignores cwd/txt/(deleted), checks expected PIDs, and rejects truncated output.
+    // lsof -Ffan parser filters access modes, handles order-independent a/n, ignores cwd/txt/(deleted), and rejects bad PIDs/truncation.
     const lsofOut = [
       'p500',
       'fcwd',
+      'a ',
       `n${home}`,
+      'ftxt',
+      'a ',
+      'n/usr/local/bin/codex',
       'f9',
+      'aw',
       `n${rolloutA}`,
       'f10',
       `n${rolloutB} (deleted)`,
+      'au',
+      'f11',
+      `n${lockA}`,
+      'au',
+      'f12',
+      'ar',
+      `n${rolloutB}`,
+      'f13',
+      `n${lockB}`,
+      'f14',
+      'a ',
+      `n${rolloutA}`,
       '',
     ].join('\n')
-    expect(parseCodexLsofPaths(lsofOut, new Set([500]))).toEqual([rolloutA])
-    expect(parseCodexLsofPaths(lsofOut, new Set([999]))).toBeNull()
-    expect(parseCodexLsofPaths(lsofOut.slice(0, -1), new Set([500]))).toBeNull()
+    expect(parseCodexLsofFds(lsofOut, new Set([500]))).toEqual([
+      wFd(rolloutA),
+      wFd(lockA),
+      rFd(rolloutB),
+      rFd(lockB),
+      rFd(rolloutA),
+    ])
+    expect(parseCodexLsofFds(lsofOut, new Set([999]))).toBeNull()
+    expect(parseCodexLsofFds(lsofOut.slice(0, -1), new Set([500]))).toBeNull()
 
-    // Strict uniqueness & path containment.
+    // Strict uniqueness, writable-only filtering, lock precedence, and path containment.
     expect(
-      selectUniqueCodexSession([rolloutA], { local: true, homeDir: home }),
-    ).toEqual({ kind: 'rollout', path: rolloutA, sessionId: UUID_A })
+      selectUniqueCodexSession([wFd(rolloutA)], { local: true, homeDir: home }),
+    ).toEqual({
+      kind: 'rollout',
+      path: rolloutA,
+      sessionId: UUID_A,
+      lockVerified: false,
+    })
     expect(
-      selectUniqueCodexSession([rolloutA, rolloutB], {
+      selectUniqueCodexSession([rFd(rolloutA)], { local: true, homeDir: home }),
+    ).toBeNull()
+    expect(
+      selectUniqueCodexSession([rFd(lockA)], { local: true, homeDir: home }),
+    ).toBeNull()
+    expect(
+      selectUniqueCodexSession([wFd(rolloutA), wFd(rolloutB)], {
+        local: true,
+        homeDir: home,
+      }),
+    ).toBeNull()
+    // Authoritative lock narrows multiple rollouts to the matching writable rollout.
+    expect(
+      selectUniqueCodexSession([wFd(rolloutA), wFd(rolloutB), wFd(lockA)], {
+        local: true,
+        homeDir: home,
+      }),
+    ).toEqual({
+      kind: 'rollout',
+      path: rolloutA,
+      sessionId: UUID_A,
+      lockVerified: true,
+    })
+    // Authoritative lock NEVER binds to a conflicting writable rollout UUID.
+    expect(
+      selectUniqueCodexSession([wFd(rolloutB), wFd(lockA)], {
+        local: true,
+        homeDir: home,
+      }),
+    ).toEqual({ kind: 'lock', sessionId: UUID_A })
+    // Authoritative lock rejects >1 matching writable rollout paths for the same UUID.
+    const dupCodexDir = join(home, '.codex', 'sessions', '2026', '12', '18')
+    mkdirSync(dupCodexDir, { recursive: true })
+    const rolloutADup = join(
+      dupCodexDir,
+      `rollout-2026-12-18T10-00-00-${UUID_A}.jsonl`,
+    )
+    writeFileSync(rolloutADup, '{}\n')
+    expect(
+      selectUniqueCodexSession([wFd(rolloutA), wFd(rolloutADup), wFd(lockA)], {
         local: true,
         homeDir: home,
       }),
     ).toBeNull()
     expect(
-      selectUniqueCodexSession([rolloutA, rolloutB, lockA], {
-        local: true,
-        homeDir: home,
-      }),
-    ).toBeNull()
-    expect(
-      selectUniqueCodexSession([lockA], { local: true, homeDir: home }),
+      selectUniqueCodexSession([wFd(lockA)], { local: true, homeDir: home }),
     ).toEqual({ kind: 'lock', sessionId: UUID_A })
     expect(
-      selectUniqueCodexSession([lockA, lockB], { local: true, homeDir: home }),
+      selectUniqueCodexSession([wFd(lockA), wFd(lockB)], {
+        local: true,
+        homeDir: home,
+      }),
     ).toBeNull()
     expect(
       selectUniqueCodexSession(
         [
-          `/tmp/outside/.codex/sessions/2026/12/17/rollout-2026-${UUID_A}.jsonl`,
+          wFd(
+            `/tmp/outside/.codex/sessions/2026/12/17/rollout-2026-${UUID_A}.jsonl`,
+          ),
         ],
         { local: true, homeDir: home },
       ),
     ).toBeNull()
     expect(
-      selectUniqueCodexSession([`/tmp/outside/rollout-2026-${UUID_A}.jsonl`], {
-        local: false,
-        homeDir: home,
-        remoteHome: '/home/bob',
-      }),
+      selectUniqueCodexSession(
+        [wFd(`/tmp/outside/rollout-2026-${UUID_A}.jsonl`)],
+        {
+          local: false,
+          homeDir: home,
+          remoteHome: '/home/bob',
+        },
+      ),
     ).toBeNull()
     // Remote containment strictly rejects paths outside remote $HOME even if they include `.codex/...`.
     expect(
       selectUniqueCodexSession(
         [
-          `/tmp/evil/.codex/sessions/2026/12/17/rollout-2026-12-17T10-00-00-${UUID_A}.jsonl`,
+          wFd(
+            `/tmp/evil/.codex/sessions/2026/12/17/rollout-2026-12-17T10-00-00-${UUID_A}.jsonl`,
+          ),
         ],
         { local: false, homeDir: home, remoteHome: '/home/bob' },
       ),
@@ -869,39 +955,43 @@ describe('strict session binding (2A)', () => {
     expect(
       selectUniqueCodexSession(
         [
-          `/home/bobby/.codex/sessions/2026/12/17/rollout-2026-12-17T10-00-00-${UUID_A}.jsonl`,
+          wFd(
+            `/home/bobby/.codex/sessions/2026/12/17/rollout-2026-12-17T10-00-00-${UUID_A}.jsonl`,
+          ),
         ],
         { local: false, homeDir: home, remoteHome: '/home/bob' },
       ),
     ).toBeNull()
     expect(
       selectUniqueCodexSession(
-        [`/srv/repo/.codex/thread-writer-locks/${UUID_A}.lock`],
+        [wFd(`/srv/repo/.codex/thread-writer-locks/${UUID_A}.lock`)],
         { local: false, homeDir: home, remoteHome: '/home/bob' },
       ),
     ).toBeNull()
     expect(
       selectUniqueCodexSession(
-        [`/home/bob/.codex/thread-writer-locks/${UUID_A}.lock`],
+        [wFd(`/home/bob/.codex/thread-writer-locks/${UUID_A}.lock`)],
         { local: false, homeDir: home, remoteHome: '/home/bob' },
       ),
     ).toEqual({ kind: 'lock', sessionId: UUID_A })
 
-    // Local darwin follows direct child PID when wrapper has no codex FDs.
+    // Local darwin uses -Ffan and follows direct child PID when wrapper holds only read-only rollout FDs.
+    const seenDarwinArgs: string[][] = []
     const darwinWrapper = await findCodexOpenSession({
       pid: 500,
       on: null,
       io: makeIO(home),
       platform: 'darwin',
       async runLocalExec(file, args) {
+        seenDarwinArgs.push([file, ...args])
         if (file === '/usr/sbin/lsof' && args.includes('500')) {
-          return 'p500\nf0\n/dev/ttys001\n'
+          return `p500\nf0\nau\nn/dev/ttys001\nf9\nar\nn${rolloutB}\n`
         }
         if (file === '/usr/bin/pgrep' && args.includes('500')) {
           return '501\n'
         }
         if (file === '/usr/sbin/lsof' && args.includes('501')) {
-          return `p501\nf12\nn${rolloutA}\n`
+          return `p501\nf12\nau\nn${rolloutA}\n`
         }
         return null
       },
@@ -910,32 +1000,77 @@ describe('strict session binding (2A)', () => {
       kind: 'rollout',
       path: rolloutA,
       sessionId: UUID_A,
+      lockVerified: false,
     })
+    expect(
+      seenDarwinArgs
+        .filter((cmd) => cmd[0] === '/usr/sbin/lsof')
+        .every((cmd) => cmd.includes('-Ffan')),
+    ).toBe(true)
 
-    // Local linux reads /proc/<pid>/fd targets.
+    // Local linux reads /proc/<pid>/fd + /proc/<pid>/fdinfo and rejects O_RDONLY while accepting O_WRONLY / O_RDWR.
+    expect(parseLinuxFdFlagsWritable('0100000')).toBe(false)
+    expect(parseLinuxFdFlagsWritable('0100001')).toBe(true)
+    expect(parseLinuxFdFlagsWritable('0100002')).toBe(true)
+    expect(parseLinuxFdFlagsWritable('0100003')).toBe(false)
+    expect(parseLinuxFdFlagsWritable('0100008')).toBe(false)
+    expect(parseLinuxFdFlagsWritable('')).toBe(false)
+    expect(parseLinuxFdFlagsWritable('pos:\t0\nflags:\t0100000\n')).toBe(false)
+    expect(parseLinuxFdFlagsWritable('pos:\t0\nflags:\t0100001\n')).toBe(true)
+    expect(parseLinuxFdFlagsWritable('pos:\t0\nflags:\t0100002\n')).toBe(true)
+    expect(parseLinuxFdFlagsWritable('pos:\t0\nmnt_id:\t42\n')).toBe(false)
+
+    const fakeProc = makeTempHome()
+    mkdirSync(join(fakeProc, '600', 'fd'), { recursive: true })
+    mkdirSync(join(fakeProc, '600', 'fdinfo'), { recursive: true })
+    symlinkSync(rolloutB, join(fakeProc, '600', 'fd', '7'))
+    writeFileSync(
+      join(fakeProc, '600', 'fdinfo', '7'),
+      'pos:\t0\nflags:\t0100000\n',
+    )
+    symlinkSync(rolloutA, join(fakeProc, '600', 'fd', '8'))
+    writeFileSync(
+      join(fakeProc, '600', 'fdinfo', '8'),
+      'pos:\t0\nflags:\t0100001\n',
+    )
+    symlinkSync(lockA, join(fakeProc, '600', 'fd', '9'))
+    writeFileSync(
+      join(fakeProc, '600', 'fdinfo', '9'),
+      'pos:\t0\nflags:\t0100002\n',
+    )
+    symlinkSync(lockB, join(fakeProc, '600', 'fd', '10'))
+    // fd 10 intentionally lacks fdinfo -> must fail closed (writable: false).
     const linuxFound = await findCodexOpenSession({
       pid: 600,
       on: null,
       io: makeIO(home),
       platform: 'linux',
-      async readLocalProcFds() {
-        return ['/dev/pts/1', lockA]
-      },
+      readLocalProcFds: (pid) => readLinuxProcFds(pid, fakeProc),
     })
-    expect(linuxFound).toEqual({ kind: 'lock', sessionId: UUID_A })
+    expect(linuxFound).toEqual({
+      kind: 'rollout',
+      path: rolloutA,
+      sessionId: UUID_A,
+      lockVerified: true,
+    })
 
-    // Remote Linux uses printenv HOME + find /proc/<pid>/fd and resolves via resolveSessionBinding.
+    // Remote Linux uses printenv HOME + POSIX sh -c /proc probe with positional PIDs only.
     const remoteRel = `.codex/sessions/2026/12/17/rollout-2026-12-17T10-00-00-${UUID_A}.jsonl`
+    const remoteRelOld = `.codex/sessions/2026/12/17/rollout-2026-12-17T10-05-00-${UUID_B}.jsonl`
+    const seenRemoteProcArgvs: string[][] = []
     const remoteLinuxIo = makeIO('/Users/alice', {
       onExec(argv) {
         if (argv[0] === 'printenv' && argv[1] === 'HOME') {
           return { code: 0, stdout: '/home/bob\n', stderr: '' }
         }
-        if (argv[0] === 'find' && argv[1] === '/proc/701/fd') {
-          return {
-            code: 0,
-            stdout: `/dev/pts/0\n/home/bob/${remoteRel}\n`,
-            stderr: '',
+        if (argv[0] === 'sh' && argv[1] === '-c' && argv[3] === '_') {
+          seenRemoteProcArgvs.push(argv)
+          if (argv[4] === '701') {
+            return {
+              code: 0,
+              stdout: `0100000\t/home/bob/${remoteRelOld}\n0100002\t/home/bob/${remoteRel}\n`,
+              stderr: '',
+            }
           }
         }
         return { code: 1, stdout: '', stderr: '' }
@@ -960,6 +1095,13 @@ describe('strict session binding (2A)', () => {
       path: remoteRel,
       source: 'pid',
     })
+    expect(seenRemoteProcArgvs).toHaveLength(1)
+    expect(seenRemoteProcArgvs[0]?.[2]).toContain(
+      '[ -d "/proc/$1/fd" ] || exit 42',
+    )
+    expect(seenRemoteProcArgvs[0]?.[2]).not.toContain('701')
+    expect(seenRemoteProcArgvs[0]?.[2]).not.toContain('awk')
+    expect(seenRemoteProcArgvs[0]?.slice(3)).toEqual(['_', '701'])
 
     // Remote Linux rejects unanchored /tmp/evil/.codex/sessions/... and /srv/repo/.codex/thread-writer-locks/...
     const remoteEvilIo = makeIO('/Users/alice', {
@@ -967,10 +1109,10 @@ describe('strict session binding (2A)', () => {
         if (argv[0] === 'printenv' && argv[1] === 'HOME') {
           return { code: 0, stdout: '/home/bob\n', stderr: '' }
         }
-        if (argv[0] === 'find' && argv[1] === '/proc/703/fd') {
+        if (argv[0] === 'sh' && argv[1] === '-c' && argv[4] === '703') {
           return {
             code: 0,
-            stdout: `/tmp/evil/${remoteRel}\n/srv/repo/.codex/thread-writer-locks/${UUID_B}.lock\n`,
+            stdout: `0100002\t/tmp/evil/${remoteRel}\n0100002\t/srv/repo/.codex/thread-writer-locks/${UUID_B}.lock\n`,
             stderr: '',
           }
         }
@@ -985,20 +1127,28 @@ describe('strict session binding (2A)', () => {
       }),
     ).toBeNull()
 
-    // Remote Linux inspects direct child PIDs when a wrapper binary spawns native codex.
+    // Remote Linux inspects direct child PIDs when a wrapper binary holds only read-only/no codex FDs.
     const remoteLinuxWrapperIo = makeIO('/Users/alice', {
       onExec(argv) {
         if (argv[0] === 'printenv' && argv[1] === 'HOME') {
           return { code: 0, stdout: '/home/bob\n', stderr: '' }
         }
-        if (argv[0] === 'find' && argv[1] === '/proc/710/fd') {
-          return { code: 0, stdout: '/dev/pts/0\n', stderr: '' }
+        if (argv[0] === 'sh' && argv[1] === '-c' && argv[4] === '710') {
+          return {
+            code: 0,
+            stdout: `0100000\t/home/bob/${remoteRelOld}\n`,
+            stderr: '',
+          }
         }
         if (argv[0] === 'cat' && argv[1] === '/proc/710/task/710/children') {
           return { code: 0, stdout: '711\n', stderr: '' }
         }
-        if (argv[0] === 'find' && argv[1] === '/proc/711/fd') {
-          return { code: 0, stdout: `/home/bob/${remoteRel}\n`, stderr: '' }
+        if (argv[0] === 'sh' && argv[1] === '-c' && argv[4] === '711') {
+          return {
+            code: 0,
+            stdout: `0100002\t/home/bob/${remoteRel}\n`,
+            stderr: '',
+          }
         }
         return { code: 1, stdout: '', stderr: '' }
       },
@@ -1009,26 +1159,39 @@ describe('strict session binding (2A)', () => {
         on: 'box-2',
         io: remoteLinuxWrapperIo,
       }),
-    ).toEqual({ kind: 'rollout', path: remoteRel, sessionId: UUID_A })
+    ).toEqual({
+      kind: 'rollout',
+      path: remoteRel,
+      sessionId: UUID_A,
+      lockVerified: false,
+    })
 
-    // Remote macOS falls back to /usr/sbin/lsof (and follows direct child PIDs via pgrep).
+    // Remote macOS exits 42 from /proc probe and falls back to /usr/sbin/lsof -Ffan (plus pgrep children).
+    const seenRemoteMacLsof: string[][] = []
     const remoteMacIo = makeIO('/Users/alice', {
       onExec(argv) {
         if (argv[0] === 'printenv' && argv[1] === 'HOME') {
           return { code: 0, stdout: '/Users/bob\n', stderr: '' }
         }
-        if (argv[0] === 'find')
-          return { code: 1, stdout: '', stderr: 'no proc' }
+        if (argv[0] === 'sh' && argv[1] === '-c') {
+          return { code: 42, stdout: '', stderr: '' }
+        }
         if (argv[0] === '/usr/sbin/lsof' && argv.includes('702')) {
-          return { code: 0, stdout: 'p702\nf0\nn/dev/ttys001\n', stderr: '' }
+          seenRemoteMacLsof.push(argv)
+          return {
+            code: 0,
+            stdout: 'p702\nf0\nau\nn/dev/ttys001\n',
+            stderr: '',
+          }
         }
         if (argv[0] === 'pgrep' && argv.includes('702')) {
           return { code: 0, stdout: '705\n', stderr: '' }
         }
         if (argv[0] === '/usr/sbin/lsof' && argv.includes('705')) {
+          seenRemoteMacLsof.push(argv)
           return {
             code: 0,
-            stdout: `p705\nf8\nn/Users/bob/${remoteRel}\n`,
+            stdout: `p705\nf8\nau\nn/Users/bob/${remoteRel}\n`,
             stderr: '',
           }
         }
@@ -1041,7 +1204,353 @@ describe('strict session binding (2A)', () => {
         on: 'mac-mini',
         io: remoteMacIo,
       }),
-    ).toEqual({ kind: 'rollout', path: remoteRel, sessionId: UUID_A })
+    ).toEqual({
+      kind: 'rollout',
+      path: remoteRel,
+      sessionId: UUID_A,
+      lockVerified: false,
+    })
+    expect(seenRemoteMacLsof).toHaveLength(2)
+    expect(seenRemoteMacLsof.every((cmd) => cmd.includes('-Ffan'))).toBe(true)
+  })
+
+  test('prevents fresh Codex launches from binding to read-only or conflicting background rollouts', async () => {
+    const home = makeTempHome()
+    const oldId = makeUuidV7(Date.UTC(2026, 11, 18, 12, 0, 0), '000000000001')
+    const newId = makeUuidV7(Date.UTC(2026, 11, 19, 7, 0, 0), '000000000002')
+    const oldRel = `.codex/sessions/2026/12/18/rollout-2026-12-18T12-00-00-${oldId}.jsonl`
+    const newRel = `.codex/sessions/2026/12/19/rollout-2026-12-19T07-00-00-${newId}.jsonl`
+    const newLock = `/Users/bob/.codex/thread-writer-locks/${newId}.lock`
+    const opts = {
+      local: false as const,
+      homeDir: home,
+      remoteHome: '/Users/bob',
+    }
+
+    // 1. Exact repro: fresh Codex holds writable newId.lock (au) + read-only old rollout (ar).
+    const reproLsof = [
+      'p801',
+      'f11',
+      'au',
+      `n${newLock}`,
+      'f12',
+      'ar',
+      `n/Users/bob/${oldRel}`,
+      '',
+    ].join('\n')
+    const reproFds = parseCodexLsofFds(reproLsof, new Set([801]))
+    expect(selectUniqueCodexSession(reproFds!, opts)).toEqual({
+      kind: 'lock',
+      sessionId: newId,
+    })
+
+    // End-to-end resolveSessionBinding stays pending for newId and NEVER binds or persists oldId.
+    const reproIo = makeIO(home, {
+      onExec(argv) {
+        if (argv[0] === 'printenv' && argv[1] === 'HOME') {
+          return { code: 0, stdout: '/Users/bob\n', stderr: '' }
+        }
+        if (argv[0] === 'sh' && argv[1] === '-c') {
+          return { code: 42, stdout: '', stderr: '' }
+        }
+        if (argv[0] === '/usr/sbin/lsof' && argv.includes('801')) {
+          return { code: 0, stdout: reproLsof, stderr: '' }
+        }
+        // resolveById('codex', newId) finds no rollout file on disk yet.
+        if (argv[0] === 'find') {
+          return { code: 0, stdout: '', stderr: '' }
+        }
+        return { code: 1, stdout: '', stderr: '' }
+      },
+    })
+    const launchCreatedMs = Date.UTC(2026, 11, 19, 7, 0, 0)
+    const freshCodexTerminal = makeTerminal({
+      address: 'mac-mini/t-fresh',
+      machine: 'mac-mini',
+      state: 'live',
+      created_ms: launchCreatedMs,
+      labels: { [HERDR_GUI_LAUNCH_LABEL]: '1' },
+      argv: ['codex', '--no-daemon'],
+      foreground: {
+        pid: 801,
+        name: 'codex',
+        argv: ['codex', '--no-daemon'],
+        cwd: '/Users/bob/repo',
+      },
+    })
+    const reproBound = await resolveSessionBinding({
+      terminal: freshCodexTerminal,
+      io: reproIo,
+    })
+    expect(reproBound).toEqual({
+      kind: 'pending',
+      engine: 'codex',
+      sessionId: newId,
+      reason: 'awaiting_transcript',
+    })
+    const persistedLabels: Array<[string, Record<string, string>]> = []
+    persistAutoSessionLabel({
+      terminal: {
+        ...freshCodexTerminal,
+        engine: 'codex',
+        name: null,
+        title: 'codex',
+        created_ms: launchCreatedMs,
+        finished_ms: null,
+        pid: 801,
+        parent: null,
+        cols: 80,
+        rows: 24,
+        keep: false,
+        reason: null,
+        exit_code: null,
+        signal: null,
+        reported: false,
+        status_ms: null,
+        records: {},
+        first_message: null,
+        template: null,
+        identity: 'id-fresh',
+      },
+      binding: reproBound,
+      labelFn: async (addr, labels) => {
+        persistedLabels.push([addr, labels])
+      },
+      persisted: new Set(),
+    })
+    expect(persistedLabels).toEqual([])
+
+    // 2. Background memory_stage1 scan: locks={newId(au)} + rollouts={newId(au), oldId(ar)} -> newId lockVerified:true.
+    const memStageLsof = [
+      'p802',
+      'f11',
+      'au',
+      `n${newLock}`,
+      'f12',
+      'au',
+      `n/Users/bob/${newRel}`,
+      'f13',
+      'ar',
+      `n/Users/bob/${oldRel}`,
+      '',
+    ].join('\n')
+    expect(
+      selectUniqueCodexSession(
+        parseCodexLsofFds(memStageLsof, new Set([802]))!,
+        opts,
+      ),
+    ).toEqual({
+      kind: 'rollout',
+      path: newRel,
+      sessionId: newId,
+      lockVerified: true,
+    })
+
+    // 3. Conflicting writable rollout alongside unique lock: locks={newId(au)} + rollouts={oldId(au)} -> lock newId.
+    const conflictLsof = [
+      'p803',
+      'f11',
+      'au',
+      `n${newLock}`,
+      'f12',
+      'au',
+      `n/Users/bob/${oldRel}`,
+      '',
+    ].join('\n')
+    expect(
+      selectUniqueCodexSession(
+        parseCodexLsofFds(conflictLsof, new Set([803]))!,
+        opts,
+      ),
+    ).toEqual({
+      kind: 'lock',
+      sessionId: newId,
+    })
+  })
+
+  test('freshness guard rejects stale uncorroborated GUI Codex rollouts while allowing fresh, lock-verified, resumed, and non-GUI sessions', async () => {
+    const launchMs = Date.UTC(2026, 11, 19, 10, 0, 0)
+    const old19hMs = launchMs - 19 * 60 * 60_000
+    const freshMs = launchMs - 5_000
+    const oldId = makeUuidV7(old19hMs, '000000000010')
+    const freshId = makeUuidV7(freshMs, '000000000011')
+    const oldRel = `.codex/sessions/2026/12/18/rollout-2026-12-18T15-00-00-${oldId}.jsonl`
+    const freshRel = `.codex/sessions/2026/12/19/rollout-2026-12-19T09-59-55-${freshId}.jsonl`
+    const oldLock = `/home/bob/.codex/thread-writer-locks/${oldId}.lock`
+
+    // Pure helpers: UUIDv7 timestamp extraction and resume intent detection.
+    expect(extractUuidV7TimestampMs(oldId)).toBe(old19hMs)
+    expect(extractUuidV7TimestampMs(UUID_A)).toBeNull()
+    expect(
+      extractUuidV7TimestampMs('01a28c1b-f2ec-7973-c476-60030721ca74'),
+    ).toBeNull()
+    expect(hasCodexResumeIntent(['codex', 'resume'])).toBe(true)
+    expect(
+      hasCodexResumeIntent(['codex', '--no-daemon', 'resume', oldId]),
+    ).toBe(true)
+    expect(hasCodexResumeIntent(['codex', '--resume', oldId])).toBe(true)
+    expect(hasCodexResumeIntent(['codex', `--resume=${oldId}`])).toBe(true)
+    expect(hasCodexResumeIntent(['codex', '-r', oldId])).toBe(true)
+    expect(hasCodexResumeIntent(['codex', '--no-daemon', '--', 'resume'])).toBe(
+      false,
+    )
+    expect(
+      hasCodexResumeIntent(['codex', '--no-daemon', '--', '--resume', oldId]),
+    ).toBe(false)
+    expect(hasCodexResumeIntent(['codex', '--no-daemon'])).toBe(false)
+
+    // Non-UUIDv7 local rollout falls back to local filename timestamp; remote non-UUIDv7 fails open.
+    const oldLocalDate = new Date(launchMs - 2 * 60 * 60_000)
+    const pad = (n: number) => String(n).padStart(2, '0')
+    const localTs = `${oldLocalDate.getFullYear()}-${pad(oldLocalDate.getMonth() + 1)}-${pad(oldLocalDate.getDate())}T${pad(oldLocalDate.getHours())}-${pad(oldLocalDate.getMinutes())}-${pad(oldLocalDate.getSeconds())}`
+    const legacyRollout = {
+      kind: 'rollout' as const,
+      path: `/Users/alice/.codex/sessions/rollout-${localTs}-${UUID_A}.jsonl`,
+      sessionId: UUID_A,
+      lockVerified: false,
+    }
+    expect(
+      isStaleUncorroboratedCodexLaunch({
+        open: legacyRollout,
+        isGuiLaunch: true,
+        createdMs: launchMs,
+        argv: ['codex', '--no-daemon'],
+        local: true,
+      }),
+    ).toBe(true)
+    expect(
+      isStaleUncorroboratedCodexLaunch({
+        open: legacyRollout,
+        isGuiLaunch: true,
+        createdMs: launchMs,
+        argv: ['codex', '--no-daemon'],
+        local: false,
+      }),
+    ).toBe(false)
+
+    const makeRemoteProcIo = (stdout: string) =>
+      makeIO('/Users/alice', {
+        onExec(argv) {
+          if (argv[0] === 'printenv' && argv[1] === 'HOME') {
+            return { code: 0, stdout: '/home/bob\n', stderr: '' }
+          }
+          if (argv[0] === 'sh' && argv[1] === '-c') {
+            return { code: 0, stdout, stderr: '' }
+          }
+          return { code: 1, stdout: '', stderr: '' }
+        },
+      })
+
+    const baseGuiCodex = makeTerminal({
+      machine: 'box-2',
+      state: 'live',
+      created_ms: launchMs,
+      labels: { [HERDR_GUI_LAUNCH_LABEL]: '1' },
+      argv: ['codex', '--no-daemon'],
+      foreground: {
+        pid: 810,
+        name: 'codex',
+        argv: ['codex', '--no-daemon'],
+        cwd: '/home/bob/repo',
+      },
+    })
+
+    // 1. Stale uncorroborated (lockVerified: false) 19h-old UUIDv7 rollout on GUI launch -> rejected, stays pending.
+    const staleRejected = await resolveSessionBinding({
+      terminal: baseGuiCodex,
+      io: makeRemoteProcIo(`0100002\t/home/bob/${oldRel}\n`),
+    })
+    expect(staleRejected).toEqual({
+      kind: 'pending',
+      engine: 'codex',
+      reason: 'awaiting_transcript',
+    })
+
+    // 2. Fresh uncorroborated UUIDv7 rollout (within 60s skew window) -> accepted.
+    const freshAccepted = await resolveSessionBinding({
+      terminal: baseGuiCodex,
+      io: makeRemoteProcIo(`0100002\t/home/bob/${freshRel}\n`),
+    })
+    expect(freshAccepted).toEqual({
+      kind: 'file',
+      engine: 'codex',
+      sessionId: freshId,
+      path: freshRel,
+      source: 'pid',
+    })
+
+    // 3. Stale lockVerified: true rollout (in-terminal /resume) -> accepted.
+    const lockVerifiedResumed = await resolveSessionBinding({
+      terminal: baseGuiCodex,
+      io: makeRemoteProcIo(
+        `0100002\t${oldLock}\n0100002\t/home/bob/${oldRel}\n`,
+      ),
+    })
+    expect(lockVerifiedResumed).toEqual({
+      kind: 'file',
+      engine: 'codex',
+      sessionId: oldId,
+      path: oldRel,
+      source: 'pid',
+    })
+
+    // 4. Stale uncorroborated rollout with explicit `resume` / `--resume` in argv -> accepted.
+    const argvResumed = await resolveSessionBinding({
+      terminal: {
+        ...baseGuiCodex,
+        argv: ['codex', 'resume', '--last'],
+        foreground: {
+          pid: 810,
+          name: 'codex',
+          argv: ['codex', 'resume', '--last'],
+          cwd: '/home/bob/repo',
+        },
+      },
+      io: makeRemoteProcIo(`0100002\t/home/bob/${oldRel}\n`),
+    })
+    expect(argvResumed).toEqual({
+      kind: 'file',
+      engine: 'codex',
+      sessionId: oldId,
+      path: oldRel,
+      source: 'pid',
+    })
+
+    // `resume` after `--` is prompt text, NOT resume intent -> still rejected.
+    const promptResume = await resolveSessionBinding({
+      terminal: {
+        ...baseGuiCodex,
+        argv: ['codex', '--no-daemon', '--', 'resume'],
+        foreground: {
+          pid: 810,
+          name: 'codex',
+          argv: ['codex', '--no-daemon', '--', 'resume'],
+          cwd: '/home/bob/repo',
+        },
+      },
+      io: makeRemoteProcIo(`0100002\t/home/bob/${oldRel}\n`),
+    })
+    expect(promptResume).toEqual({
+      kind: 'pending',
+      engine: 'codex',
+      reason: 'awaiting_transcript',
+    })
+
+    // 5. Stale uncorroborated rollout on non-GUI launch (no vela.gui=1) -> accepted.
+    const nonGuiAccepted = await resolveSessionBinding({
+      terminal: {
+        ...baseGuiCodex,
+        labels: {},
+      },
+      io: makeRemoteProcIo(`0100002\t/home/bob/${oldRel}\n`),
+    })
+    expect(nonGuiAccepted).toEqual({
+      kind: 'file',
+      engine: 'codex',
+      sessionId: oldId,
+      path: oldRel,
+      source: 'pid',
+    })
   })
 
   test('returns pending binding for fresh pi --session-id / vela.session and live vela.gui=1 AI terminals', async () => {
@@ -1209,8 +1718,12 @@ describe('strict session binding (2A)', () => {
           }
           return { code: 0, stdout: '/home/bob\n', stderr: '' }
         }
-        if (argv[0] === 'find') {
-          return { code: 0, stdout: `/home/bob/${remoteRel}\n`, stderr: '' }
+        if (argv[0] === 'sh' && argv[1] === '-c') {
+          return {
+            code: 0,
+            stdout: `0100002\t/home/bob/${remoteRel}\n`,
+            stderr: '',
+          }
         }
         return { code: 1, stdout: '', stderr: '' }
       },
@@ -1221,10 +1734,20 @@ describe('strict session binding (2A)', () => {
     ).toBeNull()
     expect(
       await findCodexOpenSession({ pid: 901, on: 'devbox', io: codexIo }),
-    ).toEqual({ kind: 'rollout', path: remoteRel, sessionId: UUID_A })
+    ).toEqual({
+      kind: 'rollout',
+      path: remoteRel,
+      sessionId: UUID_A,
+      lockVerified: false,
+    })
     expect(
       await findCodexOpenSession({ pid: 902, on: 'devbox', io: codexIo }),
-    ).toEqual({ kind: 'rollout', path: remoteRel, sessionId: UUID_A })
+    ).toEqual({
+      kind: 'rollout',
+      path: remoteRel,
+      sessionId: UUID_A,
+      lockVerified: false,
+    })
     expect(homeExecs).toBe(2)
 
     let unameExecs = 0

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed freshly launched Codex Herdr sessions (`New agent`) misbinding to historical rollout transcripts transiently opened read-only by Codex background scans (`memory_stage1`) by filtering open file descriptors to writable access modes across macOS `lsof -Ffan`, local Linux `/proc/<pid>/fdinfo`, and remote POSIX `sh` probes, giving `thread-writer-locks/<uuid>.lock` authoritative precedence over rollout descriptors, and guarding uncorroborated GUI launches against pre-launch rollout timestamps while preserving explicit resume and in-terminal `/resume`.
+
 ## [0.14.9] - 2026-12-19
 
 ### Added

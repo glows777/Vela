@@ -6,7 +6,10 @@ import {
   unwrapHerdrShellArgv,
 } from '../../shared/herdr.ts'
 import { findAgyPresenceLock } from './agy-lock.ts'
-import { findCodexOpenSession } from './codex-fd.ts'
+import {
+  findCodexOpenSession,
+  isStaleUncorroboratedCodexLaunch,
+} from './codex-fd.ts'
 import { stripAgyUserEnvelope } from './parsers/agy.ts'
 import {
   allowedRootPath,
@@ -538,6 +541,9 @@ export async function resolveSessionBinding(input: {
     return { kind: 'unbound', engine, reason: 'unknown_engine' }
   }
 
+  const argv = unwrapHerdrShellArgv(
+    terminal.foreground?.argv.length ? terminal.foreground.argv : terminal.argv,
+  )
   const probePid = terminal.foreground?.pid ?? (isLive ? terminal.pid : null)
   if (isValidPid(probePid)) {
     if (engine === 'claude') {
@@ -556,9 +562,19 @@ export async function resolveSessionBinding(input: {
     } else if (engine === 'codex') {
       const open = await findCodexOpenSession({ pid: probePid, on, io })
       if (open?.kind === 'rollout') {
-        const abs = validate('codex', open.path, on, io)
-        if (abs) {
-          return fileBinding('codex', open.sessionId, abs, 'pid', on, io)
+        if (
+          !isStaleUncorroboratedCodexLaunch({
+            open,
+            isGuiLaunch,
+            createdMs: terminal.created_ms,
+            argv,
+            local: io.isLocal(on),
+          })
+        ) {
+          const abs = validate('codex', open.path, on, io)
+          if (abs) {
+            return fileBinding('codex', open.sessionId, abs, 'pid', on, io)
+          }
         }
       } else if (open?.kind === 'lock') {
         const bound = await resolveById(
@@ -575,9 +591,6 @@ export async function resolveSessionBinding(input: {
     }
   }
 
-  const argv = terminal.foreground?.argv.length
-    ? terminal.foreground.argv
-    : terminal.argv
   const hint = argvHint(engine, argv)
   if (hint?.path) {
     const abs = validate(engine, hint.path, on, io)

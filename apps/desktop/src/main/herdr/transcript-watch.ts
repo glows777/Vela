@@ -109,6 +109,7 @@ export function toBindingTerminal(terminal: HerdrTerminal): BindingTerminal {
     cwd: terminal.cwd,
     argv: terminal.argv,
     state: terminal.state,
+    created_ms: terminal.created_ms,
     pid: terminal.pid,
     foreground: terminal.foreground,
     labels: terminal.labels,
