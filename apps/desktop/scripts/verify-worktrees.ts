@@ -548,11 +548,11 @@ export async function verifyWorktreeJourney(
       .getByLabel('Session messages')
       .getByText(threadMessage, { exact: true })
       .waitFor()
-    await inspector.getByRole('button', { name: /review.txt.*\+1.*−0/ }).click()
+    await inspector.getByRole('button', { name: /review\.txt.*\+1/ }).click()
     await patch.getByText('+draft', { exact: false }).waitFor()
     assert.equal(
       await patch
-        .locator('code')
+        .locator('table')
         .evaluate((el) => getComputedStyle(el).userSelect),
       'text',
     )

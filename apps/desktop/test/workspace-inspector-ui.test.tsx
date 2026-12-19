@@ -606,8 +606,8 @@ window.vela = {
 app.whenReady().then(() => {
   const win = new BrowserWindow({
     show: false,
-    width: 1000,
-    height: 700,
+    width: 1280,
+    height: 800,
     webPreferences: { backgroundThrottling: false, nodeIntegration: false, contextIsolation: false },
   })
   return win.loadURL('about:blank')
@@ -660,6 +660,7 @@ afterAll(async () => {
 }, 15_000)
 
 beforeEach(async () => {
+  await page.setViewportSize({ width: 1280, height: 800 })
   await page.evaluate((fixtures) => {
     window.__setInspectorFixtures?.(fixtures)
   }, makeFixtures())
