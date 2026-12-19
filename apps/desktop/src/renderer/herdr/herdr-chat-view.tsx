@@ -89,7 +89,7 @@ import {
   sanitizePutFilename,
 } from './view-helpers.ts'
 
-export type { HerdrDrawerTab, HerdrViewMode }
+export type { HerdrDrawerTab }
 
 const LOADING_TRANSCRIPT_DELAY_MS = 140
 
