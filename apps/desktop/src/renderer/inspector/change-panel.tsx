@@ -442,6 +442,7 @@ export function ChangePanel({
   }, [staged, unstaged, selectedKey])
 
   const selectedFilePath = selectedFile?.path
+  const selectedFileOrigPath = selectedFile?.origPath
   const selectedFileStaged = selectedFile?.staged ?? false
   const selectedFileUntracked = selectedFile?.status === '?'
   const selectedFileBinary = selectedFile?.binary ?? false
@@ -462,6 +463,7 @@ export function ChangePanel({
     void vela.workspaceInspector
       .gitDiff(targetRef.current, {
         path: selectedFilePath,
+        ...(selectedFileOrigPath ? { origPath: selectedFileOrigPath } : {}),
         staged: selectedFileStaged,
         untracked: selectedFileUntracked,
       })
@@ -478,6 +480,7 @@ export function ChangePanel({
     diffLoadKey,
     effectiveScope,
     selectedFilePath,
+    selectedFileOrigPath,
     selectedFileStaged,
     selectedFileUntracked,
     selectedFileBinary,
