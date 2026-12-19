@@ -640,6 +640,7 @@ export interface DesktopBridge
   resolveApproval(input: ResolveApprovalInput): Promise<boolean>
   trayState(): Promise<TraySnapshot>
   herdr: import('./herdr.ts').HerdrBridge<Message>
+  workspaceInspector: import('./workspace-inspector.ts').WorkspaceInspectorBridge
   onEvent(listener: (event: Event) => void): () => void
 }
 

@@ -39,6 +39,10 @@ import {
   type ZoomDirection,
   zoomLevelToFactor,
 } from './window-zoom.ts'
+import {
+  setupWorkspaceInspectorIpc,
+  type WorkspaceInspectorIpcController,
+} from './workspace-inspector/ipc.ts'
 
 const environment = selectEnvironment(process.env)
 resolveDaemonPaths(environment.agentDir, undefined, process.env)
@@ -64,6 +68,7 @@ let updates: ReturnType<typeof setupUpdates> | undefined
 let switching = false
 let hostController: DesktopHostController | undefined
 let herdrController: HerdrIpcController | undefined
+let workspaceInspectorController: WorkspaceInspectorIpcController | undefined
 let activeZoomLevel = 0
 
 const applyWindowZoom = (direction: ZoomDirection) => {
@@ -94,7 +99,10 @@ const shutdown = createShutdownController({
   // Nothing was hosted yet (startup failed, or the app is still starting): nothing to stop.
   beforeQuit: async () => {
     const ok = hostController ? await hostController.beforeQuit() : true
-    if (ok) herdrController?.dispose()
+    if (ok) {
+      workspaceInspectorController?.dispose()
+      herdrController?.dispose()
+    }
     return ok
   },
   quit: () => app.quit(),
@@ -355,6 +363,7 @@ async function startDesktop() {
     hostReady: !hostError,
     agentDir: hostController?.agentDir,
     async quit() {
+      workspaceInspectorController?.dispose()
       herdrController?.dispose()
       await hostController?.dispose()
       switching = true
@@ -383,6 +392,12 @@ async function startDesktop() {
     onShowWindow: () => showOrCreateMainWindow(hostError),
     isNotificationsMuted: () =>
       loadPreferences(hostController?.userDataDir).notificationsMuted === true,
+  })
+  workspaceInspectorController = setupWorkspaceInspectorIpc({
+    getHerdrClient: () => herdrController?.client,
+    resolveSessionCwd: hostController
+      ? (sessionId) => hostController!.resolveSessionWorkspaceCwd(sessionId)
+      : undefined,
   })
   createWindow(hostError, hostController?.initialTheme())
   configureAppIdentity({
