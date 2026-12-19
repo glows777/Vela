@@ -104,7 +104,12 @@ class BoundedTextBuffer {
 export async function execGit(
   resolved: ResolvedWorkspace,
   args: readonly string[],
-  options?: { cwd?: string; timeout?: number; maxStdoutBytes?: number },
+  options?: {
+    cwd?: string
+    timeout?: number
+    maxStdoutBytes?: number
+    env?: Record<string, string>
+  },
 ): Promise<GitExecResult> {
   const controller = new AbortController()
   const maxStdoutBytes = options?.maxStdoutBytes
@@ -119,6 +124,7 @@ export async function execGit(
     {
       cwd: options?.cwd ?? resolved.cwd,
       timeout: options?.timeout ?? DEFAULT_GIT_TIMEOUT_SEC,
+      ...(options?.env ? { env: options.env } : {}),
       onOutput(chunk, _signal, { stream }) {
         if (stream === 'stderr') {
           stderr = (stderr + chunk).slice(-8192)

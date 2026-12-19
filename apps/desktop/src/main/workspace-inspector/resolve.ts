@@ -6,10 +6,6 @@
 
 import path from 'node:path'
 import type { ExecutionEnv } from '@glows777/vela/internal/shared/execution'
-import type {
-  HerdrFileReadOptions,
-  HerdrFileReadResult,
-} from '../../shared/herdr.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import {
   createRemoteHerdrExecutionEnv,
@@ -21,9 +17,7 @@ const GIT_SHA_RE = /^[0-9a-f]{4,40}$/i
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject NUL and control characters in workspace paths
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
 
-type WorkspaceInspectorHerdrClient = HerdrDiffClient & {
-  fileRead?: (opts: HerdrFileReadOptions) => Promise<HerdrFileReadResult>
-}
+type WorkspaceInspectorHerdrClient = HerdrDiffClient
 
 export type ResolvedWorkspace = {
   cwd: string

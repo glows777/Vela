@@ -705,6 +705,7 @@ describe('workspace inspector target resolution & remote mocked paths', () => {
     })
 
     let gitLsFilesFails = false
+    let oversizedFind = false
     const client = {
       getSnapshot: () => makeSnapshot([terminal]),
       get: async () => terminal,
@@ -748,11 +749,39 @@ describe('workspace inspector target resolution & remote mocked paths', () => {
             return makeExecResult('src/index.ts\0README.md\0notes.md\0')
           }
         }
+        if (argv[0] === 'realpath') {
+          const targetPath = argv[argv.length - 1]
+          if (targetPath === '/srv/project/escape-link') {
+            return makeExecResult('/etc/passwd\n')
+          }
+          if (targetPath === '/srv/project/escape-dir') {
+            return makeExecResult('/etc\n')
+          }
+          return makeExecResult(`${targetPath}\n`)
+        }
+        if (argv[0] === 'ls' && argv[1] === '-ld') {
+          const targetPath = argv[argv.length - 1]
+          if (
+            targetPath === '/srv/project' ||
+            targetPath === '/srv/project/src'
+          ) {
+            return makeExecResult(`drwxr-xr-x 2 u g 0 Jan 1 ${targetPath}\n`)
+          }
+          return makeExecResult(`-rw-r--r-- 1 u g 25 Jan 1 ${targetPath}\n`)
+        }
         if (argv[0] === 'ls') {
           expect(argv).toEqual(['ls', '-1Ap', '--', '/srv/project'])
           return makeExecResult('.git/\n.DS_Store\nsrc/\nREADME.md\napp.ts\n')
         }
         if (argv[0] === 'find') {
+          if (oversizedFind) {
+            const bigLine = './src/match-hit.ts\n'
+            const pad =
+              './nested/file-with-long-name-padding-0123456789.ts\n'.repeat(
+                46000,
+              )
+            return makeExecResult(bigLine + pad)
+          }
           return makeExecResult('./README.md\n./src/index.ts\n')
         }
         if (argv[0] === 'head') {
@@ -869,7 +898,99 @@ describe('workspace inspector target resolution & remote mocked paths', () => {
       lineCount: 0,
     })
 
+    // Remote symlink escape & listDir-on-file confinement checks
+    await expect(
+      dispatchWorkspaceInspectorRequest(
+        { method: 'readFile', target, path: 'escape-link' },
+        deps,
+      ),
+    ).rejects.toThrow(/symlink/i)
+    await expect(
+      dispatchWorkspaceInspectorRequest(
+        { method: 'listDir', target, dir: 'escape-dir' },
+        deps,
+      ),
+    ).rejects.toThrow(/symlink/i)
+    await expect(
+      dispatchWorkspaceInspectorRequest(
+        { method: 'listDir', target, dir: 'README.md' },
+        deps,
+      ),
+    ).rejects.toThrow(/Not a directory/)
+
+    // Oversized remote find output (> 2 MiB) preserves prefix matches and flags truncated
+    oversizedFind = true
+    const searchOverflow = (await dispatchWorkspaceInspectorRequest(
+      { method: 'searchFiles', target, query: 'match-hit' },
+      deps,
+    )) as WorkspaceFileSearchResult
+    expect(searchOverflow.truncated).toBe(true)
+    expect(searchOverflow.entries).toEqual([
+      { name: 'match-hit.ts', path: 'src/match-hit.ts', kind: 'file' },
+    ])
+
     expect(calls.length).toBeGreaterThan(0)
+  })
+
+  test('literal pathspecs block glob discard and merge commits expose first-parent files', async () => {
+    const repo = makeTempDir('vela-wi-merge-glob-')
+    initGitRepo(repo)
+    writeFileSync(path.join(repo, 'base.txt'), 'v1\n')
+    execFileSync('git', ['add', 'base.txt'], { cwd: repo })
+    execFileSync('git', ['commit', '-q', '-m', 'base commit'], { cwd: repo })
+
+    // Create a feature branch and merge --no-ff to produce a merge commit
+    execFileSync('git', ['checkout', '-q', '-b', 'feat'], { cwd: repo })
+    writeFileSync(path.join(repo, 'feature.ts'), 'export const feat = 1\n')
+    execFileSync('git', ['add', 'feature.ts'], { cwd: repo })
+    execFileSync('git', ['commit', '-q', '-m', 'add feature'], { cwd: repo })
+    execFileSync('git', ['checkout', '-q', 'main'], { cwd: repo })
+    execFileSync(
+      'git',
+      ['merge', '--no-ff', '-q', '-m', 'Merge feat', 'feat'],
+      {
+        cwd: repo,
+      },
+    )
+
+    const resolved = await resolveWorkspaceTarget(
+      { kind: 'session', sessionId: 'sess-merge' },
+      { resolveSessionCwd: async () => repo },
+    )
+    try {
+      const log = await readWorkspaceGitLog(resolved, 5)
+      expect(log.commits[0]?.subject).toBe('Merge feat')
+      const mergeDetail = await readWorkspaceCommitDetail(
+        resolved,
+        log.commits[0]!.sha,
+      )
+      expect(mergeDetail.files).toEqual([
+        {
+          path: 'feature.ts',
+          status: 'A',
+          additions: 1,
+          deletions: 0,
+          binary: false,
+        },
+      ])
+
+      // Glob/pathspec injection must NOT wipe modified or untracked files
+      writeFileSync(path.join(repo, 'base.txt'), 'modified\n')
+      mkdirSync(path.join(repo, 'sub'), { recursive: true })
+      writeFileSync(path.join(repo, 'sub', 'keep.txt'), 'untracked\n')
+
+      await expect(discardWorkspacePath(resolved, '*', false)).rejects.toThrow()
+      expect(readFileSync(path.join(repo, 'base.txt'), 'utf8')).toBe(
+        'modified\n',
+      )
+
+      await discardWorkspacePath(resolved, ':(glob)**', true).catch(() => {})
+      expect(readFileSync(path.join(repo, 'sub', 'keep.txt'), 'utf8')).toBe(
+        'untracked\n',
+      )
+    } finally {
+      await resolved.cleanup()
+    }
   })
 
   test('IPC dispatcher validates malformed payloads loudly before execution', async () => {

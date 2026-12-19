@@ -38,7 +38,7 @@ const MAX_IDENTIFIER_LENGTH = 256
 const MAX_STAGE_PATHS = 2000
 const MAX_COMMIT_MESSAGE_LENGTH = 64 * 1024
 const MAX_SEARCH_QUERY_LENGTH = 512
-const MAX_LOG_LIMIT = 500
+const MAX_LOG_LIMIT = 200
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject NUL and C0 controls in identifiers
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
 

@@ -34,6 +34,7 @@ type ExecResult = {
   code: number
   stdout: string
   stderr: string
+  truncated: boolean
 }
 
 async function execCommand(
@@ -45,6 +46,7 @@ async function execCommand(
   let stdout = ''
   let stderr = ''
   let bytes = 0
+  let truncated = false
   const maxBytes = options?.maxStdoutBytes
 
   const result = await resolved.env.exec(
@@ -57,13 +59,23 @@ async function execCommand(
           stderr = (stderr + chunk).slice(-8192)
           return
         }
+        if (truncated) return
         if (maxBytes !== undefined) {
-          const chunkBytes = Buffer.byteLength(chunk, 'utf8')
-          if (bytes + chunkBytes > maxBytes) {
+          const chunkBuf = Buffer.from(chunk, 'utf8')
+          if (bytes + chunkBuf.byteLength > maxBytes) {
+            const remaining = Math.max(0, maxBytes - bytes)
+            if (remaining > 0) {
+              const slice = trimIncompleteUtf8Tail(
+                chunkBuf.subarray(0, remaining),
+              )
+              stdout += Buffer.from(slice).toString('utf8')
+              bytes += slice.byteLength
+            }
+            truncated = true
             controller.abort()
             return
           }
-          bytes += chunkBytes
+          bytes += chunkBuf.byteLength
         }
         stdout += chunk
       },
@@ -73,11 +85,11 @@ async function execCommand(
 
   if (!result.ok) {
     if (controller.signal.aborted && result.error.code === 'aborted') {
-      return { code: 0, stdout, stderr }
+      return { code: 0, stdout, stderr, truncated }
     }
     throw result.error
   }
-  return { code: result.value.exitCode, stdout, stderr }
+  return { code: result.value.exitCode, stdout, stderr, truncated }
 }
 
 function isInsideRoot(target: string, root: string, sep: string): boolean {
@@ -106,14 +118,44 @@ async function resolveLocalConfinedPath(
   return realTarget
 }
 
-function resolveRemoteConfinedPath(cwd: string, relPath: string): string {
-  const cleanRoot = cwd === '/' ? '/' : cwd.replace(/\/+$/, '')
-  if (!relPath) return cleanRoot
-  const joined = path.posix.join(cleanRoot, relPath)
-  if (!isInsideRoot(joined, cleanRoot, '/')) {
+async function resolveRemoteConfinedPath(
+  resolved: ResolvedWorkspace,
+  relPath: string,
+  allowRoot = false,
+): Promise<string> {
+  const cleanRoot =
+    resolved.cwd === '/' ? '/' : resolved.cwd.replace(/\/+$/, '')
+  const candidate = relPath ? path.posix.join(cleanRoot, relPath) : cleanRoot
+  if (!isInsideRoot(candidate, cleanRoot, '/')) {
     throw new Error(`Path escapes workspace root: ${relPath}`)
   }
-  return joined
+  const [rootRealRes, targetRealRes] = await Promise.all([
+    resolved.env.canonicalPath(cleanRoot),
+    relPath
+      ? resolved.env.canonicalPath(candidate)
+      : resolved.env.canonicalPath(cleanRoot),
+  ])
+  if (!rootRealRes.ok) {
+    throw new Error(
+      `Failed to resolve workspace root: ${rootRealRes.error.message}`,
+    )
+  }
+  if (!targetRealRes.ok) {
+    throw new Error(
+      `Failed to resolve path ${relPath || '.'}: ${targetRealRes.error.message}`,
+    )
+  }
+  const realRoot =
+    rootRealRes.value === '/' ? '/' : rootRealRes.value.replace(/\/+$/, '')
+  const realTarget =
+    targetRealRes.value === '/' ? '/' : targetRealRes.value.replace(/\/+$/, '')
+  if (!isInsideRoot(realTarget, realRoot, '/')) {
+    throw new Error(`Path escapes workspace root via symlink: ${relPath}`)
+  }
+  if (!allowRoot && realTarget === realRoot) {
+    throw new Error('Path must refer to a file inside workspace root')
+  }
+  return realTarget
 }
 
 function sortWorkspaceEntries(entries: WorkspaceFileEntry[]): void {
@@ -151,8 +193,10 @@ function buildPreviewFromBytes(
   relPath: string,
   rawBytes: Uint8Array,
   totalSize: number,
+  forceTruncated = false,
 ): WorkspaceFilePreview {
   const truncated =
+    forceTruncated ||
     totalSize > MAX_FILE_PREVIEW_BYTES ||
     rawBytes.byteLength > MAX_FILE_PREVIEW_BYTES
   const capped =
@@ -244,7 +288,16 @@ export async function listWorkspaceDir(
     }
   }
 
-  const absDir = resolveRemoteConfinedPath(resolved.cwd, normalizedDir)
+  const absDir = await resolveRemoteConfinedPath(resolved, normalizedDir, true)
+  const dirInfo = await resolved.env.fileInfo(absDir)
+  if (!dirInfo.ok) {
+    throw new Error(
+      `Failed to inspect directory ${normalizedDir || '.'}: ${dirInfo.error.message}`,
+    )
+  }
+  if (dirInfo.value.kind !== 'directory') {
+    throw new Error(`Not a directory: ${normalizedDir || '.'}`)
+  }
   const res = await execCommand(resolved, ['ls', '-1Ap', '--', absDir])
   if (res.code !== 0) {
     throw new Error(
@@ -399,8 +452,11 @@ export async function searchWorkspaceFiles(
       `Failed to search remote files: ${findRes.stderr.trim() || `exit ${findRes.code}`}`,
     )
   }
+  const findOutput = findRes.truncated
+    ? findRes.stdout.slice(0, Math.max(0, findRes.stdout.lastIndexOf('\n')))
+    : findRes.stdout
   const matched: WorkspaceFileEntry[] = []
-  for (const rawLine of findRes.stdout.split(/\r?\n/)) {
+  for (const rawLine of findOutput.split(/\r?\n/)) {
     const relPath = rawLine.replace(/^\.\//, '')
     if (!relPath || relPath === '.') continue
     const name = path.posix.basename(relPath)
@@ -410,7 +466,7 @@ export async function searchWorkspaceFiles(
     }
   }
   matched.sort((a, b) => a.path.localeCompare(b.path))
-  const truncated = matched.length > MAX_SEARCH_ENTRIES
+  const truncated = findRes.truncated || matched.length > MAX_SEARCH_ENTRIES
   return {
     rootName: resolved.rootName,
     entries: matched.slice(0, MAX_SEARCH_ENTRIES),
@@ -459,7 +515,20 @@ export async function readWorkspaceFile(
     }
   }
 
-  const absPath = resolveRemoteConfinedPath(resolved.cwd, normalizedPath)
+  const absPath = await resolveRemoteConfinedPath(
+    resolved,
+    normalizedPath,
+    false,
+  )
+  const fileInfoRes = await resolved.env.fileInfo(absPath)
+  if (!fileInfoRes.ok) {
+    throw new Error(
+      `Failed to inspect remote file ${normalizedPath}: ${fileInfoRes.error.message}`,
+    )
+  }
+  if (fileInfoRes.value.kind !== 'file') {
+    throw new Error(`Not a regular file: ${normalizedPath}`)
+  }
   const headArgv = [
     'head',
     '-c',
@@ -498,7 +567,12 @@ export async function readWorkspaceFile(
     const totalSize = wcMatch
       ? Number.parseInt(wcMatch[1]!, 10)
       : headRes.stdoutBytes.byteLength
-    return buildPreviewFromBytes(normalizedPath, headRes.stdoutBytes, totalSize)
+    return buildPreviewFromBytes(
+      normalizedPath,
+      headRes.stdoutBytes,
+      totalSize,
+      headRes.truncated,
+    )
   }
 
   const [headRes, wcRes] = await Promise.all([

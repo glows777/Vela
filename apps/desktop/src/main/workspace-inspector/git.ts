@@ -255,9 +255,11 @@ export async function stageWorkspacePaths(
     validateRelativePath(item, `paths[${i}]`),
   )
   if (validated.length > 0) {
-    const res = await execGit(resolved, ['add', '--', ...validated], {
-      cwd: repoRoot,
-    })
+    const res = await execGit(
+      resolved,
+      ['--literal-pathspecs', 'add', '--', ...validated],
+      { cwd: repoRoot },
+    )
     if (res.code !== 0) {
       throw new Error(
         `Git stage failed: ${res.stderr.trim() || `exit ${res.code}`}`,
@@ -293,8 +295,15 @@ export async function unstageWorkspacePaths(
   )
   if (validated.length > 0) {
     const args = hasHead
-      ? ['reset', 'HEAD', '--', ...validated]
-      : ['rm', '--cached', '--ignore-unmatch', '--', ...validated]
+      ? ['--literal-pathspecs', 'reset', 'HEAD', '--', ...validated]
+      : [
+          '--literal-pathspecs',
+          'rm',
+          '--cached',
+          '--ignore-unmatch',
+          '--',
+          ...validated,
+        ]
     const res = await execGit(resolved, args, { cwd: repoRoot })
     if (res.code !== 0) {
       throw new Error(
@@ -314,8 +323,8 @@ export async function discardWorkspacePath(
   const validated = validateRelativePath(relPath, 'discard path')
   const repoRoot = await resolveGitRoot(resolved)
   const args = untracked
-    ? ['clean', '-f', '--', validated]
-    : ['checkout', '--', validated]
+    ? ['--literal-pathspecs', 'clean', '-f', '--', validated]
+    : ['--literal-pathspecs', 'checkout', '--', validated]
   const res = await execGit(resolved, args, { cwd: repoRoot })
   if (res.code !== 0) {
     throw new Error(
@@ -376,6 +385,7 @@ export async function pushWorkspaceBranch(
   const res = await execGit(resolved, ['push'], {
     cwd: repoRoot,
     timeout: 30,
+    env: { GIT_TERMINAL_PROMPT: '0' },
   })
   if (res.code !== 0) {
     const detail = res.stderr.trim() || res.stdout.trim() || `exit ${res.code}`
@@ -541,10 +551,9 @@ export async function readWorkspaceCommitDetail(
       resolved,
       [
         ...GIT_READ_PREFIX,
-        'diff-tree',
-        '--no-commit-id',
-        '-r',
-        '--root',
+        'show',
+        '--format=',
+        '-m',
         '--first-parent',
         '--name-status',
         '-z',
@@ -557,10 +566,9 @@ export async function readWorkspaceCommitDetail(
       resolved,
       [
         ...GIT_READ_PREFIX,
-        'diff-tree',
-        '--no-commit-id',
-        '-r',
-        '--root',
+        'show',
+        '--format=',
+        '-m',
         '--first-parent',
         '--numstat',
         '-z',
