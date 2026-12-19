@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.14.9] - 2026-12-19
+
 ### Added
 
 - Closed six Herdr client capability gaps across remote host management, notifications, sidebar triage, search, navigation, and finished-session lifecycle:
