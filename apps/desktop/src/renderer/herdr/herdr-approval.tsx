@@ -33,9 +33,9 @@ import {
 
 export type HerdrApprovalCardProps = {
   terminal: HerdrTerminal
-  /** Opens the right `Terminal` escape-hatch drawer (only present in Tier 1 when drawer is closed). */
+  /** Switches the main stage to interactive `Terminal` mode (present in Tier 1 Chat mode). */
   onExpandTerminal?: () => void
-  /** Set when another `TerminalPane` is already visible (Tier 2 or open Terminal drawer). */
+  /** Set when another `TerminalPane` is already visible (Tier 2). */
   hideInlineTerminal?: boolean
   /** Describes where the active `TerminalPane` is shown when `hideInlineTerminal` is true. */
   inlineTerminalLocation?: 'above' | 'drawer'
@@ -324,7 +324,7 @@ export function HerdrApprovalCard({
                     onClick={onExpandTerminal}
                   >
                     <ExternalLink size={13} aria-hidden="true" />
-                    <span>Expand to drawer</span>
+                    <span>Open in Terminal</span>
                   </Button>
                 </div>
               ) : null}

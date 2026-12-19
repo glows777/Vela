@@ -1,13 +1,16 @@
 /**
  * Borderless 52px topbar for `HerdrChatView`: sidebar toggle, editable title
  * (double-click or hover `Pencil`), remote machine pill, background-tasks popover,
- * and `Changes` / `Terminal` / `Open in Herdr` controls.
+ * `[ 1 | 2 ]` pane switcher, `[ Chat | Terminal ]` mode segmented switch, direct
+ * `Files` / `Changes` / `Commits` inspector triggers, and `⋯` overflow menu.
  */
 
 import {
-  ExternalLink,
-  GitCompareArrows,
+  FileDiff,
+  FolderTree,
+  GitCommitHorizontal,
   Layers,
+  MessageSquare,
   PanelLeft,
   Pencil,
   Terminal as TerminalIcon,
@@ -15,9 +18,11 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
+import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 import type { HerdrTabPaneInfo } from './herdr-tab-panes.ts'
-import type { HerdrDrawerTab } from './view-helpers.ts'
+import { HerdrTopbarMenu } from './herdr-topbar-menu.tsx'
+import type { HerdrDrawerTab, HerdrViewMode } from './view-helpers.ts'
 
 export function HerdrTopbar({
   terminal,
@@ -26,15 +31,20 @@ export function HerdrTopbar({
   subtitle,
   cwd,
   isGuiChat,
+  viewMode,
   effectiveDrawer,
+  changedCount = 0,
   herdrAppAvailable,
   sidebarCollapsed,
   isMac,
   tabPanes,
   onSelectTerminal,
   onToggleSidebar,
+  onChangeViewMode,
+  onToggleViewMode,
   onToggleDrawer,
   onOpenInHerdr,
+  onCopyAddress,
   onRename,
 }: {
   terminal: HerdrTerminal
@@ -43,15 +53,20 @@ export function HerdrTopbar({
   subtitle: string
   cwd: string
   isGuiChat: boolean
+  viewMode: HerdrViewMode
   effectiveDrawer: HerdrDrawerTab | null
+  changedCount?: number
   herdrAppAvailable: boolean
   sidebarCollapsed: boolean
   isMac: boolean
   tabPanes?: readonly HerdrTabPaneInfo[]
   onSelectTerminal?: (address: string) => void
   onToggleSidebar?: () => void
+  onChangeViewMode: (mode: HerdrViewMode) => void
+  onToggleViewMode: () => void
   onToggleDrawer: (tab: HerdrDrawerTab) => void
   onOpenInHerdr: () => void
+  onCopyAddress: () => void
   onRename: () => void
 }) {
   const [recordsOpen, setRecordsOpen] = useState(false)
@@ -89,6 +104,11 @@ export function HerdrTopbar({
     () => Object.entries(terminal.records),
     [terminal.records],
   )
+  const showTabPanes = Boolean(
+    tabPanes && tabPanes.length > 1 && onSelectTerminal,
+  )
+  const showModeSwitch = isGuiChat && terminal.state === 'live'
+  const shortcutHint = isMac ? '⌘J' : 'Ctrl+J'
 
   return (
     <header
@@ -204,9 +224,9 @@ export function HerdrTopbar({
       </div>
 
       <div className={styles.topbarRight}>
-        {tabPanes && tabPanes.length > 1 && onSelectTerminal ? (
+        {showTabPanes ? (
           <fieldset className={styles.paneSwitcher} aria-label="Tab panes">
-            {tabPanes.map((pane) => {
+            {tabPanes!.map((pane) => {
               const active = pane.address === terminal.address
               return (
                 <button
@@ -218,7 +238,7 @@ export function HerdrTopbar({
                   data-pane-address={pane.address}
                   title={`Pane ${pane.index}: ${pane.title}`}
                   onClick={() => {
-                    if (!active) onSelectTerminal(pane.address)
+                    if (!active) onSelectTerminal!(pane.address)
                   }}
                 >
                   {pane.index}
@@ -227,41 +247,91 @@ export function HerdrTopbar({
             })}
           </fieldset>
         ) : null}
+
+        {showModeSwitch ? (
+          <MacSegmented<HerdrViewMode>
+            label="View mode"
+            value={viewMode}
+            onChange={onChangeViewMode}
+            className={styles.modeSwitch}
+            options={[
+              {
+                value: 'chat',
+                label: 'Chat',
+                icon: <MessageSquare size={12.5} aria-hidden="true" />,
+                title: `Chat (${shortcutHint})`,
+              },
+              {
+                value: 'terminal',
+                label: 'Terminal',
+                icon: <TerminalIcon size={12.5} aria-hidden="true" />,
+                title: `Terminal (${shortcutHint})`,
+              },
+            ]}
+          />
+        ) : null}
+
+        {showModeSwitch || showTabPanes ? (
+          <span className={styles.topbarDivider} aria-hidden="true" />
+        ) : null}
+
         <button
           type="button"
-          className={styles.toggleBtn}
-          title="Changes"
-          data-active={effectiveDrawer === 'changes' ? 'true' : undefined}
-          aria-pressed={effectiveDrawer === 'changes'}
-          onClick={() => onToggleDrawer('changes')}
+          className={styles.inspectorBtn}
+          aria-label="Files"
+          title="Files"
+          data-inspector-trigger="files"
+          data-active={effectiveDrawer === 'files' ? 'true' : undefined}
+          aria-pressed={effectiveDrawer === 'files'}
+          onClick={() => onToggleDrawer('files')}
         >
-          <GitCompareArrows size={14} aria-hidden="true" />
-          <span className={styles.toggleLabel}>Changes</span>
+          <FolderTree size={14} aria-hidden="true" />
         </button>
-        {isGuiChat && terminal.state === 'live' ? (
-          <button
-            type="button"
-            className={styles.toggleBtn}
-            title="Terminal"
-            data-active={effectiveDrawer === 'terminal' ? 'true' : undefined}
-            aria-pressed={effectiveDrawer === 'terminal'}
-            onClick={() => onToggleDrawer('terminal')}
-          >
-            <TerminalIcon size={14} aria-hidden="true" />
-            <span className={styles.toggleLabel}>Terminal</span>
-          </button>
-        ) : null}
-        {herdrAppAvailable ? (
-          <button
-            type="button"
-            className={styles.toggleBtn}
-            title="Open in Herdr"
-            onClick={onOpenInHerdr}
-          >
-            <span className={styles.toggleLabel}>Open in Herdr</span>
-            <ExternalLink size={13} aria-hidden="true" />
-          </button>
-        ) : null}
+
+        <button
+          type="button"
+          className={styles.inspectorBtn}
+          aria-label="Changes"
+          title="Changes"
+          data-inspector-trigger="change"
+          data-active={effectiveDrawer === 'change' ? 'true' : undefined}
+          aria-pressed={effectiveDrawer === 'change'}
+          onClick={() => onToggleDrawer('change')}
+        >
+          <FileDiff size={14} aria-hidden="true" />
+          {changedCount > 0 ? (
+            <span
+              className={styles.dirtyBadge}
+              data-changed-count={changedCount}
+              aria-hidden="true"
+            >
+              {changedCount}
+            </span>
+          ) : null}
+        </button>
+
+        <button
+          type="button"
+          className={styles.inspectorBtn}
+          aria-label="Commits"
+          title="Commits"
+          data-inspector-trigger="commit"
+          data-active={effectiveDrawer === 'commit' ? 'true' : undefined}
+          aria-pressed={effectiveDrawer === 'commit'}
+          onClick={() => onToggleDrawer('commit')}
+        >
+          <GitCommitHorizontal size={14} aria-hidden="true" />
+        </button>
+
+        <HerdrTopbarMenu
+          terminalAddress={terminal.address}
+          herdrAppAvailable={herdrAppAvailable}
+          showModeSwitch={showModeSwitch}
+          isMac={isMac}
+          onOpenInHerdr={onOpenInHerdr}
+          onToggleViewMode={onToggleViewMode}
+          onCopyAddress={onCopyAddress}
+        />
       </div>
     </header>
   )

@@ -102,6 +102,7 @@ export function HerdrRouteView({
         sidebarCollapsed={sidebarCollapsed}
         isMac={isMac}
         onToggleSidebar={onToggleSidebar}
+        initialViewMode={hint?.initialViewMode ?? 'chat'}
         initialDrawer={hint?.initialDrawer ?? null}
         initialNotice={hint?.initialNotice ?? null}
         initialPendingMessage={hint?.initialPendingMessage ?? null}

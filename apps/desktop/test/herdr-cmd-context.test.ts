@@ -897,14 +897,14 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
     expect(menuText).toContain('prompt')
     expect(menuText).toContain('terminal')
 
-    // Submitting /compact and /memory (non-TUI) send directly WITHOUT opening the Terminal drawer.
+    // Submitting /compact and /memory (non-TUI) send directly WITHOUT switching to Terminal mode.
     await composer.fill('/compact')
     await composer.press('Enter')
     await page.waitForFunction(
       () => (window.__herdrCmdCtxTest?.sendCalls.length ?? 0) === 1,
     )
     expect(
-      await page.getByRole('complementary', { name: 'Terminal' }).count(),
+      await page.locator('[data-herdr-terminal-stage="true"]').count(),
     ).toBe(0)
 
     await composer.fill('/memory')
@@ -913,10 +913,10 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
       () => (window.__herdrCmdCtxTest?.sendCalls.length ?? 0) === 2,
     )
     expect(
-      await page.getByRole('complementary', { name: 'Terminal' }).count(),
+      await page.locator('[data-herdr-terminal-stage="true"]').count(),
     ).toBe(0)
 
-    // Failed send('/login') MUST NOT open the Terminal drawer and surfaces the error notice.
+    // Failed send('/login') MUST NOT switch to Terminal mode and surfaces the error notice.
     await page.evaluate(() =>
       window.__herdrCmdCtxTest?.setFailNextSend('Terminal disconnected'),
     )
@@ -927,10 +927,10 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
       .filter({ hasText: 'Terminal disconnected' })
       .waitFor()
     expect(
-      await page.getByRole('complementary', { name: 'Terminal' }).count(),
+      await page.locator('[data-herdr-terminal-stage="true"]').count(),
     ).toBe(0)
 
-    // Submitting /login (opensTerminal: true) sends AND auto-opens the Terminal drawer cleanly.
+    // Submitting /login (opensTerminal: true) sends AND auto-switches main stage to Terminal mode cleanly.
     await composer.fill('/login')
     await composer.press('Enter')
     await page.waitForFunction(
@@ -944,12 +944,14 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
       { terminal: 't-claude', text: '/login' },
     ])
     await page
-      .getByRole('complementary', { name: 'Terminal' })
+      .locator('[data-herdr-terminal-stage="true"]')
       .waitFor({ timeout: 5_000 })
-    // Close Terminal drawer before testing shortcuts.
+    // Switch back to Chat mode before testing composer shortcuts.
     await page
-      .getByRole('button', { name: 'Close drawer', exact: true })
+      .getByRole('radiogroup', { name: 'View mode' })
+      .getByText('Chat', { exact: true })
       .click()
+    await composer.waitFor({ timeout: 5_000 })
 
     // 3. Global Herdr shortcuts: ⇧⌘M, ⇧⌘T, ⇧⌘A, ⇧Tab (empty vs non-empty), ⇧⌘N (prefilled).
     await page.waitForFunction(
@@ -1053,15 +1055,17 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
       'textarea[data-draft="herdr:t-launched"]',
     )
     await launchedComposer.waitFor({ timeout: 5_000 })
-    // Even before snapshot arrives, /login falls back to DEFAULT_TUI_OPENING_COMMANDS and auto-opens Terminal drawer.
+    // Even before snapshot arrives, /login falls back to DEFAULT_TUI_OPENING_COMMANDS and auto-switches to Terminal mode.
     await launchedComposer.fill('/login')
     await launchedComposer.press('Enter')
     await page
-      .getByRole('complementary', { name: 'Terminal' })
+      .locator('[data-herdr-terminal-stage="true"]')
       .waitFor({ timeout: 5_000 })
     await page
-      .getByRole('button', { name: 'Close drawer', exact: true })
+      .getByRole('radiogroup', { name: 'View mode' })
+      .getByText('Chat', { exact: true })
       .click()
+    await launchedComposer.waitFor({ timeout: 5_000 })
 
     // Snapshot now delivers t-launched -> useHerdrCommands fetches real engine commands + skills!
     await page.evaluate(() =>

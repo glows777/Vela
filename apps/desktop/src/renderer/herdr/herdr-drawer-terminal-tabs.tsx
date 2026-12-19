@@ -1,7 +1,7 @@
 /**
  * Multi-terminal sub-tab strip, space-terminal resolution, `+` new shell spawn,
- * safe `ConfirmDialog` close, and `⌘J` / `Ctrl+J` drawer toggle shortcut for the
- * Herdr right `Terminal` drawer.
+ * safe `ConfirmDialog` close, and `⌘J` / `Ctrl+J` Chat ↔ Terminal toggle controller
+ * for the Herdr main-stage Terminal mode and side-by-side Inspector drawer.
  */
 
 import { Plus, Terminal as TerminalIcon, X } from 'lucide-react'
@@ -26,6 +26,7 @@ import {
 import {
   detectHerdrTerminalEngine,
   type HerdrDrawerTab,
+  type HerdrViewMode,
   pathBasename,
 } from './view-helpers.ts'
 
@@ -181,9 +182,9 @@ export function buildNewSpaceShellInput(
 
 /**
  * Global `⌘J` (macOS) / `Ctrl+J` (non-Mac outside `[data-terminal-pane]`) shortcut
- * to toggle the Herdr right `Terminal` drawer while viewing a GUI chat.
+ * to toggle the Herdr main-stage `Chat ↔ Terminal` view mode while viewing a GUI chat.
  */
-function useHerdrTerminalDrawerShortcut({
+function useHerdrTerminalModeShortcut({
   enabled,
   isMac,
   onToggle,
@@ -230,28 +231,35 @@ function useHerdrTerminalDrawerShortcut({
 }
 
 export type HerdrDrawerController = {
+  effectiveViewMode: HerdrViewMode
   effectiveDrawer: HerdrDrawerTab | null
   isMaximized: boolean
   terminalAutoFocus: boolean
   spaceContext: HerdrDrawerSpaceContext
   activeTerminalAddress: string
   pendingSpawn: { address: string; title: string } | null
+  setViewMode: (mode: HerdrViewMode) => void
+  toggleViewMode: () => void
   toggleDrawer: (tab: HerdrDrawerTab) => void
+  openDrawer: (tab: HerdrDrawerTab) => void
   openInteractiveTerminal: () => void
   closeDrawer: () => void
   toggleMaximize: () => void
+  restoreSplit: () => void
   selectTerminalTab: (address: string) => void
   onSpawnedTerminal: (created: HerdrTerminal) => void
   onKilledAddress: (address: string) => void
 }
 
 /**
- * Owns right-drawer open/maximize state, Frame-0 smart `⌘J` tab selection,
- * `+` new-shell optimistic tab tracking, and terminal-switch resets.
+ * Owns main-stage `Chat ↔ Terminal` mode, side-by-side right inspector drawer
+ * open/maximize state, Frame-0 smart `⌘J` tab selection, `+` new-shell optimistic
+ * tab tracking, and terminal-switch resets.
  */
 export function useHerdrDrawerController({
   terminal,
   snapshot,
+  initialViewMode = 'chat',
   initialDrawer,
   isGuiChat,
   awaitingTranscript,
@@ -260,16 +268,18 @@ export function useHerdrDrawerController({
 }: {
   terminal: HerdrTerminal
   snapshot?: HerdrSnapshot
+  initialViewMode?: HerdrViewMode
   initialDrawer: HerdrDrawerTab | null
   isGuiChat: boolean
   awaitingTranscript: boolean
   startupActive: boolean
   isMac: boolean
 }): HerdrDrawerController {
+  const [viewMode, setViewModeState] = useState<HerdrViewMode>(initialViewMode)
   const [drawer, setDrawer] = useState<HerdrDrawerTab | null>(initialDrawer)
   const [maximized, setMaximized] = useState(false)
   const [terminalAutoFocus, setTerminalAutoFocus] = useState(
-    initialDrawer === 'terminal',
+    initialViewMode === 'terminal',
   )
   const [selectedAddress, setSelectedAddress] = useState<string | null>(null)
   const [pendingSpawn, setPendingSpawn] = useState<{
@@ -281,9 +291,10 @@ export function useHerdrDrawerController({
 
   if (trackedAddress !== terminal.address) {
     setTrackedAddress(terminal.address)
+    setViewModeState(initialViewMode)
     setDrawer(initialDrawer)
     setMaximized(false)
-    setTerminalAutoFocus(initialDrawer === 'terminal')
+    setTerminalAutoFocus(initialViewMode === 'terminal')
     setSelectedAddress(null)
     setPendingSpawn(null)
     lastSpaceTerminalRef.current = null
@@ -311,11 +322,12 @@ export function useHerdrDrawerController({
   }, [pendingSpawn, spaceContext.spaceTerminals, snapshot?.terminals])
 
   const isLive = terminal.state === 'live'
-  const effectiveDrawer: HerdrDrawerTab | null =
-    drawer === 'terminal' &&
-    (!isLive || (!isGuiChat && !awaitingTranscript && !startupActive))
-      ? null
-      : drawer
+  const canUseTerminalMode =
+    isLive && (isGuiChat || awaitingTranscript || startupActive)
+  const effectiveViewMode: HerdrViewMode = canUseTerminalMode
+    ? viewMode
+    : 'chat'
+  const effectiveDrawer: HerdrDrawerTab | null = drawer
 
   const activeTerminalAddress = resolveActiveDrawerTerminalAddress(
     terminal.address,
@@ -324,36 +336,54 @@ export function useHerdrDrawerController({
     pendingSpawn?.address,
   )
 
+  const setViewMode = useCallback(
+    (mode: HerdrViewMode) => {
+      if (mode === 'terminal' && !canUseTerminalMode) return
+      setMaximized(false)
+      setTerminalAutoFocus(false)
+      if (mode === 'terminal' && selectedAddress === null) {
+        setSelectedAddress(terminal.address)
+      }
+      setViewModeState(mode)
+    },
+    [canUseTerminalMode, selectedAddress, terminal.address],
+  )
+
   const toggleDrawer = useCallback(
     (tab: HerdrDrawerTab) => {
-      if (tab === 'terminal' && !isLive) return
-      setTerminalAutoFocus(false)
       if (drawer === tab) {
         setMaximized(false)
         setDrawer(null)
         return
       }
-      if (tab === 'terminal') setSelectedAddress(terminal.address)
       setDrawer(tab)
     },
-    [drawer, isLive, terminal.address],
+    [drawer],
   )
+
+  const openDrawer = useCallback((tab: HerdrDrawerTab) => {
+    setDrawer(tab)
+  }, [])
 
   const openInteractiveTerminal = useCallback(() => {
     if (!isLive) return
+    setMaximized(false)
     setTerminalAutoFocus(true)
     setSelectedAddress(terminal.address)
-    setDrawer('terminal')
+    setViewModeState('terminal')
   }, [isLive, terminal.address])
 
   const closeDrawer = useCallback(() => {
-    setTerminalAutoFocus(false)
     setMaximized(false)
     setDrawer(null)
   }, [])
 
   const toggleMaximize = useCallback(() => {
     setMaximized((current) => !current)
+  }, [])
+
+  const restoreSplit = useCallback(() => {
+    setMaximized(false)
   }, [])
 
   const selectTerminalTab = useCallback(
@@ -386,9 +416,12 @@ export function useHerdrDrawerController({
     [terminal.address],
   )
 
-  const toggleTerminalShortcut = useCallback(() => {
-    if (effectiveDrawer === 'terminal') {
-      closeDrawer()
+  const toggleViewMode = useCallback(() => {
+    if (!canUseTerminalMode) return
+    setMaximized(false)
+    if (effectiveViewMode === 'terminal') {
+      setTerminalAutoFocus(false)
+      setViewModeState('chat')
       return
     }
     const smart = pickSmartSpaceTerminalAddress(
@@ -401,31 +434,36 @@ export function useHerdrDrawerController({
       lastSpaceTerminalRef.current = smart
     }
     setTerminalAutoFocus(true)
-    setDrawer('terminal')
+    setViewModeState('terminal')
   }, [
-    effectiveDrawer,
-    closeDrawer,
+    canUseTerminalMode,
+    effectiveViewMode,
     terminal.address,
     spaceContext.spaceTerminals,
   ])
 
-  useHerdrTerminalDrawerShortcut({
+  useHerdrTerminalModeShortcut({
     enabled: isGuiChat && isLive,
     isMac,
-    onToggle: toggleTerminalShortcut,
+    onToggle: toggleViewMode,
   })
 
   return {
+    effectiveViewMode,
     effectiveDrawer,
     isMaximized: Boolean(effectiveDrawer && maximized),
     terminalAutoFocus,
     spaceContext,
     activeTerminalAddress,
     pendingSpawn,
+    setViewMode,
+    toggleViewMode,
     toggleDrawer,
+    openDrawer,
     openInteractiveTerminal,
     closeDrawer,
     toggleMaximize,
+    restoreSplit,
     selectTerminalTab,
     onSpawnedTerminal,
     onKilledAddress,

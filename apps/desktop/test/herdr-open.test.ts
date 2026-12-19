@@ -613,10 +613,10 @@ describe('HerdrChatView & TerminalPane helpers', () => {
     expect(formatHerdrCwd('/Users/dev/repos/vela')).toBe('…/repos/vela')
 
     // Verify component exports are wired cleanly.
-    const _tab: HerdrDrawerTab = 'changes'
+    const _tab: HerdrDrawerTab = 'change'
     const _viewProps: Partial<HerdrChatViewProps> = { herdrAppAvailable: true }
     const _termProps: Partial<TerminalPaneProps> = { autoFocus: true }
-    expect(_tab).toBe('changes')
+    expect(_tab).toBe('change')
     expect(_viewProps.herdrAppAvailable).toBe(true)
     expect(_termProps.autoFocus).toBe(true)
     expect(typeof HerdrChatView).toBe('function')

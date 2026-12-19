@@ -595,6 +595,148 @@ export async function verifyMotionAndResize(
         onEvent: () => () => {},
         onNavigateSession: () => () => {},
         onOpenSettings: () => () => {},
+        copyMessageCode: async () => {},
+        workspaceInspector: {
+          gitStatus: async () => ({
+            isRepo: true,
+            branch: 'main',
+            ahead: 2,
+            behind: 0,
+            files: [
+              {
+                path: 'src/app.ts',
+                status: 'M' as const,
+                staged: false,
+                additions: 12,
+                deletions: 4,
+                binary: false,
+              },
+            ],
+            totalAdditions: 12,
+            totalDeletions: 4,
+          }),
+          gitDiff: async (_target, options) => ({
+            path: options.path,
+            text: `--- a/${options.path}\n+++ b/${options.path}\n@@ -1,2 +1,3 @@\n const a = 1\n+const b = 2\n`,
+            binary: false,
+            truncated: false,
+          }),
+          stage: async () => ({
+            isRepo: true,
+            branch: 'main',
+            ahead: 2,
+            behind: 0,
+            files: [],
+            totalAdditions: 0,
+            totalDeletions: 0,
+          }),
+          unstage: async () => ({
+            isRepo: true,
+            branch: 'main',
+            ahead: 2,
+            behind: 0,
+            files: [],
+            totalAdditions: 0,
+            totalDeletions: 0,
+          }),
+          discard: async () => ({
+            isRepo: true,
+            branch: 'main',
+            ahead: 2,
+            behind: 0,
+            files: [],
+            totalAdditions: 0,
+            totalDeletions: 0,
+          }),
+          commit: async () => ({
+            sha: 'abc1234',
+            status: {
+              isRepo: true,
+              branch: 'main',
+              ahead: 3,
+              behind: 0,
+              files: [],
+              totalAdditions: 0,
+              totalDeletions: 0,
+            },
+          }),
+          push: async () => ({ summary: 'Pushed to origin/main' }),
+          gitLog: async () => ({
+            isRepo: true,
+            branch: 'main',
+            ahead: 2,
+            behind: 0,
+            commits: [
+              {
+                sha: 'abc1234567890',
+                shortSha: 'abc1234',
+                subject: 'Refine motion and resize',
+                author: 'Dev',
+                relativeTime: '5m ago',
+                unpushed: true,
+              },
+            ],
+          }),
+          gitCommitDetail: async (_target, sha) => ({
+            commit: {
+              sha,
+              shortSha: sha.slice(0, 7),
+              subject: 'Refine motion and resize',
+              author: 'Dev',
+              relativeTime: '5m ago',
+              unpushed: true,
+            },
+            files: [
+              {
+                path: 'src/app.ts',
+                status: 'M' as const,
+                additions: 12,
+                deletions: 4,
+                binary: false,
+              },
+            ],
+          }),
+          gitCommitDiff: async (_target, _sha, path) => ({
+            path,
+            text: `--- a/${path}\n+++ b/${path}\n@@ -1 +1,2 @@\n const a = 1\n+const b = 2\n`,
+            binary: false,
+            truncated: false,
+          }),
+          listDir: async (_target, dir) => ({
+            rootName: 'vela',
+            dir: dir ?? '',
+            entries: [
+              { name: 'src', path: 'src', kind: 'dir' as const },
+              {
+                name: 'README.md',
+                path: 'README.md',
+                kind: 'file' as const,
+                size: 120,
+              },
+            ],
+            truncated: false,
+          }),
+          searchFiles: async () => ({
+            rootName: 'vela',
+            entries: [
+              {
+                name: 'app.ts',
+                path: 'src/app.ts',
+                kind: 'file' as const,
+                size: 256,
+              },
+            ],
+            truncated: false,
+          }),
+          readFile: async (_target, path) => ({
+            path,
+            content: 'export const ready = true\n',
+            size: 26,
+            binary: false,
+            truncated: false,
+            lineCount: 1,
+          }),
+        },
         herdr: herdrBridge,
       }
       window.vela = { ...window.vela, ...bridge } as DesktopBridge
@@ -841,18 +983,95 @@ export async function verifyMotionAndResize(
       svgAnimation: 'vela-busy-spin',
     })
 
-    // --- 6A: Right Drawer Wide Drag + Persistence + Double-Click Reset + Unfocused Scroll + Maximize/Restore ---
-    await page.getByRole('button', { name: 'Terminal', exact: true }).click()
-    const termDrawer = page.getByRole('complementary', {
-      name: 'Terminal drawer',
+    // --- 6A: Right Inspector Drawer Wide Drag + 4B Adaptive Split + Maximize/Restore + Main-Stage Terminal Mode ---
+    await page.locator('[data-inspector-trigger="change"]').click()
+    const changesDrawer = page.getByRole('complementary', {
+      name: 'Changes drawer',
     })
-    await termDrawer.waitFor()
-    await termDrawer.locator('[data-terminal-status="attached"]').waitFor()
+    await changesDrawer.waitFor()
     await settleFrames(page)
 
-    // Default width 448px; unfocused 140-col PTY supports smooth horizontal scroll instead of clipping!
-    expect(Math.round((await termDrawer.boundingBox())!.width)).toBe(448)
-    const unfocusedScroll = await termDrawer
+    // Default width 448px -> stacked (< 580px).
+    expect(Math.round((await changesDrawer.boundingBox())!.width)).toBe(448)
+    expect(await changesDrawer.getAttribute('data-drawer-wide')).toBe('false')
+    expect(
+      await changesDrawer.locator('[data-layout="stacked"]').count(),
+    ).toBeGreaterThanOrEqual(1)
+
+    // Drag right drawer wider past 580px -> 648px switches to wide side-by-side split and persists width.
+    const drawerResizer = changesDrawer.getByRole('separator', {
+      name: 'Resize drawer',
+    })
+    const drBox = (await drawerResizer.boundingBox())!
+    await page.mouse.move(drBox.x + drBox.width / 2, drBox.y + 120)
+    await page.mouse.down()
+    await page.mouse.move(drBox.x + drBox.width / 2 - 200, drBox.y + 120)
+    await page.mouse.up()
+    await settleFrames(page)
+    expect(Math.round((await changesDrawer.boundingBox())!.width)).toBe(648)
+    expect(await changesDrawer.getAttribute('data-drawer-wide')).toBe('true')
+    expect(
+      await changesDrawer.locator('[data-layout="wide"]').count(),
+    ).toBeGreaterThanOrEqual(1)
+    expect(
+      await page.evaluate(() => localStorage.getItem('vela.herdr.drawerWidth')),
+    ).toBe('648')
+
+    // Double-click drag handle resets cleanly to 448px, returns to stacked layout, and clears localStorage.
+    await drawerResizer.dblclick()
+    await settleFrames(page)
+    expect(Math.round((await changesDrawer.boundingBox())!.width)).toBe(448)
+    expect(await changesDrawer.getAttribute('data-drawer-wide')).toBe('false')
+    expect(
+      await page.evaluate(() => localStorage.getItem('vela.herdr.drawerWidth')),
+    ).toBeNull()
+
+    // Expand drawer (Maximize2) -> hides <main>, fills 100% of shell (~1040px), wide layout active!
+    await changesDrawer.getByRole('button', { name: 'Expand drawer' }).click()
+    await settleFrames(page)
+    const expandedMetrics = await page.evaluate(() => {
+      const main = document.querySelector<HTMLElement>('main')
+      const aside = document.querySelector<HTMLElement>(
+        'aside[aria-label="Changes drawer"]',
+      )
+      return {
+        mainDisplay: main ? getComputedStyle(main).display : null,
+        drawerWidth: aside
+          ? Math.round(aside.getBoundingClientRect().width)
+          : 0,
+        maximizedAttr: aside?.getAttribute('data-drawer-maximized'),
+        wideAttr: aside?.getAttribute('data-drawer-wide'),
+      }
+    })
+    expect(expandedMetrics.mainDisplay).toBe('none')
+    expect(expandedMetrics.maximizedAttr).toBe('true')
+    expect(expandedMetrics.wideAttr).toBe('true')
+    expect(expandedMetrics.drawerWidth).toBeGreaterThanOrEqual(1000)
+
+    // Restore split view (Minimize2) -> restores <main> and 448px split cleanly.
+    await changesDrawer
+      .getByRole('button', { name: 'Restore split view' })
+      .click()
+    await settleFrames(page)
+    expect(
+      await page.evaluate(
+        () => getComputedStyle(document.querySelector('main')!).display,
+      ),
+    ).not.toBe('none')
+    expect(Math.round((await changesDrawer.boundingBox())!.width)).toBe(448)
+
+    // Switch main stage to Terminal mode via [ Chat | Terminal ] while Changes drawer stays open side-by-side!
+    const viewModeGroup = page.getByRole('radiogroup', { name: 'View mode' })
+    await viewModeGroup.getByText('Terminal', { exact: true }).click()
+    const termStage = page.locator('[data-herdr-terminal-stage="true"]')
+    await termStage.waitFor()
+    await termStage.locator('[data-terminal-status="attached"]').waitFor()
+    await settleFrames(page)
+    expect(await changesDrawer.isVisible()).toBe(true)
+    expect(await page.locator('form.vela-composer-anchor').count()).toBe(0)
+
+    // Unfocused 140-col PTY supports smooth horizontal scroll instead of clipping!
+    const unfocusedScroll = await termStage
       .getByRole('application', { name: 'Terminal' })
       .evaluate((el) => {
         const before = el.scrollLeft
@@ -873,33 +1092,10 @@ export async function verifyMotionAndResize(
     )
     expect(unfocusedScroll.after).toBeGreaterThan(0)
 
-    // Drag right drawer wider past old 480px cap -> 648px and verify persistence.
-    const drawerResizer = termDrawer.getByRole('separator', {
-      name: 'Resize drawer',
-    })
-    const drBox = (await drawerResizer.boundingBox())!
-    await page.mouse.move(drBox.x + drBox.width / 2, drBox.y + 120)
-    await page.mouse.down()
-    await page.mouse.move(drBox.x + drBox.width / 2 - 200, drBox.y + 120)
-    await page.mouse.up()
-    await settleFrames(page)
-    expect(Math.round((await termDrawer.boundingBox())!.width)).toBe(648)
-    expect(
-      await page.evaluate(() => localStorage.getItem('vela.herdr.drawerWidth')),
-    ).toBe('648')
-
-    // Double-click drag handle resets cleanly to 448px and clears localStorage.
-    await drawerResizer.dblclick()
-    await settleFrames(page)
-    expect(Math.round((await termDrawer.boundingBox())!.width)).toBe(448)
-    expect(
-      await page.evaluate(() => localStorage.getItem('vela.herdr.drawerWidth')),
-    ).toBeNull()
-
     // Click terminal to engage -> scrollLeft resets to 0, fits columns, sends RESIZE.
-    await termDrawer.getByRole('application', { name: 'Terminal' }).click()
+    await termStage.getByRole('application', { name: 'Terminal' }).click()
     await settleFrames(page)
-    const engagedCheck = await termDrawer
+    const engagedCheck = await termStage
       .getByRole('application', { name: 'Terminal' })
       .evaluate((el) => ({
         engaged: el.getAttribute('data-terminal-engaged'),
@@ -914,26 +1110,10 @@ export async function verifyMotionAndResize(
     )
     expect(splitResize).not.toBeNull()
 
-    // Expand drawer (Maximize2) -> hides <main>, fills 100% of shell (~1040px), ResizeObserver refits wider!
-    await termDrawer.getByRole('button', { name: 'Expand drawer' }).click()
+    // Closing Changes drawer gives main-stage Terminal full width and refits wider!
+    await changesDrawer.getByRole('button', { name: 'Close drawer' }).click()
+    await changesDrawer.waitFor({ state: 'detached' })
     await settleFrames(page)
-    const expandedMetrics = await page.evaluate(() => {
-      const main = document.querySelector<HTMLElement>('main')
-      const aside = document.querySelector<HTMLElement>(
-        'aside[aria-label="Terminal drawer"]',
-      )
-      return {
-        mainDisplay: main ? getComputedStyle(main).display : null,
-        drawerWidth: aside
-          ? Math.round(aside.getBoundingClientRect().width)
-          : 0,
-        maximizedAttr: aside?.getAttribute('data-drawer-maximized'),
-      }
-    })
-    expect(expandedMetrics.mainDisplay).toBe('none')
-    expect(expandedMetrics.maximizedAttr).toBe('true')
-    expect(expandedMetrics.drawerWidth).toBeGreaterThanOrEqual(1000)
-
     const expandedResize = await page.evaluate(
       () =>
         window.__motionResizeTest?.resizeCalls
@@ -942,20 +1122,11 @@ export async function verifyMotionAndResize(
     )
     expect(expandedResize!.cols).toBeGreaterThan(splitResize!.cols)
 
-    // Restore split view (Minimize2) -> restores <main> and 448px split cleanly.
-    await termDrawer.getByRole('button', { name: 'Restore split view' }).click()
-    await settleFrames(page)
-    expect(
-      await page.evaluate(
-        () => getComputedStyle(document.querySelector('main')!).display,
-      ),
-    ).not.toBe('none')
-    expect(Math.round((await termDrawer.boundingBox())!.width)).toBe(448)
+    // Switch back to Chat mode via [ Chat | Terminal ] segmented control.
+    await viewModeGroup.getByText('Chat', { exact: true }).click()
+    await termStage.waitFor({ state: 'detached' })
 
-    await termDrawer.getByRole('button', { name: 'Close drawer' }).click()
-    await termDrawer.waitFor({ state: 'detached' })
-
-    // --- 6A Addendum (#282): ⌘J Space Terminals Drawer + Sub-Tabs + `+` New Shell + `×` Close ---
+    // --- 6A Addendum (#282 + 2A): ⌘J Main-Stage Space Terminals + Sub-Tabs + `+` New Shell + `×` Close ---
     const attachesBeforeCmdJ = await page.evaluate(
       () => window.__motionResizeTest?.attachCalls.length ?? 0,
     )
@@ -964,11 +1135,11 @@ export async function verifyMotionAndResize(
     })
     await composer.focus()
     await page.keyboard.press(`${mod}+j`)
-    await termDrawer.waitFor()
+    await termStage.waitFor()
     await settleFrames(page)
 
     // Smart initial tab on ⌘J picks first space terminal (`t31` = `nr dev`) on Frame 0 with zero wasted t1 attach!
-    const tablist = termDrawer.getByRole('tablist', {
+    const tablist = termStage.getByRole('tablist', {
       name: 'Workspace terminals',
     })
     await tablist.waitFor()
@@ -984,7 +1155,7 @@ export async function verifyMotionAndResize(
       await tablist.locator('[data-drawer-terminal-tab="t30"]').textContent(),
     ).toContain('zsh')
     expect(
-      await termDrawer.getByText('Connected', { exact: true }).count(),
+      await termStage.getByText('Connected', { exact: true }).count(),
     ).toBe(1)
     const attachesAfterCmdJ = await page.evaluate(
       (start) =>
@@ -998,14 +1169,17 @@ export async function verifyMotionAndResize(
 
     // Switch tab to `zsh` (`t30`) attaches TerminalPane to `t30`.
     await tablist.locator('[data-drawer-terminal-tab="t30"]').click()
-    await termDrawer
+    await termStage
       .locator('[data-terminal-address="t30"][data-terminal-status="attached"]')
       .waitFor()
 
-    // Narrow 800x600 craft check: (1) model/effort/mode toolbar wraps cleanly with readable
-    // Default mode label (no orphan 0px chevron!), and (2) spawning a 4th+ tab in the narrow
-    // 280px drawer auto-scrolls the newly active tab pill inside the tablist bounding box!
+    // Narrow 800x600 craft check with right inspector drawer open:
+    // (1) in Chat mode, model/effort/mode toolbar wraps cleanly with readable Default mode label,
+    // (2) in Terminal mode, spawning a 4th+ tab in narrow 300px main stage auto-scrolls the active tab pill inside tablist!
     await page.setViewportSize({ width: 800, height: 600 })
+    await page.locator('[data-inspector-trigger="change"]').click()
+    await changesDrawer.waitFor()
+    await viewModeGroup.locator('label', { hasText: 'Chat' }).click()
     await settleFrames(page)
 
     const narrowToolbarCheck = await page.evaluate(() => {
@@ -1035,9 +1209,14 @@ export async function verifyMotionAndResize(
     expect(narrowToolbarCheck.modeText).toBe('Default')
     expect(narrowToolbarCheck.modeLabelWidth).toBeGreaterThanOrEqual(30)
 
+    // Switch back to Terminal mode at narrow 800x600 with Changes drawer still open!
+    await viewModeGroup.locator('label', { hasText: 'Terminal' }).click()
+    await termStage.waitFor()
+    await settleFrames(page)
+
     // `+` New terminal in workspace sits OUTSIDE role="tablist" (always reachable), guards
     // rapid double-click, and auto-scrolls the newly active tab into view when narrow!
-    const newTermBtn = termDrawer.getByRole('button', {
+    const newTermBtn = termStage.getByRole('button', {
       name: 'New terminal in workspace',
     })
     expect(
@@ -1049,7 +1228,7 @@ export async function verifyMotionAndResize(
       ;(btn as HTMLButtonElement).click()
       ;(btn as HTMLButtonElement).click()
     })
-    await termDrawer
+    await termStage
       .locator('[data-terminal-address="t41"][data-terminal-status="attached"]')
       .waitFor()
     await settleFrames(page)
@@ -1078,7 +1257,54 @@ export async function verifyMotionAndResize(
     expect(narrowActiveTabRect.scrollLeft).toBeGreaterThan(0)
     expect(narrowActiveTabRect.inView).toBe(true)
 
+    await changesDrawer.getByRole('button', { name: 'Close drawer' }).click()
+    await changesDrawer.waitFor({ state: 'detached' })
     await page.setViewportSize({ width: 1280, height: 800 })
+    await settleFrames(page)
+
+    expect(
+      await page.evaluate(() => window.__motionResizeTest?.runCalls ?? []),
+    ).toEqual([
+      {
+        cwd: '/fixture/vela',
+        spaceId: 'sp-vela',
+        argv: ['zsh'],
+        keep: true,
+      },
+    ])
+
+    // Unavailable / disabled connection states show accurate labels and disable `+`.
+    await page.evaluate(() =>
+      window.__motionResizeTest?.emitConnectionState('unavailable'),
+    )
+    await termStage.getByText('Unavailable', { exact: true }).waitFor()
+    expect(await newTermBtn.isDisabled()).toBe(true)
+    await page.evaluate(() =>
+      window.__motionResizeTest?.emitConnectionState('disabled'),
+    )
+    await termStage.getByText('Disabled', { exact: true }).waitFor()
+    expect(await newTermBtn.isDisabled()).toBe(true)
+    await page.evaluate(() =>
+      window.__motionResizeTest?.emitConnectionState('connected'),
+    )
+    await termStage.getByText('Connected', { exact: true }).waitFor()
+    expect(await newTermBtn.isDisabled()).toBe(false)
+
+    // Click `×` on `nr dev` opens ConfirmDialog and confirming calls `herdr.kill('t31')`.
+    await termStage
+      .getByRole('button', { name: 'Close nr dev', exact: true })
+      .click({ force: true })
+    const confirmDlg = page.getByRole('dialog', { name: 'Close terminal' })
+    await confirmDlg.waitFor()
+    await confirmDlg.getByRole('button', { name: 'Close terminal' }).click()
+    await confirmDlg.waitFor({ state: 'hidden' })
+    expect(
+      await page.evaluate(() => window.__motionResizeTest?.killCalls ?? []),
+    ).toEqual(['t31'])
+
+    // Pressing ⌘J again returns to Chat mode cleanly (even while focused in terminal)!
+    await page.keyboard.press(`${mod}+j`)
+    await termStage.waitFor({ state: 'detached' })
     await settleFrames(page)
 
     const wideToolbarSingleLine = await page.evaluate(() => {
@@ -1096,50 +1322,6 @@ export async function verifyMotionAndResize(
     })
     expect(wideToolbarSingleLine.hasBoth).toBe(true)
     expect(wideToolbarSingleLine.rowDelta).toBeLessThanOrEqual(2)
-
-    expect(
-      await page.evaluate(() => window.__motionResizeTest?.runCalls ?? []),
-    ).toEqual([
-      {
-        cwd: '/fixture/vela',
-        spaceId: 'sp-vela',
-        argv: ['zsh'],
-        keep: true,
-      },
-    ])
-
-    // Unavailable / disabled connection states show accurate labels and disable `+`.
-    await page.evaluate(() =>
-      window.__motionResizeTest?.emitConnectionState('unavailable'),
-    )
-    await termDrawer.getByText('Unavailable', { exact: true }).waitFor()
-    expect(await newTermBtn.isDisabled()).toBe(true)
-    await page.evaluate(() =>
-      window.__motionResizeTest?.emitConnectionState('disabled'),
-    )
-    await termDrawer.getByText('Disabled', { exact: true }).waitFor()
-    expect(await newTermBtn.isDisabled()).toBe(true)
-    await page.evaluate(() =>
-      window.__motionResizeTest?.emitConnectionState('connected'),
-    )
-    await termDrawer.getByText('Connected', { exact: true }).waitFor()
-    expect(await newTermBtn.isDisabled()).toBe(false)
-
-    // Click `×` on `nr dev` opens ConfirmDialog and confirming calls `herdr.kill('t31')`.
-    await termDrawer
-      .getByRole('button', { name: 'Close nr dev', exact: true })
-      .click({ force: true })
-    const confirmDlg = page.getByRole('dialog', { name: 'Close terminal' })
-    await confirmDlg.waitFor()
-    await confirmDlg.getByRole('button', { name: 'Close terminal' }).click()
-    await confirmDlg.waitFor({ state: 'hidden' })
-    expect(
-      await page.evaluate(() => window.__motionResizeTest?.killCalls ?? []),
-    ).toEqual(['t31'])
-
-    // Pressing ⌘J again closes the Terminal drawer cleanly (even while focused in terminal)!
-    await page.keyboard.press(`${mod}+j`)
-    await termDrawer.waitFor({ state: 'detached' })
   } finally {
     await script.dispose()
     await page.setViewportSize({ width: 1280, height: 800 })
