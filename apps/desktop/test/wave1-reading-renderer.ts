@@ -339,6 +339,46 @@ export async function verifyWave1Reading(
             },
           }
         },
+        workspaceInspector: {
+          gitStatus: async () => {
+            if (holdDiff)
+              await new Promise<void>((resolve) => {
+                pendingDiffs.push(resolve)
+              })
+            return {
+              isRepo: true,
+              branch: 'main',
+              ahead: 0,
+              behind: 0,
+              files: [
+                {
+                  path: 'src/index.ts',
+                  status: 'M' as const,
+                  staged: false,
+                  additions: 36,
+                  deletions: 2,
+                  binary: false,
+                },
+                {
+                  path: 'src/helper.ts',
+                  status: '?' as const,
+                  staged: false,
+                  additions: 12,
+                  deletions: 0,
+                  binary: false,
+                },
+              ],
+              totalAdditions: 48,
+              totalDeletions: 2,
+            }
+          },
+          gitDiff: async (_target, options) => ({
+            path: options.path,
+            text: useUpdatedDiff ? updatedPatch : initialPatch,
+            binary: false,
+            truncated: false,
+          }),
+        } as DesktopBridge['workspaceInspector'],
         branchInfo: async () => structuredClone(branchInfo),
         branchAction: async (_id, action) => {
           if (action.kind === 'label') {
@@ -807,9 +847,9 @@ export async function verifyWave1Reading(
       expect(narrowBox.x + narrowBox.width).toBeLessThanOrEqual(801)
       await page.setViewportSize({ width: 1280, height: 800 })
 
-      // 10. ChangesView: full-height diff & no flicker on updatedAt refresh.
+      // 10. ChangePanel: full-height diff & no flicker on updatedAt refresh.
       await inspector.getByRole('tab', { name: 'Changes', exact: true }).click()
-      const patch = inspector.getByLabel('File diff').locator('pre')
+      const patch = inspector.getByLabel('File diff').locator('table')
       await patch.getByText('initial-01-inspector-diff-line').waitFor()
       const patchBox = (await patch.boundingBox())!
       expect(patchBox.height).toBeGreaterThanOrEqual(360)

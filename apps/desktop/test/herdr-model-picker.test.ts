@@ -1043,10 +1043,14 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
       .getByRole('button', { name: 'Switch in Terminal', exact: true })
       .click()
     await modelDialog.waitFor({ state: 'hidden' })
-    await page.getByRole('complementary', { name: 'Terminal drawer' }).waitFor()
+    await page.locator('[data-herdr-terminal-stage="true"]').waitFor()
     await page
-      .getByRole('button', { name: 'Close drawer', exact: true })
+      .getByRole('radiogroup', { name: 'View mode' })
+      .getByText('Chat', { exact: true })
       .click()
+    await page.locator('[data-herdr-terminal-stage="true"]').waitFor({
+      state: 'detached',
+    })
 
     // 5. In-flight lock + 1s delayed spinner + stale response discard on terminal switch.
     await agents.getByRole('button', { name: /Claude Agent/ }).click()
@@ -1235,13 +1239,14 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
     await inlineAlert
       .getByRole('button', { name: 'Switch in Terminal', exact: true })
       .click()
-    await page.getByRole('complementary', { name: 'Terminal drawer' }).waitFor()
+    await page.locator('[data-herdr-terminal-stage="true"]').waitFor()
     await page
-      .getByRole('button', { name: 'Close drawer', exact: true })
+      .getByRole('radiogroup', { name: 'View mode' })
+      .getByText('Chat', { exact: true })
       .click()
-    await inlineAlert
-      .getByRole('button', { name: 'Dismiss model error', exact: true })
-      .click()
+    await page
+      .locator('[data-herdr-terminal-stage="true"]')
+      .waitFor({ state: 'detached' })
     expect(await page.locator('[data-herdr-model-error]').count()).toBe(0)
 
     // Confirmed label retention: if applyModelChange succeeds before backend current.model settles (null), label holds cleanly.

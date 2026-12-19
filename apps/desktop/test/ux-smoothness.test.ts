@@ -535,7 +535,9 @@ test('smooth local/remote/project switching, #983 dialog exit safety, and polish
                   document.querySelector('[data-herdr-empty-stage="true"]'),
                 ),
                 hasTerm: Boolean(
-                  document.querySelector('header button[title="Terminal"]'),
+                  document.querySelector(
+                    'header [role="radiogroup"][aria-label="View mode"] input[value="terminal"]',
+                  ),
                 ),
                 hasLoading: Boolean(
                   document.body.textContent?.includes('Loading transcript…'),
@@ -622,7 +624,8 @@ test('smooth local/remote/project switching, #983 dialog exit safety, and polish
     await page
       .getByRole('button', { name: /Unbound session candidate/ })
       .click()
-    await page.locator('header button[title="Open in Herdr"]').click()
+    await page.locator('header button[aria-label="More actions"]').click()
+    await page.getByRole('menuitem', { name: 'Open in Herdr' }).click()
     await sidebar.locator('button[title*="(t-local)"]').click()
     await page.getByText('t-local message #13', { exact: true }).waitFor()
     await page.evaluate(() => {

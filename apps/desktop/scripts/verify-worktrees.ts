@@ -357,12 +357,12 @@ export async function verifyWorktreeJourney(
     await button('Close dialog').click()
     await dialog.waitFor({ state: 'hidden' })
     const inspector = page.getByRole('complementary', { name: 'Inspector' })
-    const patch = inspector.getByLabel('File diff').locator('pre')
+    const patch = inspector.getByLabel('File diff')
     await writeFile(join(repo, 'standalone.txt'), 'standalone review\n')
     await button('Toggle Inspector').click()
     await inspector.getByRole('tab', { name: 'Changes', exact: true }).click()
     await inspector
-      .getByRole('button', { name: /standalone.txt.*\+1.*−0/ })
+      .getByRole('button', { name: /standalone\.txt.*\+1/ })
       .click()
     await patch.getByText('+standalone review', { exact: false }).waitFor()
     assert.equal(await inspector.getByLabel('Diff scope').count(), 0)
@@ -401,13 +401,17 @@ export async function verifyWorktreeJourney(
     await panel.getByRole('button', { name: /^Show changes for/ }).click()
     await panel.waitFor({ state: 'hidden' })
     await patch.getByText('+workspace checkout', { exact: false }).waitFor()
+    const diffScope = inspector.getByRole('radiogroup', { name: 'Diff scope' })
     assert.equal(
-      await inspector
-        .getByRole('radiogroup', { name: 'Diff scope' })
-        .getByRole('radio', { name: 'Branch' })
-        .isChecked(),
+      await diffScope.getByRole('radio', { name: 'Working' }).isChecked(),
       true,
     )
+    await diffScope.getByText('Branch', { exact: true }).click()
+    assert.equal(
+      await diffScope.getByRole('radio', { name: 'Branch' }).isChecked(),
+      true,
+    )
+    await patch.getByText('+workspace checkout', { exact: false }).waitFor()
     await button('Close inspector').click()
     assert(tree.sessionId)
     await rt.sessions.rename(tree.sessionId, 'Branching source')
@@ -544,11 +548,11 @@ export async function verifyWorktreeJourney(
       .getByLabel('Session messages')
       .getByText(threadMessage, { exact: true })
       .waitFor()
-    await inspector.getByRole('button', { name: /review.txt.*\+1.*−0/ }).click()
+    await inspector.getByRole('button', { name: /review\.txt.*\+1/ }).click()
     await patch.getByText('+draft', { exact: false }).waitFor()
     assert.equal(
       await patch
-        .locator('code')
+        .locator('table')
         .evaluate((el) => getComputedStyle(el).userSelect),
       'text',
     )

@@ -2,7 +2,12 @@ import { createContext, useState } from 'react'
 import type { Session } from '../../shared/bridge.ts'
 import type { Panel } from '../panel.ts'
 
-type InspectorTab = 'Overview' | 'Changes' | 'Branch Tree'
+export type InspectorTab =
+  | 'Overview'
+  | 'Changes'
+  | 'Commits'
+  | 'Files'
+  | 'Branch Tree'
 export const InspectorNavigation = createContext<
   | {
       tab: InspectorTab

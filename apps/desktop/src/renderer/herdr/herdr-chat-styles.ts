@@ -4,21 +4,22 @@ export const chatStyles = {
   shell: 'flex flex-1 min-w-0 min-h-0 bg-canvas text-ink',
   main: 'relative flex flex-1 flex-col min-w-0 min-h-0 @container',
   topbar:
-    'flex flex-none items-center justify-between gap-2 @[420px]:gap-3 h-[var(--vela-header-height)] px-3 @[420px]:px-5 app-drag data-[sidebar-collapsed=true]:data-[mac=true]:pl-[84px]',
+    'flex flex-none items-center justify-between gap-1.5 @[420px]:gap-3 h-[var(--vela-header-height)] px-2.5 @[420px]:px-5 app-drag data-[sidebar-collapsed=true]:data-[mac=true]:pl-[84px]',
   sidebarToggle:
     'grid flex-none place-items-center size-[28px] p-0 border-0 rounded-[var(--vela-radius-pill)] bg-transparent text-muted hover:bg-fill-quiet hover:text-ink active:bg-sidebar-selected app-no-drag',
-  topbarLeft: 'flex items-center gap-2 min-w-0 app-no-drag',
-  topbarRight: 'flex items-center gap-1 @[420px]:gap-1.5 flex-none app-no-drag',
+  topbarLeft: 'flex items-center gap-1.5 @[420px]:gap-2 min-w-0 app-no-drag',
+  topbarRight:
+    'flex items-center gap-0.5 @[420px]:gap-1.5 flex-none app-no-drag',
   titleGroup: 'flex flex-col min-w-0',
   titleRow: 'group/title flex items-center gap-1.5 min-w-0',
   title:
     'm-0 text-ink text-[length:var(--vela-text-md)] font-bold tracking-[-0.015em] truncate cursor-default select-none',
   renameBtn:
-    'grid flex-none place-items-center size-[22px] p-0 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-subtle opacity-0 group-hover/title:opacity-100 focus-visible:opacity-100 hover:bg-menu-hover hover:text-ink [transition:opacity_120ms_var(--vela-ease-standard),background-color_120ms_var(--vela-ease-standard)]',
+    'hidden @[420px]:grid flex-none place-items-center size-[22px] p-0 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-subtle opacity-0 group-hover/title:opacity-100 focus-visible:opacity-100 hover:bg-menu-hover hover:text-ink [transition:opacity_120ms_var(--vela-ease-standard),background-color_120ms_var(--vela-ease-standard)]',
   subtitle:
     'm-0 text-muted font-mono text-[11px] leading-[1.3] truncate max-w-[360px]',
   machinePill:
-    'inline-flex items-center gap-1 flex-none h-[22px] px-2 rounded-[var(--vela-radius-pill)] bg-fill-quiet text-muted font-mono text-[11px] font-medium',
+    'hidden @[380px]:inline-flex items-center gap-1 flex-none h-[22px] px-2 rounded-[var(--vela-radius-pill)] bg-fill-quiet text-muted font-mono text-[11px] font-medium',
   bgTasksWrap: 'relative flex-none',
   bgTasksBtn:
     'inline-flex items-center gap-1.5 h-[22px] px-2 border border-hairline rounded-[var(--vela-radius-pill)] bg-paper text-muted text-[11px] font-medium hover:bg-menu-hover hover:text-ink',
@@ -32,13 +33,27 @@ export const chatStyles = {
     'flex items-center justify-between gap-2 text-xs text-ink font-medium',
   bgTaskState: 'font-mono text-[10.5px] text-muted flex-none',
   bgTaskMsg: 'text-[11px] text-muted truncate',
-  toggleBtn:
-    'inline-flex items-center gap-1.5 h-[28px] px-2 @[420px]:px-2.5 border border-transparent rounded-[var(--vela-radius-md)] bg-transparent text-muted text-[length:var(--vela-text-xs)] font-medium hover:bg-menu-hover hover:text-ink data-[active=true]:bg-nav-selected data-[active=true]:text-on-nav-selected',
-  toggleLabel: 'sr-only @[680px]:not-sr-only',
+  modeSwitch:
+    '[&>label]:h-[22px] @[420px]:[&>label]:h-[24px] [&>label]:px-1.5 @[460px]:[&>label]:px-2.5 [&>label]:gap-1 @[460px]:[&>label]:gap-1.5 [&>label>span:last-child]:sr-only @[460px]:[&>label>span:last-child]:not-sr-only',
+  topbarDivider: 'h-3.5 w-px flex-none bg-hairline mx-0.5',
+  inspectorBtn:
+    'inline-flex flex-none items-center justify-center gap-1 min-w-[24px] @[420px]:min-w-[28px] h-[24px] @[420px]:h-[28px] px-1 @[420px]:px-1.5 border border-transparent rounded-[var(--vela-radius-md)] bg-transparent text-muted text-[length:var(--vela-text-xs)] font-medium hover:bg-menu-hover hover:text-ink data-[active=true]:bg-nav-selected data-[active=true]:text-on-nav-selected [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)]',
+  dirtyBadge: 'font-mono text-[10.5px] font-semibold leading-none tabular-nums',
+  moreWrap: 'relative flex-none',
+  moreMenu:
+    'absolute right-0 top-[calc(100%+6px)] z-30 min-w-[216px] p-1 rounded-inner border border-paper-edge bg-paper shadow-popover',
+  moreMenuItem:
+    'flex w-full items-center justify-between gap-3 px-2.5 py-1.5 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-left text-[length:var(--vela-text-xs)] font-medium text-ink cursor-default hover:bg-menu-hover focus-visible:bg-menu-hover focus-visible:outline-none',
+  moreMenuItemLeft: 'inline-flex items-center gap-2 min-w-0',
+  moreMenuHint: 'flex-none font-mono text-[10.5px] text-subtle',
   paneSwitcher:
     'inline-flex items-center gap-[2px] flex-none m-0 min-w-0 h-[26px] p-[2px] rounded-[var(--vela-radius-md)] border border-hairline bg-fill-quiet',
   paneBtn:
     'inline-flex items-center justify-center min-w-[20px] @[420px]:min-w-[22px] h-[20px] px-1 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-muted font-mono text-[11px] font-medium tabular-nums leading-none cursor-default hover:text-ink hover:bg-menu-hover data-[active=true]:bg-paper data-[active=true]:text-ink data-[active=true]:font-semibold data-[active=true]:shadow-tab [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)]',
+  terminalStage: 'flex flex-1 flex-col min-h-0 min-w-0',
+  terminalNoticeSlot:
+    'flex-none px-4 py-1.5 border-b border-b-hairline bg-canvas',
+  terminalStagePane: 'flex flex-1 min-h-0 p-2.5',
   bannerSlot:
     'flex-none w-full px-[max(24px,calc((100%-var(--vela-chat-max))/2))] pb-2',
   stageWrap: 'flex flex-1 flex-col min-h-0 min-w-0',
@@ -68,13 +83,15 @@ export const chatStyles = {
   drawerDragging: 'vela-panel-resizer-dragging',
   drawerHead:
     'flex flex-none items-center justify-between gap-2 h-[var(--vela-header-height)] px-3.5 border-b border-b-hairline data-[maximized=true]:app-drag data-[maximized=true]:data-[sidebar-collapsed=true]:data-[mac=true]:pl-[84px]',
+  drawerHeadLeft: 'flex min-w-0 flex-1 items-baseline gap-2',
   drawerTitle:
-    'm-0 text-ink text-[length:var(--vela-text-sm)] font-semibold tracking-[-0.015em]',
+    'm-0 flex-none text-ink text-[length:var(--vela-text-sm)] font-semibold tracking-[-0.015em]',
+  drawerMeta:
+    'min-w-0 truncate font-mono text-[11px] font-normal text-subtle tabular-nums',
   drawerActions: 'flex flex-none items-center gap-1 app-no-drag',
   drawerClose:
     'grid flex-none place-items-center size-[var(--vela-control-xs)] p-0 border-0 rounded-control bg-transparent text-muted hover:bg-menu-hover hover:text-ink',
   drawerBody: 'flex flex-1 flex-col min-h-0 overflow-hidden',
-  drawerChangesBody: 'flex-1 min-h-0 overflow-y-auto p-3.5',
 } as const
 
 export const terminalStyles = {

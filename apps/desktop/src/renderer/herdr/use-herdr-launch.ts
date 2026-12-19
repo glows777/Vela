@@ -10,7 +10,7 @@ import type { HerdrRunInput, HerdrTerminal } from '../../shared/herdr.ts'
 import { errorMessage } from '../errors.ts'
 import { sameView, type View } from '../frame/view-history.ts'
 import { getHerdrBridge } from './herdr-store.ts'
-import type { HerdrDrawerTab } from './view-helpers.ts'
+import type { HerdrDrawerTab, HerdrViewMode } from './view-helpers.ts'
 
 export const PENDING_LAUNCH_PREFIX = '__launching__:'
 
@@ -40,6 +40,7 @@ export type ActiveHerdrStartup = {
 
 export type AgentLaunchHint = {
   address: string
+  initialViewMode?: HerdrViewMode
   initialDrawer?: HerdrDrawerTab | null
   initialNotice?: string | null
   initialPendingMessage?: string | null
@@ -158,7 +159,7 @@ export function useHerdrLaunch({
               : ''
             setLaunchHint({
               address: created.address,
-              initialDrawer: 'terminal',
+              initialViewMode: 'terminal',
               initialNotice: `First message was not delivered${reason}. Check Terminal for a startup or trust prompt, then send again.`,
             })
             setStartup(null)

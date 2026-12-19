@@ -726,6 +726,11 @@ test('Herdr client gaps E2E: remote machines, mute/notifications, sidebar sort +
     expect(await page.locator('form.vela-composer-anchor').count()).toBe(0)
     expect(
       await page
+        .locator('main header [role="radiogroup"][aria-label="View mode"]')
+        .count(),
+    ).toBe(0)
+    expect(
+      await page
         .locator('main header')
         .getByRole('button', { name: /Terminal/ })
         .count(),

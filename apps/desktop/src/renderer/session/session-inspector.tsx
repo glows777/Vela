@@ -1,4 +1,4 @@
-import { X } from 'lucide-react'
+import { Maximize2, Minimize2, X } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
 import {
   type KeyboardEvent as ReactKeyboardEvent,
@@ -15,21 +15,35 @@ import type {
   Session,
   SessionInspectionSummary,
 } from '../../shared/bridge.ts'
+import type {
+  WorkspaceFileStatusCode,
+  WorkspaceGitStatus,
+} from '../../shared/workspace-inspector.ts'
+import type { SessionDiffOptions } from '../../shared/worktree.ts'
+import { appendSessionFileMention } from '../components/composer-drafts.ts'
 import { TodoCard } from '../components/todo-card.tsx'
 import { extractLatestSessionTodos } from '../components/todo-model.ts'
 import { shortHomePath, visibleMessages } from '../format.ts'
+import { ChangePanel } from '../inspector/change-panel.tsx'
+import { CommitPanel } from '../inspector/commit-panel.tsx'
+import { FilesPanel } from '../inspector/files-panel.tsx'
 import { compactDesktopSession, inspectDesktopSession } from '../owner-api.ts'
 import type { Snapshot } from '../store.ts'
 import { errorMessage, shallowEqual, useStoreSelector } from '../store.ts'
 import { Button } from '../ui/button.tsx'
+import { cn } from '../ui/cn.ts'
 import { velaMotion } from '../ui/motion.ts'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs.tsx'
+import { vela } from '../vela.ts'
 import { BranchTree } from './branch-tree.tsx'
 import { ChangesView } from './changes-view.tsx'
-import { styles as changesStyles } from './changes-view-styles.ts'
-import { InspectorNavigation } from './inspector-navigation.ts'
+import {
+  InspectorNavigation,
+  type InspectorTab,
+} from './inspector-navigation.ts'
 import {
   INSPECTOR_MIN_WIDTH,
+  INSPECTOR_WIDE_BREAKPOINT,
   loadSavedInspectorWidth,
   maxInspectorWidth,
   RAIL_OVERLAY_BREAKPOINT,
@@ -45,6 +59,32 @@ function formatTokenShort(value: number): string {
   return String(value)
 }
 
+function parseInspectorTab(value: string): InspectorTab {
+  switch (value) {
+    case 'Changes':
+    case 'Commits':
+    case 'Files':
+      return value
+    case 'tree':
+    case 'Branch Tree':
+      return 'Branch Tree'
+    default:
+      return 'Overview'
+  }
+}
+
+function buildGitStatusMap(
+  status: WorkspaceGitStatus,
+): ReadonlyMap<string, WorkspaceFileStatusCode> {
+  const map = new Map<string, WorkspaceFileStatusCode>()
+  for (const file of status.files) {
+    if (!map.has(file.path) || !file.staged) {
+      map.set(file.path, file.status)
+    }
+  }
+  return map
+}
+
 /** On-demand session inspector (`⌘I`) displaying real context usage, compaction, todo tasks, and boundary. */
 export function SessionInspector({
   snapshot,
@@ -56,6 +96,7 @@ export function SessionInspector({
   onClose,
   onOpenProjectSettings,
   onBackToMain,
+  onMentionFile,
 }: {
   snapshot: Snapshot
   session: Session
@@ -66,15 +107,34 @@ export function SessionInspector({
   onClose: () => void
   onOpenProjectSettings?: (projectId: string) => void
   onBackToMain?: () => void
+  onMentionFile?: (relPath: string) => void
 }) {
   const navigation = useContext(InspectorNavigation)
-  const tab = navigation?.tab ?? 'Overview'
+  const [localTab, setLocalTab] = useState<InspectorTab>('Overview')
+  const tab = navigation?.tab ?? localTab
+  const selectTab = useCallback(
+    (next: InspectorTab) => {
+      if (navigation) navigation.select(next)
+      else setLocalTab(next)
+    },
+    [navigation],
+  )
   const reduced = useReducedMotion() ?? false
   const [info, setInfo] = useState<SessionInspectionSummary | undefined>()
   const [loading, setLoading] = useState(true)
   const [compacting, setCompacting] = useState(false)
   const [compactNote, setCompactNote] = useState('')
   const [error, setError] = useState('')
+  const [maximized, setMaximized] = useState(false)
+  const [gitStatusMap, setGitStatusMap] = useState<
+    ReadonlyMap<string, WorkspaceFileStatusCode>
+  >(() => new Map())
+  const [selectedChangePath, setSelectedChangePath] = useState<
+    string | undefined
+  >()
+  const [selectedFilePath, setSelectedFilePath] = useState<string | undefined>()
+  const [committedSha, setCommittedSha] = useState<string | undefined>()
+  const [commitNonce, setCommitNonce] = useState(0)
   const reqSeqRef = useRef(0)
   const activeSessionRef = useRef(session.sessionId)
   const lastResetIdRef = useRef<string | undefined>(undefined)
@@ -101,12 +161,21 @@ export function SessionInspector({
     }
   }, [])
 
+  useEffect(() => {
+    if (maximized) {
+      dragCleanupRef.current?.()
+      setDragging(false)
+    }
+  }, [maximized])
+
   const isOverlay = viewportWidth <= RAIL_OVERLAY_BREAKPOINT
   const resolvedWidth = resolveInspectorWidth(savedWidth, viewportWidth)
   const upperWidth = maxInspectorWidth(viewportWidth)
+  const isWide =
+    maximized || (!isOverlay && resolvedWidth >= INSPECTOR_WIDE_BREAKPOINT)
 
   const beginDrag = (event: ReactPointerEvent<HTMLHRElement>) => {
-    if (isOverlay || event.button !== 0) return
+    if (isOverlay || maximized || event.button !== 0) return
     event.preventDefault()
     dragCleanupRef.current?.()
     const startX = event.clientX
@@ -147,7 +216,7 @@ export function SessionInspector({
   }
 
   const handleResizerKeyDown = (event: ReactKeyboardEvent<HTMLHRElement>) => {
-    if (isOverlay) return
+    if (isOverlay || maximized) return
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       event.preventDefault()
       const delta = event.key === 'ArrowLeft' ? 24 : -24
@@ -190,6 +259,10 @@ export function SessionInspector({
       lastResetIdRef.current = session.sessionId
       setInfo(undefined)
       setCompactNote('')
+      setSelectedChangePath(undefined)
+      setSelectedFilePath(undefined)
+      setCommittedSha(undefined)
+      setGitStatusMap(new Map())
     }
     if (refreshSignal && tab === 'Overview' && session.channel === 'local') {
       void refresh()
@@ -252,6 +325,74 @@ export function SessionInspector({
       : undefined) ??
     'local'
   const envLabel = envName === 'local' ? 'Local' : `Docker · ${envName}`
+  const isLocalWorkspace = session.channel === 'local' && envName === 'local'
+  const workspaceTarget = useMemo(
+    () => ({ kind: 'session' as const, sessionId: session.sessionId }),
+    [session.sessionId],
+  )
+  const commitRevision = `${refreshSignal}:${commitNonce}`
+
+  const loadBranchDiff = useCallback(
+    (opts: SessionDiffOptions) => vela.sessionDiff(session.sessionId, opts),
+    [session.sessionId],
+  )
+
+  const handleStatusChange = useCallback((status: WorkspaceGitStatus) => {
+    setGitStatusMap(buildGitStatusMap(status))
+  }, [])
+
+  const handleOpenFile = useCallback(
+    (relPath: string) => {
+      setSelectedFilePath(relPath)
+      selectTab('Files')
+    },
+    [selectTab],
+  )
+
+  const handleViewDiff = useCallback(
+    (relPath: string) => {
+      setSelectedChangePath(relPath)
+      selectTab('Changes')
+    },
+    [selectTab],
+  )
+
+  const handleCommitted = useCallback(
+    (sha: string) => {
+      setCommittedSha(sha)
+      setCommitNonce((n) => n + 1)
+      selectTab('Commits')
+    },
+    [selectTab],
+  )
+
+  const handleMentionFile = useCallback(
+    (relPath: string) => {
+      if (onMentionFile) onMentionFile(relPath)
+      else appendSessionFileMention(session.sessionId, relPath)
+      setMaximized(false)
+    },
+    [onMentionFile, session.sessionId],
+  )
+
+  useEffect(() => {
+    void refreshSignal
+    if (!isLocalWorkspace || tab !== 'Files') return
+    if (!vela?.workspaceInspector?.gitStatus) return
+    let active = true
+    void vela.workspaceInspector.gitStatus(workspaceTarget).then(
+      (status) => {
+        if (active) setGitStatusMap(buildGitStatusMap(status))
+      },
+      () => {
+        // FilesPanel surfaces workspace errors via listDir; omit dirty badges if status fails.
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [isLocalWorkspace, tab, workspaceTarget, refreshSignal])
+
   const pct = info
     ? Math.min(100, Math.max(0, Math.round(info.usage.percent)))
     : 0
@@ -263,19 +404,12 @@ export function SessionInspector({
     <Tabs
       asChild
       value={tab === 'Branch Tree' ? (treeBranches ? 'tree' : 'Overview') : tab}
-      onValueChange={(value) =>
-        navigation?.select(
-          value === 'tree'
-            ? 'Branch Tree'
-            : value === 'Changes'
-              ? 'Changes'
-              : 'Overview',
-        )
-      }
+      onValueChange={(value) => selectTab(parseInspectorTab(value))}
     >
       <motion.aside
-        className={styles.inspector}
-        style={isOverlay ? undefined : { width: resolvedWidth }}
+        className={cn(styles.inspector, maximized && styles.inspectorMaximized)}
+        style={maximized || isOverlay ? undefined : { width: resolvedWidth }}
+        data-inspector-maximized={maximized ? 'true' : undefined}
         aria-label="Inspector"
         initial={reduced ? { opacity: 0 } : { opacity: 0, x: 20 }}
         animate={{ opacity: 1, x: 0, pointerEvents: 'unset' }}
@@ -305,7 +439,7 @@ export function SessionInspector({
               }
         }
       >
-        {!isOverlay ? (
+        {!isOverlay && !maximized ? (
           <hr
             tabIndex={0}
             aria-orientation="vertical"
@@ -325,14 +459,32 @@ export function SessionInspector({
 
         <header className={styles.head}>
           <h2 className={styles.title}>Inspector</h2>
-          <button
-            type="button"
-            className={styles.closeBtn}
-            aria-label="Close inspector"
-            onClick={onClose}
-          >
-            <X size={15} aria-hidden="true" />
-          </button>
+          <div className={styles.headActions}>
+            <button
+              type="button"
+              className={styles.closeBtn}
+              aria-label={maximized ? 'Restore inspector' : 'Expand inspector'}
+              aria-pressed={maximized}
+              title={maximized ? 'Restore split' : 'Expand'}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => setMaximized((prev) => !prev)}
+            >
+              {maximized ? (
+                <Minimize2 size={13.5} aria-hidden="true" />
+              ) : (
+                <Maximize2 size={13.5} aria-hidden="true" />
+              )}
+            </button>
+            <button
+              type="button"
+              className={styles.closeBtn}
+              aria-label="Close inspector"
+              title="Close inspector"
+              onClick={onClose}
+            >
+              <X size={15} aria-hidden="true" />
+            </button>
+          </div>
         </header>
 
         {storageError ? (
@@ -349,23 +501,80 @@ export function SessionInspector({
           </div>
         ) : null}
 
-        <TabsList className={changesStyles.tabs} aria-label="Inspector view">
+        <TabsList className={styles.tabs} aria-label="Inspector view">
           <TabsTrigger value="Overview">Overview</TabsTrigger>
           <TabsTrigger value="Changes">Changes</TabsTrigger>
+          <TabsTrigger value="Commits">Commits</TabsTrigger>
+          <TabsTrigger value="Files">Files</TabsTrigger>
           {treeBranches && <TabsTrigger value="tree">Branch Tree</TabsTrigger>}
         </TabsList>
-        <TabsContent value="tree" className={changesStyles.content}>
+        <TabsContent value="tree" className={styles.tabContent}>
           {tab === 'Branch Tree' && treeBranches && (
             <BranchTree sessionId={session.sessionId} branches={treeBranches} />
           )}
         </TabsContent>
-        <TabsContent value="Changes" className={changesStyles.content}>
-          <ChangesView
-            key={`${session.sessionId}:${session.worktreeId ?? ''}`}
-            session={session}
-          />
+        <TabsContent value="Changes" className={styles.tabContent}>
+          {tab === 'Changes' ? (
+            isLocalWorkspace ? (
+              <ChangePanel
+                key={session.sessionId}
+                target={workspaceTarget}
+                revision={refreshSignal}
+                wide={isWide}
+                initialPath={selectedChangePath}
+                hasWorktree={Boolean(session.worktreeId)}
+                loadBranchDiff={loadBranchDiff}
+                onOpenFile={handleOpenFile}
+                onStatusChange={handleStatusChange}
+                onCommitted={handleCommitted}
+              />
+            ) : (
+              <ChangesView
+                key={`${session.sessionId}:${session.worktreeId ?? ''}`}
+                session={session}
+              />
+            )
+          ) : null}
         </TabsContent>
-        <TabsContent value="Overview" className={changesStyles.content}>
+        <TabsContent value="Commits" className={styles.tabContent}>
+          {tab === 'Commits' ? (
+            isLocalWorkspace ? (
+              <CommitPanel
+                key={session.sessionId}
+                target={workspaceTarget}
+                revision={commitRevision}
+                wide={isWide}
+                initialSha={committedSha}
+                onOpenFile={handleOpenFile}
+              />
+            ) : (
+              <p className={styles.scroll}>
+                Commits are available for local sessions.
+              </p>
+            )
+          ) : null}
+        </TabsContent>
+        <TabsContent value="Files" className={styles.tabContent}>
+          {tab === 'Files' ? (
+            isLocalWorkspace ? (
+              <FilesPanel
+                key={session.sessionId}
+                target={workspaceTarget}
+                revision={refreshSignal}
+                wide={isWide}
+                initialPath={selectedFilePath}
+                gitStatusMap={gitStatusMap}
+                onMentionFile={handleMentionFile}
+                onViewDiff={handleViewDiff}
+              />
+            ) : (
+              <p className={styles.scroll}>
+                Workspace files are available for local sessions.
+              </p>
+            )
+          ) : null}
+        </TabsContent>
+        <TabsContent value="Overview" className={styles.tabContent}>
           {session.channel === 'lark' ? (
             <p className={styles.scroll}>
               Session overview is available for local sessions.

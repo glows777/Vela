@@ -338,7 +338,7 @@ describe('HerdrStartupCard lifecycle state machine and rendering', () => {
     expect(failedHtml).toContain('Dismiss')
     expect(failedHtml).toContain('buildbox')
 
-    // Topbar segmented [ 1 | 2 ] pane switcher renders with aria-label, aria-pressed, and descriptive title.
+    // Topbar renders [ 1 | 2 ] pane switcher, [ Chat | Terminal ] mode switch, direct inspector triggers, and overflow menu.
     const topbarHtml = renderToStaticMarkup(
       createElement(HerdrTopbar, {
         terminal: makeTerminal({ address: 't1' }),
@@ -346,7 +346,9 @@ describe('HerdrStartupCard lifecycle state machine and rendering', () => {
         subtitle: '…/work/vela',
         cwd: '/work/vela',
         isGuiChat: true,
+        viewMode: 'chat',
         effectiveDrawer: null,
+        changedCount: 3,
         herdrAppAvailable: true,
         sidebarCollapsed: false,
         isMac: true,
@@ -355,8 +357,11 @@ describe('HerdrStartupCard lifecycle state machine and rendering', () => {
           { address: 't2', index: 2, title: 'zsh', kind: 'shell' },
         ],
         onSelectTerminal: () => {},
+        onChangeViewMode: () => {},
+        onToggleViewMode: () => {},
         onToggleDrawer: () => {},
         onOpenInHerdr: () => {},
+        onCopyAddress: () => {},
         onRename: () => {},
       }),
     )
@@ -365,6 +370,59 @@ describe('HerdrStartupCard lifecycle state machine and rendering', () => {
     expect(topbarHtml).toContain('title="Pane 2: zsh"')
     expect(topbarHtml).toContain('aria-pressed="true"')
     expect(topbarHtml).toContain('aria-pressed="false"')
+    expect(topbarHtml).toContain('aria-label="View mode"')
+    expect(topbarHtml).toContain('data-inspector-trigger="files"')
+    expect(topbarHtml).toContain('data-inspector-trigger="change"')
+    expect(topbarHtml).toContain('data-changed-count="3"')
+    expect(topbarHtml).toContain('data-inspector-trigger="commit"')
+    expect(topbarHtml).toContain('aria-label="More actions"')
+
+    // Pure shell / finished terminal hides [ Chat | Terminal ] mode switch.
+    const shellTopbarHtml = renderToStaticMarkup(
+      createElement(HerdrTopbar, {
+        terminal: makeTerminal({ address: 't-shell' }),
+        title: 'zsh',
+        subtitle: '…/work/vela',
+        cwd: '/work/vela',
+        isGuiChat: false,
+        viewMode: 'chat',
+        effectiveDrawer: null,
+        herdrAppAvailable: true,
+        sidebarCollapsed: false,
+        isMac: true,
+        onChangeViewMode: () => {},
+        onToggleViewMode: () => {},
+        onToggleDrawer: () => {},
+        onOpenInHerdr: () => {},
+        onCopyAddress: () => {},
+        onRename: () => {},
+      }),
+    )
+    expect(shellTopbarHtml).not.toContain('aria-label="View mode"')
+    expect(shellTopbarHtml).toContain('data-inspector-trigger="files"')
+
+    const finishedTopbarHtml = renderToStaticMarkup(
+      createElement(HerdrTopbar, {
+        terminal: makeTerminal({ address: 't-fin', state: 'dead' }),
+        title: 'Finished Agent',
+        subtitle: '…/work/vela',
+        cwd: '/work/vela',
+        isGuiChat: true,
+        viewMode: 'chat',
+        effectiveDrawer: null,
+        herdrAppAvailable: true,
+        sidebarCollapsed: false,
+        isMac: true,
+        onChangeViewMode: () => {},
+        onToggleViewMode: () => {},
+        onToggleDrawer: () => {},
+        onOpenInHerdr: () => {},
+        onCopyAddress: () => {},
+        onRename: () => {},
+      }),
+    )
+    expect(finishedTopbarHtml).not.toContain('aria-label="View mode"')
+    expect(finishedTopbarHtml).toContain('data-herdr-finished-badge="true"')
   })
 })
 

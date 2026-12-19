@@ -1,0 +1,234 @@
+/**
+ * Main-stage rendering components for `HerdrChatView`:
+ * - `HerdrTerminalStage`: Space Terminals tab strip (`Agent PTY | nr dev | zsh | +`)
+ *   plus full-stage interactive `<TerminalPane>` when `viewMode === 'terminal'`
+ *   (strictly omitting `Composer`, `HerdrLiveStatusRow`, and starter pills).
+ * - `HerdrChatComposerDock`: bottom dock for live GUI chat (`Composer`, side chat,
+ *   model/effort/mode picker), finished read-only bar, or Tier 2 notice banner.
+ */
+
+import { Paperclip } from 'lucide-react'
+import type { ReactNode, RefObject } from 'react'
+import type { ComposerAttachment } from '../../shared/bridge.ts'
+import type {
+  HerdrSnapshot,
+  HerdrTerminal,
+  HerdrTranscriptState,
+} from '../../shared/herdr.ts'
+import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
+import { Composer } from '../components/composer.tsx'
+import type { SlashCommandItem } from '../components/slash-commands.ts'
+import { chatStyles as styles } from './herdr-chat-styles.ts'
+import { HerdrContextRing } from './herdr-context-ring.tsx'
+import {
+  type HerdrDrawerController,
+  HerdrDrawerTerminalTabs,
+} from './herdr-drawer-terminal-tabs.tsx'
+import { HerdrFinishedBar } from './herdr-finished-bar.tsx'
+import {
+  HerdrModelControl,
+  type HerdrModelControlHandle,
+} from './herdr-model-picker.tsx'
+import { HerdrSideChatButton, HerdrSideChatStack } from './herdr-side-chat.tsx'
+import type { NewAgentPrefill } from './new-agent-dialog.tsx'
+import { TerminalPane } from './terminal-pane.tsx'
+
+export function HerdrTerminalStage({
+  terminal,
+  drawerCtrl,
+  notice,
+}: {
+  terminal: HerdrTerminal
+  drawerCtrl: HerdrDrawerController
+  notice: string | null
+}) {
+  return (
+    <div className={styles.terminalStage} data-herdr-terminal-stage="true">
+      {notice ? (
+        <div className={styles.terminalNoticeSlot}>
+          <div className={styles.noticeRow} role="alert">
+            {notice}
+          </div>
+        </div>
+      ) : null}
+      <HerdrDrawerTerminalTabs
+        terminal={terminal}
+        spaceContext={drawerCtrl.spaceContext}
+        activeAddress={drawerCtrl.activeTerminalAddress}
+        pendingSpawn={drawerCtrl.pendingSpawn}
+        onSelectAddress={drawerCtrl.selectTerminalTab}
+        onSpawnedTerminal={drawerCtrl.onSpawnedTerminal}
+        onKilledAddress={drawerCtrl.onKilledAddress}
+      />
+      <div className={styles.terminalStagePane}>
+        <TerminalPane
+          key={drawerCtrl.activeTerminalAddress}
+          address={drawerCtrl.activeTerminalAddress}
+          autoFocus={drawerCtrl.terminalAutoFocus}
+        />
+      </div>
+    </div>
+  )
+}
+
+export function HerdrChatComposerDock({
+  terminal,
+  snapshot,
+  title,
+  isLive,
+  isGuiChat,
+  isWorking,
+  supportsSideChat,
+  notice,
+  boundTranscript,
+  detectedEngine,
+  engineLabel,
+  composerFocusSignal,
+  slashCommands,
+  modelControlRef,
+  modelErrorSlot,
+  onSetModelErrorSlot,
+  onAddSideQuote,
+  onFocusComposer,
+  onConfirmSend,
+  onSend,
+  onStop,
+  onOpenTerminal,
+  onNewAgent,
+  onRemoved,
+}: {
+  terminal: HerdrTerminal
+  snapshot?: HerdrSnapshot
+  title: string
+  isLive: boolean
+  isGuiChat: boolean
+  isWorking: boolean
+  supportsSideChat: boolean
+  notice: string | null
+  boundTranscript: HerdrTranscriptState | null
+  detectedEngine?: string
+  engineLabel: string
+  composerFocusSignal: number
+  slashCommands?: readonly SlashCommandItem[]
+  modelControlRef: RefObject<HerdrModelControlHandle | null>
+  modelErrorSlot: HTMLDivElement | null
+  onSetModelErrorSlot: (el: HTMLDivElement | null) => void
+  onAddSideQuote: (quoted: string) => void
+  onFocusComposer: () => void
+  onConfirmSend: () => void
+  onSend: (
+    text: string,
+    attachments: ComposerAttachment[] | undefined,
+    isCurrent: () => boolean,
+  ) => Promise<boolean>
+  onStop: () => void
+  onOpenTerminal: () => void
+  onNewAgent?: (prefill?: NewAgentPrefill) => void
+  onRemoved?: () => void
+}): ReactNode {
+  if (!isLive) {
+    return (
+      <div className={styles.composerDock}>
+        <div className={styles.composerInner}>
+          {notice ? (
+            <div className={styles.noticeRow} role="alert">
+              {notice}
+            </div>
+          ) : null}
+          <HerdrFinishedBar
+            terminal={terminal}
+            snapshot={snapshot}
+            onNewAgent={onNewAgent}
+            onRemoved={onRemoved}
+          />
+        </div>
+      </div>
+    )
+  }
+
+  if (!isGuiChat) {
+    if (!notice) return null
+    return (
+      <div className={styles.composerDock}>
+        <div className={styles.noticeRow} role="alert">
+          {notice}
+        </div>
+      </div>
+    )
+  }
+
+  const compactModelText = boundTranscript?.model || ''
+  const detectedEngineName = agentDisplayName(detectedEngine)
+  const modelFallback = (
+    <span className={styles.engineBadge} title={engineLabel}>
+      <AgentIcon engine={detectedEngine} size={compactModelText ? 13 : 14} />
+      <span className={compactModelText ? 'truncate' : 'sr-only'}>
+        {compactModelText || detectedEngineName}
+      </span>
+    </span>
+  )
+
+  return (
+    <div className={styles.composerDock}>
+      <div className={styles.composerInner}>
+        {notice ? (
+          <div className={styles.noticeRow} role="alert">
+            {notice}
+          </div>
+        ) : null}
+        <HerdrSideChatStack
+          terminalAddress={terminal.address}
+          onAddToMessage={onAddSideQuote}
+        />
+        <div ref={onSetModelErrorSlot} className="mb-2 empty:hidden" />
+        <Composer
+          label={`Message ${title}`}
+          runningPlaceholder="Queue a follow-up message…"
+          draftKey={`herdr:${terminal.address}`}
+          focusSignal={composerFocusSignal}
+          running={isWorking}
+          allowAttachments
+          slashCommands={slashCommands}
+          toolbarEnd={
+            <HerdrContextRing usage={boundTranscript?.contextUsage} />
+          }
+          onConfirm={onConfirmSend}
+          onSend={onSend}
+          onStop={isWorking ? onStop : undefined}
+          renderToolbar={({ pickFiles }) => (
+            <>
+              <button
+                type="button"
+                className={styles.attachBtn}
+                aria-label="Attach image or file"
+                title="Attach image or file (max 8 MiB)"
+                onClick={pickFiles}
+              >
+                <Paperclip size={15} aria-hidden="true" />
+              </button>
+              {supportsSideChat ? (
+                <HerdrSideChatButton
+                  terminalAddress={terminal.address}
+                  className={styles.attachBtn}
+                  onFocus={onFocusComposer}
+                />
+              ) : null}
+              <HerdrModelControl
+                controlRef={modelControlRef}
+                terminal={terminal}
+                transcriptModel={boundTranscript?.model}
+                transcriptEffort={boundTranscript?.effort}
+                transcriptMode={boundTranscript?.permissionMode}
+                fallbackLabel={engineLabel}
+                fallbackClassName={styles.engineBadge}
+                onOpenTerminal={onOpenTerminal}
+                errorContainer={modelErrorSlot}
+                fallback={modelFallback}
+              />
+            </>
+          )}
+        />
+      </div>
+    </div>
+  )
+}

@@ -13,6 +13,7 @@ import { stripAgentTitlePrefix } from '../components/agent-icon.tsx'
 
 export const HERDR_DRAWER_MIN_WIDTH = 280
 export const HERDR_DRAWER_DEFAULT_WIDTH = 448
+export const HERDR_DRAWER_WIDE_BREAKPOINT = 580
 export const HERDR_DRAWER_WIDTH_STORAGE_KEY = 'vela.herdr.drawerWidth'
 const HERDR_MAIN_MIN_WIDTH = 300
 const HERDR_DRAWER_MAX_RATIO = 0.8
@@ -20,7 +21,8 @@ const HERDR_DRAWER_FALLBACK_MAX_WIDTH = 1200
 const HERDR_DRAWER_PERSIST_MAX_WIDTH = 4000
 const STRICT_INT_RE = /^\d+$/
 
-export type HerdrDrawerTab = 'changes' | 'terminal'
+export type HerdrDrawerTab = 'change' | 'commit' | 'files'
+export type HerdrViewMode = 'chat' | 'terminal'
 export type HerdrTerminalKind = 'agent' | 'process' | 'shell'
 
 const SHELL_NAMES = new Set([

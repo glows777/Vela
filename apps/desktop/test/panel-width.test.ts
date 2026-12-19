@@ -3,8 +3,10 @@ import {
   INSPECTOR_DEFAULT_WIDTH,
   INSPECTOR_MAX_WIDTH,
   INSPECTOR_MIN_WIDTH,
+  INSPECTOR_WIDE_BREAKPOINT,
   loadSavedInspectorWidth,
   loadSavedRailWidth,
+  maxInspectorWidth,
   RAIL_MAX_WIDTH,
   RAIL_MIN_WIDTH,
   RAIL_NARROW_DEFAULT,
@@ -86,13 +88,25 @@ test('loadSavedRailWidth and saveRailWidth surface actionable errors on storage 
   expect(saveRailWidth(null)).toBe('Could not save drawer width: Blocked')
 })
 
-test('resolveInspectorWidth defaults to 480px, clamps to viewport bounds, and persists width', () => {
+test('resolveInspectorWidth defaults to 480px, supports wide split dragging, clamps to viewport bounds, and persists width', () => {
   expect(resolveInspectorWidth(null, 1440)).toBe(INSPECTOR_DEFAULT_WIDTH)
   expect(resolveInspectorWidth(null, 1280)).toBe(INSPECTOR_DEFAULT_WIDTH)
   expect(resolveInspectorWidth(200, 1440)).toBe(INSPECTOR_MIN_WIDTH)
-  expect(resolveInspectorWidth(900, 1600)).toBe(INSPECTOR_MAX_WIDTH)
   expect(resolveInspectorWidth(560, 1440)).toBe(560)
-  // Clamps so center keeps >=420px (1040 - 240 - 420 = 380) and falls back to 320px at 800px.
+
+  // Allows dragging >= 580px on normal desktop viewports while preserving >=320px chat pane and <=75% viewport.
+  expect(maxInspectorWidth(1140)).toBe(INSPECTOR_WIDE_BREAKPOINT)
+  expect(maxInspectorWidth(1200)).toBe(640)
+  expect(maxInspectorWidth(1280)).toBe(720)
+  expect(maxInspectorWidth(1440)).toBe(880)
+  expect(maxInspectorWidth(1600)).toBe(1040)
+  expect(maxInspectorWidth(1920)).toBe(INSPECTOR_MAX_WIDTH)
+  expect(resolveInspectorWidth(640, 1200)).toBe(640)
+  expect(resolveInspectorWidth(900, 1600)).toBe(900)
+  expect(resolveInspectorWidth(1500, 1600)).toBe(1040)
+  expect(resolveInspectorWidth(1500, 1920)).toBe(INSPECTOR_MAX_WIDTH)
+
+  // Default width clamps politely so center keeps >=420px on narrower windows (1040 - 240 - 420 = 380) and falls back to 320px at 800px.
   expect(resolveInspectorWidth(null, 1040)).toBe(380)
   expect(resolveInspectorWidth(null, 800)).toBe(INSPECTOR_MIN_WIDTH)
 

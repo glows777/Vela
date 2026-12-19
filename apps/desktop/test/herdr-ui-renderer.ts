@@ -1019,6 +1019,146 @@ export async function verifyHerdrUi(
             sideChatCloseCalls.push(input)
           },
         },
+        workspaceInspector: {
+          gitStatus: async () => ({
+            isRepo: true,
+            branch: 'main',
+            ahead: 1,
+            behind: 0,
+            files: [
+              {
+                path: 'auth/refresh.ts',
+                status: 'M' as const,
+                staged: false,
+                additions: 8,
+                deletions: 2,
+                binary: false,
+              },
+            ],
+            totalAdditions: 8,
+            totalDeletions: 2,
+          }),
+          gitDiff: async (_target, options) => ({
+            path: options.path,
+            text: `--- a/${options.path}\n+++ b/${options.path}\n@@ -1 +1,2 @@\n export const ok = true\n+export const locked = true\n`,
+            binary: false,
+            truncated: false,
+          }),
+          stage: async () => ({
+            isRepo: true,
+            branch: 'main',
+            ahead: 1,
+            behind: 0,
+            files: [],
+            totalAdditions: 0,
+            totalDeletions: 0,
+          }),
+          unstage: async () => ({
+            isRepo: true,
+            branch: 'main',
+            ahead: 1,
+            behind: 0,
+            files: [],
+            totalAdditions: 0,
+            totalDeletions: 0,
+          }),
+          discard: async () => ({
+            isRepo: true,
+            branch: 'main',
+            ahead: 1,
+            behind: 0,
+            files: [],
+            totalAdditions: 0,
+            totalDeletions: 0,
+          }),
+          commit: async () => ({
+            sha: 'deadbeef1234',
+            status: {
+              isRepo: true,
+              branch: 'main',
+              ahead: 2,
+              behind: 0,
+              files: [],
+              totalAdditions: 0,
+              totalDeletions: 0,
+            },
+          }),
+          push: async () => ({ summary: 'Pushed to origin/main' }),
+          gitLog: async () => ({
+            isRepo: true,
+            branch: 'main',
+            ahead: 1,
+            behind: 0,
+            commits: [
+              {
+                sha: 'deadbeef1234',
+                shortSha: 'deadbee',
+                subject: 'Fix OAuth refresh race',
+                author: 'Dev',
+                relativeTime: '2m ago',
+                unpushed: true,
+              },
+            ],
+          }),
+          gitCommitDetail: async (_target, sha) => ({
+            commit: {
+              sha,
+              shortSha: sha.slice(0, 7),
+              subject: 'Fix OAuth refresh race',
+              author: 'Dev',
+              relativeTime: '2m ago',
+              unpushed: true,
+            },
+            files: [
+              {
+                path: 'auth/refresh.ts',
+                status: 'M' as const,
+                additions: 8,
+                deletions: 2,
+                binary: false,
+              },
+            ],
+          }),
+          gitCommitDiff: async (_target, _sha, path) => ({
+            path,
+            text: `--- a/${path}\n+++ b/${path}\n@@ -1 +1,2 @@\n export const ok = true\n+export const locked = true\n`,
+            binary: false,
+            truncated: false,
+          }),
+          listDir: async (_target, dir) => ({
+            rootName: 'api',
+            dir: dir ?? '',
+            entries: [
+              {
+                name: 'refresh.ts',
+                path: 'auth/refresh.ts',
+                kind: 'file' as const,
+                size: 120,
+              },
+            ],
+            truncated: false,
+          }),
+          searchFiles: async () => ({
+            rootName: 'api',
+            entries: [
+              {
+                name: 'refresh.ts',
+                path: 'auth/refresh.ts',
+                kind: 'file' as const,
+                size: 120,
+              },
+            ],
+            truncated: false,
+          }),
+          readFile: async (_target, path) => ({
+            path,
+            content: 'export const ok = true\n',
+            size: 23,
+            binary: false,
+            truncated: false,
+            lineCount: 1,
+          }),
+        },
       }
       window.vela = { ...window.vela, ...bridge } as DesktopBridge
       localStorage.removeItem('vela:herdr-sidebar-collapsed')
@@ -1636,7 +1776,10 @@ export async function verifyHerdrUi(
       .getByRole('heading', { name: 'Fix OAuth refresh race', exact: true })
       .waitFor()
 
-    await page.getByRole('button', { name: 'Open in Herdr' }).click()
+    await page
+      .getByRole('button', { name: 'More actions', exact: true })
+      .click()
+    await page.getByRole('menuitem', { name: 'Open in Herdr' }).click()
     expect(
       await page.evaluate(() => window.__herdrUiTest?.openInHerdrCalls),
     ).toEqual(['buildbox/t10'])
@@ -2043,11 +2186,13 @@ export async function verifyHerdrUi(
       .getByRole('alert')
       .filter({ hasText: /First message was not delivered.*trust_prompt/ })
       .waitFor()
-    // GUI chat stays mounted in main view AND right Terminal drawer opens with autoFocus (resumed: false).
-    await page
-      .getByRole('textbox', { name: 'Message pr-audit', exact: true })
-      .waitFor()
-    await page.getByRole('complementary', { name: 'Terminal drawer' }).waitFor()
+    // Main stage opens in Terminal mode with autoFocus (resumed: false), strict single-input hides Composer, and alert stays visible.
+    await page.locator('[data-herdr-terminal-stage="true"]').waitFor()
+    expect(
+      await page
+        .getByRole('textbox', { name: 'Message pr-audit', exact: true })
+        .count(),
+    ).toBe(0)
     const t50Attaches = await page.evaluate(
       () =>
         window.__herdrUiTest?.attachCalls.filter((c) => c.terminal === 't50') ??
@@ -2060,6 +2205,14 @@ export async function verifyHerdrUi(
       resizeNotifications: true,
       resumed: false,
     })
+    // Switching back to Chat reveals the GUI chat composer cleanly.
+    await page
+      .getByRole('radiogroup', { name: 'View mode' })
+      .getByText('Chat', { exact: true })
+      .click()
+    await page
+      .getByRole('textbox', { name: 'Message pr-audit', exact: true })
+      .waitFor()
     const runCalls = await page.evaluate(
       () => window.__herdrUiTest?.runCalls ?? [],
     )
@@ -2362,14 +2515,12 @@ export async function verifyHerdrUi(
       await page.getByText('Inspect parser diffs', { exact: true }).count(),
     ).toBe(1)
 
-    // 11. Revisiting pr-audit (t50) after navigating away does NOT re-open the stale Terminal drawer or stale launch alert.
+    // 11. Revisiting pr-audit (t50) after navigating away does NOT re-enter stale Terminal mode or show stale launch alert.
     await agentsSection.getByRole('button', { name: /pr-audit/ }).click()
     await page.getByRole('heading', { name: 'pr-audit', exact: true }).waitFor()
     await settleFrames(page)
     expect(
-      await page
-        .getByRole('complementary', { name: 'Terminal drawer' })
-        .count(),
+      await page.locator('[data-herdr-terminal-stage="true"]').count(),
     ).toBe(0)
     expect(
       await page
@@ -3005,16 +3156,17 @@ export async function verifyHerdrUi(
         .getAttribute('data-step-state'),
     ).toBe('active')
 
-    // Advance wall clock > 8s and wait for real 1s interval tick -> quiet Open Terminal escape hatch opens Terminal drawer!
+    // Advance wall clock > 8s and wait for real 1s interval tick -> quiet Open Terminal escape hatch switches main stage to Terminal mode!
     await page.evaluate(() => window.__herdrUiTest?.advanceClockMs(9_000))
     const openTermBtn = sendingCard.getByRole('button', {
       name: 'Open Terminal',
     })
     await openTermBtn.waitFor({ timeout: 3_000 })
     await openTermBtn.click()
-    await page.getByRole('complementary', { name: 'Terminal drawer' }).waitFor()
+    await page.locator('[data-herdr-terminal-stage="true"]').waitFor()
     await page
-      .getByRole('button', { name: 'Close drawer', exact: true })
+      .getByRole('radiogroup', { name: 'View mode' })
+      .getByText('Chat', { exact: true })
       .click()
     await page.evaluate(() => window.__herdrUiTest?.resetClockMs())
 
