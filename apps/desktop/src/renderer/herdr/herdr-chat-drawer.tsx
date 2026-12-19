@@ -63,7 +63,7 @@ type HerdrChatDrawerProps = {
   diffRevision: string
   gitStatus: WorkspaceGitStatus | null
   gitStatusMap: ReadonlyMap<string, WorkspaceFileStatusCode>
-  onStatusChange: (status: WorkspaceGitStatus) => void
+  onStatusChange: (address: string, status: WorkspaceGitStatus) => void
   onRefreshStatus: () => void
   onMentionFile?: (relPath: string) => void
   shellRef: RefObject<HTMLDivElement | null>
@@ -95,14 +95,20 @@ export function HerdrChatDrawer({
   const [shellWidth, setShellWidth] = useState<number | undefined>(undefined)
   const [dragging, setDragging] = useState(false)
   const [refreshSeq, setRefreshSeq] = useState(0)
+  const [changeInitialPath, setChangeInitialPath] = useState<
+    string | undefined
+  >()
   const [filesInitialPath, setFilesInitialPath] = useState<string | undefined>()
   const [commitInitialSha, setCommitInitialSha] = useState<string | undefined>()
   const [trackedAddress, setTrackedAddress] = useState(terminal.address)
+  const activeAddressRef = useRef(terminal.address)
+  activeAddressRef.current = terminal.address
   const dragCleanupRef = useRef<(() => void) | undefined>(undefined)
 
   if (trackedAddress !== terminal.address) {
     setTrackedAddress(terminal.address)
     setRefreshSeq(0)
+    setChangeInitialPath(undefined)
     setFilesInitialPath(undefined)
     setCommitInitialSha(undefined)
   }
@@ -148,19 +154,29 @@ export function HerdrChatDrawer({
   )
 
   const handleViewDiff = useCallback(
-    (_relPath: string) => {
+    (relPath: string) => {
+      setChangeInitialPath(relPath)
       openDrawer('change')
     },
     [openDrawer],
   )
 
   const handleCommitted = useCallback(
-    (sha: string) => {
+    (committedAddress: string, sha: string) => {
+      if (activeAddressRef.current !== committedAddress) return
       setCommitInitialSha(sha)
       setRefreshSeq((n) => n + 1)
       openDrawer('commit')
     },
     [openDrawer],
+  )
+
+  const handlePushed = useCallback(
+    (pushedAddress: string) => {
+      if (activeAddressRef.current !== pushedAddress) return
+      onRefreshStatus()
+    },
+    [onRefreshStatus],
   )
 
   const handleRefresh = useCallback(() => {
@@ -326,24 +342,29 @@ export function HerdrChatDrawer({
       <div className={styles.drawerBody}>
         {drawer === 'change' ? (
           <ChangePanel
+            key={terminal.address}
             target={target}
             revision={panelRevision}
             wide={isWide}
+            initialPath={changeInitialPath}
             hasWorktree={false}
             onOpenFile={handleOpenFile}
-            onStatusChange={onStatusChange}
-            onCommitted={handleCommitted}
+            onStatusChange={(next) => onStatusChange(terminal.address, next)}
+            onCommitted={(sha) => handleCommitted(terminal.address, sha)}
           />
         ) : drawer === 'commit' ? (
           <CommitPanel
+            key={terminal.address}
             target={target}
             revision={panelRevision}
             wide={isWide}
             initialSha={commitInitialSha}
             onOpenFile={handleOpenFile}
+            onPushed={() => handlePushed(terminal.address)}
           />
         ) : (
           <FilesPanel
+            key={terminal.address}
             target={target}
             revision={panelRevision}
             wide={isWide}

@@ -29,6 +29,7 @@ export interface CommitPanelProps {
   wide: boolean
   initialSha?: string
   onOpenFile?: (relPath: string) => void
+  onPushed?: () => void
 }
 
 /** Shared Commit history panel with commit list, changed-file chips, diff viewer, and Push action. */
@@ -38,10 +39,22 @@ export function CommitPanel({
   wide,
   initialSha,
   onOpenFile,
+  onPushed,
 }: CommitPanelProps) {
   const targetKey = inspectorTargetKey(target)
   const targetRef = useRef(target)
   targetRef.current = target
+  const activeTargetKeyRef = useRef(targetKey)
+  activeTargetKeyRef.current = targetKey
+  const onPushedRef = useRef(onPushed)
+  onPushedRef.current = onPushed
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const [refreshNonce, setRefreshNonce] = useState(0)
   const [log, setLog] = useState<WorkspaceCommitLog | null>(null)
@@ -93,6 +106,7 @@ export function CommitPanel({
     setDetailState({ loading: false, detail: null })
     setSelectedFilePath(undefined)
     setDiffState({ loading: false, patch: null })
+    setPushing(false)
     setPushNotice(undefined)
     setPushError(undefined)
   }, [targetKey])
@@ -205,17 +219,27 @@ export function CommitPanel({
 
   const handlePush = async () => {
     if (pushing || !log?.isRepo) return
+    const runTargetKey = activeTargetKeyRef.current
     setPushing(true)
     setPushNotice(undefined)
     setPushError(undefined)
     try {
       const result = await vela.workspaceInspector.push(targetRef.current)
+      if (!mountedRef.current || activeTargetKeyRef.current !== runTargetKey) {
+        return
+      }
       setPushNotice(result.summary || 'Pushed successfully.')
       setRefreshNonce((n) => n + 1)
+      onPushedRef.current?.()
     } catch (cause) {
+      if (!mountedRef.current || activeTargetKeyRef.current !== runTargetKey) {
+        return
+      }
       setPushError(errorMessage(cause))
     } finally {
-      setPushing(false)
+      if (mountedRef.current && activeTargetKeyRef.current === runTargetKey) {
+        setPushing(false)
+      }
     }
   }
 
@@ -394,7 +418,7 @@ export function CommitPanel({
                   ) : null}
                   {detail.files.length > 0 ? (
                     <ul
-                      className="m-0 flex flex-wrap gap-1 p-0 pt-1 list-none"
+                      className="m-0 flex max-h-[96px] flex-wrap gap-1 overflow-y-auto p-0 pt-1 list-none"
                       aria-label="Commit changed files"
                     >
                       {detail.files.map((file) => {

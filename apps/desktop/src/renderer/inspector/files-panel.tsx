@@ -15,15 +15,19 @@ import type {
   WorkspaceFileStatusCode,
   WorkspaceInspectorTarget,
 } from '../../shared/workspace-inspector.ts'
-import {
-  type SyntaxToken,
-  type SyntaxTokenKind,
-  tokenizeCode,
-} from '../components/code-highlight.ts'
+import { tokenizeCode } from '../components/code-highlight.ts'
 import { errorMessage } from '../errors.ts'
 import { cn } from '../ui/cn.ts'
 import { CopyIcon } from '../ui/copy-icon.tsx'
 import { vela } from '../vela.ts'
+import {
+  ancestorDirs,
+  dirHasDirtyDescendant,
+  formatByteSize,
+  languageFromPath,
+  sortEntries,
+  splitTokensIntoLines,
+} from './files-helpers.ts'
 import { InspectorDetailHeader } from './inspector-diff-viewer.tsx'
 import {
   inspectorSplitClasses,
@@ -44,88 +48,7 @@ export interface FilesPanelProps {
   onViewDiff?: (relPath: string) => void
 }
 
-interface HighlightedSpan {
-  key: string
-  kind: SyntaxTokenKind
-  text: string
-}
-
-interface HighlightedLine {
-  lineNumber: number
-  spans: HighlightedSpan[]
-}
-
 const SEARCH_DEBOUNCE_MS = 150
-
-function languageFromPath(relPath: string): string {
-  const { name } = splitRelPath(relPath)
-  const lower = name.toLowerCase()
-  if (lower === 'dockerfile') return 'sh'
-  const dot = lower.lastIndexOf('.')
-  return dot === -1 ? 'text' : lower.slice(dot + 1)
-}
-
-function splitTokensIntoLines(tokens: SyntaxToken[]): HighlightedLine[] {
-  const lines: HighlightedLine[] = [{ lineNumber: 1, spans: [] }]
-  for (const token of tokens) {
-    const parts = token.text.split('\n')
-    let offset = token.offset
-    for (let i = 0; i < parts.length; i += 1) {
-      if (i > 0) {
-        lines.push({ lineNumber: lines.length + 1, spans: [] })
-        offset += 1
-      }
-      const part = parts[i]!
-      if (part.length > 0) {
-        const current = lines.at(-1)!
-        current.spans.push({
-          key: `${current.lineNumber}:${offset}`,
-          kind: token.kind,
-          text: part,
-        })
-        offset += part.length
-      }
-    }
-  }
-  return lines
-}
-
-function formatByteSize(bytes: number): string {
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${bytes} B`
-}
-
-function ancestorDirs(relPath: string): string[] {
-  const parts = relPath.split('/').filter(Boolean)
-  const dirs: string[] = []
-  for (let i = 0; i < parts.length - 1; i += 1) {
-    dirs.push(parts.slice(0, i + 1).join('/'))
-  }
-  return dirs
-}
-
-function sortEntries(entries: WorkspaceFileEntry[]): WorkspaceFileEntry[] {
-  return [...entries].sort((a, b) =>
-    a.kind !== b.kind
-      ? a.kind === 'dir'
-        ? -1
-        : 1
-      : a.name.localeCompare(b.name),
-  )
-}
-
-function dirHasDirtyDescendant(
-  dirPath: string,
-  gitStatusMap?: ReadonlyMap<string, WorkspaceFileStatusCode>,
-): boolean {
-  if (!gitStatusMap || gitStatusMap.size === 0) return false
-  const prefix = `${dirPath}/`
-  for (const key of gitStatusMap.keys()) {
-    if (key.startsWith(prefix)) return true
-  }
-  return false
-}
 
 function FlatFileRow({
   path,
@@ -285,10 +208,15 @@ export function FilesPanel({
   useEffect(() => {
     void targetKey
     const nextPath = initialPathRef.current
+    const nextExpanded = new Set(nextPath ? ancestorDirs(nextPath) : [])
+    expandedDirsRef.current = nextExpanded
     setQuery('')
     setDirtyOnly(false)
     setSelectedPath(nextPath)
-    setExpandedDirs(new Set(nextPath ? ancestorDirs(nextPath) : []))
+    setExpandedDirs(nextExpanded)
+    setRootName('')
+    setRootTruncated(false)
+    setLoadingDirs(new Set())
     setDirEntries({})
     setDirErrors({})
     setPreviewState({ loading: false, preview: null })
@@ -298,7 +226,6 @@ export function FilesPanel({
     void targetKey
     void revision
     const gen = ++treeGenRef.current
-    setDirEntries({})
     setDirErrors({})
     loadDirectory('', gen)
     for (const dir of expandedDirsRef.current) loadDirectory(dir, gen)
@@ -669,7 +596,20 @@ export function FilesPanel({
                         onClick={() => {
                           if (entry.kind === 'dir') {
                             setQuery('')
-                            toggleDir(entry.path)
+                            const dirs = [
+                              ...ancestorDirs(entry.path),
+                              entry.path,
+                            ]
+                            const gen = treeGenRef.current
+                            const missing = dirs.filter(
+                              (dir) => !expandedDirsRef.current.has(dir),
+                            )
+                            setExpandedDirs((prev) => {
+                              const next = new Set(prev)
+                              for (const dir of dirs) next.add(dir)
+                              return next
+                            })
+                            for (const dir of missing) loadDirectory(dir, gen)
                           } else {
                             setSelectedPath(entry.path)
                           }

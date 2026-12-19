@@ -87,6 +87,8 @@ export function useHerdrInspectorStatus(address: string, diffRevision: string) {
   const [trackedAddress, setTrackedAddress] = useState(address)
   const [refreshNonce, setRefreshNonce] = useState(0)
   const seqRef = useRef(0)
+  const activeAddressRef = useRef(address)
+  activeAddressRef.current = address
 
   if (trackedAddress !== address) {
     setTrackedAddress(address)
@@ -102,7 +104,9 @@ export function useHerdrInspectorStatus(address: string, diffRevision: string) {
     const seq = ++seqRef.current
     void bridge.gitStatus({ kind: 'herdr', address }).then(
       (result) => {
-        if (seq !== seqRef.current) return
+        if (seq !== seqRef.current || activeAddressRef.current !== address) {
+          return
+        }
         setGitStatus(result)
       },
       () => {
@@ -111,10 +115,14 @@ export function useHerdrInspectorStatus(address: string, diffRevision: string) {
     )
   }, [address, diffRevision, refreshNonce])
 
-  const handleStatusChange = useCallback((next: WorkspaceGitStatus) => {
-    seqRef.current += 1
-    setGitStatus(next)
-  }, [])
+  const handleStatusChange = useCallback(
+    (expectedAddress: string, next: WorkspaceGitStatus) => {
+      if (activeAddressRef.current !== expectedAddress) return
+      seqRef.current += 1
+      setGitStatus(next)
+    },
+    [],
+  )
 
   const refreshStatus = useCallback(() => {
     setRefreshNonce((n) => n + 1)

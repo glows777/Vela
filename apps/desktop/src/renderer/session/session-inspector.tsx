@@ -129,6 +129,9 @@ export function SessionInspector({
   const [gitStatusMap, setGitStatusMap] = useState<
     ReadonlyMap<string, WorkspaceFileStatusCode>
   >(() => new Map())
+  const [selectedChangePath, setSelectedChangePath] = useState<
+    string | undefined
+  >()
   const [selectedFilePath, setSelectedFilePath] = useState<string | undefined>()
   const [committedSha, setCommittedSha] = useState<string | undefined>()
   const [commitNonce, setCommitNonce] = useState(0)
@@ -256,6 +259,7 @@ export function SessionInspector({
       lastResetIdRef.current = session.sessionId
       setInfo(undefined)
       setCompactNote('')
+      setSelectedChangePath(undefined)
       setSelectedFilePath(undefined)
       setCommittedSha(undefined)
       setGitStatusMap(new Map())
@@ -345,9 +349,13 @@ export function SessionInspector({
     [selectTab],
   )
 
-  const handleViewDiff = useCallback(() => {
-    selectTab('Changes')
-  }, [selectTab])
+  const handleViewDiff = useCallback(
+    (relPath: string) => {
+      setSelectedChangePath(relPath)
+      selectTab('Changes')
+    },
+    [selectTab],
+  )
 
   const handleCommitted = useCallback(
     (sha: string) => {
@@ -509,9 +517,11 @@ export function SessionInspector({
           {tab === 'Changes' ? (
             isLocalWorkspace ? (
               <ChangePanel
+                key={session.sessionId}
                 target={workspaceTarget}
                 revision={refreshSignal}
                 wide={isWide}
+                initialPath={selectedChangePath}
                 hasWorktree={Boolean(session.worktreeId)}
                 loadBranchDiff={loadBranchDiff}
                 onOpenFile={handleOpenFile}
@@ -530,6 +540,7 @@ export function SessionInspector({
           {tab === 'Commits' ? (
             isLocalWorkspace ? (
               <CommitPanel
+                key={session.sessionId}
                 target={workspaceTarget}
                 revision={commitRevision}
                 wide={isWide}
@@ -547,6 +558,7 @@ export function SessionInspector({
           {tab === 'Files' ? (
             isLocalWorkspace ? (
               <FilesPanel
+                key={session.sessionId}
                 target={workspaceTarget}
                 revision={refreshSignal}
                 wide={isWide}

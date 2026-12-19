@@ -20,6 +20,7 @@ import { cn } from '../ui/cn.ts'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { vela } from '../vela.ts'
+import { BranchDiffView, FileStatSummary } from './change-branch-diff.tsx'
 import {
   InspectorDetailHeader,
   InspectorDiffViewer,
@@ -36,6 +37,7 @@ export interface ChangePanelProps {
   target: WorkspaceInspectorTarget
   revision: string
   wide: boolean
+  initialPath?: string
   hasWorktree?: boolean
   loadBranchDiff?: (options: SessionDiffOptions) => Promise<SessionDiff>
   onOpenFile?: (relPath: string) => void
@@ -45,30 +47,6 @@ export interface ChangePanelProps {
 
 function fileSelectionKey(file: Pick<WorkspaceChangedFile, 'path' | 'staged'>) {
   return `${file.staged ? 'staged' : 'working'}:${file.path}`
-}
-
-function FileStatSummary({
-  additions,
-  deletions,
-  binary,
-}: {
-  additions: number | null
-  deletions: number | null
-  binary: boolean
-}) {
-  if (binary)
-    return <span className={`${styles.stats} ${styles.statBin}`}>Bin</span>
-  if (additions === null && deletions === null) return null
-  return (
-    <span className={styles.stats}>
-      {additions !== null && additions > 0 ? (
-        <span className={styles.statAdd}>+{additions}</span>
-      ) : null}
-      {deletions !== null && deletions > 0 ? (
-        <span className={styles.statDel}>−{deletions}</span>
-      ) : null}
-    </span>
-  )
 }
 
 function ChangedFileGroup({
@@ -201,151 +179,12 @@ function ChangedFileGroup({
   )
 }
 
-function BranchDiffView({
-  refreshKey,
-  wide,
-  loadBranchDiff,
-  onOpenFile,
-}: {
-  refreshKey: string
-  wide: boolean
-  loadBranchDiff: (options: SessionDiffOptions) => Promise<SessionDiff>
-  onOpenFile?: (relPath: string) => void
-}) {
-  const split = inspectorSplitClasses(wide)
-  const loadRef = useRef(loadBranchDiff)
-  loadRef.current = loadBranchDiff
-
-  const [list, setList] = useState<{
-    loading: boolean
-    files: SessionDiff['files']
-    error?: string
-  }>({ loading: true, files: [] })
-  const [selectedPath, setSelectedPath] = useState<string>()
-  const [diff, setDiff] = useState<{
-    loading: boolean
-    patch?: WorkspaceDiffPatch | null
-    error?: string
-  }>({ loading: false })
-
-  useEffect(() => {
-    void refreshKey
-    let active = true
-    setList((prev) => ({
-      loading: prev.files.length === 0,
-      files: prev.files,
-    }))
-    void loadRef.current({ scope: 'branch' }).then(
-      (res) => active && setList({ loading: false, files: res.files }),
-      (err) =>
-        active &&
-        setList({ loading: false, files: [], error: errorMessage(err) }),
-    )
-    return () => {
-      active = false
-    }
-  }, [refreshKey])
-
-  const selected = useMemo(
-    () =>
-      list.files.find((item) => item.path === selectedPath) ?? list.files[0],
-    [list.files, selectedPath],
-  )
-
-  useEffect(() => {
-    void refreshKey
-    if (!selected || selected.binary) {
-      setDiff({ loading: false, patch: null })
-      return
-    }
-    let active = true
-    setDiff({ loading: true })
-    void loadRef.current({ scope: 'branch', path: selected.path }).then(
-      (res) => active && setDiff({ loading: false, patch: res.patch ?? null }),
-      (err) => active && setDiff({ loading: false, error: errorMessage(err) }),
-    )
-    return () => {
-      active = false
-    }
-  }, [refreshKey, selected])
-
-  return (
-    <div className={split.container} data-layout={split.layout}>
-      <div className={split.listPane}>
-        {list.error ? (
-          <div className={styles.alert} role="alert">
-            <span>{list.error}</span>
-          </div>
-        ) : list.loading ? (
-          <div className={styles.emptyState} role="status">
-            Loading branch diff…
-          </div>
-        ) : list.files.length === 0 ? (
-          <div className={styles.emptyState}>No branch changes.</div>
-        ) : (
-          <ul
-            className={`${styles.listScroll} m-0 list-none px-0`}
-            aria-label="Branch changed files"
-          >
-            {list.files.map((item) => {
-              const active = item.path === selected?.path
-              const { name, dir } = splitRelPath(item.path)
-              return (
-                <li
-                  key={item.path}
-                  className={cn(styles.row, active && styles.rowActive)}
-                >
-                  <button
-                    type="button"
-                    className={styles.rowBtn}
-                    aria-pressed={active}
-                    title={item.path}
-                    onClick={() => setSelectedPath(item.path)}
-                  >
-                    <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-                      <span className={styles.fileName}>{name}</span>
-                      {dir ? (
-                        <span className={styles.fileDir}>{dir}</span>
-                      ) : null}
-                    </span>
-                    <FileStatSummary
-                      additions={item.additions}
-                      deletions={item.deletions}
-                      binary={item.binary}
-                    />
-                  </button>
-                </li>
-              )
-            })}
-          </ul>
-        )}
-      </div>
-      <InspectorDiffViewer
-        patch={diff.patch}
-        binary={selected?.binary}
-        loading={diff.loading}
-        error={diff.error}
-        emptyLabel={
-          selected ? 'Empty diff.' : 'Select a file to inspect its diff.'
-        }
-        header={
-          selected ? (
-            <InspectorDetailHeader
-              path={selected.path}
-              onOpenFile={onOpenFile}
-            />
-          ) : null
-        }
-      />
-    </div>
-  )
-}
-
 /** Shared Change panel for staging, unstaging, discarding, diffing, and committing workspace changes. */
 export function ChangePanel({
   target,
   revision,
   wide,
+  initialPath,
   hasWorktree = false,
   loadBranchDiff,
   onOpenFile,
@@ -355,6 +194,15 @@ export function ChangePanel({
   const targetKey = inspectorTargetKey(target)
   const targetRef = useRef(target)
   targetRef.current = target
+  const activeTargetKeyRef = useRef(targetKey)
+  activeTargetKeyRef.current = targetKey
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   const onStatusChangeRef = useRef(onStatusChange)
   onStatusChangeRef.current = onStatusChange
   const onCommittedRef = useRef(onCommitted)
@@ -398,8 +246,13 @@ export function ChangePanel({
 
   useEffect(() => {
     void targetKey
+    statusSeqRef.current += 1
     hasStatusRef.current = false
     setStatus(null)
+    setStatusError(undefined)
+    setBusy(false)
+    setCommitting(false)
+    setCommitMessage('')
     setSelectedKey(undefined)
     setPendingDiscard(null)
     setActionError(undefined)
@@ -407,23 +260,47 @@ export function ChangePanel({
   }, [targetKey])
 
   useEffect(() => {
+    if (!initialPath || !status) return
+    const match =
+      status.files.find((f) => !f.staged && f.path === initialPath) ??
+      status.files.find((f) => f.path === initialPath)
+    if (match) setSelectedKey(fileSelectionKey(match))
+  }, [initialPath, status])
+
+  useEffect(() => {
     void refreshKey
     if (effectiveScope !== 'working') return
+    const runTargetKey = targetKey
     const seq = ++statusSeqRef.current
     if (!hasStatusRef.current) setLoadingStatus(true)
     void vela.workspaceInspector.gitStatus(targetRef.current).then(
       (result) => {
-        if (seq !== statusSeqRef.current) return
+        if (
+          !mountedRef.current ||
+          activeTargetKeyRef.current !== runTargetKey ||
+          seq !== statusSeqRef.current
+        ) {
+          return
+        }
         setLoadingStatus(false)
         applyStatus(result)
       },
       (cause) => {
-        if (seq !== statusSeqRef.current) return
+        if (
+          !mountedRef.current ||
+          activeTargetKeyRef.current !== runTargetKey ||
+          seq !== statusSeqRef.current
+        ) {
+          return
+        }
         setLoadingStatus(false)
         setStatusError(errorMessage(cause))
       },
     )
-  }, [refreshKey, effectiveScope, applyStatus])
+    return () => {
+      statusSeqRef.current += 1
+    }
+  }, [refreshKey, targetKey, effectiveScope, applyStatus])
 
   const staged = useMemo(
     () => (status?.files ?? []).filter((file) => file.staged),
@@ -488,17 +365,32 @@ export function ChangePanel({
 
   const runMutation = useCallback(
     async (task: () => Promise<WorkspaceGitStatus>) => {
+      const runTargetKey = activeTargetKeyRef.current
       setBusy(true)
       setActionError(undefined)
       try {
         const next = await task()
+        if (
+          !mountedRef.current ||
+          activeTargetKeyRef.current !== runTargetKey
+        ) {
+          return
+        }
         statusSeqRef.current += 1
         setLoadingStatus(false)
         applyStatus(next)
       } catch (cause) {
+        if (
+          !mountedRef.current ||
+          activeTargetKeyRef.current !== runTargetKey
+        ) {
+          return
+        }
         setActionError(errorMessage(cause))
       } finally {
-        setBusy(false)
+        if (mountedRef.current && activeTargetKeyRef.current === runTargetKey) {
+          setBusy(false)
+        }
       }
     },
     [applyStatus],
@@ -542,6 +434,7 @@ export function ChangePanel({
   const handleCommit = useCallback(async () => {
     const trimmed = commitMessage.trim()
     if (!trimmed || totalChanges === 0 || busy || committing) return
+    const runTargetKey = activeTargetKeyRef.current
     setCommitting(true)
     setActionError(undefined)
     try {
@@ -550,15 +443,23 @@ export function ChangePanel({
         trimmed,
         { stageAll: staged.length === 0 },
       )
+      if (!mountedRef.current || activeTargetKeyRef.current !== runTargetKey) {
+        return
+      }
       statusSeqRef.current += 1
       setCommitMessage('')
       setLoadingStatus(false)
       applyStatus(result.status)
       onCommittedRef.current?.(result.sha)
     } catch (cause) {
+      if (!mountedRef.current || activeTargetKeyRef.current !== runTargetKey) {
+        return
+      }
       setActionError(errorMessage(cause))
     } finally {
-      setCommitting(false)
+      if (mountedRef.current && activeTargetKeyRef.current === runTargetKey) {
+        setCommitting(false)
+      }
     }
   }, [
     commitMessage,
