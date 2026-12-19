@@ -19,6 +19,16 @@
   - Added fail-closed live PTY prose and expanded thinking streaming for Antigravity (`agy`), removed Codex's global `│` kill switch so Markdown tables and directory trees stream cleanly alongside scrolled-past-prompt continuation, and lifted Claude's preview ceiling from `16 KiB` to `64 KiB` UTF-8 while tolerating trailing `(ctrl+o to expand)` hints.
   - Wired local Herdr `vela-rpc` terminals directly to `vela daemon` live stream deltas (`thinking_delta`, `text_delta`, `commentary_delta`, `toolcall_end`) for token-by-token streaming with zero polling or PTY scraping, and tightened local `fs.watch` debounce from `150ms` to `50ms`.
 
+### Changed
+
+- Eliminated hot-path performance bottlenecks across Herdr transcripts, Desktop runtime listing, and embedded Vela core queries: memoized parsed JSONL records and snapshots in `TranscriptTailReader` (`O(1)` no-op tails, 1-RPC `<= 100`-line remote opens), deduplicated cold remote switches and reused healthy `file`/`vela-rpc` bindings during working polls, raised the main-process transcript LRU to 32 entries with 5-minute remote `HOME`/`uname` probe caching and 40ms title-broadcast coalescing, replaced `pi` styled-attach buffer concatenation with an `O(N)` incremental scanner, batched Desktop project/session/tray listing RPCs, and eliminated SQLite N+1 queries and unnecessary NDJSON deep cloning in the embedded daemon.
+
+### Fixed
+
+- Eliminated local ↔ remote, Herdr ↔ Herdr, multi-pane, and Project chat switching flashes by keeping `HerdrChatView` mounted across agent switches, adding a 32-entry renderer LRU transcript and model-control cache with Frame-0 warm hydration, guarding `syntheticPendingState` and `isGuiChat` during cold fetches, delaying cold `Loading transcript...` indicators by `140ms`, and removing full-pane fade and header-title blanking transitions.
+- Fixed Radix Dialog portal and slash-menu exit stalls on rapid close/Escape by replacing Framer Motion `AnimatePresence` portal wrappers with compositor-only CSS transitions and hard deadline unmounting (`useDialogPresence`). [#983](https://github.com/glows777/Vela/issues/983)
+- Fixed the 1-frame incoming user message opacity flash (`animation-fill-mode: both`), z-index layering of the sliding sidebar active pill behind space labels, narrow-pane `HerdrTopbar` toggle label collapse (`@[680px]`), and `/btw` Side Chat font scaling and height clamping.
+
 ## [0.14.8] - 2026-12-18
 
 ### Added
