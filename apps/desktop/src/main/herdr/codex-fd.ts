@@ -41,7 +41,8 @@ const CODEX_ROLLOUT_TS_RE =
   /^rollout-(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})-/
 
 const REMOTE_LINUX_PROC_FD_SCRIPT = [
-  '[ -d "/proc/$1/fd" ] || exit 42',
+  '[ -d /proc/$$/fd ] || exit 42',
+  "nl='\n'",
   'for p in "$@"; do',
   '  [ -d "/proc/$p/fd" ] || continue',
   '  for d in "/proc/$p/fd"/*; do',
@@ -50,7 +51,7 @@ const REMOTE_LINUX_PROC_FD_SCRIPT = [
   '    n=${d##*/}',
   '    case "$n" in ""|*[!0-9]*) continue ;; esac',
   '    t=$(readlink "$d" 2>/dev/null) || continue',
-  '    case "$t" in *"/.codex/"*) ;; *) continue ;; esac',
+  '    case "$t" in *"$nl"*) continue ;; *"/.codex/"*) ;; *) continue ;; esac',
   '    f=',
   '    if [ -r "/proc/$p/fdinfo/$n" ]; then',
   '      { while read -r k v _; do',
@@ -190,6 +191,8 @@ function hasUnsafePathChars(filePath: string): boolean {
   return (
     !filePath ||
     filePath.includes('\0') ||
+    filePath.includes('\n') ||
+    filePath.includes('\r') ||
     filePath.includes('\\') ||
     filePath.endsWith(' (deleted)') ||
     filePath.split('/').some((segment) => segment === '..')

@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test'
+import { spawnSync } from 'node:child_process'
 import {
   mkdirSync,
   mkdtempSync,
@@ -1096,12 +1097,104 @@ describe('strict session binding (2A)', () => {
       source: 'pid',
     })
     expect(seenRemoteProcArgvs).toHaveLength(1)
-    expect(seenRemoteProcArgvs[0]?.[2]).toContain(
-      '[ -d "/proc/$1/fd" ] || exit 42',
-    )
-    expect(seenRemoteProcArgvs[0]?.[2]).not.toContain('701')
-    expect(seenRemoteProcArgvs[0]?.[2]).not.toContain('awk')
+    const remoteProcScript = seenRemoteProcArgvs[0]![2]!
+    expect(remoteProcScript).toContain('[ -d /proc/$$/fd ] || exit 42')
+    expect(remoteProcScript).toContain('*"$nl"*) continue ;;')
+    expect(remoteProcScript).not.toContain('701')
+    expect(remoteProcScript).not.toContain('awk')
     expect(seenRemoteProcArgvs[0]?.slice(3)).toEqual(['_', '701'])
+
+    // Execute the actual remote POSIX sh script under real /bin/sh:
+    // 1) Missing procfs exits 42; 2) vanished $1 in multi-child probe skips to live $2;
+    // 3) read-only symlink with embedded newline cannot forge a writable lock/rollout line.
+    const fakeRemoteProc = makeTempHome()
+    const missingProcProbe = spawnSync(
+      '/bin/sh',
+      [
+        '-c',
+        remoteProcScript.replace('/proc/$$/fd', `${fakeRemoteProc}/missing/fd`),
+        '_',
+        '711',
+      ],
+      { encoding: 'utf8' },
+    )
+    expect(missingProcProbe.status).toBe(42)
+
+    mkdirSync(join(fakeRemoteProc, 'self', 'fd'), { recursive: true })
+    mkdirSync(join(fakeRemoteProc, '710', 'fd'), { recursive: true })
+    mkdirSync(join(fakeRemoteProc, '710', 'fdinfo'), { recursive: true })
+    symlinkSync(
+      `/home/bob/${remoteRelOld}`,
+      join(fakeRemoteProc, '710', 'fd', '7'),
+    )
+    writeFileSync(
+      join(fakeRemoteProc, '710', 'fdinfo', '7'),
+      'pos:\t0\nflags:\t0100000\n',
+    )
+    // Child 711 intentionally has no directory (vanished between children read and probe); child 712 is live.
+    mkdirSync(join(fakeRemoteProc, '712', 'fd'), { recursive: true })
+    mkdirSync(join(fakeRemoteProc, '712', 'fdinfo'), { recursive: true })
+    symlinkSync(
+      `/home/bob/repo/.codex/x\n0100002\t/home/bob/.codex/thread-writer-locks/${UUID_B}.lock`,
+      join(fakeRemoteProc, '712', 'fd', '7'),
+    )
+    writeFileSync(
+      join(fakeRemoteProc, '712', 'fdinfo', '7'),
+      'pos:\t0\nflags:\t0100000\n',
+    )
+    symlinkSync(
+      `/home/bob/${remoteRelOld}`,
+      join(fakeRemoteProc, '712', 'fd', '8'),
+    )
+    writeFileSync(
+      join(fakeRemoteProc, '712', 'fdinfo', '8'),
+      'pos:\t0\nflags:\t0100000\n',
+    )
+    symlinkSync(
+      `/home/bob/${remoteRel}`,
+      join(fakeRemoteProc, '712', 'fd', '9'),
+    )
+    writeFileSync(
+      join(fakeRemoteProc, '712', 'fdinfo', '9'),
+      'pos:\t0\nflags:\t0100002\n',
+    )
+
+    const realShMultiChildIo = makeIO('/Users/alice', {
+      onExec(argv) {
+        if (argv[0] === 'printenv' && argv[1] === 'HOME') {
+          return { code: 0, stdout: '/home/bob\n', stderr: '' }
+        }
+        if (argv[0] === 'cat' && argv[1] === '/proc/710/task/710/children') {
+          return { code: 0, stdout: '711 712\n', stderr: '' }
+        }
+        if (argv[0] === 'sh' && argv[1] === '-c' && argv[3] === '_') {
+          const adapted = argv[2]!
+            .replace('/proc/$$/fd', `${fakeRemoteProc}/self/fd`)
+            .replaceAll('/proc/$p', `${fakeRemoteProc}/$p`)
+          const run = spawnSync('/bin/sh', ['-c', adapted, ...argv.slice(3)], {
+            encoding: 'utf8',
+          })
+          return {
+            code: run.status ?? 1,
+            stdout: run.stdout ?? '',
+            stderr: run.stderr ?? '',
+          }
+        }
+        return { code: 1, stdout: '', stderr: '' }
+      },
+    })
+    expect(
+      await findCodexOpenSession({
+        pid: 710,
+        on: 'box-2',
+        io: realShMultiChildIo,
+      }),
+    ).toEqual({
+      kind: 'rollout',
+      path: remoteRel,
+      sessionId: UUID_A,
+      lockVerified: false,
+    })
 
     // Remote Linux rejects unanchored /tmp/evil/.codex/sessions/... and /srv/repo/.codex/thread-writer-locks/...
     const remoteEvilIo = makeIO('/Users/alice', {
