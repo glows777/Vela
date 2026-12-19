@@ -102,12 +102,17 @@ function assertDiffOptions(value: unknown): WorkspaceDiffOptions {
     throw new TypeError('options must be an object')
   }
   const relPath = validateRelativePath(value.path, 'options.path')
+  const origPath =
+    value.origPath !== undefined
+      ? validateRelativePath(value.origPath, 'options.origPath')
+      : undefined
   if (typeof value.staged !== 'boolean') {
     throw new TypeError('options.staged must be a boolean')
   }
   const untracked = assertOptionalBoolean(value.untracked, 'options.untracked')
   return {
     path: relPath,
+    ...(origPath !== undefined ? { origPath } : {}),
     staged: value.staged,
     ...(untracked !== undefined ? { untracked } : {}),
   }

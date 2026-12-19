@@ -988,9 +988,82 @@ describe('workspace inspector target resolution & remote mocked paths', () => {
       expect(readFileSync(path.join(repo, 'sub', 'keep.txt'), 'utf8')).toBe(
         'untracked\n',
       )
+
+      // Staged pure rename preserves rename diff when origPath is supplied
+      execFileSync('git', ['checkout', '--', 'base.txt'], { cwd: repo })
+      execFileSync('git', ['mv', 'base.txt', 'renamed.txt'], { cwd: repo })
+      const renameStatus = await readWorkspaceGitStatus(resolved)
+      const renamedEntry = renameStatus.files.find(
+        (f) => f.path === 'renamed.txt' && f.staged,
+      )
+      expect(renamedEntry).toMatchObject({
+        status: 'R',
+        origPath: 'base.txt',
+        additions: 0,
+        deletions: 0,
+      })
+      const renamePatch = await readWorkspaceGitDiff(resolved, {
+        path: 'renamed.txt',
+        origPath: renamedEntry?.origPath,
+        staged: true,
+      })
+      expect(renamePatch.text).toContain('rename from base.txt')
+      expect(renamePatch.text).toContain('rename to renamed.txt')
+      expect(renamePatch.text).not.toContain('+v1')
     } finally {
       await resolved.cleanup()
     }
+  })
+
+  test('unborn HEAD unstage forces index-only removal when working file changed after staging, and remote ls-files truncation propagates', async () => {
+    const repo = makeTempDir('vela-wi-unborn-dirty-')
+    initGitRepo(repo)
+    writeFileSync(path.join(repo, 'draft.txt'), 'v1\n')
+    await withLocalWorkspace(repo, async (resolved) => {
+      await stageWorkspacePaths(resolved, ['draft.txt'])
+      writeFileSync(path.join(repo, 'draft.txt'), 'v2-edited\n')
+
+      // Single-path unstage succeeds and keeps working file content
+      const afterSingle = await unstageWorkspacePaths(resolved, ['draft.txt'])
+      expect(afterSingle.files.some((f) => f.staged)).toBe(false)
+      expect(readFileSync(path.join(repo, 'draft.txt'), 'utf8')).toBe(
+        'v2-edited\n',
+      )
+
+      // All-path unstage also succeeds with diverged index/worktree
+      await stageWorkspacePaths(resolved, ['draft.txt'])
+      writeFileSync(path.join(repo, 'draft.txt'), 'v3-edited\n')
+      const afterAll = await unstageWorkspacePaths(resolved, 'all')
+      expect(afterAll.files.some((f) => f.staged)).toBe(false)
+      expect(readFileSync(path.join(repo, 'draft.txt'), 'utf8')).toBe(
+        'v3-edited\n',
+      )
+    })
+
+    // Remote transport truncation on git ls-files must propagate truncated=true even with 0 matches
+    const terminal = makeTerminal({
+      address: 'rohan/t10',
+      machine: 'rohan',
+      cwd: '/srv/big',
+    })
+    const truncClient = {
+      getSnapshot: () => makeSnapshot([terminal]),
+      get: async () => terminal,
+      machineExec: async (): Promise<HerdrExecResult> => ({
+        ...makeExecResult('first.txt\0partial'),
+        truncated: true,
+      }),
+    }
+    const res = (await dispatchWorkspaceInspectorRequest(
+      {
+        method: 'searchFiles',
+        target: { kind: 'herdr', address: 'rohan/t10' },
+        query: 'missing-later-file',
+      },
+      { getHerdrClient: () => truncClient },
+    )) as WorkspaceFileSearchResult
+    expect(res.entries).toEqual([])
+    expect(res.truncated).toBe(true)
   })
 
   test('IPC dispatcher validates malformed payloads loudly before execution', async () => {

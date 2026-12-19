@@ -196,13 +196,19 @@ export async function readWorkspaceGitDiff(
       safeTarget,
     ]
   } else if (options.staged) {
+    const origPath = options.origPath
+      ? validateRelativePath(options.origPath, 'origPath')
+      : undefined
+    const diffPaths =
+      origPath && origPath !== relPath ? [origPath, relPath] : [relPath]
     args = [
       ...GIT_READ_PREFIX,
       'diff',
       ...GIT_DIFF_FLAGS,
+      '-M',
       '--cached',
       '--',
-      relPath,
+      ...diffPaths,
     ]
   } else {
     args = [...GIT_READ_PREFIX, 'diff', ...GIT_DIFF_FLAGS, '--', relPath]
@@ -280,7 +286,7 @@ export async function unstageWorkspacePaths(
   if (paths === 'all') {
     const args = hasHead
       ? ['reset', 'HEAD']
-      : ['rm', '-r', '--cached', '--ignore-unmatch', '--', '.']
+      : ['rm', '-r', '-f', '--cached', '--ignore-unmatch', '--', '.']
     const res = await execGit(resolved, args, { cwd: repoRoot })
     if (res.code !== 0) {
       throw new Error(
@@ -299,6 +305,7 @@ export async function unstageWorkspacePaths(
       : [
           '--literal-pathspecs',
           'rm',
+          '-f',
           '--cached',
           '--ignore-unmatch',
           '--',

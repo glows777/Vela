@@ -42,12 +42,36 @@ async function execCommand(
   argv: readonly string[],
   options?: { cwd?: string; timeout?: number; maxStdoutBytes?: number },
 ): Promise<ExecResult> {
+  const maxBytes = options?.maxStdoutBytes
+  if (resolved.isRemote && resolved.client && resolved.machine) {
+    const res = await resolved.client.machineExec({
+      argv: [...argv],
+      on: resolved.machine,
+      cwd: options?.cwd ?? resolved.cwd,
+      timeout: options?.timeout ?? DEFAULT_FILE_TIMEOUT_SEC,
+    })
+    if (res.timed_out) {
+      throw new Error(`Remote command timed out: ${argv[0] ?? 'command'}`)
+    }
+    const rawBuf = Buffer.from(res.stdoutBytes)
+    const exceededMax = maxBytes !== undefined && rawBuf.byteLength > maxBytes
+    const outBuf = exceededMax
+      ? Buffer.from(trimIncompleteUtf8Tail(rawBuf.subarray(0, maxBytes)))
+      : rawBuf
+    const code = res.code ?? (res.signal !== null ? 128 + res.signal : 1)
+    return {
+      code,
+      stdout: outBuf.toString('utf8'),
+      stderr: Buffer.from(res.stderrBytes).toString('utf8').slice(-8192),
+      truncated: Boolean(res.truncated) || exceededMax,
+    }
+  }
+
   const controller = new AbortController()
   let stdout = ''
   let stderr = ''
   let bytes = 0
   let truncated = false
-  const maxBytes = options?.maxStdoutBytes
 
   const result = await resolved.env.exec(
     argv,
@@ -397,9 +421,12 @@ export async function searchWorkspaceFiles(
   ])
 
   if (gitRes.code === 0) {
+    const gitOutput = gitRes.truncated
+      ? gitRes.stdout.slice(0, Math.max(0, gitRes.stdout.lastIndexOf('\0')))
+      : gitRes.stdout
     const seen = new Set<string>()
     const matched: WorkspaceFileEntry[] = []
-    for (const rawPath of gitRes.stdout.split('\0')) {
+    for (const rawPath of gitOutput.split('\0')) {
       if (!rawPath || seen.has(rawPath)) continue
       const name = path.posix.basename(rawPath)
       if (LIST_SKIP_NAMES.has(name)) continue
@@ -409,7 +436,7 @@ export async function searchWorkspaceFiles(
       }
     }
     matched.sort((a, b) => a.path.localeCompare(b.path))
-    const truncated = matched.length > MAX_SEARCH_ENTRIES
+    const truncated = gitRes.truncated || matched.length > MAX_SEARCH_ENTRIES
     return {
       rootName: resolved.rootName,
       entries: matched.slice(0, MAX_SEARCH_ENTRIES),

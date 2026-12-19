@@ -115,6 +115,7 @@ export type WorkspacePushResult = {
 
 export type WorkspaceDiffOptions = {
   path: string
+  origPath?: string
   staged: boolean
   untracked?: boolean
 }
