@@ -73,9 +73,6 @@ class ComposerDraft {
   private revision = 0
   private submitting = 0
   private recovered: Pick<Submission, 'order' | 'body' | 'files'>[] = []
-  get creating() {
-    return this.submitting > 0 && this.key.startsWith('quick:')
-  }
   get sendingEdit() {
     return this.submitting > 0 && this.key.startsWith('edit:')
   }
@@ -218,20 +215,6 @@ class ComposerDraft {
     target.files.push(...this.files)
     target.changed()
   }
-  // Quick chat's empty composer disappears when its first session is created.
-  // Keep the same object for in-flight reads, receipts and future input.
-  rename(key: string) {
-    const previousKey = this.key
-    const text = this.text
-    composers.delete(previousKey)
-    drafts.delete(previousKey)
-    attachmentDrafts.delete(previousKey)
-    this.key = key
-    composers.set(key, this)
-    setDraftText(key, text, true)
-    schedulePersist(previousKey, true)
-    this.changed()
-  }
   get hasInput() {
     return !!(this.text || this.files.length || this.waiting)
   }
@@ -253,7 +236,6 @@ class ComposerDraft {
     if (
       this.disposed ||
       this.sendingEdit ||
-      this.creating ||
       this.waiting ||
       (!body && !this.files.length) ||
       (!command && this.files.some((file) => file.error))
@@ -410,11 +392,7 @@ export function prunePersistedDrafts(
       stale = !sessionIds.has(key.slice('session:'.length))
     } else if (key.startsWith('project:')) {
       stale = !projectIds.has(key.slice('project:'.length))
-    } else if (
-      key.startsWith('home:') &&
-      key !== 'home:__quick__' &&
-      !key.startsWith('home:ws:')
-    ) {
+    } else if (key.startsWith('home:') && !key.startsWith('home:ws:')) {
       stale = !projectIds.has(key.slice('home:'.length))
     }
     if (!stale) continue

@@ -21,7 +21,6 @@ const PERSISTABLE_DRAFT_PREFIXES = [
   'home:',
   'project:',
   'session:',
-  'quick:',
   'herdr:',
 ] as const
 

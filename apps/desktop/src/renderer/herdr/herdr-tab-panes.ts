@@ -13,6 +13,7 @@ import {
   type HerdrSpace,
   type HerdrTerminal,
 } from '../../shared/herdr.ts'
+import { normalizeHerdrFolder } from '../../shared/herdr-space.ts'
 import {
   classifyHerdrTerminal,
   type HerdrTerminalKind,
@@ -32,17 +33,10 @@ export type HerdrTabMembership = {
   paneOrder: number
 }
 
-function normalizeFolder(folder: string | null | undefined): string {
-  if (!folder) return ''
-  const trimmed = folder.trim().replaceAll('\\', '/')
-  if (!trimmed) return ''
-  return trimmed.length > 1 ? trimmed.replace(/\/+$/, '') : trimmed
-}
-
 function labelSpaceDiscriminator(terminal: HerdrTerminal): string {
   const explicit = terminal.labels[HERDR_SPACE_LABEL]?.trim()
   if (explicit) return `space:${explicit}`
-  const cwd = normalizeFolder(terminal.foreground?.cwd || terminal.cwd)
+  const cwd = normalizeHerdrFolder(terminal.foreground?.cwd || terminal.cwd)
   return cwd ? `cwd:${cwd}` : ''
 }
 

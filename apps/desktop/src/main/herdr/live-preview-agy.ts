@@ -55,9 +55,18 @@ const AGY_EXPAND_RE = /\(ctrl\+o\s+to\s+expand\)/iu
 const AGY_PROSE_TOOL_LINE_RE = /^\s*[└⎿]/u
 const AGY_TOOL_CONNECTOR_LINE_RE = /^\s*[└⎿├│]/u
 const CJK_RE = /[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}]/u
+const NON_ALNUM_RE = /[^\p{L}\p{N}]/gu
+const ALNUM_CHAR_RE = /[\p{L}\p{N}]/u
+const MD_LINK_RE = /\[([^\]]+)\]\([^)\s\n]+\)/g
+const FENCE_OPEN_LINE_RE = /^[ \t]{0,3}(`{3,}|~{3,})([^\r\n]*)$/
+const FENCE_CLOSE_LINE_RE = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/
 
 function collapseWs(s: string): string {
   return s.replace(/\s+/g, ' ').trim()
+}
+
+function toAlnum(s: string): string {
+  return s.normalize('NFKC').toLowerCase().replace(NON_ALNUM_RE, '')
 }
 
 function analyzeAgyRowStyle(rawLine: string): {
@@ -127,95 +136,325 @@ function analyzeAgyRowStyle(rawLine: string): {
   }
 }
 
-function promptTextMatches(
-  visiblePrompt: string,
-  expectedPrompt: string,
-): boolean {
-  const expectedForms = markdownAlnumForms(expectedPrompt)
-  if (!expectedForms.stripped) {
-    const a = collapseWs(visiblePrompt.normalize('NFKC'))
-    const b = collapseWs(expectedPrompt.normalize('NFKC'))
-    return Boolean(a && b && (a === b || b.endsWith(a)))
-  }
-  const actualForms = markdownAlnumForms(visiblePrompt)
-  if (!actualForms.stripped) return false
+function isPromptBarrier(line: string): boolean {
+  const trimmed = line.trim()
   return (
-    actualForms.stripped === expectedForms.stripped ||
-    actualForms.stripped === expectedForms.withUrls ||
-    actualForms.withUrls === expectedForms.withUrls ||
-    (actualForms.stripped.length >= 16 &&
-      (expectedForms.stripped.endsWith(actualForms.stripped) ||
-        expectedForms.stripped.startsWith(actualForms.stripped)))
+    SOLID_RULE_RE.test(trimmed) ||
+    AGY_TOOL_ROW_RE.test(line) ||
+    AGY_THOUGHT_COLLAPSED_RE.test(line) ||
+    AGY_THOUGHT_EXPANDED_RE.test(line) ||
+    AGY_PROMPT_LINE_RE.test(line) ||
+    AGY_BANNER_RE.test(line) ||
+    AGY_SPINNER_RE.test(line) ||
+    AGY_TIP_RE.test(line)
   )
 }
 
-/**
- * Extracts the contiguous user-prompt block ending at `endIdx` when `endIdx` is either
- * a `> ...` row or a col-0 hard-wrapped continuation of a `> ...` row directly above it.
- */
-function extractUserPromptEndingAt(
-  cleanLines: readonly string[],
-  endIdx: number,
-): string | null {
-  let start = endIdx
-  for (let steps = 0; steps < 6 && start >= 0; steps++) {
-    const line = cleanLines[start]!
-    if (AGY_PROMPT_LINE_RE.test(line)) {
-      if (AGY_NUMBERED_PROMPT_RE.test(line)) return null
-      const head = line.replace(/^>\s*/, '')
-      const rest = cleanLines.slice(start + 1, endIdx + 1)
-      const combined = [head, ...rest].join('').trim()
-      return combined || null
-    }
-    if (
-      !line.trim() ||
-      line.startsWith('  ') ||
-      SOLID_RULE_RE.test(line.trim()) ||
-      AGY_TOOL_ROW_RE.test(line) ||
-      AGY_THOUGHT_COLLAPSED_RE.test(line) ||
-      AGY_THOUGHT_EXPANDED_RE.test(line) ||
-      AGY_BANNER_RE.test(line)
-    ) {
-      return null
-    }
-    start--
+function trailingAfterLastAlnum(s: string): string {
+  const norm = s.normalize('NFKC')
+  let lastEnd = 0
+  let offset = 0
+  for (const ch of norm) {
+    const next = offset + ch.length
+    if (ALNUM_CHAR_RE.test(ch)) lastEnd = next
+    offset = next
   }
-  return null
+  return norm.slice(lastEnd)
 }
 
-function findLatestVisiblePrompt(
+function stripFenceLines(text: string): string {
+  const lines = text.split(/\r?\n/)
+  const kept: string[] = []
+  let fence: { char: '`' | '~'; len: number } | null = null
+  for (const line of lines) {
+    if (fence) {
+      const close = FENCE_CLOSE_LINE_RE.exec(line)
+      if (
+        close &&
+        close[1]![0] === fence.char &&
+        close[1]!.length >= fence.len
+      ) {
+        fence = null
+        continue
+      }
+      kept.push(line)
+      continue
+    }
+    const open = FENCE_OPEN_LINE_RE.exec(line)
+    if (open && (open[1]![0] !== '`' || !(open[2] ?? '').includes('`'))) {
+      fence = { char: open[1]![0] as '`' | '~', len: open[1]!.length }
+      continue
+    }
+    kept.push(line)
+  }
+  return kept.join('\n')
+}
+
+function advanceCollapsedOffsets(
+  expected: string,
+  offsets: ReadonlySet<number>,
+  row: string,
+): Set<number> {
+  const part = collapseWs(row.normalize('NFKC'))
+  if (!part) return new Set(offsets)
+  const next = new Set<number>()
+  for (const at of offsets) {
+    const starts = at > 0 && expected[at] === ' ' ? [at, at + 1] : [at]
+    for (const s of starts) {
+      if (expected.startsWith(part, s)) next.add(s + part.length)
+    }
+  }
+  return next
+}
+
+type AlnumPromptTarget = {
+  alnum: string
+  tailFull: string
+  hasTrailingSymbolLine: boolean
+  tailOffsets: Set<number> | null
+  sawBlankAfterAlnum: boolean
+}
+
+function makeAlnumTarget(text: string, alnum: string): AlnumPromptTarget {
+  const rawTail = trailingAfterLastAlnum(text)
+  const nlIdx = rawTail.indexOf('\n')
+  const tailNextLines = nlIdx >= 0 ? collapseWs(rawTail.slice(nlIdx + 1)) : ''
+  return {
+    alnum,
+    tailFull: collapseWs(rawTail),
+    hasTrailingSymbolLine: tailNextLines.length > 0,
+    tailOffsets: null,
+    sawBlankAfterAlnum: false,
+  }
+}
+
+function buildAlnumTargets(trimmedExpected: string): AlnumPromptTarget[] {
+  const expectedForms = markdownAlnumForms(trimmedExpected)
+  const rawAlnum = toAlnum(trimmedExpected)
+  const noFences = stripFenceLines(trimmedExpected)
+  const strippedMd = noFences.replace(MD_LINK_RE, '$1')
+
+  const candidates: [string, string][] = [
+    [trimmedExpected, rawAlnum],
+    [noFences, expectedForms.withUrls],
+    [strippedMd, expectedForms.stripped],
+  ]
+  const seen = new Set<string>()
+  const targets: AlnumPromptTarget[] = []
+  for (const [text, alnum] of candidates) {
+    if (!alnum) continue
+    const target = makeAlnumTarget(text, alnum)
+    const key = `${target.alnum}\0${target.tailFull}\0${target.hasTrailingSymbolLine ? '1' : '0'}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    targets.push(target)
+  }
+  return targets
+}
+
+/**
+ * Finds the `> ...` prompt start row at or directly above `endIdx` across col-0
+ * hard-wrapped lines, skipping numbered pickers (`> 1. ...`).
+ */
+function findUserPromptStartAt(
+  cleanLines: readonly string[],
+  endIdx: number,
+): number {
+  for (let start = endIdx; start >= 0; start--) {
+    const line = cleanLines[start]!
+    if (AGY_PROMPT_LINE_RE.test(line)) {
+      return AGY_NUMBERED_PROMPT_RE.test(line) ? -1 : start
+    }
+    if (!line.trim() || line.startsWith('  ') || isPromptBarrier(line)) {
+      return -1
+    }
+  }
+  return -1
+}
+
+function extractPromptRowText(line: string, isFirst: boolean): string | null {
+  if (isFirst) return line.replace(/^>\s*/, '')
+  if (line.startsWith('  ')) return line.slice(2)
+  return isPromptBarrier(line) ? null : line
+}
+
+/**
+ * Consumes a full single-line or multi-line `agy` user prompt starting at `promptStartIdx`
+ * across col-0 wraps, internal blank lines, and 2-space-indented continuation rows up to
+ * `maxIdx`. Returns the inclusive final prompt row (`>= minEndIdx`) when the FULL
+ * `expectedPrompt` matches, or `null` on partial/mismatched prompts.
+ */
+function consumeUserPromptAt(
+  cleanLines: readonly string[],
+  promptStartIdx: number,
+  maxIdx: number,
+  expectedPrompt: string,
+  minEndIdx = promptStartIdx,
+): number | null {
+  const firstLine = cleanLines[promptStartIdx]
+  if (
+    !firstLine ||
+    !AGY_PROMPT_LINE_RE.test(firstLine) ||
+    AGY_NUMBERED_PROMPT_RE.test(firstLine)
+  ) {
+    return null
+  }
+  const trimmedExpected = expectedPrompt.trim()
+  if (!trimmedExpected) return null
+
+  const isPromptEndBoundary = (i: number): boolean => {
+    if (i < minEndIdx) return false
+    if (i === maxIdx) return true
+    const next = cleanLines[i + 1]!
+    return !next.trim() || (!next.startsWith('  ') && isPromptBarrier(next))
+  }
+
+  const targets = buildAlnumTargets(trimmedExpected)
+  if (targets.length === 0) {
+    const expectedWs = collapseWs(trimmedExpected.normalize('NFKC'))
+    if (!expectedWs) return null
+    let offsets = new Set([0])
+    for (let i = promptStartIdx; i <= maxIdx; i++) {
+      const line = cleanLines[i]!
+      if (i > promptStartIdx && !line.trim()) continue
+      const rowText = extractPromptRowText(line, i === promptStartIdx)
+      if (rowText === null) break
+      offsets = advanceCollapsedOffsets(expectedWs, offsets, rowText)
+      if (offsets.size === 0) break
+      if (offsets.has(expectedWs.length)) {
+        return isPromptEndBoundary(i) ? i : null
+      }
+    }
+    return null
+  }
+
+  let accAlnum = ''
+  let matchedEnd: number | null = null
+  let activeTargets = targets
+
+  for (let i = promptStartIdx; i <= maxIdx; i++) {
+    const line = cleanLines[i]!
+    if (i > promptStartIdx && !line.trim()) {
+      for (const target of activeTargets) {
+        if (target.tailOffsets !== null) target.sawBlankAfterAlnum = true
+      }
+      continue
+    }
+
+    const rowText = extractPromptRowText(line, i === promptStartIdx)
+    if (rowText === null) break
+
+    const rowAlnum = toAlnum(rowText)
+    if (rowAlnum.length > 0) {
+      accAlnum += rowAlnum
+      const nextTargets: AlnumPromptTarget[] = []
+      for (const target of activeTargets) {
+        if (!target.alnum.startsWith(accAlnum)) continue
+        if (accAlnum.length === target.alnum.length) {
+          const rowTail = trailingAfterLastAlnum(rowText)
+          const offsets = advanceCollapsedOffsets(
+            target.tailFull,
+            new Set([0]),
+            rowTail,
+          )
+          target.tailOffsets = offsets
+          target.sawBlankAfterAlnum = false
+          if (
+            isPromptEndBoundary(i) &&
+            (offsets.has(target.tailFull.length) ||
+              !target.hasTrailingSymbolLine)
+          ) {
+            matchedEnd = i
+          }
+          if (offsets.size > 0 && !offsets.has(target.tailFull.length)) {
+            nextTargets.push(target)
+          }
+        } else {
+          nextTargets.push(target)
+        }
+      }
+      activeTargets = nextTargets
+      if (activeTargets.length === 0) break
+    } else {
+      const nextTargets: AlnumPromptTarget[] = []
+      for (const target of activeTargets) {
+        if (target.tailOffsets === null) {
+          nextTargets.push(target)
+          continue
+        }
+        if (!target.hasTrailingSymbolLine && target.sawBlankAfterAlnum) {
+          continue
+        }
+        const offsets = advanceCollapsedOffsets(
+          target.tailFull,
+          target.tailOffsets,
+          rowText,
+        )
+        if (offsets.size === 0) continue
+        target.tailOffsets = offsets
+        if (isPromptEndBoundary(i) && offsets.has(target.tailFull.length)) {
+          matchedEnd = i
+        }
+        if (!offsets.has(target.tailFull.length)) {
+          nextTargets.push(target)
+        }
+      }
+      activeTargets = nextTargets
+      if (activeTargets.length === 0) break
+    }
+  }
+
+  return matchedEnd
+}
+
+function hasLatestVisiblePromptMatching(
   cleanLines: readonly string[],
   maxIdx: number,
-): string | null {
+  expectedPrompt: string,
+  allowProseBeforeAnchor: boolean,
+): boolean {
   for (let i = maxIdx; i >= 0; i--) {
     const line = cleanLines[i]!
     if (!AGY_PROMPT_LINE_RE.test(line) || AGY_NUMBERED_PROMPT_RE.test(line)) {
       continue
     }
-    let end = i
-    while (end + 1 <= maxIdx) {
-      const next = cleanLines[end + 1]!
-      if (
-        !next.trim() ||
-        next.startsWith('  ') ||
-        SOLID_RULE_RE.test(next.trim()) ||
-        AGY_TOOL_ROW_RE.test(next) ||
-        AGY_THOUGHT_COLLAPSED_RE.test(next) ||
-        AGY_THOUGHT_EXPANDED_RE.test(next)
-      ) {
+    let minEndIdx = i
+    while (minEndIdx + 1 <= maxIdx) {
+      const next = cleanLines[minEndIdx + 1]!
+      if (!next.trim() || next.startsWith('  ') || isPromptBarrier(next)) {
         break
       }
-      end++
+      minEndIdx++
     }
-    const text = [
-      line.replace(/^>\s*/, ''),
-      ...cleanLines.slice(i + 1, end + 1),
-    ]
-      .join('')
-      .trim()
-    if (text) return text
+    const promptEndIdx = consumeUserPromptAt(
+      cleanLines,
+      i,
+      maxIdx,
+      expectedPrompt,
+      minEndIdx,
+    )
+    if (promptEndIdx === null) return false
+    if (!allowProseBeforeAnchor) {
+      let hasNonBlank = false
+      let hasStepRow = false
+      for (let k = promptEndIdx + 1; k <= maxIdx; k++) {
+        const between = cleanLines[k]!
+        if (!between.trim()) continue
+        hasNonBlank = true
+        if (
+          AGY_TOOL_ROW_RE.test(between) ||
+          AGY_THOUGHT_COLLAPSED_RE.test(between) ||
+          AGY_THOUGHT_EXPANDED_RE.test(between)
+        ) {
+          hasStepRow = true
+          break
+        }
+      }
+      if (hasNonBlank && !hasStepRow) return false
+    }
+    return true
   }
-  return null
+  return false
 }
 
 function joinAgyLines(
@@ -359,55 +598,51 @@ export function extractAgySnapshot(
   let scrolled = false
   let expandedThinking = false
   let anchoredToTool = false
+  let startIdx = 0
   if (anchorIdx < 0) {
     if (!previous || (!previous.text && !previous.thinking)) return null
     scrolled = true
   } else {
     const anchorLine = cleanLines[anchorIdx]!
-    if (AGY_THOUGHT_EXPANDED_RE.test(anchorLine)) {
-      expandedThinking = true
-    } else if (
+    if (
+      AGY_THOUGHT_EXPANDED_RE.test(anchorLine) ||
       AGY_THOUGHT_COLLAPSED_RE.test(anchorLine) ||
       AGY_TOOL_ROW_RE.test(anchorLine)
     ) {
+      expandedThinking = AGY_THOUGHT_EXPANDED_RE.test(anchorLine)
       anchoredToTool = AGY_TOOL_ROW_RE.test(anchorLine)
-      if (!previous && !options?.afterToolStep && options?.lastUserPrompt) {
-        const visiblePrompt = findLatestVisiblePrompt(cleanLines, anchorIdx - 1)
-        if (
-          !visiblePrompt ||
-          !promptTextMatches(visiblePrompt, options.lastUserPrompt)
-        ) {
-          return null
-        }
-      }
-    } else {
-      const promptBlock = extractUserPromptEndingAt(cleanLines, anchorIdx)
-      if (!promptBlock) return null
       if (
-        options?.lastUserPrompt != null &&
-        !promptTextMatches(promptBlock, options.lastUserPrompt)
+        !previous &&
+        !options?.afterToolStep &&
+        options?.lastUserPrompt &&
+        !hasLatestVisiblePromptMatching(
+          cleanLines,
+          anchorIdx - 1,
+          options.lastUserPrompt,
+          anchoredToTool,
+        )
       ) {
         return null
       }
+      startIdx = anchorIdx + 1
+    } else {
+      // Direct-prompt branch: without `lastUserPrompt`, 2-space-indented prompt
+      // continuations are indistinguishable from assistant prose, so fail closed.
+      if (!options?.lastUserPrompt) return null
+      const promptStartIdx = findUserPromptStartAt(cleanLines, anchorIdx)
+      if (promptStartIdx < 0) return null
+      const promptEndIdx = consumeUserPromptAt(
+        cleanLines,
+        promptStartIdx,
+        chatEnd,
+        options.lastUserPrompt,
+        anchorIdx,
+      )
+      if (promptEndIdx === null) return null
+      startIdx = promptEndIdx + 1
     }
   }
 
-  if (
-    expandedThinking &&
-    !previous &&
-    !options?.afterToolStep &&
-    options?.lastUserPrompt
-  ) {
-    const visiblePrompt = findLatestVisiblePrompt(cleanLines, anchorIdx - 1)
-    if (
-      !visiblePrompt ||
-      !promptTextMatches(visiblePrompt, options.lastUserPrompt)
-    ) {
-      return null
-    }
-  }
-
-  let startIdx = anchorIdx + 1
   while (startIdx <= chatEnd && !cleanLines[startIdx]!.trim()) startIdx++
   if (startIdx > chatEnd) return null
 

@@ -4,16 +4,8 @@
  * `pi`, `codex` (`session_index.jsonl` + rollout fallback), and local/remote `vela` CLI.
  */
 
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readSync,
-  realpathSync,
-} from 'node:fs'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { lstatSync, realpathSync } from 'node:fs'
+import { join, relative, resolve, sep } from 'node:path'
 import { stripAgyUserEnvelope } from './parsers/agy.ts'
 import {
   asRecord,
@@ -23,6 +15,7 @@ import {
   normalizeSessionTitle,
 } from './parsers/normalize.ts'
 import type { SessionBinding, TranscriptIO } from './parsers/types.ts'
+import { isStrictlyInside, readLocalBoundedNoFollow } from './safe-fs.ts'
 import { fetchRemoteVelaTitle } from './vela-remote.ts'
 
 export { normalizeSessionTitle }
@@ -182,16 +175,6 @@ export function parsePbtxtTitle(text: string): string | undefined {
   return normalizeSessionTitle(unescapePbtxtString(match[1]))
 }
 
-function isStrictlyInside(root: string, candidate: string): boolean {
-  const rel = relative(root, candidate)
-  return (
-    Boolean(rel) &&
-    rel !== '..' &&
-    !rel.startsWith(`..${sep}`) &&
-    !isAbsolute(rel)
-  )
-}
-
 function isSafeLocalRegularPath(root: string, candidate: string): boolean {
   if (!isStrictlyInside(root, candidate)) return false
   try {
@@ -218,38 +201,10 @@ function readLocalSliceNoFollow(
   maxBytes: number,
   fromTail: boolean,
 ): string | null {
-  if (!filePath || filePath.includes('\0') || maxBytes <= 0) return null
-  const flags =
-    constants.O_RDONLY |
-    (constants.O_NOFOLLOW ?? 0) |
-    (constants.O_NONBLOCK ?? 0)
-  let fd: number
-  try {
-    fd = openSync(filePath, flags)
-  } catch {
-    return null
-  }
-  try {
-    const info = fstatSync(fd)
-    if (!info.isFile() || info.size <= 0) return null
-    const start = fromTail ? Math.max(0, info.size - maxBytes) : 0
-    const toRead = fromTail ? info.size - start : Math.min(info.size, maxBytes)
-    const buf = Buffer.allocUnsafe(toRead)
-    let offset = 0
-    while (offset < toRead) {
-      const n = readSync(fd, buf, offset, toRead - offset, start + offset)
-      if (n <= 0) break
-      offset += n
-    }
-    const text = buf.subarray(0, offset).toString('utf8')
-    if (!fromTail || start === 0) return text
-    const firstNewline = text.indexOf('\n')
-    return firstNewline >= 0 ? text.slice(firstNewline + 1) : text
-  } catch {
-    return null
-  } finally {
-    closeSync(fd)
-  }
+  return readLocalBoundedNoFollow(filePath, maxBytes, {
+    fromTail,
+    emptyAsNull: true,
+  })
 }
 
 function parseJsonLines(text: string | null): Record<string, unknown>[] {

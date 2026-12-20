@@ -6,7 +6,7 @@
 
 import { lstatSync, readdirSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import {
   type HerdrSlashCommand,
   type HerdrTerminal,
@@ -14,10 +14,8 @@ import {
   terminalMachineOf,
 } from '../../shared/herdr.ts'
 import type { HerdrClient } from './client.ts'
-import {
-  detectTerminalEngine,
-  readLocalFileNoFollow,
-} from './parsers/normalize.ts'
+import { detectTerminalEngine } from './parsers/normalize.ts'
+import { isStrictlyInside, readLocalBoundedNoFollow } from './safe-fs.ts'
 import { toBindingTerminal } from './transcript-watch.ts'
 
 export const HERDR_COMMANDS_CACHE_TTL_MS = 5 * 60 * 1000
@@ -171,16 +169,6 @@ export function getBuiltinHerdrCommands(
   const normalized = normalizeHerdrEngine(engine)
   if (!isSupportedCommandEngine(normalized)) return []
   return BUILTIN_COMMANDS[normalized].map((cmd) => ({ ...cmd }))
-}
-
-function isStrictlyInside(root: string, candidate: string): boolean {
-  const rel = relative(root, candidate)
-  return (
-    Boolean(rel) &&
-    rel !== '..' &&
-    !rel.startsWith(`..${sep}`) &&
-    !isAbsolute(rel)
-  )
 }
 
 function isSafeEntryName(name: string): boolean {
@@ -356,7 +344,17 @@ function readContainedRegularFile(
     return null
   }
   if (!isStrictlyInside(realRoot, realFile)) return null
-  return readLocalFileNoFollow(filePath, MAX_COMMAND_FILE_BYTES)
+  return readLocalBoundedNoFollow(filePath, MAX_COMMAND_FILE_BYTES, {
+    rejectOversize: true,
+  })
+}
+
+function listSafeDirEntries(dirPath: string): string[] {
+  try {
+    return readdirSync(dirPath).sort().filter(isSafeEntryName)
+  } catch {
+    return []
+  }
 }
 
 function scanMarkdownCommands(
@@ -365,17 +363,9 @@ function scanMarkdownCommands(
   seenNames: Set<string>,
   maxTotal: number,
 ): void {
-  let entries: string[]
-  try {
-    entries = readdirSync(dir.path).sort()
-  } catch {
-    return
-  }
-  for (const entry of entries) {
+  for (const entry of listSafeDirEntries(dir.path)) {
     if (out.length >= maxTotal) return
-    if (!isSafeEntryName(entry) || !entry.toLowerCase().endsWith('.md')) {
-      continue
-    }
+    if (!entry.toLowerCase().endsWith('.md')) continue
     const content = readContainedRegularFile(
       dir.realPath,
       join(dir.path, entry),
@@ -402,15 +392,8 @@ function scanSkillDirectories(
   seenNames: Set<string>,
   maxTotal: number,
 ): void {
-  let entries: string[]
-  try {
-    entries = readdirSync(dir.path).sort()
-  } catch {
-    return
-  }
-  for (const entry of entries) {
+  for (const entry of listSafeDirEntries(dir.path)) {
     if (out.length >= maxTotal) return
-    if (!isSafeEntryName(entry)) continue
     const subPath = join(dir.path, entry)
     let subStat: ReturnType<typeof lstatSync>
     try {

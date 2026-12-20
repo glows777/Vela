@@ -5,6 +5,12 @@
  */
 
 import type { HerdrSnapshot, HerdrSpace } from '../../shared/herdr.ts'
+import {
+  collectHerdrDocSpacesForMachine,
+  isValidLocalHerdrSpaceId,
+  normalizeHerdrFolder,
+  stripHerdrMachinePrefix,
+} from '../../shared/herdr-space.ts'
 import { buildHerdrSidebarModel } from './herdr-sidebar-model.ts'
 import { pathBasename } from './view-helpers.ts'
 
@@ -36,55 +42,6 @@ type NewAgentSpaceOption = {
   empty: boolean
 }
 
-function normalizeFolderCompare(value: string | undefined): string {
-  if (!value) return ''
-  const trimmed = value.trim().replaceAll('\\', '/')
-  if (!trimmed) return ''
-  return trimmed.length > 1 ? trimmed.replace(/\/+$/, '') : trimmed
-}
-
-function stripMachinePrefix(id: string, machine: string | null): string {
-  if (!machine) return id
-  const prefix = `${machine}/`
-  return id.startsWith(prefix) ? id.slice(prefix.length) : id
-}
-
-function isValidLocalSpaceId(id: string): boolean {
-  return id.length > 0 && !id.includes('/')
-}
-
-/**
- * Mirrors `main/herdr/launch.ts` `collectCandidateDocSpaces` so the dialog offers the exact
- * local and remote `Herdr.app` doc spaces that `launchHerdrTerminal` resolves for `tab.new`.
- */
-function collectDocSpacesForMachine(
-  docs: HerdrSnapshot['docs'],
-  machine: string | null,
-): HerdrSpace[] {
-  if (machine === null) {
-    return (docs['']?.spaces ?? []).filter((space) =>
-      isValidLocalSpaceId(space.id),
-    )
-  }
-  const out: HerdrSpace[] = []
-  const seenLocalIds = new Set<string>()
-  for (const space of docs[machine]?.spaces ?? []) {
-    const localId = stripMachinePrefix(space.id, machine)
-    if (!isValidLocalSpaceId(localId) || seenLocalIds.has(localId)) continue
-    seenLocalIds.add(localId)
-    out.push(space)
-  }
-  const prefix = `${machine}/`
-  for (const space of docs['']?.spaces ?? []) {
-    if (!space.id.startsWith(prefix)) continue
-    const localId = stripMachinePrefix(space.id, machine)
-    if (!isValidLocalSpaceId(localId) || seenLocalIds.has(localId)) continue
-    seenLocalIds.add(localId)
-    out.push(space)
-  }
-  return out
-}
-
 /**
  * Collects selectable existing spaces across this computer and connected remote machines:
  * 1. Live sidebar spaces first (exact sidebar order, real spaces + synthetic folder spaces).
@@ -114,11 +71,15 @@ export function collectNewAgentSpaces(
 
   for (const target of connectedMachines) {
     const machineKey = target.machine ?? ''
-    const docSpaces = collectDocSpacesForMachine(snapshot.docs, target.machine)
+    const docSpaces = collectHerdrDocSpacesForMachine(
+      snapshot.docs,
+      target.machine,
+      { validateLocalId: true },
+    )
     const docByLocalId = new Map<string, HerdrSpace>()
     for (const docSpace of docSpaces) {
       docByLocalId.set(
-        stripMachinePrefix(docSpace.id, target.machine),
+        stripHerdrMachinePrefix(docSpace.id, target.machine),
         docSpace,
       )
     }
@@ -129,12 +90,15 @@ export function collectNewAgentSpaces(
     const sidebarGroup = sidebarByMachine.get(machineKey)
     for (const space of sidebarGroup?.spaces ?? []) {
       if (space.realSpaceId) {
-        const localId = stripMachinePrefix(space.realSpaceId, target.machine)
-        if (!isValidLocalSpaceId(localId) || seenLocalIds.has(localId)) {
+        const localId = stripHerdrMachinePrefix(
+          space.realSpaceId,
+          target.machine,
+        )
+        if (!isValidLocalHerdrSpaceId(localId) || seenLocalIds.has(localId)) {
           continue
         }
         seenLocalIds.add(localId)
-        const normFolder = normalizeFolderCompare(space.folder ?? undefined)
+        const normFolder = normalizeHerdrFolder(space.folder)
         if (normFolder) seenFolders.add(normFolder)
         out.push({
           key: `${machineKey}::${localId}`,
@@ -147,7 +111,7 @@ export function collectNewAgentSpaces(
           empty: false,
         })
       } else {
-        const normFolder = normalizeFolderCompare(space.folder ?? undefined)
+        const normFolder = normalizeHerdrFolder(space.folder)
         if (!normFolder || seenFolders.has(normFolder)) continue
         seenFolders.add(normFolder)
         out.push({
@@ -163,11 +127,12 @@ export function collectNewAgentSpaces(
     }
 
     for (const docSpace of docSpaces) {
-      const localId = stripMachinePrefix(docSpace.id, target.machine)
-      if (!isValidLocalSpaceId(localId) || seenLocalIds.has(localId)) continue
+      const localId = stripHerdrMachinePrefix(docSpace.id, target.machine)
+      if (!isValidLocalHerdrSpaceId(localId) || seenLocalIds.has(localId)) {
+        continue
+      }
       seenLocalIds.add(localId)
-      const folder =
-        normalizeFolderCompare(docSpace.folder ?? undefined) || null
+      const folder = normalizeHerdrFolder(docSpace.folder) || null
       const name =
         docSpace.name.trim() ||
         (folder ? pathBasename(folder).trim() : '') ||
@@ -200,18 +165,18 @@ function matchSpaceOption(
 ): NewAgentSpaceOption | undefined {
   const trimmedSpaceId = spaceId?.trim()
   if (trimmedSpaceId && !trimmedSpaceId.startsWith('folder:')) {
-    const localId = stripMachinePrefix(trimmedSpaceId, machine)
+    const localId = stripHerdrMachinePrefix(trimmedSpaceId, machine)
     const byId = spaces.find(
       (item) => item.machine === machine && item.realSpaceId === localId,
     )
     if (byId) return byId
   }
-  const normFolder = normalizeFolderCompare(cwd)
+  const normFolder = normalizeHerdrFolder(cwd)
   if (!normFolder) return undefined
   let best: NewAgentSpaceOption | undefined
   for (const item of spaces) {
     if (item.machine !== machine) continue
-    if (normalizeFolderCompare(item.folder ?? undefined) !== normFolder) {
+    if (normalizeHerdrFolder(item.folder) !== normFolder) {
       continue
     }
     if (!best || spaceMatchRank(item) > spaceMatchRank(best)) {
