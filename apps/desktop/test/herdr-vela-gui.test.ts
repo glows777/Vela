@@ -2,8 +2,12 @@ import { describe, expect, test } from 'bun:test'
 import type { RuntimeEvent, VelaRuntime } from '@glows777/vela'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import type { TranscriptExecResult } from '../src/main/herdr/parsers/types.ts'
+import type {
+  TranscriptExecResult,
+  TranscriptIO,
+} from '../src/main/herdr/parsers/types.ts'
 import { HerdrTranscriptService } from '../src/main/herdr/transcript-service.ts'
+import { loadVelaRpcState } from '../src/main/herdr/vela-remote.ts'
 import { isStandaloneVelaChangeEvent } from '../src/main/runtime-events.ts'
 import {
   fetchLocalVelaSessionMessages,
@@ -998,6 +1002,118 @@ describe('Local runtime Vela helpers and UI surfaces', () => {
     expect(cappedPage.messages).toHaveLength(50)
     expect(cappedPage.messages[0]?.id).toBe('notify:16')
     expect(cappedPage.messages.at(-1)?.id).toBe('notify:65')
+  })
+
+  test('fetchLocalVelaSessionMessages propagates events.list failures loudly so loadVelaRpcState preserves cached notices and sets error', async () => {
+    const failingRuntime = {
+      sessions: {
+        get: async () => ({
+          id: 'local-err',
+          projectId: null,
+          createdAt: '2026-12-18T00:00:00.000Z',
+        }),
+        messages: async () => ({
+          messages: [
+            {
+              id: 'm1',
+              sessionId: 'local-err',
+              runId: null,
+              seq: 1,
+              kind: 'message',
+              role: 'user',
+              text: 'Hello',
+              content: [{ type: 'text', text: 'Hello' }],
+              createdAt: '2026-12-18T00:00:05.000Z',
+            },
+          ],
+        }),
+        inspect: async () => ({
+          modelInfo: { ref: 'anthropic/claude-sonnet-4-5' },
+          thinkingLevel: 'medium',
+        }),
+      },
+      events: {
+        list: async (opts: { types?: readonly string[] }) => {
+          if (opts.types?.includes('notify')) {
+            throw new Error('daemon events RPC unavailable')
+          }
+          return []
+        },
+      },
+      bindings: { list: async () => [] },
+      settings: { get: async () => ({ lark: { enabled: false } }) },
+    } as unknown as VelaRuntime
+
+    await expect(
+      fetchLocalVelaSessionMessages(
+        failingRuntime,
+        { sessionId: 'local-err', recent: true, limit: 20 },
+        { getForMessage: () => undefined },
+      ),
+    ).rejects.toThrow('daemon events RPC unavailable')
+
+    const terminal = makeHerdrTerminal({
+      address: 't-local-err',
+      machine: null,
+      labels: { 'vela.session': 'vela:id:local-err' },
+    })
+    const binding = {
+      kind: 'vela-rpc' as const,
+      engine: 'vela' as const,
+      sessionId: 'local-err',
+      source: 'label' as const,
+    }
+    const cachedState: HerdrTranscriptState<Message> = {
+      terminal: terminal.address,
+      binding,
+      messages: [
+        {
+          id: 'm1',
+          sessionId: 'local-err',
+          role: 'user',
+          text: 'Hello',
+          createdAt: '2026-12-18T00:00:05.000Z',
+        },
+        {
+          id: 'notify:9',
+          sessionId: 'local-err',
+          role: 'system',
+          text: '[dream] Previously surfaced notice',
+          createdAt: '2026-12-18T00:00:06.000Z',
+        },
+      ],
+      model: 'anthropic/claude-sonnet-4-5',
+      effort: 'medium',
+      hasEarlier: false,
+      totalLines: 2,
+    }
+    const localIo: TranscriptIO = {
+      homeDir: '/Users/dev',
+      isLocal: (on) => on === null,
+      readLines: async () => {
+        throw new Error('unexpected readLines')
+      },
+      readLocalFile: async () => null,
+      exec: async () => {
+        throw new Error('unexpected exec')
+      },
+    }
+
+    const res = await loadVelaRpcState({
+      address: terminal.address,
+      terminal,
+      binding,
+      io: localIo,
+      cachedState,
+      fetchVelaMessages: (input) =>
+        fetchLocalVelaSessionMessages(failingRuntime, input, {
+          getForMessage: () => undefined,
+        }),
+    })
+    expect(res.state.error).toBe('daemon events RPC unavailable')
+    expect(res.state.messages).toEqual(cachedState.messages)
+    expect(res.state.model).toBe('anthropic/claude-sonnet-4-5')
+    expect(res.state.effort).toBe('medium')
   })
 
   test('MessageView renders multiline system notices with whitespace-pre-wrap break-words', () => {

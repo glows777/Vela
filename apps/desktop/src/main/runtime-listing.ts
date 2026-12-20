@@ -137,18 +137,14 @@ async function fetchLocalVelaNotices(
   rt: VelaRuntime,
   sessionId: string,
 ): Promise<Message[]> {
-  if (typeof rt.events?.list !== 'function') return []
   let limit = INITIAL_NOTICE_SCAN_LIMIT
   while (true) {
-    const events = await rt.events
-      .list({
-        sessionId,
-        types: LOCAL_VELA_NOTICE_TYPES,
-        order: 'desc',
-        limit,
-      })
-      .catch(() => undefined)
-    if (!events) return []
+    const events = await rt.events.list({
+      sessionId,
+      types: LOCAL_VELA_NOTICE_TYPES,
+      order: 'desc',
+      limit,
+    })
     const collected: Message[] = []
     let hitReset = false
     for (const event of events) {
