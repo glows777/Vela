@@ -20,35 +20,15 @@ import {
   HERDR_TRANSCRIPT_UPDATE,
   type HerdrLivePreview,
   type HerdrModelChoice,
-  type HerdrSettings,
   type HerdrSnapshot,
-  type HerdrTerminal,
   type HerdrTranscriptState,
 } from '../../shared/herdr.ts'
-import { createHerdrAttachmentImageReader } from './attachment-images.ts'
 import type { LocalVelaCandidatesLister } from './binding.ts'
-import { HerdrClient, type HerdrClientOptions } from './client.ts'
-import {
-  dispatchHerdrRequest,
-  HerdrAttachRegistry,
-  type HerdrDispatchExtras,
-  type HerdrIpcSender,
-} from './ipc-dispatch.ts'
-import { SeenTracker } from './labels.ts'
-import { HerdrModelControlService } from './model-service.ts'
-import { HerdrNotificationController } from './notifications.ts'
-import { loadHerdrSettings, saveHerdrSettings } from './preferences.ts'
-import {
-  HerdrSessionTitleService,
-  type VelaSessionTitleFetcher,
-} from './session-titles.ts'
-import { HerdrSideChatService } from './side-chat.ts'
-import { formatVelaTranscriptSummary } from './side-chat-vela.ts'
-import { HerdrSlashCommandService } from './slash-commands.ts'
-import {
-  HerdrTranscriptService,
-  type VelaMessagesFetcher,
-} from './transcript-service.ts'
+import type { HerdrClient, HerdrClientOptions } from './client.ts'
+import type { HerdrIpcSender } from './ipc-dispatch.ts'
+import { createHerdrRuntime, type HerdrRuntime } from './runtime.ts'
+import type { VelaSessionTitleFetcher } from './session-titles.ts'
+import type { VelaMessagesFetcher } from './transcript-service.ts'
 
 export type HerdrIpcController = {
   readonly client: HerdrClient
@@ -85,74 +65,6 @@ export function setupHerdrIpc(
     isNotificationsMuted?: () => boolean
   },
 ): HerdrIpcController {
-  const client = new HerdrClient(options)
-  const seenTracker = new SeenTracker<HerdrTerminal>((terminal, labels) =>
-    client.label(terminal, labels),
-  )
-  const registry = new HerdrAttachRegistry()
-  const sessionTitleService = new HerdrSessionTitleService({
-    client,
-    fetchVelaSessionTitle: extras?.fetchVelaSessionTitle,
-    homeDir: options?.home,
-  })
-  const transcriptService = new HerdrTranscriptService({
-    client,
-    fetchVelaMessages: extras?.fetchVelaMessages,
-    listLocalVelaCandidates: extras?.listVelaCandidates,
-    onBindingResolved: (terminal, binding) => {
-      sessionTitleService.notifyBinding(terminal, binding)
-    },
-    getSessionTitle: (address) => sessionTitleService.getTitle(address),
-  })
-  const sideChatService = new HerdrSideChatService({
-    client,
-    resolveActiveBinding: (address) =>
-      transcriptService.resolveActiveBinding(address),
-    velaAgentDir: extras?.velaAgentDir,
-    deleteLocalVelaSideSession: extras?.deleteLocalVelaSideSession,
-    readTranscriptSummary: async (address) => {
-      const state = await transcriptService.getTranscript(address, false, false)
-      return formatVelaTranscriptSummary(state.messages)
-    },
-    userDataDir: extras?.userDataDir,
-  })
-  const slashCommandService = new HerdrSlashCommandService({
-    homeDir: options?.home,
-  })
-  const attachmentImageReader = createHerdrAttachmentImageReader({
-    client,
-    home: options?.home,
-    env: options?.env,
-    resizeImage: (bytes, maxEdge) => {
-      const image = nativeImage.createFromBuffer(bytes)
-      if (image.isEmpty()) return undefined
-      const { width, height } = image.getSize()
-      if (width <= 0 || height <= 0) return undefined
-      return image
-        .resize(width >= height ? { width: maxEdge } : { height: maxEdge })
-        .toDataURL()
-    },
-  })
-  const modelControlService = new HerdrModelControlService({
-    client,
-    catalogOptions: {
-      listLocalVelaModels: extras?.listLocalVelaModels,
-    },
-    readTranscriptMeta: async (address, opts) => {
-      const state = await transcriptService.getTranscript(
-        address,
-        false,
-        opts?.fresh ?? false,
-      )
-      return {
-        model: state.model,
-        effort: state.effort,
-        permissionMode: state.permissionMode,
-      }
-    },
-  })
-  void sideChatService.sweepStale('local').catch(() => {})
-  let settings: HerdrSettings = loadHerdrSettings(extras?.userDataDir)
   const sendNavigateTerminal = (address: string) => {
     const win = extras?.onShowWindow?.()
     if (win && !win.isDestroyed()) {
@@ -174,51 +86,49 @@ export function setupHerdrIpc(
       }
     }
   }
-  const notificationController = new HerdrNotificationController({
-    present: (payload, { onClick, onClose }) => {
-      if (!Notification.isSupported()) return undefined
-      const notification = new Notification({
-        title: payload.title,
-        body: payload.body,
-        silent: payload.silent,
-      })
-      notification.once('close', onClose)
-      notification.once('click', onClick)
-      notification.show()
-      return () => {
-        notification.close()
-      }
+
+  const runtime: HerdrRuntime = createHerdrRuntime(options, {
+    fetchVelaMessages: extras?.fetchVelaMessages,
+    fetchVelaSessionTitle: extras?.fetchVelaSessionTitle,
+    listVelaCandidates: extras?.listVelaCandidates,
+    listLocalVelaModels: extras?.listLocalVelaModels,
+    deleteLocalVelaSideSession: extras?.deleteLocalVelaSideSession,
+    velaAgentDir: extras?.velaAgentDir,
+    userDataDir: extras?.userDataDir,
+    resizeAttachmentImage: (bytes, maxEdge) => {
+      const image = nativeImage.createFromBuffer(bytes)
+      if (image.isEmpty()) return undefined
+      const { width, height } = image.getSize()
+      if (width <= 0 || height <= 0) return undefined
+      return image
+        .resize(width >= height ? { width: maxEdge } : { height: maxEdge })
+        .toDataURL()
     },
-    onNavigateTerminal: sendNavigateTerminal,
-    isWindowFocused: () =>
-      BrowserWindow.getAllWindows().some(
-        (window) => !window.isDestroyed() && window.isFocused(),
-      ),
-    isMuted: () => extras?.isNotificationsMuted?.() === true,
-    isDedupEnabled: () => settings.suppressWhenHerdrFrontmost,
-    getSettings: () => settings,
+    notifications: {
+      present: (payload, { onClick, onClose }) => {
+        if (!Notification.isSupported()) return undefined
+        const notification = new Notification({
+          title: payload.title,
+          body: payload.body,
+          silent: payload.silent,
+        })
+        notification.once('close', onClose)
+        notification.once('click', onClick)
+        notification.show()
+        return () => {
+          notification.close()
+        }
+      },
+      onNavigateTerminal: sendNavigateTerminal,
+      isWindowFocused: () =>
+        BrowserWindow.getAllWindows().some(
+          (window) => !window.isDestroyed() && window.isFocused(),
+        ),
+      isMuted: () => extras?.isNotificationsMuted?.() === true,
+    },
   })
-  const dispatchExtras: HerdrDispatchExtras = {
-    setActiveTerminal: (address) => {
-      notificationController.setActiveTerminal(address)
-    },
-    getSettings: () => settings,
-    saveSettings: (patch) => {
-      settings = saveHerdrSettings(patch, extras?.userDataDir)
-      return settings
-    },
-    sideChatService,
-    modelControlService,
-    slashCommandService,
-    attachmentImageReader,
-    launchOptions: {
-      home: options?.home,
-      env: options?.env,
-    },
-  }
+
   const hookedSenders = new Set<number>()
-  let knownAddresses = new Set<string>()
-  let paused = false
   let disposed = false
 
   const hookSender = (contents: WebContents) => {
@@ -226,9 +136,7 @@ export function setupHerdrIpc(
     hookedSenders.add(contents.id)
     const id = contents.id
     const cleanup = () => {
-      registry.closeSender(id)
-      transcriptService.unwatchAll()
-      notificationController.setActiveTerminal(null)
+      runtime.disconnectClient(id)
     }
     contents.once('destroyed', () => {
       hookedSenders.delete(id)
@@ -244,7 +152,7 @@ export function setupHerdrIpc(
   }
 
   const broadcast = (snapshot: HerdrSnapshot) => {
-    if (disposed || paused) return
+    if (disposed) return
     for (const window of BrowserWindow.getAllWindows()) {
       if (!window.isDestroyed() && window.isVisible()) {
         window.webContents.send(HERDR_SNAPSHOT, snapshot)
@@ -253,7 +161,7 @@ export function setupHerdrIpc(
   }
 
   const broadcastTranscript = (state: HerdrTranscriptState<Message>) => {
-    if (disposed || paused) return
+    if (disposed) return
     for (const window of BrowserWindow.getAllWindows()) {
       if (!window.isDestroyed() && window.isVisible()) {
         window.webContents.send(HERDR_TRANSCRIPT_UPDATE, state)
@@ -262,7 +170,7 @@ export function setupHerdrIpc(
   }
 
   const broadcastLivePreview = (preview: HerdrLivePreview) => {
-    if (disposed || paused) return
+    if (disposed) return
     for (const window of BrowserWindow.getAllWindows()) {
       if (!window.isDestroyed() && window.isVisible()) {
         window.webContents.send(HERDR_LIVE_PREVIEW, preview)
@@ -270,33 +178,10 @@ export function setupHerdrIpc(
     }
   }
 
-  const unsubscribeTranscript = transcriptService.onUpdate(broadcastTranscript)
+  const unsubscribeSnapshot = runtime.subscribeSnapshot(broadcast)
+  const unsubscribeTranscript = runtime.subscribeTranscript(broadcastTranscript)
   const unsubscribeLivePreview =
-    transcriptService.onLivePreview(broadcastLivePreview)
-
-  let lastConnection = client.getSnapshot().connection
-  if (lastConnection === 'connected') {
-    void sideChatService.sweepStale('remote').catch(() => {})
-  }
-  const unsubscribe = client.subscribe((snapshot) => {
-    const prevConnection = lastConnection
-    lastConnection = snapshot.connection
-    if (snapshot.connection === 'connected' && prevConnection !== 'connected') {
-      void sideChatService.sweepStale('remote').catch(() => {})
-    }
-    const nextAddresses = new Set<string>()
-    for (const terminal of snapshot.terminals) {
-      nextAddresses.add(terminal.address)
-      seenTracker.observe(terminal)
-    }
-    for (const address of knownAddresses) {
-      if (!nextAddresses.has(address)) seenTracker.forget(address)
-    }
-    knownAddresses = nextAddresses
-    sessionTitleService.observeSnapshot(snapshot)
-    notificationController.observeSnapshot(snapshot)
-    broadcast(snapshot)
-  })
+    runtime.subscribeLivePreview(broadcastLivePreview)
 
   const isMainFrameSender = (
     sender: WebContents,
@@ -310,81 +195,43 @@ export function setupHerdrIpc(
       throw new Error('Rejected Herdr IPC request from unauthorized frame')
     }
     hookSender(event.sender)
-    return dispatchHerdrRequest(
-      client,
-      seenTracker,
-      registry,
-      wrapSender(event.sender),
-      request,
-      transcriptService,
-      dispatchExtras,
-    )
+    return runtime.handleRequest(wrapSender(event.sender), request)
   })
 
   const onControl = (event: IpcMainEvent, payload: unknown) => {
     if (!isMainFrameSender(event.sender, event.senderFrame)) return
     try {
-      registry.control(event.sender.id, payload)
+      runtime.handleAttachControl(event.sender.id, payload)
     } catch (error) {
       console.error('Ignored invalid Herdr attach control payload:', error)
     }
   }
   ipcMain.on(HERDR_ATTACH_CONTROL, onControl)
 
-  client.start()
-
   return {
-    client,
+    client: runtime.client,
     notifyWindowVisibility(anyVisible: boolean) {
       if (disposed) return
-      if (!anyVisible) {
-        paused = true
-        transcriptService.setPaused(true)
-        sessionTitleService.setPaused(true)
-        notificationController.setActiveTerminal(null)
-        return
-      }
-      const wasPaused = paused
-      paused = false
-      if (wasPaused) {
-        transcriptService.setPaused(false)
-        sessionTitleService.setPaused(false)
-      }
-      const snap = client.getSnapshot()
-      if (
-        wasPaused &&
-        snap.connection !== 'connected' &&
-        snap.connection !== 'disabled'
-      ) {
-        client.reconnect()
-      }
-      broadcast(snap)
+      runtime.setPaused(!anyVisible)
     },
     notifyVelaSessionChanged(sessionId: string) {
       if (disposed) return
-      transcriptService.notifyVelaSessionChanged(sessionId)
+      runtime.notifyVelaSessionChanged(sessionId)
     },
     notifyVelaStreamDelta(delta: StreamDeltaEvent) {
       if (disposed) return
-      transcriptService.notifyVelaStreamDelta(delta)
+      runtime.notifyVelaStreamDelta(delta)
     },
     dispose() {
       if (disposed) return
       disposed = true
-      unsubscribe()
+      hookedSenders.clear()
+      unsubscribeSnapshot()
       unsubscribeTranscript()
       unsubscribeLivePreview()
-      notificationController.dispose()
-      modelControlService.dispose()
-      slashCommandService.clear()
-      attachmentImageReader.clear()
-      sideChatService.dispose()
-      sessionTitleService.dispose()
-      transcriptService.dispose()
-      registry.closeAll()
       ipcMain.removeHandler(HERDR_REQUEST)
       ipcMain.removeListener(HERDR_ATTACH_CONTROL, onControl)
-      client.stop()
+      runtime.dispose()
     },
   }
 }

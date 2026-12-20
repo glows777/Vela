@@ -295,8 +295,8 @@ export class HerdrNotificationController {
   private readonly notifiedKeys = new Map<string, string>()
   private readonly activeCleanups = new Set<() => void>()
   private readonly isHerdrFrontmostFn: () => Promise<boolean>
+  private readonly activeTerminals = new Set<string>()
   private wasConnected = false
-  private activeTerminal: string | null = null
   private disposed = false
 
   constructor(private readonly options: HerdrNotificationControllerOptions) {
@@ -305,7 +305,15 @@ export class HerdrNotificationController {
   }
 
   setActiveTerminal(address: string | null): void {
-    this.activeTerminal = address
+    this.activeTerminals.clear()
+    if (address !== null) this.activeTerminals.add(address)
+  }
+
+  setActiveTerminals(addresses: Iterable<string>): void {
+    this.activeTerminals.clear()
+    for (const address of addresses) {
+      this.activeTerminals.add(address)
+    }
   }
 
   observeSnapshot(snapshot: HerdrSnapshot): void {
@@ -386,6 +394,7 @@ export class HerdrNotificationController {
     this.disposed = true
     this.prevStates.clear()
     this.notifiedKeys.clear()
+    this.activeTerminals.clear()
     for (const close of this.activeCleanups) {
       try {
         close()
@@ -406,7 +415,7 @@ export class HerdrNotificationController {
   }
 
   private isFocusingTerminal(address: string): boolean {
-    return this.options.isWindowFocused() && this.activeTerminal === address
+    return this.options.isWindowFocused() && this.activeTerminals.has(address)
   }
 
   private async maybeNotify(

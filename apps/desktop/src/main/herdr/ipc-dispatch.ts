@@ -3,6 +3,7 @@
  * Kept free of `electron` imports so unit tests can exercise it directly under Bun.
  */
 
+import type { Message } from '../../shared/bridge.ts'
 import type {
   HerdrAttachEvent,
   HerdrAttachHandle,
@@ -10,6 +11,7 @@ import type {
   HerdrAttachOptions,
   HerdrSettings,
   HerdrTerminal,
+  HerdrTranscriptState,
 } from '../../shared/herdr.ts'
 import { getHerdrApproval, resolveHerdrApproval } from './approval-service.ts'
 import {
@@ -74,7 +76,12 @@ export function closeMention(text: string): string {
 }
 
 export type HerdrDispatchExtras = {
-  setActiveTerminal?: (terminal: string | null) => void
+  setActiveTerminal?: (terminal: string | null, senderId: number) => void
+  watchTranscript?: (
+    senderId: number,
+    terminal: string,
+  ) => Promise<HerdrTranscriptState<Message>>
+  unwatchTranscript?: (senderId: number, terminal: string) => void
   getSettings?: () => HerdrSettings
   saveSettings?: (patch: Partial<HerdrSettings>) => HerdrSettings
   sideChatService?: Pick<HerdrSideChatService, 'ask' | 'cancel' | 'close'>
@@ -369,14 +376,21 @@ export async function dispatchHerdrRequest(
       if (!transcriptService) {
         throw new Error('Herdr transcript service is unavailable')
       }
-      return transcriptService.getTranscript(
-        assertTerminal(request.terminal),
-        assertOptionalBoolean(request.watch, 'watch') ?? false,
-      )
+      const address = assertTerminal(request.terminal)
+      const watch = assertOptionalBoolean(request.watch, 'watch') ?? false
+      if (watch && extras?.watchTranscript) {
+        return extras.watchTranscript(sender.id, address)
+      }
+      return transcriptService.getTranscript(address, watch)
     }
     case 'unwatchTranscript': {
       if (!transcriptService) return
-      transcriptService.unwatch(assertTerminal(request.terminal))
+      const address = assertTerminal(request.terminal)
+      if (extras?.unwatchTranscript) {
+        extras.unwatchTranscript(sender.id, address)
+      } else {
+        transcriptService.unwatch(address)
+      }
       return
     }
     case 'loadEarlierTranscript': {
@@ -411,7 +425,7 @@ export async function dispatchHerdrRequest(
     case 'setActiveTerminal': {
       const address =
         request.terminal === null ? null : assertTerminal(request.terminal)
-      extras?.setActiveTerminal?.(address)
+      extras?.setActiveTerminal?.(address, sender.id)
       return
     }
     case 'getSettings':
