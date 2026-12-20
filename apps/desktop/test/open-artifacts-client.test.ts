@@ -551,4 +551,171 @@ describe('OpenArtifactsClient lifecycle, shell bridge, and teardown', () => {
     await waitFor(() => !fake.connected)
     expect(racing.getStatusSync().state).not.toBe('connected')
   })
+
+  test('surfaces artifact hydration failures over status/listArtifacts and recovers on retry', async () => {
+    const fake = await trackDaemon()
+    const statusEvents: OpenArtifactsEvent[] = []
+    let mode: 'throw' | 'error_envelope' | 'ok' = 'throw'
+
+    const client = trackClient(
+      new OpenArtifactsClient({
+        home: fake.home,
+        env: {},
+        fetchLibraryArtifacts: async () => {
+          if (mode === 'throw') throw new Error('library database locked')
+          if (mode === 'error_envelope') {
+            return { code: 'internal_error', message: 'daemon storage busy' }
+          }
+          return {
+            artifacts: [
+              {
+                id: 'hydrated-1',
+                url: 'open-artifacts://artifact/hydrated-1',
+                title: 'Recovered Deck',
+                type: 'slides',
+                view_url: `${fake.url}/a/hydrated-1`,
+                updatedAt: '2026-12-20T12:00:00Z',
+              },
+            ],
+          }
+        },
+      }),
+    )
+    client.subscribe((event) => {
+      if (event.type === 'status') statusEvents.push(event)
+    })
+
+    const initial = await client.start()
+    expect(initial.state).toBe('connected')
+    expect(initial.error).toContain('library database locked')
+    expect(
+      statusEvents.some(
+        (e) =>
+          e.type === 'status' &&
+          Boolean(e.status.error?.includes('library database locked')),
+      ),
+    ).toBe(true)
+
+    // listArtifacts retries and fails loudly on daemon error envelopes instead of returning [].
+    mode = 'error_envelope'
+    await expect(client.listArtifacts()).rejects.toThrow(/daemon storage busy/)
+    expect(client.getStatusSync().error).toContain('daemon storage busy')
+
+    // Once the daemon recovers, listArtifacts heals itself and clears status.error.
+    mode = 'ok'
+    const recovered = await client.listArtifacts()
+    expect(recovered.map((c) => `${c.id}:${c.title}`)).toEqual([
+      'hydrated-1:Recovered Deck',
+    ])
+    expect(client.getStatusSync().error).toBeUndefined()
+  })
+
+  test('reconciles updated/deleted artifacts on reconnect while preserving newer in-flight live events', async () => {
+    const fake = await trackDaemon()
+    let snapshot: Array<Record<string, unknown>> = [
+      {
+        id: 'art-1',
+        url: 'open-artifacts://artifact/art-1',
+        title: 'Deck v1',
+        type: 'slides',
+        updatedAt: '2026-12-20T10:00:00Z',
+      },
+      {
+        id: 'art-2',
+        url: 'open-artifacts://artifact/art-2',
+        title: 'Deleted Offline',
+        type: 'docs',
+        updatedAt: '2026-12-20T09:00:00Z',
+      },
+      {
+        id: 'art-3',
+        url: 'open-artifacts://artifact/art-3',
+        title: 'Live Race v1',
+        type: 'whiteboard',
+        updatedAt: '2026-12-20T08:00:00Z',
+      },
+    ]
+    let hydrationGate: PromiseWithResolvers<void> | null = null
+    let hydrationStarted: PromiseWithResolvers<void> | null = null
+
+    const client = trackClient(
+      new OpenArtifactsClient({
+        home: fake.home,
+        env: {},
+        reconnect: { minMs: 25, maxMs: 50 },
+        fetchLibraryArtifacts: async () => {
+          hydrationStarted?.resolve()
+          if (hydrationGate) await hydrationGate.promise
+          return { artifacts: snapshot }
+        },
+      }),
+    )
+    await client.start()
+    expect((await client.listArtifacts()).map((c) => c.id)).toEqual([
+      'art-1',
+      'art-2',
+      'art-3',
+    ])
+
+    // While disconnected, art-1 is updated to v2, art-2 is deleted, art-4 is created,
+    // and art-3 receives a live update (plus art-5 is live-created) mid-hydration.
+    snapshot = [
+      {
+        id: 'art-1',
+        url: 'open-artifacts://artifact/art-1',
+        title: 'Deck v2',
+        type: 'slides',
+        updatedAt: '2026-12-20T11:00:00Z',
+      },
+      {
+        id: 'art-3',
+        url: 'open-artifacts://artifact/art-3',
+        title: 'Stale Snapshot v1',
+        type: 'whiteboard',
+        updatedAt: '2026-12-20T08:00:00Z',
+      },
+      {
+        id: 'art-4',
+        url: 'open-artifacts://artifact/art-4',
+        title: 'Created Offline',
+        type: 'sheets',
+        updatedAt: '2026-12-20T11:30:00Z',
+      },
+    ]
+    hydrationStarted = Promise.withResolvers<void>()
+    hydrationGate = Promise.withResolvers<void>()
+    fake.drop()
+    await hydrationStarted.promise
+
+    fake.setArtifact({
+      id: 'art-3',
+      title: 'Live Race v3',
+      type: 'whiteboard',
+      updatedAt: '2026-12-20T12:00:00Z',
+    })
+    fake.setArtifact({
+      id: 'art-5',
+      title: 'Live Created Mid-Hydration',
+      type: 'docs',
+      updatedAt: '2026-12-20T12:05:00Z',
+    })
+    fake.emit({ type: 'artifacts/changed', id: 'art-3', author: 'agent' })
+    fake.emit({ type: 'artifacts/changed', id: 'art-5', author: 'agent' })
+    await waitFor(
+      () => client.getStatusSync().state === 'offline' || fake.connected,
+    )
+    await Bun.sleep(40)
+    hydrationGate.resolve()
+    await waitFor(() => client.getStatusSync().state === 'connected')
+
+    const reconciled = await client.listArtifacts()
+    const byId = Object.fromEntries(reconciled.map((c) => [c.id, c.title]))
+    expect(byId).toEqual({
+      'art-1': 'Deck v2',
+      'art-3': 'Live Race v3',
+      'art-4': 'Created Offline',
+      'art-5': 'Live Created Mid-Hydration',
+    })
+    expect('art-2' in byId).toBe(false)
+  })
 })

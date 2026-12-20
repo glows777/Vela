@@ -19,6 +19,7 @@ import {
   type OpenArtifactsArtifactReport,
   type OpenArtifactsConnectionState,
   type OpenArtifactsEvent,
+  type OpenArtifactsListFilter,
   type OpenArtifactsSessionCaller,
   type OpenArtifactsSessionStatus,
   type OpenArtifactsShellEvent,
@@ -29,7 +30,9 @@ import {
   parseOpenArtifactsSession,
 } from '../../shared/open-artifacts.ts'
 import {
+  isLoopbackDaemonOrigin,
   isSafeExternalHttpUrl,
+  type OpenArtifactsEmbedOrigins,
   type OpenArtifactsWakeAnswer,
   type OpenArtifactsWakeRoute,
   validateWakeText,
@@ -74,7 +77,7 @@ function normalizeWorkspacePath(raw: string): string {
   return trimmed.replace(/[\\/]+$/, '')
 }
 
-export function workspaceMatches(
+function workspaceMatches(
   candidate: string | null,
   filterWorkspace: string,
 ): boolean {
@@ -206,18 +209,214 @@ function parseHydratedArtifactCards(
   return cards
 }
 
+export type HydratedArtifactsResult =
+  | { kind: 'ok'; cards: OpenArtifactsArtifactCard[] }
+  | { kind: 'unsupported' }
+
+export type LibraryArtifactsFetcher = (harness: Harness) => Promise<unknown>
+
+function isFakeDaemonUnsupportedResponse(response: unknown): boolean {
+  if (!response || typeof response !== 'object' || Array.isArray(response)) {
+    return false
+  }
+  const rec = response as { code?: unknown; message?: unknown }
+  return (
+    rec.code === 'not_found' &&
+    typeof rec.message === 'string' &&
+    rec.message.startsWith('Not served by the fake daemon:')
+  )
+}
+
+function assertLibraryArtifactsResponse(response: unknown): void {
+  if (Array.isArray(response)) return
+  if (
+    response &&
+    typeof response === 'object' &&
+    'artifacts' in response &&
+    Array.isArray((response as { artifacts?: unknown }).artifacts)
+  ) {
+    return
+  }
+  if (response && typeof response === 'object') {
+    const rec = response as { code?: unknown; message?: unknown }
+    if (typeof rec.message === 'string' && rec.message.trim().length > 0) {
+      throw new Error(rec.message)
+    }
+    if (typeof rec.code === 'string' && rec.code.trim().length > 0) {
+      throw new Error(`Daemon returned error code "${rec.code}"`)
+    }
+  }
+  throw new Error('Malformed Open Artifacts library response')
+}
+
 export async function fetchHydratedArtifactCards(
   harness: Harness,
   sanitizeShellUrl: (raw: string | null | undefined) => string | null,
-): Promise<OpenArtifactsArtifactCard[]> {
+  fetcher?: LibraryArtifactsFetcher,
+): Promise<HydratedArtifactsResult> {
   const state = harness.client.state
-  if (!state || !harness.connected) return []
-  try {
-    const response = await api<unknown>(state, LIBRARY_ARTIFACTS_ROUTE)
-    return parseHydratedArtifactCards(response, sanitizeShellUrl)
-  } catch {
-    return []
+  if (!state || !harness.connected) {
+    throw new Error('Open Artifacts daemon is not connected')
   }
+  const response = fetcher
+    ? await fetcher(harness)
+    : await api<unknown>(state, LIBRARY_ARTIFACTS_ROUTE)
+  if (isFakeDaemonUnsupportedResponse(response)) {
+    return { kind: 'unsupported' }
+  }
+  assertLibraryArtifactsResponse(response)
+  return {
+    kind: 'ok',
+    cards: parseHydratedArtifactCards(response, sanitizeShellUrl),
+  }
+}
+
+/**
+ * Reconciles an authoritative hydrated library snapshot into the local cache:
+ * updates modified cards, removes cards deleted while disconnected, and
+ * preserves any live `artifacts/changed` events received after `hydrationStartSeq`.
+ */
+export function reconcileHydratedArtifacts(
+  cache: Map<string, OpenArtifactsArtifactCard>,
+  snapshot: readonly OpenArtifactsArtifactCard[],
+  eventSeqById: Map<string, number>,
+  hydrationStartSeq: number,
+): void {
+  const snapshotIds = new Set<string>()
+  for (const card of snapshot) {
+    snapshotIds.add(card.id)
+    const lastSeq = eventSeqById.get(card.id) ?? 0
+    if (lastSeq > hydrationStartSeq) continue
+    cache.set(card.id, card)
+  }
+  for (const id of [...cache.keys()]) {
+    if (snapshotIds.has(id)) continue
+    const lastSeq = eventSeqById.get(id) ?? 0
+    if (lastSeq > hydrationStartSeq) continue
+    cache.delete(id)
+  }
+  for (const [id, seq] of [...eventSeqById.entries()]) {
+    if (seq <= hydrationStartSeq && !cache.has(id)) {
+      eventSeqById.delete(id)
+    }
+  }
+}
+
+export function filterAndSortArtifactCards(
+  artifacts: ReadonlyMap<string, OpenArtifactsArtifactCard>,
+  filter?: OpenArtifactsListFilter,
+): OpenArtifactsArtifactCard[] {
+  const cards: OpenArtifactsArtifactCard[] = []
+  for (const card of artifacts.values()) {
+    if (filter?.session && card.session !== filter.session) continue
+    if (
+      filter?.workspace &&
+      !workspaceMatches(card.workspace, filter.workspace)
+    ) {
+      continue
+    }
+    cards.push({
+      ...card,
+      ...(card.paths ? { paths: [...card.paths] } : {}),
+    })
+  }
+  cards.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  return cards
+}
+
+export async function broadcastThemeToActiveViews(
+  harness: Harness,
+  activeViews: Map<string, { url: string; session: string | null }>,
+  theme: OpenArtifactsTheme,
+  isStillConnected: () => boolean,
+): Promise<void> {
+  if (activeViews.size === 0) return
+  const cmd = buildVelaHostHello(theme)
+  const views = [...activeViews.keys()]
+  const results = await Promise.allSettled(
+    views.map((view) => harness.shellCommand(view, cmd as HarnessHostToShell)),
+  )
+  if (!isStillConnected()) return
+  results.forEach((result, idx) => {
+    if (result.status === 'rejected') {
+      activeViews.delete(views[idx]!)
+    }
+  })
+}
+
+export function applyArtifactReportToCache(
+  artifacts: Map<string, OpenArtifactsArtifactCard>,
+  report: OpenArtifactsArtifactReport,
+): void {
+  if (report.change === 'removed') {
+    artifacts.delete(report.artifact.id)
+    return
+  }
+  artifacts.set(report.artifact.id, {
+    ...report.artifact,
+    session: report.session,
+    workspace: report.workspace,
+    ...(report.author !== undefined ? { author: report.author } : {}),
+    ...(report.paths ? { paths: [...report.paths] } : {}),
+  })
+}
+
+export function daemonOriginOf(harness: Harness): string | null {
+  const raw = harness.client.state?.url
+  if (!raw) return null
+  try {
+    const origin = new URL(raw).origin
+    return isLoopbackDaemonOrigin(origin) ? origin : null
+  } catch {
+    return null
+  }
+}
+
+export type OpenArtifactsDaemonBroadcast = {
+  type: string
+  origins?: string[]
+  entries?: OpenArtifactsEmbedOrigins['entries']
+  url?: string
+  id?: string
+  at?: string
+}
+
+export function mapDaemonBroadcastEvent(
+  event: OpenArtifactsDaemonBroadcast,
+):
+  | { kind: 'embed_origins'; embedOrigins: OpenArtifactsEmbedOrigins }
+  | { kind: 'view_context'; event: OpenArtifactsEvent }
+  | null {
+  if (
+    event.type === 'embed/origins' &&
+    Array.isArray(event.origins) &&
+    Array.isArray(event.entries)
+  ) {
+    return {
+      kind: 'embed_origins',
+      embedOrigins: {
+        origins: [...event.origins],
+        entries: [...event.entries],
+      },
+    }
+  }
+  if (
+    event.type === 'view/context' &&
+    typeof event.url === 'string' &&
+    typeof event.id === 'string' &&
+    typeof event.at === 'string'
+  ) {
+    return {
+      kind: 'view_context',
+      event: {
+        type: 'view_context',
+        url: event.url,
+        id: event.id,
+        at: event.at,
+      },
+    }
+  }
+  return null
 }
 
 export function sanitizeArtifactReport(
