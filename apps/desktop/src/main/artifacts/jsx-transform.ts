@@ -193,23 +193,46 @@ class VelaArtifactErrorBoundary extends React.Component {
 const container = document.getElementById('root');
 const root = createRoot(container);
 
+const REACT_MEMO_TYPE = Symbol.for('react.memo');
+const REACT_FORWARD_REF_TYPE = Symbol.for('react.forward_ref');
+const REACT_LAZY_TYPE = Symbol.for('react.lazy');
+
+function isReactComponentType(value) {
+  if (typeof value === 'function') return true;
+  if (!value || typeof value !== 'object') return false;
+  const tag = value.$$typeof;
+  return (
+    tag === REACT_MEMO_TYPE ||
+    tag === REACT_FORWARD_REF_TYPE ||
+    tag === REACT_LAZY_TYPE
+  );
+}
+
+function resolveArtifactComponent(mod) {
+  if (isReactComponentType(mod.default)) return mod.default;
+  if (React.isValidElement(mod.default)) return () => mod.default;
+  if (isReactComponentType(mod.App)) return mod.App;
+  if (React.isValidElement(mod.App)) return () => mod.App;
+  for (const value of Object.values(mod)) {
+    if (isReactComponentType(value)) return value;
+  }
+  return null;
+}
+
 try {
   const mod = await import(MODULE_URL);
-  const candidate =
-    typeof mod.default === 'function'
-      ? mod.default
-      : React.isValidElement(mod.default)
-        ? () => mod.default
-        : typeof mod.App === 'function'
-          ? mod.App
-          : Object.values(mod).find((value) => typeof value === 'function');
+  const candidate = resolveArtifactComponent(mod);
 
   if (candidate) {
     root.render(
       React.createElement(
         VelaArtifactErrorBoundary,
         null,
-        React.createElement(candidate, null),
+        React.createElement(
+          React.Suspense,
+          { fallback: null },
+          React.createElement(candidate, null),
+        ),
       ),
     );
   } else if (container && container.childNodes.length === 0) {

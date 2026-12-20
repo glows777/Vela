@@ -134,6 +134,7 @@ describe('JSX/TSX sucrase transpilation and importmap shell generation', () => {
     })
     expect(html).toContain('<script type="importmap">')
     expect(html).toContain('VelaArtifactErrorBoundary')
+    expect(html).toContain('React.Suspense')
     expect(html).toContain('componentDidCatch')
     expect(html).toContain("new ErrorEvent('error'")
     expect(html).toContain('--vela-bg')
@@ -141,6 +142,45 @@ describe('JSX/TSX sucrase transpilation and importmap shell generation', () => {
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;')
     expect(html).not.toContain('http://')
     expect(html).not.toContain('https://')
+
+    // Verify component resolution supports React.memo, React.forwardRef, and React.lazy
+    // object-valued exports (and prefers default memo over helper function exports).
+    const resolverSrcMatch =
+      /(const REACT_MEMO_TYPE[\s\S]*?function resolveArtifactComponent\(mod\)[\s\S]*?\n\})/.exec(
+        html,
+      )
+    expect(resolverSrcMatch).not.toBeNull()
+    const resolveComponent = new Function(
+      'React',
+      `${resolverSrcMatch![1]!}\nreturn resolveArtifactComponent`,
+    )({
+      isValidElement: (v: unknown) =>
+        Boolean(
+          v &&
+            typeof v === 'object' &&
+            (v as { $$typeof?: symbol }).$$typeof ===
+              Symbol.for('react.transitional.element'),
+        ),
+    }) as (mod: Record<string, unknown>) => unknown
+
+    const memoComp = { $$typeof: Symbol.for('react.memo'), type: () => null }
+    const forwardRefComp = {
+      $$typeof: Symbol.for('react.forward_ref'),
+      render: () => null,
+    }
+    const lazyComp = {
+      $$typeof: Symbol.for('react.lazy'),
+      _payload: null,
+    }
+    const helperFn = () => 'not a component'
+    expect(resolveComponent({ helper: helperFn, default: memoComp })).toBe(
+      memoComp,
+    )
+    expect(resolveComponent({ default: forwardRefComp })).toBe(forwardRefComp)
+    expect(resolveComponent({ default: lazyComp })).toBe(lazyComp)
+    expect(resolveComponent({ App: memoComp })).toBe(memoComp)
+    expect(resolveComponent({ Card: forwardRefComp })).toBe(forwardRefComp)
+    expect(resolveComponent({ data: { plain: true } })).toBeNull()
   })
 
   test('renders graceful escaped compile-error HTML that dispatches ErrorEvent to the Slice 1 bridge', () => {
