@@ -519,6 +519,11 @@ describe('HerdrTranscriptService Vela local/remote integration', () => {
     let localAll: Message[] = Array.from({ length: 80 }, (_, i) =>
       mkLocalMsg(i + 1),
     )
+    let localOverrideRecent: {
+      messages: Message[]
+      prevCursor?: string
+    } | null = null
+    const localBeforeCursors: string[] = []
     let localFetchCalls = 0
     let remoteCount = 80
     let remotePollAfterEarlier = 0
@@ -626,9 +631,18 @@ describe('HerdrTranscriptService Vela local/remote integration', () => {
       fetchVelaMessages: async (input) => {
         localFetchCalls += 1
         if (input.before !== undefined) {
+          localBeforeCursors.push(input.before)
           const beforeNum = Number(input.before)
           const older = localAll.slice(0, Math.max(0, beforeNum - 1))
           return { messages: older }
+        }
+        if (localOverrideRecent) {
+          return {
+            messages: [...localOverrideRecent.messages],
+            ...(localOverrideRecent.prevCursor
+              ? { prevCursor: localOverrideRecent.prevCursor }
+              : {}),
+          }
         }
         if (localAll.length <= 40) {
           return { messages: [...localAll] }
@@ -712,6 +726,61 @@ describe('HerdrTranscriptService Vela local/remote integration', () => {
         .at(-1)!
       expect(localAfterReset.messages.map((m) => m.id)).toEqual(['r1'])
       expect(localAfterReset.hasEarlier).toBe(false)
+
+      // 4b. Rewind (/tree) with interior-only overlap and a leading stale non-notice failure row
+      //     must replace cleanly with the rewound tail and its older prevCursor (never resurrect failed-run1).
+      const rewindAll = Array.from({ length: 160 }, (_, i) =>
+        mkLocalMsg(i + 1, 'rw'),
+      )
+      localAll = rewindAll
+      const staleFailure: Message = {
+        id: 'failed-run1',
+        sessionId: 'sess-local-paged',
+        role: 'assistant',
+        text: 'Task failed: transient error',
+        createdAt: rewindAll[80]!.createdAt,
+      }
+      localOverrideRecent = {
+        messages: [staleFailure, ...rewindAll.slice(80, 160)],
+        prevCursor: '81',
+      }
+      service.notifyVelaSessionChanged('sess-local-paged')
+      await waitUntil(
+        () =>
+          updates
+            .filter((u) => u.terminal === 't-local-paged')
+            .at(-1)
+            ?.messages.at(-1)?.id === 'rw160',
+        'pre-rewind tail with leading failure row',
+      )
+      // Rewind to rw120: branch_changed clears failed-run1 and fresh tail starts earlier at rw41.
+      localOverrideRecent = {
+        messages: rewindAll.slice(40, 120),
+        prevCursor: '41',
+      }
+      service.notifyVelaSessionChanged('sess-local-paged')
+      await waitUntil(
+        () =>
+          updates
+            .filter((u) => u.terminal === 't-local-paged')
+            .at(-1)
+            ?.messages.at(-1)?.id === 'rw120',
+        'rewound tail rw41..rw120',
+      )
+      const localAfterRewind = updates
+        .filter((u) => u.terminal === 't-local-paged')
+        .at(-1)!
+      expect(localAfterRewind.messages).toHaveLength(80)
+      expect(localAfterRewind.messages[0]?.id).toBe('rw41')
+      expect(localAfterRewind.messages.at(-1)?.id).toBe('rw120')
+      expect(localAfterRewind.hasEarlier).toBe(true)
+
+      localOverrideRecent = null
+      const rewindEarlier = await service.loadEarlier('t-local-paged')
+      expect(localBeforeCursors.at(-1)).toBe('41')
+      expect(rewindEarlier.messages).toHaveLength(120)
+      expect(rewindEarlier.messages[0]?.id).toBe('rw1')
+      expect(rewindEarlier.hasEarlier).toBe(false)
 
       // 5. Remote working vela-rpc KEEPS throttled working poll, preserves loaded earlier pages,
       //    and folds cross-page tail tool results into cached prefix without mutating prior snapshots.
@@ -799,12 +868,21 @@ describe('HerdrTranscriptService Vela local/remote integration', () => {
       status: { state: 'working', app: 'vela' },
       labels: { 'vela.session': 'vela:id:sess-race-reset' },
     })
+    const termRetry = makeHerdrTerminal({
+      address: 't-race-retry',
+      machine: null,
+      status: { state: 'working', app: 'vela' },
+      labels: { 'vela.session': 'vela:id:sess-race-retry' },
+    })
 
-    const { client } = makeFakeClient([termA, termB, termReset], () => ({
-      code: 1,
-      stdout: '',
-      stderr: 'unused',
-    }))
+    const { client } = makeFakeClient(
+      [termA, termB, termReset, termRetry],
+      () => ({
+        code: 1,
+        stdout: '',
+        stderr: 'unused',
+      }),
+    )
 
     let aTail = Array.from({ length: 40 }, (_, i) =>
       mkMsg('sess-race-a', i + 41),
@@ -825,6 +903,8 @@ describe('HerdrTranscriptService Vela local/remote integration', () => {
     )
     let resetPrevCursor: string | undefined = '41'
     let releaseResetEarlier: (() => void) | null = null
+    let retryEarlierCalls = 0
+    let failRetryOnce = true
 
     const service = new HerdrTranscriptService({
       client,
@@ -872,6 +952,26 @@ describe('HerdrTranscriptService Vela local/remote integration', () => {
             }
           }
           return { messages: [...resetTail], prevCursor: resetPrevCursor }
+        }
+        if (input.sessionId === 'sess-race-retry') {
+          if (input.before === '41') {
+            retryEarlierCalls += 1
+            if (failRetryOnce) {
+              failRetryOnce = false
+              throw new Error('transient daemon timeout')
+            }
+            return {
+              messages: Array.from({ length: 40 }, (_, i) =>
+                mkMsg('sess-race-retry', i + 1),
+              ),
+            }
+          }
+          return {
+            messages: Array.from({ length: 40 }, (_, i) =>
+              mkMsg('sess-race-retry', i + 41),
+            ),
+            prevCursor: '41',
+          }
         }
         throw new Error(`unexpected sessionId: ${input.sessionId}`)
       },
@@ -966,6 +1066,21 @@ describe('HerdrTranscriptService Vela local/remote integration', () => {
       const resReset = await staleResetEarlier
       expect(resReset.messages.map((m) => m.id)).toEqual(['fresh1'])
       expect(resReset.hasEarlier).toBe(false)
+
+      // Guard: failed loadEarlier cleans up inFlightVelaEarlier so a subsequent retry succeeds cleanly.
+      const initRetry = await service.getTranscript('t-race-retry', true)
+      expect(initRetry.messages).toHaveLength(40)
+      const failedRetry = await service.loadEarlier('t-race-retry')
+      expect(failedRetry.error).toBe('transient daemon timeout')
+      expect(failedRetry.messages).toHaveLength(40)
+      expect(failedRetry.hasEarlier).toBe(true)
+
+      const succeededRetry = await service.loadEarlier('t-race-retry')
+      expect(retryEarlierCalls).toBe(2)
+      expect(succeededRetry.error).toBeUndefined()
+      expect(succeededRetry.messages).toHaveLength(80)
+      expect(succeededRetry.messages[0]?.id).toBe('m1')
+      expect(succeededRetry.hasEarlier).toBe(false)
     } finally {
       service.dispose()
     }

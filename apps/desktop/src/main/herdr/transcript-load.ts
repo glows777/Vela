@@ -72,6 +72,11 @@ export type HerdrTranscriptServiceOptions = {
   io?: TranscriptIO
 }
 
+export type InFlightEarlierEntry = {
+  bindingKey: string
+  promise: Promise<HerdrTranscriptState<Message>>
+}
+
 export type TranscriptCacheEntry = {
   bindingKey: string
   bindingSig: string

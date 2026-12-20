@@ -40,6 +40,7 @@ import type {
 import {
   executeLoadEarlier,
   type HerdrTranscriptServiceOptions,
+  type InFlightEarlierEntry,
   loadTranscriptForBinding,
   persistAutoSessionLabel,
   type TranscriptCacheEntry,
@@ -100,10 +101,7 @@ export class HerdrTranscriptService {
     string,
     Promise<HerdrTranscriptState<Message>>
   >()
-  private readonly inFlightVelaEarlier = new Map<
-    string,
-    { bindingKey: string; promise: Promise<HerdrTranscriptState<Message>> }
-  >()
+  private readonly inFlightVelaEarlier = new Map<string, InFlightEarlierEntry>()
   private readonly inFlightRefreshes = new Set<string>()
   private readonly queuedRefreshes = new Map<string, boolean>()
   private readonly persistedSessionLabels = new Set<string>()
@@ -312,10 +310,8 @@ export class HerdrTranscriptService {
   async loadEarlier(address: string): Promise<HerdrTranscriptState<Message>> {
     const cached = this.cache.get(address)
     if (!cached) return this.getTranscript(address, this.watched.has(address))
-    const existing =
-      cached.binding.kind === 'vela-rpc'
-        ? this.inFlightVelaEarlier.get(address)
-        : undefined
+    const isVela = cached.binding.kind === 'vela-rpc'
+    const existing = isVela ? this.inFlightVelaEarlier.get(address) : undefined
     if (existing?.bindingKey === cached.bindingKey) return existing.promise
     const promise = executeLoadEarlier({
       address,
@@ -326,19 +322,19 @@ export class HerdrTranscriptService {
       isDisposed: () => this.disposed,
       getCurrent: () => this.cache.get(address),
     }).then((result) => {
-      if (!result.committed || !result.entry) return result.state
+      if (this.disposed || !result.committed || !result.entry) {
+        return result.state
+      }
       this.touchCache(address, result.entry)
       this.emitIfChanged(result.state)
       if (result.scheduleFilePrefetch) this.scheduleEarlierPrefetch(address, 0)
       return result.state
     })
-    if (cached.binding.kind !== 'vela-rpc') return promise
-    this.inFlightVelaEarlier.set(address, {
-      bindingKey: cached.bindingKey,
-      promise,
-    })
+    if (!isVela) return promise
+    const entry = { bindingKey: cached.bindingKey, promise }
+    this.inFlightVelaEarlier.set(address, entry)
     return promise.finally(() => {
-      if (this.inFlightVelaEarlier.get(address)?.promise === promise) {
+      if (this.inFlightVelaEarlier.get(address) === entry) {
         this.inFlightVelaEarlier.delete(address)
       }
     })

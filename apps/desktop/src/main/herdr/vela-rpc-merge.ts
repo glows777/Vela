@@ -171,20 +171,12 @@ export function mergeVelaRpcRefresh(input: {
       pendingRemoteToolRows: page.unmatchedToolRows,
     }
   }
-  const cachedIndexById = new Map<string, number>()
-  for (let i = 0; i < cachedMessages.length; i += 1) {
-    const msg = cachedMessages[i]!
-    if (!isVelaNoticeMessage(msg)) cachedIndexById.set(msg.id, i)
-  }
-  let anchorIdx = -1
-  for (const msg of page.messages) {
-    if (isVelaNoticeMessage(msg)) continue
-    const idx = cachedIndexById.get(msg.id)
-    if (idx !== undefined) {
-      anchorIdx = idx
-      break
-    }
-  }
+  const firstFresh = page.messages.find((msg) => !isVelaNoticeMessage(msg))
+  const anchorIdx = firstFresh
+    ? cachedMessages.findIndex(
+        (msg) => !isVelaNoticeMessage(msg) && msg.id === firstFresh.id,
+      )
+    : -1
   if (anchorIdx <= 0) {
     return {
       messages: page.messages,
