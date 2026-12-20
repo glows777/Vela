@@ -28,6 +28,31 @@ export async function pickSavedSessionInTui(params: {
   )
 }
 
+export interface InteractiveSessionTarget {
+  id: string
+  resume: boolean
+  startup?: boolean
+  createIfMissing?: boolean
+}
+
+export async function resolveInitialSession(
+  options: Pick<
+    InteractiveOptions,
+    'sessionId' | 'resume' | 'createIfMissing' | 'pick'
+  >,
+  pickSession: () => Promise<string | undefined>,
+): Promise<Omit<InteractiveSessionTarget, 'startup'>> {
+  if (options.pick) {
+    const picked = await pickSession()
+    if (picked) return { id: picked, resume: true, createIfMissing: false }
+  }
+  return {
+    id: options.sessionId,
+    resume: options.resume,
+    createIfMissing: Boolean(options.createIfMissing),
+  }
+}
+
 /** Opens or creates the target session on `VelaRuntime`, applies CLI config, and checks model readiness. */
 export async function prepareInteractiveSession(
   runtime: VelaRuntime,
@@ -35,6 +60,7 @@ export async function prepareInteractiveSession(
   sessionId: string,
   resume: boolean,
   startup: boolean,
+  createIfMissing = startup && Boolean(options.createIfMissing),
 ): Promise<{
   session: CliSessionClient
   inspection: CliSessionInspection
@@ -45,7 +71,9 @@ export async function prepareInteractiveSession(
   const existing = await cliSessions(runtime).check(sessionId, true)
   const resumed = resume && existing
   const resumeFailure =
-    resume && !existing ? `Session ${sessionId} not found` : undefined
+    resume && !existing && !createIfMissing
+      ? `Session ${sessionId} not found`
+      : undefined
   if (!existing) await createCliSession(runtime, sessionId, options.cwd)
 
   const session = new CliSessionClient(
@@ -56,13 +84,21 @@ export async function prepareInteractiveSession(
   )
   try {
     const setupNext = startup && Boolean(options.agentDir)
-    await options.configure(session, { quiet: setupNext, startup, resume })
+    await options.configure(session, {
+      quiet: setupNext,
+      startup,
+      resume: resumed,
+    })
     const inspection = await session.refresh({
       includeEntries: true,
       includeTurnFailures: true,
     })
     if (!isModelUsable(session, options.hasUsableModel) && !setupNext) {
-      await options.configure(session, { quiet: false, startup, resume })
+      await options.configure(session, {
+        quiet: false,
+        startup,
+        resume: resumed,
+      })
     }
     return {
       session,

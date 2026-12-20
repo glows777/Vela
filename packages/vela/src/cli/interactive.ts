@@ -52,8 +52,10 @@ import {
   handleConnectionInput,
 } from './tui/reconnect.ts'
 import {
+  type InteractiveSessionTarget,
   pickSavedSessionInTui,
   prepareInteractiveSession,
+  resolveInitialSession,
 } from './tui/session-open.ts'
 import { setupWizard } from './tui/setup-wizard.ts'
 import { StatusLine } from './tui/status-line.ts'
@@ -256,15 +258,9 @@ export class InteractiveMode {
     )
     if (unsubscribe) this.cleanups.push(unsubscribe)
 
-    let sessionId = options.sessionId
-    let resume = options.resume
-    if (options.pick) {
-      const picked = await this.pickSession()
-      if (picked) {
-        sessionId = picked
-        resume = true
-      }
-    }
+    const initial = await resolveInitialSession(options, () =>
+      this.pickSession(),
+    )
     try {
       await runtime.ready()
     } catch (error) {
@@ -287,7 +283,7 @@ export class InteractiveMode {
         ),
       )
 
-    const modelOk = await this.openSession(sessionId, resume, true)
+    const modelOk = await this.openSession({ ...initial, startup: true })
     if ((options.setupOnly || !modelOk) && options.agentDir && this.session) {
       try {
         const withSetupSignal = (signal?: AbortSignal) =>
@@ -344,15 +340,17 @@ export class InteractiveMode {
     this.tui.requestRender()
   }
 
-  private async openSession(id: string, resume: boolean, startup = false) {
-    const displaySession = await this.connection.prepareSession(id)
+  private async openSession(target: InteractiveSessionTarget) {
+    const startup = target.startup ?? false
+    const displaySession = await this.connection.prepareSession(target.id)
     const { session, inspection, resumed, resumeFailure, setupNext } =
       await prepareInteractiveSession(
         this.runtime,
         this.options,
-        id,
-        resume,
+        target.id,
+        target.resume,
         startup,
+        target.createIfMissing ?? false,
       )
     this.waitingRunId = undefined
     this.sessionDialogAbort.abort()
@@ -435,7 +433,7 @@ export class InteractiveMode {
     }
     const previous = this.session
     if (id === previous.id) return
-    await this.openSession(id, resume)
+    await this.openSession({ id, resume })
     previous.dispose()
   }
 

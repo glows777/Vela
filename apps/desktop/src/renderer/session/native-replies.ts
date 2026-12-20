@@ -20,7 +20,7 @@ function hasContent(part: Message) {
   )
 }
 
-function blocksOfMessage(
+export function blocksOfMessage(
   msg: Message,
   treatTextAsCommentary: boolean,
 ): ReplyBlock[] {
@@ -45,7 +45,7 @@ function blocksOfMessage(
   return out
 }
 
-function mergeSpanDuration(
+export function mergeSpanDuration(
   span: readonly Message[],
   spanDuration: number | undefined,
 ): number | undefined {

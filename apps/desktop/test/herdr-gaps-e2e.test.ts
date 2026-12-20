@@ -411,11 +411,6 @@ test('Herdr client gaps E2E: remote machines, mute/notifications, sidebar sort +
             why: null,
           }
         },
-        diff: async () => ({
-          files: [],
-          truncated: false,
-          stats: { files: 0, additions: 0, deletions: 0 },
-        }),
         openInHerdr: async () => {},
         machineConnect: async (name: string) => {
           const found = liveSnapshot.machines.find((m) => m.name === name)!

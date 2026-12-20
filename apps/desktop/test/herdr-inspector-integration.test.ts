@@ -540,7 +540,6 @@ test('Herdr 1A + 2A + 4B inspector integration works end to end', async () => {
             cols: 120,
             rows: 36,
           }),
-          diff: async () => ({ files: [] }),
           openInHerdr: async (address: string) => {
             openInHerdrCalls.push(address)
           },
