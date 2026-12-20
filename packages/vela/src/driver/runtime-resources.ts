@@ -28,7 +28,6 @@ import {
   tavilySearchTool,
   webFetchTool,
 } from './extensions/web/tools.ts'
-import type { ModelMessage } from './messages.ts'
 import {
   type ContextFile,
   loadAgentContextFile,
@@ -41,8 +40,6 @@ import {
   type PromptTemplate,
 } from './prompt/templates.ts'
 import type { RuntimeSessionOverride } from './runtime-types.ts'
-import type { SessionStore } from './session/index.ts'
-import { messageText } from './session/message-queue.ts'
 import { canonicalEnvironmentPath } from './session/project-config.ts'
 import { sessionSystemFile } from './session/resources.ts'
 import {
@@ -388,44 +385,6 @@ export function formatRuntimeMemoryContent(options: {
 
   if (index) return index
   return options.hadPreviousMemoryMessage ? EMPTY_MEMORY_MESSAGE : null
-}
-
-/** Looks up the latest active-branch `custom_message` of `customType` stored in `vela_messages`. */
-export function lastActiveCustomMessageText(options: {
-  db: VelaDatabase
-  sessionId: string
-  messages: readonly ModelMessage[]
-  store: SessionStore
-  customType: string
-}): string | undefined {
-  const activeIds = options.messages
-    .map((m) => options.store.idOf(m))
-    .filter((id): id is string => typeof id === 'string')
-  if (activeIds.length === 0) return undefined
-  const placeholders = activeIds.map(() => '?').join(', ')
-  const rows = options.db.all<{ id: string; content_json: string }>(
-    `SELECT id, content_json FROM vela_messages
-     WHERE session_id = ? AND kind = 'custom_message' AND id IN (${placeholders})`,
-    options.sessionId,
-    ...activeIds,
-  )
-  if (rows.length === 0) return undefined
-  const byId = new Map(rows.map((r) => [r.id, r.content_json]))
-  for (let i = options.messages.length - 1; i >= 0; i--) {
-    const id = options.store.idOf(options.messages[i]!)
-    if (!id) continue
-    const raw = byId.get(id)
-    if (!raw) continue
-    try {
-      const parsed = JSON.parse(raw) as { customType?: string }
-      if (parsed.customType === options.customType) {
-        return messageText(options.messages[i]!)
-      }
-    } catch {
-      /* ignore malformed custom_message */
-    }
-  }
-  return undefined
 }
 
 /** Bind hosted-only capabilities (e.g. keyless web search) before building the session prompt. */

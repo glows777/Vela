@@ -184,7 +184,7 @@ A tool definition's `exposure` decides where the tool shows up. The values and t
 
 A `hidden` tool stays registered but unused, for example while it is turned off.
 
-Vela lists deferred extension tools in `<deferred_tools>` with their `searchHint` or a single summary per `namespace`. It sends the full schema after the model loads the tool. [MCP server hints](mcp.md#tool-exposure) travel in the current request's messages so connections can change without rewriting the system prompt. Excluding `tool_search` also hides the hints.
+Vela lists deferred extension tools in `<deferred_tools>` with their `searchHint` or a single summary per `namespace`. It sends the full schema after the model loads the tool. Vela appends a model-context update when the available [deferred MCP namespaces](mcp.md#tool-exposure) change. This leaves the system prompt and prior conversation messages unchanged. An unavailable server may still appear in earlier context, but its tools cannot be loaded or called.
 
 `tool_search` takes these parameters (same as pi):
 

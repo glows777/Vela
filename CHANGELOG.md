@@ -11,6 +11,7 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 ### Fixed
 
 - Stop emitting a false `Failed to resume session` notice when starting interactive `vela --session <id>` with a session id that does not exist yet, while keeping missing-session resume errors for `-c`, `-r`, and `/resume`. [#1038](https://github.com/glows777/Vela/issues/1038)
+- Preserve earlier conversation messages in the model request when deferred MCP servers become available or unavailable. [#1043](https://github.com/glows777/Vela/issues/1043)
 
 ## [0.13.3] - 2026-12-18
 
