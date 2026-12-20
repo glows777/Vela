@@ -718,4 +718,48 @@ describe('OpenArtifactsClient lifecycle, shell bridge, and teardown', () => {
     })
     expect('art-2' in byId).toBe(false)
   })
+
+  test('ignores stale mid-retry hydration settlement after disconnect without clobbering offline status', async () => {
+    const fake = await trackDaemon()
+    let call = 0
+    const retryStarted = Promise.withResolvers<void>()
+    const retryGate = Promise.withResolvers<void>()
+    const client = trackClient(
+      new OpenArtifactsClient({
+        home: fake.home,
+        env: {},
+        reconnect: { minMs: 5_000, maxMs: 5_000 },
+        fetchLibraryArtifacts: async () => {
+          call += 1
+          if (call === 1) throw new Error('initial failure')
+          retryStarted.resolve()
+          await retryGate.promise
+          throw new Error('stale rejection after disconnect')
+        },
+      }),
+    )
+
+    const initial = await client.start()
+    expect(initial.state).toBe('connected')
+    expect(initial.error).toContain('initial failure')
+
+    // Start listArtifacts retry, then close daemon mid-flight so client transitions offline.
+    const pendingList = client.listArtifacts()
+    await retryStarted.promise
+    await fake.close()
+    await waitFor(() => client.getStatusSync().state === 'offline')
+
+    // Stale rejection settles after disconnect: must not flip status back to connected.
+    retryGate.resolve()
+    await expect(pendingList).rejects.toThrow(
+      /stale rejection after disconnect/,
+    )
+    expect(client.getStatusSync()).toEqual({
+      state: 'offline',
+      version: null,
+      daemonUrl: null,
+      features: [],
+      embedOrigins: [],
+    })
+  })
 })

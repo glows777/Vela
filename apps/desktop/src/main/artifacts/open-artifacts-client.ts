@@ -195,29 +195,11 @@ export class OpenArtifactsClient
   ): Promise<OpenArtifactsArtifactCard[]> {
     if (this.disabled) return []
     if (this.hydrationError !== null && this.harness?.connected) {
-      try {
-        await this.hydrateArtifacts(this.harness, this.connGen)
-        this.updateStatus(
-          'connected',
-          this.status.version,
-          this.status.daemonUrl,
-          this.status.features,
-          this.status.embedOrigins,
-        )
-      } catch (error) {
-        const message = `Artifact library hydration failed: ${errorMessageOf(error)}`
-        this.hydrationError = message
-        this.log(`open-artifacts hydrate: ${message}`)
-        this.updateStatus(
-          'connected',
-          this.status.version,
-          this.status.daemonUrl,
-          this.status.features,
-          this.status.embedOrigins,
-          message,
-        )
-        throw new Error(message)
-      }
+      const error = await this.refreshHydrationAndStatus(
+        this.harness,
+        this.connGen,
+      )
+      if (error) throw new Error(error)
     }
     return filterAndSortArtifactCards(this.artifacts, filter)
   }
@@ -499,6 +481,15 @@ export class OpenArtifactsClient
     return task
   }
 
+  private isCurrentGeneration(harness: Harness, gen: number): boolean {
+    return (
+      !this.disposed &&
+      this.harness === harness &&
+      gen === this.connGen &&
+      harness.connected
+    )
+  }
+
   private async syncConnectedState(
     harness: Harness,
     gen: number,
@@ -508,20 +499,16 @@ export class OpenArtifactsClient
     } catch (error) {
       this.log(`open-artifacts subscribe: ${errorMessageOf(error)}`)
     }
-    if (this.disposed || this.harness !== harness || gen !== this.connGen) {
-      return
-    }
+    if (!this.isCurrentGeneration(harness, gen)) return
     await this.refreshEmbedOrigins(harness, gen)
-    if (this.disposed || this.harness !== harness || gen !== this.connGen) {
-      return
-    }
+    if (!this.isCurrentGeneration(harness, gen)) return
     await this.refreshHydrationAndStatus(harness, gen)
   }
 
   private async refreshHydrationAndStatus(
     harness: Harness,
     gen: number,
-  ): Promise<void> {
+  ): Promise<string | undefined> {
     const daemonUrl = harness.client.state?.url ?? null
     const version = harness.client.hello?.daemon ?? null
     const features = [...harness.features]
@@ -536,12 +523,12 @@ export class OpenArtifactsClient
       await this.hydrateArtifacts(harness, gen)
     } catch (error) {
       hydrationError = `Artifact library hydration failed: ${errorMessageOf(error)}`
-      this.hydrationError = hydrationError
       this.log(`open-artifacts hydrate: ${hydrationError}`)
     }
-    if (this.disposed || this.harness !== harness || gen !== this.connGen) {
-      return
+    if (!this.isCurrentGeneration(harness, gen)) {
+      return hydrationError
     }
+    this.hydrationError = hydrationError ?? null
     this.updateStatus(
       'connected',
       version,
@@ -550,6 +537,7 @@ export class OpenArtifactsClient
       origins,
       hydrationError,
     )
+    return hydrationError
   }
 
   private async hydrateArtifacts(harness: Harness, gen: number): Promise<void> {
@@ -559,9 +547,7 @@ export class OpenArtifactsClient
       (raw) => this.sanitizeShellUrl(raw),
       this.options.fetchLibraryArtifacts,
     )
-    if (this.disposed || this.harness !== harness || gen !== this.connGen) {
-      return
-    }
+    if (!this.isCurrentGeneration(harness, gen)) return
     if (result.kind === 'ok') {
       reconcileHydratedArtifacts(
         this.artifacts,
