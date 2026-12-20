@@ -1,0 +1,202 @@
+/**
+ * Lazy-loaded `mermaid@13.0.0` (MIT, zero external deps, DOM-free) renderer
+ * with `securityLevel: 'strict'`, Paper & Ink `themeVariables`, and bounded
+ * LRU SVG caching so Vite cleanly code-splits Mermaid out of the initial bundle.
+ */
+
+import type { Mermaid } from 'mermaid'
+import {
+  buildMermaidThemeVariables,
+  type VelaThemeSnapshot,
+} from './theme-sync.ts'
+
+export type MermaidRenderOutput = {
+  svg: string
+  diagramType: string
+  width?: number
+  height?: number
+}
+
+const MAX_SVG_CACHE = 64
+const svgCache = new Map<string, MermaidRenderOutput>()
+let mermaidInstancePromise: Promise<Mermaid> | null = null
+let renderCounter = 0
+
+async function getMermaidInstance(): Promise<Mermaid> {
+  if (!mermaidInstancePromise) {
+    mermaidInstancePromise = import('mermaid')
+      .then((mod) => {
+        const instance = mod.createMermaid()
+        instance.initialize({
+          startOnLoad: false,
+          securityLevel: 'strict',
+          theme: 'base',
+        })
+        return instance
+      })
+      .catch((error) => {
+        mermaidInstancePromise = null
+        throw error
+      })
+  }
+  return mermaidInstancePromise
+}
+
+export const UNSAFE_SVG_TAGS: ReadonlySet<string> = new Set([
+  'script',
+  'foreignobject',
+  'iframe',
+  'object',
+  'embed',
+  'animate',
+  'set',
+  'animatemotion',
+  'animatetransform',
+])
+
+const UNSAFE_SVG_TAG_ALT =
+  'script|foreignObject|iframe|object|embed|animate|set|animateMotion|animateTransform'
+const UNSAFE_SVG_PAIRED_RE = new RegExp(
+  `<(${UNSAFE_SVG_TAG_ALT})\\b[\\s\\S]*?<\\/\\1>`,
+  'gi',
+)
+const UNSAFE_SVG_SELF_RE = new RegExp(
+  `<(${UNSAFE_SVG_TAG_ALT})\\b[^>]*\\/?>`,
+  'gi',
+)
+const NAMED_XML_ENTITIES: Readonly<Record<string, string>> = {
+  tab: '\t',
+  newline: '\n',
+  colon: ':',
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+}
+
+function decodeXmlEntities(input: string): string {
+  return input
+    .replace(/&#x([0-9a-f]+);?/gi, (_, hex: string) => {
+      const code = Number.parseInt(hex, 16)
+      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : ''
+    })
+    .replace(/&#([0-9]+);?/g, (_, dec: string) => {
+      const code = Number.parseInt(dec, 10)
+      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : ''
+    })
+    .replace(/&([a-z]+);/gi, (full, name: string) => {
+      return NAMED_XML_ENTITIES[name.toLowerCase()] ?? full
+    })
+}
+
+/**
+ * Strict SVG `href` / `xlink:href` allowlist shared by string and DOM sanitizers:
+ * - Decodes XML character references and strips ASCII controls/whitespace
+ *   (which Chromium ignores when parsing URL schemes like `java\tscript:`).
+ * - Allows ONLY `#...` local fragments (and ONLY `#...` on `<use>`), or
+ *   explicit `http://` / `https://` URLs on links.
+ */
+export function isSafeSvgHref(rawValue: string, tagName: string): boolean {
+  const normalized = decodeXmlEntities(rawValue)
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: strip ASCII control/whitespace that browsers ignore in URL schemes
+    .replace(/[\x00-\x20\x7f]+/g, '')
+    .trim()
+  if (!normalized) return false
+  if (normalized.startsWith('#')) return true
+  if (tagName.toLowerCase() === 'use') return false
+  return /^https?:\/\//i.test(normalized)
+}
+
+/**
+ * Defense-in-depth sanitizer applied after `mermaid@13`'s strict renderer:
+ * rejects non-SVG output, strips script/foreignObject/embed/SMIL tags and event
+ * handlers, and enforces the strict `isSafeSvgHref` allowlist on every `href`.
+ */
+export function sanitizeMermaidSvg(svg: string): string {
+  const trimmed = svg.trim()
+  if (!/^<svg\b/i.test(trimmed)) {
+    throw new Error('Diagram renderer did not produce valid SVG output')
+  }
+  return trimmed
+    .replace(UNSAFE_SVG_PAIRED_RE, '')
+    .replace(UNSAFE_SVG_SELF_RE, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(
+      /<([a-zA-Z][\w:-]*)(\b[^>]*?)(\/?)>/g,
+      (_match, tagName: string, attrs: string, selfClose: string) => {
+        const cleanedAttrs = attrs.replace(
+          /\s+(?:[a-z][\w-]*:)?href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
+          (
+            attrMatch: string,
+            dbl?: string,
+            sgl?: string,
+            bare?: string,
+          ): string => {
+            const val = dbl ?? sgl ?? bare ?? ''
+            return isSafeSvgHref(val, tagName) ? attrMatch : ''
+          },
+        )
+        return `<${tagName}${cleanedAttrs}${selfClose}>`
+      },
+    )
+}
+
+function cachePut(key: string, value: MermaidRenderOutput): void {
+  svgCache.delete(key)
+  svgCache.set(key, value)
+  if (svgCache.size <= MAX_SVG_CACHE) return
+  const oldest = svgCache.keys().next().value
+  if (oldest !== undefined) svgCache.delete(oldest)
+}
+
+/** Renders a Mermaid diagram source string to strict themed SVG. */
+export async function renderMermaidSvg(
+  source: string,
+  theme: VelaThemeSnapshot,
+  options: { availableWidth?: number } = {},
+): Promise<MermaidRenderOutput> {
+  const trimmed = source.trim()
+  if (!trimmed) {
+    throw new Error('Diagram source is empty')
+  }
+  const cacheKey = `${theme.signature}\0${options.availableWidth ?? 0}\0${trimmed}`
+  const cached = svgCache.get(cacheKey)
+  if (cached) {
+    svgCache.delete(cacheKey)
+    svgCache.set(cacheKey, cached)
+    return cached
+  }
+
+  const mermaid = await getMermaidInstance()
+  const id = `vela-mmd-${++renderCounter}`
+  const result = await mermaid.render(id, trimmed, {
+    ...(options.availableWidth
+      ? { availableWidth: options.availableWidth }
+      : {}),
+    config: {
+      startOnLoad: false,
+      securityLevel: 'strict',
+      theme: 'base',
+      themeVariables: buildMermaidThemeVariables(theme),
+    },
+  })
+
+  const output: MermaidRenderOutput = {
+    svg: sanitizeMermaidSvg(result.svg),
+    diagramType: result.diagramType,
+    width: result.width,
+    height: result.height,
+  }
+  cachePut(cacheKey, output)
+  return output
+}
+
+/** Clears cached SVGs (used by tests to verify fresh theme renders). */
+export function clearMermaidSvgCache(): void {
+  svgCache.clear()
+}

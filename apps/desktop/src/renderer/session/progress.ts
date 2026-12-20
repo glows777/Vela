@@ -1,3 +1,5 @@
+import type { Session } from '../../shared/bridge.ts'
+
 /** The last stage a run reported, as the Local channel publishes it. */
 export interface SessionProgress {
   stage: 'tool' | 'retry' | 'compaction'
@@ -43,4 +45,40 @@ export function shouldShowSessionStatusChip(input: {
     return false
   }
   return true
+}
+
+/** Derives non-duplicated waiting status text and pending approval state for `SessionView`. */
+export function deriveSessionWaitingState(
+  session: Session,
+  messages: readonly { role: string; text: string }[],
+  running: boolean,
+) {
+  const waitingReason =
+    session.state === 'waiting' &&
+    !session.pendingApproval &&
+    session.waitingReason &&
+    !messages.some(
+      (m) =>
+        m.role === 'assistant' &&
+        m.text.trim() === session.waitingReason?.trim(),
+    )
+      ? session.waitingReason
+      : undefined
+  const activeApproval =
+    session.state === 'waiting' && !running
+      ? session.pendingApproval
+      : undefined
+  const approvalPrompt = (
+    activeApproval?.question ||
+    activeApproval?.summary ||
+    ''
+  ).trim()
+  const duplicatePromptInMessages = Boolean(
+    activeApproval?.kind === 'question' &&
+      approvalPrompt &&
+      messages.some(
+        (m) => m.role === 'assistant' && m.text.trim() === approvalPrompt,
+      ),
+  )
+  return { waitingReason, activeApproval, duplicatePromptInMessages }
 }

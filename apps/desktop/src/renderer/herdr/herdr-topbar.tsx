@@ -6,6 +6,7 @@
  */
 
 import {
+  AppWindow,
   FileDiff,
   FolderTree,
   GitCommitHorizontal,
@@ -115,6 +116,7 @@ export function HerdrTopbar({
   isGuiChat,
   viewMode,
   effectiveDrawer,
+  artifactCount = 0,
   changedCount = 0,
   herdrAppAvailable,
   sidebarCollapsed,
@@ -137,6 +139,7 @@ export function HerdrTopbar({
   isGuiChat: boolean
   viewMode: HerdrViewMode
   effectiveDrawer: HerdrDrawerTab | null
+  artifactCount?: number
   changedCount?: number
   herdrAppAvailable: boolean
   sidebarCollapsed: boolean
@@ -286,6 +289,29 @@ export function HerdrTopbar({
 
         {showModeSwitch || showTabPanes ? (
           <span className={styles.topbarDivider} aria-hidden="true" />
+        ) : null}
+
+        {artifactCount > 0 ? (
+          <button
+            type="button"
+            className={styles.inspectorBtn}
+            aria-label={`Artifacts (${artifactCount})`}
+            title="Artifacts"
+            data-inspector-trigger="artifacts"
+            data-active={effectiveDrawer === 'artifacts' ? 'true' : undefined}
+            aria-pressed={effectiveDrawer === 'artifacts'}
+            onClick={() => onToggleDrawer('artifacts')}
+          >
+            <AppWindow size={14} aria-hidden="true" />
+            <span className="hidden @[560px]:inline">Artifacts</span>
+            <span
+              className={styles.dirtyBadge}
+              data-artifact-count={artifactCount}
+              aria-hidden="true"
+            >
+              {artifactCount}
+            </span>
+          </button>
         ) : null}
 
         <button

@@ -18,13 +18,13 @@ import {
   getArtifactMimeType,
   getInlineLanguageMeta,
   isAllowedArtifactMime,
+  isValidArtifactToken,
 } from '../../shared/artifacts.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import { validateRelativePath } from '../workspace-inspector/resolve.ts'
 
 export const DEFAULT_MAX_ARTIFACT_TOKENS = 64
 const DEFAULT_MAX_TOTAL_INLINE_BYTES = 64 * 1024 * 1024
-const ARTIFACT_TOKEN_RE = /^[0-9a-f]{32}$/
 
 type InlineArtifactAsset = {
   bytes: Uint8Array
@@ -71,10 +71,12 @@ export type ArtifactRegistryOptions = {
   maxTotalInlineBytes?: number
   now?: () => number
   generateToken?: () => string
+  onRevoke?: (token: string) => void
 }
 
 export type ArtifactRegistry = {
   register(input: ArtifactRegisterInput): ArtifactSessionHandle
+  clone(token: string): ArtifactSessionHandle
   update(input: ArtifactUpdateInput): ArtifactSessionHandle
   setNetwork(token: string, allowNetwork: boolean): ArtifactSessionHandle
   get(token: string): ArtifactRegistryEntry | undefined
@@ -86,10 +88,7 @@ export type ArtifactRegistry = {
   dispose(): void
 }
 
-/** Validates a 128-bit lowercase hex artifact token. */
-export function isValidArtifactToken(value: unknown): value is string {
-  return typeof value === 'string' && ARTIFACT_TOKEN_RE.test(value)
-}
+export { isValidArtifactToken }
 
 function isInlineRegisterInput(
   input: ArtifactRegisterInput,
@@ -166,6 +165,7 @@ export function createArtifactRegistry(
     options.maxTotalInlineBytes ?? DEFAULT_MAX_TOTAL_INLINE_BYTES
   const now = options.now ?? (() => Date.now())
   const genToken = options.generateToken ?? generateDefaultToken
+  const onRevoke = options.onRevoke
 
   const entries = new Map<string, ArtifactRegistryEntry>()
   let totalInlineBytes = 0
@@ -177,18 +177,30 @@ export function createArtifactRegistry(
     if (existing.mode === 'inline') {
       totalInlineBytes -= existing.totalBytes
     }
+    onRevoke?.(token)
     return true
   }
 
-  const evictForNewEntry = (incomingInlineBytes: number) => {
+  const evictForNewEntry = (
+    incomingInlineBytes: number,
+    preserveToken?: string,
+  ) => {
     while (entries.size >= maxEntries) {
-      const oldestKey = entries.keys().next().value
-      if (oldestKey === undefined) break
-      deleteEntry(oldestKey)
+      let victim: string | undefined
+      for (const key of entries.keys()) {
+        if (key !== preserveToken) {
+          victim = key
+          break
+        }
+      }
+      if (victim === undefined) victim = entries.keys().next().value
+      if (victim === undefined) break
+      deleteEntry(victim)
     }
     if (incomingInlineBytes > 0) {
       for (const [key, entry] of [...entries.entries()]) {
         if (totalInlineBytes + incomingInlineBytes <= maxTotalInlineBytes) break
+        if (key === preserveToken) continue
         if (entry.mode === 'inline') {
           deleteEntry(key)
         }
@@ -294,6 +306,66 @@ export function createArtifactRegistry(
       }
       entries.set(token, entry)
       return toHandle(entry)
+    },
+
+    clone(token) {
+      if (!isValidArtifactToken(token)) {
+        throw new TypeError('Invalid artifact token')
+      }
+      const existing = entries.get(token)
+      if (!existing) {
+        throw new Error(`Unknown artifact token: ${token}`)
+      }
+      const ts = now()
+      const clonedToken = mintToken()
+      if (existing.mode === 'inline') {
+        if (
+          existing.totalBytes > maxTotalInlineBytes ||
+          (maxEntries >= 2 && existing.totalBytes * 2 > maxTotalInlineBytes)
+        ) {
+          throw new RangeError(
+            `Artifact payload (${existing.totalBytes} bytes) exceeds registry inline budget`,
+          )
+        }
+        evictForNewEntry(existing.totalBytes, existing.token)
+        if (totalInlineBytes + existing.totalBytes > maxTotalInlineBytes) {
+          throw new RangeError(
+            `Artifact payload (${existing.totalBytes} bytes) exceeds registry inline budget`,
+          )
+        }
+        const clonedAssets = new Map<
+          string,
+          { mime: string; bytes: Uint8Array }
+        >()
+        for (const [relPath, asset] of existing.assets.entries()) {
+          clonedAssets.set(relPath, {
+            mime: asset.mime,
+            bytes: new Uint8Array(asset.bytes),
+          })
+        }
+        const copy: InlineArtifactEntry = {
+          ...existing,
+          token: clonedToken,
+          source: { ...existing.source },
+          bytes: new Uint8Array(existing.bytes),
+          assets: clonedAssets,
+          createdAt: ts,
+          updatedAt: ts,
+        }
+        entries.set(clonedToken, copy)
+        totalInlineBytes += copy.totalBytes
+        return toHandle(copy)
+      }
+      evictForNewEntry(0, existing.token)
+      const copy: WorkspaceArtifactEntry = {
+        ...existing,
+        token: clonedToken,
+        source: { ...existing.source },
+        createdAt: ts,
+        updatedAt: ts,
+      }
+      entries.set(clonedToken, copy)
+      return toHandle(copy)
     },
 
     update(input) {
@@ -409,8 +481,12 @@ export function createArtifactRegistry(
     },
 
     dispose() {
+      const tokens = [...entries.keys()]
       entries.clear()
       totalInlineBytes = 0
+      for (const token of tokens) {
+        onRevoke?.(token)
+      }
     },
   }
 }

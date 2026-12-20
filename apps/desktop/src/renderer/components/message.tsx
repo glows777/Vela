@@ -8,6 +8,7 @@ import {
   useState,
 } from 'react'
 import type { Message, ReplyBlock } from '../../shared/bridge.ts'
+import { MessageArtifactCards } from '../artifacts/artifact-card.tsx'
 import { formatClock, formatFullTime } from '../format.ts'
 import type { DisplayMessage } from '../session/native-replies.ts'
 import { committedTextStarts } from '../session/reply-blocks.ts'
@@ -488,6 +489,10 @@ export const MessageView = memo(function MessageView({
                 message.mergedMessageIds?.includes(partAnchor.id),
             )}
           />
+          <MessageArtifactCards
+            messageId={message.id}
+            mergedMessageIds={message.mergedMessageIds}
+          />
           {showAssistantBar ? (
             <MessageActionBar
               messageRole="assistant"
@@ -498,6 +503,12 @@ export const MessageView = memo(function MessageView({
           ) : null}
         </>
       )}
+      {segments ? (
+        <MessageArtifactCards
+          messageId={message.id}
+          mergedMessageIds={message.mergedMessageIds}
+        />
+      ) : null}
       {segments && !primaryInSegments && showAssistantBar ? (
         <MessageActionBar
           messageRole="assistant"

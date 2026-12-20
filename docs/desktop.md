@@ -75,14 +75,27 @@ Binding is **strict**: Vela only binds a terminal to a transcript using explicit
 - **Slash commands and Skills:** Type `/` for per-engine commands and discovered local Skills/prompt templates. TUI-only commands (`/login`, `/logout`, `/settings`, `/config`, `/permissions`, `/mcp`, `/doctor`, `/resume`, `/tree`) automatically switch the main stage to interactive **Terminal** mode.
 - **Truth-driven `blocked` approval cards:** When an agent reports OSC 7501 `blocked`, Vela reads the current screen (`lines: 0`) and renders the prompt verbatim — with option buttons for numbered/confirmation menus, or an embedded interactive terminal fallback for complex TUI prompts.
 
-### `[ Chat | Terminal ]` mode switch and Right Sidebar (`Files`, `Changes`, `Commits`)
+### `[ Chat | Terminal ]` mode switch and Right Sidebar (`Artifacts`, `Files`, `Changes`, `Commits`)
 
 - **Topbar `[ Chat | Terminal ]` mode (`⌘J` / `Ctrl+J`):** For live structured Herdr agents, switch the main stage freely between GUI **Chat** and full-stage interactive **Terminal** (`@xterm/xterm`, synced to the active theme). Terminal mode hosts a Space **Terminals** sub-tab strip (`Agent PTY | workspace shells | +`) while keeping the right sidebar open side by side. Pure shells and unbound terminals stay in Terminal mode without a duplicate chat composer.
-- **Workspace Inspector right sidebar (Herdr + Projects):** Access **Files**, **Changes** (with live dirty count), and **Commits** directly from the Herdr topbar icons (with **Open in Herdr** and **Copy terminal address** in `⋯`), or from the Projects **Inspector** (`⌘I` / `Ctrl+I`: **Overview**, **Changes**, **Commits**, **Files**, and **Branch Tree**):
+- **Workspace Inspector right sidebar (Herdr + Projects):** Access **Artifacts** (shown in the Herdr topbar with live count once the session has artifacts), **Files**, **Changes** (with live dirty count), and **Commits** directly from the Herdr topbar icons (with **Open in Herdr** and **Copy terminal address** in `⋯`), or from the Projects **Inspector** (`⌘I` / `Ctrl+I`: **Overview**, **Artifacts**, **Changes**, **Commits**, **Files**, and **Branch Tree**):
+  - **Artifacts:** Inspect inline HTML/SVG prototypes, Mermaid diagrams, and previewable workspace deliverables in one full-bleed stage (see [Artifacts and inline diagrams](#artifacts-and-inline-diagrams) below).
   - **Changes:** Review staged and unstaged local or remote Git changes, inspect line-numbered unified diffs, stage/unstage or confirm-discard individual files, and commit directly from the docked commit box (with a **Working / Branch** scope switch for Project worktrees).
   - **Commits:** Browse branch commit history, ahead/behind status, per-commit changed files and diffs, copy commit SHAs, and push unpushed commits.
-  - **Files:** Browse and filter the workspace tree (local or remote over `herdr-core`) with Git dirty badges, read-only syntax-highlighted previews, **View diff** jumps, and **`@ Mention`** insertion straight into the chat composer.
+  - **Files:** Browse and filter the workspace tree (local or remote over `herdr-core`) with Git dirty badges, **`[Preview | Code]`** rich previews (Markdown with live inline Mermaid diagrams, standalone `.mmd` diagrams, sandboxed HTML/SVG, raster images, and PDFs across both local and remote workspaces), syntax-highlighted source code, **View diff** jumps, and **`@ Mention`** insertion straight into the chat composer.
 - **Adaptive width and sizing:** Drag the right sidebar from `280px` up to ~80% of wide viewports (double-click the divider to reset to `448px`), or click **Expand / Restore split view**. All three panels automatically switch from stacked vertical layout (`< 580px`) to side-by-side left-right split (`≥ 580px` or maximized). The left sidebar also resizes smoothly from `180px` to `420px` (default `240px`).
+
+### Artifacts and inline diagrams
+
+Vela Desktop renders interactive artifacts and diagrams natively across all five Herdr engines (`claude`, `codex`, `pi`, `agy`, and `vela`) and Vela Projects:
+
+- **Inline Mermaid diagrams:** Fenced `mermaid` / `mmd` blocks render directly inside chat prose and Markdown previews with live Light/Dark Paper & Ink theming, strict SVG sanitization (`securityLevel: 'strict'`, allowlisted `href` targets, no `<script>` / `<foreignObject>` / SMIL animation tags), and hover-only **`Diagram | Code | Open`** controls.
+- **Standalone Artifact cards:** Substantial inline `html`, `svg`, `jsx`, and `tsx` blocks and previewable workspace deliverables created or edited by agent tools (`.html`, `.htm`, `.svg`, `.pdf`, `.mmd`, raster images, and Antigravity `brain/<id>/*.md`) appear as compact standalone cards in the conversation with automatic cross-turn version badges (`v2`, `v3`, …).
+- **Unified Artifacts stage:** Clicking any card (or **Artifacts N** in the Herdr topbar / **Inspector → Artifacts** in Projects) opens the single-header stage with an artifact title switcher popover, **`[Preview | Code]`** toggle, **`Comment`** element-picking mode (anchoring a warm-paper note that sends targeted feedback directly to the active chat, or saves it to the composer draft if the session cannot send immediately), progressive-disclosure runtime error capture with **`Fix in chat`**, and a **`⋯`** overflow menu:
+  - **Pop out window:** Opens the artifact in a hardened secondary Electron window (zero preload, navigation denied) with an owned token lifetime so it stays open when you close the side drawer or switch tabs, and auto-closes when the session closes or the app quits.
+  - **External network (`Blocked` / `Allowed`):** External network requests inside HTML artifact previews are blocked by default (`connect-src 'none'`) and can be explicitly enabled per artifact from the overflow menu.
+  - **Reload, Copy source, and Open in browser:** Reload re-fetches both framed previews and workspace text/Markdown/Mermaid source from disk or remote Herdr; **Open in browser** exports an allowlisted temp preview file cleaned up on exit.
+- **Current scope & limitations:** Inline `jsx` / `tsx` code blocks currently open in **Code** inspection mode in the Artifacts panel (see [Artifacts preview runtime](#artifacts-preview-runtime) below for the offline React/JSX protocol runtime); HTML iframes never grant `allow-downloads` (preventing drive-by downloads).
 
 ### Socket discovery and remote machine management
 
@@ -133,7 +146,7 @@ Click the **Appearance** button beside **Settings** in the sidebar footer (or op
 | `⌘N` / `Ctrl+N` | Global | Start a new agent or item |
 | `⌘F` / `Ctrl+F` | Active chat | Find within the current Project or Herdr conversation |
 | `⌥⌘]` / `Alt+Ctrl+]` | Global (Herdr) | Jump to the next Herdr agent needing input |
-| `⌘I` / `Ctrl+I` | Projects | Toggle Inspector (**Overview**, **Changes**, **Commits**, **Files**, and **Branch Tree**) |
+| `⌘I` / `Ctrl+I` | Projects | Toggle Inspector (**Overview**, **Artifacts**, **Changes**, **Commits**, **Files**, and **Branch Tree**) |
 | `⌘J` / `Ctrl+J` | Herdr chats | Toggle main-stage **Chat ↔ Terminal** mode (with Space Terminals sub-tabs) |
 | `⇧⌘M` / `Ctrl+Shift+M` | Herdr chats | Open Model picker |
 | `⇧⌘T` / `Ctrl+Shift+T` | Herdr chats | Open Reasoning Effort picker |
@@ -146,4 +159,5 @@ Click the **Appearance** button beside **Settings** in the sidebar footer (or op
 
 - **Projects** follow the host and Docker boundaries described in [Security](security.md) and [Docker execution environment](docker.md).
 - **Herdr client** connects to your existing `herdr-core` daemon and runs with the host permissions of the local or remote user executing those coding agents. **Bypass permissions by default** is enabled in **Settings → Herdr** (with a per-launch toggle in **New agent**), passing `--dangerously-skip-permissions` to Claude Code and Antigravity (`agy`) and `--dangerously-bypass-approvals-and-sandbox` to Codex when launched from Vela — turn it off in **Settings → Herdr** if you want interactive permission prompts by default. Transcript file paths are resolved and allowlisted strictly in the Electron main process (never supplied directly by the renderer), and Vela never opens `agy`'s internal `conversations/*.db` files.
+- **Artifacts sandbox & pop-out isolation:** Framed HTML, SVG, image, and PDF previews run on per-artifact cryptographic `vela-artifact://<token>/` origins (isolated from the host renderer, zero `window.vela` bridge, `allow-downloads` forbidden, external network blocked by default unless explicitly toggled on per artifact), and pop-out `BrowserWindow` instances run with `nodeIntegration: false`, `contextIsolation: true`, `sandbox: true`, zero preload, denied navigations/popups, and exclusion from main-window IPC broadcasts (`filterMainWindows`).
 - **Headless Host Bridge** exposes `/v1/health` and `/v1/ws` strictly with constant-time 256-bit Bearer authentication (`~/.vela/mobile-bridge.json`, mode `0600`) and rejects wildcard, LAN, and public bind hosts; expose it only over Tailnet-private `tailscale serve` (never public Funnel) or direct Tailscale CGNAT IPv4.
