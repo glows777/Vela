@@ -9,6 +9,7 @@ import {
 } from '@glows777/vela'
 import { app, BrowserWindow, dialog, powerMonitor } from 'electron'
 import type { Event, Request } from '../shared/bridge.ts'
+import { hydrateDesktopProcessPath } from './login-shell-path.ts'
 import {
   filterMainWindows,
   isNotificationHudWindow,
@@ -205,6 +206,7 @@ export async function createManagedDaemonClient(
     runtime: VelaRuntime
     isDisconnected: () => boolean
   }> => {
+    await hydrateDesktopProcessPath()
     let instance: VelaRuntime | undefined
     let earlyDisconnect = false
     const next = await connectRuntime({

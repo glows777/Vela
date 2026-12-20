@@ -363,6 +363,7 @@ export function createEnvironmentSettings(
       }
       const store = memory.global(agentDir)
       const tools = createRuntimeSessionToolRegistry({
+        agentDir,
         cwd: agentDir,
         spillDir: agentDir,
         logger: options.logger ?? silentLogger,

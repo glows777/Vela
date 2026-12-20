@@ -1,3 +1,4 @@
+import type { BinaryResolver } from './binaries.ts'
 import {
   createEditFileTool,
   createListDirectoryTool,
@@ -17,10 +18,13 @@ export function createCoreTools(cwd: string): ToolDefinition[] {
   ]
 }
 
-export function createSearchTools(cwd: string): ToolDefinition[] {
+export function createSearchTools(
+  cwd: string,
+  resolveBinary?: BinaryResolver,
+): ToolDefinition[] {
   return [
     createListDirectoryTool(cwd),
-    createGrepTool(cwd),
-    createFindTool(cwd),
+    createGrepTool(cwd, resolveBinary),
+    createFindTool(cwd, resolveBinary),
   ]
 }

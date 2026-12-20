@@ -1,3 +1,4 @@
+import { join } from 'node:path'
 import { z } from 'zod'
 import type { VelaDatabase } from '../db/index.ts'
 import { isChannelEnabledInDb } from '../runtime/channel-ingress.ts'
@@ -32,6 +33,7 @@ import { createMemoryTool } from './extensions/memory/tool.ts'
 import { createTodoTool } from './extensions/todo/tool.ts'
 import { preserveRuntimeControlTools } from './runtime-prompt.ts'
 import { createRuntimeWebTools } from './runtime-resources.ts'
+import { createBinaryResolver } from './tools/binaries.ts'
 import { createCoreTools, createSearchTools } from './tools/index.ts'
 import {
   type ToolContext,
@@ -598,6 +600,7 @@ export function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
 }
 
 export function createRuntimeSessionToolRegistry(options: {
+  agentDir?: string
   spillDir: string
   cwd: string
   logger: VelaLogger
@@ -637,8 +640,15 @@ export function createRuntimeSessionToolRegistry(options: {
       })
     }
   }
+  const resolveSearchBinary = options.agentDir
+    ? createBinaryResolver({
+        binDir: join(options.agentDir, 'bin'),
+        offline: options.offline,
+        logger: options.logger,
+      })
+    : undefined
   registry.register(...createCoreTools(options.cwd))
-  group('search', createSearchTools(options.cwd))
+  group('search', createSearchTools(options.cwd, resolveSearchBinary))
   group(
     'background',
     createBackgroundTools((ctx) => {
