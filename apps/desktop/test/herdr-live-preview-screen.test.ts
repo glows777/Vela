@@ -985,6 +985,551 @@ describe('Agy live PTY screen preview (real Antigravity CLI 1.6.0 fixtures)', ()
     expect(extractHerdrLivePreview('pi', idlePi)).toBeNull()
     expect(extractHerdrLivePreview('vela', claudeScreen('● Hello'))).toBeNull()
   })
+
+  test('never leaks 2-space-indented multi-line user prompts (t1d5-style CJK, numbered lists, attachment paths) before reply', () => {
+    const t1d5Prompt = [
+      '请帮我排查下面几个桌面端实时预览问题：',
+      '',
+      '1. 多行用户输入在回复到达前会被当成正文漏出',
+      '2. 附带的截图路径也带有两个空格缩进',
+      '',
+      '/Users/glows777/.local/share/herdr-core/default/files/t1d5/image-01.png',
+      '/Users/glows777/.local/share/herdr-core/default/files/t1d5/image-02.png',
+    ].join('\n')
+
+    const beforeReply = agyScreen([
+      AGY_USER_RULE,
+      '> 请帮我排查下面几个桌面端实时预览问题：',
+      '',
+      '  1. 多行用户输入在回复到达前会被当成正文漏出',
+      '  2. 附带的截图路径也带有两个空格缩进',
+      '',
+      '  /Users/glows777/.local/share/herdr-core/default/files/t1d5/image-01.png',
+      '  /Users/glows777/.local/share/herdr-core/default/files/t1d5/image-02.png',
+      '⣷  Thinking...',
+    ])
+
+    // Must return null when lastUserPrompt matches the full prompt AND when lastUserPrompt is absent.
+    expect(
+      extractHerdrLivePreview('agy', beforeReply, null, {
+        lastUserPrompt: t1d5Prompt,
+      }),
+    ).toBeNull()
+    expect(
+      extractHerdrLivePreview('agy', beforeReply, null, {
+        lastUserPrompt: null,
+      }),
+    ).toBeNull()
+    expect(extractHerdrLivePreview('agy', beforeReply)).toBeNull()
+  })
+
+  test('consumes 2-space-indented soft-wrapped prompts and extracts only direct assistant prose across frames', () => {
+    const wrappedPrompt =
+      'Please inspect /Users/glows777/.local/share/herdr-core/default/files/t1d5/report.txt and explain why the preview leaks.'
+
+    const wrappedBeforeReply = agyScreen([
+      AGY_USER_RULE,
+      '> Please inspect /Users/glows777/.local/share/herdr-core/default/',
+      '  files/t1d5/report.txt and explain why the preview leaks.',
+      '⡿  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', wrappedBeforeReply, null, {
+        lastUserPrompt: wrappedPrompt,
+      }),
+    ).toBeNull()
+    expect(extractHerdrLivePreview('agy', wrappedBeforeReply)).toBeNull()
+
+    const wrappedWithReply = agyScreen([
+      AGY_USER_RULE,
+      '> Please inspect /Users/glows777/.local/share/herdr-core/default/',
+      '  files/t1d5/report.txt and explain why the preview leaks.',
+      '',
+      '  The leak happens because lines 2..N share 2-space indentation.',
+      '⡿  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', wrappedWithReply, null, {
+        lastUserPrompt: wrappedPrompt,
+      }),
+    ).toEqual({
+      text: 'The leak happens because lines 2..N share 2-space indentation.',
+    })
+
+    // Multi-line prompt followed by genuine direct assistant prose across Frame 0 and Frame 1.
+    const multiPrompt = [
+      'Summarize these tasks:',
+      '',
+      '1. alpha',
+      '2. beta',
+    ].join('\n')
+    const directFrame0 = agyScreen([
+      AGY_USER_RULE,
+      '> Summarize these tasks:',
+      '',
+      '  1. alpha',
+      '  2. beta',
+      '',
+      '  First line of direct assistant prose.',
+      '⡿  Generating...',
+    ])
+    const snap0 = extractHerdrLivePreview('agy', directFrame0, null, {
+      lastUserPrompt: multiPrompt,
+    })
+    expect(snap0).toEqual({
+      text: 'First line of direct assistant prose.',
+    })
+
+    const directFrame1 = agyScreen([
+      AGY_USER_RULE,
+      '> Summarize these tasks:',
+      '',
+      '  1. alpha',
+      '  2. beta',
+      '',
+      '  First line of direct assistant prose.',
+      '  Second line streams cleanly without leaking prompt lines.',
+      '⡿  Generating...',
+    ])
+    const snap1 = extractHerdrLivePreview('agy', directFrame1, snap0, {
+      lastUserPrompt: multiPrompt,
+    })
+    expect(snap1).toEqual({
+      text: 'First line of direct assistant prose.\nSecond line streams cleanly without leaking prompt lines.',
+    })
+
+    // Without lastUserPrompt, direct-prompt branch fails closed even when reply prose is present.
+    expect(
+      extractHerdrLivePreview('agy', directFrame0, null, {
+        lastUserPrompt: null,
+      }),
+    ).toBeNull()
+  })
+
+  test('verifies short-first-line multi-line prompts before collapsed Thought, expanded Thought, and Tool rows', () => {
+    const shortHeadPrompt = ['Check:', '', '1. item A', '2. item B'].join('\n')
+
+    const collapsedThought = agyScreen([
+      AGY_USER_RULE,
+      '> Check:',
+      '',
+      '  1. item A',
+      '  2. item B',
+      '',
+      '▸ Thought for 3s',
+      '',
+      '  Both items look consistent.',
+      '⡿  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', collapsedThought, null, {
+        lastUserPrompt: shortHeadPrompt,
+      }),
+    ).toEqual({
+      text: 'Both items look consistent.',
+    })
+
+    const expandedThought = agyScreen([
+      AGY_USER_RULE,
+      '> Check:',
+      '',
+      '  1. item A',
+      '  2. item B',
+      '',
+      '▾ Thought for 3s',
+      '  \x1b[2mComparing item A against item B.\x1b[0m',
+      '',
+      '  Both items look consistent.',
+      '⡿  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', expandedThought, null, {
+        lastUserPrompt: shortHeadPrompt,
+      }),
+    ).toEqual({
+      text: 'Both items look consistent.',
+      thinking: 'Comparing item A against item B.',
+    })
+
+    const afterTool = agyScreen([
+      AGY_USER_RULE,
+      '> Check:',
+      '',
+      '  1. item A',
+      '  2. item B',
+      '',
+      '● Explored 1 file (notes.md) (ctrl+o to expand)',
+      '',
+      '  Item A and item B are up to date.',
+      '⡿  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', afterTool, null, {
+        lastUserPrompt: shortHeadPrompt,
+      }),
+    ).toEqual({
+      text: 'Item A and item B are up to date.',
+    })
+  })
+
+  test('handles trailing symbol-only lines, pure-symbol prompts, rich Markdown prompts, and stale multi-line mismatches', () => {
+    // 1. Trailing symbol-only line (`Explain:\n???` and `Explain:\n---`) never leaks and stops before reply symbols.
+    const trailingSymPrompt = 'Explain:\n???'
+    expect(
+      extractHerdrLivePreview(
+        'agy',
+        agyScreen([AGY_USER_RULE, '> Explain:', '  ???', '⡿  Generating...']),
+        null,
+        { lastUserPrompt: trailingSymPrompt },
+      ),
+    ).toBeNull()
+    expect(
+      extractHerdrLivePreview(
+        'agy',
+        agyScreen([
+          AGY_USER_RULE,
+          '> Explain:',
+          '  ???',
+          '',
+          '  ---',
+          '  Here is the explanation.',
+          '⡿  Generating...',
+        ]),
+        null,
+        { lastUserPrompt: trailingSymPrompt },
+      ),
+    ).toEqual({
+      text: '---\nHere is the explanation.',
+    })
+    // Stale Turn-1 `> Explain:` fails closed when Turn-2 prompt is `Explain:\n???`.
+    expect(
+      extractHerdrLivePreview(
+        'agy',
+        agyScreen([
+          AGY_USER_RULE,
+          '> Explain:',
+          '',
+          '  Old answer.',
+          '⡿  Generating...',
+        ]),
+        null,
+        { lastUserPrompt: trailingSymPrompt },
+      ),
+    ).toBeNull()
+
+    // 2. Pure-symbol prompts (`???`, `👍`)
+    expect(
+      extractHerdrLivePreview(
+        'agy',
+        agyScreen([AGY_USER_RULE, '> ???', '  ---', '⡿  Generating...']),
+        null,
+        { lastUserPrompt: '???\n---' },
+      ),
+    ).toBeNull()
+    expect(
+      extractHerdrLivePreview(
+        'agy',
+        agyScreen([
+          AGY_USER_RULE,
+          '> ???',
+          '',
+          '  How can I help?',
+          '⡿  Generating...',
+        ]),
+        null,
+        { lastUserPrompt: '???' },
+      ),
+    ).toEqual({
+      text: 'How can I help?',
+    })
+    expect(
+      extractHerdrLivePreview(
+        'agy',
+        agyScreen([
+          AGY_USER_RULE,
+          '> 👍',
+          '',
+          '  Glad that worked!',
+          '⡿  Generating...',
+        ]),
+        null,
+        { lastUserPrompt: '👍' },
+      ),
+    ).toEqual({
+      text: 'Glad that worked!',
+    })
+
+    // 3. Prompt containing Markdown links (wrapped), backticks, fenced code blocks, and quoted `  > block`.
+    const richMarkdownPrompt = [
+      'Review this snippet:',
+      '> quoted block line',
+      'See [guide](https://example.com/docs/live-preview) and `live-preview-agy.ts`',
+      '```ts',
+      'const count = 1',
+      '```',
+    ].join('\n')
+    const richBeforeReply = agyScreen([
+      AGY_USER_RULE,
+      '> Review this snippet:',
+      '  > quoted block line',
+      '  See [guide](https://example.com/docs/',
+      '  live-preview) and `live-preview-agy.ts`',
+      '  ```ts',
+      '  const count = 1',
+      '  ```',
+      '⡿  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', richBeforeReply, null, {
+        lastUserPrompt: richMarkdownPrompt,
+      }),
+    ).toBeNull()
+
+    const richWithReply = agyScreen([
+      AGY_USER_RULE,
+      '> Review this snippet:',
+      '  > quoted block line',
+      '  See [guide](https://example.com/docs/',
+      '  live-preview) and `live-preview-agy.ts`',
+      '  ```ts',
+      '  const count = 1',
+      '  ```',
+      '',
+      '  The snippet compiles cleanly.',
+      '⡿  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', richWithReply, null, {
+        lastUserPrompt: richMarkdownPrompt,
+      }),
+    ).toEqual({
+      text: 'The snippet compiles cleanly.',
+    })
+
+    // 4. Stale Turn-1 multi-line prompt mismatch on Frame 0 fails closed (direct-prompt AND Thought branches).
+    const staleTurn1Direct = agyScreen([
+      AGY_USER_RULE,
+      '> Check:',
+      '',
+      '  1. old item one',
+      '  2. old item two',
+      '',
+      '  Old Turn 1 answer.',
+      '⡿  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', staleTurn1Direct, null, {
+        lastUserPrompt:
+          'Check:\n\n1. brand new item one\n2. brand new item two',
+      }),
+    ).toBeNull()
+
+    const staleTurn1Thought = agyScreen([
+      AGY_USER_RULE,
+      '> Check:',
+      '',
+      '  1. old item one',
+      '  2. old item two',
+      '',
+      '▸ Thought for 4s',
+      '',
+      '  Old Turn 1 answer.',
+      '⡿  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', staleTurn1Thought, null, {
+        lastUserPrompt:
+          'Check:\n\n1. brand new item one\n2. brand new item two',
+      }),
+    ).toBeNull()
+
+    // 5. Col-0 hard-wrapped prompt line must not be left behind when lastUserPrompt is shorter.
+    const col0Wrapped = agyScreen([
+      AGY_USER_RULE,
+      '> First col0 prompt line',
+      'second col0 wrapped line',
+      '',
+      '  Direct reply text.',
+      '⡿  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', col0Wrapped, null, {
+        lastUserPrompt: 'First col0 prompt line',
+      }),
+    ).toBeNull()
+    expect(
+      extractHerdrLivePreview('agy', col0Wrapped, null, {
+        lastUserPrompt: 'First col0 prompt line second col0 wrapped line',
+      }),
+    ).toEqual({
+      text: 'Direct reply text.',
+    })
+  })
+
+  test('blocks prefix-prompt leaks on contiguous 2-space continuations and multi-paragraph Thought anchors while preserving pre-tool commentary', () => {
+    // (a) Contiguous 2-space continuation before reply (Esc-cancel / pre-JSONL-sync Turn-2 race).
+    const escRaceAlnum = agyScreen([
+      AGY_USER_RULE,
+      '> Continue',
+      '  1. step one',
+      '  2. step two',
+      '⣷  Thinking...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', escRaceAlnum, null, {
+        lastUserPrompt: 'Continue',
+      }),
+    ).toBeNull()
+
+    // Pure-symbol contiguous 2-space continuation with shorter prefix prompt.
+    const escRaceSymbol = agyScreen([
+      AGY_USER_RULE,
+      '> ???',
+      '  ---',
+      '⣷  Thinking...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', escRaceSymbol, null, {
+        lastUserPrompt: '???',
+      }),
+    ).toBeNull()
+
+    // Stale Turn-1 2-space wrapped prompt (direct AND Thought) with shorter Turn-2 prefix.
+    const staleWrappedDirect = agyScreen([
+      AGY_USER_RULE,
+      '> First prompt line',
+      '  second 2-space wrapped line',
+      '',
+      '  Old Turn 1 answer.',
+      '⡿  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', staleWrappedDirect, null, {
+        lastUserPrompt: 'First prompt line',
+      }),
+    ).toBeNull()
+
+    const staleWrappedThought = agyScreen([
+      AGY_USER_RULE,
+      '> First prompt line',
+      '  second 2-space wrapped line',
+      '',
+      '▸ Thought for 4s',
+      '',
+      '  Old Turn 1 answer.',
+      '⡿  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', staleWrappedThought, null, {
+        lastUserPrompt: 'First prompt line',
+      }),
+    ).toBeNull()
+
+    // Wrapped Markdown link with truncated/mismatched URL must not split at stripped label row.
+    const wrappedTruncatedLink = agyScreen([
+      AGY_USER_RULE,
+      '> See [guide](',
+      '  https://example.com/very-long...',
+      '⡿  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', wrappedTruncatedLink, null, {
+        lastUserPrompt: 'See [guide](https://example.com/very-long-url)',
+      }),
+    ).toBeNull()
+
+    // 2-space indented banner-like text must NOT act as a col-0 prompt-end barrier.
+    const indentedBannerCont = agyScreen([
+      AGY_USER_RULE,
+      '> Inspect',
+      '  Antigravity CLI preview',
+      '⡿  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', indentedBannerCont, null, {
+        lastUserPrompt: 'Inspect',
+      }),
+    ).toBeNull()
+
+    // (b) Multi-paragraph Turn-1 above collapsed/expanded Thought with shorter Turn-2 prefix fails closed.
+    const staleMultiParagraphCollapsed = agyScreen([
+      AGY_USER_RULE,
+      '> Check:',
+      '',
+      '  1. old item one',
+      '  2. old item two',
+      '',
+      '▸ Thought for 4s',
+      '',
+      '  Old Turn 1 answer.',
+      '⡿  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', staleMultiParagraphCollapsed, null, {
+        lastUserPrompt: 'Check:',
+      }),
+    ).toBeNull()
+
+    const staleMultiParagraphExpanded = agyScreen([
+      AGY_USER_RULE,
+      '> Check:',
+      '',
+      '  1. old item one',
+      '  2. old item two',
+      '',
+      '▾ Thought for 4s',
+      '  \x1b[2mOld Turn 1 thinking.\x1b[0m',
+      '',
+      '  Old Turn 1 answer.',
+      '⡿  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', staleMultiParagraphExpanded, null, {
+        lastUserPrompt: 'Check:',
+      }),
+    ).toBeNull()
+
+    // (c) Legitimate commentary prose before ● Tool (and before ● Tool -> ▸ Thought) still succeeds.
+    const commentaryBeforeTool = agyScreen([
+      AGY_USER_RULE,
+      '> Read hello.txt',
+      '',
+      '  Let me check hello.txt first.',
+      '',
+      '● Explored 1 file (hello.txt) (ctrl+o to expand)',
+      '',
+      '  hello.txt says welcome.',
+      '⡿  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', commentaryBeforeTool, null, {
+        lastUserPrompt: 'Read hello.txt',
+      }),
+    ).toEqual({
+      text: 'hello.txt says welcome.',
+    })
+
+    const commentaryBeforeToolAndThought = agyScreen([
+      AGY_USER_RULE,
+      '> Read hello.txt',
+      '',
+      '  Let me check hello.txt first.',
+      '',
+      '● Explored 1 file (hello.txt) (ctrl+o to expand)',
+      '',
+      '▸ Thought for 3s',
+      '',
+      '  hello.txt says welcome.',
+      '⡿  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', commentaryBeforeToolAndThought, null, {
+        lastUserPrompt: 'Read hello.txt',
+      }),
+    ).toEqual({
+      text: 'hello.txt says welcome.',
+    })
+  })
 })
 
 describe('Pi live PTY screen preview (ANSI-styled attach)', () => {
