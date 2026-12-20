@@ -13,8 +13,10 @@ import {
   truncatePreviewUtf8,
   visualWidth,
 } from '../../shared/herdr-live-match.ts'
+import { stripAnsi } from './ansi.ts'
 import { extractAgySnapshot } from './live-preview-agy.ts'
 import { extractPiSnapshot } from './live-preview-pi.ts'
+import { stitchScrolled } from './screen-stitch.ts'
 
 export {
   LIVE_PREVIEW_MAX_BYTES,
@@ -46,9 +48,6 @@ const LIVE_ENGINES = new Set<LivePreviewEngine>([
   'pi',
   'agy',
 ])
-const ANSI_RE =
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: strip ANSI CSI/OSC/charset sequences
-  /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()][A-Za-z0-9])/g
 const SOLID_RULE_RE = /^[─━]{8,}$/
 const CLAUDE_TOP_RULE_RE = /^─{2,} .+─$/u
 const CLAUDE_WORKING_RE = /^[·✢✳✶✻✽*] \S.*…(?: \(.*\))?$/u
@@ -87,8 +86,7 @@ export function supportsLivePreviewEngine(
 }
 
 const plainLines = (s: string) =>
-  s
-    .replace(ANSI_RE, '')
+  stripAnsi(s, 'screen')
     .split(/\r?\n/)
     .map((l) => l.trimEnd())
 const collapseWs = (s: string) => s.replace(/\s+/g, ' ').trim()
@@ -102,28 +100,6 @@ function aboveNonEmpty(rows: readonly string[], end: number): number {
   let i = end - 1
   while (i >= 0 && !rows[i]) i--
   return i
-}
-
-function stitchScrolledText(
-  prevText: string | undefined,
-  visibleText: string,
-): string | null {
-  if (!prevText || !visibleText) return null
-  const normalized = visibleText.replace(/^\n+/, '')
-  const firstNonEmpty = normalized.split('\n').find((l) => l.trim())
-  if (!firstNonEmpty || firstNonEmpty.trim().length < 4) return null
-  const beforeFlat = prevText.replaceAll('\n', ' ')
-  const visibleFlat = normalized.replaceAll('\n', ' ')
-  const anchor = firstNonEmpty
-  const at = beforeFlat.indexOf(anchor)
-  if (
-    at < 0 ||
-    beforeFlat.indexOf(anchor, at + 1) >= 0 ||
-    !visibleFlat.startsWith(beforeFlat.slice(at))
-  ) {
-    return null
-  }
-  return prevText.slice(0, at) + normalized
 }
 
 function capSnapshotText(
@@ -392,7 +368,7 @@ function extractCodexSnapshot(
     if (questionIdx >= 0) return null
     if (prevRef) {
       if (text.startsWith(prevRef)) return capSnapshotText(text, prev, maxBytes)
-      const stitched = stitchScrolledText(prevRef, text)
+      const stitched = stitchScrolled(prevRef, text)
       return stitched ? capSnapshotText(stitched, prev, maxBytes) : null
     }
     if (
@@ -423,7 +399,7 @@ function extractCodexSnapshot(
     .map((r) => r.slice(2))
     .join('\n')
     .trimEnd()
-  const stitched = stitchScrolledText(prevRef, visible)
+  const stitched = stitchScrolled(prevRef, visible)
   return stitched ? capSnapshotText(stitched, prev, maxBytes) : null
 }
 

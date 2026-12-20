@@ -5,6 +5,7 @@
  */
 
 import type { HerdrModelChoice, HerdrModelVia } from '../../shared/herdr.ts'
+import { stripAnsi } from './ansi.ts'
 import type { HerdrClient } from './client.ts'
 import { asRecord } from './parsers/normalize.ts'
 import { buildLocalSpawnPath, resolveLocalBinary } from './side-chat-engines.ts'
@@ -41,9 +42,6 @@ const PI_THINKING_EFFORTS: readonly string[] = [
   'xhigh',
   'max',
 ]
-
-// biome-ignore lint/suspicious/noControlCharactersInRegex: strip ANSI escape codes from CLI catalog output
-const ANSI_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g
 
 const AGY_ID_EFFORT_RE =
   /^(.+?)-(extra-low|none|minimal|low|medium|high|xhigh|max)$/i
@@ -209,7 +207,7 @@ export function parseAgyModels(stdout: string): HerdrModelChoice[] {
   }
 
   for (const rawLine of stdout.split('\n')) {
-    const cleanLine = rawLine.replace(ANSI_RE, '')
+    const cleanLine = stripAnsi(rawLine, 'basic')
     const afterCr = cleanLine.includes('\r')
       ? cleanLine.slice(cleanLine.lastIndexOf('\r') + 1)
       : cleanLine
@@ -304,7 +302,7 @@ export function parseAgyModels(stdout: string): HerdrModelChoice[] {
  * `id = "${provider}/${model}"` and locates the `thinking` column from the header.
  */
 export function parsePiModels(stdout: string): HerdrModelChoice[] {
-  const clean = stdout.replace(ANSI_RE, '')
+  const clean = stripAnsi(stdout, 'basic')
   const lines = clean.split(/\r?\n/)
   let headerFound = false
   let thinkingCol = 4

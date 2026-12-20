@@ -88,6 +88,17 @@ function fail(
   return { ok: false, code, message, ...(state ? { state } : {}) }
 }
 
+async function readConfirmationScreen(
+  ctx: ModelApplyContext,
+  address: string,
+  waitBeforeRead = true,
+): Promise<string | null> {
+  if (waitBeforeRead) await ctx.sleep(ctx.pollIntervalMs)
+  if (ctx.isDisposed()) return null
+  const screen = await ctx.safeReadScreen(address)
+  return ctx.isDisposed() ? null : screen
+}
+
 export async function executeModelSwitch(
   ctx: ModelApplyContext,
   terminal: HerdrTerminal,
@@ -133,10 +144,8 @@ export async function executeModelSwitch(
   const deadline = ctx.now() + ctx.confirmTimeoutMs
 
   while (ctx.now() <= deadline && !ctx.isDisposed()) {
-    await ctx.sleep(ctx.pollIntervalMs)
-    if (ctx.isDisposed()) return ctx.disposedResult
-    const screen = await ctx.safeReadScreen(terminal.address)
-    if (ctx.isDisposed()) return ctx.disposedResult
+    const screen = await readConfirmationScreen(ctx, terminal.address)
+    if (screen === null) return ctx.disposedResult
 
     if (via === 'claude') {
       const dialog = parseClaudeSwitchConfirmDialog(screen)
@@ -337,10 +346,8 @@ export async function executeEffortChange(
 
   const deadline = ctx.now() + ctx.confirmTimeoutMs
   while (ctx.now() <= deadline && !ctx.isDisposed()) {
-    await ctx.sleep(ctx.pollIntervalMs)
-    if (ctx.isDisposed()) return ctx.disposedResult
-    const screen = await ctx.safeReadScreen(terminal.address)
-    if (ctx.isDisposed()) return ctx.disposedResult
+    const screen = await readConfirmationScreen(ctx, terminal.address)
+    if (screen === null) return ctx.disposedResult
     const parsed = parseModelScreen(via, screen)
 
     if (via === 'claude') {
@@ -451,10 +458,8 @@ export async function executeModeChange(
     if (sendErr) return sendErr
     const deadline = ctx.now() + ctx.confirmTimeoutMs
     while (ctx.now() <= deadline && !ctx.isDisposed()) {
-      await ctx.sleep(ctx.pollIntervalMs)
-      if (ctx.isDisposed()) return ctx.disposedResult
-      const screen = await ctx.safeReadScreen(terminal.address)
-      if (ctx.isDisposed()) return ctx.disposedResult
+      const screen = await readConfirmationScreen(ctx, terminal.address)
+      if (screen === null) return ctx.disposedResult
       if (detectOpenModal('codex', screen)) {
         const fresh = await ctx.buildState(terminal, via, { screen })
         return fail(
@@ -513,8 +518,9 @@ export async function executeModeChange(
     let nextMode: string | null = prevMode
 
     while (!ctx.isDisposed()) {
-      screen = await ctx.safeReadScreen(terminal.address)
-      if (ctx.isDisposed()) return ctx.disposedResult
+      const current = await readConfirmationScreen(ctx, terminal.address, false)
+      if (current === null) return ctx.disposedResult
+      screen = current
       if (detectOpenModal(via, screen)) {
         const fresh = await ctx.buildState(live, via, { screen })
         return fail(

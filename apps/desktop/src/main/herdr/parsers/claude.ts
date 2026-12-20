@@ -4,6 +4,7 @@ import type {
   ReplyBlock,
 } from '../../../shared/bridge.ts'
 import type { HerdrContextUsage } from '../../../shared/herdr.ts'
+import { stripAnsi } from '../ansi.ts'
 import {
   asRecord,
   buildContextUsage,
@@ -30,8 +31,6 @@ const SKIPPED_TYPES = new Set([
   'agent-name',
 ])
 
-// biome-ignore lint/suspicious/noControlCharactersInRegex: strip ANSI escape codes from local-command-stdout
-const ANSI_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g
 const LOCAL_STDOUT_RE =
   /<local-command-stdout>([\s\S]*?)<\/local-command-stdout>/gi
 const SET_MODEL_RE = /\bSet model to\s+(?:`([^`]+)`|"([^"]+)"|([^\r\n]+))/i
@@ -80,7 +79,7 @@ function parseClaudeLocalStdout(content: unknown): {
     match;
     match = LOCAL_STDOUT_RE.exec(rawText)
   ) {
-    const body = match[1]!.replace(ANSI_RE, '').trim()
+    const body = stripAnsi(match[1]!, 'basic').trim()
     const nextModel = extractClaudeSetModel(body)
     if (nextModel) model = nextModel
     const effortMatch = SET_EFFORT_RE.exec(body)

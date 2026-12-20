@@ -12,6 +12,7 @@ import type {
   HerdrModelVia,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
+import { readAttachSnapshot } from './attach-snapshot.ts'
 import type { HerdrClient } from './client.ts'
 import {
   executeEffortChange,
@@ -52,7 +53,6 @@ const DEFAULT_MODE_STEP_DELAY_MS = 150
 const DEFAULT_MODE_STEP_POLL_MS = 1_000
 const DEFAULT_STYLED_IDLE_MS = 45
 const DEFAULT_STYLED_TIMEOUT_MS = 500
-const STYLED_SCREEN_MAX_BYTES = 256 * 1024
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0/C1 controls and whitespace in slash command arguments
 const UNSAFE_TOKEN_RE = /[\s\x00-\x1f\x7f-\x9f]/
@@ -283,121 +283,27 @@ export class HerdrModelControlService {
     terminal: HerdrTerminal,
   ): Promise<string | null> {
     if (this.disposed || typeof this.client.attach !== 'function') return null
-    const chunks: Uint8Array[] = []
-    let totalBytes = 0
-    let unackedBytes = 0
-    let hitByteCap = false
-    let settleResolve: (() => void) | null = null
-    let abortResolve: (() => void) | null = null
-    let settled = false
-    let aborted = false
-    let idleTimer: ReturnType<typeof setTimeout> | undefined
-    let hardTimer: ReturnType<typeof setTimeout> | undefined
-
-    const finish = () => {
-      if (settled) return
-      settled = true
-      this.abortStyled.delete(abort)
-      if (idleTimer !== undefined) {
-        clearTimeout(idleTimer)
-        idleTimer = undefined
-      }
-      if (hardTimer !== undefined) {
-        clearTimeout(hardTimer)
-        hardTimer = undefined
-      }
-      settleResolve?.()
-    }
-    const abort = () => {
-      aborted = true
-      abortResolve?.()
-      finish()
-    }
-    this.abortStyled.add(abort)
-
-    let handle: Awaited<ReturnType<HerdrClient['attach']>> | null = null
     try {
-      const done = new Promise<void>((resolve) => {
-        settleResolve = resolve
+      const snapshot = await readAttachSnapshot({
+        attach: (request, handlers) => this.client.attach!(request, handlers),
+        terminal,
+        idleMs: this.styledScreenIdleMs,
+        timeoutMs: this.styledScreenTimeoutMs,
+        activeAborts: this.abortStyled,
+        isStopped: () => this.disposed,
       })
-      const abortedSignal = new Promise<void>((resolve) => {
-        abortResolve = resolve
-      })
-      hardTimer = setTimeout(abort, this.styledScreenTimeoutMs)
-      const attachPromise = this.client.attach(
-        {
-          terminal: terminal.address,
-          cols: terminal.cols > 0 ? terminal.cols : 120,
-          rows: terminal.rows > 0 ? terminal.rows : 40,
-          observe: true,
-          history: 0,
-        },
-        {
-          onData: (data) => {
-            if (settled || this.disposed) return
-            const remaining = STYLED_SCREEN_MAX_BYTES - totalBytes
-            if (remaining > 0) {
-              const truncated = data.byteLength > remaining
-              const slice = truncated ? data.subarray(0, remaining) : data
-              chunks.push(slice)
-              totalBytes += slice.byteLength
-              if (truncated) hitByteCap = true
-              if (handle) {
-                handle.ack(data.byteLength)
-              } else {
-                unackedBytes += data.byteLength
-              }
-            }
-            if (totalBytes >= STYLED_SCREEN_MAX_BYTES) {
-              hitByteCap = true
-              finish()
-              return
-            }
-            if (idleTimer !== undefined) clearTimeout(idleTimer)
-            idleTimer = setTimeout(finish, this.styledScreenIdleMs)
-          },
-          onClose: finish,
-        },
-      )
-      const raced = await Promise.race([
-        attachPromise.then(
-          (attached) => ({ kind: 'attached' as const, handle: attached }),
-          () => ({ kind: 'error' as const }),
-        ),
-        abortedSignal.then(() => ({ kind: 'aborted' as const })),
-      ])
-      if (raced.kind !== 'attached') {
-        if (raced.kind === 'aborted') {
-          void attachPromise.then(
-            (late) => late.close().catch(() => {}),
-            () => {},
-          )
-        }
-        return null
-      }
-      handle = raced.handle
-      if (this.disposed || aborted) {
-        finish()
-        return null
-      }
-      if (unackedBytes > 0) {
-        handle.ack(unackedBytes)
-        unackedBytes = 0
-      }
-      await done
-      if (this.disposed || totalBytes === 0) return null
-      const raw = Buffer.concat(chunks).toString('utf8')
-      const paint = extractAttachFirstPaint(raw)
+      if (!snapshot) return null
+      const paint = extractAttachFirstPaint(snapshot.text)
       // Fail closed if the byte cap truncated the first paint before a sync frame boundary.
-      if (hitByteCap && paint.length === raw.length) return null
+      if (snapshot.reason === 'cap' && paint.length === snapshot.text.length) {
+        return null
+      }
       return paint.trim() ? paint : null
     } catch {
       return null
-    } finally {
-      finish()
-      await handle?.close().catch(() => {})
     }
   }
+
   private async fetchIdleGateTerminal(
     address: string,
     expectedBinding: string,

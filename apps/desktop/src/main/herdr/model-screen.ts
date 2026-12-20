@@ -5,10 +5,7 @@
  */
 
 import type { HerdrModelVia } from '../../shared/herdr.ts'
-
-const ANSI_RE =
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: strip ECMA-48 CSI/OSC/charset sequences and CAN control from screen snapshots
-  /\x18|\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\r\n]*(?:\x07|\x1b\\)|[()][A-Za-z0-9])/g
+import { stripAnsi } from './ansi.ts'
 
 export const DIVIDER_RE = /^[\s─━═\-_*·╭╮╰╯┌┐└┘┬┴┼]+$/
 const BOX_DIVIDER_RE = /[─━═]{8,}/
@@ -90,10 +87,6 @@ export type ComposerBounds = {
   bodyEnd: number
   promptIdx: number | null
   footerStart: number
-}
-
-export function stripAnsi(text: string): string {
-  return text.replace(ANSI_RE, '')
 }
 
 export function splitCleanLines(rawScreen: string): string[] {

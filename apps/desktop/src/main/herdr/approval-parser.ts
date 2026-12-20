@@ -1,8 +1,7 @@
+import { stripAnsi } from './ansi.ts'
 import { normalizeEngine, sanitizeText } from './parsers/normalize.ts'
 import type { ParsedApproval, ParsedApprovalOption } from './parsers/types.ts'
 
-// biome-ignore lint/suspicious/noControlCharactersInRegex: strip ANSI CSI/OSC sequences from terminal snapshots
-const ANSI_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g
 const DIVIDER_RE = /^[\s─━═\-_*·]+$/
 const NUMBERED_ROW_RE = /^\s*(?:([❯›>▸•])\s+)?(\d+)\.\s+(.+)$/
 const CURSOR_MARKERS = new Set(['❯', '›', '>', '▸'])
@@ -47,10 +46,6 @@ function fallbackTitle(kind: 'permission' | 'question' | 'auth'): string {
   if (kind === 'question') return 'Agent needs an answer'
   if (kind === 'auth') return 'Authentication required'
   return 'Approval required'
-}
-
-function stripAnsi(text: string): string {
-  return text.replace(ANSI_RE, '')
 }
 
 function isFooterLine(line: string): boolean {
@@ -213,7 +208,7 @@ export function parseApprovalScreen(input: ApprovalParseInput): ParsedApproval {
   const kind = normalizeKind(input.kind)
   const engine = normalizeEngine(input.engine)
   const screen = sanitizeText(input.screen.trimEnd(), MAX_SCREEN_CHARS)
-  const plain = stripAnsi(input.screen)
+  const plain = stripAnsi(input.screen, 'basic')
   const lines = plain.split(/\r?\n/).map((line) => line.trimEnd())
   while (lines.length > 0 && !lines.at(-1)!.trim()) lines.pop()
 
