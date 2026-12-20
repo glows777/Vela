@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Prevented completed Herdr assistant replies from being swallowed into collapsed `<ActivityStepBlock>` rollups when a subsequent assistant wakeup turn starts without an intervening `user` or `system` message across Antigravity (`agy`), Claude Code, Codex, `pi`, and Vela chats by sealing `mergeHerdrAssistantTurns` after non-commentary final answers (while preserving trailing image and duplicate-tool receipts) and resetting `currentAssistant` on Codex `task_complete` / `task_started` events. [#1073](https://github.com/glows777/Vela/issues/1073)
 - Hydrated `PATH` on macOS and Linux GUI launches (when Desktop inherits only bare OS system directories such as `/usr/bin:/bin:/usr/sbin:/sbin`) via a bounded, cached non-interactive login-shell probe (`$SHELL -lc`, `stdin`/`stderr` ignored, 2s timeout) and existing standard user install directories (`~/.local/bin`, `~/.bun/bin`, Homebrew, `~/.nvm`, etc.) ahead of bare system directories before spawning `vela daemon` and local Herdr side-chat processes, while leaving terminal/custom caller `PATH` untouched. [#1069](https://github.com/glows777/Vela/issues/1069)
 
 ## [0.14.13] - 2026-12-20

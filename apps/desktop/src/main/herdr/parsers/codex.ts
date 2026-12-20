@@ -317,6 +317,8 @@ export function parseCodexTranscript(
           asRecord(payload.info),
           payload.model_context_window ?? payload.context_window,
         )
+      } else if (evType === 'task_started') {
+        currentAssistant = null
       } else if (evType === 'task_complete') {
         const errMsg = asRecord(payload.error)?.message
         if (typeof errMsg === 'string' && errMsg.trim()) {
@@ -328,6 +330,7 @@ export function parseCodexTranscript(
             ts,
           )
         }
+        currentAssistant = null
       }
       continue
     }

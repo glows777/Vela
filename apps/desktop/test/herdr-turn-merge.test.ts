@@ -2,6 +2,8 @@ import { describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { parseAgyTranscript } from '../src/main/herdr/parsers/agy.ts'
+import { parseClaudeTranscript } from '../src/main/herdr/parsers/claude.ts'
+import { parseCodexTranscript } from '../src/main/herdr/parsers/codex.ts'
 import { toIndexedLines } from '../src/main/herdr/parsers/index.ts'
 import { parsePiTranscript } from '../src/main/herdr/parsers/pi.ts'
 import {
@@ -1214,5 +1216,429 @@ describe('cross-page merge anchor stability and auto-load transcript chrome', ()
       second,
     )
     expect(unchanged).toBe(second)
+  })
+
+  test('seals completed final answers before wakeup turns across agy, claude, codex, and pi (#1073)', () => {
+    // 1. Agy: completed PLANNER_RESPONSE (tool_calls: []) followed by SYSTEM_MESSAGE wakeup + new tools.
+    const agyLines = toIndexedLines(
+      [
+        JSON.stringify({
+          type: 'USER_INPUT',
+          step_index: 1,
+          status: 'DONE',
+          created_at: '2026-12-20T13:42:00Z',
+          content: '<USER_REQUEST>Publish transition prototype</USER_REQUEST>',
+        }),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          step_index: 2,
+          status: 'DONE',
+          created_at: '2026-12-20T13:42:05Z',
+          thinking: 'Publishing artifact',
+          tool_calls: [{ id: 'c1', name: 'publish_artifact', args: {} }],
+        }),
+        JSON.stringify({
+          type: 'GENERIC',
+          step_index: 3,
+          status: 'DONE',
+          tool_call_id: 'c1',
+          content: 'published',
+        }),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          step_index: 4,
+          status: 'DONE',
+          created_at: '2026-12-20T13:42:20Z',
+          content: 'First final answer that must stay visible.',
+        }),
+        JSON.stringify({
+          type: 'SYSTEM_MESSAGE',
+          step_index: 5,
+          status: 'DONE',
+          created_at: '2026-12-20T13:48:45Z',
+          content: '<SYSTEM_MESSAGE>[swarm] new board message</SYSTEM_MESSAGE>',
+        }),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          step_index: 6,
+          status: 'DONE',
+          created_at: '2026-12-20T13:48:46Z',
+          thinking: 'Checking swarm board',
+          tool_calls: [{ id: 'c2', name: 'read_board', args: {} }],
+        }),
+        JSON.stringify({
+          type: 'GENERIC',
+          step_index: 7,
+          status: 'DONE',
+          tool_call_id: 'c2',
+          content: '{"messages":[]}',
+        }),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          step_index: 8,
+          status: 'DONE',
+          created_at: '2026-12-20T13:49:10Z',
+          content: 'Second wakeup turn answer.',
+        }),
+      ].join('\n'),
+    )
+    const agyParsed = parseAgyTranscript(agyLines, 'agy-wakeup')
+    const agyBeforeWakeup = mergeHerdrAssistantTurns(
+      agyParsed.messages.slice(0, 3),
+    )
+    const agyMerged = mergeHerdrAssistantTurns(
+      agyParsed.messages,
+      agyBeforeWakeup,
+    )
+    expect(agyMerged).toHaveLength(3)
+    // Turn 1 reference preserved cleanly when Turn 2 wakeup appends.
+    expect(agyMerged[1]).toBe(agyBeforeWakeup[1])
+    const agyTurn1Split = splitCompletedBlocks(agyMerged[1]!.blocks!)
+    expect(agyTurn1Split.shouldRollup).toBe(true)
+    expect(agyTurn1Split.answerBlocks).toEqual([
+      { type: 'text', text: 'First final answer that must stay visible.' },
+    ])
+    const agyTurn2Split = splitCompletedBlocks(agyMerged[2]!.blocks!)
+    expect(agyTurn2Split.shouldRollup).toBe(true)
+    expect(agyTurn2Split.answerBlocks).toEqual([
+      { type: 'text', text: 'Second wakeup turn answer.' },
+    ])
+
+    // 2. Claude: end_turn reply followed by isMeta: true wakeup + tool_use turn.
+    const claudeLines = toIndexedLines(
+      [
+        JSON.stringify({
+          type: 'user',
+          uuid: 'u1',
+          parentUuid: null,
+          timestamp: '2026-12-20T13:00:00Z',
+          message: { role: 'user', content: 'Check PR status' },
+        }),
+        JSON.stringify({
+          type: 'assistant',
+          uuid: 'a1',
+          parentUuid: 'u1',
+          timestamp: '2026-12-20T13:00:02Z',
+          message: {
+            id: 'msg_1',
+            role: 'assistant',
+            stop_reason: 'end_turn',
+            content: [{ type: 'text', text: 'PR is waiting on CI.' }],
+          },
+        }),
+        JSON.stringify({
+          type: 'user',
+          uuid: 'u2',
+          parentUuid: 'a1',
+          isMeta: true,
+          timestamp: '2026-12-20T13:05:00Z',
+          message: { role: 'user', content: 'Check Codex review result' },
+        }),
+        JSON.stringify({
+          type: 'assistant',
+          uuid: 'a2',
+          parentUuid: 'u2',
+          timestamp: '2026-12-20T13:05:02Z',
+          message: {
+            id: 'msg_2',
+            role: 'assistant',
+            stop_reason: 'tool_use',
+            content: [
+              {
+                type: 'tool_use',
+                id: 'tu1',
+                name: 'Bash',
+                input: { command: 'gh pr checks' },
+              },
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: 'user',
+          uuid: 'u3',
+          parentUuid: 'a2',
+          timestamp: '2026-12-20T13:05:04Z',
+          message: {
+            role: 'user',
+            content: [
+              { type: 'tool_result', tool_use_id: 'tu1', content: 'ok' },
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: 'assistant',
+          uuid: 'a3',
+          parentUuid: 'u3',
+          timestamp: '2026-12-20T13:05:06Z',
+          message: {
+            id: 'msg_3',
+            role: 'assistant',
+            stop_reason: 'end_turn',
+            content: [{ type: 'text', text: 'CI is now green.' }],
+          },
+        }),
+      ].join('\n'),
+    )
+    const claudeMerged = mergeHerdrAssistantTurns(
+      parseClaudeTranscript(claudeLines, 'claude-wakeup').messages,
+    )
+    expect(claudeMerged).toHaveLength(3)
+    expect(claudeMerged[1]!.text).toBe('PR is waiting on CI.')
+    expect(splitCompletedBlocks(claudeMerged[1]!.blocks!).answerBlocks).toEqual(
+      [{ type: 'text', text: 'PR is waiting on CI.' }],
+    )
+    expect(splitCompletedBlocks(claudeMerged[2]!.blocks!).answerBlocks).toEqual(
+      [{ type: 'text', text: 'CI is now green.' }],
+    )
+
+    // 3. Codex: task_complete + task_started automation wakeup (no plain user_message).
+    const codexLines = toIndexedLines(
+      [
+        JSON.stringify({
+          type: 'event_msg',
+          timestamp: '2026-12-20T10:00:00Z',
+          payload: { type: 'user_message', message: 'Audit weekly logs' },
+        }),
+        JSON.stringify({
+          type: 'response_item',
+          timestamp: '2026-12-20T10:00:01Z',
+          payload: {
+            type: 'message',
+            role: 'assistant',
+            phase: 'commentary',
+            content: [{ type: 'output_text', text: 'Scanning logs.' }],
+          },
+        }),
+        JSON.stringify({
+          type: 'response_item',
+          timestamp: '2026-12-20T10:00:02Z',
+          payload: {
+            type: 'function_call',
+            call_id: 'cx1',
+            name: 'exec_command',
+            arguments: '{"cmd":"ls"}',
+          },
+        }),
+        JSON.stringify({
+          type: 'response_item',
+          timestamp: '2026-12-20T10:00:03Z',
+          payload: {
+            type: 'function_call_output',
+            call_id: 'cx1',
+            output: 'ok',
+          },
+        }),
+        JSON.stringify({
+          type: 'response_item',
+          timestamp: '2026-12-20T10:00:05Z',
+          payload: {
+            type: 'message',
+            role: 'assistant',
+            phase: 'final_answer',
+            content: [{ type: 'output_text', text: 'Week 1 audit complete.' }],
+          },
+        }),
+        JSON.stringify({
+          type: 'event_msg',
+          timestamp: '2026-12-20T10:00:06Z',
+          payload: { type: 'task_complete' },
+        }),
+        JSON.stringify({
+          type: 'event_msg',
+          timestamp: '2026-12-20T11:00:00Z',
+          payload: { type: 'task_started' },
+        }),
+        JSON.stringify({
+          type: 'response_item',
+          timestamp: '2026-12-20T11:00:01Z',
+          payload: {
+            type: 'message',
+            role: 'user',
+            content: [
+              {
+                type: 'input_text',
+                text: '<environment_context><current_date>2026-12-20</current_date></environment_context>',
+              },
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: 'response_item',
+          timestamp: '2026-12-20T11:00:02Z',
+          payload: {
+            type: 'function_call',
+            call_id: 'cx2',
+            name: 'exec_command',
+            arguments: '{"cmd":"ls"}',
+          },
+        }),
+        JSON.stringify({
+          type: 'response_item',
+          timestamp: '2026-12-20T11:00:03Z',
+          payload: {
+            type: 'function_call_output',
+            call_id: 'cx2',
+            output: 'ok',
+          },
+        }),
+        JSON.stringify({
+          type: 'response_item',
+          timestamp: '2026-12-20T11:00:05Z',
+          payload: {
+            type: 'message',
+            role: 'assistant',
+            phase: 'final_answer',
+            content: [{ type: 'output_text', text: 'Week 2 audit complete.' }],
+          },
+        }),
+        JSON.stringify({
+          type: 'event_msg',
+          timestamp: '2026-12-20T11:00:06Z',
+          payload: { type: 'task_complete' },
+        }),
+      ].join('\n'),
+    )
+    const codexParsed = parseCodexTranscript(codexLines, 'codex-wakeup')
+    expect(codexParsed.messages).toHaveLength(3)
+    const codexMerged = mergeHerdrAssistantTurns(codexParsed.messages)
+    expect(codexMerged).toHaveLength(3)
+    expect(splitCompletedBlocks(codexMerged[1]!.blocks!).answerBlocks).toEqual([
+      { type: 'text', text: 'Week 1 audit complete.' },
+    ])
+    expect(splitCompletedBlocks(codexMerged[2]!.blocks!).answerBlocks).toEqual([
+      { type: 'text', text: 'Week 2 audit complete.' },
+    ])
+
+    // 4. Pi: tool-less final answer followed directly by wakeup assistant turn.
+    const piLines = toIndexedLines(
+      [
+        JSON.stringify({ type: 'session', id: 'pi-wakeup', cwd: '/repo' }),
+        JSON.stringify({
+          type: 'message',
+          id: 'p1',
+          parentId: null,
+          timestamp: '2026-12-20T12:00:00Z',
+          message: { role: 'user', content: 'Start check' },
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'p2',
+          parentId: 'p1',
+          timestamp: '2026-12-20T12:00:02Z',
+          message: {
+            role: 'assistant',
+            content: [{ type: 'text', text: 'Initial check done.' }],
+          },
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'p3',
+          parentId: 'p2',
+          timestamp: '2026-12-20T12:05:00Z',
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'thinking', thinking: 'Extension woke me up' },
+              {
+                type: 'toolCall',
+                id: 'pt1',
+                name: 'bash',
+                arguments: { command: 'git status' },
+              },
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'p4',
+          parentId: 'p3',
+          timestamp: '2026-12-20T12:05:01Z',
+          message: {
+            role: 'toolResult',
+            toolCallId: 'pt1',
+            content: 'clean',
+          },
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'p5',
+          parentId: 'p4',
+          timestamp: '2026-12-20T12:05:03Z',
+          message: {
+            role: 'assistant',
+            content: [{ type: 'text', text: 'Follow-up complete.' }],
+          },
+        }),
+      ].join('\n'),
+    )
+    const piMerged = mergeHerdrAssistantTurns(
+      parsePiTranscript(piLines, 'pi-wakeup').messages,
+    )
+    expect(piMerged).toHaveLength(3)
+    expect(piMerged[1]!.text).toBe('Initial check done.')
+    expect(splitCompletedBlocks(piMerged[2]!.blocks!).answerBlocks).toEqual([
+      { type: 'text', text: 'Follow-up complete.' },
+    ])
+
+    // 5. Explicit commentary-only step still merges with following tools, and trailing image stays with Turn 1 before Turn 2 wakeup.
+    const imgRef = { kind: 'message' as const, messageId: 'e-img', part: 0 }
+    const edgeMerged = mergeHerdrAssistantTurns([
+      {
+        id: 'e-c',
+        sessionId: 's1',
+        role: 'assistant',
+        text: 'Starting work...',
+        blocks: [{ type: 'text', text: 'Starting work...', commentary: true }],
+        createdAt: '2026-12-20T12:00:00Z',
+      },
+      {
+        id: 'e-t1',
+        sessionId: 's1',
+        role: 'assistant',
+        text: '',
+        tools: [{ id: 'et1', name: 'read', input: {}, status: 'done' }],
+        blocks: [{ type: 'tool', id: 'et1' }],
+        createdAt: '2026-12-20T12:00:01Z',
+      },
+      {
+        id: 'e-ans1',
+        sessionId: 's1',
+        role: 'assistant',
+        text: 'Chart ready.',
+        blocks: [{ type: 'text', text: 'Chart ready.' }],
+        createdAt: '2026-12-20T12:00:02Z',
+      },
+      {
+        id: 'e-img',
+        sessionId: 's1',
+        role: 'assistant',
+        text: '',
+        blocks: [
+          { type: 'image', index: 0, image: { name: 'out.png', ref: imgRef } },
+        ],
+        createdAt: '2026-12-20T12:00:03Z',
+      },
+      {
+        id: 'e-t2',
+        sessionId: 's1',
+        role: 'assistant',
+        text: '',
+        tools: [{ id: 'et2', name: 'bash', input: {}, status: 'done' }],
+        blocks: [{ type: 'tool', id: 'et2' }],
+        createdAt: '2026-12-20T12:05:00Z',
+      },
+    ])
+    expect(edgeMerged).toHaveLength(2)
+    expect(edgeMerged[0]!.mergedMessageIds).toEqual([
+      'e-c',
+      'e-t1',
+      'e-ans1',
+      'e-img',
+    ])
+    expect(splitCompletedBlocks(edgeMerged[0]!.blocks!).answerBlocks).toEqual([
+      { type: 'text', text: 'Chart ready.' },
+      { type: 'image', index: 0, image: { name: 'out.png', ref: imgRef } },
+    ])
+    expect(edgeMerged[1]!.id).toBe('e-t2')
   })
 })
