@@ -787,11 +787,6 @@ export async function verifyHerdrUi(
             how: 'screen',
             why: null,
           }),
-          diff: async () => ({
-            files: [],
-            truncated: false,
-            stats: { files: 0, additions: 0, deletions: 0 },
-          }),
           openInHerdr: async (addr) => {
             openInHerdrCalls.push(addr)
           },

@@ -160,7 +160,7 @@ test('the unpacked Forge CLI decodes JPEG in its own worker with only adjacent P
       worker.postMessage({data:readFileSync('../../test/fixtures/images/quadrants.jpg','base64')})
       const [data] = await reply
       const png = Buffer.from(data,'base64')
-      console.log(png.subarray(0,8).toString('hex'),png.readUInt32BE(16),png.readUInt32BE(20))
+      console.log(\`\${png.subarray(0,8).toString('hex')} \${png.readUInt32BE(16)} \${png.readUInt32BE(20)}\`)
     } finally {
       await worker.terminate()
     }

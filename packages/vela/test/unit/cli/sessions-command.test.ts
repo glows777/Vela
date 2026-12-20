@@ -6,6 +6,8 @@ import { tempDir } from '../../../../../test/support/vela.ts'
 import { runSessionsCommand } from '../../../src/cli/sessions-command.ts'
 import { parseArgs, type SessionsCommand } from '../../../src/cli/setup.ts'
 import { startDaemonServer } from '../../../src/daemon/index.ts'
+import { openDatabase } from '../../../src/db/index.ts'
+import { appendDurableEvent } from '../../../src/runtime/event-bus.ts'
 import {
   createRuntime,
   type LocalVelaRuntime,
@@ -13,10 +15,12 @@ import {
 import { createFauxModel, fauxText } from '../../../src/testing/core/faux.ts'
 
 const runtimes: LocalVelaRuntime[] = []
+const dbs: ReturnType<typeof openDatabase>[] = []
 const dirs: { cleanup(): void }[] = []
 
 afterEach(async () => {
   for (const rt of runtimes.splice(0)) await rt.dispose()
+  for (const db of dbs.splice(0)) db.close()
   for (const dir of dirs.splice(0)) dir.cleanup()
 })
 
@@ -302,6 +306,8 @@ test('read supports --recent, --before pagination, metadata/title, missing and i
   ])
   expect(plainRes.code, plainRes.stderr).toBe(0)
   expect(plainRes.stdout).toContain('Session: paged-sess (Explicit Name)')
+  expect(plainRes.stdout).toContain(`Model: ${recentJson.session.model}`)
+  expect(plainRes.stdout).toContain('Thinking: high')
   expect(plainRes.stdout).toContain('[user] third user turn')
   expect(plainRes.stdout).toContain('[assistant] answer three')
   expect(plainRes.stdout).toContain('Older messages available: --before ')
@@ -369,6 +375,29 @@ test('read supports --recent, --before pagination, metadata/title, missing and i
   expect(larkRead.stderr).toContain('unavailable in the CLI')
 })
 
+test('read omits Model line and reports Thinking separately when session has no model', async () => {
+  const root = tempDir()
+  dirs.push(root)
+
+  const rt = createRuntime({ ephemeral: true })
+  runtimes.push(rt)
+  await rt.ready()
+
+  await rt.sessions.create({
+    id: 'no-model-sess',
+    driver: 'vela',
+    projectId: null,
+    location: { environment: 'local', cwd: root.path },
+  })
+
+  const plainRes = await execSessions(rt, ['read', 'no-model-sess'])
+  expect(plainRes.code, plainRes.stderr).toBe(0)
+  expect(plainRes.stdout).toContain('Session: no-model-sess')
+  expect(plainRes.stdout).not.toContain('Model:')
+  expect(plainRes.stdout).toContain('Thinking: medium')
+  expect(plainRes.stdout).toContain('(no messages)')
+})
+
 test('read propagates inspect and activity failures loudly instead of swallowing them', async () => {
   const root = tempDir()
   dirs.push(root)
@@ -393,6 +422,233 @@ test('read propagates inspect and activity failures loudly instead of swallowing
   expect(activityFail.code).toBe(1)
   expect(activityFail.stdout).toBe('')
   expect(activityFail.stderr).toContain('activity boom')
+
+  const eventsSpy = spyOn(rt.events, 'list').mockRejectedValueOnce(
+    new Error('events boom'),
+  )
+  const eventsFail = await execSessions(rt, ['read', 'err-sess', '--json'])
+  eventsSpy.mockRestore()
+  expect(eventsFail.code).toBe(1)
+  expect(eventsFail.stdout).toBe('')
+  expect(eventsFail.stderr).toContain('events boom')
+})
+
+test('read --json includes valid session.usage and post-reset notices with cap, filtering, and --before omission', async () => {
+  const root = tempDir()
+  dirs.push(root)
+  const db = openDatabase({ path: ':memory:' })
+  dbs.push(db)
+  const rt = createRuntime({
+    db,
+    ephemeral: true,
+    defaultModel: createFauxModel({
+      responses: [fauxText('turn 1'), fauxText('turn 2'), fauxText('turn 3')],
+    }),
+    extensions: [
+      (api) => {
+        api.registerCommand('note', {
+          handler: (args, ctx) => {
+            const [level, ...rest] = args.split(' ')
+            ctx.notify(
+              rest.join(' '),
+              (level as 'info' | 'warning' | 'error') || 'info',
+            )
+          },
+        })
+      },
+    ],
+  })
+  runtimes.push(rt)
+  await rt.ready()
+
+  await seedStandaloneSession(rt, 'rich-sess', root.path, [
+    'first prompt',
+    'second prompt',
+  ])
+
+  // Without notices yet: usage is present (exact 3 fields, no totals) and notices is omitted
+  const initialRes = await execSessions(rt, [
+    'read',
+    'rich-sess',
+    '--recent',
+    '--limit',
+    '2',
+    '--json',
+  ])
+  expect(initialRes.code, initialRes.stderr).toBe(0)
+  const initialJson = JSON.parse(initialRes.stdout) as {
+    session: {
+      usage?: { tokens: number; contextWindow: number; percent: number }
+    }
+    prevCursor?: string
+    notices?: unknown
+  }
+  expect(initialJson.session.usage).toBeDefined()
+  expect(Object.keys(initialJson.session.usage!).sort()).toEqual([
+    'contextWindow',
+    'percent',
+    'tokens',
+  ])
+  expect(initialJson.session.usage!.tokens).toBeGreaterThanOrEqual(0)
+  expect(initialJson.session.usage!.contextWindow).toBeGreaterThan(0)
+  expect(initialJson.session.usage!.percent).toBeGreaterThanOrEqual(0)
+  expect(initialJson.notices).toBeUndefined()
+
+  // Emit pre-reset notices via real extension command, then reset via sessions.reset()
+  await rt.sessions.runCommand('rich-sess', '/note info before reset')
+  await rt.sessions.reset('rich-sess')
+  await rt.sessions.runCommand('rich-sess', '/note info after session reset')
+
+  // Real non-navigation branch_changed (setLabel) must NOT clear notices
+  await rt.prompt('rich-sess', { text: 'post reset turn' })
+  await rt.waitForIdle('rich-sess')
+  const tree = await rt.sessions.tree('rich-sess')
+  const firstEntryId = tree.branch[0]!.id
+  await rt.sessions.setLabel('rich-sess', firstEntryId, 'checkpoint')
+  await rt.sessions.runCommand('rich-sess', '/note warning after label')
+
+  const afterLabelRes = await execSessions(rt, ['read', 'rich-sess', '--json'])
+  expect(afterLabelRes.code, afterLabelRes.stderr).toBe(0)
+  const afterLabelJson = JSON.parse(afterLabelRes.stdout) as {
+    notices?: Array<{
+      seq: number
+      level: 'info' | 'warning' | 'error'
+      message: string
+      createdAt: string
+    }>
+  }
+  expect(afterLabelJson.notices?.map((n) => `${n.level}:${n.message}`)).toEqual(
+    ['info:after session reset', 'warning:after label'],
+  )
+  expect(afterLabelJson.notices![0]!.seq).toBeLessThan(
+    afterLabelJson.notices![1]!.seq,
+  )
+  expect(afterLabelJson.notices![0]!.createdAt).toBeTruthy()
+
+  // Real navigation branch_changed (navigateTree) MUST clear prior notices
+  await rt.sessions.navigateTree('rich-sess', firstEntryId)
+  await rt.sessions.runCommand('rich-sess', '/note error after nav')
+
+  const afterNavRes = await execSessions(rt, ['read', 'rich-sess', '--json'])
+  expect(afterNavRes.code, afterNavRes.stderr).toBe(0)
+  const afterNavJson = JSON.parse(afterNavRes.stdout) as {
+    notices?: Array<{ level: string; message: string }>
+  }
+  expect(afterNavJson.notices?.map((n) => `${n.level}:${n.message}`)).toEqual([
+    'error:after nav',
+  ])
+
+  // --before omits notices and does not even query events.list (while still returning session.usage)
+  const eventsSpy = spyOn(rt.events, 'list')
+  const beforeRes = await execSessions(rt, [
+    'read',
+    'rich-sess',
+    '--before',
+    '999999',
+    '--json',
+  ])
+  expect(beforeRes.code, beforeRes.stderr).toBe(0)
+  const beforeJson = JSON.parse(beforeRes.stdout) as {
+    session: {
+      usage?: { tokens: number; contextWindow: number; percent: number }
+    }
+    notices?: unknown
+  }
+  expect(beforeJson.session.usage).toBeDefined()
+  expect(beforeJson.notices).toBeUndefined()
+  expect(eventsSpy).not.toHaveBeenCalled()
+
+  // Plain-text read also skips events.list
+  const plainRes = await execSessions(rt, ['read', 'rich-sess'])
+  expect(plainRes.code, plainRes.stderr).toBe(0)
+  expect(eventsSpy).not.toHaveBeenCalled()
+  eventsSpy.mockRestore()
+
+  // Invalid inspect.usage values omit session.usage cleanly
+  for (const badUsage of [
+    { tokens: -1, contextWindow: 1000, percent: 0 },
+    { tokens: 10, contextWindow: 0, percent: 0 },
+    { tokens: 10, contextWindow: 1000, percent: -1 },
+    { tokens: Number.NaN, contextWindow: 1000, percent: 0 },
+    { tokens: 10, contextWindow: Number.POSITIVE_INFINITY, percent: 0 },
+  ]) {
+    const realInspect = rt.sessions.inspect.bind(rt.sessions)
+    const inspectSpy = spyOn(rt.sessions, 'inspect').mockImplementationOnce(
+      async (id, opts) => {
+        const snap = await realInspect(id, opts)
+        return {
+          ...snap,
+          usage: { ...snap.usage, ...badUsage },
+        }
+      },
+    )
+    const badRes = await execSessions(rt, ['read', 'rich-sess', '--json'])
+    inspectSpy.mockRestore()
+    expect(badRes.code, badRes.stderr).toBe(0)
+    const badJson = JSON.parse(badRes.stdout) as {
+      session: { usage?: unknown }
+    }
+    expect(badJson.session.usage).toBeUndefined()
+  }
+
+  // Cap at 50 most recent non-empty notices, filter blank messages, and handle >200 non-nav branch_changed after reset
+  await rt.sessions.create({
+    id: 'capped-sess',
+    driver: 'vela',
+    projectId: null,
+    location: { environment: 'local', cwd: root.path },
+  })
+  appendDurableEvent(db, {
+    sessionId: 'capped-sess',
+    projectId: null,
+    payload: { type: 'notify', level: 'info', message: 'stale pre-nav notice' },
+  })
+  appendDurableEvent(db, {
+    sessionId: 'capped-sess',
+    projectId: null,
+    payload: { type: 'branch_changed', navigation: true },
+  })
+  for (let i = 1; i <= 205; i++) {
+    appendDurableEvent(db, {
+      sessionId: 'capped-sess',
+      projectId: null,
+      payload: { type: 'branch_changed', navigation: false },
+    })
+  }
+  for (let i = 1; i <= 55; i++) {
+    appendDurableEvent(db, {
+      sessionId: 'capped-sess',
+      projectId: null,
+      payload: { type: 'notify', level: 'info', message: `notice-${i}` },
+    })
+  }
+  // Trailing empty / whitespace-only notices must be skipped without reducing the 50 valid notices
+  for (const empty of ['', '   ', '\n\t']) {
+    appendDurableEvent(db, {
+      sessionId: 'capped-sess',
+      projectId: null,
+      payload: { type: 'notify', level: 'warning', message: empty },
+    })
+  }
+
+  const cappedRes = await execSessions(rt, [
+    'read',
+    'capped-sess',
+    '--recent',
+    '--json',
+  ])
+  expect(cappedRes.code, cappedRes.stderr).toBe(0)
+  const cappedJson = JSON.parse(cappedRes.stdout) as {
+    notices?: Array<{ seq: number; message: string }>
+  }
+  expect(cappedJson.notices).toHaveLength(50)
+  expect(cappedJson.notices![0]!.message).toBe('notice-6')
+  expect(cappedJson.notices![49]!.message).toBe('notice-55')
+  for (let i = 1; i < cappedJson.notices!.length; i++) {
+    expect(cappedJson.notices![i]!.seq).toBeGreaterThan(
+      cappedJson.notices![i - 1]!.seq,
+    )
+  }
 })
 
 test('delete enforces --parent guard, idempotency on missing sessions, and CLI boundary', async () => {
@@ -610,6 +866,16 @@ test('CLI spawn supports -- flag terminator and vela sessions list|read|delete o
   const root = tempDir()
   dirs.push(root)
   const agentDir = join(root.path, 'agent')
+  const extDir = join(agentDir, 'extensions')
+  mkdirSync(extDir, { recursive: true })
+  writeFileSync(
+    join(extDir, 'notice-test.ts'),
+    `export default function (api) {
+      api.registerCommand('emitnotice', {
+        handler: (args, ctx) => ctx.notify(args, 'warning'),
+      })
+    }\n`,
+  )
   const socketPath = join(root.path, 'ipc.sock')
   const mainTs = join(import.meta.dir, '../../../src/cli/main.ts')
   const server = await startDaemonServer({
@@ -675,7 +941,13 @@ test('CLI spawn supports -- flag terminator and vela sessions list|read|delete o
     expect(found).toBeDefined()
     expect(found?.firstMessage).toBe('-foo --bar')
 
-    // sessions read returns pure JSON with the persisted -foo --bar message
+    // Emit a durable notify event through the daemon and verify read --json surfaces usage + notices over IPC
+    await server.runtime.sessions.runCommand(
+      'dash-prompt-sess',
+      '/emitnotice daemon notice',
+    )
+
+    // sessions read returns pure JSON with the persisted -foo --bar message, usage, and post-reset notices
     const readRes = await runCli([
       'sessions',
       'read',
@@ -685,12 +957,29 @@ test('CLI spawn supports -- flag terminator and vela sessions list|read|delete o
     ])
     expect(readRes.code, readRes.stderr).toBe(0)
     const readJson = JSON.parse(readRes.stdout) as {
-      session: { id: string; title?: string }
+      session: {
+        id: string
+        title?: string
+        usage?: { tokens: number; contextWindow: number; percent: number }
+      }
       messages: Array<{ role: string; text: string }>
+      notices?: Array<{
+        seq: number
+        level: string
+        message: string
+        createdAt: string
+      }>
     }
     expect(readJson.session.id).toBe('dash-prompt-sess')
     expect(readJson.session.title).toBe('-foo --bar')
+    expect(readJson.session.usage?.contextWindow).toBeGreaterThan(0)
     expect(readJson.messages.some((m) => m.text === '-foo --bar')).toBe(true)
+    expect(readJson.notices).toHaveLength(1)
+    expect(readJson.notices![0]).toMatchObject({
+      level: 'warning',
+      message: 'daemon notice',
+    })
+    expect(readJson.notices![0]!.createdAt).toBeTruthy()
 
     // sessions delete removes the session via daemon IPC
     const delRes = await runCli([

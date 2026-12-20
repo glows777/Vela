@@ -47,7 +47,6 @@ import {
 import {
   herdrTerminalCacheIdentity,
   readCachedHerdrTranscript,
-  reconcileDisplayMessages,
   reconcileTranscriptState,
   writeCachedHerdrTranscript,
 } from './herdr-transcript-cache.ts'
@@ -491,9 +490,8 @@ export function HerdrTranscriptBody({
         : state.messages,
       prevDisplayRef.current,
     )
-    const reconciled = reconcileDisplayMessages(prevDisplayRef.current, merged)
-    prevDisplayRef.current = reconciled
-    return reconciled
+    prevDisplayRef.current = merged
+    return merged
   }, [state.messages, optimisticMessages])
   const trailing = useMemo(
     () => inspectTrailingAssistant(displayMessages),

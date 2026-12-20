@@ -13,6 +13,20 @@ import type {
   HerdrTerminal,
 } from '../src/shared/herdr.ts'
 
+async function waitUntil(
+  check: () => boolean,
+  label: string,
+  timeoutMs = 2_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (check()) return
+    await Bun.sleep(5)
+  }
+  if (check()) return
+  throw new Error(`Timed out waiting for: ${label}`)
+}
+
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
   return {
     address: 't1',
@@ -161,7 +175,7 @@ describe('HerdrNotificationController', () => {
       status_ms: 200,
     })
     controller.observeSnapshot(makeSnapshot([alreadyBlocked, nowBlocked]))
-    await Bun.sleep(10)
+    await waitUntil(() => shown.length >= 1, 'blocked notification')
     expect(shown).toHaveLength(1)
     expect(shown[0]!.payload).toEqual({
       address: 't1',
@@ -183,7 +197,7 @@ describe('HerdrNotificationController', () => {
       status_ms: 300,
     })
     controller.observeSnapshot(makeSnapshot([alreadyBlocked, nextPrompt]))
-    await Bun.sleep(10)
+    await waitUntil(() => shown.length >= 2, 'question notification')
     expect(shown).toHaveLength(2)
     expect(shown[1]!.payload.title).toBe('Question · Fix auth bug')
 
@@ -204,7 +218,7 @@ describe('HerdrNotificationController', () => {
         }),
       ]),
     )
-    await Bun.sleep(10)
+    await waitUntil(() => shown.length >= 3, 'error notification')
     expect(shown).toHaveLength(3)
     expect(shown[2]!.payload).toEqual({
       address: 't1',
@@ -264,7 +278,7 @@ describe('HerdrNotificationController', () => {
         }),
       ]),
     )
-    await Bun.sleep(10)
+    await waitUntil(() => shown.length >= 1, 'inactive terminal notification')
     expect(shown.map((p) => p.address)).toEqual(['t2'])
 
     // Unfocused, but Herdr.app is frontmost with dedup enabled -> suppressed.
@@ -297,7 +311,7 @@ describe('HerdrNotificationController', () => {
         t2,
       ]),
     )
-    await Bun.sleep(10)
+    await waitUntil(() => shown.length >= 2, 'dedup-off notification')
     expect(shown).toHaveLength(2)
     expect(shown[1]!.silent).toBe(true)
     controller.dispose()
@@ -419,7 +433,7 @@ describe('HerdrNotificationController', () => {
         t2Idle,
       ]),
     )
-    await Bun.sleep(10)
+    await waitUntil(() => shown.length >= 1, 'turn-complete notification')
     expect(shown).toHaveLength(1)
     expect(shown[0]).toEqual({
       address: 't1',
@@ -506,7 +520,10 @@ describe('HerdrNotificationController', () => {
         }),
       ]),
     )
-    await Bun.sleep(10)
+    await waitUntil(
+      () => shown.length >= 2,
+      'blocked notification with turn-complete disabled',
+    )
     expect(shown).toHaveLength(2)
     expect(shown[1]!.state).toBe('blocked')
 

@@ -723,11 +723,6 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
           how: 'screen',
           why: null,
         }),
-        diff: async () => ({
-          files: [],
-          truncated: false,
-          stats: { files: 0, additions: 0, deletions: 0 },
-        }),
         openInHerdr: async () => {},
         renameSpace: async () => {},
         machineConnect: async () => {

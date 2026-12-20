@@ -91,7 +91,6 @@ export function createHerdrBridge(): HerdrBridge<Message> {
     put: (terminal, name, dataBase64) =>
       ask({ method: 'put', terminal, name, dataBase64 }),
     readScreen: (terminal) => ask({ method: 'readScreen', terminal }),
-    diff: (terminal, options) => ask({ method: 'diff', terminal, options }),
     openInHerdr: (terminal) => ask({ method: 'openInHerdr', terminal }),
     renameSpace: (input) => ask({ method: 'renameSpace', input }),
     machineConnect: (machine) => ask({ method: 'machineConnect', machine }),

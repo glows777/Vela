@@ -17,7 +17,6 @@ import type {
   HerdrModelState,
   HerdrModelVia,
 } from './herdr-model.ts'
-import type { SessionDiff, SessionDiffOptions } from './worktree.ts'
 
 export type {
   HerdrControlCapability,
@@ -524,7 +523,6 @@ export type HerdrRequest =
   | { method: 'interrupt'; terminal: string; timeout?: number }
   | { method: 'put'; terminal: string; name: string; dataBase64: string }
   | { method: 'readScreen'; terminal: string }
-  | { method: 'diff'; terminal: string; options: SessionDiffOptions }
   | { method: 'openInHerdr'; terminal: string }
   | { method: 'renameSpace'; input: HerdrSpaceRenameInput }
   | { method: 'machineConnect'; machine: string }
@@ -588,7 +586,6 @@ export interface HerdrBridge<TMessage = unknown> {
     dataBase64: string,
   ): Promise<HerdrPutResult>
   readScreen(terminal: string): Promise<HerdrReadResult>
-  diff(terminal: string, options: SessionDiffOptions): Promise<SessionDiff>
   openInHerdr(terminal: string): Promise<void>
   renameSpace(input: HerdrSpaceRenameInput): Promise<void>
   machineConnect(machine: string): Promise<HerdrMachine>

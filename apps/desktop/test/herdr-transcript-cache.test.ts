@@ -4,7 +4,6 @@ import {
   herdrTerminalCacheIdentity,
   readCachedHerdrModel,
   readCachedHerdrTranscript,
-  reconcileDisplayMessages,
   reconcileTranscriptState,
   writeCachedHerdrModel,
   writeCachedHerdrTranscript,
@@ -16,6 +15,10 @@ import type {
   HerdrTranscriptState,
 } from '../src/shared/herdr.ts'
 import type { HerdrModelState } from '../src/shared/herdr-model.ts'
+import {
+  messagesStructurallyEqual,
+  reconcileMessagesById,
+} from '../src/shared/message-equal.ts'
 
 afterEach(() => {
   clearHerdrRendererCaches()
@@ -258,7 +261,7 @@ describe('herdr-transcript-cache', () => {
     expect(repeat.messages).toBe(reconciled.messages)
   })
 
-  test('reconcileDisplayMessages preserves identity of unchanged merged multi-step assistant turns', () => {
+  test('reconcileMessagesById preserves identity of unchanged merged multi-step assistant turns', () => {
     const prev: DisplayMessage[] = [
       {
         ...makeMessage('a1', 'Done'),
@@ -276,8 +279,17 @@ describe('herdr-transcript-cache', () => {
       makeMessage('a3', 'Tail v2'),
     ]
 
-    const reconciled = reconcileDisplayMessages(prev, next)
+    expect(messagesStructurallyEqual(prev[0]!, next[0]!)).toBe(true)
+    expect(messagesStructurallyEqual(prev[1]!, next[1]!)).toBe(false)
+
+    const reconciled = reconcileMessagesById(prev, next)
     expect(reconciled[0]).toBe(prev[0])
     expect(reconciled[1]).toBe(next[1])
+
+    const unchanged = reconcileMessagesById(
+      reconciled,
+      structuredClone(reconciled),
+    )
+    expect(unchanged).toBe(reconciled)
   })
 })

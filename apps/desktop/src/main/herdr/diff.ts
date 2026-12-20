@@ -1,8 +1,7 @@
 /**
- * Main-process local and remote Git diff reader for Herdr terminals.
- * Reuses `@glows777/vela/internal/runtime/worktrees/diff` (`readSessionDiff`)
- * with `createLocalExecutionEnv` for local terminals and a narrow `ExecutionEnv`
- * adapter over `HerdrClient.machineExec` for remote terminals.
+ * Narrow remote `ExecutionEnv` adapter over `HerdrClient.machineExec` used by
+ * the Workspace Inspector to run Git and metadata commands for remote Herdr
+ * terminals without invoking a shell.
  */
 
 import { posix } from 'node:path'
@@ -23,9 +22,7 @@ import type {
   HerdrSnapshot,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
-import type { SessionDiff, SessionDiffOptions } from '../../shared/worktree.ts'
 
-const EMPTY_HIDDEN_LINKS: ReadonlySet<string> = new Set()
 const DEFAULT_REMOTE_TIMEOUT_SEC = 30
 const METADATA_TIMEOUT_SEC = 15
 
@@ -65,9 +62,58 @@ function unsupportedFile<T>(method: string): Promise<Result<T, FileError>> {
   })
 }
 
-function isNotGitRepoError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error)
-  return /not a git repository/i.test(message)
+async function execRemoteMetadata(
+  client: Pick<HerdrDiffClient, 'machineExec'>,
+  machine: string,
+  cwd: string,
+  argv: string[],
+  commandLabel: string,
+  targetPath: string,
+  signal?: AbortSignal,
+): Promise<Result<string, FileError>> {
+  if (signal?.aborted) {
+    return {
+      ok: false,
+      error: makeFileError('aborted', 'Aborted', targetPath),
+    }
+  }
+  try {
+    const result = await client.machineExec({
+      argv,
+      on: machine,
+      cwd,
+      timeout: METADATA_TIMEOUT_SEC,
+    })
+    if (result.timed_out) {
+      return {
+        ok: false,
+        error: makeFileError(
+          'unavailable',
+          `${commandLabel} timed out for ${targetPath}`,
+          targetPath,
+        ),
+      }
+    }
+    if (result.code !== 0) {
+      const detail =
+        Buffer.from(result.stderrBytes).toString('utf8').trim() ||
+        `exit ${result.code ?? 1}`
+      return {
+        ok: false,
+        error: makeFileError('not_found', detail, targetPath),
+      }
+    }
+    return {
+      ok: true,
+      value: Buffer.from(result.stdoutBytes).toString('utf8'),
+    }
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : String(cause)
+    return {
+      ok: false,
+      error: makeFileError('unavailable', message, targetPath),
+    }
+  }
 }
 
 /**
@@ -143,106 +189,45 @@ export function createRemoteHerdrExecutionEnv(
       targetPath: string,
       signal?: AbortSignal,
     ): Promise<Result<string, FileError>> {
-      if (signal?.aborted) {
-        return {
-          ok: false,
-          error: makeFileError('aborted', 'Aborted', targetPath),
-        }
-      }
-      try {
-        const result = await client.machineExec({
-          argv: ['realpath', '--', targetPath],
-          on: machine,
-          cwd,
-          timeout: METADATA_TIMEOUT_SEC,
-        })
-        if (result.timed_out) {
-          return {
-            ok: false,
-            error: makeFileError(
-              'unavailable',
-              `realpath timed out for ${targetPath}`,
-              targetPath,
-            ),
-          }
-        }
-        if (result.code !== 0) {
-          const detail =
-            Buffer.from(result.stderrBytes).toString('utf8').trim() ||
-            `exit ${result.code ?? 1}`
-          return {
-            ok: false,
-            error: makeFileError('not_found', detail, targetPath),
-          }
-        }
-        const resolved = Buffer.from(result.stdoutBytes)
-          .toString('utf8')
-          .replace(/\r?\n$/, '')
-        return { ok: true, value: resolved }
-      } catch (cause) {
-        const message = cause instanceof Error ? cause.message : String(cause)
-        return {
-          ok: false,
-          error: makeFileError('unavailable', message, targetPath),
-        }
-      }
+      const res = await execRemoteMetadata(
+        client,
+        machine,
+        cwd,
+        ['realpath', '--', targetPath],
+        'realpath',
+        targetPath,
+        signal,
+      )
+      if (!res.ok) return res
+      return { ok: true, value: res.value.replace(/\r?\n$/, '') }
     },
 
     async fileInfo(
       targetPath: string,
       signal?: AbortSignal,
     ): Promise<Result<FileInfo, FileError>> {
-      if (signal?.aborted) {
-        return {
-          ok: false,
-          error: makeFileError('aborted', 'Aborted', targetPath),
-        }
-      }
-      try {
-        const result = await client.machineExec({
-          argv: ['ls', '-ld', '--', targetPath],
-          on: machine,
-          cwd,
-          timeout: METADATA_TIMEOUT_SEC,
-        })
-        if (result.timed_out) {
-          return {
-            ok: false,
-            error: makeFileError(
-              'unavailable',
-              `ls timed out for ${targetPath}`,
-              targetPath,
-            ),
-          }
-        }
-        if (result.code !== 0) {
-          const detail =
-            Buffer.from(result.stderrBytes).toString('utf8').trim() ||
-            `exit ${result.code ?? 1}`
-          return {
-            ok: false,
-            error: makeFileError('not_found', detail, targetPath),
-          }
-        }
-        const line = Buffer.from(result.stdoutBytes).toString('utf8')
-        const kind: FileInfo['kind'] =
-          line[0] === 'l' ? 'symlink' : line[0] === 'd' ? 'directory' : 'file'
-        return {
-          ok: true,
-          value: {
-            name: posix.basename(targetPath),
-            path: targetPath,
-            kind,
-            size: 0,
-            mtimeMs: 0,
-          },
-        }
-      } catch (cause) {
-        const message = cause instanceof Error ? cause.message : String(cause)
-        return {
-          ok: false,
-          error: makeFileError('unavailable', message, targetPath),
-        }
+      const res = await execRemoteMetadata(
+        client,
+        machine,
+        cwd,
+        ['ls', '-ld', '--', targetPath],
+        'ls',
+        targetPath,
+        signal,
+      )
+      if (!res.ok) return res
+      const line = res.value
+      const kind: FileInfo['kind'] =
+        line[0] === 'l' ? 'symlink' : line[0] === 'd' ? 'directory' : 'file'
+      return {
+        ok: true,
+        value: {
+          name: posix.basename(targetPath),
+          path: targetPath,
+          kind,
+          size: 0,
+          mtimeMs: 0,
+        },
       }
     },
 
@@ -263,46 +248,4 @@ export function createRemoteHerdrExecutionEnv(
     cleanup: async () => {},
   }
   return env
-}
-
-/** Reads Git working-tree changes for a local or remote Herdr terminal. */
-export async function readHerdrTerminalDiff(
-  client: HerdrDiffClient,
-  terminalAddress: string,
-  options: SessionDiffOptions,
-): Promise<SessionDiff> {
-  const cached = client
-    .getSnapshot()
-    .terminals.find((item) => item.address === terminalAddress)
-  const terminal = cached ?? (await client.get(terminalAddress))
-  const cwd = terminal.foreground?.cwd || terminal.cwd
-  if (!cwd) {
-    return { files: [] }
-  }
-  const [{ readSessionDiff }, localModule] = await Promise.all([
-    import('@glows777/vela/internal/runtime/worktrees/diff'),
-    terminal.machine === null
-      ? import('@glows777/vela/internal/driver/execution/local')
-      : Promise.resolve(null),
-  ])
-  const env =
-    localModule !== null
-      ? localModule.createLocalExecutionEnv({ cwd })
-      : createRemoteHerdrExecutionEnv(client, terminal.machine!, cwd)
-  try {
-    return await readSessionDiff(
-      env,
-      cwd,
-      { scope: 'working', path: options.path },
-      EMPTY_HIDDEN_LINKS,
-    )
-  } catch (error) {
-    if (isNotGitRepoError(error)) {
-      if (options.path === undefined) return { files: [] }
-      throw new Error('Not a git repository')
-    }
-    throw error
-  } finally {
-    await env.cleanup()
-  }
 }

@@ -116,6 +116,7 @@ Built-in memory, background and todo tools are enabled by default. Built-in web 
 | Member | Meaning |
 |---|---|
 | `t.runtime`, `t.sessionId` | The `LocalVelaRuntime` and its default session id. |
+| `t.ready()` | Waits for `t.runtime.ready()`, initializes the default project and session (`t.sessionId`) with any `session` seed options, and loads `t.messages`. Called automatically by `t.run()` and `t.refreshMessages()`; call explicitly before using `t.runtime.*` directly. |
 | `t.run(input, options?)` | Submits a prompt (or extension `/command`) and waits for the default session to finish; throws when the run that took this prompt fails, even if a queued follow-up then succeeds. |
 | `t.model` | The faux model (`calls`, `pending()`, `push()`). |
 | `t.events`, `t.deltas`, `t.eventTypes()` | All structured `RuntimeEvent`s, live `StreamDeltaEvent`s, and event types in order. |
