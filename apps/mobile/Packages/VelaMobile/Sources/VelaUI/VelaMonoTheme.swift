@@ -1,5 +1,6 @@
 #if os(iOS)
 import SwiftUI
+import UIKit
 
 public enum MonoAppearance: String, CaseIterable, Codable, Sendable, Identifiable {
     case system
@@ -75,6 +76,24 @@ public struct VelaMonoColors: Sendable {
     public let running: Color
     public let prominentFill: Color
     public let onProminent: Color
+
+    /// Trait-collection-backed dynamic Mono ink so UIKit-hosted SwiftUI controls (such as `.menu`
+    /// `Picker` buttons inside `List`) re-resolve tint automatically on Light <-> OLED Dark switches.
+    public static let adaptiveInk = Color(
+        uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.961, green: 0.961, blue: 0.969, alpha: 1)
+                : UIColor(red: 0.039, green: 0.039, blue: 0.047, alpha: 1)
+        }
+    )
+
+    public static let adaptiveInkSecondary = Color(
+        uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.631, green: 0.631, blue: 0.667, alpha: 1)
+                : UIColor(red: 0.322, green: 0.322, blue: 0.357, alpha: 1)
+        }
+    )
 
     public static func palette(for colorScheme: ColorScheme) -> VelaMonoColors {
         switch colorScheme {

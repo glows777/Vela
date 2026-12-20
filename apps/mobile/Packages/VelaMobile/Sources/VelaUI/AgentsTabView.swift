@@ -102,10 +102,10 @@ public struct AgentsTabView: View {
                     .accessibilityIdentifier("agentsNewAgent")
                 }
             }
-            .navigationDestination(for: String.self) { address in
+            .navigationDestination(for: TerminalNavRoute.self) { route in
                 AgentDetailShellView(
                     session: session,
-                    address: address,
+                    address: route.address,
                     onNewAgentHere: { onTapNewAgent($0) }
                 )
             }
@@ -358,7 +358,7 @@ public struct AgentsTabView: View {
         let paneIndex = panes.first(where: { $0.address == item.terminal.address })?.index
 
         return Button {
-            path.append(item.terminal.address)
+            path.append(TerminalNavRoute(address: item.terminal.address))
         } label: {
             HStack(spacing: 11) {
                 if item.depth > 0 {
@@ -430,7 +430,7 @@ public struct AgentsTabView: View {
 
     private func sidebarTerminalButton(_ item: HerdrSidebarItem, colors: VelaMonoColors) -> some View {
         Button {
-            path.append(item.terminal.address)
+            path.append(TerminalNavRoute(address: item.terminal.address))
         } label: {
             HStack(spacing: 11) {
                 Image(systemName: item.kind == .process ? "gearshape.2" : "terminal")

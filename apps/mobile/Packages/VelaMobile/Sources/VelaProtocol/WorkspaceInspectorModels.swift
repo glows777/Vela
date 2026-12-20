@@ -128,7 +128,7 @@ public struct WorkspaceDiffPatch: Codable, Sendable, Equatable {
     }
 }
 
-public struct WorkspaceCommitSummary: Codable, Sendable, Equatable, Identifiable {
+public struct WorkspaceCommitSummary: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var id: String { sha }
     public var sha: String
     public var shortSha: String

@@ -35,7 +35,7 @@ public final class BridgeSessionModel {
     private static let sidebarSortKey = "vela.herdr.sidebarSort"
 
     private let credentialStore: any BridgeCredentialStore
-    private let client: BridgeClient
+    let client: BridgeClient
     private let defaults: UserDefaults
     private let healthVerifier: HealthVerifier
     private let lifecycleTasks = OSAllocatedUnfairLock(initialState: SessionLifecycleTasks())
