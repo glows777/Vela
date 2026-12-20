@@ -69,17 +69,16 @@ export function parseVelaContextUsage(
     typeof rec.contextWindow === 'number' &&
     Number.isFinite(rec.contextWindow) &&
     rec.contextWindow > 0
-      ? rec.contextWindow
+      ? Math.round(rec.contextWindow)
       : null
   const percent =
+    maxTokens !== null &&
     typeof rec.percent === 'number' &&
-    Number.isFinite(rec.percent) &&
-    rec.percent >= 0 &&
-    (maxTokens !== null || rec.percent > 0)
-      ? rec.percent
+    Number.isFinite(rec.percent)
+      ? Math.max(0, Math.min(100, Math.round(rec.percent)))
       : null
   return {
-    usedTokens: tokens,
+    usedTokens: Math.round(tokens),
     maxTokens,
     percent,
   }
@@ -89,10 +88,16 @@ export function parseVelaContextUsage(
 export function mergeVelaNotices(
   messages: readonly Message[],
   notices: readonly Message[],
+  options?: { minCreatedAt?: string },
 ): Message[] {
   if (notices.length === 0) return [...messages]
+  const minCreatedAt = options?.minCreatedAt
   const existingIds = new Set(messages.map((msg) => msg.id))
-  const uniqueNotices = notices.filter((notice) => !existingIds.has(notice.id))
+  const uniqueNotices = notices.filter(
+    (notice) =>
+      !existingIds.has(notice.id) &&
+      (!minCreatedAt || notice.createdAt.localeCompare(minCreatedAt) >= 0),
+  )
   if (uniqueNotices.length === 0) return [...messages]
   const merged: Message[] = []
   let mi = 0
@@ -458,7 +463,9 @@ export async function fetchRemoteVelaSession(
     input.before === undefined
       ? parseRemoteNotices(root.notices, input.sessionId)
       : []
-  const mergedMessages = mergeVelaNotices(messages, notices)
+  const mergedMessages = mergeVelaNotices(messages, notices, {
+    minCreatedAt: prevCursor ? messages[0]?.createdAt || undefined : undefined,
+  })
 
   return {
     messages: mergedMessages,

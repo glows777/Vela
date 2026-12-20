@@ -16,8 +16,12 @@ import {
   foldPendingRemoteToolRows,
   isRemoteVelaSessionMissingError,
   listRemoteVelaCandidates,
+  loadVelaRpcEarlierState,
+  loadVelaRpcState,
+  parseVelaContextUsage,
   RemoteVelaSessionMissingError,
 } from '../src/main/herdr/vela-remote.ts'
+import type { HerdrTerminal } from '../src/shared/herdr.ts'
 
 function makeBindingTerminal(
   overrides: Partial<BindingTerminal> = {},
@@ -454,6 +458,192 @@ describe('vela-remote adapter (read, list, title, error classification, cursors)
     })
     expect(legacy.contextUsage).toBeUndefined()
     expect(legacy.messages.map((m) => m.id)).toEqual(['lm1'])
+
+    // Context usage parsing clamps percent to 0..100 and omits percent when contextWindow <= 0.
+    expect(
+      parseVelaContextUsage({
+        tokens: 42_000,
+        contextWindow: 0,
+        percent: 50,
+      }),
+    ).toEqual({
+      usedTokens: 42_000,
+      maxTokens: null,
+      percent: null,
+    })
+    expect(
+      parseVelaContextUsage({
+        tokens: 240_000,
+        contextWindow: 200_000,
+        percent: 120.4,
+      }),
+    ).toEqual({
+      usedTokens: 240_000,
+      maxTokens: 200_000,
+      percent: 100,
+    })
+    expect(
+      parseVelaContextUsage({
+        tokens: 5_000,
+        contextWindow: 200_000,
+        percent: -3,
+      }),
+    ).toEqual({
+      usedTokens: 5_000,
+      maxTokens: 200_000,
+      percent: 0,
+    })
+  })
+
+  test('bounds remote recent-page notices to messages[0].createdAt when prevCursor is set so loadEarlier stays chronological', async () => {
+    const io = makeIO(({ argv }) => {
+      if (argv.includes('--before')) {
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            session: { id: 'sess-paged' },
+            messages: [
+              {
+                id: 'm0',
+                sessionId: 'sess-paged',
+                runId: null,
+                seq: 1,
+                kind: 'message',
+                role: 'user',
+                text: 'Earlier question',
+                content: [{ type: 'text', text: 'Earlier question' }],
+                createdAt: '2026-12-18T00:00:10.000Z',
+              },
+              {
+                id: 'm1',
+                sessionId: 'sess-paged',
+                runId: 'run-0',
+                seq: 2,
+                kind: 'message',
+                role: 'assistant',
+                text: 'Earlier answer',
+                content: [{ type: 'text', text: 'Earlier answer' }],
+                createdAt: '2026-12-18T00:00:20.000Z',
+              },
+            ],
+          }),
+          stderr: '',
+        }
+      }
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          session: { id: 'sess-paged' },
+          prevCursor: '10',
+          notices: [
+            {
+              seq: 3,
+              level: 'info',
+              message: '[memory] Pre-window notice before m2',
+              createdAt: '2026-12-18T00:00:15.000Z',
+            },
+            {
+              seq: 11,
+              level: 'info',
+              message: '[dream] In-window notice between m2 and m3',
+              createdAt: '2026-12-18T00:01:05.000Z',
+            },
+          ],
+          messages: [
+            {
+              id: 'm2',
+              sessionId: 'sess-paged',
+              runId: null,
+              seq: 10,
+              kind: 'message',
+              role: 'user',
+              text: 'Recent question',
+              content: [{ type: 'text', text: 'Recent question' }],
+              createdAt: '2026-12-18T00:01:00.000Z',
+            },
+            {
+              id: 'm3',
+              sessionId: 'sess-paged',
+              runId: 'run-1',
+              seq: 12,
+              kind: 'message',
+              role: 'assistant',
+              text: 'Recent answer',
+              content: [{ type: 'text', text: 'Recent answer' }],
+              createdAt: '2026-12-18T00:01:10.000Z',
+            },
+          ],
+        }),
+        stderr: '',
+      }
+    })
+
+    const terminal: HerdrTerminal = {
+      address: 'box/t1',
+      machine: 'box',
+      engine: 'vela',
+      name: null,
+      title: 'vela',
+      labels: { 'vela.session': 'vela:id:sess-paged' },
+      argv: ['vela'],
+      cwd: '/srv/app',
+      state: 'live',
+      created_ms: 1000,
+      finished_ms: null,
+      pid: 100,
+      parent: null,
+      cols: 80,
+      rows: 24,
+      keep: true,
+      reason: null,
+      exit_code: null,
+      signal: null,
+      turn: 1,
+      reported: true,
+      status: { app: 'vela', state: 'idle' },
+      status_ms: 1000,
+      records: {},
+      foreground: null,
+      first_message: null,
+      template: null,
+      identity: 'id-box-t1',
+    }
+    const binding = {
+      kind: 'vela-rpc' as const,
+      engine: 'vela' as const,
+      sessionId: 'sess-paged',
+      source: 'label' as const,
+    }
+
+    const recent = await loadVelaRpcState({
+      address: terminal.address,
+      terminal,
+      binding,
+      io,
+    })
+    expect(recent.prevCursor).toBe('10')
+    expect(recent.state.messages.map((m) => m.id)).toEqual([
+      'm2',
+      'notify:11',
+      'm3',
+    ])
+
+    const combined = await loadVelaRpcEarlierState({
+      address: terminal.address,
+      terminal,
+      binding,
+      prevCursor: recent.prevCursor!,
+      cached: recent.state,
+      pendingRemoteToolRows: recent.pendingRemoteToolRows,
+      io,
+    })
+    expect(combined.state.messages.map((m) => m.id)).toEqual([
+      'm0',
+      'm1',
+      'm2',
+      'notify:11',
+      'm3',
+    ])
   })
 
   test('distinguishes tagged missing-session errors from exec rejections, missing binary, exit-1 daemon ENOENT, exit-2 validation errors, and legacy CLI', async () => {

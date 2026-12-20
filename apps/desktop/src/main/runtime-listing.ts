@@ -206,7 +206,11 @@ export async function fetchLocalVelaSessionMessages(
   const model = inspect?.modelInfo?.ref?.trim() || undefined
   const effort = inspect?.thinkingLevel?.trim() || undefined
   const contextUsage = parseVelaContextUsage(inspect?.usage)
-  const messages = mergeVelaNotices(page.messages, notices)
+  const messages = mergeVelaNotices(page.messages, notices, {
+    minCreatedAt: page.prevCursor
+      ? page.messages[0]?.createdAt || undefined
+      : undefined,
+  })
   return {
     messages,
     ...(page.prevCursor ? { prevCursor: page.prevCursor } : {}),

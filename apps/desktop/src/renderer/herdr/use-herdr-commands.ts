@@ -53,10 +53,11 @@ const DEFAULT_VELA_TUI_OPENING_COMMANDS: ReadonlySet<string> = new Set([
   'reconnect',
 ])
 
-/** Vela commands that open an interactive picker when invoked bare, but run inline with arguments. */
+/** Vela commands that open an interactive picker or TUI-only notice when invoked bare, but run inline with arguments. */
 const VELA_BARE_TUI_COMMANDS: ReadonlySet<string> = new Set([
   'model',
   'thinking',
+  'name',
 ])
 
 /** Vela built-in inline slash commands that never persist a `role: 'user'` message row in `vela.db`. */

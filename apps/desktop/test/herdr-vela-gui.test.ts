@@ -849,7 +849,7 @@ describe('Local runtime Vela helpers and UI surfaces', () => {
     usage = {
       tokens: 42_000,
       contextWindow: 0,
-      percent: Number.POSITIVE_INFINITY,
+      percent: 50,
     }
     const unknownWindow = await fetchLocalVelaSessionMessages(
       fakeRuntime,
@@ -861,6 +861,87 @@ describe('Local runtime Vela helpers and UI surfaces', () => {
       maxTokens: null,
       percent: null,
     })
+
+    usage = {
+      tokens: 240_000,
+      contextWindow: 200_000,
+      percent: 120,
+    }
+    const clampedUsage = await fetchLocalVelaSessionMessages(
+      fakeRuntime,
+      { sessionId: 'local-notice', recent: true, limit: 20 },
+      { getForMessage: () => undefined },
+    )
+    expect(clampedUsage.contextUsage).toEqual({
+      usedTokens: 240_000,
+      maxTokens: 200_000,
+      percent: 100,
+    })
+
+    // When prevCursor is set (older history exists), exclude pre-window notices older than messages[0].createdAt.
+    const pagedRuntime = {
+      ...fakeRuntime,
+      sessions: {
+        ...fakeRuntime.sessions,
+        messages: async (opts: { before?: string }) =>
+          opts.before
+            ? {
+                messages: [
+                  {
+                    id: 'm9',
+                    sessionId: 'local-notice',
+                    runId: null,
+                    seq: 9,
+                    kind: 'message',
+                    role: 'user',
+                    text: 'Older history before window',
+                    content: [
+                      { type: 'text', text: 'Older history before window' },
+                    ],
+                    createdAt: '2026-12-18T00:00:05.000Z',
+                  },
+                ],
+              }
+            : {
+                prevCursor: '9',
+                messages: [
+                  {
+                    id: 'm10',
+                    sessionId: 'local-notice',
+                    runId: null,
+                    seq: 10,
+                    kind: 'message',
+                    role: 'user',
+                    text: 'Window start',
+                    content: [{ type: 'text', text: 'Window start' }],
+                    createdAt: '2026-12-18T00:00:11.000Z',
+                  },
+                  {
+                    id: 'm11',
+                    sessionId: 'local-notice',
+                    runId: 'r2',
+                    seq: 11,
+                    kind: 'message',
+                    role: 'assistant',
+                    text: 'Window reply',
+                    content: [{ type: 'text', text: 'Window reply' }],
+                    createdAt: '2026-12-18T00:00:13.000Z',
+                  },
+                ],
+              },
+      },
+    } as unknown as VelaRuntime
+    const pagedRecent = await fetchLocalVelaSessionMessages(
+      pagedRuntime,
+      { sessionId: 'local-notice', recent: true, limit: 2 },
+      { getForMessage: () => undefined },
+    )
+    expect(pagedRecent.prevCursor).toBe('10')
+    expect(pagedRecent.messages.map((m) => m.id)).toEqual([
+      'm10',
+      'm11',
+      'notify:13',
+    ])
 
     // Backward paging (`before`) skips durable notice scan.
     const callsBefore = eventsCalls.length

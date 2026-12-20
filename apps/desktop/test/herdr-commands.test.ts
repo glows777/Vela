@@ -194,7 +194,7 @@ describe('Herdr built-in slash commands and opensTerminal tags', () => {
         .map((c) => c.name),
     )
 
-    // Bare /model and /thinking open interactive Vela TUI pickers; with args they run inline.
+    // Bare /model, /thinking, and /name open interactive/TUI Vela views; with args they run inline.
     expect(
       isHerdrTuiCommand({
         text: '/model',
@@ -211,6 +211,22 @@ describe('Herdr built-in slash commands and opensTerminal tags', () => {
         tuiCommandNames: velaTui,
       }),
     ).toBe(true)
+    expect(
+      isHerdrTuiCommand({
+        text: '/name',
+        engine: 'vela',
+        loaded: true,
+        tuiCommandNames: velaTui,
+      }),
+    ).toBe(true)
+    expect(
+      isHerdrTuiCommand({
+        text: '/name My Title',
+        engine: 'vela',
+        loaded: true,
+        tuiCommandNames: velaTui,
+      }),
+    ).toBe(false)
     expect(
       isHerdrTuiCommand({
         text: '/model anthropic/claude-sonnet-4-5',
