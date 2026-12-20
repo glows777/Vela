@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.14.12] - 2026-12-20
+
 ### Added
 
 - Polished the Desktop left sidebar hierarchy, alignment, icon calmness, and sorting: added tracked uppercase L1 dividers for **Projects** and **Agents**, unified collapsible tree groups across **By recent** (**Pinned**, **Today**, **Yesterday**, **Earlier** with compact relative timestamps and mode-isolated **Terminals**) and **By status**, replaced the floating sort text select with a flush-right icon popover trigger (`ArrowUpDown`) with short-label typeahead, muted unselected sidebar agent icons to crisp monochrome until selected across all five engines, and aligned Space `>_ N` terminal chips flush to the right rail with zero hover shift. [#1039](https://github.com/glows777/Vela/issues/1039)
