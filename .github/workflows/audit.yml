@@ -1,6 +1,8 @@
 name: Audit
 
-# Daily check of the locked dependencies against the advisory database, like pi's npm audit.
+# Daily check of the locked production dependencies against the advisory database, like pi's npm audit.
+# Dev-only tooling advisories (such as upstream node-gyp/electron-forge tar in #681) are logged
+# separately as informational output so the daily gate remains a clean signal for shipped dependencies.
 # Fix with `bun audit fix`; a failure here doesn't block PRs.
 on:
   schedule:
@@ -22,4 +24,8 @@ jobs:
         with:
           bun-version: 1.4.2
       - run: bun install --frozen-lockfile --ignore-scripts
-      - run: bun audit
+      - name: Audit production dependencies
+        run: bun audit --prod
+      - name: Report all workspace advisories (informational)
+        continue-on-error: true
+        run: bun audit
