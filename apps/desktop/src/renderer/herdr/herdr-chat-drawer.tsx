@@ -7,6 +7,7 @@
  */
 
 import { Maximize2, Minimize2, RefreshCw, X } from 'lucide-react'
+import { AnimatePresence } from 'motion/react'
 import { type RefObject, useCallback, useMemo, useRef, useState } from 'react'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
 import type {
@@ -169,116 +170,124 @@ export function HerdrChatDrawer({
     onRefreshStatus()
   }, [onRefreshStatus])
 
-  if (!drawer) return null
-
   const { isWide } = drawerResize
   const panelRevision = `${diffRevision}:${refreshSeq}`
-  const metaSummary = formatHerdrDrawerMeta(drawer, gitStatus, cwd, branch)
+  const metaSummary = drawer
+    ? formatHerdrDrawerMeta(drawer, gitStatus, cwd, branch)
+    : ''
 
   return (
-    <ResizableRightDrawer
-      className={cn(styles.drawer, maximized && styles.drawerMaximized)}
-      width={maximized ? undefined : drawerResize.width}
-      data-dragging={drawerResize.dragging ? 'true' : undefined}
-      data-drawer-maximized={maximized ? 'true' : undefined}
-      data-drawer-tab={drawer}
-      data-drawer-wide={isWide ? 'true' : 'false'}
-      aria-label={DRAWER_ARIA_LABELS[drawer]}
-      resizerHidden={drawerResize.resizerHidden}
-      resizerLabel="Resize drawer"
-      resizerClassName={styles.drawerResizer}
-      resizerDraggingClassName={styles.drawerDragging}
-      dragging={drawerResize.dragging}
-      resizerProps={drawerResize.resizerProps}
-    >
-      <div
-        className={styles.drawerHead}
-        data-maximized={maximized ? 'true' : undefined}
-        data-sidebar-collapsed={sidebarCollapsed ? 'true' : undefined}
-        data-mac={isMac ? 'true' : undefined}
-      >
-        <div className={styles.drawerHeadLeft}>
-          <h2 className={styles.drawerTitle}>{DRAWER_TITLES[drawer]}</h2>
-          {metaSummary ? (
-            <span className={styles.drawerMeta} title={metaSummary}>
-              {metaSummary}
-            </span>
-          ) : null}
-        </div>
-        <div className={styles.drawerActions}>
-          <button
-            type="button"
-            className={styles.drawerClose}
-            aria-label="Refresh"
-            title="Refresh"
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={handleRefresh}
+    <AnimatePresence>
+      {drawer ? (
+        <ResizableRightDrawer
+          key="herdr-drawer"
+          animated
+          className={cn(styles.drawer, maximized && styles.drawerMaximized)}
+          width={maximized ? undefined : drawerResize.width}
+          data-dragging={drawerResize.dragging ? 'true' : undefined}
+          data-drawer-maximized={maximized ? 'true' : undefined}
+          data-drawer-tab={drawer}
+          data-drawer-wide={isWide ? 'true' : 'false'}
+          aria-label={DRAWER_ARIA_LABELS[drawer]}
+          resizerHidden={drawerResize.resizerHidden}
+          resizerLabel="Resize drawer"
+          resizerClassName={styles.drawerResizer}
+          resizerDraggingClassName={styles.drawerDragging}
+          dragging={drawerResize.dragging}
+          resizerProps={drawerResize.resizerProps}
+        >
+          <div
+            className={styles.drawerHead}
+            data-maximized={maximized ? 'true' : undefined}
+            data-sidebar-collapsed={sidebarCollapsed ? 'true' : undefined}
+            data-mac={isMac ? 'true' : undefined}
           >
-            <RefreshCw size={13} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className={styles.drawerClose}
-            aria-label={maximized ? 'Restore split view' : 'Expand drawer'}
-            aria-pressed={maximized}
-            title={maximized ? 'Restore split' : 'Expand'}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={toggleMaximize}
-          >
-            {maximized ? (
-              <Minimize2 size={13.5} aria-hidden="true" />
+            <div className={styles.drawerHeadLeft}>
+              <h2 className={styles.drawerTitle}>{DRAWER_TITLES[drawer]}</h2>
+              {metaSummary ? (
+                <span className={styles.drawerMeta} title={metaSummary}>
+                  {metaSummary}
+                </span>
+              ) : null}
+            </div>
+            <div className={styles.drawerActions}>
+              <button
+                type="button"
+                className={styles.drawerClose}
+                aria-label="Refresh"
+                title="Refresh"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={handleRefresh}
+              >
+                <RefreshCw size={13} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className={styles.drawerClose}
+                aria-label={maximized ? 'Restore split view' : 'Expand drawer'}
+                aria-pressed={maximized}
+                title={maximized ? 'Restore split' : 'Expand'}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={toggleMaximize}
+              >
+                {maximized ? (
+                  <Minimize2 size={13.5} aria-hidden="true" />
+                ) : (
+                  <Maximize2 size={13.5} aria-hidden="true" />
+                )}
+              </button>
+              <button
+                type="button"
+                className={styles.drawerClose}
+                aria-label="Close drawer"
+                title="Close drawer"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={closeDrawer}
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+          <div className={styles.drawerBody}>
+            {drawer === 'change' ? (
+              <ChangePanel
+                key={terminal.address}
+                target={target}
+                revision={panelRevision}
+                wide={isWide}
+                initialPath={changeInitialPath}
+                hasWorktree={false}
+                onOpenFile={handleOpenFile}
+                onStatusChange={(next) =>
+                  onStatusChange(terminal.address, next)
+                }
+                onCommitted={(sha) => handleCommitted(terminal.address, sha)}
+              />
+            ) : drawer === 'commit' ? (
+              <CommitPanel
+                key={terminal.address}
+                target={target}
+                revision={panelRevision}
+                wide={isWide}
+                initialSha={commitInitialSha}
+                onOpenFile={handleOpenFile}
+                onPushed={() => handlePushed(terminal.address)}
+              />
             ) : (
-              <Maximize2 size={13.5} aria-hidden="true" />
+              <FilesPanel
+                key={terminal.address}
+                target={target}
+                revision={panelRevision}
+                wide={isWide}
+                initialPath={filesInitialPath}
+                gitStatusMap={gitStatusMap}
+                onMentionFile={onMentionFile}
+                onViewDiff={handleViewDiff}
+              />
             )}
-          </button>
-          <button
-            type="button"
-            className={styles.drawerClose}
-            aria-label="Close drawer"
-            title="Close drawer"
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={closeDrawer}
-          >
-            <X size={14} aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-      <div className={styles.drawerBody}>
-        {drawer === 'change' ? (
-          <ChangePanel
-            key={terminal.address}
-            target={target}
-            revision={panelRevision}
-            wide={isWide}
-            initialPath={changeInitialPath}
-            hasWorktree={false}
-            onOpenFile={handleOpenFile}
-            onStatusChange={(next) => onStatusChange(terminal.address, next)}
-            onCommitted={(sha) => handleCommitted(terminal.address, sha)}
-          />
-        ) : drawer === 'commit' ? (
-          <CommitPanel
-            key={terminal.address}
-            target={target}
-            revision={panelRevision}
-            wide={isWide}
-            initialSha={commitInitialSha}
-            onOpenFile={handleOpenFile}
-            onPushed={() => handlePushed(terminal.address)}
-          />
-        ) : (
-          <FilesPanel
-            key={terminal.address}
-            target={target}
-            revision={panelRevision}
-            wide={isWide}
-            initialPath={filesInitialPath}
-            gitStatusMap={gitStatusMap}
-            onMentionFile={onMentionFile}
-            onViewDiff={handleViewDiff}
-          />
-        )}
-      </div>
-    </ResizableRightDrawer>
+          </div>
+        </ResizableRightDrawer>
+      ) : null}
+    </AnimatePresence>
   )
 }

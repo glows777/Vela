@@ -897,6 +897,26 @@ export async function verifyWave1Reading(
       ).toBe(1)
       await page.evaluate(() => window.__wave1Reading?.releaseDiff(true))
       await patch.getByText('updated-01-inspector-diff-line').waitFor()
+
+      // 10b. End-to-end App -> ProjectPage -> SessionInspector macOS traffic-light clearance when maximized with collapsed sidebar.
+      const isMac = await page.evaluate(() =>
+        navigator.platform.startsWith('Mac'),
+      )
+      await page.getByRole('button', { name: 'Hide sidebar' }).click()
+      await inspector.getByRole('button', { name: 'Expand inspector' }).click()
+      const inspHeader = inspector.locator('header').first()
+      expect(await inspHeader.getAttribute('data-maximized')).toBe('true')
+      expect(await inspHeader.getAttribute('data-sidebar-collapsed')).toBe(
+        'true',
+      )
+      expect(await inspHeader.getAttribute('data-mac')).toBe(
+        isMac ? 'true' : null,
+      )
+      expect(
+        await inspHeader.evaluate((el) => getComputedStyle(el).paddingLeft),
+      ).toBe(isMac ? '84px' : '14px')
+      await inspector.getByRole('button', { name: 'Restore inspector' }).click()
+      await page.getByRole('button', { name: 'Show sidebar' }).click()
       return
     }
 

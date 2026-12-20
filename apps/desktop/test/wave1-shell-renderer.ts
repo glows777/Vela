@@ -405,6 +405,9 @@ export async function verifyWave1ShellLayout(
 
     // One-click sidebar Appearance popover + preset switching + custom OKLCH hex color & Reset.
     const appearanceBtn = sidebar.getByRole('button', { name: 'Appearance' })
+    expect(await appearanceBtn.getAttribute('class')).not.toContain(
+      'active:scale',
+    )
     await appearanceBtn.click()
     const popover = page.getByRole('dialog', { name: 'Appearance switcher' })
     await popover.waitFor()

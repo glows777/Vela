@@ -5,7 +5,7 @@ export const styles = {
     'absolute inset-0 z-[25] w-auto max-w-none border-l-0 shadow-none',
   resizer: 'vela-panel-resizer app-no-drag',
   dragging: 'vela-panel-resizer-dragging',
-  head: 'flex flex-none items-center justify-between gap-[var(--vela-space-2)] h-[var(--vela-header-height)] py-0 pr-[10px] pl-[14px] app-drag',
+  head: 'flex flex-none items-center justify-between gap-[var(--vela-space-2)] h-[var(--vela-header-height)] py-0 pr-[10px] pl-[14px] app-drag data-[maximized=true]:data-[sidebar-collapsed=true]:data-[mac=true]:pl-[84px]',
   headActions: 'flex flex-none items-center gap-[2px] app-no-drag',
   tabs: 'flex-none mt-1 mx-3 mb-2 overflow-x-auto max-w-full [&_button]:flex-1 [&_button]:shrink-0 [&_button]:justify-center [&_button]:whitespace-nowrap [&_button]:px-2',
   tabContent:

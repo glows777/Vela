@@ -18,6 +18,8 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
+import { cn } from '../ui/cn.ts'
+import { useDialogPresence } from '../ui/dialog.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 import type { HerdrTabPaneInfo } from './herdr-tab-panes.ts'
@@ -104,6 +106,12 @@ export function HerdrTopbar({
     () => Object.entries(terminal.records),
     [terminal.records],
   )
+  const recordsVisible = recordsOpen && recordEntries.length > 0
+  if (recordsOpen && recordEntries.length === 0) {
+    setRecordsOpen(false)
+  }
+  const { present: recordsPresent, contentRef: recordsPopoverRef } =
+    useDialogPresence(recordsVisible, 105)
   const showTabPanes = Boolean(
     tabPanes && tabPanes.length > 1 && onSelectTerminal,
   )
@@ -184,9 +192,16 @@ export function HerdrTopbar({
                     {recordEntries.length === 1 ? 'bg task' : 'bg tasks'}
                   </span>
                 </button>
-                {recordsOpen ? (
+                {recordsPresent ? (
                   <div
-                    className={styles.bgTasksPopover}
+                    ref={recordsPopoverRef}
+                    data-state={recordsVisible ? 'open' : 'closed'}
+                    aria-hidden={!recordsVisible || undefined}
+                    inert={!recordsVisible}
+                    className={cn(
+                      'vela-dropdown origin-top-left',
+                      styles.bgTasksPopover,
+                    )}
                     role="dialog"
                     aria-label="Background tasks"
                   >

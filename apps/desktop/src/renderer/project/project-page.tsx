@@ -73,6 +73,8 @@ export function ProjectPage({
   panel,
   fullViewSessionId: controlledFullViewId,
   inspectorOpen = false,
+  sidebarCollapsed = false,
+  isMac = false,
   header,
   mainSession,
   onFullViewSessionChange,
@@ -91,6 +93,8 @@ export function ProjectPage({
   panel: Panel
   fullViewSessionId?: string
   inspectorOpen?: boolean
+  sidebarCollapsed?: boolean
+  isMac?: boolean
   header?: ReactNode
   mainSession?: MainSessionController
   onFullViewSessionChange?: (sessionId?: string) => void
@@ -397,6 +401,8 @@ export function ProjectPage({
               project={project}
               branches={drawerThread ? drawerBranches : mainBranches}
               inFullViewThread={Boolean(fullViewThread)}
+              sidebarCollapsed={sidebarCollapsed}
+              isMac={isMac}
               refreshKey={inspectorRefreshKey}
               onClose={onCloseInspector}
               onOpenProjectSettings={onOpenProjectSettings}
@@ -521,16 +527,20 @@ export function ProjectPage({
             />
           </main>
         </div>
-        {inspectorOpen && onCloseInspector && (
-          <SessionInspector
-            key={fullViewTopic.sessionId}
-            snapshot={snapshot}
-            session={fullViewTopic}
-            project={project}
-            inFullViewThread
-            onClose={onCloseInspector}
-          />
-        )}
+        <AnimatePresence>
+          {inspectorOpen && onCloseInspector && (
+            <SessionInspector
+              key={fullViewTopic.sessionId}
+              snapshot={snapshot}
+              session={fullViewTopic}
+              project={project}
+              inFullViewThread
+              sidebarCollapsed={sidebarCollapsed}
+              isMac={isMac}
+              onClose={onCloseInspector}
+            />
+          )}
+        </AnimatePresence>
       </div>
     )
   }

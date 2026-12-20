@@ -705,6 +705,8 @@ export function App({ resume }: { resume?: Resume }) {
             panel={projectPanel}
             fullViewSessionId={fullViewSessionId}
             inspectorOpen={inspectorOpen}
+            sidebarCollapsed={sidebarCollapsed}
+            isMac={isMac}
             header={headerBar}
             mainSession={mainSession.controller}
             onFullViewSessionChange={setProjectFullViewSession}

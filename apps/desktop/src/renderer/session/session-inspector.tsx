@@ -92,6 +92,8 @@ export function SessionInspector({
   project,
   branches,
   inFullViewThread = false,
+  sidebarCollapsed = false,
+  isMac = false,
   refreshKey = 0,
   onClose,
   onOpenProjectSettings,
@@ -103,6 +105,8 @@ export function SessionInspector({
   project?: Project
   branches?: SessionBranches
   inFullViewThread?: boolean
+  sidebarCollapsed?: boolean
+  isMac?: boolean
   refreshKey?: number
   onClose: () => void
   onOpenProjectSettings?: (projectId: string) => void
@@ -341,7 +345,12 @@ export function SessionInspector({
         dragging={drawer.dragging}
         resizerProps={drawer.resizerProps}
       >
-        <header className={styles.head}>
+        <header
+          className={styles.head}
+          data-maximized={maximized ? 'true' : undefined}
+          data-sidebar-collapsed={sidebarCollapsed ? 'true' : undefined}
+          data-mac={isMac ? 'true' : undefined}
+        >
           <h2 className={styles.title}>Inspector</h2>
           <div className={styles.headActions}>
             <button
