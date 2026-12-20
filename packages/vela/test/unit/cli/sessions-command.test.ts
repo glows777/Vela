@@ -15,10 +15,12 @@ import {
 import { createFauxModel, fauxText } from '../../../src/testing/core/faux.ts'
 
 const runtimes: LocalVelaRuntime[] = []
+const dbs: ReturnType<typeof openDatabase>[] = []
 const dirs: { cleanup(): void }[] = []
 
 afterEach(async () => {
   for (const rt of runtimes.splice(0)) await rt.dispose()
+  for (const db of dbs.splice(0)) db.close()
   for (const dir of dirs.splice(0)) dir.cleanup()
 })
 
@@ -410,6 +412,7 @@ test('read --json includes valid session.usage and post-reset notices with cap, 
   const root = tempDir()
   dirs.push(root)
   const db = openDatabase({ path: ':memory:' })
+  dbs.push(db)
   const rt = createRuntime({
     db,
     ephemeral: true,

@@ -1363,12 +1363,15 @@ test('interactive --session creates missing session silently while preserving re
     terminal: makeTerminal(),
     offline: true,
   })
-  cleanups.push(() => freshMode.shutdown())
-  await freshMode.start()
-  const freshScreen = renderTranscript(freshMode)
-  expect(freshScreen).not.toContain('Failed to resume session:')
-  expect(freshScreen).not.toContain('Resumed session')
-  expect(await rt.sessions.get('s-tui-fresh')).toBeDefined()
+  try {
+    await freshMode.start()
+    const freshScreen = renderTranscript(freshMode)
+    expect(freshScreen).not.toContain('Failed to resume session:')
+    expect(freshScreen).not.toContain('Resumed session')
+    expect(await rt.sessions.get('s-tui-fresh')).toBeDefined()
+  } finally {
+    await freshMode.shutdown()
+  }
 
   const existingMode = new InteractiveMode({
     runtime: rt,
@@ -1383,12 +1386,15 @@ test('interactive --session creates missing session silently while preserving re
     terminal: makeTerminal(),
     offline: true,
   })
-  cleanups.push(() => existingMode.shutdown())
-  await existingMode.start()
-  const existingScreen = renderTranscript(existingMode)
-  expect(existingScreen).not.toContain('Failed to resume session:')
-  expect(existingScreen).toContain('Resumed session s-session-fresh')
-  expect(existingScreen).toContain('saved reply')
+  try {
+    await existingMode.start()
+    const existingScreen = renderTranscript(existingMode)
+    expect(existingScreen).not.toContain('Failed to resume session:')
+    expect(existingScreen).toContain('Resumed session s-session-fresh')
+    expect(existingScreen).toContain('saved reply')
+  } finally {
+    await existingMode.shutdown()
+  }
 
   const missingMode = new InteractiveMode({
     runtime: rt,
@@ -1402,12 +1408,15 @@ test('interactive --session creates missing session silently while preserving re
     terminal: makeTerminal(),
     offline: true,
   })
-  cleanups.push(() => missingMode.shutdown())
-  await missingMode.start()
-  const missingScreen = renderTranscript(missingMode)
-  expect(missingScreen).toContain(
-    'Failed to resume session: Session s-tui-missing not found',
-  )
+  try {
+    await missingMode.start()
+    const missingScreen = renderTranscript(missingMode)
+    expect(missingScreen).toContain(
+      'Failed to resume session: Session s-tui-missing not found',
+    )
+  } finally {
+    await missingMode.shutdown()
+  }
 
   // 6. resolveInitialSession: picked session disables createIfMissing; cancelled picker falls back
   expect(
