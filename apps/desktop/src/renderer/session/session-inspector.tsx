@@ -1,8 +1,5 @@
 import { Maximize2, Minimize2, X } from 'lucide-react'
-import { motion, useReducedMotion } from 'motion/react'
 import {
-  type KeyboardEvent as ReactKeyboardEvent,
-  type PointerEvent as ReactPointerEvent,
   useCallback,
   useContext,
   useEffect,
@@ -21,6 +18,10 @@ import type {
 } from '../../shared/workspace-inspector.ts'
 import type { SessionDiffOptions } from '../../shared/worktree.ts'
 import { appendSessionFileMention } from '../components/composer-drafts.ts'
+import {
+  ResizableRightDrawer,
+  useResizableRightDrawer,
+} from '../components/resizable-right-drawer.tsx'
 import { TodoCard } from '../components/todo-card.tsx'
 import { extractLatestSessionTodos } from '../components/todo-model.ts'
 import { shortHomePath, visibleMessages } from '../format.ts'
@@ -32,7 +33,6 @@ import type { Snapshot } from '../store.ts'
 import { errorMessage, shallowEqual, useStoreSelector } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
-import { velaMotion } from '../ui/motion.ts'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs.tsx'
 import { vela } from '../vela.ts'
 import { BranchTree } from './branch-tree.tsx'
@@ -119,7 +119,6 @@ export function SessionInspector({
     },
     [navigation],
   )
-  const reduced = useReducedMotion() ?? false
   const [info, setInfo] = useState<SessionInspectionSummary | undefined>()
   const [loading, setLoading] = useState(true)
   const [compacting, setCompacting] = useState(false)
@@ -139,95 +138,18 @@ export function SessionInspector({
   const activeSessionRef = useRef(session.sessionId)
   const lastResetIdRef = useRef<string | undefined>(undefined)
   activeSessionRef.current = session.sessionId
-  const [viewportWidth, setViewportWidth] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth : 1280,
-  )
-  const [initialSaved] = useState(() => loadSavedInspectorWidth())
-  const [savedWidth, setSavedWidth] = useState<number | null>(
-    initialSaved.width,
-  )
-  const [storageError, setStorageError] = useState<string | null>(
-    initialSaved.error,
-  )
-  const [dragging, setDragging] = useState(false)
-  const dragCleanupRef = useRef<(() => void) | undefined>(undefined)
-
-  useEffect(() => {
-    const onResize = () => setViewportWidth(window.innerWidth)
-    window.addEventListener('resize', onResize)
-    return () => {
-      window.removeEventListener('resize', onResize)
-      dragCleanupRef.current?.()
-    }
-  }, [])
-
-  useEffect(() => {
-    if (maximized) {
-      dragCleanupRef.current?.()
-      setDragging(false)
-    }
-  }, [maximized])
-
-  const isOverlay = viewportWidth <= RAIL_OVERLAY_BREAKPOINT
-  const resolvedWidth = resolveInspectorWidth(savedWidth, viewportWidth)
-  const upperWidth = maxInspectorWidth(viewportWidth)
-  const isWide =
-    maximized || (!isOverlay && resolvedWidth >= INSPECTOR_WIDE_BREAKPOINT)
-
-  const beginDrag = (event: ReactPointerEvent<HTMLHRElement>) => {
-    if (isOverlay || maximized || event.button !== 0) return
-    event.preventDefault()
-    dragCleanupRef.current?.()
-    const startX = event.clientX
-    const startWidth = resolvedWidth
-    let latestWidth = startWidth
-    setDragging(true)
-
-    const onMove = (moveEvent: PointerEvent) => {
-      latestWidth = resolveInspectorWidth(
-        startWidth + (startX - moveEvent.clientX),
-        window.innerWidth,
-      )
-      setSavedWidth(latestWidth)
-    }
-
-    const cleanup = () => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', onUp)
-      dragCleanupRef.current = undefined
-    }
-
-    const onUp = () => {
-      cleanup()
-      setDragging(false)
-      setStorageError(saveInspectorWidth(latestWidth))
-    }
-
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
-    window.addEventListener('pointercancel', onUp)
-    dragCleanupRef.current = cleanup
-  }
-
-  const resetWidth = () => {
-    setSavedWidth(null)
-    setStorageError(saveInspectorWidth(null))
-  }
-
-  const handleResizerKeyDown = (event: ReactKeyboardEvent<HTMLHRElement>) => {
-    if (isOverlay || maximized) return
-    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-      event.preventDefault()
-      const delta = event.key === 'ArrowLeft' ? 24 : -24
-      const next = resolveInspectorWidth(resolvedWidth + delta, viewportWidth)
-      setSavedWidth(next)
-      setStorageError(saveInspectorWidth(next))
-    } else if (event.key === 'Home') {
-      event.preventDefault()
-      resetWidth()
-    }
-  }
+  const drawer = useResizableRightDrawer({
+    overlayBreakpoint: RAIL_OVERLAY_BREAKPOINT,
+    maximized,
+    wideBreakpoint: INSPECTOR_WIDE_BREAKPOINT,
+    keyStep: 24,
+    loadWidth: loadSavedInspectorWidth,
+    saveWidth: saveInspectorWidth,
+    resolveWidth: (saved, vw) => resolveInspectorWidth(saved, vw ?? 1280),
+    maxWidth: (vw) => maxInspectorWidth(vw ?? 1280),
+    minWidth: INSPECTOR_MIN_WIDTH,
+  })
+  const { isOverlay, isWide } = drawer
 
   const refreshSignal = `${session.sessionId}:${session.updatedAt}:${session.state}:${refreshKey}`
 
@@ -406,57 +328,19 @@ export function SessionInspector({
       value={tab === 'Branch Tree' ? (treeBranches ? 'tree' : 'Overview') : tab}
       onValueChange={(value) => selectTab(parseInspectorTab(value))}
     >
-      <motion.aside
+      <ResizableRightDrawer
+        animated
         className={cn(styles.inspector, maximized && styles.inspectorMaximized)}
-        style={maximized || isOverlay ? undefined : { width: resolvedWidth }}
+        width={maximized || isOverlay ? undefined : drawer.width}
         data-inspector-maximized={maximized ? 'true' : undefined}
         aria-label="Inspector"
-        initial={reduced ? { opacity: 0 } : { opacity: 0, x: 20 }}
-        animate={{ opacity: 1, x: 0, pointerEvents: 'unset' }}
-        exit={
-          reduced
-            ? {
-                opacity: 0,
-                pointerEvents: 'none',
-                transition: velaMotion.instant,
-              }
-            : {
-                opacity: 0,
-                x: 14,
-                pointerEvents: 'none',
-                transition: {
-                  duration: velaMotion.duration.exit,
-                  ease: [...velaMotion.ease.standard],
-                },
-              }
-        }
-        transition={
-          reduced
-            ? velaMotion.instant
-            : {
-                opacity: { duration: 0.15, ease: [...velaMotion.ease.calm] },
-                x: velaMotion.spring.smooth,
-              }
-        }
+        resizerHidden={drawer.resizerHidden}
+        resizerLabel="Resize inspector panel"
+        resizerClassName={styles.resizer}
+        resizerDraggingClassName={styles.dragging}
+        dragging={drawer.dragging}
+        resizerProps={drawer.resizerProps}
       >
-        {!isOverlay && !maximized ? (
-          <hr
-            tabIndex={0}
-            aria-orientation="vertical"
-            aria-label="Resize inspector panel"
-            aria-valuemin={INSPECTOR_MIN_WIDTH}
-            aria-valuemax={upperWidth}
-            aria-valuenow={resolvedWidth}
-            title="Drag to resize · Double-click to reset"
-            className={
-              dragging ? `${styles.resizer} ${styles.dragging}` : styles.resizer
-            }
-            onPointerDown={beginDrag}
-            onDoubleClick={resetWidth}
-            onKeyDown={handleResizerKeyDown}
-          />
-        ) : null}
-
         <header className={styles.head}>
           <h2 className={styles.title}>Inspector</h2>
           <div className={styles.headActions}>
@@ -487,14 +371,16 @@ export function SessionInspector({
           </div>
         </header>
 
-        {storageError ? (
+        {drawer.storageError ? (
           <div role="alert" className={styles.storageError}>
-            <span className={styles.storageErrorText}>{storageError}</span>
+            <span className={styles.storageErrorText}>
+              {drawer.storageError}
+            </span>
             <button
               type="button"
               className={styles.storageErrorDismiss}
               aria-label="Dismiss inspector width error"
-              onClick={() => setStorageError(null)}
+              onClick={drawer.dismissStorageError}
             >
               <X size={13} aria-hidden="true" />
             </button>
@@ -723,7 +609,7 @@ export function SessionInspector({
             </div>
           )}
         </TabsContent>
-      </motion.aside>
+      </ResizableRightDrawer>
     </Tabs>
   )
 }

@@ -7,7 +7,6 @@ import type {
   SubmitReceipt,
 } from '../shared/bridge.ts'
 import { firstMessageTitle } from '../shared/local-submit.ts'
-import { composerDraft } from './components/composer-drafts.ts'
 import { errorMessage } from './errors.ts'
 import { hasSessionDraft } from './session/branch-drafts.ts'
 import {
@@ -102,7 +101,6 @@ async function submitLarkFlow(params: {
 }
 
 type SendPayloadOptions = {
-  emptyDraftKey?: string
   expectedLeafId?: string | null
   worktree?: boolean
   driver?: string
@@ -290,16 +288,13 @@ export function createSubmitActions(deps: SubmitActionsDeps) {
     }
     const id = created.sessionId
     firstSends.add(id)
-    const emptyKey = options?.emptyDraftKey
-    const initialDraft = emptyKey ? composerDraft(emptyKey) : undefined
-    initialDraft?.rename(`session:${id}`)
     onCreated(id)
     const outcome = await sendLocal(projectId, id, body, report, options)
     const soleSend = firstSends.delete(id)
     if (outcome !== 'rejected') return true
     const { sessions, messages } = deps.getSnapshot()
     const session = sessions[id]
-    const hasInput = initialDraft ? initialDraft.hasInput : hasSessionDraft(id)
+    const hasInput = hasSessionDraft(id)
     if (
       soleSend &&
       session &&
@@ -310,7 +305,6 @@ export function createSubmitActions(deps: SubmitActionsDeps) {
       session.state === 'done' &&
       !session.worktreeId
     ) {
-      if (emptyKey) initialDraft!.rename(emptyKey)
       await deps.deleteSession(id, (err) => {
         if (err) report(err)
       })

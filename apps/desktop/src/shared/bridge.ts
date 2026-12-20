@@ -1,16 +1,28 @@
 /** Serializable desktop host contract. No SDK or Electron objects cross this boundary. */
 
 import type {
+  LarkSubmit,
+  Message,
+  SubmitReceipt,
+  UserImageRequest,
+} from './bridge-messages.ts'
+import type { LocalProject, Project } from './bridge-projects.ts'
+import type {
+  DesktopPreferences,
+  LarkSetup,
+  ModelSetup,
+  SettingsState,
+  ThinkingLevel,
+} from './bridge-settings.ts'
+import type {
   EngineCatalogBridge,
   EngineCatalogRequest,
   EngineChoice,
-  EngineId,
 } from './engine.ts'
 import type { LocalSubmit } from './local-submit.ts'
 import type { MainSessionBridge, MainSessionRequest } from './main-session.ts'
 import type * as MessageSearch from './message-search.ts'
 import type {
-  AppInfo,
   ComposerAttachment,
   HostAssetCatalog,
   MaintenanceBridge,
@@ -28,7 +40,6 @@ import type {
   SessionCommandResult,
   SessionInspectionSummary,
   TraySnapshot,
-  WorkspacePreference,
 } from './owner-bridge.ts'
 import type { BranchBridge, BranchRequest } from './session-branching.ts'
 import type { StreamEvent } from './stream-event.ts'
@@ -42,6 +53,9 @@ import {
 import type { UpdateBridge } from './update.ts'
 import type { SessionDiff, SessionDiffOptions } from './worktree.ts'
 
+export * from './bridge-messages.ts'
+export * from './bridge-projects.ts'
+export * from './bridge-settings.ts'
 export * from './owner-bridge.ts'
 
 export type Connection = { connected: boolean; error?: string }
@@ -90,262 +104,13 @@ export type Session = {
   lastFailure?: SessionFailure
 }
 
-/** Verification checks surfaced on a new Local project's ready card. */
-export type LocalProjectChecks = {
-  folderExists: boolean
-  hasGit: boolean
-  hasAgentsMd: boolean
-}
-
-/** A folder on this computer, named by its folder. */
-export type LocalProject = {
-  id: string
-  channel: 'local'
-  cwd: string
-  location?: { environment: string; cwd: string }
-  checks?: LocalProjectChecks
-  hubSessionId?: string
-  defaultDriver?: string
-  workerEngine?: EngineChoice
-  defaultModel?: string | null
-  defaultThinkingLevel?: string | null
-  name: string
-}
-
-/** A Lark group. `id` is its chat id; a group with no readable name shows it. */
-type LarkProject = {
-  id: string
-  channel: 'lark'
-  defaultDriver?: string
-  defaultModel?: string | null
-  defaultThinkingLevel?: string | null
-  workerEngine?: EngineChoice
-  name?: string
-  sessionId: string
-  location?: { environment: string; cwd: string }
-}
-
-export type Project = LocalProject | LarkProject
-
-export type MessageToolCall = {
-  id: string
-  name: string
-  input?: unknown
-  output?: string
-  resultBlocks?: import('./images.ts').ToolOutputBlock[]
-  isError?: boolean
-  durationMs?: number
-  status: 'pending' | 'running' | 'done' | 'error'
-}
-
-/** Indexed within one assistant step. Execution events update calls by ID. */
-export type ReplyBlock =
-  | {
-      type: 'text' | 'thinking'
-      text: string
-      index?: number
-      commentary?: boolean
-    }
-  | { type: 'tool'; id: string; index?: number }
-  | { type: 'image'; image: import('./images.ts').OutputImage; index: number }
-
-export type UserImage =
-  | { source: 'original' | 'retained'; name: string }
-  | { source: 'draft'; name: string; preview: string }
-
-export type UserImageRequest = {
-  sessionId: string
-  messageId: string
-  index: number
-  thumbnail?: true
-}
-
-export type Message = {
-  images?: UserImage[]
-  id: string
-  runId?: string
-  blocks?: ReplyBlock[]
-  sessionId: string
-  role: 'user' | 'assistant' | 'system'
-  text: string
-  createdAt: string
-  /** Who wrote it in a Lark group; absent in a Local session. */
-  senderName?: string
-  /** True when the bot posted a prompt from this desktop app into Lark. */
-  postedByApp?: boolean
-  clientMessageId?: string
-  /** Every persisted client token merged into this user message, in input order. */
-  clientMessageIds?: string[]
-  nativePart?: { runId: string; final: boolean; messageIds?: string[] }
-  /** Persisted reasoning summary for assistant turns when recorded. */
-  thinking?: string
-  /** Persisted tool invocations rendered as collapsible rows. */
-  tools?: MessageToolCall[]
-  /** Persisted turn duration in milliseconds for completed external turns. */
-  durationMs?: number
-  /**
-   * Persisted assistant message a Lark history row was delivered as, when the row carries a
-   * delivery receipt. The live commit and the history row match on this ID, never on text.
-   */
-  sourceMessageId?: string
-  /** Run that produced the linked assistant message. */
-  sourceRunId?: string
-}
-
-/**
- * A group message from this app: the bot posts it in the group, signed with the
- * `Vela app` constant, so Lark records it as the bot's own message.
- */
-export type LarkSubmit =
-  | {
-      chatId: string
-      sessionId: string
-      text: string
-      attachments?: ComposerAttachment[]
-      clientMessageId?: string
-    }
-  | {
-      chatId: string
-      newTopic: { title: string; engine?: EngineChoice }
-      text: string
-      attachments?: ComposerAttachment[]
-      clientMessageId?: string
-    }
-
 export type { LocalSubmit } from './local-submit.ts'
-
-export type SubmitReceipt = {
-  /** `posted`: delivered/accepted. `uncertain`: it may be. `not-sent`: nothing was posted. */
-  outcome: 'posted' | 'uncertain' | 'not-sent'
-  sessionId?: string
-  messageId?: string
-  topic?: { rootId: string; threadId: string }
-  /** Why a submission did not finish: a plain `posted` carries none. */
-  error?: string
-}
-
-/** One model a provider offers, without anything that would name a key. */
-type SettingsModel = {
-  id: string
-  contextWindow?: number
-  reasoning?: boolean
-}
-
-type SettingsProvider = {
-  name: string
-  /** Where its credential comes from ('auth.json', 'OPENAI_API_KEY', …); absent when none is saved. */
-  credential?: string
-  /** Defined in config.json rather than built in. */
-  custom: boolean
-  models: SettingsModel[]
-}
 
 export {
   THEME_PREFERENCES,
   type ThemeAppearance,
   type ThemePreference,
   type ThemePresetId,
-}
-
-const CHAT_TEXT_SIZES = ['small', 'default', 'large', 'xl'] as const
-export type ChatTextSize = (typeof CHAT_TEXT_SIZES)[number]
-
-export function isChatTextSize(value: unknown): value is ChatTextSize {
-  return CHAT_TEXT_SIZES.some((size) => size === value)
-}
-
-export type WindowBounds = {
-  x: number
-  y: number
-  width: number
-  height: number
-}
-
-export type DesktopPreferences = ThemeAppearance & {
-  automaticUpdates?: boolean
-  notificationsMuted?: boolean
-  defaultDriver?: EngineId
-  stopDaemonOnQuit: boolean
-  chatTextSize: ChatTextSize
-  zoomLevel?: number
-  sidebarCollapsed?: boolean
-  windowBounds?: WindowBounds
-  pinnedWorkspaces?: string[]
-  workspacePreferences?: Record<string, WorkspacePreference>
-}
-
-/** What the pages show of Vela's configuration. Keys never cross this boundary. */
-export type SettingsState = ThemeAppearance & {
-  /** Daemon log file path exposed by Core settings. */
-  logPath?: string
-  /** The user directory (VELA_DIR). */
-  folder: string
-  /** The files a model choice writes. */
-  files: { config: string; auth: string }
-  /** Whether the built-in Vela engine needs model setup. */
-  setup: {
-    required: boolean
-    reason?: 'no-model' | 'missing-credential' | 'unknown-model'
-    /** The provider that has no credential, for `missing-credential`. */
-    provider?: string
-  }
-  /** The saved default model, `provider/id`. */
-  model?: string
-  defaultDriver?: EngineId
-  notificationsMuted?: boolean
-  thinkingLevel?: ThinkingLevel | 'max'
-  stopDaemonOnQuit: boolean
-  chatTextSize: ChatTextSize
-  sidebarCollapsed?: boolean
-  pinnedWorkspaces: string[]
-  workspacePreferences: Record<string, WorkspacePreference>
-  /** Verified home directory for formatting local paths in the renderer. */
-  homeDir?: string
-  /** Desktop application version, links, and runtime metadata. */
-  appInfo?: AppInfo
-  lark: {
-    appId: string
-    appSecretSaved: boolean
-    chats: string[]
-    envExpression: boolean
-    enabled: boolean
-    loaded: boolean
-    startupError?: string
-  }
-  providers: SettingsProvider[]
-}
-
-export type LarkSetup =
-  | { appId: string; appSecret?: string }
-  | { removeChat: string }
-  | { enabled: boolean }
-
-export type ProviderApi =
-  | 'openai-completions'
-  | 'openai-responses'
-  | 'anthropic-messages'
-
-export const THINKING_LEVELS = [
-  'off',
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-] as const
-
-export type ThinkingLevel = (typeof THINKING_LEVELS)[number]
-
-/** A provider and model to check and then save. */
-export type ModelSetup = {
-  provider: string
-  model: string
-  /** A new API key; absent keeps the saved one. */
-  key?: string
-  /** Absent keeps the saved default. */
-  thinkingLevel?: ThinkingLevel
-  /** A provider that config.json doesn't define yet; saved with this model. */
-  custom?: { api: ProviderApi; baseUrl: string }
 }
 
 export type Weekday = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun'

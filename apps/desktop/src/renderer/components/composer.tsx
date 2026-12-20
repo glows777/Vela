@@ -294,7 +294,6 @@ export function Composer({
   const sendDisabled =
     !canSend ||
     draft.sendingEdit ||
-    draft.creating ||
     !!waiting ||
     (files.some((file) => file.error) && !text.trim().startsWith('/'))
 
@@ -594,9 +593,9 @@ export function Composer({
               Sending when ready…
             </span>
           )}
-          {(draft.sendingEdit || draft.creating) && (
+          {draft.sendingEdit && (
             <span className={styles.attachSize} role="status">
-              {draft.creating ? 'Creating session…' : 'Resending…'}
+              Resending…
             </span>
           )}
           <LayoutGroup id={`${draftKey}-actions`}>
