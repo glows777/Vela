@@ -62,21 +62,32 @@ export function createPoolMcpAppsBackend(
 ): McpAppsBackend {
   const ownsPool = !options.pool
   let pool: McpPool | undefined = options.pool
+  let poolPromise: Promise<McpPool> | undefined
   const leasesByCwd = new Map<string, McpPoolLease>()
   let disposed = false
 
-  const getPool = async (): Promise<McpPool> => {
-    if (disposed) throw new Error('MCP Apps backend has been disposed')
-    if (!pool) {
-      const { McpPool: McpPoolCtor } = await import(
-        '@glows777/vela/internal/mcp/pool'
-      )
-      if (disposed) throw new Error('MCP Apps backend has been disposed')
-      pool = new McpPoolCtor(
-        options.idleTtlMs !== undefined ? { idleTtlMs: options.idleTtlMs } : {},
-      )
+  const getPool = (): Promise<McpPool> => {
+    if (disposed) {
+      return Promise.reject(new Error('MCP Apps backend has been disposed'))
     }
-    return pool
+    if (pool) return Promise.resolve(pool)
+    poolPromise ??= import('@glows777/vela/internal/mcp/pool')
+      .then(({ McpPool: McpPoolCtor }) => {
+        if (disposed) {
+          throw new Error('MCP Apps backend has been disposed')
+        }
+        pool ??= new McpPoolCtor(
+          options.idleTtlMs !== undefined
+            ? { idleTtlMs: options.idleTtlMs }
+            : {},
+        )
+        return pool
+      })
+      .catch((error) => {
+        poolPromise = undefined
+        throw error
+      })
+    return poolPromise
   }
 
   const ensureConfiguredLease = async (
@@ -195,10 +206,16 @@ export function createPoolMcpAppsBackend(
       await Promise.all(
         activeLeases.map((lease) => lease.release().catch(() => {})),
       )
-      if (ownsPool && pool) {
-        const toDispose = pool
-        pool = undefined
-        await toDispose.dispose()
+      const pendingPool = poolPromise
+      poolPromise = undefined
+      if (ownsPool) {
+        if (pool) {
+          const toDispose = pool
+          pool = undefined
+          await toDispose.dispose()
+        } else if (pendingPool) {
+          await pendingPool.then((created) => created.dispose()).catch(() => {})
+        }
       }
     },
   }

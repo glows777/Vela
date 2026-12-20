@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import {
+  CallToolRequestSchema,
   ListToolsRequestSchema,
   ReadResourceRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js'
@@ -39,6 +40,9 @@ async function createStubServer(label: string) {
         _meta: { ui: { resourceUri: 'ui://demo/view.html' } },
       },
     ],
+  }))
+  server.setRequestHandler(CallToolRequestSchema, async (req) => ({
+    content: [{ type: 'text', text: `${label}:${req.params.name}` }],
   }))
   server.setRequestHandler(ReadResourceRequestSchema, async (req) => ({
     contents: [
@@ -163,6 +167,56 @@ describe('createPoolMcpAppsBackend trust and config rotation', () => {
     } finally {
       await backend.dispose?.()
       await pool.dispose()
+      await Promise.all(servers.map((server) => server.close()))
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('serializes concurrent cold lazy pool creation so all requests share one pool and dispose cleanly', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vela-mcp-apps-concurrent-'))
+    const agentDir = join(dir, 'agent')
+    const projectDir = join(dir, 'project')
+    const servers: Server[] = []
+    let transportCreates = 0
+    mkdirSync(agentDir, { recursive: true })
+    mkdirSync(projectDir, { recursive: true })
+    writeFileSync(
+      join(agentDir, 'config.json'),
+      JSON.stringify({
+        mcpServers: {
+          demo: { command: 'demo', args: ['shared'] },
+        },
+      }),
+    )
+
+    // Intentionally omit `pool` to exercise concurrent lazy McpPool initialization.
+    const backend = createPoolMcpAppsBackend({
+      getAgentDir: () => agentDir,
+      idleTtlMs: 0,
+      createTransport: async () => {
+        transportCreates += 1
+        const stub = await createStubServer(`conn-${transportCreates}`)
+        servers.push(stub.server)
+        return stub.clientTransport
+      },
+    })
+
+    try {
+      const [resource, info, toolResult] = await Promise.all([
+        backend.readUiResource('demo', 'ui://demo/view.html', {
+          cwd: projectDir,
+        }),
+        backend.getToolInfo('demo', 'show', { cwd: projectDir }),
+        backend.callServerTool('demo', 'show', {}, { cwd: projectDir }),
+      ])
+      expect(transportCreates).toBe(1)
+      expect(resource.html).toContain('conn-1')
+      expect(info?.readOnly).toBe(true)
+      expect(toolResult.content).toEqual([
+        { type: 'text', text: 'conn-1:show' },
+      ])
+    } finally {
+      await backend.dispose?.()
       await Promise.all(servers.map((server) => server.close()))
       rmSync(dir, { recursive: true, force: true })
     }
