@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added an offline React 19 / JSX / TSX artifact runtime powered by main-process `sucrase` transpilation (zero `unsafe-eval`, WASM, or external CDN) and a fixed pre-bundled browser ESM vendor runtime (`react`, `react/jsx-runtime`, `react-dom`, `react-dom/client`, `lucide-react` served under `vela-artifact://<token>/_vendor/*.js`), supporting default, named, `React.memo`, `React.forwardRef`, and `React.lazy` component exports, workspace-confined `.tsx`/`.jsx`/`.ts` relative imports, and compile/render error bridge reporting. [#1075](https://github.com/glows777/Vela/issues/1075)
+
 ### Fixed
 
 - Prevented completed Herdr assistant replies from being swallowed into collapsed `<ActivityStepBlock>` rollups when a subsequent assistant wakeup turn starts without an intervening `user` or `system` message across Antigravity (`agy`), Claude Code, Codex, `pi`, and Vela chats by sealing `mergeHerdrAssistantTurns` after non-commentary final answers (while preserving trailing image and duplicate-tool receipts) and resetting `currentAssistant` on Codex `task_complete` / `task_started` events. [#1073](https://github.com/glows777/Vela/issues/1073)
