@@ -22,7 +22,7 @@ New to Vela? Follow the [Quickstart](quickstart.md) to install it, connect a mod
 
 ## Run Vela Desktop
 
-- [Vela Desktop](desktop.md): dual-layer Electron workbench combining **Projects (Local + Lark)** (Coordinator Main Session, Threads drawer, multi-engine drivers, managed Git worktrees, decision cards, FTS5 search, memory, and routines) with the multi-machine **Herdr client** (`herdr-core` local & SSH coding agents, live streaming, Model/Effort/Mode controls, `/btw` Side Chat, Context Usage Ring, `/` commands & Skills, multi-pane & `⌘J` Space Terminals drawer, `Changes` diff, and Paper & Ink themes).
+- [Vela Desktop](desktop.md): dual-layer Electron workbench combining **Projects (Local + Lark)** (Coordinator Main Session, Threads drawer, multi-engine drivers, managed Git worktrees, decision cards, FTS5 search, memory, and routines) with the multi-machine **Herdr client** (`herdr-core` local & SSH coding agents, live streaming, Model/Effort/Mode controls, `/btw` Side Chat, Context Usage Ring, `/` commands & Skills, multi-pane & `⌘J` Chat/Terminal mode switch, adaptive `Files`/`Changes`/`Commits` right sidebar, and Paper & Ink themes).
 
 Choose a `desktop-v…` release on [GitHub Releases](https://github.com/glows777/Vela/releases). On Apple Silicon, follow the [personal Mac installation instructions](upgrading.md#personal-mac-installation) before opening a DMG. The macOS tar archive is for the updater. On x64 Linux, extract the `linux-x64.tar.gz` and run `Vela` from the extracted directory.
 
