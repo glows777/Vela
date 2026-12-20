@@ -32,16 +32,6 @@ mock.module('@glows777/vela/internal/driver/execution/local', () => ({
   createLocalExecutionEnv,
 }))
 
-mock.module('electron', () => ({
-  BrowserWindow: {
-    fromWebContents: () => ({ id: 1 }),
-  },
-  ipcMain: {
-    handle: () => {},
-    removeHandler: () => {},
-  },
-}))
-
 const { resolveLocalSessionWorkspaceCwd } = await import(
   '../src/main/runtime-listing.ts'
 )
@@ -63,7 +53,7 @@ const {
 const { listWorkspaceDir, readWorkspaceFile, searchWorkspaceFiles } =
   await import('../src/main/workspace-inspector/files.ts')
 const { dispatchWorkspaceInspectorRequest } = await import(
-  '../src/main/workspace-inspector/ipc.ts'
+  '../src/main/workspace-inspector/dispatch.ts'
 )
 
 const tempDirs: string[] = []
