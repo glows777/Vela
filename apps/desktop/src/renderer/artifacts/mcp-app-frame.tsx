@@ -38,6 +38,8 @@ export type McpAppFrameProps = {
   onError?: (message: string) => void
   bridgeApi?: McpAppsBridge
   className?: string
+  /** When true, stretches the iframe to fill its flex parent (used in `<ArtifactsPanel />`). */
+  fill?: boolean
 }
 
 type PendingApproval = {
@@ -47,7 +49,14 @@ type PendingApproval = {
 
 /** Standalone interactive frame rendering a sandboxed MCP App preview. */
 export function McpAppFrame(props: McpAppFrameProps) {
-  const { handle, theme, toolArguments, toolResult, className } = props
+  const {
+    handle,
+    theme,
+    toolArguments,
+    toolResult,
+    className,
+    fill = false,
+  } = props
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const controllerRef = useRef<McpAppBridgeController | null>(null)
   const callbacksRef = useRef(props)
@@ -171,21 +180,27 @@ export function McpAppFrame(props: McpAppFrameProps) {
         <div
           role="alertdialog"
           aria-label="Action approval required"
-          className="flex items-center justify-between gap-2 border-b border-[var(--vela-hairline)] bg-[var(--vela-surface-subtle)] px-3 py-2 text-xs"
+          data-mcp-app-approval="true"
+          className="flex flex-none items-center justify-between gap-2 border-b border-b-hairline bg-note-paper px-3.5 py-2 text-[12px] text-ink"
         >
-          <span className="truncate">{activeApproval.request.reason}</span>
+          <span
+            className="min-w-0 flex-1 leading-[1.35]"
+            title={activeApproval.request.reason}
+          >
+            {activeApproval.request.reason}
+          </span>
           <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
               onClick={() => resolveActiveApproval(false)}
-              className="rounded px-2 py-1"
+              className="h-[26px] rounded-[var(--vela-radius-pill)] border border-hairline bg-paper px-2.5 text-[11.5px] font-medium text-muted cursor-default hover:bg-menu-hover hover:text-ink"
             >
               Deny
             </button>
             <button
               type="button"
               onClick={() => resolveActiveApproval(true)}
-              className="rounded px-2 py-1 font-medium"
+              className="h-[26px] rounded-[var(--vela-radius-pill)] border-0 bg-button px-3 text-[11.5px] font-medium text-on-button cursor-default hover:bg-button-hover active:bg-button-active"
             >
               Allow
             </button>
@@ -197,7 +212,13 @@ export function McpAppFrame(props: McpAppFrameProps) {
         src={handle.artifact.url}
         title={handle.artifact.title}
         sandbox="allow-scripts allow-same-origin allow-forms"
-        style={{ width: '100%', height: `${height}px`, border: 0 }}
+        data-mcp-app-iframe="true"
+        className={
+          fill ? 'block flex-1 size-full border-0 bg-paper' : undefined
+        }
+        style={
+          fill ? undefined : { width: '100%', height: `${height}px`, border: 0 }
+        }
       />
     </div>
   )

@@ -12,6 +12,7 @@ import type {
   Session,
   SessionInspectionSummary,
 } from '../../shared/bridge.ts'
+import { formatVelaOpenArtifactsSession } from '../../shared/open-artifacts.ts'
 import type {
   WorkspaceFileStatusCode,
   WorkspaceGitStatus,
@@ -299,6 +300,8 @@ export function SessionInspector({
     messages: visibleSessionMessages,
     workspaceTarget: isLocalWorkspace ? workspaceTarget : undefined,
     workspaceCwd,
+    sessionId: session.sessionId,
+    openArtifactsSessionKey: formatVelaOpenArtifactsSession(session.sessionId),
     panelOpen: tab === 'Artifacts',
     onOpenPanel: openArtifactsTab,
     onClosePanel: onClose,

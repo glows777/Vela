@@ -11,17 +11,33 @@ import {
   useMemo,
 } from 'react'
 import type { ComposerAttachment, Message } from '../../shared/bridge.ts'
+import { formatHerdrOpenArtifactsSession } from '../../shared/open-artifacts.ts'
 import { composerDraft } from '../components/composer-drafts.ts'
 import type { HerdrDrawerController } from '../herdr/herdr-drawer-terminal-tabs.tsx'
 import type { ArtifactFeedbackOutcome } from './artifact-context.tsx'
+import { prependActiveOpenArtifactContext } from './open-artifacts-store.ts'
 import {
   type SessionArtifactsState,
   useSessionArtifacts,
 } from './use-session-artifacts.ts'
 
+/** Prepends active Open Artifact selection context to a Herdr user turn message when open. */
+export function prependHerdrOpenArtifactContext(
+  address: string,
+  cwd: string | undefined,
+  text: string,
+): Promise<string> {
+  return prependActiveOpenArtifactContext(`herdr:${address}`, text, {
+    session: formatHerdrOpenArtifactsSession(address),
+    ...(cwd ? { workspace: cwd } : {}),
+  })
+}
+
 export function useHerdrSessionArtifacts({
   address,
   cwd,
+  title,
+  running,
   messages,
   isLive,
   isGuiChat,
@@ -32,6 +48,8 @@ export function useHerdrSessionArtifacts({
 }: {
   address: string
   cwd: string
+  title?: string
+  running?: boolean
   messages: readonly Message[]
   isLive: boolean
   isGuiChat: boolean
@@ -95,6 +113,9 @@ export function useHerdrSessionArtifacts({
     messages,
     workspaceTarget,
     workspaceCwd: cwd,
+    openArtifactsSessionKey: formatHerdrOpenArtifactsSession(address),
+    openArtifactsTitle: title,
+    openArtifactsRunning: running,
     panelOpen: drawerCtrl.effectiveDrawer === 'artifacts',
     onOpenPanel: openArtifactsDrawer,
     onClosePanel: drawerCtrl.closeDrawer,

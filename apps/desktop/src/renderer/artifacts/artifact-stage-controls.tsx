@@ -72,7 +72,7 @@ export function ArtifactSwitcherPopover({
   return (
     <div
       ref={wrapRef}
-      className="relative flex min-w-0 items-center app-no-drag"
+      className="relative flex min-w-0 flex-1 items-center app-no-drag"
     >
       <button
         type="button"
@@ -88,7 +88,7 @@ export function ArtifactSwitcherPopover({
           size={14}
           className="flex-none text-teal"
         />
-        <span className="truncate text-[length:var(--vela-text-sm)] font-semibold tracking-[-0.015em]">
+        <span className="min-w-0 truncate text-[length:var(--vela-text-sm)] font-semibold tracking-[-0.015em]">
           {active.title}
         </span>
         {active.versionCount > 1 ? (
@@ -262,21 +262,22 @@ export function ArtifactOverflowMenu({
           aria-label="Artifact actions"
           className="vela-dropdown origin-top-right absolute right-0 top-[calc(100%+6px)] z-30 min-w-[228px] p-1 rounded-inner border border-paper-edge bg-paper shadow-popover"
         >
-          <button
-            type="button"
-            role="menuitem"
-            disabled={!canPopout}
-            className={itemClass}
-            onClick={() => {
-              setOpen(false)
-              onPopout()
-            }}
-          >
-            <span className="inline-flex items-center gap-2">
-              <PictureInPicture2 size={13} aria-hidden="true" />
-              <span>Pop out window</span>
-            </span>
-          </button>
+          {canPopout ? (
+            <button
+              type="button"
+              role="menuitem"
+              className={itemClass}
+              onClick={() => {
+                setOpen(false)
+                onPopout()
+              }}
+            >
+              <span className="inline-flex items-center gap-2">
+                <PictureInPicture2 size={13} aria-hidden="true" />
+                <span>Pop out window</span>
+              </span>
+            </button>
+          ) : null}
 
           {canToggleNetwork ? (
             <button
@@ -339,21 +340,22 @@ export function ArtifactOverflowMenu({
             </button>
           ) : null}
 
-          <button
-            type="button"
-            role="menuitem"
-            disabled={!canOpenBrowser}
-            className={itemClass}
-            onClick={() => {
-              setOpen(false)
-              onOpenInBrowser()
-            }}
-          >
-            <span className="inline-flex items-center gap-2">
-              <ArrowUpRight size={13} aria-hidden="true" />
-              <span>Open in browser</span>
-            </span>
-          </button>
+          {canOpenBrowser ? (
+            <button
+              type="button"
+              role="menuitem"
+              className={itemClass}
+              onClick={() => {
+                setOpen(false)
+                onOpenInBrowser()
+              }}
+            >
+              <span className="inline-flex items-center gap-2">
+                <ArrowUpRight size={13} aria-hidden="true" />
+                <span>Open in browser</span>
+              </span>
+            </button>
+          ) : null}
         </div>
       ) : null}
     </div>

@@ -1,0 +1,320 @@
+import { describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import tokensJson from '../design/tokens.json'
+import {
+  extractToolMcpApp,
+  parseMcpToolName,
+} from '../src/main/artifacts/mcp-tool-meta.ts'
+import {
+  foldToolResults,
+  mapStreamRuntimeEvent,
+} from '../src/main/runtime-stream.ts'
+import {
+  discoverSessionArtifacts,
+  isSubstantialInlineArtifact,
+  matchInlineCodeArtifact,
+} from '../src/renderer/artifacts/artifact-discovery.ts'
+import {
+  artifactFeedbackPath,
+  artifactHasSourceCode,
+  buildArtifactRegisterInput,
+} from '../src/renderer/artifacts/artifact-types.ts'
+import type { Message, MessageToolCall } from '../src/shared/bridge.ts'
+import { messagesStructurallyEqual } from '../src/shared/message-equal.ts'
+import type { OpenArtifactsArtifactCard } from '../src/shared/open-artifacts.ts'
+
+const desktopRoot = resolve(import.meta.dir, '..')
+
+function makeMessage(id: string, overrides: Partial<Message> = {}): Message {
+  return {
+    id,
+    sessionId: 'sess-final',
+    role: 'assistant',
+    text: '',
+    createdAt: '2026-12-20T14:00:00.000Z',
+    ...overrides,
+  }
+}
+
+describe('Final Integration: MCP App tool extraction & stream/history folding', () => {
+  test('parseMcpToolName parses mcp__<server>__<tool> and rejects non-MCP tool names', () => {
+    expect(parseMcpToolName('mcp__weather__forecast')).toEqual({
+      server: 'weather',
+      tool: 'forecast',
+    })
+    expect(parseMcpToolName('mcp__my_server__inspect__deep')).toEqual({
+      server: 'my_server',
+      tool: 'inspect__deep',
+    })
+    expect(parseMcpToolName('bash')).toBeUndefined()
+    expect(parseMcpToolName('mcp__onlyserver')).toBeUndefined()
+    expect(parseMcpToolName('mcp____notool')).toBeUndefined()
+  })
+
+  test('extractToolMcpApp extracts validated SEP-1865 metadata and drops invalid/oversized payloads', () => {
+    const valid = extractToolMcpApp('mcp__analytics__inspect_metrics', {
+      content: [{ type: 'text', text: 'Latency: 42ms' }],
+      structuredContent: { p95Ms: 42 },
+      _meta: {
+        ui: {
+          resourceUri: 'ui://analytics/dashboard.html',
+          prefersBorder: true,
+        },
+      },
+    })
+    expect(valid).toEqual({
+      server: 'analytics',
+      tool: 'inspect_metrics',
+      resourceUri: 'ui://analytics/dashboard.html',
+      prefersBorder: true,
+      toolResult: {
+        content: [{ type: 'text', text: 'Latency: 42ms' }],
+        structuredContent: { p95Ms: 42 },
+      },
+    })
+
+    // Non-ui:// scheme is rejected
+    expect(
+      extractToolMcpApp('mcp__analytics__inspect_metrics', {
+        content: [],
+        _meta: { ui: { resourceUri: 'https://evil.example/app.html' } },
+      }),
+    ).toBeUndefined()
+
+    // Non-MCP tool is ignored
+    expect(
+      extractToolMcpApp('read_file', {
+        content: [],
+        _meta: { ui: { resourceUri: 'ui://analytics/dashboard.html' } },
+      }),
+    ).toBeUndefined()
+
+    // Oversized toolResult (>256 KiB) still keeps resourceUri but omits bloated inline toolResult
+    const huge = extractToolMcpApp('mcp__analytics__inspect_metrics', {
+      content: [{ type: 'text', text: 'x'.repeat(300_000) }],
+      _meta: { ui: { resourceUri: 'ui://analytics/dashboard.html' } },
+    })
+    expect(huge).toEqual({
+      server: 'analytics',
+      tool: 'inspect_metrics',
+      resourceUri: 'ui://analytics/dashboard.html',
+    })
+  })
+
+  test('foldToolResults, mapStreamRuntimeEvent, and messagesEqual propagate mcpApp end-to-end', () => {
+    const call: MessageToolCall = {
+      id: 'call-1',
+      name: 'mcp__analytics__inspect_metrics',
+      input: { range: '24h' },
+      status: 'running',
+    }
+    const byId = new Map<string, MessageToolCall>([[call.id, call]])
+    foldToolResults(
+      [
+        {
+          type: 'tool_result',
+          toolCallId: 'call-1',
+          toolName: 'mcp__analytics__inspect_metrics',
+          output: { type: 'text', value: 'Latency: 42ms' },
+        },
+      ],
+      byId,
+      {
+        id: 'tool-msg-1',
+        details: {
+          'call-1': {
+            content: [{ type: 'text', text: 'Latency: 42ms' }],
+            structuredContent: { p95Ms: 42 },
+            _meta: {
+              ui: {
+                resourceUri: 'ui://analytics/dashboard.html',
+                prefersBorder: false,
+              },
+            },
+          },
+        },
+      },
+    )
+    expect(call.status).toBe('done')
+    expect(call.mcpApp).toEqual({
+      server: 'analytics',
+      tool: 'inspect_metrics',
+      resourceUri: 'ui://analytics/dashboard.html',
+      prefersBorder: false,
+      toolResult: {
+        content: [{ type: 'text', text: 'Latency: 42ms' }],
+        structuredContent: { p95Ms: 42 },
+      },
+    })
+
+    // Live stream event path
+    const streamEv = mapStreamRuntimeEvent({
+      type: 'tool_finished',
+      seq: 7,
+      timestamp: '2026-12-20T14:00:01.000Z',
+      sessionId: 'sess-final',
+      runId: 'run-1',
+      toolCallId: 'call-1',
+      toolName: 'mcp__analytics__inspect_metrics',
+      isError: false,
+      durationMs: 120,
+      result: 'Latency: 42ms',
+      details: {
+        content: [{ type: 'text', text: 'Latency: 42ms' }],
+        _meta: { ui: { resourceUri: 'ui://analytics/dashboard.html' } },
+      },
+    })
+    expect(streamEv?.type).toBe('tool_finished')
+    if (streamEv?.type === 'tool_finished') {
+      expect(streamEv.mcpApp?.resourceUri).toBe('ui://analytics/dashboard.html')
+    }
+
+    // messagesStructurallyEqual detects mcpApp additions cleanly
+    const baseMsg = makeMessage('m1', {
+      tools: [{ id: 'call-1', name: call.name, status: 'done' }],
+    })
+    const withAppMsg = makeMessage('m1', { tools: [call] })
+    expect(messagesStructurallyEqual(baseMsg, withAppMsg)).toBe(false)
+    expect(
+      messagesStructurallyEqual(withAppMsg, structuredClone(withAppMsg)),
+    ).toBe(true)
+  })
+})
+
+describe('Final Integration: Unified discovery (JSX, Open Artifacts, MCP Apps) & contracts', () => {
+  test('discovers inline JSX/TSX, MCP Apps, and session Open Artifacts with clean human titles and source rules', () => {
+    const jsxCode = [
+      "import { useState } from 'react'",
+      'export default function ReleaseWidget() {',
+      '  const [count, setCount] = useState(1)',
+      '  return (',
+      '    <section className="p-4">',
+      '      <h1>Release Widget</h1>',
+      '      <button onClick={() => setCount(count + 1)}>Count {count}</button>',
+      '    </section>',
+      '  )',
+      '}',
+    ].join('\n')
+
+    expect(
+      isSubstantialInlineArtifact('tsx', 'export const x = <span />'),
+    ).toBe(false)
+
+    const messages: Message[] = [
+      makeMessage('a1', {
+        text: `Here is a live widget:\n\n\`\`\`tsx\n${jsxCode}\n\`\`\``,
+        tools: [
+          {
+            id: 'call-mcp-1',
+            name: 'mcp__analytics__inspect_metrics',
+            input: { env: 'prod' },
+            status: 'done',
+            mcpApp: {
+              server: 'analytics',
+              tool: 'inspect_metrics',
+              resourceUri: 'ui://analytics/dashboard.html',
+              prefersBorder: true,
+              toolResult: {
+                content: [{ type: 'text', text: 'OK' }],
+                structuredContent: { ok: true },
+              },
+            },
+          },
+        ],
+      }),
+    ]
+
+    const openArtifacts: OpenArtifactsArtifactCard[] = [
+      {
+        id: 'oa-roadmap-1',
+        url: 'open-artifacts://artifact/oa-roadmap-1',
+        title: 'Q4 Release Roadmap',
+        type: 'deck',
+        viewUrl: 'http://127.0.0.1:4321/a/oa-roadmap-1',
+        publicUrl: null,
+        thumbnail: null,
+        updatedAt: '2026-12-20T14:05:00.000Z',
+        session: 'vela:sess-final',
+        workspace: '/repo',
+      },
+    ]
+
+    const discovered = discoverSessionArtifacts(messages, {
+      workspaceCwd: '/repo',
+      sessionId: 'sess-final',
+      openArtifacts,
+    })
+
+    expect(discovered.map((item) => item.kind)).toEqual([
+      'jsx',
+      'mcp-app',
+      'open-artifacts',
+    ])
+
+    const [jsxItem, mcpItem, oaItem] = discovered
+    expect(
+      matchInlineCodeArtifact(discovered, {
+        messageId: 'a1',
+        language: 'tsx',
+        source: jsxCode,
+      })?.id,
+    ).toBe(jsxItem!.id)
+    expect(buildArtifactRegisterInput('session:sess-final', jsxItem!)).toEqual({
+      scope: 'session:sess-final',
+      title: jsxItem!.title,
+      source: {
+        kind: 'inline',
+        messageId: 'a1',
+        blockIndex: 0,
+        language: 'tsx',
+      },
+      content: jsxCode,
+    })
+    expect(artifactHasSourceCode('jsx')).toBe(true)
+
+    expect(mcpItem!.title).toBe('Inspect Metrics')
+    expect(mcpItem!.title).not.toContain('mcp__')
+    expect(mcpItem!.title).not.toContain('ui://')
+    expect(mcpItem!.kindLabel).toBe('App')
+    expect(artifactHasSourceCode('mcp-app')).toBe(false)
+    expect(
+      buildArtifactRegisterInput('session:sess-final', mcpItem!),
+    ).toBeNull()
+    expect(artifactFeedbackPath(mcpItem!)).toBeUndefined()
+
+    expect(oaItem!.id).toBe('oa:oa-roadmap-1')
+    expect(oaItem!.title).toBe('Q4 Release Roadmap')
+    expect(oaItem!.kindLabel).toBe('Interactive')
+    expect(oaItem!.messageId).toBe('a1')
+    expect(artifactHasSourceCode('open-artifacts')).toBe(false)
+    expect(buildArtifactRegisterInput('session:sess-final', oaItem!)).toBeNull()
+  })
+
+  test('IPC pop-out window guards exist across all three artifact IPC handlers and all new CSS vars are defined', () => {
+    for (const rel of [
+      'src/main/artifacts/ipc.ts',
+      'src/main/artifacts/open-artifacts-ipc.ts',
+      'src/main/artifacts/mcp-apps-ipc.ts',
+    ]) {
+      const src = readFileSync(resolve(desktopRoot, rel), 'utf8')
+      expect(src).toContain('!isArtifactPopoutWindow(win)')
+    }
+
+    const definedTokens = new Set<string>(
+      Object.keys(tokensJson.tokens).map((key) => `--${key}`),
+    )
+    for (const rel of [
+      'src/renderer/artifacts/artifacts-panel.tsx',
+      'src/renderer/artifacts/open-artifact-stage.tsx',
+      'src/renderer/artifacts/mcp-app-stage.tsx',
+      'src/renderer/artifacts/mcp-app-frame.tsx',
+      'src/renderer/settings/settings-artifacts.tsx',
+    ]) {
+      const src = readFileSync(resolve(desktopRoot, rel), 'utf8')
+      for (const match of src.matchAll(/var\((--vela-[a-z0-9-]+)\)/g)) {
+        expect(definedTokens.has(match[1]!)).toBe(true)
+      }
+    }
+  })
+})

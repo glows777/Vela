@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Completed end-to-end Desktop Artifacts integration across all five slices: routed inline `jsx` / `tsx` artifacts directly into live offline React 19 preview inside `<ArtifactsPanel />` (with live theme sync, element-picking comments, and runtime/compile error **Fix in chat**), wired `window.vela.openArtifacts` session attach/detach, full-bleed ticketed embeds, shell theme/comment/open sync, turn-time user-message selection context injection, and a calm **Settings → Artifacts** section, propagated validated SEP-1865 `_meta.ui` MCP App tool results from Vela Core into standalone chat cards and full-bleed `<McpAppFrame />` stages (with fail-closed approval prompts and minimal overflow controls), and extended pop-out window IPC rejection to `open-artifacts` and `mcp-apps` handlers. [#1075](https://github.com/glows777/Vela/issues/1075)
+
 ## [0.14.14] - 2026-12-20
 
 ### Added

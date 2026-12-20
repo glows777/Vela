@@ -12,7 +12,10 @@ import type {
   Session,
   SessionInspectionSummary,
 } from '../../shared/bridge.ts'
-import { ProjectSessionArtifactsProvider } from '../artifacts/project-artifacts-provider.tsx'
+import {
+  ProjectSessionArtifactsProvider,
+  prependProjectOpenArtifactContext,
+} from '../artifacts/project-artifacts-provider.tsx'
 import { AgentIcon } from '../components/agent-icon.tsx'
 import { ApprovalCard } from '../components/approval-card.tsx'
 import { Composer } from '../components/composer.tsx'
@@ -738,9 +741,14 @@ export function SessionView({
                 : undefined
             }
             onConfirm={handleConfirmSend}
-            onSend={(text, attachments, isCurrent) => {
+            onSend={async (text, attachments, isCurrent) => {
               if (isCurrent()) setNotice('')
-              return sendInSession(project, session, text, setNotice, {
+              const wireText = await prependProjectOpenArtifactContext(
+                session,
+                project,
+                text,
+              )
+              return sendInSession(project, session, wireText, setNotice, {
                 attachments,
               })
             }}
