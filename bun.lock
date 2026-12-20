@@ -31,6 +31,7 @@
       "version": "0.14.13",
       "dependencies": {
         "@glows777/vela": "workspace:*",
+        "@openartifactsai/harness-kit": "0.32.1",
         "@radix-ui/react-dialog": "1.3.1",
         "@radix-ui/react-switch": "1.4.1",
         "@radix-ui/react-tabs": "1.2.1",
@@ -306,6 +307,10 @@
     "@modelcontextprotocol/sdk": ["@modelcontextprotocol/sdk@1.32.1", "", { "dependencies": { "@hono/node-server": "^1.19.9 || ^2.0.5", "ajv": "^8.17.1", "ajv-formats": "^3.0.1", "content-type": "^1.0.5", "cors": "^2.8.5", "cross-spawn": "^7.0.5", "eventsource": "^3.0.2", "eventsource-parser": "^3.0.0", "express": "^5.2.1", "express-rate-limit": "^8.2.1", "hono": "^4.11.4", "jose": "^6.1.3", "json-schema-typed": "^8.0.2", "pkce-challenge": "^5.0.0", "raw-body": "^3.0.0", "zod": "^3.25 || ^4.0", "zod-to-json-schema": "^3.25.1" }, "peerDependencies": { "@cfworker/json-schema": "^4.1.1" }, "optionalPeers": ["@cfworker/json-schema"] }, "sha512-2DdE+SJDtzLEEWzY1ZjY7Q+VcPhcV1KisD3zI4u0XZyktsjHum1mwbMI+JaulUBi2OZk+KJAi2uPXzxichPkdw=="],
 
     "@napi-rs/wasm-runtime": ["@napi-rs/wasm-runtime@1.2.5", "", { "dependencies": { "@tybys/wasm-util": "^0.10.3" }, "peerDependencies": { "@emnapi/core": "^1.7.1 || ^2.0.0-alpha.4", "@emnapi/runtime": "^1.7.1 || ^2.0.0-alpha.4" } }, "sha512-HshSvXzmBxNzqejd3k/KemgQ3hdREUYFRRrgxOZ+gPljDIsO2SDZrVZMd4Z/HsxudQbE62OVyVFE8z9BCurfjA=="],
+
+    "@openartifactsai/harness-kit": ["@openartifactsai/harness-kit@0.32.1", "", { "dependencies": { "@openartifactsai/protocol": "0.32.1" } }, "sha512-PAzJFE1hrUUqLp+KVUmPMUcBJwLKMGEfy6XHg97xia1hY9CakTywQnoHJGSWaAuAszwKVvzcN53IA55t9LU65w=="],
+
+    "@openartifactsai/protocol": ["@openartifactsai/protocol@0.32.1", "", {}, "sha512-66/XkA/bD0kO6p07IgAYJOrxDl+FsGuiKP6FiRQFIBps6H8r6tl9VqCPnOZp+6bYDFBrQUcL6ZqVNV/JPx9/6Q=="],
 
     "@opentelemetry/api": ["@opentelemetry/api@1.10.0", "", {}, "sha512-lMkyes8iHrG+mk6WH7X70MdCLI2RS0FwNBY1PyQ8UemaijE2m5mv5A0Niy3HtbYTFrgkUEQjFMXmSAk2hQDuPQ=="],
 
