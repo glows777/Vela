@@ -57,6 +57,7 @@ export type MobileBridgeControllerOptions = {
   port?: number
   httpsPort?: number
   autoStartAllowed?: boolean
+  isVelaDaemonConnected?: () => boolean
   loadPreferences?: (userDataDir?: string) => DesktopPreferences
   savePreferences?: (
     patch: Partial<DesktopPreferences>,
@@ -124,6 +125,22 @@ function isAddrInUseError(error: unknown): boolean {
 function formatBindAddress(host: string, port: number): string {
   const hostText = host.includes(':') ? `[${host}]` : host
   return `${hostText}:${port}`
+}
+
+/**
+ * Resolves the embedded Mobile Bridge port from `VELA_MOBILE_BRIDGE_PORT` when
+ * set to a valid integer in `1..65535`, falling back to `4747`.
+ */
+export function resolveMobileBridgePort(
+  env: Record<string, string | undefined> = process.env,
+): number {
+  const raw = env.VELA_MOBILE_BRIDGE_PORT?.trim()
+  if (!raw || !/^\d+$/.test(raw)) return BRIDGE_DEFAULT_PORT
+  const parsed = Number.parseInt(raw, 10)
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65_535) {
+    return BRIDGE_DEFAULT_PORT
+  }
+  return parsed
 }
 
 export function createMobileBridgeController(
@@ -296,6 +313,7 @@ export function createMobileBridgeController(
         workspaceResolver: options.workspaceResolver,
         configOptions: options.configOptions,
         enableVelaDaemon: false,
+        isVelaDaemonConnected: options.isVelaDaemonConnected,
         fetchFn: options.fetchFn,
         isHerdrFrontmost: options.isHerdrFrontmost,
         notificationEnv: options.notificationEnv,

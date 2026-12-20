@@ -109,6 +109,7 @@ export function SettingsMobile() {
   const mountedRef = useRef(true)
   const barkDirtyRef = useRef(false)
   const larkDirtyRef = useRef(false)
+  const savingChannelRef = useRef<'bark' | 'lark' | null>(null)
   const hydratedRef = useRef(false)
 
   useEffect(() => {
@@ -134,12 +135,16 @@ export function SettingsMobile() {
         setClearLarkSecret(false)
         return
       }
-      if (!barkDirtyRef.current) {
+      if (savingChannelRef.current !== 'bark') {
         setBarkEnabled(next.notifications.barkEnabled)
+      }
+      if (!barkDirtyRef.current) {
         setBarkUrl(next.notifications.barkUrl)
       }
-      if (!larkDirtyRef.current) {
+      if (savingChannelRef.current !== 'lark') {
         setLarkEnabled(next.notifications.larkEnabled)
+      }
+      if (!larkDirtyRef.current) {
         setLarkUrl(next.notifications.larkWebhookUrl)
       }
     }
@@ -149,8 +154,15 @@ export function SettingsMobile() {
       if (mountedRef.current) setActionError(errorMessage(cause))
     })
 
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return
+      void mobileBridge.getState().then(applyState, () => {})
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+
     return () => {
       mountedRef.current = false
+      document.removeEventListener('visibilitychange', onVisibilityChange)
       off()
     }
   }, [])
@@ -296,19 +308,30 @@ export function SettingsMobile() {
     if (!mobileBridge || !loaded) return false
     setActionError(null)
     setFeedback(null)
+    savingChannelRef.current = channel
     setSavingChannel(channel)
     try {
       const next = await mobileBridge.saveNotifications(patch)
       if (!mountedRef.current) return false
       setState(next)
       if (channel === 'bark') {
-        setBarkEnabled(next.notifications.barkEnabled)
-        setBarkUrl(next.notifications.barkUrl)
+        if ('barkEnabled' in patch) {
+          setBarkEnabled(next.notifications.barkEnabled)
+        }
+        if ('barkUrl' in patch) {
+          setBarkUrl(next.notifications.barkUrl)
+        }
       } else {
-        setLarkEnabled(next.notifications.larkEnabled)
-        setLarkUrl(next.notifications.larkWebhookUrl)
-        setLarkSecretDraft('')
-        setClearLarkSecret(false)
+        if ('larkEnabled' in patch) {
+          setLarkEnabled(next.notifications.larkEnabled)
+        }
+        if ('larkWebhookUrl' in patch) {
+          setLarkUrl(next.notifications.larkWebhookUrl)
+        }
+        if ('larkWebhookSecret' in patch) {
+          setLarkSecretDraft('')
+          setClearLarkSecret(false)
+        }
       }
       showFeedback(successMessage)
       return true
@@ -316,6 +339,7 @@ export function SettingsMobile() {
       if (mountedRef.current) setActionError(errorMessage(cause))
       return false
     } finally {
+      savingChannelRef.current = null
       if (mountedRef.current) setSavingChannel(null)
     }
   }

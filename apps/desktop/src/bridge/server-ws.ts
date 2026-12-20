@@ -2,9 +2,9 @@
  * Node HTTP JSON helpers and per-client WebSocket frame routing for the Host Bridge.
  */
 
-import type { ServerResponse } from 'node:http'
+import type { Server as HttpServer, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
-import type { RawData, WebSocket as WsSocket } from 'ws'
+import type { RawData, WebSocketServer, WebSocket as WsSocket } from 'ws'
 import type { HerdrIpcSender } from '../main/herdr/ipc-dispatch.ts'
 import type { HerdrRuntime } from '../main/herdr/runtime.ts'
 import type { HerdrAttachEvent } from '../shared/herdr.ts'
@@ -22,6 +22,8 @@ import {
 } from './protocol.ts'
 
 const WS_OPEN = 1
+const WS_CLOSED = 3
+const DEFAULT_WS_CLOSE_GRACE_MS = 250
 
 export type ConnectedBridgeClient = {
   id: number
@@ -72,8 +74,9 @@ export function rejectUpgradeResponse(
   body: string,
 ): void {
   const bytes = Buffer.byteLength(body, 'utf8')
+  socket.on('error', () => {})
   try {
-    socket.write(
+    socket.end(
       `HTTP/1.1 ${status} ${reason}\r\n` +
         'Content-Type: application/json; charset=utf-8\r\n' +
         'Cache-Control: no-store\r\n' +
@@ -82,10 +85,103 @@ export function rejectUpgradeResponse(
         body,
     )
   } catch {
-    // Socket may already be closed.
-  } finally {
     socket.destroy()
   }
+}
+
+/**
+ * Forces hard socket termination if a peer fails to complete the WebSocket
+ * close handshake within `graceMs`, clearing the timer as soon as `close` fires.
+ */
+export function scheduleSocketTerminateFallback(
+  ws: WsSocket,
+  timers: Set<ReturnType<typeof setTimeout>>,
+  graceMs = DEFAULT_WS_CLOSE_GRACE_MS,
+): void {
+  if (ws.readyState === WS_CLOSED) return
+  const timer = setTimeout(() => {
+    timers.delete(timer)
+    if (ws.readyState !== WS_CLOSED) {
+      try {
+        ws.terminate()
+      } catch {
+        // Socket already destroyed.
+      }
+    }
+  }, graceMs)
+  timer.unref?.()
+  timers.add(timer)
+  ws.once('close', () => {
+    if (timers.delete(timer)) clearTimeout(timer)
+  })
+}
+
+/**
+ * Shuts down the HTTP server and WebSocketServer within a bounded grace window
+ * so half-open/sleeping mobile sockets never stall `beforeQuit` or toggle-OFF
+ * for ws's 30-second default close timeout.
+ */
+export function closeBridgeServersBounded(
+  httpServer: HttpServer,
+  wss: WebSocketServer,
+  graceMs = DEFAULT_WS_CLOSE_GRACE_MS,
+): Promise<void> {
+  for (const ws of wss.clients) {
+    if (ws.readyState !== WS_CLOSED) {
+      try {
+        ws.close(1001, 'Bridge shutting down')
+      } catch {
+        // Ignore close errors during shutdown.
+      }
+    }
+  }
+
+  return new Promise<void>((resolveClose) => {
+    let settled = false
+    let httpClosed = false
+    let wssClosed = false
+    let graceTimer: ReturnType<typeof setTimeout> | undefined
+
+    const finish = () => {
+      if (settled) return
+      settled = true
+      if (graceTimer !== undefined) {
+        clearTimeout(graceTimer)
+        graceTimer = undefined
+      }
+      resolveClose()
+    }
+
+    const checkDone = () => {
+      if (httpClosed && wssClosed) finish()
+    }
+
+    graceTimer = setTimeout(() => {
+      graceTimer = undefined
+      for (const ws of wss.clients) {
+        if (ws.readyState !== WS_CLOSED) {
+          try {
+            ws.terminate()
+          } catch {
+            // Socket already destroyed.
+          }
+        }
+      }
+      httpServer.closeAllConnections?.()
+      finish()
+    }, graceMs)
+    graceTimer.unref?.()
+
+    wss.close(() => {
+      wssClosed = true
+      checkDone()
+    })
+    httpServer.close(() => {
+      httpClosed = true
+      checkDone()
+    })
+    httpServer.closeAllConnections?.()
+  })
 }
 
 export function parseHttpPathname(rawUrl: string | undefined): string {

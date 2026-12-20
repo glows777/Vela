@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { createServer, type Server } from 'node:http'
-import type { AddressInfo } from 'node:net'
+import { type AddressInfo, connect, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { encodeClaudeCwd } from '../src/main/herdr/parsers/normalize.ts'
@@ -24,6 +24,7 @@ import {
 import {
   createMobileBridgeController,
   type MobileBridgeController,
+  resolveMobileBridgePort,
 } from '../src/main/mobile-bridge/controller.ts'
 import {
   disableTailscaleServe,
@@ -46,6 +47,7 @@ const activeControllers: MobileBridgeController[] = []
 const activeRuntimes: HerdrRuntime[] = []
 const activeCores: FakeHerdrCore[] = []
 const activeSockets: WebSocket[] = []
+const activeRawSockets: Socket[] = []
 const activeHttpServers: Server[] = []
 const tempDirs: string[] = []
 
@@ -200,6 +202,9 @@ afterEach(async () => {
     } catch {
       // Ignore already-closed sockets.
     }
+  }
+  for (const raw of activeRawSockets.splice(0)) {
+    raw.destroy()
   }
   for (const controller of activeControllers.splice(0)) {
     await controller.dispose()
@@ -892,5 +897,214 @@ describe('Mobile Bridge controller, shared HerdrRuntime isolation, pause guard, 
     )
     await resumed.startIfEnabled()
     expect((await resumed.getState()).status).toBe('running')
+  })
+
+  test('disposes and rotates tokens promptly (< 1000ms) even with paused/half-open raw TCP WebSocket clients and rejects invalid upgrades cleanly', async () => {
+    const dir = makeTempDir('vela-mb-halfopen-')
+    const configPath = join(dir, 'mobile-bridge.json')
+    const core = makeFileReadingCore()
+    await core.listen()
+
+    const runtime = trackRuntime(
+      createHerdrRuntime(
+        { socketPath: core.socketPath, home: dir },
+        { userDataDir: dir },
+      ),
+    )
+
+    const openRawPausedWs = async (port: number, token: string) => {
+      const sock = connect({ host: '127.0.0.1', port })
+      activeRawSockets.push(sock)
+      await new Promise<void>((resolve, reject) => {
+        let headers = ''
+        const onData = (chunk: Buffer) => {
+          headers += chunk.toString('utf8')
+          if (headers.includes('\r\n\r\n')) {
+            sock.off('data', onData)
+            sock.off('error', reject)
+            if (!headers.startsWith('HTTP/1.1 101 ')) {
+              reject(new Error(`Expected 101 upgrade, got: ${headers}`))
+              return
+            }
+            // Pause TCP reads so peer never replies to WS close frames.
+            sock.pause()
+            resolve()
+          }
+        }
+        sock.once('error', reject)
+        sock.on('data', onData)
+        sock.once('connect', () => {
+          sock.write(
+            'GET /v1/ws HTTP/1.1\r\n' +
+              `Host: 127.0.0.1:${port}\r\n` +
+              'Upgrade: websocket\r\n' +
+              'Connection: Upgrade\r\n' +
+              'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n' +
+              'Sec-WebSocket-Version: 13\r\n' +
+              `Authorization: Bearer ${token}\r\n\r\n`,
+          )
+        })
+      })
+      return sock
+    }
+
+    const controller = trackController(
+      createMobileBridgeController({
+        runtime,
+        workspaceResolver: () => ({ getHerdrClient: () => runtime.client }),
+        bridgeVersion: '0.14.13',
+        userDataDir: dir,
+        configOptions: { configPath },
+        port: 0,
+        tailscale: {
+          inspect: async () => ({
+            status: 'not_configured',
+            httpsUrl: null,
+            httpsPort: 8443,
+          }),
+        },
+      }),
+    )
+
+    const started = await controller.setEnabled(true)
+
+    // Unauthorized raw upgrade returns HTTP 401 cleanly and closes without crashing server.
+    const rejectedResponse = await new Promise<string>((resolve, reject) => {
+      const sock = connect({ host: '127.0.0.1', port: started.port })
+      activeRawSockets.push(sock)
+      let response = ''
+      sock.once('error', reject)
+      sock.on('data', (chunk) => {
+        response += chunk.toString('utf8')
+      })
+      sock.once('end', () => resolve(response))
+      sock.once('connect', () => {
+        sock.write(
+          'GET /v1/ws HTTP/1.1\r\n' +
+            `Host: 127.0.0.1:${started.port}\r\n` +
+            'Upgrade: websocket\r\n' +
+            'Connection: Upgrade\r\n' +
+            'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n' +
+            'Sec-WebSocket-Version: 13\r\n' +
+            'Authorization: Bearer wrong-token\r\n\r\n',
+        )
+      })
+    })
+    expect(rejectedResponse).toContain('HTTP/1.1 401 Unauthorized')
+
+    // Token rotation terminates a half-open peer via bounded grace fallback.
+    const staleRaw = await openRawPausedWs(started.port, started.token!)
+    await waitFor(
+      async () => (await controller.getState()).connectedClients === 1,
+      2000,
+      'stale raw ws counted',
+    )
+    const staleClosed = new Promise<void>((resolve) => {
+      staleRaw.once('close', () => resolve())
+      staleRaw.resume()
+    })
+    const rotateStart = Date.now()
+    const rotated = await controller.rotateToken()
+    await staleClosed
+    expect(Date.now() - rotateStart).toBeLessThan(1_000)
+
+    // Dispose / toggle-OFF must NOT hang 30s when a raw WS peer is paused and ignores 1001.
+    const halfOpen = await openRawPausedWs(started.port, rotated.token!)
+    await waitFor(
+      async () => (await controller.getState()).connectedClients === 1,
+      2000,
+      'half-open raw ws counted',
+    )
+    const disposeStart = Date.now()
+    const stopped = await controller.setEnabled(false)
+    const elapsedMs = Date.now() - disposeStart
+    expect(stopped.status).toBe('stopped')
+    expect(elapsedMs).toBeLessThan(1_000)
+    halfOpen.destroy()
+  })
+
+  test('parses VELA_MOBILE_BRIDGE_PORT, reports default :443 Tailscale HTTPS port, and exposes truthful velaDaemonConnected', async () => {
+    expect(resolveMobileBridgePort({})).toBe(4747)
+    expect(resolveMobileBridgePort({ VELA_MOBILE_BRIDGE_PORT: '' })).toBe(4747)
+    expect(resolveMobileBridgePort({ VELA_MOBILE_BRIDGE_PORT: '4848' })).toBe(
+      4848,
+    )
+    expect(
+      resolveMobileBridgePort({ VELA_MOBILE_BRIDGE_PORT: ' 65535 ' }),
+    ).toBe(65_535)
+    for (const invalid of ['0', '-1', '65536', '4747abc', '4747.5', 'nope']) {
+      expect(
+        resolveMobileBridgePort({ VELA_MOBILE_BRIDGE_PORT: invalid }),
+      ).toBe(4747)
+    }
+
+    // Default :443 HTTPS Tailscale Serve URL reports httpsPort 443 rather than 8443.
+    const status443 = JSON.stringify({
+      Web: {
+        'private.tailnet.ts.net:443': {
+          Handlers: { '/': { Proxy: 'http://127.0.0.1:4747' } },
+        },
+      },
+    })
+    const inspected443 = await inspectTailscaleServe(4747, {
+      exec: async () => ({ stdout: status443, stderr: '' }),
+    })
+    expect(inspected443).toEqual({
+      status: 'connected',
+      httpsUrl: 'https://private.tailnet.ts.net',
+      httpsPort: 443,
+    })
+
+    // Truthful velaDaemonConnected in embedded mode via injected callback.
+    const dir = makeTempDir('vela-mb-daemon-status-')
+    const core = makeFileReadingCore()
+    await core.listen()
+    const runtime = trackRuntime(
+      createHerdrRuntime(
+        { socketPath: core.socketPath, home: dir },
+        { userDataDir: dir },
+      ),
+    )
+    let daemonConnected = true
+    const controller = trackController(
+      createMobileBridgeController({
+        runtime,
+        workspaceResolver: () => ({ getHerdrClient: () => runtime.client }),
+        bridgeVersion: '0.14.13',
+        userDataDir: dir,
+        configOptions: { configPath: join(dir, 'mobile-bridge.json') },
+        port: 0,
+        isVelaDaemonConnected: () => daemonConnected,
+        tailscale: {
+          inspect: async () => ({
+            status: 'not_configured',
+            httpsUrl: null,
+            httpsPort: 8443,
+          }),
+        },
+      }),
+    )
+
+    const started = await controller.setEnabled(true)
+    const wsClient = await openMobileWs(started.port, started.token!)
+    const infoOnline = await wsClient.request('bridge', {
+      method: 'getBridgeInfo',
+    })
+    expect(infoOnline.ok).toBe(true)
+    expect(
+      (infoOnline.data as { velaDaemonConnected?: boolean })
+        .velaDaemonConnected,
+    ).toBe(true)
+
+    daemonConnected = false
+    const infoOffline = await wsClient.request('bridge', {
+      method: 'getBridgeInfo',
+    })
+    expect(infoOffline.ok).toBe(true)
+    expect(
+      (infoOffline.data as { velaDaemonConnected?: boolean })
+        .velaDaemonConnected,
+    ).toBe(false)
+    wsClient.ws.close()
   })
 })

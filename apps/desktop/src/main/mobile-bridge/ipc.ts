@@ -20,10 +20,12 @@ import {
 import {
   createMobileBridgeController,
   type MobileBridgeController,
+  resolveMobileBridgePort,
 } from './controller.ts'
 
 export type MobileBridgeIpcController = {
   readonly controller: MobileBridgeController
+  notifyWindowShown(): void
   dispose(): Promise<void>
 }
 
@@ -90,6 +92,7 @@ export function setupMobileBridgeIpc(options: {
   workspaceResolver: BridgeWorkspaceResolver
   userDataDir?: string
   autoStartAllowed?: boolean
+  isVelaDaemonConnected?: () => boolean
 }): MobileBridgeIpcController {
   const autoStartAllowed =
     options.autoStartAllowed ??
@@ -100,7 +103,9 @@ export function setupMobileBridgeIpc(options: {
     workspaceResolver: options.workspaceResolver,
     bridgeVersion: app.getVersion(),
     userDataDir: options.userDataDir,
+    port: resolveMobileBridgePort(),
     autoStartAllowed,
+    isVelaDaemonConnected: options.isVelaDaemonConnected,
     onActiveChange: (active) => {
       options.herdrController.setExternalActive(active)
     },
@@ -137,6 +142,10 @@ export function setupMobileBridgeIpc(options: {
 
   return {
     controller,
+    notifyWindowShown() {
+      if (disposed) return
+      void controller.getState().then(broadcast, () => {})
+    },
     async dispose() {
       if (disposed) return
       disposed = true

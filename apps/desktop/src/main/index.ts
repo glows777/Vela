@@ -298,6 +298,7 @@ const createWindow = (hostError = false, initial?: ThemeAppearance) => {
     windowHider.cancel(window)
     hostController?.notifyWindowVisibilityChanged()
     syncHerdrVisibility()
+    mobileBridgeController?.notifyWindowShown()
   })
   window.on('hide', () => {
     hostController?.notifyWindowVisibilityChanged()
@@ -500,6 +501,7 @@ async function startDesktop() {
     herdrController,
     workspaceResolver: getWorkspaceResolver,
     userDataDir: hostController?.userDataDir,
+    isVelaDaemonConnected: () => hostController?.isDaemonConnected() ?? false,
   })
   artifactRegistry = createArtifactRegistry({
     onRevoke: (token) => {

@@ -136,6 +136,8 @@ function extractUrlPort(url: string, fallback: number): number {
       const n = Number.parseInt(parsed.port, 10)
       if (Number.isInteger(n) && n >= 1 && n <= 65_535) return n
     }
+    if (parsed.protocol === 'https:') return 443
+    if (parsed.protocol === 'http:') return 80
   } catch {
     // Keep fallback port when URL parsing fails.
   }

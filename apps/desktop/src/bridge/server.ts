@@ -47,9 +47,11 @@ import {
 import {
   bindBridgeClientSocket,
   type ConnectedBridgeClient,
+  closeBridgeServersBounded,
   NOT_FOUND_BODY,
   parseHttpPathname,
   rejectUpgradeResponse,
+  scheduleSocketTerminateFallback,
   sendJsonResponse,
   sendTextSafe,
   UNAUTHORIZED_BODY,
@@ -95,6 +97,7 @@ export type BridgeServerOptions = {
   herdrOptions?: HerdrClientOptions
   userDataDir?: string
   enableVelaDaemon?: boolean
+  isVelaDaemonConnected?: () => boolean
   velaDaemonBridge?: VelaDaemonBridge
   velaAgentDir?: string
   velaSocketPath?: string
@@ -226,10 +229,14 @@ export async function createBridgeServer(
 
   const startedAtMs = Date.now()
   const clients = new Map<number, ConnectedBridgeClient>()
+  const pendingTerminateTimers = new Set<ReturnType<typeof setTimeout>>()
   // Negative IDs (-1, -2, ...) guarantee zero collision with positive Electron WebContents.id.
   let nextClientId = 0
   let nextWatchToken = 0
   let disposed = false
+
+  const checkVelaDaemonConnected = (): boolean =>
+    options.isVelaDaemonConnected?.() ?? velaDaemon?.isConnected() ?? false
 
   const notifyClientCount = () => {
     options.onClientCountChange?.(clients.size)
@@ -261,11 +268,13 @@ export async function createBridgeServer(
   const disconnectStaleClients = (): void => {
     for (const client of [...clients.values()]) {
       if (client.authToken === config.token) continue
+      const ws = client.ws
       try {
-        client.ws.close(4001, 'Token rotated')
+        ws.close(4001, 'Token rotated')
       } catch {
         // Ignore close errors on already-closed sockets.
       }
+      scheduleSocketTerminateFallback(ws, pendingTerminateTimers)
       cleanupClient(client.id)
     }
   }
@@ -299,7 +308,7 @@ export async function createBridgeServer(
       coreVersion: snap.version,
       coreName: snap.coreName,
       connection: snap.connection,
-      velaDaemonConnected: velaDaemon?.isConnected() ?? false,
+      velaDaemonConnected: checkVelaDaemonConnected(),
       connectedClients: clients.size,
       uptimeMs: Math.max(0, Math.trunc(Date.now() - startedAtMs)),
     }
@@ -506,9 +515,9 @@ export async function createBridgeServer(
       for (const client of [...clients.values()]) {
         if (now - client.lastSeenMs > heartbeatTimeoutMs) {
           try {
-            client.ws.close(1001, 'Heartbeat timeout')
+            client.ws.terminate()
           } catch {
-            // Ignore close errors on already-broken sockets.
+            // Ignore terminate errors on already-broken sockets.
           }
           cleanupClient(client.id)
           continue
@@ -651,7 +660,7 @@ export async function createBridgeServer(
     configPath,
     runtime,
     connectedClientCount: () => clients.size,
-    isVelaDaemonConnected: () => velaDaemon?.isConnected() ?? false,
+    isVelaDaemonConnected: checkVelaDaemonConnected,
     getClientCount: () => clients.size,
     getToken: () => {
       syncConfigFromDisk()
@@ -704,6 +713,10 @@ export async function createBridgeServer(
         clearInterval(heartbeatTimer)
         heartbeatTimer = undefined
       }
+      for (const timer of pendingTerminateTimers) {
+        clearTimeout(timer)
+      }
+      pendingTerminateTimers.clear()
       unsubscribeSnapshot()
       unsubscribeTranscript()
       unsubscribeLivePreview()
@@ -715,12 +728,7 @@ export async function createBridgeServer(
         }
         cleanupClient(client.id)
       }
-      await new Promise<void>((resolveClose) => {
-        wss.close(() => {
-          httpServer.close(() => resolveClose())
-          httpServer.closeAllConnections?.()
-        })
-      })
+      await closeBridgeServersBounded(httpServer, wss)
       notifier.dispose()
       if (ownsRuntime) {
         runtime.dispose()
