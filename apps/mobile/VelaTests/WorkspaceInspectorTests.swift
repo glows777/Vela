@@ -65,11 +65,24 @@ final class WorkspaceInspectorTests: XCTestCase {
         await controller.runFileSearch(session: session)
         XCTAssertEqual(controller.searchResult?.entries.first?.path, "apps/mobile/Vela.swift")
 
-        // Terminal switch clears state cleanly.
+        // Terminal switch clears commitMessage, in-flight flags, and state cleanly.
+        controller.commitMessage = "unsent commit for t-claude"
         controller.switchTarget(to: "t-codex")
         XCTAssertNil(controller.gitStatus)
         XCTAssertNil(controller.dirListing)
+        XCTAssertEqual(controller.commitMessage, "")
+        XCTAssertFalse(controller.isLoadingStatus)
+        XCTAssertFalse(controller.isLoadingLog)
+        XCTAssertFalse(controller.isLoadingFiles)
+        XCTAssertFalse(controller.isCommitting)
+        XCTAssertFalse(controller.isPushing)
         XCTAssertEqual(controller.targetAddress, "t-codex")
+
+        // Unique TerminalNavRoute guarantees re-targeting same address after internal jumps pushes fresh route.
+        let r1 = TerminalNavRoute(address: "t-claude")
+        let r2 = TerminalNavRoute(address: "t-claude")
+        XCTAssertNotEqual(r1, r2)
+        XCTAssertEqual(r1.address, r2.address)
     }
 
     @MainActor

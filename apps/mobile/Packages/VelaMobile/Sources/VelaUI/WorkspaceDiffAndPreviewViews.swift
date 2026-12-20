@@ -311,7 +311,7 @@ struct WorkspaceFilePreviewView: View {
     let path: String
     let dirtyFile: WorkspaceChangedFile?
     let onViewDiff: (WorkspaceChangedFile) -> Void
-    let onMentionFile: (String) -> Void
+    let onMentionFile: ((String) -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var preview: WorkspaceFilePreview?
@@ -405,13 +405,15 @@ struct WorkspaceFilePreviewView: View {
                     .accessibilityIdentifier("filePreviewViewDiffButton")
                 }
 
-                Button {
-                    onMentionFile(path)
-                } label: {
-                    Label("@ Mention", systemImage: "at")
-                        .font(.caption.weight(.semibold))
+                if let onMentionFile {
+                    Button {
+                        onMentionFile(path)
+                    } label: {
+                        Label("@ Mention", systemImage: "at")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .accessibilityIdentifier("filePreviewMentionButton")
                 }
-                .accessibilityIdentifier("filePreviewMentionButton")
             }
         }
         .accessibilityIdentifier("workspaceFilePreviewView")

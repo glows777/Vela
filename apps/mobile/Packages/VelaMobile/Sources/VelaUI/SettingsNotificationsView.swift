@@ -117,8 +117,14 @@ struct SettingsNotificationsView: View {
                     isOn: Binding(
                         get: { herdrSettings.bypassPermissionsByDefault },
                         set: { value in
+                            let previous = herdrSettings
                             herdrSettings.bypassPermissionsByDefault = value
-                            Task { await updateHerdrSettings(HerdrSettingsPatch(bypassPermissionsByDefault: value)) }
+                            Task {
+                                await updateHerdrSettings(
+                                    HerdrSettingsPatch(bypassPermissionsByDefault: value),
+                                    rollbackTo: previous
+                                )
+                            }
                         }
                     )
                 )
@@ -129,8 +135,14 @@ struct SettingsNotificationsView: View {
                     isOn: Binding(
                         get: { herdrSettings.notifyOnTurnComplete },
                         set: { value in
+                            let previous = herdrSettings
                             herdrSettings.notifyOnTurnComplete = value
-                            Task { await updateHerdrSettings(HerdrSettingsPatch(notifyOnTurnComplete: value)) }
+                            Task {
+                                await updateHerdrSettings(
+                                    HerdrSettingsPatch(notifyOnTurnComplete: value),
+                                    rollbackTo: previous
+                                )
+                            }
                         }
                     )
                 )
@@ -162,9 +174,15 @@ struct SettingsNotificationsView: View {
                             }
                             Spacer()
                             Button("Unmute") {
+                                let previous = herdrSettings
                                 let updated = herdrSettings.mutedTerminals.filter { $0 != address }
                                 herdrSettings.mutedTerminals = updated
-                                Task { await updateHerdrSettings(HerdrSettingsPatch(mutedTerminals: updated)) }
+                                Task {
+                                    await updateHerdrSettings(
+                                        HerdrSettingsPatch(mutedTerminals: updated),
+                                        rollbackTo: previous
+                                    )
+                                }
                             }
                             .font(.caption.weight(.semibold))
                             .buttonStyle(.bordered)
@@ -187,9 +205,15 @@ struct SettingsNotificationsView: View {
                                 .font(.subheadline.weight(.medium))
                             Spacer()
                             Button("Unmute") {
+                                let previous = herdrSettings
                                 let updated = herdrSettings.mutedSpaces.filter { $0 != spaceKey }
                                 herdrSettings.mutedSpaces = updated
-                                Task { await updateHerdrSettings(HerdrSettingsPatch(mutedSpaces: updated)) }
+                                Task {
+                                    await updateHerdrSettings(
+                                        HerdrSettingsPatch(mutedSpaces: updated),
+                                        rollbackTo: previous
+                                    )
+                                }
                             }
                             .font(.caption.weight(.semibold))
                             .buttonStyle(.bordered)
@@ -300,11 +324,12 @@ struct SettingsNotificationsView: View {
         }
     }
 
-    private func updateHerdrSettings(_ patch: HerdrSettingsPatch) async {
+    private func updateHerdrSettings(_ patch: HerdrSettingsPatch, rollbackTo previous: HerdrSettings) async {
         do {
             herdrSettings = try await session.saveHerdrSettings(patch)
             herdrError = nil
         } catch {
+            herdrSettings = previous
             herdrError = error.localizedDescription
         }
     }

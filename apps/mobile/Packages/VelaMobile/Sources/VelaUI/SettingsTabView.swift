@@ -87,6 +87,7 @@ public struct SettingsTabView: View {
                             Text("\(size.title) (\(size.badgeLabel))").tag(size)
                         }
                     }
+                    .tint(VelaMonoColors.adaptiveInkSecondary)
 
                     Button {
                         onReplayPaperPress()

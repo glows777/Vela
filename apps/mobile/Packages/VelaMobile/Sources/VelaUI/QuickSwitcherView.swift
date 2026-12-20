@@ -58,7 +58,7 @@ public struct QuickSwitcherView: View {
                         Section("Live (\(matchingLive.count))") {
                             ForEach(matchingLive) { terminal in
                                 Button {
-                                    path.append(terminal.address)
+                                    path.append(TerminalNavRoute(address: terminal.address))
                                 } label: {
                                     quickRow(terminal, isFinished: false, colors: colors)
                                 }
@@ -79,7 +79,7 @@ public struct QuickSwitcherView: View {
                         Section("Finished (\(matchingFinished.count))") {
                             ForEach(matchingFinished) { terminal in
                                 Button {
-                                    path.append(terminal.address)
+                                    path.append(TerminalNavRoute(address: terminal.address))
                                 } label: {
                                     quickRow(terminal, isFinished: true, colors: colors)
                                 }
@@ -126,10 +126,10 @@ public struct QuickSwitcherView: View {
                     .accessibilityLabel("New agent")
                 }
             }
-            .navigationDestination(for: String.self) { address in
+            .navigationDestination(for: TerminalNavRoute.self) { route in
                 AgentDetailShellView(
                     session: session,
-                    address: address,
+                    address: route.address,
                     onNewAgentHere: { onTapNewAgent($0) }
                 )
             }

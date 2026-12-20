@@ -50,7 +50,7 @@ public struct VelaRootView: View {
     }
 
     public var body: some View {
-        let colors = VelaMonoColors.palette(for: colorScheme)
+        let effectiveScheme = session.appearance.colorScheme ?? colorScheme
 
         TabView(selection: $selectedTab) {
             Tab("Inbox", systemImage: "tray", value: RootTab.inbox) {
@@ -90,7 +90,8 @@ public struct VelaRootView: View {
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
-        .tint(colors.ink)
+        .tint(VelaMonoColors.adaptiveInk)
+        .environment(\.colorScheme, effectiveScheme)
         .sheet(
             isPresented: $showingPairingSheet,
             onDismiss: {
@@ -189,28 +190,29 @@ public struct VelaRootView: View {
     }
 
     private func openTerminal(_ address: String, replacingStack: Bool = false) {
+        let route = TerminalNavRoute(address: address)
         if replacingStack {
             switch selectedTab {
             case .inbox:
-                inboxPath = NavigationPath([address])
+                inboxPath = NavigationPath([route])
             case .agents:
-                agentsPath = NavigationPath([address])
+                agentsPath = NavigationPath([route])
             case .search, .settings:
                 selectedTab = .inbox
-                inboxPath = NavigationPath([address])
+                inboxPath = NavigationPath([route])
             }
             return
         }
         switch selectedTab {
         case .inbox:
-            inboxPath.append(address)
+            inboxPath.append(route)
         case .agents:
-            agentsPath.append(address)
+            agentsPath.append(route)
         case .search:
-            searchPath.append(address)
+            searchPath.append(route)
         case .settings:
             selectedTab = .inbox
-            inboxPath.append(address)
+            inboxPath.append(route)
         }
     }
 }

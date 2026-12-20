@@ -9,7 +9,7 @@ public struct WorkspaceInspectorSheetView: View {
     @Bindable private var session: BridgeSessionModel
     private let terminal: HerdrTerminal
     private let onDirtyCountChanged: (Int) -> Void
-    private let onMentionFile: (String) -> Void
+    private let onMentionFile: ((String) -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
@@ -24,7 +24,7 @@ public struct WorkspaceInspectorSheetView: View {
         session: BridgeSessionModel,
         terminal: HerdrTerminal,
         onDirtyCountChanged: @escaping (Int) -> Void,
-        onMentionFile: @escaping (String) -> Void
+        onMentionFile: ((String) -> Void)?
     ) {
         self.session = session
         self.terminal = terminal
@@ -156,9 +156,9 @@ public struct WorkspaceInspectorSheetView: View {
                         )
                     )
                 },
-                onMentionFile: { relPath in
+                onMentionFile: onMentionFile != nil ? { relPath in
                     triggerMention(relPath)
-                }
+                } : nil
             )
         case .commitDetail(let summary):
             WorkspaceCommitDetailView(
@@ -184,9 +184,9 @@ public struct WorkspaceInspectorSheetView: View {
                 loadPatch: {
                     try await session.workspaceCommitDiff(target: controller.target, sha: sha, path: filePath)
                 },
-                onMentionFile: { relPath in
+                onMentionFile: onMentionFile != nil ? { relPath in
                     triggerMention(relPath)
-                }
+                } : nil
             )
         case .filePreview(let filePath):
             let dirtyFile = controller.gitStatus?.files.first(where: { $0.path == filePath && !$0.staged })
@@ -206,9 +206,9 @@ public struct WorkspaceInspectorSheetView: View {
                         )
                     )
                 },
-                onMentionFile: { relPath in
+                onMentionFile: onMentionFile != nil ? { relPath in
                     triggerMention(relPath)
-                }
+                } : nil
             )
         }
     }
@@ -229,7 +229,7 @@ public struct WorkspaceInspectorSheetView: View {
                 )
             }
 
-            if let error = controller.statusError {
+            if controller.gitStatus != nil, let error = controller.statusError {
                 inlineBanner(error, isError: true, colors: colors)
             } else if let feedback = controller.commitFeedback {
                 inlineBanner(feedback, isError: false, colors: colors)
@@ -238,6 +238,20 @@ public struct WorkspaceInspectorSheetView: View {
             if controller.isLoadingStatus && controller.gitStatus == nil {
                 ProgressView("Inspecting Git status…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if controller.gitStatus == nil {
+                ContentUnavailableView {
+                    Label("Unable to Load Status", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(controller.statusError ?? "Could not inspect Git status for this workspace.")
+                } actions: {
+                    Button("Retry") {
+                        Task { await controller.loadGitStatus(session: session) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(colors.prominentFill)
+                    .foregroundStyle(colors.onProminent)
+                    .accessibilityIdentifier("inspectorRetryStatusButton")
+                }
             } else if let status = controller.gitStatus, !status.isRepo {
                 ContentUnavailableView(
                     "Not a Git Repository",
@@ -749,6 +763,7 @@ public struct WorkspaceInspectorSheetView: View {
     }
 
     private func triggerMention(_ relPath: String) {
+        guard let onMentionFile else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         onMentionFile(relPath)
         dismiss()

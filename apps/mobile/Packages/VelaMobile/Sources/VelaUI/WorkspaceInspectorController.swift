@@ -81,18 +81,24 @@ public final class WorkspaceInspectorController {
         generation &+= 1
         targetAddress = newAddress
         gitStatus = nil
+        isLoadingStatus = false
         statusError = nil
         mutatingAction = nil
+        commitMessage = ""
+        isCommitting = false
         commitFeedback = nil
         commitError = nil
         commitLog = nil
+        isLoadingLog = false
         logError = nil
+        isPushing = false
         pushFeedback = nil
         pushError = nil
         currentDir = ""
         dirListing = nil
         fileSearchQuery = ""
         searchResult = nil
+        isLoadingFiles = false
         filesError = nil
     }
 

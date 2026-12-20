@@ -2,6 +2,18 @@
 import SwiftUI
 import VelaProtocol
 
+/// Unique navigation route so re-targeting an address after internal `<hc>` or pane switches
+/// always pushes a fresh `AgentDetailShellView` destination instead of comparing equal strings.
+public struct TerminalNavRoute: Hashable, Sendable {
+    public let id: UUID
+    public let address: String
+
+    public init(address: String, id: UUID = UUID()) {
+        self.id = id
+        self.address = address
+    }
+}
+
 public enum AgentStageMode: String, CaseIterable, Sendable, Identifiable {
     case chat
     case terminal
@@ -228,16 +240,17 @@ public struct AgentDetailShellView: View {
         }
         .sheet(isPresented: $showWorkspaceInspector) {
             if let terminal {
+                let canMentionInChat = terminal.isLive && !isTerminalOnly
                 WorkspaceInspectorSheetView(
                     session: session,
                     terminal: terminal,
                     onDirtyCountChanged: { count in
                         workspaceDirtyCount = count
                     },
-                    onMentionFile: { relPath in
+                    onMentionFile: canMentionInChat ? { relPath in
                         stageMode = .chat
                         pendingDraftInsertion = WorkspaceInspectorHelpers.formatFileMention(relPath)
-                    }
+                    } : nil
                 )
             }
         }
