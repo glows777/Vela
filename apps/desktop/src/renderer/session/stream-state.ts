@@ -457,6 +457,7 @@ export function applyStreamEvent(params: {
           ...(elapsed !== undefined ? { durationMs: elapsed } : {}),
           ...(nextOutput !== undefined ? { output: nextOutput } : {}),
           ...(event.resultBlocks ? { resultBlocks: event.resultBlocks } : {}),
+          ...(event.mcpApp ? { mcpApp: event.mcpApp } : {}),
         }
       }
       let nextStreams = streams

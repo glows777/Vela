@@ -2,7 +2,16 @@
 
 import type { EngineChoice } from './engine.ts'
 import type { OutputImage, ToolOutputBlock } from './images.ts'
+import type { McpAppToolResult } from './mcp-apps.ts'
 import type { ComposerAttachment } from './owner-bridge.ts'
+
+export type MessageToolMcpApp = {
+  server: string
+  tool: string
+  resourceUri: string
+  prefersBorder?: boolean
+  toolResult?: McpAppToolResult
+}
 
 export type MessageToolCall = {
   id: string
@@ -10,6 +19,7 @@ export type MessageToolCall = {
   input?: unknown
   output?: string
   resultBlocks?: ToolOutputBlock[]
+  mcpApp?: MessageToolMcpApp
   isError?: boolean
   durationMs?: number
   status: 'pending' | 'running' | 'done' | 'error'

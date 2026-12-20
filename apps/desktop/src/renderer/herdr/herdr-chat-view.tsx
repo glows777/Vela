@@ -24,14 +24,12 @@ import { errorMessage } from '../errors.ts'
 import { SessionFindBar } from '../session/session-find.tsx'
 import { cn } from '../ui/cn.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
-import { vela } from '../vela.ts'
 import { HerdrApprovalCard } from './herdr-approval.tsx'
 import { HerdrBindBanner } from './herdr-bind-banner.tsx'
 import { HerdrChatDrawer } from './herdr-chat-drawer.tsx'
 import {
-  joinHerdrMessageLines,
   prepareHerdrSendAttachments,
-  uploadHerdrAttachments,
+  sendHerdrPayloadWithContext,
   useHerdrFindInSession,
   useHerdrTerminalActions,
 } from './herdr-chat-hooks.ts'
@@ -349,19 +347,18 @@ export function HerdrChatView({
       setPendingSendCount((count) => count + 1)
 
       try {
-        const uploadedPaths = await uploadHerdrAttachments(
-          terminal.address,
-          attachments ?? [],
+        const sent = await sendHerdrPayloadWithContext({
+          address: terminal.address,
+          cwd: terminal.cwd,
+          body,
+          attachments,
           optimisticAttachments,
-        )
-
-        const payload = joinHerdrMessageLines(body, uploadedPaths)
-        if (!payload) {
+          isTuiCommand,
+        })
+        if (!sent) {
           if (optId && isCurrent()) optimistic.rollback(optId)
           return false
         }
-
-        await vela.herdr.send(terminal.address, payload)
         if (isTuiCommand && isCurrent()) openInteractiveTerminal()
         return true
       } catch (cause) {
@@ -378,6 +375,7 @@ export function HerdrChatView({
     },
     [
       terminal.address,
+      terminal.cwd,
       optimistic.enqueue,
       optimistic.rollback,
       sideChat.ask,
@@ -511,6 +509,8 @@ export function HerdrChatView({
   const sessionArtifacts = useHerdrSessionArtifacts({
     address: terminal.address,
     cwd,
+    title,
+    running: isWorking,
     messages: boundTranscript?.messages ?? [],
     isLive,
     isGuiChat,

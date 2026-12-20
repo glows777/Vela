@@ -607,7 +607,7 @@ export async function dispatchMcpAppsRequest(
           kind: 'approval_required',
           server,
           tool,
-          reason: `Tool "${server}/${tool}" may modify state (readOnlyHint is not true) and requires explicit user confirmation.`,
+          reason: `Allow "${server}/${tool}" to run? This action may make changes.`,
         }
         return pending
       }

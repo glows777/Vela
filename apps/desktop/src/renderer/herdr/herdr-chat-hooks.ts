@@ -7,6 +7,7 @@ import { type RefObject, useCallback, useEffect, useState } from 'react'
 import { attachmentMimeType } from '../../shared/attachment-mime.ts'
 import type { ComposerAttachment } from '../../shared/bridge.ts'
 import { HERDR_MAX_PUT_BYTES } from '../../shared/herdr.ts'
+import { prependHerdrOpenArtifactContext } from '../artifacts/herdr-artifacts-hook.ts'
 import { errorMessage } from '../errors.ts'
 import { FIND_IN_SESSION_EVENT } from '../frame/use-app-shortcuts.ts'
 import { vela } from '../vela.ts'
@@ -37,7 +38,7 @@ function resolveOptimisticPreview(
   return `data:${normalized};base64,${dataBase64}`
 }
 
-export function joinHerdrMessageLines(
+function joinHerdrMessageLines(
   body: string,
   extras: readonly string[],
 ): string {
@@ -81,7 +82,7 @@ export function prepareHerdrSendAttachments(
   return { ok: true, items }
 }
 
-export async function uploadHerdrAttachments(
+async function uploadHerdrAttachments(
   address: string,
   rawAttachments: readonly ComposerAttachment[],
   optimisticAttachments: readonly HerdrMessageAttachment[],
@@ -101,6 +102,33 @@ export async function uploadHerdrAttachments(
     uploadedPaths.push(uploaded.path)
   }
   return uploadedPaths
+}
+
+/** Uploads attachments, prepends active Open Artifact selection context, and sends to Herdr. */
+export async function sendHerdrPayloadWithContext(options: {
+  address: string
+  cwd: string | undefined
+  body: string
+  attachments: readonly ComposerAttachment[] | undefined
+  optimisticAttachments: readonly HerdrMessageAttachment[]
+  isTuiCommand: boolean
+}): Promise<boolean> {
+  const uploadedPaths = await uploadHerdrAttachments(
+    options.address,
+    options.attachments ?? [],
+    options.optimisticAttachments,
+  )
+  const payload = joinHerdrMessageLines(options.body, uploadedPaths)
+  if (!payload) return false
+  const wire = options.isTuiCommand
+    ? payload
+    : await prependHerdrOpenArtifactContext(
+        options.address,
+        options.cwd,
+        payload,
+      )
+  await vela.herdr.send(options.address, wire)
+  return true
 }
 
 /** Listens for `⌘F` / `Ctrl+F` find events on the active Herdr chat `<main>` container. */

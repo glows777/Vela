@@ -5,18 +5,49 @@
 
 import { type ReactNode, useCallback, useContext, useMemo } from 'react'
 import type { Message, Project, Session } from '../../shared/bridge.ts'
+import { formatVelaOpenArtifactsSession } from '../../shared/open-artifacts.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import {
   composerDraft,
   requestSessionFocus,
 } from '../components/composer-drafts.ts'
+import { isSessionRunning } from '../format.ts'
 import { InspectorNavigation } from '../session/inspector-navigation.ts'
 import { sendInSession } from '../store.ts'
 import {
   type ArtifactFeedbackOutcome,
   SessionArtifactsContext,
 } from './artifact-context.tsx'
+import { prependActiveOpenArtifactContext } from './open-artifacts-store.ts'
 import { useSessionArtifacts } from './use-session-artifacts.ts'
+
+function resolveProjectWorkspaceCwd(
+  session: Session,
+  project?: Project,
+): string | undefined {
+  return (
+    session.workspaceCwd ??
+    session.location?.cwd ??
+    (project?.channel === 'local' ? project.cwd : undefined)
+  )
+}
+
+/** Prepends active Open Artifact selection context to a Vela Project user turn message when open. */
+export function prependProjectOpenArtifactContext(
+  session: Session,
+  project: Project | undefined,
+  text: string,
+): Promise<string> {
+  const workspace = resolveProjectWorkspaceCwd(session, project)
+  return prependActiveOpenArtifactContext(
+    `session:${session.sessionId}`,
+    text,
+    {
+      session: formatVelaOpenArtifactsSession(session.sessionId),
+      ...(workspace ? { workspace } : {}),
+    },
+  )
+}
 
 export function ProjectSessionArtifactsProvider({
   session,
@@ -48,10 +79,7 @@ export function ProjectSessionArtifactsProvider({
         : undefined,
     [isLocalWorkspace, session.sessionId],
   )
-  const workspaceCwd =
-    session.workspaceCwd ??
-    session.location?.cwd ??
-    (project?.channel === 'local' ? project.cwd : undefined)
+  const workspaceCwd = resolveProjectWorkspaceCwd(session, project)
 
   const handleOpenPanel = useCallback(() => {
     navigation?.openArtifacts(session.sessionId)
@@ -89,6 +117,10 @@ export function ProjectSessionArtifactsProvider({
     messages,
     workspaceTarget,
     workspaceCwd,
+    sessionId: session.sessionId,
+    openArtifactsSessionKey: formatVelaOpenArtifactsSession(session.sessionId),
+    openArtifactsTitle: session.task || project?.name || 'Session',
+    openArtifactsRunning: isSessionRunning(session),
     panelOpen: navigation?.tab === 'Artifacts',
     onOpenPanel: handleOpenPanel,
     onClosePanel: handleClosePanel,

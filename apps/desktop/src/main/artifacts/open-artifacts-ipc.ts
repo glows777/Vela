@@ -34,6 +34,7 @@ import {
   type DesktopWakeHandlerDeps,
   dispatchOpenArtifactsRequest,
 } from './open-artifacts-security.ts'
+import { isArtifactPopoutWindow } from './popout-model.ts'
 
 export type OpenArtifactsIpcController = {
   readonly client: OpenArtifactsClient
@@ -63,8 +64,12 @@ function isMainFrameSender(
 ): boolean {
   const win = BrowserWindow.fromWebContents(sender)
   return (
-    Boolean(win && !win.isDestroyed() && !isNotificationHudWindow(win)) &&
-    senderFrame === sender.mainFrame
+    Boolean(
+      win &&
+        !win.isDestroyed() &&
+        !isNotificationHudWindow(win) &&
+        !isArtifactPopoutWindow(win),
+    ) && senderFrame === sender.mainFrame
   )
 }
 

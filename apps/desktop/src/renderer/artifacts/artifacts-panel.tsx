@@ -9,12 +9,7 @@
 
 import { Maximize2, MessageSquarePlus, Minimize2, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import {
-  ARTIFACT_BRIDGE_SOURCE,
-  type ArtifactBridgeEvent,
-  type ArtifactHostCommand,
-  type ArtifactSessionHandle,
-} from '../../shared/artifacts.ts'
+import type { ArtifactSessionHandle } from '../../shared/artifacts.ts'
 import { ReplyText } from '../components/streaming-markdown.tsx'
 import { errorMessage } from '../errors.ts'
 import {
@@ -28,6 +23,7 @@ import {
   type ArtifactFeedbackOutcome,
   SessionArtifactsContext,
 } from './artifact-context.tsx'
+import { useArtifactIframeBridge } from './artifact-iframe-bridge.ts'
 import {
   ArtifactCodeView,
   ArtifactCommentNote,
@@ -38,13 +34,16 @@ import {
 import {
   type ArtifactPickedElement,
   type ArtifactRuntimeError,
+  artifactFeedbackPath,
   artifactHasSourceCode,
   buildArtifactRegisterInput,
   formatArtifactCommentMessage,
   formatArtifactFixMessage,
   type SessionArtifactItem,
 } from './artifact-types.ts'
+import { McpAppStage } from './mcp-app-stage.tsx'
 import { MermaidFigure } from './mermaid-figure.tsx'
+import { OpenArtifactStage } from './open-artifact-stage.tsx'
 import { useLiveVelaThemeSnapshot } from './theme-sync.ts'
 
 export type ArtifactsPanelProps = {
@@ -65,7 +64,19 @@ export type ArtifactsPanelProps = {
 }
 
 function isSandboxFramedKind(kind: SessionArtifactItem['kind']): boolean {
-  return kind === 'html' || kind === 'svg' || kind === 'image' || kind === 'pdf'
+  return (
+    kind === 'html' ||
+    kind === 'jsx' ||
+    kind === 'svg' ||
+    kind === 'image' ||
+    kind === 'pdf'
+  )
+}
+
+function isBridgeInteractiveKind(
+  kind: SessionArtifactItem['kind'] | undefined,
+): boolean {
+  return kind === 'html' || kind === 'jsx'
 }
 
 export function ArtifactsPanel({
@@ -89,15 +100,14 @@ export function ArtifactsPanel({
     [artifacts, activeArtifactId],
   )
 
-  const [mode, setMode] = useState<'preview' | 'code'>(() =>
-    active?.kind === 'jsx' ? 'code' : 'preview',
-  )
+  const [mode, setMode] = useState<'preview' | 'code'>('preview')
   const [commentMode, setCommentMode] = useState(false)
   const [picked, setPicked] = useState<ArtifactPickedElement | null>(null)
   const [runtimeError, setRuntimeError] = useState<ArtifactRuntimeError | null>(
     null,
   )
   const [reloadNonce, setReloadNonce] = useState(0)
+  const [oaViewUrl, setOaViewUrl] = useState<string | null>(null)
   const [registered, setRegistered] = useState<{
     id: string
     handle: ArtifactSessionHandle
@@ -132,13 +142,16 @@ export function ArtifactsPanel({
   // Reset per-artifact transient UI state on selection change.
   if (prevActiveIdRef.current !== (active?.id ?? null)) {
     prevActiveIdRef.current = active?.id ?? null
-    setMode(active?.kind === 'jsx' ? 'code' : 'preview')
+    setMode('preview')
     setCommentMode(false)
     setPicked(null)
     setRuntimeError(null)
     setLoadError(null)
     setWorkspaceText(null)
     setReloadNonce(0)
+    setOaViewUrl(
+      active?.source.kind === 'open-artifacts' ? active.source.viewUrl : null,
+    )
   }
 
   useEffect(() => {
@@ -172,7 +185,10 @@ export function ArtifactsPanel({
       const { messageId, blockIndex, language, content } = active.source
       return `${scope}\0${active.id}\0inline\0${active.title}\0${messageId}\0${blockIndex}\0${language}\0${content}`
     }
-    return `${scope}\0${active.id}\0ws\0${active.title}\0${inspectorTargetKey(active.source.target)}\0${active.source.path}\0${active.source.mime ?? ''}`
+    if (active.source.kind === 'workspace') {
+      return `${scope}\0${active.id}\0ws\0${active.title}\0${inspectorTargetKey(active.source.target)}\0${active.source.path}\0${active.source.mime ?? ''}`
+    }
+    return null
   }, [scope, active])
 
   // Register active artifact with the main-process sandbox protocol when applicable.
@@ -271,86 +287,16 @@ export function ArtifactsPanel({
     }
   }, [workspaceTextKey, mode, reloadNonce, workspaceTextFresh])
 
-  const postToIframe = useCallback((command: ArtifactHostCommand) => {
-    const win = iframeRef.current?.contentWindow
-    const current = handleRef.current
-    if (!win || !current) return
-    try {
-      win.postMessage(command, current.origin)
-    } catch {
-      // Ignore postMessage failure if the frame is navigating or unloaded.
-    }
-  }, [])
-
-  // Push live theme updates into HTML iframes whenever Light/Dark/Preset changes.
-  useEffect(() => {
-    if (!handle || active?.kind !== 'html' || mode !== 'preview') return
-    postToIframe({
-      source: ARTIFACT_BRIDGE_SOURCE,
-      type: 'theme',
-      appearance: theme.appearance,
-      tokens: theme.tokens,
-    })
-  }, [handle, active?.kind, mode, theme, postToIframe])
-
-  // Push pick-element comment mode toggle into HTML iframes.
-  useEffect(() => {
-    if (!handle || active?.kind !== 'html' || mode !== 'preview') return
-    postToIframe({
-      source: ARTIFACT_BRIDGE_SOURCE,
-      type: 'pick-mode',
-      enabled: commentMode,
-    })
-  }, [handle, active?.kind, mode, commentMode, postToIframe])
-
-  // Listen for runtime error & element pick messages strictly matching the active iframe & token.
-  useEffect(() => {
-    const onMessage = (event: MessageEvent) => {
-      const current = handleRef.current
-      if (!current) return
-      if (event.source !== iframeRef.current?.contentWindow) return
-      if (event.origin !== current.origin) return
-      const data = event.data as Partial<ArtifactBridgeEvent> | null
-      if (
-        !data ||
-        typeof data !== 'object' ||
-        data.source !== ARTIFACT_BRIDGE_SOURCE ||
-        data.token !== current.token
-      ) {
-        return
-      }
-      if (data.type === 'error' && typeof data.message === 'string') {
-        setRuntimeError({
-          id: `${Date.now()}:${Math.random().toString(36).slice(2, 7)}`,
-          message: data.message,
-          filename:
-            typeof data.filename === 'string' ? data.filename : undefined,
-          lineno: typeof data.lineno === 'number' ? data.lineno : undefined,
-          colno: typeof data.colno === 'number' ? data.colno : undefined,
-          stack: typeof data.stack === 'string' ? data.stack : undefined,
-        })
-      } else if (
-        data.type === 'pick' &&
-        typeof data.selector === 'string' &&
-        data.rect &&
-        typeof data.rect.x === 'number'
-      ) {
-        setPicked({
-          selector: data.selector,
-          textExcerpt:
-            typeof data.textExcerpt === 'string' ? data.textExcerpt : '',
-          rect: {
-            x: data.rect.x,
-            y: data.rect.y,
-            width: data.rect.width,
-            height: data.rect.height,
-          },
-        })
-      }
-    }
-    window.addEventListener('message', onMessage)
-    return () => window.removeEventListener('message', onMessage)
-  }, [])
+  const { handleIframeLoad } = useArtifactIframeBridge({
+    iframeRef,
+    handle,
+    interactive: isBridgeInteractiveKind(active?.kind),
+    previewVisible: mode === 'preview',
+    commentMode,
+    theme,
+    onRuntimeError: setRuntimeError,
+    onPickElement: setPicked,
+  })
 
   const showTransientNotice = useCallback((message: string) => {
     setActionNotice(message)
@@ -358,26 +304,10 @@ export function ArtifactsPanel({
     noticeTimerRef.current = setTimeout(() => setActionNotice(null), 2400)
   }, [])
 
-  const handleIframeLoad = useCallback(() => {
-    if (active?.kind !== 'html') return
-    postToIframe({
-      source: ARTIFACT_BRIDGE_SOURCE,
-      type: 'theme',
-      appearance: theme.appearance,
-      tokens: theme.tokens,
-    })
-    if (commentMode) {
-      postToIframe({
-        source: ARTIFACT_BRIDGE_SOURCE,
-        type: 'pick-mode',
-        enabled: true,
-      })
-    }
-  }, [active?.kind, commentMode, postToIframe, theme])
-
   const resolveSourceText = useCallback(async (): Promise<string> => {
     if (!active) return ''
     if (active.source.kind === 'inline') return active.source.content
+    if (active.source.kind !== 'workspace') return ''
     if (workspaceTextFresh && workspaceSource !== null) return workspaceSource
     const preview = await vela.workspaceInspector.readFile(
       active.source.target,
@@ -441,12 +371,20 @@ export function ArtifactsPanel({
   }, [active?.title, showTransientNotice])
 
   const handleOpenInBrowser = useCallback(() => {
+    if (active?.source.kind === 'open-artifacts') {
+      const targetUrl = oaViewUrl ?? active.source.viewUrl
+      if (!targetUrl) return
+      void vela.openMessageLink(targetUrl).catch((cause) => {
+        showTransientNotice(errorMessage(cause))
+      })
+      return
+    }
     const current = handleRef.current
     if (!current || !vela?.artifacts?.openInBrowser) return
     void vela.artifacts.openInBrowser(current.token).catch((cause) => {
       showTransientNotice(errorMessage(cause))
     })
-  }, [showTransientNotice])
+  }, [active, oaViewUrl, showTransientNotice])
 
   const handleReload = useCallback(() => {
     setRuntimeError(null)
@@ -460,10 +398,7 @@ export function ArtifactsPanel({
       if (!active || !picked || !onSendFeedback) return
       const payload = formatArtifactCommentMessage({
         artifactTitle: active.title,
-        artifactPath:
-          active.source.kind === 'workspace'
-            ? active.source.path
-            : active.source.displayPath,
+        artifactPath: artifactFeedbackPath(active),
         selector: picked.selector,
         textExcerpt: picked.textExcerpt,
         comment,
@@ -491,10 +426,7 @@ export function ArtifactsPanel({
         : undefined
     const payload = formatArtifactFixMessage({
       artifactTitle: active.title,
-      artifactPath:
-        active.source.kind === 'workspace'
-          ? active.source.path
-          : active.source.displayPath,
+      artifactPath: artifactFeedbackPath(active),
       message: runtimeError.message,
       location,
       stack: runtimeError.stack,
@@ -555,9 +487,13 @@ export function ArtifactsPanel({
 
   const hasSource = artifactHasSourceCode(active.kind)
   const canComment =
-    active.kind === 'html' &&
+    isBridgeInteractiveKind(active.kind) &&
     mode === 'preview' &&
     Boolean(handle && onSendFeedback)
+  const canOpenBrowser =
+    active.source.kind === 'open-artifacts'
+      ? Boolean(oaViewUrl ?? active.source.viewUrl)
+      : Boolean(handle && active.kind !== 'jsx')
   const iframeSrc = handle
     ? reloadNonce > 0
       ? `${handle.url}?r=${reloadNonce}`
@@ -642,10 +578,12 @@ export function ArtifactsPanel({
 
           <ArtifactOverflowMenu
             canPopout={Boolean(handle)}
-            canToggleNetwork={Boolean(handle && active.kind === 'html')}
+            canToggleNetwork={Boolean(
+              handle && isBridgeInteractiveKind(active.kind),
+            )}
             allowNetwork={handle?.allowNetwork === true}
             canCopySource={hasSource}
-            canOpenBrowser={Boolean(handle)}
+            canOpenBrowser={canOpenBrowser}
             copied={copiedSource}
             onPopout={handlePopout}
             onToggleNetwork={handleToggleNetwork}
@@ -717,15 +655,35 @@ export function ArtifactsPanel({
               </div>
             </div>
           </SessionArtifactsContext.Provider>
-        ) : active.kind === 'jsx' ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center">
-            <p className="m-0 text-[13px] font-medium text-ink">
-              Component source preview
-            </p>
-            <p className="m-0 max-w-[320px] text-[12px] text-muted">
-              Switch to Code to inspect and copy this component.
-            </p>
-          </div>
+        ) : active.source.kind === 'open-artifacts' ? (
+          <OpenArtifactStage
+            scope={scope}
+            url={active.source.url}
+            title={active.title}
+            fallbackViewUrl={active.source.viewUrl}
+            reloadNonce={reloadNonce}
+            theme={theme}
+            onViewUrlChange={setOaViewUrl}
+            onSendFeedback={onSendFeedback}
+            onNotice={showTransientNotice}
+            onClose={onClose}
+          />
+        ) : active.source.kind === 'mcp-app' ? (
+          <McpAppStage
+            scope={scope}
+            server={active.source.server}
+            tool={active.source.tool}
+            resourceUri={active.source.resourceUri}
+            title={active.title}
+            cwd={active.source.cwd}
+            sessionId={active.source.sessionId}
+            toolArguments={active.source.toolArguments}
+            toolResult={active.source.toolResult}
+            reloadNonce={reloadNonce}
+            theme={theme}
+            onSendFeedback={onSendFeedback}
+            onNotice={showTransientNotice}
+          />
         ) : (active.kind === 'svg' || active.kind === 'image') && iframeSrc ? (
           <div
             className="flex flex-1 min-h-0 items-center justify-center overflow-auto bg-canvas p-6"

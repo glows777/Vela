@@ -3,8 +3,12 @@
  * and chat feedback delivery for both Herdr terminals and Vela Project sessions.
  */
 
-import { useCallback, useEffect, useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import type { Message } from '../../shared/bridge.ts'
+import type {
+  OpenArtifactsArtifactCard,
+  OpenArtifactsViewResult,
+} from '../../shared/open-artifacts.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import { vela } from '../vela.ts'
 import type {
@@ -20,12 +24,20 @@ import {
   useSelectedArtifactForScope,
 } from './artifact-selection-store.ts'
 import type { SessionArtifactItem } from './artifact-types.ts'
+import {
+  resolveOpenArtifactsHostId,
+  useOpenArtifactsSession,
+} from './open-artifacts-store.ts'
 
 export type UseSessionArtifactsOptions = {
   scope: string
   messages: readonly Message[]
   workspaceTarget?: WorkspaceInspectorTarget
   workspaceCwd?: string
+  sessionId?: string
+  openArtifactsSessionKey?: string
+  openArtifactsTitle?: string
+  openArtifactsRunning?: boolean
   panelOpen: boolean
   onOpenPanel: () => void
   onClosePanel: () => void
@@ -55,19 +67,60 @@ export function useSessionArtifacts({
   messages,
   workspaceTarget,
   workspaceCwd,
+  sessionId,
+  openArtifactsSessionKey,
+  openArtifactsTitle,
+  openArtifactsRunning = false,
   panelOpen,
   onOpenPanel,
   onClosePanel,
   onSendFeedback,
   ownsScopeLifecycle = true,
 }: UseSessionArtifactsOptions): SessionArtifactsState {
+  const openArtifact = useCallback(
+    (artifactId: string) => {
+      setSelectedArtifactForScope(scope, artifactId)
+      onOpenPanel()
+    },
+    [scope, onOpenPanel],
+  )
+
+  const openArtifactsRef = useRef<readonly OpenArtifactsArtifactCard[]>([])
+
+  const handleHostOpen = useCallback(
+    (request: OpenArtifactsViewResult) => {
+      const resolvedId = resolveOpenArtifactsHostId(
+        request.url,
+        openArtifactsRef.current,
+      )
+      if (resolvedId) {
+        openArtifact(resolvedId)
+      } else {
+        onOpenPanel()
+      }
+    },
+    [openArtifact, onOpenPanel],
+  )
+
+  const openArtifacts = useOpenArtifactsSession({
+    oaSessionKey: openArtifactsSessionKey,
+    workspaceCwd,
+    title: openArtifactsTitle,
+    running: openArtifactsRunning,
+    attachLifecycle: ownsScopeLifecycle,
+    onHostOpen: handleHostOpen,
+  })
+  openArtifactsRef.current = openArtifacts
+
   const artifacts = useMemo(
     () =>
       discoverSessionArtifacts(messages, {
         workspaceTarget,
         workspaceCwd,
+        sessionId,
+        openArtifacts,
       }),
-    [messages, workspaceTarget, workspaceCwd],
+    [messages, workspaceTarget, workspaceCwd, sessionId, openArtifacts],
   )
 
   const storedActiveId = useSelectedArtifactForScope(scope)
@@ -97,14 +150,6 @@ export function useSessionArtifacts({
       setSelectedArtifactForScope(scope, artifactId)
     },
     [scope],
-  )
-
-  const openArtifact = useCallback(
-    (artifactId: string) => {
-      setSelectedArtifactForScope(scope, artifactId)
-      onOpenPanel()
-    },
-    [scope, onOpenPanel],
   )
 
   const findInlineArtifact = useCallback(

@@ -13,6 +13,7 @@ import {
   dispatchMcpAppsRequest,
   type McpAppsBackend,
 } from './mcp-apps-security.ts'
+import { isArtifactPopoutWindow } from './popout-model.ts'
 import type { ArtifactRegistry } from './registry.ts'
 
 export type McpAppsIpcController = {
@@ -34,8 +35,12 @@ function isMainFrameSender(
 ): boolean {
   const win = BrowserWindow.fromWebContents(sender)
   return (
-    Boolean(win && !win.isDestroyed() && !isNotificationHudWindow(win)) &&
-    senderFrame === sender.mainFrame
+    Boolean(
+      win &&
+        !win.isDestroyed() &&
+        !isNotificationHudWindow(win) &&
+        !isArtifactPopoutWindow(win),
+    ) && senderFrame === sender.mainFrame
   )
 }
 

@@ -79,6 +79,7 @@ export type StreamEvent =
       replayed?: true
       output?: string
       resultBlocks?: import('./images.ts').ToolOutputBlock[]
+      mcpApp?: import('./bridge-messages.ts').MessageToolMcpApp
     }
   | {
       type: 'message_committed'
