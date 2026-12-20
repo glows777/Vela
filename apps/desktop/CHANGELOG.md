@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed Antigravity CLI (`agy`) multi-line and soft-wrapped user prompts (including 2-space-indented continuation lines, numbered lists, attachment paths, and trailing symbol lines) leaking as live streaming assistant prose in Herdr Layer 1 PTY preview by consuming full verified prompts fail-closed across direct-prompt and `Thought`/`Tool` anchors.
+
 ## [0.14.11] - 2026-12-19
 
 ### Added
