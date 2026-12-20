@@ -462,7 +462,7 @@ export function syncRemoteWorkingTimer(input: {
     terminal &&
       terminal.state === 'live' &&
       terminal.status?.state === 'working' &&
-      (input.bindingKind === 'vela-rpc' ||
+      ((input.bindingKind === 'vela-rpc' && !input.isLocal) ||
         (input.bindingKind === 'file' &&
           (!input.isLocal || !entry.watchingFile))),
   )

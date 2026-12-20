@@ -3,6 +3,7 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { withEnvironment } from './build-environment.mjs'
+import { buildArtifactVendorBundles } from './scripts/artifact-vendor.mjs'
 
 const require = createRequire(import.meta.url)
 const desktopDir = dirname(fileURLToPath(import.meta.url))
@@ -67,6 +68,21 @@ export const main = {
             type: 'asset',
             fileName,
             source: readFileSync(join(desktopDir, relSource)),
+          })
+        }
+      },
+    },
+    {
+      name: 'artifact-vendor-esm',
+      apply: 'build',
+      async buildStart() {
+        // Offline browser ESM bundles for vela-artifact:// JSX/TSX previews (dev + ASAR).
+        const bundles = await buildArtifactVendorBundles({ desktopDir })
+        for (const [name, bytes] of bundles) {
+          this.emitFile({
+            type: 'asset',
+            fileName: `artifact-vendor/${name}`,
+            source: bytes,
           })
         }
       },

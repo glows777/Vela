@@ -481,6 +481,7 @@ async function startDesktop() {
     artifactRegistry,
     artifactWorkspaceProxy,
     {
+      mainDir,
       getParentOrigin: () =>
         MAIN_WINDOW_VITE_DEV_SERVER_URL
           ? new URL(MAIN_WINDOW_VITE_DEV_SERVER_URL).origin

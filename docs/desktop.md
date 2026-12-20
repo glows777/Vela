@@ -107,6 +107,15 @@ Run the standalone headless Host Bridge to expose your local `herdr-core` runtim
 - **Keep running on macOS:** `bun run --cwd apps/desktop bridge:launchd --print` prints a `LaunchAgent` plist (`si.velab.vela-bridge`); pass `--install --load` to install and bootstrap it under `~/Library/LaunchAgents/` (or `--uninstall` to remove it).
 - **Optional `vela daemon` and webhooks:** on startup the bridge probes `<VELA_DIR>/vela-ipc.sock` read-only (`autoStart: false`) for local `vela` CLI transcripts, models, and stream deltas without starting a daemon if absent. Optional Bark and Lark webhook notifications can be configured in `~/.vela/mobile-bridge.json` or over the `bridge` RPC scope, carrying `vela://terminal/<encodedAddress>` deep links and suppressing alerts when `Herdr.app` is frontmost or a connected client is already focusing that terminal.
 
+## Artifacts preview runtime
+
+Vela Desktop serves interactive previews inside an isolated `vela-artifact://<token>/` custom protocol sandbox (128-bit random origin per preview, offline `connect-src 'none'` by default, uniform strict CSP up to 8 MiB per asset, zero preload/`window.vela` access, and subframe navigation confined to the active preview origin):
+
+- **Offline React / JSX / TSX runtime:** Standalone inline `jsx`/`tsx` blocks and workspace `.jsx`/`.tsx` files (local or remote over `herdr-core`) are transpiled to browser ESM in the Electron main process using `sucrase` with React 19's automatic production JSX runtime — no `unsafe-eval`, WASM, or external CDN fetches.
+- **Component export convention:** Export a React component as `export default` (function, class, `React.memo`, `React.forwardRef`, `React.lazy`, or a React element), a named `App` export, or a named component export; modules that mount into `#root` directly are also supported.
+- **Supported offline imports:** Bare specifiers resolve offline through the bundled import map strictly to `react`, `react/jsx-runtime`, `react/jsx-dev-runtime`, `react-dom`, `react-dom/client`, and `lucide-react` (sharing one React 19 singleton under `/_vendor/*.js`). Unbundled bare npm specifiers are not fetched over the network.
+- **Workspace relative modules and errors:** Workspace `.jsx`/`.tsx` previews can import relative `.tsx`, `.jsx`, `.ts`, `.js`, `.css`, and static assets within the workspace root (enforcing symlink confinement, `.git` exclusion, and the 8 MiB asset limit). Compile errors and React render errors render an inline error card and report details to the host preview bridge.
+
 ## Appearance, themes, and scaling
 
 Click the **Appearance** button beside **Settings** in the sidebar footer (or open **Settings → General → Appearance**):
