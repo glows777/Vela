@@ -640,9 +640,10 @@ export function createRuntimeSessionToolRegistry(options: {
       })
     }
   }
-  const resolveSearchBinary = options.agentDir
+  const agentDir = options.agentDir?.trim()
+  const resolveSearchBinary = agentDir
     ? createBinaryResolver({
-        binDir: join(options.agentDir, 'bin'),
+        binDir: join(agentDir, 'bin'),
         offline: options.offline,
         logger: options.logger,
       })

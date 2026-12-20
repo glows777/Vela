@@ -4,14 +4,13 @@
  * Kept free of `electron` imports so unit tests run directly under Bun.
  */
 
-import { execFile, execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, readdirSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, userInfo } from 'node:os'
 import path from 'node:path'
-import { promisify } from 'node:util'
 
-const execFileAsync = promisify(execFile)
 const LOGIN_PATH_TIMEOUT_MS = 2_000
+const LOGIN_PATH_MAX_STDOUT_BYTES = 256 * 1024
 const PATH_START_MARK = '__VELA_PATH_START__'
 const PATH_END_MARK = '__VELA_PATH_END__'
 
@@ -20,6 +19,7 @@ const PATH_END_MARK = '__VELA_PATH_END__'
  * and Linux `.desktop` GUI launchers when no user login shell ran.
  */
 const DEFAULT_POSIX_SYSTEM_PATH_DIRS = new Set([
+  '/System/Cryptexes/App/usr/bin',
   '/usr/local/sbin',
   '/usr/local/bin',
   '/usr/sbin',
@@ -76,6 +76,20 @@ export function parseLoginShellPath(stdout: string): string {
   return stdout.slice(bodyStart, end).trim()
 }
 
+function resolveLoginShell(
+  env: Record<string, string | undefined>,
+): string | null {
+  const fromEnv = env.SHELL?.trim()
+  if (fromEnv) return path.isAbsolute(fromEnv) ? fromEnv : null
+  try {
+    const fromUser = userInfo().shell?.trim()
+    if (fromUser && path.isAbsolute(fromUser)) return fromUser
+  } catch {
+    // userInfo() can throw in restricted containers without passwd entries.
+  }
+  return null
+}
+
 function buildLoginShellArgs(shell: string): string[] {
   const isFish = path.basename(shell).toLowerCase() === 'fish'
   const cmd = isFish
@@ -84,36 +98,93 @@ function buildLoginShellArgs(shell: string): string[] {
   return ['-lc', cmd]
 }
 
-/** Probes `$SHELL -lc` once asynchronously (bounded by timeout) and caches the result. */
+function runLoginShellProbeAsync(
+  shell: string,
+  env: Record<string, string | undefined>,
+  timeoutMs: number,
+): Promise<string> {
+  return new Promise((resolve) => {
+    let settled = false
+    let stdoutBytes = 0
+    const chunks: Buffer[] = []
+    let timer: ReturnType<typeof setTimeout> | undefined
+
+    const finish = (value: string) => {
+      if (settled) return
+      settled = true
+      if (timer !== undefined) clearTimeout(timer)
+      resolve(value)
+    }
+
+    let child: ReturnType<typeof spawn>
+    try {
+      child = spawn(shell, buildLoginShellArgs(shell), {
+        stdio: ['ignore', 'pipe', 'ignore'],
+        env: { ...env },
+      })
+    } catch {
+      finish('')
+      return
+    }
+
+    timer = setTimeout(() => {
+      child.kill('SIGTERM')
+      finish('')
+    }, timeoutMs)
+    timer.unref?.()
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      stdoutBytes += chunk.length
+      if (stdoutBytes > LOGIN_PATH_MAX_STDOUT_BYTES) {
+        child.stdout?.destroy()
+        child.kill('SIGTERM')
+        finish('')
+        return
+      }
+      chunks.push(chunk)
+    })
+    child.on('error', () => finish(''))
+    child.on('close', (code) => {
+      if (code !== 0) {
+        finish('')
+        return
+      }
+      finish(parseLoginShellPath(Buffer.concat(chunks).toString('utf8')))
+    })
+  })
+}
+
+/**
+ * Probes `$SHELL -lc` once asynchronously with `stdin` and `stderr` ignored
+ * (bounded by timeout and stdout cap). Caches results when called with `process.env`.
+ */
 export async function probeLoginShellPathAsync(
   env: Record<string, string | undefined> = process.env,
   options: { timeoutMs?: number; platform?: NodeJS.Platform } = {},
 ): Promise<string> {
   if ((options.platform ?? process.platform) === 'win32') return ''
-  if (cachedLoginShellPath !== null) return cachedLoginShellPath
-  if (inFlightLoginShellPath !== null) return inFlightLoginShellPath
+  const useCache = env === process.env
+  if (useCache && cachedLoginShellPath !== null) return cachedLoginShellPath
+  if (useCache && inFlightLoginShellPath !== null) return inFlightLoginShellPath
 
-  const shell = env.SHELL?.trim()
-  if (!shell || !path.isAbsolute(shell)) {
-    cachedLoginShellPath = ''
+  const shell = resolveLoginShell(env)
+  if (!shell) {
+    if (useCache) cachedLoginShellPath = ''
     return ''
   }
 
-  const probe = execFileAsync(shell, buildLoginShellArgs(shell), {
-    timeout: options.timeoutMs ?? LOGIN_PATH_TIMEOUT_MS,
-    encoding: 'utf8',
-    env: { ...env },
+  const probe = runLoginShellProbeAsync(
+    shell,
+    env,
+    options.timeoutMs ?? LOGIN_PATH_TIMEOUT_MS,
+  ).then((parsed) => {
+    if (useCache && inFlightLoginShellPath === probe) {
+      cachedLoginShellPath = parsed
+      inFlightLoginShellPath = null
+    }
+    return parsed
   })
-    .then(({ stdout }) => parseLoginShellPath(stdout))
-    .catch(() => '')
-    .then((parsed) => {
-      if (inFlightLoginShellPath === probe) {
-        cachedLoginShellPath = parsed
-        inFlightLoginShellPath = null
-      }
-      return parsed
-    })
-  inFlightLoginShellPath = probe
+  if (useCache) inFlightLoginShellPath = probe
   return probe
 }
 
@@ -123,26 +194,36 @@ export function readLoginShellPathSync(
   options: { timeoutMs?: number; platform?: NodeJS.Platform } = {},
 ): string {
   if ((options.platform ?? process.platform) === 'win32') return ''
-  if (cachedLoginShellPath !== null) return cachedLoginShellPath
+  const useCache = env === process.env
+  if (useCache && cachedLoginShellPath !== null) return cachedLoginShellPath
 
-  const shell = env.SHELL?.trim()
-  if (!shell || !path.isAbsolute(shell)) {
-    cachedLoginShellPath = ''
+  const shell = resolveLoginShell(env)
+  if (!shell) {
+    if (useCache) {
+      inFlightLoginShellPath = null
+      cachedLoginShellPath = ''
+    }
     return ''
   }
 
+  let parsed = ''
   try {
     const stdout = execFileSync(shell, buildLoginShellArgs(shell), {
       timeout: options.timeoutMs ?? LOGIN_PATH_TIMEOUT_MS,
+      maxBuffer: LOGIN_PATH_MAX_STDOUT_BYTES,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       env: { ...env },
     })
-    cachedLoginShellPath = parseLoginShellPath(stdout)
+    parsed = parseLoginShellPath(stdout)
   } catch {
-    cachedLoginShellPath = ''
+    parsed = ''
   }
-  return cachedLoginShellPath
+  if (useCache) {
+    inFlightLoginShellPath = null
+    cachedLoginShellPath = parsed
+  }
+  return parsed
 }
 
 function listNvmBinDirs(homeDir: string): string[] {
@@ -171,16 +252,18 @@ function standardUserPathDirs(
     path.join(homeDir, '.volta', 'bin'),
     path.join(homeDir, '.local', 'share', 'pnpm'),
   ]
+  const resolvedNvm = nvmDirs ?? listNvmBinDirs(homeDir)
   const osSpecific =
     platform === 'darwin'
       ? [
           path.join(homeDir, 'Library', 'pnpm'),
           '/opt/homebrew/bin',
           '/opt/homebrew/sbin',
+          ...resolvedNvm,
           '/usr/local/bin',
         ]
-      : ['/home/linuxbrew/.linuxbrew/bin', '/usr/local/bin']
-  return [...common, ...osSpecific, ...(nvmDirs ?? listNvmBinDirs(homeDir))]
+      : ['/home/linuxbrew/.linuxbrew/bin', ...resolvedNvm, '/usr/local/bin']
+  return [...common, ...osSpecific]
 }
 
 type CollectHydratedPathOptions = {

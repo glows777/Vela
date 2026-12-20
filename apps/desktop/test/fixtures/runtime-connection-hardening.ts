@@ -89,9 +89,14 @@ let failConnectsRemaining = 0
 let connectAttempts = 0
 let stopGate: ReturnType<typeof Promise.withResolvers<void>> | undefined
 const connections: FakeConn[] = []
+const observedHostPaths: Array<string | undefined> = []
 
 mock.module('@glows777/vela', () => ({
-  connectRuntime: async (opts: { onDisconnect?: (err: Error) => void }) => {
+  connectRuntime: async (opts: {
+    hostEnv?: NodeJS.ProcessEnv
+    onDisconnect?: (err: Error) => void
+  }) => {
+    observedHostPaths.push(opts.hostEnv?.PATH)
     connectAttempts += 1
     if (failConnectsRemaining > 0) {
       failConnectsRemaining -= 1
@@ -230,7 +235,12 @@ try {
   assert.equal(timers.size, 0)
 
   console.log(
-    JSON.stringify({ ok: true, fired, publishedCount: published.length }),
+    JSON.stringify({
+      ok: true,
+      fired,
+      publishedCount: published.length,
+      firstHostPath: observedHostPaths[0],
+    }),
   )
 } finally {
   globalThis.setTimeout = realSetTimeout

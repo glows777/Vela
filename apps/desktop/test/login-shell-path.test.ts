@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
@@ -24,6 +30,12 @@ afterEach(() => {
 
 describe('login-shell-path', () => {
   test('isBareSystemPath detects macOS/Linux GUI PATH and ignores terminal/Windows PATH', () => {
+    expect(
+      isBareSystemPath(
+        '/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin',
+        'darwin',
+      ),
+    ).toBe(true)
     expect(isBareSystemPath('/usr/bin:/bin:/usr/sbin:/sbin', 'darwin')).toBe(
       true,
     )
@@ -78,6 +90,7 @@ describe('login-shell-path', () => {
       filterExistingFallbacks: true,
       dirExists: (dir) =>
         dir === path.join(fakeHome, '.bun', 'bin') ||
+        dir === '/usr/local/bin' ||
         dir.includes('/.nvm/versions/node/'),
     })
     expect(bareDirs.indexOf('/opt/homebrew/bin')).toBe(0)
@@ -85,6 +98,11 @@ describe('login-shell-path', () => {
     expect(bareDirs.indexOf(path.join(fakeHome, '.bun', 'bin'))).toBeLessThan(
       bareDirs.indexOf('/usr/bin'),
     )
+    expect(
+      bareDirs.indexOf(
+        path.join(fakeHome, '.nvm', 'versions/node/v24.20.0/bin'),
+      ),
+    ).toBeLessThan(bareDirs.indexOf('/usr/local/bin'))
     expect(
       bareDirs.indexOf(
         path.join(fakeHome, '.nvm', 'versions', 'node', 'v24.20.0', 'bin'),
@@ -186,20 +204,42 @@ describe('login-shell-path', () => {
     expect(termEnv.PATH).toBe('/tmp/custom-bin:/usr/bin:/bin')
   })
 
-  test('probeLoginShellPathAsync and readLoginShellPathSync share cache and handle non-absolute SHELL safely', async () => {
+  test('probeLoginShellPathAsync ignores stdin/stderr, avoids cache poisoning on custom env, and shares process.env cache with sync lookup', async () => {
     expect(await probeLoginShellPathAsync({ SHELL: 'relative-sh' })).toBe('')
-    expect(readLoginShellPathSync({ SHELL: '/bin/sh' })).toBe('')
+    expect(readLoginShellPathSync({ SHELL: 'relative-sh' })).toBe('')
 
-    resetLoginShellPathCache()
     if (process.platform !== 'win32') {
-      const probed = await probeLoginShellPathAsync({
-        ...process.env,
-        SHELL: '/bin/sh',
-      })
-      expect(typeof probed).toBe('string')
-      expect(readLoginShellPathSync({ SHELL: '/nonexistent/shell' })).toBe(
-        probed,
+      // Custom shell that reads stdin (`cat`) and writes stderr must complete immediately (not stall for timeout).
+      const dir = mkdtempSync(path.join(tmpdir(), 'vela-stdin-shell-'))
+      tempDirs.push(dir)
+      const mockShell = path.join(dir, 'stdin-reading-shell.sh')
+      writeFileSync(
+        mockShell,
+        '#!/bin/sh\ncat >/dev/null\necho "noisy stderr" >&2\nprintf "__VELA_PATH_START__/custom/stdin-safe/bin:/usr/bin__VELA_PATH_END__"\n',
       )
+      chmodSync(mockShell, 0o755)
+
+      const startedAt = Date.now()
+      const probedCustom = await probeLoginShellPathAsync(
+        { SHELL: mockShell },
+        { timeoutMs: 4_000 },
+      )
+      expect(probedCustom).toBe('/custom/stdin-safe/bin:/usr/bin')
+      expect(Date.now() - startedAt).toBeLessThan(3_500)
+
+      // Custom env probe did not poison process.env cache; process.env async/sync probes share cache.
+      const prevShell = process.env.SHELL
+      try {
+        process.env.SHELL = mockShell
+        resetLoginShellPathCache()
+        const fromProcessAsync = await probeLoginShellPathAsync()
+        expect(fromProcessAsync).toBe('/custom/stdin-safe/bin:/usr/bin')
+        process.env.SHELL = '/nonexistent/should-not-run'
+        expect(readLoginShellPathSync()).toBe('/custom/stdin-safe/bin:/usr/bin')
+      } finally {
+        if (prevShell === undefined) delete process.env.SHELL
+        else process.env.SHELL = prevShell
+      }
     }
   })
 })
