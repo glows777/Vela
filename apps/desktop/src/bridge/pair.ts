@@ -6,11 +6,13 @@
 import { execFileSync } from 'node:child_process'
 import { isRecord } from '../main/herdr/model.ts'
 import {
+  assertValidBindHostOption,
   detectTailscaleIpv4,
+  isTailscaleIpv4,
   loadOrCreateBridgeConfig,
   rotateBridgeToken,
 } from './auth.ts'
-import { BRIDGE_DEFAULT_PORT } from './protocol.ts'
+import { BRIDGE_DEFAULT_HOST, BRIDGE_DEFAULT_PORT } from './protocol.ts'
 import { renderTerminalQr } from './qr.ts'
 
 const TAILSCALE_TIMEOUT_MS = 2_500
@@ -23,7 +25,7 @@ type RunExecSync = (
 
 export type DetectedBridgeEndpoint = {
   baseUrl: string
-  via: 'explicit' | 'tailscale-serve' | 'tailscale-ip' | 'loopback'
+  via: 'explicit' | 'tailscale-serve' | 'tailscale-ip'
 }
 
 /** Normalizes a Bridge HTTP(S) base URL (strips trailing slashes, rejects credentials). */
@@ -113,7 +115,12 @@ export function parseTailscaleServeUrl(
 }
 
 export function detectPairingEndpoint(
-  options: { explicitUrl?: string; port?: number; runExec?: RunExecSync } = {},
+  options: {
+    explicitUrl?: string
+    bindHost?: string
+    port?: number
+    runExec?: RunExecSync
+  } = {},
 ): DetectedBridgeEndpoint {
   const port = options.port ?? BRIDGE_DEFAULT_PORT
   if (options.explicitUrl?.trim()) {
@@ -125,6 +132,17 @@ export function detectPairingEndpoint(
   const runExec: RunExecSync =
     options.runExec ??
     ((file, args, execOpts) => execFileSync(file, args, execOpts))
+  const validatedHost = assertValidBindHostOption(options.bindHost)
+
+  if (validatedHost === 'tailscale') {
+    const ip = detectTailscaleIpv4(runExec)
+    return { baseUrl: `http://${ip}:${port}`, via: 'tailscale-ip' }
+  }
+  if (isTailscaleIpv4(validatedHost)) {
+    return { baseUrl: `http://${validatedHost}:${port}`, via: 'tailscale-ip' }
+  }
+
+  // Loopback bind: only reachable from mobile via a Tailscale Serve HTTPS proxy.
   try {
     const serveOut = runExec('tailscale', ['serve', 'status', '--json'], {
       timeout: TAILSCALE_TIMEOUT_MS,
@@ -135,17 +153,20 @@ export function detectPairingEndpoint(
       return { baseUrl: serveUrl, via: 'tailscale-serve' }
     }
   } catch {
-    // Tailscale CLI or serve status unavailable; try Tailscale IPv4 next.
+    // Fall through to actionable setup error below.
   }
 
-  try {
-    const ip = detectTailscaleIpv4(runExec)
-    return { baseUrl: `http://${ip}:${port}`, via: 'tailscale-ip' }
-  } catch {
-    // Fall back to local loopback URL when Tailscale is offline.
-  }
-
-  return { baseUrl: `http://127.0.0.1:${port}`, via: 'loopback' }
+  throw new Error(
+    [
+      `No active Tailscale Serve HTTPS proxy found for loopback bridge on ${validatedHost}:${port}.`,
+      'Configure private HTTPS over Tailscale (recommended, no public Funnel):',
+      `  tailscale serve --bg --https=8443 http://127.0.0.1:${port}`,
+      'Or bind directly to your Tailscale IPv4 address:',
+      `  bun run --cwd apps/desktop bridge --host tailscale --port ${port}`,
+      `  bun run --cwd apps/desktop bridge:pair --host tailscale --port ${port}`,
+      'Or pass an explicit reachable URL with --url <https://...>.',
+    ].join('\n'),
+  )
 }
 
 export function formatPairingInstructions(input: {
@@ -176,6 +197,7 @@ export function formatPairingInstructions(input: {
 
 function parsePairCliArgs(argv: readonly string[]): {
   url?: string
+  host: string
   port: number
   name?: string
   rotate: boolean
@@ -183,6 +205,7 @@ function parsePairCliArgs(argv: readonly string[]): {
   configPath?: string
 } {
   let url: string | undefined
+  let host = process.env.VELA_BRIDGE_HOST?.trim() || BRIDGE_DEFAULT_HOST
   let port = BRIDGE_DEFAULT_PORT
   let name: string | undefined
   let rotate = false
@@ -197,6 +220,8 @@ function parsePairCliArgs(argv: readonly string[]): {
       includeQr = false
     } else if (arg === '--url' && argv[i + 1]) {
       url = argv[++i]
+    } else if (arg === '--host' && argv[i + 1]) {
+      host = argv[++i]!
     } else if (arg === '--port' && argv[i + 1]) {
       port = Number.parseInt(argv[++i]!, 10)
       if (!Number.isInteger(port) || port < 1 || port > 65_535) {
@@ -211,6 +236,7 @@ function parsePairCliArgs(argv: readonly string[]): {
         [
           'Usage: bun run --cwd apps/desktop bridge:pair [options]',
           '  --url <https://...>   Override Bridge base URL encoded in QR',
+          `  --host <host>         Bridge bind host (default ${BRIDGE_DEFAULT_HOST}; pass "tailscale" for direct IPv4)`,
           `  --port <port>         Local Bridge port (default ${BRIDGE_DEFAULT_PORT})`,
           '  --name <hostName>     Display name shown in Vela iOS',
           '  --config <path>       Custom mobile-bridge.json path',
@@ -223,7 +249,7 @@ function parsePairCliArgs(argv: readonly string[]): {
       throw new TypeError(`Unknown option: ${arg}`)
     }
   }
-  return { url, port, name, rotate, includeQr, configPath }
+  return { url, host, port, name, rotate, includeQr, configPath }
 }
 
 if (import.meta.main) {
@@ -236,6 +262,7 @@ if (import.meta.main) {
       })
   const endpoint = detectPairingEndpoint({
     explicitUrl: args.url,
+    bindHost: args.host,
     port: args.port,
   })
   const serverName = args.name?.trim() || loaded.config.serverName

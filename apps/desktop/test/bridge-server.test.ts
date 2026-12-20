@@ -17,6 +17,7 @@ import type {
   VelaRuntime,
 } from '@glows777/vela'
 import { createLocalExecutionEnv } from '../../../packages/vela/src/driver/execution/local.ts'
+import { rotateBridgeToken } from '../src/bridge/auth.ts'
 import {
   decodePtyFrame,
   encodePtyFrame,
@@ -946,5 +947,123 @@ describe('Host Bridge HTTP/WS server, binary PTY, multi-client refcount, webhook
       2000,
       'silent client swept on heartbeat timeout',
     )
+  })
+
+  test('parses >240-char HTTP-200 webhook rejections before truncating and hot-reloads rotated tokens without clobbering', async () => {
+    const dir = makeTempDir('vela-bridge-rotate-')
+    const configPath = join(dir, 'mobile-bridge.json')
+    const core = trackCore(new FakeHerdrCore())
+    core.terminals.set('t1', makeTerminalRecord('t1', { cwd: dir }))
+    await core.listen()
+
+    const longPadding = 'p'.repeat(320)
+    const mockFetch = (async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('bark')) {
+        return new Response(
+          JSON.stringify({
+            detail: longPadding,
+            code: 400,
+            message: 'invalid device key',
+          }),
+          { status: 200 },
+        )
+      }
+      return new Response(
+        JSON.stringify({
+          extra: longPadding,
+          code: 19001,
+          msg: 'signature verification failed',
+        }),
+        { status: 200 },
+      )
+    }) as typeof fetch
+
+    const bridge = trackBridge(
+      await createBridgeServer({
+        host: '127.0.0.1',
+        port: 0,
+        configOptions: { configPath },
+        herdrOptions: { socketPath: core.socketPath, home: dir },
+        userDataDir: dir,
+        enableVelaDaemon: false,
+        fetchFn: mockFetch,
+        isHerdrFrontmost: async () => false,
+        notificationEnv: {},
+      }),
+    )
+    await waitFor(
+      () => bridge.runtime.client.getSnapshot().connection === 'connected',
+      3000,
+      'rotate bridge connected',
+    )
+
+    const oldToken = bridge.config.token
+    const client1 = await openWsClient(bridge, oldToken)
+    await client1.request('bridge', {
+      method: 'saveNotificationSettings',
+      patch: {
+        barkEnabled: true,
+        barkUrl: 'https://bark.example.test/key-bad',
+        larkEnabled: true,
+        larkWebhookUrl: 'https://open.feishu.example.test/hook/bad',
+      },
+    })
+
+    // Long (>300-char) HTTP-200 JSON rejections must NOT be silently treated as delivered.
+    const testRes = await client1.request<BridgeTestNotificationResult>(
+      'bridge',
+      { method: 'testNotification', channel: 'all' },
+    )
+    expect(testRes.ok).toBe(true)
+    if (testRes.ok) {
+      expect(testRes.data.ok).toBe(false)
+      expect(testRes.data.delivered).toEqual([])
+      expect(testRes.data.errors.length).toBe(2)
+      expect(
+        testRes.data.errors.find((e) => e.channel === 'lark')?.message,
+      ).toContain('signature verification failed')
+      expect(
+        testRes.data.errors.find((e) => e.channel === 'bark')?.message,
+      ).toContain('invalid device key')
+    }
+
+    // Rotate token on disk while bridge is running.
+    const rotated = rotateBridgeToken({ configPath })
+    const newToken = rotated.config.token
+    expect(newToken).not.toBe(oldToken)
+
+    // Old token is immediately rejected; new token is immediately accepted without restarting bridge.
+    const oldHealth = await fetch(`${bridge.baseUrl}/v1/health`, {
+      headers: { Authorization: `Bearer ${oldToken}` },
+    })
+    expect(oldHealth.status).toBe(401)
+    await waitFor(
+      () => bridge.connectedClientCount() === 0,
+      2000,
+      'stale token client disconnected after rotation',
+    )
+
+    const newHealth = await fetch(`${bridge.baseUrl}/v1/health`, {
+      headers: { Authorization: `Bearer ${newToken}` },
+    })
+    expect(newHealth.status).toBe(200)
+
+    // Saving notification settings after rotation must preserve the rotated token on disk.
+    const client2 = await openWsClient(bridge, newToken)
+    const saveAfterRotate = await client2.request<BridgeNotificationSettings>(
+      'bridge',
+      {
+        method: 'saveNotificationSettings',
+        patch: { barkEnabled: false, larkEnabled: false },
+      },
+    )
+    expect(saveAfterRotate.ok).toBe(true)
+    const onDisk = JSON.parse(readFileSync(configPath, 'utf8')) as {
+      token: string
+      notifications: BridgeNotificationSettings
+    }
+    expect(onDisk.token).toBe(newToken)
+    expect(onDisk.notifications.barkEnabled).toBe(false)
   })
 })

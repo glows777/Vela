@@ -363,12 +363,44 @@ describe('Host Bridge isolation, auth, binary PTY, pairing QR, and LaunchAgent',
 
     const detected = detectPairingEndpoint({
       port: 4747,
+      bindHost: '127.0.0.1',
       runExec: (_file, args) =>
         args[0] === 'serve' ? serveStatus : '100.64.0.9\n',
     })
     expect(detected).toEqual({
       baseUrl: 'https://private.example.test:8443',
       via: 'tailscale-serve',
+    })
+
+    // Loopback bind without Tailscale Serve must fail loudly instead of advertising an unbound Tailscale IP.
+    expect(() =>
+      detectPairingEndpoint({
+        port: 4747,
+        bindHost: '127.0.0.1',
+        runExec: (_file, args) => (args[0] === 'serve' ? '{}' : '100.64.0.9\n'),
+      }),
+    ).toThrow('tailscale serve --bg --https=8443 http://127.0.0.1:4747')
+
+    // Direct Tailscale IP is advertised only when bound to tailscale / that Tailscale IP.
+    expect(
+      detectPairingEndpoint({
+        port: 4747,
+        bindHost: 'tailscale',
+        runExec: (_file, args) => (args[0] === 'serve' ? '{}' : '100.64.0.9\n'),
+      }),
+    ).toEqual({
+      baseUrl: 'http://100.64.0.9:4747',
+      via: 'tailscale-ip',
+    })
+    expect(
+      detectPairingEndpoint({
+        port: 4747,
+        bindHost: '100.64.0.9',
+        runExec: () => '{}',
+      }),
+    ).toEqual({
+      baseUrl: 'http://100.64.0.9:4747',
+      via: 'tailscale-ip',
     })
 
     const matrix = encodeQrMatrix(uri)
@@ -385,7 +417,7 @@ describe('Host Bridge isolation, auth, binary PTY, pairing QR, and LaunchAgent',
     expect(rendered.split('\n').length).toBeGreaterThan(10)
     const instructions = formatPairingInstructions({
       uri,
-      endpoint: { baseUrl: 'http://127.0.0.1:4747', via: 'loopback' },
+      endpoint: { baseUrl: 'http://100.64.0.9:4747', via: 'tailscale-ip' },
       serverName: 'Studio Host',
       port: 4747,
     })

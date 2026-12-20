@@ -94,6 +94,16 @@ Vela Desktop discovers `herdr-core` using the standard socket order (plus `VELA_
 
 Open **Settings → Herdr** to inspect connection status and socket path, add, rename, remove, or reconnect remote SSH / `--via` machines (with copyable `hc machine login` and Linux `loginctl enable-linger` diagnostics when needed), toggle turn-completion alerts and **Bypass permissions by default**, and manage muted agents and spaces.
 
+### Headless Host Bridge (Tailscale / mobile)
+
+Run the standalone headless Host Bridge to expose your local `herdr-core` runtime and Workspace Inspector to mobile clients over Tailscale without keeping the Electron window open:
+
+- **Start the bridge:** `bun run --cwd apps/desktop bridge [--host 127.0.0.1|tailscale] [--port 4747]` (defaults to `127.0.0.1:4747`). The bridge enforces a strict bind-host allowlist (`127.0.0.1`, `localhost`, `::1`, `tailscale`, or an explicit Tailscale `100.64.0.0/10` IPv4 address) and refuses wildcard (`0.0.0.0`, `::`), LAN, or public addresses.
+- **Private HTTPS over Tailscale (recommended, no public Funnel):** proxy the loopback bridge inside your Tailnet with `tailscale serve --bg --https=8443 http://127.0.0.1:4747`.
+- **Pair and rotate credentials:** `bun run --cwd apps/desktop bridge:pair [--host 127.0.0.1|tailscale] [--port 4747] [--url <https://...>] [--rotate]` prints a scannable terminal QR code and `vela://pair?...` URI backed by a 256-bit Bearer token stored at `~/.vela/mobile-bridge.json` (mode `0600`). Running `--rotate` immediately rotates accepted Bearer tokens on a live bridge and disconnects clients authenticated with the previous token.
+- **Keep running on macOS:** `bun run --cwd apps/desktop bridge:launchd --print` prints a `LaunchAgent` plist (`si.velab.vela-bridge`); pass `--install --load` to install and bootstrap it under `~/Library/LaunchAgents/` (or `--uninstall` to remove it).
+- **Optional `vela daemon` and webhooks:** on startup the bridge probes `<VELA_DIR>/vela-ipc.sock` read-only (`autoStart: false`) for local `vela` CLI transcripts, models, and stream deltas without starting a daemon if absent. Optional Bark and Lark webhook notifications can be configured in `~/.vela/mobile-bridge.json` or over the `bridge` RPC scope, carrying `vela://terminal/<encodedAddress>` deep links and suppressing alerts when `Herdr.app` is frontmost or a connected client is already focusing that terminal.
+
 ## Appearance, themes, and scaling
 
 Click the **Appearance** button beside **Settings** in the sidebar footer (or open **Settings → General → Appearance**):
@@ -124,3 +134,4 @@ Click the **Appearance** button beside **Settings** in the sidebar footer (or op
 
 - **Projects** follow the host and Docker boundaries described in [Security](security.md) and [Docker execution environment](docker.md).
 - **Herdr client** connects to your existing `herdr-core` daemon and runs with the host permissions of the local or remote user executing those coding agents. **Bypass permissions by default** is enabled in **Settings → Herdr** (with a per-launch toggle in **New agent**), passing `--dangerously-skip-permissions` to Claude Code and Antigravity (`agy`) and `--dangerously-bypass-approvals-and-sandbox` to Codex when launched from Vela — turn it off in **Settings → Herdr** if you want interactive permission prompts by default. Transcript file paths are resolved and allowlisted strictly in the Electron main process (never supplied directly by the renderer), and Vela never opens `agy`'s internal `conversations/*.db` files.
+- **Headless Host Bridge** exposes `/v1/health` and `/v1/ws` strictly with constant-time 256-bit Bearer authentication (`~/.vela/mobile-bridge.json`, mode `0600`) and rejects wildcard, LAN, and public bind hosts; expose it only over Tailnet-private `tailscale serve` (never public Funnel) or direct Tailscale CGNAT IPv4.

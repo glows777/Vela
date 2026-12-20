@@ -18,6 +18,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs'
 import { homedir, hostname } from 'node:os'
@@ -122,7 +123,7 @@ function sanitizeLoadedConfig(raw: unknown, filePath: string): BridgeConfig {
   }
 }
 
-export function saveBridgeConfig(
+function saveBridgeConfig(
   config: BridgeConfig,
   options: BridgeConfigPathOptions = {},
 ): string {
@@ -195,6 +196,98 @@ export function rotateBridgeToken(
   }
   saveBridgeConfig(next, { configPath: loaded.path })
   return { config: next, path: loaded.path }
+}
+
+export type BridgeConfigStore = {
+  readonly config: BridgeConfig
+  readonly configPath: string
+  syncFromDisk(options?: {
+    strict?: boolean
+    onError?: (err: unknown) => void
+  }): boolean
+  updateNotifications(
+    patch: Partial<BridgeNotificationSettings>,
+  ): BridgeNotificationSettings
+}
+
+function statConfigStamp(filePath: string): string {
+  if (!filePath) return ''
+  try {
+    const st = statSync(filePath)
+    return `${st.ino}:${st.size}:${st.mtimeMs}`
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * Stat-cached live config store for a running Host Bridge.
+ * Detects out-of-band `bridge:pair --rotate` updates without clobbering
+ * rotated tokens when persisting notification settings.
+ */
+export function createBridgeConfigStore(options: {
+  initialConfig?: BridgeConfig
+  configOptions?: BridgeConfigPathOptions
+  serverName?: string
+}): BridgeConfigStore {
+  const loaded = options.initialConfig
+    ? {
+        config: {
+          ...options.initialConfig,
+          notifications: { ...options.initialConfig.notifications },
+        },
+        path: options.configOptions?.configPath ?? '',
+      }
+    : loadOrCreateBridgeConfig({
+        ...options.configOptions,
+        serverName: options.serverName,
+      })
+  const config = loaded.config
+  const configPath = loaded.path
+  let lastStamp = statConfigStamp(configPath)
+
+  const syncFromDisk = (
+    syncOpts: { strict?: boolean; onError?: (err: unknown) => void } = {},
+  ): boolean => {
+    if (!configPath) return false
+    const stamp = statConfigStamp(configPath)
+    if (!syncOpts.strict && stamp && stamp === lastStamp) return false
+    try {
+      const reloaded = loadOrCreateBridgeConfig({
+        configPath,
+        serverName: options.serverName,
+      })
+      const tokenChanged = reloaded.config.token !== config.token
+      config.serverId = reloaded.config.serverId
+      config.serverName = reloaded.config.serverName
+      config.token = reloaded.config.token
+      config.notifications = { ...reloaded.config.notifications }
+      lastStamp = statConfigStamp(configPath)
+      return tokenChanged
+    } catch (error) {
+      if (syncOpts.strict) throw error
+      syncOpts.onError?.(error)
+      return false
+    }
+  }
+
+  return {
+    config,
+    configPath,
+    syncFromDisk,
+    updateNotifications(patch) {
+      syncFromDisk({ strict: true })
+      config.notifications = {
+        ...config.notifications,
+        ...patch,
+      }
+      if (configPath) {
+        saveBridgeConfig(config, { configPath })
+        lastStamp = statConfigStamp(configPath)
+      }
+      return { ...config.notifications }
+    },
+  }
 }
 
 function sha256(value: string): Buffer {

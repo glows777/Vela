@@ -20,6 +20,8 @@ import {
 } from './protocol.ts'
 
 const WEBHOOK_TIMEOUT_MS = 8_000
+const MAX_RESPONSE_BYTES = 64 * 1024
+const MAX_DIAGNOSTIC_CHARS = 240
 
 type WebhookDispatchMessage = {
   title: string
@@ -50,10 +52,41 @@ export function buildBarkRequestUrl(
   return parsed.toString()
 }
 
-async function readResponseSnippet(response: Response): Promise<string> {
+function truncateDiagnostic(text: string): string {
+  const trimmed = text.trim()
+  return trimmed.length > MAX_DIAGNOSTIC_CHARS
+    ? `${trimmed.slice(0, MAX_DIAGNOSTIC_CHARS - 3)}...`
+    : trimmed
+}
+
+/** Reads up to `MAX_RESPONSE_BYTES` of UTF-8 response body so JSON is parsed before truncation. */
+async function readResponseBody(response: Response): Promise<string> {
   try {
-    const text = (await response.text()).trim()
-    return text.length > 240 ? `${text.slice(0, 237)}...` : text
+    if (!response.body) return (await response.text()).trim()
+    const reader = response.body.getReader()
+    const chunks: Uint8Array[] = []
+    let total = 0
+    while (total < MAX_RESPONSE_BYTES) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value || value.byteLength === 0) continue
+      const remaining = MAX_RESPONSE_BYTES - total
+      if (value.byteLength > remaining) {
+        chunks.push(value.subarray(0, remaining))
+        total += remaining
+        await reader.cancel().catch(() => {})
+        break
+      }
+      chunks.push(value)
+      total += value.byteLength
+    }
+    const merged = new Uint8Array(total)
+    let offset = 0
+    for (const chunk of chunks) {
+      merged.set(chunk, offset)
+      offset += chunk.byteLength
+    }
+    return new TextDecoder('utf-8').decode(merged).trim()
   } catch {
     return ''
   }
@@ -92,10 +125,11 @@ async function sendBarkNotification(
     body: JSON.stringify(payload),
     signal: AbortSignal.timeout(options.timeoutMs ?? WEBHOOK_TIMEOUT_MS),
   })
-  const bodyText = await readResponseSnippet(response)
+  const bodyText = await readResponseBody(response)
   if (!response.ok) {
+    const snippet = truncateDiagnostic(bodyText)
     throw new Error(
-      `Bark webhook returned HTTP ${response.status}${bodyText ? `: ${bodyText}` : ''}`,
+      `Bark webhook returned HTTP ${response.status}${snippet ? `: ${snippet}` : ''}`,
     )
   }
   if (bodyText.startsWith('{')) {
@@ -107,7 +141,7 @@ async function sendBarkNotification(
       if (typeof parsed.code === 'number' && parsed.code !== 200) {
         const msg =
           typeof parsed.message === 'string' && parsed.message
-            ? parsed.message
+            ? truncateDiagnostic(parsed.message)
             : `code ${parsed.code}`
         throw new Error(`Bark webhook rejected payload: ${msg}`)
       }
@@ -141,10 +175,11 @@ async function sendLarkWebhookNotification(
     }),
     signal: AbortSignal.timeout(options.timeoutMs ?? WEBHOOK_TIMEOUT_MS),
   })
-  const bodyText = await readResponseSnippet(response)
+  const bodyText = await readResponseBody(response)
   if (!response.ok) {
+    const snippet = truncateDiagnostic(bodyText)
     throw new Error(
-      `Lark webhook returned HTTP ${response.status}${bodyText ? `: ${bodyText}` : ''}`,
+      `Lark webhook returned HTTP ${response.status}${snippet ? `: ${snippet}` : ''}`,
     )
   }
   if (bodyText.startsWith('{')) {
@@ -162,11 +197,13 @@ async function sendLarkWebhookNotification(
             ? parsed.StatusCode
             : 0
       if (errCode !== 0) {
-        const msg =
+        const rawMsg =
           (typeof parsed.msg === 'string' && parsed.msg) ||
           (typeof parsed.StatusMessage === 'string' && parsed.StatusMessage) ||
           `code ${errCode}`
-        throw new Error(`Lark webhook rejected payload: ${msg}`)
+        throw new Error(
+          `Lark webhook rejected payload: ${truncateDiagnostic(rawMsg)}`,
+        )
       }
     } catch (error) {
       if (error instanceof Error && error.message.startsWith('Lark webhook')) {

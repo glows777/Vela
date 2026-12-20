@@ -90,21 +90,29 @@ if (import.meta.main) {
   )
 
   if (args.printPair) {
-    const endpoint = detectPairingEndpoint({ port: bridge.port })
-    const uri = buildPairingUri({
-      baseUrl: endpoint.baseUrl,
-      token: bridge.config.token,
-      name: bridge.config.serverName,
-    })
-    console.log('')
-    console.log(
-      formatPairingInstructions({
-        uri,
-        endpoint,
-        serverName: bridge.config.serverName,
+    try {
+      const endpoint = detectPairingEndpoint({
+        bindHost: bridge.host,
         port: bridge.port,
-      }),
-    )
+      })
+      const uri = buildPairingUri({
+        baseUrl: endpoint.baseUrl,
+        token: bridge.config.token,
+        name: bridge.config.serverName,
+      })
+      console.log('')
+      console.log(
+        formatPairingInstructions({
+          uri,
+          endpoint,
+          serverName: bridge.config.serverName,
+          port: bridge.port,
+        }),
+      )
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      console.error(`\n[vela-bridge:pair]\n${detail}`)
+    }
   }
 
   let shuttingDown = false

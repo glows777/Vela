@@ -17,9 +17,8 @@ import type { HerdrAttachEvent, HerdrSnapshot } from '../shared/herdr.ts'
 import {
   type BridgeConfig,
   type BridgeConfigPathOptions,
-  loadOrCreateBridgeConfig,
+  createBridgeConfigStore,
   resolveBindHost,
-  saveBridgeConfig,
   verifyBearerHeader,
 } from './auth.ts'
 import {
@@ -68,10 +67,12 @@ function readDesktopPackageVersion(): string {
 
 type WsClientData = {
   clientId: number
+  authToken: string
 }
 
 type ConnectedClient = {
   id: number
+  authToken: string
   ws: ServerWebSocket<WsClientData>
   closed: boolean
   lastSeenMs: number
@@ -155,20 +156,12 @@ export async function createBridgeServer(
   const heartbeatTimeoutMs =
     options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS
 
-  const loadedConfig = options.config
-    ? {
-        config: {
-          ...options.config,
-          notifications: { ...options.config.notifications },
-        },
-        path: options.configOptions?.configPath ?? '',
-      }
-    : loadOrCreateBridgeConfig({
-        ...options.configOptions,
-        serverName: options.serverName,
-      })
-  const config = loadedConfig.config
-  const configPath = loadedConfig.path
+  const configStore = createBridgeConfigStore({
+    initialConfig: options.config,
+    configOptions: options.configOptions,
+    serverName: options.serverName,
+  })
+  const { config, configPath } = configStore
 
   let runtimeRef: HerdrRuntime | null = null
   const ownsVelaDaemon =
@@ -227,6 +220,22 @@ export async function createBridgeServer(
   let nextClientId = 0
   let nextWatchToken = 0
   let disposed = false
+
+  const syncConfigFromDisk = (): void => {
+    const tokenChanged = configStore.syncFromDisk({
+      onError: (error) => options.onError?.('config:reload', error),
+    })
+    if (!tokenChanged) return
+    for (const client of [...clients.values()]) {
+      if (client.authToken === config.token) continue
+      try {
+        client.ws.close(4001, 'Token rotated')
+      } catch {
+        // Ignore close errors on already-closed sockets.
+      }
+      cleanupClient(client.id)
+    }
+  }
 
   const syncActiveTerminals = () => {
     const active: string[] = []
@@ -293,21 +302,17 @@ export async function createBridgeServer(
     }
     switch (payload.method) {
       case 'getBridgeInfo':
+        syncConfigFromDisk()
         return buildBridgeInfo()
       case 'getNotificationSettings':
+        syncConfigFromDisk()
         return { ...config.notifications }
       case 'saveNotificationSettings': {
         const patch = validateNotificationSettingsPatch(payload.patch)
-        config.notifications = {
-          ...config.notifications,
-          ...patch,
-        }
-        if (configPath) {
-          saveBridgeConfig(config, { configPath })
-        }
-        return { ...config.notifications }
+        return configStore.updateNotifications(patch)
       }
       case 'testNotification': {
+        syncConfigFromDisk()
         const channel = validateTestNotificationTarget(payload.channel)
         return notifier.sendTest(channel)
       }
@@ -373,6 +378,8 @@ export async function createBridgeServer(
     scope: 'herdr' | 'workspace' | 'bridge',
     payload: unknown,
   ): Promise<void> => {
+    syncConfigFromDisk()
+    if (client.closed) return
     try {
       let data: unknown
       if (scope === 'herdr') {
@@ -489,6 +496,7 @@ export async function createBridgeServer(
   if (heartbeatIntervalMs > 0) {
     heartbeatTimer = setInterval(() => {
       if (disposed) return
+      syncConfigFromDisk()
       const now = Date.now()
       for (const client of [...clients.values()]) {
         if (now - client.lastSeenMs > heartbeatTimeoutMs) {
@@ -514,6 +522,7 @@ export async function createBridgeServer(
       fetch(req, srv) {
         const url = new URL(req.url)
         if (req.method === 'GET' && url.pathname === '/v1/health') {
+          syncConfigFromDisk()
           if (
             !verifyBearerHeader(req.headers.get('authorization'), config.token)
           ) {
@@ -522,13 +531,16 @@ export async function createBridgeServer(
           return jsonResponse(buildHealth())
         }
         if (req.method === 'GET' && url.pathname === '/v1/ws') {
+          syncConfigFromDisk()
           if (
             !verifyBearerHeader(req.headers.get('authorization'), config.token)
           ) {
             return unauthorizedResponse()
           }
           const clientId = ++nextClientId
-          if (srv.upgrade(req, { data: { clientId } })) {
+          if (
+            srv.upgrade(req, { data: { clientId, authToken: config.token } })
+          ) {
             return undefined
           }
           return jsonResponse(
@@ -556,6 +568,7 @@ export async function createBridgeServer(
           const id = ws.data.clientId
           const client: ConnectedClient = {
             id,
+            authToken: ws.data.authToken,
             ws,
             closed: false,
             lastSeenMs: Date.now(),
