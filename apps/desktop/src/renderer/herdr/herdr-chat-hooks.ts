@@ -3,11 +3,13 @@
  * resetting cleanly on `terminal.address` switches while `<HerdrChatView />` stays mounted.
  */
 
-import { type RefObject, useEffect, useState } from 'react'
+import { type RefObject, useCallback, useEffect, useState } from 'react'
 import { attachmentMimeType } from '../../shared/attachment-mime.ts'
 import type { ComposerAttachment } from '../../shared/bridge.ts'
 import { HERDR_MAX_PUT_BYTES } from '../../shared/herdr.ts'
+import { errorMessage } from '../errors.ts'
 import { FIND_IN_SESSION_EVENT } from '../frame/use-app-shortcuts.ts'
+import { vela } from '../vela.ts'
 import {
   type HerdrMessageAttachment,
   isImageAttachmentName,
@@ -113,4 +115,42 @@ export function useHerdrFindInSession(
     findFocusSeq,
     closeFind: () => setFindOpen(false),
   }
+}
+
+/** Terminal-scoped topbar & interrupt callbacks that guard stale async errors across switches. */
+export function useHerdrTerminalActions(
+  address: string,
+  activeAddressRef: RefObject<string>,
+  setNotice: (notice: string | null) => void,
+) {
+  const handleOpenInHerdr = useCallback(async () => {
+    setNotice(null)
+    try {
+      await vela.herdr.openInHerdr(address)
+    } catch (cause) {
+      if (activeAddressRef.current === address) {
+        setNotice(errorMessage(cause))
+      }
+    }
+  }, [address, activeAddressRef, setNotice])
+
+  const handleCopyAddress = useCallback(() => {
+    setNotice(null)
+    void vela.copyMessageCode(address).catch((cause) => {
+      if (activeAddressRef.current === address) {
+        setNotice(errorMessage(cause))
+      }
+    })
+  }, [address, activeAddressRef, setNotice])
+
+  const handleStop = useCallback(() => {
+    setNotice(null)
+    void vela.herdr.interrupt(address).catch((cause) => {
+      if (activeAddressRef.current === address) {
+        setNotice(errorMessage(cause))
+      }
+    })
+  }, [address, activeAddressRef, setNotice])
+
+  return { handleOpenInHerdr, handleCopyAddress, handleStop }
 }

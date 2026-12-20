@@ -23,6 +23,7 @@ import {
   type ThemeAppearanceOptions,
 } from '../shared/theme-engine.ts'
 import type { ResolvedThemeMode } from '../shared/theme-palettes.ts'
+import { isArtifactPopoutWindow } from './artifacts/popout-model.ts'
 import { extractMessageText } from './runtime-session-history.ts'
 
 const hudWindows = new WeakSet<object>()
@@ -39,11 +40,16 @@ export function isNotificationHudWindow(
   return Boolean(window && hudWindows.has(window))
 }
 
-/** Filters an Electron window list down to live main Vela windows, excluding the Alert HUD overlay. */
+/** Filters an Electron window list down to live main Vela windows, excluding Alert HUD overlays and Artifact pop-outs. */
 export function filterMainWindows<T extends { isDestroyed?: () => boolean }>(
   windows: readonly T[],
 ): T[] {
-  return windows.filter((win) => !win.isDestroyed?.() && !hudWindows.has(win))
+  return windows.filter(
+    (win) =>
+      !win.isDestroyed?.() &&
+      !hudWindows.has(win) &&
+      !isArtifactPopoutWindow(win),
+  )
 }
 
 export const MAX_HUD_CARDS = 3

@@ -1,0 +1,167 @@
+/**
+ * Shared React hook unifying session artifact discovery, selection, scope cleanup,
+ * and chat feedback delivery for both Herdr terminals and Vela Project sessions.
+ */
+
+import { useCallback, useEffect, useMemo } from 'react'
+import type { Message } from '../../shared/bridge.ts'
+import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
+import { vela } from '../vela.ts'
+import type {
+  ArtifactFeedbackOutcome,
+  SessionArtifactsContextValue,
+} from './artifact-context.tsx'
+import {
+  discoverSessionArtifacts,
+  matchInlineCodeArtifact,
+} from './artifact-discovery.ts'
+import {
+  setSelectedArtifactForScope,
+  useSelectedArtifactForScope,
+} from './artifact-selection-store.ts'
+import type { SessionArtifactItem } from './artifact-types.ts'
+
+export type UseSessionArtifactsOptions = {
+  scope: string
+  messages: readonly Message[]
+  workspaceTarget?: WorkspaceInspectorTarget
+  workspaceCwd?: string
+  panelOpen: boolean
+  onOpenPanel: () => void
+  onClosePanel: () => void
+  onSendFeedback: (
+    text: string,
+    mode?: 'send' | 'draft',
+  ) => Promise<ArtifactFeedbackOutcome> | ArtifactFeedbackOutcome
+  /**
+   * When true (default), unmounting or switching `scope` revokes all artifact
+   * tokens and pop-outs owned by this session scope. Secondary consumers such as
+   * `SessionInspector` pass `false` so closing the inspector never revokes a
+   * scope still owned by the open `SessionView`.
+   */
+  ownsScopeLifecycle?: boolean
+}
+
+export type SessionArtifactsState = {
+  artifacts: readonly SessionArtifactItem[]
+  count: number
+  activeArtifactId: string | null
+  selectArtifact: (artifactId: string) => void
+  contextValue: SessionArtifactsContextValue
+}
+
+export function useSessionArtifacts({
+  scope,
+  messages,
+  workspaceTarget,
+  workspaceCwd,
+  panelOpen,
+  onOpenPanel,
+  onClosePanel,
+  onSendFeedback,
+  ownsScopeLifecycle = true,
+}: UseSessionArtifactsOptions): SessionArtifactsState {
+  const artifacts = useMemo(
+    () =>
+      discoverSessionArtifacts(messages, {
+        workspaceTarget,
+        workspaceCwd,
+      }),
+    [messages, workspaceTarget, workspaceCwd],
+  )
+
+  const storedActiveId = useSelectedArtifactForScope(scope)
+
+  const activeArtifactId = useMemo(() => {
+    if (
+      storedActiveId &&
+      artifacts.some((item) => item.id === storedActiveId)
+    ) {
+      return storedActiveId
+    }
+    return artifacts.at(-1)?.id ?? null
+  }, [artifacts, storedActiveId])
+
+  useEffect(() => {
+    if (!ownsScopeLifecycle) return
+    return () => {
+      const revokeScope = vela?.artifacts?.revokeScope
+      if (typeof revokeScope === 'function') {
+        void revokeScope(scope).catch(() => {})
+      }
+    }
+  }, [scope, ownsScopeLifecycle])
+
+  const selectArtifact = useCallback(
+    (artifactId: string) => {
+      setSelectedArtifactForScope(scope, artifactId)
+    },
+    [scope],
+  )
+
+  const openArtifact = useCallback(
+    (artifactId: string) => {
+      setSelectedArtifactForScope(scope, artifactId)
+      onOpenPanel()
+    },
+    [scope, onOpenPanel],
+  )
+
+  const findInlineArtifact = useCallback(
+    (opts: { messageId?: string; language: string; source: string }) =>
+      matchInlineCodeArtifact(artifacts, opts),
+    [artifacts],
+  )
+
+  const workspaceArtifactsForMessage = useCallback(
+    (messageId: string, mergedMessageIds?: readonly string[]) => {
+      const idSet = mergedMessageIds?.length
+        ? new Set([messageId, ...mergedMessageIds])
+        : null
+      return artifacts.filter(
+        (item) =>
+          !item.inlineBlockCard &&
+          item.kind !== 'mermaid' &&
+          (idSet ? idSet.has(item.messageId) : item.messageId === messageId),
+      )
+    },
+    [artifacts],
+  )
+
+  const contextValue = useMemo<SessionArtifactsContextValue>(
+    () => ({
+      scope,
+      workspaceTarget,
+      artifacts,
+      activeArtifactId,
+      panelOpen,
+      findInlineArtifact,
+      workspaceArtifactsForMessage,
+      openArtifact,
+      selectArtifact,
+      closeArtifacts: onClosePanel,
+      sendFeedbackToChat: onSendFeedback,
+    }),
+    [
+      scope,
+      workspaceTarget,
+      artifacts,
+      activeArtifactId,
+      panelOpen,
+      findInlineArtifact,
+      workspaceArtifactsForMessage,
+      openArtifact,
+      selectArtifact,
+      onClosePanel,
+      onSendFeedback,
+    ],
+  )
+
+  return {
+    artifacts,
+    count: artifacts.length,
+    activeArtifactId,
+    selectArtifact,
+    contextValue,
+  }
+}

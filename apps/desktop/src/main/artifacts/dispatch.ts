@@ -8,6 +8,7 @@ import {
   ARTIFACT_MAX_BYTES,
   type ArtifactInlineLanguage,
   type ArtifactRegisterInput,
+  type ArtifactSessionHandle,
   type ArtifactUpdateInput,
   isAllowedArtifactMime,
 } from '../../shared/artifacts.ts'
@@ -29,6 +30,13 @@ const INLINE_LANGUAGE_SET = new Set<string>(ARTIFACT_INLINE_LANGUAGES)
 export type ArtifactsDispatchDeps = {
   registry: ArtifactRegistry
   getWorkspaceResolver?: () => WorkspaceResolverDeps
+  openPopout?: (
+    handle: ArtifactSessionHandle,
+    title?: string,
+  ) => boolean | Promise<boolean>
+  closePopoutByToken?: (token: string) => void
+  closePopoutByScope?: (scope: string) => void
+  openInBrowser?: (token: string) => Promise<boolean>
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -290,10 +298,12 @@ export async function dispatchArtifactsRequest(
     }
     case 'revoke': {
       const token = assertToken(request.token)
+      deps.closePopoutByToken?.(token)
       return deps.registry.revoke(token)
     }
     case 'revokeScope': {
       const scope = assertIdentifier(request.scope, 'scope')
+      deps.closePopoutByScope?.(scope)
       return deps.registry.revokeScope(scope)
     }
     case 'list': {
@@ -302,6 +312,28 @@ export async function dispatchArtifactsRequest(
           ? assertIdentifier(request.scope, 'scope')
           : undefined
       return deps.registry.list(scope)
+    }
+    case 'openPopout': {
+      const token = assertToken(request.token)
+      const title = assertOptionalTitle(request.title)
+      if (!deps.openPopout) {
+        throw new Error('Artifact pop-out window handler is unavailable')
+      }
+      const handle = deps.registry.list().find((item) => item.token === token)
+      if (!handle) {
+        throw new Error(`Unknown artifact token: ${token}`)
+      }
+      return deps.openPopout(handle, title)
+    }
+    case 'openInBrowser': {
+      const token = assertToken(request.token)
+      if (!deps.openInBrowser) {
+        throw new Error('Artifact external browser handler is unavailable')
+      }
+      if (!deps.registry.peek(token)) {
+        throw new Error(`Unknown artifact token: ${token}`)
+      }
+      return deps.openInBrowser(token)
     }
     default:
       throw new Error(`Unsupported Artifacts IPC method: ${request.method}`)

@@ -10,6 +10,9 @@ import {
   useState,
 } from 'react'
 import type { ExtraProps } from 'react-markdown'
+import { ArtifactCard } from '../artifacts/artifact-card.tsx'
+import { useSessionArtifactsContext } from '../artifacts/artifact-context.tsx'
+import { MermaidFigure } from '../artifacts/mermaid-figure.tsx'
 import { cn } from '../ui/cn.ts'
 import { CopyIcon } from '../ui/copy-icon.tsx'
 import { vela } from '../vela.ts'
@@ -97,6 +100,7 @@ export function CodeBlock({
   node,
 }: ComponentPropsWithoutRef<'pre'> & ExtraProps) {
   const scope = useContext(CodeBlockScopeContext)
+  const artifactsCtx = useSessionArtifactsContext()
   const rawOffset = node?.position?.start.offset
   const offset =
     rawOffset !== undefined ? rawOffset + (scope?.baseOffset ?? 0) : undefined
@@ -136,9 +140,42 @@ export function CodeBlock({
 
   const { className, source } = extractCodeChild(children)
   const language = normalizeCodeLanguage(className)
+  const rawLangToken =
+    className
+      ?.match(/language-([^\s]+)/i)?.[1]
+      ?.trim()
+      .toLowerCase() ?? ''
+  const isMermaid =
+    language === 'mermaid' ||
+    rawLangToken === 'mermaid' ||
+    rawLangToken === 'mmd'
+  const artifactLang = isMermaid
+    ? 'mermaid'
+    : rawLangToken === 'html' ||
+        rawLangToken === 'htm' ||
+        rawLangToken === 'svg' ||
+        rawLangToken === 'jsx' ||
+        rawLangToken === 'tsx'
+      ? rawLangToken
+      : language === 'html' ||
+          language === 'svg' ||
+          language === 'jsx' ||
+          language === 'tsx'
+        ? language
+        : null
+  const matchedArtifact = useMemo(() => {
+    if (!artifactsCtx || !artifactLang || source === undefined) return undefined
+    return artifactsCtx.findInlineArtifact({
+      messageId: scope?.messageId,
+      language: artifactLang,
+      source,
+    })
+  }, [artifactsCtx, artifactLang, scope?.messageId, source])
   const tokenCacheRef = useRef<IncrementalTokenState | null>(null)
   const tokens = useMemo(() => {
-    if (source === undefined) return undefined
+    if (source === undefined || isMermaid || matchedArtifact?.inlineBlockCard) {
+      return undefined
+    }
     const next = tokenizeCodeIncremental(
       tokenCacheRef.current,
       source,
@@ -146,7 +183,40 @@ export function CodeBlock({
     )
     tokenCacheRef.current = next
     return next.tokens
-  }, [source, language])
+  }, [source, language, isMermaid, matchedArtifact?.inlineBlockCard])
+
+  if (isMermaid && source !== undefined) {
+    return (
+      <MermaidFigure
+        source={source}
+        streaming={Boolean(scope?.live)}
+        dataSource={node?.properties['data-source']}
+        onOpen={
+          matchedArtifact && artifactsCtx
+            ? () => artifactsCtx.openArtifact(matchedArtifact.id)
+            : undefined
+        }
+      />
+    )
+  }
+
+  if (matchedArtifact?.inlineBlockCard && artifactsCtx) {
+    return (
+      <div
+        className="[margin-block-end:0.75em]"
+        data-source={node?.properties['data-source']}
+      >
+        <ArtifactCard
+          artifact={matchedArtifact}
+          isOpen={
+            artifactsCtx.panelOpen &&
+            artifactsCtx.activeArtifactId === matchedArtifact.id
+          }
+          onOpen={() => artifactsCtx.openArtifact(matchedArtifact.id)}
+        />
+      </div>
+    )
+  }
 
   const handleCopy = () => {
     const text = source ?? block.current?.textContent ?? ''

@@ -255,6 +255,7 @@ beforeAll(async () => {
     entryTsx,
     `
 import { useState } from 'react'
+import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import ${JSON.stringify(join(desktopRoot, 'src/styles/base.css'))}
 import { discardComposerDraft } from ${JSON.stringify(join(rendererDir, 'components/composer-drafts.ts'))}
@@ -423,6 +424,7 @@ function Harness({ config }) {
       value={{
         tab,
         select,
+        openArtifacts: () => select('Artifacts'),
         openChanges: () => select('Changes'),
         openTree: () => select('Branch Tree'),
       }}
@@ -463,7 +465,9 @@ window.__mountSessionInspector = (config) => {
   } else {
     localStorage.setItem('vela:inspector-width', String(config.savedWidth))
   }
-  root.render(<Harness key={String(mountSeq)} config={config} />)
+  flushSync(() => {
+    root.render(<Harness key={String(mountSeq)} config={config} />)
+  })
 }
 `,
   )
@@ -577,6 +581,7 @@ test('local workspace renders Changes, Commits, Files, Branch Tree tabs with cro
   const tabs = inspector.getByRole('tab')
   await expect(tabs.allTextContents()).resolves.toEqual([
     'Overview',
+    'Artifacts',
     'Changes',
     'Commits',
     'Files',
@@ -746,6 +751,7 @@ test('Docker and Lark sessions fall back to ChangesView and show local-only copy
   const inspector = page.getByRole('complementary', { name: 'Inspector' })
   await expect(inspector.getByRole('tab').allTextContents()).resolves.toEqual([
     'Overview',
+    'Artifacts',
     'Changes',
     'Commits',
     'Files',

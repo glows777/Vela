@@ -11,6 +11,7 @@ import {
   type ArtifactsDispatchDeps,
   dispatchArtifactsRequest,
 } from './dispatch.ts'
+import { isArtifactPopoutWindow } from './popout-model.ts'
 
 export type ArtifactsIpcController = {
   dispose(): void
@@ -22,8 +23,12 @@ function isMainFrameSender(
 ): boolean {
   const win = BrowserWindow.fromWebContents(sender)
   return (
-    Boolean(win && !win.isDestroyed() && !isNotificationHudWindow(win)) &&
-    senderFrame === sender.mainFrame
+    Boolean(
+      win &&
+        !win.isDestroyed() &&
+        !isNotificationHudWindow(win) &&
+        !isArtifactPopoutWindow(win),
+    ) && senderFrame === sender.mainFrame
   )
 }
 
