@@ -34,6 +34,20 @@ afterAll(() => {
   for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true })
 })
 
+async function waitUntil(
+  check: () => boolean,
+  label: string,
+  timeoutMs = 2_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (check()) return
+    await Bun.sleep(5)
+  }
+  if (check()) return
+  throw new Error(`Timed out waiting for: ${label}`)
+}
+
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
   return {
     address: 't1',
@@ -231,7 +245,10 @@ describe('HerdrTranscriptService & IPC wiring', () => {
       },
       background,
     ])
-    await Bun.sleep(20)
+    await waitUntil(
+      () => updates.at(-1)?.binding.kind === 'unbound',
+      'foreground switch to shell',
+    )
     expect(updates.at(-1)?.binding).toEqual({
       kind: 'unbound',
       engine: 'shell',
@@ -410,7 +427,10 @@ describe('HerdrTranscriptService & IPC wiring', () => {
 
     // Reopening resumes watching and emits the missed turn.
     service.setPaused(false)
-    await Bun.sleep(20)
+    await waitUntil(
+      () => (updates.at(-1)?.messages.length ?? 0) >= 2,
+      'missed turn after resume',
+    )
     expect(updates.at(-1)?.messages.map((m) => m.text)).toEqual([
       'Turn 1',
       'Turn 2',
@@ -422,7 +442,10 @@ describe('HerdrTranscriptService & IPC wiring', () => {
       message: { role: 'user', content: 'Turn 3' },
     })}\n`
     pushTerminals([{ ...remote, turn: 3 }])
-    await Bun.sleep(20)
+    await waitUntil(
+      () => (updates.at(-1)?.messages.length ?? 0) >= 3,
+      'turn 3 after reopen',
+    )
     expect(updates.at(-1)?.messages.map((m) => m.text)).toEqual([
       'Turn 1',
       'Turn 2',
@@ -476,7 +499,10 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     const reopened = await service.getTranscript('box/t10', true)
     expect(reopened.error).toBeUndefined()
     expect(reopened.messages.map((m) => m.text)).toEqual(['First', 'Second'])
-    await Bun.sleep(20)
+    await waitUntil(
+      () => (updates.at(-1)?.messages.length ?? 0) >= 3,
+      'background tail after reopen',
+    )
     expect(updates.at(-1)?.error).toBeUndefined()
     expect(updates.at(-1)?.messages.map((m) => m.text)).toEqual([
       'First',
@@ -487,7 +513,14 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     // File truncation recovers cleanly on next refresh without surfacing an offset error.
     files[relPath] = mkLine('Reset')
     pushTerminals([{ ...remote, turn: 3 }])
-    await Bun.sleep(20)
+    await waitUntil(
+      () =>
+        updates
+          .at(-1)
+          ?.messages.map((m) => m.text)
+          .join(',') === 'Reset',
+      'truncation reset update',
+    )
     expect(updates.at(-1)?.error).toBeUndefined()
     expect(updates.at(-1)?.messages.map((m) => m.text)).toEqual(['Reset'])
 
@@ -801,7 +834,12 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     const claudeLine = `${JSON.stringify({ type: 'user', message: { role: 'user', content: 'First Claude msg' } })}\n`
     writeFileSync(claudeAbs, claudeLine)
     files[claudeAbs] = claudeLine
-    await Bun.sleep(70)
+    await waitUntil(
+      () =>
+        (updates.filter((u) => u.terminal === 't-claude').at(-1)?.messages
+          .length ?? 0) > 0,
+      't-claude transcript materialize',
+    )
     expect(
       updates
         .filter((u) => u.terminal === 't-claude')
@@ -816,7 +854,12 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     expect(velaInit.error).toBeUndefined()
     expect(velaInit.messages).toEqual([])
     velaReady = true
-    await Bun.sleep(70)
+    await waitUntil(
+      () =>
+        (updates.filter((u) => u.terminal === 't-vela').at(-1)?.messages
+          .length ?? 0) > 0,
+      't-vela session materialize',
+    )
     expect(
       updates
         .filter((u) => u.terminal === 't-vela')
@@ -846,7 +889,12 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     const piLine = `${JSON.stringify({ type: 'message', id: 'p1', message: { role: 'user', content: 'Hello pi' } })}\n`
     writeFileSync(piFile, piLine)
     files[piFile] = piLine
-    await Bun.sleep(70)
+    await waitUntil(
+      () =>
+        updates.filter((u) => u.terminal === 't-pi').at(-1)?.binding.kind ===
+        'file',
+      't-pi pending promotion',
+    )
     const piLast = updates.filter((u) => u.terminal === 't-pi').at(-1)
     expect(piLast?.binding).toEqual({
       kind: 'file',
@@ -867,7 +915,12 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     codexReady = true
     files[codexRel] =
       `${JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: 'Audit codex' } })}\n`
-    await Bun.sleep(70)
+    await waitUntil(
+      () =>
+        updates.filter((u) => u.terminal === 'box/t-codex').at(-1)?.binding
+          .kind === 'file' && labelWrites.length > 0,
+      'codex pending promotion and label persist',
+    )
     const codexLast = updates.filter((u) => u.terminal === 'box/t-codex').at(-1)
     expect(codexLast?.binding).toEqual({
       kind: 'file',
@@ -990,7 +1043,10 @@ describe('HerdrTranscriptService & IPC wiring', () => {
 
     // Start getTranscript(addr, true), then unwatch while resolveSessionBinding is awaiting.
     const inFlight = service.getTranscript('box/t-race', true)
-    await Bun.sleep(5)
+    await waitUntil(
+      () => raceExecCalls === 1,
+      'in-flight resolveSessionBinding exec',
+    )
     expect(raceExecCalls).toBe(1)
     service.unwatch('box/t-race')
     releaseRaceExec()
@@ -1029,7 +1085,7 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     const service = new HerdrTranscriptService({
       client: fake.client,
       homeDir: home,
-      sendNudgeDelaysMs: [25, 90],
+      sendNudgeDelaysMs: [25, 120],
     })
     service.onUpdate((state) => updates.push(state.messages.length))
 
@@ -1046,20 +1102,23 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     files[rel] +=
       `${JSON.stringify({ type: 'user', uuid: 'u2', parentUuid: 'u1', timestamp: '2026-12-17T00:00:02Z', message: { role: 'user', content: 'Second' } })}\n`
     service.notifySent('box/t-send')
-    await Bun.sleep(55)
+    await waitUntil(() => updates.length >= 1, 'fast send nudge update')
     expect(updates).toEqual([2])
     const readsAfterFast = fake.readCalls.length
-    await Bun.sleep(70)
+    await Bun.sleep(130)
     expect(fake.readCalls.length).toBe(readsAfterFast)
 
     // When fast nudge sees no new user message yet, follow-up nudge fires at delay[1].
     service.notifySent('box/t-send')
-    await Bun.sleep(50)
+    await waitUntil(
+      () => fake.readCalls.length > readsAfterFast,
+      'fast nudge read',
+    )
     const readsMid = fake.readCalls.length
     expect(readsMid).toBeGreaterThan(readsAfterFast)
     files[rel] +=
       `${JSON.stringify({ type: 'user', uuid: 'u3', parentUuid: 'u2', timestamp: '2026-12-17T00:00:04Z', message: { role: 'user', content: 'Third' } })}\n`
-    await Bun.sleep(75)
+    await waitUntil(() => updates.length >= 2, 'follow-up nudge update')
     expect(fake.readCalls.length).toBeGreaterThan(readsMid)
     expect(updates).toEqual([2, 3])
 
@@ -1159,7 +1218,11 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     expect(opened.hasEarlier).toBe(true)
 
     // Background prefetch fetches lines 3..4 once and stops (never fetches lines 1..2).
-    await Bun.sleep(35)
+    await waitUntil(
+      () => readOps.some((op) => op.offset === 3 && op.limit === 2),
+      'background prefetch of lines 3..4',
+    )
+    await Bun.sleep(20)
     const earlierReadsAfterOpen = readOps.filter(
       (op) => op.offset === 3 && op.limit === 2,
     )
@@ -1170,9 +1233,14 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     expect(twoPagesBackReads).toHaveLength(0)
 
     // Subsequent EOF tail refresh neither leaks prefetched lines nor re-prefetches 3..4.
+    const readsBeforeTurn2 = readOps.length
     snapshot = { ...snapshot, terminals: [{ ...term, turn: 2 }] }
     for (const listener of listeners) listener(snapshot)
-    await Bun.sleep(30)
+    await waitUntil(
+      () => readOps.length > readsBeforeTurn2,
+      'EOF tail refresh on turn 2',
+    )
+    await Bun.sleep(15)
     expect(
       readOps.filter((op) => op.offset === 3 && op.limit === 2),
     ).toHaveLength(1)
@@ -1185,7 +1253,10 @@ describe('HerdrTranscriptService & IPC wiring', () => {
       readOps.filter((op) => op.offset === 3 && op.limit === 2),
     ).toHaveLength(1)
 
-    await Bun.sleep(25)
+    await waitUntil(
+      () => readOps.some((op) => op.offset === 1 && op.limit === 2),
+      'background prefetch of lines 1..2',
+    )
     expect(
       readOps.filter((op) => op.offset === 1 && op.limit === 2),
     ).toHaveLength(1)
@@ -1311,7 +1382,10 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     service.onUpdate((s) => updates.push(s))
 
     await service.getTranscript('box/t-sf', true)
-    await Bun.sleep(20)
+    await waitUntil(
+      () => releasePrefetchGate !== null,
+      'in-flight prefetch gate for lines 3..4',
+    )
     expect(releasePrefetchGate).not.toBeNull()
     expect(
       readOps.filter((op) => op.offset === 3 && op.limit === 2),
@@ -1335,16 +1409,24 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     // Failed silent background prefetch of 1..2 must NOT emit an error update
     // AND must NOT retry on subsequent watched refreshes (zero SSH retry storm),
     // while explicit loadEarlier still retries and surfaces the real error loudly.
-    await Bun.sleep(25)
+    await waitUntil(
+      () => readOps.some((op) => op.offset === 1 && op.limit === 2),
+      'background prefetch attempt for lines 1..2',
+    )
+    await Bun.sleep(15)
     expect(updates.every((u) => !u.error)).toBe(true)
     const offset1AttemptsAfterFail = readOps.filter(
       (op) => op.offset === 1 && op.limit === 2,
     ).length
     expect(offset1AttemptsAfterFail).toBe(1)
     for (const turn of [2, 3, 4]) {
+      const readsBeforeTurn = readOps.length
       snapshot = { ...snapshot, terminals: [{ ...term, turn }] }
       for (const listener of listeners) listener(snapshot)
-      await Bun.sleep(20)
+      await waitUntil(
+        () => readOps.length > readsBeforeTurn,
+        `watched tail refresh for turn ${turn}`,
+      )
     }
     expect(
       readOps.filter((op) => op.offset === 1 && op.limit === 2).length,
@@ -1354,9 +1436,18 @@ describe('HerdrTranscriptService & IPC wiring', () => {
 
     // Once healthy again, prefetch caches 1..2; setPaused(true) invalidates it so next loadEarlier re-reads.
     failOffset1 = false
+    const offset1BeforeReopen = readOps.filter(
+      (op) => op.offset === 1 && op.limit === 2,
+    ).length
     service.unwatch('box/t-sf')
     await service.getTranscript('box/t-sf', true)
-    await Bun.sleep(25)
+    await waitUntil(
+      () =>
+        readOps.filter((op) => op.offset === 1 && op.limit === 2).length >
+        offset1BeforeReopen,
+      'background prefetch of lines 1..2 after reopen',
+    )
+    await Bun.sleep(10)
     const readsFor1BeforePause = readOps.filter(
       (op) => op.offset === 1 && op.limit === 2,
     ).length
@@ -1386,12 +1477,28 @@ describe('HerdrTranscriptService & IPC wiring', () => {
       pageSize: 2,
       prefetchDelayMs: 5,
     })
+    const service3Updates: HerdrTranscriptState<Message>[] = []
+    service3.onUpdate((s) => service3Updates.push(s))
+    const readsBeforeS3 = readOps.length
     await service3.getTranscript('box/t-sf', true)
-    await Bun.sleep(25)
+    await waitUntil(
+      () =>
+        readOps
+          .slice(readsBeforeS3)
+          .some((op) => op.offset === 3 && op.limit === 2),
+      'service3 initial prefetch of lines 3..4',
+    )
     files[rel] = [10, 11, 12, 13].map(mkUser).join('')
     snapshot = { ...snapshot, terminals: [{ ...term, turn: 2 }] }
     for (const listener of listeners) listener(snapshot)
-    await Bun.sleep(30)
+    await waitUntil(
+      () =>
+        service3Updates
+          .at(-1)
+          ?.messages.map((m) => m.text)
+          .join(',') === 'm12,m13',
+      'service3 truncation reopen update',
+    )
     const afterTruncate = await service3.loadEarlier('box/t-sf')
     expect(afterTruncate.messages.map((m) => m.text)).toEqual([
       'm10',
@@ -1584,16 +1691,21 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     expect(init.messages.map((m) => m.text)).toEqual(['m5', 'm6'])
 
     gateEarlierRead = true
+    releaseEarlierRead = null
     const inFlightEarlier = service.loadEarlier('box/t-race2')
-    await Bun.sleep(10)
+    await waitUntil(() => releaseEarlierRead !== null, 'gated earlier read')
     expect(releaseEarlierRead).not.toBeNull()
 
     // File truncates to 3 lines while loadEarlier is in flight; trigger watched tail() which calls open().
     files[relA] = [20, 21, 22].map(mkUser).join('')
     gateTruncateProbe = true
+    releaseTruncateProbe = null
     snapshot = { ...snapshot, terminals: [{ ...termA, turn: 2 }, termVela] }
     for (const listener of listeners) listener(snapshot)
-    await Bun.sleep(10)
+    await waitUntil(
+      () => releaseTruncateProbe !== null,
+      'gated truncation probe',
+    )
     expect(releaseTruncateProbe).not.toBeNull()
 
     // Start a fresh loadEarlier while open() is mid-await AND release the stale earlier read.
@@ -1620,8 +1732,12 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     files[relA] = [1, 2, 3, 4, 5, 6].map(mkUser).join('')
     await service.getTranscript('box/t-race2', true, true)
     gateEarlierRead = true
+    releaseEarlierRead = null
     const staleFileEarlier = service.loadEarlier('box/t-race2')
-    await Bun.sleep(10)
+    await waitUntil(
+      () => releaseEarlierRead !== null,
+      'gated stale earlier read',
+    )
     expect(releaseEarlierRead).not.toBeNull()
     const rebound = await service.bindTranscript('box/t-race2', uuidB, relB)
     expect(rebound.messages.map((m) => m.text)).toEqual(['m50', 'm51'])
@@ -1638,8 +1754,12 @@ describe('HerdrTranscriptService & IPC wiring', () => {
 
     // 4. Disposing while a vela-rpc loadEarlier is in-flight must NOT resurrect cache or emit updates.
     await service.getTranscript('t-vela-race', false)
+    releaseVelaEarlier = null
     const staleVelaEarlier = service.loadEarlier('t-vela-race')
-    await Bun.sleep(10)
+    await waitUntil(
+      () => releaseVelaEarlier !== null,
+      'gated vela earlier read',
+    )
     expect(releaseVelaEarlier).not.toBeNull()
     const updatesBeforeDispose = updates.length
     service.dispose()
@@ -1761,7 +1881,10 @@ describe('HerdrTranscriptService & IPC wiring', () => {
       // Working polls read transcript directly without re-running binding resolution.
       const bindingProbesBeforePoll = execCalls
       const readsBeforePoll = fileReads
-      await Bun.sleep(130)
+      await waitUntil(
+        () => fileReads > readsBeforePoll,
+        'working poll transcript read',
+      )
       expect(fileReads).toBeGreaterThan(readsBeforePoll)
       expect(execCalls).toBe(bindingProbesBeforePoll)
 
@@ -1769,7 +1892,10 @@ describe('HerdrTranscriptService & IPC wiring', () => {
       term = { ...term, turn: 2 }
       snapshot = { ...snapshot, terminals: [term] }
       for (const listener of listeners) listener(snapshot)
-      await Bun.sleep(60)
+      await waitUntil(
+        () => execCalls > bindingProbesBeforePoll,
+        'binding re-probe after turn change',
+      )
       expect(execCalls).toBeGreaterThan(bindingProbesBeforePoll)
     } finally {
       service.dispose()
