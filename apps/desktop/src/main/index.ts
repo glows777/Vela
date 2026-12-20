@@ -20,6 +20,7 @@ import { configureAppIdentity, resolveAppIconPath } from './app-identity.ts'
 import { installDefaultContextMenu } from './context-menu.ts'
 import { type HerdrIpcController, setupHerdrIpc } from './herdr/ipc.ts'
 import { type DesktopHostController, startHost } from './host.ts'
+import { hydrateDesktopProcessPath } from './login-shell-path.ts'
 import {
   createNotificationHudController,
   type NotificationHudController,
@@ -332,6 +333,7 @@ const showOrCreateMainWindow = (hostError: boolean): BrowserWindow => {
 const primary = app.requestSingleInstanceLock({ executable: process.execPath })
 async function startDesktop() {
   let hostError = false
+  await hydrateDesktopProcessPath()
   notificationHud = createNotificationHudController({
     mainDir,
     getThemeAppearance: () => loadPreferences(hostController?.userDataDir),

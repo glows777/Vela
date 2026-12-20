@@ -4,10 +4,9 @@
  * Kept free of `electron` imports so unit tests can exercise every engine directly under Bun.
  */
 
-import { execFileSync } from 'node:child_process'
-import { accessSync, constants, readdirSync, statSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { accessSync, constants, statSync } from 'node:fs'
 import path from 'node:path'
+import { collectHydratedPathDirs } from '../login-shell-path.ts'
 import { parseAgyTranscript } from './parsers/agy.ts'
 import { asRecord, truncateUtf16, UUID_RE } from './parsers/normalize.ts'
 import type { IndexedLine } from './parsers/types.ts'
@@ -19,7 +18,6 @@ const SIDE_CHAT_AGY_SUMMARY_TURNS = 12
 const SIDE_CHAT_AGY_SUMMARY_CHARS = 8_000
 
 const AGY_SIDE_ID_RE = /side_question_cascade_ids:\s*"([0-9a-f-]{36})"/gi
-const LOGIN_PATH_TIMEOUT_MS = 2_000
 
 export type SideChatParseResult =
   | { ok: true; answer: string }
@@ -572,8 +570,6 @@ export function buildAgySummaryFromTranscript(
 
 // --- Local binary resolution ---
 
-let cachedLoginShellPath: string | null = null
-
 function defaultIsExecutable(candidate: string): boolean {
   try {
     if (!statSync(candidate).isFile()) return false
@@ -581,55 +577,6 @@ function defaultIsExecutable(candidate: string): boolean {
     return true
   } catch {
     return false
-  }
-}
-
-const PATH_START_MARK = '__VELA_PATH_START__'
-const PATH_END_MARK = '__VELA_PATH_END__'
-
-function readLoginShellPath(env: Record<string, string | undefined>): string {
-  if (cachedLoginShellPath !== null) return cachedLoginShellPath
-  const shell = env.SHELL?.trim()
-  if (!shell || !path.isAbsolute(shell)) {
-    cachedLoginShellPath = ''
-    return ''
-  }
-  const isFish = path.basename(shell).toLowerCase() === 'fish'
-  const cmd = isFish
-    ? `printf '${PATH_START_MARK}%s${PATH_END_MARK}' (string join : $PATH)`
-    : `printf '${PATH_START_MARK}%s${PATH_END_MARK}' "$PATH"`
-  try {
-    const out = execFileSync(shell, ['-lc', cmd], {
-      timeout: LOGIN_PATH_TIMEOUT_MS,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    })
-    const start = out.indexOf(PATH_START_MARK)
-    const end =
-      start >= 0
-        ? out.indexOf(PATH_END_MARK, start + PATH_START_MARK.length)
-        : -1
-    cachedLoginShellPath =
-      start >= 0 && end >= 0
-        ? out.slice(start + PATH_START_MARK.length, end).trim()
-        : ''
-  } catch {
-    cachedLoginShellPath = ''
-  }
-  return cachedLoginShellPath
-}
-
-function listNvmBinDirs(homeDir: string): string[] {
-  const versionsDir = path.join(homeDir, '.nvm', 'versions', 'node')
-  try {
-    return readdirSync(versionsDir, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => entry.name)
-      .sort()
-      .reverse()
-      .map((name) => path.join(versionsDir, name, 'bin'))
-  } catch {
-    return []
   }
 }
 
@@ -642,40 +589,6 @@ export type ResolveLocalBinaryOptions = {
   isExecutable?: (candidate: string) => boolean
 }
 
-function collectLocalPathDirs(
-  options: ResolveLocalBinaryOptions = {},
-): string[] {
-  const home = options.homeDir ?? homedir()
-  const env = options.env ?? process.env
-  const loginPath =
-    options.loginPath !== undefined
-      ? options.loginPath
-      : readLoginShellPath(env)
-
-  const dirs: string[] = []
-  for (const rawPath of [env.PATH ?? '', loginPath]) {
-    if (!rawPath) continue
-    for (const dir of rawPath.split(path.delimiter)) {
-      if (dir) dirs.push(dir)
-    }
-  }
-  dirs.push(
-    path.join(home, '.local', 'bin'),
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
-    ...listNvmBinDirs(home),
-  )
-
-  const seen = new Set<string>()
-  const unique: string[] = []
-  for (const dir of dirs) {
-    if (seen.has(dir)) continue
-    seen.add(dir)
-    unique.push(dir)
-  }
-  return unique
-}
-
 /**
  * Builds a complete `PATH` for local side-chat spawns (preserving login-shell and
  * standard install dirs so `#!/usr/bin/env node` shims work inside packaged `.app` builds).
@@ -685,7 +598,7 @@ export function buildLocalSpawnPath(
   options: ResolveLocalBinaryOptions = {},
 ): string {
   const binDir = path.dirname(binaryPath)
-  const dirs = collectLocalPathDirs(options)
+  const dirs = collectHydratedPathDirs(options)
   if (!dirs.includes(binDir)) dirs.unshift(binDir)
   return dirs.join(path.delimiter)
 }
@@ -702,7 +615,7 @@ export function resolveLocalBinary(
   if (path.isAbsolute(command)) {
     return isExec(command) ? command : null
   }
-  for (const dir of collectLocalPathDirs(options)) {
+  for (const dir of collectHydratedPathDirs(options)) {
     const candidate = path.join(dir, command)
     if (isExec(candidate)) return candidate
   }

@@ -575,6 +575,7 @@ export async function prepareSessionSetup(params: {
 
   const inactiveBuiltins: string[] = []
   const registry = createRuntimeSessionToolRegistry({
+    agentDir: state.options.agentDir,
     inactiveBuiltins,
     spillDir,
     cwd: location.cwd,
