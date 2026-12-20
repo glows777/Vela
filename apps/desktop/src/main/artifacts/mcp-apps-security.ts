@@ -14,6 +14,7 @@ import type {
   McpAppHandle,
   McpAppToolResult,
 } from '../../shared/mcp-apps.ts'
+import { isLoopbackHostname } from './csp.ts'
 import type { ArtifactRegistry } from './registry.ts'
 
 const MCP_UI_RESOURCE_SCHEME = 'ui://'
@@ -30,7 +31,6 @@ const MAX_CSP_DOMAIN_LENGTH = 256
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
 const WHITESPACE_RE = /\s/
 const CSP_FORBIDDEN_CHARS_RE = /[\s;,'"*\\]/
-const IPV4_LOOPBACK_RE = /^127(?:\.\d{1,3}){3}$/
 
 function isValidMcpUiUri(value: unknown): value is string {
   if (
@@ -180,26 +180,6 @@ function assertOptionalString(
 ): string | undefined {
   if (value === undefined) return undefined
   return assertIdentifier(value, label, maxLen)
-}
-
-function isLoopbackHostname(hostname: string): boolean {
-  const lower = hostname.toLowerCase().replace(/\.+$/, '')
-  const unbracketed =
-    lower.startsWith('[') && lower.endsWith(']') ? lower.slice(1, -1) : lower
-  return (
-    unbracketed === 'localhost' ||
-    unbracketed.endsWith('.localhost') ||
-    unbracketed === '0.0.0.0' ||
-    unbracketed === '::1' ||
-    unbracketed === '::' ||
-    unbracketed === '0:0:0:0:0:0:0:1' ||
-    unbracketed === '0:0:0:0:0:0:0:0' ||
-    unbracketed.startsWith('::ffff:7f') ||
-    unbracketed.startsWith('::ffff:127.') ||
-    unbracketed === '::ffff:0:0' ||
-    unbracketed === '::ffff:0.0.0.0' ||
-    IPV4_LOOPBACK_RE.test(unbracketed)
-  )
 }
 
 function normalizeLoopbackAllowlist(

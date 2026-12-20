@@ -14,6 +14,28 @@ const BRIDGE_TAG_PREFIX = `<script ${BRIDGE_MARKER_ATTR}>`
 const RAW_TEXT_TAGS = new Set(['script', 'style', 'textarea', 'title', 'xmp'])
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject ASCII controls in CSP tokens
 const CSP_FORBIDDEN_RE = /[\x00-\x1f\x7f\s;,'"*\\]/
+const IPV4_LOOPBACK_RE = /^127(?:\.\d{1,3}){3}$/
+
+/** Single source of truth for loopback hostname classification across MCP App CSP validation and header assembly. */
+export function isLoopbackHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase().replace(/\.+$/, '')
+  const unbracketed =
+    lower.startsWith('[') && lower.endsWith(']') ? lower.slice(1, -1) : lower
+  return (
+    unbracketed === 'localhost' ||
+    unbracketed.endsWith('.localhost') ||
+    unbracketed === '0.0.0.0' ||
+    unbracketed === '::1' ||
+    unbracketed === '::' ||
+    unbracketed === '0:0:0:0:0:0:0:1' ||
+    unbracketed === '0:0:0:0:0:0:0:0' ||
+    unbracketed.startsWith('::ffff:7f') ||
+    unbracketed.startsWith('::ffff:127.') ||
+    unbracketed === '::ffff:0:0' ||
+    unbracketed === '::ffff:0.0.0.0' ||
+    IPV4_LOOPBACK_RE.test(unbracketed)
+  )
+}
 
 function assertSafeCspOriginList(
   entries: readonly string[] | undefined,
@@ -36,10 +58,8 @@ function assertSafeCspOriginList(
       throw new TypeError(`Invalid CSP origin in ${directive}: ${raw}`)
     }
     const isHttps = parsed.protocol === 'https:'
-    const host = parsed.hostname.toLowerCase()
     const isExplicitLoopbackHttp =
-      parsed.protocol === 'http:' &&
-      (host === '127.0.0.1' || host === 'localhost' || host === '[::1]')
+      parsed.protocol === 'http:' && isLoopbackHostname(parsed.hostname)
     if (
       (!isHttps && !isExplicitLoopbackHttp) ||
       parsed.origin !== raw ||

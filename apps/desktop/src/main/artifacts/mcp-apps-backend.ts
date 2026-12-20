@@ -2,11 +2,17 @@
  * Pure `McpPool`-backed host adapter for SEP-1865 MCP Apps.
  * Lazily connects configured MCP servers on demand (never at Desktop startup),
  * enforces Vela's read-only trust check before loading project `.vela/config.json`,
- * and disposes all acquired leases cleanly on shutdown.
+ * rotates leases cleanly on config changes per canonical cwd, and disposes all
+ * acquired leases cleanly on shutdown.
  */
 
+import { realpathSync } from 'node:fs'
 import path from 'node:path'
-import type { McpPool, McpPoolLease } from '@glows777/vela/internal/mcp/pool'
+import type {
+  McpPool,
+  McpPoolAcquireOptions,
+  McpPoolLease,
+} from '@glows777/vela/internal/mcp/pool'
 import type { McpAppToolResult } from '../../shared/mcp-apps.ts'
 import type { McpAppsBackend } from './mcp-apps-security.ts'
 
@@ -21,6 +27,17 @@ export interface PoolMcpAppsBackendOptions {
   skipUserConfig?: boolean
   /** Idle eviction TTL for an internally owned pool (default 5 min). */
   idleTtlMs?: number
+  /** Custom transport factory (used by hermetic tests). */
+  createTransport?: McpPoolAcquireOptions['createTransport']
+}
+
+function canonicalCwd(dir: string): string {
+  const resolved = path.resolve(dir)
+  try {
+    return realpathSync(resolved)
+  } catch {
+    return resolved
+  }
 }
 
 function normalizeCallResult(
@@ -45,7 +62,7 @@ export function createPoolMcpAppsBackend(
 ): McpAppsBackend {
   const ownsPool = !options.pool
   let pool: McpPool | undefined = options.pool
-  const leases = new Map<string, McpPoolLease>()
+  const leasesByCwd = new Map<string, McpPoolLease>()
   let disposed = false
 
   const getPool = async (): Promise<McpPool> => {
@@ -54,6 +71,7 @@ export function createPoolMcpAppsBackend(
       const { McpPool: McpPoolCtor } = await import(
         '@glows777/vela/internal/mcp/pool'
       )
+      if (disposed) throw new Error('MCP Apps backend has been disposed')
       pool = new McpPoolCtor(
         options.idleTtlMs !== undefined ? { idleTtlMs: options.idleTtlMs } : {},
       )
@@ -77,8 +95,10 @@ export function createPoolMcpAppsBackend(
       import('@glows777/vela/internal/mcp/config'),
       import('@glows777/vela/internal/shared/environment'),
     ])
+    if (disposed) throw new Error('MCP Apps backend has been disposed')
 
     const targetCwd = cwd || agentDir
+    const cwdKey = canonicalCwd(targetCwd)
     const trusted =
       Boolean(cwd) &&
       !isReleaseProject(targetCwd) &&
@@ -92,20 +112,41 @@ export function createPoolMcpAppsBackend(
       skipUserConfig: options.skipUserConfig,
     })
     const { entries, errors } = parseServers(loaded.servers, loaded.sources)
-    if (entries.length === 0) return { activePool, resolvedCwd: targetCwd }
+    const prev = leasesByCwd.get(cwdKey)
+
+    if (entries.length === 0) {
+      if (prev) {
+        leasesByCwd.delete(cwdKey)
+        await prev.release().catch(() => {})
+      }
+      return { activePool, resolvedCwd: targetCwd }
+    }
 
     const lease = activePool.acquire({
       cwd: targetCwd,
       entries,
       errors: [...loaded.errors, ...errors],
+      ...(options.createTransport
+        ? { createTransport: options.createTransport }
+        : {}),
       onTools: () => {},
       onError: () => {},
     })
-    if (leases.has(lease.key)) {
-      // Pool bucket already leased by this backend; release duplicate ref cleanly.
+
+    if (disposed) {
+      await lease.release().catch(() => {})
+      throw new Error('MCP Apps backend has been disposed')
+    }
+
+    if (prev && prev.key === lease.key) {
+      // Pool bucket already leased for this canonical cwd and config fingerprint.
       await lease.release().catch(() => {})
     } else {
-      leases.set(lease.key, lease)
+      leasesByCwd.set(cwdKey, lease)
+      if (prev) {
+        // Rotate out the superseded config lease so resolveConnection never sees two active buckets.
+        await prev.release().catch(() => {})
+      }
     }
     return { activePool, resolvedCwd: targetCwd }
   }
@@ -149,8 +190,8 @@ export function createPoolMcpAppsBackend(
     async dispose() {
       if (disposed) return
       disposed = true
-      const activeLeases = [...leases.values()]
-      leases.clear()
+      const activeLeases = [...leasesByCwd.values()]
+      leasesByCwd.clear()
       await Promise.all(
         activeLeases.map((lease) => lease.release().catch(() => {})),
       )

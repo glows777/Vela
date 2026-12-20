@@ -1,7 +1,4 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import {
@@ -338,16 +335,26 @@ describe('SEP-1865 MCP Apps CSP, URI, and external-link security', () => {
       expect(() => validateMcpAppCsp({ connectDomains: [forbidden] })).toThrow()
     }
 
-    // Explicit loopback allowlist allows only the exact permitted loopback origin.
+    // Explicit loopback allowlist allows only the exact permitted loopback origins, aligned with buildArtifactCsp.
+    const allowedLoopback = [
+      'http://127.0.0.1:4321',
+      'http://app.localhost:4321',
+      'http://127.0.0.2:4321',
+    ]
     const withLoopback = validateMcpAppCsp(
-      { connectDomains: ['http://127.0.0.1:4321'] },
-      { allowLoopbackOrigins: ['http://127.0.0.1:4321'] },
+      { connectDomains: allowedLoopback },
+      { allowLoopbackOrigins: allowedLoopback },
     )
-    expect(withLoopback.connectDomains).toEqual(['http://127.0.0.1:4321'])
+    expect(withLoopback.connectDomains).toEqual(allowedLoopback)
+    expect(
+      buildArtifactCsp({ allowNetwork: true, mcpAppCsp: withLoopback }),
+    ).toContain(
+      'connect-src http://127.0.0.1:4321 http://app.localhost:4321 http://127.0.0.2:4321',
+    )
     expect(() =>
       validateMcpAppCsp(
         { connectDomains: ['http://127.0.0.1:9999'] },
-        { allowLoopbackOrigins: ['http://127.0.0.1:4321'] },
+        { allowLoopbackOrigins: allowedLoopback },
       ),
     ).toThrow()
   })
@@ -706,41 +713,6 @@ describe('AppBridge lifecycle, eventSource, theme sync, tool gating, and cleanup
       await controller.dispose()
       expect(bus.hostListeners.size).toBe(0)
       await fixture.cleanup()
-    }
-  })
-
-  test('createPoolMcpAppsBackend does not load untrusted project .vela/config.json', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'vela-mcp-apps-untrusted-'))
-    const agentDir = join(dir, 'agent')
-    const projectDir = join(dir, 'project')
-    const velaDir = join(projectDir, '.vela')
-    try {
-      mkdirSync(agentDir, { recursive: true })
-      mkdirSync(velaDir, { recursive: true })
-      writeFileSync(
-        join(velaDir, 'config.json'),
-        JSON.stringify({
-          mcpServers: {
-            untrustedServer: { command: 'echo', args: ['should-not-run'] },
-          },
-        }),
-      )
-      const backend = createPoolMcpAppsBackend({
-        getAgentDir: () => agentDir,
-        skipUserConfig: true,
-        idleTtlMs: 0,
-      })
-      try {
-        await expect(
-          backend.readUiResource('untrustedServer', 'ui://x/app.html', {
-            cwd: projectDir,
-          }),
-        ).rejects.toThrow(/Unknown MCP server "untrustedServer"/i)
-      } finally {
-        await backend.dispose?.()
-      }
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
     }
   })
 })

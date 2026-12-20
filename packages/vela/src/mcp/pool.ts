@@ -209,7 +209,7 @@ export class McpPool {
     const targetCwd = cwd ? canonicalDir(cwd) : undefined
     const matches: Array<{ bucket: PoolBucket; connection: McpConnection }> = []
     for (const bucket of this.buckets.values()) {
-      if (bucket.closed) continue
+      if (bucket.closed || bucket.leases.size === 0) continue
       if (targetCwd && bucket.cwd !== targetCwd) continue
       const connection = bucket.connections.get(server)
       if (connection) matches.push({ bucket, connection })
@@ -220,8 +220,6 @@ export class McpPool {
       )
     }
     if (matches.length === 1) return matches[0]!.connection
-    const active = matches.filter((m) => m.bucket.leases.size > 0)
-    if (active.length === 1) return active[0]!.connection
     throw new Error(
       `Ambiguous MCP server "${server}" across multiple workspaces; pass cwd to disambiguate`,
     )
