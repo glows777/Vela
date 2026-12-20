@@ -1,28 +1,18 @@
-import { AsyncLocalStorage } from 'node:async_hooks'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import {
-  loadOwnerRuntimeConfig,
-  statSignature,
-  toExtensionConfigView,
-  type VelaSettings,
-} from './config/index.ts'
+import { loadOwnerRuntimeConfig } from './config/index.ts'
 import { registerCliRecovery } from './daemon/cli-recovery.ts'
 import { registerRuntimeSettingsHooksResolver } from './daemon/settings-discovery.ts'
 import { openDatabase } from './db/index.ts'
 import { savedTrust, saveTrust } from './db/trust.ts'
-import { defaultAgentDir, resolveHostSkillDirs } from './driver/config/paths.ts'
+import { defaultAgentDir } from './driver/config/paths.ts'
 import { createVelaAgentDriver } from './driver/runtime-adapter.ts'
 import {
   fileCredentialStore,
   memoryCredentialStore,
 } from './providers/auth/store.ts'
-import {
-  ModelRegistry,
-  type ProviderDefinition,
-} from './providers/models/index.ts'
-import { loadModels } from './providers/models-config.ts'
+import { ModelRegistry } from './providers/models/index.ts'
 import {
   EnvironmentRegistry,
   extractGithubRepositories,
@@ -30,12 +20,15 @@ import {
   isChannelEnabledInDb,
   SqliteOAuthRegistrationStore,
   setChannelEnabledInDb,
-  updateEnvironmentRegistryConfig,
   VelaRuntimeEngine,
 } from './runtime/index.ts'
 import { MemoryRegistry } from './runtime/memory/index.ts'
 import { updateControls } from './runtime/update-admission.ts'
 import { sessionBranchControls } from './runtime-sdk-branching.ts'
+import {
+  computeRuntimeConfigState,
+  createRuntimeConfigController,
+} from './runtime-sdk-config.ts'
 import { createDriverCatalog } from './runtime-sdk-drivers.ts'
 import { createEnvironmentSettings } from './runtime-sdk-environment-settings.ts'
 import {
@@ -44,8 +37,6 @@ import {
   createSpecialModelResolver,
   enrichLarkBindingsWithTimezone,
   isLarkBoundProject,
-  isLarkExtensionDisabled,
-  mergeExtensionConfig,
   resolveEffectiveLarkRoutineTimezone,
   resolveValidatedLarkTimezone,
   seedEphemeralDbFromOwner,
@@ -110,51 +101,14 @@ export function createRuntime(
   }
 
   try {
-    const configPath = join(agentDir, 'config.json')
     const authPath = join(agentDir, 'auth.json')
-    let lastConfigSig = isEphemeral ? 'ephemeral' : statSignature(configPath)
-    let lastAuthSig = isEphemeral ? 'ephemeral' : statSignature(authPath)
-
-    const computeConfigState = () => {
-      const loadedOwner = isEphemeral
-        ? { settings: {} as VelaSettings }
-        : loadOwnerRuntimeConfig(agentDir, hostEnv)
-      const ownerConfig: VelaSettings = loadedOwner.settings
-      const configProviders = isEphemeral ? {} : (ownerConfig.providers ?? {})
-      const loadedProviders = loadModels({
-        agentDir,
-        env: hostEnv,
-        providers: configProviders,
-      })
-      const providers: Record<string, ProviderDefinition> = {
-        ...loadedProviders,
-        ...(options.providers ?? {}),
-      }
-      const extensionConfig = mergeExtensionConfig(
-        isEphemeral ? {} : toExtensionConfigView(ownerConfig),
-        options.extensionConfig,
-      )
-      const dreamEnabled =
-        options.dreamEnabled ??
-        (typeof ownerConfig.memory?.dream === 'boolean'
-          ? ownerConfig.memory.dream
-          : undefined)
-      return {
-        ownerConfig,
-        hostSkillDirs: isEphemeral
-          ? [join(agentDir, 'skills')]
-          : resolveHostSkillDirs(agentDir, homeDir, ownerConfig.skills),
-        larkError: loadedOwner.larkError,
-        configProviders,
-        providers,
-        extensionConfig,
-        limits: ownerConfig.limits,
-        dreamEnabled,
-      }
-    }
-
-    const initial = computeConfigState()
-    let defaultDriver = initial.ownerConfig.defaultDriver ?? 'vela'
+    const initial = computeRuntimeConfigState({
+      agentDir,
+      hostEnv,
+      homeDir,
+      isEphemeral,
+      options,
+    })
     if (
       !isEphemeral &&
       initial.ownerConfig.lark?.runInApp === false &&
@@ -200,7 +154,7 @@ export function createRuntime(
       createChild: (input, publish) => worktreeSessions.create(input, publish),
       ensureWorktreeWake: (id) => worktreeSessions.ensureWake(id),
       drivers: options.drivers,
-      resolveDriver: (selected = defaultDriver) =>
+      resolveDriver: (selected = configController.getDefaultDriver()) =>
         driverCatalog.resolve(selected),
       ignoredChannels: options.ignoredChannels,
       onRestartSession: (sid) => closeDriverSession?.(sid),
@@ -325,114 +279,28 @@ export function createRuntime(
     trySteerDriverInboxEvent = (sid, inboxEventId, text, images) =>
       velaDriver.control.steerInboxEvent(sid, inboxEventId, text, images)
 
-    let currentWebhookConfig: {
-      webhooks?: Record<string, unknown>
-      eventDefaultTarget?: { channel: string; chatId: string }
-    } = {
-      webhooks: initial.ownerConfig.webhooks,
-      eventDefaultTarget: initial.ownerConfig.eventDefaultTarget,
-    }
-    let currentLarkConfig: {
-      lark?: Record<string, unknown>
-      larkError?: string
-      disabledByExtension?: boolean
-    } = {
-      lark: initial.ownerConfig.lark,
-      ...(initial.larkError ? { larkError: initial.larkError } : {}),
-      disabledByExtension: isLarkExtensionDisabled(
-        initial.ownerConfig.extensions,
-        explicitExtensions,
-      ),
-    }
-    const inReloadContext = new AsyncLocalStorage<boolean>()
-    let reloadQueue: Promise<void> = Promise.resolve()
-    const reloadConfigInternal = (force: boolean): Promise<void> => {
-      if (isEphemeral || inReloadContext.getStore()) return Promise.resolve()
-      const next = reloadQueue.then(() =>
-        inReloadContext.run(true, async () => {
-          if (disposing) return
-          const nextConfigSig = statSignature(configPath)
-          const nextAuthSig = statSignature(authPath)
-          const configChanged = force || nextConfigSig !== lastConfigSig
-          const authChanged = nextAuthSig !== lastAuthSig
-          if (!configChanged && !authChanged) {
-            return
-          }
-          if (!configChanged) {
-            lastAuthSig = nextAuthSig
-            return
-          }
-          const updated = computeConfigState()
-          if (disposing) return
-          if (
-            !(options.environments instanceof EnvironmentRegistry) &&
-            options.environments === undefined
-          ) {
-            updateEnvironmentRegistryConfig(
-              environments,
-              updated.ownerConfig.environments,
-            )
-          }
-          driverCatalog.reload(updated.ownerConfig)
-          defaultDriver = updated.ownerConfig.defaultDriver ?? 'vela'
-          currentWebhookConfig = {
-            webhooks: updated.ownerConfig.webhooks,
-            eventDefaultTarget: updated.ownerConfig.eventDefaultTarget,
-          }
-          currentLarkConfig = {
-            lark: updated.ownerConfig.lark,
-            ...(updated.larkError ? { larkError: updated.larkError } : {}),
-            disabledByExtension: isLarkExtensionDisabled(
-              updated.ownerConfig.extensions,
-              explicitExtensions,
-            ),
-          }
-          await velaDriver.control.reloadConfig({
-            defaultModel: options.defaultModel ?? updated.ownerConfig.model,
-            defaultThinkingLevel:
-              options.defaultThinkingLevel ?? updated.ownerConfig.thinkingLevel,
-            providers: updated.providers,
-            rawConfigProviders: updated.configProviders,
-            shellPath: updated.ownerConfig.shellPath,
-            limits: updated.limits,
-            defaultTools: updated.ownerConfig.tools,
-            extensionConfig: updated.extensionConfig,
-            extensions: updated.ownerConfig.extensions,
-            hostSkillDirs: updated.hostSkillDirs,
-            enabledModels: updated.ownerConfig.enabledModels,
-            githubRepositories: extractGithubRepositories(
-              updated.ownerConfig.webhooks,
-            ),
-            dreamEnabled: updated.dreamEnabled,
-            autoCompaction: updated.ownerConfig.autoCompaction,
-            offline: options.offline,
-          })
-          if (disposing) return
-          await options.onConfigReloaded?.(currentWebhookConfig)
-          await options.onLarkConfigReloaded?.(currentLarkConfig)
-          lastConfigSig = nextConfigSig
-          lastAuthSig = nextAuthSig
-        }),
-      )
-      reloadQueue = next.catch(() => {})
-      return next
-    }
-
-    const maybeRefreshConfig = (): Promise<void> => {
-      if (isEphemeral || inReloadContext.getStore()) return Promise.resolve()
-      const nextConfigSig = statSignature(configPath)
-      const nextAuthSig = statSignature(authPath)
-      if (nextConfigSig === lastConfigSig) {
-        lastAuthSig = nextAuthSig
-        return reloadQueue
-      }
-      return reloadConfigInternal(false)
-    }
+    let disposing: Promise<void> | undefined
+    const configController = createRuntimeConfigController({
+      agentDir,
+      hostEnv,
+      homeDir,
+      isEphemeral,
+      options,
+      logger,
+      initial,
+      environments,
+      models,
+      credentials,
+      registrations,
+      driverCatalog,
+      reloadDriverConfig: (next) => velaDriver.control.reloadConfig(next),
+      isDisposing: () => Boolean(disposing),
+    })
+    const { maybeRefreshConfig, withRefresh } = configController
 
     const hasPendingOutboxDeliveries = (chatId?: string): boolean =>
       checkPendingLarkOutboxDeliveries(db, chatId)
 
-    let disposing: Promise<void> | undefined
     let settingsApiPromise: Promise<VelaRuntime['settings']> | undefined
     const getSettingsApi = (): Promise<VelaRuntime['settings']> => {
       settingsApiPromise ??= import('./daemon/settings-discovery.ts').then(
@@ -460,28 +328,11 @@ export function createRuntime(
       return settingsApiPromise
     }
 
-    const withRefresh =
-      <Args extends unknown[], Result>(
-        fn: (...args: Args) => Result,
-        bestEffort = false,
-      ) =>
-      async (...args: Args): Promise<Awaited<Result>> => {
-        try {
-          await maybeRefreshConfig()
-        } catch (error) {
-          if (!bestEffort) throw error
-          logger.warn(
-            `Ignoring invalid config.json during refresh: ${String(error)}`,
-          )
-        }
-        return await fn(...args)
-      }
-
     const runtimeHandle: LocalVelaRuntime = {
       agentDir: engine.agentDir,
       ready: () => velaDriver.control.ready(),
       extensionErrors: withRefresh(() => velaDriver.control.extensionErrors()),
-      reloadConfig: () => reloadConfigInternal(true),
+      reloadConfig: () => configController.reloadConfig(true),
       drivers: {
         list: withRefresh(() => driverCatalog.list()),
         models: withRefresh((id, opts) => driverCatalog.models(id, opts)),
@@ -592,10 +443,8 @@ export function createRuntime(
         list: async (filter) => {
           if (isLarkBoundProject(db, filter?.projectId)) {
             await maybeRefreshConfig()
-            resolveValidatedLarkTimezone(
-              currentLarkConfig.lark,
-              currentLarkConfig.larkError,
-            )
+            const larkConfig = configController.getLarkConfig()
+            resolveValidatedLarkTimezone(larkConfig.lark, larkConfig.larkError)
           }
           return engine.timers.list(filter)
         },
@@ -609,11 +458,12 @@ export function createRuntime(
             const proj = input.projectId
               ? engine.projects.get(input.projectId)
               : undefined
+            const larkConfig = configController.getLarkConfig()
             const effectiveTz = resolveEffectiveLarkRoutineTimezone(
               db,
               proj,
-              currentLarkConfig.lark,
-              currentLarkConfig.larkError,
+              larkConfig.lark,
+              larkConfig.larkError,
             )
             return engine.timers.createRoutine({
               ...input,
@@ -634,18 +484,11 @@ export function createRuntime(
         remove: async (id) => engine.subscriptions.remove(id),
       },
       bindings: {
-        list: async (filter) => {
-          const larkCfg =
-            !isEphemeral &&
-            (!filter?.channel || filter.channel === 'lark') &&
-            statSignature(configPath) !== lastConfigSig
-              ? computeConfigState().ownerConfig.lark
-              : currentLarkConfig.lark
-          return enrichLarkBindingsWithTimezone(
+        list: async (filter) =>
+          enrichLarkBindingsWithTimezone(
             engine.bindings.list(filter),
-            larkCfg,
-          )
-        },
+            configController.getLatestLarkSection(filter?.channel),
+          ),
         get: async (id) => engine.bindings.get(id),
         upsert: async (input) => engine.bindings.upsert(input),
         setEnabled: async (id, enabled) =>
@@ -703,41 +546,10 @@ export function createRuntime(
         subscribe: (listener) => engine.subscribeEvents(listener),
         subscribeDeltas: (listener) => engine.subscribeDeltas(listener),
       },
-      models: async (opts) => {
-        await maybeRefreshConfig()
-        let registry = models
-        if (opts?.env) {
-          const updated = computeConfigState()
-          const effectiveEnv = { ...hostEnv, ...opts.env }
-          const overlaid = loadModels({
-            agentDir,
-            env: effectiveEnv,
-            providers: updated.configProviders,
-          })
-          registry = new ModelRegistry(
-            { ...models.providerDefinitions(), ...overlaid },
-            credentials,
-            registrations,
-            { blockLocalOnlyOAuth: models.blocksLocalOnlyOAuth },
-          )
-        }
-        return opts?.all
-          ? registry.list(opts.channel)
-          : registry.available(opts?.channel)
-      },
-      loginProviders: async () => {
-        await maybeRefreshConfig()
-        return models.loginProviders()
-      },
-      login: async (provider, method, interaction, loginOptions) => {
-        await models.login(provider, method, interaction, loginOptions)
-        lastAuthSig = isEphemeral ? 'ephemeral' : statSignature(authPath)
-      },
-      logout: async (provider, logoutOptions) => {
-        const res = await models.logout(provider, logoutOptions)
-        lastAuthSig = isEphemeral ? 'ephemeral' : statSignature(authPath)
-        return res
-      },
+      models: configController.listModels,
+      loginProviders: configController.loginProviders,
+      login: configController.login,
+      logout: configController.logout,
       recover: async () => {
         await worktreeSessions.recover()
         return engine.recover()
@@ -747,8 +559,8 @@ export function createRuntime(
       registerDriver: (driver) => engine.registerDriver(driver),
       ingestWebhookEvent: async (event, defaultTarget) =>
         engine.ingestWebhookEvent(event, defaultTarget),
-      getWebhookConfig: () => ({ ...currentWebhookConfig }),
-      getLarkConfig: () => ({ ...currentLarkConfig }),
+      getWebhookConfig: configController.getWebhookConfig,
+      getLarkConfig: configController.getLarkConfig,
       reconcileProjectSessions: async (
         projectId: string,
         fields?: {
@@ -768,7 +580,7 @@ export function createRuntime(
             ?.then((s) => s.cancelLarkSetup())
             .catch(() => {})
           try {
-            await reloadQueue.catch(() => {})
+            await configController.waitForReload()
             await worktreeSessions.drain()
             await engine.dispose()
             await driverCatalog.dispose()

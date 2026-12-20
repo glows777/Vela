@@ -139,12 +139,8 @@ async function runRead(
     `Session: ${session.id}${session.title ? ` (${session.title})` : ''}`,
   ]
   if (session.cwd) lines.push(`CWD: ${session.cwd}`)
-  if (session.model || session.thinkingLevel) {
-    const meta = [session.model, session.thinkingLevel]
-      .filter(Boolean)
-      .join(' · ')
-    lines.push(`Model: ${meta}`)
-  }
+  if (session.model) lines.push(`Model: ${session.model}`)
+  if (session.thinkingLevel) lines.push(`Thinking: ${session.thinkingLevel}`)
   if (page.messages.length === 0) {
     lines.push('(no messages)')
   } else {
