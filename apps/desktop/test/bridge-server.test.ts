@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test'
-import { execFileSync } from 'node:child_process'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
+import { execFileSync, spawn } from 'node:child_process'
 import {
   appendFileSync,
   mkdirSync,
@@ -10,13 +10,12 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import type {
   RuntimeEventListener,
   StreamDeltaListener,
   VelaRuntime,
 } from '@glows777/vela'
-import { createLocalExecutionEnv } from '../../../packages/vela/src/driver/execution/local.ts'
 import { rotateBridgeToken } from '../src/bridge/auth.ts'
 import {
   decodePtyFrame,
@@ -32,7 +31,7 @@ import type {
   BridgeNotificationSettings,
   BridgeTestNotificationResult,
 } from '../src/bridge/protocol.ts'
-import type { BridgeServer } from '../src/bridge/server.ts'
+import { type BridgeServer, createBridgeServer } from '../src/bridge/server.ts'
 import { createVelaDaemonBridge } from '../src/bridge/vela-daemon-bridge.ts'
 import {
   encodeResize,
@@ -47,6 +46,7 @@ import type {
 } from '../src/shared/herdr.ts'
 import type {
   WorkspaceDirListing,
+  WorkspaceFilePreview,
   WorkspaceGitStatus,
 } from '../src/shared/workspace-inspector.ts'
 import {
@@ -54,12 +54,6 @@ import {
   makeTerminalRecord,
   waitFor,
 } from './herdr-fake-core.ts'
-
-mock.module('@glows777/vela/internal/driver/execution/local', () => ({
-  createLocalExecutionEnv,
-}))
-
-const { createBridgeServer } = await import('../src/bridge/server.ts')
 
 const UUID_1 = '11111111-2222-3333-4444-555555555561'
 const UUID_2 = '11111111-2222-3333-4444-555555555562'
@@ -136,8 +130,8 @@ type TestWsClient = {
 }
 
 async function openWsClient(
-  bridge: BridgeServer,
-  token = bridge.config.token,
+  bridge: Pick<BridgeServer, 'baseUrl'> & { config?: { token: string } },
+  token = bridge.config?.token ?? '',
 ): Promise<TestWsClient> {
   const wsUrl = `${bridge.baseUrl.replace(/^http/, 'ws')}/v1/ws`
   const ws = new WebSocket(wsUrl, {
@@ -1066,4 +1060,182 @@ describe('Host Bridge HTTP/WS server, binary PTY, multi-client refcount, webhook
     expect(onDisk.token).toBe(newToken)
     expect(onDisk.notifications.barkEnabled).toBe(false)
   })
+
+  test('standalone bridge subprocess resolves local workspace Git and file RPCs without module mocks', async () => {
+    const dir = makeTempDir('vela-bridge-subprocess-')
+    const repoDir = join(dir, 'repo')
+    const configPath = join(dir, 'mobile-bridge.json')
+    mkdirSync(repoDir, { recursive: true })
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repoDir })
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], {
+      cwd: repoDir,
+    })
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoDir })
+    writeFileSync(join(repoDir, 'README.md'), 'hello\n', 'utf8')
+    execFileSync('git', ['add', 'README.md'], { cwd: repoDir })
+    execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: repoDir })
+    writeFileSync(join(repoDir, 'dirty.txt'), 'line1\nline2\n', 'utf8')
+
+    const token = 'b'.repeat(64)
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        version: 1,
+        serverId: 'subprocess-test',
+        serverName: 'Subprocess Bridge',
+        token,
+      }),
+      { mode: 0o600 },
+    )
+
+    const core = trackCore(new FakeHerdrCore())
+    core.terminals.set(
+      'local-1',
+      makeTerminalRecord('local-1', { cwd: repoDir }),
+    )
+    await core.listen()
+
+    const desktopDir = resolve(import.meta.dir, '..')
+    const proc = spawn(
+      process.execPath,
+      [
+        'run',
+        '--cwd',
+        desktopDir,
+        'bridge',
+        '--host',
+        '127.0.0.1',
+        '--port',
+        '0',
+        '--no-vela-daemon',
+        '--config',
+        configPath,
+      ],
+      {
+        env: { ...process.env, VELA_HERDR_SOCKET: core.socketPath },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached: process.platform !== 'win32',
+      },
+    )
+
+    let stdout = ''
+    let stderr = ''
+    proc.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8')
+    })
+
+    const stopProc = async () => {
+      if (proc.exitCode !== null || proc.signalCode !== null) return
+      const exitPromise = new Promise<void>((resolveExit) => {
+        proc.once('exit', () => resolveExit())
+      })
+      const signalTarget = (sig: NodeJS.Signals) => {
+        try {
+          if (process.platform !== 'win32' && proc.pid) {
+            process.kill(-proc.pid, sig)
+          } else {
+            proc.kill(sig)
+          }
+        } catch {
+          // Process already exited.
+        }
+      }
+      signalTarget('SIGTERM')
+      const killTimer = setTimeout(() => signalTarget('SIGKILL'), 2_000)
+      killTimer.unref?.()
+      try {
+        await exitPromise
+      } finally {
+        clearTimeout(killTimer)
+      }
+    }
+
+    try {
+      const baseUrl = await new Promise<string>((resolveUrl, rejectUrl) => {
+        const timeout = setTimeout(() => {
+          rejectUrl(
+            new Error(
+              `Timed out starting standalone bridge subprocess.\nstdout:\n${stdout}\nstderr:\n${stderr}`,
+            ),
+          )
+        }, 15_000)
+        proc.stdout.on('data', (chunk: Buffer) => {
+          stdout += chunk.toString('utf8')
+          const match = /listening on (http:\/\/[^\s]+)/.exec(stdout)
+          if (match) {
+            clearTimeout(timeout)
+            resolveUrl(match[1]!)
+          }
+        })
+        proc.once('exit', (code, signal) => {
+          clearTimeout(timeout)
+          rejectUrl(
+            new Error(
+              `Standalone bridge exited early (code=${code}, signal=${signal}).\nstdout:\n${stdout}\nstderr:\n${stderr}`,
+            ),
+          )
+        })
+      })
+
+      const client = await openWsClient({ baseUrl }, token)
+      await waitFor(
+        () =>
+          client.textFrames.some(
+            (frame) =>
+              frame.type === 'event' &&
+              frame.event === 'snapshot' &&
+              (frame.data as HerdrSnapshot).connection === 'connected' &&
+              (frame.data as HerdrSnapshot).terminals.some(
+                (t) => t.address === 'local-1',
+              ),
+          ),
+        5_000,
+        'subprocess bridge herdr snapshot connected',
+      )
+
+      const gitStatus = await client.request<WorkspaceGitStatus>('workspace', {
+        method: 'gitStatus',
+        target: { kind: 'herdr', address: 'local-1' },
+      })
+      expect(gitStatus.ok).toBe(true)
+      if (gitStatus.ok) {
+        expect(gitStatus.data.isRepo).toBe(true)
+        expect(gitStatus.data.branch).toBe('main')
+        expect(
+          gitStatus.data.files.some(
+            (f) =>
+              f.path === 'dirty.txt' && f.status === '?' && f.additions === 2,
+          ),
+        ).toBe(true)
+      }
+
+      const listDir = await client.request<WorkspaceDirListing>('workspace', {
+        method: 'listDir',
+        target: { kind: 'herdr', address: 'local-1' },
+        dir: '',
+      })
+      expect(listDir.ok).toBe(true)
+      if (listDir.ok) {
+        expect(listDir.data.entries.map((entry) => entry.name)).toEqual([
+          'dirty.txt',
+          'README.md',
+        ])
+      }
+
+      const readFile = await client.request<WorkspaceFilePreview>('workspace', {
+        method: 'readFile',
+        target: { kind: 'herdr', address: 'local-1' },
+        path: 'README.md',
+      })
+      expect(readFile.ok).toBe(true)
+      if (readFile.ok) {
+        expect(readFile.data.content).toBe('hello\n')
+        expect(readFile.data.lineCount).toBe(1)
+      }
+
+      await client.close()
+    } finally {
+      await stopProc()
+    }
+  }, 15_000)
 })

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, test } from 'bun:test'
+import { afterEach, describe, expect, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
 import {
   mkdirSync,
@@ -12,7 +12,26 @@ import {
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { VelaRuntime } from '@glows777/vela'
-import { createLocalExecutionEnv } from '../../../packages/vela/src/driver/execution/local.ts'
+import { resolveLocalSessionWorkspaceCwd } from '../src/main/runtime-listing.ts'
+import { dispatchWorkspaceInspectorRequest } from '../src/main/workspace-inspector/dispatch.ts'
+import {
+  listWorkspaceDir,
+  readWorkspaceFile,
+  searchWorkspaceFiles,
+} from '../src/main/workspace-inspector/files.ts'
+import {
+  commitWorkspaceChanges,
+  discardWorkspacePath,
+  pushWorkspaceBranch,
+  readWorkspaceCommitDetail,
+  readWorkspaceCommitDiff,
+  readWorkspaceGitDiff,
+  readWorkspaceGitLog,
+  readWorkspaceGitStatus,
+  stageWorkspacePaths,
+  unstageWorkspacePaths,
+} from '../src/main/workspace-inspector/git.ts'
+import { resolveWorkspaceTarget } from '../src/main/workspace-inspector/resolve.ts'
 import type {
   HerdrExecOptions,
   HerdrExecResult,
@@ -27,34 +46,6 @@ import type {
   WorkspaceFileSearchResult,
   WorkspaceGitStatus,
 } from '../src/shared/workspace-inspector.ts'
-
-mock.module('@glows777/vela/internal/driver/execution/local', () => ({
-  createLocalExecutionEnv,
-}))
-
-const { resolveLocalSessionWorkspaceCwd } = await import(
-  '../src/main/runtime-listing.ts'
-)
-const { resolveWorkspaceTarget } = await import(
-  '../src/main/workspace-inspector/resolve.ts'
-)
-const {
-  commitWorkspaceChanges,
-  discardWorkspacePath,
-  pushWorkspaceBranch,
-  readWorkspaceCommitDetail,
-  readWorkspaceCommitDiff,
-  readWorkspaceGitDiff,
-  readWorkspaceGitLog,
-  readWorkspaceGitStatus,
-  stageWorkspacePaths,
-  unstageWorkspacePaths,
-} = await import('../src/main/workspace-inspector/git.ts')
-const { listWorkspaceDir, readWorkspaceFile, searchWorkspaceFiles } =
-  await import('../src/main/workspace-inspector/files.ts')
-const { dispatchWorkspaceInspectorRequest } = await import(
-  '../src/main/workspace-inspector/dispatch.ts'
-)
 
 const tempDirs: string[] = []
 

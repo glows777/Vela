@@ -5,7 +5,7 @@
  */
 
 import path from 'node:path'
-import type { ExecutionEnv } from '@glows777/vela/internal/shared/execution'
+import { createLocalExecutionEnv, type ExecutionEnv } from '@glows777/vela'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import {
   createRemoteHerdrExecutionEnv,
@@ -124,9 +124,6 @@ export async function resolveWorkspaceTarget(
       )
     }
     if (terminal.machine === null) {
-      const { createLocalExecutionEnv } = await import(
-        '@glows777/vela/internal/driver/execution/local'
-      )
       const env = createLocalExecutionEnv({ cwd })
       return {
         cwd,
@@ -158,9 +155,6 @@ export async function resolveWorkspaceTarget(
       `Session ${target.sessionId} has no local workspace directory`,
     )
   }
-  const { createLocalExecutionEnv } = await import(
-    '@glows777/vela/internal/driver/execution/local'
-  )
   const env = createLocalExecutionEnv({ cwd })
   return {
     cwd,

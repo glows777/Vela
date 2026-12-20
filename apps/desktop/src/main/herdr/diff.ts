@@ -15,7 +15,7 @@ import type {
   Result,
   ShellExecOptions,
   ShellExecResult,
-} from '@glows777/vela/internal/shared/execution'
+} from '@glows777/vela'
 import type {
   HerdrExecOptions,
   HerdrExecResult,
