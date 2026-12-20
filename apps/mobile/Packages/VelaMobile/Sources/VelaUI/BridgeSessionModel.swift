@@ -51,6 +51,8 @@ public final class BridgeSessionModel {
     public private(set) var credentialStoreError: String?
     public private(set) var rootStage: RootPresentationStage = .welcome
     private var recentlyCreatedTerminals: [String: HerdrTerminal] = [:]
+    private var transcriptWatchGeneration: [String: UInt64] = [:]
+    private var transcriptUnwatchTasks: [String: Task<Void, Never>] = [:]
 
     public var pendingTerminalAddress: String?
     public var pendingPairingPayload: VelaPairingPayload?
@@ -414,6 +416,215 @@ public final class BridgeSessionModel {
     public func sendPTYInput(streamId: String, data: Data, automatic: Bool = false) async throws {
         let frame = PTYFrame(kind: automatic ? .ptyAutoIn : .ptyIn, streamId: streamId, payload: data)
         try await client.sendPTYFrame(frame)
+    }
+
+    // MARK: - Structured Chat, Approvals, Model Control, Slash & Side Chat RPCs (Slice 5)
+
+    public func sendMessage(
+        terminal: String,
+        text: String,
+        opts: HerdrSendOptions? = nil
+    ) async throws -> HerdrSendResult {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.send(terminal: terminal, text: text, opts: opts),
+            as: HerdrSendResult.self
+        )
+    }
+
+    public func putAttachment(
+        terminal: String,
+        name: String,
+        data: Data
+    ) async throws -> HerdrPutResult {
+        guard !data.isEmpty else {
+            throw BridgeClientError.invalidEnvelope("Attachment '\(name)' is empty.")
+        }
+        guard data.count <= HerdrLabels.maxPutBytes else {
+            let maxMB = HerdrLabels.maxPutBytes / (1024 * 1024)
+            throw BridgeClientError.invalidEnvelope("Attachment '\(name)' exceeds the \(maxMB) MiB upload limit.")
+        }
+        return try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.put(
+                terminal: terminal,
+                name: name,
+                dataBase64: data.base64EncodedString()
+            ),
+            as: HerdrPutResult.self
+        )
+    }
+
+    /// Claims a monotonic per-address watch generation token so stale lifecycle teardown
+    /// cannot unwatch a terminal after a replacement watch has taken ownership.
+    @discardableResult
+    public func claimTranscriptWatchToken(terminal: String) -> UInt64 {
+        let next = (transcriptWatchGeneration[terminal] ?? 0) &+ 1
+        transcriptWatchGeneration[terminal] = next
+        return next
+    }
+
+    public func getTranscript(
+        terminal: String,
+        watch: Bool = true,
+        watchToken: UInt64? = nil
+    ) async throws -> HerdrTranscriptState<ChatMessage> {
+        let activeToken: UInt64?
+        if watch {
+            if let watchToken {
+                activeToken = watchToken
+            } else {
+                activeToken = claimTranscriptWatchToken(terminal: terminal)
+            }
+            if let pendingUnwatch = transcriptUnwatchTasks[terminal] {
+                await pendingUnwatch.value
+                try Task.checkCancellation()
+            }
+            if let activeToken, transcriptWatchGeneration[terminal] != activeToken {
+                throw CancellationError()
+            }
+        } else {
+            activeToken = nil
+        }
+        return try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.getTranscript(terminal: terminal, watch: watch),
+            as: HerdrTranscriptState<ChatMessage>.self
+        )
+    }
+
+    /// Runs inside an unstructured non-cancelled Task serialized per terminal so teardown and
+    /// backgrounding cleanly unwatch without ever racing ahead of a newer `watch: true` claim.
+    public func unwatchTranscript(terminal: String, expectedToken: UInt64? = nil) async {
+        if let expectedToken, transcriptWatchGeneration[terminal] != expectedToken {
+            return
+        }
+        let unwatchGen = claimTranscriptWatchToken(terminal: terminal)
+        let previousUnwatch = transcriptUnwatchTasks[terminal]
+        let client = self.client
+        let rpc = Task { @MainActor [weak self] in
+            if let previousUnwatch {
+                await previousUnwatch.value
+            }
+            guard let self, self.transcriptWatchGeneration[terminal] == unwatchGen else {
+                return
+            }
+            try? await client.sendVoidRequest(
+                scope: .herdr,
+                payload: HerdrScopeRequest.unwatchTranscript(terminal: terminal)
+            )
+            if self.transcriptWatchGeneration[terminal] == unwatchGen {
+                self.transcriptUnwatchTasks[terminal] = nil
+            }
+        }
+        transcriptUnwatchTasks[terminal] = rpc
+        await rpc.value
+    }
+
+    public func loadEarlierTranscript(terminal: String) async throws -> HerdrTranscriptState<ChatMessage> {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.loadEarlierTranscript(terminal: terminal),
+            as: HerdrTranscriptState<ChatMessage>.self
+        )
+    }
+
+    public func listTranscriptCandidates(terminal: String) async throws -> [HerdrTranscriptCandidate] {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.listTranscriptCandidates(terminal: terminal),
+            as: [HerdrTranscriptCandidate].self
+        )
+    }
+
+    public func bindTranscript(
+        terminal: String,
+        sessionId: String,
+        path: String
+    ) async throws -> HerdrTranscriptState<ChatMessage> {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.bindTranscript(terminal: terminal, sessionId: sessionId, path: path),
+            as: HerdrTranscriptState<ChatMessage>.self
+        )
+    }
+
+    public func getApproval(terminal: String) async throws -> HerdrApprovalSnapshot? {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.getApproval(terminal: terminal),
+            as: HerdrApprovalSnapshot?.self
+        )
+    }
+
+    public func resolveApproval(_ input: HerdrResolveApprovalInput) async throws -> HerdrResolveApprovalResult {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.resolveApproval(input: input),
+            as: HerdrResolveApprovalResult.self
+        )
+    }
+
+    public func getModelControl(terminal: String, refresh: Bool = false) async throws -> HerdrModelState? {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.getModelControl(terminal: terminal, refresh: refresh),
+            as: HerdrModelState?.self
+        )
+    }
+
+    public func applyModelChange(_ input: HerdrModelChangeInput) async throws -> HerdrModelChangeResult {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.applyModelChange(input: input),
+            as: HerdrModelChangeResult.self
+        )
+    }
+
+    public func listCommands(terminal: String) async throws -> [HerdrSlashCommand] {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.listCommands(terminal: terminal),
+            as: [HerdrSlashCommand].self
+        )
+    }
+
+    /// Matches Desktop `DEFAULT_ANSWER_MS` (150s) with 10s headroom so real `/btw` asks do not
+    /// time out prematurely at the default 20s RPC timer.
+    public static let sideChatRPCTimeoutSeconds: Double = 160
+
+    public func askSideChat(
+        _ input: HerdrSideChatAskInput,
+        timeoutSeconds: Double = BridgeSessionModel.sideChatRPCTimeoutSeconds
+    ) async throws -> HerdrSideChatAskResult {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.askSideChat(input: input),
+            as: HerdrSideChatAskResult.self,
+            timeoutSeconds: timeoutSeconds
+        )
+    }
+
+    public func cancelSideChat(requestId: String) async {
+        let client = self.client
+        let rpc = Task {
+            try? await client.sendVoidRequest(
+                scope: .herdr,
+                payload: HerdrScopeRequest.cancelSideChat(input: HerdrSideChatCancelInput(requestId: requestId))
+            )
+        }
+        await rpc.value
+    }
+
+    public func closeSideChat(thread: String) async {
+        let client = self.client
+        let rpc = Task {
+            try? await client.sendVoidRequest(
+                scope: .herdr,
+                payload: HerdrScopeRequest.closeSideChat(input: HerdrSideChatCloseInput(thread: thread))
+            )
+        }
+        await rpc.value
     }
 
     private func beginOnboardingToMainTransition(hostName: String, reduceMotion: Bool) {

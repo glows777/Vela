@@ -1,0 +1,416 @@
+import Foundation
+
+// MARK: - `<hc from="...">` Sub-Agent Report Extraction (`herdr-hc-reports.ts`)
+
+public struct HerdrHcReport: Sendable, Equatable, Identifiable {
+    public var id: String { "\(from)::\(body.prefix(32))" }
+    public var from: String
+    public var reach: String?
+    public var body: String
+
+    public init(from: String, reach: String? = nil, body: String) {
+        self.from = from
+        self.reach = reach
+        self.body = body
+    }
+}
+
+public enum HerdrHcParser {
+    private static let hcXmlRegex = try! NSRegularExpression(pattern: #"<hc\b([^>]*)>([\s\S]*?)</hc>"#)
+    private static let hcAttrRegex = try! NSRegularExpression(pattern: #"\b(from|reach)=(?:"([^"]*)"|'([^']*)')"#)
+    private static let hcQuoteRegex = try! NSRegularExpression(
+        pattern: #"^>\s+\*\*From `([^`]+)`\*\*(?:\s+\(([^)]+)\))?"#,
+        options: [.anchorsMatchLines]
+    )
+
+    public static func extractReports(from text: String) -> [HerdrHcReport] {
+        var reports: [HerdrHcReport] = []
+        let nsText = text as NSString
+        let fullRange = NSRange(location: 0, length: nsText.length)
+
+        if text.contains("<hc") {
+            for match in hcXmlRegex.matches(in: text, range: fullRange) {
+                let attrs = match.range(at: 1).location != NSNotFound ? nsText.substring(with: match.range(at: 1)) : ""
+                let body = match.range(at: 2).location != NSNotFound
+                    ? nsText.substring(with: match.range(at: 2)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    : ""
+                var from = ""
+                var reach = ""
+                let nsAttrs = attrs as NSString
+                for attr in hcAttrRegex.matches(in: attrs, range: NSRange(location: 0, length: nsAttrs.length)) {
+                    let key = nsAttrs.substring(with: attr.range(at: 1))
+                    let val: String
+                    if attr.range(at: 2).location != NSNotFound {
+                        val = nsAttrs.substring(with: attr.range(at: 2)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    } else if attr.range(at: 3).location != NSNotFound {
+                        val = nsAttrs.substring(with: attr.range(at: 3)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    } else {
+                        val = ""
+                    }
+                    if key == "from" { from = val }
+                    if key == "reach" { reach = val }
+                }
+                if !from.isEmpty {
+                    reports.append(HerdrHcReport(from: from, reach: reach.isEmpty ? nil : reach, body: body))
+                }
+            }
+            if !reports.isEmpty { return reports }
+        }
+
+        if let quote = hcQuoteRegex.firstMatch(in: text, range: fullRange),
+            quote.range(at: 1).location != NSNotFound
+        {
+            let from = nsText.substring(with: quote.range(at: 1))
+            let reach = quote.range(at: 2).location != NSNotFound ? nsText.substring(with: quote.range(at: 2)) : nil
+            let tail = nsText.substring(from: quote.range.location)
+            let lines = tail.components(separatedBy: "\n")
+            var bodyLines: [String] = []
+            for line in lines.dropFirst() {
+                guard line.hasPrefix(">") else { break }
+                var stripped = String(line.dropFirst())
+                if stripped.hasPrefix(" ") { stripped.removeFirst() }
+                bodyLines.append(stripped)
+            }
+            reports.append(
+                HerdrHcReport(
+                    from: from,
+                    reach: reach,
+                    body: bodyLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                )
+            )
+        }
+        return reports
+    }
+
+    /// Removes `<hc ...>...</hc>` blocks so remaining user prompt prose renders cleanly alongside jump cards.
+    public static func strippingHcXml(from text: String) -> String {
+        guard text.contains("<hc") else { return text }
+        let range = NSRange(location: 0, length: (text as NSString).length)
+        return hcXmlRegex.stringByReplacingMatches(in: text, range: range, withTemplate: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Removes extracted `<hc ...>...</hc>` XML blocks OR legacy `> **From ...**` quote blocks
+    /// so user turns never duplicate sub-agent report text below the jump card.
+    public static func strippingHcReports(from text: String) -> String {
+        if text.contains("<hc") {
+            let range = NSRange(location: 0, length: (text as NSString).length)
+            if hcXmlRegex.firstMatch(in: text, range: range) != nil {
+                return strippingHcXml(from: text)
+            }
+        }
+        let nsText = text as NSString
+        let fullRange = NSRange(location: 0, length: nsText.length)
+        guard let quote = hcQuoteRegex.firstMatch(in: text, range: fullRange) else {
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let prefix = nsText.substring(to: quote.range.location)
+        let tailLines = nsText.substring(from: quote.range.location).components(separatedBy: "\n")
+        var idx = 1
+        while idx < tailLines.count && tailLines[idx].hasPrefix(">") {
+            idx += 1
+        }
+        let suffix = tailLines.dropFirst(idx).joined(separator: "\n")
+        return [prefix, suffix]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n")
+    }
+}
+
+// MARK: - In-Chat Search Matcher
+
+public enum HerdrChatSearchMatcher {
+    public static func matchingTurnIDs(in turns: [HerdrDisplayMessage], query: String) -> [String] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let needle = trimmed.lowercased()
+        return turns.compactMap { turn in
+            let msg = turn.message
+            if msg.text.lowercased().contains(needle) { return turn.id }
+            if let thinking = msg.thinking, thinking.lowercased().contains(needle) { return turn.id }
+            for block in msg.blocks ?? [] {
+                switch block {
+                case .text(let t, _, _), .thinking(let t, _, _):
+                    if t.lowercased().contains(needle) { return turn.id }
+                case .tool, .image:
+                    break
+                }
+            }
+            for tool in msg.tools ?? [] {
+                if tool.name.lowercased().contains(needle) { return turn.id }
+                if let output = tool.output, output.lowercased().contains(needle) { return turn.id }
+            }
+            return nil
+        }
+    }
+}
+
+// MARK: - Slash Commands, Side Chat (`/btw`, `/side`) & Model Helpers
+
+public struct HerdrSlashMenuItem: Sendable, Equatable, Identifiable {
+    public enum Category: String, Sendable, Equatable {
+        case session
+        case skill
+        case prompt
+        case terminal
+        case builtin
+    }
+
+    public var id: String { name.lowercased() }
+    public var name: String
+    public var description: String
+    public var category: Category
+    public var argumentHint: String?
+    public var opensTerminal: Bool
+
+    public init(
+        name: String,
+        description: String,
+        category: Category,
+        argumentHint: String? = nil,
+        opensTerminal: Bool = false
+    ) {
+        self.name = name
+        self.description = description
+        self.category = category
+        self.argumentHint = argumentHint
+        self.opensTerminal = opensTerminal
+    }
+}
+
+public struct ParsedBtwCommand: Sendable, Equatable {
+    public var command: String
+    public var question: String
+
+    public init(command: String, question: String) {
+        self.command = command
+        self.question = question
+    }
+}
+
+public enum HerdrSlashCommandHelper {
+    private static let defaultTuiCommands: Set<String> = [
+        "login", "logout", "settings", "config", "permissions", "mcp", "doctor", "resume", "tree",
+    ]
+    private static let defaultVelaTuiCommands: Set<String> = [
+        "new", "resume", "tree", "fork", "clone", "export", "approve", "status", "context", "usage",
+        "skill", "skills", "extensions", "channel", "hooks", "hotkeys", "login", "logout", "update", "reconnect",
+    ]
+    private static let velaBareTuiCommands: Set<String> = ["model", "thinking", "name"]
+    private static let velaNonPromptInlineCommands: Set<String> = [
+        "dream", "memory", "tasks", "bashes", "compact", "name", "model", "thinking",
+    ]
+    private static let sideChatEngines: Set<String> = ["claude", "codex", "agy", "pi", "vela"]
+
+    public static let sideChatCommands: [HerdrSlashMenuItem] = [
+        HerdrSlashMenuItem(
+            name: "btw",
+            description: "Ask a read-only side question without interrupting chat",
+            category: .session,
+            argumentHint: "<question>"
+        ),
+        HerdrSlashMenuItem(
+            name: "side",
+            description: "Alias for /btw side question",
+            category: .session,
+            argumentHint: "<question>"
+        ),
+    ]
+
+    public static func parseLeadingSlashCommand(_ text: String) -> (name: String, args: String)? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/"), trimmed.count > 1 else { return nil }
+        let body = trimmed.dropFirst()
+        if let splitIdx = body.firstIndex(where: { $0.isWhitespace }) {
+            let name = String(body[..<splitIdx]).lowercased()
+            let args = String(body[splitIdx...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            return name.isEmpty ? nil : (name, args)
+        }
+        return (String(body).lowercased(), "")
+    }
+
+    public static func isTuiCommand(
+        text: String,
+        engine: String?,
+        loaded: Bool,
+        tuiCommandNames: Set<String>
+    ) -> Bool {
+        guard let parsed = parseLeadingSlashCommand(text) else { return false }
+        let normalized = HerdrEngine.normalize(engine)
+        if normalized == "vela" {
+            if parsed.args.isEmpty && velaBareTuiCommands.contains(parsed.name) { return true }
+            return loaded ? tuiCommandNames.contains(parsed.name) : defaultVelaTuiCommands.contains(parsed.name)
+        }
+        return loaded ? tuiCommandNames.contains(parsed.name) : defaultTuiCommands.contains(parsed.name)
+    }
+
+    public static func shouldSkipOptimisticBubble(text: String, engine: String?) -> Bool {
+        guard HerdrEngine.normalize(engine) == "vela",
+            let parsed = parseLeadingSlashCommand(text)
+        else { return false }
+        return velaNonPromptInlineCommands.contains(parsed.name)
+    }
+
+    public static func supportsSideChat(_ terminal: HerdrTerminal) -> Bool {
+        let raw =
+            HerdrEngine.normalize(terminal.status?.app)
+            ?? HerdrEngine.normalize(terminal.engine)
+            ?? HerdrEngine.normalize(terminal.foreground?.name)
+            ?? HerdrEngine.normalize(terminal.argv.first)
+        return raw.map { sideChatEngines.contains($0) } ?? false
+    }
+
+    public static func parseBtwQuestion(_ text: String) -> ParsedBtwCommand? {
+        guard let parsed = parseLeadingSlashCommand(text),
+            parsed.name == "btw" || parsed.name == "side"
+        else { return nil }
+        return ParsedBtwCommand(command: "/\(parsed.name)", question: parsed.args)
+    }
+
+    public static func quoteSideExchanges(_ exchanges: [(question: String, answer: String)]) -> String {
+        exchanges.compactMap { item -> String? in
+            let ans = item.answer.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !ans.isEmpty else { return nil }
+            let qLines = item.question
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .components(separatedBy: .newlines)
+                .enumerated()
+                .map { idx, line in idx == 0 ? "> **Side question:** \(line)" : "> \(line)" }
+            let aLines = ans
+                .components(separatedBy: .newlines)
+                .map { line in line.isEmpty ? ">" : "> \(line)" }
+            return (qLines + [">"] + aLines).joined(separator: "\n")
+        }.joined(separator: "\n\n")
+    }
+
+    public static func menuItems(
+        from commands: [HerdrSlashCommand],
+        supportsSideChat: Bool
+    ) -> [HerdrSlashMenuItem] {
+        var out = supportsSideChat ? sideChatCommands : []
+        var seen = Set(out.map { $0.name.lowercased() })
+        for cmd in commands {
+            let key = cmd.name.lowercased()
+            guard !key.isEmpty, !seen.contains(key) else { continue }
+            seen.insert(key)
+            let category: HerdrSlashMenuItem.Category = switch cmd.source {
+            case .skill: .skill
+            case .prompt: .prompt
+            case .builtin: cmd.opensTerminal == true ? .terminal : .builtin
+            }
+            out.append(
+                HerdrSlashMenuItem(
+                    name: cmd.name,
+                    description: cmd.description,
+                    category: category,
+                    opensTerminal: cmd.opensTerminal == true
+                )
+            )
+        }
+        return out
+    }
+
+    /// Returns filtered menu items when `draft` is a leading slash token (no whitespace yet), or `nil` otherwise.
+    public static func activeSlashSuggestions(
+        draft: String,
+        items: [HerdrSlashMenuItem]
+    ) -> [HerdrSlashMenuItem]? {
+        guard draft.hasPrefix("/") else { return nil }
+        let afterSlash = draft.dropFirst()
+        guard !afterSlash.contains(where: { $0.isWhitespace }) else { return nil }
+        let query = afterSlash.lowercased()
+        if query.isEmpty { return items }
+        return items.filter {
+            $0.name.lowercased().contains(query) || $0.description.lowercased().contains(query)
+        }
+    }
+}
+
+public enum HerdrChatHelpers {
+    private static let assistantLabels: [String: String] = [
+        "claude": "Claude",
+        "agy": "Antigravity",
+        "pi": "pi",
+        "codex": "Codex",
+        "vela": "Vela",
+    ]
+    private static let supportedVias: Set<String> = ["claude", "agy", "pi", "codex", "vela"]
+
+    public static func assistantLabel(for engine: String?) -> String {
+        let normalized = HerdrEngine.normalize(engine) ?? (engine?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "")
+        return assistantLabels[normalized] ?? (normalized.isEmpty ? "Agent" : normalized)
+    }
+
+    public static func detectModelVia(_ terminal: HerdrTerminal) -> HerdrModelVia? {
+        let raw =
+            HerdrEngine.normalize(terminal.status?.app)
+            ?? HerdrEngine.normalize(terminal.engine)
+            ?? HerdrEngine.normalize(terminal.foreground?.name)
+            ?? HerdrEngine.normalize(terminal.argv.first)
+        guard let raw, supportedVias.contains(raw) else { return nil }
+        return HerdrModelVia(rawValue: raw)
+    }
+
+    public static func filterModels(_ models: [HerdrModelChoice], query: String) -> [HerdrModelChoice] {
+        let tokens = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .split(whereSeparator: { $0.isWhitespace })
+            .map(String.init)
+        guard !tokens.isEmpty else { return models }
+        return models.filter { model in
+            let haystack = "\(model.label) \(model.id)".lowercased()
+            return tokens.allSatisfy { haystack.contains($0) }
+        }
+    }
+
+    public static func contextUsageFraction(_ usage: HerdrContextUsage) -> Double? {
+        if let pct = usage.percent, pct.isFinite {
+            return max(0, min(1, pct / 100.0))
+        }
+        if let maxTokens = usage.maxTokens, maxTokens > 0 {
+            return max(0, min(1, Double(usage.usedTokens) / Double(maxTokens)))
+        }
+        return nil
+    }
+
+    public static func isContextUsageHigh(_ usage: HerdrContextUsage) -> Bool {
+        guard let fraction = contextUsageFraction(usage) else { return false }
+        return fraction >= 0.8
+    }
+
+    public static func formatTokenCount(_ count: Int) -> String {
+        if count >= 1_000_000 {
+            return String(format: "%.1fM", Double(count) / 1_000_000.0)
+        }
+        if count >= 1_000 {
+            return String(format: "%.0fk", Double(count) / 1_000.0)
+        }
+        return "\(count)"
+    }
+
+    /// Matches Desktop `sanitizePutFilename` (`view-helpers.ts`): strips path separators and control chars.
+    public static func sanitizePutFilename(_ name: String) -> String {
+        let normalized = name.replacingOccurrences(of: "\\", with: "/")
+        let lastComponent = normalized.split(separator: "/", omittingEmptySubsequences: true).last.map(String.init) ?? ""
+        let cleaned = String(lastComponent.unicodeScalars.map { scalar -> Character in
+            let v = scalar.value
+            if v <= 0x1F || v == 0x7F || scalar == "/" || scalar == "\\" {
+                return "_"
+            }
+            return Character(scalar)
+        }).trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.isEmpty || cleaned == "." || cleaned == ".." {
+            return "attachment"
+        }
+        return String(cleaned.prefix(200))
+    }
+
+    /// Matches Desktop `joinHerdrMessageLines` (`herdr-chat-hooks.ts`): appends raw uploaded paths
+    /// on separate lines (no `@` prefix, which triggers CLI autocomplete and breaks attachment parsing).
+    public static func joinMessageLines(body: String, extras: [String]) -> String {
+        guard !extras.isEmpty else { return body }
+        let joined = extras.joined(separator: "\n")
+        return body.isEmpty ? joined : "\(body)\n\(joined)"
+    }
+}

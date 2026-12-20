@@ -36,6 +36,11 @@ Vela for iPhone is a native **iOS 26.0+** Swift 6 / SwiftUI client for your Vela
   - **Space Terminals strip**: Switch between the agent PTY and sibling workspace shells or tap `+` to spawn a new `zsh` shell in the same space.
   - **`[80c | Fit]` grid protection**: Default `80c` mode preserves the exact remote `(cols, rows)` emulator grid with smooth 2D scrolling across viewport and keyboard-height changes so mobile viewing never squishes Desktop `Herdr.app` terminals; `Fit` resizes only when explicitly toggled and focused.
   - **Mobile accessory key bar**: Single-row `Esc`, `Tab`, sticky `Ctrl`, arrow keys, `^C`, and `↵` (`Return`) alongside `[80c | Fit]`, plus immediate non-cancelled `herdr.detach` and `setActiveTerminal(nil)` cleanup when leaving or backgrounding.
+- **Structured Chat, Approvals, Model Control & `/btw` Side Chat**:
+  - Full-bleed native Markdown powered by `Textual` (`0.5.0`, MIT, `.iOS`-only) with 4 `ChatTextSize` stops (`12/14/16/18pt`), math support, text selection, and copyable syntax code cards.
+  - Consecutive assistant step merging into flat collapsible **Thought + Commands** rollups, live `HerdrLivePreview` streaming surface, automatic upward-scroll `loadEarlierTranscript`, `<hc from="...">` sub-agent jump cards, in-chat Find (`⋯ → Find`), and manual **Bind Transcript** picker (`Terminal first`).
+  - Truth-driven `blocked` **Approval Card** above the composer (`lines: 0` verbatim screen, one-tap numbered/confirm buttons with `expectedForegroundPid` & `expectedTurn`, text-input mode, and `Terminal >_` escape).
+  - Floating Liquid Glass **Single Composer** with Photos/Files attachment upload (`herdr.put` <= 8 MiB), Send / Stop (`interrupt`) orb, `[ Model · Effort ]` + `[ Mode ]` concentric Liquid Glass sheet (write-gated with `Switch in Terminal` fallback), Context Usage Ring (vermilion >= 80%), `/` Slash Commands & Skills popover (auto-switching TUI-only commands to `[ >_ ]`), and collapsible `/btw` & `/side` side-chat cards.
 
 ## Verify
 
