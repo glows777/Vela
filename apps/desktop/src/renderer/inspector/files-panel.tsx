@@ -9,16 +9,19 @@ import {
   X,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { detectFilesPreviewKind } from '../../shared/artifacts.ts'
 import type {
   WorkspaceFileEntry,
   WorkspaceFilePreview,
   WorkspaceFileStatusCode,
   WorkspaceInspectorTarget,
 } from '../../shared/workspace-inspector.ts'
+import { FilesRichPreview } from '../artifacts/files-rich-preview.tsx'
 import { tokenizeCode } from '../components/code-highlight.ts'
 import { errorMessage } from '../errors.ts'
 import { cn } from '../ui/cn.ts'
 import { CopyIcon } from '../ui/copy-icon.tsx'
+import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { vela } from '../vela.ts'
 import {
   ancestorDirs,
@@ -142,6 +145,16 @@ export function FilesPanel({
   const [selectedPath, setSelectedPath] = useState<string | undefined>(
     initialPath,
   )
+  const [fileViewMode, setFileViewMode] = useState<'preview' | 'code'>(
+    'preview',
+  )
+  const [trackedSelectedPath, setTrackedSelectedPath] = useState<
+    string | undefined
+  >(initialPath)
+  if (trackedSelectedPath !== selectedPath) {
+    setTrackedSelectedPath(selectedPath)
+    setFileViewMode('preview')
+  }
   const [previewState, setPreviewState] = useState<{
     loading: boolean
     preview?: WorkspaceFilePreview | null
@@ -482,6 +495,8 @@ export function FilesPanel({
   const selectedStatus = selectedPath
     ? gitStatusMap?.get(selectedPath)
     : undefined
+  const previewKind = selectedPath ? detectFilesPreviewKind(selectedPath) : null
+  const showRichPreview = previewKind !== null && fileViewMode === 'preview'
   const dirtyCount = gitStatusMap?.size ?? 0
 
   return (
@@ -632,6 +647,18 @@ export function FilesPanel({
                 path={selectedPath}
                 actions={
                   <>
+                    {previewKind ? (
+                      <MacSegmented<'preview' | 'code'>
+                        label="File preview mode"
+                        value={fileViewMode}
+                        onChange={setFileViewMode}
+                        className="[&>label]:h-[20px] [&>label]:px-2 [&>label]:text-[11px]"
+                        options={[
+                          { value: 'preview', label: 'Preview' },
+                          { value: 'code', label: 'Code' },
+                        ]}
+                      />
+                    ) : null}
                     {selectedStatus && onViewDiff ? (
                       <button
                         type="button"
@@ -663,7 +690,23 @@ export function FilesPanel({
                 }
               />
 
-              {previewState.error ? (
+              {showRichPreview &&
+              (previewKind !== 'markdown' && previewKind !== 'mermaid'
+                ? true
+                : !previewState.error) ? (
+                <FilesRichPreview
+                  target={target}
+                  path={selectedPath}
+                  kind={previewKind}
+                  revision={revision}
+                  textContent={
+                    previewState.preview && !previewState.preview.binary
+                      ? previewState.preview.content
+                      : undefined
+                  }
+                  loadingText={previewState.loading}
+                />
+              ) : previewState.error ? (
                 <div className={styles.alert} role="alert">
                   <span>{previewState.error}</span>
                 </div>

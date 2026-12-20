@@ -52,6 +52,9 @@ export function formatHerdrDrawerMeta(
   cwd: string,
   fallbackBranch?: string,
 ): string {
+  if (drawer === 'artifacts') {
+    return ''
+  }
   if (drawer === 'files') {
     return pathBasename(cwd)
   }

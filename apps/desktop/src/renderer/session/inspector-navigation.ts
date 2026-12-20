@@ -4,6 +4,7 @@ import type { Panel } from '../panel.ts'
 
 export type InspectorTab =
   | 'Overview'
+  | 'Artifacts'
   | 'Changes'
   | 'Commits'
   | 'Files'
@@ -12,6 +13,7 @@ export const InspectorNavigation = createContext<
   | {
       tab: InspectorTab
       select(tab: InspectorTab): void
+      openArtifacts(sessionId: string): void
       openChanges(sessionId: string): void
       openTree(sessionId: string): void
     }
@@ -51,6 +53,7 @@ export function useInspectorNavigation(
     navigation: {
       tab,
       select,
+      openArtifacts: (id: string) => openTab(id, 'Artifacts'),
       openChanges: (id: string) => openTab(id, 'Changes'),
       openTree: (id: string) => openTab(id, 'Branch Tree'),
     },

@@ -71,6 +71,7 @@ export type ArtifactRegistryOptions = {
   maxTotalInlineBytes?: number
   now?: () => number
   generateToken?: () => string
+  onRevoke?: (token: string) => void
 }
 
 export type ArtifactRegistry = {
@@ -166,6 +167,7 @@ export function createArtifactRegistry(
     options.maxTotalInlineBytes ?? DEFAULT_MAX_TOTAL_INLINE_BYTES
   const now = options.now ?? (() => Date.now())
   const genToken = options.generateToken ?? generateDefaultToken
+  const onRevoke = options.onRevoke
 
   const entries = new Map<string, ArtifactRegistryEntry>()
   let totalInlineBytes = 0
@@ -177,6 +179,7 @@ export function createArtifactRegistry(
     if (existing.mode === 'inline') {
       totalInlineBytes -= existing.totalBytes
     }
+    onRevoke?.(token)
     return true
   }
 
@@ -409,8 +412,12 @@ export function createArtifactRegistry(
     },
 
     dispose() {
+      const tokens = [...entries.keys()]
       entries.clear()
       totalInlineBytes = 0
+      for (const token of tokens) {
+        onRevoke?.(token)
+      }
     },
   }
 }

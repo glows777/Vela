@@ -12,6 +12,7 @@ import type {
   Session,
   SessionInspectionSummary,
 } from '../../shared/bridge.ts'
+import { ProjectSessionArtifactsProvider } from '../artifacts/project-artifacts-provider.tsx'
 import { AgentIcon } from '../components/agent-icon.tsx'
 import { ApprovalCard } from '../components/approval-card.tsx'
 import { Composer } from '../components/composer.tsx'
@@ -59,7 +60,11 @@ import { StatusMark } from '../ui/status-mark.tsx'
 import { StatusShimmer } from '../ui/status-shimmer.tsx'
 import { CheckoutBadge } from './checkout-controls.tsx'
 import { InspectorNavigation } from './inspector-navigation.ts'
-import { currentStage, shouldShowSessionStatusChip } from './progress.ts'
+import {
+  buildRetryPromptMap,
+  currentStage,
+  shouldShowSessionStatusChip,
+} from './progress.ts'
 import {
   editRenameDraft,
   openRenameDraft,
@@ -434,23 +439,10 @@ export function SessionView({
 
   const canRetryMessages =
     !running && !lark && !session.archived && !edit && !retryingRunId
-  const retryPrompts = useMemo(() => {
-    if (!canRetryMessages) return undefined
-    const map = new Map<string, string>()
-    let lastUserPrompt: string | undefined
-    for (const message of messages) {
-      if (message.role === 'user') {
-        const trimmed = message.text.trim()
-        if (trimmed) {
-          lastUserPrompt = trimmed
-          map.set(message.id, trimmed)
-        }
-      } else if (message.role === 'assistant' && lastUserPrompt) {
-        map.set(message.id, lastUserPrompt)
-      }
-    }
-    return map
-  }, [canRetryMessages, messages])
+  const retryPrompts = useMemo(
+    () => (canRetryMessages ? buildRetryPromptMap(messages) : undefined),
+    [canRetryMessages, messages],
+  )
   const findVersion = `${messages.length}:${messages[0]?.id ?? ''}:${messages.at(-1)?.id ?? ''}:${stream ? '1' : '0'}`
   const handleLoadEarlier = async () => {
     if (loadingEarlier || lark) return
@@ -513,96 +505,106 @@ export function SessionView({
         hasEarlier={earlier}
         onClose={() => setFindOpen(false)}
       />
-      <Conversation
-        ref={transcript}
-        label="Session messages"
-        place={`session:${session.sessionId}`}
-        centered
+      <ProjectSessionArtifactsProvider
+        session={session}
+        project={project}
+        messages={messages}
+        onError={setNotice}
       >
-        {earlier ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            loading={loadingEarlier}
-            data-history-control="true"
-            onClick={() => void handleLoadEarlier()}
-          >
-            Show earlier messages
-          </Button>
-        ) : null}
-        {(sessionMessages !== undefined || Boolean(session.blank)) &&
-        messages.length === 0 &&
-        !earlier &&
-        !visibleFailure &&
-        !stream &&
-        !afterMessages ? (
-          emptyState ? (
-            emptyState
+        <Conversation
+          ref={transcript}
+          label="Session messages"
+          place={`session:${session.sessionId}`}
+          centered
+        >
+          {earlier ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              loading={loadingEarlier}
+              data-history-control="true"
+              onClick={() => void handleLoadEarlier()}
+            >
+              Show earlier messages
+            </Button>
+          ) : null}
+          {(sessionMessages !== undefined || Boolean(session.blank)) &&
+          messages.length === 0 &&
+          !earlier &&
+          !visibleFailure &&
+          !stream &&
+          !afterMessages ? (
+            emptyState ? (
+              emptyState
+            ) : (
+              <div className={styles.empty}>
+                <AgentIcon engine="vela" size={28} />
+                <p className="m-0 max-w-[420px]">
+                  {emptyCopy ??
+                    'Ask Vela anything here. Your conversation stays in this session.'}
+                </p>
+              </div>
+            )
           ) : (
-            <div className={styles.empty}>
-              <AgentIcon engine="vela" size={28} />
-              <p className="m-0 max-w-[420px]">
-                {emptyCopy ??
-                  'Ask Vela anything here. Your conversation stays in this session.'}
-              </p>
-            </div>
-          )
-        ) : (
-          messages.map((message) => (
-            <MessageView
-              key={messageRenderKey(message)}
-              message={message}
-              group={lark}
-              activeTodoToolId={activeTodoToolId}
-              actionsForPart={branching.row}
-              retryPrompt={retryPrompts?.get(message.id)}
-              onRetry={canRetryMessages ? retryPrompt : undefined}
-              hideActions={Boolean(
-                activeRunId &&
-                  message.role === 'assistant' &&
-                  message.nativePart?.runId === activeRunId &&
-                  !message.nativePart.final,
-              )}
-            />
-          ))
-        )}
-        <LiveStreamTurn
-          stream={stream}
-          sessionId={session.sessionId}
-          group={lark}
-          activeTodoToolId={activeTodoToolId}
-        />
-        <ApprovalCard
-          approval={activeApproval}
-          disabled={running}
-          duplicatePromptInMessages={duplicatePromptInMessages}
-          onResolve={resolveDesktopApproval}
-        />
-        {visibleFailure ? (
-          <SessionErrorCard
-            message={visibleFailure.message}
-            hint={visibleFailure.errorHint}
-            errorKind={visibleFailure.errorKind}
-            retrying={retrying}
-            onUpdateKey={onUpdateKey}
-            onDismiss={
-              failureDismissKey
-                ? () => {
-                    dismissedFailures.set(session.sessionId, failureDismissKey)
-                    bumpDismissed((n) => n + 1)
-                  }
-                : undefined
-            }
-            onRetry={
-              !running && !lark && retryText
-                ? () => retryPrompt(retryText, retryRunKey, true)
-                : undefined
-            }
+            messages.map((message) => (
+              <MessageView
+                key={messageRenderKey(message)}
+                message={message}
+                group={lark}
+                activeTodoToolId={activeTodoToolId}
+                actionsForPart={branching.row}
+                retryPrompt={retryPrompts?.get(message.id)}
+                onRetry={canRetryMessages ? retryPrompt : undefined}
+                hideActions={Boolean(
+                  activeRunId &&
+                    message.role === 'assistant' &&
+                    message.nativePart?.runId === activeRunId &&
+                    !message.nativePart.final,
+                )}
+              />
+            ))
+          )}
+          <LiveStreamTurn
+            stream={stream}
+            sessionId={session.sessionId}
+            group={lark}
+            activeTodoToolId={activeTodoToolId}
           />
-        ) : null}
-        {afterMessages}
-      </Conversation>
+          <ApprovalCard
+            approval={activeApproval}
+            disabled={running}
+            duplicatePromptInMessages={duplicatePromptInMessages}
+            onResolve={resolveDesktopApproval}
+          />
+          {visibleFailure ? (
+            <SessionErrorCard
+              message={visibleFailure.message}
+              hint={visibleFailure.errorHint}
+              errorKind={visibleFailure.errorKind}
+              retrying={retrying}
+              onUpdateKey={onUpdateKey}
+              onDismiss={
+                failureDismissKey
+                  ? () => {
+                      dismissedFailures.set(
+                        session.sessionId,
+                        failureDismissKey,
+                      )
+                      bumpDismissed((n) => n + 1)
+                    }
+                  : undefined
+              }
+              onRetry={
+                !running && !lark && retryText
+                  ? () => retryPrompt(retryText, retryRunKey, true)
+                  : undefined
+              }
+            />
+          ) : null}
+          {afterMessages}
+        </Conversation>
+      </ProjectSessionArtifactsProvider>
       {branching.dialog}
       <div className={styles.composerDock}>
         {session.state === 'running' &&

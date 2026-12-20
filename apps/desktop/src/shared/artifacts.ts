@@ -166,6 +166,8 @@ export type ArtifactRequest =
   | { method: 'revoke'; token: string }
   | { method: 'revokeScope'; scope: string }
   | { method: 'list'; scope?: string }
+  | { method: 'openPopout'; token: string; title?: string }
+  | { method: 'openInBrowser'; token: string }
 
 export interface ArtifactBridge {
   register(input: ArtifactRegisterInput): Promise<ArtifactSessionHandle>
@@ -177,6 +179,8 @@ export interface ArtifactBridge {
   revoke(token: string): Promise<boolean>
   revokeScope(scope: string): Promise<number>
   list(scope?: string): Promise<ArtifactSessionHandle[]>
+  openPopout(token: string, title?: string): Promise<boolean>
+  openInBrowser(token: string): Promise<boolean>
 }
 
 const PREVIEWABLE_EXTENSION_TO_KIND: Readonly<Record<string, ArtifactKind>> = {
@@ -294,6 +298,32 @@ export function detectPreviewableKind(filePath: string): ArtifactKind | null {
   const ext = extractExtension(filePath)
   if (!ext) return null
   return PREVIEWABLE_EXTENSION_TO_KIND[ext] ?? null
+}
+
+export type FilesPreviewKind =
+  | 'html'
+  | 'svg'
+  | 'markdown'
+  | 'mermaid'
+  | 'image'
+  | 'pdf'
+
+/** Returns the rich preview kind supported in `FilesPanel` `[Preview | Code]`, or null for code-only files. */
+export function detectFilesPreviewKind(
+  filePath: string,
+): FilesPreviewKind | null {
+  const kind = detectPreviewableKind(filePath)
+  if (
+    kind === 'html' ||
+    kind === 'svg' ||
+    kind === 'markdown' ||
+    kind === 'mermaid' ||
+    kind === 'image' ||
+    kind === 'pdf'
+  ) {
+    return kind
+  }
+  return null
 }
 
 /** Maps a file path to its strict safe MIME type, defaulting to application/octet-stream. */

@@ -17,6 +17,8 @@ import {
 } from 'react'
 import type { ComposerAttachment } from '../../shared/bridge.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import { SessionArtifactsContext } from '../artifacts/artifact-context.tsx'
+import { useHerdrSessionArtifacts } from '../artifacts/herdr-artifacts-hook.ts'
 import type { Conversation } from '../components/conversation.tsx'
 import { errorMessage } from '../errors.ts'
 import { SessionFindBar } from '../session/session-find.tsx'
@@ -31,6 +33,7 @@ import {
   joinHerdrMessageLines,
   prepareHerdrSendAttachments,
   useHerdrFindInSession,
+  useHerdrTerminalActions,
 } from './herdr-chat-hooks.ts'
 import {
   HerdrChatComposerDock,
@@ -306,27 +309,8 @@ export function HerdrChatView({
 
   const openInteractiveTerminal = drawerCtrl.openInteractiveTerminal
   const setViewMode = drawerCtrl.setViewMode
-  const handleOpenInHerdr = async () => {
-    const targetAddress = terminal.address
-    setNotice(null)
-    try {
-      await vela.herdr.openInHerdr(targetAddress)
-    } catch (cause) {
-      if (activeAddressRef.current === targetAddress) {
-        setNotice(errorMessage(cause))
-      }
-    }
-  }
-
-  const handleCopyAddress = useCallback(() => {
-    const targetAddress = terminal.address
-    setNotice(null)
-    void vela.copyMessageCode(targetAddress).catch((cause) => {
-      if (activeAddressRef.current === targetAddress) {
-        setNotice(errorMessage(cause))
-      }
-    })
-  }, [terminal.address])
+  const { handleOpenInHerdr, handleCopyAddress, handleStop } =
+    useHerdrTerminalActions(terminal.address, activeAddressRef, setNotice)
 
   const handleSend = useCallback(
     async (
@@ -430,16 +414,6 @@ export function HerdrChatView({
     [terminal.address, setViewMode],
   )
 
-  const handleStop = useCallback(() => {
-    const targetAddress = terminal.address
-    setNotice(null)
-    void vela.herdr.interrupt(targetAddress).catch((cause) => {
-      if (activeAddressRef.current === targetAddress) {
-        setNotice(errorMessage(cause))
-      }
-    })
-  }, [terminal.address])
-
   const title = herdrTerminalTitle(
     terminal,
     snapshot,
@@ -528,7 +502,19 @@ export function HerdrChatView({
     [terminal.address, handleSend],
   )
 
-  return (
+  const sessionArtifacts = useHerdrSessionArtifacts({
+    address: terminal.address,
+    cwd,
+    messages: boundTranscript?.messages ?? [],
+    isLive,
+    isGuiChat,
+    drawerCtrl,
+    activeAddressRef,
+    handleSend,
+    setComposerFocusSignal,
+  })
+
+  const shellContent = (
     <div
       ref={shellRef}
       className={styles.shell}
@@ -555,6 +541,7 @@ export function HerdrChatView({
           isGuiChat={isGuiChat}
           viewMode={effectiveViewMode}
           effectiveDrawer={effectiveDrawer}
+          artifactCount={sessionArtifacts.count}
           changedCount={inspectorStatus.changedCount}
           herdrAppAvailable={herdrAppAvailable}
           sidebarCollapsed={sidebarCollapsed}
@@ -744,5 +731,11 @@ export function HerdrChatView({
         onOpenChange={setRenameOpen}
       />
     </div>
+  )
+
+  return (
+    <SessionArtifactsContext.Provider value={sessionArtifacts.contextValue}>
+      {shellContent}
+    </SessionArtifactsContext.Provider>
   )
 }

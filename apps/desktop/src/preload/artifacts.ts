@@ -17,5 +17,7 @@ export function createArtifactsBridge(): ArtifactBridge {
     revoke: (token) => ask({ method: 'revoke', token }),
     revokeScope: (scope) => ask({ method: 'revokeScope', scope }),
     list: (scope) => ask({ method: 'list', scope }),
+    openPopout: (token, title) => ask({ method: 'openPopout', token, title }),
+    openInBrowser: (token) => ask({ method: 'openInBrowser', token }),
   }
 }

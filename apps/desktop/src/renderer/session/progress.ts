@@ -44,3 +44,23 @@ export function shouldShowSessionStatusChip(input: {
   }
   return true
 }
+
+/** Maps each user/assistant message ID to its retryable user prompt in chronological order. */
+export function buildRetryPromptMap(
+  messages: readonly { id: string; role: string; text: string }[],
+): Map<string, string> {
+  const map = new Map<string, string>()
+  let lastUserPrompt: string | undefined
+  for (const message of messages) {
+    if (message.role === 'user') {
+      const trimmed = message.text.trim()
+      if (trimmed) {
+        lastUserPrompt = trimmed
+        map.set(message.id, trimmed)
+      }
+    } else if (message.role === 'assistant' && lastUserPrompt) {
+      map.set(message.id, lastUserPrompt)
+    }
+  }
+  return map
+}

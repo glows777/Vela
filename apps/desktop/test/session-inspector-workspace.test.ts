@@ -423,6 +423,7 @@ function Harness({ config }) {
       value={{
         tab,
         select,
+        openArtifacts: () => select('Artifacts'),
         openChanges: () => select('Changes'),
         openTree: () => select('Branch Tree'),
       }}
@@ -577,6 +578,7 @@ test('local workspace renders Changes, Commits, Files, Branch Tree tabs with cro
   const tabs = inspector.getByRole('tab')
   await expect(tabs.allTextContents()).resolves.toEqual([
     'Overview',
+    'Artifacts',
     'Changes',
     'Commits',
     'Files',
@@ -746,6 +748,7 @@ test('Docker and Lark sessions fall back to ChangesView and show local-only copy
   const inspector = page.getByRole('complementary', { name: 'Inspector' })
   await expect(inspector.getByRole('tab').allTextContents()).resolves.toEqual([
     'Overview',
+    'Artifacts',
     'Changes',
     'Commits',
     'Files',

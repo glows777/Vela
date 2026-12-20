@@ -22,6 +22,11 @@ import {
   setupArtifactsIpc,
 } from './artifacts/ipc.ts'
 import {
+  type ArtifactPopoutController,
+  createArtifactPopoutController,
+} from './artifacts/popout.ts'
+import { isArtifactPopoutWindow } from './artifacts/popout-model.ts'
+import {
   type ArtifactProtocolController,
   installArtifactProtocol,
   registerArtifactScheme,
@@ -93,12 +98,16 @@ let hostController: DesktopHostController | undefined
 let herdrController: HerdrIpcController | undefined
 let workspaceInspectorController: WorkspaceInspectorIpcController | undefined
 let artifactRegistry: ArtifactRegistry | undefined
+let artifactPopoutController: ArtifactPopoutController | undefined
 let artifactProtocolController: ArtifactProtocolController | undefined
 let artifactsIpcController: ArtifactsIpcController | undefined
 let notificationHud: NotificationHudController | undefined
 let activeZoomLevel = 0
 
-const getMainWindows = () => filterMainWindows(BrowserWindow.getAllWindows())
+const getMainWindows = () =>
+  filterMainWindows(BrowserWindow.getAllWindows()).filter(
+    (win) => !isArtifactPopoutWindow(win),
+  )
 
 const applyWindowZoom = (direction: ZoomDirection) => {
   activeZoomLevel = stepZoomLevel(activeZoomLevel, direction)
@@ -127,6 +136,7 @@ const shutdown = createShutdownController({
     if (ok) {
       notificationHud?.dispose()
       artifactsIpcController?.dispose()
+      artifactPopoutController?.dispose()
       artifactProtocolController?.dispose()
       artifactRegistry?.dispose()
       workspaceInspectorController?.dispose()
@@ -428,6 +438,7 @@ async function startDesktop() {
     async quit() {
       notificationHud?.dispose()
       artifactsIpcController?.dispose()
+      artifactPopoutController?.dispose()
       artifactProtocolController?.dispose()
       artifactRegistry?.dispose()
       workspaceInspectorController?.dispose()
@@ -473,9 +484,18 @@ async function startDesktop() {
   workspaceInspectorController = setupWorkspaceInspectorIpc(
     getWorkspaceResolver(),
   )
-  artifactRegistry = createArtifactRegistry()
+  artifactRegistry = createArtifactRegistry({
+    onRevoke: (token) => {
+      artifactPopoutController?.closeByToken(token)
+    },
+  })
   const artifactWorkspaceProxy =
     createArtifactWorkspaceProxy(getWorkspaceResolver)
+  artifactPopoutController = createArtifactPopoutController({
+    registry: artifactRegistry,
+    workspaceProxy: artifactWorkspaceProxy,
+    getThemeAppearance: () => loadPreferences(hostController?.userDataDir),
+  })
   artifactProtocolController = installArtifactProtocol(
     session.defaultSession,
     artifactRegistry,
@@ -491,6 +511,16 @@ async function startDesktop() {
   artifactsIpcController = setupArtifactsIpc({
     registry: artifactRegistry,
     getWorkspaceResolver,
+    openPopout: (handle, title) =>
+      artifactPopoutController?.open(handle, title) ?? false,
+    closePopoutByToken: (token) =>
+      artifactPopoutController?.closeByToken(token),
+    closePopoutByScope: (scope) =>
+      artifactPopoutController?.closeByScope(scope),
+    openInBrowser: (token) =>
+      artifactPopoutController
+        ? artifactPopoutController.openInBrowser(token)
+        : Promise.resolve(false),
   })
   createWindow(hostError, hostController?.initialTheme())
   configureAppIdentity({

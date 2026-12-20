@@ -199,12 +199,39 @@ export async function checkDesktopSecurity(
     }
   }
 
+  const artifactPopoutFile = Bun.file(
+    resolve(desktopRoot, 'src/main/artifacts/popout.ts'),
+  )
+  if (await artifactPopoutFile.exists()) {
+    const popoutSource = await artifactPopoutFile.text()
+    for (const [label, pattern] of [
+      ['nodeIntegration: false', /\bnodeIntegration\s*:\s*false\b/],
+      ['contextIsolation: true', /\bcontextIsolation\s*:\s*true\b/],
+      ['sandbox: true', /\bsandbox\s*:\s*true\b/],
+      ['setWindowOpenHandler', /\bsetWindowOpenHandler\s*\(/],
+      ['will-navigate', /['"]will-navigate['"]/],
+      ['will-frame-navigate', /['"]will-frame-navigate['"]/],
+    ] as const) {
+      if (!pattern.test(popoutSource)) {
+        errors.push(
+          `src/main/artifacts/popout.ts: missing Electron security guard (${label})`,
+        )
+      }
+    }
+    if (/\bpreload\s*:/.test(popoutSource)) {
+      errors.push(
+        'src/main/artifacts/popout.ts: artifact pop-out windows must not attach a preload script',
+      )
+    }
+  }
+
   const allowedFrameSrcTokens = new Set([
     "'none'",
     "'self'",
     'vela-artifact:',
     'http://127.0.0.1:*',
   ])
+  const allowedImgSrcTokens = new Set(["'self'", 'data:', 'vela-artifact:'])
 
   const parseCspDirectives = (csp: string): Map<string, string[][]> => {
     const directives = new Map<string, string[][]>()
@@ -287,6 +314,16 @@ export async function checkDesktopSecurity(
             `${htmlFile}: CSP ${directiveName} must not allow wildcards or untrusted origins (${invalidFrameTokens.join(', ') || 'empty'})`,
           )
         }
+      }
+    }
+    for (const imgTokens of directives.get('img-src') ?? []) {
+      const invalidImgTokens = imgTokens.filter(
+        (token) => !allowedImgSrcTokens.has(token.toLowerCase()),
+      )
+      if (imgTokens.length === 0 || invalidImgTokens.length > 0) {
+        errors.push(
+          `${htmlFile}: CSP img-src must restrict to 'self', data:, or vela-artifact: (${invalidImgTokens.join(', ') || 'empty'})`,
+        )
       }
     }
   }

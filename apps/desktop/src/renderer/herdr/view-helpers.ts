@@ -21,7 +21,7 @@ const HERDR_DRAWER_FALLBACK_MAX_WIDTH = 1200
 const HERDR_DRAWER_PERSIST_MAX_WIDTH = 4000
 const STRICT_INT_RE = /^\d+$/
 
-export type HerdrDrawerTab = 'change' | 'commit' | 'files'
+export type HerdrDrawerTab = 'artifacts' | 'change' | 'commit' | 'files'
 export type HerdrViewMode = 'chat' | 'terminal'
 export type HerdrTerminalKind = 'agent' | 'process' | 'shell'
 
