@@ -26,6 +26,74 @@ function stepHasNonEmptyText(msg: Message): boolean {
   return msg.text.trim().length > 0
 }
 
+function stepHasNonEmptyThinking(msg: Message): boolean {
+  if (msg.blocks?.length) {
+    return msg.blocks.some(
+      (block) => block.type === 'thinking' && block.text.trim().length > 0,
+    )
+  }
+  return Boolean(msg.thinking?.trim())
+}
+
+function collectStepToolIds(msg: Message, out: Set<string>): void {
+  for (const block of msg.blocks ?? []) {
+    if (block.type === 'tool') out.add(block.id)
+  }
+  for (const tool of msg.tools ?? []) {
+    out.add(tool.id)
+  }
+}
+
+function stepHasUnseenTool(
+  msg: Message,
+  seenToolIds: ReadonlySet<string>,
+): boolean {
+  for (const block of msg.blocks ?? []) {
+    if (block.type === 'tool' && !seenToolIds.has(block.id)) return true
+  }
+  for (const tool of msg.tools ?? []) {
+    if (!seenToolIds.has(tool.id)) return true
+  }
+  return false
+}
+
+/**
+ * True when an assistant step concludes with a non-commentary final text reply.
+ * Subsequent assistant messages carrying new work belong to a separate wakeup/turn
+ * and must not merge into this turn or demote its final answer to commentary.
+ */
+function endsWithFinalAnswer(msg: Message): boolean {
+  if (msg.blocks?.length) {
+    for (let idx = msg.blocks.length - 1; idx >= 0; idx--) {
+      const block = msg.blocks[idx]!
+      if (block.type === 'image') continue
+      if (block.type === 'text') {
+        if (!block.text.trim()) continue
+        return !block.commentary
+      }
+      return false
+    }
+    return false
+  }
+  return !msg.tools?.length && msg.text.trim().length > 0
+}
+
+/**
+ * True when a step following a completed final answer carries only trailing
+ * receipts for that same turn (e.g. a trailing image block or a status update
+ * for an already-seen tool ID), with no new text, thinking, or tool calls.
+ */
+function isPureTrailingReceipt(
+  msg: Message,
+  seenToolIds: ReadonlySet<string>,
+): boolean {
+  return (
+    !stepHasNonEmptyText(msg) &&
+    !stepHasNonEmptyThinking(msg) &&
+    !stepHasUnseenTool(msg, seenToolIds)
+  )
+}
+
 function mergeAssistantSpan(span: readonly Message[]): DisplayMessage {
   const first = span[0]!
   const last = span.at(-1)!
@@ -165,8 +233,19 @@ export function mergeHerdrAssistantTurns(
       result.push(first)
       i++
     } else {
+      const seenToolIds = new Set<string>()
+      collectStepToolIds(first, seenToolIds)
+      let sealed = endsWithFinalAnswer(first)
       let j = i + 1
       while (j < messages.length && messages[j]!.role === 'assistant') {
+        const next = messages[j]!
+        if (sealed && !isPureTrailingReceipt(next, seenToolIds)) {
+          break
+        }
+        collectStepToolIds(next, seenToolIds)
+        if (!sealed && endsWithFinalAnswer(next)) {
+          sealed = true
+        }
         j++
       }
       result.push(

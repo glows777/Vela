@@ -612,6 +612,88 @@ describe('Codex parser', () => {
       ],
     })
   })
+
+  test('seals assistant turns on task_complete and task_started while preserving paired deduplication (#1073)', () => {
+    const row = (type: string, payload: unknown, timestamp = TS) => ({
+      type,
+      timestamp,
+      payload,
+    })
+    const lines = jsonl([
+      row('event_msg', { type: 'task_started' }, '2026-01-01T00:00:00Z'),
+      row(
+        'event_msg',
+        {
+          type: 'agent_message',
+          message: 'First turn answer.',
+          phase: 'final_answer',
+        },
+        '2026-01-01T00:00:01Z',
+      ),
+      row('event_msg', { type: 'task_complete' }, '2026-01-01T00:00:01.200Z'),
+      // Paired response_item arriving right after task_complete still deduplicates cleanly.
+      row(
+        'response_item',
+        {
+          type: 'message',
+          role: 'assistant',
+          phase: 'final_answer',
+          content: [{ type: 'output_text', text: 'First turn answer.' }],
+        },
+        '2026-01-01T00:00:01.400Z',
+      ),
+      row('event_msg', { type: 'task_started' }, '2026-01-01T00:05:00Z'),
+      row(
+        'response_item',
+        {
+          type: 'function_call',
+          call_id: 'hb-1',
+          name: 'exec_command',
+          arguments: '{"cmd":"date"}',
+        },
+        '2026-01-01T00:05:01Z',
+      ),
+      row(
+        'response_item',
+        {
+          type: 'function_call_output',
+          call_id: 'hb-1',
+          output: 'ok',
+        },
+        '2026-01-01T00:05:02Z',
+      ),
+      row(
+        'event_msg',
+        { type: 'task_complete', error: { message: 'heartbeat failed' } },
+        '2026-01-01T00:05:03Z',
+      ),
+      row(
+        'event_msg',
+        {
+          type: 'agent_message',
+          message: 'Third turn answer.',
+          phase: 'final_answer',
+        },
+        '2026-01-01T00:10:00Z',
+      ),
+    ])
+
+    const res = parseCodexTranscript(lines, 'cx-seal')
+    expect(res.messages).toHaveLength(3)
+    expect(res.messages[0]).toMatchObject({
+      role: 'assistant',
+      text: 'First turn answer.',
+    })
+    expect(res.messages[1]).toMatchObject({
+      role: 'assistant',
+      text: 'Error: heartbeat failed',
+      tools: [{ id: 'hb-1', status: 'done' }],
+    })
+    expect(res.messages[2]).toMatchObject({
+      role: 'assistant',
+      text: 'Third turn answer.',
+    })
+  })
 })
 
 describe('transcript tail reader', () => {
