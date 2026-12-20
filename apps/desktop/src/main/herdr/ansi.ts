@@ -12,7 +12,7 @@ const charset = '[()][A-Za-z0-9]'
 const styled = String.raw`\x18|${esc}(?:${csi}|${singleLineOsc}|${charset})`
 const patterns = {
   basic: new RegExp(`${esc}(?:${basicCsi}|${osc})`, 'g'),
-  screen: new RegExp(`${esc}(?:${basicCsi}|${osc}|${charset})`, 'g'),
+  screen: new RegExp(`${esc}(?:${csi}|${osc}|${charset})`, 'g'),
   styled: new RegExp(styled, 'g'),
 }
 const styledAtOffset = new RegExp(styled, 'y')

@@ -101,6 +101,16 @@ describe('Claude live PTY screen preview', () => {
     })
   })
 
+  test('recognizes a reply marker styled with colon-form truecolor', () => {
+    const screen = claudeScreen(
+      '❯ Show the current status',
+      '\x1b[38:2::0:255:0m●\x1b[0m The report is still streaming.',
+    )
+    expect(extractHerdrLivePreview('claude', screen)).toEqual({
+      text: 'The report is still streaming.',
+    })
+  })
+
   test('skips queued prompts including wrapped multi-prompt groups', () => {
     const screen = claudeScreen(
       '● Current answer',
