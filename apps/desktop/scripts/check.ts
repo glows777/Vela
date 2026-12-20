@@ -58,14 +58,15 @@ async function checkDesktopBoundaries(desktopRoot: string): Promise<void> {
   ])
   const roles = {
     main: ['main', 'shared', 'assets', 'design'],
+    bridge: ['bridge', 'main', 'shared'],
     preload: ['preload', 'shared'],
     renderer: ['renderer', 'shared', 'assets', 'styles', 'design'],
     shared: ['shared'],
   }
   type Role = keyof typeof roles
   const roleOf = (path: string): Role | undefined =>
-    (['main', 'preload', 'renderer', 'shared'] satisfies Role[]).find((role) =>
-      path.startsWith(`src/${role}/`),
+    (['main', 'bridge', 'preload', 'renderer', 'shared'] satisfies Role[]).find(
+      (role) => path.startsWith(`src/${role}/`),
     )
   const config = ts.readConfigFile(
     resolve(desktopRoot, 'tsconfig.json'),
@@ -84,12 +85,20 @@ async function checkDesktopBoundaries(desktopRoot: string): Promise<void> {
     for (const imported of ts.preProcessFile(source, true, true)
       .importedFiles) {
       const name = imported.fileName
-      if (name === 'bun' || name.startsWith('bun:'))
-        throw new Error(`${path} imports unsupported runtime ${name}`)
+      if (name === 'bun' || name.startsWith('bun:')) {
+        if (role !== 'bridge')
+          throw new Error(`${path} imports unsupported runtime ${name}`)
+        continue
+      }
+      if (
+        role === 'bridge' &&
+        (name === 'electron' || name.startsWith('electron/'))
+      )
+        throw new Error(`${path} imports forbidden Electron module ${name}`)
       if (name.startsWith('@glows777/vela')) {
-        if (role !== 'main')
+        if (role !== 'main' && role !== 'bridge')
           throw new Error(
-            `${path} imports SDK ${name}; only main may host the SDK`,
+            `${path} imports SDK ${name}; only main or bridge may host the SDK`,
           )
         continue
       }
@@ -177,7 +186,7 @@ export async function checkDesktopSecurity(
     }
   }
 
-  for await (const path of new Glob('src/main/**/*.{ts,tsx}').scan(
+  for await (const path of new Glob('src/{main,bridge}/**/*.{ts,tsx}').scan(
     desktopRoot,
   )) {
     if (path.startsWith('src/main/testing/')) continue
