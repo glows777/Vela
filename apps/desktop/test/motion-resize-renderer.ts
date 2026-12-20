@@ -403,6 +403,7 @@ export async function verifyMotionAndResize(
           path: `/tmp/${filename}`,
           bytes: 4,
         }),
+        readAttachmentImage: async () => undefined,
         readScreen: async () => ({ text: '', complete: true }),
         attach: async (opts, onEvent) => {
           attachCalls.push(opts)

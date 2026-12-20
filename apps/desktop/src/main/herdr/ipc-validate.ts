@@ -249,6 +249,22 @@ export function assertPutName(value: unknown): string {
   return name
 }
 
+export function assertReadAttachmentImageInput(
+  value: Record<string, unknown>,
+): {
+  terminal: string
+  path: string
+  thumbnail?: boolean
+} {
+  const terminal = validateHerdrAddress(assertTerminal(value.terminal))
+  const path = assertIdentifier(value.path, 'path', 4096)
+  const thumbnail = assertOptionalBoolean(value.thumbnail, 'thumbnail')
+  return {
+    terminal,
+    path,
+    ...(thumbnail !== undefined ? { thumbnail } : {}),
+  }
+}
 export function assertAttachPayload(value: unknown): string | Uint8Array {
   if (typeof value === 'string') {
     if (Buffer.byteLength(value, 'utf8') > MAX_FRAME_PAYLOAD_BYTES) {

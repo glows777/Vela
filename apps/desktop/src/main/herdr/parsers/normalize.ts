@@ -12,6 +12,7 @@ import {
   type HerdrContextUsage,
   unwrapHerdrShellArgv,
 } from '../../../shared/herdr.ts'
+import { stripHerdrAttachmentsForTitle } from '../../../shared/herdr-attachments.ts'
 import type {
   BindingTerminal,
   IndexedLine,
@@ -474,9 +475,10 @@ const MAX_TITLE_CHARS = 80
 // biome-ignore lint/suspicious/noControlCharactersInRegex: strip C0/DEL control chars from extracted session titles
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]+/g
 
-/** Normalizes a raw extracted title: strips control chars & markdown noise, collapses spaces, caps at 80 chars. */
+/** Normalizes a raw extracted title: strips Herdr upload paths, control chars & markdown noise, collapses spaces, caps at 80 chars. */
 export function normalizeSessionTitle(raw: string): string | undefined {
-  let text = raw.replace(CONTROL_CHARS_RE, ' ').replace(/\s+/g, ' ').trim()
+  const cleaned = stripHerdrAttachmentsForTitle(raw)
+  let text = cleaned.replace(CONTROL_CHARS_RE, ' ').replace(/\s+/g, ' ').trim()
   if (!text) return undefined
   text = text
     .replace(/^(?:#{1,6}\s+|>\s*|[-*+]\s+)+/, '')

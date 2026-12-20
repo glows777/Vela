@@ -672,7 +672,10 @@ export function HerdrTranscriptBody({
                       data-optimistic={isPending ? 'true' : undefined}
                       className="flex flex-col items-end gap-1.5 w-full"
                     >
-                      <HerdrAttachmentChips attachments={attachments} />
+                      <HerdrAttachmentChips
+                        attachments={attachments}
+                        terminalAddress={terminal.address}
+                      />
                       {parsed.text ? (
                         <div className="w-full">
                           <MessageView

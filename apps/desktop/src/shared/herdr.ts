@@ -522,6 +522,12 @@ export type HerdrRequest =
   | { method: 'keys'; terminal: string; keys: string[] }
   | { method: 'interrupt'; terminal: string; timeout?: number }
   | { method: 'put'; terminal: string; name: string; dataBase64: string }
+  | {
+      method: 'readAttachmentImage'
+      terminal: string
+      path: string
+      thumbnail?: boolean
+    }
   | { method: 'readScreen'; terminal: string }
   | { method: 'openInHerdr'; terminal: string }
   | { method: 'renameSpace'; input: HerdrSpaceRenameInput }
@@ -585,6 +591,11 @@ export interface HerdrBridge<TMessage = unknown> {
     name: string,
     dataBase64: string,
   ): Promise<HerdrPutResult>
+  readAttachmentImage(
+    terminal: string,
+    path: string,
+    options?: { thumbnail?: boolean },
+  ): Promise<string | undefined>
   readScreen(terminal: string): Promise<HerdrReadResult>
   openInHerdr(terminal: string): Promise<void>
   renameSpace(input: HerdrSpaceRenameInput): Promise<void>

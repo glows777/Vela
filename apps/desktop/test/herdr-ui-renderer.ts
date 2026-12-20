@@ -37,10 +37,26 @@ declare global {
       lastContextMenuItems: ContextMenuItem[]
       copiedTexts: string[]
       loadEarlierCalls: string[]
+      readAttachmentImageCalls: Array<{
+        terminal: string
+        path: string
+        thumbnail?: boolean
+      }>
       sideChatAskCalls: HerdrSideChatAskInput[]
       sideChatCancelCalls: HerdrSideChatCancelInput[]
       sideChatCloseCalls: HerdrSideChatCloseInput[]
       saveSettingsCalls: Array<Partial<HerdrSettings>>
+      setAttachmentImage(path: string, dataUrl: string | undefined): void
+      setNextChosenFiles(
+        files: Array<{
+          id?: string
+          name: string
+          mimeType?: string
+          size: number
+          isImage: boolean
+          dataBase64?: string
+        }> | null,
+      ): void
       getHerdrSettings(): HerdrSettings
       setHerdrSettings(next: HerdrSettings): void
       setDeferSaveSettings(defer: boolean): void
@@ -429,6 +445,20 @@ export async function verifyHerdrUi(
       let deferNextGetSettings = false
       let pendingGetSettings: (() => void) | undefined
       let nextCreatedId = 50
+      const readAttachmentImageCalls: Array<{
+        terminal: string
+        path: string
+        thumbnail?: boolean
+      }> = []
+      const attachmentImages = new Map<string, string>()
+      let nextChosenFiles: Array<{
+        id?: string
+        name: string
+        mimeType?: string
+        size: number
+        isImage: boolean
+        dataBase64?: string
+      }> | null = null
 
       const emitSnapshot = () => {
         const copy = structuredClone(currentHerdr)
@@ -510,10 +540,18 @@ export async function verifyHerdrUi(
         },
         copiedTexts,
         loadEarlierCalls,
+        readAttachmentImageCalls,
         sideChatAskCalls,
         sideChatCancelCalls,
         sideChatCloseCalls,
         saveSettingsCalls,
+        setAttachmentImage(path: string, dataUrl: string | undefined) {
+          if (dataUrl === undefined) attachmentImages.delete(path)
+          else attachmentImages.set(path, dataUrl)
+        },
+        setNextChosenFiles(files) {
+          nextChosenFiles = files
+        },
         getHerdrSettings: () => ({ ...herdrSettings }),
         setHerdrSettings(next: HerdrSettings) {
           herdrSettings = { ...next }
@@ -665,6 +703,7 @@ export async function verifyHerdrUi(
         projects: async () => projects,
         sessions: async () => sessions,
         messages: async () => ({ messages: [] }),
+        searchMessages: async () => [],
         listApprovals: async () => [],
         settings: async () => ({ ...settings, homeDir: '/fixture/home' }),
         savePreferences: async (patch) => ({ ...settings, ...patch }),
@@ -680,15 +719,21 @@ export async function verifyHerdrUi(
         }),
         listEnvironments: async () => [],
         chooseFolder: async () => '/fixture/picked',
-        chooseFiles: async () => [
-          {
-            name: 'note.txt',
-            mimeType: 'text/plain',
-            size: 16,
-            isImage: false,
-            dataBase64: 'aGVsbG8=',
-          },
-        ],
+        chooseFiles: async () => {
+          const override = nextChosenFiles
+          nextChosenFiles = null
+          return (
+            override ?? [
+              {
+                name: 'note.txt',
+                mimeType: 'text/plain',
+                size: 16,
+                isImage: false,
+                dataBase64: 'aGVsbG8=',
+              },
+            ]
+          )
+        },
         showContextMenu: async (items) => {
           lastContextMenuItems = items
           const action = nextContextMenuAction
@@ -780,6 +825,16 @@ export async function verifyHerdrUi(
               )
             }
             return { path: `/tmp/${name}`, bytes: 10 }
+          },
+          readAttachmentImage: async (terminal, path, opts) => {
+            readAttachmentImageCalls.push({
+              terminal,
+              path,
+              ...(opts?.thumbnail !== undefined
+                ? { thumbnail: opts.thumbnail }
+                : {}),
+            })
+            return attachmentImages.get(path)
           },
           readScreen: async () => ({
             text: 'Allow running cargo test?',
@@ -2951,6 +3006,225 @@ export async function verifyHerdrUi(
     expect(await page.locator('[data-load-earlier-error="true"]').count()).toBe(
       0,
     )
+
+    // 11c-img. Herdr image attachment thumbnails, click-to-lightbox, graceful pill fallback,
+    // non-image PDF pill, and Frame-0 optimistic -> committed zero-flash handoff.
+    const tinyPngBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'
+    const tinyPngDataUrl = `data:image/png;base64,${tinyPngBase64}`
+    const availableImgPath =
+      '/Users/dev/.local/state/herdr-core/default/files/t10/preview-ok.png'
+    const missingImgPath =
+      '/Users/dev/.local/state/herdr-core/default/files/t10/expired-shot.png'
+    const reportPdfPath =
+      '/Users/dev/.local/state/herdr-core/default/files/t10/design-spec.pdf'
+    const optimisticImgPath =
+      '/Users/dev/.local/state/herdr-core/default/files/t10/pasted-shot.png'
+
+    await page.evaluate(
+      ({ okPath, missingPath, pdfPath, dataUrl }) => {
+        window.__herdrUiTest?.setAttachmentImage(okPath, dataUrl)
+        window.__herdrUiTest?.setAttachmentImage(missingPath, undefined)
+        window.__herdrUiTest?.emitTranscript({
+          terminal: 'buildbox/t10',
+          binding: {
+            kind: 'file',
+            engine: 'claude',
+            sessionId: 'sess-oauth',
+            source: 'pid',
+          },
+          messages: [
+            {
+              id: 'img-preview-msg',
+              sessionId: 'sess-oauth',
+              role: 'user',
+              text: [
+                'Check all three attachments',
+                okPath,
+                missingPath,
+                pdfPath,
+              ].join('\n'),
+              createdAt: '2026-12-17T14:55:00.000Z',
+            },
+          ],
+          model: 'claude-sonnet-4-6',
+          hasEarlier: false,
+          totalLines: 1,
+        })
+      },
+      {
+        okPath: availableImgPath,
+        missingPath: missingImgPath,
+        pdfPath: reportPdfPath,
+        dataUrl: tinyPngDataUrl,
+      },
+    )
+
+    // Available PNG renders thumbnail `<img>`, opens Radix lightbox dialog on click, and closes on Escape.
+    const previewCard = page.locator(
+      `[data-herdr-attachment-image="true"][data-attachment-path="${availableImgPath}"]`,
+    )
+    const previewImg = previewCard.locator('img[alt="preview-ok.png"]')
+    await previewImg.waitFor()
+    await previewCard
+      .getByRole('button', { name: 'View preview-ok.png' })
+      .click()
+    const lightbox = page.getByRole('dialog', { name: 'preview-ok.png' })
+    await lightbox.waitFor()
+    await lightbox.locator('img[alt="preview-ok.png"]').waitFor()
+    await page.keyboard.press('Escape')
+    await lightbox.waitFor({ state: 'hidden' })
+
+    // Missing/expired PNG gracefully falls back to a copy-path pill (zero broken "Image unavailable" box).
+    const fallbackPill = page.locator(
+      `[data-herdr-attachment-chip="true"][data-attachment-path="${missingImgPath}"]`,
+    )
+    await fallbackPill.waitFor()
+    expect(await fallbackPill.textContent()).toBe('expired-shot.png')
+    expect(await page.getByText('Image unavailable').count()).toBe(0)
+
+    // Non-image PDF renders directly as a file pill without ever calling `readAttachmentImage`.
+    const pdfPill = page.locator(
+      `[data-herdr-attachment-chip="true"][data-attachment-path="${reportPdfPath}"]`,
+    )
+    await pdfPill.waitFor()
+    expect(await pdfPill.getAttribute('data-attachment-kind')).toBe('file')
+    const pdfCalls = await page.evaluate(
+      (pdf) =>
+        window.__herdrUiTest?.readAttachmentImageCalls.filter(
+          (call) => call.path === pdf,
+        ).length ?? 0,
+      reportPdfPath,
+    )
+    expect(pdfCalls).toBe(0)
+
+    // Frame-0 optimistic image send: thumbnail appears BEFORE `put` resolves and hands off
+    // to the committed transcript message with zero thumbnail IPC fetch or loading blink.
+    // Clear the restored `note.txt` draft attachment left over from the earlier rejected-put check.
+    const leftoverRemove = page.getByRole('button', {
+      name: 'Remove note.txt',
+      exact: true,
+    })
+    if ((await leftoverRemove.count()) > 0) {
+      await leftoverRemove.click()
+    }
+    await page.evaluate(
+      ({ b64 }) => {
+        window.__herdrUiTest?.setNextChosenFiles([
+          {
+            id: 'opt-img-1',
+            name: 'pasted-shot.png',
+            mimeType: 'image/png',
+            size: 68,
+            isImage: true,
+            dataBase64: b64,
+          },
+        ])
+        window.__herdrUiTest?.setDeferNextPut(true)
+      },
+      { b64: tinyPngBase64 },
+    )
+    await page.getByRole('button', { name: 'Attach image or file' }).click()
+    await page.getByText('pasted-shot.png', { exact: true }).waitFor()
+    const imgComposer = page.getByRole('textbox', {
+      name: 'Message Fix OAuth refresh race',
+      exact: true,
+    })
+    await imgComposer.fill('Optimistic screenshot check')
+    await imgComposer.press('Enter')
+
+    const optImgRow = page
+      .locator('[data-optimistic="true"]')
+      .filter({ hasText: 'Optimistic screenshot check' })
+    await optImgRow.waitFor()
+    const optThumb = optImgRow.locator(
+      '[data-herdr-attachment-image="true"] img[alt="pasted-shot.png"]',
+    )
+    await optThumb.waitFor()
+    expect(await optThumb.getAttribute('src')).toBe(tinyPngDataUrl)
+
+    // Clicking the optimistic image while `put` is still pending opens the lightbox cleanly.
+    await optImgRow
+      .getByRole('button', { name: 'View pasted-shot.png' })
+      .click()
+    const optDialog = page.getByRole('dialog', { name: 'pasted-shot.png' })
+    await optDialog.waitFor()
+    await optDialog.locator('img[alt="pasted-shot.png"]').waitFor()
+    await page.keyboard.press('Escape')
+    await optDialog.waitFor({ state: 'hidden' })
+
+    // Resolve `put` -> seeds warm preview cache before `send` -> committed transcript message renders `<img>`
+    // immediately with zero thumbnail IPC call (`readAttachmentImage` not invoked for thumbnail).
+    const sendCountBeforeOptImg = await page.evaluate(
+      () => window.__herdrUiTest?.sendCalls.length ?? 0,
+    )
+    await page.evaluate((uploadedPath) => {
+      window.__herdrUiTest?.resolvePendingPut({
+        path: uploadedPath,
+        bytes: 68,
+      })
+    }, optimisticImgPath)
+    await page.waitForFunction(
+      (prevCount) => (window.__herdrUiTest?.sendCalls.length ?? 0) > prevCount,
+      sendCountBeforeOptImg,
+    )
+    await page.evaluate(
+      ({ uploadedPath, okPath, missingPath, pdfPath }) => {
+        window.__herdrUiTest?.emitTranscript({
+          terminal: 'buildbox/t10',
+          binding: {
+            kind: 'file',
+            engine: 'claude',
+            sessionId: 'sess-oauth',
+            source: 'pid',
+          },
+          messages: [
+            {
+              id: 'img-preview-msg',
+              sessionId: 'sess-oauth',
+              role: 'user',
+              text: [
+                'Check all three attachments',
+                okPath,
+                missingPath,
+                pdfPath,
+              ].join('\n'),
+              createdAt: '2026-12-17T14:55:00.000Z',
+            },
+            {
+              id: 'img-committed-msg',
+              sessionId: 'sess-oauth',
+              role: 'user',
+              text: `Optimistic screenshot check\n${uploadedPath}`,
+              createdAt: '2026-12-17T14:56:00.000Z',
+            },
+          ],
+          model: 'claude-sonnet-4-6',
+          hasEarlier: false,
+          totalLines: 2,
+        })
+      },
+      {
+        uploadedPath: optimisticImgPath,
+        okPath: availableImgPath,
+        missingPath: missingImgPath,
+        pdfPath: reportPdfPath,
+      },
+    )
+    const committedImg = page.locator(
+      `[data-herdr-attachment-image="true"][data-attachment-path="${optimisticImgPath}"] img[alt="pasted-shot.png"]`,
+    )
+    await committedImg.waitFor()
+    expect(await committedImg.getAttribute('src')).toBe(tinyPngDataUrl)
+    await settleFrames(page)
+    const optimisticThumbIpcCalls = await page.evaluate(
+      (uploadedPath) =>
+        window.__herdrUiTest?.readAttachmentImageCalls.filter(
+          (call) => call.path === uploadedPath && call.thumbnail === true,
+        ).length ?? 0,
+      optimisticImgPath,
+    )
+    expect(optimisticThumbIpcCalls).toBe(0)
 
     // 11d. Short non-scrollable page (`scrollHeight <= clientHeight + 4`) with `hasEarlier: true`:
     // zero unsolicited load on mount, quiet fallback appears, and upward wheel triggers auto-load cleanly.

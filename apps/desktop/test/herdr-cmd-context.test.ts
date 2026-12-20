@@ -671,6 +671,7 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
           path: `/tmp/${name}`,
           bytes: 8,
         }),
+        readAttachmentImage: async () => undefined,
         readScreen: async () => ({
           text: '',
           complete: true,

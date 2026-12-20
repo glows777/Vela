@@ -12,6 +12,10 @@ import type {
   HerdrTerminal,
 } from '../../shared/herdr.ts'
 import { getHerdrApproval, resolveHerdrApproval } from './approval-service.ts'
+import {
+  type HerdrAttachmentImageReader,
+  readHerdrAttachmentImage,
+} from './attachment-images.ts'
 import type { HerdrClient } from './client.ts'
 import { validatePutPayload } from './commands.ts'
 import {
@@ -22,6 +26,7 @@ import {
   assertOptionalBoolean,
   assertOptionalTimeout,
   assertPutName,
+  assertReadAttachmentImageInput,
   assertResolveApprovalInput,
   assertRunInput,
   assertSendOptions,
@@ -75,6 +80,7 @@ export type HerdrDispatchExtras = {
   sideChatService?: Pick<HerdrSideChatService, 'ask' | 'cancel' | 'close'>
   modelControlService?: HerdrModelServiceLike
   slashCommandService?: HerdrSlashCommandServiceLike
+  attachmentImageReader?: HerdrAttachmentImageReader
   launchOptions?: HerdrLaunchOptions
 }
 
@@ -307,6 +313,21 @@ export async function dispatchHerdrRequest(
       }
       validatePutPayload(request.dataBase64)
       return client.put(terminal, name, request.dataBase64)
+    }
+    case 'readAttachmentImage': {
+      const input = assertReadAttachmentImageInput(request)
+      if (extras?.attachmentImageReader) {
+        return extras.attachmentImageReader.read(
+          input.terminal,
+          input.path,
+          input.thumbnail ? { thumbnail: true } : undefined,
+        )
+      }
+      return readHerdrAttachmentImage(client, input.terminal, input.path, {
+        thumbnail: input.thumbnail,
+        home: extras?.launchOptions?.home,
+        env: extras?.launchOptions?.env,
+      })
     }
     case 'readScreen':
       return client.readScreen(assertTerminal(request.terminal))

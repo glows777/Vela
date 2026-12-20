@@ -24,6 +24,7 @@ import { cn } from '../ui/cn.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { vela } from '../vela.ts'
 import { HerdrApprovalCard } from './herdr-approval.tsx'
+import { seedHerdrAttachmentPreview } from './herdr-attachment-chips.tsx'
 import { HerdrBindBanner } from './herdr-bind-banner.tsx'
 import { HerdrChatDrawer } from './herdr-chat-drawer.tsx'
 import {
@@ -360,12 +361,18 @@ export function HerdrChatView({
 
       try {
         const uploadedPaths: string[] = []
-        for (const attachment of attachments ?? []) {
+        const rawAttachments = attachments ?? []
+        for (let i = 0; i < rawAttachments.length; i++) {
+          const attachment = rawAttachments[i]!
           const uploaded = await vela.herdr.put(
             terminal.address,
             sanitizePutFilename(attachment.name),
             attachment.dataBase64!,
           )
+          const preview = optimisticAttachments[i]?.preview
+          if (preview && uploaded.path) {
+            seedHerdrAttachmentPreview(terminal.address, uploaded.path, preview)
+          }
           uploadedPaths.push(uploaded.path)
         }
 

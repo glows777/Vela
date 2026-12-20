@@ -4,11 +4,35 @@
  */
 
 import { type RefObject, useEffect, useState } from 'react'
+import { attachmentMimeType } from '../../shared/attachment-mime.ts'
 import type { ComposerAttachment } from '../../shared/bridge.ts'
 import { HERDR_MAX_PUT_BYTES } from '../../shared/herdr.ts'
 import { FIND_IN_SESSION_EVENT } from '../frame/use-app-shortcuts.ts'
-import { isImageAttachmentName } from './herdr-attachment-chips.tsx'
+import {
+  type HerdrMessageAttachment,
+  isImageAttachmentName,
+} from './herdr-attachment-chips.tsx'
 import { sanitizePutFilename } from './view-helpers.ts'
+
+const PREVIEWABLE_RASTER_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+])
+
+function resolveOptimisticPreview(
+  name: string,
+  mimeType: string | undefined,
+  dataBase64: string,
+  isImage: boolean,
+): string | undefined {
+  if (!isImage || !dataBase64) return undefined
+  const raw = attachmentMimeType(name, mimeType)?.toLowerCase()
+  const normalized = raw === 'image/jpg' ? 'image/jpeg' : raw
+  if (!normalized || !PREVIEWABLE_RASTER_MIMES.has(normalized)) return undefined
+  return `data:${normalized};base64,${dataBase64}`
+}
 
 export function joinHerdrMessageLines(
   body: string,
@@ -21,9 +45,9 @@ export function joinHerdrMessageLines(
 export function prepareHerdrSendAttachments(
   attachments: ComposerAttachment[] | undefined,
 ):
-  | { ok: true; items: Array<{ name: string; isImage: boolean }> }
+  | { ok: true; items: HerdrMessageAttachment[] }
   | { ok: false; error: string } {
-  const items: Array<{ name: string; isImage: boolean }> = []
+  const items: HerdrMessageAttachment[] = []
   for (const attachment of attachments ?? []) {
     if (attachment.size > HERDR_MAX_PUT_BYTES) {
       return {
@@ -38,9 +62,17 @@ export function prepareHerdrSendAttachments(
       }
     }
     const name = sanitizePutFilename(attachment.name)
+    const isImage = attachment.isImage || isImageAttachmentName(name)
+    const preview = resolveOptimisticPreview(
+      name,
+      attachment.mimeType,
+      attachment.dataBase64,
+      isImage,
+    )
     items.push({
       name,
-      isImage: attachment.isImage || isImageAttachmentName(name),
+      isImage,
+      ...(preview ? { preview } : {}),
     })
   }
   return { ok: true, items }

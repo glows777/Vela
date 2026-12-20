@@ -90,6 +90,15 @@ export function createHerdrBridge(): HerdrBridge<Message> {
       ask({ method: 'interrupt', terminal, timeout }),
     put: (terminal, name, dataBase64) =>
       ask({ method: 'put', terminal, name, dataBase64 }),
+    readAttachmentImage: (terminal, path, options) =>
+      ask({
+        method: 'readAttachmentImage',
+        terminal,
+        path,
+        ...(options?.thumbnail !== undefined
+          ? { thumbnail: options.thumbnail }
+          : {}),
+      }),
     readScreen: (terminal) => ask({ method: 'readScreen', terminal }),
     openInHerdr: (terminal) => ask({ method: 'openInHerdr', terminal }),
     renameSpace: (input) => ask({ method: 'renameSpace', input }),
