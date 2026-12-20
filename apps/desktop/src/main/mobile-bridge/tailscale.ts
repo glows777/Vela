@@ -164,16 +164,19 @@ export async function inspectTailscaleServe(
     })
     const httpsUrl = parseTailscaleServeUrl(stdout, validPort)
     if (httpsUrl) {
+      const detectedPort = extractUrlPort(httpsUrl, httpsPort)
       return {
         status: 'connected',
         httpsUrl,
-        httpsPort: extractUrlPort(httpsUrl, httpsPort),
+        httpsPort: detectedPort,
+        canDisable: detectedPort === httpsPort && detectedPort !== 443,
       }
     }
     return {
       status: 'not_configured',
       httpsUrl: null,
       httpsPort,
+      canDisable: false,
     }
   } catch (error) {
     const formatted = formatTailscaleError(error)
@@ -181,6 +184,7 @@ export async function inspectTailscaleServe(
       status: 'unavailable',
       httpsUrl: null,
       httpsPort,
+      canDisable: false,
       error: formatted.message,
     }
   }

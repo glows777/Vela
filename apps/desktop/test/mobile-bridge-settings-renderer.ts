@@ -11,6 +11,7 @@ declare global {
     __mobileBridgeTest?: {
       savedPatches: MobileBridgeNotificationPatch[]
       setConnectedClients: (count: number) => void
+      setExternalTailscale443: () => void
       getStateCalls: () => number
     }
   }
@@ -47,6 +48,7 @@ export async function verifyMobileBridgeSettingsUi(
         status: 'connected',
         httpsUrl: 'https://studio-mac.tailnet.ts.net:8443',
         httpsPort: 8443,
+        canDisable: true,
       },
       notifications: {
         barkEnabled: false,
@@ -69,6 +71,19 @@ export async function verifyMobileBridgeSettingsUi(
       savedPatches,
       setConnectedClients: (count: number) => {
         currentState = { ...currentState, connectedClients: count }
+      },
+      setExternalTailscale443: () => {
+        currentState = {
+          ...currentState,
+          endpoint: 'https://studio-mac.tailnet.ts.net',
+          tailscale: {
+            status: 'connected',
+            httpsUrl: 'https://studio-mac.tailnet.ts.net',
+            httpsPort: 443,
+            canDisable: false,
+          },
+        }
+        emit()
       },
       getStateCalls: () => getStateCount,
     }
@@ -213,6 +228,21 @@ export async function verifyMobileBridgeSettingsUi(
     expect(await barkInput.inputValue()).toBe(
       'https://api.day.app/unsaved-bark-key',
     )
+
+    // 5. Externally managed Tailscale listener (:443, canDisable: false) hides Disable button and shows guidance.
+    expect(
+      await page.getByRole('button', { name: 'Disable', exact: true }).count(),
+    ).toBe(1)
+    await page.evaluate(() => {
+      window.__mobileBridgeTest?.setExternalTailscale443()
+    })
+    await page.getByText(/Managed outside Vela Desktop/).waitFor()
+    expect(
+      await page.getByRole('button', { name: 'Disable', exact: true }).count(),
+    ).toBe(0)
+    expect(
+      await page.getByRole('button', { name: 'Copy URL', exact: true }).count(),
+    ).toBe(1)
   } finally {
     await script.dispose()
   }

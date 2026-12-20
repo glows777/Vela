@@ -174,8 +174,19 @@ export function createMobileBridgeController(
     status: 'not_configured',
     httpsUrl: null,
     httpsPort,
+    canDisable: false,
   }
   let disposed = false
+
+  const normalizeTailscaleState = (
+    next: MobileBridgeTailscaleState,
+  ): MobileBridgeTailscaleState => ({
+    ...next,
+    canDisable:
+      next.status === 'connected' &&
+      next.httpsPort === httpsPort &&
+      next.httpsPort !== 443,
+  })
   let queue: Promise<unknown> = Promise.resolve()
   const listeners = new Set<(state: MobileBridgeState) => void>()
 
@@ -281,7 +292,7 @@ export function createMobileBridgeController(
   }
 
   const refreshTailscaleLocked = async (): Promise<void> => {
-    tailscaleState = await inspectTs(activePort())
+    tailscaleState = normalizeTailscaleState(await inspectTs(activePort()))
     tailscaleInspected = true
   }
 
@@ -408,7 +419,9 @@ export function createMobileBridgeController(
       return runExclusive(async () => {
         if (disposed) return buildState()
         try {
-          tailscaleState = await enableTs(activePort(), httpsPort)
+          tailscaleState = normalizeTailscaleState(
+            await enableTs(activePort(), httpsPort),
+          )
           tailscaleInspected = true
           return emitState()
         } catch (error) {
@@ -422,15 +435,33 @@ export function createMobileBridgeController(
     disableTailscale(): Promise<MobileBridgeState> {
       return runExclusive(async () => {
         if (disposed) return buildState()
+        await refreshTailscaleLocked()
+        if (
+          tailscaleState.status === 'connected' &&
+          tailscaleState.httpsPort !== httpsPort
+        ) {
+          emitState()
+          throw new Error(
+            `Cannot disable externally managed Tailscale HTTPS listener on port :${tailscaleState.httpsPort}. Manage it directly with tailscale serve.`,
+          )
+        }
         try {
-          tailscaleState = await disableTs(activePort(), httpsPort)
+          tailscaleState = normalizeTailscaleState(
+            await disableTs(activePort(), httpsPort),
+          )
           tailscaleInspected = true
-          return emitState()
         } catch (error) {
           await refreshTailscaleLocked()
           emitState()
           throw error
         }
+        if (tailscaleState.status === 'connected') {
+          emitState()
+          throw new Error(
+            `Tailscale Serve listener on port :${tailscaleState.httpsPort} is still active after disabling :${httpsPort}.`,
+          )
+        }
+        return emitState()
       })
     },
 

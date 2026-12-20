@@ -311,6 +311,7 @@ describe('Mobile Bridge controller, shared HerdrRuntime isolation, pause guard, 
             status: 'connected',
             httpsUrl: `https://mac-studio.tailnet.ts.net:8443`,
             httpsPort: 8443,
+            canDisable: true,
             ...(port > 0 ? {} : {}),
           }),
         },
@@ -459,6 +460,7 @@ describe('Mobile Bridge controller, shared HerdrRuntime isolation, pause guard, 
             status: 'not_configured',
             httpsUrl: null,
             httpsPort: 8443,
+            canDisable: false,
           }),
         },
       }),
@@ -517,6 +519,7 @@ describe('Mobile Bridge controller, shared HerdrRuntime isolation, pause guard, 
             status: 'not_configured',
             httpsUrl: null,
             httpsPort: 8443,
+            canDisable: false,
           }),
         },
       }),
@@ -589,6 +592,7 @@ describe('Mobile Bridge controller, shared HerdrRuntime isolation, pause guard, 
       status: 'not_configured',
       httpsUrl: null,
       httpsPort: 8443,
+      canDisable: false,
     })
 
     // Enable runs exact private args (never --funnel, never :443) and verifies status.
@@ -597,6 +601,7 @@ describe('Mobile Bridge controller, shared HerdrRuntime isolation, pause guard, 
       status: 'connected',
       httpsUrl: 'https://private.tailnet.ts.net:8443',
       httpsPort: 8443,
+      canDisable: true,
     })
     expect(calls[1]).toEqual({
       file: 'tailscale',
@@ -613,6 +618,7 @@ describe('Mobile Bridge controller, shared HerdrRuntime isolation, pause guard, 
       status: 'not_configured',
       httpsUrl: null,
       httpsPort: 8443,
+      canDisable: false,
     })
     expect(calls[3]).toEqual({
       file: 'tailscale',
@@ -666,6 +672,7 @@ describe('Mobile Bridge controller, shared HerdrRuntime isolation, pause guard, 
             status: 'connected',
             httpsUrl: 'https://studio.tailnet.ts.net:8443',
             httpsPort: 8443,
+            canDisable: true,
           }),
         },
       }),
@@ -742,6 +749,7 @@ describe('Mobile Bridge controller, shared HerdrRuntime isolation, pause guard, 
             status: 'not_configured',
             httpsUrl: null,
             httpsPort: 8443,
+            canDisable: false,
           }),
         },
       }),
@@ -846,6 +854,7 @@ describe('Mobile Bridge controller, shared HerdrRuntime isolation, pause guard, 
             status: 'not_configured',
             httpsUrl: null,
             httpsPort: 8443,
+            canDisable: false,
           }),
         },
       }),
@@ -868,6 +877,7 @@ describe('Mobile Bridge controller, shared HerdrRuntime isolation, pause guard, 
             status: 'not_configured',
             httpsUrl: null,
             httpsPort: 8443,
+            canDisable: false,
           }),
         },
       }),
@@ -891,6 +901,7 @@ describe('Mobile Bridge controller, shared HerdrRuntime isolation, pause guard, 
             status: 'not_configured',
             httpsUrl: null,
             httpsPort: 8443,
+            canDisable: false,
           }),
         },
       }),
@@ -961,6 +972,7 @@ describe('Mobile Bridge controller, shared HerdrRuntime isolation, pause guard, 
             status: 'not_configured',
             httpsUrl: null,
             httpsPort: 8443,
+            canDisable: false,
           }),
         },
       }),
@@ -1053,6 +1065,7 @@ describe('Mobile Bridge controller, shared HerdrRuntime isolation, pause guard, 
       status: 'connected',
       httpsUrl: 'https://private.tailnet.ts.net',
       httpsPort: 443,
+      canDisable: false,
     })
 
     // Truthful velaDaemonConnected in embedded mode via injected callback.
@@ -1080,6 +1093,7 @@ describe('Mobile Bridge controller, shared HerdrRuntime isolation, pause guard, 
             status: 'not_configured',
             httpsUrl: null,
             httpsPort: 8443,
+            canDisable: false,
           }),
         },
       }),
@@ -1106,5 +1120,144 @@ describe('Mobile Bridge controller, shared HerdrRuntime isolation, pause guard, 
         .velaDaemonConnected,
     ).toBe(false)
     wsClient.ws.close()
+  })
+
+  test('gates disableTailscale strictly to managed :8443 listeners, rejects external :443/:9443 without invoking off, and fails if listener stays active', async () => {
+    const dir = makeTempDir('vela-mb-ts-disable-')
+    const core = makeFileReadingCore()
+    await core.listen()
+    const runtime = trackRuntime(
+      createHerdrRuntime(
+        { socketPath: core.socketPath, home: dir },
+        { userDataDir: dir },
+      ),
+    )
+
+    // External :443 and :9443 listeners report canDisable: false and reject without calling disable().
+    for (const externalPort of [443, 9443] as const) {
+      let disableCalls = 0
+      const controller = trackController(
+        createMobileBridgeController({
+          runtime,
+          workspaceResolver: () => ({ getHerdrClient: () => runtime.client }),
+          bridgeVersion: '0.14.14',
+          userDataDir: dir,
+          configOptions: {
+            configPath: join(dir, `bridge-${externalPort}.json`),
+          },
+          port: 0,
+          tailscale: {
+            inspect: async () => ({
+              status: 'connected',
+              httpsUrl:
+                externalPort === 443
+                  ? 'https://ext.tailnet.ts.net'
+                  : `https://ext.tailnet.ts.net:${externalPort}`,
+              httpsPort: externalPort,
+              // Even if an inspect stub lies with canDisable: true, controller normalizes it to false.
+              canDisable: true,
+            }),
+            disable: async () => {
+              disableCalls += 1
+              return {
+                status: 'not_configured',
+                httpsUrl: null,
+                httpsPort: 8443,
+                canDisable: false,
+              }
+            },
+          },
+        }),
+      )
+
+      const state = await controller.getState()
+      expect(state.tailscale.status).toBe('connected')
+      expect(state.tailscale.httpsPort).toBe(externalPort)
+      expect(state.tailscale.canDisable).toBe(false)
+
+      await expect(controller.disableTailscale()).rejects.toThrow(
+        `Cannot disable externally managed Tailscale HTTPS listener on port :${externalPort}. Manage it directly with tailscale serve.`,
+      )
+      expect(disableCalls).toBe(0)
+      await controller.dispose()
+    }
+
+    // Managed :8443 listener sets canDisable: true and succeeds only when post-check is disconnected.
+    let active8443 = true
+    const disableArgs: Array<{ port: number; httpsPort?: number }> = []
+    const managed = trackController(
+      createMobileBridgeController({
+        runtime,
+        workspaceResolver: () => ({ getHerdrClient: () => runtime.client }),
+        bridgeVersion: '0.14.14',
+        userDataDir: dir,
+        configOptions: { configPath: join(dir, 'bridge-8443.json') },
+        port: 0,
+        tailscale: {
+          inspect: async () =>
+            active8443
+              ? {
+                  status: 'connected',
+                  httpsUrl: 'https://managed.tailnet.ts.net:8443',
+                  httpsPort: 8443,
+                  canDisable: true,
+                }
+              : {
+                  status: 'not_configured',
+                  httpsUrl: null,
+                  httpsPort: 8443,
+                  canDisable: false,
+                },
+          disable: async (port, httpsPort) => {
+            disableArgs.push({ port, httpsPort })
+            active8443 = false
+            return {
+              status: 'not_configured',
+              httpsUrl: null,
+              httpsPort: 8443,
+              canDisable: false,
+            }
+          },
+        },
+      }),
+    )
+
+    const beforeDisable = await managed.getState()
+    expect(beforeDisable.tailscale.canDisable).toBe(true)
+    const afterDisable = await managed.disableTailscale()
+    expect(disableArgs.length).toBe(1)
+    expect(disableArgs[0]!.httpsPort).toBe(8443)
+    expect(afterDisable.tailscale.status).toBe('not_configured')
+    expect(afterDisable.tailscale.canDisable).toBe(false)
+
+    // If disabling :8443 still leaves an active listener (e.g. another proxy remains), reject loudly.
+    const stuck = trackController(
+      createMobileBridgeController({
+        runtime,
+        workspaceResolver: () => ({ getHerdrClient: () => runtime.client }),
+        bridgeVersion: '0.14.14',
+        userDataDir: dir,
+        configOptions: { configPath: join(dir, 'bridge-stuck.json') },
+        port: 0,
+        tailscale: {
+          inspect: async () => ({
+            status: 'connected',
+            httpsUrl: 'https://managed.tailnet.ts.net:8443',
+            httpsPort: 8443,
+            canDisable: true,
+          }),
+          disable: async () => ({
+            status: 'connected',
+            httpsUrl: 'https://managed.tailnet.ts.net',
+            httpsPort: 443,
+            canDisable: false,
+          }),
+        },
+      }),
+    )
+
+    await expect(stuck.disableTailscale()).rejects.toThrow(
+      'Tailscale Serve listener on port :443 is still active after disabling :8443.',
+    )
   })
 })

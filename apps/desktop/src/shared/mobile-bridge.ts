@@ -19,6 +19,7 @@ export type MobileBridgeTailscaleState = {
   status: MobileBridgeTailscaleStatus
   httpsUrl: string | null
   httpsPort: number
+  canDisable: boolean
   error?: string
 }
 

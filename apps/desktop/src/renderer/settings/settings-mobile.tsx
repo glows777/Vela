@@ -254,9 +254,15 @@ export function SettingsMobile() {
       const next = await mobileBridge.disableTailscale()
       if (!mountedRef.current) return
       setState(next)
-      showFeedback(
-        `Disabled Tailscale Serve proxy on :${next.tailscale.httpsPort}.`,
-      )
+      if (next.tailscale.status !== 'connected') {
+        showFeedback(
+          `Disabled Tailscale Serve proxy on :${next.tailscale.httpsPort}.`,
+        )
+      } else {
+        setActionError(
+          `Tailscale Serve listener on port :${next.tailscale.httpsPort} is still active.`,
+        )
+      }
     } catch (cause) {
       if (mountedRef.current) setActionError(errorMessage(cause))
     } finally {
@@ -543,10 +549,20 @@ export function SettingsMobile() {
             </div>
             <span className={styles.cardSub}>
               {tsConnected && ts?.httpsUrl ? (
-                <>
-                  <span className={styles.monoPath}>{ts.httpsUrl}</span> ·
-                  Tailnet only (never public Funnel; leaves port 443 untouched).
-                </>
+                ts.canDisable ? (
+                  <>
+                    <span className={styles.monoPath}>{ts.httpsUrl}</span> ·
+                    Tailnet only (never public Funnel; leaves port 443
+                    untouched).
+                  </>
+                ) : (
+                  <>
+                    <span className={styles.monoPath}>{ts.httpsUrl}</span> ·
+                    Managed outside Vela Desktop (port{' '}
+                    <code>:{ts.httpsPort}</code>); manage directly with{' '}
+                    <code>tailscale serve</code>.
+                  </>
+                )
               ) : tsUnavailable ? (
                 ts?.error ||
                 'Tailscale CLI was not found. Install and sign in to Tailscale on this Mac.'
@@ -578,15 +594,17 @@ export function SettingsMobile() {
                   <CopyIcon copied={copiedId === 'ts-url'} size={12} />
                   <span>{copiedId === 'ts-url' ? 'Copied' : 'Copy URL'}</span>
                 </Button>
-                <Button
-                  variant="danger"
-                  size="sm"
-                  loading={tailscaleBusy}
-                  disabled={!loaded || tailscaleBusy}
-                  onClick={() => void handleDisableTailscale()}
-                >
-                  <span>Disable</span>
-                </Button>
+                {ts.canDisable ? (
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    loading={tailscaleBusy}
+                    disabled={!loaded || tailscaleBusy}
+                    onClick={() => void handleDisableTailscale()}
+                  >
+                    <span>Disable</span>
+                  </Button>
+                ) : null}
               </>
             ) : (
               <Button
