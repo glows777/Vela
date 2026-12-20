@@ -721,6 +721,7 @@ export function HerdrChatView({
       </main>
 
       <HerdrChatDrawer
+        key={terminal.address}
         controller={drawerCtrl}
         sidebarCollapsed={sidebarCollapsed}
         isMac={isMac}

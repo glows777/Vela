@@ -122,8 +122,9 @@ export function useHerdrSideChat(terminalAddress: string) {
 }
 
 const styles = {
-  stack: 'flex flex-col gap-1.5 mb-2 w-full empty:hidden',
-  pillsRow: 'flex flex-wrap items-center gap-1.5',
+  stack:
+    'flex flex-col gap-1.5 mb-2 w-full [&:not(:has(>*:not(:empty)))]:hidden',
+  pillsRow: 'flex flex-wrap items-center gap-1.5 empty:hidden',
   pill: 'inline-flex items-center gap-1.5 max-w-full h-[26px] px-2.5 border border-dashed border-paper-edge rounded-[var(--vela-radius-pill)] bg-paper text-muted text-[length:var(--vela-text-xs)] hover:bg-menu-hover hover:text-ink transition-colors duration-micro',
   pillText: 'truncate max-w-[240px]',
   pillCount:
@@ -585,20 +586,18 @@ export function HerdrSideChatStack({
 
   return (
     <div className={styles.stack} data-herdr-side-chat-stack={terminalAddress}>
-      {foldedCards.length > 0 ? (
-        <div className={styles.pillsRow}>
-          <AnimatePresence>
-            {foldedCards.map((card) => (
-              <HerdrSideChatPill
-                key={card.id}
-                card={card}
-                reduced={reduced}
-                onToggleFold={() => toggleFold(card.id)}
-              />
-            ))}
-          </AnimatePresence>
-        </div>
-      ) : null}
+      <div className={styles.pillsRow}>
+        <AnimatePresence initial={false}>
+          {foldedCards.map((card) => (
+            <HerdrSideChatPill
+              key={card.id}
+              card={card}
+              reduced={reduced}
+              onToggleFold={() => toggleFold(card.id)}
+            />
+          ))}
+        </AnimatePresence>
+      </div>
 
       <AnimatePresence mode="wait" initial={false}>
         {expandedCard ? (

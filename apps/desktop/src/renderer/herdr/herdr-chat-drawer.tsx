@@ -177,7 +177,7 @@ export function HerdrChatDrawer({
     : ''
 
   return (
-    <AnimatePresence>
+    <AnimatePresence initial={false}>
       {drawer ? (
         <ResizableRightDrawer
           key="herdr-drawer"

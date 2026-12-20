@@ -855,10 +855,32 @@ test('Herdr 1A + 2A + 4B inspector integration works end to end', async () => {
       await page.emulateMedia({ reducedMotion: 'no-preference' })
     }
 
+    // Maximized HerdrChatDrawer overlays with position:absolute so closing directly from maximized never splits <main> 50/50.
+    await page.locator('[data-inspector-trigger="commit"]').click()
+    await commitsDrawer.waitFor()
+    await commitsDrawer.getByRole('button', { name: 'Expand drawer' }).click()
+    expect(
+      await commitsDrawer.evaluate((el) => getComputedStyle(el).position),
+    ).toBe('absolute')
+    const shellWidth = await page
+      .locator('[data-herdr-terminal="t-agent"]')
+      .evaluate((el) => Math.round(el.getBoundingClientRect().width))
+    await commitsDrawer.getByRole('button', { name: 'Close drawer' }).click()
+    const mainWidthRightAfterClose = await page
+      .locator('[data-herdr-terminal="t-agent"] > main')
+      .evaluate((el) => Math.round(el.getBoundingClientRect().width))
+    expect(mainWidthRightAfterClose).toBe(shellWidth)
+    await commitsDrawer.waitFor({ state: 'detached' })
+
+    // Switching agents while a drawer is open unmounts the prior drawer immediately (0ms, no ghost drawer on target).
+    await page.locator('[data-inspector-trigger="commit"]').click()
+    await commitsDrawer.waitFor()
+
     // 7. Pure shell and finished terminal hide [ Chat | Terminal ] while keeping inspector icons!
     await sidebar.getByRole('button', { name: /Terminals/ }).click()
     await page.getByRole('button', { name: /zsh/ }).click()
     await page.getByRole('heading', { name: 'zsh', exact: true }).waitFor()
+    expect(await page.locator('aside[data-drawer-tab]').count()).toBe(0)
     expect(
       await page
         .locator('main header [role="radiogroup"][aria-label="View mode"]')
