@@ -419,6 +419,7 @@ public struct WorkspaceInspectorSheetView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .background(colors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .disabled(controller.isCommitting)
                 .accessibilityIdentifier("inspectorCommitInput")
 
             HStack(spacing: 8) {

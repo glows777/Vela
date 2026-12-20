@@ -133,6 +133,79 @@ final class WorkspaceInspectorTests: XCTestCase {
         XCTAssertTrue(methods.contains("herdr:machineRm"))
         XCTAssertTrue(methods.contains("herdr:saveSettings"))
     }
+
+    @MainActor
+    func testNotificationSettingsControllerBlocksWritesUntilLoadedAndResetsOnHostChange() async throws {
+        let token = "s6-notif-gate-token"
+        let server = try Slice6UnitLoopbackServer(expectedToken: token)
+        defer { server.stop() }
+        server.setError(method: "bridge:getNotificationSettings", code: "internal_error", message: "Config file unreadable")
+
+        let session = try await connectSession(port: server.port, token: token)
+        defer { try? session.unpair() }
+
+        let controller = NotificationSettingsController()
+        XCTAssertFalse(controller.hasLoadedSettings)
+        XCTAssertFalse(controller.canWriteBridgeSettings(isConnected: true))
+
+        // Failed load keeps writes gated so default empty URLs never emit `.clear`.
+        await controller.loadBridgeSettings(session: session)
+        XCTAssertFalse(controller.hasLoadedSettings)
+        XCTAssertTrue(controller.loadBridgeError?.contains("Config file unreadable") == true)
+        XCTAssertFalse(controller.canWriteBridgeSettings(isConnected: true))
+
+        await controller.saveBridgeSettings(session: session)
+        await controller.sendTestNotification(session: session)
+        let methodsBeforeLoad = server.recordedMethods()
+        XCTAssertFalse(methodsBeforeLoad.contains("bridge:saveNotificationSettings"))
+        XCTAssertFalse(methodsBeforeLoad.contains("bridge:testNotification"))
+
+        // Once initial load succeeds, form hydrates and writes are enabled.
+        server.clearError(method: "bridge:getNotificationSettings")
+        await controller.loadBridgeSettings(session: session)
+        XCTAssertTrue(controller.hasLoadedSettings)
+        XCTAssertNil(controller.loadBridgeError)
+        XCTAssertTrue(controller.barkEnabled)
+        XCTAssertEqual(controller.barkUrl, "https://api.day.app/existing-key")
+        XCTAssertTrue(controller.canWriteBridgeSettings(isConnected: true))
+
+        await controller.saveBridgeSettings(session: session)
+        XCTAssertTrue(server.recordedMethods().contains("bridge:saveNotificationSettings"))
+
+        // Switching bridge host resets load state immediately.
+        controller.syncHostIdentity("https://other-host.ts.net")
+        XCTAssertFalse(controller.hasLoadedSettings)
+        XCTAssertFalse(controller.canWriteBridgeSettings(isConnected: true))
+    }
+
+    @MainActor
+    func testCommitPreservesMessageEditsMadeWhileCommitIsInFlight() async throws {
+        let token = "s6-commit-edit-token"
+        let server = try Slice6UnitLoopbackServer(expectedToken: token)
+        defer { server.stop() }
+        server.setDelay(method: "workspace:commit", seconds: 0.2)
+
+        let session = try await connectSession(port: server.port, token: token)
+        defer { try? session.unpair() }
+
+        let controller = WorkspaceInspectorController(address: "t-claude") { _ in }
+        await controller.loadGitStatus(session: session)
+
+        controller.commitMessage = "first commit message"
+        let commitTask = Task { @MainActor in
+            await controller.commit(stageAll: false, session: session)
+        }
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertTrue(controller.isCommitting)
+
+        // Caller edits commitMessage while the remote commit RPC is still awaiting.
+        controller.commitMessage = "follow-up commit draft"
+        await commitTask.value
+
+        XCTAssertFalse(controller.isCommitting)
+        XCTAssertEqual(controller.commitMessage, "follow-up commit draft")
+        XCTAssertEqual(controller.commitFeedback, "Committed c0ffee1")
+    }
 }
 
 private final class Slice6UnitLoopbackServer: @unchecked Sendable {
@@ -146,6 +219,8 @@ private final class Slice6UnitLoopbackServer: @unchecked Sendable {
         var methods: [String] = []
         var stagedAll = false
         var committed = false
+        var errors: [String: (code: String, message: String)] = [:]
+        var delays: [String: TimeInterval] = [:]
     }
 
     init(expectedToken: String) throws {
@@ -211,6 +286,18 @@ private final class Slice6UnitLoopbackServer: @unchecked Sendable {
         state.withLock { $0.methods }
     }
 
+    func setError(method: String, code: String, message: String) {
+        state.withLock { $0.errors[method] = (code, message) }
+    }
+
+    func clearError(method: String) {
+        state.withLock { $0.errors.removeValue(forKey: method) }
+    }
+
+    func setDelay(method: String, seconds: TimeInterval) {
+        state.withLock { $0.delays[method] = seconds }
+    }
+
     func stop() {
         listener.cancel()
         let active = connections.withLock { list -> [NWConnection] in
@@ -236,9 +323,34 @@ private final class Slice6UnitLoopbackServer: @unchecked Sendable {
                     let body = obj["payload"] as? [String: Any],
                     let method = body["method"] as? String
                 {
-                    let resData = self.respond(scope: scope, method: method, body: body)
-                    if let wire = try? JSONSerialization.data(withJSONObject: ["type": "res", "id": id, "ok": true, "data": resData]) {
-                        conn.send(content: Self.encodeTextFrame(wire), completion: .idempotent)
+                    let key = "\(scope):\(method)"
+                    let (rpcErr, delay) = self.state.withLock { ($0.errors[key], $0.delays[key] ?? 0) }
+                    let wireData: Data?
+                    if let rpcErr {
+                        self.state.withLock { $0.methods.append(key) }
+                        wireData = try? JSONSerialization.data(
+                            withJSONObject: [
+                                "type": "res",
+                                "id": id,
+                                "ok": false,
+                                "error": ["code": rpcErr.code, "message": rpcErr.message],
+                            ]
+                        )
+                    } else {
+                        let resData = self.respond(scope: scope, method: method, body: body)
+                        wireData = try? JSONSerialization.data(
+                            withJSONObject: ["type": "res", "id": id, "ok": true, "data": resData]
+                        )
+                    }
+                    if let wireData {
+                        let frame = Self.encodeTextFrame(wireData)
+                        if delay > 0 {
+                            self.queue.asyncAfter(deadline: .now() + delay) {
+                                conn.send(content: frame, completion: .idempotent)
+                            }
+                        } else {
+                            conn.send(content: frame, completion: .idempotent)
+                        }
                     }
                 }
             }
@@ -296,6 +408,16 @@ private final class Slice6UnitLoopbackServer: @unchecked Sendable {
                 "velaDaemonConnected": true,
                 "connectedClients": 2,
                 "uptimeMs": 90_000,
+            ]
+        case ("bridge", "getNotificationSettings"):
+            return [
+                "barkEnabled": true,
+                "barkUrl": "https://api.day.app/existing-key",
+                "barkGroup": "Vela",
+                "larkEnabled": false,
+                "larkWebhookUrl": NSNull(),
+                "notifyOnBlocked": true,
+                "notifyOnTurnComplete": true,
             ]
         case ("bridge", "saveNotificationSettings"):
             let patch = body["patch"] as? [String: Any] ?? [:]

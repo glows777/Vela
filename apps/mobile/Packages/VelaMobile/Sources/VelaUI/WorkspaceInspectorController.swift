@@ -197,7 +197,8 @@ public final class WorkspaceInspectorController {
     public func commit(stageAll: Bool, session: BridgeSessionModel) async {
         let gen = generation
         let addr = targetAddress
-        let trimmed = commitMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+        let submittedRaw = commitMessage
+        let trimmed = submittedRaw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isCommitting else { return }
         isCommitting = true
         commitError = nil
@@ -210,7 +211,11 @@ public final class WorkspaceInspectorController {
                 stageAll: stageAll ? true : nil
             )
             guard isCurrent(gen, addr) else { return }
-            commitMessage = ""
+            if commitMessage == submittedRaw
+                || commitMessage.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+            {
+                commitMessage = ""
+            }
             commitFeedback = "Committed \(String(result.sha.prefix(7)))"
             applyStatus(result.status)
             UINotificationFeedbackGenerator().notificationOccurred(.success)

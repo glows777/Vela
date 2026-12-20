@@ -1,7 +1,174 @@
 #if os(iOS)
+import Foundation
 import SwiftUI
 import UIKit
 import VelaProtocol
+
+/// `@MainActor @Observable` state controller for Host Bridge webhook notifications (`scope: "bridge"`),
+/// ensuring writes (`Save` / `Send Test`) remain disabled until current server settings are loaded so
+/// default empty form fields can never issue destructive `.clear` patches.
+@MainActor
+@Observable
+public final class NotificationSettingsController {
+    public var barkEnabled = false
+    public var barkUrl = ""
+    public var barkGroup = "Vela"
+    public var larkEnabled = false
+    public var larkWebhookUrl = ""
+    public var notifyOnBlocked = true
+    public var bridgeNotifyOnTurnComplete = true
+
+    public private(set) var hasLoadedSettings = false
+    public private(set) var isLoadingBridge = false
+    public private(set) var loadBridgeError: String?
+    public private(set) var isSavingBridge = false
+    public private(set) var isTestingBridge = false
+    public private(set) var bridgeStatusBanner: (text: String, isError: Bool)?
+
+    private var loadedHostKey: String?
+    private var loadGeneration: UInt64 = 0
+
+    public init() {}
+
+    public func canWriteBridgeSettings(isConnected: Bool) -> Bool {
+        isConnected && hasLoadedSettings && !isLoadingBridge
+    }
+
+    public func syncHostIdentity(_ hostKey: String?) {
+        guard hostKey != loadedHostKey else { return }
+        loadGeneration &+= 1
+        loadedHostKey = hostKey
+        hasLoadedSettings = false
+        isLoadingBridge = false
+        loadBridgeError = nil
+        bridgeStatusBanner = nil
+    }
+
+    public func loadBridgeSettings(
+        session: BridgeSessionModel,
+        onSummaryChanged: (BridgeNotificationSettings) -> Void = { _ in }
+    ) async {
+        let hostKey = session.credentials?.baseURL.absoluteString
+        syncHostIdentity(hostKey)
+        guard session.connectionStatus.isConnected else { return }
+
+        let gen = loadGeneration
+        isLoadingBridge = true
+        loadBridgeError = nil
+        defer {
+            if gen == loadGeneration {
+                isLoadingBridge = false
+            }
+        }
+        do {
+            let notif = try await session.getNotificationSettings()
+            guard gen == loadGeneration else { return }
+            applyBridgeSettings(notif)
+            hasLoadedSettings = true
+            loadBridgeError = nil
+            bridgeStatusBanner = nil
+            onSummaryChanged(notif)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard gen == loadGeneration else { return }
+            hasLoadedSettings = false
+            loadBridgeError = error.localizedDescription
+            bridgeStatusBanner = (error.localizedDescription, true)
+        }
+    }
+
+    public func buildPatch() -> BridgeNotificationSettingsPatch {
+        let trimmedBark = barkUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedGroup = barkGroup.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedLark = larkWebhookUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        return BridgeNotificationSettingsPatch(
+            barkEnabled: barkEnabled,
+            barkUrl: trimmedBark.isEmpty ? .clear : .set(trimmedBark),
+            barkGroup: trimmedGroup.isEmpty ? .clear : .set(trimmedGroup),
+            larkEnabled: larkEnabled,
+            larkWebhookUrl: trimmedLark.isEmpty ? .clear : .set(trimmedLark),
+            notifyOnBlocked: notifyOnBlocked,
+            notifyOnTurnComplete: bridgeNotifyOnTurnComplete
+        )
+    }
+
+    public func saveBridgeSettings(
+        session: BridgeSessionModel,
+        onSummaryChanged: (BridgeNotificationSettings) -> Void = { _ in }
+    ) async {
+        guard canWriteBridgeSettings(isConnected: session.connectionStatus.isConnected), !isSavingBridge else { return }
+        let gen = loadGeneration
+        isSavingBridge = true
+        bridgeStatusBanner = nil
+        defer {
+            if gen == loadGeneration {
+                isSavingBridge = false
+            }
+        }
+        do {
+            let saved = try await session.saveNotificationSettings(buildPatch())
+            guard gen == loadGeneration else { return }
+            applyBridgeSettings(saved)
+            onSummaryChanged(saved)
+            bridgeStatusBanner = ("Notification settings saved.", false)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard gen == loadGeneration else { return }
+            bridgeStatusBanner = (error.localizedDescription, true)
+        }
+    }
+
+    public func sendTestNotification(
+        session: BridgeSessionModel,
+        onSummaryChanged: (BridgeNotificationSettings) -> Void = { _ in }
+    ) async {
+        guard canWriteBridgeSettings(isConnected: session.connectionStatus.isConnected), !isTestingBridge else { return }
+        let gen = loadGeneration
+        isTestingBridge = true
+        bridgeStatusBanner = nil
+        defer {
+            if gen == loadGeneration {
+                isTestingBridge = false
+            }
+        }
+        do {
+            let saved = try await session.saveNotificationSettings(buildPatch())
+            guard gen == loadGeneration else { return }
+            applyBridgeSettings(saved)
+            onSummaryChanged(saved)
+            let result = try await session.testNotification(channel: .all)
+            guard gen == loadGeneration else { return }
+            if result.ok {
+                let channels = result.delivered.isEmpty ? "configured channels" : result.delivered.joined(separator: ", ")
+                bridgeStatusBanner = ("Test notification delivered via \(channels).", false)
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            } else {
+                let detail = result.errors.map { "\($0.channel): \($0.message)" }.joined(separator: "; ")
+                bridgeStatusBanner = (detail.isEmpty ? "No notification channel enabled." : detail, true)
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard gen == loadGeneration else { return }
+            bridgeStatusBanner = (error.localizedDescription, true)
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+        }
+    }
+
+    private func applyBridgeSettings(_ settings: BridgeNotificationSettings) {
+        barkEnabled = settings.barkEnabled
+        barkUrl = settings.barkUrl ?? ""
+        barkGroup = settings.barkGroup ?? ""
+        larkEnabled = settings.larkEnabled
+        larkWebhookUrl = settings.larkWebhookUrl ?? ""
+        notifyOnBlocked = settings.notifyOnBlocked
+        bridgeNotifyOnTurnComplete = settings.notifyOnTurnComplete
+    }
+}
 
 /// Bridge Webhook Notifications (`Bark` & `Lark` via `scope: "bridge"`) and Herdr settings
 /// (`bypassPermissionsByDefault`, `notifyOnTurnComplete`, muted terminals/spaces via `scope: "herdr"`).
@@ -10,65 +177,105 @@ struct SettingsNotificationsView: View {
     let onSummaryChanged: (BridgeNotificationSettings) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
-
-    // Bridge Webhook Notification Settings (3A)
-    @State private var barkEnabled = false
-    @State private var barkUrl = ""
-    @State private var barkGroup = "Vela"
-    @State private var larkEnabled = false
-    @State private var larkWebhookUrl = ""
-    @State private var notifyOnBlocked = true
-    @State private var bridgeNotifyOnTurnComplete = true
-
-    @State private var isLoadingBridge = false
-    @State private var isSavingBridge = false
-    @State private var isTestingBridge = false
-    @State private var bridgeStatusBanner: (text: String, isError: Bool)?
+    @State private var controller = NotificationSettingsController()
 
     // Herdr Core Settings
     @State private var herdrSettings: HerdrSettings = .defaults
     @State private var isLoadingHerdr = false
     @State private var herdrError: String?
 
+    private var connectionTaskKey: String {
+        let host = session.credentials?.baseURL.absoluteString ?? ""
+        let connected = session.connectionStatus.isConnected ? 1 : 0
+        return "\(host)::\(connected)"
+    }
+
     var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
+        let canWriteBridge = controller.canWriteBridgeSettings(isConnected: session.connectionStatus.isConnected)
 
         Form {
             Section {
-                Toggle("Enable Bark Push", isOn: $barkEnabled)
+                if controller.isLoadingBridge && !controller.hasLoadedSettings {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("Loading notification settings…")
+                            .font(.footnote)
+                            .foregroundStyle(colors.inkSecondary)
+                    }
+                } else if !controller.hasLoadedSettings, let loadErr = controller.loadBridgeError {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                            Text(loadErr)
+                                .font(.caption.weight(.medium))
+                        }
+                        .foregroundStyle(colors.blocked)
+
+                        Button {
+                            Task {
+                                await controller.loadBridgeSettings(
+                                    session: session,
+                                    onSummaryChanged: onSummaryChanged
+                                )
+                            }
+                        } label: {
+                            Label("Retry Load", systemImage: "arrow.clockwise")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(!session.connectionStatus.isConnected)
+                        .accessibilityIdentifier("retryLoadNotificationsButton")
+                    }
+                    .padding(.vertical, 2)
+                }
+
+                Toggle("Enable Bark Push", isOn: $controller.barkEnabled)
+                    .disabled(!canWriteBridge)
                     .accessibilityIdentifier("barkEnabledToggle")
 
-                TextField("Bark URL (https://api.day.app/<key>)", text: $barkUrl)
+                TextField("Bark URL (https://api.day.app/<key>)", text: $controller.barkUrl)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
                     .font(.footnote.monospaced())
+                    .disabled(!canWriteBridge)
                     .accessibilityIdentifier("barkUrlInput")
 
-                TextField("Bark Group (optional)", text: $barkGroup)
+                TextField("Bark Group (optional)", text: $controller.barkGroup)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .font(.footnote)
+                    .disabled(!canWriteBridge)
 
-                Toggle("Enable Lark Webhook", isOn: $larkEnabled)
+                Toggle("Enable Lark Webhook", isOn: $controller.larkEnabled)
+                    .disabled(!canWriteBridge)
                     .accessibilityIdentifier("larkEnabledToggle")
 
-                TextField("Lark Webhook URL", text: $larkWebhookUrl)
+                TextField("Lark Webhook URL", text: $controller.larkWebhookUrl)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
                     .font(.footnote.monospaced())
+                    .disabled(!canWriteBridge)
                     .accessibilityIdentifier("larkWebhookUrlInput")
 
-                Toggle("Alert when Agent is Blocked", isOn: $notifyOnBlocked)
-                Toggle("Alert on Turn Complete", isOn: $bridgeNotifyOnTurnComplete)
+                Toggle("Alert when Agent is Blocked", isOn: $controller.notifyOnBlocked)
+                    .disabled(!canWriteBridge)
+                Toggle("Alert on Turn Complete", isOn: $controller.bridgeNotifyOnTurnComplete)
+                    .disabled(!canWriteBridge)
 
                 HStack(spacing: 10) {
                     Button {
-                        Task { await saveBridgeSettings() }
+                        Task {
+                            await controller.saveBridgeSettings(
+                                session: session,
+                                onSummaryChanged: onSummaryChanged
+                            )
+                        }
                     } label: {
                         HStack(spacing: 6) {
-                            if isSavingBridge { ProgressView().controlSize(.mini) }
+                            if controller.isSavingBridge { ProgressView().controlSize(.mini) }
                             Text("Save")
                                 .font(.subheadline.weight(.semibold))
                         }
@@ -76,27 +283,32 @@ struct SettingsNotificationsView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(colors.prominentFill)
-                    .foregroundStyle(session.connectionStatus.isConnected ? colors.onProminent : colors.inkTertiary)
-                    .disabled(isSavingBridge || !session.connectionStatus.isConnected)
+                    .foregroundStyle(canWriteBridge ? colors.onProminent : colors.inkTertiary)
+                    .disabled(controller.isSavingBridge || !canWriteBridge)
                     .accessibilityIdentifier("saveNotificationsButton")
 
                     Button {
-                        Task { await sendTestNotification() }
+                        Task {
+                            await controller.sendTestNotification(
+                                session: session,
+                                onSummaryChanged: onSummaryChanged
+                            )
+                        }
                     } label: {
                         HStack(spacing: 6) {
-                            if isTestingBridge { ProgressView().controlSize(.mini) }
+                            if controller.isTestingBridge { ProgressView().controlSize(.mini) }
                             Text("Send Test")
                                 .font(.subheadline.weight(.semibold))
                         }
                         .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
-                    .disabled(isTestingBridge || !session.connectionStatus.isConnected)
+                    .disabled(controller.isTestingBridge || !canWriteBridge)
                     .accessibilityIdentifier("sendTestNotificationButton")
                 }
                 .padding(.vertical, 4)
 
-                if let banner = bridgeStatusBanner {
+                if controller.hasLoadedSettings, let banner = controller.bridgeStatusBanner {
                     HStack(spacing: 6) {
                         Image(systemName: banner.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                         Text(banner.text)
@@ -226,30 +438,20 @@ struct SettingsNotificationsView: View {
         }
         .navigationTitle("Notifications & Herdr")
         .navigationBarTitleDisplayMode(.inline)
-        .task {
-            await loadAll()
+        .task(id: connectionTaskKey) {
+            controller.syncHostIdentity(session.credentials?.baseURL.absoluteString)
+            guard session.connectionStatus.isConnected else { return }
+            if !controller.hasLoadedSettings {
+                await controller.loadBridgeSettings(session: session, onSummaryChanged: onSummaryChanged)
+            }
+            await loadHerdrSettings()
         }
     }
 
-    private func loadAll() async {
+    private func loadHerdrSettings() async {
         guard session.connectionStatus.isConnected else { return }
-        isLoadingBridge = true
         isLoadingHerdr = true
-        defer {
-            isLoadingBridge = false
-            isLoadingHerdr = false
-        }
-
-        do {
-            let notif = try await session.getNotificationSettings()
-            applyBridgeSettings(notif)
-            onSummaryChanged(notif)
-        } catch is CancellationError {
-            return
-        } catch {
-            bridgeStatusBanner = (error.localizedDescription, true)
-        }
-
+        defer { isLoadingHerdr = false }
         do {
             herdrSettings = try await session.getHerdrSettings()
             herdrError = nil
@@ -257,70 +459,6 @@ struct SettingsNotificationsView: View {
             return
         } catch {
             herdrError = error.localizedDescription
-        }
-    }
-
-    private func applyBridgeSettings(_ settings: BridgeNotificationSettings) {
-        barkEnabled = settings.barkEnabled
-        barkUrl = settings.barkUrl ?? ""
-        barkGroup = settings.barkGroup ?? ""
-        larkEnabled = settings.larkEnabled
-        larkWebhookUrl = settings.larkWebhookUrl ?? ""
-        notifyOnBlocked = settings.notifyOnBlocked
-        bridgeNotifyOnTurnComplete = settings.notifyOnTurnComplete
-    }
-
-    private func buildPatch() -> BridgeNotificationSettingsPatch {
-        let trimmedBark = barkUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedGroup = barkGroup.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedLark = larkWebhookUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        return BridgeNotificationSettingsPatch(
-            barkEnabled: barkEnabled,
-            barkUrl: trimmedBark.isEmpty ? .clear : .set(trimmedBark),
-            barkGroup: trimmedGroup.isEmpty ? .clear : .set(trimmedGroup),
-            larkEnabled: larkEnabled,
-            larkWebhookUrl: trimmedLark.isEmpty ? .clear : .set(trimmedLark),
-            notifyOnBlocked: notifyOnBlocked,
-            notifyOnTurnComplete: bridgeNotifyOnTurnComplete
-        )
-    }
-
-    private func saveBridgeSettings() async {
-        isSavingBridge = true
-        bridgeStatusBanner = nil
-        defer { isSavingBridge = false }
-        do {
-            let saved = try await session.saveNotificationSettings(buildPatch())
-            applyBridgeSettings(saved)
-            onSummaryChanged(saved)
-            bridgeStatusBanner = ("Notification settings saved.", false)
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
-        } catch {
-            bridgeStatusBanner = (error.localizedDescription, true)
-        }
-    }
-
-    private func sendTestNotification() async {
-        isTestingBridge = true
-        bridgeStatusBanner = nil
-        defer { isTestingBridge = false }
-        do {
-            let saved = try await session.saveNotificationSettings(buildPatch())
-            applyBridgeSettings(saved)
-            onSummaryChanged(saved)
-            let result = try await session.testNotification(channel: .all)
-            if result.ok {
-                let channels = result.delivered.isEmpty ? "configured channels" : result.delivered.joined(separator: ", ")
-                bridgeStatusBanner = ("Test notification delivered via \(channels).", false)
-                UINotificationFeedbackGenerator().notificationOccurred(.success)
-            } else {
-                let detail = result.errors.map { "\($0.channel): \($0.message)" }.joined(separator: "; ")
-                bridgeStatusBanner = (detail.isEmpty ? "No notification channel enabled." : detail, true)
-                UINotificationFeedbackGenerator().notificationOccurred(.error)
-            }
-        } catch {
-            bridgeStatusBanner = (error.localizedDescription, true)
-            UINotificationFeedbackGenerator().notificationOccurred(.error)
         }
     }
 
