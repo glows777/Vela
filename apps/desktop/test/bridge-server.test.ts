@@ -408,6 +408,41 @@ describe('Host Bridge HTTP/WS server, binary PTY, multi-client refcount, webhook
       terminal: null,
     })
     expect(voidRes).toEqual({ ok: true, data: null })
+
+    // Malformed req frames with a valid string id fail fast with correlated invalid_request responses.
+    client.sendJson({
+      type: 'req',
+      id: 'bad-scope-1',
+      scope: 'unknown',
+      payload: {},
+    })
+    client.sendJson({
+      type: 'req',
+      id: 'bad-payload-2',
+      scope: 'bridge',
+      payload: 'not-an-object',
+    })
+    await waitFor(
+      () =>
+        client.textFrames.some(
+          (f) => f.type === 'res' && f.id === 'bad-scope-1' && f.ok === false,
+        ) &&
+        client.textFrames.some(
+          (f) => f.type === 'res' && f.id === 'bad-payload-2' && f.ok === false,
+        ),
+      1500,
+      'malformed req frames fail fast with correlated errors',
+    )
+    const badScope = client.textFrames.find(
+      (f) => f.type === 'res' && f.id === 'bad-scope-1',
+    )
+    const badPayload = client.textFrames.find(
+      (f) => f.type === 'res' && f.id === 'bad-payload-2',
+    )
+    expect((badScope?.error as { code?: string })?.code).toBe('invalid_request')
+    expect((badPayload?.error as { code?: string })?.code).toBe(
+      'invalid_request',
+    )
   })
 
   test('streams binary PTY (0x01/0x02/0x03), CREDIT ack, attach events, multi-client refcount, workspace scope, and webhook dedup', async () => {

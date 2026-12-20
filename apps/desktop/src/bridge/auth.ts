@@ -33,7 +33,12 @@ import {
 const TOKEN_BYTES = 32
 const MIN_TOKEN_LENGTH = 32
 const TAILSCALE_TIMEOUT_MS = 3_000
-const WILDCARD_HOSTS = new Set(['0.0.0.0', '::', '[::]', '*'])
+const LOOPBACK_HOSTS = new Map<string, string>([
+  ['127.0.0.1', '127.0.0.1'],
+  ['localhost', 'localhost'],
+  ['::1', '::1'],
+  ['[::1]', '::1'],
+])
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0/DEL control chars in bind host
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
 const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/
@@ -249,27 +254,39 @@ export function detectTailscaleIpv4(
 }
 
 /**
- * Validates and resolves the Host Bridge listen address.
- * Defaults to `127.0.0.1`, resolves `tailscale` to the local Tailnet IPv4,
- * and unconditionally rejects wildcard bind addresses (`0.0.0.0`, `::`, `*`).
+ * Validates a Host Bridge `--host` option against a strict allowlist without
+ * resolving `"tailscale"` (suitable for LaunchAgent plist generation).
+ * Permits only loopback (`127.0.0.1`, `localhost`, `::1`, `[::1]`), `"tailscale"`,
+ * or an explicit Tailscale CGNAT IPv4 (`100.64.0.0/10`).
  */
-export function resolveBindHost(
-  rawHost?: string,
-  deps?: { runExec?: RunExecSync },
-): string {
+export function assertValidBindHostOption(rawHost?: string): string {
   const trimmed = rawHost?.trim() ?? ''
   if (!trimmed) return BRIDGE_DEFAULT_HOST
   if (CONTROL_CHARS_RE.test(trimmed) || /\s/.test(trimmed)) {
     throw new TypeError(`Invalid bind host: ${JSON.stringify(rawHost)}`)
   }
   const lower = trimmed.toLowerCase()
-  if (WILDCARD_HOSTS.has(lower)) {
-    throw new Error(
-      `Refusing to bind Host Bridge to wildcard address "${trimmed}". Use "127.0.0.1" (with "tailscale serve") or "--host tailscale" instead.`,
-    )
-  }
-  if (lower === 'tailscale') {
+  const loopback = LOOPBACK_HOSTS.get(lower)
+  if (loopback !== undefined) return loopback
+  if (lower === 'tailscale') return 'tailscale'
+  if (isTailscaleIpv4(trimmed)) return trimmed
+  throw new Error(
+    `Refusing to bind Host Bridge to disallowed address "${trimmed}". Only loopback ("127.0.0.1", "localhost", "::1"), "tailscale", or a Tailscale 100.64.0.0/10 IPv4 address is permitted.`,
+  )
+}
+
+/**
+ * Validates and resolves the Host Bridge listen address.
+ * Defaults to `127.0.0.1`, resolves `tailscale` to the local Tailnet IPv4,
+ * and rejects all wildcard, LAN, and public bind addresses.
+ */
+export function resolveBindHost(
+  rawHost?: string,
+  deps?: { runExec?: RunExecSync },
+): string {
+  const validated = assertValidBindHostOption(rawHost)
+  if (validated === 'tailscale') {
     return detectTailscaleIpv4(deps?.runExec)
   }
-  return trimmed
+  return validated
 }

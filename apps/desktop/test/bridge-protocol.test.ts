@@ -224,10 +224,27 @@ describe('Host Bridge isolation, auth, binary PTY, pairing QR, and LaunchAgent',
 
     expect(resolveBindHost()).toBe('127.0.0.1')
     expect(resolveBindHost('127.0.0.1')).toBe('127.0.0.1')
-    expect(() => resolveBindHost('0.0.0.0')).toThrow('wildcard')
-    expect(() => resolveBindHost('::')).toThrow('wildcard')
-    expect(() => resolveBindHost('[::]')).toThrow('wildcard')
-    expect(() => resolveBindHost('*')).toThrow('wildcard')
+    expect(resolveBindHost('localhost')).toBe('localhost')
+    expect(resolveBindHost('::1')).toBe('::1')
+    expect(resolveBindHost('[::1]')).toBe('::1')
+    expect(resolveBindHost('100.64.0.42')).toBe('100.64.0.42')
+    for (const disallowed of [
+      '0.0.0.0',
+      '0',
+      '::',
+      '::0',
+      '[::]',
+      '0:0:0:0:0:0:0:0',
+      '::ffff:0.0.0.0',
+      '*',
+      '198.51.100.10',
+      '192.0.2.5',
+      'example.test',
+    ]) {
+      expect(() => resolveBindHost(disallowed)).toThrow(
+        'Refusing to bind Host Bridge',
+      )
+    }
 
     expect(isTailscaleIpv4('100.64.0.1')).toBe(true)
     expect(isTailscaleIpv4('100.127.255.254')).toBe(true)
@@ -389,6 +406,17 @@ describe('Host Bridge isolation, auth, binary PTY, pairing QR, and LaunchAgent',
     expect(plist).toContain('<string>/var/empty/home/.vela&amp;test</string>')
     expect(() =>
       buildBridgeLaunchdPlist({ host: '0.0.0.0', port: 4747 }),
-    ).toThrow('wildcard')
+    ).toThrow('Refusing to bind Host Bridge')
+    expect(() => buildBridgeLaunchdPlist({ host: '::0', port: 4747 })).toThrow(
+      'Refusing to bind Host Bridge',
+    )
+    expect(() =>
+      buildBridgeLaunchdPlist({ host: '198.51.100.10', port: 4747 }),
+    ).toThrow('Refusing to bind Host Bridge')
+    const tailscalePlist = buildBridgeLaunchdPlist({
+      host: 'tailscale',
+      port: 4747,
+    })
+    expect(tailscalePlist).toContain('<string>tailscale</string>')
   })
 })

@@ -36,6 +36,7 @@ import {
   type BridgeHealthResponse,
   type BridgeInfo,
   BridgeRpcError,
+  extractClientRequestId,
   parseBridgeClientFrame,
   toBridgeErrorPayload,
   validateNotificationSettingsPatch,
@@ -639,6 +640,18 @@ export async function createBridgeServer(
           try {
             parsed = parseBridgeClientFrame(raw)
           } catch (error) {
+            const reqId = extractClientRequestId(raw)
+            if (reqId !== null) {
+              sendTextSafe(
+                client,
+                JSON.stringify({
+                  type: 'res',
+                  id: reqId,
+                  ok: false,
+                  error: toBridgeErrorPayload(error),
+                }),
+              )
+            }
             options.onError?.('ws:parse', error)
             return
           }

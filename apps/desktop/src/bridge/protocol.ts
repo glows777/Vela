@@ -133,21 +133,42 @@ export function toBridgeErrorPayload(error: unknown): BridgeErrorPayload {
   return { code: 'internal_error', message: String(error) }
 }
 
+function isValidRequestId(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= MAX_REQUEST_ID_LENGTH &&
+    !CONTROL_CHARS_RE.test(value)
+  )
+}
+
 function assertRequestId(value: unknown): string {
   if (typeof value !== 'string') {
     throw new BridgeRpcError('invalid_request', 'Request id must be a string')
   }
-  if (
-    value.length === 0 ||
-    value.length > MAX_REQUEST_ID_LENGTH ||
-    CONTROL_CHARS_RE.test(value)
-  ) {
+  if (!isValidRequestId(value)) {
     throw new BridgeRpcError(
       'invalid_request',
       `Request id must be 1..${MAX_REQUEST_ID_LENGTH} printable characters`,
     )
   }
   return value
+}
+
+/**
+ * Best-effort extraction of a valid request `id` from a malformed `type === "req"`
+ * JSON frame so the server can fail fast with a correlated `invalid_request` response.
+ */
+export function extractClientRequestId(raw: string): string | null {
+  if (Buffer.byteLength(raw, 'utf8') > BRIDGE_MAX_JSON_BYTES) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (!isRecord(parsed) || parsed.type !== 'req') return null
+  return isValidRequestId(parsed.id) ? parsed.id : null
 }
 
 function assertScope(value: unknown): BridgeRequestScope {

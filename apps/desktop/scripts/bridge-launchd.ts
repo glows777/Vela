@@ -8,11 +8,11 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { assertValidBindHostOption } from '../src/bridge/auth.ts'
 
 export const BRIDGE_LAUNCHD_LABEL = 'si.velab.vela-bridge'
 const DEFAULT_HOST = '127.0.0.1'
 const DEFAULT_PORT = 4747
-const WILDCARD_HOSTS = new Set(['0.0.0.0', '::', '[::]', '*'])
 
 export type BridgeLaunchdOptions = {
   label?: string
@@ -49,12 +49,7 @@ export function buildBridgeLaunchdPlist(
   const desktopDir = resolve(
     options.desktopDir ?? resolve(import.meta.dir, '..'),
   )
-  const host = options.host?.trim() || DEFAULT_HOST
-  if (WILDCARD_HOSTS.has(host.toLowerCase())) {
-    throw new Error(
-      `Refusing to generate LaunchAgent with wildcard bind host "${host}". Use "127.0.0.1" or "tailscale".`,
-    )
-  }
+  const host = assertValidBindHostOption(options.host)
   const port = options.port ?? DEFAULT_PORT
   if (!Number.isInteger(port) || port < 1 || port > 65_535) {
     throw new RangeError(`Invalid bridge port: ${port}`)
