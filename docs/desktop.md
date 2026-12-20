@@ -137,6 +137,13 @@ When a local `open-artifacts` daemon is already running, Vela Desktop optionally
 - **Packaged Electron embedding & security:** Views open via ticketed loopback `embedUrl` (`mode: 'view'`, `remote: 'ask'`) validated against the daemon's `embedOrigins()` allowlist with fail-closed remote-origin handling, relaying theme/toolbar shell events and commands over the main-process WebSocket.
 - **Session wake & turn context:** Attached Vela Project sessions (`vela:<sessionId>`) and live Herdr terminals (`herdr:<address>`) receive comment/summon `wake` callbacks through the main-process IPC bridge, and active selection context (`getContext`) is supplied at turn time without modifying Vela's system prompt or default tools.
 
+### MCP Apps (SEP-1865) host bridge
+
+Vela preserves validated SEP-1865 `_meta.ui` metadata on MCP tool results (`ui://` resource URI, declared CSP, visibility, and border preference) without changing model-facing text, default tools, or Prompt Cache prefixes (`visibility: ["app"]` tools stay hidden from the model):
+
+- **Server-authoritative sandbox & CSP:** Desktop fetches `ui://` HTML resources (`text/html;profile=mcp-app` or `text/html`, capped at 4 MiB) lazily through `McpPool` (enforcing read-only project trust checks before reading `.vela/config.json`) and serves them under an isolated `vela-artifact://<token>/index.html` origin with no Vela bridge script injection. CSP origins come exclusively from authoritative MCP server metadata (`https:` non-loopback origins only by default; wildcards, insecure schemes, and `script-src` widening are rejected; `setNetwork` overrides and pop-out cloning are refused on MCP App tokens).
+- **Fail-closed `AppBridge` & tool confirmation:** `<McpAppFrame />` mounts `<iframe sandbox="allow-scripts allow-same-origin allow-forms">` (no `allow-downloads`) wired to `ext-apps` `AppBridge` + `PostMessageTransport` with strict `eventSource` verification, live Light/Dark theme sync, `ui/message` chat forwarding, and `ui/open-link` URL filtering. Server `tools/call` requests from an MCP App auto-allow only tools advertising `readOnlyHint: true`, reject `visibility: ["model"]` tools, and require explicit host/user confirmation (`approved: true`) for all other tools.
+
 ## Appearance, themes, and scaling
 
 Click the **Appearance** button beside **Settings** in the sidebar footer (or open **Settings → General → Appearance**):

@@ -129,6 +129,12 @@ export function createArtifactPopoutController(
         throw new Error(`Unknown artifact token: ${token}`)
       }
 
+      if (entry.mode === 'mcp-app') {
+        throw new Error(
+          'MCP App artifacts cannot be opened in an external browser',
+        )
+      }
+
       let bytes: Uint8Array
       let mime: string
       if (entry.mode === 'inline') {

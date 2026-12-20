@@ -22,6 +22,10 @@ import {
   setupArtifactsIpc,
 } from './artifacts/ipc.ts'
 import {
+  type McpAppsIpcController,
+  setupMcpAppsIpc,
+} from './artifacts/mcp-apps-ipc.ts'
+import {
   type OpenArtifactsIpcController,
   setupOpenArtifactsIpc,
 } from './artifacts/open-artifacts-ipc.ts'
@@ -105,6 +109,7 @@ let artifactPopoutController: ArtifactPopoutController | undefined
 let artifactProtocolController: ArtifactProtocolController | undefined
 let artifactsIpcController: ArtifactsIpcController | undefined
 let openArtifactsController: OpenArtifactsIpcController | undefined
+let mcpAppsIpcController: McpAppsIpcController | undefined
 let notificationHud: NotificationHudController | undefined
 let activeZoomLevel = 0
 
@@ -136,6 +141,7 @@ const shutdown = createShutdownController({
     const ok = hostController ? await hostController.beforeQuit() : true
     if (ok) {
       notificationHud?.dispose()
+      await mcpAppsIpcController?.dispose()
       await openArtifactsController?.dispose()
       artifactsIpcController?.dispose()
       artifactPopoutController?.dispose()
@@ -441,6 +447,7 @@ async function startDesktop() {
     agentDir: hostController?.agentDir,
     async quit() {
       notificationHud?.dispose()
+      await mcpAppsIpcController?.dispose()
       await openArtifactsController?.dispose()
       artifactsIpcController?.dispose()
       artifactPopoutController?.dispose()
@@ -533,6 +540,13 @@ async function startDesktop() {
       ? (sessionId, text) => hostController!.submitSessionWake(sessionId, text)
       : undefined,
     getHerdrClient: () => herdrController?.client,
+  })
+  mcpAppsIpcController = setupMcpAppsIpc({
+    registry: artifactRegistry,
+    getAgentDir: () => hostController?.agentDir ?? environment.agentDir,
+    resolveSessionCwd: hostController
+      ? (sessionId) => hostController!.resolveSessionWorkspaceCwd(sessionId)
+      : undefined,
   })
   createWindow(hostError, hostController?.initialTheme())
   configureAppIdentity({
