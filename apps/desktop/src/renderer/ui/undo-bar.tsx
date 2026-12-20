@@ -18,7 +18,7 @@ function emit() {
   for (const listener of listeners) listener()
 }
 
-function dismissUndo(id?: number) {
+export function dismissUndo(id?: number) {
   if (id !== undefined && current?.id !== id) return
   if (timer) {
     clearTimeout(timer)
@@ -91,6 +91,9 @@ export function UndoBar() {
         undoing: false,
         error: cause instanceof Error ? cause.message : String(cause),
       })
+      if (current?.id === entry.id) {
+        timer = setTimeout(() => dismissUndo(entry.id), 5500)
+      }
     }
   }
 

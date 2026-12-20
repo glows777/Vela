@@ -10,6 +10,7 @@ import {
   Copy,
   FileText,
   GitBranch,
+  type LucideIcon,
   MoreHorizontal,
   Pencil,
   Reply,
@@ -18,6 +19,7 @@ import {
 } from 'lucide-react'
 import {
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
   useCallback,
   useEffect,
@@ -45,7 +47,6 @@ type MessageBranchNav = {
 
 export type MessageActionHandlers = {
   copyMarkdown?: string
-  copyPlainText?: string
   onReply?: () => void
   onRetry?: () => void
   retryLabel?: string
@@ -74,11 +75,7 @@ const COPY_ERROR_RESET_MS = 2200
 const clamp = (value: number, min: number, max: number) =>
   Math.max(min, Math.min(value, max))
 
-type MenuPlacement = {
-  left: number
-  top: number
-  flipUp: boolean
-}
+type MenuPlacement = { left: number; top: number; flipUp: boolean }
 
 function computeMenuPlacement(
   anchor: HTMLElement,
@@ -88,13 +85,18 @@ function computeMenuPlacement(
   const rect = anchor.getBoundingClientRect()
   const vw = window.innerWidth
   const vh = window.innerHeight
-  const maxWidth = Math.max(180, vw - EDGE_MARGIN * 2)
-  const width = Math.min(panel?.offsetWidth || EST_MENU_WIDTH, maxWidth)
+  const width = Math.min(
+    panel?.offsetWidth || EST_MENU_WIDTH,
+    Math.max(180, vw - EDGE_MARGIN * 2),
+  )
   const height = panel?.offsetHeight || EST_MENU_HEIGHT
   const maxLeft = Math.max(EDGE_MARGIN, vw - width - EDGE_MARGIN)
   const maxTop = Math.max(EDGE_MARGIN, vh - height - EDGE_MARGIN)
-  const rawLeft = align === 'end' ? rect.right - width : rect.left
-  const left = clamp(rawLeft, EDGE_MARGIN, maxLeft)
+  const left = clamp(
+    align === 'end' ? rect.right - width : rect.left,
+    EDGE_MARGIN,
+    maxLeft,
+  )
   const spaceBelow = vh - rect.bottom - EDGE_MARGIN
   const spaceAbove = rect.top - EDGE_MARGIN
   const flipUp = spaceBelow < height + MENU_GAP && spaceAbove > spaceBelow
@@ -129,65 +131,28 @@ function handleMenuArrowKeys(
     ]?.focus()
 }
 
+function mergeDefined(
+  target: MessageActionHandlers,
+  source?: Partial<MessageActionHandlers>,
+) {
+  if (!source) return
+  for (const [key, value] of Object.entries(source)) {
+    if (value !== undefined) {
+      ;(target as Record<string, unknown>)[key] = value
+    }
+  }
+}
+
 export function resolveActionHandlers(
   base: MessageActionHandlers | undefined,
   override: MessageActionHandlers | undefined,
-  defaults: {
-    copyMarkdown?: string
-    onReply?: () => void
-    onRetry?: () => void
-  },
+  defaults: Pick<MessageActionHandlers, 'copyMarkdown' | 'onReply' | 'onRetry'>,
 ): MessageActionHandlers | undefined {
-  const copyMarkdown =
-    override?.copyMarkdown ?? base?.copyMarkdown ?? defaults.copyMarkdown
-  const copyPlainText = override?.copyPlainText ?? base?.copyPlainText
-  const onReply = override?.onReply ?? base?.onReply ?? defaults.onReply
-  const onRetry = override?.onRetry ?? base?.onRetry ?? defaults.onRetry
-  const retryLabel = override?.retryLabel ?? base?.retryLabel
-  const retryHint = override?.retryHint ?? base?.retryHint
-  const retryDisabled = override?.retryDisabled ?? base?.retryDisabled
-  const onEdit = override?.onEdit ?? base?.onEdit
-  const editLabel = override?.editLabel ?? base?.editLabel
-  const editHint = override?.editHint ?? base?.editHint
-  const editDisabled = override?.editDisabled ?? base?.editDisabled
-  const onFork = override?.onFork ?? base?.onFork
-  const forkDisabled = override?.forkDisabled ?? base?.forkDisabled
-  const onRewind = override?.onRewind ?? base?.onRewind
-  const rewindLabel = override?.rewindLabel ?? base?.rewindLabel
-  const rewindHint = override?.rewindHint ?? base?.rewindHint
-  const rewindDisabled = override?.rewindDisabled ?? base?.rewindDisabled
-  const branches = override?.branches ?? base?.branches
-  if (
-    !copyMarkdown &&
-    !onReply &&
-    !onRetry &&
-    !onEdit &&
-    !onFork &&
-    !onRewind &&
-    !(branches && branches.count > 1)
-  ) {
-    return undefined
-  }
-  return {
-    copyMarkdown,
-    copyPlainText,
-    onReply,
-    onRetry,
-    retryLabel,
-    retryHint,
-    retryDisabled,
-    onEdit,
-    editLabel,
-    editHint,
-    editDisabled,
-    onFork,
-    forkDisabled,
-    onRewind,
-    rewindLabel,
-    rewindHint,
-    rewindDisabled,
-    branches,
-  }
+  const merged: MessageActionHandlers = {}
+  mergeDefined(merged, defaults)
+  mergeDefined(merged, base)
+  mergeDefined(merged, override)
+  return hasAnyMessageAction(merged) ? merged : undefined
 }
 
 export function hasAnyMessageAction(
@@ -205,6 +170,61 @@ export function hasAnyMessageAction(
       actions.onFork ||
       actions.onRewind ||
       (actions.branches && actions.branches.count > 1),
+  )
+}
+
+function ActionIconButton({
+  icon: Icon,
+  label,
+  title,
+  disabled,
+  onClick,
+}: {
+  icon: LucideIcon
+  label: string
+  title?: string
+  disabled?: boolean
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      className={styles.iconBtn}
+      aria-label={label}
+      title={title ?? label}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      <Icon size={13.5} aria-hidden="true" />
+    </button>
+  )
+}
+
+function ActionMenuItem({
+  icon: Icon,
+  label,
+  hint,
+  disabled,
+  onClick,
+}: {
+  icon: LucideIcon
+  label: string
+  hint?: string
+  disabled?: boolean
+  onClick: (event: ReactMouseEvent<HTMLButtonElement>) => void
+}) {
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      className={styles.menuItem}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      <Icon size={13.5} className={styles.menuItemIcon} aria-hidden="true" />
+      <span>{label}</span>
+      {hint ? <span className={styles.menuItemHint}>{hint}</span> : null}
+    </button>
   )
 }
 
@@ -265,9 +285,7 @@ export function MessageActionBar({
 
   const closeMenu = useCallback((restoreFocus = false) => {
     setMenuOpen(false)
-    if (restoreFocus) {
-      triggerRef.current?.focus({ preventScroll: true })
-    }
+    if (restoreFocus) triggerRef.current?.focus({ preventScroll: true })
   }, [])
 
   useEffect(() => {
@@ -276,8 +294,8 @@ export function MessageActionBar({
 
     const onPointerDown = (event: MouseEvent) => {
       const target = event.target as Node | null
-      if (!target) return
       if (
+        !target ||
         menuNodeRef.current?.contains(target) ||
         triggerRef.current?.contains(target)
       ) {
@@ -285,14 +303,12 @@ export function MessageActionBar({
       }
       setMenuOpen(false)
     }
-
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       event.preventDefault()
       event.stopPropagation()
       closeMenu(true)
     }
-
     const onScroll = (event: Event) => {
       if (
         event.target instanceof Node &&
@@ -303,30 +319,26 @@ export function MessageActionBar({
       setMenuOpen(false)
     }
 
-    const onResize = () => updatePlacement()
-
     document.addEventListener('mousedown', onPointerDown, true)
     window.addEventListener('keydown', onKeyDown, true)
     document.addEventListener('scroll', onScroll, true)
-    window.addEventListener('resize', onResize)
+    window.addEventListener('resize', updatePlacement)
     return () => {
       document.removeEventListener('mousedown', onPointerDown, true)
       window.removeEventListener('keydown', onKeyDown, true)
       document.removeEventListener('scroll', onScroll, true)
-      window.removeEventListener('resize', onResize)
+      window.removeEventListener('resize', updatePlacement)
     }
   }, [menuOpen, closeMenu, updatePlacement])
 
   const copyMarkdown = actions?.copyMarkdown
-  const copyPlainText = actions?.copyPlainText
   const handleCopy = useCallback(
     (mode: 'markdown' | 'plain') => {
       if (!copyMarkdown) return
       const payload =
         mode === 'markdown'
           ? copyMarkdown
-          : (copyPlainText ??
-            (markdownToPlainText(copyMarkdown) || copyMarkdown))
+          : markdownToPlainText(copyMarkdown) || copyMarkdown
       if (timerRef.current !== undefined) clearTimeout(timerRef.current)
       void vela.copyMessageCode(payload).then(
         () => {
@@ -345,7 +357,7 @@ export function MessageActionBar({
         },
       )
     },
-    [copyMarkdown, copyPlainText],
+    [copyMarkdown],
   )
 
   const fullTime = timestampIso ? formatFullTime(timestampIso) : undefined
@@ -357,9 +369,9 @@ export function MessageActionBar({
   const hasGroup2 = Boolean(
     actions?.onRetry || actions?.onEdit || actions?.onFork || actions?.onRewind,
   )
-  const hasMenu = Boolean(fullTime || hasGroup1 || hasGroup2)
+  const hasMenu = hasGroup1 || hasGroup2
 
-  if (!timestamp && !branches && !hasGroup1 && !hasGroup2 && !extra) return null
+  if (!timestamp && !branches && !hasMenu && !extra) return null
 
   const copyAriaLabel =
     copyState === 'idle'
@@ -435,15 +447,12 @@ export function MessageActionBar({
       ) : null}
 
       {actions?.onReply ? (
-        <button
-          type="button"
-          className={styles.iconBtn}
-          aria-label="Reply to message"
+        <ActionIconButton
+          icon={Reply}
+          label="Reply to message"
           title="Reply"
           onClick={actions.onReply}
-        >
-          <Reply size={13.5} aria-hidden="true" />
-        </button>
+        />
       ) : null}
 
       {copyMarkdown ? (
@@ -460,10 +469,9 @@ export function MessageActionBar({
       ) : null}
 
       {actions?.onRetry ? (
-        <button
-          type="button"
-          className={styles.iconBtn}
-          aria-label="Retry message"
+        <ActionIconButton
+          icon={RotateCw}
+          label="Retry message"
           title={
             actions.retryHint
               ? `${retryLabel} (${actions.retryHint})`
@@ -471,38 +479,31 @@ export function MessageActionBar({
           }
           disabled={actions.retryDisabled}
           onClick={actions.onRetry}
-        >
-          <RotateCw size={13.5} aria-hidden="true" />
-        </button>
+        />
       ) : null}
 
       {actions?.onEdit ? (
-        <button
-          type="button"
-          className={styles.iconBtn}
-          aria-label="Edit & resend"
+        <ActionIconButton
+          icon={Pencil}
+          label="Edit & resend"
           title={editLabel}
           disabled={actions.editDisabled}
           onClick={actions.onEdit}
-        >
-          <Pencil size={13.5} aria-hidden="true" />
-        </button>
+        />
       ) : null}
 
       {actions?.onRewind ? (
-        <button
-          type="button"
-          className={styles.iconBtn}
-          aria-label={rewindLabel}
+        <ActionIconButton
+          icon={RotateCcw}
+          label={rewindLabel}
           title={rewindTitle}
           disabled={actions.rewindDisabled}
           onClick={actions.onRewind}
-        >
-          <RotateCcw size={13.5} aria-hidden="true" />
-        </button>
+        />
       ) : null}
 
       {extra}
+
       {hasMenu ? (
         <button
           ref={triggerRef}
@@ -557,58 +558,34 @@ export function MessageActionBar({
 
               {copyMarkdown ? (
                 <>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className={styles.menuItem}
+                  <ActionMenuItem
+                    icon={Copy}
+                    label="Copy as Markdown"
                     onClick={(event) => {
                       closeMenu(event.detail === 0)
                       handleCopy('markdown')
                     }}
-                  >
-                    <Copy
-                      size={13.5}
-                      className={styles.menuItemIcon}
-                      aria-hidden="true"
-                    />
-                    <span>Copy as Markdown</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className={styles.menuItem}
+                  />
+                  <ActionMenuItem
+                    icon={FileText}
+                    label="Copy as Plain Text"
                     onClick={(event) => {
                       closeMenu(event.detail === 0)
                       handleCopy('plain')
                     }}
-                  >
-                    <FileText
-                      size={13.5}
-                      className={styles.menuItemIcon}
-                      aria-hidden="true"
-                    />
-                    <span>Copy as Plain Text</span>
-                  </button>
+                  />
                 </>
               ) : null}
 
               {actions?.onReply ? (
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={styles.menuItem}
+                <ActionMenuItem
+                  icon={Reply}
+                  label="Reply"
                   onClick={() => {
                     closeMenu(false)
                     actions.onReply?.()
                   }}
-                >
-                  <Reply
-                    size={13.5}
-                    className={styles.menuItemIcon}
-                    aria-hidden="true"
-                  />
-                  <span>Reply</span>
-                </button>
+                />
               ) : null}
 
               {hasGroup1 && hasGroup2 ? (
@@ -616,98 +593,54 @@ export function MessageActionBar({
               ) : null}
 
               {actions?.onRetry ? (
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={styles.menuItem}
+                <ActionMenuItem
+                  icon={RotateCw}
+                  label={retryLabel}
+                  hint={actions.retryHint}
                   disabled={actions.retryDisabled}
                   onClick={() => {
                     closeMenu(false)
                     actions.onRetry?.()
                   }}
-                >
-                  <RotateCw
-                    size={13.5}
-                    className={styles.menuItemIcon}
-                    aria-hidden="true"
-                  />
-                  <span>{retryLabel}</span>
-                  {actions.retryHint ? (
-                    <span className={styles.menuItemHint}>
-                      {actions.retryHint}
-                    </span>
-                  ) : null}
-                </button>
+                />
               ) : null}
 
               {actions?.onEdit ? (
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={styles.menuItem}
+                <ActionMenuItem
+                  icon={Pencil}
+                  label={editLabel}
+                  hint={actions.editHint}
                   disabled={actions.editDisabled}
                   onClick={() => {
                     closeMenu(false)
                     actions.onEdit?.()
                   }}
-                >
-                  <Pencil
-                    size={13.5}
-                    className={styles.menuItemIcon}
-                    aria-hidden="true"
-                  />
-                  <span>{editLabel}</span>
-                  {actions.editHint ? (
-                    <span className={styles.menuItemHint}>
-                      {actions.editHint}
-                    </span>
-                  ) : null}
-                </button>
+                />
               ) : null}
 
               {actions?.onFork ? (
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={styles.menuItem}
+                <ActionMenuItem
+                  icon={GitBranch}
+                  label="Fork from here"
                   disabled={actions.forkDisabled}
                   onClick={() => {
                     closeMenu(false)
                     actions.onFork?.()
                   }}
-                >
-                  <GitBranch
-                    size={13.5}
-                    className={styles.menuItemIcon}
-                    aria-hidden="true"
-                  />
-                  <span>Fork from here</span>
-                </button>
+                />
               ) : null}
 
               {actions?.onRewind ? (
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={styles.menuItem}
+                <ActionMenuItem
+                  icon={RotateCcw}
+                  label={rewindLabel}
+                  hint={actions.rewindHint}
                   disabled={actions.rewindDisabled}
                   onClick={() => {
                     closeMenu(false)
                     actions.onRewind?.()
                   }}
-                >
-                  <RotateCcw
-                    size={13.5}
-                    className={styles.menuItemIcon}
-                    aria-hidden="true"
-                  />
-                  <span>{rewindLabel}</span>
-                  {actions.rewindHint ? (
-                    <span className={styles.menuItemHint}>
-                      {actions.rewindHint}
-                    </span>
-                  ) : null}
-                </button>
+                />
               ) : null}
             </div>,
             document.body,

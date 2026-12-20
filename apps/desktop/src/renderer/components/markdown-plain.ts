@@ -14,18 +14,13 @@ const REF_LINK_DEF_RE = /^\s{0,3}\[[^\]]+\]:\s+\S/
 const HEADING_RE = /^\s{0,3}#{1,6}\s+(.*?)(?:\s+#+\s*)?$/
 const UNORDERED_LIST_RE = /^(\s*)[*+-]\s+(.*)$/
 
-/** Matches balanced inline link/image destinations with up to one level of nested parentheses. */
-const INLINE_DEST = '(?:[^()\\s]|\\([^()\\s]*\\))*'
-const INLINE_TITLE = '(?:\\s+(?:"[^"]*"|\'[^\']*\'|\\([^)]*\\)))?'
-const INLINE_IMAGE_RE = new RegExp(
-  `!\\[([^\\]]*)\\]\\(\\s*<?${INLINE_DEST}>?${INLINE_TITLE}\\s*\\)`,
-  'g',
-)
+/** Matches non-empty inline link/image destinations with up to one level of nested parentheses (linear time). */
+const INLINE_DEST = '(?:<[^<>\\n]+>|(?:[^()\\s]|\\([^()\\s]*\\))+)'
+const INLINE_TITLE = '(?:[ \\t]+(?:"[^"\\n]*"|\'[^\'\\n]*\'|\\([^)\\n]*\\)))?'
+const INLINE_TARGET = `(?:\\([ \\t]*\\)|\\([ \\t]*${INLINE_DEST}${INLINE_TITLE}[ \\t]*\\))`
+const INLINE_IMAGE_RE = new RegExp(`!\\[([^\\]]*)\\]${INLINE_TARGET}`, 'g')
 const REF_IMAGE_RE = /!\[([^\]]*)\]\[[^\]]*\]/g
-const INLINE_LINK_RE = new RegExp(
-  `\\[([^\\]]+)\\]\\(\\s*<?${INLINE_DEST}>?${INLINE_TITLE}\\s*\\)`,
-  'g',
-)
+const INLINE_LINK_RE = new RegExp(`\\[([^\\]]+)\\]${INLINE_TARGET}`, 'g')
 const REF_LINK_RE = /\[([^\]]+)\]\[[^\]]*\]/g
 const AUTOLINK_RE = /<(https?:\/\/[^\s>]+|mailto:[^\s>]+)>/gi
 
@@ -191,6 +186,16 @@ export function replyQuotePreview(text: string): string {
   return markdownToPlainText(text).replace(/\s+/g, ' ').trim()
 }
 
+function sliceSafeUtf16(text: string, maxUnits: number): string {
+  if (text.length <= maxUnits) return text
+  let end = maxUnits
+  if (end > 0) {
+    const code = text.charCodeAt(end - 1)
+    if (code >= 0xd800 && code <= 0xdbff) end--
+  }
+  return text.slice(0, end)
+}
+
 /**
  * Serializes a quoted message into a bounded Markdown `> ` blockquote prefix
  * (max 6 lines / 400 chars with ellipsis) so every engine receives referenced context.
@@ -218,7 +223,7 @@ export function formatReplyQuotePrefix(text: string): string {
     }
     const remaining = Math.max(0, MAX_REPLY_QUOTE_CHARS - chars - sep)
     if (remaining > 0) {
-      kept.push(line.slice(0, remaining).trimEnd())
+      kept.push(sliceSafeUtf16(line, remaining).trimEnd())
     }
     truncated = true
     break

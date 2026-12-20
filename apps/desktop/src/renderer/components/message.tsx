@@ -167,8 +167,19 @@ export const MessageView = memo(function MessageView({
     if (!partActions && partActionHandlers) {
       for (const id of message.mergedMessageIds) {
         if (id === message.id) continue
-        partActions = partActionHandlers(id)
-        if (partActions) break
+        const fallback = partActionHandlers(id)
+        if (!fallback) continue
+        // Never inherit `onRewind` or `onEdit` from an earlier merged step;
+        // rewinding a tip turn to an intermediate tool step would drop the final answer.
+        if (fallback.branches || fallback.onFork) {
+          partActions = {
+            ...(fallback.branches ? { branches: fallback.branches } : {}),
+            ...(fallback.onFork
+              ? { onFork: fallback.onFork, forkDisabled: fallback.forkDisabled }
+              : {}),
+          }
+          break
+        }
       }
     }
   }

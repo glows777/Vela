@@ -269,6 +269,7 @@ export async function verifyNarrowWidthPolish(
     await page.setViewportSize({ width: 1280, height: 700 })
     await settle()
     await drawer.getByRole('button', { name: 'Close threads' }).click()
+    await drawer.waitFor({ state: 'detached' })
     await sidebar
       .getByRole('button', { name: 'Long history session Local' })
       .click()

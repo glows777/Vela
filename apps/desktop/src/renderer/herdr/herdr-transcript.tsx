@@ -32,7 +32,6 @@ import { MessageView } from '../components/message.tsx'
 import {
   hasAnyMessageAction,
   MessageActionBar,
-  type MessageActionHandlers,
 } from '../components/message-actions.tsx'
 import { errorMessage } from '../errors.ts'
 import { formatClock } from '../format.ts'
@@ -51,8 +50,7 @@ import {
   inspectTrailingAssistant,
 } from './herdr-live-preview-turn.tsx'
 import {
-  buildHerdrMessageActions,
-  collectHerdrRetryPrompts,
+  buildHerdrTranscriptActionsMap,
   type HerdrMessageActionCallbacks,
 } from './herdr-message-actions.tsx'
 import {
@@ -492,15 +490,6 @@ export function HerdrTranscriptBody({
       : from
 
   const assistantLabel = herdrAssistantLabel(state.binding.engine)
-  const resolvedEngine =
-    normalizeHerdrEngine(state.binding.engine) ??
-    normalizeHerdrEngine(terminal.status?.app) ??
-    normalizeHerdrEngine(terminal.engine) ??
-    state.binding.engine
-  const isWorking =
-    terminal.state === 'live' && terminal.status?.state === 'working'
-  const isBlocked =
-    terminal.state === 'live' && terminal.status?.state === 'blocked'
   const optimisticIds = useMemo(
     () => new Set((optimisticMessages ?? []).map((m) => m.id)),
     [optimisticMessages],
@@ -515,39 +504,23 @@ export function HerdrTranscriptBody({
     prevDisplayRef.current = merged
     return merged
   }, [state.messages, optimisticMessages])
-  const actionsById = useMemo(() => {
-    const retryPrompts = collectHerdrRetryPrompts(displayMessages)
-    const map = new Map<string, MessageActionHandlers>()
-    for (const message of displayMessages) {
-      if (message.role === 'system') continue
-      const cleanText =
-        message.role === 'user'
-          ? parseHerdrMessageAttachments(message.text).text
-          : message.text
-      const handlers = buildHerdrMessageActions({
-        message,
-        cleanText,
-        timestamp: formatClock(message.createdAt) || undefined,
-        retryPrompt: retryPrompts.get(message.id),
+  const actionsById = useMemo(
+    () =>
+      buildHerdrTranscriptActionsMap({
+        messages: displayMessages,
         assistantLabel,
-        engine: resolvedEngine,
-        terminalState: terminal.state,
-        isWorking,
-        isBlocked,
+        bindingEngine: state.binding.engine,
+        terminal,
         callbacks: messageActionCallbacks,
-      })
-      if (handlers) map.set(message.id, handlers)
-    }
-    return map
-  }, [
-    displayMessages,
-    assistantLabel,
-    resolvedEngine,
-    terminal.state,
-    isWorking,
-    isBlocked,
-    messageActionCallbacks,
-  ])
+      }),
+    [
+      displayMessages,
+      assistantLabel,
+      state.binding.engine,
+      terminal,
+      messageActionCallbacks,
+    ],
+  )
   const trailing = useMemo(
     () => inspectTrailingAssistant(displayMessages),
     [displayMessages],

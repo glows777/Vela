@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import {
   composerDraft,
   discardComposerDraft,
@@ -10,6 +12,8 @@ import {
   markdownToPlainText,
   replyQuotePreview,
 } from '../src/renderer/components/markdown-plain.ts'
+import { MessageView } from '../src/renderer/components/message.tsx'
+import { MessageActionBar } from '../src/renderer/components/message-actions.tsx'
 import {
   buildHerdrMessageActions,
   collectHerdrRetryPrompts,
@@ -147,6 +151,17 @@ describe('Reply quote serialization', () => {
     expect(truncatedChars.startsWith('> ')).toBe(true)
     expect(truncatedChars.length).toBeLessThanOrEqual(403)
     expect(truncatedChars.endsWith('…')).toBe(true)
+
+    // Never split a UTF-16 surrogate pair (emoji) at the 400-code-unit boundary.
+    const surrogateEdge = `${'a'.repeat(399)}😀tail`
+    const safePrefix = formatReplyQuotePrefix(surrogateEdge)
+    expect(safePrefix).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/)
+    expect(safePrefix).toBe(`> ${'a'.repeat(399)}…`)
+
+    // Adversarial unmatched link with thousands of spaces stays linear time.
+    const started = performance.now()
+    expect(markdownToPlainText(`[a](${' '.repeat(5000)}`)).toBe('[a](')
+    expect(performance.now() - started).toBeLessThan(100)
   })
 })
 
@@ -366,6 +381,20 @@ describe('Herdr 5-engine capability matrix & retry target mapping', () => {
       msgs[0]!,
       { ...msgs[1]!, text: 'Fix bug' },
       msgs[2]!,
+      {
+        id: 'u2-img-only',
+        sessionId: 's',
+        role: 'user' as const,
+        text: '',
+        createdAt: '2026-12-20T10:03:00Z',
+      },
+      {
+        id: 'a2-after-img',
+        sessionId: 's',
+        role: 'assistant' as const,
+        text: 'Analyzed image.',
+        createdAt: '2026-12-20T10:04:00Z',
+      },
     ])
     expect(projMap.has('a0')).toBe(false)
     expect(projMap.get('u1')).toEqual({
@@ -376,5 +405,72 @@ describe('Herdr 5-engine capability matrix & retry target mapping', () => {
       prompt: 'Fix bug',
       userMessageId: 'u1',
     })
+    // Image/attachment-only user turn resets lastUser so the following assistant never inherits u1.
+    expect(projMap.has('u2-img-only')).toBe(false)
+    expect(projMap.has('a2-after-img')).toBe(false)
+
+    const herdrAttachmentOnly = collectHerdrRetryPrompts([
+      ...msgs,
+      {
+        id: 'u2-att-only',
+        sessionId: 's',
+        role: 'user' as const,
+        text: '/tmp/herdr-core/files/t1/only.png',
+        createdAt: '2026-12-20T10:03:00Z',
+      },
+      {
+        id: 'a2-after-att',
+        sessionId: 's',
+        role: 'assistant' as const,
+        text: 'Saw screenshot.',
+        createdAt: '2026-12-20T10:04:00Z',
+      },
+    ])
+    expect(herdrAttachmentOnly.has('u2-att-only')).toBe(false)
+    expect(herdrAttachmentOnly.has('a2-after-att')).toBe(false)
+  })
+
+  test('merged tip assistant message never inherits Rewind or Edit from earlier tool step and textless bars omit empty menu', () => {
+    const html = renderToStaticMarkup(
+      createElement(MessageView, {
+        message: {
+          id: 'step2',
+          mergedMessageIds: ['step1', 'step2'],
+          sessionId: 's1',
+          role: 'assistant',
+          text: 'Final answer after tool.',
+          createdAt: '2026-12-20T10:05:00Z',
+        },
+        partActionHandlers: (id) =>
+          id === 'step1'
+            ? {
+                onRewind: () => {},
+                rewindLabel: 'Rewind to here',
+                onEdit: () => {},
+                onFork: () => {},
+                branches: {
+                  index: 0,
+                  count: 2,
+                  onPrev: () => {},
+                  onNext: () => {},
+                },
+              }
+            : undefined,
+      }),
+    )
+    expect(html).not.toContain('aria-label="Rewind to here"')
+    expect(html).not.toContain('aria-label="Edit &amp; resend"')
+    expect(html).toContain('aria-label="Previous branch"')
+
+    // Timestamp-only bar with no actions omits the empty ⋯ trigger.
+    const timestampOnlyHtml = renderToStaticMarkup(
+      createElement(MessageActionBar, {
+        messageRole: 'user',
+        timestamp: '10:05',
+        timestampIso: '2026-12-20T10:05:00Z',
+      }),
+    )
+    expect(timestampOnlyHtml).toContain('10:05')
+    expect(timestampOnlyHtml).not.toContain('More message actions')
   })
 })

@@ -13,6 +13,7 @@ import {
 } from '../components/composer-drafts.ts'
 import type { MessageActionHandlers } from '../components/message-actions.tsx'
 import { errorMessage } from '../errors.ts'
+import { formatClock } from '../format.ts'
 import type { DisplayMessage } from '../session/native-replies.ts'
 import { vela } from '../vela.ts'
 import { parseHerdrMessageAttachments } from './herdr-attachment-chips.tsx'
@@ -68,6 +69,8 @@ export function collectHerdrRetryPrompts(
       if (cleaned) {
         lastUserPrompt = cleaned
         map.set(message.id, cleaned)
+      } else {
+        lastUserPrompt = undefined
       }
     } else if (message.role === 'assistant' && lastUserPrompt) {
       map.set(message.id, lastUserPrompt)
@@ -154,12 +157,60 @@ export function buildHerdrMessageActions({
   }
 }
 
+/** Builds a memoizable per-message action map for all display messages in a Herdr transcript. */
+export function buildHerdrTranscriptActionsMap({
+  messages,
+  assistantLabel,
+  bindingEngine,
+  terminal,
+  callbacks,
+}: {
+  messages: readonly DisplayMessage[]
+  assistantLabel: string
+  bindingEngine: string
+  terminal: HerdrTerminal
+  callbacks?: HerdrMessageActionCallbacks
+}): Map<string, MessageActionHandlers> {
+  const resolvedEngine =
+    normalizeHerdrEngine(bindingEngine) ??
+    normalizeHerdrEngine(terminal.status?.app) ??
+    normalizeHerdrEngine(terminal.engine) ??
+    bindingEngine
+  const isWorking =
+    terminal.state === 'live' && terminal.status?.state === 'working'
+  const isBlocked =
+    terminal.state === 'live' && terminal.status?.state === 'blocked'
+  const retryPrompts = collectHerdrRetryPrompts(messages)
+  const map = new Map<string, MessageActionHandlers>()
+  for (const message of messages) {
+    if (message.role === 'system') continue
+    const cleanText =
+      message.role === 'user'
+        ? parseHerdrMessageAttachments(message.text).text
+        : message.text
+    const handlers = buildHerdrMessageActions({
+      message,
+      cleanText,
+      timestamp: formatClock(message.createdAt) || undefined,
+      retryPrompt: retryPrompts.get(message.id),
+      assistantLabel,
+      engine: resolvedEngine,
+      terminalState: terminal.state,
+      isWorking,
+      isBlocked,
+      callbacks,
+    })
+    if (handlers) map.set(message.id, handlers)
+  }
+  return map
+}
+
 type EditResendState = {
   priorText: string
   priorQuote: ReplyQuote | null
 }
 
-/** Manages Herdr Reply quote, Retry resend, Edit & resend banner, and Terminal Rewind actions. */
+/** Manages Herdr Reply quote, Retry resend, per-terminal Edit & resend banner, and Terminal Rewind. */
 export function useHerdrMessageActions({
   terminalAddress,
   activeAddressRef,
@@ -179,16 +230,10 @@ export function useHerdrMessageActions({
   ) => Promise<boolean>
   setNotice: (notice: string | null) => void
 }) {
-  const [trackedAddress, setTrackedAddress] = useState(terminalAddress)
-  const [editingResend, setEditingResend] = useState<EditResendState | null>(
-    null,
-  )
-
-  if (trackedAddress !== terminalAddress) {
-    setTrackedAddress(terminalAddress)
-    setEditingResend(null)
-  }
-
+  const [editByAddress, setEditByAddress] = useState<
+    ReadonlyMap<string, EditResendState>
+  >(() => new Map())
+  const currentEdit = editByAddress.get(terminalAddress) ?? null
   const draftKey = `herdr:${terminalAddress}`
 
   const onReply = useCallback(
@@ -214,35 +259,46 @@ export function useHerdrMessageActions({
   const onEdit = useCallback(
     (text: string) => {
       const draft = composerDraft(draftKey)
-      setEditingResend(
-        (prev) =>
-          prev ?? {
-            priorText: draft.text,
-            priorQuote: draft.replyQuote,
-          },
-      )
+      if (!currentEdit) {
+        const saved: EditResendState = {
+          priorText: draft.text,
+          priorQuote: draft.replyQuote,
+        }
+        setEditByAddress((prev) => {
+          const next = new Map(prev)
+          next.set(terminalAddress, saved)
+          return next
+        })
+      }
       draft.setReplyQuote(null)
       draft.write(text)
       onFocusComposer()
     },
-    [draftKey, onFocusComposer],
+    [currentEdit, draftKey, onFocusComposer, terminalAddress],
   )
 
   const cancelEdit = useCallback(() => {
-    setEditingResend((prev) => {
-      if (prev) {
-        const draft = composerDraft(draftKey)
-        draft.write(prev.priorText)
-        draft.setReplyQuote(prev.priorQuote)
-      }
-      return null
+    if (!currentEdit) return
+    setEditByAddress((prev) => {
+      if (!prev.has(terminalAddress)) return prev
+      const next = new Map(prev)
+      next.delete(terminalAddress)
+      return next
     })
+    const draft = composerDraft(draftKey)
+    draft.write(currentEdit.priorText)
+    draft.setReplyQuote(currentEdit.priorQuote)
     onFocusComposer()
-  }, [draftKey, onFocusComposer])
+  }, [currentEdit, draftKey, onFocusComposer, terminalAddress])
 
   const clearEditBanner = useCallback(() => {
-    setEditingResend(null)
-  }, [])
+    setEditByAddress((prev) => {
+      if (!prev.has(terminalAddress)) return prev
+      const next = new Map(prev)
+      next.delete(terminalAddress)
+      return next
+    })
+  }, [terminalAddress])
 
   const onRewind = useCallback(
     (spec: HerdrRewindSpec) => {
@@ -264,7 +320,7 @@ export function useHerdrMessageActions({
   )
 
   return {
-    editingResend: editingResend !== null,
+    editingResend: currentEdit !== null,
     cancelEdit,
     clearEditBanner,
     callbacks,

@@ -427,6 +427,7 @@ export function SessionView({
     retryTargets,
     handleRetryMessage,
     handleReplyMessage,
+    handleConfirmSend,
   } = useSessionMessageActions({
     project,
     session,
@@ -434,10 +435,13 @@ export function SessionView({
     lark,
     running,
     editing: Boolean(edit),
+    branchBlocked: branching.blocked,
+    branchPending: branching.pending,
     retryingRunId,
     setRetryingRunId,
     setNotice,
     onFocusComposer: focusComposer,
+    onDismissRewindUndo: branching.dismissRewindUndo,
     transcriptRef: transcript,
     retryFromMessage: branching.retryFromMessage,
   })
@@ -626,7 +630,7 @@ export function SessionView({
               label="Edit message"
               draftKey={edit.key}
               focusSignal={1}
-              onConfirm={() => transcript.current?.jumpToBottom()}
+              onConfirm={handleConfirmSend}
               onSend={async (text, attachments) => {
                 if (branching.blocked || branching.pending || branching.stale) {
                   setNotice(
@@ -742,7 +746,7 @@ export function SessionView({
                 ? () => void stop(session, lark ? setNotice : undefined)
                 : undefined
             }
-            onConfirm={() => transcript.current?.jumpToBottom()}
+            onConfirm={handleConfirmSend}
             onSend={(text, attachments, isCurrent) => {
               if (isCurrent()) setNotice('')
               return sendInSession(project, session, text, setNotice, {

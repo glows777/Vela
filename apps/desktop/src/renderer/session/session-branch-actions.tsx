@@ -2,6 +2,7 @@ import {
   type RefObject,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -15,7 +16,7 @@ import { parseSlashInput } from '../components/slash-commands.ts'
 import { errorMessage } from '../errors.ts'
 import { formatClock } from '../format.ts'
 import { sendInSession } from '../store.ts'
-import { showUndo } from '../ui/undo-bar.tsx'
+import { dismissUndo, showUndo } from '../ui/undo-bar.tsx'
 import { vela } from '../vela.ts'
 import {
   acceptBranchEdit,
@@ -46,6 +47,8 @@ export function collectRetryTargets(
       if (trimmed) {
         lastUser = { prompt: trimmed, userMessageId: message.id }
         map.set(message.id, lastUser)
+      } else {
+        lastUser = undefined
       }
     } else if (message.role === 'assistant' && lastUser) {
       map.set(message.id, lastUser)
@@ -65,10 +68,13 @@ export function useSessionMessageActions({
   lark,
   running,
   editing,
+  branchBlocked,
+  branchPending,
   retryingRunId,
   setRetryingRunId,
   setNotice,
   onFocusComposer,
+  onDismissRewindUndo,
   transcriptRef,
   retryFromMessage,
 }: {
@@ -78,10 +84,13 @@ export function useSessionMessageActions({
   lark: boolean
   running: boolean
   editing: boolean
+  branchBlocked: boolean
+  branchPending: boolean
   retryingRunId: string | undefined
   setRetryingRunId: React.Dispatch<React.SetStateAction<string | undefined>>
   setNotice: (text: string) => void
   onFocusComposer: () => void
+  onDismissRewindUndo: () => void
   transcriptRef: RefObject<Conversation | null>
   retryFromMessage: (
     prompt: string,
@@ -135,8 +144,17 @@ export function useSessionMessageActions({
     ],
   )
 
+  const isLocalVela =
+    !lark && (!session.engine?.driver || session.engine.driver === 'vela')
   const canRetryMessages =
-    !running && !lark && !session.archived && !editing && !retryingRunId
+    !running &&
+    session.state !== 'waiting' &&
+    !lark &&
+    !session.archived &&
+    !editing &&
+    !retryingRunId &&
+    !branchPending &&
+    !(isLocalVela && branchBlocked)
   const retryTargets = useMemo(
     () => (canRetryMessages ? collectRetryTargets(messages) : undefined),
     [canRetryMessages, messages],
@@ -161,12 +179,18 @@ export function useSessionMessageActions({
     [onFocusComposer, session.sessionId],
   )
 
+  const handleConfirmSend = useCallback(() => {
+    onDismissRewindUndo()
+    transcriptRef.current?.jumpToBottom()
+  }, [onDismissRewindUndo, transcriptRef])
+
   return {
     retryPrompt,
     canRetryMessages,
     retryTargets,
     handleRetryMessage,
     handleReplyMessage,
+    handleConfirmSend,
   }
 }
 
@@ -184,6 +208,42 @@ export function useSessionBranchActions(
   const [fork, setFork] = useState<{ id: string; entry?: string }>()
   const [pending, setPending] = useState(false)
   const lock = useRef(false)
+  const activeSessionRef = useRef(id)
+  activeSessionRef.current = id
+  const activeUndoRef = useRef<{
+    undoId: number
+    previousLeafId: string
+    rewoundLeafId: string
+    seenRewoundLeaf: boolean
+  } | null>(null)
+  const clearActiveUndo = useCallback(() => {
+    const active = activeUndoRef.current
+    if (!active) return
+    activeUndoRef.current = null
+    dismissUndo(active.undoId)
+  }, [])
+
+  useEffect(() => {
+    activeSessionRef.current = id
+    return () => {
+      activeSessionRef.current = ''
+      clearActiveUndo()
+    }
+  }, [id, clearActiveUndo])
+
+  useEffect(() => {
+    const active = activeUndoRef.current
+    if (!active || !info) return
+    if (info.leafId === active.rewoundLeafId) {
+      active.seenRewoundLeaf = true
+    } else if (
+      active.seenRewoundLeaf ||
+      info.leafId !== active.previousLeafId
+    ) {
+      clearActiveUndo()
+    }
+  }, [info, clearActiveUndo])
+
   const unavailable = blocked || pending || !!edit
   const isNativeBranching = Boolean(
     info?.native && !session.archived && session.channel === 'local',
@@ -195,6 +255,7 @@ export function useSessionBranchActions(
   const run = useCallback(
     async (task: () => Promise<void>) => {
       if (lock.current) return
+      clearActiveUndo()
       lock.current = true
       setPending(true)
       report('')
@@ -208,7 +269,7 @@ export function useSessionBranchActions(
         setPending(false)
       }
     },
-    [report, refresh],
+    [clearActiveUndo, report, refresh],
   )
   const navigate = useCallback(
     async (entryId: string, exact: boolean, expectedLeafId: string | null) => {
@@ -243,16 +304,19 @@ export function useSessionBranchActions(
   const rewindTo = useCallback(
     (entryId: string) => {
       if (unavailable || !info?.native || !info.leafId) return
+      const targetSessionId = id
       const previousLeafId = info.leafId
       if (entryId === previousLeafId) return
-      rememberBranchPath(id, info.entries, previousLeafId)
+      rememberBranchPath(targetSessionId, info.entries, previousLeafId)
       void run(async () => {
         const result = await navigate(entryId, true, previousLeafId)
+        if (activeSessionRef.current !== targetSessionId) return
         const rewoundLeafId = result.leafId ?? entryId
-        showUndo({
+        const undoId = showUndo({
           message: 'Rewound to earlier message',
           undoLabel: 'Undo',
           onUndo: async () => {
+            if (activeSessionRef.current !== targetSessionId) return
             if (lock.current) {
               throw Error('Finish the current operation before undoing.')
             }
@@ -261,13 +325,24 @@ export function useSessionBranchActions(
             report('')
             try {
               await navigate(previousLeafId, true, rewoundLeafId)
-              await refresh()
+              if (activeUndoRef.current?.undoId === undoId) {
+                activeUndoRef.current = null
+              }
+              if (activeSessionRef.current === targetSessionId) await refresh()
             } finally {
               lock.current = false
-              setPending(false)
+              if (activeSessionRef.current === targetSessionId) {
+                setPending(false)
+              }
             }
           },
         })
+        activeUndoRef.current = {
+          undoId,
+          previousLeafId,
+          rewoundLeafId,
+          seenRewoundLeaf: false,
+        }
       })
     },
     [id, info, navigate, refresh, report, run, unavailable],
@@ -309,6 +384,7 @@ export function useSessionBranchActions(
         expectedLeafId?: string | null,
       ) => Promise<boolean>,
     ): Promise<boolean> => {
+      clearActiveUndo()
       if (!isNativeBranching || !info?.leafId || !entryIndex) {
         return sendPrompt(prompt)
       }
@@ -322,22 +398,26 @@ export function useSessionBranchActions(
       lock.current = true
       setPending(true)
       report('')
+      let navigatedLeaf: string | null | undefined
       try {
-        const nav =
-          userEntry.parentId !== null
-            ? await navigate(userEntry.parentId, true, oldLeaf)
-            : await navigate(userEntry.id, false, oldLeaf)
-        const targetLeaf =
+        // Always navigate with `exact: false` on the user entry so SessionStore
+        // lands on its real parentId (preserving invisible model/compaction rows).
+        const nav = await navigate(userEntry.id, false, oldLeaf)
+        navigatedLeaf =
           nav.leafId !== undefined ? nav.leafId : userEntry.parentId
-        const sent = await sendPrompt(prompt, targetLeaf)
+        const sent = await sendPrompt(prompt, navigatedLeaf)
         if (!sent) {
-          await navigate(oldLeaf, true, targetLeaf).catch(() => {})
+          await navigate(oldLeaf, true, navigatedLeaf).catch(() => {})
           await refresh()
           return false
         }
         await refresh()
         return true
       } catch (cause) {
+        if (navigatedLeaf !== undefined) {
+          await navigate(oldLeaf, true, navigatedLeaf).catch(() => {})
+          await refresh().catch(() => {})
+        }
         report(errorMessage(cause))
         return false
       } finally {
@@ -346,6 +426,7 @@ export function useSessionBranchActions(
       }
     },
     [
+      clearActiveUndo,
       entryIndex,
       id,
       info,
@@ -475,6 +556,7 @@ export function useSessionBranchActions(
   return {
     row,
     retryFromMessage,
+    dismissRewindUndo: clearActiveUndo,
     isNativeBranching,
     command,
     edit,

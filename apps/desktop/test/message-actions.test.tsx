@@ -327,7 +327,12 @@ async function installActionsFixture() {
             if (action.expectedLeafId !== branchInfoState.leafId) {
               throw Error('The active branch changed. Refresh and try again.')
             }
-            const nextLeaf = action.exact ? action.entryId : null
+            const entry = branchInfoState.entries.find(
+              (e) => e.id === action.entryId,
+            )
+            const nextLeaf = action.exact
+              ? action.entryId
+              : (entry?.parentId ?? null)
             branchInfoState.leafId = nextLeaf
             return { cancelled: false, leafId: nextLeaf }
           }
@@ -584,7 +589,8 @@ test('Vela Projects: hover row, frosted overflow menu, Copy MD/Plain, Reply chip
       await page.evaluate(() => window.__msgActionTest!.submits[1]!.text),
     ).toContain('\n\nDouble-check commit timing')
 
-    // Native branch Retry navigates non-destructively to parentId ('a1') with exact:true before submitting.
+    // Native branch Retry navigates via exact:false on the user entry so SessionStore
+    // lands on its real parentId (preserving invisible model/compaction rows).
     await user2.hover()
     await user2.getByRole('button', { name: 'Retry message' }).click()
     await page.waitForFunction(
@@ -598,8 +604,8 @@ test('Vela Projects: hover row, frosted overflow menu, Copy MD/Plain, Reply chip
       sessionId: 'sess-native',
       action: {
         kind: 'navigate',
-        entryId: 'a1',
-        exact: true,
+        entryId: 'u2',
+        exact: false,
         expectedLeafId: 'a2',
       },
     })
@@ -609,8 +615,24 @@ test('Vela Projects: hover row, frosted overflow menu, Copy MD/Plain, Reply chip
       expectedLeafId: 'a1',
     })
 
-    // Rewind to here navigates to u1 and displays UndoBar; clicking Undo restores previous leaf ('a1').
+    // Failed native Retry restores oldLeaf ('a1') cleanly instead of stranding on root.
+    await page.evaluate(() => {
+      window.__msgActionTest!.failNextSubmit = true
+    })
     const user1 = page.locator('[data-reading-id="u1"]')
+    await user1.hover()
+    await user1.getByRole('button', { name: 'Retry message' }).click()
+    await page.waitForFunction(
+      () => window.__msgActionTest!.submits.length === 4,
+    )
+    await page.waitForFunction(() => {
+      const last = window.__msgActionTest!.branchActions.at(-1)?.action as
+        | { entryId?: string; exact?: boolean }
+        | undefined
+      return last?.entryId === 'a1' && last?.exact === true
+    })
+
+    // Rewind to here navigates to u1 and displays UndoBar; clicking Undo restores previous leaf ('a1').
     await user1.hover()
     await user1.getByRole('button', { name: 'Rewind to here' }).click()
     const undoBtn = page.getByRole('button', { name: 'Undo', exact: true })
@@ -640,6 +662,25 @@ test('Vela Projects: hover row, frosted overflow menu, Copy MD/Plain, Reply chip
         },
       },
     ])
+
+    // Rewind UndoBar dismisses cleanly on Composer send and on switching away to another view.
+    await user1.hover()
+    await user1.getByRole('button', { name: 'Rewind to here' }).click()
+    await undoBtn.waitFor()
+    await composer.fill('New branch after rewind')
+    await composer.press('Enter')
+    await undoBtn.waitFor({ state: 'detached' })
+
+    // Rewind again on u1 -> switch to Herdr terminal -> UndoBar immediately dismisses (zero cross-session leak).
+    await asst1.hover()
+    await asst1.getByRole('button', { name: 'Rewind to here' }).click()
+    await undoBtn.waitFor()
+    await sidebar.getByRole('button', { name: /Claude Agent/ }).click()
+    await undoBtn.waitFor({ state: 'detached' })
+    await sidebar
+      .getByRole('button', { name: 'Vela Core Local', exact: true })
+      .click()
+    await asst1.waitFor()
 
     // Verify Light, Dark, and High-Contrast themes render menu & Reply chip cleanly in 800x600.
     for (const theme of ['light', 'dark', 'high-contrast'] as const) {
@@ -687,7 +728,7 @@ test('Herdr Chat: 5-engine capability matrix, Reply chip, Edit & resend banner, 
     const claudeAsst = page.locator('[data-reading-id="t-claude-a1"]')
     await claudeAsst.waitFor()
 
-    // Edit & resend prefills composer with dismissible banner and Cancel restores prior draft.
+    // Edit & resend prefills composer with dismissible banner, stays isolated across terminal switches, and Cancel restores prior draft.
     const claudeComposer = page.locator('textarea[data-draft="herdr:t-claude"]')
     await claudeComposer.fill('Existing unsent note')
     await claudeUser.hover()
@@ -695,6 +736,13 @@ test('Herdr Chat: 5-engine capability matrix, Reply chip, Edit & resend banner, 
     const editBanner = page.locator('[data-herdr-edit-banner="true"]')
     await editBanner.waitFor()
     expect(await claudeComposer.inputValue()).toBe('Prompt for **claude**')
+
+    // Switch to Codex: banner must NOT leak onto Codex; switch back to Claude: banner & Cancel still restore prior draft.
+    await sidebar.getByRole('button', { name: /Codex Agent/ }).click()
+    await page.locator('[data-reading-id="t-codex-a1"]').waitFor()
+    expect(await editBanner.count()).toBe(0)
+    await sidebar.getByRole('button', { name: /Claude Agent/ }).click()
+    await editBanner.waitFor()
     await editBanner
       .getByRole('button', { name: 'Cancel editing message' })
       .click()
