@@ -299,6 +299,7 @@ export function SessionInspector({
     onOpenPanel: openArtifactsTab,
     onClosePanel: onClose,
     onSendFeedback: sendArtifactFeedback,
+    ownsScopeLifecycle: false,
   })
   const commitRevision = `${refreshSignal}:${commitNonce}`
 

@@ -108,6 +108,12 @@ export function createArtifactPopoutController(
       void popout.loadURL(handle.url)
       return popout
     },
+    {
+      cloneToken: (sourceToken) => options.registry.clone(sourceToken),
+      onReleaseToken: (ownedToken) => {
+        options.registry.revoke(ownedToken)
+      },
+    },
   )
 
   return {

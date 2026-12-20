@@ -9,6 +9,13 @@ export const ARTIFACTS_REQUEST = 'vela:artifacts:request'
 export const ARTIFACT_SCHEME = 'vela-artifact'
 export const ARTIFACT_BRIDGE_SOURCE = 'vela-artifact-bridge'
 
+const ARTIFACT_TOKEN_RE = /^[0-9a-f]{32}$/
+
+/** Validates a 128-bit lowercase hex artifact token. */
+export function isValidArtifactToken(value: unknown): value is string {
+  return typeof value === 'string' && ARTIFACT_TOKEN_RE.test(value)
+}
+
 /** Hard single-response byte cap across local, remote, and inline artifacts (8 MiB). */
 export const ARTIFACT_MAX_BYTES = 8 * 1024 * 1024
 

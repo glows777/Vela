@@ -198,12 +198,15 @@ test('Slice 2 E2E in real Electron: inline Mermaid, Style A cards, single-header
   expect(Math.round(headerBox!.height)).toBe(Math.round(topbarBox!.height))
   expect(Math.round(headerBox!.height)).toBe(52)
 
-  // Real `vela-artifact://` iframe + live Light/Dark theme sync
+  // Real `vela-artifact://` iframe + live Light/Dark theme sync (and no allow-downloads)
   const iframeEl = artifactsPanel.locator('[data-artifact-iframe="true"]')
   await iframeEl.waitFor()
   expect(
     (await iframeEl.getAttribute('src'))?.startsWith('vela-artifact://'),
   ).toBe(true)
+  expect(await iframeEl.getAttribute('sandbox')).not.toContain(
+    'allow-downloads',
+  )
   const frame = page.frameLocator('[data-artifact-iframe="true"]')
   await frame.getByRole('heading', { name: 'Launch Readiness Board' }).waitFor()
 
@@ -300,17 +303,25 @@ test('Slice 2 E2E in real Electron: inline Mermaid, Style A cards, single-header
     await page.evaluate(() => window.__s2Api?.getPopoutSecurityCheck()),
   ).toEqual({ count: 1, hasPreloadExposed: false })
 
-  // 7. Title switcher popover + `[Preview | Code]` toggle
+  // 7. Title switcher popover + `[Preview | Code]` toggle (pop-out survives artifact switch!)
   await artifactsPanel
     .locator('[data-artifact-switcher-trigger="true"]')
     .click()
   await page.locator('[data-artifact-switcher-item]').nth(1).click()
+  await settleFrames(page)
+  expect(await page.evaluate(() => window.__s2Api?.getPopoutCount() ?? 0)).toBe(
+    1,
+  )
   await artifactsPanel.locator('label', { hasText: /^Code$/ }).click()
   expect(await artifactsPanel.locator('table').count()).toBe(1)
   await artifactsPanel.locator('label', { hasText: /^Preview$/ }).click()
 
-  // 8. Local FilesPanel `[Preview | Code]` (Markdown+Mermaid, PDF, PNG, code-only .ts)
+  // 8. Local FilesPanel `[Preview | Code]` (pop-out survives switching drawer to Files!)
   await page.locator('[data-inspector-trigger="files"]').click()
+  await settleFrames(page)
+  expect(await page.evaluate(() => window.__s2Api?.getPopoutCount() ?? 0)).toBe(
+    1,
+  )
   await page.getByRole('button', { name: 'docs', exact: true }).click()
   await page
     .getByRole('button', { name: 'architecture.md', exact: true })
@@ -389,9 +400,26 @@ test('Slice 2 E2E in real Electron: inline Mermaid, Style A cards, single-header
   const projInspectorTab = page.getByRole('tab', { name: /Artifacts/ })
   await projInspectorTab.waitFor()
   expect(await projInspectorTab.getAttribute('aria-selected')).toBe('true')
-  await page
-    .locator('[data-artifacts-panel="true"] [data-artifact-iframe="true"]')
-    .waitFor()
+  const projPanel = page.locator('[data-artifacts-panel="true"]')
+  await projPanel.locator('[data-artifact-iframe="true"]').waitFor()
+  // Pop-out from Projects inspector must survive closing the inspector while the session stays open,
+  // and clean up cleanly once navigating away from the session.
+  await projPanel.locator('[data-artifact-overflow-trigger="true"]').click()
+  await page.getByRole('menuitem', { name: 'Pop out window' }).click()
+  await waitUntil(
+    () => page!.evaluate(() => window.__s2Api?.getPopoutCount() ?? 0),
+    1,
+  )
+  await page.getByRole('button', { name: 'Close inspector' }).click()
+  await settleFrames(page)
+  expect(await page.evaluate(() => window.__s2Api?.getPopoutCount() ?? 0)).toBe(
+    1,
+  )
+  await sidebar.getByRole('button', { name: /Plain Chat/ }).click()
+  await waitUntil(
+    () => page!.evaluate(() => window.__s2Api?.getPopoutCount() ?? 0),
+    0,
+  )
 
   const unexpectedErrors = pageErrors.filter(
     (msg) => !msg.includes('Preview calculation failed on row 3'),

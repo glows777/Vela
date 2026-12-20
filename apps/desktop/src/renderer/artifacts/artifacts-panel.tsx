@@ -764,7 +764,7 @@ export function ArtifactsPanel({
             sandbox={
               active.kind === 'pdf'
                 ? undefined
-                : 'allow-scripts allow-same-origin allow-forms allow-downloads'
+                : 'allow-scripts allow-same-origin allow-forms'
             }
             onLoad={handleIframeLoad}
             className="block flex-1 size-full border-0 bg-paper"

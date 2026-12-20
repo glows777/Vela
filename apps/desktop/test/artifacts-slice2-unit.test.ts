@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { checkDesktopSecurity } from '../scripts/check.ts'
 import { dispatchArtifactsRequest } from '../src/main/artifacts/dispatch.ts'
 import {
+  artifactPopoutSourceKey,
   createArtifactPopoutManager,
   isArtifactPopoutWindow,
   type PopoutWindowLike,
@@ -13,6 +14,10 @@ import {
   shouldAllowPopoutNavigation,
 } from '../src/main/artifacts/popout-model.ts'
 import { createArtifactRegistry } from '../src/main/artifacts/registry.ts'
+import {
+  filterMainWindows,
+  registerNotificationHudWindow,
+} from '../src/main/notification-hud-model.ts'
 import {
   discoverSessionArtifacts,
   extractMarkdownCodeFences,
@@ -25,6 +30,7 @@ import {
 } from '../src/renderer/artifacts/artifact-types.ts'
 import {
   clearMermaidSvgCache,
+  isSafeSvgHref,
   renderMermaidSvg,
   sanitizeMermaidSvg,
 } from '../src/renderer/artifacts/mermaid-renderer.ts'
@@ -95,6 +101,43 @@ describe('mermaid@13.0.0 strict rendering & Paper & Ink theming', () => {
     )
     expect(stripped).not.toMatch(/<script|foreignObject|onclick|javascript:/i)
     expect(() => sanitizeMermaidSvg('<div>not svg</div>')).toThrow()
+
+    // Strict SVG URI allowlist & SMIL tag stripping regressions:
+    const tabScheme = sanitizeMermaidSvg(
+      '<svg><a href="java\tscript:alert(1)"><text>x</text></a></svg>',
+    )
+    expect(tabScheme).not.toMatch(/href\s*=/i)
+
+    const entityTabScheme = sanitizeMermaidSvg(
+      '<svg><a href="java&#x09;script:alert(1)"><text>x</text></a></svg>',
+    )
+    expect(entityTabScheme).not.toMatch(/href\s*=/i)
+
+    const fileScheme = sanitizeMermaidSvg(
+      '<svg><a href="file:///etc/passwd"><text>x</text></a></svg>',
+    )
+    expect(fileScheme).not.toMatch(/href\s*=/i)
+
+    const smilMutation = sanitizeMermaidSvg(
+      '<svg><a><set attributeName="href" to="javascript:alert(1)"/><animate attributeName="xlink:href" values="javascript:alert(1)"></animate></a></svg>',
+    )
+    expect(smilMutation).not.toMatch(/<(?:set|animate)\b/i)
+    expect(smilMutation).not.toMatch(/javascript:/i)
+
+    const externalUseAndCustomPrefix = sanitizeMermaidSvg(
+      '<svg xmlns:x="http://www.w3.org/1999/xlink"><use href="https://evil.test/x.svg#a"/><use href="#local-marker"/><a x:href="javascript:alert(1)" href="https://example.com">ok</a></svg>',
+    )
+    expect(externalUseAndCustomPrefix).not.toContain('evil.test')
+    expect(externalUseAndCustomPrefix).not.toContain('x:href')
+    expect(externalUseAndCustomPrefix).toContain('href="#local-marker"')
+    expect(externalUseAndCustomPrefix).toContain('href="https://example.com"')
+
+    expect(isSafeSvgHref('#arrow', 'use')).toBe(true)
+    expect(isSafeSvgHref('https://example.com/x.svg#a', 'use')).toBe(false)
+    expect(isSafeSvgHref('https://example.com/docs', 'a')).toBe(true)
+    expect(isSafeSvgHref('file:///etc/passwd', 'a')).toBe(false)
+    expect(isSafeSvgHref('java\tscript:alert(1)', 'a')).toBe(false)
+    expect(isSafeSvgHref('java&#x09;script:alert(1)', 'a')).toBe(false)
   })
 })
 
@@ -429,21 +472,46 @@ describe('Pop-out BrowserWindow security policy, lifecycle, and leak-free cleanu
     }
   })
 
-  test('pop-out manager reuses windows per token and auto-disposes on revoke, scope revoke, LRU eviction, and quit', async () => {
-    const created: Array<ReturnType<typeof makeFakeWindow>> = []
-    const manager = createArtifactPopoutManager(({ title }) => {
-      const win = makeFakeWindow()
-      win.lastTitle = title
-      created.push(win)
-      return win
-    })
+  test('filterMainWindows excludes Artifact pop-out windows alongside HUD overlays and destroyed windows', () => {
+    const mainWin = { id: 'main', isDestroyed: () => false }
+    const hudWin = { id: 'hud', isDestroyed: () => false }
+    const popoutWin = { id: 'popout', isDestroyed: () => false }
+    const deadWin = { id: 'dead', isDestroyed: () => true }
 
+    registerNotificationHudWindow(hudWin)
+    registerArtifactPopoutWindow(popoutWin)
+
+    expect(filterMainWindows([mainWin, hudWin, popoutWin, deadWin])).toEqual([
+      mainWin,
+    ])
+  })
+
+  test('pop-out manager clones owned tokens so pop-outs survive panel revocation and clean up on close, scope revoke, LRU, and dispose', async () => {
+    const created: Array<{
+      win: ReturnType<typeof makeFakeWindow>
+      ownedToken: string
+    }> = []
+    let manager!: ReturnType<typeof createArtifactPopoutManager>
     const registry = createArtifactRegistry({
-      maxEntries: 2,
+      maxEntries: 5,
       onRevoke: (token) => {
-        manager.closeByToken(token)
+        manager?.closeByToken(token)
       },
     })
+    manager = createArtifactPopoutManager(
+      ({ handle, title }) => {
+        const win = makeFakeWindow()
+        win.lastTitle = title
+        created.push({ win, ownedToken: handle.token })
+        return win
+      },
+      {
+        cloneToken: (token) => registry.clone(token),
+        onReleaseToken: (token) => {
+          registry.revoke(token)
+        },
+      },
+    )
 
     const h1 = registry.register({
       scope: 'herdr:t1',
@@ -477,6 +545,7 @@ describe('Pop-out BrowserWindow security policy, lifecycle, and leak-free cleanu
       openInBrowser: async () => true,
     }
 
+    // Open popout for h1: mints dedicated cloned token owned by the pop-out window
     expect(
       await dispatchArtifactsRequest(
         { method: 'openPopout', token: h1.token, title: 'Custom Title' },
@@ -484,55 +553,131 @@ describe('Pop-out BrowserWindow security policy, lifecycle, and leak-free cleanu
       ),
     ).toBe(true)
     expect(manager.count()).toBe(1)
-    expect(isArtifactPopoutWindow(created[0])).toBe(true)
+    expect(created).toHaveLength(1)
+    const ownedToken1 = created[0]!.ownedToken
+    expect(ownedToken1).not.toBe(h1.token)
+    expect(isArtifactPopoutWindow(created[0]!.win)).toBe(true)
+    expect(artifactPopoutSourceKey(h1)).toContain('herdr:t1')
 
-    // Re-opening same token focuses existing window rather than leaking a duplicate
+    // Revoking panel's transient h1 token (e.g. closing drawer / switching artifact) keeps pop-out alive!
+    await dispatchArtifactsRequest({ method: 'revoke', token: h1.token }, deps)
+    expect(created[0]!.win.destroyed).toBe(false)
+    expect(manager.count()).toBe(1)
+    expect(manager.has(ownedToken1)).toBe(true)
+    expect(registry.peek(ownedToken1)).toBeDefined()
+
+    // Re-registering the same artifact in panel and clicking Pop-out focuses existing window without leaking a duplicate
+    const h1Reopened = registry.register({
+      scope: 'herdr:t1',
+      title: 'First',
+      source: {
+        kind: 'inline',
+        messageId: 'm1',
+        blockIndex: 0,
+        language: 'html',
+      },
+      content: '<html><body>1</body></html>',
+    })
     expect(
       await dispatchArtifactsRequest(
-        { method: 'openPopout', token: h1.token },
+        { method: 'openPopout', token: h1Reopened.token },
         deps,
       ),
     ).toBe(true)
     expect(created).toHaveLength(1)
-    expect(created[0]!.focusedCount).toBe(1)
+    expect(created[0]!.win.focusedCount).toBe(1)
+    await dispatchArtifactsRequest(
+      { method: 'revoke', token: h1Reopened.token },
+      deps,
+    )
 
-    // Open second popout, then trigger LRU eviction by registering a 3rd artifact
+    // Closing the pop-out window releases its owned token cleanly (0 leaks)
+    created[0]!.win.close()
+    expect(manager.count()).toBe(0)
+    expect(registry.peek(ownedToken1)).toBeUndefined()
+
+    // Open h2 pop-out, revoke transient h2 token (pop-out survives), then revoke scope 'herdr:t2' -> destroyed + token revoked
     expect(
       await dispatchArtifactsRequest(
         { method: 'openPopout', token: h2.token },
         deps,
       ),
     ).toBe(true)
-    expect(manager.count()).toBe(2)
-
-    const h3 = registry.register({
-      scope: 'herdr:t2',
-      title: 'Third',
-      source: {
-        kind: 'inline',
-        messageId: 'm3',
-        blockIndex: 0,
-        language: 'html',
-      },
-      content: '<html><body>3</body></html>',
-    })
-    // h1 was evicted by LRU => its popout auto-destroyed!
-    expect(created[0]!.destroyed).toBe(true)
-    expect(manager.has(h1.token)).toBe(false)
+    const ownedToken2 = created[1]!.ownedToken
+    await dispatchArtifactsRequest({ method: 'revoke', token: h2.token }, deps)
     expect(manager.count()).toBe(1)
+    expect(created[1]!.win.destroyed).toBe(false)
 
-    // Open h3 then revoke scope 'herdr:t2' => both h2 & h3 popouts close (0 leaks)
-    await dispatchArtifactsRequest(
-      { method: 'openPopout', token: h3.token },
-      deps,
-    )
-    expect(manager.count()).toBe(2)
     await dispatchArtifactsRequest(
       { method: 'revokeScope', scope: 'herdr:t2' },
       deps,
     )
     expect(manager.count()).toBe(0)
-    expect(created.every((w) => w.destroyed)).toBe(true)
+    expect(created[1]!.win.destroyed).toBe(true)
+    expect(registry.peek(ownedToken2)).toBeUndefined()
+
+    // LRU eviction of an owned pop-out token still closes the pop-out window cleanly
+    const smallRegistry = createArtifactRegistry({
+      maxEntries: 2,
+      onRevoke: (token) => {
+        smallMgr.closeByToken(token)
+      },
+    })
+    const smallWins: Array<ReturnType<typeof makeFakeWindow>> = []
+    const smallMgr = createArtifactPopoutManager(
+      () => {
+        const w = makeFakeWindow()
+        smallWins.push(w)
+        return w
+      },
+      {
+        cloneToken: (t) => smallRegistry.clone(t),
+        onReleaseToken: (t) => {
+          smallRegistry.revoke(t)
+        },
+      },
+    )
+    const s1 = smallRegistry.register({
+      scope: 's:lru',
+      title: 'A',
+      source: {
+        kind: 'inline',
+        messageId: 'lru1',
+        blockIndex: 0,
+        language: 'html',
+      },
+      content: '<html><body>A</body></html>',
+    })
+    smallMgr.open(s1)
+    smallRegistry.revoke(s1.token)
+    expect(smallMgr.count()).toBe(1)
+    // Registering 2 new tokens evicts the owned pop-out token from the 2-slot registry
+    smallRegistry.register({
+      scope: 's:lru',
+      title: 'B',
+      source: {
+        kind: 'inline',
+        messageId: 'lru2',
+        blockIndex: 0,
+        language: 'html',
+      },
+      content: '<html><body>B</body></html>',
+    })
+    smallRegistry.register({
+      scope: 's:lru',
+      title: 'C',
+      source: {
+        kind: 'inline',
+        messageId: 'lru3',
+        blockIndex: 0,
+        language: 'html',
+      },
+      content: '<html><body>C</body></html>',
+    })
+    expect(smallWins[0]!.destroyed).toBe(true)
+    expect(smallMgr.count()).toBe(0)
+    smallMgr.dispose()
+    smallRegistry.dispose()
 
     // Unknown token fails loudly
     await expect(
@@ -592,6 +737,9 @@ describe('Pop-out BrowserWindow security policy, lifecycle, and leak-free cleanu
       'src/main/artifacts/popout.ts': `
         new BrowserWindow({ webPreferences: { nodeIntegration: false, contextIsolation: true, preload: 'bad.cjs' } })
       `,
+      'src/renderer/artifacts/bad.tsx': `
+        export const Bad = () => <iframe sandbox="allow-scripts allow-same-origin allow-downloads" />
+      `,
       'index.html':
         "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self'; script-src 'self'; img-src 'self' https:; frame-src vela-artifact:\" />",
       'specimen.html':
@@ -612,5 +760,6 @@ describe('Pop-out BrowserWindow security policy, lifecycle, and leak-free cleanu
       'popout.ts: artifact pop-out windows must not attach a preload script',
     )
     expect(errors).toContain('index.html: CSP img-src must restrict')
+    expect(errors).toContain('must not grant allow-downloads')
   })
 })

@@ -30,6 +30,13 @@ export type UseSessionArtifactsOptions = {
     text: string,
     mode?: 'send' | 'draft',
   ) => Promise<void> | void
+  /**
+   * When true (default), unmounting or switching `scope` revokes all artifact
+   * tokens and pop-outs owned by this session scope. Secondary consumers such as
+   * `SessionInspector` pass `false` so closing the inspector never revokes a
+   * scope still owned by the open `SessionView`.
+   */
+  ownsScopeLifecycle?: boolean
 }
 
 export type SessionArtifactsState = {
@@ -49,6 +56,7 @@ export function useSessionArtifacts({
   onOpenPanel,
   onClosePanel,
   onSendFeedback,
+  ownsScopeLifecycle = true,
 }: UseSessionArtifactsOptions): SessionArtifactsState {
   const artifacts = useMemo(
     () =>
@@ -72,13 +80,14 @@ export function useSessionArtifacts({
   }, [artifacts, storedActiveId])
 
   useEffect(() => {
+    if (!ownsScopeLifecycle) return
     return () => {
       const revokeScope = vela?.artifacts?.revokeScope
       if (typeof revokeScope === 'function') {
         void revokeScope(scope).catch(() => {})
       }
     }
-  }, [scope])
+  }, [scope, ownsScopeLifecycle])
 
   const selectArtifact = useCallback(
     (artifactId: string) => {

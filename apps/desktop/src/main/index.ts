@@ -25,7 +25,6 @@ import {
   type ArtifactPopoutController,
   createArtifactPopoutController,
 } from './artifacts/popout.ts'
-import { isArtifactPopoutWindow } from './artifacts/popout-model.ts'
 import {
   type ArtifactProtocolController,
   installArtifactProtocol,
@@ -104,10 +103,7 @@ let artifactsIpcController: ArtifactsIpcController | undefined
 let notificationHud: NotificationHudController | undefined
 let activeZoomLevel = 0
 
-const getMainWindows = () =>
-  filterMainWindows(BrowserWindow.getAllWindows()).filter(
-    (win) => !isArtifactPopoutWindow(win),
-  )
+const getMainWindows = () => filterMainWindows(BrowserWindow.getAllWindows())
 
 const applyWindowZoom = (direction: ZoomDirection) => {
   activeZoomLevel = stepZoomLevel(activeZoomLevel, direction)

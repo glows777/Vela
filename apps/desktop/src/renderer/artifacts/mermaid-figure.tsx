@@ -8,7 +8,11 @@ import { ArrowUpRight } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { tokenizeCode } from '../components/code-highlight.ts'
 import { cn } from '../ui/cn.ts'
-import { renderMermaidSvg } from './mermaid-renderer.ts'
+import {
+  isSafeSvgHref,
+  renderMermaidSvg,
+  UNSAFE_SVG_TAGS,
+} from './mermaid-renderer.ts'
 import { useLiveVelaThemeSnapshot } from './theme-sync.ts'
 
 const TOKEN_CLASS = {
@@ -20,15 +24,6 @@ const TOKEN_CLASS = {
   cm: 'text-syn-cm italic',
   op: 'text-syn-op',
 } as const
-
-const UNSAFE_SVG_TAGS = new Set([
-  'script',
-  'foreignobject',
-  'iframe',
-  'object',
-  'embed',
-])
-const UNSAFE_SVG_URI_RE = /^\s*(?:javascript:|vbscript:|data:\s*text\/html)/i
 
 function stripUnsafeSvgNodes(root: Element): void {
   const nodes = [root, ...Array.from(root.querySelectorAll('*'))]
@@ -42,8 +37,10 @@ function stripUnsafeSvgNodes(root: Element): void {
       if (name.startsWith('on')) {
         el.removeAttribute(attr.name)
       } else if (
-        (name === 'href' || name === 'xlink:href') &&
-        UNSAFE_SVG_URI_RE.test(attr.value)
+        (attr.localName.toLowerCase() === 'href' ||
+          name === 'href' ||
+          name.endsWith(':href')) &&
+        !isSafeSvgHref(attr.value, el.localName)
       ) {
         el.removeAttribute(attr.name)
       }

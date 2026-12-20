@@ -42,9 +42,80 @@ async function getMermaidInstance(): Promise<Mermaid> {
   return mermaidInstancePromise
 }
 
+export const UNSAFE_SVG_TAGS: ReadonlySet<string> = new Set([
+  'script',
+  'foreignobject',
+  'iframe',
+  'object',
+  'embed',
+  'animate',
+  'set',
+  'animatemotion',
+  'animatetransform',
+])
+
+const UNSAFE_SVG_TAG_ALT =
+  'script|foreignObject|iframe|object|embed|animate|set|animateMotion|animateTransform'
+const UNSAFE_SVG_PAIRED_RE = new RegExp(
+  `<(${UNSAFE_SVG_TAG_ALT})\\b[\\s\\S]*?<\\/\\1>`,
+  'gi',
+)
+const UNSAFE_SVG_SELF_RE = new RegExp(
+  `<(${UNSAFE_SVG_TAG_ALT})\\b[^>]*\\/?>`,
+  'gi',
+)
+const NAMED_XML_ENTITIES: Readonly<Record<string, string>> = {
+  tab: '\t',
+  newline: '\n',
+  colon: ':',
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+}
+
+function decodeXmlEntities(input: string): string {
+  return input
+    .replace(/&#x([0-9a-f]+);?/gi, (_, hex: string) => {
+      const code = Number.parseInt(hex, 16)
+      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : ''
+    })
+    .replace(/&#([0-9]+);?/g, (_, dec: string) => {
+      const code = Number.parseInt(dec, 10)
+      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : ''
+    })
+    .replace(/&([a-z]+);/gi, (full, name: string) => {
+      return NAMED_XML_ENTITIES[name.toLowerCase()] ?? full
+    })
+}
+
+/**
+ * Strict SVG `href` / `xlink:href` allowlist shared by string and DOM sanitizers:
+ * - Decodes XML character references and strips ASCII controls/whitespace
+ *   (which Chromium ignores when parsing URL schemes like `java\tscript:`).
+ * - Allows ONLY `#...` local fragments (and ONLY `#...` on `<use>`), or
+ *   explicit `http://` / `https://` URLs on links.
+ */
+export function isSafeSvgHref(rawValue: string, tagName: string): boolean {
+  const normalized = decodeXmlEntities(rawValue)
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: strip ASCII control/whitespace that browsers ignore in URL schemes
+    .replace(/[\x00-\x20\x7f]+/g, '')
+    .trim()
+  if (!normalized) return false
+  if (normalized.startsWith('#')) return true
+  if (tagName.toLowerCase() === 'use') return false
+  return /^https?:\/\//i.test(normalized)
+}
+
 /**
  * Defense-in-depth sanitizer applied after `mermaid@13`'s strict renderer:
- * rejects non-SVG output and strips any script/foreignObject/embed/event-handler/unsafe URL.
+ * rejects non-SVG output, strips script/foreignObject/embed/SMIL tags and event
+ * handlers, and enforces the strict `isSafeSvgHref` allowlist on every `href`.
  */
 export function sanitizeMermaidSvg(svg: string): string {
   const trimmed = svg.trim()
@@ -52,15 +123,26 @@ export function sanitizeMermaidSvg(svg: string): string {
     throw new Error('Diagram renderer did not produce valid SVG output')
   }
   return trimmed
-    .replace(
-      /<(script|foreignObject|iframe|object|embed)\b[\s\S]*?<\/\1>/gi,
-      '',
-    )
-    .replace(/<(script|foreignObject|iframe|object|embed)\b[^>]*\/?>/gi, '')
+    .replace(UNSAFE_SVG_PAIRED_RE, '')
+    .replace(UNSAFE_SVG_SELF_RE, '')
     .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
     .replace(
-      /(?:href|xlink:href)\s*=\s*["']\s*(?:javascript:|vbscript:|data:\s*text\/html)[^"']*["']/gi,
-      '',
+      /<([a-zA-Z][\w:-]*)(\b[^>]*?)(\/?)>/g,
+      (_match, tagName: string, attrs: string, selfClose: string) => {
+        const cleanedAttrs = attrs.replace(
+          /\s+(?:[a-z][\w-]*:)?href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
+          (
+            attrMatch: string,
+            dbl?: string,
+            sgl?: string,
+            bare?: string,
+          ): string => {
+            const val = dbl ?? sgl ?? bare ?? ''
+            return isSafeSvgHref(val, tagName) ? attrMatch : ''
+          },
+        )
+        return `<${tagName}${cleanedAttrs}${selfClose}>`
+      },
     )
 }
 

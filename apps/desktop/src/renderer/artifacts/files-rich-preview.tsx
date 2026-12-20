@@ -231,7 +231,7 @@ export function FilesRichPreview({
         sandbox={
           kind === 'pdf'
             ? undefined
-            : 'allow-scripts allow-same-origin allow-forms allow-downloads'
+            : 'allow-scripts allow-same-origin allow-forms'
         }
         onLoad={syncIframeTheme}
         className="block flex-1 size-full border-0 bg-paper"

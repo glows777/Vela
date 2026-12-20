@@ -355,6 +355,17 @@ export async function checkDesktopSecurity(
     visit(sf)
   }
 
+  for await (const path of new Glob(
+    'src/renderer/artifacts/**/*.{ts,tsx}',
+  ).scan(desktopRoot)) {
+    const source = await Bun.file(resolve(desktopRoot, path)).text()
+    if (/\ballow-downloads\b/.test(source)) {
+      errors.push(
+        `${path}: artifact preview iframes must not grant allow-downloads (prevents drive-by downloads)`,
+      )
+    }
+  }
+
   for await (const path of new Glob('src/preload/**/*.{ts,tsx}').scan(
     desktopRoot,
   )) {

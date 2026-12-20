@@ -9,8 +9,8 @@ import path from 'node:path'
 import {
   ARTIFACT_SCHEME,
   type ArtifactSessionHandle,
+  isValidArtifactToken,
 } from '../../shared/artifacts.ts'
-import { isValidArtifactToken } from './registry.ts'
 
 const popoutWindows = new WeakSet<object>()
 
@@ -77,6 +77,40 @@ export type PopoutWindowFactory = (options: {
   title: string
 }) => PopoutWindowLike
 
+export type ArtifactPopoutManagerOptions = {
+  /**
+   * Clones the source artifact into a dedicated pop-out token so the pop-out
+   * window survives transient `<ArtifactsPanel />` iframe token revocations
+   * (closing the drawer, switching artifacts, or switching tabs).
+   */
+  cloneToken?: (sourceToken: string) => ArtifactSessionHandle
+  /** Releases the owned pop-out token when the pop-out window closes or disposes. */
+  onReleaseToken?: (ownedToken: string) => void
+}
+
+/**
+ * Computes a stable identity key for an artifact within its scope so re-opening
+ * Pop-out focuses the existing window even after the panel mints a fresh token.
+ */
+export function artifactPopoutSourceKey(handle: ArtifactSessionHandle): string {
+  const src = handle.source
+  switch (src.kind) {
+    case 'inline':
+      return `${handle.scope}\0inline\0${src.messageId}\0${src.blockIndex}\0${src.language}`
+    case 'workspace': {
+      const targetKey =
+        src.target.kind === 'herdr'
+          ? `herdr:${src.target.address}`
+          : `session:${src.target.sessionId}`
+      return `${handle.scope}\0ws\0${targetKey}\0${src.path}`
+    }
+    case 'open-artifacts':
+      return `${handle.scope}\0oa\0${src.artifactId}\0${src.url}`
+    case 'mcp-app':
+      return `${handle.scope}\0mcp\0${src.server}\0${src.resourceUri}`
+  }
+}
+
 export type ArtifactPopoutManager = {
   open(handle: ArtifactSessionHandle, titleOverride?: string): boolean
   closeByToken(token: string): boolean
@@ -86,32 +120,40 @@ export type ArtifactPopoutManager = {
   dispose(): void
 }
 
+type PopoutEntry = {
+  scope: string
+  ownedToken: string
+  window: PopoutWindowLike
+}
+
 /**
- * Manages secondary Artifact pop-out windows keyed by `token`.
- * Reuses an open window for the same token and automatically closes windows
- * when their token or scope is revoked or when the app shuts down (0 leaks).
+ * Manages secondary Artifact pop-out windows keyed by source artifact identity.
+ * Each pop-out owns a cloned token (when `cloneToken` is provided) so closing the
+ * side panel or switching artifacts never kills the pop-out window, while closing
+ * the pop-out window, revoking the session scope, LRU-evicting the owned token,
+ * or quitting the app cleans up both the window and its token with zero leaks.
  */
 export function createArtifactPopoutManager(
   createPopoutWindow: PopoutWindowFactory,
+  options: ArtifactPopoutManagerOptions = {},
 ): ArtifactPopoutManager {
-  const entries = new Map<string, { scope: string; window: PopoutWindowLike }>()
+  const entries = new Map<string, PopoutEntry>()
   let disposed = false
 
-  const closeEntry = (
-    token: string,
-    entry: { scope: string; window: PopoutWindowLike },
-  ) => {
-    entries.delete(token)
+  const closeEntry = (key: string, entry: PopoutEntry) => {
+    entries.delete(key)
     if (!entry.window.isDestroyed()) {
       entry.window.destroy()
     }
+    options.onReleaseToken?.(entry.ownedToken)
   }
 
   return {
     open(handle, titleOverride) {
       if (disposed) return false
+      const key = artifactPopoutSourceKey(handle)
       const resolvedTitle = titleOverride?.trim() || handle.title || 'Artifact'
-      const existing = entries.get(handle.token)
+      const existing = entries.get(key)
       if (existing) {
         if (!existing.window.isDestroyed()) {
           if (existing.window.isMinimized()) existing.window.restore()
@@ -120,33 +162,54 @@ export function createArtifactPopoutManager(
           existing.window.focus()
           return true
         }
-        entries.delete(handle.token)
+        entries.delete(key)
+        options.onReleaseToken?.(existing.ownedToken)
       }
 
-      const win = createPopoutWindow({ handle, title: resolvedTitle })
+      const ownedHandle = options.cloneToken
+        ? options.cloneToken(handle.token)
+        : handle
+      let win: PopoutWindowLike
+      try {
+        win = createPopoutWindow({ handle: ownedHandle, title: resolvedTitle })
+      } catch (error) {
+        if (options.cloneToken) {
+          options.onReleaseToken?.(ownedHandle.token)
+        }
+        throw error
+      }
       registerArtifactPopoutWindow(win)
-      entries.set(handle.token, { scope: handle.scope, window: win })
+      entries.set(key, {
+        scope: ownedHandle.scope,
+        ownedToken: ownedHandle.token,
+        window: win,
+      })
       win.on('closed', () => {
-        const current = entries.get(handle.token)
+        const current = entries.get(key)
         if (current?.window === win) {
-          entries.delete(handle.token)
+          entries.delete(key)
+          options.onReleaseToken?.(current.ownedToken)
         }
       })
       return true
     },
 
     closeByToken(token) {
-      const existing = entries.get(token)
-      if (!existing) return false
-      closeEntry(token, existing)
-      return true
+      let closed = false
+      for (const [key, entry] of [...entries.entries()]) {
+        if (entry.ownedToken === token) {
+          closeEntry(key, entry)
+          closed = true
+        }
+      }
+      return closed
     },
 
     closeByScope(scope) {
       let closed = 0
-      for (const [token, entry] of [...entries.entries()]) {
+      for (const [key, entry] of [...entries.entries()]) {
         if (entry.scope === scope) {
-          closeEntry(token, entry)
+          closeEntry(key, entry)
           closed++
         }
       }
@@ -154,18 +217,23 @@ export function createArtifactPopoutManager(
     },
 
     has(token) {
-      const existing = entries.get(token)
-      if (!existing) return false
-      if (existing.window.isDestroyed()) {
-        entries.delete(token)
-        return false
+      for (const [key, entry] of [...entries.entries()]) {
+        if (entry.window.isDestroyed()) {
+          entries.delete(key)
+          options.onReleaseToken?.(entry.ownedToken)
+          continue
+        }
+        if (entry.ownedToken === token) return true
       }
-      return true
+      return false
     },
 
     count() {
-      for (const [token, entry] of [...entries.entries()]) {
-        if (entry.window.isDestroyed()) entries.delete(token)
+      for (const [key, entry] of [...entries.entries()]) {
+        if (entry.window.isDestroyed()) {
+          entries.delete(key)
+          options.onReleaseToken?.(entry.ownedToken)
+        }
       }
       return entries.size
     },
@@ -173,8 +241,8 @@ export function createArtifactPopoutManager(
     dispose() {
       if (disposed) return
       disposed = true
-      for (const [token, entry] of [...entries.entries()]) {
-        closeEntry(token, entry)
+      for (const [key, entry] of [...entries.entries()]) {
+        closeEntry(key, entry)
       }
     },
   }
