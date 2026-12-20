@@ -302,6 +302,8 @@ test('read supports --recent, --before pagination, metadata/title, missing and i
   ])
   expect(plainRes.code, plainRes.stderr).toBe(0)
   expect(plainRes.stdout).toContain('Session: paged-sess (Explicit Name)')
+  expect(plainRes.stdout).toContain(`Model: ${recentJson.session.model}`)
+  expect(plainRes.stdout).toContain('Thinking: high')
   expect(plainRes.stdout).toContain('[user] third user turn')
   expect(plainRes.stdout).toContain('[assistant] answer three')
   expect(plainRes.stdout).toContain('Older messages available: --before ')
@@ -367,6 +369,29 @@ test('read supports --recent, --before pagination, metadata/title, missing and i
   expect(larkRead.code).toBe(1)
   expect(larkRead.stdout).toBe('')
   expect(larkRead.stderr).toContain('unavailable in the CLI')
+})
+
+test('read omits Model line and reports Thinking separately when session has no model', async () => {
+  const root = tempDir()
+  dirs.push(root)
+
+  const rt = createRuntime({ ephemeral: true })
+  runtimes.push(rt)
+  await rt.ready()
+
+  await rt.sessions.create({
+    id: 'no-model-sess',
+    driver: 'vela',
+    projectId: null,
+    location: { environment: 'local', cwd: root.path },
+  })
+
+  const plainRes = await execSessions(rt, ['read', 'no-model-sess'])
+  expect(plainRes.code, plainRes.stderr).toBe(0)
+  expect(plainRes.stdout).toContain('Session: no-model-sess')
+  expect(plainRes.stdout).not.toContain('Model:')
+  expect(plainRes.stdout).toContain('Thinking: medium')
+  expect(plainRes.stdout).toContain('(no messages)')
 })
 
 test('read propagates inspect and activity failures loudly instead of swallowing them', async () => {
