@@ -25,6 +25,7 @@ import {
   HerdrDrawerTerminalTabs,
 } from './herdr-drawer-terminal-tabs.tsx'
 import { HerdrFinishedBar } from './herdr-finished-bar.tsx'
+import { HerdrEditResendBanner } from './herdr-message-actions.tsx'
 import {
   HerdrModelControl,
   type HerdrModelControlHandle,
@@ -94,6 +95,8 @@ export function HerdrChatComposerDock({
   onSend,
   onStop,
   onOpenTerminal,
+  editingResend = false,
+  onCancelEdit,
   onNewAgent,
   onRemoved,
 }: {
@@ -123,6 +126,8 @@ export function HerdrChatComposerDock({
   ) => Promise<boolean>
   onStop: () => void
   onOpenTerminal: () => void
+  editingResend?: boolean
+  onCancelEdit?: () => void
   onNewAgent?: (prefill?: NewAgentPrefill) => void
   onRemoved?: () => void
 }): ReactNode {
@@ -190,6 +195,11 @@ export function HerdrChatComposerDock({
           running={isWorking}
           allowAttachments
           slashCommands={slashCommands}
+          headerSlot={
+            editingResend && onCancelEdit ? (
+              <HerdrEditResendBanner onCancel={onCancelEdit} />
+            ) : undefined
+          }
           toolbarEnd={
             <HerdrContextRing usage={boundTranscript?.contextUsage} />
           }

@@ -1,0 +1,296 @@
+/**
+ * Honest 5-engine capability matrix and action wiring for Herdr Chat messages
+ * (`claude`, `codex`, `pi`, `agy`, `vela`): Copy MD/Plain, Reply quote chip,
+ * Retry (resend), Edit & resend banner, and native Terminal Rewind escape hatch.
+ */
+
+import { Pencil, X } from 'lucide-react'
+import { type MutableRefObject, useCallback, useMemo, useState } from 'react'
+import { type HerdrTerminal, normalizeHerdrEngine } from '../../shared/herdr.ts'
+import {
+  composerDraft,
+  type ReplyQuote,
+} from '../components/composer-drafts.ts'
+import type { MessageActionHandlers } from '../components/message-actions.tsx'
+import { errorMessage } from '../errors.ts'
+import type { DisplayMessage } from '../session/native-replies.ts'
+import { vela } from '../vela.ts'
+import { parseHerdrMessageAttachments } from './herdr-attachment-chips.tsx'
+import { extractHcReports } from './herdr-hc-reports.ts'
+
+export type HerdrRewindSpec =
+  | { kind: 'send'; command: string; hint: string }
+  | { kind: 'keys'; keys: string[]; hint: string }
+
+/**
+ * Returns the native interactive CLI rewind trigger for each Herdr engine,
+ * or `null` when an engine has no native CLI rewind command (e.g. `agy`).
+ */
+export function herdrRewindSpecForEngine(
+  engine: string | null | undefined,
+): HerdrRewindSpec | null {
+  const normalized =
+    normalizeHerdrEngine(engine) ?? engine?.trim().toLowerCase()
+  switch (normalized) {
+    case 'claude':
+      return { kind: 'send', command: '/rewind', hint: '/rewind' }
+    case 'codex':
+      return { kind: 'keys', keys: ['esc', 'esc'], hint: 'Esc Esc' }
+    case 'pi':
+    case 'vela':
+      return { kind: 'send', command: '/tree', hint: '/tree' }
+    default:
+      return null
+  }
+}
+
+async function triggerHerdrTerminalRewind(
+  address: string,
+  spec: HerdrRewindSpec,
+): Promise<void> {
+  if (spec.kind === 'send') {
+    await vela.herdr.send(address, spec.command)
+    return
+  }
+  await vela.herdr.keys(address, spec.keys)
+}
+
+/** Maps each Herdr transcript message to its clean user prompt for Retry. */
+export function collectHerdrRetryPrompts(
+  messages: readonly DisplayMessage[],
+): Map<string, string> {
+  const map = new Map<string, string>()
+  let lastUserPrompt: string | undefined
+  for (const message of messages) {
+    if (message.role === 'user') {
+      if (extractHcReports(message.text).length > 0) continue
+      const cleaned = parseHerdrMessageAttachments(message.text).text.trim()
+      if (cleaned) {
+        lastUserPrompt = cleaned
+        map.set(message.id, cleaned)
+      }
+    } else if (message.role === 'assistant' && lastUserPrompt) {
+      map.set(message.id, lastUserPrompt)
+    }
+  }
+  return map
+}
+
+export type HerdrMessageActionCallbacks = {
+  onReply?: (quote: ReplyQuote) => void
+  onRetry?: (prompt: string) => void
+  onEdit?: (text: string) => void
+  onRewind?: (spec: HerdrRewindSpec) => void
+}
+
+/** Builds honest per-message actions gated by engine, terminal state, and role. */
+export function buildHerdrMessageActions({
+  message,
+  cleanText,
+  timestamp,
+  retryPrompt,
+  assistantLabel,
+  engine,
+  terminalState,
+  isWorking,
+  isBlocked = false,
+  callbacks,
+}: {
+  message: Pick<DisplayMessage, 'id' | 'role'>
+  cleanText: string
+  timestamp?: string
+  retryPrompt?: string
+  assistantLabel: string
+  engine: string | null | undefined
+  terminalState: HerdrTerminal['state']
+  isWorking: boolean
+  isBlocked?: boolean
+  callbacks?: HerdrMessageActionCallbacks
+}): MessageActionHandlers | undefined {
+  if (message.role === 'system') return undefined
+  const trimmed = cleanText.trim()
+  const copyMarkdown = trimmed ? cleanText.replace(/\n$/, '') : undefined
+  const isLive = terminalState === 'live'
+  const canAct = isLive && !isWorking && !isBlocked
+  const rewindSpec = canAct ? herdrRewindSpecForEngine(engine) : null
+
+  const onReply =
+    isLive && copyMarkdown && callbacks?.onReply
+      ? () =>
+          callbacks.onReply?.({
+            messageId: message.id,
+            authorLabel: message.role === 'user' ? 'You' : assistantLabel,
+            timestamp,
+            text: copyMarkdown,
+          })
+      : undefined
+  const onRetry =
+    canAct && retryPrompt && callbacks?.onRetry
+      ? () => callbacks.onRetry?.(retryPrompt)
+      : undefined
+  const onEdit =
+    canAct && message.role === 'user' && copyMarkdown && callbacks?.onEdit
+      ? () => callbacks.onEdit?.(copyMarkdown)
+      : undefined
+  const onRewind =
+    rewindSpec && callbacks?.onRewind
+      ? () => callbacks.onRewind?.(rewindSpec)
+      : undefined
+
+  if (!copyMarkdown && !onReply && !onRetry && !onEdit && !onRewind) {
+    return undefined
+  }
+  return {
+    copyMarkdown,
+    onReply,
+    onRetry,
+    retryHint: onRetry ? 'Resend' : undefined,
+    onEdit,
+    editLabel: onEdit ? 'Edit & resend' : undefined,
+    editHint: onEdit ? 'To composer' : undefined,
+    onRewind,
+    rewindLabel: onRewind ? 'Rewind in Terminal' : undefined,
+    rewindHint: rewindSpec?.hint,
+  }
+}
+
+type EditResendState = {
+  priorText: string
+  priorQuote: ReplyQuote | null
+}
+
+/** Manages Herdr Reply quote, Retry resend, Edit & resend banner, and Terminal Rewind actions. */
+export function useHerdrMessageActions({
+  terminalAddress,
+  activeAddressRef,
+  onFocusComposer,
+  onOpenTerminal,
+  onSendPrompt,
+  setNotice,
+}: {
+  terminalAddress: string
+  activeAddressRef: MutableRefObject<string>
+  onFocusComposer: () => void
+  onOpenTerminal: () => void
+  onSendPrompt: (
+    text: string,
+    attachments: undefined,
+    isCurrent: () => boolean,
+  ) => Promise<boolean>
+  setNotice: (notice: string | null) => void
+}) {
+  const [trackedAddress, setTrackedAddress] = useState(terminalAddress)
+  const [editingResend, setEditingResend] = useState<EditResendState | null>(
+    null,
+  )
+
+  if (trackedAddress !== terminalAddress) {
+    setTrackedAddress(terminalAddress)
+    setEditingResend(null)
+  }
+
+  const draftKey = `herdr:${terminalAddress}`
+
+  const onReply = useCallback(
+    (quote: ReplyQuote) => {
+      composerDraft(draftKey).setReplyQuote(quote)
+      onFocusComposer()
+    },
+    [draftKey, onFocusComposer],
+  )
+
+  const onRetry = useCallback(
+    (prompt: string) => {
+      const targetAddress = terminalAddress
+      void onSendPrompt(
+        prompt,
+        undefined,
+        () => activeAddressRef.current === targetAddress,
+      )
+    },
+    [activeAddressRef, onSendPrompt, terminalAddress],
+  )
+
+  const onEdit = useCallback(
+    (text: string) => {
+      const draft = composerDraft(draftKey)
+      setEditingResend(
+        (prev) =>
+          prev ?? {
+            priorText: draft.text,
+            priorQuote: draft.replyQuote,
+          },
+      )
+      draft.setReplyQuote(null)
+      draft.write(text)
+      onFocusComposer()
+    },
+    [draftKey, onFocusComposer],
+  )
+
+  const cancelEdit = useCallback(() => {
+    setEditingResend((prev) => {
+      if (prev) {
+        const draft = composerDraft(draftKey)
+        draft.write(prev.priorText)
+        draft.setReplyQuote(prev.priorQuote)
+      }
+      return null
+    })
+    onFocusComposer()
+  }, [draftKey, onFocusComposer])
+
+  const clearEditBanner = useCallback(() => {
+    setEditingResend(null)
+  }, [])
+
+  const onRewind = useCallback(
+    (spec: HerdrRewindSpec) => {
+      const targetAddress = terminalAddress
+      setNotice(null)
+      onOpenTerminal()
+      void triggerHerdrTerminalRewind(targetAddress, spec).catch((cause) => {
+        if (activeAddressRef.current === targetAddress) {
+          setNotice(errorMessage(cause))
+        }
+      })
+    },
+    [activeAddressRef, onOpenTerminal, setNotice, terminalAddress],
+  )
+
+  const callbacks = useMemo<HerdrMessageActionCallbacks>(
+    () => ({ onReply, onRetry, onEdit, onRewind }),
+    [onReply, onRetry, onEdit, onRewind],
+  )
+
+  return {
+    editingResend: editingResend !== null,
+    cancelEdit,
+    clearEditBanner,
+    callbacks,
+  }
+}
+
+export function HerdrEditResendBanner({ onCancel }: { onCancel: () => void }) {
+  return (
+    <div
+      className="mx-3 mt-2.5 flex items-center justify-between gap-2 rounded-[9px] bg-nav-selected px-2.5 py-1.5 text-[12px] font-medium text-on-nav-selected select-none"
+      data-herdr-edit-banner="true"
+      role="status"
+    >
+      <span className="inline-flex min-w-0 items-center gap-1.5">
+        <Pencil size={12} className="flex-none" aria-hidden="true" />
+        <span className="truncate">Editing message to resend</span>
+      </span>
+      <button
+        type="button"
+        className="inline-flex flex-none items-center gap-1 rounded-[var(--vela-radius-sm)] border-0 bg-transparent px-1.5 py-0.5 text-[11.5px] font-medium text-on-nav-selected cursor-default transition-colors duration-micro ease-standard hover:bg-fill-quiet"
+        aria-label="Cancel editing message"
+        onClick={onCancel}
+      >
+        <span>Cancel</span>
+        <X size={12} aria-hidden="true" />
+      </button>
+    </div>
+  )
+}

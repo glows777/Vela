@@ -111,7 +111,13 @@ export async function verifyNativeReplyTargets(
     for (const id of ['alpha', 'beta']) {
       const part = answer.locator(`[data-message-id="${id}"]`)
       await part.hover()
-      await part.getByRole('button', { name: 'Fork', exact: true }).click()
+      await part
+        .getByRole('button', { name: 'More message actions', exact: true })
+        .click()
+      await page
+        .getByRole('menu', { name: 'Message actions' })
+        .getByRole('menuitem', { name: 'Fork from here', exact: true })
+        .click()
       const dialog = page.getByRole('dialog', { name: 'Fork to new session' })
       await dialog.getByRole('button', { name: 'Fork', exact: true }).click()
       await dialog.getByText('Fork cancelled.', { exact: true }).waitFor()

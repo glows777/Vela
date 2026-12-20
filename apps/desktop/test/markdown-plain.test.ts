@@ -1,0 +1,380 @@
+import { describe, expect, test } from 'bun:test'
+import {
+  composerDraft,
+  discardComposerDraft,
+  transferComposerDraft,
+} from '../src/renderer/components/composer-drafts.ts'
+import {
+  composeReplyMessage,
+  formatReplyQuotePrefix,
+  markdownToPlainText,
+  replyQuotePreview,
+} from '../src/renderer/components/markdown-plain.ts'
+import {
+  buildHerdrMessageActions,
+  collectHerdrRetryPrompts,
+  herdrRewindSpecForEngine,
+} from '../src/renderer/herdr/herdr-message-actions.tsx'
+import { collectRetryTargets } from '../src/renderer/session/session-branch-actions.tsx'
+
+describe('markdownToPlainText', () => {
+  test('strips headings, emphasis, strikethrough, and preserves identifiers & math', () => {
+    const md = [
+      '# Main Heading',
+      '## Sub Heading ##',
+      '',
+      'Use **bold**, __also bold__, *italic*, _also italic_, ***both***, and ~~old~~.',
+      'Keep snake_case_var, foo__bar__baz, Array<string>, and 2 * 3 * 4 intact.',
+      'Escaped \\*literal\\* stars stay literal.',
+    ].join('\n')
+    expect(markdownToPlainText(md)).toBe(
+      [
+        'Main Heading',
+        'Sub Heading',
+        '',
+        'Use bold, also bold, italic, also italic, both, and old.',
+        'Keep snake_case_var, foo__bar__baz, Array<string>, and 2 * 3 * 4 intact.',
+        'Escaped *literal* stars stay literal.',
+      ].join('\n'),
+    )
+  })
+
+  test('strips fenced code markers while preserving code content verbatim', () => {
+    const md = [
+      'Before:',
+      '```ts',
+      '# not a heading',
+      'const x = "**not bold**" // _keep_underscores_',
+      '```',
+      '~~~bash',
+      'echo "hello"',
+      '~~~',
+      'After.',
+    ].join('\n')
+    expect(markdownToPlainText(md)).toBe(
+      [
+        'Before:',
+        '# not a heading',
+        'const x = "**not bold**" // _keep_underscores_',
+        'echo "hello"',
+        'After.',
+      ].join('\n'),
+    )
+  })
+
+  test('strips inline code backticks without mangling inner markdown characters', () => {
+    expect(
+      markdownToPlainText(
+        'Run `foo_bar *baz*` and `` `nested` `` with `1.2.6.1`.',
+      ),
+    ).toBe('Run foo_bar *baz* and `nested` with 1.2.6.1.')
+  })
+
+  test('converts links, images, reference links, and autolinks cleanly', () => {
+    const md = [
+      'Read [**Vela** docs](https://velab.si/docs_(v1) "Docs") and [ref][1].',
+      'See ![Chart](https://img.test/a.png) and [![Logo](https://img.test/l.png)](https://velab.si).',
+      'Visit <https://velab.si> or <mailto:hi@velab.si>.',
+      '',
+      '[1]: https://velab.si/ref',
+    ].join('\n')
+    expect(markdownToPlainText(md)).toBe(
+      [
+        'Read Vela docs and ref.',
+        'See Chart and Logo.',
+        'Visit https://velab.si or hi@velab.si.',
+      ].join('\n'),
+    )
+  })
+
+  test('strips blockquotes, horizontal rules, table separators & outer pipes, and normalizes lists & blank lines', () => {
+    const md = [
+      '> **Note:** quoted line',
+      '> > nested quote',
+      '',
+      '---',
+      '',
+      '| Round | Result | Latency |',
+      '|:---|:---:|---:|',
+      '| #1 | **FAIL** | `7.81s` |',
+      '| #2 | ok \\| warn | 1.20s |',
+      '',
+      '',
+      '',
+      '* First *item*',
+      '+ Second item',
+      '  - Nested item',
+      '1. Numbered item',
+    ].join('\r\n')
+    expect(markdownToPlainText(md)).toBe(
+      [
+        'Note: quoted line',
+        'nested quote',
+        '',
+        'Round | Result | Latency',
+        '#1 | FAIL | 7.81s',
+        '#2 | ok | warn | 1.20s',
+        '',
+        '- First item',
+        '- Second item',
+        '  - Nested item',
+        '1. Numbered item',
+      ].join('\n'),
+    )
+  })
+})
+
+describe('Reply quote serialization', () => {
+  test('formats single-line preview and bounded blockquote prefix', () => {
+    expect(replyQuotePreview('# Title\n\nUse `cmd` now')).toBe(
+      'Title Use cmd now',
+    )
+    expect(composeReplyMessage('Hello **world**', 'My reply')).toBe(
+      '> Hello world\n\nMy reply',
+    )
+    expect(composeReplyMessage('Line 1\nLine 2', '')).toBe('> Line 1\n> Line 2')
+
+    const manyLines = Array.from(
+      { length: 10 },
+      (_, i) => `Line ${i + 1}`,
+    ).join('\n')
+    const truncatedLines = formatReplyQuotePrefix(manyLines).split('\n')
+    expect(truncatedLines).toHaveLength(6)
+    expect(truncatedLines.at(-1)).toEndWith('…')
+
+    const longLine = 'a'.repeat(500)
+    const truncatedChars = formatReplyQuotePrefix(longLine)
+    expect(truncatedChars.startsWith('> ')).toBe(true)
+    expect(truncatedChars.length).toBeLessThanOrEqual(403)
+    expect(truncatedChars.endsWith('…')).toBe(true)
+  })
+})
+
+describe('ComposerDraft replyQuote lifecycle', () => {
+  test('serializes quote on send, restores on failure, skips slash commands, and migrates across drafts', async () => {
+    const keyA = 'test-reply-a'
+    const keyB = 'test-reply-b'
+    discardComposerDraft(keyA)
+    discardComposerDraft(keyB)
+    try {
+      const draftA = composerDraft(keyA)
+      const quote = {
+        messageId: 'm-1',
+        authorLabel: 'Vela',
+        timestamp: '10:00',
+        text: 'Original **answer**',
+      }
+      draftA.setReplyQuote(quote)
+      draftA.write('Follow-up question')
+
+      // Failed delivery restores both raw text and replyQuote without duplicating `> `.
+      const delivered: string[] = []
+      let acceptNext = false
+      draftA.submit(
+        draftA.text,
+        async (body) => {
+          delivered.push(body)
+          return acceptNext
+        },
+        () => true,
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(delivered).toEqual(['> Original answer\n\nFollow-up question'])
+      expect(draftA.text).toBe('Follow-up question')
+      expect(draftA.replyQuote).toEqual(quote)
+
+      // Slash commands do not consume or prepend the replyQuote.
+      draftA.write('/tree')
+      const slashSent: string[] = []
+      draftA.submit(
+        '/tree',
+        async (body) => {
+          slashSent.push(body)
+          return true
+        },
+        () => true,
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(slashSent).toEqual(['/tree'])
+      expect(draftA.replyQuote).toEqual(quote)
+
+      // transferComposerDraft migrates replyQuote to destination draft.
+      draftA.write('Moving target')
+      transferComposerDraft(keyA, keyB)
+      expect(draftA.replyQuote).toBeNull()
+      const draftB = composerDraft(keyB)
+      expect(draftB.text).toBe('Moving target')
+      expect(draftB.replyQuote).toEqual(quote)
+
+      // Successful submit clears replyQuote and delivers blockquote-prefixed text.
+      acceptNext = true
+      draftB.submit(
+        draftB.text,
+        async (body) => {
+          delivered.push(body)
+          return true
+        },
+        () => true,
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(delivered.at(-1)).toBe('> Original answer\n\nMoving target')
+      expect(draftB.replyQuote).toBeNull()
+      expect(draftB.text).toBe('')
+    } finally {
+      discardComposerDraft(keyA)
+      discardComposerDraft(keyB)
+    }
+  })
+})
+
+describe('Herdr 5-engine capability matrix & retry target mapping', () => {
+  test('maps native terminal rewind commands honestly across all 5 engines', () => {
+    expect(herdrRewindSpecForEngine('claude')).toEqual({
+      kind: 'send',
+      command: '/rewind',
+      hint: '/rewind',
+    })
+    expect(herdrRewindSpecForEngine('codex')).toEqual({
+      kind: 'keys',
+      keys: ['esc', 'esc'],
+      hint: 'Esc Esc',
+    })
+    expect(herdrRewindSpecForEngine('pi')).toEqual({
+      kind: 'send',
+      command: '/tree',
+      hint: '/tree',
+    })
+    expect(herdrRewindSpecForEngine('vela')).toEqual({
+      kind: 'send',
+      command: '/tree',
+      hint: '/tree',
+    })
+    expect(herdrRewindSpecForEngine('agy')).toBeNull()
+    expect(herdrRewindSpecForEngine('unknown')).toBeNull()
+  })
+
+  test('gates Copy, Reply, Retry, Edit, and Rewind by engine, terminal state, and role', () => {
+    const callbacks = {
+      onReply: () => {},
+      onRetry: () => {},
+      onEdit: () => {},
+      onRewind: () => {},
+    }
+
+    // Live idle Claude user message gets all 5 actions.
+    const claudeUser = buildHerdrMessageActions({
+      message: { id: 'u1', role: 'user' },
+      cleanText: 'Check logs',
+      retryPrompt: 'Check logs',
+      assistantLabel: 'Claude',
+      engine: 'claude',
+      terminalState: 'live',
+      isWorking: false,
+      callbacks,
+    })
+    expect(Boolean(claudeUser?.copyMarkdown)).toBe(true)
+    expect(Boolean(claudeUser?.onReply)).toBe(true)
+    expect(Boolean(claudeUser?.onRetry)).toBe(true)
+    expect(Boolean(claudeUser?.onEdit)).toBe(true)
+    expect(claudeUser?.rewindLabel).toBe('Rewind in Terminal')
+    expect(claudeUser?.rewindHint).toBe('/rewind')
+
+    // Live idle AGY assistant message gets Copy, Reply, Retry; omits Edit and Rewind.
+    const agyAsst = buildHerdrMessageActions({
+      message: { id: 'a1', role: 'assistant' },
+      cleanText: 'Logs look clean.',
+      retryPrompt: 'Check logs',
+      assistantLabel: 'Antigravity',
+      engine: 'agy',
+      terminalState: 'live',
+      isWorking: false,
+      callbacks,
+    })
+    expect(Boolean(agyAsst?.copyMarkdown)).toBe(true)
+    expect(Boolean(agyAsst?.onReply)).toBe(true)
+    expect(Boolean(agyAsst?.onRetry)).toBe(true)
+    expect(agyAsst?.onEdit).toBeUndefined()
+    expect(agyAsst?.onRewind).toBeUndefined()
+
+    // Working terminal keeps Copy & Reply, omits Retry, Edit, Rewind.
+    const working = buildHerdrMessageActions({
+      message: { id: 'u1', role: 'user' },
+      cleanText: 'Check logs',
+      retryPrompt: 'Check logs',
+      assistantLabel: 'Codex',
+      engine: 'codex',
+      terminalState: 'live',
+      isWorking: true,
+      callbacks,
+    })
+    expect(Boolean(working?.copyMarkdown)).toBe(true)
+    expect(Boolean(working?.onReply)).toBe(true)
+    expect(working?.onRetry).toBeUndefined()
+    expect(working?.onEdit).toBeUndefined()
+    expect(working?.onRewind).toBeUndefined()
+
+    // Finished terminal keeps Copy only.
+    const finished = buildHerdrMessageActions({
+      message: { id: 'a1', role: 'assistant' },
+      cleanText: 'Done.',
+      retryPrompt: 'Check logs',
+      assistantLabel: 'pi',
+      engine: 'pi',
+      terminalState: 'finished',
+      isWorking: false,
+      callbacks,
+    })
+    expect(finished?.copyMarkdown).toBe('Done.')
+    expect(finished?.onReply).toBeUndefined()
+    expect(finished?.onRetry).toBeUndefined()
+    expect(finished?.onRewind).toBeUndefined()
+  })
+
+  test('collects clean retry prompts across Herdr attachments and Projects turns', () => {
+    const msgs = [
+      {
+        id: 'a0',
+        sessionId: 's',
+        role: 'assistant' as const,
+        text: 'Welcome',
+        createdAt: '2026-12-20T10:00:00Z',
+      },
+      {
+        id: 'u1',
+        sessionId: 's',
+        role: 'user' as const,
+        text: 'Inspect this\n/tmp/herdr-core/files/t1/shot.png',
+        createdAt: '2026-12-20T10:01:00Z',
+      },
+      {
+        id: 'a1',
+        sessionId: 's',
+        role: 'assistant' as const,
+        text: 'Looks good.',
+        createdAt: '2026-12-20T10:02:00Z',
+      },
+    ]
+    const herdrMap = collectHerdrRetryPrompts(msgs)
+    expect(herdrMap.has('a0')).toBe(false)
+    expect(herdrMap.get('u1')).toBe('Inspect this')
+    expect(herdrMap.get('a1')).toBe('Inspect this')
+
+    const projMap = collectRetryTargets([
+      msgs[0]!,
+      { ...msgs[1]!, text: 'Fix bug' },
+      msgs[2]!,
+    ])
+    expect(projMap.has('a0')).toBe(false)
+    expect(projMap.get('u1')).toEqual({
+      prompt: 'Fix bug',
+      userMessageId: 'u1',
+    })
+    expect(projMap.get('a1')).toEqual({
+      prompt: 'Fix bug',
+      userMessageId: 'u1',
+    })
+  })
+})

@@ -15,6 +15,13 @@ export const styles = {
     'shadow-[0_0_0_1.5px_var(--vela-teal),0_8px_24px_-12px_rgba(0,0,0,0.2)] dark:shadow-[0_0_0_1.5px_var(--vela-teal),0_10px_28px_-12px_rgba(0,0,0,0.52)] hc:shadow-[0_0_0_2.5px_var(--vela-accent)]',
   dropOverlay:
     'pointer-events-none absolute inset-[5px] z-[5] flex items-center justify-center gap-2 rounded-[14px] border-[1.5px] border-dashed border-teal bg-[color-mix(in_srgb,var(--vela-nav-selected)_62%,var(--vela-paper))] text-[length:var(--vela-text-xs)] font-semibold text-on-nav-selected backdrop-blur-[6px]',
+  replyChip:
+    'flex items-center gap-2 mx-3 mt-2.5 py-1.5 pr-1.5 pl-2.5 rounded-inner bg-surface-subtle border-l-2 border-l-teal select-none',
+  replyChipBody: 'flex flex-1 flex-col gap-0.5 min-w-0',
+  replyChipWho: 'text-teal text-[11px] font-semibold leading-[1.3] truncate',
+  replyChipText: 'text-muted text-[12px] leading-[1.35] truncate',
+  replyChipClose:
+    'grid flex-none place-items-center size-6 p-0 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-subtle cursor-default transition-colors duration-micro ease-standard hover:bg-fill-quiet hover:text-ink',
   attachStrip:
     'flex flex-wrap gap-1.5 m-0 pt-2.5 px-3.5 pb-0 max-h-[140px] overflow-y-auto list-none',
   attachChip:

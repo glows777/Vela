@@ -66,7 +66,11 @@ import {
   renameDraftFor,
   takeRenameDraft,
 } from './rename-draft.ts'
-import { useSessionBranchActions } from './session-branch-actions.tsx'
+import {
+  NATIVE_RETRY_META,
+  useSessionBranchActions,
+  useSessionMessageActions,
+} from './session-branch-actions.tsx'
 import { SessionErrorCard } from './session-error-card.tsx'
 import { SessionFindBar } from './session-find.tsx'
 import { SessionTopbar, type ThreadChrome } from './session-topbar.tsx'
@@ -413,44 +417,30 @@ export function SessionView({
     else setConfirmDelete(trigger)
   }
 
-  const retryPrompt = useCallback(
-    (prompt: string, runKey: string, holdUntilRun = false) => {
-      if (retryingRunId === runKey) return
-      setRetryingRunId(runKey)
-      setNotice('')
-      transcript.current?.jumpToBottom()
-      void sendInSession(project, session, prompt, setNotice)
-        .then((ok) => {
-          if (!ok || !holdUntilRun) {
-            setRetryingRunId((cur) => (cur === runKey ? undefined : cur))
-          }
-        })
-        .catch(() => {
-          setRetryingRunId((cur) => (cur === runKey ? undefined : cur))
-        })
-    },
-    [project, retryingRunId, session],
+  const focusComposer = useCallback(
+    () => setAutoFocusSeq((value) => value + 1),
+    [],
   )
-
-  const canRetryMessages =
-    !running && !lark && !session.archived && !edit && !retryingRunId
-  const retryPrompts = useMemo(() => {
-    if (!canRetryMessages) return undefined
-    const map = new Map<string, string>()
-    let lastUserPrompt: string | undefined
-    for (const message of messages) {
-      if (message.role === 'user') {
-        const trimmed = message.text.trim()
-        if (trimmed) {
-          lastUserPrompt = trimmed
-          map.set(message.id, trimmed)
-        }
-      } else if (message.role === 'assistant' && lastUserPrompt) {
-        map.set(message.id, lastUserPrompt)
-      }
-    }
-    return map
-  }, [canRetryMessages, messages])
+  const {
+    retryPrompt,
+    canRetryMessages,
+    retryTargets,
+    handleRetryMessage,
+    handleReplyMessage,
+  } = useSessionMessageActions({
+    project,
+    session,
+    messages,
+    lark,
+    running,
+    editing: Boolean(edit),
+    retryingRunId,
+    setRetryingRunId,
+    setNotice,
+    onFocusComposer: focusComposer,
+    transcriptRef: transcript,
+    retryFromMessage: branching.retryFromMessage,
+  })
   const findVersion = `${messages.length}:${messages[0]?.id ?? ''}:${messages.at(-1)?.id ?? ''}:${stream ? '1' : '0'}`
   const handleLoadEarlier = async () => {
     if (loadingEarlier || lark) return
@@ -555,9 +545,17 @@ export function SessionView({
               message={message}
               group={lark}
               activeTodoToolId={activeTodoToolId}
-              actionsForPart={branching.row}
-              retryPrompt={retryPrompts?.get(message.id)}
-              onRetry={canRetryMessages ? retryPrompt : undefined}
+              partActionHandlers={branching.row}
+              messageActions={
+                branching.isNativeBranching ? NATIVE_RETRY_META : undefined
+              }
+              retryPrompt={retryTargets?.get(message.id)?.prompt}
+              onRetry={canRetryMessages ? handleRetryMessage : undefined}
+              onReply={
+                !lark && !session.archived && !edit
+                  ? handleReplyMessage
+                  : undefined
+              }
               hideActions={Boolean(
                 activeRunId &&
                   message.role === 'assistant' &&

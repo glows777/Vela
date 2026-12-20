@@ -1,5 +1,5 @@
-import { ChevronLeft, ChevronRight, GitBranch, Pencil } from 'lucide-react'
 import {
+  type RefObject,
   useCallback,
   useContext,
   useMemo,
@@ -7,9 +7,15 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
-import type { Session } from '../../shared/bridge.ts'
+import type { Project, Session } from '../../shared/bridge.ts'
+import { composerDraft } from '../components/composer-drafts.ts'
+import type { Conversation } from '../components/conversation.tsx'
+import type { MessageActionHandlers } from '../components/message-actions.tsx'
 import { parseSlashInput } from '../components/slash-commands.ts'
 import { errorMessage } from '../errors.ts'
+import { formatClock } from '../format.ts'
+import { sendInSession } from '../store.ts'
+import { showUndo } from '../ui/undo-bar.tsx'
 import { vela } from '../vela.ts'
 import {
   acceptBranchEdit,
@@ -21,10 +27,148 @@ import {
   startBranchEdit,
   subscribeBranchEdits,
 } from './branch-drafts.ts'
-import { styles } from './branching-styles.ts'
 import { ForkDialog } from './fork-dialog.tsx'
 import { InspectorNavigation } from './inspector-navigation.ts'
+import type { DisplayMessage } from './native-replies.ts'
 import type { SessionBranches } from './use-session-branches.ts'
+
+export type RetryTarget = { prompt: string; userMessageId: string }
+
+/** Maps each user and assistant message to its retry prompt and owning user message ID. */
+export function collectRetryTargets(
+  messages: readonly DisplayMessage[],
+): Map<string, RetryTarget> {
+  const map = new Map<string, RetryTarget>()
+  let lastUser: RetryTarget | undefined
+  for (const message of messages) {
+    if (message.role === 'user') {
+      const trimmed = message.text.trim()
+      if (trimmed) {
+        lastUser = { prompt: trimmed, userMessageId: message.id }
+        map.set(message.id, lastUser)
+      }
+    } else if (message.role === 'assistant' && lastUser) {
+      map.set(message.id, lastUser)
+    }
+  }
+  return map
+}
+
+export const NATIVE_RETRY_META: MessageActionHandlers = {
+  retryHint: 'New branch',
+}
+
+export function useSessionMessageActions({
+  project,
+  session,
+  messages,
+  lark,
+  running,
+  editing,
+  retryingRunId,
+  setRetryingRunId,
+  setNotice,
+  onFocusComposer,
+  transcriptRef,
+  retryFromMessage,
+}: {
+  project: Project | undefined
+  session: Session
+  messages: readonly DisplayMessage[]
+  lark: boolean
+  running: boolean
+  editing: boolean
+  retryingRunId: string | undefined
+  setRetryingRunId: React.Dispatch<React.SetStateAction<string | undefined>>
+  setNotice: (text: string) => void
+  onFocusComposer: () => void
+  transcriptRef: RefObject<Conversation | null>
+  retryFromMessage: (
+    prompt: string,
+    userMessageId: string,
+    sendPrompt: (
+      text: string,
+      expectedLeafId?: string | null,
+    ) => Promise<boolean>,
+  ) => Promise<boolean>
+}) {
+  const retryPrompt = useCallback(
+    (
+      prompt: string,
+      runKey: string,
+      holdUntilRun = false,
+      userMessageId?: string,
+    ) => {
+      if (retryingRunId === runKey) return
+      setRetryingRunId(runKey)
+      setNotice('')
+      transcriptRef.current?.jumpToBottom()
+      const sendPrompt = (text: string, expectedLeafId?: string | null) =>
+        sendInSession(
+          project,
+          session,
+          text,
+          setNotice,
+          expectedLeafId !== undefined ? { expectedLeafId } : undefined,
+        )
+      const task = userMessageId
+        ? retryFromMessage(prompt, userMessageId, sendPrompt)
+        : sendPrompt(prompt)
+      void task
+        .then((ok) => {
+          if (!ok || !holdUntilRun) {
+            setRetryingRunId((cur) => (cur === runKey ? undefined : cur))
+          }
+        })
+        .catch(() => {
+          setRetryingRunId((cur) => (cur === runKey ? undefined : cur))
+        })
+    },
+    [
+      project,
+      retryFromMessage,
+      retryingRunId,
+      session,
+      setNotice,
+      setRetryingRunId,
+      transcriptRef,
+    ],
+  )
+
+  const canRetryMessages =
+    !running && !lark && !session.archived && !editing && !retryingRunId
+  const retryTargets = useMemo(
+    () => (canRetryMessages ? collectRetryTargets(messages) : undefined),
+    [canRetryMessages, messages],
+  )
+  const handleRetryMessage = useCallback(
+    (prompt: string, messageId: string) => {
+      const target = retryTargets?.get(messageId)
+      retryPrompt(prompt, messageId, false, target?.userMessageId)
+    },
+    [retryPrompt, retryTargets],
+  )
+  const handleReplyMessage = useCallback(
+    (message: DisplayMessage) => {
+      composerDraft(`session:${session.sessionId}`).setReplyQuote({
+        messageId: message.id,
+        authorLabel: message.role === 'user' ? 'You' : 'Vela',
+        timestamp: formatClock(message.createdAt) || undefined,
+        text: message.text,
+      })
+      onFocusComposer()
+    },
+    [onFocusComposer, session.sessionId],
+  )
+
+  return {
+    retryPrompt,
+    canRetryMessages,
+    retryTargets,
+    handleRetryMessage,
+    handleReplyMessage,
+  }
+}
 
 export function useSessionBranchActions(
   session: Session,
@@ -41,6 +185,9 @@ export function useSessionBranchActions(
   const [pending, setPending] = useState(false)
   const lock = useRef(false)
   const unavailable = blocked || pending || !!edit
+  const isNativeBranching = Boolean(
+    info?.native && !session.archived && session.channel === 'local',
+  )
   function forgetEdit(key: string) {
     if (branchEditFor(id)?.key !== key) return
     discardBranchEdit(id)
@@ -93,6 +240,38 @@ export function useSessionBranchActions(
     },
     [id, info, navigate, run, unavailable],
   )
+  const rewindTo = useCallback(
+    (entryId: string) => {
+      if (unavailable || !info?.native || !info.leafId) return
+      const previousLeafId = info.leafId
+      if (entryId === previousLeafId) return
+      rememberBranchPath(id, info.entries, previousLeafId)
+      void run(async () => {
+        const result = await navigate(entryId, true, previousLeafId)
+        const rewoundLeafId = result.leafId ?? entryId
+        showUndo({
+          message: 'Rewound to earlier message',
+          undoLabel: 'Undo',
+          onUndo: async () => {
+            if (lock.current) {
+              throw Error('Finish the current operation before undoing.')
+            }
+            lock.current = true
+            setPending(true)
+            report('')
+            try {
+              await navigate(previousLeafId, true, rewoundLeafId)
+              await refresh()
+            } finally {
+              lock.current = false
+              setPending(false)
+            }
+          },
+        })
+      })
+    },
+    [id, info, navigate, refresh, report, run, unavailable],
+  )
   function cancel() {
     if (!edit) return
     void run(async () => {
@@ -120,17 +299,75 @@ export function useSessionBranchActions(
     }
     return { byId, childrenByParent }
   }, [info?.entries, info?.native])
+
+  const retryFromMessage = useCallback(
+    async (
+      prompt: string,
+      userMessageId: string,
+      sendPrompt: (
+        text: string,
+        expectedLeafId?: string | null,
+      ) => Promise<boolean>,
+    ): Promise<boolean> => {
+      if (!isNativeBranching || !info?.leafId || !entryIndex) {
+        return sendPrompt(prompt)
+      }
+      const userEntry = entryIndex.byId.get(userMessageId)
+      if (userEntry?.role !== 'user') {
+        return sendPrompt(prompt)
+      }
+      if (lock.current || unavailable) return false
+      const oldLeaf = info.leafId
+      rememberBranchPath(id, info.entries, oldLeaf)
+      lock.current = true
+      setPending(true)
+      report('')
+      try {
+        const nav =
+          userEntry.parentId !== null
+            ? await navigate(userEntry.parentId, true, oldLeaf)
+            : await navigate(userEntry.id, false, oldLeaf)
+        const targetLeaf =
+          nav.leafId !== undefined ? nav.leafId : userEntry.parentId
+        const sent = await sendPrompt(prompt, targetLeaf)
+        if (!sent) {
+          await navigate(oldLeaf, true, targetLeaf).catch(() => {})
+          await refresh()
+          return false
+        }
+        await refresh()
+        return true
+      } catch (cause) {
+        report(errorMessage(cause))
+        return false
+      } finally {
+        lock.current = false
+        setPending(false)
+      }
+    },
+    [
+      entryIndex,
+      id,
+      info,
+      isNativeBranching,
+      navigate,
+      refresh,
+      report,
+      unavailable,
+    ],
+  )
+
   const row = useCallback(
-    (idOfMessage: string) => {
+    (idOfMessage: string): MessageActionHandlers | undefined => {
       if (
         !info ||
         !entryIndex ||
         session.archived ||
         session.channel !== 'local'
       )
-        return null
+        return undefined
       const entry = entryIndex.byId.get(idOfMessage)
-      if (!entry) return null
+      if (!entry) return undefined
       const siblings = info.native
         ? (entryIndex.childrenByParent.get(entry.parentId ?? null) ?? [])
         : []
@@ -147,71 +384,62 @@ export function useSessionBranchActions(
           )
         })
       }
-      if (
-        siblings.length < 2 &&
-        !entry.forkPosition &&
-        !(info.native && entry.role === 'user')
+      const canRewind = Boolean(
+        info.native &&
+          !blocked &&
+          !edit &&
+          info.leafId &&
+          entry.id !== info.leafId,
       )
-        return null
-      return (
-        <div
-          className={styles.actions}
-          data-branches={siblings.length > 1 ? 'true' : undefined}
-        >
-          {siblings.length > 1 && (
-            <>
-              <button
-                type="button"
-                aria-label="Previous branch"
-                disabled={unavailable || index < 1}
-                onClick={() => switchTo(-1)}
-              >
-                <ChevronLeft size={14} aria-hidden="true" />
-              </button>
-              <span className={styles.branchCount}>
-                {index + 1} / {siblings.length}
-              </span>
-              <button
-                type="button"
-                aria-label="Next branch"
-                disabled={unavailable || index >= siblings.length - 1}
-                onClick={() => switchTo(1)}
-              >
-                <ChevronRight size={14} aria-hidden="true" />
-              </button>
-            </>
-          )}
-          {info.native && entry.role === 'user' && (
-            <button
-              type="button"
-              aria-label="Edit & resend"
-              title="Edit & resend"
-              disabled={unavailable}
-              onClick={() => beginEdit(entry.id)}
-            >
-              <Pencil size={13} aria-hidden="true" />
-            </button>
-          )}
-          {entry.forkPosition && (
-            <button
-              type="button"
-              aria-label="Fork"
-              title="Fork from here"
-              disabled={unavailable}
-              onClick={() => setFork({ id, entry: entry.id })}
-            >
-              <GitBranch size={13} aria-hidden="true" />
-            </button>
-          )}
-        </div>
-      )
+      const canEdit = Boolean(info.native && entry.role === 'user')
+      const canFork = Boolean(entry.forkPosition)
+      if (siblings.length < 2 && !canFork && !canEdit && !canRewind) {
+        return undefined
+      }
+      return {
+        ...(siblings.length > 1
+          ? {
+              branches: {
+                index,
+                count: siblings.length,
+                disabled: unavailable,
+                onPrev: () => switchTo(-1),
+                onNext: () => switchTo(1),
+              },
+            }
+          : {}),
+        ...(canEdit
+          ? {
+              onEdit: () => beginEdit(entry.id),
+              editLabel: 'Edit & resend',
+              editHint: 'New branch',
+              editDisabled: unavailable,
+            }
+          : {}),
+        ...(canFork
+          ? {
+              onFork: () => setFork({ id, entry: entry.id }),
+              forkDisabled: unavailable,
+            }
+          : {}),
+        ...(canRewind
+          ? {
+              onRewind: () => rewindTo(entry.id),
+              rewindLabel: 'Rewind to here',
+              rewindDisabled: unavailable,
+            }
+          : {}),
+      }
     },
     [
       beginEdit,
+      blocked,
+      edit,
       entryIndex,
       id,
       info,
       navigate,
+      rewindTo,
       run,
       session.archived,
       session.channel,
@@ -246,6 +474,8 @@ export function useSessionBranchActions(
   }
   return {
     row,
+    retryFromMessage,
+    isNativeBranching,
     command,
     edit,
     acceptEdit: (key: string) => acceptBranchEdit(id, key),

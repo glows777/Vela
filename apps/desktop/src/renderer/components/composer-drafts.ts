@@ -7,6 +7,14 @@ import {
   savePersistedDrafts,
 } from '../frame/ui-persistence.ts'
 import { type DraftFile, readyFile } from './draft-files.ts'
+import { composeReplyMessage } from './markdown-plain.ts'
+
+export type ReplyQuote = {
+  messageId: string
+  authorLabel: string
+  timestamp?: string
+  text: string
+}
 
 /** Only settled files can be saved in the encrypted restart snapshot. */
 export const drafts = loadPersistedDrafts()
@@ -58,6 +66,7 @@ if (typeof window !== 'undefined') {
 type Submission = {
   order: number
   body: string
+  replyQuote?: ReplyQuote | null
   command?: boolean
   files: DraftFile[]
   send: (
@@ -80,6 +89,7 @@ class ComposerDraft {
   rejected = false
   waiting?: Submission
   files: DraftFile[]
+  replyQuote: ReplyQuote | null = null
   constructor(private key: string) {
     this.files = attachmentDrafts.get(key)?.map(readyFile) ?? []
   }
@@ -108,6 +118,12 @@ class ComposerDraft {
     if (this.disposed) return
     this.rejected = false
     setDraftText(this.key, text)
+    this.publish()
+  }
+  setReplyQuote(quote: ReplyQuote | null) {
+    if (this.disposed) return
+    this.rejected = false
+    this.replyQuote = quote
     this.publish()
   }
   private changed() {
@@ -175,7 +191,7 @@ class ComposerDraft {
     this.files = this.files.filter((item) => item !== file)
     this.changed()
   }
-  private restore({ order, body, files }: Submission) {
+  private restore({ order, body, replyQuote, files }: Submission) {
     // Failed sends form an ordered prefix ahead of whatever is being typed now.
     const earlier = this.recovered.filter((r) => r.order < order)
     const prefix = earlier
@@ -186,6 +202,9 @@ class ComposerDraft {
       .flatMap((r) => r.files)
       .filter((f) => this.files.includes(f)).length
     this.files.splice(index, 0, ...files)
+    if (replyQuote && !this.replyQuote) {
+      this.replyQuote = replyQuote
+    }
     if (body) {
       const current = this.text
       const offset =
@@ -212,6 +231,9 @@ class ComposerDraft {
       target.write(
         target.text ? restoreDraft(target.text, this.text) : this.text,
       )
+    if (this.replyQuote && !target.replyQuote) {
+      target.replyQuote = this.replyQuote
+    }
     target.files.push(...this.files)
     target.changed()
   }
@@ -244,9 +266,12 @@ class ComposerDraft {
     // Reserve before any await, including a slash command that may fall through to a prompt.
     this.rejected = false
     this.recovered = []
-    const batch = {
+    const attachQuote =
+      clear && this.replyQuote && !body.startsWith('/') ? this.replyQuote : null
+    const batch: Submission = {
       order: ++nextOrder,
       body,
+      replyQuote: attachQuote,
       files: this.files,
       send,
       isCurrent,
@@ -254,6 +279,7 @@ class ComposerDraft {
     }
     this.waiting = batch
     this.files = []
+    if (attachQuote) this.replyQuote = null
     if (clear) setDraftText(this.key, '', true)
     if (command) {
       void command().then(
@@ -289,8 +315,11 @@ class ComposerDraft {
     let accepted = false
     try {
       const attachments = batch.files.map((file) => file.ready!)
+      const outboundBody = batch.replyQuote
+        ? composeReplyMessage(batch.replyQuote.text, batch.body)
+        : batch.body
       accepted = await batch.send(
-        batch.body,
+        outboundBody,
         attachments.length ? attachments : undefined,
         batch.isCurrent,
       )
@@ -310,6 +339,7 @@ class ComposerDraft {
     this.disposed = true
     this.waiting = undefined
     this.files = []
+    this.replyQuote = null
     this.publish()
   }
 }
@@ -358,10 +388,11 @@ export function transferComposerDraft(fromKey: string, toKey: string) {
   if (fromKey === toKey) return
   const from = composers.get(fromKey)
   if (from) {
-    if (!from.text && from.files.length === 0) return
+    if (!from.text && from.files.length === 0 && !from.replyQuote) return
     from.moveInputTo(toKey)
     drafts.delete(fromKey)
     from.files = []
+    from.replyQuote = null
     attachmentDrafts.delete(fromKey)
     from.write('')
     schedulePersist(toKey, true)

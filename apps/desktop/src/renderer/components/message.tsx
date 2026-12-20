@@ -1,4 +1,3 @@
-import { RotateCw } from 'lucide-react'
 import {
   memo,
   type ReactNode,
@@ -12,10 +11,14 @@ import type { Message, ReplyBlock } from '../../shared/bridge.ts'
 import { formatClock, formatFullTime } from '../format.ts'
 import type { DisplayMessage } from '../session/native-replies.ts'
 import { committedTextStarts } from '../session/reply-blocks.ts'
-import { CopyIcon } from '../ui/copy-icon.tsx'
-import { vela } from '../vela.ts'
 import { serializeReadingIds } from './conversation.tsx'
 import { TranscriptImage } from './image-preview.tsx'
+import {
+  hasAnyMessageAction,
+  MessageActionBar,
+  type MessageActionHandlers,
+  resolveActionHandlers,
+} from './message-actions.tsx'
 import { styles } from './message-styles.ts'
 import { ReplyText } from './streaming-markdown.tsx'
 import { ThinkingBlock } from './thinking-block.tsx'
@@ -97,99 +100,6 @@ function advanceBlockCursor(
   return { previousCall, textOrdinal }
 }
 
-function MessageActionRow({
-  messageId,
-  copyText,
-  retryPrompt,
-  onRetry,
-  timestamp,
-  timestampIso,
-  extra,
-}: {
-  messageId: string
-  copyText?: string
-  retryPrompt?: string
-  onRetry?: (prompt: string, messageId: string) => void
-  timestamp?: string
-  timestampIso?: string
-  extra?: ReactNode
-}) {
-  const [copyState, setCopyState] = useState<
-    'Copy' | 'Copied' | 'Could not copy'
-  >('Copy')
-  const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-
-  useEffect(() => {
-    return () => {
-      if (timerRef.current !== undefined) clearTimeout(timerRef.current)
-    }
-  }, [])
-
-  const handleCopy = () => {
-    if (!copyText) return
-    if (timerRef.current !== undefined) clearTimeout(timerRef.current)
-    void vela.copyMessageCode(copyText).then(
-      () => {
-        setCopyState('Copied')
-        timerRef.current = setTimeout(() => setCopyState('Copy'), 1800)
-      },
-      () => {
-        setCopyState('Could not copy')
-        timerRef.current = setTimeout(() => setCopyState('Copy'), 2200)
-      },
-    )
-  }
-
-  return (
-    <div
-      className={styles.actionRow}
-      data-message-actions="true"
-      data-copied={copyState !== 'Copy' ? 'true' : undefined}
-    >
-      {timestamp ? (
-        <time
-          className={styles.time}
-          dateTime={timestampIso}
-          title={timestampIso ? formatFullTime(timestampIso) : undefined}
-        >
-          {timestamp}
-        </time>
-      ) : null}
-      {copyText ? (
-        <button
-          type="button"
-          className={styles.actionBtn}
-          aria-label={
-            copyState === 'Copy'
-              ? 'Copy message'
-              : copyState === 'Copied'
-                ? 'Copied message'
-                : 'Could not copy message'
-          }
-          title={copyState}
-          onClick={handleCopy}
-        >
-          <CopyIcon copied={copyState === 'Copied'} size={12} />
-          <span>{copyState}</span>
-        </button>
-      ) : null}
-      {retryPrompt && onRetry ? (
-        <button
-          type="button"
-          className={styles.actionBtn}
-          aria-label="Retry message"
-          title="Retry"
-          onClick={() => onRetry(retryPrompt, messageId)}
-        >
-          <RotateCw size={12} aria-hidden="true" />
-          <span>Retry</span>
-        </button>
-      ) : null}
-      {extra}
-    </div>
-  )
-}
-
 /**
  * A person's message is a plain-text bubble; Vela answers in Markdown under its turn label.
  * In a Lark group every person keeps their name and timestamp, and the app's own posts
@@ -199,8 +109,11 @@ export const MessageView = memo(function MessageView({
   message,
   group = false,
   actionsForPart,
+  partActionHandlers,
+  messageActions,
   retryPrompt,
   onRetry,
+  onReply,
   hideActions = false,
   assistantLabel = 'Vela',
   partAnchor,
@@ -210,8 +123,11 @@ export const MessageView = memo(function MessageView({
   message: DisplayMessage
   group?: boolean
   actionsForPart?: (id: string) => ReactNode
+  partActionHandlers?: (id: string) => MessageActionHandlers | undefined
+  messageActions?: MessageActionHandlers
   retryPrompt?: string
   onRetry?: (prompt: string, messageId: string) => void
+  onReply?: (message: DisplayMessage) => void
   hideActions?: boolean
   assistantLabel?: string
   partAnchor?: { id: string; ref: Ref<HTMLDivElement> }
@@ -238,23 +154,38 @@ export const MessageView = memo(function MessageView({
     return () => node.removeEventListener('animationcancel', onCancel)
   }, [enteringUser, entranceToken])
 
-  let actions = actionsForPart?.(message.id)
-  if (
-    !actions &&
-    !message.parts &&
-    actionsForPart &&
-    message.mergedMessageIds
-  ) {
-    for (const id of message.mergedMessageIds) {
-      if (id === message.id) continue
-      actions = actionsForPart(id)
-      if (actions) break
+  let extraActions = actionsForPart?.(message.id)
+  let partActions = partActionHandlers?.(message.id)
+  if (!message.parts && message.mergedMessageIds) {
+    if (!extraActions && actionsForPart) {
+      for (const id of message.mergedMessageIds) {
+        if (id === message.id) continue
+        extraActions = actionsForPart(id)
+        if (extraActions) break
+      }
+    }
+    if (!partActions && partActionHandlers) {
+      for (const id of message.mergedMessageIds) {
+        if (id === message.id) continue
+        partActions = partActionHandlers(id)
+        if (partActions) break
+      }
     }
   }
   const time = formatClock(message.createdAt)
   const copyText =
     !group && message.text.trim() ? message.text.replace(/\n$/, '') : undefined
   const activeRetry = !group && retryPrompt && onRetry ? retryPrompt : undefined
+  const resolvedActions =
+    group || hideActions
+      ? undefined
+      : resolveActionHandlers(partActions, messageActions, {
+          copyMarkdown: copyText,
+          onReply: onReply && copyText ? () => onReply(message) : undefined,
+          onRetry: activeRetry
+            ? () => onRetry?.(activeRetry, message.id)
+            : undefined,
+        })
   const segments = useMemo(
     () =>
       message.parts
@@ -299,6 +230,9 @@ export const MessageView = memo(function MessageView({
           if (event.animationName === 'vela-message-in') setEnteringUser(false)
         }
       : undefined
+    const showUserBar =
+      !hideActions &&
+      hasAnyMessageAction(resolvedActions, time || undefined, extraActions)
     return group ? (
       <div
         ref={enteringUser ? userNodeRef : undefined}
@@ -324,24 +258,20 @@ export const MessageView = memo(function MessageView({
         data-role="user"
         data-reading-id={message.id}
         data-enter={enteringUser ? 'true' : undefined}
-        data-actions={
-          actions || copyText || activeRetry || time ? true : undefined
-        }
+        data-actions={showUserBar ? true : undefined}
         onAnimationEnd={onUserAnimationEnd}
       >
         <p className={styles.bubble}>
           <UserImages message={message} />
           {message.text}
         </p>
-        {actions || copyText || activeRetry || time ? (
-          <MessageActionRow
-            messageId={message.id}
-            copyText={copyText}
-            retryPrompt={activeRetry}
-            onRetry={onRetry}
+        {showUserBar ? (
+          <MessageActionBar
+            messageRole="user"
             timestamp={time || undefined}
             timestampIso={message.createdAt}
-            extra={actions}
+            actions={resolvedActions}
+            extra={extraActions}
           />
         ) : null}
       </div>
@@ -374,6 +304,43 @@ export const MessageView = memo(function MessageView({
   ) {
     return null
   }
+  const showAssistantBar =
+    !hideActions &&
+    hasAnyMessageAction(resolvedActions, undefined, extraActions)
+  const renderPartActionBar = (part: Message) => {
+    if (group || hideActions) return null
+    if (part.id === message.id) {
+      return showAssistantBar ? (
+        <MessageActionBar
+          messageRole="assistant"
+          timestampIso={message.createdAt}
+          actions={resolvedActions}
+          extra={extraActions}
+        />
+      ) : null
+    }
+    const subExtra = actionsForPart?.(part.id)
+    const sub = partActionHandlers?.(part.id)
+    if (!sub && !subExtra) return null
+    const subCopy = part.text.trim() ? part.text.replace(/\n$/, '') : undefined
+    const subActions = sub
+      ? resolveActionHandlers(sub, undefined, { copyMarkdown: subCopy })
+      : undefined
+    return hasAnyMessageAction(subActions, undefined, subExtra) ? (
+      <MessageActionBar
+        messageRole="assistant"
+        timestampIso={part.createdAt}
+        actions={subActions}
+        extra={subExtra}
+      />
+    ) : null
+  }
+  const primaryInSegments = segments?.some((segment) =>
+    segment.kind === 'plain'
+      ? segment.part.id === message.id
+      : segment.answerPart.id === message.id ||
+        segment.processParts.some((p) => p.id === message.id),
+  )
   return (
     <article
       className={styles.assistant}
@@ -419,7 +386,7 @@ export const MessageView = memo(function MessageView({
                   liveAnswer={liveAnswer && segment === segments.at(-1)}
                   activeTodoToolId={activeTodoToolId}
                 />
-                {part.id === message.id ? actions : actionsForPart?.(part.id)}
+                {renderPartActionBar(part)}
               </div>
             )
           }
@@ -464,9 +431,7 @@ export const MessageView = memo(function MessageView({
                       inStepBlock
                       activeTodoToolId={activeTodoToolId}
                     />
-                    {part.id === message.id
-                      ? actions
-                      : actionsForPart?.(part.id)}
+                    {renderPartActionBar(part)}
                   </div>
                 ))}
                 {processMessage ? (
@@ -495,9 +460,7 @@ export const MessageView = memo(function MessageView({
                   initialPreviousCall={answerCursor?.previousCall}
                   initialTextOrdinal={answerCursor?.textOrdinal}
                 />
-                {answerPart.id === message.id
-                  ? actions
-                  : actionsForPart?.(answerPart.id)}
+                {renderPartActionBar(answerPart)}
               </div>
             </div>
           )
@@ -514,25 +477,22 @@ export const MessageView = memo(function MessageView({
                 message.mergedMessageIds?.includes(partAnchor.id),
             )}
           />
-          {!hideActions && (copyText || activeRetry) ? (
-            <MessageActionRow
-              messageId={message.id}
-              copyText={copyText}
-              retryPrompt={activeRetry}
-              onRetry={onRetry}
-              extra={actions}
+          {showAssistantBar ? (
+            <MessageActionBar
+              messageRole="assistant"
+              timestampIso={message.createdAt}
+              actions={resolvedActions}
+              extra={extraActions}
             />
-          ) : (
-            actions
-          )}
+          ) : null}
         </>
       )}
-      {segments && !hideActions && (copyText || activeRetry) ? (
-        <MessageActionRow
-          messageId={message.id}
-          copyText={copyText}
-          retryPrompt={activeRetry}
-          onRetry={onRetry}
+      {segments && !primaryInSegments && showAssistantBar ? (
+        <MessageActionBar
+          messageRole="assistant"
+          timestampIso={message.createdAt}
+          actions={resolvedActions}
+          extra={extraActions}
         />
       ) : null}
     </article>

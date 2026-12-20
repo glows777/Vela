@@ -10,6 +10,7 @@ import type {
 } from '../../shared/herdr.ts'
 import { stripAgentTitlePrefix } from '../components/agent-icon.tsx'
 import { MessageView } from '../components/message.tsx'
+import type { MessageActionHandlers } from '../components/message-actions.tsx'
 import { styles } from '../components/message-styles.ts'
 import { ReplyText } from '../components/streaming-markdown.tsx'
 import { ThinkingBlock } from '../components/thinking-block.tsx'
@@ -204,12 +205,14 @@ export const HerdrTranscriptMessageItem = memo(
     trailing,
     assistantLabel,
     isPending,
+    messageActions,
   }: {
     store: HerdrRevealStore | null
     message: DisplayMessage
     trailing: TrailingAssistantTarget | null
     assistantLabel: string
     isPending: boolean
+    messageActions?: MessageActionHandlers
   }) {
     const reveal = useHerdrRevealSnapshot(store)
     const isRevealingTail = Boolean(
@@ -229,7 +232,8 @@ export const HerdrTranscriptMessageItem = memo(
           message={renderedMessage}
           assistantLabel={assistantLabel}
           liveAnswer={isRevealingTail}
-          hideActions
+          messageActions={messageActions}
+          hideActions={isPending || isRevealingTail}
         />
       </div>
     )
