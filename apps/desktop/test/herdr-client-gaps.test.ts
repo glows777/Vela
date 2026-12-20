@@ -13,9 +13,21 @@ import {
 } from '../src/renderer/herdr/herdr-settings-store.ts'
 import { buildHerdrSidebarModel } from '../src/renderer/herdr/herdr-sidebar-model.ts'
 import {
+  autoExpandHerdrCollapsed,
   buildHerdrStatusSidebarView,
+  buildHerdrTimeSidebarView,
   findAdjacentLiveAgent,
+  findHerdrSelectedCollapseKey,
   findNextAttentionAgent,
+  formatHerdrRelativeTime,
+  HERDR_OTHER_COLLAPSE_KEY,
+  HERDR_SIDEBAR_SORT_OPTIONS,
+  HERDR_STATUS_TERMS_COLLAPSE_KEY,
+  HERDR_TIME_TERMS_COLLAPSE_KEY,
+  herdrStatusCollapseKey,
+  herdrTimeCollapseKey,
+  loadHerdrSidebarSortMode,
+  saveHerdrSidebarSortMode,
   sortHerdrSidebarModel,
 } from '../src/renderer/herdr/herdr-sidebar-sort.ts'
 import { buildSafeMachineCommands } from '../src/renderer/settings/herdr-machines-section.tsx'
@@ -207,6 +219,268 @@ describe('Herdr sidebar sorting, status grouping, and attention navigation', () 
     expect(findAdjacentLiveAgent(snapshot, null, 1)).toBe('t-work')
     expect(findAdjacentLiveAgent(snapshot, 't-work', 1)).toBe('t-idle')
     expect(findAdjacentLiveAgent(snapshot, 't-work', -1)).toBe('t-unread')
+  })
+
+  test('buildHerdrTimeSidebarView buckets Pinned / Today / Yesterday / Earlier across local calendar boundaries, ties by address, and isolates Terminals', () => {
+    const now = new Date(2026, 5, 15, 14, 30, 0).getTime()
+    const startOfToday = new Date(2026, 5, 15, 0, 0, 0).getTime()
+    const startOfYesterday = new Date(2026, 5, 14, 0, 0, 0).getTime()
+
+    const timeSnap = makeSnapshot([
+      // Old pinned agent must appear ONLY in Pinned, never duplicated in Earlier.
+      makeTerminal({
+        address: 't-pin-old',
+        title: 'Old pinned',
+        labels: { 'herdr.space': 'sp-b', 'herdr.pinned': '1' },
+        status_ms: startOfYesterday - 5 * 86_400_000,
+      }),
+      makeTerminal({
+        address: 't-pin-new',
+        title: 'New pinned',
+        labels: { 'herdr.space': 'sp-a', 'herdr.pinned': '1' },
+        status_ms: now - 120_000,
+      }),
+      // Future-skewed timestamp lands cleanly in Today.
+      makeTerminal({
+        address: 't-future',
+        title: 'Future skew',
+        labels: { 'herdr.space': 'sp-a' },
+        status_ms: now + 90_000,
+      }),
+      // Equal activity timestamps tie-break deterministically by address ascending.
+      makeTerminal({
+        address: 't-tie-b',
+        title: 'Tie B',
+        labels: { 'herdr.space': 'sp-b' },
+        status_ms: startOfToday,
+      }),
+      makeTerminal({
+        address: 't-tie-a',
+        title: 'Tie A',
+        labels: { 'herdr.space': 'sp-b' },
+        status_ms: null,
+        created_ms: startOfToday,
+      }),
+      // Exact local midnight boundary: 1ms before today belongs to Yesterday.
+      makeTerminal({
+        address: 't-yest-late',
+        title: 'Yesterday late',
+        labels: { 'herdr.space': 'sp-a' },
+        status_ms: startOfToday - 1,
+      }),
+      makeTerminal({
+        address: 't-yest-start',
+        title: 'Yesterday start',
+        labels: { 'herdr.space': 'sp-a' },
+        status_ms: startOfYesterday,
+      }),
+      // 1ms before yesterday belongs to Earlier.
+      makeTerminal({
+        address: 't-earlier',
+        title: 'Earlier agent',
+        labels: {},
+        cwd: null,
+        status_ms: startOfYesterday - 1,
+      }),
+      // Non-AI shells (in space and in Other) belong exclusively to Terminals.
+      makeTerminal({
+        address: 't-shell-space',
+        engine: null,
+        title: 'zsh',
+        argv: ['/bin/zsh'],
+        status: null,
+        labels: { 'herdr.space': 'sp-a' },
+        foreground: {
+          pid: 51,
+          name: 'zsh',
+          argv: ['-zsh'],
+          cwd: '/work/alpha',
+        },
+        created_ms: now - 5_000,
+        status_ms: null,
+      }),
+      makeTerminal({
+        address: 't-shell-other',
+        engine: null,
+        title: 'bash',
+        argv: ['/bin/bash'],
+        status: null,
+        cwd: null,
+        labels: {},
+        foreground: null,
+        created_ms: now - 10_000,
+        status_ms: null,
+      }),
+    ])
+    timeSnap.docs['']!.spaces[0]!.tabs[0]!.terminals = [
+      't-pin-old',
+      't-tie-b',
+      't-tie-a',
+    ]
+    timeSnap.docs['']!.spaces[1]!.tabs[0]!.terminals = [
+      't-pin-new',
+      't-future',
+      't-yest-late',
+      't-yest-start',
+      't-shell-space',
+    ]
+
+    const model = buildHerdrSidebarModel(timeSnap)
+    const view = buildHerdrTimeSidebarView(model, now)
+
+    expect(view.sections.map((s) => [s.bucket, s.label])).toEqual([
+      ['pinned', 'Pinned'],
+      ['today', 'Today'],
+      ['yesterday', 'Yesterday'],
+      ['earlier', 'Earlier'],
+    ])
+    expect(view.sections[0]!.items.map((e) => e.item.terminal.address)).toEqual(
+      ['t-pin-new', 't-pin-old'],
+    )
+    expect(view.sections[1]!.items.map((e) => e.item.terminal.address)).toEqual(
+      ['t-future', 't-tie-a', 't-tie-b'],
+    )
+    expect(view.sections[2]!.items.map((e) => e.item.terminal.address)).toEqual(
+      ['t-yest-late', 't-yest-start'],
+    )
+    expect(view.sections[3]!.items.map((e) => e.item.terminal.address)).toEqual(
+      ['t-earlier'],
+    )
+    expect(view.sections[3]!.items[0]!.spaceName).toBe('Other')
+    expect(view.terminals.map((e) => e.item.terminal.address)).toEqual([
+      't-shell-space',
+      't-shell-other',
+    ])
+
+    // Empty buckets are omitted completely.
+    const todayOnlyModel = buildHerdrSidebarModel(
+      makeSnapshot([
+        makeTerminal({
+          address: 't-only-today',
+          labels: { 'herdr.space': 'sp-a' },
+          status_ms: now - 30_000,
+        }),
+      ]),
+    )
+    const todayOnlyView = buildHerdrTimeSidebarView(todayOnlyModel, now)
+    expect(todayOnlyView.sections.map((s) => s.bucket)).toEqual(['today'])
+    expect(todayOnlyView.terminals).toEqual([])
+
+    // Auto-expand collapse key lookup covers time, status, mode-isolated terminals, space, and Other.
+    const statusView = buildHerdrStatusSidebarView(model)
+    expect(HERDR_TIME_TERMS_COLLAPSE_KEY).not.toBe(
+      HERDR_STATUS_TERMS_COLLAPSE_KEY,
+    )
+    expect(
+      findHerdrSelectedCollapseKey({
+        current: 'agent:t-yest-late',
+        model,
+        statusView: null,
+        timeView: view,
+      }),
+    ).toBe(herdrTimeCollapseKey('yesterday'))
+    expect(
+      findHerdrSelectedCollapseKey({
+        current: 'agent:t-shell-other',
+        model,
+        statusView: null,
+        timeView: view,
+      }),
+    ).toBe(HERDR_TIME_TERMS_COLLAPSE_KEY)
+    expect(
+      findHerdrSelectedCollapseKey({
+        current: 'agent:t-shell-other',
+        model,
+        statusView,
+        timeView: null,
+      }),
+    ).toBe(HERDR_STATUS_TERMS_COLLAPSE_KEY)
+    expect(
+      findHerdrSelectedCollapseKey({
+        current: 'agent:t-future',
+        model,
+        statusView,
+        timeView: null,
+      }),
+    ).toBe(herdrStatusCollapseKey('idle'))
+    expect(
+      findHerdrSelectedCollapseKey({
+        current: 'agent:t-earlier',
+        model,
+        statusView: null,
+        timeView: null,
+      }),
+    ).toBe(HERDR_OTHER_COLLAPSE_KEY)
+
+    // autoExpandHerdrCollapsed clears explicit `true` collapses but preserves explicit `false`
+    // expansions (so clicking a terminal inside an opened Terminals/Other bucket and clicking away
+    // never slams it shut).
+    const explicitOpen = {
+      [HERDR_TIME_TERMS_COLLAPSE_KEY]: false,
+      [HERDR_OTHER_COLLAPSE_KEY]: false,
+    }
+    expect(
+      autoExpandHerdrCollapsed(explicitOpen, HERDR_TIME_TERMS_COLLAPSE_KEY),
+    ).toBe(explicitOpen)
+    expect(
+      autoExpandHerdrCollapsed(explicitOpen, HERDR_OTHER_COLLAPSE_KEY),
+    ).toBe(explicitOpen)
+    const absent = { [HERDR_STATUS_TERMS_COLLAPSE_KEY]: true }
+    expect(
+      autoExpandHerdrCollapsed(absent, HERDR_TIME_TERMS_COLLAPSE_KEY),
+    ).toBe(absent)
+    expect(
+      autoExpandHerdrCollapsed(
+        {
+          [HERDR_TIME_TERMS_COLLAPSE_KEY]: true,
+          [HERDR_STATUS_TERMS_COLLAPSE_KEY]: true,
+        },
+        HERDR_TIME_TERMS_COLLAPSE_KEY,
+      ),
+    ).toEqual({ [HERDR_STATUS_TERMS_COLLAPSE_KEY]: true })
+  })
+
+  test('formatHerdrRelativeTime and sort mode persistence support Recent (time)', () => {
+    const now = 1_750_000_000_000
+    expect(formatHerdrRelativeTime(now + 30_000, now)).toBe('now')
+    expect(formatHerdrRelativeTime(now, now)).toBe('now')
+    expect(formatHerdrRelativeTime(now - 59_999, now)).toBe('now')
+    expect(formatHerdrRelativeTime(now - 60_000, now)).toBe('1m')
+    expect(formatHerdrRelativeTime(now - 59 * 60_000 - 59_000, now)).toBe('59m')
+    expect(formatHerdrRelativeTime(now - 60 * 60_000, now)).toBe('1h')
+    expect(formatHerdrRelativeTime(now - 23 * 3_600_000 - 59_000, now)).toBe(
+      '23h',
+    )
+    expect(formatHerdrRelativeTime(now - 24 * 3_600_000, now)).toBe('1d')
+    expect(formatHerdrRelativeTime(now - 4.8 * 86_400_000, now)).toBe('4d')
+
+    expect(HERDR_SIDEBAR_SORT_OPTIONS.map((o) => [o.value, o.label])).toEqual([
+      ['space', 'By space'],
+      ['time', 'By recent'],
+      ['status', 'By status'],
+      ['name', 'By name'],
+    ])
+
+    const orig = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+    const store = new Map<string, string>()
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => store.set(k, String(v)),
+        removeItem: (k: string) => store.delete(k),
+      },
+    })
+    try {
+      expect(loadHerdrSidebarSortMode()).toBe('space')
+      saveHerdrSidebarSortMode('time')
+      expect(loadHerdrSidebarSortMode()).toBe('time')
+      store.set('vela:herdr-sidebar-sort', 'invalid')
+      expect(loadHerdrSidebarSortMode()).toBe('space')
+    } finally {
+      if (orig) Object.defineProperty(globalThis, 'localStorage', orig)
+      else delete (globalThis as { localStorage?: unknown }).localStorage
+    }
   })
 })
 

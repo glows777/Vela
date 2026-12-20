@@ -3345,11 +3345,56 @@ export async function verifyHerdrUi(
       })
       .waitFor()
 
-    // 13. Space `+` passes `spaceId`, modal closes immediately on Frame 0, HerdrStartupCard steps through real stages + >8s Open Terminal escape hatch, Retry/Dismiss, and mid-launch switch-away.
+    // 13. Space `+` expands leftward of `>_ N` so the terminal chip stays 0px stationary on hover, passes `spaceId`, modal closes immediately on Frame 0, HerdrStartupCard steps through real stages + >8s Open Terminal escape hatch, Retry/Dismiss, and mid-launch switch-away.
     await page.evaluate(() => window.__herdrUiTest?.setDeferNextRun(true))
-    await agentsSection
-      .getByRole('button', { name: 'New agent in vela-app', exact: true })
-      .click()
+    const velaSpaceRow = agentsSection.locator(
+      '[data-space-id="sp-vela"] [data-space-row="true"]',
+    )
+    const velaSpaceAdd = agentsSection.getByRole('button', {
+      name: 'New agent in vela-app',
+      exact: true,
+    })
+    await page.mouse.move(0, 0)
+    await page.waitForFunction(() => {
+      const add = document.querySelector<HTMLElement>(
+        '[data-space-id="sp-vela"] button[aria-label="New agent in vela-app"]',
+      )
+      return add !== null && add.getBoundingClientRect().width < 0.5
+    })
+    const chipRightBeforeHover = await page.evaluate(() => {
+      const chip = document.querySelector<HTMLElement>(
+        '[data-terminals-chip="sp-vela"]',
+      )
+      return chip ? Math.round(chip.getBoundingClientRect().right) : null
+    })
+    await velaSpaceRow.hover()
+    await page.waitForFunction(() => {
+      const add = document.querySelector<HTMLElement>(
+        '[data-space-id="sp-vela"] button[aria-label="New agent in vela-app"]',
+      )
+      return add !== null && add.getBoundingClientRect().width >= 19
+    })
+    const afterHoverLayout = await page.evaluate(() => {
+      const chip = document.querySelector<HTMLElement>(
+        '[data-terminals-chip="sp-vela"]',
+      )
+      const add = document.querySelector<HTMLElement>(
+        '[data-space-id="sp-vela"] button[aria-label="New agent in vela-app"]',
+      )
+      if (!chip || !add) return null
+      const chipRect = chip.getBoundingClientRect()
+      const addRect = add.getBoundingClientRect()
+      return {
+        chipRight: Math.round(chipRect.right),
+        addLeftOfChip: addRect.right <= chipRect.left + 1,
+      }
+    })
+    expect(chipRightBeforeHover).not.toBeNull()
+    expect(afterHoverLayout).toEqual({
+      chipRight: chipRightBeforeHover,
+      addLeftOfChip: true,
+    })
+    await velaSpaceAdd.click()
     await newAgentDlg.waitFor()
     await newAgentDlg
       .getByText('Opens a new tab in this space · /fixture/vela', {
@@ -3682,6 +3727,7 @@ export async function verifyHerdrUi(
         'folder:/fixture/scripts',
     )
 
+    await scriptsGroup.locator('[data-space-row="true"]').hover()
     await scriptsGroup
       .getByRole('button', { name: 'New agent in scripts', exact: true })
       .click()

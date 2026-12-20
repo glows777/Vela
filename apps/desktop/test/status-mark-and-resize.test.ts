@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { AgentIcon } from '../src/renderer/components/agent-icon.tsx'
 import { StateMark } from '../src/renderer/components/state-mark.tsx'
 import { ThinkingBlock } from '../src/renderer/components/thinking-block.tsx'
 import {
@@ -392,6 +393,184 @@ describe('Pack A StatusMark 6-state taxonomy (4A)', () => {
     expect(customBtn.indexOf('data-agent-icon="shell"')).toBeLessThan(
       customBtn.indexOf('>Custom agent row<'),
     )
+  })
+
+  test('AgentIcon renders monochrome-until-selected layers only when inactiveMuted is enabled across all 5 engines', () => {
+    for (const engine of ['agy', 'claude', 'codex', 'pi'] as const) {
+      const fullColor = renderToStaticMarkup(
+        createElement(AgentIcon, { engine }),
+      )
+      expect(fullColor).toContain(`data-agent-icon="${engine}"`)
+      expect(fullColor).toContain('<img')
+      expect(fullColor).not.toContain('data-agent-icon-layer="mono"')
+      expect(fullColor).not.toContain('<svg')
+
+      const muted = renderToStaticMarkup(
+        createElement(AgentIcon, { engine, inactiveMuted: true }),
+      )
+      expect(muted).toContain(`data-agent-icon="${engine}"`)
+      expect(muted).toContain('data-inactive-muted="true"')
+      expect(muted).toContain('data-agent-icon-layer="mono"')
+      expect(muted).toContain('fill="currentColor"')
+      expect(muted).toContain('text-subtle')
+      expect(muted).toContain('group-hover/nav-row:text-muted')
+      expect(muted).toContain('group-aria-[current=page]/nav-row:opacity-0')
+      expect(muted).toContain('data-agent-icon-layer="brand"')
+      expect(muted).toContain('group-aria-[current=page]/nav-row:opacity-100')
+      // Keep single outer span with zero nested spans so nth-of-type title selectors stay intact.
+      expect(muted.match(/<span\b/g)?.length).toBe(1)
+    }
+
+    const velaDefault = renderToStaticMarkup(
+      createElement(AgentIcon, { engine: 'vela' }),
+    )
+    expect(velaDefault).toContain('data-agent-icon="vela"')
+    expect(velaDefault).not.toContain('grayscale')
+
+    const velaMuted = renderToStaticMarkup(
+      createElement(AgentIcon, { engine: 'vela', inactiveMuted: true }),
+    )
+    expect(velaMuted).toContain('data-agent-icon="vela"')
+    expect(velaMuted).toContain('data-inactive-muted="true"')
+    expect(velaMuted).toContain('grayscale')
+    expect(velaMuted).toContain('contrast-[0.95]')
+    expect(velaMuted).toContain('opacity-70')
+    expect(velaMuted).toContain('group-hover/nav-row:opacity-85')
+    expect(velaMuted).toContain('group-aria-[current=page]/nav-row:grayscale-0')
+    expect(velaMuted).toContain(
+      'group-aria-[current=page]/nav-row:contrast-100',
+    )
+    expect(velaMuted).toContain('group-aria-[current=page]/nav-row:opacity-100')
+  })
+
+  test('SidebarAgents renders S1 flush-right sort icon trigger, Recent buckets with Pinned duplicate-pin suppression, and collapsible Status tree', () => {
+    const store = installMockLocalStorage()
+    const now = Date.now()
+    const snapshot: HerdrSnapshot = {
+      connection: 'connected',
+      socketPath: '/tmp/herdr.sock',
+      version: '0.1.23',
+      coreName: 'default',
+      features: ['automatic_input'],
+      machines: [],
+      docs: {
+        '': {
+          machine: null,
+          version: 1,
+          spaces: [
+            {
+              id: 'sp-vela',
+              name: 'vela-app',
+              folder: '/work/vela',
+              tabs: [
+                {
+                  id: 'tab-1',
+                  name: '1',
+                  terminals: ['t-pin', 't-today', 't-shell'],
+                },
+              ],
+            },
+          ],
+        },
+      },
+      templates: [],
+      herdrAppAvailable: false,
+      sessionTitles: {},
+      terminals: [
+        makeTerminal({
+          address: 't-pin',
+          engine: 'claude',
+          title: 'Pinned task',
+          labels: { 'herdr.space': 'sp-vela', 'herdr.pinned': '1' },
+          status: { state: 'working', app: 'claude' },
+          status_ms: now - 120_000,
+        }),
+        makeTerminal({
+          address: 't-today',
+          engine: 'agy',
+          title: 'Active task',
+          labels: { 'herdr.space': 'sp-vela' },
+          status: { state: 'idle', app: 'agy' },
+          status_ms: now - 30_000,
+        }),
+        makeTerminal({
+          address: 't-shell',
+          engine: null,
+          title: 'zsh',
+          argv: ['/bin/zsh'],
+          status: null,
+          labels: { 'herdr.space': 'sp-vela' },
+          foreground: {
+            pid: 99,
+            name: 'zsh',
+            argv: ['-zsh'],
+            cwd: '/work/vela',
+          },
+          created_ms: now - 60_000,
+          status_ms: null,
+        }),
+      ],
+    }
+
+    // Default Space view: New agent `+` sits to the LEFT of the flush-right S1 sort icon trigger.
+    const spaceHtml = renderToStaticMarkup(
+      createElement(SidebarAgents, {
+        snapshot,
+        current: 'agent:t-pin',
+        onSelectAgent: () => {},
+        onNewAgent: () => {},
+      }),
+    )
+    expect(spaceHtml).toContain('role="combobox"')
+    expect(spaceHtml).toContain('aria-label="Sort agents: Space"')
+    expect(spaceHtml).toContain('data-sort-mode="space"')
+    expect(spaceHtml).toContain('By recent')
+    expect(spaceHtml.indexOf('aria-label="New agent"')).toBeLessThan(
+      spaceHtml.indexOf('aria-label="Sort agents: Space"'),
+    )
+    // Space view retains inline Pin icon on pinned rows and uses inactiveMuted icons.
+    expect(spaceHtml).toContain('aria-label="Pinned"')
+    expect(spaceHtml).toContain('data-inactive-muted="true"')
+
+    // Recent (`time`) view: sort icon lifts to text-ink, Pinned bucket suppresses redundant inline <Pin />.
+    store.set('vela:herdr-sidebar-sort', 'time')
+    const timeHtml = renderToStaticMarkup(
+      createElement(SidebarAgents, {
+        snapshot,
+        current: 'agent:t-pin',
+        onSelectAgent: () => {},
+        onNewAgent: () => {},
+      }),
+    )
+    expect(timeHtml).toContain('aria-label="Sort agents: Recent"')
+    expect(timeHtml).toContain('data-sort-mode="time"')
+    expect(timeHtml).toContain('data-time-section="pinned"')
+    expect(timeHtml).toContain('data-time-section="today"')
+    expect(timeHtml).toContain('data-terminals-section="true"')
+    expect(timeHtml).toContain('vela-app · 2m')
+    expect(timeHtml).toContain('vela-app · now')
+    const pinnedSlice = timeHtml.slice(
+      timeHtml.indexOf('data-time-section="pinned"'),
+      timeHtml.indexOf('data-time-section="today"'),
+    )
+    expect(pinnedSlice).toContain('Pinned task')
+    expect(pinnedSlice).not.toContain('aria-label="Pinned"')
+
+    // Status view uses unified collapsible tree groups and preserves inline <Pin /> on pinned rows.
+    store.set('vela:herdr-sidebar-sort', 'status')
+    const statusHtml = renderToStaticMarkup(
+      createElement(SidebarAgents, {
+        snapshot,
+        current: 'agent:t-pin',
+        onSelectAgent: () => {},
+        onNewAgent: () => {},
+      }),
+    )
+    expect(statusHtml).toContain('aria-label="Sort agents: Status"')
+    expect(statusHtml).toContain('data-status-section="running"')
+    expect(statusHtml).toContain('aria-expanded="true"')
+    expect(statusHtml).toContain('border-l-tree-guide')
+    expect(statusHtml).toContain('aria-label="Pinned"')
   })
 })
 

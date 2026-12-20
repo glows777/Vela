@@ -634,12 +634,80 @@ test('Herdr client gaps E2E: remote machines, mute/notifications, sidebar sort +
     await agents.locator('[data-status-section="waiting"]').waitFor()
     await agents.locator('[data-status-section="running"]').waitFor()
     await agents.locator('[data-status-section="unread"]').waitFor()
-    await agents.getByRole('button', { name: /Terminals/ }).waitFor()
+    const statusTermsToggle = agents.getByRole('button', { name: /Terminals/ })
+    await statusTermsToggle.waitFor()
+    expect(await statusTermsToggle.getAttribute('aria-expanded')).toBe('false')
     await captureThemePair(page, shotDir, 'herdr-sidebar-status-find')
 
     await findInput.focus()
     await page.keyboard.press('Escape')
     await findInput.waitFor({ state: 'hidden' })
+
+    // Typeahead ignores non-matching keys when closed and matches short labels ('r' -> Recent).
+    await sortCombo.focus()
+    await page.keyboard.press('x')
+    expect(await sortCombo.getAttribute('aria-expanded')).toBe('false')
+    await page.keyboard.press('r')
+    await page.getByRole('option', { name: 'By recent' }).waitFor()
+    expect(await sortCombo.getAttribute('aria-expanded')).toBe('true')
+    await page.keyboard.press('Enter')
+    expect(await sortCombo.getAttribute('data-sort-mode')).toBe('time')
+    const earlierSection = agents.locator('[data-time-section="earlier"]')
+    await earlierSection.waitFor()
+    const recentOrder = await earlierSection
+      .locator('ul button[data-agent-status] > [data-agent-icon] + span')
+      .allTextContents()
+    expect(recentOrder).toEqual([
+      'Deploy migration',
+      'Audit auth flow',
+      'Fix cache race',
+    ])
+    // Collapse and re-expand Recent L2 bucket cleanly and persist to localStorage.
+    const earlierToggle = earlierSection.getByRole('button', {
+      name: /Earlier/,
+    })
+    await earlierToggle.click()
+    expect(await earlierToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(
+      await page.evaluate(() =>
+        JSON.parse(
+          localStorage.getItem('vela:herdr-sidebar-collapsed') ?? '{}',
+        ),
+      ),
+    ).toMatchObject({ '__time__:earlier': true })
+    await earlierToggle.click()
+    expect(await earlierToggle.getAttribute('aria-expanded')).toBe('true')
+
+    // Explicitly opening Recent > Terminals survives selecting a terminal and clicking away,
+    // and stays isolated from Status > Terminals collapse state.
+    const timeTermsToggle = agents
+      .locator('[data-terminals-section="true"]')
+      .getByRole('button', { name: /Terminals/ })
+    expect(await timeTermsToggle.getAttribute('aria-expanded')).toBe('false')
+    await timeTermsToggle.click()
+    expect(await timeTermsToggle.getAttribute('aria-expanded')).toBe('true')
+    await agents
+      .locator('[data-terminals-section="true"]')
+      .getByRole('button', { name: /zsh/ })
+      .click()
+    await earlierSection
+      .getByRole('button', { name: /Audit auth flow/ })
+      .click()
+    expect(await timeTermsToggle.getAttribute('aria-expanded')).toBe('true')
+    expect(
+      await page.evaluate(() =>
+        JSON.parse(
+          localStorage.getItem('vela:herdr-sidebar-collapsed') ?? '{}',
+        ),
+      ),
+    ).toMatchObject({ __time_terminals__: false })
+    await sortCombo.click()
+    await page.getByRole('option', { name: 'By status' }).click()
+    expect(
+      await agents
+        .getByRole('button', { name: /Terminals/ })
+        .getAttribute('aria-expanded'),
+    ).toBe('false')
 
     // Sort By name places alpha-api before vela-app.
     await sortCombo.click()
@@ -766,7 +834,8 @@ test('Herdr client gaps E2E: remote machines, mute/notifications, sidebar sort +
       { spaceId: 'sp-vela', name: 'Vela Core' },
     ])
     expect(calls.rm).toEqual(['t-fin-shell'])
-    expect(calls.attach).toEqual([])
+    // Only the explicitly opened `zsh` (`t-shell`) terminal attaches a live PTY; AI agents stay GUI-only.
+    expect(calls.attach.filter((addr) => addr !== 't-shell')).toEqual([])
     expect(calls.readScreen).toContain('t-fin-shell')
     expect(pageErrors).toEqual([])
   } finally {

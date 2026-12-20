@@ -26,11 +26,13 @@ export const styles = {
   inner:
     'flex flex-1 flex-col min-h-0 overflow-y-auto pt-0 px-[var(--vela-space-2)] pb-[14px] [mask-image:linear-gradient(to_bottom,#000_calc(100%-14px),transparent)] hc:[mask-image:none]',
   nav: 'flex flex-col gap-[2px]',
-  projects: 'flex flex-none flex-col gap-[2px] mt-[14px]',
+  projects:
+    'flex flex-none flex-col gap-[2px] mt-[12px] pt-[10px] border-t border-hairline',
   sectionHead:
-    'vela-sidebar-section-head flex items-center justify-between min-h-[24px] pr-1 pl-[10px]',
-  label: 'm-0 text-subtle text-[11px] font-semibold',
-  add: 'vela-sidebar-add grid place-items-center size-[24px] p-0 border-0 rounded-control bg-transparent text-subtle cursor-default [transition:opacity_140ms_var(--vela-ease-standard),background-color_120ms_var(--vela-ease-standard)] hover:bg-sidebar-hover hover:text-ink active:bg-sidebar-selected',
+    'vela-sidebar-section-head relative flex items-center justify-between min-h-[24px] pr-[6px] pb-[2px] pl-[10px]',
+  label:
+    'm-0 text-subtle text-[10.5px] font-semibold uppercase tracking-[0.06em]',
+  add: 'vela-sidebar-add grid flex-none place-items-center size-[22px] p-0 border-0 rounded-[6px] bg-transparent text-subtle cursor-default [transition:opacity_140ms_var(--vela-ease-standard),background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)] hover:bg-sidebar-hover hover:text-ink active:bg-sidebar-selected',
   list: 'flex flex-col gap-[2px] m-0 p-0 list-none',
   /* Mint marks where you are. */
   navPill:
