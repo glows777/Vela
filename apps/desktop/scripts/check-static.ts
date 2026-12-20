@@ -24,6 +24,17 @@ const checks: CheckCommand[] = [
     ],
   },
   {
+    label: 'tsc bridge',
+    cmd: [
+      process.execPath,
+      'x',
+      '--no-install',
+      'tsc',
+      '-p',
+      'tsconfig.bridge.json',
+    ],
+  },
+  {
     label: 'tsc renderer',
     cmd: [process.execPath, 'x', '--no-install', 'tsc', '-p', 'tsconfig.json'],
   },
