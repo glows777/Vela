@@ -1,0 +1,518 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		E4A000030000000000000001 /* VelaProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = E4A000020000000000000001 /* VelaProtocol */; };
+		E4A000030000000000000002 /* VelaUI in Frameworks */ = {isa = PBXBuildFile; productRef = E4A000020000000000000002 /* VelaUI */; };
+		E4A000030000000000000003 /* VelaProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = E4A000020000000000000003 /* VelaProtocol */; };
+		E4A000030000000000000004 /* VelaUI in Frameworks */ = {isa = PBXBuildFile; productRef = E4A000020000000000000004 /* VelaUI */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		1E4278A065129E6856211214 /* VelaTests proxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = E72F1D8274DCB4575074A694;
+			proxyType = 1;
+			remoteGlobalIDString = BF3504E19E6E0E29F749C7C7;
+			remoteInfo = Vela;
+		};
+		D26C7566D696CCA959718E50 /* VelaUITests proxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = E72F1D8274DCB4575074A694;
+			proxyType = 1;
+			remoteGlobalIDString = BF3504E19E6E0E29F749C7C7;
+			remoteInfo = Vela;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		A7B2AC711CA34A09301CB179 /* Vela.app */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			includeInIndex = 0;
+			path = Vela.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		18DFF68282A264AD1D232205 /* VelaTests.xctest */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.cfbundle;
+			includeInIndex = 0;
+			path = VelaTests.xctest;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		E6C4C05288F5938259C23FBC /* VelaUITests.xctest */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.cfbundle;
+			includeInIndex = 0;
+			path = VelaUITests.xctest;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		A9AB231C520C9B326AA44ABD /* Info.plist */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.xml;
+			path = Info.plist;
+			sourceTree = "<group>";
+		};
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		EADB1919F40892CF43345937 /* Vela sources */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Vela;
+			sourceTree = "<group>";
+		};
+		EC68DE0D4F1E2B33DC82029E /* VelaTests sources */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = VelaTests;
+			sourceTree = "<group>";
+		};
+		057FA33268AA16B460F2057F /* VelaUITests sources */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = VelaUITests;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A7C7E5C4ECAAC9FE3C59D70F /* Vela Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E4A000030000000000000001 /* VelaProtocol in Frameworks */,
+				E4A000030000000000000002 /* VelaUI in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		9BDFCFFD8DC8FEB75F4D6669 /* VelaTests Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E4A000030000000000000003 /* VelaProtocol in Frameworks */,
+				E4A000030000000000000004 /* VelaUI in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1E11AC08CB8AFBF5FBCE9208 /* VelaUITests Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		66344B5D7F8EA8ACCEAA0C82 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A7B2AC711CA34A09301CB179,
+				18DFF68282A264AD1D232205,
+				E6C4C05288F5938259C23FBC,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		D117D1752A203DCD26C2EC89 /* Main */ = {
+			isa = PBXGroup;
+			children = (
+				EADB1919F40892CF43345937,
+				EC68DE0D4F1E2B33DC82029E,
+				057FA33268AA16B460F2057F,
+				A9AB231C520C9B326AA44ABD,
+				66344B5D7F8EA8ACCEAA0C82,
+			);
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		BF3504E19E6E0E29F749C7C7 /* Vela */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 7F9CD94FE71312897AEF3C8D;
+			buildPhases = (
+				87CAE7A551213DD57D69D84E,
+				A7C7E5C4ECAAC9FE3C59D70F,
+				27A89EB87121174655F5EA7D,
+			);
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (
+				EADB1919F40892CF43345937,
+			);
+			name = Vela;
+			packageProductDependencies = (
+				E4A000020000000000000001 /* VelaProtocol */,
+				E4A000020000000000000002 /* VelaUI */,
+			);
+			productName = Vela;
+			productReference = A7B2AC711CA34A09301CB179;
+			productType = "com.apple.product-type.application";
+		};
+		7E925CCE7E41F91448BE0F56 /* VelaTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D460654946986623C1D03773;
+			buildPhases = (
+				2A0612BEE666590E1539FB72,
+				9BDFCFFD8DC8FEB75F4D6669,
+				A76B5443455F418E20CFBE00,
+			);
+			buildRules = ();
+			dependencies = (
+				2E1AE60DBDCA0FB6330B184B,
+			);
+			fileSystemSynchronizedGroups = (
+				EC68DE0D4F1E2B33DC82029E,
+			);
+			name = VelaTests;
+			packageProductDependencies = (
+				E4A000020000000000000003 /* VelaProtocol */,
+				E4A000020000000000000004 /* VelaUI */,
+			);
+			productName = VelaTests;
+			productReference = 18DFF68282A264AD1D232205;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		993D8126EECBBA45D73C83D8 /* VelaUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = DA4A3497CC26030EB97A5CDA;
+			buildPhases = (
+				54055F4292A39C334FE56C63,
+				1E11AC08CB8AFBF5FBCE9208,
+				B14B656F362D8BA33D888194,
+			);
+			buildRules = ();
+			dependencies = (
+				338A3C690F2785E223557399,
+			);
+			fileSystemSynchronizedGroups = (
+				057FA33268AA16B460F2057F,
+			);
+			name = VelaUITests;
+			productName = VelaUITests;
+			productReference = E6C4C05288F5938259C23FBC;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		E72F1D8274DCB4575074A694 /* Project */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastUpgradeCheck = 2660;
+				TargetAttributes = {
+					BF3504E19E6E0E29F749C7C7 = {
+						CreatedOnToolsVersion = 26.6;
+					};
+					7E925CCE7E41F91448BE0F56 = {
+						CreatedOnToolsVersion = 26.6;
+						TestTargetID = BF3504E19E6E0E29F749C7C7;
+					};
+					993D8126EECBBA45D73C83D8 = {
+						CreatedOnToolsVersion = 26.6;
+						TestTargetID = BF3504E19E6E0E29F749C7C7;
+					};
+				};
+			};
+			buildConfigurationList = BD4181A77960EB6072129D50;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = D117D1752A203DCD26C2EC89;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				E4A000010000000000000001 /* XCLocalSwiftPackageReference "Packages/VelaMobile" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 66344B5D7F8EA8ACCEAA0C82;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				BF3504E19E6E0E29F749C7C7,
+				7E925CCE7E41F91448BE0F56,
+				993D8126EECBBA45D73C83D8,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		27A89EB87121174655F5EA7D /* Vela Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A76B5443455F418E20CFBE00 /* VelaTests Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B14B656F362D8BA33D888194 /* VelaUITests Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		87CAE7A551213DD57D69D84E /* Vela Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		2A0612BEE666590E1539FB72 /* VelaTests Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		54055F4292A39C334FE56C63 /* VelaUITests Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		2E1AE60DBDCA0FB6330B184B /* VelaTests dependency */ = {
+			isa = PBXTargetDependency;
+			target = BF3504E19E6E0E29F749C7C7;
+			targetProxy = 1E4278A065129E6856211214;
+		};
+		338A3C690F2785E223557399 /* VelaUITests dependency */ = {
+			isa = PBXTargetDependency;
+			target = BF3504E19E6E0E29F749C7C7;
+			targetProxy = D26C7566D696CCA959718E50;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		17494A134F9606293F838A2B /* Project Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				COPY_PHASE_STRIP = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				TARGETED_DEVICE_FAMILY = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		7EB6AEFF4222DD9E9368C3BE /* Project Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				COPY_PHASE_STRIP = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				TARGETED_DEVICE_FAMILY = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		0F02C42EA7635272308E46BB /* Vela Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = si.velab.Vela;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				INFOPLIST_FILE = Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				ENABLE_PREVIEWS = YES;
+			};
+			name = Debug;
+		};
+		DE36EDF924B9AFDD79A97AEE /* Vela Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = si.velab.Vela;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				INFOPLIST_FILE = Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				ENABLE_PREVIEWS = YES;
+			};
+			name = Release;
+		};
+		BC34068B2998B654D6E65E39 /* VelaTests Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = si.velab.VelaTests;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Vela.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Vela";
+			};
+			name = Debug;
+		};
+		EC1DC774487013F8E29C0C7E /* VelaTests Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = si.velab.VelaTests;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Vela.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Vela";
+			};
+			name = Release;
+		};
+		C263C2D87FB510B8B1CD80C9 /* VelaUITests Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = si.velab.VelaUITests;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				TEST_TARGET_NAME = Vela;
+			};
+			name = Debug;
+		};
+		01A3D3EB8D459CB71CA3A095 /* VelaUITests Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = si.velab.VelaUITests;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				TEST_TARGET_NAME = Vela;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		BD4181A77960EB6072129D50 /* Project configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				17494A134F9606293F838A2B,
+				7EB6AEFF4222DD9E9368C3BE,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		7F9CD94FE71312897AEF3C8D /* Vela configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				0F02C42EA7635272308E46BB,
+				DE36EDF924B9AFDD79A97AEE,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		D460654946986623C1D03773 /* VelaTests configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BC34068B2998B654D6E65E39,
+				EC1DC774487013F8E29C0C7E,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		DA4A3497CC26030EB97A5CDA /* VelaUITests configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C263C2D87FB510B8B1CD80C9,
+				01A3D3EB8D459CB71CA3A095,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		E4A000010000000000000001 /* XCLocalSwiftPackageReference "Packages/VelaMobile" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/VelaMobile;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		E4A000020000000000000001 /* VelaProtocol */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = E4A000010000000000000001 /* XCLocalSwiftPackageReference "Packages/VelaMobile" */;
+			productName = VelaProtocol;
+		};
+		E4A000020000000000000002 /* VelaUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = E4A000010000000000000001 /* XCLocalSwiftPackageReference "Packages/VelaMobile" */;
+			productName = VelaUI;
+		};
+		E4A000020000000000000003 /* VelaProtocol */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = E4A000010000000000000001 /* XCLocalSwiftPackageReference "Packages/VelaMobile" */;
+			productName = VelaProtocol;
+		};
+		E4A000020000000000000004 /* VelaUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = E4A000010000000000000001 /* XCLocalSwiftPackageReference "Packages/VelaMobile" */;
+			productName = VelaUI;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = E72F1D8274DCB4575074A694 /* Project */;
+}
