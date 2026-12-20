@@ -237,4 +237,41 @@ final class EngineIconTests: XCTestCase {
         XCTAssertNil(session.pendingTerminalAddress, "Previous host's pending deep-link target must be cleared")
         XCTAssertEqual(session.connectionStatus, .connecting)
     }
+
+    @MainActor
+    func testBridgeSessionModelPersistsSortModeAndResolvesRecentlyCreatedTerminal() {
+        let suiteName = "VelaTest.sort.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let stored = BridgeCredentials(
+            baseURL: URL(string: "https://bridge.example.test:8443")!,
+            token: "test-token",
+            name: "Workstation"
+        )
+        let store = InMemoryCredentialStore(initial: stored)
+
+        let sessionA = BridgeSessionModel(credentialStore: store, defaults: defaults)
+        XCTAssertEqual(sessionA.sidebarSortMode, .space)
+        sessionA.sidebarSortMode = .status
+
+        let sessionB = BridgeSessionModel(credentialStore: store, defaults: defaults)
+        XCTAssertEqual(sessionB.sidebarSortMode, .status)
+
+        // Snapshot lookup takes precedence over fallback cache.
+        let snapshotTerminal = HerdrTerminal(address: "t-live", title: "From Snapshot", state: "live")
+        sessionB.apply(.snapshot(HerdrSnapshot(connection: .connected, terminals: [snapshotTerminal])))
+        XCTAssertEqual(sessionB.terminal(for: "t-live")?.title, "From Snapshot")
+        XCTAssertNil(sessionB.terminal(for: "t-missing"))
+    }
+
+    @MainActor
+    func testTerminalWidthModeAndStatusMarkStates() {
+        XCTAssertEqual(TerminalWidthMode.allCases, [.fixed80, .fit])
+        XCTAssertEqual(TerminalWidthMode.fixed80.label, "80c")
+        XCTAssertEqual(TerminalWidthMode.fit.label, "Fit")
+
+        for state in [HerdrStatusMarkState.thinking, .working, .blocked, .thought, .done, .loading] {
+            let view = VelaStatusMark(state: state, size: 14)
+            XCTAssertEqual(view.state, state)
+        }
+    }
 }

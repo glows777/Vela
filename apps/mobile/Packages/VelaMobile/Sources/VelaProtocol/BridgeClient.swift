@@ -239,6 +239,7 @@ public actor BridgeClient {
     private var reconnectTask: Task<Void, Never>?
 
     private var nextRequestSequence: UInt64 = 0
+    private var activeRequestIDs: Set<String> = []
     private var pendingRPCs: [String: CheckedContinuation<Data, Error>] = [:]
     private var pendingRPCTimeoutTasks: [String: Task<Void, Never>] = [:]
     private var pendingRPCSendTasks: [String: Task<Void, Never>] = [:]
@@ -381,6 +382,7 @@ public actor BridgeClient {
         nextRequestSequence &+= 1
         let requestId = "r\(nextRequestSequence)"
         let wireText = try BridgeWireParser.encodeRequest(id: requestId, scope: scope, payload: payload)
+        activeRequestIDs.insert(requestId)
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -400,10 +402,12 @@ public actor BridgeClient {
         continuation: CheckedContinuation<Data, Error>
     ) {
         if cancelledRPCIDs.remove(requestId) != nil || Task.isCancelled {
+            activeRequestIDs.remove(requestId)
             continuation.resume(throwing: CancellationError())
             return
         }
         guard webSocketTask === socket, status.isConnected else {
+            activeRequestIDs.remove(requestId)
             continuation.resume(throwing: BridgeClientError.notConnected)
             return
         }
@@ -645,6 +649,7 @@ public actor BridgeClient {
             sendTask.cancel()
         }
         pendingRPCSendTasks.removeAll()
+        activeRequestIDs.removeAll()
         cancelledRPCIDs.removeAll()
 
         let inFlight = pendingRPCs
@@ -657,6 +662,7 @@ public actor BridgeClient {
     private func cleanupPendingRPCTasks(id: String) {
         pendingRPCTimeoutTasks.removeValue(forKey: id)?.cancel()
         pendingRPCSendTasks.removeValue(forKey: id)?.cancel()
+        activeRequestIDs.remove(id)
         cancelledRPCIDs.remove(id)
     }
 
@@ -682,10 +688,11 @@ public actor BridgeClient {
     }
 
     private func cancelPendingRPC(id: String) {
+        let wasActive = activeRequestIDs.contains(id)
         cleanupPendingRPCTasks(id: id)
         if let continuation = pendingRPCs.removeValue(forKey: id) {
             continuation.resume(throwing: CancellationError())
-        } else {
+        } else if wasActive {
             cancelledRPCIDs.insert(id)
         }
     }

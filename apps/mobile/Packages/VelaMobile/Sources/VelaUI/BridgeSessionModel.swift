@@ -25,10 +25,6 @@ private struct SessionLifecycleTasks {
     var foregroundTask: Task<Void, Never>?
 }
 
-private struct HerdrGetSnapshotRequest: Encodable, Sendable {
-    let method = "getSnapshot"
-}
-
 @MainActor
 @Observable
 public final class BridgeSessionModel {
@@ -36,6 +32,7 @@ public final class BridgeSessionModel {
 
     private static let appearanceKey = "vela.monoAppearance"
     private static let textSizeKey = "vela.chatTextSize"
+    private static let sidebarSortKey = "vela.herdr.sidebarSort"
 
     private let credentialStore: any BridgeCredentialStore
     private let client: BridgeClient
@@ -53,6 +50,7 @@ public final class BridgeSessionModel {
     public private(set) var signingExpiryError: String?
     public private(set) var credentialStoreError: String?
     public private(set) var rootStage: RootPresentationStage = .welcome
+    private var recentlyCreatedTerminals: [String: HerdrTerminal] = [:]
 
     public var pendingTerminalAddress: String?
     public var pendingPairingPayload: VelaPairingPayload?
@@ -67,6 +65,12 @@ public final class BridgeSessionModel {
     public var chatTextSize: ChatTextSize {
         didSet {
             defaults.set(chatTextSize.rawValue, forKey: Self.textSizeKey)
+        }
+    }
+
+    public var sidebarSortMode: HerdrSidebarSortMode {
+        didSet {
+            defaults.set(sidebarSortMode.rawValue, forKey: Self.sidebarSortKey)
         }
     }
 
@@ -105,6 +109,9 @@ public final class BridgeSessionModel {
 
         let savedTextSize = defaults.string(forKey: Self.textSizeKey).flatMap(ChatTextSize.init(rawValue:))
         self.chatTextSize = savedTextSize ?? .default
+
+        let savedSort = defaults.string(forKey: Self.sidebarSortKey).flatMap(HerdrSidebarSortMode.init(rawValue:))
+        self.sidebarSortMode = savedSort ?? .space
 
         do {
             self.signingExpiry = try ProvisioningExpiryReader.read(from: bundle)
@@ -184,6 +191,7 @@ public final class BridgeSessionModel {
         try credentialStore.save(newCredentials)
         self.credentials = newCredentials
         self.snapshot = nil
+        self.recentlyCreatedTerminals.removeAll()
         self.connectionStatus = .connecting
         self.lastHealth = health
         self.lastWireError = nil
@@ -226,7 +234,7 @@ public final class BridgeSessionModel {
             if await client.currentStatus().isConnected {
                 if let refreshed = try? await client.sendRequest(
                     scope: .herdr,
-                    payload: HerdrGetSnapshotRequest(),
+                    payload: HerdrScopeRequest.getSnapshot,
                     as: HerdrSnapshot.self
                 ) {
                     await MainActor.run {
@@ -259,6 +267,7 @@ public final class BridgeSessionModel {
         credentials = nil
         connectionStatus = .disconnected
         snapshot = nil
+        recentlyCreatedTerminals.removeAll()
         lastHealth = nil
         lastWireError = nil
         pendingTerminalAddress = nil
@@ -282,6 +291,117 @@ public final class BridgeSessionModel {
 
     public func clearCredentialStoreError() {
         credentialStoreError = nil
+    }
+
+    // MARK: - Herdr Scope RPC Actions (Slice 4)
+
+    public func terminal(for address: String) -> HerdrTerminal? {
+        if let found = snapshot?.terminals.first(where: { $0.address == address }) {
+            return found
+        }
+        return recentlyCreatedTerminals[address]
+    }
+
+    public func eventsStream() async -> AsyncStream<BridgePushEvent> {
+        await client.events()
+    }
+
+    public func runAgent(_ input: HerdrRunInput) async throws -> HerdrTerminal {
+        let created: HerdrTerminal = try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.run(input: input),
+            as: HerdrTerminal.self
+        )
+        recentlyCreatedTerminals[created.address] = created
+        return created
+    }
+
+    public func killTerminal(_ address: String) async throws -> HerdrTerminal {
+        let updated: HerdrTerminal = try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.kill(terminal: address),
+            as: HerdrTerminal.self
+        )
+        recentlyCreatedTerminals.removeValue(forKey: address)
+        return updated
+    }
+
+    public func removeTerminal(_ address: String) async throws {
+        try await client.sendVoidRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.rm(terminal: address)
+        )
+        recentlyCreatedTerminals.removeValue(forKey: address)
+    }
+
+    public func renameTerminal(_ address: String, title: String) async throws -> HerdrTerminal {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.rename(terminal: address, title: title),
+            as: HerdrTerminal.self
+        )
+    }
+
+    public func setPinned(_ address: String, pinned: Bool) async throws -> HerdrTerminal {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.setPinned(terminal: address, pinned: pinned),
+            as: HerdrTerminal.self
+        )
+    }
+
+    public func markSeen(_ address: String, again: Bool? = nil) async throws {
+        try await client.sendVoidRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.markSeen(terminal: address, again: again)
+        )
+    }
+
+    public func markUnread(_ address: String) async throws {
+        try await client.sendVoidRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.markUnread(terminal: address)
+        )
+    }
+
+    public func interruptTerminal(_ address: String, timeout: Int? = nil) async throws -> HerdrInterruptResult {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.interrupt(terminal: address, timeout: timeout),
+            as: HerdrInterruptResult.self
+        )
+    }
+
+    public func setActiveTerminal(_ address: String?) async {
+        guard connectionStatus.isConnected else { return }
+        try? await client.sendVoidRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.setActiveTerminal(terminal: address)
+        )
+    }
+
+    public func attachTerminal(streamId: String, options: HerdrAttachOptions) async throws -> HerdrAttachInfo {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.attach(streamId: streamId, opts: options),
+            as: HerdrAttachInfo.self
+        )
+    }
+
+    public func detachTerminal(streamId: String) async {
+        try? await client.sendVoidRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.detach(streamId: streamId)
+        )
+    }
+
+    public func sendAttachControl(_ control: HerdrAttachControl) async throws {
+        try await client.sendAttachControl(control)
+    }
+
+    public func sendPTYInput(streamId: String, data: Data, automatic: Bool = false) async throws {
+        let frame = PTYFrame(kind: automatic ? .ptyAutoIn : .ptyIn, streamId: streamId, payload: data)
+        try await client.sendPTYFrame(frame)
     }
 
     private func beginOnboardingToMainTransition(hostName: String, reduceMotion: Bool) {
@@ -356,6 +476,9 @@ public final class BridgeSessionModel {
         case .snapshot(let incoming):
             guard credentials != nil else { return }
             snapshot = incoming
+            for terminal in incoming.terminals {
+                recentlyCreatedTerminals.removeValue(forKey: terminal.address)
+            }
             lastWireError = nil
         case .wireError(let detail):
             guard credentials != nil else { return }
