@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import type { HerdrClient } from '../src/main/herdr/client.ts'
 import {
   dispatchHerdrRequest,
@@ -1613,16 +1613,27 @@ describe('HerdrModelControlService', () => {
           handle: Awaited<ReturnType<NonNullable<HerdrModelClient['attach']>>>,
         ) => void)
       | null = null
-    attachOverride = () =>
-      new Promise((resolve) => {
+    const timerSpy = spyOn(globalThis, 'setTimeout')
+    let keepProcessAlive: boolean | undefined
+    attachOverride = () => {
+      const hardTimerIndex = timerSpy.mock.calls.findLastIndex(
+        ([, delay]) => delay === 30,
+      )
+      const timer = timerSpy.mock.results[hardTimerIndex]?.value
+      keepProcessAlive = timer?.hasRef()
+      return new Promise((resolve) => {
         resolveLateAttach = resolve
       })
+    }
     const t0 = Date.now()
-    const timeoutRes = await service.apply({
-      terminal: 't-race',
-      binding: initialState.binding,
-      change: { kind: 'mode', mode: 'plan' },
-    })
+    const timeoutRes = await service
+      .apply({
+        terminal: 't-race',
+        binding: initialState.binding,
+        change: { kind: 'mode', mode: 'plan' },
+      })
+      .finally(() => timerSpy.mockRestore())
+    expect(keepProcessAlive).toBe(false)
     expect(Date.now() - t0).toBeLessThan(250)
     expect(timeoutRes.ok).toBe(false)
     if (!timeoutRes.ok) expect(timeoutRes.code).toBe('draft_present')

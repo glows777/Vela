@@ -6,6 +6,7 @@
  */
 
 import type { HerdrModelVia } from '../../shared/herdr.ts'
+import { skipStyledAnsi, stripAnsi } from './ansi.ts'
 import {
   AGY_EFFORT_TOKEN_RE,
   AGY_PROMPT_RE,
@@ -20,7 +21,6 @@ import {
   PROMPT_QUESTION_RE,
   splitCleanLines,
   splitRawLines,
-  stripAnsi,
   VELA_SET_EFFORT_LINE_RE,
   VELA_SET_MODEL_LINE_RE,
   VELA_UNSUPPORTED_EFFORT_RE,
@@ -51,9 +51,6 @@ const TRAILING_BOX_BORDER_RE =
 const SGR_AT_START_RE =
   // biome-ignore lint/suspicious/noControlCharactersInRegex: parse SGR style sequence for dim placeholder detection
   /^\x1b\[([0-9;]*)m/
-const OTHER_ANSI_AT_START_RE =
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: skip non-SGR ECMA-48 ANSI/CAN sequences while scanning visible text
-  /^(?:\x18|\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\r\n]*(?:\x07|\x1b\\)|[()][A-Za-z0-9]))/
 const SYNC_UPDATE_START = '\x1b[?2026h'
 
 export type ClaudeSwitchConfirmDialog = {
@@ -151,9 +148,9 @@ function isAllVisibleTextDim(
         i += sgr[0].length
         continue
       }
-      const other = OTHER_ANSI_AT_START_RE.exec(rawLine.slice(i))
-      if (other) {
-        i += other[0].length
+      const otherLength = skipStyledAnsi(rawLine, i)
+      if (otherLength > 0) {
+        i += otherLength
         continue
       }
     }
@@ -174,9 +171,9 @@ function isAllVisibleTextDim(
         pos += sgr[0].length
         continue
       }
-      const other = OTHER_ANSI_AT_START_RE.exec(tail.slice(pos))
-      if (other) {
-        pos += other[0].length
+      const otherLength = skipStyledAnsi(tail, pos)
+      if (otherLength > 0) {
+        pos += otherLength
         continue
       }
     }
@@ -193,11 +190,9 @@ function findFirstContentOffsetInRawLine(rawLine: string): number {
   let pos = 0
   while (pos < rawLine.length) {
     if (rawLine[pos] === '\x1b' || rawLine[pos] === '\x18') {
-      const m =
-        SGR_AT_START_RE.exec(rawLine.slice(pos)) ??
-        OTHER_ANSI_AT_START_RE.exec(rawLine.slice(pos))
-      if (m) {
-        pos += m[0].length
+      const length = skipStyledAnsi(rawLine, pos)
+      if (length > 0) {
+        pos += length
         continue
       }
     }
@@ -215,11 +210,9 @@ function findGlyphEndInRawLine(rawLine: string, glyph: string): number {
   let pos = 0
   while (pos < rawLine.length) {
     if (rawLine[pos] === '\x1b' || rawLine[pos] === '\x18') {
-      const m =
-        SGR_AT_START_RE.exec(rawLine.slice(pos)) ??
-        OTHER_ANSI_AT_START_RE.exec(rawLine.slice(pos))
-      if (m) {
-        pos += m[0].length
+      const length = skipStyledAnsi(rawLine, pos)
+      if (length > 0) {
+        pos += length
         continue
       }
     }

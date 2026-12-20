@@ -16,22 +16,18 @@ import {
   truncatePreviewUtf8,
   visualWidth,
 } from '../../shared/herdr-live-match.ts'
+import { skipStyledAnsi, stripAnsi } from './ansi.ts'
 import {
   createStyledScreenReader,
   isolatePiAttachScreen,
 } from './live-preview-pi-reader.ts'
+import { stitchScrolled } from './screen-stitch.ts'
 
 export { createStyledScreenReader }
 
-const ANSI_RE =
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: strip ECMA-48 CSI/OSC/charset sequences and CAN control
-  /\x18|\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\r\n]*(?:\x07|\x1b\\)|[()][A-Za-z0-9])/g
 const SGR_AT_START_RE =
   // biome-ignore lint/suspicious/noControlCharactersInRegex: parse SGR sequences for bg-fill and italic classification
   /\x1b\[([0-9;]*)m/y
-const OTHER_ANSI_AT_START_RE =
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: skip non-SGR ECMA-48 CSI/OSC/CAN sequences
-  /\x18|\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\r\n]*(?:\x07|\x1b\\)|[()][A-Za-z0-9])/y
 
 const SOLID_RULE_RE = /^[─━]{8,}$/
 const PI_WORKING_TOP_BORDER_RE =
@@ -59,10 +55,6 @@ export type PiExtractOptions = {
   lastUserPrompt?: string | null
   afterToolStep?: boolean
   maxBytes?: number
-}
-
-function stripAnsi(s: string): string {
-  return s.replace(ANSI_RE, '')
 }
 
 function collapseWs(s: string): string {
@@ -142,10 +134,9 @@ function analyzePiRowStyle(rawLine: string): PiRowStyle {
         pos += sgr[0].length
         continue
       }
-      OTHER_ANSI_AT_START_RE.lastIndex = pos
-      const other = OTHER_ANSI_AT_START_RE.exec(rawLine)
-      if (other) {
-        pos += other[0].length
+      const otherLength = skipStyledAnsi(rawLine, pos)
+      if (otherLength > 0) {
+        pos += otherLength
         continue
       }
     }
@@ -294,28 +285,6 @@ function joinPiLines(
     out += wrapped ? cur : `\n${cur}`
   }
   return out.trimEnd()
-}
-
-function stitchScrolled(
-  prevText: string | undefined,
-  visibleText: string,
-): string | null {
-  if (!prevText || !visibleText) return null
-  const normalizedVisible = visibleText.replace(/^\n+/, '')
-  const firstNonEmpty = normalizedVisible.split('\n').find((l) => l.trim())
-  if (!firstNonEmpty || firstNonEmpty.trim().length < 4) return null
-  const beforeFlat = prevText.replaceAll('\n', ' ')
-  const visibleFlat = normalizedVisible.replaceAll('\n', ' ')
-  const anchor = firstNonEmpty
-  const at = beforeFlat.indexOf(anchor)
-  if (
-    at < 0 ||
-    beforeFlat.indexOf(anchor, at + 1) >= 0 ||
-    !visibleFlat.startsWith(beforeFlat.slice(at))
-  ) {
-    return null
-  }
-  return prevText.slice(0, at) + normalizedVisible
 }
 
 function capTextWithTail(

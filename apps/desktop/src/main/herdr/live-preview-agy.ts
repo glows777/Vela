@@ -15,6 +15,8 @@ import {
   truncatePreviewUtf8,
   visualWidth,
 } from '../../shared/herdr-live-match.ts'
+import { skipStyledAnsi, stripAnsi } from './ansi.ts'
+import { stitchScrolled } from './screen-stitch.ts'
 
 export type AgyLivePreviewSnapshot = {
   text: string
@@ -32,15 +34,9 @@ export type AgyExtractOptions = {
 
 const DEFAULT_AGY_MAX_BYTES = 64 * 1024
 
-const ANSI_RE =
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: strip ECMA-48 CSI/OSC/charset sequences and CAN control
-  /\x18|\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\r\n]*(?:\x07|\x1b\\)|[()][A-Za-z0-9])/g
 const SGR_AT_START_RE =
   // biome-ignore lint/suspicious/noControlCharactersInRegex: inspect SGR styling for expanded dim/italic thinking lines
   /^\x1b\[([0-9;]*)m/
-const OTHER_ANSI_AT_START_RE =
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: skip non-SGR ECMA-48 CSI/OSC/CAN sequences
-  /^(?:\x18|\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\r\n]*(?:\x07|\x1b\\)|[()][A-Za-z0-9]))/
 
 const SOLID_RULE_RE = /^[─━]{8,}$/
 const AGY_SPINNER_RE = /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣷⣯⣟⡿⢿⣻⣽⣾]\s+\S/u
@@ -59,10 +55,6 @@ const AGY_EXPAND_RE = /\(ctrl\+o\s+to\s+expand\)/iu
 const AGY_PROSE_TOOL_LINE_RE = /^\s*[└⎿]/u
 const AGY_TOOL_CONNECTOR_LINE_RE = /^\s*[└⎿├│]/u
 const CJK_RE = /[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}]/u
-
-function stripAnsi(s: string): string {
-  return s.replace(ANSI_RE, '')
-}
 
 function collapseWs(s: string): string {
   return s.replace(/\s+/g, ' ').trim()
@@ -115,9 +107,9 @@ function analyzeAgyRowStyle(rawLine: string): {
         pos += sgr[0].length
         continue
       }
-      const other = OTHER_ANSI_AT_START_RE.exec(rawLine.slice(pos))
-      if (other) {
-        pos += other[0].length
+      const otherLength = skipStyledAnsi(rawLine, pos)
+      if (otherLength > 0) {
+        pos += otherLength
         continue
       }
     }
@@ -244,28 +236,6 @@ function joinAgyLines(
     out += wrapped ? cur : `\n${cur}`
   }
   return out.trimEnd()
-}
-
-function stitchScrolled(
-  prevText: string | undefined,
-  visibleText: string,
-): string | null {
-  if (!prevText || !visibleText) return null
-  const normalized = visibleText.replace(/^\n+/, '')
-  const firstNonEmpty = normalized.split('\n').find((l) => l.trim())
-  if (!firstNonEmpty || firstNonEmpty.trim().length < 4) return null
-  const beforeFlat = prevText.replaceAll('\n', ' ')
-  const visibleFlat = normalized.replaceAll('\n', ' ')
-  const anchor = firstNonEmpty
-  const at = beforeFlat.indexOf(anchor)
-  if (
-    at < 0 ||
-    beforeFlat.indexOf(anchor, at + 1) >= 0 ||
-    !visibleFlat.startsWith(beforeFlat.slice(at))
-  ) {
-    return null
-  }
-  return prevText.slice(0, at) + normalized
 }
 
 function capTextWithTail(
