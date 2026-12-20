@@ -14,7 +14,13 @@ import {
 } from './config.ts'
 import type { McpConnection } from './connection.ts'
 import { McpPool } from './pool.ts'
-import { createMcpTool, createMcpToolName, namespaceName } from './tools.ts'
+import {
+  createMcpTool,
+  createMcpToolName,
+  getMcpToolUiMeta,
+  namespaceName,
+} from './tools.ts'
+import { isMcpToolAppOnly } from './ui-meta.ts'
 
 const DIRECT_WAIT_MS = 10_000
 
@@ -123,12 +129,15 @@ export function createRuntimeMcpAdapter(
             return existing !== undefined && existing !== owner
           })
           try {
+            const exposure = isMcpToolAppOnly(getMcpToolUiMeta(tool))
+              ? 'hidden'
+              : toolExposureOf(config, tool.name)
             registry.register(
               createMcpTool({
                 server,
                 tool,
                 name,
-                exposure: toolExposureOf(config, tool.name),
+                exposure,
                 namespace,
                 caller: connection,
               }),

@@ -6,17 +6,99 @@
 import {
   ARTIFACT_BRIDGE_SOURCE,
   type ArtifactNetworkPolicy,
+  type McpUiCsp,
 } from '../../shared/artifacts.ts'
 
 const BRIDGE_MARKER_ATTR = 'data-vela-artifact-bridge="1"'
 const BRIDGE_TAG_PREFIX = `<script ${BRIDGE_MARKER_ATTR}>`
 const RAW_TEXT_TAGS = new Set(['script', 'style', 'textarea', 'title', 'xmp'])
+// biome-ignore lint/suspicious/noControlCharactersInRegex: reject ASCII controls in CSP tokens
+const CSP_FORBIDDEN_RE = /[\x00-\x1f\x7f\s;,'"*\\]/
+
+function assertSafeCspOriginList(
+  entries: readonly string[] | undefined,
+  directive: string,
+): string[] {
+  if (!entries || entries.length === 0) return []
+  const out: string[] = []
+  for (const raw of entries) {
+    if (
+      typeof raw !== 'string' ||
+      raw.length === 0 ||
+      CSP_FORBIDDEN_RE.test(raw)
+    ) {
+      throw new TypeError(`Invalid CSP origin in ${directive}: ${String(raw)}`)
+    }
+    let parsed: URL
+    try {
+      parsed = new URL(raw)
+    } catch {
+      throw new TypeError(`Invalid CSP origin in ${directive}: ${raw}`)
+    }
+    const isHttps = parsed.protocol === 'https:'
+    const host = parsed.hostname.toLowerCase()
+    const isExplicitLoopbackHttp =
+      parsed.protocol === 'http:' &&
+      (host === '127.0.0.1' || host === 'localhost' || host === '[::1]')
+    if (
+      (!isHttps && !isExplicitLoopbackHttp) ||
+      parsed.origin !== raw ||
+      parsed.username !== '' ||
+      parsed.password !== ''
+    ) {
+      throw new TypeError(`Disallowed CSP origin in ${directive}: ${raw}`)
+    }
+    if (!out.includes(parsed.origin)) out.push(parsed.origin)
+  }
+  return out
+}
+
+function buildMcpAppCsp(csp: McpUiCsp): string {
+  const connectDomains = assertSafeCspOriginList(
+    csp.connectDomains,
+    'connectDomains',
+  )
+  const resourceDomains = assertSafeCspOriginList(
+    csp.resourceDomains,
+    'resourceDomains',
+  )
+  const frameDomains = assertSafeCspOriginList(csp.frameDomains, 'frameDomains')
+  const baseUriDomains = assertSafeCspOriginList(
+    csp.baseUriDomains,
+    'baseUriDomains',
+  )
+  const withResources = (base: string) =>
+    resourceDomains.length > 0 ? `${base} ${resourceDomains.join(' ')}` : base
+  return [
+    "default-src 'none'",
+    // Never weaken script-src beyond the artifact sandbox even when resourceDomains are declared.
+    "script-src 'self' 'unsafe-inline' blob:",
+    withResources("style-src 'self' 'unsafe-inline'"),
+    withResources("img-src 'self' data: blob:"),
+    withResources("font-src 'self' data:"),
+    withResources("media-src 'self' data: blob:"),
+    connectDomains.length > 0
+      ? `connect-src ${connectDomains.join(' ')}`
+      : "connect-src 'none'",
+    frameDomains.length > 0
+      ? `frame-src ${frameDomains.join(' ')}`
+      : "frame-src 'none'",
+    "form-action 'none'",
+    baseUriDomains.length > 0
+      ? `base-uri ${baseUriDomains.join(' ')}`
+      : "base-uri 'none'",
+    "object-src 'none'",
+  ].join('; ')
+}
 
 /**
  * Builds the strict Content-Security-Policy header applied uniformly to every
  * `vela-artifact://` response regardless of payload size or status code.
  */
 export function buildArtifactCsp(policy: ArtifactNetworkPolicy): string {
+  if (policy.mcpAppCsp) {
+    return buildMcpAppCsp(policy.mcpAppCsp)
+  }
   const imgSrc = policy.allowNetwork
     ? "img-src 'self' https: data: blob:"
     : "img-src 'self' data: blob:"

@@ -29,7 +29,7 @@ export const ARTIFACT_INLINE_LANGUAGES = [
 
 export type ArtifactInlineLanguage = (typeof ARTIFACT_INLINE_LANGUAGES)[number]
 
-type McpUiCsp = {
+export type McpUiCsp = {
   connectDomains?: string[]
   resourceDomains?: string[]
   frameDomains?: string[]
@@ -76,6 +76,7 @@ export type ArtifactKind =
 
 export type ArtifactNetworkPolicy = {
   allowNetwork: boolean
+  mcpAppCsp?: McpUiCsp
 }
 
 export type ArtifactSessionHandle = {

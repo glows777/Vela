@@ -2,8 +2,10 @@ import { createHash } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { McpServerEntry } from './config.ts'
-import { McpConnection } from './connection.ts'
+import { McpConnection, type McpToolInfo } from './connection.ts'
+import { isValidMcpUiUri, type McpUiResourceContent } from './ui-meta.ts'
 
 const DEFAULT_IDLE_TTL_MS = 5 * 60_000
 
@@ -200,6 +202,71 @@ export class McpPool {
 
   has(key: string): boolean {
     return this.buckets.has(key)
+  }
+
+  private resolveConnection(server: string, cwd?: string): McpConnection {
+    if (this.disposed) throw new Error('McpPool has been disposed')
+    const targetCwd = cwd ? canonicalDir(cwd) : undefined
+    const matches: Array<{ bucket: PoolBucket; connection: McpConnection }> = []
+    for (const bucket of this.buckets.values()) {
+      if (bucket.closed) continue
+      if (targetCwd && bucket.cwd !== targetCwd) continue
+      const connection = bucket.connections.get(server)
+      if (connection) matches.push({ bucket, connection })
+    }
+    if (matches.length === 0) {
+      throw new Error(
+        `Unknown MCP server "${server}"${targetCwd ? ` for workspace ${targetCwd}` : ''}`,
+      )
+    }
+    if (matches.length === 1) return matches[0]!.connection
+    const active = matches.filter((m) => m.bucket.leases.size > 0)
+    if (active.length === 1) return active[0]!.connection
+    throw new Error(
+      `Ambiguous MCP server "${server}" across multiple workspaces; pass cwd to disambiguate`,
+    )
+  }
+
+  /**
+   * Reads a SEP-1865 `ui://` MCP App resource from a pooled server connection.
+   * Strictly enforces `ui://` scheme, HTML/MCP-App MIME types, and the 4 MiB byte ceiling.
+   */
+  async readMcpUiResource(
+    server: string,
+    uri: string,
+    options: { cwd?: string; signal?: AbortSignal } = {},
+  ): Promise<McpUiResourceContent> {
+    if (!isValidMcpUiUri(uri)) {
+      throw new TypeError(
+        `Invalid MCP UI resource URI "${uri}": must use ui:// scheme`,
+      )
+    }
+    const connection = this.resolveConnection(server, options.cwd)
+    return connection.readUiResource(uri, { signal: options.signal })
+  }
+
+  /** Returns tool annotations and SEP-1865 UI metadata for a tool on a pooled server. */
+  async getMcpToolInfo(
+    server: string,
+    tool: string,
+    options: { cwd?: string; connect?: boolean } = {},
+  ): Promise<McpToolInfo | undefined> {
+    const connection = this.resolveConnection(server, options.cwd)
+    if (options.connect !== false && connection.state !== 'connected') {
+      await connection.connect()
+    }
+    return connection.getToolInfo(tool)
+  }
+
+  /** Invokes a tool on a pooled MCP server connection. */
+  async callMcpTool(
+    server: string,
+    tool: string,
+    args: Record<string, unknown>,
+    options: { cwd?: string; signal?: AbortSignal } = {},
+  ): Promise<CallToolResult> {
+    const connection = this.resolveConnection(server, options.cwd)
+    return connection.callTool(tool, args, { signal: options.signal })
   }
 
   acquire(options: McpPoolAcquireOptions): McpPoolLease {

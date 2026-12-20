@@ -19,12 +19,14 @@ import {
   getInlineLanguageMeta,
   isAllowedArtifactMime,
   isValidArtifactToken,
+  type McpUiCsp,
 } from '../../shared/artifacts.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import { validateRelativePath } from '../workspace-inspector/resolve.ts'
 
 export const DEFAULT_MAX_ARTIFACT_TOKENS = 64
 const DEFAULT_MAX_TOTAL_INLINE_BYTES = 64 * 1024 * 1024
+const MCP_APP_MAX_HTML_BYTES = 4 * 1024 * 1024
 
 type InlineArtifactAsset = {
   bytes: Uint8Array
@@ -64,7 +66,35 @@ type WorkspaceArtifactEntry = {
   updatedAt: number
 }
 
-type ArtifactRegistryEntry = InlineArtifactEntry | WorkspaceArtifactEntry
+type McpAppArtifactEntry = {
+  mode: 'mcp-app'
+  token: string
+  scope: string
+  title: string
+  kind: 'mcp-app'
+  entryPath: 'index.html'
+  mime: 'text/html; charset=utf-8'
+  allowNetwork: boolean
+  mcpAppCsp: McpUiCsp
+  source: Extract<ArtifactSource, { kind: 'mcp-app' }>
+  bytes: Uint8Array
+  totalBytes: number
+  createdAt: number
+  updatedAt: number
+}
+
+type McpAppArtifactRegisterInput = {
+  scope: string
+  title?: string
+  source: Extract<ArtifactSource, { kind: 'mcp-app' }>
+  html: string
+  csp: McpUiCsp
+}
+
+type ArtifactRegistryEntry =
+  | InlineArtifactEntry
+  | WorkspaceArtifactEntry
+  | McpAppArtifactEntry
 
 export type ArtifactRegistryOptions = {
   maxEntries?: number
@@ -77,6 +107,7 @@ export type ArtifactRegistryOptions = {
 export type ArtifactRegistry = {
   register(input: ArtifactRegisterInput): ArtifactSessionHandle
   clone(token: string): ArtifactSessionHandle
+  registerMcpApp(input: McpAppArtifactRegisterInput): ArtifactSessionHandle
   update(input: ArtifactUpdateInput): ArtifactSessionHandle
   setNetwork(token: string, allowNetwork: boolean): ArtifactSessionHandle
   get(token: string): ArtifactRegistryEntry | undefined
@@ -174,7 +205,7 @@ export function createArtifactRegistry(
     const existing = entries.get(token)
     if (!existing) return false
     entries.delete(token)
-    if (existing.mode === 'inline') {
+    if (existing.mode === 'inline' || existing.mode === 'mcp-app') {
       totalInlineBytes -= existing.totalBytes
     }
     onRevoke?.(token)
@@ -201,7 +232,7 @@ export function createArtifactRegistry(
       for (const [key, entry] of [...entries.entries()]) {
         if (totalInlineBytes + incomingInlineBytes <= maxTotalInlineBytes) break
         if (key === preserveToken) continue
-        if (entry.mode === 'inline') {
+        if (entry.mode === 'inline' || entry.mode === 'mcp-app') {
           deleteEntry(key)
         }
       }
@@ -216,7 +247,7 @@ export function createArtifactRegistry(
     for (const [key, entry] of [...entries.entries()]) {
       if (totalInlineBytes + additionalBytes <= maxTotalInlineBytes) break
       if (key === preserveToken) continue
-      if (entry.mode === 'inline') {
+      if (entry.mode === 'inline' || entry.mode === 'mcp-app') {
         deleteEntry(key)
       }
     }
@@ -316,6 +347,11 @@ export function createArtifactRegistry(
       if (!existing) {
         throw new Error(`Unknown artifact token: ${token}`)
       }
+      if (existing.mode === 'mcp-app') {
+        throw new Error(
+          'MCP App artifacts cannot be cloned into standalone pop-out windows',
+        )
+      }
       const ts = now()
       const clonedToken = mintToken()
       if (existing.mode === 'inline') {
@@ -366,6 +402,68 @@ export function createArtifactRegistry(
       }
       entries.set(clonedToken, copy)
       return toHandle(copy)
+    },
+
+    registerMcpApp(input) {
+      const ts = now()
+      const token = mintToken()
+      const bytes = encodeInlineUtf8(input.html, 'MCP App HTML')
+      if (bytes.byteLength > MCP_APP_MAX_HTML_BYTES) {
+        throw new RangeError(
+          `MCP App HTML (${bytes.byteLength} bytes) exceeds ${MCP_APP_MAX_HTML_BYTES}-byte limit`,
+        )
+      }
+      if (bytes.byteLength > maxTotalInlineBytes) {
+        throw new RangeError(
+          `Artifact payload (${bytes.byteLength} bytes) exceeds registry inline budget`,
+        )
+      }
+      const clonedCsp: McpUiCsp = {
+        ...(input.csp.connectDomains
+          ? { connectDomains: [...input.csp.connectDomains] }
+          : {}),
+        ...(input.csp.resourceDomains
+          ? { resourceDomains: [...input.csp.resourceDomains] }
+          : {}),
+        ...(input.csp.frameDomains
+          ? { frameDomains: [...input.csp.frameDomains] }
+          : {}),
+        ...(input.csp.baseUriDomains
+          ? { baseUriDomains: [...input.csp.baseUriDomains] }
+          : {}),
+      }
+      const allowNetwork = Boolean(
+        clonedCsp.connectDomains?.length ||
+          clonedCsp.resourceDomains?.length ||
+          clonedCsp.frameDomains?.length,
+      )
+      evictForNewEntry(bytes.byteLength)
+      const entry: McpAppArtifactEntry = {
+        mode: 'mcp-app',
+        token,
+        scope: input.scope,
+        title:
+          input.title?.trim() || `${input.source.server}/${input.source.tool}`,
+        kind: 'mcp-app',
+        entryPath: 'index.html',
+        mime: 'text/html; charset=utf-8',
+        allowNetwork,
+        mcpAppCsp: clonedCsp,
+        source: {
+          kind: 'mcp-app',
+          server: input.source.server,
+          tool: input.source.tool,
+          resourceUri: input.source.resourceUri,
+          csp: clonedCsp,
+        },
+        bytes,
+        totalBytes: bytes.byteLength,
+        createdAt: ts,
+        updatedAt: ts,
+      }
+      entries.set(token, entry)
+      totalInlineBytes += bytes.byteLength
+      return toHandle(entry)
     },
 
     update(input) {
@@ -428,6 +526,11 @@ export function createArtifactRegistry(
       const existing = entries.get(token)
       if (!existing) {
         throw new Error(`Unknown artifact token: ${token}`)
+      }
+      if (existing.mode === 'mcp-app') {
+        throw new Error(
+          'Cannot override network policy on MCP App artifacts; CSP is fixed by validated resource metadata',
+        )
       }
       existing.allowNetwork = allowNetwork
       existing.updatedAt = now()

@@ -18,6 +18,7 @@ import type {
 import { ToolExecutionResult } from '../extension-api.ts'
 import { createJsonSchema } from '../shared/tool-schema.ts'
 import type { McpExposure } from './config.ts'
+import { extractMcpUiMeta, type McpUiMeta, mergeMcpUiMeta } from './ui-meta.ts'
 
 /** Provider tool names are limited to 64 characters of `[A-Za-z0-9_-]`. */
 const MAX_TOOL_NAME_LENGTH = 64
@@ -122,17 +123,25 @@ export function mcpResultText(
   return text
 }
 
+/** Extracts validated SEP-1865 UI metadata declared on an MCP tool definition. */
+export function getMcpToolUiMeta(tool: McpTool): McpUiMeta | undefined {
+  return extractMcpUiMeta(tool._meta)
+}
+
 /**
- * The result for Vela: text and images for the model, and `CallToolResult` without `_meta` as
- * the native value (kept in tool history; what codemode scripts will receive). `isError` results
- * are error results for the model.
+ * The result for Vela: text and images for the model, and `CallToolResult` without arbitrary
+ * `_meta` as the native value (preserving only validated SEP-1865 `_meta.ui` when present).
+ * Model-facing `content` is never altered by UI metadata.
  */
 export function convertMcpResult(
   server: string,
   tool: string,
   result: CallToolResult,
+  toolUiMeta?: McpUiMeta,
 ): ToolExecutionResult {
-  const { _meta: _ignored, ...value } = result
+  const { _meta: rawMeta, ...rest } = result
+  const uiMeta = mergeMcpUiMeta(toolUiMeta, extractMcpUiMeta(rawMeta))
+  const value = uiMeta ? { ...rest, _meta: { ui: uiMeta } } : rest
   const content = result.content.some((block) => block.type === 'image')
     ? result.content.map((block) =>
         block.type === 'image'
@@ -208,6 +217,7 @@ export function createMcpTool(options: {
   const { server, tool } = options
   const title = tool.title ?? tool.annotations?.title
   const annotations = toAnnotations(tool)
+  const toolUiMeta = getMcpToolUiMeta(tool)
   const definition = {
     name: options.name,
     description:
@@ -231,7 +241,7 @@ export function createMcpTool(options: {
           )
         },
       })
-      return convertMcpResult(server, tool.name, result)
+      return convertMcpResult(server, tool.name, result, toolUiMeta)
     },
   } satisfies ToolDefinition
   return defineJsonSchemaTool(definition)

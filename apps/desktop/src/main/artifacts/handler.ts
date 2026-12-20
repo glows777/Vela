@@ -334,7 +334,10 @@ export function createArtifactRequestHandler(
       return makeTextResponse(404, 'Unknown artifact token', method)
     }
 
-    const policy = { allowNetwork: entry.allowNetwork }
+    const policy =
+      entry.mode === 'mcp-app'
+        ? { allowNetwork: entry.allowNetwork, mcpAppCsp: entry.mcpAppCsp }
+        : { allowNetwork: entry.allowNetwork }
     const relPath = parsed.relPath ?? entry.entryPath
 
     // Serve fixed offline ESM vendor modules from the strict allowlist before
@@ -400,6 +403,16 @@ export function createArtifactRequestHandler(
         bytes = asset.bytes
         mime = asset.mime
       }
+    } else if (entry.mode === 'mcp-app') {
+      if (relPath !== entry.entryPath) {
+        return makeTextResponse(
+          404,
+          `Artifact asset not found: ${relPath}`,
+          method,
+        )
+      }
+      bytes = entry.bytes
+      mime = entry.mime
     } else {
       try {
         const result = await workspaceProxy.readAsset(entry.target, relPath, {
@@ -458,7 +471,7 @@ export function createArtifactRequestHandler(
     }
 
     let bodyBytes: Uint8Array = bytes
-    if (isHtmlMime(mime)) {
+    if (isHtmlMime(mime) && entry.mode !== 'mcp-app') {
       const html = Buffer.from(
         bytes.buffer,
         bytes.byteOffset,
