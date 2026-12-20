@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.14.14] - 2026-12-20
+
 ### Added
 
 - Added the unified Paper & Ink Message Action Bar, frosted viewport-clamped `⋯` overflow menu (with full timestamp header, **Copy as Markdown**, **Copy as Plain Text**, **Reply**, **Retry**, **Edit & resend**, **Fork from here**, and **Rewind**), and dismissible Composer Reply Quote Chip (serializing to a bounded Markdown blockquote prefix on send and restoring cleanly on failure) across both Vela Projects (non-destructive native branch Retry preserving original images, Rewind to here with inline composer-dock Undo strip, branch Edit, and Fork) and Herdr Chat across all five engines (`claude` `/rewind`, `codex` `Esc Esc`, `pi` & `vela` `/tree`, and honest omission on `agy`). [#1080](https://github.com/glows777/Vela/issues/1080)
