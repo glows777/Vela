@@ -434,10 +434,13 @@ describe('vela-artifact:// MCP App registration and protocol isolation', () => {
       expect(body).toBe(fixture.html)
       expect(body).not.toContain('data-vela-artifact-bridge')
 
-      // Cannot widen network policy via generic artifacts IPC or register mcp-app directly.
+      // Cannot widen network policy, clone into a pop-out, or register mcp-app via generic artifacts IPC.
       expect(() =>
         fixture.registry.setNetwork(handle.artifact.token, true),
       ).toThrow(/Cannot override network policy/i)
+      expect(() => fixture.registry.clone(handle.artifact.token)).toThrow(
+        /cannot be cloned/i,
+      )
       await expect(
         dispatchArtifactsRequest(
           {
