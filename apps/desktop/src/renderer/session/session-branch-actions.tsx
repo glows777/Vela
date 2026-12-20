@@ -1,3 +1,4 @@
+import { RotateCcw, X } from 'lucide-react'
 import {
   type RefObject,
   useCallback,
@@ -8,7 +9,12 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
-import type { Project, Session } from '../../shared/bridge.ts'
+import type {
+  ComposerAttachment,
+  Project,
+  Session,
+  UserImage,
+} from '../../shared/bridge.ts'
 import { composerDraft } from '../components/composer-drafts.ts'
 import type { Conversation } from '../components/conversation.tsx'
 import type { MessageActionHandlers } from '../components/message-actions.tsx'
@@ -16,7 +22,7 @@ import { parseSlashInput } from '../components/slash-commands.ts'
 import { errorMessage } from '../errors.ts'
 import { formatClock } from '../format.ts'
 import { sendInSession } from '../store.ts'
-import { dismissUndo, showUndo } from '../ui/undo-bar.tsx'
+import { Button } from '../ui/button.tsx'
 import { vela } from '../vela.ts'
 import {
   acceptBranchEdit,
@@ -33,9 +39,74 @@ import { InspectorNavigation } from './inspector-navigation.ts'
 import type { DisplayMessage } from './native-replies.ts'
 import type { SessionBranches } from './use-session-branches.ts'
 
-export type RetryTarget = { prompt: string; userMessageId: string }
+export type RetryTarget = {
+  prompt: string
+  userMessageId: string
+  images?: readonly UserImage[]
+}
 
-/** Maps each user and assistant message to its retry prompt and owning user message ID. */
+const DATA_URL_BASE64_RE = /^data:([^;,]+);base64,(.+)$/s
+
+/** Decodes a `data:image/...;base64,...` URL into a `ComposerAttachment`, or `null` if invalid. */
+export function parseRetryImageDataUrl(
+  url: string | undefined,
+  name: string,
+  index: number,
+): ComposerAttachment | null {
+  if (!url) return null
+  const match = DATA_URL_BASE64_RE.exec(url)
+  if (!match) return null
+  const mimeType = match[1]?.trim().toLowerCase() ?? ''
+  const dataBase64 = match[2]?.replace(/\s+/g, '') ?? ''
+  if (!mimeType.startsWith('image/') || !dataBase64) return null
+  let size: number
+  try {
+    size = atob(dataBase64).length
+  } catch {
+    return null
+  }
+  if (size === 0) return null
+  const label = name.trim() || `image-${index + 1}`
+  return {
+    id: `retry-img-${index}-${label}`,
+    name: label,
+    mimeType,
+    size,
+    isImage: true,
+    dataBase64,
+  }
+}
+
+async function loadRetryAttachments(
+  sessionId: string,
+  userMessageId: string,
+  images: readonly UserImage[] | undefined,
+): Promise<ComposerAttachment[] | undefined> {
+  if (!images?.length) return undefined
+  const loaded: ComposerAttachment[] = []
+  for (let index = 0; index < images.length; index++) {
+    const image = images[index]!
+    const url =
+      image.source === 'draft' && image.preview.startsWith('data:')
+        ? image.preview
+        : await vela.readUserImage({
+            sessionId,
+            messageId: userMessageId,
+            index,
+          })
+    const parsed = parseRetryImageDataUrl(url, image.name, index)
+    if (!parsed) {
+      const label = image.name.trim() || `image-${index + 1}`
+      throw Error(
+        `Could not read original image “${label}” to retry this message.`,
+      )
+    }
+    loaded.push(parsed)
+  }
+  return loaded
+}
+
+/** Maps each user and assistant message to its retry prompt, owning user message ID, and images. */
 export function collectRetryTargets(
   messages: readonly DisplayMessage[],
 ): Map<string, RetryTarget> {
@@ -44,8 +115,13 @@ export function collectRetryTargets(
   for (const message of messages) {
     if (message.role === 'user') {
       const trimmed = message.text.trim()
-      if (trimmed) {
-        lastUser = { prompt: trimmed, userMessageId: message.id }
+      const images = message.images?.length ? message.images : undefined
+      if (trimmed || images) {
+        lastUser = {
+          prompt: trimmed,
+          userMessageId: message.id,
+          ...(images ? { images } : {}),
+        }
         map.set(message.id, lastUser)
       } else {
         lastUser = undefined
@@ -101,28 +177,61 @@ export function useSessionMessageActions({
     ) => Promise<boolean>,
   ) => Promise<boolean>
 }) {
+  const activeSessionIdRef = useRef(session.sessionId)
+  useEffect(() => {
+    activeSessionIdRef.current = session.sessionId
+    return () => {
+      activeSessionIdRef.current = ''
+    }
+  }, [session.sessionId])
+
   const retryPrompt = useCallback(
     (
       prompt: string,
       runKey: string,
       holdUntilRun = false,
       userMessageId?: string,
+      images?: readonly UserImage[],
     ) => {
       if (retryingRunId === runKey) return
+      const targetSessionId = session.sessionId
       setRetryingRunId(runKey)
       setNotice('')
       transcriptRef.current?.jumpToBottom()
-      const sendPrompt = (text: string, expectedLeafId?: string | null) =>
-        sendInSession(
-          project,
-          session,
-          text,
-          setNotice,
-          expectedLeafId !== undefined ? { expectedLeafId } : undefined,
-        )
-      const task = userMessageId
-        ? retryFromMessage(prompt, userMessageId, sendPrompt)
-        : sendPrompt(prompt)
+      const task = (async () => {
+        let attachments: ComposerAttachment[] | undefined
+        if (userMessageId && images?.length) {
+          try {
+            attachments = await loadRetryAttachments(
+              targetSessionId,
+              userMessageId,
+              images,
+            )
+          } catch (cause) {
+            if (activeSessionIdRef.current === targetSessionId) {
+              setNotice(errorMessage(cause))
+            }
+            return false
+          }
+          if (activeSessionIdRef.current !== targetSessionId) return false
+        }
+        const sendPrompt = (text: string, expectedLeafId?: string | null) =>
+          sendInSession(
+            project,
+            session,
+            text,
+            setNotice,
+            attachments?.length || expectedLeafId !== undefined
+              ? {
+                  ...(attachments?.length ? { attachments } : {}),
+                  ...(expectedLeafId !== undefined ? { expectedLeafId } : {}),
+                }
+              : undefined,
+          )
+        return userMessageId
+          ? retryFromMessage(prompt, userMessageId, sendPrompt)
+          : sendPrompt(prompt)
+      })()
       void task
         .then((ok) => {
           if (!ok || !holdUntilRun) {
@@ -162,7 +271,13 @@ export function useSessionMessageActions({
   const handleRetryMessage = useCallback(
     (prompt: string, messageId: string) => {
       const target = retryTargets?.get(messageId)
-      retryPrompt(prompt, messageId, false, target?.userMessageId)
+      retryPrompt(
+        prompt,
+        messageId,
+        false,
+        target?.userMessageId,
+        target?.images,
+      )
     },
     [retryPrompt, retryTargets],
   )
@@ -194,6 +309,17 @@ export function useSessionMessageActions({
   }
 }
 
+type RewindUndoState = {
+  id: number
+  previousLeafId: string
+  rewoundLeafId: string
+  seenRewoundLeaf: boolean
+  undoing: boolean
+  error: string
+}
+
+const REWIND_UNDO_TIMEOUT_MS = 5500
+
 export function useSessionBranchActions(
   session: Session,
   { info, blocked, refresh }: SessionBranches,
@@ -207,21 +333,40 @@ export function useSessionBranchActions(
   )
   const [fork, setFork] = useState<{ id: string; entry?: string }>()
   const [pending, setPending] = useState(false)
+  const [rewindUndo, setRewindUndo] = useState<RewindUndoState | null>(null)
   const lock = useRef(false)
   const activeSessionRef = useRef(id)
   activeSessionRef.current = id
-  const activeUndoRef = useRef<{
-    undoId: number
-    previousLeafId: string
-    rewoundLeafId: string
-    seenRewoundLeaf: boolean
-  } | null>(null)
-  const clearActiveUndo = useCallback(() => {
-    const active = activeUndoRef.current
-    if (!active) return
-    activeUndoRef.current = null
-    dismissUndo(active.undoId)
+  const rewindUndoSeqRef = useRef(0)
+  const rewindUndoRef = useRef<RewindUndoState | null>(null)
+  const rewindTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  )
+  const clearRewindTimer = useCallback(() => {
+    if (rewindTimerRef.current) {
+      clearTimeout(rewindTimerRef.current)
+      rewindTimerRef.current = undefined
+    }
   }, [])
+  const clearActiveUndo = useCallback(() => {
+    clearRewindTimer()
+    if (!rewindUndoRef.current) return
+    rewindUndoRef.current = null
+    setRewindUndo(null)
+  }, [clearRewindTimer])
+  const scheduleRewindDismiss = useCallback(
+    (undoId: number) => {
+      clearRewindTimer()
+      rewindTimerRef.current = setTimeout(() => {
+        rewindTimerRef.current = undefined
+        if (rewindUndoRef.current?.id === undoId) {
+          rewindUndoRef.current = null
+          setRewindUndo(null)
+        }
+      }, REWIND_UNDO_TIMEOUT_MS)
+    },
+    [clearRewindTimer],
+  )
 
   useEffect(() => {
     activeSessionRef.current = id
@@ -232,8 +377,8 @@ export function useSessionBranchActions(
   }, [id, clearActiveUndo])
 
   useEffect(() => {
-    const active = activeUndoRef.current
-    if (!active || !info) return
+    const active = rewindUndoRef.current
+    if (!active || !info || active.undoing) return
     if (info.leafId === active.rewoundLeafId) {
       active.seenRewoundLeaf = true
     } else if (
@@ -312,41 +457,65 @@ export function useSessionBranchActions(
         const result = await navigate(entryId, true, previousLeafId)
         if (activeSessionRef.current !== targetSessionId) return
         const rewoundLeafId = result.leafId ?? entryId
-        const undoId = showUndo({
-          message: 'Rewound to earlier message',
-          undoLabel: 'Undo',
-          onUndo: async () => {
-            if (activeSessionRef.current !== targetSessionId) return
-            if (lock.current) {
-              throw Error('Finish the current operation before undoing.')
-            }
-            lock.current = true
-            setPending(true)
-            report('')
-            try {
-              await navigate(previousLeafId, true, rewoundLeafId)
-              if (activeUndoRef.current?.undoId === undoId) {
-                activeUndoRef.current = null
-              }
-              if (activeSessionRef.current === targetSessionId) await refresh()
-            } finally {
-              lock.current = false
-              if (activeSessionRef.current === targetSessionId) {
-                setPending(false)
-              }
-            }
-          },
-        })
-        activeUndoRef.current = {
-          undoId,
+        const next: RewindUndoState = {
+          id: ++rewindUndoSeqRef.current,
           previousLeafId,
           rewoundLeafId,
           seenRewoundLeaf: false,
+          undoing: false,
+          error: '',
         }
+        rewindUndoRef.current = next
+        setRewindUndo(next)
+        scheduleRewindDismiss(next.id)
       })
     },
-    [id, info, navigate, refresh, report, run, unavailable],
+    [id, info, navigate, run, scheduleRewindDismiss, unavailable],
   )
+  const undoRewind = useCallback(async () => {
+    const active = rewindUndoRef.current
+    if (!active || active.undoing) return
+    const targetSessionId = id
+    clearRewindTimer()
+    const nextUndoing: RewindUndoState = { ...active, undoing: true, error: '' }
+    rewindUndoRef.current = nextUndoing
+    setRewindUndo(nextUndoing)
+    try {
+      if (lock.current) {
+        throw Error('Finish the current operation before undoing.')
+      }
+      lock.current = true
+      setPending(true)
+      report('')
+      try {
+        await navigate(active.previousLeafId, true, active.rewoundLeafId)
+        if (rewindUndoRef.current?.id === active.id) {
+          rewindUndoRef.current = null
+          setRewindUndo(null)
+        }
+        if (activeSessionRef.current === targetSessionId) await refresh()
+      } finally {
+        lock.current = false
+        if (activeSessionRef.current === targetSessionId) {
+          setPending(false)
+        }
+      }
+    } catch (cause) {
+      if (
+        activeSessionRef.current === targetSessionId &&
+        rewindUndoRef.current?.id === active.id
+      ) {
+        const failed: RewindUndoState = {
+          ...active,
+          undoing: false,
+          error: errorMessage(cause),
+        }
+        rewindUndoRef.current = failed
+        setRewindUndo(failed)
+        scheduleRewindDismiss(active.id)
+      }
+    }
+  }, [clearRewindTimer, id, navigate, refresh, report, scheduleRewindDismiss])
   function cancel() {
     if (!edit) return
     void run(async () => {
@@ -557,6 +726,52 @@ export function useSessionBranchActions(
     row,
     retryFromMessage,
     dismissRewindUndo: clearActiveUndo,
+    rewindBanner: rewindUndo ? (
+      <div
+        className="flex items-center justify-between gap-3 rounded-inner border border-paper-edge bg-paper py-1.5 pr-2 pl-3.5 text-[length:var(--vela-text-sm)] text-ink shadow-paper"
+        data-rewind-undo-banner="true"
+        role="status"
+        aria-live="polite"
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <RotateCcw
+            size={13}
+            className="flex-none text-teal"
+            aria-hidden="true"
+          />
+          <span className="min-w-0 truncate">Rewound to earlier message</span>
+          {rewindUndo.error ? (
+            <span
+              className="text-[length:var(--vela-text-xs)] text-accent-ink"
+              role="alert"
+            >
+              {rewindUndo.error}
+            </span>
+          ) : null}
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={rewindUndo.undoing}
+            onClick={() => void undoRewind()}
+          >
+            {rewindUndo.undoing ? 'Undoing…' : 'Undo'}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-label="Dismiss"
+            disabled={rewindUndo.undoing}
+            onClick={clearActiveUndo}
+          >
+            <X size={13} aria-hidden="true" />
+          </Button>
+        </div>
+      </div>
+    ) : null,
     isNativeBranching,
     command,
     edit,

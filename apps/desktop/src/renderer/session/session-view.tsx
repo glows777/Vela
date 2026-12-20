@@ -623,6 +623,7 @@ export function SessionView({
             />
           </div>
         ) : null}
+        {branching.rewindBanner}
         {edit ? (
           <>
             <Composer

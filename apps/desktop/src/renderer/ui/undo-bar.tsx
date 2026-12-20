@@ -18,7 +18,7 @@ function emit() {
   for (const listener of listeners) listener()
 }
 
-export function dismissUndo(id?: number) {
+function dismissUndo(id?: number) {
   if (id !== undefined && current?.id !== id) return
   if (timer) {
     clearTimeout(timer)

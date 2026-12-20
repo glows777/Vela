@@ -31,14 +31,28 @@ declare global {
         sessionId?: string
         text: string
         expectedLeafId?: string | null
+        attachments?: Array<{
+          id: string
+          name: string
+          mimeType?: string
+          size: number
+          isImage: boolean
+          dataBase64?: string
+        }>
       }>
       branchActions: Array<{
         sessionId: string
         action: unknown
       }>
+      readImageCalls: Array<{
+        sessionId: string
+        messageId: string
+        index: number
+      }>
       herdrSends: Array<{ terminal: string; text: string }>
       herdrKeys: Array<{ terminal: string; keys: string[] }>
       failNextSubmit: boolean
+      failNextImageRead: boolean
       navigateTerminal: (address: string) => void
     }
   }
@@ -123,6 +137,7 @@ async function installActionsFixture() {
       sessionId: 'sess-native',
       role: 'user',
       text: 'Run verification on turn 2',
+      images: [{ source: 'original', name: 'trace.png' }],
       createdAt: '2026-12-20T09:46:00.000Z',
     },
     {
@@ -192,8 +207,21 @@ async function installActionsFixture() {
         sessionId?: string
         text: string
         expectedLeafId?: string | null
+        attachments?: Array<{
+          id: string
+          name: string
+          mimeType?: string
+          size: number
+          isImage: boolean
+          dataBase64?: string
+        }>
       }> = []
       const branchActions: Array<{ sessionId: string; action: unknown }> = []
+      const readImageCalls: Array<{
+        sessionId: string
+        messageId: string
+        index: number
+      }> = []
       const herdrSends: Array<{ terminal: string; text: string }> = []
       const herdrKeys: Array<{ terminal: string; keys: string[] }> = []
       const navListeners = new Set<(address: string) => void>()
@@ -202,9 +230,11 @@ async function installActionsFixture() {
         copied,
         submits,
         branchActions,
+        readImageCalls,
         herdrSends,
         herdrKeys,
         failNextSubmit: false,
+        failNextImageRead: false,
         navigateTerminal: (address: string) => {
           for (const listener of navListeners) listener(address)
         },
@@ -341,11 +371,27 @@ async function installActionsFixture() {
         copyMessageCode: async (text) => {
           copied.push(text)
         },
+        readUserImage: async (input) => {
+          if (input.thumbnail) return 'data:image/png;base64,iVBORw0KGgo='
+          readImageCalls.push({
+            sessionId: input.sessionId,
+            messageId: input.messageId,
+            index: input.index,
+          })
+          if (state.failNextImageRead) {
+            state.failNextImageRead = false
+            throw Error('Simulated image read failure')
+          }
+          return 'data:image/png;base64,iVBORw0KGgo='
+        },
         submit: async (_channel, payload) => {
           submits.push({
             sessionId: payload.sessionId,
             text: payload.text,
             expectedLeafId: payload.expectedLeafId,
+            ...(payload.attachments?.length
+              ? { attachments: payload.attachments }
+              : {}),
           })
           if (state.failNextSubmit) {
             state.failNextSubmit = false
@@ -589,8 +635,23 @@ test('Vela Projects: hover row, frosted overflow menu, Copy MD/Plain, Reply chip
       await page.evaluate(() => window.__msgActionTest!.submits[1]!.text),
     ).toContain('\n\nDouble-check commit timing')
 
-    // Native branch Retry navigates via exact:false on the user entry so SessionStore
-    // lands on its real parentId (preserving invisible model/compaction rows).
+    // Image-read failure aborts native Retry cleanly BEFORE calling navigate or submit.
+    await page.evaluate(() => {
+      window.__msgActionTest!.failNextImageRead = true
+    })
+    await asst2.hover()
+    await asst2.getByRole('button', { name: 'Retry message' }).click()
+    await page.getByText('Simulated image read failure').waitFor()
+    expect(
+      await page.evaluate(() => ({
+        branchCount: window.__msgActionTest!.branchActions.length,
+        submitCount: window.__msgActionTest!.submits.length,
+        readCount: window.__msgActionTest!.readImageCalls.length,
+      })),
+    ).toEqual({ branchCount: 0, submitCount: 2, readCount: 1 })
+
+    // Native branch Retry loads original images BEFORE navigating via exact:false,
+    // and passes both attachments and expectedLeafId on submit.
     await user2.hover()
     await user2.getByRole('button', { name: 'Retry message' }).click()
     await page.waitForFunction(
@@ -599,7 +660,13 @@ test('Vela Projects: hover row, frosted overflow menu, Copy MD/Plain, Reply chip
     const retryState = await page.evaluate(() => ({
       branchAction: window.__msgActionTest!.branchActions.at(-1),
       submit: window.__msgActionTest!.submits.at(-1),
+      readCall: window.__msgActionTest!.readImageCalls.at(-1),
     }))
+    expect(retryState.readCall).toEqual({
+      sessionId: 'sess-native',
+      messageId: 'u2',
+      index: 0,
+    })
     expect(retryState.branchAction).toEqual({
       sessionId: 'sess-native',
       action: {
@@ -613,6 +680,16 @@ test('Vela Projects: hover row, frosted overflow menu, Copy MD/Plain, Reply chip
       sessionId: 'sess-native',
       text: 'Run verification on turn 2',
       expectedLeafId: 'a1',
+      attachments: [
+        {
+          id: 'retry-img-0-trace.png',
+          name: 'trace.png',
+          mimeType: 'image/png',
+          size: 8,
+          isImage: true,
+          dataBase64: 'iVBORw0KGgo=',
+        },
+      ],
     })
 
     // Failed native Retry restores oldLeaf ('a1') cleanly instead of stranding on root.
@@ -632,13 +709,27 @@ test('Vela Projects: hover row, frosted overflow menu, Copy MD/Plain, Reply chip
       return last?.entryId === 'a1' && last?.exact === true
     })
 
-    // Rewind to here navigates to u1 and displays UndoBar; clicking Undo restores previous leaf ('a1').
+    // Rewind to here navigates to u1 and displays inline rewind undo strip strictly above Composer (zero overlap); clicking Undo restores previous leaf ('a1').
     await user1.hover()
     await user1.getByRole('button', { name: 'Rewind to here' }).click()
-    const undoBtn = page.getByRole('button', { name: 'Undo', exact: true })
+    const rewindBanner = page.locator('[data-rewind-undo-banner="true"]')
+    await rewindBanner.waitFor()
+    const bannerBox = (await rewindBanner.boundingBox())!
+    const composerBox = (await page
+      .locator('.vela-composer-anchor')
+      .boundingBox())!
+    expect(bannerBox.y + bannerBox.height).toBeLessThanOrEqual(
+      composerBox.y + 1,
+    )
+    expect(Math.abs(bannerBox.x - composerBox.x)).toBeLessThanOrEqual(2)
+    expect(Math.abs(bannerBox.width - composerBox.width)).toBeLessThanOrEqual(2)
+    const undoBtn = rewindBanner.getByRole('button', {
+      name: 'Undo',
+      exact: true,
+    })
     await undoBtn.waitFor()
     await undoBtn.click()
-    await undoBtn.waitFor({ state: 'detached' })
+    await rewindBanner.waitFor({ state: 'detached' })
     const actionsAfterUndo = await page.evaluate(
       () => window.__msgActionTest!.branchActions,
     )

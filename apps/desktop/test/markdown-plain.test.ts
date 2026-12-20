@@ -19,7 +19,10 @@ import {
   collectHerdrRetryPrompts,
   herdrRewindSpecForEngine,
 } from '../src/renderer/herdr/herdr-message-actions.tsx'
-import { collectRetryTargets } from '../src/renderer/session/session-branch-actions.tsx'
+import {
+  collectRetryTargets,
+  parseRetryImageDataUrl,
+} from '../src/renderer/session/session-branch-actions.tsx'
 
 describe('markdownToPlainText', () => {
   test('strips headings, emphasis, strikethrough, and preserves identifiers & math', () => {
@@ -405,9 +408,65 @@ describe('Herdr 5-engine capability matrix & retry target mapping', () => {
       prompt: 'Fix bug',
       userMessageId: 'u1',
     })
-    // Image/attachment-only user turn resets lastUser so the following assistant never inherits u1.
+    // Empty user turn (no text and no images) resets lastUser so the following assistant never inherits u1.
     expect(projMap.has('u2-img-only')).toBe(false)
     expect(projMap.has('a2-after-img')).toBe(false)
+
+    // User turns carrying original images preserve them on RetryTarget (both text+image and image-only).
+    const imgOnlyList = [{ source: 'original' as const, name: 'shot.png' }]
+    const withImages = collectRetryTargets([
+      {
+        id: 'u-img',
+        sessionId: 's',
+        role: 'user' as const,
+        text: '',
+        images: imgOnlyList,
+        createdAt: '2026-12-20T10:05:00Z',
+      },
+      {
+        id: 'a-img',
+        sessionId: 's',
+        role: 'assistant' as const,
+        text: 'Looks good.',
+        createdAt: '2026-12-20T10:06:00Z',
+      },
+    ])
+    expect(withImages.get('u-img')).toEqual({
+      prompt: '',
+      userMessageId: 'u-img',
+      images: imgOnlyList,
+    })
+    expect(withImages.get('a-img')).toEqual({
+      prompt: '',
+      userMessageId: 'u-img',
+      images: imgOnlyList,
+    })
+
+    // parseRetryImageDataUrl decodes valid image data URLs and rejects invalid/non-image payloads.
+    expect(
+      parseRetryImageDataUrl(
+        'data:image/png;base64,iVBORw0KGgo=',
+        'shot.png',
+        0,
+      ),
+    ).toEqual({
+      id: 'retry-img-0-shot.png',
+      name: 'shot.png',
+      mimeType: 'image/png',
+      size: 8,
+      isImage: true,
+      dataBase64: 'iVBORw0KGgo=',
+    })
+    expect(
+      parseRetryImageDataUrl('data:text/plain;base64,SGVsbG8=', 'a.txt', 0),
+    ).toBeNull()
+    expect(
+      parseRetryImageDataUrl('data:image/png;base64,not!!valid', 'bad.png', 0),
+    ).toBeNull()
+    expect(
+      parseRetryImageDataUrl('https://example.com/a.png', 'x', 0),
+    ).toBeNull()
+    expect(parseRetryImageDataUrl(undefined, 'x', 0)).toBeNull()
 
     const herdrAttachmentOnly = collectHerdrRetryPrompts([
       ...msgs,

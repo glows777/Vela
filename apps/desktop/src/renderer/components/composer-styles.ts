@@ -16,7 +16,7 @@ export const styles = {
   dropOverlay:
     'pointer-events-none absolute inset-[5px] z-[5] flex items-center justify-center gap-2 rounded-[14px] border-[1.5px] border-dashed border-teal bg-[color-mix(in_srgb,var(--vela-nav-selected)_62%,var(--vela-paper))] text-[length:var(--vela-text-xs)] font-semibold text-on-nav-selected backdrop-blur-[6px]',
   replyChip:
-    'flex items-center gap-2 mx-3 mt-2.5 py-1.5 pr-1.5 pl-2.5 rounded-inner bg-surface-subtle border-l-2 border-l-teal select-none',
+    "relative flex items-center gap-2 mx-3 mt-2.5 py-1.5 pr-1.5 pl-3.5 rounded-inner bg-surface-subtle select-none before:content-[''] before:absolute before:inset-y-1.5 before:left-1.5 before:w-[2.5px] before:rounded-full before:bg-teal",
   replyChipBody: 'flex flex-1 flex-col gap-0.5 min-w-0',
   replyChipWho: 'text-teal text-[11px] font-semibold leading-[1.3] truncate',
   replyChipText: 'text-muted text-[12px] leading-[1.35] truncate',

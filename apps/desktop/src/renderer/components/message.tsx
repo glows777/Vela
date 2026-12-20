@@ -186,15 +186,15 @@ export const MessageView = memo(function MessageView({
   const time = formatClock(message.createdAt)
   const copyText =
     !group && message.text.trim() ? message.text.replace(/\n$/, '') : undefined
-  const activeRetry = !group && retryPrompt && onRetry ? retryPrompt : undefined
+  const hasRetry = !group && retryPrompt !== undefined && Boolean(onRetry)
   const resolvedActions =
     group || hideActions
       ? undefined
       : resolveActionHandlers(partActions, messageActions, {
           copyMarkdown: copyText,
           onReply: onReply && copyText ? () => onReply(message) : undefined,
-          onRetry: activeRetry
-            ? () => onRetry?.(activeRetry, message.id)
+          onRetry: hasRetry
+            ? () => onRetry?.(retryPrompt!, message.id)
             : undefined,
         })
   const segments = useMemo(
