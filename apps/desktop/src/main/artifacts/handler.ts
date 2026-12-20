@@ -7,7 +7,23 @@
 import { ARTIFACT_SCHEME, isHtmlMime } from '../../shared/artifacts.ts'
 import { validateRelativePath } from '../workspace-inspector/resolve.ts'
 import { buildArtifactHeaders, injectArtifactBridge } from './csp.ts'
+import {
+  buildCompileErrorModule,
+  buildJsxErrorHtml,
+  buildJsxRuntimeHtml,
+  isJsxArtifactPath,
+  isTranspilableModulePath,
+  transformJsxSource,
+} from './jsx-transform.ts'
 import { type ArtifactRegistry, isValidArtifactToken } from './registry.ts'
+import {
+  ARTIFACT_VENDOR_MIME,
+  ARTIFACT_VENDOR_PREFIX,
+  type ArtifactVendorLoader,
+  ArtifactVendorUnavailableError,
+  createArtifactVendorLoader,
+  resolveArtifactVendorFilename,
+} from './vendor.ts'
 import {
   ArtifactProxyError,
   type ArtifactWorkspaceProxy,
@@ -37,6 +53,8 @@ export type ArtifactProtocolController = {
 
 export type ArtifactProtocolOptions = {
   getParentOrigin?: () => string | undefined
+  mainDir?: string
+  vendorLoader?: ArtifactVendorLoader
 }
 
 export type FrameNavigationInput = {
@@ -144,8 +162,25 @@ function makeTextResponse(
 }
 
 type ParsedArtifactUrl =
-  | { ok: true; token: string; relPath: string | null }
+  | {
+      ok: true
+      token: string
+      relPath: string | null
+      isModuleRequest: boolean
+    }
   | { ok: false; status: number; message: string }
+
+function encodeArtifactPath(relPath: string): string {
+  return relPath
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/')
+}
+
+function encodeUtf8Bytes(text: string): Uint8Array {
+  const buf = Buffer.from(text, 'utf8')
+  return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
+}
 
 function parseRawArtifactUrl(rawUrl: string): ParsedArtifactUrl {
   if (!rawUrl.toLowerCase().startsWith(SCHEME_PREFIX)) {
@@ -232,8 +267,9 @@ function parseRawArtifactUrl(rawUrl: string): ParsedArtifactUrl {
     return { ok: false, status: 404, message: 'Unknown artifact token' }
   }
 
+  const isModuleRequest = parsed.searchParams.get('vela-module') === '1'
   if (parsed.pathname === '/' || parsed.pathname === '') {
-    return { ok: true, token, relPath: null }
+    return { ok: true, token, relPath: null, isModuleRequest }
   }
 
   const decodedSegments: string[] = []
@@ -259,7 +295,7 @@ function parseRawArtifactUrl(rawUrl: string): ParsedArtifactUrl {
     }
   }
 
-  return { ok: true, token, relPath }
+  return { ok: true, token, relPath, isModuleRequest }
 }
 
 /**
@@ -272,6 +308,10 @@ export function createArtifactRequestHandler(
   workspaceProxy: ArtifactWorkspaceProxy,
   options: ArtifactProtocolOptions = {},
 ): (request: ArtifactRequestLike) => Promise<Response> {
+  const vendorLoader =
+    options.vendorLoader ??
+    createArtifactVendorLoader({ mainDir: options.mainDir })
+
   return async (request: ArtifactRequestLike): Promise<Response> => {
     const method = (request.method || 'GET').toUpperCase()
     if (method !== 'GET' && method !== 'HEAD') {
@@ -296,6 +336,50 @@ export function createArtifactRequestHandler(
 
     const policy = { allowNetwork: entry.allowNetwork }
     const relPath = parsed.relPath ?? entry.entryPath
+
+    // Serve fixed offline ESM vendor modules from the strict allowlist before
+    // consulting inline assets or workspace files (prevents shadowing or traversal).
+    if (
+      relPath === ARTIFACT_VENDOR_PREFIX.slice(0, -1) ||
+      relPath.startsWith(ARTIFACT_VENDOR_PREFIX)
+    ) {
+      const vendorFile = resolveArtifactVendorFilename(relPath)
+      if (!vendorFile) {
+        return makeTextResponse(
+          404,
+          `Unknown artifact vendor module: ${relPath}`,
+          method,
+        )
+      }
+      try {
+        const vendorBytes = vendorLoader.load(vendorFile)
+        const headers = buildArtifactHeaders({
+          contentType: ARTIFACT_VENDOR_MIME,
+          policy,
+          contentLength: vendorBytes.byteLength,
+        })
+        if (method === 'HEAD') {
+          return new Response(null, { status: 200, headers })
+        }
+        return new Response(
+          Buffer.from(
+            vendorBytes.buffer,
+            vendorBytes.byteOffset,
+            vendorBytes.byteLength,
+          ),
+          { status: 200, headers },
+        )
+      } catch (error) {
+        if (error instanceof ArtifactVendorUnavailableError) {
+          return makeTextResponse(503, error.message, method)
+        }
+        return makeTextResponse(
+          500,
+          'Internal error loading artifact vendor module',
+          method,
+        )
+      }
+    }
 
     let bytes: Uint8Array
     let mime: string
@@ -334,6 +418,43 @@ export function createArtifactRequestHandler(
           method,
         )
       }
+    }
+
+    // Compile standalone JSX/TSX entries into an offline React HTML shell, or
+    // transpile `?vela-module=1` / subresource `.jsx`/`.tsx`/`.ts` modules to ESM.
+    if (
+      relPath === entry.entryPath &&
+      isJsxArtifactPath(relPath) &&
+      !parsed.isModuleRequest
+    ) {
+      const source = Buffer.from(
+        bytes.buffer,
+        bytes.byteOffset,
+        bytes.byteLength,
+      ).toString('utf8')
+      const compiled = transformJsxSource(source, relPath)
+      const html = compiled.ok
+        ? buildJsxRuntimeHtml({
+            title: entry.title,
+            moduleUrl: `/${encodeArtifactPath(relPath)}?vela-module=1`,
+          })
+        : buildJsxErrorHtml({ ...compiled, title: entry.title })
+      bytes = encodeUtf8Bytes(html)
+      mime = 'text/html; charset=utf-8'
+    } else if (
+      (parsed.isModuleRequest && isTranspilableModulePath(relPath)) ||
+      (relPath !== entry.entryPath && isTranspilableModulePath(relPath))
+    ) {
+      const source = Buffer.from(
+        bytes.buffer,
+        bytes.byteOffset,
+        bytes.byteLength,
+      ).toString('utf8')
+      const compiled = transformJsxSource(source, relPath)
+      bytes = encodeUtf8Bytes(
+        compiled.ok ? compiled.code : buildCompileErrorModule(compiled),
+      )
+      mime = ARTIFACT_VENDOR_MIME
     }
 
     let bodyBytes: Uint8Array = bytes

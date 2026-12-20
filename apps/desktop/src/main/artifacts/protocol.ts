@@ -13,6 +13,7 @@ import {
   shouldAllowFrameNavigation,
 } from './handler.ts'
 import type { ArtifactRegistry } from './registry.ts'
+import { createArtifactVendorLoader } from './vendor.ts'
 import type { ArtifactWorkspaceProxy } from './workspace-proxy.ts'
 
 export type { ArtifactProtocolController, ArtifactProtocolOptions }
@@ -40,11 +41,13 @@ export function installArtifactProtocol(
   workspaceProxy: ArtifactWorkspaceProxy,
   options?: ArtifactProtocolOptions,
 ): ArtifactProtocolController {
-  const handler = createArtifactRequestHandler(
-    registry,
-    workspaceProxy,
-    options,
-  )
+  const ownedVendorLoader = options?.vendorLoader
+    ? undefined
+    : createArtifactVendorLoader({ mainDir: options?.mainDir })
+  const handler = createArtifactRequestHandler(registry, workspaceProxy, {
+    ...options,
+    vendorLoader: options?.vendorLoader ?? ownedVendorLoader,
+  })
   targetSession.protocol.handle(ARTIFACT_SCHEME, handler)
   let disposed = false
   return {
@@ -52,6 +55,7 @@ export function installArtifactProtocol(
       if (disposed) return
       disposed = true
       targetSession.protocol.unhandle(ARTIFACT_SCHEME)
+      ownedVendorLoader?.dispose()
     },
   }
 }
