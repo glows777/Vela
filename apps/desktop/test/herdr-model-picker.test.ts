@@ -717,6 +717,7 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
           path: `/tmp/${name}`,
           bytes: 8,
         }),
+        readAttachmentImage: async () => undefined,
         readScreen: async () => ({
           text: '',
           complete: true,

@@ -1,141 +1,87 @@
 /**
- * Compact Paper & Ink attachment pills for Herdr user messages.
- * Extracts standalone `herdr-core/.../files/<tid>/<name>` upload path lines
- * outside fenced code blocks while leaving prose, code fences, and arbitrary paths intact.
+ * Paper & Ink image previews (with click-to-lightbox and graceful pill fallback)
+ * and compact attachment pills for Herdr user messages.
  */
 
 import { Check, Image, Paperclip } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { HERDR_MAX_PUT_BYTES } from '../../shared/herdr.ts'
+import {
+  type HerdrMessageAttachment,
+  isImageAttachmentName,
+  isPreviewableRasterImageName,
+  parseHerdrMessageAttachments,
+} from '../../shared/herdr-attachments.ts'
+import { ImagePreview } from '../components/image-preview.tsx'
 import { vela } from '../vela.ts'
 
-export type HerdrMessageAttachment = {
-  name: string
-  path?: string
-  isImage: boolean
+export {
+  type HerdrMessageAttachment,
+  isImageAttachmentName,
+  parseHerdrMessageAttachments,
 }
 
-const IMAGE_EXT_RE =
-  /\.(?:png|jpe?g|gif|webp|svg|bmp|ico|heic|heif|avif|tiff?)$/i
-const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})/
-const HERDR_FAST_PATH_RE = /herdr-core[\\/]/i
-const HERDR_FILES_FAST_RE = /[\\/]files[\\/]/i
-const HERDR_ATTACHMENT_PATH_RE =
-  /^(?:~[\\/]|\\\\\?\\[A-Za-z]:[\\/]|[A-Za-z]:[\\/]|[\\/])(?:[^\r\n]*[\\/])?herdr-core[\\/](?:[^/\\\r\n]+[\\/])*files[\\/]([^/\\\s\r\n]+)[\\/]([^/\\\r\n]+)$/
-const UNQUOTED_SECOND_ROOT_RE =
-  /\s(?:~[\\/]|\\\\\?\\[A-Za-z]:[\\/]|[A-Za-z]:[\\/]|[\\/])/
-const EXT_TRAILING_PROSE_RE = /\.[a-zA-Z][a-zA-Z0-9]{0,9}\s+\S/
 const COPY_FEEDBACK_MS = 1500
+const MAX_WARM_PREVIEW_ENTRIES = 32
+const MAX_WARM_PREVIEW_CHARS = 16 * 1024 * 1024
+const MAX_SINGLE_WARM_PREVIEW_CHARS =
+  Math.ceil((HERDR_MAX_PUT_BYTES * 4) / 3) + 512
 
 const CHIP_BASE_CLASS =
   'inline-flex items-center gap-1.5 max-w-[260px] h-7 px-2.5 rounded-[var(--vela-radius-pill)] border border-hairline bg-paper text-ink text-[12px] font-medium leading-none select-none'
 const CHIP_BUTTON_CLASS = `${CHIP_BASE_CLASS} cursor-default hover:bg-menu-hover hover:border-paper-edge active:bg-surface-active transition-[background-color,border-color,color] duration-micro ease-standard`
 
-/** Returns true when a filename carries a common image extension. */
-export function isImageAttachmentName(name: string): boolean {
-  return IMAGE_EXT_RE.test(name.trim())
-}
+const warmPreviewCache = new Map<string, string>()
+let warmPreviewTotalChars = 0
 
-function unwrapStandaloneQuotes(value: string): {
-  value: string
-  quoted: boolean
-} {
-  if (value.length < 2) return { value, quoted: false }
-  const quote = value[0]
-  if ((quote !== '"' && quote !== "'") || value.at(-1) !== quote) {
-    return { value, quoted: false }
-  }
-  const inner = value.slice(1, -1)
-  return inner.includes(quote)
-    ? { value, quoted: false }
-    : { value: inner, quoted: true }
-}
-
-function parseAttachmentLine(line: string): HerdrMessageAttachment | null {
-  const trimmed = line.trim()
-  if (!trimmed) return null
-  const { value: candidate, quoted } = unwrapStandaloneQuotes(trimmed)
-  if (!quoted && UNQUOTED_SECOND_ROOT_RE.test(candidate)) return null
-  const match = HERDR_ATTACHMENT_PATH_RE.exec(candidate)
-  if (!match?.[2]) return null
-  const name = match[2]
-  if (
-    name.length === 0 ||
-    name.length > 200 ||
-    name === '.' ||
-    name === '..' ||
-    (!quoted && EXT_TRAILING_PROSE_RE.test(name))
-  ) {
-    return null
-  }
-  return {
-    name,
-    path: candidate,
-    isImage: isImageAttachmentName(name),
-  }
+function previewCacheKey(terminalAddress: string, path: string): string {
+  return `${terminalAddress}\0${path}`
 }
 
 /**
- * Splits standalone uploaded `herdr-core` attachment path lines out of a Herdr user message.
- * Preserves fenced code blocks, inline prose mentioning paths, and all non-Herdr paths verbatim.
+ * Seeds the bounded renderer warm preview cache so optimistic uploads hand off to
+ * committed transcript messages with zero blank/loading flash on Frame 0.
  */
-export function parseHerdrMessageAttachments(text: string): {
-  text: string
-  attachments: HerdrMessageAttachment[]
-} {
-  if (!HERDR_FAST_PATH_RE.test(text) || !HERDR_FILES_FAST_RE.test(text)) {
-    return { text, attachments: [] }
+export function seedHerdrAttachmentPreview(
+  terminalAddress: string,
+  path: string,
+  preview: string,
+): void {
+  if (
+    !terminalAddress ||
+    !path ||
+    !preview.startsWith('data:image/') ||
+    preview.length > MAX_SINGLE_WARM_PREVIEW_CHARS
+  ) {
+    return
   }
-
-  const lines = text.split(/\r?\n/)
-  const kept: string[] = []
-  const attachments: HerdrMessageAttachment[] = []
-  let activeFence: { char: string; len: number } | null = null
-
-  for (const line of lines) {
-    if (activeFence) {
-      kept.push(line)
-      const closeRe = new RegExp(
-        `^ {0,3}${activeFence.char}{${activeFence.len},}[ \\t]*$`,
-      )
-      if (closeRe.test(line)) activeFence = null
-      continue
-    }
-
-    const fenceMatch = FENCE_OPEN_RE.exec(line)
-    if (fenceMatch?.[1]) {
-      const marker = fenceMatch[1]
-      // Backtick info strings cannot contain backticks in CommonMark.
-      if (
-        marker[0] !== '`' ||
-        !line.slice(fenceMatch[0].length).includes('`')
-      ) {
-        activeFence = { char: marker[0]!, len: marker.length }
-        kept.push(line)
-        continue
-      }
-    }
-
-    const parsed = parseAttachmentLine(line)
-    if (parsed) {
-      attachments.push(parsed)
-    } else {
-      kept.push(line)
-    }
+  const key = previewCacheKey(terminalAddress, path)
+  const existing = warmPreviewCache.get(key)
+  if (existing !== undefined) {
+    warmPreviewTotalChars -= existing.length
+    warmPreviewCache.delete(key)
   }
-
-  if (attachments.length === 0) {
-    return { text, attachments: [] }
+  while (
+    warmPreviewCache.size > 0 &&
+    (warmPreviewCache.size >= MAX_WARM_PREVIEW_ENTRIES ||
+      warmPreviewTotalChars + preview.length > MAX_WARM_PREVIEW_CHARS)
+  ) {
+    const oldestKey = warmPreviewCache.keys().next().value
+    if (oldestKey === undefined) break
+    const oldest = warmPreviewCache.get(oldestKey)
+    if (oldest !== undefined) warmPreviewTotalChars -= oldest.length
+    warmPreviewCache.delete(oldestKey)
   }
+  warmPreviewCache.set(key, preview)
+  warmPreviewTotalChars += preview.length
+}
 
-  let start = 0
-  let end = kept.length
-  while (start < end && kept[start]!.trim() === '') start++
-  while (end > start && kept[end - 1]!.trim() === '') end--
-
-  return {
-    text: kept.slice(start, end).join('\n'),
-    attachments,
-  }
+function readWarmHerdrAttachmentPreview(
+  terminalAddress: string | undefined,
+  path: string | undefined,
+): string | undefined {
+  if (!terminalAddress || !path) return undefined
+  return warmPreviewCache.get(previewCacheKey(terminalAddress, path))
 }
 
 function AttachmentPill({ item }: { item: HerdrMessageAttachment }) {
@@ -202,10 +148,79 @@ function AttachmentPill({ item }: { item: HerdrMessageAttachment }) {
   )
 }
 
+function HerdrAttachmentImage({
+  item,
+  terminalAddress,
+}: {
+  item: HerdrMessageAttachment
+  terminalAddress?: string
+}) {
+  const path = item.path
+  const warmPreview =
+    item.preview ?? readWarmHerdrAttachmentPreview(terminalAddress, path)
+
+  const previewLoad = useCallback(async (): Promise<string | undefined> => {
+    if (warmPreview !== undefined) return warmPreview
+    if (
+      !terminalAddress ||
+      !path ||
+      typeof vela?.herdr?.readAttachmentImage !== 'function'
+    ) {
+      return undefined
+    }
+    const src = await vela.herdr.readAttachmentImage(terminalAddress, path, {
+      thumbnail: true,
+    })
+    if (src) seedHerdrAttachmentPreview(terminalAddress, path, src)
+    return src
+  }, [warmPreview, terminalAddress, path])
+
+  const load = useCallback(async (): Promise<string | undefined> => {
+    if (
+      terminalAddress &&
+      path &&
+      typeof vela?.herdr?.readAttachmentImage === 'function'
+    ) {
+      const full = await vela.herdr.readAttachmentImage(terminalAddress, path)
+      if (full) return full
+    }
+    return warmPreview
+  }, [terminalAddress, path, warmPreview])
+
+  return (
+    <ImagePreview
+      key={`${terminalAddress ?? ''}\0${path ?? item.name}`}
+      name={item.name}
+      maxWidth={176}
+      initialSrc={warmPreview}
+      previewLoad={previewLoad}
+      load={load}
+      fallback={<AttachmentPill item={item} />}
+      dataAttributes={{
+        'data-herdr-attachment-image': 'true',
+        'data-attachment-path': path,
+      }}
+    />
+  )
+}
+
+function isPreviewableAttachment(
+  item: HerdrMessageAttachment,
+  terminalAddress?: string,
+): boolean {
+  if (!item.isImage) return false
+  if (item.preview?.startsWith('data:image/')) return true
+  return Boolean(
+    terminalAddress && item.path && isPreviewableRasterImageName(item.name),
+  )
+}
+
 export function HerdrAttachmentChips({
   attachments,
+  terminalAddress,
 }: {
   attachments: readonly HerdrMessageAttachment[]
+  terminalAddress?: string
 }) {
   if (attachments.length === 0) return null
   const seen = new Map<string, number>()
@@ -217,12 +232,20 @@ export function HerdrAttachmentChips({
   })
   return (
     <div
-      className="flex flex-wrap justify-end gap-1.5 max-w-[78%]"
+      className="flex flex-wrap justify-end items-end gap-1.5 max-w-[78%]"
       data-herdr-attachments="true"
     >
-      {keyed.map(({ item, key }) => (
-        <AttachmentPill key={key} item={item} />
-      ))}
+      {keyed.map(({ item, key }) =>
+        isPreviewableAttachment(item, terminalAddress) ? (
+          <HerdrAttachmentImage
+            key={key}
+            item={item}
+            terminalAddress={terminalAddress}
+          />
+        ) : (
+          <AttachmentPill key={key} item={item} />
+        ),
+      )}
     </div>
   )
 }

@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Rendered uploaded Herdr image attachments as inline thumbnails with click-to-lightbox preview across local and remote hosts (with allowlisted `herdr-core/.../files/` path checks, magic-byte raster validation, 480px LRU thumbnail caching, Frame-0 optimistic-to-committed warm handoff, and automatic copy-path pill fallback when files expire or are unavailable), and stripped raw `herdr-core/.../files/<tid>/<name>` attachment paths from extracted Herdr session titles across all five engines.
 - Fixed Antigravity CLI (`agy`) multi-line and soft-wrapped user prompts (including 2-space-indented continuation lines, numbered lists, attachment paths, and trailing symbol lines) leaking as live streaming assistant prose in Herdr Layer 1 PTY preview by consuming full verified prompts fail-closed across direct-prompt and `Thought`/`Tool` anchors.
 
 ## [0.14.11] - 2026-12-19

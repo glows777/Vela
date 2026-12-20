@@ -309,6 +309,7 @@ export async function verifyHerdrLiveStream(
         keys: async () => ({ turn: 2, status: 'working' }),
         interrupt: async () => ({ outcome: 'sent', key: 'escape' }),
         put: async (_t, name) => ({ path: `/tmp/${name}`, bytes: 1 }),
+        readAttachmentImage: async () => undefined,
         readScreen: async () => ({
           text: '',
           complete: true,

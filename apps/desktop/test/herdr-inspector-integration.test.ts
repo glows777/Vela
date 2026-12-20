@@ -534,6 +534,7 @@ test('Herdr 1A + 2A + 4B inspector integration works end to end', async () => {
           keys: async () => ({ terminal: 't-agent', sent: true }),
           interrupt: async () => ({ terminal: 't-agent', interrupted: true }),
           put: async () => ({ path: '/tmp/file', bytes: 0 }),
+          readAttachmentImage: async () => undefined,
           readScreen: async () => ({
             terminal: 't-agent',
             lines: ['$ ready'],

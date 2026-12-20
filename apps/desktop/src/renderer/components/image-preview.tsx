@@ -195,6 +195,8 @@ export function ImagePreview({
   initialSrc,
   maxWidth = 320,
   missing = 'Image unavailable',
+  fallback,
+  dataAttributes,
 }: {
   name: string
   load?: LoadImage
@@ -206,6 +208,9 @@ export function ImagePreview({
   initialSrc?: string
   maxWidth?: number
   missing?: string
+  /** Optional replacement element rendered instead of the unavailable status box. */
+  fallback?: ReactNode
+  dataAttributes?: Readonly<Record<string, string | undefined>>
 }) {
   const host = useRef<HTMLSpanElement>(null)
   const [preview, setPreview] = useState<string | null | undefined>(initialSrc)
@@ -232,11 +237,15 @@ export function ImagePreview({
       observer.disconnect()
     }
   }, [previewLoad, preview])
+  if (fallback !== undefined && (!load || preview === null)) {
+    return <>{fallback}</>
+  }
   const ratio = width && height ? width / height : 4 / 3
   return (
     <span
       ref={host}
       className={styles.preview}
+      {...dataAttributes}
       style={{
         aspectRatio: ratio,
         width: Math.min(maxWidth, Math.max(96, 210 * ratio)),

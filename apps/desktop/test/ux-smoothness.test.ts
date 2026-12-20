@@ -462,6 +462,7 @@ test('smooth local/remote/project switching, #983 dialog exit safety, and polish
             },
             send: async () => undefined,
             interrupt: async () => undefined,
+            readAttachmentImage: async () => undefined,
           },
         } as unknown as DesktopBridge
       },

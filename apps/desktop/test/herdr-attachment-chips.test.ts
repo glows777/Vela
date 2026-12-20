@@ -212,15 +212,21 @@ describe('parseHerdrMessageAttachments', () => {
 })
 
 describe('HerdrAttachmentChips & clean HerdrTranscriptBody send rendering', () => {
-  test('renders compact chips with hover tooltip, no raw Herdr paths in bubble text, and zero Sending… text', () => {
+  test('renders raster image previews, non-image/non-raster pills, no raw Herdr paths in bubble text, and zero Sending… text', () => {
     const uploadedPath =
       '/Users/glows777/.local/state/herdr-core/default/files/t12/image-8.png'
+    const uploadedPdfPath =
+      '/Users/glows777/.local/state/herdr-core/default/files/t12/spec.pdf'
+    const uploadedSvgPath =
+      '/Users/glows777/.local/state/herdr-core/default/files/t12/diagram.svg'
+    const tinyPngDataUrl =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'
     const messages: Message[] = [
       {
         id: 'u1',
         sessionId: 's1',
         role: 'user',
-        text: `Fix this layout\n${uploadedPath}`,
+        text: `Fix this layout\n${uploadedPath}\n${uploadedPdfPath}\n${uploadedSvgPath}`,
         createdAt: '2026-12-18T10:00:00.000Z',
       },
       {
@@ -241,7 +247,13 @@ describe('HerdrAttachmentChips & clean HerdrTranscriptBody send rendering', () =
       },
     ]
     const optimisticAttachments = new Map([
-      ['pending:send:t12:1', [{ name: 'notes.txt', isImage: false }]],
+      [
+        'pending:send:t12:1',
+        [
+          { name: 'notes.txt', isImage: false },
+          { name: 'shot.png', isImage: true, preview: tinyPngDataUrl },
+        ],
+      ],
     ])
 
     const state: HerdrTranscriptState<Message> = {
@@ -269,25 +281,40 @@ describe('HerdrAttachmentChips & clean HerdrTranscriptBody send rendering', () =
       }),
     )
 
-    // Persisted message displays chip + clean caption, never raw path inside bubble text.
+    // Persisted message displays raster image preview + non-image/SVG pills + clean caption, never raw path inside bubble text.
     expect(html).toContain('Fix this layout')
-    expect(html).toContain(`title="${uploadedPath}"`)
+    expect(html).toContain('data-herdr-attachment-image="true"')
     expect(html).toContain(`data-attachment-path="${uploadedPath}"`)
+    expect(html).toContain(`title="${uploadedPdfPath}"`)
+    expect(html).toContain(`data-attachment-path="${uploadedPdfPath}"`)
+    expect(html).toContain('>spec.pdf<')
+    expect(html).toContain(`data-attachment-path="${uploadedSvgPath}"`)
     expect(html).toContain('data-attachment-kind="image"')
-    expect(html).toContain('>image-8.png<')
+    expect(html).toContain('>diagram.svg<')
     expect(html).not.toContain(`>${uploadedPath}<`)
 
-    // Attachment-only message (u2) renders its chip without an empty user bubble.
+    // Attachment-only message (u2) renders its image preview without an empty user bubble.
     expect(html.match(/vela-bubble/g) ?? []).toHaveLength(2) // u1 + pending:send:t12:1 only
 
-    // Optimistic message renders compact chip + clean text with ZERO Sending… clutter.
+    // Optimistic message renders Frame-0 <img> preview + file chip with ZERO Sending… clutter.
     expect(html).toContain('Uploading now')
     expect(html).toContain('>notes.txt<')
     expect(html).toContain('data-attachment-kind="file"')
+    expect(html).toContain(`src="${tinyPngDataUrl}"`)
+    expect(html).toContain('alt="shot.png"')
     expect(html).not.toContain('Sending…')
     expect(html).not.toContain('Waiting for idle…')
 
-    // Direct chip component returns empty markup when given no attachments.
+    // Direct chip component without terminalAddress falls back to pill for path-only image, and returns empty markup when empty.
+    expect(
+      renderToStaticMarkup(
+        createElement(HerdrAttachmentChips, {
+          attachments: [
+            { name: 'image-8.png', path: uploadedPath, isImage: true },
+          ],
+        }),
+      ),
+    ).toContain('data-herdr-attachment-chip="true"')
     expect(
       renderToStaticMarkup(
         createElement(HerdrAttachmentChips, { attachments: [] }),

@@ -402,6 +402,7 @@ test('Herdr client gaps E2E: remote machines, mute/notifications, sidebar sort +
           path: `/tmp/${name}`,
           bytes: 8,
         }),
+        readAttachmentImage: async () => undefined,
         readScreen: async (addr: string) => {
           readScreenCalls.push(addr)
           return {

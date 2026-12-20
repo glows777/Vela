@@ -6,6 +6,7 @@ import {
   type IpcMainEvent,
   ipcMain,
   Notification,
+  nativeImage,
   type WebContents,
 } from 'electron'
 import type { Message } from '../../shared/bridge.ts'
@@ -24,6 +25,7 @@ import {
   type HerdrTerminal,
   type HerdrTranscriptState,
 } from '../../shared/herdr.ts'
+import { createHerdrAttachmentImageReader } from './attachment-images.ts'
 import type { LocalVelaCandidatesLister } from './binding.ts'
 import { HerdrClient, type HerdrClientOptions } from './client.ts'
 import {
@@ -117,6 +119,20 @@ export function setupHerdrIpc(
   const slashCommandService = new HerdrSlashCommandService({
     homeDir: options?.home,
   })
+  const attachmentImageReader = createHerdrAttachmentImageReader({
+    client,
+    home: options?.home,
+    env: options?.env,
+    resizeImage: (bytes, maxEdge) => {
+      const image = nativeImage.createFromBuffer(bytes)
+      if (image.isEmpty()) return undefined
+      const { width, height } = image.getSize()
+      if (width <= 0 || height <= 0) return undefined
+      return image
+        .resize(width >= height ? { width: maxEdge } : { height: maxEdge })
+        .toDataURL()
+    },
+  })
   const modelControlService = new HerdrModelControlService({
     client,
     catalogOptions: {
@@ -194,6 +210,7 @@ export function setupHerdrIpc(
     sideChatService,
     modelControlService,
     slashCommandService,
+    attachmentImageReader,
     launchOptions: {
       home: options?.home,
       env: options?.env,
@@ -360,6 +377,7 @@ export function setupHerdrIpc(
       notificationController.dispose()
       modelControlService.dispose()
       slashCommandService.clear()
+      attachmentImageReader.clear()
       sideChatService.dispose()
       sessionTitleService.dispose()
       transcriptService.dispose()

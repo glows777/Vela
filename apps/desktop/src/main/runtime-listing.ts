@@ -16,7 +16,10 @@ import type {
 import type { HerdrTranscriptCandidate } from '../shared/herdr.ts'
 import type { HerdrModelChoice } from '../shared/herdr-model.ts'
 import { firstMessageTitle } from '../shared/local-submit.ts'
-import { isValidVelaSessionId } from './herdr/parsers/normalize.ts'
+import {
+  isValidVelaSessionId,
+  normalizeSessionTitle,
+} from './herdr/parsers/normalize.ts'
 import { toLocalProject } from './local-project.ts'
 import { toPendingApproval } from './runtime-approvals.ts'
 import {
@@ -113,7 +116,7 @@ export async function fetchDesktopSessionTitle(
     firstUserOnly: true,
   })
   const preview = rows.find((r) => r.sessionId === record.id)?.preview
-  return preview ? firstMessageTitle(preview).trim() || undefined : undefined
+  return preview ? normalizeSessionTitle(preview) : undefined
 }
 
 const MAX_VELA_CANDIDATE_TITLE_CHARS = 120
