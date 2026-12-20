@@ -1,13 +1,37 @@
 import SwiftUI
+import VelaProtocol
+import VelaUI
 
 @main
 struct VelaApp: App {
     @AppStorage("hasEnteredVela") private var hasEntered = false
+    @State private var session = BridgeSessionModel()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
-            Welcome(completed: $hasEntered)
-                .preferredColorScheme(.light)
+            Group {
+                if session.isPaired && !session.isReplayingIntro {
+                    VelaRootView(
+                        session: session,
+                        onReplayPaperPress: { session.beginIntroReplay() }
+                    )
+                    .preferredColorScheme(session.appearance.colorScheme)
+                } else {
+                    Welcome(
+                        completed: session.isReplayingIntro ? .constant(false) : $hasEntered,
+                        session: session,
+                        isReplayOverlay: session.isReplayingIntro
+                    )
+                    .preferredColorScheme(.light)
+                }
+            }
+            .onOpenURL { url in
+                session.handleIncomingURL(url)
+            }
+            .onChange(of: scenePhase) { _, phase in
+                session.handleScenePhase(phase)
+            }
         }
     }
 }

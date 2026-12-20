@@ -1,10 +1,13 @@
 import SwiftUI
+import UIKit
+import VelaUI
 
 struct Welcome: View {
     @Binding private var completed: Bool
+    private let session: BridgeSessionModel
+    private let isReplayOverlay: Bool
     @State private var director: PressDirector
-    @State private var draft = ""
-    @FocusState private var editing: Bool
+    @State private var editing = false
     @State private var footerHeight: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.colorSchemeContrast) private var contrast
@@ -14,9 +17,15 @@ struct Welcome: View {
     @ScaledMetric(relativeTo: .body) private var detail: CGFloat = 22
     @GestureState private var touching = false
 
-    init(completed: Binding<Bool>) {
+    init(
+        completed: Binding<Bool>,
+        session: BridgeSessionModel,
+        isReplayOverlay: Bool = false
+    ) {
         _completed = completed
-        _director = State(initialValue: PressDirector(completed: completed.wrappedValue))
+        self.session = session
+        self.isReplayOverlay = isReplayOverlay
+        _director = State(initialValue: PressDirector(completed: completed.wrappedValue && !isReplayOverlay))
     }
 
     var body: some View {
@@ -43,7 +52,7 @@ struct Welcome: View {
                 }
                 if director.tear > 0.55 {
                     let show = smooth(0.568, 0.928, director.tear)
-                    TaskDraft(text: $draft, editing: $editing, buttonHeight: buttonHeight)
+                    postTearSurface(buttonHeight: buttonHeight)
                         .padding(.horizontal, inset)
                         .padding(.top, editorTop - top)
                         .padding(.bottom, editing ? 8 : gap)
@@ -80,6 +89,7 @@ struct Welcome: View {
         .onChange(of: scenePhase, initial: true) { _, phase in director.setActive(phase == .active) }
         .onChange(of: reduced, initial: true) { _, value in director.setPaused(value) }
         .onChange(of: director.phase) { _, phase in
+            guard !isReplayOverlay else { return }
             if phase == .draft { completed = true }
             if phase == .tour { completed = false }
         }
@@ -93,12 +103,56 @@ struct Welcome: View {
         }
     }
 
+    @ViewBuilder
+    private func postTearSurface(buttonHeight: CGFloat) -> some View {
+        if isReplayOverlay {
+            VStack(spacing: 16) {
+                Spacer(minLength: 8)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Back to Vela")
+                        .font(.title.bold())
+                        .tracking(-0.6)
+                    Text("Your Host Bridge credentials remain paired in iOS Keychain.")
+                        .font(.body)
+                        .foregroundStyle(Palette.ink.opacity(0.76))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Spacer()
+                Button {
+                    session.finishIntroReplay()
+                } label: {
+                    Text("Return to Workspace")
+                }
+                .buttonStyle(PrimaryAction(height: buttonHeight))
+                .accessibilityIdentifier("returnToWorkspace")
+            }
+        } else {
+            PairingView(
+                session: session,
+                mode: .onboarding,
+                buttonHeight: buttonHeight,
+                onEditingChanged: { editing = $0 }
+            )
+        }
+    }
+
     private var header: some View {
         HStack(spacing: 5) {
             Wordmark().padding(.leading, 3)
             Spacer()
             if editing {
-                Button("Done") { editing = false }.font(.headline).frame(minWidth: 44, minHeight: 44)
+                Button("Done") {
+                    editing = false
+                    UIApplication.shared.sendAction(
+                        #selector(UIResponder.resignFirstResponder),
+                        to: nil,
+                        from: nil,
+                        for: nil
+                    )
+                }
+                .font(.headline)
+                .frame(minWidth: 44, minHeight: 44)
+                .accessibilityIdentifier("doneEditing")
             } else {
                 Button(action: director.toggleSound) {
                     Image(systemName: director.sound ? "speaker.wave.2" : "speaker.slash")
@@ -108,9 +162,26 @@ struct Welcome: View {
                 .accessibilityIdentifier("sound")
                 .sensoryFeedback(.selection, trigger: director.sound)
             }
-            if director.phase == .draft {
+            if isReplayOverlay {
+                Button {
+                    session.finishIntroReplay()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(width: 44, height: 44)
+                        .background(Palette.ink.opacity(0.075), in: Circle())
+                }
+                .accessibilityLabel("Close replay")
+                .accessibilityIdentifier("closeReplay")
+            } else if director.phase == .draft {
                 Button {
                     editing = false
+                    UIApplication.shared.sendAction(
+                        #selector(UIResponder.resignFirstResponder),
+                        to: nil,
+                        from: nil,
+                        for: nil
+                    )
                     director.replay()
                 } label: {
                     Image(systemName: "arrow.counterclockwise").frame(width: 44, height: 44)

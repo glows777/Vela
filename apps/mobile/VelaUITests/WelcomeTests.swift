@@ -53,14 +53,16 @@ final class WelcomeTests: XCTestCase {
         XCTAssertTrue(app.buttons["sound"].isHittable)
         app.buttons["motion"].tap()
         XCTAssertEqual(app.buttons["motion"].label, "Resume motion")
-        app.buttons["page3"].tap()
+        let page3 = app.buttons["page3"]
+        XCTAssertTrue(page3.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        page3.tap()
         expect("See the result.", in: app)
         app.buttons["page1"].tap()
         app.buttons["motion"].tap()
         expect("Meet Vela.", in: app)
     }
 
-    func testPressToDraftAndReplay() {
+    func testPressToPairAndReplay() {
         let app = startTour()
         let enter = app.buttons["enter"]
         expect("Meet Vela.", in: app)
@@ -69,24 +71,45 @@ final class WelcomeTests: XCTestCase {
         enter.tap()
         expect("See the result.", in: app)
         enter.tap()
-        let copy = app.buttons["copy"]
-        XCTAssertTrue(copy.waitForExistence(timeout: 6))
-        XCTAssertFalse(copy.isEnabled)
-        app.buttons["Catch me up"].tap()
-        XCTAssertTrue(copy.isEnabled)
-        XCTAssertTrue(app.buttons["share"].isEnabled)
+
+        let connect = app.buttons["connectBridge"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 6))
+        XCTAssertFalse(connect.isEnabled)
+        XCTAssertTrue(app.buttons["scanQR"].exists)
+        XCTAssertTrue(app.buttons["pasteLink"].exists)
+
+        let urlField = app.textFields["bridgeURL"]
+        XCTAssertTrue(urlField.waitForExistence(timeout: 4))
+        urlField.tap()
+        urlField.typeText("https://bridge.example.test:8443")
+
+        let tokenField = app.textFields["bridgeToken"]
+        XCTAssertTrue(tokenField.waitForExistence(timeout: 4))
+        tokenField.tap()
+        tokenField.typeText("test-token-value")
+
+        XCTAssertTrue(connect.isEnabled)
+
+        let doneEditing = app.buttons["doneEditing"]
+        if doneEditing.exists {
+            doneEditing.tap()
+        }
+
+        XCTAssertTrue(app.buttons["replay"].waitForExistence(timeout: 4))
         app.buttons["replay"].tap()
         expect("Meet Vela.", in: app)
-        app.buttons["page3"].tap()
+
+        let page3 = app.buttons["page3"]
+        XCTAssertTrue(page3.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        page3.tap()
         expect("See the result.", in: app)
         enter.tap()
-        XCTAssertTrue(copy.waitForExistence(timeout: 5))
-        XCTAssertTrue(copy.isEnabled)
-        app.buttons["Clear"].tap()
-        XCTAssertFalse(copy.isEnabled)
+        XCTAssertTrue(connect.waitForExistence(timeout: 5))
+
         app.terminate()
         app.launch()
         XCTAssertTrue(app.buttons["replay"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["scanQR"].waitForExistence(timeout: 5))
         app.buttons["replay"].tap()
         expect("Meet Vela.", in: app)
     }

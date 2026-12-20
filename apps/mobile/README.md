@@ -2,28 +2,40 @@
 
 <img src="Preview/Welcome.jpg" width="232" align="right" alt="Vela at sunset on a strip of paper emerging from the red 3D printer">
 
-**Paper Press** is a native SwiftUI and Metal introduction to Vela. A pocket printer feeds three illustrated panels through the same slot. The last panel tears off to become a postcard above an editable task draft.
+Vela for iPhone is a native **iOS 26.0+** Swift 6 / SwiftUI client for your Vela Host Bridge over Tailscale. It combines the 3D Metal **Paper Press** onboarding with a **Mono + Liquid Glass** workspace, real 5-engine brand vector icons (`claude`, `codex`, `pi`, `agy`, `vela`), Keychain-backed QR/URL pairing, and a local SwiftPM package architecture (`Packages/VelaMobile`).
 
-Open [Vela.xcodeproj](Vela.xcodeproj), select **Vela**, choose an iPhone simulator and press Run. The project targets iOS 17 or later on iPhone in portrait orientation. Use Xcode with the iOS platform, a simulator runtime and the Metal toolchain installed. To run on a physical iPhone, choose a signing team and an available bundle ID in **Signing & Capabilities**.
+## Architecture
 
-## Try the press
-
-- Pull the paper up or down, swipe horizontally or drag the silver dial. The paper, dial, page indicator and caption move together. Release to settle on a page.
-- Tap the green key, the dial or **Continue** to feed the next print. Tap a page indicator to jump directly to it. Tap the paper plane to send it around the roll.
-- The speaker enables mechanical sounds. They start muted and respect Silent Mode. The pause control stops motion and keeps page navigation available. Reduce Motion starts in the same stationary mode.
-- On the last page, tap **Get started** to detach the postcard. The next launch goes straight to the draft. The circular arrow replays the introduction without clearing the draft.
+- **[Vela.xcodeproj](Vela.xcodeproj)**: Thin iOS 26+ app shell containing `VelaApp.swift`, `Welcome.swift`, the 3D Metal Paper Press (`Vela/Stage/*`), fonts, sounds, artwork, `Info.plist`, and Xcode unit/UI tests.
+- **[Packages/VelaMobile](Packages/VelaMobile)**: Local SwiftPM package (`swift-tools-version: 6.2`, Swift 6 strict concurrency):
+  - `VelaProtocol`: `Codable` + `Sendable` wire models aligned with `apps/desktop/src/shared/{herdr,herdr-machines,herdr-model,workspace-inspector,bridge}.ts`, binary PTY frame codec (`PTYFrameCodec`), `vela://pair` & `vela://terminal` deep-link parser (`VelaDeepLink`), WebSocket + `/v1/health` client (`BridgeClient`), `KeychainCredentialStore`, and `ProvisioningExpiryReader`.
+  - `VelaUI`: Mono Light / OLED Dark theme & iOS 26 Liquid Glass helpers, 5-engine brand vector shapes (`EngineIcon`), camera QR scanner (`QRScannerView`), Tailscale Bridge pairing flow (`PairingView`), and the floating Liquid Glass root shell (`VelaRootView`).
+  - `VelaMobileTests`: Fast macOS Swift Testing suite covering wire decoding, binary PTY framing, deep links, provisioning profile expiry parsing, and credential storage.
 
 <br clear="right">
 
-## Task drafts
+## Paper Press & Tailscale Bridge Pairing
 
-Write a message or choose **Catch me up** or **Find action items**. **Copy task** puts the text on the system clipboard. **Share task** opens the iOS share sheet. For a [Lark group with Vela](../../docs/channels.md), mention Vela in the group to start work.
-
-This build works offline. It has no daemon connection or account sign-in. The app stores the welcome and sound preferences locally. Draft text stays in memory until you clear it or the process exits. Only the copy and share actions pass it outside the app.
+- Pull the paper up or down, swipe horizontally, or drag the silver dial. Tap the green key, dial, or **Continue** to advance; tap the paper plane to fly it around the roll.
+- On the last panel, tap **Get started** to tear off the postcard and reveal **Connect to Host Bridge**.
+- Pair with your host running the Vela Host Bridge over Tailscale using any of three methods:
+  1. **Scan QR**: Scans the `vela://pair?...` QR code printed by `bun run --cwd apps/desktop bridge:pair`.
+  2. **Paste Link**: Parses a `vela://pair?...` URI from the clipboard (or tap a `vela://pair?...` link directly in iOS).
+  3. **Manual Setup**: Enter your `https://` (recommended via `tailscale serve`) or `http://` Bridge URL and 256-bit Bearer token.
+- Vela verifies `GET /v1/health` with `Authorization: Bearer <token>` before storing credentials in the iOS Keychain (`kSecAttrAccessibleAfterFirstUnlock`).
+- Once paired, the app switches to the Mono Liquid Glass root shell (`Inbox`, `Agents`, `Settings`, and the detached iOS 26 search tab). You can replay the Paper Press intro or re-pair anytime from **Settings**.
 
 ## Verify
 
-Run the following from this directory with an installed simulator listed by `xcrun simctl list devices available`. The UI tests use standard text size and motion enabled. The example uses Xcode 26.6 and the iOS 26.5 runtime.
+### 1. SwiftPM protocol tests (fast, macOS)
+
+```sh
+cd Packages/VelaMobile && swift test
+```
+
+### 2. Full iOS Simulator test suite (Metal, brand icons, Paper Press & Pairing UI)
+
+Run from `apps/mobile/` with Xcode 26.6+ and an available iOS 26 simulator listed by `xcrun simctl list devices available`:
 
 ```sh
 xcodebuild -project Vela.xcodeproj -scheme Vela \
@@ -31,11 +43,21 @@ xcodebuild -project Vela.xcodeproj -scheme Vela \
   -parallel-testing-enabled NO test
 ```
 
-The test targets exercise feed timing, interrupted and reversed drags, pause and motion reduction, the paper seam, control projection, actual Metal frames, bundled sound files, the physical controls, backgrounding, relaunch and draft retention. Check haptic feedback, Silent Mode and sustained frame rate on a signed device.
+## Install on a physical iPhone (7-day Personal Team)
+
+Vela supports free Apple Personal Team signing (7-day provisioning cycle). **Settings → Personal Signing** reads `embedded.mobileprovision` at launch to show the remaining countdown before expiry.
+
+To build, re-sign, and install onto a paired iPhone in one command:
+
+```sh
+./scripts/install-device.sh
+```
+
+Pass `--team <TEAM_ID>`, `--bundle-id <BUNDLE_ID>`, `--device <UDID|NAME>`, or `--launch` as needed (run `./scripts/install-device.sh --help` for full options).
 
 ## Art and rendering
 
-- [PressMesh.swift](Vela/Stage/PressMesh.swift) constructs the case, dial, mechanical key, cutter, folded plane and two joined sections of the paper. [PressPose.swift](Vela/Stage/PressPose.swift) shares camera projection between rendering and touch handling.
-- [PressMotion.swift](Vela/Stage/PressMotion.swift) runs the timeline. [PressView.swift](Vela/Stage/PressView.swift) coordinates MetalKit, input, sound and SwiftUI. Idle motion slows to 30 fps after 12 seconds, and rendering pauses when the scene is inactive or the draft is open.
-- [Press.metal](Vela/Stage/Press.metal) animates the roll and tear and shades the materials. The three 1448 × 1086 illustrations are [dusk](Vela/Art/dusk.webp), [night](Vela/Art/night.webp) and [dawn](Vela/Art/dawn.webp). They were made for Vela with the built-in image generator using the [desktop portrait](../desktop/src/assets/icon.png) as character reference. Keep their 4:3 aspect ratio and top-left orientation when replacing the textures.
-- The Barlow Condensed ExtraBold wordmark uses the desktop font, unpacked from WOFF2 under the [SIL Open Font License](Vela/Art/Barlow-LICENSE.txt). The three optional sound cues are bundled WAVs. To regenerate them, run `python3 ArtTools/Sounds.py` with the standard library.
+- [PressMesh.swift](Vela/Stage/PressMesh.swift) constructs the case, dial, mechanical key, cutter, folded plane, and joined paper roll. [PressPose.swift](Vela/Stage/PressPose.swift) shares camera projection between rendering and touch handling.
+- [PressMotion.swift](Vela/Stage/PressMotion.swift) drives the timeline; [PressView.swift](Vela/Stage/PressView.swift) coordinates MetalKit, input, sound, and SwiftUI.
+- [Press.metal](Vela/Stage/Press.metal) shades the paper roll and torn postcard over [dusk](Vela/Art/dusk.webp), [night](Vela/Art/night.webp), and [dawn](Vela/Art/dawn.webp).
+- The Barlow Condensed ExtraBold wordmark is licensed under the [SIL Open Font License](Vela/Art/Barlow-LICENSE.txt). To regenerate the optional mechanical sound cues, run `python3 ArtTools/Sounds.py`.

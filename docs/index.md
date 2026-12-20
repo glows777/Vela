@@ -30,7 +30,7 @@ Older installations need one manual install of a release with the signed update 
 
 ## Preview Vela on iPhone
 
-Open `apps/mobile/Vela.xcodeproj` from a checkout to try the interactive paper press and local task drafts. The [iPhone guide](../apps/mobile/README.md) covers the gestures, system share sheet and Xcode tests.
+Open `apps/mobile/Vela.xcodeproj` (iOS 26.0+) from a checkout to try the interactive Paper Press onboarding, Mono + Liquid Glass shell, and Tailscale Host Bridge pairing. The [iPhone guide](../apps/mobile/README.md) covers SwiftPM testing, QR/URL pairing, Xcode simulator tests, and one-command device re-signing.
 
 ## Automate or embed Vela
 
