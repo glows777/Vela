@@ -19,6 +19,7 @@ struct ChatComposerView: View {
     @Binding var attachments: [PendingChatAttachment]
     let slashItems: [HerdrSlashMenuItem]
     let supportsSideChat: Bool
+    let supportsModelControl: Bool
     let isWorking: Bool
     let isSending: Bool
     let isConnected: Bool
@@ -38,6 +39,7 @@ struct ChatComposerView: View {
     @State private var selectedPhotos: [PhotosPickerItem] = []
     @State private var showingPhotosPicker = false
     @State private var showingFileImporter = false
+    @State private var nextPhotoIndex = 1
 
     private var activeSuggestions: [HerdrSlashMenuItem] {
         HerdrSlashCommandHelper.activeSlashSuggestions(draft: draft, items: slashItems) ?? []
@@ -242,62 +244,69 @@ struct ChatComposerView: View {
     }
 
     private func controlChipsRow(colors: VelaMonoColors) -> some View {
-        HStack(spacing: 6) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    if modelLabel != nil || effortLabel != nil {
-                        Button(action: onOpenModelSheet) {
-                            HStack(spacing: 4) {
-                                Image(systemName: "slider.horizontal.3")
-                                    .font(.system(size: 10, weight: .semibold))
-                                Text(modelChipTitle)
-                                    .font(.caption2.weight(.semibold))
-                                    .lineLimit(1)
-                            }
-                            .foregroundStyle(colors.ink)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(colors.surfaceSubtle, in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("composerModelChip")
+        HStack(spacing: 5) {
+            if supportsModelControl || modelLabel != nil || effortLabel != nil {
+                Button(action: onOpenModelSheet) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(modelChipTitle)
+                            .font(.caption2.weight(.semibold))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                     }
-
-                    if let modeLabel, !modeLabel.isEmpty {
-                        Button(action: onOpenModelSheet) {
-                            Text(modeLabel)
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(colors.inkSecondary)
-                                .lineLimit(1)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
-                                .background(colors.surfaceSubtle, in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("composerModeChip")
-                    }
-
-                    if supportsSideChat {
-                        Button(action: onTapBtw) {
-                            HStack(spacing: 4) {
-                                Image(systemName: "arrow.turn.down.right")
-                                    .font(.system(size: 10, weight: .bold))
-                                Text("/btw")
-                                    .font(.caption2.monospaced().weight(.semibold))
-                            }
-                            .foregroundStyle(colors.inkSecondary)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(colors.surfaceSubtle, in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("composerBtwChip")
-                    }
+                    .foregroundStyle(colors.ink)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(colors.surfaceSubtle, in: Capsule())
                 }
+                .buttonStyle(.plain)
+                .layoutPriority(0)
+                .accessibilityIdentifier("composerModelChip")
+            }
+
+            if let modeLabel, !modeLabel.isEmpty {
+                Button(action: onOpenModelSheet) {
+                    Text(modeLabel)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(colors.inkSecondary)
+                        .lineLimit(1)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(colors.surfaceSubtle, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(1)
+                .accessibilityIdentifier("composerModeChip")
+            }
+
+            Spacer(minLength: 2)
+
+            if supportsSideChat {
+                Button(action: onTapBtw) {
+                    HStack(spacing: 3) {
+                        Image(systemName: "arrow.turn.down.right")
+                            .font(.system(size: 10, weight: .bold))
+                        Text("/btw")
+                            .font(.caption2.monospaced().weight(.semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(colors.inkSecondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(colors.surfaceSubtle, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(2)
+                .accessibilityIdentifier("composerBtwChip")
             }
 
             if let usage = contextUsage, let fraction = HerdrChatHelpers.contextUsageFraction(usage) {
                 ContextUsageRingView(usage: usage, fraction: fraction)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(2)
             }
         }
     }
@@ -338,7 +347,7 @@ struct ChatComposerView: View {
 
     @MainActor
     private func loadPhotoItems(_ items: [PhotosPickerItem]) async {
-        for (idx, item) in items.enumerated() {
+        for item in items {
             do {
                 if let data = try await item.loadTransferable(type: Data.self) {
                     guard data.count <= HerdrLabels.maxPutBytes else {
@@ -346,7 +355,10 @@ struct ChatComposerView: View {
                         continue
                     }
                     let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
-                    attachments.append(PendingChatAttachment(name: "photo-\(idx + 1).\(ext)", data: data))
+                    let seq = nextPhotoIndex
+                    nextPhotoIndex += 1
+                    let name = HerdrChatHelpers.sanitizePutFilename("photo-\(seq).\(ext)")
+                    attachments.append(PendingChatAttachment(name: name, data: data))
                 }
             } catch {
                 onAttachmentError(error.localizedDescription)
@@ -364,7 +376,8 @@ struct ChatComposerView: View {
                     onAttachmentError("'\(url.lastPathComponent)' exceeds the 8 MiB limit.")
                     continue
                 }
-                attachments.append(PendingChatAttachment(name: url.lastPathComponent, data: data))
+                let safeName = HerdrChatHelpers.sanitizePutFilename(url.lastPathComponent)
+                attachments.append(PendingChatAttachment(name: safeName, data: data))
             } catch {
                 onAttachmentError(error.localizedDescription)
             }

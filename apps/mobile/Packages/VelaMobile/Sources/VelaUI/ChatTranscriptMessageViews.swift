@@ -16,7 +16,7 @@ struct ChatUserTurnView: View {
         let reports = HerdrHcParser.extractReports(from: display.message.text)
         let bodyText = reports.isEmpty
             ? display.message.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            : HerdrHcParser.strippingHcXml(from: display.message.text)
+            : HerdrHcParser.strippingHcReports(from: display.message.text)
 
         VStack(alignment: .trailing, spacing: 8) {
             ForEach(reports) { report in

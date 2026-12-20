@@ -6,6 +6,39 @@ import VelaProtocol
 import XCTest
 
 final class ChatStageTests: XCTestCase {
+    private func makeTerminal(address: String, engine: String = "claude") -> HerdrTerminal {
+        HerdrTerminal(
+            address: address,
+            machine: "local",
+            engine: engine,
+            name: address,
+            title: address,
+            argv: [engine],
+            cwd: "/tmp/repo",
+            state: "live",
+            status: HerdrStatus(state: "idle", app: engine)
+        )
+    }
+
+    @MainActor
+    private func connectSession(port: UInt16, token: String) async throws -> BridgeSessionModel {
+        let creds = BridgeCredentials(
+            baseURL: URL(string: "http://127.0.0.1:\(port)")!,
+            token: token,
+            name: "Loopback"
+        )
+        let session = BridgeSessionModel(
+            credentialStore: InMemoryCredentialStore(initial: creds),
+            defaults: UserDefaults(suiteName: "VelaTest.s5.\(UUID().uuidString)")!
+        )
+        let deadline = Date().addingTimeInterval(5.0)
+        while !session.connectionStatus.isConnected && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        XCTAssertTrue(session.connectionStatus.isConnected)
+        return session
+    }
+
     @MainActor
     func testPutAttachmentRejectsEmptyAndOversizedPayloadsLoudly() async {
         let session = BridgeSessionModel(
@@ -44,23 +77,8 @@ final class ChatStageTests: XCTestCase {
         let token = "s5-cancel-cleanup-token"
         let server = try Slice5LoopbackServer(expectedToken: token)
         defer { server.stop() }
-
-        let creds = BridgeCredentials(
-            baseURL: URL(string: "http://127.0.0.1:\(server.port)")!,
-            token: token,
-            name: "Loopback"
-        )
-        let session = BridgeSessionModel(
-            credentialStore: InMemoryCredentialStore(initial: creds),
-            defaults: UserDefaults(suiteName: "VelaTest.s5Cancel.\(UUID().uuidString)")!
-        )
+        let session = try await connectSession(port: server.port, token: token)
         defer { try? session.unpair() }
-
-        let deadline = Date().addingTimeInterval(5.0)
-        while !session.connectionStatus.isConnected && Date() < deadline {
-            try await Task.sleep(for: .milliseconds(30))
-        }
-        XCTAssertTrue(session.connectionStatus.isConnected)
 
         let cancelledParent = Task { @MainActor in
             withUnsafeCurrentTask { $0?.cancel() }
@@ -76,6 +94,171 @@ final class ChatStageTests: XCTestCase {
         XCTAssertTrue(received.contains("cancelSideChat"), "Expected cancelSideChat under cancellation; got \(received)")
         XCTAssertTrue(received.contains("closeSideChat"), "Expected closeSideChat under cancellation; got \(received)")
     }
+
+    @MainActor
+    func testWebSocketReceivesTranscriptLargerThanDefaultOneMiBLimit() async throws {
+        let token = "s5-large-frame-token"
+        let server = try Slice5LoopbackServer(expectedToken: token)
+        defer { server.stop() }
+        let largeBody = String(repeating: "A", count: 1_300_000)
+        server.setHandler("getTranscript") { payload in
+            let terminal = payload["terminal"] as? String ?? "t-large"
+            return try! JSONSerialization.data(withJSONObject: [
+                "terminal": terminal,
+                "binding": ["kind": "file", "engine": "claude", "sessionId": "s-large", "source": "/tmp/large.jsonl"],
+                "messages": [
+                    ["id": "m1", "sessionId": terminal, "role": "assistant", "text": largeBody, "createdAt": "2026-12-20T08:00:00Z"]
+                ],
+                "hasEarlier": false,
+                "totalLines": 1,
+            ])
+        }
+
+        let session = try await connectSession(port: server.port, token: token)
+        defer { try? session.unpair() }
+
+        let state = try await session.getTranscript(terminal: "t-large", watch: true)
+        XCTAssertEqual(state.messages.count, 1)
+        XCTAssertEqual(state.messages.first?.text.count, 1_300_000)
+        XCTAssertTrue(session.connectionStatus.isConnected)
+    }
+
+    @MainActor
+    func testSideChatClientTimeoutCancelsHostAsk() async throws {
+        let token = "s5-side-timeout-token"
+        let server = try Slice5LoopbackServer(expectedToken: token)
+        defer { server.stop() }
+        server.setDelay(method: "askSideChat", seconds: 2.0)
+
+        let session = try await connectSession(port: server.port, token: token)
+        defer { try? session.unpair() }
+
+        let controller = ChatStageController()
+        controller.sideChatTimeoutSeconds = 0.25
+        controller.askNewSideQuestion("Why did CI fail?", terminal: makeTerminal(address: "t-claude"), session: session)
+
+        let received = await server.waitForMethods(["askSideChat", "cancelSideChat"], timeout: 3.0)
+        XCTAssertTrue(received.contains("askSideChat"))
+        XCTAssertTrue(received.contains("cancelSideChat"), "Expected client-side timeout to cancel host ask; got \(received)")
+    }
+
+    @MainActor
+    func testTerminalSwitchResetsPerTerminalStateAndIgnoresStaleResponses() async throws {
+        let token = "s5-switch-guard-token"
+        let server = try Slice5LoopbackServer(expectedToken: token)
+        defer { server.stop() }
+        server.setDelay(method: "getTranscript", seconds: 0.35)
+        server.setHandler("getTranscript") { payload in
+            let terminal = payload["terminal"] as? String ?? ""
+            return try! JSONSerialization.data(withJSONObject: [
+                "terminal": terminal,
+                "binding": ["kind": "file", "engine": "claude", "sessionId": "s-\(terminal)", "source": "/tmp/\(terminal).jsonl"],
+                "messages": [
+                    ["id": "msg-\(terminal)", "sessionId": terminal, "role": "assistant", "text": "From \(terminal)", "createdAt": ""]
+                ],
+                "hasEarlier": false,
+                "totalLines": 1,
+            ])
+        }
+
+        let session = try await connectSession(port: server.port, token: token)
+        defer { try? session.unpair() }
+
+        let controller = ChatStageController()
+        let termA = makeTerminal(address: "t-A")
+        let termB = makeTerminal(address: "t-B")
+        controller.syncActiveTerminal(to: termA.address, session: session)
+        controller.draft = "unsent draft on A"
+        controller.attachments = [PendingChatAttachment(name: "a.txt", data: Data("hi".utf8))]
+
+        let loadA = Task { @MainActor in
+            await controller.loadTranscriptSnapshot(terminal: termA, session: session)
+        }
+        try await Task.sleep(for: .milliseconds(50))
+
+        // Switch mid-flight from A -> B.
+        controller.syncActiveTerminal(to: termB.address, session: session)
+        XCTAssertEqual(controller.draft, "")
+        XCTAssertTrue(controller.attachments.isEmpty)
+        XCTAssertFalse(controller.isLoadingTranscript)
+
+        await loadA.value
+        XCTAssertNil(controller.transcriptState, "Stale Terminal A transcript must not overwrite Terminal B")
+        XCTAssertEqual(controller.draft, "")
+    }
+
+    @MainActor
+    func testStaleModelErrorPersistsAcrossRefreshAndAttachmentsSendRawPaths() async throws {
+        let token = "s5-model-attach-token"
+        let server = try Slice5LoopbackServer(expectedToken: token)
+        defer { server.stop() }
+
+        server.setHandler("getModelControl") { payload in
+            let terminal = payload["terminal"] as? String ?? "t-claude"
+            return try! JSONSerialization.data(withJSONObject: [
+                "terminal": terminal,
+                "via": "claude",
+                "binding": "bind-1",
+                "capabilities": ["model": "live", "effort": "live", "mode": "live"],
+                "current": ["model": "claude-sonnet-4-6", "effort": "medium"],
+                "models": [["id": "claude-sonnet-4-6", "label": "Claude Sonnet 4.6"]],
+                "efforts": ["low", "medium", "high"],
+                "modes": [],
+            ])
+        }
+        server.setHandler("applyModelChange") { _ in
+            try! JSONSerialization.data(withJSONObject: ["ok": false, "code": "stale", "message": "Session moved to another turn"])
+        }
+        server.setHandler("put") { payload in
+            let name = payload["name"] as? String ?? "file"
+            return try! JSONSerialization.data(withJSONObject: ["path": "/tmp/herdr/\(name)", "bytes": 4])
+        }
+        server.setHandler("send") { _ in try! JSONSerialization.data(withJSONObject: ["turn": 1, "started": true]) }
+        server.setHandler("loadEarlierTranscript") { payload in
+            let terminal = payload["terminal"] as? String ?? "t-claude"
+            return try! JSONSerialization.data(withJSONObject: [
+                "terminal": terminal,
+                "binding": ["kind": "file", "engine": "claude", "sessionId": "s1", "source": "/tmp/t.jsonl"],
+                "messages": [],
+                "hasEarlier": true,
+                "totalLines": 10,
+            ])
+        }
+
+        let session = try await connectSession(port: server.port, token: token)
+        defer { try? session.unpair() }
+
+        let controller = ChatStageController()
+        let term = makeTerminal(address: "t-claude")
+        await controller.loadModelControl(terminal: term, refresh: false, session: session)
+        await controller.applyModelChange(.effort("high"), terminal: term, session: session)
+        XCTAssertEqual(controller.modelError, "Session moved to another turn")
+
+        // Attachment upload sanitizes filename and joins raw paths with no `@` prefix.
+        controller.draft = "Check log"
+        controller.attachments = [PendingChatAttachment(name: "../bad/run\u{0007}.log", data: Data("test".utf8))]
+        await controller.submitComposer(terminal: term, session: session, onSwitchToTerminal: {})
+        let sentText = server.lastPayloadString(for: "send", key: "text")
+        XCTAssertEqual(sentText, "Check log\n/tmp/herdr/run_.log")
+        XCTAssertEqual(server.lastPayloadString(for: "put", key: "name"), "run_.log")
+
+        // Empty-page autoload caps at maxConsecutiveEmptyAutoloads (3).
+        server.setHandler("getTranscript") { payload in
+            let terminal = payload["terminal"] as? String ?? "t-claude"
+            return try! JSONSerialization.data(withJSONObject: [
+                "terminal": terminal,
+                "binding": ["kind": "file", "engine": "claude", "sessionId": "s1", "source": "/tmp/t.jsonl"],
+                "messages": [],
+                "hasEarlier": true,
+                "totalLines": 10,
+            ])
+        }
+        await controller.loadTranscriptSnapshot(terminal: term, session: session)
+        for _ in 0..<5 {
+            await controller.loadEarlier(terminal: term, session: session, manual: false)
+        }
+        XCTAssertEqual(server.callCount(for: "loadEarlierTranscript"), ChatStageController.maxConsecutiveEmptyAutoloads)
+    }
 }
 
 private final class Slice5LoopbackServer: @unchecked Sendable {
@@ -83,7 +266,14 @@ private final class Slice5LoopbackServer: @unchecked Sendable {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "si.velab.VelaTests.s5-loopback")
     private let connections = OSAllocatedUnfairLock<[NWConnection]>(initialState: [])
-    private let methods = OSAllocatedUnfairLock<[String]>(initialState: [])
+    private let state = OSAllocatedUnfairLock<ServerState>(initialState: ServerState())
+
+    private struct ServerState: @unchecked Sendable {
+        var methods: [String] = []
+        var lastPayloads: [String: [String: Any]] = [:]
+        var handlers: [String: @Sendable ([String: Any]) -> Data] = [:]
+        var delays: [String: TimeInterval] = [:]
+    }
 
     init(expectedToken: String) throws {
         let params = NWParameters.tcp
@@ -144,14 +334,30 @@ private final class Slice5LoopbackServer: @unchecked Sendable {
         self.port = bound
     }
 
+    func setHandler(_ method: String, handler: @escaping @Sendable ([String: Any]) -> Data) {
+        state.withLock { $0.handlers[method] = handler }
+    }
+
+    func setDelay(method: String, seconds: TimeInterval) {
+        state.withLock { $0.delays[method] = seconds }
+    }
+
+    func lastPayloadString(for method: String, key: String) -> String? {
+        state.withLock { $0.lastPayloads[method]?[key] as? String }
+    }
+
+    func callCount(for method: String) -> Int {
+        state.withLock { $0.methods.filter { $0 == method }.count }
+    }
+
     func waitForMethods(_ expected: Set<String>, timeout: TimeInterval) async -> Set<String> {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            let current = Set(methods.withLock { $0 })
+            let current = Set(state.withLock { $0.methods })
             if expected.isSubset(of: current) { return current }
             try? await Task.sleep(for: .milliseconds(25))
         }
-        return Set(methods.withLock { $0 })
+        return Set(state.withLock { $0.methods })
     }
 
     func stop() {
@@ -178,9 +384,23 @@ private final class Slice5LoopbackServer: @unchecked Sendable {
                     let body = obj["payload"] as? [String: Any],
                     let method = body["method"] as? String
                 {
-                    self.methods.withLock { $0.append(method) }
-                    if let res = try? JSONSerialization.data(withJSONObject: ["type": "res", "id": id, "ok": true, "data": NSNull()]) {
-                        conn.send(content: Self.encodeTextFrame(res), completion: .idempotent)
+                    let (handler, delay) = self.state.withLock { s -> (@Sendable ([String: Any]) -> Data, TimeInterval) in
+                        s.methods.append(method)
+                        s.lastPayloads[method] = body
+                        return (s.handlers[method] ?? { _ in Data("null".utf8) }, s.delays[method] ?? 0)
+                    }
+                    let dataJSON = handler(body)
+                    let escapedID = id.replacingOccurrences(of: "\"", with: "\\\"")
+                    var envelope = Data("{\"type\":\"res\",\"id\":\"\(escapedID)\",\"ok\":true,\"data\":".utf8)
+                    envelope.append(dataJSON)
+                    envelope.append(Data("}".utf8))
+                    let encodedFrame = Self.encodeTextFrame(envelope)
+                    if delay > 0 {
+                        self.queue.asyncAfter(deadline: .now() + delay) {
+                            conn.send(content: encodedFrame, completion: .idempotent)
+                        }
+                    } else {
+                        conn.send(content: encodedFrame, completion: .idempotent)
                     }
                 }
             }
@@ -207,6 +427,12 @@ private final class Slice5LoopbackServer: @unchecked Sendable {
             guard b.count >= 4 else { return nil }
             len = Int((UInt16(b[2]) << 8) | UInt16(b[3]))
             off = 4
+        } else if len == 127 {
+            guard b.count >= 10 else { return nil }
+            var full: UInt64 = 0
+            for idx in 2..<10 { full = (full << 8) | UInt64(b[idx]) }
+            len = Int(full)
+            off = 10
         }
         let maskLen = masked ? 4 : 0
         guard b.count >= off + maskLen + len else { return nil }
@@ -222,11 +448,17 @@ private final class Slice5LoopbackServer: @unchecked Sendable {
         var frame = Data([0x81])
         if payload.count < 126 {
             frame.append(UInt8(payload.count))
-        } else {
+        } else if payload.count <= Int(UInt16.max) {
             let c = UInt16(payload.count)
             frame.append(126)
             frame.append(UInt8((c >> 8) & 0xFF))
             frame.append(UInt8(c & 0xFF))
+        } else {
+            let c = UInt64(payload.count)
+            frame.append(127)
+            for shift in stride(from: 56, through: 0, by: -8) {
+                frame.append(UInt8((c >> shift) & 0xFF))
+            }
         }
         frame.append(payload)
         return frame

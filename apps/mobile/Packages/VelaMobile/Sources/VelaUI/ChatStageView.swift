@@ -79,7 +79,7 @@ public struct ChatStageView: View {
                         }
 
                         if controller.transcriptState?.hasEarlier == true {
-                            loadEarlierHeader(colors: colors)
+                            loadEarlierHeader(colors: colors, proxy: proxy)
                         }
 
                         if let transcriptError = controller.transcriptError {
@@ -180,22 +180,25 @@ public struct ChatStageView: View {
             guard session.connectionStatus.isConnected else { return }
             await controller.watchTranscriptLifecycle(terminal: terminal, session: session)
         }
-        .task(id: "\(terminal.address)::\(terminal.status?.state ?? "")::\(terminal.turn)::\(session.connectionStatus.isConnected ? 1 : 0)") {
+        .task(id: approvalTaskKey) {
             guard session.connectionStatus.isConnected, terminal.isLive else { return }
             if terminal.isBlocked {
                 await controller.refreshApproval(terminal: terminal, session: session)
             } else {
                 controller.clearApproval()
             }
+        }
+        .task(id: modelControlTaskKey) {
+            guard session.connectionStatus.isConnected, terminal.isLive else { return }
             await controller.loadModelControl(terminal: terminal, refresh: false, session: session)
         }
         .task(id: "\(terminal.address)::\(terminal.cwd)::\(session.connectionStatus.isConnected ? 1 : 0)") {
             guard session.connectionStatus.isConnected, terminal.isLive else { return }
             await controller.loadSlashCommands(terminal: terminal, session: session)
         }
-        .onChange(of: terminal.address) { oldAddress, _ in
+        .onChange(of: terminal.address) { _, newAddress in
             hasScrolledToInitialBottom = false
-            controller.resetForTerminalSwitch(oldAddress: oldAddress, session: session)
+            controller.syncActiveTerminal(to: newAddress, session: session)
         }
         .onDisappear {
             controller.teardown(address: terminal.address, session: session)
@@ -285,6 +288,7 @@ public struct ChatStageView: View {
                 attachments: $controller.attachments,
                 slashItems: controller.slashItems(for: terminal),
                 supportsSideChat: HerdrSlashCommandHelper.supportsSideChat(terminal),
+                supportsModelControl: HerdrChatHelpers.detectModelVia(terminal) != nil || controller.modelState != nil,
                 isWorking: isWorking,
                 isSending: controller.isSending,
                 isConnected: session.connectionStatus.isConnected,
@@ -389,11 +393,33 @@ public struct ChatStageView: View {
         .accessibilityIdentifier("chatFindBar")
     }
 
-    private func loadEarlierHeader(colors: VelaMonoColors) -> some View {
+    private var approvalTaskKey: String {
+        let state = terminal.status?.state ?? ""
+        let msg = terminal.status?.msg ?? ""
+        let statusMs = terminal.statusMs ?? 0
+        let fgPid = terminal.foreground?.pid ?? 0
+        let conn = session.connectionStatus.isConnected ? 1 : 0
+        return "\(terminal.address)::\(state)::\(msg)::\(statusMs)::\(terminal.turn)::\(fgPid)::\(conn)"
+    }
+
+    private var modelControlTaskKey: String {
+        let state = terminal.status?.state ?? ""
+        let model = controller.transcriptState?.model ?? ""
+        let effort = controller.transcriptState?.effort ?? ""
+        let mode = controller.transcriptState?.permissionMode ?? ""
+        let conn = session.connectionStatus.isConnected ? 1 : 0
+        return "\(terminal.address)::\(state)::\(terminal.turn)::\(model)::\(effort)::\(mode)::\(conn)"
+    }
+
+    private func loadEarlierHeader(colors: VelaMonoColors, proxy: ScrollViewProxy) -> some View {
         HStack {
             Spacer()
             Button {
-                Task { await controller.loadEarlier(terminal: terminal, session: session) }
+                Task {
+                    if let anchorId = await controller.loadEarlier(terminal: terminal, session: session, manual: true) {
+                        proxy.scrollTo(anchorId, anchor: .top)
+                    }
+                }
             } label: {
                 HStack(spacing: 6) {
                     if controller.isLoadingEarlier {
@@ -416,7 +442,11 @@ public struct ChatStageView: View {
             .accessibilityIdentifier("loadEarlierButton")
             .onAppear {
                 guard hasScrolledToInitialBottom else { return }
-                Task { await controller.loadEarlier(terminal: terminal, session: session) }
+                Task {
+                    if let anchorId = await controller.loadEarlier(terminal: terminal, session: session, manual: false) {
+                        proxy.scrollTo(anchorId, anchor: .top)
+                    }
+                }
             }
             Spacer()
         }
@@ -451,7 +481,7 @@ public struct ChatStageView: View {
                             try await session.removeTerminal(terminal.address)
                             onRemovedFinished()
                         } catch {
-                            controller.composerError = error.localizedDescription
+                            controller.transcriptError = error.localizedDescription
                         }
                     }
                 } label: {

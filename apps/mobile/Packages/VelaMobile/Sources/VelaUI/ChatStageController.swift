@@ -10,11 +10,15 @@ import VelaProtocol
 @MainActor
 @Observable
 public final class ChatStageController {
+    /// Matches Desktop `MAX_CONSECUTIVE_EMPTY_AUTOLOADS = 3` to prevent infinite pagination loops.
+    public static let maxConsecutiveEmptyAutoloads = 3
+
     public private(set) var transcriptState: HerdrTranscriptState<ChatMessage>?
     public private(set) var livePreview: HerdrLivePreview?
     public private(set) var isLoadingTranscript = false
     public private(set) var isLoadingEarlier = false
-    public private(set) var transcriptError: String?
+    public private(set) var consecutiveEmptyAutoloads = 0
+    public var transcriptError: String?
 
     public private(set) var approvalSnapshot: HerdrApprovalSnapshot?
     public private(set) var isResolvingApproval = false
@@ -39,6 +43,12 @@ public final class ChatStageController {
     public private(set) var optimisticMessages: [ChatMessage] = []
 
     var sideCards: [SideChatCardItem] = []
+
+    /// Overridable in unit tests to verify client-side timeout cancellation quickly.
+    public var sideChatTimeoutSeconds: Double = BridgeSessionModel.sideChatRPCTimeoutSeconds
+
+    private var terminalGeneration: UInt64 = 0
+    private var activeTerminalAddress: String?
 
     public init() {}
 
@@ -83,17 +93,54 @@ public final class ChatStageController {
         return modelState?.modes.first(where: { $0.id == id })?.label ?? id
     }
 
-    public func resetForTerminalSwitch(oldAddress: String, session: BridgeSessionModel) {
+    /// Idempotently synchronizes active terminal identity so SwiftUI `.onChange` and `.task(id:)`
+    /// can never race or wipe newly started loads for the target terminal.
+    public func syncActiveTerminal(to newAddress: String, session: BridgeSessionModel) {
+        if let current = activeTerminalAddress {
+            guard current != newAddress else { return }
+            resetForTerminalSwitch(oldAddress: current, newAddress: newAddress, session: session)
+        } else {
+            activeTerminalAddress = newAddress
+        }
+    }
+
+    public func resetForTerminalSwitch(
+        oldAddress: String,
+        newAddress: String? = nil,
+        session: BridgeSessionModel
+    ) {
+        terminalGeneration &+= 1
+        activeTerminalAddress = newAddress
+
         transcriptState = nil
         livePreview = nil
-        optimisticMessages = []
+        isLoadingTranscript = false
+        isLoadingEarlier = false
+        consecutiveEmptyAutoloads = 0
+        transcriptError = nil
+
         approvalSnapshot = nil
+        isResolvingApproval = false
         approvalError = nil
+
         modelState = nil
+        isLoadingModel = false
+        isApplyingModel = false
         modelError = nil
+
         slashCommands = []
         commandsLoaded = false
+
+        candidates = []
+        isLoadingCandidates = false
+        candidatesError = nil
+
+        draft = ""
+        attachments = []
+        isSending = false
         composerError = nil
+        optimisticMessages = []
+
         let oldCards = sideCards
         sideCards = []
         releaseSideCards(oldCards, session: session)
@@ -101,21 +148,36 @@ public final class ChatStageController {
     }
 
     public func teardown(address: String, session: BridgeSessionModel) {
+        terminalGeneration &+= 1
+        activeTerminalAddress = nil
         let openCards = sideCards
         sideCards = []
         releaseSideCards(openCards, session: session)
         Task { await session.unwatchTranscript(terminal: address) }
     }
 
+    func beginOperation(for address: String, session: BridgeSessionModel) -> UInt64 {
+        syncActiveTerminal(to: address, session: session)
+        return terminalGeneration
+    }
+
+    func isCurrent(generation: UInt64, address: String) -> Bool {
+        generation == terminalGeneration && activeTerminalAddress == address
+    }
+
     // MARK: - Transcript Watch & Pagination
 
     public func watchTranscriptLifecycle(terminal: HerdrTerminal, session: BridgeSessionModel) async {
         let address = terminal.address
+        let generation = beginOperation(for: address, session: session)
         let eventStream = await session.eventsStream()
+        guard isCurrent(generation: generation, address: address) else { return }
 
         let listenerTask = Task { @MainActor [weak self] in
             for await event in eventStream {
-                guard !Task.isCancelled, let self else { return }
+                guard !Task.isCancelled, let self,
+                    self.isCurrent(generation: generation, address: address)
+                else { return }
                 switch event {
                 case .transcript(let incoming) where incoming.terminal == address:
                     self.transcriptState = incoming
@@ -132,6 +194,7 @@ public final class ChatStageController {
         defer { listenerTask.cancel() }
 
         await loadTranscriptSnapshot(terminal: terminal, session: session)
+        guard isCurrent(generation: generation, address: address) else { return }
 
         await withTaskCancellationHandler {
             await listenerTask.value
@@ -145,39 +208,93 @@ public final class ChatStageController {
     }
 
     public func loadTranscriptSnapshot(terminal: HerdrTerminal, session: BridgeSessionModel) async {
+        let address = terminal.address
+        let generation = beginOperation(for: address, session: session)
         isLoadingTranscript = true
-        defer { isLoadingTranscript = false }
+        defer {
+            if isCurrent(generation: generation, address: address) {
+                isLoadingTranscript = false
+            }
+        }
         do {
-            let state = try await session.getTranscript(terminal: terminal.address, watch: terminal.isLive)
+            let state = try await session.getTranscript(terminal: address, watch: terminal.isLive)
+            guard isCurrent(generation: generation, address: address) else { return }
             transcriptState = state
+            consecutiveEmptyAutoloads = 0
             pruneConfirmedOptimistic(against: state.messages)
             transcriptError = state.error
         } catch is CancellationError {
             return
         } catch {
+            guard isCurrent(generation: generation, address: address) else { return }
             transcriptError = error.localizedDescription
         }
     }
 
-    public func loadEarlier(terminal: HerdrTerminal, session: BridgeSessionModel) async {
-        guard !isLoadingEarlier, transcriptState?.hasEarlier == true else { return }
+    /// Loads an earlier transcript page and returns the previous top turn ID so the caller can
+    /// preserve scroll position. Caps consecutive empty autoloads at `maxConsecutiveEmptyAutoloads`.
+    @discardableResult
+    public func loadEarlier(
+        terminal: HerdrTerminal,
+        session: BridgeSessionModel,
+        manual: Bool = false
+    ) async -> String? {
+        let address = terminal.address
+        let generation = beginOperation(for: address, session: session)
+        guard !isLoadingEarlier, transcriptState?.hasEarlier == true else { return nil }
+        if !manual && consecutiveEmptyAutoloads >= Self.maxConsecutiveEmptyAutoloads {
+            return nil
+        }
+        if manual {
+            consecutiveEmptyAutoloads = 0
+        }
+
+        let anchorId = mergedTurns.first?.id
+        let previousCount = transcriptState?.messages.count ?? 0
         isLoadingEarlier = true
-        defer { isLoadingEarlier = false }
+        defer {
+            if isCurrent(generation: generation, address: address) {
+                isLoadingEarlier = false
+            }
+        }
         do {
-            let updated = try await session.loadEarlierTranscript(terminal: terminal.address)
+            let updated = try await session.loadEarlierTranscript(terminal: address)
+            guard isCurrent(generation: generation, address: address) else { return nil }
             transcriptState = updated
+            let grew = updated.messages.count > previousCount
+            if grew {
+                consecutiveEmptyAutoloads = 0
+                return anchorId
+            }
+            consecutiveEmptyAutoloads += 1
+            return nil
+        } catch is CancellationError {
+            return nil
         } catch {
+            guard isCurrent(generation: generation, address: address) else { return nil }
             transcriptError = error.localizedDescription
+            return nil
         }
     }
 
     public func loadCandidates(terminal: HerdrTerminal, session: BridgeSessionModel) async {
+        let address = terminal.address
+        let generation = beginOperation(for: address, session: session)
         isLoadingCandidates = true
         candidatesError = nil
-        defer { isLoadingCandidates = false }
+        defer {
+            if isCurrent(generation: generation, address: address) {
+                isLoadingCandidates = false
+            }
+        }
         do {
-            candidates = try await session.listTranscriptCandidates(terminal: terminal.address)
+            let list = try await session.listTranscriptCandidates(terminal: address)
+            guard isCurrent(generation: generation, address: address) else { return }
+            candidates = list
+        } catch is CancellationError {
+            return
         } catch {
+            guard isCurrent(generation: generation, address: address) else { return }
             candidatesError = error.localizedDescription
         }
     }
@@ -187,28 +304,46 @@ public final class ChatStageController {
         terminal: HerdrTerminal,
         session: BridgeSessionModel
     ) async {
+        let address = terminal.address
+        let generation = beginOperation(for: address, session: session)
         do {
             let bound = try await session.bindTranscript(
-                terminal: terminal.address,
+                terminal: address,
                 sessionId: candidate.sessionId,
                 path: candidate.path
             )
+            guard isCurrent(generation: generation, address: address) else { return }
             transcriptState = bound
+            consecutiveEmptyAutoloads = 0
             transcriptError = bound.error
+        } catch is CancellationError {
+            return
         } catch {
+            guard isCurrent(generation: generation, address: address) else { return }
             transcriptError = error.localizedDescription
         }
     }
 
     // MARK: - Approvals
 
-    public func refreshApproval(terminal: HerdrTerminal, session: BridgeSessionModel) async {
+    public func refreshApproval(
+        terminal: HerdrTerminal,
+        preserveError: Bool = false,
+        session: BridgeSessionModel
+    ) async {
+        let address = terminal.address
+        let generation = beginOperation(for: address, session: session)
         do {
-            approvalSnapshot = try await session.getApproval(terminal: terminal.address)
-            approvalError = nil
+            let next = try await session.getApproval(terminal: address)
+            guard isCurrent(generation: generation, address: address) else { return }
+            approvalSnapshot = next
+            if !preserveError {
+                approvalError = nil
+            }
         } catch is CancellationError {
             return
         } catch {
+            guard isCurrent(generation: generation, address: address) else { return }
             approvalError = error.localizedDescription
         }
     }
@@ -223,19 +358,26 @@ public final class ChatStageController {
         terminal: HerdrTerminal,
         session: BridgeSessionModel
     ) async {
+        let address = terminal.address
+        let generation = beginOperation(for: address, session: session)
         guard let snap = approvalSnapshot, !isResolvingApproval else { return }
         isResolvingApproval = true
         approvalError = nil
-        defer { isResolvingApproval = false }
+        defer {
+            if isCurrent(generation: generation, address: address) {
+                isResolvingApproval = false
+            }
+        }
         do {
             let result = try await session.resolveApproval(
                 HerdrResolveApprovalInput(
-                    terminal: terminal.address,
+                    terminal: address,
                     expectedForegroundPid: snap.foregroundPid,
                     expectedTurn: snap.turn,
                     action: action
                 )
             )
+            guard isCurrent(generation: generation, address: address) else { return }
             switch result {
             case .ok:
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -243,27 +385,45 @@ public final class ChatStageController {
             case .rejected(let stale, let reason):
                 approvalError = reason
                 if stale {
-                    await refreshApproval(terminal: terminal, session: session)
+                    await refreshApproval(terminal: terminal, preserveError: true, session: session)
                 }
             }
+        } catch is CancellationError {
+            return
         } catch {
+            guard isCurrent(generation: generation, address: address) else { return }
             approvalError = error.localizedDescription
         }
     }
 
     // MARK: - Model / Effort / Mode Control
 
-    public func loadModelControl(terminal: HerdrTerminal, refresh: Bool, session: BridgeSessionModel) async {
+    public func loadModelControl(
+        terminal: HerdrTerminal,
+        refresh: Bool,
+        preserveError: Bool = false,
+        session: BridgeSessionModel
+    ) async {
+        let address = terminal.address
+        let generation = beginOperation(for: address, session: session)
         guard HerdrChatHelpers.detectModelVia(terminal) != nil else { return }
         isLoadingModel = true
-        defer { isLoadingModel = false }
+        defer {
+            if isCurrent(generation: generation, address: address) {
+                isLoadingModel = false
+            }
+        }
         do {
-            let next = try await session.getModelControl(terminal: terminal.address, refresh: refresh)
+            let next = try await session.getModelControl(terminal: address, refresh: refresh)
+            guard isCurrent(generation: generation, address: address) else { return }
             modelState = next
-            modelError = next?.error
+            if !preserveError || next?.error != nil {
+                modelError = next?.error
+            }
         } catch is CancellationError {
             return
         } catch {
+            guard isCurrent(generation: generation, address: address) else { return }
             modelError = error.localizedDescription
         }
     }
@@ -273,16 +433,22 @@ public final class ChatStageController {
         terminal: HerdrTerminal,
         session: BridgeSessionModel
     ) async {
+        let address = terminal.address
+        let generation = beginOperation(for: address, session: session)
         guard !isApplyingModel, let binding = modelState?.binding else { return }
         isApplyingModel = true
         modelError = nil
-        defer { isApplyingModel = false }
+        defer {
+            if isCurrent(generation: generation, address: address) {
+                isApplyingModel = false
+            }
+        }
 
         do {
             let result = try await withThrowingTaskGroup(of: HerdrModelChangeResult.self) { group in
                 group.addTask {
                     try await session.applyModelChange(
-                        HerdrModelChangeInput(terminal: terminal.address, binding: binding, change: change)
+                        HerdrModelChangeInput(terminal: address, binding: binding, change: change)
                     )
                 }
                 group.addTask {
@@ -298,6 +464,7 @@ public final class ChatStageController {
                 return first
             }
 
+            guard isCurrent(generation: generation, address: address) else { return }
             switch result {
             case .ok(_, let updated):
                 modelState = updated
@@ -307,10 +474,13 @@ public final class ChatStageController {
                 if let updated { modelState = updated }
                 modelError = message
                 if code == .stale {
-                    await loadModelControl(terminal: terminal, refresh: true, session: session)
+                    await loadModelControl(terminal: terminal, refresh: true, preserveError: true, session: session)
                 }
             }
+        } catch is CancellationError {
+            return
         } catch {
+            guard isCurrent(generation: generation, address: address) else { return }
             modelError = error.localizedDescription
         }
     }
@@ -318,10 +488,17 @@ public final class ChatStageController {
     // MARK: - Slash Commands & Composer Submit
 
     public func loadSlashCommands(terminal: HerdrTerminal, session: BridgeSessionModel) async {
+        let address = terminal.address
+        let generation = beginOperation(for: address, session: session)
         do {
-            slashCommands = try await session.listCommands(terminal: terminal.address)
-            commandsLoaded = !slashCommands.isEmpty
+            let commands = try await session.listCommands(terminal: address)
+            guard isCurrent(generation: generation, address: address) else { return }
+            slashCommands = commands
+            commandsLoaded = !commands.isEmpty
+        } catch is CancellationError {
+            return
         } catch {
+            guard isCurrent(generation: generation, address: address) else { return }
             slashCommands = []
             commandsLoaded = false
         }
@@ -356,6 +533,8 @@ public final class ChatStageController {
         session: BridgeSessionModel,
         onSwitchToTerminal: @escaping () -> Void
     ) async {
+        let address = terminal.address
+        let generation = beginOperation(for: address, session: session)
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else { return }
         composerError = nil
@@ -375,22 +554,26 @@ public final class ChatStageController {
         }
 
         isSending = true
-        defer { isSending = false }
+        defer {
+            if isCurrent(generation: generation, address: address) {
+                isSending = false
+            }
+        }
 
         let outgoingAttachments = attachments
         var uploadedPaths: [String] = []
         do {
             for att in outgoingAttachments {
                 let putRes = try await session.putAttachment(
-                    terminal: terminal.address,
-                    name: att.name,
+                    terminal: address,
+                    name: HerdrChatHelpers.sanitizePutFilename(att.name),
                     data: att.data
                 )
+                guard isCurrent(generation: generation, address: address) else { return }
                 uploadedPaths.append(putRes.path)
             }
 
-            let attachmentPrefix = uploadedPaths.map { "@\($0)" }.joined(separator: " ")
-            let finalText = [attachmentPrefix, trimmed].filter { !$0.isEmpty }.joined(separator: "\n")
+            let finalText = HerdrChatHelpers.joinMessageLines(body: trimmed, extras: uploadedPaths)
             let engine = resolvedEngine(for: terminal)
             let isTui = HerdrSlashCommandHelper.isTuiCommand(
                 text: finalText,
@@ -410,7 +593,7 @@ public final class ChatStageController {
                 optimisticMessages.append(
                     ChatMessage(
                         id: "opt-\(UUID().uuidString)",
-                        sessionId: terminal.address,
+                        sessionId: address,
                         role: .user,
                         text: finalText,
                         createdAt: ISO8601DateFormatter().string(from: Date())
@@ -418,11 +601,15 @@ public final class ChatStageController {
                 )
             }
 
-            _ = try await session.sendMessage(terminal: terminal.address, text: finalText)
+            _ = try await session.sendMessage(terminal: address, text: finalText)
+            guard isCurrent(generation: generation, address: address) else { return }
             if isTui {
                 onSwitchToTerminal()
             }
+        } catch is CancellationError {
+            return
         } catch {
+            guard isCurrent(generation: generation, address: address) else { return }
             composerError = error.localizedDescription
             draft = trimmed
             attachments = outgoingAttachments
@@ -431,163 +618,15 @@ public final class ChatStageController {
     }
 
     public func interruptAgent(terminal: HerdrTerminal, session: BridgeSessionModel) async {
+        let address = terminal.address
+        let generation = beginOperation(for: address, session: session)
         do {
-            _ = try await session.interruptTerminal(terminal.address)
-        } catch {
-            composerError = error.localizedDescription
-        }
-    }
-
-    // MARK: - Side Chat (`/btw`, `/side`) Lifecycle
-
-    public func askNewSideQuestion(_ question: String, terminal: HerdrTerminal, session: BridgeSessionModel) {
-        let cardId = "sc-\(UUID().uuidString.prefix(8))"
-        let exId = "sx-\(UUID().uuidString.prefix(8))"
-        let reqId = "sr-\(UUID().uuidString.prefix(8))"
-
-        for idx in sideCards.indices {
-            sideCards[idx].folded = true
-        }
-        sideCards.append(
-            SideChatCardItem(
-                id: cardId,
-                thread: nil,
-                via: nil,
-                folded: false,
-                exchanges: [SideChatExchangeItem(id: exId, requestId: reqId, question: question)]
-            )
-        )
-        if sideCards.count > 5 {
-            let evicted = sideCards.removeFirst()
-            releaseSideCards([evicted], session: session)
-        }
-        dispatchSideAsk(
-            cardId: cardId,
-            exchangeId: exId,
-            requestId: reqId,
-            question: question,
-            thread: nil,
-            terminal: terminal,
-            session: session
-        )
-    }
-
-    public func askSideFollowUp(
-        cardId: String,
-        question: String,
-        terminal: HerdrTerminal,
-        session: BridgeSessionModel
-    ) {
-        guard let idx = sideCards.firstIndex(where: { $0.id == cardId }),
-            let thread = sideCards[idx].thread,
-            !sideCards[idx].isAsking
-        else { return }
-        let exId = "sx-\(UUID().uuidString.prefix(8))"
-        let reqId = "sr-\(UUID().uuidString.prefix(8))"
-        sideCards[idx].exchanges.append(SideChatExchangeItem(id: exId, requestId: reqId, question: question))
-        dispatchSideAsk(
-            cardId: cardId,
-            exchangeId: exId,
-            requestId: reqId,
-            question: question,
-            thread: thread,
-            terminal: terminal,
-            session: session
-        )
-    }
-
-    public func cancelSideCard(cardId: String, session: BridgeSessionModel) {
-        guard let idx = sideCards.firstIndex(where: { $0.id == cardId }) else { return }
-        for exIdx in sideCards[idx].exchanges.indices where sideCards[idx].exchanges[exIdx].status == .asking {
-            let reqId = sideCards[idx].exchanges[exIdx].requestId
-            sideCards[idx].exchanges[exIdx].status = .cancelled
-            sideCards[idx].exchanges[exIdx].error = "Cancelled."
-            Task { await session.cancelSideChat(requestId: reqId) }
-        }
-    }
-
-    public func toggleFoldSideCard(cardId: String) {
-        guard let idx = sideCards.firstIndex(where: { $0.id == cardId }) else { return }
-        let opening = sideCards[idx].folded
-        for i in sideCards.indices {
-            sideCards[i].folded = opening ? (i != idx) : true
-        }
-    }
-
-    public func closeSideCard(cardId: String, session: BridgeSessionModel) {
-        guard let idx = sideCards.firstIndex(where: { $0.id == cardId }) else { return }
-        let removed = sideCards.remove(at: idx)
-        releaseSideCards([removed], session: session)
-    }
-
-    private func dispatchSideAsk(
-        cardId: String,
-        exchangeId: String,
-        requestId: String,
-        question: String,
-        thread: String?,
-        terminal: HerdrTerminal,
-        session: BridgeSessionModel
-    ) {
-        Task { @MainActor [weak self] in
-            do {
-                let result = try await session.askSideChat(
-                    HerdrSideChatAskInput(
-                        terminal: terminal.address,
-                        question: question,
-                        requestId: requestId,
-                        thread: thread
-                    )
-                )
-                self?.settleSideExchange(cardId: cardId, exchangeId: exchangeId, result: result, session: session)
-            } catch {
-                self?.settleSideExchange(
-                    cardId: cardId,
-                    exchangeId: exchangeId,
-                    result: .error(code: .failed, message: error.localizedDescription),
-                    session: session
-                )
-            }
-        }
-    }
-
-    private func settleSideExchange(
-        cardId: String,
-        exchangeId: String,
-        result: HerdrSideChatAskResult,
-        session: BridgeSessionModel
-    ) {
-        guard let cardIdx = sideCards.firstIndex(where: { $0.id == cardId }),
-            let exIdx = sideCards[cardIdx].exchanges.firstIndex(where: { $0.id == exchangeId }),
-            sideCards[cardIdx].exchanges[exIdx].status == .asking
-        else {
-            if case .ok(_, _, let newThread) = result, let newThread {
-                Task { await session.closeSideChat(thread: newThread) }
-            }
+            _ = try await session.interruptTerminal(address)
+        } catch is CancellationError {
             return
-        }
-
-        switch result {
-        case .ok(let answer, let via, let thread):
-            sideCards[cardIdx].via = via
-            sideCards[cardIdx].thread = thread
-            sideCards[cardIdx].exchanges[exIdx].status = .answered
-            sideCards[cardIdx].exchanges[exIdx].answer = answer
-        case .error(let code, let message):
-            if code == .gone { sideCards[cardIdx].thread = nil }
-            sideCards[cardIdx].exchanges[exIdx].status = code == .cancelled ? .cancelled : .failed
-            sideCards[cardIdx].exchanges[exIdx].error = message
-        }
-    }
-
-    private func releaseSideCards(_ cards: [SideChatCardItem], session: BridgeSessionModel) {
-        for card in cards {
-            for ex in card.exchanges where ex.status == .asking {
-                Task { await session.cancelSideChat(requestId: ex.requestId) }
-            }
-            if let thread = card.thread {
-                Task { await session.closeSideChat(thread: thread) }
-            }
+        } catch {
+            guard isCurrent(generation: generation, address: address) else { return }
+            composerError = error.localizedDescription
         }
     }
 

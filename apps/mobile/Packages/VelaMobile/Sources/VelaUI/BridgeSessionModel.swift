@@ -545,11 +545,19 @@ public final class BridgeSessionModel {
         )
     }
 
-    public func askSideChat(_ input: HerdrSideChatAskInput) async throws -> HerdrSideChatAskResult {
+    /// Matches Desktop `DEFAULT_ANSWER_MS` (150s) with 10s headroom so real `/btw` asks do not
+    /// time out prematurely at the default 20s RPC timer.
+    public static let sideChatRPCTimeoutSeconds: Double = 160
+
+    public func askSideChat(
+        _ input: HerdrSideChatAskInput,
+        timeoutSeconds: Double = BridgeSessionModel.sideChatRPCTimeoutSeconds
+    ) async throws -> HerdrSideChatAskResult {
         try await client.sendRequest(
             scope: .herdr,
             payload: HerdrScopeRequest.askSideChat(input: input),
-            as: HerdrSideChatAskResult.self
+            as: HerdrSideChatAskResult.self,
+            timeoutSeconds: timeoutSeconds
         )
     }
 

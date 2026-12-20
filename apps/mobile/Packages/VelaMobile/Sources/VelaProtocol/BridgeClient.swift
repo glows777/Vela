@@ -222,6 +222,10 @@ public enum BridgeWireParser {
 public actor BridgeClient {
     private static let logger = Logger(subsystem: "si.velab.Vela", category: "BridgeClient")
 
+    /// Matches Host Bridge `BRIDGE_MAX_JSON_BYTES` (16 MiB) so large transcripts never trip
+    /// `URLSessionWebSocketTask`'s default 1 MiB `EMSGSIZE` cap.
+    public static let maxMessageBytes = 16 * 1024 * 1024
+
     private let session: URLSession
     private let pingIntervalSeconds: Double
     private let pongTimeoutSeconds: Double
@@ -356,23 +360,34 @@ public actor BridgeClient {
     public func sendRequest<Payload: Encodable & Sendable, Response: Decodable & Sendable>(
         scope: BridgeRequestScope,
         payload: Payload,
-        as responseType: Response.Type = Response.self
+        as responseType: Response.Type = Response.self,
+        timeoutSeconds: Double? = nil
     ) async throws -> Response {
-        let rawResponseData = try await sendRawRequest(scope: scope, payload: payload)
+        let rawResponseData = try await sendRawRequest(
+            scope: scope,
+            payload: payload,
+            timeoutSeconds: timeoutSeconds
+        )
         return try JSONDecoder().decode(responseType, from: rawResponseData)
     }
 
     /// Sends a correlated JSON RPC request whose successful response carries `data: null`.
     public func sendVoidRequest<Payload: Encodable & Sendable>(
         scope: BridgeRequestScope,
-        payload: Payload
+        payload: Payload,
+        timeoutSeconds: Double? = nil
     ) async throws {
-        _ = try await sendRawRequest(scope: scope, payload: payload)
+        _ = try await sendRawRequest(
+            scope: scope,
+            payload: payload,
+            timeoutSeconds: timeoutSeconds
+        )
     }
 
     private func sendRawRequest<Payload: Encodable & Sendable>(
         scope: BridgeRequestScope,
-        payload: Payload
+        payload: Payload,
+        timeoutSeconds: Double? = nil
     ) async throws -> Data {
         try Task.checkCancellation()
         guard let socket = webSocketTask, status.isConnected else {
@@ -386,7 +401,13 @@ public actor BridgeClient {
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                registerPendingRPC(id: requestId, wireText: wireText, on: socket, continuation: continuation)
+                registerPendingRPC(
+                    id: requestId,
+                    wireText: wireText,
+                    on: socket,
+                    timeoutSeconds: timeoutSeconds,
+                    continuation: continuation
+                )
             }
         } onCancel: {
             Task { [weak self] in
@@ -399,6 +420,7 @@ public actor BridgeClient {
         id requestId: String,
         wireText: String,
         on socket: URLSessionWebSocketTask,
+        timeoutSeconds: Double?,
         continuation: CheckedContinuation<Data, Error>
     ) {
         if cancelledRPCIDs.remove(requestId) != nil || Task.isCancelled {
@@ -414,10 +436,10 @@ public actor BridgeClient {
 
         pendingRPCs[requestId] = continuation
 
-        let timeoutSeconds = self.rpcTimeoutSeconds
+        let effectiveTimeout = timeoutSeconds ?? self.rpcTimeoutSeconds
         pendingRPCTimeoutTasks[requestId] = Task { [weak self] in
             do {
-                try await Task.sleep(for: .seconds(timeoutSeconds))
+                try await Task.sleep(for: .seconds(effectiveTimeout))
             } catch {
                 return
             }
@@ -473,6 +495,7 @@ public actor BridgeClient {
         request.setValue("Bearer \(credentials.token)", forHTTPHeaderField: "Authorization")
 
         let task = session.webSocketTask(with: request)
+        task.maximumMessageSize = Self.maxMessageBytes
         self.webSocketTask = task
         task.resume()
 

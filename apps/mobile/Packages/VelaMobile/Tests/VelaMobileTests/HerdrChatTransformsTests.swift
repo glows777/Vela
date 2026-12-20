@@ -84,6 +84,53 @@ struct HerdrChatTransformsTests {
         #expect(legacyReports[0].from == "linux-box/t-pi")
         #expect(legacyReports[0].reach == "subagent")
         #expect(legacyReports[0].body == "All fixtures verified.\nReady for review.")
+        #expect(HerdrHcParser.strippingHcReports(from: legacy).isEmpty)
+
+        let legacyWithProse = "\(legacy)\n\nProceed to merge."
+        #expect(HerdrHcParser.strippingHcReports(from: legacyWithProse) == "Proceed to merge.")
+    }
+
+    @Test("Deduplicates duplicate tool IDs in single-step assistant turns without crashing")
+    func singleStepDuplicateToolIdsSafe() {
+        let single = ChatMessage(
+            id: "a-dup",
+            sessionId: "s1",
+            role: .assistant,
+            text: "Done.",
+            createdAt: "2026-12-20T06:00:00.000Z",
+            tools: [
+                MessageToolCall(id: "t1", name: "bash", input: .object(["cmd": .string("swift test")]), status: .running),
+                MessageToolCall(id: "t1", name: "bash", output: "32 passed", status: .done),
+            ]
+        )
+        let merged = HerdrTurnMerger.mergeAssistantTurns([single])
+        #expect(merged.count == 1)
+        let segs = HerdrTurnMerger.segments(for: merged[0])
+        #expect(segs.count == 2)
+        if case .steps(let group) = segs[0] {
+            #expect(group.commandCount == 1)
+            if case .tool(let call) = group.items.first {
+                #expect(call.status == .done)
+                #expect(call.input == .object(["cmd": .string("swift test")]))
+                #expect(call.output == "32 passed")
+            } else {
+                Issue.record("Expected deduplicated tool item")
+            }
+        } else {
+            Issue.record("Expected leading steps segment")
+        }
+    }
+
+    @Test("Sanitizes put filenames and joins uploaded attachment paths without @ prefix")
+    func attachmentFilenameAndMessageLineParity() {
+        #expect(HerdrChatHelpers.sanitizePutFilename("../dir/sub\\img\u{0007}1.png") == "img_1.png")
+        #expect(HerdrChatHelpers.sanitizePutFilename("..") == "attachment")
+        #expect(HerdrChatHelpers.sanitizePutFilename("   ") == "attachment")
+        #expect(
+            HerdrChatHelpers.joinMessageLines(body: "Inspect this screenshot", extras: ["/tmp/photo-1.jpg", "/tmp/log.txt"])
+                == "Inspect this screenshot\n/tmp/photo-1.jpg\n/tmp/log.txt"
+        )
+        #expect(HerdrChatHelpers.joinMessageLines(body: "", extras: ["/tmp/photo-1.jpg"]) == "/tmp/photo-1.jpg")
     }
 
     @Test("Matches in-chat Find queries across user text, assistant prose, thinking, and tool output")
