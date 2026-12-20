@@ -149,13 +149,74 @@ export async function checkDesktopSecurity(
     ['sandbox: true', /\bsandbox\s*:\s*true\b/],
     ['setWindowOpenHandler', /\bsetWindowOpenHandler\s*\(/],
     ['will-navigate', /['"]will-navigate['"]/],
+    ['will-frame-navigate', /['"]will-frame-navigate['"]/],
     ['setPermissionRequestHandler', /\bsetPermissionRequestHandler\s*\(/],
+    ['registerArtifactScheme', /\bregisterArtifactScheme\s*\(/],
+    ['installArtifactProtocol', /\binstallArtifactProtocol\s*\(/],
   ] as const) {
     if (!pattern.test(mainIndex)) {
       errors.push(
         `src/main/index.ts: missing Electron security guard (${label})`,
       )
     }
+  }
+
+  const registerCallMatch = /\bregisterArtifactScheme\s*\(/.exec(mainIndex)
+  const whenReadyMatch = /\bapp\.whenReady\s*\(/.exec(mainIndex)
+  if (
+    registerCallMatch &&
+    whenReadyMatch &&
+    registerCallMatch.index > whenReadyMatch.index
+  ) {
+    errors.push(
+      'src/main/index.ts: registerArtifactScheme() must be called before app.whenReady()',
+    )
+  }
+
+  const artifactProtocolFile = Bun.file(
+    resolve(desktopRoot, 'src/main/artifacts/protocol.ts'),
+  )
+  if (!(await artifactProtocolFile.exists())) {
+    errors.push(
+      'src/main/artifacts/protocol.ts: missing vela-artifact protocol handler',
+    )
+  } else {
+    const protocolSource = await artifactProtocolFile.text()
+    if (!/\bregisterSchemesAsPrivileged\s*\(/.test(protocolSource)) {
+      errors.push(
+        'src/main/artifacts/protocol.ts: missing protocol.registerSchemesAsPrivileged for vela-artifact',
+      )
+    }
+    if (!/\.protocol\.handle\s*\(/.test(protocolSource)) {
+      errors.push(
+        'src/main/artifacts/protocol.ts: missing session.protocol.handle for vela-artifact',
+      )
+    }
+    if (!/\bARTIFACT_SCHEME\b|['"]vela-artifact['"]/.test(protocolSource)) {
+      errors.push(
+        'src/main/artifacts/protocol.ts: must register and handle the vela-artifact scheme',
+      )
+    }
+  }
+
+  const allowedFrameSrcTokens = new Set([
+    "'none'",
+    "'self'",
+    'vela-artifact:',
+    'http://127.0.0.1:*',
+  ])
+
+  const parseCspDirectives = (csp: string): Map<string, string[][]> => {
+    const directives = new Map<string, string[][]>()
+    for (const rawPart of csp.split(';')) {
+      const tokens = rawPart.trim().split(/\s+/).filter(Boolean)
+      if (tokens.length === 0) continue
+      const name = tokens[0]!.toLowerCase()
+      const list = directives.get(name) ?? []
+      list.push(tokens.slice(1))
+      directives.set(name, list)
+    }
+    return directives
   }
 
   for (const htmlFile of ['index.html', 'specimen.html']) {
@@ -172,17 +233,61 @@ export async function checkDesktopSecurity(
       errors.push(`${htmlFile}: missing Content-Security-Policy meta tag`)
       continue
     }
-    if (!/default-src\s+'self'/.test(csp)) {
+    const directives = parseCspDirectives(csp)
+    const defaultSrcs = directives.get('default-src') ?? []
+    if (
+      defaultSrcs.length === 0 ||
+      defaultSrcs.some(
+        (vals) => vals.length !== 1 || vals[0]!.toLowerCase() !== "'self'",
+      )
+    ) {
       errors.push(`${htmlFile}: CSP must include default-src 'self'`)
     }
-    const scriptSrc = /script-src\s+([^;]+)/.exec(csp)?.[1] ?? ''
+    const scriptSrcs = directives.get('script-src') ?? []
     if (
-      !/'self'/.test(scriptSrc) ||
-      /unsafe-inline|unsafe-eval/.test(scriptSrc)
+      scriptSrcs.length === 0 ||
+      scriptSrcs.some(
+        (vals) =>
+          vals.length === 0 ||
+          vals.some((token) => token.toLowerCase() !== "'self'"),
+      )
     ) {
       errors.push(
         `${htmlFile}: CSP script-src must restrict to 'self' without unsafe-inline or unsafe-eval`,
       )
+    }
+    for (const elemVals of directives.get('script-src-elem') ?? []) {
+      const invalidElem = elemVals.filter((token) => {
+        const lower = token.toLowerCase()
+        return lower !== "'self'" && lower !== "'none'"
+      })
+      if (elemVals.length === 0 || invalidElem.length > 0) {
+        errors.push(
+          `${htmlFile}: CSP script-src-elem must restrict to 'self' or 'none' (${invalidElem.join(', ') || 'empty'})`,
+        )
+      }
+    }
+    for (const attrVals of directives.get('script-src-attr') ?? []) {
+      const invalidAttr = attrVals.filter(
+        (token) => token.toLowerCase() !== "'none'",
+      )
+      if (attrVals.length === 0 || invalidAttr.length > 0) {
+        errors.push(
+          `${htmlFile}: CSP script-src-attr must restrict to 'none' (${invalidAttr.join(', ') || 'empty'})`,
+        )
+      }
+    }
+    for (const directiveName of ['frame-src', 'child-src'] as const) {
+      for (const frameTokens of directives.get(directiveName) ?? []) {
+        const invalidFrameTokens = frameTokens.filter(
+          (token) => !allowedFrameSrcTokens.has(token.toLowerCase()),
+        )
+        if (frameTokens.length === 0 || invalidFrameTokens.length > 0) {
+          errors.push(
+            `${htmlFile}: CSP ${directiveName} must not allow wildcards or untrusted origins (${invalidFrameTokens.join(', ') || 'empty'})`,
+          )
+        }
+      }
     }
   }
 

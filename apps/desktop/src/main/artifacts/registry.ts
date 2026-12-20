@@ -1,0 +1,416 @@
+/**
+ * Cryptographically isolated, LRU-bounded token registry for `vela-artifact://`.
+ * Each active artifact receives a unique 128-bit hex token host so artifacts
+ * are strictly cross-origin with the Desktop host and with one another.
+ */
+
+import { randomBytes } from 'node:crypto'
+import path from 'node:path'
+import {
+  ARTIFACT_MAX_BYTES,
+  ARTIFACT_SCHEME,
+  type ArtifactKind,
+  type ArtifactRegisterInput,
+  type ArtifactSessionHandle,
+  type ArtifactSource,
+  type ArtifactUpdateInput,
+  detectPreviewableKind,
+  getArtifactMimeType,
+  getInlineLanguageMeta,
+  isAllowedArtifactMime,
+} from '../../shared/artifacts.ts'
+import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
+import { validateRelativePath } from '../workspace-inspector/resolve.ts'
+
+export const DEFAULT_MAX_ARTIFACT_TOKENS = 64
+const DEFAULT_MAX_TOTAL_INLINE_BYTES = 64 * 1024 * 1024
+const ARTIFACT_TOKEN_RE = /^[0-9a-f]{32}$/
+
+type InlineArtifactAsset = {
+  bytes: Uint8Array
+  mime: string
+}
+
+type InlineArtifactEntry = {
+  mode: 'inline'
+  token: string
+  scope: string
+  title: string
+  kind: ArtifactKind
+  entryPath: string
+  mime: string
+  allowNetwork: boolean
+  source: Extract<ArtifactSource, { kind: 'inline' }>
+  bytes: Uint8Array
+  assets: Map<string, InlineArtifactAsset>
+  totalBytes: number
+  createdAt: number
+  updatedAt: number
+}
+
+type WorkspaceArtifactEntry = {
+  mode: 'workspace'
+  token: string
+  scope: string
+  title: string
+  kind: ArtifactKind
+  entryPath: string
+  mime: string
+  mimeOverride?: string
+  allowNetwork: boolean
+  source: Extract<ArtifactSource, { kind: 'workspace' }>
+  target: WorkspaceInspectorTarget
+  createdAt: number
+  updatedAt: number
+}
+
+type ArtifactRegistryEntry = InlineArtifactEntry | WorkspaceArtifactEntry
+
+export type ArtifactRegistryOptions = {
+  maxEntries?: number
+  maxTotalInlineBytes?: number
+  now?: () => number
+  generateToken?: () => string
+}
+
+export type ArtifactRegistry = {
+  register(input: ArtifactRegisterInput): ArtifactSessionHandle
+  update(input: ArtifactUpdateInput): ArtifactSessionHandle
+  setNetwork(token: string, allowNetwork: boolean): ArtifactSessionHandle
+  get(token: string): ArtifactRegistryEntry | undefined
+  peek(token: string): ArtifactRegistryEntry | undefined
+  revoke(token: string): boolean
+  revokeScope(scope: string): number
+  list(scope?: string): ArtifactSessionHandle[]
+  size(): number
+  dispose(): void
+}
+
+/** Validates a 128-bit lowercase hex artifact token. */
+export function isValidArtifactToken(value: unknown): value is string {
+  return typeof value === 'string' && ARTIFACT_TOKEN_RE.test(value)
+}
+
+function isInlineRegisterInput(
+  input: ArtifactRegisterInput,
+): input is Extract<ArtifactRegisterInput, { content: string }> {
+  return input.source.kind === 'inline'
+}
+
+function generateDefaultToken(): string {
+  return randomBytes(16).toString('hex')
+}
+
+function encodeEntryPath(entryPath: string): string {
+  return entryPath
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/')
+}
+
+function toHandle(entry: ArtifactRegistryEntry): ArtifactSessionHandle {
+  const origin = `${ARTIFACT_SCHEME}://${entry.token}`
+  return {
+    token: entry.token,
+    scope: entry.scope,
+    origin,
+    url: `${origin}/${encodeEntryPath(entry.entryPath)}`,
+    kind: entry.kind,
+    title: entry.title,
+    mime: entry.mime,
+    allowNetwork: entry.allowNetwork,
+    source: entry.source,
+    createdAt: entry.createdAt,
+    updatedAt: entry.updatedAt,
+  }
+}
+
+function encodeInlineUtf8(text: string, label: string): Uint8Array {
+  const bytes = Buffer.from(text, 'utf8')
+  if (bytes.byteLength > ARTIFACT_MAX_BYTES) {
+    throw new RangeError(
+      `${label} of ${bytes.byteLength} bytes exceeds ${ARTIFACT_MAX_BYTES}-byte limit`,
+    )
+  }
+  return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+}
+
+function buildInlineAssets(rawAssets: Record<string, string> | undefined): {
+  assets: Map<string, InlineArtifactAsset>
+  bytes: number
+} {
+  const assets = new Map<string, InlineArtifactAsset>()
+  let total = 0
+  if (!rawAssets) return { assets, bytes: 0 }
+  for (const [rawPath, content] of Object.entries(rawAssets)) {
+    const relPath = validateRelativePath(rawPath, 'asset path')
+    const encoded = encodeInlineUtf8(content, `asset ${relPath}`)
+    total += encoded.byteLength
+    assets.set(relPath, {
+      bytes: encoded,
+      mime: getArtifactMimeType(relPath),
+    })
+  }
+  return { assets, bytes: total }
+}
+
+/** Creates an LRU-bounded, scope-aware registry of `vela-artifact://` tokens. */
+export function createArtifactRegistry(
+  options: ArtifactRegistryOptions = {},
+): ArtifactRegistry {
+  const maxEntries = options.maxEntries ?? DEFAULT_MAX_ARTIFACT_TOKENS
+  if (!Number.isInteger(maxEntries) || maxEntries < 1) {
+    throw new RangeError('maxEntries must be a positive integer')
+  }
+  const maxTotalInlineBytes =
+    options.maxTotalInlineBytes ?? DEFAULT_MAX_TOTAL_INLINE_BYTES
+  const now = options.now ?? (() => Date.now())
+  const genToken = options.generateToken ?? generateDefaultToken
+
+  const entries = new Map<string, ArtifactRegistryEntry>()
+  let totalInlineBytes = 0
+
+  const deleteEntry = (token: string): boolean => {
+    const existing = entries.get(token)
+    if (!existing) return false
+    entries.delete(token)
+    if (existing.mode === 'inline') {
+      totalInlineBytes -= existing.totalBytes
+    }
+    return true
+  }
+
+  const evictForNewEntry = (incomingInlineBytes: number) => {
+    while (entries.size >= maxEntries) {
+      const oldestKey = entries.keys().next().value
+      if (oldestKey === undefined) break
+      deleteEntry(oldestKey)
+    }
+    if (incomingInlineBytes > 0) {
+      for (const [key, entry] of [...entries.entries()]) {
+        if (totalInlineBytes + incomingInlineBytes <= maxTotalInlineBytes) break
+        if (entry.mode === 'inline') {
+          deleteEntry(key)
+        }
+      }
+    }
+  }
+
+  const evictForInlineGrowth = (
+    additionalBytes: number,
+    preserveToken: string,
+  ) => {
+    if (additionalBytes <= 0) return
+    for (const [key, entry] of [...entries.entries()]) {
+      if (totalInlineBytes + additionalBytes <= maxTotalInlineBytes) break
+      if (key === preserveToken) continue
+      if (entry.mode === 'inline') {
+        deleteEntry(key)
+      }
+    }
+  }
+
+  const mintToken = (): string => {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const candidate = genToken()
+      if (!isValidArtifactToken(candidate)) {
+        throw new Error('Token generator must return 32 lowercase hex chars')
+      }
+      if (!entries.has(candidate)) return candidate
+    }
+    throw new Error('Failed to allocate unique artifact token')
+  }
+
+  return {
+    register(input) {
+      const ts = now()
+      const allowNetwork = input.allowNetwork === true
+      const token = mintToken()
+
+      if (isInlineRegisterInput(input)) {
+        const meta = getInlineLanguageMeta(input.source.language)
+        const mime = input.mime ?? meta.mime
+        if (!isAllowedArtifactMime(mime)) {
+          throw new TypeError(`Unsupported artifact MIME type: ${mime}`)
+        }
+        const bytes = encodeInlineUtf8(input.content, 'inline artifact content')
+        const { assets, bytes: assetBytes } = buildInlineAssets(input.assets)
+        const entryTotalBytes = bytes.byteLength + assetBytes
+        if (entryTotalBytes > maxTotalInlineBytes) {
+          throw new RangeError(
+            `Artifact payload (${entryTotalBytes} bytes) exceeds registry inline budget`,
+          )
+        }
+        evictForNewEntry(entryTotalBytes)
+        const entry: InlineArtifactEntry = {
+          mode: 'inline',
+          token,
+          scope: input.scope,
+          title: input.title?.trim() || meta.entryPath,
+          kind: meta.kind,
+          entryPath: meta.entryPath,
+          mime,
+          allowNetwork,
+          source: { ...input.source },
+          bytes,
+          assets,
+          totalBytes: entryTotalBytes,
+          createdAt: ts,
+          updatedAt: ts,
+        }
+        entries.set(token, entry)
+        totalInlineBytes += entryTotalBytes
+        return toHandle(entry)
+      }
+
+      const relPath = validateRelativePath(input.source.path, 'source.path')
+      const detectedKind = detectPreviewableKind(relPath)
+      const mime = input.source.mime ?? getArtifactMimeType(relPath)
+      if (!isAllowedArtifactMime(mime)) {
+        throw new TypeError(`Unsupported artifact MIME type: ${mime}`)
+      }
+      const kind: ArtifactKind = detectedKind ?? 'html'
+      const title = input.title?.trim() || path.posix.basename(relPath)
+      evictForNewEntry(0)
+      const entry: WorkspaceArtifactEntry = {
+        mode: 'workspace',
+        token,
+        scope: input.scope,
+        title,
+        kind,
+        entryPath: relPath,
+        mime,
+        ...(input.source.mime ? { mimeOverride: mime } : {}),
+        allowNetwork,
+        source: {
+          kind: 'workspace',
+          target: input.source.target,
+          path: relPath,
+          mime,
+        },
+        target: input.source.target,
+        createdAt: ts,
+        updatedAt: ts,
+      }
+      entries.set(token, entry)
+      return toHandle(entry)
+    },
+
+    update(input) {
+      if (!isValidArtifactToken(input.token)) {
+        throw new TypeError('Invalid artifact token')
+      }
+      const existing = entries.get(input.token)
+      if (!existing) {
+        throw new Error(`Unknown artifact token: ${input.token}`)
+      }
+      if (existing.mode !== 'inline') {
+        throw new Error(
+          'Only inline artifacts can be updated in place; workspace files are read live',
+        )
+      }
+      const nextMime = input.mime ?? existing.mime
+      if (!isAllowedArtifactMime(nextMime)) {
+        throw new TypeError(`Unsupported artifact MIME type: ${nextMime}`)
+      }
+      const nextBytes =
+        input.content !== undefined
+          ? encodeInlineUtf8(input.content, 'inline artifact content')
+          : existing.bytes
+      const builtAssets =
+        input.assets !== undefined
+          ? buildInlineAssets(input.assets)
+          : {
+              assets: existing.assets,
+              bytes: existing.totalBytes - existing.bytes.byteLength,
+            }
+      const nextTotal = nextBytes.byteLength + builtAssets.bytes
+      if (nextTotal > maxTotalInlineBytes) {
+        throw new RangeError(
+          `Artifact payload (${nextTotal} bytes) exceeds registry inline budget`,
+        )
+      }
+      const delta = nextTotal - existing.totalBytes
+      if (delta > 0) {
+        evictForInlineGrowth(delta, existing.token)
+      }
+      totalInlineBytes += delta
+      existing.bytes = nextBytes
+      existing.assets = builtAssets.assets
+      existing.totalBytes = nextTotal
+      existing.mime = nextMime
+      if (input.title !== undefined && input.title.trim().length > 0) {
+        existing.title = input.title.trim()
+      }
+      existing.updatedAt = now()
+      // Touch LRU position.
+      entries.delete(existing.token)
+      entries.set(existing.token, existing)
+      return toHandle(existing)
+    },
+
+    setNetwork(token, allowNetwork) {
+      if (!isValidArtifactToken(token)) {
+        throw new TypeError('Invalid artifact token')
+      }
+      const existing = entries.get(token)
+      if (!existing) {
+        throw new Error(`Unknown artifact token: ${token}`)
+      }
+      existing.allowNetwork = allowNetwork
+      existing.updatedAt = now()
+      entries.delete(token)
+      entries.set(token, existing)
+      return toHandle(existing)
+    },
+
+    get(token) {
+      if (!isValidArtifactToken(token)) return undefined
+      const existing = entries.get(token)
+      if (!existing) return undefined
+      // Refresh LRU recency.
+      entries.delete(token)
+      entries.set(token, existing)
+      return existing
+    },
+
+    peek(token) {
+      if (!isValidArtifactToken(token)) return undefined
+      return entries.get(token)
+    },
+
+    revoke(token) {
+      if (!isValidArtifactToken(token)) return false
+      return deleteEntry(token)
+    },
+
+    revokeScope(scope) {
+      let removed = 0
+      for (const [token, entry] of [...entries.entries()]) {
+        if (entry.scope === scope) {
+          if (deleteEntry(token)) removed++
+        }
+      }
+      return removed
+    },
+
+    list(scope) {
+      const result: ArtifactSessionHandle[] = []
+      for (const entry of entries.values()) {
+        if (scope === undefined || entry.scope === scope) {
+          result.push(toHandle(entry))
+        }
+      }
+      return result
+    },
+
+    size() {
+      return entries.size
+    },
+
+    dispose() {
+      entries.clear()
+      totalInlineBytes = 0
+    },
+  }
+}

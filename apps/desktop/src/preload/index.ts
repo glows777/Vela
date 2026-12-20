@@ -8,6 +8,7 @@ import {
 } from '../shared/bridge.ts'
 
 import { SNAPSHOT, UPDATE } from '../shared/update.ts'
+import { createArtifactsBridge } from './artifacts.ts'
 import { createHerdrBridge } from './herdr.ts'
 import { createWorkspaceInspectorBridge } from './workspace-inspector.ts'
 
@@ -157,6 +158,7 @@ const api: DesktopBridge = {
     ask({ method: 'setActiveSessions', sessionIds }),
   herdr: createHerdrBridge(),
   workspaceInspector: createWorkspaceInspectorBridge(),
+  artifacts: createArtifactsBridge(),
   onEvent: (listener) => {
     const wrapped = (_event: Electron.IpcRendererEvent, value: Event) => {
       listener(value)
