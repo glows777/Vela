@@ -86,7 +86,7 @@ if [[ ! -d "$PROJECT_PATH" ]]; then
   exit 1
 fi
 
-TMP_DEVICES_JSON="$(mktemp "${TMPDIR:-/tmp}/vela-devices.XXXXXX.json")"
+TMP_DEVICES_JSON="$(mktemp "${TMPDIR:-/tmp}/vela-devices.XXXXXX")"
 trap 'rm -f "$TMP_DEVICES_JSON"' EXIT
 
 if ! xcrun devicectl list devices --json-output "$TMP_DEVICES_JSON" >/dev/null 2>&1; then

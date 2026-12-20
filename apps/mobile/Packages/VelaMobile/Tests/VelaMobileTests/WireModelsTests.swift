@@ -29,7 +29,7 @@ struct WireModelsTests {
               },
               "argv": ["claude", "--dangerously-skip-permissions"],
               "cwd": "/workspace/vela",
-              "state": "running",
+              "state": "live",
               "created_ms": 1766200000000,
               "finished_ms": null,
               "pid": 4210,
@@ -142,9 +142,34 @@ struct WireModelsTests {
         #expect(terminal.createdMs == 1_766_200_000_000)
         #expect(terminal.isLive)
         #expect(terminal.isBlocked)
+        #expect(terminal.needsAttention)
         #expect(terminal.normalizedEngine == "claude")
         #expect(terminal.foreground?.pid == 4215)
         #expect(terminal.firstMessage?.sent == true)
+
+        let errorTerminal = HerdrTerminal(
+            address: "t-err",
+            title: "Build failed",
+            state: "live",
+            status: HerdrStatus(state: "error", msg: "Exit 1")
+        )
+        #expect(errorTerminal.isLive)
+        #expect(!errorTerminal.isBlocked)
+        #expect(errorTerminal.needsAttention)
+
+        let finishedTerminal = HerdrTerminal(
+            address: "t-done",
+            title: "Finished",
+            state: "finished",
+            finishedMs: 1_766_200_500_000,
+            status: HerdrStatus(state: "blocked", msg: "Stale")
+        )
+        #expect(!finishedTerminal.isLive)
+        #expect(!finishedTerminal.isBlocked)
+        #expect(!finishedTerminal.needsAttention)
+
+        let nonLiveState = HerdrTerminal(address: "t-legacy", title: "Legacy", state: "running")
+        #expect(!nonLiveState.isLive)
 
         let machine = try #require(snapshot.machines.first)
         #expect(machine.isOnline)
@@ -449,6 +474,31 @@ struct WireModelsTests {
         let notif = try JSONDecoder().decode(BridgeNotificationSettings.self, from: Data(notifJSON.utf8))
         #expect(notif.barkEnabled)
         #expect(!notif.notifyOnTurnComplete)
+
+        // Sub-millisecond float `mtimeMs` emitted by macOS APFS / Linux ext4 (`binding.ts`).
+        let candidateJSON = #"""
+        {
+          "engine": "claude",
+          "sessionId": "sess-99",
+          "path": "/workspace/.claude/projects/sess-99.jsonl",
+          "title": "Fix float timestamp",
+          "updatedAtMs": 1797234127884.793
+        }
+        """#
+        let candidate = try JSONDecoder().decode(HerdrTranscriptCandidate.self, from: Data(candidateJSON.utf8))
+        #expect(candidate.updatedAtMs == 1_797_234_127_884.793)
+
+        let testNotifResultJSON = #"""
+        {
+          "ok": true,
+          "delivered": ["bark"],
+          "errors": [{ "channel": "lark", "message": "Webhook URL not configured" }]
+        }
+        """#
+        let testNotif = try JSONDecoder().decode(BridgeTestNotificationResult.self, from: Data(testNotifResultJSON.utf8))
+        #expect(testNotif.ok)
+        #expect(testNotif.delivered == ["bark"])
+        #expect(testNotif.errors == [BridgeTestNotificationError(channel: "lark", message: "Webhook URL not configured")])
     }
 
     @Test("Normalizes Herdr engine names identically to Desktop shared/herdr.ts")

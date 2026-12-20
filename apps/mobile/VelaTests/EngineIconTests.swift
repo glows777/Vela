@@ -52,4 +52,80 @@ final class EngineIconTests: XCTestCase {
         XCTAssertEqual(MonoAppearance.light.colorScheme, .light)
         XCTAssertEqual(MonoAppearance.dark.colorScheme, .dark)
     }
+
+    func testSVGPathShapeTerminatesCleanlyOnMalformedPathData() {
+        let canvas = CGRect(x: 0, y: 0, width: 24, height: 24)
+        let viewBox = CGRect(x: 0, y: 0, width: 24, height: 24)
+        let malformedInputs = [
+            "M0 0;",
+            "A 1 1 0 2 0 1 1",
+            "M 10",
+            "C 1 2 3",
+            "???",
+            "X 1 2 3",
+            "M0 0 L x y",
+        ]
+
+        for raw in malformedInputs {
+            let path = SVGPathShape(pathData: raw, viewBox: viewBox).path(in: canvas)
+            XCTAssertNotNil(path, "Malformed path '\(raw)' must terminate cleanly without hanging")
+        }
+    }
+
+    func testConcentricPortalCutoutOverscanEliminatesCornerTrianglesAtCompletion() {
+        let viewport = CGRect(x: 0, y: 0, width: 393, height: 852)
+        let cardFrame = CGRect(x: 24, y: 420, width: 345, height: 220)
+
+        let closed = ConcentricPortalCutout(progress: 0, originRect: cardFrame).path(in: viewport)
+        XCTAssertEqual(closed.boundingRect, viewport)
+
+        let (holeAtEnd, cornerRadiusAtEnd) = VelaStageSpace.portalGeometry(
+            in: viewport,
+            originRect: cardFrame,
+            progress: 1
+        )
+        XCTAssertEqual(holeAtEnd, viewport.insetBy(dx: -28, dy: -28))
+        XCTAssertEqual(cornerRadiusAtEnd, 52)
+        // Verify corner inset clears 0pt on every bezel corner: -28 + 52 * (1 - sqrt(2)/2) < 0.
+        let cornerInset = -28 + cornerRadiusAtEnd * (1 - sqrt(2) / 2)
+        XCTAssertLessThan(cornerInset, 0)
+
+        // Fallback frame is used when pairingCardFrame has not settled yet.
+        let (fallbackHole, _) = VelaStageSpace.portalGeometry(in: viewport, originRect: .zero, progress: 0)
+        XCTAssertEqual(fallbackHole, VelaStageSpace.fallbackPairingCardFrame(in: viewport))
+    }
+
+    @MainActor
+    func testBridgeSessionModelRootStageAndUnpairLifecycle() throws {
+        let unpairedStore = InMemoryCredentialStore()
+        let unpaired = BridgeSessionModel(credentialStore: unpairedStore, defaults: UserDefaults(suiteName: "VelaTest.unpaired.\(UUID().uuidString)")!)
+        XCTAssertEqual(unpaired.rootStage, .welcome)
+        XCTAssertFalse(unpaired.shouldMountMainView)
+        XCTAssertTrue(unpaired.shouldMountWelcomeOverlay)
+
+        // Cold launch with stored credentials goes straight to `.main` (zero onboarding flash).
+        let stored = BridgeCredentials(
+            baseURL: URL(string: "https://bridge.example.test:8443")!,
+            token: "test-token",
+            name: "Workstation"
+        )
+        let pairedStore = InMemoryCredentialStore(initial: stored)
+        let paired = BridgeSessionModel(credentialStore: pairedStore, defaults: UserDefaults(suiteName: "VelaTest.paired.\(UUID().uuidString)")!)
+        XCTAssertEqual(paired.rootStage, .main)
+        XCTAssertTrue(paired.shouldMountMainView)
+        XCTAssertFalse(paired.shouldMountWelcomeOverlay)
+
+        // Replay transitions cleanly between `.main` and `.replayingIntro`.
+        paired.beginIntroReplay()
+        XCTAssertEqual(paired.rootStage, .replayingIntro)
+        XCTAssertTrue(paired.isReplayingIntro)
+        paired.finishIntroReplay()
+        XCTAssertEqual(paired.rootStage, .main)
+
+        // Unpair clears credentials & returns to `.welcome`.
+        try paired.unpair()
+        XCTAssertNil(paired.credentials)
+        XCTAssertEqual(paired.rootStage, .welcome)
+        XCTAssertEqual(paired.connectionStatus, .disconnected)
+    }
 }

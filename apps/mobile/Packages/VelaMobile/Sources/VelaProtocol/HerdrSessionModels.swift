@@ -85,14 +85,14 @@ public struct HerdrTranscriptCandidate: Codable, Sendable, Equatable, Identifiab
     public var sessionId: String
     public var path: String
     public var title: String?
-    public var updatedAtMs: Int64?
+    public var updatedAtMs: Double?
 
     public init(
         engine: String,
         sessionId: String,
         path: String,
         title: String? = nil,
-        updatedAtMs: Int64? = nil
+        updatedAtMs: Double? = nil
     ) {
         self.engine = engine
         self.sessionId = sessionId

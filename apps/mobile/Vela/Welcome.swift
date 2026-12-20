@@ -6,9 +6,13 @@ struct Welcome: View {
     @Binding private var completed: Bool
     private let session: BridgeSessionModel
     private let isReplayOverlay: Bool
+    private let onPairingCardFrameChanged: ((CGRect) -> Void)?
+    private let onDismissReplay: (() -> Void)?
+
     @State private var director: PressDirector
     @State private var editing = false
     @State private var footerHeight: CGFloat = 0
+    @State private var settleHapticTick = 0
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -20,12 +24,17 @@ struct Welcome: View {
     init(
         completed: Binding<Bool>,
         session: BridgeSessionModel,
-        isReplayOverlay: Bool = false
+        isReplayOverlay: Bool = false,
+        onPairingCardFrameChanged: ((CGRect) -> Void)? = nil,
+        onDismissReplay: (() -> Void)? = nil
     ) {
         _completed = completed
         self.session = session
         self.isReplayOverlay = isReplayOverlay
-        _director = State(initialValue: PressDirector(completed: completed.wrappedValue && !isReplayOverlay))
+        self.onPairingCardFrameChanged = onPairingCardFrameChanged
+        self.onDismissReplay = onDismissReplay
+        let startAtPairing = completed.wrappedValue && !isReplayOverlay
+        _director = State(initialValue: PressDirector(completed: startAtPairing))
     }
 
     var body: some View {
@@ -50,15 +59,18 @@ struct Welcome: View {
                         .allowsHitTesting(director.phase == .tour)
                         .accessibilityHidden(director.phase != .tour)
                 }
-                if director.tear > 0.55 {
-                    let show = smooth(0.568, 0.928, director.tear)
+                // Pre-mount as soon as tearing begins to avoid mid-peel UITextField allocation hitches.
+                if director.phase != .tour {
+                    let show = smooth(0.50, 0.96, director.tear)
                     postTearSurface(buttonHeight: buttonHeight)
                         .padding(.horizontal, inset)
                         .padding(.top, editorTop - top)
                         .padding(.bottom, editing ? 8 : gap)
                         .opacity(Double(show))
-                        .offset(y: CGFloat(1 - show) * height * 0.06)
+                        .scaleEffect(reduced ? 1 : (0.975 + 0.025 * CGFloat(show)))
+                        .offset(y: reduced ? 0 : CGFloat(1 - show) * 26)
                         .allowsHitTesting(director.phase == .draft)
+                        .accessibilityHidden(director.phase != .draft)
                 }
                 header
                     .padding(.horizontal, inset)
@@ -86,12 +98,21 @@ struct Welcome: View {
         }
         .background(Color("LaunchBackground").ignoresSafeArea())
         .foregroundStyle(Palette.ink)
+        .sensoryFeedback(.impact(weight: .light, intensity: 0.55), trigger: settleHapticTick)
         .onChange(of: scenePhase, initial: true) { _, phase in director.setActive(phase == .active) }
         .onChange(of: reduced, initial: true) { _, value in director.setPaused(value) }
-        .onChange(of: director.phase) { _, phase in
+        .onChange(of: director.phase) { oldPhase, phase in
+            if oldPhase == .tearing && phase == .draft {
+                settleHapticTick += 1
+            }
             guard !isReplayOverlay else { return }
             if phase == .draft { completed = true }
             if phase == .tour { completed = false }
+        }
+        .onChange(of: session.pendingPairingPayload, initial: true) { _, payload in
+            if !isReplayOverlay, payload != nil, director.phase == .tour {
+                director.skipToPairing()
+            }
         }
         .alert(
             "Sound unavailable",
@@ -100,6 +121,28 @@ struct Welcome: View {
             Button("OK") { director.soundFailure = nil }
         } message: {
             Text(director.soundFailure ?? "")
+        }
+        .alert(
+            "Deep Link Error",
+            isPresented: Binding(
+                get: { director.phase == .tour && session.deepLinkError != nil },
+                set: { if !$0 { session.deepLinkError = nil } }
+            )
+        ) {
+            Button("OK") { session.deepLinkError = nil }
+        } message: {
+            Text(session.deepLinkError ?? "")
+        }
+        .alert(
+            "Keychain Error",
+            isPresented: Binding(
+                get: { director.phase == .tour && session.credentialStoreError != nil },
+                set: { if !$0 { session.clearCredentialStoreError() } }
+            )
+        ) {
+            Button("OK") { session.clearCredentialStoreError() }
+        } message: {
+            Text(session.credentialStoreError ?? "")
         }
     }
 
@@ -119,7 +162,7 @@ struct Welcome: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Spacer()
                 Button {
-                    session.finishIntroReplay()
+                    dismissReplay()
                 } label: {
                     Text("Return to Workspace")
                 }
@@ -131,13 +174,22 @@ struct Welcome: View {
                 session: session,
                 mode: .onboarding,
                 buttonHeight: buttonHeight,
-                onEditingChanged: { editing = $0 }
+                onEditingChanged: { editing = $0 },
+                onCardFrameChanged: onPairingCardFrameChanged
             )
         }
     }
 
+    private func dismissReplay() {
+        if let onDismissReplay {
+            onDismissReplay()
+        } else {
+            session.finishIntroReplay()
+        }
+    }
+
     private var header: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 8) {
             Wordmark().padding(.leading, 3)
             Spacer()
             if editing {
@@ -152,54 +204,72 @@ struct Welcome: View {
                 }
                 .font(.headline)
                 .frame(minWidth: 44, minHeight: 44)
+                .padding(.horizontal, 12)
+                .glassEffect(.regular.interactive(), in: .capsule)
                 .accessibilityIdentifier("doneEditing")
             } else {
-                Button(action: director.toggleSound) {
-                    Image(systemName: director.sound ? "speaker.wave.2" : "speaker.slash")
-                        .frame(width: 44, height: 44).contentShape(Circle())
+                GlassEffectContainer(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button(action: director.toggleSound) {
+                            Image(systemName: director.sound ? "speaker.wave.2" : "speaker.slash")
+                                .contentTransition(.symbolEffect(.replace))
+                                .frame(width: 44, height: 44)
+                                .contentShape(Circle())
+                        }
+                        .glassEffect(.regular.interactive(), in: .circle)
+                        .accessibilityLabel(director.sound ? "Mute sounds" : "Enable mechanical sounds")
+                        .accessibilityIdentifier("sound")
+                        .sensoryFeedback(.selection, trigger: director.sound)
+
+                        if isReplayOverlay {
+                            Button {
+                                dismissReplay()
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Circle())
+                            }
+                            .glassEffect(.regular.interactive(), in: .circle)
+                            .accessibilityLabel("Close replay")
+                            .accessibilityIdentifier("closeReplay")
+                        } else if director.phase == .draft || !reduced {
+                            let isDraft = director.phase == .draft
+                            Button {
+                                if isDraft {
+                                    editing = false
+                                    UIApplication.shared.sendAction(
+                                        #selector(UIResponder.resignFirstResponder),
+                                        to: nil,
+                                        from: nil,
+                                        for: nil
+                                    )
+                                    director.replay()
+                                } else {
+                                    director.setPaused(!director.paused)
+                                }
+                            } label: {
+                                Image(
+                                    systemName: isDraft
+                                        ? "arrow.counterclockwise"
+                                        : (director.paused ? "play.fill" : "pause.fill")
+                                )
+                                .font(.system(size: isDraft ? 17 : 15, weight: .semibold))
+                                .contentTransition(.symbolEffect(.replace))
+                                .frame(width: 44, height: 44)
+                                .contentShape(Circle())
+                            }
+                            .glassEffect(.regular.interactive(), in: .circle)
+                            .disabled(director.phase == .tearing)
+                            .accessibilityLabel(
+                                isDraft
+                                    ? "Replay onboarding"
+                                    : (director.paused ? "Resume motion" : "Pause motion")
+                            )
+                            .accessibilityIdentifier(isDraft ? "replay" : "motion")
+                        }
+                    }
                 }
-                .accessibilityLabel(director.sound ? "Mute sounds" : "Enable mechanical sounds")
-                .accessibilityIdentifier("sound")
-                .sensoryFeedback(.selection, trigger: director.sound)
-            }
-            if isReplayOverlay {
-                Button {
-                    session.finishIntroReplay()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 15, weight: .semibold))
-                        .frame(width: 44, height: 44)
-                        .background(Palette.ink.opacity(0.075), in: Circle())
-                }
-                .accessibilityLabel("Close replay")
-                .accessibilityIdentifier("closeReplay")
-            } else if director.phase == .draft {
-                Button {
-                    editing = false
-                    UIApplication.shared.sendAction(
-                        #selector(UIResponder.resignFirstResponder),
-                        to: nil,
-                        from: nil,
-                        for: nil
-                    )
-                    director.replay()
-                } label: {
-                    Image(systemName: "arrow.counterclockwise").frame(width: 44, height: 44)
-                        .background(Palette.ink.opacity(0.075), in: Circle())
-                }
-                .accessibilityLabel("Replay onboarding").accessibilityIdentifier("replay")
-            } else if !reduced {
-                Button {
-                    director.setPaused(!director.paused)
-                } label: {
-                    Image(systemName: director.paused ? "play.fill" : "pause.fill")
-                        .font(.system(size: 15, weight: .semibold))
-                        .frame(width: 44, height: 44)
-                        .background(Palette.ink.opacity(0.075), in: Circle())
-                }
-                .disabled(director.phase != .tour)
-                .accessibilityLabel(director.paused ? "Resume motion" : "Pause motion")
-                .accessibilityIdentifier("motion")
             }
         }
         .font(.system(size: 18, weight: .medium))
@@ -261,7 +331,6 @@ struct Welcome: View {
                         .frame(maxWidth: .infinity, minHeight: height * 0.156, alignment: .top)
                         .opacity(Double(1 - smooth(0.183, 0.502, abs(distance))))
                         .offset(y: CGFloat(distance) * 36)
-
                     }
                 }
                 .allowsHitTesting(false)

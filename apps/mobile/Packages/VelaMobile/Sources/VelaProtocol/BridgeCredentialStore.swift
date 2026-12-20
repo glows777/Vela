@@ -65,7 +65,7 @@ public final class InMemoryCredentialStore: BridgeCredentialStore, Sendable {
 }
 
 #if canImport(Security)
-/// Keychain-backed credential store using `kSecAttrAccessibleAfterFirstUnlock`.
+/// Keychain-backed credential store pinned to this device (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`).
 public struct KeychainCredentialStore: BridgeCredentialStore, Sendable {
     public let service: String
     public let account: String
@@ -115,7 +115,7 @@ public struct KeychainCredentialStore: BridgeCredentialStore, Sendable {
 
         let attributesToUpdate: [String: Any] = [
             kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
 
         let updateStatus = SecItemUpdate(matchQuery as CFDictionary, attributesToUpdate as CFDictionary)
@@ -126,12 +126,22 @@ public struct KeychainCredentialStore: BridgeCredentialStore, Sendable {
         if updateStatus == errSecItemNotFound {
             var addQuery = matchQuery
             addQuery[kSecValueData as String] = data
-            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
             let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
-            guard addStatus == errSecSuccess else {
-                throw BridgeCredentialStoreError.keychainFailure(operation: "add", status: addStatus)
+            if addStatus == errSecSuccess {
+                return
             }
-            return
+            if addStatus == errSecDuplicateItem {
+                let retryStatus = SecItemUpdate(matchQuery as CFDictionary, attributesToUpdate as CFDictionary)
+                guard retryStatus == errSecSuccess else {
+                    throw BridgeCredentialStoreError.keychainFailure(
+                        operation: "update-after-duplicate",
+                        status: retryStatus
+                    )
+                }
+                return
+            }
+            throw BridgeCredentialStoreError.keychainFailure(operation: "add", status: addStatus)
         }
 
         throw BridgeCredentialStoreError.keychainFailure(operation: "update", status: updateStatus)

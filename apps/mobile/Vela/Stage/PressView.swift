@@ -97,6 +97,14 @@ import SwiftUI
         update()
     }
 
+    func skipToPairing() {
+        guard motion.phase != .draft else { return }
+        motion = PressMotion(completed: true, paused: paused)
+        lastFrame = nil
+        displayed = nil
+        update()
+    }
+
     func turn(to destination: PressPage) { update(motion.turn(to: destination)) }
     func next() { update(motion.advance()) }
 

@@ -133,24 +133,26 @@ public struct QRScannerView: View {
         .padding(28)
     }
 
-    private func handleRawQRCode(_ raw: String) {
+    private func handleRawQRCode(_ raw: String) -> Bool {
         do {
             let link = try VelaDeepLink.parse(raw)
             guard case .pair(let payload) = link else {
                 scanBanner = "Scanned a terminal link instead of a pairing QR code."
-                return
+                return false
             }
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             onScanned(payload)
             dismiss()
+            return true
         } catch {
             scanBanner = error.localizedDescription
+            return false
         }
     }
 }
 
 private struct QRCameraPreview: UIViewControllerRepresentable {
-    let onCode: @MainActor (String) -> Void
+    let onCode: @MainActor (String) -> Bool
     let onError: @MainActor (String) -> Void
 
     func makeUIViewController(context: Context) -> QRCameraViewController {
@@ -160,83 +162,111 @@ private struct QRCameraPreview: UIViewControllerRepresentable {
         return controller
     }
 
-    func updateUIViewController(_ uiViewController: QRCameraViewController, context: Context) {}
+    func updateUIViewController(_ uiViewController: QRCameraViewController, context: Context) {
+        uiViewController.onCode = onCode
+        uiViewController.onError = onError
+    }
 }
 
-private final class QRCameraViewController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
-    var onCode: (@MainActor (String) -> Void)?
-    var onError: (@MainActor (String) -> Void)?
-
-    private let session = AVCaptureSession()
+/// Queue-isolated `AVCaptureSession` controller keeping all camera configuration
+/// and start/stop calls off the main thread while stopping immediately on a valid scan.
+private final class QRCaptureSessionController: NSObject, AVCaptureMetadataOutputObjectsDelegate, @unchecked Sendable {
+    let session = AVCaptureSession()
     private let sessionQueue = DispatchQueue(label: "si.velab.Vela.qr-scanner")
-    private var previewLayer: AVCaptureVideoPreviewLayer?
-    private var lastDeliveredValue: String?
-    private var lastDeliveredAt: Date = .distantPast
 
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.backgroundColor = .black
+    private var isConfigured = false
+    private var isVisible = false
+    private var isDelivered = false
 
-        let preview = AVCaptureVideoPreviewLayer(session: session)
-        preview.videoGravity = .resizeAspectFill
-        preview.frame = view.bounds
-        view.layer.addSublayer(preview)
-        self.previewLayer = preview
+    private var onRawCode: (@MainActor (String) -> Bool)?
+    private var onError: (@MainActor (String) -> Void)?
 
-        configureSession()
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        previewLayer?.frame = view.bounds
-    }
-
-    override func viewWillDisappear(_ animated: Bool) {
-        super.viewWillDisappear(animated)
-        let captureSession = session
-        sessionQueue.async {
-            if captureSession.isRunning {
-                captureSession.stopRunning()
-            }
-        }
-    }
-
-    private func configureSession() {
-        guard let device = AVCaptureDevice.default(for: .video) else {
-            reportError("No rear camera is available on this device.")
-            return
-        }
-        do {
-            let input = try AVCaptureDeviceInput(device: device)
-            guard session.canAddInput(input) else {
-                reportError("Unable to attach camera input to QR capture session.")
+    func configure(
+        onRawCode: @escaping @MainActor (String) -> Bool,
+        onError: @escaping @MainActor (String) -> Void
+    ) {
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            self.onRawCode = onRawCode
+            self.onError = onError
+            guard !self.isConfigured else {
+                if self.isVisible && !self.isDelivered && !self.session.isRunning {
+                    self.session.startRunning()
+                }
                 return
             }
-            session.addInput(input)
 
-            let output = AVCaptureMetadataOutput()
-            guard session.canAddOutput(output) else {
-                reportError("Unable to attach QR metadata output.")
+            guard let device = AVCaptureDevice.default(for: .video) else {
+                self.deliverError("No rear camera is available on this device.")
                 return
             }
-            session.addOutput(output)
-            output.setMetadataObjectsDelegate(self, queue: .main)
-            if output.availableMetadataObjectTypes.contains(.qr) {
-                output.metadataObjectTypes = [.qr]
-            }
 
-            let captureSession = session
-            sessionQueue.async {
-                captureSession.startRunning()
+            var configuredSuccessfully = false
+            self.session.beginConfiguration()
+            do {
+                let input = try AVCaptureDeviceInput(device: device)
+                guard self.session.canAddInput(input) else {
+                    self.session.commitConfiguration()
+                    self.deliverError("Unable to attach camera input to QR capture session.")
+                    return
+                }
+                self.session.addInput(input)
+
+                let output = AVCaptureMetadataOutput()
+                guard self.session.canAddOutput(output) else {
+                    self.session.commitConfiguration()
+                    self.deliverError("Unable to attach QR metadata output.")
+                    return
+                }
+                self.session.addOutput(output)
+                output.setMetadataObjectsDelegate(self, queue: .main)
+                if output.availableMetadataObjectTypes.contains(.qr) {
+                    output.metadataObjectTypes = [.qr]
+                }
+                configuredSuccessfully = true
+            } catch {
+                self.session.commitConfiguration()
+                self.deliverError("Camera initialization failed: \(error.localizedDescription)")
+                return
             }
-        } catch {
-            reportError("Camera initialization failed: \(error.localizedDescription)")
+            self.session.commitConfiguration()
+
+            guard configuredSuccessfully else { return }
+            self.isConfigured = true
+            if self.isVisible && !self.isDelivered && !self.session.isRunning {
+                self.session.startRunning()
+            }
         }
     }
 
-    private func reportError(_ message: String) {
+    func setVisible(_ visible: Bool) {
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            self.isVisible = visible
+            if visible {
+                if self.isConfigured && !self.isDelivered && !self.session.isRunning {
+                    self.session.startRunning()
+                }
+            } else if self.session.isRunning {
+                self.session.stopRunning()
+            }
+        }
+    }
+
+    func markDeliveredAndStop() {
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            self.isDelivered = true
+            if self.session.isRunning {
+                self.session.stopRunning()
+            }
+        }
+    }
+
+    private func deliverError(_ message: String) {
+        let errorHandler = onError
         Task { @MainActor in
-            self.onError?(message)
+            errorHandler?(message)
         }
     }
 
@@ -252,15 +282,70 @@ private final class QRCameraViewController: UIViewController, AVCaptureMetadataO
             return
         }
 
-        Task { @MainActor in
-            let now = Date()
-            if self.lastDeliveredValue == value && now.timeIntervalSince(self.lastDeliveredAt) < 2.0 {
-                return
+        Task { @MainActor [weak self] in
+            guard let self, let handler = self.onRawCode else { return }
+            if handler(value) {
+                self.markDeliveredAndStop()
             }
-            self.lastDeliveredValue = value
-            self.lastDeliveredAt = now
-            self.onCode?(value)
         }
+    }
+}
+
+private final class QRCameraViewController: UIViewController {
+    var onCode: (@MainActor (String) -> Bool)?
+    var onError: (@MainActor (String) -> Void)?
+
+    private let captureController = QRCaptureSessionController()
+    private var previewLayer: AVCaptureVideoPreviewLayer?
+    private var hasAcceptedCode = false
+    private var lastRejectedValue: String?
+    private var lastRejectedAt: Date = .distantPast
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+
+        let preview = AVCaptureVideoPreviewLayer(session: captureController.session)
+        preview.videoGravity = .resizeAspectFill
+        preview.frame = view.bounds
+        view.layer.addSublayer(preview)
+        self.previewLayer = preview
+
+        captureController.configure(
+            onRawCode: { [weak self] raw in
+                guard let self, !self.hasAcceptedCode else { return true }
+                let now = Date()
+                if self.lastRejectedValue == raw && now.timeIntervalSince(self.lastRejectedAt) < 2.0 {
+                    return false
+                }
+                let accepted = self.onCode?(raw) ?? false
+                if accepted {
+                    self.hasAcceptedCode = true
+                } else {
+                    self.lastRejectedValue = raw
+                    self.lastRejectedAt = now
+                }
+                return accepted
+            },
+            onError: { [weak self] message in
+                self?.onError?(message)
+            }
+        )
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        captureController.setVisible(true)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        previewLayer?.frame = view.bounds
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        captureController.setVisible(false)
     }
 }
 #endif

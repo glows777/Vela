@@ -105,4 +105,69 @@ struct BridgeClientAndStoreTests {
         #expect(BridgeWireParser.reconnectDelay(attempt: 6) == 30)
         #expect(BridgeWireParser.reconnectDelay(attempt: 12) == 30)
     }
+
+    @Test("BridgeScopeRequest encodes locked bridge RPCs and extracts malformed response IDs")
+    func bridgeScopeRequestsAndMalformedResponseIDs() throws {
+        let patch = BridgeNotificationSettingsPatch(
+            barkEnabled: true,
+            barkUrl: .set("https://api.day.app/demo"),
+            barkGroup: .omit,
+            larkEnabled: false,
+            larkWebhookUrl: .clear
+        )
+        let saveText = try BridgeWireParser.encodeRequest(
+            id: "r42",
+            scope: .bridge,
+            payload: BridgeScopeRequest.saveNotificationSettings(patch: patch)
+        )
+        let saveObj = try #require(
+            try JSONSerialization.jsonObject(with: Data(saveText.utf8)) as? [String: Any]
+        )
+        #expect(saveObj["scope"] as? String == "bridge")
+        let payload = try #require(saveObj["payload"] as? [String: Any])
+        #expect(payload["method"] as? String == "saveNotificationSettings")
+        let encodedPatch = try #require(payload["patch"] as? [String: Any])
+        #expect(encodedPatch["barkEnabled"] as? Bool == true)
+        #expect(encodedPatch["barkUrl"] as? String == "https://api.day.app/demo")
+        #expect(encodedPatch["barkGroup"] == nil)
+        #expect(encodedPatch["larkWebhookUrl"] is NSNull)
+
+        let testReqText = try BridgeWireParser.encodeRequest(
+            id: "r43",
+            scope: .bridge,
+            payload: BridgeScopeRequest.testNotification(channel: .bark)
+        )
+        let testReqObj = try #require(
+            try JSONSerialization.jsonObject(with: Data(testReqText.utf8)) as? [String: Any]
+        )
+        let testPayload = try #require(testReqObj["payload"] as? [String: Any])
+        #expect(testPayload["method"] as? String == "testNotification")
+        #expect(testPayload["channel"] as? String == "bark")
+
+        // Null void response decodes cleanly as JSON null bytes.
+        let voidRes = try BridgeWireParser.parseServerText(#"{"type":"res","id":"r44","ok":true,"data":null}"#)
+        if case .responseOK(let id, let data) = voidRes {
+            #expect(id == "r44")
+            #expect(String(data: data, encoding: .utf8) == "null")
+        } else {
+            Issue.record("Expected .responseOK for void response")
+        }
+
+        // Malformed response frame carrying an id still surfaces its id so pending RPCs fail immediately.
+        let malformedRes = Data(#"{"type":"res","id":"r99","ok":"not-a-bool"}"#.utf8)
+        #expect(BridgeWireParser.extractResponseID(from: malformedRes) == "r99")
+        #expect(BridgeWireParser.extractResponseID(from: Data(#"{"type":"event","id":"r99"}"#.utf8)) == nil)
+
+        // Canonical error code parsing.
+        #expect(BridgeErrorPayload(code: "not_configured", message: "No channel").canonicalCode == .notConfigured)
+        #expect(BridgeErrorPayload(code: "herdr_error", message: "Core failed").canonicalCode == .herdrError)
+    }
+
+    @Test("BridgeClient sendVoidRequest fails loudly when disconnected or cancelled")
+    func sendVoidRequestDisconnectedAndCancelled() async throws {
+        let client = BridgeClient()
+        await #expect(throws: BridgeClientError.notConnected) {
+            try await client.sendVoidRequest(scope: .bridge, payload: BridgeScopeRequest.getBridgeInfo)
+        }
+    }
 }

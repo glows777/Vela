@@ -37,18 +37,19 @@ enum SVGPathBuilder {
         var lastQuadControl: CGPoint?
         var command: Character?
 
-        while true {
+        parseLoop: while true {
             scanner.skipSeparators()
-            if scanner.isAtEnd { break }
+            if scanner.isAtEnd { break parseLoop }
+            let loopStart = scanner.position
 
             if let nextCommand = scanner.readCommand() {
                 command = nextCommand
             }
-            guard let activeCommand = command else { break }
+            guard let activeCommand = command else { break parseLoop }
 
             switch activeCommand {
             case "M", "m":
-                guard let x = scanner.readNumber(), let y = scanner.readNumber() else { break }
+                guard let x = scanner.readNumber(), let y = scanner.readNumber() else { break parseLoop }
                 let point = activeCommand == "m" ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
                 path.move(to: point)
                 current = point
@@ -59,7 +60,7 @@ enum SVGPathBuilder {
                 command = activeCommand == "m" ? "l" : "L"
 
             case "L", "l":
-                guard let x = scanner.readNumber(), let y = scanner.readNumber() else { break }
+                guard let x = scanner.readNumber(), let y = scanner.readNumber() else { break parseLoop }
                 let point = activeCommand == "l" ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
                 path.addLine(to: point)
                 current = point
@@ -67,7 +68,7 @@ enum SVGPathBuilder {
                 lastQuadControl = nil
 
             case "H", "h":
-                guard let x = scanner.readNumber() else { break }
+                guard let x = scanner.readNumber() else { break parseLoop }
                 let targetX = activeCommand == "h" ? current.x + x : x
                 let point = CGPoint(x: targetX, y: current.y)
                 path.addLine(to: point)
@@ -76,7 +77,7 @@ enum SVGPathBuilder {
                 lastQuadControl = nil
 
             case "V", "v":
-                guard let y = scanner.readNumber() else { break }
+                guard let y = scanner.readNumber() else { break parseLoop }
                 let targetY = activeCommand == "v" ? current.y + y : y
                 let point = CGPoint(x: current.x, y: targetY)
                 path.addLine(to: point)
@@ -88,7 +89,7 @@ enum SVGPathBuilder {
                 guard let x1 = scanner.readNumber(), let y1 = scanner.readNumber(),
                     let x2 = scanner.readNumber(), let y2 = scanner.readNumber(),
                     let x = scanner.readNumber(), let y = scanner.readNumber()
-                else { break }
+                else { break parseLoop }
                 let isRel = activeCommand == "c"
                 let c1 = isRel ? CGPoint(x: current.x + x1, y: current.y + y1) : CGPoint(x: x1, y: y1)
                 let c2 = isRel ? CGPoint(x: current.x + x2, y: current.y + y2) : CGPoint(x: x2, y: y2)
@@ -101,7 +102,7 @@ enum SVGPathBuilder {
             case "S", "s":
                 guard let x2 = scanner.readNumber(), let y2 = scanner.readNumber(),
                     let x = scanner.readNumber(), let y = scanner.readNumber()
-                else { break }
+                else { break parseLoop }
                 let isRel = activeCommand == "s"
                 let c1: CGPoint
                 if let prev = lastCubicControl {
@@ -119,7 +120,7 @@ enum SVGPathBuilder {
             case "Q", "q":
                 guard let x1 = scanner.readNumber(), let y1 = scanner.readNumber(),
                     let x = scanner.readNumber(), let y = scanner.readNumber()
-                else { break }
+                else { break parseLoop }
                 let isRel = activeCommand == "q"
                 let c = isRel ? CGPoint(x: current.x + x1, y: current.y + y1) : CGPoint(x: x1, y: y1)
                 let end = isRel ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
@@ -129,7 +130,7 @@ enum SVGPathBuilder {
                 lastCubicControl = nil
 
             case "T", "t":
-                guard let x = scanner.readNumber(), let y = scanner.readNumber() else { break }
+                guard let x = scanner.readNumber(), let y = scanner.readNumber() else { break parseLoop }
                 let isRel = activeCommand == "t"
                 let c: CGPoint
                 if let prev = lastQuadControl {
@@ -148,7 +149,7 @@ enum SVGPathBuilder {
                     let rotation = scanner.readNumber(),
                     let largeArc = scanner.readFlag(), let sweep = scanner.readFlag(),
                     let x = scanner.readNumber(), let y = scanner.readNumber()
-                else { break }
+                else { break parseLoop }
                 let end = activeCommand == "a" ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
                 addSVGArc(
                     to: &path,
@@ -172,7 +173,11 @@ enum SVGPathBuilder {
                 command = nil
 
             default:
-                command = nil
+                break parseLoop
+            }
+
+            if scanner.position == loopStart {
+                break parseLoop
             }
         }
         return path
@@ -296,6 +301,7 @@ enum SVGPathBuilder {
         }
 
         var isAtEnd: Bool { index >= chars.count }
+        var position: Int { index }
 
         mutating func skipSeparators() {
             while index < chars.count {

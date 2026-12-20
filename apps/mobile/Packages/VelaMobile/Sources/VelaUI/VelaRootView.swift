@@ -8,10 +8,12 @@ public struct VelaRootView: View {
     private let onReplayPaperPress: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var selectedTab: RootTab = .inbox
     @State private var searchText: String = ""
     @State private var showingPairingSheet = false
     @State private var unpairError: String?
+    @State private var inboxRevealed: Bool
 
     public enum RootTab: Hashable, Sendable {
         case inbox
@@ -26,10 +28,15 @@ public struct VelaRootView: View {
     ) {
         self.session = session
         self.onReplayPaperPress = onReplayPaperPress
+        if case .pairingConfirmed = session.rootStage {
+            _inboxRevealed = State(initialValue: false)
+        } else {
+            _inboxRevealed = State(initialValue: true)
+        }
     }
 
-    private var blockedTerminals: [HerdrTerminal] {
-        (session.snapshot?.terminals ?? []).filter(\.isBlocked)
+    private var attentionTerminals: [HerdrTerminal] {
+        (session.snapshot?.terminals ?? []).filter(\.needsAttention)
     }
 
     private var liveTerminals: [HerdrTerminal] {
@@ -43,7 +50,7 @@ public struct VelaRootView: View {
             Tab("Inbox", systemImage: "tray", value: RootTab.inbox) {
                 inboxStack(colors: colors)
             }
-            .badge(blockedTerminals.count)
+            .badge(attentionTerminals.count)
 
             Tab("Agents", systemImage: "cpu", value: RootTab.agents) {
                 agentsStack(colors: colors)
@@ -59,7 +66,12 @@ public struct VelaRootView: View {
         }
         .tabBarMinimizeBehavior(.onScrollDown)
         .tint(colors.ink)
-        .sheet(isPresented: $showingPairingSheet) {
+        .sheet(
+            isPresented: $showingPairingSheet,
+            onDismiss: {
+                session.pendingPairingPayload = nil
+            }
+        ) {
             NavigationStack {
                 PairingView(session: session, mode: .sheet)
                     .navigationTitle("Re-pair Host Bridge")
@@ -84,6 +96,17 @@ public struct VelaRootView: View {
             Text(session.deepLinkError ?? "")
         }
         .alert(
+            "Keychain Error",
+            isPresented: Binding(
+                get: { session.credentialStoreError != nil },
+                set: { if !$0 { session.clearCredentialStoreError() } }
+            )
+        ) {
+            Button("OK") { session.clearCredentialStoreError() }
+        } message: {
+            Text(session.credentialStoreError ?? "")
+        }
+        .alert(
             "Unpair Error",
             isPresented: Binding(
                 get: { unpairError != nil },
@@ -97,6 +120,14 @@ public struct VelaRootView: View {
         .onChange(of: session.pendingPairingPayload) { _, payload in
             if payload != nil {
                 showingPairingSheet = true
+            }
+        }
+        .onChange(of: session.rootStage, initial: true) { _, stage in
+            switch stage {
+            case .pairingConfirmed:
+                inboxRevealed = reduced
+            case .portalReveal, .main, .replayingIntro, .welcome:
+                inboxRevealed = true
             }
         }
     }
@@ -116,42 +147,63 @@ public struct VelaRootView: View {
                     }
 
                     bridgeSummaryCard(colors: colors)
+                        .inboxSectionEntrance(revealed: inboxRevealed, index: 0, reduced: reduced)
 
-                    if !blockedTerminals.isEmpty {
-                        sectionHeader("Needs You", trailing: "\(blockedTerminals.count) urgent", trailingColor: colors.blocked, colors: colors)
-                        VStack(spacing: 10) {
-                            ForEach(blockedTerminals) { terminal in
-                                urgentTerminalCard(terminal, colors: colors)
-                            }
-                        }
-                    }
-
-                    sectionHeader(
-                        "Active & Recent",
-                        trailing: "\(liveTerminals.count) live",
-                        trailingColor: colors.inkSecondary,
-                        colors: colors
-                    )
-
-                    if liveTerminals.isEmpty {
-                        emptyInboxCard(colors: colors)
-                    } else {
-                        VStack(spacing: 0) {
-                            ForEach(Array(liveTerminals.enumerated()), id: \.element.id) { index, terminal in
-                                terminalRow(terminal, colors: colors)
-                                if index < liveTerminals.count - 1 {
-                                    Divider().padding(.leading, 46)
+                    if !attentionTerminals.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            sectionHeader(
+                                "Needs You",
+                                trailing: "\(attentionTerminals.count) urgent",
+                                trailingColor: colors.blocked,
+                                colors: colors
+                            )
+                            VStack(spacing: 10) {
+                                ForEach(attentionTerminals) { terminal in
+                                    urgentTerminalCard(terminal, colors: colors)
                                 }
                             }
                         }
-                        .background(colors.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                                .stroke(colors.hairline, lineWidth: 0.75)
-                        )
+                        .inboxSectionEntrance(revealed: inboxRevealed, index: 1, reduced: reduced)
                     }
 
+                    VStack(alignment: .leading, spacing: 12) {
+                        sectionHeader(
+                            "Active & Recent",
+                            trailing: "\(liveTerminals.count) live",
+                            trailingColor: colors.inkSecondary,
+                            colors: colors
+                        )
+
+                        if liveTerminals.isEmpty {
+                            emptyInboxCard(colors: colors)
+                        } else {
+                            VStack(spacing: 0) {
+                                ForEach(Array(liveTerminals.enumerated()), id: \.element.id) { index, terminal in
+                                    terminalRow(terminal, colors: colors)
+                                    if index < liveTerminals.count - 1 {
+                                        Divider().padding(.leading, 46)
+                                    }
+                                }
+                            }
+                            .background(colors.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                    .stroke(colors.hairline, lineWidth: 0.75)
+                            )
+                        }
+                    }
+                    .inboxSectionEntrance(
+                        revealed: inboxRevealed,
+                        index: attentionTerminals.isEmpty ? 1 : 2,
+                        reduced: reduced
+                    )
+
                     supportedEnginesStrip(colors: colors)
+                        .inboxSectionEntrance(
+                            revealed: inboxRevealed,
+                            index: attentionTerminals.isEmpty ? 2 : 3,
+                            reduced: reduced
+                        )
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
@@ -426,17 +478,16 @@ public struct VelaRootView: View {
         Button {
             showingPairingSheet = true
         } label: {
-            HStack(spacing: 7) {
+            HStack(spacing: 6) {
                 VelaStatusDot(state: signalState(for: session.connectionStatus), size: 7)
                 Text(toolbarStatusLabel)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(colors.ink)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 4)
         }
-        .buttonStyle(.plain)
-        .velaGlassCapsule()
         .accessibilityIdentifier("connectionPill")
     }
 
@@ -475,7 +526,7 @@ public struct VelaRootView: View {
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
                 Spacer()
-                Text(terminal.status?.kind?.capitalized ?? "Blocked")
+                Text(terminal.status?.kind?.capitalized ?? terminal.status?.state.capitalized ?? "Attention")
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(colors.blocked)
                     .padding(.horizontal, 8)
@@ -499,7 +550,7 @@ public struct VelaRootView: View {
 
     private func terminalRow(_ terminal: HerdrTerminal, colors: VelaMonoColors) -> some View {
         HStack(spacing: 11) {
-            VelaStatusDot(state: terminal.isBlocked ? .blocked : (terminal.isLive ? .live : .idle))
+            VelaStatusDot(state: terminal.needsAttention ? .blocked : (terminal.isLive ? .live : .idle))
             EngineIcon(engine: terminal.normalizedEngine, size: 18)
             VStack(alignment: .leading, spacing: 2) {
                 Text(terminal.title.isEmpty ? terminal.address : terminal.title)
@@ -534,10 +585,14 @@ public struct VelaRootView: View {
             .font(.subheadline)
             .foregroundStyle(colors.inkSecondary)
             if !session.connectionStatus.isConnected {
-                Button("Reconnect Now") {
+                Button {
                     session.reconnect()
+                } label: {
+                    Text("Reconnect Now")
+                        .foregroundStyle(colors.onProminent)
                 }
                 .buttonStyle(.glassProminent)
+                .tint(colors.prominentFill)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -560,9 +615,10 @@ public struct VelaRootView: View {
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(colors.inkSecondary)
                             .lineLimit(1)
-                            .minimumScaleFactor(0.75)
+                            .minimumScaleFactor(0.7)
                     }
                     .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 4)
                     .padding(.vertical, 10)
                     .background(colors.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .overlay(
@@ -650,9 +706,10 @@ public struct VelaRootView: View {
     }
 
     private var toolbarStatusLabel: String {
-        let machineCount = (session.snapshot?.machines.count ?? 0) + 1
+        let onlineHosts = (session.snapshot?.machines.filter(\.isOnline).count ?? 0) + 1
         if session.connectionStatus.isConnected {
-            return "\(machineCount) host · \(liveTerminals.count) live"
+            let hostLabel = onlineHosts == 1 ? "1 host" : "\(onlineHosts) hosts"
+            return "\(hostLabel) · \(liveTerminals.count) live"
         }
         return connectionBadgeLabel
     }
@@ -674,6 +731,20 @@ public struct VelaRootView: View {
     private func normalizedSocketDisplay(for credentials: BridgeCredentials) -> String {
         (try? credentials.normalizedEndpoint().webSocketURL.absoluteString)
             ?? credentials.baseURL.absoluteString
+    }
+}
+
+private extension View {
+    func inboxSectionEntrance(revealed: Bool, index: Int, reduced: Bool) -> some View {
+        self
+            .opacity(reduced || revealed ? 1 : 0)
+            .offset(y: (reduced || revealed) ? 0 : 14)
+            .animation(
+                reduced
+                    ? nil
+                    : .spring(duration: 0.46, bounce: 0.08).delay(Double(index) * 0.035),
+                value: revealed
+            )
     }
 }
 #endif

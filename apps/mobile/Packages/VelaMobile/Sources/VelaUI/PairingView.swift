@@ -11,16 +11,20 @@ public enum PairingPresentationMode: Sendable, Equatable {
 }
 
 /// Tailscale Host Bridge pairing screen supporting QR scan, pairing link paste,
-/// manual URL + bearer token entry, and live `/v1/health` verification before Keychain save.
+/// manual URL + bearer token entry, live `/v1/health` verification, and native
+/// iOS 26 Liquid Glass verify -> emerald checkmark morph before entering the app.
 public struct PairingView: View {
     @Bindable private var session: BridgeSessionModel
     private let mode: PairingPresentationMode
     private let buttonHeight: CGFloat
     private let onEditingChanged: ((Bool) -> Void)?
+    private let onCardFrameChanged: ((CGRect) -> Void)?
     private let onPaired: (() -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.dismiss) private var dismiss
+    @Namespace private var glassNS
 
     @State private var bridgeURL: String = ""
     @State private var token: String = ""
@@ -28,8 +32,12 @@ public struct PairingView: View {
     @State private var showToken: Bool = false
     @State private var showingScanner: Bool = false
     @State private var isVerifying: Bool = false
+    @State private var verifiedHostName: String?
     @State private var errorMessage: String?
     @State private var infoMessage: String?
+    @State private var pairedFeedbackTick: Int = 0
+    @State private var errorFeedbackTick: Int = 0
+    @State private var errorShakeTick: Int = 0
     @FocusState private var focusedField: Field?
 
     private enum Field: Hashable {
@@ -43,62 +51,92 @@ public struct PairingView: View {
         mode: PairingPresentationMode = .sheet,
         buttonHeight: CGFloat = 54,
         onEditingChanged: ((Bool) -> Void)? = nil,
+        onCardFrameChanged: ((CGRect) -> Void)? = nil,
         onPaired: (() -> Void)? = nil
     ) {
         self.session = session
         self.mode = mode
         self.buttonHeight = buttonHeight
         self.onEditingChanged = onEditingChanged
+        self.onCardFrameChanged = onCardFrameChanged
         self.onPaired = onPaired
+    }
+
+    private var isVerified: Bool {
+        verifiedHostName != nil
     }
 
     private var canSubmit: Bool {
         !isVerifying
+            && !isVerified
             && !bridgeURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     public var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
+        let cardRecessed = isVerified && !reduced
 
-        VStack(spacing: 10) {
-            ScrollViewReader { scrollProxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: mode == .onboarding ? 10 : 14) {
-                        headerCopy(colors: colors)
-                        quickActionsRow
-                        manualCredentialsCard(colors: colors)
+        GlassEffectContainer(spacing: 10) {
+            VStack(spacing: 10) {
+                ScrollViewReader { scrollProxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: mode == .onboarding ? 10 : 14) {
+                            headerCopy(colors: colors)
+                                .opacity(isVerified ? (reduced ? 0.72 : 0.56) : 1)
 
-                        if let infoMessage {
-                            statusBanner(message: infoMessage, tint: colors.live, background: colors.liveSoft)
+                            quickActionsRow(colors: colors)
+                                .opacity(isVerified ? (reduced ? 0.5 : 0.35) : 1)
+                                .allowsHitTesting(!isVerified && !isVerifying)
+
+                            manualCredentialsCard(colors: colors)
+                                .opacity(isVerified ? (reduced ? 0.78 : 0.42) : 1)
+                                .scaleEffect(cardRecessed ? 0.985 : 1)
+                                .modifier(HorizontalShakeEffect(trigger: reduced ? 0 : errorShakeTick))
+                                .allowsHitTesting(!isVerified && !isVerifying)
+                                .onGeometryChange(for: CGRect.self) { proxy in
+                                    proxy.frame(in: .named(VelaStageSpace.name))
+                                } action: { frame in
+                                    onCardFrameChanged?(frame)
+                                }
+
+                            if let infoMessage, !isVerified {
+                                statusBanner(message: infoMessage, tint: colors.live, background: colors.liveSoft)
+                            }
+                            if let activeError = displayedErrorMessage {
+                                statusBanner(message: activeError, tint: colors.blocked, background: colors.blockedSoft)
+                                    .accessibilityIdentifier("pairingError")
+                            }
                         }
-                        if let errorMessage {
-                            statusBanner(message: errorMessage, tint: colors.blocked, background: colors.blockedSoft)
-                                .accessibilityIdentifier("pairingError")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, mode == .sheet ? 16 : 1)
+                        .padding(.top, mode == .sheet ? 8 : 0)
+                        .padding(.bottom, 12)
+                    }
+                    .scrollDismissesKeyboard(.interactively)
+                    .scrollIndicators(.hidden)
+                    .scrollEdgeEffectStyle(.soft, for: .all)
+                    .onChange(of: focusedField) { _, field in
+                        onEditingChanged?(field != nil)
+                        if let field {
+                            withAnimation(reduced ? nil : .easeOut(duration: 0.2)) {
+                                scrollProxy.scrollTo(field, anchor: .center)
+                            }
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, mode == .sheet ? 16 : 1)
-                    .padding(.top, mode == .sheet ? 8 : 0)
-                    .padding(.bottom, 12)
                 }
-                .scrollDismissesKeyboard(.interactively)
-                .scrollIndicators(.hidden)
-                .scrollEdgeEffectStyle(.soft, for: .all)
-                .onChange(of: focusedField) { _, field in
-                    onEditingChanged?(field != nil)
-                    if let field {
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            scrollProxy.scrollTo(field, anchor: .center)
-                        }
-                    }
-                }
+
+                connectButton(colors: colors)
+                    .padding(.horizontal, mode == .sheet ? 16 : 0)
+                    .padding(.bottom, mode == .sheet ? 12 : 0)
             }
-
-            connectButton(colors: colors)
-                .padding(.horizontal, mode == .sheet ? 16 : 0)
-                .padding(.bottom, mode == .sheet ? 12 : 0)
         }
+        .animation(
+            reduced ? .easeInOut(duration: 0.16) : .spring(duration: 0.34, bounce: 0.08),
+            value: verifiedHostName
+        )
+        .sensoryFeedback(.success, trigger: pairedFeedbackTick)
+        .sensoryFeedback(.error, trigger: errorFeedbackTick)
         .sheet(isPresented: $showingScanner) {
             QRScannerView { payload in
                 applyPairingPayload(payload, autoVerify: true)
@@ -109,16 +147,21 @@ public struct PairingView: View {
         }
         .onChange(of: session.pendingPairingPayload) { _, payload in
             if let payload {
-                applyPairingPayload(payload, autoVerify: true)
+                // Never auto-verify untrusted external `vela://pair` deep links; let the user inspect & confirm.
+                applyPairingPayload(payload, autoVerify: false)
             }
         }
+    }
+
+    private var displayedErrorMessage: String? {
+        errorMessage ?? session.deepLinkError ?? session.credentialStoreError
     }
 
     @ViewBuilder
     private func headerCopy(colors: VelaMonoColors) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Connect to Host Bridge")
-                .font(mode == .onboarding ? .title2.bold() : .title2.bold())
+                .font(.title2.bold())
                 .tracking(-0.5)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("pairHeading")
@@ -131,36 +174,41 @@ public struct PairingView: View {
         }
     }
 
-    private var quickActionsRow: some View {
-        GlassEffectContainer(spacing: 10) {
-            HStack(spacing: 10) {
-                Button {
-                    focusedField = nil
-                    showingScanner = true
-                } label: {
-                    Label("Scan QR", systemImage: "qrcode.viewfinder")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 38)
-                }
-                .buttonStyle(.glassProminent)
-                .accessibilityIdentifier("scanQR")
-
-                Button {
-                    focusedField = nil
-                    pastePairingLink()
-                } label: {
-                    Label("Paste Link", systemImage: "doc.on.clipboard")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 38)
-                }
-                .buttonStyle(.glass)
-                .accessibilityIdentifier("pasteLink")
+    private func quickActionsRow(colors: VelaMonoColors) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                focusedField = nil
+                showingScanner = true
+            } label: {
+                Label("Scan QR", systemImage: "qrcode.viewfinder")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(colors.onProminent)
+                    .frame(maxWidth: .infinity, minHeight: 38)
             }
+            .buttonStyle(.glassProminent)
+            .tint(colors.prominentFill)
+            .glassEffectID("pairScan", in: glassNS)
+            .accessibilityIdentifier("scanQR")
+
+            Button {
+                focusedField = nil
+                pastePairingLink()
+            } label: {
+                Label("Paste Link", systemImage: "doc.on.clipboard")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(colors.ink)
+                    .frame(maxWidth: .infinity, minHeight: 38)
+            }
+            .buttonStyle(.glass)
+            .tint(colors.ink)
+            .glassEffectID("pairPaste", in: glassNS)
+            .accessibilityIdentifier("pasteLink")
         }
     }
 
+    @ViewBuilder
     private func manualCredentialsCard(colors: VelaMonoColors) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let content = VStack(alignment: .leading, spacing: 10) {
             Text("MANUAL BRIDGE SETUP")
                 .font(.caption2.weight(.bold))
                 .tracking(0.8)
@@ -171,9 +219,12 @@ public struct PairingView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(colors.inkSecondary)
                 TextField(
-                    "https://host.tailnet.ts.net:8443",
-                    text: $bridgeURL
-                )
+                    text: $bridgeURL,
+                    prompt: Text(verbatim: "https://host.tailnet.ts.net:8443")
+                        .foregroundStyle(colors.inkTertiary)
+                ) {
+                    Text("Bridge URL")
+                }
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .keyboardType(.URL)
@@ -181,10 +232,15 @@ public struct PairingView: View {
                 .submitLabel(.next)
                 .onSubmit { focusedField = .token }
                 .font(.system(.callout, design: .monospaced))
+                .foregroundStyle(colors.ink)
+                .tint(colors.ink)
                 .focused($focusedField, equals: .url)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(colors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(
+                    mode == .onboarding ? Color.black.opacity(0.045) : colors.surfaceSubtle,
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                )
                 .accessibilityIdentifier("bridgeURL")
             }
             .id(Field.url)
@@ -222,7 +278,10 @@ public struct PairingView: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .background(colors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(
+                        mode == .onboarding ? Color.black.opacity(0.045) : colors.surfaceSubtle,
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
                     .accessibilityIdentifier("bridgeToken")
             }
             .id(Field.token)
@@ -239,43 +298,83 @@ public struct PairingView: View {
                     .focused($focusedField, equals: .name)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .background(colors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(
+                        mode == .onboarding ? Color.black.opacity(0.045) : colors.surfaceSubtle,
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
                     .accessibilityIdentifier("bridgeName")
             }
             .id(Field.name)
         }
-        .padding(12)
-        .background(
-            mode == .onboarding ? Color.white.opacity(0.84) : colors.surface,
-            in: RoundedRectangle(cornerRadius: 20, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(colors.hairlineStrong, lineWidth: 0.75)
-        )
+        .padding(14)
+
+        if mode == .onboarding {
+            content
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .stroke(colors.hairline, lineWidth: 0.75)
+                )
+        } else {
+            content
+                .background(
+                    colors.surface,
+                    in: RoundedRectangle(cornerRadius: 24, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .stroke(colors.hairlineStrong, lineWidth: 0.75)
+                )
+        }
     }
 
+    @ViewBuilder
     private func connectButton(colors: VelaMonoColors) -> some View {
-        Button {
-            focusedField = nil
-            Task { await verifyAndSave() }
-        } label: {
+        let minHeight = max(46, buttonHeight - 4)
+        if let host = verifiedHostName {
             HStack(spacing: 10) {
-                if isVerifying {
-                    ProgressView()
-                        .tint(colors.onProminent)
-                } else {
-                    Image(systemName: "link.badge.plus")
-                        .fontWeight(.semibold)
-                }
-                Text(isVerifying ? "Verifying /v1/health…" : "Verify & Connect")
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .contentTransition(.symbolEffect(.replace.downUp))
+                Text("\(host) · Live")
                     .font(.headline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
             }
-            .frame(maxWidth: .infinity, minHeight: max(46, buttonHeight - 4))
+            .frame(maxWidth: .infinity, minHeight: minHeight)
+            .padding(.horizontal, 18)
+            .glassEffect(.regular.tint(colors.live), in: .capsule)
+            .glassEffectID("pairPrimary", in: glassNS)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Connected to \(host)")
+            .accessibilityIdentifier("pairVerified")
+        } else {
+            Button {
+                focusedField = nil
+                Task { await verifyAndSave() }
+            } label: {
+                HStack(spacing: 10) {
+                    if isVerifying {
+                        ProgressView()
+                            .tint(colors.onProminent)
+                    } else {
+                        Image(systemName: "link.badge.plus")
+                            .fontWeight(.semibold)
+                            .contentTransition(.symbolEffect(.replace.downUp))
+                    }
+                    Text(isVerifying ? "Verifying /v1/health…" : "Verify & Connect")
+                        .font(.headline.weight(.semibold))
+                }
+                .foregroundStyle(canSubmit || isVerifying ? colors.onProminent : colors.inkSecondary)
+                .frame(maxWidth: .infinity, minHeight: minHeight)
+            }
+            .buttonStyle(.glassProminent)
+            .tint(colors.prominentFill)
+            .glassEffectID("pairPrimary", in: glassNS)
+            .disabled(!canSubmit)
+            .accessibilityIdentifier("connectBridge")
         }
-        .buttonStyle(.glassProminent)
-        .disabled(!canSubmit)
-        .accessibilityIdentifier("connectBridge")
     }
 
     private func statusBanner(message: String, tint: Color, background: Color) -> some View {
@@ -292,6 +391,7 @@ public struct PairingView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
         .background(background, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityElement(children: .combine)
     }
 
     private func seedInitialFields() {
@@ -333,31 +433,52 @@ public struct PairingView: View {
         token = payload.token
         hostName = payload.name
         errorMessage = nil
-        infoMessage = "Loaded pairing link for \(payload.name). Verifying connection…"
+        session.deepLinkError = nil
 
         if autoVerify {
+            infoMessage = "Loaded QR code for \(payload.name). Verifying connection…"
             Task { await verifyAndSave() }
         } else {
-            infoMessage = "Loaded pairing link for \(payload.name). Tap Verify & Connect."
+            infoMessage = "Loaded pairing link for \(payload.name). Review the URL and tap Verify & Connect."
         }
     }
 
     private func verifyAndSave() async {
+        guard !isVerifying, !isVerified else { return }
         isVerifying = true
         errorMessage = nil
         infoMessage = nil
-        defer { isVerifying = false }
+        session.deepLinkError = nil
+        session.clearCredentialStoreError()
 
         do {
-            try await session.verifyAndPair(urlString: bridgeURL, token: token, name: hostName)
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            let resolvedName = try await session.verifyAndPair(
+                urlString: bridgeURL,
+                token: token,
+                name: hostName,
+                reduceMotion: reduced
+            )
+            isVerifying = false
+            withAnimation(reduced ? .easeInOut(duration: 0.16) : .spring(duration: 0.34, bounce: 0.08)) {
+                verifiedHostName = resolvedName
+            }
+            pairedFeedbackTick += 1
             onPaired?()
+
             if mode == .sheet {
+                let holdDuration: Duration = reduced ? .milliseconds(260) : .milliseconds(360)
+                try? await Task.sleep(for: holdDuration)
                 dismiss()
             }
         } catch {
+            isVerifying = false
             errorMessage = error.localizedDescription
-            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            errorFeedbackTick += 1
+            if !reduced {
+                withAnimation(.easeInOut(duration: 0.34)) {
+                    errorShakeTick += 1
+                }
+            }
         }
     }
 }

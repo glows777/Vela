@@ -151,7 +151,7 @@ public struct HerdrTerminal: Codable, Sendable, Equatable, Identifiable {
         labels: [String: String] = [:],
         argv: [String] = [],
         cwd: String = "",
-        state: String = "running",
+        state: String = "live",
         createdMs: Int64 = 0,
         finishedMs: Int64? = nil,
         pid: Int? = nil,
@@ -202,14 +202,20 @@ public struct HerdrTerminal: Codable, Sendable, Equatable, Identifiable {
         self.identity = identity
     }
 
-    /// Returns whether this terminal is currently running (not finished).
+    /// Returns whether this terminal is currently live (matching Desktop `terminal.state === 'live'`).
     public var isLive: Bool {
-        finishedMs == nil && state != "finished" && state != "exited"
+        state == "live" && finishedMs == nil
     }
 
     /// Returns whether the terminal is actively waiting for user approval or input.
     public var isBlocked: Bool {
         isLive && status?.state == "blocked"
+    }
+
+    /// Returns whether the terminal requires urgent user attention (`blocked` or `error`).
+    public var needsAttention: Bool {
+        guard isLive, let statusState = status?.state else { return false }
+        return statusState == "blocked" || statusState == "error"
     }
 
     /// Returns the normalized canonical engine identifier (`claude`, `codex`, `pi`, `agy`, `vela`, etc.).

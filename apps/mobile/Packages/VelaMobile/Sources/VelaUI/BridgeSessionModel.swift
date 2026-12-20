@@ -1,6 +1,33 @@
 #if os(iOS)
+import Foundation
+import os
 import SwiftUI
 import VelaProtocol
+
+/// Root visual presentation stage coordinating Paper Press -> Pairing -> Main App transitions
+/// without clipping `VelaRootView`'s native iOS 26 `TabView` Liquid Glass.
+public enum RootPresentationStage: Sendable, Equatable {
+    /// Unpaired onboarding (`Welcome` + `PairingView` only).
+    case welcome
+    /// Pairing verified; `VelaRootView` pre-mounts underneath while `Welcome` holds the emerald checkmark beat.
+    case pairingConfirmed(hostName: String)
+    /// Inverse concentric portal cuts open `Welcome` over unclipped `VelaRootView` (or opacity crossfade under Reduce Motion).
+    case portalReveal
+    /// Live Mono Liquid Glass root (`VelaRootView` only; `Welcome` unmounted and `MTKView` detached).
+    case main
+    /// User replaying Paper Press from Settings (`Welcome(isReplayOverlay: true)` above `VelaRootView`).
+    case replayingIntro
+}
+
+private struct SessionLifecycleTasks {
+    var eventTask: Task<Void, Never>?
+    var transitionTask: Task<Void, Never>?
+    var foregroundTask: Task<Void, Never>?
+}
+
+private struct HerdrGetSnapshotRequest: Encodable, Sendable {
+    let method = "getSnapshot"
+}
 
 @MainActor
 @Observable
@@ -11,20 +38,21 @@ public final class BridgeSessionModel {
     private let credentialStore: any BridgeCredentialStore
     private let client: BridgeClient
     private let defaults: UserDefaults
-    private var eventTask: Task<Void, Never>?
+    private let lifecycleTasks = OSAllocatedUnfairLock(initialState: SessionLifecycleTasks())
 
     public private(set) var credentials: BridgeCredentials?
     public private(set) var connectionStatus: BridgeConnectionStatus = .disconnected
     public private(set) var snapshot: HerdrSnapshot?
     public private(set) var lastHealth: BridgeHealthResponse?
+    public private(set) var lastWireError: String?
     public private(set) var signingExpiry: ProvisioningExpiryInfo?
     public private(set) var signingExpiryError: String?
     public private(set) var credentialStoreError: String?
+    public private(set) var rootStage: RootPresentationStage = .welcome
 
     public var pendingTerminalAddress: String?
     public var pendingPairingPayload: VelaPairingPayload?
     public var deepLinkError: String?
-    public var isReplayingIntro: Bool = false
 
     public var appearance: MonoAppearance {
         didSet {
@@ -40,6 +68,18 @@ public final class BridgeSessionModel {
 
     public var isPaired: Bool {
         credentials != nil
+    }
+
+    public var isReplayingIntro: Bool {
+        rootStage == .replayingIntro
+    }
+
+    public var shouldMountMainView: Bool {
+        rootStage != .welcome
+    }
+
+    public var shouldMountWelcomeOverlay: Bool {
+        rootStage != .main
     }
 
     public init(
@@ -70,13 +110,31 @@ public final class BridgeSessionModel {
             self.credentialStoreError = error.localizedDescription
         }
 
+        self.rootStage = self.credentials != nil ? .main : .welcome
+
         startEventStream()
         if let credentials {
             connectClient(with: credentials)
         }
     }
 
-    public func verifyAndPair(urlString: String, token: String, name: String) async throws {
+    deinit {
+        lifecycleTasks.withLock { tasks in
+            tasks.eventTask?.cancel()
+            tasks.transitionTask?.cancel()
+            tasks.foregroundTask?.cancel()
+        }
+    }
+
+    /// Verifies `/v1/health`, persists credentials to Keychain, opens the WebSocket immediately
+    /// so the initial snapshot arrives offscreen, and coordinates the onboarding-to-main choreography.
+    @discardableResult
+    public func verifyAndPair(
+        urlString: String,
+        token: String,
+        name: String,
+        reduceMotion: Bool = false
+    ) async throws -> String {
         let endpoint = try BridgeEndpoint.normalize(urlString: urlString)
         let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedToken.isEmpty else {
@@ -103,10 +161,18 @@ public final class BridgeSessionModel {
         try credentialStore.save(newCredentials)
         self.credentials = newCredentials
         self.lastHealth = health
+        self.lastWireError = nil
         self.credentialStoreError = nil
         self.pendingPairingPayload = nil
-        self.isReplayingIntro = false
         connectClient(with: newCredentials)
+
+        if rootStage == .welcome {
+            beginOnboardingToMainTransition(hostName: resolvedName, reduceMotion: reduceMotion)
+        } else {
+            cancelTransitionTask()
+            rootStage = .main
+        }
+        return resolvedName
     }
 
     public func handleIncomingURL(_ url: URL) {
@@ -126,9 +192,28 @@ public final class BridgeSessionModel {
     }
 
     public func handleScenePhase(_ phase: ScenePhase) {
-        guard phase == .active else { return }
-        Task {
+        guard phase == .active, credentials != nil else { return }
+        let client = self.client
+        let task = Task { [weak self] in
             await client.handleForegroundResume()
+            guard !Task.isCancelled else { return }
+            if await client.currentStatus().isConnected {
+                if let refreshed = try? await client.sendRequest(
+                    scope: .herdr,
+                    payload: HerdrGetSnapshotRequest(),
+                    as: HerdrSnapshot.self
+                ) {
+                    await MainActor.run {
+                        guard let self, self.credentials != nil else { return }
+                        self.snapshot = refreshed
+                        self.lastWireError = nil
+                    }
+                }
+            }
+        }
+        lifecycleTasks.withLock { tasks in
+            tasks.foregroundTask?.cancel()
+            tasks.foregroundTask = task
         }
     }
 
@@ -138,23 +223,80 @@ public final class BridgeSessionModel {
     }
 
     public func unpair() throws {
+        cancelTransitionTask()
+        lifecycleTasks.withLock { tasks in
+            tasks.foregroundTask?.cancel()
+            tasks.foregroundTask = nil
+        }
         try credentialStore.clear()
         credentials = nil
+        connectionStatus = .disconnected
         snapshot = nil
         lastHealth = nil
+        lastWireError = nil
         pendingTerminalAddress = nil
-        isReplayingIntro = false
+        pendingPairingPayload = nil
+        rootStage = .welcome
         Task {
             await client.disconnect()
         }
     }
 
     public func beginIntroReplay() {
-        isReplayingIntro = true
+        guard credentials != nil else { return }
+        cancelTransitionTask()
+        rootStage = .replayingIntro
     }
 
     public func finishIntroReplay() {
-        isReplayingIntro = false
+        cancelTransitionTask()
+        rootStage = credentials != nil ? .main : .welcome
+    }
+
+    public func clearCredentialStoreError() {
+        credentialStoreError = nil
+    }
+
+    private func beginOnboardingToMainTransition(hostName: String, reduceMotion: Bool) {
+        cancelTransitionTask()
+        rootStage = .pairingConfirmed(hostName: hostName)
+
+        let holdDuration: Duration = reduceMotion ? .milliseconds(260) : .milliseconds(360)
+        let revealDuration: Duration = reduceMotion ? .milliseconds(260) : .milliseconds(560)
+
+        let task = Task { [weak self] in
+            do {
+                try await Task.sleep(for: holdDuration)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self, case .pairingConfirmed = self.rootStage else { return }
+                self.rootStage = .portalReveal
+            }
+
+            do {
+                try await Task.sleep(for: revealDuration)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self, self.rootStage == .portalReveal else { return }
+                self.rootStage = .main
+            }
+        }
+        lifecycleTasks.withLock { tasks in
+            tasks.transitionTask = task
+        }
+    }
+
+    private func cancelTransitionTask() {
+        lifecycleTasks.withLock { tasks in
+            tasks.transitionTask?.cancel()
+            tasks.transitionTask = nil
+        }
     }
 
     private func connectClient(with credentials: BridgeCredentials) {
@@ -164,8 +306,8 @@ public final class BridgeSessionModel {
     }
 
     private func startEventStream() {
-        eventTask?.cancel()
-        eventTask = Task { [weak self, client] in
+        let client = self.client
+        let task = Task { [weak self] in
             let stream = await client.events()
             for await event in stream {
                 guard !Task.isCancelled else { return }
@@ -174,14 +316,23 @@ public final class BridgeSessionModel {
                 }
             }
         }
+        lifecycleTasks.withLock { tasks in
+            tasks.eventTask?.cancel()
+            tasks.eventTask = task
+        }
     }
 
-    private func apply(_ event: BridgePushEvent) {
+    internal func apply(_ event: BridgePushEvent) {
         switch event {
         case .connectionChanged(let status):
-            connectionStatus = status
+            connectionStatus = credentials == nil ? .disconnected : status
         case .snapshot(let incoming):
+            guard credentials != nil else { return }
             snapshot = incoming
+            lastWireError = nil
+        case .wireError(let detail):
+            guard credentials != nil else { return }
+            lastWireError = detail
         case .transcript, .livePreview, .attachEvent, .ptyFrame:
             break
         }

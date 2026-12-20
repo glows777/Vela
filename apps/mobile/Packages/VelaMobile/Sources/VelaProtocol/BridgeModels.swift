@@ -108,13 +108,155 @@ public enum BridgeRequestScope: String, Codable, Sendable, Equatable {
     case bridge
 }
 
+/// Canonical error codes returned in `BridgeErrorPayload.code` by the Host Bridge.
+public enum BridgeErrorCode: String, Codable, Sendable, Equatable {
+    case unauthorized
+    case invalidRequest = "invalid_request"
+    case notConfigured = "not_configured"
+    case herdrError = "herdr_error"
+    case internalError = "internal_error"
+}
+
 public struct BridgeErrorPayload: Codable, Sendable, Equatable {
     public var code: String
     public var message: String
 
+    public var canonicalCode: BridgeErrorCode? {
+        BridgeErrorCode(rawValue: code)
+    }
+
     public init(code: String, message: String) {
         self.code = code
         self.message = message
+    }
+}
+
+public enum BridgeNotificationChannel: String, Codable, Sendable, Equatable {
+    case bark
+    case lark
+    case all
+}
+
+/// Patch value for nullable string settings (`omit` leaves unchanged, `clear` sends `null`, `set` sends value).
+public enum BridgeNullablePatch<Value: Codable & Sendable & Equatable>: Sendable, Equatable {
+    case omit
+    case set(Value)
+    case clear
+}
+
+public struct BridgeNotificationSettingsPatch: Encodable, Sendable, Equatable {
+    public var barkEnabled: Bool?
+    public var barkUrl: BridgeNullablePatch<String>
+    public var barkGroup: BridgeNullablePatch<String>
+    public var larkEnabled: Bool?
+    public var larkWebhookUrl: BridgeNullablePatch<String>
+    public var notifyOnBlocked: Bool?
+    public var notifyOnTurnComplete: Bool?
+
+    public init(
+        barkEnabled: Bool? = nil,
+        barkUrl: BridgeNullablePatch<String> = .omit,
+        barkGroup: BridgeNullablePatch<String> = .omit,
+        larkEnabled: Bool? = nil,
+        larkWebhookUrl: BridgeNullablePatch<String> = .omit,
+        notifyOnBlocked: Bool? = nil,
+        notifyOnTurnComplete: Bool? = nil
+    ) {
+        self.barkEnabled = barkEnabled
+        self.barkUrl = barkUrl
+        self.barkGroup = barkGroup
+        self.larkEnabled = larkEnabled
+        self.larkWebhookUrl = larkWebhookUrl
+        self.notifyOnBlocked = notifyOnBlocked
+        self.notifyOnTurnComplete = notifyOnTurnComplete
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case barkEnabled
+        case barkUrl
+        case barkGroup
+        case larkEnabled
+        case larkWebhookUrl
+        case notifyOnBlocked
+        case notifyOnTurnComplete
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(barkEnabled, forKey: .barkEnabled)
+        try encodeNullable(barkUrl, forKey: .barkUrl, in: &container)
+        try encodeNullable(barkGroup, forKey: .barkGroup, in: &container)
+        try container.encodeIfPresent(larkEnabled, forKey: .larkEnabled)
+        try encodeNullable(larkWebhookUrl, forKey: .larkWebhookUrl, in: &container)
+        try container.encodeIfPresent(notifyOnBlocked, forKey: .notifyOnBlocked)
+        try container.encodeIfPresent(notifyOnTurnComplete, forKey: .notifyOnTurnComplete)
+    }
+
+    private func encodeNullable(
+        _ field: BridgeNullablePatch<String>,
+        forKey key: CodingKeys,
+        in container: inout KeyedEncodingContainer<CodingKeys>
+    ) throws {
+        switch field {
+        case .omit:
+            break
+        case .set(let value):
+            try container.encode(value, forKey: key)
+        case .clear:
+            try container.encodeNil(forKey: key)
+        }
+    }
+}
+
+public struct BridgeTestNotificationError: Codable, Sendable, Equatable {
+    public var channel: String
+    public var message: String
+
+    public init(channel: String, message: String) {
+        self.channel = channel
+        self.message = message
+    }
+}
+
+public struct BridgeTestNotificationResult: Codable, Sendable, Equatable {
+    public var ok: Bool
+    public var delivered: [String]
+    public var errors: [BridgeTestNotificationError]
+
+    public init(ok: Bool, delivered: [String], errors: [BridgeTestNotificationError]) {
+        self.ok = ok
+        self.delivered = delivered
+        self.errors = errors
+    }
+}
+
+/// Locked `scope: "bridge"` RPC requests.
+public enum BridgeScopeRequest: Encodable, Sendable, Equatable {
+    case getBridgeInfo
+    case getNotificationSettings
+    case saveNotificationSettings(patch: BridgeNotificationSettingsPatch)
+    case testNotification(channel: BridgeNotificationChannel? = nil)
+
+    enum CodingKeys: String, CodingKey {
+        case method
+        case patch
+        case channel
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .getBridgeInfo:
+            try container.encode("getBridgeInfo", forKey: .method)
+        case .getNotificationSettings:
+            try container.encode("getNotificationSettings", forKey: .method)
+        case .saveNotificationSettings(let patch):
+            try container.encode("saveNotificationSettings", forKey: .method)
+            try container.encode(patch, forKey: .patch)
+        case .testNotification(let channel):
+            try container.encode("testNotification", forKey: .method)
+            try container.encodeIfPresent(channel, forKey: .channel)
+        }
     }
 }
 
