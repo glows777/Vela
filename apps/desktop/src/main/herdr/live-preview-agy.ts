@@ -310,6 +310,13 @@ function consumeUserPromptAt(
   const trimmedExpected = expectedPrompt.trim()
   if (!trimmedExpected) return null
 
+  const isPromptEndBoundary = (i: number): boolean => {
+    if (i < minEndIdx) return false
+    if (i === maxIdx) return true
+    const next = cleanLines[i + 1]!
+    return !next.trim() || (!next.startsWith('  ') && isPromptBarrier(next))
+  }
+
   const targets = buildAlnumTargets(trimmedExpected)
   if (targets.length === 0) {
     const expectedWs = collapseWs(trimmedExpected.normalize('NFKC'))
@@ -322,7 +329,9 @@ function consumeUserPromptAt(
       if (rowText === null) break
       offsets = advanceCollapsedOffsets(expectedWs, offsets, rowText)
       if (offsets.size === 0) break
-      if (i >= minEndIdx && offsets.has(expectedWs.length)) return i
+      if (offsets.has(expectedWs.length)) {
+        return isPromptEndBoundary(i) ? i : null
+      }
     }
     return null
   }
@@ -359,7 +368,7 @@ function consumeUserPromptAt(
           target.tailOffsets = offsets
           target.sawBlankAfterAlnum = false
           if (
-            i >= minEndIdx &&
+            isPromptEndBoundary(i) &&
             (offsets.has(target.tailFull.length) ||
               !target.hasTrailingSymbolLine)
           ) {
@@ -391,7 +400,7 @@ function consumeUserPromptAt(
         )
         if (offsets.size === 0) continue
         target.tailOffsets = offsets
-        if (i >= minEndIdx && offsets.has(target.tailFull.length)) {
+        if (isPromptEndBoundary(i) && offsets.has(target.tailFull.length)) {
           matchedEnd = i
         }
         if (!offsets.has(target.tailFull.length)) {
@@ -410,6 +419,7 @@ function hasLatestVisiblePromptMatching(
   cleanLines: readonly string[],
   maxIdx: number,
   expectedPrompt: string,
+  allowProseBeforeAnchor: boolean,
 ): boolean {
   for (let i = maxIdx; i >= 0; i--) {
     const line = cleanLines[i]!
@@ -424,10 +434,33 @@ function hasLatestVisiblePromptMatching(
       }
       minEndIdx++
     }
-    return (
-      consumeUserPromptAt(cleanLines, i, maxIdx, expectedPrompt, minEndIdx) !==
-      null
+    const promptEndIdx = consumeUserPromptAt(
+      cleanLines,
+      i,
+      maxIdx,
+      expectedPrompt,
+      minEndIdx,
     )
+    if (promptEndIdx === null) return false
+    if (!allowProseBeforeAnchor) {
+      let hasNonBlank = false
+      let hasStepRow = false
+      for (let k = promptEndIdx + 1; k <= maxIdx; k++) {
+        const between = cleanLines[k]!
+        if (!between.trim()) continue
+        hasNonBlank = true
+        if (
+          AGY_TOOL_ROW_RE.test(between) ||
+          AGY_THOUGHT_COLLAPSED_RE.test(between) ||
+          AGY_THOUGHT_EXPANDED_RE.test(between)
+        ) {
+          hasStepRow = true
+          break
+        }
+      }
+      if (hasNonBlank && !hasStepRow) return false
+    }
+    return true
   }
   return false
 }
@@ -616,6 +649,7 @@ export function extractAgySnapshot(
           cleanLines,
           anchorIdx - 1,
           options.lastUserPrompt,
+          anchoredToTool,
         )
       ) {
         return null

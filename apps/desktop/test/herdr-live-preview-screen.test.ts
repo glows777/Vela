@@ -1365,6 +1365,171 @@ describe('Agy live PTY screen preview (real Antigravity CLI 1.6.0 fixtures)', ()
       text: 'Direct reply text.',
     })
   })
+
+  test('blocks prefix-prompt leaks on contiguous 2-space continuations and multi-paragraph Thought anchors while preserving pre-tool commentary', () => {
+    // (a) Contiguous 2-space continuation before reply (Esc-cancel / pre-JSONL-sync Turn-2 race).
+    const escRaceAlnum = agyScreen([
+      AGY_USER_RULE,
+      '> Continue',
+      '  1. step one',
+      '  2. step two',
+      '⣷  Thinking...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', escRaceAlnum, null, {
+        lastUserPrompt: 'Continue',
+      }),
+    ).toBeNull()
+
+    // Pure-symbol contiguous 2-space continuation with shorter prefix prompt.
+    const escRaceSymbol = agyScreen([
+      AGY_USER_RULE,
+      '> ???',
+      '  ---',
+      '⣷  Thinking...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', escRaceSymbol, null, {
+        lastUserPrompt: '???',
+      }),
+    ).toBeNull()
+
+    // Stale Turn-1 2-space wrapped prompt (direct AND Thought) with shorter Turn-2 prefix.
+    const staleWrappedDirect = agyScreen([
+      AGY_USER_RULE,
+      '> First prompt line',
+      '  second 2-space wrapped line',
+      '',
+      '  Old Turn 1 answer.',
+      '⡿  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', staleWrappedDirect, null, {
+        lastUserPrompt: 'First prompt line',
+      }),
+    ).toBeNull()
+
+    const staleWrappedThought = agyScreen([
+      AGY_USER_RULE,
+      '> First prompt line',
+      '  second 2-space wrapped line',
+      '',
+      '▸ Thought for 4s',
+      '',
+      '  Old Turn 1 answer.',
+      '⡿  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', staleWrappedThought, null, {
+        lastUserPrompt: 'First prompt line',
+      }),
+    ).toBeNull()
+
+    // Wrapped Markdown link with truncated/mismatched URL must not split at stripped label row.
+    const wrappedTruncatedLink = agyScreen([
+      AGY_USER_RULE,
+      '> See [guide](',
+      '  https://example.com/very-long...',
+      '⡿  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', wrappedTruncatedLink, null, {
+        lastUserPrompt: 'See [guide](https://example.com/very-long-url)',
+      }),
+    ).toBeNull()
+
+    // 2-space indented banner-like text must NOT act as a col-0 prompt-end barrier.
+    const indentedBannerCont = agyScreen([
+      AGY_USER_RULE,
+      '> Inspect',
+      '  Antigravity CLI preview',
+      '⡿  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', indentedBannerCont, null, {
+        lastUserPrompt: 'Inspect',
+      }),
+    ).toBeNull()
+
+    // (b) Multi-paragraph Turn-1 above collapsed/expanded Thought with shorter Turn-2 prefix fails closed.
+    const staleMultiParagraphCollapsed = agyScreen([
+      AGY_USER_RULE,
+      '> Check:',
+      '',
+      '  1. old item one',
+      '  2. old item two',
+      '',
+      '▸ Thought for 4s',
+      '',
+      '  Old Turn 1 answer.',
+      '⡿  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', staleMultiParagraphCollapsed, null, {
+        lastUserPrompt: 'Check:',
+      }),
+    ).toBeNull()
+
+    const staleMultiParagraphExpanded = agyScreen([
+      AGY_USER_RULE,
+      '> Check:',
+      '',
+      '  1. old item one',
+      '  2. old item two',
+      '',
+      '▾ Thought for 4s',
+      '  \x1b[2mOld Turn 1 thinking.\x1b[0m',
+      '',
+      '  Old Turn 1 answer.',
+      '⡿  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', staleMultiParagraphExpanded, null, {
+        lastUserPrompt: 'Check:',
+      }),
+    ).toBeNull()
+
+    // (c) Legitimate commentary prose before ● Tool (and before ● Tool -> ▸ Thought) still succeeds.
+    const commentaryBeforeTool = agyScreen([
+      AGY_USER_RULE,
+      '> Read hello.txt',
+      '',
+      '  Let me check hello.txt first.',
+      '',
+      '● Explored 1 file (hello.txt) (ctrl+o to expand)',
+      '',
+      '  hello.txt says welcome.',
+      '⡿  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', commentaryBeforeTool, null, {
+        lastUserPrompt: 'Read hello.txt',
+      }),
+    ).toEqual({
+      text: 'hello.txt says welcome.',
+    })
+
+    const commentaryBeforeToolAndThought = agyScreen([
+      AGY_USER_RULE,
+      '> Read hello.txt',
+      '',
+      '  Let me check hello.txt first.',
+      '',
+      '● Explored 1 file (hello.txt) (ctrl+o to expand)',
+      '',
+      '▸ Thought for 3s',
+      '',
+      '  hello.txt says welcome.',
+      '⡿  Generating...',
+    ])
+    expect(
+      extractHerdrLivePreview('agy', commentaryBeforeToolAndThought, null, {
+        lastUserPrompt: 'Read hello.txt',
+      }),
+    ).toEqual({
+      text: 'hello.txt says welcome.',
+    })
+  })
 })
 
 describe('Pi live PTY screen preview (ANSI-styled attach)', () => {
