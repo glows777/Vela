@@ -22,6 +22,10 @@ import {
   setupArtifactsIpc,
 } from './artifacts/ipc.ts'
 import {
+  type OpenArtifactsIpcController,
+  setupOpenArtifactsIpc,
+} from './artifacts/open-artifacts-ipc.ts'
+import {
   type ArtifactPopoutController,
   createArtifactPopoutController,
 } from './artifacts/popout.ts'
@@ -100,6 +104,7 @@ let artifactRegistry: ArtifactRegistry | undefined
 let artifactPopoutController: ArtifactPopoutController | undefined
 let artifactProtocolController: ArtifactProtocolController | undefined
 let artifactsIpcController: ArtifactsIpcController | undefined
+let openArtifactsController: OpenArtifactsIpcController | undefined
 let notificationHud: NotificationHudController | undefined
 let activeZoomLevel = 0
 
@@ -131,6 +136,7 @@ const shutdown = createShutdownController({
     const ok = hostController ? await hostController.beforeQuit() : true
     if (ok) {
       notificationHud?.dispose()
+      await openArtifactsController?.dispose()
       artifactsIpcController?.dispose()
       artifactPopoutController?.dispose()
       artifactProtocolController?.dispose()
@@ -392,6 +398,7 @@ async function startDesktop() {
       presentAlert: notificationHud.presentAlert,
       onPreferencesChanged: (saved) => {
         notificationHud?.updateTheme(saved)
+        openArtifactsController?.updateTheme(saved)
         if ((saved.notificationStyle ?? 'hud') !== 'hud') {
           notificationHud?.dismissAll()
         }
@@ -426,6 +433,7 @@ async function startDesktop() {
       window.webContents.send(EVENT, { type: 'system_theme_changed' })
     }
     notificationHud?.updateTheme(prefs)
+    openArtifactsController?.updateTheme(prefs)
   })
   updates = setupUpdates({
     show: () => showOrCreateMainWindow(hostError),
@@ -433,6 +441,7 @@ async function startDesktop() {
     agentDir: hostController?.agentDir,
     async quit() {
       notificationHud?.dispose()
+      await openArtifactsController?.dispose()
       artifactsIpcController?.dispose()
       artifactPopoutController?.dispose()
       artifactProtocolController?.dispose()
@@ -517,6 +526,13 @@ async function startDesktop() {
       artifactPopoutController
         ? artifactPopoutController.openInBrowser(token)
         : Promise.resolve(false),
+  })
+  openArtifactsController = setupOpenArtifactsIpc({
+    initialAppearance: hostController?.initialTheme(),
+    submitVelaSession: hostController
+      ? (sessionId, text) => hostController!.submitSessionWake(sessionId, text)
+      : undefined,
+    getHerdrClient: () => herdrController?.client,
   })
   createWindow(hostError, hostController?.initialTheme())
   configureAppIdentity({

@@ -420,6 +420,7 @@ export interface DesktopBridge
   herdr: import('./herdr.ts').HerdrBridge<Message>
   workspaceInspector: import('./workspace-inspector.ts').WorkspaceInspectorBridge
   artifacts: import('./artifacts.ts').ArtifactBridge
+  openArtifacts: import('./open-artifacts.ts').OpenArtifactsBridge
   onEvent(listener: (event: Event) => void): () => void
 }
 

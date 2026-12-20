@@ -65,6 +65,7 @@ export interface DesktopHostController {
     cwd: string,
     limit: number,
   ): ReturnType<typeof listing.listLocalVelaCandidates>
+  submitSessionWake: listing.SubmitSessionWakeFn
   readonly herdrVela: ReturnType<typeof listing.createDesktopHerdrVelaHelpers>
   dispose(): Promise<void>
   beforeQuit(): Promise<boolean>
@@ -774,6 +775,10 @@ export async function startHost(options?: {
         listing.resolveLocalSessionWorkspaceCwd(conn.runtime(), sessionId),
       listVelaCandidates: (cwd, limit) =>
         listing.listLocalVelaCandidates(conn.runtime(), cwd, limit),
+      submitSessionWake: listing.createLocalSessionWakeSubmitter(
+        () => (conn.disconnected ? undefined : conn.runtime()),
+        clientIdTracker,
+      ),
       herdrVela: listing.createDesktopHerdrVelaHelpers(() => conn.runtime()),
       dispose,
       beforeQuit,

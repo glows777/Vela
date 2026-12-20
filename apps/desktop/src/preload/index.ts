@@ -10,6 +10,7 @@ import {
 import { SNAPSHOT, UPDATE } from '../shared/update.ts'
 import { createArtifactsBridge } from './artifacts.ts'
 import { createHerdrBridge } from './herdr.ts'
+import { createOpenArtifactsBridge } from './open-artifacts.ts'
 import { createWorkspaceInspectorBridge } from './workspace-inspector.ts'
 
 const ask = <T>(request: Request) =>
@@ -159,6 +160,7 @@ const api: DesktopBridge = {
   herdr: createHerdrBridge(),
   workspaceInspector: createWorkspaceInspectorBridge(),
   artifacts: createArtifactsBridge(),
+  openArtifacts: createOpenArtifactsBridge(),
   onEvent: (listener) => {
     const wrapped = (_event: Electron.IpcRendererEvent, value: Event) => {
       listener(value)
