@@ -9,9 +9,14 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { stripTerminalSequences, type Terminal } from '@earendil-works/pi-tui'
+import { InteractiveMode } from '../../src/cli/interactive.ts'
 import { runPrintMode } from '../../src/cli/print-mode.ts'
 import { larkSetup } from '../../src/cli/tui/lark-setup.ts'
-import { prepareInteractiveSession } from '../../src/cli/tui/session-open.ts'
+import {
+  prepareInteractiveSession,
+  resolveInitialSession,
+} from '../../src/cli/tui/session-open.ts'
 import { connectRuntime } from '../../src/daemon/client.ts'
 import { DaemonLarkHost } from '../../src/daemon/lark-host.ts'
 import {
@@ -1216,6 +1221,226 @@ test('prepareInteractiveSession passes resume flag so /new preserves explicit mo
     false,
   )
   expect(observedResumeFlags).toEqual([false, true])
+})
+
+test('interactive --session creates missing session silently while preserving resume errors for -c, -r, and /resume', async () => {
+  const agentDir = tempDir('vela-session-open-')
+  const rt = createRuntime({
+    agentDir,
+    defaultModel: createFauxModel({ responses: [fauxText('saved reply')] }),
+  })
+  cleanups.push(() => rt.dispose())
+
+  // 1. --session <fresh-id>: creates cleanly with no resumeFailure and resumed=false
+  const fresh = await prepareInteractiveSession(
+    rt,
+    {
+      runtime: rt,
+      cwd: agentDir,
+      sessionId: 's-session-fresh',
+      resume: true,
+      createIfMissing: true,
+      pick: false,
+      newSessionId: () => 's-next',
+      configure: async () => true,
+      onExit: async () => {},
+    },
+    's-session-fresh',
+    true,
+    true,
+  )
+  cleanups.push(() => fresh.session.dispose())
+  expect(fresh.resumed).toBe(false)
+  expect(fresh.resumeFailure).toBeUndefined()
+  expect(await rt.sessions.get('s-session-fresh')).toBeDefined()
+
+  // 2. --session <existing-id>: resumes cleanly with history
+  await rt.prompt('s-session-fresh', { text: 'hello saved' })
+  await rt.waitForIdle('s-session-fresh')
+  const existing = await prepareInteractiveSession(
+    rt,
+    {
+      runtime: rt,
+      cwd: agentDir,
+      sessionId: 's-session-fresh',
+      resume: true,
+      createIfMissing: true,
+      pick: false,
+      newSessionId: () => 's-next',
+      configure: async () => true,
+      onExit: async () => {},
+    },
+    's-session-fresh',
+    true,
+    true,
+  )
+  cleanups.push(() => existing.session.dispose())
+  expect(existing.resumed).toBe(true)
+  expect(existing.resumeFailure).toBeUndefined()
+  expect(existing.inspection.entries.length).toBeGreaterThan(0)
+
+  // 3. Explicit resume without createIfMissing (e.g. -c / -r target missing): keeps resumeFailure
+  const missingContinue = await prepareInteractiveSession(
+    rt,
+    {
+      runtime: rt,
+      cwd: agentDir,
+      sessionId: 's-missing-continue',
+      resume: true,
+      pick: false,
+      newSessionId: () => 's-next',
+      configure: async () => true,
+      onExit: async () => {},
+    },
+    's-missing-continue',
+    true,
+    true,
+  )
+  cleanups.push(() => missingContinue.session.dispose())
+  expect(missingContinue.resumed).toBe(false)
+  expect(missingContinue.resumeFailure).toBe(
+    'Session s-missing-continue not found',
+  )
+
+  // 4. In-TUI /resume (startup=false) on a missing id still reports resumeFailure even if started with --session
+  const missingInTui = await prepareInteractiveSession(
+    rt,
+    {
+      runtime: rt,
+      cwd: agentDir,
+      sessionId: 's-session-fresh',
+      resume: true,
+      createIfMissing: true,
+      pick: false,
+      newSessionId: () => 's-next',
+      configure: async () => true,
+      onExit: async () => {},
+    },
+    's-deleted-later',
+    true,
+    false,
+  )
+  cleanups.push(() => missingInTui.session.dispose())
+  expect(missingInTui.resumed).toBe(false)
+  expect(missingInTui.resumeFailure).toBe('Session s-deleted-later not found')
+
+  // 5. InteractiveMode startup rendering matches: silent create for --session fresh, Resumed notice for existing, error for missing explicit resume
+  const makeTerminal = (): Terminal => ({
+    columns: 100,
+    rows: 40,
+    kittyProtocolActive: false,
+    start() {},
+    stop() {},
+    async drainInput() {},
+    write() {},
+    moveBy() {},
+    hideCursor() {},
+    showCursor() {},
+    clearLine() {},
+    clearFromCursor() {},
+    clearScreen() {},
+    setTitle() {},
+    setProgress() {},
+    setProgramStatus() {},
+  })
+  const renderTranscript = (mode: InteractiveMode) => {
+    const app = mode as unknown as {
+      transcript: { render(width: number): string[] }
+    }
+    return stripTerminalSequences(app.transcript.render(100).join('\n'))
+  }
+
+  const freshMode = new InteractiveMode({
+    runtime: rt,
+    cwd: agentDir,
+    sessionId: 's-tui-fresh',
+    resume: true,
+    createIfMissing: true,
+    pick: false,
+    newSessionId: () => 's-next',
+    configure: async () => true,
+    onExit: async () => {},
+    terminal: makeTerminal(),
+    offline: true,
+  })
+  try {
+    await freshMode.start()
+    const freshScreen = renderTranscript(freshMode)
+    expect(freshScreen).not.toContain('Failed to resume session:')
+    expect(freshScreen).not.toContain('Resumed session')
+    expect(await rt.sessions.get('s-tui-fresh')).toBeDefined()
+  } finally {
+    await freshMode.shutdown()
+  }
+
+  const existingMode = new InteractiveMode({
+    runtime: rt,
+    cwd: agentDir,
+    sessionId: 's-session-fresh',
+    resume: true,
+    createIfMissing: true,
+    pick: false,
+    newSessionId: () => 's-next',
+    configure: async () => true,
+    onExit: async () => {},
+    terminal: makeTerminal(),
+    offline: true,
+  })
+  try {
+    await existingMode.start()
+    const existingScreen = renderTranscript(existingMode)
+    expect(existingScreen).not.toContain('Failed to resume session:')
+    expect(existingScreen).toContain('Resumed session s-session-fresh')
+    expect(existingScreen).toContain('saved reply')
+  } finally {
+    await existingMode.shutdown()
+  }
+
+  const missingMode = new InteractiveMode({
+    runtime: rt,
+    cwd: agentDir,
+    sessionId: 's-tui-missing',
+    resume: true,
+    pick: false,
+    newSessionId: () => 's-next',
+    configure: async () => true,
+    onExit: async () => {},
+    terminal: makeTerminal(),
+    offline: true,
+  })
+  try {
+    await missingMode.start()
+    const missingScreen = renderTranscript(missingMode)
+    expect(missingScreen).toContain(
+      'Failed to resume session: Session s-tui-missing not found',
+    )
+  } finally {
+    await missingMode.shutdown()
+  }
+
+  // 6. resolveInitialSession: picked session disables createIfMissing; cancelled picker falls back
+  expect(
+    await resolveInitialSession(
+      {
+        sessionId: 's-default',
+        resume: false,
+        createIfMissing: true,
+        pick: true,
+      },
+      async () => 's-picked',
+    ),
+  ).toEqual({ id: 's-picked', resume: true, createIfMissing: false })
+  expect(
+    await resolveInitialSession(
+      {
+        sessionId: 's-default',
+        resume: false,
+        createIfMissing: false,
+        pick: true,
+      },
+      async () => undefined,
+    ),
+  ).toEqual({ id: 's-default', resume: false, createIfMissing: false })
 })
 
 test('daemon abortActiveDiscovery awaits teardown before saveLark completes and larkSetup avoids channels.setEnabled disable', async () => {

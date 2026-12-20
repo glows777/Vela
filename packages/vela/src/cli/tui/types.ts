@@ -17,6 +17,8 @@ export interface InteractiveOptions {
   sessionId: string
   /** Restore this session's history at startup (`-c` / `--session`) */
   resume: boolean
+  /** Create the startup session silently when missing instead of reporting a resume failure (`--session`) */
+  createIfMissing?: boolean
   /** `-r`: pick from saved sessions at startup */
   pick: boolean
   /** Id for a new session (`/new`) */

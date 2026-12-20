@@ -4,6 +4,14 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+### Added
+
+- Include `session.usage` (`tokens`, `contextWindow`, `percent`) and recent post-reset durable `notices` on tail reads in `vela sessions read <id> --json`. [#1038](https://github.com/glows777/Vela/issues/1038)
+
+### Fixed
+
+- Stop emitting a false `Failed to resume session` notice when starting interactive `vela --session <id>` with a session id that does not exist yet, while keeping missing-session resume errors for `-c`, `-r`, and `/resume`. [#1038](https://github.com/glows777/Vela/issues/1038)
+
 ## [0.13.3] - 2026-12-18
 
 ### Added

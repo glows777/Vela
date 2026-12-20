@@ -1,6 +1,7 @@
 import { resolve } from 'node:path'
 import { cliSessions } from '../daemon/cli-sessions.ts'
-import type { RuntimeMessageRecord } from '../runtime/index.ts'
+import type { RuntimeSessionInspection } from '../driver/runtime-types.ts'
+import type { RuntimeEvent, RuntimeMessageRecord } from '../runtime/index.ts'
 import type { VelaRuntime } from '../runtime-sdk-types.ts'
 import type { VelaLogger } from '../shared/logger.ts'
 import { errorMessage } from './error.ts'
@@ -79,6 +80,161 @@ async function runList(
   return 0
 }
 
+const RECENT_NOTICES_LIMIT = 50
+const EVENT_PAGE_SIZE = 200
+
+interface SessionUsageSummary {
+  tokens: number
+  contextWindow: number
+  percent: number
+}
+
+interface SessionNotice {
+  seq: number
+  level: 'info' | 'warning' | 'error'
+  message: string
+  createdAt: string
+}
+
+function normalizeSessionUsage(
+  usage: RuntimeSessionInspection['usage'] | undefined,
+): SessionUsageSummary | undefined {
+  if (!usage) return undefined
+  const { tokens, contextWindow, percent } = usage
+  if (
+    typeof tokens !== 'number' ||
+    typeof contextWindow !== 'number' ||
+    typeof percent !== 'number' ||
+    !Number.isFinite(tokens) ||
+    !Number.isFinite(contextWindow) ||
+    !Number.isFinite(percent) ||
+    tokens < 0 ||
+    contextWindow <= 0 ||
+    percent < 0
+  ) {
+    return undefined
+  }
+  return { tokens, contextWindow, percent }
+}
+
+function isHistoryResetEvent(event: RuntimeEvent): boolean {
+  return (
+    event.type === 'session_reset' ||
+    (event.type === 'branch_changed' && event.navigation)
+  )
+}
+
+function toSessionNotice(event: RuntimeEvent): SessionNotice | undefined {
+  if (event.type !== 'notify') return undefined
+  const message = event.message.trim()
+  if (!message) return undefined
+  return {
+    seq: event.seq,
+    level: event.level,
+    message,
+    createdAt: event.timestamp,
+  }
+}
+
+async function findLatestHistoryResetSeq(
+  runtime: VelaRuntime,
+  sessionId: string,
+): Promise<number> {
+  const tail = await runtime.events.list({
+    sessionId,
+    types: ['session_reset', 'branch_changed'],
+    order: 'desc',
+    limit: EVENT_PAGE_SIZE,
+  })
+  const latestInTail = tail.find(isHistoryResetEvent)
+  if (latestInTail) return latestInTail.seq
+  if (tail.length < EVENT_PAGE_SIZE) return 0
+
+  const [latestSessionReset] = await runtime.events.list({
+    sessionId,
+    types: ['session_reset'],
+    order: 'desc',
+    limit: 1,
+  })
+  let resetSeq = latestSessionReset?.seq ?? 0
+  let afterSeq = resetSeq
+  const stopBeforeSeq = tail[tail.length - 1]!.seq
+  while (afterSeq < stopBeforeSeq) {
+    const page = await runtime.events.list({
+      sessionId,
+      types: ['branch_changed'],
+      ...(afterSeq > 0 ? { afterSeq } : {}),
+      order: 'asc',
+      limit: EVENT_PAGE_SIZE,
+    })
+    if (page.length === 0) break
+    for (const event of page) {
+      if (event.seq >= stopBeforeSeq) return resetSeq
+      if (event.type === 'branch_changed' && event.navigation) {
+        resetSeq = event.seq
+      }
+    }
+    if (page.length < EVENT_PAGE_SIZE) break
+    afterSeq = page[page.length - 1]!.seq
+  }
+  return resetSeq
+}
+
+async function readRecentNotices(
+  runtime: VelaRuntime,
+  sessionId: string,
+): Promise<SessionNotice[]> {
+  const resetSeq = await findLatestHistoryResetSeq(runtime, sessionId)
+  const tail = await runtime.events.list({
+    sessionId,
+    types: ['notify'],
+    ...(resetSeq > 0 ? { afterSeq: resetSeq } : {}),
+    order: 'desc',
+    limit: RECENT_NOTICES_LIMIT,
+  })
+  const tailNotices: SessionNotice[] = []
+  for (let i = tail.length - 1; i >= 0; i--) {
+    const notice = toSessionNotice(tail[i]!)
+    if (notice) tailNotices.push(notice)
+  }
+  if (
+    tailNotices.length >= RECENT_NOTICES_LIMIT ||
+    tail.length < RECENT_NOTICES_LIMIT
+  ) {
+    return tailNotices
+  }
+
+  const needed = RECENT_NOTICES_LIMIT - tailNotices.length
+  const olderNotices: SessionNotice[] = []
+  const stopBeforeSeq = tail[tail.length - 1]!.seq
+  let afterSeq = resetSeq
+  while (afterSeq < stopBeforeSeq) {
+    const page = await runtime.events.list({
+      sessionId,
+      types: ['notify'],
+      ...(afterSeq > 0 ? { afterSeq } : {}),
+      order: 'asc',
+      limit: EVENT_PAGE_SIZE,
+    })
+    if (page.length === 0) break
+    let reachedTail = false
+    for (const event of page) {
+      if (event.seq >= stopBeforeSeq) {
+        reachedTail = true
+        break
+      }
+      const notice = toSessionNotice(event)
+      if (notice) {
+        olderNotices.push(notice)
+        if (olderNotices.length > needed) olderNotices.shift()
+      }
+    }
+    if (reachedTail || page.length < EVENT_PAGE_SIZE) break
+    afterSeq = page[page.length - 1]!.seq
+  }
+  return [...olderNotices, ...tailNotices]
+}
+
 async function runRead(
   runtime: VelaRuntime,
   command: Extract<SessionsCommand, { action: 'read' }>,
@@ -96,7 +252,7 @@ async function runRead(
     return 1
   }
   const name = record.name?.trim() || undefined
-  const [inspect, page, activity] = await Promise.all([
+  const [inspect, page, activity, notices] = await Promise.all([
     runtime.sessions.inspect(command.sessionId, { includeEntries: false }),
     runtime.sessions.messages({
       sessionId: command.sessionId,
@@ -111,11 +267,15 @@ async function runRead(
           firstUserOnly: true,
         })
       : Promise.resolve(undefined),
+    command.json && command.before === undefined
+      ? readRecentNotices(runtime, command.sessionId)
+      : Promise.resolve(undefined),
   ])
   const title = name ?? normalizeTitle(activity?.[0]?.preview)
   const model = inspect.modelInfo?.ref || record.model || undefined
   const thinkingLevel =
     inspect.thinkingLevel || record.thinkingLevel || undefined
+  const usage = normalizeSessionUsage(inspect.usage)
   const session = {
     id: record.id,
     ...(name ? { name } : {}),
@@ -123,6 +283,7 @@ async function runRead(
     cwd: inspect.cwd || record.location?.cwd || '',
     ...(model ? { model } : {}),
     ...(thinkingLevel ? { thinkingLevel } : {}),
+    ...(usage ? { usage } : {}),
     createdAt: record.createdAt,
   }
   if (command.json) {
@@ -131,6 +292,7 @@ async function runRead(
         session,
         messages: page.messages,
         ...(page.prevCursor ? { prevCursor: page.prevCursor } : {}),
+        ...(notices && notices.length > 0 ? { notices } : {}),
       }),
     )
     return 0
