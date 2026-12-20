@@ -50,6 +50,27 @@ export const main = {
         })
       },
     },
+    {
+      name: 'notification-hud-icons',
+      apply: 'build',
+      buildStart() {
+        // Inline brand icons for the floating Alert HUD beside main.mjs in dev and ASAR builds.
+        const hudAssets = [
+          ['hud-icons/antigravity.svg', 'src/assets/agents/antigravity.svg'],
+          ['hud-icons/claude.svg', 'src/assets/agents/claude.svg'],
+          ['hud-icons/codex.svg', 'src/assets/agents/codex.svg'],
+          ['hud-icons/pi.svg', 'src/assets/agents/pi.svg'],
+          ['hud-icons/vela-icon-180.png', 'src/assets/vela-icon-180.png'],
+        ]
+        for (const [fileName, relSource] of hudAssets) {
+          this.emitFile({
+            type: 'asset',
+            fileName,
+            source: readFileSync(join(desktopDir, relSource)),
+          })
+        }
+      },
+    },
   ],
   build: {
     lib: {

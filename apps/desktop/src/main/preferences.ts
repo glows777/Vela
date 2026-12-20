@@ -13,6 +13,7 @@ import { dirname, join } from 'node:path'
 import {
   type DesktopPreferences,
   isChatTextSize,
+  isNotificationStyle,
   type WindowBounds,
   type WorkspacePreference,
 } from '../shared/bridge.ts'
@@ -231,6 +232,7 @@ function readPreferences(filePath: string): {
   const parsed = parsedUnknown as {
     automaticUpdates?: unknown
     notificationsMuted?: unknown
+    notificationStyle?: unknown
     defaultDriver?: unknown
     stopDaemonOnQuit?: unknown
     theme?: unknown
@@ -259,12 +261,18 @@ function readPreferences(filePath: string): {
       : undefined
   const themeAccent = normalizeThemeAccent(parsed.themeAccent)
   const zoomLevel = normalizeZoomLevel(parsed.zoomLevel)
+  const notificationStyle =
+    isNotificationStyle(parsed.notificationStyle) &&
+    parsed.notificationStyle !== 'hud'
+      ? parsed.notificationStyle
+      : undefined
   return {
     prefs: {
       ...(parsed.automaticUpdates === false ? { automaticUpdates: false } : {}),
       ...(parsed.notificationsMuted === true
         ? { notificationsMuted: true }
         : {}),
+      ...(notificationStyle ? { notificationStyle } : {}),
       ...(defaultDriver ? { defaultDriver } : {}),
       stopDaemonOnQuit: parsed.stopDaemonOnQuit === true,
       theme: isThemePreference(parsed.theme)
@@ -320,6 +328,13 @@ export function savePreferences(
     typeof patch.notificationsMuted === 'boolean'
       ? patch.notificationsMuted
       : current.notificationsMuted
+  const notificationStyle =
+    patch.notificationStyle !== undefined &&
+    isNotificationStyle(patch.notificationStyle)
+      ? patch.notificationStyle === 'hud'
+        ? undefined
+        : patch.notificationStyle
+      : current.notificationStyle
   const defaultDriver: EngineId | undefined =
     patch.defaultDriver !== undefined
       ? isEngine(patch.defaultDriver) && patch.defaultDriver !== 'vela'
@@ -351,6 +366,7 @@ export function savePreferences(
       ? { automaticUpdates: false }
       : {}),
     ...(notificationsMuted === true ? { notificationsMuted: true } : {}),
+    ...(notificationStyle ? { notificationStyle } : {}),
     ...(defaultDriver ? { defaultDriver } : {}),
     stopDaemonOnQuit:
       typeof patch.stopDaemonOnQuit === 'boolean'

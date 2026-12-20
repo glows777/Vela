@@ -23,6 +23,10 @@ import {
   type WorkerProgress,
 } from '../../shared/update.ts'
 import { getAppInfo } from '../app-identity.ts'
+import {
+  filterMainWindows,
+  isNotificationHudWindow,
+} from '../notification-hud-model.ts'
 import { loadPreferences, savePreferences } from '../preferences.ts'
 import { activationResult } from './activation.ts'
 import {
@@ -87,8 +91,8 @@ export function setupUpdates(options: {
 
   function publish(patch: Partial<DesktopUpdate>, open = false) {
     state = { ...state, ...patch }
-    for (const win of BrowserWindow.getAllWindows()) {
-      if (!win.isDestroyed()) win.webContents.send(UPDATE, state, open)
+    for (const win of filterMainWindows(BrowserWindow.getAllWindows())) {
+      win.webContents.send(UPDATE, state, open)
     }
   }
   function fail(error: unknown) {
@@ -229,7 +233,7 @@ export function setupUpdates(options: {
           phase: 'switching',
           message: 'Saving drafts before restarting…',
         })
-        const win = BrowserWindow.getAllWindows()[0]
+        const win = filterMainWindows(BrowserWindow.getAllWindows())[0]
         if (!win) return child.send('blocked')
         const timeout = setTimeout(() => {
           stopListening?.()
@@ -368,9 +372,14 @@ export function setupUpdates(options: {
     }
   }
 
+  const isMainWindowSender = (sender: Electron.WebContents) => {
+    const win = BrowserWindow.fromWebContents(sender)
+    return Boolean(win && !isNotificationHudWindow(win))
+  }
+
   ipcMain.handle(SNAPSHOT, async (event) => {
     if (
-      !BrowserWindow.fromWebContents(event.sender) ||
+      !isMainWindowSender(event.sender) ||
       event.senderFrame !== event.sender.mainFrame
     )
       throw Error('Draft recovery requires a Desktop window.')
@@ -385,7 +394,7 @@ export function setupUpdates(options: {
   })
   ipcMain.handle(UPDATE, async (event, action: UpdateAction) => {
     if (
-      !BrowserWindow.fromWebContents(event.sender) ||
+      !isMainWindowSender(event.sender) ||
       event.senderFrame !== event.sender.mainFrame
     )
       throw Error('Updates require a Desktop window.')

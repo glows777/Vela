@@ -23,6 +23,11 @@ import {
   type HerdrSnapshot,
   type HerdrTranscriptState,
 } from '../../shared/herdr.ts'
+import type { DesktopAlertPresenter } from '../notification-hud.ts'
+import {
+  filterMainWindows,
+  isNotificationHudWindow,
+} from '../notification-hud-model.ts'
 import type { LocalVelaCandidatesLister } from './binding.ts'
 import type { HerdrClient, HerdrClientOptions } from './client.ts'
 import type { HerdrIpcSender } from './ipc-dispatch.ts'
@@ -63,8 +68,11 @@ export function setupHerdrIpc(
     userDataDir?: string
     onShowWindow?: () => BrowserWindow | undefined
     isNotificationsMuted?: () => boolean
+    isNotificationsDisabled?: () => boolean
+    presentAlert?: DesktopAlertPresenter
   },
 ): HerdrIpcController {
+  const getMainWindows = () => filterMainWindows(BrowserWindow.getAllWindows())
   const sendNavigateTerminal = (address: string) => {
     const win = extras?.onShowWindow?.()
     if (win && !win.isDestroyed()) {
@@ -80,10 +88,8 @@ export function setupHerdrIpc(
       }
       return
     }
-    for (const window of BrowserWindow.getAllWindows()) {
-      if (!window.isDestroyed()) {
-        window.webContents.send(HERDR_NAVIGATE_TERMINAL, address)
-      }
+    for (const window of getMainWindows()) {
+      window.webContents.send(HERDR_NAVIGATE_TERMINAL, address)
     }
   }
 
@@ -106,6 +112,21 @@ export function setupHerdrIpc(
     },
     notifications: {
       present: (payload, { onClick, onClose }) => {
+        if (extras?.presentAlert) {
+          return extras.presentAlert(
+            {
+              engine: payload.engine,
+              title: payload.cardTitle,
+              nativeTitle: payload.title,
+              body: payload.body,
+              subtitle: payload.subtitle,
+              state: payload.state,
+              stateLabel: payload.stateLabel,
+              silent: payload.silent,
+            },
+            { onClick, onClose },
+          )
+        }
         if (!Notification.isSupported()) return undefined
         const notification = new Notification({
           title: payload.title,
@@ -121,10 +142,9 @@ export function setupHerdrIpc(
       },
       onNavigateTerminal: sendNavigateTerminal,
       isWindowFocused: () =>
-        BrowserWindow.getAllWindows().some(
-          (window) => !window.isDestroyed() && window.isFocused(),
-        ),
+        getMainWindows().some((window) => window.isFocused()),
       isMuted: () => extras?.isNotificationsMuted?.() === true,
+      isDisabled: () => extras?.isNotificationsDisabled?.() === true,
     },
   })
 
@@ -153,8 +173,8 @@ export function setupHerdrIpc(
 
   const broadcast = (snapshot: HerdrSnapshot) => {
     if (disposed) return
-    for (const window of BrowserWindow.getAllWindows()) {
-      if (!window.isDestroyed() && window.isVisible()) {
+    for (const window of getMainWindows()) {
+      if (window.isVisible()) {
         window.webContents.send(HERDR_SNAPSHOT, snapshot)
       }
     }
@@ -162,8 +182,8 @@ export function setupHerdrIpc(
 
   const broadcastTranscript = (state: HerdrTranscriptState<Message>) => {
     if (disposed) return
-    for (const window of BrowserWindow.getAllWindows()) {
-      if (!window.isDestroyed() && window.isVisible()) {
+    for (const window of getMainWindows()) {
+      if (window.isVisible()) {
         window.webContents.send(HERDR_TRANSCRIPT_UPDATE, state)
       }
     }
@@ -171,8 +191,8 @@ export function setupHerdrIpc(
 
   const broadcastLivePreview = (preview: HerdrLivePreview) => {
     if (disposed) return
-    for (const window of BrowserWindow.getAllWindows()) {
-      if (!window.isDestroyed() && window.isVisible()) {
+    for (const window of getMainWindows()) {
+      if (window.isVisible()) {
         window.webContents.send(HERDR_LIVE_PREVIEW, preview)
       }
     }
@@ -186,9 +206,13 @@ export function setupHerdrIpc(
   const isMainFrameSender = (
     sender: WebContents,
     senderFrame: WebContents['mainFrame'] | null,
-  ): boolean =>
-    Boolean(BrowserWindow.fromWebContents(sender)) &&
-    senderFrame === sender.mainFrame
+  ): boolean => {
+    const win = BrowserWindow.fromWebContents(sender)
+    return (
+      Boolean(win && !win.isDestroyed() && !isNotificationHudWindow(win)) &&
+      senderFrame === sender.mainFrame
+    )
+  }
 
   ipcMain.handle(HERDR_REQUEST, (event, request: unknown) => {
     if (!isMainFrameSender(event.sender, event.senderFrame)) {

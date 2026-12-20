@@ -211,9 +211,9 @@ export class HerdrTranscriptService {
       ) {
         if (watch) {
           this.ensureWatched(terminal, cached.binding, cached.state)
+          this.lastEmittedSig.set(address, stateSignature(cached.state))
         }
         this.touchCache(address, cached)
-        this.lastEmittedSig.set(address, stateSignature(cached.state))
         void this.refreshCachedInBackground(address, cached.bindingKey)
         return cached.state
       }
@@ -228,19 +228,19 @@ export class HerdrTranscriptService {
           this.ensureWatched(terminal, cached.binding, state)
         }
       }
-      this.lastEmittedSig.set(address, stateSignature(state))
+      if (watch) this.lastEmittedSig.set(address, stateSignature(state))
       return state
     }
     const promise = this.loadTranscript(
       address,
       watch ? 'start' : 'none',
       expectedWatchGen,
-      true,
+      watch || !fresh,
     )
     this.inFlightLoads.set(address, promise)
     try {
       const state = await promise
-      this.lastEmittedSig.set(address, stateSignature(state))
+      if (watch) this.lastEmittedSig.set(address, stateSignature(state))
       return state
     } finally {
       if (this.inFlightLoads.get(address) === promise) {
@@ -273,7 +273,7 @@ export class HerdrTranscriptService {
     const cached = this.cache.get(address)
     const manual = this.manualBindings.get(address)
     const canReuseBinding =
-      watchMode === 'refresh' &&
+      (watchMode === 'refresh' || watchMode === 'none') &&
       !forceRebind &&
       isReusableTranscriptCache(terminal, cached, manual)
     const binding = canReuseBinding

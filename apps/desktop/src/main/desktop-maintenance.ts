@@ -255,6 +255,7 @@ export function applyDesktopPreferences(
     ...state,
     ...(prefs.defaultDriver ? { defaultDriver: prefs.defaultDriver } : {}),
     notificationsMuted: prefs.notificationsMuted === true,
+    notificationStyle: prefs.notificationStyle ?? 'hud',
     stopDaemonOnQuit: prefs.stopDaemonOnQuit,
     theme: prefs.theme,
     ...(prefs.themePreset ? { themePreset: prefs.themePreset } : {}),
@@ -456,9 +457,24 @@ export async function tryHandleLocalRequest(
     revealFile: (resolvedPath: string) => void
     openFolder?: (dirPath: string, target: ExternalAppTarget) => Promise<void>
     onPreferencesSaved: (saved: DesktopPreferences) => void
+    onActiveSessionsChanged?: (sessionIds: readonly string[]) => void
   },
 ): Promise<{ handled: true; value: unknown } | { handled: false }> {
   switch (request.method) {
+    case 'setActiveSessions': {
+      const next = Array.isArray(request.sessionIds)
+        ? [
+            ...new Set(
+              request.sessionIds
+                .filter((id): id is string => typeof id === 'string')
+                .map((id) => id.trim())
+                .filter(Boolean),
+            ),
+          ]
+        : []
+      deps.onActiveSessionsChanged?.(next)
+      return { handled: true, value: undefined }
+    }
     case 'copyMessageCode':
       if (typeof request.text !== 'string') {
         throw new Error('Code to copy must be text')

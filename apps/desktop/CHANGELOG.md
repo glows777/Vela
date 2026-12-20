@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added a single pooled, non-activating Desktop **Floating card** alert HUD (`focusable: false`, `showInactive()`, always-on-top across workspaces and fullscreen, cursor-display top-right anchoring, theme-synced across all five presets and Light/Dark/High-Contrast) covering all five Herdr engines and Vela Projects (Local + Lark): extracts bounded real latest assistant reply / approval prompt previews (`500ms` timeout with clean fallbacks), renders full-color engine icons with semantic status pills, stacks up to 3 cards with hover-pausing countdown bars (`8s` finished / `15s` blocked or error) and click-to-raise session navigation, suppresses only actively viewed chats (including split-view Project + ThreadsDrawer panes), and adds a **Notification style** selector (**Floating card** / **System notification** / **Off**) in **Settings → General**. [#1039](https://github.com/glows777/Vela/issues/1039)
+
 ## [0.14.12] - 2026-12-20
 
 ### Added

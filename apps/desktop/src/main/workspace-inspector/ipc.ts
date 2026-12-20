@@ -5,6 +5,7 @@
 
 import { BrowserWindow, ipcMain, type WebContents } from 'electron'
 import { WORKSPACE_INSPECTOR_REQUEST } from '../../shared/workspace-inspector.ts'
+import { isNotificationHudWindow } from '../notification-hud-model.ts'
 import { dispatchWorkspaceInspectorRequest } from './dispatch.ts'
 import type { WorkspaceResolverDeps } from './resolve.ts'
 
@@ -16,8 +17,9 @@ function isMainFrameSender(
   sender: WebContents,
   senderFrame: WebContents['mainFrame'] | null,
 ): boolean {
+  const win = BrowserWindow.fromWebContents(sender)
   return (
-    Boolean(BrowserWindow.fromWebContents(sender)) &&
+    Boolean(win && !win.isDestroyed() && !isNotificationHudWindow(win)) &&
     senderFrame === sender.mainFrame
   )
 }

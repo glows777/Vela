@@ -14,6 +14,8 @@ import type {
   HerdrTerminal,
   HerdrTranscriptState,
 } from '../../shared/herdr.ts'
+import { extractLatestAssistantPreview } from '../notification-hud-model.ts'
+import { getHerdrApproval } from './approval-service.ts'
 import { createHerdrAttachmentImageReader } from './attachment-images.ts'
 import type { LocalVelaCandidatesLister } from './binding.ts'
 import { HerdrClient, type HerdrClientOptions } from './client.ts'
@@ -169,8 +171,34 @@ export function createHerdrRuntime(
     return settings
   }
 
+  const resolveNotificationPreview: NonNullable<
+    HerdrNotificationControllerOptions['resolvePreview']
+  > = async (terminal, alertState) => {
+    if (alertState === 'done') {
+      const state = await transcriptService.getTranscript(
+        terminal.address,
+        false,
+        true,
+      )
+      return extractLatestAssistantPreview(state.messages)
+    }
+    if (alertState === 'blocked') {
+      const approval = await getHerdrApproval(client, terminal.address)
+      if (!approval) return undefined
+      const parsedTitle = approval.parsed.title.trim()
+      const isGeneric =
+        parsedTitle === 'Approval required' ||
+        parsedTitle === 'Agent needs an answer' ||
+        parsedTitle === 'Authentication required'
+      if (parsedTitle && !isGeneric) return parsedTitle
+      return terminal.status?.msg?.trim() || parsedTitle || undefined
+    }
+    return undefined
+  }
+
   const notificationController = extras?.notifications
     ? new HerdrNotificationController({
+        resolvePreview: resolveNotificationPreview,
         ...extras.notifications,
         isDedupEnabled: () => settings.suppressWhenHerdrFrontmost,
         getSettings,

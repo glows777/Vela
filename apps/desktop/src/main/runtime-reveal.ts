@@ -1,5 +1,21 @@
-import { BrowserWindow } from 'electron'
+import { BrowserWindow, type WebContents } from 'electron'
 import type { Event } from '../shared/bridge.ts'
+import {
+  filterMainWindows,
+  isNotificationHudWindow,
+} from './notification-hud-model.ts'
+
+/** True when an IPC event originates from the main frame of a live non-HUD Vela window. */
+export function isAuthorizedMainWindowEvent(event: {
+  sender: WebContents
+  senderFrame: WebContents['mainFrame'] | null
+}): boolean {
+  const win = BrowserWindow.fromWebContents(event.sender)
+  return (
+    Boolean(win && !win.isDestroyed() && !isNotificationHudWindow(win)) &&
+    event.senderFrame === event.sender.mainFrame
+  )
+}
 
 type RevealOptions = {
   onShowWindow?: () => BrowserWindow | undefined
@@ -23,7 +39,7 @@ export function createDesktopReveal(params: {
     const targetWindow =
       options?.onShowWindow?.() ??
       (() => {
-        const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed())
+        const win = filterMainWindows(BrowserWindow.getAllWindows())[0]
         if (!win) return undefined
         if (win.isMinimized()) win.restore()
         win.show()

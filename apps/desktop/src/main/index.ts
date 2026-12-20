@@ -20,6 +20,11 @@ import { configureAppIdentity, resolveAppIconPath } from './app-identity.ts'
 import { installDefaultContextMenu } from './context-menu.ts'
 import { type HerdrIpcController, setupHerdrIpc } from './herdr/ipc.ts'
 import { type DesktopHostController, startHost } from './host.ts'
+import {
+  createNotificationHudController,
+  type NotificationHudController,
+} from './notification-hud.ts'
+import { filterMainWindows } from './notification-hud-model.ts'
 import { loadPreferences, savePreferences } from './preferences.ts'
 import { createShutdownController } from './shutdown.ts'
 import { setupUpdates } from './updates/controller.ts'
@@ -69,14 +74,15 @@ let switching = false
 let hostController: DesktopHostController | undefined
 let herdrController: HerdrIpcController | undefined
 let workspaceInspectorController: WorkspaceInspectorIpcController | undefined
+let notificationHud: NotificationHudController | undefined
 let activeZoomLevel = 0
+
+const getMainWindows = () => filterMainWindows(BrowserWindow.getAllWindows())
 
 const applyWindowZoom = (direction: ZoomDirection) => {
   activeZoomLevel = stepZoomLevel(activeZoomLevel, direction)
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) {
-      win.webContents.setZoomLevel(activeZoomLevel)
-    }
+  for (const win of getMainWindows()) {
+    win.webContents.setZoomLevel(activeZoomLevel)
   }
   try {
     savePreferences({ zoomLevel: activeZoomLevel }, hostController?.userDataDir)
@@ -86,9 +92,7 @@ const applyWindowZoom = (direction: ZoomDirection) => {
 }
 const syncHerdrVisibility = () => {
   herdrController?.notifyWindowVisibility(
-    BrowserWindow.getAllWindows().some(
-      (win) => !win.isDestroyed() && win.isVisible(),
-    ),
+    getMainWindows().some((win) => win.isVisible()),
   )
 }
 /** The pre-listen trace is what the verification scripts read; keep the wording stable. */
@@ -100,6 +104,7 @@ const shutdown = createShutdownController({
   beforeQuit: async () => {
     const ok = hostController ? await hostController.beforeQuit() : true
     if (ok) {
+      notificationHud?.dispose()
       workspaceInspectorController?.dispose()
       herdrController?.dispose()
     }
@@ -263,6 +268,9 @@ const createWindow = (hostError = false, initial?: ThemeAppearance) => {
       boundsSaveTimer = undefined
     }
     syncHerdrVisibility()
+    if (process.platform !== 'darwin' && getMainWindows().length === 0) {
+      notificationHud?.dispose()
+    }
   })
 
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -304,15 +312,19 @@ const createWindow = (hostError = false, initial?: ThemeAppearance) => {
 }
 
 const showOrCreateMainWindow = (hostError: boolean): BrowserWindow => {
-  const existing = BrowserWindow.getAllWindows().find(
-    (window) => !window.isDestroyed(),
-  )
+  const existing = getMainWindows()[0]
   if (existing) {
     windowHider.cancel(existing)
     if (existing.isMinimized()) existing.restore()
+    if (process.platform === 'darwin') {
+      app.focus({ steal: true })
+    }
     existing.show()
     existing.focus()
     return existing
+  }
+  if (process.platform === 'darwin') {
+    app.focus({ steal: true })
   }
   return createWindow(hostError, hostController?.initialTheme())
 }
@@ -320,6 +332,12 @@ const showOrCreateMainWindow = (hostError: boolean): BrowserWindow => {
 const primary = app.requestSingleInstanceLock({ executable: process.execPath })
 async function startDesktop() {
   let hostError = false
+  notificationHud = createNotificationHudController({
+    mainDir,
+    getThemeAppearance: () => loadPreferences(hostController?.userDataDir),
+    getNotificationStyle: () =>
+      loadPreferences(hostController?.userDataDir).notificationStyle ?? 'hud',
+  })
   try {
     hostController = await startHost({
       onShowWindow: () => showOrCreateMainWindow(hostError),
@@ -327,6 +345,13 @@ async function startDesktop() {
         herdrController?.notifyVelaSessionChanged(sessionId),
       onVelaStreamDelta: (delta) =>
         herdrController?.notifyVelaStreamDelta(delta),
+      presentAlert: notificationHud.presentAlert,
+      onPreferencesChanged: (saved) => {
+        notificationHud?.updateTheme(saved)
+        if ((saved.notificationStyle ?? 'hud') !== 'hud') {
+          notificationHud?.dismissAll()
+        }
+      },
     })
   } catch (error) {
     hostError = true
@@ -348,21 +373,22 @@ async function startDesktop() {
   )
   nativeTheme.on('updated', () => {
     const prefs = loadPreferences(hostController?.userDataDir)
-    const windows = BrowserWindow.getAllWindows()
+    const windows = getMainWindows()
     applyWindowTheme(windows, prefs.theme, {
       syncThemeSource: false,
       appearance: prefs,
     })
     for (const window of windows) {
-      if (window.isDestroyed()) continue
       window.webContents.send(EVENT, { type: 'system_theme_changed' })
     }
+    notificationHud?.updateTheme(prefs)
   })
   updates = setupUpdates({
     show: () => showOrCreateMainWindow(hostError),
     hostReady: !hostError,
     agentDir: hostController?.agentDir,
     async quit() {
+      notificationHud?.dispose()
       workspaceInspectorController?.dispose()
       herdrController?.dispose()
       await hostController?.dispose()
@@ -392,6 +418,9 @@ async function startDesktop() {
     onShowWindow: () => showOrCreateMainWindow(hostError),
     isNotificationsMuted: () =>
       loadPreferences(hostController?.userDataDir).notificationsMuted === true,
+    isNotificationsDisabled: () =>
+      loadPreferences(hostController?.userDataDir).notificationStyle === 'off',
+    presentAlert: notificationHud.presentAlert,
   })
   workspaceInspectorController = setupWorkspaceInspectorIpc({
     getHerdrClient: () => herdrController?.client,
@@ -452,9 +481,9 @@ app.on('before-quit', (event) => {
   if (!primary || switching) return
   if (updates?.active) {
     event.preventDefault()
-    for (const window of BrowserWindow.getAllWindows()) windowHider.hide(window)
+    for (const window of getMainWindows()) windowHider.hide(window)
     return
   }
-  for (const window of BrowserWindow.getAllWindows()) windowHider.cancel(window)
+  for (const window of getMainWindows()) windowHider.cancel(window)
   shutdown.handleBeforeQuit(event)
 })
