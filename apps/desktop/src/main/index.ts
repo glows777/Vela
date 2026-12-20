@@ -25,6 +25,7 @@ import {
   type ArtifactProtocolController,
   installArtifactProtocol,
   registerArtifactScheme,
+  shouldAllowFrameNavigation,
 } from './artifacts/protocol.ts'
 import {
   type ArtifactRegistry,
@@ -298,6 +299,19 @@ const createWindow = (hostError = false, initial?: ThemeAppearance) => {
 
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (event) => event.preventDefault())
+  window.webContents.on('will-frame-navigate', (details) => {
+    if (details.isMainFrame) return
+    const allowed = shouldAllowFrameNavigation({
+      url: details.url,
+      isMainFrame: details.isMainFrame,
+      isInitiatedByMainFrame:
+        details.initiator != null &&
+        details.initiator === window.webContents.mainFrame,
+      frameUrl: details.frame?.url,
+      initiatorUrl: details.initiator?.url,
+    })
+    if (!allowed) details.preventDefault()
+  })
   window.webContents.on('dom-ready', () => {
     if (!window.isDestroyed()) {
       window.webContents.setZoomLevel(activeZoomLevel)

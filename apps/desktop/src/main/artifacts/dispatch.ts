@@ -200,7 +200,7 @@ function assertRegisterInput(value: unknown): ArtifactRegisterInput {
   if (value.source.kind === 'workspace') {
     const target = assertWorkspaceTarget(value.source.target)
     const relPath = validateRelativePath(value.source.path, 'source.path')
-    if (relPath.split('/').includes('.git')) {
+    if (relPath.split('/').some((seg) => seg.toLowerCase() === '.git')) {
       throw new Error('Access to .git metadata is forbidden')
     }
     const mime = assertOptionalMime(value.source.mime)

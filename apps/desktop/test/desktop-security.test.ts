@@ -28,6 +28,7 @@ async function makeDesktopFixture(
       })
       window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
       window.webContents.on('will-navigate', (e) => e.preventDefault())
+      window.webContents.on('will-frame-navigate', (e) => e.preventDefault())
       session.defaultSession.setPermissionRequestHandler((_c, _p, r) => r(false))
     `,
     'src/main/artifacts/protocol.ts': `

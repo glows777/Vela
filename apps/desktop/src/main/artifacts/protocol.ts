@@ -10,11 +10,13 @@ import {
   type ArtifactProtocolOptions,
   type ArtifactProtocolSession,
   createArtifactRequestHandler,
+  shouldAllowFrameNavigation,
 } from './handler.ts'
 import type { ArtifactRegistry } from './registry.ts'
 import type { ArtifactWorkspaceProxy } from './workspace-proxy.ts'
 
 export type { ArtifactProtocolController, ArtifactProtocolOptions }
+export { shouldAllowFrameNavigation }
 
 /** Registers `vela-artifact://` as a standard secure scheme; MUST run before `app.whenReady()`. */
 export function registerArtifactScheme(): void {

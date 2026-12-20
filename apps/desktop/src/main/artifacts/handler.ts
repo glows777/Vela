@@ -39,6 +39,93 @@ export type ArtifactProtocolOptions = {
   getParentOrigin?: () => string | undefined
 }
 
+export type FrameNavigationInput = {
+  url: string
+  isMainFrame: boolean
+  isInitiatedByMainFrame: boolean
+  frameUrl?: string | null
+  initiatorUrl?: string | null
+}
+
+type ParsedFrameOrigin =
+  | { kind: 'about-blank' }
+  | { kind: 'vela-artifact'; origin: string }
+  | { kind: 'loopback'; origin: string }
+
+function parseAllowedFrameUrl(rawUrl: string): ParsedFrameOrigin | null {
+  if (rawUrl === 'about:blank') return { kind: 'about-blank' }
+  let parsed: URL
+  try {
+    parsed = new URL(rawUrl)
+  } catch {
+    return null
+  }
+  if (parsed.username !== '' || parsed.password !== '') return null
+  if (parsed.protocol === `${ARTIFACT_SCHEME}:`) {
+    if (parsed.port !== '') return null
+    const token = parsed.hostname.toLowerCase()
+    if (!isValidArtifactToken(token)) return null
+    return { kind: 'vela-artifact', origin: `${ARTIFACT_SCHEME}://${token}` }
+  }
+  if (parsed.protocol === 'http:' && parsed.hostname === '127.0.0.1') {
+    return { kind: 'loopback', origin: parsed.origin }
+  }
+  return null
+}
+
+function isEmptyOrBlankFrameUrl(url: string | null | undefined): boolean {
+  return !url || url === 'about:blank'
+}
+
+/**
+ * Confinement policy for Electron `will-frame-navigate` events on subframes.
+ * Prevents untrusted `vela-artifact://` frames from navigating to loopback
+ * services (`http://127.0.0.1:*`), other artifact tokens, or external origins.
+ */
+export function shouldAllowFrameNavigation(
+  input: FrameNavigationInput,
+): boolean {
+  if (input.isMainFrame) return false
+  const target = parseAllowedFrameUrl(input.url)
+  if (!target) return false
+
+  if (input.isInitiatedByMainFrame) {
+    return true
+  }
+
+  // Subframe-initiated or initiator-less (redirect / meta-refresh) navigation
+  // may only stay strictly same-origin within its own artifact token or loopback origin.
+  if (target.kind === 'about-blank') return false
+
+  const hasFrame = !isEmptyOrBlankFrameUrl(input.frameUrl)
+  const hasInitiator = !isEmptyOrBlankFrameUrl(input.initiatorUrl)
+  if (!hasFrame && !hasInitiator) return false
+
+  if (hasFrame) {
+    const frameOrigin = parseAllowedFrameUrl(input.frameUrl!)
+    if (
+      !frameOrigin ||
+      frameOrigin.kind !== target.kind ||
+      frameOrigin.origin !== target.origin
+    ) {
+      return false
+    }
+  }
+
+  if (hasInitiator) {
+    const initiatorOrigin = parseAllowedFrameUrl(input.initiatorUrl!)
+    if (
+      !initiatorOrigin ||
+      initiatorOrigin.kind !== target.kind ||
+      initiatorOrigin.origin !== target.origin
+    ) {
+      return false
+    }
+  }
+
+  return true
+}
+
 function makeTextResponse(
   status: number,
   body: string,

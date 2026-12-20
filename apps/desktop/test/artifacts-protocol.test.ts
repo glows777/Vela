@@ -15,7 +15,10 @@ import {
   buildArtifactCsp,
   injectArtifactBridge,
 } from '../src/main/artifacts/csp.ts'
-import { createArtifactRequestHandler } from '../src/main/artifacts/handler.ts'
+import {
+  createArtifactRequestHandler,
+  shouldAllowFrameNavigation,
+} from '../src/main/artifacts/handler.ts'
 import {
   type ArtifactRegistry,
   createArtifactRegistry,
@@ -382,6 +385,107 @@ describe('vela-artifact:// isolation, method guards, uniform CSP, and LRU lifecy
     expect(registry.revoke(a.token)).toBe(false)
     expect(registry.size()).toBe(0)
   })
+  test('confines subframe navigation via will-frame-navigate policy (blocks loopback SSRF, cross-token jumps, and redirects)', () => {
+    const tokA = 'a'.repeat(32)
+    const tokB = 'b'.repeat(32)
+    const urlA = `${ARTIFACT_SCHEME}://${tokA}/index.html`
+    const urlA2 = `${ARTIFACT_SCHEME}://${tokA}/page2.html`
+    const urlB = `${ARTIFACT_SCHEME}://${tokB}/index.html`
+    const loopback1 = 'http://127.0.0.1:4321/a/1?oa_view=ticket'
+    const loopback1Next = 'http://127.0.0.1:4321/a/1/next'
+    const loopback2 = 'http://127.0.0.1:9999/admin'
+
+    // Main-frame initiated iframe mounts: allow only vela-artifact://, loopback, about:blank.
+    expect(
+      shouldAllowFrameNavigation({
+        url: urlA,
+        isMainFrame: false,
+        isInitiatedByMainFrame: true,
+        frameUrl: 'about:blank',
+      }),
+    ).toBe(true)
+    expect(
+      shouldAllowFrameNavigation({
+        url: loopback1,
+        isMainFrame: false,
+        isInitiatedByMainFrame: true,
+        frameUrl: 'about:blank',
+      }),
+    ).toBe(true)
+    expect(
+      shouldAllowFrameNavigation({
+        url: 'about:blank',
+        isMainFrame: false,
+        isInitiatedByMainFrame: true,
+        frameUrl: urlA,
+      }),
+    ).toBe(true)
+    expect(
+      shouldAllowFrameNavigation({
+        url: 'https://evil.example/',
+        isMainFrame: false,
+        isInitiatedByMainFrame: true,
+      }),
+    ).toBe(false)
+    expect(
+      shouldAllowFrameNavigation({
+        url: 'file:///etc/passwd',
+        isMainFrame: false,
+        isInitiatedByMainFrame: true,
+      }),
+    ).toBe(false)
+
+    // Subframe-initiated and meta-refresh (initiator=null) from vela-artifact://<tokA>:
+    // allow ONLY same-origin vela-artifact://<tokA>; block loopback SSRF, cross-token, external.
+    expect(
+      shouldAllowFrameNavigation({
+        url: urlA2,
+        isMainFrame: false,
+        isInitiatedByMainFrame: false,
+        frameUrl: urlA,
+        initiatorUrl: urlA,
+      }),
+    ).toBe(true)
+    expect(
+      shouldAllowFrameNavigation({
+        url: urlA2,
+        isMainFrame: false,
+        isInitiatedByMainFrame: false,
+        frameUrl: 'about:blank',
+        initiatorUrl: urlA,
+      }),
+    ).toBe(true)
+    for (const blocked of [
+      { url: loopback2, frameUrl: urlA, initiatorUrl: urlA },
+      { url: loopback2, frameUrl: urlA, initiatorUrl: null },
+      { url: loopback2, frameUrl: 'about:blank', initiatorUrl: urlA },
+      { url: urlB, frameUrl: urlA, initiatorUrl: urlA },
+      { url: 'https://evil.example', frameUrl: urlA, initiatorUrl: urlA },
+      { url: loopback1Next, frameUrl: loopback1, initiatorUrl: urlA },
+      { url: loopback2, frameUrl: loopback1, initiatorUrl: loopback1 },
+      { url: urlA, frameUrl: loopback1, initiatorUrl: loopback1 },
+      { url: urlA, frameUrl: '', initiatorUrl: null },
+    ]) {
+      expect(
+        shouldAllowFrameNavigation({
+          isMainFrame: false,
+          isInitiatedByMainFrame: false,
+          ...blocked,
+        }),
+      ).toBe(false)
+    }
+
+    // Same-origin loopback navigation (e.g. open-artifacts embed on fixed port) is allowed.
+    expect(
+      shouldAllowFrameNavigation({
+        url: loopback1Next,
+        isMainFrame: false,
+        isInitiatedByMainFrame: false,
+        frameUrl: loopback1,
+        initiatorUrl: loopback1,
+      }),
+    ).toBe(true)
+  })
 })
 
 describe('HTML bridge script injection, origin scoping, and runtime execution', () => {
@@ -574,6 +678,7 @@ describe('checkDesktopSecurity artifact protocol and CSP guards', () => {
         new BrowserWindow({ webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true } })
         window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
         window.webContents.on('will-navigate', (e) => e.preventDefault())
+        window.webContents.on('will-frame-navigate', (e) => e.preventDefault())
         session.defaultSession.setPermissionRequestHandler((_c, _p, r) => r(false))
       `,
       'src/main/artifacts/protocol.ts': `
@@ -621,11 +726,53 @@ describe('checkDesktopSecurity artifact protocol and CSP guards', () => {
       ],
       [
         {
+          'index.html':
+            '<meta http-equiv="Content-Security-Policy" content="default-src \'self\'; script-src \'self\'; FRAME-SRC *" />',
+        },
+        'CSP frame-src must not allow wildcards or untrusted origins (*)',
+      ],
+      [
+        {
+          'index.html':
+            '<meta http-equiv="Content-Security-Policy" content="default-src \'self\'; script-src \'self\'; child-src *" />',
+        },
+        'CSP child-src must not allow wildcards or untrusted origins (*)',
+      ],
+      [
+        {
+          'index.html':
+            "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self'; script-src 'self'; script-src-elem 'unsafe-inline'\" />",
+        },
+        "CSP script-src-elem must restrict to 'self' or 'none'",
+      ],
+      [
+        {
+          'index.html':
+            "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self'; script-src 'self'; script-src-attr 'unsafe-inline'\" />",
+        },
+        "CSP script-src-attr must restrict to 'none'",
+      ],
+      [
+        {
+          'src/main/index.ts': `
+            registerArtifactScheme()
+            app.whenReady().then(() => { installArtifactProtocol(session.defaultSession, r, p) })
+            new BrowserWindow({ webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true } })
+            window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+            window.webContents.on('will-navigate', (e) => e.preventDefault())
+            session.defaultSession.setPermissionRequestHandler((_c, _p, r) => r(false))
+          `,
+        },
+        'will-frame-navigate',
+      ],
+      [
+        {
           'src/main/index.ts': `
             app.whenReady().then(() => { registerArtifactScheme(); installArtifactProtocol(session.defaultSession, r, p) })
             new BrowserWindow({ webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true } })
             window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
             window.webContents.on('will-navigate', (e) => e.preventDefault())
+            window.webContents.on('will-frame-navigate', (e) => e.preventDefault())
             session.defaultSession.setPermissionRequestHandler((_c, _p, r) => r(false))
           `,
         },

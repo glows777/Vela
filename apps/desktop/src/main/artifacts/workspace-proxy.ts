@@ -52,13 +52,14 @@ export type ArtifactWorkspaceProxyOptions = {
 }
 
 function isInsideRoot(target: string, root: string, sep: string): boolean {
+  if (!root || !target) return false
   if (target === root) return true
   const prefix = root.endsWith(sep) ? root : `${root}${sep}`
   return target.startsWith(prefix)
 }
 
 function hasForbiddenDotGitSegment(relPath: string, sep: string): boolean {
-  return relPath.split(sep).includes('.git')
+  return relPath.split(sep).some((seg) => seg.toLowerCase() === '.git')
 }
 
 function errnoCode(error: unknown): string | undefined {
@@ -223,6 +224,12 @@ async function readRemoteConfinedAsset(
     rootRealRes.value === '/' ? '/' : rootRealRes.value.replace(/\/+$/, '')
   const realTarget =
     targetRealRes.value === '/' ? '/' : targetRealRes.value.replace(/\/+$/, '')
+  if (!realRoot.startsWith('/') || !realTarget.startsWith('/')) {
+    throw new ArtifactProxyError(
+      403,
+      `Remote canonical path must be absolute: ${normalizedPath}`,
+    )
+  }
   if (!isInsideRoot(realTarget, realRoot, '/') || realTarget === realRoot) {
     throw new ArtifactProxyError(
       403,

@@ -240,6 +240,7 @@ describe('local and remote Herdr workspace proxy + confinement', () => {
       `${handle.origin}/demo/escape-file.txt`,
       `${handle.origin}/demo/escape-dir/leak.txt`,
       `${handle.origin}/.git/config`,
+      `${handle.origin}/.GIT/config`,
       `${handle.origin}/demo/git-link.txt`,
     ]) {
       const res = await handler({ method: 'GET', url: forbiddenUrl })
@@ -279,6 +280,8 @@ describe('local and remote Herdr workspace proxy + confinement', () => {
         if (argv[0] === 'realpath') {
           if (target === '/srv/project/web/escape.txt')
             return makeExecResult('/etc/passwd\n')
+          if (target === '/srv/project/web/git-upper-link.txt')
+            return makeExecResult('/srv/project/.GIT/config\n')
           if (target === '/srv/project/web/missing.js')
             return makeExecResult('', 'No such file or directory', 1)
           return makeExecResult(`${target}\n`)
@@ -355,6 +358,8 @@ describe('local and remote Herdr workspace proxy + confinement', () => {
 
     for (const [subpath, expectedStatus] of [
       ['web/escape.txt', 403],
+      ['web/git-upper-link.txt', 403],
+      ['.GIT/config', 403],
       ['web/fifo.pipe', 403],
       ['web', 403],
       ['web/missing.js', 404],
@@ -377,6 +382,35 @@ describe('local and remote Herdr workspace proxy + confinement', () => {
     expect(calls.filter((c) => c.argv?.[0] === 'head').length).toBe(
       headCallsBefore,
     )
+
+    // Remote realpath returning empty or non-absolute root MUST fail closed (403), never fail open.
+    for (const badRootOutput of ['\n', 'relative/project\n']) {
+      const badClient = {
+        getSnapshot: () => makeSnapshot([terminal]),
+        get: async () => terminal,
+        machineExec: async (
+          opts: HerdrExecOptions,
+        ): Promise<HerdrExecResult> => {
+          const argv = opts.argv!
+          if (argv[0] === 'realpath') {
+            return argv[argv.length - 1] === '/srv/project'
+              ? makeExecResult(badRootOutput)
+              : makeExecResult('/etc/passwd\n')
+          }
+          throw new Error(`Unexpected remote call after bad realpath: ${argv}`)
+        },
+      }
+      const badHandler = createArtifactRequestHandler(
+        registry,
+        createArtifactWorkspaceProxy({ getHerdrClient: () => badClient }),
+      )
+      const res = await badHandler({
+        method: 'GET',
+        url: `${handle.origin}/web/index.html`,
+      })
+      expect(res.status).toBe(403)
+      expectUniformStrictHeaders(res, false)
+    }
   })
 })
 
@@ -451,6 +485,28 @@ describe('Artifacts IPC dispatch input validation', () => {
             kind: 'workspace',
             target: { kind: 'session', sessionId: 's1' },
             path: '.git/config',
+          },
+        },
+      },
+      {
+        method: 'register',
+        input: {
+          scope: 'session:ipc',
+          source: {
+            kind: 'workspace',
+            target: { kind: 'session', sessionId: 's1' },
+            path: '.GIT/config',
+          },
+        },
+      },
+      {
+        method: 'register',
+        input: {
+          scope: 'session:ipc',
+          source: {
+            kind: 'workspace',
+            target: { kind: 'session', sessionId: 's1' },
+            path: 'sub/.Git/HEAD',
           },
         },
       },
