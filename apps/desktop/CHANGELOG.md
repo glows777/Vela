@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Preserved previously loaded earlier pages across live `vela-rpc` transcript refreshes (merging fresh tails onto the cached prefix unless history resets or diverges, reconciling concurrent in-flight `loadEarlier` fetches against the latest same-binding cache entry, and disabling redundant 1.2s working polls on push-driven local `vela-rpc` sessions). [#1079](https://github.com/glows777/Vela/issues/1079)
 - Prevented completed Herdr assistant replies from being swallowed into collapsed `<ActivityStepBlock>` rollups when a subsequent assistant wakeup turn starts without an intervening `user` or `system` message across Antigravity (`agy`), Claude Code, Codex, `pi`, and Vela chats by sealing `mergeHerdrAssistantTurns` after non-commentary final answers (while preserving trailing image and duplicate-tool receipts) and resetting `currentAssistant` on Codex `task_complete` / `task_started` events. [#1073](https://github.com/glows777/Vela/issues/1073)
 - Hydrated `PATH` on macOS and Linux GUI launches (when Desktop inherits only bare OS system directories such as `/usr/bin:/bin:/usr/sbin:/sbin`) via a bounded, cached non-interactive login-shell probe (`$SHELL -lc`, `stdin`/`stderr` ignored, 2s timeout) and existing standard user install directories (`~/.local/bin`, `~/.bun/bin`, Homebrew, `~/.nvm`, etc.) ahead of bare system directories before spawning `vela daemon` and local Herdr side-chat processes, while leaving terminal/custom caller `PATH` untouched. [#1069](https://github.com/glows777/Vela/issues/1069)
 

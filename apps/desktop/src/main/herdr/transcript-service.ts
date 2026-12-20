@@ -38,8 +38,8 @@ import type {
   TranscriptIO,
 } from './parsers/types.ts'
 import {
+  executeLoadEarlier,
   type HerdrTranscriptServiceOptions,
-  loadEarlierCachedPage,
   loadTranscriptForBinding,
   persistAutoSessionLabel,
   type TranscriptCacheEntry,
@@ -99,6 +99,10 @@ export class HerdrTranscriptService {
   private readonly inFlightLoads = new Map<
     string,
     Promise<HerdrTranscriptState<Message>>
+  >()
+  private readonly inFlightVelaEarlier = new Map<
+    string,
+    { bindingKey: string; promise: Promise<HerdrTranscriptState<Message>> }
   >()
   private readonly inFlightRefreshes = new Set<string>()
   private readonly queuedRefreshes = new Map<string, boolean>()
@@ -308,33 +312,36 @@ export class HerdrTranscriptService {
   async loadEarlier(address: string): Promise<HerdrTranscriptState<Message>> {
     const cached = this.cache.get(address)
     if (!cached) return this.getTranscript(address, this.watched.has(address))
-    const page = await loadEarlierCachedPage({
+    const existing =
+      cached.binding.kind === 'vela-rpc'
+        ? this.inFlightVelaEarlier.get(address)
+        : undefined
+    if (existing?.bindingKey === cached.bindingKey) return existing.promise
+    const promise = executeLoadEarlier({
       address,
+      cached,
       terminal: this.findTerminal(address),
-      binding: cached.binding,
-      reader: cached.reader,
-      prevCursor: cached.prevCursor,
-      pendingRemoteToolRows: cached.pendingRemoteToolRows,
-      currentState: cached.state,
       io: this.io,
       fetchVelaMessages: this.fetchVelaMessages,
+      isDisposed: () => this.disposed,
+      getCurrent: () => this.cache.get(address),
+    }).then((result) => {
+      if (!result.committed || !result.entry) return result.state
+      this.touchCache(address, result.entry)
+      this.emitIfChanged(result.state)
+      if (result.scheduleFilePrefetch) this.scheduleEarlierPrefetch(address, 0)
+      return result.state
     })
-    if (page.kind === 'none') return cached.state
-    if (this.disposed || this.cache.get(address) !== cached) {
-      return this.cache.get(address)?.state ?? page.state
-    }
-    if (page.failed) return page.state
-    if (page.kind === 'vela-rpc') {
-      cached.prevCursor = page.prevCursor
-      cached.pendingRemoteToolRows = page.pendingRemoteToolRows
-    }
-    cached.state = page.state
-    this.touchCache(address, cached)
-    this.emitIfChanged(page.state)
-    if (page.kind === 'file' && page.state.hasEarlier) {
-      this.scheduleEarlierPrefetch(address, 0)
-    }
-    return page.state
+    if (cached.binding.kind !== 'vela-rpc') return promise
+    this.inFlightVelaEarlier.set(address, {
+      bindingKey: cached.bindingKey,
+      promise,
+    })
+    return promise.finally(() => {
+      if (this.inFlightVelaEarlier.get(address)?.promise === promise) {
+        this.inFlightVelaEarlier.delete(address)
+      }
+    })
   }
 
   async listCandidates(address: string): Promise<HerdrTranscriptCandidate[]> {
@@ -390,6 +397,7 @@ export class HerdrTranscriptService {
     this.cache.get(address)?.reader?.invalidatePrefetch()
     this.cache.delete(address)
     this.inFlightLoads.delete(address)
+    this.inFlightVelaEarlier.delete(address)
     const state = await this.getTranscript(
       address,
       this.desiredWatched.has(address),
@@ -523,6 +531,7 @@ export class HerdrTranscriptService {
       this.manualBindings,
       this.backgroundRefreshes,
       this.inFlightLoads,
+      this.inFlightVelaEarlier,
       this.inFlightRefreshes,
       this.queuedRefreshes,
       this.persistedSessionLabels,
@@ -594,6 +603,7 @@ export class HerdrTranscriptService {
       terminal,
       binding,
       cached: this.cache.get(address),
+      getCached: () => this.cache.get(address),
       manualKey: manualBindingKeyOf(this.manualBindings.get(address)),
       io: this.io,
       pageSize: this.pageSize,

@@ -36,11 +36,15 @@ import {
   toBindingTerminal,
 } from './transcript-watch.ts'
 import {
-  loadVelaRpcEarlierState,
+  fetchVelaRpcEarlierPage,
   loadVelaRpcState,
-  type RemoteVelaToolRow,
   type VelaMessagesFetcher,
 } from './vela-remote.ts'
+import {
+  applyVelaRpcEarlierPage,
+  type RemoteVelaToolRow,
+  sharesVelaHistoryAnchor,
+} from './vela-rpc-merge.ts'
 
 export type HerdrTranscriptServiceOptions = {
   client: Pick<
@@ -125,6 +129,7 @@ export async function loadTranscriptForBinding(input: {
   terminal: HerdrTerminal
   binding: SessionBinding
   cached?: TranscriptCacheEntry
+  getCached?: () => TranscriptCacheEntry | undefined
   manualKey: string | null
   io: TranscriptIO
   pageSize?: number
@@ -170,13 +175,17 @@ export async function loadTranscriptForBinding(input: {
   }
 
   if (binding.kind === 'vela-rpc') {
+    const readSameBinding = () => {
+      const latest = input.getCached ? input.getCached() : cached
+      return latest && latest.bindingKey === key ? latest : undefined
+    }
     const loaded = await loadVelaRpcState({
       address,
       terminal,
       binding,
       io,
       fetchVelaMessages: input.fetchVelaMessages,
-      cachedState: cached?.state,
+      getCached: readSameBinding,
     })
     return build(loaded.state, {
       prevCursor: loaded.prevCursor,
@@ -258,82 +267,112 @@ export function validateManualBinding(input: {
   return { engine, sessionId, path }
 }
 
-/** Loads an older page for a cached `file` or `vela-rpc` transcript binding. */
-export async function loadEarlierCachedPage(input: {
+/** Loads an older page for a cached `file` or `vela-rpc` binding and reconciles against the latest cache entry. */
+export async function executeLoadEarlier(input: {
   address: string
+  cached: TranscriptCacheEntry
   terminal?: HerdrTerminal
-  binding: SessionBinding
-  reader?: TranscriptTailReader
-  prevCursor?: string
-  pendingRemoteToolRows?: readonly RemoteVelaToolRow[]
-  currentState: HerdrTranscriptState<Message>
   io: TranscriptIO
   fetchVelaMessages?: VelaMessagesFetcher
+  isDisposed: () => boolean
+  getCurrent: () => TranscriptCacheEntry | undefined
 }): Promise<{
-  kind: 'file' | 'vela-rpc' | 'none'
+  committed: boolean
+  entry?: TranscriptCacheEntry
   state: HerdrTranscriptState<Message>
-  prevCursor?: string
-  pendingRemoteToolRows?: RemoteVelaToolRow[]
-  failed?: boolean
+  scheduleFilePrefetch?: boolean
 }> {
   const {
     address,
+    cached,
     terminal,
-    binding,
-    reader,
-    prevCursor,
-    pendingRemoteToolRows,
-    currentState,
     io,
     fetchVelaMessages,
+    isDisposed,
+    getCurrent,
   } = input
-  if (binding.kind === 'file' && reader) {
+  if (cached.binding.kind === 'file' && cached.reader) {
+    let state: HerdrTranscriptState<Message>
+    let failed = false
     try {
-      const parsed = await reader.loadEarlier()
-      const base = parsedToTranscriptState(address, binding, parsed)
-      const state = currentState.sessionTitle
-        ? { ...base, sessionTitle: currentState.sessionTitle }
+      const parsed = await cached.reader.loadEarlier()
+      const base = parsedToTranscriptState(address, cached.binding, parsed)
+      state = cached.state.sessionTitle
+        ? { ...base, sessionTitle: cached.state.sessionTitle }
         : base
-      return { kind: 'file', state }
     } catch (error) {
-      return {
-        kind: 'file',
-        failed: true,
-        state: {
-          ...currentState,
-          error: error instanceof Error ? error.message : String(error),
-        },
+      failed = true
+      state = {
+        ...cached.state,
+        error: error instanceof Error ? error.message : String(error),
       }
     }
+    const current = getCurrent()
+    if (isDisposed() || current !== cached) {
+      return { committed: false, state: current?.state ?? state }
+    }
+    if (failed) return { committed: false, state }
+    cached.state = state
+    return {
+      committed: true,
+      entry: cached,
+      state,
+      scheduleFilePrefetch: state.hasEarlier,
+    }
   }
-  if (binding.kind === 'vela-rpc' && prevCursor && terminal) {
+  if (cached.binding.kind === 'vela-rpc' && cached.prevCursor && terminal) {
+    const binding = cached.binding
     try {
-      const loaded = await loadVelaRpcEarlierState({
-        address,
+      const page = await fetchVelaRpcEarlierPage({
         terminal,
         binding,
-        prevCursor,
-        cached: currentState,
-        pendingRemoteToolRows,
+        prevCursor: cached.prevCursor,
         io,
         fetchVelaMessages,
       })
-      return {
-        kind: 'vela-rpc',
-        state: loaded.state,
-        prevCursor: loaded.prevCursor,
-        pendingRemoteToolRows: loaded.pendingRemoteToolRows,
+      if (isDisposed()) return { committed: false, state: cached.state }
+      const current = getCurrent()
+      if (!current || current.bindingKey !== cached.bindingKey) {
+        return { committed: false, state: current?.state ?? cached.state }
       }
+      if (
+        current.prevCursor !== cached.prevCursor ||
+        (current !== cached &&
+          !sharesVelaHistoryAnchor(
+            cached.state.messages,
+            current.state.messages,
+          ))
+      ) {
+        return { committed: false, state: current.state }
+      }
+      const merged = applyVelaRpcEarlierPage({
+        address,
+        binding,
+        cached: current.state,
+        pendingRemoteToolRows: current.pendingRemoteToolRows,
+        page,
+      })
+      current.prevCursor = merged.prevCursor
+      current.pendingRemoteToolRows = merged.pendingRemoteToolRows
+      current.state = merged.state
+      return { committed: true, entry: current, state: merged.state }
     } catch (error) {
+      const current = getCurrent()
+      if (
+        isDisposed() ||
+        !current ||
+        current.bindingKey !== cached.bindingKey
+      ) {
+        return { committed: false, state: current?.state ?? cached.state }
+      }
       return {
-        kind: 'vela-rpc',
-        failed: true,
+        committed: false,
         state: {
-          ...currentState,
+          ...current.state,
           error: error instanceof Error ? error.message : String(error),
         },
       }
     }
   }
-  return { kind: 'none', state: currentState }
+  return { committed: false, state: cached.state }
 }
