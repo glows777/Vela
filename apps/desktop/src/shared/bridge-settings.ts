@@ -1,6 +1,7 @@
 /** Serializable settings, preferences, model setup, and Lark configuration bridge types. */
 
 import type { EngineId } from './engine.ts'
+import type { NotificationStyle } from './notification-hud.ts'
 import type { AppInfo, WorkspacePreference } from './owner-bridge.ts'
 import type { ThemeAppearance } from './theme-engine.ts'
 
@@ -37,6 +38,7 @@ export type WindowBounds = {
 export type DesktopPreferences = ThemeAppearance & {
   automaticUpdates?: boolean
   notificationsMuted?: boolean
+  notificationStyle?: NotificationStyle
   defaultDriver?: EngineId
   stopDaemonOnQuit: boolean
   chatTextSize: ChatTextSize
@@ -66,6 +68,7 @@ export type SettingsState = ThemeAppearance & {
   model?: string
   defaultDriver?: EngineId
   notificationsMuted?: boolean
+  notificationStyle?: NotificationStyle
   thinkingLevel?: ThinkingLevel | 'max'
   stopDaemonOnQuit: boolean
   chatTextSize: ChatTextSize

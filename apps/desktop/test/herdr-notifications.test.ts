@@ -181,7 +181,11 @@ describe('HerdrNotificationController', () => {
       address: 't1',
       state: 'blocked',
       title: 'Needs your input · Fix auth bug',
+      cardTitle: 'Fix auth bug',
       body: 'Run bun test?',
+      subtitle: 'app · Claude Code',
+      engine: 'claude',
+      stateLabel: 'Needs input',
       silent: false,
     })
 
@@ -224,7 +228,11 @@ describe('HerdrNotificationController', () => {
       address: 't1',
       state: 'error',
       title: 'Agent error · Fix auth bug',
+      cardTitle: 'Fix auth bug',
       body: 'API 503',
+      subtitle: 'app · Claude Code',
+      engine: 'claude',
+      stateLabel: 'Error',
       silent: false,
     })
 
@@ -439,7 +447,11 @@ describe('HerdrNotificationController', () => {
       address: 't1',
       state: 'done',
       title: 'Agent finished · Fix auth bug',
+      cardTitle: 'Fix auth bug',
       body: 'Tests passed',
+      subtitle: 'app · Claude Code',
+      engine: 'claude',
+      stateLabel: 'Finished',
       silent: false,
     })
 
@@ -638,5 +650,181 @@ describe('HerdrNotificationController', () => {
         mutedSpaces: ['::folder:/workspace/untracked'],
       }),
     ).toBe(true)
+  })
+
+  test('extracts real assistant/approval preview with timeout fallback and formats remote machine subtitle', async () => {
+    const shown: HerdrNotificationPayload[] = []
+    let previewMode: 'fast' | 'slow' = 'fast'
+
+    const controller = new HerdrNotificationController({
+      present: (payload) => {
+        shown.push(payload)
+        return undefined
+      },
+      onNavigateTerminal: () => {},
+      isWindowFocused: () => false,
+      isHerdrFrontmost: async () => false,
+      previewTimeoutMs: 35,
+      resolvePreview: async (_terminal, alertState) => {
+        if (previewMode === 'slow') {
+          await Bun.sleep(200)
+          return 'Too late'
+        }
+        if (alertState === 'done') {
+          return '## Done\nAll **18** checks passed in `notification-hud-model.test.ts`.'
+        }
+        return 'Allow running `gh pr merge 1039 --squash`?'
+      },
+      env: {},
+    })
+
+    const remoteWorking = makeTerminal({
+      address: 'dev-box/t9',
+      machine: 'dev-box',
+      engine: 'codex',
+      title: 'Codex · Fix memory lock',
+      cwd: '/srv/vela',
+      foreground: {
+        pid: 300,
+        name: 'codex',
+        argv: ['codex'],
+        cwd: '/srv/vela',
+      },
+      status: { state: 'working', app: 'codex' },
+      status_ms: 100,
+      turn: 1,
+    })
+    controller.observeSnapshot(makeSnapshot([remoteWorking]))
+
+    // Fast preview on working -> done strips markdown and formats remote subtitle.
+    controller.observeSnapshot(
+      makeSnapshot([
+        {
+          ...remoteWorking,
+          status: { state: 'done', app: 'codex', msg: 'Fallback status' },
+          status_ms: 200,
+          turn: 2,
+        },
+      ]),
+    )
+    await waitUntil(() => shown.length >= 1, 'fast done preview notification')
+    expect(shown).toHaveLength(1)
+    expect(shown[0]).toEqual({
+      address: 'dev-box/t9',
+      state: 'done',
+      title: 'Agent finished · Codex · Fix memory lock',
+      cardTitle: 'Fix memory lock',
+      body: 'Done All 18 checks passed in notification-hud-model.test.ts.',
+      subtitle: 'dev-box / vela · Codex',
+      engine: 'codex',
+      stateLabel: 'Finished',
+      silent: false,
+    })
+
+    // Fast approval preview on blocked replaces generic body.
+    controller.observeSnapshot(
+      makeSnapshot([
+        {
+          ...remoteWorking,
+          status: { state: 'blocked', kind: 'permission', app: 'codex' },
+          status_ms: 300,
+          turn: 2,
+        },
+      ]),
+    )
+    await waitUntil(() => shown.length >= 2, 'fast blocked approval preview')
+    expect(shown).toHaveLength(2)
+    expect(shown[1]!.body).toBe('Allow running gh pr merge 1039 --squash?')
+    expect(shown[1]!.stateLabel).toBe('Needs input')
+
+    // Slow preview exceeding timeout falls back cleanly to status.msg without stalling delivery.
+    previewMode = 'slow'
+    controller.observeSnapshot(
+      makeSnapshot([
+        {
+          ...remoteWorking,
+          status: { state: 'working', app: 'codex' },
+          status_ms: 350,
+          turn: 3,
+        },
+      ]),
+    )
+    const started = performance.now()
+    controller.observeSnapshot(
+      makeSnapshot([
+        {
+          ...remoteWorking,
+          status: {
+            state: 'done',
+            app: 'codex',
+            msg: 'Fallback after timeout',
+          },
+          status_ms: 400,
+          turn: 3,
+        },
+      ]),
+    )
+    await waitUntil(() => shown.length >= 3, 'timeout fallback notification')
+    expect(performance.now() - started).toBeLessThan(250)
+    expect(shown).toHaveLength(3)
+    expect(shown[2]!.body).toBe('Fallback after timeout')
+
+    controller.dispose()
+  })
+
+  test('short-circuits before lsappinfo, resolvePreview, and present when notifications are disabled (style=off)', async () => {
+    let frontmostCalls = 0
+    let previewCalls = 0
+    let presentCalls = 0
+    const controller = new HerdrNotificationController({
+      present: () => {
+        presentCalls += 1
+        return undefined
+      },
+      onNavigateTerminal: () => {},
+      isWindowFocused: () => false,
+      isDisabled: () => true,
+      isHerdrFrontmost: async () => {
+        frontmostCalls += 1
+        return false
+      },
+      resolvePreview: async () => {
+        previewCalls += 1
+        return 'Should never run'
+      },
+      env: {},
+    })
+
+    const working = makeTerminal({
+      address: 't-off',
+      status: { state: 'working', app: 'claude-code' },
+      status_ms: 100,
+    })
+    controller.observeSnapshot(makeSnapshot([working]))
+    controller.observeSnapshot(
+      makeSnapshot([
+        {
+          ...working,
+          status: { state: 'done', app: 'claude-code', msg: 'Finished' },
+          status_ms: 200,
+          turn: 2,
+        },
+      ]),
+    )
+    controller.observeSnapshot(
+      makeSnapshot([
+        {
+          ...working,
+          status: { state: 'blocked', kind: 'permission', app: 'claude-code' },
+          status_ms: 300,
+          turn: 2,
+        },
+      ]),
+    )
+    await Bun.sleep(25)
+    expect(frontmostCalls).toBe(0)
+    expect(previewCalls).toBe(0)
+    expect(presentCalls).toBe(0)
+    controller.dispose()
   })
 })

@@ -22,6 +22,10 @@ import type {
 import type { LocalSubmit } from './local-submit.ts'
 import type { MainSessionBridge, MainSessionRequest } from './main-session.ts'
 import type * as MessageSearch from './message-search.ts'
+import {
+  isNotificationStyle,
+  type NotificationStyle,
+} from './notification-hud.ts'
 import type {
   ComposerAttachment,
   HostAssetCatalog,
@@ -107,6 +111,8 @@ export type Session = {
 export type { LocalSubmit } from './local-submit.ts'
 
 export {
+  isNotificationStyle,
+  type NotificationStyle,
   THEME_PREFERENCES,
   type ThemeAppearance,
   type ThemePreference,
@@ -230,6 +236,25 @@ export type ContextMenuItem =
   | { type: 'separator' }
   | { id: string; label: string; enabled?: boolean; type?: 'normal' }
 
+type CreateSessionInput = {
+  projectId?: string | null
+  name?: string
+  cwd?: string
+  driver?: string
+  model?: string | null
+  thinkingLevel?: string | null
+  environment?: string
+}
+
+type MessagesInput = {
+  sessionId: string
+  after?: string
+  cursor?: string
+  before?: string
+  recent?: boolean
+  limit?: number
+}
+
 export interface DesktopBridge
   extends BranchBridge,
     EngineCatalogBridge,
@@ -255,15 +280,7 @@ export interface DesktopBridge
   savePreferences(input: Partial<DesktopPreferences>): Promise<SettingsState>
   pinWorkspace(cwd: string): Promise<{ cwd: string; settings: SettingsState }>
   sessions(channel: string, chatId?: string): Promise<Session[]>
-  createSession(input: {
-    projectId?: string | null
-    name?: string
-    cwd?: string
-    driver?: string
-    model?: string | null
-    thinkingLevel?: string | null
-    environment?: string
-  }): Promise<Session>
+  createSession(input: CreateSessionInput): Promise<Session>
   renameSession(input: {
     sessionId: string
     name: string
@@ -315,14 +332,9 @@ export interface DesktopBridge
   /** Resolves the OS path of a dropped File object when available in Electron. */
   getDroppedFilePath?(file: File): string | undefined
   /** Unified session history (`after`/`cursor` forward, `recent`/`before` backward). */
-  messages(input: {
-    sessionId: string
-    after?: string
-    cursor?: string
-    before?: string
-    recent?: boolean
-    limit?: number
-  }): Promise<{ messages: Message[]; nextCursor?: string; prevCursor?: string }>
+  messages(
+    input: MessagesInput,
+  ): Promise<{ messages: Message[]; nextCursor?: string; prevCursor?: string }>
   /** Opens the enabled group in Lark. A topic has no documented deep link. */
   openLarkChat(chatId: string): Promise<void>
   openMessageLink(url: string): Promise<void>
@@ -404,6 +416,7 @@ export interface DesktopBridge
   listApprovals(sessionId?: string): Promise<PendingApproval[]>
   resolveApproval(input: ResolveApprovalInput): Promise<boolean>
   trayState(): Promise<TraySnapshot>
+  setActiveSessions?(sessionIds: readonly string[]): Promise<void>
   herdr: import('./herdr.ts').HerdrBridge<Message>
   workspaceInspector: import('./workspace-inspector.ts').WorkspaceInspectorBridge
   onEvent(listener: (event: Event) => void): () => void
@@ -426,18 +439,7 @@ export type Request =
   | { method: 'savePreferences'; input: Partial<DesktopPreferences> }
   | { method: 'pinWorkspace'; cwd: string }
   | { method: 'sessions'; channel: string; chatId?: string }
-  | {
-      method: 'createSession'
-      input: {
-        projectId?: string | null
-        name?: string
-        cwd?: string
-        driver?: string
-        model?: string | null
-        thinkingLevel?: string | null
-        environment?: string
-      }
-    }
+  | { method: 'createSession'; input: CreateSessionInput }
   | { method: 'renameSession'; input: { sessionId: string; name: string } }
   | {
       method: 'deleteSession'
@@ -479,17 +481,7 @@ export type Request =
       input: UserImageRequest | import('./images.ts').ReadOutputImageInput
     }
   | { method: 'loadExternalImage'; url: string }
-  | {
-      method: 'messages'
-      input: {
-        sessionId: string
-        after?: string
-        cursor?: string
-        before?: string
-        recent?: boolean
-        limit?: number
-      }
-    }
+  | { method: 'messages'; input: MessagesInput }
   | { method: 'openLarkChat'; chatId: string }
   | { method: 'openMessageLink'; url: string }
   | { method: 'copyMessageCode'; text: string }
@@ -563,3 +555,4 @@ export type Request =
   | { method: 'listApprovals'; sessionId?: string }
   | { method: 'resolveApproval'; input: ResolveApprovalInput }
   | { method: 'trayState' }
+  | { method: 'setActiveSessions'; sessionIds: readonly string[] }

@@ -14,6 +14,7 @@ import {
   type DesktopPreferences,
   EVENT,
   type Event,
+  type NotificationStyle,
   REQUEST,
   type Request,
   type SettingsState,
@@ -25,64 +26,29 @@ import * as maintenance from './desktop-maintenance.ts'
 import { resolveGlobalDefaultDriver } from './engine-selection.ts'
 import { createReconnectableEventCatchUp } from './event-catchup.ts'
 import { loadExternalImage } from './external-images.ts'
-import {
-  createHydratedSenderTracker,
-  createTargetStreamPublisher,
-} from './hydrated-senders.ts'
+import * as hydrated from './hydrated-senders.ts'
 import { readImage } from './image-thumbnails.ts'
 import * as mainSession from './main-session-request.ts'
 import { desktopMessageSearch, workspaceActivity } from './message-search.ts'
+import type { DesktopAlertPresenter } from './notification-hud.ts'
+import { filterMainWindows } from './notification-hud-model.ts'
 import { createDesktopNotificationController } from './notifications.ts'
 import { createSessionOwnershipCache } from './ownership-cache.ts'
 import { loadPreferences, pinWorkspacePreference } from './preferences.ts'
 import * as attachments from './runtime-attachments.ts'
 import * as bridge from './runtime-bridge.ts'
-import {
-  createManagedDaemonClient,
-  isDisconnectError,
-  MUTATING_REQUEST_METHODS,
-  safeUserDataDir,
-} from './runtime-connection.ts'
-import {
-  buildMessageProvenanceError,
-  isStandaloneVelaChangeEvent,
-  logAndBuildDroppedEventError,
-  mapChannelHistoryChangedEvent,
-  mapChannelStatusEvents,
-  mapThreadUpdatedEvent,
-  publishDesktopRuntimeEvent,
-  shouldRefreshTrayForEvent,
-} from './runtime-events.ts'
+import * as runtimeConn from './runtime-connection.ts'
+import * as runtimeEvents from './runtime-events.ts'
 import { localCommitMetadata } from './runtime-history.ts'
 import * as listing from './runtime-listing.ts'
-import {
-  handleDesktopOwnerRequest,
-  isOwnerRequestMethod,
-  type OwnerRequest,
-  resolveSessionEngineDefaults,
-} from './runtime-owner.ts'
-import { createDesktopReveal } from './runtime-reveal.ts'
+import * as owner from './runtime-owner.ts'
+import * as reveal from './runtime-reveal.ts'
 import { handleDesktopRoutineRequest } from './runtime-routines.ts'
-import {
-  evictSessionEventHistory,
-  fetchActiveToolFinishes,
-  observeSessionHistoryEvent,
-  resolveStreamHydrationTarget,
-} from './runtime-session-history.ts'
-import {
-  isLarkChannelEnabled as isLarkEnabled,
-  isStreamStepCommit,
-} from './runtime-stream.ts'
-import {
-  createSessionStreamDispatcher,
-  type SessionStreamDispatcher,
-} from './runtime-stream-dispatcher.ts'
+import * as sessionHistory from './runtime-session-history.ts'
+import * as stream from './runtime-stream.ts'
+import * as streamDispatch from './runtime-stream-dispatcher.ts'
 import { handleTerminal } from './terminal-request.ts'
-import {
-  type DesktopTrayHost,
-  startDesktopTrayHost,
-  TRAY_REFRESH_METHODS,
-} from './tray-host.ts'
+import * as tray from './tray-host.ts'
 import { applyWindowTheme } from './window-material.ts'
 
 export interface DesktopHostController {
@@ -108,33 +74,32 @@ export async function startHost(options?: {
   onShowWindow?: () => BrowserWindow | undefined
   onVelaSessionChanged?: (sessionId: string) => void
   onVelaStreamDelta?: (delta: StreamDeltaEvent) => void
+  presentAlert?: DesktopAlertPresenter
+  onPreferencesChanged?: (saved: DesktopPreferences) => void
 }): Promise<DesktopHostController> {
   const clientIdTracker = new bridge.DesktopClientIdTracker()
   const eventCatchUp = createReconnectableEventCatchUp()
   const liveSeq = () => eventCatchUp.liveSeq()
   const ownershipCache = createSessionOwnershipCache()
   const retryTimersBySession = new Map<string, ReturnType<typeof setTimeout>>()
-  let activeDispatcher: SessionStreamDispatcher | undefined
+  let activeDispatcher: streamDispatch.SessionStreamDispatcher | undefined
   let activeDispatcherRt: VelaRuntime | undefined
-  const hydratedSenders = createHydratedSenderTracker<WebContents>()
+  const hydratedSenders = hydrated.createHydratedSenderTracker<WebContents>()
   let pendingLarkDiscovery: { chatId: string; name?: string } | undefined
-  let trayHost: DesktopTrayHost | undefined
+  let trayHost: tray.DesktopTrayHost | undefined
   let disposed = false
   let cachedLocalProjectRoots: string[] = []
 
+  const getMainWindows = () => filterMainWindows(BrowserWindow.getAllWindows())
   const publish = (event: Event) => {
     if (disposed) return
-    for (const window of BrowserWindow.getAllWindows()) {
-      if (!window.isDestroyed()) window.webContents.send(EVENT, event)
-    }
+    for (const window of getMainWindows()) window.webContents.send(EVENT, event)
   }
 
-  const isAnyWindowVisible = () =>
-    BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.isVisible())
-  const isAnyWindowFocused = () =>
-    BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.isFocused())
+  const isAnyWindowVisible = () => getMainWindows().some((w) => w.isVisible())
+  const isAnyWindowFocused = () => getMainWindows().some((w) => w.isFocused())
 
-  const { revealAndPublish, revealAndNavigate } = createDesktopReveal({
+  const { revealAndPublish, revealAndNavigate } = reveal.createDesktopReveal({
     isDisposed: () => disposed,
     publish,
     refreshTray: () => trayHost?.refreshMenu(),
@@ -142,13 +107,19 @@ export async function startHost(options?: {
   })
 
   let notificationsMuted = false
+  let notificationStyle: NotificationStyle = 'hud'
   const notificationsController = createDesktopNotificationController({
     onNavigateSession: revealAndNavigate,
+    present: options?.presentAlert,
+    getStyle: () => notificationStyle,
+    getRuntime: () => (conn.disconnected ? undefined : conn.runtime()),
+    isWindowFocused: isAnyWindowFocused,
     isMuted: () => notificationsMuted,
   })
 
   const clearTimersAndCache = () => {
-    if (activeDispatcherRt) evictSessionEventHistory(activeDispatcherRt)
+    if (activeDispatcherRt)
+      sessionHistory.evictSessionEventHistory(activeDispatcherRt)
     ownershipCache.clear()
     activeDispatcher?.dispose()
     activeDispatcher = undefined
@@ -156,6 +127,7 @@ export async function startHost(options?: {
     hydratedSenders.reset()
     for (const timer of retryTimersBySession.values()) clearTimeout(timer)
     retryTimersBySession.clear()
+    notificationsController.clearPreviews()
     cachedLocalProjectRoots = []
   }
 
@@ -166,7 +138,7 @@ export async function startHost(options?: {
   ) => {}
   let refreshTray = async (_rt?: VelaRuntime) => {}
   let markTrayDisconnected = () => {}
-  const conn = await createManagedDaemonClient(
+  const conn = await runtimeConn.createManagedDaemonClient(
     publish,
     clearTimersAndCache,
     (nextRt) => {
@@ -175,20 +147,21 @@ export async function startHost(options?: {
     },
     () => markTrayDisconnected(),
   )
-  const userDataDir = safeUserDataDir(conn.agentDir)
+  const userDataDir = runtimeConn.safeUserDataDir(conn.agentDir)
   const initialPrefs = loadPreferences(userDataDir)
   let pinnedWorkspaces = initialPrefs.pinnedWorkspaces ?? []
   let lastRuntimeSettings: RuntimeSettingsState | undefined
   notificationsMuted = initialPrefs.notificationsMuted === true
+  notificationStyle = initialPrefs.notificationStyle ?? 'hud'
   const syncPinned = (next: readonly string[] | undefined) => {
     pinnedWorkspaces = ownershipCache.syncPinned(pinnedWorkspaces, next)
   }
   const applySavedPreferences = (saved: DesktopPreferences) => {
     syncPinned(saved.pinnedWorkspaces)
     notificationsMuted = saved.notificationsMuted === true
-    applyWindowTheme(BrowserWindow.getAllWindows(), saved.theme, {
-      appearance: saved,
-    })
+    notificationStyle = saved.notificationStyle ?? 'hud'
+    applyWindowTheme(getMainWindows(), saved.theme, { appearance: saved })
+    options?.onPreferencesChanged?.(saved)
   }
   const withPreferences = (state: RuntimeSettingsState): SettingsState => {
     lastRuntimeSettings = state
@@ -210,13 +183,13 @@ export async function startHost(options?: {
     }
     const dispatcher = activeDispatcher
     const publishTo = targetSender
-      ? createTargetStreamPublisher<Event, WebContents>({
+      ? hydrated.createTargetStreamPublisher<Event, WebContents>({
           channel: EVENT,
           targetSender,
           targetToken,
           isDisposed: () => disposed,
           isCurrent: hydratedSenders.isCurrent,
-          getAllWindows: () => BrowserWindow.getAllWindows(),
+          getAllWindows: () => getMainWindows(),
         })
       : undefined
     const all = await rt.sessions
@@ -229,7 +202,10 @@ export async function startHost(options?: {
     await Promise.all(
       resumable.map(async (record) => {
         if (disposed || conn.runtime() !== rt) return
-        const target = await resolveStreamHydrationTarget(rt, record)
+        const target = await sessionHistory.resolveStreamHydrationTarget(
+          rt,
+          record,
+        )
         if (!target || disposed || conn.runtime() !== rt) return
         const { runId, suspended } = target
         ownershipCache.invalidate(record.id)
@@ -239,7 +215,7 @@ export async function startHost(options?: {
           () => rt.events.bufferedDeltas(record.id),
           publishTo,
           record.driver === 'codex' && runId
-            ? () => fetchActiveToolFinishes(rt, record, runId)
+            ? () => sessionHistory.fetchActiveToolFinishes(rt, record, runId)
             : undefined,
           suspended ? { suspended: true } : undefined,
         )
@@ -250,7 +226,7 @@ export async function startHost(options?: {
   try {
     const bindSubscriptions = (rt: VelaRuntime): (() => void) => {
       activeDispatcher?.dispose()
-      const dispatcher = createSessionStreamDispatcher({
+      const dispatcher = streamDispatch.createSessionStreamDispatcher({
         isActive: () => !disposed && conn.runtime() === rt,
         ...ownershipCache.forRuntime(rt, () => pinnedWorkspaces),
         publish,
@@ -265,19 +241,23 @@ export async function startHost(options?: {
           (event, deliveryMeta) =>
             dispatcher.enqueueDurable(event.sessionId, event.seq, async () => {
               if (disposed || conn.runtime() !== rt) return
-              observeSessionHistoryEvent(rt, event)
+              sessionHistory.observeSessionHistoryEvent(rt, event)
+              notificationsController.observeEvent(event)
               ownershipCache.onRuntimeEvent(event)
-              if (isStandaloneVelaChangeEvent(event)) {
+              if (runtimeEvents.isStandaloneVelaChangeEvent(event)) {
                 options?.onVelaSessionChanged?.(event.sessionId)
               }
               if (event.type === 'session_reset') {
-                evictSessionEventHistory(rt, event.sessionId)
+                sessionHistory.evictSessionEventHistory(rt, event.sessionId)
                 dispatcher.invalidateSession(event.sessionId)
               } else if (
                 event.type === 'thread_updated' &&
                 event.reason === 'deleted'
               ) {
-                evictSessionEventHistory(rt, event.threadSessionId)
+                sessionHistory.evictSessionEventHistory(
+                  rt,
+                  event.threadSessionId,
+                )
               } else if (
                 event.type === 'run_finished' &&
                 event.status !== 'waiting_human'
@@ -293,7 +273,10 @@ export async function startHost(options?: {
                 pinnedWorkspaces,
               )
               if (!info || disposed || conn.runtime() !== rt) return
-              if (info.channel === 'lark' && !(await isLarkEnabled(rt))) {
+              if (
+                info.channel === 'lark' &&
+                !(await stream.isLarkChannelEnabled(rt))
+              ) {
                 return
               }
               if (event.type === 'run_started' && info.channel === 'local') {
@@ -311,7 +294,7 @@ export async function startHost(options?: {
                         pinnedWorkspaces,
                       )
                 if (disposed || conn.runtime() !== rt) return
-                const mapped = mapThreadUpdatedEvent(
+                const mapped = runtimeEvents.mapThreadUpdatedEvent(
                   event,
                   info.chatId,
                   threadInfo?.session,
@@ -332,13 +315,13 @@ export async function startHost(options?: {
                   persistedMeta = meta
                 } catch (cause) {
                   if (!disposed && conn.runtime() === rt) {
-                    publish(buildMessageProvenanceError(cause))
+                    publish(runtimeEvents.buildMessageProvenanceError(cause))
                   }
                   throw cause
                 }
               }
               if (disposed || conn.runtime() !== rt) return
-              publishDesktopRuntimeEvent({
+              runtimeEvents.publishDesktopRuntimeEvent({
                 event,
                 info,
                 clientIdTracker,
@@ -353,7 +336,7 @@ export async function startHost(options?: {
                 replayed: deliveryMeta.replayed,
                 publish,
               })
-              if (isStreamStepCommit(event)) {
+              if (stream.isStreamStepCommit(event)) {
                 // Only now is the commit on the page: hydration may discard snapshots it covers.
                 dispatcher.noteCommitDelivered(
                   event.sessionId,
@@ -367,14 +350,14 @@ export async function startHost(options?: {
                 windowFocused: isAnyWindowFocused(),
                 replayed: deliveryMeta.replayed,
               })
-              if (shouldRefreshTrayForEvent(event)) {
+              if (runtimeEvents.shouldRefreshTrayForEvent(event)) {
                 void refreshTray(rt).catch(() => {})
               }
             }),
           () => !disposed && conn.runtime() === rt,
           {
             onIngress: (event) => {
-              if (isStreamStepCommit(event)) {
+              if (stream.isStreamStepCommit(event)) {
                 dispatcher.noteCommitIngress(
                   event.sessionId,
                   event.runId,
@@ -390,7 +373,10 @@ export async function startHost(options?: {
               dispatcher.releaseDurable(event.sessionId, event.seq),
             onResetBarriers: () => dispatcher.clearBarriers(),
             onDropped: (event, error) => {
-              const notice = logAndBuildDroppedEventError(event, error)
+              const notice = runtimeEvents.logAndBuildDroppedEventError(
+                event,
+                error,
+              )
               if (!disposed && conn.runtime() === rt) publish(notice)
             },
           },
@@ -401,14 +387,16 @@ export async function startHost(options?: {
         rt.channels.subscribe((event) => {
           if (event.type === 'channel_status') {
             ownershipCache.clear()
-            for (const mapped of mapChannelStatusEvents(event)) publish(mapped)
+            for (const mapped of runtimeEvents.mapChannelStatusEvents(event))
+              publish(mapped)
             if (event.channel === 'lark') {
               void refreshTray(rt).catch(() => {})
             }
             return
           }
           if (event.type === 'channel_history_changed') {
-            const emit = () => publish(mapChannelHistoryChangedEvent(event))
+            const emit = () =>
+              publish(runtimeEvents.mapChannelHistoryChangedEvent(event))
             // Keep session-scoped refreshes behind queued commit frames on the dispatcher tail.
             if (event.sessionId) {
               void dispatcher.enqueueTask(event.sessionId, async () => emit())
@@ -439,7 +427,7 @@ export async function startHost(options?: {
 
     conn.setSubscriptionBinder(bindSubscriptions)
 
-    trayHost = await startDesktopTrayHost({
+    trayHost = await tray.startDesktopTrayHost({
       getRuntime: () => conn.runtime(),
       getPinnedWorkspaces: () => pinnedWorkspaces,
       getLiveSeq: liveSeq,
@@ -463,7 +451,9 @@ export async function startHost(options?: {
       const current = () => !disposed && conn.runtime() === rt
       switch (request.method) {
         case 'channels':
-          return maintenance.listAvailableChannels(rt, () => isLarkEnabled(rt))
+          return maintenance.listAvailableChannels(rt, () =>
+            stream.isLarkChannelEnabled(rt),
+          )
         case 'settings': {
           const token = hydratedSenders.capture(sender)
           const state = withPreferences(await rt.settings.get())
@@ -529,7 +519,7 @@ export async function startHost(options?: {
         case 'createSession': {
           const wsDefaults = request.input.projectId
             ? {}
-            : await resolveSessionEngineDefaults(
+            : await owner.resolveSessionEngineDefaults(
                 rt,
                 userDataDir,
                 request.input.cwd,
@@ -548,7 +538,8 @@ export async function startHost(options?: {
           if (deleted) {
             const { sessionId } = request.input
             activeDispatcher?.invalidateSession(sessionId, 'deleted')
-            evictSessionEventHistory(rt, sessionId)
+            notificationsController.evictSession(sessionId)
+            sessionHistory.evictSessionEventHistory(rt, sessionId)
             publish({
               type: 'channel',
               channel: 'local',
@@ -571,7 +562,7 @@ export async function startHost(options?: {
           )
           return bridge.submitDesktopMessage(
             rt,
-            await isLarkEnabled(rt),
+            await stream.isLarkChannelEnabled(rt),
             clientIdTracker,
             request,
             driver,
@@ -596,7 +587,7 @@ export async function startHost(options?: {
           const removed = await bridge.removeDesktopProject(rt, request.input)
           if (removed) {
             cachedLocalProjectRoots = []
-            evictSessionEventHistory(rt)
+            sessionHistory.evictSessionEventHistory(rt)
             publish({
               type: 'channel',
               channel: 'local',
@@ -624,7 +615,7 @@ export async function startHost(options?: {
           return maintenance.openEnabledLarkChat(
             rt,
             request.chatId,
-            () => isLarkEnabled(rt),
+            () => stream.isLarkChannelEnabled(rt),
             (url) => shell.openExternal(url),
           )
         case 'trayState':
@@ -644,11 +635,11 @@ export async function startHost(options?: {
               activeDispatcher?.invalidateSession(sid)
               ownershipCache.invalidate(sid)
             })
-          if (isOwnerRequestMethod(request.method)) {
-            const result = await handleDesktopOwnerRequest(
+          if (owner.isOwnerRequestMethod(request.method)) {
+            const result = await owner.handleDesktopOwnerRequest(
               rt,
               userDataDir,
-              request as OwnerRequest,
+              request as owner.OwnerRequest,
               (resolvedPath) => shell.showItemInFolder(resolvedPath),
             )
             if (maintenance.invalidatesLocalProjectCache(request))
@@ -667,7 +658,7 @@ export async function startHost(options?: {
       const result = await executeRequest(rt, request, sender)
       ownershipCache.afterRequest(request, result)
       if (
-        TRAY_REFRESH_METHODS.has(request.method) ||
+        tray.TRAY_REFRESH_METHODS.has(request.method) ||
         (request.method === 'savePreferences' &&
           request.input.pinnedWorkspaces !== undefined)
       ) {
@@ -702,9 +693,11 @@ export async function startHost(options?: {
           ),
         revealFile: (resolvedPath) => shell.showItemInFolder(resolvedPath),
         onPreferencesSaved: applySavedPreferences,
+        onActiveSessionsChanged: (sessionIds) =>
+          notificationsController.setActiveSessions(sessionIds),
       })
       if (local.handled) return local.value
-      const mutating = MUTATING_REQUEST_METHODS.has(request.method)
+      const mutating = runtimeConn.MUTATING_REQUEST_METHODS.has(request.method)
       if (conn.disconnected) {
         if (mutating) {
           void conn.reconnect().catch(() => {})
@@ -718,7 +711,7 @@ export async function startHost(options?: {
       try {
         return await executeAndRefreshTray(conn.runtime(), request, sender)
       } catch (error) {
-        if (!isDisconnectError(error) || disposed) throw error
+        if (!runtimeConn.isDisconnectError(error) || disposed) throw error
         if (mutating) {
           void conn.reconnect({ force: true }).catch(() => {})
           throw error
@@ -728,9 +721,12 @@ export async function startHost(options?: {
       }
     }
 
-    ipcMain.handle(REQUEST, (event, request: Request) =>
-      handle(request, event.sender),
-    )
+    ipcMain.handle(REQUEST, (event, request: Request) => {
+      if (!reveal.isAuthorizedMainWindowEvent(event)) {
+        throw new Error('Rejected desktop IPC request from unauthorized frame')
+      }
+      return handle(request, event.sender)
+    })
 
     const cleanupHostResources = async () => {
       disposed = true
@@ -760,7 +756,12 @@ export async function startHost(options?: {
       agentDir: conn.agentDir,
       userDataDir,
       initialTheme: () => loadPreferences(userDataDir),
-      notifyWindowVisibilityChanged: () => trayHost?.refreshMenu(),
+      notifyWindowVisibilityChanged: () => {
+        if (!isAnyWindowVisible()) {
+          notificationsController.setActiveSessions([])
+        }
+        trayHost?.refreshMenu()
+      },
       fetchSessionMessages: (input) =>
         listing.fetchLocalVelaSessionMessages(
           conn.runtime(),

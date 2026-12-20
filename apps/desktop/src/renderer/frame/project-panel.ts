@@ -17,6 +17,7 @@ import {
 import type { Panel } from '../panel.ts'
 import { RAIL_OVERLAY_BREAKPOINT } from '../session/panel-width.ts'
 import type { Snapshot } from '../store-state.ts'
+import { vela } from '../vela.ts'
 
 export type ProjectPanelChoices = Record<string, boolean>
 
@@ -70,6 +71,8 @@ export function useProjectPanel(
   panel: Panel,
   setPanel: Dispatch<SetStateAction<Panel>>,
   resume?: { view?: { name: string; projectId?: string }; panel?: Panel },
+  fullViewSessionId?: string,
+  inspectorOpen = false,
 ) {
   const [panelChoices, setPanelChoice] = useState<ProjectPanelChoices>(() =>
     initialProjectPanelChoices(resume),
@@ -100,6 +103,14 @@ export function useProjectPanel(
     () => ({ ...panel, open: threadsOpen }),
     [panel, threadsOpen],
   )
+  useActiveSessionPresence({
+    snapshot,
+    project,
+    panelOpen: threadsOpen,
+    panelSessionId: panel.sessionId,
+    fullViewSessionId,
+    inspectorOpen,
+  })
 
   const syncProjectEntry = useEffectEvent((nextProjectId?: string) => {
     const width = typeof window !== 'undefined' ? window.innerWidth : 1280
@@ -259,4 +270,80 @@ export function resolveInspectableSession(params: {
     )
   }
   return undefined
+}
+
+/** Resolves all Project sessions simultaneously visible in the active view (`[]` outside Projects). */
+export function resolveActiveProjectSessionIds(params: {
+  snapshot: Snapshot
+  project?: Project
+  panelOpen: boolean
+  panelSessionId?: string
+  fullViewSessionId?: string
+  inspectorOpen: boolean
+}): string[] {
+  const {
+    snapshot,
+    project,
+    panelOpen,
+    panelSessionId,
+    fullViewSessionId,
+    inspectorOpen,
+  } = params
+  if (!project) return []
+  if (fullViewSessionId && panelSessionId === fullViewSessionId) {
+    return [fullViewSessionId]
+  }
+  const visible: string[] = []
+  if (project.channel === 'local') {
+    const hub = projectSessions(snapshot, project).find(
+      (s) => s.sessionId === project.hubSessionId || s.isHub,
+    )
+    const hubId = hub?.sessionId ?? project.hubSessionId
+    if (hubId) visible.push(hubId)
+  } else if (project.sessionId) {
+    visible.push(project.sessionId)
+  }
+  if (panelOpen && !inspectorOpen && panelSessionId) {
+    const candidate = snapshot.sessions[panelSessionId]
+    if (
+      candidate &&
+      candidate.channel === project.channel &&
+      sessionProjectId(candidate) === project.id &&
+      !visible.includes(candidate.sessionId)
+    ) {
+      visible.push(candidate.sessionId)
+    }
+  }
+  return visible
+}
+
+/** Syncs all visible Project sessions with main so split-view panes never spam alerts while focused. */
+function useActiveSessionPresence(
+  params: Parameters<typeof resolveActiveProjectSessionIds>[0],
+): void {
+  const sessionIds = resolveActiveProjectSessionIds(params)
+  const key = sessionIds.join('\0')
+  useEffect(() => {
+    const ids = key ? key.split('\0') : []
+    const isFocused = () =>
+      typeof document !== 'undefined' &&
+      document.visibilityState === 'visible' &&
+      document.hasFocus()
+    const sync = () => {
+      void vela?.setActiveSessions?.(isFocused() ? ids : [])?.catch(() => {})
+    }
+    const clear = () => {
+      void vela?.setActiveSessions?.([])?.catch(() => {})
+    }
+    sync()
+    window.addEventListener('focus', sync)
+    window.addEventListener('blur', clear)
+    document.addEventListener('visibilitychange', sync)
+    return () => {
+      window.removeEventListener('focus', sync)
+      window.removeEventListener('blur', clear)
+      document.removeEventListener('visibilitychange', sync)
+      clear()
+    }
+  }, [key])
 }

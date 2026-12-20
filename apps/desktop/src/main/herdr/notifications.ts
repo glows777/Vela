@@ -22,6 +22,16 @@ import {
   isSameOrSubpath,
   normalizeHerdrFolder,
 } from '../../shared/herdr-space.ts'
+import type { NotificationHudEngine } from '../../shared/notification-hud.ts'
+import {
+  defaultHudStateLabel,
+  formatNotificationPreview,
+  HUD_PREVIEW_TIMEOUT_MS,
+  hudEngineDisplayName,
+  resolveHudEngine,
+  resolveWithTimeout,
+  stripHudTitlePrefix,
+} from '../notification-hud-model.ts'
 import { shouldSuppressNotifications } from '../notifications-model.ts'
 
 const execFileAsync = promisify(execFile)
@@ -35,7 +45,11 @@ export type HerdrNotificationPayload = {
   address: string
   state: HerdrNotificationState
   title: string
+  cardTitle: string
   body: string
+  subtitle: string
+  engine: NotificationHudEngine
+  stateLabel: string
   silent: boolean
 }
 
@@ -49,9 +63,16 @@ export type HerdrNotificationControllerOptions = {
   onNavigateTerminal: (address: string) => void
   isWindowFocused: () => boolean
   isMuted?: () => boolean
+  isDisabled?: () => boolean
   isDedupEnabled?: () => boolean
   getSettings?: () => HerdrSettings
   isHerdrFrontmost?: () => Promise<boolean>
+  resolvePreview?: (
+    terminal: HerdrTerminal,
+    alertState: HerdrNotificationState,
+    snapshot?: HerdrSnapshot,
+  ) => Promise<string | undefined>
+  previewTimeoutMs?: number
   env?: Record<string, string | undefined>
 }
 
@@ -234,22 +255,83 @@ function terminalLabel(
   return base || terminal.address
 }
 
+function basenameOfFolder(folder: string | null | undefined): string {
+  const normalized = normalizeHerdrFolder(folder)
+  if (!normalized || normalized === '/') return ''
+  const idx = normalized.lastIndexOf('/')
+  return idx >= 0 ? normalized.slice(idx + 1) : normalized
+}
+
+function resolveHerdrSpaceDisplayName(
+  terminal: HerdrTerminal,
+  snapshot?: HerdrSnapshot,
+): string {
+  const key = resolveHerdrTerminalSpaceKeys(terminal, snapshot)[0]
+  if (key) {
+    const sep = key.indexOf('::')
+    if (sep >= 0) {
+      const machineKey = key.slice(0, sep)
+      const spaceId = key.slice(sep + 2)
+      if (spaceId.startsWith('folder:')) {
+        const base = basenameOfFolder(spaceId.slice(7))
+        if (base) return base
+      } else {
+        const docSpace = snapshot?.docs?.[machineKey]?.spaces.find(
+          (space) => space.id === spaceId,
+        )
+        if (docSpace?.name?.trim()) return docSpace.name.trim()
+        const fromFolder = basenameOfFolder(docSpace?.folder)
+        if (fromFolder) return fromFolder
+      }
+    }
+  }
+  return basenameOfFolder(terminal.foreground?.cwd || terminal.cwd)
+}
+
+function buildSubtitle(
+  terminal: HerdrTerminal,
+  engine: NotificationHudEngine,
+  rawEngine: string | null | undefined,
+  snapshot?: HerdrSnapshot,
+): string {
+  const engineName = hudEngineDisplayName(engine, rawEngine)
+  const spaceName = resolveHerdrSpaceDisplayName(terminal, snapshot)
+  const machine = terminal.machine?.trim() ?? ''
+  if (machine && spaceName) return `${machine} / ${spaceName} · ${engineName}`
+  if (spaceName) return `${spaceName} · ${engineName}`
+  if (machine) return `${machine} · ${engineName}`
+  return engineName
+}
+
 function buildPayload(
   terminal: HerdrTerminal,
   alertState: HerdrNotificationState,
   silent: boolean,
   snapshot?: HerdrSnapshot,
+  preview?: string,
 ): HerdrNotificationPayload {
   const label = terminalLabel(terminal, snapshot)
+  const cardTitle = stripHudTitlePrefix(label) || label
+  const rawEngine =
+    terminal.engine || terminal.status?.app || terminal.foreground?.name
+  const engine = resolveHudEngine(rawEngine)
+  const subtitle = buildSubtitle(terminal, engine, rawEngine, snapshot)
+  const stateLabel = defaultHudStateLabel(alertState)
+  const previewText = formatNotificationPreview(preview ?? '')
+  const fallbackStatus = formatNotificationPreview(
+    terminal.status?.msg?.trim() || terminal.status?.title?.trim() || '',
+  )
+
   if (alertState === 'done') {
     return {
       address: terminal.address,
       state: 'done',
       title: `Agent finished · ${label}`,
-      body:
-        terminal.status?.msg?.trim() ||
-        terminal.status?.title?.trim() ||
-        'Ready for your next message.',
+      cardTitle,
+      body: previewText || fallbackStatus || 'Ready for your next message.',
+      subtitle,
+      engine,
+      stateLabel,
       silent,
     }
   }
@@ -258,10 +340,11 @@ function buildPayload(
       address: terminal.address,
       state: 'error',
       title: `Agent error · ${label}`,
-      body:
-        terminal.status?.msg?.trim() ||
-        terminal.status?.title?.trim() ||
-        'Stopped with an error.',
+      cardTitle,
+      body: previewText || fallbackStatus || 'Stopped with an error.',
+      subtitle,
+      engine,
+      stateLabel,
       silent,
     }
   }
@@ -275,10 +358,11 @@ function buildPayload(
     address: terminal.address,
     state: 'blocked',
     title: `${kindPrefix} · ${label}`,
-    body:
-      terminal.status?.msg?.trim() ||
-      terminal.status?.title?.trim() ||
-      'Waiting for your confirmation.',
+    cardTitle,
+    body: previewText || fallbackStatus || 'Waiting for your confirmation.',
+    subtitle,
+    engine,
+    stateLabel,
     silent,
   }
 }
@@ -424,6 +508,7 @@ export class HerdrNotificationController {
     snapshot?: HerdrSnapshot,
   ): Promise<void> {
     if (this.disposed) return
+    if (this.options.isDisabled?.()) return
     if (shouldSuppressNotifications(this.options.env)) return
     if (this.isFocusingTerminal(terminal.address)) return
     const settings = this.currentSettings()
@@ -435,11 +520,24 @@ export class HerdrNotificationController {
       if (this.isFocusingTerminal(terminal.address)) return
     }
 
+    let preview: string | undefined
+    if (
+      this.options.resolvePreview &&
+      (alertState === 'done' || alertState === 'blocked')
+    ) {
+      preview = await resolveWithTimeout(
+        () => this.options.resolvePreview!(terminal, alertState, snapshot),
+        this.options.previewTimeoutMs ?? HUD_PREVIEW_TIMEOUT_MS,
+      )
+      if (this.disposed || this.isFocusingTerminal(terminal.address)) return
+    }
+
     const payload = buildPayload(
       terminal,
       alertState,
       this.options.isMuted?.() === true,
       snapshot,
+      preview,
     )
     let cleanup: (() => void) | undefined
     const removeCleanup = () => {

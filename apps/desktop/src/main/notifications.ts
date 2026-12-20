@@ -1,67 +1,53 @@
-import type { RuntimeEvent } from '@glows777/vela'
+import type { RuntimeEvent, VelaRuntime } from '@glows777/vela'
 import { Notification } from 'electron'
-import type { Session } from '../shared/bridge.ts'
+import type { NotificationStyle, Session } from '../shared/bridge.ts'
 import {
   buildNotificationOptions,
-  resolveNotificationPayload,
-  shouldSuppressNotifications,
+  createNotificationLifecycleController,
+  type DesktopNotificationController,
+  type DesktopNotificationPresenter,
 } from './notifications-model.ts'
 
-export interface DesktopNotificationController {
-  notifyRuntimeEvent(input: {
-    event: RuntimeEvent
-    session: Session
-    windowFocused: boolean
-    replayed?: boolean
-  }): void
-  dispose(): void
+const presentElectronNative: DesktopNotificationPresenter = (
+  input,
+  { onClick, onClose },
+) => {
+  if (!Notification.isSupported()) return undefined
+  const notification = new Notification(
+    buildNotificationOptions(
+      { title: input.nativeTitle, body: input.body },
+      input.silent,
+    ),
+  )
+  notification.once('close', onClose)
+  notification.once('click', onClick)
+  notification.show()
+  return () => {
+    try {
+      notification.close()
+    } catch {
+      // Best-effort cleanup during app exit.
+    }
+  }
 }
 
-/** Manages background macOS Notification instances and ensures clean disposal on quit. */
+/** Manages desktop project alerts (floating HUD or native Notification) with clean disposal on quit. */
 export function createDesktopNotificationController(options: {
   onNavigateSession: (sessionId: string, channel: string) => void
+  present?: DesktopNotificationPresenter
+  getStyle?: () => NotificationStyle
+  getRuntime?: () => VelaRuntime | undefined
+  isWindowFocused?: () => boolean
   isMuted?: () => boolean
+  resolvePreview?: (
+    session: Session,
+    event: RuntimeEvent,
+  ) => Promise<string | undefined> | string | undefined
+  previewTimeoutMs?: number
   env?: Record<string, string | undefined>
 }): DesktopNotificationController {
-  const active = new Set<Notification>()
-  let disposed = false
-
-  return {
-    notifyRuntimeEvent({ event, session, windowFocused, replayed }) {
-      if (disposed) return
-      const payload = resolveNotificationPayload({
-        event,
-        session,
-        windowFocused,
-        suppressed:
-          replayed === true || shouldSuppressNotifications(options.env),
-      })
-      if (!payload || !Notification.isSupported()) return
-
-      const notification = new Notification(
-        buildNotificationOptions(payload, options.isMuted?.() === true),
-      )
-      active.add(notification)
-      notification.once('close', () => {
-        active.delete(notification)
-      })
-      notification.once('click', () => {
-        active.delete(notification)
-        options.onNavigateSession(payload.sessionId, payload.channel)
-      })
-      notification.show()
-    },
-    dispose() {
-      if (disposed) return
-      disposed = true
-      for (const item of active) {
-        try {
-          item.close()
-        } catch {
-          // Best-effort cleanup during app exit.
-        }
-      }
-      active.clear()
-    },
-  }
+  return createNotificationLifecycleController({
+    ...options,
+    present: options.present ?? presentElectronNative,
+  })
 }

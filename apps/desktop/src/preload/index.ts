@@ -153,6 +153,8 @@ const api: DesktopBridge = {
   listApprovals: (sessionId) => ask({ method: 'listApprovals', sessionId }),
   resolveApproval: (input) => ask({ method: 'resolveApproval', input }),
   trayState: () => ask({ method: 'trayState' }),
+  setActiveSessions: (sessionIds) =>
+    ask({ method: 'setActiveSessions', sessionIds }),
   herdr: createHerdrBridge(),
   workspaceInspector: createWorkspaceInspectorBridge(),
   onEvent: (listener) => {

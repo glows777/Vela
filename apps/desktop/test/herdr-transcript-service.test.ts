@@ -1907,4 +1907,156 @@ describe('HerdrTranscriptService & IPC wiring', () => {
       service.dispose()
     }
   })
+
+  test('internal watch=false preview reads reuse cached binding and do not poison lastEmittedSig', async () => {
+    const home = makeHome()
+    const relPath = `.claude/projects/${encodeClaudeCwd('/home/bob/app')}/${UUID_A}.jsonl`
+    const line1 = JSON.stringify({
+      type: 'assistant',
+      uuid: 'm1',
+      timestamp: '2026-12-20T00:00:01.000Z',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'First reply' }],
+      },
+    })
+    const line2 = JSON.stringify({
+      type: 'assistant',
+      uuid: 'm2',
+      timestamp: '2026-12-20T00:00:02.000Z',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'Second reply for HUD and chat' }],
+      },
+    })
+    const files: Record<string, string> = {
+      [relPath]: `${line1}\n`,
+    }
+
+    let term = makeTerminal({
+      address: 'box/t-preview',
+      machine: 'box',
+      cwd: '/home/bob/app',
+      foreground: {
+        pid: 4242,
+        name: 'claude',
+        argv: ['claude'],
+        cwd: '/home/bob/app',
+      },
+      status: { state: 'working', app: 'claude-code' },
+    })
+    let snapshot: HerdrSnapshot = {
+      connection: 'connected',
+      socketPath: '/tmp/fake.sock',
+      version: '0.1.23',
+      coreName: 'local',
+      features: [],
+      terminals: [term],
+      machines: [],
+      docs: {},
+      templates: [],
+      herdrAppAvailable: false,
+      sessionTitles: {},
+    }
+    const listeners = new Set<(snap: HerdrSnapshot) => void>()
+    let bindingProbes = 0
+    const client = {
+      getSnapshot: () => snapshot,
+      subscribe: (fn: (snap: HerdrSnapshot) => void) => {
+        listeners.add(fn)
+        return () => listeners.delete(fn)
+      },
+      async fileRead({
+        path: filePath,
+        offset = 1,
+        limit = 200,
+      }: {
+        path: string
+        offset?: number
+        limit?: number
+      }) {
+        if (filePath === '.claude/sessions/4242.json') {
+          bindingProbes += 1
+          const text = JSON.stringify({
+            sessionId: UUID_A,
+            cwd: '/home/bob/app',
+          })
+          return { text: `${text}\n`, first: 1, last: 1, lines: 1 }
+        }
+        const content = files[filePath] ?? ''
+        if (!content) return { text: '', first: 1, last: 0, lines: 0 }
+        const rows = content.trimEnd().split('\n')
+        const end = Math.min(rows.length, offset + limit - 1)
+        return {
+          text: `${rows.slice(offset - 1, end).join('\n')}\n`,
+          first: offset,
+          last: end,
+          lines: rows.length,
+        }
+      },
+      async machineExec() {
+        bindingProbes += 1
+        return {
+          stdout: '',
+          stderr: '',
+          stdoutBytes: new Uint8Array(),
+          stderrBytes: new Uint8Array(),
+          stdoutBase64: '',
+          stderrBase64: '',
+          code: 1,
+          signal: null,
+          truncated: false,
+          timed_out: false,
+          ms: 1,
+        }
+      },
+    }
+
+    const updates: HerdrTranscriptState<Message>[] = []
+    const service = new HerdrTranscriptService({
+      client,
+      homeDir: home,
+      remoteWorkingPollMs: 10_000,
+    })
+    const unsub = service.onUpdate((state) => updates.push(state))
+    try {
+      const initial = await service.getTranscript('box/t-preview', true)
+      expect(initial.messages.map((m) => m.text)).toEqual(['First reply'])
+      expect(bindingProbes).toBe(1)
+
+      // New assistant reply lands; notification preview reads with watch=false, fresh=true.
+      files[relPath] = `${line1}\n${line2}\n`
+      const preview = await service.getTranscript('box/t-preview', false, true)
+      expect(preview.messages.map((m) => m.text)).toEqual([
+        'First reply',
+        'Second reply for HUD and chat',
+      ])
+      // Cached binding was reused without running a redundant binding probe.
+      expect(bindingProbes).toBe(1)
+
+      // Subsequent watched refresh (e.g. turn completion) MUST still emit the update.
+      term = {
+        ...term,
+        turn: 2,
+        status: { state: 'done', app: 'claude-code' },
+      }
+      snapshot = { ...snapshot, terminals: [term] }
+      for (const fn of listeners) fn(snapshot)
+
+      await waitUntil(
+        () =>
+          updates.some((u) =>
+            u.messages.some((m) => m.text === 'Second reply for HUD and chat'),
+          ),
+        'watched HERDR_TRANSCRIPT_UPDATE after preview read',
+      )
+      expect(updates.at(-1)?.messages.map((m) => m.text)).toEqual([
+        'First reply',
+        'Second reply for HUD and chat',
+      ])
+    } finally {
+      unsub()
+      service.dispose()
+    }
+  })
 })

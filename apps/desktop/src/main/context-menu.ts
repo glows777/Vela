@@ -8,6 +8,10 @@ import {
 import type { ContextMenuItem } from '../shared/bridge.ts'
 import { sanitizeContextMenuItems } from './context-menu-items.ts'
 import {
+  filterMainWindows,
+  isNotificationHudWindow,
+} from './notification-hud-model.ts'
+import {
   consumeVerifyContextMenuLabel,
   consumeVerifyOpenDialogPaths,
 } from './verify-fixtures.ts'
@@ -69,8 +73,11 @@ export async function pickNativeDialogPaths(
 ): Promise<string[]> {
   const fixturePaths = consumeVerifyOpenDialogPaths()
   if (fixturePaths !== null) return fixturePaths
+  const focused = BrowserWindow.getFocusedWindow()
   const owner =
-    BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+    focused && !isNotificationHudWindow(focused)
+      ? focused
+      : filterMainWindows(BrowserWindow.getAllWindows())[0]
   const result = owner
     ? await dialog.showOpenDialog(owner, { properties })
     : await dialog.showOpenDialog({ properties })

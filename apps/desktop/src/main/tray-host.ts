@@ -1,6 +1,7 @@
 import type { RuntimeSettingsState, VelaRuntime } from '@glows777/vela'
 import { app, BrowserWindow } from 'electron'
 import type { Event, Request, SettingsState } from '../shared/bridge.ts'
+import { filterMainWindows } from './notification-hud-model.ts'
 import { isDisconnectError } from './runtime-connection.ts'
 import { fetchDesktopTraySnapshot } from './runtime-listing.ts'
 import { createDesktopTray, type DesktopTrayController } from './tray.ts'
@@ -178,8 +179,8 @@ export async function startDesktopTrayHost(options: {
       isWindowVisible: options.isWindowVisible,
       onShowOrHideWindow: () => {
         if (options.isWindowVisible()) {
-          for (const win of BrowserWindow.getAllWindows()) {
-            if (!win.isDestroyed() && win.isVisible()) win.hide()
+          for (const win of filterMainWindows(BrowserWindow.getAllWindows())) {
+            if (win.isVisible()) win.hide()
           }
           controller?.refreshMenu()
           return

@@ -119,6 +119,10 @@ module.exports = {
         },
         { entry: 'src/main/daemon.ts', config: 'vite.daemon.config.mjs' },
         { entry: 'src/preload/index.ts', config: 'vite.preload.config.mjs' },
+        {
+          entry: 'src/preload/notification-hud.ts',
+          config: 'vite.notification-hud-preload.config.mjs',
+        },
       ],
       renderer: [{ name: 'main_window', config: 'vite.renderer.config.mjs' }],
     }),

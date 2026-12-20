@@ -10,6 +10,10 @@ import {
 import { app, BrowserWindow, dialog, powerMonitor } from 'electron'
 import type { Event, Request } from '../shared/bridge.ts'
 import {
+  filterMainWindows,
+  isNotificationHudWindow,
+} from './notification-hud-model.ts'
+import {
   type DaemonWorkState,
   confirmAndStopBeforeQuit as decideQuit,
   type QuitConfirmation,
@@ -424,8 +428,11 @@ export async function createManagedDaemonClient(
   }
 
   const confirmAndStopBeforeQuit = (stopDaemonOnQuit: boolean) => {
+    const focused = BrowserWindow.getFocusedWindow()
     const owner =
-      BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+      focused && !isNotificationHudWindow(focused)
+        ? focused
+        : filterMainWindows(BrowserWindow.getAllWindows())[0]
     const ask = (confirmation: QuitConfirmation) => {
       const options: Electron.MessageBoxOptions = {
         type: confirmation.type,

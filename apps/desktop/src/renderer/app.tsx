@@ -14,11 +14,7 @@ import {
 import { buildAppPaletteItems } from './frame/app-palette.ts'
 import { BootScreen } from './frame/boot-screen.tsx'
 import { HeaderBar } from './frame/header-bar.tsx'
-import {
-  resolveActiveStopSession,
-  resolveInspectableSession,
-  useProjectPanel,
-} from './frame/project-panel.ts'
+import * as projectPanelModel from './frame/project-panel.ts'
 import { Sidebar, useSidebarWidth } from './frame/sidebar.tsx'
 import { useAppShortcuts } from './frame/use-app-shortcuts.ts'
 import {
@@ -132,7 +128,15 @@ export function App({ resume }: { resume?: Resume }) {
     projectPanel,
     updateProjectPanel,
     setPanelChoice,
-  } = useProjectPanel(snapshot, project, panel, setPanel, resume)
+  } = projectPanelModel.useProjectPanel(
+    snapshot,
+    project,
+    panel,
+    setPanel,
+    resume,
+    fullViewSessionId,
+    inspectorOpen,
+  )
   useUpdateLifecycle(resume, snapshot, view, projectPanel, fullViewSessionId)
   useApprovalDraftCleanup(snapshot)
   const [settingsRequest, setSettingsRequest] = useState<{
@@ -367,7 +371,7 @@ export function App({ resume }: { resume?: Resume }) {
     [navigate, view],
   )
 
-  const inspectableSession = resolveInspectableSession({
+  const inspectableSession = projectPanelModel.resolveInspectableSession({
     snapshot,
     project,
     panelSessionId: panel.sessionId,
@@ -413,7 +417,7 @@ export function App({ resume }: { resume?: Resume }) {
         .catch(() => {})
       return true
     }
-    const target = resolveActiveStopSession({
+    const target = projectPanelModel.resolveActiveStopSession({
       snapshot,
       project,
       panelOpen: threadsOpen,
