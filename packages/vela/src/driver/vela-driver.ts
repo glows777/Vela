@@ -35,6 +35,7 @@ import {
   pendingApprovalState,
   type RunTrigger,
 } from './run-store.ts'
+import { lastActiveCustomMessageText } from './session/custom-context.ts'
 import type { SessionStore } from './session/index.ts'
 import {
   assembleCompletedToolMessage,
@@ -270,6 +271,33 @@ export class VelaDriver {
         const hints = tools.some((tool) => tool.name === 'tool_search')
           ? registry.getDeferredNamespaceHints()
           : ''
+        const syncDeferredHints = () => {
+          const customType = 'mcp_deferred_tools'
+          const previous = lastActiveCustomMessageText({
+            db,
+            sessionId,
+            messages: options.messages,
+            store,
+            customType,
+          })
+          if (!hints && previous === undefined) return
+          const body = hints
+            ? `Use tool_search to load tools from these MCP servers.\n${hints}`
+            : 'No deferred MCP tools are currently available.'
+          const content = `<deferred_tools>\n${body}\n</deferred_tools>`
+          if (content === previous) return
+          const message = { role: 'user' as const, content }
+          // Appending a hidden context update preserves the already-sent conversation
+          // across later turns and restarts, even when the available namespaces change.
+          store.appendCustomMessage(
+            message,
+            { customType, display: false },
+            { runId },
+          )
+          options.messages.push(message)
+          tracker.addMessage(message)
+        }
+        syncDeferredHints()
         const resolvedTools = await resolveProviderTools(options.model, tools, {
           reasoning: requestReasoning,
         })
@@ -287,18 +315,12 @@ export class VelaDriver {
         tracker.syncToolTokens(requestToolTokens)
         const stepProducer = resolveProducer()
         const refreshMessages = async (producerForStep = stepProducer) => {
-          const transformed = options.transformContext
+          // Preparation or a retry may have compacted away the previous reminder.
+          syncDeferredHints()
+          const projected = options.transformContext
             ? await options.transformContext(options.messages, producerForStep)
             : options.messages
-          // Keep live hints at a fixed position in the request prefix, outside saved history.
-          const projected = hints ? transformed.slice() : transformed
-          if (hints) {
-            projected.unshift({
-              role: 'user',
-              content: `<deferred_tools>\nUse tool_search to load tools from these MCP servers.\n${hints}\n</deferred_tools>`,
-            })
-          }
-          if (options.transformContext || hints) {
+          if (options.transformContext) {
             tracker.setContextDelta(
               estimateMessagesTokens(projected) -
                 estimateMessagesTokens(options.messages),

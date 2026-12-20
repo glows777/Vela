@@ -24,10 +24,8 @@ import {
   inferImageMimeFromBytes,
   inferImageMimeFromName,
 } from './runtime-prompt.ts'
-import {
-  formatRuntimeMemoryContent,
-  lastActiveCustomMessageText,
-} from './runtime-resources.ts'
+import { formatRuntimeMemoryContent } from './runtime-resources.ts'
+import { lastActiveCustomMessageText } from './session/custom-context.ts'
 import type { SessionStore } from './session/index.ts'
 import { expandEnvironmentSkill } from './skills/environment-skills.ts'
 import type { SkillDefinition } from './skills/loader.ts'

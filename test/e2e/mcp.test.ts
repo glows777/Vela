@@ -440,7 +440,7 @@ test.each(['deferred', 'direct'] as const)(
       }
     })
     const model = createFauxModel({
-      responses: Array.from({ length: 5 }, () => fauxText('ok')),
+      responses: Array.from({ length: 6 }, () => fauxText('ok')),
     })
     const requests = spyOn(model, 'doStream')
     const runtime = createRuntime({
@@ -474,14 +474,13 @@ test.each(['deferred', 'direct'] as const)(
         await runtime.prompt(id, { text })
         await runtime.waitForIdle(id)
         const call = model.calls.at(-1)!
-        expect(call.lastUserText).toBe(text)
+        expect(JSON.stringify(call.prompt)).toContain(text)
         expect(call.tools).toEqual([...core, ...extra])
         expect(call.system).toBe(model.calls[0]!.system)
         expect(call.system).not.toContain('mcp__docs')
         expect(call.system).not.toContain('tool_search')
-        expect(JSON.stringify(call.prompt).includes('Project docs')).toBe(
-          extra.includes('tool_search'),
-        )
+        if (extra.includes('tool_search'))
+          expect(JSON.stringify(call.prompt)).toContain('Project docs')
         const tools = requests.mock.calls.at(-1)![0].tools!
         // The provider puts its ephemeral breakpoint on the last tool, which changes on arrival.
         const definitions = JSON.stringify(
@@ -522,6 +521,16 @@ test.each(['deferred', 'direct'] as const)(
           await Bun.sleep(5)
         }
       }
+      const prompt = (index: number): LanguageModelV4Prompt =>
+        requests.mock.calls.at(index)![0].prompt
+      const messages = (request: LanguageModelV4Prompt) =>
+        request.map(({ role, content }) => ({ role, content }))
+      const expectPrefix = () => {
+        const previous = prompt(-2)
+        expect(
+          JSON.stringify(messages(prompt(-1).slice(0, previous.length))),
+        ).toBe(JSON.stringify(messages(previous)))
+      }
       let first: string | undefined
       if (exposure === 'deferred') {
         first = await turn([])
@@ -533,13 +542,10 @@ test.each(['deferred', 'direct'] as const)(
       const extra = [exposure === 'direct' ? name : 'tool_search']
       if (exposure === 'deferred') await waitForList(true)
       const connected = await turn(extra)
+      if (exposure === 'deferred') expectPrefix()
       await waitForList(true)
       expect(await turn(extra)).toBe(connected)
       // The last message's cache marker moves, but its role and content must stay in the prefix.
-      const prompt = (index: number): LanguageModelV4Prompt =>
-        requests.mock.calls.at(index)![0].prompt
-      const messages = (request: LanguageModelV4Prompt) =>
-        request.map(({ role, content }) => ({ role, content }))
       const before = prompt(-2)
       const after = prompt(-1)
       expect(messages(after.slice(0, before.length))).toEqual(messages(before))
@@ -555,9 +561,25 @@ test.each(['deferred', 'direct'] as const)(
       await server.sendToolListChanged()
       await waitForList(false)
       const removed = await turn([])
+      if (exposure === 'deferred') {
+        expectPrefix()
+        expect(JSON.stringify(prompt(-1).at(-1))).toContain(
+          'No deferred MCP tools are currently available',
+        )
+      }
       expect(removed).not.toBe(connected)
       if (first) expect(removed).toBe(first)
-      expect(model.calls).toHaveLength(exposure === 'deferred' ? 5 : 3)
+      if (exposure === 'deferred') {
+        empty = false
+        await server.sendToolListChanged()
+        await waitForList(true)
+        expect(await turn(extra)).toBe(connected)
+        expectPrefix()
+        expect(JSON.stringify(prompt(-1).at(-1))).toContain(
+          '- mcp__docs — Project docs',
+        )
+      }
+      expect(model.calls).toHaveLength(exposure === 'deferred' ? 6 : 3)
     } finally {
       release.resolve()
       requests.mockRestore()
@@ -567,6 +589,79 @@ test.each(['deferred', 'direct'] as const)(
     }
   },
 )
+
+test('a deferred MCP update is replayed once after reopening the same session', async () => {
+  const dir = tempDir()
+  const fake = servers({ docs })
+  const model = createFauxModel({
+    responses: [
+      fauxText('first answer'),
+      fauxText('second answer'),
+      fauxText('third answer'),
+    ],
+  })
+  const create = () =>
+    createRuntime({
+      agentDir: join(dir.path, 'owner'),
+      hostEnv: {},
+      mcp: false,
+      defaultModel: model,
+      extensions: [
+        mcp({
+          servers: { docs: { command: 'unused', description: 'Project docs' } },
+          createTransport: fake.createTransport,
+        }),
+      ],
+    })
+  let runtime = create()
+  try {
+    await runtime.ready()
+    const { id } = await runtime.sessions.create({
+      location: { environment: 'local', cwd: dir.path },
+    })
+    const turn = async (text: string) => {
+      await runtime.prompt(id, { text })
+      await runtime.waitForIdle(id)
+    }
+    await turn('first question')
+    const deadline = Date.now() + 2000
+    while (
+      !(await runtime.sessions.inspect(id)).allTools.includes(
+        'mcp__docs__search_pages',
+      )
+    ) {
+      if (Date.now() >= deadline) throw Error('Deferred docs did not register')
+      await Bun.sleep(5)
+    }
+    await turn('second question')
+    const before = model.calls
+      .at(-1)!
+      .prompt.map(({ role, content }) => ({ role, content }))
+    expect(JSON.stringify(before)).toContain('- mcp__docs — Project docs')
+    await runtime.dispose()
+    runtime = create()
+    await runtime.ready()
+    await turn('third question')
+    const after = model.calls
+      .at(-1)!
+      .prompt.map(({ role, content }) => ({ role, content }))
+    expect(JSON.stringify(after.slice(0, before.length))).toBe(
+      JSON.stringify(before),
+    )
+    const { messages } = await runtime.sessions.messages({ sessionId: id })
+    expect(
+      messages
+        .filter((m) => m.customType === 'mcp_deferred_tools')
+        .every((m) => m.display === false),
+    ).toBe(true)
+    expect(
+      messages.filter((m) => m.text.includes('- mcp__docs — Project docs')),
+    ).toHaveLength(1)
+  } finally {
+    await runtime.dispose()
+    dir.cleanup()
+  }
+})
 
 test('the runtime MCP adapter keeps discovery order on list refresh and removes the last deferred tool', async () => {
   const dir = tempDir()
