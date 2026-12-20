@@ -16,6 +16,7 @@ export const BRIDGE_MAX_JSON_BYTES = 16 * 1024 * 1024
 const MAX_REQUEST_ID_LENGTH = 128
 const MAX_URL_LENGTH = 2048
 const MAX_GROUP_LENGTH = 128
+const MAX_SECRET_LENGTH = 512
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0/DEL control chars in protocol strings
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
 
@@ -59,8 +60,26 @@ export type BridgeNotificationSettings = {
   barkGroup: string | null
   larkEnabled: boolean
   larkWebhookUrl: string | null
+  larkWebhookSecret?: string | null
   notifyOnBlocked: boolean
   notifyOnTurnComplete: boolean
+}
+
+export type BridgeNotificationSettingsPatch =
+  Partial<BridgeNotificationSettings>
+
+export function sanitizeNotificationSettingsForWire(
+  settings: BridgeNotificationSettings,
+): Omit<BridgeNotificationSettings, 'larkWebhookSecret'> {
+  return {
+    barkEnabled: settings.barkEnabled,
+    barkUrl: settings.barkUrl,
+    barkGroup: settings.barkGroup,
+    larkEnabled: settings.larkEnabled,
+    larkWebhookUrl: settings.larkWebhookUrl,
+    notifyOnBlocked: settings.notifyOnBlocked,
+    notifyOnTurnComplete: settings.notifyOnTurnComplete,
+  }
 }
 
 export const DEFAULT_BRIDGE_NOTIFICATION_SETTINGS: BridgeNotificationSettings =
@@ -301,6 +320,29 @@ function validateOptionalGroup(value: unknown): string | null | undefined {
   return trimmed
 }
 
+function validateOptionalSecret(
+  value: unknown,
+  field: string,
+): string | null | undefined {
+  if (value === undefined) return undefined
+  if (value === null) return null
+  if (typeof value !== 'string') {
+    throw new BridgeRpcError(
+      'invalid_request',
+      `${field} must be a string or null`,
+    )
+  }
+  const trimmed = value.trim()
+  if (trimmed.length === 0) return null
+  if (trimmed.length > MAX_SECRET_LENGTH || CONTROL_CHARS_RE.test(trimmed)) {
+    throw new BridgeRpcError(
+      'invalid_request',
+      `${field} must be <= ${MAX_SECRET_LENGTH} printable characters`,
+    )
+  }
+  return trimmed
+}
+
 function assertOptionalBool(
   value: unknown,
   field: string,
@@ -314,14 +356,14 @@ function assertOptionalBool(
 
 export function validateNotificationSettingsPatch(
   value: unknown,
-): Partial<BridgeNotificationSettings> {
+): BridgeNotificationSettingsPatch {
   if (!isRecord(value)) {
     throw new BridgeRpcError(
       'invalid_request',
       'saveNotificationSettings patch must be an object',
     )
   }
-  const out: Partial<BridgeNotificationSettings> = {}
+  const out: BridgeNotificationSettingsPatch = {}
   const barkEnabled = assertOptionalBool(value.barkEnabled, 'barkEnabled')
   if (barkEnabled !== undefined) out.barkEnabled = barkEnabled
   const barkUrl = validateOptionalWebhookUrl(value.barkUrl, 'barkUrl')
@@ -335,6 +377,13 @@ export function validateNotificationSettingsPatch(
     'larkWebhookUrl',
   )
   if (larkWebhookUrl !== undefined) out.larkWebhookUrl = larkWebhookUrl
+  const larkWebhookSecret = validateOptionalSecret(
+    value.larkWebhookSecret,
+    'larkWebhookSecret',
+  )
+  if (larkWebhookSecret !== undefined) {
+    out.larkWebhookSecret = larkWebhookSecret
+  }
   const notifyOnBlocked = assertOptionalBool(
     value.notifyOnBlocked,
     'notifyOnBlocked',

@@ -1,19 +1,27 @@
 /**
- * Headless Bun HTTP + WebSocket Host Bridge exposing Electron-free `HerdrRuntime`
- * and `dispatchWorkspaceInspectorRequest` over Tailscale (`GET /v1/health`,
- * `GET /v1/ws`), with Bearer authentication, binary PTY framing, CREDIT flow
- * control, multi-client refcount/attach isolation, optional `vela daemon`
- * attachment, and optional Bark/Lark webhooks.
+ * Node `node:http` + `ws` Host Bridge exposing Electron-free `HerdrRuntime` and
+ * `dispatchWorkspaceInspectorRequest` over Tailscale (`GET /v1/health`,
+ * `GET /v1/ws`), shared by both Electron main (embedded) and the standalone CLI.
+ * Supports Bearer authentication, binary PTY framing + CREDIT flow control,
+ * multi-client refcount/attach isolation, optional `vela daemon` attachment,
+ * and optional Bark/Lark webhooks.
  */
 
 import { readFileSync } from 'node:fs'
-import type { ServerWebSocket } from 'bun'
+import {
+  createServer,
+  type IncomingMessage,
+  type ServerResponse,
+} from 'node:http'
+import type { AddressInfo } from 'node:net'
+import type { Duplex } from 'node:stream'
+import { WebSocketServer } from 'ws'
 import type { HerdrClientOptions } from '../main/herdr/client.ts'
-import type { HerdrIpcSender } from '../main/herdr/ipc-dispatch.ts'
 import { isRecord } from '../main/herdr/model.ts'
 import { createHerdrRuntime, type HerdrRuntime } from '../main/herdr/runtime.ts'
 import { dispatchWorkspaceInspectorRequest } from '../main/workspace-inspector/dispatch.ts'
-import type { HerdrAttachEvent, HerdrSnapshot } from '../shared/herdr.ts'
+import type { WorkspaceResolverDeps } from '../main/workspace-inspector/resolve.ts'
+import type { HerdrSnapshot } from '../shared/herdr.ts'
 import {
   type BridgeConfig,
   type BridgeConfigPathOptions,
@@ -21,26 +29,34 @@ import {
   resolveBindHost,
   verifyBearerHeader,
 } from './auth.ts'
-import {
-  decodePtyFrame,
-  encodePtyFrame,
-  PTY_FRAME_KIND_AUTO_IN,
-  PTY_FRAME_KIND_IN,
-  PTY_FRAME_KIND_OUT,
-} from './binary-pty.ts'
 import { BridgeWebhookNotifier } from './notify-webhook.ts'
 import {
   BRIDGE_DEFAULT_PORT,
   BRIDGE_MAX_JSON_BYTES,
   type BridgeHealthResponse,
   type BridgeInfo,
+  type BridgeNotificationChannel,
+  type BridgeNotificationSettings,
+  type BridgeNotificationSettingsPatch,
   BridgeRpcError,
-  extractClientRequestId,
-  parseBridgeClientFrame,
+  sanitizeNotificationSettingsForWire,
   toBridgeErrorPayload,
   validateNotificationSettingsPatch,
   validateTestNotificationTarget,
 } from './protocol.ts'
+import {
+  bindBridgeClientSocket,
+  type ConnectedBridgeClient,
+  closeBridgeServersBounded,
+  NOT_FOUND_BODY,
+  parseHttpPathname,
+  rejectUpgradeResponse,
+  scheduleSocketTerminateFallback,
+  sendJsonResponse,
+  sendTextSafe,
+  UNAUTHORIZED_BODY,
+  UPGRADE_FAILED_BODY,
+} from './server-ws.ts'
 import {
   createVelaDaemonBridge,
   type VelaDaemonBridge,
@@ -60,26 +76,14 @@ function readDesktopPackageVersion(): string {
       return parsed.version.trim()
     }
   } catch {
-    // Fall back when package.json cannot be read.
+    // Fall back when package.json cannot be read (e.g., packaged ASAR bundle).
   }
   return '0.0.0'
 }
 
-type WsClientData = {
-  clientId: number
-  authToken: string
-}
-
-type ConnectedClient = {
-  id: number
-  authToken: string
-  ws: ServerWebSocket<WsClientData>
-  closed: boolean
-  lastSeenMs: number
-  watchedTerminals: Map<string, number>
-  activeTerminal: string | null
-  sender: HerdrIpcSender
-}
+export type BridgeWorkspaceResolver =
+  | WorkspaceResolverDeps
+  | (() => WorkspaceResolverDeps)
 
 export type BridgeServerOptions = {
   host?: string
@@ -88,9 +92,12 @@ export type BridgeServerOptions = {
   configOptions?: BridgeConfigPathOptions
   serverName?: string
   bridgeVersion?: string
+  runtime?: HerdrRuntime
+  workspaceResolver?: BridgeWorkspaceResolver
   herdrOptions?: HerdrClientOptions
   userDataDir?: string
   enableVelaDaemon?: boolean
+  isVelaDaemonConnected?: () => boolean
   velaDaemonBridge?: VelaDaemonBridge
   velaAgentDir?: string
   velaSocketPath?: string
@@ -99,10 +106,11 @@ export type BridgeServerOptions = {
   fetchFn?: typeof fetch
   isHerdrFrontmost?: () => Promise<boolean>
   notificationEnv?: Record<string, string | undefined>
+  onClientCountChange?: (count: number) => void
   onError?: (context: string, error: unknown) => void
 }
 
-export type BridgeServer = {
+export type BridgeServerHandle = {
   readonly host: string
   readonly port: number
   readonly baseUrl: string
@@ -111,31 +119,21 @@ export type BridgeServer = {
   readonly runtime: HerdrRuntime
   readonly connectedClientCount: () => number
   readonly isVelaDaemonConnected: () => boolean
+  getClientCount(): number
+  getToken(): string
+  getServerIdentity(): { serverId: string; serverName: string }
+  rotateToken(): { token: string }
+  getNotificationSettings(): BridgeNotificationSettings
+  saveNotificationSettings(
+    patch: BridgeNotificationSettingsPatch,
+  ): BridgeNotificationSettings
+  sendTestNotification(
+    target: BridgeNotificationChannel,
+  ): Promise<{ ok: boolean; error?: string }>
   dispose(): Promise<void>
 }
 
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store',
-    },
-  })
-}
-
-function unauthorizedResponse(): Response {
-  return jsonResponse(
-    {
-      ok: false,
-      error: {
-        code: 'unauthorized',
-        message: 'Missing or invalid Bearer token.',
-      },
-    },
-    401,
-  )
-}
+export type BridgeServer = BridgeServerHandle
 
 function assertPort(port: number | undefined): number {
   const value = port ?? BRIDGE_DEFAULT_PORT
@@ -147,7 +145,7 @@ function assertPort(port: number | undefined): number {
 
 export async function createBridgeServer(
   options: BridgeServerOptions = {},
-): Promise<BridgeServer> {
+): Promise<BridgeServerHandle> {
   const host = resolveBindHost(options.host)
   const requestedPort = assertPort(options.port)
   const bridgeVersion = options.bridgeVersion ?? readDesktopPackageVersion()
@@ -163,9 +161,12 @@ export async function createBridgeServer(
   })
   const { config, configPath } = configStore
 
-  let runtimeRef: HerdrRuntime | null = null
+  const ownsRuntime = options.runtime === undefined
+  let runtimeRef: HerdrRuntime | null = options.runtime ?? null
   const ownsVelaDaemon =
-    options.velaDaemonBridge === undefined && options.enableVelaDaemon !== false
+    ownsRuntime &&
+    options.velaDaemonBridge === undefined &&
+    options.enableVelaDaemon !== false
   const velaDaemon: VelaDaemonBridge | undefined =
     options.velaDaemonBridge ??
     (ownsVelaDaemon
@@ -182,26 +183,37 @@ export async function createBridgeServer(
     await velaDaemon.start()
   }
 
-  const runtime = createHerdrRuntime(options.herdrOptions, {
-    userDataDir: options.userDataDir,
-    velaAgentDir: velaDaemon?.agentDir ?? options.velaAgentDir,
-    fetchVelaMessages: velaDaemon
-      ? (input) => velaDaemon.fetchVelaMessages(input)
-      : undefined,
-    fetchVelaSessionTitle: velaDaemon
-      ? (sessionId) => velaDaemon.fetchVelaSessionTitle(sessionId)
-      : undefined,
-    listVelaCandidates: velaDaemon
-      ? (cwd, limit) => velaDaemon.listVelaCandidates(cwd, limit)
-      : undefined,
-    listLocalVelaModels: velaDaemon
-      ? () => velaDaemon.listLocalVelaModels()
-      : undefined,
-    deleteLocalVelaSideSession: velaDaemon
-      ? (id, parentId) => velaDaemon.deleteLocalVelaSideSession(id, parentId)
-      : undefined,
-  })
+  const runtime =
+    options.runtime ??
+    createHerdrRuntime(options.herdrOptions, {
+      userDataDir: options.userDataDir,
+      velaAgentDir: velaDaemon?.agentDir ?? options.velaAgentDir,
+      fetchVelaMessages: velaDaemon
+        ? (input) => velaDaemon.fetchVelaMessages(input)
+        : undefined,
+      fetchVelaSessionTitle: velaDaemon
+        ? (sessionId) => velaDaemon.fetchVelaSessionTitle(sessionId)
+        : undefined,
+      listVelaCandidates: velaDaemon
+        ? (cwd, limit) => velaDaemon.listVelaCandidates(cwd, limit)
+        : undefined,
+      listLocalVelaModels: velaDaemon
+        ? () => velaDaemon.listLocalVelaModels()
+        : undefined,
+      deleteLocalVelaSideSession: velaDaemon
+        ? (id, parentId) => velaDaemon.deleteLocalVelaSideSession(id, parentId)
+        : undefined,
+    })
   runtimeRef = runtime
+
+  const resolveWorkspaceDeps = (): WorkspaceResolverDeps => {
+    if (!options.workspaceResolver) {
+      return { getHerdrClient: () => runtime.client }
+    }
+    return typeof options.workspaceResolver === 'function'
+      ? options.workspaceResolver()
+      : options.workspaceResolver
+  }
 
   const notifier = new BridgeWebhookNotifier({
     serverName: () => config.serverName,
@@ -216,25 +228,18 @@ export async function createBridgeServer(
   })
 
   const startedAtMs = Date.now()
-  const clients = new Map<number, ConnectedClient>()
+  const clients = new Map<number, ConnectedBridgeClient>()
+  const pendingTerminateTimers = new Set<ReturnType<typeof setTimeout>>()
+  // Negative IDs (-1, -2, ...) guarantee zero collision with positive Electron WebContents.id.
   let nextClientId = 0
   let nextWatchToken = 0
   let disposed = false
 
-  const syncConfigFromDisk = (): void => {
-    const tokenChanged = configStore.syncFromDisk({
-      onError: (error) => options.onError?.('config:reload', error),
-    })
-    if (!tokenChanged) return
-    for (const client of [...clients.values()]) {
-      if (client.authToken === config.token) continue
-      try {
-        client.ws.close(4001, 'Token rotated')
-      } catch {
-        // Ignore close errors on already-closed sockets.
-      }
-      cleanupClient(client.id)
-    }
+  const checkVelaDaemonConnected = (): boolean =>
+    options.isVelaDaemonConnected?.() ?? velaDaemon?.isConnected() ?? false
+
+  const notifyClientCount = () => {
+    options.onClientCountChange?.(clients.size)
   }
 
   const syncActiveTerminals = () => {
@@ -247,22 +252,38 @@ export async function createBridgeServer(
     notifier.setActiveTerminals(active)
   }
 
-  const sendTextSafe = (client: ConnectedClient, text: string) => {
-    if (client.closed) return
-    try {
-      client.ws.send(text)
-    } catch {
-      // Closed socket will be torn down by the WebSocket close handler.
+  const cleanupClient = (clientId: number) => {
+    const client = clients.get(clientId)
+    if (!client) return
+    client.closed = true
+    clients.delete(clientId)
+    client.watchedTerminals.clear()
+    const hadActive = client.activeTerminal !== null
+    client.activeTerminal = null
+    if (hadActive) syncActiveTerminals()
+    runtime.disconnectClient(clientId)
+    notifyClientCount()
+  }
+
+  const disconnectStaleClients = (): void => {
+    for (const client of [...clients.values()]) {
+      if (client.authToken === config.token) continue
+      const ws = client.ws
+      try {
+        ws.close(4001, 'Token rotated')
+      } catch {
+        // Ignore close errors on already-closed sockets.
+      }
+      scheduleSocketTerminateFallback(ws, pendingTerminateTimers)
+      cleanupClient(client.id)
     }
   }
 
-  const sendBinarySafe = (client: ConnectedClient, bytes: Uint8Array) => {
-    if (client.closed) return
-    try {
-      client.ws.send(bytes)
-    } catch {
-      // Closed socket will be torn down by the WebSocket close handler.
-    }
+  const syncConfigFromDisk = (): void => {
+    const tokenChanged = configStore.syncFromDisk({
+      onError: (error) => options.onError?.('config:reload', error),
+    })
+    if (tokenChanged) disconnectStaleClients()
   }
 
   const buildHealth = (): BridgeHealthResponse => {
@@ -287,7 +308,7 @@ export async function createBridgeServer(
       coreVersion: snap.version,
       coreName: snap.coreName,
       connection: snap.connection,
-      velaDaemonConnected: velaDaemon?.isConnected() ?? false,
+      velaDaemonConnected: checkVelaDaemonConnected(),
       connectedClients: clients.size,
       uptimeMs: Math.max(0, Math.trunc(Date.now() - startedAtMs)),
     }
@@ -306,10 +327,12 @@ export async function createBridgeServer(
         return buildBridgeInfo()
       case 'getNotificationSettings':
         syncConfigFromDisk()
-        return { ...config.notifications }
+        return sanitizeNotificationSettingsForWire(config.notifications)
       case 'saveNotificationSettings': {
         const patch = validateNotificationSettingsPatch(payload.patch)
-        return configStore.updateNotifications(patch)
+        return sanitizeNotificationSettingsForWire(
+          configStore.updateNotifications(patch),
+        )
       }
       case 'testNotification': {
         syncConfigFromDisk()
@@ -325,7 +348,7 @@ export async function createBridgeServer(
   }
 
   const handleHerdrScope = async (
-    client: ConnectedClient,
+    client: ConnectedBridgeClient,
     payload: unknown,
   ): Promise<unknown> => {
     const method =
@@ -373,7 +396,7 @@ export async function createBridgeServer(
   }
 
   const handleClientRequest = async (
-    client: ConnectedClient,
+    client: ConnectedBridgeClient,
     id: string,
     scope: 'herdr' | 'workspace' | 'bridge',
     payload: unknown,
@@ -385,9 +408,10 @@ export async function createBridgeServer(
       if (scope === 'herdr') {
         data = await handleHerdrScope(client, payload)
       } else if (scope === 'workspace') {
-        data = await dispatchWorkspaceInspectorRequest(payload, {
-          getHerdrClient: () => runtime.client,
-        })
+        data = await dispatchWorkspaceInspectorRequest(
+          payload,
+          resolveWorkspaceDeps(),
+        )
       } else {
         data = await dispatchBridgeScope(payload)
       }
@@ -400,6 +424,7 @@ export async function createBridgeServer(
           ok: true,
           data: data === undefined ? null : data,
         }),
+        options.onError,
       )
     } catch (error) {
       if (client.closed) return
@@ -411,20 +436,9 @@ export async function createBridgeServer(
           ok: false,
           error: toBridgeErrorPayload(error),
         }),
+        options.onError,
       )
     }
-  }
-
-  const cleanupClient = (clientId: number) => {
-    const client = clients.get(clientId)
-    if (!client) return
-    client.closed = true
-    clients.delete(clientId)
-    client.watchedTerminals.clear()
-    const hadActive = client.activeTerminal !== null
-    client.activeTerminal = null
-    if (hadActive) syncActiveTerminals()
-    runtime.disconnectClient(clientId)
   }
 
   const unsubscribeSnapshot = runtime.subscribeSnapshot(
@@ -456,7 +470,7 @@ export async function createBridgeServer(
         data: snapshot,
       })
       for (const client of clients.values()) {
-        sendTextSafe(client, wire)
+        sendTextSafe(client, wire, options.onError)
       }
     },
   )
@@ -471,7 +485,7 @@ export async function createBridgeServer(
         event: 'transcript',
         data: state,
       })
-      sendTextSafe(client, wire)
+      sendTextSafe(client, wire, options.onError)
     }
   })
 
@@ -485,7 +499,7 @@ export async function createBridgeServer(
         event: 'livePreview',
         data: preview,
       })
-      sendTextSafe(client, wire)
+      sendTextSafe(client, wire, options.onError)
     }
   })
 
@@ -501,216 +515,140 @@ export async function createBridgeServer(
       for (const client of [...clients.values()]) {
         if (now - client.lastSeenMs > heartbeatTimeoutMs) {
           try {
-            client.ws.close(1001, 'Heartbeat timeout')
+            client.ws.terminate()
           } catch {
-            // Ignore close errors on already-broken sockets.
+            // Ignore terminate errors on already-broken sockets.
           }
           cleanupClient(client.id)
           continue
         }
-        sendTextSafe(client, '{"type":"ping"}')
+        sendTextSafe(client, '{"type":"ping"}', options.onError)
       }
     }, heartbeatIntervalMs)
     heartbeatTimer.unref?.()
   }
 
-  let server: ReturnType<typeof Bun.serve<WsClientData>>
-  try {
-    server = Bun.serve<WsClientData>({
-      hostname: host,
-      port: requestedPort,
-      fetch(req, srv) {
-        const url = new URL(req.url)
-        if (req.method === 'GET' && url.pathname === '/v1/health') {
-          syncConfigFromDisk()
-          if (
-            !verifyBearerHeader(req.headers.get('authorization'), config.token)
-          ) {
-            return unauthorizedResponse()
-          }
-          return jsonResponse(buildHealth())
-        }
-        if (req.method === 'GET' && url.pathname === '/v1/ws') {
-          syncConfigFromDisk()
-          if (
-            !verifyBearerHeader(req.headers.get('authorization'), config.token)
-          ) {
-            return unauthorizedResponse()
-          }
-          const clientId = ++nextClientId
-          if (
-            srv.upgrade(req, { data: { clientId, authToken: config.token } })
-          ) {
-            return undefined
-          }
-          return jsonResponse(
-            {
-              ok: false,
-              error: {
-                code: 'invalid_request',
-                message: 'WebSocket upgrade failed.',
-              },
-            },
-            400,
-          )
-        }
-        return jsonResponse(
-          {
-            ok: false,
-            error: { code: 'invalid_request', message: 'Not found.' },
-          },
-          404,
-        )
-      },
-      websocket: {
-        maxPayloadLength: BRIDGE_MAX_JSON_BYTES,
-        open(ws) {
-          const id = ws.data.clientId
-          const client: ConnectedClient = {
-            id,
-            authToken: ws.data.authToken,
-            ws,
-            closed: false,
-            lastSeenMs: Date.now(),
-            watchedTerminals: new Map(),
-            activeTerminal: null,
-            sender: {
-              id,
-              isDestroyed: () => client.closed,
-              sendEvent: (streamId: string, event: HerdrAttachEvent) => {
-                if (client.closed) return
-                if (event.type === 'data') {
-                  try {
-                    const frame = encodePtyFrame({
-                      kind: PTY_FRAME_KIND_OUT,
-                      streamId,
-                      payload: event.data,
-                    })
-                    sendBinarySafe(client, frame)
-                  } catch (error) {
-                    options.onError?.('pty:encode', error)
-                  }
-                  return
-                }
-                sendTextSafe(
-                  client,
-                  JSON.stringify({
-                    type: 'event',
-                    event: 'attach',
-                    streamId,
-                    data: event,
-                  }),
-                )
-              },
-            },
-          }
-          clients.set(id, client)
-          // Unconditionally push initial snapshot so clients flip to connected immediately.
-          sendTextSafe(
-            client,
-            JSON.stringify({
-              type: 'event',
-              event: 'snapshot',
-              data: runtime.client.getSnapshot(),
-            }),
-          )
-        },
-        message(ws, raw) {
-          const client = clients.get(ws.data.clientId)
-          if (!client || client.closed) return
-          client.lastSeenMs = Date.now()
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: BRIDGE_MAX_JSON_BYTES,
+  })
+  wss.on('error', (error) => {
+    options.onError?.('ws:server', error)
+  })
 
-          if (typeof raw !== 'string') {
-            try {
-              const bytes =
-                raw instanceof Uint8Array ? raw : new Uint8Array(raw)
-              const frame = decodePtyFrame(bytes)
-              if (
-                frame.kind !== PTY_FRAME_KIND_IN &&
-                frame.kind !== PTY_FRAME_KIND_AUTO_IN
-              ) {
-                options.onError?.(
-                  'pty:direction',
-                  new Error(
-                    `Rejected unexpected client binary frame kind 0x${frame.kind.toString(16)}`,
-                  ),
-                )
-                return
-              }
-              runtime.handleAttachControl(client.id, {
-                type: 'write',
-                streamId: frame.streamId,
-                data: frame.payload,
-                automatic: frame.kind === PTY_FRAME_KIND_AUTO_IN,
-              })
-            } catch (error) {
-              options.onError?.('pty:decode', error)
-            }
-            return
-          }
+  const httpServer = createServer(
+    (req: IncomingMessage, res: ServerResponse) => {
+      const pathname = parseHttpPathname(req.url)
+      if (req.method === 'GET' && pathname === '/v1/health') {
+        syncConfigFromDisk()
+        if (!verifyBearerHeader(req.headers.authorization, config.token)) {
+          sendJsonResponse(res, 401, UNAUTHORIZED_BODY)
+          return
+        }
+        sendJsonResponse(res, 200, JSON.stringify(buildHealth()))
+        return
+      }
+      if (req.method === 'GET' && pathname === '/v1/ws') {
+        syncConfigFromDisk()
+        if (!verifyBearerHeader(req.headers.authorization, config.token)) {
+          sendJsonResponse(res, 401, UNAUTHORIZED_BODY)
+          return
+        }
+        sendJsonResponse(res, 400, UPGRADE_FAILED_BODY)
+        return
+      }
+      sendJsonResponse(res, 404, NOT_FOUND_BODY)
+    },
+  )
 
-          let parsed: ReturnType<typeof parseBridgeClientFrame>
+  httpServer.on(
+    'upgrade',
+    (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+      const pathname = parseHttpPathname(req.url)
+      if (req.method !== 'GET' || pathname !== '/v1/ws') {
+        rejectUpgradeResponse(socket, 404, 'Not Found', NOT_FOUND_BODY)
+        return
+      }
+      syncConfigFromDisk()
+      if (!verifyBearerHeader(req.headers.authorization, config.token)) {
+        rejectUpgradeResponse(socket, 401, 'Unauthorized', UNAUTHORIZED_BODY)
+        return
+      }
+      const clientId = --nextClientId
+      const authToken = config.token
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        if (disposed) {
           try {
-            parsed = parseBridgeClientFrame(raw)
-          } catch (error) {
-            const reqId = extractClientRequestId(raw)
-            if (reqId !== null) {
-              sendTextSafe(
-                client,
-                JSON.stringify({
-                  type: 'res',
-                  id: reqId,
-                  ok: false,
-                  error: toBridgeErrorPayload(error),
-                }),
-              )
-            }
-            options.onError?.('ws:parse', error)
-            return
+            ws.close(1001, 'Bridge shutting down')
+          } catch {
+            // Ignore close errors during shutdown race.
           }
+          return
+        }
+        bindBridgeClientSocket({
+          ws,
+          clientId,
+          authToken,
+          runtime,
+          clients,
+          onClientCountChange: notifyClientCount,
+          onRequest: handleClientRequest,
+          onClose: cleanupClient,
+          onError: options.onError,
+        })
+      })
+    },
+  )
 
-          switch (parsed.type) {
-            case 'ping':
-              sendTextSafe(client, '{"type":"pong"}')
-              return
-            case 'pong':
-              return
-            case 'attachControl':
-              try {
-                runtime.handleAttachControl(client.id, parsed.payload)
-              } catch (error) {
-                options.onError?.('ws:attachControl', error)
-              }
-              return
-            case 'req':
-              void handleClientRequest(
-                client,
-                parsed.id,
-                parsed.scope,
-                parsed.payload,
-              )
-              return
-          }
-        },
-        close(ws) {
-          cleanupClient(ws.data.clientId)
-        },
-      },
+  try {
+    await new Promise<void>((resolveListen, rejectListen) => {
+      const onError = (err: Error) => {
+        httpServer.off('listening', onListening)
+        rejectListen(err)
+      }
+      const onListening = () => {
+        httpServer.off('error', onError)
+        resolveListen()
+      }
+      httpServer.once('error', onError)
+      httpServer.once('listening', onListening)
+      httpServer.listen(requestedPort, host)
     })
   } catch (error) {
-    if (heartbeatTimer !== undefined) clearInterval(heartbeatTimer)
+    disposed = true
+    if (heartbeatTimer !== undefined) {
+      clearInterval(heartbeatTimer)
+      heartbeatTimer = undefined
+    }
     unsubscribeSnapshot()
     unsubscribeTranscript()
     unsubscribeLivePreview()
+    try {
+      wss.close()
+    } catch {
+      // Ignore cleanup errors on failed bind.
+    }
+    try {
+      httpServer.close()
+    } catch {
+      // Ignore cleanup errors on failed bind.
+    }
     notifier.dispose()
-    runtime.dispose()
+    if (ownsRuntime) {
+      runtime.dispose()
+    }
     if (velaDaemon && ownsVelaDaemon) {
       await velaDaemon.dispose().catch(() => {})
     }
     throw error
   }
 
-  const actualPort = server.port ?? requestedPort
+  httpServer.on('error', (error) => {
+    options.onError?.('http:server', error)
+  })
+
+  const address = httpServer.address() as AddressInfo | null
+  const actualPort = address?.port ?? requestedPort
   const hostForUrl = host.includes(':') ? `[${host}]` : host
   const baseUrl = `http://${hostForUrl}:${actualPort}`
 
@@ -722,7 +660,52 @@ export async function createBridgeServer(
     configPath,
     runtime,
     connectedClientCount: () => clients.size,
-    isVelaDaemonConnected: () => velaDaemon?.isConnected() ?? false,
+    isVelaDaemonConnected: checkVelaDaemonConnected,
+    getClientCount: () => clients.size,
+    getToken: () => {
+      syncConfigFromDisk()
+      return config.token
+    },
+    getServerIdentity: () => {
+      syncConfigFromDisk()
+      return {
+        serverId: config.serverId,
+        serverName: config.serverName,
+      }
+    },
+    rotateToken: () => {
+      const updated = configStore.rotateToken()
+      disconnectStaleClients()
+      return { token: updated.token }
+    },
+    getNotificationSettings: () => {
+      syncConfigFromDisk()
+      return { ...config.notifications }
+    },
+    saveNotificationSettings: (patch: BridgeNotificationSettingsPatch) => {
+      const validated = validateNotificationSettingsPatch(patch)
+      return configStore.updateNotifications(validated)
+    },
+    async sendTestNotification(
+      target: BridgeNotificationChannel,
+    ): Promise<{ ok: boolean; error?: string }> {
+      syncConfigFromDisk()
+      try {
+        const result = await notifier.sendTest(target)
+        if (result.ok) return { ok: true }
+        return {
+          ok: false,
+          error:
+            result.errors.map((entry) => entry.message).join('; ') ||
+            'Test notification failed.',
+        }
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        }
+      }
+    },
     async dispose(): Promise<void> {
       if (disposed) return
       disposed = true
@@ -730,6 +713,10 @@ export async function createBridgeServer(
         clearInterval(heartbeatTimer)
         heartbeatTimer = undefined
       }
+      for (const timer of pendingTerminateTimers) {
+        clearTimeout(timer)
+      }
+      pendingTerminateTimers.clear()
       unsubscribeSnapshot()
       unsubscribeTranscript()
       unsubscribeLivePreview()
@@ -741,9 +728,11 @@ export async function createBridgeServer(
         }
         cleanupClient(client.id)
       }
-      server.stop(true)
+      await closeBridgeServersBounded(httpServer, wss)
       notifier.dispose()
-      runtime.dispose()
+      if (ownsRuntime) {
+        runtime.dispose()
+      }
       if (velaDaemon && ownsVelaDaemon) {
         await velaDaemon.dispose().catch(() => {})
       }

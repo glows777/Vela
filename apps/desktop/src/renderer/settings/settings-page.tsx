@@ -6,6 +6,7 @@ import {
   MessagesSquare,
   ScrollText,
   Settings,
+  Smartphone,
   Sparkles,
   Terminal,
 } from 'lucide-react'
@@ -22,6 +23,7 @@ import { LogsData } from './logs-data.tsx'
 import { Models } from './models.tsx'
 import { SettingsArtifacts } from './settings-artifacts.tsx'
 import { SettingsHerdr } from './settings-herdr.tsx'
+import { SettingsMobile } from './settings-mobile.tsx'
 import { styles } from './settings-page-styles.ts'
 
 export type SettingsSection =
@@ -29,6 +31,7 @@ export type SettingsSection =
   | 'models'
   | 'lark'
   | 'herdr'
+  | 'mobile'
   | 'artifacts'
   | 'environments'
   | 'logs'
@@ -39,6 +42,7 @@ const SECTIONS: { id: SettingsSection; label: string; icon: LucideIcon }[] = [
   { id: 'models', label: 'Models', icon: Sparkles },
   { id: 'lark', label: 'Lark', icon: MessagesSquare },
   { id: 'herdr', label: 'Herdr', icon: Terminal },
+  { id: 'mobile', label: 'Mobile', icon: Smartphone },
   { id: 'artifacts', label: 'Artifacts', icon: Layers },
   { id: 'environments', label: 'Environments', icon: Box },
   { id: 'logs', label: 'Logs & Data', icon: ScrollText },
@@ -132,6 +136,8 @@ export function SettingsPage({
               <Lark settings={settings.lark} />
             ) : section === 'herdr' ? (
               <SettingsHerdr />
+            ) : section === 'mobile' ? (
+              <SettingsMobile />
             ) : section === 'artifacts' ? (
               <SettingsArtifacts />
             ) : section === 'models' ? (

@@ -233,6 +233,7 @@ function readPreferences(filePath: string): {
     automaticUpdates?: unknown
     notificationsMuted?: unknown
     notificationStyle?: unknown
+    mobileBridgeEnabled?: unknown
     defaultDriver?: unknown
     stopDaemonOnQuit?: unknown
     theme?: unknown
@@ -273,6 +274,9 @@ function readPreferences(filePath: string): {
         ? { notificationsMuted: true }
         : {}),
       ...(notificationStyle ? { notificationStyle } : {}),
+      ...(parsed.mobileBridgeEnabled === true
+        ? { mobileBridgeEnabled: true }
+        : {}),
       ...(defaultDriver ? { defaultDriver } : {}),
       stopDaemonOnQuit: parsed.stopDaemonOnQuit === true,
       theme: isThemePreference(parsed.theme)
@@ -335,6 +339,10 @@ export function savePreferences(
         ? undefined
         : patch.notificationStyle
       : current.notificationStyle
+  const mobileBridgeEnabled =
+    typeof patch.mobileBridgeEnabled === 'boolean'
+      ? patch.mobileBridgeEnabled
+      : current.mobileBridgeEnabled
   const defaultDriver: EngineId | undefined =
     patch.defaultDriver !== undefined
       ? isEngine(patch.defaultDriver) && patch.defaultDriver !== 'vela'
@@ -367,6 +375,7 @@ export function savePreferences(
       : {}),
     ...(notificationsMuted === true ? { notificationsMuted: true } : {}),
     ...(notificationStyle ? { notificationStyle } : {}),
+    ...(mobileBridgeEnabled === true ? { mobileBridgeEnabled: true } : {}),
     ...(defaultDriver ? { defaultDriver } : {}),
     stopDaemonOnQuit:
       typeof patch.stopDaemonOnQuit === 'boolean'

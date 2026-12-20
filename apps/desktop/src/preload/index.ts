@@ -11,6 +11,7 @@ import { SNAPSHOT, UPDATE } from '../shared/update.ts'
 import { createArtifactsBridge } from './artifacts.ts'
 import { createHerdrBridge } from './herdr.ts'
 import { createMcpAppsBridge } from './mcp-apps.ts'
+import { createMobileBridge } from './mobile-bridge.ts'
 import { createOpenArtifactsBridge } from './open-artifacts.ts'
 import { createWorkspaceInspectorBridge } from './workspace-inspector.ts'
 
@@ -159,6 +160,7 @@ const api: DesktopBridge = {
   setActiveSessions: (sessionIds) =>
     ask({ method: 'setActiveSessions', sessionIds }),
   herdr: createHerdrBridge(),
+  mobileBridge: createMobileBridge(),
   workspaceInspector: createWorkspaceInspectorBridge(),
   artifacts: createArtifactsBridge(),
   openArtifacts: createOpenArtifactsBridge(),

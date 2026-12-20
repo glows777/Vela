@@ -49,6 +49,10 @@ import { type HerdrIpcController, setupHerdrIpc } from './herdr/ipc.ts'
 import { type DesktopHostController, startHost } from './host.ts'
 import { hydrateDesktopProcessPath } from './login-shell-path.ts'
 import {
+  type MobileBridgeIpcController,
+  setupMobileBridgeIpc,
+} from './mobile-bridge/ipc.ts'
+import {
   createNotificationHudController,
   type NotificationHudController,
 } from './notification-hud.ts'
@@ -104,6 +108,7 @@ let switching = false
 let hostController: DesktopHostController | undefined
 let herdrController: HerdrIpcController | undefined
 let workspaceInspectorController: WorkspaceInspectorIpcController | undefined
+let mobileBridgeController: MobileBridgeIpcController | undefined
 let artifactRegistry: ArtifactRegistry | undefined
 let artifactPopoutController: ArtifactPopoutController | undefined
 let artifactProtocolController: ArtifactProtocolController | undefined
@@ -147,6 +152,7 @@ const shutdown = createShutdownController({
       artifactPopoutController?.dispose()
       artifactProtocolController?.dispose()
       artifactRegistry?.dispose()
+      await mobileBridgeController?.dispose()
       workspaceInspectorController?.dispose()
       herdrController?.dispose()
     }
@@ -298,6 +304,7 @@ const createWindow = (hostError = false, initial?: ThemeAppearance) => {
     windowHider.cancel(window)
     hostController?.notifyWindowVisibilityChanged()
     syncHerdrVisibility()
+    mobileBridgeController?.notifyWindowShown()
   })
   window.on('hide', () => {
     hostController?.notifyWindowVisibilityChanged()
@@ -453,6 +460,7 @@ async function startDesktop() {
       artifactPopoutController?.dispose()
       artifactProtocolController?.dispose()
       artifactRegistry?.dispose()
+      await mobileBridgeController?.dispose()
       workspaceInspectorController?.dispose()
       herdrController?.dispose()
       await hostController?.dispose()
@@ -496,6 +504,12 @@ async function startDesktop() {
   workspaceInspectorController = setupWorkspaceInspectorIpc(
     getWorkspaceResolver(),
   )
+  mobileBridgeController = setupMobileBridgeIpc({
+    herdrController,
+    workspaceResolver: getWorkspaceResolver,
+    userDataDir: hostController?.userDataDir,
+    isVelaDaemonConnected: () => hostController?.isDaemonConnected() ?? false,
+  })
   artifactRegistry = createArtifactRegistry({
     onRevoke: (token) => {
       artifactPopoutController?.closeByToken(token)

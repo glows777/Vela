@@ -28,6 +28,7 @@ import {
 } from '../src/bridge/binary-pty.ts'
 import {
   buildBarkRequestUrl,
+  buildLarkWebhookSignature,
   buildTerminalDeepLink,
 } from '../src/bridge/notify-webhook.ts'
 import {
@@ -103,7 +104,9 @@ describe('Host Bridge isolation, auth, binary PTY, pairing QR, and LaunchAgent',
       'auth.ts',
       'notify-webhook.ts',
       'vela-daemon-bridge.ts',
+      'server-ws.ts',
       'server.ts',
+      'pair-model.ts',
       'pair.ts',
       'cli.ts',
     ].map((file) => join(bridgeDir, file))
@@ -289,13 +292,21 @@ describe('Host Bridge isolation, auth, binary PTY, pairing QR, and LaunchAgent',
         barkUrl: 'https://bark.example.test/key-1',
         barkGroup: 'Vela',
         larkWebhookUrl: '',
+        larkWebhookSecret: '  signing-secret-1  ',
       }),
     ).toEqual({
       barkEnabled: true,
       barkUrl: 'https://bark.example.test/key-1',
       barkGroup: 'Vela',
       larkWebhookUrl: null,
+      larkWebhookSecret: 'signing-secret-1',
     })
+    expect(
+      validateNotificationSettingsPatch({ larkWebhookSecret: '' }),
+    ).toEqual({ larkWebhookSecret: null })
+    expect(buildLarkWebhookSignature('demo-secret', '1700000000')).toMatch(
+      /^[A-Za-z0-9+/=]{44}$/,
+    )
     expect(() =>
       validateNotificationSettingsPatch({
         barkUrl: 'https://user:pass@bark.example.test/key',

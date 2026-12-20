@@ -54,6 +54,7 @@ import { applyWindowTheme } from './window-material.ts'
 export interface DesktopHostController {
   readonly userDataDir: string
   readonly agentDir: string
+  isDaemonConnected(): boolean
   initialTheme(): ThemeAppearance
   notifyWindowVisibilityChanged(): void
   fetchSessionMessages(
@@ -756,6 +757,7 @@ export async function startHost(options?: {
     return {
       agentDir: conn.agentDir,
       userDataDir,
+      isDaemonConnected: () => !disposed && !conn.disconnected,
       initialTheme: () => loadPreferences(userDataDir),
       notifyWindowVisibilityChanged: () => {
         if (!isAnyWindowVisible()) {

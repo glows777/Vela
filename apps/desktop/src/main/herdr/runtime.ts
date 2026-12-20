@@ -98,6 +98,43 @@ export type HerdrRuntime = {
   dispose(): void
 }
 
+export type HerdrPauseState = {
+  setWindowsVisible(visible: boolean): void
+  setExternalActive(active: boolean): void
+  isPaused(): boolean
+}
+
+/**
+ * Tracks Desktop window visibility and external consumers (such as the embedded
+ * Mobile Bridge) separately so closing windows to the macOS menu bar never
+ * pauses `HerdrRuntime` while an external bridge is running.
+ */
+export function createHerdrPauseState(
+  setPaused: (paused: boolean) => void,
+): HerdrPauseState {
+  let windowsVisible = true
+  let externalActive = false
+  let paused = false
+
+  const sync = () => {
+    const nextPaused = !(windowsVisible || externalActive)
+    paused = nextPaused
+    setPaused(nextPaused)
+  }
+
+  return {
+    setWindowsVisible(visible: boolean) {
+      windowsVisible = visible
+      sync()
+    },
+    setExternalActive(active: boolean) {
+      externalActive = active
+      sync()
+    },
+    isPaused: () => paused,
+  }
+}
+
 export function createHerdrRuntime(
   options?: HerdrClientOptions,
   extras?: HerdrRuntimeExtras,
