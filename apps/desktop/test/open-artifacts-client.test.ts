@@ -7,22 +7,12 @@ import {
   startFakeDaemon,
 } from '@openartifactsai/harness-kit/testing'
 import { OpenArtifactsClient } from '../src/main/artifacts/open-artifacts-client.ts'
-import {
-  createDesktopWakeHandlers,
-  dispatchOpenArtifactsRequest,
-  isAllowedShellUrl,
-  isOpenArtifactsDisabled,
-  isValidRemoteOrigin,
-  type OpenArtifactsWakeRoute,
-  validateOpenArtifactsRequest,
-} from '../src/main/artifacts/open-artifacts-security.ts'
-import type { HerdrSnapshot } from '../src/shared/herdr.ts'
+import { isOpenArtifactsDisabled } from '../src/main/artifacts/open-artifacts-security.ts'
 import {
   buildVelaHostHello,
   formatHerdrOpenArtifactsSession,
   formatVelaOpenArtifactsSession,
   type OpenArtifactsEvent,
-  parseOpenArtifactsSession,
 } from '../src/shared/open-artifacts.ts'
 
 async function waitFor<T>(
@@ -38,7 +28,7 @@ async function waitFor<T>(
   throw new Error(`Timed out after ${timeoutMs}ms waiting for condition`)
 }
 
-describe('OpenArtifactsClient & security boundaries', () => {
+describe('OpenArtifactsClient lifecycle, shell bridge, and teardown', () => {
   const clients: OpenArtifactsClient[] = []
   const daemons: FakeDaemon[] = []
   const tempDirs: string[] = []
@@ -101,6 +91,9 @@ describe('OpenArtifactsClient & security boundaries', () => {
       )
       await expect(
         client.attachSession({ session: formatVelaOpenArtifactsSession('s1') }),
+      ).rejects.toThrow(/VELA_OPEN_ARTIFACTS/)
+      await expect(
+        client.detachSession({ session: formatVelaOpenArtifactsSession('s1') }),
       ).rejects.toThrow(/VELA_OPEN_ARTIFACTS/)
       await client.dispose()
     }
@@ -195,184 +188,62 @@ describe('OpenArtifactsClient & security boundaries', () => {
     expect(fake.sessions.has(`vela:${herdrSession}`)).toBe(true)
   })
 
-  test('view.open returns ticketed embedUrl and enforces embedOrigins allowlist + fail-closed allowRemote', async () => {
-    const fake = await trackDaemon()
-    fake.setArtifact({
-      id: 'deck-1',
-      title: 'Architecture Deck',
-      type: 'slides',
-    })
-
+  test('offline detachSession clears local & kit state so closed sessions never zombie re-attach on reconnect', async () => {
+    const sharedHome = makeTempDir('vela-oa-offline-detach-')
+    const firstDaemon = await startFakeDaemon({ home: sharedHome })
+    let firstClosed = false
+    const events: OpenArtifactsEvent[] = []
     const client = trackClient(
       new OpenArtifactsClient({
-        home: fake.home,
+        home: sharedHome,
         env: {},
+        reconnect: { minMs: 40, maxMs: 80 },
       }),
     )
-    await client.start()
+    client.subscribe((event) => events.push(event))
 
-    const view = await client.view('open-artifacts://artifact/deck-1')
-    expect(view.url).toBe('open-artifacts://artifact/deck-1')
-    expect(view.viewUrl).toBe(`${fake.url}/a/deck-1`)
-    expect(view.view).toBeTruthy()
-    expect(view.embedUrl).toBe(`${fake.url}/a/deck-1?oa_view=${view.view}`)
-    expect(view.title).toBe('Architecture Deck')
+    try {
+      await client.start()
+      const keepSession = formatVelaOpenArtifactsSession('keep-1')
+      const closedSession = formatVelaOpenArtifactsSession('close-1')
+      await client.attachSession({
+        session: keepSession,
+        workspace: '/repo/keep',
+      })
+      await client.attachSession({
+        session: closedSession,
+        workspace: '/repo/close',
+      })
+      expect(firstDaemon.sessions.size).toBe(2)
 
-    // Fail-closed: remote open without explicit allowRemote approval MUST be rejected.
-    const deniedOpen = await fake.open({
-      url: 'open-artifacts://artifact/remote-1',
-      view_url: `${fake.url}/a/remote-1`,
-      remote: {
-        type: 'remote-slides',
-        origins: ['https://remote.example.com'],
-      },
-    })
-    expect(deniedOpen).toEqual({ opened: false })
+      // Stop daemon completely so client transitions offline.
+      await firstDaemon.close()
+      firstClosed = true
+      await waitFor(() => client.getStatusSync().state === 'offline')
 
-    // Untrusted shell origin outside embedOrigins() MUST be rejected even without remote flag.
-    const evilOpen = await fake.open({
-      url: 'open-artifacts://artifact/evil-1',
-      view_url: 'https://evil.example.com/a/evil-1',
-      embed_url: 'https://evil.example.com/a/evil-1?oa_view=abc',
-    })
-    expect(evilOpen).toEqual({ opened: false })
-  })
+      // Detach closedSession while daemon is offline — must resolve cleanly and scrub state.
+      await client.detachSession({ session: closedSession })
 
-  test('rejects view.open when daemon returns shell URL outside embedOrigins allowlist', async () => {
-    const fake = await trackDaemon({
-      handle: (method) => {
-        if (method === 'view.open') {
-          return {
-            url: 'open-artifacts://artifact/spoof',
-            view_url: 'http://127.0.0.1:1/a/spoof',
-            embed_url: 'http://127.0.0.1:1/a/spoof?oa_view=ticket123',
-            view: 'ticket123',
-            title: 'Spoofed',
-          }
-        }
-        return undefined
-      },
-    })
-    const client = trackClient(
-      new OpenArtifactsClient({ home: fake.home, env: {} }),
-    )
-    await client.start()
+      // Start replacement daemon in the same home and reconnect.
+      const secondDaemon = await trackDaemon({ home: sharedHome })
+      const reconnected = await client.reconnect()
+      expect(reconnected.state).toBe('connected')
+      await waitFor(() => secondDaemon.sessions.has(`vela:${keepSession}`))
 
-    await expect(
-      client.view('open-artifacts://artifact/spoof'),
-    ).rejects.toThrow(/embedOrigins allowlist/)
-  })
+      expect(secondDaemon.sessions.has(`vela:${keepSession}`)).toBe(true)
+      expect(secondDaemon.sessions.has(`vela:${closedSession}`)).toBe(false)
+      expect(secondDaemon.sessions.size).toBe(1)
 
-  test('validates remote origins strictly and honors explicit allowRemote approval only', async () => {
-    const fake = await trackDaemon()
-    const asked: Array<{ origin: string; type: string; title?: string }> = []
-    const openEvents: OpenArtifactsEvent[] = []
-    const client = trackClient(
-      new OpenArtifactsClient({
-        home: fake.home,
-        env: {},
-        allowRemote: async (req) => {
-          asked.push(req)
-          return req.origin === 'https://approved.example.com'
-        },
-      }),
-    )
-    client.subscribe((event) => {
-      if (event.type === 'open') openEvents.push(event)
-    })
-    await client.start()
-
-    // Malformed / credentialed / javascript origins are rejected before reaching callback.
-    expect(isValidRemoteOrigin('javascript:alert(1)')).toBe(false)
-    expect(isValidRemoteOrigin('file:///etc/passwd')).toBe(false)
-    expect(isValidRemoteOrigin('https://user:pass@evil.example.com')).toBe(
-      false,
-    )
-    expect(isValidRemoteOrigin('https://evil.example.com/path')).toBe(false)
-    expect(isValidRemoteOrigin('https://approved.example.com')).toBe(true)
-
-    const badSchemeOpen = await fake.open({
-      url: 'open-artifacts://artifact/bad-origin',
-      view_url: `${fake.url}/a/bad-origin`,
-      remote: { type: 'x', origins: ['javascript:alert(1)'] },
-    })
-    expect(badSchemeOpen).toEqual({ opened: false })
-    expect(asked).toHaveLength(0)
-
-    // Denied remote origin is rejected and not cached.
-    const denied = await fake.open({
-      url: 'open-artifacts://artifact/r1',
-      view_url: `${fake.url}/a/r1`,
-      title: 'Untrusted',
-      remote: { type: 'slides', origins: ['https://untrusted.example.com'] },
-    })
-    expect(denied).toEqual({ opened: false })
-    expect(asked).toHaveLength(1)
-
-    // Explicitly approved remote origin succeeds when Shell URL stays on daemon allowlist.
-    const allowed = await fake.open({
-      url: 'open-artifacts://artifact/r2',
-      view_url: `${fake.url}/a/r2`,
-      embed_url: `${fake.url}/a/r2?oa_view=tk-remote`,
-      view: 'tk-remote',
-      title: 'Approved Remote',
-      remote: { type: 'slides', origins: ['https://approved.example.com'] },
-    })
-    expect(allowed).toEqual({ opened: true })
-    expect(openEvents).toHaveLength(1)
-
-    // Remote entry in embed.origins is NEVER auto-trusted without allowRemote approval.
-    const allowlist = {
-      origins: [
-        fake.url,
-        'http://*.frame.localhost:4123',
-        'https://unapproved-remote.example.com',
-      ],
-      entries: [
-        { origin: fake.url, kind: 'daemon' as const, remote: false },
-        {
-          pattern: 'http://*.frame.localhost:4123',
-          kind: 'frame' as const,
-          remote: false,
-        },
-        {
-          origin: 'https://unapproved-remote.example.com',
-          kind: 'url' as const,
-          remote: true,
-        },
-      ],
+      // Workspace fallback must not resurrect the detached session.
+      const wakeClosed = await secondDaemon.wake({
+        session: null,
+        workspace: '/repo/close',
+        text: 'Should not reach detached session',
+      })
+      expect(wakeClosed).toEqual({ status: 'failed' })
+    } finally {
+      if (!firstClosed) await firstDaemon.close()
     }
-    expect(isAllowedShellUrl(`${fake.url}/a/1`, allowlist, new Set())).toBe(
-      true,
-    )
-    expect(
-      isAllowedShellUrl(
-        'http://art1.frame.localhost:4123/index.html',
-        allowlist,
-        new Set(),
-      ),
-    ).toBe(true)
-    expect(
-      isAllowedShellUrl(
-        'http://frame.localhost:4123/index.html',
-        allowlist,
-        new Set(),
-      ),
-    ).toBe(false)
-    expect(
-      isAllowedShellUrl(
-        'https://unapproved-remote.example.com/page',
-        allowlist,
-        new Set(),
-      ),
-    ).toBe(false)
-    expect(
-      isAllowedShellUrl(
-        'https://unapproved-remote.example.com/page',
-        allowlist,
-        new Set(['https://unapproved-remote.example.com']),
-      ),
-    ).toBe(true)
   })
 
   test('bridges shell.event <-> shell.command: host_hello, toolbar hide, theme sync, comment_summon, open_browser', async () => {
@@ -431,7 +302,7 @@ describe('OpenArtifactsClient & security boundaries', () => {
       command: buildVelaHostHello({ scheme: 'dark', accent: '#0071e3' }),
     })
 
-    // Explicit shell.command (goto + custom host_hello) travels over daemon WS.
+    // Explicit shell.command (goto) travels over daemon WS.
     await client.sendShellCommand(viewTicket, {
       openArtifacts: 'goto',
       hash: '#element=hero',
@@ -481,6 +352,72 @@ describe('OpenArtifactsClient & security boundaries', () => {
     expect(externalOpens).toEqual(['https://docs.example.com/guide'])
   })
 
+  test('bounds activeViews via LRU cap and prunes dead views that fail on setTheme()', async () => {
+    const deadViews = new Set<string>()
+    const fake = await trackDaemon({
+      handle: (method, params) => {
+        if (method === 'shell.command') {
+          const view = (params as { view?: string })?.view
+          if (view && deadViews.has(view)) {
+            throw Object.assign(new Error('No such view.'), {
+              rpc: {
+                code: -32000,
+                message: 'No such view.',
+                data: { code: 'not_found', message: 'No such view.' },
+              },
+            })
+          }
+        }
+        return undefined
+      },
+    })
+    fake.setArtifact({ id: 'a1', title: 'A1', type: 'slides' })
+    fake.setArtifact({ id: 'a2', title: 'A2', type: 'slides' })
+    fake.setArtifact({ id: 'a3', title: 'A3', type: 'slides' })
+
+    const client = trackClient(
+      new OpenArtifactsClient({
+        home: fake.home,
+        env: {},
+        maxActiveViews: 2,
+      }),
+    )
+    await client.start()
+
+    const v1 = (await client.view('open-artifacts://artifact/a1')).view!
+    const v2 = (await client.view('open-artifacts://artifact/a2')).view!
+    const v3 = (await client.view('open-artifacts://artifact/a3')).view!
+    expect(v1).toBeTruthy()
+
+    // LRU cap of 2 evicted v1; setTheme() should only reach v2 and v3.
+    await client.setTheme({ scheme: 'dark', accent: '#2b6369' })
+    expect(fake.shellCommands.map((c) => c.view)).toEqual([v2, v3])
+    expect(fake.shellCommands.map((c) => c.view)).not.toContain(v1)
+
+    // Simulate v2 unmounting silently without sending `close`; setTheme() prunes v2 on failure.
+    deadViews.add(v2)
+    const callsBeforePrune = fake.calls.filter(
+      (c) => c.method === 'shell.command',
+    ).length
+    await client.setTheme({ scheme: 'light', accent: '#0071e3' })
+    const callsAfterPrune = fake.calls.filter(
+      (c) => c.method === 'shell.command',
+    ).length
+    expect(callsAfterPrune - callsBeforePrune).toBe(2) // attempted v2 (failed & pruned) + v3
+
+    // Next setTheme() only sends to live v3 — dead v2 is no longer retried.
+    const callsBeforeFinal = fake.calls.filter(
+      (c) => c.method === 'shell.command',
+    ).length
+    await client.setTheme({ scheme: 'dark', accent: '#2e6f5e' })
+    const finalCalls = fake.calls
+      .filter((c) => c.method === 'shell.command')
+      .slice(callsBeforeFinal)
+    expect(finalCalls.map((c) => (c.params as { view: string }).view)).toEqual([
+      v3,
+    ])
+  })
+
   test('getContext returns turn-time user message prompt block and empty string when unset', async () => {
     const fake = await trackDaemon()
     fake.setArtifact({ id: 'deck-ctx', title: 'Pitch Deck', type: 'slides' })
@@ -509,166 +446,6 @@ describe('OpenArtifactsClient & security boundaries', () => {
     )
     expect(populated.promptBlock).toContain('Place: "3"')
     expect(populated.promptBlock).toContain('"heading-1"')
-  })
-
-  test('routes wakes cleanly to Vela Project sessions and Herdr terminals with trust guards', async () => {
-    const fake = await trackDaemon()
-    const velaWakes: Array<{
-      sessionId: string
-      text: string
-      route: OpenArtifactsWakeRoute
-    }> = []
-    const herdrWakes: Array<{
-      address: string
-      text: string
-      route: OpenArtifactsWakeRoute
-    }> = []
-
-    const client = trackClient(
-      new OpenArtifactsClient({
-        home: fake.home,
-        env: {},
-        onWakeVelaSession: (sessionId, text, route) => {
-          velaWakes.push({ sessionId, text, route })
-          return 'resumed'
-        },
-        onWakeHerdrTerminal: (address, text, route) => {
-          herdrWakes.push({ address, text, route })
-          return 'delivered'
-        },
-      }),
-    )
-    await client.start()
-
-    const velaKey = formatVelaOpenArtifactsSession('sess-42')
-    const herdrKey = formatHerdrOpenArtifactsSession('rohan/t7')
-    expect(parseOpenArtifactsSession(velaKey)).toEqual({
-      kind: 'vela',
-      sessionId: 'sess-42',
-    })
-    expect(parseOpenArtifactsSession(herdrKey)).toEqual({
-      kind: 'herdr',
-      address: 'rohan/t7',
-    })
-    expect(parseOpenArtifactsSession('unknown:foo')).toBeNull()
-
-    await client.attachSession({ session: velaKey, workspace: '/repo/vela' })
-    await client.attachSession({ session: herdrKey, workspace: '/repo/herdr' })
-
-    const velaRes = await fake.wake({
-      session: velaKey,
-      workspace: '/repo/vela',
-      text: 'Make slide 2 punchier',
-    })
-    expect(velaRes).toEqual({ status: 'resumed' })
-    expect(velaWakes).toHaveLength(1)
-    expect(velaWakes[0]!.sessionId).toBe('sess-42')
-    expect(velaWakes[0]!.route.isOwner).toBe(true)
-
-    const herdrRes = await fake.wake({
-      session: herdrKey,
-      workspace: '/repo/herdr',
-      text: 'Fix bar chart labels',
-    })
-    expect(herdrRes).toEqual({ status: 'delivered' })
-    expect(herdrWakes).toHaveLength(1)
-    expect(herdrWakes[0]!.address).toBe('rohan/t7')
-
-    // Unique workspace match when daemon sends session: null routes to owner and reports session key.
-    const byWorkspace = await fake.wake({
-      session: null,
-      workspace: '/repo/vela/',
-      text: 'Update chart title',
-    })
-    expect(byWorkspace).toEqual({ status: 'resumed', session: velaKey })
-
-    // Unknown session fails cleanly.
-    const unknown = await fake.wake({
-      session: 'other:999',
-      text: 'Should not route',
-    })
-    expect(unknown).toEqual({ status: 'failed' })
-
-    // Verify desktop wake handler trust guards (non-owner + blocked Herdr terminal).
-    const submittedVela: string[] = []
-    const sentHerdr: string[] = []
-    let herdrState: 'idle' | 'blocked' | 'exited' = 'idle'
-    const desktopHandlers = createDesktopWakeHandlers({
-      submitVelaSession: async (sessionId, text) => {
-        submittedVela.push(`${sessionId}:${text}`)
-        return 'resumed'
-      },
-      getHerdrClient: () => ({
-        getSnapshot: () =>
-          ({
-            connection: 'connected',
-            terminals: [
-              {
-                address: 't1',
-                state: herdrState === 'exited' ? 'exited' : 'running',
-                status:
-                  herdrState === 'blocked'
-                    ? { state: 'blocked' }
-                    : { state: 'idle' },
-              },
-            ],
-          }) as unknown as HerdrSnapshot,
-        send: async (terminal, text) => {
-          sentHerdr.push(`${terminal}:${text}`)
-          return { turn: 1, started: true, status: 'working' }
-        },
-      }),
-    })
-
-    const collaboratorRoute: OpenArtifactsWakeRoute = {
-      rawSession: velaKey,
-      workspace: '/repo/vela',
-      artifact: 'open-artifacts://artifact/a1',
-      artifactId: 'a1',
-      title: 'Shared Deck',
-      viewUrl: `${fake.url}/a/a1`,
-      reason: 'comment',
-      from: { kind: 'collaborator', name: 'Guest', role: 'editor' },
-      summary: 'Guest comment',
-      isOwner: false,
-    }
-    expect(
-      await desktopHandlers.onWakeVelaSession(
-        'sess-42',
-        'Untrusted collaborator prompt',
-        collaboratorRoute,
-      ),
-    ).toBe('failed')
-    expect(
-      await desktopHandlers.onWakeHerdrTerminal(
-        't1',
-        'Untrusted collaborator prompt',
-        collaboratorRoute,
-      ),
-    ).toBe('failed')
-    expect(submittedVela).toHaveLength(0)
-    expect(sentHerdr).toHaveLength(0)
-
-    const ownerRoute: OpenArtifactsWakeRoute = {
-      ...collaboratorRoute,
-      from: { kind: 'owner' },
-      isOwner: true,
-    }
-    herdrState = 'blocked'
-    expect(
-      await desktopHandlers.onWakeHerdrTerminal('t1', 'Hi', ownerRoute),
-    ).toBe('failed')
-    expect(sentHerdr).toHaveLength(0)
-
-    herdrState = 'idle'
-    expect(
-      await desktopHandlers.onWakeHerdrTerminal('t1', 'Hi', ownerRoute),
-    ).toBe('resumed')
-    expect(
-      await desktopHandlers.onWakeVelaSession('sess-42', 'Hi', ownerRoute),
-    ).toBe('resumed')
-    expect(sentHerdr).toEqual(['t1:Hi'])
-    expect(submittedVela).toEqual(['sess-42:Hi'])
   })
 
   test('fans out artifacts/changed events and filters listArtifacts by session and workspace', async () => {
@@ -742,64 +519,6 @@ describe('OpenArtifactsClient & security boundaries', () => {
     const removed = reports[2]!
     expect(removed.type === 'artifact' && removed.report.change).toBe('removed')
     expect((await client.listArtifacts()).map((c) => c.id)).toEqual(['art-b'])
-  })
-
-  test('validates IPC requests strictly and dispatches end-to-end', async () => {
-    const fake = await trackDaemon()
-    fake.setArtifact({ id: 'ipc-1', title: 'IPC Deck', type: 'slides' })
-    const client = trackClient(
-      new OpenArtifactsClient({ home: fake.home, env: {} }),
-    )
-    await client.start()
-
-    const status = await dispatchOpenArtifactsRequest(client, {
-      method: 'getStatus',
-    })
-    expect((status as { state: string }).state).toBe('connected')
-
-    const viewed = await dispatchOpenArtifactsRequest(client, {
-      method: 'view',
-      url: 'open-artifacts://artifact/ipc-1',
-    })
-    expect((viewed as { embedUrl: string }).embedUrl).toContain('?oa_view=')
-
-    // Validation rejections
-    expect(() => validateOpenArtifactsRequest(null)).toThrow()
-    expect(() =>
-      validateOpenArtifactsRequest({ method: 'unknownMethod' }),
-    ).toThrow(/Unsupported/)
-    expect(() =>
-      validateOpenArtifactsRequest({
-        method: 'view',
-        url: 'open-artifacts://artifact/a1\u0000',
-      }),
-    ).toThrow(/control characters/)
-    expect(() =>
-      validateOpenArtifactsRequest({
-        method: 'attachSession',
-        caller: {},
-      }),
-    ).toThrow(/session or workspace/)
-    expect(() =>
-      validateOpenArtifactsRequest({
-        method: 'setSessionStatus',
-        caller: { session: 'vela:s1' },
-        status: 'bogus',
-      }),
-    ).toThrow(/"idle" or "running"/)
-    expect(() =>
-      validateOpenArtifactsRequest({
-        method: 'setTheme',
-        theme: { scheme: 'dark', accent: 'not-a-hex' },
-      }),
-    ).toThrow(/#rrggbb/)
-    expect(() =>
-      validateOpenArtifactsRequest({
-        method: 'sendShellCommand',
-        view: 'tk1',
-        command: { openArtifacts: 'exec_shell' },
-      }),
-    ).toThrow(/Unsupported shell command/)
   })
 
   test('dispose() detaches sessions cleanly, closes WebSocket, and is idempotent', async () => {

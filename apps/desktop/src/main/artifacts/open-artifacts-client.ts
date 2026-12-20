@@ -38,20 +38,20 @@ import {
 } from '../../shared/open-artifacts.ts'
 import {
   buildOpenArtifactsStatus,
-  buildWakeRoute,
+  detachSessionsWithTimeout,
+  dispatchOpenArtifactsWake,
   errorCodeOf,
   errorMessageOf,
   fetchHydratedArtifactCards,
   type HarnessHostToShell,
   type HarnessShellEvent,
   type HarnessWakeParams,
-  normalizeWakeAnswer,
   resolveClientHome,
-  resolveWakeTarget,
   routeOpenArtifactsShellEvent,
   sanitizeArtifactReport,
   sessionMapKey,
   type TrackedOpenArtifactsSession,
+  trackBoundedView,
   validateOpenArtifactsOpenRequest,
   workspaceMatches,
 } from './open-artifacts-mappers.ts'
@@ -66,6 +66,7 @@ import {
 } from './open-artifacts-security.ts'
 
 const DISPOSE_DETACH_TIMEOUT_MS = 500
+const DEFAULT_MAX_ACTIVE_VIEWS = 32
 const OFFLINE_ERROR_CODES = new Set([
   'no_daemon',
   'connect_failed',
@@ -78,6 +79,8 @@ export type OpenArtifactsClientOptions = {
   /** Default `false`: detect a running shared local daemon without spawning one on startup. */
   autoStart?: boolean
   reconnect?: { minMs?: number; maxMs?: number }
+  /** Bounded LRU cap for tracked open Shell views receiving theme broadcasts (default 32). */
+  maxActiveViews?: number
   initialTheme?: OpenArtifactsTheme
   /** Fail-closed when omitted: remote origins are never trusted unless explicitly approved. */
   allowRemote?: (
@@ -104,6 +107,7 @@ export class OpenArtifactsClient
   private readonly disabled: boolean
   private readonly env: Record<string, string | undefined>
   private readonly resolvedHome: string | undefined
+  private readonly maxActiveViews: number
   private readonly log: (line: string) => void
 
   private readonly listeners = new Set<(event: OpenArtifactsEvent) => void>()
@@ -133,6 +137,10 @@ export class OpenArtifactsClient
     this.env = options.env ?? process.env
     this.disabled = isOpenArtifactsDisabled(this.env)
     this.resolvedHome = resolveClientHome(options)
+    this.maxActiveViews = Math.max(
+      1,
+      options.maxActiveViews ?? DEFAULT_MAX_ACTIVE_VIEWS,
+    )
     this.currentTheme = options.initialTheme
     this.log = options.log ?? (() => undefined)
     this.status = buildOpenArtifactsStatus(
@@ -207,7 +215,7 @@ export class OpenArtifactsClient
       )
     }
     if (validated.view) {
-      this.activeViews.set(validated.view, {
+      this.trackActiveView(validated.view, {
         url: validated.url,
         session: validated.session,
       })
@@ -286,13 +294,29 @@ export class OpenArtifactsClient
   }
 
   async detachSession(caller: OpenArtifactsSessionCaller): Promise<void> {
-    const harness = await this.requireConnectedHarness()
+    if (this.disabled) {
+      throw new Error(
+        'Open Artifacts integration is disabled (VELA_OPEN_ARTIFACTS)',
+      )
+    }
+    if (this.disposed) throw new Error('Open Artifacts client is disposed')
     const params = {
       session: caller.session ?? null,
       workspace: caller.workspace ?? null,
     }
     this.attachedSessions.delete(sessionMapKey(caller))
-    await harness.detach(params)
+    const harness = this.harness
+    if (!harness) return
+    try {
+      await harness.detach(params)
+    } catch (error) {
+      const code = errorCodeOf(error)
+      if (!harness.connected || (code && OFFLINE_ERROR_CODES.has(code))) {
+        harness.client.reconnect()
+        return
+      }
+      throw error
+    }
   }
 
   async setSessionStatus(
@@ -325,11 +349,19 @@ export class OpenArtifactsClient
       return
     }
     const cmd = buildVelaHostHello(this.currentTheme)
-    await Promise.allSettled(
-      [...this.activeViews.keys()].map((view) =>
+    const views = [...this.activeViews.keys()]
+    const results = await Promise.allSettled(
+      views.map((view) =>
         this.harness!.shellCommand(view, cmd as HarnessHostToShell),
       ),
     )
+    if (!this.disposed && this.harness?.connected) {
+      results.forEach((result, idx) => {
+        if (result.status === 'rejected') {
+          this.activeViews.delete(views[idx]!)
+        }
+      })
+    }
   }
 
   /** Cleanly detaches active sessions, unsubscribes listeners, and closes the WebSocket. */
@@ -356,27 +388,7 @@ export class OpenArtifactsClient
     this.attachedSessions.clear()
     if (!harness) return
 
-    if (harness.connected && tracked.length > 0) {
-      let timer: ReturnType<typeof setTimeout> | undefined
-      try {
-        await Promise.race([
-          Promise.allSettled(
-            tracked.map((entry) =>
-              harness.detach({
-                session: entry.session,
-                workspace: entry.workspace,
-              }),
-            ),
-          ),
-          new Promise<void>((resolve) => {
-            timer = setTimeout(resolve, DISPOSE_DETACH_TIMEOUT_MS)
-            timer.unref?.()
-          }),
-        ])
-      } finally {
-        if (timer !== undefined) clearTimeout(timer)
-      }
-    }
+    await detachSessionsWithTimeout(harness, tracked, DISPOSE_DETACH_TIMEOUT_MS)
     while (this.harnessUnsubs.length > 0) this.harnessUnsubs.pop()?.()
     harness.close()
   }
@@ -562,13 +574,20 @@ export class OpenArtifactsClient
     )
     if (!validated) return false
     if (validated.view) {
-      this.activeViews.set(validated.view, {
+      this.trackActiveView(validated.view, {
         url: validated.url,
         session: validated.session,
       })
     }
     this.emit({ type: 'open', request: validated })
     return true
+  }
+
+  private trackActiveView(
+    view: string,
+    meta: { url: string; session: string | null },
+  ): void {
+    trackBoundedView(this.activeViews, view, meta, this.maxActiveViews)
   }
 
   private async verifyAllowedShellUrl(
@@ -624,7 +643,10 @@ export class OpenArtifactsClient
     params: HarnessShellEvent,
   ): Promise<void> {
     return routeOpenArtifactsShellEvent(harness, params, {
-      activeViews: this.activeViews,
+      trackActiveView: (view, meta) => this.trackActiveView(view, meta),
+      removeActiveView: (view) => {
+        this.activeViews.delete(view)
+      },
       getTheme: () => this.currentTheme,
       verifyAllowedShellUrl: (rawUrl) =>
         this.verifyAllowedShellUrl(rawUrl, harness),
@@ -697,34 +719,14 @@ export class OpenArtifactsClient
     }
   }
 
-  private async handleWake(params: HarnessWakeParams): Promise<WakeAnswer> {
-    if (this.disposed) return { status: 'failed' }
-    const route = buildWakeRoute(params)
-    const resolved = resolveWakeTarget(params, this.attachedSessions.values())
-    if (!resolved) return { status: 'failed' }
-
-    try {
-      const answer =
-        resolved.target.kind === 'vela'
-          ? this.options.onWakeVelaSession
-            ? await this.options.onWakeVelaSession(
-                resolved.target.sessionId,
-                params.text,
-                route,
-              )
-            : 'failed'
-          : this.options.onWakeHerdrTerminal
-            ? await this.options.onWakeHerdrTerminal(
-                resolved.target.address,
-                params.text,
-                route,
-              )
-            : 'failed'
-      return normalizeWakeAnswer(answer, resolved.matchedRawSession)
-    } catch (error) {
-      this.log(`open-artifacts wake: ${errorMessageOf(error)}`)
-      return { status: 'failed' }
-    }
+  private handleWake(params: HarnessWakeParams): Promise<WakeAnswer> {
+    if (this.disposed) return Promise.resolve({ status: 'failed' })
+    return dispatchOpenArtifactsWake(params, {
+      attachedSessions: this.attachedSessions.values(),
+      onWakeVelaSession: this.options.onWakeVelaSession,
+      onWakeHerdrTerminal: this.options.onWakeHerdrTerminal,
+      log: this.log,
+    })
   }
 
   private async requireConnectedHarness(): Promise<Harness> {

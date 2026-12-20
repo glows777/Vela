@@ -33,8 +33,11 @@ const MAX_URL_LENGTH = 2048
 const MAX_HASH_LENGTH = 512
 const MAX_DESTINATIONS = 8
 const MAX_EMBED_INPUT_BYTES = 262_144
+export const MAX_WAKE_TEXT_BYTES = 64 * 1024
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject NUL and C0 controls across IPC boundaries
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
+// biome-ignore lint/suspicious/noControlCharactersInRegex: reject NUL, ESC/ANSI, DEL, and C0/C1 controls except tab/LF/CR in wake payloads
+const WAKE_FORBIDDEN_CONTROLS_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x80-\x9f]/
 const SUBDOMAIN_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i
 
 export type OpenArtifactsWakeRoute = {
@@ -214,6 +217,19 @@ export function isSafeExternalHttpUrl(rawUrl: string): boolean {
     parsed.username === '' &&
     parsed.password === ''
   )
+}
+
+/**
+ * Validates incoming Open Artifacts wake text before delivery to Vela sessions
+ * or live Herdr PTYs. Rejects empty, oversized (> 64 KiB UTF-8), NUL, ESC/ANSI,
+ * and C0/C1 control sequences while preserving normal whitespace (`\t`, `\n`, `\r`).
+ */
+export function validateWakeText(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  if (raw.trim().length === 0) return null
+  if (Buffer.byteLength(raw, 'utf8') > MAX_WAKE_TEXT_BYTES) return null
+  if (WAKE_FORBIDDEN_CONTROLS_RE.test(raw)) return null
+  return raw
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -627,29 +643,33 @@ export function createDesktopWakeHandlers(deps: DesktopWakeHandlerDeps): {
   return {
     async onWakeVelaSession(sessionId, text, route) {
       if (!route.isOwner || !deps.submitVelaSession) return 'failed'
+      const safeText = validateWakeText(text)
+      if (!safeText) return 'failed'
       try {
-        return await deps.submitVelaSession(sessionId, text)
+        return await deps.submitVelaSession(sessionId, safeText)
       } catch {
         return 'failed'
       }
     },
     async onWakeHerdrTerminal(address, text, route) {
       if (!route.isOwner) return 'failed'
+      const safeText = validateWakeText(text)
+      if (!safeText) return 'failed'
       const herdr = deps.getHerdrClient?.()
       if (!herdr) return 'failed'
       const snapshot = herdr.getSnapshot()
       if (snapshot.connection !== 'connected') return 'failed'
       const terminal = snapshot.terminals.find((t) => t.address === address)
       if (
-        !terminal ||
-        terminal.state === 'exited' ||
+        terminal?.state !== 'live' ||
+        terminal.finished_ms !== null ||
         terminal.status?.state === 'blocked'
       ) {
         return 'failed'
       }
       try {
         // Omit `{ force: true }` so herdr-core's `draft_wait` and `blocked` guards stay active.
-        const res = await herdr.send(address, text)
+        const res = await herdr.send(address, safeText)
         return res.started === true ? 'resumed' : 'delivered'
       } catch {
         return 'failed'

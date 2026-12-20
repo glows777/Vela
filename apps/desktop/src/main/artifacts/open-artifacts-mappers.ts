@@ -32,6 +32,7 @@ import {
   isSafeExternalHttpUrl,
   type OpenArtifactsWakeAnswer,
   type OpenArtifactsWakeRoute,
+  validateWakeText,
 } from './open-artifacts-security.ts'
 
 export type HarnessWakeParams = Parameters<
@@ -279,9 +280,7 @@ export async function validateOpenArtifactsOpenRequest(
   }
 }
 
-export function buildWakeRoute(
-  params: HarnessWakeParams,
-): OpenArtifactsWakeRoute {
+function buildWakeRoute(params: HarnessWakeParams): OpenArtifactsWakeRoute {
   return {
     rawSession: params.session,
     workspace: params.workspace,
@@ -305,7 +304,7 @@ export function buildWakeRoute(
   }
 }
 
-export function resolveWakeTarget(
+function resolveWakeTarget(
   params: HarnessWakeParams,
   attachedSessions: Iterable<TrackedOpenArtifactsSession>,
 ): { target: ParsedOpenArtifactsSession; matchedRawSession?: string } | null {
@@ -331,7 +330,7 @@ export function resolveWakeTarget(
     : null
 }
 
-export function normalizeWakeAnswer(
+function normalizeWakeAnswer(
   answer: OpenArtifactsWakeAnswer,
   fallbackSession?: string,
 ): WakeAnswer {
@@ -345,11 +344,107 @@ export function normalizeWakeAnswer(
   return session ? { status, session } : { status }
 }
 
+export async function dispatchOpenArtifactsWake(
+  params: HarnessWakeParams,
+  deps: {
+    attachedSessions: Iterable<TrackedOpenArtifactsSession>
+    onWakeVelaSession?: (
+      sessionId: string,
+      text: string,
+      route: OpenArtifactsWakeRoute,
+    ) => OpenArtifactsWakeAnswer | Promise<OpenArtifactsWakeAnswer>
+    onWakeHerdrTerminal?: (
+      address: string,
+      text: string,
+      route: OpenArtifactsWakeRoute,
+    ) => OpenArtifactsWakeAnswer | Promise<OpenArtifactsWakeAnswer>
+    log: (line: string) => void
+  },
+): Promise<WakeAnswer> {
+  const safeText = validateWakeText(params.text)
+  if (!safeText) {
+    deps.log('open-artifacts rejected invalid or control-bearing wake text')
+    return { status: 'failed' }
+  }
+  const route = buildWakeRoute(params)
+  const resolved = resolveWakeTarget(params, deps.attachedSessions)
+  if (!resolved) return { status: 'failed' }
+
+  try {
+    const answer =
+      resolved.target.kind === 'vela'
+        ? deps.onWakeVelaSession
+          ? await deps.onWakeVelaSession(
+              resolved.target.sessionId,
+              safeText,
+              route,
+            )
+          : 'failed'
+        : deps.onWakeHerdrTerminal
+          ? await deps.onWakeHerdrTerminal(
+              resolved.target.address,
+              safeText,
+              route,
+            )
+          : 'failed'
+    return normalizeWakeAnswer(answer, resolved.matchedRawSession)
+  } catch (error) {
+    deps.log(`open-artifacts wake: ${errorMessageOf(error)}`)
+    return { status: 'failed' }
+  }
+}
+
+export async function detachSessionsWithTimeout(
+  harness: Harness,
+  tracked: readonly TrackedOpenArtifactsSession[],
+  timeoutMs: number,
+): Promise<void> {
+  if (!harness.connected || tracked.length === 0) return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      Promise.allSettled(
+        tracked.map((entry) =>
+          harness.detach({
+            session: entry.session,
+            workspace: entry.workspace,
+          }),
+        ),
+      ),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs)
+        timer.unref?.()
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+export function trackBoundedView(
+  activeViews: Map<string, { url: string; session: string | null }>,
+  view: string,
+  meta: { url: string; session: string | null },
+  maxActiveViews: number,
+): void {
+  activeViews.delete(view)
+  activeViews.set(view, meta)
+  while (activeViews.size > maxActiveViews) {
+    const oldest = activeViews.keys().next().value
+    if (oldest === undefined) break
+    activeViews.delete(oldest)
+  }
+}
+
 export async function routeOpenArtifactsShellEvent(
   harness: Harness,
   params: HarnessShellEvent,
   deps: {
-    activeViews: Map<string, { url: string; session: string | null }>
+    trackActiveView: (
+      view: string,
+      meta: { url: string; session: string | null },
+    ) => void
+    removeActiveView: (view: string) => void
     getTheme: () => OpenArtifactsTheme | undefined
     verifyAllowedShellUrl: (rawUrl: string) => Promise<boolean>
     emit: (event: OpenArtifactsEvent) => void
@@ -402,7 +497,7 @@ export async function routeOpenArtifactsShellEvent(
   }
 
   if (event.openArtifacts === 'shell_hello') {
-    deps.activeViews.set(params.view, {
+    deps.trackActiveView(params.view, {
       url: event.artifact,
       session: params.session,
     })
@@ -423,7 +518,7 @@ export async function routeOpenArtifactsShellEvent(
     return
   }
 
-  if (event.openArtifacts === 'close') deps.activeViews.delete(params.view)
+  if (event.openArtifacts === 'close') deps.removeActiveView(params.view)
   deps.emit({
     type: 'shell',
     view: params.view,
