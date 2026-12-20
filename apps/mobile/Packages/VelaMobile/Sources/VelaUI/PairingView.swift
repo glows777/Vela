@@ -38,6 +38,7 @@ public struct PairingView: View {
     @State private var pairedFeedbackTick: Int = 0
     @State private var errorFeedbackTick: Int = 0
     @State private var errorShakeTick: Int = 0
+    @State private var verifyTask: Task<Void, Never>?
     @FocusState private var focusedField: Field?
 
     private enum Field: Hashable {
@@ -144,6 +145,16 @@ public struct PairingView: View {
         }
         .onAppear {
             seedInitialFields()
+        }
+        .onDisappear {
+            if let task = verifyTask {
+                task.cancel()
+                verifyTask = nil
+            }
+            if isVerifying {
+                session.cancelPendingPairingVerification()
+                isVerifying = false
+            }
         }
         .onChange(of: session.pendingPairingPayload) { _, payload in
             if let payload {
@@ -352,7 +363,7 @@ public struct PairingView: View {
         } else {
             Button {
                 focusedField = nil
-                Task { await verifyAndSave() }
+                startVerifyTask()
             } label: {
                 HStack(spacing: 10) {
                     if isVerifying {
@@ -437,9 +448,17 @@ public struct PairingView: View {
 
         if autoVerify {
             infoMessage = "Loaded QR code for \(payload.name). Verifying connection…"
-            Task { await verifyAndSave() }
+            startVerifyTask()
         } else {
             infoMessage = "Loaded pairing link for \(payload.name). Review the URL and tap Verify & Connect."
+        }
+    }
+
+    private func startVerifyTask() {
+        guard !isVerifying, !isVerified else { return }
+        verifyTask?.cancel()
+        verifyTask = Task {
+            await verifyAndSave()
         }
     }
 
@@ -459,6 +478,7 @@ public struct PairingView: View {
                 reduceMotion: reduced
             )
             isVerifying = false
+            verifyTask = nil
             withAnimation(reduced ? .easeInOut(duration: 0.16) : .spring(duration: 0.34, bounce: 0.08)) {
                 verifiedHostName = resolvedName
             }
@@ -468,10 +488,15 @@ public struct PairingView: View {
             if mode == .sheet {
                 let holdDuration: Duration = reduced ? .milliseconds(260) : .milliseconds(360)
                 try? await Task.sleep(for: holdDuration)
+                guard !Task.isCancelled else { return }
                 dismiss()
             }
+        } catch is CancellationError {
+            isVerifying = false
+            verifyTask = nil
         } catch {
             isVerifying = false
+            verifyTask = nil
             errorMessage = error.localizedDescription
             errorFeedbackTick += 1
             if !reduced {

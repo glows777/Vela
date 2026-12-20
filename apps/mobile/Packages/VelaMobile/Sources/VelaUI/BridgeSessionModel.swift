@@ -32,13 +32,17 @@ private struct HerdrGetSnapshotRequest: Encodable, Sendable {
 @MainActor
 @Observable
 public final class BridgeSessionModel {
+    public typealias HealthVerifier = @Sendable (BridgeEndpoint, String) async throws -> BridgeHealthResponse
+
     private static let appearanceKey = "vela.monoAppearance"
     private static let textSizeKey = "vela.chatTextSize"
 
     private let credentialStore: any BridgeCredentialStore
     private let client: BridgeClient
     private let defaults: UserDefaults
+    private let healthVerifier: HealthVerifier
     private let lifecycleTasks = OSAllocatedUnfairLock(initialState: SessionLifecycleTasks())
+    private var pairingGeneration: UInt64 = 0
 
     public private(set) var credentials: BridgeCredentials?
     public private(set) var connectionStatus: BridgeConnectionStatus = .disconnected
@@ -86,11 +90,15 @@ public final class BridgeSessionModel {
         credentialStore: any BridgeCredentialStore = KeychainCredentialStore(),
         client: BridgeClient = BridgeClient(),
         defaults: UserDefaults = .standard,
-        bundle: Bundle = .main
+        bundle: Bundle = .main,
+        healthVerifier: @escaping HealthVerifier = { endpoint, token in
+            try await BridgeClient.verifyHealth(endpoint: endpoint, token: token)
+        }
     ) {
         self.credentialStore = credentialStore
         self.client = client
         self.defaults = defaults
+        self.healthVerifier = healthVerifier
 
         let savedAppearance = defaults.string(forKey: Self.appearanceKey).flatMap(MonoAppearance.init(rawValue:))
         self.appearance = savedAppearance ?? .system
@@ -126,8 +134,15 @@ public final class BridgeSessionModel {
         }
     }
 
-    /// Verifies `/v1/health`, persists credentials to Keychain, opens the WebSocket immediately
-    /// so the initial snapshot arrives offscreen, and coordinates the onboarding-to-main choreography.
+    /// Invalidates any in-flight `/v1/health` pairing verification so dismissing a sheet
+    /// or unpairing never persists stale credentials afterward.
+    public func cancelPendingPairingVerification() {
+        pairingGeneration &+= 1
+    }
+
+    /// Verifies `/v1/health`, persists credentials to Keychain, clears any previous host's
+    /// snapshot, opens the WebSocket immediately so the initial snapshot arrives offscreen,
+    /// and coordinates the onboarding-to-main choreography.
     @discardableResult
     public func verifyAndPair(
         urlString: String,
@@ -141,7 +156,15 @@ public final class BridgeSessionModel {
             throw VelaDeepLinkError.emptyToken
         }
 
-        let health = try await BridgeClient.verifyHealth(endpoint: endpoint, token: trimmedToken)
+        pairingGeneration &+= 1
+        let generation = pairingGeneration
+
+        let health = try await healthVerifier(endpoint, trimmedToken)
+        try Task.checkCancellation()
+        guard generation == pairingGeneration else {
+            throw CancellationError()
+        }
+
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedName: String
         if !trimmedName.isEmpty {
@@ -160,9 +183,12 @@ public final class BridgeSessionModel {
         )
         try credentialStore.save(newCredentials)
         self.credentials = newCredentials
+        self.snapshot = nil
+        self.connectionStatus = .connecting
         self.lastHealth = health
         self.lastWireError = nil
         self.credentialStoreError = nil
+        self.pendingTerminalAddress = nil
         self.pendingPairingPayload = nil
         connectClient(with: newCredentials)
 
@@ -223,6 +249,7 @@ public final class BridgeSessionModel {
     }
 
     public func unpair() throws {
+        pairingGeneration &+= 1
         cancelTransitionTask()
         lifecycleTasks.withLock { tasks in
             tasks.foregroundTask?.cancel()

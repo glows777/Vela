@@ -1,6 +1,7 @@
+import os
 import SwiftUI
 import VelaProtocol
-import VelaUI
+@testable import VelaUI
 import XCTest
 
 final class EngineIconTests: XCTestCase {
@@ -127,5 +128,113 @@ final class EngineIconTests: XCTestCase {
         XCTAssertNil(paired.credentials)
         XCTAssertEqual(paired.rootStage, .welcome)
         XCTAssertEqual(paired.connectionStatus, .disconnected)
+    }
+
+    @MainActor
+    func testUnpairInvalidatesInFlightPairingVerification() async throws {
+        let store = InMemoryCredentialStore()
+        let gate = OSAllocatedUnfairLock<CheckedContinuation<BridgeHealthResponse, Error>?>(initialState: nil)
+        let started = expectation(description: "Health verifier started")
+
+        let session = BridgeSessionModel(
+            credentialStore: store,
+            defaults: UserDefaults(suiteName: "VelaTest.inflight.\(UUID().uuidString)")!,
+            healthVerifier: { _, _ in
+                try await withCheckedThrowingContinuation { continuation in
+                    gate.withLock { $0 = continuation }
+                    started.fulfill()
+                }
+            }
+        )
+
+        let verifyTask = Task<Void, Error> {
+            _ = try await session.verifyAndPair(
+                urlString: "https://host-b.example.test:8443",
+                token: "fresh-token",
+                name: "Host B"
+            )
+        }
+
+        await fulfillment(of: [started], timeout: 2.0)
+
+        // User dismisses Re-pair sheet / taps Unpair while `/v1/health` is still in flight.
+        try session.unpair()
+
+        // Stale `/v1/health` resolves after unpair().
+        let continuation = gate.withLock { c -> CheckedContinuation<BridgeHealthResponse, Error>? in
+            let copy = c
+            c = nil
+            return copy
+        }
+        continuation?.resume(
+            returning: BridgeHealthResponse(
+                ok: true,
+                bridgeVersion: "1.0.0",
+                serverId: "srv-b",
+                serverName: "Host B",
+                coreVersion: "0.1.23",
+                coreName: "herdr-core",
+                connection: .connected
+            )
+        )
+
+        do {
+            try await verifyTask.value
+            XCTFail("Expected stale verification to throw CancellationError after unpair()")
+        } catch is CancellationError {
+            // Expected.
+        }
+
+        XCTAssertNil(try store.load())
+        XCTAssertNil(session.credentials)
+        XCTAssertNil(session.snapshot)
+        XCTAssertEqual(session.rootStage, .welcome)
+    }
+
+    @MainActor
+    func testRepairingToNewHostClearsPreviousHostSnapshot() async throws {
+        let hostACreds = BridgeCredentials(
+            baseURL: URL(string: "https://host-a.example.test:8443")!,
+            token: "token-a",
+            name: "Host A"
+        )
+        let store = InMemoryCredentialStore(initial: hostACreds)
+        let session = BridgeSessionModel(
+            credentialStore: store,
+            defaults: UserDefaults(suiteName: "VelaTest.switch.\(UUID().uuidString)")!,
+            healthVerifier: { _, _ in
+                BridgeHealthResponse(
+                    ok: true,
+                    bridgeVersion: "1.0.0",
+                    serverId: "srv-b",
+                    serverName: "Host B",
+                    coreVersion: "0.1.23",
+                    coreName: "herdr-core",
+                    connection: .connected
+                )
+            }
+        )
+
+        let hostASnapshot = HerdrSnapshot(
+            connection: .connected,
+            version: "0.1.23",
+            terminals: [HerdrTerminal(address: "t-from-a", title: "Host A Agent", state: "live")]
+        )
+        session.apply(.snapshot(hostASnapshot))
+        session.pendingTerminalAddress = "t-from-a"
+        XCTAssertEqual(session.snapshot?.terminals.count, 1)
+
+        let resolvedName = try await session.verifyAndPair(
+            urlString: "https://host-b.example.test:8443",
+            token: "token-b",
+            name: "Host B"
+        )
+
+        XCTAssertEqual(resolvedName, "Host B")
+        XCTAssertEqual(session.credentials?.name, "Host B")
+        XCTAssertEqual(try store.load()?.name, "Host B")
+        XCTAssertNil(session.snapshot, "Previous host's snapshot must be cleared when switching credentials")
+        XCTAssertNil(session.pendingTerminalAddress, "Previous host's pending deep-link target must be cleared")
+        XCTAssertEqual(session.connectionStatus, .connecting)
     }
 }
