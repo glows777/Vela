@@ -21,7 +21,8 @@ export const styles = {
   turnHeader: 'flex items-baseline gap-2',
   text: 'vela-prose [&>*:last-child]:[margin-block-end:0]',
   table: 'vela-table',
-  system: 'm-0 text-muted text-[length:var(--vela-text-sm)] select-text',
+  system:
+    'm-0 text-muted text-[length:var(--vela-text-sm)] whitespace-pre-wrap break-words select-text',
   sender: 'text-teal text-[length:var(--vela-text-xs)] font-bold',
   actionRow:
     'vela-action-row flex flex-wrap items-center gap-1 min-h-[24px] [margin-block:4px_12px] text-subtle text-[length:var(--vela-text-xs)] opacity-0 transition-opacity duration-[140ms] ease-standard data-[copied=true]:opacity-100 has-[[data-branches=true]]:opacity-100 [&>div]:my-0 [&>div]:opacity-100',

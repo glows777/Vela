@@ -6,6 +6,7 @@
 
 - Rendered uploaded Herdr image attachments as inline thumbnails with click-to-lightbox preview across local and remote hosts (with allowlisted `herdr-core/.../files/` path checks, magic-byte raster validation, 480px LRU thumbnail caching, Frame-0 optimistic-to-committed warm handoff, and automatic copy-path pill fallback when files expire or are unavailable), and stripped raw `herdr-core/.../files/<tid>/<name>` attachment paths from extracted Herdr session titles across all five engines.
 - Fixed Antigravity CLI (`agy`) multi-line and soft-wrapped user prompts (including 2-space-indented continuation lines, numbered lists, attachment paths, and trailing symbol lines) leaking as live streaming assistant prose in Herdr Layer 1 PTY preview by consuming full verified prompts fail-closed across direct-prompt and `Thought`/`Tool` anchors.
+- Polished Herdr Vela CLI chat and terminal parity: aligned Vela `/` slash commands with real CLI/runtime commands (treating bare `/model` and `/thinking` as TUI pickers and skipping stuck optimistic user bubbles for inline non-prompt Vela commands), surfaced local and remote durable Vela `notify` events cleanly in Chat with multiline formatting, wired local and remote Vela context usage into `HerdrContextRing`, and added an unobtrusive `Fit width` pill on horizontally overflowing unfocused `TerminalPane` views. [#1038](https://github.com/glows777/Vela/issues/1038)
 
 ## [0.14.11] - 2026-12-19
 

@@ -4,10 +4,11 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type {
-  HerdrSlashCommand,
-  HerdrSnapshot,
-  HerdrTerminal,
+import {
+  type HerdrSlashCommand,
+  type HerdrSnapshot,
+  type HerdrTerminal,
+  normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
 import type { SlashCommandItem } from '../components/slash-commands.ts'
 import { HERDR_SIDE_CHAT_SLASH_COMMANDS } from './herdr-side-chat.tsx'
@@ -29,6 +30,47 @@ const DEFAULT_TUI_OPENING_COMMANDS: ReadonlySet<string> = new Set([
   'tree',
 ])
 
+const DEFAULT_VELA_TUI_OPENING_COMMANDS: ReadonlySet<string> = new Set([
+  'new',
+  'resume',
+  'tree',
+  'fork',
+  'clone',
+  'export',
+  'approve',
+  'status',
+  'context',
+  'usage',
+  'skill',
+  'skills',
+  'extensions',
+  'channel',
+  'hooks',
+  'hotkeys',
+  'login',
+  'logout',
+  'update',
+  'reconnect',
+])
+
+/** Vela commands that open an interactive picker when invoked bare, but run inline with arguments. */
+const VELA_BARE_TUI_COMMANDS: ReadonlySet<string> = new Set([
+  'model',
+  'thinking',
+])
+
+/** Vela built-in inline slash commands that never persist a `role: 'user'` message row in `vela.db`. */
+const VELA_NON_PROMPT_INLINE_COMMANDS: ReadonlySet<string> = new Set([
+  'dream',
+  'memory',
+  'tasks',
+  'bashes',
+  'compact',
+  'name',
+  'model',
+  'thinking',
+])
+
 type CachedCommands = {
   commands: readonly HerdrSlashCommand[]
   expiresAtMs: number
@@ -36,10 +78,54 @@ type CachedCommands = {
 
 const commandCache = new Map<string, CachedCommands>()
 
+/** Extracts the lowercase command name and trimmed arguments from a leading `/command ...` draft. */
+export function parseLeadingSlashCommand(
+  text: string,
+): { name: string; args: string } | null {
+  const match = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(text.trim())
+  if (!match?.[1]) return null
+  return {
+    name: match[1].toLowerCase(),
+    args: (match[2] ?? '').trim(),
+  }
+}
+
 /** Extracts the lowercase command name from a leading `/command ...` draft. */
 export function parseLeadingSlashCommandName(text: string): string | null {
-  const match = /^\/([^\s]+)/.exec(text.trim())
-  return match?.[1] ? match[1].toLowerCase() : null
+  return parseLeadingSlashCommand(text)?.name ?? null
+}
+
+/** True when submitting `text` to `engine` should switch to the interactive Terminal pane. */
+export function isHerdrTuiCommand(input: {
+  text: string
+  engine: string | null | undefined
+  loaded: boolean
+  tuiCommandNames: ReadonlySet<string>
+}): boolean {
+  const parsed = parseLeadingSlashCommand(input.text)
+  if (!parsed) return false
+  const engine = normalizeHerdrEngine(input.engine)
+  if (engine === 'vela') {
+    if (!parsed.args && VELA_BARE_TUI_COMMANDS.has(parsed.name)) return true
+    if (input.loaded) return input.tuiCommandNames.has(parsed.name)
+    return DEFAULT_VELA_TUI_OPENING_COMMANDS.has(parsed.name)
+  }
+  if (input.loaded) return input.tuiCommandNames.has(parsed.name)
+  return DEFAULT_TUI_OPENING_COMMANDS.has(parsed.name)
+}
+
+/**
+ * True when submitting `text` should NOT enqueue an optimistic user chat bubble because
+ * the engine handles it as a non-prompt built-in command without writing a user row.
+ */
+export function shouldSkipHerdrOptimisticBubble(
+  text: string,
+  engine: string | null | undefined,
+): boolean {
+  if (normalizeHerdrEngine(engine) !== 'vela') return false
+  const parsed = parseLeadingSlashCommand(text)
+  if (!parsed) return false
+  return VELA_NON_PROMPT_INLINE_COMMANDS.has(parsed.name)
 }
 
 /** Converts engine slash commands and Vela side-chat commands into `SlashMenu` items. */
@@ -104,8 +190,12 @@ export function useHerdrCommands(
   enabled: boolean,
   supportsSideChat: boolean,
   snapshot?: HerdrSnapshot,
+  boundEngine?: string,
 ) {
-  const engine = detectHerdrTerminalEngine(terminal) ?? ''
+  const engine =
+    normalizeHerdrEngine(boundEngine) ??
+    detectHerdrTerminalEngine(terminal) ??
+    ''
   const cwd = (terminal.foreground?.cwd || terminal.cwd).trim()
   const inSnapshot =
     !snapshot ||
@@ -190,14 +280,15 @@ export function useHerdrCommands(
   }, [commands])
 
   const isTuiCommand = useCallback(
-    (text: string): boolean => {
-      const name = parseLeadingSlashCommandName(text)
-      if (!name) return false
-      if (loaded) return tuiCommandNames.has(name)
-      return DEFAULT_TUI_OPENING_COMMANDS.has(name)
-    },
-    [loaded, tuiCommandNames],
+    (text: string): boolean =>
+      isHerdrTuiCommand({ text, engine, loaded, tuiCommandNames }),
+    [engine, loaded, tuiCommandNames],
   )
 
-  return { items, isTuiCommand }
+  const shouldSkipOptimisticBubble = useCallback(
+    (text: string): boolean => shouldSkipHerdrOptimisticBubble(text, engine),
+    [engine],
+  )
+
+  return { items, isTuiCommand, shouldSkipOptimisticBubble }
 }

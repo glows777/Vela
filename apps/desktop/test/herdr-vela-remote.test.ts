@@ -287,6 +287,175 @@ describe('vela-remote adapter (read, list, title, error classification, cursors)
     expect(page.prevCursor).toBeUndefined()
   })
 
+  test('parses additive remote notices and session.usage while staying compatible with v0.13.3 responses', async () => {
+    const io = makeIO(({ argv }) => {
+      if (argv.includes('--before')) {
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            session: {
+              id: 'sess-notices',
+              usage: { tokens: 80_000, contextWindow: 200_000, percent: 40 },
+            },
+            notices: [
+              {
+                seq: 15,
+                level: 'info',
+                message: 'Should be ignored on --before',
+                createdAt: '2026-12-18T00:02:00.000Z',
+              },
+            ],
+            messages: [
+              {
+                id: 'm0',
+                sessionId: 'sess-notices',
+                runId: null,
+                seq: 1,
+                kind: 'message',
+                role: 'user',
+                text: 'Older turn',
+                content: [{ type: 'text', text: 'Older turn' }],
+                createdAt: '2026-12-18T00:00:01.000Z',
+              },
+            ],
+          }),
+          stderr: '',
+        }
+      }
+      if (argv[3] === 'sess-legacy') {
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            session: {
+              id: 'sess-legacy',
+              model: 'openai/gpt-5',
+            },
+            messages: [
+              {
+                id: 'lm1',
+                sessionId: 'sess-legacy',
+                runId: null,
+                seq: 1,
+                kind: 'message',
+                role: 'user',
+                text: 'Legacy CLI message',
+                content: [{ type: 'text', text: 'Legacy CLI message' }],
+                createdAt: '2026-12-18T00:00:01.000Z',
+              },
+            ],
+          }),
+          stderr: '',
+        }
+      }
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          session: {
+            id: 'sess-notices',
+            model: 'anthropic/claude-sonnet-4-5',
+            thinkingLevel: 'medium',
+            usage: { tokens: 125_000, contextWindow: 200_000, percent: 63 },
+          },
+          prevCursor: '10',
+          notices: [
+            {
+              seq: 12,
+              level: 'info',
+              message: '[dream] Consolidated 3 memories\n  • Saved notes',
+              createdAt: '2026-12-18T00:01:02.000Z',
+            },
+            {
+              seq: 9,
+              level: 'info',
+              message: '[memory] 3 memories',
+              createdAt: '2026-12-18T00:01:02.000Z',
+            },
+            {
+              seq: 11,
+              level: 'warning',
+              message: '   ',
+              createdAt: '2026-12-18T00:01:02.000Z',
+            },
+            {
+              seq: 14,
+              level: 'error',
+              message: '[tasks] No background tasks running',
+              createdAt: '2026-12-18T00:01:06.000Z',
+            },
+          ],
+          messages: [
+            {
+              id: 'm1',
+              sessionId: 'sess-notices',
+              runId: null,
+              seq: 10,
+              kind: 'message',
+              role: 'user',
+              text: 'Check memory',
+              content: [{ type: 'text', text: 'Check memory' }],
+              createdAt: '2026-12-18T00:01:00.000Z',
+            },
+            {
+              id: 'm2',
+              sessionId: 'sess-notices',
+              runId: 'run-1',
+              seq: 13,
+              kind: 'message',
+              role: 'assistant',
+              text: 'Done checking.',
+              content: [{ type: 'text', text: 'Done checking.' }],
+              createdAt: '2026-12-18T00:01:04.000Z',
+            },
+          ],
+        }),
+        stderr: '',
+      }
+    })
+
+    const recent = await fetchRemoteVelaSession(io, 'box', {
+      sessionId: 'sess-notices',
+    })
+    expect(recent.contextUsage).toEqual({
+      usedTokens: 125_000,
+      maxTokens: 200_000,
+      percent: 63,
+    })
+    expect(
+      recent.messages.map((m) => ({ id: m.id, role: m.role, text: m.text })),
+    ).toEqual([
+      { id: 'm1', role: 'user', text: 'Check memory' },
+      { id: 'notify:9', role: 'system', text: '[memory] 3 memories' },
+      {
+        id: 'notify:12',
+        role: 'system',
+        text: '[dream] Consolidated 3 memories\n  • Saved notes',
+      },
+      { id: 'm2', role: 'assistant', text: 'Done checking.' },
+      {
+        id: 'notify:14',
+        role: 'system',
+        text: '[tasks] No background tasks running',
+      },
+    ])
+
+    const earlier = await fetchRemoteVelaSession(io, 'box', {
+      sessionId: 'sess-notices',
+      before: '10',
+    })
+    expect(earlier.contextUsage).toEqual({
+      usedTokens: 80_000,
+      maxTokens: 200_000,
+      percent: 40,
+    })
+    expect(earlier.messages.map((m) => m.id)).toEqual(['m0'])
+
+    const legacy = await fetchRemoteVelaSession(io, 'box', {
+      sessionId: 'sess-legacy',
+    })
+    expect(legacy.contextUsage).toBeUndefined()
+    expect(legacy.messages.map((m) => m.id)).toEqual(['lm1'])
+  })
+
   test('distinguishes tagged missing-session errors from exec rejections, missing binary, exit-1 daemon ENOENT, exit-2 validation errors, and legacy CLI', async () => {
     // 1. Only exact Slice 1 missing-session stderr throws RemoteVelaSessionMissingError.
     for (const stderr of [

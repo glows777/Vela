@@ -95,13 +95,15 @@ export const chatStyles = {
 } as const
 
 export const terminalStyles = {
-  root: 'flex flex-1 flex-col min-h-0 min-w-0 overflow-hidden rounded-inner border border-terminal-border bg-inverse text-on-inverse',
+  root: 'relative flex flex-1 flex-col min-h-0 min-w-0 overflow-hidden rounded-inner border border-terminal-border bg-inverse text-on-inverse',
   rootCompact: 'h-[220px] flex-none',
   statusBar:
     'flex flex-none items-center justify-between gap-2 h-7 px-2.5 border-b border-b-terminal-border bg-inverse-raised text-[11px] text-terminal-tool select-none',
   statusText: 'font-mono text-[10.5px] text-terminal-tool truncate',
   reconnectBtn:
     'px-2 py-0.5 border border-terminal-border rounded-[4px] bg-transparent text-on-inverse text-[11px] font-medium hover:bg-inverse',
+  fitPill:
+    'absolute top-2.5 right-2.5 z-10 inline-flex items-center gap-1.5 h-[24px] px-2.5 border border-terminal-border rounded-[var(--vela-radius-pill)] bg-inverse-raised text-terminal-tool text-[11px] font-medium leading-none shadow-bash select-none cursor-default hover:bg-inverse hover:text-on-inverse focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring transition-[background-color,color] duration-micro ease-standard',
   viewportWrap: 'relative flex-1 min-h-0 min-w-0 p-2 overflow-hidden',
   viewportWrapScrollable:
     'vela-terminal-scroll overflow-x-auto overflow-y-hidden',

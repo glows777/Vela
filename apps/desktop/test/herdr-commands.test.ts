@@ -23,6 +23,11 @@ import {
   HERDR_MAX_DISCOVERED_COMMANDS,
   HerdrSlashCommandService,
 } from '../src/main/herdr/slash-commands.ts'
+import {
+  isHerdrTuiCommand,
+  parseLeadingSlashCommand,
+  shouldSkipHerdrOptimisticBubble,
+} from '../src/renderer/herdr/use-herdr-commands.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../src/shared/herdr.ts'
 
 const tempRoots: string[] = []
@@ -102,8 +107,6 @@ describe('Herdr built-in slash commands and opensTerminal tags', () => {
 
     expect(agy.map((c) => c.name)).toContain('settings')
     expect(agy.map((c) => c.name)).toContain('mcp')
-    expect(vela.map((c) => c.name)).toContain('tree')
-    expect(vela.map((c) => c.name)).toContain('usage')
 
     expect(getBuiltinHerdrCommands('zsh')).toEqual([])
     expect(getBuiltinHerdrCommands('unknown')).toEqual([])
@@ -119,12 +122,158 @@ describe('Herdr built-in slash commands and opensTerminal tags', () => {
       'resume',
       'tree',
     ])
-    for (const list of [claude, codex, pi, agy, vela]) {
+    for (const list of [claude, codex, pi, agy]) {
       for (const cmd of list) {
         expect(cmd.source).toBe('builtin')
         expect(Boolean(cmd.opensTerminal)).toBe(tuiExpected.has(cmd.name))
       }
     }
+
+    // Vela built-ins align with real CLI/runtime commands (no clear/settings/help).
+    const velaNames = vela.map((c) => c.name)
+    for (const nonexistent of ['clear', 'settings', 'help']) {
+      expect(velaNames).not.toContain(nonexistent)
+    }
+    const velaInlineExpected = [
+      'compact',
+      'dream',
+      'memory',
+      'tasks',
+      'bashes',
+      'name',
+      'model',
+      'thinking',
+    ]
+    const velaTuiExpected = [
+      'new',
+      'resume',
+      'tree',
+      'fork',
+      'clone',
+      'export',
+      'approve',
+      'status',
+      'context',
+      'usage',
+      'skill',
+      'skills',
+      'extensions',
+      'channel',
+      'hooks',
+      'hotkeys',
+      'login',
+      'logout',
+      'update',
+      'reconnect',
+    ]
+    expect(vela.filter((c) => !c.opensTerminal).map((c) => c.name)).toEqual(
+      velaInlineExpected,
+    )
+    expect(vela.filter((c) => c.opensTerminal).map((c) => c.name)).toEqual(
+      velaTuiExpected,
+    )
+    for (const cmd of vela) {
+      expect(cmd.source).toBe('builtin')
+    }
+  })
+
+  test('classifies Vela bare /model & /thinking as TUI pickers and suppresses stuck optimistic bubbles for inline Vela commands', () => {
+    expect(parseLeadingSlashCommand('  /Model  openai/gpt-5  ')).toEqual({
+      name: 'model',
+      args: 'openai/gpt-5',
+    })
+    expect(parseLeadingSlashCommand('/thinking')).toEqual({
+      name: 'thinking',
+      args: '',
+    })
+    expect(parseLeadingSlashCommand('plain text /model')).toBeNull()
+
+    const velaTui = new Set(
+      getBuiltinHerdrCommands('vela')
+        .filter((c) => c.opensTerminal)
+        .map((c) => c.name),
+    )
+
+    // Bare /model and /thinking open interactive Vela TUI pickers; with args they run inline.
+    expect(
+      isHerdrTuiCommand({
+        text: '/model',
+        engine: 'vela',
+        loaded: true,
+        tuiCommandNames: velaTui,
+      }),
+    ).toBe(true)
+    expect(
+      isHerdrTuiCommand({
+        text: '  /thinking  ',
+        engine: 'vela',
+        loaded: true,
+        tuiCommandNames: velaTui,
+      }),
+    ).toBe(true)
+    expect(
+      isHerdrTuiCommand({
+        text: '/model anthropic/claude-sonnet-4-5',
+        engine: 'vela',
+        loaded: true,
+        tuiCommandNames: velaTui,
+      }),
+    ).toBe(false)
+    expect(
+      isHerdrTuiCommand({
+        text: '/thinking high',
+        engine: 'vela',
+        loaded: true,
+        tuiCommandNames: velaTui,
+      }),
+    ).toBe(false)
+    // Print-only / interactive Vela commands open terminal even before listCommands finishes.
+    expect(
+      isHerdrTuiCommand({
+        text: '/status',
+        engine: 'vela',
+        loaded: false,
+        tuiCommandNames: new Set(),
+      }),
+    ).toBe(true)
+    // Non-Vela engines keep /model inline.
+    expect(
+      isHerdrTuiCommand({
+        text: '/model',
+        engine: 'claude',
+        loaded: false,
+        tuiCommandNames: new Set(),
+      }),
+    ).toBe(false)
+
+    // Built-in non-prompt Vela slash commands skip optimistic user bubbles so they never stick.
+    for (const cmd of [
+      '/dream',
+      '/memory',
+      '/memory search auth',
+      '/tasks',
+      '/tasks stop 1',
+      '/bashes',
+      '/compact',
+      '/compact keep decisions',
+      '/name Release check',
+      '/model anthropic/claude-sonnet-4-5',
+      '/thinking high',
+    ]) {
+      expect(shouldSkipHerdrOptimisticBubble(cmd, 'vela')).toBe(true)
+    }
+
+    // Normal prompts, /skill:<name>, prompt templates, and non-Vela commands keep optimistic bubbles.
+    for (const text of [
+      'Hello Vela',
+      '/skill:ship-it',
+      '/skill:review src/app.ts',
+      '/daily-standup',
+    ]) {
+      expect(shouldSkipHerdrOptimisticBubble(text, 'vela')).toBe(false)
+    }
+    expect(shouldSkipHerdrOptimisticBubble('/compact', 'claude')).toBe(false)
+    expect(shouldSkipHerdrOptimisticBubble('/memory', 'claude')).toBe(false)
   })
 })
 

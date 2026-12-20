@@ -11,6 +11,7 @@ import '@xterm/xterm/css/xterm.css'
 import { FitAddon } from '@xterm/addon-fit'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { type ITheme, Terminal } from '@xterm/xterm'
+import { MoveHorizontal } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { HerdrAttachHandle } from '../../shared/herdr.ts'
 import { errorMessage } from '../errors.ts'
@@ -27,6 +28,7 @@ export type TerminalPaneProps = {
 
 type AttachStatus = 'connecting' | 'attached' | 'closed' | 'error'
 
+const OVERFLOW_THRESHOLD_PX = 4
 const FALLBACK_MONO_FONT =
   '"Geist Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace'
 
@@ -105,7 +107,9 @@ export function TerminalPane({
   const handleRef = useRef<HerdrAttachHandle | null>(null)
   const autoFocusRef = useRef(Boolean(autoFocus))
   const engagedRef = useRef(Boolean(autoFocus))
+  const statusRef = useRef<AttachStatus>('connecting')
   const ptySizeRef = useRef<{ cols: number; rows: number } | null>(null)
+  const measureRafRef = useRef<number | null>(null)
   const disconnectedInBackgroundRef = useRef(false)
   const autoReattachedRef = useRef(false)
 
@@ -114,7 +118,51 @@ export function TerminalPane({
   const [engaged, setEngaged] = useState(Boolean(autoFocus))
   const [status, setStatus] = useState<AttachStatus>('connecting')
   const [statusDetail, setStatusDetail] = useState<string>('')
+  const [overflowCols, setOverflowCols] = useState<number | null>(null)
   const [reconnectSeq, setReconnectSeq] = useState(0)
+
+  const updateStatus = useCallback((next: AttachStatus) => {
+    statusRef.current = next
+    setStatus(next)
+    if (next !== 'attached') setOverflowCols(null)
+  }, [])
+
+  const measureOverflow = useCallback(() => {
+    if (engagedRef.current || statusRef.current !== 'attached') {
+      setOverflowCols(null)
+      return
+    }
+    const wrap = viewportWrapRef.current
+    const term = termRef.current
+    if (!wrap || !term) {
+      setOverflowCols(null)
+      return
+    }
+    if (
+      wrap.clientWidth <= 0 ||
+      wrap.scrollWidth <= wrap.clientWidth + OVERFLOW_THRESHOLD_PX
+    ) {
+      setOverflowCols(null)
+      return
+    }
+    const cols = ptySizeRef.current?.cols ?? term.cols
+    setOverflowCols(cols > 0 ? cols : null)
+  }, [])
+
+  const scheduleMeasureOverflow = useCallback(() => {
+    if (measureRafRef.current !== null) {
+      cancelAnimationFrame(measureRafRef.current)
+      measureRafRef.current = null
+    }
+    if (engagedRef.current || statusRef.current !== 'attached') {
+      setOverflowCols(null)
+      return
+    }
+    measureRafRef.current = requestAnimationFrame(() => {
+      measureRafRef.current = null
+      measureOverflow()
+    })
+  }, [measureOverflow])
 
   const triggerReconnect = useCallback(() => {
     disconnectedInBackgroundRef.current = false
@@ -149,6 +197,7 @@ export function TerminalPane({
     const wasEngaged = engagedRef.current
     engagedRef.current = true
     setEngaged(true)
+    setOverflowCols(null)
     if (viewportWrapRef.current) {
       viewportWrapRef.current.scrollLeft = 0
     }
@@ -212,6 +261,7 @@ export function TerminalPane({
         fitInteractive()
       } else {
         term.refresh(0, Math.max(0, term.rows - 1))
+        scheduleMeasureOverflow()
       }
     })
 
@@ -226,6 +276,7 @@ export function TerminalPane({
           fitInteractive()
         } else {
           term.refresh(0, Math.max(0, term.rows - 1))
+          scheduleMeasureOverflow()
         }
       }
     }
@@ -293,22 +344,32 @@ export function TerminalPane({
       engagedRef.current = false
       setEngaged(false)
       handleRef.current?.focus(false)
+      scheduleMeasureOverflow()
     }
     textarea?.addEventListener('focus', onFocus)
     textarea?.addEventListener('blur', onBlur)
 
+    const viewportWrap = viewportWrapRef.current
     const resizeObserver = new ResizeObserver(() => {
       // On herdr-core v0.1.23, RESIZE calls touch() immediately; only resize when actively engaged.
-      if (!engagedRef.current) return
+      if (!engagedRef.current) {
+        scheduleMeasureOverflow()
+        return
+      }
       fitInteractive()
     })
     resizeObserver.observe(container)
+    if (viewportWrap) resizeObserver.observe(viewportWrap)
 
     termRef.current = term
     fitRef.current = fitAddon
 
     return () => {
       disposed = true
+      if (measureRafRef.current !== null) {
+        cancelAnimationFrame(measureRafRef.current)
+        measureRafRef.current = null
+      }
       themeObserver.disconnect()
       colorSchemeQuery?.removeEventListener('change', syncAppearance)
       contrastQuery?.removeEventListener('change', syncAppearance)
@@ -321,7 +382,7 @@ export function TerminalPane({
       termRef.current = null
       fitRef.current = null
     }
-  }, [compact, engage, fitInteractive])
+  }, [compact, engage, fitInteractive, scheduleMeasureOverflow])
 
   // Manage the single framed `terminal.attach` stream for (address, reconnectSeq).
   useEffect(() => {
@@ -336,7 +397,7 @@ export function TerminalPane({
     engagedRef.current = shouldAutoFocus
     setEngaged(shouldAutoFocus)
     ptySizeRef.current = null
-    setStatus('connecting')
+    updateStatus('connecting')
     setStatusDetail('')
     term.reset()
 
@@ -383,6 +444,7 @@ export function TerminalPane({
                 } catch {
                   // Ignore out-of-range resize from remote during teardown.
                 }
+                scheduleMeasureOverflow()
               }
             }
             return
@@ -390,7 +452,7 @@ export function TerminalPane({
           if (event.type === 'closed') {
             activeHandle = null
             handleRef.current = null
-            setStatus('closed')
+            updateStatus('closed')
             setStatusDetail(formatCloseReason(event.reason))
             if (document.visibilityState !== 'visible') {
               disconnectedInBackgroundRef.current = true
@@ -412,11 +474,12 @@ export function TerminalPane({
           }
           disconnectedInBackgroundRef.current = false
           autoReattachedRef.current = false
-          setStatus('attached')
+          updateStatus('attached')
           setStatusDetail('')
           if (shouldAutoFocus || engagedRef.current) {
             engagedRef.current = true
             setEngaged(true)
+            setOverflowCols(null)
             term.focus()
             if (
               term.cols > 0 &&
@@ -442,11 +505,12 @@ export function TerminalPane({
                 // Keep existing dimensions if resize fails.
               }
             }
+            scheduleMeasureOverflow()
           }
         },
         (cause) => {
           if (cancelled) return
-          setStatus('error')
+          updateStatus('error')
           setStatusDetail(errorMessage(cause))
           if (document.visibilityState !== 'visible') {
             disconnectedInBackgroundRef.current = true
@@ -463,7 +527,16 @@ export function TerminalPane({
         void toClose.close().catch(() => {})
       }
     }
-  }, [address, reconnectSeq])
+  }, [address, reconnectSeq, scheduleMeasureOverflow, updateStatus])
+
+  // Re-evaluate unfocused horizontal overflow whenever engagement or attach status changes.
+  useEffect(() => {
+    if (engaged || status !== 'attached') {
+      setOverflowCols(null)
+      return
+    }
+    scheduleMeasureOverflow()
+  }, [engaged, status, scheduleMeasureOverflow])
 
   // Engage cleanly when `autoFocus` flips to true on an already-mounted terminal pane.
   useEffect(() => {
@@ -516,6 +589,26 @@ export function TerminalPane({
             </button>
           ) : null}
         </div>
+      ) : null}
+      {!engaged && status === 'attached' && overflowCols !== null ? (
+        <button
+          type="button"
+          className={styles.fitPill}
+          data-terminal-fit-pill="true"
+          data-terminal-overflow-cols={String(overflowCols)}
+          title={`Terminal is ${overflowCols} columns wide — click to fit this pane`}
+          aria-label={`Fit width (${overflowCols} columns)`}
+          onPointerDown={(event) => {
+            event.stopPropagation()
+          }}
+          onClick={() => {
+            engage()
+            termRef.current?.focus()
+          }}
+        >
+          <MoveHorizontal size={11} aria-hidden="true" />
+          <span>Fit width</span>
+        </button>
       ) : null}
       <div
         ref={viewportWrapRef}

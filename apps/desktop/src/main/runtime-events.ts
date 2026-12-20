@@ -48,7 +48,8 @@ export function isStandaloneVelaChangeEvent(event: RuntimeEvent): boolean {
     (event.type === 'message_committed' ||
       event.type === 'run_finished' ||
       event.type === 'session_reset' ||
-      event.type === 'branch_changed')
+      event.type === 'branch_changed' ||
+      event.type === 'notify')
   )
 }
 
