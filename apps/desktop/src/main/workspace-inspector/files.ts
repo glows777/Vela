@@ -4,7 +4,7 @@
  */
 
 import type { Dirent } from 'node:fs'
-import { open, readdir, realpath, stat } from 'node:fs/promises'
+import { lstat, open, readdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type {
   WorkspaceDirListing,
@@ -263,6 +263,7 @@ export async function listWorkspaceDir(
   const normalizedDir = validateOptionalRelativeDir(relDir)
 
   if (!resolved.isRemote) {
+    const realRoot = await realpath(resolved.cwd)
     const absDir = await resolveLocalConfinedPath(
       resolved.cwd,
       normalizedDir,
@@ -274,33 +275,46 @@ export async function listWorkspaceDir(
     }
     const dirents = await readdir(absDir, { withFileTypes: true })
     const all: WorkspaceFileEntry[] = []
+    const symlinkNames = new Set<string>()
     for (const dirent of dirents) {
       if (LIST_SKIP_NAMES.has(dirent.name)) continue
       let kind: 'dir' | 'file' = dirent.isDirectory() ? 'dir' : 'file'
+      let size: number | undefined
       if (dirent.isSymbolicLink()) {
+        symlinkNames.add(dirent.name)
         try {
-          const targetInfo = await stat(path.join(absDir, dirent.name))
-          kind = targetInfo.isDirectory() ? 'dir' : 'file'
+          const realTarget = await realpath(path.join(absDir, dirent.name))
+          if (isInsideRoot(realTarget, realRoot, path.sep)) {
+            const targetInfo = await stat(realTarget)
+            kind = targetInfo.isDirectory() ? 'dir' : 'file'
+            if (targetInfo.isFile()) size = targetInfo.size
+          }
         } catch {
-          kind = 'file'
+          // Escaping, broken, or unreadable symlink: skip stat to avoid probing outside targets.
         }
       }
       const entryPath = normalizedDir
         ? `${normalizedDir}/${dirent.name}`
         : dirent.name
-      all.push({ name: dirent.name, path: entryPath, kind })
+      const entry: WorkspaceFileEntry = {
+        name: dirent.name,
+        path: entryPath,
+        kind,
+      }
+      if (size !== undefined) entry.size = size
+      all.push(entry)
     }
     sortWorkspaceEntries(all)
     const truncated = all.length > MAX_DIR_ENTRIES
     const entries = all.slice(0, MAX_DIR_ENTRIES)
     await Promise.all(
       entries.map(async (entry) => {
-        if (entry.kind !== 'file') return
+        if (entry.kind !== 'file' || symlinkNames.has(entry.name)) return
         try {
-          const info = await stat(path.join(absDir, entry.name))
+          const info = await lstat(path.join(absDir, entry.name))
           if (info.isFile()) entry.size = info.size
         } catch {
-          // Leave size undefined when stat fails (e.g. broken symlink).
+          // Leave size undefined when lstat fails.
         }
       }),
     )

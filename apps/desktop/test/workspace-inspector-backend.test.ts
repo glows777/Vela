@@ -580,10 +580,64 @@ describe('workspace inspector files backend (local)', () => {
     const workspace = path.join(outer, 'ws')
     mkdirSync(workspace)
     initGitRepo(workspace)
+    writeFileSync(path.join(workspace, 'inside.txt'), 'hello inside')
+    mkdirSync(path.join(workspace, 'inside-dir'))
     symlinkSync(secretFile, path.join(workspace, 'escape-file.txt'))
     symlinkSync(secretDir, path.join(workspace, 'escape-dir'))
+    symlinkSync(
+      path.join(workspace, 'inside.txt'),
+      path.join(workspace, 'in-root-file-link'),
+    )
+    symlinkSync(
+      path.join(workspace, 'inside-dir'),
+      path.join(workspace, 'in-root-dir-link'),
+    )
+    symlinkSync(
+      path.join(workspace, 'missing-target.txt'),
+      path.join(workspace, 'broken-link'),
+    )
 
     await withLocalWorkspace(workspace, async (resolved) => {
+      // Listing the workspace root must not stat symlinks escaping realRoot
+      // (no external target kind or size disclosure), while keeping in-root
+      // files and symlinks intact.
+      const listing = await listWorkspaceDir(resolved)
+      const byName = new Map(
+        listing.entries.map((entry) => [entry.name, entry]),
+      )
+      expect(byName.get('escape-file.txt')).toEqual({
+        name: 'escape-file.txt',
+        path: 'escape-file.txt',
+        kind: 'file',
+      })
+      expect(byName.get('escape-dir')).toEqual({
+        name: 'escape-dir',
+        path: 'escape-dir',
+        kind: 'file',
+      })
+      expect(byName.get('broken-link')).toEqual({
+        name: 'broken-link',
+        path: 'broken-link',
+        kind: 'file',
+      })
+      expect(byName.get('inside.txt')).toEqual({
+        name: 'inside.txt',
+        path: 'inside.txt',
+        kind: 'file',
+        size: 12,
+      })
+      expect(byName.get('in-root-file-link')).toEqual({
+        name: 'in-root-file-link',
+        path: 'in-root-file-link',
+        kind: 'file',
+        size: 12,
+      })
+      expect(byName.get('in-root-dir-link')).toEqual({
+        name: 'in-root-dir-link',
+        path: 'in-root-dir-link',
+        kind: 'dir',
+      })
+
       for (const badPath of [
         '../secret.txt',
         'sub/../../secret.txt',

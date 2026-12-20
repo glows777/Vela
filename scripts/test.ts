@@ -1,5 +1,6 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { createRequire } from 'node:module'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   builtCheckout,
@@ -16,6 +17,27 @@ import { testArgs } from './test-args.ts'
 
 const [scope = 'all', ...args] = process.argv.slice(2)
 const repo = resolve(import.meta.dir, '..')
+
+function electronInstallScript(repoRoot: string): string | undefined {
+  if (process.env.ELECTRON_OVERRIDE_DIST_PATH) return undefined
+  const desktopRequire = createRequire(
+    join(repoRoot, 'apps/desktop/package.json'),
+  )
+  let electronDir: string
+  try {
+    electronDir = dirname(desktopRequire.resolve('electron/package.json'))
+  } catch {
+    return undefined
+  }
+  const pathFile = join(electronDir, 'path.txt')
+  if (existsSync(pathFile)) {
+    const executable = readFileSync(pathFile, 'utf8').trim()
+    if (executable && existsSync(join(electronDir, 'dist', executable)))
+      return undefined
+  }
+  const installScript = join(electronDir, 'install.js')
+  return existsSync(installScript) ? installScript : undefined
+}
 const script = Object.hasOwn(scripts, scope)
   ? scripts[scope as keyof typeof scripts]
   : undefined
@@ -148,7 +170,7 @@ try {
   const report = join(root, 'results.xml')
   if (tests?.explicit)
     tests.flags.push('--reporter=junit', `--reporter-outfile=${report}`)
-  const commands: string[][] = []
+  const commands: Array<{ argv: string[]; env?: NodeJS.ProcessEnv }> = []
   if (desktop) {
     // Desktop resolves the SDK through its built exports. A fresh checkout
     // also needs the agent and Docker assets for the daemon bundle test.
@@ -158,16 +180,29 @@ try {
       existsSync(join(repo, 'packages/vela/dist/docker/guest.cjs')) &&
       builtCheckout(repo).revision === checkoutBuild(repo).revision
     if (!distReady)
-      commands.push([
-        process.execPath,
-        '--no-env-file',
-        join(repo, 'scripts/build.ts'),
-      ])
+      commands.push({
+        argv: [
+          process.execPath,
+          '--no-env-file',
+          join(repo, 'scripts/build.ts'),
+        ],
+      })
+    // Warm the Electron binary once before parallel test workers start;
+    // otherwise concurrent workers race `electron/install.js` inside isolated
+    // TMPDIRs, missing the host cache and leaking `electron-download-*` dirs.
+    const installElectron = electronInstallScript(repo)
+    if (installElectron) {
+      console.error('[vela-test] warming electron binary')
+      commands.push({
+        argv: [process.execPath, '--no-env-file', installElectron],
+        env: process.env,
+      })
+    }
     if (scope === 'desktop' && process.env.VELA_TEST_SKIP_STATIC !== '1')
-      commands.push([process.execPath, 'run', 'check:static'])
+      commands.push({ argv: [process.execPath, 'run', 'check:static'] })
   }
-  commands.push(
-    tests
+  commands.push({
+    argv: tests
       ? [
           process.execPath,
           '--no-env-file',
@@ -183,11 +218,11 @@ try {
           resolve(import.meta.dir, script!),
           ...args,
         ],
-  )
+  })
   for (const command of commands) {
     if (interrupted) break
-    const child = Bun.spawn(command, {
-      env,
+    const child = Bun.spawn(command.argv, {
+      env: command.env ?? env,
       detached: process.platform !== 'win32',
       stdin: 'inherit',
       stdout: 'inherit',
