@@ -16,6 +16,7 @@ import {
   getArtifactMimeType,
 } from '../../shared/artifacts.ts'
 import type { Message, MessageToolCall } from '../../shared/bridge.ts'
+import type { OpenArtifactsArtifactCard } from '../../shared/open-artifacts.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import {
   artifactKindHumanLabel,
@@ -441,6 +442,23 @@ function languageToKind(language: ArtifactInlineLanguage): ArtifactKind {
 export type DiscoverSessionArtifactsOptions = {
   workspaceTarget?: WorkspaceInspectorTarget
   workspaceCwd?: string
+  sessionId?: string
+  openArtifacts?: readonly OpenArtifactsArtifactCard[]
+}
+
+function formatMcpAppTitle(tool: string, resourceUri: string): string {
+  const cleanTool = tool
+    .replace(/^get[_-]/i, '')
+    .replace(/[_-]+/g, ' ')
+    .trim()
+  if (cleanTool.length > 0) {
+    return cleanTool.replace(/\b[a-z]/g, (ch) => ch.toUpperCase())
+  }
+  const stem = basenamePosix(resourceUri.replace(/^ui:\/\//i, '')).replace(
+    /\.[a-z0-9]+$/i,
+    '',
+  )
+  return stem ? stem.replace(/[_-]+/g, ' ') : 'Interactive App'
 }
 
 /**
@@ -497,6 +515,40 @@ export function discoverSessionArtifacts(
     >()
 
     for (const tool of tools) {
+      if (tool.mcpApp && !tool.isError) {
+        const mcpKey = `mcp:${tool.mcpApp.server}:${tool.mcpApp.tool}:${tool.mcpApp.resourceUri}`
+        perMessageWorkspace.set(mcpKey, {
+          id: `mcp:${message.id}:${tool.id}`,
+          groupKey: mcpKey,
+          title: formatMcpAppTitle(tool.mcpApp.tool, tool.mcpApp.resourceUri),
+          kind: 'mcp-app',
+          kindLabel: artifactKindHumanLabel('mcp-app'),
+          codeLanguage: 'html',
+          messageId: message.id,
+          inlineBlockCard: false,
+          createdAt: message.createdAt,
+          source: {
+            kind: 'mcp-app',
+            server: tool.mcpApp.server,
+            tool: tool.mcpApp.tool,
+            resourceUri: tool.mcpApp.resourceUri,
+            ...(tool.input &&
+            typeof tool.input === 'object' &&
+            !Array.isArray(tool.input)
+              ? { toolArguments: tool.input as Record<string, unknown> }
+              : {}),
+            ...(tool.mcpApp.toolResult
+              ? { toolResult: tool.mcpApp.toolResult }
+              : {}),
+            ...(tool.mcpApp.prefersBorder !== undefined
+              ? { prefersBorder: tool.mcpApp.prefersBorder }
+              : {}),
+            ...(options.workspaceCwd ? { cwd: options.workspaceCwd } : {}),
+            ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+          },
+        })
+      }
+
       for (const candidate of extractToolDeliverables(tool)) {
         if (!isPreviewableWorkspaceDeliverable(candidate.rawPath)) continue
         const relPath = toWorkspaceRelativePath(
@@ -564,6 +616,40 @@ export function discoverSessionArtifacts(
 
     for (const item of perMessageWorkspace.values()) {
       raw.push(item)
+    }
+  }
+
+  // 3. Shared Open Artifacts cards scoped to this session (ordered oldest -> newest so latest is default active)
+  if (options.openArtifacts?.length) {
+    let anchorMessageId = 'session:open-artifacts'
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i]!.role === 'assistant') {
+        anchorMessageId = messages[i]!.id
+        break
+      }
+    }
+    const ordered = [...options.openArtifacts].sort((a, b) =>
+      a.updatedAt.localeCompare(b.updatedAt),
+    )
+    for (const card of ordered) {
+      raw.push({
+        id: `oa:${card.id}`,
+        groupKey: `oa:${card.id}`,
+        title: card.title?.trim() || 'Interactive Artifact',
+        kind: 'open-artifacts',
+        kindLabel: artifactKindHumanLabel('open-artifacts'),
+        codeLanguage: 'text',
+        messageId: anchorMessageId,
+        inlineBlockCard: false,
+        createdAt: card.updatedAt,
+        source: {
+          kind: 'open-artifacts',
+          url: card.url,
+          artifactId: card.id,
+          oaType: card.type,
+          viewUrl: card.viewUrl,
+        },
+      })
     }
   }
 

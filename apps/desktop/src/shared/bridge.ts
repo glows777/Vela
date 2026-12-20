@@ -422,6 +422,7 @@ export interface DesktopBridge
   workspaceInspector: import('./workspace-inspector.ts').WorkspaceInspectorBridge
   artifacts: import('./artifacts.ts').ArtifactBridge
   openArtifacts: import('./open-artifacts.ts').OpenArtifactsBridge
+  mcpApps: import('./mcp-apps.ts').McpAppsBridge
   onEvent(listener: (event: Event) => void): () => void
 }
 

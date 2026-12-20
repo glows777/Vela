@@ -11,6 +11,7 @@ import {
   MOBILE_BRIDGE_STATE,
   type MobileBridgeState,
 } from '../../shared/mobile-bridge.ts'
+import { isArtifactPopoutWindow } from '../artifacts/popout-model.ts'
 import type { HerdrIpcController } from '../herdr/ipc.ts'
 import { isRecord } from '../herdr/model.ts'
 import {
@@ -35,8 +36,12 @@ function isMainFrameSender(
 ): boolean {
   const win = BrowserWindow.fromWebContents(sender)
   return (
-    Boolean(win && !win.isDestroyed() && !isNotificationHudWindow(win)) &&
-    senderFrame === sender.mainFrame
+    Boolean(
+      win &&
+        !win.isDestroyed() &&
+        !isNotificationHudWindow(win) &&
+        !isArtifactPopoutWindow(win),
+    ) && senderFrame === sender.mainFrame
   )
 }
 

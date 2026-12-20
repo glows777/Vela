@@ -443,6 +443,14 @@ export function buildAppPaletteItems({
         ]
       : []),
     {
+      id: 'cmd:settings-artifacts',
+      group: 'Commands',
+      label: 'Settings: Artifacts',
+      iconKind: 'settings',
+      keywords: 'artifacts preview diagrams interactive service',
+      onSelect: () => openSettingsSection('artifacts'),
+    },
+    {
       id: 'cmd:settings-environments',
       group: 'Commands',
       label: 'Settings: Environments',

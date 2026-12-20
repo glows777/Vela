@@ -8,6 +8,7 @@ import type {
   ArtifactKind,
   ArtifactRegisterInput,
 } from '../../shared/artifacts.ts'
+import type { McpAppToolResult } from '../../shared/mcp-apps.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 
 type SessionArtifactSource =
@@ -27,6 +28,24 @@ type SessionArtifactSource =
       mime: string
       messageId?: string
       toolCallId?: string
+    }
+  | {
+      kind: 'open-artifacts'
+      url: string
+      artifactId: string
+      oaType: string
+      viewUrl: string | null
+    }
+  | {
+      kind: 'mcp-app'
+      server: string
+      tool: string
+      resourceUri: string
+      toolArguments?: Record<string, unknown>
+      toolResult?: McpAppToolResult
+      prefersBorder?: boolean
+      cwd?: string
+      sessionId?: string
     }
 
 export type SessionArtifactItem = {
@@ -109,7 +128,21 @@ export function artifactKindHumanLabel(kind: ArtifactKind): string {
 
 /** True when the artifact has human-readable source text eligible for `[Preview | Code]` toggling. */
 export function artifactHasSourceCode(kind: ArtifactKind): boolean {
-  return kind !== 'image' && kind !== 'pdf'
+  return (
+    kind !== 'image' &&
+    kind !== 'pdf' &&
+    kind !== 'open-artifacts' &&
+    kind !== 'mcp-app'
+  )
+}
+
+/** Optional workspace/display path referenced in structured agent feedback messages. */
+export function artifactFeedbackPath(
+  item: SessionArtifactItem,
+): string | undefined {
+  if (item.source.kind === 'workspace') return item.source.path
+  if (item.source.kind === 'inline') return item.source.displayPath
+  return undefined
 }
 
 /** Formats an anchored preview comment into concise structured feedback for the active agent. */
