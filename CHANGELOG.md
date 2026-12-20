@@ -12,6 +12,7 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 - Stop emitting a false `Failed to resume session` notice when starting interactive `vela --session <id>` with a session id that does not exist yet, while keeping missing-session resume errors for `-c`, `-r`, and `/resume`. [#1038](https://github.com/glows777/Vela/issues/1038)
 - Preserve earlier conversation messages in the model request when deferred MCP servers become available or unavailable. [#1043](https://github.com/glows777/Vela/issues/1043)
+- Wire `<agentDir>/bin` (respecting `offline` / `VELA_OFFLINE`) into runtime `find` (`fd`) and `grep` (`rg`) search tools so daemon sessions resolve and cache search binaries consistently with interactive CLI sessions. [#1069](https://github.com/glows777/Vela/issues/1069)
 
 ## [0.13.3] - 2026-12-18
 

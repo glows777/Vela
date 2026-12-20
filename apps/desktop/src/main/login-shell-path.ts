@@ -128,12 +128,14 @@ function runLoginShellProbeAsync(
     }
 
     timer = setTimeout(() => {
+      child.stdout?.destroy()
       child.kill('SIGTERM')
       finish('')
     }, timeoutMs)
     timer.unref?.()
 
     child.stdout?.on('data', (chunk: Buffer) => {
+      if (settled) return
       stdoutBytes += chunk.length
       if (stdoutBytes > LOGIN_PATH_MAX_STDOUT_BYTES) {
         child.stdout?.destroy()
