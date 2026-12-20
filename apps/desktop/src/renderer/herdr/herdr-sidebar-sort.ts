@@ -1,6 +1,7 @@
 /**
- * Pure sidebar sorting, Alma-style status grouping (`Needs input` / `Working` / `Unread` / `Idle`),
- * and next-attention agent navigation helpers for `SidebarAgents`, `⌘K`, and keyboard shortcuts.
+ * Pure sidebar sorting, chronological (`Pinned` / `Today` / `Yesterday` / `Earlier`)
+ * and status (`Needs input` / `Working` / `Unread` / `Idle`) grouping, and next-attention
+ * agent navigation helpers for `SidebarAgents`, `⌘K`, and keyboard shortcuts.
  */
 
 import type { HerdrSnapshot } from '../../shared/herdr.ts'
@@ -13,35 +14,53 @@ import {
 } from './herdr-sidebar-model.ts'
 import { classifyHerdrTerminal } from './view-helpers.ts'
 
-export type HerdrSidebarSortMode = 'space' | 'status' | 'name'
+export type HerdrSidebarSortMode = 'space' | 'time' | 'status' | 'name'
 
 const HERDR_SIDEBAR_SORT_KEY = 'vela:herdr-sidebar-sort'
+const MINUTE_MS = 60_000
+const HOUR_MS = 3_600_000
+const DAY_MS = 86_400_000
 
 export const HERDR_SIDEBAR_SORT_OPTIONS: ReadonlyArray<{
   value: HerdrSidebarSortMode
   label: string
 }> = [
   { value: 'space', label: 'By space' },
+  { value: 'time', label: 'By recent' },
   { value: 'status', label: 'By status' },
   { value: 'name', label: 'By name' },
 ]
 
-type HerdrStatusSectionItem = {
+type HerdrGroupedSidebarItem = {
   item: HerdrSidebarItem
   spaceName: string
   spaceKey: string
   machine: string | null
+  activityMs: number
 }
 
 type HerdrStatusSection = {
   tone: HerdrAgentTone
   label: string
-  items: HerdrStatusSectionItem[]
+  items: HerdrGroupedSidebarItem[]
 }
 
 export type HerdrStatusSidebarView = {
   sections: HerdrStatusSection[]
-  terminals: HerdrStatusSectionItem[]
+  terminals: HerdrGroupedSidebarItem[]
+}
+
+type HerdrTimeBucket = 'pinned' | 'today' | 'yesterday' | 'earlier'
+
+type HerdrTimeSection = {
+  bucket: HerdrTimeBucket
+  label: string
+  items: HerdrGroupedSidebarItem[]
+}
+
+export type HerdrTimeSidebarView = {
+  sections: HerdrTimeSection[]
+  terminals: HerdrGroupedSidebarItem[]
 }
 
 const STATUS_ORDER: ReadonlyArray<{ tone: HerdrAgentTone; label: string }> = [
@@ -51,11 +70,28 @@ const STATUS_ORDER: ReadonlyArray<{ tone: HerdrAgentTone; label: string }> = [
   { tone: 'idle', label: 'Idle' },
 ]
 
+const TIME_BUCKET_ORDER: ReadonlyArray<{
+  bucket: HerdrTimeBucket
+  label: string
+}> = [
+  { bucket: 'pinned', label: 'Pinned' },
+  { bucket: 'today', label: 'Today' },
+  { bucket: 'yesterday', label: 'Yesterday' },
+  { bucket: 'earlier', label: 'Earlier' },
+]
+
 export function loadHerdrSidebarSortMode(): HerdrSidebarSortMode {
   if (typeof localStorage === 'undefined') return 'space'
   try {
     const raw = localStorage.getItem(HERDR_SIDEBAR_SORT_KEY)
-    if (raw === 'space' || raw === 'status' || raw === 'name') return raw
+    if (
+      raw === 'space' ||
+      raw === 'time' ||
+      raw === 'status' ||
+      raw === 'name'
+    ) {
+      return raw
+    }
     return 'space'
   } catch {
     return 'space'
@@ -120,16 +156,123 @@ export function sortHerdrSidebarModel(
   }
 }
 
+function compareActivityDesc(
+  a: HerdrGroupedSidebarItem,
+  b: HerdrGroupedSidebarItem,
+): number {
+  if (b.activityMs !== a.activityMs) return b.activityMs - a.activityMs
+  return a.item.terminal.address.localeCompare(b.item.terminal.address)
+}
+
 function compareStatusItems(
-  a: HerdrStatusSectionItem,
-  b: HerdrStatusSectionItem,
+  a: HerdrGroupedSidebarItem,
+  b: HerdrGroupedSidebarItem,
 ): number {
   const pinDiff = Number(b.item.pinned) - Number(a.item.pinned)
   if (pinDiff !== 0) return pinDiff
-  const aTs = a.item.terminal.status_ms ?? a.item.terminal.created_ms
-  const bTs = b.item.terminal.status_ms ?? b.item.terminal.created_ms
-  if (bTs !== aTs) return bTs - aTs
-  return a.item.terminal.address.localeCompare(b.item.terminal.address)
+  return compareActivityDesc(a, b)
+}
+
+function collectGroupedSidebarEntries(model: HerdrSidebarModel): {
+  agents: HerdrGroupedSidebarItem[]
+  terminals: HerdrGroupedSidebarItem[]
+} {
+  const agents: HerdrGroupedSidebarItem[] = []
+  const terminals: HerdrGroupedSidebarItem[] = []
+
+  const toEntry = (
+    item: HerdrSidebarItem,
+    spaceName: string,
+    spaceKey: string,
+    machine: string | null,
+  ): HerdrGroupedSidebarItem => ({
+    item: { ...item, depth: 0, paneDepth: 0 },
+    spaceName,
+    spaceKey,
+    machine,
+    activityMs: item.terminal.status_ms ?? item.terminal.created_ms,
+  })
+
+  for (const group of model.machines) {
+    for (const space of group.spaces) {
+      for (const item of space.items) {
+        agents.push(toEntry(item, space.name, space.key, group.machine))
+      }
+      for (const term of space.terminals) {
+        terminals.push(toEntry(term, space.name, space.key, group.machine))
+      }
+    }
+  }
+
+  for (const item of model.other) {
+    const entry = toEntry(item, 'Other', '__other__', item.terminal.machine)
+    if (item.kind === 'agent') agents.push(entry)
+    else terminals.push(entry)
+  }
+
+  return { agents, terminals }
+}
+
+/**
+ * Formats a compact relative activity label (`now`, `Xm`, `Xh`, `Xd`) for `Recent` view rows.
+ */
+export function formatHerdrRelativeTime(
+  tsMs: number,
+  now = Date.now(),
+): string {
+  const diffMs = Math.max(0, now - tsMs)
+  if (diffMs < MINUTE_MS) return 'now'
+  if (diffMs < HOUR_MS) return `${Math.floor(diffMs / MINUTE_MS)}m`
+  if (diffMs < DAY_MS) return `${Math.floor(diffMs / HOUR_MS)}h`
+  return `${Math.floor(diffMs / DAY_MS)}d`
+}
+
+/**
+ * Flattens all live agents into chronological buckets (`Pinned` -> `Today` -> `Yesterday` ->
+ * `Earlier` by local calendar day) while collecting non-AI processes and shells into `Terminals`.
+ */
+export function buildHerdrTimeSidebarView(
+  model: HerdrSidebarModel,
+  now = Date.now(),
+): HerdrTimeSidebarView {
+  const { agents, terminals } = collectGroupedSidebarEntries(model)
+  const buckets = new Map<HerdrTimeBucket, HerdrGroupedSidebarItem[]>(
+    TIME_BUCKET_ORDER.map(({ bucket }) => [bucket, []]),
+  )
+  const nowDate = new Date(now)
+  const startOfToday = new Date(
+    nowDate.getFullYear(),
+    nowDate.getMonth(),
+    nowDate.getDate(),
+  ).getTime()
+  const startOfYesterday = new Date(
+    nowDate.getFullYear(),
+    nowDate.getMonth(),
+    nowDate.getDate() - 1,
+  ).getTime()
+
+  for (const entry of agents) {
+    if (entry.item.pinned) {
+      buckets.get('pinned')?.push(entry)
+    } else if (entry.activityMs >= startOfToday) {
+      buckets.get('today')?.push(entry)
+    } else if (entry.activityMs >= startOfYesterday) {
+      buckets.get('yesterday')?.push(entry)
+    } else {
+      buckets.get('earlier')?.push(entry)
+    }
+  }
+
+  const sections: HerdrTimeSection[] = []
+  for (const { bucket, label } of TIME_BUCKET_ORDER) {
+    const list = buckets.get(bucket) ?? []
+    if (list.length === 0) continue
+    list.sort(compareActivityDesc)
+    sections.push({ bucket, label, items: list })
+  }
+  terminals.sort(compareStatusItems)
+
+  return { sections, terminals }
 }
 
 /**
@@ -139,45 +282,13 @@ function compareStatusItems(
 export function buildHerdrStatusSidebarView(
   model: HerdrSidebarModel,
 ): HerdrStatusSidebarView {
-  const buckets = new Map<HerdrAgentTone, HerdrStatusSectionItem[]>(
+  const { agents, terminals } = collectGroupedSidebarEntries(model)
+  const buckets = new Map<HerdrAgentTone, HerdrGroupedSidebarItem[]>(
     STATUS_ORDER.map(({ tone }) => [tone, []]),
   )
-  const terminals: HerdrStatusSectionItem[] = []
 
-  for (const group of model.machines) {
-    for (const space of group.spaces) {
-      for (const item of space.items) {
-        const entry: HerdrStatusSectionItem = {
-          item: { ...item, depth: 0, paneDepth: 0 },
-          spaceName: space.name,
-          spaceKey: space.key,
-          machine: group.machine,
-        }
-        buckets.get(item.tone)?.push(entry)
-      }
-      for (const term of space.terminals) {
-        terminals.push({
-          item: { ...term, depth: 0, paneDepth: 0 },
-          spaceName: space.name,
-          spaceKey: space.key,
-          machine: group.machine,
-        })
-      }
-    }
-  }
-
-  for (const item of model.other) {
-    const entry: HerdrStatusSectionItem = {
-      item: { ...item, depth: 0, paneDepth: 0 },
-      spaceName: 'Other',
-      spaceKey: '__other__',
-      machine: item.terminal.machine,
-    }
-    if (item.kind === 'agent') {
-      buckets.get(item.tone)?.push(entry)
-    } else {
-      terminals.push(entry)
-    }
+  for (const entry of agents) {
+    buckets.get(entry.item.tone)?.push(entry)
   }
 
   const sections: HerdrStatusSection[] = []
@@ -190,6 +301,81 @@ export function buildHerdrStatusSidebarView(
   terminals.sort(compareStatusItems)
 
   return { sections, terminals }
+}
+
+export const HERDR_OTHER_COLLAPSE_KEY = '__other__'
+export const HERDR_STATUS_TERMS_COLLAPSE_KEY = '__status_terminals__'
+export const HERDR_TIME_TERMS_COLLAPSE_KEY = '__time_terminals__'
+
+export function herdrTimeCollapseKey(bucket: HerdrTimeBucket): string {
+  return `__time__:${bucket}`
+}
+
+export function herdrStatusCollapseKey(tone: HerdrAgentTone): string {
+  return `__status__:${tone}`
+}
+
+/**
+ * Clears an explicit collapse (`true`) when auto-expanding the bucket containing
+ * the active agent, while leaving explicit `false` expansions (e.g. `Terminals`
+ * or `Other`) intact so clicking away never slams an explicitly opened bucket shut.
+ */
+export function autoExpandHerdrCollapsed(
+  prev: Readonly<Record<string, boolean>>,
+  key: string,
+): Record<string, boolean> {
+  if (prev[key] !== true) return prev as Record<string, boolean>
+  const next = { ...prev }
+  delete next[key]
+  return next
+}
+
+/**
+ * Resolves the collapse key of the Space, `Other`, `Recent` bucket, `Status` bucket,
+ * or mode-specific `Terminals` bucket containing the selected `agent:<addr>` so
+ * `SidebarAgents` can auto-expand it when selection or sort mode changes.
+ */
+export function findHerdrSelectedCollapseKey(args: {
+  current: string
+  model: HerdrSidebarModel
+  statusView: HerdrStatusSidebarView | null
+  timeView: HerdrTimeSidebarView | null
+}): string {
+  const { current, model, statusView, timeView } = args
+  if (!current.startsWith('agent:')) return ''
+  const addr = current.slice(6)
+  if (!addr) return ''
+
+  if (timeView) {
+    const section = timeView.sections.find((s) =>
+      s.items.some((e) => e.item.terminal.address === addr),
+    )
+    if (section) return herdrTimeCollapseKey(section.bucket)
+    return timeView.terminals.some((e) => e.item.terminal.address === addr)
+      ? HERDR_TIME_TERMS_COLLAPSE_KEY
+      : ''
+  }
+
+  if (statusView) {
+    const section = statusView.sections.find((s) =>
+      s.items.some((e) => e.item.terminal.address === addr),
+    )
+    if (section) return herdrStatusCollapseKey(section.tone)
+    return statusView.terminals.some((e) => e.item.terminal.address === addr)
+      ? HERDR_STATUS_TERMS_COLLAPSE_KEY
+      : ''
+  }
+
+  for (const group of model.machines) {
+    for (const space of group.spaces) {
+      if (space.items.some((i) => i.terminal.address === addr)) {
+        return space.key
+      }
+    }
+  }
+  return model.other.some((i) => i.terminal.address === addr)
+    ? HERDR_OTHER_COLLAPSE_KEY
+    : ''
 }
 
 /**

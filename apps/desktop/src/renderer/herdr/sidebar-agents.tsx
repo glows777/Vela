@@ -25,7 +25,6 @@ import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { NavPill } from '../ui/nav-pill.tsx'
-import { Select } from '../ui/select.tsx'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { vela } from '../vela.ts'
 import {
@@ -44,8 +43,13 @@ import {
   herdrFooterSummary,
 } from './herdr-sidebar-model.ts'
 import {
+  autoExpandHerdrCollapsed,
   buildHerdrStatusSidebarView,
-  HERDR_SIDEBAR_SORT_OPTIONS,
+  buildHerdrTimeSidebarView,
+  findHerdrSelectedCollapseKey,
+  HERDR_OTHER_COLLAPSE_KEY,
+  HERDR_STATUS_TERMS_COLLAPSE_KEY,
+  HERDR_TIME_TERMS_COLLAPSE_KEY,
   type HerdrSidebarSortMode,
   loadHerdrSidebarSortMode,
   saveHerdrSidebarSortMode,
@@ -54,10 +58,12 @@ import {
 import {
   ConfirmCloseSpaceDialog,
   type ConfirmCloseSpaceTarget,
-  HerdrStatusSidebarList,
+  HerdrGroupedSidebarList,
+  HerdrSortMenu,
   handleHerdrSpaceContextMenu,
   RenameSpaceDialog,
   type RenameSpaceTarget,
+  type SidebarRowMeta,
 } from './herdr-space-menu.tsx'
 import { getHerdrBridge } from './herdr-store.ts'
 import type { NewAgentPrefill } from './new-agent-dialog.tsx'
@@ -67,13 +73,6 @@ import { SidebarTerminalsPopover } from './sidebar-terminals-popover.tsx'
 
 const PILL_ID = 'sidebar-nav-pill'
 const COLLAPSED_KEY = 'vela:herdr-sidebar-collapsed'
-const OTHER_KEY = '__other__'
-const STATUS_TERMS_KEY = '__status_terminals__'
-const SORT_SHORT_LABELS: Readonly<Record<HerdrSidebarSortMode, string>> = {
-  space: 'Space',
-  status: 'Status',
-  name: 'Name',
-}
 const COLLAPSIBLE_PROPS = {
   className: styles.collapsible,
   innerClassName: styles.collapsibleInner,
@@ -161,6 +160,7 @@ export function SidebarAgents(props: {
   const [sortMode, setSortMode] = useState<HerdrSidebarSortMode>(
     loadHerdrSidebarSortMode,
   )
+  const [nowMs, setNowMs] = useState(Date.now)
   const [openPopover, setOpenPopover] = useState<OpenPopover | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [confirmKill, setConfirmKill] = useState<
@@ -175,6 +175,13 @@ export function SidebarAgents(props: {
   const lastAutoExpandedRef = useRef('')
   const settings = useHerdrSettings()
 
+  useEffect(() => {
+    if (sortMode !== 'time') return
+    setNowMs(Date.now())
+    const timer = window.setInterval(() => setNowMs(Date.now()), 60_000)
+    return () => window.clearInterval(timer)
+  }, [sortMode])
+
   const rawModel = useMemo(() => buildHerdrSidebarModel(snapshot), [snapshot])
   const model = useMemo(
     () => sortHerdrSidebarModel(rawModel, sortMode),
@@ -185,6 +192,11 @@ export function SidebarAgents(props: {
       sortMode === 'status' ? buildHerdrStatusSidebarView(rawModel) : null,
     [rawModel, sortMode],
   )
+  const timeView = useMemo(() => {
+    if (sortMode !== 'time') return null
+    const now = Math.max(nowMs, Date.now())
+    return { now, data: buildHerdrTimeSidebarView(rawModel, now) }
+  }, [rawModel, sortMode, nowMs])
   const mutedTerminalSet = useMemo(
     () => new Set(settings.mutedTerminals),
     [settings.mutedTerminals],
@@ -205,40 +217,47 @@ export function SidebarAgents(props: {
     setOpenPopover(null)
   }, [])
 
-  const setCollapsedKey = useCallback(
-    (key: string, value: boolean | undefined) =>
-      setCollapsed((prev) => {
-        if ((value === undefined && !(key in prev)) || prev[key] === value)
-          return prev
-        const next = { ...prev }
-        if (value === undefined) delete next[key]
-        else next[key] = value
-        try {
-          localStorage.setItem(COLLAPSED_KEY, JSON.stringify(next))
-        } catch {}
-        return next
-      }),
-    [],
-  )
+  const setCollapsedKey = useCallback((key: string, value: boolean) => {
+    setCollapsed((prev) => {
+      if (prev[key] === value) return prev
+      const next = { ...prev, [key]: value }
+      try {
+        localStorage.setItem(COLLAPSED_KEY, JSON.stringify(next))
+      } catch {}
+      return next
+    })
+  }, [])
 
-  // Auto-expand the containing space (or Other bucket) only when an AI agent
-  // selection changes, preserving manual collapses across snapshot ticks.
+  const autoExpandKey = useCallback((key: string) => {
+    setCollapsed((prev) => {
+      const next = autoExpandHerdrCollapsed(prev, key)
+      if (next === prev) return prev
+      try {
+        localStorage.setItem(COLLAPSED_KEY, JSON.stringify(next))
+      } catch {}
+      return next
+    })
+  }, [])
+
+  // Auto-expand the containing space or grouped bucket when selection or sort
+  // view changes, preserving manual collapses across snapshot ticks and keeping
+  // explicit `false` expansions intact on `Terminals` / `Other`.
   useEffect(() => {
-    const addr = current.startsWith('agent:') ? current.slice(6) : ''
-    const key = addr
-      ? (allSpaces.find((s) => s.items.some((i) => i.terminal.address === addr))
-          ?.key ??
-        (model.other.some((i) => i.terminal.address === addr) ? OTHER_KEY : ''))
-      : ''
+    const key = findHerdrSelectedCollapseKey({
+      current,
+      model,
+      statusView,
+      timeView: timeView?.data ?? null,
+    })
     if (!key) {
       lastAutoExpandedRef.current = ''
       return
     }
-    const sig = `${current}|${key}`
+    const sig = `${sortMode}|${current}|${key}`
     if (lastAutoExpandedRef.current === sig) return
     lastAutoExpandedRef.current = sig
-    setCollapsedKey(key, undefined)
-  }, [current, allSpaces, model.other, setCollapsedKey])
+    autoExpandKey(key)
+  }, [current, sortMode, model, statusView, timeView, autoExpandKey])
 
   const openSpace = openPopover
     ? (allSpaces.find(
@@ -331,7 +350,7 @@ export function SidebarAgents(props: {
     item: HerdrSidebarItem,
     index: number,
     list: readonly HerdrSidebarItem[],
-    meta?: { label?: string; mutedSpace?: boolean },
+    meta?: SidebarRowMeta,
   ) => {
     const isAgent = item.kind === 'agent'
     const addr = item.terminal.address
@@ -349,6 +368,9 @@ export function SidebarAgents(props: {
       isAgent && isKnownAgentIconEngine(item.engineTag)
         ? agentDisplayName(item.engineTag)
         : null
+    const rowTitle = meta?.titleContext
+      ? `${item.title} · ${meta.titleContext} (${addr})`
+      : `${item.title} (${addr})`
     return (
       <li
         key={addr}
@@ -362,7 +384,7 @@ export function SidebarAgents(props: {
           data-agent-status={isAgent ? (item.statusMark ?? 'idle') : undefined}
           data-terminal-kind={isAgent ? undefined : item.kind}
           aria-current={isCurrent ? 'page' : undefined}
-          title={`${item.title} (${addr})`}
+          title={rowTitle}
           onClick={() => onSelectAgent(addr)}
           onContextMenu={(e) => {
             e.preventDefault()
@@ -380,6 +402,7 @@ export function SidebarAgents(props: {
             <AgentIcon
               engine={item.engineTag}
               size={item.paneDepth > 0 ? 13 : 14}
+              inactiveMuted
               className={engineLabel ? styles.engineIcon : styles.termIcon}
               title={engineLabel ?? item.engineTag}
             />
@@ -398,11 +421,6 @@ export function SidebarAgents(props: {
                 : (engineLabel ?? item.engineTag)}
             </span>
           )}
-          {meta?.label && (
-            <span className={styles.statusMeta} title={meta.label}>
-              {meta.label}
-            </span>
-          )}
           {isMuted && (
             <BellOff
               size={10}
@@ -410,8 +428,11 @@ export function SidebarAgents(props: {
               aria-label="Notifications muted"
             />
           )}
-          {item.pinned && (
+          {item.pinned && !meta?.hidePin && (
             <Pin size={10} className={styles.pinIcon} aria-label="Pinned" />
+          )}
+          {meta?.label && (
+            <span className={styles.statusMeta}>{meta.label}</span>
           )}
           {isAgent ? (
             renderAgentStatusMark(item.statusMark)
@@ -500,6 +521,21 @@ export function SidebarAgents(props: {
               aria-label={`${space.name} notifications muted`}
             />
           )}
+          <button
+            type="button"
+            className={styles.spaceAdd}
+            aria-label={newLabel}
+            title={newLabel}
+            onClick={() =>
+              launch({
+                machine,
+                cwd: space.folder ?? undefined,
+                ...(space.realSpaceId && { spaceId: space.realSpaceId }),
+              })
+            }
+          >
+            <Plus size={12} aria-hidden="true" />
+          </button>
           {hasTerms && (
             <button
               type="button"
@@ -522,21 +558,6 @@ export function SidebarAgents(props: {
               <span>{space.terminals.length}</span>
             </button>
           )}
-          <button
-            type="button"
-            className={styles.spaceAdd}
-            aria-label={newLabel}
-            title={newLabel}
-            onClick={() =>
-              launch({
-                machine,
-                cwd: space.folder ?? undefined,
-                ...(space.realSpaceId && { spaceId: space.realSpaceId }),
-              })
-            }
-          >
-            <Plus size={12} aria-hidden="true" />
-          </button>
         </div>
         {hasAgents && (
           <Collapsible open={!isCollapsed} {...COLLAPSIBLE_PROPS}>
@@ -550,12 +571,20 @@ export function SidebarAgents(props: {
   }
 
   const otherCollapsed =
-    collapsed[OTHER_KEY] ??
+    collapsed[HERDR_OTHER_COLLAPSE_KEY] ??
     !model.other.some((i) => current === `agent:${i.terminal.address}`)
-  const statusTermsCollapsed =
-    collapsed[STATUS_TERMS_KEY] ??
+  const groupedView = timeView
+    ? ({ kind: 'time', data: timeView.data, now: timeView.now } as const)
+    : statusView
+      ? ({ kind: 'status', data: statusView } as const)
+      : null
+  const groupedTermsKey = timeView
+    ? HERDR_TIME_TERMS_COLLAPSE_KEY
+    : HERDR_STATUS_TERMS_COLLAPSE_KEY
+  const groupedTermsCollapsed =
+    collapsed[groupedTermsKey] ??
     !(
-      statusView?.terminals.some(
+      groupedView?.data.terminals.some(
         (entry) => current === `agent:${entry.item.terminal.address}`,
       ) ?? false
     )
@@ -576,18 +605,6 @@ export function SidebarAgents(props: {
         <h2 className={sidebarStyles.label}>Agents</h2>
         {connected && (
           <div className={styles.headerActions}>
-            {model.totalLive > 0 && (
-              <Select
-                compact
-                hideDot
-                label="Sort agents"
-                value={sortMode}
-                displayLabel={SORT_SHORT_LABELS[sortMode]}
-                options={HERDR_SIDEBAR_SORT_OPTIONS}
-                className={styles.sortSelect}
-                onChange={handleSortChange}
-              />
-            )}
             <button
               type="button"
               className={sidebarStyles.add}
@@ -597,6 +614,9 @@ export function SidebarAgents(props: {
             >
               <Plus size={14} aria-hidden="true" />
             </button>
+            {model.totalLive > 0 && (
+              <HerdrSortMenu value={sortMode} onChange={handleSortChange} />
+            )}
           </div>
         )}
       </div>
@@ -618,15 +638,19 @@ export function SidebarAgents(props: {
             open Herdr.
           </p>
         </div>
-      ) : statusView ? (
-        <HerdrStatusSidebarList
-          statusView={statusView}
+      ) : groupedView ? (
+        <HerdrGroupedSidebarList
+          view={groupedView}
+          collapsed={collapsed}
           mutedSpaceSet={mutedSpaceSet}
-          termsCollapsed={statusTermsCollapsed}
-          onToggleTerms={() =>
-            setCollapsedKey(STATUS_TERMS_KEY, !statusTermsCollapsed)
+          termsCollapsed={groupedTermsCollapsed}
+          onToggleGroup={(key) =>
+            setCollapsedKey(key, !(collapsed[key] ?? false))
           }
-          chevron={chevronIcon(!statusTermsCollapsed)}
+          onToggleTerms={() =>
+            setCollapsedKey(groupedTermsKey, !groupedTermsCollapsed)
+          }
+          renderChevron={chevronIcon}
           collapsibleProps={COLLAPSIBLE_PROPS}
           renderRow={renderRow}
         />
@@ -659,12 +683,14 @@ export function SidebarAgents(props: {
           ))}
 
           {model.other.length > 0 && (
-            <div>
+            <div className={styles.groupSection}>
               <button
                 type="button"
                 className={styles.bucketBtn}
                 aria-expanded={!otherCollapsed}
-                onClick={() => setCollapsedKey(OTHER_KEY, !otherCollapsed)}
+                onClick={() =>
+                  setCollapsedKey(HERDR_OTHER_COLLAPSE_KEY, !otherCollapsed)
+                }
               >
                 {chevronIcon(!otherCollapsed)}
                 <span>Other</span>
