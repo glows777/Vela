@@ -184,7 +184,7 @@ function HerdrAttachmentImage({
       const full = await vela.herdr.readAttachmentImage(terminalAddress, path)
       if (full) return full
     }
-    return warmPreview
+    return warmPreview ?? readWarmHerdrAttachmentPreview(terminalAddress, path)
   }, [terminalAddress, path, warmPreview])
 
   return (

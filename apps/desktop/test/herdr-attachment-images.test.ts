@@ -392,9 +392,61 @@ describe('local Herdr attachment image reader security & caching', () => {
     writeFile(oversizedPng, validPng)
     truncateSync(oversizedPng, HERDR_MAX_PUT_BYTES + 1)
 
-    // Valid PNG inside files/ for unknown-terminal check.
+    // Valid file inside real tree, plus multi-hop symlink escapes & FIFO & ~// rejection.
     const okPng = path.join(tidDir, 'ok.png')
     writeFile(okPng, validPng)
+
+    // Local `<session>` symlink escaping `herdr-core/` to `outsideDir/files/t1/secret.png`.
+    const outsideWithFiles = makeTempDir('vela-herdr-outside-session-')
+    const outsideSessionImg = path.join(
+      outsideWithFiles,
+      'files',
+      't1',
+      'secret.png',
+    )
+    writeFile(outsideSessionImg, validPng)
+    const symlinkSession = path.join(
+      home,
+      '.local',
+      'state',
+      'herdr-core',
+      'evil',
+    )
+    symlinkSync(outsideWithFiles, symlinkSession)
+
+    // Local `files/` symlink escaping session dir to `outsideDir/t1/secret.png`.
+    const outsideFilesTarget = makeTempDir('vela-herdr-outside-files-')
+    writeFile(path.join(outsideFilesTarget, 't1', 'secret.png'), validPng)
+    const filesLinkSession = path.join(
+      home,
+      '.local',
+      'state',
+      'herdr-core',
+      'linkfiles',
+    )
+    mkdirSync(filesLinkSession, { recursive: true })
+    symlinkSync(outsideFilesTarget, path.join(filesLinkSession, 'files'))
+
+    // Local `herdr-core` symlink escaping `.local/state/` to `outsideDir/default/files/t1/secret.png`.
+    const symlinkCoreHome = makeTempDir('vela-herdr-core-link-home-')
+    const outsideCoreTarget = makeTempDir('vela-herdr-outside-core-')
+    writeFile(
+      path.join(outsideCoreTarget, 'default', 'files', 't1', 'secret.png'),
+      validPng,
+    )
+    mkdirSync(path.join(symlinkCoreHome, '.local', 'state'), {
+      recursive: true,
+    })
+    symlinkSync(
+      outsideCoreTarget,
+      path.join(symlinkCoreHome, '.local', 'state', 'herdr-core'),
+    )
+
+    // Local FIFO inside `files/t1/` must fail immediately without blocking.
+    const fifoPath = path.join(tidDir, 'pipe.png')
+    expect(
+      spawnSync('/bin/sh', ['-c', 'mkfifo -- "$1"', '_', fifoPath]).status,
+    ).toBe(0)
 
     // Fake herdr-core path outside the real home/socket roots.
     const decoyPng = path.join(
@@ -449,6 +501,53 @@ describe('local Herdr attachment image reader security & caching', () => {
     expect(
       await reader.read('t1', path.join(symlinkTidDir, 'secret.png')),
     ).toBeUndefined()
+    // Symlink `<session>` directory escape
+    expect(
+      await reader.read(
+        't1',
+        path.join(symlinkSession, 'files', 't1', 'secret.png'),
+      ),
+    ).toBeUndefined()
+    // Symlink `files/` directory escape
+    expect(
+      await reader.read(
+        't1',
+        path.join(filesLinkSession, 'files', 't1', 'secret.png'),
+      ),
+    ).toBeUndefined()
+    // Symlink `herdr-core` directory escape
+    const symlinkCoreReader = createHerdrAttachmentImageReader({
+      client: {
+        getSnapshot: () => ({
+          socketPath: null,
+          terminals: [makeTerminal('t1', null)],
+        }),
+        machineExec: async () => {
+          throw new Error('unexpected remote exec')
+        },
+      },
+      home: symlinkCoreHome,
+      env: { HOME: symlinkCoreHome },
+    })
+    expect(
+      await symlinkCoreReader.read(
+        't1',
+        path.join(
+          symlinkCoreHome,
+          '.local',
+          'state',
+          'herdr-core',
+          'default',
+          'files',
+          't1',
+          'secret.png',
+        ),
+      ),
+    ).toBeUndefined()
+    // FIFO must reject immediately without hanging.
+    expect(await reader.read('t1', fifoPath)).toBeUndefined()
+    // Malformed `~//` escape must be rejected even if the absolute target exists.
+    expect(await reader.read('t1', `~/${okPng}`)).toBeUndefined()
     // Spoofed SVG with .png extension
     expect(await reader.read('t1', spoofedSvg)).toBeUndefined()
     // > 8 MiB file
@@ -555,7 +654,8 @@ describe('remote Herdr attachment image reader & POSIX sh script', () => {
     writeFile(decoyOutside, validPng)
     expect(await reader.read('buildbox/t10', decoyOutside)).toBeUndefined()
 
-    // Direct /bin/sh script defense-in-depth check on nested subdir & raw /etc/passwd.
+    // Direct /bin/sh script defense-in-depth check on nested subdir, raw /etc/passwd,
+    // remote `herdr-core`/`<session>`/`files/` symlinks, FIFO, and `~//`.
     expect(
       execPosixScript(['sh', '-c', REMOTE_READ_IMAGE_SCRIPT, '_', nestedPng], {
         HOME: remoteHome,
@@ -567,6 +667,94 @@ describe('remote Herdr attachment image reader & POSIX sh script', () => {
         { HOME: remoteHome },
       ).code,
     ).not.toBe(0)
+    expect(
+      execPosixScript(
+        ['sh', '-c', REMOTE_READ_IMAGE_SCRIPT, '_', `~/${validPath}`],
+        { HOME: remoteHome },
+      ).code,
+    ).not.toBe(0)
+
+    const remoteOutsideCore = makeTempDir('vela-herdr-remote-core-outside-')
+    writeFile(
+      path.join(remoteOutsideCore, 'default', 'files', 't10', 'secret.png'),
+      validPng,
+    )
+    const remoteCoreSymHome = makeTempDir('vela-herdr-remote-core-sym-')
+    mkdirSync(path.join(remoteCoreSymHome, '.local', 'state'), {
+      recursive: true,
+    })
+    symlinkSync(
+      remoteOutsideCore,
+      path.join(remoteCoreSymHome, '.local', 'state', 'herdr-core'),
+    )
+    expect(
+      execPosixScript(
+        [
+          'sh',
+          '-c',
+          REMOTE_READ_IMAGE_SCRIPT,
+          '_',
+          path.join(
+            remoteCoreSymHome,
+            '.local',
+            'state',
+            'herdr-core',
+            'default',
+            'files',
+            't10',
+            'secret.png',
+          ),
+        ],
+        { HOME: remoteCoreSymHome },
+      ).code,
+    ).not.toBe(0)
+
+    // Remote `<session>` symlink and `files/` symlink both rejected by /bin/sh.
+    const remoteOutsideSess = makeTempDir('vela-herdr-remote-sess-outside-')
+    writeFile(
+      path.join(remoteOutsideSess, 'files', 't10', 'secret.png'),
+      validPng,
+    )
+    const remoteSessSym = path.join(
+      remoteHome,
+      '.local',
+      'state',
+      'herdr-core',
+      'evil-sess',
+    )
+    symlinkSync(remoteOutsideSess, remoteSessSym)
+    expect(
+      await reader.read(
+        'buildbox/t10',
+        path.join(remoteSessSym, 'files', 't10', 'secret.png'),
+      ),
+    ).toBeUndefined()
+
+    const remoteFilesSymSess = path.join(
+      remoteHome,
+      '.local',
+      'state',
+      'herdr-core',
+      'evil-files',
+    )
+    mkdirSync(remoteFilesSymSess, { recursive: true })
+    symlinkSync(
+      path.join(remoteOutsideSess, 'files'),
+      path.join(remoteFilesSymSess, 'files'),
+    )
+    expect(
+      await reader.read(
+        'buildbox/t10',
+        path.join(remoteFilesSymSess, 'files', 't10', 'secret.png'),
+      ),
+    ).toBeUndefined()
+
+    // Remote FIFO rejected cleanly without hanging.
+    const remoteFifo = path.join(tidDir, 'remote-pipe.png')
+    expect(
+      spawnSync('/bin/sh', ['-c', 'mkfifo -- "$1"', '_', remoteFifo]).status,
+    ).toBe(0)
+    expect(await reader.read('buildbox/t10', remoteFifo)).toBeUndefined()
   })
 })
 

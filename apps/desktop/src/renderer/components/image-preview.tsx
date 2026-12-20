@@ -215,7 +215,7 @@ export function ImagePreview({
   const host = useRef<HTMLSpanElement>(null)
   const [preview, setPreview] = useState<string | null | undefined>(initialSrc)
   useEffect(() => {
-    if (!previewLoad || preview !== undefined) return
+    if (!previewLoad || preview !== undefined || !host.current) return
     let active = true
     const observer = new IntersectionObserver((entries) => {
       if (!entries.some((entry) => entry.isIntersecting)) return

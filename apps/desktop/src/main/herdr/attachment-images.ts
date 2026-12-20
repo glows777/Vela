@@ -1,7 +1,7 @@
 /**
  * Safe main-process reader for uploaded Herdr attachment images (local + remote).
- * Enforces `herdr-core/(<session>/)?files/<tid>/<filename>` allowlists, symlink/TOCTOU/FIFO
- * rejection, 8 MiB cap, magic-byte validation, and 480px LRU thumbnail caching.
+ * Enforces multi-hop non-symlink `herdr-core/(<session>/)?files/<tid>/<filename>`
+ * containment, FIFO/TOCTOU rejection, 8 MiB cap, magic-byte validation, and 480px LRU caching.
  */
 
 import { Buffer } from 'node:buffer'
@@ -41,25 +41,29 @@ const SAFE_SESSION_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/
 export const REMOTE_READ_IMAGE_SCRIPT = `set -eu
 p="$1"; cr=$(printf '\\r'); nl='
 '
-case "$p" in ""|*"$nl"*|*"$cr"*|*"/.."|*"/../"*|"../"*|"..") exit 1 ;; esac
+case "$p" in ""|*"$nl"*|*"$cr"*|*"/.."|*"/../"*|"../"*|".."|"~//"*) exit 1 ;; esac
 case "$p" in "~/"*) [ -n "\${HOME:-}" ] || exit 1; p="$HOME/\${p#\\~/}" ;; /*) ;; *) exit 1 ;; esac
 [ -f "$p" ] && [ ! -L "$p" ] || exit 1
-parent=$(dirname -- "$p"); name=$(basename -- "$p")
-[ -n "$name" ] && [ "$name" != "." ] && [ "$name" != ".." ] && [ -d "$parent" ] && [ ! -L "$parent" ] || exit 1
+parent=$(dirname -- "$p"); name=$(basename -- "$p"); files_dir=$(dirname -- "$parent"); up_dir=$(dirname -- "$files_dir")
+[ -n "$name" ] && [ "$name" != "." ] && [ "$name" != ".." ] && [ -d "$parent" ] && [ ! -L "$parent" ] && [ -d "$files_dir" ] && [ ! -L "$files_dir" ] && [ -d "$up_dir" ] && [ ! -L "$up_dir" ] || exit 1
 real_parent=$(cd -P -- "$parent" 2>/dev/null && pwd -P) || exit 1
 real_path="$real_parent/$name"; [ -f "$real_path" ] && [ ! -L "$real_path" ] || exit 1
 uid=$(id -u 2>/dev/null || true); run_base=""
 case "$uid" in ""|*[!0-9]*) ;; *) run_base="/run/user/$uid/herdr-core" ;; esac
 allowed=0
 for base in "\${HOME:+\${HOME}/.local/state/herdr-core}" "\${XDG_STATE_HOME:+\${XDG_STATE_HOME}/herdr-core}" "\${XDG_RUNTIME_DIR:+\${XDG_RUNTIME_DIR}/herdr-core}" "$run_base"; do
-  case "$base" in /*) [ -d "$base" ] || continue ;; *) continue ;; esac
+  case "$base" in /*) [ -d "$base" ] && [ ! -L "$base" ] || continue ;; *) continue ;; esac
   real_base=$(cd -P -- "$base" 2>/dev/null && pwd -P) || continue
   case "$real_parent" in "$real_base/files/"*|"$real_base/"*"/files/"*)
     rest=\${real_parent#"$real_base/"}
     case "$rest" in
       files/*/*|*/files/*/*) ;;
-      files/*) allowed=1; break ;;
-      */files/*) sess=\${rest%%/files/*}; case "$sess" in ""|*/*) ;; *) allowed=1; break ;; esac ;;
+      files/*) [ -d "$base/files" ] && [ ! -L "$base/files" ] && [ -d "$base/$rest" ] && [ ! -L "$base/$rest" ] && allowed=1 && break ;;
+      */files/*)
+        sess=\${rest%%/files/*}
+        case "$sess" in ""|*/*) ;; *)
+          [ -d "$base/$sess" ] && [ ! -L "$base/$sess" ] && [ -d "$base/$sess/files" ] && [ ! -L "$base/$sess/files" ] && [ -d "$base/$rest" ] && [ ! -L "$base/$rest" ] && allowed=1 && break ;;
+        esac ;;
     esac ;;
   esac
 done
@@ -100,31 +104,68 @@ function realNonSymlinkDir(dir: string): string | null {
   }
 }
 
+/** Verifies every hop from `baseDir` through `segments` is a real non-symlink child directory. */
+function realNonSymlinkChain(
+  baseDir: string,
+  segments: readonly string[],
+): string | null {
+  let realCur = realNonSymlinkDir(baseDir)
+  if (!realCur) return null
+  let cur = baseDir
+  for (const seg of segments) {
+    if (!seg || seg === '.' || seg === '..') return null
+    cur = join(cur, seg)
+    const realNext = realNonSymlinkDir(cur)
+    if (
+      !realNext ||
+      dirname(realNext) !== realCur ||
+      basename(realNext) !== seg
+    ) {
+      return null
+    }
+    realCur = realNext
+  }
+  return realCur
+}
+
+function expandLocalPath(rawPath: string, home: string): string | null {
+  if (rawPath.startsWith('~/') || rawPath.startsWith('~\\')) {
+    const rest = rawPath.slice(2)
+    if (!rest || rest.startsWith('/') || rest.startsWith('\\')) return null
+    return resolve(home, rest)
+  }
+  return isAbsolute(rawPath) ? resolve(rawPath) : null
+}
+
 function resolveLocalTarget(
   socketPath: string | null,
   parsed: ParsedHerdrAttachmentPath,
   home: string,
   env: Record<string, string | undefined>,
 ): string | null {
-  const p = parsed.path
-  const expanded =
-    p.startsWith('~/') || p.startsWith('~\\')
-      ? resolve(home, p.slice(2))
-      : isAbsolute(p)
-        ? resolve(p)
-        : null
+  const expanded = expandLocalPath(parsed.path, home)
   if (!expanded) return null
-  const parentDir = dirname(expanded)
+  const tidDir = dirname(expanded)
+  const filesDir = dirname(tidDir)
   if (
     basename(expanded) !== parsed.name ||
-    basename(parentDir) !== parsed.terminalId
+    basename(tidDir) !== parsed.terminalId ||
+    basename(filesDir) !== 'files'
   ) {
     return null
   }
-  const realParent = realNonSymlinkDir(parentDir)
+  const candHops = parsed.session
+    ? [parsed.session, 'files', parsed.terminalId]
+    : ['files', parsed.terminalId]
+  const candBase = parsed.session
+    ? dirname(dirname(filesDir))
+    : dirname(filesDir)
+  if (basename(candBase) !== 'herdr-core') return null
+  const realParent = realNonSymlinkChain(candBase, candHops)
   if (!realParent) return null
 
-  const roots = new Set<string>()
+  const rootChains: Array<[string, readonly string[]]> = []
+  const fileHops = parsed.session ? [parsed.session, 'files'] : ['files']
   if (socketPath && isAbsolute(socketPath) && socketPath.endsWith('.sock')) {
     const dir = dirname(socketPath)
     const sockSession = basename(socketPath, '.sock')
@@ -134,23 +175,25 @@ function resolveLocalTarget(
       basename(dirname(dir)) === 'herdr-core' &&
       basename(dir) === sockSession
     ) {
-      roots.add(resolve(dir, 'files'))
-    }
-    if (basename(dir) === 'herdr-core') {
-      roots.add(resolve(dir, 'files'))
-      if (ok) roots.add(resolve(dir, sockSession, 'files'))
+      rootChains.push([dirname(dir), [sockSession, 'files']])
+    } else if (basename(dir) === 'herdr-core') {
+      rootChains.push([dir, ['files']])
+      if (ok) rootChains.push([dir, [sockSession, 'files']])
+    } else if (ok) {
+      rootChains.push([dir, ['files']])
     }
   }
-  const suffix = parsed.session
-    ? join('herdr-core', parsed.session, 'files')
-    : join('herdr-core', 'files')
   const state = env.XDG_STATE_HOME?.trim() || join(home, '.local', 'state')
-  roots.add(resolve(state, suffix))
+  rootChains.push([join(state, 'herdr-core'), fileHops])
   const rt = env.XDG_RUNTIME_DIR?.trim()
-  if (rt && isAbsolute(rt)) roots.add(resolve(rt, suffix))
+  if (rt && isAbsolute(rt)) rootChains.push([join(rt, 'herdr-core'), fileHops])
+  const uid = process.getuid?.()
+  if (uid !== undefined) {
+    rootChains.push([`/run/user/${uid}/herdr-core`, fileHops])
+  }
 
-  for (const root of roots) {
-    const realRoot = realNonSymlinkDir(root)
+  for (const [base, segs] of rootChains) {
+    const realRoot = realNonSymlinkChain(base, segs)
     if (
       realRoot &&
       dirname(realParent) === realRoot &&
