@@ -315,6 +315,55 @@ final class EngineIconTests: XCTestCase {
         XCTAssertTrue(received.contains("detach"), "Expected herdr.detach over WS even when caller task is cancelled; got \(received)")
         XCTAssertTrue(received.contains("setActiveTerminal"), "Expected herdr.setActiveTerminal(nil) over WS even when caller task is cancelled; got \(received)")
     }
+
+    @MainActor
+    func testProtected80cModePreservesExactRemoteColsAndRowsAcrossKeyboardHeightChanges() {
+        let container = VelaSwiftTermContainerView(frame: CGRect(x: 0, y: 0, width: 393, height: 620))
+        container.applyAppearance(colorScheme: .dark, textSize: .default)
+        container.setWidthMode(.fixed80)
+        container.applyRemoteSize(cols: 96, rows: 32)
+        container.layoutIfNeeded()
+
+        let initialGrid = container.currentGridSize
+        XCTAssertEqual(initialGrid.cols, 96, "Protected mode must match remote cols exactly")
+        XCTAssertEqual(initialGrid.rows, 32, "Protected mode must match remote rows exactly")
+        XCTAssertTrue(container.viewportScrollView.isScrollEnabled)
+
+        // Simulate iOS software keyboard rising and shrinking visible viewport height.
+        container.frame = CGRect(x: 0, y: 0, width: 393, height: 260)
+        container.setNeedsLayout()
+        container.layoutIfNeeded()
+
+        let keyboardGrid = container.currentGridSize
+        XCTAssertEqual(keyboardGrid.cols, 96, "Remote cols must stay unchanged when keyboard opens")
+        XCTAssertEqual(keyboardGrid.rows, 32, "Remote rows must stay unchanged when keyboard opens")
+        XCTAssertTrue(container.viewportScrollView.isScrollEnabled)
+        XCTAssertGreaterThan(container.viewportScrollView.contentSize.height, 260)
+
+        // Verify narrower remote dimensions (< 80 cols) are preserved verbatim without forcing >= 80.
+        container.applyRemoteSize(cols: 70, rows: 20)
+        container.layoutIfNeeded()
+        let narrowGrid = container.currentGridSize
+        XCTAssertEqual(narrowGrid.cols, 70)
+        XCTAssertEqual(narrowGrid.rows, 20)
+    }
+
+    @MainActor
+    func testSendPTYInputFailsLoudlyWhenBridgeDisconnected() async {
+        let session = BridgeSessionModel(
+            credentialStore: InMemoryCredentialStore(),
+            defaults: UserDefaults(suiteName: "VelaTest.ptyWriteFail.\(UUID().uuidString)")!
+        )
+
+        do {
+            try await session.sendPTYInput(streamId: "stream-offline", data: Data("ls\r".utf8))
+            XCTFail("Expected sendPTYInput to fail loudly when disconnected")
+        } catch let error as BridgeClientError {
+            XCTAssertEqual(error, .notConnected)
+        } catch {
+            XCTFail("Unexpected error type: \(error)")
+        }
+    }
 }
 
 /// Minimal hermetic loopback RFC 6455 WS server for deterministic cancellation regression tests.

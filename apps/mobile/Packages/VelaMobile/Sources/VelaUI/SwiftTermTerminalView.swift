@@ -278,40 +278,47 @@ final class VelaSwiftTermView: TerminalView {
     }
 }
 
-/// Hosts `VelaSwiftTermView` inside a horizontal `UIScrollView` so `80c` mode preserves an 80+ column
-/// desktop-safe viewport with smooth horizontal panning while `Fit` mode tracks viewport width.
+/// Hosts `VelaSwiftTermView` inside a 2D `UIScrollView` so protected `80c` mode preserves the exact
+/// remote `(cols, rows)` grid independently of phone viewport / keyboard height changes (panning
+/// smoothly without corrupting cursor-addressed TUIs), while `Fit` mode tracks the visible viewport.
 public final class VelaSwiftTermContainerView: UIView {
-    let horizontalScrollView = UIScrollView()
+    let viewportScrollView = UIScrollView()
     let terminalView = VelaSwiftTermView(frame: .zero)
 
     var onFocusChanged: ((Bool) -> Void)? {
         didSet { terminalView.onFocusChange = onFocusChanged }
     }
 
+    var currentGridSize: (cols: Int, rows: Int) {
+        let terminal = terminalView.getTerminal()
+        return (max(1, terminal.cols), max(1, terminal.rows))
+    }
+
     private var widthMode: TerminalWidthMode = .fixed80
     private var currentFontSize: CGFloat = 12.5
     private var lastColorScheme: ColorScheme?
     private var remoteCols: Int = 80
+    private var remoteRows: Int = 24
     private var lastAppliedTerminalSize: CGSize = .zero
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = UIColor(red: 0.055, green: 0.055, blue: 0.063, alpha: 1)
 
-        horizontalScrollView.showsVerticalScrollIndicator = false
-        horizontalScrollView.showsHorizontalScrollIndicator = true
-        horizontalScrollView.alwaysBounceVertical = false
-        horizontalScrollView.alwaysBounceHorizontal = false
-        horizontalScrollView.bounces = true
-        horizontalScrollView.contentInsetAdjustmentBehavior = .never
-        addSubview(horizontalScrollView)
+        viewportScrollView.showsVerticalScrollIndicator = true
+        viewportScrollView.showsHorizontalScrollIndicator = true
+        viewportScrollView.alwaysBounceVertical = false
+        viewportScrollView.alwaysBounceHorizontal = false
+        viewportScrollView.bounces = true
+        viewportScrollView.contentInsetAdjustmentBehavior = .never
+        addSubview(viewportScrollView)
 
         terminalView.inputAccessoryView = nil
         terminalView.optionAsMetaKey = true
         terminalView.allowMouseReporting = true
         terminalView.keyboardAppearance = .dark
         terminalView.getTerminal().setCursorStyle(.steadyBlock)
-        horizontalScrollView.addSubview(terminalView)
+        viewportScrollView.addSubview(terminalView)
     }
 
     @available(*, unavailable)
@@ -331,7 +338,7 @@ public final class VelaSwiftTermContainerView: UIView {
                 : UIColor(red: 0.263, green: 0.788, blue: 0.569, alpha: 1)
 
             backgroundColor = bg
-            horizontalScrollView.backgroundColor = bg
+            viewportScrollView.backgroundColor = bg
             terminalView.layer.backgroundColor = bg.cgColor
             terminalView.nativeBackgroundColor = bg
             terminalView.backgroundColor = bg
@@ -356,7 +363,7 @@ public final class VelaSwiftTermContainerView: UIView {
         guard widthMode != mode else { return }
         widthMode = mode
         if mode == .fit {
-            horizontalScrollView.setContentOffset(.zero, animated: false)
+            viewportScrollView.setContentOffset(.zero, animated: false)
         }
         lastAppliedTerminalSize = .zero
         setNeedsLayout()
@@ -364,7 +371,8 @@ public final class VelaSwiftTermContainerView: UIView {
 
     func applyRemoteSize(cols: Int, rows: Int) {
         guard cols > 0, rows > 0 else { return }
-        remoteCols = max(80, cols)
+        remoteCols = cols
+        remoteRows = rows
         if widthMode == .fixed80 {
             lastAppliedTerminalSize = .zero
             setNeedsLayout()
@@ -378,23 +386,38 @@ public final class VelaSwiftTermContainerView: UIView {
             viewport.height.isFinite, viewport.height > 16
         else { return }
 
-        horizontalScrollView.frame = bounds
+        viewportScrollView.frame = bounds
 
-        let targetWidth: CGFloat
+        let targetSize: CGSize
         switch widthMode {
         case .fit:
-            targetWidth = viewport.width
-            horizontalScrollView.isScrollEnabled = false
+            targetSize = viewport
+            viewportScrollView.isScrollEnabled = false
+            viewportScrollView.showsHorizontalScrollIndicator = false
+            viewportScrollView.showsVerticalScrollIndicator = false
         case .fixed80:
-            let sampleWidth = ("M" as NSString).size(withAttributes: [.font: terminalView.font]).width
-            let targetCols = CGFloat(max(80, remoteCols))
-            targetWidth = max(viewport.width, ceil(sampleWidth * targetCols) + 14)
-            horizontalScrollView.isScrollEnabled = targetWidth > viewport.width + 2
+            // Derive SwiftTerm's exact cell metrics so `Int(size / cell)` hits `(remoteCols, remoteRows)`
+            // cleanly across every viewport/keyboard height change without resizing the remote PTY.
+            let terminal = terminalView.getTerminal()
+            let optimal = terminalView.getOptimalFrameSize()
+            let fallbackWidth = ("M" as NSString).size(withAttributes: [.font: terminalView.font]).width
+            let fallbackHeight = ceil(terminalView.font.lineHeight)
+            let cellWidth = optimal.width > 0 ? optimal.width / CGFloat(max(1, terminal.cols)) : max(4, fallbackWidth)
+            let cellHeight = optimal.height > 0 ? optimal.height / CGFloat(max(1, terminal.rows)) : max(8, fallbackHeight)
+
+            let exactWidth = cellWidth * CGFloat(max(1, remoteCols)) + 0.5
+            let exactHeight = cellHeight * CGFloat(max(1, remoteRows)) + 0.5
+            targetSize = CGSize(width: exactWidth, height: exactHeight)
+
+            let overflowsX = exactWidth > viewport.width + 2
+            let overflowsY = exactHeight > viewport.height + 2
+            viewportScrollView.isScrollEnabled = overflowsX || overflowsY
+            viewportScrollView.showsHorizontalScrollIndicator = overflowsX
+            viewportScrollView.showsVerticalScrollIndicator = overflowsY
         }
 
-        let targetSize = CGSize(width: targetWidth, height: viewport.height)
         terminalView.frame = CGRect(origin: .zero, size: targetSize)
-        horizontalScrollView.contentSize = targetSize
+        viewportScrollView.contentSize = targetSize
 
         if abs(targetSize.width - lastAppliedTerminalSize.width) > 0.5
             || abs(targetSize.height - lastAppliedTerminalSize.height) > 0.5

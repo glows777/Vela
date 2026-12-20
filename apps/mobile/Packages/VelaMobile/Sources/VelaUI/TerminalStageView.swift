@@ -407,6 +407,7 @@ public struct TerminalStageView: View {
                 Button("Retry") { attachGeneration += 1 }
                     .font(.caption.weight(.bold))
                     .foregroundStyle(.white)
+                    .accessibilityIdentifier("terminalRetryButton")
             case .attached:
                 EmptyView()
             }
@@ -415,6 +416,7 @@ public struct TerminalStageView: View {
         .padding(.vertical, 8)
         .background(Color.black.opacity(0.78), in: Capsule())
         .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 0.75))
+        .accessibilityIdentifier("terminalAttachBanner")
     }
 
     // MARK: - Framed `herdr.attach` + Binary PTY + CREDIT `ack`
@@ -541,26 +543,51 @@ public struct TerminalStageView: View {
     }
 
     private func handleTerminalInput(_ data: Data) {
-        guard let streamId = activeStreamId else { return }
+        guard let streamId = activeStreamId else {
+            attachState = .error("Terminal is not attached. Tap Retry to reconnect.")
+            return
+        }
         if !isFocused {
             isFocused = true
-            Task { try? await session.sendAttachControl(.focus(streamId: streamId, focused: true)) }
+            Task { @MainActor in
+                do {
+                    try await session.sendAttachControl(.focus(streamId: streamId, focused: true))
+                } catch {
+                    handleStreamWriteFailure(error, streamId: streamId)
+                }
+            }
         }
         if controlLatched {
             controlLatched = false
             controller.setControlModifier(false)
         }
-        Task {
-            try? await session.sendPTYInput(streamId: streamId, data: data)
-        }
+        transmitPTYInput(data, on: streamId)
     }
 
     private func sendRawBytes(_ bytes: [UInt8]) {
-        guard let streamId = activeStreamId else { return }
-        let payload = Data(bytes)
-        Task {
-            try? await session.sendPTYInput(streamId: streamId, data: payload)
+        guard let streamId = activeStreamId else {
+            attachState = .error("Terminal is not attached. Tap Retry to reconnect.")
+            return
         }
+        transmitPTYInput(Data(bytes), on: streamId)
+    }
+
+    private func transmitPTYInput(_ data: Data, on streamId: String) {
+        Task { @MainActor in
+            do {
+                try await session.sendPTYInput(streamId: streamId, data: data)
+            } catch {
+                handleStreamWriteFailure(error, streamId: streamId)
+            }
+        }
+    }
+
+    private func handleStreamWriteFailure(_ error: Error, streamId: String) {
+        guard activeStreamId == streamId else { return }
+        activeStreamId = nil
+        attachState = .error("Input failed: \(error.localizedDescription)")
+        UINotificationFeedbackGenerator().notificationOccurred(.error)
+        Task { await session.detachTerminal(streamId: streamId) }
     }
 
     private func handleFocusChanged(_ focused: Bool) {
