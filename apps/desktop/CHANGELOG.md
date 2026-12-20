@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Polished the Desktop left sidebar hierarchy, alignment, icon calmness, and sorting: added tracked uppercase L1 dividers for **Projects** and **Agents**, unified collapsible tree groups across **By recent** (**Pinned**, **Today**, **Yesterday**, **Earlier** with compact relative timestamps and mode-isolated **Terminals**) and **By status**, replaced the floating sort text select with a flush-right icon popover trigger (`ArrowUpDown`) with short-label typeahead, muted unselected sidebar agent icons to crisp monochrome until selected across all five engines, and aligned Space `>_ N` terminal chips flush to the right rail with zero hover shift. [#1039](https://github.com/glows777/Vela/issues/1039)
+
 ### Fixed
 
 - Rendered uploaded Herdr image attachments as inline thumbnails with click-to-lightbox preview across local and remote hosts (with allowlisted `herdr-core/.../files/` path checks, magic-byte raster validation, 480px LRU thumbnail caching, Frame-0 optimistic-to-committed warm handoff, and automatic copy-path pill fallback when files expire or are unavailable), and stripped raw `herdr-core/.../files/<tid>/<name>` attachment paths from extracted Herdr session titles across all five engines.
