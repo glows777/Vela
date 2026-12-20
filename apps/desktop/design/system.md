@@ -30,6 +30,7 @@ Three themes share one set of names, so components never branch on theme.
 - **Dark is the Light page at night**: paper and ink swap (the page becomes evergreen `#0f2c2a`, words a warm cream `#f2eedf`), the primary pill becomes warm paper with evergreen text, `mint` keeps its strength with evergreen text on it, and `accent` keeps its one job.
 - **High contrast** is an added theme: every text pair at least 7:1, borders at least 3:1, `accent` darkened to text strength.
 - **Choosing a theme.** With no stored choice the page follows the system (more contrast selects High contrast, even over a dark scheme). The **Theme switch** stores a choice under `vela:theme`, applied before first paint as `data-theme` on `<html>`. The browser `theme-color` follows the theme's `white`.
+- **Desktop extension.** Inside Vela Desktop, `Vela` (Paper & Ink) remains the default theme and `High contrast` remains locked at 7:1; users can additionally choose among four curated Light/Dark palettes (`Mono`, `Linen`, `Pacific`, `Dusk`) or derive a WCAG AA custom theme color in OKLCH while semantic signal colours stay invariant (see [`app.md`](app.md) §5).
 
 ## Type
 
