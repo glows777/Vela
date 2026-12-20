@@ -157,9 +157,7 @@ public struct VelaRootView: View {
             }
         }
         .onChange(of: session.pendingTerminalAddress, initial: true) { _, address in
-            guard let address, !address.isEmpty, session.rootStage == .main else { return }
-            session.pendingTerminalAddress = nil
-            openTerminal(address)
+            handlePendingTerminal(address)
         }
         .onChange(of: session.rootStage, initial: true) { _, stage in
             switch stage {
@@ -168,18 +166,41 @@ public struct VelaRootView: View {
             case .portalReveal, .main, .replayingIntro, .welcome:
                 inboxRevealed = true
             }
-            if stage == .main, let address = session.pendingTerminalAddress, !address.isEmpty {
-                session.pendingTerminalAddress = nil
-                openTerminal(address)
+            if stage == .main {
+                handlePendingTerminal(session.pendingTerminalAddress)
             }
         }
+    }
+
+    private func handlePendingTerminal(_ address: String?) {
+        guard let address, !address.isEmpty else { return }
+        if session.rootStage == .replayingIntro {
+            session.finishIntroReplay()
+        }
+        guard session.rootStage == .main else { return }
+        showingPairingSheet = false
+        newAgentPrefill = nil
+        session.pendingTerminalAddress = nil
+        openTerminal(address, replacingStack: true)
     }
 
     private func presentNewAgent(prefill: NewAgentSpacePrefill?) {
         newAgentPrefill = NewAgentSheetRequest(prefill: prefill)
     }
 
-    private func openTerminal(_ address: String) {
+    private func openTerminal(_ address: String, replacingStack: Bool = false) {
+        if replacingStack {
+            switch selectedTab {
+            case .inbox:
+                inboxPath = NavigationPath([address])
+            case .agents:
+                agentsPath = NavigationPath([address])
+            case .search, .settings:
+                selectedTab = .inbox
+                inboxPath = NavigationPath([address])
+            }
+            return
+        }
         switch selectedTab {
         case .inbox:
             inboxPath.append(address)

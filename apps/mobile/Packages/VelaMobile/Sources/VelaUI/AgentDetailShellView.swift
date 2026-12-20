@@ -26,6 +26,9 @@ public struct AgentDetailShellView: View {
     @State private var hasInitializedMode: Bool = false
     @State private var showFindBar: Bool = false
     @State private var showBindSheet: Bool = false
+    @State private var showWorkspaceInspector: Bool = false
+    @State private var workspaceDirtyCount: Int = 0
+    @State private var pendingDraftInsertion: String? = nil
     @State private var actions = TerminalActionState()
 
     public init(
@@ -86,6 +89,7 @@ public struct AgentDetailShellView: View {
                             terminal: terminal,
                             showFindBar: $showFindBar,
                             showBindSheet: $showBindSheet,
+                            pendingDraftInsertion: $pendingDraftInsertion,
                             onSwitchToTerminal: {
                                 stageMode = .terminal
                             },
@@ -99,6 +103,14 @@ public struct AgentDetailShellView: View {
                         )
                     }
                 }
+            } else if session.snapshot == nil && (session.connectionStatus == .connecting || session.connectionStatus.isConnected) {
+                VStack(spacing: 12) {
+                    ProgressView()
+                    Text("Connecting to Host Bridge…")
+                        .font(.subheadline)
+                        .foregroundStyle(colors.inkSecondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ContentUnavailableView(
                     "Session Unavailable",
@@ -115,11 +127,41 @@ public struct AgentDetailShellView: View {
                 headerTitle(colors: colors)
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
+                if let terminal {
+                    Button {
+                        showWorkspaceInspector = true
+                    } label: {
+                        HStack(spacing: 3) {
+                            if workspaceDirtyCount > 0 {
+                                Text("±\(workspaceDirtyCount)")
+                                    .font(.caption.monospaced().weight(.bold))
+                                    .foregroundStyle(colors.ink)
+                            } else {
+                                Image(systemName: "folder")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(colors.inkSecondary)
+                            }
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                    }
+                    .accessibilityLabel(
+                        workspaceDirtyCount > 0
+                            ? "Workspace Inspector, \(workspaceDirtyCount) changed files"
+                            : "Workspace Inspector"
+                    )
+                    .accessibilityIdentifier("workspaceInspectorButton")
+                }
                 if let terminal, terminal.isLive, !isTerminalOnly {
                     modeToggle(colors: colors)
                 }
                 if let terminal {
                     Menu {
+                        Button {
+                            showWorkspaceInspector = true
+                        } label: {
+                            Label("Workspace Inspector…", systemImage: "folder.badge.gearshape")
+                        }
                         if effectiveMode == .chat {
                             Button {
                                 showFindBar.toggle()
@@ -133,8 +175,8 @@ public struct AgentDetailShellView: View {
                                     Label("Bind Transcript…", systemImage: "link")
                                 }
                             }
-                            Divider()
                         }
+                        Divider()
                         TerminalContextMenuItems(
                             terminal: terminal,
                             session: session,
@@ -170,8 +212,34 @@ public struct AgentDetailShellView: View {
                 try? await session.markSeen(activeAddress)
             }
         }
+        .task(id: "\(activeAddress)::\(terminal?.turn ?? 0)::\(terminal?.status?.state ?? "")::\(session.connectionStatus.isConnected ? 1 : 0)") {
+            guard session.connectionStatus.isConnected, terminal != nil else { return }
+            let address = activeAddress
+            if let status = try? await session.workspaceGitStatus(target: .herdr(address: address)) {
+                guard activeAddress == address else { return }
+                workspaceDirtyCount = WorkspaceInspectorHelpers.dirtyFileCount(in: status)
+            }
+        }
+        .onChange(of: activeAddress) { _, _ in
+            workspaceDirtyCount = 0
+        }
         .onDisappear {
             Task { await session.setActiveTerminal(nil) }
+        }
+        .sheet(isPresented: $showWorkspaceInspector) {
+            if let terminal {
+                WorkspaceInspectorSheetView(
+                    session: session,
+                    terminal: terminal,
+                    onDirtyCountChanged: { count in
+                        workspaceDirtyCount = count
+                    },
+                    onMentionFile: { relPath in
+                        stageMode = .chat
+                        pendingDraftInsertion = WorkspaceInspectorHelpers.formatFileMention(relPath)
+                    }
+                )
+            }
         }
         .terminalActionDialogs(
             state: actions,
@@ -213,7 +281,7 @@ public struct AgentDetailShellView: View {
             } label: {
                 Text("Chat")
                     .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 9)
+                    .padding(.horizontal, 7)
                     .padding(.vertical, 5)
                     .foregroundStyle(effectiveMode == .chat ? colors.onProminent : colors.inkSecondary)
                     .background(
@@ -229,7 +297,7 @@ public struct AgentDetailShellView: View {
             } label: {
                 Image(systemName: "terminal")
                     .font(.caption.weight(.bold))
-                    .padding(.horizontal, 9)
+                    .padding(.horizontal, 7)
                     .padding(.vertical, 5)
                     .foregroundStyle(effectiveMode == .terminal ? colors.onProminent : colors.inkSecondary)
                     .background(

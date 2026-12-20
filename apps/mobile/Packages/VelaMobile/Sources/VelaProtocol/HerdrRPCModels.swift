@@ -561,11 +561,19 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
     case askSideChat(input: HerdrSideChatAskInput)
     case cancelSideChat(input: HerdrSideChatCancelInput)
     case closeSideChat(input: HerdrSideChatCloseInput)
+    case machineConnect(machine: String)
+    case machineAdd(input: HerdrMachineAddInput)
+    case machineRename(input: HerdrMachineRenameInput)
+    case machineRm(machine: String)
+    case getSettings
+    case saveSettings(patch: HerdrSettingsPatch)
 
     enum CodingKeys: String, CodingKey {
         case method
         case input
         case terminal
+        case machine
+        case patch
         case title
         case again
         case pinned
@@ -685,6 +693,23 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
         case .closeSideChat(let input):
             try container.encode("closeSideChat", forKey: .method)
             try container.encode(input, forKey: .input)
+        case .machineConnect(let machine):
+            try container.encode("machineConnect", forKey: .method)
+            try container.encode(machine, forKey: .machine)
+        case .machineAdd(let input):
+            try container.encode("machineAdd", forKey: .method)
+            try container.encode(input, forKey: .input)
+        case .machineRename(let input):
+            try container.encode("machineRename", forKey: .method)
+            try container.encode(input, forKey: .input)
+        case .machineRm(let machine):
+            try container.encode("machineRm", forKey: .method)
+            try container.encode(machine, forKey: .machine)
+        case .getSettings:
+            try container.encode("getSettings", forKey: .method)
+        case .saveSettings(let patch):
+            try container.encode("saveSettings", forKey: .method)
+            try container.encode(patch, forKey: .patch)
         }
     }
 }
