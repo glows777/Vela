@@ -374,10 +374,16 @@ public final class BridgeSessionModel {
 
     public func setActiveTerminal(_ address: String?) async {
         guard connectionStatus.isConnected else { return }
-        try? await client.sendVoidRequest(
-            scope: .herdr,
-            payload: HerdrScopeRequest.setActiveTerminal(terminal: address)
-        )
+        let client = self.client
+        // Run inside an unstructured Task so cancellation from `.task(id:)` teardown
+        // or backgrounding still transmits `setActiveTerminal(nil)` to unblock push alerts.
+        let rpc = Task {
+            try? await client.sendVoidRequest(
+                scope: .herdr,
+                payload: HerdrScopeRequest.setActiveTerminal(terminal: address)
+            )
+        }
+        await rpc.value
     }
 
     public func attachTerminal(streamId: String, options: HerdrAttachOptions) async throws -> HerdrAttachInfo {
@@ -389,10 +395,16 @@ public final class BridgeSessionModel {
     }
 
     public func detachTerminal(streamId: String) async {
-        try? await client.sendVoidRequest(
-            scope: .herdr,
-            payload: HerdrScopeRequest.detach(streamId: streamId)
-        )
+        let client = self.client
+        // Run inside an unstructured Task so SwiftUI `.task(id:)` cancellation does not abort
+        // `herdr.detach` via `Task.checkCancellation()` inside `BridgeClient.sendRawRequest`.
+        let rpc = Task {
+            try? await client.sendVoidRequest(
+                scope: .herdr,
+                payload: HerdrScopeRequest.detach(streamId: streamId)
+            )
+        }
+        await rpc.value
     }
 
     public func sendAttachControl(_ control: HerdrAttachControl) async throws {

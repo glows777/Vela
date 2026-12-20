@@ -423,6 +423,14 @@ public struct TerminalStageView: View {
         await detachCurrentStream()
         guard !Task.isCancelled else { return }
 
+        // Reset focus, sticky Ctrl, and prior remote geometry so switching Space Terminals
+        // always starts cleanly unfocused with a fresh 80x24 baseline.
+        isFocused = false
+        controlLatched = false
+        controller.setControlModifier(false)
+        controller.resignFocus()
+        remoteCols = 80
+        remoteRows = 24
         attachState = .connecting
         lastSentCols = nil
         lastSentRows = nil
@@ -450,6 +458,9 @@ public struct TerminalStageView: View {
                     }
                 case .attachEvent(let evStreamId, let attachEvent) where evStreamId == streamId:
                     handleAttachEvent(attachEvent)
+                    if case .closed = attachEvent {
+                        return
+                    }
                 default:
                     break
                 }
@@ -484,8 +495,17 @@ public struct TerminalStageView: View {
             }
             attachState = .attached
 
-            // Keep task alive until cancelled by address change, disappear, or background.
-            await listenerTask.value
+            // Propagate `.task(id:)` cancellation immediately to `listenerTask` so `BridgeClient.subscribers`
+            // is released without waiting for another WS frame, then transmit `herdr.detach`.
+            await withTaskCancellationHandler {
+                await listenerTask.value
+            } onCancel: {
+                listenerTask.cancel()
+            }
+
+            if Task.isCancelled {
+                await detachStreamIfActive(streamId)
+            }
         } catch is CancellationError {
             await detachStreamIfActive(streamId)
         } catch {
@@ -578,9 +598,8 @@ public struct TerminalStageView: View {
     }
 
     private func detachStreamIfActive(_ streamId: String) async {
-        if activeStreamId == streamId {
-            activeStreamId = nil
-        }
+        guard activeStreamId == streamId else { return }
+        activeStreamId = nil
         await session.detachTerminal(streamId: streamId)
     }
 

@@ -19,6 +19,7 @@ public struct AgentDetailShellView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var activeAddress: String
     @State private var stageMode: AgentStageMode = .chat
@@ -123,7 +124,12 @@ public struct AgentDetailShellView: View {
                 stageMode = isTerminalOnly ? .terminal : .chat
             }
         }
-        .task(id: activeAddress) {
+        .task(id: "\(activeAddress)::\(scenePhase == .active ? 1 : 0)::\(session.connectionStatus.isConnected ? 1 : 0)") {
+            guard scenePhase == .active else {
+                await session.setActiveTerminal(nil)
+                return
+            }
+            guard session.connectionStatus.isConnected else { return }
             await session.setActiveTerminal(activeAddress)
             if let terminal,
                 terminal.isLive,
