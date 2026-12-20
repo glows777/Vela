@@ -1,4 +1,5 @@
 import type { Message } from '../../shared/bridge.ts'
+import { reconcileMessagesById } from '../../shared/message-equal.ts'
 import { parseTranscript } from './parsers/index.ts'
 import { assertUnderAllowedRoot } from './parsers/normalize.ts'
 import type {
@@ -8,7 +9,6 @@ import type {
   TranscriptIO,
   TranscriptReadResult,
 } from './parsers/types.ts'
-import { stabilizeParsedMessages } from './transcript-stabilize.ts'
 
 export const DEFAULT_TAIL_PAGE_SIZE = 200
 const OPEN_PROBE_LIMIT = 100
@@ -336,7 +336,7 @@ export function createTranscriptTailReader(input: {
       binding.engine === 'agy' &&
       Boolean(binding.fullPath) &&
       Boolean(result.truncatedContentLines?.some((num) => !hydrated.has(num)))
-    const messages = stabilizeParsedMessages(lastMessages, result.messages)
+    const messages = reconcileMessagesById(lastMessages, result.messages)
     lastMessages = messages
     const snapshot: ParsedTranscript = {
       messages,

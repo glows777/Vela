@@ -315,7 +315,6 @@ export async function verifyHerdrLiveStream(
           how: 'screen',
           why: null,
         }),
-        diff: async () => ({ scope: 'working' as const, files: [] }),
         openInHerdr: async () => {},
         renameSpace: async () => {},
         machineConnect: async () => {
