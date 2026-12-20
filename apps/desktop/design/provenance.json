@@ -2,7 +2,7 @@
   "tokens": {
     "source": "User-supplied Vela design export, tokens.json",
     "exportVersion": 3,
-    "transformation": "Canonical Vela v0.10.0 design tokens synced from design/vela-app.html and design/app.md with vela- prefixes across light, dark, and high-contrast themes. Owns colors, shadows, fonts, radii, spacing, 28px native control sizes, and micro-motion."
+    "transformation": "Canonical Vela Desktop Refined Paper & Ink base tokens with vela- prefixes across light, dark, and high-contrast themes (compiled to src/styles/tokens.generated.css and paired with runtime palette and OKLCH custom accent overrides in src/shared/theme-engine.ts). Owns colors, shadows, Geist and brand fonts, radii, spacing, 28px native control sizes, 12-18px chat text scaling, and micro-motion."
   },
   "assets": [
     {
