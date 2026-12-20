@@ -19,7 +19,8 @@ let package = Package(
     ],
     dependencies: [
         // Pin < 1.19.0 so SwiftTerm stays plugin-free (1.19+ added SwiftTermBuildInfoPlugin which blocks headless xcodebuild).
-        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", "1.18.0"..<"1.19.0")
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", "1.18.0"..<"1.19.0"),
+        .package(url: "https://github.com/gonzalezreal/textual.git", from: "0.5.0"),
     ],
     targets: [
         .target(
@@ -33,6 +34,7 @@ let package = Package(
             dependencies: [
                 "VelaProtocol",
                 .product(name: "SwiftTerm", package: "SwiftTerm", condition: .when(platforms: [.iOS])),
+                .product(name: "Textual", package: "textual", condition: .when(platforms: [.iOS])),
             ],
             swiftSettings: [
                 .swiftLanguageMode(.v6)

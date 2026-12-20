@@ -24,6 +24,8 @@ public struct AgentDetailShellView: View {
     @State private var activeAddress: String
     @State private var stageMode: AgentStageMode = .chat
     @State private var hasInitializedMode: Bool = false
+    @State private var showFindBar: Bool = false
+    @State private var showBindSheet: Bool = false
     @State private var actions = TerminalActionState()
 
     public init(
@@ -79,7 +81,22 @@ public struct AgentDetailShellView: View {
                             showSpaceStrip: kind == .agent
                         )
                     } else {
-                        chatPlaceholderStage(terminal: terminal, colors: colors)
+                        ChatStageView(
+                            session: session,
+                            terminal: terminal,
+                            showFindBar: $showFindBar,
+                            showBindSheet: $showBindSheet,
+                            onSwitchToTerminal: {
+                                stageMode = .terminal
+                            },
+                            onJumpToTerminal: { target in
+                                activeAddress = target
+                            },
+                            onNewAgentHere: onNewAgentHere,
+                            onRemovedFinished: {
+                                dismiss()
+                            }
+                        )
                     }
                 }
             } else {
@@ -103,6 +120,21 @@ public struct AgentDetailShellView: View {
                 }
                 if let terminal {
                     Menu {
+                        if effectiveMode == .chat {
+                            Button {
+                                showFindBar.toggle()
+                            } label: {
+                                Label(showFindBar ? "Hide Find" : "Find in Chat", systemImage: "magnifyingglass")
+                            }
+                            if terminal.isLive {
+                                Button {
+                                    showBindSheet = true
+                                } label: {
+                                    Label("Bind Transcript…", systemImage: "link")
+                                }
+                            }
+                            Divider()
+                        }
                         TerminalContextMenuItems(
                             terminal: terminal,
                             session: session,
@@ -257,116 +289,6 @@ public struct AgentDetailShellView: View {
         .overlay(alignment: .bottom) {
             Rectangle().fill(colors.hairline).frame(height: 0.5)
         }
-    }
-
-    private func chatPlaceholderStage(terminal: HerdrTerminal, colors: VelaMonoColors) -> some View {
-        let engine = HerdrTerminalClassifier.engineTag(terminal)
-        let mark = terminal.isLive ? HerdrTerminalClassifier.sidebarStatusMark(terminal) : nil
-        let ctx = HerdrSidebarBuilder.resolveSpaceContext(for: terminal, in: session.snapshot)
-
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                if !terminal.isLive {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "clock.arrow.circlepath")
-                                .foregroundStyle(colors.inkSecondary)
-                            Text("Finished Session (Read-Only)")
-                                .font(.subheadline.weight(.semibold))
-                        }
-                        Text("Structured transcript replay arrives in Slice 5. You can launch a new agent in this workspace or remove this finished entry.")
-                            .font(.footnote)
-                            .foregroundStyle(colors.inkSecondary)
-                        HStack(spacing: 10) {
-                            Button {
-                                onNewAgentHere(
-                                    NewAgentSpacePrefill(machine: ctx.machine, cwd: ctx.cwd, spaceId: ctx.realSpaceId)
-                                )
-                            } label: {
-                                Label("New Agent Here", systemImage: "plus")
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(colors.onProminent)
-                            }
-                            .buttonStyle(.glassProminent)
-                            .tint(colors.prominentFill)
-
-                            Button(role: .destructive) {
-                                Task {
-                                    do {
-                                        try await session.removeTerminal(terminal.address)
-                                        dismiss()
-                                    } catch {
-                                        actions.actionError = error.localizedDescription
-                                    }
-                                }
-                            } label: {
-                                Label("Remove", systemImage: "trash")
-                                    .font(.footnote.weight(.semibold))
-                            }
-                            .buttonStyle(.glass)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(16)
-                    .background(colors.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .stroke(colors.hairline, lineWidth: 0.75)
-                    )
-                }
-
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 10) {
-                        EngineIcon(engine: engine, size: 22)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(EngineIconKind.resolve(engine).displayName)
-                                .font(.headline)
-                            Text("\(terminal.machine ?? "This computer") · \(ctx.spaceName)")
-                                .font(.caption)
-                                .foregroundStyle(colors.inkSecondary)
-                        }
-                        Spacer()
-                        if let mark {
-                            VelaStatusMark(state: mark, size: 16)
-                        }
-                    }
-
-                    if let msg = terminal.status?.msg, !msg.isEmpty {
-                        Text(msg)
-                            .font(.subheadline)
-                            .foregroundStyle(terminal.needsAttention ? colors.blocked : colors.ink)
-                            .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(
-                                terminal.needsAttention ? colors.blockedSoft : colors.surfaceSubtle,
-                                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            )
-                    }
-
-                    if terminal.isLive {
-                        Button {
-                            stageMode = .terminal
-                        } label: {
-                            Label("Open Live Terminal (>_)", systemImage: "terminal")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(colors.onProminent)
-                                .frame(maxWidth: .infinity, minHeight: 42)
-                        }
-                        .buttonStyle(.glassProminent)
-                        .tint(colors.prominentFill)
-                        .accessibilityIdentifier("openLiveTerminalCTA")
-                    }
-                }
-                .padding(16)
-                .background(colors.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .stroke(colors.hairline, lineWidth: 0.75)
-                )
-            }
-            .padding(16)
-        }
-        .scrollEdgeEffectStyle(.soft, for: .all)
     }
 }
 #endif

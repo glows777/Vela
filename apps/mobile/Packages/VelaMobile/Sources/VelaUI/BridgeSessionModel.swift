@@ -416,6 +416,165 @@ public final class BridgeSessionModel {
         try await client.sendPTYFrame(frame)
     }
 
+    // MARK: - Structured Chat, Approvals, Model Control, Slash & Side Chat RPCs (Slice 5)
+
+    public func sendMessage(
+        terminal: String,
+        text: String,
+        opts: HerdrSendOptions? = nil
+    ) async throws -> HerdrSendResult {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.send(terminal: terminal, text: text, opts: opts),
+            as: HerdrSendResult.self
+        )
+    }
+
+    public func putAttachment(
+        terminal: String,
+        name: String,
+        data: Data
+    ) async throws -> HerdrPutResult {
+        guard !data.isEmpty else {
+            throw BridgeClientError.invalidEnvelope("Attachment '\(name)' is empty.")
+        }
+        guard data.count <= HerdrLabels.maxPutBytes else {
+            let maxMB = HerdrLabels.maxPutBytes / (1024 * 1024)
+            throw BridgeClientError.invalidEnvelope("Attachment '\(name)' exceeds the \(maxMB) MiB upload limit.")
+        }
+        return try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.put(
+                terminal: terminal,
+                name: name,
+                dataBase64: data.base64EncodedString()
+            ),
+            as: HerdrPutResult.self
+        )
+    }
+
+    public func getTranscript(
+        terminal: String,
+        watch: Bool = true
+    ) async throws -> HerdrTranscriptState<ChatMessage> {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.getTranscript(terminal: terminal, watch: watch),
+            as: HerdrTranscriptState<ChatMessage>.self
+        )
+    }
+
+    /// Always runs inside an unstructured non-cancelled Task so `.task(id:)` teardown
+    /// and backgrounding cleanly unwatch the transcript on the Host Bridge.
+    public func unwatchTranscript(terminal: String) async {
+        let client = self.client
+        let rpc = Task {
+            try? await client.sendVoidRequest(
+                scope: .herdr,
+                payload: HerdrScopeRequest.unwatchTranscript(terminal: terminal)
+            )
+        }
+        await rpc.value
+    }
+
+    public func loadEarlierTranscript(terminal: String) async throws -> HerdrTranscriptState<ChatMessage> {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.loadEarlierTranscript(terminal: terminal),
+            as: HerdrTranscriptState<ChatMessage>.self
+        )
+    }
+
+    public func listTranscriptCandidates(terminal: String) async throws -> [HerdrTranscriptCandidate] {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.listTranscriptCandidates(terminal: terminal),
+            as: [HerdrTranscriptCandidate].self
+        )
+    }
+
+    public func bindTranscript(
+        terminal: String,
+        sessionId: String,
+        path: String
+    ) async throws -> HerdrTranscriptState<ChatMessage> {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.bindTranscript(terminal: terminal, sessionId: sessionId, path: path),
+            as: HerdrTranscriptState<ChatMessage>.self
+        )
+    }
+
+    public func getApproval(terminal: String) async throws -> HerdrApprovalSnapshot? {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.getApproval(terminal: terminal),
+            as: HerdrApprovalSnapshot?.self
+        )
+    }
+
+    public func resolveApproval(_ input: HerdrResolveApprovalInput) async throws -> HerdrResolveApprovalResult {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.resolveApproval(input: input),
+            as: HerdrResolveApprovalResult.self
+        )
+    }
+
+    public func getModelControl(terminal: String, refresh: Bool = false) async throws -> HerdrModelState? {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.getModelControl(terminal: terminal, refresh: refresh),
+            as: HerdrModelState?.self
+        )
+    }
+
+    public func applyModelChange(_ input: HerdrModelChangeInput) async throws -> HerdrModelChangeResult {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.applyModelChange(input: input),
+            as: HerdrModelChangeResult.self
+        )
+    }
+
+    public func listCommands(terminal: String) async throws -> [HerdrSlashCommand] {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.listCommands(terminal: terminal),
+            as: [HerdrSlashCommand].self
+        )
+    }
+
+    public func askSideChat(_ input: HerdrSideChatAskInput) async throws -> HerdrSideChatAskResult {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.askSideChat(input: input),
+            as: HerdrSideChatAskResult.self
+        )
+    }
+
+    public func cancelSideChat(requestId: String) async {
+        let client = self.client
+        let rpc = Task {
+            try? await client.sendVoidRequest(
+                scope: .herdr,
+                payload: HerdrScopeRequest.cancelSideChat(input: HerdrSideChatCancelInput(requestId: requestId))
+            )
+        }
+        await rpc.value
+    }
+
+    public func closeSideChat(thread: String) async {
+        let client = self.client
+        let rpc = Task {
+            try? await client.sendVoidRequest(
+                scope: .herdr,
+                payload: HerdrScopeRequest.closeSideChat(input: HerdrSideChatCloseInput(thread: thread))
+            )
+        }
+        await rpc.value
+    }
+
     private func beginOnboardingToMainTransition(hostName: String, reduceMotion: Bool) {
         cancelTransitionTask()
         rootStage = .pairingConfirmed(hostName: hostName)

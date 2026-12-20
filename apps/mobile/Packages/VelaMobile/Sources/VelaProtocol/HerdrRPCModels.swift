@@ -217,6 +217,320 @@ public struct HerdrInterruptResult: Codable, Sendable, Equatable {
     }
 }
 
+public struct HerdrSendOptions: Codable, Sendable, Equatable {
+    public var force: Bool?
+    public var `if`: String?
+    public var wait: Bool?
+    public var timeout: Int?
+
+    public init(force: Bool? = nil, if condition: String? = nil, wait: Bool? = nil, timeout: Int? = nil) {
+        self.force = force
+        self.`if` = condition
+        self.wait = wait
+        self.timeout = timeout
+    }
+}
+
+public struct HerdrSendResult: Codable, Sendable, Equatable {
+    public var turn: Int
+    public var started: Bool?
+    public var status: String?
+
+    public init(turn: Int, started: Bool? = nil, status: String? = nil) {
+        self.turn = turn
+        self.started = started
+        self.status = status
+    }
+}
+
+public struct HerdrPutResult: Codable, Sendable, Equatable {
+    public var path: String
+    public var bytes: Int
+
+    public init(path: String, bytes: Int) {
+        self.path = path
+        self.bytes = bytes
+    }
+}
+
+public enum HerdrApprovalAction: Codable, Sendable, Equatable {
+    case keys([String])
+    case text(String)
+
+    enum CodingKeys: String, CodingKey {
+        case kind
+        case keys
+        case text
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decode(String.self, forKey: .kind)
+        switch kind {
+        case "keys":
+            self = .keys(try container.decode([String].self, forKey: .keys))
+        case "text":
+            self = .text(try container.decode(String.self, forKey: .text))
+        default:
+            throw DecodingError.dataCorruptedError(
+                forKey: .kind,
+                in: container,
+                debugDescription: "Unknown HerdrApprovalAction kind '\(kind)'"
+            )
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .keys(let keys):
+            try container.encode("keys", forKey: .kind)
+            try container.encode(keys, forKey: .keys)
+        case .text(let text):
+            try container.encode("text", forKey: .kind)
+            try container.encode(text, forKey: .text)
+        }
+    }
+}
+
+public struct HerdrResolveApprovalInput: Codable, Sendable, Equatable {
+    public var terminal: String
+    public var expectedForegroundPid: Int?
+    public var expectedTurn: Int
+    public var action: HerdrApprovalAction
+
+    public init(
+        terminal: String,
+        expectedForegroundPid: Int?,
+        expectedTurn: Int,
+        action: HerdrApprovalAction
+    ) {
+        self.terminal = terminal
+        self.expectedForegroundPid = expectedForegroundPid
+        self.expectedTurn = expectedTurn
+        self.action = action
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case terminal
+        case expectedForegroundPid
+        case expectedTurn
+        case action
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(terminal, forKey: .terminal)
+        if let expectedForegroundPid {
+            try container.encode(expectedForegroundPid, forKey: .expectedForegroundPid)
+        } else {
+            try container.encodeNil(forKey: .expectedForegroundPid)
+        }
+        try container.encode(expectedTurn, forKey: .expectedTurn)
+        try container.encode(action, forKey: .action)
+    }
+}
+
+public enum HerdrResolveApprovalResult: Codable, Sendable, Equatable {
+    case ok(via: String)
+    case rejected(stale: Bool, reason: String)
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case via
+        case stale
+        case reason
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let ok = try container.decode(Bool.self, forKey: .ok)
+        if ok {
+            self = .ok(via: try container.decode(String.self, forKey: .via))
+        } else {
+            self = .rejected(
+                stale: try container.decode(Bool.self, forKey: .stale),
+                reason: try container.decode(String.self, forKey: .reason)
+            )
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .ok(let via):
+            try container.encode(true, forKey: .ok)
+            try container.encode(via, forKey: .via)
+        case .rejected(let stale, let reason):
+            try container.encode(false, forKey: .ok)
+            try container.encode(stale, forKey: .stale)
+            try container.encode(reason, forKey: .reason)
+        }
+    }
+}
+
+public enum HerdrModelChange: Codable, Sendable, Equatable {
+    case model(String)
+    case effort(String)
+    case mode(String)
+
+    public var kindName: String {
+        switch self {
+        case .model: "model"
+        case .effort: "effort"
+        case .mode: "mode"
+        }
+    }
+
+    public var value: String {
+        switch self {
+        case .model(let v), .effort(let v), .mode(let v): v
+        }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case kind
+        case model
+        case effort
+        case mode
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decode(String.self, forKey: .kind)
+        switch kind {
+        case "model":
+            self = .model(try container.decode(String.self, forKey: .model))
+        case "effort":
+            self = .effort(try container.decode(String.self, forKey: .effort))
+        case "mode":
+            self = .mode(try container.decode(String.self, forKey: .mode))
+        default:
+            throw DecodingError.dataCorruptedError(
+                forKey: .kind,
+                in: container,
+                debugDescription: "Unknown HerdrModelChange kind '\(kind)'"
+            )
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .model(let model):
+            try container.encode("model", forKey: .kind)
+            try container.encode(model, forKey: .model)
+        case .effort(let effort):
+            try container.encode("effort", forKey: .kind)
+            try container.encode(effort, forKey: .effort)
+        case .mode(let mode):
+            try container.encode("mode", forKey: .kind)
+            try container.encode(mode, forKey: .mode)
+        }
+    }
+}
+
+public struct HerdrModelChangeInput: Codable, Sendable, Equatable {
+    public var terminal: String
+    public var binding: String
+    public var change: HerdrModelChange
+
+    public init(terminal: String, binding: String, change: HerdrModelChange) {
+        self.terminal = terminal
+        self.binding = binding
+        self.change = change
+    }
+}
+
+public enum HerdrModelChangeErrorCode: String, Codable, Sendable, Equatable {
+    case busy
+    case blocked
+    case draftPresent = "draft_present"
+    case stale
+    case unsupported
+    case timeout
+    case failed
+
+    public var isRetryable: Bool {
+        self != .unsupported
+    }
+}
+
+public enum HerdrModelChangeResult: Codable, Sendable, Equatable {
+    case ok(applied: Bool, state: HerdrModelState)
+    case error(code: HerdrModelChangeErrorCode, message: String, state: HerdrModelState?)
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case applied
+        case state
+        case code
+        case message
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let ok = try container.decode(Bool.self, forKey: .ok)
+        if ok {
+            self = .ok(
+                applied: try container.decode(Bool.self, forKey: .applied),
+                state: try container.decode(HerdrModelState.self, forKey: .state)
+            )
+        } else {
+            self = .error(
+                code: try container.decode(HerdrModelChangeErrorCode.self, forKey: .code),
+                message: try container.decode(String.self, forKey: .message),
+                state: try container.decodeIfPresent(HerdrModelState.self, forKey: .state)
+            )
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .ok(let applied, let state):
+            try container.encode(true, forKey: .ok)
+            try container.encode(applied, forKey: .applied)
+            try container.encode(state, forKey: .state)
+        case .error(let code, let message, let state):
+            try container.encode(false, forKey: .ok)
+            try container.encode(code, forKey: .code)
+            try container.encode(message, forKey: .message)
+            try container.encodeIfPresent(state, forKey: .state)
+        }
+    }
+}
+
+public struct HerdrSideChatAskInput: Codable, Sendable, Equatable {
+    public var terminal: String
+    public var question: String
+    public var requestId: String
+    public var thread: String?
+
+    public init(terminal: String, question: String, requestId: String, thread: String? = nil) {
+        self.terminal = terminal
+        self.question = question
+        self.requestId = requestId
+        self.thread = thread
+    }
+}
+
+public struct HerdrSideChatCancelInput: Codable, Sendable, Equatable {
+    public var requestId: String
+
+    public init(requestId: String) {
+        self.requestId = requestId
+    }
+}
+
+public struct HerdrSideChatCloseInput: Codable, Sendable, Equatable {
+    public var thread: String
+
+    public init(thread: String) {
+        self.thread = thread
+    }
+}
+
 /// Locked `scope: "herdr"` RPC requests matching `apps/desktop/src/shared/herdr.ts`.
 public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
     case getSnapshot
@@ -228,10 +542,25 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
     case markSeen(terminal: String, again: Bool? = nil)
     case markUnread(terminal: String)
     case setPinned(terminal: String, pinned: Bool)
+    case send(terminal: String, text: String, opts: HerdrSendOptions? = nil)
+    case put(terminal: String, name: String, dataBase64: String)
     case interrupt(terminal: String, timeout: Int? = nil)
     case attach(streamId: String, opts: HerdrAttachOptions)
     case detach(streamId: String)
     case setActiveTerminal(terminal: String?)
+    case getTranscript(terminal: String, watch: Bool = true)
+    case unwatchTranscript(terminal: String)
+    case loadEarlierTranscript(terminal: String)
+    case listTranscriptCandidates(terminal: String)
+    case bindTranscript(terminal: String, sessionId: String, path: String)
+    case getApproval(terminal: String)
+    case resolveApproval(input: HerdrResolveApprovalInput)
+    case getModelControl(terminal: String, refresh: Bool = false)
+    case applyModelChange(input: HerdrModelChangeInput)
+    case listCommands(terminal: String)
+    case askSideChat(input: HerdrSideChatAskInput)
+    case cancelSideChat(input: HerdrSideChatCancelInput)
+    case closeSideChat(input: HerdrSideChatCloseInput)
 
     enum CodingKeys: String, CodingKey {
         case method
@@ -240,9 +569,16 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
         case title
         case again
         case pinned
+        case text
+        case name
+        case dataBase64
         case timeout
         case streamId
         case opts
+        case watch
+        case sessionId
+        case path
+        case refresh
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -276,6 +612,16 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
             try container.encode("setPinned", forKey: .method)
             try container.encode(terminal, forKey: .terminal)
             try container.encode(pinned, forKey: .pinned)
+        case .send(let terminal, let text, let opts):
+            try container.encode("send", forKey: .method)
+            try container.encode(terminal, forKey: .terminal)
+            try container.encode(text, forKey: .text)
+            try container.encodeIfPresent(opts, forKey: .opts)
+        case .put(let terminal, let name, let dataBase64):
+            try container.encode("put", forKey: .method)
+            try container.encode(terminal, forKey: .terminal)
+            try container.encode(name, forKey: .name)
+            try container.encode(dataBase64, forKey: .dataBase64)
         case .interrupt(let terminal, let timeout):
             try container.encode("interrupt", forKey: .method)
             try container.encode(terminal, forKey: .terminal)
@@ -294,6 +640,51 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
             } else {
                 try container.encodeNil(forKey: .terminal)
             }
+        case .getTranscript(let terminal, let watch):
+            try container.encode("getTranscript", forKey: .method)
+            try container.encode(terminal, forKey: .terminal)
+            try container.encode(watch, forKey: .watch)
+        case .unwatchTranscript(let terminal):
+            try container.encode("unwatchTranscript", forKey: .method)
+            try container.encode(terminal, forKey: .terminal)
+        case .loadEarlierTranscript(let terminal):
+            try container.encode("loadEarlierTranscript", forKey: .method)
+            try container.encode(terminal, forKey: .terminal)
+        case .listTranscriptCandidates(let terminal):
+            try container.encode("listTranscriptCandidates", forKey: .method)
+            try container.encode(terminal, forKey: .terminal)
+        case .bindTranscript(let terminal, let sessionId, let path):
+            try container.encode("bindTranscript", forKey: .method)
+            try container.encode(terminal, forKey: .terminal)
+            try container.encode(sessionId, forKey: .sessionId)
+            try container.encode(path, forKey: .path)
+        case .getApproval(let terminal):
+            try container.encode("getApproval", forKey: .method)
+            try container.encode(terminal, forKey: .terminal)
+        case .resolveApproval(let input):
+            try container.encode("resolveApproval", forKey: .method)
+            try container.encode(input, forKey: .input)
+        case .getModelControl(let terminal, let refresh):
+            try container.encode("getModelControl", forKey: .method)
+            try container.encode(terminal, forKey: .terminal)
+            if refresh {
+                try container.encode(true, forKey: .refresh)
+            }
+        case .applyModelChange(let input):
+            try container.encode("applyModelChange", forKey: .method)
+            try container.encode(input, forKey: .input)
+        case .listCommands(let terminal):
+            try container.encode("listCommands", forKey: .method)
+            try container.encode(terminal, forKey: .terminal)
+        case .askSideChat(let input):
+            try container.encode("askSideChat", forKey: .method)
+            try container.encode(input, forKey: .input)
+        case .cancelSideChat(let input):
+            try container.encode("cancelSideChat", forKey: .method)
+            try container.encode(input, forKey: .input)
+        case .closeSideChat(let input):
+            try container.encode("closeSideChat", forKey: .method)
+            try container.encode(input, forKey: .input)
         }
     }
 }
