@@ -255,6 +255,7 @@ beforeAll(async () => {
     entryTsx,
     `
 import { useState } from 'react'
+import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import ${JSON.stringify(join(desktopRoot, 'src/styles/base.css'))}
 import { discardComposerDraft } from ${JSON.stringify(join(rendererDir, 'components/composer-drafts.ts'))}
@@ -464,7 +465,9 @@ window.__mountSessionInspector = (config) => {
   } else {
     localStorage.setItem('vela:inspector-width', String(config.savedWidth))
   }
-  root.render(<Harness key={String(mountSeq)} config={config} />)
+  flushSync(() => {
+    root.render(<Harness key={String(mountSeq)} config={config} />)
+  })
 }
 `,
   )

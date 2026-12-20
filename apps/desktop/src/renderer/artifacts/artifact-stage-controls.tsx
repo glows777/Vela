@@ -17,7 +17,13 @@ import {
   Send,
   X,
 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { tokenizeCode } from '../components/code-highlight.ts'
+import { splitTokensIntoLines } from '../inspector/files-helpers.ts'
+import {
+  inspectorStyles as codeStyles,
+  SYNTAX_TOKEN_CLASS,
+} from '../inspector/inspector-styles.ts'
 import { cn } from '../ui/cn.ts'
 import { CopyIcon } from '../ui/copy-icon.tsx'
 import { useDialogPresence } from '../ui/dialog.tsx'
@@ -522,6 +528,57 @@ export function ArtifactErrorStrip({
           <span>Fix in chat</span>
         </button>
       </div>
+    </div>
+  )
+}
+
+/** Syntax-highlighted line-numbered source code view for `<ArtifactsPanel />`. */
+export function ArtifactCodeView({
+  title,
+  sourceText,
+  language,
+}: {
+  title: string
+  sourceText: string
+  language: string
+}) {
+  const highlightedLines = useMemo(() => {
+    if (!sourceText) return []
+    return splitTokensIntoLines(tokenizeCode(sourceText, language))
+  }, [sourceText, language])
+
+  return (
+    <div className={codeStyles.codeScroll}>
+      <table
+        className={codeStyles.codeTable}
+        aria-label={`Source code for ${title}`}
+      >
+        <tbody>
+          {highlightedLines.map((line) => (
+            <tr key={line.lineNumber}>
+              <td className={codeStyles.gutter} aria-hidden="true">
+                {line.lineNumber}
+              </td>
+              <td className={codeStyles.codeCell}>
+                {line.spans.length === 0
+                  ? ' '
+                  : line.spans.map((span) =>
+                      span.kind === 'plain' ? (
+                        <span key={span.key}>{span.text}</span>
+                      ) : (
+                        <span
+                          key={span.key}
+                          className={SYNTAX_TOKEN_CLASS[span.kind]}
+                        >
+                          {span.text}
+                        </span>
+                      ),
+                    )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   )
 }

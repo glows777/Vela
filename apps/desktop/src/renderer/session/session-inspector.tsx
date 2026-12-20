@@ -278,15 +278,19 @@ export function SessionInspector({
     [selectTab],
   )
   const sendArtifactFeedback = useCallback(
-    async (text: string, mode: 'send' | 'draft' = 'send') => {
+    async (
+      text: string,
+      mode: 'send' | 'draft' = 'send',
+    ): Promise<'sent' | 'drafted'> => {
       if (mode === 'send' && !session.archived) {
         const sent = await sendInSession(project, session, text, setError)
-        if (sent) return
+        if (sent) return 'sent'
       }
       const draft = composerDraft(`session:${session.sessionId}`)
       const existing = draft.text
       draft.write(existing ? `${existing}\n\n${text}` : text)
       requestSessionFocus(session.sessionId)
+      return 'drafted'
     },
     [project, session],
   )

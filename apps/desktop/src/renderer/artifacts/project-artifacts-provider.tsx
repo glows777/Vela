@@ -12,7 +12,10 @@ import {
 } from '../components/composer-drafts.ts'
 import { InspectorNavigation } from '../session/inspector-navigation.ts'
 import { sendInSession } from '../store.ts'
-import { SessionArtifactsContext } from './artifact-context.tsx'
+import {
+  type ArtifactFeedbackOutcome,
+  SessionArtifactsContext,
+} from './artifact-context.tsx'
 import { useSessionArtifacts } from './use-session-artifacts.ts'
 
 export function ProjectSessionArtifactsProvider({
@@ -59,7 +62,10 @@ export function ProjectSessionArtifactsProvider({
   }, [navigation])
 
   const handleSendFeedback = useCallback(
-    async (text: string, mode: 'send' | 'draft' = 'send') => {
+    async (
+      text: string,
+      mode: 'send' | 'draft' = 'send',
+    ): Promise<ArtifactFeedbackOutcome> => {
       if (mode === 'send' && !session.archived) {
         const sent = await sendInSession(
           project,
@@ -67,12 +73,13 @@ export function ProjectSessionArtifactsProvider({
           text,
           onError ?? (() => {}),
         )
-        if (sent) return
+        if (sent) return 'sent'
       }
       const draft = composerDraft(`session:${session.sessionId}`)
       const existing = draft.text
       draft.write(existing ? `${existing}\n\n${text}` : text)
       requestSessionFocus(session.sessionId)
+      return 'drafted'
     },
     [onError, project, session],
   )

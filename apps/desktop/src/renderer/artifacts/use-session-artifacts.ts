@@ -7,7 +7,10 @@ import { useCallback, useEffect, useMemo } from 'react'
 import type { Message } from '../../shared/bridge.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import { vela } from '../vela.ts'
-import type { SessionArtifactsContextValue } from './artifact-context.tsx'
+import type {
+  ArtifactFeedbackOutcome,
+  SessionArtifactsContextValue,
+} from './artifact-context.tsx'
 import {
   discoverSessionArtifacts,
   matchInlineCodeArtifact,
@@ -29,7 +32,7 @@ export type UseSessionArtifactsOptions = {
   onSendFeedback: (
     text: string,
     mode?: 'send' | 'draft',
-  ) => Promise<void> | void
+  ) => Promise<ArtifactFeedbackOutcome> | ArtifactFeedbackOutcome
   /**
    * When true (default), unmounting or switching `scope` revokes all artifact
    * tokens and pop-outs owned by this session scope. Secondary consumers such as

@@ -6,6 +6,7 @@
 import type {
   ArtifactInlineLanguage,
   ArtifactKind,
+  ArtifactRegisterInput,
 } from '../../shared/artifacts.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 
@@ -146,4 +147,38 @@ export function formatArtifactFixMessage(
     lines.push('```', snippet, '```')
   }
   return lines.join('\n')
+}
+
+/** Builds a main-process sandbox registration payload for framed artifacts, or `null` for non-framed kinds. */
+export function buildArtifactRegisterInput(
+  scope: string,
+  item: SessionArtifactItem,
+): ArtifactRegisterInput | null {
+  const src = item.source
+  if (src.kind === 'inline' && src.language !== 'markdown') {
+    return {
+      scope,
+      title: item.title,
+      source: {
+        kind: 'inline',
+        messageId: src.messageId,
+        blockIndex: src.blockIndex,
+        language: src.language,
+      },
+      content: src.content,
+    }
+  }
+  if (src.kind === 'workspace') {
+    return {
+      scope,
+      title: item.title,
+      source: {
+        kind: 'workspace',
+        target: src.target,
+        path: src.path,
+        mime: src.mime,
+      },
+    }
+  }
+  return null
 }

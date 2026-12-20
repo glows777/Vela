@@ -15,20 +15,21 @@ import {
   type ArtifactHostCommand,
   type ArtifactSessionHandle,
 } from '../../shared/artifacts.ts'
-import { tokenizeCode } from '../components/code-highlight.ts'
 import { ReplyText } from '../components/streaming-markdown.tsx'
 import { errorMessage } from '../errors.ts'
-import { splitTokensIntoLines } from '../inspector/files-helpers.ts'
 import {
   inspectorStyles as codeStyles,
   inspectorTargetKey,
-  SYNTAX_TOKEN_CLASS,
 } from '../inspector/inspector-styles.ts'
 import { cn } from '../ui/cn.ts'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { vela } from '../vela.ts'
-import { SessionArtifactsContext } from './artifact-context.tsx'
 import {
+  type ArtifactFeedbackOutcome,
+  SessionArtifactsContext,
+} from './artifact-context.tsx'
+import {
+  ArtifactCodeView,
   ArtifactCommentNote,
   ArtifactErrorStrip,
   ArtifactOverflowMenu,
@@ -38,6 +39,7 @@ import {
   type ArtifactPickedElement,
   type ArtifactRuntimeError,
   artifactHasSourceCode,
+  buildArtifactRegisterInput,
   formatArtifactCommentMessage,
   formatArtifactFixMessage,
   type SessionArtifactItem,
@@ -53,7 +55,7 @@ export type ArtifactsPanelProps = {
   onSendFeedback?: (
     text: string,
     mode?: 'send' | 'draft',
-  ) => Promise<void> | void
+  ) => Promise<ArtifactFeedbackOutcome> | ArtifactFeedbackOutcome
   /** Window-level controls provided when `<ArtifactsPanel />` owns the full right drawer header. */
   maximized?: boolean
   sidebarCollapsed?: boolean
@@ -104,7 +106,11 @@ export function ArtifactsPanel({
     active && registered?.id === active.id ? registered.handle : null
   const [loadError, setLoadError] = useState<string | null>(null)
   const [actionNotice, setActionNotice] = useState<string | null>(null)
-  const [workspaceSource, setWorkspaceSource] = useState<string | null>(null)
+  const [workspaceText, setWorkspaceText] = useState<{
+    key: string
+    reload: number
+    content: string
+  } | null>(null)
   const [copiedSource, setCopiedSource] = useState(false)
   const [canvasSize, setCanvasSize] = useState({ width: 640, height: 480 })
 
@@ -131,7 +137,7 @@ export function ArtifactsPanel({
     setPicked(null)
     setRuntimeError(null)
     setLoadError(null)
-    setWorkspaceSource(null)
+    setWorkspaceText(null)
     setReloadNonce(0)
   }
 
@@ -184,32 +190,7 @@ export function ArtifactsPanel({
       setLoadError('Preview service is unavailable')
       return
     }
-    const src = current.source
-    const registerInput =
-      src.kind === 'inline' && src.language !== 'markdown'
-        ? {
-            scope,
-            title: current.title,
-            source: {
-              kind: 'inline' as const,
-              messageId: src.messageId,
-              blockIndex: src.blockIndex,
-              language: src.language,
-            },
-            content: src.content,
-          }
-        : src.kind === 'workspace'
-          ? {
-              scope,
-              title: current.title,
-              source: {
-                kind: 'workspace' as const,
-                target: src.target,
-                path: src.path,
-                mime: src.mime,
-              },
-            }
-          : null
+    const registerInput = buildArtifactRegisterInput(scope, current)
     if (!registerInput) {
       setRegistered(null)
       return
@@ -249,8 +230,17 @@ export function ArtifactsPanel({
     active?.source.kind === 'workspace' && artifactHasSourceCode(active.kind)
       ? `${active.id}\0${inspectorTargetKey(active.source.target)}\0${active.source.path}`
       : null
+  const workspaceSource =
+    workspaceText && workspaceText.key === workspaceTextKey
+      ? workspaceText.content
+      : null
+  const workspaceTextFresh =
+    workspaceText !== null &&
+    workspaceText.key === workspaceTextKey &&
+    workspaceText.reload === reloadNonce
 
-  // Lazily load text source for workspace-backed artifacts when needed (Code view or Markdown preview).
+  // Lazily load text source for workspace-backed artifacts when needed (Code view, Markdown, or Mermaid).
+  // Keyed on `reloadNonce` so Reload invalidates cached workspace text and re-reads fresh content.
   useEffect(() => {
     const current = activeRef.current
     if (!workspaceTextKey || current?.source.kind !== 'workspace') return
@@ -258,14 +248,18 @@ export function ArtifactsPanel({
       mode === 'code' ||
       current.kind === 'markdown' ||
       current.kind === 'mermaid'
-    if (!needsText || workspaceSource !== null) return
+    if (!needsText || workspaceTextFresh) return
     let cancelled = false
     void vela.workspaceInspector
       .readFile(current.source.target, current.source.path)
       .then(
         (preview) => {
           if (!cancelled && !preview.binary) {
-            setWorkspaceSource(preview.content)
+            setWorkspaceText({
+              key: workspaceTextKey,
+              reload: reloadNonce,
+              content: preview.content,
+            })
           }
         },
         (cause) => {
@@ -275,7 +269,7 @@ export function ArtifactsPanel({
     return () => {
       cancelled = true
     }
-  }, [workspaceTextKey, mode, workspaceSource])
+  }, [workspaceTextKey, mode, reloadNonce, workspaceTextFresh])
 
   const postToIframe = useCallback((command: ArtifactHostCommand) => {
     const win = iframeRef.current?.contentWindow
@@ -384,15 +378,27 @@ export function ArtifactsPanel({
   const resolveSourceText = useCallback(async (): Promise<string> => {
     if (!active) return ''
     if (active.source.kind === 'inline') return active.source.content
-    if (workspaceSource !== null) return workspaceSource
+    if (workspaceTextFresh && workspaceSource !== null) return workspaceSource
     const preview = await vela.workspaceInspector.readFile(
       active.source.target,
       active.source.path,
     )
     if (preview.binary) return ''
-    setWorkspaceSource(preview.content)
+    if (workspaceTextKey) {
+      setWorkspaceText({
+        key: workspaceTextKey,
+        reload: reloadNonce,
+        content: preview.content,
+      })
+    }
     return preview.content
-  }, [active, workspaceSource])
+  }, [
+    active,
+    reloadNonce,
+    workspaceSource,
+    workspaceTextFresh,
+    workspaceTextKey,
+  ])
 
   const handleCopySource = useCallback(() => {
     void resolveSourceText()
@@ -445,6 +451,7 @@ export function ArtifactsPanel({
   const handleReload = useCallback(() => {
     setRuntimeError(null)
     setPicked(null)
+    setLoadError(null)
     setReloadNonce((n) => n + 1)
   }, [])
 
@@ -464,7 +471,12 @@ export function ArtifactsPanel({
       setPicked(null)
       setCommentMode(false)
       void Promise.resolve(onSendFeedback(payload, 'send')).then(
-        () => showTransientNotice('✓ Sent to agent'),
+        (outcome) =>
+          showTransientNotice(
+            outcome === 'drafted'
+              ? 'Saved to composer draft'
+              : '✓ Sent to agent',
+          ),
         (cause) => showTransientNotice(errorMessage(cause)),
       )
     },
@@ -488,21 +500,19 @@ export function ArtifactsPanel({
       stack: runtimeError.stack,
     })
     setRuntimeError(null)
-    void Promise.resolve(onSendFeedback(payload, 'send')).catch((cause) => {
-      showTransientNotice(errorMessage(cause))
-    })
+    void Promise.resolve(onSendFeedback(payload, 'send')).then(
+      (outcome) => {
+        if (outcome === 'drafted')
+          showTransientNotice('Saved to composer draft')
+      },
+      (cause) => showTransientNotice(errorMessage(cause)),
+    )
   }, [active, onSendFeedback, runtimeError, showTransientNotice])
 
   const sourceText =
     active?.source.kind === 'inline'
       ? active.source.content
       : (workspaceSource ?? '')
-
-  const highlightedLines = useMemo(() => {
-    if (!active || mode !== 'code' || !sourceText) return []
-    const tokens = tokenizeCode(sourceText, active.codeLanguage)
-    return splitTokensIntoLines(tokens)
-  }, [active, mode, sourceText])
 
   if (!active) {
     return (
@@ -689,38 +699,11 @@ export function ArtifactsPanel({
         ) : null}
 
         {mode === 'code' && hasSource ? (
-          <div className={codeStyles.codeScroll}>
-            <table
-              className={codeStyles.codeTable}
-              aria-label={`Source code for ${active.title}`}
-            >
-              <tbody>
-                {highlightedLines.map((line) => (
-                  <tr key={line.lineNumber}>
-                    <td className={codeStyles.gutter} aria-hidden="true">
-                      {line.lineNumber}
-                    </td>
-                    <td className={codeStyles.codeCell}>
-                      {line.spans.length === 0
-                        ? ' '
-                        : line.spans.map((span) =>
-                            span.kind === 'plain' ? (
-                              <span key={span.key}>{span.text}</span>
-                            ) : (
-                              <span
-                                key={span.key}
-                                className={SYNTAX_TOKEN_CLASS[span.kind]}
-                              >
-                                {span.text}
-                              </span>
-                            ),
-                          )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <ArtifactCodeView
+            title={active.title}
+            sourceText={sourceText}
+            language={active.codeLanguage}
+          />
         ) : active.kind === 'mermaid' ? (
           <MermaidFigure source={sourceText} variant="stage" />
         ) : active.kind === 'markdown' ? (

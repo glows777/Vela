@@ -7,6 +7,8 @@ import { createContext, useContext } from 'react'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import type { SessionArtifactItem } from './artifact-types.ts'
 
+export type ArtifactFeedbackOutcome = 'sent' | 'drafted'
+
 export type SessionArtifactsContextValue = {
   scope: string
   workspaceTarget?: WorkspaceInspectorTarget
@@ -28,7 +30,7 @@ export type SessionArtifactsContextValue = {
   sendFeedbackToChat: (
     text: string,
     mode?: 'send' | 'draft',
-  ) => Promise<void> | void
+  ) => Promise<ArtifactFeedbackOutcome> | ArtifactFeedbackOutcome
 }
 
 export const SessionArtifactsContext = createContext<

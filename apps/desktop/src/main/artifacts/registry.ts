@@ -319,12 +319,20 @@ export function createArtifactRegistry(
       const ts = now()
       const clonedToken = mintToken()
       if (existing.mode === 'inline') {
-        if (existing.totalBytes > maxTotalInlineBytes) {
+        if (
+          existing.totalBytes > maxTotalInlineBytes ||
+          (maxEntries >= 2 && existing.totalBytes * 2 > maxTotalInlineBytes)
+        ) {
           throw new RangeError(
             `Artifact payload (${existing.totalBytes} bytes) exceeds registry inline budget`,
           )
         }
         evictForNewEntry(existing.totalBytes, existing.token)
+        if (totalInlineBytes + existing.totalBytes > maxTotalInlineBytes) {
+          throw new RangeError(
+            `Artifact payload (${existing.totalBytes} bytes) exceeds registry inline budget`,
+          )
+        }
         const clonedAssets = new Map<
           string,
           { mime: string; bytes: Uint8Array }

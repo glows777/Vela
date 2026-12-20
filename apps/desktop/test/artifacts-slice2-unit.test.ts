@@ -687,6 +687,40 @@ describe('Pop-out BrowserWindow security policy, lifecycle, and leak-free cleanu
       ),
     ).rejects.toThrow(/Unknown artifact token/)
 
+    // Cloning an inline artifact that cannot fit alongside its source inside maxTotalInlineBytes
+    // must fail loudly without exceeding the aggregate cap or evicting unrelated entries.
+    const budgetReg = createArtifactRegistry({
+      maxEntries: 4,
+      maxTotalInlineBytes: 64,
+    })
+    const keep = budgetReg.register({
+      scope: 's:budget',
+      title: 'Small',
+      source: {
+        kind: 'inline',
+        messageId: 'b1',
+        blockIndex: 0,
+        language: 'html',
+      },
+      content: '0123456789',
+    })
+    const big = budgetReg.register({
+      scope: 's:budget',
+      title: 'Big',
+      source: {
+        kind: 'inline',
+        messageId: 'b2',
+        blockIndex: 0,
+        language: 'html',
+      },
+      content: 'x'.repeat(40),
+    })
+    expect(() => budgetReg.clone(big.token)).toThrow(/inline budget/)
+    expect(budgetReg.peek(keep.token)).toBeDefined()
+    expect(budgetReg.peek(big.token)).toBeDefined()
+    expect(budgetReg.size()).toBe(2)
+    budgetReg.dispose()
+
     // Direct registerArtifactPopoutWindow check
     const raw = {}
     registerArtifactPopoutWindow(raw)

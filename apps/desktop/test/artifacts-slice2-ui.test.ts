@@ -269,6 +269,49 @@ test('Slice 2 E2E in real Electron: inline Mermaid, Style A cards, single-header
   )
   expect(commentMsg).toContain('Highlight 42 ms in evergreen ink.')
 
+  // 5b. Failed herdr.send preserves comment in composer draft and never claims "Sent to agent"
+  await page.evaluate(() => {
+    const v = (
+      window as unknown as {
+        vela: { herdr: { send: (...args: unknown[]) => Promise<void> } }
+        __origHerdrSend?: (...args: unknown[]) => Promise<void>
+      }
+    ).vela
+    ;(window as unknown as Record<string, unknown>).__origHerdrSend =
+      v.herdr.send
+    v.herdr.send = async () => {
+      throw new Error('Herdr send offline')
+    }
+  })
+  await artifactsPanel.locator('[data-artifact-comment-toggle="true"]').click()
+  await settleFrames(page)
+  await frame.locator('#metric-latency').click()
+  await commentNote.waitFor()
+  await commentNote
+    .locator('textarea')
+    .fill('Keep this feedback in composer draft.')
+  await commentNote.locator('[data-artifact-comment-send="true"]').click()
+  await artifactsPanel
+    .getByRole('status')
+    .filter({ hasText: 'Saved to composer draft' })
+    .waitFor()
+  const composerArea = page.locator('textarea[data-draft="herdr:t-artifacts"]')
+  await waitUntil(
+    async () =>
+      (await composerArea.inputValue()).includes(
+        'Keep this feedback in composer draft.',
+      ),
+    true,
+  )
+  await composerArea.fill('')
+  await page.evaluate(() => {
+    const w = window as unknown as {
+      vela: { herdr: { send: (...args: unknown[]) => Promise<void> } }
+      __origHerdrSend?: (...args: unknown[]) => Promise<void>
+    }
+    if (w.__origHerdrSend) w.vela.herdr.send = w.__origHerdrSend
+  })
+
   // 6. `[⋯]` overflow: External network toggle, Copy source, Pop out window + security check
   await artifactsPanel
     .locator('[data-artifact-overflow-trigger="true"]')
@@ -303,7 +346,7 @@ test('Slice 2 E2E in real Electron: inline Mermaid, Style A cards, single-header
     await page.evaluate(() => window.__s2Api?.getPopoutSecurityCheck()),
   ).toEqual({ count: 1, hasPreloadExposed: false })
 
-  // 7. Title switcher popover + `[Preview | Code]` toggle (pop-out survives artifact switch!)
+  // 7. Title switcher popover + `[Preview | Code]` toggle + Reload invalidating workspace text
   await artifactsPanel
     .locator('[data-artifact-switcher-trigger="true"]')
     .click()
@@ -314,6 +357,78 @@ test('Slice 2 E2E in real Electron: inline Mermaid, Style A cards, single-header
   )
   await artifactsPanel.locator('label', { hasText: /^Code$/ }).click()
   expect(await artifactsPanel.locator('table').count()).toBe(1)
+  // Switch back to workspace HTML artifact (`board.html`) and verify Reload fetches updated workspace text
+  await artifactsPanel
+    .locator('[data-artifact-switcher-trigger="true"]')
+    .click()
+  await page
+    .locator('[data-artifact-switcher-item]')
+    .filter({ hasText: 'board.html' })
+    .first()
+    .click()
+  await artifactsPanel.locator('label', { hasText: /^Code$/ }).click()
+  await waitUntil(
+    async () =>
+      (await artifactsPanel.locator('table').innerText()).includes(
+        'Launch Readiness Board',
+      ),
+    true,
+  )
+  await page.evaluate(() => {
+    const w = window as unknown as {
+      vela: {
+        workspaceInspector: {
+          readFile: (
+            target: unknown,
+            relPath: string,
+          ) => Promise<{
+            path: string
+            content: string
+            size: number
+            binary: boolean
+            truncated: boolean
+            lineCount: number
+          }>
+        }
+      }
+      __origReadFile?: unknown
+    }
+    const orig = w.vela.workspaceInspector.readFile
+    w.__origReadFile = orig
+    w.vela.workspaceInspector.readFile = async (target, relPath) => {
+      if (relPath === 'demo/board.html') {
+        const updated =
+          '<!doctype html><html><body><h1>RELOADED_WORKSPACE_REVISION_V3</h1></body></html>'
+        return {
+          path: relPath,
+          content: updated,
+          size: updated.length,
+          binary: false,
+          truncated: false,
+          lineCount: 1,
+        }
+      }
+      return orig(target, relPath)
+    }
+  })
+  await artifactsPanel
+    .locator('[data-artifact-overflow-trigger="true"]')
+    .click()
+  await page.getByRole('menuitem', { name: 'Reload' }).click()
+  await waitUntil(
+    async () =>
+      (await artifactsPanel.locator('table').innerText()).includes(
+        'RELOADED_WORKSPACE_REVISION_V3',
+      ),
+    true,
+  )
+  await page.evaluate(() => {
+    const w = window as unknown as {
+      vela: { workspaceInspector: { readFile: unknown } }
+      __origReadFile?: unknown
+    }
+    if (w.__origReadFile) w.vela.workspaceInspector.readFile = w.__origReadFile
+  })
   await artifactsPanel.locator('label', { hasText: /^Preview$/ }).click()
 
   // 8. Local FilesPanel `[Preview | Code]` (pop-out survives switching drawer to Files!)

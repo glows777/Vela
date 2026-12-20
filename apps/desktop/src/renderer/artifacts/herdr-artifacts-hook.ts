@@ -13,6 +13,7 @@ import {
 import type { ComposerAttachment, Message } from '../../shared/bridge.ts'
 import { composerDraft } from '../components/composer-drafts.ts'
 import type { HerdrDrawerController } from '../herdr/herdr-drawer-terminal-tabs.tsx'
+import type { ArtifactFeedbackOutcome } from './artifact-context.tsx'
 import {
   type SessionArtifactsState,
   useSessionArtifacts,
@@ -56,21 +57,27 @@ export function useHerdrSessionArtifacts({
   )
 
   const handleFeedback = useCallback(
-    async (text: string, mode: 'send' | 'draft' = 'send') => {
+    async (
+      text: string,
+      mode: 'send' | 'draft' = 'send',
+    ): Promise<ArtifactFeedbackOutcome> => {
       if (mode === 'send' && isLive && isGuiChat) {
         drawerCtrl.setViewMode('chat')
-        await handleSend(
+        const sent = await handleSend(
           text,
           undefined,
           () => activeAddressRef.current === address,
         )
-        return
+        if (sent) return 'sent'
       }
       const draft = composerDraft(`herdr:${address}`)
       const existing = draft.text
       draft.write(existing ? `${existing}\n\n${text}` : text)
-      drawerCtrl.setViewMode('chat')
-      setComposerFocusSignal((n) => n + 1)
+      if (activeAddressRef.current === address) {
+        drawerCtrl.setViewMode('chat')
+        setComposerFocusSignal((n) => n + 1)
+      }
+      return 'drafted'
     },
     [
       address,
