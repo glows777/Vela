@@ -31,6 +31,7 @@ import {
   fetchDesktopMessages,
   getLarkProjectIds,
   resolveSessionOwnership,
+  submitDesktopMessage,
   toDesktopSession,
 } from './runtime-bridge.ts'
 import { fetchLastRunSummary } from './runtime-session-history.ts'
@@ -704,4 +705,27 @@ export async function fetchDesktopTraySnapshot(
     larkConnected: Boolean(larkEnabled && larkStatus?.connected),
     ...(larkError ? { larkError } : {}),
   })
+}
+
+export type SubmitSessionWakeFn = (
+  sessionId: string,
+  text: string,
+) => Promise<'delivered' | 'resumed'>
+
+/** Submits a wake message from Open Artifacts into an existing local Vela session. */
+export function createLocalSessionWakeSubmitter(
+  getRuntime: () => VelaRuntime | undefined,
+  clientIdTracker: DesktopClientIdTracker,
+): SubmitSessionWakeFn {
+  return async (sessionId, text) => {
+    const rt = getRuntime()
+    if (!rt) throw new Error('Vela daemon is disconnected')
+    const status = await rt.sessions.status(sessionId).catch(() => undefined)
+    await submitDesktopMessage(rt, false, clientIdTracker, {
+      method: 'submit',
+      channel: 'local',
+      message: { sessionId, text },
+    })
+    return status?.activeRunId ? 'delivered' : 'resumed'
+  }
 }
