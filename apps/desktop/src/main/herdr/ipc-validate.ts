@@ -14,7 +14,6 @@ import type {
   HerdrSideChatCancelInput,
   HerdrSideChatCloseInput,
 } from '../../shared/herdr.ts'
-import type { SessionDiffOptions } from '../../shared/worktree.ts'
 import { MAX_FRAME_PAYLOAD_BYTES } from './framing.ts'
 import { isRecord } from './model.ts'
 import { validateHerdrAddress } from './open-herdr.ts'
@@ -248,18 +247,6 @@ export function assertPutName(value: unknown): string {
     throw new TypeError('put name must be a plain filename')
   }
   return name
-}
-
-export function assertDiffOptions(value: unknown): SessionDiffOptions {
-  if (!isRecord(value)) throw new TypeError('diff options must be an object')
-  if (value.scope !== 'working' && value.scope !== 'branch') {
-    throw new TypeError("diff options.scope must be 'working' or 'branch'")
-  }
-  const out: SessionDiffOptions = { scope: value.scope }
-  if (value.path !== undefined) {
-    out.path = assertIdentifier(value.path, 'diff.path', 4096)
-  }
-  return out
 }
 
 export function assertAttachPayload(value: unknown): string | Uint8Array {

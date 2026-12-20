@@ -404,11 +404,6 @@ export async function verifyMotionAndResize(
           bytes: 4,
         }),
         readScreen: async () => ({ text: '', complete: true }),
-        diff: async () => ({
-          scope: 'working',
-          summary: { files: 0, insertions: 0, deletions: 0 },
-          files: [],
-        }),
         attach: async (opts, onEvent) => {
           attachCalls.push(opts)
           const found = herdrState.terminals.find(

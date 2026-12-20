@@ -14,11 +14,9 @@ import type {
 import { getHerdrApproval, resolveHerdrApproval } from './approval-service.ts'
 import type { HerdrClient } from './client.ts'
 import { validatePutPayload } from './commands.ts'
-import { readHerdrTerminalDiff } from './diff.ts'
 import {
   assertAttachOptions,
   assertAttachPayload,
-  assertDiffOptions,
   assertIdentifier,
   assertIntRange,
   assertOptionalBoolean,
@@ -312,12 +310,6 @@ export async function dispatchHerdrRequest(
     }
     case 'readScreen':
       return client.readScreen(assertTerminal(request.terminal))
-    case 'diff':
-      return readHerdrTerminalDiff(
-        client,
-        assertTerminal(request.terminal),
-        assertDiffOptions(request.options),
-      )
     case 'openInHerdr':
       return openTerminalInHerdr(assertTerminal(request.terminal))
     case 'renameSpace':
