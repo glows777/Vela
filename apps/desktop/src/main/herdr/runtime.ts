@@ -177,7 +177,7 @@ export function createHerdrRuntime(
       })
     : undefined
 
-  const watchedByClient = new Map<number, Set<string>>()
+  const watchedByClient = new Map<number, Map<string, number>>()
   const watchersByAddress = new Map<string, Set<number>>()
   const activeTerminalByClient = new Map<number, string>()
   const snapshotListeners = new Set<(snapshot: HerdrSnapshot) => void>()
@@ -187,16 +187,12 @@ export function createHerdrRuntime(
   const livePreviewListeners = new Set<(preview: HerdrLivePreview) => void>()
 
   let knownAddresses = new Set<string>()
+  let nextWatchToken = 0
   let paused = false
   let disposed = false
 
-  const syncNotificationActiveTerminal = () => {
-    if (!notificationController) return
-    let latest: string | null = null
-    for (const address of activeTerminalByClient.values()) {
-      latest = address
-    }
-    notificationController.setActiveTerminal(latest)
+  const syncNotificationActiveTerminals = () => {
+    notificationController?.setActiveTerminals(activeTerminalByClient.values())
   }
 
   const unwatchTranscript = (clientId: number, address: string): void => {
@@ -220,13 +216,17 @@ export function createHerdrRuntime(
     if (disposed) {
       return transcriptService.getTranscript(address, false)
     }
-    const alreadyWatching = watchedByClient.get(clientId)?.has(address) ?? false
     let addresses = watchedByClient.get(clientId)
     if (!addresses) {
-      addresses = new Set()
+      addresses = new Map()
       watchedByClient.set(clientId, addresses)
     }
-    addresses.add(address)
+    const existingToken = addresses.get(address)
+    const registrationToken =
+      existingToken === undefined ? ++nextWatchToken : undefined
+    if (registrationToken !== undefined) {
+      addresses.set(address, registrationToken)
+    }
 
     let clients = watchersByAddress.get(address)
     if (!clients) {
@@ -238,7 +238,10 @@ export function createHerdrRuntime(
     try {
       return await transcriptService.getTranscript(address, true)
     } catch (error) {
-      if (!alreadyWatching) {
+      if (
+        registrationToken !== undefined &&
+        watchedByClient.get(clientId)?.get(address) === registrationToken
+      ) {
         unwatchTranscript(clientId, address)
       }
       throw error
@@ -248,12 +251,12 @@ export function createHerdrRuntime(
   const disconnectClient = (senderId: number): void => {
     registry.closeSender(senderId)
     if (activeTerminalByClient.delete(senderId)) {
-      syncNotificationActiveTerminal()
+      syncNotificationActiveTerminals()
     }
     const addresses = watchedByClient.get(senderId)
     if (!addresses) return
     watchedByClient.delete(senderId)
-    for (const address of addresses) {
+    for (const address of addresses.keys()) {
       const clients = watchersByAddress.get(address)
       if (!clients) continue
       clients.delete(senderId)
@@ -269,10 +272,9 @@ export function createHerdrRuntime(
       if (address === null) {
         activeTerminalByClient.delete(senderId)
       } else {
-        activeTerminalByClient.delete(senderId)
         activeTerminalByClient.set(senderId, address)
       }
-      syncNotificationActiveTerminal()
+      syncNotificationActiveTerminals()
     },
     watchTranscript,
     unwatchTranscript,
@@ -325,6 +327,27 @@ export function createHerdrRuntime(
     for (const address of knownAddresses) {
       if (!nextAddresses.has(address)) seenTracker.forget(address)
     }
+    for (const address of [...watchersByAddress.keys()]) {
+      if (nextAddresses.has(address)) continue
+      const clients = watchersByAddress.get(address)
+      watchersByAddress.delete(address)
+      if (clients) {
+        for (const clientId of clients) {
+          const addresses = watchedByClient.get(clientId)
+          if (!addresses) continue
+          addresses.delete(address)
+          if (addresses.size === 0) watchedByClient.delete(clientId)
+        }
+      }
+      transcriptService.unwatch(address)
+    }
+    let activeChanged = false
+    for (const [clientId, activeAddress] of [...activeTerminalByClient]) {
+      if (nextAddresses.has(activeAddress)) continue
+      activeTerminalByClient.delete(clientId)
+      activeChanged = true
+    }
+    if (activeChanged) syncNotificationActiveTerminals()
     knownAddresses = nextAddresses
     sessionTitleService.observeSnapshot(snapshot)
     notificationController?.observeSnapshot(snapshot)
@@ -389,7 +412,7 @@ export function createHerdrRuntime(
         transcriptService.setPaused(true)
         sessionTitleService.setPaused(true)
         activeTerminalByClient.clear()
-        notificationController?.setActiveTerminal(null)
+        syncNotificationActiveTerminals()
         return
       }
       const wasPaused = paused

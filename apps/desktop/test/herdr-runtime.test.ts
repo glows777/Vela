@@ -656,4 +656,344 @@ describe('Electron-free HerdrRuntime and Workspace Inspector dispatch', () => {
       ),
     ).rejects.toThrow('path traversal')
   })
+
+  test('suppresses notifications concurrently for all clients active terminals', async () => {
+    const homeDir = makeTempDir('vela-herdr-rt-multi-focus-home-')
+    const userDataDir = makeTempDir('vela-herdr-rt-multi-focus-data-')
+    const core = trackCore(new FakeHerdrCore())
+    core.terminals.set(
+      't1',
+      makeTerminalRecord('t1', {
+        status: { state: 'working', app: 'claude-code' },
+        status_ms: 100,
+        turn: 1,
+      }),
+    )
+    core.terminals.set(
+      't2',
+      makeTerminalRecord('t2', {
+        status: { state: 'working', app: 'claude-code' },
+        status_ms: 100,
+        turn: 1,
+      }),
+    )
+    await core.listen()
+
+    const presented: HerdrNotificationPayload[] = []
+    const runtime = trackRuntime(
+      createHerdrRuntime(
+        { socketPath: core.socketPath, home: homeDir },
+        {
+          userDataDir,
+          notifications: {
+            present: (payload) => {
+              presented.push(payload)
+              return undefined
+            },
+            onNavigateTerminal: () => {},
+            isWindowFocused: () => true,
+            isHerdrFrontmost: async () => false,
+            env: {},
+          },
+        },
+      ),
+    )
+    await waitFor(
+      () => runtime.client.getSnapshot().connection === 'connected',
+      3000,
+      'multi-focus runtime connected',
+    )
+
+    const clientA = makeSender(31)
+    const clientB = makeSender(32)
+    await runtime.handleRequest(clientA.sender, {
+      method: 'setActiveTerminal',
+      terminal: 't1',
+    })
+    await runtime.handleRequest(clientB.sender, {
+      method: 'setActiveTerminal',
+      terminal: 't2',
+    })
+
+    const conn = core.latestConnection()
+    const emitStatus = (
+      terminal: string,
+      status: Record<string, unknown>,
+      statusMs: number,
+    ) => {
+      conn.sendEvent({
+        jsonrpc: '2.0',
+        method: 'event',
+        params: {
+          seq: ++core.seq,
+          type: 'status',
+          terminal,
+          data: { status, status_ms: statusMs },
+        },
+      })
+    }
+
+    // Both t1 (focused by Client A) and t2 (focused by Client B) enter blocked simultaneously.
+    emitStatus(
+      't1',
+      { state: 'blocked', app: 'claude-code', msg: 'Approve t1' },
+      200,
+    )
+    emitStatus(
+      't2',
+      { state: 'blocked', app: 'claude-code', msg: 'Approve t2' },
+      201,
+    )
+    await waitFor(
+      () => {
+        const terminals = runtime.client.getSnapshot().terminals
+        return (
+          terminals.find((t) => t.address === 't1')?.status?.state ===
+            'blocked' &&
+          terminals.find((t) => t.address === 't2')?.status?.state === 'blocked'
+        )
+      },
+      2000,
+      'both terminals blocked',
+    )
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(presented).toEqual([])
+
+    // Client A disconnects: t1 must now notify on next transition while t2 stays suppressed for Client B.
+    runtime.disconnectClient(clientA.sender.id)
+    emitStatus(
+      't1',
+      { state: 'blocked', app: 'claude-code', msg: 'Approve t1 again' },
+      300,
+    )
+    emitStatus(
+      't2',
+      { state: 'blocked', app: 'claude-code', msg: 'Approve t2 again' },
+      301,
+    )
+    await waitFor(
+      () => presented.some((item) => item.address === 't1'),
+      2000,
+      't1 notifies after client A leaves',
+    )
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(presented.map((item) => item.address)).toEqual(['t1'])
+  })
+
+  test('prunes stale watch refcounts and active terminals when a terminal disappears from snapshots', async () => {
+    const homeDir = makeTempDir('vela-herdr-rt-prune-home-')
+    const userDataDir = makeTempDir('vela-herdr-rt-prune-data-')
+    const cwd = '/workspace/prune-app'
+    createClaudeTranscriptFile(homeDir, cwd, UUID_1, 'initial t1')
+
+    const core = makeFileReadingCore()
+    const makeT1 = (statusMs: number, statusState = 'working') =>
+      makeTerminalRecord('t1', {
+        cwd,
+        argv: ['claude', '--session-id', UUID_1],
+        labels: { 'vela.session': `claude:id:${UUID_1}` },
+        status: { state: statusState, app: 'claude-code' },
+        status_ms: statusMs,
+        turn: 1,
+        foreground: { pid: 401, name: 'claude', argv: ['claude'], cwd },
+      })
+    core.terminals.set('t1', makeT1(100))
+    await core.listen()
+
+    const presented: HerdrNotificationPayload[] = []
+    const runtime = trackRuntime(
+      createHerdrRuntime(
+        { socketPath: core.socketPath, home: homeDir },
+        {
+          userDataDir,
+          notifications: {
+            present: (payload) => {
+              presented.push(payload)
+              return undefined
+            },
+            onNavigateTerminal: () => {},
+            isWindowFocused: () => true,
+            isHerdrFrontmost: async () => false,
+            env: {},
+          },
+        },
+      ),
+    )
+    await waitFor(
+      () => runtime.client.getSnapshot().connection === 'connected',
+      3000,
+      'prune runtime connected',
+    )
+
+    const clientA = makeSender(41)
+    const clientB = makeSender(42)
+
+    await runtime.handleRequest(clientA.sender, {
+      method: 'getTranscript',
+      terminal: 't1',
+      watch: true,
+    })
+    await runtime.handleRequest(clientA.sender, {
+      method: 'setActiveTerminal',
+      terminal: 't1',
+    })
+
+    const conn = core.latestConnection()
+    core.terminals.delete('t1')
+    conn.sendEvent({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: { seq: ++core.seq, type: 'removed', terminal: 't1' },
+    })
+    await waitFor(
+      () =>
+        !runtime.client.getSnapshot().terminals.some((t) => t.address === 't1'),
+      2000,
+      't1 removed from snapshot',
+    )
+
+    // Recreate t1; Client B watches and unwatches t1 while Client A stays connected.
+    const recreated = makeT1(200)
+    core.terminals.set('t1', recreated)
+    conn.sendEvent({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: {
+        seq: ++core.seq,
+        type: 'created',
+        terminal: 't1',
+        data: recreated,
+      },
+    })
+    await waitFor(
+      () =>
+        runtime.client.getSnapshot().terminals.some((t) => t.address === 't1'),
+      2000,
+      't1 recreated in snapshot',
+    )
+
+    const unwatchSpy = spyOn(runtime.transcriptService, 'unwatch')
+    await runtime.handleRequest(clientB.sender, {
+      method: 'getTranscript',
+      terminal: 't1',
+      watch: true,
+    })
+    await runtime.handleRequest(clientB.sender, {
+      method: 'unwatchTranscript',
+      terminal: 't1',
+    })
+    expect(unwatchSpy.mock.calls.map((args) => args[0])).toEqual(['t1'])
+    unwatchSpy.mockRestore()
+
+    // Client A's stale activeTerminal for removed t1 was pruned, so recreated t1 entering blocked notifies.
+    conn.sendEvent({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: {
+        seq: ++core.seq,
+        type: 'status',
+        terminal: 't1',
+        data: {
+          status: { state: 'blocked', app: 'claude-code', msg: 'Approve new' },
+          status_ms: 300,
+        },
+      },
+    })
+    await waitFor(
+      () => presented.some((item) => item.address === 't1'),
+      2000,
+      'recreated t1 notifies after stale activeTerminal pruned',
+    )
+  })
+
+  test('ignores stale in-flight watchTranscript rollback after reused senderId reconnects', async () => {
+    const homeDir = makeTempDir('vela-herdr-rt-reload-home-')
+    const userDataDir = makeTempDir('vela-herdr-rt-reload-data-')
+    const cwd = '/workspace/reload-app'
+    const core = trackCore(new FakeHerdrCore())
+    core.terminals.set(
+      'box/t-reload',
+      makeTerminalRecord('box/t-reload', {
+        cwd,
+        argv: ['claude', '--session-id', UUID_1],
+        labels: { 'vela.session': `claude:id:${UUID_1}` },
+        status: { state: 'idle', app: 'claude-code' },
+        foreground: { pid: 501, name: 'claude', argv: ['claude'], cwd },
+      }),
+    )
+    await core.listen()
+
+    const runtime = trackRuntime(
+      createHerdrRuntime(
+        { socketPath: core.socketPath, home: homeDir },
+        { userDataDir },
+      ),
+    )
+    await waitFor(
+      () => runtime.client.getSnapshot().connection === 'connected',
+      3000,
+      'reload runtime connected',
+    )
+
+    let failFirstCall!: (error: Error) => void
+    const firstCallGate = new Promise<HerdrTranscriptState<Message>>(
+      (_resolve, reject) => {
+        failFirstCall = reject
+      },
+    )
+    const okState: HerdrTranscriptState<Message> = {
+      terminal: 'box/t-reload',
+      binding: {
+        kind: 'file',
+        engine: 'claude',
+        sessionId: UUID_1,
+        source: 'label',
+      },
+      messages: [],
+      hasEarlier: false,
+      totalLines: 0,
+    }
+    let callCount = 0
+    const getTranscriptSpy = spyOn(
+      runtime.transcriptService,
+      'getTranscript',
+    ).mockImplementation(() => {
+      callCount += 1
+      return callCount === 1 ? firstCallGate : Promise.resolve(okState)
+    })
+
+    const sender = makeSender(701)
+    const staleWatch = runtime.handleRequest(sender.sender, {
+      method: 'getTranscript',
+      terminal: 'box/t-reload',
+      watch: true,
+    })
+
+    // Simulate Electron main-frame reload: disconnectClient(701), then same senderId re-watches.
+    runtime.disconnectClient(sender.sender.id)
+    const postReload = await runtime.handleRequest(sender.sender, {
+      method: 'getTranscript',
+      terminal: 'box/t-reload',
+      watch: true,
+    })
+    expect(postReload).toEqual(okState)
+
+    const unwatchSpy = spyOn(runtime.transcriptService, 'unwatch')
+    failFirstCall(new Error('pre-reload transport aborted'))
+    await expect(staleWatch).rejects.toThrow('pre-reload transport aborted')
+
+    // Stale pre-reload failure must NOT tear down the post-reload watch.
+    expect(unwatchSpy).not.toHaveBeenCalled()
+
+    // Explicit post-reload unwatch still releases the watch cleanly.
+    await runtime.handleRequest(sender.sender, {
+      method: 'unwatchTranscript',
+      terminal: 'box/t-reload',
+    })
+    expect(unwatchSpy.mock.calls.map((args) => args[0])).toEqual([
+      'box/t-reload',
+    ])
+    unwatchSpy.mockRestore()
+    getTranscriptSpy.mockRestore()
+  })
 })
