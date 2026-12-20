@@ -17,6 +17,20 @@ import {
 } from 'electron'
 import { EVENT, type ThemeAppearance } from '../shared/bridge.ts'
 import { configureAppIdentity, resolveAppIconPath } from './app-identity.ts'
+import {
+  type ArtifactsIpcController,
+  setupArtifactsIpc,
+} from './artifacts/ipc.ts'
+import {
+  type ArtifactProtocolController,
+  installArtifactProtocol,
+  registerArtifactScheme,
+} from './artifacts/protocol.ts'
+import {
+  type ArtifactRegistry,
+  createArtifactRegistry,
+} from './artifacts/registry.ts'
+import { createArtifactWorkspaceProxy } from './artifacts/workspace-proxy.ts'
 import { installDefaultContextMenu } from './context-menu.ts'
 import { type HerdrIpcController, setupHerdrIpc } from './herdr/ipc.ts'
 import { type DesktopHostController, startHost } from './host.ts'
@@ -68,6 +82,8 @@ if (environment.name !== 'Vela') {
   app.setAppLogsPath(path.join(profile, 'logs'))
 }
 
+registerArtifactScheme()
+
 const mainDir = path.dirname(fileURLToPath(import.meta.url))
 
 let updates: ReturnType<typeof setupUpdates> | undefined
@@ -75,6 +91,9 @@ let switching = false
 let hostController: DesktopHostController | undefined
 let herdrController: HerdrIpcController | undefined
 let workspaceInspectorController: WorkspaceInspectorIpcController | undefined
+let artifactRegistry: ArtifactRegistry | undefined
+let artifactProtocolController: ArtifactProtocolController | undefined
+let artifactsIpcController: ArtifactsIpcController | undefined
 let notificationHud: NotificationHudController | undefined
 let activeZoomLevel = 0
 
@@ -106,6 +125,9 @@ const shutdown = createShutdownController({
     const ok = hostController ? await hostController.beforeQuit() : true
     if (ok) {
       notificationHud?.dispose()
+      artifactsIpcController?.dispose()
+      artifactProtocolController?.dispose()
+      artifactRegistry?.dispose()
       workspaceInspectorController?.dispose()
       herdrController?.dispose()
     }
@@ -391,6 +413,9 @@ async function startDesktop() {
     agentDir: hostController?.agentDir,
     async quit() {
       notificationHud?.dispose()
+      artifactsIpcController?.dispose()
+      artifactProtocolController?.dispose()
+      artifactRegistry?.dispose()
       workspaceInspectorController?.dispose()
       herdrController?.dispose()
       await hostController?.dispose()
@@ -424,11 +449,33 @@ async function startDesktop() {
       loadPreferences(hostController?.userDataDir).notificationStyle === 'off',
     presentAlert: notificationHud.presentAlert,
   })
-  workspaceInspectorController = setupWorkspaceInspectorIpc({
+  const getWorkspaceResolver = () => ({
     getHerdrClient: () => herdrController?.client,
     resolveSessionCwd: hostController
-      ? (sessionId) => hostController!.resolveSessionWorkspaceCwd(sessionId)
+      ? (sessionId: string) =>
+          hostController!.resolveSessionWorkspaceCwd(sessionId)
       : undefined,
+  })
+  workspaceInspectorController = setupWorkspaceInspectorIpc(
+    getWorkspaceResolver(),
+  )
+  artifactRegistry = createArtifactRegistry()
+  const artifactWorkspaceProxy =
+    createArtifactWorkspaceProxy(getWorkspaceResolver)
+  artifactProtocolController = installArtifactProtocol(
+    session.defaultSession,
+    artifactRegistry,
+    artifactWorkspaceProxy,
+    {
+      getParentOrigin: () =>
+        MAIN_WINDOW_VITE_DEV_SERVER_URL
+          ? new URL(MAIN_WINDOW_VITE_DEV_SERVER_URL).origin
+          : undefined,
+    },
+  )
+  artifactsIpcController = setupArtifactsIpc({
+    registry: artifactRegistry,
+    getWorkspaceResolver,
   })
   createWindow(hostError, hostController?.initialTheme())
   configureAppIdentity({

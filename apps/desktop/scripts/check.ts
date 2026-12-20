@@ -150,6 +150,8 @@ export async function checkDesktopSecurity(
     ['setWindowOpenHandler', /\bsetWindowOpenHandler\s*\(/],
     ['will-navigate', /['"]will-navigate['"]/],
     ['setPermissionRequestHandler', /\bsetPermissionRequestHandler\s*\(/],
+    ['registerArtifactScheme', /\bregisterArtifactScheme\s*\(/],
+    ['installArtifactProtocol', /\binstallArtifactProtocol\s*\(/],
   ] as const) {
     if (!pattern.test(mainIndex)) {
       errors.push(
@@ -157,6 +159,51 @@ export async function checkDesktopSecurity(
       )
     }
   }
+
+  const registerCallMatch = /\bregisterArtifactScheme\s*\(/.exec(mainIndex)
+  const whenReadyMatch = /\bapp\.whenReady\s*\(/.exec(mainIndex)
+  if (
+    registerCallMatch &&
+    whenReadyMatch &&
+    registerCallMatch.index > whenReadyMatch.index
+  ) {
+    errors.push(
+      'src/main/index.ts: registerArtifactScheme() must be called before app.whenReady()',
+    )
+  }
+
+  const artifactProtocolFile = Bun.file(
+    resolve(desktopRoot, 'src/main/artifacts/protocol.ts'),
+  )
+  if (!(await artifactProtocolFile.exists())) {
+    errors.push(
+      'src/main/artifacts/protocol.ts: missing vela-artifact protocol handler',
+    )
+  } else {
+    const protocolSource = await artifactProtocolFile.text()
+    if (!/\bregisterSchemesAsPrivileged\s*\(/.test(protocolSource)) {
+      errors.push(
+        'src/main/artifacts/protocol.ts: missing protocol.registerSchemesAsPrivileged for vela-artifact',
+      )
+    }
+    if (!/\.protocol\.handle\s*\(/.test(protocolSource)) {
+      errors.push(
+        'src/main/artifacts/protocol.ts: missing session.protocol.handle for vela-artifact',
+      )
+    }
+    if (!/\bARTIFACT_SCHEME\b|['"]vela-artifact['"]/.test(protocolSource)) {
+      errors.push(
+        'src/main/artifacts/protocol.ts: must register and handle the vela-artifact scheme',
+      )
+    }
+  }
+
+  const allowedFrameSrcTokens = new Set([
+    "'none'",
+    "'self'",
+    'vela-artifact:',
+    'http://127.0.0.1:*',
+  ])
 
   for (const htmlFile of ['index.html', 'specimen.html']) {
     const html = await Bun.file(resolve(desktopRoot, htmlFile)).text()
@@ -175,14 +222,27 @@ export async function checkDesktopSecurity(
     if (!/default-src\s+'self'/.test(csp)) {
       errors.push(`${htmlFile}: CSP must include default-src 'self'`)
     }
-    const scriptSrc = /script-src\s+([^;]+)/.exec(csp)?.[1] ?? ''
+    const scriptSrc = /script-src\s+([^;]+)/.exec(csp)?.[1]?.trim() ?? ''
+    const scriptTokens = scriptSrc ? scriptSrc.split(/\s+/) : []
     if (
-      !/'self'/.test(scriptSrc) ||
-      /unsafe-inline|unsafe-eval/.test(scriptSrc)
+      scriptTokens.length === 0 ||
+      scriptTokens.some((token) => token !== "'self'")
     ) {
       errors.push(
         `${htmlFile}: CSP script-src must restrict to 'self' without unsafe-inline or unsafe-eval`,
       )
+    }
+    const frameSrcMatch = /(?:^|;)\s*frame-src\s+([^;]+)/.exec(csp)
+    if (frameSrcMatch) {
+      const frameTokens = frameSrcMatch[1]!.trim().split(/\s+/).filter(Boolean)
+      const invalidFrameTokens = frameTokens.filter(
+        (token) => !allowedFrameSrcTokens.has(token),
+      )
+      if (frameTokens.length === 0 || invalidFrameTokens.length > 0) {
+        errors.push(
+          `${htmlFile}: CSP frame-src must not allow wildcards or untrusted origins (${invalidFrameTokens.join(', ') || 'empty'})`,
+        )
+      }
     }
   }
 

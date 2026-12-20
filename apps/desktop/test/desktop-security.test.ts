@@ -19,6 +19,10 @@ async function makeDesktopFixture(
   dirs.push(root)
   const base: Record<string, string> = {
     'src/main/index.ts': `
+      registerArtifactScheme()
+      app.whenReady().then(() => {
+        installArtifactProtocol(session.defaultSession, registry, proxy)
+      })
       new BrowserWindow({
         webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true }
       })
@@ -26,8 +30,12 @@ async function makeDesktopFixture(
       window.webContents.on('will-navigate', (e) => e.preventDefault())
       session.defaultSession.setPermissionRequestHandler((_c, _p, r) => r(false))
     `,
+    'src/main/artifacts/protocol.ts': `
+      protocol.registerSchemesAsPrivileged([{ scheme: 'vela-artifact', privileges: { standard: true, secure: true } }])
+      targetSession.protocol.handle('vela-artifact', handler)
+    `,
     'index.html':
-      '<meta http-equiv="Content-Security-Policy" content="default-src \'self\'; script-src \'self\'" />',
+      '<meta http-equiv="Content-Security-Policy" content="default-src \'self\'; script-src \'self\'; frame-src vela-artifact: http://127.0.0.1:*" />',
     'specimen.html':
       '<meta http-equiv="Content-Security-Policy" content="default-src \'self\'; script-src \'self\'" />',
     'src/preload/index.ts':

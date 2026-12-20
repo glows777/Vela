@@ -49,7 +49,13 @@ mock.module('electron', () => ({
   dialog: {},
   nativeTheme: { on: () => {} },
   screen: { getAllDisplays: () => [] },
-  session: { defaultSession: { setPermissionRequestHandler: () => {} } },
+  session: {
+    defaultSession: {
+      setPermissionRequestHandler: () => {},
+      protocol: { handle: () => {}, unhandle: () => {} },
+    },
+  },
+  protocol: { registerSchemesAsPrivileged: () => {} },
   clipboard: {},
   ipcMain: { handle: () => {}, removeHandler: () => {} },
   shell: {},

@@ -419,6 +419,7 @@ export interface DesktopBridge
   setActiveSessions?(sessionIds: readonly string[]): Promise<void>
   herdr: import('./herdr.ts').HerdrBridge<Message>
   workspaceInspector: import('./workspace-inspector.ts').WorkspaceInspectorBridge
+  artifacts: import('./artifacts.ts').ArtifactBridge
   onEvent(listener: (event: Event) => void): () => void
 }
 
