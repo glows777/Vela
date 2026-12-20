@@ -1,7 +1,4 @@
 export const styles = {
-  actions:
-    'vela-branch-actions flex items-center gap-[6px] flex-wrap text-[length:var(--vela-text-xs)] text-muted mt-1 mb-3 [transition:opacity_140ms_var(--vela-ease-standard)] [&_button]:inline-grid [&_button]:place-items-center [&_button]:py-1 [&_button]:px-2 [&_button]:border-0 [&_button]:rounded-[var(--vela-radius-md)] [&_button]:bg-transparent [&_button]:text-inherit [&_button:disabled]:opacity-[0.55] [&_button:disabled]:cursor-default [&_button:hover:not(:disabled)]:bg-fill-quiet [&_button:hover:not(:disabled)]:text-ink',
-  branchCount: 'tabular-nums px-[2px]',
   choices:
     'grid gap-1 max-h-[45vh] overflow-auto [&_button]:grid [&_button]:text-start [&_button]:border-0 [&_button]:bg-transparent [&_button]:text-inherit [&_button]:cursor-default [&_button]:rounded-[var(--vela-radius-md)] [&_button]:py-1 [&_button]:px-2 [&_button:hover]:bg-menu-hover [&_button[aria-pressed=true]]:text-teal [&_button[aria-pressed=true]]:bg-menu-hover',
   tree: 'vela-branch-tree flex-1 min-h-0 overflow-auto p-3',

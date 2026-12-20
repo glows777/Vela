@@ -25,7 +25,22 @@ export const styles = {
     'm-0 text-muted text-[length:var(--vela-text-sm)] whitespace-pre-wrap break-words select-text',
   sender: 'text-teal text-[length:var(--vela-text-xs)] font-bold',
   actionRow:
-    'vela-action-row flex flex-wrap items-center gap-1 min-h-[24px] [margin-block:4px_12px] text-subtle text-[length:var(--vela-text-xs)] opacity-0 transition-opacity duration-[140ms] ease-standard data-[copied=true]:opacity-100 has-[[data-branches=true]]:opacity-100 [&>div]:my-0 [&>div]:opacity-100',
-  actionBtn:
-    'inline-flex items-center gap-1 h-[22px] px-[7px] border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-subtle text-[11.5px] leading-none cursor-default transition-[background-color,color] duration-micro ease-standard hover:bg-fill-quiet hover:text-ink',
+    'vela-action-row flex flex-wrap items-center gap-0.5 min-h-[24px] [margin-block:4px_12px] text-subtle text-[length:var(--vela-text-xs)] opacity-0 transition-opacity duration-[140ms] ease-standard data-[copied=true]:opacity-100 data-[menu-open=true]:opacity-100 has-[[data-branches=true]]:opacity-100 select-none',
+  actionTime: 'mr-1 text-subtle text-[11px] tabular-nums select-none',
+  branchGroup:
+    'inline-flex items-center gap-0.5 mr-1 text-muted text-[11.5px] tabular-nums',
+  branchBtn:
+    'inline-grid place-items-center size-5 p-0 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-muted cursor-default transition-[background-color,color] duration-micro ease-standard hover:not-disabled:bg-fill-quiet hover:not-disabled:text-ink disabled:opacity-45',
+  branchCount: 'px-0.5 tabular-nums',
+  iconBtn:
+    'inline-grid place-items-center size-6 p-0 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-subtle cursor-default transition-[background-color,color] duration-micro ease-standard hover:not-disabled:bg-fill-quiet hover:not-disabled:text-ink focus-visible:outline-2 focus-visible:outline-focus-ring focus-visible:outline-offset-1 data-[active=true]:bg-fill-quiet data-[active=true]:text-ink data-[copied=true]:text-done disabled:opacity-45',
+  menu: 'fixed z-40 flex flex-col gap-0.5 min-w-[224px] max-w-[calc(100vw-24px)] p-[5px] rounded-paper bg-popover backdrop-blur-[18px] backdrop-saturate-[1.3] hc:backdrop-blur-none shadow-popover text-ink select-none focus:outline-none',
+  menuHead:
+    'px-2.5 pt-1 pb-1.5 mb-0.5 border-b border-b-hairline text-subtle text-[11px] leading-[1.35] tabular-nums whitespace-nowrap',
+  menuSep: 'h-px my-1 mx-1.5 border-0 bg-hairline',
+  menuItem:
+    'flex w-full items-center gap-2.5 px-2.5 py-1.5 border-0 rounded-control bg-transparent text-left text-ink text-[12.5px] leading-[1.35] cursor-default transition-colors duration-micro ease-standard hover:not-disabled:bg-menu-hover focus-visible:bg-menu-hover focus-visible:outline-none disabled:opacity-45',
+  menuItemIcon: 'flex-none text-muted',
+  menuItemHint:
+    'ml-auto pl-2 flex-none text-subtle text-[10.5px] font-mono tabular-nums',
 } as const

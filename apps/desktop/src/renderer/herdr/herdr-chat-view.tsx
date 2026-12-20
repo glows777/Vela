@@ -26,12 +26,12 @@ import { cn } from '../ui/cn.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { vela } from '../vela.ts'
 import { HerdrApprovalCard } from './herdr-approval.tsx'
-import { seedHerdrAttachmentPreview } from './herdr-attachment-chips.tsx'
 import { HerdrBindBanner } from './herdr-bind-banner.tsx'
 import { HerdrChatDrawer } from './herdr-chat-drawer.tsx'
 import {
   joinHerdrMessageLines,
   prepareHerdrSendAttachments,
+  uploadHerdrAttachments,
   useHerdrFindInSession,
   useHerdrTerminalActions,
 } from './herdr-chat-hooks.ts'
@@ -50,6 +50,7 @@ import {
   appendHerdrFileMention,
   useHerdrInspectorStatus,
 } from './herdr-inspector-state.ts'
+import { useHerdrMessageActions } from './herdr-message-actions.tsx'
 import type { HerdrModelControlHandle } from './herdr-model-picker.tsx'
 import {
   appendSideChatQuote,
@@ -90,7 +91,6 @@ import {
   type HerdrDrawerTab,
   type HerdrViewMode,
   herdrTerminalTitle,
-  sanitizePutFilename,
 } from './view-helpers.ts'
 
 export type { HerdrDrawerTab }
@@ -349,21 +349,11 @@ export function HerdrChatView({
       setPendingSendCount((count) => count + 1)
 
       try {
-        const uploadedPaths: string[] = []
-        const rawAttachments = attachments ?? []
-        for (let i = 0; i < rawAttachments.length; i++) {
-          const attachment = rawAttachments[i]!
-          const uploaded = await vela.herdr.put(
-            terminal.address,
-            sanitizePutFilename(attachment.name),
-            attachment.dataBase64!,
-          )
-          const preview = optimisticAttachments[i]?.preview
-          if (preview && uploaded.path) {
-            seedHerdrAttachmentPreview(terminal.address, uploaded.path, preview)
-          }
-          uploadedPaths.push(uploaded.path)
-        }
+        const uploadedPaths = await uploadHerdrAttachments(
+          terminal.address,
+          attachments ?? [],
+          optimisticAttachments,
+        )
 
         const payload = joinHerdrMessageLines(body, uploadedPaths)
         if (!payload) {
@@ -397,21 +387,37 @@ export function HerdrChatView({
     ],
   )
 
+  const focusComposer = useCallback(
+    () => setComposerFocusSignal((n) => n + 1),
+    [],
+  )
+  const messageActions = useHerdrMessageActions({
+    terminalAddress: terminal.address,
+    activeAddressRef,
+    onFocusComposer: focusComposer,
+    onOpenTerminal: openInteractiveTerminal,
+    onSendPrompt: handleSend,
+    setNotice,
+  })
+  const handleConfirmSend = useCallback(() => {
+    messageActions.clearEditBanner()
+    conversationRef.current?.jumpToBottom()
+  }, [messageActions.clearEditBanner])
+
   const handleAddSideQuote = useCallback(
     (quoted: string) => {
       appendSideChatQuote(terminal.address, quoted)
-      setComposerFocusSignal((n) => n + 1)
+      focusComposer()
     },
-    [terminal.address],
+    [terminal.address, focusComposer],
   )
-
   const handleMentionFile = useCallback(
     (relPath: string) => {
       appendHerdrFileMention(terminal.address, relPath)
       setViewMode('chat')
-      setComposerFocusSignal((n) => n + 1)
+      focusComposer()
     },
-    [terminal.address, setViewMode],
+    [terminal.address, setViewMode, focusComposer],
   )
 
   const title = herdrTerminalTitle(
@@ -552,7 +558,7 @@ export function HerdrChatView({
           onChangeViewMode={drawerCtrl.setViewMode}
           onToggleViewMode={drawerCtrl.toggleViewMode}
           onToggleDrawer={drawerCtrl.toggleDrawer}
-          onOpenInHerdr={() => void handleOpenInHerdr()}
+          onOpenInHerdr={handleOpenInHerdr}
           onCopyAddress={handleCopyAddress}
           onRename={() => setRenameOpen(true)}
         />
@@ -629,6 +635,7 @@ export function HerdrChatView({
                         loadEarlierError={autoTranscript.loadEarlierError}
                         onLoadEarlier={autoTranscript.loadEarlier}
                         onSelectTerminal={onSelectTerminal}
+                        messageActionCallbacks={messageActions.callbacks}
                         conversationRef={conversationRef}
                       />
                     ) : awaitingTranscript ? (
@@ -686,11 +693,13 @@ export function HerdrChatView({
                   modelErrorSlot={modelErrorSlot}
                   onSetModelErrorSlot={setModelErrorSlot}
                   onAddSideQuote={handleAddSideQuote}
-                  onFocusComposer={() => setComposerFocusSignal((n) => n + 1)}
-                  onConfirmSend={() => conversationRef.current?.jumpToBottom()}
+                  onFocusComposer={focusComposer}
+                  onConfirmSend={handleConfirmSend}
                   onSend={handleSend}
                   onStop={handleStop}
                   onOpenTerminal={openInteractiveTerminal}
+                  editingResend={messageActions.editingResend}
+                  onCancelEdit={messageActions.cancelEdit}
                   onNewAgent={onNewAgent}
                   onRemoved={onRemoved}
                 />

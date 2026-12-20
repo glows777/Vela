@@ -1,3 +1,5 @@
+import type { Session } from '../../shared/bridge.ts'
+
 /** The last stage a run reported, as the Local channel publishes it. */
 export interface SessionProgress {
   stage: 'tool' | 'retry' | 'compaction'
@@ -45,22 +47,38 @@ export function shouldShowSessionStatusChip(input: {
   return true
 }
 
-/** Maps each user/assistant message ID to its retryable user prompt in chronological order. */
-export function buildRetryPromptMap(
-  messages: readonly { id: string; role: string; text: string }[],
-): Map<string, string> {
-  const map = new Map<string, string>()
-  let lastUserPrompt: string | undefined
-  for (const message of messages) {
-    if (message.role === 'user') {
-      const trimmed = message.text.trim()
-      if (trimmed) {
-        lastUserPrompt = trimmed
-        map.set(message.id, trimmed)
-      }
-    } else if (message.role === 'assistant' && lastUserPrompt) {
-      map.set(message.id, lastUserPrompt)
-    }
-  }
-  return map
+/** Derives non-duplicated waiting status text and pending approval state for `SessionView`. */
+export function deriveSessionWaitingState(
+  session: Session,
+  messages: readonly { role: string; text: string }[],
+  running: boolean,
+) {
+  const waitingReason =
+    session.state === 'waiting' &&
+    !session.pendingApproval &&
+    session.waitingReason &&
+    !messages.some(
+      (m) =>
+        m.role === 'assistant' &&
+        m.text.trim() === session.waitingReason?.trim(),
+    )
+      ? session.waitingReason
+      : undefined
+  const activeApproval =
+    session.state === 'waiting' && !running
+      ? session.pendingApproval
+      : undefined
+  const approvalPrompt = (
+    activeApproval?.question ||
+    activeApproval?.summary ||
+    ''
+  ).trim()
+  const duplicatePromptInMessages = Boolean(
+    activeApproval?.kind === 'question' &&
+      approvalPrompt &&
+      messages.some(
+        (m) => m.role === 'assistant' && m.text.trim() === approvalPrompt,
+      ),
+  )
+  return { waitingReason, activeApproval, duplicatePromptInMessages }
 }

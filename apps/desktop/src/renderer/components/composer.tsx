@@ -34,6 +34,7 @@ import { composerDraft } from './composer-drafts.ts'
 import { styles } from './composer-styles.ts'
 import { localFile } from './draft-files.ts'
 import { ImageViewer } from './image-preview.tsx'
+import { replyQuotePreview } from './markdown-plain.ts'
 import {
   filterSlashCommands,
   getActiveSlashQuery,
@@ -76,6 +77,7 @@ export function Composer({
   onStop,
   renderToolbar,
   toolbarEnd,
+  headerSlot,
   children,
 }: {
   label: string
@@ -99,11 +101,13 @@ export function Composer({
   renderToolbar?: (ctx: ComposerToolbarContext) => ReactNode
   /** Optional compact status element rendered on the right of the toolbar before Send/Stop. */
   toolbarEnd?: ReactNode
+  /** Optional contextual banner rendered inside the composer above the reply quote chip and textarea. */
+  headerSlot?: ReactNode
   children?: ReactNode
 }) {
   const draft = composerDraft(draftKey)
   useSyncExternalStore(draft.subscribe, draft.snapshot)
-  const { text, files, waiting } = draft
+  const { text, files, waiting, replyQuote } = draft
   const attachments = waiting ? [...waiting.files, ...files] : files
   const [dragOver, setDragOver] = useState(false)
   const [exitingStripKey, setExitingStripKey] = useState<string | null>(null)
@@ -400,6 +404,36 @@ export function Composer({
           onHover={setSlashIndex}
           onSelect={selectSlashItem}
         />
+        {headerSlot}
+        {replyQuote ? (
+          <section
+            className={styles.replyChip}
+            data-reply-quote="true"
+            aria-label={`Replying to ${replyQuote.authorLabel}`}
+          >
+            <div className={styles.replyChipBody}>
+              <span className={styles.replyChipWho}>
+                Replying to {replyQuote.authorLabel}
+                {replyQuote.timestamp ? ` · ${replyQuote.timestamp}` : ''}
+              </span>
+              <span className={styles.replyChipText}>
+                {replyQuotePreview(replyQuote.text) || replyQuote.text.trim()}
+              </span>
+            </div>
+            <button
+              type="button"
+              className={styles.replyChipClose}
+              aria-label="Cancel reply"
+              title="Cancel reply"
+              onClick={() => {
+                draft.setReplyQuote(null)
+                field.current?.focus()
+              }}
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
+          </section>
+        ) : null}
         {showAttachStrip ? (
           <motion.div
             className="overflow-hidden"
@@ -572,6 +606,17 @@ export function Composer({
                 if (picked) selectSlashItem(picked)
                 return
               }
+            }
+            if (
+              event.key === 'Escape' &&
+              !slashDismissible &&
+              !text.trim() &&
+              replyQuote
+            ) {
+              event.preventDefault()
+              event.stopPropagation()
+              draft.setReplyQuote(null)
+              return
             }
             if (event.key === 'Enter' && !event.shiftKey) {
               event.preventDefault()

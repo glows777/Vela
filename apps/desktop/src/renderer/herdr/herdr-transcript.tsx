@@ -29,7 +29,12 @@ import {
   useLiveMotionScopeValue,
 } from '../components/live-motion-context.ts'
 import { MessageView } from '../components/message.tsx'
+import {
+  hasAnyMessageAction,
+  MessageActionBar,
+} from '../components/message-actions.tsx'
 import { errorMessage } from '../errors.ts'
+import { formatClock } from '../format.ts'
 import type { DisplayMessage } from '../session/native-replies.ts'
 import { vela } from '../vela.ts'
 import {
@@ -44,6 +49,10 @@ import {
   HerdrTranscriptMessageItem,
   inspectTrailingAssistant,
 } from './herdr-live-preview-turn.tsx'
+import {
+  buildHerdrTranscriptActionsMap,
+  type HerdrMessageActionCallbacks,
+} from './herdr-message-actions.tsx'
 import {
   herdrTerminalCacheIdentity,
   readCachedHerdrTranscript,
@@ -356,6 +365,7 @@ export function HerdrTranscriptBody({
   loadEarlierError = null,
   onLoadEarlier,
   onSelectTerminal,
+  messageActionCallbacks,
   conversationRef,
 }: {
   terminal: HerdrTerminal
@@ -371,6 +381,7 @@ export function HerdrTranscriptBody({
   loadEarlierError?: string | null
   onLoadEarlier: () => Promise<void>
   onSelectTerminal?: (address: string) => void
+  messageActionCallbacks?: HerdrMessageActionCallbacks
   conversationRef?: RefObject<Conversation | null>
 }) {
   const internalConversationRef = useRef<Conversation>(null)
@@ -493,6 +504,23 @@ export function HerdrTranscriptBody({
     prevDisplayRef.current = merged
     return merged
   }, [state.messages, optimisticMessages])
+  const actionsById = useMemo(
+    () =>
+      buildHerdrTranscriptActionsMap({
+        messages: displayMessages,
+        assistantLabel,
+        bindingEngine: state.binding.engine,
+        terminal,
+        callbacks: messageActionCallbacks,
+      }),
+    [
+      displayMessages,
+      assistantLabel,
+      state.binding.engine,
+      terminal,
+      messageActionCallbacks,
+    ],
+  )
   const trailing = useMemo(
     () => inspectTrailingAssistant(displayMessages),
     [displayMessages],
@@ -658,6 +686,7 @@ export function HerdrTranscriptBody({
                 )
               }
               const isPending = optimisticIds.has(message.id)
+              const messageActions = actionsById.get(message.id)
               if (message.role === 'user') {
                 const parsed = parseHerdrMessageAttachments(message.text)
                 const extra = optimisticAttachments?.get(message.id)
@@ -665,12 +694,13 @@ export function HerdrTranscriptBody({
                   ? [...parsed.attachments, ...extra]
                   : parsed.attachments
                 if (attachments.length > 0) {
+                  const time = formatClock(message.createdAt) || undefined
                   return (
                     <div
                       key={message.id}
                       data-reading-id={parsed.text ? undefined : message.id}
                       data-optimistic={isPending ? 'true' : undefined}
-                      className="flex flex-col items-end gap-1.5 w-full"
+                      className="flex flex-col items-end gap-1.5 w-full hover:[&>.vela-action-row]:opacity-100 focus-within:[&>.vela-action-row]:opacity-100"
                     >
                       <HerdrAttachmentChips
                         attachments={attachments}
@@ -681,9 +711,18 @@ export function HerdrTranscriptBody({
                           <MessageView
                             message={{ ...message, text: parsed.text }}
                             assistantLabel={assistantLabel}
-                            hideActions
+                            messageActions={messageActions}
+                            hideActions={isPending}
                           />
                         </div>
+                      ) : !isPending &&
+                        hasAnyMessageAction(messageActions, time) ? (
+                        <MessageActionBar
+                          messageRole="user"
+                          timestamp={time}
+                          timestampIso={message.createdAt}
+                          actions={messageActions}
+                        />
                       ) : null}
                     </div>
                   )
@@ -700,6 +739,7 @@ export function HerdrTranscriptBody({
                   trailing={isRevealingTarget ? trailing : null}
                   assistantLabel={assistantLabel}
                   isPending={isPending}
+                  messageActions={messageActions}
                 />
               )
             })

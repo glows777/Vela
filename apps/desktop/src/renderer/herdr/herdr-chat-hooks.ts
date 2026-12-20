@@ -13,6 +13,7 @@ import { vela } from '../vela.ts'
 import {
   type HerdrMessageAttachment,
   isImageAttachmentName,
+  seedHerdrAttachmentPreview,
 } from './herdr-attachment-chips.tsx'
 import { sanitizePutFilename } from './view-helpers.ts'
 
@@ -78,6 +79,28 @@ export function prepareHerdrSendAttachments(
     })
   }
   return { ok: true, items }
+}
+
+export async function uploadHerdrAttachments(
+  address: string,
+  rawAttachments: readonly ComposerAttachment[],
+  optimisticAttachments: readonly HerdrMessageAttachment[],
+): Promise<string[]> {
+  const uploadedPaths: string[] = []
+  for (let i = 0; i < rawAttachments.length; i++) {
+    const attachment = rawAttachments[i]!
+    const uploaded = await vela.herdr.put(
+      address,
+      sanitizePutFilename(attachment.name),
+      attachment.dataBase64!,
+    )
+    const preview = optimisticAttachments[i]?.preview
+    if (preview && uploaded.path) {
+      seedHerdrAttachmentPreview(address, uploaded.path, preview)
+    }
+    uploadedPaths.push(uploaded.path)
+  }
+  return uploadedPaths
 }
 
 /** Listens for `⌘F` / `Ctrl+F` find events on the active Herdr chat `<main>` container. */

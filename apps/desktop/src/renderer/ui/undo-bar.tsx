@@ -91,6 +91,9 @@ export function UndoBar() {
         undoing: false,
         error: cause instanceof Error ? cause.message : String(cause),
       })
+      if (current?.id === entry.id) {
+        timer = setTimeout(() => dismissUndo(entry.id), 5500)
+      }
     }
   }
 

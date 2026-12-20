@@ -1158,17 +1158,6 @@
   }
 
   /* branching */
-  .vela-branch-actions {
-    opacity: 0;
-  }
-
-  /* Message actions stay out of the way until the pointer or focus reaches the message. */
-  :hover > .vela-branch-actions,
-  .vela-branch-actions:focus-within,
-  .vela-branch-actions[data-branches="true"] {
-    opacity: 1;
-  }
-
   .vela-branch-tree ul {
     margin: 0;
     padding: 0;

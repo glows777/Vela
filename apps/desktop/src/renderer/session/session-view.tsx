@@ -61,8 +61,8 @@ import { StatusShimmer } from '../ui/status-shimmer.tsx'
 import { CheckoutBadge } from './checkout-controls.tsx'
 import { InspectorNavigation } from './inspector-navigation.ts'
 import {
-  buildRetryPromptMap,
   currentStage,
+  deriveSessionWaitingState,
   shouldShowSessionStatusChip,
 } from './progress.ts'
 import {
@@ -71,7 +71,11 @@ import {
   renameDraftFor,
   takeRenameDraft,
 } from './rename-draft.ts'
-import { useSessionBranchActions } from './session-branch-actions.tsx'
+import {
+  NATIVE_RETRY_META,
+  useSessionBranchActions,
+  useSessionMessageActions,
+} from './session-branch-actions.tsx'
 import { SessionErrorCard } from './session-error-card.tsx'
 import { SessionFindBar } from './session-find.tsx'
 import { SessionTopbar, type ThreadChrome } from './session-topbar.tsx'
@@ -331,33 +335,8 @@ export function SessionView({
   )
   const activeRunId = stream?.runId
   const earlier = !lark && live.earlier
-  const waitingReason =
-    session.state === 'waiting' &&
-    !session.pendingApproval &&
-    session.waitingReason &&
-    !messages.some(
-      (m) =>
-        m.role === 'assistant' &&
-        m.text.trim() === session.waitingReason?.trim(),
-    )
-      ? session.waitingReason
-      : undefined
-  const activeApproval =
-    session.state === 'waiting' && !running
-      ? session.pendingApproval
-      : undefined
-  const approvalPrompt = (
-    activeApproval?.question ||
-    activeApproval?.summary ||
-    ''
-  ).trim()
-  const duplicatePromptInMessages = Boolean(
-    activeApproval?.kind === 'question' &&
-      approvalPrompt &&
-      messages.some(
-        (m) => m.role === 'assistant' && m.text.trim() === approvalPrompt,
-      ),
-  )
+  const { waitingReason, activeApproval, duplicatePromptInMessages } =
+    deriveSessionWaitingState(session, messages, running)
   const status = live.status || waitingReason
   const rawRetryText =
     activeFailure &&
@@ -418,31 +397,34 @@ export function SessionView({
     else setConfirmDelete(trigger)
   }
 
-  const retryPrompt = useCallback(
-    (prompt: string, runKey: string, holdUntilRun = false) => {
-      if (retryingRunId === runKey) return
-      setRetryingRunId(runKey)
-      setNotice('')
-      transcript.current?.jumpToBottom()
-      void sendInSession(project, session, prompt, setNotice)
-        .then((ok) => {
-          if (!ok || !holdUntilRun) {
-            setRetryingRunId((cur) => (cur === runKey ? undefined : cur))
-          }
-        })
-        .catch(() => {
-          setRetryingRunId((cur) => (cur === runKey ? undefined : cur))
-        })
-    },
-    [project, retryingRunId, session],
+  const focusComposer = useCallback(
+    () => setAutoFocusSeq((value) => value + 1),
+    [],
   )
-
-  const canRetryMessages =
-    !running && !lark && !session.archived && !edit && !retryingRunId
-  const retryPrompts = useMemo(
-    () => (canRetryMessages ? buildRetryPromptMap(messages) : undefined),
-    [canRetryMessages, messages],
-  )
+  const {
+    retryPrompt,
+    canRetryMessages,
+    retryTargets,
+    handleRetryMessage,
+    handleReplyMessage,
+    handleConfirmSend,
+  } = useSessionMessageActions({
+    project,
+    session,
+    messages,
+    lark,
+    running,
+    editing: Boolean(edit),
+    branchBlocked: branching.blocked,
+    branchPending: branching.pending,
+    retryingRunId,
+    setRetryingRunId,
+    setNotice,
+    onFocusComposer: focusComposer,
+    onDismissRewindUndo: branching.dismissRewindUndo,
+    transcriptRef: transcript,
+    retryFromMessage: branching.retryFromMessage,
+  })
   const findVersion = `${messages.length}:${messages[0]?.id ?? ''}:${messages.at(-1)?.id ?? ''}:${stream ? '1' : '0'}`
   const handleLoadEarlier = async () => {
     if (loadingEarlier || lark) return
@@ -553,9 +535,17 @@ export function SessionView({
                 message={message}
                 group={lark}
                 activeTodoToolId={activeTodoToolId}
-                actionsForPart={branching.row}
-                retryPrompt={retryPrompts?.get(message.id)}
-                onRetry={canRetryMessages ? retryPrompt : undefined}
+                partActionHandlers={branching.row}
+                messageActions={
+                  branching.isNativeBranching ? NATIVE_RETRY_META : undefined
+                }
+                retryPrompt={retryTargets?.get(message.id)?.prompt}
+                onRetry={canRetryMessages ? handleRetryMessage : undefined}
+                onReply={
+                  !lark && !session.archived && !edit
+                    ? handleReplyMessage
+                    : undefined
+                }
                 hideActions={Boolean(
                   activeRunId &&
                     message.role === 'assistant' &&
@@ -623,6 +613,7 @@ export function SessionView({
             />
           </div>
         ) : null}
+        {branching.rewindBanner}
         {edit ? (
           <>
             <Composer
@@ -630,7 +621,7 @@ export function SessionView({
               label="Edit message"
               draftKey={edit.key}
               focusSignal={1}
-              onConfirm={() => transcript.current?.jumpToBottom()}
+              onConfirm={handleConfirmSend}
               onSend={async (text, attachments) => {
                 if (branching.blocked || branching.pending || branching.stale) {
                   setNotice(
@@ -746,7 +737,7 @@ export function SessionView({
                 ? () => void stop(session, lark ? setNotice : undefined)
                 : undefined
             }
-            onConfirm={() => transcript.current?.jumpToBottom()}
+            onConfirm={handleConfirmSend}
             onSend={(text, attachments, isCurrent) => {
               if (isCurrent()) setNotice('')
               return sendInSession(project, session, text, setNotice, {
