@@ -1,0 +1,220 @@
+#if os(iOS)
+import SwiftUI
+import VelaProtocol
+
+/// Detached iOS 26 Liquid Glass Search tab (`Tab(role: .search)`) acting as the
+/// Quick Switcher across live and finished agents, supporting read-only replay,
+/// `New agent here`, and `Remove` for finished sessions.
+public struct QuickSwitcherView: View {
+    @Bindable private var session: BridgeSessionModel
+    @Binding private var path: NavigationPath
+    private let onTapNewAgent: (NewAgentSpacePrefill?) -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var searchText: String = ""
+    @State private var actions = TerminalActionState()
+
+    public init(
+        session: BridgeSessionModel,
+        path: Binding<NavigationPath>,
+        onTapNewAgent: @escaping (NewAgentSpacePrefill?) -> Void
+    ) {
+        self.session = session
+        _path = path
+        self.onTapNewAgent = onTapNewAgent
+    }
+
+    private var normalizedQuery: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private var matchingLive: [HerdrTerminal] {
+        let allLive = (session.snapshot?.terminals ?? []).filter(\.isLive)
+        return filterTerminals(allLive)
+    }
+
+    private var matchingFinished: [HerdrTerminal] {
+        guard let snapshot = session.snapshot else { return [] }
+        return filterTerminals(HerdrSidebarBuilder.finishedTerminals(from: snapshot))
+    }
+
+    public var body: some View {
+        let colors = VelaMonoColors.palette(for: colorScheme)
+
+        NavigationStack(path: $path) {
+            List {
+                if matchingLive.isEmpty && matchingFinished.isEmpty {
+                    ContentUnavailableView(
+                        normalizedQuery.isEmpty ? "Quick Switcher Ready" : "No Matching Sessions",
+                        systemImage: "magnifyingglass",
+                        description: Text(
+                            normalizedQuery.isEmpty
+                                ? "Search live and finished local or remote Herdr sessions."
+                                : "No sessions matched \"\(searchText)\"."
+                        )
+                    )
+                } else {
+                    if !matchingLive.isEmpty {
+                        Section("Live (\(matchingLive.count))") {
+                            ForEach(matchingLive) { terminal in
+                                Button {
+                                    path.append(terminal.address)
+                                } label: {
+                                    quickRow(terminal, isFinished: false, colors: colors)
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    TerminalContextMenuItems(
+                                        terminal: terminal,
+                                        session: session,
+                                        actions: actions,
+                                        onNewAgentHere: { onTapNewAgent($0) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if !matchingFinished.isEmpty {
+                        Section("Finished (\(matchingFinished.count))") {
+                            ForEach(matchingFinished) { terminal in
+                                Button {
+                                    path.append(terminal.address)
+                                } label: {
+                                    quickRow(terminal, isFinished: true, colors: colors)
+                                }
+                                .buttonStyle(.plain)
+                                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                    Button(role: .destructive) {
+                                        removeFinished(terminal.address)
+                                    } label: {
+                                        Label("Remove", systemImage: "trash")
+                                    }
+                                }
+                                .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                                    Button {
+                                        spawnHere(terminal)
+                                    } label: {
+                                        Label("New Agent", systemImage: "plus")
+                                    }
+                                    .tint(colors.live)
+                                }
+                                .contextMenu {
+                                    TerminalContextMenuItems(
+                                        terminal: terminal,
+                                        session: session,
+                                        actions: actions,
+                                        onNewAgentHere: { onTapNewAgent($0) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .searchable(text: $searchText, prompt: "Search live & finished agents")
+            .scrollEdgeEffectStyle(.soft, for: .all)
+            .navigationTitle("Quick Switcher")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        onTapNewAgent(nil)
+                    } label: {
+                        Image(systemName: "plus")
+                            .fontWeight(.semibold)
+                    }
+                    .accessibilityLabel("New agent")
+                }
+            }
+            .navigationDestination(for: String.self) { address in
+                AgentDetailShellView(
+                    session: session,
+                    address: address,
+                    onNewAgentHere: { onTapNewAgent($0) }
+                )
+            }
+        }
+        .terminalActionDialogs(state: actions, session: session)
+    }
+
+    private func quickRow(
+        _ terminal: HerdrTerminal,
+        isFinished: Bool,
+        colors: VelaMonoColors
+    ) -> some View {
+        let title = HerdrTerminalClassifier.displayTitle(terminal, snapshot: session.snapshot)
+        let engine = HerdrTerminalClassifier.engineTag(terminal)
+        let mark = isFinished ? nil : HerdrTerminalClassifier.sidebarStatusMark(terminal)
+        let ts = isFinished
+            ? (terminal.finishedMs ?? terminal.statusMs ?? terminal.createdMs)
+            : (terminal.statusMs ?? terminal.createdMs)
+        let rel = HerdrSidebarSorter.formatRelativeTime(timestampMs: ts)
+
+        return HStack(spacing: 11) {
+            EngineIcon(engine: engine, size: 19, monochrome: isFinished)
+                .opacity(isFinished ? 0.65 : 1)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(isFinished ? colors.inkSecondary : colors.ink)
+                    .lineLimit(1)
+                Text(
+                    [
+                        terminal.machine ?? "This computer",
+                        HerdrPathHelpers.shortenedCwd(terminal.foreground?.cwd ?? terminal.cwd),
+                    ]
+                    .filter { !$0.isEmpty }
+                    .joined(separator: " · ")
+                )
+                .font(.caption)
+                .foregroundStyle(colors.inkTertiary)
+                .lineLimit(1)
+            }
+
+            Spacer(minLength: 6)
+
+            if let mark {
+                VelaStatusMark(state: mark, size: 13)
+            } else if isFinished {
+                Text("Finished")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(colors.inkTertiary)
+            }
+
+            Text(rel)
+                .font(.caption2.monospaced())
+                .foregroundStyle(colors.inkTertiary)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func filterTerminals(_ list: [HerdrTerminal]) -> [HerdrTerminal] {
+        guard !normalizedQuery.isEmpty else { return list }
+        let q = normalizedQuery
+        return list.filter { terminal in
+            let title = HerdrTerminalClassifier.displayTitle(terminal, snapshot: session.snapshot).lowercased()
+            return title.contains(q)
+                || terminal.address.lowercased().contains(q)
+                || HerdrTerminalClassifier.engineTag(terminal).lowercased().contains(q)
+                || (terminal.machine?.lowercased().contains(q) ?? false)
+                || terminal.cwd.lowercased().contains(q)
+        }
+    }
+
+    private func spawnHere(_ terminal: HerdrTerminal) {
+        let ctx = HerdrSidebarBuilder.resolveSpaceContext(for: terminal, in: session.snapshot)
+        onTapNewAgent(NewAgentSpacePrefill(machine: ctx.machine, cwd: ctx.cwd, spaceId: ctx.realSpaceId))
+    }
+
+    private func removeFinished(_ address: String) {
+        Task {
+            do {
+                try await session.removeTerminal(address)
+            } catch {
+                actions.actionError = error.localizedDescription
+            }
+        }
+    }
+}
+#endif

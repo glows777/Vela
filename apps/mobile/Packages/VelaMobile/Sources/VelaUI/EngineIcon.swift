@@ -78,7 +78,7 @@ public struct EngineIcon: View {
             case .shell:
                 Image(systemName: "terminal")
                     .font(.system(size: size * 0.78, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(monochrome ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
             }
         }
         .frame(width: size, height: size)
@@ -178,8 +178,8 @@ public struct EngineIcon: View {
                 primarySail.fill(
                     LinearGradient(
                         colors: [
-                            Color(red: 0.071, green: 0.247, blue: 0.212), // Deep Vela pine ink
-                            Color(red: 0.122, green: 0.478, blue: 0.325), // Vela live emerald
+                            Color(red: 0.094, green: 0.435, blue: 0.341), // Luminous Vela pine-emerald
+                            Color(red: 0.204, green: 0.827, blue: 0.600), // Vela live emerald #34D399
                         ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing

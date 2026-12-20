@@ -8,9 +8,9 @@ Vela for iPhone is a native **iOS 26.0+** Swift 6 / SwiftUI client for your Vela
 
 - **[Vela.xcodeproj](Vela.xcodeproj)**: Thin iOS 26+ app shell containing `VelaApp.swift`, `Welcome.swift`, the 3D Metal Paper Press (`Vela/Stage/*`), fonts, sounds, artwork, `Info.plist`, and Xcode unit/UI tests.
 - **[Packages/VelaMobile](Packages/VelaMobile)**: Local SwiftPM package (`swift-tools-version: 6.2`, Swift 6 strict concurrency):
-  - `VelaProtocol`: `Codable` + `Sendable` wire models aligned with `apps/desktop/src/shared/{herdr,herdr-machines,herdr-model,workspace-inspector,bridge}.ts`, binary PTY frame codec (`PTYFrameCodec`), `vela://pair` & `vela://terminal` deep-link parser (`VelaDeepLink`), WebSocket + `/v1/health` client (`BridgeClient`), `KeychainCredentialStore`, and `ProvisioningExpiryReader`.
-  - `VelaUI`: Mono Light / OLED Dark theme & iOS 26 Liquid Glass helpers, 5-engine brand vector shapes (`EngineIcon`), camera QR scanner (`QRScannerView`), Tailscale Bridge pairing flow (`PairingView`), and the floating Liquid Glass root shell (`VelaRootView`).
-  - `VelaMobileTests`: Fast macOS Swift Testing suite covering wire decoding, binary PTY framing, deep links, provisioning profile expiry parsing, and credential storage.
+  - `VelaProtocol`: Dependency-free `Codable` + `Sendable` wire models aligned with `apps/desktop/src/shared/{herdr,herdr-machines,herdr-model,workspace-inspector,bridge}.ts`, Desktop sidebar/grouping/multi-pane/sort/RPC parity (`HerdrSidebarTypes`, `HerdrTerminalClassifier`, `HerdrSidebarQueries`, `HerdrSidebarModel`, `HerdrSidebarSortAndSpaces`, `HerdrRPCModels`), binary PTY frame codec (`PTYFrameCodec`), `vela://pair` & `vela://terminal` deep-link parser (`VelaDeepLink`), WebSocket + `/v1/health` client (`BridgeClient`), `KeychainCredentialStore`, and `ProvisioningExpiryReader`.
+  - `VelaUI`: Mono Light / OLED Dark theme & iOS 26 Liquid Glass helpers, 5-engine brand vector shapes (`EngineIcon`), Pack A status marks (`VelaStatusMark`), camera QR scanner (`QRScannerView`), Tailscale Bridge pairing (`PairingView`), floating Liquid Glass root shell (`VelaRootView`, `InboxTabView`, `AgentsTabView`, `QuickSwitcherView`, `SettingsTabView`, `NewAgentSheet`, `AgentDetailShellView`), and interactive native `SwiftTerm` (`1.18.0`, `.iOS`-only) terminal (`SwiftTermTerminalView`, `TerminalStageView`).
+  - `VelaMobileTests`: Fast macOS Swift Testing suite covering wire decoding, binary PTY framing, Desktop sidebar/grouping/sort parity, deep links, provisioning profile expiry parsing, and credential storage.
 
 <br clear="right">
 
@@ -23,7 +23,19 @@ Vela for iPhone is a native **iOS 26.0+** Swift 6 / SwiftUI client for your Vela
   2. **Paste Link**: Parses a `vela://pair?...` URI from the clipboard (or tap a `vela://pair?...` link directly in iOS).
   3. **Manual Setup**: Enter your `https://` (recommended via `tailscale serve`) or `http://` Bridge URL and 256-bit Bearer token.
 - Vela verifies `GET /v1/health` with `Authorization: Bearer <token>` before storing credentials in the iOS Keychain (`kSecAttrAccessibleAfterFirstUnlock`).
-- Once paired, the app switches to the Mono Liquid Glass root shell (`Inbox`, `Agents`, `Settings`, and the detached iOS 26 search tab). You can replay the Paper Press intro or re-pair anytime from **Settings**.
+- Once paired, the app transitions via the concentric Liquid Glass portal into the Mono root shell. You can replay the Paper Press intro or re-pair anytime from **Settings**.
+
+## Inbox, Agents, Quick Switcher & Interactive Terminal
+
+- **Inbox**: Shows vermilion **Needs You** approval/error cards (capped at 2 visible with an expand toggle) above **Active & Recent** agents with real 5-engine brand icons (`claude`, `codex`, `pi`, `agy`, `vela`), Pack A live status marks (`thinking`, `working`, `blocked`, `done`), relative timestamps, and a top-left `N hosts · M live` status pill.
+- **Agents**: Mirrors Vela Desktop's `Machine → Space / Project` hierarchy with **By space / By recent / By status / By name** sorting, L-nested multi-pane tabs (`P1`/`P2`), collapsible `>_ N` workspace terminals (processes sorted before shells), and long-press actions (Rename, Pin/Unpin, Mark Unread, Interrupt, New Agent Here, Kill with dependent-child warning, Remove).
+- **Quick Switcher**: Detached iOS 26 `Search` tab filtering across live and finished sessions with swipe/context **New Agent Here** and **Remove** actions.
+- **New Agent Sheet**: Concentric Liquid Glass modal with 5 real engine icons + `Terminal` (`zsh`), grouped Machine/Space selector, **Bypass permissions** toggle (default ON for `claude`, `codex`, `agy`), and optional session name & initial prompt.
+- **Interactive Native Terminal (`SwiftTerm`)**:
+  - Live framed `herdr.attach` (`resumed: true`, unfocused) over binary `0x01`/`0x02` PTY frames with CREDIT `ack` flow control and loud error surfacing on failed writes.
+  - **Space Terminals strip**: Switch between the agent PTY and sibling workspace shells or tap `+` to spawn a new `zsh` shell in the same space.
+  - **`[80c | Fit]` grid protection**: Default `80c` mode preserves the exact remote `(cols, rows)` emulator grid with smooth 2D scrolling across viewport and keyboard-height changes so mobile viewing never squishes Desktop `Herdr.app` terminals; `Fit` resizes only when explicitly toggled and focused.
+  - **Mobile accessory key bar**: Single-row `Esc`, `Tab`, sticky `Ctrl`, arrow keys, `^C`, and `↵` (`Return`) alongside `[80c | Fit]`, plus immediate non-cancelled `herdr.detach` and `setActiveTerminal(nil)` cleanup when leaving or backgrounding.
 
 ## Verify
 
