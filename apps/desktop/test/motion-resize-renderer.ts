@@ -1066,7 +1066,16 @@ export async function verifyMotionAndResize(
     expect(await changesDrawer.isVisible()).toBe(true)
     expect(await page.locator('form.vela-composer-anchor').count()).toBe(0)
 
-    // Unfocused 140-col PTY supports smooth horizontal scroll instead of clipping!
+    // Unfocused 140-col PTY supports smooth horizontal scroll instead of clipping,
+    // and surfaces a compact top-right `Fit width` pill!
+    const fitPill = termStage.locator('[data-terminal-fit-pill="true"]')
+    await fitPill.waitFor()
+    expect(await fitPill.textContent()).toContain('Fit width')
+    expect(await fitPill.getAttribute('data-terminal-overflow-cols')).toBe(
+      '140',
+    )
+    expect(await fitPill.getAttribute('title')).toContain('140 columns')
+
     const unfocusedScroll = await termStage
       .getByRole('application', { name: 'Terminal' })
       .evaluate((el) => {
@@ -1087,10 +1096,12 @@ export async function verifyMotionAndResize(
       unfocusedScroll.clientWidth,
     )
     expect(unfocusedScroll.after).toBeGreaterThan(0)
+    expect(await fitPill.isVisible()).toBe(true)
 
-    // Click terminal to engage -> scrollLeft resets to 0, fits columns, sends RESIZE.
+    // Click terminal to engage -> scrollLeft resets to 0, fits columns, sends RESIZE, hides Fit width pill.
     await termStage.getByRole('application', { name: 'Terminal' }).click()
     await settleFrames(page)
+    expect(await fitPill.count()).toBe(0)
     const engagedCheck = await termStage
       .getByRole('application', { name: 'Terminal' })
       .evaluate((el) => ({
@@ -1106,6 +1117,36 @@ export async function verifyMotionAndResize(
     )
     expect(splitResize).not.toBeNull()
 
+    // Re-entering Terminal mode via [ Chat | Terminal ] keeps unfocused peek (`engaged = false`),
+    // shows `Fit width`, and clicking the pill directly engages, fits, and hides the pill.
+    await viewModeGroup.getByText('Chat', { exact: true }).click()
+    await termStage.waitFor({ state: 'detached' })
+    await viewModeGroup.getByText('Terminal', { exact: true }).click()
+    await termStage.locator('[data-terminal-status="attached"]').waitFor()
+    await settleFrames(page)
+    await fitPill.waitFor()
+    const resizeCountBeforePill = await page.evaluate(
+      () =>
+        window.__motionResizeTest?.resizeCalls.filter(
+          (c) => c.terminal === 't1',
+        ).length ?? 0,
+    )
+    await fitPill.click()
+    await settleFrames(page)
+    expect(await fitPill.count()).toBe(0)
+    expect(
+      await termStage
+        .getByRole('application', { name: 'Terminal' })
+        .getAttribute('data-terminal-engaged'),
+    ).toBe('true')
+    const resizeCountAfterPill = await page.evaluate(
+      () =>
+        window.__motionResizeTest?.resizeCalls.filter(
+          (c) => c.terminal === 't1',
+        ).length ?? 0,
+    )
+    expect(resizeCountAfterPill).toBeGreaterThan(resizeCountBeforePill)
+
     // Closing Changes drawer gives main-stage Terminal full width and refits wider!
     await changesDrawer.getByRole('button', { name: 'Close drawer' }).click()
     await changesDrawer.waitFor({ state: 'detached' })
@@ -1117,6 +1158,25 @@ export async function verifyMotionAndResize(
           .at(-1) ?? null,
     )
     expect(expandedResize!.cols).toBeGreaterThan(splitResize!.cols)
+
+    // Unfocused terminal that already fits horizontally shows NO `Fit width` pill.
+    await page.evaluate(() =>
+      window.__motionResizeTest?.emitTerminalPatch('t1', { cols: 60 }),
+    )
+    await viewModeGroup.getByText('Chat', { exact: true }).click()
+    await termStage.waitFor({ state: 'detached' })
+    await viewModeGroup.getByText('Terminal', { exact: true }).click()
+    await termStage.locator('[data-terminal-status="attached"]').waitFor()
+    await settleFrames(page)
+    expect(
+      await termStage
+        .getByRole('application', { name: 'Terminal' })
+        .getAttribute('data-terminal-engaged'),
+    ).toBe('false')
+    expect(await fitPill.count()).toBe(0)
+    await page.evaluate(() =>
+      window.__motionResizeTest?.emitTerminalPatch('t1', { cols: 140 }),
+    )
 
     // Switch back to Chat mode via [ Chat | Terminal ] segmented control.
     await viewModeGroup.getByText('Chat', { exact: true }).click()

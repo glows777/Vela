@@ -13,13 +13,17 @@ import type {
   Session,
   TraySnapshot,
 } from '../shared/bridge.ts'
-import type { HerdrTranscriptCandidate } from '../shared/herdr.ts'
+import type {
+  HerdrContextUsage,
+  HerdrTranscriptCandidate,
+} from '../shared/herdr.ts'
 import type { HerdrModelChoice } from '../shared/herdr-model.ts'
 import { firstMessageTitle } from '../shared/local-submit.ts'
 import {
   isValidVelaSessionId,
   normalizeSessionTitle,
 } from './herdr/parsers/normalize.ts'
+import { mergeVelaNotices, parseVelaContextUsage } from './herdr/vela-remote.ts'
 import { toLocalProject } from './local-project.ts'
 import { toPendingApproval } from './runtime-approvals.ts'
 import {
@@ -120,8 +124,60 @@ export async function fetchDesktopSessionTitle(
 }
 
 const MAX_VELA_CANDIDATE_TITLE_CHARS = 120
+const MAX_LOCAL_VELA_NOTICES = 50
+const INITIAL_NOTICE_SCAN_LIMIT = 100
+const MAX_NOTICE_SCAN_LIMIT = 1000
+const LOCAL_VELA_NOTICE_TYPES = [
+  'notify',
+  'session_reset',
+  'branch_changed',
+] as const
 
-/** Fetches a local Vela CLI session page plus best-effort model and thinking level metadata. */
+async function fetchLocalVelaNotices(
+  rt: VelaRuntime,
+  sessionId: string,
+): Promise<Message[]> {
+  let limit = INITIAL_NOTICE_SCAN_LIMIT
+  while (true) {
+    const events = await rt.events.list({
+      sessionId,
+      types: LOCAL_VELA_NOTICE_TYPES,
+      order: 'desc',
+      limit,
+    })
+    const collected: Message[] = []
+    let hitReset = false
+    for (const event of events) {
+      if (
+        event.type === 'session_reset' ||
+        (event.type === 'branch_changed' && event.navigation)
+      ) {
+        hitReset = true
+        break
+      }
+      if (event.type !== 'notify' || !event.message.trim()) continue
+      collected.push({
+        id: `notify:${event.seq}`,
+        sessionId,
+        role: 'system',
+        text: event.message,
+        createdAt: event.timestamp,
+      })
+      if (collected.length >= MAX_LOCAL_VELA_NOTICES) break
+    }
+    if (
+      hitReset ||
+      collected.length >= MAX_LOCAL_VELA_NOTICES ||
+      events.length < limit ||
+      limit >= MAX_NOTICE_SCAN_LIMIT
+    ) {
+      return collected.reverse()
+    }
+    limit = Math.min(limit * 2, MAX_NOTICE_SCAN_LIMIT)
+  }
+}
+
+/** Fetches a local Vela CLI session page plus best-effort model, thinking, usage, and notice metadata. */
 export async function fetchLocalVelaSessionMessages(
   rt: VelaRuntime,
   input: Parameters<typeof fetchDesktopMessages>[1],
@@ -131,20 +187,32 @@ export async function fetchLocalVelaSessionMessages(
   prevCursor?: string
   model?: string
   effort?: string
+  contextUsage?: HerdrContextUsage
 }> {
-  const [page, inspect] = await Promise.all([
+  const isRecentPage = !input.before && !input.cursor && !input.after
+  const [page, inspect, notices] = await Promise.all([
     fetchDesktopMessages(rt, input, clientIdsByMessage),
     rt.sessions
       .inspect(input.sessionId, { includeEntries: false })
       .catch(() => undefined),
+    isRecentPage
+      ? fetchLocalVelaNotices(rt, input.sessionId)
+      : Promise.resolve<Message[]>([]),
   ])
   const model = inspect?.modelInfo?.ref?.trim() || undefined
   const effort = inspect?.thinkingLevel?.trim() || undefined
+  const contextUsage = parseVelaContextUsage(inspect?.usage)
+  const messages = mergeVelaNotices(page.messages, notices, {
+    minCreatedAt: page.prevCursor
+      ? page.messages[0]?.createdAt || undefined
+      : undefined,
+  })
   return {
-    messages: page.messages,
+    messages,
     ...(page.prevCursor ? { prevCursor: page.prevCursor } : {}),
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),
+    ...(contextUsage ? { contextUsage } : {}),
   }
 }
 

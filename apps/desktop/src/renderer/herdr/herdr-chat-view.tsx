@@ -192,6 +192,7 @@ export function HerdrChatView({
     isGuiChat,
     supportsSideChat,
     snapshot,
+    effectiveTranscript?.binding.engine,
   )
   const activeStartup =
     startupLaunch &&
@@ -351,9 +352,13 @@ export function HerdrChatView({
       if (!body && optimisticAttachments.length === 0) return false
       const isTuiCommand =
         optimisticAttachments.length === 0 && commands.isTuiCommand(body)
+      const skipOptimistic =
+        isTuiCommand ||
+        (optimisticAttachments.length === 0 &&
+          commands.shouldSkipOptimisticBubble(body))
 
       // Enqueue optimistic bubble & snap to bottom IMMEDIATELY before awaiting `put` uploads or `send`.
-      const optId = isTuiCommand
+      const optId = skipOptimistic
         ? null
         : optimistic.enqueue(body, optimisticAttachments)
       if (optId) conversationRef.current?.jumpToBottom()
@@ -403,6 +408,7 @@ export function HerdrChatView({
       optimistic.rollback,
       sideChat.ask,
       commands.isTuiCommand,
+      commands.shouldSkipOptimisticBubble,
       openInteractiveTerminal,
     ],
   )

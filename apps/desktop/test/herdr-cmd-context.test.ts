@@ -5,6 +5,7 @@ import type { Page } from 'playwright'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import tokensJson from '../design/tokens.json'
+import { getBuiltinHerdrCommands } from '../src/main/herdr/slash-commands.ts'
 import {
   formatContextTokens,
   formatContextTooltip,
@@ -362,6 +363,9 @@ describe('HerdrContextRing, slash command helpers, and shortcut classifier', () 
       ['src/renderer/herdr/use-herdr-shortcuts.ts', 800],
       ['src/renderer/herdr/herdr-model-picker.tsx', 700],
       ['src/renderer/herdr/herdr-chat-view.tsx', 760],
+      ['src/renderer/herdr/terminal-pane.tsx', 800],
+      ['src/main/herdr/vela-remote.ts', 800],
+      ['src/main/runtime-listing.ts', 800],
     ]
     for (const [rel, maxLines] of files) {
       const src = readFileSync(resolve(desktopRoot, rel), 'utf8')
@@ -384,6 +388,7 @@ type CmdContextTestHarness = {
   applyCalls: HerdrModelChangeInput[]
   listCommandsCalls: string[]
   pushUsage(address: string, usage?: HerdrContextUsage): void
+  pushSystemNotice(address: string, seq: number, text: string): void
   setFailNextSend(message: string | null): void
   addLaunchedTerminalToSnapshot(address: string): void
 }
@@ -423,6 +428,19 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
       status: { state: 'idle', app: 'agy' },
       labels: { 'herdr.space': 'sp-vela', 'vela.gui': '1' },
     }),
+    makeTerminal('t-vela', {
+      engine: 'vela',
+      argv: ['vela'],
+      title: 'Vela Fresh',
+      cwd: '/fixture/vela-app',
+      turn: 0,
+      status: { state: 'idle', app: 'vela' },
+      labels: {
+        'herdr.space': 'sp-vela',
+        'vela.gui': '1',
+        'vela.session': 'vela:id:sess-vela',
+      },
+    }),
   ]
 
   const herdrSnapshot: HerdrSnapshot = {
@@ -446,7 +464,7 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
               {
                 id: 'tab-1',
                 name: 'Agents',
-                terminals: ['t-claude', 't-pi', 't-agy'],
+                terminals: ['t-claude', 't-pi', 't-agy', 't-vela'],
               },
             ],
           },
@@ -527,18 +545,29 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
     },
   ]
 
+  const velaCommands: HerdrSlashCommand[] = [
+    ...getBuiltinHerdrCommands('vela'),
+    {
+      name: 'skill:ship-it',
+      description: 'Verify checks and open PR',
+      source: 'skill',
+    },
+  ]
+
   await page.addInitScript(
     ({
       settings,
       snapshot,
       modelState,
       commands,
+      velaCmds,
       nowMs,
     }: {
       settings: SettingsState
       snapshot: HerdrSnapshot
       modelState: HerdrModelState
       commands: HerdrSlashCommand[]
+      velaCmds: HerdrSlashCommand[]
       nowMs: number
     }) => {
       const sendCalls: Array<{ terminal: string; text: string }> = []
@@ -556,18 +585,46 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
         ['t-claude', { usedTokens: 113_420, maxTokens: 200_000, percent: 56 }],
         ['t-pi', { usedTokens: 42_000, maxTokens: null, percent: null }],
         ['t-agy', undefined],
+        ['t-vela', { usedTokens: 84_000, maxTokens: 200_000, percent: 42 }],
       ])
+      const extraMessagesByAddress = new Map<
+        string,
+        Array<{
+          id: string
+          sessionId: string
+          role: 'user' | 'assistant' | 'system'
+          text: string
+          createdAt: string
+        }>
+      >()
 
       const buildTranscript = (address: string): HerdrTranscriptState => {
         const term =
           liveSnapshot.terminals.find((t) => t.address === address) ??
           pendingRunTerminals.get(address)
+        const usage = usageByAddress.get(address)
+        if (address === 't-vela') {
+          const extras = extraMessagesByAddress.get(address) ?? []
+          return {
+            terminal: address,
+            binding: {
+              kind: 'vela-rpc',
+              engine: 'vela',
+              sessionId: 'sess-vela',
+              source: 'label',
+            },
+            messages: [...extras],
+            model: 'anthropic/claude-sonnet-4-5',
+            ...(usage ? { contextUsage: usage } : {}),
+            hasEarlier: false,
+            totalLines: extras.length,
+          }
+        }
         const engine = (term?.engine ?? 'claude') as
           | 'claude'
           | 'pi'
           | 'agy'
           | 'codex'
-        const usage = usageByAddress.get(address)
         return {
           terminal: address,
           binding: {
@@ -605,6 +662,19 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
         listCommandsCalls,
         pushUsage(address, usage) {
           usageByAddress.set(address, usage)
+          const next = buildTranscript(address)
+          for (const listener of transcriptListeners) listener(next)
+        },
+        pushSystemNotice(address, seq, text) {
+          const list = extraMessagesByAddress.get(address) ?? []
+          list.push({
+            id: `notify:${seq}`,
+            sessionId: `sess-${address}`,
+            role: 'system',
+            text,
+            createdAt: new Date(nowMs + seq * 1_000).toISOString(),
+          })
+          extraMessagesByAddress.set(address, list)
           const next = buildTranscript(address)
           for (const listener of transcriptListeners) listener(next)
         },
@@ -765,6 +835,7 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
           if (!liveSnapshot.terminals.some((t) => t.address === addr)) {
             return []
           }
+          if (addr === 't-vela') return structuredClone(velaCmds)
           return addr === 't-claude' || addr === 't-launched'
             ? structuredClone(commands)
             : []
@@ -811,6 +882,7 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
       snapshot: herdrSnapshot,
       modelState: claudeModelState,
       commands: claudeCommands,
+      velaCmds: velaCommands,
       nowMs: now,
     },
   )
@@ -1089,6 +1161,102 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
     await agents.getByRole('button', { name: /Agy Clean/ }).click()
     await page.locator('textarea[data-draft="herdr:t-agy"]').waitFor()
     expect(await ring.count()).toBe(0)
+
+    // 4b. Vela Herdr polish: aligned slash commands, no stuck optimistic bubbles on inline commands,
+    // durable multiline system notice exiting empty launch stage, bare /model -> Terminal, and context ring.
+    await agents.getByRole('button', { name: /Vela Fresh/ }).click()
+    const velaComposer = page.locator('textarea[data-draft="herdr:t-vela"]')
+    await velaComposer.waitFor()
+    await page.getByText('Start with Vela', { exact: true }).waitFor()
+    await ring.waitFor()
+    expect(await ring.textContent()).toContain('84k')
+    expect(await ring.textContent()).toContain('42%')
+
+    await velaComposer.fill('/')
+    const velaMenu = page.getByRole('listbox', { name: 'Slash commands' })
+    await velaMenu.waitFor()
+    const velaMenuText = await velaMenu.textContent()
+    expect(velaMenuText).toContain('/dream')
+    expect(velaMenuText).toContain('/memory')
+    expect(velaMenuText).toContain('/tasks')
+    expect(velaMenuText).toContain('/status')
+    expect(velaMenuText).not.toContain('/clear')
+    expect(velaMenuText).not.toContain('/settings')
+    expect(velaMenuText).not.toContain('/help')
+    await page.keyboard.press('Escape')
+
+    // Submitting /dream runs inline without opening Terminal mode and without leaving a stuck optimistic user bubble.
+    const sendsBeforeVela = await page.evaluate(
+      () => window.__herdrCmdCtxTest?.sendCalls.length ?? 0,
+    )
+    await velaComposer.fill('/dream')
+    await velaComposer.press('Enter')
+    await page.waitForFunction(
+      (n) => (window.__herdrCmdCtxTest?.sendCalls.length ?? 0) === n,
+      sendsBeforeVela + 1,
+    )
+    expect(
+      await page.locator('[data-herdr-terminal-stage="true"]').count(),
+    ).toBe(0)
+    expect(await page.locator('[data-optimistic="true"]').count()).toBe(0)
+
+    // Pushing a durable multiline notify event exits `Start with Vela` empty stage and preserves newlines.
+    await page.evaluate(() => {
+      window.__herdrCmdCtxTest?.pushSystemNotice(
+        't-vela',
+        7,
+        '[dream] Memory consolidated\n  • 2 notes updated',
+      )
+    })
+    const sysNotice = page.locator('[data-role="system"]')
+    await sysNotice.waitFor()
+    expect(
+      await page.getByText('Start with Vela', { exact: true }).count(),
+    ).toBe(0)
+    expect(await sysNotice.textContent()).toBe(
+      '[dream] Memory consolidated\n  • 2 notes updated',
+    )
+    expect(
+      await sysNotice.evaluate((el) => getComputedStyle(el).whiteSpace),
+    ).toBe('pre-wrap')
+
+    // `/model provider/id` runs inline without optimistic bubble or Terminal switch;
+    // bare `/model` switches to Terminal mode without an optimistic bubble.
+    await velaComposer.fill('/model openai/gpt-5')
+    await velaComposer.press('Enter')
+    await page.waitForFunction(
+      (n) => (window.__herdrCmdCtxTest?.sendCalls.length ?? 0) === n,
+      sendsBeforeVela + 2,
+    )
+    expect(
+      await page.locator('[data-herdr-terminal-stage="true"]').count(),
+    ).toBe(0)
+    expect(await page.locator('[data-optimistic="true"]').count()).toBe(0)
+
+    await velaComposer.fill('/model')
+    await velaComposer.press('Enter')
+    await page.waitForFunction(
+      (n) => (window.__herdrCmdCtxTest?.sendCalls.length ?? 0) === n,
+      sendsBeforeVela + 3,
+    )
+    await page
+      .locator('[data-herdr-terminal-stage="true"]')
+      .waitFor({ timeout: 5_000 })
+    await page
+      .getByRole('radiogroup', { name: 'View mode' })
+      .getByText('Chat', { exact: true })
+      .click()
+    await velaComposer.waitFor({ timeout: 5_000 })
+    expect(await page.locator('[data-optimistic="true"]').count()).toBe(0)
+
+    // `/skill:ship-it` still enqueues an optimistic user bubble as a real prompt.
+    await velaComposer.fill('/skill:ship-it')
+    await velaComposer.press('Enter')
+    await page.waitForFunction(
+      (n) => (window.__herdrCmdCtxTest?.sendCalls.length ?? 0) === n,
+      sendsBeforeVela + 4,
+    )
+    expect(await page.locator('[data-optimistic="true"]').count()).toBe(1)
 
     // 5. Non-Herdr route (Home): Herdr shortcuts do not open NewAgentDialog or popovers.
     await sidebar.getByRole('button', { name: 'Home', exact: true }).click()

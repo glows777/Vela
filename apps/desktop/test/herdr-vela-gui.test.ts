@@ -2,13 +2,18 @@ import { describe, expect, test } from 'bun:test'
 import type { RuntimeEvent, VelaRuntime } from '@glows777/vela'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import type { TranscriptExecResult } from '../src/main/herdr/parsers/types.ts'
+import type {
+  TranscriptExecResult,
+  TranscriptIO,
+} from '../src/main/herdr/parsers/types.ts'
 import { HerdrTranscriptService } from '../src/main/herdr/transcript-service.ts'
+import { loadVelaRpcState } from '../src/main/herdr/vela-remote.ts'
 import { isStandaloneVelaChangeEvent } from '../src/main/runtime-events.ts'
 import {
   fetchLocalVelaSessionMessages,
   listLocalVelaCandidates,
 } from '../src/main/runtime-listing.ts'
+import { MessageView } from '../src/renderer/components/message.tsx'
 import { HerdrBindBanner } from '../src/renderer/herdr/herdr-bind-banner.tsx'
 import { HERDR_HOME_TARGETS } from '../src/renderer/home/home.tsx'
 import type { Message } from '../src/shared/bridge.ts'
@@ -177,6 +182,11 @@ describe('HerdrTranscriptService Vela local/remote integration', () => {
             title: 'Remote session',
             model: 'openai/gpt-5',
             thinkingLevel: 'high',
+            usage: {
+              tokens: 64_000,
+              contextWindow: 200_000,
+              percent: 32,
+            },
           }
           if (argv.includes('--before')) {
             return {
@@ -261,6 +271,11 @@ describe('HerdrTranscriptService Vela local/remote integration', () => {
           messages: msgs,
           model: 'anthropic/claude-opus-4-5',
           effort: 'high',
+          contextUsage: {
+            usedTokens: 48_000,
+            maxTokens: 200_000,
+            percent: 24,
+          },
         }
       },
       listLocalVelaCandidates: async () => [
@@ -276,10 +291,15 @@ describe('HerdrTranscriptService Vela local/remote integration', () => {
     const updates: HerdrTranscriptState<Message>[] = []
     service.onUpdate((state) => updates.push(state))
 
-    // Local vela-rpc propagates model/effort and refreshes promptly on notifyVelaSessionChanged.
+    // Local vela-rpc propagates model/effort/contextUsage and refreshes promptly on notifyVelaSessionChanged.
     const localInit = await service.getTranscript('t-local-vela', true)
     expect(localInit.model).toBe('anthropic/claude-opus-4-5')
     expect(localInit.effort).toBe('high')
+    expect(localInit.contextUsage).toEqual({
+      usedTokens: 48_000,
+      maxTokens: 200_000,
+      percent: 24,
+    })
     expect(localInit.messages.map((m) => m.text)).toEqual(['Local reply v1'])
 
     localVersion = 2
@@ -314,6 +334,11 @@ describe('HerdrTranscriptService Vela local/remote integration', () => {
       .at(-1)
     expect(remoteLoaded?.model).toBe('openai/gpt-5')
     expect(remoteLoaded?.effort).toBe('high')
+    expect(remoteLoaded?.contextUsage).toEqual({
+      usedTokens: 64_000,
+      maxTokens: 200_000,
+      percent: 32,
+    })
     expect(remoteLoaded?.sessionTitle).toBe('Remote session')
     expect(remoteLoaded?.hasEarlier).toBe(true)
     expect(remoteLoaded?.messages.map((m) => m.text)).toEqual([
@@ -322,6 +347,11 @@ describe('HerdrTranscriptService Vela local/remote integration', () => {
 
     const remoteEarlier = await service.loadEarlier('box/t-remote-vela')
     expect(remoteEarlier.hasEarlier).toBe(false)
+    expect(remoteEarlier.contextUsage).toEqual({
+      usedTokens: 64_000,
+      maxTokens: 200_000,
+      percent: 32,
+    })
     expect(remoteEarlier.messages.map((m) => m.text)).toEqual([
       'Running remote check',
       'Latest remote turn',
@@ -609,11 +639,499 @@ describe('Local runtime Vela helpers and UI surfaces', () => {
       isStandaloneVelaChangeEvent({
         ...baseEvt,
         projectId: null,
+        type: 'notify',
+        level: 'info',
+        message: '[dream] Consolidated 2 memories',
+      } as RuntimeEvent),
+    ).toBe(true)
+    expect(
+      isStandaloneVelaChangeEvent({
+        ...baseEvt,
+        projectId: 'proj-1',
+        type: 'notify',
+        level: 'info',
+        message: '[dream] Project notice',
+      } as RuntimeEvent),
+    ).toBe(false)
+    expect(
+      isStandaloneVelaChangeEvent({
+        ...baseEvt,
+        projectId: null,
         type: 'run_started',
         runId: 'r1',
         trigger: 'user',
       } as RuntimeEvent),
     ).toBe(false)
+  })
+
+  test('fetchLocalVelaSessionMessages merges post-reset durable notices, enforces 50-notice cap, derives contextUsage, and skips notices on backward paging', async () => {
+    const eventsCalls: unknown[] = []
+    const allEvents: RuntimeEvent[] = [
+      {
+        seq: 1,
+        sessionId: 'local-notice',
+        projectId: null,
+        timestamp: '2026-12-18T00:00:01.000Z',
+        type: 'notify',
+        level: 'info',
+        message: 'Stale before reset',
+      },
+      {
+        seq: 2,
+        sessionId: 'local-notice',
+        projectId: null,
+        timestamp: '2026-12-18T00:00:02.000Z',
+        type: 'session_reset',
+      },
+      {
+        seq: 3,
+        sessionId: 'local-notice',
+        projectId: null,
+        timestamp: '2026-12-18T00:00:03.000Z',
+        type: 'notify',
+        level: 'info',
+        message: 'Stale before branch nav',
+      },
+      {
+        seq: 4,
+        sessionId: 'local-notice',
+        projectId: null,
+        timestamp: '2026-12-18T00:00:04.000Z',
+        type: 'branch_changed',
+        navigation: true,
+      },
+      {
+        seq: 9,
+        sessionId: 'local-notice',
+        projectId: null,
+        timestamp: '2026-12-18T00:00:10.000Z',
+        type: 'notify',
+        level: 'info',
+        message: '[dream] Starting memory consolidation...',
+      },
+      {
+        seq: 10,
+        sessionId: 'local-notice',
+        projectId: null,
+        timestamp: '2026-12-18T00:00:10.000Z',
+        type: 'notify',
+        level: 'info',
+        message: '[memory] 2 memories\n   [fact] Project rules',
+      },
+      {
+        seq: 11,
+        sessionId: 'local-notice',
+        projectId: null,
+        timestamp: '2026-12-18T00:00:11.000Z',
+        type: 'branch_changed',
+        navigation: false,
+      },
+      {
+        seq: 12,
+        sessionId: 'local-notice',
+        projectId: null,
+        timestamp: '2026-12-18T00:00:12.000Z',
+        type: 'notify',
+        level: 'info',
+        message: '   \n  ',
+      },
+      {
+        seq: 13,
+        sessionId: 'local-notice',
+        projectId: null,
+        timestamp: '2026-12-18T00:00:15.000Z',
+        type: 'notify',
+        level: 'info',
+        message: '[tasks] No background tasks running',
+      },
+    ]
+
+    let usage: { tokens: number; contextWindow: number; percent: number } = {
+      tokens: 113_420,
+      contextWindow: 200_000,
+      percent: 57,
+    }
+    const fakeRuntime = {
+      sessions: {
+        get: async () => ({
+          id: 'local-notice',
+          projectId: null,
+          createdAt: '2026-12-18T00:00:00.000Z',
+        }),
+        messages: async () => ({
+          messages: [
+            {
+              id: 'm1',
+              sessionId: 'local-notice',
+              runId: null,
+              seq: 5,
+              kind: 'message',
+              role: 'user',
+              text: 'Hello',
+              content: [{ type: 'text', text: 'Hello' }],
+              createdAt: '2026-12-18T00:00:05.000Z',
+            },
+            {
+              id: 'm2',
+              sessionId: 'local-notice',
+              runId: 'r1',
+              seq: 6,
+              kind: 'message',
+              role: 'assistant',
+              text: 'Hi there',
+              content: [{ type: 'text', text: 'Hi there' }],
+              createdAt: '2026-12-18T00:00:12.000Z',
+            },
+          ],
+        }),
+        inspect: async () => ({
+          modelInfo: { ref: 'anthropic/claude-sonnet-4-5' },
+          thinkingLevel: 'high',
+          usage,
+        }),
+      },
+      events: {
+        list: async (opts: {
+          types?: readonly string[]
+          order?: 'asc' | 'desc'
+          limit?: number
+        }) => {
+          eventsCalls.push(opts)
+          const filtered = opts.types
+            ? allEvents.filter((e) => opts.types!.includes(e.type))
+            : [...allEvents]
+          const sorted =
+            opts.order === 'desc' ? [...filtered].reverse() : filtered
+          return opts.limit !== undefined ? sorted.slice(0, opts.limit) : sorted
+        },
+      },
+      bindings: { list: async () => [] },
+      settings: { get: async () => ({ lark: { enabled: false } }) },
+    } as unknown as VelaRuntime
+
+    const page = await fetchLocalVelaSessionMessages(
+      fakeRuntime,
+      { sessionId: 'local-notice', recent: true, limit: 20 },
+      { getForMessage: () => undefined },
+    )
+    expect(page.contextUsage).toEqual({
+      usedTokens: 113_420,
+      maxTokens: 200_000,
+      percent: 57,
+    })
+    expect(
+      page.messages.map((m) => ({ id: m.id, role: m.role, text: m.text })),
+    ).toEqual([
+      { id: 'm1', role: 'user', text: 'Hello' },
+      {
+        id: 'notify:9',
+        role: 'system',
+        text: '[dream] Starting memory consolidation...',
+      },
+      {
+        id: 'notify:10',
+        role: 'system',
+        text: '[memory] 2 memories\n   [fact] Project rules',
+      },
+      { id: 'm2', role: 'assistant', text: 'Hi there' },
+      {
+        id: 'notify:13',
+        role: 'system',
+        text: '[tasks] No background tasks running',
+      },
+    ])
+
+    // Zero tokens omits contextUsage; unknown contextWindow keeps maxTokens/percent null.
+    usage = { tokens: 0, contextWindow: 200_000, percent: 0 }
+    const zeroUsage = await fetchLocalVelaSessionMessages(
+      fakeRuntime,
+      { sessionId: 'local-notice', recent: true, limit: 20 },
+      { getForMessage: () => undefined },
+    )
+    expect(zeroUsage.contextUsage).toBeUndefined()
+
+    usage = {
+      tokens: 42_000,
+      contextWindow: 0,
+      percent: 50,
+    }
+    const unknownWindow = await fetchLocalVelaSessionMessages(
+      fakeRuntime,
+      { sessionId: 'local-notice', recent: true, limit: 20 },
+      { getForMessage: () => undefined },
+    )
+    expect(unknownWindow.contextUsage).toEqual({
+      usedTokens: 42_000,
+      maxTokens: null,
+      percent: null,
+    })
+
+    usage = {
+      tokens: 240_000,
+      contextWindow: 200_000,
+      percent: 120,
+    }
+    const clampedUsage = await fetchLocalVelaSessionMessages(
+      fakeRuntime,
+      { sessionId: 'local-notice', recent: true, limit: 20 },
+      { getForMessage: () => undefined },
+    )
+    expect(clampedUsage.contextUsage).toEqual({
+      usedTokens: 240_000,
+      maxTokens: 200_000,
+      percent: 100,
+    })
+
+    // When prevCursor is set (older history exists), exclude pre-window notices older than messages[0].createdAt.
+    const pagedRuntime = {
+      ...fakeRuntime,
+      sessions: {
+        ...fakeRuntime.sessions,
+        messages: async (opts: { before?: string }) =>
+          opts.before
+            ? {
+                messages: [
+                  {
+                    id: 'm9',
+                    sessionId: 'local-notice',
+                    runId: null,
+                    seq: 9,
+                    kind: 'message',
+                    role: 'user',
+                    text: 'Older history before window',
+                    content: [
+                      { type: 'text', text: 'Older history before window' },
+                    ],
+                    createdAt: '2026-12-18T00:00:05.000Z',
+                  },
+                ],
+              }
+            : {
+                prevCursor: '9',
+                messages: [
+                  {
+                    id: 'm10',
+                    sessionId: 'local-notice',
+                    runId: null,
+                    seq: 10,
+                    kind: 'message',
+                    role: 'user',
+                    text: 'Window start',
+                    content: [{ type: 'text', text: 'Window start' }],
+                    createdAt: '2026-12-18T00:00:11.000Z',
+                  },
+                  {
+                    id: 'm11',
+                    sessionId: 'local-notice',
+                    runId: 'r2',
+                    seq: 11,
+                    kind: 'message',
+                    role: 'assistant',
+                    text: 'Window reply',
+                    content: [{ type: 'text', text: 'Window reply' }],
+                    createdAt: '2026-12-18T00:00:13.000Z',
+                  },
+                ],
+              },
+      },
+    } as unknown as VelaRuntime
+    const pagedRecent = await fetchLocalVelaSessionMessages(
+      pagedRuntime,
+      { sessionId: 'local-notice', recent: true, limit: 2 },
+      { getForMessage: () => undefined },
+    )
+    expect(pagedRecent.prevCursor).toBe('10')
+    expect(pagedRecent.messages.map((m) => m.id)).toEqual([
+      'm10',
+      'm11',
+      'notify:13',
+    ])
+
+    // Backward paging (`before`) skips durable notice scan.
+    const callsBefore = eventsCalls.length
+    const olderPage = await fetchLocalVelaSessionMessages(
+      fakeRuntime,
+      { sessionId: 'local-notice', before: '6', limit: 20 },
+      { getForMessage: () => undefined },
+    )
+    expect(
+      eventsCalls
+        .slice(callsBefore)
+        .some((c) => (c as { types?: string[] }).types?.includes('notify')),
+    ).toBe(false)
+    expect(olderPage.messages.every((m) => !m.id.startsWith('notify:'))).toBe(
+      true,
+    )
+
+    // Cap at 50 most recent notices in ascending seq order.
+    const manyEvents: RuntimeEvent[] = Array.from({ length: 65 }, (_, idx) => ({
+      seq: idx + 1,
+      sessionId: 'local-notice',
+      projectId: null,
+      timestamp: `2026-12-18T00:01:${String(idx % 60).padStart(2, '0')}.000Z`,
+      type: 'notify',
+      level: 'info',
+      message: `Notice #${idx + 1}`,
+    }))
+    const cappedRuntime = {
+      ...fakeRuntime,
+      sessions: {
+        ...fakeRuntime.sessions,
+        messages: async () => ({ messages: [] }),
+      },
+      events: {
+        list: async (opts: {
+          types?: readonly string[]
+          order?: 'asc' | 'desc'
+          limit?: number
+        }) => {
+          const filtered = opts.types
+            ? manyEvents.filter((e) => opts.types!.includes(e.type))
+            : [...manyEvents]
+          const sorted =
+            opts.order === 'desc' ? [...filtered].reverse() : filtered
+          return opts.limit !== undefined ? sorted.slice(0, opts.limit) : sorted
+        },
+      },
+    } as unknown as VelaRuntime
+    const cappedPage = await fetchLocalVelaSessionMessages(
+      cappedRuntime,
+      { sessionId: 'local-notice', recent: true, limit: 20 },
+      { getForMessage: () => undefined },
+    )
+    expect(cappedPage.messages).toHaveLength(50)
+    expect(cappedPage.messages[0]?.id).toBe('notify:16')
+    expect(cappedPage.messages.at(-1)?.id).toBe('notify:65')
+  })
+
+  test('fetchLocalVelaSessionMessages propagates events.list failures loudly so loadVelaRpcState preserves cached notices and sets error', async () => {
+    const failingRuntime = {
+      sessions: {
+        get: async () => ({
+          id: 'local-err',
+          projectId: null,
+          createdAt: '2026-12-18T00:00:00.000Z',
+        }),
+        messages: async () => ({
+          messages: [
+            {
+              id: 'm1',
+              sessionId: 'local-err',
+              runId: null,
+              seq: 1,
+              kind: 'message',
+              role: 'user',
+              text: 'Hello',
+              content: [{ type: 'text', text: 'Hello' }],
+              createdAt: '2026-12-18T00:00:05.000Z',
+            },
+          ],
+        }),
+        inspect: async () => ({
+          modelInfo: { ref: 'anthropic/claude-sonnet-4-5' },
+          thinkingLevel: 'medium',
+        }),
+      },
+      events: {
+        list: async (opts: { types?: readonly string[] }) => {
+          if (opts.types?.includes('notify')) {
+            throw new Error('daemon events RPC unavailable')
+          }
+          return []
+        },
+      },
+      bindings: { list: async () => [] },
+      settings: { get: async () => ({ lark: { enabled: false } }) },
+    } as unknown as VelaRuntime
+
+    await expect(
+      fetchLocalVelaSessionMessages(
+        failingRuntime,
+        { sessionId: 'local-err', recent: true, limit: 20 },
+        { getForMessage: () => undefined },
+      ),
+    ).rejects.toThrow('daemon events RPC unavailable')
+
+    const terminal = makeHerdrTerminal({
+      address: 't-local-err',
+      machine: null,
+      labels: { 'vela.session': 'vela:id:local-err' },
+    })
+    const binding = {
+      kind: 'vela-rpc' as const,
+      engine: 'vela' as const,
+      sessionId: 'local-err',
+      source: 'label' as const,
+    }
+    const cachedState: HerdrTranscriptState<Message> = {
+      terminal: terminal.address,
+      binding,
+      messages: [
+        {
+          id: 'm1',
+          sessionId: 'local-err',
+          role: 'user',
+          text: 'Hello',
+          createdAt: '2026-12-18T00:00:05.000Z',
+        },
+        {
+          id: 'notify:9',
+          sessionId: 'local-err',
+          role: 'system',
+          text: '[dream] Previously surfaced notice',
+          createdAt: '2026-12-18T00:00:06.000Z',
+        },
+      ],
+      model: 'anthropic/claude-sonnet-4-5',
+      effort: 'medium',
+      hasEarlier: false,
+      totalLines: 2,
+    }
+    const localIo: TranscriptIO = {
+      homeDir: '/Users/dev',
+      isLocal: (on) => on === null,
+      readLines: async () => {
+        throw new Error('unexpected readLines')
+      },
+      readLocalFile: async () => null,
+      exec: async () => {
+        throw new Error('unexpected exec')
+      },
+    }
+
+    const res = await loadVelaRpcState({
+      address: terminal.address,
+      terminal,
+      binding,
+      io: localIo,
+      cachedState,
+      fetchVelaMessages: (input) =>
+        fetchLocalVelaSessionMessages(failingRuntime, input, {
+          getForMessage: () => undefined,
+        }),
+    })
+    expect(res.state.error).toBe('daemon events RPC unavailable')
+    expect(res.state.messages).toEqual(cachedState.messages)
+    expect(res.state.model).toBe('anthropic/claude-sonnet-4-5')
+    expect(res.state.effort).toBe('medium')
+  })
+
+  test('MessageView renders multiline system notices with whitespace-pre-wrap break-words', () => {
+    const html = renderToStaticMarkup(
+      createElement(MessageView, {
+        message: {
+          id: 'notify:42',
+          sessionId: 'sess-1',
+          role: 'system',
+          text: '[memory] 1 memory\n   [fact] Keep tokens clean',
+          createdAt: '2026-12-18T00:00:10.000Z',
+        },
+      }),
+    )
+    expect(html).toContain('data-role="system"')
+    expect(html).toContain('whitespace-pre-wrap')
+    expect(html).toContain('break-words')
+    expect(html).toContain('[memory] 1 memory\n   [fact] Keep tokens clean')
   })
 
   test('Home exposes Vela · Herdr target and HerdrBindBanner renders for unbound vela terminals', () => {

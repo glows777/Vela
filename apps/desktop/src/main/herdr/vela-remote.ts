@@ -4,8 +4,13 @@
  */
 
 import type { Message, MessageToolCall } from '../../shared/bridge.ts'
-import type { HerdrTerminal, HerdrTranscriptState } from '../../shared/herdr.ts'
+import type {
+  HerdrContextUsage,
+  HerdrTerminal,
+  HerdrTranscriptState,
+} from '../../shared/herdr.ts'
 import { type BridgedMessage, toDesktopMessage } from '../runtime-history.ts'
+import { compareMessagesChronological } from '../runtime-session-history.ts'
 import { foldToolResults } from '../runtime-stream.ts'
 import {
   asRecord,
@@ -25,6 +30,7 @@ const DEFAULT_READ_LIMIT = 80
 const MAX_READ_LIMIT = 500
 const MAX_CANDIDATE_LIMIT = 50
 const MAX_CANDIDATE_TITLE_CHARS = 120
+const MAX_VELA_NOTICES = 50
 
 const NUMERIC_CURSOR_RE = /^\d+$/
 const COMMAND_NOT_FOUND_RE = /(?:command not found|executable file not found)/i
@@ -44,8 +50,99 @@ export type RemoteVelaSessionResult = {
   prevCursor?: string
   model?: string
   effort?: string
+  contextUsage?: HerdrContextUsage
   title?: string
   unmatchedToolRows?: RemoteVelaToolRow[]
+}
+
+/** Derives optional Herdr context usage metrics from Vela `inspect.usage` or remote `session.usage`. */
+export function parseVelaContextUsage(
+  raw: unknown,
+): HerdrContextUsage | undefined {
+  const rec = asRecord(raw)
+  if (!rec) return undefined
+  const tokens = rec.tokens
+  if (typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens <= 0) {
+    return undefined
+  }
+  const maxTokens =
+    typeof rec.contextWindow === 'number' &&
+    Number.isFinite(rec.contextWindow) &&
+    rec.contextWindow > 0
+      ? Math.round(rec.contextWindow)
+      : null
+  const percent =
+    maxTokens !== null &&
+    typeof rec.percent === 'number' &&
+    Number.isFinite(rec.percent)
+      ? Math.max(0, Math.min(100, Math.round(rec.percent)))
+      : null
+  return {
+    usedTokens: Math.round(tokens),
+    maxTokens,
+    percent,
+  }
+}
+
+/** Merges ordered Vela `role: 'system'` notices chronologically into an ordered message list. */
+export function mergeVelaNotices(
+  messages: readonly Message[],
+  notices: readonly Message[],
+  options?: { minCreatedAt?: string },
+): Message[] {
+  if (notices.length === 0) return [...messages]
+  const minCreatedAt = options?.minCreatedAt
+  const existingIds = new Set(messages.map((msg) => msg.id))
+  const uniqueNotices = notices.filter(
+    (notice) =>
+      !existingIds.has(notice.id) &&
+      (!minCreatedAt || notice.createdAt.localeCompare(minCreatedAt) >= 0),
+  )
+  if (uniqueNotices.length === 0) return [...messages]
+  const merged: Message[] = []
+  let mi = 0
+  let ni = 0
+  while (mi < messages.length || ni < uniqueNotices.length) {
+    const msg = messages[mi]
+    const notice = uniqueNotices[ni]
+    if (msg && (!notice || compareMessagesChronological(msg, notice) <= 0)) {
+      merged.push(msg)
+      mi += 1
+    } else if (notice) {
+      merged.push(notice)
+      ni += 1
+    }
+  }
+  return merged
+}
+
+function parseRemoteNotices(raw: unknown, sessionId: string): Message[] {
+  if (!Array.isArray(raw) || raw.length === 0) return []
+  const bySeq = new Map<number, Message>()
+  for (const item of raw) {
+    const rec = asRecord(item)
+    if (!rec) continue
+    const seq = rec.seq
+    if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 0) {
+      continue
+    }
+    const message = rec.message
+    if (typeof message !== 'string' || !message.trim()) continue
+    const createdAt = typeof rec.createdAt === 'string' ? rec.createdAt : ''
+    bySeq.set(seq, {
+      id: `notify:${seq}`,
+      sessionId,
+      role: 'system',
+      text: message,
+      createdAt,
+    })
+  }
+  const ordered = [...bySeq.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([, msg]) => msg)
+  return ordered.length > MAX_VELA_NOTICES
+    ? ordered.slice(ordered.length - MAX_VELA_NOTICES)
+    : ordered
 }
 
 /** Explicit error thrown only when remote `vela sessions read` reports the session row does not exist yet. */
@@ -353,6 +450,7 @@ export async function fetchRemoteVelaSession(
   const sessionRec = asRecord(root.session)
   const model = nonEmptyString(sessionRec?.model)
   const effort = nonEmptyString(sessionRec?.thinkingLevel)
+  const contextUsage = parseVelaContextUsage(sessionRec?.usage)
   const rawTitle =
     nonEmptyString(sessionRec?.title) ?? nonEmptyString(sessionRec?.name)
   const title = rawTitle ? normalizeSessionTitle(rawTitle) : undefined
@@ -361,12 +459,20 @@ export async function fetchRemoteVelaSession(
     rawPrevCursor && NUMERIC_CURSOR_RE.test(rawPrevCursor)
       ? rawPrevCursor
       : undefined
+  const notices =
+    input.before === undefined
+      ? parseRemoteNotices(root.notices, input.sessionId)
+      : []
+  const mergedMessages = mergeVelaNotices(messages, notices, {
+    minCreatedAt: prevCursor ? messages[0]?.createdAt || undefined : undefined,
+  })
 
   return {
-    messages,
+    messages: mergedMessages,
     ...(prevCursor ? { prevCursor } : {}),
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),
+    ...(contextUsage ? { contextUsage } : {}),
     ...(title ? { title } : {}),
     ...(unmatchedToolRows.length > 0 ? { unmatchedToolRows } : {}),
   }
@@ -506,6 +612,7 @@ export async function loadVelaRpcState(input: {
         messages: page.messages,
         ...(page.model ? { model: page.model } : {}),
         ...(page.effort ? { effort: page.effort } : {}),
+        ...(page.contextUsage ? { contextUsage: page.contextUsage } : {}),
         ...(page.title ? { sessionTitle: page.title } : {}),
         hasEarlier: Boolean(page.prevCursor),
         totalLines: page.messages.length,
@@ -595,6 +702,7 @@ export async function loadVelaRpcEarlierState(input: {
   const sessionTitle = page.title ?? cached.sessionTitle
   const model = page.model ?? cached.model
   const effort = page.effort ?? cached.effort
+  const contextUsage = page.contextUsage ?? cached.contextUsage
   return {
     state: {
       terminal: address,
@@ -605,7 +713,7 @@ export async function loadVelaRpcEarlierState(input: {
       ...(cached.permissionMode
         ? { permissionMode: cached.permissionMode }
         : {}),
-      ...(cached.contextUsage ? { contextUsage: cached.contextUsage } : {}),
+      ...(contextUsage ? { contextUsage } : {}),
       ...(sessionTitle ? { sessionTitle } : {}),
       hasEarlier: Boolean(page.prevCursor),
       totalLines: messages.length,
