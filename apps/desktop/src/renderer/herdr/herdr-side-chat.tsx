@@ -13,6 +13,12 @@ import {
   X,
 } from 'lucide-react'
 import {
+  AnimatePresence,
+  motion,
+  useIsPresent,
+  useReducedMotion,
+} from 'motion/react'
+import {
   useCallback,
   useEffect,
   useRef,
@@ -25,6 +31,7 @@ import type { SlashCommandItem } from '../components/slash-commands.ts'
 import { ReplyText } from '../components/streaming-markdown.tsx'
 import { cn } from '../ui/cn.ts'
 import { CopyIcon } from '../ui/copy-icon.tsx'
+import { velaMotion } from '../ui/motion.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { StatusShimmer } from '../ui/status-shimmer.tsx'
 import { vela } from '../vela.ts'
@@ -115,8 +122,9 @@ export function useHerdrSideChat(terminalAddress: string) {
 }
 
 const styles = {
-  stack: 'flex flex-col gap-1.5 mb-2 w-full',
-  pillsRow: 'flex flex-wrap items-center gap-1.5',
+  stack:
+    'flex flex-col gap-1.5 mb-2 w-full [&:not(:has(>*:not(:empty)))]:hidden',
+  pillsRow: 'flex flex-wrap items-center gap-1.5 empty:hidden',
   pill: 'inline-flex items-center gap-1.5 max-w-full h-[26px] px-2.5 border border-dashed border-paper-edge rounded-[var(--vela-radius-pill)] bg-paper text-muted text-[length:var(--vela-text-xs)] hover:bg-menu-hover hover:text-ink transition-colors duration-micro',
   pillText: 'truncate max-w-[240px]',
   pillCount:
@@ -173,6 +181,7 @@ function isAnswerLikelyTall(answer: string): boolean {
 
 function HerdrSideChatCard({
   card,
+  reduced,
   onFollowUp,
   onCancel,
   onToggleFold,
@@ -180,12 +189,14 @@ function HerdrSideChatCard({
   onAddToMessage,
 }: {
   card: SideChatCard
+  reduced: boolean
   onFollowUp: (question: string) => void
   onCancel: () => void
   onToggleFold: () => void
   onClose: () => void
   onAddToMessage: (quoted: string) => void
 }) {
+  const isPresent = useIsPresent()
   const [followText, setFollowText] = useState('')
   const [expandedForId, setExpandedForId] = useState<string | null>(null)
   const [overflowForId, setOverflowForId] = useState<string | null>(null)
@@ -283,11 +294,37 @@ function HerdrSideChatCard({
   }
 
   return (
-    <section
+    <motion.section
       className={styles.card}
       aria-label="Side question"
+      aria-hidden={!isPresent || undefined}
+      inert={!isPresent}
       data-side-chat-card={card.id}
       data-side-chat-via={card.via ?? undefined}
+      initial={reduced ? { opacity: 0 } : { opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0, pointerEvents: 'auto' }}
+      exit={
+        reduced
+          ? {
+              opacity: 0,
+              pointerEvents: 'none',
+              transition: velaMotion.instant,
+            }
+          : {
+              opacity: 0,
+              y: 4,
+              pointerEvents: 'none',
+              transition: {
+                duration: velaMotion.duration.micro,
+                ease: [...velaMotion.ease.standard],
+              },
+            }
+      }
+      transition={
+        reduced
+          ? velaMotion.instant
+          : { duration: 0.18, ease: [...velaMotion.ease.calm] }
+      }
     >
       <div className={styles.header}>
         <div className={styles.headerLeft}>
@@ -457,7 +494,79 @@ function HerdrSideChatCard({
           </button>
         </form>
       ) : null}
-    </section>
+    </motion.section>
+  )
+}
+
+function HerdrSideChatPill({
+  card,
+  reduced,
+  onToggleFold,
+}: {
+  card: SideChatCard
+  reduced: boolean
+  onToggleFold: () => void
+}) {
+  const isPresent = useIsPresent()
+  const first = card.exchanges[0]
+  const asking = card.exchanges.some((ex) => ex.status === 'asking')
+  const failed = card.exchanges.at(-1)?.status === 'failed'
+  return (
+    <motion.button
+      type="button"
+      className={styles.pill}
+      data-side-chat-pill={isPresent ? card.id : undefined}
+      aria-hidden={!isPresent || undefined}
+      inert={!isPresent}
+      title={first?.question ?? 'Side question'}
+      initial={reduced ? { opacity: 0 } : { opacity: 0, y: 4, scale: 0.98 }}
+      animate={{ opacity: 1, y: 0, scale: 1, pointerEvents: 'auto' }}
+      exit={
+        reduced
+          ? {
+              opacity: 0,
+              pointerEvents: 'none',
+              transition: velaMotion.instant,
+            }
+          : {
+              opacity: 0,
+              y: 2,
+              scale: 0.98,
+              pointerEvents: 'none',
+              transition: {
+                duration: velaMotion.duration.micro,
+                ease: [...velaMotion.ease.standard],
+              },
+            }
+      }
+      transition={
+        reduced
+          ? velaMotion.instant
+          : { duration: 0.16, ease: [...velaMotion.ease.calm] }
+      }
+      onClick={onToggleFold}
+    >
+      {asking ? (
+        <StatusMark state="thinking" size={11} tone="teal" />
+      ) : (
+        <CornerDownRight
+          size={11}
+          className={cn('flex-none', failed ? 'text-accent-ink' : 'text-teal')}
+          aria-hidden="true"
+        />
+      )}
+      <span className={styles.pillText}>
+        {first?.question ?? 'Side question'}
+      </span>
+      {card.exchanges.length > 1 ? (
+        <span className={styles.pillCount}>{card.exchanges.length}</span>
+      ) : null}
+      <ChevronRight
+        size={12}
+        className="flex-none opacity-70"
+        aria-hidden="true"
+      />
+    </motion.button>
   )
 }
 
@@ -468,72 +577,42 @@ export function HerdrSideChatStack({
   terminalAddress: string
   onAddToMessage: (quoted: string) => void
 }) {
+  const reduced = useReducedMotion() ?? false
   const { cards, followUp, cancel, toggleFold, close } =
     useHerdrSideChat(terminalAddress)
-  if (cards.length === 0) return null
 
   const foldedCards = cards.filter((card) => card.folded)
-  const expandedCards = cards.filter((card) => !card.folded)
+  const expandedCard = cards.find((card) => !card.folded) ?? null
 
   return (
     <div className={styles.stack} data-herdr-side-chat-stack={terminalAddress}>
-      {foldedCards.length > 0 ? (
-        <div className={styles.pillsRow}>
-          {foldedCards.map((card) => {
-            const first = card.exchanges[0]
-            const asking = card.exchanges.some((ex) => ex.status === 'asking')
-            const failed = card.exchanges.at(-1)?.status === 'failed'
-            return (
-              <button
-                key={card.id}
-                type="button"
-                className={styles.pill}
-                data-side-chat-pill={card.id}
-                title={first?.question ?? 'Side question'}
-                onClick={() => toggleFold(card.id)}
-              >
-                {asking ? (
-                  <StatusMark state="thinking" size={11} tone="teal" />
-                ) : (
-                  <CornerDownRight
-                    size={11}
-                    className={cn(
-                      'flex-none',
-                      failed ? 'text-accent-ink' : 'text-teal',
-                    )}
-                    aria-hidden="true"
-                  />
-                )}
-                <span className={styles.pillText}>
-                  {first?.question ?? 'Side question'}
-                </span>
-                {card.exchanges.length > 1 ? (
-                  <span className={styles.pillCount}>
-                    {card.exchanges.length}
-                  </span>
-                ) : null}
-                <ChevronRight
-                  size={12}
-                  className="flex-none opacity-70"
-                  aria-hidden="true"
-                />
-              </button>
-            )
-          })}
-        </div>
-      ) : null}
+      <div className={styles.pillsRow}>
+        <AnimatePresence initial={false}>
+          {foldedCards.map((card) => (
+            <HerdrSideChatPill
+              key={card.id}
+              card={card}
+              reduced={reduced}
+              onToggleFold={() => toggleFold(card.id)}
+            />
+          ))}
+        </AnimatePresence>
+      </div>
 
-      {expandedCards.map((card) => (
-        <HerdrSideChatCard
-          key={card.id}
-          card={card}
-          onFollowUp={(question) => followUp(card.id, question)}
-          onCancel={() => cancel(card.id)}
-          onToggleFold={() => toggleFold(card.id)}
-          onClose={() => close(card.id)}
-          onAddToMessage={onAddToMessage}
-        />
-      ))}
+      <AnimatePresence mode="wait" initial={false}>
+        {expandedCard ? (
+          <HerdrSideChatCard
+            key={expandedCard.id}
+            card={expandedCard}
+            reduced={reduced}
+            onFollowUp={(question) => followUp(expandedCard.id, question)}
+            onCancel={() => cancel(expandedCard.id)}
+            onToggleFold={() => toggleFold(expandedCard.id)}
+            onClose={() => close(expandedCard.id)}
+            onAddToMessage={onAddToMessage}
+          />
+        ) : null}
+      </AnimatePresence>
     </div>
   )
 }

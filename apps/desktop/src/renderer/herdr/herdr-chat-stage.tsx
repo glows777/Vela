@@ -177,6 +177,7 @@ export function HerdrChatComposerDock({
           </div>
         ) : null}
         <HerdrSideChatStack
+          key={terminal.address}
           terminalAddress={terminal.address}
           onAddToMessage={onAddSideQuote}
         />

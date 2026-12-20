@@ -1,7 +1,7 @@
 /** Tailwind class maps for `HerdrChatView` and `TerminalPane` using `--vela-*` tokens. */
 
 export const chatStyles = {
-  shell: 'flex flex-1 min-w-0 min-h-0 bg-canvas text-ink',
+  shell: 'relative flex flex-1 min-w-0 min-h-0 bg-canvas text-ink',
   main: 'relative flex flex-1 flex-col min-w-0 min-h-0 @container',
   topbar:
     'flex flex-none items-center justify-between gap-1.5 @[420px]:gap-3 h-[var(--vela-header-height)] px-2.5 @[420px]:px-5 app-drag data-[sidebar-collapsed=true]:data-[mac=true]:pl-[84px]',
@@ -78,7 +78,7 @@ export const chatStyles = {
   noticeRow: 'px-2 text-accent-ink text-[length:var(--vela-text-xs)]',
   drawer:
     'relative flex flex-none flex-col min-h-0 border-l border-l-line bg-paper text-ink data-[dragging=true]:transition-none',
-  drawerMaximized: 'flex-1 min-w-0 border-l-0',
+  drawerMaximized: 'absolute inset-0 z-[25] w-auto max-w-none border-l-0',
   drawerResizer: 'vela-panel-resizer app-no-drag',
   drawerDragging: 'vela-panel-resizer-dragging',
   drawerHead:

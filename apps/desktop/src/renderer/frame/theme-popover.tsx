@@ -236,9 +236,29 @@ export function ThemePopover({
                   initial={
                     reduced ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.97 }
                   }
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  animate={{
+                    opacity: 1,
+                    y: 0,
+                    scale: 1,
+                    pointerEvents: 'auto',
+                  }}
                   exit={
-                    reduced ? { opacity: 0 } : { opacity: 0, y: 4, scale: 0.98 }
+                    reduced
+                      ? {
+                          opacity: 0,
+                          pointerEvents: 'none',
+                          transition: velaMotion.instant,
+                        }
+                      : {
+                          opacity: 0,
+                          y: 4,
+                          scale: 0.98,
+                          pointerEvents: 'none',
+                          transition: {
+                            duration: velaMotion.duration.micro,
+                            ease: [...velaMotion.ease.standard],
+                          },
+                        }
                   }
                   transition={
                     reduced

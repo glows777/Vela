@@ -18,11 +18,93 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
+import { cn } from '../ui/cn.ts'
+import { useDialogPresence } from '../ui/dialog.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 import type { HerdrTabPaneInfo } from './herdr-tab-panes.ts'
 import { HerdrTopbarMenu } from './herdr-topbar-menu.tsx'
 import type { HerdrDrawerTab, HerdrViewMode } from './view-helpers.ts'
+
+function HerdrBgTasksPopover({
+  entries,
+}: {
+  entries: readonly (readonly [string, HerdrTerminal['records'][string]])[]
+}) {
+  const [open, setOpen] = useState(false)
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const { present, contentRef } = useDialogPresence(open, 105)
+
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (event: MouseEvent) => {
+      if (
+        wrapRef.current &&
+        event.target instanceof Node &&
+        !wrapRef.current.contains(event.target)
+      ) {
+        setOpen(false)
+      }
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false)
+    }
+    window.addEventListener('mousedown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [open])
+
+  return (
+    <div ref={wrapRef} className={styles.bgTasksWrap}>
+      <button
+        type="button"
+        className={styles.bgTasksBtn}
+        aria-expanded={open}
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        <Layers size={11} aria-hidden="true" />
+        <span>
+          {entries.length} {entries.length === 1 ? 'bg task' : 'bg tasks'}
+        </span>
+      </button>
+      {present ? (
+        <div
+          ref={contentRef}
+          data-state={open ? 'open' : 'closed'}
+          aria-hidden={!open || undefined}
+          inert={!open}
+          className={cn('vela-dropdown origin-top-left', styles.bgTasksPopover)}
+          role="dialog"
+          aria-label="Background tasks"
+        >
+          <div className={styles.bgTasksHeader}>
+            Background tasks ({entries.length})
+          </div>
+          {entries.map(([id, record]) => (
+            <div key={id} className={styles.bgTaskRow}>
+              <div className={styles.bgTaskTitle}>
+                <span className="truncate">
+                  {record.title || record.app || id}
+                </span>
+                <span className={styles.bgTaskState}>
+                  {record.progress != null
+                    ? `${record.state} ${record.progress}%`
+                    : record.state}
+                </span>
+              </div>
+              {record.msg ? (
+                <span className={styles.bgTaskMsg}>{record.msg}</span>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  )
+}
 
 export function HerdrTopbar({
   terminal,
@@ -69,37 +151,6 @@ export function HerdrTopbar({
   onCopyAddress: () => void
   onRename: () => void
 }) {
-  const [recordsOpen, setRecordsOpen] = useState(false)
-  const [trackedAddress, setTrackedAddress] = useState(terminal.address)
-  const recordsRef = useRef<HTMLDivElement>(null)
-
-  if (trackedAddress !== terminal.address) {
-    setTrackedAddress(terminal.address)
-    setRecordsOpen(false)
-  }
-
-  useEffect(() => {
-    if (!recordsOpen) return
-    const onPointerDown = (event: MouseEvent) => {
-      if (
-        recordsRef.current &&
-        event.target instanceof Node &&
-        !recordsRef.current.contains(event.target)
-      ) {
-        setRecordsOpen(false)
-      }
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setRecordsOpen(false)
-    }
-    window.addEventListener('mousedown', onPointerDown)
-    window.addEventListener('keydown', onKeyDown)
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown)
-      window.removeEventListener('keydown', onKeyDown)
-    }
-  }, [recordsOpen])
-
   const recordEntries = useMemo(
     () => Object.entries(terminal.records),
     [terminal.records],
@@ -171,48 +222,10 @@ export function HerdrTopbar({
               </span>
             ) : null}
             {recordEntries.length > 0 ? (
-              <div ref={recordsRef} className={styles.bgTasksWrap}>
-                <button
-                  type="button"
-                  className={styles.bgTasksBtn}
-                  aria-expanded={recordsOpen}
-                  onClick={() => setRecordsOpen((open) => !open)}
-                >
-                  <Layers size={11} aria-hidden="true" />
-                  <span>
-                    {recordEntries.length}{' '}
-                    {recordEntries.length === 1 ? 'bg task' : 'bg tasks'}
-                  </span>
-                </button>
-                {recordsOpen ? (
-                  <div
-                    className={styles.bgTasksPopover}
-                    role="dialog"
-                    aria-label="Background tasks"
-                  >
-                    <div className={styles.bgTasksHeader}>
-                      Background tasks ({recordEntries.length})
-                    </div>
-                    {recordEntries.map(([id, record]) => (
-                      <div key={id} className={styles.bgTaskRow}>
-                        <div className={styles.bgTaskTitle}>
-                          <span className="truncate">
-                            {record.title || record.app || id}
-                          </span>
-                          <span className={styles.bgTaskState}>
-                            {record.progress != null
-                              ? `${record.state} ${record.progress}%`
-                              : record.state}
-                          </span>
-                        </div>
-                        {record.msg ? (
-                          <span className={styles.bgTaskMsg}>{record.msg}</span>
-                        ) : null}
-                      </div>
-                    ))}
-                  </div>
-                ) : null}
-              </div>
+              <HerdrBgTasksPopover
+                key={terminal.address}
+                entries={recordEntries}
+              />
             ) : null}
           </div>
           {subtitle ? (
@@ -324,6 +337,7 @@ export function HerdrTopbar({
         </button>
 
         <HerdrTopbarMenu
+          key={terminal.address}
           terminalAddress={terminal.address}
           herdrAppAvailable={herdrAppAvailable}
           showModeSwitch={showModeSwitch}

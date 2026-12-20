@@ -361,6 +361,28 @@
       transform 105ms var(--vela-ease-standard);
   }
 
+  .vela-dropdown {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    transition:
+      opacity 140ms var(--vela-ease-calm),
+      transform 180ms var(--vela-ease-spring);
+
+    @starting-style {
+      opacity: 0;
+      transform: translateY(-4px) scale(0.975);
+    }
+  }
+
+  .vela-dropdown[data-state="closed"] {
+    opacity: 0;
+    transform: translateY(-2px) scale(0.985);
+    pointer-events: none;
+    transition:
+      opacity 105ms var(--vela-ease-standard),
+      transform 105ms var(--vela-ease-standard);
+  }
+
   .vela-tactile {
     transition:
       transform 140ms var(--vela-ease-out),
@@ -423,6 +445,8 @@
     .vela-status-done,
     .vela-popover,
     .vela-popover:popover-open,
+    .vela-dropdown,
+    .vela-dropdown[data-state="closed"],
     .vela-tactile {
       transition: none;
     }

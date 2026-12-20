@@ -995,6 +995,15 @@ export async function verifyMotionAndResize(
     ).toBeGreaterThanOrEqual(1)
 
     // Drag right drawer wider past 580px -> 648px switches to wide side-by-side split and persists width.
+    // Wait for the motion.aside slide-in (x: 20 -> 0) to settle before grabbing the 5px resizer.
+    await page.waitForFunction(() => {
+      const el = document.querySelector<HTMLElement>(
+        'aside[aria-label="Changes drawer"]',
+      )
+      if (!el) return false
+      const tx = new DOMMatrixReadOnly(getComputedStyle(el).transform).m41
+      return Math.abs(tx) < 0.5
+    })
     const drawerResizer = changesDrawer.getByRole('separator', {
       name: 'Resize drawer',
     })

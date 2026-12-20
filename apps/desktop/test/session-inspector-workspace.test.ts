@@ -36,6 +36,8 @@ interface MountConfig {
   withBranches?: boolean
   withSessionView?: boolean
   savedWidth?: number | null
+  sidebarCollapsed?: boolean
+  isMac?: boolean
 }
 
 interface HarnessFixtures {
@@ -254,6 +256,7 @@ beforeAll(async () => {
     `
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import ${JSON.stringify(join(desktopRoot, 'src/styles/base.css'))}
 import { discardComposerDraft } from ${JSON.stringify(join(rendererDir, 'components/composer-drafts.ts'))}
 import { InspectorNavigation } from ${JSON.stringify(join(rendererDir, 'session/inspector-navigation.ts'))}
 import { SessionInspector } from ${JSON.stringify(join(rendererDir, 'session/session-inspector.tsx'))}
@@ -443,6 +446,8 @@ function Harness({ config }) {
           session={config.session}
           project={config.project}
           branches={branches}
+          sidebarCollapsed={Boolean(config.sidebarCollapsed)}
+          isMac={Boolean(config.isMac)}
           onClose={() => {}}
         />
       </div>
@@ -480,7 +485,7 @@ window.__mountSessionInspector = (config) => {
     join(scratch, 'index.html'),
     `<!doctype html>
 <html>
-<head><meta charset="utf-8"><style>html,body,#root{height:100vh;width:100vw;margin:0;padding:0;display:flex;flex-direction:column;}</style></head>
+<head><meta charset="utf-8"><link rel="stylesheet" href="./harness.css"><style>html,body,#root{height:100vh;width:100vw;margin:0;padding:0;display:flex;flex-direction:column;}</style></head>
 <body>
 <div id="root"></div>
 <script>
@@ -788,4 +793,83 @@ test('Docker and Lark sessions fall back to ChangesView and show local-only copy
   expect(calls?.gitStatus).toHaveLength(0)
   expect(calls?.gitLog).toHaveLength(0)
   expect(calls?.listDir).toHaveLength(0)
+}, 30_000)
+
+test('maximized SessionInspector reserves 84px macOS traffic-light clearance when sidebar is collapsed', async () => {
+  const session = makeLocalSession({ sessionId: 'sess-clearance-1' })
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.evaluate(
+    ({ session, project }) => {
+      window.__mountSessionInspector?.({
+        session,
+        project,
+        initialTab: 'Overview',
+        sidebarCollapsed: true,
+        isMac: true,
+      })
+    },
+    { session, project: LOCAL_PROJECT },
+  )
+
+  const inspector = page.getByRole('complementary', { name: 'Inspector' })
+  const header = inspector.locator('header').first()
+  await header.waitFor()
+
+  // Before maximize: standard 14px left padding
+  expect(await header.getAttribute('data-maximized')).toBeNull()
+  expect(await header.evaluate((el) => getComputedStyle(el).paddingLeft)).toBe(
+    '14px',
+  )
+
+  // Maximized on macOS with collapsed sidebar: 84px traffic-light clearance
+  await inspector.getByRole('button', { name: 'Expand inspector' }).click()
+  expect(await header.getAttribute('data-maximized')).toBe('true')
+  expect(await header.getAttribute('data-sidebar-collapsed')).toBe('true')
+  expect(await header.getAttribute('data-mac')).toBe('true')
+  expect(await header.evaluate((el) => getComputedStyle(el).paddingLeft)).toBe(
+    '84px',
+  )
+
+  // Restoring split view returns header left padding to 14px
+  await inspector.getByRole('button', { name: 'Restore inspector' }).click()
+  expect(await header.getAttribute('data-maximized')).toBeNull()
+  expect(await header.evaluate((el) => getComputedStyle(el).paddingLeft)).toBe(
+    '14px',
+  )
+
+  // Expanded sidebar on macOS does not add extra traffic-light clearance
+  await page.evaluate(
+    ({ session, project }) => {
+      window.__mountSessionInspector?.({
+        session,
+        project,
+        initialTab: 'Overview',
+        sidebarCollapsed: false,
+        isMac: true,
+      })
+    },
+    { session, project: LOCAL_PROJECT },
+  )
+  await inspector.getByRole('button', { name: 'Expand inspector' }).click()
+  expect(await header.evaluate((el) => getComputedStyle(el).paddingLeft)).toBe(
+    '14px',
+  )
+
+  // Non-macOS with collapsed sidebar stays at 14px
+  await page.evaluate(
+    ({ session, project }) => {
+      window.__mountSessionInspector?.({
+        session,
+        project,
+        initialTab: 'Overview',
+        sidebarCollapsed: true,
+        isMac: false,
+      })
+    },
+    { session, project: LOCAL_PROJECT },
+  )
+  await inspector.getByRole('button', { name: 'Expand inspector' }).click()
+  expect(await header.evaluate((el) => getComputedStyle(el).paddingLeft)).toBe(
+    '14px',
+  )
 }, 30_000)

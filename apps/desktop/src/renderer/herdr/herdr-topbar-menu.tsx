@@ -11,6 +11,8 @@ import {
   MoreHorizontal,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { cn } from '../ui/cn.ts'
+import { useDialogPresence } from '../ui/dialog.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 
 export function HerdrTopbarMenu({
@@ -38,6 +40,8 @@ export function HerdrTopbarMenu({
     setTrackedAddress(terminalAddress)
     setOpen(false)
   }
+
+  const { present, contentRef } = useDialogPresence(open, 105)
 
   useEffect(() => {
     if (!open) return
@@ -80,8 +84,16 @@ export function HerdrTopbarMenu({
       >
         <MoreHorizontal size={14} aria-hidden="true" />
       </button>
-      {open ? (
-        <div className={styles.moreMenu} role="menu" aria-label="More actions">
+      {present ? (
+        <div
+          ref={contentRef}
+          data-state={open ? 'open' : 'closed'}
+          aria-hidden={!open || undefined}
+          inert={!open}
+          className={cn('vela-dropdown origin-top-right', styles.moreMenu)}
+          role="menu"
+          aria-label="More actions"
+        >
           {herdrAppAvailable ? (
             <button
               type="button"

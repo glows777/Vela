@@ -179,6 +179,14 @@ test('Herdr 1A + 2A + 4B inspector integration works end to end', async () => {
       'git.branch': 'main',
       'vela.title': 'Implement Inspector',
     },
+    records: {
+      bg1: {
+        app: 'build',
+        state: 'working',
+        title: 'Vite build',
+        msg: 'bundling…',
+      },
+    },
   })
   const devProc = makeTerm('t-dev', {
     title: 'nr dev',
@@ -583,10 +591,11 @@ test('Herdr 1A + 2A + 4B inspector integration works end to end', async () => {
           onNavigateTerminal: () => () => {},
           getSettings: async () => defaultHerdrSettings,
           saveSettings: async () => defaultHerdrSettings,
-          askSideChat: async () => ({
-            ok: false,
-            code: 'unsupported',
-            message: 'n/a',
+          askSideChat: async (input) => ({
+            ok: true,
+            answer: `Answered: ${input.question}`,
+            via: 'fork',
+            thread: null,
           }),
           cancelSideChat: async () => {},
           closeSideChat: async () => {},
@@ -642,10 +651,56 @@ test('Herdr 1A + 2A + 4B inspector integration works end to end', async () => {
       await page.evaluate(() => window.__herdrInspectorTest?.copiedTexts),
     ).toEqual(['t-agent'])
 
+    const menuDom = page.locator('[role="menu"][aria-label="More actions"]')
     await moreBtn.click()
     await menu.waitFor()
+    expect(await menu.getAttribute('data-state')).toBe('open')
+    expect(
+      await menu.evaluate((el) => el.classList.contains('vela-dropdown')),
+    ).toBe(true)
     await page.keyboard.press('Escape')
-    await menu.waitFor({ state: 'hidden' })
+    await menuDom.waitFor({ state: 'detached' })
+
+    // Background tasks popover uses the same CSS dropdown presence and exits cleanly.
+    const bgTasksBtn = page.getByRole('button', { name: '1 bg task' })
+    await bgTasksBtn.click()
+    const bgTasksDialog = page.getByRole('dialog', {
+      name: 'Background tasks',
+    })
+    const bgTasksDom = page.locator(
+      '[role="dialog"][aria-label="Background tasks"]',
+    )
+    await bgTasksDialog.waitFor()
+    expect(await bgTasksDialog.getAttribute('data-state')).toBe('open')
+    expect(
+      await bgTasksDialog.evaluate((el) =>
+        el.classList.contains('vela-dropdown'),
+      ),
+    ).toBe(true)
+    await page.keyboard.press('Escape')
+    await bgTasksDom.waitFor({ state: 'detached' })
+
+    // /btw Side Chat card & folded pill transition cleanly and detach without exit stalls.
+    const composerBox = page.getByRole('textbox', {
+      name: 'Message Implement Inspector',
+      exact: true,
+    })
+    await composerBox.fill('/btw check motion exit')
+    await composerBox.press('Enter')
+    const sideCard = page.locator('[data-side-chat-card]').first()
+    await sideCard.waitFor()
+    await sideCard.getByText('Answered: check motion exit').waitFor()
+    await sideCard.getByRole('button', { name: 'Fold side question' }).click()
+    const sidePill = page.locator('[data-side-chat-pill]').first()
+    await sidePill.waitFor()
+    await sideCard.waitFor({ state: 'detached' })
+    await sidePill.click()
+    await sideCard.waitFor()
+    await sideCard.getByRole('button', { name: 'Close side question' }).click()
+    await sideCard.waitFor({ state: 'detached' })
+    await page
+      .locator('[data-herdr-side-chat-stack="t-agent"]')
+      .waitFor({ state: 'hidden' })
 
     // 2. Direct icon triggers open/switch right sidebar and clicking active icon closes it; NO duplicate internal tabs.
     await changeTrigger.click()
@@ -685,14 +740,27 @@ test('Herdr 1A + 2A + 4B inspector integration works end to end', async () => {
       .getByRole('tablist', { name: 'Workspace terminals' })
       .waitFor()
 
-    // 4. Cross-panel navigation: ChangePanel Open file -> FilesPanel at src/app.ts -> @ Mention switches back to Chat & focuses Composer!
+    // 4. Cross-panel navigation: ChangePanel Open file -> FilesPanel at src/app.ts (same outer drawer element, no remount/re-enter!) -> @ Mention switches back to Chat & focuses Composer!
+    await changesDrawer.evaluate((el) => {
+      el.setAttribute('data-test-same-drawer', 'kept')
+    })
     await changesDrawer.getByRole('button', { name: 'Open file' }).click()
     const filesDrawer = page.getByRole('complementary', {
       name: 'Files drawer',
     })
     await filesDrawer.waitFor()
+    expect(await filesDrawer.getAttribute('data-test-same-drawer')).toBe('kept')
     await filesDrawer.getByText('vela', { exact: true }).first().waitFor()
     // Adaptive 4B split check on Files drawer when dragging wide >= 580px!
+    // Wait for the motion.aside slide-in (x: 20 -> 0) to settle before grabbing the 5px resizer.
+    await page.waitForFunction(() => {
+      const el = document.querySelector<HTMLElement>(
+        'aside[aria-label="Files drawer"]',
+      )
+      if (!el) return false
+      const tx = new DOMMatrixReadOnly(getComputedStyle(el).transform).m41
+      return Math.abs(tx) < 0.5
+    })
     const filesResizer = filesDrawer.getByRole('separator', {
       name: 'Resize drawer',
     })
@@ -759,10 +827,60 @@ test('Herdr 1A + 2A + 4B inspector integration works end to end', async () => {
     await page.keyboard.press(`${mod}+j`)
     await termStage.waitFor({ state: 'detached' })
 
+    // Reduced-motion exit cleanup check for topbar dropdowns, HerdrChatDrawer, and /btw side chat.
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    try {
+      await moreBtn.click()
+      await menu.waitFor()
+      await page.keyboard.press('Escape')
+      await menuDom.waitFor({ state: 'detached' })
+
+      await bgTasksBtn.click()
+      await bgTasksDialog.waitFor()
+      await page.keyboard.press('Escape')
+      await bgTasksDom.waitFor({ state: 'detached' })
+
+      await composerBox.fill('/btw reduced motion check')
+      await composerBox.press('Enter')
+      await sideCard.waitFor()
+      await sideCard.getByText('Answered: reduced motion check').waitFor()
+      await sideCard
+        .getByRole('button', { name: 'Close side question' })
+        .click()
+      await sideCard.waitFor({ state: 'detached' })
+
+      await page.locator('[data-inspector-trigger="commit"]').click()
+      await commitsDrawer.waitFor({ state: 'detached' })
+    } finally {
+      await page.emulateMedia({ reducedMotion: 'no-preference' })
+    }
+
+    // Maximized HerdrChatDrawer overlays with position:absolute so closing directly from maximized never splits <main> 50/50.
+    await page.locator('[data-inspector-trigger="commit"]').click()
+    await commitsDrawer.waitFor()
+    await commitsDrawer.getByRole('button', { name: 'Expand drawer' }).click()
+    expect(
+      await commitsDrawer.evaluate((el) => getComputedStyle(el).position),
+    ).toBe('absolute')
+    const shellWidth = await page
+      .locator('[data-herdr-terminal="t-agent"]')
+      .evaluate((el) => Math.round(el.getBoundingClientRect().width))
+    await commitsDrawer.getByRole('button', { name: 'Close drawer' }).click()
+    const mainWidthRightAfterClose = await page
+      .locator('[data-herdr-terminal="t-agent"] > main')
+      .evaluate((el) => Math.round(el.getBoundingClientRect().width))
+    expect(mainWidthRightAfterClose).toBe(shellWidth)
+    await commitsDrawer.waitFor({ state: 'detached' })
+
+    // Switching agents while a drawer is open unmounts the prior drawer immediately (0ms, no ghost drawer on target).
+    await page.locator('[data-inspector-trigger="commit"]').click()
+    await commitsDrawer.waitFor()
+
     // 7. Pure shell and finished terminal hide [ Chat | Terminal ] while keeping inspector icons!
     await sidebar.getByRole('button', { name: /Terminals/ }).click()
     await page.getByRole('button', { name: /zsh/ }).click()
     await page.getByRole('heading', { name: 'zsh', exact: true }).waitFor()
+    expect(await page.locator('aside[data-drawer-tab]').count()).toBe(0)
     expect(
       await page
         .locator('main header [role="radiogroup"][aria-label="View mode"]')

@@ -1,6 +1,6 @@
 export const styles = {
   trigger:
-    'grid flex-none place-items-center size-[30px] p-0 border-0 rounded-[8px] bg-transparent text-muted cursor-default [transition:background-color_120ms_var(--vela-ease-standard),transform_120ms_var(--vela-ease-out)] hover:bg-sidebar-hover hover:text-ink active:scale-[0.95] aria-expanded:bg-nav-selected aria-expanded:text-on-nav-selected aria-expanded:dark:shadow-[inset_0_0_0_0.5px_var(--vela-nav-selected-edge)]',
+    'grid flex-none place-items-center size-[30px] p-0 border-0 rounded-[8px] bg-transparent text-muted cursor-default transition-[background-color] duration-[120ms] ease-standard hover:bg-sidebar-hover hover:text-ink aria-expanded:bg-nav-selected aria-expanded:text-on-nav-selected aria-expanded:dark:shadow-[inset_0_0_0_0.5px_var(--vela-nav-selected-edge)]',
   orb: 'block size-[16px] rounded-[var(--vela-radius-round)] shadow-[inset_0_0_0_1px_var(--vela-border-strong)] [background:linear-gradient(135deg,var(--vela-sidebar)_0_48%,var(--vela-button)_52%_100%)]',
   panel:
     'fixed z-[45] w-[280px] p-[13px] rounded-[15px] border-0 bg-popover text-ink shadow-popover backdrop-blur-[24px] backdrop-saturate-[1.5] flex flex-col gap-[12px] origin-bottom-left outline-none',
