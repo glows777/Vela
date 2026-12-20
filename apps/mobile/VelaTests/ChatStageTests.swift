@@ -259,6 +259,119 @@ final class ChatStageTests: XCTestCase {
         }
         XCTAssertEqual(server.callCount(for: "loadEarlierTranscript"), ChatStageController.maxConsecutiveEmptyAutoloads)
     }
+
+    @MainActor
+    func testRapidBackgroundToForegroundLeavesTranscriptWatchActive() async throws {
+        let token = "s5-watch-order-token"
+        let server = try Slice5LoopbackServer(expectedToken: token)
+        defer { server.stop() }
+        server.setDelay(method: "unwatchTranscript", seconds: 0.18)
+        server.setHandler("getTranscript") { payload in
+            let terminal = payload["terminal"] as? String ?? "t-claude"
+            return try! JSONSerialization.data(withJSONObject: [
+                "terminal": terminal,
+                "binding": ["kind": "file", "engine": "claude", "sessionId": "s1", "source": "/tmp/t.jsonl"],
+                "messages": [],
+                "hasEarlier": false,
+                "totalLines": 0,
+            ])
+        }
+
+        let session = try await connectSession(port: server.port, token: token)
+        defer { try? session.unpair() }
+
+        let controller = ChatStageController()
+        let term = makeTerminal(address: "t-claude")
+
+        // 1. Initial foreground watch lifecycle.
+        let lifecycle1 = Task { @MainActor in
+            await controller.watchTranscriptLifecycle(terminal: term, session: session)
+        }
+        _ = await server.waitForMethods(["getTranscript"], timeout: 3.0)
+
+        // 2. Rapid inactive -> active: cancel lifecycle1, fire inactive unwatch, and immediately start lifecycle2.
+        lifecycle1.cancel()
+        let inactiveUnwatch = Task { @MainActor in
+            await session.unwatchTranscript(terminal: term.address)
+        }
+        try await Task.sleep(for: .milliseconds(25))
+        let lifecycle2 = Task { @MainActor in
+            await controller.watchTranscriptLifecycle(terminal: term, session: session)
+        }
+        defer { lifecycle2.cancel() }
+
+        await inactiveUnwatch.value
+        await lifecycle1.value
+
+        let deadline = Date().addingTimeInterval(3.0)
+        while server.callCount(for: "getTranscript") < 2 && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let watchEvents = server.orderedMethods().filter { $0 == "getTranscript" || $0 == "unwatchTranscript" }
+        XCTAssertEqual(
+            watchEvents.last,
+            "getTranscript",
+            "Rapid inactive->active must leave Host Bridge with getTranscript(watch: true) last, got \(watchEvents)"
+        )
+    }
+
+    @MainActor
+    func testComposerEditsDuringAttachmentUploadArePreservedOnSuccessAndError() async throws {
+        let token = "s5-upload-draft-token"
+        let server = try Slice5LoopbackServer(expectedToken: token)
+        defer { server.stop() }
+        server.setDelay(method: "put", seconds: 0.2)
+        server.setHandler("put") { payload in
+            let name = payload["name"] as? String ?? "file"
+            return try! JSONSerialization.data(withJSONObject: ["path": "/tmp/herdr/\(name)", "bytes": 4])
+        }
+        server.setHandler("send") { _ in
+            try! JSONSerialization.data(withJSONObject: ["turn": 2, "started": true])
+        }
+
+        let session = try await connectSession(port: server.port, token: token)
+        defer { try? session.unpair() }
+
+        let controller = ChatStageController()
+        let term = makeTerminal(address: "t-claude")
+
+        // 1. Success path: edits typed while attachment upload is in flight must survive.
+        let att1 = PendingChatAttachment(name: "first.txt", data: Data("one".utf8))
+        let att2 = PendingChatAttachment(name: "second.txt", data: Data("two".utf8))
+        controller.draft = "First prompt"
+        controller.attachments = [att1]
+
+        let sendTask = Task { @MainActor in
+            await controller.submitComposer(terminal: term, session: session, onSwitchToTerminal: {})
+        }
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertEqual(controller.draft, "", "Submitted draft should clear immediately before upload finishes")
+        XCTAssertTrue(controller.attachments.isEmpty)
+
+        controller.draft = "Follow-up typed mid-upload"
+        controller.attachments = [att2]
+        await sendTask.value
+
+        XCTAssertEqual(server.lastPayloadString(for: "send", key: "text"), "First prompt\n/tmp/herdr/first.txt")
+        XCTAssertEqual(controller.draft, "Follow-up typed mid-upload")
+        XCTAssertEqual(controller.attachments, [att2])
+
+        // 2. Error path: failed send restores original draft when empty, or preserves new draft + merges attachments.
+        server.setError(method: "send", code: "herdr_error", message: "Bridge rejected send")
+        controller.draft = "Will fail"
+        controller.attachments = [att1]
+        let failTask = Task { @MainActor in
+            await controller.submitComposer(terminal: term, session: session, onSwitchToTerminal: {})
+        }
+        try await Task.sleep(for: .milliseconds(40))
+        controller.draft = "Do not clobber me"
+        controller.attachments = [att2]
+        await failTask.value
+
+        XCTAssertEqual(controller.draft, "Do not clobber me")
+        XCTAssertEqual(controller.attachments, [att1, att2])
+        XCTAssertNotNil(controller.composerError)
+    }
 }
 
 private final class Slice5LoopbackServer: @unchecked Sendable {
@@ -272,6 +385,7 @@ private final class Slice5LoopbackServer: @unchecked Sendable {
         var methods: [String] = []
         var lastPayloads: [String: [String: Any]] = [:]
         var handlers: [String: @Sendable ([String: Any]) -> Data] = [:]
+        var errors: [String: (code: String, message: String)] = [:]
         var delays: [String: TimeInterval] = [:]
     }
 
@@ -338,6 +452,14 @@ private final class Slice5LoopbackServer: @unchecked Sendable {
         state.withLock { $0.handlers[method] = handler }
     }
 
+    func setError(method: String, code: String, message: String) {
+        state.withLock { $0.errors[method] = (code, message) }
+    }
+
+    func orderedMethods() -> [String] {
+        state.withLock { $0.methods }
+    }
+
     func setDelay(method: String, seconds: TimeInterval) {
         state.withLock { $0.delays[method] = seconds }
     }
@@ -384,16 +506,26 @@ private final class Slice5LoopbackServer: @unchecked Sendable {
                     let body = obj["payload"] as? [String: Any],
                     let method = body["method"] as? String
                 {
-                    let (handler, delay) = self.state.withLock { s -> (@Sendable ([String: Any]) -> Data, TimeInterval) in
+                    let (handler, rpcErr, delay) = self.state.withLock {
+                        s -> (@Sendable ([String: Any]) -> Data, (code: String, message: String)?, TimeInterval) in
                         s.methods.append(method)
                         s.lastPayloads[method] = body
-                        return (s.handlers[method] ?? { _ in Data("null".utf8) }, s.delays[method] ?? 0)
+                        return (s.handlers[method] ?? { _ in Data("null".utf8) }, s.errors[method], s.delays[method] ?? 0)
                     }
-                    let dataJSON = handler(body)
                     let escapedID = id.replacingOccurrences(of: "\"", with: "\\\"")
-                    var envelope = Data("{\"type\":\"res\",\"id\":\"\(escapedID)\",\"ok\":true,\"data\":".utf8)
-                    envelope.append(dataJSON)
-                    envelope.append(Data("}".utf8))
+                    let envelope: Data
+                    if let rpcErr {
+                        envelope = Data(
+                            "{\"type\":\"res\",\"id\":\"\(escapedID)\",\"ok\":false,\"error\":{\"code\":\"\(rpcErr.code)\",\"message\":\"\(rpcErr.message)\"}}"
+                                .utf8
+                        )
+                    } else {
+                        let dataJSON = handler(body)
+                        var buf = Data("{\"type\":\"res\",\"id\":\"\(escapedID)\",\"ok\":true,\"data\":".utf8)
+                        buf.append(dataJSON)
+                        buf.append(Data("}".utf8))
+                        envelope = buf
+                    }
                     let encodedFrame = Self.encodeTextFrame(envelope)
                     if delay > 0 {
                         self.queue.asyncAfter(deadline: .now() + delay) {

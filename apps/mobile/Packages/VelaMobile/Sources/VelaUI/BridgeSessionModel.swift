@@ -51,6 +51,8 @@ public final class BridgeSessionModel {
     public private(set) var credentialStoreError: String?
     public private(set) var rootStage: RootPresentationStage = .welcome
     private var recentlyCreatedTerminals: [String: HerdrTerminal] = [:]
+    private var transcriptWatchGeneration: [String: UInt64] = [:]
+    private var transcriptUnwatchTasks: [String: Task<Void, Never>] = [:]
 
     public var pendingTerminalAddress: String?
     public var pendingPairingPayload: VelaPairingPayload?
@@ -453,27 +455,69 @@ public final class BridgeSessionModel {
         )
     }
 
+    /// Claims a monotonic per-address watch generation token so stale lifecycle teardown
+    /// cannot unwatch a terminal after a replacement watch has taken ownership.
+    @discardableResult
+    public func claimTranscriptWatchToken(terminal: String) -> UInt64 {
+        let next = (transcriptWatchGeneration[terminal] ?? 0) &+ 1
+        transcriptWatchGeneration[terminal] = next
+        return next
+    }
+
     public func getTranscript(
         terminal: String,
-        watch: Bool = true
+        watch: Bool = true,
+        watchToken: UInt64? = nil
     ) async throws -> HerdrTranscriptState<ChatMessage> {
-        try await client.sendRequest(
+        let activeToken: UInt64?
+        if watch {
+            if let watchToken {
+                activeToken = watchToken
+            } else {
+                activeToken = claimTranscriptWatchToken(terminal: terminal)
+            }
+            if let pendingUnwatch = transcriptUnwatchTasks[terminal] {
+                await pendingUnwatch.value
+                try Task.checkCancellation()
+            }
+            if let activeToken, transcriptWatchGeneration[terminal] != activeToken {
+                throw CancellationError()
+            }
+        } else {
+            activeToken = nil
+        }
+        return try await client.sendRequest(
             scope: .herdr,
             payload: HerdrScopeRequest.getTranscript(terminal: terminal, watch: watch),
             as: HerdrTranscriptState<ChatMessage>.self
         )
     }
 
-    /// Always runs inside an unstructured non-cancelled Task so `.task(id:)` teardown
-    /// and backgrounding cleanly unwatch the transcript on the Host Bridge.
-    public func unwatchTranscript(terminal: String) async {
+    /// Runs inside an unstructured non-cancelled Task serialized per terminal so teardown and
+    /// backgrounding cleanly unwatch without ever racing ahead of a newer `watch: true` claim.
+    public func unwatchTranscript(terminal: String, expectedToken: UInt64? = nil) async {
+        if let expectedToken, transcriptWatchGeneration[terminal] != expectedToken {
+            return
+        }
+        let unwatchGen = claimTranscriptWatchToken(terminal: terminal)
+        let previousUnwatch = transcriptUnwatchTasks[terminal]
         let client = self.client
-        let rpc = Task {
+        let rpc = Task { @MainActor [weak self] in
+            if let previousUnwatch {
+                await previousUnwatch.value
+            }
+            guard let self, self.transcriptWatchGeneration[terminal] == unwatchGen else {
+                return
+            }
             try? await client.sendVoidRequest(
                 scope: .herdr,
                 payload: HerdrScopeRequest.unwatchTranscript(terminal: terminal)
             )
+            if self.transcriptWatchGeneration[terminal] == unwatchGen {
+                self.transcriptUnwatchTasks[terminal] = nil
+            }
         }
+        transcriptUnwatchTasks[terminal] = rpc
         await rpc.value
     }
 

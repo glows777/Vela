@@ -25,6 +25,7 @@ public struct ChatStageView: View {
     @State private var findQuery = ""
     @State private var activeMatchIndex = 0
     @State private var hasScrolledToInitialBottom = false
+    @State private var isPinnedToBottom = true
 
     public init(
         session: BridgeSessionModel,
@@ -59,6 +60,19 @@ public struct ChatStageView: View {
 
     private var isWorking: Bool {
         terminal.isLive && terminal.status?.state == "working"
+    }
+
+    /// Changes whenever a new turn arrives, the active turn streams additional text/blocks/tools,
+    /// or `livePreview` grows, without firing when earlier pages are prepended at the top.
+    private var streamFollowKey: String {
+        let lastTurn = controller.mergedTurns.last
+        let lastId = lastTurn?.id ?? ""
+        let lastTextLen = lastTurn?.message.text.count ?? 0
+        let lastBlockCount = lastTurn?.message.blocks?.count ?? 0
+        let lastToolCount = lastTurn?.message.tools?.count ?? 0
+        let previewTextLen = controller.livePreview?.text?.count ?? 0
+        let previewThinkLen = controller.livePreview?.thinking?.count ?? 0
+        return "\(lastId)::\(lastTextLen)::\(lastBlockCount)::\(lastToolCount)::\(previewTextLen)::\(previewThinkLen)"
     }
 
     public var body: some View {
@@ -144,19 +158,25 @@ public struct ChatStageView: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .scrollEdgeEffectStyle(.soft, for: .all)
+                .onScrollGeometryChange(for: Bool.self) { geo in
+                    geo.contentSize.height - geo.visibleRect.maxY <= 64
+                } action: { _, nearBottom in
+                    isPinnedToBottom = nearBottom
+                }
                 .refreshable {
                     await controller.loadTranscriptSnapshot(terminal: terminal, session: session)
                 }
-                .onChange(of: turns.last?.id) { _, lastId in
-                    guard lastId != nil, !showFindBar else { return }
-                    let animated = hasScrolledToInitialBottom
-                    hasScrolledToInitialBottom = true
-                    if animated {
-                        withAnimation(.easeOut(duration: 0.2)) {
+                .onChange(of: streamFollowKey) { _, _ in
+                    guard !showFindBar else { return }
+                    guard !turns.isEmpty || controller.livePreview != nil else { return }
+                    if !hasScrolledToInitialBottom {
+                        hasScrolledToInitialBottom = true
+                        isPinnedToBottom = true
+                        proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                    } else if isPinnedToBottom {
+                        withAnimation(.easeOut(duration: 0.16)) {
                             proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
                         }
-                    } else {
-                        proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
                     }
                 }
                 .onChange(of: currentHighlightedTurnID) { _, matchId in
@@ -198,6 +218,7 @@ public struct ChatStageView: View {
         }
         .onChange(of: terminal.address) { _, newAddress in
             hasScrolledToInitialBottom = false
+            isPinnedToBottom = true
             controller.syncActiveTerminal(to: newAddress, session: session)
         }
         .onDisappear {

@@ -49,6 +49,7 @@ public final class ChatStageController {
 
     private var terminalGeneration: UInt64 = 0
     private var activeTerminalAddress: String?
+    private var activeWatchToken: UInt64?
 
     public init() {}
 
@@ -111,6 +112,7 @@ public final class ChatStageController {
     ) {
         terminalGeneration &+= 1
         activeTerminalAddress = newAddress
+        activeWatchToken = nil
 
         transcriptState = nil
         livePreview = nil
@@ -150,6 +152,7 @@ public final class ChatStageController {
     public func teardown(address: String, session: BridgeSessionModel) {
         terminalGeneration &+= 1
         activeTerminalAddress = nil
+        activeWatchToken = nil
         let openCards = sideCards
         sideCards = []
         releaseSideCards(openCards, session: session)
@@ -170,6 +173,8 @@ public final class ChatStageController {
     public func watchTranscriptLifecycle(terminal: HerdrTerminal, session: BridgeSessionModel) async {
         let address = terminal.address
         let generation = beginOperation(for: address, session: session)
+        let watchToken: UInt64? = terminal.isLive ? session.claimTranscriptWatchToken(terminal: address) : nil
+        activeWatchToken = watchToken
         let eventStream = await session.eventsStream()
         guard isCurrent(generation: generation, address: address) else { return }
 
@@ -193,7 +198,7 @@ public final class ChatStageController {
         }
         defer { listenerTask.cancel() }
 
-        await loadTranscriptSnapshot(terminal: terminal, session: session)
+        await loadTranscriptSnapshot(terminal: terminal, watchToken: watchToken, session: session)
         guard isCurrent(generation: generation, address: address) else { return }
 
         await withTaskCancellationHandler {
@@ -202,12 +207,16 @@ public final class ChatStageController {
             listenerTask.cancel()
         }
 
-        if Task.isCancelled {
-            await session.unwatchTranscript(terminal: address)
+        if Task.isCancelled, let watchToken {
+            await session.unwatchTranscript(terminal: address, expectedToken: watchToken)
         }
     }
 
-    public func loadTranscriptSnapshot(terminal: HerdrTerminal, session: BridgeSessionModel) async {
+    public func loadTranscriptSnapshot(
+        terminal: HerdrTerminal,
+        watchToken: UInt64? = nil,
+        session: BridgeSessionModel
+    ) async {
         let address = terminal.address
         let generation = beginOperation(for: address, session: session)
         isLoadingTranscript = true
@@ -217,7 +226,12 @@ public final class ChatStageController {
             }
         }
         do {
-            let state = try await session.getTranscript(terminal: address, watch: terminal.isLive)
+            let effectiveWatchToken = watchToken ?? activeWatchToken
+            let state = try await session.getTranscript(
+                terminal: address,
+                watch: terminal.isLive,
+                watchToken: effectiveWatchToken
+            )
             guard isCurrent(generation: generation, address: address) else { return }
             transcriptState = state
             consecutiveEmptyAutoloads = 0
@@ -560,8 +574,15 @@ public final class ChatStageController {
             }
         }
 
+        // Consume submitted draft & attachments immediately before awaiting uploads so any
+        // follow-up edits or newly picked files typed during upload are never overwritten.
+        let submittedDraft = draft
         let outgoingAttachments = attachments
+        draft = ""
+        attachments = []
+
         var uploadedPaths: [String] = []
+        var optimisticId: String?
         do {
             for att in outgoingAttachments {
                 let putRes = try await session.putAttachment(
@@ -586,13 +607,12 @@ public final class ChatStageController {
                 engine: engine
             )
 
-            draft = ""
-            attachments = []
-
             if !isTui && !skipOptimistic {
+                let id = "opt-\(UUID().uuidString)"
+                optimisticId = id
                 optimisticMessages.append(
                     ChatMessage(
-                        id: "opt-\(UUID().uuidString)",
+                        id: id,
                         sessionId: address,
                         role: .user,
                         text: finalText,
@@ -611,9 +631,15 @@ public final class ChatStageController {
         } catch {
             guard isCurrent(generation: generation, address: address) else { return }
             composerError = error.localizedDescription
-            draft = trimmed
-            attachments = outgoingAttachments
-            optimisticMessages.removeAll()
+            if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                draft = submittedDraft
+            }
+            if !outgoingAttachments.isEmpty {
+                attachments = outgoingAttachments + attachments
+            }
+            if let optimisticId {
+                optimisticMessages.removeAll { $0.id == optimisticId }
+            }
         }
     }
 
