@@ -395,96 +395,44 @@ describe('vela-artifact:// isolation, method guards, uniform CSP, and LRU lifecy
     const loopback1Next = 'http://127.0.0.1:4321/a/1/next'
     const loopback2 = 'http://127.0.0.1:9999/admin'
 
-    // Main-frame initiated iframe mounts: allow only vela-artifact://, loopback, about:blank.
-    expect(
-      shouldAllowFrameNavigation({
-        url: urlA,
-        isMainFrame: false,
-        isInitiatedByMainFrame: true,
-        frameUrl: 'about:blank',
-      }),
-    ).toBe(true)
-    expect(
-      shouldAllowFrameNavigation({
-        url: loopback1,
-        isMainFrame: false,
-        isInitiatedByMainFrame: true,
-        frameUrl: 'about:blank',
-      }),
-    ).toBe(true)
-    expect(
-      shouldAllowFrameNavigation({
-        url: 'about:blank',
-        isMainFrame: false,
-        isInitiatedByMainFrame: true,
-        frameUrl: urlA,
-      }),
-    ).toBe(true)
-    expect(
-      shouldAllowFrameNavigation({
-        url: 'https://evil.example/',
-        isMainFrame: false,
-        isInitiatedByMainFrame: true,
-      }),
-    ).toBe(false)
-    expect(
-      shouldAllowFrameNavigation({
-        url: 'file:///etc/passwd',
-        isMainFrame: false,
-        isInitiatedByMainFrame: true,
-      }),
-    ).toBe(false)
-
-    // Subframe-initiated and meta-refresh (initiator=null) from vela-artifact://<tokA>:
-    // allow ONLY same-origin vela-artifact://<tokA>; block loopback SSRF, cross-token, external.
-    expect(
-      shouldAllowFrameNavigation({
-        url: urlA2,
-        isMainFrame: false,
-        isInitiatedByMainFrame: false,
-        frameUrl: urlA,
-        initiatorUrl: urlA,
-      }),
-    ).toBe(true)
-    expect(
-      shouldAllowFrameNavigation({
-        url: urlA2,
-        isMainFrame: false,
-        isInitiatedByMainFrame: false,
-        frameUrl: 'about:blank',
-        initiatorUrl: urlA,
-      }),
-    ).toBe(true)
-    for (const blocked of [
-      { url: loopback2, frameUrl: urlA, initiatorUrl: urlA },
-      { url: loopback2, frameUrl: urlA, initiatorUrl: null },
-      { url: loopback2, frameUrl: 'about:blank', initiatorUrl: urlA },
-      { url: urlB, frameUrl: urlA, initiatorUrl: urlA },
-      { url: 'https://evil.example', frameUrl: urlA, initiatorUrl: urlA },
-      { url: loopback1Next, frameUrl: loopback1, initiatorUrl: urlA },
-      { url: loopback2, frameUrl: loopback1, initiatorUrl: loopback1 },
-      { url: urlA, frameUrl: loopback1, initiatorUrl: loopback1 },
-      { url: urlA, frameUrl: '', initiatorUrl: null },
-    ]) {
+    const navCases: Array<
+      [string, boolean, string | undefined, string | null | undefined, boolean]
+    > = [
+      [urlA, true, 'about:blank', undefined, true],
+      [loopback1, true, 'about:blank', undefined, true],
+      ['about:blank', true, urlA, undefined, true],
+      ['https://evil.example/', true, undefined, undefined, false],
+      ['file:///etc/passwd', true, undefined, undefined, false],
+      [urlA2, false, urlA, urlA, true],
+      [urlA2, false, 'about:blank', urlA, true],
+      [loopback1Next, false, loopback1, loopback1, true],
+      [loopback2, false, urlA, urlA, false],
+      [loopback2, false, urlA, null, false],
+      [loopback2, false, 'about:blank', urlA, false],
+      [urlB, false, urlA, urlA, false],
+      ['https://evil.example', false, urlA, urlA, false],
+      [loopback1Next, false, loopback1, urlA, false],
+      [loopback2, false, loopback1, loopback1, false],
+      [urlA, false, loopback1, loopback1, false],
+      [urlA, false, '', null, false],
+    ]
+    for (const [
+      url,
+      isInitiatedByMainFrame,
+      frameUrl,
+      initiatorUrl,
+      expected,
+    ] of navCases) {
       expect(
         shouldAllowFrameNavigation({
+          url,
           isMainFrame: false,
-          isInitiatedByMainFrame: false,
-          ...blocked,
+          isInitiatedByMainFrame,
+          frameUrl,
+          initiatorUrl,
         }),
-      ).toBe(false)
+      ).toBe(expected)
     }
-
-    // Same-origin loopback navigation (e.g. open-artifacts embed on fixed port) is allowed.
-    expect(
-      shouldAllowFrameNavigation({
-        url: loopback1Next,
-        isMainFrame: false,
-        isInitiatedByMainFrame: false,
-        frameUrl: loopback1,
-        initiatorUrl: loopback1,
-      }),
-    ).toBe(true)
   })
 })
 
@@ -645,6 +593,33 @@ describe('HTML bridge script injection, origin scoping, and runtime execution', 
         '<script data-vela-artifact-bridge="1">',
       ),
     ).toBe(true)
+
+    // Skips HTML comments (including spoofed markers) and raw-text elements before real <head>.
+    const commented =
+      '<!-- Template: <head> data-vela-artifact-bridge="1" -->\n<html><head><title>Real</title></head><body>Ok</body></html>'
+    const injectedCommented = injectArtifactBridge(commented, {
+      token,
+      parentOrigin,
+    })
+    expect(injectedCommented).toContain(
+      '<!-- Template: <head> data-vela-artifact-bridge="1" -->\n<html><head><script data-vela-artifact-bridge="1">',
+    )
+    expect(
+      injectArtifactBridge(injectedCommented, { token, parentOrigin }),
+    ).toBe(injectedCommented)
+
+    const rawTextDoc =
+      '<textarea><head></head></textarea><style>/* <head> */</style><script>var s="<head>";</script><title><head></title><html data-x=">"><head class="a>b"></head><body>Ok</body></html>'
+    const injectedRaw = injectArtifactBridge(rawTextDoc, {
+      token,
+      parentOrigin,
+    })
+    expect(injectedRaw).toContain(
+      '<head class="a>b"><script data-vela-artifact-bridge="1">',
+    )
+    expect(
+      injectedRaw.indexOf('data-vela-artifact-bridge="1"'),
+    ).toBeGreaterThan(rawTextDoc.indexOf('<head class="a>b">'))
 
     const registry = createArtifactRegistry()
     cleanupCallbacks.push(() => registry.dispose())

@@ -9,6 +9,8 @@ import {
 } from '../../shared/artifacts.ts'
 
 const BRIDGE_MARKER_ATTR = 'data-vela-artifact-bridge="1"'
+const BRIDGE_TAG_PREFIX = `<script ${BRIDGE_MARKER_ATTR}>`
+const RAW_TEXT_TAGS = new Set(['script', 'style', 'textarea', 'title', 'xmp'])
 
 /**
  * Builds the strict Content-Security-Policy header applied uniformly to every
@@ -230,31 +232,125 @@ window.addEventListener('message',function(ev){
 })();`
 }
 
+function findTagEnd(html: string, start: number): number {
+  let quote: string | null = null
+  for (let i = start; i < html.length; i++) {
+    const ch = html[i]!
+    if (quote) {
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+    } else if (ch === '>') {
+      return i
+    }
+  }
+  return -1
+}
+
+function scanHtmlForBridgePoint(html: string): {
+  alreadyInjected: boolean
+  insertAt: number
+} {
+  let i = 0
+  let htmlTagAfter = -1
+  let doctypeAfter = -1
+
+  while (i < html.length) {
+    const lt = html.indexOf('<', i)
+    if (lt < 0) break
+
+    if (html.startsWith('<!--', lt)) {
+      const end = html.indexOf('-->', lt + 4)
+      if (end < 0) break
+      i = end + 3
+      continue
+    }
+
+    if (/^<!doctype\b/i.test(html.slice(lt, lt + 16))) {
+      const end = findTagEnd(html, lt + 9)
+      if (end < 0) break
+      if (doctypeAfter < 0) doctypeAfter = end + 1
+      i = end + 1
+      continue
+    }
+
+    if (html[lt + 1] === '!' || html[lt + 1] === '?') {
+      const end = html.indexOf('>', lt + 2)
+      if (end < 0) break
+      i = end + 1
+      continue
+    }
+
+    if (html[lt + 1] === '/') {
+      const end = html.indexOf('>', lt + 2)
+      if (end < 0) break
+      i = end + 1
+      continue
+    }
+
+    const nameMatch = /^<([a-z][a-z0-9-]*)(?=[\s/>]|$)/i.exec(
+      html.slice(lt, lt + 32),
+    )
+    if (!nameMatch) {
+      i = lt + 1
+      continue
+    }
+    const tagName = nameMatch[1]!.toLowerCase()
+    const tagEnd = findTagEnd(html, lt + 1 + tagName.length)
+    if (tagEnd < 0) break
+    const rawTag = html.slice(lt, tagEnd + 1)
+    const selfClosing = /\/\s*>$/.test(rawTag)
+
+    if (tagName === 'script' && rawTag.includes(BRIDGE_MARKER_ATTR)) {
+      return { alreadyInjected: true, insertAt: -1 }
+    }
+
+    if (tagName === 'head' && !selfClosing) {
+      const after = tagEnd + 1
+      return {
+        alreadyInjected: html.startsWith(BRIDGE_TAG_PREFIX, after),
+        insertAt: after,
+      }
+    }
+
+    if (tagName === 'html' && !selfClosing && htmlTagAfter < 0) {
+      htmlTagAfter = tagEnd + 1
+    }
+
+    if (RAW_TEXT_TAGS.has(tagName) && !selfClosing) {
+      const closeRe = new RegExp(`</${tagName}\\b[^>]*>`, 'ig')
+      closeRe.lastIndex = tagEnd + 1
+      const closeMatch = closeRe.exec(html)
+      if (!closeMatch) break
+      i = closeMatch.index + closeMatch[0].length
+      continue
+    }
+
+    i = tagEnd + 1
+  }
+
+  const insertAt =
+    htmlTagAfter >= 0 ? htmlTagAfter : doctypeAfter >= 0 ? doctypeAfter : 0
+  return {
+    alreadyInjected: html.startsWith(BRIDGE_TAG_PREFIX, insertAt),
+    insertAt,
+  }
+}
+
 /**
  * Injects the artifact bridge `<script>` into an HTML document as early as
- * possible (right after `<head>`, or `<html>`/`<!doctype>`, else prepended)
- * so runtime errors from subsequent artifact scripts are captured.
+ * possible (right after the first real `<head>`, or `<html>`/`<!doctype>`,
+ * else prepended), skipping HTML comments and raw-text elements so the bridge
+ * never lands inside commented-out or literal markup.
  */
 export function injectArtifactBridge(
   html: string,
   options: { token: string; parentOrigin?: string },
 ): string {
-  if (html.includes(BRIDGE_MARKER_ATTR)) return html
-  const tag = `<script ${BRIDGE_MARKER_ATTR}>${buildArtifactBridgeScript(options)}</script>`
-  const headMatch = /<head(?:\s[^>]*)?>/i.exec(html)
-  if (headMatch) {
-    const at = headMatch.index + headMatch[0].length
-    return `${html.slice(0, at)}${tag}${html.slice(at)}`
-  }
-  const htmlMatch = /<html(?:\s[^>]*)?>/i.exec(html)
-  if (htmlMatch) {
-    const at = htmlMatch.index + htmlMatch[0].length
-    return `${html.slice(0, at)}${tag}${html.slice(at)}`
-  }
-  const doctypeMatch = /<!doctype\b[^>]*>/i.exec(html)
-  if (doctypeMatch) {
-    const at = doctypeMatch.index + doctypeMatch[0].length
-    return `${html.slice(0, at)}${tag}${html.slice(at)}`
-  }
-  return `${tag}${html}`
+  const { alreadyInjected, insertAt } = scanHtmlForBridgePoint(html)
+  if (alreadyInjected) return html
+  const tag = `${BRIDGE_TAG_PREFIX}${buildArtifactBridgeScript(options)}</script>`
+  return `${html.slice(0, insertAt)}${tag}${html.slice(insertAt)}`
 }
