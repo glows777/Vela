@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.14.13] - 2026-12-20
+
 ### Added
 
 - Added the standalone headless Tailscale Host Bridge (`bun run --cwd apps/desktop bridge`, `bridge:pair`, and `bridge:launchd`) exposing the Electron-free Herdr runtime and Workspace Inspector over `/v1/health` and `/v1/ws` with 256-bit Bearer authentication (`~/.vela/mobile-bridge.json`, mode `0600`, live `--rotate` reload), strict loopback/Tailscale bind-host allowlisting, zero-Base64 binary PTY streaming with `CREDIT` flow control, QR pairing with Tailscale Serve detection, optional read-only `vela daemon` attachment, and optional Bark/Lark webhook notifications with `vela://terminal/<address>` deep links and active-client / `Herdr.app` deduplication. [#1051](https://github.com/glows777/Vela/issues/1051)
