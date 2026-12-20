@@ -22,6 +22,7 @@ import {
   isValidVelaSessionId,
   UUID_RE,
 } from './parsers/normalize.ts'
+import { isStrictlyInside } from './safe-fs.ts'
 
 export const REMOTE_PI_SCRATCH_RE = /^\/tmp\/vela-side-[A-Za-z0-9._-]+$/
 const PI_SCRATCH_NAME_RE = /^vela-side-[A-Za-z0-9._-]+$/
@@ -97,16 +98,6 @@ type CleanupExecInput = {
 export type CleanupExecFn = (
   input: CleanupExecInput,
 ) => Promise<{ code: number | null; stderr?: string }>
-
-function isStrictlyInside(root: string, candidate: string): boolean {
-  const rel = path.relative(root, candidate)
-  return (
-    Boolean(rel) &&
-    rel !== '..' &&
-    !rel.startsWith(`..${path.sep}`) &&
-    !path.isAbsolute(rel)
-  )
-}
 
 function hasSafeId(id: string): boolean {
   return (

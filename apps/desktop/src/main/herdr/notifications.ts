@@ -18,6 +18,10 @@ import {
   type HerdrTerminal,
   resolveHerdrDocTitle,
 } from '../../shared/herdr.ts'
+import {
+  isSameOrSubpath,
+  normalizeHerdrFolder,
+} from '../../shared/herdr-space.ts'
 import { shouldSuppressNotifications } from '../notifications-model.ts'
 
 const execFileAsync = promisify(execFile)
@@ -92,18 +96,6 @@ export async function isHerdrAppFrontmost(
   }
 }
 
-function normalizeFolder(folder: string | null | undefined): string {
-  if (!folder) return ''
-  const trimmed = folder.trim().replaceAll('\\', '/')
-  if (!trimmed) return ''
-  return trimmed.length > 1 ? trimmed.replace(/\/+$/, '') : trimmed
-}
-
-function isSameOrSubpath(cwd: string, root: string): boolean {
-  if (!cwd || !root || root === '/') return false
-  return cwd === root || cwd.startsWith(`${root}/`)
-}
-
 function findExplicitSpaceId(
   target: HerdrTerminal,
   snapshot?: HerdrSnapshot,
@@ -133,7 +125,7 @@ function findDeepestDocSpaceId(
   }
   let best: { id: string; rootLen: number; hasLive: boolean } | null = null
   for (const space of doc.spaces) {
-    const root = normalizeFolder(space.folder)
+    const root = normalizeHerdrFolder(space.folder)
     if (!root || !isSameOrSubpath(cwd, root)) continue
     const hasLive = space.tabs.some((tab) =>
       tab.terminals.some((addr) => liveSet.has(addr)),
@@ -184,13 +176,15 @@ export function resolveHerdrTerminalSpaceKeys(
   }
 
   for (const member of chain) {
-    const cwd = normalizeFolder(member.foreground?.cwd || member.cwd)
+    const cwd = normalizeHerdrFolder(member.foreground?.cwd || member.cwd)
     const deepest = findDeepestDocSpaceId(machineKey, cwd, snapshot)
     if (deepest) return [`${machineKey}::${deepest}`]
   }
 
   for (let idx = chain.length - 1; idx >= 0; idx -= 1) {
-    const cwd = normalizeFolder(chain[idx]!.foreground?.cwd || chain[idx]!.cwd)
+    const cwd = normalizeHerdrFolder(
+      chain[idx]!.foreground?.cwd || chain[idx]!.cwd,
+    )
     if (cwd) return [`${machineKey}::folder:${cwd}`]
   }
 

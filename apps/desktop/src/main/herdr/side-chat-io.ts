@@ -4,15 +4,7 @@
  */
 
 import { spawn } from 'node:child_process'
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  mkdtempSync,
-  openSync,
-  readdirSync,
-  readSync,
-} from 'node:fs'
+import { mkdtempSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 import type {
   HerdrSideChatAskResult,
@@ -20,6 +12,7 @@ import type {
   HerdrSideChatVia,
 } from '../../shared/herdr.ts'
 import type { HerdrClient } from './client.ts'
+import { readLocalBoundedNoFollow } from './safe-fs.ts'
 import {
   type CleanupExecFn,
   REMOTE_PI_SCRATCH_RE,
@@ -102,82 +95,6 @@ export function sleepAbortable(
     }, ms)
     signal.addEventListener('abort', onAbort, { once: true })
   })
-}
-
-function readLocalHeadNoFollow(
-  filePath: string,
-  maxBytes: number,
-): string | null {
-  if (!filePath || filePath.includes('\0')) return null
-  const flags =
-    constants.O_RDONLY |
-    (constants.O_NOFOLLOW ?? 0) |
-    (constants.O_NONBLOCK ?? 0)
-  let fd: number
-  try {
-    fd = openSync(filePath, flags)
-  } catch {
-    return null
-  }
-  try {
-    const info = fstatSync(fd)
-    if (!info.isFile()) return null
-    const toRead = Math.min(info.size, maxBytes)
-    if (toRead <= 0) return ''
-    const buf = Buffer.allocUnsafe(toRead)
-    let offset = 0
-    while (offset < toRead) {
-      const n = readSync(fd, buf, offset, toRead - offset, offset)
-      if (n <= 0) break
-      offset += n
-    }
-    return buf.subarray(0, offset).toString('utf8')
-  } catch {
-    return null
-  } finally {
-    closeSync(fd)
-  }
-}
-
-function readLocalTailNoFollow(
-  filePath: string,
-  maxBytes: number,
-): string | null {
-  if (!filePath || filePath.includes('\0')) return null
-  const flags =
-    constants.O_RDONLY |
-    (constants.O_NOFOLLOW ?? 0) |
-    (constants.O_NONBLOCK ?? 0)
-  let fd: number
-  try {
-    fd = openSync(filePath, flags)
-  } catch {
-    return null
-  }
-  try {
-    const info = fstatSync(fd)
-    if (!info.isFile()) return null
-    const start = Math.max(0, info.size - maxBytes)
-    const toRead = info.size - start
-    if (toRead <= 0) return ''
-    const buf = Buffer.allocUnsafe(toRead)
-    let offset = 0
-    while (offset < toRead) {
-      const n = readSync(fd, buf, offset, toRead - offset, start + offset)
-      if (n <= 0) break
-      offset += n
-    }
-    let text = buf.subarray(0, offset).toString('utf8')
-    if (start > 0) {
-      const nl = text.indexOf('\n')
-      if (nl >= 0) text = text.slice(nl + 1)
-    }
-    return text
-  } catch {
-    return null
-  } finally {
-    closeSync(fd)
-  }
 }
 
 export function spawnLocalSideCommand(
@@ -419,8 +336,10 @@ export function createSideChatFileReader(
   return async (machine, filePath, mode) => {
     if (machine === null) {
       return mode === 'head'
-        ? readLocalHeadNoFollow(filePath, LOCAL_CLAUDE_HEAD_BYTES)
-        : readLocalTailNoFollow(filePath, LOCAL_AGY_TAIL_BYTES)
+        ? readLocalBoundedNoFollow(filePath, LOCAL_CLAUDE_HEAD_BYTES)
+        : readLocalBoundedNoFollow(filePath, LOCAL_AGY_TAIL_BYTES, {
+            fromTail: true,
+          })
     }
     if (mode === 'head') {
       const res = await client

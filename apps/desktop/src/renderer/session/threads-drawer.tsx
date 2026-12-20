@@ -1,15 +1,16 @@
 import { ChevronRight, MessageSquareDashed, Plus, X } from 'lucide-react'
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import {
-  type KeyboardEvent as ReactKeyboardEvent,
-  type ReactNode,
-  type PointerEvent as ReactPointerEvent,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-} from 'react'
+  AnimatePresence,
+  type HTMLMotionProps,
+  motion,
+  useReducedMotion,
+} from 'motion/react'
+import { type ReactNode, useEffect, useId, useState } from 'react'
 import type { Project, Session } from '../../shared/bridge.ts'
+import {
+  ResizableRightDrawer,
+  useResizableRightDrawer,
+} from '../components/resizable-right-drawer.tsx'
 import { StateMark } from '../components/state-mark.tsx'
 import {
   displayState,
@@ -55,6 +56,37 @@ const groupTone = (label: string) => {
   if (label === 'Needs you') return styles.labelWaiting
   if (label === 'Working') return styles.labelWorking
   return styles.labelDone
+}
+
+function slidePanelMotion(
+  reduced: boolean | null,
+  xOffset: number,
+): Pick<HTMLMotionProps<'div'>, 'initial' | 'animate' | 'exit' | 'transition'> {
+  return {
+    initial: reduced ? { opacity: 0 } : { opacity: 0, x: xOffset },
+    animate: { opacity: 1, x: 0, pointerEvents: 'unset' },
+    exit: reduced
+      ? {
+          opacity: 0,
+          pointerEvents: 'none',
+          transition: velaMotion.instant,
+        }
+      : {
+          opacity: 0,
+          x: xOffset,
+          pointerEvents: 'none',
+          transition: {
+            duration: velaMotion.duration.exit,
+            ease: [...velaMotion.ease.standard],
+          },
+        },
+    transition: reduced
+      ? velaMotion.instant
+      : {
+          duration: velaMotion.duration.fast,
+          ease: [...velaMotion.ease.standard],
+        },
+  }
 }
 
 /**
@@ -111,18 +143,19 @@ export function ThreadsDrawer({
     ? threads.find((s) => s.sessionId === activeThreadId)
     : undefined
 
-  const [viewportWidth, setViewportWidth] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth : 1280,
-  )
-  const [initialSaved] = useState(() => loadSavedRailWidth())
-  const [savedWidth, setSavedWidth] = useState<number | null>(
-    initialSaved.width,
-  )
-  const [storageError, setStorageError] = useState<string | null>(
-    initialSaved.error,
-  )
-  const [dragging, setDragging] = useState(false)
-  const dragCleanupRef = useRef<(() => void) | undefined>(undefined)
+  const drawer = useResizableRightDrawer({
+    overlayBreakpoint: RAIL_OVERLAY_BREAKPOINT,
+    active: open,
+    keyStep: 24,
+    loadWidth: loadSavedRailWidth,
+    saveWidth: saveRailWidth,
+    resolveWidth: (saved, vw) => {
+      const width = vw ?? 1280
+      return resolveRailWidth(saved ?? defaultThreadsWidth(width), width)
+    },
+    maxWidth: (vw) => maxRailWidth(vw ?? 1280),
+    minWidth: RAIL_MIN_WIDTH,
+  })
 
   useEffect(() => {
     if (!open) return
@@ -153,77 +186,6 @@ export function ThreadsDrawer({
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [open, activeThread, onBackToList, onClose])
-
-  useEffect(() => {
-    const onResize = () => setViewportWidth(window.innerWidth)
-    window.addEventListener('resize', onResize)
-    return () => {
-      window.removeEventListener('resize', onResize)
-      dragCleanupRef.current?.()
-    }
-  }, [])
-
-  const isOverlay = viewportWidth <= RAIL_OVERLAY_BREAKPOINT
-  const resolvedWidth = resolveRailWidth(
-    savedWidth ?? defaultThreadsWidth(viewportWidth),
-    viewportWidth,
-  )
-  const upperWidth = maxRailWidth(viewportWidth)
-
-  const beginDrag = (event: ReactPointerEvent<HTMLHRElement>) => {
-    if (isOverlay || event.button !== 0) return
-    event.preventDefault()
-    dragCleanupRef.current?.()
-    const startX = event.clientX
-    const startWidth = resolvedWidth
-    let latestWidth = startWidth
-    setDragging(true)
-
-    const onMove = (moveEvent: PointerEvent) => {
-      latestWidth = resolveRailWidth(
-        startWidth + (startX - moveEvent.clientX),
-        window.innerWidth,
-      )
-      setSavedWidth(latestWidth)
-    }
-
-    const cleanup = () => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', onUp)
-      dragCleanupRef.current = undefined
-    }
-
-    const onUp = () => {
-      cleanup()
-      setDragging(false)
-      setStorageError(saveRailWidth(latestWidth))
-    }
-
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
-    window.addEventListener('pointercancel', onUp)
-    dragCleanupRef.current = cleanup
-  }
-
-  const resetWidth = () => {
-    setSavedWidth(null)
-    setStorageError(saveRailWidth(null))
-  }
-
-  const handleResizerKeyDown = (event: ReactKeyboardEvent<HTMLHRElement>) => {
-    if (isOverlay) return
-    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-      event.preventDefault()
-      const delta = event.key === 'ArrowLeft' ? 24 : -24
-      const next = resolveRailWidth(resolvedWidth + delta, viewportWidth)
-      setSavedWidth(next)
-      setStorageError(saveRailWidth(next))
-    } else if (event.key === 'Home') {
-      event.preventDefault()
-      resetWidth()
-    }
-  }
 
   const handleThreadContextMenu = async (thread: Session) => {
     const title = thread.task || 'New thread'
@@ -304,66 +266,28 @@ export function ThreadsDrawer({
   return (
     <AnimatePresence>
       {open ? (
-        <motion.aside
+        <ResizableRightDrawer
+          animated
           className={styles.panel}
-          style={isOverlay ? undefined : { width: resolvedWidth }}
+          width={drawer.isOverlay ? undefined : drawer.width}
           aria-label="Threads"
-          initial={reduced ? { opacity: 0 } : { opacity: 0, x: 20 }}
-          animate={{ opacity: 1, x: 0, pointerEvents: 'unset' }}
-          exit={
-            reduced
-              ? {
-                  opacity: 0,
-                  pointerEvents: 'none',
-                  transition: velaMotion.instant,
-                }
-              : {
-                  opacity: 0,
-                  x: 14,
-                  pointerEvents: 'none',
-                  transition: {
-                    duration: velaMotion.duration.exit,
-                    ease: [...velaMotion.ease.standard],
-                  },
-                }
-          }
-          transition={
-            reduced
-              ? velaMotion.instant
-              : {
-                  opacity: { duration: 0.15, ease: [...velaMotion.ease.calm] },
-                  x: velaMotion.spring.smooth,
-                }
-          }
+          resizerHidden={drawer.resizerHidden}
+          resizerLabel="Resize threads panel"
+          resizerClassName={styles.resizer}
+          resizerDraggingClassName={styles.dragging}
+          dragging={drawer.dragging}
+          resizerProps={drawer.resizerProps}
         >
-          {!isOverlay ? (
-            <hr
-              tabIndex={0}
-              aria-orientation="vertical"
-              aria-label="Resize threads panel"
-              aria-valuemin={RAIL_MIN_WIDTH}
-              aria-valuemax={upperWidth}
-              aria-valuenow={resolvedWidth}
-              title="Drag to resize · Double-click to reset"
-              className={
-                dragging
-                  ? `${styles.resizer} ${styles.dragging}`
-                  : styles.resizer
-              }
-              onPointerDown={beginDrag}
-              onDoubleClick={resetWidth}
-              onKeyDown={handleResizerKeyDown}
-            />
-          ) : null}
-
-          {storageError ? (
+          {drawer.storageError ? (
             <div role="alert" className={styles.storageError}>
-              <span className={styles.storageErrorText}>{storageError}</span>
+              <span className={styles.storageErrorText}>
+                {drawer.storageError}
+              </span>
               <button
                 type="button"
                 className={styles.storageErrorDismiss}
                 aria-label="Dismiss drawer width error"
-                onClick={() => setStorageError(null)}
+                onClick={drawer.dismissStorageError}
               >
                 <X size={13} aria-hidden="true" />
               </button>
@@ -376,33 +300,7 @@ export function ThreadsDrawer({
                 <motion.div
                   key={`detail-${activeThread.sessionId}`}
                   className={styles.detailBody}
-                  initial={reduced ? { opacity: 0 } : { opacity: 0, x: 14 }}
-                  animate={{ opacity: 1, x: 0, pointerEvents: 'unset' }}
-                  exit={
-                    reduced
-                      ? {
-                          opacity: 0,
-                          pointerEvents: 'none',
-                          transition: velaMotion.instant,
-                        }
-                      : {
-                          opacity: 0,
-                          x: 14,
-                          pointerEvents: 'none',
-                          transition: {
-                            duration: velaMotion.duration.exit,
-                            ease: [...velaMotion.ease.standard],
-                          },
-                        }
-                  }
-                  transition={
-                    reduced
-                      ? velaMotion.instant
-                      : {
-                          duration: velaMotion.duration.fast,
-                          ease: [...velaMotion.ease.standard],
-                        }
-                  }
+                  {...slidePanelMotion(reduced, 14)}
                 >
                   <SessionView
                     key={activeThread.sessionId}
@@ -437,33 +335,7 @@ export function ThreadsDrawer({
                 <motion.div
                   key="thread-list"
                   className="flex flex-1 flex-col min-h-0"
-                  initial={reduced ? { opacity: 0 } : { opacity: 0, x: -14 }}
-                  animate={{ opacity: 1, x: 0, pointerEvents: 'unset' }}
-                  exit={
-                    reduced
-                      ? {
-                          opacity: 0,
-                          pointerEvents: 'none',
-                          transition: velaMotion.instant,
-                        }
-                      : {
-                          opacity: 0,
-                          x: -14,
-                          pointerEvents: 'none',
-                          transition: {
-                            duration: velaMotion.duration.exit,
-                            ease: [...velaMotion.ease.standard],
-                          },
-                        }
-                  }
-                  transition={
-                    reduced
-                      ? velaMotion.instant
-                      : {
-                          duration: velaMotion.duration.fast,
-                          ease: [...velaMotion.ease.standard],
-                        }
-                  }
+                  {...slidePanelMotion(reduced, -14)}
                 >
                   <header className={styles.head}>
                     <div className={styles.headLeft}>
@@ -570,7 +442,7 @@ export function ThreadsDrawer({
               )}
             </AnimatePresence>
           </div>
-        </motion.aside>
+        </ResizableRightDrawer>
       ) : null}
     </AnimatePresence>
   )

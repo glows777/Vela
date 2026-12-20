@@ -13,6 +13,7 @@ import {
 } from 'react'
 import type { ContextMenuItem } from '../../shared/bridge.ts'
 import type { HerdrSnapshot } from '../../shared/herdr.ts'
+import { qualifyHerdrSpaceId } from '../../shared/herdr-space.ts'
 import { Field, Input } from '../components/field.tsx'
 import { errorMessage } from '../errors.ts'
 import { styles as formStyles } from '../frame/new-project-styles.ts'
@@ -48,14 +49,6 @@ export type ConfirmCloseSpaceTarget = {
   spaceName: string
   addresses: string[]
   trigger: HTMLButtonElement
-}
-
-function qualifySpaceId(realSpaceId: string, machine: string | null): string {
-  if (!machine) return realSpaceId
-  const prefix = `${machine}/`
-  return realSpaceId.startsWith(prefix)
-    ? realSpaceId
-    : `${prefix}${realSpaceId}`
 }
 
 export async function handleHerdrSpaceContextMenu({
@@ -135,7 +128,7 @@ export async function handleHerdrSpaceContextMenu({
       onSelectAgent(created.address)
     } else if (action === 'rename-space' && space.realSpaceId) {
       onRenameSpace({
-        qualifiedSpaceId: qualifySpaceId(space.realSpaceId, machine),
+        qualifiedSpaceId: qualifyHerdrSpaceId(space.realSpaceId, machine),
         currentName: space.name,
       })
     } else if (action === 'mute-space') {

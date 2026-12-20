@@ -1,0 +1,122 @@
+/** Serializable settings, preferences, model setup, and Lark configuration bridge types. */
+
+import type { EngineId } from './engine.ts'
+import type { AppInfo, WorkspacePreference } from './owner-bridge.ts'
+import type { ThemeAppearance } from './theme-engine.ts'
+
+/** One model a provider offers, without anything that would name a key. */
+type SettingsModel = {
+  id: string
+  contextWindow?: number
+  reasoning?: boolean
+}
+
+type SettingsProvider = {
+  name: string
+  /** Where its credential comes from ('auth.json', 'OPENAI_API_KEY', …); absent when none is saved. */
+  credential?: string
+  /** Defined in config.json rather than built in. */
+  custom: boolean
+  models: SettingsModel[]
+}
+
+const CHAT_TEXT_SIZES = ['small', 'default', 'large', 'xl'] as const
+export type ChatTextSize = (typeof CHAT_TEXT_SIZES)[number]
+
+export function isChatTextSize(value: unknown): value is ChatTextSize {
+  return CHAT_TEXT_SIZES.some((size) => size === value)
+}
+
+export type WindowBounds = {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export type DesktopPreferences = ThemeAppearance & {
+  automaticUpdates?: boolean
+  notificationsMuted?: boolean
+  defaultDriver?: EngineId
+  stopDaemonOnQuit: boolean
+  chatTextSize: ChatTextSize
+  zoomLevel?: number
+  sidebarCollapsed?: boolean
+  windowBounds?: WindowBounds
+  pinnedWorkspaces?: string[]
+  workspacePreferences?: Record<string, WorkspacePreference>
+}
+
+/** What the pages show of Vela's configuration. Keys never cross this boundary. */
+export type SettingsState = ThemeAppearance & {
+  /** Daemon log file path exposed by Core settings. */
+  logPath?: string
+  /** The user directory (VELA_DIR). */
+  folder: string
+  /** The files a model choice writes. */
+  files: { config: string; auth: string }
+  /** Whether the built-in Vela engine needs model setup. */
+  setup: {
+    required: boolean
+    reason?: 'no-model' | 'missing-credential' | 'unknown-model'
+    /** The provider that has no credential, for `missing-credential`. */
+    provider?: string
+  }
+  /** The saved default model, `provider/id`. */
+  model?: string
+  defaultDriver?: EngineId
+  notificationsMuted?: boolean
+  thinkingLevel?: ThinkingLevel | 'max'
+  stopDaemonOnQuit: boolean
+  chatTextSize: ChatTextSize
+  sidebarCollapsed?: boolean
+  pinnedWorkspaces: string[]
+  workspacePreferences: Record<string, WorkspacePreference>
+  /** Verified home directory for formatting local paths in the renderer. */
+  homeDir?: string
+  /** Desktop application version, links, and runtime metadata. */
+  appInfo?: AppInfo
+  lark: {
+    appId: string
+    appSecretSaved: boolean
+    chats: string[]
+    envExpression: boolean
+    enabled: boolean
+    loaded: boolean
+    startupError?: string
+  }
+  providers: SettingsProvider[]
+}
+
+export type LarkSetup =
+  | { appId: string; appSecret?: string }
+  | { removeChat: string }
+  | { enabled: boolean }
+
+export type ProviderApi =
+  | 'openai-completions'
+  | 'openai-responses'
+  | 'anthropic-messages'
+
+export const THINKING_LEVELS = [
+  'off',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+] as const
+
+export type ThinkingLevel = (typeof THINKING_LEVELS)[number]
+
+/** A provider and model to check and then save. */
+export type ModelSetup = {
+  provider: string
+  model: string
+  /** A new API key; absent keeps the saved one. */
+  key?: string
+  /** Absent keeps the saved default. */
+  thinkingLevel?: ThinkingLevel
+  /** A provider that config.json doesn't define yet; saved with this model. */
+  custom?: { api: ProviderApi; baseUrl: string }
+}

@@ -14,6 +14,10 @@ import {
   type HerdrTerminal,
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
+import {
+  isSameOrSubpath,
+  normalizeHerdrFolder,
+} from '../../shared/herdr-space.ts'
 import { resolveHerdrLiveStatus } from '../ui/status-mark.tsx'
 import {
   buildTabSiblingMap,
@@ -232,15 +236,8 @@ function whereSpaceSegment(terminal: HerdrTerminal): string {
   return (slash >= 0 ? where.slice(0, slash) : where).trim()
 }
 
-function normalizeFolderKey(folder: string | null | undefined): string {
-  if (!folder) return ''
-  const trimmed = folder.trim().replaceAll('\\', '/')
-  if (!trimmed) return ''
-  return trimmed.length > 1 ? trimmed.replace(/\/+$/, '') : trimmed
-}
-
 function terminalCwdKey(terminal: HerdrTerminal): string {
-  return normalizeFolderKey(terminal.foreground?.cwd || terminal.cwd)
+  return normalizeHerdrFolder(terminal.foreground?.cwd || terminal.cwd)
 }
 
 /**
@@ -251,7 +248,7 @@ function computeEffectiveSpaceFolder(
   docSpace: HerdrSpace | undefined,
   terminals: readonly HerdrTerminal[],
 ): string | null {
-  const docFolder = normalizeFolderKey(docSpace?.folder)
+  const docFolder = normalizeHerdrFolder(docSpace?.folder)
   const cwds = terminals.map(terminalCwdKey).filter((c) => c && c !== '/')
   if (cwds.length > 0) {
     // Keep docSpace.folder when at least one live terminal actually sits inside it
@@ -286,11 +283,6 @@ function computeEffectiveSpaceFolder(
     return cwds.reduce((best, cur) => (cur.length < best.length ? cur : best))
   }
   return docFolder || null
-}
-
-function isSameOrSubpath(cwd: string, root: string): boolean {
-  if (!cwd || !root || root === '/') return false
-  return cwd === root || cwd.startsWith(`${root}/`)
 }
 
 function resolveSpaceName(
@@ -602,7 +594,7 @@ export function buildHerdrSidebarModel(
     }
     for (const docSpace of docIndex.spaces) {
       if (bySpaceId.has(docSpace.id)) continue
-      const root = normalizeFolderKey(docSpace.folder)
+      const root = normalizeHerdrFolder(docSpace.folder)
       if (root && root !== '/') {
         spaceRoots.push({
           spaceId: docSpace.id,

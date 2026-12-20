@@ -28,6 +28,12 @@ import {
   type HerdrTerminal,
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
+import {
+  collectHerdrDocSpacesForMachine,
+  normalizeHerdrFolder,
+  qualifyHerdrSpaceId,
+  stripHerdrMachinePrefix,
+} from '../../shared/herdr-space.ts'
 import { isRecord, prepareRunParams } from './model.ts'
 import {
   type FindHerdrAppOptions,
@@ -84,13 +90,6 @@ export type ResolvedTargetHerdrSpace = {
   localSpaceId?: string
 }
 
-function normalizeFolder(folder: string | null | undefined): string {
-  if (!folder) return ''
-  const trimmed = folder.trim().replaceAll('\\', '/')
-  if (!trimmed) return ''
-  return trimmed.length > 1 ? trimmed.replace(/\/+$/, '') : trimmed
-}
-
 function normalizeSocketPath(raw: string): string {
   const trimmed = raw.trim()
   if (trimmed.startsWith('\\\\.\\pipe\\')) return trimmed.toLowerCase()
@@ -144,18 +143,6 @@ function cleanExplicitSpaceId(spaceId: string | undefined): string | undefined {
   return trimmed
 }
 
-function stripMachinePrefix(id: string, machine: string | null): string {
-  if (!machine) return id
-  const prefix = `${machine}/`
-  return id.startsWith(prefix) ? id.slice(prefix.length) : id
-}
-
-function qualifySpaceId(id: string, machine: string | null): string {
-  if (!machine) return id
-  const prefix = `${machine}/`
-  return id.startsWith(prefix) ? id : `${prefix}${id}`
-}
-
 function spaceHasLiveTerminals(
   space: HerdrSpace,
   machine: string | null,
@@ -166,7 +153,7 @@ function spaceHasLiveTerminals(
       if (liveByAddr.has(addr)) return true
     }
   }
-  const localId = stripMachinePrefix(space.id, machine)
+  const localId = stripHerdrMachinePrefix(space.id, machine)
   for (const terminal of liveByAddr.values()) {
     if (
       terminal.machine === machine &&
@@ -188,7 +175,7 @@ function pickFolderMatchedSpace(
   let best: HerdrSpace | undefined
   let bestHasLive = false
   for (const space of spaces) {
-    const folderKey = normalizeFolder(space.folder)
+    const folderKey = normalizeHerdrFolder(space.folder)
     if (!folderKey || folderKey !== cwdKey) continue
     const hasLive = spaceHasLiveTerminals(space, machine, liveByAddr)
     if (!best || (hasLive && !bestHasLive)) {
@@ -197,35 +184,6 @@ function pickFolderMatchedSpace(
     }
   }
   return best
-}
-
-function collectCandidateDocSpaces(
-  docs: Readonly<Record<string, HerdrSnapshot['docs'][string]>>,
-  machine: string | null,
-): HerdrSpace[] {
-  if (machine === null) {
-    return (docs['']?.spaces ?? []).filter((space) => !space.id.includes('/'))
-  }
-  // Per `herdr-app/src/mirror.rs:95-148`, remote spaces live in `docs[machine]` with unqualified IDs
-  // and are loaded into Herdr.app's live model as `<machine>/<spaceId>`. Also tolerate any pre-qualified
-  // `<machine>/<spaceId>` entries in `docs['']` if present.
-  const out: HerdrSpace[] = []
-  const seenLocalIds = new Set<string>()
-  for (const space of docs[machine]?.spaces ?? []) {
-    const localId = stripMachinePrefix(space.id, machine)
-    if (seenLocalIds.has(localId)) continue
-    seenLocalIds.add(localId)
-    out.push(space)
-  }
-  const prefix = `${machine}/`
-  for (const space of docs['']?.spaces ?? []) {
-    if (!space.id.startsWith(prefix)) continue
-    const localId = stripMachinePrefix(space.id, machine)
-    if (seenLocalIds.has(localId)) continue
-    seenLocalIds.add(localId)
-    out.push(space)
-  }
-  return out
 }
 
 /**
@@ -240,24 +198,27 @@ export function resolveTargetHerdrSpace(
   explicitSpaceId?: string,
 ): ResolvedTargetHerdrSpace {
   const cleanedSpaceId = cleanExplicitSpaceId(explicitSpaceId)
-  const cwdKey = normalizeFolder(cwd)
+  const cwdKey = normalizeHerdrFolder(cwd)
   const liveByAddr = new Map<string, HerdrTerminal>()
   for (const terminal of snapshot.terminals) {
     if (terminal.state === 'live') liveByAddr.set(terminal.address, terminal)
   }
 
-  const candidateSpaces = collectCandidateDocSpaces(snapshot.docs, machine)
+  const candidateSpaces = collectHerdrDocSpacesForMachine(
+    snapshot.docs,
+    machine,
+  )
 
   if (cleanedSpaceId) {
-    const targetLocalId = stripMachinePrefix(cleanedSpaceId, machine)
+    const targetLocalId = stripHerdrMachinePrefix(cleanedSpaceId, machine)
     const matched = candidateSpaces.find(
-      (space) => stripMachinePrefix(space.id, machine) === targetLocalId,
+      (space) => stripHerdrMachinePrefix(space.id, machine) === targetLocalId,
     )
     if (matched) {
-      const localId = stripMachinePrefix(matched.id, machine)
+      const localId = stripHerdrMachinePrefix(matched.id, machine)
       return {
         inHerdrDoc: true,
-        qualifiedSpaceId: qualifySpaceId(localId, machine),
+        qualifiedSpaceId: qualifyHerdrSpaceId(localId, machine),
         localSpaceId: localId,
       }
     }
@@ -271,10 +232,10 @@ export function resolveTargetHerdrSpace(
       liveByAddr,
     )
     if (folderMatch) {
-      const localId = stripMachinePrefix(folderMatch.id, machine)
+      const localId = stripHerdrMachinePrefix(folderMatch.id, machine)
       return {
         inHerdrDoc: true,
-        qualifiedSpaceId: qualifySpaceId(localId, machine),
+        qualifiedSpaceId: qualifyHerdrSpaceId(localId, machine),
         localSpaceId: localId,
       }
     }
@@ -283,7 +244,7 @@ export function resolveTargetHerdrSpace(
   if (cleanedSpaceId) {
     return {
       inHerdrDoc: false,
-      localSpaceId: stripMachinePrefix(cleanedSpaceId, machine),
+      localSpaceId: stripHerdrMachinePrefix(cleanedSpaceId, machine),
     }
   }
 

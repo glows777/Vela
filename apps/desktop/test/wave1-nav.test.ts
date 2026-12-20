@@ -184,6 +184,7 @@ test('last-view persistence validates payloads, drops removed quick views, ignor
 test('draft persistence skips transient edit keys, caps size, transfers across targets, and prunes deleted records', () => {
   const many = new Map<string, string>()
   many.set('edit:s-1:abc', 'must not persist')
+  many.set('quick:s-1', 'retired quick chat key must not persist')
   many.set('session:empty', '   ')
   many.set('session:huge', 'x'.repeat(40_000))
   for (let i = 0; i < 60; i++) {
@@ -193,33 +194,36 @@ test('draft persistence skips transient edit keys, caps size, transfers across t
   const loaded = loadPersistedDrafts()
   expect(loaded.size).toBe(50)
   expect(loaded.has('edit:s-1:abc')).toBe(false)
+  expect(loaded.has('quick:s-1')).toBe(false)
   expect(loaded.has('session:empty')).toBe(false)
   expect(loaded.has('session:huge')).toBe(false)
   expect(loaded.has('session:s-0')).toBe(false)
   expect(loaded.get('session:s-59')).toBe('draft 59')
 
   // Round-trip transfer across Home targets preserves text without duplication.
-  const homeQuick = composerDraft('home:__quick__')
-  homeQuick.write('Switch target safely')
-  transferComposerDraft('home:__quick__', 'home:proj-1')
+  const homeSource = composerDraft('home:alive-proj')
+  homeSource.write('Switch target safely')
+  transferComposerDraft('home:alive-proj', 'home:proj-1')
   expect(drafts.get('home:proj-1')).toBe('Switch target safely')
-  expect(drafts.get('home:__quick__')).toBe('')
-  transferComposerDraft('home:proj-1', 'home:__quick__')
-  expect(drafts.get('home:__quick__')).toBe('Switch target safely')
+  expect(drafts.get('home:alive-proj')).toBe('')
+  transferComposerDraft('home:proj-1', 'home:alive-proj')
+  expect(drafts.get('home:alive-proj')).toBe('Switch target safely')
 
-  // Prune removes deleted session/project drafts while keeping quick/workspace home drafts.
+  // Prune removes deleted session/project drafts and retired Quick Chat drafts while keeping workspace home drafts.
   seedComposerDraft('session:alive', 'keep')
   seedComposerDraft('session:gone', 'drop')
   seedComposerDraft('project:gone-proj', 'drop')
+  seedComposerDraft('home:__quick__', 'retired quick draft')
   seedComposerDraft('home:ws:/fixture/ws', 'keep ws')
   prunePersistedDrafts(new Set(['alive']), new Set(['alive-proj']))
   expect(drafts.has('session:alive')).toBe(true)
   expect(drafts.has('session:gone')).toBe(false)
   expect(drafts.has('project:gone-proj')).toBe(false)
+  expect(drafts.has('home:__quick__')).toBe(false)
   expect(drafts.has('home:ws:/fixture/ws')).toBe(true)
-  expect(drafts.get('home:__quick__')).toBe('Switch target safely')
+  expect(drafts.get('home:alive-proj')).toBe('Switch target safely')
 
-  discardComposerDraft('home:__quick__')
+  discardComposerDraft('home:alive-proj')
   discardComposerDraft('home:proj-1')
   discardComposerDraft('session:alive')
   discardComposerDraft('home:ws:/fixture/ws')
