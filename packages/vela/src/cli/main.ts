@@ -568,6 +568,7 @@ try {
       images: attachments.images,
       sessionId,
       resume,
+      createIfMissing: args.session !== undefined,
       pick: args.resume,
       newSessionId,
       configure: async (target, opts) => {
