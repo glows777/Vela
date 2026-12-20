@@ -7,7 +7,10 @@
 import { Play, RefreshCw } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { OpenArtifactsStatus } from '../../shared/open-artifacts.ts'
-import { useOpenArtifactsStatus } from '../artifacts/open-artifacts-store.ts'
+import {
+  reconnectOpenArtifacts,
+  useOpenArtifactsStatus,
+} from '../artifacts/open-artifacts-store.ts'
 import { errorMessage } from '../errors.ts'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
@@ -21,6 +24,13 @@ function describeStatus(status: OpenArtifactsStatus): {
 } {
   if (status.state === 'connected') {
     const version = status.version ? ` · v${status.version}` : ''
+    if (status.error) {
+      return {
+        label: `Connected${version} · Sync issue`,
+        detail: status.error,
+        connected: false,
+      }
+    }
     return {
       label: `Connected${version}`,
       detail:
@@ -80,7 +90,7 @@ export function SettingsArtifacts() {
     setBusyAction(start ? 'start' : 'reconnect')
     setError(null)
     try {
-      await bridge.reconnect(start ? { start: true } : undefined)
+      await reconnectOpenArtifacts(start)
     } catch (cause) {
       if (mountedRef.current) setError(errorMessage(cause))
     } finally {

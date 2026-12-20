@@ -123,17 +123,21 @@ function handleEvent(bridge: OpenArtifactsBridge, event: OpenArtifactsEvent) {
   if (activeBridge !== bridge) return
   switch (event.type) {
     case 'status': {
+      const prevStatus = snapshot.status
       const becameConnected =
+        event.status.state === 'connected' && prevStatus.state !== 'connected'
+      const recoveredFromError =
         event.status.state === 'connected' &&
-        snapshot.status.state !== 'connected'
+        Boolean(prevStatus.error) &&
+        !event.status.error
       snapshot = {
         ...snapshot,
         status: event.status,
-        cards: event.status.state === 'disabled' ? [] : snapshot.cards,
+        cards: event.status.state === 'connected' ? snapshot.cards : [],
         initialized: true,
       }
       emit()
-      if (becameConnected) refreshCards(bridge)
+      if (becameConnected || recoveredFromError) refreshCards(bridge)
       return
     }
     case 'artifact': {
@@ -211,8 +215,50 @@ function subscribeStore(listener: () => void): () => void {
 }
 
 function getSnapshot(): OpenArtifactsStoreSnapshot {
-  ensureStarted()
   return snapshot
+}
+
+/**
+ * Triggers a manual daemon reconnect (or start) via `window.vela.openArtifacts.reconnect`,
+ * updates store status immediately, and forces a card refresh whenever connected so
+ * recovery from hydration errors refreshes cards even if `state` remained `'connected'`.
+ */
+export async function reconnectOpenArtifacts(
+  start: boolean,
+): Promise<OpenArtifactsStatus | undefined> {
+  ensureStarted()
+  const bridge = getBridge()
+  if (!bridge || typeof bridge.reconnect !== 'function') return undefined
+  const nextStatus = await bridge.reconnect(start ? { start: true } : undefined)
+  if (activeBridge === bridge) {
+    snapshot = {
+      ...snapshot,
+      status: nextStatus,
+      cards: nextStatus.state === 'connected' ? snapshot.cards : [],
+      initialized: true,
+    }
+    emit()
+    if (nextStatus.state === 'connected') {
+      refreshCards(bridge)
+    }
+  }
+  return nextStatus
+}
+
+/**
+ * Resolves a daemon `open` request URL (e.g. `open-artifacts://artifact/<id>?slide=2#top`)
+ * to its unified `oa:<id>` artifact ID, matching exact known card URLs first and stripping
+ * query/hash fragments before reading the trailing path segment.
+ */
+export function resolveOpenArtifactsHostId(
+  requestUrl: string,
+  cards: readonly OpenArtifactsArtifactCard[],
+): string | null {
+  const matched = cards.find((card) => card.url === requestUrl)
+  if (matched) return `oa:${matched.id}`
+  const withoutQueryOrHash = requestUrl.split(/[?#]/, 1)[0] ?? ''
+  const idSegment = withoutQueryOrHash.split('/').filter(Boolean).at(-1)
+  return idSegment ? `oa:${idSegment}` : null
 }
 
 /** Subscribes to live Open Artifacts daemon connection status and synced card count. */
@@ -344,11 +390,11 @@ export function useOpenArtifactsSession(options: {
   }, [oaSessionKey, attachLifecycle])
 
   return useMemo(() => {
-    if (!oaSessionKey || state.cards.length === 0) return []
+    if (!isConnected || !oaSessionKey || state.cards.length === 0) return []
     return state.cards.filter((card) =>
       matchesSessionFilter(card, oaSessionKey, workspaceCwd),
     )
-  }, [oaSessionKey, workspaceCwd, state.cards])
+  }, [isConnected, oaSessionKey, workspaceCwd, state.cards])
 }
 
 /** Records the currently displayed Open Artifact URL for a session scope so user turns can include its selection context. */

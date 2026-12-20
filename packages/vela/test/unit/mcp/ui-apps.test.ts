@@ -159,7 +159,7 @@ test('convertMcpResult preserves validated _meta.ui in value without altering mo
   expect(withUi.text).toBe(withoutUi.text)
   expect(withUi.text).toBe('Temperature: 22C')
 
-  // Native value carries only validated _meta.ui (private keys stripped).
+  // Native value carries only validated _meta.ui and authoritative MCP server/tool IDs (private keys stripped).
   expect(withoutUi.value).not.toHaveProperty('_meta')
   expect(withUi.value).toEqual({
     content: baseResult.content,
@@ -170,6 +170,26 @@ test('convertMcpResult preserves validated _meta.ui in value without altering mo
         csp: { connectDomains: ['https://api.weather.example'] },
         prefersBorder: false,
       },
+      velaMcp: {
+        server: 'weather',
+        tool: 'forecast',
+      },
+    },
+  })
+
+  // Hyphenated server/tool names stay exact in _meta.velaMcp even when wire names normalize hyphens.
+  const hyphenated = convertMcpResult(
+    'my-weather-server',
+    'daily-forecast',
+    baseResult,
+    { resourceUri: 'ui://weather/daily.html' },
+  )
+  expect(hyphenated.value).toEqual({
+    content: baseResult.content,
+    structuredContent: baseResult.structuredContent,
+    _meta: {
+      ui: { resourceUri: 'ui://weather/daily.html' },
+      velaMcp: { server: 'my-weather-server', tool: 'daily-forecast' },
     },
   })
 })
@@ -220,6 +240,10 @@ test('createMcpTool propagates tool-level _meta.ui onto ToolExecutionResult.valu
       ui: {
         resourceUri: 'ui://charts/main.html',
         csp: { resourceDomains: ['https://cdn.charts.example'] },
+      },
+      velaMcp: {
+        server: 'charts',
+        tool: 'inspect_chart',
       },
     },
   })

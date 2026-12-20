@@ -20,6 +20,7 @@ import {
   artifactHasSourceCode,
   buildArtifactRegisterInput,
 } from '../src/renderer/artifacts/artifact-types.ts'
+import { resolveOpenArtifactsHostId } from '../src/renderer/artifacts/open-artifacts-store.ts'
 import type { Message, MessageToolCall } from '../src/shared/bridge.ts'
 import { messagesStructurallyEqual } from '../src/shared/message-equal.ts'
 import type { OpenArtifactsArtifactCard } from '../src/shared/open-artifacts.ts'
@@ -71,6 +72,26 @@ describe('Final Integration: MCP App tool extraction & stream/history folding', 
       toolResult: {
         content: [{ type: 'text', text: 'Latency: 42ms' }],
         structuredContent: { p95Ms: 42 },
+      },
+    })
+
+    // Authoritative _meta.velaMcp preserves hyphenated and hash-truncated server/tool IDs
+    const hyphenated = extractToolMcpApp(
+      'mcp__my_server__inspect_metrics_a1b2c3d4',
+      {
+        content: [{ type: 'text', text: 'OK' }],
+        _meta: {
+          ui: { resourceUri: 'ui://my-server/dashboard.html' },
+          velaMcp: { server: 'my-server', tool: 'inspect-metrics' },
+        },
+      },
+    )
+    expect(hyphenated).toEqual({
+      server: 'my-server',
+      tool: 'inspect-metrics',
+      resourceUri: 'ui://my-server/dashboard.html',
+      toolResult: {
+        content: [{ type: 'text', text: 'OK' }],
       },
     })
 
@@ -289,6 +310,21 @@ describe('Final Integration: Unified discovery (JSX, Open Artifacts, MCP Apps) &
     expect(oaItem!.messageId).toBe('a1')
     expect(artifactHasSourceCode('open-artifacts')).toBe(false)
     expect(buildArtifactRegisterInput('session:sess-final', oaItem!)).toBeNull()
+    expect(
+      resolveOpenArtifactsHostId(
+        'open-artifacts://artifact/oa-roadmap-1?slide=2#notes',
+        openArtifacts,
+      ),
+    ).toBe('oa:oa-roadmap-1')
+    expect(
+      resolveOpenArtifactsHostId('open-artifacts://artifact/oa-roadmap-1', [
+        {
+          ...openArtifacts[0]!,
+          id: 'custom-card-id',
+          url: 'open-artifacts://artifact/oa-roadmap-1',
+        },
+      ]),
+    ).toBe('oa:custom-card-id')
   })
 
   test('IPC pop-out window guards exist across all three artifact IPC handlers and all new CSS vars are defined', () => {

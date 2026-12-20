@@ -3,9 +3,12 @@
  * and chat feedback delivery for both Herdr terminals and Vela Project sessions.
  */
 
-import { useCallback, useEffect, useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import type { Message } from '../../shared/bridge.ts'
-import type { OpenArtifactsViewResult } from '../../shared/open-artifacts.ts'
+import type {
+  OpenArtifactsArtifactCard,
+  OpenArtifactsViewResult,
+} from '../../shared/open-artifacts.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import { vela } from '../vela.ts'
 import type {
@@ -21,7 +24,10 @@ import {
   useSelectedArtifactForScope,
 } from './artifact-selection-store.ts'
 import type { SessionArtifactItem } from './artifact-types.ts'
-import { useOpenArtifactsSession } from './open-artifacts-store.ts'
+import {
+  resolveOpenArtifactsHostId,
+  useOpenArtifactsSession,
+} from './open-artifacts-store.ts'
 
 export type UseSessionArtifactsOptions = {
   scope: string
@@ -79,11 +85,16 @@ export function useSessionArtifacts({
     [scope, onOpenPanel],
   )
 
+  const openArtifactsRef = useRef<readonly OpenArtifactsArtifactCard[]>([])
+
   const handleHostOpen = useCallback(
     (request: OpenArtifactsViewResult) => {
-      const idSegment = request.url.split('/').filter(Boolean).at(-1)
-      if (idSegment) {
-        openArtifact(`oa:${idSegment}`)
+      const resolvedId = resolveOpenArtifactsHostId(
+        request.url,
+        openArtifactsRef.current,
+      )
+      if (resolvedId) {
+        openArtifact(resolvedId)
       } else {
         onOpenPanel()
       }
@@ -99,6 +110,7 @@ export function useSessionArtifacts({
     attachLifecycle: ownsScopeLifecycle,
     onHostOpen: handleHostOpen,
   })
+  openArtifactsRef.current = openArtifacts
 
   const artifacts = useMemo(
     () =>

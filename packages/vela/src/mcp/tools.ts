@@ -141,7 +141,9 @@ export function convertMcpResult(
 ): ToolExecutionResult {
   const { _meta: rawMeta, ...rest } = result
   const uiMeta = mergeMcpUiMeta(toolUiMeta, extractMcpUiMeta(rawMeta))
-  const value = uiMeta ? { ...rest, _meta: { ui: uiMeta } } : rest
+  const value = uiMeta
+    ? { ...rest, _meta: { ui: uiMeta, velaMcp: { server, tool } } }
+    : rest
   const content = result.content.some((block) => block.type === 'image')
     ? result.content.map((block) =>
         block.type === 'image'

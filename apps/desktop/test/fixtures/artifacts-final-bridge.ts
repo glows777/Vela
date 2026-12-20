@@ -14,6 +14,7 @@ export type FinalTestLog = {
   oaShellCommands: Array<{ view: string; command: unknown }>
   oaGetContextCalls: Array<{ url: string }>
   oaReconnectCalls: Array<{ start?: boolean }>
+  oaListCalls: number
   openedLinks: string[]
 }
 
@@ -30,6 +31,7 @@ export function installFinalRendererBridge(seed: FinalInitArgs) {
     __finalApi: {
       setTheme: (theme: 'light' | 'dark') => void
       emitOaShellEvent: (view: string, event: unknown) => void
+      emitOaStatus: (status: Record<string, unknown>) => void
     }
     __realArtifactsBridge: Record<
       string,
@@ -55,6 +57,7 @@ export function installFinalRendererBridge(seed: FinalInitArgs) {
     oaShellCommands: [],
     oaGetContextCalls: [],
     oaReconnectCalls: [],
+    oaListCalls: 0,
     openedLinks: [],
   }
   w.__finalLog = log
@@ -69,6 +72,11 @@ export function installFinalRendererBridge(seed: FinalInitArgs) {
     emitOaShellEvent(view, event) {
       for (const fn of oaListeners) {
         fn({ type: 'shell', view, session: 'herdr:t-final', event })
+      }
+    },
+    emitOaStatus(status) {
+      for (const fn of oaListeners) {
+        fn({ type: 'status', status })
       }
     },
   }
@@ -527,7 +535,10 @@ export function installFinalRendererBridge(seed: FinalInitArgs) {
     mcpApps: realMcpApps,
     openArtifacts: {
       getStatus: async () => oaStatus,
-      listArtifacts: async () => oaCards,
+      listArtifacts: async () => {
+        log.oaListCalls += 1
+        return oaCards
+      },
       view: async (url: string) => ({
         session: 'herdr:t-final',
         url,

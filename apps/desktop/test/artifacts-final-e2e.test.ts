@@ -27,6 +27,7 @@ declare global {
     __finalApi?: {
       setTheme: (theme: 'light' | 'dark') => void
       emitOaShellEvent: (view: string, event: unknown) => void
+      emitOaStatus: (status: Record<string, unknown>) => void
     }
   }
 }
@@ -160,6 +161,21 @@ test('Final Integration E2E: offline JSX live preview + comment/error, Open Arti
   await jsxFrame.locator('#inc-btn').click()
   await jsxFrame.getByRole('button', { name: 'Checks passed: 2' }).waitFor()
 
+  // JSX overflow menu supports Pop out + External network + Copy source, but hides Open in browser (never exports raw .tsx/.txt)
+  await panel.locator('[data-artifact-overflow-trigger="true"]').click()
+  expect(
+    await page.getByRole('menuitem', { name: 'Pop out window' }).count(),
+  ).toBe(1)
+  expect(
+    await page
+      .getByRole('menuitemcheckbox', { name: /External network/ })
+      .count(),
+  ).toBe(1)
+  expect(
+    await page.getByRole('menuitem', { name: 'Open in browser' }).count(),
+  ).toBe(0)
+  await page.keyboard.press('Escape')
+
   // Live Light/Dark sync on JSX iframe
   await page.evaluate(() => window.__finalApi?.setTheme('dark'))
   await waitUntil(
@@ -276,6 +292,52 @@ test('Final Integration E2E: offline JSX live preview + comment/error, Open Arti
   for (const forbidden of FINAL_PLUMBING_DENYLIST) {
     expect(settingsText).not.toContain(forbidden)
   }
+
+  // Hydration error while connected surfaces cleanly, and clicking Reconnect refreshes cards
+  const listsBeforeReconnect = await page.evaluate(
+    () => window.__finalLog?.oaListCalls ?? 0,
+  )
+  await page.evaluate(() => {
+    window.__finalApi?.emitOaStatus({
+      state: 'connected',
+      version: '0.4.2',
+      error: 'Initial artifact sync failed. Try reconnecting.',
+      features: ['embed', 'wake'],
+      embedOrigins: [],
+    })
+  })
+  await page.getByText('Connected · v0.4.2 · Sync issue').waitFor()
+  await page
+    .getByText('Initial artifact sync failed. Try reconnecting.')
+    .waitFor()
+  await page
+    .locator('[data-settings-artifacts="true"]')
+    .getByRole('button', { name: 'Reconnect' })
+    .click()
+  await waitUntil(
+    () =>
+      page!.evaluate(
+        (prev) => (window.__finalLog?.oaListCalls ?? 0) > prev,
+        listsBeforeReconnect,
+      ),
+    true,
+  )
+  await page.getByText('Connected · v0.4.2', { exact: true }).waitFor()
+
+  // Going offline clears stale Open Artifact cards so dead cards never linger in chat
+  await sidebar.getByRole('button', { name: /Artifact Studio/ }).click()
+  await page.locator('[data-artifact-card="oa:oa-roadmap-1"]').first().waitFor()
+  await page.evaluate(() => {
+    window.__finalApi?.emitOaStatus({
+      state: 'offline',
+      features: [],
+      embedOrigins: [],
+    })
+  })
+  await waitUntil(
+    () => page!.locator('[data-artifact-card="oa:oa-roadmap-1"]').count(),
+    0,
+  )
 
   // (c) MCP App live render in Projects SessionInspector -> Artifacts + approval prompt + ui/message
   await sidebar.getByRole('button', { name: /Vela Workbench/ }).click()

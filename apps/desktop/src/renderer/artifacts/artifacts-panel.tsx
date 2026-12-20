@@ -493,7 +493,7 @@ export function ArtifactsPanel({
   const canOpenBrowser =
     active.source.kind === 'open-artifacts'
       ? Boolean(oaViewUrl ?? active.source.viewUrl)
-      : Boolean(handle)
+      : Boolean(handle && active.kind !== 'jsx')
   const iframeSrc = handle
     ? reloadNonce > 0
       ? `${handle.url}?r=${reloadNonce}`
