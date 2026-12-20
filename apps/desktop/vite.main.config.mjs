@@ -97,7 +97,8 @@ export const main = {
     rolldownOptions: {
       // Node 22.18 omits scheme-only `node:sqlite` from `builtinModules`, so Forge's default
       // externals miss it and Vite replaces it with a browser-compatibility stub in CI.
-      external: ['node:sqlite'],
+      // `bufferutil` and `utf-8-validate` are optional native peer deps probed dynamically by `ws`.
+      external: ['node:sqlite', 'bufferutil', 'utf-8-validate'],
       output: {
         // Extension factories use their names to select configuration.
         keepNames: true,

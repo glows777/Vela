@@ -5,6 +5,7 @@
  * macOS `Herdr.app` frontmost suppression.
  */
 
+import { createHmac } from 'node:crypto'
 import {
   HerdrNotificationController,
   type HerdrNotificationPayload,
@@ -153,15 +154,42 @@ async function sendBarkNotification(
   }
 }
 
+/** Computes Feishu / Lark custom bot webhook HMAC-SHA256 signature (`key = "${timestamp}\n${secret}"`, empty message). */
+export function buildLarkWebhookSignature(
+  secret: string,
+  timestampSec: string,
+): string {
+  return createHmac('sha256', `${timestampSec}\n${secret}`)
+    .update('')
+    .digest('base64')
+}
+
 async function sendLarkWebhookNotification(
   webhookUrl: string,
   message: WebhookDispatchMessage,
-  options: { fetchFn?: typeof fetch; timeoutMs?: number } = {},
+  options: {
+    secret?: string | null
+    fetchFn?: typeof fetch
+    timeoutMs?: number
+    nowMs?: () => number
+  } = {},
 ): Promise<void> {
   const fetchFn = options.fetchFn ?? fetch
   const lines = [`[Vela] ${message.title}`, message.body]
   if (message.address) {
     lines.push(buildTerminalDeepLink(message.address))
+  }
+  const secret = options.secret?.trim()
+  const payload: Record<string, unknown> = {
+    msg_type: 'text',
+    content: { text: lines.join('\n') },
+  }
+  if (secret) {
+    const timestamp = String(
+      Math.floor((options.nowMs?.() ?? Date.now()) / 1000),
+    )
+    payload.timestamp = timestamp
+    payload.sign = buildLarkWebhookSignature(secret, timestamp)
   }
   const response = await fetchFn(webhookUrl, {
     method: 'POST',
@@ -169,10 +197,7 @@ async function sendLarkWebhookNotification(
       'Content-Type': 'application/json; charset=utf-8',
       Accept: 'application/json',
     },
-    body: JSON.stringify({
-      msg_type: 'text',
-      content: { text: lines.join('\n') },
-    }),
+    body: JSON.stringify(payload),
     signal: AbortSignal.timeout(options.timeoutMs ?? WEBHOOK_TIMEOUT_MS),
   })
   const bodyText = await readResponseBody(response)
@@ -210,6 +235,86 @@ async function sendLarkWebhookNotification(
         throw error
       }
     }
+  }
+}
+
+export async function sendBridgeTestNotification(
+  target: BridgeTestNotificationTarget,
+  settings: BridgeNotificationSettings,
+  serverName: string,
+  options: { fetchFn?: typeof fetch; nowMs?: () => number } = {},
+): Promise<BridgeTestNotificationResult> {
+  const channels: BridgeNotificationChannel[] = []
+
+  if (target === 'bark') {
+    if (!settings.barkUrl) {
+      throw new BridgeRpcError(
+        'not_configured',
+        'Bark webhook URL is not configured.',
+      )
+    }
+    channels.push('bark')
+  } else if (target === 'lark') {
+    if (!settings.larkWebhookUrl) {
+      throw new BridgeRpcError(
+        'not_configured',
+        'Lark webhook URL is not configured.',
+      )
+    }
+    channels.push('lark')
+  } else {
+    if (settings.barkEnabled && settings.barkUrl) channels.push('bark')
+    if (settings.larkEnabled && settings.larkWebhookUrl) {
+      channels.push('lark')
+    }
+    if (channels.length === 0) {
+      throw new BridgeRpcError(
+        'not_configured',
+        'No webhook notification channel is enabled and configured.',
+      )
+    }
+  }
+
+  const message: WebhookDispatchMessage = {
+    title: `Vela Bridge · ${serverName}`,
+    body: 'Test notification from your Vela Host Bridge.',
+  }
+  const delivered: BridgeNotificationChannel[] = []
+  const errors: Array<{
+    channel: BridgeNotificationChannel
+    message: string
+  }> = []
+
+  await Promise.all(
+    channels.map(async (channel) => {
+      try {
+        if (channel === 'bark' && settings.barkUrl) {
+          await sendBarkNotification(settings.barkUrl, message, {
+            group: settings.barkGroup,
+            fetchFn: options.fetchFn,
+          })
+          delivered.push('bark')
+        } else if (channel === 'lark' && settings.larkWebhookUrl) {
+          await sendLarkWebhookNotification(settings.larkWebhookUrl, message, {
+            secret: settings.larkWebhookSecret,
+            fetchFn: options.fetchFn,
+            nowMs: options.nowMs,
+          })
+          delivered.push('lark')
+        }
+      } catch (error) {
+        errors.push({
+          channel,
+          message: error instanceof Error ? error.message : String(error),
+        })
+      }
+    }),
+  )
+
+  return {
+    ok: errors.length === 0 && delivered.length > 0,
+    delivered,
+    errors,
   }
 }
 
@@ -266,79 +371,12 @@ export class BridgeWebhookNotifier {
   async sendTest(
     target: BridgeTestNotificationTarget,
   ): Promise<BridgeTestNotificationResult> {
-    const settings = this.options.getNotificationSettings()
-    const channels: BridgeNotificationChannel[] = []
-
-    if (target === 'bark') {
-      if (!settings.barkUrl) {
-        throw new BridgeRpcError(
-          'not_configured',
-          'Bark webhook URL is not configured.',
-        )
-      }
-      channels.push('bark')
-    } else if (target === 'lark') {
-      if (!settings.larkWebhookUrl) {
-        throw new BridgeRpcError(
-          'not_configured',
-          'Lark webhook URL is not configured.',
-        )
-      }
-      channels.push('lark')
-    } else {
-      if (settings.barkEnabled && settings.barkUrl) channels.push('bark')
-      if (settings.larkEnabled && settings.larkWebhookUrl) {
-        channels.push('lark')
-      }
-      if (channels.length === 0) {
-        throw new BridgeRpcError(
-          'not_configured',
-          'No webhook notification channel is enabled and configured.',
-        )
-      }
-    }
-
-    const message: WebhookDispatchMessage = {
-      title: `Vela Bridge · ${this.options.serverName()}`,
-      body: 'Test notification from your Vela Host Bridge.',
-    }
-    const delivered: BridgeNotificationChannel[] = []
-    const errors: Array<{
-      channel: BridgeNotificationChannel
-      message: string
-    }> = []
-
-    await Promise.all(
-      channels.map(async (channel) => {
-        try {
-          if (channel === 'bark' && settings.barkUrl) {
-            await sendBarkNotification(settings.barkUrl, message, {
-              group: settings.barkGroup,
-              fetchFn: this.options.fetchFn,
-            })
-            delivered.push('bark')
-          } else if (channel === 'lark' && settings.larkWebhookUrl) {
-            await sendLarkWebhookNotification(
-              settings.larkWebhookUrl,
-              message,
-              { fetchFn: this.options.fetchFn },
-            )
-            delivered.push('lark')
-          }
-        } catch (error) {
-          errors.push({
-            channel,
-            message: error instanceof Error ? error.message : String(error),
-          })
-        }
-      }),
+    return sendBridgeTestNotification(
+      target,
+      this.options.getNotificationSettings(),
+      this.options.serverName(),
+      { fetchFn: this.options.fetchFn },
     )
-
-    return {
-      ok: errors.length === 0 && delivered.length > 0,
-      delivered,
-      errors,
-    }
   }
 
   dispose(): void {
@@ -392,6 +430,7 @@ export class BridgeWebhookNotifier {
       const larkUrl = settings.larkWebhookUrl
       tasks.push(
         sendLarkWebhookNotification(larkUrl, message, {
+          secret: settings.larkWebhookSecret,
           fetchFn: this.options.fetchFn,
         }).catch((error) => {
           this.options.onDeliveryError?.('lark', error)

@@ -418,6 +418,7 @@ export interface DesktopBridge
   trayState(): Promise<TraySnapshot>
   setActiveSessions?(sessionIds: readonly string[]): Promise<void>
   herdr: import('./herdr.ts').HerdrBridge<Message>
+  mobileBridge: import('./mobile-bridge.ts').MobileBridgeApi
   workspaceInspector: import('./workspace-inspector.ts').WorkspaceInspectorBridge
   artifacts: import('./artifacts.ts').ArtifactBridge
   openArtifacts: import('./open-artifacts.ts').OpenArtifactsBridge

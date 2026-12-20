@@ -39,6 +39,7 @@ export type DesktopPreferences = ThemeAppearance & {
   automaticUpdates?: boolean
   notificationsMuted?: boolean
   notificationStyle?: NotificationStyle
+  mobileBridgeEnabled?: boolean
   defaultDriver?: EngineId
   stopDaemonOnQuit: boolean
   chatTextSize: ChatTextSize

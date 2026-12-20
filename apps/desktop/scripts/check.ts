@@ -57,7 +57,7 @@ async function checkDesktopBoundaries(desktopRoot: string): Promise<void> {
     'electron',
   ])
   const roles = {
-    main: ['main', 'shared', 'assets', 'design'],
+    main: ['main', 'bridge', 'shared', 'assets', 'design'],
     bridge: ['bridge', 'main', 'shared'],
     preload: ['preload', 'shared'],
     renderer: ['renderer', 'shared', 'assets', 'styles', 'design'],
@@ -86,9 +86,7 @@ async function checkDesktopBoundaries(desktopRoot: string): Promise<void> {
       .importedFiles) {
       const name = imported.fileName
       if (name === 'bun' || name.startsWith('bun:')) {
-        if (role !== 'bridge')
-          throw new Error(`${path} imports unsupported runtime ${name}`)
-        continue
+        throw new Error(`${path} imports unsupported runtime ${name}`)
       }
       if (
         role === 'bridge' &&
