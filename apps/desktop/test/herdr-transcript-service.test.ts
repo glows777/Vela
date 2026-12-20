@@ -1428,6 +1428,7 @@ describe('HerdrTranscriptService & IPC wiring', () => {
         `watched tail refresh for turn ${turn}`,
       )
     }
+    await Bun.sleep(15)
     expect(
       readOps.filter((op) => op.offset === 1 && op.limit === 2).length,
     ).toBe(offset1AttemptsAfterFail)
@@ -1807,6 +1808,7 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     const listeners = new Set<(snap: HerdrSnapshot) => void>()
     let execCalls = 0
     let fileReads = 0
+    let completedTranscriptReads = 0
     const client = {
       getSnapshot: () => snapshot,
       subscribe(listener: (snap: HerdrSnapshot) => void) {
@@ -1822,16 +1824,19 @@ describe('HerdrTranscriptService & IPC wiring', () => {
         offset?: number
         limit?: number
       }) {
-        fileReads += 1
-        await Bun.sleep(15)
         if (filePath === '.claude/sessions/4242.json') {
           execCalls += 1
+          await Bun.sleep(15)
+          fileReads += 1
           const text = JSON.stringify({
             sessionId: UUID_A,
             cwd: '/home/bob/app',
           })
           return { text: `${text}\n`, first: 1, last: 1, lines: 1 }
         }
+        await Bun.sleep(15)
+        fileReads += 1
+        completedTranscriptReads += 1
         const content = files[filePath] ?? ''
         if (!content) return { text: '', first: 1, last: 0, lines: 0 }
         const rows = content.trimEnd().split('\n')
@@ -1881,8 +1886,9 @@ describe('HerdrTranscriptService & IPC wiring', () => {
       // Working polls read transcript directly without re-running binding resolution.
       const bindingProbesBeforePoll = execCalls
       const readsBeforePoll = fileReads
+      const transcriptReadsBeforePoll = completedTranscriptReads
       await waitUntil(
-        () => fileReads > readsBeforePoll,
+        () => completedTranscriptReads > transcriptReadsBeforePoll,
         'working poll transcript read',
       )
       expect(fileReads).toBeGreaterThan(readsBeforePoll)
