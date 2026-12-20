@@ -195,6 +195,13 @@ if (import.meta.main) {
     process.exit(0)
   }
 
+  // Ensure `@glows777/vela` workspace exports are built before launchd runs `cli.ts`.
+  execFileSync(
+    process.execPath,
+    [resolve(import.meta.dir, '../../../scripts/build.ts'), '--if-needed'],
+    { stdio: 'inherit' },
+  )
+
   const plist = buildBridgeLaunchdPlist({ host: args.host, port: args.port })
   const logDir = join(homedir(), 'Library', 'Logs', 'Vela')
   mkdirSync(dirname(plistPath), { recursive: true })

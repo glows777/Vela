@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
 import {
   appendFileSync,
@@ -13,7 +13,6 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import ts from 'typescript'
-import { createLocalExecutionEnv } from '../../../packages/vela/src/driver/execution/local.ts'
 import type { HerdrIpcSender } from '../src/main/herdr/ipc-dispatch.ts'
 import type { HerdrNotificationPayload } from '../src/main/herdr/notifications.ts'
 import { encodeClaudeCwd } from '../src/main/herdr/parsers/normalize.ts'
@@ -21,6 +20,7 @@ import {
   createHerdrRuntime,
   type HerdrRuntime,
 } from '../src/main/herdr/runtime.ts'
+import { dispatchWorkspaceInspectorRequest } from '../src/main/workspace-inspector/dispatch.ts'
 import type { Message } from '../src/shared/bridge.ts'
 import type {
   HerdrAttachEvent,
@@ -37,14 +37,6 @@ import {
   makeTerminalRecord,
   waitFor,
 } from './herdr-fake-core.ts'
-
-mock.module('@glows777/vela/internal/driver/execution/local', () => ({
-  createLocalExecutionEnv,
-}))
-
-const { dispatchWorkspaceInspectorRequest } = await import(
-  '../src/main/workspace-inspector/dispatch.ts'
-)
 
 const UUID_1 = '11111111-2222-3333-4444-555555555551'
 const UUID_2 = '11111111-2222-3333-4444-555555555552'

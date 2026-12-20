@@ -16,7 +16,7 @@
   "scripts": {
     "dev": "bun run sdk:build && electron-forge start",
     "preview": "bun run sdk:build && electron-forge start -- --vela-specimen",
-    "bridge": "bun run src/bridge/cli.ts",
+    "bridge": "bun run sdk:build && bun run src/bridge/cli.ts",
     "bridge:pair": "bun run src/bridge/pair.ts",
     "bridge:launchd": "bun run scripts/bridge-launchd.ts",
     "tokens": "bun scripts/tokens.ts",

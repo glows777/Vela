@@ -5,12 +5,6 @@
     "moduleResolution": "bundler",
     "lib": ["ES2023"],
     "types": ["bun", "node"],
-    "paths": {
-      "@glows777/vela/internal/desktop-installation": [
-        "../../packages/vela/dist/shared/desktop-installation.d.ts"
-      ],
-      "@glows777/vela/internal/*": ["../../packages/vela/dist/*"]
-    },
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true,
