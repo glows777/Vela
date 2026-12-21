@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed mid-sentence local/file assistant Markdown image links and embedded images tearing paragraph prose lines (`inline-flex`/`inline-grid align-top` pinning text to the top edges of tall thumbnails): mixed-prose image links inside paragraphs, tight list items, headings, and table cells now remain unbroken inline lightbox triggers styled like prose links with a deduplicated horizontal thumbnail strip directly below the block (before nested sub-lists, collapsing cleanly to plain text with zero phantom strips when unavailable), while standalone image links stay direct thumbnail cards and mid-sentence `![alt]` images break onto their own block row. [#1136](https://github.com/glows777/Vela/issues/1136)
+
 ## [0.14.19] - 2026-12-21
 
 ### Added
