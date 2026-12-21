@@ -513,6 +513,7 @@ export function HerdrChatView({
 
   const sessionArtifacts = useHerdrSessionArtifacts({
     address: terminal.address,
+    machine: terminal.machine,
     cwd,
     title,
     running: isWorking,

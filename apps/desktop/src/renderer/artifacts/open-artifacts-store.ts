@@ -21,7 +21,10 @@ import type {
   OpenArtifactsViewResult,
 } from '../../shared/open-artifacts.ts'
 import { vela } from '../vela.ts'
-import { matchesOpenArtifactsSessionFilter } from './open-artifacts-filter.ts'
+import {
+  applyOpenArtifactsReportToCards,
+  matchesOpenArtifactsSessionFilter,
+} from './open-artifacts-filter.ts'
 
 export { matchesOpenArtifactsSessionFilter }
 
@@ -83,30 +86,6 @@ function sortCards(
   return [...cards].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
 }
 
-function applyArtifactReport(
-  cards: readonly OpenArtifactsArtifactCard[],
-  report: Extract<OpenArtifactsEvent, { type: 'artifact' }>['report'],
-): OpenArtifactsArtifactCard[] {
-  if (report.change === 'removed') {
-    return cards.filter(
-      (item) =>
-        item.id !== report.artifact.id && item.url !== report.artifact.url,
-    )
-  }
-  const nextCard: OpenArtifactsArtifactCard = {
-    ...report.artifact,
-    session: report.session,
-    workspace: report.workspace,
-    ...(report.author ? { author: report.author } : {}),
-    ...(report.paths ? { paths: [...report.paths] } : {}),
-  }
-  const filtered = cards.filter(
-    (item) => item.id !== nextCard.id && item.url !== nextCard.url,
-  )
-  filtered.push(nextCard)
-  return sortCards(filtered)
-}
-
 function refreshCards(bridge: OpenArtifactsBridge): void {
   const gen = ++refreshGeneration
   void bridge
@@ -158,7 +137,7 @@ function handleEvent(bridge: OpenArtifactsBridge, event: OpenArtifactsEvent) {
       refreshGeneration += 1
       snapshot = {
         ...snapshot,
-        cards: applyArtifactReport(snapshot.cards, event.report),
+        cards: applyOpenArtifactsReportToCards(snapshot.cards, event.report),
         initialized: true,
       }
       emit()

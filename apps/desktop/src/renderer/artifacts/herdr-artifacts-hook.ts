@@ -83,6 +83,7 @@ export function prependHerdrOpenArtifactContext(
 
 export function useHerdrSessionArtifacts({
   address,
+  machine,
   cwd,
   title,
   running,
@@ -97,6 +98,7 @@ export function useHerdrSessionArtifacts({
   setComposerFocusSignal,
 }: {
   address: string
+  machine?: string | null
   cwd: string
   title?: string
   running?: boolean
@@ -160,7 +162,8 @@ export function useHerdrSessionArtifacts({
     ],
   )
 
-  const isRemote = isRemoteHerdrAddress(address)
+  const isRemote =
+    (machine !== undefined && machine !== null) || isRemoteHerdrAddress(address)
   const resolvedBinding = isRemote
     ? undefined
     : resolveHerdrNativeOpenArtifactsBinding(binding, engine)
@@ -185,6 +188,7 @@ export function useHerdrSessionArtifacts({
     openArtifactsNativeBinding: nativeBinding,
     openArtifactsTitle: title,
     openArtifactsRunning: running,
+    attachOpenArtifacts: isLive,
     panelOpen: drawerCtrl.effectiveDrawer === 'artifacts',
     onOpenPanel: openArtifactsDrawer,
     onClosePanel: drawerCtrl.closeDrawer,

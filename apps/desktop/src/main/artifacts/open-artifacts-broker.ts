@@ -5,20 +5,26 @@
  * deliveries.
  *
  * Security invariants:
+ * - Secondary external-engine connections use raw `HarnessClient` directly and
+ *   deliberately OMIT `hello.profile` so the daemon never writes or overwrites
+ *   `<OPEN_ARTIFACTS_HOME>/harnesses/<engine>.json` on disk (preserving shipped
+ *   profiles for standalone external terminals).
  * - Secondary external-engine adapters NEVER set `caps.wake.resume: true` and
  *   strictly refuse any `wake` or `host.open` whose `(harness, session)` is not
  *   explicitly attached by Vela Desktop, so standalone terminals outside Vela
  *   are never hijacked.
- * - Secondary adapters never spawn the daemon (`autoStart: false`, no `runtime`)
- *   and close immediately once their last local terminal detaches.
+ * - Secondary connections never spawn the daemon (`autoStart: false`) and close
+ *   immediately once their last local terminal detaches.
  */
 
 import {
-  createHarness,
   type Harness,
+  HarnessClient,
+  KIT,
   type OpenRequest,
-  type WakeAnswer,
+  remoteGate,
 } from '@openartifactsai/harness-kit'
+import { terminalMachineOf } from '../../shared/herdr.ts'
 import {
   OPEN_ARTIFACTS_HARNESS_NAME,
   type OpenArtifactsExternalHarness,
@@ -32,13 +38,14 @@ import {
 import {
   buildWakeRoute,
   detachSessionsWithTimeout,
-  errorCodeOf,
-  errorMessageOf,
+  extractWakeRequestTexts,
   type HarnessWakeParams,
+  isDeliveredWakeStatus,
   normalizeWakeAnswer,
   type TrackedOpenArtifactsSession,
+  type WakeDeliverResultObject,
 } from './open-artifacts-mappers.ts'
-import { isOfflineOpenArtifactsErrorCode } from './open-artifacts-runtime.ts'
+import { detachQuietly, errorMessageOf } from './open-artifacts-runtime.ts'
 import {
   type OpenArtifactsWakeAnswer,
   type OpenArtifactsWakeRoute,
@@ -50,24 +57,38 @@ const RECENT_WAKE_MAX_ENTRIES = 64
 
 type RecentWakeEntry = {
   artifact: string
-  text: string
+  requestTexts: readonly string[]
   expiresAt: number
 }
 
+function normalizeRequestLine(text: string): string {
+  return text.replace(/\s+/g, ' ').trim()
+}
+
 /**
- * Bounded short-TTL ledger recording successful live `wake.deliver` deliveries
- * so a follow-up Ask-pane `comment_summon` for the same artifact + user text
- * is suppressed instead of double-sending into chat.
+ * Bounded short-TTL ledger recording successful live Ask-pane `wake.deliver`
+ * deliveries (exact request texts only) so a follow-up `comment_summon` for
+ * the same artifact + user text is suppressed instead of double-sending.
  */
 export class RecentWakeLedger {
   private readonly entries: RecentWakeEntry[] = []
 
-  record(artifactUrl: string, deliveredText: string, now = Date.now()): void {
+  record(
+    artifactUrl: string,
+    requestTexts: readonly string[],
+    now = Date.now(),
+  ): void {
     const artifact = artifactUrl.trim()
-    const text = deliveredText.trim()
-    if (!artifact || !text) return
+    const normalized = requestTexts
+      .map(normalizeRequestLine)
+      .filter((t) => t.length > 0)
+    if (!artifact || normalized.length === 0) return
     this.prune(now)
-    this.entries.push({ artifact, text, expiresAt: now + RECENT_WAKE_TTL_MS })
+    this.entries.push({
+      artifact,
+      requestTexts: normalized,
+      expiresAt: now + RECENT_WAKE_TTL_MS,
+    })
     while (this.entries.length > RECENT_WAKE_MAX_ENTRIES) {
       this.entries.shift()
     }
@@ -80,11 +101,11 @@ export class RecentWakeLedger {
   ): boolean {
     this.prune(now)
     const artifact = artifactUrl?.trim()
-    const needle = rawText.trim()
+    const needle = normalizeRequestLine(rawText)
     if (!artifact || !needle) return false
     for (let i = this.entries.length - 1; i >= 0; i--) {
       const entry = this.entries[i]!
-      if (entry.artifact === artifact && entry.text.includes(needle)) {
+      if (entry.artifact === artifact && entry.requestTexts.includes(needle)) {
         this.entries.splice(i, 1)
         return true
       }
@@ -105,16 +126,6 @@ export class RecentWakeLedger {
   }
 }
 
-function isDeliveredWakeStatus(answer: WakeAnswer): boolean {
-  const status = typeof answer === 'string' ? answer : answer?.status
-  return (
-    status === 'delivered' ||
-    status === 'resumed' ||
-    status === 'queued' ||
-    status === 'drafted'
-  )
-}
-
 type TrackedNativeBinding = {
   harness: OpenArtifactsNativeHarness
   sessionId: string
@@ -132,10 +143,56 @@ function nativeBindingKey(
   return `${harness}:${sessionId}`
 }
 
+type RawHostOpenParams = {
+  session?: string | null
+  url?: string
+  view_url?: string
+  embed_url?: string
+  view?: string
+  title?: string
+  remote?: { type?: unknown; origins?: unknown }
+}
+
+function toBrokerOpenRequest(
+  params: RawHostOpenParams,
+  remote?: { type: string; origins: string[] },
+): OpenRequest | null {
+  if (typeof params.url !== 'string' || typeof params.view_url !== 'string') {
+    return null
+  }
+  return {
+    session: typeof params.session === 'string' ? params.session : null,
+    url: params.url,
+    viewUrl: params.view_url,
+    embedUrl:
+      typeof params.embed_url === 'string' && params.embed_url
+        ? params.embed_url
+        : params.view_url,
+    ...(typeof params.view === 'string' && params.view
+      ? { view: params.view }
+      : {}),
+    ...(typeof params.title === 'string' ? { title: params.title } : {}),
+    ...(remote?.origins.length ? { remote } : {}),
+  }
+}
+
+function parseBrokerRemote(
+  raw: RawHostOpenParams['remote'],
+): { type: string; origins: string[] } | undefined {
+  if (!raw || typeof raw.type !== 'string' || !Array.isArray(raw.origins)) {
+    return undefined
+  }
+  const origins = raw.origins.filter(
+    (item): item is string => typeof item === 'string',
+  )
+  return origins.length > 0 ? { type: raw.type, origins } : undefined
+}
+
 export type OpenArtifactsNativeBrokerDeps = {
   resolvedHome: string | undefined
   env: Record<string, string | undefined>
   reconnect?: { minMs?: number; maxMs?: number }
+  hasPrimaryDirectAttach: (sessionKey: string) => boolean
   allowRemote: (request: OpenArtifactsRemoteRequest) => Promise<boolean>
   onHostOpen: (request: OpenRequest) => Promise<boolean>
   onWakeHerdrTerminal?: (
@@ -149,17 +206,22 @@ export type OpenArtifactsNativeBrokerDeps = {
 
 export class OpenArtifactsNativeBroker {
   private readonly bindingsByKey = new Map<string, TrackedNativeBinding>()
-  private readonly externalHarnesses = new Map<
+  private readonly externalClients = new Map<
     OpenArtifactsExternalHarness,
-    Harness
+    HarnessClient
   >()
   private readonly externalInitPromises = new Map<
     OpenArtifactsExternalHarness,
-    Promise<Harness | null>
+    Promise<HarnessClient | null>
   >()
+  private readonly remoteOk: ReturnType<typeof remoteGate>
   private disposed = false
 
-  constructor(private readonly deps: OpenArtifactsNativeBrokerDeps) {}
+  constructor(private readonly deps: OpenArtifactsNativeBrokerDeps) {
+    this.remoteOk = remoteGate('ask', (request) =>
+      this.deps.allowRemote(request),
+    )
+  }
 
   /** Resolves a Vela CLI session key (`vela:<id>`) attached by a local Herdr terminal to its address. */
   resolveVelaHerdrAddress(sessionKey: string): string | null {
@@ -178,6 +240,7 @@ export class OpenArtifactsNativeBroker {
     if (this.disposed || !caller.nativeBinding || !caller.session) return
     const parsed = parseOpenArtifactsSession(caller.session)
     if (parsed?.kind !== 'herdr') return
+    if (terminalMachineOf(parsed.address) !== null) return
 
     const { harness, sessionId } = caller.nativeBinding
     const key = nativeBindingKey(harness, sessionId)
@@ -210,18 +273,20 @@ export class OpenArtifactsNativeBroker {
       return
     }
 
-    const ext = await this.ensureExternalHarness(harness)
-    if (this.disposed || !this.bindingsByKey.has(key)) {
+    const ext = await this.ensureExternalClient(harness)
+    if (this.disposed || this.bindingsByKey.get(key) !== binding) {
       this.closeIfUnused(harness)
       return
     }
-    if (ext?.connected) {
-      await ext.attach(attachParams).catch((error) => {
-        this.deps.log(
-          `open-artifacts native ${harness} attach ${sessionId}: ${errorMessageOf(error)}`,
-        )
-      })
-    }
+    if (!ext) return
+    await ext.attach(attachParams).catch((error) => {
+      this.deps.log(
+        `open-artifacts native ${harness} attach ${sessionId}: ${errorMessageOf(error)}`,
+      )
+      if (!ext.connected && !this.disposed && this.hasBindingsFor(harness)) {
+        ext.reconnect()
+      }
+    })
   }
 
   async setStatus(
@@ -233,7 +298,8 @@ export class OpenArtifactsNativeBroker {
     const { harness, sessionId } = caller.nativeBinding
     const key = nativeBindingKey(harness, sessionId)
     const existing = this.bindingsByKey.get(key)
-    if (existing) existing.status = status
+    if (!existing || existing.herdrSession !== caller.session) return
+    existing.status = status
     const target = { session: sessionId, workspace: caller.workspace ?? null }
     if (harness === OPEN_ARTIFACTS_HARNESS_NAME) {
       if (primaryHarness?.connected) {
@@ -241,9 +307,9 @@ export class OpenArtifactsNativeBroker {
       }
       return
     }
-    const ext = this.externalHarnesses.get(harness)
+    const ext = this.externalClients.get(harness)
     if (ext?.connected) {
-      await ext.status(target, status).catch(() => {})
+      await ext.status({ ...target, status }).catch(() => {})
     }
   }
 
@@ -255,6 +321,13 @@ export class OpenArtifactsNativeBroker {
     const { harness, sessionId } = caller.nativeBinding
     const key = nativeBindingKey(harness, sessionId)
     const existing = this.bindingsByKey.get(key)
+    if (
+      existing &&
+      caller.session &&
+      existing.herdrSession !== caller.session
+    ) {
+      return
+    }
     this.bindingsByKey.delete(key)
 
     const target = {
@@ -262,29 +335,23 @@ export class OpenArtifactsNativeBroker {
       workspace: existing?.workspace ?? caller.workspace ?? null,
     }
     if (harness === OPEN_ARTIFACTS_HARNESS_NAME) {
-      if (primaryHarness?.connected) {
-        await primaryHarness.detach(target).catch((error) => {
-          const code = errorCodeOf(error)
-          if (!isOfflineOpenArtifactsErrorCode(code)) {
-            this.deps.log(
-              `open-artifacts native vela detach ${sessionId}: ${errorMessageOf(error)}`,
-            )
-          }
-        })
+      if (primaryHarness && !this.deps.hasPrimaryDirectAttach(sessionId)) {
+        await detachQuietly(
+          () => primaryHarness.detach(target),
+          `open-artifacts native vela detach ${sessionId}`,
+          this.deps.log,
+        )
       }
       return
     }
 
-    const ext = this.externalHarnesses.get(harness)
-    if (ext?.connected) {
-      await ext.detach(target).catch((error) => {
-        const code = errorCodeOf(error)
-        if (!isOfflineOpenArtifactsErrorCode(code)) {
-          this.deps.log(
-            `open-artifacts native ${harness} detach ${sessionId}: ${errorMessageOf(error)}`,
-          )
-        }
-      })
+    const ext = this.externalClients.get(harness)
+    if (ext) {
+      await detachQuietly(
+        () => ext.detach(target),
+        `open-artifacts native ${harness} detach ${sessionId}`,
+        this.deps.log,
+      )
     }
     this.closeIfUnused(harness)
   }
@@ -296,7 +363,7 @@ export class OpenArtifactsNativeBroker {
     await Promise.allSettled(
       snapshot.map(async (binding) => {
         const key = nativeBindingKey(binding.harness, binding.sessionId)
-        if (this.disposed || !this.bindingsByKey.has(key)) return
+        if (this.disposed || this.bindingsByKey.get(key) !== binding) return
         const params = {
           session: binding.sessionId,
           workspace: binding.workspace,
@@ -307,15 +374,20 @@ export class OpenArtifactsNativeBroker {
           if (primaryHarness.connected) await primaryHarness.attach(params)
           return
         }
-        const ext = await this.ensureExternalHarness(binding.harness)
-        if (this.disposed || !this.bindingsByKey.has(key)) {
+        const ext = await this.ensureExternalClient(binding.harness)
+        if (this.disposed || this.bindingsByKey.get(key) !== binding) {
           this.closeIfUnused(binding.harness)
           return
         }
-        if (ext && !ext.connected) {
-          await ext.ready().catch(() => {})
+        if (!ext) return
+        if (!ext.connected) {
+          await ext.connect().catch(() => {})
         }
-        if (ext?.connected && !this.disposed && this.bindingsByKey.has(key)) {
+        if (
+          ext.connected &&
+          !this.disposed &&
+          this.bindingsByKey.get(key) === binding
+        ) {
           await ext.attach(params)
         }
       }),
@@ -344,7 +416,9 @@ export class OpenArtifactsNativeBroker {
         workspace: binding.workspace,
       }
       if (binding.harness === OPEN_ARTIFACTS_HARNESS_NAME) {
-        velaTracked.push(entry)
+        if (!this.deps.hasPrimaryDirectAttach(binding.sessionId)) {
+          velaTracked.push(entry)
+        }
       } else {
         const list = byExternal.get(binding.harness) ?? []
         list.push(entry)
@@ -359,7 +433,7 @@ export class OpenArtifactsNativeBroker {
         detachSessionsWithTimeout(primaryHarness, velaTracked, timeoutMs),
       )
     }
-    for (const [engine, ext] of this.externalHarnesses.entries()) {
+    for (const [engine, ext] of this.externalClients.entries()) {
       const tracked = byExternal.get(engine) ?? []
       if (tracked.length > 0) {
         detachTasks.push(detachSessionsWithTimeout(ext, tracked, timeoutMs))
@@ -367,10 +441,10 @@ export class OpenArtifactsNativeBroker {
     }
     await Promise.allSettled(detachTasks)
 
-    for (const ext of this.externalHarnesses.values()) {
+    for (const ext of this.externalClients.values()) {
       ext.close()
     }
-    this.externalHarnesses.clear()
+    this.externalClients.clear()
   }
 
   private hasBindingsFor(harness: OpenArtifactsExternalHarness): boolean {
@@ -382,45 +456,108 @@ export class OpenArtifactsNativeBroker {
 
   private closeIfUnused(harness: OpenArtifactsExternalHarness): void {
     if (this.hasBindingsFor(harness)) return
-    const ext = this.externalHarnesses.get(harness)
+    const ext = this.externalClients.get(harness)
     if (!ext) return
-    this.externalHarnesses.delete(harness)
+    this.externalClients.delete(harness)
     ext.close()
   }
 
-  private async ensureExternalHarness(
+  private async syncExternalHarnessBindings(
     harnessName: OpenArtifactsExternalHarness,
-  ): Promise<Harness | null> {
+    client: HarnessClient,
+  ): Promise<void> {
+    if (this.disposed || this.externalClients.get(harnessName) !== client) {
+      return
+    }
+    const bindings = [...this.bindingsByKey.values()].filter(
+      (item) => item.harness === harnessName,
+    )
+    await Promise.allSettled(
+      bindings.map(async (binding) => {
+        const key = nativeBindingKey(harnessName, binding.sessionId)
+        if (
+          this.disposed ||
+          !client.connected ||
+          this.bindingsByKey.get(key) !== binding
+        ) {
+          return
+        }
+        await client.attach({
+          session: binding.sessionId,
+          workspace: binding.workspace,
+          ...(binding.title !== undefined ? { title: binding.title } : {}),
+          ...(binding.status !== undefined ? { status: binding.status } : {}),
+        })
+      }),
+    )
+  }
+
+  private async ensureExternalClient(
+    harnessName: OpenArtifactsExternalHarness,
+  ): Promise<HarnessClient | null> {
     if (this.disposed) return null
-    const existing = this.externalHarnesses.get(harnessName)
+    const existing = this.externalClients.get(harnessName)
     if (existing) return existing
     const inFlight = this.externalInitPromises.get(harnessName)
     if (inFlight) return inFlight
 
-    const creating = (async (): Promise<Harness | null> => {
-      const created = await createHarness({
+    const creating = (async (): Promise<HarnessClient | null> => {
+      const client = new HarnessClient({
         harness: harnessName,
         autoStart: false,
-        ...(this.deps.resolvedHome ? { home: this.deps.resolvedHome } : {}),
-        ...(this.deps.env !== undefined
-          ? { daemon: { env: this.deps.env as NodeJS.ProcessEnv } }
-          : {}),
-        ...(this.deps.reconnect ? { reconnect: this.deps.reconnect } : {}),
-        embed: { origins: [], mode: 'view', remote: 'ask' },
-        // Deliberately omit `resume: true` so the daemon never routes unattached
-        // standalone sessions outside Vela Desktop to this adapter.
-        caps: { wake: { resume: false, mode: 'auto' }, library: 'cards' },
-        allowRemote: (request) => this.deps.allowRemote(request),
-        open: (request) => this.handleExternalOpen(harnessName, request),
-        wake: (params) => this.handleExternalWake(harnessName, params),
+        daemon: {
+          ...(this.deps.resolvedHome ? { home: this.deps.resolvedHome } : {}),
+          ...(this.deps.env !== undefined
+            ? { env: this.deps.env as NodeJS.ProcessEnv }
+            : {}),
+        },
+        reconnect: {
+          minMs: this.deps.reconnect?.minMs ?? 1000,
+          maxMs: this.deps.reconnect?.maxMs ?? 30_000,
+        },
+        // Deliberately omit `resume: true` AND omit `hello.profile` so the
+        // daemon never persists an adapter profile file over shipped engine
+        // profiles and never routes standalone sessions outside Vela here.
+        caps: {
+          wake: { resume: false, mode: 'auto' },
+          open: { embed: 'view', origins: [], remote: 'ask' },
+        },
+        hello: { kit: { ...KIT } },
         log: this.deps.log,
+        onState: (state) => {
+          if (state === 'connected') {
+            void this.syncExternalHarnessBindings(harnessName, client)
+          }
+        },
+        handlers: {
+          'wake.deliver': (params) =>
+            this.handleExternalWake(harnessName, params as HarnessWakeParams),
+          'host.open': (params) =>
+            this.handleExternalHostOpen(
+              harnessName,
+              params as RawHostOpenParams,
+            ),
+        },
       })
+
       if (this.disposed || !this.hasBindingsFor(harnessName)) {
-        created.close()
+        client.close()
         return null
       }
-      this.externalHarnesses.set(harnessName, created)
-      return created
+      this.externalClients.set(harnessName, client)
+      await client.connect().catch((error) => {
+        this.deps.log(
+          `open-artifacts broker ${harnessName}: ${errorMessageOf(error)}`,
+        )
+        if (!this.disposed && this.hasBindingsFor(harnessName)) {
+          client.reconnect()
+        }
+      })
+      if (this.disposed || !this.hasBindingsFor(harnessName)) {
+        this.closeIfUnused(harnessName)
+        return null
+      }
+      return client
     })()
 
     const settled = creating
@@ -440,25 +577,49 @@ export class OpenArtifactsNativeBroker {
     return settled
   }
 
-  private async handleExternalOpen(
+  private async handleExternalHostOpen(
     harnessName: OpenArtifactsExternalHarness,
-    request: OpenRequest,
-  ): Promise<boolean> {
-    if (this.disposed || !request.session) return false
+    params: RawHostOpenParams,
+  ): Promise<{ opened: boolean }> {
+    if (
+      this.disposed ||
+      typeof params.session !== 'string' ||
+      !params.session
+    ) {
+      return { opened: false }
+    }
     const binding = this.bindingsByKey.get(
-      nativeBindingKey(harnessName, request.session),
+      nativeBindingKey(harnessName, params.session),
     )
-    if (!binding) return false
-    return this.deps.onHostOpen({
-      ...request,
-      session: binding.herdrSession,
-    })
+    if (!binding) return { opened: false }
+
+    const remote = parseBrokerRemote(params.remote)
+    if (remote) {
+      try {
+        if (!(await this.remoteOk(remote, params.title))) {
+          return { opened: false }
+        }
+      } catch {
+        return { opened: false }
+      }
+    }
+    const request = toBrokerOpenRequest(params, remote)
+    if (!request) return { opened: false }
+    try {
+      const opened = await this.deps.onHostOpen({
+        ...request,
+        session: binding.herdrSession,
+      })
+      return { opened: opened !== false }
+    } catch {
+      return { opened: false }
+    }
   }
 
   private async handleExternalWake(
     harnessName: OpenArtifactsExternalHarness,
     params: HarnessWakeParams,
-  ): Promise<WakeAnswer> {
+  ): Promise<WakeDeliverResultObject> {
     if (this.disposed || !params.session || !this.deps.onWakeHerdrTerminal) {
       return { status: 'failed' }
     }
@@ -483,7 +644,10 @@ export class OpenArtifactsNativeBroker {
       )
       const normalized = normalizeWakeAnswer(answer)
       if (isDeliveredWakeStatus(normalized)) {
-        this.deps.recentWakes.record(params.artifact, safeText)
+        const requestTexts = extractWakeRequestTexts(params)
+        if (requestTexts.length > 0) {
+          this.deps.recentWakes.record(params.artifact, requestTexts)
+        }
       }
       return normalized
     } catch (error) {

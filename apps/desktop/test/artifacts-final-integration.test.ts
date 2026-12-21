@@ -24,7 +24,10 @@ import {
   prependHerdrOpenArtifactContext,
   resolveHerdrNativeOpenArtifactsBinding,
 } from '../src/renderer/artifacts/herdr-artifacts-hook.ts'
-import { findOpenArtifactAnchorMessageId } from '../src/renderer/artifacts/open-artifacts-filter.ts'
+import {
+  applyOpenArtifactsReportToCards,
+  findOpenArtifactAnchorMessageId,
+} from '../src/renderer/artifacts/open-artifacts-filter.ts'
 import {
   matchesOpenArtifactsSessionFilter,
   resolveOpenArtifactsHostId,
@@ -699,5 +702,65 @@ describe('Final Integration: Unified discovery (JSX, Open Artifacts, MCP Apps) &
         reason: 'none',
       }),
     ).toBeUndefined()
+
+    // Live artifact reports preserve `ownerHarness` through the renderer reducer (#1112 R1 fix).
+    const updatedCards = applyOpenArtifactsReportToCards([], {
+      ownerHarness: 'claude-code',
+      session: '95e5fe04-646e-44d1-866f-a04ab3060c45',
+      workspace: '/Users/glows777/codes/wcg/Vela',
+      artifact: {
+        id: 'art_live_1',
+        url: 'open-artifacts://artifact/art_live_1',
+        title: 'Live Claude Slides',
+        type: 'slides',
+        viewUrl: 'http://127.0.0.1:4800/a/art_live_1',
+        publicUrl: null,
+        thumbnail: null,
+        updatedAt: '2026-12-21T06:30:00Z',
+        root: '/Users/glows777/codes/wcg/Vela/artifacts/live',
+      },
+      change: 'updated',
+    })
+    expect(updatedCards).toHaveLength(1)
+    expect(updatedCards[0]!.ownerHarness).toBe('claude-code')
+    expect(
+      matchesOpenArtifactsSessionFilter(updatedCards[0]!, 'herdr:t13f', {
+        harness: 'claude-code',
+        sessionId: '95e5fe04-646e-44d1-866f-a04ab3060c45',
+      }),
+    ).toBe(true)
+
+    // Unowned card path/URL matching enforces strict boundaries (no `/slides/` substring or `art_1` -> `art_10` prefix leak).
+    const narrowUnowned: OpenArtifactsArtifactCard = {
+      ...claudeCard,
+      id: 'art_1',
+      url: 'open-artifacts://artifact/art_1',
+      root: '/repo/vela/slides',
+      ownerHarness: null,
+      session: null,
+      workspace: '/repo/vela',
+    }
+    expect(
+      findOpenArtifactAnchorMessageId(
+        [
+          makeMessage('m-false-1', {
+            text: 'Updated apps/desktop/src/slides/viewer.tsx and open-artifacts://artifact/art_10',
+          }),
+        ],
+        narrowUnowned,
+        '/repo/vela',
+      ),
+    ).toBeNull()
+    expect(
+      findOpenArtifactAnchorMessageId(
+        [
+          makeMessage('m-true-1', {
+            text: 'Edited ./slides/cover.html',
+          }),
+        ],
+        narrowUnowned,
+        '/repo/vela',
+      ),
+    ).toBe('m-true-1')
   })
 })

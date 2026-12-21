@@ -20,7 +20,7 @@ const LIBRARY_ARTIFACTS_ROUTE = 'artifacts'
 const LIBRARY_ARTIFACT_ROUTE = 'artifact'
 const ENRICH_LOOKUP_TIMEOUT_MS = 3_000
 
-export type HydratedArtifactsResult =
+type HydratedArtifactsResult =
   | { kind: 'ok'; cards: OpenArtifactsArtifactCard[] }
   | { kind: 'unsupported' }
 
@@ -247,7 +247,45 @@ function assertLibraryArtifactsResponse(response: unknown): void {
   throw new Error('Malformed Open Artifacts library response')
 }
 
-export async function fetchHydratedArtifactCards(
+/** Hydrates and reconciles the artifact library cache while guarding against stale connection generations. */
+export async function hydrateOpenArtifactsLibrary(
+  harness: Harness,
+  ctx: {
+    artifacts: Map<string, OpenArtifactsArtifactCard>
+    eventSeqById: Map<string, number>
+    getEventSeq: () => number
+    isCurrent: () => boolean
+    sanitizeShellUrl: (raw: string | null | undefined) => string | null
+    fetcher?: LibraryArtifactsFetcher
+    log: (line: string) => void
+  },
+): Promise<{ settled: boolean; hydrationError?: string }> {
+  let hydrationError: string | undefined
+  try {
+    const startSeq = ctx.getEventSeq()
+    const result = await fetchHydratedArtifactCards(
+      harness,
+      ctx.sanitizeShellUrl,
+      ctx.fetcher,
+    )
+    if (!ctx.isCurrent()) return { settled: false }
+    if (result.kind === 'ok') {
+      reconcileHydratedArtifacts(
+        ctx.artifacts,
+        result.cards,
+        ctx.eventSeqById,
+        startSeq,
+      )
+    }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    hydrationError = `Artifact library hydration failed: ${msg}`
+    ctx.log(`open-artifacts hydrate: ${hydrationError}`)
+  }
+  return { settled: ctx.isCurrent(), hydrationError }
+}
+
+async function fetchHydratedArtifactCards(
   harness: Harness,
   sanitizeShellUrl: (raw: string | null | undefined) => string | null,
   fetcher?: LibraryArtifactsFetcher,
@@ -274,7 +312,7 @@ export async function fetchHydratedArtifactCards(
  * updates modified cards, removes cards deleted while disconnected, and
  * preserves any live `artifacts/changed` events received after `hydrationStartSeq`.
  */
-export function reconcileHydratedArtifacts(
+function reconcileHydratedArtifacts(
   cache: Map<string, OpenArtifactsArtifactCard>,
   snapshot: readonly OpenArtifactsArtifactCard[],
   eventSeqById: Map<string, number>,
@@ -333,13 +371,13 @@ function applyArtifactReportToCache(
   }
   const prev = artifacts.get(report.artifact.id)
   const mergedOwnerHarness =
-    report.ownerHarness !== undefined && report.ownerHarness !== null
+    report.ownerHarness !== undefined
       ? report.ownerHarness
       : (prev?.ownerHarness ?? null)
   const mergedSession =
     report.session !== null
       ? report.session
-      : report.ownerHarness == null
+      : report.ownerHarness === undefined
         ? (prev?.session ?? null)
         : null
   const mergedWorkspace = report.workspace ?? prev?.workspace ?? null
@@ -351,7 +389,11 @@ function applyArtifactReportToCache(
         : undefined
   const mergedReport: OpenArtifactsArtifactReport = {
     ...report,
-    ...(mergedOwnerHarness ? { ownerHarness: mergedOwnerHarness } : {}),
+    ...(mergedOwnerHarness !== null
+      ? { ownerHarness: mergedOwnerHarness }
+      : report.ownerHarness === null
+        ? { ownerHarness: null }
+        : {}),
     session: mergedSession,
     workspace: mergedWorkspace,
     artifact: {
@@ -361,7 +403,9 @@ function applyArtifactReportToCache(
   }
   artifacts.set(report.artifact.id, {
     ...mergedReport.artifact,
-    ...(mergedOwnerHarness ? { ownerHarness: mergedOwnerHarness } : {}),
+    ...(mergedOwnerHarness !== null
+      ? { ownerHarness: mergedOwnerHarness }
+      : { ownerHarness: null }),
     session: mergedReport.session,
     workspace: mergedReport.workspace,
     ...(mergedReport.author !== undefined

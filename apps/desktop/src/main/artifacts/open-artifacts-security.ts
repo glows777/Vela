@@ -389,6 +389,9 @@ function assertNativeBinding(
     'caller.nativeBinding.sessionId',
     MAX_IDENTIFIER_LENGTH,
   )
+  if (sessionId.trim().length === 0) {
+    throw new TypeError('caller.nativeBinding.sessionId must be non-empty')
+  }
   return {
     harness: value.harness as OpenArtifactsNativeHarness,
     sessionId,

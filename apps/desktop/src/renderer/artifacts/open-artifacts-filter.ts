@@ -180,11 +180,12 @@ function containsPathReference(text: string, targetPath: string): boolean {
   while (idx !== -1) {
     const before = idx > 0 ? normalizedText[idx - 1]! : ''
     const after = normalizedText[idx + targetPath.length] ?? ''
-    const okBefore =
-      idx === 0 ||
-      before === '/' ||
-      /[\s"'`([{:;=]/.test(before) ||
-      (targetPath.startsWith('/') && before === '')
+    const dotSlashBefore =
+      !targetPath.startsWith('/') &&
+      idx >= 2 &&
+      normalizedText.slice(idx - 2, idx) === './' &&
+      (idx === 2 || /[\s"'`([{:;=]/.test(normalizedText[idx - 3]!))
+    const okBefore = idx === 0 || /[\s"'`([{:;=]/.test(before) || dotSlashBefore
     const okAfter =
       after === '' || after === '/' || /[\s"'`),\]}:;!?]/.test(after)
     if (okBefore && okAfter) return true
@@ -206,6 +207,7 @@ export function findOpenArtifactAnchorMessageId(
 ): string | null {
   const id = card.id.trim()
   const url = card.url.trim()
+  const urlRe = url ? new RegExp(`${escapeRegex(url)}(?![a-zA-Z0-9_-])`) : null
   const viewPathRe = id
     ? new RegExp(`/a/${escapeRegex(id)}(?![a-zA-Z0-9_-])`)
     : null
@@ -217,7 +219,7 @@ export function findOpenArtifactAnchorMessageId(
     if (message.role !== 'assistant') continue
     const texts = collectMessageSearchTexts(message)
     for (const text of texts) {
-      if (url && text.includes(url)) return message.id
+      if (urlRe?.test(text)) return message.id
       if (viewPathRe?.test(text)) return message.id
       if (absRoot && absRoot !== '/' && containsPathReference(text, absRoot)) {
         return message.id
@@ -228,6 +230,37 @@ export function findOpenArtifactAnchorMessageId(
     }
   }
   return null
+}
+
+/** Applies a live Open Artifacts report into the sorted renderer card list while preserving `ownerHarness`. */
+export function applyOpenArtifactsReportToCards(
+  cards: readonly OpenArtifactsArtifactCard[],
+  report: Extract<
+    import('../../shared/open-artifacts.ts').OpenArtifactsEvent,
+    { type: 'artifact' }
+  >['report'],
+): OpenArtifactsArtifactCard[] {
+  if (report.change === 'removed') {
+    return cards.filter(
+      (item) =>
+        item.id !== report.artifact.id && item.url !== report.artifact.url,
+    )
+  }
+  const nextCard: OpenArtifactsArtifactCard = {
+    ...report.artifact,
+    ...(report.ownerHarness !== undefined
+      ? { ownerHarness: report.ownerHarness }
+      : {}),
+    session: report.session,
+    workspace: report.workspace,
+    ...(report.author ? { author: report.author } : {}),
+    ...(report.paths ? { paths: [...report.paths] } : {}),
+  }
+  const filtered = cards.filter(
+    (item) => item.id !== nextCard.id && item.url !== nextCard.url,
+  )
+  filtered.push(nextCard)
+  return filtered.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
 }
 
 /**

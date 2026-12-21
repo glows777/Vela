@@ -863,6 +863,7 @@ describe('OpenArtifacts security boundaries, wake sanitization, and IPC validati
       { harness: 'cursor', sessionId: 'uuid-123' },
       { harness: '../evil', sessionId: 'uuid-123' },
       { harness: 'claude-code', sessionId: '' },
+      { harness: 'claude-code', sessionId: '   ' },
       { harness: 'claude-code', sessionId: 'bad\nid' },
     ]) {
       expect(() =>

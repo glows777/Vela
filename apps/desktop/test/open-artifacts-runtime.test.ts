@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -386,6 +387,11 @@ describe('Bundled @openartifactsai/cli runtime resolution and Start service beha
     )
     expect(externalWake.via).toBe('inbox')
     expect(wakes).toHaveLength(1)
+    // Secondary native broker omits `hello.profile` so the daemon never persists an
+    // adapter profile file over shipped external engine profiles (`claude-code.json`).
+    expect(
+      existsSync(join(isolatedHome, 'harnesses', 'claude-code.json')),
+    ).toBe(false)
 
     // Discovery must present ONLY the single Open Artifacts card and drop internal `cover.html`.
     const discovered = discoverSessionArtifacts(

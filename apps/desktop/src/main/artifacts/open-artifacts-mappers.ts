@@ -3,7 +3,6 @@
  * shell open validation, status construction, and wake routing.
  */
 
-import path from 'node:path'
 import type {
   Harness,
   HarnessOptions,
@@ -13,18 +12,18 @@ import type {
 import type { HerdrSendResult, HerdrSnapshot } from '../../shared/herdr.ts'
 import {
   buildVelaHostHello,
-  type OpenArtifactsConnectionState,
+  formatHerdrOpenArtifactsSession,
   type OpenArtifactsEvent,
   type OpenArtifactsSessionCaller,
   type OpenArtifactsSessionStatus,
   type OpenArtifactsShellEvent,
-  type OpenArtifactsStatus,
   type OpenArtifactsTheme,
   type OpenArtifactsViewResult,
   type ParsedOpenArtifactsSession,
   parseOpenArtifactsSession,
 } from '../../shared/open-artifacts.ts'
 import { normalizeWorkspacePath } from './open-artifacts-catalog.ts'
+import { errorMessageOf } from './open-artifacts-runtime.ts'
 import {
   isAllowedShellUrl,
   isLoopbackDaemonOrigin,
@@ -67,51 +66,13 @@ export function sessionMapKey(caller: OpenArtifactsSessionCaller): string {
   return caller.session ? `s:${caller.session}` : `w:${caller.workspace ?? ''}`
 }
 
-export function resolveClientHome(options: {
-  home?: string
-  env?: Record<string, string | undefined>
-}): string | undefined {
-  if (options.home?.trim()) return options.home.trim()
-  if (options.env !== undefined) {
-    const explicit =
-      options.env.OPEN_ARTIFACTS_HOME?.trim() ||
-      options.env.OPEN_ARTIFACT_HOME?.trim()
-    if (explicit) return explicit
-    const homeDir = options.env.HOME?.trim() || options.env.USERPROFILE?.trim()
-    if (homeDir) return path.join(homeDir, '.agents', 'open-artifacts')
-  }
-  return undefined
-}
-
-export function errorCodeOf(error: unknown): string | undefined {
-  if (typeof error === 'object' && error !== null && 'code' in error) {
-    const code = (error as { code?: unknown }).code
-    return typeof code === 'string' ? code : undefined
-  }
-  return undefined
-}
-
-export function errorMessageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
-
-export function buildOpenArtifactsStatus(
-  state: OpenArtifactsConnectionState,
-  version: string | null,
-  daemonUrl: string | null,
-  features: readonly string[],
-  embedOrigins: readonly string[],
-  error?: string,
-  canStart?: boolean,
-): OpenArtifactsStatus {
+export function stripCallerNativeBinding(
+  caller?: OpenArtifactsSessionCaller,
+): { session?: string | null; workspace?: string | null } | undefined {
+  if (!caller) return undefined
   return {
-    state,
-    version,
-    daemonUrl,
-    features: [...features],
-    embedOrigins: [...embedOrigins],
-    ...(canStart !== undefined ? { canStart } : {}),
-    ...(error ? { error } : {}),
+    ...(caller.session !== undefined ? { session: caller.session } : {}),
+    ...(caller.workspace !== undefined ? { workspace: caller.workspace } : {}),
   }
 }
 
@@ -252,27 +213,136 @@ export async function validateOpenArtifactsOpenRequest(
 export function buildWakeRoute(
   params: HarnessWakeParams,
 ): OpenArtifactsWakeRoute {
+  const source = params.source as
+    | Partial<HarnessWakeParams['source']>
+    | undefined
+  const rawText = typeof params.text === 'string' ? params.text : ''
+  const rawFrom = source?.from
+  let from: OpenArtifactsWakeRoute['from']
+  if (rawFrom?.kind === 'collaborator') {
+    from = {
+      kind: 'collaborator',
+      name: rawFrom.name,
+      role: rawFrom.role,
+    }
+  } else if (rawFrom?.kind === 'system') {
+    from = { kind: 'system' }
+  } else if (rawFrom?.kind === 'owner') {
+    from = { kind: 'owner' }
+  } else if (/^From: .+\(.+, not the owner\)$/m.test(rawText)) {
+    from = { kind: 'collaborator', name: 'someone', role: 'commenter' }
+  } else if (rawText.includes('[Artifact task finished]')) {
+    from = { kind: 'system' }
+  } else {
+    from = { kind: 'owner' }
+  }
+  const rawReason = source?.reason
+  const reason: OpenArtifactsWakeRoute['reason'] =
+    rawReason === 'comment' ||
+    rawReason === 'request' ||
+    rawReason === 'task' ||
+    rawReason === 'mixed'
+      ? rawReason
+      : rawText.includes('[Artifact task finished]')
+        ? 'task'
+        : rawText.includes('[Artifact edit request sent to agent]')
+          ? 'request'
+          : 'comment'
   return {
     rawSession: params.session,
     workspace: params.workspace,
     artifact: params.artifact,
     artifactId: params.artifactId,
-    title: params.source.title,
-    viewUrl: params.source.viewUrl,
-    reason: params.source.reason,
-    from:
-      params.source.from.kind === 'collaborator'
-        ? {
-            kind: 'collaborator',
-            name: params.source.from.name,
-            role: params.source.from.role,
-          }
-        : params.source.from.kind === 'system'
-          ? { kind: 'system' }
-          : { kind: 'owner' },
-    summary: params.source.summary,
-    isOwner: params.source.from.kind === 'owner',
+    title: typeof source?.title === 'string' ? source.title : '',
+    viewUrl: typeof source?.viewUrl === 'string' ? source.viewUrl : '',
+    reason,
+    from,
+    summary: typeof source?.summary === 'string' ? source.summary : '',
+    isOwner: from.kind === 'owner',
   }
+}
+
+export function isDeliveredWakeStatus(answer: WakeAnswer): boolean {
+  const status = typeof answer === 'string' ? answer : answer?.status
+  return (
+    status === 'delivered' ||
+    status === 'resumed' ||
+    status === 'queued' ||
+    status === 'drafted'
+  )
+}
+
+const REQUEST_HEADER = '[Artifact edit request sent to agent]'
+
+/**
+ * Extracts exact user-typed Ask-pane request texts from a daemon wake payload
+ * (preferring structured `source.requests` and falling back strictly to the
+ * non-footer body of `[Artifact edit request sent to agent]` blocks). Returns
+ * an empty array for pure inline comment wakes so Ask-pane dedup never touches
+ * unrelated comments or daemon footer boilerplate.
+ */
+export function extractWakeRequestTexts(params: HarnessWakeParams): string[] {
+  const out: string[] = []
+  const rawRequests = (
+    params.source as
+      | { requests?: ReadonlyArray<{ text?: unknown; userText?: unknown }> }
+      | undefined
+  )?.requests
+  if (Array.isArray(rawRequests) && rawRequests.length > 0) {
+    for (const req of rawRequests) {
+      for (const candidate of [req?.userText, req?.text]) {
+        if (typeof candidate === 'string' && candidate.trim()) {
+          out.push(candidate.trim())
+        }
+      }
+    }
+    return out
+  }
+  const text = typeof params.text === 'string' ? params.text : ''
+  if (!text.includes(REQUEST_HEADER)) return out
+  const withoutFooter = text.split(/\r?\n---\r?\n/, 1)[0] ?? text
+  const parts = withoutFooter.split(REQUEST_HEADER).slice(1)
+  for (const part of parts) {
+    const trimmedPart = part.trim()
+    if (!trimmedPart) continue
+    const blankBreak = trimmedPart.indexOf('\n\n')
+    const body =
+      blankBreak >= 0
+        ? trimmedPart.slice(blankBreak + 2).trim()
+        : trimmedPart
+            .replace(
+              /^(?:Artifact|Request|From|Label|Comment|Place|Location|Selection|Attachments):.*\n?/gim,
+              '',
+            )
+            .trim()
+    if (body) out.push(body)
+  }
+  return out
+}
+
+/**
+ * Resolves a primary-harness `host.open` session: keeps directly attached
+ * Vela/Herdr sessions as-is, translates attached Herdr `vela` CLI native
+ * sessions to `herdr:<address>`, and returns `null` (refuse open -> browser
+ * fallback) when the session belongs to an unattached external `vela` CLI.
+ */
+export function resolvePrimaryHostOpenRequest(
+  request: OpenRequest,
+  attachedSessions: ReadonlyMap<string, TrackedOpenArtifactsSession>,
+  resolveVelaHerdrAddress: (sessionKey: string) => string | null,
+): OpenRequest | null {
+  if (!request.session) return request
+  if (attachedSessions.has(sessionMapKey({ session: request.session }))) {
+    return request
+  }
+  const herdrAddr = resolveVelaHerdrAddress(request.session)
+  if (herdrAddr) {
+    return {
+      ...request,
+      session: formatHerdrOpenArtifactsSession(herdrAddr),
+    }
+  }
+  return null
 }
 
 function resolveWakeTarget(
@@ -325,10 +395,15 @@ function resolveWakeTarget(
     : null
 }
 
+export type WakeDeliverResultObject = {
+  status: WakeDeliverStatus
+  session?: string
+}
+
 export function normalizeWakeAnswer(
   answer: OpenArtifactsWakeAnswer,
   fallbackSession?: string,
-): WakeAnswer {
+): WakeDeliverResultObject {
   const status = typeof answer === 'string' ? answer : answer?.status
   if (!status || !VALID_WAKE_STATUSES.has(status)) {
     return { status: 'failed' }
@@ -344,7 +419,10 @@ export async function dispatchOpenArtifactsWake(
   deps: {
     attachedSessions: Iterable<TrackedOpenArtifactsSession>
     resolveVelaHerdrAddress?: (sessionKey: string) => string | null
-    onWakeDelivered?: (artifactUrl: string, deliveredText: string) => void
+    onWakeDelivered?: (
+      artifactUrl: string,
+      requestTexts: readonly string[],
+    ) => void
     onWakeVelaSession?: (
       sessionId: string,
       text: string,
@@ -389,15 +467,11 @@ export async function dispatchOpenArtifactsWake(
             )
           : 'failed'
     const normalized = normalizeWakeAnswer(answer, resolved.matchedRawSession)
-    const deliveredStatus =
-      typeof normalized === 'string' ? normalized : normalized.status
-    if (
-      deliveredStatus === 'delivered' ||
-      deliveredStatus === 'resumed' ||
-      deliveredStatus === 'queued' ||
-      deliveredStatus === 'drafted'
-    ) {
-      deps.onWakeDelivered?.(params.artifact, safeText)
+    if (isDeliveredWakeStatus(normalized)) {
+      const requestTexts = extractWakeRequestTexts(params)
+      if (requestTexts.length > 0) {
+        deps.onWakeDelivered?.(params.artifact, requestTexts)
+      }
     }
     return normalized
   } catch (error) {
@@ -459,6 +533,7 @@ export function createDesktopWakeHandlers(deps: DesktopWakeHandlerDeps): {
       const terminal = snapshot.terminals.find((t) => t.address === address)
       if (
         terminal?.state !== 'live' ||
+        terminal.machine != null ||
         terminal.finished_ms !== null ||
         terminal.status?.state === 'blocked'
       ) {
@@ -476,7 +551,13 @@ export function createDesktopWakeHandlers(deps: DesktopWakeHandlerDeps): {
 }
 
 export async function detachSessionsWithTimeout(
-  harness: Harness,
+  harness: {
+    connected: boolean
+    detach(params: {
+      session: string | null
+      workspace: string | null
+    }): Promise<unknown>
+  },
   tracked: readonly TrackedOpenArtifactsSession[],
   timeoutMs: number,
 ): Promise<void> {

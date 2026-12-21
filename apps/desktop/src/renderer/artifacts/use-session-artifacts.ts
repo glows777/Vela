@@ -45,6 +45,13 @@ export type UseSessionArtifactsOptions = {
   openArtifactsNativeBinding?: OpenArtifactsNativeBinding
   openArtifactsTitle?: string
   openArtifactsRunning?: boolean
+  /**
+   * When false, the session reads matching Open Artifacts cards read-only
+   * without attaching a live session/broker to the daemon (used for finished
+   * Herdr terminals so exited chats never register as `live: true` or intercept
+   * wakes/opens for a resumed standalone terminal). Defaults to `true`.
+   */
+  attachOpenArtifacts?: boolean
   panelOpen: boolean
   onOpenPanel: () => void
   onClosePanel: () => void
@@ -109,6 +116,7 @@ export function useSessionArtifacts({
   openArtifactsNativeBinding,
   openArtifactsTitle,
   openArtifactsRunning = false,
+  attachOpenArtifacts = true,
   panelOpen,
   onOpenPanel,
   onClosePanel,
@@ -146,7 +154,7 @@ export function useSessionArtifacts({
     workspaceCwd,
     title: openArtifactsTitle,
     running: openArtifactsRunning,
-    attachLifecycle: ownsScopeLifecycle,
+    attachLifecycle: ownsScopeLifecycle && attachOpenArtifacts,
     onHostOpen: handleHostOpen,
   })
   openArtifactsRef.current = openArtifacts
