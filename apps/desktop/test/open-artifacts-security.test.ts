@@ -3,10 +3,12 @@ import {
   type FakeDaemon,
   startFakeDaemon,
 } from '@openartifactsai/harness-kit/testing'
+import { shouldAllowFrameNavigation } from '../src/main/artifacts/handler.ts'
 import { OpenArtifactsClient } from '../src/main/artifacts/open-artifacts-client.ts'
 import {
   createDesktopWakeHandlers,
   dispatchOpenArtifactsRequest,
+  isAllowedOpenArtifactsSubframeUrl,
   isAllowedShellUrl,
   isValidRemoteOrigin,
   MAX_WAKE_TEXT_BYTES,
@@ -552,5 +554,212 @@ describe('OpenArtifacts security boundaries, wake sanitization, and IPC validati
         command: { openArtifacts: 'exec_shell' },
       }),
     ).toThrow(/Unsupported shell command/)
+  })
+
+  test('authorizes nested Open Artifacts type/frame subframes while strictly confining vela-artifact:// and blocking other ports (#1103)', () => {
+    const daemonOrigin = 'http://127.0.0.1:4800'
+    const initialAllowlist = {
+      origins: [daemonOrigin],
+      entries: [
+        { origin: daemonOrigin, kind: 'daemon' as const, remote: false },
+      ],
+    }
+    const expandedAllowlist = {
+      origins: [
+        daemonOrigin,
+        'http://127.0.0.1:61758',
+        'http://*.frame.localhost:61758',
+        'http://slides.type.localhost:4800',
+        'http://*.frame.localhost:4800',
+      ],
+      entries: [
+        { origin: daemonOrigin, kind: 'daemon' as const, remote: false },
+        {
+          origin: 'http://127.0.0.1:61758',
+          kind: 'server' as const,
+          remote: false,
+        },
+        {
+          pattern: 'http://*.frame.localhost:61758',
+          kind: 'frame' as const,
+          remote: false,
+        },
+        {
+          origin: 'http://slides.type.localhost:4800',
+          kind: 'server' as const,
+          remote: false,
+        },
+        {
+          pattern: 'http://*.frame.localhost:4800',
+          kind: 'frame' as const,
+          remote: false,
+        },
+      ],
+    }
+
+    const allowWith = (allowlist: typeof initialAllowlist | null) => ({
+      allowOpenArtifactsFrame: (
+        input: Parameters<typeof shouldAllowFrameNavigation>[0],
+      ) =>
+        isAllowedOpenArtifactsSubframeUrl(
+          input.url,
+          input,
+          allowlist,
+          new Set(),
+          allowlist ? daemonOrigin : null,
+        ),
+    })
+
+    // Shell iframe mounts nested slides.type.localhost:<daemonPort> even BEFORE async embed/origins arrives.
+    expect(
+      shouldAllowFrameNavigation(
+        {
+          url: 'http://slides.type.localhost:4800/slides/abc123/',
+          isMainFrame: false,
+          isInitiatedByMainFrame: false,
+          frameUrl: '',
+          initiatorUrl: 'http://127.0.0.1:4800/a/art_1',
+          parentFrameUrl: 'http://127.0.0.1:4800/a/art_1',
+        },
+        allowWith(initialAllowlist),
+      ),
+    ).toBe(true)
+
+    // Nested frame.localhost:<daemonPort> and dynamically advertised server ports are allowed inside Shell.
+    expect(
+      shouldAllowFrameNavigation(
+        {
+          url: 'http://art1.frame.localhost:4800/index.html',
+          isMainFrame: false,
+          isInitiatedByMainFrame: false,
+          frameUrl: '',
+          initiatorUrl: 'http://slides.type.localhost:4800/slides/abc123/',
+          parentFrameUrl: 'http://slides.type.localhost:4800/slides/abc123/',
+        },
+        allowWith(initialAllowlist),
+      ),
+    ).toBe(true)
+    expect(
+      shouldAllowFrameNavigation(
+        {
+          url: 'http://art1.frame.localhost:61758/index.html',
+          isMainFrame: false,
+          isInitiatedByMainFrame: false,
+          frameUrl: '',
+          initiatorUrl: 'http://127.0.0.1:4800/a/art_1',
+          parentFrameUrl: 'http://127.0.0.1:4800/a/art_1',
+        },
+        allowWith(expandedAllowlist),
+      ),
+    ).toBe(true)
+
+    // CRITICAL: untrusted vela-artifact://<token> iframe MUST NEVER navigate itself or a child frame
+    // to the Open Artifacts daemon or *.type.localhost / *.frame.localhost.
+    const sandboxOrigin =
+      'vela-artifact://0123456789abcdef0123456789abcdef/index.html'
+    expect(
+      shouldAllowFrameNavigation(
+        {
+          url: 'http://slides.type.localhost:4800/slides/abc123/',
+          isMainFrame: false,
+          isInitiatedByMainFrame: false,
+          frameUrl: sandboxOrigin,
+          initiatorUrl: sandboxOrigin,
+          parentFrameUrl: null,
+        },
+        allowWith(expandedAllowlist),
+      ),
+    ).toBe(false)
+    expect(
+      shouldAllowFrameNavigation(
+        {
+          url: 'http://127.0.0.1:4800/a/art_1',
+          isMainFrame: false,
+          isInitiatedByMainFrame: false,
+          frameUrl: '',
+          initiatorUrl: sandboxOrigin,
+          parentFrameUrl: sandboxOrigin,
+        },
+        allowWith(expandedAllowlist),
+      ),
+    ).toBe(false)
+
+    // Shell MUST NOT navigate to other local ports (Vela bridge/daemon/Magpie), external hosts, or file://.
+    for (const forbidden of [
+      'http://127.0.0.1:8787/',
+      'http://127.0.0.1:4747/',
+      'http://slides.type.localhost:4747/',
+      'http://evil.localhost:4800/',
+      'https://evil.example.com/',
+      'file:///etc/passwd',
+    ]) {
+      expect(
+        shouldAllowFrameNavigation(
+          {
+            url: forbidden,
+            isMainFrame: false,
+            isInitiatedByMainFrame: false,
+            frameUrl: '',
+            initiatorUrl: 'http://127.0.0.1:4800/a/art_1',
+            parentFrameUrl: 'http://127.0.0.1:4800/a/art_1',
+          },
+          allowWith(expandedAllowlist),
+        ),
+      ).toBe(false)
+    }
+
+    // Disconnected/missing allowlist fails closed.
+    expect(
+      shouldAllowFrameNavigation(
+        {
+          url: 'http://slides.type.localhost:4800/slides/abc123/',
+          isMainFrame: false,
+          isInitiatedByMainFrame: false,
+          frameUrl: '',
+          initiatorUrl: 'http://127.0.0.1:4800/a/art_1',
+          parentFrameUrl: 'http://127.0.0.1:4800/a/art_1',
+        },
+        allowWith(null),
+      ),
+    ).toBe(false)
+  })
+
+  test('routes external-engine wake payloads via unique workspace fallback while rejecting malformed Vela sessions (#1103)', async () => {
+    const fake = await trackDaemon()
+    const delivered: Array<{ address: string; text: string }> = []
+    const client = trackClient(
+      new OpenArtifactsClient({
+        home: fake.home,
+        env: {},
+        onWakeHerdrTerminal: (address, text) => {
+          delivered.push({ address, text })
+          return 'delivered'
+        },
+      }),
+    )
+    await client.start()
+    await client.attachSession({
+      session: formatHerdrOpenArtifactsSession('t1'),
+      workspace: '/repo/vela',
+    })
+
+    // External Claude Code UUID session falls back cleanly to the uniquely attached workspace session.
+    const extWake = await fake.wake({
+      session: '95e5fe04-646e-44d1-866f-a04ab3060c45',
+      workspace: '/repo/vela/artifacts/deck-1',
+      text: '[Artifact comment sent to agent] Split slide 3 into two slides',
+    })
+    expect(extWake).toEqual({ status: 'delivered', session: 'herdr:t1' })
+    expect(delivered).toHaveLength(1)
+    expect(delivered[0]!.address).toBe('t1')
+
+    // Malformed Vela/Herdr session tokens still fail closed without falling back to workspace.
+    const badVela = await fake.wake({
+      session: 'vela:',
+      workspace: '/repo/vela',
+      text: 'Should be rejected',
+    })
+    expect(badVela).toEqual({ status: 'failed' })
+    expect(delivered).toHaveLength(1)
   })
 })

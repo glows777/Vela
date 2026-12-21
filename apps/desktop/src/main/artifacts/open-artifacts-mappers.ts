@@ -4,22 +4,16 @@
  */
 
 import path from 'node:path'
-import {
-  type ArtifactReport,
-  api,
-  type Harness,
-  type HarnessOptions,
-  type OpenRequest,
-  type WakeAnswer,
+import type {
+  Harness,
+  HarnessOptions,
+  OpenRequest,
+  WakeAnswer,
 } from '@openartifactsai/harness-kit'
 import {
   buildVelaHostHello,
-  OPEN_ARTIFACTS_HARNESS_NAME,
-  type OpenArtifactsArtifactCard,
-  type OpenArtifactsArtifactReport,
   type OpenArtifactsConnectionState,
   type OpenArtifactsEvent,
-  type OpenArtifactsListFilter,
   type OpenArtifactsSessionCaller,
   type OpenArtifactsSessionStatus,
   type OpenArtifactsShellEvent,
@@ -29,6 +23,10 @@ import {
   type ParsedOpenArtifactsSession,
   parseOpenArtifactsSession,
 } from '../../shared/open-artifacts.ts'
+import {
+  normalizeWorkspacePath,
+  workspaceMatches,
+} from './open-artifacts-catalog.ts'
 import {
   isLoopbackDaemonOrigin,
   isSafeExternalHttpUrl,
@@ -48,7 +46,6 @@ export type HarnessShellEvent = {
   event: unknown
 }
 
-const LIBRARY_ARTIFACTS_ROUTE = 'artifacts'
 type WakeDeliverStatus = Exclude<WakeAnswer, { status: string }>
 
 const VALID_WAKE_STATUSES = new Set<WakeDeliverStatus>([
@@ -69,27 +66,6 @@ export type TrackedOpenArtifactsSession = {
 
 export function sessionMapKey(caller: OpenArtifactsSessionCaller): string {
   return caller.session ? `s:${caller.session}` : `w:${caller.workspace ?? ''}`
-}
-
-function normalizeWorkspacePath(raw: string): string {
-  const trimmed = raw.trim()
-  if (trimmed === '/' || trimmed === '\\') return trimmed
-  return trimmed.replace(/[\\/]+$/, '')
-}
-
-function workspaceMatches(
-  candidate: string | null,
-  filterWorkspace: string,
-): boolean {
-  if (!candidate) return false
-  const normCandidate = normalizeWorkspacePath(candidate)
-  const normFilter = normalizeWorkspacePath(filterWorkspace)
-  if (!normCandidate || !normFilter) return false
-  if (normCandidate === normFilter) return true
-  return (
-    normCandidate.startsWith(`${normFilter}/`) ||
-    normCandidate.startsWith(`${normFilter}\\`)
-  )
 }
 
 export function resolveClientHome(options: {
@@ -140,192 +116,6 @@ export function buildOpenArtifactsStatus(
   }
 }
 
-function parseHydratedArtifactCards(
-  response: unknown,
-  sanitizeShellUrl: (raw: string | null | undefined) => string | null,
-): OpenArtifactsArtifactCard[] {
-  const list = Array.isArray(response)
-    ? response
-    : response &&
-        typeof response === 'object' &&
-        'artifacts' in response &&
-        Array.isArray((response as { artifacts?: unknown }).artifacts)
-      ? (response as { artifacts: unknown[] }).artifacts
-      : []
-
-  const cards: OpenArtifactsArtifactCard[] = []
-  for (const raw of list) {
-    if (!raw || typeof raw !== 'object') continue
-    const rec = raw as Record<string, unknown>
-    if (
-      typeof rec.id !== 'string' ||
-      typeof rec.url !== 'string' ||
-      typeof rec.title !== 'string' ||
-      typeof rec.type !== 'string' ||
-      typeof rec.updatedAt !== 'string'
-    ) {
-      continue
-    }
-    const owner =
-      rec.owner && typeof rec.owner === 'object'
-        ? (rec.owner as Record<string, unknown>)
-        : null
-    const ownSession =
-      owner &&
-      owner.harness === OPEN_ARTIFACTS_HARNESS_NAME &&
-      typeof owner.session === 'string'
-        ? owner.session
-        : null
-    const ownWorkspace =
-      owner && typeof owner.workspace === 'string'
-        ? owner.workspace
-        : typeof rec.project === 'string'
-          ? rec.project
-          : null
-    const remoteObj =
-      rec.remote && typeof rec.remote === 'object'
-        ? (rec.remote as Record<string, unknown>)
-        : null
-    const rawPublicUrl =
-      typeof remoteObj?.url === 'string' ? remoteObj.url : null
-    cards.push({
-      id: rec.id,
-      url: rec.url,
-      title: rec.title,
-      type: rec.type,
-      viewUrl: sanitizeShellUrl(
-        typeof rec.view_url === 'string' ? rec.view_url : null,
-      ),
-      publicUrl:
-        rawPublicUrl && isSafeExternalHttpUrl(rawPublicUrl)
-          ? rawPublicUrl
-          : null,
-      thumbnail: sanitizeShellUrl(
-        typeof rec.thumbnail === 'string' ? rec.thumbnail : null,
-      ),
-      updatedAt: rec.updatedAt,
-      session: ownSession,
-      workspace: ownWorkspace,
-    })
-  }
-  return cards
-}
-
-export type HydratedArtifactsResult =
-  | { kind: 'ok'; cards: OpenArtifactsArtifactCard[] }
-  | { kind: 'unsupported' }
-
-export type LibraryArtifactsFetcher = (harness: Harness) => Promise<unknown>
-
-function isFakeDaemonUnsupportedResponse(response: unknown): boolean {
-  if (!response || typeof response !== 'object' || Array.isArray(response)) {
-    return false
-  }
-  const rec = response as { code?: unknown; message?: unknown }
-  return (
-    rec.code === 'not_found' &&
-    typeof rec.message === 'string' &&
-    rec.message.startsWith('Not served by the fake daemon:')
-  )
-}
-
-function assertLibraryArtifactsResponse(response: unknown): void {
-  if (Array.isArray(response)) return
-  if (
-    response &&
-    typeof response === 'object' &&
-    'artifacts' in response &&
-    Array.isArray((response as { artifacts?: unknown }).artifacts)
-  ) {
-    return
-  }
-  if (response && typeof response === 'object') {
-    const rec = response as { code?: unknown; message?: unknown }
-    if (typeof rec.message === 'string' && rec.message.trim().length > 0) {
-      throw new Error(rec.message)
-    }
-    if (typeof rec.code === 'string' && rec.code.trim().length > 0) {
-      throw new Error(`Daemon returned error code "${rec.code}"`)
-    }
-  }
-  throw new Error('Malformed Open Artifacts library response')
-}
-
-export async function fetchHydratedArtifactCards(
-  harness: Harness,
-  sanitizeShellUrl: (raw: string | null | undefined) => string | null,
-  fetcher?: LibraryArtifactsFetcher,
-): Promise<HydratedArtifactsResult> {
-  const state = harness.client.state
-  if (!state || !harness.connected) {
-    throw new Error('Open Artifacts daemon is not connected')
-  }
-  const response = fetcher
-    ? await fetcher(harness)
-    : await api<unknown>(state, LIBRARY_ARTIFACTS_ROUTE)
-  if (isFakeDaemonUnsupportedResponse(response)) {
-    return { kind: 'unsupported' }
-  }
-  assertLibraryArtifactsResponse(response)
-  return {
-    kind: 'ok',
-    cards: parseHydratedArtifactCards(response, sanitizeShellUrl),
-  }
-}
-
-/**
- * Reconciles an authoritative hydrated library snapshot into the local cache:
- * updates modified cards, removes cards deleted while disconnected, and
- * preserves any live `artifacts/changed` events received after `hydrationStartSeq`.
- */
-export function reconcileHydratedArtifacts(
-  cache: Map<string, OpenArtifactsArtifactCard>,
-  snapshot: readonly OpenArtifactsArtifactCard[],
-  eventSeqById: Map<string, number>,
-  hydrationStartSeq: number,
-): void {
-  const snapshotIds = new Set<string>()
-  for (const card of snapshot) {
-    snapshotIds.add(card.id)
-    const lastSeq = eventSeqById.get(card.id) ?? 0
-    if (lastSeq > hydrationStartSeq) continue
-    cache.set(card.id, card)
-  }
-  for (const id of [...cache.keys()]) {
-    if (snapshotIds.has(id)) continue
-    const lastSeq = eventSeqById.get(id) ?? 0
-    if (lastSeq > hydrationStartSeq) continue
-    cache.delete(id)
-  }
-  for (const [id, seq] of [...eventSeqById.entries()]) {
-    if (seq <= hydrationStartSeq && !cache.has(id)) {
-      eventSeqById.delete(id)
-    }
-  }
-}
-
-export function filterAndSortArtifactCards(
-  artifacts: ReadonlyMap<string, OpenArtifactsArtifactCard>,
-  filter?: OpenArtifactsListFilter,
-): OpenArtifactsArtifactCard[] {
-  const cards: OpenArtifactsArtifactCard[] = []
-  for (const card of artifacts.values()) {
-    if (filter?.session && card.session !== filter.session) continue
-    if (
-      filter?.workspace &&
-      !workspaceMatches(card.workspace, filter.workspace)
-    ) {
-      continue
-    }
-    cards.push({
-      ...card,
-      ...(card.paths ? { paths: [...card.paths] } : {}),
-    })
-  }
-  cards.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-  return cards
-}
-
 export async function broadcastThemeToActiveViews(
   harness: Harness,
   activeViews: Map<string, { url: string; session: string | null }>,
@@ -343,23 +133,6 @@ export async function broadcastThemeToActiveViews(
     if (result.status === 'rejected') {
       activeViews.delete(views[idx]!)
     }
-  })
-}
-
-export function applyArtifactReportToCache(
-  artifacts: Map<string, OpenArtifactsArtifactCard>,
-  report: OpenArtifactsArtifactReport,
-): void {
-  if (report.change === 'removed') {
-    artifacts.delete(report.artifact.id)
-    return
-  }
-  artifacts.set(report.artifact.id, {
-    ...report.artifact,
-    session: report.session,
-    workspace: report.workspace,
-    ...(report.author !== undefined ? { author: report.author } : {}),
-    ...(report.paths ? { paths: [...report.paths] } : {}),
   })
 }
 
@@ -419,33 +192,6 @@ export function mapDaemonBroadcastEvent(
     }
   }
   return null
-}
-
-export function sanitizeArtifactReport(
-  report: ArtifactReport,
-  sanitizeShellUrl: (raw: string | null | undefined) => string | null,
-): OpenArtifactsArtifactReport {
-  return {
-    session: report.session,
-    workspace: report.workspace,
-    artifact: {
-      url: report.artifact.url,
-      id: report.artifact.id,
-      title: report.artifact.title,
-      type: report.artifact.type,
-      viewUrl: sanitizeShellUrl(report.artifact.viewUrl),
-      publicUrl:
-        report.artifact.publicUrl &&
-        isSafeExternalHttpUrl(report.artifact.publicUrl)
-          ? report.artifact.publicUrl
-          : null,
-      thumbnail: sanitizeShellUrl(report.artifact.thumbnail),
-      updatedAt: report.artifact.updatedAt,
-    },
-    change: report.change,
-    ...(report.author !== undefined ? { author: report.author } : {}),
-    ...(report.paths ? { paths: [...report.paths] } : {}),
-  }
 }
 
 export async function validateOpenArtifactsOpenRequest(
@@ -511,19 +257,28 @@ function resolveWakeTarget(
 ): { target: ParsedOpenArtifactsSession; matchedRawSession?: string } | null {
   const direct = parseOpenArtifactsSession(params.session)
   if (direct) return { target: direct }
-  if (params.session !== null || !params.workspace) return null
+  // Reject malformed Vela/Herdr session tokens fail-closed; allow null or external CLI session IDs to fall back by workspace.
+  if (
+    params.session !== null &&
+    (params.session.startsWith('vela:') || params.session.startsWith('herdr:'))
+  ) {
+    return null
+  }
+  if (!params.workspace) return null
 
   const wanted = normalizeWorkspacePath(params.workspace)
-  const matches: TrackedOpenArtifactsSession[] = []
+  const exactMatches: TrackedOpenArtifactsSession[] = []
+  const nestedMatches: TrackedOpenArtifactsSession[] = []
   for (const entry of attachedSessions) {
-    if (
-      entry.session &&
-      entry.workspace &&
-      normalizeWorkspacePath(entry.workspace) === wanted
-    ) {
-      matches.push(entry)
+    if (!entry.session || !entry.workspace) continue
+    const normEntry = normalizeWorkspacePath(entry.workspace)
+    if (normEntry === wanted) {
+      exactMatches.push(entry)
+    } else if (workspaceMatches(wanted, normEntry)) {
+      nestedMatches.push(entry)
     }
   }
+  const matches = exactMatches.length > 0 ? exactMatches : nestedMatches
   if (matches.length !== 1 || !matches[0]!.session) return null
   const candidate = parseOpenArtifactsSession(matches[0]!.session)
   return candidate

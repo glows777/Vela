@@ -21,12 +21,17 @@ import {
   useSessionArtifacts,
 } from './use-session-artifacts.ts'
 
+function isRemoteHerdrAddress(address: string): boolean {
+  return address.includes('/')
+}
+
 /** Prepends active Open Artifact selection context to a Herdr user turn message when open. */
 export function prependHerdrOpenArtifactContext(
   address: string,
   cwd: string | undefined,
   text: string,
 ): Promise<string> {
+  if (isRemoteHerdrAddress(address)) return Promise.resolve(text)
   return prependActiveOpenArtifactContext(`herdr:${address}`, text, {
     session: formatHerdrOpenArtifactsSession(address),
     ...(cwd ? { workspace: cwd } : {}),
@@ -108,12 +113,16 @@ export function useHerdrSessionArtifacts({
     ],
   )
 
+  const isRemote = isRemoteHerdrAddress(address)
+
   return useSessionArtifacts({
     scope: `herdr:${address}`,
     messages,
     workspaceTarget,
     workspaceCwd: cwd,
-    openArtifactsSessionKey: formatHerdrOpenArtifactsSession(address),
+    openArtifactsSessionKey: isRemote
+      ? undefined
+      : formatHerdrOpenArtifactsSession(address),
     openArtifactsTitle: title,
     openArtifactsRunning: running,
     panelOpen: drawerCtrl.effectiveDrawer === 'artifacts',

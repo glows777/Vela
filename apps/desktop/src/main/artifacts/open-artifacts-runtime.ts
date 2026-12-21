@@ -15,7 +15,16 @@ import {
   isWholeRuntime,
   runtimeInfo,
 } from '@openartifactsai/harness-kit'
+import type {
+  OpenArtifactsRemoteRequest,
+  OpenArtifactsTheme,
+} from '../../shared/open-artifacts.ts'
+import type { LibraryArtifactsFetcher } from './open-artifacts-catalog.ts'
 import { errorCodeOf, errorMessageOf } from './open-artifacts-mappers.ts'
+import type {
+  OpenArtifactsWakeAnswer,
+  OpenArtifactsWakeRoute,
+} from './open-artifacts-security.ts'
 
 export const BUNDLED_OPEN_ARTIFACTS_RESOURCE_DIR = 'open-artifacts'
 const OPEN_ARTIFACTS_CLI_PKG_SPEC = '@openartifactsai/cli/package.json'
@@ -24,6 +33,38 @@ export type BundledOpenArtifactsRuntime = {
   dir: string
   version: string
   update: 'bundled'
+}
+
+export type OpenArtifactsClientOptions = {
+  env?: Record<string, string | undefined>
+  home?: string
+  /** Optional bundled `@openartifactsai/cli` runtime used when starting on demand. */
+  runtime?: BundledOpenArtifactsRuntime | null
+  /** Default `false`: detect a running shared local daemon without spawning one on startup. */
+  autoStart?: boolean
+  reconnect?: { minMs?: number; maxMs?: number }
+  /** Bounded LRU cap for tracked open Shell views receiving theme broadcasts (default 32). */
+  maxActiveViews?: number
+  initialTheme?: OpenArtifactsTheme
+  /** Fail-closed when omitted: remote origins are never trusted unless explicitly approved. */
+  allowRemote?: (
+    request: OpenArtifactsRemoteRequest,
+  ) => boolean | Promise<boolean>
+  onWakeVelaSession?: (
+    sessionId: string,
+    text: string,
+    route: OpenArtifactsWakeRoute,
+  ) => OpenArtifactsWakeAnswer | Promise<OpenArtifactsWakeAnswer>
+  onWakeHerdrTerminal?: (
+    address: string,
+    text: string,
+    route: OpenArtifactsWakeRoute,
+  ) => OpenArtifactsWakeAnswer | Promise<OpenArtifactsWakeAnswer>
+  onOpenBrowser?: (url: string) => void | Promise<void>
+  onOpenExternal?: (url: string) => void | Promise<void>
+  /** Optional library snapshot fetcher override (used by hermetic tests). */
+  fetchLibraryArtifacts?: LibraryArtifactsFetcher
+  log?: (line: string) => void
 }
 
 export type ResolveBundledRuntimeOptions = {

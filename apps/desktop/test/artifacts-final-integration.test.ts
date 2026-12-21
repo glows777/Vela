@@ -20,7 +20,10 @@ import {
   artifactHasSourceCode,
   buildArtifactRegisterInput,
 } from '../src/renderer/artifacts/artifact-types.ts'
-import { resolveOpenArtifactsHostId } from '../src/renderer/artifacts/open-artifacts-store.ts'
+import {
+  matchesOpenArtifactsSessionFilter,
+  resolveOpenArtifactsHostId,
+} from '../src/renderer/artifacts/open-artifacts-store.ts'
 import type { Message, MessageToolCall } from '../src/shared/bridge.ts'
 import { messagesStructurallyEqual } from '../src/shared/message-equal.ts'
 import type { OpenArtifactsArtifactCard } from '../src/shared/open-artifacts.ts'
@@ -352,5 +355,163 @@ describe('Final Integration: Unified discovery (JSX, Open Artifacts, MCP Apps) &
         expect(definedTokens.has(match[1]!)).toBe(true)
       }
     }
+  })
+
+  test('suppresses Open Artifacts internal slide/artboard fragments while preserving standalone workspace HTML (#1103)', () => {
+    const cwd = '/Users/glows777/codes/wcg/Vela'
+    const messages: Message[] = [
+      makeMessage('m-slides', {
+        text: 'Created 3-slide deck at http://127.0.0.1:4800/a/art_deck1',
+        tools: [
+          {
+            id: 't-css',
+            name: 'Write',
+            input: {
+              file_path: `${cwd}/artifacts/vela-desktop-介绍/project/deck.css`,
+              content: ':root { --paper: #F7F4EC; }',
+            },
+            status: 'done',
+          },
+          {
+            id: 't-cover',
+            name: 'Write',
+            input: {
+              file_path: `${cwd}/artifacts/vela-desktop-介绍/project/slides/cover.html`,
+              content:
+                '<section id="cover" class="dark"><h1>Vela</h1></section>',
+            },
+            status: 'done',
+          },
+          {
+            id: 't-arch',
+            name: 'Write',
+            input: {
+              file_path: `${cwd}/artifacts/vela-desktop-介绍/project/slides/architecture.html`,
+              content: '<section id="arch"><h2>Arch</h2></section>',
+            },
+            status: 'done',
+          },
+          {
+            id: 't-comment-img',
+            name: 'Write',
+            input: {
+              file_path: `${cwd}/artifacts/vela-desktop-介绍/_comments/pin-1.png`,
+            },
+            status: 'done',
+          },
+          {
+            id: 't-standalone',
+            name: 'Write',
+            input: {
+              file_path: `${cwd}/pricing.html`,
+              content:
+                '<!doctype html><html><body><h1>Pricing</h1></body></html>',
+            },
+            status: 'done',
+          },
+        ],
+      }),
+    ]
+
+    // Even WITHOUT connected daemon openArtifacts (e.g. offline or remote Herdr session),
+    // structural manifest + fragment detection drops internal slide/comment subfiles cleanly.
+    const offlineItems = discoverSessionArtifacts(messages, {
+      workspaceTarget: { kind: 'herdr', address: '100.75.47.115/t13f' },
+      workspaceCwd: cwd,
+    })
+    expect(offlineItems.map((i) => i.title)).toEqual(['pricing.html'])
+
+    // With a connected local Open Artifacts card carrying `root`, any file under `root`
+    // (even standalone `index.html` inside a `page` artifact) is suppressed in favor of the OA card.
+    const pageMessages: Message[] = [
+      makeMessage('m-page', {
+        tools: [
+          {
+            id: 't-oa-page',
+            name: 'Write',
+            input: {
+              file_path: `${cwd}/artifacts/my-widget/index.html`,
+              content: '<!doctype html><html><body>Widget</body></html>',
+            },
+            status: 'done',
+          },
+        ],
+      }),
+    ]
+    const withOaCard = discoverSessionArtifacts(pageMessages, {
+      workspaceTarget: { kind: 'herdr', address: 't1' },
+      workspaceCwd: cwd,
+      openArtifacts: [
+        {
+          id: 'art_widget1',
+          url: 'open-artifacts://artifact/art_widget1',
+          title: 'My Widget',
+          type: 'page',
+          viewUrl: 'http://127.0.0.1:4800/a/art_widget1',
+          publicUrl: null,
+          thumbnail: null,
+          updatedAt: '2026-12-21T05:00:00Z',
+          root: `${cwd}/artifacts/my-widget`,
+          session: null,
+          workspace: cwd,
+        },
+      ],
+    })
+    expect(withOaCard.map((i) => `${i.kind}:${i.title}`)).toEqual([
+      'open-artifacts:My Widget',
+    ])
+  })
+
+  test('matchesOpenArtifactsSessionFilter matches external-engine cards by workspace/root while isolating other Vela sessions (#1103)', () => {
+    const baseCard: OpenArtifactsArtifactCard = {
+      id: 'art_1',
+      url: 'open-artifacts://artifact/art_1',
+      title: 'Deck',
+      type: 'slides',
+      viewUrl: 'http://127.0.0.1:4800/a/art_1',
+      publicUrl: null,
+      thumbnail: null,
+      updatedAt: '2026-12-21T05:00:00Z',
+      root: '/repo/vela/artifacts/deck',
+      session: null,
+      workspace: '/repo/vela',
+    }
+    // Unowned or external CLI harness card matches exact workspace and parent workspace of root.
+    expect(
+      matchesOpenArtifactsSessionFilter(baseCard, 'herdr:t1', '/repo/vela'),
+    ).toBe(true)
+    expect(
+      matchesOpenArtifactsSessionFilter(
+        { ...baseCard, session: '95e5fe04-646e-44d1-866f-a04ab3060c45' },
+        'herdr:t1',
+        '/repo/vela',
+      ),
+    ).toBe(true)
+    expect(
+      matchesOpenArtifactsSessionFilter(
+        { ...baseCard, workspace: null },
+        'herdr:t1',
+        '/repo/vela',
+      ),
+    ).toBe(true)
+    // Sibling repo prefix must NEVER false-match.
+    expect(
+      matchesOpenArtifactsSessionFilter(baseCard, 'herdr:t1', '/repo/ve'),
+    ).toBe(false)
+    // Cards explicitly owned by another Vela/Herdr session stay isolated.
+    expect(
+      matchesOpenArtifactsSessionFilter(
+        { ...baseCard, session: 'herdr:t2' },
+        'herdr:t1',
+        '/repo/vela',
+      ),
+    ).toBe(false)
+    expect(
+      matchesOpenArtifactsSessionFilter(
+        { ...baseCard, session: 'herdr:t1', workspace: '/other' },
+        'herdr:t1',
+        '/repo/vela',
+      ),
+    ).toBe(true)
   })
 })

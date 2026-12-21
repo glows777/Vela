@@ -22,6 +22,10 @@ import {
   artifactKindHumanLabel,
   type SessionArtifactItem,
 } from './artifact-types.ts'
+import {
+  inferOpenArtifactsRootFromManifest,
+  isExcludedOpenArtifactsSubfile,
+} from './open-artifacts-filter.ts'
 
 type ExtractedCodeFence = {
   blockIndex: number
@@ -62,6 +66,33 @@ const WORKSPACE_ARTIFACT_EXTS = new Set([
 
 const AGY_BRAIN_MD_RE = /(?:^|\/)brain\/[^/]+\/[^/]+\.md$/i
 const PATCH_FILE_RE = /^\*\*\*\s+(?:Add|Update)\s+File:\s+(.+)$/gm
+
+function collectOpenArtifactsExcludedRoots(
+  messages: readonly Message[],
+  options: DiscoverSessionArtifactsOptions,
+): string[] {
+  const roots = new Set<string>()
+  for (const card of options.openArtifacts ?? []) {
+    if (!card.root) continue
+    const rel = toWorkspaceRelativePath(card.root, options.workspaceCwd)
+    if (rel) roots.add(rel.replace(/\/+$/, ''))
+  }
+  for (const message of messages) {
+    if (message.role !== 'assistant') continue
+    for (const tool of collectMessageTools(message)) {
+      for (const candidate of extractToolDeliverables(tool)) {
+        const rel = toWorkspaceRelativePath(
+          candidate.rawPath,
+          options.workspaceCwd,
+        )
+        if (!rel) continue
+        const manifestRoot = inferOpenArtifactsRootFromManifest(rel)
+        if (manifestRoot) roots.add(manifestRoot)
+      }
+    }
+  }
+  return [...roots]
+}
 
 /** Extracts all fenced code blocks from Markdown text in source order. */
 export function extractMarkdownCodeFences(text: string): ExtractedCodeFence[] {
@@ -470,6 +501,7 @@ export function discoverSessionArtifacts(
   options: DiscoverSessionArtifactsOptions = {},
 ): SessionArtifactItem[] {
   const raw: Array<Omit<SessionArtifactItem, 'version' | 'versionCount'>> = []
+  const excludedOaRoots = collectOpenArtifactsExcludedRoots(messages, options)
 
   for (const message of messages) {
     if (message.role !== 'assistant') continue
@@ -557,6 +589,15 @@ export function discoverSessionArtifacts(
         )
 
         if (relPath && options.workspaceTarget) {
+          if (
+            isExcludedOpenArtifactsSubfile(
+              relPath,
+              excludedOaRoots,
+              candidate.inlineContent,
+            )
+          ) {
+            continue
+          }
           const detectedKind = detectPreviewableKind(relPath) ?? 'html'
           const mime = getArtifactMimeType(relPath)
           const ext = extensionOf(relPath) || 'text'

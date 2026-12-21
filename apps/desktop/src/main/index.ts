@@ -326,7 +326,12 @@ const createWindow = (hostError = false, initial?: ThemeAppearance) => {
   window.webContents.on('will-navigate', (event) => event.preventDefault())
   window.webContents.on('will-frame-navigate', (details) => {
     if (details.isMainFrame) return
-    const allowed = shouldAllowFrameNavigation({
+    const parentFrame = details.frame?.parent
+    const parentFrameUrl =
+      parentFrame && parentFrame !== window.webContents.mainFrame
+        ? parentFrame.url
+        : null
+    const navInput = {
       url: details.url,
       isMainFrame: details.isMainFrame,
       isInitiatedByMainFrame:
@@ -334,6 +339,14 @@ const createWindow = (hostError = false, initial?: ThemeAppearance) => {
         details.initiator === window.webContents.mainFrame,
       frameUrl: details.frame?.url,
       initiatorUrl: details.initiator?.url,
+      parentFrameUrl,
+    }
+    const allowed = shouldAllowFrameNavigation(navInput, {
+      allowOpenArtifactsFrame: (input) =>
+        openArtifactsController?.client.isAllowedEmbedFrameNavigation(
+          input.url,
+          input,
+        ) ?? false,
     })
     if (!allowed) details.preventDefault()
   })
