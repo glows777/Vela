@@ -46,6 +46,8 @@ export type HerdrTerminalQueueState = {
 export type HerdrEnqueueMessageInput = {
   terminal: string
   text: string
+  /** Optional expanded wire body sent on dispatch while keeping `text` clean for Queue Dock display and Edit. */
+  wireText?: string
   contextPrefix?: string
   attachments?: HerdrQueueAttachmentInput[]
 }
@@ -53,6 +55,8 @@ export type HerdrEnqueueMessageInput = {
 export type HerdrSteerMessageInput = {
   terminal: string
   text: string
+  /** Optional expanded wire body sent on dispatch while keeping `text` clean. */
+  wireText?: string
   contextPrefix?: string
   attachments?: HerdrQueueAttachmentInput[]
 }

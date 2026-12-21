@@ -249,16 +249,21 @@ export function useHerdrSend({
         return false
       }
 
-      const body = (uiCmd.kind === 'expand' ? uiCmd.expandedText : text).trim()
+      const displayBody = text.trim()
+      const wireBody = (
+        uiCmd.kind === 'expand' ? uiCmd.expandedText : text
+      ).trim()
       const optimisticAttachments = prepared.items
-      if (!body && optimisticAttachments.length === 0) return false
+      if (!wireBody && optimisticAttachments.length === 0) return false
       const tuiCommand =
-        optimisticAttachments.length === 0 && isTuiCommand(body)
+        optimisticAttachments.length === 0 && isTuiCommand(wireBody)
       const immediateSlash =
         tuiCommand ||
         (optimisticAttachments.length === 0 &&
-          Boolean(isImmediateSlashCommand?.(body)))
+          Boolean(isImmediateSlashCommand?.(wireBody)))
       const queueAttachments = toHerdrQueueAttachments(attachments)
+      const extraWireText =
+        wireBody !== displayBody ? { wireText: wireBody } : undefined
 
       if (!immediateSlash && mode === 'default' && isWorkingRef.current) {
         setPendingSendCount((count) => count + 1)
@@ -269,7 +274,8 @@ export function useHerdrSend({
           )
           await vela.herdr.enqueueMessage({
             terminal: address,
-            text: body,
+            text: displayBody,
+            ...extraWireText,
             ...(contextPrefix ? { contextPrefix } : {}),
             ...(queueAttachments ? { attachments: queueAttachments } : {}),
           })
@@ -286,10 +292,11 @@ export function useHerdrSend({
 
       const skipOptimistic =
         tuiCommand ||
-        (optimisticAttachments.length === 0 && shouldSkipOptimisticBubble(body))
+        (optimisticAttachments.length === 0 &&
+          shouldSkipOptimisticBubble(wireBody))
       const optId = skipOptimistic
         ? null
-        : enqueueOptimistic(body, optimisticAttachments)
+        : enqueueOptimistic(displayBody || wireBody, optimisticAttachments)
       if (optId) conversationRef.current?.jumpToBottom()
       setPendingSendCount((count) => count + 1)
 
@@ -301,7 +308,8 @@ export function useHerdrSend({
           )
           const res = await vela.herdr.steerMessage({
             terminal: address,
-            text: body,
+            text: displayBody,
+            ...extraWireText,
             ...(contextPrefix ? { contextPrefix } : {}),
             ...(queueAttachments ? { attachments: queueAttachments } : {}),
           })
@@ -320,7 +328,7 @@ export function useHerdrSend({
         const sent = await sendHerdrPayloadWithContext({
           address,
           cwd,
-          body,
+          body: wireBody,
           attachments,
           optimisticAttachments,
           isTuiCommand: tuiCommand,
@@ -405,7 +413,10 @@ export function useHerdrQueueDockActions({
   focusComposer: () => void
   setNotice: (notice: string | null) => void
 }) {
-  const [busy, setBusy] = useState(false)
+  const [busyCounts, setBusyCounts] = useState<
+    Readonly<Record<string, number>>
+  >({})
+  const busy = (busyCounts[address] ?? 0) > 0
   const queueRef = useRef(queue)
   queueRef.current = queue
 
@@ -430,7 +441,10 @@ export function useHerdrQueueDockActions({
           : null
       if (optId) conversationRef.current?.jumpToBottom()
 
-      setBusy(true)
+      setBusyCounts((prev) => ({
+        ...prev,
+        [targetAddress]: (prev[targetAddress] ?? 0) + 1,
+      }))
       void vela.herdr
         .sendQueuedNow({
           terminal: targetAddress,
@@ -452,9 +466,14 @@ export function useHerdrQueueDockActions({
           }
         })
         .finally(() => {
-          if (activeAddressRef.current === targetAddress) {
-            setBusy(false)
-          }
+          setBusyCounts((prev) => {
+            const nextCount = (prev[targetAddress] ?? 0) - 1
+            if (nextCount > 0) return { ...prev, [targetAddress]: nextCount }
+            if (!(targetAddress in prev)) return prev
+            const next = { ...prev }
+            delete next[targetAddress]
+            return next
+          })
         })
     },
     [

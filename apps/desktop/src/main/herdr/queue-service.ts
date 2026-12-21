@@ -32,10 +32,14 @@ import {
   type HerdrTerminalQueueState,
 } from '../../shared/herdr.ts'
 import type { HerdrClient } from './client.ts'
-import { validatePutPayload } from './commands.ts'
 import {
+  copyQueueAttachments,
   dispatchHerdrQueuePayload,
+  isReadyForAutoDrain,
+  queueErrorText,
   readLiveHerdrTerminal,
+  type StoredQueueItem,
+  summarizeQueueItem,
 } from './queue-dispatch.ts'
 
 export type HerdrQueueClient = Pick<
@@ -62,14 +66,6 @@ export type HerdrQueueServiceLike = Pick<
   | 'pauseOnInterrupt'
 >
 
-type StoredQueueItem = {
-  id: string
-  text: string
-  contextPrefix?: string
-  attachments: HerdrQueueAttachmentInput[]
-  createdAt: number
-}
-
 type TerminalQueueEntry = {
   items: StoredQueueItem[]
   paused: boolean
@@ -79,57 +75,10 @@ type TerminalQueueEntry = {
 
 type AwaitingTurnGuard = {
   sentAtTurn: number
-  resultTurn: number
-  sentStatusMs: number | null
 }
 
-function errorText(cause: unknown): string {
-  if (cause instanceof Error && cause.message) return cause.message
-  return String(cause)
-}
-
-function summarizeItem(item: StoredQueueItem): HerdrQueuedItemSummary {
-  return {
-    id: item.id,
-    text: item.text,
-    createdAt: item.createdAt,
-    attachments: item.attachments.map(({ name, isImage, size }) => ({
-      name,
-      isImage,
-      size,
-    })),
-  }
-}
-
-function isReadyForAutoDrain(terminal: HerdrTerminal | undefined): boolean {
-  if (terminal?.state !== 'live') return false
-  const state = terminal.status?.state
-  return state === 'idle' || state === 'done'
-}
-
-function copyAttachments(
-  raw: readonly HerdrQueueAttachmentInput[] | undefined,
-  maxAttachments: number,
-): HerdrQueueAttachmentInput[] {
-  if (!raw || raw.length === 0) return []
-  if (raw.length > maxAttachments) {
-    throw new RangeError(
-      `At most ${maxAttachments} attachments per queued message are allowed`,
-    )
-  }
-  return raw.map((att) => {
-    const bytes = validatePutPayload(att.dataBase64)
-    return {
-      name: att.name,
-      ...(att.mimeType ? { mimeType: att.mimeType } : {}),
-      isImage: Boolean(att.isImage),
-      size:
-        typeof att.size === 'number' && Number.isFinite(att.size)
-          ? att.size
-          : bytes,
-      dataBase64: att.dataBase64,
-    }
-  })
+type ActiveSendTracker = {
+  sawWorking: boolean
 }
 
 export class HerdrQueueService {
@@ -143,6 +92,7 @@ export class HerdrQueueService {
   private readonly inFlight = new Map<string, Promise<void>>()
   private readonly drainRequested = new Set<string>()
   private readonly awaitingNextTurn = new Map<string, AwaitingTurnGuard>()
+  private readonly activeSendTrackers = new Map<string, ActiveSendTracker>()
   private readonly generations = new Map<string, number>()
   private readonly interruptEpochs = new Map<string, number>()
 
@@ -169,7 +119,7 @@ export class HerdrQueueService {
     for (const [address, entry] of this.queues) {
       if (entry.items.length === 0) continue
       out[address] = {
-        items: entry.items.map(summarizeItem),
+        items: entry.items.map(summarizeQueueItem),
         paused: entry.paused,
         ...(entry.pausedReason ? { pausedReason: entry.pausedReason } : {}),
         ...(entry.lastError ? { lastError: entry.lastError } : {}),
@@ -183,13 +133,14 @@ export class HerdrQueueService {
   ): {
     address: string
     text: string
+    wireText?: string
     contextPrefix?: string
     attachments: HerdrQueueAttachmentInput[]
   } {
     if (this.disposed) {
       throw new Error('Herdr queue service is disposed')
     }
-    const attachments = copyAttachments(
+    const attachments = copyQueueAttachments(
       input.attachments,
       this.maxAttachmentsPerItem,
     )
@@ -197,17 +148,19 @@ export class HerdrQueueService {
     if (!text && attachments.length === 0) {
       throw new TypeError('Message requires text or at least one file')
     }
+    const wireText = input.wireText?.trim() || undefined
     const contextPrefix = input.contextPrefix?.trim() || undefined
     return {
       address: input.terminal,
       text,
+      ...(wireText && wireText !== text ? { wireText } : {}),
       ...(contextPrefix ? { contextPrefix } : {}),
       attachments,
     }
   }
 
   enqueueMessage(input: HerdrEnqueueMessageInput): HerdrQueuedItemSummary {
-    const { address, text, contextPrefix, attachments } =
+    const { address, text, wireText, contextPrefix, attachments } =
       this.prepareMessageInput(input)
     const terminal = this.findTerminal(address)
     if (terminal && terminal.state !== 'live') {
@@ -227,6 +180,7 @@ export class HerdrQueueService {
     const item: StoredQueueItem = {
       id: `hq-${++this.nextItemSeq}`,
       text,
+      ...(wireText ? { wireText } : {}),
       ...(contextPrefix ? { contextPrefix } : {}),
       attachments,
       createdAt: this.now(),
@@ -243,29 +197,43 @@ export class HerdrQueueService {
       queueMicrotask(() => this.tryAutoDrain(address))
     }
 
-    return summarizeItem(item)
+    return summarizeQueueItem(item)
   }
 
   async steerMessage(
     input: HerdrSteerMessageInput,
   ): Promise<HerdrSteerMessageResult> {
-    const { address, text, contextPrefix, attachments } =
+    const { address, text, wireText, contextPrefix, attachments } =
       this.prepareMessageInput(input)
 
-    return this.runExclusive(address, async () => {
-      const outcome = await dispatchHerdrQueuePayload(
-        this.client,
-        address,
-        { text, contextPrefix, attachments },
-        { steerIfWorking: true, notifySent: this.notifySent },
-      )
-      return {
-        dispatched: outcome.dispatched,
-        steered: outcome.steered,
-        engine: outcome.engine,
-        uploadedPaths: outcome.uploadedPaths,
-      }
-    })
+    return this.runExclusive(address, () =>
+      this.trackActiveSend(address, async (tracker) => {
+        const outcome = await dispatchHerdrQueuePayload(
+          this.client,
+          address,
+          { text, wireText, contextPrefix, attachments },
+          { steerIfWorking: true, notifySent: this.notifySent },
+        )
+        if (
+          outcome.dispatched &&
+          !outcome.wasWorking &&
+          outcome.beforeTerminal
+        ) {
+          this.reconcilePostSendTurn(
+            address,
+            outcome.beforeTerminal,
+            outcome.sendResult,
+            tracker.sawWorking,
+          )
+        }
+        return {
+          dispatched: outcome.dispatched,
+          steered: outcome.steered,
+          engine: outcome.engine,
+          uploadedPaths: outcome.uploadedPaths,
+        }
+      }),
+    )
   }
 
   async sendQueuedNow(
@@ -299,6 +267,7 @@ export class HerdrQueueService {
       }
 
       const gen = this.getGeneration(address)
+      const interruptEpoch = this.interruptEpochs.get(address) ?? 0
       const [item] = entry.items.splice(idx, 1)
       if (!item) {
         return { dispatched: false, steered: false, uploadedPaths: [] }
@@ -314,40 +283,54 @@ export class HerdrQueueService {
       }
       this.publishQueues()
 
-      let sentToPty = false
-      try {
-        const outcome = await dispatchHerdrQueuePayload(
-          this.client,
-          address,
-          item,
-          {
-            steerIfWorking: wasWorking,
-            beforeTerminal: live,
-            notifySent: this.notifySent,
-            onSentToPty: () => {
-              sentToPty = true
+      return this.trackActiveSend(address, async (tracker) => {
+        let sentToPty = false
+        try {
+          const outcome = await dispatchHerdrQueuePayload(
+            this.client,
+            address,
+            item,
+            {
+              steerIfWorking: wasWorking,
+              beforeTerminal: live,
+              notifySent: this.notifySent,
+              onBeforeSend: () =>
+                this.canRestoreTerminal(address, gen) &&
+                (this.interruptEpochs.get(address) ?? 0) === interruptEpoch,
+              onSentToPty: () => {
+                sentToPty = true
+              },
             },
-          },
-        )
-        if (!wasWorking && outcome.dispatched) {
-          this.armNextTurnGuard(address, live, outcome.sendResult)
+          )
+          if (!outcome.dispatched) {
+            this.restoreAbortedItem(address, gen, item, idx, interruptEpoch)
+            return {
+              dispatched: false,
+              steered: false,
+              uploadedPaths: outcome.uploadedPaths,
+            }
+          }
+          if (!wasWorking) {
+            this.reconcilePostSendTurn(
+              address,
+              live,
+              outcome.sendResult,
+              tracker.sawWorking,
+            )
+          }
+          return {
+            dispatched: outcome.dispatched,
+            steered: outcome.steered,
+            item: summarizeQueueItem(item),
+            uploadedPaths: outcome.uploadedPaths,
+          }
+        } catch (cause) {
+          if (!sentToPty && this.canRestoreTerminal(address, gen)) {
+            this.restoreFailedItem(address, item, idx, cause)
+          }
+          throw cause
         }
-        return {
-          dispatched: outcome.dispatched,
-          steered: outcome.steered,
-          item: summarizeItem(item),
-          uploadedPaths: outcome.uploadedPaths,
-        }
-      } catch (cause) {
-        if (
-          !sentToPty &&
-          !this.disposed &&
-          this.getGeneration(address) === gen
-        ) {
-          this.restoreFailedItem(address, item, idx, cause)
-        }
-        throw cause
-      }
+      })
     })
   }
 
@@ -378,7 +361,6 @@ export class HerdrQueueService {
     entry.items.splice(idx, 1)
     if (entry.items.length === 0) {
       this.queues.delete(input.terminal)
-      this.awaitingNextTurn.delete(input.terminal)
       this.drainRequested.delete(input.terminal)
     }
     this.publishQueues()
@@ -421,7 +403,10 @@ export class HerdrQueueService {
     if (this.disposed || this.publishing) return
     if (snapshot.connection !== 'connected') {
       const hadQueues = this.queues.size > 0
-      for (const address of this.queues.keys()) {
+      for (const address of new Set([
+        ...this.queues.keys(),
+        ...this.inFlight.keys(),
+      ])) {
         this.bumpGeneration(address)
       }
       this.queues.clear()
@@ -434,6 +419,13 @@ export class HerdrQueueService {
     const byAddress = new Map<string, HerdrTerminal>()
     for (const terminal of snapshot.terminals) {
       byAddress.set(terminal.address, terminal)
+    }
+
+    for (const [address, tracker] of this.activeSendTrackers) {
+      const state = byAddress.get(address)?.status?.state
+      if (state === 'working' || state === 'blocked' || state === 'error') {
+        tracker.sawWorking = true
+      }
     }
 
     let changed = false
@@ -452,7 +444,6 @@ export class HerdrQueueService {
 
       if (entry.items.length === 0) {
         this.queues.delete(address)
-        this.awaitingNextTurn.delete(address)
         this.drainRequested.delete(address)
         changed = true
         continue
@@ -472,12 +463,31 @@ export class HerdrQueueService {
         continue
       }
 
+      // Clear stale `blocked` (or terminal-error) pause reasons once the terminal moves on,
+      // while keeping the queue safely paused until the user explicitly sends or clears.
+      if (
+        entry.paused &&
+        (entry.pausedReason === 'blocked' ||
+          (entry.pausedReason === 'error' && !entry.lastError))
+      ) {
+        entry.pausedReason = undefined
+        changed = true
+      }
+
       if (
         !entry.paused &&
         isReadyForAutoDrain(terminal) &&
         !this.awaitingNextTurn.has(address)
       ) {
         drainCandidates.push(address)
+      }
+    }
+
+    for (const address of [...this.inFlight.keys()]) {
+      if (byAddress.get(address)?.state !== 'live') {
+        this.bumpGeneration(address)
+        this.awaitingNextTurn.delete(address)
+        this.drainRequested.delete(address)
       }
     }
 
@@ -499,11 +509,15 @@ export class HerdrQueueService {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
-    for (const address of this.queues.keys()) {
+    for (const address of new Set([
+      ...this.queues.keys(),
+      ...this.inFlight.keys(),
+    ])) {
       this.bumpGeneration(address)
     }
     this.queues.clear()
     this.awaitingNextTurn.clear()
+    this.activeSendTrackers.clear()
     this.drainRequested.clear()
     this.inFlight.clear()
     this.generations.clear()
@@ -536,35 +550,92 @@ export class HerdrQueueService {
     }
   }
 
-  private armNextTurnGuard(
+  private canRestoreTerminal(address: string, gen: number): boolean {
+    return (
+      !this.disposed &&
+      this.getGeneration(address) === gen &&
+      this.client.getSnapshot().connection === 'connected' &&
+      this.findTerminal(address)?.state === 'live'
+    )
+  }
+
+  private reconcilePostSendTurn(
     address: string,
     before: HerdrTerminal,
-    sendResult?: HerdrSendResult,
+    sendResult: HerdrSendResult | undefined,
+    sawWorkingDuringSend: boolean,
   ): void {
-    this.awaitingNextTurn.set(address, {
-      sentAtTurn: before.turn,
-      resultTurn: sendResult?.turn ?? before.turn,
-      sentStatusMs: before.status_ms ?? null,
-    })
+    const baseTurn = Math.max(before.turn, sendResult?.turn ?? before.turn)
+    const latest = this.findTerminal(address)
+    if (latest?.state !== 'live') return
+    const latestState = latest.status?.state
+
+    if (
+      latestState === 'working' ||
+      latestState === 'blocked' ||
+      latestState === 'error'
+    ) {
+      this.awaitingNextTurn.delete(address)
+      return
+    }
+
+    if (
+      isReadyForAutoDrain(latest) &&
+      (latest.turn > baseTurn || sawWorkingDuringSend)
+    ) {
+      this.awaitingNextTurn.delete(address)
+      const entry = this.queues.get(address)
+      if (entry && !entry.paused && entry.items.length > 0) {
+        this.drainRequested.add(address)
+      }
+      return
+    }
+
+    this.awaitingNextTurn.set(address, { sentAtTurn: baseTurn })
   }
 
   private updateNextTurnGuard(address: string, terminal: HerdrTerminal): void {
     const guard = this.awaitingNextTurn.get(address)
     if (!guard) return
     const state = terminal.status?.state
-    if (state === 'working' || state === 'blocked' || state === 'error') {
-      this.awaitingNextTurn.delete(address)
-      return
-    }
     if (
-      state === 'done' &&
-      guard.resultTurn > guard.sentAtTurn &&
-      terminal.turn >= guard.resultTurn &&
-      terminal.status_ms !== null &&
-      terminal.status_ms !== guard.sentStatusMs
+      state === 'working' ||
+      state === 'blocked' ||
+      state === 'error' ||
+      ((state === 'done' || state === 'idle') &&
+        terminal.turn > guard.sentAtTurn)
     ) {
       this.awaitingNextTurn.delete(address)
     }
+  }
+
+  private restoreAbortedItem(
+    address: string,
+    gen: number,
+    item: StoredQueueItem,
+    index: number,
+    interruptEpoch: number,
+  ): void {
+    if (!this.canRestoreTerminal(address, gen)) return
+    const interrupted =
+      (this.interruptEpochs.get(address) ?? 0) !== interruptEpoch
+    const latestStatus = this.findTerminal(address)?.status?.state
+    let restored = this.queues.get(address)
+    if (!restored) {
+      restored = { items: [], paused: false }
+      this.queues.set(address, restored)
+    }
+    const insertAt = Math.max(0, Math.min(index, restored.items.length))
+    restored.items.splice(insertAt, 0, item)
+    if (interrupted) {
+      restored.paused = true
+      restored.pausedReason = 'interrupted'
+      restored.lastError = undefined
+    } else if (latestStatus === 'blocked' || latestStatus === 'error') {
+      restored.paused = true
+      restored.pausedReason = latestStatus
+    }
+    this.publishQueues()
   }
 
   private restoreFailedItem(
@@ -582,8 +653,23 @@ export class HerdrQueueService {
     entry.items.splice(insertAt, 0, item)
     entry.paused = true
     entry.pausedReason = 'error'
-    entry.lastError = errorText(cause)
+    entry.lastError = queueErrorText(cause)
     this.publishQueues()
+  }
+
+  private async trackActiveSend<T>(
+    address: string,
+    task: (tracker: ActiveSendTracker) => Promise<T>,
+  ): Promise<T> {
+    const tracker: ActiveSendTracker = { sawWorking: false }
+    this.activeSendTrackers.set(address, tracker)
+    try {
+      return await task(tracker)
+    } finally {
+      if (this.activeSendTrackers.get(address) === tracker) {
+        this.activeSendTrackers.delete(address)
+      }
+    }
   }
 
   private async runExclusive<T>(
@@ -642,61 +728,46 @@ export class HerdrQueueService {
     }
     this.publishQueues()
 
-    let sentToPty = false
-    try {
-      const outcome = await dispatchHerdrQueuePayload(
-        this.client,
-        address,
-        item,
-        {
-          steerIfWorking: false,
-          beforeTerminal: snapshotTerminal,
-          notifySent: this.notifySent,
-          onBeforeSend: () => {
-            if (this.disposed || this.getGeneration(address) !== gen) {
-              return false
-            }
-            if ((this.interruptEpochs.get(address) ?? 0) !== interruptEpoch) {
-              return false
-            }
-            const currentEntry = this.queues.get(address)
-            if (currentEntry?.paused) return false
-            const latest = this.findTerminal(address)
-            return isReadyForAutoDrain(latest)
+    await this.trackActiveSend(address, async (tracker) => {
+      let sentToPty = false
+      try {
+        const outcome = await dispatchHerdrQueuePayload(
+          this.client,
+          address,
+          item,
+          {
+            steerIfWorking: false,
+            beforeTerminal: snapshotTerminal,
+            notifySent: this.notifySent,
+            onBeforeSend: () => {
+              if (!this.canRestoreTerminal(address, gen)) return false
+              if ((this.interruptEpochs.get(address) ?? 0) !== interruptEpoch) {
+                return false
+              }
+              const currentEntry = this.queues.get(address)
+              if (currentEntry?.paused) return false
+              return isReadyForAutoDrain(this.findTerminal(address))
+            },
+            onSentToPty: () => {
+              sentToPty = true
+            },
           },
-          onSentToPty: () => {
-            sentToPty = true
-          },
-        },
-      )
-      if (!outcome.dispatched) {
-        if (!this.disposed && this.getGeneration(address) === gen) {
-          const interrupted =
-            (this.interruptEpochs.get(address) ?? 0) !== interruptEpoch
-          const latestStatus = this.findTerminal(address)?.status?.state
-          let restored = this.queues.get(address)
-          if (!restored) {
-            restored = { items: [], paused: false }
-            this.queues.set(address, restored)
-          }
-          restored.items.unshift(item)
-          if (interrupted) {
-            restored.paused = true
-            restored.pausedReason = 'interrupted'
-            restored.lastError = undefined
-          } else if (latestStatus === 'blocked' || latestStatus === 'error') {
-            restored.paused = true
-            restored.pausedReason = latestStatus
-          }
-          this.publishQueues()
+        )
+        if (!outcome.dispatched) {
+          this.restoreAbortedItem(address, gen, item, 0, interruptEpoch)
+          return
         }
-        return
+        this.reconcilePostSendTurn(
+          address,
+          snapshotTerminal,
+          outcome.sendResult,
+          tracker.sawWorking,
+        )
+      } catch (cause) {
+        if (!sentToPty && this.canRestoreTerminal(address, gen)) {
+          this.restoreFailedItem(address, item, 0, cause)
+        }
       }
-      this.armNextTurnGuard(address, snapshotTerminal, outcome.sendResult)
-    } catch (cause) {
-      if (!sentToPty && !this.disposed && this.getGeneration(address) === gen) {
-        this.restoreFailedItem(address, item, 0, cause)
-      }
-    }
+    })
   }
 }

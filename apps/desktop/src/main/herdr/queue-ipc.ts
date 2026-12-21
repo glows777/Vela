@@ -92,6 +92,10 @@ function assertQueueMessagePayload(
   }
   const terminal = assertTerminal(value.terminal)
   const text = assertString(value.text, 'text', MAX_TEXT_LENGTH)
+  const wireText =
+    value.wireText === undefined
+      ? undefined
+      : assertString(value.wireText, 'wireText', MAX_TEXT_LENGTH)
   const contextPrefix =
     value.contextPrefix === undefined
       ? undefined
@@ -103,6 +107,7 @@ function assertQueueMessagePayload(
   return {
     terminal,
     text,
+    ...(wireText !== undefined ? { wireText } : {}),
     ...(contextPrefix !== undefined ? { contextPrefix } : {}),
     ...(attachments !== undefined ? { attachments } : {}),
   }

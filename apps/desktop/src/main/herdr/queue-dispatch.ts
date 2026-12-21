@@ -6,17 +6,81 @@
 
 import {
   type HerdrQueueAttachmentInput,
+  type HerdrQueuedItemSummary,
   type HerdrSendResult,
   type HerdrTerminal,
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
 import type { HerdrClient } from './client.ts'
+import { validatePutPayload } from './commands.ts'
 import { detectTerminalEngine } from './parsers/normalize.ts'
 import { closeMention, shouldCloseMentionForAddress } from './slash-commands.ts'
 import { toBindingTerminal } from './transcript-watch.ts'
 
 /** Kitty CSI `ctrl+enter` sequence verified on Claude Code to submit a queued turn immediately. */
 export const CLAUDE_STEER_CSI = '\x1b[13;5u'
+
+export type StoredQueueItem = {
+  id: string
+  text: string
+  wireText?: string
+  contextPrefix?: string
+  attachments: HerdrQueueAttachmentInput[]
+  createdAt: number
+}
+
+export function queueErrorText(cause: unknown): string {
+  if (cause instanceof Error && cause.message) return cause.message
+  return String(cause)
+}
+
+export function summarizeQueueItem(
+  item: StoredQueueItem,
+): HerdrQueuedItemSummary {
+  return {
+    id: item.id,
+    text: item.text,
+    createdAt: item.createdAt,
+    attachments: item.attachments.map(({ name, isImage, size }) => ({
+      name,
+      isImage,
+      size,
+    })),
+  }
+}
+
+export function isReadyForAutoDrain(
+  terminal: HerdrTerminal | undefined,
+): boolean {
+  if (terminal?.state !== 'live') return false
+  const state = terminal.status?.state
+  return state === 'idle' || state === 'done'
+}
+
+export function copyQueueAttachments(
+  raw: readonly HerdrQueueAttachmentInput[] | undefined,
+  maxAttachments: number,
+): HerdrQueueAttachmentInput[] {
+  if (!raw || raw.length === 0) return []
+  if (raw.length > maxAttachments) {
+    throw new RangeError(
+      `At most ${maxAttachments} attachments per queued message are allowed`,
+    )
+  }
+  return raw.map((att) => {
+    const bytes = validatePutPayload(att.dataBase64)
+    return {
+      name: att.name,
+      ...(att.mimeType ? { mimeType: att.mimeType } : {}),
+      isImage: Boolean(att.isImage),
+      size:
+        typeof att.size === 'number' && Number.isFinite(att.size)
+          ? att.size
+          : bytes,
+      dataBase64: att.dataBase64,
+    }
+  })
+}
 
 export type HerdrQueueDispatchClient = Pick<
   HerdrClient,
@@ -29,6 +93,8 @@ export type HerdrDispatchPayloadOutcome = {
   engine: string | null
   uploadedPaths: string[]
   sendResult?: HerdrSendResult
+  beforeTerminal?: HerdrTerminal
+  wasWorking?: boolean
 }
 
 function resolveSteerEngine(
@@ -61,6 +127,7 @@ async function triggerNativeMidTurnSteer(
   client: HerdrQueueDispatchClient,
   address: string,
   engine: string | null,
+  beforeTurn: number,
 ): Promise<boolean> {
   if (engine === 'codex' || engine === 'pi' || engine === 'vela') {
     return true
@@ -70,7 +137,11 @@ async function triggerNativeMidTurnSteer(
   }
 
   const live = await readLiveHerdrTerminal(client, address)
-  if (live?.state !== 'live' || live.status?.state !== 'working') {
+  if (
+    live?.state !== 'live' ||
+    live.status?.state !== 'working' ||
+    live.turn !== beforeTurn
+  ) {
     return false
   }
 
@@ -81,21 +152,25 @@ async function triggerNativeMidTurnSteer(
 
   const cols = Math.max(1, live.cols || 80)
   const rows = Math.max(1, live.rows || 24)
+  // `herdr-core` viewers drop all input when `observe: true`; attach non-observing
+  // with `resumed: true` and matching `cols`/`rows` so input lands without resizing.
   const handle = await client.attach(
     {
       terminal: address,
       cols,
       rows,
-      observe: true,
+      observe: false,
       resizeNotifications: false,
       history: 0,
+      resumed: true,
     },
     { onData: () => {} },
   )
   try {
     if (
       handle.terminal.state === 'live' &&
-      handle.terminal.status?.state === 'working'
+      handle.terminal.status?.state === 'working' &&
+      handle.terminal.turn === beforeTurn
     ) {
       handle.write(CLAUDE_STEER_CSI, handle.automaticInput)
       return true
@@ -112,6 +187,7 @@ export async function dispatchHerdrQueuePayload(
   address: string,
   payload: {
     text: string
+    wireText?: string
     contextPrefix?: string
     attachments: readonly HerdrQueueAttachmentInput[]
   },
@@ -142,7 +218,7 @@ export async function dispatchHerdrQueuePayload(
     }
   }
 
-  const trimmed = payload.text.trim()
+  const trimmed = (payload.wireText ?? payload.text).trim()
   const bodyWithPaths =
     uploadedPaths.length === 0
       ? trimmed
@@ -177,22 +253,44 @@ export async function dispatchHerdrQueuePayload(
   options.onSentToPty?.()
   options.notifySent?.(address)
 
-  if (!options.steerIfWorking || !wasWorking) {
+  const canSteerAfterSend =
+    options.steerIfWorking &&
+    wasWorking &&
+    before !== undefined &&
+    (sendResult.status === null || sendResult.status === 'working')
+
+  if (!canSteerAfterSend) {
     return {
       dispatched: true,
       steered: false,
       engine,
       uploadedPaths,
       sendResult,
+      beforeTerminal: before,
+      wasWorking,
     }
   }
 
-  const steered = await triggerNativeMidTurnSteer(client, address, engine)
+  // Message is already delivered to the PTY; never throw on follow-up steer key errors
+  // so callers do not roll back or duplicate an already-sent message.
+  let steered = false
+  try {
+    steered = await triggerNativeMidTurnSteer(
+      client,
+      address,
+      engine,
+      before.turn,
+    )
+  } catch {
+    steered = false
+  }
   return {
     dispatched: true,
     steered,
     engine,
     uploadedPaths,
     sendResult,
+    beforeTerminal: before,
+    wasWorking,
   }
 }

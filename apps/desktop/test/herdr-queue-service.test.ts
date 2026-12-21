@@ -2,7 +2,6 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import {
   FRAME_AUTOMATIC_INPUT,
   FRAME_CLOSE,
-  FRAME_DATA,
 } from '../src/main/herdr/framing.ts'
 import {
   dispatchHerdrRequest,
@@ -90,11 +89,15 @@ type FakeClientHarness = {
   removeTerminal(address: string): void
   setConnection(connection: HerdrSnapshot['connection']): void
   setNextGetTerminal(terminal: HerdrTerminal | null): void
+  setNextSendResultStatus(status: string | null): void
   setFailNextPut(error: Error | null): void
   setFailNextSend(error: Error | null): void
   setFailNextKeys(error: Error | null): void
+  setFailNextAttach(error: Error | null): void
   setDeferNextPut(defer: boolean): void
   resolvePendingPut(): void
+  setDeferNextSend(defer: boolean): void
+  resolvePendingSend(): void
   setAttachAutomaticInput(enabled: boolean): void
   setAttachTerminalOverride(terminal: HerdrTerminal | null): void
   onSendHook?: (terminal: string, text: string) => void
@@ -127,11 +130,15 @@ function makeFakeQueueClient(
   let connection: HerdrSnapshot['connection'] = 'connected'
   let queues: Record<string, HerdrTerminalQueueState> = {}
   let nextGetOverride: HerdrTerminal | null = null
+  let nextSendResultStatus: string | null | undefined
   let failNextPut: Error | null = null
   let failNextSend: Error | null = null
   let failNextKeys: Error | null = null
+  let failNextAttach: Error | null = null
   let deferNextPut = false
   let pendingPutResolve: (() => void) | null = null
+  let deferNextSend = false
+  let pendingSendResolve: (() => void) | null = null
   let attachAutomaticInput = true
   let attachTerminalOverride: HerdrTerminal | null = null
   let attachClosedCount = 0
@@ -191,17 +198,27 @@ function makeFakeQueueClient(
       },
       async send(terminal, text, opts) {
         sendCalls.push({ terminal, text, opts })
+        if (deferNextSend) {
+          deferNextSend = false
+          await new Promise<void>((resolve) => {
+            pendingSendResolve = resolve
+          })
+        }
         if (failNextSend) {
           const err = failNextSend
           failNextSend = null
           throw err
         }
+        const turnBefore = terminals.get(terminal)?.turn ?? 0
         harness.onSendHook?.(terminal, text)
-        const current = terminals.get(terminal)
+        const status =
+          nextSendResultStatus !== undefined ? nextSendResultStatus : 'working'
+        nextSendResultStatus = undefined
+        // Match real `herdr-core`: `SendResult.turn` is `before.turn` (not `before.turn + 1`).
         return {
-          turn: (current?.turn ?? 0) + 1,
+          turn: turnBefore,
           started: true,
-          status: 'working',
+          status,
         }
       },
       async keys(terminal, keys) {
@@ -215,6 +232,11 @@ function makeFakeQueueClient(
       },
       async attach(opts) {
         attachCalls.push(opts)
+        if (failNextAttach) {
+          const err = failNextAttach
+          failNextAttach = null
+          throw err
+        }
         const live = attachTerminalOverride ?? terminals.get(opts.terminal)!
         const handle: HerdrAttachHandle = {
           terminal: live,
@@ -250,6 +272,9 @@ function makeFakeQueueClient(
     setNextGetTerminal(terminal) {
       nextGetOverride = terminal
     },
+    setNextSendResultStatus(status) {
+      nextSendResultStatus = status
+    },
     setFailNextPut(error) {
       failNextPut = error
     },
@@ -259,12 +284,23 @@ function makeFakeQueueClient(
     setFailNextKeys(error) {
       failNextKeys = error
     },
+    setFailNextAttach(error) {
+      failNextAttach = error
+    },
     setDeferNextPut(defer) {
       deferNextPut = defer
     },
     resolvePendingPut() {
       const fn = pendingPutResolve
       pendingPutResolve = null
+      fn?.()
+    },
+    setDeferNextSend(defer) {
+      deferNextSend = defer
+    },
+    resolvePendingSend() {
+      const fn = pendingSendResolve
+      pendingSendResolve = null
       fn?.()
     },
     setAttachAutomaticInput(enabled) {
@@ -697,7 +733,7 @@ describe('HerdrQueueService', () => {
     expect(agyIdleBefore.steered).toBe(false)
     expect(fakeAgy.keyCalls).toHaveLength(1)
 
-    // 2. claude while working -> send + observe attach + Kitty CSI \x1b[13;5u via AUTOMATIC_INPUT + close in finally
+    // 2. claude while working -> send + non-observing resumed attach + Kitty CSI \x1b[13;5u via AUTOMATIC_INPUT + close in finally
     const claude = makeTerminal({
       address: 't-claude',
       engine: 'claude',
@@ -720,7 +756,10 @@ describe('HerdrQueueService', () => {
       uploadedPaths: [],
     })
     expect(fakeClaude.attachCalls).toHaveLength(1)
-    expect(fakeClaude.attachCalls[0]?.observe).toBe(true)
+    expect(fakeClaude.attachCalls[0]?.observe).toBe(false)
+    expect(fakeClaude.attachCalls[0]?.resumed).toBe(true)
+    expect(fakeClaude.attachCalls[0]?.cols).toBe(120)
+    expect(fakeClaude.attachCalls[0]?.rows).toBe(36)
     expect(fakeClaude.attachWrites).toEqual([
       { data: CLAUDE_STEER_CSI, automatic: true },
     ])
@@ -751,6 +790,43 @@ describe('HerdrQueueService', () => {
     expect(claudeStaleAttach.steered).toBe(false)
     expect(fakeClaude.attachWrites).toHaveLength(2)
     expect(fakeClaude.getAttachClosedCount()).toBe(3)
+    fakeClaude.setAttachTerminalOverride(null)
+
+    // 2d. Post-send steer-key race guards (Hardening #7): turn advanced OR sendResult.status !== 'working' skips steer keys
+    fakeClaude.onSendHook = () => {
+      fakeClaude.setTerminal({ ...claude, turn: claude.turn + 1 })
+    }
+    const claudeTurnMoved = await claudeSvc.steerMessage({
+      terminal: 't-claude',
+      text: 'Turn advanced right before send',
+    })
+    expect(claudeTurnMoved.dispatched).toBe(true)
+    expect(claudeTurnMoved.steered).toBe(false)
+    expect(fakeClaude.attachCalls).toHaveLength(3)
+    fakeClaude.onSendHook = undefined
+    fakeClaude.setTerminal(claude)
+
+    fakeClaude.setNextSendResultStatus('idle')
+    const claudeSendIdle = await claudeSvc.steerMessage({
+      terminal: 't-claude',
+      text: 'Send reported idle',
+    })
+    expect(claudeSendIdle.dispatched).toBe(true)
+    expect(claudeSendIdle.steered).toBe(false)
+    expect(fakeClaude.attachCalls).toHaveLength(3)
+
+    // 2e. Failing Claude attach AFTER client.send succeeds resolves cleanly without throwing (Blocker #3)
+    fakeClaude.setFailNextAttach(new Error('attach closed'))
+    const claudeAttachErr = await claudeSvc.steerMessage({
+      terminal: 't-claude',
+      text: 'Delivered then attach fails',
+    })
+    expect(claudeAttachErr).toEqual({
+      dispatched: true,
+      steered: false,
+      engine: 'claude',
+      uploadedPaths: [],
+    })
 
     // 3. codex, pi, vela while working -> direct send IS native steer (zero keys/attach)
     for (const engine of ['codex', 'pi', 'vela'] as const) {
@@ -781,7 +857,7 @@ describe('HerdrQueueService', () => {
     }
   })
 
-  test('sendQueuedNow on working agy steers and never duplicates item if follow-up keys fails after send succeeded', async () => {
+  test('post-send steer-key failure on agy resolves cleanly with steered=false and never re-queues delivered item', async () => {
     const agy = makeTerminal({ address: 't-agy' })
     const fake = makeFakeQueueClient([agy])
     const service = new HerdrQueueService({ client: fake.client })
@@ -792,13 +868,304 @@ describe('HerdrQueueService', () => {
       text: 'Queued steer',
     })
     fake.setFailNextKeys(new Error('keys rpc timeout'))
-    await expect(
-      service.sendQueuedNow({ terminal: 't-agy', id: item.id }),
-    ).rejects.toThrow(/keys rpc timeout/)
+    const res = await service.sendQueuedNow({ terminal: 't-agy', id: item.id })
 
-    // Because `client.send` already wrote to PTY, item MUST NOT be re-queued!
+    // Because `client.send` already wrote to PTY, resolve cleanly without throwing or re-queuing!
+    expect(res.dispatched).toBe(true)
+    expect(res.steered).toBe(false)
+    expect(res.item?.id).toBe(item.id)
     expect(fake.sendCalls).toHaveLength(1)
     expect(fake.getSnapshot().queues).toBeUndefined()
+  })
+
+  test('real herdr-core turn/status semantics: working flushed before send resolves, fast turn, idle turn+1, and stale Turn 0 done', async () => {
+    // (a) working flushed BEFORE send resolves (`SendResult.turn === before.turn`) -> Item 2 drains cleanly (no deadlock!)
+    const tA = makeTerminal({
+      address: 't-a',
+      turn: 1,
+      status: { state: 'working', app: 'agy' },
+    })
+    const fakeA = makeFakeQueueClient([tA])
+    const svcA = new HerdrQueueService({ client: fakeA.client })
+    activeServices.push(svcA)
+    svcA.enqueueMessage({ terminal: 't-a', text: 'Item 1' })
+    svcA.enqueueMessage({ terminal: 't-a', text: 'Item 2' })
+
+    fakeA.onSendHook = () => {
+      fakeA.setTerminal({
+        ...tA,
+        turn: 1,
+        status: { state: 'working', app: 'agy' },
+      })
+      svcA.observeSnapshot(fakeA.getSnapshot())
+    }
+    fakeA.setTerminal({ ...tA, turn: 1, status: { state: 'idle', app: 'agy' } })
+    svcA.observeSnapshot(fakeA.getSnapshot())
+    await waitFor(() => fakeA.sendCalls.length === 1, 1000, 'Item 1 sent')
+
+    // Turn finishes with `done` (even before `turn` increments) -> Item 2 MUST drain!
+    fakeA.onSendHook = undefined
+    fakeA.setTerminal({ ...tA, turn: 2, status: { state: 'done', app: 'agy' } })
+    svcA.observeSnapshot(fakeA.getSnapshot())
+    await waitFor(() => fakeA.sendCalls.length === 2, 1000, 'Item 2 drained')
+    expect(fakeA.sendCalls.map((c) => c.text)).toEqual(['Item 1', 'Item 2'])
+    expect(fakeA.getSnapshot().queues).toBeUndefined()
+
+    // (b) fast turn completes `working -> done` (`turn + 1`) BEFORE `send` resolves -> immediately schedules Item 2!
+    const tB = makeTerminal({
+      address: 't-b',
+      turn: 1,
+      status: { state: 'working', app: 'agy' },
+    })
+    const fakeB = makeFakeQueueClient([tB])
+    const svcB = new HerdrQueueService({ client: fakeB.client })
+    activeServices.push(svcB)
+    svcB.enqueueMessage({ terminal: 't-b', text: 'Fast 1' })
+    svcB.enqueueMessage({ terminal: 't-b', text: 'Fast 2' })
+
+    let fastCount = 0
+    fakeB.onSendHook = () => {
+      fastCount++
+      if (fastCount === 1) {
+        fakeB.setTerminal({
+          ...tB,
+          turn: 2,
+          status: { state: 'done', app: 'agy' },
+        })
+        svcB.observeSnapshot(fakeB.getSnapshot())
+      }
+    }
+    fakeB.setTerminal({ ...tB, turn: 1, status: { state: 'idle', app: 'agy' } })
+    svcB.observeSnapshot(fakeB.getSnapshot())
+    await waitFor(() => fakeB.sendCalls.length === 2, 1000, 'Fast 2 drained')
+    expect(fakeB.sendCalls.map((c) => c.text)).toEqual(['Fast 1', 'Fast 2'])
+
+    // (c) `working -> idle` completion (`turn + 1`) without intermediate working event -> clears guard and drains Item 2!
+    const tC = makeTerminal({
+      address: 't-c',
+      turn: 1,
+      status: { state: 'working', app: 'agy' },
+    })
+    const fakeC = makeFakeQueueClient([tC])
+    const svcC = new HerdrQueueService({ client: fakeC.client })
+    activeServices.push(svcC)
+    svcC.enqueueMessage({ terminal: 't-c', text: 'C1' })
+    svcC.enqueueMessage({ terminal: 't-c', text: 'C2' })
+    fakeC.setTerminal({ ...tC, turn: 1, status: { state: 'idle', app: 'agy' } })
+    svcC.observeSnapshot(fakeC.getSnapshot())
+    await waitFor(() => fakeC.sendCalls.length === 1, 1000, 'C1 sent')
+
+    fakeC.setTerminal({ ...tC, turn: 2, status: { state: 'idle', app: 'agy' } })
+    svcC.observeSnapshot(fakeC.getSnapshot())
+    await waitFor(
+      () => fakeC.sendCalls.length === 2,
+      1000,
+      'C2 drained on idle turn+1',
+    )
+    expect(fakeC.sendCalls.map((c) => c.text)).toEqual(['C1', 'C2'])
+
+    // (d) Turn 0 stale `status: done` arriving before Turn 1 MUST NOT double-fire Item 2 on top of Item 1!
+    const tD = makeTerminal({
+      address: 't-d',
+      turn: 0,
+      status: { state: 'working', app: 'agy' },
+    })
+    const fakeD = makeFakeQueueClient([tD])
+    const svcD = new HerdrQueueService({ client: fakeD.client })
+    activeServices.push(svcD)
+    svcD.enqueueMessage({ terminal: 't-d', text: 'D1' })
+    svcD.enqueueMessage({ terminal: 't-d', text: 'D2' })
+    fakeD.setTerminal({ ...tD, turn: 0, status: { state: 'idle', app: 'agy' } })
+    svcD.observeSnapshot(fakeD.getSnapshot())
+    await waitFor(() => fakeD.sendCalls.length === 1, 1000, 'D1 sent')
+
+    // Stale Turn 0 `done` arrives (turn still 0) -> MUST NOT fire D2!
+    fakeD.setTerminal({ ...tD, turn: 0, status: { state: 'done', app: 'agy' } })
+    svcD.observeSnapshot(fakeD.getSnapshot())
+    await Bun.sleep(20)
+    expect(fakeD.sendCalls).toHaveLength(1)
+
+    // Turn advances to 1 and completes -> D2 now drains cleanly!
+    fakeD.setTerminal({ ...tD, turn: 1, status: { state: 'done', app: 'agy' } })
+    svcD.observeSnapshot(fakeD.getSnapshot())
+    await waitFor(
+      () => fakeD.sendCalls.length === 2,
+      1000,
+      'D2 drained after turn 1',
+    )
+    expect(fakeD.sendCalls.map((c) => c.text)).toEqual(['D1', 'D2'])
+  })
+
+  test('sole-item in-flight auto-drain and sendQueuedNow never resurrect zombie queues on disconnect or terminal exit', async () => {
+    // 1. Disconnect during sole-item in-flight auto-drain
+    const t1 = makeTerminal({ address: 't1' })
+    const fake1 = makeFakeQueueClient([t1])
+    const svc1 = new HerdrQueueService({ client: fake1.client })
+    activeServices.push(svc1)
+
+    svc1.enqueueMessage({
+      terminal: 't1',
+      text: 'Sole auto-drain',
+      attachments: [
+        {
+          name: 'a.txt',
+          isImage: false,
+          size: 3,
+          dataBase64: Buffer.from('abc').toString('base64'),
+        },
+      ],
+    })
+    fake1.setDeferNextPut(true)
+    fake1.setTerminal({ ...t1, status: { state: 'idle', app: 'agy' } })
+    svc1.observeSnapshot(fake1.getSnapshot())
+    expect(fake1.putCalls).toHaveLength(1)
+    expect(fake1.getSnapshot().queues).toBeUndefined()
+
+    // Disconnect while sole item's upload is in flight, then fail put
+    fake1.setConnection('disconnected')
+    svc1.observeSnapshot(fake1.getSnapshot())
+    fake1.setFailNextPut(new Error('socket closed'))
+    fake1.resolvePendingPut()
+    await Bun.sleep(20)
+    expect(fake1.getSnapshot().queues).toBeUndefined()
+    expect(fake1.sendCalls).toEqual([])
+
+    // 2. Terminal finishes during sole-item in-flight sendQueuedNow
+    const t2 = makeTerminal({
+      address: 't2',
+      status: { state: 'idle', app: 'agy' },
+    })
+    const fake2 = makeFakeQueueClient([t2])
+    const svc2 = new HerdrQueueService({ client: fake2.client })
+    activeServices.push(svc2)
+
+    svc2.enqueueMessage({ terminal: 't2', text: 'Sole sendQueuedNow' })
+    svc2.pauseOnInterrupt('t2')
+    fake2.setDeferNextSend(true)
+    fake2.setFailNextSend(new Error('terminal exited'))
+    const pendingSend = svc2.sendQueuedNow({ terminal: 't2' })
+    await waitFor(() => fake2.sendCalls.length === 1, 1000, 'send started')
+
+    fake2.setTerminal({ ...t2, state: 'finished' })
+    svc2.observeSnapshot(fake2.getSnapshot())
+    fake2.resolvePendingSend()
+    await expect(pendingSend).rejects.toThrow(/terminal exited/)
+    expect(fake2.getSnapshot().queues).toBeUndefined()
+  })
+
+  test('wireText keeps /ui display & Edit text clean while dispatching expanded contract; hardenings #8, #9, #10, #11 hold', async () => {
+    const term = makeTerminal({
+      address: 't1',
+      turn: 1,
+      status: { state: 'working', app: 'agy' },
+    })
+    const fake = makeFakeQueueClient([term])
+    const svc = new HerdrQueueService({ client: fake.client })
+    activeServices.push(svc)
+
+    // Blocker #6: wireText hidden from snapshot & takeQueuedMessage, sent on dispatch
+    const expanded =
+      'Build latency estimator\n\n<vela-ui-contract>750 chars</vela-ui-contract>'
+    const uiItem = svc.enqueueMessage({
+      terminal: 't1',
+      text: '/ui latency estimator',
+      wireText: expanded,
+    })
+    expect(fake.getSnapshot().queues?.t1?.items[0]?.text).toBe(
+      '/ui latency estimator',
+    )
+    expect(JSON.stringify(fake.getSnapshot().queues)).not.toContain(
+      'vela-ui-contract',
+    )
+    const taken = svc.takeQueuedMessage({ terminal: 't1', id: uiItem.id })
+    expect(taken?.text).toBe('/ui latency estimator')
+    expect(JSON.stringify(taken)).not.toContain('vela-ui-contract')
+
+    const uiItem2 = svc.enqueueMessage({
+      terminal: 't1',
+      text: '/ui latency estimator',
+      wireText: expanded,
+    })
+
+    // Hardening #8: blocked -> idle keeps paused=true but clears stale pausedReason='blocked'
+    fake.setTerminal({
+      ...term,
+      status: { state: 'blocked', app: 'agy', kind: 'permission' },
+    })
+    svc.observeSnapshot(fake.getSnapshot())
+    expect(fake.getSnapshot().queues?.t1?.pausedReason).toBe('blocked')
+
+    fake.setTerminal({ ...term, status: { state: 'idle', app: 'agy' } })
+    svc.observeSnapshot(fake.getSnapshot())
+    expect(fake.getSnapshot().queues?.t1?.paused).toBe(true)
+    expect(fake.getSnapshot().queues?.t1?.pausedReason).toBeUndefined()
+
+    // Dispatch uiItem2 -> sends expanded wireText!
+    await svc.sendQueuedNow({ terminal: 't1', id: uiItem2.id })
+    expect(fake.sendCalls[0]?.text).toBe(expanded)
+
+    // Hardening #9: removing the last queued item does NOT clear awaitingNextTurn for the in-progress turn
+    const extra = svc.enqueueMessage({ terminal: 't1', text: 'Temp' })
+    expect(svc.removeQueuedMessage({ terminal: 't1', id: extra.id })).toBe(true)
+    svc.enqueueMessage({ terminal: 't1', text: 'Should wait for turn' })
+    svc.observeSnapshot(fake.getSnapshot())
+    await Bun.sleep(15)
+    expect(fake.sendCalls).toHaveLength(1)
+
+    // Hardening #10: pauseOnInterrupt mid-upload during sendQueuedNow aborts send & restores paused
+    svc.clearQueue('t1')
+    const attItem = svc.enqueueMessage({
+      terminal: 't1',
+      text: 'Upload in sendQueuedNow',
+      attachments: [
+        {
+          name: 'f.txt',
+          isImage: false,
+          size: 2,
+          dataBase64: Buffer.from('hi').toString('base64'),
+        },
+      ],
+    })
+    svc.pauseOnInterrupt('t1')
+    fake.setDeferNextPut(true)
+    const sendNowPromise = svc.sendQueuedNow({ terminal: 't1', id: attItem.id })
+    await waitFor(() => fake.putCalls.length === 1, 1000, 'sendQueuedNow put')
+    svc.pauseOnInterrupt('t1')
+    fake.resolvePendingPut()
+    const aborted = await sendNowPromise
+    expect(aborted.dispatched).toBe(false)
+    expect(fake.sendCalls).toHaveLength(1)
+    expect(fake.getSnapshot().queues?.t1?.paused).toBe(true)
+    expect(fake.getSnapshot().queues?.t1?.pausedReason).toBe('interrupted')
+    expect(fake.getSnapshot().queues?.t1?.items.map((i) => i.id)).toEqual([
+      attItem.id,
+    ])
+
+    // Hardening #11: steerMessage on just-idled terminal guards remaining queued items from double-firing
+    svc.clearQueue('t1')
+    svc.enqueueMessage({ terminal: 't1', text: 'Queued behind idle steer' })
+    svc.pauseOnInterrupt('t1')
+    // Unpause by queuing while working, then going idle while steerMessage runs first
+    svc.clearQueue('t1')
+    fake.setTerminal({
+      ...term,
+      turn: 3,
+      status: { state: 'working', app: 'agy' },
+    })
+    svc.observeSnapshot(fake.getSnapshot())
+    svc.enqueueMessage({ terminal: 't1', text: 'Must wait after idle steer' })
+    fake.setTerminal({
+      ...term,
+      turn: 3,
+      status: { state: 'idle', app: 'agy' },
+    })
+    await svc.steerMessage({ terminal: 't1', text: 'Steer on just-idled' })
+    expect(fake.sendCalls).toHaveLength(2)
+    // Stale idle snapshot at turn 3 MUST NOT auto-drain queued item on top of the steered turn!
+    svc.observeSnapshot(fake.getSnapshot())
+    await Bun.sleep(20)
+    expect(fake.sendCalls).toHaveLength(2)
+    expect(fake.getSnapshot().queues?.t1?.items).toHaveLength(1)
   })
 
   test('IPC validation rejects oversize attachments, bad filenames, and empty payloads', async () => {
@@ -967,7 +1334,17 @@ describe('HerdrQueueService', () => {
       0,
     )
 
-    // 4. Steer on working t-claude -> sends message + framed AUTOMATIC_INPUT \x1b[13;5u + closes stream.
+    // 4. Verify observe:true viewer input is dropped by FakeHerdrCore (matching real herdr-core viewers.rs),
+    //    whereas Claude steer uses observe:false + resumed:true so AUTOMATIC_INPUT \x1b[13;5u is accepted!
+    const obsHandle = await runtime.client.attach(
+      { terminal: 't-claude', cols: 120, rows: 40, observe: true },
+      { onData: () => {} },
+    )
+    obsHandle.write('dropped', true)
+    await obsHandle.close()
+    await Bun.sleep(10)
+    expect(core.acceptedViewerInput).toHaveLength(0)
+
     const claudeSteer = (await runtime.handleRequest(sender, {
       method: 'steerMessage',
       input: { terminal: 't-claude', text: 'Immediate claude steer' },
@@ -976,24 +1353,23 @@ describe('HerdrQueueService', () => {
     expect(claudeSteer.steered).toBe(true)
     expect(claudeSteer.engine).toBe('claude')
 
+    const claudeAttachCall = core.calls
+      .filter((c) => c.method === 'terminal.attach')
+      .at(-1)
+    expect(claudeAttachCall?.params.observe).toBe(false)
+    expect(claudeAttachCall?.params.resumed).toBe(true)
+
     await waitFor(
       () =>
-        core.frames.some(
-          (f) =>
-            (f.kind === FRAME_AUTOMATIC_INPUT || f.kind === FRAME_DATA) &&
-            f.channel > 0 &&
-            new TextDecoder().decode(f.payload) === CLAUDE_STEER_CSI,
+        core.acceptedViewerInput.some(
+          (entry) =>
+            entry.terminal === 't-claude' &&
+            entry.kind === FRAME_AUTOMATIC_INPUT &&
+            new TextDecoder().decode(entry.payload) === CLAUDE_STEER_CSI,
         ) && core.frames.some((f) => f.kind === FRAME_CLOSE && f.channel > 0),
       2000,
-      'claude AUTOMATIC_INPUT steer frame + close',
+      'claude accepted AUTOMATIC_INPUT steer frame + close',
     )
-    const steerFrame = core.frames.find(
-      (f) =>
-        f.channel > 0 &&
-        f.kind === FRAME_AUTOMATIC_INPUT &&
-        new TextDecoder().decode(f.payload) === CLAUDE_STEER_CSI,
-    )
-    expect(steerFrame).toBeDefined()
 
     // 5. Enqueue on working t-claude, then transition to done -> auto-drains cleanly!
     await runtime.handleRequest(sender, {

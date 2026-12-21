@@ -65,16 +65,25 @@ function formatAttachmentBadge(
   }
 }
 
-function queueHeaderLabel(queue: HerdrTerminalQueueState): string {
+function queueHeaderLabel(
+  queue: HerdrTerminalQueueState,
+  isBlocked: boolean,
+): string {
   const count = queue.items.length
   if (!queue.paused) return `Queued · ${count}`
   switch (queue.pausedReason) {
     case 'blocked':
-      return `Paused (needs approval) · ${count} queued`
+      return isBlocked
+        ? `Paused (needs approval) · ${count} queued`
+        : `Paused · ${count} queued`
     case 'error':
-      return `Paused (send failed) · ${count} queued`
-    default:
+      return queue.lastError
+        ? `Paused (send failed) · ${count} queued`
+        : `Paused (error) · ${count} queued`
+    case 'interrupted':
       return `Paused after stop · ${count} queued`
+    default:
+      return `Paused · ${count} queued`
   }
 }
 
@@ -91,10 +100,11 @@ export function HerdrQueueDock({
   const reduced = useReducedMotion() ?? false
   if (!queue || queue.items.length === 0) return null
 
-  const headerText = queueHeaderLabel(queue)
+  const headerText = queueHeaderLabel(queue, isBlocked)
   const isAlert =
     queue.paused &&
-    (queue.pausedReason === 'blocked' || queue.pausedReason === 'error')
+    ((queue.pausedReason === 'blocked' && isBlocked) ||
+      queue.pausedReason === 'error')
   const showOrdinal = queue.items.length > 1
 
   return (

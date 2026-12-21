@@ -48,9 +48,16 @@ declare global {
         }> | null,
       ) => void
       setFailNextSendQueuedNow: (message: string | null) => void
+      setDeferNextSendQueuedNow: (defer: boolean) => void
+      resolvePendingSendQueuedNow: () => void
       setTerminalStatus: (
         address: string,
         status: HerdrTerminal['status'],
+      ) => void
+      setQueuePaused: (
+        address: string,
+        paused: boolean,
+        pausedReason?: HerdrQueuePauseReason,
       ) => void
     }
   }
@@ -116,6 +123,22 @@ async function installQueueUiFixture() {
     template: null,
     identity: 'id-t-agy',
   }
+  const claudeTerminal: HerdrTerminal = {
+    ...agyTerminal,
+    address: 't-claude',
+    engine: 'claude',
+    title: 'Claude API',
+    argv: ['claude'],
+    pid: 2002,
+    status: { state: 'working', app: 'claude-code', msg: 'Editing API' },
+    foreground: {
+      pid: 2002,
+      name: 'claude',
+      argv: ['claude'],
+      cwd: '/fixture/vela',
+    },
+    identity: 'id-t-claude',
+  }
   const initialHerdr: HerdrSnapshot = {
     connection: 'connected',
     socketPath: '/tmp/herdr-queue-ui.sock',
@@ -135,12 +158,15 @@ async function installQueueUiFixture() {
             id: 'sp-vela',
             name: 'vela',
             folder: '/fixture/vela',
-            tabs: [{ id: 'tab-1', name: '1', terminals: ['t-agy'] }],
+            tabs: [
+              { id: 'tab-1', name: '1', terminals: ['t-agy'] },
+              { id: 'tab-2', name: '2', terminals: ['t-claude'] },
+            ],
           },
         ],
       },
     },
-    terminals: [agyTerminal],
+    terminals: [agyTerminal, claudeTerminal],
   }
 
   return page.addInitScript(
@@ -167,6 +193,8 @@ async function installQueueUiFixture() {
         dataBase64: string
       }> | null = null
       let failNextSendQueuedNow: string | null = null
+      let deferNextSendQueuedNow = false
+      let pendingSendQueuedNowResolve: (() => void) | null = null
       let nextQueueId = 0
 
       let currentHerdr: HerdrSnapshot = structuredClone(initialHerdr)
@@ -261,6 +289,14 @@ async function installQueueUiFixture() {
         setFailNextSendQueuedNow(message) {
           failNextSendQueuedNow = message
         },
+        setDeferNextSendQueuedNow(defer) {
+          deferNextSendQueuedNow = defer
+        },
+        resolvePendingSendQueuedNow() {
+          const fn = pendingSendQueuedNowResolve
+          pendingSendQueuedNowResolve = null
+          fn?.()
+        },
         setTerminalStatus(address, status) {
           currentHerdr = {
             ...currentHerdr,
@@ -268,6 +304,13 @@ async function installQueueUiFixture() {
               t.address === address ? { ...t, status } : t,
             ),
           }
+          emitSnapshot()
+        },
+        setQueuePaused(address, paused, pausedReason) {
+          const entry = storedQueues.get(address)
+          if (!entry) return
+          entry.paused = paused
+          entry.pausedReason = pausedReason
           emitSnapshot()
         },
       }
@@ -375,7 +418,20 @@ async function installQueueUiFixture() {
           ack: () => {},
           close: async () => {},
         }),
-        getTranscript: async () => structuredClone(transcript),
+        getTranscript: async (terminal) =>
+          structuredClone({
+            ...transcript,
+            terminal,
+            binding:
+              terminal === 't-claude'
+                ? {
+                    kind: 'file',
+                    engine: 'claude',
+                    sessionId: 'sess-claude-1',
+                    source: 'pid',
+                  }
+                : transcript.binding,
+          }),
         unwatchTranscript: async () => {},
         loadEarlierTranscript: async () => structuredClone(transcript),
         listTranscriptCandidates: async () => [],
@@ -470,6 +526,12 @@ async function installQueueUiFixture() {
         },
         sendQueuedNow: async (input) => {
           sendQueuedNowCalls.push(structuredClone(input))
+          if (deferNextSendQueuedNow) {
+            deferNextSendQueuedNow = false
+            await new Promise<void>((resolve) => {
+              pendingSendQueuedNowResolve = resolve
+            })
+          }
           if (failNextSendQueuedNow) {
             const msg = failNextSendQueuedNow
             failNextSendQueuedNow = null
@@ -809,4 +871,97 @@ test('HerdrChatView Queue Dock & Composer: busy Enter queues cleanly, ⌘↩/Ste
   // 9. Remove / Clear unmounts Queue Dock cleanly.
   await dock.locator('[data-queue-action="clear"]').click()
   await dock.waitFor({ state: 'hidden' })
+
+  // 10. Blocker #6 UI: `/ui <request>` while working displays clean `/ui ...` in Queue Dock,
+  //     passes expanded wireText to enqueueMessage, and restores clean `/ui ...` on Edit!
+  await page.evaluate(() => {
+    window.__herdrQueueUiTest?.setTerminalStatus('t-agy', {
+      state: 'working',
+      app: 'agy',
+    })
+  })
+  await composer.fill('/ui latency estimator')
+  await composer.press('Enter')
+  await dock.waitFor()
+  await dock.getByText('/ui latency estimator', { exact: true }).waitFor()
+  const uiEnqueue = await page.evaluate(() =>
+    window.__herdrQueueUiTest?.enqueueCalls.at(-1),
+  )
+  expect(uiEnqueue?.text).toBe('/ui latency estimator')
+  expect(uiEnqueue?.wireText).toContain('vela-ui')
+  await dock.locator('[data-queue-action="edit"]').first().click()
+  await dock.waitFor({ state: 'hidden' })
+  expect(await composer.inputValue()).toBe('/ui latency estimator')
+  await composer.fill('')
+
+  // 11. Hardening #8 UI: stale `pausedReason: 'blocked'` once terminal leaves blocked renders calm `Paused · 1 queued`!
+  await composer.fill('After approval follow-up')
+  await composer.press('Enter')
+  await dock.waitFor()
+  await page.evaluate(() => {
+    window.__herdrQueueUiTest?.setTerminalStatus('t-agy', {
+      state: 'blocked',
+      app: 'agy',
+      kind: 'permission',
+    })
+    window.__herdrQueueUiTest?.setQueuePaused('t-agy', true, 'blocked')
+  })
+  await dock
+    .getByText('Paused (needs approval) · 1 queued', { exact: true })
+    .waitFor()
+  await page.evaluate(() => {
+    window.__herdrQueueUiTest?.setTerminalStatus('t-agy', {
+      state: 'idle',
+      app: 'agy',
+    })
+  })
+  await dock.getByText('Paused · 1 queued', { exact: true }).waitFor()
+  expect(
+    await dock.locator('[data-queue-action="header-send-now"]').isDisabled(),
+  ).toBe(false)
+
+  // 12. Blocker #4 UI: switching terminals while `sendQueuedNow` is in flight MUST NOT brick Queue Dock!
+  await page.evaluate(() => {
+    window.__herdrQueueUiTest?.setTerminalStatus('t-agy', {
+      state: 'working',
+      app: 'agy',
+    })
+  })
+  await composer.fill('Second agy item')
+  await composer.press('Enter')
+  await dock.getByText('Paused · 2 queued', { exact: true }).waitFor()
+
+  // Seed a queued item on t-claude as well so we can verify t-claude is not busy while t-agy sends.
+  await sidebar.getByRole('button', { name: /Claude API/ }).click()
+  const claudeComposer = page.getByRole('textbox', {
+    name: 'Message Claude API',
+    exact: true,
+  })
+  await claudeComposer.fill('Claude queued item')
+  await claudeComposer.press('Enter')
+  await dock.getByText('Queued · 1', { exact: true }).waitFor()
+
+  // Switch back to t-agy, start deferred Send now, switch to t-claude mid-flight, resolve, and switch back.
+  await sidebar.getByRole('button', { name: /Agy Refactor/ }).click()
+  await page.evaluate(() => {
+    window.__herdrQueueUiTest?.setDeferNextSendQueuedNow(true)
+  })
+  await dock.locator('[data-queue-action="steer"]').first().click()
+  expect(
+    await dock.locator('[data-queue-action="steer"]').first().isDisabled(),
+  ).toBe(true)
+
+  await sidebar.getByRole('button', { name: /Claude API/ }).click()
+  expect(
+    await dock.locator('[data-queue-action="steer"]').first().isDisabled(),
+  ).toBe(false)
+
+  await page.evaluate(() => {
+    window.__herdrQueueUiTest?.resolvePendingSendQueuedNow()
+  })
+  await sidebar.getByRole('button', { name: /Agy Refactor/ }).click()
+  await dock.getByText('Paused · 1 queued', { exact: true }).waitFor()
+  expect(
+    await dock.locator('[data-queue-action="steer"]').first().isDisabled(),
+  ).toBe(false)
 }, 30_000)
