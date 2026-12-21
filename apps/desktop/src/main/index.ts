@@ -47,6 +47,10 @@ import { createArtifactWorkspaceProxy } from './artifacts/workspace-proxy.ts'
 import { installDefaultContextMenu } from './context-menu.ts'
 import { type HerdrIpcController, setupHerdrIpc } from './herdr/ipc.ts'
 import { type DesktopHostController, startHost } from './host.ts'
+import {
+  type IntelligentUiIpcController,
+  setupIntelligentUiIpc,
+} from './intelligent-ui/ipc.ts'
 import { hydrateDesktopProcessPath } from './login-shell-path.ts'
 import {
   type MobileBridgeIpcController,
@@ -113,6 +117,7 @@ let artifactRegistry: ArtifactRegistry | undefined
 let artifactPopoutController: ArtifactPopoutController | undefined
 let artifactProtocolController: ArtifactProtocolController | undefined
 let artifactsIpcController: ArtifactsIpcController | undefined
+let intelligentUiController: IntelligentUiIpcController | undefined
 let openArtifactsController: OpenArtifactsIpcController | undefined
 let mcpAppsIpcController: McpAppsIpcController | undefined
 let notificationHud: NotificationHudController | undefined
@@ -148,6 +153,7 @@ const shutdown = createShutdownController({
       notificationHud?.dispose()
       await mcpAppsIpcController?.dispose()
       await openArtifactsController?.dispose()
+      await intelligentUiController?.dispose()
       artifactsIpcController?.dispose()
       artifactPopoutController?.dispose()
       artifactProtocolController?.dispose()
@@ -491,6 +497,7 @@ async function startDesktop() {
       notificationHud?.dispose()
       await mcpAppsIpcController?.dispose()
       await openArtifactsController?.dispose()
+      await intelligentUiController?.dispose()
       artifactsIpcController?.dispose()
       artifactPopoutController?.dispose()
       artifactProtocolController?.dispose()
@@ -583,6 +590,7 @@ async function startDesktop() {
         ? artifactPopoutController.openInBrowser(token)
         : Promise.resolve(false),
   })
+  intelligentUiController = setupIntelligentUiIpc({ mainDir })
   openArtifactsController = setupOpenArtifactsIpc({
     initialAppearance: hostController?.initialTheme(),
     submitVelaSession: hostController

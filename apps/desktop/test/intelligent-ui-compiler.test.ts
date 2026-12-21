@@ -1,0 +1,262 @@
+import { describe, expect, test } from 'bun:test'
+import { autoCloseStreamingJsx } from '../src/shared/intelligent-ui/auto-close.ts'
+import { compileIntelligentUi } from '../src/shared/intelligent-ui/compiler.ts'
+import {
+  isVelaUiHandlerRef,
+  isVelaUiNodeType,
+  isVelaUiSvgColor,
+  isVelaUiSvgElementType,
+  isVelaUiTone,
+  VELA_UI_ALL_TYPES,
+  VELA_UI_GAPS,
+  VELA_UI_LIMITS,
+  VELA_UI_PRIMITIVES,
+  VELA_UI_SVG_COLORS,
+  VELA_UI_SVG_ELEMENTS,
+  VELA_UI_TONES,
+  type VelaUiChartReferenceLine,
+  type VelaUiChartSeries,
+  type VelaUiChild,
+  type VelaUiChoiceOption,
+  type VelaUiErrorCode,
+  type VelaUiGap,
+  type VelaUiNodeType,
+  type VelaUiPrimitiveType,
+  type VelaUiPropValue,
+  type VelaUiRenderStatus,
+  type VelaUiSelectOption,
+  type VelaUiStepItem,
+  type VelaUiSvgColor,
+  type VelaUiSvgElementType,
+  type VelaUiTabItem,
+  type VelaUiTableColumn,
+  type VelaUiTone,
+} from '../src/shared/intelligent-ui/types.ts'
+
+describe('Intelligent UI shared types contract', () => {
+  test('exposes all approved primitives, controlled SVG elements, tokens, and guards', () => {
+    expect(VELA_UI_PRIMITIVES).toEqual([
+      'Stack',
+      'Row',
+      'Grid',
+      'Divider',
+      'Card',
+      'Heading',
+      'Text',
+      'Metric',
+      'Badge',
+      'Table',
+      'Chart',
+      'Diff',
+      'Steps',
+      'Tabs',
+      'Slider',
+      'Toggle',
+      'Input',
+      'Select',
+      'Choice',
+      'Button',
+    ])
+    expect(VELA_UI_SVG_ELEMENTS).toEqual([
+      'Svg',
+      'G',
+      'Rect',
+      'Circle',
+      'Line',
+      'Path',
+      'SvgText',
+    ])
+    expect(VELA_UI_ALL_TYPES.length).toBe(
+      VELA_UI_PRIMITIVES.length + VELA_UI_SVG_ELEMENTS.length,
+    )
+    expect(VELA_UI_TONES).toContain('positive')
+    expect(VELA_UI_GAPS).toEqual(['sm', 'md', 'lg'])
+    expect(VELA_UI_SVG_COLORS).toContain('chart4')
+    expect(VELA_UI_LIMITS.memoryBytes).toBe(16 * 1024 * 1024)
+    expect(VELA_UI_LIMITS.evalTimeoutMs).toBe(30)
+    expect(VELA_UI_LIMITS.maxNodes).toBe(400)
+    expect(VELA_UI_LIMITS.maxDepth).toBe(16)
+
+    expect(isVelaUiHandlerRef({ __velaHandler: 'h_0' })).toBe(true)
+    expect(isVelaUiHandlerRef({ __velaHandler: 'h_0', extra: 1 })).toBe(false)
+    expect(isVelaUiHandlerRef('h_0')).toBe(false)
+    expect(isVelaUiNodeType('Slider')).toBe(true)
+    expect(isVelaUiNodeType('script')).toBe(false)
+    expect(isVelaUiSvgElementType('Rect')).toBe(true)
+    expect(isVelaUiSvgElementType('Card')).toBe(false)
+    expect(isVelaUiTone('accent')).toBe(true)
+    expect(isVelaUiTone('#ff0000')).toBe(false)
+    expect(isVelaUiSvgColor('chart1')).toBe(true)
+    expect(isVelaUiSvgColor('url(#evil)')).toBe(false)
+
+    // Verify structured prop types stay exported and mutually consistent.
+    const col: VelaUiTableColumn = {
+      key: 'name',
+      label: 'Name',
+      sortable: true,
+    }
+    const series: VelaUiChartSeries = { key: 'rps', color: 'chart1' }
+    const refLine: VelaUiChartReferenceLine = { value: 500, tone: 'positive' }
+    const tab: VelaUiTabItem = { id: 'a', label: 'A' }
+    const sel: VelaUiSelectOption = { value: 'v1', label: 'V1' }
+    const choice: VelaUiChoiceOption = { id: '1A', label: 'Option 1A' }
+    const step: VelaUiStepItem = { title: 'Step 1', status: 'active' }
+    const prim: VelaUiPrimitiveType = 'Stack'
+    const svgEl: VelaUiSvgElementType = 'Svg'
+    const nodeType: VelaUiNodeType = prim
+    const tone: VelaUiTone = 'neutral'
+    const gap: VelaUiGap = 'md'
+    const svgColor: VelaUiSvgColor = 'ink'
+    const status: VelaUiRenderStatus = 'ready'
+    const errCode: VelaUiErrorCode = 'timeout'
+    const propVal: VelaUiPropValue = {
+      col,
+      series,
+      refLine,
+      tab,
+      sel,
+      choice,
+      step,
+      status,
+      errCode,
+    }
+    const child: VelaUiChild = {
+      key: `${svgEl}[0]`,
+      type: nodeType,
+      props: { tone, gap, svgColor, propVal },
+      children: ['ok'],
+    }
+    expect(child.type).toBe('Stack')
+  })
+})
+
+describe('streaming JSX auto-closer', () => {
+  test('returns pending before any JSX tag opens during streaming', () => {
+    const res = autoCloseStreamingJsx(
+      'const [workers, setWorkers] = useState(4)\nconst rps = workers * ',
+    )
+    expect(res.status).toBe('pending')
+    expect(res.autoClosedCount).toBe(0)
+  })
+
+  test('closes open ancestor JSX tags, outer parens, and strips partial trailing attributes', () => {
+    const partialAttr = `const [workers, setWorkers] = useState(4)
+return (
+  <Stack gap="md">
+    <Slider label="Workers" min={1} ma`
+    const closed = autoCloseStreamingJsx(partialAttr)
+    expect(closed.status).toBe('ready')
+    expect(closed.autoClosedCount).toBeGreaterThanOrEqual(3)
+    expect(closed.source).toContain('<Slider label="Workers" min={1} />')
+    expect(closed.source).toContain('</Stack>)')
+
+    const compiled = compileIntelligentUi(partialAttr, { streaming: true })
+    expect(compiled.status).toBe('ok')
+  })
+
+  test('drops incomplete attribute arrow expressions, unclosed JSX {expr}, and half-typed tags', () => {
+    const samples = [
+      `const [w, setW] = useState(4)\nreturn (\n  <Stack>\n    <Slider min={1} onChange={(v) => setW(`,
+      `const [w, setW] = useState(4)\nreturn (\n  <Stack>\n    <Text>Total: {w + `,
+      `const [w, setW] = useState(4)\nreturn (\n  <Stack>\n    <Text>Hello</Text>\n    <Met`,
+      `const [w, setW] = useState(4)\nreturn (\n  <Stack>\n    <Text>Hello</Te`,
+      `const [w, setW] = useState(4)\nreturn (\n  <Stack>\n    <Text>Hello</Text>\n    {w > 0 && <Ca`,
+      `const [w, setW] = useState(4)\nreturn (\n  <><Text>Fragment text`,
+      `const [w, setW] = useState(4)\nreturn (\n  <Stack>\n    <Text>Ok</Text> // trailing comment`,
+    ]
+    for (const sample of samples) {
+      const compiled = compileIntelligentUi(sample, { streaming: true })
+      expect(compiled.status).toBe('ok')
+    }
+  })
+
+  test('preserves JS comparison operators (< / <=) and nested .map JSX lists while streaming', () => {
+    const source = `const items = ["a", "b"]
+const MAX = 100
+const p95 = 82
+const ok = p95 <= 95 && p95 < MAX
+return (
+  <Stack gap="md">
+    <Badge label={ok ? "OK" : "High"} tone={p95 < MAX ? "positive" : "danger"} />
+    {items.map((item) => (
+      <Badge label={item} />`
+    const compiled = compileIntelligentUi(source, { streaming: true })
+    expect(compiled.status).toBe('ok')
+    if (compiled.status === 'ok') {
+      expect(compiled.autoClosedCount).toBeGreaterThan(0)
+      expect(compiled.code).toContain('__h(Badge')
+    }
+  })
+})
+
+describe('host-side compiler normalization and static security checks', () => {
+  test('normalizes shorthand body, export default function, arrow export, bare JSX, and fenced blocks', () => {
+    const variants = [
+      `const [n, setN] = useState<number>(2)\nreturn (<Stack><Metric label="N" value={n} /></Stack>)`,
+      `export default function App() {\n  const [n] = useState<number>(3)\n  return <Card title="Demo"><Text>{n}</Text></Card>\n}`,
+      `export default () => <Row><Badge label="Ready" tone="positive" /></Row>`,
+      `<Card title="Bare"><Text>Instant</Text></Card>`,
+      '```vela-ui\nconst x = 1\nreturn <Text>{x}</Text>\n```',
+    ]
+    for (const src of variants) {
+      const res = compileIntelligentUi(src, { streaming: false })
+      expect(res.status).toBe('ok')
+      if (res.status === 'ok') {
+        expect(res.code).toContain('__h(')
+        expect(res.code).not.toContain('useState<number>')
+      }
+    }
+  })
+
+  test('rejects imports, prototype escapes, constructor chains, eval, Function, and oversized source', () => {
+    const malicious = [
+      `import fs from 'node:fs'\nreturn <Text>{String(fs)}</Text>`,
+      `const m = import('node:os')\nreturn <Text>{String(m)}</Text>`,
+      `export const leaked = 1\nexport default function App() { return <Text>x</Text> }`,
+      `const x = ({}).__proto__\nreturn <Text>{String(x)}</Text>`,
+      `const x = ({}).constructor.constructor('return 1')()\nreturn <Text>{x}</Text>`,
+      `const x = ({})?.constructor\nreturn <Text>{String(x)}</Text>`,
+      `const x = ({})['constructor']\nreturn <Text>{String(x)}</Text>`,
+      `const x = ({})["__proto__"]\nreturn <Text>{String(x)}</Text>`,
+      `const x = \`val:\${({}).constructor}\`\nreturn <Text>{x}</Text>`,
+      `const x = eval('1 + 1')\nreturn <Text>{x}</Text>`,
+      `const x = new Function('return 1')()\nreturn <Text>{x}</Text>`,
+      `Object.setPrototypeOf({}, null)\nreturn <Text>x</Text>`,
+      `Reflect.construct(Date, [])\nreturn <Text>x</Text>`,
+    ]
+    for (const bad of malicious) {
+      const res = compileIntelligentUi(bad, { streaming: false })
+      expect(res.status).toBe('error')
+      if (res.status === 'error') {
+        expect(res.error.code).toBe('security_error')
+      }
+    }
+
+    // Prose containing those words inside JSX text must NOT false-positive.
+    const benignProse = `return (
+      <Card title="Security overview">
+        <Text>Never use import, eval, Function, __proto__, or constructor tricks here.</Text>
+      </Card>
+    )`
+    const ok = compileIntelligentUi(benignProse, { streaming: false })
+    expect(ok.status).toBe('ok')
+
+    // Source exceeding maxSourceBytes fails loudly.
+    const huge = `return <Text>${'a'.repeat(VELA_UI_LIMITS.maxSourceBytes + 64)}</Text>`
+    const tooBig = compileIntelligentUi(huge, { streaming: false })
+    expect(tooBig.status).toBe('error')
+    if (tooBig.status === 'error') {
+      expect(tooBig.error.code).toBe('compile_error')
+    }
+  })
+
+  test('reports adjusted line/column on final syntax error', () => {
+    const broken = `const a = 1\nreturn (<Stack><Text>Unclosed</Stack>)`
+    const res = compileIntelligentUi(broken, { streaming: false })
+    expect(res.status).toBe('error')
+    if (res.status === 'error') {
+      expect(res.error.code).toBe('compile_error')
+      expect(res.error.line).toBe(2)
+    }
+  })
+})

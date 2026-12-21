@@ -422,6 +422,7 @@ export interface DesktopBridge
   mobileBridge: import('./mobile-bridge.ts').MobileBridgeApi
   workspaceInspector: import('./workspace-inspector.ts').WorkspaceInspectorBridge
   artifacts: import('./artifacts.ts').ArtifactBridge
+  intelligentUi: import('./intelligent-ui/types.ts').IntelligentUiBridge
   openArtifacts: import('./open-artifacts.ts').OpenArtifactsBridge
   mcpApps: import('./mcp-apps.ts').McpAppsBridge
   onEvent(listener: (event: Event) => void): () => void

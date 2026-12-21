@@ -10,6 +10,7 @@ import {
 import { SNAPSHOT, UPDATE } from '../shared/update.ts'
 import { createArtifactsBridge } from './artifacts.ts'
 import { createHerdrBridge } from './herdr.ts'
+import { createIntelligentUiBridge } from './intelligent-ui.ts'
 import { createMcpAppsBridge } from './mcp-apps.ts'
 import { createMobileBridge } from './mobile-bridge.ts'
 import { createOpenArtifactsBridge } from './open-artifacts.ts'
@@ -164,6 +165,7 @@ const api: DesktopBridge = {
   mobileBridge: createMobileBridge(),
   workspaceInspector: createWorkspaceInspectorBridge(),
   artifacts: createArtifactsBridge(),
+  intelligentUi: createIntelligentUiBridge(),
   openArtifacts: createOpenArtifactsBridge(),
   mcpApps: createMcpAppsBridge(),
   onEvent: (listener) => {
