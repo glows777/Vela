@@ -29,7 +29,12 @@ import {
   readLarkTopicHistory,
 } from './store-history.ts'
 import { applyMainSessionReset, applyStoreLocalEvent } from './store-reset.ts'
-import { publish as rawPublish, snapshot } from './store-snapshot.ts'
+import {
+  beginTerminalPrefSave,
+  finishTerminalPrefSave,
+  publish as rawPublish,
+  snapshot,
+} from './store-snapshot.ts'
 import {
   applyChannelEventState,
   deleteSessionSnapshotState,
@@ -348,6 +353,10 @@ export async function saveModel(input: ModelSetup): Promise<SettingsState> {
 export async function savePreferences(
   input: Partial<DesktopPreferences>,
 ): Promise<SettingsState> {
+  const touchesTerminalPrefs =
+    input.defaultTerminal !== undefined ||
+    input.terminalAppearance !== undefined
+  if (touchesTerminalPrefs) beginTerminalPrefSave()
   const prev = snapshot.settings
   if (prev) {
     publish({ settings: { ...prev, ...input } })
@@ -360,6 +369,8 @@ export async function savePreferences(
   } catch (cause) {
     if (prev) publish({ settings: prev })
     throw cause
+  } finally {
+    if (touchesTerminalPrefs) finishTerminalPrefSave()
   }
 }
 export async function confirmLarkGroup(chatId: string) {

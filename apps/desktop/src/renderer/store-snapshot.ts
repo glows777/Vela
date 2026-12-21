@@ -26,6 +26,53 @@ export function publish(change: Partial<Snapshot>, batch = false) {
   else notify()
 }
 
+let terminalPrefSaveInFlight = 0
+let terminalPrefCommittedSeq = 0
+let terminalPrefSaveDone: Promise<void> = Promise.resolve()
+let resolveTerminalPrefSaveDone: (() => void) | undefined
+const terminalPrefListeners = new Set<() => void>()
+
+export function beginTerminalPrefSave(): void {
+  if (terminalPrefSaveInFlight === 0) {
+    terminalPrefSaveDone = new Promise<void>((resolve) => {
+      resolveTerminalPrefSaveDone = resolve
+    })
+  }
+  terminalPrefSaveInFlight += 1
+}
+
+export function finishTerminalPrefSave(): void {
+  terminalPrefSaveInFlight = Math.max(0, terminalPrefSaveInFlight - 1)
+  terminalPrefCommittedSeq += 1
+  if (terminalPrefSaveInFlight === 0) {
+    const resolve = resolveTerminalPrefSaveDone
+    resolveTerminalPrefSaveDone = undefined
+    resolve?.()
+  }
+  for (const listener of terminalPrefListeners) listener()
+}
+
+export function getTerminalPrefSaveState(): {
+  inFlight: number
+  committedSeq: number
+} {
+  return {
+    inFlight: terminalPrefSaveInFlight,
+    committedSeq: terminalPrefCommittedSeq,
+  }
+}
+
+export function waitForTerminalPrefSave(): Promise<void> {
+  return terminalPrefSaveInFlight > 0 ? terminalPrefSaveDone : Promise.resolve()
+}
+
+export function onTerminalPrefCommitted(listener: () => void): () => void {
+  terminalPrefListeners.add(listener)
+  return () => {
+    terminalPrefListeners.delete(listener)
+  }
+}
+
 const current = () => displayed
 function subscribe(listener: () => void) {
   listeners.add(listener)

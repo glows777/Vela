@@ -10,6 +10,12 @@ import { HERDR_MAX_PUT_BYTES } from '../../shared/herdr.ts'
 import { prependHerdrOpenArtifactContext } from '../artifacts/herdr-artifacts-hook.ts'
 import { errorMessage } from '../errors.ts'
 import { FIND_IN_SESSION_EVENT } from '../frame/use-app-shortcuts.ts'
+import { openDesktopFolder } from '../owner-api.ts'
+import { useStoreSelector } from '../store.ts'
+import {
+  resolveExternalTerminalName,
+  useTerminalProfile,
+} from '../terminal-profile-store.ts'
 import { vela } from '../vela.ts'
 import {
   type HerdrMessageAttachment,
@@ -171,9 +177,20 @@ export function useHerdrFindInSession(
 /** Terminal-scoped topbar & interrupt callbacks that guard stale async errors across switches. */
 export function useHerdrTerminalActions(
   address: string,
+  machine: string | null,
+  cwd: string,
   activeAddressRef: RefObject<string>,
   setNotice: (notice: string | null) => void,
 ) {
+  const defaultTerminal = useStoreSelector(
+    (state) => state.settings?.defaultTerminal,
+  )
+  const { snapshot: terminalProfile } = useTerminalProfile(defaultTerminal)
+  const canOpenLocalFolder = machine === null && Boolean(cwd)
+  const openFolderTerminalLabel = canOpenLocalFolder
+    ? `Open folder in ${resolveExternalTerminalName(terminalProfile)}`
+    : undefined
+
   const handleOpenInHerdr = useCallback(async () => {
     setNotice(null)
     try {
@@ -184,6 +201,16 @@ export function useHerdrTerminalActions(
       }
     }
   }, [address, activeAddressRef, setNotice])
+
+  const handleOpenFolderInTerminal = useCallback(() => {
+    if (!canOpenLocalFolder || !cwd) return
+    setNotice(null)
+    void openDesktopFolder(cwd, 'terminal').catch((cause) => {
+      if (activeAddressRef.current === address) {
+        setNotice(errorMessage(cause))
+      }
+    })
+  }, [address, activeAddressRef, canOpenLocalFolder, cwd, setNotice])
 
   const handleCopyAddress = useCallback(() => {
     setNotice(null)
@@ -203,5 +230,13 @@ export function useHerdrTerminalActions(
     })
   }, [address, activeAddressRef, setNotice])
 
-  return { handleOpenInHerdr, handleCopyAddress, handleStop }
+  return {
+    handleOpenInHerdr,
+    openFolderTerminalLabel,
+    handleOpenFolderInTerminal: canOpenLocalFolder
+      ? handleOpenFolderInTerminal
+      : undefined,
+    handleCopyAddress,
+    handleStop,
+  }
 }

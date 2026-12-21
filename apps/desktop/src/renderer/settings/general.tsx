@@ -40,6 +40,8 @@ export function General({ settings }: { settings: SettingsState }) {
         | 'themeAccent'
         | 'themeSurfaceTint'
         | 'chatTextSize'
+        | 'defaultTerminal'
+        | 'terminalAppearance'
         | 'stopDaemonOnQuit'
         | 'notificationsMuted'
         | 'notificationStyle'
@@ -98,7 +100,7 @@ export function General({ settings }: { settings: SettingsState }) {
           />
         </div>
       </div>
-      <Terminal />
+      <Terminal settings={settings} onUpdate={updatePref} />
       <p className={styles.groupLabel}>Notifications</p>
       <div className={styles.card}>
         <div className={styles.cardRow}>

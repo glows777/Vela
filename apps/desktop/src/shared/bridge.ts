@@ -61,6 +61,7 @@ export * from './bridge-messages.ts'
 export * from './bridge-projects.ts'
 export * from './bridge-settings.ts'
 export * from './owner-bridge.ts'
+export * from './terminal-profile.ts'
 
 export type Connection = { connected: boolean; error?: string }
 

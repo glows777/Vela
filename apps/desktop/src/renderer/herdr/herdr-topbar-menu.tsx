@@ -9,6 +9,7 @@ import {
   Copy,
   ExternalLink,
   MoreHorizontal,
+  Terminal as TerminalIcon,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { cn } from '../ui/cn.ts'
@@ -20,7 +21,9 @@ export function HerdrTopbarMenu({
   herdrAppAvailable,
   showModeSwitch,
   isMac,
+  openFolderTerminalLabel,
   onOpenInHerdr,
+  onOpenFolderInTerminal,
   onToggleViewMode,
   onCopyAddress,
 }: {
@@ -28,7 +31,9 @@ export function HerdrTopbarMenu({
   herdrAppAvailable: boolean
   showModeSwitch: boolean
   isMac: boolean
+  openFolderTerminalLabel?: string
   onOpenInHerdr: () => void
+  onOpenFolderInTerminal?: () => void
   onToggleViewMode: () => void
   onCopyAddress: () => void
 }) {
@@ -111,6 +116,26 @@ export function HerdrTopbarMenu({
                   aria-hidden="true"
                 />
                 <span>Open in Herdr</span>
+              </span>
+            </button>
+          ) : null}
+          {openFolderTerminalLabel && onOpenFolderInTerminal ? (
+            <button
+              type="button"
+              role="menuitem"
+              className={styles.moreMenuItem}
+              onClick={() => {
+                setOpen(false)
+                onOpenFolderInTerminal()
+              }}
+            >
+              <span className={styles.moreMenuItemLeft}>
+                <TerminalIcon
+                  size={13}
+                  className="flex-none text-muted"
+                  aria-hidden="true"
+                />
+                <span>{openFolderTerminalLabel}</span>
               </span>
             </button>
           ) : null}

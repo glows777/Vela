@@ -78,6 +78,7 @@ export async function startHost(options?: {
   onVelaStreamDelta?: (delta: StreamDeltaEvent) => void
   presentAlert?: DesktopAlertPresenter
   onPreferencesChanged?: (saved: DesktopPreferences) => void
+  getHerdrLocalRoots?: () => readonly string[]
 }): Promise<DesktopHostController> {
   const clientIdTracker = new bridge.DesktopClientIdTracker()
   const eventCatchUp = createReconnectableEventCatchUp()
@@ -642,7 +643,9 @@ export async function startHost(options?: {
               rt,
               userDataDir,
               request as owner.OwnerRequest,
-              (resolvedPath) => shell.showItemInFolder(resolvedPath),
+              (p) => shell.showItemInFolder(p),
+              undefined,
+              options?.getHerdrLocalRoots?.(),
             )
             if (maintenance.invalidatesLocalProjectCache(request))
               cachedLocalProjectRoots = []
@@ -685,6 +688,7 @@ export async function startHost(options?: {
         appInfo: getAppInfo(),
         lastRuntimeSettings,
         cachedLocalProjectRoots,
+        extraOpenFolderRoots: options?.getHerdrLocalRoots?.(),
         copyText: (text) => clipboard.writeText(text),
         openExternalUrl: openExternalHttpUrl,
         chooseFolder: () =>

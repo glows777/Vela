@@ -1,0 +1,141 @@
+/**
+ * Shared serializable types for system default terminal detection, static read-only
+ * terminal appearance/keybinding inheritance, and built-in xterm configuration.
+ */
+
+const KNOWN_TERMINAL_APP_IDS = [
+  'kaku',
+  'ghostty',
+  'iterm2',
+  'wezterm',
+  'warp',
+  'kitty',
+  'alacritty',
+  'terminal',
+  'gnome-terminal',
+  'konsole',
+  'xterm',
+] as const
+
+export type KnownTerminalAppId = (typeof KNOWN_TERMINAL_APP_IDS)[number]
+
+const TERMINAL_APP_IDS = ['auto', ...KNOWN_TERMINAL_APP_IDS] as const
+
+export type TerminalAppId = (typeof TERMINAL_APP_IDS)[number]
+
+function isKnownTerminalAppId(value: unknown): value is KnownTerminalAppId {
+  return (
+    typeof value === 'string' &&
+    (KNOWN_TERMINAL_APP_IDS as readonly string[]).includes(value)
+  )
+}
+
+export function isTerminalAppId(value: unknown): value is TerminalAppId {
+  return value === 'auto' || isKnownTerminalAppId(value)
+}
+
+const TERMINAL_APPEARANCE_MODES = ['system', 'vela'] as const
+
+export type TerminalAppearanceMode = (typeof TERMINAL_APPEARANCE_MODES)[number]
+
+export function isTerminalAppearanceMode(
+  value: unknown,
+): value is TerminalAppearanceMode {
+  return (
+    typeof value === 'string' &&
+    (TERMINAL_APPEARANCE_MODES as readonly string[]).includes(value)
+  )
+}
+
+export type TerminalOptionAsMeta = 'none' | 'left' | 'right' | 'both'
+
+export type TerminalCursorStyle = 'block' | 'bar' | 'underline'
+
+export type TerminalDetectionSource =
+  | 'preference'
+  | 'launchservices'
+  | 'env'
+  | 'xdg'
+  | 'fallback'
+
+/** Full 16-color ANSI + chrome palette matching xterm.js `ITheme` color keys. */
+export type TerminalPalette = {
+  background?: string
+  foreground?: string
+  cursor?: string
+  cursorAccent?: string
+  selectionBackground?: string
+  selectionForeground?: string
+  black?: string
+  red?: string
+  green?: string
+  yellow?: string
+  blue?: string
+  magenta?: string
+  cyan?: string
+  white?: string
+  brightBlack?: string
+  brightRed?: string
+  brightGreen?: string
+  brightYellow?: string
+  brightBlue?: string
+  brightMagenta?: string
+  brightCyan?: string
+  brightWhite?: string
+}
+
+export type DetectedTerminalApp = {
+  id: KnownTerminalAppId
+  name: string
+  /** macOS bundle identifier (e.g. `fun.tw93.kaku`), omitted on non-macOS platforms. */
+  bundleId?: string
+  /** Resolved `.app` bundle path or executable path when installed. */
+  path?: string
+  installed: boolean
+}
+
+export type InheritedTerminalProfile = {
+  sourceAppId: KnownTerminalAppId
+  sourceAppName: string
+  /** Static config files read to produce this profile. */
+  configPaths: string[]
+  /** Preferred font family stack extracted from the terminal config, in fallback order. */
+  fontFamilies: string[]
+  /** Installed Nerd Font symbol fallback detected on the host (e.g. `Symbols Nerd Font Mono`). */
+  nerdFontFamily?: string
+  /** Base font size in px/pt when declared in the terminal config. */
+  fontSize?: number
+  /** Line height multiplier (e.g. `1.2`, `1.45`) when declared in the terminal config. */
+  lineHeight?: number
+  cursorStyle?: TerminalCursorStyle
+  cursorBlink?: boolean
+  /** Declared scrollback line count (positive integer). */
+  scrollback?: number
+  /** Option/Alt-as-Meta behavior for macOS terminals (`left`, `right`, `both`, or `none`). */
+  optionAsMeta?: TerminalOptionAsMeta
+  /** Human-readable color scheme label (e.g. `Kaku Light / Kaku Dark`). */
+  colorSchemeName?: string
+  /** Fixed palette when the terminal config defines a single static color scheme. */
+  palette?: TerminalPalette
+  /** Light-mode palette when the terminal config adapts to system appearance. */
+  lightPalette?: TerminalPalette
+  /** Dark-mode palette when the terminal config adapts to system appearance. */
+  darkPalette?: TerminalPalette
+}
+
+export type TerminalProfileSnapshot = {
+  /** Saved user preference (`'auto'` or explicit terminal app ID). */
+  configuredApp: TerminalAppId
+  /** Saved built-in terminal appearance preference (`'system'` or `'vela'`). */
+  appearanceMode: TerminalAppearanceMode
+  /** System-detected default terminal app (independent of explicit override). */
+  detectedDefaultApp: DetectedTerminalApp
+  /** Effective terminal app used for external open and appearance inheritance. */
+  resolvedApp: DetectedTerminalApp
+  /** Source used to resolve `resolvedApp`. */
+  resolutionSource: TerminalDetectionSource
+  /** Allowlisted terminal apps currently installed on this host. */
+  installedApps: DetectedTerminalApp[]
+  /** Statically parsed read-only profile for `resolvedApp`, or `null` when none available. */
+  profile: InheritedTerminalProfile | null
+}
