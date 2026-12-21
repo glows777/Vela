@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.14.19] - 2026-12-21
+
 ### Added
 
 - Added Desktop-managed per-terminal follow-up **Queue Dock** and native mid-turn **Steer** across all five Herdr engines (`agy`, `claude`, `codex`, `pi`, and `vela`): pressing `Enter` while an agent is working queues follow-up messages (text + validated attachments up to 8 MiB, keeping Open Artifacts context separate from clean display/edit text) in Electron main (`HerdrQueueService`) without writing to the PTY or adding phantom chat bubbles, auto-draining safely when the turn finishes; clicking **Stop** (`interrupt`) or hitting `blocked`/`error` pauses queued items (`Paused after stop`) instead of stranding TUI drafts, with per-item **Steer** / **Send now**, **Edit** (restoring text and attachments to the Composer draft), **Remove**, and **Clear**; and `⌘↩` / `⌥↩` (`Ctrl+Enter` / `Alt+Enter`) or the compact **Steer** button dispatches immediately via each engine's native mid-turn steer (`agy`: `alt+m`, `claude`: Kitty `ctrl+enter` CSI over a brief resumed attach (`observe: false, resumed: true`), `codex`/`pi`/`vela`: direct `send`) with live working-state guards, while `/btw`, `/side`, and TUI slash commands continue bypassing the queue. [#1127](https://github.com/glows777/Vela/issues/1127)
