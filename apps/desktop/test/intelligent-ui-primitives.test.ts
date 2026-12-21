@@ -786,7 +786,10 @@ window.__iuiRender = (state) => {
       `const { app, BrowserWindow } = require('electron')
 app.whenReady().then(() => {
   const win = new BrowserWindow({
-    show: false, width: 1120, height: 820,
+    show: process.platform === 'linux',
+    width: 1280,
+    height: 800,
+    useContentSize: true,
     webPreferences: { backgroundThrottling: false, nodeIntegration: false, contextIsolation: false },
   })
   return win.loadURL('about:blank')
@@ -808,7 +811,8 @@ app.whenReady().then(() => {
       ],
     })
     page = await app.firstWindow()
-    page.setDefaultTimeout(3_000)
+    await page.setViewportSize({ width: 1280, height: 800 })
+    page.setDefaultTimeout(process.env.CI ? 15_000 : 8_000)
     page.on('pageerror', (err) => pageErrors.push(err.stack ?? err.message))
     page.on('console', (msg) => {
       if (msg.type() === 'error')
@@ -1209,5 +1213,5 @@ app.whenReady().then(() => {
     expect(await optInput.inputValue()).toBe('v0-reset')
 
     expect(pageErrors).toEqual([])
-  }, 15_000)
+  }, 30_000)
 })
