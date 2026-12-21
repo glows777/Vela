@@ -10,10 +10,14 @@ import {
   setLayoutInspectorTab,
   setLayoutPanelWidth,
   setLayoutSidebarWidth,
-  setLayoutTerminalDrawerHeight,
   setLayoutThreadsDrawerOpen,
   useLayoutSelector,
 } from '../src/renderer/frame/layout-store.ts'
+import {
+  loadHerdrSidebarSortMode,
+  saveHerdrSidebarSortMode,
+} from '../src/renderer/herdr/herdr-sidebar-sort.ts'
+import { useInspectorNavigation } from '../src/renderer/session/inspector-navigation.ts'
 
 const originalLocalStorage = Object.getOwnPropertyDescriptor(
   globalThis,
@@ -60,7 +64,6 @@ describe('LayoutStore (vela:layout:v1)', () => {
     expect(snap.railWidth).toBe(480)
     expect(snap.inspectorWidth).toBe(560)
     expect(snap.herdrSidebarSort).toBe('time')
-    expect(snap.terminalDrawerHeight).toBeNull()
     expect(snap.threadsDrawerByProject).toEqual({})
     expect(snap.inspectorTabByScope).toEqual({})
   })
@@ -72,7 +75,6 @@ describe('LayoutStore (vela:layout:v1)', () => {
     setLayoutPanelWidth('rail', 460)
     setLayoutPanelWidth('inspector', 600)
     setLayoutHerdrSidebarSort('status')
-    setLayoutTerminalDrawerHeight(280)
 
     const rawV1 = store.get(LAYOUT_STORAGE_KEY)
     expect(rawV1).toBeDefined()
@@ -82,7 +84,6 @@ describe('LayoutStore (vela:layout:v1)', () => {
     expect(parsed.railWidth).toBe(460)
     expect(parsed.inspectorWidth).toBe(600)
     expect(parsed.herdrSidebarSort).toBe('status')
-    expect(parsed.terminalDrawerHeight).toBe(280)
 
     expect(store.get('vela:sidebar-width')).toBe('340')
     expect(store.get('vela:rail-width')).toBe('460')
@@ -145,16 +146,16 @@ describe('LayoutStore (vela:layout:v1)', () => {
   test('useLayoutSelector selects scoped layout state inside React', () => {
     installMockLocalStorage()
     setLayoutThreadsDrawerOpen('proj-1', false)
-    setLayoutTerminalDrawerHeight(260)
+    setLayoutInspectorTab('scope-1', 'Changes')
 
     function Probe() {
       const open = useLayoutSelector((s) => s.threadsDrawerByProject['proj-1'])
-      const height = useLayoutSelector((s) => s.terminalDrawerHeight)
-      return createElement('span', null, `${String(open)}:${String(height)}`)
+      const tab = useLayoutSelector((s) => s.inspectorTabByScope['scope-1'])
+      return createElement('span', null, `${String(open)}:${String(tab)}`)
     }
 
     expect(renderToStaticMarkup(createElement(Probe))).toBe(
-      '<span>false:260</span>',
+      '<span>false:Changes</span>',
     )
   })
 
@@ -172,7 +173,6 @@ describe('LayoutStore (vela:layout:v1)', () => {
         sidebarWidth: 12,
         railWidth: 'not-a-number',
         herdrSidebarSort: 'invalid-sort',
-        terminalDrawerHeight: 50,
         threadsDrawerByProject: oversizedMap,
         threadsDrawerOrder: oversizedOrder,
       }),
@@ -182,7 +182,6 @@ describe('LayoutStore (vela:layout:v1)', () => {
     expect(snap.sidebarWidth).toBeNull()
     expect(snap.railWidth).toBeNull()
     expect(snap.herdrSidebarSort).toBe('space')
-    expect(snap.terminalDrawerHeight).toBeNull()
     expect(Object.keys(snap.threadsDrawerByProject)).toHaveLength(
       LAYOUT_MAX_SCOPES,
     )
@@ -194,5 +193,51 @@ describe('LayoutStore (vela:layout:v1)', () => {
     const recovered = getLayoutSnapshot()
     expect(recovered.herdrSidebarSort).toBe('space')
     expect(store.get(LAYOUT_STORAGE_KEY)).toBeUndefined()
+  })
+
+  test('routes herdr sidebar sort and useInspectorNavigation initial tab through LayoutStore', () => {
+    const store = installMockLocalStorage()
+    saveHerdrSidebarSortMode('name')
+    expect(loadHerdrSidebarSortMode()).toBe('name')
+    expect(
+      (
+        JSON.parse(store.get(LAYOUT_STORAGE_KEY)!) as {
+          herdrSidebarSort?: string
+        }
+      ).herdrSidebarSort,
+    ).toBe('name')
+
+    setLayoutInspectorTab('proj-saved', 'Files')
+    let restoredTab = ''
+    let defaultTab = ''
+    function Probe({
+      projectId,
+      onRead,
+    }: {
+      projectId: string
+      onRead: (t: string) => void
+    }) {
+      const { navigation } = useInspectorNavigation(projectId, () => {})
+      onRead(navigation.tab)
+      return createElement('span', null, navigation.tab)
+    }
+    renderToStaticMarkup(
+      createElement(Probe, {
+        projectId: 'proj-saved',
+        onRead: (t) => {
+          restoredTab = t
+        },
+      }),
+    )
+    renderToStaticMarkup(
+      createElement(Probe, {
+        projectId: 'proj-fresh',
+        onRead: (t) => {
+          defaultTab = t
+        },
+      }),
+    )
+    expect(restoredTab).toBe('Files')
+    expect(defaultTab).toBe('Overview')
   })
 })

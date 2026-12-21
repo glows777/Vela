@@ -20,6 +20,7 @@ import {
   isKnownAgentIconEngine,
 } from '../components/agent-icon.tsx'
 import { errorMessage } from '../errors.ts'
+import { useLayoutSelector } from '../frame/layout-store.ts'
 import { styles as sidebarStyles } from '../frame/sidebar-styles.ts'
 import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
@@ -51,7 +52,6 @@ import {
   HERDR_STATUS_TERMS_COLLAPSE_KEY,
   HERDR_TIME_TERMS_COLLAPSE_KEY,
   type HerdrSidebarSortMode,
-  loadHerdrSidebarSortMode,
   saveHerdrSidebarSortMode,
   sortHerdrSidebarModel,
 } from './herdr-sidebar-sort.ts'
@@ -128,9 +128,7 @@ export function SidebarAgents(props: {
   const snapshot = props.snapshot ?? storeSnapshot!
   const { current, onSelectAgent, onNewAgent } = props
   const [collapsed, setCollapsed] = useState(loadCollapsed)
-  const [sortMode, setSortMode] = useState<HerdrSidebarSortMode>(
-    loadHerdrSidebarSortMode,
-  )
+  const sortMode = useLayoutSelector((s) => s.herdrSidebarSort)
   const [nowMs, setNowMs] = useState(Date.now)
   const [openPopover, setOpenPopover] = useState<OpenPopover | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -189,7 +187,6 @@ export function SidebarAgents(props: {
   const connected = snapshot.connection === 'connected'
 
   const handleSortChange = useCallback((next: HerdrSidebarSortMode) => {
-    setSortMode(next)
     saveHerdrSidebarSortMode(next)
     setOpenPopover(null)
   }, [])
