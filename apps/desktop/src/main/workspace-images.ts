@@ -72,8 +72,8 @@ export async function readWorkspaceImage(
 
   if (session.worktreeId) {
     const tree = await rt.worktrees.get(session.worktreeId).catch(() => null)
+    if (tree?.environment && tree.environment !== 'local') return undefined
     if (tree && tree.status === 'active') {
-      if (tree.environment && tree.environment !== 'local') return undefined
       addRoot(tree.path)
       addRoot(tree.workspaceCwd)
       addRoot(tree.repoRoot)

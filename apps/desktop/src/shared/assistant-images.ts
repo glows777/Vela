@@ -20,7 +20,14 @@ const RAW_DOT_SEGMENT_RE = /(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i
 const ENCODED_UNSAFE_RE = /%(?:00|2f|5c)/i
 
 function parseLocalFileUrl(rawUrl: string): string | null {
-  if (ENCODED_UNSAFE_RE.test(rawUrl)) return null
+  if (
+    rawUrl.includes('\\') ||
+    rawUrl.includes('?') ||
+    rawUrl.includes('#') ||
+    ENCODED_UNSAFE_RE.test(rawUrl)
+  ) {
+    return null
+  }
   // Reject dot segments BEFORE WHATWG `new URL(...)` normalizes `..` or `%2e%2e` away.
   const withoutScheme = rawUrl.replace(FILE_SCHEME_RE, '')
   const rawPathPart = withoutScheme.startsWith('//')

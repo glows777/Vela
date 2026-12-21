@@ -24,7 +24,7 @@ import { isValidSessionId } from './parsers/normalize.ts'
 import type { ResolvedActiveBinding } from './transcript-watch.ts'
 
 const AGY_BRAIN_ROOT_RE =
-  /^(.*\/brain\/[^/]+)\/\.system_generated\/logs\/transcript(?:_full)?\.jsonl$/
+  /^(.*\/brain\/([^/]+))\/\.system_generated\/logs\/transcript(?:_full)?\.jsonl$/
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject NUL and C0/DEL control chars in root paths
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
 
@@ -148,7 +148,8 @@ function sanitizeAllowedRoot(raw: string | null | undefined): string | null {
   const isHomeRel = trimmed.startsWith('~/') && !trimmed.startsWith('~//')
   if (!isAbs && !isHomeRel) return null
   if (trimmed === '/' || trimmed === '~' || trimmed === '~/') return null
-  if (trimmed.split('/').includes('..')) return null
+  const parts = trimmed.split('/')
+  if (parts.includes('..') || parts.includes('.')) return null
   return trimmed
 }
 
@@ -190,9 +191,15 @@ export function deriveBindingArtifactRoots(
     if (binding.engine === 'agy') {
       const normalized = binding.path.replaceAll('\\', '/')
       const match = AGY_BRAIN_ROOT_RE.exec(normalized)
-      const root = match?.[1]
-        ? toRemoteOrLocalRoot(match[1], isRemote)
-        : agySessionBrainRoot(binding.sessionId, homeDir, agyDataDir, isRemote)
+      const root =
+        match?.[1] && match[2] && isValidSessionId(match[2])
+          ? toRemoteOrLocalRoot(match[1], isRemote)
+          : agySessionBrainRoot(
+              binding.sessionId,
+              homeDir,
+              agyDataDir,
+              isRemote,
+            )
       if (root) roots.push(root)
     } else {
       const dir = isRemote
@@ -285,6 +292,9 @@ export function createHerdrAssistantImageReader(
   ): Promise<string | undefined> => {
     const machine = terminal.machine
     if (!machine) return Promise.resolve(undefined)
+    const effectiveRoots = allowedRoots.filter(
+      (r) => isAbsolute(r) || r.startsWith('~/'),
+    )
     return imageCache.readRemoteExec(
       (opts) => options.client.machineExec(opts),
       {
@@ -295,11 +305,19 @@ export function createHerdrAssistantImageReader(
           REMOTE_READ_ASSISTANT_IMAGE_SCRIPT,
           '_',
           normalizedPath,
-          ...allowedRoots.filter((r) => isAbsolute(r) || r.startsWith('~/')),
+          ...effectiveRoots,
         ],
         thumbnail,
         cacheKey: thumbnail
-          ? `remote-asst\0${machine}\0${terminal.turn}\0${normalizedPath}`
+          ? JSON.stringify([
+              'remote-asst',
+              machine,
+              terminal.address,
+              terminal.turn,
+              terminal.status_ms ?? 0,
+              effectiveRoots,
+              normalizedPath,
+            ])
           : null,
       },
     )
@@ -315,7 +333,15 @@ export function createHerdrAssistantImageReader(
         (t) => t.address === terminalAddress,
       )
       if (!terminal) return Promise.resolve(undefined)
-      const flightKey = `${terminalAddress}\0${terminal.turn}\0${parsed.path}\0${thumbnail ? '1' : '0'}`
+      const flightKey = JSON.stringify([
+        terminalAddress,
+        terminal.turn,
+        terminal.status_ms ?? 0,
+        terminal.cwd,
+        terminal.foreground?.cwd ?? '',
+        parsed.path,
+        thumbnail,
+      ])
       return imageCache.dedupeInFlight(flightKey, async () => {
         const binding = options.resolveActiveBinding
           ? await options

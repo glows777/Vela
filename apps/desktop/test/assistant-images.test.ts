@@ -255,6 +255,11 @@ describe('shared assistant image path parsing & sentinel encoding', () => {
       'file:///tmp/../etc/passwd.png',
       'file:///tmp/./shot.png',
       'file:///tmp/..%2fetc/passwd.png',
+      'file:///tmp/sub/..\\ok.png',
+      'file:///tmp/sub\\%2e%2e\\ok.png',
+      'file:\\\\\\tmp\\a.png',
+      'file:///tmp/a.png?',
+      'file:///tmp/a.png#',
       'file:///tmp/a%00b.png',
       'file:///tmp/shot.png?foo=1',
       'file:///tmp/shot.png#L1',
@@ -429,6 +434,63 @@ describe('local Herdr assistant image reader security, allowed roots & caching',
     expect(claudeRoots).toEqual([
       path.join(home, '.claude', 'projects', 'repo'),
     ])
+
+    // Single-dot `.` conversation segments in agy brain paths and `.` segments in cwds are rejected.
+    expect(
+      deriveBindingArtifactRoots(
+        {
+          terminal,
+          binding: {
+            kind: 'file',
+            engine: 'agy',
+            sessionId: '.',
+            path: path.join(
+              home,
+              '.gemini',
+              'antigravity-cli',
+              'brain',
+              '.',
+              '.system_generated',
+              'logs',
+              'transcript.jsonl',
+            ),
+            source: 'manual',
+          },
+          homeDir: home,
+        },
+        false,
+      ),
+    ).toEqual([])
+    expect(
+      deriveBindingArtifactRoots(
+        {
+          terminal,
+          binding: {
+            kind: 'file',
+            engine: 'agy',
+            sessionId: '.',
+            path: '.gemini/antigravity-cli/brain/./.system_generated/logs/transcript.jsonl',
+            source: 'manual',
+          },
+          homeDir: home,
+        },
+        true,
+      ),
+    ).toEqual([])
+
+    const dotCwdTerminal = makeTerminal('t-dot', { cwd: `${cwd}/.` })
+    const dotClient: HerdrAttachmentImageClient = {
+      getSnapshot: () => ({ socketPath: null, terminals: [dotCwdTerminal] }),
+      machineExec: async () => {
+        throw new Error('unused')
+      },
+    }
+    expect(
+      await readHerdrAssistantImage(dotClient, 't-dot', cwdShot, {
+        home,
+        env: { HOME: home, TMPDIR: tmpDir },
+      }),
+    ).toBeUndefined()
   })
 
   test('fails closed on outside roots, bare $HOME or / cwd, symlinks, spoofed non-PNGs, >8 MiB, >32 MP, and FIFOs', async () => {
@@ -712,6 +774,131 @@ describe('remote SSH assistant image reader & POSIX sh script', () => {
     currentCwd = '/'
     expect(await reader.read('buildbox/t10', outsidePng)).toBeUndefined()
   })
+
+  test('isolates remote thumbnail cache across terminals on the same host and across same-turn rebind or cwd changes', async () => {
+    const root = makeTempDir('vela-herdr-asst-remote-cache-')
+    const remoteHome = path.join(root, 'home')
+    const repoA = path.join(root, 'repo-a')
+    const repoB = path.join(root, 'repo-b')
+    const remoteTmp = path.join(root, 'rtmp')
+    const convA = 'conv-alpha'
+    const convB = 'conv-beta'
+    const largePng = makePng(900, 600)
+    const thumbPng = makePng(240, 160)
+
+    const repoAPng = path.join(repoA, 'secret-a.png')
+    const brainAPng = path.join(
+      remoteHome,
+      '.gemini',
+      'antigravity-cli',
+      'brain',
+      convA,
+      'scratch',
+      'brain-a.png',
+    )
+    writeFile(repoAPng, largePng)
+    writeFile(brainAPng, largePng)
+    mkdirSync(repoB, { recursive: true })
+    mkdirSync(remoteTmp, { recursive: true })
+
+    let t10Cwd = repoA
+    let t10Conv = convA
+    let t10StatusMs = 1_700_000_000_000
+    const buildTerminals = () => [
+      makeTerminal('buildbox/t10', {
+        machine: 'buildbox',
+        cwd: t10Cwd,
+        turn: 1,
+        status_ms: t10StatusMs,
+      }),
+      makeTerminal('buildbox/t11', {
+        machine: 'buildbox',
+        cwd: repoB,
+        turn: 1,
+        status_ms: 1_700_000_000_000,
+      }),
+    ]
+
+    let execCount = 0
+    const client: HerdrAttachmentImageClient = {
+      getSnapshot: () => ({ socketPath: null, terminals: buildTerminals() }),
+      machineExec: async (opts) => {
+        execCount++
+        return execPosixScript(opts.argv!, {
+          HOME: remoteHome,
+          TMPDIR: remoteTmp,
+        })
+      },
+    }
+
+    const reader = createHerdrAssistantImageReader({
+      client,
+      resolveActiveBinding: async (addr) => {
+        const terminals = buildTerminals()
+        const term = terminals.find((t) => t.address === addr)
+        if (!term) return null
+        const cid = addr === 'buildbox/t10' ? t10Conv : convB
+        return {
+          terminal: term,
+          binding: {
+            kind: 'file',
+            engine: 'agy',
+            sessionId: cid,
+            path: `.gemini/antigravity-cli/brain/${cid}/.system_generated/logs/transcript.jsonl`,
+            source: 'lock',
+          },
+          homeDir: '/local/unused',
+        }
+      },
+      resizeImage: () => `data:image/png;base64,${thumbPng.toString('base64')}`,
+    })
+
+    const expectedThumb = `data:image/png;base64,${thumbPng.toString('base64')}`
+
+    // Terminal t10 warms remote thumbnail cache for its own repoA and convA images (turn 1).
+    expect(
+      await reader.read('buildbox/t10', repoAPng, { thumbnail: true }),
+    ).toBe(expectedThumb)
+    expect(
+      await reader.read('buildbox/t10', brainAPng, { thumbnail: true }),
+    ).toBe(expectedThumb)
+    expect(execCount).toBe(2)
+
+    // Same-turn sibling terminal t11 on the SAME remote host MUST NOT get cached hits for t10's files.
+    expect(
+      await reader.read('buildbox/t11', repoAPng, { thumbnail: true }),
+    ).toBeUndefined()
+    expect(
+      await reader.read('buildbox/t11', brainAPng, { thumbnail: true }),
+    ).toBeUndefined()
+    expect(execCount).toBe(4)
+
+    // Rebinding t10 to convB within the SAME turn 1 must invalidate brainA authorization (no stale hit).
+    t10Conv = convB
+    expect(
+      await reader.read('buildbox/t10', brainAPng, { thumbnail: true }),
+    ).toBeUndefined()
+    expect(execCount).toBe(5)
+
+    // Moving t10 cwd from repoA to repoB within the SAME turn 1 must invalidate repoA authorization.
+    t10Cwd = repoB
+    expect(
+      await reader.read('buildbox/t10', repoAPng, { thumbnail: true }),
+    ).toBeUndefined()
+    expect(execCount).toBe(6)
+
+    // Updating status_ms on t10 also busts the remote thumbnail cache cleanly even within turn 1.
+    t10Cwd = repoA
+    expect(
+      await reader.read('buildbox/t10', repoAPng, { thumbnail: true }),
+    ).toBe(expectedThumb)
+    const countBeforeStatusBump = execCount
+    t10StatusMs += 1000
+    expect(
+      await reader.read('buildbox/t10', repoAPng, { thumbnail: true }),
+    ).toBe(expectedThumb)
+    expect(execCount).toBe(countBeforeStatusBump + 1)
+  })
 })
 
 describe('Herdr IPC dispatch & Projects readWorkspaceImage', () => {
@@ -846,6 +1033,17 @@ describe('Herdr IPC dispatch & Projects readWorkspaceImage', () => {
           repoRoot: projectDir,
         },
       ],
+      [
+        'wt-docker-inactive',
+        {
+          id: 'wt-docker-inactive',
+          status: 'archived',
+          environment: 'docker-dev',
+          path: worktreeDir,
+          workspaceCwd: projectDir,
+          repoRoot: projectDir,
+        },
+      ],
     ])
     const sessions = new Map([
       [
@@ -868,6 +1066,17 @@ describe('Herdr IPC dispatch & Projects readWorkspaceImage', () => {
           kind: 'work',
           archived: false,
           location: { environment: 'docker-dev', cwd: projectDir },
+        },
+      ],
+      [
+        'sess-docker-inactive-wt',
+        {
+          id: 'sess-docker-inactive-wt',
+          projectId: null,
+          worktreeId: 'wt-docker-inactive',
+          kind: 'work',
+          archived: false,
+          location: null,
         },
       ],
       [
@@ -1006,6 +1215,16 @@ describe('Herdr IPC dispatch & Projects readWorkspaceImage', () => {
         opts,
       ),
     ).toBeUndefined()
+    // Inactive non-local worktree must still fail closed rather than falling through to standaloneWorkspace.
+    expect(
+      await readWorkspaceImage(
+        fakeRt,
+        { sessionId: 'sess-docker-inactive-wt', path: projImg },
+        [projectDir],
+        undefined,
+        opts,
+      ),
+    ).toBeUndefined()
     expect(
       await readWorkspaceImage(
         fakeRt,
@@ -1053,6 +1272,7 @@ describe('ReplyText & HerdrTranscriptBody assistant image Markdown rendering', (
     '',
     '- [verify-overlay-loading.png](file:///Users/dev/.gemini/antigravity-cli/brain/conv-1/scratch/verify-overlay-loading.png)',
     '- [![Wrapped](/tmp/c.png)](/tmp/c.png)',
+    '- [**![Nested wrapped](/tmp/d.png)**](/tmp/d.png)',
     '- [spec.pdf](file:///tmp/spec.pdf)',
     '- ![Vector](/tmp/icon.svg)',
     '- [Docs](https://docs.example.test/guide)',
@@ -1068,9 +1288,9 @@ describe('ReplyText & HerdrTranscriptBody assistant image Markdown rendering', (
       ),
     )
 
-    // 4 raster targets (`a.png`, `b.png`, `verify-overlay-loading.png`, wrapped `c.png`) render ImagePreview slots.
-    expect(html.match(/data-assistant-image="true"/g) ?? []).toHaveLength(4)
-    // Only the plain text link (not the wrapped `[![alt](c.png)](c.png)`) renders an image-link card.
+    // 5 raster targets (`a.png`, `b.png`, `verify-overlay-loading.png`, wrapped `c.png`, nested wrapped `d.png`) render ImagePreview slots.
+    expect(html.match(/data-assistant-image="true"/g) ?? []).toHaveLength(5)
+    // Only the plain text link (not `[![alt](c.png)](c.png)` or `[**![alt](d.png)**](d.png)`) renders an image-link card.
     expect(html.match(/data-assistant-image-link="true"/g) ?? []).toHaveLength(
       1,
     )

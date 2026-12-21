@@ -77,6 +77,18 @@ const STAGGER_STEP_MS = 16
 const STAGGER_CAP_MS = 80
 const CJK_CHUNK_SIZE = 3
 
+function containsImageElement(
+  children: readonly MarkdownChild[] | undefined,
+): boolean {
+  if (!children) return false
+  for (const child of children) {
+    if (child.type !== 'element') continue
+    if (child.tagName === 'img') return true
+    if (containsImageElement(child.children)) return true
+  }
+  return false
+}
+
 function MessageLink({
   children,
   href,
@@ -85,10 +97,7 @@ function MessageLink({
   const [failed, setFailed] = useState(false)
   const localImagePath = decodeAssistantImageSentinel(href)
   if (localImagePath) {
-    const wrapsImage = node?.children?.some(
-      (child) => child.type === 'element' && child.tagName === 'img',
-    )
-    if (wrapsImage) return <>{children}</>
+    if (containsImageElement(node?.children)) return <>{children}</>
     return (
       <LocalMarkdownImageLink key={localImagePath} path={localImagePath}>
         {children}
