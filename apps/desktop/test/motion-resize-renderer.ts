@@ -549,6 +549,27 @@ export async function verifyMotionAndResize(
         }),
         cancelSideChat: async () => {},
         closeSideChat: async () => {},
+        listCommands: async () => [],
+        enqueueMessage: async (input) => ({
+          id: 'hq-mock',
+          text: input.text,
+          createdAt: Date.now(),
+          attachments: [],
+        }),
+        steerMessage: async () => ({
+          dispatched: true,
+          steered: false,
+          engine: null,
+          uploadedPaths: [],
+        }),
+        sendQueuedNow: async () => ({
+          dispatched: false,
+          steered: false,
+          uploadedPaths: [],
+        }),
+        takeQueuedMessage: async () => null,
+        removeQueuedMessage: async () => false,
+        clearQueue: async () => {},
       }
 
       const bridge: Partial<DesktopBridge> = {

@@ -33,6 +33,7 @@ import {
   type HerdrNotificationControllerOptions,
 } from './notifications.ts'
 import { loadHerdrSettings, saveHerdrSettings } from './preferences.ts'
+import { HerdrQueueService } from './queue-service.ts'
 import {
   HerdrSessionTitleService,
   type VelaSessionTitleFetcher,
@@ -81,6 +82,7 @@ export type HerdrRuntime = {
   readonly seenTracker: SeenTracker<HerdrTerminal>
   readonly registry: HerdrAttachRegistry
   readonly transcriptService: HerdrTranscriptService
+  readonly queueService: HerdrQueueService
   handleRequest(sender: HerdrIpcSender, request: unknown): Promise<unknown>
   handleAttachControl(senderId: number, payload: unknown): void
   disconnectClient(senderId: number): void
@@ -175,6 +177,10 @@ export function createHerdrRuntime(
   })
   const slashCommandService = new HerdrSlashCommandService({
     homeDir: options?.home,
+  })
+  const queueService = new HerdrQueueService({
+    client,
+    notifySent: (address) => transcriptService.notifySent(address),
   })
   const attachmentImageReader = createHerdrAttachmentImageReader({
     client,
@@ -357,6 +363,7 @@ export function createHerdrRuntime(
     sideChatService,
     modelControlService,
     slashCommandService,
+    queueService,
     attachmentImageReader,
     assistantImageReader,
     launchOptions: {
@@ -427,6 +434,7 @@ export function createHerdrRuntime(
     sessionTitleService.observeSnapshot(snapshot)
     notificationController?.observeSnapshot(snapshot)
     emitSnapshot(snapshot)
+    queueService.observeSnapshot(snapshot)
   })
 
   client.start()
@@ -436,6 +444,7 @@ export function createHerdrRuntime(
     seenTracker,
     registry,
     transcriptService,
+    queueService,
     handleRequest(sender: HerdrIpcSender, request: unknown): Promise<unknown> {
       if (disposed) {
         return Promise.reject(new Error('Herdr runtime is disposed'))
@@ -531,6 +540,7 @@ export function createHerdrRuntime(
       notificationController?.dispose()
       modelControlService.dispose()
       slashCommandService.clear()
+      queueService.dispose()
       attachmentImageReader.clear()
       assistantImageReader.clear()
       sideChatService.dispose()

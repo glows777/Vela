@@ -206,5 +206,12 @@ export function createHerdrBridge(): HerdrBridge<Message> {
       ask({ method: 'getModelControl', terminal, refresh }),
     applyModelChange: (input) => ask({ method: 'applyModelChange', input }),
     listCommands: (terminal) => ask({ method: 'listCommands', terminal }),
+    enqueueMessage: (input) => ask({ method: 'enqueueMessage', input }),
+    steerMessage: (input) => ask({ method: 'steerMessage', input }),
+    sendQueuedNow: (input) => ask({ method: 'sendQueuedNow', input }),
+    takeQueuedMessage: (input) => ask({ method: 'takeQueuedMessage', input }),
+    removeQueuedMessage: (input) =>
+      ask({ method: 'removeQueuedMessage', input }),
+    clearQueue: (terminal) => ask({ method: 'clearQueue', terminal }),
   }
 }

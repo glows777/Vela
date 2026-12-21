@@ -1,5 +1,6 @@
 import {
   ArrowUp,
+  CornerDownLeft,
   FileText,
   Image,
   Paperclip,
@@ -74,6 +75,11 @@ export function Composer({
   onSlashCommand,
   onConfirm,
   onSend,
+  onSteer,
+  sendLabel,
+  sendTitle,
+  steerLabel,
+  steerTitle,
   onStop,
   renderToolbar,
   toolbarEnd,
@@ -96,6 +102,16 @@ export function Composer({
     attachments: ComposerAttachment[] | undefined,
     isCurrent: () => boolean,
   ) => Promise<boolean>
+  /** Optional immediate mid-turn steer handler used while `running` (⌘↩ / ⌥↩ / Ctrl+Enter / Alt+Enter or Steer button). */
+  onSteer?: (
+    text: string,
+    attachments: ComposerAttachment[] | undefined,
+    isCurrent: () => boolean,
+  ) => Promise<boolean>
+  sendLabel?: string
+  sendTitle?: string
+  steerLabel?: string
+  steerTitle?: string
   /** When running, queued, or waiting, shows a Stop square (beside Send while a draft or attachment is present). */
   onStop?: () => void
   renderToolbar?: (ctx: ComposerToolbarContext) => ReactNode
@@ -188,7 +204,11 @@ export function Composer({
     }
   }, [activeQuery, filteredCommands.length])
 
-  const runTextOrCommand = (rawBody = draft.text, clear = true) => {
+  const runTextOrCommand = (
+    rawBody = draft.text,
+    clear = true,
+    submitFn: typeof onSend = onSend,
+  ) => {
     const body = rawBody.trim()
     const skipSlash = slashDismissed && rawBody === text
     setSlashForcedOpen(false)
@@ -214,7 +234,7 @@ export function Composer({
     const source = field.current
     const isCurrent = () =>
       !!source?.isConnected && source.dataset.draft === draftKey
-    draft.submit(body, onSend, isCurrent, command, clear, onConfirm)
+    draft.submit(body, submitFn, isCurrent, command, clear, onConfirm)
   }
 
   const selectSlashItem = (item: SlashCommandItem) => {
@@ -622,7 +642,16 @@ export function Composer({
             }
             if (event.key === 'Enter' && !event.shiftKey) {
               event.preventDefault()
-              runTextOrCommand()
+              const steerShortcut = Boolean(
+                running &&
+                  onSteer &&
+                  (event.metaKey || event.ctrlKey || event.altKey),
+              )
+              runTextOrCommand(
+                draft.text,
+                true,
+                steerShortcut ? onSteer : onSend,
+              )
             }
           }}
         />
@@ -693,13 +722,38 @@ export function Composer({
                         />
                       </motion.button>
                     ) : null}
+                    {running && onSteer && canSend ? (
+                      <motion.button
+                        key="steer"
+                        type="button"
+                        {...actionBtnMotion}
+                        className={styles.steer}
+                        data-composer-steer="true"
+                        aria-label={steerLabel ?? 'Steer now'}
+                        title={steerTitle}
+                        disabled={sendDisabled}
+                        whileTap={
+                          reduced || sendDisabled ? undefined : { scale: 0.96 }
+                        }
+                        onClick={() =>
+                          runTextOrCommand(draft.text, true, onSteer)
+                        }
+                      >
+                        <CornerDownLeft size={12} aria-hidden="true" />
+                        <span>Steer</span>
+                      </motion.button>
+                    ) : null}
                     {canSend || !onStop ? (
                       <motion.button
                         key="send"
                         type="submit"
                         {...actionBtnMotion}
                         className={styles.send}
-                        aria-label="Send"
+                        data-composer-submit-mode={
+                          running && onSteer ? 'queue' : 'send'
+                        }
+                        aria-label={sendLabel ?? 'Send'}
+                        title={sendTitle}
                         disabled={sendDisabled}
                         whileTap={
                           reduced || sendDisabled ? undefined : { scale: 0.96 }

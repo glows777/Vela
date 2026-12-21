@@ -30,6 +30,7 @@ import { HerdrBindBanner } from './herdr-bind-banner.tsx'
 import { HerdrChatDrawer } from './herdr-chat-drawer.tsx'
 import {
   useHerdrFindInSession,
+  useHerdrQueueDockActions,
   useHerdrSend,
   useHerdrTerminalActions,
   useHerdrTerminalKeepAlive,
@@ -321,13 +322,15 @@ export function HerdrChatView({
     setNotice,
   )
 
-  const handleSend = useHerdrSend({
+  const { handleSend, handleSteer } = useHerdrSend({
     address: terminal.address,
     cwd: terminal.cwd,
+    isWorking,
     enqueueOptimistic: optimistic.enqueue,
     rollbackOptimistic: optimistic.rollback,
     askSideChat: sideChat.ask,
     isTuiCommand: commands.isTuiCommand,
+    isImmediateSlashCommand: commands.isImmediateSlashCommand,
     shouldSkipOptimisticBubble: commands.shouldSkipOptimisticBubble,
     conversationRef,
     setPendingSendCount,
@@ -339,6 +342,18 @@ export function HerdrChatView({
     () => setComposerFocusSignal((n) => n + 1),
     [],
   )
+  const terminalQueue = snapshot?.queues?.[terminal.address]
+  const queueActions = useHerdrQueueDockActions({
+    address: terminal.address,
+    queue: terminalQueue,
+    activeAddressRef,
+    enqueueOptimistic: optimistic.enqueue,
+    rollbackOptimistic: optimistic.rollback,
+    shouldSkipOptimisticBubble: commands.shouldSkipOptimisticBubble,
+    conversationRef,
+    focusComposer,
+    setNotice,
+  })
   const messageActions = useHerdrMessageActions({
     terminalAddress: terminal.address,
     activeAddressRef,
@@ -638,7 +653,10 @@ export function HerdrChatView({
                     isLive={isLive}
                     isGuiChat={isGuiChat}
                     isWorking={isWorking}
+                    isMac={isMac}
                     supportsSideChat={supportsSideChat}
+                    queue={terminalQueue}
+                    queueBusy={queueActions.busy}
                     notice={notice}
                     boundTranscript={boundTranscript}
                     detectedEngine={detectedEngine}
@@ -652,6 +670,11 @@ export function HerdrChatView({
                     onFocusComposer={focusComposer}
                     onConfirmSend={handleConfirmSend}
                     onSend={handleSend}
+                    onSteer={handleSteer}
+                    onQueueSendNow={queueActions.handleSendNow}
+                    onQueueEdit={queueActions.handleEdit}
+                    onQueueRemove={queueActions.handleRemove}
+                    onQueueClear={queueActions.handleClear}
                     onStop={actions.handleStop}
                     onOpenTerminal={openInteractiveTerminal}
                     editingResend={messageActions.editingResend}

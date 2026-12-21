@@ -39,6 +39,8 @@ export const styles = {
   spacer: 'flex-auto',
   actions: 'relative inline-flex flex-none items-center gap-1.5 ml-auto',
   send: 'grid flex-none place-items-center size-7 p-0 border-0 rounded-[var(--vela-radius-round)] bg-button text-on-button transition-[background-color,color] duration-fast ease-standard active:not-disabled:bg-button-active disabled:bg-sidebar-selected disabled:text-canvas',
+  steer:
+    'inline-flex flex-none items-center gap-1 h-7 px-2.5 border-0 rounded-[var(--vela-radius-pill)] bg-fill-quiet text-ink text-[11.5px] font-medium leading-none cursor-default select-none transition-[background-color,color,opacity] duration-fast ease-standard hover:not-disabled:bg-sidebar-selected active:not-disabled:bg-surface-active disabled:opacity-45',
   stopSecondary:
     'bg-fill-quiet text-ink hover:not-disabled:bg-sidebar-selected active:not-disabled:bg-surface-active',
 } as const

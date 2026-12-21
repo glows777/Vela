@@ -429,23 +429,21 @@ export function setActiveOpenArtifactForScope(
 
 /**
  * Queries `openArtifacts.getContext` for the active Open Artifact in `scope` and
- * prepends `promptBlock` to the user turn text (NEVER modifying system prompts).
- * Fails open to raw `text` immediately when offline or after 800ms.
+ * returns the bounded `promptBlock` prefix (or `undefined` when offline/absent/timed out).
  */
-export async function prependActiveOpenArtifactContext(
+export async function readActiveOpenArtifactContextPrefix(
   scope: string,
-  text: string,
   caller: OpenArtifactsSessionCaller,
-): Promise<string> {
+): Promise<string | undefined> {
   const activeUrl = activeUrlByScope.get(scope)
-  if (!activeUrl || !text.trim()) return text
+  if (!activeUrl) return undefined
   const bridge = getBridge()
   if (
     !bridge ||
     snapshot.status.state !== 'connected' ||
     typeof bridge.getContext !== 'function'
   ) {
-    return text
+    return undefined
   }
 
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -457,11 +455,26 @@ export async function prependActiveOpenArtifactContext(
       }),
     ])
     const block = result?.promptBlock?.trim()
-    if (!block) return text
-    return `${block}\n\n${text}`
+    return block || undefined
   } catch {
-    return text
+    return undefined
   } finally {
     if (timer) clearTimeout(timer)
   }
+}
+
+/**
+ * Queries `openArtifacts.getContext` for the active Open Artifact in `scope` and
+ * prepends `promptBlock` to the user turn text (NEVER modifying system prompts).
+ * Fails open to raw `text` immediately when offline or after 800ms.
+ */
+export async function prependActiveOpenArtifactContext(
+  scope: string,
+  text: string,
+  caller: OpenArtifactsSessionCaller,
+): Promise<string> {
+  if (!text.trim()) return text
+  const block = await readActiveOpenArtifactContextPrefix(scope, caller)
+  if (!block) return text
+  return `${block}\n\n${text}`
 }

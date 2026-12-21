@@ -1,5 +1,18 @@
 /** Serializable Herdr protocol types and IPC contract shared across Electron processes. */
 
+import type {
+  HerdrApprovalAction,
+  HerdrApprovalKind,
+  HerdrApprovalSnapshot,
+  HerdrResolveApprovalInput,
+  HerdrResolveApprovalResult,
+  HerdrSideChatAskInput,
+  HerdrSideChatAskResult,
+  HerdrSideChatCancelInput,
+  HerdrSideChatCloseInput,
+  HerdrSideChatErrorCode,
+  HerdrSideChatVia,
+} from './herdr-interactions.ts'
 import {
   DEFAULT_HERDR_SETTINGS,
   type HerdrMachineAddInput,
@@ -17,9 +30,29 @@ import type {
   HerdrModelState,
   HerdrModelVia,
 } from './herdr-model.ts'
+import {
+  HERDR_MAX_QUEUE_ATTACHMENTS,
+  HERDR_MAX_QUEUE_ITEMS,
+  type HerdrEnqueueMessageInput,
+  type HerdrQueueAttachmentInput,
+  type HerdrQueueAttachmentMeta,
+  type HerdrQueuedItemSummary,
+  type HerdrQueueItemInput,
+  type HerdrQueuePauseReason,
+  type HerdrSendQueuedNowInput,
+  type HerdrSendQueuedNowResult,
+  type HerdrSteerMessageInput,
+  type HerdrSteerMessageResult,
+  type HerdrTakenQueuedItem,
+  type HerdrTerminalQueueState,
+} from './herdr-queue.ts'
 
 export type {
+  HerdrApprovalAction,
+  HerdrApprovalKind,
+  HerdrApprovalSnapshot,
   HerdrControlCapability,
+  HerdrEnqueueMessageInput,
   HerdrMachineAddInput,
   HerdrMachineRenameInput,
   HerdrModeChoice,
@@ -29,10 +62,33 @@ export type {
   HerdrModelChoice,
   HerdrModelState,
   HerdrModelVia,
+  HerdrQueueAttachmentInput,
+  HerdrQueueAttachmentMeta,
+  HerdrQueuedItemSummary,
+  HerdrQueueItemInput,
+  HerdrQueuePauseReason,
+  HerdrResolveApprovalInput,
+  HerdrResolveApprovalResult,
+  HerdrSendQueuedNowInput,
+  HerdrSendQueuedNowResult,
   HerdrSettings,
+  HerdrSideChatAskInput,
+  HerdrSideChatAskResult,
+  HerdrSideChatCancelInput,
+  HerdrSideChatCloseInput,
+  HerdrSideChatErrorCode,
+  HerdrSideChatVia,
   HerdrSpaceRenameInput,
+  HerdrSteerMessageInput,
+  HerdrSteerMessageResult,
+  HerdrTakenQueuedItem,
+  HerdrTerminalQueueState,
 }
-export { DEFAULT_HERDR_SETTINGS }
+export {
+  DEFAULT_HERDR_SETTINGS,
+  HERDR_MAX_QUEUE_ATTACHMENTS,
+  HERDR_MAX_QUEUE_ITEMS,
+}
 
 export const HERDR_REQUEST = 'vela:herdr-request'
 export const HERDR_SNAPSHOT = 'vela:herdr-snapshot'
@@ -177,6 +233,8 @@ export type HerdrSnapshot = {
   herdrAppAvailable: boolean
   /** Auto-resolved session titles keyed by qualified terminal address. */
   sessionTitles: Record<string, string>
+  /** Desktop-managed per-terminal follow-up message queues keyed by qualified terminal address. */
+  queues?: Record<string, HerdrTerminalQueueState>
   error?: string
 }
 
@@ -415,92 +473,6 @@ export type HerdrTranscriptState<TMessage = unknown> = {
   error?: string
 }
 
-export type HerdrApprovalKind = 'permission' | 'question' | 'auth'
-
-type HerdrApprovalMode =
-  | 'numbered'
-  | 'confirm'
-  | 'text-input'
-  | 'inline-terminal'
-
-type HerdrApprovalOption = {
-  label: string
-  keys: string[]
-  primary?: boolean
-}
-
-type HerdrParsedApproval = {
-  kind: HerdrApprovalKind
-  mode: HerdrApprovalMode
-  title: string
-  screen: string
-  options?: HerdrApprovalOption[]
-}
-
-export type HerdrApprovalSnapshot = {
-  address: string
-  foregroundPid: number | null
-  turn: number
-  statusKind: HerdrApprovalKind | null
-  parsed: HerdrParsedApproval
-  observedAtMs: number
-}
-
-export type HerdrApprovalAction =
-  | { kind: 'keys'; keys: string[] }
-  | { kind: 'text'; text: string }
-
-export type HerdrResolveApprovalInput = {
-  terminal: string
-  expectedForegroundPid: number | null
-  expectedTurn: number
-  action: HerdrApprovalAction
-}
-
-export type HerdrResolveApprovalResult =
-  | { ok: true; via: 'automatic_input' | 'keys' | 'send' }
-  | { ok: false; stale: boolean; reason: string }
-
-export type HerdrSideChatVia = 'fork' | 'native' | 'summary'
-
-export type HerdrSideChatErrorCode =
-  | 'side_question_unsupported'
-  | 'side_question_no_conversation'
-  | 'side_question_busy'
-  | 'side_question_invalid'
-  | 'side_question_gone'
-  | 'side_question_cancelled'
-  | 'side_question_timeout'
-  | 'side_question_failed'
-
-export type HerdrSideChatAskInput = {
-  terminal: string
-  question: string
-  requestId: string
-  thread?: string
-}
-
-export type HerdrSideChatAskResult =
-  | {
-      ok: true
-      answer: string
-      via: HerdrSideChatVia
-      thread: string | null
-    }
-  | {
-      ok: false
-      code: HerdrSideChatErrorCode
-      message: string
-    }
-
-export type HerdrSideChatCancelInput = {
-  requestId: string
-}
-
-export type HerdrSideChatCloseInput = {
-  thread: string
-}
-
 export type HerdrRequest =
   | { method: 'getSnapshot' }
   | { method: 'reconnect' }
@@ -564,6 +536,12 @@ export type HerdrRequest =
   | { method: 'getModelControl'; terminal: string; refresh?: boolean }
   | { method: 'applyModelChange'; input: HerdrModelChangeInput }
   | { method: 'listCommands'; terminal: string }
+  | { method: 'enqueueMessage'; input: HerdrEnqueueMessageInput }
+  | { method: 'steerMessage'; input: HerdrSteerMessageInput }
+  | { method: 'sendQueuedNow'; input: HerdrSendQueuedNowInput }
+  | { method: 'takeQueuedMessage'; input: HerdrQueueItemInput }
+  | { method: 'removeQueuedMessage'; input: HerdrQueueItemInput }
+  | { method: 'clearQueue'; terminal: string }
 
 /**
  * Renderer-facing Herdr contract (`window.vela.herdr`).
@@ -657,6 +635,18 @@ export interface HerdrBridge<TMessage = unknown> {
     input: HerdrModelChangeInput,
   ): Promise<HerdrModelChangeResult>
   listCommands(terminal: string): Promise<HerdrSlashCommand[]>
+  enqueueMessage(
+    input: HerdrEnqueueMessageInput,
+  ): Promise<HerdrQueuedItemSummary>
+  steerMessage(input: HerdrSteerMessageInput): Promise<HerdrSteerMessageResult>
+  sendQueuedNow(
+    input: HerdrSendQueuedNowInput,
+  ): Promise<HerdrSendQueuedNowResult>
+  takeQueuedMessage(
+    input: HerdrQueueItemInput,
+  ): Promise<HerdrTakenQueuedItem | null>
+  removeQueuedMessage(input: HerdrQueueItemInput): Promise<boolean>
+  clearQueue(terminal: string): Promise<void>
 }
 
 const ENGINE_ALIASES: Readonly<Record<string, string>> = {
