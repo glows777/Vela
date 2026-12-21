@@ -572,7 +572,7 @@ export function TerminalPane({
   ])
 
   // Fit & resize once AFTER `engaged` commits `overflow-hidden` to DOM (removing classic
-  // scrollbar gutters before measuring so clicking to engage emits strictly 1 RESIZE).
+  // scrollbar gutters before measuring so clicking or ⌘J-engaging emits strictly 1 RESIZE).
   useLayoutEffect(() => {
     void engageSeq
     const pending = pendingEngageFitRef.current
@@ -581,6 +581,7 @@ export function TerminalPane({
       pendingEngageFitRef.current = null
       return
     }
+    if (!engaged) return
     pendingEngageFitRef.current = null
     const term = termRef.current
     const fitAddon = fitRef.current
@@ -599,7 +600,7 @@ export function TerminalPane({
     } else if (pending.preserveViewportY !== null) {
       term.scrollToLine(pending.preserveViewportY)
     }
-  }, [engageSeq, syncPtySize, visible])
+  }, [engaged, engageSeq, syncPtySize, visible])
 
   // Re-evaluate unfocused horizontal overflow whenever engagement or attach status changes.
   useEffect(() => {

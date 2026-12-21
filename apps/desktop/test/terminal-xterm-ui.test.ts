@@ -1226,14 +1226,18 @@ test('unfocused 188x51 terminal uses overflow-auto, auto-scrolls bottom prompt i
   }
 }, 60_000)
 
-test('classic always-visible scrollbars on unfocused 188x51 terminal emit strictly 1 RESIZE on click-to-engage (no pre-commit gutter churn)', async () => {
+test('classic always-visible scrollbars on unfocused 188x51 terminal emit strictly 1 RESIZE on click-to-engage and on Chat -> ⌘J', async () => {
   const tallOutput = `${Array.from({ length: 50 }, (_, i) => `CLASSIC_${String(i + 1).padStart(2, '0')} ${'y'.repeat(140)}`).join('\r\n')}\r\nCLASSIC_PROMPT_51 > `
   const script = await installSwitchScrollHarness(page, {
     terminals: [
       makeHerdrAgentTerminal('t-classic', 'Classic Scrollbar Agent', 188, 51),
+      makeHerdrAgentTerminal('t-classic-cmdj', 'Classic CmdJ Agent', 188, 51),
     ],
     profileFontSize: 16,
-    initialDataByTerminal: { 't-classic': tallOutput },
+    initialDataByTerminal: {
+      't-classic': tallOutput,
+      't-classic-cmdj': tallOutput,
+    },
   })
   const pageErrors: string[] = []
   const onPageError = (err: Error) => pageErrors.push(err.message)
@@ -1241,6 +1245,10 @@ test('classic always-visible scrollbars on unfocused 188x51 terminal emit strict
 
   try {
     await openRenderer()
+    const isMac = await page.evaluate(() =>
+      navigator.platform.startsWith('Mac'),
+    )
+    const mod = isMac ? 'Meta' : 'Control'
     // Force classic non-overlay scrollbars (matching Linux/Windows/macOS-Always) so gutters consume clientWidth/clientHeight.
     await page.addStyleTag({
       content: `
@@ -1254,10 +1262,8 @@ test('classic always-visible scrollbars on unfocused 188x51 terminal emit strict
       .click()
     await page.getByText('Ready on t-classic', { exact: true }).waitFor()
 
-    await page
-      .getByRole('radiogroup', { name: 'View mode' })
-      .getByText('Terminal', { exact: true })
-      .click()
+    const viewModeGroup = page.getByRole('radiogroup', { name: 'View mode' })
+    await viewModeGroup.getByText('Terminal', { exact: true }).click()
     const termStage = page.locator('[data-herdr-terminal-stage="true"]')
     await termStage
       .locator('[data-terminal-pane="true"][data-terminal-status="attached"]')
@@ -1270,7 +1276,10 @@ test('classic always-visible scrollbars on unfocused 188x51 terminal emit strict
       return {
         gutterX: Math.round(rect.width - el.clientWidth),
         gutterY: Math.round(rect.height - el.clientHeight),
-        resizeCount: window.__terminalSwitchScrollTest?.resizeCalls.length ?? 0,
+        resizeCount:
+          window.__terminalSwitchScrollTest?.resizeCalls.filter(
+            (c) => c.terminal === 't-classic',
+          ).length ?? 0,
       }
     })
     expect(gutterMetrics.gutterX).toBeGreaterThanOrEqual(10)
@@ -1285,9 +1294,56 @@ test('classic always-visible scrollbars on unfocused 188x51 terminal emit strict
       engaged: el.getAttribute('data-terminal-engaged'),
       scrollTop: el.scrollTop,
       scrollLeft: el.scrollLeft,
-      resizeCount: window.__terminalSwitchScrollTest?.resizeCalls.length ?? 0,
+      resizeCount:
+        window.__terminalSwitchScrollTest?.resizeCalls.filter(
+          (c) => c.terminal === 't-classic',
+        ).length ?? 0,
     }))
     expect(afterEngage).toEqual({
+      engaged: 'true',
+      scrollTop: 0,
+      scrollLeft: 0,
+      resizeCount: 1,
+    })
+
+    // Unfocused 188x51 with classic scrollbars -> hide to Chat -> ⌘J/Ctrl+J must also wait for
+    // committed overflow-hidden before fitting, emitting strictly 1 RESIZE (not 2).
+    await sidebar.getByRole('button', { name: /Classic CmdJ Agent/ }).click()
+    await page.getByText('Ready on t-classic-cmdj', { exact: true }).waitFor()
+    await viewModeGroup.getByText('Terminal', { exact: true }).click()
+    await termStage
+      .locator(
+        '[data-terminal-address="t-classic-cmdj"][data-terminal-status="attached"]',
+      )
+      .waitFor()
+    await settleFrames(page)
+    await viewModeGroup.getByText('Chat', { exact: true }).click()
+    await termStage.waitFor({ state: 'hidden' })
+    await settleFrames(page)
+    expect(
+      await page.evaluate(
+        () =>
+          window.__terminalSwitchScrollTest?.resizeCalls.filter(
+            (c) => c.terminal === 't-classic-cmdj',
+          ).length ?? 0,
+      ),
+    ).toBe(0)
+
+    await page.keyboard.press(`${mod}+j`)
+    await termStage.waitFor()
+    await settleFrames(page)
+    const afterCmdJ = await termStage
+      .getByRole('application', { name: 'Terminal' })
+      .evaluate((el) => ({
+        engaged: el.getAttribute('data-terminal-engaged'),
+        scrollTop: el.scrollTop,
+        scrollLeft: el.scrollLeft,
+        resizeCount:
+          window.__terminalSwitchScrollTest?.resizeCalls.filter(
+            (c) => c.terminal === 't-classic-cmdj',
+          ).length ?? 0,
+      }))
+    expect(afterCmdJ).toEqual({
       engaged: 'true',
       scrollTop: 0,
       scrollLeft: 0,
