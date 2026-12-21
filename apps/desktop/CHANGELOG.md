@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed missing context usage ring (`HerdrContextRing`) on real Antigravity CLI (`agy`) sessions by reading top-level `input_tokens`, `cache_read_tokens`, and `cache_creation_tokens` on `PLANNER_RESPONSE` rows when nested `usage` objects are absent, ignored trailing `<synthetic>` assistant rows in Claude transcripts so real model badges and `1M` inference are preserved, and switched Codex's missing-window fallback from hardcoded `200_000` to `inferKnownContextWindow(model)`. [#1070](https://github.com/glows777/Vela/issues/1070)
+
 ## [0.14.17] - 2026-12-21
 
 ### Added
