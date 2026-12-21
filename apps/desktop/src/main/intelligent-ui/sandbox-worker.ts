@@ -9,7 +9,7 @@
  * - LRU cap of 24 live instances and full handle/timer teardown on dispose
  *
  * The runtime bridge handle is held exclusively by the host outside `globalThis`,
- * so untrusted guest code cannot forge `inUserEvent` or bypass timer quotas.
+ * and every emitted tree/action payload is strictly validated by `validate.ts`.
  */
 
 import { isMainThread, parentPort, workerData } from 'node:worker_threads'
@@ -28,6 +28,13 @@ import {
   type VelaUiRenderResult,
   type VelaUiTree,
 } from '../../shared/intelligent-ui/types.ts'
+import {
+  classifyVmError,
+  extractVmErrorMessage,
+  toValidationError,
+  validateSandboxActions,
+  validateSandboxTree,
+} from './validate.ts'
 import { createQuickJsModule } from './wasm-loader.ts'
 
 export type WorkerRequestMessage =
@@ -117,69 +124,7 @@ type VmEvalOutcome =
       readonly discard: boolean
     }
 
-function extractErrorMessage(dumped: unknown): string {
-  if (typeof dumped === 'string') return dumped
-  if (dumped && typeof dumped === 'object') {
-    const obj = dumped as { name?: unknown; message?: unknown }
-    const name = typeof obj.name === 'string' ? obj.name : ''
-    const message = typeof obj.message === 'string' ? obj.message : ''
-    if (name && message && !message.startsWith(`${name}:`)) {
-      return `${name}: ${message}`
-    }
-    if (message) return message
-    if (name) return name
-  }
-  return String(dumped ?? 'Unknown sandbox error')
-}
-
-function classifyVmError(
-  dumped: unknown,
-  interrupted: boolean,
-  memoryExceeded: boolean,
-  evalTimeoutMs: number,
-  memoryBytes: number,
-): VelaUiError {
-  if (memoryExceeded) {
-    const mib = Math.round(memoryBytes / (1024 * 1024))
-    return {
-      code: 'memory_limit',
-      message: `Interactive view exceeded the ${mib} MiB memory limit.`,
-    }
-  }
-  const raw = extractErrorMessage(dumped)
-  if (interrupted || /\binterrupted\b/i.test(raw)) {
-    return {
-      code: 'timeout',
-      message: `Interactive view exceeded the ${evalTimeoutMs} ms execution budget.`,
-    }
-  }
-  if (/out of memory/i.test(raw)) {
-    const mib = Math.round(memoryBytes / (1024 * 1024))
-    return {
-      code: 'memory_limit',
-      message: `Interactive view exceeded the ${mib} MiB memory limit.`,
-    }
-  }
-  const nodeLimitIdx = raw.indexOf('__VELA_NODE_LIMIT__:')
-  if (nodeLimitIdx >= 0) {
-    return {
-      code: 'node_limit',
-      message: raw.slice(nodeLimitIdx + '__VELA_NODE_LIMIT__:'.length).trim(),
-    }
-  }
-  const depthLimitIdx = raw.indexOf('__VELA_DEPTH_LIMIT__:')
-  if (depthLimitIdx >= 0) {
-    return {
-      code: 'depth_limit',
-      message: raw.slice(depthLimitIdx + '__VELA_DEPTH_LIMIT__:'.length).trim(),
-    }
-  }
-  const secIdx = raw.indexOf('SecurityError:')
-  if (secIdx >= 0) {
-    return { code: 'security_error', message: raw.slice(secIdx).trim() }
-  }
-  return { code: 'runtime_error', message: raw }
-}
+const MEMORY_USED_RE = /^memory used\s+\d+\s+(\d+)/m
 
 function shouldDiscardInstance(code: VelaUiError['code']): boolean {
   return code === 'timeout' || code === 'memory_limit'
@@ -192,7 +137,13 @@ export function createSandboxHost(
   const maxInstances = options.maxInstances ?? VELA_UI_LIMITS.maxInstances
   const evalTimeoutMs = options.evalTimeoutMs ?? VELA_UI_LIMITS.evalTimeoutMs
   const memoryBytes = options.memoryBytes ?? VELA_UI_LIMITS.memoryBytes
-  const stackBytes = options.stackBytes ?? VELA_UI_LIMITS.stackBytes
+  // Cap QuickJS-NG WASM stack strictly below macOS's 512 KiB secondary pthread stack
+  // so deep guest recursion hits QuickJS's clean JS_CheckStackOverflow instead of
+  // blowing the host worker thread stack mid-WASM call.
+  const stackBytes = Math.min(
+    options.stackBytes ?? VELA_UI_LIMITS.stackBytes,
+    256 * 1024,
+  )
 
   let modulePromise: Promise<QuickJSWASMModule> | null = null
   const instances = new Map<string, SandboxInstance>()
@@ -215,23 +166,54 @@ export function createSandboxHost(
     inst.timers.clear()
   }
 
-  function getMemoryUsedBytes(
-    runtime: QuickJSRuntime,
-    context: QuickJSContext,
-  ): number {
-    const usage = runtime.computeMemoryUsage()
-    const usedProp = context.getProp(usage, 'memory_used_size')
+  function getMemoryUsedBytes(runtime: QuickJSRuntime): number {
     try {
-      return context.getNumber(usedProp)
-    } finally {
-      usedProp.dispose()
-      usage.dispose()
+      // Use C-side dumpMemoryUsage() instead of computeMemoryUsage() to avoid
+      // allocating a hidden system JSContext or JS handles inside an OOM VM.
+      const report = runtime.dumpMemoryUsage()
+      const match = MEMORY_USED_RE.exec(report)
+      return match ? Number(match[1]) : 0
+    } catch {
+      return memoryBytes + 1
     }
+  }
+
+  function safeDumpAndDispose(
+    inst: SandboxInstance,
+    handle: QuickJSHandle,
+  ): unknown {
+    try {
+      inst.runtime.setMemoryLimit(-1)
+      return inst.context.dump(handle)
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err)
+    } finally {
+      handle.dispose()
+      if (!inst.disposed) {
+        try {
+          inst.runtime.setMemoryLimit(memoryBytes)
+        } catch {
+          // Ignore if runtime is already shutting down.
+        }
+      }
+    }
+  }
+
+  function consumeFaultResult(
+    inst: SandboxInstance,
+    result:
+      | { value: QuickJSHandle; error?: undefined }
+      | { error: QuickJSHandle; value?: undefined },
+  ): unknown {
+    if (result.error) {
+      return safeDumpAndDispose(inst, result.error)
+    }
+    result.value.dispose()
+    return null
   }
 
   function runWithBudget<T>(
     runtime: QuickJSRuntime,
-    context: QuickJSContext,
     timeoutMs: number,
     fn: () => T,
   ): {
@@ -242,25 +224,29 @@ export function createSandboxHost(
   } {
     const started = performance.now()
     const deadline = started + timeoutMs
+    let lastMemCheck = started
     let interrupted = false
     let memoryExceeded = false
     runtime.setInterruptHandler(() => {
-      if (performance.now() >= deadline) {
+      const now = performance.now()
+      if (now >= deadline) {
         interrupted = true
         return true
       }
-      if (getMemoryUsedBytes(runtime, context) > memoryBytes) {
-        memoryExceeded = true
-        return true
+      // Sample heap usage at most every 10 ms so normal renders pay zero C heap walks
+      // while sustained cumulative allocation loops still abort cleanly mid-execution.
+      if (now - lastMemCheck >= 10) {
+        lastMemCheck = now
+        if (getMemoryUsedBytes(runtime) > memoryBytes) {
+          memoryExceeded = true
+          return true
+        }
       }
       return false
     })
     try {
       const value = fn()
-      if (
-        !memoryExceeded &&
-        getMemoryUsedBytes(runtime, context) > memoryBytes
-      ) {
+      if (!memoryExceeded && getMemoryUsedBytes(runtime) > memoryBytes) {
         memoryExceeded = true
       }
       return {
@@ -281,18 +267,11 @@ export function createSandboxHost(
   ): VmEvalOutcome {
     const fn = inst.context.getProp(inst.bridge, method)
     try {
-      const phase = runWithBudget(
-        inst.runtime,
-        inst.context,
-        evalTimeoutMs,
-        () => inst.context.callFunction(fn, inst.bridge, ...args),
+      const phase = runWithBudget(inst.runtime, evalTimeoutMs, () =>
+        inst.context.callFunction(fn, inst.bridge, ...args),
       )
       if (phase.value.error || phase.memoryExceeded) {
-        const dumped = phase.value.error
-          ? inst.context.dump(phase.value.error)
-          : null
-        if (phase.value.error) phase.value.error.dispose()
-        else phase.value.value.dispose()
+        const dumped = consumeFaultResult(inst, phase.value)
         const error = classifyVmError(
           dumped,
           phase.interrupted,
@@ -307,9 +286,12 @@ export function createSandboxHost(
           discard: shouldDiscardInstance(error.code),
         }
       }
-      const json = inst.context.getString(phase.value.value)
-      phase.value.value.dispose()
-      return { ok: true, json, evalMs: phase.evalMs }
+      try {
+        const json = inst.context.getString(phase.value.value)
+        return { ok: true, json, evalMs: phase.evalMs }
+      } finally {
+        phase.value.value.dispose()
+      }
     } finally {
       fn.dispose()
     }
@@ -328,16 +310,11 @@ export function createSandboxHost(
       try {
         const disposeFn = inst.context.getProp(inst.bridge, 'dispose')
         try {
-          runWithBudget(
-            inst.runtime,
-            inst.context,
-            Math.min(15, evalTimeoutMs),
-            () => {
-              const res = inst.context.callFunction(disposeFn, inst.bridge)
-              if (res.error) res.error.dispose()
-              else res.value.dispose()
-            },
-          )
+          runWithBudget(inst.runtime, Math.min(15, evalTimeoutMs), () => {
+            const res = inst.context.callFunction(disposeFn, inst.bridge)
+            if (res.error) res.error.dispose()
+            else res.value.dispose()
+          })
         } finally {
           disposeFn.dispose()
         }
@@ -346,6 +323,11 @@ export function createSandboxHost(
       }
     }
 
+    try {
+      inst.runtime.setMemoryLimit(-1)
+    } catch {
+      // Ignore if runtime is already unrecoverable.
+    }
     try {
       inst.bridge.dispose()
     } catch {
@@ -392,7 +374,10 @@ export function createSandboxHost(
     }
 
     if (!outcome.ok) {
-      if (outcome.discard) destroyInstance(inst, false)
+      if (outcome.discard) {
+        destroyInstance(inst, false)
+        options.onEvent?.({ type: 'disposed', instanceId: inst.instanceId })
+      }
       options.onEvent?.({
         type: 'update',
         result: {
@@ -405,17 +390,37 @@ export function createSandboxHost(
       })
       return
     }
-    const parsed = JSON.parse(outcome.json) as {
-      changed: boolean
-      tree: VelaUiTree | null
-    }
-    if (parsed.changed && parsed.tree) {
+    try {
+      const parsed = JSON.parse(outcome.json) as {
+        changed?: unknown
+        tree?: unknown
+        actions?: unknown
+      }
+      validateSandboxActions(parsed.actions, false)
+      if (
+        parsed.changed === true &&
+        parsed.tree !== null &&
+        parsed.tree !== undefined
+      ) {
+        const tree: VelaUiTree = validateSandboxTree(parsed.tree)
+        options.onEvent?.({
+          type: 'update',
+          result: {
+            instanceId: inst.instanceId,
+            status: 'ready',
+            tree,
+            evalMs: outcome.evalMs,
+          },
+        })
+      }
+    } catch (err) {
       options.onEvent?.({
         type: 'update',
         result: {
           instanceId: inst.instanceId,
-          status: 'ready',
-          tree: parsed.tree,
+          status: 'error',
+          tree: null,
+          error: toValidationError(err),
           evalMs: outcome.evalMs,
         },
       })
@@ -491,7 +496,7 @@ export function createSandboxHost(
         'vela-ui-runtime.js',
       )
       if (factoryRes.error) {
-        const msg = extractErrorMessage(context.dump(factoryRes.error))
+        const msg = extractVmErrorMessage(context.dump(factoryRes.error))
         factoryRes.error.dispose()
         throw new Error(`Failed to initialize Intelligent UI runtime: ${msg}`)
       }
@@ -504,7 +509,7 @@ export function createSandboxHost(
         clearFn,
       )
       if (initRes.error) {
-        const msg = extractErrorMessage(context.dump(initRes.error))
+        const msg = extractVmErrorMessage(context.dump(initRes.error))
         initRes.error.dispose()
         throw new Error(`Failed to bootstrap Intelligent UI runtime: ${msg}`)
       }
@@ -546,18 +551,11 @@ export function createSandboxHost(
       const inst = await ensureInstance(instanceId, scope)
       const wrappedFactory = `(function(){\n"use strict";\n${compiledCode}\n})()`
 
-      const evalPhase = runWithBudget(
-        inst.runtime,
-        inst.context,
-        evalTimeoutMs,
-        () => inst.context.evalCode(wrappedFactory, 'vela-ui-component.js'),
+      const evalPhase = runWithBudget(inst.runtime, evalTimeoutMs, () =>
+        inst.context.evalCode(wrappedFactory, 'vela-ui-component.js'),
       )
       if (evalPhase.value.error || evalPhase.memoryExceeded) {
-        const dumped = evalPhase.value.error
-          ? inst.context.dump(evalPhase.value.error)
-          : null
-        if (evalPhase.value.error) evalPhase.value.error.dispose()
-        else evalPhase.value.value.dispose()
+        const dumped = consumeFaultResult(inst, evalPhase.value)
         const error = classifyVmError(
           dumped,
           evalPhase.interrupted,
@@ -594,12 +592,22 @@ export function createSandboxHost(
           evalMs: totalEvalMs,
         }
       }
-      const parsed = JSON.parse(outcome.json) as { tree: VelaUiTree }
-      return {
-        instanceId,
-        status: 'ready',
-        tree: parsed.tree,
-        evalMs: totalEvalMs,
+      try {
+        const parsed = JSON.parse(outcome.json) as {
+          tree?: unknown
+          actions?: unknown
+        }
+        validateSandboxActions(parsed.actions, false)
+        const tree: VelaUiTree = validateSandboxTree(parsed.tree)
+        return { instanceId, status: 'ready', tree, evalMs: totalEvalMs }
+      } catch (err) {
+        return {
+          instanceId,
+          status: 'error',
+          tree: null,
+          error: toValidationError(err),
+          evalMs: totalEvalMs,
+        }
       }
     },
 
@@ -642,16 +650,31 @@ export function createSandboxHost(
           evalMs: outcome.evalMs,
         }
       }
-      const parsed = JSON.parse(outcome.json) as {
-        tree: VelaUiTree
-        actions: VelaUiAction[]
-      }
-      return {
-        instanceId,
-        status: 'ready',
-        tree: parsed.tree,
-        ...(parsed.actions.length > 0 ? { actions: parsed.actions } : {}),
-        evalMs: outcome.evalMs,
+      try {
+        const parsed = JSON.parse(outcome.json) as {
+          tree?: unknown
+          actions?: unknown
+        }
+        const tree: VelaUiTree = validateSandboxTree(parsed.tree)
+        const actions: VelaUiAction[] = validateSandboxActions(
+          parsed.actions,
+          true,
+        )
+        return {
+          instanceId,
+          status: 'ready',
+          tree,
+          ...(actions.length > 0 ? { actions } : {}),
+          evalMs: outcome.evalMs,
+        }
+      } catch (err) {
+        return {
+          instanceId,
+          status: 'error',
+          tree: null,
+          error: toValidationError(err),
+          evalMs: outcome.evalMs,
+        }
       }
     },
 
@@ -697,51 +720,52 @@ if (!isMainThread && parentPort) {
   })
 
   let queue: Promise<void> = Promise.resolve()
+  const reply = (msg: WorkerResponseMessage) => port.postMessage(msg)
 
   const handleMessage = async (msg: WorkerRequestMessage): Promise<void> => {
     try {
-      if (msg.type === 'render') {
-        const result = await host.render(msg.instanceId, msg.scope, msg.code)
-        port.postMessage({
-          id: msg.id,
-          type: 'result',
-          result,
-        } satisfies WorkerResponseMessage)
-      } else if (msg.type === 'dispatch') {
-        const result = await host.dispatch(
-          msg.instanceId,
-          msg.handlerId,
-          msg.args,
-        )
-        port.postMessage({
-          id: msg.id,
-          type: 'result',
-          result,
-        } satisfies WorkerResponseMessage)
-      } else if (msg.type === 'dispose') {
-        port.postMessage({
-          id: msg.id,
-          type: 'bool',
-          value: host.disposeInstance(msg.instanceId),
-        } satisfies WorkerResponseMessage)
-      } else if (msg.type === 'disposeScope') {
-        port.postMessage({
-          id: msg.id,
-          type: 'count',
-          value: host.disposeScope(msg.scope),
-        } satisfies WorkerResponseMessage)
-      } else if (msg.type === 'shutdown') {
-        host.disposeAll()
-        port.postMessage({
-          id: msg.id,
-          type: 'ack',
-        } satisfies WorkerResponseMessage)
-        port.close()
+      switch (msg.type) {
+        case 'render':
+          reply({
+            id: msg.id,
+            type: 'result',
+            result: await host.render(msg.instanceId, msg.scope, msg.code),
+          })
+          return
+        case 'dispatch':
+          reply({
+            id: msg.id,
+            type: 'result',
+            result: await host.dispatch(
+              msg.instanceId,
+              msg.handlerId,
+              msg.args,
+            ),
+          })
+          return
+        case 'dispose':
+          reply({
+            id: msg.id,
+            type: 'bool',
+            value: host.disposeInstance(msg.instanceId),
+          })
+          return
+        case 'disposeScope':
+          reply({
+            id: msg.id,
+            type: 'count',
+            value: host.disposeScope(msg.scope),
+          })
+          return
+        case 'shutdown':
+          host.disposeAll()
+          reply({ id: msg.id, type: 'ack' })
+          port.close()
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       if (msg.type === 'render' || msg.type === 'dispatch') {
-        port.postMessage({
+        reply({
           id: msg.id,
           type: 'result',
           result: {
@@ -750,24 +774,13 @@ if (!isMainThread && parentPort) {
             tree: null,
             error: { code: 'runtime_error', message },
           },
-        } satisfies WorkerResponseMessage)
+        })
       } else if (msg.type === 'dispose') {
-        port.postMessage({
-          id: msg.id,
-          type: 'bool',
-          value: false,
-        } satisfies WorkerResponseMessage)
+        reply({ id: msg.id, type: 'bool', value: false })
       } else if (msg.type === 'disposeScope') {
-        port.postMessage({
-          id: msg.id,
-          type: 'count',
-          value: 0,
-        } satisfies WorkerResponseMessage)
+        reply({ id: msg.id, type: 'count', value: 0 })
       } else {
-        port.postMessage({
-          id: msg.id,
-          type: 'ack',
-        } satisfies WorkerResponseMessage)
+        reply({ id: msg.id, type: 'ack' })
       }
     }
   }

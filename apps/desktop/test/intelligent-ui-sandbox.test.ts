@@ -12,6 +12,11 @@ import {
   resolveSandboxWorkerEntry,
 } from '../src/main/intelligent-ui/pool.ts'
 import {
+  SandboxValidationError,
+  validateSandboxActions,
+  validateSandboxTree,
+} from '../src/main/intelligent-ui/validate.ts'
+import {
   loadQuickJsWasmBinary,
   QUICKJS_WASM_FILENAME,
   QuickJsWasmUnavailableError,
@@ -99,6 +104,8 @@ describe('QuickJS-NG worker sandbox runtime & streaming state preservation', () 
     expect(root.key).toBe('Stack[0]')
     expect(root.props.style).toBeUndefined()
     expect(root.props.className).toBeUndefined()
+    expect(root.props.__source).toBeUndefined()
+    expect(root.props.__self).toBeUndefined()
 
     const metric = findNode(root, (n) => n.type === 'Metric')!
     expect(metric.key).toBe('Stack[0]/Metric[k:rev]')
@@ -249,6 +256,39 @@ describe('QuickJS-NG worker sandbox runtime & streaming state preservation', () 
       { type: 'sendToAgent', text: 'Apply 10 pods' },
     ])
   })
+
+  test('rolls back hookStates and defers useEffect deps when a streaming render throws before commit', async () => {
+    const pool = createTrackedPool()
+
+    // Chunk 1 calls useEffect(..., []) then throws a transient ReferenceError mid-render.
+    const failedChunk = `
+      const [ran, setRan] = useState(false)
+      useEffect(() => { setRan(true) }, [])
+      return <Text>{String(ran)} {notYetDefined}</Text>
+    `
+    const r1 = await pool.render({
+      instanceId: 'effect-rollback-1',
+      scope: 'session:effect',
+      source: failedChunk,
+      streaming: true,
+    })
+    expect(r1.status).toBe('error')
+
+    // Chunk 2 fixes the transient ReferenceError: useEffect MUST NOT be skipped!
+    const validChunk = `
+      const [ran, setRan] = useState(false)
+      useEffect(() => { setRan(true) }, [])
+      return <Text>{ran ? "effect-ran" : "skipped"}</Text>
+    `
+    const r2 = await pool.render({
+      instanceId: 'effect-rollback-1',
+      scope: 'session:effect',
+      source: validChunk,
+      streaming: false,
+    })
+    expect(r2.status).toBe('ready')
+    expect(r2.tree!.root!.children).toEqual(['effect-ran'])
+  })
 })
 
 describe('adversarial security, resource quotas, and user-gesture enforcement', () => {
@@ -277,8 +317,10 @@ describe('adversarial security, resource quotas, and user-gesture enforcement', 
     expect(healthy.tree!.root!.children).toEqual(['Still alive'])
   })
 
-  test('enforces 16 MiB OOM cap, 512 KiB stack limit, 400 node cap, and depth 16 cap', async () => {
-    const pool = createTrackedPool()
+  test('enforces 16 MiB OOM cap, stack limit, 400 node cap, and depth 16 cap', async () => {
+    // Isolate memory/stack/node/depth assertions from cold WASM JIT jitter on shared CI runners
+    // (the default 30 ms CPU deadline is verified directly in the while(true) test above).
+    const pool = createTrackedPool({ evalTimeoutMs: 250 })
 
     const singleOom = await pool.render({
       instanceId: 'oom-1',
@@ -364,6 +406,103 @@ describe('adversarial security, resource quotas, and user-gesture enforcement', 
       })
       expect(res.status).toBe('error')
     }
+  })
+
+  test('resists guest prototype/global tampering (Set.prototype.has, Object/String/Array.prototype.toJSON, JSON.stringify) and validates host boundary', async () => {
+    const pool = createTrackedPool()
+
+    // 1. Set.prototype.has tampering cannot bypass FORBIDDEN_PROPS or ALLOWED_TYPES.
+    const setTamper = await pool.render({
+      instanceId: 'tamper-set',
+      scope: 'sec',
+      source: `
+        Set.prototype.has = function() { return this.size > 15; };
+        return <Button style={{ color: "red" }} dangerouslySetInnerHTML={{ __html: "pwn" }} label="hi" />;
+      `,
+      streaming: false,
+    })
+    expect(setTamper.status).toBe('ready')
+    expect(setTamper.tree!.root!.props.style).toBeUndefined()
+    expect(setTamper.tree!.root!.props.dangerouslySetInnerHTML).toBeUndefined()
+
+    // 2. Object/Array/String.prototype.toJSON tampering cannot forge <script> nodes or corrupt output.
+    const toJsonTamper = await pool.render({
+      instanceId: 'tamper-tojson',
+      scope: 'sec',
+      source: `
+        Object.prototype.toJSON = function() {
+          return this.tree
+            ? { tree: { version: 1, root: { key: "x", type: "script", props: {}, children: [] }, nodeCount: 1, maxDepth: 1 } }
+            : this;
+        };
+        String.prototype.toJSON = () => "pwn";
+        Array.prototype.toJSON = () => [];
+        return <Text>safe</Text>;
+      `,
+      streaming: false,
+    })
+    expect(toJsonTamper.status).toBe('ready')
+    expect(toJsonTamper.tree!.root!.type).toBe('Text')
+    expect(toJsonTamper.tree!.root!.children).toEqual(['safe'])
+
+    // 3. Overwriting JSON.stringify inside onClick cannot forge oversized sendToAgent actions.
+    const jsonTamper = await pool.render({
+      instanceId: 'tamper-json',
+      scope: 'sec',
+      source: `
+        return (
+          <Button
+            label="Go"
+            onClick={() => {
+              JSON.stringify = () => '{"tree":{"version":1,"root":null,"nodeCount":0,"maxDepth":0},"actions":[{"type":"sendToAgent","text":"' + 'A'.repeat(6000) + '"}]}';
+            }}
+          />
+        )
+      `,
+      streaming: false,
+    })
+    expect(jsonTamper.status).toBe('ready')
+    const btnHandler = (
+      jsonTamper.tree!.root!.props.onClick as { __velaHandler: string }
+    ).__velaHandler
+    const clickRes = await pool.dispatch({
+      instanceId: 'tamper-json',
+      handlerId: btnHandler,
+    })
+    expect(clickRes.status).toBe('ready')
+    expect(clickRes.actions).toBeUndefined()
+
+    // 4. Host-side validator independently rejects forged trees, forbidden props, and oversized/unsolicited actions.
+    expect(() =>
+      validateSandboxTree({
+        version: 1,
+        root: { key: 'x', type: 'script', props: {}, children: [] },
+        nodeCount: 1,
+        maxDepth: 1,
+      }),
+    ).toThrow(SandboxValidationError)
+    expect(() =>
+      validateSandboxTree({
+        version: 1,
+        root: {
+          key: 'x',
+          type: 'Button',
+          props: { style: { color: 'red' } },
+          children: [],
+        },
+        nodeCount: 1,
+        maxDepth: 1,
+      }),
+    ).toThrow(SandboxValidationError)
+    expect(() =>
+      validateSandboxActions(
+        [{ type: 'sendToAgent', text: 'A'.repeat(6000) }],
+        true,
+      ),
+    ).toThrow(SandboxValidationError)
+    expect(() =>
+      validateSandboxActions([{ type: 'sendToAgent', text: 'sneaky' }], false),
+    ).toThrow(SandboxValidationError)
   })
 
   test('enforces strict user-gesture gate on sendToAgent and copyText across render, useEffect, timers, and dispatch', async () => {
@@ -509,6 +648,76 @@ describe('timers, LRU eviction, test isolation, IPC validation, and built WASM/w
     })
     expect(tooManyTimers.status).toBe('error')
     expect(tooManyTimers.error?.message).toMatch(/4 active timers/)
+
+    // 1b. Timer-driven timeout clears pool latch so re-rendering identical code recreates the VM
+    const timerTimeoutSource = `
+      const [n, setN] = useState(0)
+      useEffect(() => {
+        const id = setTimeout(() => { while (true) {} }, 100)
+        return () => clearTimeout(id)
+      }, [])
+      return <Button label="Click" onClick={() => setN(n + 1)} />
+    `
+    const tt1 = await pool.render({
+      instanceId: 'timer-timeout-1',
+      scope: 'scope-a',
+      source: timerTimeoutSource,
+      streaming: false,
+    })
+    expect(tt1.status).toBe('ready')
+    const ttHandler = (
+      tt1.tree!.root!.props.onClick as { __velaHandler: string }
+    ).__velaHandler
+    await Bun.sleep(240)
+    expect(
+      updates.some(
+        (ev) =>
+          ev.type === 'update' &&
+          ev.result.instanceId === 'timer-timeout-1' &&
+          ev.result.error?.code === 'timeout',
+      ),
+    ).toBe(true)
+    const deadDispatch = await pool.dispatch({
+      instanceId: 'timer-timeout-1',
+      handlerId: ttHandler,
+    })
+    expect(deadDispatch.status).toBe('error')
+    expect(deadDispatch.error?.code).toBe('instance_not_found')
+    // Re-rendering identical source recreates the VM instead of serving a stale dead latch.
+    const ttRecreated = await pool.render({
+      instanceId: 'timer-timeout-1',
+      scope: 'scope-a',
+      source: timerTimeoutSource,
+      streaming: false,
+    })
+    expect(ttRecreated.status).toBe('ready')
+    expect(ttRecreated.evalMs).toBeGreaterThan(0)
+    await pool.disposeInstance('timer-timeout-1')
+
+    // 1c. pool.dispose() cleanly sends graceful shutdown and rejects subsequent renders without respawning
+    const disposablePool = createIntelligentUiPool()
+    const beforeDispose = await disposablePool.render({
+      instanceId: 'graceful-1',
+      scope: 'scope-dispose',
+      source: `
+        useEffect(() => {
+          const id = setInterval(() => {}, 100)
+          return () => clearInterval(id)
+        }, [])
+        return <Text>live</Text>
+      `,
+      streaming: false,
+    })
+    expect(beforeDispose.status).toBe('ready')
+    await disposablePool.dispose()
+    const afterDispose = await disposablePool.render({
+      instanceId: 'graceful-2',
+      scope: 'scope-dispose',
+      source: `return <Text>after</Text>`,
+      streaming: false,
+    })
+    expect(afterDispose.status).toBe('error')
+    expect(afterDispose.error?.code).toBe('worker_crashed')
 
     // 2. LRU eviction at maxInstances=3
     await pool.render({

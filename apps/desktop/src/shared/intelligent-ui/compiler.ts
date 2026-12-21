@@ -30,11 +30,41 @@ const IDENT_CHAR_RE = /[A-Za-z0-9_$]/
 
 const FORBIDDEN_COMPUTED_KEYS = new Set(['__proto__', 'constructor'])
 const FORBIDDEN_MEMBER_PROPS = new Set(['__proto__', 'constructor'])
+const REGEX_PREFIX_KEYWORDS = new Set([
+  'return',
+  'case',
+  'throw',
+  'yield',
+  'await',
+  'typeof',
+  'void',
+  'in',
+  'of',
+  'delete',
+  'new',
+  'else',
+  'do',
+  'instanceof',
+])
 
 type CodeToken = {
-  readonly kind: 'ident' | 'string' | 'punct'
+  readonly kind: 'ident' | 'string' | 'number' | 'regex' | 'punct'
   readonly value: string
   readonly line: number
+}
+
+function canStartRegexAfter(prev: CodeToken | undefined): boolean {
+  if (!prev) return true
+  if (prev.kind === 'ident') return REGEX_PREFIX_KEYWORDS.has(prev.value)
+  if (prev.kind === 'punct') {
+    return (
+      prev.value !== ')' &&
+      prev.value !== ']' &&
+      prev.value !== '++' &&
+      prev.value !== '--'
+    )
+  }
+  return false
 }
 
 function stripOuterFence(raw: string): string {
@@ -111,6 +141,57 @@ function tokenizeForSecurityCheck(source: string): CodeToken[] {
       continue
     }
 
+    // Regex literal when `/` appears in expression-start position (prevents `/'/` smuggling).
+    if (ch === '/' && canStartRegexAfter(tokens[tokens.length - 1])) {
+      const startLine = line
+      let j = i + 1
+      let inClass = false
+      let closed = false
+      while (j < len) {
+        const rc = source[j]!
+        if (rc === '\n' || rc === '\r') break
+        if (rc === '\\' && j + 1 < len) {
+          j += 2
+          continue
+        }
+        if (rc === '[') {
+          inClass = true
+          j++
+          continue
+        }
+        if (rc === ']' && inClass) {
+          inClass = false
+          j++
+          continue
+        }
+        if (rc === '/' && !inClass) {
+          closed = true
+          j++
+          while (j < len && /[a-zA-Z]/.test(source[j]!)) j++
+          break
+        }
+        j++
+      }
+      if (closed) {
+        tokens.push({
+          kind: 'regex',
+          value: source.slice(i, j),
+          line: startLine,
+        })
+        i = j - 1
+        continue
+      }
+    }
+
+    // Numeric literal so `10 / 2` is always division, never a regex literal.
+    if (ch >= '0' && ch <= '9') {
+      let end = i + 1
+      while (end < len && /[0-9a-zA-Z_.]/.test(source[end]!)) end++
+      tokens.push({ kind: 'number', value: source.slice(i, end), line })
+      i = end - 1
+      continue
+    }
+
     // Template literal with nested `${...}` expression tokenization.
     if (ch === '`') {
       i = scanTemplateChunk(i + 1)
@@ -165,8 +246,13 @@ function tokenizeForSecurityCheck(source: string): CodeToken[] {
       continue
     }
 
-    if (ch === '?' && next === '.') {
-      tokens.push({ kind: 'punct', value: '?.', line })
+    if (
+      (ch === '?' && next === '.') ||
+      (ch === '=' && next === '>') ||
+      (ch === '+' && next === '+') ||
+      (ch === '-' && next === '-')
+    ) {
+      tokens.push({ kind: 'punct', value: ch + next, line })
       i++
       continue
     }
@@ -418,6 +504,7 @@ export function compileIntelligentUi(
       jsxRuntime: 'classic',
       jsxPragma: '__h',
       jsxFragmentPragma: '__Frag',
+      production: true,
       filePath: 'vela-ui.tsx',
     })
     transpiledCode = result.code

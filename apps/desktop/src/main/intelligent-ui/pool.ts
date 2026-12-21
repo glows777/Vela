@@ -301,13 +301,16 @@ export function createIntelligentUiPool(
 
     created.on('message', (msg: WorkerResponseMessage) => {
       if (msg.type === 'event') {
-        if (
-          msg.event.type === 'update' &&
-          msg.event.result.status === 'ready' &&
-          msg.event.result.tree
-        ) {
-          const entry = latched.get(msg.event.result.instanceId)
-          if (entry) entry.tree = msg.event.result.tree
+        if (msg.event.type === 'update') {
+          if (msg.event.result.status === 'ready' && msg.event.result.tree) {
+            const entry = latched.get(msg.event.result.instanceId)
+            if (entry) entry.tree = msg.event.result.tree
+          } else if (
+            msg.event.result.error?.code === 'timeout' ||
+            msg.event.result.error?.code === 'memory_limit'
+          ) {
+            latched.delete(msg.event.result.instanceId)
+          }
         } else if (msg.event.type === 'disposed') {
           latched.delete(msg.event.instanceId)
         }
@@ -340,16 +343,18 @@ export function createIntelligentUiPool(
     return created
   }
 
-  function sendToWorker(
-    payload:
-      | Omit<Extract<WorkerRequestMessage, { type: 'render' }>, 'id'>
-      | Omit<Extract<WorkerRequestMessage, { type: 'dispatch' }>, 'id'>
-      | Omit<Extract<WorkerRequestMessage, { type: 'dispose' }>, 'id'>
-      | Omit<Extract<WorkerRequestMessage, { type: 'disposeScope' }>, 'id'>
-      | Omit<Extract<WorkerRequestMessage, { type: 'shutdown' }>, 'id'>,
-    timeoutMs = requestTimeoutMs,
+  type WorkerPayload =
+    | Omit<Extract<WorkerRequestMessage, { type: 'render' }>, 'id'>
+    | Omit<Extract<WorkerRequestMessage, { type: 'dispatch' }>, 'id'>
+    | Omit<Extract<WorkerRequestMessage, { type: 'dispose' }>, 'id'>
+    | Omit<Extract<WorkerRequestMessage, { type: 'disposeScope' }>, 'id'>
+    | Omit<Extract<WorkerRequestMessage, { type: 'shutdown' }>, 'id'>
+
+  function postWorkerMessage(
+    activeWorker: Worker,
+    payload: WorkerPayload,
+    timeoutMs: number,
   ): Promise<WorkerResponseMessage> {
-    const activeWorker = ensureWorker()
     const id = requestSeq++
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -365,6 +370,13 @@ export function createIntelligentUiPool(
       pending.set(id, { resolve, reject, timer })
       activeWorker.postMessage({ ...payload, id } as WorkerRequestMessage)
     })
+  }
+
+  function sendToWorker(
+    payload: WorkerPayload,
+    timeoutMs = requestTimeoutMs,
+  ): Promise<WorkerResponseMessage> {
+    return postWorkerMessage(ensureWorker(), payload, timeoutMs)
   }
 
   function touchLatch(instanceId: string, entry: LatchedEntry): void {
@@ -468,8 +480,8 @@ export function createIntelligentUiPool(
       }
 
       // Skip redundant worker roundtrip when compiled JS is identical to the active frame.
+      // Do not reorder `latched` here so pool LRU order stays aligned with worker LRU order.
       if (existing?.tree && existing.lastCompiledCode === compiled.code) {
-        touchLatch(input.instanceId, existing)
         return {
           instanceId: input.instanceId,
           status: 'ready',
@@ -681,9 +693,10 @@ export function createIntelligentUiPool(
         return
       }
 
-      // Attempt graceful VM & timer cleanup inside worker before terminating thread.
+      // Send graceful shutdown directly to the active worker after marking `disposed`
+      // so external callers cannot spawn new work while host.disposeAll() completes.
       try {
-        await sendToWorker({ type: 'shutdown' }, 300)
+        await postWorkerMessage(activeWorker, { type: 'shutdown' }, 300)
       } catch {
         // Fallback to hard terminate below.
       }

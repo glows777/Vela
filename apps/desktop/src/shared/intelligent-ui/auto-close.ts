@@ -49,6 +49,7 @@ type OpenTagState = {
   awaitingAttrValue: boolean
   inAttrExpr: boolean
   attrExprDepth: number
+  readonly attrTemplateDepths: number[]
   attrQuote: '"' | "'" | null
   readonly isClosing: boolean
 }
@@ -157,14 +158,19 @@ export function autoCloseStreamingJsx(source: string): AutoCloseResult {
       }
       if (quote === '`' && ch === '$' && next === '{') {
         quote = null
-        stack.push({
-          kind: 'brace',
-          start: i,
-          isJsxExpr: false,
-          isTemplateExpr: true,
-          hasCompletedJsx: false,
-        })
-        prevCodeToken = '{'
+        if (mode === 'jsx-tag' && tag?.inAttrExpr) {
+          tag.attrTemplateDepths.push(tag.attrExprDepth)
+          tag.attrExprDepth++
+        } else {
+          stack.push({
+            kind: 'brace',
+            start: i,
+            isJsxExpr: false,
+            isTemplateExpr: true,
+            hasCompletedJsx: false,
+          })
+          prevCodeToken = '{'
+        }
         i++
         continue
       }
@@ -240,6 +246,15 @@ export function autoCloseStreamingJsx(source: string): AutoCloseResult {
         }
         if (ch === '}') {
           tag.attrExprDepth--
+          if (
+            tag.attrTemplateDepths.length > 0 &&
+            tag.attrTemplateDepths[tag.attrTemplateDepths.length - 1] ===
+              tag.attrExprDepth
+          ) {
+            tag.attrTemplateDepths.pop()
+            quote = '`'
+            continue
+          }
           if (tag.attrExprDepth === 0) {
             tag.inAttrExpr = false
             tag.awaitingAttrValue = false
@@ -350,6 +365,7 @@ export function autoCloseStreamingJsx(source: string): AutoCloseResult {
             awaitingAttrValue: false,
             inAttrExpr: false,
             attrExprDepth: 0,
+            attrTemplateDepths: [],
             attrQuote: null,
             isClosing: true,
           }
@@ -368,6 +384,7 @@ export function autoCloseStreamingJsx(source: string): AutoCloseResult {
             awaitingAttrValue: false,
             inAttrExpr: false,
             attrExprDepth: 0,
+            attrTemplateDepths: [],
             attrQuote: null,
             isClosing: false,
           }
@@ -421,6 +438,7 @@ export function autoCloseStreamingJsx(source: string): AutoCloseResult {
         awaitingAttrValue: false,
         inAttrExpr: false,
         attrExprDepth: 0,
+        attrTemplateDepths: [],
         attrQuote: null,
         isClosing: false,
       }

@@ -185,7 +185,36 @@ return (
     if (compiled.status === 'ok') {
       expect(compiled.autoClosedCount).toBeGreaterThan(0)
       expect(compiled.code).toContain('__h(Badge')
+      expect(compiled.code).not.toContain('__source')
+      expect(compiled.code).not.toContain('__self')
     }
+  })
+
+  test('tracks template literal interpolations inside JSX attributes without stranding closing braces', () => {
+    const completeAttr = `const [workers, setWorkers] = useState(4)
+return (
+  <Stack gap="md">
+    <Button label="Apply" onClick={() => sendToAgent(\`Apply \${workers} pods\`)} />
+    <Text>Done`
+    const closed = autoCloseStreamingJsx(completeAttr)
+    expect(closed.status).toBe('ready')
+    expect(closed.source).toContain('<Text>Done</Text></Stack>)')
+    expect(closed.source).not.toContain('Done}')
+    expect(compileIntelligentUi(completeAttr, { streaming: true }).status).toBe(
+      'ok',
+    )
+
+    // Cut mid-template inside JSX attribute strips partial attribute cleanly.
+    const midTemplate = `const [workers, setWorkers] = useState(4)
+return (
+  <Stack gap="md">
+    <Button label="Apply" onClick={() => sendToAgent(\`Apply \${work`
+    const midClosed = autoCloseStreamingJsx(midTemplate)
+    expect(midClosed.status).toBe('ready')
+    expect(midClosed.source).toContain('<Button label="Apply" />')
+    expect(compileIntelligentUi(midTemplate, { streaming: true }).status).toBe(
+      'ok',
+    )
   })
 })
 
@@ -223,6 +252,10 @@ describe('host-side compiler normalization and static security checks', () => {
       `const x = new Function('return 1')()\nreturn <Text>{x}</Text>`,
       `Object.setPrototypeOf({}, null)\nreturn <Text>x</Text>`,
       `Reflect.construct(Date, [])\nreturn <Text>x</Text>`,
+      // Regex literal smuggling attempts (must not swallow subsequent tokens as strings)
+      `const r = /'/; Object.setPrototypeOf({}, null); const s = /'/; return <Text>ok</Text>`,
+      `const r = /\`/; eval("1"); const s = /\`/; return <Text>ok</Text>`,
+      `const r = /["'/]/; const x = ({}).constructor; const s = /"/; return <Text>{String(x)}</Text>`,
     ]
     for (const bad of malicious) {
       const res = compileIntelligentUi(bad, { streaming: false })
@@ -231,6 +264,14 @@ describe('host-side compiler normalization and static security checks', () => {
         expect(res.error.code).toBe('security_error')
       }
     }
+
+    // Benign division + regex literal expressions remain allowed.
+    const benignRegex = `const ratio = 10 / 2
+const ok = /^v\\d+$/.test("v1")
+return <Text>{ratio} {String(ok)}</Text>`
+    expect(compileIntelligentUi(benignRegex, { streaming: false }).status).toBe(
+      'ok',
+    )
 
     // Prose containing those words inside JSX text must NOT false-positive.
     const benignProse = `return (
