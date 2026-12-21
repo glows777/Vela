@@ -382,6 +382,30 @@ test('earlier committed turns never steal a later live turn handoff when live un
     expect(
       mini.buttonsIn(host).map((b) => b.getAttribute('aria-expanded')),
     ).toEqual(['false', 'false', 'true'])
+
+    // 5. Conversely, if Turn 4 committed mounts 1 frame BEFORE Turn 4 live unmounts (Herdr preview),
+    // Turn 4 still adopts when Turn 4 live unmounts in the same epoch while Turn 1..3 remain unchanged.
+    renderApp([
+      { id: 'm-1' },
+      { id: 'm-2' },
+      { id: 'm-3' },
+      { id: 'live-4', live: true },
+    ])
+    setThinkingOpen('sess-race', LIVE_THINKING_BLOCK, true)
+    await new Promise((r) => setTimeout(r, 20))
+    renderApp([
+      { id: 'm-1' },
+      { id: 'm-2' },
+      { id: 'm-3' },
+      { id: 'm-4' },
+      { id: 'live-4', live: true },
+    ])
+    await new Promise((r) => setTimeout(r, 20))
+    renderApp([{ id: 'm-1' }, { id: 'm-2' }, { id: 'm-3' }, { id: 'm-4' }])
+    await new Promise((r) => setTimeout(r, 20))
+    expect(
+      mini.buttonsIn(host).map((b) => b.getAttribute('aria-expanded')),
+    ).toEqual(['false', 'false', 'true', 'true'])
   } finally {
     flushSync(() => root.unmount())
     await new Promise((r) => setTimeout(r, 20))

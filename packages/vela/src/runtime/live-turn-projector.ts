@@ -36,6 +36,8 @@ interface SessionProjectorState {
   durableThroughSeq: number
   snapshot: LiveTurnSnapshot | null
   pending: PendingDeltaBatch | null
+  committedRunId: string | null
+  committedToolIds: Set<string>
 }
 
 const DEFAULT_COALESCE_MS = 16
@@ -251,6 +253,8 @@ export class LiveTurnProjector {
       durableThroughSeq: 0,
       snapshot: null,
       pending: null,
+      committedRunId: null,
+      committedToolIds: new Set(),
     }
     this.sessions.set(sessionId, state)
     return state
@@ -505,12 +509,18 @@ export class LiveTurnProjector {
       case 'session_reset':
       case 'branch_changed':
         if (event.type === 'branch_changed' && !event.navigation) return
+        state.committedRunId = null
+        state.committedToolIds.clear()
         if (state.snapshot !== null || state.revision > 0) {
           state.snapshot = null
           this.emit(event.sessionId, state, { kind: 'reset' })
         }
         return
       case 'run_started':
+        if (state.committedRunId !== event.runId) {
+          state.committedRunId = event.runId
+          state.committedToolIds.clear()
+        }
         if (
           state.snapshot?.runId === event.runId &&
           state.snapshot.status === 'waiting_human'
@@ -525,6 +535,8 @@ export class LiveTurnProjector {
         })
         return
       case 'auto_retry_start':
+        state.committedRunId = event.runId
+        state.committedToolIds.clear()
         state.snapshot = emptySnapshot(event.sessionId, event.runId, state)
         this.emit(event.sessionId, state, {
           kind: 'run_started',
@@ -533,6 +545,11 @@ export class LiveTurnProjector {
         })
         return
       case 'tool_started': {
+        if (state.committedRunId !== event.runId) {
+          state.committedRunId = event.runId
+          state.committedToolIds.clear()
+        }
+        const alreadyCommitted = state.committedToolIds.has(event.toolCallId)
         if (!state.snapshot || state.snapshot.runId !== event.runId) {
           state.snapshot = emptySnapshot(event.sessionId, event.runId, state)
         }
@@ -549,7 +566,7 @@ export class LiveTurnProjector {
           startedAt: Date.now(),
         }
         if (idx >= 0) state.snapshot.tools[idx] = nextTool
-        else {
+        else if (!alreadyCommitted) {
           state.snapshot.tools.push(nextTool)
           state.snapshot.blocks = insertBlockSorted(
             state.snapshot.blocks,
@@ -606,6 +623,11 @@ export class LiveTurnProjector {
             event.message.content,
             event.details?.tools,
           )
+          if (state.committedRunId !== event.runId) {
+            state.committedRunId = event.runId
+            state.committedToolIds.clear()
+          }
+          for (const id of committedToolIds) state.committedToolIds.add(id)
           const committedSet = new Set(committedToolIds)
           const snap =
             state.snapshot?.runId === event.runId ? state.snapshot : null
@@ -738,6 +760,8 @@ export class LiveTurnProjector {
     if (state.pending?.timer) clearTimeout(state.pending.timer)
     state.pending = null
     state.snapshot = null
+    state.committedRunId = null
+    state.committedToolIds.clear()
   }
 
   dispose(): void {

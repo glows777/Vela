@@ -6,8 +6,8 @@ import { StatusMark } from '../ui/status-mark.tsx'
 import { StatusShimmer } from '../ui/status-shimmer.tsx'
 import { styles } from './thinking-block-styles.ts'
 import {
+  beginLiveThinkingEpoch,
   claimThinkingFocus,
-  clearThinkingHandoff,
   handOffThinkingOpen,
   LIVE_THINKING_BLOCK,
   releaseThinkingFocus,
@@ -16,7 +16,10 @@ import {
   takeThinkingFocus,
   takeThinkingHandoff,
   thinkingFocusClaim,
+  thinkingFocusEpoch,
   thinkingHandoff,
+  thinkingHandoffEpoch,
+  thinkingLiveEpoch,
   thinkingOpen,
 } from './thinking-state.ts'
 
@@ -81,13 +84,11 @@ export function ThinkingBlock({
   const selfFocus = useRef(false)
   const live = blockId === LIVE_THINKING_BLOCK
   const blockKeyRef = useRef(`${sessionId}\0${blockId}`)
-  const canAdoptHandoff = useRef(!live)
-  const canAdoptFocus = useRef(!live)
+  const mountEpochRef = useRef(live ? -1 : thinkingLiveEpoch(sessionId))
   const nextKey = `${sessionId}\0${blockId}`
   if (blockKeyRef.current !== nextKey) {
     blockKeyRef.current = nextKey
-    canAdoptHandoff.current = !live
-    canAdoptFocus.current = !live
+    mountEpochRef.current = live ? -1 : thinkingLiveEpoch(sessionId)
   }
   const openNow = useRef(open)
   openNow.current = open
@@ -103,39 +104,38 @@ export function ThinkingBlock({
   }
 
   useBeforePaint(() => {
-    // A handoff a previous run left unspent must not be adopted by this turn's answer.
-    if (live) clearThinkingHandoff(sessionId)
+    // Advance the live epoch and drop any unspent handoff from a previous dead run.
+    if (live) beginLiveThinkingEpoch(sessionId)
   }, [live, sessionId])
 
   useBeforePaint(() => {
-    if (live || !canAdoptHandoff.current || handoff === 0) return
-    // Only a newly mounted committed block may adopt a pending handoff (never an earlier turn
-    // already on screen when a later live block unmounts before its committed message mounts).
+    if (
+      live ||
+      handoff === 0 ||
+      thinkingHandoffEpoch(sessionId) !== mountEpochRef.current
+    ) {
+      return
+    }
+    // Only the newly mounted committed turn from this epoch (and newest if multiple blocks
+    // commit together) adopts the live block's open state.
     if (!newest()) return
-    canAdoptHandoff.current = false
     takeThinkingHandoff(sessionId, blockId)
   }, [handoff, live, sessionId, blockId])
 
   useBeforePaint(() => {
     if (
       live ||
-      !canAdoptFocus.current ||
       focusClaim === 0 ||
+      thinkingFocusEpoch(sessionId) !== mountEpochRef.current ||
       !nothingFocused() ||
       !newest()
     ) {
       return
     }
     if (!takeThinkingFocus(sessionId)) return
-    canAdoptFocus.current = false
     selfFocus.current = true
     button.current?.focus()
   }, [focusClaim, live, sessionId])
-
-  useEffect(() => {
-    canAdoptHandoff.current = false
-    canAdoptFocus.current = false
-  })
 
   useBeforePaint(() => {
     return () => {

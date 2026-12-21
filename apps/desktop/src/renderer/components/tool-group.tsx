@@ -18,7 +18,10 @@ import {
   takeThinkingFocus,
   takeThinkingHandoff,
   thinkingFocusClaim,
+  thinkingFocusEpoch,
   thinkingHandoff,
+  thinkingHandoffEpoch,
+  thinkingLiveEpoch,
 } from './thinking-state.ts'
 import { styles } from './tool-group-styles.ts'
 import {
@@ -105,8 +108,15 @@ export function ActivityStepBlock({
   const wasLiveRef = useRef(live)
   const wasRollupRef = useRef(rollup)
   const userToggledRef = useRef(false)
-  const canAdoptHandoffRef = useRef(!live)
-  const canAdoptFocusRef = useRef(!live)
+  const sessionKeyRef = useRef(thinkingSessionId ?? '')
+  const mountEpochRef = useRef(
+    !live && thinkingSessionId ? thinkingLiveEpoch(thinkingSessionId) : -1,
+  )
+  if (sessionKeyRef.current !== (thinkingSessionId ?? '')) {
+    sessionKeyRef.current = thinkingSessionId ?? ''
+    mountEpochRef.current =
+      !live && thinkingSessionId ? thinkingLiveEpoch(thinkingSessionId) : -1
+  }
 
   const handoff = useSyncExternalStore(
     subscribeThinkingOpen,
@@ -134,14 +144,13 @@ export function ActivityStepBlock({
   useBeforePaint(() => {
     if (
       live ||
-      !canAdoptHandoffRef.current ||
       !thinkingSessionId ||
-      handoff === 0
+      handoff === 0 ||
+      thinkingHandoffEpoch(thinkingSessionId) !== mountEpochRef.current
     ) {
       return
     }
     if (!isNewestThinkingNode()) return
-    canAdoptHandoffRef.current = false
     if (
       !takeThinkingHandoff(
         thinkingSessionId,
@@ -158,23 +167,17 @@ export function ActivityStepBlock({
   useBeforePaint(() => {
     if (
       live ||
-      !canAdoptFocusRef.current ||
       !thinkingSessionId ||
       focusClaim === 0 ||
+      thinkingFocusEpoch(thinkingSessionId) !== mountEpochRef.current ||
       !nothingFocused()
     ) {
       return
     }
     if (!isNewestThinkingNode()) return
     if (!takeThinkingFocus(thinkingSessionId)) return
-    canAdoptFocusRef.current = false
     triggerRef.current?.focus()
   }, [focusClaim, live, thinkingSessionId])
-
-  useEffect(() => {
-    canAdoptHandoffRef.current = false
-    canAdoptFocusRef.current = false
-  }, [])
 
   // Handle `live -> settled` AND Herdr multi-step `rollup: false -> true` transitions on the SAME mounted block.
   useEffect(() => {

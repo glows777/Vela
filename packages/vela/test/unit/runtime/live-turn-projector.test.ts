@@ -581,3 +581,100 @@ test('LiveTurnProjector.parseDeltaOutput normalizes { type: "text" | "error-text
   )
   projector.dispose()
 })
+
+test('LiveTurnProjector never re-inserts an already-committed tool into step 2 blocks on late tool_started', () => {
+  const projector = new LiveTurnProjector(undefined, { coalesceMs: 0 })
+  const patches: LiveTurnPatchEvent[] = []
+  projector.subscribe((ev) => patches.push(ev))
+
+  projector.onDurableEvent({
+    seq: 1,
+    sessionId: 's-lark-step',
+    projectId: null,
+    timestamp: '',
+    type: 'run_started',
+    runId: 'r-1',
+    trigger: 'user',
+  })
+  projector.onDelta({
+    type: 'toolcall_end',
+    sessionId: 's-lark-step',
+    runId: 'r-1',
+    contentIndex: 0,
+    toolCall: { toolCallId: 'faux-call-5-1', toolName: 'bash', input: 'ls' },
+  })
+  projector.onDurableEvent({
+    seq: 2,
+    sessionId: 's-lark-step',
+    projectId: null,
+    timestamp: '',
+    type: 'message_committed',
+    runId: 'r-1',
+    messageId: 'm-step-1',
+    message: {
+      role: 'assistant',
+      content: [
+        {
+          type: 'tool_call',
+          toolCallId: 'faux-call-5-1',
+          toolName: 'bash',
+          input: 'ls',
+        },
+      ],
+    },
+  })
+  projector.onDurableEvent({
+    seq: 3,
+    sessionId: 's-lark-step',
+    projectId: null,
+    timestamp: '',
+    type: 'tool_started',
+    runId: 'r-1',
+    toolCallId: 'faux-call-5-1',
+    toolName: 'bash',
+    input: 'ls',
+  })
+  projector.onDurableEvent({
+    seq: 4,
+    sessionId: 's-lark-step',
+    projectId: null,
+    timestamp: '',
+    type: 'tool_finished',
+    runId: 'r-1',
+    toolCallId: 'faux-call-5-1',
+    toolName: 'bash',
+    isError: false,
+    result: 'ok',
+  })
+  projector.onDelta({
+    type: 'text_delta',
+    sessionId: 's-lark-step',
+    runId: 'r-1',
+    contentIndex: 0,
+    delta: 'Second step answer',
+  })
+  expect(projector.getLiveState('s-lark-step').liveTurn?.blocks).toEqual([
+    { type: 'text', text: 'Second step answer', index: 0 },
+  ])
+  projector.onDurableEvent({
+    seq: 5,
+    sessionId: 's-lark-step',
+    projectId: null,
+    timestamp: '',
+    type: 'message_committed',
+    runId: 'r-1',
+    messageId: 'm-step-2',
+    message: { role: 'assistant', content: 'Second step answer' },
+  })
+  const stepCommits = patches.filter((p) => p.patch.kind === 'step_committed')
+  expect(stepCommits).toHaveLength(2)
+  expect(stepCommits[0]?.patch).toMatchObject({
+    kind: 'step_committed',
+    stepBlocks: [{ type: 'tool', id: 'faux-call-5-1', index: 0 }],
+  })
+  expect(stepCommits[1]?.patch).toMatchObject({
+    kind: 'step_committed',
+    stepBlocks: [{ type: 'text', text: 'Second step answer', index: 0 }],
+  })
+  projector.dispose()
+})
