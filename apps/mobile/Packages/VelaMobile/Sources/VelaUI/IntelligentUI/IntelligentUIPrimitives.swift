@@ -115,9 +115,11 @@ struct VelaUiNodeView: View {
                     Spacer(minLength: 0)
                 }
                 if justify == "between" && node.children.count > 1 {
-                    ForEach(Array(node.children.enumerated()), id: \.offset) { idx, child in
-                        renderChild(child)
-                        if idx < node.children.count - 1 {
+                    let entries = identifiableChildren(node.children)
+                    let lastId = entries.last?.id
+                    ForEach(entries) { entry in
+                        renderChild(entry.child)
+                        if entry.id != lastId {
                             Spacer(minLength: spacing)
                         }
                     }
@@ -354,10 +356,32 @@ struct VelaUiNodeView: View {
         return ""
     }
 
+    private struct IdentifiableUiChild: Identifiable {
+        let id: String
+        let child: VelaUiChild
+    }
+
+    private func identifiableChildren(_ children: [VelaUiChild]) -> [IdentifiableUiChild] {
+        var textOrdinal = 0
+        var seenNodeKeys: [String: Int] = [:]
+        return children.map { child in
+            switch child {
+            case .text:
+                defer { textOrdinal += 1 }
+                return IdentifiableUiChild(id: "text:\(textOrdinal)", child: child)
+            case .node(let childNode):
+                let occurrence = seenNodeKeys[childNode.key, default: 0]
+                seenNodeKeys[childNode.key] = occurrence + 1
+                let id = occurrence == 0 ? childNode.key : "\(childNode.key)#\(occurrence)"
+                return IdentifiableUiChild(id: id, child: child)
+            }
+        }
+    }
+
     @ViewBuilder
     private func renderChildren(_ children: [VelaUiChild]) -> some View {
-        ForEach(Array(children.enumerated()), id: \.offset) { _, child in
-            renderChild(child)
+        ForEach(identifiableChildren(children)) { entry in
+            renderChild(entry.child)
         }
     }
 
@@ -378,7 +402,6 @@ struct VelaUiNodeView: View {
                 textSize: textSize,
                 onDispatch: onDispatch
             )
-            .id(childNode.key)
         }
     }
 }

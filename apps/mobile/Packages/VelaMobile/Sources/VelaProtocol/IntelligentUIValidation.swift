@@ -384,10 +384,9 @@ public enum VelaUiFenceSplitter {
     }
 
     private static func trimTrailingSingleNewline(_ raw: String) -> String {
-        if raw.hasSuffix("\r\n") {
-            return String(raw.dropLast(2))
-        }
-        if raw.hasSuffix("\n") {
+        // Swift treats CRLF (`\r\n`) as a single extended grapheme cluster (`Character`),
+        // so `dropLast()` removes the entire CRLF, LF, or CR without eating source characters.
+        if raw.hasSuffix("\r\n") || raw.hasSuffix("\n") || raw.hasSuffix("\r") {
             return String(raw.dropLast())
         }
         return raw

@@ -190,6 +190,17 @@ struct IntelligentUITests {
         } else {
             Issue.record("Expected matching intelligentUi segment IDs across streaming settle")
         }
+
+        // CRLF line endings must trim only the trailing CRLF without stripping the last source character.
+        let crlfMarkdown = "Intro\r\n```vela-ui\r\nreturn (<Text>ok</Text>)\r\n```\r\nDone."
+        let crlfParts = VelaUiFenceSplitter.split(crlfMarkdown)
+        #expect(crlfParts.count == 3)
+        if case .intelligentUi(let crlfSource, let crlfClosed) = crlfParts[1] {
+            #expect(crlfClosed == true)
+            #expect(crlfSource == "return (<Text>ok</Text>)")
+        } else {
+            Issue.record("Expected CRLF intelligentUi segment")
+        }
     }
 
     // MARK: - Adversarial Tree & Action Validator Tests
@@ -479,23 +490,50 @@ struct IntelligentUITests {
         #expect(timerOutcome.error?.code == .securityError)
         await timerBox.dispose()
 
-        // 4. Watchdog timeout fires cleanly on long-running script (bounded loop so test thread exits cleanly)
-        let timeoutBox = IntelligentUISandbox(instanceId: "test-timeout", runtimeSource: runtime, timeoutMs: 40)
-        let timeoutRes = await timeoutBox.render(
-            compiledCode: #"function __VelaUI() { const end = Date.now() + 220; while (Date.now() < end) {} return __h(Text, null, "late"); } return __VelaUI;"#,
-            streaming: false
-        )
-        #expect(timeoutRes.status == .error)
-        #expect(timeoutRes.error?.code == .timeout)
-        // After timeout abort, subsequent calls are rejected immediately.
-        let followUp = await timeoutBox.render(
-            compiledCode: #"function __VelaUI() { return __h(Text, null, "ok"); } return __VelaUI;"#,
-            streaming: false
-        )
-        #expect(followUp.status == .error)
-        #expect(followUp.error?.code == .instanceNotFound)
-        // Allow bounded loop on background queue to unwind cleanly before test ends.
-        try await Task.sleep(for: .milliseconds(250))
+        // 4. Actual infinite loops (`while (true) {}`, braceless, empty `;`, `do...while`, swallowed `try/catch`)
+        // cooperatively interrupt on the JS thread with `.timeout` and dispose promptly without hanging.
+        let infiniteLoops = [
+            #"function __VelaUI() { while (true) {} return __h(Text, null, "never"); } return __VelaUI;"#,
+            #"function __VelaUI() { let x = 0; while (true) x++; return __h(Text, null, String(x)); } return __VelaUI;"#,
+            #"function __VelaUI() { while (true); return __h(Text, null, "never"); } return __VelaUI;"#,
+            #"function __VelaUI() { for (;;); return __h(Text, null, "never"); } return __VelaUI;"#,
+            #"function __VelaUI() { do {} while (true); return __h(Text, null, "never"); } return __VelaUI;"#,
+            #"function __VelaUI() { try { while (true) {} } catch (e) {} return __h(Text, null, "escaped"); } return __VelaUI;"#,
+        ]
+        for (idx, code) in infiniteLoops.enumerated() {
+            let timeoutBox = IntelligentUISandbox(instanceId: "test-loop-\(idx)", runtimeSource: runtime, timeoutMs: 40)
+            let timeoutRes = await timeoutBox.render(compiledCode: code, streaming: false)
+            #expect(timeoutRes.status == .error)
+            #expect(timeoutRes.error?.code == .timeout)
+            // After timeout abort, subsequent calls are rejected immediately and dispose completes cleanly.
+            let followUp = await timeoutBox.render(
+                compiledCode: #"function __VelaUI() { return __h(Text, null, "ok"); } return __VelaUI;"#,
+                streaming: false
+            )
+            #expect(followUp.status == .error)
+            #expect(followUp.error?.code == .instanceNotFound)
+            await timeoutBox.dispose()
+        }
+
+        // 5. Loop guard skips strings, comments, regexes, and executes finite `do...while` / `for` loops cleanly.
+        let benignCode = #"""
+        function __VelaUI() {
+          // while (true) {} inside comment must stay untouched
+          const str = "while (true) {} for (;;)";
+          const re = /while\s*\(true\)/;
+          let total = 0;
+          let i = 0;
+          do { total += i; i++; } while (i < 4);
+          for (let j = 0; j < 3; j++) total += j;
+          return __h(Text, null, `${total}:${re.test(str)}`);
+        }
+        return __VelaUI;
+        """#
+        let benignBox = IntelligentUISandbox(instanceId: "test-benign-loops", runtimeSource: runtime)
+        let benignRes = await benignBox.render(compiledCode: benignCode, streaming: false)
+        #expect(benignRes.status == .ready)
+        #expect(benignRes.tree?.root?.textContent == "9:true")
+        await benignBox.dispose()
     }
 
     // MARK: - Diff Engine & Zero Internal Jargon Presentation

@@ -313,13 +313,21 @@ struct VelaUiSvgView: View {
         .accessibilityLabel(node.props["label"]?.stringValue ?? "Diagram")
     }
 
+    private static let maxSvgPathLength = 8192
+    private static let maxStrokeWidth: Double = 32.0
+
+    private func clampedStrokeWidth(_ raw: Double?, defaultValue: Double, scale: CGFloat) -> CGFloat {
+        let clamped = min(Self.maxStrokeWidth, max(0.0, raw ?? defaultValue))
+        return CGFloat(clamped) * max(0.75, scale)
+    }
+
     private func svgElementView(
         _ element: VelaUiNode,
         scale: CGFloat,
         originX: CGFloat,
         originY: CGFloat
     ) -> AnyView {
-        let opacity = element.props["opacity"]?.doubleValue ?? 1.0
+        let opacity = min(1.0, max(0.0, element.props["opacity"]?.doubleValue ?? 1.0))
         let clickHandler = element.props["onClick"]?.handlerId
 
         let content: AnyView
@@ -341,7 +349,7 @@ struct VelaUiSvgView: View {
             let rx = CGFloat(element.props["rx"]?.doubleValue ?? 0) * scale
             let fillColor = palette.svgColor(element.props["fill"]?.stringValue)
             let strokeColor = palette.svgColor(element.props["stroke"]?.stringValue)
-            let strokeWidth = CGFloat(element.props["strokeWidth"]?.doubleValue ?? 1) * max(0.75, scale)
+            let strokeWidth = clampedStrokeWidth(element.props["strokeWidth"]?.doubleValue, defaultValue: 1, scale: scale)
             let shape = RoundedRectangle(cornerRadius: rx, style: .continuous)
 
             content = AnyView(
@@ -359,7 +367,7 @@ struct VelaUiSvgView: View {
             let r = max(0, CGFloat(element.props["r"]?.doubleValue ?? 0) * scale)
             let fillColor = palette.svgColor(element.props["fill"]?.stringValue)
             let strokeColor = palette.svgColor(element.props["stroke"]?.stringValue)
-            let strokeWidth = CGFloat(element.props["strokeWidth"]?.doubleValue ?? 1) * max(0.75, scale)
+            let strokeWidth = clampedStrokeWidth(element.props["strokeWidth"]?.doubleValue, defaultValue: 1, scale: scale)
 
             content = AnyView(
                 ZStack {
@@ -376,7 +384,7 @@ struct VelaUiSvgView: View {
             let x2 = CGFloat(element.props["x2"]?.doubleValue ?? 0) * scale + originX
             let y2 = CGFloat(element.props["y2"]?.doubleValue ?? 0) * scale + originY
             let strokeColor = palette.svgColor(element.props["stroke"]?.stringValue) ?? palette.colors.hairlineStrong
-            let strokeWidth = CGFloat(element.props["strokeWidth"]?.doubleValue ?? 1) * max(0.75, scale)
+            let strokeWidth = clampedStrokeWidth(element.props["strokeWidth"]?.doubleValue, defaultValue: 1, scale: scale)
             let dash = parseDashArray(element.props["strokeDasharray"]?.stringValue, scale: scale)
 
             content = AnyView(
@@ -389,12 +397,16 @@ struct VelaUiSvgView: View {
 
         case .path:
             let d = element.props["d"]?.stringValue ?? ""
+            guard d.count <= Self.maxSvgPathLength else {
+                content = AnyView(EmptyView())
+                break
+            }
             let rawPath = SVGPathBuilder.build(pathData: d)
             let transform = CGAffineTransform(translationX: originX, y: originY).scaledBy(x: scale, y: scale)
             let transformed = rawPath.applying(transform)
             let fillColor = palette.svgColor(element.props["fill"]?.stringValue)
             let strokeColor = palette.svgColor(element.props["stroke"]?.stringValue)
-            let strokeWidth = CGFloat(element.props["strokeWidth"]?.doubleValue ?? 1.5) * max(0.75, scale)
+            let strokeWidth = clampedStrokeWidth(element.props["strokeWidth"]?.doubleValue, defaultValue: 1.5, scale: scale)
             let dash = parseDashArray(element.props["strokeDasharray"]?.stringValue, scale: scale)
 
             content = AnyView(

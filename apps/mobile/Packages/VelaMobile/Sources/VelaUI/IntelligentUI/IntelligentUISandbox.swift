@@ -11,84 +11,6 @@ private struct SandboxRenderPayload: Decodable {
     let changed: Bool?
 }
 
-/// Converts raw sandbox/compiler errors into calm user-facing copy with zero internal
-/// runtime/engine jargon (`JavaScriptCore`, `QuickJS`, `sucrase`, `Sandbox trace`).
-public enum VelaUiErrorPresentation {
-    public struct Summary: Sendable, Equatable {
-        public let title: String
-        public let detail: String
-        public let badge: String
-    }
-
-    public static func describe(_ error: VelaUiError) -> Summary {
-        switch error.code {
-        case .timeout:
-            return Summary(
-                title: "Interactive view paused — exceeded execution budget",
-                detail: "A long-running script was stopped cleanly without freezing the app. You can inspect the code or ask the agent to fix it.",
-                badge: "Interrupted"
-            )
-        case .memoryLimit:
-            return Summary(
-                title: "Interactive view paused — exceeded memory budget",
-                detail: "This view required more memory than allowed for inline rendering. Inspect the code or ask the agent to simplify it.",
-                badge: "Limit reached"
-            )
-        case .securityError:
-            return Summary(
-                title: "Blocked at isolation boundary",
-                detail: sanitizeInternalTerms(error.message),
-                badge: "Restricted"
-            )
-        case .nodeLimit, .depthLimit:
-            return Summary(
-                title: "Interactive view too complex to render inline",
-                detail: sanitizeInternalTerms(error.message),
-                badge: "Size limit"
-            )
-        case .compileError:
-            return Summary(
-                title: "Unable to render interactive view",
-                detail: sanitizeInternalTerms(error.message),
-                badge: "Syntax"
-            )
-        case .disabled:
-            return Summary(
-                title: "Interactive views are disabled",
-                detail: "Enable interactive views to render this block inline.",
-                badge: "Disabled"
-            )
-        case .runtimeError, .workerCrashed, .instanceNotFound:
-            return Summary(
-                title: "Interactive view could not update",
-                detail: sanitizeInternalTerms(error.message),
-                badge: "Paused"
-            )
-        }
-    }
-
-    static func sanitizeInternalTerms(_ raw: String) -> String {
-        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.isEmpty {
-            return "The interactive block encountered an unexpected issue."
-        }
-        let replacements: [(String, String)] = [
-            ("JavaScriptCore", "isolated runtime"),
-            ("QuickJS-NG", "isolated runtime"),
-            ("QuickJS", "isolated runtime"),
-            ("sucrase", "compiler"),
-            ("Sucrase", "compiler"),
-            ("Sandbox trace", "diagnostics"),
-            ("__VELA_NODE_LIMIT__:", ""),
-            ("__VELA_DEPTH_LIMIT__:", ""),
-        ]
-        for (needle, replacement) in replacements {
-            text = text.replacingOccurrences(of: needle, with: replacement)
-        }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-}
-
 /// Executes compiled `vela-ui` ES2023 programs inside an isolated Apple `JSVirtualMachine` +
 /// `JSContext` on a dedicated serial background `DispatchQueue`.
 ///
@@ -108,11 +30,12 @@ public final class IntelligentUISandbox: @unchecked Sendable {
         attributes: .concurrent
     )
 
-    public let instanceId: String
+    private let instanceId: String
     private let timeoutMs: Int
     private let queue: DispatchQueue
     private let core: SandboxCore
     private let abortedFlag = OSAllocatedUnfairLock(initialState: false)
+    private let deadlineState = OSAllocatedUnfairLock<ExecutionDeadline>(initialState: ExecutionDeadline())
 
     public init(
         instanceId: String,
@@ -127,8 +50,10 @@ public final class IntelligentUISandbox: @unchecked Sendable {
         self.core = SandboxCore(
             instanceId: instanceId,
             initialRuntimeSource: runtimeSource,
+            timeoutMs: self.timeoutMs,
             queue: queue,
             abortedFlag: self.abortedFlag,
+            deadlineState: self.deadlineState,
             onTimerUpdate: onTimerUpdate
         )
     }
@@ -222,11 +147,14 @@ public final class IntelligentUISandbox: @unchecked Sendable {
         let timeoutMs = self.timeoutMs
         let coreRef = self.core
         let abortedFlag = self.abortedFlag
+        let deadlineState = self.deadlineState
 
         return await withCheckedContinuation { continuation in
             let settled = OSAllocatedUnfairLock(initialState: false)
             let timer = DispatchSource.makeTimerSource(queue: Self.watchdogQueue)
-            timer.schedule(deadline: .now() + .milliseconds(timeoutMs))
+            // Watchdog grace sits slightly above the cooperative JS tick budget so cooperative
+            // `__velaTick()` interrupts and unwinds the VM thread cleanly first.
+            timer.schedule(deadline: .now() + .milliseconds(timeoutMs + 80))
             timer.setEventHandler {
                 let won = settled.withLock { already -> Bool in
                     if already { return false }
@@ -236,6 +164,7 @@ public final class IntelligentUISandbox: @unchecked Sendable {
                 timer.cancel()
                 guard won else { return }
                 abortedFlag.withLock { $0 = true }
+                deadlineState.withLock { $0.exceeded = true }
                 continuation.resume(
                     returning: VelaUiRenderResult(
                         instanceId: instanceId,
@@ -297,10 +226,17 @@ public final class IntelligentUISandbox: @unchecked Sendable {
 
 // MARK: - Queue-Confined JSContext Core
 
+private struct ExecutionDeadline: Sendable {
+    var deadline: CFAbsoluteTime = .greatestFiniteMagnitude
+    var exceeded: Bool = false
+}
+
 private final class SandboxCore: @unchecked Sendable {
     private let instanceId: String
+    private let timeoutMs: Int
     private let queue: DispatchQueue
     private let abortedFlag: OSAllocatedUnfairLock<Bool>
+    private let deadlineState: OSAllocatedUnfairLock<ExecutionDeadline>
     private let onTimerUpdate: IntelligentUISandbox.TimerUpdateHandler?
 
     private var initialRuntimeSource: String?
@@ -316,14 +252,18 @@ private final class SandboxCore: @unchecked Sendable {
     init(
         instanceId: String,
         initialRuntimeSource: String?,
+        timeoutMs: Int,
         queue: DispatchQueue,
         abortedFlag: OSAllocatedUnfairLock<Bool>,
+        deadlineState: OSAllocatedUnfairLock<ExecutionDeadline>,
         onTimerUpdate: IntelligentUISandbox.TimerUpdateHandler?
     ) {
         self.instanceId = instanceId
         self.initialRuntimeSource = initialRuntimeSource
+        self.timeoutMs = timeoutMs
         self.queue = queue
         self.abortedFlag = abortedFlag
+        self.deadlineState = deadlineState
         self.onTimerUpdate = onTimerUpdate
     }
 
@@ -364,15 +304,22 @@ private final class SandboxCore: @unchecked Sendable {
         }
 
         let started = CFAbsoluteTimeGetCurrent()
+        beginBudget(started: started)
+        defer { endBudget() }
         lastExceptionMessage = nil
         context.exception = nil
 
-        let wrappedFactory = "(function(){\n\"use strict\";\n\(compiledCode)\n})()"
+        let guardedCode = IntelligentUILoopGuard.instrument(compiledCode)
+        let wrappedFactory = "(function(){\n\"use strict\";\n\(guardedCode)\n})()"
         let fnValue = context.evaluateScript(wrappedFactory, withSourceURL: URL(string: "vela-ui-component.js"))
         let evalMs1 = elapsedMs(since: started)
 
+        if checkBudgetExceeded() {
+            return abortOnTimeout(evalMs: evalMs1)
+        }
         if let exceptionMsg = consumeException(from: context) {
             let err = classifyJsError(exceptionMsg)
+            if err.code == .timeout { return abortOnTimeout(evalMs: evalMs1) }
             return handleRenderFailure(error: err, streaming: streaming, evalMs: evalMs1)
         }
         guard let fnValue, !fnValue.isUndefined, !fnValue.isNull else {
@@ -386,8 +333,12 @@ private final class SandboxCore: @unchecked Sendable {
         let renderOutcome = bridge.invokeMethod("setRenderFn", withArguments: [fnValue])
         let totalEvalMs = elapsedMs(since: started)
 
+        if checkBudgetExceeded() {
+            return abortOnTimeout(evalMs: totalEvalMs)
+        }
         if let exceptionMsg = consumeException(from: context) {
             let err = classifyJsError(exceptionMsg)
+            if err.code == .timeout { return abortOnTimeout(evalMs: totalEvalMs) }
             return handleRenderFailure(error: err, streaming: streaming, evalMs: totalEvalMs)
         }
         guard let jsonString = renderOutcome?.toString(), renderOutcome?.isString == true else {
@@ -442,14 +393,20 @@ private final class SandboxCore: @unchecked Sendable {
         }
 
         let started = CFAbsoluteTimeGetCurrent()
+        beginBudget(started: started)
+        defer { endBudget() }
         lastExceptionMessage = nil
         context.exception = nil
 
         let outcome = bridge.invokeMethod("dispatch", withArguments: [handlerId, argsJson])
         let evalMs = elapsedMs(since: started)
 
+        if checkBudgetExceeded() {
+            return abortOnTimeout(evalMs: evalMs)
+        }
         if let exceptionMsg = consumeException(from: context) {
             let err = classifyJsError(exceptionMsg)
+            if err.code == .timeout { return abortOnTimeout(evalMs: evalMs) }
             return VelaUiRenderResult(instanceId: instanceId, status: .error, tree: nil, error: err, evalMs: evalMs)
         }
         guard let jsonString = outcome?.toString(), outcome?.isString == true else {
@@ -521,6 +478,48 @@ private final class SandboxCore: @unchecked Sendable {
 
         lastExceptionMessage = nil
         ctx.exception = nil
+
+        // Install frozen non-writable, non-configurable cooperative tick guard before runtime/guest code.
+        let tickCheckBlock: @convention(block) () -> Bool = { [abortedFlag, deadlineState] in
+            if abortedFlag.withLock({ $0 }) { return true }
+            let now = CFAbsoluteTimeGetCurrent()
+            return deadlineState.withLock { state in
+                if state.exceeded || now >= state.deadline {
+                    state.exceeded = true
+                    return true
+                }
+                return false
+            }
+        }
+        let tickInstaller = ctx.evaluateScript(
+            """
+            (function(__hostCheckDeadline) {
+              "use strict";
+              const _Error = Error;
+              let _ticks = 0;
+              Object.defineProperty(globalThis, "__velaTick", {
+                value: function __velaTick() {
+                  if (((_ticks++ & 63) === 0) && __hostCheckDeadline()) {
+                    throw new _Error("__VELA_TIMEOUT__: Interactive view exceeded execution budget.");
+                  }
+                },
+                writable: false,
+                configurable: false,
+                enumerable: false
+              });
+            })
+            """,
+            withSourceURL: URL(string: "vela-ui-guard.js")
+        )
+        guard let tickCheckVal = JSValue(object: tickCheckBlock, in: ctx),
+            let tickInstaller, !tickInstaller.isUndefined
+        else {
+            return VelaUiError(code: .runtimeError, message: "Failed to install cooperative execution guard.")
+        }
+        _ = tickInstaller.call(withArguments: [tickCheckVal])
+        if let errMsg = consumeException(from: ctx) {
+            return VelaUiError(code: .runtimeError, message: "Failed to initialize execution guard: \(errMsg)")
+        }
 
         let factory = ctx.evaluateScript(runtimeSource, withSourceURL: URL(string: "vela-ui-runtime.js"))
         if let errMsg = consumeException(from: ctx) {
@@ -606,17 +605,27 @@ private final class SandboxCore: @unchecked Sendable {
         }
 
         let started = CFAbsoluteTimeGetCurrent()
+        beginBudget(started: started)
+        defer { endBudget() }
         lastExceptionMessage = nil
         context.exception = nil
 
         let outcome = bridge.invokeMethod("runTimer", withArguments: [id])
         let evalMs = elapsedMs(since: started)
 
+        if checkBudgetExceeded() {
+            onTimerUpdate?(abortOnTimeout(evalMs: evalMs))
+            return
+        }
         if let exceptionMsg = consumeException(from: context) {
             let err = classifyJsError(exceptionMsg)
-            onTimerUpdate?(
-                VelaUiRenderResult(instanceId: instanceId, status: .error, tree: nil, error: err, evalMs: evalMs)
-            )
+            if err.code == .timeout {
+                onTimerUpdate?(abortOnTimeout(evalMs: evalMs))
+            } else {
+                onTimerUpdate?(
+                    VelaUiRenderResult(instanceId: instanceId, status: .error, tree: nil, error: err, evalMs: evalMs)
+                )
+            }
             return
         }
         guard let jsonString = outcome?.toString(), outcome?.isString == true else { return }
@@ -712,7 +721,46 @@ private final class SandboxCore: @unchecked Sendable {
         return value.toString() ?? "Unknown runtime error"
     }
 
+    private func beginBudget(started: CFAbsoluteTime) {
+        let limit = started + Double(timeoutMs) / 1000.0
+        deadlineState.withLock {
+            $0.deadline = limit
+            $0.exceeded = false
+        }
+    }
+
+    private func endBudget() {
+        deadlineState.withLock {
+            $0.deadline = .greatestFiniteMagnitude
+        }
+    }
+
+    private func checkBudgetExceeded() -> Bool {
+        deadlineState.withLock { $0.exceeded }
+    }
+
+    private func abortOnTimeout(evalMs: Double) -> VelaUiRenderResult {
+        abortedFlag.withLock { $0 = true }
+        disposeOnQueue(runGuestCleanup: false)
+        return VelaUiRenderResult(
+            instanceId: instanceId,
+            status: .error,
+            tree: nil,
+            error: VelaUiError(
+                code: .timeout,
+                message: "Interactive view exceeded the \(timeoutMs) ms execution budget."
+            ),
+            evalMs: evalMs
+        )
+    }
+
     private func classifyJsError(_ raw: String) -> VelaUiError {
+        if raw.contains("__VELA_TIMEOUT__:") {
+            return VelaUiError(
+                code: .timeout,
+                message: "Interactive view exceeded the \(timeoutMs) ms execution budget."
+            )
+        }
         if let range = raw.range(of: "__VELA_NODE_LIMIT__:") {
             let detail = raw[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
             return VelaUiError(code: .nodeLimit, message: detail)

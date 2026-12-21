@@ -29,7 +29,7 @@ final class IntelligentUIBlockController {
         session: BridgeSessionModel
     ) async {
         let syncKey = "\(isClosed ? 1 : 0)::\(source)"
-        if syncKey == lastSyncedKey, status == .ready || status == .error {
+        if syncKey == lastSyncedKey, (status == .ready && sandbox != nil) || status == .error {
             return
         }
         renderGeneration &+= 1
@@ -160,6 +160,8 @@ final class IntelligentUIBlockController {
 
     func dispose() {
         renderGeneration &+= 1
+        stateEpoch &+= 1
+        lastSyncedKey = nil
         sandbox?.disposeInBackground()
         sandbox = nil
     }
@@ -190,6 +192,13 @@ final class IntelligentUIBlockController {
         } else if result.status == .error {
             tree = nil
             error = result.error
+            if let code = result.error?.code,
+                code == .timeout || code == .memoryLimit || code == .instanceNotFound
+            {
+                sandbox?.disposeInBackground()
+                sandbox = nil
+                lastSyncedKey = nil
+            }
         }
     }
 }

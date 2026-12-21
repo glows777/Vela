@@ -7,6 +7,7 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 ### Added
 
 - Include `session.usage` (`tokens`, `contextWindow`, `percent`) and recent post-reset durable `notices` on tail reads in `vela sessions read <id> --json`. [#1038](https://github.com/glows777/Vela/issues/1038)
+- Add Mobile Bridge `scope: 'ui'` (`ui.compile` with 256-entry SHA-256 LRU cache and optional canonical runtime bootstrap) and native iOS 26 `JavaScriptCore` + SwiftUI 18-primitive inline rendering for `vela-ui` blocks. [#1109](https://github.com/glows777/Vela/issues/1109)
 
 ### Changed
 
