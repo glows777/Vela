@@ -385,6 +385,15 @@ export function VelaUiErrorCard({
 // Style A (Calm Frameless) Default Surface Container
 // ============================================================================
 
+const TERMINAL_LIVE_ERROR_CODES = new Set<VelaUiError['code']>([
+  'timeout',
+  'memory_limit',
+  'security_error',
+  'node_limit',
+  'depth_limit',
+  'worker_crashed',
+])
+
 export interface VelaUiSurfaceProps {
   tree: VelaUiTree | null
   status: 'pending' | 'ready' | 'error' | 'disabled'
@@ -394,6 +403,10 @@ export interface VelaUiSurfaceProps {
   live?: boolean
   /** `'frameless'` (Style A, default) blends naturally into chat prose. */
   shell?: 'frameless' | 'card'
+  /** Optional quiet in-place micro feedback (e.g. `Copied`, `Sent`). */
+  feedback?: string | null
+  /** Preserved Markdown source-offset anchor for conversation scroll tracking. */
+  dataSource?: string
   onDispatch: VelaUiDispatch
   onFixInChat?: () => void
 }
@@ -410,56 +423,79 @@ export function VelaUiSurface({
   instanceId,
   live = false,
   shell = 'frameless',
+  feedback,
+  dataSource,
   onDispatch,
   onFixInChat,
 }: VelaUiSurfaceProps) {
   const [viewMode, setViewMode] = useState<'ui' | 'code'>('ui')
   const canInspectCode = typeof source === 'string' && source.length > 0
   const showCode = viewMode === 'code' && canInspectCode
+  const showTerminalError =
+    status === 'error' &&
+    (!live ||
+      (!tree?.root &&
+        error !== undefined &&
+        TERMINAL_LIVE_ERROR_CODES.has(error.code)))
 
   return (
     <div
       data-vela-ui-surface="true"
       data-shell={shell}
       data-view={showCode ? 'code' : 'ui'}
+      data-source={dataSource}
       className="group/iui relative my-1 min-w-0 max-w-full"
     >
-      {canInspectCode ? (
-        <div
-          role="toolbar"
-          aria-label="Interactive view actions"
-          className={cn(
-            'absolute top-1.5 right-1.5 z-10 inline-flex items-center gap-0.5 rounded-[var(--vela-radius-md)] border border-paper-edge bg-paper/95 p-0.5 shadow-tab select-none',
-            'opacity-0 transition-opacity duration-micro ease-standard group-hover/iui:opacity-100 group-focus-within/iui:opacity-100',
-            showCode && 'opacity-100',
-          )}
-        >
-          <button
-            type="button"
-            aria-pressed={!showCode}
-            onClick={() => setViewMode('ui')}
-            className={cn(
-              'h-[22px] rounded-[var(--vela-radius-sm)] border-0 px-2 text-[11px] leading-none font-medium cursor-default transition-colors duration-micro ease-standard',
-              !showCode
-                ? 'bg-nav-selected text-on-nav-selected'
-                : 'bg-transparent text-muted hover:bg-menu-hover hover:text-ink',
-            )}
-          >
-            UI
-          </button>
-          <button
-            type="button"
-            aria-pressed={showCode}
-            onClick={() => setViewMode('code')}
-            className={cn(
-              'h-[22px] rounded-[var(--vela-radius-sm)] border-0 px-2 text-[11px] leading-none font-medium cursor-default transition-colors duration-micro ease-standard',
-              showCode
-                ? 'bg-nav-selected text-on-nav-selected'
-                : 'bg-transparent text-muted hover:bg-menu-hover hover:text-ink',
-            )}
-          >
-            Code
-          </button>
+      {canInspectCode || feedback ? (
+        <div className="pointer-events-none absolute top-1.5 right-1.5 z-10 inline-flex items-center gap-1.5 select-none">
+          {feedback ? (
+            <span
+              role="status"
+              aria-live="polite"
+              data-vela-ui-feedback="true"
+              className="inline-flex h-[26px] items-center rounded-[var(--vela-radius-md)] border border-paper-edge bg-paper/95 px-2 text-[11px] font-medium text-ink shadow-tab"
+            >
+              {feedback}
+            </span>
+          ) : null}
+          {canInspectCode ? (
+            <div
+              role="toolbar"
+              aria-label="Interactive view actions"
+              className={cn(
+                'pointer-events-auto inline-flex items-center gap-0.5 rounded-[var(--vela-radius-md)] border border-paper-edge bg-paper/95 p-0.5 shadow-tab',
+                'opacity-0 transition-opacity duration-micro ease-standard group-hover/iui:opacity-100 group-focus-within/iui:opacity-100',
+                showCode && 'opacity-100',
+              )}
+            >
+              <button
+                type="button"
+                aria-pressed={!showCode}
+                onClick={() => setViewMode('ui')}
+                className={cn(
+                  'h-[22px] rounded-[var(--vela-radius-sm)] border-0 px-2 text-[11px] leading-none font-medium cursor-default transition-colors duration-micro ease-standard',
+                  !showCode
+                    ? 'bg-nav-selected text-on-nav-selected'
+                    : 'bg-transparent text-muted hover:bg-menu-hover hover:text-ink',
+                )}
+              >
+                UI
+              </button>
+              <button
+                type="button"
+                aria-pressed={showCode}
+                onClick={() => setViewMode('code')}
+                className={cn(
+                  'h-[22px] rounded-[var(--vela-radius-sm)] border-0 px-2 text-[11px] leading-none font-medium cursor-default transition-colors duration-micro ease-standard',
+                  showCode
+                    ? 'bg-nav-selected text-on-nav-selected'
+                    : 'bg-transparent text-muted hover:bg-menu-hover hover:text-ink',
+                )}
+              >
+                Code
+              </button>
+            </div>
+          ) : null}
         </div>
       ) : null}
 
@@ -469,7 +505,7 @@ export function VelaUiSurface({
             vela-ui
           </div>
           <pre className="m-0 overflow-x-auto px-3.5 py-3 font-mono text-[length:calc(var(--vela-chat-text-size)-1px)] leading-[1.55] whitespace-pre text-ink select-text cursor-text">
-            <code>{source}</code>
+            <code data-language="vela-ui">{source}</code>
           </pre>
         </div>
       ) : (
@@ -488,7 +524,7 @@ export function VelaUiSurface({
                 canInspectCode ? () => setViewMode('code') : undefined
               }
             />
-          ) : status === 'error' && !live ? (
+          ) : showTerminalError ? (
             <VelaUiErrorCard
               error={error ?? { code: 'runtime_error', message: '' }}
               onInspectCode={
