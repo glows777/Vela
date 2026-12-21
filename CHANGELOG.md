@@ -8,6 +8,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 - Include `session.usage` (`tokens`, `contextWindow`, `percent`) and recent post-reset durable `notices` on tail reads in `vela sessions read <id> --json`. [#1038](https://github.com/glows777/Vela/issues/1038)
 
+### Changed
+
+- Clarify `session_start` worktree guidance in the tool schema and hub runtime prompt: keep the default managed worktree for code, branch, or test tasks, and use `worktree: false` only for read-only inspection or status tasks sharing the project checkout. [#1091](https://github.com/glows777/Vela/issues/1091)
+
 ### Fixed
 
 - Stop emitting a false `Failed to resume session` notice when starting interactive `vela --session <id>` with a session id that does not exist yet, while keeping missing-session resume errors for `-c`, `-r`, and `/resume`. [#1038](https://github.com/glows777/Vela/issues/1038)

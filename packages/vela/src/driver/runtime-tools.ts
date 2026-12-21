@@ -170,7 +170,7 @@ export function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
             .boolean()
             .optional()
             .describe(
-              'Set false to share the project checkout instead of allocating a worktree.',
+              'Keep the default (true or omitted) for code, branch, and test tasks so the child session runs in its own managed worktree. Set false only for read-only inspection or status tasks that share the project checkout; never pass false and run git worktree add manually, which leaves the child session cwd outside the worktree.',
             ),
         })
         .strict(),
