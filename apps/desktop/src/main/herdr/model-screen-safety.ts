@@ -6,7 +6,12 @@
  */
 
 import type { HerdrModelVia } from '../../shared/herdr.ts'
-import { skipStyledAnsi, stripAnsi } from './ansi.ts'
+import {
+  findVisibleCharOffset,
+  matchSgrCodesAt,
+  skipStyledAnsi,
+  stripAnsi,
+} from './ansi.ts'
 import {
   AGY_EFFORT_TOKEN_RE,
   AGY_PROMPT_RE,
@@ -48,9 +53,6 @@ const PI_PLACEHOLDER_RE = /^(?:Type\s+a\s+message|Ask\s+anything)/i
 const TRAILING_BOX_BORDER_RE =
   // biome-ignore lint/suspicious/noControlCharactersInRegex: strip optional ANSI-styled trailing vertical box border
   /(?:\s|\x1b\[[0-9;]*m)*[│┃](?:\s|\x1b\[[0-9;]*m)*$/
-const SGR_AT_START_RE =
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: parse SGR style sequence for dim placeholder detection
-  /^\x1b\[([0-9;]*)m/
 const SYNC_UPDATE_START = '\x1b[?2026h'
 
 export type ClaudeSwitchConfirmDialog = {
@@ -141,11 +143,10 @@ function isAllVisibleTextDim(
   let i = 0
   while (i < contentStartIdx) {
     if (rawLine[i] === '\x1b' || rawLine[i] === '\x18') {
-      const sgr = SGR_AT_START_RE.exec(rawLine.slice(i))
+      const sgr = matchSgrCodesAt(rawLine, i)
       if (sgr) {
-        const codes = sgr[1] ? sgr[1].split(';').map(Number) : [0]
-        style = applySgrCodes(codes, style)
-        i += sgr[0].length
+        style = applySgrCodes(sgr.codes, style)
+        i += sgr.length
         continue
       }
       const otherLength = skipStyledAnsi(rawLine, i)
@@ -164,11 +165,10 @@ function isAllVisibleTextDim(
   let pos = 0
   while (pos < tail.length) {
     if (tail[pos] === '\x1b' || tail[pos] === '\x18') {
-      const sgr = SGR_AT_START_RE.exec(tail.slice(pos))
+      const sgr = matchSgrCodesAt(tail, pos)
       if (sgr) {
-        const codes = sgr[1] ? sgr[1].split(';').map(Number) : [0]
-        style = applySgrCodes(codes, style)
-        pos += sgr[0].length
+        style = applySgrCodes(sgr.codes, style)
+        pos += sgr.length
         continue
       }
       const otherLength = skipStyledAnsi(tail, pos)
@@ -187,39 +187,16 @@ function isAllVisibleTextDim(
 }
 
 function findFirstContentOffsetInRawLine(rawLine: string): number {
-  let pos = 0
-  while (pos < rawLine.length) {
-    if (rawLine[pos] === '\x1b' || rawLine[pos] === '\x18') {
-      const length = skipStyledAnsi(rawLine, pos)
-      if (length > 0) {
-        pos += length
-        continue
-      }
-    }
-    const ch = rawLine[pos]!
-    if (ch === '│' || ch === '┃' || /\s/.test(ch)) {
-      pos++
-      continue
-    }
-    return pos
-  }
-  return rawLine.length
+  const idx = findVisibleCharOffset(
+    rawLine,
+    (ch) => ch !== '│' && ch !== '┃' && !/\s/.test(ch),
+  )
+  return idx >= 0 ? idx : rawLine.length
 }
 
 function findGlyphEndInRawLine(rawLine: string, glyph: string): number {
-  let pos = 0
-  while (pos < rawLine.length) {
-    if (rawLine[pos] === '\x1b' || rawLine[pos] === '\x18') {
-      const length = skipStyledAnsi(rawLine, pos)
-      if (length > 0) {
-        pos += length
-        continue
-      }
-    }
-    if (rawLine[pos] === glyph) return pos + glyph.length
-    pos++
-  }
-  return -1
+  const idx = findVisibleCharOffset(rawLine, (ch) => ch === glyph)
+  return idx >= 0 ? idx + glyph.length : -1
 }
 
 /**

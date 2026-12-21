@@ -9,25 +9,21 @@
  */
 
 import {
-  edgeChar,
   LIVE_PREVIEW_MAX_BYTES,
   markdownAlnumForms,
-  sliceTailSafe,
-  truncatePreviewUtf8,
-  visualWidth,
 } from '../../shared/herdr-live-match.ts'
-import { skipStyledAnsi, stripAnsi } from './ansi.ts'
+import { consumeStyledEscape, type SgrCellStyle } from './ansi.ts'
 import {
   createStyledScreenReader,
   isolatePiAttachScreen,
 } from './live-preview-pi-reader.ts'
-import { stitchScrolled } from './screen-stitch.ts'
+import {
+  finalizeScrolledPreviewSnapshot,
+  joinWrappedPreviewLines,
+  splitStyledScreenLines,
+} from './screen-stitch.ts'
 
 export { createStyledScreenReader }
-
-const SGR_AT_START_RE =
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: parse SGR sequences for bg-fill and italic classification
-  /\x1b\[([0-9;]*)m/y
 
 const SOLID_RULE_RE = /^[─━]{8,}$/
 const PI_WORKING_TOP_BORDER_RE =
@@ -42,7 +38,6 @@ const PI_DEQUEUE_HINT_RE = /^\s*↳\s+.+\s+to edit all queued messages\s*$/iu
 const PI_QUEUED_ROW_RE = /^\s*(?:Steering|Follow-up):\s/i
 const PI_BANNER_CHROME_RE =
   /^\s*(?:▀▀█\s+v[\d.]+|█▀\s*█\s+escape\s+interrupt|Press\s+ctrl\+o\s+to\s+show|Pi\s+can\s+explain\s+its\s+own\s+features|\[(?:Context|Skills|Extensions)\]\s*$)/i
-const CJK_RE = /[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}]/u
 
 export type PiLivePreviewSnapshot = {
   text: string
@@ -78,10 +73,12 @@ function analyzePiRowStyle(rawLine: string): PiRowStyle {
       hasVisible,
     }
   }
-  let bg = false
-  let fg = false
-  let faint = false
-  let italic = false
+  const style: SgrCellStyle = {
+    bg: false,
+    fg: false,
+    faint: false,
+    italic: false,
+  }
   let sawFirstCell = false
   let startsWithBg = false
   let hasVisible = false
@@ -90,59 +87,15 @@ function analyzePiRowStyle(rawLine: string): PiRowStyle {
 
   let pos = 0
   while (pos < rawLine.length) {
-    const code = rawLine.charCodeAt(pos)
-    if (code === 0x1b || code === 0x18) {
-      SGR_AT_START_RE.lastIndex = pos
-      const sgr = SGR_AT_START_RE.exec(rawLine)
-      if (sgr) {
-        const codes = sgr[1] ? sgr[1].split(';').map(Number) : [0]
-        for (let i = 0; i < codes.length; i++) {
-          const c = codes[i]!
-          if (c === 0) {
-            bg = false
-            fg = false
-            faint = false
-            italic = false
-          } else if (c === 2) {
-            faint = true
-          } else if (c === 22) {
-            faint = false
-          } else if (c === 3) {
-            italic = true
-          } else if (c === 23) {
-            italic = false
-          } else if ((c >= 30 && c <= 37) || (c >= 90 && c <= 97)) {
-            fg = true
-          } else if (c === 39) {
-            fg = false
-          } else if ((c >= 40 && c <= 47) || (c >= 100 && c <= 107)) {
-            bg = true
-          } else if (c === 49) {
-            bg = false
-          } else if (c === 48 || c === 38 || c === 58) {
-            if (codes[i + 1] === 5 && codes[i + 2] !== undefined) {
-              if (c === 48) bg = true
-              else if (c === 38) fg = true
-              i += 2
-            } else if (codes[i + 1] === 2 && codes[i + 4] !== undefined) {
-              if (c === 48) bg = true
-              else if (c === 38) fg = true
-              i += 4
-            }
-          }
-        }
-        pos += sgr[0].length
-        continue
-      }
-      const otherLength = skipStyledAnsi(rawLine, pos)
-      if (otherLength > 0) {
-        pos += otherLength
-        continue
-      }
+    const escLen = consumeStyledEscape(rawLine, pos, style)
+    if (escLen > 0) {
+      pos += escLen
+      continue
     }
+    const code = rawLine.charCodeAt(pos)
     if (!sawFirstCell) {
       sawFirstCell = true
-      startsWithBg = bg
+      startsWithBg = style.bg
     }
     const isWs =
       code === 0x20 ||
@@ -150,8 +103,8 @@ function analyzePiRowStyle(rawLine: string): PiRowStyle {
       (code >= 0xa0 && /\s/.test(rawLine[pos]!))
     if (!isWs) {
       hasVisible = true
-      if (italic && (fg || faint)) italicStyledChars++
-      else if (!italic && !fg && !faint) plainDefaultChars++
+      if (style.italic && (style.fg || style.faint)) italicStyledChars++
+      else if (!style.italic && !style.fg && !style.faint) plainDefaultChars++
     }
     pos++
   }
@@ -267,45 +220,6 @@ function matchPromptEndRow(
   return -1
 }
 
-function joinPiLines(
-  entries: readonly { text: string; rawClean: string }[],
-  width: number,
-): string {
-  if (entries.length === 0) return ''
-  let out = entries[0]!.text
-  for (let i = 1; i < entries.length; i++) {
-    const cur = entries[i]!.text
-    const before = entries[i - 1]!.rawClean
-    const wrapped =
-      cur.length > 0 &&
-      before.length > 0 &&
-      CJK_RE.test(edgeChar(before, true)) &&
-      CJK_RE.test(edgeChar(cur, false)) &&
-      visualWidth(before) >= width - 2
-    out += wrapped ? cur : `\n${cur}`
-  }
-  return out.trimEnd()
-}
-
-function capTextWithTail(
-  full: string,
-  prevText: string | undefined,
-  prevTail: string | undefined,
-  maxBytes: number,
-): { text: string; tail?: string } {
-  if (!full) return { text: '' }
-  if (prevTail === undefined && Buffer.byteLength(full, 'utf8') <= maxBytes) {
-    return { text: full }
-  }
-  return {
-    text:
-      prevTail !== undefined && prevText
-        ? prevText
-        : truncatePreviewUtf8(full, maxBytes),
-    tail: sliceTailSafe(full, maxBytes),
-  }
-}
-
 /**
  * Extracts fail-closed live streaming `thinking` and `text` from an ANSI-styled `pi`
  * alternate-screen snapshot (`terminal.attach({ observe: true, history: 0 })`).
@@ -318,14 +232,9 @@ export function extractPiSnapshot(
 ): PiLivePreviewSnapshot | null {
   if (!rawStyledScreen) return null
   const maxBytes = options?.maxBytes ?? LIVE_PREVIEW_MAX_BYTES
-  const screen = isolatePiAttachScreen(rawStyledScreen)
-  const rawLines = screen.split(/\r?\n/).map((l) => l.trimEnd())
-  const cleanLines = rawLines.map((l) => stripAnsi(l).trimEnd())
-  while (cleanLines.length > 0 && !cleanLines.at(-1)!.trim()) {
-    cleanLines.pop()
-    rawLines.pop()
-  }
-  if (cleanLines.length < 4) return null
+  const split = splitStyledScreenLines(isolatePiAttachScreen(rawStyledScreen))
+  if (!split) return null
+  const { rawLines, cleanLines } = split
 
   // 1. Anchor bottom editor rule + footer (fail closed on modal/selector hints).
   let bottomDiv = -1
@@ -497,54 +406,11 @@ export function extractPiSnapshot(
     }
   }
 
-  let visibleThinking = joinPiLines(thinkingEntries, screenWidth)
-  let visibleProse = joinPiLines(proseEntries, screenWidth)
-  if (!visibleThinking && !visibleProse) return null
-
-  if (scrolled) {
-    if (visibleThinking && visibleProse) {
-      const stitchedThinking = stitchScrolled(
-        previous?.thinkingTail ?? previous?.thinking,
-        visibleThinking,
-      )
-      visibleThinking =
-        stitchedThinking ?? previous?.thinking ?? visibleThinking
-    } else if (visibleThinking) {
-      const stitched = stitchScrolled(
-        previous?.thinkingTail ?? previous?.thinking,
-        visibleThinking,
-      )
-      if (!stitched) return null
-      visibleThinking = stitched
-    } else {
-      const stitched = stitchScrolled(
-        previous?.tail ?? previous?.text,
-        visibleProse,
-      )
-      if (!stitched) return null
-      visibleProse = stitched
-      if (previous?.thinking) visibleThinking = previous.thinking
-    }
-  }
-
-  const proseCapped = capTextWithTail(
-    visibleProse,
-    previous?.text,
-    previous?.tail,
+  return finalizeScrolledPreviewSnapshot({
+    visibleProse: joinWrappedPreviewLines(proseEntries, screenWidth),
+    visibleThinking: joinWrappedPreviewLines(thinkingEntries, screenWidth),
+    scrolled,
+    previous,
     maxBytes,
-  )
-  const thinkingCapped = capTextWithTail(
-    visibleThinking,
-    previous?.thinking,
-    previous?.thinkingTail,
-    maxBytes,
-  )
-  if (!proseCapped.text && !thinkingCapped.text) return null
-
-  return {
-    text: proseCapped.text,
-    ...(thinkingCapped.text ? { thinking: thinkingCapped.text } : {}),
-    ...(proseCapped.tail ? { tail: proseCapped.tail } : {}),
-    ...(thinkingCapped.tail ? { thinkingTail: thinkingCapped.tail } : {}),
-  }
+  })
 }

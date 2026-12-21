@@ -111,7 +111,6 @@ export function createStyledScreenReader(input: {
         timeoutMs,
         activeAborts,
         isStopped: input.isStopped,
-        unrefIdle: true,
         shouldSettle: (slice, chunks) => {
           if (slice.byteLength === 0) return false
           const sliceBuf = Buffer.from(

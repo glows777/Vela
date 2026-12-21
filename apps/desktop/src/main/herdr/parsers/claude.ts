@@ -5,6 +5,7 @@ import type {
 } from '../../../shared/bridge.ts'
 import type { HerdrContextUsage } from '../../../shared/herdr.ts'
 import { stripAnsi } from '../ansi.ts'
+import { extractClaudeSetModelTarget } from '../model-screen.ts'
 import {
   asRecord,
   buildContextUsage,
@@ -37,32 +38,9 @@ const SET_MODEL_RE = /\bSet model to\s+(?:`([^`]+)`|"([^"]+)"|([^\r\n]+))/i
 const SET_EFFORT_RE =
   /\b(?:Set effort(?: level)? to|Effort(?: level)? set to)\s+(off|none|minimal|extra-low|low|medium|high|xhigh|max)\b/i
 
-function trimTrailingSentence(text: string): string {
-  const breakIdx = text.search(/\.(?:\s+(?=[A-Z])|\s*$)/)
-  return (breakIdx >= 0 ? text.slice(0, breakIdx) : text).trim()
-}
-
 function extractClaudeSetModel(raw: string): string | null {
   const m = SET_MODEL_RE.exec(raw)
-  if (!m) return null
-  const quoted = (m[1] ?? m[2])?.trim()
-  if (quoted) return quoted
-  const rest = trimTrailingSentence(m[3] ?? '')
-  if (!rest) return null
-  const paren = /^(.+?)\s*\(([^()]+)\)\s*$/.exec(rest)
-  if (paren) {
-    const head = paren[1]!.trim()
-    const inner = paren[2]!.trim()
-    if (
-      /^(?:default|opus|sonnet|haiku)$/i.test(head) &&
-      /[/-]/.test(inner) &&
-      !/\s/.test(inner)
-    ) {
-      return inner
-    }
-    return head
-  }
-  return rest
+  return m ? extractClaudeSetModelTarget(m) : null
 }
 
 function parseClaudeLocalStdout(content: unknown): {

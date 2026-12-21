@@ -99,6 +99,57 @@ async function readConfirmationScreen(
   return ctx.isDisposed() ? null : screen
 }
 
+async function appliedWithState(
+  ctx: ModelApplyContext,
+  terminal: HerdrTerminal,
+  via: HerdrModelVia,
+  screen: string,
+  overrideCurrent: Partial<HerdrModelState['current']>,
+  freshTranscript = true,
+): Promise<HerdrModelChangeResult> {
+  const state = await ctx.buildState(terminal, via, {
+    screen,
+    ...(freshTranscript ? { freshTranscript: true } : {}),
+    overrideCurrent,
+  })
+  return { ok: true, applied: true, state }
+}
+
+async function runSlashConfirmLoop(
+  ctx: ModelApplyContext,
+  terminal: HerdrTerminal,
+  via: HerdrModelVia,
+  command: string,
+  initialState: HerdrModelState,
+  expectedBinding: string,
+  timeoutMessage: string,
+  freshOnTimeout: boolean,
+  onScreen: (screen: string) => Promise<HerdrModelChangeResult | null>,
+): Promise<HerdrModelChangeResult> {
+  const sendErr = await ctx.sendSlashCommand(
+    terminal.address,
+    command,
+    initialState,
+    expectedBinding,
+    terminal.status?.state,
+  )
+  if (sendErr) return sendErr
+  const deadline = ctx.now() + ctx.confirmTimeoutMs
+  while (ctx.now() <= deadline && !ctx.isDisposed()) {
+    const screen = await readConfirmationScreen(ctx, terminal.address)
+    if (screen === null) return ctx.disposedResult
+    const outcome = await onScreen(screen)
+    if (outcome) return outcome
+  }
+  if (ctx.isDisposed()) return ctx.disposedResult
+  const fresh = await ctx.buildState(
+    terminal,
+    via,
+    freshOnTimeout ? { freshTranscript: true } : undefined,
+  )
+  return fail('timeout', timeoutMessage, fresh)
+}
+
 export async function executeModelSwitch(
   ctx: ModelApplyContext,
   terminal: HerdrTerminal,
@@ -131,174 +182,151 @@ export async function executeModelSwitch(
         ? resolvePiModelId(baselineMeta?.model, initialState.models)
         : null
 
-  const sendErr = await ctx.sendSlashCommand(
-    terminal.address,
+  let autoConfirmedClaude = false
+  return runSlashConfirmLoop(
+    ctx,
+    terminal,
+    via,
     `/model ${targetModel}`,
     initialState,
     expectedBinding,
-    terminal.status?.state,
-  )
-  if (sendErr) return sendErr
-
-  let autoConfirmedClaude = false
-  const deadline = ctx.now() + ctx.confirmTimeoutMs
-
-  while (ctx.now() <= deadline && !ctx.isDisposed()) {
-    const screen = await readConfirmationScreen(ctx, terminal.address)
-    if (screen === null) return ctx.disposedResult
-
-    if (via === 'claude') {
-      const dialog = parseClaudeSwitchConfirmDialog(screen)
-      if (dialog) {
-        if (!autoConfirmedClaude) {
-          const liveCheck = await ctx.client
-            .get(terminal.address)
-            .catch(() => null)
-          if (ctx.isDisposed()) return ctx.disposedResult
-          const dialogGate = liveCheck
-            ? validateGateTerminal(liveCheck, expectedBinding)
-            : null
-          if (!dialogGate?.ok) {
-            return fail(
-              dialogGate?.code ?? 'stale',
-              dialogGate?.message ?? 'Terminal is no longer available.',
-            )
-          }
-          if (liveCheck!.status?.state === 'working') {
-            const fresh = await ctx.buildState(liveCheck!, via, { screen })
-            return fail(
-              'busy',
-              'Agent became busy before confirming model switch.',
-              fresh,
-            )
-          }
-          if (
-            !matchesClaudeTarget(
-              dialog.confirmLabel,
-              targetModel,
-              targetChoice,
-              initialState.models,
-            )
-          ) {
-            await ctx.client.keys(terminal.address, ['esc']).catch(() => {})
-            if (ctx.isDisposed()) return ctx.disposedResult
-            const fresh = await ctx.buildState(liveCheck!, via)
-            return fail(
-              'failed',
-              `Claude confirmation dialog targeted "${dialog.confirmLabel}" instead of "${targetChoice?.label ?? targetModel}".`,
-              fresh,
-            )
-          }
-          autoConfirmedClaude = true
-          try {
-            await ctx.client.keys(
-              terminal.address,
-              dialog.noSelected ? ['up', 'enter'] : ['enter'],
-            )
-          } catch (error) {
-            if (ctx.isDisposed()) return ctx.disposedResult
-            const fresh = await ctx.buildState(liveCheck!, via)
-            return fail(
-              'failed',
-              error instanceof Error ? error.message : String(error),
-              fresh,
-            )
-          }
-        }
-        continue
-      }
-
-      const parsed = parseModelScreen('claude', screen)
-      const sawNew =
-        Boolean(parsed.setModelText) &&
-        (countClaudeSetModelLines(screen) > baselineCount ||
-          parsed.setModelText !== baselineText) &&
-        matchesClaudeTarget(
-          parsed.setModelText,
-          targetModel,
-          targetChoice,
-          initialState.models,
-        )
-      const meta = await ctx.safeReadTranscriptMeta(terminal.address, true)
-      if (ctx.isDisposed()) return ctx.disposedResult
-      const metaMatched =
-        baselineMetaModel !== targetModel &&
-        resolveClaudeModelId(meta?.model, initialState.models) === targetModel
-      if (sawNew || metaMatched) {
-        const fresh = await ctx.buildState(terminal, via, {
-          screen,
-          freshTranscript: true,
-          overrideCurrent: { model: targetModel },
-        })
-        return { ok: true, applied: true, state: fresh }
-      }
-      continue
-    }
-
-    if (via === 'pi' || via === 'vela') {
-      const selectorOpen =
-        via === 'pi'
-          ? detectPiModelSelector(screen)
-          : detectVelaModelSelector(screen)
-      if (selectorOpen) {
-        await ctx.client.keys(terminal.address, ['esc']).catch(() => {})
-        if (ctx.isDisposed()) return ctx.disposedResult
-        const fresh = await ctx.buildState(terminal, via)
-        return fail(
-          'failed',
-          `${via} opened its interactive model selector instead of switching directly to "${targetModel}".`,
-          fresh,
-        )
-      }
-      const parsed = parseModelScreen(via, screen)
-      const screenModel = resolvePiModelId(parsed.model, initialState.models)
-      const sawNewVelaNotice =
-        via === 'vela' &&
-        Boolean(parsed.setModelText) &&
-        (countVelaSetModelLines(screen) > baselineCount ||
-          parsed.setModelText !== baselineText) &&
-        resolvePiModelId(parsed.setModelText, initialState.models) ===
-          targetModel
-      const meta = await ctx.safeReadTranscriptMeta(terminal.address, true)
-      if (ctx.isDisposed()) return ctx.disposedResult
-      const metaModel = resolvePiModelId(meta?.model, initialState.models)
-      const metaMatched =
-        baselineMetaModel !== targetModel && metaModel === targetModel
-      if (screenModel === targetModel || sawNewVelaNotice || metaMatched) {
-        const fresh = await ctx.buildState(terminal, via, {
-          screen,
-          freshTranscript: true,
-          overrideCurrent: { model: targetModel },
-        })
-        return { ok: true, applied: true, state: fresh }
-      }
-      continue
-    }
-
-    const parsed = parseModelScreen('agy', screen)
-    const resolvedSlug = resolveAgyFromLabel(
-      parsed.modelLabel,
-      initialState.models,
-    )
-    if (
-      resolvedSlug === targetModel ||
-      (targetChoice &&
-        parsed.modelLabel?.toLowerCase() === targetChoice.label.toLowerCase())
-    ) {
-      const fresh = await ctx.buildState(terminal, via, {
-        screen,
-        overrideCurrent: { model: targetModel },
-      })
-      return { ok: true, applied: true, state: fresh }
-    }
-  }
-
-  if (ctx.isDisposed()) return ctx.disposedResult
-  const fresh = await ctx.buildState(terminal, via, { freshTranscript: true })
-  return fail(
-    'timeout',
     `Timed out waiting for ${via} to confirm switching to "${targetChoice?.label ?? targetModel}".`,
-    fresh,
+    true,
+    async (screen) => {
+      if (via === 'claude') {
+        const dialog = parseClaudeSwitchConfirmDialog(screen)
+        if (dialog) {
+          if (!autoConfirmedClaude) {
+            const liveCheck = await ctx.client
+              .get(terminal.address)
+              .catch(() => null)
+            if (ctx.isDisposed()) return ctx.disposedResult
+            const dialogGate = liveCheck
+              ? validateGateTerminal(liveCheck, expectedBinding)
+              : null
+            if (!dialogGate?.ok) {
+              return fail(
+                dialogGate?.code ?? 'stale',
+                dialogGate?.message ?? 'Terminal is no longer available.',
+              )
+            }
+            if (liveCheck!.status?.state === 'working') {
+              const fresh = await ctx.buildState(liveCheck!, via, { screen })
+              return fail(
+                'busy',
+                'Agent became busy before confirming model switch.',
+                fresh,
+              )
+            }
+            if (
+              !matchesClaudeTarget(
+                dialog.confirmLabel,
+                targetModel,
+                targetChoice,
+                initialState.models,
+              )
+            ) {
+              await ctx.client.keys(terminal.address, ['esc']).catch(() => {})
+              if (ctx.isDisposed()) return ctx.disposedResult
+              const fresh = await ctx.buildState(liveCheck!, via)
+              return fail(
+                'failed',
+                `Claude confirmation dialog targeted "${dialog.confirmLabel}" instead of "${targetChoice?.label ?? targetModel}".`,
+                fresh,
+              )
+            }
+            autoConfirmedClaude = true
+            try {
+              await ctx.client.keys(
+                terminal.address,
+                dialog.noSelected ? ['up', 'enter'] : ['enter'],
+              )
+            } catch (error) {
+              if (ctx.isDisposed()) return ctx.disposedResult
+              const fresh = await ctx.buildState(liveCheck!, via)
+              return fail(
+                'failed',
+                error instanceof Error ? error.message : String(error),
+                fresh,
+              )
+            }
+          }
+          return null
+        }
+
+        const parsed = parseModelScreen('claude', screen)
+        const sawNew =
+          Boolean(parsed.setModelText) &&
+          (countClaudeSetModelLines(screen) > baselineCount ||
+            parsed.setModelText !== baselineText) &&
+          matchesClaudeTarget(
+            parsed.setModelText,
+            targetModel,
+            targetChoice,
+            initialState.models,
+          )
+        const meta = await ctx.safeReadTranscriptMeta(terminal.address, true)
+        if (ctx.isDisposed()) return ctx.disposedResult
+        const metaMatched =
+          baselineMetaModel !== targetModel &&
+          resolveClaudeModelId(meta?.model, initialState.models) === targetModel
+        return sawNew || metaMatched
+          ? appliedWithState(ctx, terminal, via, screen, { model: targetModel })
+          : null
+      }
+
+      if (via === 'pi' || via === 'vela') {
+        const selectorOpen =
+          via === 'pi'
+            ? detectPiModelSelector(screen)
+            : detectVelaModelSelector(screen)
+        if (selectorOpen) {
+          await ctx.client.keys(terminal.address, ['esc']).catch(() => {})
+          if (ctx.isDisposed()) return ctx.disposedResult
+          const fresh = await ctx.buildState(terminal, via)
+          return fail(
+            'failed',
+            `${via} opened its interactive model selector instead of switching directly to "${targetModel}".`,
+            fresh,
+          )
+        }
+        const parsed = parseModelScreen(via, screen)
+        const screenModel = resolvePiModelId(parsed.model, initialState.models)
+        const sawNewVelaNotice =
+          via === 'vela' &&
+          Boolean(parsed.setModelText) &&
+          (countVelaSetModelLines(screen) > baselineCount ||
+            parsed.setModelText !== baselineText) &&
+          resolvePiModelId(parsed.setModelText, initialState.models) ===
+            targetModel
+        const meta = await ctx.safeReadTranscriptMeta(terminal.address, true)
+        if (ctx.isDisposed()) return ctx.disposedResult
+        const metaModel = resolvePiModelId(meta?.model, initialState.models)
+        const metaMatched =
+          baselineMetaModel !== targetModel && metaModel === targetModel
+        return screenModel === targetModel || sawNewVelaNotice || metaMatched
+          ? appliedWithState(ctx, terminal, via, screen, { model: targetModel })
+          : null
+      }
+
+      const parsed = parseModelScreen('agy', screen)
+      const resolvedSlug = resolveAgyFromLabel(
+        parsed.modelLabel,
+        initialState.models,
+      )
+      return resolvedSlug === targetModel ||
+        (targetChoice &&
+          parsed.modelLabel?.toLowerCase() === targetChoice.label.toLowerCase())
+        ? appliedWithState(
+            ctx,
+            terminal,
+            via,
+            screen,
+            { model: targetModel },
+            false,
+          )
+        : null
+    },
   )
 }
 
@@ -335,107 +363,93 @@ export async function executeEffortChange(
   if (ctx.isDisposed()) return ctx.disposedResult
   const baselineMetaEffort = baselineMeta?.effort ?? null
 
-  const sendErr = await ctx.sendSlashCommand(
-    terminal.address,
+  return runSlashConfirmLoop(
+    ctx,
+    terminal,
+    via,
     command,
     initialState,
     expectedBinding,
-    terminal.status?.state,
-  )
-  if (sendErr) return sendErr
-
-  const deadline = ctx.now() + ctx.confirmTimeoutMs
-  while (ctx.now() <= deadline && !ctx.isDisposed()) {
-    const screen = await readConfirmationScreen(ctx, terminal.address)
-    if (screen === null) return ctx.disposedResult
-    const parsed = parseModelScreen(via, screen)
-
-    if (via === 'claude') {
-      const sawNew =
-        parsed.setEffortText === targetEffort &&
-        (countClaudeSetEffortLines(screen) > baselineCount ||
-          parsed.setEffortText !== baselineText)
-      const meta = await ctx.safeReadTranscriptMeta(terminal.address, true)
-      if (ctx.isDisposed()) return ctx.disposedResult
-      const metaChanged =
-        baselineMetaEffort !== targetEffort && meta?.effort === targetEffort
-      const footerChanged =
-        baselineParsed.effort !== targetEffort && parsed.effort === targetEffort
-      if (sawNew || footerChanged || metaChanged) {
-        const fresh = await ctx.buildState(terminal, via, {
-          screen,
-          freshTranscript: true,
-          overrideCurrent: { effort: targetEffort },
-        })
-        return { ok: true, applied: true, state: fresh }
-      }
-      continue
-    }
-
-    if (via === 'pi' || via === 'vela') {
-      if (via === 'vela') {
-        if (detectVelaModelSelector(screen)) {
-          await ctx.client.keys(terminal.address, ['esc']).catch(() => {})
-          if (ctx.isDisposed()) return ctx.disposedResult
-          const fresh = await ctx.buildState(terminal, via)
-          return fail(
-            'failed',
-            `vela opened its interactive thinking selector instead of switching directly to "${targetEffort}".`,
-            fresh,
-          )
-        }
-        const unsupported = readVelaUnsupportedEffortLines(screen)
-        if (
-          unsupported.count > baselineUnsupportedCount &&
-          unsupported.lastTarget === targetEffort
-        ) {
-          const fresh = await ctx.buildState(terminal, via, {
-            screen,
-            freshTranscript: true,
-          })
-          return fail(
-            'unsupported',
-            unsupported.lastMessage ??
-              `Effort "${targetEffort}" is not supported by the current vela model.`,
-            fresh,
-          )
-        }
-      }
-      const sawNewVelaNotice =
-        via === 'vela' &&
-        parsed.setEffortText === targetEffort &&
-        (countVelaSetEffortLines(screen) > baselineCount ||
-          parsed.setEffortText !== baselineText)
-      const meta = await ctx.safeReadTranscriptMeta(terminal.address, true)
-      if (ctx.isDisposed()) return ctx.disposedResult
-      const metaChanged =
-        baselineMetaEffort !== targetEffort && meta?.effort === targetEffort
-      if (parsed.effort === targetEffort || sawNewVelaNotice || metaChanged) {
-        const fresh = await ctx.buildState(terminal, via, {
-          screen,
-          freshTranscript: true,
-          overrideCurrent: { effort: targetEffort },
-        })
-        return { ok: true, applied: true, state: fresh }
-      }
-      continue
-    }
-
-    if (parsed.effort === targetEffort) {
-      const fresh = await ctx.buildState(terminal, via, {
-        screen,
-        overrideCurrent: { effort: targetEffort },
-      })
-      return { ok: true, applied: true, state: fresh }
-    }
-  }
-
-  if (ctx.isDisposed()) return ctx.disposedResult
-  const fresh = await ctx.buildState(terminal, via, { freshTranscript: true })
-  return fail(
-    'timeout',
     `Timed out waiting for ${via} to confirm effort "${targetEffort}".`,
-    fresh,
+    true,
+    async (screen) => {
+      const parsed = parseModelScreen(via, screen)
+
+      if (via === 'claude') {
+        const sawNew =
+          parsed.setEffortText === targetEffort &&
+          (countClaudeSetEffortLines(screen) > baselineCount ||
+            parsed.setEffortText !== baselineText)
+        const meta = await ctx.safeReadTranscriptMeta(terminal.address, true)
+        if (ctx.isDisposed()) return ctx.disposedResult
+        const metaChanged =
+          baselineMetaEffort !== targetEffort && meta?.effort === targetEffort
+        const footerChanged =
+          baselineParsed.effort !== targetEffort &&
+          parsed.effort === targetEffort
+        return sawNew || footerChanged || metaChanged
+          ? appliedWithState(ctx, terminal, via, screen, {
+              effort: targetEffort,
+            })
+          : null
+      }
+
+      if (via === 'pi' || via === 'vela') {
+        if (via === 'vela') {
+          if (detectVelaModelSelector(screen)) {
+            await ctx.client.keys(terminal.address, ['esc']).catch(() => {})
+            if (ctx.isDisposed()) return ctx.disposedResult
+            const fresh = await ctx.buildState(terminal, via)
+            return fail(
+              'failed',
+              `vela opened its interactive thinking selector instead of switching directly to "${targetEffort}".`,
+              fresh,
+            )
+          }
+          const unsupported = readVelaUnsupportedEffortLines(screen)
+          if (
+            unsupported.count > baselineUnsupportedCount &&
+            unsupported.lastTarget === targetEffort
+          ) {
+            const fresh = await ctx.buildState(terminal, via, {
+              screen,
+              freshTranscript: true,
+            })
+            return fail(
+              'unsupported',
+              unsupported.lastMessage ??
+                `Effort "${targetEffort}" is not supported by the current vela model.`,
+              fresh,
+            )
+          }
+        }
+        const sawNewVelaNotice =
+          via === 'vela' &&
+          parsed.setEffortText === targetEffort &&
+          (countVelaSetEffortLines(screen) > baselineCount ||
+            parsed.setEffortText !== baselineText)
+        const meta = await ctx.safeReadTranscriptMeta(terminal.address, true)
+        if (ctx.isDisposed()) return ctx.disposedResult
+        const metaChanged =
+          baselineMetaEffort !== targetEffort && meta?.effort === targetEffort
+        return parsed.effort === targetEffort || sawNewVelaNotice || metaChanged
+          ? appliedWithState(ctx, terminal, via, screen, {
+              effort: targetEffort,
+            })
+          : null
+      }
+
+      return parsed.effort === targetEffort
+        ? appliedWithState(
+            ctx,
+            terminal,
+            via,
+            screen,
+            { effort: targetEffort },
+            false,
+          )
+        : null
+    },
   )
 }
 
@@ -448,40 +462,35 @@ export async function executeModeChange(
   initialState: HerdrModelState,
 ): Promise<HerdrModelChangeResult> {
   if (via === 'codex' && targetMode === 'plan') {
-    const sendErr = await ctx.sendSlashCommand(
-      terminal.address,
+    return runSlashConfirmLoop(
+      ctx,
+      terminal,
+      via,
       '/plan',
       initialState,
       expectedBinding,
-      terminal.status?.state,
-    )
-    if (sendErr) return sendErr
-    const deadline = ctx.now() + ctx.confirmTimeoutMs
-    while (ctx.now() <= deadline && !ctx.isDisposed()) {
-      const screen = await readConfirmationScreen(ctx, terminal.address)
-      if (screen === null) return ctx.disposedResult
-      if (detectOpenModal('codex', screen)) {
-        const fresh = await ctx.buildState(terminal, via, { screen })
-        return fail(
-          'blocked',
-          'Codex opened a prompt while switching to Plan mode.',
-          fresh,
-        )
-      }
-      if (parseModelScreen('codex', screen).mode === 'plan') {
-        const fresh = await ctx.buildState(terminal, via, {
-          screen,
-          overrideCurrent: { mode: 'plan' },
-        })
-        return { ok: true, applied: true, state: fresh }
-      }
-    }
-    if (ctx.isDisposed()) return ctx.disposedResult
-    const fresh = await ctx.buildState(terminal, via)
-    return fail(
-      'timeout',
       'Timed out waiting for Codex to enter Plan mode.',
-      fresh,
+      false,
+      async (screen) => {
+        if (detectOpenModal('codex', screen)) {
+          const fresh = await ctx.buildState(terminal, via, { screen })
+          return fail(
+            'blocked',
+            'Codex opened a prompt while switching to Plan mode.',
+            fresh,
+          )
+        }
+        return parseModelScreen('codex', screen).mode === 'plan'
+          ? appliedWithState(
+              ctx,
+              terminal,
+              via,
+              screen,
+              { mode: 'plan' },
+              false,
+            )
+          : null
+      },
     )
   }
 
