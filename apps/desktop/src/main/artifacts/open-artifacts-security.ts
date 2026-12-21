@@ -10,9 +10,13 @@ import {
   isValidOpenArtifactsThemeAccent,
   OPEN_ARTIFACTS_EXTERNAL_HARNESSES,
   OPEN_ARTIFACTS_HARNESS_NAME,
-  type OpenArtifactsBridge,
+  OPEN_ARTIFACTS_INSTALLABLE_AGENTS,
+  type OpenArtifactsAgentAction,
+  type OpenArtifactsAgentBridge,
+  type OpenArtifactsClientBridge,
   type OpenArtifactsHostCaps,
   type OpenArtifactsHostDestination,
+  type OpenArtifactsInstallableAgentId,
   type OpenArtifactsListFilter,
   type OpenArtifactsNativeBinding,
   type OpenArtifactsNativeHarness,
@@ -641,6 +645,31 @@ function assertReconnectOptions(
   return value.start !== undefined ? { start: value.start } : {}
 }
 
+const ALLOWED_INSTALLABLE_AGENTS = new Set<string>(
+  OPEN_ARTIFACTS_INSTALLABLE_AGENTS,
+)
+const ALLOWED_AGENT_ACTIONS = new Set<string>([
+  'install',
+  'update',
+  'uninstall',
+])
+
+function assertInstallableAgentId(
+  value: unknown,
+): OpenArtifactsInstallableAgentId {
+  if (typeof value !== 'string' || !ALLOWED_INSTALLABLE_AGENTS.has(value)) {
+    throw new TypeError('agent id is not allowlisted')
+  }
+  return value as OpenArtifactsInstallableAgentId
+}
+
+function assertAgentAction(value: unknown): OpenArtifactsAgentAction {
+  if (typeof value !== 'string' || !ALLOWED_AGENT_ACTIONS.has(value)) {
+    throw new TypeError('agent action must be install, update, or uninstall')
+  }
+  return value as OpenArtifactsAgentAction
+}
+
 /** Validates an incoming renderer IPC payload into a typed `OpenArtifactsRequest`. */
 export function validateOpenArtifactsRequest(
   request: unknown,
@@ -707,6 +736,14 @@ export function validateOpenArtifactsRequest(
         method: 'setTheme',
         theme: assertTheme(request.theme),
       }
+    case 'listAgentIntegrations':
+      return { method: 'listAgentIntegrations' }
+    case 'manageAgentIntegration':
+      return {
+        method: 'manageAgentIntegration',
+        id: assertInstallableAgentId(request.id),
+        action: assertAgentAction(request.action),
+      }
     default:
       throw new Error(
         `Unsupported Open Artifacts IPC method: ${request.method}`,
@@ -714,10 +751,11 @@ export function validateOpenArtifactsRequest(
   }
 }
 
-/** Validates and dispatches an IPC request against an `OpenArtifactsBridge`-compatible client. */
+/** Validates and dispatches an IPC request against an `OpenArtifactsClientBridge` (+ optional `OpenArtifactsAgentBridge`). */
 export async function dispatchOpenArtifactsRequest(
-  client: Omit<OpenArtifactsBridge, 'onEvent'>,
+  client: OpenArtifactsClientBridge,
   request: unknown,
+  agents?: OpenArtifactsAgentBridge,
 ): Promise<unknown> {
   const valid = validateOpenArtifactsRequest(request)
   switch (valid.method) {
@@ -741,5 +779,15 @@ export async function dispatchOpenArtifactsRequest(
       return client.setSessionStatus(valid.caller, valid.status)
     case 'setTheme':
       return client.setTheme(valid.theme)
+    case 'listAgentIntegrations':
+      if (!agents) {
+        return { runtimeVersion: null, available: false, agents: [] }
+      }
+      return agents.listAgentIntegrations()
+    case 'manageAgentIntegration':
+      if (!agents) {
+        throw new Error('Agent integrations manager is not configured')
+      }
+      return agents.manageAgentIntegration(valid.id, valid.action)
   }
 }

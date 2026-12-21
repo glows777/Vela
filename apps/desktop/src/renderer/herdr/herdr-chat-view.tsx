@@ -506,11 +506,10 @@ export function HerdrChatView({
   )
   const handlePickStarter = useCallback(
     (prompt: string) => {
-      const targetAddress = terminal.address
       void handleSend(
         prompt,
         undefined,
-        () => activeAddressRef.current === targetAddress,
+        () => activeAddressRef.current === terminal.address,
       )
     },
     [terminal.address, handleSend],

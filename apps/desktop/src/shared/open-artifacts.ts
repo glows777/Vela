@@ -30,6 +30,49 @@ export type OpenArtifactsNativeHarness =
   | OpenArtifactsExternalHarness
   | typeof OPEN_ARTIFACTS_HARNESS_NAME
 
+export const OPEN_ARTIFACTS_INSTALLABLE_AGENTS = [
+  OPEN_ARTIFACTS_HARNESS_NAME,
+  ...OPEN_ARTIFACTS_EXTERNAL_HARNESSES,
+] as const
+
+export type OpenArtifactsInstallableAgentId =
+  (typeof OPEN_ARTIFACTS_INSTALLABLE_AGENTS)[number]
+
+export type OpenArtifactsAgentAction = 'install' | 'update' | 'uninstall'
+
+export type OpenArtifactsAgentInstallState =
+  | 'installed'
+  | 'outdated'
+  | 'not_installed'
+  | 'not_found'
+  | 'broken'
+
+export type OpenArtifactsAgentIntegration = {
+  id: OpenArtifactsInstallableAgentId
+  title: string
+  found: boolean
+  state: OpenArtifactsAgentInstallState
+  version: string | null
+  actions: OpenArtifactsAgentAction[]
+  note?: string
+}
+
+export type OpenArtifactsAgentIntegrationsSnapshot = {
+  runtimeVersion: string | null
+  available: boolean
+  agents: OpenArtifactsAgentIntegration[]
+  nodeWarning?: string
+  error?: string
+}
+
+export type OpenArtifactsAgentManageResult = {
+  ok: boolean
+  id: OpenArtifactsInstallableAgentId
+  action: OpenArtifactsAgentAction
+  snapshot: OpenArtifactsAgentIntegrationsSnapshot
+  error?: string
+}
+
 export type OpenArtifactsNativeBinding = {
   harness: OpenArtifactsNativeHarness
   sessionId: string
@@ -347,8 +390,22 @@ export type OpenArtifactsRequest =
       status: OpenArtifactsSessionStatus
     }
   | { method: 'setTheme'; theme: OpenArtifactsTheme }
+  | { method: 'listAgentIntegrations' }
+  | {
+      method: 'manageAgentIntegration'
+      id: OpenArtifactsInstallableAgentId
+      action: OpenArtifactsAgentAction
+    }
 
-export interface OpenArtifactsBridge {
+export interface OpenArtifactsAgentBridge {
+  listAgentIntegrations(): Promise<OpenArtifactsAgentIntegrationsSnapshot>
+  manageAgentIntegration(
+    id: OpenArtifactsInstallableAgentId,
+    action: OpenArtifactsAgentAction,
+  ): Promise<OpenArtifactsAgentManageResult>
+}
+
+export interface OpenArtifactsClientBridge {
   getStatus(): Promise<OpenArtifactsStatus>
   listArtifacts(
     filter?: OpenArtifactsListFilter,
@@ -375,6 +432,11 @@ export interface OpenArtifactsBridge {
     status: OpenArtifactsSessionStatus,
   ): Promise<void>
   setTheme(theme: OpenArtifactsTheme): Promise<void>
+}
+
+export interface OpenArtifactsBridge
+  extends OpenArtifactsClientBridge,
+    OpenArtifactsAgentBridge {
   onEvent(listener: (event: OpenArtifactsEvent) => void): () => void
 }
 
