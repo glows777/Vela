@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.14.18] - 2026-12-21
+
 ### Added
 
 - Added **Vela Intelligent UI** inline interactive `vela-ui` JSX views across Vela Projects, all five Herdr engines (`claude`, `codex`, `pi`, `agy`, and `vela`), and Vela for iPhone (Mobile Bridge `ui.compile` with 256-entry SHA-256 LRU cache + iOS 26 native `JavaScriptCore` / SwiftUI rendering): compiles streaming JSX/TS offline in the host process (`sucrase` with auto-closing tags and Last-Known-Good latching), evaluates in a dedicated Desktop `QuickJS-NG` WASM worker (`16 MiB` memory / `30 ms` CPU caps, zero `index.html` CSP changes, preserving dirty `useState` edits across streaming updates), and renders 18 native Vela primitives plus controlled `<Svg>` conceptual diagrams in a frameless Style A inline slot with `0fr → 1fr` streaming reveal (`0ms` on history/switch/reduced-motion), `UI | Code` switcher, and user-gesture-gated `sendToAgent` follow-up actions. [#1109](https://github.com/glows777/Vela/issues/1109)
