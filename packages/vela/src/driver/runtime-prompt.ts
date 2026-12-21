@@ -37,7 +37,7 @@ export function buildRuntimePromptSections(options: {
         parts.push(
           'For any other request (an investigation, multi-step work, writing or changing files, or a longer exchange), start a child session with session_start instead of doing it here. ' +
             HANDOFF_RULES,
-          'Managed worktrees are the default for Git projects, with worktree: false to share the project checkout.',
+          'Managed worktrees are the default for Git projects: keep the default (worktree: true or omitted) for code, branch, or test tasks, and use worktree: false only for read-only inspection or status tasks that share the project checkout, never to run git worktree add manually.',
         )
       }
       const coordination = [
