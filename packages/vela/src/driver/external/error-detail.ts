@@ -44,8 +44,10 @@ const SAFE_STATUS_WORDS = new Set([
   'revoked',
 ])
 
+const KNOWN_AUTH_SCHEME =
+  '(?:bearer|basic|token|apikey|api[_-]key|oauth|digest|negotiate|hoba|mutual|vapid|aws4-hmac-sha256|ssws)'
 const AUTH_HEADER_RE = new RegExp(
-  `(["']?\\b(?:proxy-)?authorization["']?\\s*[:=]\\s*(?:["']?(?:bearer|basic|token)\\s+)?)(?:${QUOTED_VALUE}|(${HEADER_VALUE})(["']?))`,
+  `(["']?\\b(?:proxy-)?authorization["']?\\s*[:=]\\s*)(?:(["']?${KNOWN_AUTH_SCHEME}\\s+)(?:${QUOTED_VALUE}|(${HEADER_VALUE})(["']?))|${QUOTED_VALUE}|(${HEADER_VALUE})(?:\\s+(?:${QUOTED_VALUE}|(${HEADER_VALUE})))?(["']?))`,
   'gi',
 )
 const COOKIE_HEADER_RE = new RegExp(
@@ -60,7 +62,7 @@ const BEARER_RE = new RegExp(
   `\\b(bearer)\\s+(?!token\\b|auth(?:entication|orization)?\\b)(${HEADER_VALUE})`,
   'gi',
 )
-const URL_USERINFO_RE = /(\b[a-z][a-z0-9+.-]*:\/\/)[^/\s@:]+(?::[^/\s@]+)?@/gi
+const URL_USERINFO_RE = /(\b[a-z][a-z0-9+.-]*:\/\/)[^/\s@?#]+@/gi
 const KEY_VALUE_RE = new RegExp(
   `(["']?)(?<![a-z0-9_-])((?:[a-z0-9_-]*[_-])?(?:${SECRET_KEYS}))(["']?\\s*)([:=])(\\s*)(?:${QUOTED_VALUE}|(${KV_VALUE})(["']?))`,
   'gi',
@@ -131,7 +133,57 @@ export function sanitizeErrorDetail(
     .replace(/[\p{Cc}\uFFF9-\uFFFB]+/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .replace(AUTH_HEADER_RE, redactQuotedOrBare)
+    .replace(
+      AUTH_HEADER_RE,
+      (
+        m,
+        head,
+        scheme,
+        s1,
+        sc1,
+        d1,
+        dc1,
+        b1,
+        bc1,
+        s2,
+        sc2,
+        d2,
+        dc2,
+        b2,
+        s3,
+        _sc3,
+        d3,
+        _dc3,
+        b3,
+        bc2,
+      ) => {
+        if (scheme !== undefined)
+          return redactQuotedOrBare(
+            m,
+            `${head}${scheme}`,
+            s1,
+            sc1,
+            d1,
+            dc1,
+            b1,
+            bc1,
+          )
+        if (s2 !== undefined || d2 !== undefined)
+          return redactQuotedOrBare(m, head, s2, sc2, d2, dc2)
+        if (b3 !== undefined || s3 !== undefined || d3 !== undefined)
+          return `${head}${REDACTED}${bc2 ?? ''}`
+        return redactQuotedOrBare(
+          m,
+          head,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          b2,
+          bc2,
+        )
+      },
+    )
     .replace(COOKIE_HEADER_RE, (m, p, v, s) =>
       v === REDACTED ? m : `${p}${REDACTED}${s}`,
     )
