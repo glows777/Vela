@@ -388,7 +388,9 @@ function trimTrailingSentence(text: string): string {
   return (breakIdx >= 0 ? text.slice(0, breakIdx) : text).trim()
 }
 
-function extractSetModelTarget(rawMatch: RegExpExecArray): string | null {
+export function extractClaudeSetModelTarget(
+  rawMatch: RegExpExecArray,
+): string | null {
   const quoted = (rawMatch[1] ?? rawMatch[2])?.trim()
   if (quoted) return quoted
   const rest = trimTrailingSentence(rawMatch[3] ?? '')
@@ -470,7 +472,7 @@ function parseClaudeScreen(lines: readonly string[]): ParsedScreenModelState {
     m;
     m = CLAUDE_SET_MODEL_LINE_RE.exec(fullText)
   ) {
-    const target = extractSetModelTarget(m)
+    const target = extractClaudeSetModelTarget(m)
     if (target) setModelText = target
   }
 

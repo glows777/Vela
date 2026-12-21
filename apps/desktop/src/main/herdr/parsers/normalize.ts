@@ -4,7 +4,6 @@ import {
   fstatSync,
   lstatSync,
   openSync,
-  readSync,
   realpathSync,
 } from 'node:fs'
 import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
@@ -13,6 +12,7 @@ import {
   unwrapHerdrShellArgv,
 } from '../../../shared/herdr.ts'
 import { stripHerdrAttachmentsForTitle } from '../../../shared/herdr-attachments.ts'
+import { isStrictlyInside, readLocalBoundedNoFollow } from '../safe-fs.ts'
 import type {
   BindingTerminal,
   IndexedLine,
@@ -196,16 +196,6 @@ export function allowedRootPath(
   return resolve(homeDir, allowedRootRelative(engine))
 }
 
-function isStrictlyInside(root: string, candidate: string): boolean {
-  const rel = relative(root, candidate)
-  return (
-    Boolean(rel) &&
-    rel !== '..' &&
-    !rel.startsWith(`..${sep}`) &&
-    !isAbsolute(rel)
-  )
-}
-
 function assertNoLocalSymlinks(root: string, candidate: string): void {
   const rel = relative(root, candidate)
   const segments = rel.split(sep).filter(Boolean)
@@ -297,33 +287,7 @@ export function readLocalFileNoFollow(
   filePath: string,
   maxBytes = 8 * 1024 * 1024,
 ): string | null {
-  if (!filePath || filePath.includes('\0')) return null
-  const flags =
-    constants.O_RDONLY |
-    (constants.O_NOFOLLOW ?? 0) |
-    (constants.O_NONBLOCK ?? 0)
-  let fd: number
-  try {
-    fd = openSync(filePath, flags)
-  } catch {
-    return null
-  }
-  try {
-    const info = fstatSync(fd)
-    if (!info.isFile() || info.size > maxBytes) return null
-    const buf = Buffer.allocUnsafe(info.size)
-    let offset = 0
-    while (offset < info.size) {
-      const read = readSync(fd, buf, offset, info.size - offset, offset)
-      if (read <= 0) break
-      offset += read
-    }
-    return buf.subarray(0, offset).toString('utf8')
-  } catch {
-    return null
-  } finally {
-    closeSync(fd)
-  }
+  return readLocalBoundedNoFollow(filePath, maxBytes, { rejectOversize: true })
 }
 
 /** Slice a string to at most `maxChars` UTF-16 code units without splitting surrogate pairs. */
