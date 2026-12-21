@@ -1106,6 +1106,21 @@ describe('terminal-viewport-helpers', () => {
     expect(prog.current).toBe(140)
     expect(wrap).toEqual({ scrollTop: 140, scrollLeft: 64 })
 
+    // When keep-alive preserved wrap.scrollTop already, do not leave a stale programmatic sentinel.
+    calls.length = 0
+    restoreTerminalScrollOnShow({
+      term,
+      wrap,
+      saved: snapshot,
+      autoFocus: false,
+      stickWrapToBottom: stick,
+      programmaticWrapScrollTop: prog,
+      engage: () => calls.push('engage'),
+      scheduleWrapBottomScroll: () => calls.push('wrapBottom'),
+      scheduleMeasureOverflow: () => calls.push('measure'),
+    })
+    expect(prog.current).toBeNull()
+
     // Returning with autoFocus engages and focuses while still preserving scrolled-up viewportY.
     calls.length = 0
     restoreTerminalScrollOnShow({

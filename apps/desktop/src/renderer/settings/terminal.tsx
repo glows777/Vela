@@ -114,7 +114,7 @@ export function Terminal({
                 value={configuredApp}
                 options={appOptions}
                 hideDot
-                className="flex-none w-[224px]"
+                className={styles.rowControl}
                 onChange={(defaultTerminal) => onUpdate({ defaultTerminal })}
               />
             </div>
@@ -145,7 +145,7 @@ export function Terminal({
                 value={appearanceMode}
                 options={appearanceOptions}
                 hideDot
-                className="flex-none w-[224px]"
+                className={styles.rowControl}
                 onChange={(terminalAppearance) =>
                   onUpdate({ terminalAppearance })
                 }

@@ -126,9 +126,11 @@ export function restoreTerminalScrollOnShow(options: {
     wrap.scrollLeft = saved.wrapScrollLeft
     if (saved.wrapAtBottom) {
       scheduleWrapBottomScroll()
-    } else {
+    } else if (Math.abs(wrap.scrollTop - saved.wrapScrollTop) > 1) {
       programmaticWrapScrollTop.current = saved.wrapScrollTop
       wrap.scrollTop = saved.wrapScrollTop
+    } else {
+      programmaticWrapScrollTop.current = null
     }
   } else if (stickWrapToBottom.current) {
     scheduleWrapBottomScroll()

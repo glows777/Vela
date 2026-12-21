@@ -1424,6 +1424,66 @@ describe('contextUsage extraction and preservation', () => {
       maxTokens: 1_000_000,
       percent: 25,
     })
+
+    // Trailing <synthetic> error/abort row must not clobber prior real model or contextUsage (#1070).
+    const withTrailingSynthetic = parseClaudeTranscript(
+      jsonl([
+        {
+          type: 'assistant',
+          uuid: 'a1',
+          parentUuid: null,
+          message: {
+            id: 'msg-real',
+            role: 'assistant',
+            model: 'claude-opus-4-6[1m]',
+            usage: {
+              input_tokens: 1_000,
+              cache_read_input_tokens: 199_000,
+            },
+            content: [{ type: 'text', text: 'Real reply' }],
+          },
+        },
+        {
+          type: 'assistant',
+          uuid: 'a2',
+          parentUuid: 'a1',
+          message: {
+            id: 'msg-synth',
+            role: 'assistant',
+            model: '<synthetic>',
+            usage: { input_tokens: 0, output_tokens: 0 },
+            content: [{ type: 'text', text: 'Interrupted' }],
+          },
+        },
+      ]),
+      'c-synth-trailing',
+    )
+    expect(withTrailingSynthetic.model).toBe('claude-opus-4-6[1m]')
+    expect(withTrailingSynthetic.contextUsage).toEqual({
+      usedTokens: 200_000,
+      maxTokens: 1_000_000,
+      percent: 20,
+    })
+
+    // Sessions containing only <synthetic> rows must not surface model: '<synthetic>' (#1070).
+    const onlySynthetic = parseClaudeTranscript(
+      jsonl([
+        {
+          type: 'assistant',
+          uuid: 'a1',
+          parentUuid: null,
+          message: {
+            id: 'msg-only-synth',
+            role: 'assistant',
+            model: '<synthetic>',
+            usage: { input_tokens: 0 },
+            content: [{ type: 'text', text: 'Synthetic error' }],
+          },
+        },
+      ]),
+      'c-synth-only',
+    )
+    expect(onlySynthetic.model).toBeUndefined()
   })
 
   test('extracts Codex context usage from token_count / turn_context and applies model fallbacks', () => {
@@ -1479,6 +1539,50 @@ describe('contextUsage extraction and preservation', () => {
       usedTokens: 164_000,
       maxTokens: 200_000,
       percent: 82,
+    })
+
+    // Unrecognized model without explicit model_context_window leaves maxTokens/percent null (#1070).
+    const unknownFallback = parseCodexTranscript(
+      jsonl([
+        { type: 'session_meta', payload: { model: 'custom-local-llm' } },
+        {
+          type: 'event_msg',
+          payload: {
+            type: 'token_count',
+            info: {
+              last_token_usage: { total_tokens: 42_000 },
+            },
+          },
+        },
+      ]),
+      'cx-unknown',
+    )
+    expect(unknownFallback.contextUsage).toEqual({
+      usedTokens: 42_000,
+      maxTokens: null,
+      percent: null,
+    })
+
+    // Known gpt-5/codex models still infer 272k when model_context_window is omitted (#1070).
+    const fallbackGpt5 = parseCodexTranscript(
+      jsonl([
+        { type: 'session_meta', payload: { model: 'gpt-5-codex' } },
+        {
+          type: 'event_msg',
+          payload: {
+            type: 'token_count',
+            info: {
+              last_token_usage: { total_tokens: 136_000 },
+            },
+          },
+        },
+      ]),
+      'cx-gpt5-fallback',
+    )
+    expect(fallbackGpt5.contextUsage).toEqual({
+      usedTokens: 136_000,
+      maxTokens: 272_000,
+      percent: 50,
     })
   })
 
@@ -1592,6 +1696,83 @@ describe('contextUsage extraction and preservation', () => {
       usedTokens: 120_000,
       maxTokens: 1_000_000,
       percent: 12,
+    })
+
+    // Real agy PLANNER_RESPONSE stores top-level input_tokens + cache_read_tokens (+ optional cache_creation_tokens) (#1070).
+    const agyTopLevel = parseAgyTranscript(
+      jsonl([
+        {
+          type: 'PLANNER_RESPONSE',
+          step_index: 1,
+          status: 'DONE',
+          model: 'gemini-4-neon-xhigh',
+          input_tokens: 3_173,
+          cache_read_tokens: 331_288,
+          output_tokens: 1_955,
+          content: 'Step 1',
+        },
+      ]),
+      'agy-top-level',
+    )
+    expect(agyTopLevel.contextUsage).toEqual({
+      usedTokens: 334_461,
+      maxTokens: 1_000_000,
+      percent: 33,
+    })
+
+    const agyTopLevelWithCreation = parseAgyTranscript(
+      jsonl([
+        {
+          type: 'PLANNER_RESPONSE',
+          step_index: 1,
+          status: 'DONE',
+          model: 'gemini-4-carbon-high',
+          input_tokens: 10_000,
+          cache_read_tokens: 40_000,
+          cache_creation_tokens: 50_000,
+          cached_input_tokens: 25_000,
+          content: 'Step 1 with creation and non-additive subset',
+        },
+      ]),
+      'agy-top-level-create',
+    )
+    expect(agyTopLevelWithCreation.contextUsage).toEqual({
+      usedTokens: 100_000,
+      maxTokens: 1_000_000,
+      percent: 10,
+    })
+
+    // AGY Claude >200k promotes to 1M (avoiding false 100% red alerts), CHECKPOINT rows do not
+    // overwrite contextUsage, empty nested usage falls back to top-level tokens, and top-level
+    // max_tokens does not hijack context_window (#1070).
+    const agyClaude1MAndCheckpoint = parseAgyTranscript(
+      jsonl([
+        {
+          type: 'PLANNER_RESPONSE',
+          step_index: 1,
+          status: 'DONE',
+          model: 'claude-opus-5-5-high',
+          usage: {},
+          max_tokens: 8_192,
+          input_tokens: 2_682,
+          cache_read_tokens: 265_078,
+          content: 'Large Claude turn inside agy',
+        },
+        {
+          type: 'CHECKPOINT',
+          step_index: 2,
+          status: 'DONE',
+          input_tokens: 89_961,
+          cache_read_tokens: 474_001,
+          content: 'Compaction summary',
+        },
+      ]),
+      'agy-claude-checkpoint',
+    )
+    expect(agyClaude1MAndCheckpoint.contextUsage).toEqual({
+      usedTokens: 267_760,
+      maxTokens: 1_000_000,
+      percent: 27,
     })
   })
 

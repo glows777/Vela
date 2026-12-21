@@ -946,22 +946,15 @@
     color: var(--vela-subtle);
   }
 
-  .vela-header-group:has(.vela-header-toggle) {
-    background: var(--vela-paper);
-    box-shadow:
-      0 0 0 0.5px var(--vela-glass-edge),
-      0 1px 3px rgba(0, 0, 0, 0.06);
-  }
-
   .vela-header-toggle {
     display: grid;
     place-items: center;
-    width: 32px;
+    width: 28px;
     padding: 0;
   }
 
   .vela-header-bar > .vela-header-toggle {
-    width: 30px;
+    width: 28px;
   }
 
   .vela-header-toggle-count {
@@ -1165,10 +1158,10 @@
   }
 
   .vela-branch-tree li {
+    position: relative;
     display: grid;
     gap: 4px;
-    border-inline-start: 1px solid var(--vela-line);
-    padding: 4px 8px;
+    padding: 2px 0;
   }
 
   .vela-branch-tree-row:not(:has(.vela-branch-bookmark-trigger)) {
@@ -1488,6 +1481,22 @@
     align-self: center;
   }
 
+  /* Proximity: tighten prompt-to-reply spacing (10px) while keeping 26px between turns. */
+  .vela-conversation > :where([data-role="user"] + [data-role="assistant"]),
+  .vela-conversation
+    .vela-transcript-list
+    > :where(
+      [data-transcript-item]:has(> [data-role="user"])
+        + [data-transcript-item]:has(> [data-role="assistant"]),
+      [data-transcript-item]:has(> [data-role="user"])
+        + article[data-role="assistant"],
+      [data-user-attachments="true"]
+        + [data-transcript-item]:has(> [data-role="assistant"]),
+      [data-user-attachments="true"] + article[data-role="assistant"]
+    ) {
+    margin-top: -16px;
+  }
+
   .vela-conversation
     > article[data-role="assistant"]
     + article[data-role="assistant"],
@@ -1499,7 +1508,7 @@
     .vela-transcript-list
     > [data-transcript-item]:has(> article[data-role="assistant"])
     + article[data-role="assistant"] {
-    margin-top: -14px;
+    margin-top: -18px;
   }
 
   @media (prefers-reduced-motion: no-preference) {

@@ -207,15 +207,9 @@ export function HerdrFinishedBar({
               aria-hidden="true"
             />
           )}
-          <div className="flex flex-col min-w-0">
-            <span className="text-[length:var(--vela-text-sm)] font-medium text-ink truncate">
-              {summary.label}
-            </span>
-            <span className="text-[length:var(--vela-text-xs)] text-muted">
-              This terminal is no longer running. Transcript and output remain
-              read-only.
-            </span>
-          </div>
+          <span className="text-[length:var(--vela-text-sm)] font-medium text-ink truncate">
+            {summary.label}
+          </span>
         </div>
         <div className="flex flex-none items-center gap-2">
           {onNewAgent ? (

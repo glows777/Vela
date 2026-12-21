@@ -169,7 +169,7 @@ const styles = {
   followInput:
     'flex-1 min-w-0 h-7 px-2.5 border border-hairline rounded-control bg-canvas text-ink placeholder:text-subtle text-[length:var(--vela-text-xs)] focus:outline-none focus:border-teal',
   followSubmit:
-    'grid flex-none place-items-center size-7 p-0 border-0 rounded-control bg-button text-on-button hover:bg-button-hover disabled:opacity-40',
+    'grid flex-none place-items-center size-7 p-0 border-0 rounded-[var(--vela-radius-round)] bg-button text-on-button hover:bg-button-hover disabled:opacity-40',
 } as const
 
 function isAnswerLikelyTall(answer: string): boolean {

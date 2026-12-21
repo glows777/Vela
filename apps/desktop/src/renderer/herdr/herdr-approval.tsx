@@ -164,9 +164,7 @@ export function HerdrApprovalCard({
       aria-label="Approval required"
       data-herdr-approval={address}
       data-herdr-approval-mode={parsed?.mode ?? 'loading'}
-      className={cn(
-        'flex flex-none flex-col gap-[var(--vela-space-3)] py-3.5 px-4 border border-hairline border-l-[3px] border-l-accent rounded-[14px] bg-paper',
-      )}
+      className="flex flex-none flex-col gap-[var(--vela-space-3)] py-3.5 px-4 border-[1.5px] border-accent rounded-[14px] bg-paper"
     >
       <div className={cardStyles.header}>
         <p className={cardStyles.eyebrow}>
@@ -174,25 +172,22 @@ export function HerdrApprovalCard({
         </p>
         <div className={cardStyles.headerMeta}>
           <span
-            className={cn(
-              cardStyles.toolChip,
-              'inline-flex items-center gap-1.5',
-            )}
+            className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-subtle select-none"
             title={engineLabel}
           >
             <AgentIcon engine={detectedEngine} size={12} />
             <span>{agentDisplayName(detectedEngine)}</span>
           </span>
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="sm"
             aria-label="Refresh prompt"
-            className="inline-flex items-center gap-1 h-6 px-2 border border-hairline rounded-[var(--vela-radius-pill)] bg-canvas text-muted text-[11px] hover:bg-menu-hover hover:text-ink disabled:opacity-50"
             disabled={loading || submitting}
             onClick={refresh}
           >
             <RefreshCw size={11} aria-hidden="true" />
             <span>Refresh</span>
-          </button>
+          </Button>
         </div>
       </div>
 

@@ -336,8 +336,9 @@ export function CommitPanel({
                 className={`${styles.listScroll} m-0 list-none px-0`}
                 aria-label="Commits"
               >
-                {log!.commits.map((commit) => {
+                {log!.commits.map((commit, idx) => {
                   const active = commit.sha === selectedCommit?.sha
+                  const isLast = idx === log!.commits.length - 1
                   return (
                     <li
                       key={commit.sha}
@@ -345,26 +346,49 @@ export function CommitPanel({
                     >
                       <button
                         type="button"
-                        className="flex flex-1 min-w-0 flex-col gap-0.5 py-1.5 px-2 border-0 bg-transparent text-left text-inherit cursor-default rounded-control focus-visible:outline-[2px] focus-visible:outline-focus-ring focus-visible:outline-offset-[-2px]"
+                        className="flex flex-1 min-w-0 items-start gap-2.5 py-1.5 px-2 border-0 bg-transparent text-left text-inherit cursor-default rounded-control focus-visible:outline-[2px] focus-visible:outline-focus-ring focus-visible:outline-offset-[-2px]"
                         aria-pressed={active}
                         title={`${commit.shortSha} · ${commit.subject}`}
                         onClick={() => setSelectedSha(commit.sha)}
                       >
-                        <div className="flex min-w-0 items-center justify-between gap-1.5">
-                          <span className="min-w-0 flex-1 truncate font-medium text-[length:var(--vela-text-xs)]">
-                            {commit.subject}
-                          </span>
-                          {commit.unpushed ? (
-                            <span className={styles.localBadge}>local</span>
+                        <span
+                          className="relative flex w-3 flex-none flex-col items-center self-stretch pt-[5px]"
+                          aria-hidden="true"
+                        >
+                          <span
+                            data-commit-node={
+                              commit.unpushed ? 'local' : 'synced'
+                            }
+                            className={cn(
+                              'relative z-[1] block size-[7px] flex-none rounded-[var(--vela-radius-round)] border-[1.5px]',
+                              commit.unpushed
+                                ? 'border-live-dot bg-live-dot'
+                                : active
+                                  ? 'border-on-nav-selected bg-nav-selected'
+                                  : 'border-subtle bg-paper',
+                            )}
+                          />
+                          {!isLast ? (
+                            <span className="pointer-events-none absolute top-[12px] bottom-[-17px] left-1/2 w-[1.5px] -translate-x-1/2 bg-tree-guide" />
                           ) : null}
-                        </div>
-                        <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-subtle">
-                          <span className="font-mono">{commit.shortSha}</span>
-                          <span className="truncate">{commit.author}</span>
-                          <span className="ml-auto flex-none tabular-nums">
-                            {commit.relativeTime}
+                        </span>
+                        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <span className="flex min-w-0 items-center justify-between gap-1.5">
+                            <span className="min-w-0 flex-1 truncate font-medium text-[length:var(--vela-text-xs)]">
+                              {commit.subject}
+                            </span>
+                            {commit.unpushed ? (
+                              <span className={styles.localBadge}>local</span>
+                            ) : null}
                           </span>
-                        </div>
+                          <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-subtle">
+                            <span className="font-mono">{commit.shortSha}</span>
+                            <span className="truncate">{commit.author}</span>
+                            <span className="ml-auto flex-none tabular-nums">
+                              {commit.relativeTime}
+                            </span>
+                          </span>
+                        </span>
                       </button>
                     </li>
                   )
@@ -402,14 +426,14 @@ export function CommitPanel({
                         {detail.commit.author} · {detail.commit.relativeTime}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      className={styles.chipBtn}
+                    <Button
+                      variant="secondary"
+                      size="sm"
                       onClick={() => void handleCopySha(detail.commit.sha)}
                     >
                       <CopyIcon copied={copiedSha} size={11} />
                       <span>{copiedSha ? 'Copied' : 'Copy SHA'}</span>
-                    </button>
+                    </Button>
                   </div>
                   {detail.commit.body ? (
                     <p className="m-0 whitespace-pre-wrap text-[11px] text-muted leading-[1.45]">

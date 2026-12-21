@@ -34,15 +34,14 @@ function describeStatus(status: OpenArtifactsStatus): {
     return {
       label: `Connected${version}`,
       detail:
-        'Synced with active sessions. Shared interactive documents open right beside chat.',
+        'Synced with active sessions. Shared interactive documents open beside chat.',
       connected: true,
     }
   }
   if (status.state === 'disabled') {
     return {
       label: 'Disabled',
-      detail:
-        'Disabled in this environment. Built-in diagrams, web previews, and file previews remain available.',
+      detail: 'Disabled in this environment.',
       connected: false,
     }
   }
@@ -58,15 +57,13 @@ function describeStatus(status: OpenArtifactsStatus): {
   if (status.canStart === false) {
     return {
       label: 'Not installed',
-      detail:
-        'No local artifact service runtime was found on this computer. Built-in diagrams, web previews, and workspace file previews continue to work normally.',
+      detail: 'No local artifact service runtime was found on this computer.',
       connected: false,
     }
   }
   return {
     label: 'Not running',
-    detail:
-      'Built-in artifact service is ready to start. Diagrams, web previews, and workspace file previews already work offline.',
+    detail: 'Ready to start on demand for shared interactive documents.',
     connected: false,
   }
 }
@@ -114,8 +111,9 @@ export function SettingsArtifacts() {
         <div className={styles.heading}>
           <h2 className={styles.title2}>Artifacts</h2>
           <p className={styles.note}>
-            Preview diagrams, interactive apps, and shared documents alongside
-            your conversations.
+            Built-in diagrams, interactive web previews, and workspace files
+            work offline with strict isolation; external network access is
+            blocked by default and toggleable per artifact.
           </p>
         </div>
         <div className="flex flex-none items-center gap-2">
@@ -183,22 +181,6 @@ export function SettingsArtifacts() {
             </div>
           </div>
         ) : null}
-      </div>
-
-      <p className={styles.groupLabel}>Built-in previews</p>
-      <div className={styles.card}>
-        <div className={styles.cardRow}>
-          <div className={styles.cardMain}>
-            <span className={styles.cardTitle}>
-              Diagrams, interactive web apps &amp; workspace files
-            </span>
-            <span className={styles.cardSub}>
-              Always available offline with strict isolation. External network
-              access for interactive previews is blocked by default and can be
-              toggled per artifact from its overflow menu.
-            </span>
-          </div>
-        </div>
       </div>
     </div>
   )

@@ -1265,9 +1265,11 @@ export async function verifyMotionAndResize(
     expect(
       await tablist.locator('[data-drawer-terminal-tab="t30"]').textContent(),
     ).toContain('zsh')
+    // Healthy connected state stays silent (no redundant Connected badge).
     expect(
       await termStage.getByText('Connected', { exact: true }).count(),
-    ).toBe(1)
+    ).toBe(0)
+    expect(await termStage.locator('[data-drawer-connection]').count()).toBe(0)
     const attachesAfterCmdJ = await page.evaluate(
       (start) =>
         (window.__motionResizeTest?.attachCalls.slice(start) ?? []).map(
@@ -1398,7 +1400,12 @@ export async function verifyMotionAndResize(
     await page.evaluate(() =>
       window.__motionResizeTest?.emitConnectionState('connected'),
     )
-    await termStage.getByText('Connected', { exact: true }).waitFor()
+    await termStage
+      .locator('[data-drawer-connection]')
+      .waitFor({ state: 'detached' })
+    expect(
+      await termStage.getByText('Connected', { exact: true }).count(),
+    ).toBe(0)
     expect(await newTermBtn.isDisabled()).toBe(false)
 
     // Click `×` on `nr dev` opens ConfirmDialog and confirming calls `herdr.kill('t31')`.

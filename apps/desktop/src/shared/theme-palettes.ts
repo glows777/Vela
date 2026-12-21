@@ -74,10 +74,10 @@ export const THEME_PRESET_LIST: readonly ThemePresetMeta[] = [
     defaultSeed: '#141416',
     preview: {
       light: {
-        canvas: '#ffffff',
-        sidebar: '#f5f5f7',
+        canvas: '#f7f7f8',
+        sidebar: '#f0f0f2',
         paper: '#ffffff',
-        navSelected: '#e7e7ec',
+        navSelected: '#e5e5ea',
         ink: '#141416',
         muted: '#4d4d54',
         button: '#141416',
