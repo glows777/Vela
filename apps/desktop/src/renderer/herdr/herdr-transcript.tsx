@@ -577,7 +577,7 @@ export function HerdrTranscriptBody({
       >
         <div
           ref={transcriptWrapRef}
-          className="vela-transcript-list flex flex-1 flex-col gap-3 w-full"
+          className="vela-transcript-list flex flex-1 flex-col gap-[26px] w-full"
         >
           {state.hasEarlier && loadEarlierError ? (
             <div
@@ -700,6 +700,7 @@ export function HerdrTranscriptBody({
                       key={message.id}
                       data-reading-id={parsed.text ? undefined : message.id}
                       data-optimistic={isPending ? 'true' : undefined}
+                      data-user-attachments="true"
                       className="flex flex-col items-end gap-1.5 w-full hover:[&>.vela-action-row]:opacity-100 focus-within:[&>.vela-action-row]:opacity-100"
                     >
                       <HerdrAttachmentChips
