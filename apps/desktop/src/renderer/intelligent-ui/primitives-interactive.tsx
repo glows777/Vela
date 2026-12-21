@@ -24,6 +24,77 @@ import {
 } from './tokens.ts'
 
 // ============================================================================
+// Optimistic Controlled Value (prevents async-IPC snap-back & IME disruption)
+// ============================================================================
+
+function useOptimisticControlledValue<T>(
+  controlled: T | undefined,
+  fallback: T,
+): readonly [T, (next: T) => void] {
+  const [uncontrolled, setUncontrolled] = useState<T>(fallback)
+  const [optimistic, setOptimistic] = useState<{
+    hasDraft: boolean
+    draft: T
+    syncedControlled: T | undefined
+    pendingEchoes: readonly T[]
+  }>({
+    hasDraft: false,
+    draft: fallback,
+    syncedControlled: controlled,
+    pendingEchoes: [],
+  })
+
+  let effective = optimistic
+  if (
+    controlled !== undefined &&
+    !Object.is(controlled, optimistic.syncedControlled)
+  ) {
+    const echoIdx = optimistic.pendingEchoes.findIndex((val) =>
+      Object.is(val, controlled),
+    )
+    if (echoIdx >= 0) {
+      const remaining = optimistic.pendingEchoes.slice(echoIdx + 1)
+      effective = {
+        hasDraft: remaining.length > 0,
+        draft: remaining.length > 0 ? optimistic.draft : controlled,
+        syncedControlled: controlled,
+        pendingEchoes: remaining,
+      }
+    } else {
+      effective = {
+        hasDraft: false,
+        draft: controlled,
+        syncedControlled: controlled,
+        pendingEchoes: [],
+      }
+    }
+    setOptimistic(effective)
+  }
+
+  const current =
+    controlled === undefined
+      ? uncontrolled
+      : effective.hasDraft
+        ? effective.draft
+        : controlled
+
+  const commit = (next: T) => {
+    if (controlled === undefined) {
+      setUncontrolled(next)
+      return
+    }
+    setOptimistic((prev) => ({
+      hasDraft: true,
+      draft: next,
+      syncedControlled: controlled,
+      pendingEchoes: [...prev.pendingEchoes.slice(-31), next],
+    }))
+  }
+
+  return [current, commit] as const
+}
+
+// ============================================================================
 // Tabs (`tabs | segmented`)
 // ============================================================================
 
@@ -65,10 +136,15 @@ export function VelaTabs({
   const label = readString(props.label) ?? 'Tabs'
   const controlled = readString(props.value)
   const onChange = readHandler(props.onChange)
+  const firstEnabledId = items.find((item) => !item.disabled)?.id
   const [uncontrolled, setUncontrolled] = useState(
-    () => readString(props.defaultValue) ?? items[0]?.id ?? '',
+    () =>
+      readString(props.defaultValue) ?? firstEnabledId ?? items[0]?.id ?? '',
   )
   const activeId = controlled ?? uncontrolled
+  const activeItem = items.find((item) => item.id === activeId)
+  const focusableId =
+    activeItem && !activeItem.disabled ? activeItem.id : firstEnabledId
 
   const selectTab = (id: string) => {
     if (controlled === undefined) setUncontrolled(id)
@@ -126,7 +202,7 @@ export function VelaTabs({
             role="tab"
             aria-selected={selected}
             disabled={item.disabled}
-            tabIndex={selected ? 0 : -1}
+            tabIndex={item.id === focusableId ? 0 : -1}
             onKeyDown={(e) => handleKeyDown(e, idx)}
             onClick={() => selectTab(item.id)}
             className={cn(
@@ -178,10 +254,11 @@ export function VelaSlider({
   const controlled = readFiniteNumber(props.value)
   const onChange = readHandler(props.onChange)
 
-  const [localVal, setLocalVal] = useState<number>(() =>
+  const [rawCurrent, commitValue] = useOptimisticControlledValue(
+    controlled,
     Math.max(min, Math.min(max, controlled ?? min)),
   )
-  const current = Math.max(min, Math.min(max, controlled ?? localVal))
+  const current = Math.max(min, Math.min(max, rawCurrent))
 
   return (
     <div data-vela-ui="Slider" className="flex min-w-0 flex-col gap-1.5">
@@ -214,7 +291,7 @@ export function VelaSlider({
         onChange={(event) => {
           const next = Number(event.target.value)
           if (!Number.isFinite(next)) return
-          if (controlled === undefined) setLocalVal(next)
+          commitValue(next)
           if (onChange) onDispatch(onChange.__velaHandler, [next])
         }}
       />
@@ -317,8 +394,10 @@ export function VelaInput({
   const controlled = readDisplayString(props.value)
   const onChange = readHandler(props.onChange)
   const onSubmit = readHandler(props.onSubmit)
-  const [localVal, setLocalVal] = useState(controlled ?? '')
-  const current = controlled ?? localVal
+  const [current, commitValue] = useOptimisticControlledValue(
+    controlled,
+    controlled ?? '',
+  )
 
   return (
     <div data-vela-ui="Input" className="flex min-w-0 flex-col gap-1">
@@ -336,7 +415,7 @@ export function VelaInput({
         disabled={disabled}
         onChange={(event) => {
           const next = event.target.value
-          if (controlled === undefined) setLocalVal(next)
+          commitValue(next)
           if (onChange) onDispatch(onChange.__velaHandler, [next])
         }}
         onKeyDown={(event) => {

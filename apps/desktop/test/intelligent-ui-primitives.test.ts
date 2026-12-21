@@ -444,10 +444,20 @@ describe('Intelligent UI primitives (unit & security invariants)', () => {
             }),
             h('Stack[0]/Tabs[1]', 'Tabs', {
               variant: 'tabs',
-              value: 'b',
-              items: ['a', 'b'],
+              items: [
+                { id: 'disabled-first', label: 'Locked', disabled: true },
+                { id: 'b', label: 'Active' },
+              ],
             }),
-            h('Stack[0]/Table[2]', 'Table', {
+            h('Stack[0]/Tabs[2]', 'Tabs', {
+              variant: 'segmented',
+              value: 'disabled-target',
+              items: [
+                { id: 'disabled-target', label: 'Off', disabled: true },
+                { id: 'fallback', label: 'Enabled' },
+              ],
+            }),
+            h('Stack[0]/Table[3]', 'Table', {
               columns: ['Name', 'Count'],
               rows: [
                 ['Docs', 12],
@@ -461,6 +471,13 @@ describe('Intelligent UI primitives (unit & security invariants)', () => {
     )
     expect(extrasHtml).toContain('data-granularity="line"')
     expect(extrasHtml).toContain('data-variant="tabs"')
+    expect(extrasHtml).toMatch(
+      /aria-selected="false" disabled="" tabindex="-1"[^>]*>Locked/,
+    )
+    expect(extrasHtml).toMatch(/aria-selected="true" tabindex="0"[^>]*>Active/)
+    expect(extrasHtml).toMatch(
+      /aria-selected="false" tabindex="0"[^>]*>Enabled/,
+    )
     expect(extrasHtml).toContain('Tests')
   })
 
@@ -690,6 +707,7 @@ describe('Intelligent UI real Electron DOM behavior', () => {
       entryTsx,
       `
 import ${JSON.stringify(baseCssPath)}
+import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { LiveMotionContext } from ${JSON.stringify(motionCtxPath)}
 import { VelaUiSurface } from ${JSON.stringify(join(iuiDir, 'index.ts'))}
@@ -716,27 +734,31 @@ window.__iuiRender = (state) => {
       return true
     },
   }
-  root.render(
-    <LiveMotionContext.Provider value={scope}>
-      <div style={{ padding: 20, maxWidth: 760 }}>
-        <VelaUiSurface
-          tree={state.tree}
-          status={state.status}
-          error={state.error}
-          source={state.source}
-          instanceId={state.instanceId ?? 'inst-1'}
-          live={state.live}
-          shell={state.shell ?? 'frameless'}
-          onDispatch={(handlerId, args) => {
-            window.__iuiDispatches!.push({ handlerId, args: [...args] })
-          }}
-          onFixInChat={() => {
-            window.__iuiFixCount = (window.__iuiFixCount ?? 0) + 1
-          }}
-        />
-      </div>
-    </LiveMotionContext.Provider>,
-  )
+  flushSync(() => {
+    root.render(
+      <LiveMotionContext.Provider value={scope}>
+        <div style={{ height: '100vh', overflowY: 'auto', padding: 20 }}>
+          <div style={{ maxWidth: 760 }}>
+            <VelaUiSurface
+              tree={state.tree}
+              status={state.status}
+              error={state.error}
+              source={state.source}
+              instanceId={state.instanceId ?? 'inst-1'}
+              live={state.live}
+              shell={state.shell ?? 'frameless'}
+              onDispatch={(handlerId, args) => {
+                window.__iuiDispatches!.push({ handlerId, args: [...args] })
+              }}
+              onFixInChat={() => {
+                window.__iuiFixCount = (window.__iuiFixCount ?? 0) + 1
+              }}
+            />
+          </div>
+        </div>
+      </LiveMotionContext.Provider>,
+    )
+  })
 }
 `,
     )
@@ -1019,7 +1041,13 @@ app.whenReady().then(() => {
     expect(await table.locator('tbody tr').count()).toBe(1)
 
     const chart = page.locator('[data-vela-ui="Chart"]')
-    await chart.getByRole('button', { name: /\+20m/ }).hover()
+    const chartSvgBox = await chart.locator('svg').boundingBox()
+    const chartHitBtn = chart.getByRole('button', { name: /\+20m/ })
+    const chartHitBox = await chartHitBtn.boundingBox()
+    expect(chartSvgBox).not.toBeNull()
+    expect(chartHitBox).not.toBeNull()
+    expect(chartHitBox!.height / chartSvgBox!.height).toBeGreaterThan(0.65)
+    await chartHitBtn.hover()
     await chart.locator('[data-chart-readout="true"]').waitFor()
     expect(
       await chart.locator('[data-chart-readout="true"]').textContent(),
@@ -1063,7 +1091,7 @@ app.whenReady().then(() => {
       { handlerId: 'h_tab', args: ['spike'] },
       { handlerId: 'h_toggle', args: [false] },
       { handlerId: 'h_input', args: ['v0.14.19'] },
-      { handlerId: 'h_input_submit', args: ['v0.14.18'] },
+      { handlerId: 'h_input_submit', args: ['v0.14.19'] },
       { handlerId: 'h_select', args: ['eu-central'] },
       { handlerId: 'h_choice_single', args: ['1B'] },
       { handlerId: 'h_choice_multi', args: [['desktop', 'ios']] },
@@ -1098,6 +1126,87 @@ app.whenReady().then(() => {
     expect(errText.toLowerCase()).not.toContain('quickjs')
     await errCard.getByRole('button', { name: 'Fix in chat' }).click()
     expect(await page.evaluate(() => window.__iuiFixCount)).toBe(1)
+
+    // Optimistic controlled Input & Slider: local edit stays live until external reset overrides it
+    const makeControlTree = (sliderVal: number, inputVal: string) =>
+      wrapTree(
+        h('Stack[0]', 'Stack', { gap: 'sm' }, [
+          h('Stack[0]/Slider[0]', 'Slider', {
+            label: 'Workers',
+            value: sliderVal,
+            min: 1,
+            max: 12,
+            onChange: { __velaHandler: 'h_opt_slider' },
+          }),
+          h('Stack[0]/Input[1]', 'Input', {
+            label: 'Tag',
+            value: inputVal,
+            onChange: { __velaHandler: 'h_opt_input' },
+            onSubmit: { __velaHandler: 'h_opt_submit' },
+          }),
+        ]),
+      )
+
+    await page.evaluate(
+      (tree) => {
+        window.__iuiClearDispatches?.()
+        window.__iuiRender?.({
+          tree,
+          status: 'ready',
+          live: false,
+          allowLiveMotion: false,
+          instanceId: 'opt-ctrl',
+        })
+      },
+      makeControlTree(4, 'v1'),
+    )
+
+    const optSlider = page.locator(
+      '[data-vela-ui="Slider"] input[type="range"]',
+    )
+    const optInput = page.locator('[data-vela-ui="Input"] input[type="text"]')
+    await optSlider.fill('7')
+    await optSlider.fill('10')
+    await optInput.fill('v2')
+    await optInput.fill('v2-draft')
+    await optInput.press('Enter')
+    expect(await optSlider.inputValue()).toBe('10')
+    expect(await optInput.inputValue()).toBe('v2-draft')
+    expect(
+      await page.evaluate(() => window.__iuiDispatches ?? []),
+    ).toContainEqual({ handlerId: 'h_opt_submit', args: ['v2-draft'] })
+
+    // Delayed in-flight echo ('7' / 'v2') must NOT snap back ahead-of-IPC draft ('10' / 'v2-draft')
+    await page.evaluate(
+      (tree) => {
+        window.__iuiRender?.({
+          tree,
+          status: 'ready',
+          live: false,
+          allowLiveMotion: false,
+          instanceId: 'opt-ctrl',
+        })
+      },
+      makeControlTree(7, 'v2'),
+    )
+    expect(await optSlider.inputValue()).toBe('10')
+    expect(await optInput.inputValue()).toBe('v2-draft')
+
+    // External prop update (e.g. Reset button) immediately overrides the optimistic draft
+    await page.evaluate(
+      (tree) => {
+        window.__iuiRender?.({
+          tree,
+          status: 'ready',
+          live: false,
+          allowLiveMotion: false,
+          instanceId: 'opt-ctrl',
+        })
+      },
+      makeControlTree(2, 'v0-reset'),
+    )
+    expect(await optSlider.inputValue()).toBe('2')
+    expect(await optInput.inputValue()).toBe('v0-reset')
 
     expect(pageErrors).toEqual([])
   }, 15_000)

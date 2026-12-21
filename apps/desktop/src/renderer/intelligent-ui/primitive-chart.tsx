@@ -540,12 +540,12 @@ export function VelaChart({ props }: { props: VelaUiProps }) {
 
         {interactive && kind !== 'sparkline' ? (
           <div
-            className="absolute inset-0 flex"
+            className="absolute flex"
             style={{
-              paddingLeft: `${(padLeft / viewW) * 100}%`,
-              paddingRight: `${(padRight / viewW) * 100}%`,
-              paddingTop: `${(padTop / height) * 100}%`,
-              paddingBottom: `${(padBottom / height) * 100}%`,
+              top: `${(padTop / height) * 100}%`,
+              bottom: `${(padBottom / height) * 100}%`,
+              left: `${(padLeft / viewW) * 100}%`,
+              right: `${(padRight / viewW) * 100}%`,
             }}
           >
             {keyedRows.map(({ id: rowId, row, rowIdx, xLabel }) => {
