@@ -650,6 +650,7 @@ public extension GeneratedProtocol {
         public var firstMessage: String?
         public var spaceId: String?
         public var bypassPermissions: Bool?
+        public var injectHostContext: Bool?
 
         public init(
             agent: String,
@@ -658,7 +659,8 @@ public extension GeneratedProtocol {
             name: String? = nil,
             firstMessage: String? = nil,
             spaceId: String? = nil,
-            bypassPermissions: Bool? = nil
+            bypassPermissions: Bool? = nil,
+            injectHostContext: Bool? = nil
         ) {
             self.agent = agent
             self.machine = machine
@@ -667,6 +669,7 @@ public extension GeneratedProtocol {
             self.firstMessage = firstMessage
             self.spaceId = spaceId
             self.bypassPermissions = bypassPermissions
+            self.injectHostContext = injectHostContext
         }
     }
 
@@ -1300,6 +1303,7 @@ public extension GeneratedProtocol {
         public var size: HerdrTerminalSize?
         public var spaceId: String?
         public var bypassPermissions: Bool?
+        public var injectHostContext: Bool?
 
         public init(
             argv: [String]? = nil,
@@ -1316,7 +1320,8 @@ public extension GeneratedProtocol {
             rm: Bool? = nil,
             size: HerdrTerminalSize? = nil,
             spaceId: String? = nil,
-            bypassPermissions: Bool? = nil
+            bypassPermissions: Bool? = nil,
+            injectHostContext: Bool? = nil
         ) {
             self.argv = argv
             self.line = line
@@ -1333,6 +1338,7 @@ public extension GeneratedProtocol {
             self.size = size
             self.spaceId = spaceId
             self.bypassPermissions = bypassPermissions
+            self.injectHostContext = injectHostContext
         }
     }
 
@@ -1419,6 +1425,7 @@ public extension GeneratedProtocol {
     struct HerdrSettings: Codable, Sendable, Equatable {
         public var suppressWhenHerdrFrontmost: Bool
         public var bypassPermissionsByDefault: Bool
+        public var injectHostContext: Bool?
         public var notifyOnTurnComplete: Bool
         public var mutedTerminals: [String]
         public var mutedSpaces: [String]
@@ -1426,12 +1433,14 @@ public extension GeneratedProtocol {
         public init(
             suppressWhenHerdrFrontmost: Bool,
             bypassPermissionsByDefault: Bool,
+            injectHostContext: Bool? = nil,
             notifyOnTurnComplete: Bool,
             mutedTerminals: [String],
             mutedSpaces: [String]
         ) {
             self.suppressWhenHerdrFrontmost = suppressWhenHerdrFrontmost
             self.bypassPermissionsByDefault = bypassPermissionsByDefault
+            self.injectHostContext = injectHostContext
             self.notifyOnTurnComplete = notifyOnTurnComplete
             self.mutedTerminals = mutedTerminals
             self.mutedSpaces = mutedSpaces

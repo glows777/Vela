@@ -5,8 +5,13 @@
  */
 
 import { BellOff, ChevronDown, ChevronRight, RefreshCw, X } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
-import type { HerdrSettings, HerdrSnapshot } from '../../shared/herdr.ts'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type {
+  HerdrAgyHostContextHookAction,
+  HerdrAgyHostContextHookStatus,
+  HerdrSettings,
+  HerdrSnapshot,
+} from '../../shared/herdr.ts'
 import { errorMessage } from '../errors.ts'
 import {
   refreshHerdrSettings,
@@ -113,14 +118,71 @@ function formatMutedSpaceLabel(
   return machine ? `${machine} · ${cleanId}` : cleanId
 }
 
+function formatHookStatusBadge(
+  status: HerdrAgyHostContextHookStatus | null,
+  loading: boolean,
+  unavailable: boolean,
+): {
+  label: string
+  installed: boolean
+} {
+  if (loading && !status) return { label: 'Checking…', installed: false }
+  if (unavailable || !status) return { label: 'Unavailable', installed: false }
+  switch (status.state) {
+    case 'installed':
+      return { label: `Installed · v${status.pluginVersion}`, installed: true }
+    case 'outdated':
+      return { label: 'Update available', installed: false }
+    case 'unmanaged':
+      return { label: 'Custom', installed: false }
+    default:
+      return { label: 'Not installed', installed: false }
+  }
+}
+
 export function SettingsHerdr() {
   const [snapshot, setSnapshot] = useState<HerdrSnapshot | null>(null)
   const herdrSettings = useHerdrSettings()
   const [reconnecting, setReconnecting] = useState(false)
+  const [hookStatus, setHookStatus] =
+    useState<HerdrAgyHostContextHookStatus | null>(null)
+  const [hookLoading, setHookLoading] = useState(false)
+  const [hookUnavailable, setHookUnavailable] = useState(false)
+  const [hookBusy, setHookBusy] =
+    useState<HerdrAgyHostContextHookAction | null>(null)
+  const [hookError, setHookError] = useState<string | null>(null)
   const [hooksOpen, setHooksOpen] = useState(false)
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const mountedRef = useRef(true)
+  const hookRefreshGenRef = useRef(0)
+
+  const refreshHookStatus = useCallback(async () => {
+    if (typeof vela.herdr.getHostContextHookStatus !== 'function') {
+      if (mountedRef.current) {
+        setHookLoading(false)
+        setHookUnavailable(true)
+      }
+      return
+    }
+    const gen = ++hookRefreshGenRef.current
+    setHookLoading(true)
+    setHookError(null)
+    try {
+      const next = await vela.herdr.getHostContextHookStatus()
+      if (!mountedRef.current || gen !== hookRefreshGenRef.current) return
+      setHookStatus(next)
+      setHookUnavailable(false)
+    } catch (cause) {
+      if (!mountedRef.current || gen !== hookRefreshGenRef.current) return
+      setHookUnavailable(true)
+      setHookError(errorMessage(cause))
+    } finally {
+      if (mountedRef.current && gen === hookRefreshGenRef.current) {
+        setHookLoading(false)
+      }
+    }
+  }, [])
 
   useEffect(() => {
     let active = true
@@ -137,12 +199,13 @@ export function SettingsHerdr() {
       },
     )
     void refreshHerdrSettings()
+    void refreshHookStatus()
     return () => {
       active = false
       mountedRef.current = false
       off()
     }
-  }, [])
+  }, [refreshHookStatus])
 
   const liveCounts = useMemo(() => {
     const counts = new Map<string, number>()
@@ -186,6 +249,7 @@ export function SettingsHerdr() {
     setReconnecting(true)
     try {
       await vela.herdr.reconnect()
+      void refreshHookStatus()
     } catch (cause) {
       setError(errorMessage(cause))
     } finally {
@@ -201,6 +265,38 @@ export function SettingsHerdr() {
       if (mountedRef.current) setError(errorMessage(cause))
     }
   }
+
+  const handleManageHook = async (action: HerdrAgyHostContextHookAction) => {
+    if (typeof vela.herdr.manageHostContextHook !== 'function') return
+    const gen = ++hookRefreshGenRef.current
+    setHookError(null)
+    setHookBusy(action)
+    try {
+      const result = await vela.herdr.manageHostContextHook(action)
+      if (!mountedRef.current || gen !== hookRefreshGenRef.current) return
+      setHookStatus(result.status)
+      setHookUnavailable(false)
+      if (!result.ok) {
+        setHookError(
+          result.error || 'Could not update Antigravity host-context hook.',
+        )
+      }
+    } catch (cause) {
+      if (mountedRef.current && gen === hookRefreshGenRef.current) {
+        setHookError(errorMessage(cause))
+      }
+    } finally {
+      if (mountedRef.current) setHookBusy(null)
+    }
+  }
+
+  const hookBadge = formatHookStatusBadge(
+    hookStatus,
+    hookLoading,
+    hookUnavailable,
+  )
+  const canCheckHook = typeof vela.herdr.getHostContextHookStatus === 'function'
+  const showHookError = Boolean(hookError && hookError !== hookStatus?.detail)
 
   const handleCopy = async (id: string, text: string) => {
     try {
@@ -301,6 +397,116 @@ export function SettingsHerdr() {
               <code>pi</code>, Vela CLI, shells, or templates, and can be
               overridden per launch in New agent.
             </span>
+          </div>
+        </div>
+      </div>
+
+      <p className={styles.groupLabel}>Host context (optional)</p>
+      <div data-settings-herdr-host-context="true" className={styles.card}>
+        <div className={styles.cardRow}>
+          <div className={styles.cardMain}>
+            <Switch
+              className={styles.rowSwitch}
+              label="Inject Vela Desktop host context"
+              checked={herdrSettings.injectHostContext}
+              onCheckedChange={(checked) =>
+                void handleSaveSettings({ injectHostContext: checked })
+              }
+            />
+            <span className={styles.cardSub}>
+              Passes a short startup note to new Claude Code, Codex,{' '}
+              <code>pi</code>, and Vela CLI sessions (local and remote) so they
+              render inline <code>vela-ui</code> and sandboxed Artifacts
+              directly instead of assuming a plain terminal. Does not modify
+              global config files; per session, overrides{' '}
+              <code>APPEND_SYSTEM.md</code> (<code>pi</code>/Vela) or{' '}
+              <code>config.toml</code> <code>developer_instructions</code>{' '}
+              (Codex).
+            </span>
+          </div>
+        </div>
+
+        <div data-settings-agy-host-hook="true" className={styles.cardRow}>
+          <div className={styles.cardMain}>
+            <div className="flex items-center justify-between gap-2">
+              <div className={styles.cardTitle}>
+                <span>
+                  Antigravity (<code>agy</code>) SessionStart hook
+                </span>
+                <span
+                  data-agy-host-hook-state={
+                    hookStatus?.state ??
+                    (hookUnavailable ? 'unavailable' : 'loading')
+                  }
+                  className={cn(
+                    styles.badge,
+                    hookBadge.installed && styles.badgeDefault,
+                  )}
+                >
+                  {hookBadge.label}
+                </span>
+              </div>
+              <div className="flex flex-none items-center gap-1.5">
+                {!hookStatus && hookUnavailable && canCheckHook ? (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    loading={hookLoading}
+                    disabled={hookLoading || hookBusy !== null}
+                    onClick={() => void refreshHookStatus()}
+                  >
+                    Retry
+                  </Button>
+                ) : null}
+                {hookStatus?.state === 'absent' ? (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    loading={hookBusy === 'install'}
+                    disabled={hookBusy !== null || hookLoading}
+                    onClick={() => void handleManageHook('install')}
+                  >
+                    Install
+                  </Button>
+                ) : null}
+                {hookStatus?.state === 'outdated' ? (
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    loading={hookBusy === 'update'}
+                    disabled={hookBusy !== null || hookLoading}
+                    onClick={() => void handleManageHook('update')}
+                  >
+                    Update
+                  </Button>
+                ) : null}
+                {hookStatus?.state === 'installed' ||
+                hookStatus?.state === 'outdated' ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    loading={hookBusy === 'remove'}
+                    disabled={hookBusy !== null || hookLoading}
+                    onClick={() => void handleManageHook('remove')}
+                  >
+                    Remove
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+            <span className={styles.cardSub}>
+              {hookStatus?.detail ||
+                'Applies to local agy sessions on this computer (~/.gemini/config/plugins/vela-desktop-host); activates only inside Vela/Herdr sessions with zero effect in standalone terminals. Start a new agy session after installing.'}
+            </span>
+            {showHookError ? (
+              <span className={styles.error} role="alert">
+                {hookError}
+              </span>
+            ) : null}
           </div>
         </div>
       </div>

@@ -216,13 +216,18 @@ export async function dispatchHerdrRequest(
       client.reconnect()
       return
     case 'run': {
+      const settings = extras?.getSettings?.()
       const bypassPermissions =
         req.input.bypassPermissions ??
-        extras?.getSettings?.().bypassPermissionsByDefault ??
+        settings?.bypassPermissionsByDefault ??
         DEFAULT_HERDR_SETTINGS.bypassPermissionsByDefault
+      const injectHostContext =
+        req.input.injectHostContext ??
+        settings?.injectHostContext ??
+        DEFAULT_HERDR_SETTINGS.injectHostContext
       return launchHerdrTerminal(
         client,
-        { ...req.input, bypassPermissions },
+        { ...req.input, bypassPermissions, injectHostContext },
         extras?.launchOptions,
       )
     }
@@ -253,10 +258,15 @@ export async function dispatchHerdrRequest(
       const trimmedName = intent.name?.trim()
       const trimmedSpaceId = intent.spaceId?.trim()
       const machine = intent.machine?.trim() || undefined
+      const settings = extras?.getSettings?.()
       const bypassPermissions =
         intent.bypassPermissions ??
-        extras?.getSettings?.().bypassPermissionsByDefault ??
+        settings?.bypassPermissionsByDefault ??
         DEFAULT_HERDR_SETTINGS.bypassPermissionsByDefault
+      const injectHostContext =
+        intent.injectHostContext ??
+        settings?.injectHostContext ??
+        DEFAULT_HERDR_SETTINGS.injectHostContext
       return launchHerdrTerminal(
         client,
         {
@@ -271,6 +281,7 @@ export async function dispatchHerdrRequest(
           ...(adapter?.capabilities.supportsBypassPermissions
             ? { bypassPermissions }
             : {}),
+          ...(adapter ? { injectHostContext } : {}),
         },
         extras?.launchOptions,
       )

@@ -49,6 +49,7 @@ function defaultSettings(): HerdrSettings {
       DEFAULT_HERDR_SETTINGS.suppressWhenHerdrFrontmost,
     bypassPermissionsByDefault:
       DEFAULT_HERDR_SETTINGS.bypassPermissionsByDefault,
+    injectHostContext: DEFAULT_HERDR_SETTINGS.injectHostContext,
     notifyOnTurnComplete: DEFAULT_HERDR_SETTINGS.notifyOnTurnComplete,
     mutedTerminals: [],
     mutedSpaces: [],
@@ -89,6 +90,7 @@ export function loadHerdrSettings(userDataDir?: string): HerdrSettings {
   const rec = parsed as {
     suppressWhenHerdrFrontmost?: unknown
     bypassPermissionsByDefault?: unknown
+    injectHostContext?: unknown
     notifyOnTurnComplete?: unknown
     mutedTerminals?: unknown
     mutedSpaces?: unknown
@@ -102,6 +104,10 @@ export function loadHerdrSettings(userDataDir?: string): HerdrSettings {
       typeof rec.bypassPermissionsByDefault === 'boolean'
         ? rec.bypassPermissionsByDefault
         : DEFAULT_HERDR_SETTINGS.bypassPermissionsByDefault,
+    injectHostContext:
+      typeof rec.injectHostContext === 'boolean'
+        ? rec.injectHostContext
+        : DEFAULT_HERDR_SETTINGS.injectHostContext,
     notifyOnTurnComplete:
       typeof rec.notifyOnTurnComplete === 'boolean'
         ? rec.notifyOnTurnComplete
@@ -126,6 +132,10 @@ export function saveHerdrSettings(
       typeof patch.bypassPermissionsByDefault === 'boolean'
         ? patch.bypassPermissionsByDefault
         : current.bypassPermissionsByDefault,
+    injectHostContext:
+      typeof patch.injectHostContext === 'boolean'
+        ? patch.injectHostContext
+        : current.injectHostContext,
     notifyOnTurnComplete:
       typeof patch.notifyOnTurnComplete === 'boolean'
         ? patch.notifyOnTurnComplete

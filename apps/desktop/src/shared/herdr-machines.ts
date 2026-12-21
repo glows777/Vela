@@ -25,9 +25,33 @@ export type HerdrSpaceRenameInput = {
   name: string
 }
 
+type HerdrAgyHostContextHookState =
+  | 'absent'
+  | 'installed'
+  | 'outdated'
+  | 'unmanaged'
+
+export type HerdrAgyHostContextHookAction = 'install' | 'update' | 'remove'
+
+export type HerdrAgyHostContextHookStatus = {
+  state: HerdrAgyHostContextHookState
+  path: string
+  pluginVersion: string
+  installedVersion: string | null
+  detail?: string
+}
+
+export type HerdrAgyHostContextHookResult = {
+  ok: boolean
+  status: HerdrAgyHostContextHookStatus
+  error?: string
+}
+
 export type HerdrSettings = {
   suppressWhenHerdrFrontmost: boolean
   bypassPermissionsByDefault: boolean
+  /** Opt-in (default false): pass Vela Desktop host context to new Claude/Codex/pi/Vela launches. */
+  injectHostContext: boolean
   notifyOnTurnComplete: boolean
   /** Qualified terminal addresses whose notifications are muted. */
   mutedTerminals: string[]
@@ -38,6 +62,7 @@ export type HerdrSettings = {
 export const DEFAULT_HERDR_SETTINGS: HerdrSettings = {
   suppressWhenHerdrFrontmost: true,
   bypassPermissionsByDefault: true,
+  injectHostContext: false,
   notifyOnTurnComplete: true,
   mutedTerminals: [],
   mutedSpaces: [],

@@ -80,6 +80,7 @@ export type EngineLaunchPrepInput = {
   readonly argv: readonly string[]
   readonly labels: Readonly<Record<string, string>>
   readonly bypassPermissions: boolean
+  readonly injectHostContext?: boolean
   readonly on?: string
   readonly home?: string
   readonly env?: Record<string, string | undefined>

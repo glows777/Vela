@@ -13,6 +13,7 @@ import type { Message } from '../../shared/bridge.ts'
 import {
   HERDR_ATTACH_CONTROL,
   HERDR_ATTACH_EVENT,
+  HERDR_HOST_CONTEXT_HOOK,
   HERDR_LIVE_PREVIEW,
   HERDR_NAVIGATE_TERMINAL,
   HERDR_REQUEST,
@@ -29,6 +30,7 @@ import {
 } from '../contract-ipc.ts'
 import type { DesktopAlertPresenter } from '../notification-hud.ts'
 import { filterMainWindows } from '../notification-hud-model.ts'
+import { dispatchHerdrHostContextHookRequest } from './adapters/agy/host-context-hook.ts'
 import type { LocalVelaCandidatesLister } from './binding.ts'
 import type { HerdrClient, HerdrClientOptions } from './client.ts'
 import type { HerdrIpcSender } from './ipc-dispatch.ts'
@@ -219,6 +221,17 @@ export function setupHerdrIpc(
     },
   })
 
+  const hostContextHookHandler = registerContractIpcHandler({
+    channel: HERDR_HOST_CONTEXT_HOOK,
+    unauthorizedMessage:
+      'Rejected Herdr host-context hook request from unauthorized frame',
+    onRequest: async (_sender, request) =>
+      dispatchHerdrHostContextHookRequest(request, {
+        home: options?.home,
+        env: options?.env,
+      }),
+  })
+
   const onControl = (event: IpcMainEvent, payload: unknown) => {
     if (!isAuthorizedMainFrameSender(event.sender, event.senderFrame)) return
     try {
@@ -261,6 +274,7 @@ export function setupHerdrIpc(
       unsubscribeTranscript()
       unsubscribeLivePreview()
       requestHandler.dispose()
+      hostContextHookHandler.dispose()
       ipcMain.removeListener(HERDR_ATTACH_CONTROL, onControl)
       runtime.dispose()
     },

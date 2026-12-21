@@ -453,7 +453,7 @@ export async function launchHerdrTerminal(
     snapshot.templates,
   )
   const effectiveInput = isTemplate
-    ? { ...input, bypassPermissions: false }
+    ? { ...input, bypassPermissions: false, injectHostContext: false }
     : input
   const prepared = prepareRunParams(effectiveInput, {
     idGenerator: options.idGenerator,
@@ -522,12 +522,14 @@ export async function launchHerdrTerminal(
 
   // Transparent fallback to `herdr-core` `terminal.run`, tagging `herdr.space`
   // with the unqualified `localSpaceId` when an existing space matched.
-  // Omit `bypassPermissions` because `preparedArgv` already incorporates it,
-  // and omit `argv` for bare default shells (`zsh`/`bash`/`sh`/`fish`) so
+  // Omit `bypassPermissions` and `injectHostContext` because `preparedArgv`
+  // already incorporates them (and leaves them cleared for templates), and
+  // omit `argv` for bare default shells (`zsh`/`bash`/`sh`/`fish`) so
   // `herdr-core` spawns the target host's native login shell cleanly.
   const {
     spaceId: _omittedSpaceId,
     bypassPermissions: _omittedBypass,
+    injectHostContext: _omittedInjectHostContext,
     argv: _omittedArgv,
     ...restInput
   } = input

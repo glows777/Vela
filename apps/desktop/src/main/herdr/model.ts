@@ -501,6 +501,7 @@ export function prepareRunParams(
       argv,
       labels,
       bypassPermissions: input.bypassPermissions === true,
+      injectHostContext: input.injectHostContext === true,
       ...(input.on !== undefined ? { on: input.on } : {}),
       ...(options?.home !== undefined ? { home: options.home } : {}),
       ...(options?.env !== undefined ? { env: options.env } : {}),

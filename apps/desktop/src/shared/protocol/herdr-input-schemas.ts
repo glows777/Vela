@@ -186,6 +186,9 @@ export const HerdrRunInputSchema = z
     bypassPermissions: z
       .boolean({ error: 'bypassPermissions must be a boolean' })
       .optional(),
+    injectHostContext: z
+      .boolean({ error: 'injectHostContext must be a boolean' })
+      .optional(),
   })
   .meta({ id: 'HerdrRunInput' })
 
@@ -236,6 +239,9 @@ export const HerdrLaunchAgentIntentSchema = z
       .optional(),
     bypassPermissions: z
       .boolean({ error: 'bypassPermissions must be a boolean' })
+      .optional(),
+    injectHostContext: z
+      .boolean({ error: 'injectHostContext must be a boolean' })
       .optional(),
   })
   .meta({ id: 'HerdrLaunchAgentIntent' })
@@ -378,6 +384,9 @@ export const HerdrSettingsPatchSchema = z.object({
     .optional(),
   bypassPermissionsByDefault: z
     .boolean({ error: 'bypassPermissionsByDefault must be a boolean' })
+    .optional(),
+  injectHostContext: z
+    .boolean({ error: 'injectHostContext must be a boolean' })
     .optional(),
   notifyOnTurnComplete: z
     .boolean({ error: 'notifyOnTurnComplete must be a boolean' })
