@@ -1,5 +1,5 @@
 {
-  "originHash" : "31f8032c410e2b73e2c6889dc643f1d9f832dd0c1e88ac470681e82a7d2056c9",
+  "originHash" : "fc2179527f4ac5751991aa7a662aee5d6a098f1d69558793c74e8a30f73b9580",
   "pins" : [
     {
       "identity" : "swift-argument-parser",
@@ -40,10 +40,10 @@
     {
       "identity" : "textual",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/gonzalezreal/textual.git",
+      "location" : "https://github.com/glows777/textual.git",
       "state" : {
-        "revision" : "01b51875a5406eefc95f52a058cb059e7bc94dc4",
-        "version" : "0.5.0"
+        "revision" : "da4aa381681d3789090e45a71d3e6ce9c156163d",
+        "version" : "0.5.1-vela.2"
       }
     }
   ],
