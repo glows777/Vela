@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import {
   getLayoutSnapshot,
   LAYOUT_MAX_SCOPES,
@@ -10,6 +12,7 @@ import {
   setLayoutSidebarWidth,
   setLayoutTerminalDrawerHeight,
   setLayoutThreadsDrawerOpen,
+  useLayoutSelector,
 } from '../src/renderer/frame/layout-store.ts'
 
 const originalLocalStorage = Object.getOwnPropertyDescriptor(
@@ -137,5 +140,21 @@ describe('LayoutStore (vela:layout:v1)', () => {
     const first = getLayoutSnapshot()
     const second = getLayoutSnapshot()
     expect(first).toBe(second)
+  })
+
+  test('useLayoutSelector selects scoped layout state inside React', () => {
+    installMockLocalStorage()
+    setLayoutThreadsDrawerOpen('proj-1', false)
+    setLayoutTerminalDrawerHeight(260)
+
+    function Probe() {
+      const open = useLayoutSelector((s) => s.threadsDrawerByProject['proj-1'])
+      const height = useLayoutSelector((s) => s.terminalDrawerHeight)
+      return createElement('span', null, `${String(open)}:${String(height)}`)
+    }
+
+    expect(renderToStaticMarkup(createElement(Probe))).toBe(
+      '<span>false:260</span>',
+    )
   })
 })

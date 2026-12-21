@@ -8,7 +8,7 @@ export type OverlayLayerKind =
   | 'inline-edit'
   | 'terminal-focus'
 
-export interface OverlayLayerEntry {
+interface OverlayLayerEntry {
   id: string
   kind: OverlayLayerKind
   onDismiss: () => void
@@ -17,7 +17,7 @@ export interface OverlayLayerEntry {
   canDismiss?: (event: KeyboardEvent) => boolean
 }
 
-export interface OverlayStack {
+interface OverlayStack {
   push: (entry: OverlayLayerEntry) => () => void
   update: (id: string, patch: Partial<Omit<OverlayLayerEntry, 'id'>>) => void
   isBlocked: () => boolean
