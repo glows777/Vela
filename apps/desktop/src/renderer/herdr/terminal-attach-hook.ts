@@ -9,9 +9,16 @@ import type { FitAddon } from '@xterm/addon-fit'
 import type { Terminal } from '@xterm/xterm'
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 import type { HerdrAttachHandle } from '../../shared/herdr.ts'
-import type { TerminalProfileSnapshot } from '../../shared/terminal-profile.ts'
+import type {
+  TerminalAppearanceMode,
+  TerminalProfileSnapshot,
+} from '../../shared/terminal-profile.ts'
 import { errorMessage } from '../errors.ts'
 import { vela } from '../vela.ts'
+import {
+  ensureTerminalBundledFonts,
+  isTerminalBundledFontsSettled,
+} from './terminal-fonts.ts'
 import {
   formatCloseReason,
   type TerminalScrollSnapshot,
@@ -43,6 +50,7 @@ export function useTerminalAttach({
   setOverflowCols,
   setLinkError,
   getProfileSnapshot,
+  getEffectiveAppearanceMode,
   loadProfile,
   applyAppearance,
   syncPtySize,
@@ -67,10 +75,13 @@ export function useTerminalAttach({
   setOverflowCols: (cols: number | null) => void
   setLinkError: (error: string) => void
   getProfileSnapshot: () => TerminalProfileSnapshot | null
+  getEffectiveAppearanceMode: (
+    snapshot?: TerminalProfileSnapshot | null,
+  ) => TerminalAppearanceMode
   loadProfile: () => Promise<TerminalProfileSnapshot | null>
   applyAppearance: (
     overrideSnapshot?: TerminalProfileSnapshot | null,
-    options?: { skipLayout?: boolean },
+    options?: { skipLayout?: boolean; forceFontRemeasure?: boolean },
   ) => void
   syncPtySize: (handle: HerdrAttachHandle | null, term: Terminal | null) => void
   scheduleMeasureOverflow: () => void
@@ -123,10 +134,14 @@ export function useTerminalAttach({
     const startAttach = (
       resolvedSnapshot: TerminalProfileSnapshot | null,
       fontsReady: boolean,
+      forceFontRemeasure = false,
     ) => {
       if (cancelled) return
       fontsLoadedBeforeAttachRef.current = fontsReady
-      applyAppearance(resolvedSnapshot, { skipLayout: true })
+      applyAppearance(resolvedSnapshot, {
+        skipLayout: true,
+        forceFontRemeasure,
+      })
 
       if (fitAddon) {
         try {
@@ -263,27 +278,46 @@ export function useTerminalAttach({
         )
     }
 
+    const bundledAppIdFor = (snap: TerminalProfileSnapshot | null) =>
+      snap && getEffectiveAppearanceMode(snap) === 'system'
+        ? (snap.profile?.sourceAppId ?? null)
+        : null
+
     const currentSnapshot = getProfileSnapshot()
     const fontsLoaded =
       typeof document === 'undefined' ||
       !document.fonts ||
       document.fonts.status === 'loaded'
+    const currentBundledAppId = bundledAppIdFor(currentSnapshot)
+    const bundledReady =
+      !currentBundledAppId || isTerminalBundledFontsSettled(currentBundledAppId)
 
-    if (currentSnapshot !== null && fontsLoaded) {
-      startAttach(currentSnapshot, true)
+    if (currentSnapshot !== null && fontsLoaded && bundledReady) {
+      startAttach(currentSnapshot, true, Boolean(currentBundledAppId))
     } else {
       const ready = waitForTerminalAttachReady({
         getSnapshot: getProfileSnapshot,
         loadProfile,
+        loadBundledFonts: async (snap) => {
+          const appId = bundledAppIdFor(snap)
+          if (!appId) return false
+          return ensureTerminalBundledFonts(appId)
+        },
         fontsReady:
           typeof document !== 'undefined' ? document.fonts?.ready : null,
         fontsLoaded,
       })
       cancelReadyWait = ready.cancel
-      void ready.promise.then(({ snapshot, fontsReady }) => {
-        cancelReadyWait = null
-        startAttach(snapshot, fontsReady)
-      })
+      void ready.promise.then(
+        ({ snapshot, fontsReady, bundledFontsLoaded }) => {
+          cancelReadyWait = null
+          startAttach(
+            snapshot,
+            fontsReady,
+            Boolean(bundledFontsLoaded || fontsReady),
+          )
+        },
+      )
     }
 
     return () => {
@@ -302,6 +336,7 @@ export function useTerminalAttach({
     engagedRef,
     fitRef,
     fontsLoadedBeforeAttachRef,
+    getEffectiveAppearanceMode,
     getProfileSnapshot,
     handleRef,
     loadProfile,

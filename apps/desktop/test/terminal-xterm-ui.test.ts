@@ -1,4 +1,7 @@
 import { expect, test } from 'bun:test'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import type { Page } from 'playwright'
 import type { DesktopBridge } from '../src/shared/bridge.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../src/shared/herdr.ts'
@@ -33,8 +36,10 @@ declare global {
 }
 
 let page!: Page
-const { openRenderer } = setupRendererHarness((readyPage) => {
+let scratchDir = ''
+const { openRenderer } = setupRendererHarness((readyPage, readyScratch) => {
   page = readyPage
+  scratchDir = readyScratch
 })
 
 async function settleFrames(p: Page) {
@@ -1352,6 +1357,509 @@ test('classic always-visible scrollbars on unfocused 188x51 terminal emit strict
     expect(pageErrors).toEqual([])
   } finally {
     page.off('pageerror', onPageError)
+    await script.dispose()
+  }
+}, 60_000)
+
+test('bundled Kaku JetBrains Mono loads via FontFace with 0 CSP violations, matches Light 500/600 & Dark 400/500 weights, and keeps cold-mount resizeCount <= 1', async () => {
+  const desktopRoot = resolve(import.meta.dir, '..')
+  const indexHtml = readFileSync(join(desktopRoot, 'index.html'), 'utf8')
+  const cspMatch =
+    /<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]+)"\s*\/>/i.exec(
+      indexHtml,
+    )
+  expect(cspMatch).not.toBeNull()
+  const productionCsp = cspMatch![1]!
+  expect(productionCsp).toContain("font-src 'self'")
+  // `renderer-test-harness` compiles Vite in `--mode development` (React dev stack traces use eval),
+  // so allow `'unsafe-eval'` strictly for the test dev bundle while keeping `font-src 'self'` identical.
+  const testCsp = productionCsp.replace(
+    "script-src 'self'",
+    "script-src 'self' 'unsafe-eval'",
+  )
+
+  // Use real Kaku bundled TTFs when installed on macOS; fall back to Vela's local
+  // Geist Mono woff2 on CI hosts without Kaku.app so FontFace binary loading + CSP
+  // and xterm DOM weight/metric assertions run deterministically everywhere.
+  const kakuFontsDir = '/Applications/Kaku.app/Contents/Resources/fonts'
+  const fallbackFontPath = join(
+    desktopRoot,
+    'src/assets/fonts/geist-mono-latin-wght-normal.woff2',
+  )
+  const readFaceBytes = (filename: string) => {
+    const candidate = join(kakuFontsDir, filename)
+    const sourcePath = existsSync(candidate) ? candidate : fallbackFontPath
+    return Array.from(readFileSync(sourcePath))
+  }
+  const hasRealKakuFonts = existsSync(
+    join(kakuFontsDir, 'JetBrainsMono-Regular.ttf'),
+  )
+  const serializedFaces = [
+    {
+      family: 'JetBrains Mono',
+      weight: '400',
+      style: 'normal' as const,
+      bytes: readFaceBytes('JetBrainsMono-Regular.ttf'),
+    },
+    {
+      family: 'JetBrains Mono',
+      weight: '500',
+      style: 'normal' as const,
+      bytes: readFaceBytes('JetBrainsMono-Medium.ttf'),
+    },
+    {
+      family: 'JetBrains Mono',
+      weight: '600',
+      style: 'normal' as const,
+      bytes: readFaceBytes('JetBrainsMono-SemiBold.ttf'),
+    },
+    {
+      family: 'Symbols Nerd Font Mono',
+      weight: '400',
+      style: 'normal' as const,
+      bytes: readFaceBytes('SymbolsNerdFontMono-Regular.ttf'),
+    },
+  ]
+
+  const cspPagePath = join(scratchDir, 'index-font-csp.html')
+  writeFileSync(
+    cspPagePath,
+    `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${testCsp.replaceAll('"', '&quot;')}" /><link rel="stylesheet" href="main.css"><div id="root"></div><script defer src="main.js"></script>`,
+  )
+
+  const shellTerm: HerdrTerminal = {
+    address: 't-kaku-font',
+    machine: null,
+    id: 't-kaku-font',
+    name: null,
+    title: 'zsh',
+    state: 'live',
+    cwd: '/fixture/vela',
+    argv: ['zsh'],
+    pid: 4096,
+    cols: 120,
+    rows: 36,
+    parent: null,
+    created_ms: 1_700_000_000_000,
+    exit_code: null,
+    turn: 0,
+    engine: null,
+    status: null,
+    foreground: { name: 'zsh', argv: ['zsh'], cwd: '/fixture/vela' },
+    labels: { 'herdr.space': 'sp-vela' },
+    records: {},
+    unread: false,
+  }
+  const snapshot: HerdrSnapshot = {
+    connection: 'connected',
+    socketPath: '/tmp/herdr.sock',
+    version: '0.1.23',
+    coreName: 'herdr-core',
+    features: ['v1'],
+    herdrAppAvailable: true,
+    machines: [],
+    templates: [],
+    docs: {
+      '': {
+        machine: null,
+        spaces: [
+          {
+            id: 'sp-vela',
+            name: 'Vela',
+            folder: '/fixture/vela',
+            tabs: [{ id: 'tab-1', name: '1', terminals: ['t-kaku-font'] }],
+          },
+        ],
+      },
+    },
+    terminals: [shellTerm],
+    sessionTitles: {},
+  }
+
+  const script = await page.addInitScript(
+    ({ baseSettings, seed, faces }) => {
+      const encoder = new TextEncoder()
+      const cspViolations: string[] = []
+      const resizeCalls: Array<{ cols: number; rows: number }> = []
+      let bundledFontCalls = 0
+      document.addEventListener('securitypolicyviolation', (ev) => {
+        cspViolations.push(`${ev.violatedDirective}:${ev.blockedURI}`)
+      })
+      ;(
+        window as Window & {
+          __fontCspTest?: {
+            cspViolations: string[]
+            resizeCalls: Array<{ cols: number; rows: number }>
+            bundledFontCalls: () => number
+          }
+        }
+      ).__fontCspTest = {
+        cspViolations,
+        resizeCalls,
+        bundledFontCalls: () => bundledFontCalls,
+      }
+
+      const fail = async () => {
+        throw new Error('unused')
+      }
+      const noopAsync = async () => {}
+      const noopSub = () => () => {}
+      const noopGet = async () => seed.terminals[0]!
+      const defaultHerdrSettings = {
+        notificationsEnabled: true,
+        suppressWhenHerdrFrontmost: true,
+        defaultBypassPermissions: false,
+        mutedTerminals: [] as string[],
+      }
+      const currentSettings = {
+        ...baseSettings,
+        theme: 'light' as const,
+        defaultTerminal: 'auto' as const,
+        terminalAppearance: 'system' as const,
+      }
+
+      const bridge: Partial<DesktopBridge> = {
+        settings: async () => ({
+          ...currentSettings,
+          homeDir: '/fixture/home',
+        }),
+        savePreferences: async (patch) => ({
+          ...currentSettings,
+          ...patch,
+          homeDir: '/fixture/home',
+        }),
+        channels: async () => [{ name: 'local', description: 'Local' }],
+        projects: async () => [],
+        sessions: async () => [],
+        messages: async () => ({ messages: [] }),
+        searchMessages: async () => [],
+        connection: async (channel) => ({
+          channel,
+          connected: channel === 'local',
+        }),
+        listDrivers: async () => [
+          { id: 'vela', label: 'Vela', available: true },
+        ],
+        driverModels: async () => ({
+          driver: 'vela',
+          models: [{ id: 'test-provider/original', name: 'Original' }],
+          thinkingLevels: ['off'],
+        }),
+        listApprovals: async () => [],
+        listEnvironments: async () => [],
+        listRoutines: async () => ({ timezone: 'UTC', routines: [] }),
+        listMemory: async () => [],
+        onEvent: noopSub,
+        openMessageLink: noopAsync,
+        getTerminalProfile: async () => ({
+          configuredApp: 'auto',
+          appearanceMode: 'system',
+          detectedDefaultApp: {
+            id: 'kaku',
+            name: 'Kaku',
+            bundleId: 'fun.tw93.kaku',
+            path: '/Applications/Kaku.app',
+            installed: true,
+          },
+          resolvedApp: {
+            id: 'kaku',
+            name: 'Kaku',
+            bundleId: 'fun.tw93.kaku',
+            path: '/Applications/Kaku.app',
+            installed: true,
+          },
+          resolutionSource: 'launchservices',
+          installedApps: [
+            {
+              id: 'kaku',
+              name: 'Kaku',
+              bundleId: 'fun.tw93.kaku',
+              path: '/Applications/Kaku.app',
+              installed: true,
+            },
+          ],
+          profile: {
+            sourceAppId: 'kaku',
+            sourceAppName: 'Kaku',
+            configPaths: ['/fixture/.config/kaku/kaku.lua'],
+            fontFamilies: ['JetBrains Mono', 'PingFang SC'],
+            nerdFontFamily: 'Symbols Nerd Font Mono',
+            fontSize: 16,
+            lightFontWeight: 500,
+            lightFontWeightBold: 600,
+            darkFontWeight: 400,
+            darkFontWeightBold: 500,
+            fontLigatures: false,
+            lineHeight: 1.28,
+            cursorStyle: 'bar',
+            cursorBlink: true,
+            scrollback: 10_000,
+            optionAsMeta: 'left',
+            colorSchemeName: 'Kaku Light / Kaku Dark',
+            lightPalette: {
+              background: '#fffcf0',
+              foreground: '#100f0f',
+              cursor: '#343331',
+            },
+            darkPalette: {
+              background: '#15141b',
+              foreground: '#d5d4d6',
+              cursor: '#8e6ad9',
+            },
+          },
+        }),
+        getTerminalBundledFonts: async (appId) => {
+          bundledFontCalls += 1
+          if (appId !== 'kaku') return []
+          return faces.map((f) => ({
+            family: f.family,
+            weight: f.weight,
+            style: f.style,
+            data: new Uint8Array(f.bytes),
+          }))
+        },
+        herdr: {
+          getSnapshot: async () => seed,
+          onSnapshot: noopSub,
+          reconnect: noopAsync,
+          run: noopGet,
+          get: noopGet,
+          kill: noopGet,
+          rm: noopAsync,
+          label: noopGet,
+          rename: noopGet,
+          markSeen: noopAsync,
+          markUnread: noopAsync,
+          setPinned: noopGet,
+          send: async () => ({
+            terminal: 't-kaku-font',
+            sent: true,
+            bytes: 0,
+            turn: 0,
+          }),
+          keys: async () => ({ terminal: 't-kaku-font', sent: true }),
+          interrupt: async () => ({
+            terminal: 't-kaku-font',
+            interrupted: true,
+          }),
+          put: async () => ({ path: '/tmp/file', bytes: 0 }),
+          readAttachmentImage: async () => undefined,
+          readScreen: async () => ({
+            terminal: 't-kaku-font',
+            lines: ['❯ '],
+            cols: 120,
+            rows: 36,
+          }),
+          openInHerdr: noopAsync,
+          renameSpace: noopAsync,
+          machineConnect: fail,
+          machineAdd: fail,
+          machineRename: fail,
+          machineRm: noopAsync,
+          attach: async (opts, onEvent) => {
+            queueMicrotask(() => {
+              onEvent({
+                type: 'data',
+                data: encoder.encode(
+                  'REGULAR_SPAN -> === \x1b[1mBOLD_SPAN\x1b[0m\r\nsecond row\r\n❯ ',
+                ),
+              })
+            })
+            return {
+              terminal: seed.terminals[0]!,
+              automaticInput: false,
+              resizeNotifications: Boolean(opts.resizeNotifications),
+              write: () => {},
+              resize: (cols: number, rows: number) => {
+                resizeCalls.push({ cols, rows })
+              },
+              focus: () => {},
+              ack: () => {},
+              close: async () => {},
+            }
+          },
+          getTranscript: async (address) => ({
+            terminal: address,
+            binding: { kind: 'unbound', engine: 'shell' },
+            messages: [],
+            hasEarlier: false,
+            totalLines: 0,
+          }),
+          unwatchTranscript: async () => {},
+          loadEarlierTranscript: async (address) => ({
+            terminal: address,
+            binding: { kind: 'unbound', engine: 'shell' },
+            messages: [],
+            hasEarlier: false,
+            totalLines: 0,
+          }),
+          listTranscriptCandidates: async () => [],
+          bindTranscript: async (address) => ({
+            terminal: address,
+            binding: { kind: 'unbound', engine: 'shell' },
+            messages: [],
+            hasEarlier: false,
+            totalLines: 0,
+          }),
+          onTranscriptUpdate: noopSub,
+          onLivePreview: noopSub,
+          getApproval: async () => null,
+          resolveApproval: async () => ({ ok: true }),
+          setActiveTerminal: async () => {},
+          onNavigateTerminal: noopSub,
+          getSettings: async () => defaultHerdrSettings,
+          saveSettings: async () => defaultHerdrSettings,
+          askSideChat: async () => ({
+            ok: true,
+            answer: '',
+            via: 'fork',
+            thread: null,
+          }),
+          cancelSideChat: async () => {},
+          closeSideChat: async () => {},
+          getModelControl: async () => null,
+          applyModelChange: async () => ({ ok: true, applied: false }),
+          listCommands: async () => [],
+        },
+      }
+      window.vela = { ...window.vela, ...bridge } as DesktopBridge
+    },
+    { baseSettings: initialSettings, seed: snapshot, faces: serializedFaces },
+  )
+
+  const pageErrors: string[] = []
+  const cspConsoleErrors: string[] = []
+  const onPageError = (err: Error) => pageErrors.push(err.message)
+  const onConsole = (msg: { type: () => string; text: () => string }) => {
+    const text = msg.text()
+    if (
+      msg.type() === 'error' ||
+      /content security policy|refused to load/i.test(text)
+    ) {
+      cspConsoleErrors.push(`[${msg.type()}] ${text}`)
+    }
+  }
+  page.on('pageerror', onPageError)
+  page.on('console', onConsole)
+
+  try {
+    await page.goto(pathToFileURL(cspPagePath).href)
+    await page
+      .getByRole('button', { name: 'Engine and model', exact: true })
+      .waitFor({ timeout: 12_000 })
+
+    // Boot pre-warm loads bundled Kaku fonts cleanly under `font-src 'self'`.
+    await page.waitForFunction(() =>
+      document.fonts.check('500 16px "JetBrains Mono"'),
+    )
+    const fontChecks = await page.evaluate(() => ({
+      w400: document.fonts.check('400 16px "JetBrains Mono"'),
+      w500: document.fonts.check('500 16px "JetBrains Mono"'),
+      w600: document.fonts.check('600 16px "JetBrains Mono"'),
+      nerd: document.fonts.check('400 16px "Symbols Nerd Font Mono"'),
+    }))
+    expect(fontChecks).toEqual({
+      w400: true,
+      w500: true,
+      w600: true,
+      nerd: true,
+    })
+
+    // Open pure shell terminal -> auto-focus cold mount emits at most 1 RESIZE.
+    const sidebar = page.getByRole('complementary', { name: 'Sidebar' })
+    await sidebar.getByRole('button', { name: /Terminals/ }).click()
+    await page.getByRole('button', { name: /zsh/ }).click()
+
+    const pane = page.locator(
+      '[data-terminal-pane="true"][data-terminal-status="attached"]',
+    )
+    await pane.waitFor()
+    await page.waitForFunction(() =>
+      (
+        document.querySelector('[data-terminal-pane="true"] .xterm-rows')
+          ?.textContent ?? ''
+      ).includes('BOLD_SPAN'),
+    )
+    await settleFrames(page)
+
+    const readRenderedTypography = () =>
+      pane.evaluate((el) => {
+        const rows = el.querySelector('.xterm-rows') as HTMLElement | null
+        const firstRow = rows?.firstElementChild as HTMLElement | null
+        const spans = Array.from(firstRow?.querySelectorAll('span') ?? [])
+        const regularSpan = spans.find((s) =>
+          s.textContent?.includes('REGULAR_SPAN'),
+        )
+        const boldSpan = spans.find((s) => s.textContent?.includes('BOLD_SPAN'))
+        const viewport = el.querySelector('.xterm')?.parentElement
+        return {
+          fontFamily: rows ? getComputedStyle(rows).fontFamily : '',
+          fontSize: rows ? getComputedStyle(rows).fontSize : '',
+          rowHeight: firstRow ? firstRow.getBoundingClientRect().height : 0,
+          regularWeight: regularSpan
+            ? getComputedStyle(regularSpan).fontWeight
+            : '',
+          boldWeight: boldSpan ? getComputedStyle(boldSpan).fontWeight : '',
+          ligatures: viewport
+            ? getComputedStyle(viewport).fontVariantLigatures
+            : '',
+        }
+      })
+
+    // Light mode: Kaku Medium (500) / SemiBold (600), 16px JetBrains Mono, ligatures off.
+    const lightTypo = await readRenderedTypography()
+    expect(lightTypo.fontFamily.startsWith('"JetBrains Mono"')).toBe(true)
+    expect(lightTypo.fontSize).toBe('16px')
+    expect(lightTypo.regularWeight).toBe('500')
+    expect(lightTypo.boldWeight).toBe('600')
+    expect(lightTypo.ligatures).toBe('none')
+    if (hasRealKakuFonts) {
+      // Exact JetBrains Mono 16px * lineHeight 1.28 cell height on Retina/1x (~26–27px).
+      expect(lightTypo.rowHeight).toBeGreaterThanOrEqual(26)
+      expect(lightTypo.rowHeight).toBeLessThanOrEqual(27.5)
+    }
+
+    // Live Light -> Dark updates weights cleanly to Kaku Dark Regular (400) / Medium (500).
+    await page.evaluate(() => {
+      document.documentElement.dataset.theme = 'dark'
+    })
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('[data-terminal-pane="true"]')
+          ?.getAttribute('data-terminal-light') === 'false',
+    )
+    await settleFrames(page)
+
+    const darkTypo = await readRenderedTypography()
+    expect(darkTypo.regularWeight).toBe('400')
+    expect(darkTypo.boldWeight).toBe('500')
+    expect(darkTypo.fontSize).toBe('16px')
+
+    const audit = await page.evaluate(() => {
+      const state = (
+        window as Window & {
+          __fontCspTest?: {
+            cspViolations: string[]
+            resizeCalls: Array<{ cols: number; rows: number }>
+            bundledFontCalls: () => number
+          }
+        }
+      ).__fontCspTest
+      return {
+        cspViolations: state?.cspViolations ?? [],
+        resizeCount: state?.resizeCalls.length ?? 0,
+        bundledFontCalls: state?.bundledFontCalls() ?? 0,
+      }
+    })
+    expect(audit.cspViolations).toEqual([])
+    expect(audit.resizeCount).toBeLessThanOrEqual(1)
+    expect(audit.bundledFontCalls).toBe(1)
+    expect(cspConsoleErrors).toEqual([])
+    expect(pageErrors).toEqual([])
+  } finally {
+    page.off('pageerror', onPageError)
+    page.off('console', onConsole)
     await script.dispose()
   }
 }, 60_000)

@@ -9,16 +9,20 @@ import { dirname, join } from 'node:path'
 import type {
   DetectedTerminalApp,
   InheritedTerminalProfile,
+  KnownTerminalAppId,
   TerminalAppearanceMode,
   TerminalAppId,
+  TerminalBundledFontFace,
   TerminalProfileSnapshot,
 } from '../../shared/terminal-profile.ts'
+import { isKnownTerminalAppId } from '../../shared/terminal-profile.ts'
 import { loadPreferences } from '../preferences.ts'
 import {
   detectInstalledNerdFont,
   detectTerminalApps,
   type TerminalDetectEnv,
 } from './detect.ts'
+import { loadAppBundledFonts } from './fonts.ts'
 import { parseKakuConfig, parseWezTermConfig } from './parsers-lua.ts'
 import { parseITerm2Plist, parseTerminalAppPlist } from './parsers-macos.ts'
 import {
@@ -224,10 +228,9 @@ export async function resolveTerminalProfileSnapshot(
   const detected = await detectTerminalApps(configuredApp, options)
   const rawProfile = await parseProfileForApp(detected.resolvedApp, options)
 
-  const extraFontDirs =
-    detected.resolvedApp.id === 'kaku' && detected.resolvedApp.path
-      ? [join(detected.resolvedApp.path, 'Contents', 'Resources', 'fonts')]
-      : []
+  const extraFontDirs = detected.resolvedApp.path?.endsWith('.app')
+    ? [join(detected.resolvedApp.path, 'Contents', 'Resources', 'fonts')]
+    : []
   const nerdFontFamily = detectInstalledNerdFont({
     platform: options.platform,
     home: options.home,
@@ -267,6 +270,43 @@ export function resolveTerminalProfileForUserData(
     ...options,
     configuredApp: prefs.defaultTerminal ?? 'auto',
     appearanceMode: prefs.terminalAppearance ?? 'system',
+  })
+}
+
+/**
+ * Loads matching bundled font faces from an allowlisted installed terminal `.app` bundle.
+ * Rejects non-allowlisted IDs and never accepts arbitrary filesystem paths.
+ */
+export async function resolveTerminalBundledFonts(
+  appId: KnownTerminalAppId,
+  options: Omit<
+    ResolveTerminalProfileOptions,
+    'configuredApp' | 'appearanceMode'
+  > = {},
+): Promise<TerminalBundledFontFace[]> {
+  if (!isKnownTerminalAppId(appId)) {
+    throw new Error('Unsupported terminal application id')
+  }
+  const detected = await detectTerminalApps(appId, options)
+  const app = detected.installedApps.find((entry) => entry.id === appId)
+  if (!app?.installed || !app.path) return []
+
+  const rawProfile = await parseProfileForApp(app, options)
+  const extraFontDirs = app.path.endsWith('.app')
+    ? [join(app.path, 'Contents', 'Resources', 'fonts')]
+    : []
+  const nerdFontFamily = detectInstalledNerdFont({
+    platform: options.platform,
+    home: options.home,
+    fontDirs: options.fontDirs,
+    readDirNames: options.readDirNames,
+    extraFontDirs,
+  })
+
+  return loadAppBundledFonts({
+    app,
+    requestedFamilies: rawProfile?.fontFamilies,
+    nerdFontFamily,
   })
 }
 

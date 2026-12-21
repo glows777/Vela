@@ -4,6 +4,7 @@
 
 ### Added
 
+- Loaded app-bundled terminal fonts (such as `Kaku.app`'s bundled `JetBrains Mono` Regular/Medium/SemiBold and `Symbols Nerd Font Mono`) into the embedded `@xterm/xterm` renderer via a `realpath`-confined main-process IPC (`getTerminalBundledFonts`) and in-memory `FontFace` registration (keeping `font-src 'self'` CSP intact with zero violations), wired adaptive Light (`500`/`600`) and Dark (`400`/`500`) font weights plus `harfbuzz_features` ligature parity live across theme switches without dropping PTY streams, and invalidated xterm `CharSizeService` measurements after async font loads while preserving cold-mount `resizeCount <= 1`. [#1122](https://github.com/glows777/Vela/issues/1122)
 - Added an optional **Agent integrations (optional)** panel in **Settings → Artifacts** allowing users to explicitly inspect, **Install**, **Update** / **Repair**, or **Remove** shared artifact integrations for **Vela** (managed skill scoped strictly to `~/.vela/skills/open-artifacts`, preserving manual installs), **Claude Code**, **Codex**, **Antigravity**, and **Pi** using Vela Desktop's bundled runtime — with zero automatic installation on startup or service start. [#1112](https://github.com/glows777/Vela/issues/1112)
 
 ### Changed

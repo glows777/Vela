@@ -9,6 +9,7 @@
 import type { Terminal } from '@xterm/xterm'
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 import type {
+  KnownTerminalAppId,
   TerminalAppearanceMode,
   TerminalAppId,
   TerminalOptionAsMeta,
@@ -19,6 +20,10 @@ import {
   ensureTerminalProfile,
   useTerminalProfile,
 } from '../terminal-profile-store.ts'
+import {
+  ensureTerminalBundledFonts,
+  refreshTerminalFontMetrics,
+} from './terminal-fonts.ts'
 import {
   type ResolvedTerminalAppearance,
   type ResolvedTerminalSurface,
@@ -105,18 +110,35 @@ export function useTerminalAppearance({
   configuredTerminalAppRef.current = configuredTerminalApp
   appearanceModeRef.current = configuredAppearanceMode
 
+  const initialAppearanceRef = useRef<ResolvedTerminalAppearance | null>(null)
+  if (initialAppearanceRef.current === null) {
+    initialAppearanceRef.current = readCurrentTerminalAppearance(
+      profileSnapshot,
+      configuredAppearanceMode,
+      compact,
+    )
+  }
+
   const [surface, setSurface] = useState<ResolvedTerminalSurface>(
-    () =>
-      readCurrentTerminalAppearance(
-        profileSnapshot,
-        configuredAppearanceMode,
-        compact,
-      ).surface,
+    () => initialAppearanceRef.current!.surface,
+  )
+  const [fontLigatures, setFontLigatures] = useState<boolean>(
+    () => initialAppearanceRef.current!.fontLigatures,
   )
   const surfaceRef = useRef(surface)
   surfaceRef.current = surface
+  const appliedBundledFontAppRef = useRef<KnownTerminalAppId | null>(null)
 
   const getProfileSnapshot = useCallback(() => profileSnapshotRef.current, [])
+
+  const getEffectiveAppearanceMode = useCallback(
+    (snapshot?: TerminalProfileSnapshot | null): TerminalAppearanceMode =>
+      appearanceModeRef.current ??
+      snapshot?.appearanceMode ??
+      profileSnapshotRef.current?.appearanceMode ??
+      'system',
+    [],
+  )
 
   const loadProfile = useCallback(
     () =>
@@ -140,7 +162,7 @@ export function useTerminalAppearance({
   const applyAppearance = useCallback(
     (
       overrideSnapshot?: TerminalProfileSnapshot | null,
-      options?: { skipLayout?: boolean },
+      options?: { skipLayout?: boolean; forceFontRemeasure?: boolean },
     ) => {
       const activeSnapshot =
         overrideSnapshot !== undefined
@@ -160,14 +182,32 @@ export function useTerminalAppearance({
       setSurface((prev) =>
         surfacesEqual(prev, next.surface) ? prev : next.surface,
       )
+      setFontLigatures((prev) =>
+        prev === next.fontLigatures ? prev : next.fontLigatures,
+      )
 
       const term = termRef.current
       if (!term) return
 
-      const typographyChanged =
-        term.options.fontFamily !== next.fontFamily ||
+      const effectiveMode =
+        appearanceModeRef.current ?? activeSnapshot?.appearanceMode ?? 'system'
+      if (
+        options?.forceFontRemeasure &&
+        effectiveMode === 'system' &&
+        activeSnapshot?.profile?.sourceAppId
+      ) {
+        appliedBundledFontAppRef.current = activeSnapshot.profile.sourceAppId
+      }
+
+      const fontFamilyChanged = term.options.fontFamily !== next.fontFamily
+      const metricsChanged =
+        fontFamilyChanged ||
         term.options.fontSize !== next.fontSize ||
-        term.options.lineHeight !== next.lineHeight
+        term.options.lineHeight !== next.lineHeight ||
+        Boolean(options?.forceFontRemeasure)
+      const weightsChanged =
+        term.options.fontWeight !== next.fontWeight ||
+        term.options.fontWeightBold !== next.fontWeightBold
 
       term.options.theme = next.theme
       if (term.options.cursorStyle !== next.cursorStyle) {
@@ -179,8 +219,16 @@ export function useTerminalAppearance({
       if (term.options.scrollback !== next.scrollback) {
         term.options.scrollback = next.scrollback
       }
-      if (typographyChanged) {
-        term.options.fontFamily = next.fontFamily
+      if (weightsChanged) {
+        term.options.fontWeight = next.fontWeight
+        term.options.fontWeightBold = next.fontWeightBold
+      }
+      if (metricsChanged) {
+        if (options?.forceFontRemeasure) {
+          refreshTerminalFontMetrics(term, next.fontFamily)
+        } else if (fontFamilyChanged) {
+          term.options.fontFamily = next.fontFamily
+        }
         term.options.fontSize = next.fontSize
         term.options.lineHeight = next.lineHeight
         if (!options?.skipLayout && visibleRef.current) {
@@ -191,6 +239,8 @@ export function useTerminalAppearance({
             scheduleMeasureOverflow()
           }
         }
+      } else if (weightsChanged && !options?.skipLayout && visibleRef.current) {
+        term.refresh(0, Math.max(0, term.rows - 1))
       }
 
       if (prevIsLight !== next.surface.isLight) {
@@ -214,6 +264,28 @@ export function useTerminalAppearance({
     void compact
     applyAppearance()
   }, [profileSnapshot, configuredAppearanceMode, compact, applyAppearance])
+
+  // Load app-bundled fonts live when switching into `'system'` appearance or switching default terminal.
+  useEffect(() => {
+    const effectiveMode =
+      configuredAppearanceMode ?? profileSnapshot?.appearanceMode ?? 'system'
+    const appId =
+      effectiveMode === 'system'
+        ? (profileSnapshot?.profile?.sourceAppId ?? null)
+        : null
+    if (!appId || appliedBundledFontAppRef.current === appId) return
+
+    let cancelled = false
+    void ensureTerminalBundledFonts(appId).then((loaded) => {
+      if (cancelled || !loaded) return
+      if (appliedBundledFontAppRef.current === appId) return
+      appliedBundledFontAppRef.current = appId
+      applyAppearance(undefined, { forceFontRemeasure: true })
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [configuredAppearanceMode, profileSnapshot, applyAppearance])
 
   // Keep terminal palette and font size synchronized with Vela/OS theme & text-size switches.
   useEffect(() => {
@@ -250,9 +322,11 @@ export function useTerminalAppearance({
   return {
     surface,
     surfaceRef,
+    fontLigatures,
     optionAsMetaRef,
     readAppearance,
     getProfileSnapshot,
+    getEffectiveAppearanceMode,
     loadProfile,
     applyAppearance,
   }

@@ -4,18 +4,21 @@ import { realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import type { RuntimeSettingsState, VelaRuntime } from '@glows777/vela'
-import type {
-  AppInfo,
-  ComposerAttachment,
-  Connection,
-  DatabaseStorageInfo,
-  DesktopPreferences,
-  ExternalAppTarget,
-  Project,
-  Request,
-  SettingsState,
-  TerminalAppId,
-  TerminalProfileSnapshot,
+import {
+  type AppInfo,
+  type ComposerAttachment,
+  type Connection,
+  type DatabaseStorageInfo,
+  type DesktopPreferences,
+  type ExternalAppTarget,
+  isKnownTerminalAppId,
+  type KnownTerminalAppId,
+  type Project,
+  type Request,
+  type SettingsState,
+  type TerminalAppId,
+  type TerminalBundledFontFace,
+  type TerminalProfileSnapshot,
 } from '../shared/bridge.ts'
 import type { EngineId } from '../shared/engine.ts'
 import {
@@ -26,6 +29,7 @@ import { loadPreferences, savePreferences } from './preferences.ts'
 import {
   type ResolveTerminalProfileOptions,
   resolveExternalTerminalCandidates,
+  resolveTerminalBundledFonts,
   resolveTerminalProfileForUserData,
 } from './terminal-profile/index.ts'
 
@@ -530,6 +534,9 @@ export async function tryHandleLocalRequest(
     revealFile: (resolvedPath: string) => void
     openFolder?: (dirPath: string, target: ExternalAppTarget) => Promise<void>
     getTerminalProfile?: () => Promise<TerminalProfileSnapshot>
+    getTerminalBundledFonts?: (
+      appId: KnownTerminalAppId,
+    ) => Promise<TerminalBundledFontFace[]>
     onPreferencesSaved: (saved: DesktopPreferences) => void
     onActiveSessionsChanged?: (sessionIds: readonly string[]) => void
   },
@@ -569,6 +576,18 @@ export async function tryHandleLocalRequest(
           (() => resolveTerminalProfileForUserData(deps.userDataDir))
         )(),
       }
+    case 'getTerminalBundledFonts': {
+      if (!isKnownTerminalAppId(request.appId)) {
+        throw new Error('Unsupported terminal application id')
+      }
+      return {
+        handled: true,
+        value: await (
+          deps.getTerminalBundledFonts ??
+          ((appId) => resolveTerminalBundledFonts(appId))
+        )(request.appId),
+      }
+    }
     case 'databaseSize':
       if (!deps.disconnected) return { handled: false }
       return { handled: true, value: await readDatabaseSize(deps.agentDir) }

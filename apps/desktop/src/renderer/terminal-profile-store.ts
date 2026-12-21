@@ -14,6 +14,7 @@ import type {
   TerminalProfileSnapshot,
 } from '../shared/bridge.ts'
 import { errorMessage } from './errors.ts'
+import { ensureTerminalBundledFonts } from './herdr/terminal-fonts.ts'
 import { getTerminalProfile } from './owner-api.ts'
 import {
   getTerminalPrefSaveState,
@@ -33,6 +34,9 @@ const listeners = new Set<Listener>()
 
 function notify(next: TerminalProfileSnapshot | null) {
   cachedSnapshot = next
+  if (next?.appearanceMode === 'system' && next.profile?.sourceAppId) {
+    void ensureTerminalBundledFonts(next.profile.sourceAppId).catch(() => {})
+  }
   for (const listener of listeners) listener(next)
 }
 

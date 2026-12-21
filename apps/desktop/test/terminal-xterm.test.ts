@@ -7,6 +7,11 @@ import {
   TerminalFindBar,
 } from '../src/renderer/herdr/terminal-find-bar.tsx'
 import {
+  createTerminalBundledFontLoader,
+  type FontFaceLike,
+  refreshTerminalFontMetrics,
+} from '../src/renderer/herdr/terminal-fonts.ts'
+import {
   createAltModifierState,
   createTerminalKeyHandler,
   DOM_KEY_LOCATION_LEFT,
@@ -27,6 +32,8 @@ import {
   buildVelaTerminalTheme,
   clampTerminalLineHeight,
   clampTerminalScrollback,
+  DEFAULT_TERMINAL_FONT_WEIGHT,
+  DEFAULT_TERMINAL_FONT_WEIGHT_BOLD,
   DEFAULT_TERMINAL_LINE_HEIGHT,
   DEFAULT_TERMINAL_SCROLLBACK,
   FALLBACK_MONO_FONT,
@@ -36,6 +43,7 @@ import {
   NERD_FONT_FALLBACK,
   resolveTerminalAppearance,
   resolveTerminalFontSizePx,
+  resolveTerminalFontWeights,
 } from '../src/renderer/herdr/terminal-theme.ts'
 import {
   captureTerminalScrollSnapshot,
@@ -1227,5 +1235,239 @@ describe('terminal-viewport-helpers', () => {
       'fallback',
     )
     expect(await rejected.promise).toBe('fallback')
+
+    // Bundled font loader wait resolves before attach within deadline and tolerates timeout/error.
+    const withBundled = waitForTerminalAttachReady({
+      getSnapshot: () => fakeSnap,
+      loadProfile: async () => fakeSnap,
+      loadBundledFonts: async () => true,
+      fontsReady: Promise.resolve(),
+      fontsLoaded: true,
+      fontsTimeoutMs: 100,
+    })
+    expect(await withBundled.promise).toEqual({
+      snapshot: fakeSnap,
+      fontsReady: true,
+      bundledFontsLoaded: true,
+    })
+
+    const bundledTimeout = waitForTerminalAttachReady({
+      getSnapshot: () => fakeSnap,
+      loadProfile: async () => fakeSnap,
+      loadBundledFonts: () => new Promise<boolean>(() => {}),
+      fontsLoaded: true,
+      fontsTimeoutMs: 15,
+    })
+    expect(await bundledTimeout.promise).toEqual({
+      snapshot: fakeSnap,
+      fontsReady: true,
+      bundledFontsLoaded: false,
+    })
+  })
+})
+
+describe('terminal-fonts and Kaku weight/metric parity', () => {
+  test('resolveTerminalFontWeights and resolveTerminalAppearance match Kaku Light (500/600) and Dark (400/500) + ligature toggle', () => {
+    const kaku = makeKakuProfile({
+      fontSize: 16,
+      lineHeight: 1.28,
+      lightFontWeight: 500,
+      lightFontWeightBold: 600,
+      darkFontWeight: 400,
+      darkFontWeightBold: 500,
+      fontLigatures: false,
+    })
+    const snapshot = makeSnapshot(kaku, 'system')
+
+    const light = resolveTerminalAppearance({
+      snapshot,
+      themeMode: 'light',
+    })
+    expect(light.fontSize).toBe(16)
+    expect(light.lineHeight).toBe(1.28)
+    expect(light.fontWeight).toBe(500)
+    expect(light.fontWeightBold).toBe(600)
+    expect(light.fontLigatures).toBe(false)
+
+    const dark = resolveTerminalAppearance({
+      snapshot,
+      themeMode: 'dark',
+    })
+    expect(dark.fontSize).toBe(16)
+    expect(dark.lineHeight).toBe(1.28)
+    expect(dark.fontWeight).toBe(400)
+    expect(dark.fontWeightBold).toBe(500)
+    expect(dark.fontLigatures).toBe(false)
+
+    // Forced static light palette under dark OS still uses light weights (polarity from surface).
+    const forcedLight = resolveTerminalAppearance({
+      snapshot: makeSnapshot(
+        makeKakuProfile({
+          palette: KAKU_LIGHT_PALETTE,
+          lightPalette: undefined,
+          darkPalette: undefined,
+          lightFontWeight: 500,
+          lightFontWeightBold: 600,
+          darkFontWeight: 400,
+          darkFontWeightBold: 500,
+        }),
+        'system',
+      ),
+      themeMode: 'dark',
+    })
+    expect(forcedLight.surface.isLight).toBe(true)
+    expect(forcedLight.fontWeight).toBe(500)
+    expect(forcedLight.fontWeightBold).toBe(600)
+
+    // Vela appearance mode resets weights to standard defaults and keeps ligatures enabled.
+    const velaMode = resolveTerminalAppearance({
+      snapshot,
+      appearanceMode: 'vela',
+      themeMode: 'light',
+    })
+    expect(velaMode.fontWeight).toBe(DEFAULT_TERMINAL_FONT_WEIGHT)
+    expect(velaMode.fontWeightBold).toBe(DEFAULT_TERMINAL_FONT_WEIGHT_BOLD)
+    expect(velaMode.fontLigatures).toBe(true)
+
+    // Out-of-range weights fall back safely.
+    expect(
+      resolveTerminalFontWeights(
+        makeKakuProfile({ fontWeight: 50, fontWeightBold: 1500 }),
+        false,
+      ),
+    ).toEqual({
+      fontWeight: DEFAULT_TERMINAL_FONT_WEIGHT,
+      fontWeightBold: DEFAULT_TERMINAL_FONT_WEIGHT_BOLD,
+    })
+  })
+
+  test('createTerminalBundledFontLoader deduplicates concurrent calls, caches settled results, handles partial failures, and retries IPC errors', async () => {
+    let fetchCalls = 0
+    let failNextFetch = true
+    const registered: Array<{
+      family: string
+      weight: string
+      style: string
+      byteLength: number
+    }> = []
+
+    const loader = createTerminalBundledFontLoader({
+      fetchFonts: async (appId) => {
+        fetchCalls += 1
+        if (failNextFetch) throw new Error('transient ipc failure')
+        if (appId === 'terminal') return []
+        return [
+          {
+            family: 'JetBrains Mono',
+            weight: '500',
+            style: 'normal',
+            data: new Uint8Array([1, 2, 3]),
+          },
+          {
+            family: 'Broken Font',
+            weight: '400',
+            style: 'normal',
+            data: new Uint8Array([9]),
+          },
+        ]
+      },
+      createFontFace: (family, source, descriptors) => {
+        const bytes = source as Uint8Array
+        const face: FontFaceLike = {
+          async load() {
+            if (family === 'Broken Font') {
+              throw new Error('corrupt glyph table')
+            }
+            return face
+          },
+        }
+        return {
+          async load() {
+            const loaded = await face.load()
+            ;(loaded as FontFaceLike & { __meta?: unknown }).__meta = {
+              family,
+              weight: descriptors.weight,
+              style: descriptors.style,
+              byteLength: bytes.byteLength,
+            }
+            return loaded
+          },
+        }
+      },
+      getFontSet: () => ({
+        add(face) {
+          const meta = (
+            face as FontFaceLike & {
+              __meta?: {
+                family: string
+                weight: string
+                style: string
+                byteLength: number
+              }
+            }
+          ).__meta
+          if (meta) registered.push(meta)
+        },
+      }),
+    })
+
+    // 1. Transient IPC failure returns false without caching settlement so next attempt retries.
+    expect(await loader.ensureLoaded('kaku')).toBe(false)
+    expect(loader.isSettled('kaku')).toBe(false)
+    expect(fetchCalls).toBe(1)
+
+    // 2. Concurrent calls deduplicate into a single IPC fetch and tolerate one corrupt face.
+    failNextFetch = false
+    const [a, b] = await Promise.all([
+      loader.ensureLoaded('kaku'),
+      loader.ensureLoaded('kaku'),
+    ])
+    expect(a).toBe(true)
+    expect(b).toBe(true)
+    expect(loader.isSettled('kaku')).toBe(true)
+    expect(fetchCalls).toBe(2)
+    expect(registered).toEqual([
+      {
+        family: 'JetBrains Mono',
+        weight: '500',
+        style: 'normal',
+        byteLength: 3,
+      },
+    ])
+
+    // 3. Subsequent calls hit the cache with zero extra IPC.
+    expect(await loader.ensureLoaded('kaku')).toBe(true)
+    expect(fetchCalls).toBe(2)
+
+    // 4. Apps with zero bundled fonts settle as false and do not refetch.
+    expect(await loader.ensureLoaded('terminal')).toBe(false)
+    expect(loader.isSettled('terminal')).toBe(true)
+    expect(await loader.ensureLoaded('terminal')).toBe(false)
+    expect(fetchCalls).toBe(3)
+  })
+
+  test('refreshTerminalFontMetrics toggles identical fontFamily so xterm OptionsService triggers CharSizeService re-measure', () => {
+    const writes: string[] = []
+    let current = '"JetBrains Mono", monospace'
+    const fakeTerm = {
+      options: {
+        get fontFamily() {
+          return current
+        },
+        set fontFamily(next: string | undefined) {
+          if (next !== undefined && next !== current) {
+            current = next
+            writes.push(next)
+          }
+        },
+      },
+    }
+
+    refreshTerminalFontMetrics(fakeTerm, '"JetBrains Mono", monospace')
+    expect(writes).toEqual([
+      '"JetBrains Mono", monospace ',
+      '"JetBrains Mono", monospace',
+    ])
+    expect(fakeTerm.options.fontFamily).toBe('"JetBrains Mono", monospace')
   })
 })
