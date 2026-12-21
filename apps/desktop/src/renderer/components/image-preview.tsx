@@ -136,19 +136,25 @@ export function ImageViewer({
   name,
   load,
   className,
+  ariaLabel,
+  dataAttributes,
   children,
 }: ViewerImage & {
   className?: string
+  ariaLabel?: string
+  dataAttributes?: Readonly<Record<string, string | undefined>>
   children: ReactNode
 }) {
   const openImage = useContext(ImageViewerContext)
+  const label = ariaLabel ?? `View ${name}`
   if (openImage)
     return (
       <button
         className={className}
         type="button"
-        aria-label={`View ${name}`}
+        aria-label={label}
         aria-haspopup="dialog"
+        {...dataAttributes}
         onClick={(event) =>
           openImage({ name, load, trigger: event.currentTarget })
         }
@@ -161,7 +167,8 @@ export function ImageViewer({
       <DialogTrigger
         className={className}
         type="button"
-        aria-label={`View ${name}`}
+        aria-label={label}
+        {...dataAttributes}
       >
         {children}
       </DialogTrigger>
@@ -198,6 +205,7 @@ export function ImagePreview({
   initialSrc,
   maxWidth = 320,
   missing = 'Image unavailable',
+  block = false,
   fallback,
   dataAttributes,
 }: {
@@ -212,6 +220,8 @@ export function ImagePreview({
   initialSrc?: string
   maxWidth?: number
   missing?: string
+  /** Render as a block-level grid (`display: grid`) instead of inline-grid inside prose. */
+  block?: boolean
   /** Optional replacement element rendered instead of the unavailable status box. */
   fallback?: ReactNode
   dataAttributes?: Readonly<Record<string, string | undefined>>
@@ -264,7 +274,7 @@ export function ImagePreview({
   return (
     <span
       ref={host}
-      className={styles.preview}
+      className={block ? styles.previewBlock : styles.preview}
       {...dataAttributes}
       style={{
         aspectRatio: ratio,
@@ -362,9 +372,11 @@ function useAssistantImageLoaders(path: string) {
 export function LocalMarkdownImage({
   path,
   alt,
+  block = false,
 }: {
   path: string
   alt?: string
+  block?: boolean
 }) {
   const { ctx, scopePathKey, previewLoad, load } =
     useAssistantImageLoaders(path)
@@ -375,6 +387,7 @@ export function LocalMarkdownImage({
       key={scopePathKey}
       name={name}
       maxWidth={360}
+      block={block}
       previewLoad={previewLoad}
       load={load}
       fallback={alt ? <span>{alt}</span> : null}
@@ -383,22 +396,57 @@ export function LocalMarkdownImage({
   )
 }
 
-export function LocalMarkdownImageLink({
+export function InlineLocalMarkdownImageLink({
   path,
+  unavailable = false,
   children,
 }: {
   path: string
+  unavailable?: boolean
   children: ReactNode
+}) {
+  const { ctx, load } = useAssistantImageLoaders(path)
+  if (!ctx || unavailable) return <>{children}</>
+  const name = extractNodeText(children).trim() || basenameOfPath(path)
+  return (
+    <ImageViewer
+      name={name}
+      load={load}
+      className={styles.inlineLink}
+      ariaLabel={`Open image ${name}`}
+      dataAttributes={{ 'data-assistant-image-inline-link': 'true' }}
+    >
+      {children}
+    </ImageViewer>
+  )
+}
+
+export function LocalMarkdownImageLink({
+  path,
+  label,
+  hideOnUnavailable = false,
+  onUnavailable,
+  children,
+}: {
+  path: string
+  label?: string
+  hideOnUnavailable?: boolean
+  onUnavailable?: () => void
+  children?: ReactNode
 }) {
   const { ctx, scopePathKey, previewLoad, load } =
     useAssistantImageLoaders(path)
   const [unavailableKey, setUnavailableKey] = useState<string | null>(null)
   const markUnavailable = useCallback(() => {
     setUnavailableKey(scopePathKey)
-  }, [scopePathKey])
+    onUnavailable?.()
+  }, [scopePathKey, onUnavailable])
 
-  if (!ctx || unavailableKey === scopePathKey) return <>{children}</>
-  const name = extractNodeText(children).trim() || basenameOfPath(path)
+  if (!ctx || unavailableKey === scopePathKey) {
+    return hideOnUnavailable ? null : (children ?? null)
+  }
+  const name =
+    label?.trim() || extractNodeText(children).trim() || basenameOfPath(path)
   return (
     <span className={styles.localLink} data-assistant-image-link="true">
       <ImagePreview
@@ -408,15 +456,51 @@ export function LocalMarkdownImageLink({
         previewLoad={previewLoad}
         load={load}
         onUnavailable={markUnavailable}
-        fallback={children}
+        fallback={hideOnUnavailable ? null : children}
         dataAttributes={{ 'data-assistant-image': 'true' }}
       />
-      <span className={styles.localLinkCaption}>{children}</span>
+      <span className={styles.localLinkCaption}>{name}</span>
     </span>
   )
 }
 
-export function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
+export function AssistantImageStrip({
+  items,
+  unavailablePaths,
+  onUnavailablePath,
+}: {
+  items: readonly { path: string; label: string }[]
+  unavailablePaths: ReadonlySet<string>
+  onUnavailablePath: (path: string) => void
+}) {
+  const ctx = useContext(AssistantImageContext)
+  if (!ctx || items.length === 0) return null
+  const visible = items.filter((item) => !unavailablePaths.has(item.path))
+  if (visible.length === 0) return null
+  return (
+    <div className={styles.localLinkStrip} data-assistant-image-strip="true">
+      {visible.map((item) => (
+        <LocalMarkdownImageLink
+          key={item.path}
+          path={item.path}
+          label={item.label}
+          hideOnUnavailable
+          onUnavailable={() => onUnavailablePath(item.path)}
+        />
+      ))}
+    </div>
+  )
+}
+
+export function MarkdownImage({
+  src,
+  alt,
+  block = false,
+}: {
+  src?: string
+  alt?: string
+  block?: boolean
+}) {
   const url = externalImageUrl(src ?? '')
   const [loaded, setLoaded] = useState<{ url: string; data: string }>()
   const [pending, setPending] = useState(false)
@@ -440,6 +524,7 @@ export function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
     return (
       <ImagePreview
         name={name}
+        block={block}
         load={async () => loaded.data}
         onRetry={requestImage}
       />
