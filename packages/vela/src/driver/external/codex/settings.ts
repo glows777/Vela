@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
+import { createPeerConfigReconciler } from '../config-reconciler.ts'
 import { withSignal } from '../transport.ts'
 import type { Wire } from './wire.ts'
 
@@ -52,72 +53,87 @@ export function threadSettings(
   threadId: string,
   initial: Settings,
 ) {
-  let model = initial.model
-  let nativeEffort = initial.reasoningEffort
-  let selectedEffort: string | undefined
+  const reconciler = createPeerConfigReconciler(
+    'codex',
+    { model: initial.model, effort: initial.reasoningEffort ?? null },
+    { model: initial.model },
+  )
   let pending: ReturnType<typeof Promise.withResolvers<unknown>> | undefined
   return {
     updated(data: unknown) {
       pending?.resolve(data)
     },
     get model() {
-      return model
+      return reconciler.observed.model ?? initial.model
     },
     get effort() {
-      return selectedEffort
+      return reconciler.desired.effort
     },
-    async set(nextModel: string, nextEffort: string | undefined) {
-      if (pending) throw Error('Codex settings update in progress')
-      const expected = nextEffort === 'off' ? 'none' : nextEffort
-      const changeEffort = expected !== undefined && expected !== nativeEffort
-      if (nextModel === model && !changeEffort) {
-        // Codex acknowledges an unchanged effort without emitting thread/settings/updated.
-        selectedEffort = nextEffort
-        return
-      }
-      pending = Promise.withResolvers<unknown>()
-      try {
-        await wire.request(
-          'thread/settings/update',
-          {
-            threadId,
-            ...(nextModel !== model && { model: nextModel }),
-            ...(changeEffort && { effort: expected }),
-          },
-          z.object({}),
-        )
-        const data = await withSignal(
-          pending.promise,
-          AbortSignal.any([wire.signal, AbortSignal.timeout(5000)]),
-        )
-        const actual = effective.safeParse(data).data
-        if (
-          !actual ||
-          !isDeepStrictEqual(actual.sandboxPolicy, initial.sandbox) ||
-          !isDeepStrictEqual(
-            actual.activePermissionProfile,
-            initial.activePermissionProfile,
-          ) ||
-          !isDeepStrictEqual(
-            actual.environments[0]?.runtimeWorkspaceRoots,
-            initial.runtimeWorkspaceRoots,
-          ) ||
-          actual.environments[0]?.cwd !== initial.cwd ||
-          !isDeepStrictEqual(initial.approvalPolicy, actual.approvalPolicy) ||
-          initial.approvalsReviewer !== actual.approvalsReviewer ||
-          initial.cwd !== actual.cwd ||
-          actual.model !== nextModel ||
-          (expected !== undefined && actual.effort !== expected)
-        )
-          throw Error(
-            'Codex did not honor the requested settings. Check project permissions and model support.',
-          )
-        model = nextModel
-        nativeEffort = actual.effort
-        selectedEffort = nextEffort
-      } finally {
-        pending = undefined
-      }
+    get reconciling() {
+      return reconciler.reconciling
+    },
+    admitTurn<T>(fn: () => T | Promise<T>): Promise<T> {
+      return reconciler.admitTurn(fn)
+    },
+    async set(
+      nextModel: string,
+      nextEffort: string | undefined,
+      beforeApply?: () => void,
+    ) {
+      await reconciler.reconcile(
+        { model: nextModel, effort: nextEffort },
+        async (diff) => {
+          beforeApply?.()
+          if (pending) throw Error('Codex settings update in progress')
+          pending = Promise.withResolvers<unknown>()
+          try {
+            await wire.request(
+              'thread/settings/update',
+              {
+                threadId,
+                ...(diff.model !== undefined && { model: diff.model }),
+                ...(diff.effort !== undefined && { effort: diff.effort }),
+              },
+              z.object({}),
+            )
+            const data = await withSignal(
+              pending.promise,
+              AbortSignal.any([wire.signal, AbortSignal.timeout(5000)]),
+            )
+            const actual = effective.safeParse(data).data
+            if (
+              !actual ||
+              !isDeepStrictEqual(actual.sandboxPolicy, initial.sandbox) ||
+              !isDeepStrictEqual(
+                actual.activePermissionProfile,
+                initial.activePermissionProfile,
+              ) ||
+              !isDeepStrictEqual(
+                actual.environments[0]?.runtimeWorkspaceRoots,
+                initial.runtimeWorkspaceRoots,
+              ) ||
+              actual.environments[0]?.cwd !== initial.cwd ||
+              !isDeepStrictEqual(
+                initial.approvalPolicy,
+                actual.approvalPolicy,
+              ) ||
+              initial.approvalsReviewer !== actual.approvalsReviewer ||
+              initial.cwd !== actual.cwd ||
+              actual.model !== nextModel ||
+              (diff.effort !== undefined && actual.effort !== diff.effort)
+            )
+              throw Error(
+                'Codex did not honor the requested settings. Check project permissions and model support.',
+              )
+            return {
+              model: actual.model,
+              effort: actual.effort ?? null,
+            }
+          } finally {
+            pending = undefined
+          }
+        },
+      )
     },
   }
 }

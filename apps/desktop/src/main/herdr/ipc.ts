@@ -23,11 +23,12 @@ import {
   type HerdrSnapshot,
   type HerdrTranscriptState,
 } from '../../shared/herdr.ts'
-import type { DesktopAlertPresenter } from '../notification-hud.ts'
 import {
-  filterMainWindows,
-  isNotificationHudWindow,
-} from '../notification-hud-model.ts'
+  isAuthorizedMainFrameSender,
+  registerContractIpcHandler,
+} from '../contract-ipc.ts'
+import type { DesktopAlertPresenter } from '../notification-hud.ts'
+import { filterMainWindows } from '../notification-hud-model.ts'
 import type { LocalVelaCandidatesLister } from './binding.ts'
 import type { HerdrClient, HerdrClientOptions } from './client.ts'
 import type { HerdrIpcSender } from './ipc-dispatch.ts'
@@ -209,27 +210,17 @@ export function setupHerdrIpc(
   const unsubscribeLivePreview =
     runtime.subscribeLivePreview(broadcastLivePreview)
 
-  const isMainFrameSender = (
-    sender: WebContents,
-    senderFrame: WebContents['mainFrame'] | null,
-  ): boolean => {
-    const win = BrowserWindow.fromWebContents(sender)
-    return (
-      Boolean(win && !win.isDestroyed() && !isNotificationHudWindow(win)) &&
-      senderFrame === sender.mainFrame
-    )
-  }
-
-  ipcMain.handle(HERDR_REQUEST, (event, request: unknown) => {
-    if (!isMainFrameSender(event.sender, event.senderFrame)) {
-      throw new Error('Rejected Herdr IPC request from unauthorized frame')
-    }
-    hookSender(event.sender)
-    return runtime.handleRequest(wrapSender(event.sender), request)
+  const requestHandler = registerContractIpcHandler({
+    channel: HERDR_REQUEST,
+    unauthorizedMessage: 'Rejected Herdr IPC request from unauthorized frame',
+    onRequest: (sender, request) => {
+      hookSender(sender)
+      return runtime.handleRequest(wrapSender(sender), request)
+    },
   })
 
   const onControl = (event: IpcMainEvent, payload: unknown) => {
-    if (!isMainFrameSender(event.sender, event.senderFrame)) return
+    if (!isAuthorizedMainFrameSender(event.sender, event.senderFrame)) return
     try {
       runtime.handleAttachControl(event.sender.id, payload)
     } catch (error) {
@@ -269,7 +260,7 @@ export function setupHerdrIpc(
       unsubscribeSnapshot()
       unsubscribeTranscript()
       unsubscribeLivePreview()
-      ipcMain.removeHandler(HERDR_REQUEST)
+      requestHandler.dispose()
       ipcMain.removeListener(HERDR_ATTACH_CONTROL, onControl)
       runtime.dispose()
     },

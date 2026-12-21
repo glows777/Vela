@@ -65,7 +65,7 @@ function windowHarness(channel: 'local' | 'lark', sessionId: string) {
   }
 }
 
-test('Local reattach renders a fresh buffered step even if it repeats committed text', async () => {
+test('Local reattach renders a fresh projected step even if it repeats committed text', async () => {
   const t = createTestVela({
     responses: [
       fauxToolCall('bash', { command: 'printf ready' }, { text: answer }),
@@ -73,34 +73,22 @@ test('Local reattach renders a fresh buffered step even if it repeats committed 
     ],
   })
   const window = windowHarness('local', t.sessionId)
-  const textFrames = async () =>
-    (await t.runtime.events.bufferedDeltas(t.sessionId)).filter(
-      (frame) => frame.type === 'text_delta',
-    )
   await t.ready()
   try {
     await t.runtime.prompt(t.sessionId, { text: 'run checks' })
     const deadline = Date.now() + 3000
-    let frames = await textFrames()
-    while (
-      t.model.calls.length < 2 ||
-      frames.map((frame) => frame.delta).join('') !== answer
-    ) {
+    let liveState = await t.runtime.sessions.getLiveState(t.sessionId)
+    while (t.model.calls.length < 2 || liveState.liveTurn?.text !== answer) {
       if (Date.now() >= deadline)
         throw new Error('Fixture did not reach the unfinished second step')
       await Bun.sleep(5)
-      frames = await textFrames()
+      liveState = await t.runtime.sessions.getLiveState(t.sessionId)
     }
     const page = await t.runtime.sessions.messages({ sessionId: t.sessionId })
     const first = page.messages.filter(
       (message) => message.role === 'assistant',
     )
     expect(first.map((message) => message.text)).toEqual([answer])
-    expect(
-      t.deltas.some(
-        (frame) => frame.type === 'text_delta' && frame.seq < frames[0]!.seq,
-      ),
-    ).toBe(true)
     window.history(
       page.messages.flatMap((message) =>
         message.role === 'assistant' || message.role === 'user'
@@ -108,11 +96,7 @@ test('Local reattach renders a fresh buffered step even if it repeats committed 
           : [],
       ),
     )
-    await window.dispatcher.hydrateSession(
-      t.sessionId,
-      frames[0]!.runId,
-      async () => t.runtime.events.bufferedDeltas(t.sessionId),
-    )
+    await window.dispatcher.hydrateFromLiveState(t.sessionId, liveState)
     expect(window.visible()).toBe(answer)
   } finally {
     window.dispatcher.dispose()
@@ -125,24 +109,53 @@ test('Lark history retires the prior partial step and preserves the next identic
   const runId = 'run'
   const window = windowHarness('lark', sessionId)
   try {
-    window.stream({ type: 'run_started', sessionId, runId })
-    window.dispatcher.enqueueDelta({
-      type: 'text_delta',
-      sessionId,
-      runId,
-      seq: 17,
-      contentIndex: 0,
-      delta: 'Status:',
-    })
-    await window.dispatcher.enqueueDurable(sessionId, 23, async () => {
-      window.stream({
-        type: 'message_committed',
+    window.dispatcher.applyLiveStatePatch(
+      {
+        type: 'live_turn_patch',
         sessionId,
-        runId,
-        messageId: 'internal-1',
-        role: 'assistant',
-      })
-    })
+        baseRevision: 0,
+        revision: 1,
+        durableThroughSeq: 1,
+        patch: { kind: 'run_started', runId },
+      },
+      async () => undefined,
+    )
+    window.dispatcher.applyLiveStatePatch(
+      {
+        type: 'live_turn_patch',
+        sessionId,
+        baseRevision: 1,
+        revision: 2,
+        durableThroughSeq: 1,
+        patch: {
+          kind: 'deltas',
+          runId,
+          ops: [{ kind: 'text_delta', contentIndex: 0, delta: 'Status:' }],
+        },
+      },
+      async () => undefined,
+    )
+    window.dispatcher.applyLiveStatePatch(
+      {
+        type: 'live_turn_patch',
+        sessionId,
+        baseRevision: 2,
+        revision: 3,
+        durableThroughSeq: 2,
+        patch: {
+          kind: 'step_committed',
+          runId,
+          messageId: 'internal-1',
+          role: 'assistant',
+          committedToolIds: [],
+          stepText: 'Status:',
+          stepThinking: '',
+          stepBlocks: [{ type: 'text', text: 'Status:', index: 0 }],
+        },
+      },
+      async () => undefined,
+    )
+    await window.dispatcher.settle(sessionId)
     window.history([
       row(sessionId, 'external-user', 'user', 'run checks'),
       {
@@ -150,16 +163,23 @@ test('Lark history retires the prior partial step and preserves the next identic
         sourceMessageId: 'internal-1',
       },
     ])
-    const afterHistory = window.visible()
-    window.dispatcher.enqueueDelta({
-      type: 'text_delta',
-      sessionId,
-      runId,
-      seq: 18,
-      contentIndex: 0,
-      delta: answer,
-    })
-    await window.dispatcher.enqueueDurable(sessionId, 24, async () => {})
+    const afterHistory = window.visible() ?? ''
+    window.dispatcher.applyLiveStatePatch(
+      {
+        type: 'live_turn_patch',
+        sessionId,
+        baseRevision: 3,
+        revision: 4,
+        durableThroughSeq: 2,
+        patch: {
+          kind: 'deltas',
+          runId,
+          ops: [{ kind: 'text_delta', contentIndex: 0, delta: answer }],
+        },
+      },
+      async () => undefined,
+    )
+    await window.dispatcher.settle(sessionId)
     expect([afterHistory, window.visible()]).toEqual(['', answer])
   } finally {
     window.dispatcher.dispose()

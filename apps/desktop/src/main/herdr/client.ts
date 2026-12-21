@@ -29,6 +29,7 @@ import {
   type HerdrTerminal,
   type HerdrTerminalQueueState,
 } from '../../shared/herdr.ts'
+import { buildHerdrSidebarTree } from '../../shared/herdr-projectors/sidebar-tree.ts'
 import {
   execMachine,
   getTerminal,
@@ -743,7 +744,7 @@ export class HerdrClient {
   }
 
   private buildSnapshot(): HerdrSnapshot {
-    return {
+    const base = {
       connection: this.connection,
       socketPath: this.socketPath,
       version: this.version,
@@ -759,6 +760,10 @@ export class HerdrClient {
         ? { queues: { ...this.queues } }
         : {}),
       ...(this.lastError ? { error: this.lastError } : {}),
+    }
+    return {
+      ...base,
+      sidebarTree: buildHerdrSidebarTree(base),
     }
   }
 

@@ -5,6 +5,7 @@ import type { ExternalQuestion } from '../../runtime/external-question.ts'
 import type { DriverModelOptions } from '../../shared/external-drivers.ts'
 import type { ImageContent } from '../../shared/messages.ts'
 import { signalProcessTree } from '../tools/process-tree.ts'
+import { buildBootstrapEnv } from './bootstrap-env.ts'
 import type { RuntimeControlConnection } from './role-guidance.ts'
 
 export type AskExternal = (
@@ -142,7 +143,7 @@ export function startExternalProcess(
   close(): Promise<void>
 } {
   const child = spawn(launch.command, [...launch.args, ...args], {
-    env: launch.env,
+    env: buildBootstrapEnv({ hostEnv: launch.env }),
     cwd,
     stdio: 'pipe',
     detached: process.platform !== 'win32',

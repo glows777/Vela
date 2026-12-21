@@ -1,5 +1,11 @@
 import { expect, test } from 'bun:test'
 import { sanitizeErrorDetail } from '../../../src/driver/external/error-detail.ts'
+import {
+  WireError,
+  WireErrorClassifier,
+  wireErrorHint,
+  wireErrorKind,
+} from '../../../src/driver/external/wire-errors.ts'
 
 test('sanitizeErrorDetail redacts credential keys, quoted token forms, and doubly JSON-escaped secrets', () => {
   const cases: Array<{
@@ -471,7 +477,7 @@ test('sanitizeErrorDetail keeps existing shapes, plain prose, bounds, and linear
     expect(sanitizeErrorDetail(`leaked ${token}`)).toBe('leaked [redacted]')
   }
   const long = sanitizeErrorDetail('x'.repeat(20_000))
-  expect(long?.length).toBeLessThanOrEqual(300)
+  expect(long?.length).toBeLessThanOrEqual(200)
   expect(long?.endsWith('…')).toBe(true)
 
   const start = performance.now()
@@ -484,4 +490,106 @@ test('sanitizeErrorDetail keeps existing shapes, plain prose, bounds, and linear
   sanitizeErrorDetail(`x-api-key: "${'a'.repeat(8000)}`)
   sanitizeErrorDetail(`Authorization: token '${"\\'".repeat(4000)}`)
   expect(performance.now() - start).toBeLessThan(200)
+})
+
+test('WireErrorClassifier maps all 6 ClassifiedWireError variants 1:1 onto AgentErrorKind + errorHint', () => {
+  const auth = WireErrorClassifier.toError({
+    engine: 'claude-code',
+    kind: 'refusal',
+    method: 'set_model',
+    raw: '401 Unauthorized: Bearer sk-secret1234',
+  })
+  expect(auth).toBeInstanceOf(WireError)
+  expect(auth.classified.kind).toBe('AuthError')
+  expect(auth.errorKind).toBe('auth')
+  expect(auth.errorHint).toBe(wireErrorHint('auth'))
+  expect(auth.message).not.toContain('sk-secret1234')
+
+  const billing = WireErrorClassifier.toTurnFailure('codex', {
+    message: 'Quota exceeded for sk-proj-secret1234',
+  })
+  expect(billing.errorKind).toBe('billing')
+  expect(billing.errorHint).toBe(wireErrorHint('billing'))
+  expect(billing.error).not.toContain('sk-proj-secret1234')
+
+  const rateLimit = WireErrorClassifier.toTurnFailure(
+    'claude-code',
+    'Rate limit hit; api_key=sk-12345678',
+  )
+  expect(rateLimit.errorKind).toBe('rate_limit')
+  expect(rateLimit.errorHint).toBe(wireErrorHint('rate_limit'))
+  expect(rateLimit.error).not.toContain('sk-12345678')
+
+  const refusal = WireErrorClassifier.toError({
+    engine: 'pi',
+    kind: 'refusal',
+    method: 'set_model',
+    raw: 'Rejected bad-model',
+  })
+  expect(refusal.classified.kind).toBe('ExplicitRefusal')
+  expect(refusal.errorKind).toBe('provider')
+  expect(refusal.errorHint).toBe(wireErrorHint('provider'))
+  expect(refusal.message).toBe('Pi rejected set_model: Rejected bad-model')
+
+  const drop = WireErrorClassifier.toError({
+    engine: 'codex',
+    kind: 'transport',
+    dropReason: 'stream_closed',
+    fallbackMessage: 'Codex closed its App Server stream',
+  })
+  expect(drop.classified.kind).toBe('TransportDrop')
+  expect(drop.errorKind).toBe('network')
+  expect(drop.errorHint).toBe(wireErrorHint('network'))
+
+  const exit = WireErrorClassifier.classify({
+    engine: 'pi',
+    raw: 'External driver exited (SIGKILL)',
+  })
+  expect(exit.kind).toBe('ProcessExit')
+  expect(wireErrorKind(exit)).toBe('provider')
+
+  const unknown = WireErrorClassifier.toError({
+    engine: 'codex',
+    raw: `unexpected ${'x'.repeat(300)} token=secret123`,
+  })
+  expect(unknown.classified.kind).toBe('UnknownPeerError')
+  expect(unknown.errorKind).toBe('unknown')
+  expect(unknown.errorHint).toBe(wireErrorHint('unknown'))
+  expect(unknown.message.length).toBeLessThanOrEqual(200)
+  expect(unknown.message).not.toContain('secret123')
+})
+
+test('WireErrorClassifier.toRunFailure never leaks raw credentials on non-WireError failures', () => {
+  const authFail = WireErrorClassifier.toRunFailure(
+    'codex',
+    new Error(
+      'Transport error: 401 Unauthorized Authorization: Bearer sk-proj-secret999 token=my-secret-token',
+    ),
+  )
+  expect(authFail.errorKind).toBe('auth')
+  expect(authFail.error).not.toContain('sk-proj-secret999')
+  expect(authFail.error).not.toContain('my-secret-token')
+
+  const unknownFail = WireErrorClassifier.toRunFailure(
+    'pi',
+    new Error(
+      'Unexpected failure with https://user:pass@proxy.local and x-api-key: xk-secret-123 and sk-ant-12345678',
+    ),
+  )
+  expect(unknownFail.errorKind).toBe('unknown')
+  expect(unknownFail.error).not.toContain('user:pass')
+  expect(unknownFail.error).not.toContain('xk-secret-123')
+  expect(unknownFail.error).not.toContain('sk-ant-12345678')
+})
+
+test('sanitizeErrorDetail redacts non-bearer Authorization schemes and password-only URL userinfo', () => {
+  const apiKeyHeader = sanitizeErrorDetail(
+    'Authorization: ApiKey my-super-secret-key-123',
+  )
+  expect(apiKeyHeader).not.toContain('my-super-secret-key-123')
+
+  const passwordOnlyUrl = sanitizeErrorDetail(
+    'https://:secretpass@proxy.local/v1',
+  )
+  expect(passwordOnlyUrl).not.toContain('secretpass')
 })

@@ -36,7 +36,7 @@ function busAndSession() {
   return { bus, sessionId: 's-deltas' }
 }
 
-test('StreamDeltaEvent carries a per-session monotonic cursor aligned with bufferedDeltas', () => {
+test('StreamDeltaEvent carries a per-session monotonic cursor aligned with LiveTurnProjector', () => {
   const { bus, sessionId } = busAndSession()
   const live: StreamDeltaEvent[] = []
   const off = bus.subscribeDeltas((delta) => live.push(delta))
@@ -65,15 +65,12 @@ test('StreamDeltaEvent carries a per-session monotonic cursor aligned with buffe
 
   expect(first.seq).toBe(1)
   expect(live.map((delta) => delta.seq)).toEqual([1, 2, 3])
-  expect(bus.bufferedDeltas(sessionId).map((delta) => delta.seq)).toEqual([
-    1, 2, 3,
-  ])
-  expect(bus.bufferedDeltas(sessionId, 1).map((delta) => delta.seq)).toEqual([
-    2, 3,
-  ])
+  expect(bus.getLiveState(sessionId).liveTurn).toMatchObject({
+    text: 'Hello world',
+    thinking: 'thinking',
+  })
 
-  // A commit clears the active step buffer, but the session cursor keeps going up so a
-  // reconnecting client can never mistake the next step's frames for already-seen ones.
+  // A commit clears the active step projection, while the session delta cursor keeps going up.
   bus.append({
     sessionId,
     projectId: null,
@@ -85,7 +82,13 @@ test('StreamDeltaEvent carries a per-session monotonic cursor aligned with buffe
       message: { role: 'assistant', content: 'Hello world' },
     },
   })
-  expect(bus.bufferedDeltas(sessionId)).toEqual([])
+  expect(bus.getLiveState(sessionId).liveTurn).toMatchObject({
+    lastCommittedMessageId: 'm1',
+    text: '',
+    thinking: '',
+    blocks: [],
+    tools: [],
+  })
   const next = bus.emitDelta({
     type: 'text_delta',
     sessionId,
@@ -94,9 +97,10 @@ test('StreamDeltaEvent carries a per-session monotonic cursor aligned with buffe
     delta: 'Second step',
   })
   expect(next.seq).toBe(4)
-  expect(bus.bufferedDeltas(sessionId, 3).map((delta) => delta.seq)).toEqual([
-    4,
-  ])
+  expect(bus.getLiveState(sessionId).liveTurn).toMatchObject({
+    status: 'streaming',
+    text: 'Second step',
+  })
   off()
 })
 
@@ -119,9 +123,10 @@ test('a steer and command finish preserve the open reply until its assistant bou
       message: { role: 'user', content: 'Follow-up' },
     },
   })
-  expect(bus.bufferedDeltas(sessionId)).toEqual([first])
+  expect(first.seq).toBe(1)
+  expect(bus.getLiveState(sessionId).liveTurn?.text).toBe('First answer')
 
-  const call = bus.emitDelta({
+  bus.emitDelta({
     ...scope,
     type: 'toolcall_end',
     contentIndex: 1,
@@ -142,16 +147,24 @@ test('a steer and command finish preserve the open reply until its assistant bou
       toolCallId: 'call',
       toolName: 'commandExecution',
       isError: false,
+      result: 'done',
     },
   })
-  expect(bus.bufferedDeltas(sessionId)).toEqual([first, call])
-  const last = bus.emitDelta({
+  expect(bus.getLiveState(sessionId).liveTurn).toMatchObject({
+    text: 'First answer',
+    tools: [{ id: 'call', status: 'done', output: 'progress', result: 'done' }],
+  })
+  bus.emitDelta({
     ...scope,
     type: 'text_delta',
     contentIndex: 2,
     delta: 'Later answer',
   })
-  expect(bus.bufferedDeltas(sessionId, first.seq)).toEqual([call, last])
+  expect(bus.getLiveState(sessionId).liveTurn?.blocks).toMatchObject([
+    { type: 'text', text: 'First answer', index: 0 },
+    { type: 'tool', id: 'call', index: 1 },
+    { type: 'text', text: 'Later answer', index: 2 },
+  ])
 
   const commit = {
     type: 'message_committed' as const,
@@ -166,9 +179,16 @@ test('a steer and command finish preserve the open reply until its assistant bou
     runId: 'other-run',
     payload: { ...commit, runId: 'other-run' },
   })
-  expect(bus.bufferedDeltas(sessionId)).toEqual([first, call, last])
+  expect(bus.getLiveState(sessionId).liveTurn?.text).toBe(
+    'First answerLater answer',
+  )
   bus.append({ ...scope, payload: { ...commit, runId } })
-  expect(bus.bufferedDeltas(sessionId)).toEqual([])
+  expect(bus.getLiveState(sessionId).liveTurn).toMatchObject({
+    lastCommittedMessageId: 'assistant',
+    text: '',
+    blocks: [],
+    tools: [],
+  })
 })
 
 test('retry and interruption retire their own frames without resetting the cursor', () => {
@@ -188,17 +208,22 @@ test('retry and interruption retire their own frames without resetting the curso
       errorMessage: 'Interrupted',
     },
   })
-  expect(bus.bufferedDeltas(sessionId)).toEqual([])
+  expect(bus.getLiveState(sessionId).liveTurn).toMatchObject({
+    status: 'streaming',
+    text: '',
+    blocks: [],
+    tools: [],
+  })
   const retry = bus.emitDelta({ ...stream, delta: 'new attempt' })
   expect(retry.seq).toBe(first.seq + 1)
   bus.append({
     ...scope,
     payload: { type: 'run_finished', runId, status: 'stopped' },
   })
-  expect(bus.bufferedDeltas(sessionId, first.seq)).toEqual([])
+  expect(bus.getLiveState(sessionId).liveTurn).toBeNull()
   const next = bus.emitDelta({ ...stream, runId: 'r2', delta: 'new turn' })
   expect(next.seq).toBe(retry.seq + 1)
-  expect(bus.bufferedDeltas(sessionId, retry.seq)).toEqual([next])
+  expect(bus.getLiveState(sessionId).liveTurn?.text).toBe('new turn')
 })
 
 test('a new daemon instance starts its in-memory delta cursor at 1 on the same database', () => {
@@ -217,14 +242,14 @@ test('a new daemon instance starts its in-memory delta cursor at 1 on the same d
     contentIndex: 0,
     delta: ' still old',
   })
-  expect(bus.bufferedDeltas(sessionId).map((delta) => delta.seq)).toEqual([
-    1, 2,
-  ])
+  expect(bus.getLiveState(sessionId).liveTurn?.text).toBe(
+    'old instance still old',
+  )
 
   // A restarted daemon builds a new bus over the same vela.db: the delta cursor is process-local,
-  // so it restarts at 1 and a reconnecting client must discard the old cursor before replay.
+  // so it restarts at 1 and a reconnecting client discards old sequence state.
   const restarted = new RuntimeEventBus(db!)
-  expect(restarted.bufferedDeltas(sessionId)).toEqual([])
+  expect(restarted.getLiveState(sessionId).liveTurn).toBeNull()
   const first = restarted.emitDelta({
     type: 'text_delta',
     sessionId,
@@ -235,7 +260,7 @@ test('a new daemon instance starts its in-memory delta cursor at 1 on the same d
   expect(first.seq).toBe(1)
 })
 
-test('waiting_human retains reply/tool deltas without reasoning_state and clears on terminal, replacement, and deletion (#931)', () => {
+test('waiting_human retains reply/tool projection without reasoning_state and clears on terminal, replacement, and deletion (#931)', () => {
   const { bus, sessionId } = busAndSession()
   const now = new Date().toISOString()
   const runId = 'r-wait'
@@ -250,28 +275,32 @@ test('waiting_human retains reply/tool deltas without reasoning_state and clears
   )
 
   const seed = () => {
-    const text = bus.emitDelta({
+    bus.emitDelta({
       ...scope,
       type: 'text_delta',
       contentIndex: 0,
       delta: 'Before approval',
     })
-    const call = bus.emitDelta({
+    bus.emitDelta({
       ...scope,
       type: 'toolcall_end',
       contentIndex: 1,
       toolCall: { toolCallId: 'c1', toolName: 'commandExecution', input: 'ls' },
     })
     bus.emitDelta({ ...scope, type: 'reasoning_state', active: true })
-    return [text, call]
   }
 
-  const kept = seed()
+  seed()
   bus.append({
     ...scope,
     payload: { type: 'run_finished', runId, status: 'waiting_human' },
   })
-  expect(bus.bufferedDeltas(sessionId)).toEqual(kept)
+  expect(bus.getLiveState(sessionId).liveTurn).toMatchObject({
+    status: 'waiting_human',
+    text: 'Before approval',
+    thinkingActive: false,
+    tools: [{ id: 'c1', name: 'commandExecution' }],
+  })
 
   // User echo (e.g. "Allow once"), pending native approval_resolved, and same-run resume keep frames.
   bus.append({
@@ -302,9 +331,12 @@ test('waiting_human retains reply/tool deltas without reasoning_state and clears
       inboxEventIds: [],
     },
   })
-  expect(bus.bufferedDeltas(sessionId)).toEqual(kept)
+  expect(bus.getLiveState(sessionId).liveTurn).toMatchObject({
+    text: 'Before approval',
+    tools: [{ id: 'c1' }],
+  })
 
-  // Every terminal run_finished status clears retained deltas.
+  // Every terminal run_finished status clears retained projection.
   for (const status of [
     'completed',
     'stopped',
@@ -314,16 +346,18 @@ test('waiting_human retains reply/tool deltas without reasoning_state and clears
     bus.clearDeltas(sessionId)
     seed()
     bus.append({ ...scope, payload: { type: 'run_finished', runId, status } })
-    expect(bus.bufferedDeltas(sessionId)).toEqual([])
+    expect(bus.getLiveState(sessionId).liveTurn).toBeNull()
   }
 
-  // reasoning_state-only run paused on waiting_human clears the buffer entry completely.
+  // reasoning_state-only run paused on waiting_human leaves thinkingActive false.
   bus.emitDelta({ ...scope, type: 'reasoning_state', active: true })
   bus.append({
     ...scope,
     payload: { type: 'run_finished', runId, status: 'waiting_human' },
   })
-  expect(bus.bufferedDeltas(sessionId)).toEqual([])
+  expect(bus.getLiveState(sessionId).liveTurn?.thinkingActive ?? false).toBe(
+    false,
+  )
 
   // Replacement run, session_reset, branch navigation, and deleted child thread all clear.
   seed()
@@ -338,42 +372,28 @@ test('waiting_human retains reply/tool deltas without reasoning_state and clears
       inboxEventIds: [],
     },
   })
-  expect(bus.bufferedDeltas(sessionId)).toEqual([])
+  expect(bus.getLiveState(sessionId).liveTurn).toMatchObject({
+    status: 'streaming',
+    text: '',
+    blocks: [],
+    tools: [],
+  })
 
   seed()
   bus.append({ ...scope, payload: { type: 'session_reset' } })
-  expect(bus.bufferedDeltas(sessionId)).toEqual([])
+  expect(bus.getLiveState(sessionId).liveTurn).toBeNull()
 
   seed()
   bus.append({
     ...scope,
     payload: { type: 'branch_changed', navigation: true },
   })
-  expect(bus.bufferedDeltas(sessionId)).toEqual([])
+  expect(bus.getLiveState(sessionId).liveTurn).toBeNull()
 
-  // Deleting the session clears bufferedDeltas on read, and the buffer map stays bounded.
+  // Deleting the session clears live state on read.
   seed()
   db!.run(`DELETE FROM sessions WHERE id = ?`, sessionId)
-  expect(bus.bufferedDeltas(sessionId)).toEqual([])
-
-  for (let i = 0; i < 70; i++) {
-    const sid = `s-cap-${i}`
-    db!.run(
-      `INSERT INTO sessions (id, kind, created_at, updated_at) VALUES (?, 'chat', ?, ?)`,
-      sid,
-      now,
-      now,
-    )
-    bus.emitDelta({
-      type: 'text_delta',
-      sessionId: sid,
-      runId: `r-cap-${i}`,
-      contentIndex: 0,
-      delta: `msg-${i}`,
-    })
-  }
-  expect(bus.bufferedDeltas('s-cap-0')).toEqual([])
-  expect(bus.bufferedDeltas('s-cap-69')).toHaveLength(1)
+  expect(bus.getLiveState(sessionId).liveTurn).toBeNull()
 
   // approval_resolved when the DB run is already terminal (built-in wait_for_input) clears.
   const wfiSid = 's-wfi-done'
@@ -410,7 +430,7 @@ test('waiting_human retains reply/tool deltas without reasoning_state and clears
       decision: 'approved',
     },
   })
-  expect(bus.bufferedDeltas(wfiSid)).toEqual([])
+  expect(bus.getLiveState(wfiSid).liveTurn).toBeNull()
 })
 
 test('runtime retains buffered deltas while waiting_human and clears on stop, deny-to-complete, fail, reset, and delete (#931)', async () => {
@@ -545,12 +565,13 @@ test('runtime retains buffered deltas while waiting_human and clears on stop, de
       if (nextMode === 'interrupted') {
         return { status: 'interrupted', error: 'timed out' }
       }
-      // During resume (including after Deny), earlier deltas remain buffered until final commit.
+      // During resume (including after Deny), earlier live projection remains intact until final commit.
       expect(
-        (await rt.events.bufferedDeltas(req.sessionId)).map((d) =>
-          d.type === 'text_delta' ? d.delta : d.type,
-        ),
-      ).toEqual(['First answer', 'toolcall_end', 'Second answer'])
+        (await rt.sessions.getLiveState(req.sessionId)).liveTurn,
+      ).toMatchObject({
+        text: 'First answerSecond answer',
+        tools: [{ id: 'c1', status: 'done', result: 'ok' }],
+      })
       req.onDelta({
         type: 'text_delta',
         sessionId: req.sessionId,
@@ -576,16 +597,16 @@ test('runtime retains buffered deltas while waiting_human and clears on stop, de
     location: { environment: 'local', cwd: workspace },
   })
 
-  // 1. Pause -> deltas survive worker finally -> Deny & continue -> completes & clears.
+  // 1. Pause -> live projection survives worker finally -> Deny & continue -> completes & clears.
   nextMode = 'deny-continue'
   await rt.prompt(s.id, { text: 'inspect' })
   await rt.waitForIdle(s.id)
   expect((await rt.sessions.get(s.id))?.state).toBe('waiting_human')
-  expect(
-    (await rt.events.bufferedDeltas(s.id)).map((d) =>
-      d.type === 'text_delta' ? d.delta : d.type,
-    ),
-  ).toEqual(['First answer', 'toolcall_end', 'Second answer'])
+  expect((await rt.sessions.getLiveState(s.id)).liveTurn).toMatchObject({
+    status: 'waiting_human',
+    text: 'First answerSecond answer',
+    tools: [{ id: 'c1', status: 'done', result: 'ok' }],
+  })
   const [apr1] = await rt.approvals.list(s.id)
   await rt.approvals.resolve({
     approvalId: apr1!.id,
@@ -593,7 +614,7 @@ test('runtime retains buffered deltas while waiting_human and clears on stop, de
     optionId: 'decline',
   })
   await rt.waitForIdle(s.id)
-  expect(await rt.events.bufferedDeltas(s.id)).toEqual([])
+  expect((await rt.sessions.getLiveState(s.id)).liveTurn).toBeNull()
 
   // 1b. Pause -> Allow once & continue -> completes & clears.
   nextMode = 'complete'
@@ -606,20 +627,20 @@ test('runtime retains buffered deltas while waiting_human and clears on stop, de
     optionId: 'accept',
   })
   await rt.waitForIdle(s.id)
-  expect(await rt.events.bufferedDeltas(s.id)).toEqual([])
+  expect((await rt.sessions.getLiveState(s.id)).liveTurn).toBeNull()
 
-  // 2. Pause -> stop clears buffered deltas.
+  // 2. Pause -> stop clears live projection.
   await rt.prompt(s.id, { text: 'inspect 2' })
   await rt.waitForIdle(s.id)
-  expect((await rt.events.bufferedDeltas(s.id)).length).toBe(3)
+  expect((await rt.sessions.getLiveState(s.id)).liveTurn?.blocks.length).toBe(3)
   await rt.stop(s.id, 'cancelled')
-  expect(await rt.events.bufferedDeltas(s.id)).toEqual([])
+  expect((await rt.sessions.getLiveState(s.id)).liveTurn).toBeNull()
 
-  // 3. Pause -> approve -> fail clears buffered deltas.
+  // 3. Pause -> approve -> fail clears live projection.
   nextMode = 'fail'
   await rt.prompt(s.id, { text: 'inspect 3' })
   await rt.waitForIdle(s.id)
-  expect((await rt.events.bufferedDeltas(s.id)).length).toBe(3)
+  expect((await rt.sessions.getLiveState(s.id)).liveTurn?.blocks.length).toBe(3)
   const [apr3] = await rt.approvals.list(s.id)
   await rt.approvals.resolve({
     approvalId: apr3!.id,
@@ -627,13 +648,13 @@ test('runtime retains buffered deltas while waiting_human and clears on stop, de
     optionId: 'accept',
   })
   await rt.waitForIdle(s.id)
-  expect(await rt.events.bufferedDeltas(s.id)).toEqual([])
+  expect((await rt.sessions.getLiveState(s.id)).liveTurn).toBeNull()
 
-  // 3b. Pause -> approve -> interrupted (timeout) clears buffered deltas.
+  // 3b. Pause -> approve -> interrupted (timeout) clears live projection.
   nextMode = 'interrupted'
   await rt.prompt(s.id, { text: 'inspect 3b' })
   await rt.waitForIdle(s.id)
-  expect((await rt.events.bufferedDeltas(s.id)).length).toBe(3)
+  expect((await rt.sessions.getLiveState(s.id)).liveTurn?.blocks.length).toBe(3)
   const [apr3b] = await rt.approvals.list(s.id)
   await rt.approvals.resolve({
     approvalId: apr3b!.id,
@@ -641,24 +662,24 @@ test('runtime retains buffered deltas while waiting_human and clears on stop, de
     optionId: 'accept',
   })
   await rt.waitForIdle(s.id)
-  expect(await rt.events.bufferedDeltas(s.id)).toEqual([])
+  expect((await rt.sessions.getLiveState(s.id)).liveTurn).toBeNull()
 
-  // 3c. Pause -> reset clears buffered deltas.
+  // 3c. Pause -> reset clears live projection.
   nextMode = 'complete'
   await rt.prompt(s.id, { text: 'inspect 3c' })
   await rt.waitForIdle(s.id)
-  expect((await rt.events.bufferedDeltas(s.id)).length).toBe(3)
+  expect((await rt.sessions.getLiveState(s.id)).liveTurn?.blocks.length).toBe(3)
   await rt.sessions.reset(s.id)
-  expect(await rt.events.bufferedDeltas(s.id)).toEqual([])
+  expect((await rt.sessions.getLiveState(s.id)).liveTurn).toBeNull()
 
-  // 4. Pause -> delete clears buffered deltas on read.
+  // 4. Pause -> delete clears live projection on read.
   await rt.prompt(s.id, { text: 'inspect 4' })
   await rt.waitForIdle(s.id)
-  expect((await rt.events.bufferedDeltas(s.id)).length).toBe(3)
+  expect((await rt.sessions.getLiveState(s.id)).liveTurn?.blocks.length).toBe(3)
   await rt.sessions.delete(s.id)
-  expect(await rt.events.bufferedDeltas(s.id)).toEqual([])
+  expect((await rt.sessions.getLiveState(s.id)).liveTurn).toBeNull()
 
-  // 5. Built-in Vela wait_for_input and tool_approval commit before pause so bufferedDeltas is empty.
+  // 5. Built-in Vela wait_for_input and tool_approval commit before pause so liveTurn is empty.
   const project = await rt.projects.create({
     name: 'BuiltInWaitProj',
     cwd: workspace,
@@ -673,7 +694,7 @@ test('runtime retains buffered deltas while waiting_human and clears on stop, de
   await rt.prompt(builtIn.id, { text: 'ask me' })
   await rt.waitForIdle(builtIn.id)
   expect((await rt.sessions.get(builtIn.id))?.state).toBe('waiting_human')
-  expect(await rt.events.bufferedDeltas(builtIn.id)).toEqual([])
+  expect((await rt.sessions.getLiveState(builtIn.id)).liveTurn).toBeNull()
   const [wfiApr] = await rt.approvals.list(builtIn.id)
   await rt.approvals.resolve({
     approvalId: wfiApr!.id,
@@ -685,5 +706,5 @@ test('runtime retains buffered deltas while waiting_human and clears on stop, de
   await rt.prompt(builtIn.id, { text: 'run echo' })
   await rt.waitForIdle(builtIn.id)
   expect((await rt.sessions.get(builtIn.id))?.state).toBe('waiting_human')
-  expect(await rt.events.bufferedDeltas(builtIn.id)).toEqual([])
+  expect((await rt.sessions.getLiveState(builtIn.id)).liveTurn).toBeNull()
 })

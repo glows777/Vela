@@ -4,10 +4,15 @@ import type {
   ReplyBlock,
   StreamEvent,
 } from '../../shared/bridge.ts'
+import type { LiveTurnPatchDto } from '../../shared/stream-event.ts'
 import {
+  applyDeltaOp,
   commitResultImages,
+  copyLegacyMeta,
   finishStreamRun,
-  isCommitCovered,
+  isLegacyCommitRetired,
+  isLegacyDeltaCovered,
+  legacyEventToPatch,
   legacySuffix,
   patchCommittedTool,
   resumeStream,
@@ -19,19 +24,24 @@ type LiveToolState = MessageToolCall & {
   startedAt?: number
 }
 
-/** A Lark step that committed before its history row landed, with the span that commit closed. */
+/** A Lark step that committed before its history row landed, keyed by persisted `messageId`. */
 type PendingLarkCommit = {
   blocks?: ReplyBlock[]
   messageId: string
   text: string
   thinking: string
+  toolIds?: string[]
 }
 
 export type LiveStreamState = {
   channel: 'local' | 'lark'
   runId: string
+  revision?: number
   text: string
   thinking: string
+  /** Uncommitted tail text/thinking while `pendingCommits` holds earlier unlanded Lark steps. */
+  activeText?: string
+  activeThinking?: string
   thinkingActive: boolean
   /** True while the run is parked on `waiting_human` with uncommitted content kept visible. */
   suspended?: boolean
@@ -41,22 +51,9 @@ export type LiveStreamState = {
   thinkingStepCommitted?: boolean
   /**
    * Lark commits still on screen as a preview. A history row carrying the same
-   * `sourceMessageId` retires exactly its span, in the same publish that admits the row.
+   * `sourceMessageId` retires exactly its entry, in the same publish that admits the row.
    */
   pendingCommits?: PendingLarkCommit[]
-  /**
-   * Highest per-session delta cursor a commit covers. Frames at or below it were already
-   * represented by the commit and must not repaint the step when they arrive late.
-   */
-  deltaSeqCommitted?: number
-  /** Where the current uncommitted text step starts inside `text` (Lark multi-step buffer). */
-  textStepStart?: number
-  /** Where the current uncommitted thinking step starts inside `thinking`. */
-  thinkingStepStart?: number
-  /** Receipt already representing the open Lark step while its commit frame is in flight. */
-  awaitingCommitId?: string
-  /** Persisted message IDs whose commit was already applied to this turn (bounded). */
-  retiredCommits?: string[]
 }
 
 /** Every persisted client token on a message, including batched input IDs. */
@@ -70,38 +67,27 @@ export function clientMessageIdsOf(message: Message): string[] {
 export type LiveMessagesPatch = Record<string, Message[]>
 export type FinishedRunsPatch = Record<string, string[]>
 
-const STREAM_TOOL_OUTPUT_TAIL_MAX = 16_000
-
-function clipTail(text: string): string {
-  if (text.length <= STREAM_TOOL_OUTPUT_TAIL_MAX) return text
-  return text.slice(text.length - STREAM_TOOL_OUTPUT_TAIL_MAX)
-}
-
-function appendTail(current: string | undefined, delta: string): string {
-  return clipTail((current ?? '') + delta)
-}
-
-function appendStepBlock(
-  current: string,
-  delta: string,
-  separateStep?: boolean,
-): string {
-  if (!separateStep || !current || !delta) return current + delta
-  if (current.endsWith('\n\n') || delta.startsWith('\n\n')) {
-    return current + delta
-  }
-  const joiner =
-    current.endsWith('\n') || delta.startsWith('\n') ? '\n' : '\n\n'
-  return `${current}${joiner}${delta}`
+function putStream(
+  streams: Record<string, LiveStreamState>,
+  sessionId: string,
+  prev: LiveStreamState | undefined,
+  next: LiveStreamState,
+  meta?: { deltaSeq?: number; retireId?: string },
+): Record<string, LiveStreamState> {
+  if (prev && prev !== next) copyLegacyMeta(prev, next, meta)
+  else if (meta) copyLegacyMeta(undefined, next, meta)
+  return { ...streams, [sessionId]: next }
 }
 
 function emptyStream(
   runId: string,
   channel: 'local' | 'lark',
+  revision?: number,
 ): LiveStreamState {
   return {
     channel,
     runId,
+    ...(revision !== undefined ? { revision } : {}),
     text: '',
     thinking: '',
     thinkingActive: false,
@@ -109,14 +95,11 @@ function emptyStream(
   }
 }
 
-/**
- * A live turn whose step has committed: its words and reasoning are the message now, and the tools
- * that are still running stay until they finish.
- */
 function clearCommittedStep(
   cur: LiveStreamState,
-  committed?: MessageToolCall[],
+  committedIds?: readonly string[],
 ): LiveStreamState {
+  const committedSet = committedIds ? new Set(committedIds) : undefined
   return {
     ...cur,
     blocks: undefined,
@@ -126,22 +109,14 @@ function clearCommittedStep(
     textStepCommitted: false,
     thinkingStepCommitted: false,
     tools: cur.tools.filter(
-      (tool) =>
-        tool.status === 'running' &&
-        !committed?.some((call) => call.id === tool.id),
+      (tool) => tool.status === 'running' && !committedSet?.has(tool.id),
     ),
   }
 }
 
 /**
  * Takes a Local assistant step off the live turn because the message it became has landed.
- *
- * The host announces a commit twice — the committed message, then the `message_committed` stream
- * event that clears the live turn — and the message arrives first. Clearing the live copy only when
- * that second frame came left one render holding the committed answer and its live twin, with the
- * caret (#645). The store therefore calls this in the same publish as the message, keyed on the
- * commit and the run it belongs to rather than on the words, so a later step that repeats them is
- * still streamed. Returns `undefined` when this commit is not on screen as a live turn.
+ * Called in the same publish as the message, keyed on the commit and run rather than on text.
  */
 export function commitLiveStep(
   streams: Record<string, LiveStreamState>,
@@ -151,11 +126,373 @@ export function commitLiveStep(
   const cur = streams[message.sessionId]
   if (cur?.channel !== 'local' || message.role !== 'assistant') return undefined
   if (runId && cur.runId && runId !== cur.runId) return undefined
-  if (cur.retiredCommits?.includes(message.id)) return undefined
-  return setOrDropEmptySuspended(streams, message.sessionId, {
-    ...clearCommittedStep(cur, message.tools),
-    retiredCommits: [...(cur.retiredCommits ?? []), message.id].slice(-20),
-  })
+  if (isLegacyCommitRetired(cur, message.id)) return undefined
+  const cleared = clearCommittedStep(
+    cur,
+    message.tools?.map((t) => t.id),
+  )
+  copyLegacyMeta(cur, cleared, { retireId: message.id })
+  const next = setOrDropEmptySuspended(streams, message.sessionId, cleared)
+  if (next[message.sessionId]) {
+    copyLegacyMeta(cleared, next[message.sessionId]!)
+  }
+  return next
+}
+
+function isLarkMessageLanded(
+  messages: LiveMessagesPatch,
+  sessionId: string,
+  messageId: string,
+): boolean {
+  return Boolean(
+    messages[sessionId]?.some(
+      (row) =>
+        row.role === 'assistant' &&
+        (row.sourceMessageId === messageId ||
+          row.nativePart?.messageIds?.includes(messageId)),
+    ),
+  )
+}
+
+function applyPatchToState(params: {
+  streams: Record<string, LiveStreamState>
+  messages: LiveMessagesPatch
+  finishedRuns: FinishedRunsPatch
+  sessionId: string
+  streamChannel: 'local' | 'lark'
+  revision?: number
+  patch: LiveTurnPatchDto
+  replayed?: boolean
+  driver?: string
+  nowMs: number
+}): {
+  streams: Record<string, LiveStreamState>
+  messages: LiveMessagesPatch
+  finishedRuns: FinishedRunsPatch
+} {
+  const {
+    streams,
+    messages,
+    finishedRuns,
+    sessionId,
+    streamChannel,
+    revision,
+    patch,
+    replayed,
+    driver,
+    nowMs,
+  } = params
+  const cur = streams[sessionId]
+  const isFinishedRun = (runId: string | undefined) =>
+    Boolean(runId && finishedRuns[sessionId]?.includes(runId))
+
+  switch (patch.kind) {
+    case 'reset': {
+      if (!cur) return { streams, messages, finishedRuns }
+      const next = { ...streams }
+      delete next[sessionId]
+      return { streams: next, messages, finishedRuns }
+    }
+    case 'run_started': {
+      if (isFinishedRun(patch.runId)) return { streams, messages, finishedRuns }
+      if (!patch.reset && cur && cur.runId === patch.runId) {
+        return cur.suspended || revision !== undefined
+          ? {
+              streams: putStream(streams, sessionId, cur, {
+                ...resumeStream(cur),
+                ...(revision !== undefined ? { revision } : {}),
+              }),
+              messages,
+              finishedRuns,
+            }
+          : { streams, messages, finishedRuns }
+      }
+      return {
+        streams: {
+          ...streams,
+          [sessionId]: emptyStream(patch.runId, streamChannel, revision),
+        },
+        messages,
+        finishedRuns,
+      }
+    }
+    case 'deltas': {
+      if (isFinishedRun(patch.runId)) return { streams, messages, finishedRuns }
+      if (patch.runId && cur?.runId && cur.runId !== patch.runId) {
+        return { streams, messages, finishedRuns }
+      }
+      let nextStream = cur ?? emptyStream(patch.runId, streamChannel, revision)
+      if (revision !== undefined) nextStream = { ...nextStream, revision }
+      let nextMessages = messages
+      for (const op of patch.ops) {
+        const applied = applyDeltaOp({
+          stream: nextStream,
+          messages: nextMessages,
+          sessionId,
+          streamChannel,
+          op,
+          driver,
+          nowMs,
+        })
+        nextStream = applied.stream
+        nextMessages = applied.messages
+      }
+      if (
+        !cur &&
+        patch.ops.length === 1 &&
+        patch.ops[0]?.kind === 'reasoning_state'
+      ) {
+        return { streams, messages, finishedRuns }
+      }
+      return {
+        streams: putStream(streams, sessionId, cur, nextStream),
+        messages: nextMessages,
+        finishedRuns,
+      }
+    }
+    case 'tool_started': {
+      if (isFinishedRun(patch.runId)) return { streams, messages, finishedRuns }
+      if (patch.runId && cur?.runId && cur.runId !== patch.runId) {
+        return { streams, messages, finishedRuns }
+      }
+      const active = cur ?? emptyStream(patch.runId, streamChannel, revision)
+      const started = replayed ? {} : { startedAt: nowMs }
+      if (streamChannel === 'local') {
+        const patched = patchCommittedTool(
+          messages,
+          sessionId,
+          active.runId,
+          patch.toolCallId,
+          (t) =>
+            ({
+              ...t,
+              status: 'running',
+              ...started,
+            }) as MessageToolCall,
+        )
+        if (patched) {
+          return {
+            streams: cur
+              ? putStream(streams, sessionId, cur, {
+                  ...active,
+                  ...(revision !== undefined ? { revision } : {}),
+                  thinkingActive: false,
+                })
+              : streams,
+            messages: patched,
+            finishedRuns,
+          }
+        }
+      }
+      const nextTool: LiveToolState = {
+        id: patch.toolCallId,
+        name: patch.toolName,
+        ...(patch.input !== undefined ? { input: patch.input } : {}),
+        status: 'running',
+        ...started,
+      }
+      const idx = active.tools.findIndex((t) => t.id === patch.toolCallId)
+      const nextTools =
+        idx >= 0
+          ? active.tools.map((t, i) => (i === idx ? nextTool : t))
+          : [...active.tools, nextTool]
+      return {
+        streams: putStream(streams, sessionId, cur, {
+          ...resumeStream(active),
+          ...(revision !== undefined ? { revision } : {}),
+          thinkingActive: false,
+          blocks:
+            idx >= 0
+              ? active.blocks
+              : updateBlocks(active.blocks, {
+                  type: 'tool_started',
+                  toolCallId: patch.toolCallId,
+                }),
+          tools: nextTools,
+        }),
+        messages,
+        finishedRuns,
+      }
+    }
+    case 'tool_finished': {
+      if (isFinishedRun(patch.runId)) return { streams, messages, finishedRuns }
+      if (patch.runId && cur?.runId && cur.runId !== patch.runId) {
+        return { streams, messages, finishedRuns }
+      }
+      const active = cur ?? emptyStream(patch.runId, streamChannel, revision)
+      const liveIdx = active.tools.findIndex((t) => t.id === patch.toolCallId)
+      const nextTools =
+        liveIdx >= 0
+          ? active.tools.map((t, i) => {
+              if (i !== liveIdx) return t
+              const elapsed =
+                patch.durationMs ??
+                (!replayed && t.startedAt !== undefined
+                  ? Math.max(0, nowMs - t.startedAt)
+                  : undefined)
+              const nextOutput =
+                patch.output !== undefined && patch.output !== ''
+                  ? patch.output
+                  : t.output
+              return {
+                ...t,
+                status: patch.isError ? ('error' as const) : ('done' as const),
+                isError: patch.isError,
+                ...(elapsed !== undefined ? { durationMs: elapsed } : {}),
+                ...(nextOutput !== undefined ? { output: nextOutput } : {}),
+                ...(patch.resultBlocks
+                  ? { resultBlocks: patch.resultBlocks }
+                  : {}),
+                ...(patch.mcpApp ? { mcpApp: patch.mcpApp } : {}),
+              }
+            })
+          : undefined
+      const nextStreams = nextTools
+        ? putStream(streams, sessionId, cur, {
+            ...active,
+            ...(revision !== undefined ? { revision } : {}),
+            tools: nextTools,
+          })
+        : cur && revision !== undefined
+          ? putStream(streams, sessionId, cur, { ...cur, revision })
+          : streams
+      if (streamChannel === 'local') {
+        const patched = patchCommittedTool(
+          messages,
+          sessionId,
+          active.runId,
+          patch.toolCallId,
+          (t) => {
+            const elapsed =
+              patch.durationMs ??
+              (!replayed && (t as LiveToolState).startedAt !== undefined
+                ? Math.max(0, nowMs - (t as LiveToolState).startedAt!)
+                : undefined)
+            return {
+              ...t,
+              status: patch.isError ? 'error' : 'done',
+              isError: patch.isError,
+              ...(elapsed !== undefined ? { durationMs: elapsed } : {}),
+              ...(patch.output !== undefined && patch.output !== ''
+                ? { output: patch.output }
+                : {}),
+              ...(patch.resultBlocks
+                ? { resultBlocks: patch.resultBlocks }
+                : {}),
+              ...(patch.mcpApp ? { mcpApp: patch.mcpApp } : {}),
+            }
+          },
+        )
+        if (patched) {
+          return { streams: nextStreams, messages: patched, finishedRuns }
+        }
+      }
+      return { streams: nextStreams, messages, finishedRuns }
+    }
+    case 'step_committed': {
+      if (!cur) return { streams, messages, finishedRuns }
+      if (streamChannel === 'local') {
+        if (isLegacyCommitRetired(cur, patch.messageId)) {
+          return {
+            streams:
+              revision !== undefined
+                ? putStream(streams, sessionId, cur, { ...cur, revision })
+                : streams,
+            messages,
+            finishedRuns,
+          }
+        }
+        const cleared = {
+          ...clearCommittedStep(cur, patch.committedToolIds),
+          ...(revision !== undefined ? { revision } : {}),
+        }
+        copyLegacyMeta(cur, cleared, { retireId: patch.messageId })
+        const next = setOrDropEmptySuspended(streams, sessionId, cleared)
+        if (next[sessionId]) copyLegacyMeta(cleared, next[sessionId]!)
+        return {
+          streams: next,
+          messages,
+          finishedRuns,
+        }
+      }
+      const activeText = cur.pendingCommits?.length
+        ? (cur.activeText ?? '')
+        : cur.text
+      const activeThinking = cur.pendingCommits?.length
+        ? (cur.activeThinking ?? '')
+        : cur.thinking
+      const landed = isLarkMessageLanded(messages, sessionId, patch.messageId)
+      const pendingCommits = landed
+        ? cur.pendingCommits
+        : [
+            ...(cur.pendingCommits ?? []),
+            {
+              messageId: patch.messageId,
+              blocks: patch.stepBlocks.length ? patch.stepBlocks : cur.blocks,
+              text: patch.stepText || activeText,
+              thinking: patch.stepThinking || activeThinking,
+              toolIds: patch.committedToolIds,
+            },
+          ]
+      const joinedText = (pendingCommits ?? [])
+        .map((c) => c.text)
+        .filter(Boolean)
+        .join('\n\n')
+      const joinedThinking = (pendingCommits ?? [])
+        .map((c) => c.thinking)
+        .filter(Boolean)
+        .join('\n\n')
+      return {
+        streams: setOrDropEmptySuspended(streams, sessionId, {
+          ...cur,
+          ...(revision !== undefined ? { revision } : {}),
+          blocks: undefined,
+          text: joinedText,
+          thinking: joinedThinking,
+          activeText: pendingCommits?.length ? '' : undefined,
+          activeThinking: pendingCommits?.length ? '' : undefined,
+          thinkingActive: false,
+          textStepCommitted: false,
+          thinkingStepCommitted: false,
+          ...(pendingCommits?.length
+            ? { pendingCommits }
+            : { pendingCommits: undefined }),
+        }),
+        messages,
+        finishedRuns,
+      }
+    }
+    case 'tool_committed': {
+      const nextStreams =
+        cur && revision !== undefined
+          ? putStream(streams, sessionId, cur, { ...cur, revision })
+          : streams
+      return {
+        streams: nextStreams,
+        messages:
+          streamChannel === 'local'
+            ? commitResultImages(messages, {
+                sessionId,
+                runId: patch.runId,
+                toolImages: patch.toolImages,
+              })
+            : messages,
+        finishedRuns,
+      }
+    }
+    case 'run_finished':
+      return finishStreamRun({
+        streams:
+          cur && revision !== undefined
+            ? putStream(streams, sessionId, cur, { ...cur, revision })
+            : streams,
+        messages,
+        finishedRuns,
+        sessionId,
+        runId: patch.runId,
+        suspended: patch.status === 'waiting_human',
+      })
+  }
 }
 
 /**
@@ -185,388 +522,128 @@ export function applyStreamEvent(params: {
   } = params
   const { sessionId } = event
   const streamChannel: 'local' | 'lark' = channel === 'lark' ? 'lark' : 'local'
-  const isFinishedRun = (runId: string | undefined) =>
-    Boolean(runId && finishedRuns[sessionId]?.includes(runId))
 
-  if (event.type === 'run_started') {
-    if (isFinishedRun(event.runId)) {
-      return { streams, messages, finishedRuns }
+  if (event.type === 'live_turn_snapshot') {
+    const snap = event.liveTurn
+    if (!snap) {
+      if (!streams[sessionId]) return { streams, messages, finishedRuns }
+      const next = { ...streams }
+      delete next[sessionId]
+      return { streams: next, messages, finishedRuns }
     }
-    const existing = streams[sessionId]
-    if (!event.reset && existing && existing.runId === event.runId) {
-      return existing.suspended
-        ? {
-            streams: { ...streams, [sessionId]: resumeStream(existing) },
-            messages,
-            finishedRuns,
-          }
-        : { streams, messages, finishedRuns }
+    const prev = streams[sessionId]
+    const nextStream: LiveStreamState = {
+      channel: streamChannel,
+      runId: snap.runId,
+      revision: event.revision,
+      text: snap.text,
+      thinking: snap.thinking,
+      thinkingActive: snap.thinkingActive,
+      ...(snap.status === 'waiting_human' ? { suspended: true } : {}),
+      blocks: snap.blocks.length > 0 ? snap.blocks : undefined,
+      tools: snap.tools,
     }
     return {
-      streams: {
-        ...streams,
-        [sessionId]: emptyStream(event.runId, streamChannel),
-      },
+      streams: putStream(
+        streams,
+        sessionId,
+        prev?.runId === snap.runId ? prev : undefined,
+        nextStream,
+        snap.lastCommittedMessageId
+          ? { retireId: snap.lastCommittedMessageId }
+          : undefined,
+      ),
       messages,
       finishedRuns,
     }
   }
 
-  if (event.type === 'replay_end') {
-    // The host's replay boundary stays for orientation, but it decides nothing: the dispatcher
-    // already withholds snapshots that belong to committed steps, so what it replayed is the active
-    // step and must stay drawn even when it repeats an earlier answer (#625).
-    return { streams, messages, finishedRuns }
-  }
-
-  if (event.type === 'run_finished') {
-    return finishStreamRun({
+  if (event.type === 'live_turn_patch') {
+    const cur = streams[sessionId]
+    if (cur?.revision !== undefined) {
+      if (event.revision <= cur.revision) {
+        return { streams, messages, finishedRuns }
+      }
+      if (event.baseRevision > cur.revision) {
+        return { streams, messages, finishedRuns }
+      }
+    }
+    return applyPatchToState({
       streams,
       messages,
       finishedRuns,
       sessionId,
-      runId: event.runId,
-      suspended: event.suspended,
+      streamChannel,
+      revision: event.revision,
+      patch: event.patch,
+      driver: params.driver,
+      nowMs,
     })
   }
 
-  const cur = streams[sessionId]
-  if (isFinishedRun(event.runId)) {
+  if (event.type === 'replay_end') {
     return { streams, messages, finishedRuns }
   }
-  if (event.runId && cur?.runId && cur.runId !== event.runId) {
-    return { streams, messages, finishedRuns }
-  }
-  const active = cur ?? emptyStream(event.runId ?? '', streamChannel)
+
   if (
     (event.type === 'text_delta' ||
       event.type === 'thinking_delta' ||
       event.type === 'toolcall_end' ||
       event.type === 'reasoning_state') &&
-    (event.sourceMessageId
-      ? messages[sessionId]?.some(
-          (row) =>
-            row.sourceMessageId === event.sourceMessageId ||
-            row.nativePart?.messageIds?.includes(event.sourceMessageId!),
-        )
-      : active.awaitingCommitId)
+    event.sourceMessageId &&
+    isLarkMessageLanded(messages, sessionId, event.sourceMessageId)
   ) {
     return { streams, messages, finishedRuns }
   }
 
-  switch (event.type) {
-    case 'reasoning_state': {
-      // Activity alone cannot reopen a suspended turn. Resume and replay start the stream first.
-      if (
-        !cur ||
-        cur.suspended ||
-        isCommitCovered(active, event.seq) ||
-        active.thinkingActive === event.active
-      ) {
-        return { streams, messages, finishedRuns }
-      }
-      return {
-        streams: {
-          ...streams,
-          [sessionId]: { ...active, thinkingActive: event.active },
-        },
-        messages,
-        finishedRuns,
-      }
-    }
-    case 'thinking_delta': {
-      if (isCommitCovered(active, event.seq)) {
-        return { streams, messages, finishedRuns }
-      }
-      const nextThinking = appendStepBlock(
-        active.thinking,
-        event.delta,
-        active.thinkingStepCommitted,
-      )
-      return {
-        streams: {
-          ...streams,
-          [sessionId]: {
-            ...resumeStream(active),
-            blocks: updateBlocks(active.blocks, event, params.driver),
-            thinking: nextThinking,
-            thinkingActive: true,
-            thinkingStepCommitted: false,
-            ...(active.thinkingStepCommitted
-              ? {
-                  thinkingStepStart: nextThinking.length - event.delta.length,
-                }
-              : {}),
-          },
-        },
-        messages,
-        finishedRuns,
-      }
-    }
-    case 'text_delta': {
-      if (isCommitCovered(active, event.seq)) {
-        return { streams, messages, finishedRuns }
-      }
-      const nextText = appendStepBlock(
-        active.text,
-        event.delta,
-        active.textStepCommitted,
-      )
-      return {
-        streams: {
-          ...streams,
-          [sessionId]: {
-            ...resumeStream(active),
-            thinkingActive: false,
-            blocks: updateBlocks(active.blocks, event, params.driver),
-            text: nextText,
-            textStepCommitted: false,
-            ...(active.textStepCommitted
-              ? { textStepStart: nextText.length - event.delta.length }
-              : {}),
-          },
-        },
-        messages,
-        finishedRuns,
-      }
-    }
-    case 'toolcall_end':
-    case 'tool_started': {
-      const pending = event.type === 'toolcall_end'
-      const started = pending || event.replayed ? {} : { startedAt: nowMs }
-      if (
-        pending &&
-        (isCommitCovered(active, event.seq) ||
-          active.tools.some((t) => t.id === event.toolCallId))
-      )
-        return { streams, messages, finishedRuns }
-      if (channel === 'local') {
-        const patched = patchCommittedTool(
-          messages,
-          sessionId,
-          active.runId,
-          event.toolCallId,
-          pending
-            ? undefined
-            : (t) => ({ ...t, status: 'running', ...started }),
-        )
-        if (patched)
-          return {
-            streams:
-              !pending && active.thinkingActive
-                ? {
-                    ...streams,
-                    [sessionId]: { ...active, thinkingActive: false },
-                  }
-                : streams,
-            messages: patched,
-            finishedRuns,
-          }
-      }
-      const nextTool: LiveToolState = {
-        id: event.toolCallId,
-        name: event.toolName,
-        ...(event.input !== undefined ? { input: event.input } : {}),
-        status: pending ? 'pending' : 'running',
-        ...started,
-      }
-      const idx = active.tools.findIndex((t) => t.id === event.toolCallId)
-      const nextTools =
-        idx >= 0
-          ? active.tools.map((t, i) => (i === idx ? nextTool : t))
-          : [...active.tools, nextTool]
-      return {
-        streams: {
-          ...streams,
-          [sessionId]: {
-            ...resumeStream(active),
-            thinkingActive: false,
-            blocks:
-              idx >= 0 ? active.blocks : updateBlocks(active.blocks, event),
-            tools: nextTools,
-          },
-        },
-        messages,
-        finishedRuns,
-      }
-    }
-    case 'tool_output_delta': {
-      if (!event.toolCallId) return { streams, messages, finishedRuns }
-      if (isCommitCovered(active, event.seq)) {
-        return { streams, messages, finishedRuns }
-      }
-      const matchTool = (tool: MessageToolCall) => tool.id === event.toolCallId
-      const nextOutput = (prev: string | undefined) =>
-        event.replace ? clipTail(event.delta) : appendTail(prev, event.delta)
+  if (
+    (event.type === 'text_delta' ||
+      event.type === 'thinking_delta' ||
+      event.type === 'toolcall_end' ||
+      event.type === 'reasoning_state' ||
+      event.type === 'tool_output_delta') &&
+    isLegacyDeltaCovered(streams[sessionId], event.seq)
+  ) {
+    return { streams, messages, finishedRuns }
+  }
 
-      const liveIdx = active.tools.findLastIndex(matchTool)
-      if (liveIdx >= 0) {
-        const nextTools = active.tools.map((t, i) =>
-          i === liveIdx
-            ? {
-                ...t,
-                ...(!active.suspended && t.status === 'pending'
-                  ? { status: 'running' as const, startedAt: nowMs }
-                  : {}),
-                output: nextOutput(t.output),
-              }
-            : t,
-        )
-        return {
-          streams: {
-            ...streams,
-            [sessionId]: { ...active, tools: nextTools },
-          },
-          messages,
-          finishedRuns,
-        }
-      }
-      if (channel === 'local') {
-        const patched = patchCommittedTool(
-          messages,
-          sessionId,
-          active.runId,
-          event.toolCallId,
-          (t) => ({
-            ...t,
-            status: t.status === 'pending' ? 'running' : t.status,
-            output: nextOutput(t.output),
-          }),
-        )
-        if (patched) {
-          return { streams, messages: patched, finishedRuns }
-        }
-      }
-      return { streams, messages, finishedRuns }
-    }
-    case 'tool_finished': {
-      const updateTool = (t: LiveToolState): LiveToolState => {
-        const elapsed =
-          event.durationMs ??
-          (!event.replayed && t.startedAt !== undefined
-            ? Math.max(0, nowMs - t.startedAt)
-            : undefined)
-        const nextOutput =
-          event.output !== undefined && event.output !== ''
-            ? event.output
-            : t.output
-        return {
-          ...t,
-          status: event.isError ? 'error' : 'done',
-          isError: event.isError,
-          ...(elapsed !== undefined ? { durationMs: elapsed } : {}),
-          ...(nextOutput !== undefined ? { output: nextOutput } : {}),
-          ...(event.resultBlocks ? { resultBlocks: event.resultBlocks } : {}),
-          ...(event.mcpApp ? { mcpApp: event.mcpApp } : {}),
-        }
-      }
-      let nextStreams = streams
-      const liveIdx = active.tools.findIndex((t) => t.id === event.toolCallId)
-      if (liveIdx >= 0) {
-        const nextTools = active.tools.map((t, i) =>
-          i === liveIdx ? updateTool(t) : t,
-        )
-        nextStreams = {
-          ...streams,
-          [sessionId]: { ...active, tools: nextTools },
-        }
-      }
-      if (channel === 'local') {
-        const patched = patchCommittedTool(
-          messages,
-          sessionId,
-          active.runId,
-          event.toolCallId,
-          updateTool,
-        )
-        if (patched) {
-          return {
-            streams: nextStreams,
-            messages: patched,
-            finishedRuns,
-          }
-        }
-      }
-      return { streams: nextStreams, messages, finishedRuns }
-    }
-    case 'message_committed': {
-      if (event.role === 'assistant' && cur) {
-        const deltaSeqCommitted =
-          event.deltaSeq === undefined
-            ? cur.deltaSeqCommitted
-            : Math.max(cur.deltaSeqCommitted ?? -1, event.deltaSeq)
-        if (channel === 'local') {
-          return {
-            streams: setOrDropEmptySuspended(streams, sessionId, {
-              ...(cur.retiredCommits?.includes(event.messageId)
-                ? cur
-                : clearCommittedStep(cur)),
-              deltaSeqCommitted,
-            }),
-            messages,
-            finishedRuns,
-          }
-        }
-        const handedOff = cur.awaitingCommitId === event.messageId
-        const commit: PendingLarkCommit = {
-          messageId: event.messageId,
-          blocks: handedOff ? undefined : cur.blocks,
-          text: handedOff ? '' : stepSpan(cur.text, cur.textStepStart),
-          thinking: handedOff
-            ? ''
-            : stepSpan(cur.thinking, cur.thinkingStepStart),
-        }
-        let next: LiveStreamState = {
-          ...cur,
-          blocks: undefined,
-          thinkingActive: false,
-          textStepCommitted: Boolean(cur.text),
-          thinkingStepCommitted: Boolean(cur.thinking),
-          pendingCommits: [...(cur.pendingCommits ?? []), commit],
-          awaitingCommitId: handedOff ? undefined : cur.awaitingCommitId,
-          textStepStart: cur.text.length,
-          thinkingStepStart: cur.thinking.length,
-          deltaSeqCommitted,
-        }
-        // A row can be admitted before its commit frame (history first, commit second). Retire the
-        // span in this publish so that order needs no later read to clear the preview.
-        if (
-          handedOff ||
-          messages[sessionId]?.some(
-            (message) =>
-              message.role === 'assistant' &&
-              (message.sourceMessageId === event.messageId ||
-                message.nativePart?.messageIds?.includes(event.messageId)),
-          )
-        ) {
-          next = retirePendingCommit(next, commit)
-        }
-        return {
-          streams: setOrDropEmptySuspended(streams, sessionId, next),
-          messages,
-          finishedRuns,
-        }
-      }
-      return {
-        streams,
-        messages:
-          channel === 'local' ? commitResultImages(messages, event) : messages,
-        finishedRuns,
-      }
+  const patch = legacyEventToPatch(event, streams[sessionId])
+  if (!patch) return { streams, messages, finishedRuns }
+  const prevStream = streams[sessionId]
+  const res = applyPatchToState({
+    streams,
+    messages,
+    finishedRuns,
+    sessionId,
+    streamChannel,
+    patch,
+    replayed: 'replayed' in event ? event.replayed : undefined,
+    driver: params.driver,
+    nowMs,
+  })
+  const nextStream = res.streams[sessionId]
+  if (nextStream && nextStream.revision === undefined) {
+    const deltaSeq =
+      event.type === 'message_committed' && event.role === 'assistant'
+        ? event.deltaSeq
+        : undefined
+    const retireId =
+      event.type === 'message_committed' &&
+      event.role === 'assistant' &&
+      streamChannel === 'local'
+        ? event.messageId
+        : undefined
+    if (prevStream !== nextStream || deltaSeq !== undefined || retireId) {
+      copyLegacyMeta(prevStream, nextStream, {
+        ...(deltaSeq !== undefined ? { deltaSeq } : {}),
+        ...(retireId ? { retireId } : {}),
+      })
     }
   }
+  return res
 }
 
-/**
- * The live turn to draw for a session.
- *
- * Nothing here compares the live text with committed messages. Each duplicate is retired by
- * identity instead: a Local commit is taken off in the same publish that lands its message
- * (`commitLiveStep`, #645), a hydrated snapshot belonging to a committed step is dropped by the
- * dispatcher before it is replayed, and a Lark commit's span is retired when the history row with
- * the matching `sourceMessageId` arrives (#625). Text equality is left to the legacy-only
- * `stripCommittedStreamTurn` fallback.
- */
+/** The live turn to draw for a session. */
 export function visibleStream(
   streams: Record<string, LiveStreamState>,
   sessionId: string,
@@ -575,91 +652,15 @@ export function visibleStream(
   return streams[sessionId]
 }
 
-/** The part of a Lark live buffer the step that just committed wrote. */
-function stepSpan(text: string, start: number | undefined): string {
-  const span =
-    start === undefined || start >= text.length ? text : text.slice(start)
-  // The buffer joins steps with a blank line. Those newlines belong to the separator, not to the
-  // step, and an earlier retirement trims them, so they must not be part of the recorded span.
-  return span.replace(/^\n+/, '')
-}
-
-/** Removes one committed step from a Lark live buffer, keeping later steps and their separator. */
-function removeStepSpan(text: string, rawSpan: string): string {
-  let span = rawSpan
-  if (!text || !span) return text
-  let at = text.indexOf(span)
-  if (at < 0) {
-    // A span recorded before separators were stripped may still lead with them.
-    const trimmed = span.replace(/^\n+/, '')
-    if (!trimmed) return text
-    at = text.indexOf(trimmed)
-    if (at >= 0) span = trimmed
-  }
-  if (at < 0) return text
-  const before = text.slice(0, at)
-  const after = text.slice(at + span.length)
-  if (!before) return after.replace(/^\n+/, '')
-  if (!after) return before.replace(/\n+$/, '')
-  return `${before.replace(/\n+$/, '')}\n\n${after.replace(/^\n+/, '')}`
-}
-
-/** Moves a step start after a prefix removal, keeping it on the same uncommitted tail. */
-function shiftStepStart(
-  text: string,
-  start: number | undefined,
-  nextText: string,
-): number | undefined {
-  if (start === undefined) return undefined
-  const tail = start < text.length ? text.slice(start) : ''
-  if (!tail) return nextText.length
-  return nextText.endsWith(tail)
-    ? nextText.length - tail.length
-    : Math.min(start, nextText.length)
-}
-
-function retirePendingCommit(
-  state: LiveStreamState,
-  commit: PendingLarkCommit,
-): LiveStreamState {
-  const remaining = (state.pendingCommits ?? []).filter(
-    (candidate) => candidate !== commit,
-  )
-  const retired = [
-    ...(state.retiredCommits ?? []).filter((id) => id !== commit.messageId),
-    commit.messageId,
-  ].slice(-20)
-  const text = removeStepSpan(state.text, commit.text)
-  const thinking = removeStepSpan(state.thinking, commit.thinking)
-  return {
-    ...state,
-    text,
-    thinking,
-    retiredCommits: retired,
-    textStepStart: shiftStepStart(state.text, state.textStepStart, text),
-    thinkingStepStart: shiftStepStart(
-      state.thinking,
-      state.thinkingStepStart,
-      thinking,
-    ),
-    ...(remaining.length > 0
-      ? { pendingCommits: remaining }
-      : { pendingCommits: undefined }),
-  }
-}
-
 /**
- * Retires the exact Lark live spans whose history rows just landed, keyed on the persisted
- * assistant message the row was delivered as. Returns the same record when nothing matched.
- *
- * A newly admitted receipt for the active run can arrive before its commit frame. Hand off the
- * open step at admission and keep earlier pending previews until their own receipts arrive.
+ * Retires the exact Lark `pendingCommits` entries whose history rows just landed,
+ * keyed strictly by `sourceMessageId`. Uncommitted active tail state is untouched.
  */
 export function retireCommittedLarkSpans(
   streams: Record<string, LiveStreamState>,
   sessionId: string,
   messages: readonly Message[],
-  previousMessages: readonly Message[] = [],
+  _previousMessages: readonly Message[] = [],
 ): Record<string, LiveStreamState> {
   const cur = streams[sessionId]
   if (cur?.channel !== 'lark') return streams
@@ -675,73 +676,62 @@ export function retireCommittedLarkSpans(
     }
   }
   const pending = cur.pendingCommits ?? []
-  let state = cur
-  if (deliveredTools.size && cur.tools.length) {
-    state = {
-      ...cur,
-      tools: cur.tools.filter((tool) => !deliveredTools.has(tool.id)),
-    }
-  }
+  const remaining = pending.filter((commit) => !landed.has(commit.messageId))
   for (const commit of pending) {
-    if (landed.has(commit.messageId)) state = retirePendingCommit(state, commit)
-  }
-  // Only the last assistant can hand off. Behind the tail it must identify the active run.
-  const tail = messages.at(-1)
-  const assistant = messages.findLast((message) => message.role === 'assistant')
-  if (
-    assistant?.sourceMessageId &&
-    (assistant.sourceRunId
-      ? assistant.sourceRunId === state.runId
-      : assistant === tail) &&
-    !previousMessages.some((message) => message.id === assistant.id) &&
-    !state.retiredCommits?.includes(assistant.sourceMessageId) &&
-    !pending.some((commit) => commit.messageId === assistant.sourceMessageId)
-  ) {
-    const remaining = state.pendingCommits ?? []
-    const text = remaining.reduce(
-      (preview, step) => appendStepBlock(preview, step.text, true),
-      '',
-    )
-    const thinking = remaining.reduce(
-      (preview, step) => appendStepBlock(preview, step.thinking, true),
-      '',
-    )
-    state = {
-      ...state,
-      awaitingCommitId: assistant.sourceMessageId,
-      blocks: undefined,
-      text,
-      thinking,
-      thinkingActive: false,
-      textStepStart: text.length,
-      thinkingStepStart: thinking.length,
+    if (landed.has(commit.messageId)) {
+      for (const toolId of commit.toolIds ?? []) deliveredTools.add(toolId)
     }
   }
-  return state === cur
-    ? streams
-    : setOrDropEmptySuspended(streams, sessionId, state)
+  const nextTools =
+    deliveredTools.size && cur.tools.length
+      ? cur.tools.filter((tool) => !deliveredTools.has(tool.id))
+      : cur.tools
+  if (
+    remaining.length === pending.length &&
+    nextTools.length === cur.tools.length
+  ) {
+    return streams
+  }
+  const activeText = cur.pendingCommits?.length
+    ? (cur.activeText ?? '')
+    : cur.text
+  const activeThinking = cur.pendingCommits?.length
+    ? (cur.activeThinking ?? '')
+    : cur.thinking
+  const nextText = [...remaining.map((c) => c.text), activeText]
+    .filter(Boolean)
+    .join('\n\n')
+  const nextThinking = [...remaining.map((c) => c.thinking), activeThinking]
+    .filter(Boolean)
+    .join('\n\n')
+  return setOrDropEmptySuspended(streams, sessionId, {
+    ...cur,
+    text: nextText,
+    thinking: nextThinking,
+    activeText: remaining.length > 0 ? activeText : undefined,
+    activeThinking: remaining.length > 0 ? activeThinking : undefined,
+    tools: nextTools,
+    ...(remaining.length > 0
+      ? { pendingCommits: remaining }
+      : { pendingCommits: undefined }),
+  })
 }
 
-/** The assistant text committed since the last person's message, oldest first. */
 function committedAnswersFor(messages: readonly Message[]): string[] {
   const texts: string[] = []
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]!
     if (message.role === 'user' || message.postedByApp) break
-    if (message.role === 'assistant' && message.text.trim())
+    if (message.role === 'assistant' && message.text.trim()) {
       texts.unshift(message.text.trim())
+    }
   }
   return texts
 }
 
 /**
- * Clears text/thinking from an active Lark `LiveStreamState` for committed history rows that carry
- * no delivery identity, preventing duplicate turns. A Lark group keeps a step's text in the buffer
- * until a read commits it, so a read can also find the buffer holding committed text plus the step
- * that follows — hence the prefix rule here, which the render path does not use.
- *
- * Rows with a `sourceMessageId` are retired exactly by `retireCommittedLarkSpans`; they are ignored
- * here so a fresh step that repeats a modern row's words is never trimmed by text.
+ * Clears text/thinking from an active Lark `LiveStreamState` for legacy committed history rows
+ * that carry no `sourceMessageId`. Rows with `sourceMessageId` are ignored here.
  */
 export function stripCommittedStreamTurn(
   streams: Record<string, LiveStreamState>,

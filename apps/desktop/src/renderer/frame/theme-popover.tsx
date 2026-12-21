@@ -23,6 +23,7 @@ import { errorMessage } from '../errors.ts'
 import { useResolvedThemeMode } from '../theme.ts'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { velaMotion } from '../ui/motion.ts'
+import { hasUnmanagedOpenDialog, useOverlayLayer } from '../ui/overlay-stack.ts'
 import { styles } from './theme-popover-styles.ts'
 
 const MODE_OPTIONS: readonly { value: ThemePreference; label: string }[] = [
@@ -128,6 +129,15 @@ export function ThemePopover({
     panelRef.current?.focus({ preventScroll: true })
   }, [open, updatePosition])
 
+  useOverlayLayer({
+    id: 'theme-popover',
+    kind: 'popover',
+    active: open,
+    blocksAppShortcuts: false,
+    canDismiss: () => !hasUnmanagedOpenDialog(),
+    onDismiss: () => closePopover(true),
+  })
+
   useEffect(() => {
     if (!open) return
     const onPointerDown = (event: PointerEvent) => {
@@ -141,26 +151,11 @@ export function ThemePopover({
       }
       closePopover(false)
     }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      // Yield to any open modal dialog or Command Palette layered above this popover.
-      if (
-        event.defaultPrevented ||
-        document.querySelector('[role="dialog"][data-state="open"]')
-      ) {
-        return
-      }
-      event.preventDefault()
-      event.stopPropagation()
-      closePopover(true)
-    }
     const onResize = () => updatePosition()
     document.addEventListener('pointerdown', onPointerDown, true)
-    document.addEventListener('keydown', onKeyDown)
     window.addEventListener('resize', onResize)
     return () => {
       document.removeEventListener('pointerdown', onPointerDown, true)
-      document.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('resize', onResize)
     }
   }, [open, closePopover, updatePosition])
@@ -216,6 +211,7 @@ export function ThemePopover({
                   ref={panelRef}
                   role="dialog"
                   aria-label="Appearance switcher"
+                  data-overlay-layer="popover"
                   data-update-blocked="false"
                   tabIndex={-1}
                   className={styles.panel}

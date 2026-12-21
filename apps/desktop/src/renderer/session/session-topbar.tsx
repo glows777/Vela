@@ -8,11 +8,12 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import type { ContextType, RefObject } from 'react'
+import { type ContextType, type RefObject, useId } from 'react'
 import type { ContextMenuItem, Project, Session } from '../../shared/bridge.ts'
 import { StateMark } from '../components/state-mark.tsx'
 import { displayState, stateWord } from '../format.ts'
 import { Button } from '../ui/button.tsx'
+import { useOverlayLayer } from '../ui/overlay-stack.ts'
 import { vela } from '../vela.ts'
 import { CheckoutBadge } from './checkout-controls.tsx'
 import type { InspectorNavigation } from './inspector-navigation.ts'
@@ -84,19 +85,19 @@ export function SessionTopbar({
   onStop: () => void
   onOpenLarkChat: () => void
 }) {
+  const renameId = useId()
+  useOverlayLayer({
+    id: `session-inline-rename-${renameId}`,
+    kind: 'inline-edit',
+    active: renaming,
+    blocksAppShortcuts: false,
+    onDismiss: onCancelRename,
+  })
   const state = displayState(session)
   const renameForm = (
     <form
       className={styles.renameForm}
       data-inline-rename="true"
-      onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing || event.key === 'Process') return
-        if (event.key === 'Escape') {
-          event.preventDefault()
-          event.stopPropagation()
-          onCancelRename()
-        }
-      }}
       onSubmit={(event) => {
         event.preventDefault()
         onCommitRename()

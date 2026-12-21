@@ -49,9 +49,13 @@ export interface CliArgs {
   sessions?: SessionsCommand
   sessionsHelp?: boolean
   setup?: boolean
-  setupTarget?: 'lark' | 'github'
+  setupTarget?: 'lark' | 'github' | 'hooks'
   setupRepositories?: string[]
   setupUrl?: string
+  setupHooksYes?: boolean
+  setupHooksDryRun?: boolean
+  setupClaudeSettingsPath?: string
+  setupCodexHooksPath?: string
   /** `-p, --print`: run the given prompts and exit; stdout gets only the last answer (like pi) */
   print: boolean
   /** `--mode text | json` (like pi): json writes one line per runtime event */
@@ -101,7 +105,7 @@ export interface CliArgs {
 }
 
 export const USAGE =
-  'Usage: vela [prompt...] [-p | --mode text|json] [-c | -r | --session <id> | --fork <id>] [--export <id> [output]] [--agent-dir <dir>] [-e <extension>]... [--no-extensions] [--no-session] [--approve | --no-approve] [--model provider/id] [--thinking <level>] [--system-prompt <text|file>]... [--append-system-prompt <text|file>]... [--no-context-files] [-t <tools>] [-nt] [-xt <tools>] [--list-models [search]] [-h | --help] [-v | --version] [-- prompt...]\n       vela sessions <list | read | delete> [options]\n       vela daemon [start | stop | status | run | transfer --confirm]\n       vela update [--check]\n       vela setup [lark]\n       vela setup github owner/repo [owner/repo...] --url https://origin'
+  'Usage: vela [prompt...] [-p | --mode text|json] [-c | -r | --session <id> | --fork <id>] [--export <id> [output]] [--agent-dir <dir>] [-e <extension>]... [--no-extensions] [--no-session] [--approve | --no-approve] [--model provider/id] [--thinking <level>] [--system-prompt <text|file>]... [--append-system-prompt <text|file>]... [--no-context-files] [-t <tools>] [-nt] [-xt <tools>] [--list-models [search]] [-h | --help] [-v | --version] [-- prompt...]\n       vela sessions <list | read | delete> [options]\n       vela daemon [start | stop | status | run | transfer --confirm]\n       vela update [--check]\n       vela setup [lark | hooks [--yes] [--dry-run]]\n       vela setup github owner/repo [owner/repo...] --url https://origin'
 
 export const SESSIONS_HELP = `vela sessions - inspect and manage standalone local Vela sessions
 
@@ -141,7 +145,7 @@ Usage:
   vela sessions <list | read | delete> [options]
   vela update [--check]          Review this installation or only check for updates
   vela daemon [start | stop | status | run | transfer --confirm]
-  vela setup [lark]
+  vela setup [lark | hooks [--yes] [--dry-run]]
   vela setup github owner/repo [owner/repo...] --url https://origin
 
 Daemon:
@@ -432,6 +436,32 @@ export function parseArgs(argv: string[]): CliArgs {
   if (sessionsStart !== -1) {
     if (sessionsStart === 2) args.agentDir = argv[1]
     parseSessionsArgs(argv.slice(sessionsStart + 1), args)
+    return args
+  }
+  if (argv[0] === 'setup' && argv[1] === 'hooks') {
+    args.setup = true
+    args.setupTarget = 'hooks'
+    for (let i = 2; i < argv.length; i++) {
+      const arg = argv[i]!
+      const value = () => {
+        const next = argv[++i]
+        if (!next || next.startsWith('-'))
+          throw new Error(`${arg} requires a value`)
+        return next
+      }
+      if (arg === '--help' || arg === '-h') args.help = true
+      else if (arg === '--yes' || arg === '-y') args.setupHooksYes = true
+      else if (arg === '--dry-run') args.setupHooksDryRun = true
+      else if (arg === '--claude-settings')
+        args.setupClaudeSettingsPath = value()
+      else if (arg === '--codex-hooks') args.setupCodexHooksPath = value()
+      else if (arg.startsWith('-'))
+        throw new Error(`Unknown hooks setup option ${arg}`)
+      else
+        throw new Error(
+          `vela setup hooks does not accept positional arguments: ${arg}`,
+        )
+    }
     return args
   }
   if (argv[0] === 'setup' && argv[1] === 'github') {

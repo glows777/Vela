@@ -28,7 +28,6 @@ import { composerDraft } from '../components/composer-drafts.ts'
 import type { Conversation } from '../components/conversation.tsx'
 import { readyFile } from '../components/draft-files.ts'
 import { errorMessage } from '../errors.ts'
-import { FIND_IN_SESSION_EVENT } from '../frame/use-app-shortcuts.ts'
 import { resolveUiSlashSubmission } from '../intelligent-ui/ui-command.ts'
 import { openDesktopFolder } from '../owner-api.ts'
 import { useStoreSelector } from '../store.ts'
@@ -559,43 +558,6 @@ export function useHerdrQueueDockActions({
     handleEdit,
     handleRemove,
     handleClear,
-  }
-}
-
-/** Listens for `⌘F` / `Ctrl+F` find events on the active Herdr chat `<main>` container. */
-export function useHerdrFindInSession(
-  containerRef: RefObject<HTMLElement | null>,
-  address: string,
-  enabled: boolean,
-): {
-  findOpen: boolean
-  findFocusSeq: number
-  closeFind: () => void
-} {
-  const [findOpen, setFindOpen] = useState(false)
-  const [findFocusSeq, setFindFocusSeq] = useState(0)
-  const [tracked, setTracked] = useState(address)
-
-  if (tracked !== address) {
-    setTracked(address)
-    setFindOpen(false)
-  }
-
-  useEffect(() => {
-    const node = containerRef.current
-    if (!node || !enabled) return
-    const openFind = () => {
-      setFindOpen(true)
-      setFindFocusSeq((value) => value + 1)
-    }
-    node.addEventListener(FIND_IN_SESSION_EVENT, openFind)
-    return () => node.removeEventListener(FIND_IN_SESSION_EVENT, openFind)
-  }, [containerRef, enabled])
-
-  return {
-    findOpen,
-    findFocusSeq,
-    closeFind: () => setFindOpen(false),
   }
 }
 

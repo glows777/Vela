@@ -410,6 +410,19 @@ export function NewAgentDialog({
     const shouldSendBypass =
       supportsHerdrBypassPermissions(agent) &&
       (bypassTouchedRef.current || bypassLoadedRef.current)
+    const trimmedFolder = targetFolder.trim()
+    const trimmedName = name.trim()
+    const intent = {
+      agent,
+      machine: targetMachine === LOCAL_MACHINE_VALUE ? null : targetMachine,
+      ...(trimmedFolder ? { folder: trimmedFolder } : {}),
+      ...(trimmedName ? { name: trimmedName } : {}),
+      ...(trimmedFirstMessage ? { firstMessage: trimmedFirstMessage } : {}),
+      ...(targetSpaceId && !targetSpaceId.startsWith('folder:')
+        ? { spaceId: targetSpaceId }
+        : {}),
+      ...(shouldSendBypass ? { bypassPermissions } : {}),
+    }
     const input = buildHerdrRunInput({
       machine: targetMachine,
       agent,
@@ -420,15 +433,15 @@ export function NewAgentDialog({
       ...(shouldSendBypass ? { bypassPermissions } : {}),
     })
     const engineLabel = herdrEngineDisplayName(agent)
-    const trimmedFolder = targetFolder.trim()
     const title =
-      name.trim() ||
+      trimmedName ||
       selectedSpace?.name ||
       (trimmedFolder ? pathBasename(trimmedFolder) : '') ||
       engineLabel
     // Close modal immediately on Frame 0 and transition into the staged startup view.
     onOpenChange(false)
     onLaunch({
+      intent,
       input,
       engineLabel,
       title,

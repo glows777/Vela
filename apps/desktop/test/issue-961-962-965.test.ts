@@ -211,7 +211,7 @@ beforeAll(async () => {
   )
   await Bun.write(
     join(scratch, 'clear.html'),
-    '<!doctype html><meta charset="utf-8"><script>for(const k of ["vela:sidebar-groups-collapsed","vela:last-view","vela:composer-drafts","vela:rail-width","vela:theme"])try{localStorage.removeItem(k)}catch{}</script>',
+    '<!doctype html><meta charset="utf-8"><script>for(const k of ["vela:sidebar-groups-collapsed","vela:last-view","vela:composer-drafts","vela:rail-width","vela:layout:v1","vela:theme"])try{localStorage.removeItem(k)}catch{}</script>',
   )
   const entry = join(scratch, 'electron.cjs')
   await Bun.write(
@@ -268,6 +268,7 @@ async function openRenderer(clearLastView = true) {
         'vela:sidebar-groups-collapsed',
         'vela:composer-drafts',
         'vela:rail-width',
+        'vela:layout:v1',
         'vela:theme',
         ...(dropLastView ? ['vela:last-view'] : []),
       ]) {

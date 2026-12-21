@@ -1,5 +1,12 @@
 /** Serializable Herdr protocol types and IPC contract shared across Electron processes. */
 
+import type { Message, MessageToolCall } from './bridge-messages.ts'
+import type {
+  CanonicalLiveTurn,
+  CanonicalTurn,
+  HerdrLaunchAgentIntent,
+  HerdrSidebarTree,
+} from './herdr-canonical.ts'
 import type {
   HerdrApprovalAction,
   HerdrApprovalKind,
@@ -46,7 +53,17 @@ import {
   type HerdrTakenQueuedItem,
   type HerdrTerminalQueueState,
 } from './herdr-queue.ts'
+import type { OutputImage } from './images.ts'
 
+export {
+  HERDR_ATTACH_CONTROL,
+  HERDR_ATTACH_EVENT,
+  HERDR_LIVE_PREVIEW,
+  HERDR_NAVIGATE_TERMINAL,
+  HERDR_REQUEST,
+  HERDR_SNAPSHOT,
+  HERDR_TRANSCRIPT_UPDATE,
+} from './protocol/methods.ts'
 export type {
   HerdrApprovalAction,
   HerdrApprovalKind,
@@ -74,8 +91,6 @@ export type {
   HerdrSettings,
   HerdrSideChatAskInput,
   HerdrSideChatAskResult,
-  HerdrSideChatCancelInput,
-  HerdrSideChatCloseInput,
   HerdrSideChatErrorCode,
   HerdrSideChatVia,
   HerdrSpaceRenameInput,
@@ -89,14 +104,6 @@ export {
   HERDR_MAX_QUEUE_ATTACHMENTS,
   HERDR_MAX_QUEUE_ITEMS,
 }
-
-export const HERDR_REQUEST = 'vela:herdr-request'
-export const HERDR_SNAPSHOT = 'vela:herdr-snapshot'
-export const HERDR_ATTACH_EVENT = 'vela:herdr-attach-event'
-export const HERDR_ATTACH_CONTROL = 'vela:herdr-attach-control'
-export const HERDR_TRANSCRIPT_UPDATE = 'vela:herdr-transcript-update'
-export const HERDR_LIVE_PREVIEW = 'vela:herdr-live-preview'
-export const HERDR_NAVIGATE_TERMINAL = 'vela:herdr-navigate-terminal'
 
 /** Maximum raw byte length accepted by `terminal.put` (8 MiB). */
 export const HERDR_MAX_PUT_BYTES = 8 * 1024 * 1024
@@ -233,6 +240,8 @@ export type HerdrSnapshot = {
   herdrAppAvailable: boolean
   /** Auto-resolved session titles keyed by qualified terminal address. */
   sessionTitles: Record<string, string>
+  /** Host-canonical sidebar projection (machine -> space -> agent/process/shell + attention + panes). */
+  sidebarTree?: HerdrSidebarTree<HerdrTerminal>
   /** Desktop-managed per-terminal follow-up message queues keyed by qualified terminal address. */
   queues?: Record<string, HerdrTerminalQueueState>
   error?: string
@@ -457,10 +466,12 @@ export type HerdrLivePreview = {
   updatedAt: number
 }
 
-export type HerdrTranscriptState<TMessage = unknown> = {
+export type HerdrTranscriptState<TMessage = Message> = {
   terminal: string
   binding: HerdrTranscriptBinding
   messages: TMessage[]
+  canonicalTurns?: CanonicalTurn<TMessage, MessageToolCall, OutputImage>[]
+  liveTurn?: CanonicalLiveTurn | null
   model?: string
   sessionTitle?: string
   effort?: string
@@ -477,6 +488,7 @@ export type HerdrRequest =
   | { method: 'getSnapshot' }
   | { method: 'reconnect' }
   | { method: 'run'; input: HerdrRunInput }
+  | { method: 'launchAgent'; intent: HerdrLaunchAgentIntent }
   | { method: 'get'; terminal: string }
   | { method: 'kill'; terminal: string }
   | { method: 'rm'; terminal: string }
@@ -552,6 +564,7 @@ export interface HerdrBridge<TMessage = unknown> {
   onSnapshot(listener: (snapshot: HerdrSnapshot) => void): () => void
   reconnect(): Promise<void>
   run(input: HerdrRunInput): Promise<HerdrTerminal>
+  launchAgent?(intent: HerdrLaunchAgentIntent): Promise<HerdrTerminal>
   get(terminal: string): Promise<HerdrTerminal>
   kill(terminal: string): Promise<HerdrTerminal>
   rm(terminal: string): Promise<void>

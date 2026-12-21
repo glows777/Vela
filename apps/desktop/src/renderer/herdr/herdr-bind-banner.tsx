@@ -1,10 +1,11 @@
 /** Manual transcript picker banner shown for unbound bindable Herdr agent terminals. */
 
 import { ChevronDown, Link2, Loader2 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { HerdrTranscriptCandidate } from '../../shared/herdr.ts'
 import { errorMessage } from '../errors.ts'
 import { Button } from '../ui/button.tsx'
+import { hasUnmanagedOpenDialog, useOverlayLayer } from '../ui/overlay-stack.ts'
 
 const BINDABLE_ENGINES = new Set(['claude', 'agy', 'pi', 'codex', 'vela'])
 
@@ -26,11 +27,21 @@ export function HerdrBindBanner({
   listCandidates: () => Promise<HerdrTranscriptCandidate[]>
   onBind: (sessionId: string, path: string) => Promise<void>
 }) {
+  const bannerId = useId()
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [candidates, setCandidates] = useState<HerdrTranscriptCandidate[]>([])
   const [error, setError] = useState<string | null>(null)
   const wrapRef = useRef<HTMLDivElement>(null)
+
+  useOverlayLayer({
+    id: `herdr-bind-banner-${bannerId}`,
+    kind: 'popover',
+    active: open,
+    blocksAppShortcuts: false,
+    canDismiss: () => !hasUnmanagedOpenDialog(),
+    onDismiss: () => setOpen(false),
+  })
 
   useEffect(() => {
     if (!open) return
@@ -43,14 +54,9 @@ export function HerdrBindBanner({
         setOpen(false)
       }
     }
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false)
-    }
     window.addEventListener('mousedown', onDown)
-    window.addEventListener('keydown', onKey)
     return () => {
       window.removeEventListener('mousedown', onDown)
-      window.removeEventListener('keydown', onKey)
     }
   }, [open])
 
@@ -114,6 +120,7 @@ export function HerdrBindBanner({
         <div
           className="absolute right-0 top-[calc(100%+6px)] z-20 w-[380px] max-h-[300px] overflow-y-auto p-1.5 rounded-inner border border-paper-edge bg-paper shadow-popover"
           role="dialog"
+          data-overlay-layer="popover"
           aria-label="Bind transcript"
         >
           {busy ? (

@@ -363,8 +363,8 @@ test('listRuntimeSessionMessages handles exact page multiples, empty sessions, a
   )
 })
 
-test('backward message pagination and filtered/ordered event queries work locally and over daemon IPC (protocol v13)', async () => {
-  expect(DAEMON_PROTOCOL_VERSION).toBe(13)
+test('backward message pagination and filtered/ordered event queries work locally and over daemon IPC (protocol v14)', async () => {
+  expect(DAEMON_PROTOCOL_VERSION).toBe(14)
 
   const agentDir = makeTempDir('vhq-rt-')
   const sessionId = 's-hq'
@@ -396,17 +396,17 @@ test('backward message pagination and filtered/ordered event queries work locall
     registerSignalHandlers: false,
   })
   cleanups.push(() => daemon.close('test-cleanup'))
-  expect(daemon.hello.protocolVersion).toBe(13)
+  expect(daemon.hello.protocolVersion).toBe(14)
 
-  // Handshake rejects protocol 12 client against protocol 13 daemon.
+  // Handshake rejects protocol 13 client against protocol 14 daemon.
   await expect(
     connectRuntime({
       agentDir,
       socketPath: daemon.socketPath,
       autoStart: false,
-      protocolVersion: 12,
+      protocolVersion: 13,
     }),
-  ).rejects.toThrow('expected 12, got 13')
+  ).rejects.toThrow('expected 13, got 14')
 
   const client = await connectRuntime({
     agentDir,
@@ -416,12 +416,12 @@ test('backward message pagination and filtered/ordered event queries work locall
   cleanups.push(() => client.dispose())
   await assertRuntimeQueries(client, sessionId)
 
-  // Handshake rejects protocol 12 daemon against default protocol 13 client.
+  // Handshake rejects protocol 13 daemon against default protocol 14 client.
   const oldDir = makeTempDir('vhq-old-')
   const oldDaemon = await startDaemonServer({
     agentDir: oldDir,
     hostEnv: {},
-    protocolVersion: 12,
+    protocolVersion: 13,
     enableWebhooks: false,
     enableLark: false,
     docs: false,
@@ -434,5 +434,5 @@ test('backward message pagination and filtered/ordered event queries work locall
       socketPath: oldDaemon.socketPath,
       autoStart: false,
     }),
-  ).rejects.toThrow('expected 13, got 12')
+  ).rejects.toThrow('expected 14, got 13')
 })

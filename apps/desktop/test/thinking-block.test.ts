@@ -1,8 +1,14 @@
 import { afterEach, expect, test } from 'bun:test'
-import { createElement } from 'react'
+import { createElement, StrictMode } from 'react'
+import { flushSync } from 'react-dom'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { LiveStreamTurn } from '../src/renderer/components/live-turn.tsx'
 import { MessageView } from '../src/renderer/components/message.tsx'
+import {
+  isUnclaimedFocus,
+  ThinkingBlock,
+} from '../src/renderer/components/thinking-block.tsx'
 import {
   claimThinkingFocus,
   clearThinkingHandoff,
@@ -146,4 +152,267 @@ test('keyboard focus is handed from the live toggle to the committed one, once a
   releaseThinkingFocus('sess-1')
   expect(thinkingFocusClaim('sess-1')).toBe(0)
   expect(takeThinkingFocus('sess-1')).toBe(false)
+})
+
+test('isUnclaimedFocus treats body and Radix dialog fallback containers as unclaimed while preserving focus on real controls', () => {
+  const prevDoc = globalThis.document
+  const makeEl = (attrs: Record<string, string>, classes: string[] = []) =>
+    ({
+      getAttribute: (name: string) => attrs[name] ?? null,
+      classList: { contains: (cls: string) => classes.includes(cls) },
+    }) as unknown as Element
+  const fakeBody = makeEl({})
+  const fakeRoot = makeEl({})
+  ;(globalThis as { document?: unknown }).document = {
+    body: fakeBody,
+    documentElement: fakeRoot,
+  }
+  try {
+    expect(isUnclaimedFocus(null)).toBe(true)
+    expect(isUnclaimedFocus(fakeBody)).toBe(true)
+    expect(isUnclaimedFocus(fakeRoot)).toBe(true)
+    expect(isUnclaimedFocus(makeEl({ role: 'dialog' }))).toBe(true)
+    expect(isUnclaimedFocus(makeEl({ 'data-overlay-layer': 'dialog' }))).toBe(
+      true,
+    )
+    expect(isUnclaimedFocus(makeEl({}, ['vela-sheet-content']))).toBe(true)
+    expect(isUnclaimedFocus(makeEl({}))).toBe(false)
+    expect(isUnclaimedFocus(makeEl({ 'data-role': 'composer' }))).toBe(false)
+  } finally {
+    ;(globalThis as { document?: unknown }).document = prevDoc
+  }
+})
+
+function installMiniDom() {
+  class MiniNode {
+    childNodes: MiniNode[] = []
+    parentNode: MiniNode | null = null
+    attrs = new Map<string, string>()
+    style: Record<string, unknown> = {
+      setProperty: () => {},
+      removeProperty: () => {},
+    }
+    nodeName: string
+    tagName: string
+    nodeType: number
+    ownerDocument: unknown = null
+    isConnected = false
+    textContent = ''
+    constructor(type: number, name: string) {
+      this.nodeType = type
+      this.nodeName = name
+      this.tagName = name.toUpperCase()
+    }
+    setConnected(v: boolean) {
+      this.isConnected = v
+      for (const c of this.childNodes) c.setConnected(v)
+    }
+    appendChild(child: MiniNode) {
+      return this.insertBefore(child, null)
+    }
+    insertBefore(child: MiniNode, ref: MiniNode | null) {
+      if (child.parentNode) child.parentNode.removeChild(child)
+      child.parentNode = this
+      const idx = ref ? this.childNodes.indexOf(ref) : -1
+      if (idx >= 0) this.childNodes.splice(idx, 0, child)
+      else this.childNodes.push(child)
+      child.setConnected(this.isConnected)
+      return child
+    }
+    removeChild(child: MiniNode) {
+      const idx = this.childNodes.indexOf(child)
+      if (idx >= 0) this.childNodes.splice(idx, 1)
+      child.parentNode = null
+      child.setConnected(false)
+      return child
+    }
+    setAttribute(k: string, v: string) {
+      this.attrs.set(k, String(v))
+    }
+    getAttribute(k: string) {
+      return this.attrs.get(k) ?? null
+    }
+    removeAttribute(k: string) {
+      this.attrs.delete(k)
+    }
+    hasAttribute(k: string) {
+      return this.attrs.has(k)
+    }
+    addEventListener() {}
+    removeEventListener() {}
+    focus() {}
+    get classList() {
+      return { contains: () => false }
+    }
+    get className() {
+      return this.attrs.get('class') ?? ''
+    }
+    set className(v: string) {
+      this.attrs.set('class', v)
+    }
+    get firstChild() {
+      return this.childNodes[0] ?? null
+    }
+  }
+  const collect = (
+    node: MiniNode,
+    pred: (n: MiniNode) => boolean,
+    out: MiniNode[] = [],
+  ): MiniNode[] => {
+    for (const c of node.childNodes) {
+      if (pred(c)) out.push(c)
+      collect(c, pred, out)
+    }
+    return out
+  }
+  const doc: Record<string, unknown> = {}
+  const body = new MiniNode(1, 'body')
+  body.isConnected = true
+  const rootEl = new MiniNode(1, 'div')
+  body.appendChild(rootEl)
+  Object.assign(doc, {
+    nodeType: 9,
+    body,
+    documentElement: body,
+    activeElement: body,
+    defaultView: globalThis,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    createElement: (tag: string) => {
+      const n = new MiniNode(1, tag)
+      n.ownerDocument = doc
+      return n
+    },
+    createElementNS: (_ns: string, tag: string) => {
+      const n = new MiniNode(1, tag)
+      n.ownerDocument = doc
+      return n
+    },
+    createTextNode: (t: string) => {
+      const n = new MiniNode(3, '#text')
+      n.textContent = t
+      n.ownerDocument = doc
+      return n
+    },
+    createComment: (t: string) => {
+      const n = new MiniNode(8, '#comment')
+      n.textContent = t
+      n.ownerDocument = doc
+      return n
+    },
+    querySelectorAll: (sel: string) => {
+      const m = sel.match(/^\[([^\]]+)\]$/)
+      if (m) return collect(body, (n) => n.attrs.has(m[1]!))
+      return []
+    },
+  })
+  body.ownerDocument = doc
+  rootEl.ownerDocument = doc
+  return {
+    doc,
+    rootEl,
+    buttonsIn: (node: MiniNode) =>
+      collect(node, (n) => n.nodeName === 'button'),
+  }
+}
+
+test('earlier committed turns never steal a later live turn handoff when live unmounts before committed mounts', async () => {
+  const prevWin = (globalThis as { window?: unknown }).window
+  const prevDoc = (globalThis as { document?: unknown }).document
+  const prevNav = (globalThis as { navigator?: unknown }).navigator
+  const prevIframe = (globalThis as { HTMLIFrameElement?: unknown })
+    .HTMLIFrameElement
+  const mini = installMiniDom()
+  ;(globalThis as { window?: unknown }).window = globalThis
+  ;(globalThis as { document?: unknown }).document = mini.doc
+  ;(globalThis as { navigator?: unknown }).navigator = { userAgent: 'bun' }
+  ;(globalThis as { HTMLIFrameElement?: unknown }).HTMLIFrameElement =
+    function HTMLIFrameElement() {}
+  const host = mini.rootEl
+  const root = createRoot(host as unknown as Element)
+  const renderApp = (turns: { id: string; live?: boolean }[]) => {
+    const children: ReturnType<typeof createElement>[] = []
+    for (const t of turns) {
+      children.push(
+        createElement(ThinkingBlock, {
+          key: t.id,
+          text: `Thought for ${t.id}`,
+          active: Boolean(t.live),
+          sessionId: 'sess-race',
+          blockId: t.live ? LIVE_THINKING_BLOCK : t.id,
+        }),
+      )
+    }
+    flushSync(() => {
+      root.render(
+        createElement(
+          StrictMode,
+          null,
+          createElement('div', null, ...children),
+        ),
+      )
+    })
+  }
+  try {
+    // 1. Turn 1 and Turn 2 commit (initially collapsed) and settle past initial mount.
+    renderApp([{ id: 'm-1' }, { id: 'm-2' }])
+    await new Promise((r) => setTimeout(r, 20))
+    expect(
+      mini.buttonsIn(host).map((b) => b.getAttribute('aria-expanded')),
+    ).toEqual(['false', 'false'])
+
+    // 2. Turn 3 streams live and the reader opens its reasoning toggle.
+    renderApp([{ id: 'm-1' }, { id: 'm-2' }, { id: 'live-3', live: true }])
+    setThinkingOpen('sess-race', LIVE_THINKING_BLOCK, true)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(
+      mini.buttonsIn(host).map((b) => b.getAttribute('aria-expanded')),
+    ).toEqual(['false', 'false', 'true'])
+
+    // 3. step_committed arrives before local message: Turn 3 live unmounts while only Turn 1 & 2 exist.
+    renderApp([{ id: 'm-1' }, { id: 'm-2' }])
+    await new Promise((r) => setTimeout(r, 20))
+    expect(
+      mini.buttonsIn(host).map((b) => b.getAttribute('aria-expanded')),
+    ).toEqual(['false', 'false'])
+
+    // 4. Local message commits Turn 3: Turn 3 adopts the handoff; Turn 1 & 2 stay collapsed.
+    renderApp([{ id: 'm-1' }, { id: 'm-2' }, { id: 'm-3' }])
+    await new Promise((r) => setTimeout(r, 20))
+    expect(
+      mini.buttonsIn(host).map((b) => b.getAttribute('aria-expanded')),
+    ).toEqual(['false', 'false', 'true'])
+
+    // 5. Conversely, if Turn 4 committed mounts 1 frame BEFORE Turn 4 live unmounts (Herdr preview),
+    // Turn 4 still adopts when Turn 4 live unmounts in the same epoch while Turn 1..3 remain unchanged.
+    renderApp([
+      { id: 'm-1' },
+      { id: 'm-2' },
+      { id: 'm-3' },
+      { id: 'live-4', live: true },
+    ])
+    setThinkingOpen('sess-race', LIVE_THINKING_BLOCK, true)
+    await new Promise((r) => setTimeout(r, 20))
+    renderApp([
+      { id: 'm-1' },
+      { id: 'm-2' },
+      { id: 'm-3' },
+      { id: 'm-4' },
+      { id: 'live-4', live: true },
+    ])
+    await new Promise((r) => setTimeout(r, 20))
+    renderApp([{ id: 'm-1' }, { id: 'm-2' }, { id: 'm-3' }, { id: 'm-4' }])
+    await new Promise((r) => setTimeout(r, 20))
+    expect(
+      mini.buttonsIn(host).map((b) => b.getAttribute('aria-expanded')),
+    ).toEqual(['false', 'false', 'true', 'true'])
+  } finally {
+    flushSync(() => root.unmount())
+    await new Promise((r) => setTimeout(r, 20))
+    ;(globalThis as { window?: unknown }).window = prevWin
+    ;(globalThis as { document?: unknown }).document = prevDoc
+    ;(globalThis as { navigator?: unknown }).navigator = prevNav
+    ;(globalThis as { HTMLIFrameElement?: unknown }).HTMLIFrameElement =
+      prevIframe
+  }
 })

@@ -81,6 +81,120 @@
     newlines: number
     selectedBytes: number
     start: number
+  type LiveReplyBlock = | {
+      type: 'text' | 'thinking'
+      text: string
+      index?: number
+      commentary?: boolean
+      }
+      | { type: 'tool'; id: string; index?: number }
+  interface LiveToolSnapshot
+    details?: unknown
+    durationMs?: number | undefined
+    finishSeq?: number | undefined
+    id: string
+    input?: unknown
+    isError?: boolean | undefined
+    name: string
+    output?: string | undefined
+    result?: unknown
+    startedAt?: number | undefined
+    status: "pending" | "running" | "error" | "done"
+  type LiveTurnDeltaOp = | { kind: 'reasoning_state'; active: boolean }
+      | { kind: 'thinking_delta'; contentIndex: number; delta: string }
+      | {
+      kind: 'text_delta'
+      contentIndex: number
+      delta: string
+      commentary?: true
+      }
+      | {
+      kind: 'toolcall_end'
+      contentIndex: number
+      toolCallId: string
+      toolName: string
+      input: unknown
+      }
+      | {
+      kind: 'tool_output_delta'
+      toolCallId: string
+      toolName: string
+      delta: string
+      replace?: boolean
+      }
+  type LiveTurnPatch = | { kind: 'run_started'; runId: string; reset?: boolean }
+      | { kind: 'deltas'; runId: string; ops: LiveTurnDeltaOp[] }
+      | {
+      kind: 'tool_started'
+      runId: string
+      toolCallId: string
+      toolName: string
+      input?: unknown
+      }
+      | {
+      kind: 'tool_finished'
+      runId: string
+      toolCallId: string
+      toolName: string
+      isError: boolean
+      durationMs?: number
+      output?: string
+      details?: unknown
+      result?: unknown
+      seq: number
+      }
+      | {
+      kind: 'step_committed'
+      runId: string
+      messageId: string
+      role: 'assistant'
+      committedToolIds: string[]
+      stepText: string
+      stepThinking: string
+      stepBlocks: LiveReplyBlock[]
+      }
+      | {
+      kind: 'tool_committed'
+      runId: string
+      messageId: string
+      toolOutputs?: { toolCallId: string; output: unknown }[]
+      }
+      | {
+      kind: 'run_finished'
+      runId: string
+      status:
+      | 'completed'
+      | 'stopped'
+      | 'failed'
+      | 'waiting_human'
+      | 'interrupted'
+      }
+      | { kind: 'reset' }
+  interface LiveTurnPatchEvent
+    baseRevision: number
+    durableThroughSeq: number
+    patch: LiveTurnPatch
+    revision: number
+    sessionId: string
+    type: "live_turn_patch"
+  type LiveTurnPatchListener = (event: LiveTurnPatchEvent) => void
+  interface LiveTurnSnapshot
+    blocks: LiveReplyBlock[]
+    durableThroughSeq: number
+    lastCommittedMessageId?: string | undefined
+    revision: number
+    runId: string
+    sessionId: string
+    status: LiveTurnStatus
+    text: string
+    thinking: string
+    thinkingActive: boolean
+    tools: LiveToolSnapshot[]
+  interface LiveTurnState
+    durableThroughSeq: number
+    liveTurn: LiveTurnSnapshot | null
+    revision: number
+  type LiveTurnStatus = 'streaming' | 'waiting_human' | 'committed'
   function loadConfig: (options?: LoadConfigOptions) => VelaConfig
   interface LoadConfigOptions
     agentDir?: string | undefined
@@ -110,12 +224,12 @@
     readonly channels: { list(): Promise<ChannelStatusInfo[]>; setEnabled(name: string, enabled: boolean): Promise<ChannelStatusInfo>; chats(channel: string): Promise<ChannelChatInfo[]>; submit(channel: string, input: ChannelHostSubmitInput): Promise<ChannelHostSubmitResult>; subscribe(listener: ChannelRuntimeEventListener): () => void; }
     readonly drivers: { list(): Promise<DriverInfo[]>; models(id: string, options?: { sessionId?: string; refresh?: boolean; }): Promise<DriverModelOptions>; }
     readonly environments: { list(): Promise<OwnerEnvironment[]>; save(name: string, definition: OwnerEnvironmentInput, options?: { force?: boolean; }): Promise<void>; delete(name: string): Promise<void>; restart(name: string, options?: { force?: boolean; }): Promise<void>; catalog(): Promise<HostAssetCatalog>; }
-    readonly events: { list(options?: { sessionId?: string; projectId?: string; afterSeq?: number; limit?: number; types?: readonly RuntimeEvent["type"][]; order?: "asc" | "desc"; }): Promise<RuntimeEvent[]>; bufferedDeltas(sessionId: string, afterSeq?: number): Promise<StreamDeltaEvent[]>; subscribe(listener: RuntimeEventListener): () => void; subscribeDeltas(listener: StreamDeltaListener): () => void; }
+    readonly events: { list(options?: { sessionId?: string; projectId?: string; afterSeq?: number; limit?: number; types?: readonly RuntimeEvent["type"][]; order?: "asc" | "desc"; }): Promise<RuntimeEvent[]>; subscribe(listener: RuntimeEventListener): () => void; subscribeDeltas(listener: StreamDeltaListener): () => void; }
     readonly jobs: { list(sessionId?: string): Promise<BackgroundTask[]>; stop(sessionId: string, jobId: string): Promise<BackgroundSnapshot>; promoteForeground(sessionId: string, toolCallId?: string): Promise<string[]>; }
     readonly memory: { list(projectId?: string | null): Promise<MemoryEntry[]>; get(filename: string, projectId?: string | null): Promise<MemoryEntry | null>; save(entry: Pick<MemoryEntry, "name" | "type" | "description" | "content" | "sources">, options?: { projectId?: string | null; targetFilename?: string; }): Promise<string>; delete(filename: string, projectId?: string | null): Promise<boolean>; lint(projectId?: string | null): Promise<MemoryReport[]>; }
     readonly oauthRegistrations: { get(provider: string): Promise<OAuthRegistration | undefined>; set(provider: string, registration: OAuthRegistration): Promise<void>; delete(provider: string): Promise<boolean>; }
     readonly projects: { getInstructions(id: string): Promise<ProjectInstructions>; saveInstructions(id: string, content: string): Promise<ProjectInstructions>; usage(id: string): Promise<ProjectUsage>; list(options?: { includeArchived?: boolean; }): Promise<ProjectRecord[]>; get(id: string): Promise<ProjectRecord | undefined>; ensureHub(id: string): Promise<ProjectRecord | undefined>; getByCwd(cwd: string): Promise<ProjectRecord | undefined>; create(input: CreateProjectInput): Promise<ProjectRecord>; update(id: string, patch: UpdateProjectInput): Promise<ProjectRecord>; remove(id: string, options?: { deleteSessions?: boolean; }): Promise<boolean>; }
-    readonly sessions: { list(options?: { projectId?: string | null; includeArchived?: boolean; }): Promise<SessionRecord[]>; listSummaries(options?: RuntimeSummaryListOptions): Promise<RuntimeSummary[]>; get(id: string): Promise<SessionRecord | undefined>; create(input?: CreateSessionInput): Promise<SessionRecord>; setArchived(id: string, archived: boolean): Promise<SessionRecord>; rename(id: string, name: string | null): Promise<SessionRecord>; delete(id: string, options?: { force?: boolean; }): Promise<boolean>; reset(id: string): Promise<SessionRecord>; status(id: string): Promise<SessionStatusInfo>; activity(input: SessionActivityInput): Promise<SessionActivity[]>; searchMessages(input: MessageSearchInput): Promise<MessageSearchResult[]>; messages(input: { aroundMessageId?: string; before?: string; recent?: boolean; sessionId: string; cursor?: string; limit?: number; }): Promise<RuntimeMessagePage>; configure(sessionId: string, override: RuntimeSessionOverride): Promise<void>; setDriver(sessionId: string, driver: string, options?: { model?: string | null; thinkingLevel?: string | null; }): Promise<SessionRecord>; setModel(sessionId: string, modelRef: string): Promise<ModelInfo>; setMode(sessionId: string, mode: string): Promise<string>; setThinkingLevel(sessionId: string, level: ThinkingLevel): Promise<ThinkingLevel>; compact(sessionId: string, instructions?: string): Promise<CompactionResult | undefined>; branchInfo(sessionId: string): Promise<SessionBranchInfo>; forkPreview(sessionId: string): Promise<ForkCheckout | null>; tree(sessionId: string): Promise<{ tree: SessionTreeNode[]; branch: SessionEntry[]; entries: SessionEntry[]; leafId: string | null; }>; navigateTree(sessionId: string, targetId: string, options?: NavigateTreeOptions): Promise<{ editorText?: string; cancelled: boolean; branch: SessionEntry[]; }>; setLabel(sessionId: string, entryId: string, label: string | undefined): Promise<void>; fork(sessionId: string, entryId: string, options?: ForkOptions): Promise<{ cancelled: boolean; sessionId?: string; selectedText?: string; }>; clone(sessionId: string, options?: Omit<ForkOptions, "position">): Promise<{ cancelled: boolean; sessionId?: string; selectedText?: string; }>; diff(sessionId: string, options: SessionDiffOptions): Promise<SessionDiff>; inspect(sessionId: string, options?: { previewPrompt?: boolean; includeEntries?: boolean; }): Promise<RuntimeSessionInspection>; execBash(sessionId: string, command: string, options?: { excludeFromContext?: boolean; id?: string; }): Promise<BashResult>; abortBash(sessionId: string): Promise<void>; runCommand(sessionId: string, input: string): Promise<{ handled: boolean; }>; clearQueue(sessionId: string): Promise<{ steering: string[]; }>; export(sessionId: string, format: "jsonl" | "html", outputPath?: string, baseCwd?: string): Promise<string>; }
+    readonly sessions: { list(options?: { projectId?: string | null; includeArchived?: boolean; }): Promise<SessionRecord[]>; listSummaries(options?: RuntimeSummaryListOptions): Promise<RuntimeSummary[]>; get(id: string): Promise<SessionRecord | undefined>; create(input?: CreateSessionInput): Promise<SessionRecord>; setArchived(id: string, archived: boolean): Promise<SessionRecord>; rename(id: string, name: string | null): Promise<SessionRecord>; delete(id: string, options?: { force?: boolean; }): Promise<boolean>; reset(id: string): Promise<SessionRecord>; status(id: string): Promise<SessionStatusInfo>; getLiveState(sessionId: string): Promise<LiveTurnState>; subscribeLiveState(listener: LiveTurnPatchListener): () => void; activity(input: SessionActivityInput): Promise<SessionActivity[]>; searchMessages(input: MessageSearchInput): Promise<MessageSearchResult[]>; messages(input: { aroundMessageId?: string; before?: string; recent?: boolean; sessionId: string; cursor?: string; limit?: number; }): Promise<RuntimeMessagePage>; configure(sessionId: string, override: RuntimeSessionOverride): Promise<void>; setDriver(sessionId: string, driver: string, options?: { model?: string | null; thinkingLevel?: string | null; }): Promise<SessionRecord>; setModel(sessionId: string, modelRef: string): Promise<ModelInfo>; setMode(sessionId: string, mode: string): Promise<string>; setThinkingLevel(sessionId: string, level: ThinkingLevel): Promise<ThinkingLevel>; compact(sessionId: string, instructions?: string): Promise<CompactionResult | undefined>; branchInfo(sessionId: string): Promise<SessionBranchInfo>; forkPreview(sessionId: string): Promise<ForkCheckout | null>; tree(sessionId: string): Promise<{ tree: SessionTreeNode[]; branch: SessionEntry[]; entries: SessionEntry[]; leafId: string | null; }>; navigateTree(sessionId: string, targetId: string, options?: NavigateTreeOptions): Promise<{ editorText?: string; cancelled: boolean; branch: SessionEntry[]; }>; setLabel(sessionId: string, entryId: string, label: string | undefined): Promise<void>; fork(sessionId: string, entryId: string, options?: ForkOptions): Promise<{ cancelled: boolean; sessionId?: string; selectedText?: string; }>; clone(sessionId: string, options?: Omit<ForkOptions, "position">): Promise<{ cancelled: boolean; sessionId?: string; selectedText?: string; }>; diff(sessionId: string, options: SessionDiffOptions): Promise<SessionDiff>; inspect(sessionId: string, options?: { previewPrompt?: boolean; includeEntries?: boolean; }): Promise<RuntimeSessionInspection>; execBash(sessionId: string, command: string, options?: { excludeFromContext?: boolean; id?: string; }): Promise<BashResult>; abortBash(sessionId: string): Promise<void>; runCommand(sessionId: string, input: string): Promise<{ handled: boolean; }>; clearQueue(sessionId: string): Promise<{ steering: string[]; }>; export(sessionId: string, format: "jsonl" | "html", outputPath?: string, baseCwd?: string): Promise<string>; }
     readonly settings: { get(): Promise<RuntimeSettingsState>; saveModel(input: RuntimeModelSetupInput): Promise<RuntimeSettingsState>; saveLark(input: RuntimeLarkSetupInput): Promise<RuntimeSettingsState>; discoverLarkGroup(options?: { signal?: AbortSignal; }): Promise<RuntimeLarkDiscoveryGroup | undefined>; confirmLarkGroup(chatId: string): Promise<void>; cancelLarkSetup(): Promise<void>; }
     readonly subscriptions: { list(filter?: { sessionId?: string; projectId?: string; source?: string; }): Promise<SubscriptionRecord[]>; create(input: { id?: string; source: string; eventKey: string; projectId?: string | null; sessionId: string; creatorId?: string | null; creatorName?: string | null; }): Promise<SubscriptionRecord>; remove(id: string): Promise<boolean>; }
     readonly timers: { list(filter?: { projectId?: string; sessionId?: string; kind?: TimerKind; enabledOnly?: boolean; }): Promise<TimerRecord[]>; createRoutine(input: { id?: string; projectId?: string | null; sessionId?: string | null; channel?: string | null; target?: TimerTarget; creatorId?: string | null; creatorName?: string | null; message: string; schedule: RoutineSchedule; timezone?: string; nowMs?: number; }): Promise<TimerRecord>; createFollowup(input: { id?: string; sessionId: string; projectId?: string | null; channel?: string | null; target?: TimerTarget; message: string; fireAt: string; creatorId?: string | null; creatorName?: string | null; }): Promise<TimerRecord>; update(id: string, patch: { message?: string; schedule?: RoutineSchedule; timezone?: string; enabled?: boolean; nowMs?: number; }): Promise<TimerRecord | undefined>; delete(id: string, filter?: { projectId?: string; kind?: TimerKind; }): Promise<boolean>; }

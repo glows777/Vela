@@ -22,6 +22,8 @@ import { createHerdrRuntime, type HerdrRuntime } from '../main/herdr/runtime.ts'
 import { dispatchWorkspaceInspectorRequest } from '../main/workspace-inspector/dispatch.ts'
 import type { WorkspaceResolverDeps } from '../main/workspace-inspector/resolve.ts'
 import type { HerdrSnapshot } from '../shared/herdr.ts'
+import { bridgeRpcContract } from '../shared/protocol/bridge-contract.ts'
+import { parseContractRequest } from '../shared/protocol/contract.ts'
 import {
   type BridgeConfig,
   type BridgeConfigPathOptions,
@@ -40,11 +42,9 @@ import {
   type BridgeNotificationSettings,
   type BridgeNotificationSettingsPatch,
   type BridgeRequestScope,
-  BridgeRpcError,
   sanitizeNotificationSettingsForWire,
   toBridgeErrorPayload,
   validateNotificationSettingsPatch,
-  validateTestNotificationTarget,
 } from './protocol.ts'
 import {
   bindBridgeClientSocket,
@@ -318,35 +318,22 @@ export async function createBridgeServer(
   }
 
   const dispatchBridgeScope = async (payload: unknown): Promise<unknown> => {
-    if (!isRecord(payload) || typeof payload.method !== 'string') {
-      throw new BridgeRpcError(
-        'invalid_request',
-        'Bridge request payload must contain a string method',
-      )
-    }
-    switch (payload.method) {
+    const req = parseContractRequest(bridgeRpcContract, payload)
+    switch (req.method) {
       case 'getBridgeInfo':
         syncConfigFromDisk()
         return buildBridgeInfo()
       case 'getNotificationSettings':
         syncConfigFromDisk()
         return sanitizeNotificationSettingsForWire(config.notifications)
-      case 'saveNotificationSettings': {
-        const patch = validateNotificationSettingsPatch(payload.patch)
+      case 'saveNotificationSettings':
         return sanitizeNotificationSettingsForWire(
-          configStore.updateNotifications(patch),
+          configStore.updateNotifications(req.patch),
         )
-      }
       case 'testNotification': {
         syncConfigFromDisk()
-        const channel = validateTestNotificationTarget(payload.channel)
-        return notifier.sendTest(channel)
+        return notifier.sendTest(req.channel ?? 'all')
       }
-      default:
-        throw new BridgeRpcError(
-          'invalid_request',
-          `Unsupported bridge method: ${payload.method}`,
-        )
     }
   }
 

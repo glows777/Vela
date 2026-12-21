@@ -51,6 +51,15 @@ import type {
   CreateProjectInput,
   CreateSessionInput,
   EnvironmentRegistry,
+  LiveReplyBlock,
+  LiveToolSnapshot,
+  LiveTurnDeltaOp,
+  LiveTurnPatch,
+  LiveTurnPatchEvent,
+  LiveTurnPatchListener,
+  LiveTurnSnapshot,
+  LiveTurnState,
+  LiveTurnStatus,
   ProjectRecord,
   RuntimeEvent,
   RuntimeEventListener,
@@ -58,7 +67,6 @@ import type {
   RuntimeWebhookEvent,
   SessionRecord,
   SessionStatusInfo,
-  StreamDeltaEvent,
   StreamDeltaListener,
   SubscriptionRecord,
   TimerKind,
@@ -109,7 +117,19 @@ import type {
   WorktreeStatus,
 } from './runtime/worktrees/types.ts'
 
-export type { RuntimeEvent, RuntimeSessionInspection }
+export type {
+  LiveReplyBlock,
+  LiveToolSnapshot,
+  LiveTurnDeltaOp,
+  LiveTurnPatch,
+  LiveTurnPatchEvent,
+  LiveTurnPatchListener,
+  LiveTurnSnapshot,
+  LiveTurnState,
+  LiveTurnStatus,
+  RuntimeEvent,
+  RuntimeSessionInspection,
+}
 
 type MemoryEntry = import('./runtime/memory/store.ts').MemoryEntry
 type MemoryReport =
@@ -291,6 +311,8 @@ export interface VelaRuntime {
     delete(id: string, options?: { force?: boolean }): Promise<boolean>
     reset(id: string): Promise<SessionRecord>
     status(id: string): Promise<SessionStatusInfo>
+    getLiveState(sessionId: string): Promise<LiveTurnState>
+    subscribeLiveState(listener: LiveTurnPatchListener): () => void
     /** One preview per session and local day on the active branch. */
     activity(input: SessionActivityInput): Promise<SessionActivity[]>
     searchMessages(input: MessageSearchInput): Promise<MessageSearchResult[]>
@@ -541,10 +563,6 @@ export interface VelaRuntime {
       /** Sequence ordering for returned events (default `'asc'`). */
       order?: 'asc' | 'desc'
     }): Promise<RuntimeEvent[]>
-    bufferedDeltas(
-      sessionId: string,
-      afterSeq?: number,
-    ): Promise<StreamDeltaEvent[]>
     subscribe(listener: RuntimeEventListener): () => void
     subscribeDeltas(listener: StreamDeltaListener): () => void
   }

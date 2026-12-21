@@ -4,8 +4,8 @@ import type {
   ReplyBlock,
 } from '../../../shared/bridge.ts'
 import type { HerdrContextUsage } from '../../../shared/herdr.ts'
+import { extractClaudeSetModelTarget } from '../adapters/claude/fallback-picker.ts'
 import { stripAnsi } from '../ansi.ts'
-import { extractClaudeSetModelTarget } from '../model-screen.ts'
 import {
   asRecord,
   buildContextUsage,

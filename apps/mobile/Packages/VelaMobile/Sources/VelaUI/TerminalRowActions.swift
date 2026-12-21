@@ -15,7 +15,7 @@ public final class TerminalActionState {
     public init() {}
 
     public func beginRename(_ terminal: HerdrTerminal, snapshot: HerdrSnapshot?) {
-        renameDraft = HerdrTerminalClassifier.displayTitle(terminal, snapshot: snapshot)
+        renameDraft = HerdrSidebarQueries.displayTitle(for: terminal, in: snapshot)
         renamingTerminal = terminal
     }
 
@@ -87,9 +87,9 @@ public extension View {
                 Button("Cancel", role: .cancel) { state.confirmingKill = nil }
             } message: {
                 if let target = state.confirmingKill {
-                    let title = HerdrTerminalClassifier.displayTitle(target, snapshot: session.snapshot)
+                    let title = HerdrSidebarQueries.displayTitle(for: target, in: session.snapshot)
                     let deps = session.snapshot.map {
-                        HerdrSidebarBuilder.dependentChildCount(in: $0, address: target.address)
+                        HerdrSidebarQueries.dependentChildCount(in: $0, address: target.address)
                     } ?? 0
                     if deps > 0 {
                         Text("Terminate \"\(title)\" (\(target.address))? \(deps) dependent child \(deps == 1 ? "session" : "sessions") may also be affected.")
@@ -133,8 +133,8 @@ public struct TerminalContextMenuItems: View {
 
     public var body: some View {
         if terminal.isLive {
-            let pinned = HerdrTerminalClassifier.isPinned(terminal)
-            let unread = HerdrTerminalClassifier.terminalTone(terminal) == .unread
+            let pinned = HerdrSidebarQueries.isPinned(for: terminal, in: session.snapshot)
+            let unread = HerdrSidebarQueries.tone(for: terminal, in: session.snapshot) == .unread
 
             Button {
                 Task {
@@ -187,7 +187,7 @@ public struct TerminalContextMenuItems: View {
 
             if let onNewAgentHere {
                 Button {
-                    let ctx = HerdrSidebarBuilder.resolveSpaceContext(for: terminal, in: session.snapshot)
+                    let ctx = HerdrSidebarQueries.resolveSpaceContext(for: terminal, in: session.snapshot)
                     onNewAgentHere(NewAgentSpacePrefill(machine: ctx.machine, cwd: ctx.cwd, spaceId: ctx.realSpaceId))
                 } label: {
                     Label("New Agent Here", systemImage: "plus.circle")
@@ -204,7 +204,7 @@ public struct TerminalContextMenuItems: View {
         } else {
             if let onNewAgentHere {
                 Button {
-                    let ctx = HerdrSidebarBuilder.resolveSpaceContext(for: terminal, in: session.snapshot)
+                    let ctx = HerdrSidebarQueries.resolveSpaceContext(for: terminal, in: session.snapshot)
                     onNewAgentHere(NewAgentSpacePrefill(machine: ctx.machine, cwd: ctx.cwd, spaceId: ctx.realSpaceId))
                 } label: {
                     Label("New Agent Here", systemImage: "plus.circle")

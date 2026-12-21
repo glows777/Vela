@@ -50,7 +50,7 @@ public struct TerminalStageView: View {
     }
 
     private var spaceContext: HerdrSpaceContext {
-        HerdrSidebarBuilder.resolveSpaceContext(for: rootTerminal, in: session.snapshot)
+        HerdrSidebarQueries.resolveSpaceContext(for: rootTerminal, in: session.snapshot)
     }
 
     private var spaceTerminalTabs: [(address: String, title: String)] {
@@ -205,7 +205,7 @@ public struct TerminalStageView: View {
 
     private func spaceTerminalsStrip(colors: VelaMonoColors) -> some View {
         let active = effectiveAddress
-        let agentEngine = HerdrTerminalClassifier.engineTag(rootTerminal)
+        let agentEngine = HerdrSidebarQueries.engineTag(for: rootTerminal, in: session.snapshot)
         let agentLabel = EngineIconKind.resolve(agentEngine).displayName
 
         return HStack(spacing: 8) {
@@ -637,12 +637,13 @@ public struct TerminalStageView: View {
         defer { isSpawningShell = false }
 
         do {
-            let input = HerdrRunInput.buildSpaceShell(
+            let intent = HerdrLaunchAgentIntent(
+                agent: "zsh",
                 machine: spaceContext.machine,
-                cwd: spaceContext.cwd,
-                realSpaceId: spaceContext.realSpaceId
+                folder: spaceContext.cwd,
+                spaceId: spaceContext.realSpaceId
             )
-            let created = try await session.runAgent(input)
+            let created = try await session.launchAgent(intent)
             let title = created.name?.trimmingCharacters(in: .whitespacesAndNewlines)
             let resolvedTitle = (title?.isEmpty == false) ? title! : (created.title.isEmpty ? "zsh" : created.title)
             pendingSpawn = (address: created.address, title: resolvedTitle)

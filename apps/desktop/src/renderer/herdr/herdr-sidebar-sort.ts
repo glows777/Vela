@@ -6,6 +6,10 @@
 
 import type { HerdrSnapshot } from '../../shared/herdr.ts'
 import {
+  getLayoutSnapshot,
+  setLayoutHerdrSidebarSort,
+} from '../frame/layout-store.ts'
+import {
   buildHerdrSidebarModel,
   type HerdrAgentTone,
   type HerdrSidebarItem,
@@ -16,7 +20,6 @@ import { classifyHerdrTerminal } from './view-helpers.ts'
 
 export type HerdrSidebarSortMode = 'space' | 'time' | 'status' | 'name'
 
-const HERDR_SIDEBAR_SORT_KEY = 'vela:herdr-sidebar-sort'
 const MINUTE_MS = 60_000
 const HOUR_MS = 3_600_000
 const DAY_MS = 86_400_000
@@ -81,30 +84,11 @@ const TIME_BUCKET_ORDER: ReadonlyArray<{
 ]
 
 export function loadHerdrSidebarSortMode(): HerdrSidebarSortMode {
-  if (typeof localStorage === 'undefined') return 'space'
-  try {
-    const raw = localStorage.getItem(HERDR_SIDEBAR_SORT_KEY)
-    if (
-      raw === 'space' ||
-      raw === 'time' ||
-      raw === 'status' ||
-      raw === 'name'
-    ) {
-      return raw
-    }
-    return 'space'
-  } catch {
-    return 'space'
-  }
+  return getLayoutSnapshot().herdrSidebarSort
 }
 
 export function saveHerdrSidebarSortMode(mode: HerdrSidebarSortMode): void {
-  if (typeof localStorage === 'undefined') return
-  try {
-    localStorage.setItem(HERDR_SIDEBAR_SORT_KEY, mode)
-  } catch {
-    // Ignore storage errors safely.
-  }
+  setLayoutHerdrSidebarSort(mode)
 }
 
 function compareItemsByName(a: HerdrSidebarItem, b: HerdrSidebarItem): number {
@@ -387,6 +371,13 @@ export function findNextAttentionAgent(
   currentAddress?: string | null,
 ): string | null {
   if (snapshot.connection !== 'connected') return null
+  if (snapshot.sidebarTree) {
+    const addrs = snapshot.sidebarTree.attentionAddresses
+    if (addrs.length === 0) return null
+    if (!currentAddress) return addrs[0]!
+    const idx = addrs.indexOf(currentAddress)
+    return idx < 0 ? addrs[0]! : addrs[(idx + 1) % addrs.length]!
+  }
   const candidates = snapshot.terminals
     .filter((terminal) => {
       if (terminal.state !== 'live') return false

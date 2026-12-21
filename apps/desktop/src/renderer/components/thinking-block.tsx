@@ -6,8 +6,8 @@ import { StatusMark } from '../ui/status-mark.tsx'
 import { StatusShimmer } from '../ui/status-shimmer.tsx'
 import { styles } from './thinking-block-styles.ts'
 import {
+  beginLiveThinkingEpoch,
   claimThinkingFocus,
-  clearThinkingHandoff,
   handOffThinkingOpen,
   LIVE_THINKING_BLOCK,
   releaseThinkingFocus,
@@ -16,7 +16,10 @@ import {
   takeThinkingFocus,
   takeThinkingHandoff,
   thinkingFocusClaim,
+  thinkingFocusEpoch,
   thinkingHandoff,
+  thinkingHandoffEpoch,
+  thinkingLiveEpoch,
   thinkingOpen,
 } from './thinking-state.ts'
 
@@ -24,9 +27,25 @@ import {
 const useBeforePaint =
   typeof window === 'undefined' ? useEffect : useLayoutEffect
 
-/** The element the keyboard is on, or none; a removed node leaves Chromium on `body`. */
-const nothingFocused = () =>
-  document.activeElement === null || document.activeElement === document.body
+/** The element the keyboard is on, or none; removed nodes leave focus on `body` or Radix dialog root. */
+export function isUnclaimedFocus(
+  active: Element | null = document.activeElement,
+): boolean {
+  if (
+    active === null ||
+    active === document.body ||
+    active === document.documentElement
+  ) {
+    return true
+  }
+  return (
+    active.getAttribute('role') === 'dialog' ||
+    active.getAttribute('data-overlay-layer') === 'dialog' ||
+    active.classList.contains('vela-sheet-content')
+  )
+}
+
+const nothingFocused = () => isUnclaimedFocus()
 
 /**
  * Collapsible reasoning block (`Thinking…` with live dot while active, `Thought` once complete).
@@ -64,6 +83,13 @@ export function ThinkingBlock({
   const focused = useRef(false)
   const selfFocus = useRef(false)
   const live = blockId === LIVE_THINKING_BLOCK
+  const blockKeyRef = useRef(`${sessionId}\0${blockId}`)
+  const mountEpochRef = useRef(live ? -1 : thinkingLiveEpoch(sessionId))
+  const nextKey = `${sessionId}\0${blockId}`
+  if (blockKeyRef.current !== nextKey) {
+    blockKeyRef.current = nextKey
+    mountEpochRef.current = live ? -1 : thinkingLiveEpoch(sessionId)
+  }
   const openNow = useRef(open)
   openNow.current = open
   const trimmed = text.trim()
@@ -78,24 +104,38 @@ export function ThinkingBlock({
   }
 
   useBeforePaint(() => {
-    // A handoff a previous run left unspent must not be adopted by this turn's answer.
-    if (live) clearThinkingHandoff(sessionId)
+    // Advance the live epoch and drop any unspent handoff from a previous dead run.
+    if (live) beginLiveThinkingEpoch(sessionId)
   }, [live, sessionId])
 
   useBeforePaint(() => {
-    if (live || handoff === 0) return
-    // A committed answer comes before a live turn still drawing its own reasoning, so the newest
-    // block is the one that replaced the reasoning the reader had open.
+    if (
+      live ||
+      handoff === 0 ||
+      thinkingHandoffEpoch(sessionId) !== mountEpochRef.current
+    ) {
+      return
+    }
+    // Only the newly mounted committed turn from this epoch (and newest if multiple blocks
+    // commit together) adopts the live block's open state.
     if (!newest()) return
     takeThinkingHandoff(sessionId, blockId)
   }, [handoff, live, sessionId, blockId])
 
   useBeforePaint(() => {
-    if (focusClaim === 0 || !nothingFocused() || !newest()) return
+    if (
+      live ||
+      focusClaim === 0 ||
+      thinkingFocusEpoch(sessionId) !== mountEpochRef.current ||
+      !nothingFocused() ||
+      !newest()
+    ) {
+      return
+    }
     if (!takeThinkingFocus(sessionId)) return
     selfFocus.current = true
     button.current?.focus()
-  }, [focusClaim, sessionId])
+  }, [focusClaim, live, sessionId])
 
   useBeforePaint(() => {
     return () => {

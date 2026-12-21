@@ -198,7 +198,7 @@ public struct SettingsTabView: View {
                     Text(info.velaDaemonConnected == true ? "Daemon Live" : "Daemon Off")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(info.velaDaemonConnected == true ? colors.live : colors.inkTertiary)
-                    Text("· \(info.connectedClients ?? 1) client\((info.connectedClients ?? 1) == 1 ? "" : "s")")
+                    Text("· \(info.connectedClients) client\(info.connectedClients == 1 ? "" : "s")")
                         .font(.caption2.monospaced())
                         .foregroundStyle(colors.inkSecondary)
                 }

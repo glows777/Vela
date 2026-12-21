@@ -1,5 +1,4 @@
 import { expect, test } from 'bun:test'
-import type { StreamDeltaEvent } from '@glows777/vela'
 import { createSessionStreamDispatcher } from '../src/main/runtime-stream-dispatcher.ts'
 import {
   applyStreamEvent,
@@ -7,17 +6,9 @@ import {
 } from '../src/renderer/session/stream-state.ts'
 import type { Event } from '../src/shared/bridge.ts'
 
-test('a commit crossing hydration does not clear the fresh buffered step in either window', async () => {
+test('a commit crossing hydration does not clear the fresh projected step in either window', async () => {
   const sessionId = 's'
   const runId = 'running'
-  const frame = (seq: number, delta: string): StreamDeltaEvent => ({
-    sessionId,
-    runId,
-    type: 'text_delta',
-    contentIndex: 0,
-    seq,
-    delta,
-  })
   function window() {
     let state: ReturnType<typeof applyStreamEvent> = {
       streams: {},
@@ -25,10 +16,8 @@ test('a commit crossing hydration does not clear the fresh buffered step in eith
       finishedRuns: {},
     }
     const seen: string[] = []
-    const deltas: string[] = []
     return {
       seen,
-      deltas,
       receive(event: Event) {
         if (event.type !== 'stream') return
         state = applyStreamEvent({
@@ -36,8 +25,11 @@ test('a commit crossing hydration does not clear the fresh buffered step in eith
           channel: 'local',
           event: event.value,
         })
-        seen.push(event.value.type)
-        if (event.value.type === 'text_delta') deltas.push(event.value.delta)
+        seen.push(
+          event.value.type === 'live_turn_patch'
+            ? event.value.patch.kind
+            : event.value.type,
+        )
       },
       visible: () =>
         visibleStream(state.streams, sessionId, state.messages[sessionId] ?? [])
@@ -56,69 +48,104 @@ test('a commit crossing hydration does not clear the fresh buffered step in eith
     resolveChannel: async () => 'local',
     isLarkAuthorized: async () => false,
   })
-  publish({
-    type: 'stream',
-    channel: 'local',
-    value: { type: 'run_started', sessionId, runId },
-  })
-  d.enqueueDelta(frame(4, 'Step A'))
-  await d.settle(sessionId)
-  const A = [frame(4, 'Step A')]
-  const B = [frame(6, 'Step B')]
-  let reads = 0
-  let started!: () => void
-  let finishFirst!: (value: StreamDeltaEvent[]) => void
-  const firstBegan = new Promise<void>((resolve) => {
-    started = resolve
-  })
-  const firstResult = new Promise<StreamDeltaEvent[]>((resolve) => {
-    finishFirst = resolve
-  })
-  const hydration = d.hydrateSession(
-    sessionId,
-    runId,
-    async () => {
-      if (++reads === 1) {
-        started()
-        return firstResult
-      }
-      return B
+  d.applyLiveStatePatch(
+    {
+      type: 'live_turn_patch',
+      sessionId,
+      baseRevision: 0,
+      revision: 1,
+      durableThroughSeq: 1,
+      patch: { kind: 'run_started', runId },
     },
-    { target: newWindow.receive, others: oldWindow.receive },
+    async () => undefined,
   )
-  await firstBegan
-  d.noteCommitIngress(sessionId, runId, 10)
-  d.reserveDurable(sessionId, 10)
-  const commit = d.enqueueDurable(sessionId, 10, async () => {
-    publish({
-      type: 'stream',
-      channel: 'local',
-      value: {
-        type: 'message_committed',
+  d.applyLiveStatePatch(
+    {
+      type: 'live_turn_patch',
+      sessionId,
+      baseRevision: 1,
+      revision: 2,
+      durableThroughSeq: 1,
+      patch: {
+        kind: 'deltas',
+        runId,
+        ops: [{ kind: 'text_delta', contentIndex: 0, delta: 'Step A' }],
+      },
+    },
+    async () => undefined,
+  )
+  await d.settle(sessionId)
+
+  // Commit Step A and stream Step B while hydrating newWindow with the Step A liveTurn snapshot.
+  const hydration = d.hydrateFromLiveState(
+    sessionId,
+    {
+      durableThroughSeq: 1,
+      revision: 2,
+      liveTurn: {
         sessionId,
         runId,
-        role: 'assistant',
-        messageId: 'A',
+        revision: 2,
+        durableThroughSeq: 1,
+        status: 'streaming',
+        text: 'Step A',
+        thinking: '',
+        thinkingActive: false,
+        blocks: [{ type: 'text', text: 'Step A', index: 0 }],
+        tools: [],
       },
-    })
-    d.noteCommitDelivered(sessionId, runId, 10)
-  })
-  d.enqueueDelta(B[0]!)
-  finishFirst(A)
-  await Promise.all([hydration, commit])
+    },
+    { target: newWindow.receive },
+  )
+  d.applyLiveStatePatch(
+    {
+      type: 'live_turn_patch',
+      sessionId,
+      baseRevision: 2,
+      revision: 3,
+      durableThroughSeq: 2,
+      patch: {
+        kind: 'step_committed',
+        runId,
+        messageId: 'A',
+        role: 'assistant',
+        committedToolIds: [],
+        stepText: 'Step A',
+        stepThinking: '',
+        stepBlocks: [{ type: 'text', text: 'Step A', index: 0 }],
+      },
+    },
+    async () => undefined,
+  )
+  d.applyLiveStatePatch(
+    {
+      type: 'live_turn_patch',
+      sessionId,
+      baseRevision: 3,
+      revision: 4,
+      durableThroughSeq: 2,
+      patch: {
+        kind: 'deltas',
+        runId,
+        ops: [{ kind: 'text_delta', contentIndex: 0, delta: 'Step B' }],
+      },
+    },
+    async () => undefined,
+  )
+  await hydration
   await d.settle(sessionId)
   try {
-    // B is queued behind A's commit, so the commit lands first and B stays on screen afterwards.
-    expect(newWindow.seen.lastIndexOf('text_delta')).toBeGreaterThan(
-      newWindow.seen.indexOf('message_committed'),
-    )
     expect([oldWindow.visible(), newWindow.visible()]).toEqual([
       'Step B',
       'Step B',
     ])
-    // Exactly one copy of B per window: the queue delivers it, hydration does not replay it.
-    expect(oldWindow.deltas).toEqual(['Step A', 'Step B'])
-    expect(newWindow.deltas).toEqual(['Step A', 'Step B'])
+    expect(newWindow.seen).toEqual([
+      'run_started',
+      'deltas',
+      'live_turn_snapshot',
+      'step_committed',
+      'deltas',
+    ])
   } finally {
     d.dispose()
   }

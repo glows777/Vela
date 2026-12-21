@@ -12,12 +12,16 @@ import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { useLiveMotionScope } from './live-motion-context.ts'
+import { isUnclaimedFocus } from './thinking-block.tsx'
 import {
   subscribeThinkingOpen,
   takeThinkingFocus,
   takeThinkingHandoff,
   thinkingFocusClaim,
+  thinkingFocusEpoch,
   thinkingHandoff,
+  thinkingHandoffEpoch,
+  thinkingLiveEpoch,
 } from './thinking-state.ts'
 import { styles } from './tool-group-styles.ts'
 import {
@@ -33,9 +37,7 @@ const useBeforePaint =
   typeof window === 'undefined' ? useEffect : useLayoutEffect
 
 function nothingFocused(): boolean {
-  return (
-    document.activeElement === null || document.activeElement === document.body
-  )
+  return isUnclaimedFocus()
 }
 
 function StepIcon({ icon, live }: { icon: StepBlockIconKind; live: boolean }) {
@@ -106,6 +108,15 @@ export function ActivityStepBlock({
   const wasLiveRef = useRef(live)
   const wasRollupRef = useRef(rollup)
   const userToggledRef = useRef(false)
+  const sessionKeyRef = useRef(thinkingSessionId ?? '')
+  const mountEpochRef = useRef(
+    !live && thinkingSessionId ? thinkingLiveEpoch(thinkingSessionId) : -1,
+  )
+  if (sessionKeyRef.current !== (thinkingSessionId ?? '')) {
+    sessionKeyRef.current = thinkingSessionId ?? ''
+    mountEpochRef.current =
+      !live && thinkingSessionId ? thinkingLiveEpoch(thinkingSessionId) : -1
+  }
 
   const handoff = useSyncExternalStore(
     subscribeThinkingOpen,
@@ -131,7 +142,14 @@ export function ActivityStepBlock({
 
   // Adopt expanded state & focus if a live `ThinkingBlock` handed off when committing into this block.
   useBeforePaint(() => {
-    if (live || !thinkingSessionId || handoff === 0) return
+    if (
+      live ||
+      !thinkingSessionId ||
+      handoff === 0 ||
+      thinkingHandoffEpoch(thinkingSessionId) !== mountEpochRef.current
+    ) {
+      return
+    }
     if (!isNewestThinkingNode()) return
     if (
       !takeThinkingHandoff(
@@ -144,14 +162,22 @@ export function ActivityStepBlock({
     userToggledRef.current = true
     setExpandedFull(true)
     setOpen(true)
-  }, [handoff, thinkingSessionId])
+  }, [handoff, live, thinkingSessionId])
 
   useBeforePaint(() => {
-    if (!thinkingSessionId || focusClaim === 0 || !nothingFocused()) return
+    if (
+      live ||
+      !thinkingSessionId ||
+      focusClaim === 0 ||
+      thinkingFocusEpoch(thinkingSessionId) !== mountEpochRef.current ||
+      !nothingFocused()
+    ) {
+      return
+    }
     if (!isNewestThinkingNode()) return
     if (!takeThinkingFocus(thinkingSessionId)) return
     triggerRef.current?.focus()
-  }, [focusClaim, thinkingSessionId])
+  }, [focusClaim, live, thinkingSessionId])
 
   // Handle `live -> settled` AND Herdr multi-step `rollup: false -> true` transitions on the SAME mounted block.
   useEffect(() => {

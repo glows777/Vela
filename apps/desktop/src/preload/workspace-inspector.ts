@@ -1,12 +1,13 @@
-import { ipcRenderer } from 'electron'
 import {
   WORKSPACE_INSPECTOR_REQUEST,
   type WorkspaceInspectorBridge,
   type WorkspaceInspectorRequest,
 } from '../shared/workspace-inspector.ts'
+import { createContractInvoker } from './contract-proxy.ts'
 
-const ask = <T>(request: WorkspaceInspectorRequest) =>
-  ipcRenderer.invoke(WORKSPACE_INSPECTOR_REQUEST, request) as Promise<T>
+const ask = createContractInvoker<WorkspaceInspectorRequest>(
+  WORKSPACE_INSPECTOR_REQUEST,
+)
 
 export function createWorkspaceInspectorBridge(): WorkspaceInspectorBridge {
   return {

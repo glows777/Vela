@@ -82,7 +82,6 @@ public enum HerdrHcParser {
         return reports
     }
 
-    /// Removes `<hc ...>...</hc>` blocks so remaining user prompt prose renders cleanly alongside jump cards.
     public static func strippingHcXml(from text: String) -> String {
         guard text.contains("<hc") else { return text }
         let range = NSRange(location: 0, length: (text as NSString).length)
@@ -90,8 +89,6 @@ public enum HerdrHcParser {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Removes extracted `<hc ...>...</hc>` XML blocks OR legacy `> **From ...**` quote blocks
-    /// so user turns never duplicate sub-agent report text below the jump card.
     public static func strippingHcReports(from text: String) -> String {
         if text.contains("<hc") {
             let range = NSRange(location: 0, length: (text as NSString).length)
@@ -99,29 +96,26 @@ public enum HerdrHcParser {
                 return strippingHcXml(from: text)
             }
         }
-        let nsText = text as NSString
-        let fullRange = NSRange(location: 0, length: nsText.length)
-        guard let quote = hcQuoteRegex.firstMatch(in: text, range: fullRange) else {
-            return text.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        let prefix = nsText.substring(to: quote.range.location)
-        let tailLines = nsText.substring(from: quote.range.location).components(separatedBy: "\n")
+        let fullRange = NSRange(location: 0, length: (text as NSString).length)
+        guard let quote = hcQuoteRegex.firstMatch(in: text, range: fullRange) else { return text }
+        let head = (text as NSString).substring(to: quote.range.location)
+        let tailLines = (text as NSString).substring(from: quote.range.location).components(separatedBy: "\n")
         var idx = 1
         while idx < tailLines.count && tailLines[idx].hasPrefix(">") {
             idx += 1
         }
-        let suffix = tailLines.dropFirst(idx).joined(separator: "\n")
-        return [prefix, suffix]
+        let rest = tailLines[idx...].joined(separator: "\n")
+        return [head, rest]
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .joined(separator: "\n\n")
     }
 }
 
-// MARK: - In-Chat Search Matcher
+// MARK: - In-Chat Search Matcher (Consumes Host CanonicalTurn[])
 
 public enum HerdrChatSearchMatcher {
-    public static func matchingTurnIDs(in turns: [HerdrDisplayMessage], query: String) -> [String] {
+    public static func matchingTurnIDs(in turns: [CanonicalTurn], query: String) -> [String] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
         let needle = trimmed.lowercased()
@@ -146,7 +140,7 @@ public enum HerdrChatSearchMatcher {
     }
 }
 
-// MARK: - Slash Commands, Side Chat (`/btw`, `/side`) & Model Helpers
+// MARK: - Slash Commands, Side Chat (`/btw`, `/side`) & UI Helpers
 
 public struct HerdrSlashMenuItem: Sendable, Equatable, Identifiable {
     public enum Category: String, Sendable, Equatable {
@@ -311,7 +305,6 @@ public enum HerdrSlashCommandHelper {
         return out
     }
 
-    /// Returns filtered menu items when `draft` is a leading slash token (no whitespace yet), or `nil` otherwise.
     public static func activeSlashSuggestions(
         draft: String,
         items: [HerdrSlashMenuItem]
@@ -336,6 +329,15 @@ public enum HerdrChatHelpers {
         "vela": "Vela",
     ]
     private static let supportedVias: Set<String> = ["claude", "agy", "pi", "codex", "vela"]
+
+    public static func canonicalTurn(for message: ChatMessage) -> CanonicalTurn {
+        CanonicalTurn(
+            id: message.id,
+            message: message,
+            mergedMessageIds: [message.id],
+            segments: []
+        )
+    }
 
     public static func assistantLabel(for engine: String?) -> String {
         let normalized = HerdrEngine.normalize(engine) ?? (engine?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "")
@@ -389,7 +391,6 @@ public enum HerdrChatHelpers {
         return "\(count)"
     }
 
-    /// Matches Desktop `sanitizePutFilename` (`view-helpers.ts`): strips path separators and control chars.
     public static func sanitizePutFilename(_ name: String) -> String {
         let normalized = name.replacingOccurrences(of: "\\", with: "/")
         let lastComponent = normalized.split(separator: "/", omittingEmptySubsequences: true).last.map(String.init) ?? ""
@@ -406,8 +407,6 @@ public enum HerdrChatHelpers {
         return String(cleaned.prefix(200))
     }
 
-    /// Matches Desktop `joinHerdrMessageLines` (`herdr-chat-hooks.ts`): appends raw uploaded paths
-    /// on separate lines (no `@` prefix, which triggers CLI autocomplete and breaks attachment parsing).
     public static func joinMessageLines(body: String, extras: [String]) -> String {
         guard !extras.isEmpty else { return body }
         let joined = extras.joined(separator: "\n")

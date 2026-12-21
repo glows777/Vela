@@ -2,7 +2,6 @@ import { expect, spyOn, test } from 'bun:test'
 import { once } from 'node:events'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { fetchActiveToolFinishes } from '../../apps/desktop/src/main/runtime-session-history.ts'
 import { createSessionStreamDispatcher } from '../../apps/desktop/src/main/runtime-stream-dispatcher.ts'
 import { applyStreamEvent } from '../../apps/desktop/src/renderer/session/stream-state.ts'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
@@ -213,12 +212,9 @@ test('Codex rehydrates command progress and ordered images after a follow-up and
     },
   })
   try {
-    await dispatcher.hydrateSession(
+    await dispatcher.hydrateFromLiveState(
       id,
-      runId,
-      () => rt.events.bufferedDeltas(id),
-      undefined,
-      () => fetchActiveToolFinishes(rt, session, runId),
+      await rt.sessions.getLiveState(id),
     )
   } finally {
     dispatcher.dispose()
@@ -485,22 +481,16 @@ test('Codex command progress preserves literal lines and one final result', asyn
       params: { itemId: command.id, delta },
     })
   }
-  const buffered = await rt.events.bufferedDeltas(id)
-  expect(buffered.map((frame) => frame.type)).toEqual([
-    'toolcall_end',
-    'tool_output_delta',
+  const liveState = await rt.sessions.getLiveState(id)
+  expect(liveState.liveTurn?.blocks).toMatchObject([
+    { type: 'tool', id: command.id },
   ])
-  expect(buffered.at(-1)).toMatchObject({
-    toolCallId: command.id,
-    delta: JSON.stringify({
-      content: [
-        {
-          type: 'text',
-          text: (prefix.join('') + chunks.join('')).slice(-12_000),
-        },
-      ],
-    }),
-  })
+  expect(liveState.liveTurn?.tools).toMatchObject([
+    {
+      id: command.id,
+      output: (prefix.join('') + chunks.join('')).slice(-12_000),
+    },
+  ])
 
   const aggregate = [...prefix, ...chunks, 'end\n'].join('')
   const completed = {
@@ -518,7 +508,7 @@ test('Codex command progress preserves literal lines and one final result', asyn
   ).toMatchObject([{ toolCallId: command.id, result: aggregate }])
   finish.resolve(answer(f.sends, 'Final answer'))
   await rt.waitForIdle(id)
-  expect(await rt.events.bufferedDeltas(id)).toEqual([])
+  expect((await rt.sessions.getLiveState(id)).liveTurn).toBeNull()
   expect((await f.messages()).at(-1)).toMatchObject({
     text: 'Final answer',
     details: { tools: [{ id: command.id, output: aggregate }] },

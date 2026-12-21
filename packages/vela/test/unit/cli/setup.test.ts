@@ -660,3 +660,41 @@ test('parseArgs parses vela sessions list|read|delete and rejects invalid inputs
     messages: ['hi', 'sessions'],
   })
 })
+
+test('parseArgs parses vela setup hooks flags and rejects invalid options', () => {
+  expect(parseArgs(['setup', 'hooks'])).toMatchObject({
+    setup: true,
+    setupTarget: 'hooks',
+  })
+  expect(
+    parseArgs([
+      'setup',
+      'hooks',
+      '--yes',
+      '--dry-run',
+      '--claude-settings',
+      '/tmp/c.json',
+      '--codex-hooks',
+      '/tmp/x.json',
+    ]),
+  ).toMatchObject({
+    setup: true,
+    setupTarget: 'hooks',
+    setupHooksYes: true,
+    setupHooksDryRun: true,
+    setupClaudeSettingsPath: '/tmp/c.json',
+    setupCodexHooksPath: '/tmp/x.json',
+  })
+  expect(parseArgs(['setup', 'hooks', '-h'])).toMatchObject({
+    setup: true,
+    setupTarget: 'hooks',
+    help: true,
+  })
+  expect(() => parseArgs(['setup', 'hooks', '--bad'])).toThrow(
+    'Unknown hooks setup option --bad',
+  )
+  expect(() => parseArgs(['setup', 'hooks', 'extra'])).toThrow(
+    'vela setup hooks does not accept positional arguments: extra',
+  )
+  expect(HELP).toContain('vela setup [lark | hooks')
+})

@@ -17,9 +17,9 @@ import {
   type HerdrSnapshot,
   type HerdrTranscriptState,
 } from '../shared/herdr.ts'
+import { createContractInvoker } from './contract-proxy.ts'
 
-const ask = <T>(request: HerdrRequest) =>
-  ipcRenderer.invoke(HERDR_REQUEST, request) as Promise<T>
+const ask = createContractInvoker<HerdrRequest>(HERDR_REQUEST)
 
 const sendControl = (control: HerdrAttachControl) => {
   ipcRenderer.send(HERDR_ATTACH_CONTROL, control)
@@ -74,6 +74,7 @@ export function createHerdrBridge(): HerdrBridge<Message> {
     },
     reconnect: () => ask({ method: 'reconnect' }),
     run: (input) => ask({ method: 'run', input }),
+    launchAgent: (intent) => ask({ method: 'launchAgent', intent }),
     get: (terminal) => ask({ method: 'get', terminal }),
     kill: (terminal) => ask({ method: 'kill', terminal }),
     rm: (terminal) => ask({ method: 'rm', terminal }),

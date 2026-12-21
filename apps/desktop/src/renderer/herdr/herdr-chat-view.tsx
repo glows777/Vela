@@ -18,7 +18,10 @@ import {
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import { SessionArtifactsContext } from '../artifacts/artifact-context.tsx'
 import { useHerdrSessionArtifacts } from '../artifacts/herdr-artifacts-hook.ts'
-import type { Conversation } from '../components/conversation.tsx'
+import {
+  type ScrollAnchor,
+  useConversationFind,
+} from '../components/conversation-stage.tsx'
 import {
   IntelligentUiContext,
   useHerdrIntelligentUi,
@@ -29,7 +32,6 @@ import { HerdrApprovalCard } from './herdr-approval.tsx'
 import { HerdrBindBanner } from './herdr-bind-banner.tsx'
 import { HerdrChatDrawer } from './herdr-chat-drawer.tsx'
 import {
-  useHerdrFindInSession,
   useHerdrQueueDockActions,
   useHerdrSend,
   useHerdrTerminalActions,
@@ -61,6 +63,7 @@ import {
   deriveHerdrStartupState,
   HerdrStartupBody,
 } from './herdr-startup-card.tsx'
+import { useHerdrChatSnapshot } from './herdr-store.ts'
 import { herdrTabPanesForTerminal } from './herdr-tab-panes.ts'
 import { HerdrTopbar } from './herdr-topbar.tsx'
 import {
@@ -97,7 +100,7 @@ const LOADING_TRANSCRIPT_DELAY_MS = 140
 
 export type HerdrChatViewProps = {
   terminal: HerdrTerminal
-  herdrAppAvailable: boolean
+  herdrAppAvailable?: boolean
   /** Current Herdr snapshot for consistent doc/session title resolution. */
   snapshot?: HerdrSnapshot
   /** Optional navigation callback for clickable `<hc from="...">` sub-agent quote cards. */
@@ -127,8 +130,8 @@ export type HerdrChatViewProps = {
 
 export function HerdrChatView({
   terminal,
-  herdrAppAvailable,
-  snapshot,
+  herdrAppAvailable: herdrAppAvailableProp,
+  snapshot: snapshotProp,
   onSelectTerminal,
   onNewAgent,
   tier1Content,
@@ -146,6 +149,12 @@ export function HerdrChatView({
   onStartupComplete,
   onRemoved,
 }: HerdrChatViewProps) {
+  const { snapshot, herdrAppAvailable, tabPanes } = useHerdrChatSnapshot(
+    terminal,
+    snapshotProp,
+    herdrAppAvailableProp,
+    herdrTabPanesForTerminal,
+  )
   const isLive = terminal.state === 'live'
   const isAgent = classifyHerdrTerminal(terminal) === 'agent'
   const isBindable = isBindableHerdrTerminal(terminal)
@@ -271,7 +280,7 @@ export function HerdrChatView({
   )
   const shellRef = useRef<HTMLDivElement>(null)
   const mainRef = useRef<HTMLElement>(null)
-  const conversationRef = useRef<Conversation>(null)
+  const conversationRef = useRef<ScrollAnchor>(null)
   const modelControlRef = useRef<HerdrModelControlHandle>(null)
   const autoFocusedAddressRef = useRef<string>('')
   const activeAddressRef = useRef(terminal.address)
@@ -286,7 +295,7 @@ export function HerdrChatView({
     sessionAddress: terminal.address,
     activeTerminalAddress: drawerCtrl.activeTerminalAddress,
   })
-  const { findOpen, findFocusSeq, closeFind } = useHerdrFindInSession(
+  const { findOpen, findFocusSeq, closeFind } = useConversationFind(
     mainRef,
     terminal.address,
     isGuiChat && !isTerminalMode,
@@ -412,11 +421,6 @@ export function HerdrChatView({
         onBind={autoTranscript.bind}
       />
     ) : null)
-
-  const tabPanes = useMemo(
-    () => herdrTabPanesForTerminal(terminal, snapshot),
-    [terminal, snapshot],
-  )
 
   useHerdrShortcuts({
     enabled: isGuiChat && isLive,

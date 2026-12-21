@@ -4,7 +4,7 @@ import VelaProtocol
 
 /// Right-aligned Mono user turn bubble with `<hc from="...">` clickable sub-agent report jump cards.
 struct ChatUserTurnView: View {
-    let display: HerdrDisplayMessage
+    let display: CanonicalTurn
     let textSize: ChatTextSize
     let highlighted: Bool
     let onJumpToSubagent: (String) -> Void
@@ -98,7 +98,7 @@ struct ChatUserTurnView: View {
 /// Full-bleed Mono assistant turn with real brand engine icon, collapsible flat
 /// `Thought + Commands` step blocks, rich `Textual` Markdown, and output image chips.
 struct ChatAssistantTurnView: View {
-    let display: HerdrDisplayMessage
+    let display: CanonicalTurn
     let engine: String?
     let textSize: ChatTextSize
     let highlighted: Bool
@@ -110,7 +110,6 @@ struct ChatAssistantTurnView: View {
 
     var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
-        let segments = HerdrTurnMerger.segments(for: display)
         let speaker = HerdrChatHelpers.assistantLabel(for: engine)
 
         VStack(alignment: .leading, spacing: 10) {
@@ -127,9 +126,9 @@ struct ChatAssistantTurnView: View {
                 Spacer()
             }
 
-            ForEach(segments) { segment in
+            ForEach(display.renderSegments) { segment in
                 switch segment {
-                case .steps(let group):
+                case .steps(_, let group):
                     ChatStepGroupCard(group: group, textSize: textSize)
                 case .markdown(_, let text):
                     VelaMarkdownView(markdown: text, textSize: textSize)
@@ -182,7 +181,7 @@ struct ChatAssistantTurnView: View {
 
 /// Collapsible flat `Thought + Commands` rollup block matching Desktop's calm editorial cadence.
 struct ChatStepGroupCard: View {
-    let group: HerdrTurnStepGroup
+    let group: CanonicalTurnStepGroup
     let textSize: ChatTextSize
 
     @Environment(\.colorScheme) private var colorScheme
@@ -234,7 +233,7 @@ struct ChatStepGroupCard: View {
                                 .font(.system(size: max(11.5, textSize.pointSize - 1.5)))
                                 .foregroundStyle(colors.inkSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
-                        case .tool(let call):
+                        case .tool(_, let call):
                             toolCallRow(call, colors: colors)
                         }
                     }

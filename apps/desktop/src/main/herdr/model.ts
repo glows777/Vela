@@ -19,6 +19,7 @@ import {
   terminalMachineOf,
   unwrapHerdrShellArgv,
 } from '../../shared/herdr.ts'
+import { prepareEngineLaunch } from './adapters/launch-prep.ts'
 
 export type HerdrCoreEvent = {
   type: string
@@ -468,127 +469,52 @@ export function applyTerminalEvent(
   }
 }
 
-const CLAUDE_SESSION_FLAGS = new Set([
-  '--session-id',
-  '--resume',
-  '-r',
-  '--continue',
-  '-c',
-])
-const PI_SESSION_FLAGS = new Set([
-  '--session',
-  '--session-id',
-  '--resume',
-  '-r',
-  '--continue',
-  '-c',
-  '--fork',
-  '--no-session',
-])
-const VELA_SESSION_FLAGS = new Set([
-  '--session',
-  '--resume',
-  '-r',
-  '--continue',
-  '-c',
-  '--fork',
-  '--no-session',
-])
-const CLAUDE_PERMISSION_FLAGS = new Set([
-  '--dangerously-skip-permissions',
-  '--allow-dangerously-skip-permissions',
-  '--permission-mode',
-])
-const CODEX_NO_DAEMON_FLAGS = new Set(['--no-daemon'])
-const CODEX_PERMISSION_FLAGS = new Set([
-  '--dangerously-bypass-approvals-and-sandbox',
-  '--yolo',
-  '-a',
-  '--ask-for-approval',
-  '-s',
-  '--sandbox',
-  '--full-auto',
-  '--approve-for-me',
-])
-const AGY_PERMISSION_FLAGS = new Set([
-  '--dangerously-skip-permissions',
-  '--sandbox',
-])
 const GUI_BINDABLE_ENGINES = new Set(['claude', 'agy', 'codex', 'pi', 'vela'])
 
-function hasFlagBeforeDoubleDash(
-  argv: readonly string[],
-  flags: ReadonlySet<string>,
-): boolean {
-  for (let i = 1; i < argv.length; i++) {
-    const arg = argv[i]!
-    if (arg === '--') break
-    if (flags.has(arg)) return true
-    const eq = arg.indexOf('=')
-    if (eq > 0 && flags.has(arg.slice(0, eq))) return true
-  }
-  return false
-}
-
 /**
- * Builds `terminal.run` params: injects deterministic session pre-binding for
- * Claude/pi/Vela, `--no-daemon` for Codex, optional permission-bypass flags for
- * Claude/Codex/agy when `input.bypassPermissions === true`, `vela.gui=1` for
- * known bindable AI engines, and defaults `herdr.seen=0`.
+ * Builds `terminal.run` params: delegates deterministic session pre-binding,
+ * `--no-daemon`, and optional permission-bypass flags to each vertical
+ * `HerdrEngineAdapter.prepareLaunch`, tags `vela.gui=1` for bindable AI engines,
+ * and defaults `herdr.seen=0`.
  */
 export function prepareRunParams(
   input: HerdrRunInput,
-  options?: { idGenerator?: () => string },
+  options?: {
+    idGenerator?: () => string
+    home?: string
+    env?: Record<string, string | undefined>
+    piTelemetryExtensionPath?: string
+    telemetry?: boolean
+  },
 ): Record<string, unknown> {
   const params: Record<string, unknown> = {}
-  const labels: Record<string, string> = {
+  let labels: Record<string, string> = {
     [HERDR_SEEN_LABEL]: '0',
     ...input.labels,
   }
   const nextId = options?.idGenerator ?? randomUUID
 
   if (input.argv !== undefined) {
-    const argv = [...input.argv]
+    let argv = [...input.argv]
     const engine = argv.length > 0 ? normalizeHerdrEngine(argv[0]) : null
-    const bypass = input.bypassPermissions === true
-    if (engine === 'claude') {
-      if (bypass && !hasFlagBeforeDoubleDash(argv, CLAUDE_PERMISSION_FLAGS)) {
-        argv.splice(1, 0, '--dangerously-skip-permissions')
-      }
-      if (!hasFlagBeforeDoubleDash(argv, CLAUDE_SESSION_FLAGS)) {
-        const id = nextId()
-        argv.splice(1, 0, '--session-id', id)
-        if (!labels['vela.session']) {
-          labels['vela.session'] = `claude:id:${id}`
-        }
-      }
-    } else if (engine === 'pi') {
-      if (!hasFlagBeforeDoubleDash(argv, PI_SESSION_FLAGS)) {
-        const id = nextId()
-        argv.splice(1, 0, '--session-id', id)
-        if (!labels['vela.session']) {
-          labels['vela.session'] = `pi:id:${id}`
-        }
-      }
-    } else if (engine === 'vela') {
-      if (!hasFlagBeforeDoubleDash(argv, VELA_SESSION_FLAGS)) {
-        const id = nextId()
-        argv.splice(1, 0, '--session', id)
-        if (!labels['vela.session']) {
-          labels['vela.session'] = `vela:id:${id}`
-        }
-      }
-    } else if (engine === 'codex') {
-      if (bypass && !hasFlagBeforeDoubleDash(argv, CODEX_PERMISSION_FLAGS)) {
-        argv.splice(1, 0, '--dangerously-bypass-approvals-and-sandbox')
-      }
-      if (!hasFlagBeforeDoubleDash(argv, CODEX_NO_DAEMON_FLAGS)) {
-        argv.splice(1, 0, '--no-daemon')
-      }
-    } else if (engine === 'agy') {
-      if (bypass && !hasFlagBeforeDoubleDash(argv, AGY_PERMISSION_FLAGS)) {
-        argv.splice(1, 0, '--dangerously-skip-permissions')
-      }
+    const prepared = prepareEngineLaunch(engine, {
+      argv,
+      labels,
+      bypassPermissions: input.bypassPermissions === true,
+      ...(input.on !== undefined ? { on: input.on } : {}),
+      ...(options?.home !== undefined ? { home: options.home } : {}),
+      ...(options?.env !== undefined ? { env: options.env } : {}),
+      ...(options?.piTelemetryExtensionPath !== undefined
+        ? { piTelemetryExtensionPath: options.piTelemetryExtensionPath }
+        : {}),
+      ...(options?.telemetry !== undefined
+        ? { telemetry: options.telemetry }
+        : {}),
+      idGenerator: nextId,
+    })
+    if (prepared) {
+      argv = prepared.argv
+      labels = prepared.labels
     }
     if (
       engine &&

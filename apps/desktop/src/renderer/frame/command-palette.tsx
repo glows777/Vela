@@ -30,6 +30,7 @@ import { cn } from '../ui/cn.ts'
 import { isStaleOutsidePointer, useDialogPresence } from '../ui/dialog.tsx'
 import { useListboxHighlight } from '../ui/listbox-highlight.ts'
 import { velaMotion } from '../ui/motion.ts'
+import { useOverlayLayer } from '../ui/overlay-stack.ts'
 import {
   type CommandPaletteGroup,
   type CommandPaletteIconKind,
@@ -244,7 +245,16 @@ export function CommandPalette({
     }
   }, [open, reduced, frameHeight])
 
-  const close = () => onOpenChange(false)
+  const close = useCallback(() => onOpenChange(false), [onOpenChange])
+
+  useOverlayLayer({
+    id: 'command-palette',
+    kind: 'dialog',
+    active: open,
+    blocksAppShortcuts: true,
+    canDismiss: () => !composingRef.current,
+    onDismiss: close,
+  })
 
   const choose = (entry: { item: CommandPaletteItem } | undefined) => {
     if (!entry) return
@@ -267,12 +277,6 @@ export function CommandPalette({
       event.nativeEvent.isComposing ||
       event.key === 'Process'
     ) {
-      return
-    }
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      event.stopPropagation()
-      close()
       return
     }
     if (
@@ -325,6 +329,7 @@ export function CommandPalette({
           />
           <DialogPrimitive.Content
             ref={dialogContentRef}
+            data-overlay-layer="dialog"
             className={cn('vela-palette-content', styles.palette)}
             forceMount
             onOpenAutoFocus={(event) => {

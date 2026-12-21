@@ -1,11 +1,11 @@
 import { expect, test } from 'bun:test'
 import type {
+  LiveTurnPatchEvent,
+  LiveTurnPatchListener,
   RuntimeEvent,
-  StreamDeltaEvent,
   VelaRuntime,
 } from '@glows777/vela'
 import { createReconnectableEventCatchUp } from '../src/main/event-catchup.ts'
-import { mapStreamRuntimeEvent } from '../src/main/runtime-stream.ts'
 import { createSessionStreamDispatcher } from '../src/main/runtime-stream-dispatcher.ts'
 import {
   applyStreamEvent,
@@ -13,7 +13,7 @@ import {
 } from '../src/renderer/session/stream-state.ts'
 import type { Event, Message } from '../src/shared/bridge.ts'
 
-test('historical commit on reconnect does not cover a later live delta', async () => {
+test('historical commit on reconnect does not cover a later live patch', async () => {
   const sessionId = 's'
   const runId = 'r'
   const first: Message = {
@@ -32,8 +32,8 @@ test('historical commit on reconnect does not cover a later live delta', async (
   const publish = (event: Event) => {
     if (event.type !== 'stream') return
     trace.push(
-      event.value.type === 'text_delta'
-        ? `delta:${event.value.delta}`
+      event.value.type === 'live_turn_patch'
+        ? `patch:${event.value.patch.kind}`
         : event.value.type,
     )
     state = applyStreamEvent({ ...state, channel: 'local', event: event.value })
@@ -47,15 +47,34 @@ test('historical commit on reconnect does not cover a later live delta', async (
   const page = new Promise<RuntimeEvent[]>((resolve) => {
     release = resolve
   })
-  let liveDelta!: (event: StreamDeltaEvent) => void
+  let livePatch!: LiveTurnPatchListener
   let reads = 0
   function rt(list: () => Promise<RuntimeEvent[]>) {
     return {
       events: {
         list,
         subscribe: () => () => {},
-        subscribeDeltas: (cb: (event: StreamDeltaEvent) => void) => {
-          liveDelta = cb
+      },
+      sessions: {
+        getLiveState: async () => ({
+          durableThroughSeq: 10,
+          revision: 3,
+          liveTurn: {
+            sessionId,
+            runId,
+            revision: 3,
+            durableThroughSeq: 10,
+            status: 'streaming' as const,
+            text: 'Step B',
+            thinking: '',
+            thinkingActive: false,
+            blocks: [{ type: 'text' as const, text: 'Step B', index: 0 }],
+            tools: [],
+            lastCommittedMessageId: 'a',
+          },
+        }),
+        subscribeLiveState: (cb: LiveTurnPatchListener) => {
+          livePatch = cb
           return () => {}
         },
       },
@@ -83,39 +102,29 @@ test('historical commit on reconnect does not cover a later live delta', async (
   })
   const end = pump.bind(
     remote,
-    (event) =>
-      dispatcher.enqueueDurable(sessionId, event.seq, async () => {
-        // The host captures a boundary only at live ingress; a commit listed during catch-up has
-        // none, so its delivery must not infer one from the current cursor.
-        const value = mapStreamRuntimeEvent(event)
-        if (value) publish({ type: 'stream', channel: 'local', value })
-        if (event.type === 'message_committed') {
-          dispatcher.noteCommitDelivered(sessionId, runId, event.seq)
-        }
-      }),
+    (event) => dispatcher.enqueueDurable(sessionId, event.seq, async () => {}),
     () => true,
-    {
-      onIngress: (event) => {
-        dispatcher.reserveDurable(sessionId, event.seq)
-      },
-      onSkipped: (event) => dispatcher.releaseDurable(sessionId, event.seq),
-      onResetBarriers: () => dispatcher.clearBarriers(),
-    },
   )
-  const stop = remote.events.subscribeDeltas((frame) =>
-    dispatcher.enqueueDelta(frame),
+  const stop = remote.sessions.subscribeLiveState((patch) =>
+    dispatcher.applyLiveStatePatch(patch, () =>
+      remote.sessions.getLiveState(sessionId),
+    ),
   )
-  const B: StreamDeltaEvent = {
+  const stepBPatch: LiveTurnPatchEvent = {
+    type: 'live_turn_patch',
     sessionId,
-    runId,
-    type: 'text_delta',
-    seq: 6,
-    contentIndex: 0,
-    delta: 'Step B',
+    baseRevision: 2,
+    revision: 3,
+    durableThroughSeq: 10,
+    patch: {
+      kind: 'deltas',
+      runId,
+      ops: [{ kind: 'text_delta', contentIndex: 0, delta: 'Step B' }],
+    },
   }
   try {
     await entered
-    liveDelta(B)
+    livePatch(stepBPatch)
     release([
       {
         seq: 10,
@@ -129,23 +138,17 @@ test('historical commit on reconnect does not cover a later live delta', async (
       },
     ])
     await pump.drain()
-    await dispatcher.hydrateSession(sessionId, runId, async () => [B])
+    await dispatcher.hydrateFromLiveState(
+      sessionId,
+      await remote.sessions.getLiveState(sessionId),
+    )
     await dispatcher.settle(sessionId)
 
-    // The listed commit had no live-ingress boundary, so it does not cover B: hydration replays B
-    // after the reset instead of dropping it.
-    expect(dispatcher.commitBoundary(sessionId, 10)).toBeUndefined()
     expect(state.messages[sessionId]!.map((m) => m.text)).toEqual(['Step A'])
     expect(
       visibleStream(state.streams, sessionId, state.messages[sessionId]!)?.text,
     ).toBe('Step B')
-    expect(trace).toEqual([
-      'delta:Step B',
-      'message_committed',
-      'run_started',
-      'delta:Step B',
-      'replay_end',
-    ])
+    expect(trace).toEqual(['live_turn_snapshot'])
   } finally {
     stop()
     end()

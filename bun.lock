@@ -29,7 +29,7 @@
     },
     "apps/desktop": {
       "name": "@vela/desktop",
-      "version": "0.14.17",
+      "version": "0.14.19",
       "dependencies": {
         "@glows777/vela": "workspace:*",
         "@jitl/quickjs-ng-wasmfile-release-sync": "0.32.0",
@@ -59,6 +59,7 @@
         "tailwind-merge": "3.7.3",
         "tar": "8.1.7",
         "ws": "8.23.0",
+        "zod": "^4.4.3",
       },
       "devDependencies": {
         "@electron-forge/cli": "8.0.1",

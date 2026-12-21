@@ -227,10 +227,9 @@ export type StreamDeltaFrame =
 /**
  * High-frequency in-memory streaming frames (never written to SQLite `events`).
  *
- * `seq` is a per-session monotonic cursor assigned by the Runtime event bus, matching the order
- * of `events.bufferedDeltas`. A reconnecting client subscribes to live deltas first, reads the
- * buffer, then drops every captured frame whose `seq` is at or below the buffer's last `seq`:
- * replay and live frames can never overlap, even when their text is identical.
+ * `seq` is a per-session monotonic cursor assigned by the Runtime event bus. Desktop UI
+ * attachment/hydration uses `sessions.getLiveState` + `sessions.subscribeLiveState`, while CLI
+ * and channel adapters subscribe directly to live `StreamDeltaEvent` frames.
  */
 export type StreamDeltaEvent = StreamDeltaFrame & { seq: number }
 
@@ -249,3 +248,133 @@ export type ChannelRuntimeEvent =
       chatId: string
       sessionId?: string
     }
+
+export type LiveTurnStatus = 'streaming' | 'waiting_human' | 'committed'
+
+export interface LiveToolSnapshot {
+  id: string
+  name: string
+  input?: unknown
+  output?: string
+  isError?: boolean
+  durationMs?: number
+  status: 'pending' | 'running' | 'done' | 'error'
+  startedAt?: number
+  details?: unknown
+  result?: unknown
+  finishSeq?: number
+}
+
+export type LiveReplyBlock =
+  | {
+      type: 'text' | 'thinking'
+      text: string
+      index?: number
+      commentary?: boolean
+    }
+  | { type: 'tool'; id: string; index?: number }
+
+export interface LiveTurnSnapshot {
+  sessionId: string
+  runId: string
+  revision: number
+  durableThroughSeq: number
+  status: LiveTurnStatus
+  text: string
+  thinking: string
+  thinkingActive: boolean
+  blocks: LiveReplyBlock[]
+  tools: LiveToolSnapshot[]
+  lastCommittedMessageId?: string
+}
+
+export interface LiveTurnState {
+  durableThroughSeq: number
+  revision: number
+  liveTurn: LiveTurnSnapshot | null
+}
+
+export type LiveTurnDeltaOp =
+  | { kind: 'reasoning_state'; active: boolean }
+  | { kind: 'thinking_delta'; contentIndex: number; delta: string }
+  | {
+      kind: 'text_delta'
+      contentIndex: number
+      delta: string
+      commentary?: true
+    }
+  | {
+      kind: 'toolcall_end'
+      contentIndex: number
+      toolCallId: string
+      toolName: string
+      input: unknown
+    }
+  | {
+      kind: 'tool_output_delta'
+      toolCallId: string
+      toolName: string
+      delta: string
+      replace?: boolean
+    }
+
+export type LiveTurnPatch =
+  | { kind: 'run_started'; runId: string; reset?: boolean }
+  | { kind: 'deltas'; runId: string; ops: LiveTurnDeltaOp[] }
+  | {
+      kind: 'tool_started'
+      runId: string
+      toolCallId: string
+      toolName: string
+      input?: unknown
+    }
+  | {
+      kind: 'tool_finished'
+      runId: string
+      toolCallId: string
+      toolName: string
+      isError: boolean
+      durationMs?: number
+      output?: string
+      details?: unknown
+      result?: unknown
+      seq: number
+    }
+  | {
+      kind: 'step_committed'
+      runId: string
+      messageId: string
+      role: 'assistant'
+      committedToolIds: string[]
+      stepText: string
+      stepThinking: string
+      stepBlocks: LiveReplyBlock[]
+    }
+  | {
+      kind: 'tool_committed'
+      runId: string
+      messageId: string
+      toolOutputs?: { toolCallId: string; output: unknown }[]
+    }
+  | {
+      kind: 'run_finished'
+      runId: string
+      status:
+        | 'completed'
+        | 'stopped'
+        | 'failed'
+        | 'waiting_human'
+        | 'interrupted'
+    }
+  | { kind: 'reset' }
+
+export interface LiveTurnPatchEvent {
+  type: 'live_turn_patch'
+  sessionId: string
+  baseRevision: number
+  revision: number
+  durableThroughSeq: number
+  patch: LiveTurnPatch
+}
+
+export type LiveTurnPatchListener = (event: LiveTurnPatchEvent) => void

@@ -212,6 +212,20 @@ if (args.daemon) {
   process.exit(0)
 }
 
+if (args.setupTarget === 'hooks') {
+  const { hooksSetup } = await import('./setup-hooks.ts')
+  const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY)
+  process.exit(
+    await hooksSetup({
+      interactive,
+      yes: args.setupHooksYes,
+      dryRun: args.setupHooksDryRun,
+      claudeSettingsPath: args.setupClaudeSettingsPath,
+      codexHooksPath: args.setupCodexHooksPath,
+    }),
+  )
+}
+
 if (args.setupTarget === 'github') {
   const { githubSetup } = await import('./github-setup.ts')
   const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY)

@@ -13,6 +13,7 @@ import {
   type HerdrTranscriptBinding,
   type HerdrTranscriptState,
 } from '../../shared/herdr.ts'
+import { withCanonicalTurns } from '../../shared/herdr-projectors/turn-merge.ts'
 import type { HerdrClient } from './client.ts'
 import { readLocalFileNoFollow } from './parsers/normalize.ts'
 import type {
@@ -42,13 +43,13 @@ export function unboundTranscriptState(
   address: string,
   reason: string,
 ): HerdrTranscriptState<Message> {
-  return {
+  return withCanonicalTurns({
     terminal: address,
     binding: { kind: 'unbound', engine: 'unknown', reason },
     messages: [],
     hasEarlier: false,
     totalLines: 0,
-  }
+  })
 }
 
 export function emptyBindingState(
@@ -56,14 +57,14 @@ export function emptyBindingState(
   binding: SessionBinding,
   error?: string,
 ): HerdrTranscriptState<Message> {
-  return {
+  return withCanonicalTurns({
     terminal: address,
     binding: toPublicBinding(binding),
     messages: [],
     hasEarlier: false,
     totalLines: 0,
     ...(error ? { error } : {}),
-  }
+  })
 }
 
 export function failedBindingState(
@@ -72,7 +73,7 @@ export function failedBindingState(
   cached: HerdrTranscriptState<Message> | undefined,
   error: unknown,
 ): HerdrTranscriptState<Message> {
-  return {
+  return withCanonicalTurns({
     terminal: address,
     binding: toPublicBinding(binding),
     messages: cached?.messages ?? [],
@@ -81,7 +82,7 @@ export function failedBindingState(
     hasEarlier: cached?.hasEarlier ?? false,
     totalLines: cached?.totalLines ?? 0,
     error: error instanceof Error ? error.message : String(error),
-  }
+  })
 }
 
 function countTranscriptUserMessages(
@@ -283,14 +284,14 @@ export function parsedToTranscriptState(
     totalLines: number
   },
 ): HerdrTranscriptState<Message> {
-  return {
+  return withCanonicalTurns({
     terminal: address,
     binding: toPublicBinding(binding),
     messages: parsed.messages,
     ...pickTranscriptMeta(parsed),
     hasEarlier: parsed.hasEarlier,
     totalLines: parsed.totalLines,
-  }
+  })
 }
 
 export function invalidateCachedPrefetches(

@@ -501,7 +501,7 @@ public struct ChatStageView: View {
     }
 
     private func finishedSessionBanner(colors: VelaMonoColors) -> some View {
-        let ctx = HerdrSidebarBuilder.resolveSpaceContext(for: terminal, in: session.snapshot)
+        let ctx = HerdrSidebarQueries.resolveSpaceContext(for: terminal, in: session.snapshot)
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "clock.arrow.circlepath")

@@ -85,7 +85,7 @@ public struct NewAgentSheet: View {
                     enginePickerSection(colors: colors)
                     spacePickerSection(colors: colors)
 
-                    if HerdrRunInput.supportsBypassPermissions(agent: engineCommand) {
+                    if HerdrLaunchAgentIntent.supportsBypassPermissions(agent: engineCommand) {
                         bypassPermissionsCard(colors: colors)
                     }
 
@@ -264,7 +264,7 @@ public struct NewAgentSheet: View {
             .tint(colors.live)
             .accessibilityIdentifier("newAgentBypassToggle")
 
-            if let flag = HerdrRunInput.bypassFlagDescription(for: engineCommand) {
+            if let flag = HerdrLaunchAgentIntent.bypassFlagDescription(for: engineCommand) {
                 Text("Passes `\(flag)` at launch so this agent runs without interactive approval pauses.")
                     .font(.caption)
                     .foregroundStyle(colors.inkSecondary)
@@ -372,18 +372,22 @@ public struct NewAgentSheet: View {
             targetSpaceId = nil
         }
 
-        let input = HerdrRunInput.buildAgentLaunch(
-            machine: targetMachine,
+        let trimmedFolder = targetFolder.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedName = sessionName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedPrompt = initialPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedSpace = targetSpaceId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let intent = HerdrLaunchAgentIntent(
             agent: engineCommand,
-            folder: targetFolder,
-            name: sessionName,
-            firstMessage: initialPrompt,
-            spaceId: targetSpaceId,
-            bypassPermissions: bypassPermissions
+            machine: targetMachine,
+            folder: trimmedFolder.isEmpty ? nil : trimmedFolder,
+            name: trimmedName.isEmpty ? nil : trimmedName,
+            firstMessage: trimmedPrompt.isEmpty ? nil : trimmedPrompt,
+            spaceId: (trimmedSpace?.isEmpty == false && !trimmedSpace!.hasPrefix("folder:")) ? trimmedSpace : nil,
+            bypassPermissions: HerdrLaunchAgentIntent.supportsBypassPermissions(agent: engineCommand) ? bypassPermissions : nil
         )
 
         do {
-            let created = try await session.runAgent(input)
+            let created = try await session.launchAgent(intent)
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             dismiss()
             onCreated(created)

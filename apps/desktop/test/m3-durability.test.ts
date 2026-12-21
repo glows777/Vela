@@ -2,7 +2,7 @@ import { afterEach, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createRuntime, type StreamDeltaEvent } from '@glows777/vela'
+import { createRuntime, type LiveTurnPatchEvent } from '@glows777/vela'
 import { createFauxModel } from '@glows777/vela/testing'
 import {
   createDesktopSession,
@@ -102,7 +102,7 @@ test('submitDesktopMessage persists clientMessageId on runtime messages and surv
   )
 })
 
-test('createSessionStreamDispatcher tracks monotonic StreamDeltaEvent.seq across coalesced deltas, tool_output_delta, and invalidation', async () => {
+test('createSessionStreamDispatcher enforces monotonic LiveTurnPatchEvent revisions, resyncs on gaps, and resets on session delete', async () => {
   const emitted: Event[] = []
   const dispatcher = createSessionStreamDispatcher({
     isActive: () => true,
@@ -110,100 +110,127 @@ test('createSessionStreamDispatcher tracks monotonic StreamDeltaEvent.seq across
     isLarkAuthorized: async () => false,
     publish: (ev) => emitted.push(ev),
   })
+  const noResync = async () => undefined
 
-  // Coalesced text_delta frames must retain max seq and emit tool_output_delta seq.
-  dispatcher.enqueueDelta({
-    seq: 1,
-    type: 'text_delta',
-    sessionId: 's-seq',
-    runId: 'r-seq',
-    contentIndex: 0,
-    delta: 'Hel',
-  })
-  dispatcher.enqueueDelta({
-    seq: 2,
-    type: 'text_delta',
-    sessionId: 's-seq',
-    runId: 'r-seq',
-    contentIndex: 0,
-    delta: 'lo',
-  })
-  dispatcher.enqueueDelta({
-    seq: 3,
-    type: 'tool_output_delta',
-    sessionId: 's-seq',
-    runId: 'r-seq',
-    toolCallId: 'tc-1',
-    toolName: 'bash',
-    delta: 'ok\n',
-  })
+  dispatcher.applyLiveStatePatch(
+    {
+      type: 'live_turn_patch',
+      sessionId: 's-seq',
+      baseRevision: 0,
+      revision: 1,
+      durableThroughSeq: 1,
+      patch: {
+        kind: 'deltas',
+        runId: 'r-seq',
+        ops: [
+          { kind: 'text_delta', contentIndex: 0, delta: 'Hello' },
+          {
+            kind: 'tool_output_delta',
+            toolCallId: 'tc-1',
+            toolName: 'bash',
+            delta: 'ok\n',
+          },
+        ],
+      },
+    },
+    noResync,
+  )
   await dispatcher.settle('s-seq')
 
-  // Stale / replayed seq <= 3 on the same session must be dropped; seq 4 passes.
-  dispatcher.enqueueDelta({
-    seq: 2,
-    type: 'text_delta',
-    sessionId: 's-seq',
-    runId: 'r-seq',
-    contentIndex: 0,
-    delta: 'DUP',
-  })
-  dispatcher.enqueueDelta({
-    seq: 3,
-    type: 'text_delta',
-    sessionId: 's-seq',
-    runId: 'r-seq',
-    contentIndex: 0,
-    delta: 'DUP2',
-  })
-  dispatcher.enqueueDelta({
-    seq: 4,
-    type: 'text_delta',
-    sessionId: 's-seq',
-    runId: 'r-seq',
-    contentIndex: 0,
-    delta: '!',
-  })
+  // Stale / duplicate revisions <= 1 on the same session must be dropped; revision 2 passes.
+  dispatcher.applyLiveStatePatch(
+    {
+      type: 'live_turn_patch',
+      sessionId: 's-seq',
+      baseRevision: 0,
+      revision: 1,
+      durableThroughSeq: 1,
+      patch: {
+        kind: 'deltas',
+        runId: 'r-seq',
+        ops: [{ kind: 'text_delta', contentIndex: 0, delta: 'DUP' }],
+      },
+    },
+    noResync,
+  )
+  dispatcher.applyLiveStatePatch(
+    {
+      type: 'live_turn_patch',
+      sessionId: 's-seq',
+      baseRevision: 1,
+      revision: 2,
+      durableThroughSeq: 1,
+      patch: {
+        kind: 'deltas',
+        runId: 'r-seq',
+        ops: [{ kind: 'text_delta', contentIndex: 0, delta: '!' }],
+      },
+    },
+    noResync,
+  )
   await dispatcher.settle('s-seq')
 
-  const textDeltas = emitted
+  const patches = emitted
     .filter(
       (ev): ev is Extract<Event, { type: 'stream' }> =>
-        ev.type === 'stream' && ev.value.type === 'text_delta',
+        ev.type === 'stream' && ev.value.type === 'live_turn_patch',
     )
-    .map((ev) => (ev.value as { delta: string; seq?: number }).delta)
-  expect(textDeltas).toEqual(['Hello', '!'])
+    .map((ev) => ev.value)
+  expect(patches).toHaveLength(2)
+  expect(patches[0]?.revision).toBe(1)
+  expect(patches[1]?.revision).toBe(2)
 
-  const toolOutputs = emitted
-    .filter(
-      (ev): ev is Extract<Event, { type: 'stream' }> =>
-        ev.type === 'stream' && ev.value.type === 'tool_output_delta',
-    )
-    .map((ev) => (ev.value as { seq?: number; delta: string }).seq)
-  expect(toolOutputs).toEqual([3])
+  // Gap (baseRevision > known) triggers getLiveState resync snapshot.
+  dispatcher.applyLiveStatePatch(
+    {
+      type: 'live_turn_patch',
+      sessionId: 's-seq',
+      baseRevision: 3,
+      revision: 4,
+      durableThroughSeq: 2,
+      patch: { kind: 'run_finished', runId: 'r-seq', status: 'completed' },
+    },
+    async () => ({
+      durableThroughSeq: 2,
+      revision: 4,
+      liveTurn: null,
+    }),
+  )
+  await dispatcher.settle('s-seq')
+  expect(
+    emitted.some(
+      (ev) =>
+        ev.type === 'stream' &&
+        ev.value.type === 'live_turn_snapshot' &&
+        ev.value.revision === 4,
+    ),
+  ).toBe(true)
 
-  // Deleting a session clears its watermark so a reused session ID can start at a low cursor.
+  // Deleting a session clears its revision so a reused session ID can start at revision 1.
   dispatcher.invalidateSession('s-seq', 'deleted')
   const prevCount = emitted.length
-  const resetDelta: StreamDeltaEvent = {
-    seq: 1,
-    type: 'text_delta',
+  const resetPatch: LiveTurnPatchEvent = {
+    type: 'live_turn_patch',
     sessionId: 's-seq',
-    runId: 'r-seq-2',
-    contentIndex: 0,
-    delta: 'Fresh',
+    baseRevision: 0,
+    revision: 1,
+    durableThroughSeq: 0,
+    patch: {
+      kind: 'deltas',
+      runId: 'r-seq-2',
+      ops: [{ kind: 'text_delta', contentIndex: 0, delta: 'Fresh' }],
+    },
   }
-  dispatcher.enqueueDelta(resetDelta)
+  dispatcher.applyLiveStatePatch(resetPatch, noResync)
   await dispatcher.settle('s-seq')
 
   const afterReset = emitted
     .slice(prevCount)
     .filter(
       (ev): ev is Extract<Event, { type: 'stream' }> =>
-        ev.type === 'stream' && ev.value.type === 'text_delta',
+        ev.type === 'stream' && ev.value.type === 'live_turn_patch',
     )
-    .map((ev) => (ev.value as { delta: string }).delta)
-  expect(afterReset).toEqual(['Fresh'])
+  expect(afterReset).toHaveLength(1)
 
   dispatcher.dispose()
 })

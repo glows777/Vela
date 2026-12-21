@@ -1,0 +1,335 @@
+import {
+  createElement,
+  type ReactNode,
+  useCallback,
+  useMemo,
+  useRef,
+} from 'react'
+import type { Message } from '../../shared/bridge.ts'
+import {
+  type HerdrLivePreview,
+  type HerdrTerminal,
+  type HerdrTranscriptState,
+  normalizeHerdrEngine,
+} from '../../shared/herdr.ts'
+import type {
+  CanonicalLiveTurn,
+  CanonicalTurn,
+} from '../../shared/herdr-canonical.ts'
+import type { HerdrConversationSource } from '../components/conversation-stage.tsx'
+import type { DisplayMessage } from '../session/native-replies.ts'
+import {
+  type HerdrMessageAttachment,
+  parseHerdrMessageAttachments,
+} from './herdr-attachment-chips.tsx'
+import { extractHcReports } from './herdr-hc-reports.ts'
+import {
+  HerdrAttachmentUserTurn,
+  HerdrHcReportTurn,
+  inspectTrailingAssistant,
+} from './herdr-live-preview-turn.tsx'
+import {
+  buildHerdrTranscriptActionsMap,
+  type HerdrMessageActionCallbacks,
+} from './herdr-message-actions.tsx'
+import { mergeHerdrAssistantTurns } from './herdr-turn-merge.ts'
+
+const AUTO_LOAD_TOP_THRESHOLD_PX = 600
+const ASSISTANT_LABELS: Readonly<Record<string, string>> = {
+  claude: 'Claude',
+  agy: 'Antigravity',
+  pi: 'pi',
+  codex: 'Codex',
+  vela: 'Vela',
+}
+
+export function herdrAssistantLabel(engine: string): string {
+  const normalized = normalizeHerdrEngine(engine) ?? engine.trim().toLowerCase()
+  return ASSISTANT_LABELS[normalized] ?? (engine.trim() || 'Agent')
+}
+
+function projectCanonicalToDisplay(
+  turns: readonly CanonicalTurn[],
+  prev: readonly DisplayMessage[] | undefined,
+): DisplayMessage[] {
+  const prevById = new Map<string, DisplayMessage>()
+  for (const item of prev ?? []) prevById.set(item.id, item)
+  return turns.map((turn) => {
+    const nextMsg: DisplayMessage = {
+      ...turn.message,
+      ...(turn.mergedMessageIds.length > 1
+        ? { mergedMessageIds: turn.mergedMessageIds }
+        : {}),
+    }
+    const existing = prevById.get(turn.id)
+    if (
+      existing &&
+      existing.text === nextMsg.text &&
+      existing.thinking === nextMsg.thinking &&
+      existing.durationMs === nextMsg.durationMs &&
+      (existing.tools?.length ?? 0) === (nextMsg.tools?.length ?? 0) &&
+      (existing.blocks?.length ?? 0) === (nextMsg.blocks?.length ?? 0) &&
+      (existing.mergedMessageIds?.length ?? 0) ===
+        (nextMsg.mergedMessageIds?.length ?? 0) &&
+      JSON.stringify(existing) === JSON.stringify(nextMsg)
+    ) {
+      return existing
+    }
+    return nextMsg
+  })
+}
+
+export function useHerdrConversationSource({
+  terminal,
+  title,
+  state,
+  livePreview = null,
+  loading = false,
+  revalidating = false,
+  silentSyncSeq = 0,
+  optimisticMessages,
+  optimisticAttachments,
+  loadingEarlier,
+  loadEarlierError = null,
+  onLoadEarlier,
+  onSelectTerminal,
+  messageActionCallbacks,
+}: {
+  terminal: HerdrTerminal
+  title: string
+  state: HerdrTranscriptState<Message>
+  livePreview?: HerdrLivePreview | null
+  loading?: boolean
+  revalidating?: boolean
+  silentSyncSeq?: number
+  optimisticMessages?: readonly Message[]
+  optimisticAttachments?: ReadonlyMap<string, readonly HerdrMessageAttachment[]>
+  loadingEarlier: boolean
+  loadEarlierError?: string | null
+  onLoadEarlier: () => Promise<void>
+  onSelectTerminal?: (address: string) => void
+  messageActionCallbacks?: HerdrMessageActionCallbacks
+}): HerdrConversationSource {
+  const prevTerminalRef = useRef(terminal.address)
+  const prevDisplayRef = useRef<readonly DisplayMessage[]>([])
+  const prevSilentSyncRef = useRef(silentSyncSeq)
+
+  if (prevTerminalRef.current !== terminal.address) {
+    prevTerminalRef.current = terminal.address
+    prevDisplayRef.current = []
+    prevSilentSyncRef.current = silentSyncSeq
+  }
+
+  const assistantLabel = herdrAssistantLabel(state.binding.engine)
+  const optimisticIds = useMemo(
+    () => new Set((optimisticMessages ?? []).map((m) => m.id)),
+    [optimisticMessages],
+  )
+
+  const displayMessages = useMemo(() => {
+    const pending = optimisticMessages ?? []
+    let merged: DisplayMessage[]
+    if (state.canonicalTurns) {
+      const canonical = projectCanonicalToDisplay(
+        state.canonicalTurns,
+        prevDisplayRef.current,
+      )
+      merged =
+        pending.length === 0
+          ? canonical
+          : pending.every((m) => m.role === 'user')
+            ? [...canonical, ...pending]
+            : mergeHerdrAssistantTurns(
+                [...state.messages, ...pending],
+                prevDisplayRef.current,
+              )
+    } else {
+      merged = mergeHerdrAssistantTurns(
+        pending.length > 0 ? [...state.messages, ...pending] : state.messages,
+        prevDisplayRef.current,
+      )
+    }
+    prevDisplayRef.current = merged
+    return merged
+  }, [state.canonicalTurns, state.messages, optimisticMessages])
+
+  const turns = useMemo<CanonicalTurn<DisplayMessage>[]>(
+    () =>
+      displayMessages.map((message, index) => {
+        const canonical = state.canonicalTurns?.[index]
+        return {
+          id: message.id,
+          message,
+          mergedMessageIds: message.mergedMessageIds ?? [message.id],
+          segments: canonical?.segments ?? [],
+        }
+      }),
+    [displayMessages, state.canonicalTurns],
+  )
+
+  const trailing = useMemo(
+    () => inspectTrailingAssistant(displayMessages),
+    [displayMessages],
+  )
+
+  const actionsById = useMemo(
+    () =>
+      buildHerdrTranscriptActionsMap({
+        messages: displayMessages,
+        assistantLabel,
+        bindingEngine: state.binding.engine,
+        terminal,
+        callbacks: messageActionCallbacks,
+      }),
+    [
+      displayMessages,
+      assistantLabel,
+      state.binding.engine,
+      terminal,
+      messageActionCallbacks,
+    ],
+  )
+
+  const silentSyncBumped = silentSyncSeq !== prevSilentSyncRef.current
+  prevSilentSyncRef.current = silentSyncSeq
+
+  const currentToolIds = useMemo(() => {
+    const ids: string[] = []
+    for (const msg of displayMessages) {
+      for (const tool of msg.tools ?? []) ids.push(tool.id)
+    }
+    return ids
+  }, [displayMessages])
+
+  const hasRawLivePreview = Boolean(livePreview?.text || livePreview?.thinking)
+  const liveTurn = useMemo<CanonicalLiveTurn | null>(() => {
+    if (!hasRawLivePreview) return null
+    return {
+      turn: livePreview?.turn ?? terminal.turn,
+      phase: livePreview?.phase ?? 'streaming',
+      text: livePreview?.text ?? null,
+      thinking: livePreview?.thinking ?? null,
+      showHeader: !trailing.openAssistantTurn,
+    }
+  }, [
+    hasRawLivePreview,
+    livePreview?.turn,
+    livePreview?.phase,
+    livePreview?.text,
+    livePreview?.thinking,
+    terminal.turn,
+    trailing.openAssistantTurn,
+  ])
+
+  const resolveTarget = useCallback(
+    (from: string): string =>
+      terminal.machine && !from.includes('/')
+        ? `${terminal.machine}/${from}`
+        : from,
+    [terminal.machine],
+  )
+
+  const renderSpecialTurn = useCallback(
+    (turn: CanonicalTurn<DisplayMessage>): ReactNode | undefined => {
+      const message = turn.message
+      const hcReports =
+        message.role === 'user' ? extractHcReports(message.text) : []
+      if (hcReports.length > 0 && message.role === 'user') {
+        return createElement(HerdrHcReportTurn, {
+          key: message.id,
+          messageId: message.id,
+          reports: hcReports,
+          onSelectTerminal,
+          resolveTarget,
+        })
+      }
+      const isPending = optimisticIds.has(message.id)
+      if (message.role === 'user') {
+        const parsed = parseHerdrMessageAttachments(message.text)
+        const extra = optimisticAttachments?.get(message.id)
+        const attachments = extra?.length
+          ? [...parsed.attachments, ...extra]
+          : parsed.attachments
+        if (attachments.length > 0) {
+          return createElement(HerdrAttachmentUserTurn, {
+            key: message.id,
+            message,
+            text: parsed.text,
+            attachments,
+            terminalAddress: terminal.address,
+            assistantLabel,
+            isPending,
+            messageActions: actionsById.get(message.id),
+          })
+        }
+      }
+      return undefined
+    },
+    [
+      actionsById,
+      assistantLabel,
+      onSelectTerminal,
+      optimisticAttachments,
+      optimisticIds,
+      resolveTarget,
+      terminal.address,
+    ],
+  )
+
+  const emptyPrompt =
+    state.binding.kind === 'pending' && terminal.status?.state === 'working'
+      ? `Starting ${assistantLabel}…`
+      : `Start a conversation with ${assistantLabel}…`
+
+  const thinkingSessionId =
+    (state.binding.kind === 'file' || state.binding.kind === 'pending') &&
+    state.binding.sessionId
+      ? state.binding.sessionId
+      : terminal.address
+
+  return {
+    kind: 'herdr',
+    key: terminal.address,
+    place: `herdr:${terminal.address}`,
+    label: `Transcript for ${title}`,
+    turns,
+    liveTurn,
+    paging: {
+      mode: 'auto',
+      hasEarlier: state.hasEarlier,
+      loadingEarlier,
+      loadEarlierError,
+      topThresholdPx: AUTO_LOAD_TOP_THRESHOLD_PX,
+      onLoadEarlier,
+    },
+    motion: {
+      sessionKey: terminal.address,
+      hydrated: !loading,
+      suppress: loading || loadingEarlier || revalidating || silentSyncBumped,
+      currentToolIds,
+    },
+    errorBanner: state.error,
+    emptyContent: createElement(
+      'div',
+      { className: 'my-auto py-12 text-center text-muted text-[13px]' },
+      emptyPrompt,
+    ),
+    renderSpecialTurn,
+    herdr: {
+      sessionKey: terminal.address,
+      loading,
+      revalidating,
+      silentSyncSeq,
+      assistantLabel,
+      trailing,
+      liveRunId: `herdr:${terminal.address}:turn:${livePreview?.turn ?? terminal.turn}`,
+      liveSessionId: terminal.address,
+      thinkingSessionId,
+      livePhase: livePreview?.phase,
+      hasRawLivePreview,
+      optimisticIds,
+      optimisticCount: optimisticMessages?.length ?? 0,
+      actionsById,
+    },
+  }
+}

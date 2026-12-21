@@ -1,6 +1,20 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { CLAUDE_SESSION_TELEMETRY_SETTINGS_JSON } from '../src/main/herdr/adapters/claude/telemetry-hook.ts'
+import {
+  ensurePiTelemetryExtensionFile,
+  PI_TELEMETRY_EXTENSION_SOURCE,
+} from '../src/main/herdr/adapters/pi/telemetry-extension.ts'
 import { HerdrClient } from '../src/main/herdr/client.ts'
 import {
   dispatchHerdrRequest,
@@ -364,7 +378,15 @@ describe('Herdr.app tab/space launch with safety guards and herdr-core fallback'
           JSON.stringify({
             space: 'sp-vela',
             folder: '/work/vela',
-            argv: ['claude', '--session-id', fixedId, '--', 'Check diff'],
+            argv: [
+              'claude',
+              '--session-id',
+              fixedId,
+              '--settings',
+              CLAUDE_SESSION_TELEMETRY_SETTINGS_JSON,
+              '--',
+              'Check diff',
+            ],
             focus: false,
           }),
         ],
@@ -1058,6 +1080,8 @@ describe('Herdr.app tab/space launch with safety guards and herdr-core fallback'
             '--session-id',
             fixedId,
             '--dangerously-skip-permissions',
+            '--settings',
+            CLAUDE_SESSION_TELEMETRY_SETTINGS_JSON,
             '--',
             'Inspect',
           ],
@@ -1140,6 +1164,8 @@ describe('Herdr.app tab/space launch with safety guards and herdr-core fallback'
       '--session-id',
       fixedId,
       '--dangerously-skip-permissions',
+      '--settings',
+      CLAUDE_SESSION_TELEMETRY_SETTINGS_JSON,
       '--',
       'Go',
     ])
@@ -1323,7 +1349,183 @@ describe('Herdr.app tab/space launch with safety guards and herdr-core fallback'
       '--session-id',
       fixedId,
       '--dangerously-skip-permissions',
+      '--settings',
+      CLAUDE_SESSION_TELEMETRY_SETTINGS_JSON,
     ])
+  })
+
+  test('P3-S1: remote --on claude & pi launches receive deterministic --session-id + vela.session label', async () => {
+    const fixedId = '33333333-4444-4555-8666-777777777777'
+    const { client, runCalls } = makeFakeLaunchClient({
+      herdrAppAvailable: false,
+    })
+    await launchHerdrTerminal(
+      client,
+      { argv: ['claude', '--', 'Inspect remote'], on: 'buildbox', keep: true },
+      { home: TEST_HOME, env: TEST_ENV, idGenerator: () => fixedId },
+    )
+    await launchHerdrTerminal(
+      client,
+      { argv: ['pi', '--', 'Check remote'], on: 'buildbox', keep: true },
+      { home: TEST_HOME, env: TEST_ENV, idGenerator: () => fixedId },
+    )
+    expect(runCalls).toHaveLength(2)
+    expect(runCalls[0]!.on).toBe('buildbox')
+    expect(runCalls[0]!.argv).toEqual([
+      'claude',
+      '--session-id',
+      fixedId,
+      '--settings',
+      CLAUDE_SESSION_TELEMETRY_SETTINGS_JSON,
+      '--',
+      'Inspect remote',
+    ])
+    expect(runCalls[0]!.labels?.['vela.session']).toBe(`claude:id:${fixedId}`)
+    expect(runCalls[1]!.on).toBe('buildbox')
+    expect(runCalls[1]!.argv).toEqual([
+      'pi',
+      '--session-id',
+      fixedId,
+      '--',
+      'Check remote',
+    ])
+    expect(runCalls[1]!.labels?.['vela.session']).toBe(`pi:id:${fixedId}`)
+  })
+
+  test('P3-S2: attaches local pi -e telemetry extension (fail-open outside hc) and Claude session-scoped --settings without mutating ~/.claude', async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'vela-p3-s2-'))
+    activeDirs.push(tempRoot)
+    const fakeHome = join(tempRoot, 'home')
+    const fakeVelaDir = join(tempRoot, 'vela-dir')
+    mkdirSync(fakeHome, { recursive: true })
+    mkdirSync(fakeVelaDir, { recursive: true })
+
+    // 1. Local pi launch materializes vela-pi-telemetry.mjs and attaches -e <path>.
+    const fixedId = '44444444-5555-4666-8777-888888888888'
+    const { client, runCalls } = makeFakeLaunchClient({
+      herdrAppAvailable: false,
+    })
+    await launchHerdrTerminal(
+      client,
+      { argv: ['pi', '--', 'Stream live'], keep: true },
+      {
+        home: fakeHome,
+        env: { ...TEST_ENV, VELA_DIR: fakeVelaDir },
+        idGenerator: () => fixedId,
+      },
+    )
+    const expectedExtPath = join(fakeVelaDir, 'herdr', 'vela-pi-telemetry.mjs')
+    expect(existsSync(expectedExtPath)).toBe(true)
+    expect(readFileSync(expectedExtPath, 'utf8')).toBe(
+      PI_TELEMETRY_EXTENSION_SOURCE,
+    )
+    expect(runCalls[0]!.argv).toEqual([
+      'pi',
+      '--session-id',
+      fixedId,
+      '-e',
+      expectedExtPath,
+      '--',
+      'Stream live',
+    ])
+
+    // Materialization is idempotent and fail-open when given a verified remote path.
+    expect(
+      ensurePiTelemetryExtensionFile({ dir: join(fakeVelaDir, 'herdr') }),
+    ).toBe(expectedExtPath)
+    await launchHerdrTerminal(
+      client,
+      { argv: ['pi', '--', 'Remote verified'], on: 'buildbox', keep: true },
+      {
+        home: fakeHome,
+        env: { ...TEST_ENV, VELA_DIR: fakeVelaDir },
+        piTelemetryExtensionPath: '/remote/shared/vela-pi-telemetry.mjs',
+        idGenerator: () => fixedId,
+      },
+    )
+    expect(runCalls[1]!.argv).toEqual([
+      'pi',
+      '--session-id',
+      fixedId,
+      '-e',
+      '/remote/shared/vela-pi-telemetry.mjs',
+      '--',
+      'Remote verified',
+    ])
+
+    // 2. Loaded pi telemetry extension is strictly fail-open when HC_TERMINAL_ID is absent.
+    const extMod = (await import(pathToFileURL(expectedExtPath).href)) as {
+      default: (api: { on: () => void }) => void
+    }
+    const prevHcId = process.env.HC_TERMINAL_ID
+    delete process.env.HC_TERMINAL_ID
+    let registeredCount = 0
+    try {
+      extMod.default({
+        on() {
+          registeredCount++
+        },
+      })
+    } finally {
+      if (prevHcId !== undefined) process.env.HC_TERMINAL_ID = prevHcId
+    }
+    expect(registeredCount).toBe(0)
+
+    // When HC_TERMINAL_ID is set, extension registers lifecycle & model/thinking hooks.
+    const events: string[] = []
+    process.env.HC_TERMINAL_ID = 't99'
+    try {
+      extMod.default({
+        on(event: string) {
+          events.push(event)
+        },
+      } as unknown as { on: () => void })
+    } finally {
+      if (prevHcId !== undefined) process.env.HC_TERMINAL_ID = prevHcId
+      else delete process.env.HC_TERMINAL_ID
+    }
+    expect(events).toEqual([
+      'session_start',
+      'agent_start',
+      'turn_start',
+      'ui_prompt_start',
+      'ui_prompt_end',
+      'agent_end',
+      'model_select',
+      'thinking_level_select',
+    ])
+
+    // 3. Claude session-scoped --settings hook JSON is valid, fail-open when HC_TERMINAL_ID absent, and never touches ~/.claude.
+    const parsedSettings = JSON.parse(
+      CLAUDE_SESSION_TELEMETRY_SETTINGS_JSON,
+    ) as {
+      hooks: Record<
+        string,
+        Array<{
+          hooks: Array<{ type: string; command: string; timeout: number }>
+        }>
+      >
+    }
+    expect(Object.keys(parsedSettings.hooks)).toEqual([
+      'SessionStart',
+      'UserPromptSubmit',
+      'PermissionRequest',
+      'Stop',
+    ])
+    for (const entries of Object.values(parsedSettings.hooks)) {
+      const cmd = entries[0]!.hooks[0]!.command
+      const res = spawnSync(
+        '/bin/sh',
+        ['-c', cmd.replace(/^\/bin\/sh -c '/, '').slice(0, -1)],
+        {
+          env: { PATH: process.env.PATH },
+          input: JSON.stringify({ session_id: fixedId }),
+          encoding: 'utf8',
+        },
+      )
+      expect(res.status).toBe(0)
+    }
+    expect(existsSync(join(fakeHome, '.claude'))).toBe(false)
   })
 
   test('omits argv in herdr-core fallback for bare default shells so herdr-core spawns the host login shell', async () => {

@@ -175,8 +175,39 @@ struct IntelligentUITests {
             tools: [MessageToolCall(id: "t1", name: "read", status: .done)]
         )
 
-        let streamSegs = HerdrTurnMerger.segments(for: HerdrDisplayMessage(message: streamingMsg))
-        let settledSegs = HerdrTurnMerger.segments(for: HerdrDisplayMessage(message: settledMsg))
+        let stepGroup = CanonicalTurnStepGroup(
+            id: "m-stream:steps:0",
+            items: [
+                .thought(id: "m-stream:thought:0", text: "Designing view"),
+                .tool(id: "t1", tool: MessageToolCall(id: "t1", name: "read", status: .done)),
+            ],
+            thoughtCount: 1,
+            commandCount: 1,
+            runningCount: 0,
+            errorCount: 0,
+            summaryLabel: "1 thought · 1 command"
+        )
+        let streamTurn = CanonicalTurn(
+            id: streamingMsg.id,
+            message: streamingMsg,
+            mergedMessageIds: [streamingMsg.id],
+            segments: [
+                .steps(id: stepGroup.id, group: stepGroup),
+                .markdown(id: "m-stream:md:0", text: streamingMsg.text),
+            ]
+        )
+        let settledTurn = CanonicalTurn(
+            id: settledMsg.id,
+            message: settledMsg,
+            mergedMessageIds: [settledMsg.id],
+            segments: [
+                .steps(id: stepGroup.id, group: stepGroup),
+                .markdown(id: "m-stream:md:0", text: settledMsg.text),
+            ]
+        )
+
+        let streamSegs = streamTurn.renderSegments
+        let settledSegs = settledTurn.renderSegments
         #expect(streamSegs.count == 3) // steps, markdown, unclosed iui
         #expect(settledSegs.count == 4) // steps, markdown, closed iui, trailing markdown
 

@@ -9,16 +9,17 @@ import {
   type KeyboardEvent,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
 } from 'react'
 import { createPortal } from 'react-dom'
 import { velaMotion } from '../ui/motion.ts'
+import { hasUnmanagedOpenDialog, useOverlayLayer } from '../ui/overlay-stack.ts'
 import type { HerdrSidebarItem } from './herdr-sidebar-model.ts'
 import { agentSidebarStyles as styles } from './sidebar-agents-styles.ts'
 
-const MODAL_OPEN = '[role="dialog"][data-state="open"]'
 const POPOVER_WIDTH = 252
 const EDGE_MARGIN = 12
 const clamp = (v: number, lo: number, hi: number) =>
@@ -95,6 +96,7 @@ export function SidebarTerminalsPopover(props: {
   ) => void | Promise<void>
 }) {
   const { space, current, anchorEl, onClose } = props
+  const popoverId = useId()
   const reduced = useReducedMotion() ?? false
   const panelRef = useRef<HTMLDivElement | null>(null)
   const bindPanelRef = useCallback((node: HTMLDivElement | null) => {
@@ -124,11 +126,20 @@ export function SidebarTerminalsPopover(props: {
   }, [visible, updatePosition])
 
   useEffect(() => {
-    if (!visible || !spaceKey || document.querySelector(MODAL_OPEN)) return
+    if (!visible || !spaceKey || hasUnmanagedOpenDialog()) return
     if (!panelRef.current?.contains(document.activeElement)) {
       panelRef.current?.focus({ preventScroll: true })
     }
   }, [visible, spaceKey])
+
+  useOverlayLayer({
+    id: `sidebar-terminals-popover-${popoverId}`,
+    kind: 'popover',
+    active: visible,
+    blocksAppShortcuts: false,
+    canDismiss: () => !hasUnmanagedOpenDialog(),
+    onDismiss: () => onClose(true),
+  })
 
   useEffect(() => {
     if (!visible || !anchorEl) return
@@ -143,13 +154,6 @@ export function SidebarTerminalsPopover(props: {
       const t = e.target as Node | null
       if (!t || panelRef.current?.contains(t) || anchorEl.contains(t)) return
       if (!rowToggle?.contains(t)) onClose(false)
-    }
-    const onKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return
-      if (document.querySelector(MODAL_OPEN)) return
-      e.preventDefault()
-      e.stopPropagation()
-      onClose(true)
     }
     const syncOrClose = (clipEl: HTMLElement | null) => {
       if (!anchorEl.isConnected || aside?.dataset.collapsed === 'true')
@@ -177,13 +181,11 @@ export function SidebarTerminalsPopover(props: {
       })
     }
     document.addEventListener('pointerdown', onPointerDown, true)
-    document.addEventListener('keydown', onKeyDown)
     document.addEventListener('scroll', onScroll, true)
     window.addEventListener('resize', onResize)
     return () => {
       observer?.disconnect()
       document.removeEventListener('pointerdown', onPointerDown, true)
-      document.removeEventListener('keydown', onKeyDown)
       document.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('resize', onResize)
     }
@@ -198,6 +200,7 @@ export function SidebarTerminalsPopover(props: {
           key={space.key}
           ref={bindPanelRef}
           role="dialog"
+          data-overlay-layer="popover"
           aria-label={`Terminals in ${space.name}`}
           data-terminals-popover={space.spaceId}
           data-update-blocked="false"

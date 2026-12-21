@@ -4,53 +4,15 @@ import {
   constants,
   lstatSync,
   openSync,
-  readdirSync,
   readSync,
   statSync,
 } from 'node:fs'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
+import { collectDeterministicPathDirs } from './bootstrap-env.ts'
 
 /** Inspect the daemon's filesystem only. Never start a login shell or consult the checkout. */
 function searchPath(env: NodeJS.ProcessEnv) {
-  const dirs = (env.PATH ?? '').split(delimiter).filter(isAbsolute)
-  const home = env.HOME && isAbsolute(env.HOME) ? env.HOME : undefined
-  if (home) {
-    for (const bin of [
-      '.local/bin',
-      '.bun/bin',
-      '.npm-global/bin',
-      '.volta/bin',
-      '.local/share/pnpm',
-      'Library/pnpm',
-    ])
-      dirs.push(join(home, bin))
-  }
-  const nvm = env.NVM_DIR ?? (home && join(home, '.nvm'))
-  if (nvm && isAbsolute(nvm)) {
-    const root = join(nvm, 'versions/node')
-    try {
-      const versions = readdirSync(root)
-        .filter((v) => /^v\d+\.\d+\.\d+$/.test(v))
-        .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))
-      for (const version of versions) dirs.push(join(root, version, 'bin'))
-    } catch (error) {
-      if (
-        !['ENOENT', 'ENOTDIR', 'EACCES'].includes(
-          (error as NodeJS.ErrnoException).code ?? '',
-        )
-      )
-        throw error
-    }
-  }
-  if (process.platform !== 'win32')
-    dirs.push(
-      '/opt/homebrew/bin',
-      '/usr/local/bin',
-      '/home/linuxbrew/.linuxbrew/bin',
-      '/usr/bin',
-      '/bin',
-    )
-  return [...new Set(dirs)]
+  return collectDeterministicPathDirs({ env })
 }
 
 export function fileIdentity(path: string) {

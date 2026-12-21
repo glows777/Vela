@@ -32,7 +32,6 @@ import {
 import { runDesktopSessionCommand } from '../src/main/runtime-session-actions.ts'
 import {
   evictSessionEventHistory,
-  fetchActiveToolFinishes,
   fetchLastRunSummary,
   listAllSessionFailureMessages,
   observeSessionHistoryEvent,
@@ -523,28 +522,6 @@ describe('throughSeq fast path and filtered event queries (#943)', () => {
       ),
     ).toHaveLength(0)
 
-    // fetchActiveToolFinishes queries tool-relevant types and excludes tool_started.
-    events.push(
-      { ...makeEvent(50, 's-tool'), type: 'run_started', runId: 'rt-1' },
-      {
-        ...makeEvent(51, 's-tool'),
-        type: 'tool_finished',
-        runId: 'rt-1',
-        toolCallId: 'tc-ok',
-        toolName: 'bash',
-        isError: false,
-        result: 'ok',
-      },
-    )
-    listMock.mockClear()
-    const finishes = await fetchActiveToolFinishes(
-      rt,
-      makeSession('s-tool'),
-      'rt-1',
-    )
-    expect(finishes?.has('tc-ok')).toBe(true)
-    expect(listMock.mock.calls[0]?.[0]?.types).not.toContain('tool_started')
-
     // RPC failure does not poison throughSeq cache or leave failure cursor ahead of data.
     let shouldFail = true
     const flakyRt = {
@@ -708,14 +685,21 @@ describe('stream ownership cache (#943)', () => {
     })
     try {
       for (let i = 0; i < 20; i++) {
-        dispatcher.enqueueDelta({
-          type: 'text_delta',
-          sessionId: 'loc-1',
-          runId: 'r1',
-          contentIndex: 0,
-          delta: `x${i}`,
-          seq: i + 1,
-        })
+        dispatcher.applyLiveStatePatch(
+          {
+            type: 'live_turn_patch',
+            sessionId: 'loc-1',
+            baseRevision: i,
+            revision: i + 1,
+            durableThroughSeq: 0,
+            patch: {
+              kind: 'deltas',
+              runId: 'r1',
+              ops: [{ kind: 'text_delta', contentIndex: 0, delta: `x${i}` }],
+            },
+          },
+          async () => undefined,
+        )
         await dispatcher.settle('loc-1')
       }
       expect(getSession).toHaveBeenCalledTimes(1)
@@ -725,14 +709,21 @@ describe('stream ownership cache (#943)', () => {
       getSession.mockClear()
       published.length = 0
       for (let i = 0; i < 20; i++) {
-        dispatcher.enqueueDelta({
-          type: 'text_delta',
-          sessionId: 'lark-1',
-          runId: 'r2',
-          contentIndex: 0,
-          delta: `y${i}`,
-          seq: i + 1,
-        })
+        dispatcher.applyLiveStatePatch(
+          {
+            type: 'live_turn_patch',
+            sessionId: 'lark-1',
+            baseRevision: i,
+            revision: i + 1,
+            durableThroughSeq: 0,
+            patch: {
+              kind: 'deltas',
+              runId: 'r2',
+              ops: [{ kind: 'text_delta', contentIndex: 0, delta: `y${i}` }],
+            },
+          },
+          async () => undefined,
+        )
         await dispatcher.settle('lark-1')
       }
       expect(getSession).toHaveBeenCalledTimes(1)

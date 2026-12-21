@@ -71,7 +71,8 @@ try {
  const start=performance.timeOrigin+performance.now()
  for(const [i,delta] of chunks.entries()){
  if(mode==='spaced'&&i){if(!full&&i===12)break;await new Promise(resolve=>setTimeout(resolve,8))}
- dispatcher.enqueueDelta({type:'text_delta',sessionId:'fixture',runId,seq:++seq,contentIndex:0,delta})
+ const rev=++seq
+ dispatcher.applyLiveStatePatch({type:'live_turn_patch',sessionId:'fixture',baseRevision:rev-1,revision:rev,durableThroughSeq:0,patch:{kind:'deltas',runId,ops:[{kind:'text_delta',contentIndex:0,delta}]}},async()=>undefined)
  }
  await dispatcher.settle('fixture');return start})
  w.loadURL('about:blank')})`,

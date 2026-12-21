@@ -9,11 +9,13 @@ import type {
   HerdrTerminal,
   HerdrTranscriptState,
 } from '../../shared/herdr.ts'
+import { withCanonicalTurns } from '../../shared/herdr-projectors/turn-merge.ts'
 import { type BridgedMessage, toDesktopMessage } from '../runtime-history.ts'
 import { compareMessagesChronological } from '../runtime-session-history.ts'
 import { foldToolResults } from '../runtime-stream.ts'
 import {
   asRecord,
+  isMissingTranscriptError,
   isValidVelaSessionId,
   normalizeSessionTitle,
 } from './parsers/normalize.ts'
@@ -23,7 +25,6 @@ import type {
   TranscriptExecResult,
   TranscriptIO,
 } from './parsers/types.ts'
-import { isMissingTranscriptError } from './transcript-tail.ts'
 import {
   applyVelaRpcEarlierPage,
   foldPendingRemoteToolRows,
@@ -579,7 +580,7 @@ export async function loadVelaRpcState(input: {
           pendingRemoteToolRows: page.unmatchedToolRows,
         }
     return {
-      state: {
+      state: withCanonicalTurns({
         terminal: address,
         binding,
         messages: merged.messages,
@@ -589,7 +590,7 @@ export async function loadVelaRpcState(input: {
         ...(page.title ? { sessionTitle: page.title } : {}),
         hasEarlier: Boolean(merged.prevCursor),
         totalLines: merged.messages.length,
-      },
+      }),
       prevCursor: merged.prevCursor,
       pendingRemoteToolRows: merged.pendingRemoteToolRows,
     }
@@ -601,17 +602,17 @@ export async function loadVelaRpcState(input: {
       : isRemoteVelaSessionMissingError(error)
     if (isMissing && !cachedState?.messages.length) {
       return {
-        state: {
+        state: withCanonicalTurns({
           terminal: address,
           binding,
           messages: [],
           hasEarlier: false,
           totalLines: 0,
-        },
+        }),
       }
     }
     return {
-      state: {
+      state: withCanonicalTurns({
         terminal: address,
         binding,
         messages: cachedState?.messages ?? [],
@@ -629,7 +630,7 @@ export async function loadVelaRpcState(input: {
         hasEarlier: cachedState?.hasEarlier ?? false,
         totalLines: cachedState?.totalLines ?? 0,
         error: error instanceof Error ? error.message : String(error),
-      },
+      }),
       prevCursor: latest?.prevCursor,
       pendingRemoteToolRows: latest?.pendingRemoteToolRows
         ? [...latest.pendingRemoteToolRows]
@@ -670,11 +671,15 @@ export async function loadVelaRpcEarlierState(input: {
   pendingRemoteToolRows?: RemoteVelaToolRow[]
 }> {
   const page = await fetchVelaRpcEarlierPage(input)
-  return applyVelaRpcEarlierPage({
+  const applied = applyVelaRpcEarlierPage({
     address: input.address,
     binding: input.binding,
     cached: input.cached,
     pendingRemoteToolRows: input.pendingRemoteToolRows,
     page,
   })
+  return {
+    ...applied,
+    state: withCanonicalTurns(applied.state),
+  }
 }

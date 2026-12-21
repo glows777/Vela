@@ -27,7 +27,8 @@ export function hasLiveTurnIndicator(stream?: LiveStreamState): boolean {
     !stream.thinking.trim() &&
     !stream.thinkingActive &&
     !stream.text.trim() &&
-    !stream.tools.length
+    !stream.tools.length &&
+    !stream.pendingCommits?.length
   if (waiting || stream.thinkingActive) return true
   if (
     stream.tools.some(
@@ -93,12 +94,21 @@ export function LiveStreamTurn({
       !stream.thinking.trim() &&
       !stream.thinkingActive &&
       !stream.text.trim() &&
-      !stream.tools.length
+      !stream.tools.length &&
+      !stream.pendingCommits?.length
     if (waiting) return undefined
-    const merged = [
+    const seenToolIds = new Set<string>()
+    const merged: ReplyBlock[] = []
+    for (const block of [
       ...(stream.pendingCommits?.flatMap((c) => c.blocks ?? []) ?? []),
       ...(stream.blocks ?? []),
-    ]
+    ]) {
+      if (block.type === 'tool') {
+        if (seenToolIds.has(block.id)) continue
+        seenToolIds.add(block.id)
+      }
+      merged.push(block)
+    }
     return merged.length > 0 ? merged : undefined
   }, [stream])
 

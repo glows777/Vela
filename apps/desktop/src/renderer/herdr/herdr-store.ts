@@ -4,9 +4,16 @@
  * (for example, stub-main renderer tests).
  */
 
-import { useSyncExternalStore } from 'react'
+import { useMemo, useRef, useSyncExternalStore } from 'react'
 import type { Message } from '../../shared/bridge.ts'
-import type { HerdrBridge, HerdrSnapshot } from '../../shared/herdr.ts'
+import type {
+  HerdrBridge,
+  HerdrSnapshot,
+  HerdrTerminal,
+} from '../../shared/herdr.ts'
+import { shallowEqual } from '../store-snapshot.ts'
+
+export { shallowEqual }
 
 const DISABLED_HERDR_SNAPSHOT: HerdrSnapshot = {
   connection: 'disabled',
@@ -78,15 +85,6 @@ export function getHerdrSnapshot(): HerdrSnapshot {
   return currentState.snapshot
 }
 
-function getHerdrStoreState(): HerdrStoreState {
-  return currentState
-}
-
-const SERVER_STATE: HerdrStoreState = {
-  snapshot: DISABLED_HERDR_SNAPSHOT,
-  ready: true,
-}
-
 function subscribe(listener: Listener): () => void {
   if (!started) startHerdrStore()
   listeners.add(listener)
@@ -95,6 +93,164 @@ function subscribe(listener: Listener): () => void {
   }
 }
 
-export function useHerdrStoreState(): HerdrStoreState {
-  return useSyncExternalStore(subscribe, getHerdrStoreState, () => SERVER_STATE)
+/**
+ * Subscribes to a selected slice of the Herdr snapshot, retaining the previous
+ * reference while `isEqual` holds so `useSyncExternalStore` skips unrelated renders.
+ */
+export function useHerdrSelector<T>(
+  selector: (snapshot: HerdrSnapshot) => T,
+  isEqual: (a: T, b: T) => boolean = Object.is,
+): T {
+  const cacheRef = useRef<{
+    hasValue: boolean
+    snapshot: HerdrSnapshot
+    selector: (snapshot: HerdrSnapshot) => T
+    isEqual: (a: T, b: T) => boolean
+    value: T
+  }>({
+    hasValue: false,
+    snapshot: DISABLED_HERDR_SNAPSHOT,
+    selector,
+    isEqual,
+    value: undefined as T,
+  })
+  const getSnapshot = () => {
+    const nextSnapshot = currentState.snapshot
+    const cache = cacheRef.current
+    if (
+      cache.hasValue &&
+      cache.snapshot === nextSnapshot &&
+      cache.selector === selector &&
+      cache.isEqual === isEqual
+    ) {
+      return cache.value
+    }
+    const nextValue = selector(nextSnapshot)
+    cache.snapshot = nextSnapshot
+    cache.selector = selector
+    cache.isEqual = isEqual
+    if (cache.hasValue && isEqual(cache.value, nextValue)) {
+      return cache.value
+    }
+    cache.value = nextValue
+    cache.hasValue = true
+    return nextValue
+  }
+  return useSyncExternalStore(subscribe, getSnapshot, () =>
+    selector(DISABLED_HERDR_SNAPSHOT),
+  )
+}
+
+export function useHerdrReady(): boolean {
+  return useSyncExternalStore(
+    subscribe,
+    () => currentState.ready,
+    () => true,
+  )
+}
+
+export function setHerdrSnapshotForTest(
+  snapshot: HerdrSnapshot,
+  ready = true,
+): void {
+  started = true
+  currentState = { snapshot, ready }
+  emit()
+}
+
+export function resetHerdrStoreForTest(): void {
+  started = false
+  currentState = { snapshot: DISABLED_HERDR_SNAPSHOT, ready: false }
+  listeners.clear()
+}
+
+export function sameHerdrSidebarSnapshot(
+  a: HerdrSnapshot | null,
+  b: HerdrSnapshot | null,
+): boolean {
+  return (
+    a === b ||
+    (a !== null &&
+      b !== null &&
+      a.connection === b.connection &&
+      a.herdrAppAvailable === b.herdrAppAvailable &&
+      a.terminals === b.terminals &&
+      a.machines === b.machines &&
+      a.docs === b.docs &&
+      a.sessionTitles === b.sessionTitles &&
+      a.sidebarTree === b.sidebarTree)
+  )
+}
+
+export function useHerdrChatSnapshot<TPane>(
+  terminal: HerdrTerminal,
+  snapshotProp: HerdrSnapshot | undefined,
+  herdrAppAvailableProp: boolean | undefined,
+  selectTabPanes: (
+    terminal: HerdrTerminal,
+    snapshot?: HerdrSnapshot,
+  ) => TPane[],
+): {
+  snapshot: HerdrSnapshot | undefined
+  herdrAppAvailable: boolean
+  tabPanes: TPane[]
+} {
+  const storeMeta = useHerdrSelector(
+    (s) =>
+      snapshotProp
+        ? null
+        : {
+            docs: s.docs,
+            templates: s.templates,
+            sessionTitle: s.sessionTitles[terminal.address],
+            herdrAppAvailable: s.herdrAppAvailable,
+            tabPanes: selectTabPanes(terminal, s),
+            machines: s.machines,
+            connection: s.connection,
+          },
+    (a, b) => {
+      if (a === b) return true
+      if (!a || !b) return false
+      return (
+        a.docs === b.docs &&
+        a.templates === b.templates &&
+        a.sessionTitle === b.sessionTitle &&
+        a.herdrAppAvailable === b.herdrAppAvailable &&
+        a.machines === b.machines &&
+        a.connection === b.connection &&
+        a.tabPanes.length === b.tabPanes.length &&
+        a.tabPanes.every((pane, i) => shallowEqual(pane, b.tabPanes[i]))
+      )
+    },
+  )
+  const snapshot = useMemo<HerdrSnapshot | undefined>(() => {
+    if (snapshotProp) return snapshotProp
+    if (!storeMeta) return undefined
+    return {
+      connection: storeMeta.connection,
+      socketPath: null,
+      version: null,
+      coreName: null,
+      features: [],
+      terminals: [terminal],
+      machines: storeMeta.machines,
+      docs: storeMeta.docs,
+      templates: storeMeta.templates,
+      herdrAppAvailable: storeMeta.herdrAppAvailable,
+      sessionTitles:
+        storeMeta.sessionTitle !== undefined
+          ? { [terminal.address]: storeMeta.sessionTitle }
+          : {},
+    }
+  }, [snapshotProp, storeMeta, terminal])
+  const tabPanes = useMemo(
+    () => storeMeta?.tabPanes ?? selectTabPanes(terminal, snapshotProp),
+    [storeMeta?.tabPanes, selectTabPanes, terminal, snapshotProp],
+  )
+  const herdrAppAvailable =
+    herdrAppAvailableProp ??
+    snapshotProp?.herdrAppAvailable ??
+    storeMeta?.herdrAppAvailable ??
+    false
+  return { snapshot, herdrAppAvailable, tabPanes }
 }

@@ -274,7 +274,7 @@ test('createRuntime() ephemeral mode runs prompts, streams events/deltas, manage
     expect(deltas.length).toBeGreaterThan(0)
     const listed = await runtime.events.list({ sessionId: chat.id })
     expect(listed.length).toBeGreaterThan(0)
-    expect(await runtime.events.bufferedDeltas(chat.id)).toEqual([])
+    expect((await runtime.sessions.getLiveState(chat.id)).liveTurn).toBeNull()
     expect(await runtime.recover()).toEqual({
       interruptedJobs: [],
       recoveredRuns: [],

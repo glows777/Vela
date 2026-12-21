@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import type { VelaRuntime } from '@glows777/vela'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { LiveTurnProjector } from '../../../packages/vela/src/runtime/live-turn-projector.ts'
 import {
   resolveDesktopApproval,
   toPendingApproval,
@@ -12,10 +13,6 @@ import {
   submitDesktopMessage,
   toDesktopMessage,
 } from '../src/main/runtime-bridge.ts'
-import {
-  fetchActiveToolFinishes,
-  resolveStreamHydrationTarget,
-} from '../src/main/runtime-session-history.ts'
 import { mapStreamRuntimeEvent } from '../src/main/runtime-stream.ts'
 import { createSessionStreamDispatcher } from '../src/main/runtime-stream-dispatcher.ts'
 import { ApprovalCard } from '../src/renderer/components/approval-card.tsx'
@@ -242,44 +239,90 @@ test('native activity replays without fake summaries and ends at commit or stop'
   expect(html()).toContain('Waiting for response')
   expect(html()).toContain('data-thinking-mark="active"')
   expect(html()).not.toContain('Thinking')
-  const activity = {
-    ...turn,
-    type: 'reasoning_state' as const,
-    seq: 1,
-    active: true,
-  }
-  await dispatcher.hydrateSession(sessionId, runId, async () => [activity])
+  let rev = 1
+  await dispatcher.hydrateFromLiveState(sessionId, {
+    durableThroughSeq: 1,
+    revision: rev,
+    liveTurn: {
+      sessionId,
+      runId,
+      revision: rev,
+      durableThroughSeq: 1,
+      status: 'streaming',
+      text: '',
+      thinking: '',
+      thinkingActive: true,
+      blocks: [],
+      tools: [],
+    },
+  })
   expect(html()).toContain('Thinking…')
   expect(html()).toContain('data-thinking-mark="active"')
   expect(html()).not.toContain('aria-expanded')
   expect(state.streams[sessionId]?.thinking).toBe('')
   apply({ ...turn, type: 'run_finished', suspended: true })
   expect(html()).toBe('')
-  apply(activity)
+  apply({ ...turn, type: 'reasoning_state', seq: 1, active: true })
   expect(html()).toBe('')
   apply({ ...turn, type: 'run_started' })
   expect(html()).toContain('Waiting for response')
-  apply(activity)
+  apply({ ...turn, type: 'reasoning_state', seq: 1, active: true })
   expect(html()).toContain('Thinking…')
-  dispatcher.enqueueDelta({ ...activity, seq: 2, active: false })
+  dispatcher.applyLiveStatePatch(
+    {
+      type: 'live_turn_patch',
+      sessionId,
+      baseRevision: rev,
+      revision: ++rev,
+      durableThroughSeq: 1,
+      patch: {
+        kind: 'deltas',
+        runId,
+        ops: [{ kind: 'reasoning_state', active: false }],
+      },
+    },
+    async () => undefined,
+  )
   await dispatcher.settle(sessionId)
   expect(html()).toContain('Waiting for response')
-  dispatcher.enqueueDelta({
-    ...turn,
-    type: 'thinking_delta',
-    contentIndex: 0,
-    seq: 3,
-    delta: 'Checking files',
-  })
-  const answer = {
-    ...turn,
-    type: 'text_delta' as const,
-    contentIndex: 1,
-    seq: 4,
-    delta: 'Done',
-  }
-  dispatcher.enqueueDelta(answer)
-  dispatcher.enqueueDelta(answer)
+  dispatcher.applyLiveStatePatch(
+    {
+      type: 'live_turn_patch',
+      sessionId,
+      baseRevision: rev,
+      revision: ++rev,
+      durableThroughSeq: 1,
+      patch: {
+        kind: 'deltas',
+        runId,
+        ops: [
+          {
+            kind: 'thinking_delta',
+            contentIndex: 0,
+            delta: 'Checking files',
+          },
+          { kind: 'text_delta', contentIndex: 1, delta: 'Done' },
+        ],
+      },
+    },
+    async () => undefined,
+  )
+  // Duplicate revision <= rev is ignored without duplicating text.
+  dispatcher.applyLiveStatePatch(
+    {
+      type: 'live_turn_patch',
+      sessionId,
+      baseRevision: rev - 1,
+      revision: rev,
+      durableThroughSeq: 1,
+      patch: {
+        kind: 'deltas',
+        runId,
+        ops: [{ kind: 'text_delta', contentIndex: 1, delta: 'Done' }],
+      },
+    },
+    async () => undefined,
+  )
   await dispatcher.settle(sessionId)
   expect(html()).toContain('aria-expanded="false"')
   expect(state.streams[sessionId]).toMatchObject({
@@ -287,21 +330,64 @@ test('native activity replays without fake summaries and ends at commit or stop'
     thinking: 'Checking files',
     thinkingActive: false,
   })
-  apply({
-    ...turn,
-    type: 'message_committed',
-    role: 'assistant',
-    messageId: 'result-a',
-    deltaSeq: 4,
-  })
-  apply(activity)
-  apply(answer)
+  dispatcher.applyLiveStatePatch(
+    {
+      type: 'live_turn_patch',
+      sessionId,
+      baseRevision: rev,
+      revision: ++rev,
+      durableThroughSeq: 2,
+      patch: {
+        kind: 'step_committed',
+        runId,
+        messageId: 'result-a',
+        role: 'assistant',
+        committedToolIds: [],
+        stepText: 'Done',
+        stepThinking: 'Checking files',
+        stepBlocks: [],
+      },
+    },
+    async () => undefined,
+  )
+  // Duplicate/stale patch below revision is ignored.
+  dispatcher.applyLiveStatePatch(
+    {
+      type: 'live_turn_patch',
+      sessionId,
+      baseRevision: rev - 2,
+      revision: rev - 1,
+      durableThroughSeq: 2,
+      patch: {
+        kind: 'deltas',
+        runId,
+        ops: [{ kind: 'text_delta', contentIndex: 1, delta: 'Done' }],
+      },
+    },
+    async () => undefined,
+  )
+  await dispatcher.settle(sessionId)
   expect(state.streams[sessionId]).toMatchObject({
     text: '',
     thinking: '',
     thinkingActive: false,
   })
-  apply({ ...answer, seq: 5 })
+  dispatcher.applyLiveStatePatch(
+    {
+      type: 'live_turn_patch',
+      sessionId,
+      baseRevision: rev,
+      revision: ++rev,
+      durableThroughSeq: 2,
+      patch: {
+        kind: 'deltas',
+        runId,
+        ops: [{ kind: 'text_delta', contentIndex: 1, delta: 'Done' }],
+      },
+    },
+    async () => undefined,
+  )
+  await dispatcher.settle(sessionId)
   expect(state.streams[sessionId]?.text).toBe('Done')
   const retry = mapStreamRuntimeEvent({
     ...turn,
@@ -317,14 +403,20 @@ test('native activity replays without fake summaries and ends at commit or stop'
   apply(retry!)
   expect(html()).toContain('Waiting for response')
   expect(html()).not.toContain('Done')
-  apply({ ...activity, seq: 6 })
+  apply({ ...turn, type: 'reasoning_state', seq: 6, active: true })
   expect(html()).toContain('Thinking…')
   expect(html()).not.toContain('aria-expanded')
   apply({ ...turn, type: 'run_finished' })
   expect(html()).toBe('')
   apply({ ...turn, type: 'run_started', reset: true })
-  apply({ ...activity, seq: 6 })
-  apply({ ...answer, seq: 7 })
+  apply({ ...turn, type: 'reasoning_state', seq: 6, active: true })
+  apply({
+    ...turn,
+    type: 'text_delta',
+    contentIndex: 1,
+    seq: 7,
+    delta: 'Done',
+  })
   expect(html()).toBe('')
 })
 
@@ -577,52 +669,6 @@ test('Codex approval pause keeps reply text and completed shell row through reat
   const count = (haystack: string, needle: string) =>
     haystack.split(needle).length - 1
 
-  const now = '2026-12-16T16:00:00.000Z'
-  const durableEvents: Array<Record<string, unknown>> = [
-    {
-      seq: 1,
-      sessionId,
-      projectId: null,
-      timestamp: now,
-      type: 'run_started',
-      runId,
-      trigger: 'user',
-      inboxEventIds: [],
-    },
-    {
-      seq: 2,
-      sessionId,
-      projectId: null,
-      timestamp: now,
-      type: 'tool_finished',
-      runId,
-      toolCallId: 'cmd-ls',
-      toolName: 'commandExecution',
-      isError: false,
-      durationMs: 3600,
-      result: 'status.json',
-    },
-    {
-      seq: 3,
-      sessionId,
-      projectId: null,
-      timestamp: now,
-      type: 'run_finished',
-      runId,
-      status: 'waiting_human',
-    },
-  ]
-  const fakeRt = {
-    events: {
-      list: async (opts?: { afterSeq?: number }) =>
-        durableEvents.filter(
-          (e) =>
-            opts?.afterSeq === undefined || (e.seq as number) > opts.afterSeq,
-        ),
-    },
-  } as unknown as VelaRuntime
-  const sessionMeta = { id: sessionId, createdAt: now }
-
   const live = makeView()
   live.apply({ ...turn, type: 'run_started' })
   live.apply({
@@ -713,32 +759,6 @@ test('Codex approval pause keeps reply text and completed shell row through reat
   expect(pausedHtml).not.toContain('data-typing="true"')
   expect(pausedHtml).not.toContain('Worked for')
 
-  // fetchActiveToolFinishes preserves completed command rows during waiting_human and after same-run resume.
-  const finishesWhileWaiting = await fetchActiveToolFinishes(
-    fakeRt,
-    sessionMeta,
-    runId,
-  )
-  expect(finishesWhileWaiting?.has('cmd-ls')).toBe(true)
-
-  // Resume with same runId (e.g. after Allow once or Deny) keeps earlier content and clears suspended.
-  durableEvents.push({
-    seq: 4,
-    sessionId,
-    projectId: null,
-    timestamp: now,
-    type: 'run_started',
-    runId,
-    trigger: 'approval',
-    inboxEventIds: [],
-  })
-  const finishesAfterResume = await fetchActiveToolFinishes(
-    fakeRt,
-    sessionMeta,
-    runId,
-  )
-  expect(finishesAfterResume?.has('cmd-ls')).toBe(true)
-
   live.apply({ ...turn, type: 'run_started' })
   expect(live.state.streams[sessionId]?.suspended).toBeUndefined()
   live.apply({
@@ -756,93 +776,26 @@ test('Codex approval pause keeps reply text and completed shell row through reat
   expect(count(resumedHtml, 'Fourth answer: after approval resumed.')).toBe(1)
   expect(count(resumedHtml, 'status.json')).toBe(1)
 
-  // Terminal completion retires stream and toolFinishes; replacement run also clears.
+  // Terminal completion retires stream; replacement run also clears.
   live.apply({ ...turn, type: 'run_finished' })
   expect(live.state.streams[sessionId]).toBeUndefined()
   expect(live.state.finishedRuns[sessionId]).toEqual([runId])
-
-  durableEvents.push({
-    seq: 5,
-    sessionId,
-    projectId: null,
-    timestamp: now,
-    type: 'run_finished',
-    runId,
-    status: 'completed',
-  })
-  expect(
-    await fetchActiveToolFinishes(fakeRt, sessionMeta, runId),
-  ).toBeUndefined()
 })
 
-test('resolveStreamHydrationTarget and suspended hydrateSession reattach without duplication (#931)', async () => {
+test('LiveTurnProjector and suspended hydrateFromLiveState reattach without duplication (#931)', async () => {
   const now = '2026-12-16T16:10:00.000Z'
   const sid = 's-reattach'
   const rid = 'r-reattach'
-  const makeRt = (opts: {
-    activeRunId: string | null
-    state: 'running' | 'waiting_human' | 'idle'
-    approvals?: Array<{ runId: string }>
-    latestEvents?: Array<Record<string, unknown>>
-  }) =>
-    ({
-      sessions: {
-        status: async () => ({
-          activeRunId: opts.activeRunId,
-          session: { id: sid, state: opts.state },
-        }),
-      },
-      approvals: { list: async () => opts.approvals ?? [] },
-      events: { list: async () => opts.latestEvents ?? [] },
-    }) as unknown as VelaRuntime
-
-  expect(
-    await resolveStreamHydrationTarget(
-      makeRt({ activeRunId: rid, state: 'running' }),
-      { id: sid, state: 'running' },
-    ),
-  ).toEqual({ runId: rid, suspended: false })
-  expect(
-    await resolveStreamHydrationTarget(
-      makeRt({
-        activeRunId: null,
-        state: 'waiting_human',
-        approvals: [{ runId: rid }],
-      }),
-      { id: sid, state: 'waiting_human' },
-    ),
-  ).toEqual({ runId: rid, suspended: true })
-  // Post-resolution / pre-claim window where approval list is empty but session is still waiting_human.
-  expect(
-    await resolveStreamHydrationTarget(
-      makeRt({
-        activeRunId: null,
-        state: 'waiting_human',
-        approvals: [],
-        latestEvents: [
-          { seq: 3, type: 'run_finished', runId: rid, status: 'waiting_human' },
-        ],
-      }),
-      { id: sid, state: 'waiting_human' },
-    ),
-  ).toEqual({ runId: rid, suspended: true })
-  expect(
-    await resolveStreamHydrationTarget(
-      makeRt({
-        activeRunId: null,
-        state: 'waiting_human',
-        approvals: [],
-        latestEvents: [{ seq: 4, type: 'run_started', runId: rid }],
-      }),
-      { id: sid, state: 'waiting_human' },
-    ),
-  ).toEqual({ runId: rid, suspended: false })
-  expect(
-    await resolveStreamHydrationTarget(
-      makeRt({ activeRunId: null, state: 'idle' }),
-      { id: sid, state: 'waiting_human' },
-    ),
-  ).toBeUndefined()
+  const projector = new LiveTurnProjector(undefined, { coalesceMs: 0 })
+  let seq = 1
+  const emitDurable = (payload: Record<string, unknown>) =>
+    projector.onDurableEvent({
+      seq: seq++,
+      sessionId: sid,
+      projectId: null,
+      timestamp: now,
+      ...payload,
+    } as Parameters<LiveTurnProjector['onDurableEvent']>[0])
 
   const dispatcher = createSessionStreamDispatcher({
     isActive: () => true,
@@ -851,104 +804,66 @@ test('resolveStreamHydrationTarget and suspended hydrateSession reattach without
     publish: () => {},
   })
 
-  // Built-in wait_for_input (empty buffer) and reasoning_state-only emit nothing on suspended reattach.
-  const emptyEvents: Event[] = []
-  await dispatcher.hydrateSession(
-    sid,
-    rid,
-    async () => [],
-    { target: (e) => emptyEvents.push(e) },
-    undefined,
-    { suspended: true },
-  )
-  await dispatcher.hydrateSession(
-    sid,
-    rid,
-    async () => [
-      {
-        type: 'reasoning_state',
-        sessionId: sid,
-        runId: rid,
-        active: true,
-        seq: 1,
-      },
-    ],
-    { target: (e) => emptyEvents.push(e) },
-    undefined,
-    { suspended: true },
-  )
-  expect(emptyEvents).toEqual([])
-
-  // Reattaching a fresh window while waiting_human replays earlier text and completed shell row once, suspended.
-  const buffered = [
-    {
-      type: 'text_delta' as const,
-      sessionId: sid,
-      runId: rid,
-      contentIndex: 0,
-      seq: 2,
-      delta: 'First answer',
-    },
-    {
-      type: 'toolcall_end' as const,
-      sessionId: sid,
-      runId: rid,
-      contentIndex: 1,
-      seq: 3,
-      toolCall: {
-        toolCallId: 'c1',
-        toolName: 'commandExecution',
-        input: 'ls -la',
-      },
-    },
-    {
-      type: 'text_delta' as const,
-      sessionId: sid,
-      runId: rid,
-      contentIndex: 2,
-      seq: 4,
-      delta: 'Second answer',
-    },
-  ]
-  const toolFinish = new Map([
-    [
-      'c1',
-      {
-        seq: 10,
-        sessionId: sid,
-        projectId: null,
-        timestamp: now,
-        type: 'tool_finished' as const,
-        runId: rid,
-        toolCallId: 'c1',
-        toolName: 'commandExecution',
-        isError: false,
-        output: 'ok',
-        result: 'ok',
-      },
-    ],
-  ])
-  const win2Events: StreamEvent[] = []
-  const othersEvents: Event[] = []
-  await dispatcher.hydrateSession(
-    sid,
-    rid,
-    async () => buffered,
-    {
-      target: (e) => {
-        if (e.type === 'stream') win2Events.push(e.value)
-      },
-      others: (e) => othersEvents.push(e),
-    },
-    async () => toolFinish,
-    { suspended: true },
-  )
-  expect(othersEvents).toEqual([])
-  expect(win2Events.at(-1)).toEqual({
-    type: 'run_finished',
+  // Built-in wait_for_input (empty) emits a null liveTurn snapshot when parked.
+  emitDurable({ type: 'run_started', runId: rid, trigger: 'user' })
+  projector.onDelta({
+    type: 'reasoning_state',
     sessionId: sid,
     runId: rid,
-    suspended: true,
+    active: true,
+  })
+  emitDurable({ type: 'run_finished', runId: rid, status: 'waiting_human' })
+  expect(projector.getLiveState(sid).liveTurn).toBeNull()
+
+  // Reattaching a fresh window while waiting_human replays earlier text and completed shell row once, suspended.
+  emitDurable({ type: 'run_started', runId: rid, trigger: 'user' })
+  projector.onDelta({
+    type: 'text_delta',
+    sessionId: sid,
+    runId: rid,
+    contentIndex: 0,
+    delta: 'First answer',
+  })
+  projector.onDelta({
+    type: 'toolcall_end',
+    sessionId: sid,
+    runId: rid,
+    contentIndex: 1,
+    toolCall: {
+      toolCallId: 'c1',
+      toolName: 'commandExecution',
+      input: 'ls -la',
+    },
+  })
+  projector.onDelta({
+    type: 'text_delta',
+    sessionId: sid,
+    runId: rid,
+    contentIndex: 2,
+    delta: 'Second answer',
+  })
+  emitDurable({
+    type: 'tool_finished',
+    runId: rid,
+    toolCallId: 'c1',
+    toolName: 'commandExecution',
+    isError: false,
+    result: 'ok',
+  })
+  emitDurable({ type: 'run_finished', runId: rid, status: 'waiting_human' })
+
+  const win2Events: StreamEvent[] = []
+  const othersEvents: Event[] = []
+  await dispatcher.hydrateFromLiveState(sid, projector.getLiveState(sid), {
+    target: (e) => {
+      if (e.type === 'stream') win2Events.push(e.value)
+    },
+    others: (e) => othersEvents.push(e),
+  })
+  expect(othersEvents).toEqual([])
+  expect(win2Events[0]).toMatchObject({
+    type: 'live_turn_snapshot',
+    liveTurn: { status: 'waiting_human' },
   })
 
   let win2: ReturnType<typeof applyStreamEvent> = {
@@ -1035,28 +950,21 @@ test('resolveStreamHydrationTarget and suspended hydrateSession reattach without
     output: 'removed',
   })
 
+  projector.onDelta({
+    type: 'text_delta',
+    sessionId: sid,
+    runId: rid,
+    contentIndex: 3,
+    delta: 'Fourth answer',
+  })
+  projector.flush(sid)
+
   const win3Events: StreamEvent[] = []
-  await dispatcher.hydrateSession(
-    sid,
-    rid,
-    async () => [
-      ...buffered,
-      {
-        type: 'text_delta',
-        sessionId: sid,
-        runId: rid,
-        contentIndex: 3,
-        seq: 5,
-        delta: 'Fourth answer',
-      },
-    ],
-    {
-      target: (e) => {
-        if (e.type === 'stream') win3Events.push(e.value)
-      },
+  await dispatcher.hydrateFromLiveState(sid, projector.getLiveState(sid), {
+    target: (e) => {
+      if (e.type === 'stream') win3Events.push(e.value)
     },
-    async () => toolFinish,
-  )
+  })
   let win3: ReturnType<typeof applyStreamEvent> = {
     streams: {},
     messages: {},
@@ -1074,27 +982,20 @@ test('resolveStreamHydrationTarget and suspended hydrateSession reattach without
   expect(win3.streams[sid]?.text).toBe('First answerSecond answerFourth answer')
   expect(win3.streams[sid]?.tools).toMatchObject([{ id: 'c1', status: 'done' }])
 
-  // Delivered commit boundary withholds already-committed deltas on suspended reattach.
-  dispatcher.enqueueDelta({
-    type: 'text_delta',
-    sessionId: sid,
+  // Commit in LiveTurnProjector clears liveTurn text on subsequent reattach.
+  emitDurable({
+    type: 'message_committed',
     runId: rid,
-    contentIndex: 3,
-    seq: 5,
-    delta: 'Fourth answer',
+    messageId: 'm-final',
+    message: {
+      role: 'assistant',
+      content: 'First answerSecond answerFourth answer',
+    },
   })
-  dispatcher.noteCommitIngress(sid, rid, 20, 'm-final')
-  dispatcher.noteCommitDelivered(sid, rid, 20)
-  const afterCommitEvents: Event[] = []
-  await dispatcher.hydrateSession(
-    sid,
-    rid,
-    async () => buffered,
-    { target: (e) => afterCommitEvents.push(e) },
-    undefined,
-    { suspended: true },
-  )
-  expect(afterCommitEvents).toEqual([])
+  emitDurable({ type: 'run_finished', runId: rid, status: 'waiting_human' })
+  expect(projector.getLiveState(sid).liveTurn).toBeNull()
+  projector.dispose()
+  dispatcher.dispose()
 
   // commitLiveStep and retireCommittedLarkSpans drop emptied suspended streams instead of leaving them blank.
   const suspendedLocal = {
@@ -1146,7 +1047,7 @@ test('resolveStreamHydrationTarget and suspended hydrateSession reattach without
     ])[sid],
   ).toBeUndefined()
 
-  // Replacement run clears suspended stream; fetchActiveToolFinishes clears on replacement run too.
+  // Replacement run clears suspended stream.
   const replaced = applyStreamEvent({
     streams: suspendedLocal,
     messages: {},
@@ -1156,58 +1057,6 @@ test('resolveStreamHydrationTarget and suspended hydrateSession reattach without
   expect(replaced.streams[sid]?.runId).toBe('r-other')
   expect(replaced.streams[sid]?.text).toBe('')
   expect(replaced.streams[sid]?.suspended).toBeUndefined()
-
-  const historyEvents = [
-    {
-      seq: 1,
-      sessionId: sid,
-      projectId: null,
-      timestamp: now,
-      type: 'run_started',
-      runId: rid,
-    },
-    {
-      seq: 2,
-      sessionId: sid,
-      projectId: null,
-      timestamp: now,
-      type: 'tool_finished',
-      runId: rid,
-      toolCallId: 'c1',
-      toolName: 'commandExecution',
-      isError: false,
-    },
-    {
-      seq: 3,
-      sessionId: sid,
-      projectId: null,
-      timestamp: now,
-      type: 'run_finished',
-      runId: rid,
-      status: 'waiting_human',
-    },
-    {
-      seq: 4,
-      sessionId: sid,
-      projectId: null,
-      timestamp: now,
-      type: 'run_started',
-      runId: 'r-other',
-    },
-  ]
-  const histRt = {
-    events: { list: async () => historyEvents },
-  } as unknown as VelaRuntime
-  expect(
-    await fetchActiveToolFinishes(
-      histRt,
-      { id: sid, createdAt: now },
-      'r-other',
-    ),
-  ).toEqual(new Map())
-  expect(
-    await fetchActiveToolFinishes(histRt, { id: sid, createdAt: now }, rid),
-  ).toBeUndefined()
 })
 
 test('Lark suspended run_finished drops already-committed wait_for_input previews while keeping uncommitted work (#931)', () => {
@@ -1368,7 +1217,7 @@ test('Lark suspended run_finished drops already-committed wait_for_input preview
     pendingCommits: undefined,
   })
   expect(mid.streams[midSid]?.tools.map((t) => t.id)).toEqual(['c-open'])
-  expect(mid.streams[midSid]?.retiredCommits).toContain('m-intro')
+  expect(mid.streams[midSid]?.pendingCommits).toBeUndefined()
   const afterReceipt = retireCommittedLarkSpans(mid.streams, midSid, [
     {
       id: 'lark-row-1',

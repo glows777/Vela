@@ -13,6 +13,13 @@ import type {
   HerdrTerminal,
   HerdrTranscriptState,
 } from '../../shared/herdr.ts'
+import { parseContractRequest } from '../../shared/protocol/contract.ts'
+import {
+  herdrRpcContract,
+  validateAttachControlPayload,
+} from '../../shared/protocol/herdr-contract.ts'
+import { BridgeRpcError } from '../../shared/protocol/methods.ts'
+import { getHerdrEngineAdapter } from './adapters/registry.ts'
 import { getHerdrApproval, resolveHerdrApproval } from './approval-service.ts'
 import {
   type HerdrAssistantImageReader,
@@ -24,37 +31,9 @@ import {
 } from './attachment-images.ts'
 import type { HerdrClient } from './client.ts'
 import { validatePutPayload } from './commands.ts'
-import {
-  assertAttachOptions,
-  assertAttachPayload,
-  assertIdentifier,
-  assertIntRange,
-  assertOptionalBoolean,
-  assertOptionalTimeout,
-  assertPutName,
-  assertReadAttachmentImageInput,
-  assertResolveApprovalInput,
-  assertRunInput,
-  assertSendOptions,
-  assertSettingsPatch,
-  assertSideChatAskInput,
-  assertSideChatCancelInput,
-  assertSideChatCloseInput,
-  assertString,
-  assertStringRecord,
-  assertTerminal,
-  MAX_KEY_LENGTH,
-  MAX_KEYS_COUNT,
-  MAX_LABEL_COUNT,
-  MAX_LABEL_KEY_LENGTH,
-  MAX_LABEL_VALUE_LENGTH,
-  MAX_STREAM_ID_LENGTH,
-  MAX_TEXT_LENGTH,
-} from './ipc-validate.ts'
 import type { SeenTracker } from './labels.ts'
 import { type HerdrLaunchOptions, launchHerdrTerminal } from './launch.ts'
 import { dispatchHerdrMachineOrSpaceRequest } from './machine-ipc.ts'
-import { isRecord } from './model.ts'
 import {
   dispatchHerdrModelRequest,
   type HerdrModelServiceLike,
@@ -154,33 +133,22 @@ export class HerdrAttachRegistry {
   }
 
   control(senderId: number, payload: unknown): void {
-    if (!isRecord(payload)) return
-    const streamId =
-      typeof payload.streamId === 'string' ? payload.streamId : ''
-    const entry = this.entries.get(`${senderId}:${streamId}`)
+    const control = validateAttachControlPayload(payload)
+    if (!control) return
+    const entry = this.entries.get(`${senderId}:${control.streamId}`)
     if (!entry) return
-    switch (payload.type) {
+    switch (control.type) {
       case 'write':
-        entry.handle.write(
-          assertAttachPayload(payload.data),
-          payload.automatic === true,
-        )
+        entry.handle.write(control.data, control.automatic)
         return
       case 'resize':
-        entry.handle.resize(
-          assertIntRange(payload.cols, 'cols', 1, 65_535),
-          assertIntRange(payload.rows, 'rows', 1, 65_535),
-        )
+        entry.handle.resize(control.cols, control.rows)
         return
       case 'focus':
-        if (typeof payload.focused === 'boolean') {
-          entry.handle.focus(payload.focused)
-        }
+        entry.handle.focus(control.focused)
         return
       case 'ack':
-        entry.handle.ack(assertIntRange(payload.bytes, 'bytes', 0, 0xffff_ffff))
-        return
-      default:
+        entry.handle.ack(control.bytes)
         return
     }
   }
@@ -210,6 +178,24 @@ export class HerdrAttachRegistry {
   }
 }
 
+function parseValidatedHerdrRequest(request: unknown) {
+  try {
+    return parseContractRequest(herdrRpcContract, request)
+  } catch (error) {
+    if (error instanceof BridgeRpcError && error.code === 'invalid_request') {
+      if (
+        error.message.includes('exceeds ') ||
+        error.message.includes('must be an integer in [') ||
+        error.message.includes('must be a non-negative finite number')
+      ) {
+        throw new RangeError(error.message)
+      }
+      throw new TypeError(error.message)
+    }
+    throw error
+  }
+}
+
 export async function dispatchHerdrRequest(
   client: HerdrClient,
   seenTracker: SeenTracker<HerdrTerminal>,
@@ -219,135 +205,139 @@ export async function dispatchHerdrRequest(
   transcriptService?: HerdrTranscriptService,
   extras?: HerdrDispatchExtras,
 ): Promise<unknown> {
-  if (!isRecord(request) || typeof request.method !== 'string') {
-    throw new TypeError('Invalid Herdr IPC request')
-  }
+  const req = parseValidatedHerdrRequest(request)
   const findTerminal = (address: string) =>
     client.getSnapshot().terminals.find((item) => item.address === address)
-  switch (request.method) {
+
+  switch (req.method) {
     case 'getSnapshot':
       return client.getSnapshot()
     case 'reconnect':
       client.reconnect()
       return
     case 'run': {
-      const input = assertRunInput(request.input)
       const bypassPermissions =
-        input.bypassPermissions ??
+        req.input.bypassPermissions ??
         extras?.getSettings?.().bypassPermissionsByDefault ??
         DEFAULT_HERDR_SETTINGS.bypassPermissionsByDefault
       return launchHerdrTerminal(
         client,
-        { ...input, bypassPermissions },
+        { ...req.input, bypassPermissions },
+        extras?.launchOptions,
+      )
+    }
+    case 'launchAgent': {
+      const intent = req.intent
+      const templatePrefix = 'template:'
+      const isTemplate = intent.agent.startsWith(templatePrefix)
+      const command = isTemplate
+        ? intent.agent.slice(templatePrefix.length)
+        : intent.agent
+      const trimmedMsg = (intent.firstMessage ?? '').trim()
+      const adapter =
+        isTemplate || command === 'zsh'
+          ? undefined
+          : getHerdrEngineAdapter(command)
+      const argv = isTemplate
+        ? trimmedMsg
+          ? [command, trimmedMsg]
+          : [command]
+        : command === 'zsh'
+          ? ['zsh']
+          : adapter
+            ? adapter.buildLaunchArgv(trimmedMsg)
+            : trimmedMsg
+              ? [command, trimmedMsg]
+              : [command]
+      const trimmedFolder = intent.folder?.trim()
+      const trimmedName = intent.name?.trim()
+      const trimmedSpaceId = intent.spaceId?.trim()
+      const machine = intent.machine?.trim() || undefined
+      const bypassPermissions =
+        intent.bypassPermissions ??
+        extras?.getSettings?.().bypassPermissionsByDefault ??
+        DEFAULT_HERDR_SETTINGS.bypassPermissionsByDefault
+      return launchHerdrTerminal(
+        client,
+        {
+          argv,
+          keep: true,
+          ...(machine ? { on: machine } : {}),
+          ...(trimmedFolder ? { cwd: trimmedFolder } : {}),
+          ...(trimmedName ? { name: trimmedName } : {}),
+          ...(trimmedSpaceId && !trimmedSpaceId.startsWith('folder:')
+            ? { spaceId: trimmedSpaceId }
+            : {}),
+          ...(adapter?.capabilities.supportsBypassPermissions
+            ? { bypassPermissions }
+            : {}),
+        },
         extras?.launchOptions,
       )
     }
     case 'get':
-      return client.get(assertTerminal(request.terminal))
+      return client.get(req.terminal)
     case 'kill':
-      return client.kill(assertTerminal(request.terminal))
+      return client.kill(req.terminal)
     case 'rm':
-      return client.rm(assertTerminal(request.terminal))
+      return client.rm(req.terminal)
     case 'label':
-      return client.label(
-        assertTerminal(request.terminal),
-        assertStringRecord(
-          request.labels,
-          'labels',
-          MAX_LABEL_COUNT,
-          MAX_LABEL_KEY_LENGTH,
-          MAX_LABEL_VALUE_LENGTH,
-        ),
-      )
+      return client.label(req.terminal, req.labels)
     case 'rename':
-      return renameHerdrTerminal(
-        client,
-        assertTerminal(request.terminal),
-        assertString(request.title, 'title', 1024),
-      )
+      return renameHerdrTerminal(client, req.terminal, req.title)
     case 'markSeen': {
-      const terminal = findTerminal(assertTerminal(request.terminal))
-      const again = assertOptionalBoolean(request.again, 'again') ?? false
-      if (terminal) await seenTracker.markSeen(terminal, again)
+      const terminal = findTerminal(req.terminal)
+      if (terminal) await seenTracker.markSeen(terminal, req.again ?? false)
       return
     }
     case 'markUnread': {
-      const terminal = findTerminal(assertTerminal(request.terminal))
+      const terminal = findTerminal(req.terminal)
       if (terminal) await seenTracker.markUnread(terminal)
       return
     }
-    case 'setPinned': {
-      const address = assertTerminal(request.terminal)
-      if (typeof request.pinned !== 'boolean') {
-        throw new TypeError('pinned must be a boolean')
-      }
-      return seenTracker.setPinned(address, request.pinned)
-    }
+    case 'setPinned':
+      return seenTracker.setPinned(req.terminal, req.pinned)
     case 'send': {
-      const address = assertTerminal(request.terminal)
-      const raw = assertString(request.text, 'text', MAX_TEXT_LENGTH)
-      const text = shouldCloseMentionForAddress(client, address)
-        ? closeMention(raw)
-        : raw
-      const opts = assertSendOptions(request.opts)
-      const result = await client.send(address, text, opts)
-      transcriptService?.notifySent(address)
+      const text = shouldCloseMentionForAddress(client, req.terminal)
+        ? closeMention(req.text)
+        : req.text
+      const result = await client.send(req.terminal, text, req.opts)
+      transcriptService?.notifySent(req.terminal)
       return result
     }
-    case 'keys': {
-      const terminal = assertTerminal(request.terminal)
-      if (
-        !Array.isArray(request.keys) ||
-        request.keys.length === 0 ||
-        request.keys.length > MAX_KEYS_COUNT
-      ) {
-        throw new TypeError('keys must be a non-empty array of key names')
-      }
-      const keys = request.keys.map((key, i) =>
-        assertIdentifier(key, `keys[${i}]`, MAX_KEY_LENGTH),
-      )
-      return client.keys(terminal, keys)
-    }
-    case 'interrupt': {
-      const address = assertTerminal(request.terminal)
-      extras?.queueService?.pauseOnInterrupt(address)
-      return client.interrupt(address, assertOptionalTimeout(request.timeout))
-    }
+    case 'keys':
+      return client.keys(req.terminal, req.keys)
+    case 'interrupt':
+      extras?.queueService?.pauseOnInterrupt(req.terminal)
+      return client.interrupt(req.terminal, req.timeout)
     case 'put': {
-      const terminal = assertTerminal(request.terminal)
-      const name = assertPutName(request.name)
-      if (typeof request.dataBase64 !== 'string') {
-        throw new TypeError('dataBase64 must be a string')
-      }
-      validatePutPayload(request.dataBase64)
-      return client.put(terminal, name, request.dataBase64)
+      validatePutPayload(req.dataBase64)
+      return client.put(req.terminal, req.name, req.dataBase64)
     }
     case 'readAttachmentImage': {
-      const input = assertReadAttachmentImageInput(request)
       if (extras?.attachmentImageReader) {
         return extras.attachmentImageReader.read(
-          input.terminal,
-          input.path,
-          input.thumbnail ? { thumbnail: true } : undefined,
+          req.terminal,
+          req.path,
+          req.thumbnail ? { thumbnail: true } : undefined,
         )
       }
-      return readHerdrAttachmentImage(client, input.terminal, input.path, {
-        thumbnail: input.thumbnail,
+      return readHerdrAttachmentImage(client, req.terminal, req.path, {
+        thumbnail: req.thumbnail,
         home: extras?.launchOptions?.home,
         env: extras?.launchOptions?.env,
       })
     }
     case 'readAssistantImage': {
-      const input = assertReadAttachmentImageInput(request)
       if (extras?.assistantImageReader) {
         return extras.assistantImageReader.read(
-          input.terminal,
-          input.path,
-          input.thumbnail ? { thumbnail: true } : undefined,
+          req.terminal,
+          req.path,
+          req.thumbnail ? { thumbnail: true } : undefined,
         )
       }
-      return readHerdrAssistantImage(client, input.terminal, input.path, {
-        thumbnail: input.thumbnail,
+      return readHerdrAssistantImage(client, req.terminal, req.path, {
+        thumbnail: req.thumbnail,
         home: extras?.launchOptions?.home,
         env: extras?.launchOptions?.env,
         resolveActiveBinding: transcriptService
@@ -356,59 +346,41 @@ export async function dispatchHerdrRequest(
       })
     }
     case 'readScreen':
-      return client.readScreen(assertTerminal(request.terminal))
+      return client.readScreen(req.terminal)
     case 'openInHerdr':
-      return openTerminalInHerdr(assertTerminal(request.terminal))
+      return openTerminalInHerdr(req.terminal)
     case 'renameSpace':
     case 'machineAdd':
     case 'machineRename':
     case 'machineRm':
       return dispatchHerdrMachineOrSpaceRequest(
         client,
-        request.method,
-        request,
+        req.method,
+        req as unknown as Record<string, unknown>,
         extras?.launchOptions,
       )
     case 'machineConnect':
-      return client.machineConnect(
-        assertIdentifier(request.machine, 'machine', 256),
-      )
-    case 'attach': {
-      const streamId = assertIdentifier(
-        request.streamId,
-        'streamId',
-        MAX_STREAM_ID_LENGTH,
-      )
-      return registry.open(
-        client,
-        sender,
-        streamId,
-        assertAttachOptions(request.opts),
-      )
-    }
+      return client.machineConnect(req.machine)
+    case 'attach':
+      return registry.open(client, sender, req.streamId, req.opts)
     case 'detach':
-      return registry.close(
-        sender.id,
-        assertIdentifier(request.streamId, 'streamId', MAX_STREAM_ID_LENGTH),
-      )
+      return registry.close(sender.id, req.streamId)
     case 'getTranscript': {
       if (!transcriptService) {
         throw new Error('Herdr transcript service is unavailable')
       }
-      const address = assertTerminal(request.terminal)
-      const watch = assertOptionalBoolean(request.watch, 'watch') ?? false
+      const watch = req.watch ?? false
       if (watch && extras?.watchTranscript) {
-        return extras.watchTranscript(sender.id, address)
+        return extras.watchTranscript(sender.id, req.terminal)
       }
-      return transcriptService.getTranscript(address, watch)
+      return transcriptService.getTranscript(req.terminal, watch)
     }
     case 'unwatchTranscript': {
       if (!transcriptService) return
-      const address = assertTerminal(request.terminal)
       if (extras?.unwatchTranscript) {
-        extras.unwatchTranscript(sender.id, address)
+        extras.unwatchTranscript(sender.id, req.terminal)
       } else {
-        transcriptService.unwatch(address)
+        transcriptService.unwatch(req.terminal)
       }
       return
     }
@@ -416,51 +388,44 @@ export async function dispatchHerdrRequest(
       if (!transcriptService) {
         throw new Error('Herdr transcript service is unavailable')
       }
-      return transcriptService.loadEarlier(assertTerminal(request.terminal))
+      return transcriptService.loadEarlier(req.terminal)
     }
     case 'listTranscriptCandidates': {
       if (!transcriptService) {
         throw new Error('Herdr transcript service is unavailable')
       }
-      return transcriptService.listCandidates(assertTerminal(request.terminal))
+      return transcriptService.listCandidates(req.terminal)
     }
     case 'bindTranscript': {
       if (!transcriptService) {
         throw new Error('Herdr transcript service is unavailable')
       }
       return transcriptService.bindTranscript(
-        assertTerminal(request.terminal),
-        assertIdentifier(request.sessionId, 'sessionId', 128),
-        assertString(request.path, 'path', 4096),
+        req.terminal,
+        req.sessionId,
+        req.path,
       )
     }
     case 'getApproval':
-      return getHerdrApproval(client, assertTerminal(request.terminal))
+      return getHerdrApproval(client, req.terminal)
     case 'resolveApproval':
-      return resolveHerdrApproval(
-        client,
-        assertResolveApprovalInput(request.input),
-      )
+      return resolveHerdrApproval(client, req.input)
     case 'setActiveTerminal': {
-      const address =
-        request.terminal === null ? null : assertTerminal(request.terminal)
-      extras?.setActiveTerminal?.(address, sender.id)
+      extras?.setActiveTerminal?.(req.terminal, sender.id)
       return
     }
     case 'getSettings':
       return extras?.getSettings?.() ?? { ...DEFAULT_HERDR_SETTINGS }
     case 'saveSettings': {
-      const patch = assertSettingsPatch(request.patch)
       if (!extras?.saveSettings) {
         return {
           ...DEFAULT_HERDR_SETTINGS,
-          ...patch,
+          ...req.patch,
         }
       }
-      return extras.saveSettings(patch)
+      return extras.saveSettings(req.patch)
     }
     case 'askSideChat': {
-      const input = assertSideChatAskInput(request.input)
       if (!extras?.sideChatService) {
         return {
           ok: false,
@@ -468,29 +433,25 @@ export async function dispatchHerdrRequest(
           message: 'Herdr side chat service is unavailable.',
         }
       }
-      return extras.sideChatService.ask(input)
+      return extras.sideChatService.ask(req.input)
     }
     case 'cancelSideChat':
-      extras?.sideChatService?.cancel(
-        assertSideChatCancelInput(request.input).requestId,
-      )
+      extras?.sideChatService?.cancel(req.input.requestId)
       return
     case 'closeSideChat':
-      await extras?.sideChatService?.close(
-        assertSideChatCloseInput(request.input).thread,
-      )
+      await extras?.sideChatService?.close(req.input.thread)
       return
     case 'getModelControl':
     case 'applyModelChange':
       return dispatchHerdrModelRequest(
         extras?.modelControlService,
-        request.method,
-        request,
+        req.method,
+        req as unknown as Record<string, unknown>,
       )
     case 'listCommands':
       return dispatchHerdrListCommands(
         client,
-        request,
+        req as unknown as Record<string, unknown>,
         extras?.slashCommandService,
       )
     case 'enqueueMessage':
@@ -501,10 +462,8 @@ export async function dispatchHerdrRequest(
     case 'clearQueue':
       return dispatchHerdrQueueRequest(
         extras?.queueService,
-        request.method,
-        request,
+        req.method,
+        req as unknown as Record<string, unknown>,
       )
-    default:
-      throw new Error(`Unsupported Herdr IPC method: ${request.method}`)
   }
 }

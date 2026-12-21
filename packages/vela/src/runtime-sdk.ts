@@ -55,6 +55,15 @@ import { silentLogger } from './shared/logger.ts'
 
 export type {
   CreateRuntimeOptions,
+  LiveReplyBlock,
+  LiveToolSnapshot,
+  LiveTurnDeltaOp,
+  LiveTurnPatch,
+  LiveTurnPatchEvent,
+  LiveTurnPatchListener,
+  LiveTurnSnapshot,
+  LiveTurnState,
+  LiveTurnStatus,
   LocalVelaRuntime,
   RuntimeLarkDiscoveryGroup,
   RuntimeLarkSetupInput,
@@ -383,6 +392,8 @@ export function createRuntime(
         delete: (id, opts) => worktreeSessions.remove(id, opts?.force),
         reset: (id) => engine.restartSession(id),
         status: async (id) => engine.sessions.status(id),
+        getLiveState: async (sessionId) => engine.getLiveState(sessionId),
+        subscribeLiveState: (listener) => engine.subscribeLiveState(listener),
         configure: async (sessionId, override) => {
           const isClearing = !override || Object.keys(override).length === 0
           if (!isClearing) await maybeRefreshConfig()
@@ -541,8 +552,6 @@ export function createRuntime(
       },
       events: {
         list: async (opts) => engine.listEvents(opts),
-        bufferedDeltas: async (sessionId, afterSeq) =>
-          engine.bufferedDeltas(sessionId, afterSeq),
         subscribe: (listener) => engine.subscribeEvents(listener),
         subscribeDeltas: (listener) => engine.subscribeDeltas(listener),
       },

@@ -3,6 +3,7 @@ import { defaultAgentDir } from '../driver/config/paths.ts'
 import type { AuthInteraction, LoginOptions } from '../providers/auth/types.ts'
 import type {
   ChannelRuntimeEventListener,
+  LiveTurnPatchListener,
   RuntimeEventListener,
   StreamDeltaListener,
 } from '../runtime/index.ts'
@@ -171,6 +172,7 @@ function createSocketRuntimeClient(
   const pending = new Map<number, PendingRpc>()
   const eventListeners = new Set<RuntimeEventListener>()
   const deltaListeners = new Set<StreamDeltaListener>()
+  const liveStateListeners = new Set<LiveTurnPatchListener>()
   const channelListeners = new Set<ChannelRuntimeEventListener>()
   const activeLogins = new Map<number, ActiveClientLogin>()
 
@@ -222,6 +224,7 @@ function createSocketRuntimeClient(
     activeLogins.clear()
     eventListeners.clear()
     deltaListeners.clear()
+    liveStateListeners.clear()
     channelListeners.clear()
     if (unexpected) {
       try {
@@ -252,6 +255,14 @@ function createSocketRuntimeClient(
         for (const listener of [...deltaListeners]) {
           try {
             listener(msg.delta)
+          } catch {}
+        }
+        return
+      }
+      if (msg.type === 'live_turn_patch') {
+        for (const listener of [...liveStateListeners]) {
+          try {
+            listener(msg)
           } catch {}
         }
         return
@@ -411,6 +422,20 @@ function createSocketRuntimeClient(
       delete: (id, options) => rpc('sessions.delete', { id, options }),
       reset: (id) => rpc('sessions.reset', { id }),
       status: (id) => rpc('sessions.status', { id }),
+      getLiveState: (sessionId) => rpc('sessions.getLiveState', { sessionId }),
+      subscribeLiveState: (listener) => {
+        const wasEmpty = liveStateListeners.size === 0
+        liveStateListeners.add(listener)
+        if (wasEmpty && !closed) {
+          void rpc('sessions.subscribeLiveState').catch(() => {})
+        }
+        return () => {
+          liveStateListeners.delete(listener)
+          if (liveStateListeners.size === 0 && !closed) {
+            void rpc('sessions.unsubscribeLiveState').catch(() => {})
+          }
+        }
+      },
       messages: (input) => rpc('sessions.messages', input),
       activity: (input) => rpc('sessions.activity', input),
       searchMessages: (input) => rpc('sessions.searchMessages', input),
@@ -589,8 +614,6 @@ function createSocketRuntimeClient(
     },
     events: {
       list: (opts) => rpc('events.list', opts),
-      bufferedDeltas: (sessionId, afterSeq) =>
-        rpc('events.bufferedDeltas', { sessionId, afterSeq }),
       subscribe: (listener) => {
         const wasEmpty = eventListeners.size === 0
         eventListeners.add(listener)

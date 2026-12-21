@@ -7,6 +7,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { HerdrRunInput, HerdrTerminal } from '../../shared/herdr.ts'
+import type { HerdrLaunchAgentIntent } from '../../shared/herdr-canonical.ts'
 import { errorMessage } from '../errors.ts'
 import { sameView, type View } from '../frame/view-history.ts'
 import { getHerdrBridge } from './herdr-store.ts'
@@ -19,7 +20,8 @@ export function isPendingLaunchAddress(address: string): boolean {
 }
 
 export type HerdrLaunchRequest = {
-  input: HerdrRunInput
+  intent?: HerdrLaunchAgentIntent
+  input?: HerdrRunInput
   engineLabel: string
   title: string
   cwd: string
@@ -148,7 +150,14 @@ export function useHerdrLaunch({
         return
       }
 
-      void bridge.run(request.input).then(
+      const launchPromise =
+        request.intent && typeof bridge.launchAgent === 'function'
+          ? bridge.launchAgent(request.intent)
+          : request.input
+            ? bridge.run(request.input)
+            : Promise.reject(new Error('Missing Herdr launch payload.'))
+
+      void launchPromise.then(
         (created) => {
           if (activeAttemptRef.current !== attempt) return
           const trimmedFirst = request.firstMessage?.trim() || ''

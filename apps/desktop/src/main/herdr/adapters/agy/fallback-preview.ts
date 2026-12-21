@@ -8,13 +8,13 @@
  * 2-space-indented assistant prose below `> <prompt>`, `● <tool>`, or `▸/▾ Thought ...`.
  */
 
-import { markdownAlnumForms } from '../../shared/herdr-live-match.ts'
-import { consumeStyledEscape, type SgrCellStyle } from './ansi.ts'
+import { markdownAlnumForms } from '../../../../shared/herdr-live-match.ts'
+import { consumeStyledEscape, type SgrCellStyle } from '../../ansi.ts'
 import {
   finalizeScrolledPreviewSnapshot,
   joinWrappedPreviewLines,
   splitStyledScreenLines,
-} from './screen-stitch.ts'
+} from '../../screen-stitch.ts'
 
 export type AgyLivePreviewSnapshot = {
   text: string

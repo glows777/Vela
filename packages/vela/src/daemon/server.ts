@@ -351,6 +351,7 @@ export async function startDaemonServer(
       configWatcher?.stop()
       unsubEvents()
       unsubDeltas()
+      unsubLiveState()
       unsubChannels()
       await closeIpcServer(server, clients, sessionOverrideOwners)
       const stopServices = (async () => {
@@ -397,6 +398,11 @@ export async function startDaemonServer(
       if (c.subDeltas) safeWrite(c.socket, { type: 'delta', delta })
     }
   })
+  const unsubLiveState = runtime.sessions.subscribeLiveState((patchEvent) => {
+    for (const c of clients) {
+      if (c.subLiveTurns) safeWrite(c.socket, patchEvent)
+    }
+  })
   const unsubChannels = runtime.channels.subscribe((event) => {
     for (const c of clients) {
       if (c.subChannels) safeWrite(c.socket, { type: 'channel_event', event })
@@ -436,6 +442,7 @@ export async function startDaemonServer(
       disconnected: false,
       subEvents: false,
       subDeltas: false,
+      subLiveTurns: false,
       subChannels: false,
       configuredSessions: new Set(),
       activeLogins: new Map(),
@@ -583,6 +590,7 @@ export async function startDaemonServer(
         try {
           unsubEvents()
           unsubDeltas()
+          unsubLiveState()
           unsubChannels()
           await stopQuietly(() =>
             closeIpcServer(server, clients, sessionOverrideOwners),

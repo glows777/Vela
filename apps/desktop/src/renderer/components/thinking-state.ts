@@ -4,9 +4,14 @@ export const LIVE_THINKING_BLOCK = 'live'
 /** Open state per block: a conversation's message id, or `LIVE_THINKING_BLOCK`. */
 const openByBlock = new Map<string, boolean>()
 /** Open state a block left behind for the block that replaces it, per conversation. */
-const handoffs = new Map<string, { open: boolean; seq: number }>()
+const handoffs = new Map<
+  string,
+  { open: boolean; seq: number; epoch: number }
+>()
 /** The pending "the reader was on the reasoning toggle" claim of each conversation. */
-const focusClaims = new Map<string, number>()
+const focusClaims = new Map<string, { seq: number; epoch: number }>()
+/** Monotonic live reasoning epoch per conversation so older committed turns ignore later live handoffs. */
+const liveEpochBySession = new Map<string, number>()
 const listeners = new Set<() => void>()
 
 /** How many blocks keep a reasoning state; the oldest is dropped first. */
@@ -14,6 +19,27 @@ const MAX_BLOCKS = 2000
 
 let claimSeq = 0
 let handoffSeq = 0
+
+export function thinkingLiveEpoch(sessionId: string): number {
+  return liveEpochBySession.get(sessionId) ?? 0
+}
+
+/**
+ * Starts a new live reasoning epoch for `sessionId` and clears any unspent handoff/focus claim
+ * left behind by a previous run.
+ */
+export function beginLiveThinkingEpoch(sessionId: string): number {
+  const next = thinkingLiveEpoch(sessionId) + 1
+  liveEpochBySession.delete(sessionId)
+  liveEpochBySession.set(sessionId, next)
+  if (liveEpochBySession.size > MAX_BLOCKS) {
+    const oldest = liveEpochBySession.keys().next().value
+    if (oldest !== undefined) liveEpochBySession.delete(oldest)
+  }
+  const dropped = handoffs.delete(sessionId) || focusClaims.delete(sessionId)
+  if (dropped) notify()
+  return next
+}
 
 const blockKey = (sessionId: string, blockId: string) =>
   `${sessionId}\u0000${blockId}`
@@ -81,7 +107,11 @@ export function handOffThinkingOpen(
     return
   }
   handoffSeq += 1
-  handoffs.set(sessionId, { open, seq: handoffSeq })
+  handoffs.set(sessionId, {
+    open,
+    seq: handoffSeq,
+    epoch: thinkingLiveEpoch(sessionId),
+  })
   notify()
 }
 
@@ -98,6 +128,11 @@ export function clearThinkingHandoff(sessionId: string): void {
 /** The pending handoff of a conversation as a number to watch, or `0` when there is none. */
 export function thinkingHandoff(sessionId: string): number {
   return handoffs.get(sessionId)?.seq ?? 0
+}
+
+/** The live epoch that produced the pending handoff, or `-1` when none is pending. */
+export function thinkingHandoffEpoch(sessionId: string): number {
+  return handoffs.get(sessionId)?.epoch ?? -1
 }
 
 /**
@@ -123,7 +158,10 @@ export function takeThinkingHandoff(
  */
 export function claimThinkingFocus(sessionId: string): void {
   claimSeq += 1
-  focusClaims.set(sessionId, claimSeq)
+  focusClaims.set(sessionId, {
+    seq: claimSeq,
+    epoch: thinkingLiveEpoch(sessionId),
+  })
   if (focusClaims.size > MAX_BLOCKS) {
     const oldest = focusClaims.keys().next().value
     if (oldest !== undefined) focusClaims.delete(oldest)
@@ -139,7 +177,12 @@ export function releaseThinkingFocus(sessionId: string): void {
 
 /** The claim a block re-checks whenever it changes; `0` when there is nothing to take. */
 export function thinkingFocusClaim(sessionId: string): number {
-  return focusClaims.get(sessionId) ?? 0
+  return focusClaims.get(sessionId)?.seq ?? 0
+}
+
+/** The live epoch that produced the pending focus claim, or `-1` when none is pending. */
+export function thinkingFocusEpoch(sessionId: string): number {
+  return focusClaims.get(sessionId)?.epoch ?? -1
 }
 
 /** Takes the claim for a conversation, at most once, so focus is restored only to its own block. */
@@ -154,4 +197,5 @@ export function resetThinkingState(): void {
   openByBlock.clear()
   handoffs.clear()
   focusClaims.clear()
+  liveEpochBySession.clear()
 }

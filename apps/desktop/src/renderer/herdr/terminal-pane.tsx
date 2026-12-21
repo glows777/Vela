@@ -16,6 +16,7 @@ import { Terminal } from '@xterm/xterm'
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -23,6 +24,7 @@ import {
 import type { HerdrAttachHandle } from '../../shared/herdr.ts'
 import { errorMessage } from '../errors.ts'
 import { cn } from '../ui/cn.ts'
+import { useOverlayLayer } from '../ui/overlay-stack.ts'
 import { vela } from '../vela.ts'
 import { terminalStyles as styles } from './herdr-chat-styles.ts'
 import { useTerminalAppearance } from './terminal-appearance-hook.ts'
@@ -102,10 +104,20 @@ export function TerminalPane({
   autoFocusRef.current = Boolean(autoFocus)
   visibleRef.current = visible
 
+  const paneId = useId()
   const [engaged, setEngaged] = useState(Boolean(autoFocus && visible))
   const [engageSeq, setEngageSeq] = useState(0)
   const [linkError, setLinkError] = useState('')
   const [overflowCols, setOverflowCols] = useState<number | null>(null)
+
+  useOverlayLayer({
+    id: `terminal-focus-${paneId}`,
+    kind: 'terminal-focus',
+    active: engaged,
+    blocksAppShortcuts: false,
+    passthroughEscape: true,
+    onDismiss: () => {},
+  })
 
   const cancelWrapBottomScroll = useCallback(() => {
     if (wrapScrollRafRef.current !== null) {

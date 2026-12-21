@@ -7,12 +7,23 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useRef,
   useState,
 } from 'react'
 import { cn } from './cn.ts'
+import {
+  escapeClosesPopoverFirst,
+  hasUnmanagedOpenDialog,
+  useOverlayLayer,
+} from './overlay-stack.ts'
 
-const OpenContext = createContext<boolean | null>(null)
+export { escapeClosesPopoverFirst }
+
+const DialogContext = createContext<{
+  open: boolean
+  setOpen: (next: boolean) => void
+} | null>(null)
 
 export function Dialog({
   open: openProp,
@@ -30,9 +41,9 @@ export function Dialog({
     [openProp, onOpenChange],
   )
   return (
-    <OpenContext.Provider value={open}>
+    <DialogContext.Provider value={{ open, setOpen }}>
       <DialogPrimitive.Root {...props} open={open} onOpenChange={setOpen} />
-    </OpenContext.Provider>
+    </DialogContext.Provider>
   )
 }
 
@@ -44,23 +55,6 @@ export interface DialogContentProps
   title: string
   description?: string
   children: ReactNode
-}
-
-/** Escape inside a dialog closes an open list or popover first and keeps the dialog open. */
-export function escapeClosesPopoverFirst(event: KeyboardEvent) {
-  const trigger = document.activeElement
-  const listId = trigger?.matches('[role="combobox"]')
-    ? trigger.getAttribute('aria-controls')
-    : null
-  if (listId && document.getElementById(listId)?.matches(':popover-open')) {
-    event.preventDefault()
-    return
-  }
-  const popover = document.querySelector<HTMLElement>('[popover]:popover-open')
-  if (popover) {
-    event.preventDefault()
-    popover.hidePopover()
-  }
 }
 
 const DIALOG_OVERLAY_CLASS = 'vela-dialog-overlay fixed inset-0 z-50 bg-scrim'
@@ -132,16 +126,25 @@ export function useDialogPresence(open: boolean, exitMs = 125) {
   return { present: open || present, contentRef }
 }
 
-/** Dismisses an anchored non-modal popover on outside `mousedown` or `Escape`. */
+/** Dismisses an anchored non-modal popover on outside `mousedown` or `Escape` via OverlayLayerStack. */
 export function usePopoverDismiss(
   open: boolean,
   wrapRef: RefObject<HTMLElement | null>,
   onClose: () => void,
-  options?: { stopEscapePropagation?: boolean },
+  _options?: { stopEscapePropagation?: boolean },
 ): void {
+  const popoverId = useId()
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
-  const stopEscape = options?.stopEscapePropagation === true
+
+  useOverlayLayer({
+    id: `popover-${popoverId}`,
+    kind: 'popover',
+    active: open,
+    blocksAppShortcuts: false,
+    canDismiss: () => !hasUnmanagedOpenDialog(),
+    onDismiss: () => onCloseRef.current(),
+  })
 
   useEffect(() => {
     if (!open) return
@@ -154,19 +157,11 @@ export function usePopoverDismiss(
         onCloseRef.current()
       }
     }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        if (stopEscape) event.stopPropagation()
-        onCloseRef.current()
-      }
-    }
     window.addEventListener('mousedown', onPointerDown)
-    window.addEventListener('keydown', onKeyDown)
     return () => {
       window.removeEventListener('mousedown', onPointerDown)
-      window.removeEventListener('keydown', onKeyDown)
     }
-  }, [open, wrapRef, stopEscape])
+  }, [open, wrapRef])
 }
 
 /** Convenience state + presence + outside/Escape dismissal hook for anchored non-modal popovers. */
@@ -197,12 +192,31 @@ export function DialogContent({
   onPointerDownOutside,
   ...props
 }: DialogContentProps) {
-  const open = useContext(OpenContext)
+  const overlayId = useId()
+  const dialog = useContext(DialogContext)
+  const open = dialog ? dialog.open : null
   const { present, contentRef } = useDialogPresence(Boolean(open), 125)
   const wasOpenRef = useRef(false)
   const openedAtRef = useRef(0)
   if (open && !wasOpenRef.current) openedAtRef.current = performance.now()
   wasOpenRef.current = Boolean(open)
+  useOverlayLayer({
+    id: `dialog-${overlayId}`,
+    kind: 'dialog',
+    active: open === null ? true : open,
+    blocksAppShortcuts: true,
+    passthroughEscape: open === null,
+    canDismiss: (event) => {
+      if (onEscapeKeyDown) {
+        onEscapeKeyDown(event)
+        return !event.defaultPrevented
+      }
+      return true
+    },
+    onDismiss: () => {
+      dialog?.setOpen(false)
+    },
+  })
   const handleEscape: NonNullable<DialogContentProps['onEscapeKeyDown']> = (
     event,
   ) => {
@@ -249,6 +263,7 @@ export function DialogContent({
         <DialogPrimitive.Overlay className={DIALOG_OVERLAY_CLASS} />
         <DialogPrimitive.Content
           {...props}
+          data-overlay-layer="dialog"
           className={classes}
           onEscapeKeyDown={handleEscape}
         >
@@ -266,6 +281,7 @@ export function DialogContent({
       <DialogPrimitive.Content
         {...props}
         ref={contentRef}
+        data-overlay-layer="dialog"
         className={classes}
         onEscapeKeyDown={handleEscape}
         onPointerDownOutside={handlePointerDownOutside}

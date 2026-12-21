@@ -31,18 +31,26 @@ export function rememberTextStarts(message: Message, blocks?: ReplyBlock[]) {
     committedTextStarts.set(message, starts)
 }
 
-type Input = Extract<
-  StreamEvent,
-  { type: 'text_delta' | 'thinking_delta' | 'toolcall_end' | 'tool_started' }
->
+type BlockInput =
+  | {
+      type: 'text_delta' | 'thinking_delta'
+      contentIndex?: number
+      delta: string
+      commentary?: true
+    }
+  | {
+      type: 'toolcall_end' | 'tool_started'
+      contentIndex?: number
+      toolCallId: string
+    }
 
 /** Only a step owns indices. Execution-only calls have no index and stay in arrival order. */
 export function updateBlocks(
   blocks: ReplyBlock[] = [],
-  event: Input,
+  event: BlockInput,
   driver?: string,
 ): ReplyBlock[] {
-  const index = 'contentIndex' in event ? event.contentIndex : undefined
+  const index = event.contentIndex
   // pi restarts contentIndex after each message. An execution-only call separates
   // those steps even if the driver commits only the final response.
   const start =
@@ -117,20 +125,16 @@ export function legacySuffix(
   return suffix.length ? suffix : undefined
 }
 
-export function isCommitCovered(
-  active: { deltaSeqCommitted?: number },
-  seq: number | undefined,
-): boolean {
-  return (
-    typeof seq === 'number' &&
-    active.deltaSeqCommitted !== undefined &&
-    seq <= active.deltaSeqCommitted
-  )
-}
-
 export function commitResultImages(
   messages: Record<string, Message[]>,
-  event: Extract<StreamEvent, { type: 'message_committed' }>,
+  event: {
+    sessionId: string
+    runId: string
+    toolImages?: {
+      toolCallId: string
+      resultBlocks: import('../../shared/images.ts').ToolOutputBlock[]
+    }[]
+  },
 ) {
   return (
     event.toolImages?.reduce(
@@ -204,16 +208,18 @@ type StreamEntryLike = {
   runId: string
   text: string
   thinking: string
+  activeText?: string
+  activeThinking?: string
   thinkingActive: boolean
   blocks?: readonly ReplyBlock[]
   tools: readonly (MessageToolCall & { startedAt?: number })[]
-  pendingCommits?: readonly { messageId: string }[]
-  retiredCommits?: readonly string[]
+  pendingCommits?: readonly {
+    messageId: string
+    text: string
+    thinking: string
+  }[]
   textStepCommitted?: boolean
   thinkingStepCommitted?: boolean
-  textStepStart?: number
-  thinkingStepStart?: number
-  awaitingCommitId?: string
   suspended?: boolean
 }
 
@@ -224,41 +230,19 @@ function hasStreamContent(stream: StreamEntryLike): boolean {
 }
 
 /**
- * Lark keeps already-committed assistant steps in `pendingCommits` (and their tools in `tools`)
- * until the channel history row lands. On `waiting_human`, drop only those committed spans so a
- * built-in `wait_for_input` or tool-approval pause never leaves a stale live preview beside the
- * approval card while keeping any uncommitted tail intact.
+ * Lark keeps already-committed assistant steps in `pendingCommits` until the channel history row
+ * lands. On `waiting_human`, drop those pending previews so a pause never leaves a stale preview
+ * beside the approval card while keeping any uncommitted tail intact.
  */
 function stripCommittedLarkStep<T extends StreamEntryLike>(stream: T): T {
   const hasCommitted =
     stream.channel === 'lark' &&
     Boolean(
       stream.pendingCommits?.length ||
-        stream.retiredCommits?.length ||
         stream.textStepCommitted ||
-        stream.thinkingStepCommitted ||
-        stream.awaitingCommitId,
+        stream.thinkingStepCommitted,
     )
   if (!hasCommitted) return stream
-  const droppedIds = (stream.pendingCommits ?? []).map(
-    (commit) => commit.messageId,
-  )
-  const retiredCommits = droppedIds.length
-    ? [
-        ...(stream.retiredCommits ?? []).filter(
-          (id) => !droppedIds.includes(id),
-        ),
-        ...droppedIds,
-      ].slice(-20)
-    : stream.retiredCommits
-  const text =
-    stream.textStepStart === undefined
-      ? stream.text
-      : stream.text.slice(stream.textStepStart)
-  const thinking =
-    stream.thinkingStepStart === undefined
-      ? stream.thinking
-      : stream.thinking.slice(stream.thinkingStepStart)
   const openToolIds = new Set(
     (stream.blocks ?? []).flatMap((block) =>
       block.type === 'tool' ? [block.id] : [],
@@ -266,15 +250,18 @@ function stripCommittedLarkStep<T extends StreamEntryLike>(stream: T): T {
   )
   return {
     ...stream,
-    text,
-    thinking,
+    text: stream.pendingCommits?.length
+      ? (stream.activeText ?? '')
+      : stream.text,
+    thinking: stream.pendingCommits?.length
+      ? (stream.activeThinking ?? '')
+      : stream.thinking,
+    activeText: undefined,
+    activeThinking: undefined,
     tools: stream.tools.filter((tool) => openToolIds.has(tool.id)),
     pendingCommits: undefined,
-    ...(retiredCommits ? { retiredCommits } : {}),
     textStepCommitted: false,
     thinkingStepCommitted: false,
-    textStepStart: undefined,
-    thinkingStepStart: undefined,
   }
 }
 
@@ -316,8 +303,6 @@ export function finishStreamRun<T extends StreamEntryLike>(params: {
 } {
   const { streams, messages, finishedRuns, sessionId, runId, suspended } =
     params
-  // Suspending for human approval/input pauses the same `runId` until the decision resumes it;
-  // do not tombstone it before terminal completion or cancellation.
   const nextFinished =
     suspended || !runId
       ? finishedRuns
@@ -369,3 +354,374 @@ export function finishStreamRun<T extends StreamEntryLike>(params: {
     finishedRuns: nextFinished,
   }
 }
+
+import type {
+  LiveTurnDeltaOpDto,
+  LiveTurnPatchDto,
+} from '../../shared/stream-event.ts'
+
+const STREAM_TOOL_OUTPUT_TAIL_MAX = 16_000
+
+const clipTail = (text: string): string =>
+  text.length <= STREAM_TOOL_OUTPUT_TAIL_MAX
+    ? text
+    : text.slice(text.length - STREAM_TOOL_OUTPUT_TAIL_MAX)
+
+const appendTail = (current: string | undefined, delta: string): string =>
+  clipTail((current ?? '') + delta)
+
+export function applyDeltaOp<
+  T extends {
+    runId: string
+    text: string
+    thinking: string
+    activeText?: string
+    activeThinking?: string
+    thinkingActive: boolean
+    suspended?: boolean
+    blocks?: ReplyBlock[]
+    tools: (MessageToolCall & { startedAt?: number })[]
+    pendingCommits?: readonly { text: string; thinking: string }[]
+    textStepCommitted?: boolean
+    thinkingStepCommitted?: boolean
+  },
+>(params: {
+  stream: T
+  messages: Record<string, Message[]>
+  sessionId: string
+  streamChannel: 'local' | 'lark'
+  op: LiveTurnDeltaOpDto
+  driver?: string
+  nowMs: number
+}): { stream: T; messages: Record<string, Message[]> } {
+  const { stream, messages, sessionId, streamChannel, op, driver, nowMs } =
+    params
+  switch (op.kind) {
+    case 'reasoning_state':
+      return {
+        stream:
+          stream.suspended || stream.thinkingActive === op.active
+            ? stream
+            : { ...stream, thinkingActive: op.active },
+        messages,
+      }
+    case 'thinking_delta': {
+      const nextActiveThinking =
+        (stream.pendingCommits?.length
+          ? (stream.activeThinking ?? '')
+          : stream.thinking) + op.delta
+      const nextThinking = stream.pendingCommits?.length
+        ? [
+            ...stream.pendingCommits.map((c) => c.thinking).filter(Boolean),
+            nextActiveThinking,
+          ]
+            .filter(Boolean)
+            .join('\n\n')
+        : nextActiveThinking
+      return {
+        stream: {
+          ...resumeStream(stream),
+          blocks: updateBlocks(
+            stream.blocks,
+            {
+              type: 'thinking_delta',
+              contentIndex: op.contentIndex,
+              delta: op.delta,
+            },
+            driver,
+          ),
+          thinking: nextThinking,
+          ...(stream.pendingCommits?.length
+            ? { activeThinking: nextActiveThinking }
+            : {}),
+          thinkingActive: true,
+          thinkingStepCommitted: false,
+        },
+        messages,
+      }
+    }
+    case 'text_delta': {
+      const nextActiveText =
+        (stream.pendingCommits?.length
+          ? (stream.activeText ?? '')
+          : stream.text) + op.delta
+      const nextText = stream.pendingCommits?.length
+        ? [
+            ...stream.pendingCommits.map((c) => c.text).filter(Boolean),
+            nextActiveText,
+          ]
+            .filter(Boolean)
+            .join('\n\n')
+        : nextActiveText
+      return {
+        stream: {
+          ...resumeStream(stream),
+          thinkingActive: false,
+          blocks: updateBlocks(
+            stream.blocks,
+            {
+              type: 'text_delta',
+              contentIndex: op.contentIndex,
+              delta: op.delta,
+              ...(op.commentary ? { commentary: true } : {}),
+            },
+            driver,
+          ),
+          text: nextText,
+          ...(stream.pendingCommits?.length
+            ? { activeText: nextActiveText }
+            : {}),
+          textStepCommitted: false,
+        },
+        messages,
+      }
+    }
+    case 'toolcall_end': {
+      if (stream.tools.some((t) => t.id === op.toolCallId)) {
+        return { stream, messages }
+      }
+      const nextTool = {
+        id: op.toolCallId,
+        name: op.toolName,
+        ...(op.input !== undefined ? { input: op.input } : {}),
+        status: 'pending' as const,
+      }
+      return {
+        stream: {
+          ...resumeStream(stream),
+          thinkingActive: false,
+          blocks: updateBlocks(
+            stream.blocks,
+            {
+              type: 'toolcall_end',
+              contentIndex: op.contentIndex,
+              toolCallId: op.toolCallId,
+            },
+            driver,
+          ),
+          tools: [...stream.tools, nextTool],
+        },
+        messages,
+      }
+    }
+    case 'tool_output_delta': {
+      const outOf = (prev: string | undefined) =>
+        op.replace ? clipTail(op.delta) : appendTail(prev, op.delta)
+      const liveIdx = stream.tools.findLastIndex((t) => t.id === op.toolCallId)
+      if (liveIdx >= 0) {
+        return {
+          stream: {
+            ...stream,
+            tools: stream.tools.map((t, i) =>
+              i === liveIdx
+                ? {
+                    ...t,
+                    ...(!stream.suspended && t.status === 'pending'
+                      ? { status: 'running' as const, startedAt: nowMs }
+                      : {}),
+                    output: outOf(t.output),
+                  }
+                : t,
+            ),
+          },
+          messages,
+        }
+      }
+      if (streamChannel === 'local') {
+        const patched = patchCommittedTool(
+          messages,
+          sessionId,
+          stream.runId,
+          op.toolCallId,
+          (t) => ({
+            ...t,
+            status: t.status === 'pending' ? 'running' : t.status,
+            output: outOf(t.output),
+          }),
+        )
+        if (patched) return { stream, messages: patched }
+      }
+      return { stream, messages }
+    }
+  }
+}
+
+const legacyStreamMeta = new WeakMap<
+  object,
+  { deltaSeq?: number; retired?: ReadonlySet<string> }
+>()
+
+export function copyLegacyMeta(
+  from: object | undefined,
+  to: object,
+  patch?: { deltaSeq?: number; retireId?: string },
+): void {
+  const prev = from ? legacyStreamMeta.get(from) : undefined
+  if (!prev && !patch) return
+  const deltaSeq =
+    patch?.deltaSeq === undefined
+      ? prev?.deltaSeq
+      : Math.max(prev?.deltaSeq ?? -1, patch.deltaSeq)
+  let retired = prev?.retired
+  if (patch?.retireId && !retired?.has(patch.retireId)) {
+    const next = new Set(retired)
+    next.add(patch.retireId)
+    retired = next
+  }
+  legacyStreamMeta.set(to, { deltaSeq, retired })
+}
+
+export function isLegacyCommitRetired(
+  stream: object | undefined,
+  messageId: string,
+): boolean {
+  return Boolean(
+    stream && legacyStreamMeta.get(stream)?.retired?.has(messageId),
+  )
+}
+
+export function isLegacyDeltaCovered(
+  stream: object | undefined,
+  seq: number | undefined,
+): boolean {
+  if (typeof seq !== 'number' || !stream) return false
+  const deltaSeq = legacyStreamMeta.get(stream)?.deltaSeq
+  return deltaSeq !== undefined && seq <= deltaSeq
+}
+
+export function legacyEventToPatch(
+  event: Exclude<
+    StreamEvent,
+    { type: 'live_turn_snapshot' | 'live_turn_patch' | 'replay_end' }
+  >,
+  cur:
+    | {
+        text: string
+        thinking: string
+        activeText?: string
+        activeThinking?: string
+        pendingCommits?: readonly unknown[]
+        blocks?: readonly ReplyBlock[]
+      }
+    | undefined,
+): LiveTurnPatchDto | undefined {
+  switch (event.type) {
+    case 'run_started':
+      return { kind: 'run_started', runId: event.runId, reset: event.reset }
+    case 'run_finished':
+      return {
+        kind: 'run_finished',
+        runId: event.runId,
+        status: event.suspended ? 'waiting_human' : 'completed',
+      }
+    case 'reasoning_state':
+      return {
+        kind: 'deltas',
+        runId: event.runId,
+        ops: [{ kind: 'reasoning_state', active: event.active }],
+      }
+    case 'thinking_delta':
+      return {
+        kind: 'deltas',
+        runId: event.runId,
+        ops: [
+          {
+            kind: 'thinking_delta',
+            contentIndex: event.contentIndex ?? 0,
+            delta: event.delta,
+          },
+        ],
+      }
+    case 'text_delta':
+      return {
+        kind: 'deltas',
+        runId: event.runId,
+        ops: [
+          {
+            kind: 'text_delta',
+            contentIndex: event.contentIndex ?? 0,
+            delta: event.delta,
+            ...(event.commentary ? { commentary: true } : {}),
+          },
+        ],
+      }
+    case 'toolcall_end':
+      return {
+        kind: 'deltas',
+        runId: event.runId,
+        ops: [
+          {
+            kind: 'toolcall_end',
+            contentIndex: event.contentIndex,
+            toolCallId: event.toolCallId,
+            toolName: event.toolName,
+            input: event.input,
+          },
+        ],
+      }
+    case 'tool_output_delta':
+      if (!event.toolCallId) return undefined
+      return {
+        kind: 'deltas',
+        runId: event.runId ?? '',
+        ops: [
+          {
+            kind: 'tool_output_delta',
+            toolCallId: event.toolCallId,
+            toolName: event.toolName ?? '',
+            delta: event.delta,
+            ...(event.replace ? { replace: true } : {}),
+          },
+        ],
+      }
+    case 'tool_started':
+      return {
+        kind: 'tool_started',
+        runId: event.runId,
+        toolCallId: event.toolCallId,
+        toolName: event.toolName,
+        ...(event.input !== undefined ? { input: event.input } : {}),
+      }
+    case 'tool_finished':
+      return {
+        kind: 'tool_finished',
+        runId: event.runId,
+        toolCallId: event.toolCallId,
+        toolName: event.toolName,
+        isError: event.isError,
+        ...(event.durationMs !== undefined
+          ? { durationMs: event.durationMs }
+          : {}),
+        ...(event.output !== undefined ? { output: event.output } : {}),
+        ...(event.resultBlocks ? { resultBlocks: event.resultBlocks } : {}),
+        ...(event.mcpApp ? { mcpApp: event.mcpApp } : {}),
+      }
+    case 'message_committed':
+      if (event.role === 'assistant') {
+        const activeText = cur?.pendingCommits?.length
+          ? (cur.activeText ?? '')
+          : (cur?.text ?? '')
+        const activeThinking = cur?.pendingCommits?.length
+          ? (cur.activeThinking ?? '')
+          : (cur?.thinking ?? '')
+        return {
+          kind: 'step_committed',
+          runId: event.runId,
+          messageId: event.messageId,
+          role: 'assistant',
+          committedToolIds: [],
+          stepText: activeText,
+          stepThinking: activeThinking,
+          stepBlocks: cur?.blocks ? [...cur.blocks] : [],
+        }
+      }
+      return {
+        kind: 'tool_committed',
+        runId: event.runId,
+        messageId: event.messageId,
+        ...(event.toolImages ? { toolImages: event.toolImages } : {}),
+      }
+  }
+}
+
+export type { StreamEvent }

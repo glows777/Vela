@@ -142,7 +142,7 @@ public final class NotificationSettingsController {
             let result = try await session.testNotification(channel: .all)
             guard gen == loadGeneration else { return }
             if result.ok {
-                let channels = result.delivered.isEmpty ? "configured channels" : result.delivered.joined(separator: ", ")
+                let channels = result.delivered.isEmpty ? "configured channels" : result.delivered.map(\.rawValue).joined(separator: ", ")
                 bridgeStatusBanner = ("Test notification delivered via \(channels).", false)
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
             } else {
@@ -474,15 +474,15 @@ struct SettingsNotificationsView: View {
 
     private func terminalLabel(for address: String) -> String {
         if let terminal = session.terminal(for: address) {
-            return HerdrTerminalClassifier.displayTitle(terminal, snapshot: session.snapshot)
+            return HerdrSidebarQueries.displayTitle(for: terminal, in: session.snapshot)
         }
         return address
     }
 
     private func spaceLabel(for key: String) -> String {
         if let snapshot = session.snapshot {
-            let model = HerdrSidebarBuilder.buildSidebarModel(from: snapshot)
-            for group in model.machines {
+            let tree = HerdrSidebarQueries.tree(from: snapshot)
+            for group in tree.machines {
                 if let space = group.spaces.first(where: { $0.key == key }) {
                     if let machine = group.machine, !machine.isEmpty {
                         return "\(machine) · \(space.name)"
