@@ -4,6 +4,7 @@
  */
 
 import { normalizeHerdrEngine } from '../../../shared/herdr.ts'
+import { applyHostContextToLaunchArgv } from '../host-context.ts'
 import { prepareAgyLaunch } from './agy/launch.ts'
 import { prepareClaudeLaunch } from './claude/launch.ts'
 import { prepareCodexLaunch } from './codex/launch.ts'
@@ -29,5 +30,11 @@ export function prepareEngineLaunch(
 ): EngineLaunchPrepResult | null {
   const norm = normalizeHerdrEngine(engine)
   const prepare = norm ? LAUNCH_PREPARERS[norm] : undefined
-  return prepare ? prepare(input) : null
+  if (!prepare || !norm) return null
+  const argv = applyHostContextToLaunchArgv(
+    norm,
+    input.argv,
+    input.injectHostContext,
+  )
+  return prepare({ ...input, argv })
 }

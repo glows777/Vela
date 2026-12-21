@@ -8,8 +8,6 @@ import type {
   HerdrSidebarTree,
 } from './herdr-canonical.ts'
 import type {
-  HerdrApprovalAction,
-  HerdrApprovalKind,
   HerdrApprovalSnapshot,
   HerdrResolveApprovalInput,
   HerdrResolveApprovalResult,
@@ -17,35 +15,28 @@ import type {
   HerdrSideChatAskResult,
   HerdrSideChatCancelInput,
   HerdrSideChatCloseInput,
-  HerdrSideChatErrorCode,
-  HerdrSideChatVia,
 } from './herdr-interactions.ts'
 import {
   DEFAULT_HERDR_SETTINGS,
+  type HerdrAgyHostContextHookAction,
+  type HerdrAgyHostContextHookResult,
+  type HerdrAgyHostContextHookStatus,
   type HerdrMachineAddInput,
   type HerdrMachineRenameInput,
   type HerdrSettings,
   type HerdrSpaceRenameInput,
 } from './herdr-machines.ts'
 import type {
-  HerdrControlCapability,
-  HerdrModeChoice,
-  HerdrModelChangeErrorCode,
   HerdrModelChangeInput,
   HerdrModelChangeResult,
-  HerdrModelChoice,
   HerdrModelState,
-  HerdrModelVia,
 } from './herdr-model.ts'
 import {
   HERDR_MAX_QUEUE_ATTACHMENTS,
   HERDR_MAX_QUEUE_ITEMS,
   type HerdrEnqueueMessageInput,
-  type HerdrQueueAttachmentInput,
-  type HerdrQueueAttachmentMeta,
   type HerdrQueuedItemSummary,
   type HerdrQueueItemInput,
-  type HerdrQueuePauseReason,
   type HerdrSendQueuedNowInput,
   type HerdrSendQueuedNowResult,
   type HerdrSteerMessageInput,
@@ -55,6 +46,10 @@ import {
 } from './herdr-queue.ts'
 import type { OutputImage } from './images.ts'
 
+export type * from './herdr-interactions.ts'
+export type * from './herdr-machines.ts'
+export type * from './herdr-model.ts'
+export type * from './herdr-queue.ts'
 export {
   HERDR_ATTACH_CONTROL,
   HERDR_ATTACH_EVENT,
@@ -64,41 +59,6 @@ export {
   HERDR_SNAPSHOT,
   HERDR_TRANSCRIPT_UPDATE,
 } from './protocol/methods.ts'
-export type {
-  HerdrApprovalAction,
-  HerdrApprovalKind,
-  HerdrApprovalSnapshot,
-  HerdrControlCapability,
-  HerdrEnqueueMessageInput,
-  HerdrMachineAddInput,
-  HerdrMachineRenameInput,
-  HerdrModeChoice,
-  HerdrModelChangeErrorCode,
-  HerdrModelChangeInput,
-  HerdrModelChangeResult,
-  HerdrModelChoice,
-  HerdrModelState,
-  HerdrModelVia,
-  HerdrQueueAttachmentInput,
-  HerdrQueueAttachmentMeta,
-  HerdrQueuedItemSummary,
-  HerdrQueueItemInput,
-  HerdrQueuePauseReason,
-  HerdrResolveApprovalInput,
-  HerdrResolveApprovalResult,
-  HerdrSendQueuedNowInput,
-  HerdrSendQueuedNowResult,
-  HerdrSettings,
-  HerdrSideChatAskInput,
-  HerdrSideChatAskResult,
-  HerdrSideChatErrorCode,
-  HerdrSideChatVia,
-  HerdrSpaceRenameInput,
-  HerdrSteerMessageInput,
-  HerdrSteerMessageResult,
-  HerdrTakenQueuedItem,
-  HerdrTerminalQueueState,
-}
 export {
   DEFAULT_HERDR_SETTINGS,
   HERDR_MAX_QUEUE_ATTACHMENTS,
@@ -302,6 +262,8 @@ export type HerdrRunInput = {
   spaceId?: string
   /** Optional per-launch override for bypassing tool/sandbox permission prompts (`claude`, `codex`, `agy`). */
   bypassPermissions?: boolean
+  /** Optional per-launch opt-in override for injecting Vela Desktop host context (`claude`, `codex`, `pi`, `vela`). */
+  injectHostContext?: boolean
 }
 
 export type HerdrSendOptions = {
@@ -542,6 +504,8 @@ export type HerdrRequest =
   | { method: 'setActiveTerminal'; terminal: string | null }
   | { method: 'getSettings' }
   | { method: 'saveSettings'; patch: Partial<HerdrSettings> }
+  | { method: 'getHostContextHookStatus' }
+  | { method: 'manageHostContextHook'; action: HerdrAgyHostContextHookAction }
   | { method: 'askSideChat'; input: HerdrSideChatAskInput }
   | { method: 'cancelSideChat'; input: HerdrSideChatCancelInput }
   | { method: 'closeSideChat'; input: HerdrSideChatCloseInput }
@@ -637,6 +601,10 @@ export interface HerdrBridge<TMessage = unknown> {
   onNavigateTerminal(listener: (address: string) => void): () => void
   getSettings(): Promise<HerdrSettings>
   saveSettings(patch: Partial<HerdrSettings>): Promise<HerdrSettings>
+  getHostContextHookStatus?(): Promise<HerdrAgyHostContextHookStatus>
+  manageHostContextHook?(
+    action: HerdrAgyHostContextHookAction,
+  ): Promise<HerdrAgyHostContextHookResult>
   askSideChat(input: HerdrSideChatAskInput): Promise<HerdrSideChatAskResult>
   cancelSideChat(input: HerdrSideChatCancelInput): Promise<void>
   closeSideChat(input: HerdrSideChatCloseInput): Promise<void>

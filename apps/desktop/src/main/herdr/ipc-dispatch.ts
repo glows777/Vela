@@ -19,6 +19,10 @@ import {
   validateAttachControlPayload,
 } from '../../shared/protocol/herdr-contract.ts'
 import { BridgeRpcError } from '../../shared/protocol/methods.ts'
+import {
+  getAgyHostContextHookStatus,
+  manageAgyHostContextHook,
+} from './adapters/agy/host-context-hook.ts'
 import { getHerdrEngineAdapter } from './adapters/registry.ts'
 import { getHerdrApproval, resolveHerdrApproval } from './approval-service.ts'
 import {
@@ -216,13 +220,18 @@ export async function dispatchHerdrRequest(
       client.reconnect()
       return
     case 'run': {
+      const settings = extras?.getSettings?.()
       const bypassPermissions =
         req.input.bypassPermissions ??
-        extras?.getSettings?.().bypassPermissionsByDefault ??
+        settings?.bypassPermissionsByDefault ??
         DEFAULT_HERDR_SETTINGS.bypassPermissionsByDefault
+      const injectHostContext =
+        req.input.injectHostContext ??
+        settings?.injectHostContext ??
+        DEFAULT_HERDR_SETTINGS.injectHostContext
       return launchHerdrTerminal(
         client,
-        { ...req.input, bypassPermissions },
+        { ...req.input, bypassPermissions, injectHostContext },
         extras?.launchOptions,
       )
     }
@@ -253,10 +262,15 @@ export async function dispatchHerdrRequest(
       const trimmedName = intent.name?.trim()
       const trimmedSpaceId = intent.spaceId?.trim()
       const machine = intent.machine?.trim() || undefined
+      const settings = extras?.getSettings?.()
       const bypassPermissions =
         intent.bypassPermissions ??
-        extras?.getSettings?.().bypassPermissionsByDefault ??
+        settings?.bypassPermissionsByDefault ??
         DEFAULT_HERDR_SETTINGS.bypassPermissionsByDefault
+      const injectHostContext =
+        intent.injectHostContext ??
+        settings?.injectHostContext ??
+        DEFAULT_HERDR_SETTINGS.injectHostContext
       return launchHerdrTerminal(
         client,
         {
@@ -271,6 +285,7 @@ export async function dispatchHerdrRequest(
           ...(adapter?.capabilities.supportsBypassPermissions
             ? { bypassPermissions }
             : {}),
+          ...(adapter ? { injectHostContext } : {}),
         },
         extras?.launchOptions,
       )
@@ -425,6 +440,16 @@ export async function dispatchHerdrRequest(
       }
       return extras.saveSettings(req.patch)
     }
+    case 'getHostContextHookStatus':
+      return getAgyHostContextHookStatus({
+        home: extras?.launchOptions?.home,
+        env: extras?.launchOptions?.env,
+      })
+    case 'manageHostContextHook':
+      return manageAgyHostContextHook(req.action, {
+        home: extras?.launchOptions?.home,
+        env: extras?.launchOptions?.env,
+      })
     case 'askSideChat': {
       if (!extras?.sideChatService) {
         return {

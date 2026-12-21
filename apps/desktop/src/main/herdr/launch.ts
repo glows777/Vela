@@ -453,7 +453,7 @@ export async function launchHerdrTerminal(
     snapshot.templates,
   )
   const effectiveInput = isTemplate
-    ? { ...input, bypassPermissions: false }
+    ? { ...input, bypassPermissions: false, injectHostContext: false }
     : input
   const prepared = prepareRunParams(effectiveInput, {
     idGenerator: options.idGenerator,

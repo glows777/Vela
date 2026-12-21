@@ -227,11 +227,34 @@ export const HerdrSettingsSchema = z
   .object({
     suppressWhenHerdrFrontmost: z.boolean(),
     bypassPermissionsByDefault: z.boolean(),
+    injectHostContext: z.boolean().optional(),
     notifyOnTurnComplete: z.boolean(),
     mutedTerminals: z.array(z.string()),
     mutedSpaces: z.array(z.string()),
   })
   .meta({ id: 'HerdrSettings' })
+
+const HerdrAgyHostContextHookStateSchema = z
+  .enum(['absent', 'installed', 'outdated', 'unmanaged'])
+  .meta({ id: 'HerdrAgyHostContextHookState' })
+
+export const HerdrAgyHostContextHookStatusSchema = z
+  .object({
+    state: HerdrAgyHostContextHookStateSchema,
+    path: z.string(),
+    pluginVersion: z.string(),
+    installedVersion: z.string().nullable(),
+    detail: z.string().optional(),
+  })
+  .meta({ id: 'HerdrAgyHostContextHookStatus' })
+
+export const HerdrAgyHostContextHookResultSchema = z
+  .object({
+    ok: z.boolean(),
+    status: HerdrAgyHostContextHookStatusSchema,
+    error: z.string().optional(),
+  })
+  .meta({ id: 'HerdrAgyHostContextHookResult' })
 
 const HerdrAttachModeSchema = z
   .enum(['observe', 'interactive'])

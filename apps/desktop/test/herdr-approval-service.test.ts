@@ -434,6 +434,7 @@ describe('Herdr approval service', () => {
     expect(loadHerdrSettings(dir)).toEqual({
       suppressWhenHerdrFrontmost: true,
       bypassPermissionsByDefault: true,
+      injectHostContext: false,
       notifyOnTurnComplete: true,
       mutedTerminals: [],
       mutedSpaces: [],
@@ -448,6 +449,7 @@ describe('Herdr approval service', () => {
     expect(loadHerdrSettings(dir)).toEqual({
       suppressWhenHerdrFrontmost: false,
       bypassPermissionsByDefault: true,
+      injectHostContext: false,
       notifyOnTurnComplete: true,
       mutedTerminals: [],
       mutedSpaces: [],
@@ -465,6 +467,7 @@ describe('Herdr approval service', () => {
     expect(loadHerdrSettings(dir)).toEqual({
       suppressWhenHerdrFrontmost: true,
       bypassPermissionsByDefault: true,
+      injectHostContext: false,
       notifyOnTurnComplete: true,
       mutedTerminals: [],
       mutedSpaces: [],
@@ -476,6 +479,7 @@ describe('Herdr approval service', () => {
     ).toEqual({
       suppressWhenHerdrFrontmost: false,
       bypassPermissionsByDefault: true,
+      injectHostContext: false,
       notifyOnTurnComplete: true,
       mutedTerminals: [],
       mutedSpaces: [],
@@ -493,6 +497,7 @@ describe('Herdr approval service', () => {
     ).toEqual({
       suppressWhenHerdrFrontmost: false,
       bypassPermissionsByDefault: false,
+      injectHostContext: false,
       notifyOnTurnComplete: false,
       mutedTerminals: ['t1', 'buildbox/t2'],
       mutedSpaces: ['local:sp-1'],
@@ -502,6 +507,7 @@ describe('Herdr approval service', () => {
     ).toEqual({
       suppressWhenHerdrFrontmost: true,
       bypassPermissionsByDefault: false,
+      injectHostContext: false,
       notifyOnTurnComplete: false,
       mutedTerminals: ['t1', 'buildbox/t2'],
       mutedSpaces: ['local:sp-1'],
@@ -509,6 +515,7 @@ describe('Herdr approval service', () => {
     expect(loadHerdrSettings(dir)).toEqual({
       suppressWhenHerdrFrontmost: true,
       bypassPermissionsByDefault: false,
+      injectHostContext: false,
       notifyOnTurnComplete: false,
       mutedTerminals: ['t1', 'buildbox/t2'],
       mutedSpaces: ['local:sp-1'],
@@ -527,6 +534,7 @@ describe('Herdr approval service', () => {
     let settings: HerdrSettings = {
       suppressWhenHerdrFrontmost: true,
       bypassPermissionsByDefault: true,
+      injectHostContext: false,
       notifyOnTurnComplete: true,
       mutedTerminals: [],
       mutedSpaces: [],
@@ -544,6 +552,8 @@ describe('Herdr approval service', () => {
           bypassPermissionsByDefault:
             patch.bypassPermissionsByDefault ??
             settings.bypassPermissionsByDefault,
+          injectHostContext:
+            patch.injectHostContext ?? settings.injectHostContext,
           notifyOnTurnComplete:
             patch.notifyOnTurnComplete ?? settings.notifyOnTurnComplete,
           mutedTerminals: patch.mutedTerminals ?? settings.mutedTerminals,
@@ -595,6 +605,7 @@ describe('Herdr approval service', () => {
     ).toEqual({
       suppressWhenHerdrFrontmost: false,
       bypassPermissionsByDefault: true,
+      injectHostContext: false,
       notifyOnTurnComplete: false,
       mutedTerminals: ['t1'],
       mutedSpaces: [],
@@ -616,6 +627,7 @@ describe('Herdr approval service', () => {
     ).toEqual({
       suppressWhenHerdrFrontmost: false,
       bypassPermissionsByDefault: false,
+      injectHostContext: false,
       notifyOnTurnComplete: false,
       mutedTerminals: ['t1'],
       mutedSpaces: [],
@@ -633,6 +645,7 @@ describe('Herdr approval service', () => {
     ).toEqual({
       suppressWhenHerdrFrontmost: true,
       bypassPermissionsByDefault: true,
+      injectHostContext: false,
       notifyOnTurnComplete: true,
       mutedTerminals: [],
       mutedSpaces: [],

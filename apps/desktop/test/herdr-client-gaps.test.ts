@@ -563,6 +563,7 @@ describe('Herdr finished terminal lifecycle & settings helpers', () => {
     expect(normalizeHerdrSettings(undefined)).toEqual({
       suppressWhenHerdrFrontmost: true,
       bypassPermissionsByDefault: true,
+      injectHostContext: false,
       notifyOnTurnComplete: true,
       mutedTerminals: [],
       mutedSpaces: [],
@@ -611,6 +612,7 @@ describe('Herdr finished terminal lifecycle & settings helpers', () => {
     let serverState: HerdrSettings = {
       suppressWhenHerdrFrontmost: true,
       bypassPermissionsByDefault: true,
+      injectHostContext: false,
       notifyOnTurnComplete: true,
       mutedTerminals: [],
       mutedSpaces: [],
@@ -638,6 +640,7 @@ describe('Herdr finished terminal lifecycle & settings helpers', () => {
     resolveSlowRefresh({
       suppressWhenHerdrFrontmost: true,
       bypassPermissionsByDefault: true,
+      injectHostContext: false,
       notifyOnTurnComplete: true,
       mutedTerminals: [],
       mutedSpaces: [],

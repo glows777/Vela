@@ -9,6 +9,7 @@ import { isPlainRecord } from './common.ts'
 import { defineRpcContract } from './contract.ts'
 import {
   boundedString,
+  HerdrAgyHostContextHookActionSchema,
   HerdrAttachOptionsSchema,
   HerdrLaunchAgentIntentSchema,
   HerdrMachineAddInputSchema,
@@ -57,6 +58,8 @@ import {
   HerdrTerminalQueueStateSchema,
 } from './herdr-queue-schemas.ts'
 import {
+  HerdrAgyHostContextHookResultSchema,
+  HerdrAgyHostContextHookStatusSchema,
   HerdrApprovalSnapshotSchema,
   HerdrAttachInfoSchema,
   HerdrInterruptResultSchema,
@@ -456,6 +459,17 @@ export const herdrRpcContract = defineRpcContract({
       }),
       result: HerdrSettingsSchema,
     },
+    getHostContextHookStatus: {
+      params: z.object({ method: z.literal('getHostContextHookStatus') }),
+      result: HerdrAgyHostContextHookStatusSchema,
+    },
+    manageHostContextHook: {
+      params: z.object({
+        method: z.literal('manageHostContextHook'),
+        action: HerdrAgyHostContextHookActionSchema,
+      }),
+      result: HerdrAgyHostContextHookResultSchema,
+    },
     askSideChat: {
       params: z.object({
         method: z.literal('askSideChat'),
@@ -554,6 +568,9 @@ export const herdrRpcContract = defineRpcContract({
     HerdrAttachInfo: HerdrAttachInfoSchema,
     HerdrSnapshot: HerdrSnapshotSchema,
     HerdrSettings: HerdrSettingsSchema,
+    HerdrAgyHostContextHookAction: HerdrAgyHostContextHookActionSchema,
+    HerdrAgyHostContextHookStatus: HerdrAgyHostContextHookStatusSchema,
+    HerdrAgyHostContextHookResult: HerdrAgyHostContextHookResultSchema,
     HerdrSendResult: HerdrSendResultSchema,
     HerdrKeysResult: HerdrKeysResultSchema,
     HerdrInterruptResult: HerdrInterruptResultSchema,

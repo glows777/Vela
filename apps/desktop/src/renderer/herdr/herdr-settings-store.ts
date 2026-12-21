@@ -23,6 +23,7 @@ type HerdrSettingsKey = keyof HerdrSettings
 const SETTINGS_KEYS: readonly HerdrSettingsKey[] = [
   'suppressWhenHerdrFrontmost',
   'bypassPermissionsByDefault',
+  'injectHostContext',
   'notifyOnTurnComplete',
   'mutedTerminals',
   'mutedSpaces',
@@ -32,6 +33,7 @@ function makeZeroSeqs(): Record<HerdrSettingsKey, number> {
   return {
     suppressWhenHerdrFrontmost: 0,
     bypassPermissionsByDefault: 0,
+    injectHostContext: 0,
     notifyOnTurnComplete: 0,
     mutedTerminals: 0,
     mutedSpaces: 0,
@@ -50,6 +52,10 @@ export function normalizeHerdrSettings(
       typeof raw?.bypassPermissionsByDefault === 'boolean'
         ? raw.bypassPermissionsByDefault
         : DEFAULT_HERDR_SETTINGS.bypassPermissionsByDefault,
+    injectHostContext:
+      typeof raw?.injectHostContext === 'boolean'
+        ? raw.injectHostContext
+        : DEFAULT_HERDR_SETTINGS.injectHostContext,
     notifyOnTurnComplete:
       typeof raw?.notifyOnTurnComplete === 'boolean'
         ? raw.notifyOnTurnComplete

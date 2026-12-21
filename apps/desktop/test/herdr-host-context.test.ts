@@ -1,0 +1,483 @@
+import { afterEach, describe, expect, it } from 'bun:test'
+import { execFileSync } from 'node:child_process'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  AGY_HOST_CONTEXT_HOOKS_JSON,
+  AGY_HOST_CONTEXT_PLUGIN_JSON,
+  AGY_HOST_CONTEXT_PLUGIN_NAME,
+  AGY_HOST_CONTEXT_PLUGIN_VERSION,
+  getAgyHostContextHookStatus,
+  manageAgyHostContextHook,
+  resolveAgyHostContextPluginDir,
+} from '../src/main/herdr/adapters/agy/host-context-hook.ts'
+import type { HerdrClient } from '../src/main/herdr/client.ts'
+import {
+  appendCodexDeveloperInstructionsArgv,
+  appendSystemPromptArgv,
+  VELA_DESKTOP_HOST_CONTEXT,
+} from '../src/main/herdr/host-context.ts'
+import {
+  dispatchHerdrRequest,
+  HerdrAttachRegistry,
+  type HerdrIpcSender,
+} from '../src/main/herdr/ipc-dispatch.ts'
+import { SeenTracker } from '../src/main/herdr/labels.ts'
+import {
+  type HerdrLaunchClient,
+  launchHerdrTerminal,
+} from '../src/main/herdr/launch.ts'
+import { prepareRunParams } from '../src/main/herdr/model.ts'
+import {
+  loadHerdrSettings,
+  saveHerdrSettings,
+} from '../src/main/herdr/preferences.ts'
+import { createHerdrSettingsStore } from '../src/renderer/herdr/herdr-settings-store.ts'
+import {
+  DEFAULT_HERDR_SETTINGS,
+  type HerdrRunInput,
+  type HerdrSettings,
+  type HerdrSnapshot,
+  type HerdrTerminal,
+} from '../src/shared/herdr.ts'
+
+const tempDirs: string[] = []
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true })
+  }
+})
+
+function makeTerminal(address: string, argv: string[]): HerdrTerminal {
+  return {
+    address,
+    machine: null,
+    parent: null,
+    cwd: '/tmp/project',
+    argv,
+    cols: 120,
+    rows: 40,
+    state: 'live',
+    created_ms: 1_700_000_000_000,
+    finished_ms: null,
+    pid: 4242,
+    exit_code: null,
+    signal: null,
+    reason: null,
+    keep: true,
+    outlive_parent: false,
+    no_notify: false,
+    rm: false,
+    title: '',
+    turn: 0,
+    reported: false,
+    status_ms: null,
+    status: null,
+    records: [],
+    labels: {},
+    foreground: null,
+    engine: null,
+    template: null,
+    identity: 'test-id',
+  }
+}
+
+function makeSnapshot(
+  templates: HerdrSnapshot['templates'] = [],
+): HerdrSnapshot {
+  return {
+    connection: 'connected',
+    socketPath: '/tmp/herdr-test.sock',
+    version: '1.0.0',
+    coreName: 'herdr-core',
+    features: [],
+    terminals: [],
+    machines: [],
+    docs: {},
+    templates,
+    herdrAppAvailable: false,
+    sessionTitles: {},
+  }
+}
+
+describe('VELA_DESKTOP_HOST_CONTEXT safety & launch injection', () => {
+  it('keeps the shared host-context string pure ASCII without shell/TOML-hazardous characters', () => {
+    expect(VELA_DESKTOP_HOST_CONTEXT.length).toBeGreaterThan(200)
+    expect(VELA_DESKTOP_HOST_CONTEXT.length).toBeLessThan(1200)
+    expect(VELA_DESKTOP_HOST_CONTEXT).not.toMatch(/[`$'"\\\n\r]/)
+  })
+
+  it('defaults injectHostContext to false and leaves all 5 engines untouched when off', () => {
+    expect(DEFAULT_HERDR_SETTINGS.injectHostContext).toBe(false)
+    for (const argv of [
+      ['claude', '--', 'hi'],
+      ['codex', '--', 'hi'],
+      ['pi', '--', 'hi'],
+      ['vela', 'hi'],
+      ['agy', '--prompt-interactive=hi'],
+    ]) {
+      const prepared = prepareRunParams(
+        { argv },
+        { idGenerator: () => 'sid-1', telemetry: false },
+      )
+      const out = prepared.argv as string[]
+      expect(out).not.toContain('--append-system-prompt')
+      expect(out.some((a) => a.includes('developer_instructions='))).toBe(false)
+    }
+  })
+
+  it('injects --append-system-prompt for claude, pi, and vela when injectHostContext is true', () => {
+    const claude = prepareRunParams(
+      { argv: ['claude', '--', 'hello'], injectHostContext: true },
+      { idGenerator: () => 'sid-c', telemetry: false },
+    ).argv as string[]
+    expect(claude).toEqual([
+      'claude',
+      '--session-id',
+      'sid-c',
+      '--append-system-prompt',
+      VELA_DESKTOP_HOST_CONTEXT,
+      '--',
+      'hello',
+    ])
+
+    const pi = prepareRunParams(
+      { argv: ['pi', '--', 'hello'], injectHostContext: true },
+      { idGenerator: () => 'sid-p', telemetry: false },
+    ).argv as string[]
+    expect(pi).toEqual([
+      'pi',
+      '--session-id',
+      'sid-p',
+      '--append-system-prompt',
+      VELA_DESKTOP_HOST_CONTEXT,
+      '--',
+      'hello',
+    ])
+
+    const vela = prepareRunParams(
+      { argv: ['vela', 'hello'], injectHostContext: true },
+      { idGenerator: () => 'sid-v', telemetry: false },
+    ).argv as string[]
+    expect(vela).toEqual([
+      'vela',
+      '--session',
+      'sid-v',
+      '--append-system-prompt',
+      VELA_DESKTOP_HOST_CONTEXT,
+      'hello',
+    ])
+  })
+
+  it('injects -c developer_instructions=... for codex and leaves agy untouched at argv level', () => {
+    const codex = prepareRunParams(
+      { argv: ['codex', '--', 'hello'], injectHostContext: true },
+      { idGenerator: () => 'sid-x', telemetry: false },
+    ).argv as string[]
+    expect(codex).toEqual([
+      'codex',
+      '--no-daemon',
+      '-c',
+      `developer_instructions=${JSON.stringify(VELA_DESKTOP_HOST_CONTEXT)}`,
+      '--',
+      'hello',
+    ])
+
+    const agy = prepareRunParams(
+      { argv: ['agy', '--prompt-interactive=hello'], injectHostContext: true },
+      { idGenerator: () => 'sid-a', telemetry: false },
+    ).argv as string[]
+    expect(agy).toEqual(['agy', '--prompt-interactive=hello'])
+  })
+
+  it('never duplicates or overrides explicit caller system-prompt or developer_instructions flags', () => {
+    const claudeExplicit = ['claude', '--system-prompt', 'custom', '--', 'hi']
+    appendSystemPromptArgv(claudeExplicit)
+    expect(claudeExplicit).toEqual([
+      'claude',
+      '--system-prompt',
+      'custom',
+      '--',
+      'hi',
+    ])
+
+    const claudeAppend = ['claude', '--append-system-prompt=mine', '--', 'hi']
+    appendSystemPromptArgv(claudeAppend)
+    expect(claudeAppend).toEqual([
+      'claude',
+      '--append-system-prompt=mine',
+      '--',
+      'hi',
+    ])
+
+    for (const explicit of [
+      ['codex', '-c', 'developer_instructions="mine"', '--', 'hi'],
+      ['codex', '--config', 'developer_instructions = "mine"', '--', 'hi'],
+      ['codex', '--config=developer_instructions="mine"', '--', 'hi'],
+      ['codex', '-c=developer_instructions="mine"', '--', 'hi'],
+    ]) {
+      const copy = [...explicit]
+      appendCodexDeveloperInstructionsArgv(copy)
+      expect(copy).toEqual(explicit)
+    }
+
+    // Other -c keys do NOT block developer_instructions injection.
+    const otherConfig = ['codex', '-c', 'model="o3"', '--', 'hi']
+    appendCodexDeveloperInstructionsArgv(otherConfig)
+    expect(otherConfig).toContain(
+      `developer_instructions=${JSON.stringify(VELA_DESKTOP_HOST_CONTEXT)}`,
+    )
+  })
+
+  it('never injects host context into herdr-core templates in launchHerdrTerminal', async () => {
+    let captured: HerdrRunInput | null = null
+    const client: HerdrLaunchClient = {
+      getSnapshot: () =>
+        makeSnapshot([
+          {
+            name: 'my-claude',
+            description: '',
+            command: 'claude',
+            error: null,
+          },
+        ]),
+      run: async (input) => {
+        captured = input
+        return makeTerminal('t1', input.argv ?? [])
+      },
+      get: async (addr) => makeTerminal(addr, []),
+      label: async (addr) => makeTerminal(addr, []),
+    }
+    await launchHerdrTerminal(
+      client,
+      { argv: ['my-claude'], injectHostContext: true },
+      { idGenerator: () => 'sid-t' },
+    )
+    expect(captured?.argv).toEqual(['my-claude'])
+  })
+})
+
+describe('Antigravity conditional SessionStart hook plugin manager', () => {
+  it('installs, executes conditionally by env, detects outdated, updates, and removes cleanly', () => {
+    const fakeHome = makeTempDir('vela-agy-hook-home-')
+    const opts = { home: fakeHome, env: { HOME: fakeHome } }
+    const expectedDir = resolveAgyHostContextPluginDir(opts)
+
+    expect(getAgyHostContextHookStatus(opts)).toEqual({
+      state: 'absent',
+      path: expectedDir,
+      pluginVersion: AGY_HOST_CONTEXT_PLUGIN_VERSION,
+      installedVersion: null,
+    })
+
+    const installed = manageAgyHostContextHook('install', opts)
+    expect(installed.ok).toBe(true)
+    expect(installed.status.state).toBe('installed')
+    expect(installed.status.installedVersion).toBe(
+      AGY_HOST_CONTEXT_PLUGIN_VERSION,
+    )
+    expect(readFileSync(join(expectedDir, 'plugin.json'), 'utf8')).toBe(
+      AGY_HOST_CONTEXT_PLUGIN_JSON,
+    )
+    expect(readFileSync(join(expectedDir, 'hooks.json'), 'utf8')).toBe(
+      AGY_HOST_CONTEXT_HOOKS_JSON,
+    )
+
+    // Execute real hook script outside Vela/Herdr -> fail-open empty JSON `{}`.
+    const scriptPath = join(expectedDir, 'hooks', 'session-start.mjs')
+    const outsideOut = execFileSync(process.execPath, [scriptPath], {
+      cwd: expectedDir,
+      env: { PATH: process.env.PATH ?? '' },
+      encoding: 'utf8',
+    })
+    expect(JSON.parse(outsideOut)).toEqual({})
+
+    // Execute real hook script inside Herdr (`HC_TERMINAL_ID`) -> injects systemMessage.
+    const herdrOut = execFileSync(process.execPath, [scriptPath], {
+      cwd: expectedDir,
+      env: { PATH: process.env.PATH ?? '', HC_TERMINAL_ID: 't42' },
+      encoding: 'utf8',
+    })
+    expect(JSON.parse(herdrOut)).toEqual({
+      injectSteps: [
+        { systemMessage: { systemMessage: VELA_DESKTOP_HOST_CONTEXT } },
+      ],
+    })
+
+    // Execute real hook script with `VELA_DESKTOP=1` -> injects systemMessage.
+    const velaOut = execFileSync(process.execPath, [scriptPath], {
+      cwd: expectedDir,
+      env: { PATH: process.env.PATH ?? '', VELA_DESKTOP: '1' },
+      encoding: 'utf8',
+    })
+    expect(JSON.parse(velaOut)).toEqual({
+      injectSteps: [
+        { systemMessage: { systemMessage: VELA_DESKTOP_HOST_CONTEXT } },
+      ],
+    })
+
+    // Simulate older managed bundle -> detected as outdated and cleanly updated.
+    writeFileSync(
+      join(expectedDir, 'plugin.json'),
+      JSON.stringify({ name: AGY_HOST_CONTEXT_PLUGIN_NAME, version: '0.9.0' }),
+      'utf8',
+    )
+    const outdated = getAgyHostContextHookStatus(opts)
+    expect(outdated.state).toBe('outdated')
+    expect(outdated.installedVersion).toBe('0.9.0')
+
+    const updated = manageAgyHostContextHook('update', opts)
+    expect(updated.ok).toBe(true)
+    expect(updated.status.state).toBe('installed')
+    expect(updated.status.installedVersion).toBe(
+      AGY_HOST_CONTEXT_PLUGIN_VERSION,
+    )
+
+    // Clean removal restores absent state.
+    const removed = manageAgyHostContextHook('remove', opts)
+    expect(removed.ok).toBe(true)
+    expect(removed.status.state).toBe('absent')
+  })
+
+  it('refuses to overwrite or remove unmanaged directories or symlinks', () => {
+    const fakeHome = makeTempDir('vela-agy-hook-unmanaged-')
+    const opts = { home: fakeHome, env: { HOME: fakeHome } }
+    const pluginDir = resolveAgyHostContextPluginDir(opts)
+
+    mkdirSync(pluginDir, { recursive: true })
+    writeFileSync(join(pluginDir, 'plugin.json'), '{"name":"custom"}', 'utf8')
+    expect(getAgyHostContextHookStatus(opts).state).toBe('unmanaged')
+    expect(manageAgyHostContextHook('install', opts).ok).toBe(false)
+    expect(manageAgyHostContextHook('update', opts).ok).toBe(false)
+    expect(manageAgyHostContextHook('remove', opts).ok).toBe(false)
+    expect(readFileSync(join(pluginDir, 'plugin.json'), 'utf8')).toBe(
+      '{"name":"custom"}',
+    )
+
+    // Also refuse symlinks at the plugin directory path.
+    const symlinkHome = makeTempDir('vela-agy-hook-symlink-')
+    const symOpts = { home: symlinkHome, env: { HOME: symlinkHome } }
+    const symPluginDir = resolveAgyHostContextPluginDir(symOpts)
+    const outsideTarget = makeTempDir('vela-agy-hook-outside-')
+    mkdirSync(join(symlinkHome, '.gemini', 'config', 'plugins'), {
+      recursive: true,
+    })
+    symlinkSync(outsideTarget, symPluginDir)
+    expect(getAgyHostContextHookStatus(symOpts).state).toBe('unmanaged')
+    expect(manageAgyHostContextHook('install', symOpts).ok).toBe(false)
+    expect(manageAgyHostContextHook('remove', symOpts).ok).toBe(false)
+  })
+})
+
+describe('HerdrSettings persistence, store, and IPC dispatch', () => {
+  it('persists injectHostContext and threads it through IPC launchAgent and hook management', async () => {
+    const dir = makeTempDir('vela-herdr-prefs-')
+    const fakeHome = makeTempDir('vela-herdr-ipc-home-')
+
+    expect(loadHerdrSettings(dir).injectHostContext).toBe(false)
+    const saved = saveHerdrSettings({ injectHostContext: true }, dir)
+    expect(saved.injectHostContext).toBe(true)
+    expect(loadHerdrSettings(dir).injectHostContext).toBe(true)
+
+    let currentSettings: HerdrSettings = loadHerdrSettings(dir)
+    const store = createHerdrSettingsStore(() => ({
+      getSettings: async () => currentSettings,
+      saveSettings: async (patch) => {
+        currentSettings = saveHerdrSettings(patch, dir)
+        return currentSettings
+      },
+    }))
+    await store.refresh()
+    expect(store.getSnapshot().injectHostContext).toBe(true)
+    await store.update({ injectHostContext: false })
+    expect(store.getSnapshot().injectHostContext).toBe(false)
+
+    // Verify IPC dispatch forwards settings.injectHostContext to launchAgent & manages agy hook.
+    let runInput: HerdrRunInput | null = null
+    const mockClient = {
+      getSnapshot: () => makeSnapshot(),
+      run: async (input: HerdrRunInput) => {
+        runInput = input
+        return makeTerminal('t9', input.argv ?? [])
+      },
+      get: async (addr: string) => makeTerminal(addr, []),
+      label: async (addr: string) => makeTerminal(addr, []),
+    } as unknown as HerdrClient
+    const sender: HerdrIpcSender = {
+      id: 1,
+      isDestroyed: () => false,
+      sendEvent: () => {},
+    }
+    const registry = new HerdrAttachRegistry()
+    const seen = new SeenTracker<HerdrTerminal>(() => {})
+
+    currentSettings = saveHerdrSettings({ injectHostContext: true }, dir)
+    await dispatchHerdrRequest(
+      mockClient,
+      seen,
+      registry,
+      sender,
+      {
+        method: 'launchAgent',
+        intent: { agent: 'codex', firstMessage: 'hello' },
+      },
+      undefined,
+      {
+        getSettings: () => currentSettings,
+        saveSettings: (patch) => {
+          currentSettings = saveHerdrSettings(patch, dir)
+          return currentSettings
+        },
+        launchOptions: {
+          home: fakeHome,
+          env: { HOME: fakeHome },
+          idGenerator: () => 'sid-ipc',
+        },
+      },
+    )
+    expect(runInput?.argv).toContain('--no-daemon')
+    expect(runInput?.argv).toContain(
+      `developer_instructions=${JSON.stringify(VELA_DESKTOP_HOST_CONTEXT)}`,
+    )
+
+    const hookInitial = await dispatchHerdrRequest(
+      mockClient,
+      seen,
+      registry,
+      sender,
+      { method: 'getHostContextHookStatus' },
+      undefined,
+      { launchOptions: { home: fakeHome, env: { HOME: fakeHome } } },
+    )
+    expect((hookInitial as { state: string }).state).toBe('absent')
+
+    const hookInstalled = await dispatchHerdrRequest(
+      mockClient,
+      seen,
+      registry,
+      sender,
+      { method: 'manageHostContextHook', action: 'install' },
+      undefined,
+      { launchOptions: { home: fakeHome, env: { HOME: fakeHome } } },
+    )
+    expect((hookInstalled as { ok: boolean }).ok).toBe(true)
+    expect((hookInstalled as { status: { state: string } }).status.state).toBe(
+      'installed',
+    )
+  })
+})

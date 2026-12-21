@@ -302,6 +302,74 @@ public extension GeneratedProtocol {
         }
     }
 
+    enum HerdrAgyHostContextHookAction: String, Codable, Sendable, Equatable {
+        case install
+        case update
+        case remove
+    }
+
+    struct HerdrAgyHostContextHookResult: Codable, Sendable, Equatable {
+        public var ok: Bool
+        public var status: HerdrAgyHostContextHookStatus
+        public var error: String?
+
+        public init(
+            ok: Bool,
+            status: HerdrAgyHostContextHookStatus,
+            error: String? = nil
+        ) {
+            self.ok = ok
+            self.status = status
+            self.error = error
+        }
+    }
+
+    enum HerdrAgyHostContextHookState: String, Codable, Sendable, Equatable {
+        case absent
+        case installed
+        case outdated
+        case unmanaged
+    }
+
+    struct HerdrAgyHostContextHookStatus: Codable, Sendable, Equatable {
+        public var state: HerdrAgyHostContextHookState
+        public var path: String
+        public var pluginVersion: String
+        public var installedVersion: String?
+        public var detail: String?
+
+        public init(
+            state: HerdrAgyHostContextHookState,
+            path: String,
+            pluginVersion: String,
+            installedVersion: String? = nil,
+            detail: String? = nil
+        ) {
+            self.state = state
+            self.path = path
+            self.pluginVersion = pluginVersion
+            self.installedVersion = installedVersion
+            self.detail = detail
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case state
+            case path
+            case pluginVersion
+            case installedVersion
+            case detail
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(state, forKey: .state)
+            try container.encode(path, forKey: .path)
+            try container.encode(pluginVersion, forKey: .pluginVersion)
+            try container.encode(installedVersion, forKey: .installedVersion)
+            try container.encodeIfPresent(detail, forKey: .detail)
+        }
+    }
+
     struct HerdrAppDoc: Codable, Sendable, Equatable {
         public var machine: String?
         public var version: Int
@@ -650,6 +718,7 @@ public extension GeneratedProtocol {
         public var firstMessage: String?
         public var spaceId: String?
         public var bypassPermissions: Bool?
+        public var injectHostContext: Bool?
 
         public init(
             agent: String,
@@ -658,7 +727,8 @@ public extension GeneratedProtocol {
             name: String? = nil,
             firstMessage: String? = nil,
             spaceId: String? = nil,
-            bypassPermissions: Bool? = nil
+            bypassPermissions: Bool? = nil,
+            injectHostContext: Bool? = nil
         ) {
             self.agent = agent
             self.machine = machine
@@ -667,6 +737,7 @@ public extension GeneratedProtocol {
             self.firstMessage = firstMessage
             self.spaceId = spaceId
             self.bypassPermissions = bypassPermissions
+            self.injectHostContext = injectHostContext
         }
     }
 
@@ -1300,6 +1371,7 @@ public extension GeneratedProtocol {
         public var size: HerdrTerminalSize?
         public var spaceId: String?
         public var bypassPermissions: Bool?
+        public var injectHostContext: Bool?
 
         public init(
             argv: [String]? = nil,
@@ -1316,7 +1388,8 @@ public extension GeneratedProtocol {
             rm: Bool? = nil,
             size: HerdrTerminalSize? = nil,
             spaceId: String? = nil,
-            bypassPermissions: Bool? = nil
+            bypassPermissions: Bool? = nil,
+            injectHostContext: Bool? = nil
         ) {
             self.argv = argv
             self.line = line
@@ -1333,6 +1406,7 @@ public extension GeneratedProtocol {
             self.size = size
             self.spaceId = spaceId
             self.bypassPermissions = bypassPermissions
+            self.injectHostContext = injectHostContext
         }
     }
 
@@ -1419,6 +1493,7 @@ public extension GeneratedProtocol {
     struct HerdrSettings: Codable, Sendable, Equatable {
         public var suppressWhenHerdrFrontmost: Bool
         public var bypassPermissionsByDefault: Bool
+        public var injectHostContext: Bool?
         public var notifyOnTurnComplete: Bool
         public var mutedTerminals: [String]
         public var mutedSpaces: [String]
@@ -1426,12 +1501,14 @@ public extension GeneratedProtocol {
         public init(
             suppressWhenHerdrFrontmost: Bool,
             bypassPermissionsByDefault: Bool,
+            injectHostContext: Bool? = nil,
             notifyOnTurnComplete: Bool,
             mutedTerminals: [String],
             mutedSpaces: [String]
         ) {
             self.suppressWhenHerdrFrontmost = suppressWhenHerdrFrontmost
             self.bypassPermissionsByDefault = bypassPermissionsByDefault
+            self.injectHostContext = injectHostContext
             self.notifyOnTurnComplete = notifyOnTurnComplete
             self.mutedTerminals = mutedTerminals
             self.mutedSpaces = mutedSpaces
