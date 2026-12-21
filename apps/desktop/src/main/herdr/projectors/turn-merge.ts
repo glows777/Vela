@@ -1,0 +1,424 @@
+/**
+ * Host-canonical assistant turn merger and segment projector.
+ * Owns `#1074` final-answer sealing, multi-step tool/thought/commentary collapsing,
+ * and flat `steps` / `markdown` / `image` segment projection for Desktop and VelaMobile.
+ */
+
+import type {
+  Message,
+  MessageToolCall,
+  ReplyBlock,
+} from '../../../shared/bridge.ts'
+import type { HerdrTranscriptState } from '../../../shared/herdr.ts'
+import type {
+  CanonicalStepItem,
+  CanonicalTurn,
+  CanonicalTurnSegment,
+  CanonicalTurnStepGroup,
+} from '../../../shared/herdr-canonical.ts'
+
+export type CanonicalDisplayMessage = Message & {
+  mergedMessageIds?: string[]
+}
+
+function toolStatusRank(status: MessageToolCall['status']): number {
+  switch (status) {
+    case 'pending':
+      return 0
+    case 'running':
+      return 1
+    case 'done':
+    case 'error':
+      return 2
+  }
+}
+
+function stepHasNonEmptyText(msg: Message): boolean {
+  if (msg.blocks?.length) {
+    return msg.blocks.some(
+      (block) => block.type === 'text' && Boolean(block.text.trim()),
+    )
+  }
+  return Boolean(msg.text.trim())
+}
+
+function isPureTrailingReceipt(msg: Message): boolean {
+  if (msg.tools?.length) return false
+  if (msg.text.trim() || msg.thinking?.trim()) return false
+  return Boolean(msg.blocks?.some((block) => block.type === 'image'))
+}
+
+function endsWithFinalAnswer(msg: Message): boolean {
+  if (msg.blocks?.length) {
+    let sawFinalText = false
+    for (const block of msg.blocks) {
+      if (block.type === 'text') {
+        if (!block.text.trim()) continue
+        sawFinalText = block.commentary !== true
+      } else if (block.type === 'tool' || block.type === 'thinking') {
+        sawFinalText = false
+      }
+    }
+    return sawFinalText
+  }
+  return !msg.tools?.length && Boolean(msg.text.trim())
+}
+
+function blocksOfMessage(
+  msg: Message,
+  treatTextAsCommentary: boolean,
+): ReplyBlock[] {
+  if (msg.blocks?.length) {
+    return treatTextAsCommentary
+      ? msg.blocks.map((block) =>
+          block.type === 'text' ? { ...block, commentary: true } : block,
+        )
+      : [...msg.blocks]
+  }
+  const out: ReplyBlock[] = []
+  if (msg.thinking?.trim()) {
+    out.push({ type: 'thinking', text: msg.thinking })
+  }
+  if (msg.text.trim() && treatTextAsCommentary) {
+    out.push({ type: 'text', text: msg.text, commentary: true })
+  }
+  if (msg.tools?.length) {
+    const seenToolIds = new Set<string>()
+    for (const tool of msg.tools) {
+      if (seenToolIds.has(tool.id)) continue
+      seenToolIds.add(tool.id)
+      out.push({ type: 'tool', id: tool.id })
+    }
+  }
+  if (msg.text.trim() && !treatTextAsCommentary) {
+    out.push({ type: 'text', text: msg.text })
+  }
+  return out
+}
+
+function mergeSpanDuration(
+  span: readonly Message[],
+  spanDuration: number | undefined,
+): number | undefined {
+  let sum = 0
+  let count = 0
+  for (const msg of span) {
+    if (
+      msg.durationMs !== undefined &&
+      Number.isFinite(msg.durationMs) &&
+      msg.durationMs >= 0
+    ) {
+      sum += msg.durationMs
+      count++
+    }
+  }
+  if (count === span.length) return sum
+  if (count > 0 && spanDuration !== undefined) {
+    return Math.max(sum, spanDuration)
+  }
+  return count > 0 ? sum : spanDuration
+}
+
+function mergeAssistantSpan(span: readonly Message[]): CanonicalDisplayMessage {
+  const first = span[0]!
+  const last = span.at(-1)!
+
+  const toolIndex = new Map<string, number>()
+  const tools: MessageToolCall[] = []
+  for (const msg of span) {
+    for (const tool of msg.tools ?? []) {
+      const existingIdx = toolIndex.get(tool.id)
+      if (existingIdx !== undefined) {
+        const existing = tools[existingIdx]!
+        if (toolStatusRank(tool.status) > toolStatusRank(existing.status)) {
+          tools[existingIdx] =
+            tool.input === undefined && existing.input !== undefined
+              ? { ...tool, input: existing.input }
+              : tool
+        } else if (existing.input === undefined && tool.input !== undefined) {
+          tools[existingIdx] = { ...existing, input: tool.input }
+        }
+      } else {
+        toolIndex.set(tool.id, tools.length)
+        tools.push(tool)
+      }
+    }
+  }
+
+  const seenToolIds = new Set<string>()
+  const stepHasNewTool = span.map((msg) => {
+    let added = false
+    for (const block of msg.blocks ?? []) {
+      if (block.type === 'tool' && !seenToolIds.has(block.id)) {
+        seenToolIds.add(block.id)
+        added = true
+      }
+    }
+    for (const tool of msg.tools ?? []) {
+      if (!seenToolIds.has(tool.id)) {
+        seenToolIds.add(tool.id)
+        added = true
+      }
+    }
+    return added
+  })
+
+  const hasLaterTextOrTool = new Array<boolean>(span.length).fill(false)
+  let seenLater = false
+  for (let idx = span.length - 1; idx >= 0; idx--) {
+    hasLaterTextOrTool[idx] = seenLater
+    if (stepHasNonEmptyText(span[idx]!) || stepHasNewTool[idx]) {
+      seenLater = true
+    }
+  }
+
+  let nextImageIndex = 0
+  const seenToolBlocks = new Set<string>()
+  const blocks: ReplyBlock[] = []
+  for (let idx = 0; idx < span.length; idx++) {
+    const stepBlocks = blocksOfMessage(span[idx]!, hasLaterTextOrTool[idx]!)
+    for (const block of stepBlocks) {
+      if (block.type === 'tool') {
+        if (seenToolBlocks.has(block.id)) continue
+        seenToolBlocks.add(block.id)
+        blocks.push(block)
+      } else if (block.type === 'image') {
+        blocks.push({ ...block, index: nextImageIndex })
+        nextImageIndex++
+      } else {
+        blocks.push(block)
+      }
+    }
+  }
+
+  let finalText = ''
+  for (let idx = span.length - 1; idx >= 0; idx--) {
+    const candidate = span[idx]!.text
+    if (candidate.trim()) {
+      finalText = candidate
+      break
+    }
+  }
+
+  const thinking = span
+    .map((msg) => msg.thinking)
+    .filter((t): t is string => Boolean(t?.trim()))
+    .join('\n\n')
+
+  const createdAt =
+    first.createdAt || span.find((msg) => msg.createdAt)?.createdAt || ''
+  const lastCreatedAt =
+    last.createdAt ||
+    [...span].reverse().find((msg) => msg.createdAt)?.createdAt ||
+    ''
+  const startMs = Date.parse(createdAt)
+  const endMs = Date.parse(lastCreatedAt)
+  const spanDuration =
+    Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs
+      ? endMs - startMs
+      : undefined
+  const durationMs = mergeSpanDuration(span, spanDuration)
+
+  return {
+    ...first,
+    createdAt,
+    text: finalText,
+    ...(blocks.length ? { blocks } : { blocks: undefined }),
+    ...(thinking ? { thinking } : { thinking: undefined }),
+    ...(tools.length ? { tools } : { tools: undefined }),
+    ...(durationMs !== undefined ? { durationMs } : { durationMs: undefined }),
+    mergedMessageIds: span.map((msg) => msg.id),
+  }
+}
+
+export function mergeCanonicalDisplayMessages(
+  messages: readonly Message[],
+): CanonicalDisplayMessage[] {
+  const result: CanonicalDisplayMessage[] = []
+  let i = 0
+  while (i < messages.length) {
+    const first = messages[i]!
+    if (first.role !== 'assistant') {
+      result.push(first)
+      i++
+      continue
+    }
+    let j = i + 1
+    let sealed = endsWithFinalAnswer(first)
+    while (j < messages.length && messages[j]!.role === 'assistant') {
+      const candidate = messages[j]!
+      if (sealed) {
+        if (isPureTrailingReceipt(candidate)) {
+          j++
+          continue
+        }
+        break
+      }
+      sealed = endsWithFinalAnswer(candidate)
+      j++
+    }
+    if (j - i === 1) {
+      result.push(first)
+    } else {
+      result.push(mergeAssistantSpan(messages.slice(i, j)))
+    }
+    i = j
+  }
+  return result
+}
+
+function buildStepGroup(
+  id: string,
+  items: CanonicalStepItem[],
+): CanonicalTurnStepGroup {
+  let thoughtCount = 0
+  let commandCount = 0
+  let runningCount = 0
+  let errorCount = 0
+  for (const item of items) {
+    if (item.kind === 'thought' || item.kind === 'commentary') {
+      thoughtCount++
+    } else {
+      commandCount++
+      if (item.tool.status === 'running' || item.tool.status === 'pending') {
+        runningCount++
+      } else if (item.tool.status === 'error' || item.tool.isError) {
+        errorCount++
+      }
+    }
+  }
+  const parts: string[] = []
+  if (thoughtCount > 0) {
+    parts.push(thoughtCount === 1 ? 'Thought' : `${thoughtCount} thoughts`)
+  }
+  if (commandCount > 0) {
+    parts.push(commandCount === 1 ? '1 command' : `${commandCount} commands`)
+  }
+  return {
+    id,
+    items,
+    thoughtCount,
+    commandCount,
+    runningCount,
+    errorCount,
+    summaryLabel: parts.length ? parts.join(' · ') : 'Steps',
+  }
+}
+
+function projectCanonicalTurnSegments(msg: Message): CanonicalTurnSegment[] {
+  const blocks = blocksOfMessage(msg, false)
+  const toolMap = new Map<string, MessageToolCall>()
+  for (const tool of msg.tools ?? []) {
+    const existing = toolMap.get(tool.id)
+    if (!existing) {
+      toolMap.set(tool.id, tool)
+    } else if (toolStatusRank(tool.status) > toolStatusRank(existing.status)) {
+      toolMap.set(
+        tool.id,
+        tool.input === undefined && existing.input !== undefined
+          ? { ...tool, input: existing.input }
+          : tool,
+      )
+    } else if (existing.input === undefined && tool.input !== undefined) {
+      toolMap.set(tool.id, { ...existing, input: tool.input })
+    }
+  }
+
+  const out: CanonicalTurnSegment[] = []
+  let pendingSteps: CanonicalStepItem[] = []
+  const seenToolBlockIds = new Set<string>()
+  let segCounter = 0
+
+  const flushSteps = () => {
+    if (pendingSteps.length === 0) return
+    out.push({
+      kind: 'steps',
+      id: `${msg.id}:steps:${segCounter}`,
+      group: buildStepGroup(`${msg.id}:steps:${segCounter}`, pendingSteps),
+    })
+    segCounter++
+    pendingSteps = []
+  }
+
+  for (let idx = 0; idx < blocks.length; idx++) {
+    const block = blocks[idx]!
+    if (block.type === 'thinking') {
+      const trimmed = block.text.trim()
+      if (trimmed) {
+        pendingSteps.push({
+          kind: 'thought',
+          id: `${msg.id}:th:${idx}`,
+          text: trimmed,
+        })
+      }
+    } else if (block.type === 'text') {
+      const trimmed = block.text.trim()
+      if (!trimmed) continue
+      if (block.commentary) {
+        pendingSteps.push({
+          kind: 'commentary',
+          id: `${msg.id}:cm:${idx}`,
+          text: trimmed,
+        })
+      } else {
+        flushSteps()
+        out.push({
+          kind: 'markdown',
+          id: `${msg.id}:md:${segCounter}`,
+          text: block.text,
+        })
+        segCounter++
+      }
+    } else if (block.type === 'tool') {
+      if (!seenToolBlockIds.has(block.id)) {
+        seenToolBlockIds.add(block.id)
+        const call = toolMap.get(block.id)
+        if (call) {
+          pendingSteps.push({
+            kind: 'tool',
+            id: `tool:${call.id}`,
+            tool: call,
+          })
+        }
+      }
+    } else if (block.type === 'image') {
+      flushSteps()
+      out.push({
+        kind: 'image',
+        id: `${msg.id}:img:${block.index}:${segCounter}`,
+        image: block.image,
+      })
+      segCounter++
+    }
+  }
+  flushSteps()
+
+  if (out.length === 0 && msg.text.trim()) {
+    out.push({
+      kind: 'markdown',
+      id: `${msg.id}:md:0`,
+      text: msg.text,
+    })
+  }
+  return out
+}
+
+export function projectCanonicalTurns(
+  messages: readonly Message[],
+): CanonicalTurn[] {
+  return mergeCanonicalDisplayMessages(messages).map((msg) => ({
+    id: msg.id,
+    message: msg,
+    mergedMessageIds: msg.mergedMessageIds ?? [msg.id],
+    segments: msg.role === 'assistant' ? projectCanonicalTurnSegments(msg) : [],
+  }))
+}
+
+export function withCanonicalTurns(
+  state: HerdrTranscriptState<Message>,
+): HerdrTranscriptState<Message> {
+  return {
+    ...state,
+    canonicalTurns: projectCanonicalTurns(state.messages),
+  }
+}

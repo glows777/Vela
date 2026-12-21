@@ -24,6 +24,7 @@ import type {
   TranscriptExecResult,
   TranscriptIO,
 } from './parsers/types.ts'
+import { withCanonicalTurns } from './projectors/turn-merge.ts'
 
 const REMOTE_VELA_TIMEOUT_SEC = 10
 const DEFAULT_READ_LIMIT = 80
@@ -606,7 +607,7 @@ export async function loadVelaRpcState(input: {
       limit: DEFAULT_READ_LIMIT,
     })
     return {
-      state: {
+      state: withCanonicalTurns({
         terminal: address,
         binding,
         messages: page.messages,
@@ -616,7 +617,7 @@ export async function loadVelaRpcState(input: {
         ...(page.title ? { sessionTitle: page.title } : {}),
         hasEarlier: Boolean(page.prevCursor),
         totalLines: page.messages.length,
-      },
+      }),
       prevCursor: page.prevCursor,
       pendingRemoteToolRows: page.unmatchedToolRows,
     }
@@ -626,17 +627,17 @@ export async function loadVelaRpcState(input: {
       : isRemoteVelaSessionMissingError(error)
     if (isMissing && !cachedState?.messages.length) {
       return {
-        state: {
+        state: withCanonicalTurns({
           terminal: address,
           binding,
           messages: [],
           hasEarlier: false,
           totalLines: 0,
-        },
+        }),
       }
     }
     return {
-      state: {
+      state: withCanonicalTurns({
         terminal: address,
         binding,
         messages: cachedState?.messages ?? [],
@@ -654,7 +655,7 @@ export async function loadVelaRpcState(input: {
         hasEarlier: cachedState?.hasEarlier ?? false,
         totalLines: cachedState?.totalLines ?? 0,
         error: error instanceof Error ? error.message : String(error),
-      },
+      }),
     }
   }
 }
@@ -704,7 +705,7 @@ export async function loadVelaRpcEarlierState(input: {
   const effort = page.effort ?? cached.effort
   const contextUsage = page.contextUsage ?? cached.contextUsage
   return {
-    state: {
+    state: withCanonicalTurns({
       terminal: address,
       binding,
       messages,
@@ -717,7 +718,7 @@ export async function loadVelaRpcEarlierState(input: {
       ...(sessionTitle ? { sessionTitle } : {}),
       hasEarlier: Boolean(page.prevCursor),
       totalLines: messages.length,
-    },
+    }),
     prevCursor: page.prevCursor,
     pendingRemoteToolRows: nextPending,
   }

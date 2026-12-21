@@ -23,6 +23,7 @@ import {
   type HerdrTranscriptState,
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
+import type { CanonicalTurn } from '../../shared/herdr-canonical.ts'
 import { Conversation } from '../components/conversation.tsx'
 import {
   LiveMotionContext,
@@ -66,6 +67,37 @@ const ASSISTANT_LABELS: Readonly<Record<string, string>> = {
   pi: 'pi',
   codex: 'Codex',
   vela: 'Vela',
+}
+
+function projectCanonicalToDisplay(
+  turns: readonly CanonicalTurn[],
+  prev: readonly DisplayMessage[] | undefined,
+): DisplayMessage[] {
+  const prevById = new Map<string, DisplayMessage>()
+  for (const item of prev ?? []) prevById.set(item.id, item)
+  return turns.map((turn) => {
+    const nextMsg: DisplayMessage = {
+      ...turn.message,
+      ...(turn.mergedMessageIds.length > 1
+        ? { mergedMessageIds: turn.mergedMessageIds }
+        : {}),
+    }
+    const existing = prevById.get(turn.id)
+    if (
+      existing &&
+      existing.text === nextMsg.text &&
+      existing.thinking === nextMsg.thinking &&
+      existing.durationMs === nextMsg.durationMs &&
+      (existing.tools?.length ?? 0) === (nextMsg.tools?.length ?? 0) &&
+      (existing.blocks?.length ?? 0) === (nextMsg.blocks?.length ?? 0) &&
+      (existing.mergedMessageIds?.length ?? 0) ===
+        (nextMsg.mergedMessageIds?.length ?? 0) &&
+      JSON.stringify(existing) === JSON.stringify(nextMsg)
+    ) {
+      return existing
+    }
+    return nextMsg
+  })
 }
 
 export function herdrAssistantLabel(engine: string): string {
@@ -484,15 +516,31 @@ export function HerdrTranscriptBody({
     [optimisticMessages],
   )
   const displayMessages = useMemo(() => {
-    const merged = mergeHerdrAssistantTurns(
-      optimisticMessages && optimisticMessages.length > 0
-        ? [...state.messages, ...optimisticMessages]
-        : state.messages,
-      prevDisplayRef.current,
-    )
+    const pending = optimisticMessages ?? []
+    let merged: DisplayMessage[]
+    if (state.canonicalTurns) {
+      const canonical = projectCanonicalToDisplay(
+        state.canonicalTurns,
+        prevDisplayRef.current,
+      )
+      merged =
+        pending.length === 0
+          ? canonical
+          : pending.every((m) => m.role === 'user')
+            ? [...canonical, ...pending]
+            : mergeHerdrAssistantTurns(
+                [...state.messages, ...pending],
+                prevDisplayRef.current,
+              )
+    } else {
+      merged = mergeHerdrAssistantTurns(
+        pending.length > 0 ? [...state.messages, ...pending] : state.messages,
+        prevDisplayRef.current,
+      )
+    }
     prevDisplayRef.current = merged
     return merged
-  }, [state.messages, optimisticMessages])
+  }, [state.canonicalTurns, state.messages, optimisticMessages])
   const trailing = useMemo(
     () => inspectTrailingAssistant(displayMessages),
     [displayMessages],

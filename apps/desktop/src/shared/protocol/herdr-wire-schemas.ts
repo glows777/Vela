@@ -6,7 +6,7 @@
  */
 
 import { z } from 'zod'
-import { ChatMessageSchema } from './canonical-models.ts'
+import { CanonicalTurnSchema, ChatMessageSchema } from './canonical-models.ts'
 import { HerdrConnectionStateSchema } from './common.ts'
 
 const HerdrStatusSchema = z
@@ -287,11 +287,23 @@ export const HerdrLivePreviewSchema = z
   })
   .meta({ id: 'HerdrLivePreview' })
 
+const CanonicalLiveTurnSchema = z
+  .object({
+    turn: z.number().int(),
+    phase: HerdrLivePreviewPhaseSchema,
+    text: z.string().nullable().optional(),
+    thinking: z.string().nullable().optional(),
+    showHeader: z.boolean(),
+  })
+  .meta({ id: 'CanonicalLiveTurn' })
+
 export const HerdrTranscriptStateSchema = z
   .object({
     terminal: z.string(),
     binding: HerdrTranscriptBindingSchema,
     messages: z.array(ChatMessageSchema),
+    canonicalTurns: z.array(CanonicalTurnSchema).optional(),
+    liveTurn: CanonicalLiveTurnSchema.nullable().optional(),
     model: z.string().optional(),
     sessionTitle: z.string().optional(),
     effort: z.string().optional(),

@@ -1,5 +1,7 @@
 /** Serializable Herdr protocol types and IPC contract shared across Electron processes. */
 
+import type { Message, MessageToolCall } from './bridge-messages.ts'
+import type { CanonicalLiveTurn, CanonicalTurn } from './herdr-canonical.ts'
 import {
   DEFAULT_HERDR_SETTINGS,
   type HerdrMachineAddInput,
@@ -17,6 +19,7 @@ import type {
   HerdrModelState,
   HerdrModelVia,
 } from './herdr-model.ts'
+import type { OutputImage } from './images.ts'
 
 export {
   HERDR_ATTACH_CONTROL,
@@ -400,10 +403,12 @@ export type HerdrLivePreview = {
   updatedAt: number
 }
 
-export type HerdrTranscriptState<TMessage = unknown> = {
+export type HerdrTranscriptState<TMessage = Message> = {
   terminal: string
   binding: HerdrTranscriptBinding
   messages: TMessage[]
+  canonicalTurns?: CanonicalTurn<TMessage, MessageToolCall, OutputImage>[]
+  liveTurn?: CanonicalLiveTurn | null
   model?: string
   sessionTitle?: string
   effort?: string

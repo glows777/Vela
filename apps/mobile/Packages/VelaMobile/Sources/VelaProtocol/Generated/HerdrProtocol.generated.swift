@@ -3,6 +3,194 @@
 
 import Foundation
 public extension GeneratedProtocol {
+    struct CanonicalLiveTurn: Codable, Sendable, Equatable {
+        public var turn: Int
+        public var phase: HerdrLivePreviewPhase
+        public var text: String?
+        public var thinking: String?
+        public var showHeader: Bool
+
+        public init(
+            turn: Int,
+            phase: HerdrLivePreviewPhase,
+            text: String? = nil,
+            thinking: String? = nil,
+            showHeader: Bool
+        ) {
+            self.turn = turn
+            self.phase = phase
+            self.text = text
+            self.thinking = thinking
+            self.showHeader = showHeader
+        }
+    }
+
+    enum CanonicalStepItem: Codable, Sendable, Equatable {
+        case thought(id: String, text: String)
+        case commentary(id: String, text: String)
+        case tool(id: String, tool: MessageToolCall)
+
+        enum CodingKeys: String, CodingKey {
+            case kind
+            case id
+            case text
+            case tool
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let kind = try container.decode(String.self, forKey: .kind)
+            switch kind {
+            case "thought":
+                self = .thought(
+                    id: try container.decode(String.self, forKey: .id),
+                    text: try container.decode(String.self, forKey: .text)
+                )
+            case "commentary":
+                self = .commentary(
+                    id: try container.decode(String.self, forKey: .id),
+                    text: try container.decode(String.self, forKey: .text)
+                )
+            case "tool":
+                self = .tool(
+                    id: try container.decode(String.self, forKey: .id),
+                    tool: try container.decode(MessageToolCall.self, forKey: .tool)
+                )
+            default:
+                throw DecodingError.dataCorruptedError(
+                    forKey: .kind,
+                    in: container,
+                    debugDescription: "Unknown CanonicalStepItem kind '\(kind)'"
+                )
+            }
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .thought(let id, let text):
+                try container.encode("thought", forKey: .kind)
+                try container.encode(id, forKey: .id)
+                try container.encode(text, forKey: .text)
+            case .commentary(let id, let text):
+                try container.encode("commentary", forKey: .kind)
+                try container.encode(id, forKey: .id)
+                try container.encode(text, forKey: .text)
+            case .tool(let id, let tool):
+                try container.encode("tool", forKey: .kind)
+                try container.encode(id, forKey: .id)
+                try container.encode(tool, forKey: .tool)
+            }
+        }
+    }
+
+    struct CanonicalTurn: Codable, Sendable, Equatable {
+        public var id: String
+        public var message: ChatMessage
+        public var mergedMessageIds: [String]
+        public var segments: [CanonicalTurnSegment]
+
+        public init(
+            id: String,
+            message: ChatMessage,
+            mergedMessageIds: [String],
+            segments: [CanonicalTurnSegment]
+        ) {
+            self.id = id
+            self.message = message
+            self.mergedMessageIds = mergedMessageIds
+            self.segments = segments
+        }
+    }
+
+    enum CanonicalTurnSegment: Codable, Sendable, Equatable {
+        case steps(id: String, group: CanonicalTurnStepGroup)
+        case markdown(id: String, text: String)
+        case image(id: String, image: OutputImage)
+
+        enum CodingKeys: String, CodingKey {
+            case kind
+            case id
+            case group
+            case text
+            case image
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let kind = try container.decode(String.self, forKey: .kind)
+            switch kind {
+            case "steps":
+                self = .steps(
+                    id: try container.decode(String.self, forKey: .id),
+                    group: try container.decode(CanonicalTurnStepGroup.self, forKey: .group)
+                )
+            case "markdown":
+                self = .markdown(
+                    id: try container.decode(String.self, forKey: .id),
+                    text: try container.decode(String.self, forKey: .text)
+                )
+            case "image":
+                self = .image(
+                    id: try container.decode(String.self, forKey: .id),
+                    image: try container.decode(OutputImage.self, forKey: .image)
+                )
+            default:
+                throw DecodingError.dataCorruptedError(
+                    forKey: .kind,
+                    in: container,
+                    debugDescription: "Unknown CanonicalTurnSegment kind '\(kind)'"
+                )
+            }
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .steps(let id, let group):
+                try container.encode("steps", forKey: .kind)
+                try container.encode(id, forKey: .id)
+                try container.encode(group, forKey: .group)
+            case .markdown(let id, let text):
+                try container.encode("markdown", forKey: .kind)
+                try container.encode(id, forKey: .id)
+                try container.encode(text, forKey: .text)
+            case .image(let id, let image):
+                try container.encode("image", forKey: .kind)
+                try container.encode(id, forKey: .id)
+                try container.encode(image, forKey: .image)
+            }
+        }
+    }
+
+    struct CanonicalTurnStepGroup: Codable, Sendable, Equatable {
+        public var id: String
+        public var items: [CanonicalStepItem]
+        public var thoughtCount: Int
+        public var commandCount: Int
+        public var runningCount: Int
+        public var errorCount: Int
+        public var summaryLabel: String
+
+        public init(
+            id: String,
+            items: [CanonicalStepItem],
+            thoughtCount: Int,
+            commandCount: Int,
+            runningCount: Int,
+            errorCount: Int,
+            summaryLabel: String
+        ) {
+            self.id = id
+            self.items = items
+            self.thoughtCount = thoughtCount
+            self.commandCount = commandCount
+            self.runningCount = runningCount
+            self.errorCount = errorCount
+            self.summaryLabel = summaryLabel
+        }
+    }
+
     struct ChatMessage: Codable, Sendable, Equatable {
         public var images: [UserImage]?
         public var id: String
@@ -1687,6 +1875,8 @@ public extension GeneratedProtocol {
         public var terminal: String
         public var binding: HerdrTranscriptBinding
         public var messages: [ChatMessage]
+        public var canonicalTurns: [CanonicalTurn]?
+        public var liveTurn: CanonicalLiveTurn?
         public var model: String?
         public var sessionTitle: String?
         public var effort: String?
@@ -1701,6 +1891,8 @@ public extension GeneratedProtocol {
             terminal: String,
             binding: HerdrTranscriptBinding,
             messages: [ChatMessage],
+            canonicalTurns: [CanonicalTurn]? = nil,
+            liveTurn: CanonicalLiveTurn? = nil,
             model: String? = nil,
             sessionTitle: String? = nil,
             effort: String? = nil,
@@ -1714,6 +1906,8 @@ public extension GeneratedProtocol {
             self.terminal = terminal
             self.binding = binding
             self.messages = messages
+            self.canonicalTurns = canonicalTurns
+            self.liveTurn = liveTurn
             self.model = model
             self.sessionTitle = sessionTitle
             self.effort = effort

@@ -170,6 +170,67 @@ const ComposerAttachmentSchema = z
   })
   .meta({ id: 'ComposerAttachment' })
 
+const CanonicalStepItemSchema = z
+  .discriminatedUnion('kind', [
+    z.object({
+      kind: z.literal('thought'),
+      id: z.string(),
+      text: z.string(),
+    }),
+    z.object({
+      kind: z.literal('commentary'),
+      id: z.string(),
+      text: z.string(),
+    }),
+    z.object({
+      kind: z.literal('tool'),
+      id: z.string(),
+      tool: MessageToolCallSchema,
+    }),
+  ])
+  .meta({ id: 'CanonicalStepItem' })
+
+const CanonicalTurnStepGroupSchema = z
+  .object({
+    id: z.string(),
+    items: z.array(CanonicalStepItemSchema),
+    thoughtCount: z.number().int(),
+    commandCount: z.number().int(),
+    runningCount: z.number().int(),
+    errorCount: z.number().int(),
+    summaryLabel: z.string(),
+  })
+  .meta({ id: 'CanonicalTurnStepGroup' })
+
+const CanonicalTurnSegmentSchema = z
+  .discriminatedUnion('kind', [
+    z.object({
+      kind: z.literal('steps'),
+      id: z.string(),
+      group: CanonicalTurnStepGroupSchema,
+    }),
+    z.object({
+      kind: z.literal('markdown'),
+      id: z.string(),
+      text: z.string(),
+    }),
+    z.object({
+      kind: z.literal('image'),
+      id: z.string(),
+      image: OutputImageSchema,
+    }),
+  ])
+  .meta({ id: 'CanonicalTurnSegment' })
+
+export const CanonicalTurnSchema = z
+  .object({
+    id: z.string(),
+    message: ChatMessageSchema,
+    mergedMessageIds: z.array(z.string()),
+    segments: z.array(CanonicalTurnSegmentSchema),
+  })
+  .meta({ id: 'CanonicalTurn' })
+
 export const CANONICAL_PROTOCOL_MODELS = {
   OutputImageRef: OutputImageRefSchema,
   OutputImage: OutputImageSchema,
@@ -182,4 +243,8 @@ export const CANONICAL_PROTOCOL_MODELS = {
   ChatMessageNativePart: ChatMessageNativePartSchema,
   ChatMessage: ChatMessageSchema,
   ComposerAttachment: ComposerAttachmentSchema,
+  CanonicalStepItem: CanonicalStepItemSchema,
+  CanonicalTurnStepGroup: CanonicalTurnStepGroupSchema,
+  CanonicalTurnSegment: CanonicalTurnSegmentSchema,
+  CanonicalTurn: CanonicalTurnSchema,
 } as const
