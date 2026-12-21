@@ -9,15 +9,32 @@
 
 import '@xterm/xterm/css/xterm.css'
 import { FitAddon } from '@xterm/addon-fit'
+import { SearchAddon } from '@xterm/addon-search'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
-import { type ITheme, Terminal } from '@xterm/xterm'
-import { MoveHorizontal } from 'lucide-react'
+import { WebLinksAddon } from '@xterm/addon-web-links'
+import { Terminal } from '@xterm/xterm'
+import { MoveHorizontal, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { HerdrAttachHandle } from '../../shared/herdr.ts'
 import { errorMessage } from '../errors.ts'
 import { cn } from '../ui/cn.ts'
 import { vela } from '../vela.ts'
 import { terminalStyles as styles } from './herdr-chat-styles.ts'
+import { useTerminalAppearance } from './terminal-appearance-hook.ts'
+import {
+  TERMINAL_FIND_HIGHLIGHT_LIMIT,
+  TerminalFindBar,
+  useTerminalFind,
+} from './terminal-find-bar.tsx'
+import {
+  createAltModifierState,
+  createTerminalKeyHandler,
+  matchTerminalWrapperShortcut,
+  resetAltModifierState,
+  updateAltModifierState,
+} from './terminal-keys.ts'
+import { createTerminalWebLinkHandler } from './terminal-links.ts'
+import type { ResolvedTerminalSurface } from './terminal-theme.ts'
 
 export type TerminalPaneProps = {
   address: string
@@ -29,58 +46,23 @@ export type TerminalPaneProps = {
 type AttachStatus = 'connecting' | 'attached' | 'closed' | 'error'
 
 const OVERFLOW_THRESHOLD_PX = 4
-const FALLBACK_MONO_FONT =
-  '"Geist Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace'
 
-function readTokenColor(token: string, fallback: string): string {
-  if (typeof window === 'undefined' || typeof document === 'undefined') {
-    return fallback
-  }
-  const value = getComputedStyle(document.documentElement)
-    .getPropertyValue(token)
-    .trim()
-  return value || fallback
+type NavigatorKeyboardLike = {
+  getLayoutMap?: () => Promise<ReadonlyMap<string, string>>
+  addEventListener?: (type: 'layoutchange', listener: () => void) => void
+  removeEventListener?: (type: 'layoutchange', listener: () => void) => void
 }
 
-function resolveTerminalFontFamily(): string {
-  if (typeof window === 'undefined' || typeof document === 'undefined') {
-    return FALLBACK_MONO_FONT
-  }
-  const value = getComputedStyle(document.documentElement)
-    .getPropertyValue('--vela-family-mono')
-    .trim()
-  return value && !value.includes('var(') ? value : FALLBACK_MONO_FONT
+function getNavigatorKeyboard(): NavigatorKeyboardLike | undefined {
+  if (typeof navigator === 'undefined') return undefined
+  return (navigator as Navigator & { keyboard?: NavigatorKeyboardLike })
+    .keyboard
 }
 
-/** Derives xterm font size from the active `--vela-chat-text-size` token. */
-function resolveTerminalFontSize(compact: boolean): number {
-  const offset = compact ? 2 : 1
-  if (typeof window === 'undefined' || typeof document === 'undefined') {
-    return 14 - offset
-  }
-  const raw = getComputedStyle(document.documentElement)
-    .getPropertyValue('--vela-chat-text-size')
-    .trim()
-  const parsed = Number.parseFloat(raw)
-  const chatPx = Number.isFinite(parsed) && parsed > 0 ? parsed : 14
-  return Math.max(10, Math.round(chatPx) - offset)
-}
-
-function buildTerminalTheme(): ITheme {
-  const background = readTokenColor('--vela-inverse', '#141918')
-  const foreground = readTokenColor('--vela-on-inverse', '#f5f5f0')
-  const cursor = readTokenColor('--vela-mint', '#b8e8c8')
-  const selectionBackground = readTokenColor(
-    '--vela-terminal-border',
-    '#2e3b38',
+function isMacPlatform(): boolean {
+  return (
+    typeof navigator !== 'undefined' && navigator.platform.startsWith('Mac')
   )
-  return {
-    background,
-    foreground,
-    cursor,
-    cursorAccent: background,
-    selectionBackground,
-  }
 }
 
 function formatCloseReason(reason: Record<string, unknown> | null): string {
@@ -100,10 +82,13 @@ export function TerminalPane({
   autoFocus = false,
   className,
 }: TerminalPaneProps) {
+  const isMac = isMacPlatform()
+
   const viewportWrapRef = useRef<HTMLDivElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const termRef = useRef<Terminal | null>(null)
   const fitRef = useRef<FitAddon | null>(null)
+  const searchRef = useRef<SearchAddon | null>(null)
   const handleRef = useRef<HerdrAttachHandle | null>(null)
   const autoFocusRef = useRef(Boolean(autoFocus))
   const engagedRef = useRef(Boolean(autoFocus))
@@ -112,12 +97,14 @@ export function TerminalPane({
   const measureRafRef = useRef<number | null>(null)
   const disconnectedInBackgroundRef = useRef(false)
   const autoReattachedRef = useRef(false)
+  const surfaceRef = useRef<ResolvedTerminalSurface>(null!)
 
   autoFocusRef.current = Boolean(autoFocus)
 
   const [engaged, setEngaged] = useState(Boolean(autoFocus))
   const [status, setStatus] = useState<AttachStatus>('connecting')
   const [statusDetail, setStatusDetail] = useState<string>('')
+  const [linkError, setLinkError] = useState<string>('')
   const [overflowCols, setOverflowCols] = useState<number | null>(null)
   const [reconnectSeq, setReconnectSeq] = useState(0)
 
@@ -223,19 +210,50 @@ export function TerminalPane({
     }
   }, [])
 
+  const clearTerminalScreen = useCallback(() => {
+    const term = termRef.current
+    if (!term) return
+    term.clearSelection()
+    term.clear()
+  }, [])
+
+  const find = useTerminalFind({
+    address,
+    termRef,
+    searchRef,
+    surfaceRef,
+  })
+  const { openFind, handleResultsChanged, refreshDecorations } = find
+
+  const appearance = useTerminalAppearance({
+    compact,
+    termRef,
+    engagedRef,
+    fitInteractive,
+    scheduleMeasureOverflow,
+    refreshDecorations,
+  })
+  const { surface, optionAsMetaRef, readAppearance } = appearance
+  surfaceRef.current = surface
+
   // Mount and configure the xterm instance once per container lifecycle.
   useEffect(() => {
     const container = containerRef.current
     if (!container) return
 
+    const initial = readAppearance()
+    optionAsMetaRef.current = initial.optionAsMeta
+
     const term = new Terminal({
       allowProposedApi: true,
-      cursorBlink: true,
-      fontFamily: resolveTerminalFontFamily(),
-      fontSize: resolveTerminalFontSize(compact),
-      lineHeight: 1.35,
-      scrollback: 5_000,
-      theme: buildTerminalTheme(),
+      cursorBlink: initial.cursorBlink,
+      cursorStyle: initial.cursorStyle,
+      fontFamily: initial.fontFamily,
+      fontSize: initial.fontSize,
+      lineHeight: initial.lineHeight,
+      macOptionIsMeta: false,
+      scrollback: initial.scrollback,
+      theme: initial.theme,
     })
 
     const fitAddon = new FitAddon()
@@ -245,6 +263,44 @@ export function TerminalPane({
     term.loadAddon(unicode11)
     term.unicode.activeVersion = '11'
 
+    const searchAddon = new SearchAddon({
+      highlightLimit: TERMINAL_FIND_HIGHLIGHT_LIMIT,
+    })
+    term.loadAddon(searchAddon)
+
+    let disposed = false
+    let activeLayoutMap: ReadonlyMap<string, string> | null = null
+    const keyboard = getNavigatorKeyboard()
+    const refreshLayoutMap = () => {
+      void keyboard
+        ?.getLayoutMap?.()
+        .then((map) => {
+          if (!disposed) activeLayoutMap = map
+        })
+        .catch(() => {})
+    }
+    refreshLayoutMap()
+    keyboard?.addEventListener?.('layoutchange', refreshLayoutMap)
+
+    const webLinksAddon = new WebLinksAddon(
+      createTerminalWebLinkHandler({
+        isMac,
+        openUrl: (url) => vela.openMessageLink(url),
+        onOpenStart: () => {
+          if (!disposed) setLinkError('')
+        },
+        onError: (cause, url) => {
+          if (!disposed) {
+            setLinkError(`Could not open ${url}: ${errorMessage(cause)}`)
+          }
+        },
+      }),
+    )
+    term.loadAddon(webLinksAddon)
+
+    const searchResultsSub =
+      searchAddon.onDidChangeResults(handleResultsChanged)
+
     term.open(container)
 
     try {
@@ -253,10 +309,9 @@ export function TerminalPane({
       // Container may not have layout dimensions on first paint.
     }
 
-    let disposed = false
     void document.fonts?.ready.then(() => {
       if (disposed) return
-      term.options.fontFamily = resolveTerminalFontFamily()
+      term.options.fontFamily = readAppearance().fontFamily
       if (engagedRef.current) {
         fitInteractive()
       } else {
@@ -265,71 +320,33 @@ export function TerminalPane({
       }
     })
 
-    // Keep terminal colors and font size aligned with theme and text-size switches.
-    const syncAppearance = () => {
-      if (disposed) return
-      term.options.theme = buildTerminalTheme()
-      const nextFontSize = resolveTerminalFontSize(compact)
-      if (term.options.fontSize !== nextFontSize) {
-        term.options.fontSize = nextFontSize
-        if (engagedRef.current) {
-          fitInteractive()
-        } else {
-          term.refresh(0, Math.max(0, term.rows - 1))
-          scheduleMeasureOverflow()
-        }
-      }
-    }
-    const themeObserver = new MutationObserver(syncAppearance)
-    themeObserver.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: [
-        'data-theme',
-        'data-theme-preset',
-        'data-chat-size',
-        'style',
-      ],
-    })
-    const colorSchemeQuery =
-      typeof window.matchMedia === 'function'
-        ? window.matchMedia('(prefers-color-scheme: dark)')
-        : null
-    const contrastQuery =
-      typeof window.matchMedia === 'function'
-        ? window.matchMedia('(prefers-contrast: more)')
-        : null
-    const forcedColorsQuery =
-      typeof window.matchMedia === 'function'
-        ? window.matchMedia('(forced-colors: active)')
-        : null
-    colorSchemeQuery?.addEventListener('change', syncAppearance)
-    contrastQuery?.addEventListener('change', syncAppearance)
-    forcedColorsQuery?.addEventListener('change', syncAppearance)
+    const altState = createAltModifierState()
+    const onWindowKey = (ev: KeyboardEvent) =>
+      updateAltModifierState(altState, ev)
+    const onWindowBlur = () => resetAltModifierState(altState)
+    window.addEventListener('keydown', onWindowKey, true)
+    window.addEventListener('keyup', onWindowKey, true)
+    window.addEventListener('blur', onWindowBlur)
 
-    // IME-safe key handling: never interfere with composition; handle macOS ⌘C / ⌘V cleanly.
-    term.attachCustomKeyEventHandler((ev) => {
-      if (ev.isComposing || ev.key === 'Process' || ev.keyCode === 229) {
-        return true
-      }
-      if (ev.metaKey && !ev.ctrlKey && !ev.altKey) {
-        const key = ev.key.toLowerCase()
-        if (key === 'c') {
-          if (ev.type === 'keydown' && term.hasSelection()) {
-            void navigator.clipboard?.writeText(term.getSelection())
-          }
-          return false
-        }
-        if (key === 'v') {
-          // Return false so Electron/Chromium fires the native paste event into xterm's textarea.
-          return false
-        }
-        if (key === 'j' && !ev.shiftKey) {
-          // Let ⌘J bubble to HerdrChatView so it cleanly closes the Terminal drawer.
-          return false
-        }
-      }
-      return true
-    })
+    term.attachCustomKeyEventHandler(
+      createTerminalKeyHandler({
+        isMac,
+        getOptionAsMeta: () => optionAsMetaRef.current,
+        getLayoutMap: () => activeLayoutMap,
+        altState,
+        hasSelection: () => term.hasSelection(),
+        getSelection: () => term.getSelection(),
+        copyText: (text) => {
+          void navigator.clipboard?.writeText(text)
+        },
+        sendData: (data) => {
+          if (!engagedRef.current) engage()
+          handleRef.current?.write(data)
+        },
+        clearTerminal: clearTerminalScreen,
+        openFind,
+      }),
+    )
 
     const dataSub = term.onData((data) => {
       if (!engagedRef.current) engage()
@@ -337,9 +354,7 @@ export function TerminalPane({
     })
 
     const textarea = term.textarea
-    const onFocus = () => {
-      engage()
-    }
+    const onFocus = () => engage()
     const onBlur = () => {
       engagedRef.current = false
       setEngaged(false)
@@ -363,6 +378,7 @@ export function TerminalPane({
 
     termRef.current = term
     fitRef.current = fitAddon
+    searchRef.current = searchAddon
 
     return () => {
       disposed = true
@@ -370,19 +386,31 @@ export function TerminalPane({
         cancelAnimationFrame(measureRafRef.current)
         measureRafRef.current = null
       }
-      themeObserver.disconnect()
-      colorSchemeQuery?.removeEventListener('change', syncAppearance)
-      contrastQuery?.removeEventListener('change', syncAppearance)
-      forcedColorsQuery?.removeEventListener('change', syncAppearance)
+      window.removeEventListener('keydown', onWindowKey, true)
+      window.removeEventListener('keyup', onWindowKey, true)
+      window.removeEventListener('blur', onWindowBlur)
+      keyboard?.removeEventListener?.('layoutchange', refreshLayoutMap)
       resizeObserver.disconnect()
       textarea?.removeEventListener('focus', onFocus)
       textarea?.removeEventListener('blur', onBlur)
+      searchResultsSub.dispose()
       dataSub.dispose()
       term.dispose()
       termRef.current = null
       fitRef.current = null
+      searchRef.current = null
     }
-  }, [compact, engage, fitInteractive, scheduleMeasureOverflow])
+  }, [
+    clearTerminalScreen,
+    engage,
+    fitInteractive,
+    handleResultsChanged,
+    isMac,
+    openFind,
+    optionAsMetaRef,
+    readAppearance,
+    scheduleMeasureOverflow,
+  ])
 
   // Manage the single framed `terminal.attach` stream for (address, reconnectSeq).
   useEffect(() => {
@@ -390,7 +418,6 @@ export function TerminalPane({
     let activeHandle: HerdrAttachHandle | null = null
     const term = termRef.current
     const fitAddon = fitRef.current
-
     if (!term) return
 
     const shouldAutoFocus = autoFocusRef.current && reconnectSeq === 0
@@ -399,6 +426,7 @@ export function TerminalPane({
     ptySizeRef.current = null
     updateStatus('connecting')
     setStatusDetail('')
+    setLinkError('')
     term.reset()
 
     if (fitAddon) {
@@ -411,7 +439,6 @@ export function TerminalPane({
 
     const cols = Math.max(1, term.cols || 80)
     const rows = Math.max(1, term.rows || 24)
-    const shouldResume = !shouldAutoFocus
 
     void vela.herdr
       .attach(
@@ -421,7 +448,7 @@ export function TerminalPane({
           rows,
           observe: false,
           resizeNotifications: true,
-          resumed: shouldResume,
+          resumed: !shouldAutoFocus,
         },
         (event) => {
           if (cancelled) return
@@ -429,9 +456,7 @@ export function TerminalPane({
             const bytes = event.data
             const byteLength = bytes.byteLength
             term.write(bytes, () => {
-              if (!cancelled && activeHandle) {
-                activeHandle.ack(byteLength)
-              }
+              if (!cancelled && activeHandle) activeHandle.ack(byteLength)
             })
             return
           }
@@ -523,9 +548,7 @@ export function TerminalPane({
       const toClose = activeHandle
       activeHandle = null
       if (handleRef.current === toClose) handleRef.current = null
-      if (toClose) {
-        void toClose.close().catch(() => {})
-      }
+      if (toClose) void toClose.close().catch(() => {})
     }
   }, [address, reconnectSeq, scheduleMeasureOverflow, updateStatus])
 
@@ -568,13 +591,30 @@ export function TerminalPane({
   return (
     <div
       className={cn(styles.root, compact && styles.rootCompact, className)}
+      style={{
+        backgroundColor: surface.background,
+        borderColor: surface.borderColor,
+        color: surface.foreground,
+      }}
       data-terminal-pane="true"
       data-terminal-address={address}
       data-terminal-status={status}
+      data-terminal-light={surface.isLight ? 'true' : 'false'}
     >
       {status !== 'attached' ? (
-        <div className={styles.statusBar} role="status">
-          <span className={styles.statusText}>
+        <div
+          className={styles.statusBar}
+          role="status"
+          style={{
+            backgroundColor: surface.raisedBackground,
+            borderBottomColor: surface.borderColor,
+            color: surface.mutedForeground,
+          }}
+        >
+          <span
+            className={styles.statusText}
+            style={{ color: surface.mutedForeground }}
+          >
             {status === 'connecting'
               ? 'Connecting…'
               : statusDetail || 'Disconnected'}
@@ -583,6 +623,10 @@ export function TerminalPane({
             <button
               type="button"
               className={styles.reconnectBtn}
+              style={{
+                borderColor: surface.borderColor,
+                color: surface.foreground,
+              }}
               onClick={triggerReconnect}
             >
               Reconnect
@@ -590,17 +634,65 @@ export function TerminalPane({
           ) : null}
         </div>
       ) : null}
-      {!engaged && status === 'attached' && overflowCols !== null ? (
+      {linkError ? (
+        <div
+          className={styles.statusBar}
+          role="alert"
+          data-terminal-link-error="true"
+          style={{
+            backgroundColor: surface.raisedBackground,
+            borderBottomColor: surface.borderColor,
+            color: surface.foreground,
+          }}
+        >
+          <span
+            className={styles.statusText}
+            style={{ color: surface.foreground }}
+          >
+            {linkError}
+          </span>
+          <button
+            type="button"
+            className={styles.findBtn}
+            style={{ color: surface.mutedForeground }}
+            aria-label="Dismiss link error"
+            onClick={() => setLinkError('')}
+          >
+            <X size={13} aria-hidden="true" />
+          </button>
+        </div>
+      ) : null}
+      <TerminalFindBar
+        open={find.open}
+        focusSeq={find.focusSeq}
+        query={find.query}
+        resultIndex={find.resultIndex}
+        resultCount={find.resultCount}
+        hasSearched={find.hasSearched}
+        surface={surface}
+        isMac={isMac}
+        onQueryChange={find.handleQueryChange}
+        onFindNext={find.findNext}
+        onFindPrevious={find.findPrevious}
+        onClose={find.closeFind}
+      />
+      {!find.open &&
+      !engaged &&
+      status === 'attached' &&
+      overflowCols !== null ? (
         <button
           type="button"
           className={styles.fitPill}
+          style={{
+            backgroundColor: surface.raisedBackground,
+            borderColor: surface.borderColor,
+            color: surface.mutedForeground,
+          }}
           data-terminal-fit-pill="true"
           data-terminal-overflow-cols={String(overflowCols)}
           title={`Terminal is ${overflowCols} columns wide — click to fit this pane`}
           aria-label={`Fit width (${overflowCols} columns)`}
-          onPointerDown={(event) => {
-            event.stopPropagation()
-          }}
+          onPointerDown={(event) => event.stopPropagation()}
           onClick={() => {
             engage()
             termRef.current?.focus()
@@ -619,7 +711,33 @@ export function TerminalPane({
           styles.viewportWrap,
           !engaged && styles.viewportWrapScrollable,
         )}
+        style={
+          !engaged
+            ? { scrollbarColor: `${surface.borderColor} transparent` }
+            : undefined
+        }
         data-terminal-engaged={engaged ? 'true' : 'false'}
+        onKeyDown={(event) => {
+          if (event.defaultPrevented) return
+          const action = matchTerminalWrapperShortcut(
+            {
+              key: event.key,
+              keyCode: event.keyCode,
+              metaKey: event.metaKey,
+              ctrlKey: event.ctrlKey,
+              altKey: event.altKey,
+              shiftKey: event.shiftKey,
+              isComposing: event.nativeEvent.isComposing,
+            },
+            isMac,
+          )
+          if (!action) return
+          event.preventDefault()
+          event.stopPropagation()
+          if (event.repeat) return
+          if (action === 'find') openFind()
+          else clearTerminalScreen()
+        }}
         onPointerDown={(event) => {
           const wrap = event.currentTarget
           const rect = wrap.getBoundingClientRect()

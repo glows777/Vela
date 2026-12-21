@@ -101,9 +101,17 @@ export const terminalStyles = {
     'flex flex-none items-center justify-between gap-2 h-7 px-2.5 border-b border-b-terminal-border bg-inverse-raised text-[11px] text-terminal-tool select-none',
   statusText: 'font-mono text-[10.5px] text-terminal-tool truncate',
   reconnectBtn:
-    'px-2 py-0.5 border border-terminal-border rounded-[4px] bg-transparent text-on-inverse text-[11px] font-medium hover:bg-inverse',
+    'px-2 py-0.5 border border-terminal-border rounded-[4px] bg-transparent text-on-inverse text-[11px] font-medium hover:opacity-85',
   fitPill:
-    'absolute top-2.5 right-2.5 z-10 inline-flex items-center gap-1.5 h-[24px] px-2.5 border border-terminal-border rounded-[var(--vela-radius-pill)] bg-inverse-raised text-terminal-tool text-[11px] font-medium leading-none shadow-bash select-none cursor-default hover:bg-inverse hover:text-on-inverse focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring transition-[background-color,color] duration-micro ease-standard',
+    'absolute top-2.5 right-2.5 z-10 inline-flex items-center gap-1.5 h-[24px] px-2.5 border border-terminal-border rounded-[var(--vela-radius-pill)] bg-inverse-raised text-terminal-tool text-[11px] font-medium leading-none shadow-bash select-none cursor-default hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring transition-opacity duration-micro ease-standard',
+  findBar:
+    'absolute top-2 right-2 z-20 flex items-center gap-1 max-w-[min(320px,calc(100%-16px))] py-1 pr-[6px] pl-[10px] border rounded-inner shadow-popover backdrop-blur-[16px]',
+  findInput:
+    'flex-[1_1_140px] min-w-[80px] h-6 p-0 border-0 bg-transparent font-mono text-[12px] outline-none placeholder:opacity-55',
+  findCount:
+    'flex-none px-1 font-mono text-[11px] tabular-nums whitespace-nowrap select-none',
+  findBtn:
+    'grid flex-none place-items-center size-6 p-0 border-0 rounded-[var(--vela-radius-sm)] bg-transparent cursor-default [&:hover:not(:disabled)]:opacity-100 opacity-75 disabled:opacity-35',
   viewportWrap: 'relative flex-1 min-h-0 min-w-0 p-2 overflow-hidden',
   viewportWrapScrollable:
     'vela-terminal-scroll overflow-x-auto overflow-y-hidden',
