@@ -28,6 +28,7 @@ import {
   isNotificationHudWindow,
 } from '../notification-hud-model.ts'
 import { resolveTheme } from '../window-material.ts'
+import { OpenArtifactsAgentManager } from './open-artifacts-agents.ts'
 import {
   OpenArtifactsClient,
   type OpenArtifactsClientOptions,
@@ -125,6 +126,12 @@ export function setupOpenArtifactsIpc(
     onOpenExternal: (url) => openExternalHttpUrl(url),
   })
 
+  const agentManager = new OpenArtifactsAgentManager({
+    runtime,
+    env: options.clientOptions?.env,
+    home: options.clientOptions?.home,
+  })
+
   let disposed = false
 
   const broadcast = (event: OpenArtifactsEvent) => {
@@ -144,7 +151,7 @@ export function setupOpenArtifactsIpc(
         'Rejected Open Artifacts IPC request from unauthorized frame',
       )
     }
-    return dispatchOpenArtifactsRequest(client, request)
+    return dispatchOpenArtifactsRequest(client, request, agentManager)
   })
 
   // Never block Desktop startup when the shared local daemon is absent.
@@ -160,6 +167,7 @@ export function setupOpenArtifactsIpc(
       if (disposed) return
       disposed = true
       unsubscribe()
+      agentManager.dispose()
       ipcMain.removeHandler(OPEN_ARTIFACTS_REQUEST)
       await client.dispose()
     },

@@ -15,6 +15,7 @@ export type FinalTestLog = {
   oaGetContextCalls: Array<{ url: string }>
   oaReconnectCalls: Array<{ start?: boolean }>
   oaListCalls: number
+  oaAgentManageCalls: Array<{ id: string; action: string }>
   openedLinks: string[]
 }
 
@@ -58,6 +59,7 @@ export function installFinalRendererBridge(seed: FinalInitArgs) {
     oaGetContextCalls: [],
     oaReconnectCalls: [],
     oaListCalls: 0,
+    oaAgentManageCalls: [],
     openedLinks: [],
   }
   w.__finalLog = log
@@ -237,6 +239,49 @@ export function installFinalRendererBridge(seed: FinalInitArgs) {
     features: ['embed', 'wake'],
     embedOrigins: [new URL(oaCfg.embedUrl).origin],
   }
+
+  const oaAgents = [
+    {
+      id: 'vela',
+      title: 'Vela',
+      found: true,
+      state: 'not_installed',
+      version: null as string | null,
+      actions: ['install'],
+    },
+    {
+      id: 'claude-code',
+      title: 'Claude Code',
+      found: true,
+      state: 'installed',
+      version: '0.32.1' as string | null,
+      actions: ['uninstall'],
+    },
+    {
+      id: 'codex',
+      title: 'Codex',
+      found: true,
+      state: 'not_installed',
+      version: null as string | null,
+      actions: ['install'],
+    },
+    {
+      id: 'antigravity',
+      title: 'Antigravity',
+      found: true,
+      state: 'outdated',
+      version: '0.31.0' as string | null,
+      actions: ['update', 'uninstall'],
+    },
+    {
+      id: 'pi',
+      title: 'Pi',
+      found: false,
+      state: 'not_found',
+      version: null as string | null,
+      actions: [],
+    },
+  ]
 
   const emptyGit = {
     isRepo: true,
@@ -576,6 +621,36 @@ export function installFinalRendererBridge(seed: FinalInitArgs) {
       },
       setSessionStatus: noop,
       setTheme: noop,
+      listAgentIntegrations: async () => ({
+        runtimeVersion: '0.32.1',
+        available: true,
+        agents: oaAgents.map((a) => ({ ...a, actions: [...a.actions] })),
+      }),
+      manageAgentIntegration: async (id: string, action: string) => {
+        log.oaAgentManageCalls.push({ id, action })
+        const entry = oaAgents.find((a) => a.id === id)
+        if (entry) {
+          if (action === 'install' || action === 'update') {
+            entry.state = 'installed'
+            entry.version = '0.32.1'
+            entry.actions = ['uninstall']
+          } else if (action === 'uninstall') {
+            entry.state = 'not_installed'
+            entry.version = null
+            entry.actions = ['install']
+          }
+        }
+        return {
+          ok: true,
+          id,
+          action,
+          snapshot: {
+            runtimeVersion: '0.32.1',
+            available: true,
+            agents: oaAgents.map((a) => ({ ...a, actions: [...a.actions] })),
+          },
+        }
+      },
       onEvent: (fn: (ev: unknown) => void) => {
         oaListeners.add(fn)
         return () => oaListeners.delete(fn)

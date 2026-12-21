@@ -325,9 +325,33 @@ test('Final Integration E2E: offline JSX live preview + comment/error, Open Arti
     .innerText()
   expect(settingsText).toContain('Connected · v0.4.2')
   expect(settingsText).toContain('1 shared artifact available.')
+  expect(settingsText).toContain('Agent integrations (optional)')
+  expect(settingsText).toContain('Nothing is installed automatically.')
   for (const forbidden of FINAL_PLUMBING_DENYLIST) {
     expect(settingsText).not.toContain(forbidden)
   }
+
+  // Agent integrations (optional): nothing auto-installed on open; explicit Install/Remove updates row cleanly.
+  const agentsCard = page.locator('[data-settings-artifacts-agents="true"]')
+  const velaRow = agentsCard.locator('[data-agent-integration-row="vela"]')
+  await velaRow.waitFor()
+  expect(
+    await page.evaluate(
+      () => window.__finalLog?.oaAgentManageCalls.length ?? 0,
+    ),
+  ).toBe(0)
+  await velaRow.getByRole('button', { name: 'Install' }).click()
+  await velaRow.locator('[data-agent-integration-state="installed"]').waitFor()
+  await velaRow.getByRole('button', { name: 'Remove' }).click()
+  await velaRow
+    .locator('[data-agent-integration-state="not_installed"]')
+    .waitFor()
+  expect(
+    await page.evaluate(() => window.__finalLog?.oaAgentManageCalls ?? []),
+  ).toEqual([
+    { id: 'vela', action: 'install' },
+    { id: 'vela', action: 'uninstall' },
+  ])
 
   // Hydration error while connected surfaces cleanly, and clicking Reconnect refreshes cards
   const listsBeforeReconnect = await page.evaluate(
@@ -369,7 +393,10 @@ test('Final Integration E2E: offline JSX live preview + comment/error, Open Arti
       embedOrigins: [],
     })
   })
-  await page.getByText('Not installed', { exact: true }).waitFor()
+  await page
+    .locator('[data-artifacts-service-status="offline"]')
+    .filter({ hasText: 'Not installed' })
+    .waitFor()
   expect(
     await page
       .locator('[data-settings-artifacts="true"]')

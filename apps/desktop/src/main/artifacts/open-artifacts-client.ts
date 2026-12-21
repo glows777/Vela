@@ -18,7 +18,7 @@ import {
 import type {
   OpenArtifactsArtifactCard,
   OpenArtifactsAttachResult,
-  OpenArtifactsBridge,
+  OpenArtifactsClientBridge,
   OpenArtifactsConnectionState,
   OpenArtifactsContextResult,
   OpenArtifactsEvent,
@@ -91,9 +91,7 @@ export type { OpenArtifactsClientOptions }
 const DISPOSE_DETACH_TIMEOUT_MS = 500
 const DEFAULT_MAX_ACTIVE_VIEWS = 32
 
-export class OpenArtifactsClient
-  implements Omit<OpenArtifactsBridge, 'onEvent'>
-{
+export class OpenArtifactsClient implements OpenArtifactsClientBridge {
   private readonly disabled: boolean
   private readonly env: Record<string, string | undefined>
   private readonly resolvedHome: string | undefined
