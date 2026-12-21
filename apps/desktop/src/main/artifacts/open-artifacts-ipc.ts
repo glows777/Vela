@@ -18,7 +18,10 @@ import {
   normalizeThemeAccent,
   type ThemeAppearance,
 } from '../../shared/theme-engine.ts'
-import { THEME_PRESET_LIST } from '../../shared/theme-palettes.ts'
+import {
+  DEFAULT_THEME_PRESET,
+  THEME_PRESET_LIST,
+} from '../../shared/theme-palettes.ts'
 import { openExternalHttpUrl } from '../app-identity.ts'
 import {
   filterMainWindows,
@@ -82,8 +85,9 @@ function toOpenArtifactsTheme(
   const explicitAccent = normalizeThemeAccent(appearance?.themeAccent)
   const presetSeed =
     THEME_PRESET_LIST.find(
-      (preset) => preset.id === (appearance?.themePreset ?? 'vela'),
-    )?.defaultSeed ?? '#2b6369'
+      (preset) =>
+        preset.id === (appearance?.themePreset ?? DEFAULT_THEME_PRESET),
+    )?.defaultSeed ?? '#141416'
   const accent = explicitAccent ?? normalizeThemeAccent(presetSeed)
   return {
     scheme,

@@ -26,6 +26,7 @@ import {
 import { managedScript } from '../../../scripts/managed-script.ts'
 import tokens from '../design/tokens.json'
 import type { DesktopBridge } from '../src/shared/bridge.ts'
+import { PRESET_TOKEN_OVERRIDES } from '../src/shared/theme-palette-tokens.ts'
 import { type DevSession, startDevSession } from './dev-session.ts'
 import { runQuitJourney } from './quit-journey.ts'
 import { verificationEnv } from './verification-env.ts'
@@ -1080,7 +1081,7 @@ const themes = async (page: Page, name: string) => {
       getComputedStyle(document.documentElement)
         .getPropertyValue('--vela-ink')
         .trim() === expected,
-    tokens.tokens['vela-ink'].light,
+    PRESET_TOKEN_OVERRIDES.mono.light['vela-ink'],
   )
   await snapshot(page, `${name}-light`)
   await page.emulateMedia({ colorScheme: 'dark' })
@@ -1089,7 +1090,7 @@ const themes = async (page: Page, name: string) => {
       getComputedStyle(document.documentElement)
         .getPropertyValue('--vela-ink')
         .trim() === expected,
-    tokens.tokens['vela-ink'].dark,
+    PRESET_TOKEN_OVERRIDES.mono.dark['vela-ink'],
   )
   await snapshot(page, `${name}-dark`)
   await page.emulateMedia({ colorScheme: null })
@@ -5795,7 +5796,7 @@ async function packaged(appPath: string) {
           getComputedStyle(document.documentElement)
             .getPropertyValue('--vela-ink')
             .trim() === expected,
-        tokens.tokens['vela-ink'][theme],
+        PRESET_TOKEN_OVERRIDES.mono[theme]['vela-ink'],
       )
       await snapshot(page, `packaged-system-${theme}`)
     }

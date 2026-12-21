@@ -245,6 +245,15 @@ describe('notification-hud-model', () => {
         expect(vars['--vela-accent']).toBeTruthy()
       }
     }
+    const defaultDark = resolveHudThemeVars('dark')
+    expect(defaultDark['--hud-bar']).toBe('rgba(245, 245, 247, 0.36)')
+    expect(defaultDark['--vela-ink']).toBe('#f5f5f7')
+
+    const explicitVelaDark = resolveHudThemeVars('dark', {
+      themePreset: 'vela',
+    })
+    expect(explicitVelaDark['--hud-bar']).toBe('rgba(127, 220, 164, 0.52)')
+
     const hc = resolveHudThemeVars('high-contrast')
     expect(hc['--hud-bg']).toBe('#ffffff')
     expect(hc['--hud-bar']).toBe(hc['--vela-ink'])
@@ -255,6 +264,7 @@ describe('notification-hud-model', () => {
     })
     expect(custom['--hud-bg']).toMatch(/^rgba\(/)
     expect(custom['--vela-ink']).toMatch(/^#[0-9a-f]{6}$/i)
+    expect(custom['--hud-bar']).toBe('rgba(127, 220, 164, 0.52)')
   })
 
   test('computeHudBounds pins top-right on cursor display workArea and clamps to display edges', () => {

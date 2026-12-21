@@ -111,7 +111,7 @@ Each colour has one job so a glance tells you what a thing is (values in [`token
 
 ## 5. Appearance & Multi-Theme Architecture
 
-Desktop extends the brand's default **Vela** (Paper & Ink) palette with curated Light/Dark presets and an OKLCH custom color engine so users can personalize surfaces without losing legibility or status semantics.
+Desktop defaults to the clean **Mono** (Black & white) palette and pairs it with Vela's signature **Vela** (Paper & ink) palette, three other curated Light/Dark presets, and an OKLCH custom color engine so users can personalize surfaces without losing legibility or status semantics.
 
 ### Entry Points & Controls
 
@@ -122,8 +122,8 @@ Desktop extends the brand's default **Vela** (Paper & Ink) palette with curated 
 
 - **Four modes**: `system` (follows OS dark and `prefers-contrast: more` / `forced-colors`), `light`, `dark`, and `high-contrast`. **`high-contrast` always locks `>= 7:1` text contrast** and bypasses all preset and custom accent overrides.
 - **Five hand-tuned Light/Dark palettes**:
-  1. **`vela` (Paper & ink, default)**: Served natively from [`tokens.json`](tokens.json) / `tokens.generated.css` with **zero inline CSS overrides**.
-  2. **`mono` (Black & white)**: Pure achromatic neutral light (`#ffffff` / `#f5f5f7` / `#141416`) and dark (`#111113` / `#0a0a0c` / `#f5f5f7`).
+  1. **`mono` (Black & white, default)**: Pure achromatic neutral light (`#ffffff` / `#f5f5f7` / `#141416`) and dark (`#111113` / `#0a0a0c` / `#f5f5f7`).
+  2. **`vela` (Paper & ink)**: Served natively from [`tokens.json`](tokens.json) / `tokens.generated.css` with **zero inline CSS overrides**.
   3. **`linen` (Warm cotton)**: Warm paper-linen surfaces (`#faf8f4` / `#f2eee6`) and toasted ink (`#231f1b`) / espresso dark (`#141210`).
   4. **`pacific` (Slate & blue)**: Cool coastal slate surfaces (`#f9fafc` / `#f0f3f7`) and deep slate-blue ink (`#141c29`) / midnight dark (`#10141c`).
   5. **`dusk` (Deep purple)**: Soft plum-tinted paper (`#faf9fc` / `#f2f0f5`) and twilight ink (`#1e1a26`) / indigo-obsidian dark (`#121017`).

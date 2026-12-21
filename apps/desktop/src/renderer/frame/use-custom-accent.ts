@@ -6,6 +6,7 @@ import {
   oklchToHex,
 } from '../../shared/theme-engine.ts'
 import {
+  DEFAULT_THEME_PRESET,
   type ResolvedThemeMode,
   THEME_PRESET_LIST,
 } from '../../shared/theme-palettes.ts'
@@ -27,7 +28,7 @@ export function useCustomAccent({
   resolvedMode: ResolvedThemeMode
   onUpdate: (patch: Partial<ThemeAppearance>) => void
 }) {
-  const preset = appearance.themePreset ?? 'vela'
+  const preset = appearance.themePreset ?? DEFAULT_THEME_PRESET
   const presetMeta =
     THEME_PRESET_LIST.find((item) => item.id === preset) ??
     THEME_PRESET_LIST[0]!
@@ -60,7 +61,7 @@ export function useCustomAccent({
     const current = appearanceRef.current
     previewThemeAppearance({
       theme: current.theme,
-      themePreset: current.themePreset ?? 'vela',
+      themePreset: current.themePreset ?? DEFAULT_THEME_PRESET,
       themeAccent: normalizeThemeAccent(current.themeAccent) ?? '',
       themeSurfaceTint: current.themeSurfaceTint !== false,
     })

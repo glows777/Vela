@@ -1,5 +1,6 @@
 import { PRESET_TOKEN_OVERRIDES } from './theme-palette-tokens.ts'
 import {
+  DEFAULT_THEME_PRESET,
   type ResolvedThemeMode,
   THEME_PREFERENCES,
   THEME_PRESETS,
@@ -482,7 +483,7 @@ export function resolveThemeTokenOverrides(
   }
   const preset = isThemePreset(appearance?.themePreset)
     ? appearance.themePreset
-    : 'vela'
+    : DEFAULT_THEME_PRESET
   if (preset === 'vela') return undefined
   return PRESET_TOKEN_OVERRIDES[preset][resolvedMode]
 }
