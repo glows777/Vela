@@ -28,13 +28,15 @@ struct VelaUiNodeView: View {
                 .frame(height: 0.5)
                 .padding(.vertical, 2)
 
-        // Information (5)
+        // Information (6)
         case .card:
             cardView
         case .heading:
             headingView
         case .text:
             textView
+        case .markdown:
+            VelaUiMarkdownView(node: node, palette: palette, textSize: textSize)
         case .metric:
             metricView
         case .badge:
@@ -139,7 +141,7 @@ struct VelaUiNodeView: View {
         let spacing = velaUiSpacing(for: node.props["gap"]?.stringValue, default: .sm)
         let hasWideChildren = node.childNodes.contains { child in
             switch child.nodeType {
-            case .card, .choice, .table, .chart, .diff:
+            case .card, .choice, .table, .chart, .diff, .markdown:
                 return true
             default:
                 return false

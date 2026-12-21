@@ -20,6 +20,8 @@ export const VELA_UI_LIMITS = {
   maxInstances: 24,
   maxSourceBytes: 128 * 1024,
   maxActionTextBytes: 4 * 1024,
+  /** UTF-8 byte ceiling for one `<Markdown>` node (`content` prop + string children). */
+  maxMarkdownBytes: 8 * 1024,
 } as const
 
 /** Semantic color tones mapped strictly to canonical `--vela-*` tokens by host renderers. */
@@ -64,17 +66,18 @@ export const VELA_UI_SVG_COLORS = [
 
 export type VelaUiSvgColor = (typeof VELA_UI_SVG_COLORS)[number]
 
-/** Core native Vela primitives (Layout 4 + Info 5 + Data 4 + Interaction 7). */
+/** Core native Vela primitives (Layout 4 + Info 6 + Data 4 + Interaction 7). */
 export const VELA_UI_PRIMITIVES = [
   // Layout (4)
   'Stack',
   'Row',
   'Grid',
   'Divider',
-  // Information (5)
+  // Information (6)
   'Card',
   'Heading',
   'Text',
+  'Markdown',
   'Metric',
   'Badge',
   // Data & Visualization (4)

@@ -90,6 +90,26 @@ private func validatePropValue(_ value: VelaUiPropValue, depth: Int) throws -> V
     }
 }
 
+/// Caps one `<Markdown>` node at `maxMarkdownBytes` UTF-8 bytes across its `content`
+/// prop and string children so large documents never ride the VNode bridge.
+private func assertMarkdownWithinBudget(_ node: VelaUiNode) throws {
+    var bytes = 0
+    if case .string(let content) = node.props["content"] {
+        bytes += content.utf8.count
+    }
+    for child in node.children {
+        if case .text(let text) = child {
+            bytes += text.utf8.count
+        }
+    }
+    guard bytes <= VelaUiLimits.maxMarkdownBytes else {
+        throw VelaUiValidationError(
+            code: .nodeLimit,
+            message: "<Markdown> content exceeded \(VelaUiLimits.maxMarkdownBytes) UTF-8 bytes (\(bytes))."
+        )
+    }
+}
+
 private func validateNode(
     _ node: VelaUiNode,
     depth: Int,
@@ -146,6 +166,10 @@ private func validateNode(
         } else {
             cleanProps[key] = try validatePropValue(value, depth: 0)
         }
+    }
+
+    if node.type == VelaUiNodeType.markdown.rawValue {
+        try assertMarkdownWithinBudget(node)
     }
 
     let cleanChildren: [VelaUiChild] = try node.children.map { child in

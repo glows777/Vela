@@ -14,6 +14,8 @@ public enum VelaUiLimits {
     public static let maxActionsPerDispatch: Int = 8
     public static let maxSourceBytes: Int = 128 * 1024
     public static let maxActionTextBytes: Int = 4 * 1024
+    /// UTF-8 byte ceiling for one `<Markdown>` node (`content` prop + string children).
+    public static let maxMarkdownBytes: Int = 8 * 1024
 }
 
 public enum VelaUiTone: String, Codable, Sendable, Equatable, CaseIterable {
@@ -52,7 +54,7 @@ public enum VelaUiSvgColor: String, Codable, Sendable, Equatable, CaseIterable {
     case chart4
 }
 
-/// All node types permitted in a serialized `VelaUiTree` (18 primitive slots + controlled SVG elements).
+/// All node types permitted in a serialized `VelaUiTree` (19 primitive slots + controlled SVG elements).
 public enum VelaUiNodeType: String, Codable, Sendable, Equatable, CaseIterable {
     // Layout (4)
     case stack = "Stack"
@@ -60,10 +62,11 @@ public enum VelaUiNodeType: String, Codable, Sendable, Equatable, CaseIterable {
     case grid = "Grid"
     case divider = "Divider"
 
-    // Information (5)
+    // Information (6)
     case card = "Card"
     case heading = "Heading"
     case text = "Text"
+    case markdown = "Markdown"
     case metric = "Metric"
     case badge = "Badge"
 

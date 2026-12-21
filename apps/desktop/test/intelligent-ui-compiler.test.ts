@@ -43,6 +43,7 @@ describe('Intelligent UI shared types contract', () => {
       'Card',
       'Heading',
       'Text',
+      'Markdown',
       'Metric',
       'Badge',
       'Table',
