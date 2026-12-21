@@ -271,11 +271,13 @@ struct VelaUiSvgView: View {
             .replacingOccurrences(of: ",", with: " ")
             .split(whereSeparator: \.isWhitespace)
             .compactMap { Double($0) }
-        if parts.count == 4, parts[2] > 0, parts[3] > 0 {
+        if parts.count == 4, parts.allSatisfy(\.isFinite), parts[2] > 0, parts[3] > 0 {
             return CGRect(x: parts[0], y: parts[1], width: parts[2], height: parts[3])
         }
-        let w = node.props["width"]?.doubleValue ?? 320
-        let h = node.props["height"]?.doubleValue ?? 120
+        let rawW = node.props["width"]?.doubleValue ?? 320
+        let rawH = node.props["height"]?.doubleValue ?? 120
+        let w = rawW.isFinite && rawW > 0 ? rawW : 320
+        let h = rawH.isFinite && rawH > 0 ? rawH : 120
         return CGRect(x: 0, y: 0, width: max(1, w), height: max(1, h))
     }
 
@@ -310,18 +312,20 @@ struct VelaUiSvgView: View {
             } else {
                 svgCanvas(layout: layout)
                     .frame(
+                        minWidth: 0,
                         maxWidth: .infinity,
                         minHeight: CGFloat(layout.canvasHeight),
                         maxHeight: CGFloat(layout.canvasHeight),
                         alignment: .center
                     )
+                    .clipped()
             }
         }
-        .frame(maxWidth: .infinity)
+        .frame(minWidth: 0, maxWidth: .infinity)
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
         } action: { newWidth in
-            if newWidth > 0, abs(newWidth - containerWidth) > 0.5 {
+            if newWidth.isFinite, newWidth > 0, abs(newWidth - containerWidth) > 0.5 {
                 containerWidth = newWidth
             }
         }
@@ -364,10 +368,12 @@ struct VelaUiSvgView: View {
         scale: CGFloat,
         originX: CGFloat,
         originY: CGFloat,
-        canvasWidth: CGFloat
+        canvasWidth: CGFloat,
+        inheritedClickHandler: String? = nil
     ) -> AnyView {
         let opacity = min(1.0, max(0.0, element.props["opacity"]?.doubleValue ?? 1.0))
-        let clickHandler = element.props["onClick"]?.handlerId
+        let ownClickHandler = element.props["onClick"]?.handlerId
+        let effectiveClickHandler = ownClickHandler ?? inheritedClickHandler
         let translate = VelaUiSvgLayout.parseTranslateOffset(element.props["transform"]?.stringValue)
         let localOriginX = originX + CGFloat(translate.dx) * scale
         let localOriginY = originY + CGFloat(translate.dy) * scale
@@ -383,7 +389,8 @@ struct VelaUiSvgView: View {
                             scale: scale,
                             originX: localOriginX,
                             originY: localOriginY,
-                            canvasWidth: canvasWidth
+                            canvasWidth: canvasWidth,
+                            inheritedClickHandler: effectiveClickHandler
                         )
                     }
                 }
@@ -400,14 +407,26 @@ struct VelaUiSvgView: View {
             let strokeWidth = clampedStrokeWidth(element.props["strokeWidth"]?.doubleValue, defaultValue: 1, scale: scale)
             let shape = RoundedRectangle(cornerRadius: rx, style: .continuous)
 
-            content = AnyView(
-                ZStack {
-                    if let fillColor, fillColor != .clear { shape.fill(fillColor) }
-                    if let strokeColor, strokeColor != .clear { shape.stroke(strokeColor, lineWidth: strokeWidth) }
-                }
-                .frame(width: w, height: h)
-                .position(x: x + w * 0.5, y: y + h * 0.5)
-            )
+            let baseRect = ZStack {
+                if let fillColor, fillColor != .clear { shape.fill(fillColor) }
+                if let strokeColor, strokeColor != .clear { shape.stroke(strokeColor, lineWidth: strokeWidth) }
+            }
+            .frame(width: w, height: h)
+
+            if let handler = effectiveClickHandler {
+                content = AnyView(
+                    baseRect
+                        .contentShape(shape)
+                        .onTapGesture { onDispatch(handler, []) }
+                        .position(x: x + w * 0.5, y: y + h * 0.5)
+                )
+            } else {
+                content = AnyView(
+                    baseRect
+                        .allowsHitTesting(false)
+                        .position(x: x + w * 0.5, y: y + h * 0.5)
+                )
+            }
 
         case .circle:
             let cx = CGFloat(element.props["cx"]?.doubleValue ?? 0) * scale + localOriginX
@@ -417,14 +436,26 @@ struct VelaUiSvgView: View {
             let strokeColor = palette.svgColor(element.props["stroke"]?.stringValue)
             let strokeWidth = clampedStrokeWidth(element.props["strokeWidth"]?.doubleValue, defaultValue: 1, scale: scale)
 
-            content = AnyView(
-                ZStack {
-                    if let fillColor, fillColor != .clear { Circle().fill(fillColor) }
-                    if let strokeColor, strokeColor != .clear { Circle().stroke(strokeColor, lineWidth: strokeWidth) }
-                }
-                .frame(width: r * 2, height: r * 2)
-                .position(x: cx, y: cy)
-            )
+            let baseCircle = ZStack {
+                if let fillColor, fillColor != .clear { Circle().fill(fillColor) }
+                if let strokeColor, strokeColor != .clear { Circle().stroke(strokeColor, lineWidth: strokeWidth) }
+            }
+            .frame(width: r * 2, height: r * 2)
+
+            if let handler = effectiveClickHandler {
+                content = AnyView(
+                    baseCircle
+                        .contentShape(Circle())
+                        .onTapGesture { onDispatch(handler, []) }
+                        .position(x: cx, y: cy)
+                )
+            } else {
+                content = AnyView(
+                    baseCircle
+                        .allowsHitTesting(false)
+                        .position(x: cx, y: cy)
+                )
+            }
 
         case .line:
             let x1 = CGFloat(element.props["x1"]?.doubleValue ?? 0) * scale + localOriginX
@@ -435,12 +466,14 @@ struct VelaUiSvgView: View {
             let strokeWidth = clampedStrokeWidth(element.props["strokeWidth"]?.doubleValue, defaultValue: 1, scale: scale)
             let dash = parseDashArray(element.props["strokeDasharray"]?.stringValue, scale: scale)
 
+            let linePath = Path { path in
+                path.move(to: CGPoint(x: x1, y: y1))
+                path.addLine(to: CGPoint(x: x2, y: y2))
+            }
             content = AnyView(
-                Path { path in
-                    path.move(to: CGPoint(x: x1, y: y1))
-                    path.addLine(to: CGPoint(x: x2, y: y2))
-                }
-                .stroke(strokeColor, style: StrokeStyle(lineWidth: strokeWidth, dash: dash))
+                linePath
+                    .stroke(strokeColor, style: StrokeStyle(lineWidth: strokeWidth, dash: dash))
+                    .allowsHitTesting(false)
             )
 
         case .path:
@@ -457,17 +490,24 @@ struct VelaUiSvgView: View {
             let strokeWidth = clampedStrokeWidth(element.props["strokeWidth"]?.doubleValue, defaultValue: 1.5, scale: scale)
             let dash = parseDashArray(element.props["strokeDasharray"]?.stringValue, scale: scale)
 
-            content = AnyView(
-                ZStack {
-                    if let fillColor, fillColor != .clear { transformed.fill(fillColor) }
-                    if let strokeColor, strokeColor != .clear {
-                        transformed.stroke(
-                            strokeColor,
-                            style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round, lineJoin: .round, dash: dash)
-                        )
-                    }
+            let basePath = ZStack {
+                if let fillColor, fillColor != .clear { transformed.fill(fillColor) }
+                if let strokeColor, strokeColor != .clear {
+                    transformed.stroke(
+                        strokeColor,
+                        style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round, lineJoin: .round, dash: dash)
+                    )
                 }
-            )
+            }
+            if let handler = effectiveClickHandler {
+                content = AnyView(
+                    basePath
+                        .contentShape(transformed)
+                        .onTapGesture { onDispatch(handler, []) }
+                )
+            } else {
+                content = AnyView(basePath.allowsHitTesting(false))
+            }
 
         case .svgText:
             let x = CGFloat(element.props["x"]?.doubleValue ?? 0) * scale + localOriginX
@@ -500,34 +540,37 @@ struct VelaUiSvgView: View {
             default: x + labelFrameWidth * 0.5
             }
 
-            content = AnyView(
-                Text(text)
-                    .font(
-                        isMono
-                            ? .system(size: scaledFont, weight: weight, design: .monospaced)
-                            : .system(size: scaledFont, weight: weight)
-                    )
-                    .foregroundStyle(fillColor)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .frame(width: labelFrameWidth, alignment: alignment)
-                    .position(x: positionedX, y: positionedY)
-            )
+            let baseText = Text(text)
+                .font(
+                    isMono
+                        ? .system(size: scaledFont, weight: weight, design: .monospaced)
+                        : .system(size: scaledFont, weight: weight)
+                )
+                .foregroundStyle(fillColor)
+                .lineLimit(1)
+                .fixedSize()
+
+            if let handler = ownClickHandler {
+                content = AnyView(
+                    baseText
+                        .contentShape(Rectangle())
+                        .onTapGesture { onDispatch(handler, []) }
+                        .frame(width: labelFrameWidth, alignment: alignment)
+                        .position(x: positionedX, y: positionedY)
+                )
+            } else {
+                content = AnyView(
+                    baseText
+                        .frame(width: labelFrameWidth, alignment: alignment)
+                        .allowsHitTesting(false)
+                        .position(x: positionedX, y: positionedY)
+                )
+            }
 
         default:
             content = AnyView(EmptyView())
         }
 
-        if let clickHandler {
-            return AnyView(
-                content
-                    .opacity(opacity)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        onDispatch(clickHandler, [])
-                    }
-            )
-        }
         return AnyView(content.opacity(opacity))
     }
 
@@ -564,6 +607,10 @@ struct VelaUiSvgLayout: Sendable, Equatable {
     let originY: Double
     let needsHorizontalScroll: Bool
 
+    private static let translateRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"translate\(\s*([-+]?(?:\d+\.?\d*|\.\d+))(?:\s*[,\s]\s*([-+]?(?:\d+\.?\d*|\.\d+)))?\s*\)"#
+    )
+
     static func compute(
         viewBoxMinX: Double,
         viewBoxMinY: Double,
@@ -572,36 +619,42 @@ struct VelaUiSvgLayout: Sendable, Equatable {
         availableWidth: Double,
         explicitHeight: Double? = nil
     ) -> VelaUiSvgLayout {
-        let safeBoxW = max(1.0, viewBoxWidth)
-        let safeBoxH = max(1.0, viewBoxHeight)
-        let safeAvailW = max(1.0, availableWidth)
+        let safeMinX = viewBoxMinX.isFinite ? viewBoxMinX : 0.0
+        let safeMinY = viewBoxMinY.isFinite ? viewBoxMinY : 0.0
+        let safeBoxW = viewBoxWidth.isFinite && viewBoxWidth > 0 ? viewBoxWidth : 320.0
+        let safeBoxH = viewBoxHeight.isFinite && viewBoxHeight > 0 ? viewBoxHeight : 120.0
+        let safeAvailW = availableWidth.isFinite && availableWidth > 0 ? availableWidth : 360.0
+        let clampedExplicitHeight: Double? = {
+            guard let explicitHeight, explicitHeight.isFinite, explicitHeight > 0 else { return nil }
+            return min(maxHeight, max(minHeight, explicitHeight))
+        }()
         let fitWidthScale = safeAvailW / safeBoxW
 
         if fitWidthScale < minReadableScale {
             let maxCanvasW = max(safeAvailW, maxScrollCanvasWidth)
             let scaleByMaxW = maxCanvasW / safeBoxW
             let initialScale = max(fitWidthScale, min(minReadableScale, scaleByMaxW))
-            let clampedHeight = min(maxHeight, max(minHeight, safeBoxH * initialScale))
-            let finalScale = min(initialScale, clampedHeight / safeBoxH)
+            let naturalHeight = min(maxHeight, max(minHeight, safeBoxH * initialScale))
+            let targetHeight = clampedExplicitHeight ?? naturalHeight
+            let finalScale = min(initialScale, targetHeight / safeBoxH)
             let finalCanvasWidth = max(safeAvailW, safeBoxW * finalScale)
-            let originX = (finalCanvasWidth - safeBoxW * finalScale) * 0.5 - viewBoxMinX * finalScale
-            let originY = (clampedHeight - safeBoxH * finalScale) * 0.5 - viewBoxMinY * finalScale
+            let originX = (finalCanvasWidth - safeBoxW * finalScale) * 0.5 - safeMinX * finalScale
+            let originY = (targetHeight - safeBoxH * finalScale) * 0.5 - safeMinY * finalScale
             return VelaUiSvgLayout(
                 scale: finalScale,
                 canvasWidth: finalCanvasWidth,
-                canvasHeight: clampedHeight,
+                canvasHeight: targetHeight,
                 originX: originX,
                 originY: originY,
                 needsHorizontalScroll: finalCanvasWidth > safeAvailW + 1.0
             )
         }
 
-        let clampedExplicitHeight = explicitHeight.map { min(maxHeight, max(minHeight, $0)) }
         let naturalHeight = min(maxHeight, max(minHeight, safeBoxH * fitWidthScale))
         let targetHeight = clampedExplicitHeight ?? naturalHeight
         let scale = min(fitWidthScale, targetHeight / safeBoxH)
-        let originX = (safeAvailW - safeBoxW * scale) * 0.5 - viewBoxMinX * scale
-        let originY = (targetHeight - safeBoxH * scale) * 0.5 - viewBoxMinY * scale
+        let originX = (safeAvailW - safeBoxW * scale) * 0.5 - safeMinX * scale
+        let originY = (targetHeight - safeBoxH * scale) * 0.5 - safeMinY * scale
         return VelaUiSvgLayout(
             scale: scale,
             canvasWidth: safeAvailW,
@@ -621,10 +674,9 @@ struct VelaUiSvgLayout: Sendable, Equatable {
     static func parseTranslateOffset(_ transform: String?) -> (dx: Double, dy: Double) {
         guard let raw = transform?.trimmingCharacters(in: .whitespacesAndNewlines),
             !raw.isEmpty,
-            raw.count <= 256
+            raw.count <= 256,
+            let regex = translateRegex
         else { return (0, 0) }
-        let pattern = #"translate\(\s*([-+]?(?:\d+\.?\d*|\.\d+))(?:\s*[,\s]\s*([-+]?(?:\d+\.?\d*|\.\d+)))?\s*\)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return (0, 0) }
         let ns = raw as NSString
         var totalX = 0.0
         var totalY = 0.0

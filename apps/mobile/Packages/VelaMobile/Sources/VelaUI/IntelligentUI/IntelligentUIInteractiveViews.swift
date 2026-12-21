@@ -365,10 +365,17 @@ struct VelaUiSelectView: View {
         }
     }
 
+    private var explicitValue: String? {
+        node.props["value"]?.displayString
+    }
+
     private func selectedOption(in opts: [ParsedSelectOption]) -> ParsedSelectOption? {
-        if let explicit = node.props["value"]?.displayString, !explicit.isEmpty {
+        if let explicit = explicitValue {
             if let match = opts.first(where: { $0.value == explicit }) {
                 return match
+            }
+            if explicit.isEmpty {
+                return nil
             }
             return ParsedSelectOption(id: "explicit:\(explicit)", value: explicit, label: explicit, disabled: false)
         }
@@ -381,7 +388,8 @@ struct VelaUiSelectView: View {
     var body: some View {
         let opts = options
         let current = selectedOption(in: opts)
-        let currentValue = current?.value ?? ""
+        let selectedValue: String? = current?.value
+        let committedValue: String? = explicitValue ?? current?.value
         let displayText = current?.label ?? placeholder ?? "Select"
         let isPlaceholder = current == nil
         let hasLabel = !(label?.isEmpty ?? true)
@@ -390,11 +398,11 @@ struct VelaUiSelectView: View {
         Menu {
             ForEach(opts) { opt in
                 Button {
-                    if let handler = onChangeHandler, opt.value != currentValue, !opt.disabled {
+                    if let handler = onChangeHandler, opt.value != committedValue, !opt.disabled {
                         onDispatch(handler, [.string(opt.value)])
                     }
                 } label: {
-                    if opt.value == currentValue {
+                    if let selectedValue, opt.value == selectedValue {
                         Label(opt.label, systemImage: "checkmark")
                     } else {
                         Text(opt.label)

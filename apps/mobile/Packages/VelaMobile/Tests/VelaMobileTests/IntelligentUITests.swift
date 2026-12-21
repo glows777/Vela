@@ -625,6 +625,33 @@ struct IntelligentUITests {
         #expect(huge.needsHorizontalScroll == true)
         #expect(huge.canvasWidth <= VelaUiSvgLayout.maxScrollCanvasWidth + 0.5)
 
+        // Explicit height is honored consistently in the wide/scroll branch too.
+        let wideCompact = VelaUiSvgLayout.compute(
+            viewBoxMinX: 0,
+            viewBoxMinY: 0,
+            viewBoxWidth: 740,
+            viewBoxHeight: 320,
+            availableWidth: 361,
+            explicitHeight: 100
+        )
+        #expect(abs(wideCompact.canvasHeight - 100) < 0.001)
+        #expect(abs(wideCompact.scale - (100.0 / 320.0)) < 0.001)
+        #expect(wideCompact.needsHorizontalScroll == false)
+
+        // Non-finite inputs never produce NaN/Infinity geometry.
+        let nonFinite = VelaUiSvgLayout.compute(
+            viewBoxMinX: .nan,
+            viewBoxMinY: -.infinity,
+            viewBoxWidth: .infinity,
+            viewBoxHeight: .nan,
+            availableWidth: .nan,
+            explicitHeight: .infinity
+        )
+        #expect(nonFinite.scale.isFinite && nonFinite.scale > 0)
+        #expect(nonFinite.canvasWidth.isFinite && nonFinite.canvasWidth > 0)
+        #expect(nonFinite.canvasHeight.isFinite && nonFinite.canvasHeight > 0)
+        #expect(nonFinite.originX.isFinite && nonFinite.originY.isFinite)
+
         // Translate parser accumulates safe translate transforms and ignores garbage.
         let single = VelaUiSvgLayout.parseTranslateOffset("translate(12, -4.5)")
         #expect(abs(single.dx - 12.0) < 0.001 && abs(single.dy - (-4.5)) < 0.001)
