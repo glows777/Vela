@@ -14,7 +14,6 @@ import type {
   ThemePresetId,
 } from '../../shared/bridge.ts'
 import {
-  CURATED_ACCENT_SWATCHES,
   DEFAULT_THEME_PRESET,
   THEME_PRESET_LIST,
 } from '../../shared/theme-palettes.ts'
@@ -24,6 +23,10 @@ import { cn } from '../ui/cn.ts'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import { Switch } from '../ui/switch.tsx'
+import {
+  CuratedAccentSwatches,
+  CustomAccentInputs,
+} from './custom-accent-controls.tsx'
 import { styles } from './theme-popover-styles.ts'
 import { useCustomAccent } from './use-custom-accent.ts'
 
@@ -90,20 +93,19 @@ export function ThemePopover({
     [onUpdate],
   )
 
+  const accent = useCustomAccent({
+    appearance,
+    resolvedMode,
+    onUpdate: commitUpdate,
+  })
   const {
     activeAccent,
-    pickerHex,
-    draftHex,
     hasCustomAccent,
     previewAccent,
-    handleHexChange,
-    handleHexBlur,
-    resetAccent,
     cancelAndClear,
     updateWithPending,
-    flush,
     settle,
-  } = useCustomAccent({ appearance, resolvedMode, onUpdate: commitUpdate })
+  } = accent
 
   const closePopover = useCallback(
     (restoreFocus = false) => {
@@ -318,73 +320,26 @@ export function ThemePopover({
                   <div className={styles.customBlock}>
                     <div className={styles.customHead}>
                       <span>Custom color</span>
-                      <fieldset
-                        className={styles.accentPicks}
-                        aria-label="Quick accent colors"
-                      >
-                        {CURATED_ACCENT_SWATCHES.map((swatch) => (
-                          <button
-                            key={swatch.hex}
-                            type="button"
-                            className={styles.accentDot}
-                            style={{ backgroundColor: swatch.hex }}
-                            data-accent-cancel="true"
-                            aria-label={`Use ${swatch.label} accent`}
-                            aria-pressed={
-                              !isHighContrast && activeAccent === swatch.hex
-                            }
-                            title={`${swatch.label} (${swatch.hex.toUpperCase()})`}
-                            onClick={() => previewAccent(swatch.hex, true)}
-                          />
-                        ))}
-                      </fieldset>
+                      <CuratedAccentSwatches
+                        ariaLabel="Quick accent colors"
+                        fieldsetClassName={styles.accentPicks}
+                        dotClassName={styles.accentDot}
+                        isHighContrast={isHighContrast}
+                        activeAccent={activeAccent}
+                        onSelectSwatch={(hex) => previewAccent(hex, true)}
+                      />
                     </div>
 
-                    <div className={styles.customRow}>
-                      <label
-                        className={styles.colorWell}
-                        title="Pick custom theme color"
-                      >
-                        <input
-                          type="color"
-                          className={styles.colorInput}
-                          aria-label="Pick custom theme color"
-                          value={pickerHex}
-                          onChange={(event) =>
-                            previewAccent(event.target.value, false)
-                          }
-                          onBlur={(event) => flush(event.relatedTarget)}
-                        />
-                      </label>
-                      <input
-                        type="text"
-                        className={styles.hexInput}
-                        aria-label="Custom theme hex color"
-                        placeholder="#HEX"
-                        maxLength={7}
-                        spellCheck={false}
-                        value={draftHex}
-                        onChange={(event) =>
-                          handleHexChange(event.target.value)
-                        }
-                        onBlur={(event) => handleHexBlur(event.relatedTarget)}
-                        onKeyDown={(event) => {
-                          if (event.key === 'Enter') {
-                            event.preventDefault()
-                            handleHexBlur()
-                          }
-                        }}
-                      />
-                      <button
-                        type="button"
-                        className={styles.resetBtn}
-                        data-accent-cancel="true"
-                        disabled={!hasCustomAccent}
-                        onClick={resetAccent}
-                      >
-                        Reset
-                      </button>
-                    </div>
+                    <CustomAccentInputs
+                      accent={accent}
+                      rowClassName={styles.customRow}
+                      colorWellClassName={styles.colorWell}
+                      colorInputClassName={styles.colorInput}
+                      colorAriaLabel="Pick custom theme color"
+                      hexInputClassName={styles.hexInput}
+                      hexAriaLabel="Custom theme hex color"
+                      resetBtnClassName={styles.resetBtn}
+                    />
 
                     <div
                       className={cn(

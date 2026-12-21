@@ -7,19 +7,14 @@ import { type ReactNode, useCallback, useContext, useMemo } from 'react'
 import type { Message, Project, Session } from '../../shared/bridge.ts'
 import { formatVelaOpenArtifactsSession } from '../../shared/open-artifacts.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
-import {
-  composerDraft,
-  requestSessionFocus,
-} from '../components/composer-drafts.ts'
 import { isSessionRunning } from '../format.ts'
 import { InspectorNavigation } from '../session/inspector-navigation.ts'
-import { sendInSession } from '../store.ts'
-import {
-  type ArtifactFeedbackOutcome,
-  SessionArtifactsContext,
-} from './artifact-context.tsx'
+import { SessionArtifactsContext } from './artifact-context.tsx'
 import { prependActiveOpenArtifactContext } from './open-artifacts-store.ts'
-import { useSessionArtifacts } from './use-session-artifacts.ts'
+import {
+  sendSessionArtifactFeedback,
+  useSessionArtifacts,
+} from './use-session-artifacts.ts'
 
 function resolveProjectWorkspaceCwd(
   session: Session,
@@ -90,25 +85,14 @@ export function ProjectSessionArtifactsProvider({
   }, [navigation])
 
   const handleSendFeedback = useCallback(
-    async (
-      text: string,
-      mode: 'send' | 'draft' = 'send',
-    ): Promise<ArtifactFeedbackOutcome> => {
-      if (mode === 'send' && !session.archived) {
-        const sent = await sendInSession(
-          project,
-          session,
-          text,
-          onError ?? (() => {}),
-        )
-        if (sent) return 'sent'
-      }
-      const draft = composerDraft(`session:${session.sessionId}`)
-      const existing = draft.text
-      draft.write(existing ? `${existing}\n\n${text}` : text)
-      requestSessionFocus(session.sessionId)
-      return 'drafted'
-    },
+    (text: string, mode: 'send' | 'draft' = 'send') =>
+      sendSessionArtifactFeedback({
+        project,
+        session,
+        text,
+        mode,
+        onError,
+      }),
     [onError, project, session],
   )
 

@@ -1,7 +1,7 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
 import { useReducedMotion } from 'motion/react'
-import type { ComponentPropsWithoutRef, ReactNode } from 'react'
+import type { ComponentPropsWithoutRef, ReactNode, RefObject } from 'react'
 import {
   createContext,
   useCallback,
@@ -130,6 +130,52 @@ export function useDialogPresence(open: boolean, exitMs = 125) {
   }, [])
 
   return { present: open || present, contentRef }
+}
+
+/** Dismisses an anchored non-modal popover on outside `mousedown` or `Escape`. */
+export function usePopoverDismiss(
+  open: boolean,
+  wrapRef: RefObject<HTMLElement | null>,
+  onClose: () => void,
+  options?: { stopEscapePropagation?: boolean },
+): void {
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+  const stopEscape = options?.stopEscapePropagation === true
+
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (event: MouseEvent) => {
+      if (
+        wrapRef.current &&
+        event.target instanceof Node &&
+        !wrapRef.current.contains(event.target)
+      ) {
+        onCloseRef.current()
+      }
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        if (stopEscape) event.stopPropagation()
+        onCloseRef.current()
+      }
+    }
+    window.addEventListener('mousedown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [open, wrapRef, stopEscape])
+}
+
+/** Convenience state + presence + outside/Escape dismissal hook for anchored non-modal popovers. */
+export function useAnchoredPopover(exitMs = 105) {
+  const [open, setOpen] = useState(false)
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const { present, contentRef } = useDialogPresence(open, exitMs)
+  usePopoverDismiss(open, wrapRef, () => setOpen(false))
+  return { open, setOpen, wrapRef, present, contentRef }
 }
 
 /** Prevents a pointerdown from the gesture that reopened an exiting dialog from dismissing it. */

@@ -645,76 +645,75 @@ export function Composer({
           )}
           <LayoutGroup id={`${draftKey}-actions`}>
             <div className={styles.actions}>
-              <AnimatePresence mode="popLayout" initial={false}>
-                {onStop ? (
-                  <motion.button
-                    key="stop"
-                    type="button"
-                    layout={reduced ? false : 'position'}
-                    className={cn(styles.send, canSend && styles.stopSecondary)}
-                    data-composer-stop="true"
-                    aria-label="Stop"
-                    initial={reduced ? false : { opacity: 0, scale: 0.78 }}
-                    animate={{ opacity: 1, scale: 1, pointerEvents: 'unset' }}
-                    exit={
-                      reduced
-                        ? { opacity: 0, transition: velaMotion.instant }
-                        : {
-                            opacity: 0,
-                            scale: 0.78,
-                            pointerEvents: 'none',
-                            transition: {
-                              duration: velaMotion.duration.micro,
-                            },
-                          }
-                    }
-                    whileTap={reduced ? undefined : { scale: 0.96 }}
-                    transition={
-                      reduced ? velaMotion.instant : velaMotion.spring.snappy
-                    }
-                    onClick={onStop}
-                  >
-                    <Square size={11} fill="currentColor" aria-hidden="true" />
-                  </motion.button>
-                ) : null}
-                {canSend || !onStop ? (
-                  <motion.button
-                    key="send"
-                    type="submit"
-                    layout={reduced ? false : 'position'}
-                    className={styles.send}
-                    aria-label="Send"
-                    disabled={sendDisabled}
-                    initial={reduced ? false : { opacity: 0, scale: 0.78 }}
-                    animate={{ opacity: 1, scale: 1, pointerEvents: 'unset' }}
-                    exit={
-                      reduced
-                        ? { opacity: 0, transition: velaMotion.instant }
-                        : {
-                            opacity: 0,
-                            scale: 0.78,
-                            pointerEvents: 'none',
-                            transition: {
-                              duration: velaMotion.duration.micro,
-                            },
-                          }
-                    }
-                    whileTap={
-                      reduced || sendDisabled ? undefined : { scale: 0.96 }
-                    }
-                    transition={
-                      reduced ? velaMotion.instant : velaMotion.spring.snappy
-                    }
-                  >
-                    <ArrowUp
-                      size={16}
-                      strokeWidth={2.5}
-                      aria-hidden="true"
-                      className="transition-transform duration-[160ms] ease-vela-spring [button:not(:disabled):hover>&]:-translate-y-px"
-                    />
-                  </motion.button>
-                ) : null}
-              </AnimatePresence>
+              {(() => {
+                const actionBtnMotion = {
+                  layout: reduced ? (false as const) : ('position' as const),
+                  initial: reduced ? false : { opacity: 0, scale: 0.78 },
+                  animate: {
+                    opacity: 1,
+                    scale: 1,
+                    pointerEvents: 'unset' as const,
+                  },
+                  exit: reduced
+                    ? { opacity: 0, transition: velaMotion.instant }
+                    : {
+                        opacity: 0,
+                        scale: 0.78,
+                        pointerEvents: 'none' as const,
+                        transition: {
+                          duration: velaMotion.duration.micro,
+                        },
+                      },
+                  transition: reduced
+                    ? velaMotion.instant
+                    : velaMotion.spring.snappy,
+                }
+                return (
+                  <AnimatePresence mode="popLayout" initial={false}>
+                    {onStop ? (
+                      <motion.button
+                        key="stop"
+                        type="button"
+                        {...actionBtnMotion}
+                        className={cn(
+                          styles.send,
+                          canSend && styles.stopSecondary,
+                        )}
+                        data-composer-stop="true"
+                        aria-label="Stop"
+                        whileTap={reduced ? undefined : { scale: 0.96 }}
+                        onClick={onStop}
+                      >
+                        <Square
+                          size={11}
+                          fill="currentColor"
+                          aria-hidden="true"
+                        />
+                      </motion.button>
+                    ) : null}
+                    {canSend || !onStop ? (
+                      <motion.button
+                        key="send"
+                        type="submit"
+                        {...actionBtnMotion}
+                        className={styles.send}
+                        aria-label="Send"
+                        disabled={sendDisabled}
+                        whileTap={
+                          reduced || sendDisabled ? undefined : { scale: 0.96 }
+                        }
+                      >
+                        <ArrowUp
+                          size={16}
+                          strokeWidth={2.5}
+                          aria-hidden="true"
+                          className="transition-transform duration-[160ms] ease-vela-spring [button:not(:disabled):hover>&]:-translate-y-px"
+                        />
+                      </motion.button>
+                    ) : null}
+                  </AnimatePresence>
+                )
+              })()}
             </div>
           </LayoutGroup>
         </div>

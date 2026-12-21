@@ -19,12 +19,11 @@ import type {
 } from '../../shared/workspace-inspector.ts'
 import type { SessionDiffOptions } from '../../shared/worktree.ts'
 import { ArtifactsPanel } from '../artifacts/artifacts-panel.tsx'
-import { useSessionArtifacts } from '../artifacts/use-session-artifacts.ts'
 import {
-  appendSessionFileMention,
-  composerDraft,
-  requestSessionFocus,
-} from '../components/composer-drafts.ts'
+  sendSessionArtifactFeedback,
+  useSessionArtifacts,
+} from '../artifacts/use-session-artifacts.ts'
+import { appendSessionFileMention } from '../components/composer-drafts.ts'
 import {
   ResizableRightDrawer,
   useResizableRightDrawer,
@@ -37,12 +36,7 @@ import { CommitPanel } from '../inspector/commit-panel.tsx'
 import { FilesPanel } from '../inspector/files-panel.tsx'
 import { compactDesktopSession, inspectDesktopSession } from '../owner-api.ts'
 import type { Snapshot } from '../store.ts'
-import {
-  errorMessage,
-  sendInSession,
-  shallowEqual,
-  useStoreSelector,
-} from '../store.ts'
+import { errorMessage, shallowEqual, useStoreSelector } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs.tsx'
@@ -279,20 +273,14 @@ export function SessionInspector({
     [selectTab],
   )
   const sendArtifactFeedback = useCallback(
-    async (
-      text: string,
-      mode: 'send' | 'draft' = 'send',
-    ): Promise<'sent' | 'drafted'> => {
-      if (mode === 'send' && !session.archived) {
-        const sent = await sendInSession(project, session, text, setError)
-        if (sent) return 'sent'
-      }
-      const draft = composerDraft(`session:${session.sessionId}`)
-      const existing = draft.text
-      draft.write(existing ? `${existing}\n\n${text}` : text)
-      requestSessionFocus(session.sessionId)
-      return 'drafted'
-    },
+    (text: string, mode: 'send' | 'draft' = 'send') =>
+      sendSessionArtifactFeedback({
+        project,
+        session,
+        text,
+        mode,
+        onError: setError,
+      }),
     [project, session],
   )
   const sessionArtifacts = useSessionArtifacts({

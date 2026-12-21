@@ -879,3 +879,53 @@ test('maximized SessionInspector reserves 84px macOS traffic-light clearance whe
     '14px',
   )
 }, 30_000)
+
+test('ResizableRightDrawer persists keyboard/pointer resize in localStorage and hides resizer in overlay viewport', async () => {
+  const session = makeLocalSession({ sessionId: 'sess-drawer-resize-1' })
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.evaluate(
+    ({ session, project }) => {
+      localStorage.removeItem('vela:inspector-width')
+      window.__mountSessionInspector?.({
+        session,
+        project,
+        initialTab: 'Overview',
+      })
+    },
+    { session, project: LOCAL_PROJECT },
+  )
+
+  const inspector = page.getByRole('complementary', { name: 'Inspector' })
+  const resizer = inspector.getByRole('separator', {
+    name: 'Resize inspector panel',
+  })
+  await resizer.waitFor()
+
+  const initialWidth = Number(await resizer.getAttribute('aria-valuenow'))
+  expect(initialWidth).toBeGreaterThanOrEqual(320)
+
+  // Keyboard ArrowLeft widens by 24px and writes to localStorage
+  await resizer.focus()
+  await page.keyboard.press('ArrowLeft')
+  const widened = Number(await resizer.getAttribute('aria-valuenow'))
+  expect(widened).toBe(initialWidth + 24)
+  expect(
+    await page.evaluate(() => localStorage.getItem('vela:inspector-width')),
+  ).toBe(String(widened))
+
+  // Double-clicking the handle resets width and clears localStorage key
+  await resizer.dblclick()
+  expect(Number(await resizer.getAttribute('aria-valuenow'))).toBe(initialWidth)
+  expect(
+    await page.evaluate(() => localStorage.getItem('vela:inspector-width')),
+  ).toBeNull()
+
+  // Narrow viewport (<= RAIL_OVERLAY_BREAKPOINT 1040px) enters overlay mode and hides resizer
+  await page.setViewportSize({ width: 980, height: 800 })
+  await resizer.waitFor({ state: 'detached' })
+  expect(await resizer.count()).toBe(0)
+
+  // Restoring desktop viewport brings the resizer handle back
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await resizer.waitFor()
+}, 30_000)

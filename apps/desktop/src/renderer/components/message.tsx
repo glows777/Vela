@@ -381,26 +381,32 @@ export const MessageView = memo(function MessageView({
       </div>
       {segments ? (
         segments.map((segment) => {
+          const renderPart = (
+            part: DisplayMessage,
+            opts: { inStepBlock?: boolean; live?: boolean },
+          ) => (
+            <div
+              key={part.id}
+              data-message-id={part.id}
+              data-reading-id={part.id}
+              data-run={part.runId}
+              className={styles.assistant}
+              ref={partAnchor?.id === part.id ? partAnchor.ref : undefined}
+            >
+              <AssistantBody
+                message={part}
+                suppressRollup
+                inStepBlock={opts.inStepBlock}
+                liveAnswer={opts.live}
+                activeTodoToolId={activeTodoToolId}
+              />
+              {renderPartActionBar(part)}
+            </div>
+          )
           if (segment.kind === 'plain') {
-            const { part } = segment
-            return (
-              <div
-                key={part.id}
-                data-message-id={part.id}
-                data-reading-id={part.id}
-                data-run={part.runId}
-                className={styles.assistant}
-                ref={partAnchor?.id === part.id ? partAnchor.ref : undefined}
-              >
-                <AssistantBody
-                  message={part}
-                  suppressRollup
-                  liveAnswer={liveAnswer && segment === segments.at(-1)}
-                  activeTodoToolId={activeTodoToolId}
-                />
-                {renderPartActionBar(part)}
-              </div>
-            )
+            return renderPart(segment.part, {
+              live: liveAnswer && segment === segments.at(-1),
+            })
           }
           const {
             answerPart,
@@ -426,26 +432,9 @@ export const MessageView = memo(function MessageView({
                 }
                 defaultOpen={anchorInRollup}
               >
-                {processParts.map((part) => (
-                  <div
-                    key={part.id}
-                    data-message-id={part.id}
-                    data-reading-id={part.id}
-                    data-run={part.runId}
-                    className={styles.assistant}
-                    ref={
-                      partAnchor?.id === part.id ? partAnchor.ref : undefined
-                    }
-                  >
-                    <AssistantBody
-                      message={part}
-                      suppressRollup
-                      inStepBlock
-                      activeTodoToolId={activeTodoToolId}
-                    />
-                    {renderPartActionBar(part)}
-                  </div>
-                ))}
+                {processParts.map((part) =>
+                  renderPart(part, { inStepBlock: true }),
+                )}
                 {processMessage ? (
                   <AssistantBody
                     message={processMessage}
