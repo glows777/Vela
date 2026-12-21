@@ -764,4 +764,131 @@ describe('OpenArtifactsClient lifecycle, shell bridge, and teardown', () => {
       canStart: false,
     })
   })
+
+  test('guards in-flight enrichment against disconnect/reconnect races, preserves cached workspace/root, and surfaces lookup errors (#1103)', async () => {
+    const fake = await trackDaemon()
+    const enrichStarted = Promise.withResolvers<void>()
+    const enrichGate = Promise.withResolvers<void>()
+    let enrichMode: 'hold' | 'fail' | 'ok' = 'hold'
+    let snapshotTitle = 'Deck v1'
+    const events: OpenArtifactsEvent[] = []
+    const logs: string[] = []
+
+    const client = trackClient(
+      new OpenArtifactsClient({
+        home: fake.home,
+        env: {},
+        reconnect: { minMs: 25, maxMs: 50 },
+        log: (line) => logs.push(line),
+        fetchLibraryArtifacts: async () => ({
+          artifacts: [
+            {
+              id: 'art-race',
+              url: 'open-artifacts://artifact/art-race',
+              title: snapshotTitle,
+              type: 'slides',
+              root: '/repo/vela/artifacts/deck',
+              project: '/repo/vela',
+              updatedAt: '2026-12-21T05:00:00Z',
+            },
+          ],
+        }),
+        fetchArtifactRecord: async (_harness, id) => {
+          if (enrichMode === 'hold') {
+            enrichStarted.resolve()
+            await enrichGate.promise
+            return {
+              id,
+              url: `open-artifacts://artifact/${id}`,
+              title: 'Stale v1',
+              type: 'slides',
+              root: '/repo/vela/artifacts/deck',
+              project: '/repo/vela',
+              updatedAt: '2026-12-21T05:00:00Z',
+            }
+          }
+          if (enrichMode === 'fail') {
+            throw new Error('enrichment lookup timed out')
+          }
+          return {
+            id,
+            url: `open-artifacts://artifact/${id}`,
+            title: 'Deck v3',
+            type: 'slides',
+            root: '/repo/vela/artifacts/deck',
+            project: '/repo/vela',
+            updatedAt: '2026-12-21T05:10:00Z',
+          }
+        },
+      }),
+    )
+    client.subscribe((event) => events.push(event))
+    await client.start()
+
+    // Trigger live update for already-hydrated external card while enrichment is held:
+    // synchronous cache must preserve workspace + root during in-flight enrichment.
+    fake.setArtifact({
+      id: 'art-race',
+      title: 'Live v1',
+      type: 'slides',
+      updatedAt: '2026-12-21T05:01:00Z',
+    })
+    fake.emit({ type: 'artifacts/changed', id: 'art-race', author: 'agent' })
+    await enrichStarted.promise
+    const midFlight = await client.listArtifacts({ workspace: '/repo/vela' })
+    expect(midFlight).toHaveLength(1)
+    expect(midFlight[0]!.workspace).toBe('/repo/vela')
+    expect(midFlight[0]!.root).toBe('/repo/vela/artifacts/deck')
+
+    // Drop connection and reconnect with newer hydrated v2 BEFORE the old enrichment settles.
+    snapshotTitle = 'Hydrated v2'
+    fake.drop()
+    await waitFor(() =>
+      events.some((e) => e.type === 'status' && e.status.state === 'offline'),
+    )
+    await waitFor(
+      async () =>
+        client.getStatusSync().state === 'connected' &&
+        (await client.listArtifacts())[0]?.title === 'Hydrated v2',
+    )
+
+    // Now release the stale gen-1 enrichment: it MUST be ignored and NEVER overwrite Hydrated v2.
+    const countBefore = events.filter((e) => e.type === 'artifact').length
+    enrichGate.resolve()
+    await Bun.sleep(40)
+    expect(events.filter((e) => e.type === 'artifact').length).toBe(countBefore)
+    expect((await client.listArtifacts())[0]?.title).toBe('Hydrated v2')
+
+    // Real enrichment error surfaces explicitly via status.error and log, while preserving workspace/root.
+    enrichMode = 'fail'
+    fake.setArtifact({
+      id: 'art-race',
+      title: 'Live v2.5',
+      type: 'slides',
+      updatedAt: '2026-12-21T05:05:00Z',
+    })
+    fake.emit({ type: 'artifacts/changed', id: 'art-race', author: 'agent' })
+    await waitFor(() =>
+      Boolean(
+        client.getStatusSync().error?.includes('enrichment lookup timed out'),
+      ),
+    )
+    expect(logs.some((l) => l.includes('enrichment lookup timed out'))).toBe(
+      true,
+    )
+    const afterFail = await client.listArtifacts({ workspace: '/repo/vela' })
+    expect(afterFail[0]?.workspace).toBe('/repo/vela')
+    expect(afterFail[0]?.root).toBe('/repo/vela/artifacts/deck')
+
+    // Subsequent successful enrichment clears the enrichment error cleanly.
+    enrichMode = 'ok'
+    fake.setArtifact({
+      id: 'art-race',
+      title: 'Deck v3',
+      type: 'slides',
+      updatedAt: '2026-12-21T05:10:00Z',
+    })
+    fake.emit({ type: 'artifacts/changed', id: 'art-race', author: 'agent' })
+    await waitFor(() => client.getStatusSync().error === undefined)
+  })
 })

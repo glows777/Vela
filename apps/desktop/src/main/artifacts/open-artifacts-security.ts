@@ -196,6 +196,104 @@ export function isAllowedShellUrl(
   )
 }
 
+export type OpenArtifactsSubframeContext = {
+  isInitiatedByMainFrame: boolean
+  frameUrl?: string | null
+  initiatorUrl?: string | null
+  parentFrameUrl?: string | null
+}
+
+function isBlankContextUrl(raw: string | null | undefined): boolean {
+  return !raw || raw === 'about:blank'
+}
+
+/**
+ * Matches local Open Artifacts daemon-proxied type/frame sandbox origins on the
+ * exact connected daemon port (`http://<label>.type.localhost:<port>` and
+ * `http://<label>.frame.localhost:<port>`), preventing a synchronous
+ * `will-frame-navigate` race before the async `embed/origins` broadcast arrives.
+ */
+function isDaemonSubdomainUrl(
+  rawUrl: string,
+  daemonOrigin: string | null | undefined,
+): boolean {
+  if (
+    typeof rawUrl !== 'string' ||
+    rawUrl.length === 0 ||
+    rawUrl.length > MAX_URL_LENGTH ||
+    CONTROL_CHARS_RE.test(rawUrl)
+  ) {
+    return false
+  }
+  if (!daemonOrigin || !isLoopbackDaemonOrigin(daemonOrigin)) return false
+  let daemonParsed: URL
+  let parsed: URL
+  try {
+    daemonParsed = new URL(daemonOrigin)
+    parsed = new URL(rawUrl)
+  } catch {
+    return false
+  }
+  if (
+    parsed.protocol !== 'http:' ||
+    parsed.username !== '' ||
+    parsed.password !== '' ||
+    parsed.port !== daemonParsed.port
+  ) {
+    return false
+  }
+  const host = parsed.hostname.toLowerCase()
+  for (const suffix of ['.type.localhost', '.frame.localhost']) {
+    if (!host.endsWith(suffix)) continue
+    const prefix = host.slice(0, host.length - suffix.length)
+    if (!prefix) return false
+    return prefix.split('.').every((label) => SUBDOMAIN_LABEL_RE.test(label))
+  }
+  return false
+}
+
+/**
+ * Authorizes Electron `will-frame-navigate` events for Open Artifacts Shell
+ * frames and their nested type/frame sandbox iframes (e.g. `*.type.localhost:<port>`
+ * and `*.frame.localhost:<port>` from `embedOrigins()`).
+ *
+ * Strictly fail-closed:
+ * - Target URL MUST pass `isAllowedShellUrl` against the live daemon's allowlist
+ *   or match a daemon-proxied `*.type.localhost` / `*.frame.localhost` origin on
+ *   the exact connected daemon port.
+ * - For subframe-initiated or grandchild navigations, EVERY non-blank origin-bearing
+ *   context URL (`frameUrl`, `initiatorUrl`, `parentFrameUrl`) MUST also belong to
+ *   the live daemon's allowed origins, guaranteeing untrusted `vela-artifact://`
+ *   frames can never navigate themselves or child frames to loopback or daemon origins.
+ */
+export function isAllowedOpenArtifactsSubframeUrl(
+  targetUrl: string,
+  context: OpenArtifactsSubframeContext,
+  allowlist: OpenArtifactsEmbedOrigins | null,
+  approvedRemoteOrigins: ReadonlySet<string>,
+  fallbackDaemonOrigin?: string | null,
+): boolean {
+  if (!allowlist && !fallbackDaemonOrigin) return false
+  const isAllowed = (raw: string) =>
+    isAllowedShellUrl(
+      raw,
+      allowlist,
+      approvedRemoteOrigins,
+      fallbackDaemonOrigin,
+    ) || isDaemonSubdomainUrl(raw, fallbackDaemonOrigin)
+
+  if (!isAllowed(targetUrl)) return false
+  if (context.isInitiatedByMainFrame) return true
+
+  const contextUrls = [
+    context.frameUrl,
+    context.initiatorUrl,
+    context.parentFrameUrl,
+  ].filter((raw): raw is string => !isBlankContextUrl(raw))
+  if (contextUrls.length === 0) return false
+  return contextUrls.every(isAllowed)
+}
+
 /** Validates an external `http:`/`https:` link with no embedded credentials. */
 export function isSafeExternalHttpUrl(rawUrl: string): boolean {
   if (

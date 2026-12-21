@@ -63,6 +63,12 @@ export type FrameNavigationInput = {
   isInitiatedByMainFrame: boolean
   frameUrl?: string | null
   initiatorUrl?: string | null
+  /** Non-main-frame parent URL when the navigating frame is a nested grandchild iframe. */
+  parentFrameUrl?: string | null
+}
+
+export type FrameNavigationPolicyOptions = {
+  allowOpenArtifactsFrame?: (input: FrameNavigationInput) => boolean
 }
 
 type ParsedFrameOrigin =
@@ -98,50 +104,50 @@ function isEmptyOrBlankFrameUrl(url: string | null | undefined): boolean {
 /**
  * Confinement policy for Electron `will-frame-navigate` events on subframes.
  * Prevents untrusted `vela-artifact://` frames from navigating to loopback
- * services (`http://127.0.0.1:*`), other artifact tokens, or external origins.
+ * services (`http://127.0.0.1:*`), other artifact tokens, or external origins,
+ * while optionally delegating nested Open Artifacts Shell frames (`*.type.localhost`)
+ * to the live daemon's `embedOrigins()` allowlist.
  */
 export function shouldAllowFrameNavigation(
   input: FrameNavigationInput,
+  options?: FrameNavigationPolicyOptions,
 ): boolean {
   if (input.isMainFrame) return false
   const target = parseAllowedFrameUrl(input.url)
-  if (!target) return false
+  if (!target) {
+    return options?.allowOpenArtifactsFrame?.(input) === true
+  }
 
   if (input.isInitiatedByMainFrame) {
     return true
   }
 
   // Subframe-initiated or initiator-less (redirect / meta-refresh) navigation
-  // may only stay strictly same-origin within its own artifact token or loopback origin.
+  // may only stay strictly same-origin within its own artifact token or loopback origin
+  // (unless explicitly authorized by the live Open Artifacts embedOrigins policy).
   if (target.kind === 'about-blank') return false
 
   const hasFrame = !isEmptyOrBlankFrameUrl(input.frameUrl)
   const hasInitiator = !isEmptyOrBlankFrameUrl(input.initiatorUrl)
-  if (!hasFrame && !hasInitiator) return false
+  const hasParent = !isEmptyOrBlankFrameUrl(input.parentFrameUrl)
+  if (!hasFrame && !hasInitiator && !hasParent) return false
 
-  if (hasFrame) {
-    const frameOrigin = parseAllowedFrameUrl(input.frameUrl!)
-    if (
-      !frameOrigin ||
-      frameOrigin.kind !== target.kind ||
-      frameOrigin.origin !== target.origin
-    ) {
-      return false
-    }
-  }
+  const originsToCheck = [
+    ...(hasFrame ? [input.frameUrl!] : []),
+    ...(hasInitiator ? [input.initiatorUrl!] : []),
+    ...(hasParent ? [input.parentFrameUrl!] : []),
+  ]
+  const sameOriginAllowed = originsToCheck.every((raw) => {
+    const parsed = parseAllowedFrameUrl(raw)
+    return (
+      parsed !== null &&
+      parsed.kind === target.kind &&
+      parsed.origin === target.origin
+    )
+  })
+  if (sameOriginAllowed) return true
 
-  if (hasInitiator) {
-    const initiatorOrigin = parseAllowedFrameUrl(input.initiatorUrl!)
-    if (
-      !initiatorOrigin ||
-      initiatorOrigin.kind !== target.kind ||
-      initiatorOrigin.origin !== target.origin
-    ) {
-      return false
-    }
-  }
-
-  return true
+  return options?.allowOpenArtifactsFrame?.(input) === true
 }
 
 function makeTextResponse(

@@ -90,6 +90,8 @@ type OpenArtifactsArtifact = {
   publicUrl: string | null
   thumbnail: string | null
   updatedAt: string
+  /** Optional local filesystem root directory reported by the daemon (used to suppress duplicate sub-file cards). */
+  root?: string | null
 }
 
 export type OpenArtifactsArtifactCard = OpenArtifactsArtifact & {

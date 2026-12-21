@@ -10,14 +10,15 @@
  */
 
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
-import type {
-  OpenArtifactsArtifactCard,
-  OpenArtifactsBridge,
-  OpenArtifactsEvent,
-  OpenArtifactsSessionCaller,
-  OpenArtifactsShellEvent,
-  OpenArtifactsStatus,
-  OpenArtifactsViewResult,
+import {
+  type OpenArtifactsArtifactCard,
+  type OpenArtifactsBridge,
+  type OpenArtifactsEvent,
+  type OpenArtifactsSessionCaller,
+  type OpenArtifactsShellEvent,
+  type OpenArtifactsStatus,
+  type OpenArtifactsViewResult,
+  parseOpenArtifactsSession,
 } from '../../shared/open-artifacts.ts'
 import { vela } from '../vela.ts'
 
@@ -48,6 +49,7 @@ let snapshot: OpenArtifactsStoreSnapshot = {
 let started = false
 let unsubscribeIpc: (() => void) | null = null
 let activeBridge: OpenArtifactsBridge | null = null
+let refreshGeneration = 0
 
 const storeListeners = new Set<() => void>()
 const shellListeners = new Set<ShellEventListener>()
@@ -103,10 +105,17 @@ function applyArtifactReport(
 }
 
 function refreshCards(bridge: OpenArtifactsBridge): void {
+  const gen = ++refreshGeneration
   void bridge
     .listArtifacts()
     .then((listed) => {
-      if (activeBridge !== bridge) return
+      if (
+        activeBridge !== bridge ||
+        gen !== refreshGeneration ||
+        snapshot.status.state !== 'connected'
+      ) {
+        return
+      }
       snapshot = {
         ...snapshot,
         cards: sortCards(listed),
@@ -130,6 +139,7 @@ function handleEvent(bridge: OpenArtifactsBridge, event: OpenArtifactsEvent) {
         event.status.state === 'connected' &&
         Boolean(prevStatus.error) &&
         !event.status.error
+      if (event.status.state !== 'connected') refreshGeneration += 1
       snapshot = {
         ...snapshot,
         status: event.status,
@@ -141,6 +151,8 @@ function handleEvent(bridge: OpenArtifactsBridge, event: OpenArtifactsEvent) {
       return
     }
     case 'artifact': {
+      // Advance refreshGeneration so an older in-flight listArtifacts() cannot clobber a fresher live event.
+      refreshGeneration += 1
       snapshot = {
         ...snapshot,
         cards: applyArtifactReport(snapshot.cards, event.report),
@@ -150,6 +162,17 @@ function handleEvent(bridge: OpenArtifactsBridge, event: OpenArtifactsEvent) {
       return
     }
     case 'open': {
+      const targetId = resolveOpenArtifactsHostId(
+        event.request.url,
+        snapshot.cards,
+      )
+      const known =
+        targetId !== null &&
+        snapshot.cards.some(
+          (card) =>
+            card.url === event.request.url || `oa:${card.id}` === targetId,
+        )
+      if (!known) refreshCards(bridge)
       for (const listener of hostOpenListeners) listener(event.request)
       return
     }
@@ -279,24 +302,37 @@ export function subscribeOpenArtifactsShellEvents(
 
 function normalizePath(raw?: string | null): string {
   if (!raw) return ''
-  return raw.replace(/\/+$/, '')
+  const clean = raw.replaceAll('\\', '/').trim()
+  if (clean === '/') return '/'
+  return clean.replace(/\/+$/, '')
 }
 
-function matchesSessionFilter(
+function workspacePathMatches(
+  candidate: string | null | undefined,
+  workspaceCwd: string | undefined,
+): boolean {
+  const normCandidate = normalizePath(candidate)
+  const normCwd = normalizePath(workspaceCwd)
+  if (!normCandidate || !normCwd) return false
+  if (normCandidate === normCwd) return true
+  if (normCwd === '/') return normCandidate.startsWith('/')
+  return normCandidate.startsWith(`${normCwd}/`)
+}
+
+export function matchesOpenArtifactsSessionFilter(
   card: OpenArtifactsArtifactCard,
   oaSessionKey?: string,
   workspaceCwd?: string,
 ): boolean {
   if (oaSessionKey && card.session === oaSessionKey) return true
-  if (
-    !card.session &&
-    workspaceCwd &&
-    card.workspace &&
-    normalizePath(card.workspace) === normalizePath(workspaceCwd)
-  ) {
-    return true
-  }
-  return false
+  // Cards owned by a different Vela/Herdr session stay strictly isolated to that session.
+  if (card.session && parseOpenArtifactsSession(card.session)) return false
+  // Unowned cards and cards from external CLI harnesses (claude-code, codex, agy, cli)
+  // match the active session when their workspace or artifact root lies inside `workspaceCwd`.
+  return (
+    workspacePathMatches(card.workspace, workspaceCwd) ||
+    workspacePathMatches(card.root, workspaceCwd)
+  )
 }
 
 /**
@@ -392,7 +428,7 @@ export function useOpenArtifactsSession(options: {
   return useMemo(() => {
     if (!isConnected || !oaSessionKey || state.cards.length === 0) return []
     return state.cards.filter((card) =>
-      matchesSessionFilter(card, oaSessionKey, workspaceCwd),
+      matchesOpenArtifactsSessionFilter(card, oaSessionKey, workspaceCwd),
     )
   }, [isConnected, oaSessionKey, workspaceCwd, state.cards])
 }

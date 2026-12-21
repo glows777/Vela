@@ -12,10 +12,25 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import {
   daemonStartPlan,
+  type HarnessOptions,
   isWholeRuntime,
   runtimeInfo,
 } from '@openartifactsai/harness-kit'
+import {
+  OPEN_ARTIFACTS_AGENT_NAME,
+  OPEN_ARTIFACTS_HARNESS_NAME,
+  type OpenArtifactsRemoteRequest,
+  type OpenArtifactsTheme,
+} from '../../shared/open-artifacts.ts'
+import type {
+  ArtifactRecordFetcher,
+  LibraryArtifactsFetcher,
+} from './open-artifacts-catalog.ts'
 import { errorCodeOf, errorMessageOf } from './open-artifacts-mappers.ts'
+import type {
+  OpenArtifactsWakeAnswer,
+  OpenArtifactsWakeRoute,
+} from './open-artifacts-security.ts'
 
 export const BUNDLED_OPEN_ARTIFACTS_RESOURCE_DIR = 'open-artifacts'
 const OPEN_ARTIFACTS_CLI_PKG_SPEC = '@openartifactsai/cli/package.json'
@@ -24,6 +39,64 @@ export type BundledOpenArtifactsRuntime = {
   dir: string
   version: string
   update: 'bundled'
+}
+
+export type OpenArtifactsClientOptions = {
+  env?: Record<string, string | undefined>
+  home?: string
+  /** Optional bundled `@openartifactsai/cli` runtime used when starting on demand. */
+  runtime?: BundledOpenArtifactsRuntime | null
+  /** Default `false`: detect a running shared local daemon without spawning one on startup. */
+  autoStart?: boolean
+  reconnect?: { minMs?: number; maxMs?: number }
+  /** Bounded LRU cap for tracked open Shell views receiving theme broadcasts (default 32). */
+  maxActiveViews?: number
+  initialTheme?: OpenArtifactsTheme
+  /** Fail-closed when omitted: remote origins are never trusted unless explicitly approved. */
+  allowRemote?: (
+    request: OpenArtifactsRemoteRequest,
+  ) => boolean | Promise<boolean>
+  onWakeVelaSession?: (
+    sessionId: string,
+    text: string,
+    route: OpenArtifactsWakeRoute,
+  ) => OpenArtifactsWakeAnswer | Promise<OpenArtifactsWakeAnswer>
+  onWakeHerdrTerminal?: (
+    address: string,
+    text: string,
+    route: OpenArtifactsWakeRoute,
+  ) => OpenArtifactsWakeAnswer | Promise<OpenArtifactsWakeAnswer>
+  onOpenBrowser?: (url: string) => void | Promise<void>
+  onOpenExternal?: (url: string) => void | Promise<void>
+  /** Optional library snapshot fetcher override (used by hermetic tests). */
+  fetchLibraryArtifacts?: LibraryArtifactsFetcher
+  /** Optional single-artifact record fetcher override (used by hermetic tests). */
+  fetchArtifactRecord?: ArtifactRecordFetcher
+  log?: (line: string) => void
+}
+
+/** Builds `@openartifactsai/harness-kit` `createHarness` options for Vela Desktop. */
+export function buildOpenArtifactsHarnessOptions(
+  options: OpenArtifactsClientOptions,
+  resolvedHome: string | undefined,
+  callbacks: Pick<HarnessOptions, 'allowRemote' | 'open' | 'wake'> & {
+    log: (line: string) => void
+  },
+): HarnessOptions {
+  return {
+    harness: OPEN_ARTIFACTS_HARNESS_NAME,
+    agentName: OPEN_ARTIFACTS_AGENT_NAME,
+    autoStart: options.autoStart ?? false,
+    ...(options.runtime ? { runtime: options.runtime } : {}),
+    ...(resolvedHome ? { home: resolvedHome } : {}),
+    ...(options.env !== undefined
+      ? { daemon: { env: options.env as NodeJS.ProcessEnv } }
+      : {}),
+    ...(options.reconnect ? { reconnect: options.reconnect } : {}),
+    embed: { origins: [], mode: 'view', remote: 'ask' },
+    caps: { wake: { resume: true, mode: 'auto' }, library: 'cards' },
+    ...callbacks,
+  }
 }
 
 export type ResolveBundledRuntimeOptions = {

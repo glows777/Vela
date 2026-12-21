@@ -10,6 +10,10 @@
 
 - Made **Mono** (Black & white) the default out-of-the-box Desktop theme preset (ordered first ahead of **Vela**, **Linen**, **Pacific**, and **Dusk**), applying `mono` tokens synchronously before first paint and across OS light/dark/high-contrast changes while preserving explicit **Vela** (native zero-override Paper & ink), custom OKLCH accents, and **High contrast** (`>= 7:1`). [#1098](https://github.com/glows777/Vela/issues/1098)
 
+### Fixed
+
+- Fixed Open Artifacts end-to-end embedding and live session discovery in Desktop: allowed nested Open Artifacts type/frame sandbox iframes (`*.type.localhost:<daemonPort>`, `*.frame.localhost:<daemonPort>`, and live `embedOrigins()`) inside authorized Open Artifacts Shell frames while keeping `vela-artifact://` strictly confined; enriched live `artifacts/changed` reports with daemon `workspace` and `root` so external CLI engines (`claude`, `codex`, `agy`, `cli`) appear live in matching local sessions and route workspace-fallback wakes cleanly (while keeping remote Herdr sessions isolated from the local daemon); and suppressed Open Artifacts internal sub-files (such as `project/slides/*.html` fragments) from being duplicated as raw workspace HTML cards. [#1103](https://github.com/glows777/Vela/issues/1103)
+
 ## [0.14.16] - 2026-12-21
 
 ### Added

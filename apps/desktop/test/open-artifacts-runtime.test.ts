@@ -1,8 +1,16 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { stopDaemon } from '@openartifactsai/harness-kit'
+import { shouldAllowFrameNavigation } from '../src/main/artifacts/handler.ts'
 import { OpenArtifactsClient } from '../src/main/artifacts/open-artifacts-client.ts'
 import {
   BUNDLED_OPEN_ARTIFACTS_RESOURCE_DIR,
@@ -11,6 +19,9 @@ import {
   readBundledOpenArtifactsRuntime,
   resolveBundledOpenArtifactsRuntime,
 } from '../src/main/artifacts/open-artifacts-runtime.ts'
+import { discoverSessionArtifacts } from '../src/renderer/artifacts/artifact-discovery.ts'
+import { matchesOpenArtifactsSessionFilter } from '../src/renderer/artifacts/open-artifacts-store.ts'
+import type { OpenArtifactsEvent } from '../src/shared/open-artifacts.ts'
 
 describe('Bundled @openartifactsai/cli runtime resolution and Start service behavior (#1094)', () => {
   const tempDirs: string[] = []
@@ -197,5 +208,168 @@ describe('Bundled @openartifactsai/cli runtime resolution and Start service beha
 
     const cards = await client.listArtifacts()
     expect(Array.isArray(cards)).toBe(true)
+
+    // External Claude Code CLI publishes a real `slides` artifact into a local workspace:
+    // verify live report enrichment (workspace + root), session filter match, subfile suppression,
+    // and nested `slides.type.localhost:<port>` subframe navigation authorization (#1103).
+    const workspace = realpathSync(makeTempDir('vela-oa-slides-ws-'))
+    const liveReports: Extract<
+      OpenArtifactsEvent,
+      { type: 'artifact' }
+    >['report'][] = []
+    client.subscribe((event) => {
+      if (event.type === 'artifact') liveReports.push(event.report)
+    })
+    await client.attachSession(
+      { session: 'herdr:t1', workspace },
+      { title: 'Local Claude Session', status: 'idle' },
+    )
+
+    const cliScript = join(runtime!.dir, 'scripts/open-artifacts.mjs')
+    const cliEnv: Record<string, string | undefined> = {
+      ...isolatedEnv,
+      ANTIGRAVITY_AGENT: undefined,
+      ANTIGRAVITY_CONVERSATION_ID: undefined,
+      CODEX_THREAD_ID: undefined,
+      CLAUDECODE: '1',
+      CLAUDE_CODE_SESSION_ID: 'external-claude-session-1103',
+    }
+    const publishRes = spawnSync(
+      process.execPath,
+      [
+        cliScript,
+        'artifact',
+        JSON.stringify({
+          action: 'publish',
+          type_url: 'open-artifacts://type/slides',
+          title: 'Vela Slides E2E',
+          location: 'workspace',
+        }),
+      ],
+      { cwd: workspace, env: cliEnv as NodeJS.ProcessEnv, encoding: 'utf8' },
+    )
+    expect(publishRes.status).toBe(0)
+    const published = JSON.parse(publishRes.stdout) as {
+      url: string
+      root: string
+      view_url: string
+    }
+    mkdirSync(join(published.root, 'project/slides'), { recursive: true })
+    writeFileSync(
+      join(published.root, 'project/deck.css'),
+      'section { background: #16181D; color: #F7F4EC; }',
+    )
+    writeFileSync(
+      join(published.root, 'project/slides/cover.html'),
+      '<section id="cover"><h1>Vela Slides E2E</h1></section>',
+    )
+    writeFileSync(
+      join(published.root, 'project/deck.json'),
+      JSON.stringify({
+        title: 'Vela Slides E2E',
+        slides: [{ id: 'cover', file: 'slides/cover.html', title: 'Cover' }],
+      }),
+    )
+
+    const deadline = Date.now() + 8_000
+    let matched: Awaited<ReturnType<typeof client.listArtifacts>> = []
+    while (Date.now() < deadline) {
+      matched = await client.listArtifacts({ workspace })
+      if (
+        matched.some(
+          (card) =>
+            card.url === published.url &&
+            card.workspace === workspace &&
+            card.root === published.root,
+        ) &&
+        liveReports.some(
+          (report) =>
+            report.artifact.url === published.url &&
+            report.workspace === workspace &&
+            report.artifact.root === published.root,
+        )
+      ) {
+        break
+      }
+      await Bun.sleep(60)
+    }
+
+    const slideCard = matched.find((card) => card.url === published.url)
+    expect(slideCard).toBeDefined()
+    expect(slideCard?.workspace).toBe(workspace)
+    expect(slideCard?.root).toBe(published.root)
+    expect(
+      matchesOpenArtifactsSessionFilter(slideCard!, 'herdr:t1', workspace),
+    ).toBe(true)
+
+    // Discovery must present ONLY the single Open Artifacts card and drop internal `cover.html`.
+    const discovered = discoverSessionArtifacts(
+      [
+        {
+          id: 'm1',
+          sessionId: 's1',
+          role: 'assistant',
+          text: `Open ${published.view_url}`,
+          createdAt: '2026-12-21T05:30:00Z',
+          tools: [
+            {
+              id: 'w1',
+              name: 'Write',
+              input: {
+                file_path: join(published.root, 'project/slides/cover.html'),
+                content:
+                  '<section id="cover"><h1>Vela Slides E2E</h1></section>',
+              },
+              status: 'done',
+            },
+          ],
+        },
+      ],
+      {
+        workspaceTarget: { kind: 'herdr', address: 't1' },
+        workspaceCwd: workspace,
+        openArtifacts: [slideCard!],
+      },
+    )
+    expect(discovered.map((item) => `${item.kind}:${item.title}`)).toEqual([
+      'open-artifacts:Vela Slides E2E',
+    ])
+
+    // Subframe policy allows nested slides.type.localhost:<daemonPort> inside Shell, never from vela-artifact://.
+    const view = await client.view(slideCard!.url)
+    const daemonPort = new URL(started.daemonUrl!).port
+    const allowOpt = {
+      allowOpenArtifactsFrame: (
+        input: Parameters<typeof shouldAllowFrameNavigation>[0],
+      ) => client.isAllowedEmbedFrameNavigation(input.url, input),
+    }
+    expect(
+      shouldAllowFrameNavigation(
+        {
+          url: `http://slides.type.localhost:${daemonPort}/slides/abc/`,
+          isMainFrame: false,
+          isInitiatedByMainFrame: false,
+          frameUrl: '',
+          initiatorUrl: view.viewUrl,
+          parentFrameUrl: view.viewUrl,
+        },
+        allowOpt,
+      ),
+    ).toBe(true)
+    expect(
+      shouldAllowFrameNavigation(
+        {
+          url: `http://slides.type.localhost:${daemonPort}/slides/abc/`,
+          isMainFrame: false,
+          isInitiatedByMainFrame: false,
+          frameUrl:
+            'vela-artifact://0123456789abcdef0123456789abcdef/index.html',
+          initiatorUrl:
+            'vela-artifact://0123456789abcdef0123456789abcdef/index.html',
+          parentFrameUrl: null,
+        },
+        allowOpt,
+      ),
+    ).toBe(false)
   }, 30_000)
 })

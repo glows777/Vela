@@ -15,28 +15,33 @@ import {
   type OpenRequest,
   type WakeAnswer,
 } from '@openartifactsai/harness-kit'
-import {
-  OPEN_ARTIFACTS_AGENT_NAME,
-  OPEN_ARTIFACTS_HARNESS_NAME,
-  type OpenArtifactsArtifactCard,
-  type OpenArtifactsAttachResult,
-  type OpenArtifactsBridge,
-  type OpenArtifactsConnectionState,
-  type OpenArtifactsContextResult,
-  type OpenArtifactsEvent,
-  type OpenArtifactsListFilter,
-  type OpenArtifactsReconnectOptions,
-  type OpenArtifactsRemoteRequest,
-  type OpenArtifactsSessionCaller,
-  type OpenArtifactsSessionMeta,
-  type OpenArtifactsSessionStatus,
-  type OpenArtifactsShellCommand,
-  type OpenArtifactsStatus,
-  type OpenArtifactsTheme,
-  type OpenArtifactsViewResult,
+import type {
+  OpenArtifactsArtifactCard,
+  OpenArtifactsAttachResult,
+  OpenArtifactsBridge,
+  OpenArtifactsConnectionState,
+  OpenArtifactsContextResult,
+  OpenArtifactsEvent,
+  OpenArtifactsListFilter,
+  OpenArtifactsReconnectOptions,
+  OpenArtifactsRemoteRequest,
+  OpenArtifactsSessionCaller,
+  OpenArtifactsSessionMeta,
+  OpenArtifactsSessionStatus,
+  OpenArtifactsShellCommand,
+  OpenArtifactsStatus,
+  OpenArtifactsTheme,
+  OpenArtifactsViewResult,
 } from '../../shared/open-artifacts.ts'
 import {
   applyArtifactReportToCache,
+  enrichArtifactReportFromDaemon,
+  fetchHydratedArtifactCards,
+  filterAndSortArtifactCards,
+  reconcileHydratedArtifacts,
+  sanitizeArtifactReport,
+} from './open-artifacts-catalog.ts'
+import {
   broadcastThemeToActiveViews,
   buildOpenArtifactsStatus,
   daemonOriginOf,
@@ -44,74 +49,41 @@ import {
   dispatchOpenArtifactsWake,
   errorCodeOf,
   errorMessageOf,
-  fetchHydratedArtifactCards,
-  filterAndSortArtifactCards,
+  fetchHarnessEmbedOrigins,
   type HarnessHostToShell,
   type HarnessShellEvent,
   type HarnessWakeParams,
-  type LibraryArtifactsFetcher,
   mapDaemonBroadcastEvent,
   type OpenArtifactsDaemonBroadcast,
-  reconcileHydratedArtifacts,
   resolveClientHome,
   routeOpenArtifactsShellEvent,
-  sanitizeArtifactReport,
   sessionMapKey,
   type TrackedOpenArtifactsSession,
   trackBoundedView,
   validateOpenArtifactsOpenRequest,
 } from './open-artifacts-mappers.ts'
 import {
-  type BundledOpenArtifactsRuntime,
+  buildOpenArtifactsHarnessOptions,
   canStartOpenArtifactsDaemon,
   classifyOpenArtifactsConnectionError,
   formatOpenArtifactsStartError,
   isOfflineOpenArtifactsErrorCode,
+  type OpenArtifactsClientOptions,
 } from './open-artifacts-runtime.ts'
 import {
+  isAllowedOpenArtifactsSubframeUrl,
   isAllowedShellUrl,
   isLoopbackDaemonOrigin,
   isOpenArtifactsDisabled,
   isValidRemoteOrigin,
   type OpenArtifactsEmbedOrigins,
-  type OpenArtifactsWakeAnswer,
-  type OpenArtifactsWakeRoute,
+  type OpenArtifactsSubframeContext,
 } from './open-artifacts-security.ts'
+
+export type { OpenArtifactsClientOptions }
 
 const DISPOSE_DETACH_TIMEOUT_MS = 500
 const DEFAULT_MAX_ACTIVE_VIEWS = 32
-
-export type OpenArtifactsClientOptions = {
-  env?: Record<string, string | undefined>
-  home?: string
-  /** Optional bundled `@openartifactsai/cli` runtime used when starting on demand. */
-  runtime?: BundledOpenArtifactsRuntime | null
-  /** Default `false`: detect a running shared local daemon without spawning one on startup. */
-  autoStart?: boolean
-  reconnect?: { minMs?: number; maxMs?: number }
-  /** Bounded LRU cap for tracked open Shell views receiving theme broadcasts (default 32). */
-  maxActiveViews?: number
-  initialTheme?: OpenArtifactsTheme
-  /** Fail-closed when omitted: remote origins are never trusted unless explicitly approved. */
-  allowRemote?: (
-    request: OpenArtifactsRemoteRequest,
-  ) => boolean | Promise<boolean>
-  onWakeVelaSession?: (
-    sessionId: string,
-    text: string,
-    route: OpenArtifactsWakeRoute,
-  ) => OpenArtifactsWakeAnswer | Promise<OpenArtifactsWakeAnswer>
-  onWakeHerdrTerminal?: (
-    address: string,
-    text: string,
-    route: OpenArtifactsWakeRoute,
-  ) => OpenArtifactsWakeAnswer | Promise<OpenArtifactsWakeAnswer>
-  onOpenBrowser?: (url: string) => void | Promise<void>
-  onOpenExternal?: (url: string) => void | Promise<void>
-  /** Optional library snapshot fetcher override (used by hermetic tests). */
-  fetchLibraryArtifacts?: LibraryArtifactsFetcher
-  log?: (line: string) => void
-}
 
 export class OpenArtifactsClient
   implements Omit<OpenArtifactsBridge, 'onEvent'>
@@ -194,6 +166,21 @@ export class OpenArtifactsClient
       features: [...this.status.features],
       embedOrigins: [...this.status.embedOrigins],
     }
+  }
+
+  /** Authorizes Open Artifacts Shell/type subframe navigations against live `embedOrigins()`. */
+  isAllowedEmbedFrameNavigation(
+    url: string,
+    context: OpenArtifactsSubframeContext,
+  ): boolean {
+    if (this.disabled || this.disposed || !this.harness?.connected) return false
+    return isAllowedOpenArtifactsSubframeUrl(
+      url,
+      context,
+      this.cachedEmbedOrigins,
+      this.approvedRemoteOrigins,
+      daemonOriginOf(this.harness),
+    )
   }
 
   async listArtifacts(
@@ -401,25 +388,14 @@ export class OpenArtifactsClient
     if (this.initPromise) return this.initPromise
 
     const creating = (async (): Promise<Harness | null> => {
-      const harness = await createHarness({
-        harness: OPEN_ARTIFACTS_HARNESS_NAME,
-        agentName: OPEN_ARTIFACTS_AGENT_NAME,
-        autoStart: this.options.autoStart ?? false,
-        ...(this.options.runtime ? { runtime: this.options.runtime } : {}),
-        ...(this.resolvedHome ? { home: this.resolvedHome } : {}),
-        ...(this.options.env !== undefined
-          ? { daemon: { env: this.options.env as NodeJS.ProcessEnv } }
-          : {}),
-        ...(this.options.reconnect
-          ? { reconnect: this.options.reconnect }
-          : {}),
-        embed: { origins: [], mode: 'view', remote: 'ask' },
-        caps: { wake: { resume: true, mode: 'auto' }, library: 'cards' },
-        allowRemote: (request) => this.handleAllowRemote(request),
-        open: (request) => this.handleHostOpen(request),
-        wake: (params) => this.handleWake(params),
-        log: this.log,
-      })
+      const harness = await createHarness(
+        buildOpenArtifactsHarnessOptions(this.options, this.resolvedHome, {
+          allowRemote: (request) => this.handleAllowRemote(request),
+          open: (request) => this.handleHostOpen(request),
+          wake: (params) => this.handleWake(params),
+          log: this.log,
+        }),
+      )
       if (this.disposed) {
         harness.close()
         return null
@@ -456,7 +432,7 @@ export class OpenArtifactsClient
       }),
       harness.on('artifact', (report) => {
         if (!this.disposed && this.harness === harness) {
-          this.handleArtifactReport(report)
+          this.handleArtifactReport(harness, report)
         }
       }),
       harness.on('shell', (params) => {
@@ -573,24 +549,14 @@ export class OpenArtifactsClient
     harness: Harness,
     gen: number,
   ): Promise<void> {
-    if (!harness.connected) return
-    if (!harness.features.includes('embed.origins')) {
-      const origin = daemonOriginOf(harness)
-      this.cachedEmbedOrigins = origin
-        ? {
-            origins: [origin],
-            entries: [{ origin, kind: 'daemon', remote: false }],
-          }
-        : null
-      return
-    }
-    try {
-      const result = await harness.embedOrigins()
-      if (!this.disposed && this.harness === harness && gen === this.connGen) {
-        this.cachedEmbedOrigins = result
-      }
-    } catch (error) {
-      this.log(`open-artifacts embed.origins: ${errorMessageOf(error)}`)
+    const result = await fetchHarnessEmbedOrigins(harness, this.log)
+    if (
+      result !== undefined &&
+      !this.disposed &&
+      this.harness === harness &&
+      gen === this.connGen
+    ) {
+      this.cachedEmbedOrigins = result
     }
   }
 
@@ -689,13 +655,46 @@ export class OpenArtifactsClient
     })
   }
 
-  private handleArtifactReport(report: ArtifactReport): void {
+  private handleArtifactReport(harness: Harness, report: ArtifactReport): void {
     const clean = sanitizeArtifactReport(report, (raw) =>
       this.sanitizeShellUrl(raw),
     )
-    this.artifactEventSeqById.set(clean.artifact.id, ++this.artifactEventSeq)
-    applyArtifactReportToCache(this.artifacts, clean)
-    this.emit({ type: 'artifact', report: clean })
+    const gen = this.connGen
+    const seq = ++this.artifactEventSeq
+    this.artifactEventSeqById.set(clean.artifact.id, seq)
+    const cached = applyArtifactReportToCache(this.artifacts, clean)
+    if (
+      clean.change === 'removed' ||
+      (clean.workspace !== null && clean.artifact.root != null)
+    ) {
+      this.emit({ type: 'artifact', report: cached })
+      return
+    }
+    void enrichArtifactReportFromDaemon(
+      harness,
+      clean,
+      (raw) => this.sanitizeShellUrl(raw),
+      this.options.fetchArtifactRecord,
+    ).then(({ report: enriched, error }) => {
+      if (
+        !this.isCurrentGeneration(harness, gen) ||
+        this.artifactEventSeqById.get(enriched.artifact.id) !== seq
+      ) {
+        return
+      }
+      const finalReport = applyArtifactReportToCache(this.artifacts, enriched)
+      if (error) {
+        this.log(`open-artifacts enrich ${enriched.artifact.id}: ${error}`)
+        this.hydrationError = error
+        this.setCurrentStatusError(error)
+      } else if (
+        this.hydrationError?.startsWith('Artifact metadata lookup failed:')
+      ) {
+        this.hydrationError = null
+        this.setCurrentStatusError(undefined)
+      }
+      this.emit({ type: 'artifact', report: finalReport })
+    })
   }
 
   private handleDaemonEvent(event: OpenArtifactsDaemonBroadcast): void {
@@ -703,23 +702,28 @@ export class OpenArtifactsClient
     if (!mapped) return
     if (mapped.kind === 'embed_origins') {
       this.cachedEmbedOrigins = mapped.embedOrigins
-      this.status = buildOpenArtifactsStatus(
-        this.status.state,
-        this.status.version,
-        this.status.daemonUrl,
-        this.status.features,
-        mapped.embedOrigins.origins,
-        this.status.error,
-        this.status.canStart,
-      )
       this.emit({
         type: 'embed_origins',
         origins: [...mapped.embedOrigins.origins],
       })
-      this.emit({ type: 'status', status: this.getStatusSync() })
+      this.setCurrentStatusError(this.status.error, mapped.embedOrigins.origins)
       return
     }
     this.emit(mapped.event)
+  }
+
+  private setCurrentStatusError(
+    error: string | undefined,
+    embedOrigins: readonly string[] = this.status.embedOrigins,
+  ): void {
+    this.updateStatus(
+      this.status.state,
+      this.status.version,
+      this.status.daemonUrl,
+      this.status.features,
+      embedOrigins,
+      error,
+    )
   }
 
   private handleWake(params: HarnessWakeParams): Promise<WakeAnswer> {
@@ -740,9 +744,8 @@ export class OpenArtifactsClient
     }
     if (this.disposed) throw new Error('Open Artifacts client is disposed')
     const harness = await this.ensureHarness()
-    if (!harness?.connected) {
+    if (!harness?.connected)
       throw new Error('Open Artifacts daemon is not connected')
-    }
     return harness
   }
 

@@ -22,6 +22,12 @@ import {
   artifactKindHumanLabel,
   type SessionArtifactItem,
 } from './artifact-types.ts'
+import {
+  hasOpenArtifactsSessionSignal,
+  inferOpenArtifactsRootFromManifest,
+  isBareOpenArtifactsHtmlFragment,
+  isExcludedOpenArtifactsSubfile,
+} from './open-artifacts-filter.ts'
 
 type ExtractedCodeFence = {
   blockIndex: number
@@ -62,6 +68,53 @@ const WORKSPACE_ARTIFACT_EXTS = new Set([
 
 const AGY_BRAIN_MD_RE = /(?:^|\/)brain\/[^/]+\/[^/]+\.md$/i
 const PATCH_FILE_RE = /^\*\*\*\s+(?:Add|Update)\s+File:\s+(.+)$/gm
+
+function collectOpenArtifactsExcludedRoots(
+  messages: readonly Message[],
+  options: DiscoverSessionArtifactsOptions,
+): string[] {
+  const roots = new Set<string>()
+  const sessionTexts: string[] = []
+  const candidates: Array<{ rel: string; inlineContent?: string }> = []
+  let hasCorroboratingFragment = false
+
+  for (const card of options.openArtifacts ?? []) {
+    if (!card.root) continue
+    const rel = toWorkspaceRelativePath(card.root, options.workspaceCwd)
+    if (rel) roots.add(rel.replace(/\/+$/, ''))
+  }
+  for (const message of messages) {
+    if (message.role !== 'assistant') continue
+    sessionTexts.push(...messageMarkdownTexts(message))
+    for (const tool of collectMessageTools(message)) {
+      if (typeof tool.input === 'string') sessionTexts.push(tool.input)
+      else if (tool.input && typeof tool.input === 'object') {
+        const cmd = (tool.input as Record<string, unknown>).command
+        if (typeof cmd === 'string') sessionTexts.push(cmd)
+      }
+      for (const candidate of extractToolDeliverables(tool)) {
+        const rel = toWorkspaceRelativePath(
+          candidate.rawPath,
+          options.workspaceCwd,
+        )
+        if (!rel) continue
+        candidates.push({ rel, inlineContent: candidate.inlineContent })
+        if (isBareOpenArtifactsHtmlFragment(rel, candidate.inlineContent)) {
+          hasCorroboratingFragment = true
+        }
+      }
+    }
+  }
+  const corroborated =
+    roots.size > 0 ||
+    hasCorroboratingFragment ||
+    hasOpenArtifactsSessionSignal(sessionTexts)
+  for (const { rel } of candidates) {
+    const manifestRoot = inferOpenArtifactsRootFromManifest(rel, corroborated)
+    if (manifestRoot) roots.add(manifestRoot)
+  }
+  return [...roots]
+}
 
 /** Extracts all fenced code blocks from Markdown text in source order. */
 export function extractMarkdownCodeFences(text: string): ExtractedCodeFence[] {
@@ -470,6 +523,7 @@ export function discoverSessionArtifacts(
   options: DiscoverSessionArtifactsOptions = {},
 ): SessionArtifactItem[] {
   const raw: Array<Omit<SessionArtifactItem, 'version' | 'versionCount'>> = []
+  const excludedOaRoots = collectOpenArtifactsExcludedRoots(messages, options)
 
   for (const message of messages) {
     if (message.role !== 'assistant') continue
@@ -557,6 +611,15 @@ export function discoverSessionArtifacts(
         )
 
         if (relPath && options.workspaceTarget) {
+          if (
+            isExcludedOpenArtifactsSubfile(
+              relPath,
+              excludedOaRoots,
+              candidate.inlineContent,
+            )
+          ) {
+            continue
+          }
           const detectedKind = detectPreviewableKind(relPath) ?? 'html'
           const mime = getArtifactMimeType(relPath)
           const ext = extensionOf(relPath) || 'text'
