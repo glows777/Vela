@@ -1,7 +1,7 @@
 import { stripVTControlCharacters } from 'node:util'
 import type { ZodError } from 'zod'
 
-const MAX_ERROR_DETAIL = 300
+const MAX_ERROR_DETAIL = 200
 const MAX_SCAN_LENGTH = 8192
 const MAX_ZOD_SUMMARY = 120
 const MAX_ZOD_ISSUES = 3
@@ -13,8 +13,6 @@ const REDACTED = '[redacted]'
 const HEADER_VALUE =
   '(?:\\[redacted\\]|\\[(?!redacted\\])|[^\\s,;)\'"}\\[\\]])+'
 const KV_VALUE = '(?:\\[redacted\\]|\\[(?!redacted\\])|[^\\s&;,)\'"}\\[\\]])+'
-// Disjoint escape-aware units (`\x` or trailing `\` at `$` vs non-quote/backslash)
-// keep matching linear and cover escaped quotes plus truncated/unclosed values.
 const QUOTED_VALUE =
   '\'((?:\\\\(?:[\\s\\S]|$)|[^\'\\\\])+)(\'|$)|"((?:\\\\(?:[\\s\\S]|$)|[^"\\\\])+)("|$)'
 const SECRET_KEYS = [
@@ -76,44 +74,23 @@ const JSON_KEY_RE = /(["']key["']\s*:\s*["'])[^"']*(["'])/gi
 const KNOWN_TOKEN_RE =
   /\b(?:sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9_]{6,}|github_pat_[A-Za-z0-9_]{10,}|xox[baprs]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{12,}|AIza[0-9A-Za-z_-]{16,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g
 
-function redactWrapped(
-  match: string,
-  prefix: string,
-  value: string,
-  suffix: string,
-): string {
-  return value === REDACTED ? match : `${prefix}${REDACTED}${suffix}`
-}
-
-function redactQuoted(
+function redactQuotedOrBare(
   match: string,
   prefix: string,
   single: string | undefined,
   singleClose: string | undefined,
   double: string | undefined,
   doubleClose: string | undefined,
+  bare?: string,
+  bareClose?: string,
 ): string {
-  const isSingle = single !== undefined
-  const value = isSingle ? single : double
-  if (value === REDACTED) return match
-  const quote = isSingle ? "'" : '"'
-  const close = isSingle ? (singleClose ?? '') : (doubleClose ?? '')
-  return `${prefix}${quote}${REDACTED}${close}`
-}
-
-function redactQuotedOrWrapped(
-  match: string,
-  prefix: string,
-  single: string | undefined,
-  singleClose: string | undefined,
-  double: string | undefined,
-  doubleClose: string | undefined,
-  bare: string | undefined,
-  bareClose: string | undefined,
-): string {
-  return single !== undefined || double !== undefined
-    ? redactQuoted(match, prefix, single, singleClose, double, doubleClose)
-    : redactWrapped(match, prefix, bare ?? '', bareClose ?? '')
+  if (single !== undefined || double !== undefined) {
+    const isSingle = single !== undefined
+    const val = isSingle ? single : double
+    if (val === REDACTED) return match
+    return `${prefix}${isSingle ? "'" : '"'}${REDACTED}${isSingle ? (singleClose ?? '') : (doubleClose ?? '')}`
+  }
+  return bare === REDACTED ? match : `${prefix}${REDACTED}${bareClose ?? ''}`
 }
 
 function truncate(text: string, maxLength: number): string {
@@ -127,8 +104,8 @@ function truncate(text: string, maxLength: number): string {
 }
 
 /**
- * Normalizes an upstream driver error snippet into a bounded single-line string
- * while redacting credentials, tokens, authorization headers and known secrets.
+ * Bounded fallback scrubber for unknown/unclassified wire error excerpts (<= 200 chars).
+ * Redacts credentials, tokens, authorization headers, and explicit caller secrets.
  */
 export function sanitizeErrorDetail(
   value: unknown,
@@ -139,10 +116,9 @@ export function sanitizeErrorDetail(
   const scanLimit = Math.max(MAX_SCAN_LENGTH, maxLength * 4)
   let text = value.length > scanLimit ? value.slice(0, scanLimit) : value
   if (secrets) {
-    const ordered = secrets
-      .filter((secret): secret is string => Boolean(secret))
-      .sort((a, b) => b.length - a.length)
-    for (const secret of ordered) {
+    for (const secret of secrets
+      .filter((s): s is string => Boolean(s))
+      .sort((a, b) => b.length - a.length)) {
       const escaped = JSON.stringify(secret).slice(1, -1)
       const doubleEscaped = JSON.stringify(escaped).slice(1, -1)
       if (doubleEscaped !== escaped)
@@ -155,60 +131,35 @@ export function sanitizeErrorDetail(
     .replace(/[\p{Cc}\uFFF9-\uFFFB]+/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .replace(AUTH_HEADER_RE, redactQuotedOrWrapped)
-    .replace(COOKIE_HEADER_RE, redactWrapped)
-    .replace(API_KEY_HEADER_RE, redactQuotedOrWrapped)
-    .replace(BEARER_RE, (match, scheme: string, value: string) =>
-      value === REDACTED ? match : `${scheme} ${REDACTED}`,
+    .replace(AUTH_HEADER_RE, redactQuotedOrBare)
+    .replace(COOKIE_HEADER_RE, (m, p, v, s) =>
+      v === REDACTED ? m : `${p}${REDACTED}${s}`,
+    )
+    .replace(API_KEY_HEADER_RE, redactQuotedOrBare)
+    .replace(BEARER_RE, (m, scheme: string, v: string) =>
+      v === REDACTED ? m : `${scheme} ${REDACTED}`,
     )
     .replace(URL_USERINFO_RE, '$1[redacted]@')
-    .replace(
-      KEY_VALUE_RE,
-      (
-        match,
-        keyQuote: string,
-        key: string,
-        afterKey: string,
-        sep: string,
-        afterSep: string,
-        single: string | undefined,
-        singleClose: string | undefined,
-        double: string | undefined,
-        doubleClose: string | undefined,
-        bare: string | undefined,
-        bareClose: string | undefined,
-      ) => {
-        const prefix = `${keyQuote}${key}${afterKey}${sep}${afterSep}`
-        if (single !== undefined || double !== undefined)
-          return redactQuoted(
-            match,
-            prefix,
-            single,
-            singleClose,
-            double,
-            doubleClose,
-          )
-        const value = bare ?? ''
-        if (value === REDACTED) return match
-        const keyQuoted = Boolean(keyQuote && afterKey.startsWith(keyQuote))
-        if (
-          sep === ':' &&
-          !keyQuoted &&
-          SAFE_STATUS_KEY.test(key) &&
-          SAFE_STATUS_WORDS.has(value.toLowerCase())
-        )
-          return match
-        return `${prefix}${REDACTED}${bareClose ?? ''}`
-      },
-    )
-    .replace(QUOTED_KEY_VALUE_RE, redactQuoted)
-    .replace(QUERY_KEY_RE, (match, prefix: string, value: string) =>
-      value === REDACTED ? match : `${prefix}${REDACTED}`,
+    .replace(KEY_VALUE_RE, (m, q, k, ak, sep, asep, s, sc, d, dc, b, bc) => {
+      const prefix = `${q}${k}${ak}${sep}${asep}`
+      if (
+        s === undefined &&
+        d === undefined &&
+        sep === ':' &&
+        !(q && ak.startsWith(q)) &&
+        SAFE_STATUS_KEY.test(k) &&
+        SAFE_STATUS_WORDS.has((b ?? '').toLowerCase())
+      )
+        return m
+      return redactQuotedOrBare(m, prefix, s, sc, d, dc, b, bc)
+    })
+    .replace(QUOTED_KEY_VALUE_RE, redactQuotedOrBare)
+    .replace(QUERY_KEY_RE, (m, p: string, v: string) =>
+      v === REDACTED ? m : `${p}${REDACTED}`,
     )
     .replace(JSON_KEY_RE, '$1[redacted]$2')
     .replace(KNOWN_TOKEN_RE, REDACTED)
-  if (!text) return undefined
-  return truncate(text, maxLength)
+  return text ? truncate(text, maxLength) : undefined
 }
 
 function collectErrorParts(value: unknown, depth = 0): string[] {
@@ -239,8 +190,9 @@ export function extractErrorDetail(
         .filter(Boolean),
     ),
   ]
-  if (!unique.length) return undefined
-  return sanitizeErrorDetail(unique.join('; '), secrets, maxLength)
+  return unique.length
+    ? sanitizeErrorDetail(unique.join('; '), secrets, maxLength)
+    : undefined
 }
 
 export function formatErrorMap(

@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { resolveCompatibleThinkingLevel } from '../config-reconciler.ts'
-import { extractErrorDetail, zodErrorMessage } from '../error-detail.ts'
+import { zodErrorMessage } from '../error-detail.ts'
 import type {
   NativeEvents,
   NativeOpen,
@@ -10,6 +10,7 @@ import type {
   ExternalPrompt as Prompt,
 } from '../transport.ts'
 import { type ExternalPeer, withSignal } from '../transport.ts'
+import { WireErrorClassifier } from '../wire-errors.ts'
 import { decide } from './approvals.ts'
 import { items } from './items.ts'
 import { catalog } from './models.ts'
@@ -232,12 +233,8 @@ export async function openCodex(options: NativeOpen) {
         if (run.cancelled || turn.status === 'interrupted')
           return { status: 'stopped', report }
         if (turn.status === 'failed') {
-          const detail = extractErrorDetail(turn.error, secrets)
           return {
-            status: 'failed',
-            error: detail
-              ? `Codex turn failed: ${detail}`
-              : 'Codex turn failed. Check provider and authentication on the daemon host.',
+            ...WireErrorClassifier.toTurnFailure('codex', turn.error, secrets),
             report,
           }
         }

@@ -1,7 +1,8 @@
 import { z } from 'zod'
-import { sanitizeErrorDetail, zodErrorMessage } from '../error-detail.ts'
+import { zodErrorMessage } from '../error-detail.ts'
 import { jsonLines } from '../json-lines.ts'
 import type { NativeProbe } from '../transport.ts'
+import { WireError, WireErrorClassifier } from '../wire-errors.ts'
 
 export type Params = Record<string, unknown>
 export interface Frame {
@@ -9,7 +10,7 @@ export interface Frame {
   params: Params
   id?: number | string
 }
-export class Refusal extends Error {
+export class Refusal extends WireError {
   readonly method: string
   readonly inactive: boolean
   readonly missing: boolean
@@ -20,32 +21,21 @@ export class Refusal extends Error {
     threadId: unknown,
     secrets?: readonly string[],
   ) {
-    const raw = typeof message === 'string' ? message : ''
-    const detail = sanitizeErrorDetail(raw, secrets)
-    super(
-      /unauthorized|not logged in|authentication required|invalid api key/i.test(
-        raw,
-      )
-        ? 'Authentication required. Sign in to Codex on the daemon host.'
-        : detail
-          ? `Codex rejected ${method} (${code}): ${detail}`
-          : `Codex rejected ${method} (${code}). Check CLI compatibility and configuration.`,
-    )
+    const classified = WireErrorClassifier.classify({
+      engine: 'codex',
+      kind: 'refusal',
+      method,
+      code,
+      raw: typeof message === 'string' ? message : '',
+      threadId,
+      secrets,
+    })
+    super(classified)
     this.method = method
-    const normalized = raw.trim().toLowerCase()
-    const normalizedThreadId =
-      typeof threadId === 'string' && threadId.length > 0
-        ? threadId.toLowerCase()
-        : undefined
     this.inactive =
-      method === 'turn/steer' &&
-      code === -32600 &&
-      normalized === 'no active turn to steer'
+      classified.kind === 'ExplicitRefusal' && Boolean(classified.inactive)
     this.missing =
-      method === 'thread/resume' &&
-      code === -32600 &&
-      normalizedThreadId !== undefined &&
-      normalized === `no rollout found for thread id ${normalizedThreadId}`
+      classified.kind === 'ExplicitRefusal' && Boolean(classified.missing)
   }
 }
 
@@ -118,20 +108,33 @@ export async function connect(
         )
       else waiter.resolve(frame.result)
     }
-    throw Error('Codex closed its App Server stream')
+    throw WireErrorClassifier.toError({
+      engine: 'codex',
+      kind: 'transport',
+      dropReason: 'stream_closed',
+      fallbackMessage: 'Codex closed its App Server stream',
+    })
   }
   void read().catch((error) =>
     stream.abort(
       error instanceof SyntaxError
-        ? Error('Invalid Codex App Server frame. Update Codex.')
+        ? WireErrorClassifier.toError({
+            engine: 'codex',
+            kind: 'transport',
+            dropReason: 'invalid_json',
+            fallbackMessage: 'Invalid Codex App Server frame. Update Codex.',
+          })
         : error instanceof z.ZodError
-          ? Error(
-              zodErrorMessage(
+          ? WireErrorClassifier.toError({
+              engine: 'codex',
+              kind: 'transport',
+              dropReason: 'invalid_frame',
+              fallbackMessage: zodErrorMessage(
                 'Invalid Codex App Server frame',
                 error,
                 'Update Codex.',
               ),
-            )
+            })
           : error,
     ),
   )

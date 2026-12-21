@@ -2,6 +2,7 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import type { Readable } from 'node:stream'
 
 import { jsonLines } from './json-lines.ts'
+import { WireErrorClassifier } from './wire-errors.ts'
 
 export async function* piFrames(stream: Readable) {
   for await (const line of jsonLines(stream, 'Pi', {
@@ -74,13 +75,21 @@ export function piWire(
       pending.delete(frame.id)
       if (frame.command !== waiter.command || !frame.success)
         waiter.reject(
-          Error(
-            `Pi rejected ${waiter.command}: ${frame.error ?? 'invalid command in response'}`,
-          ),
+          WireErrorClassifier.toError({
+            engine: 'pi',
+            kind: 'refusal',
+            method: waiter.command,
+            raw: frame.error ?? 'invalid command in response',
+          }),
         )
       else waiter.resolve(frame.data ?? {})
     }
-    throw Error('Pi closed its RPC stream')
+    throw WireErrorClassifier.toError({
+      engine: 'pi',
+      kind: 'transport',
+      dropReason: 'stream_closed',
+      fallbackMessage: 'Pi closed its RPC stream',
+    })
   }
   const ended = new AbortController()
   void read().catch((error) => {

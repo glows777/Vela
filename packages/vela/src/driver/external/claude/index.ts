@@ -4,7 +4,6 @@ import { createPeerConfigReconciler } from '../config-reconciler.ts'
 import {
   extractErrorDetail,
   formatErrorMap,
-  sanitizeErrorDetail,
   zodErrorMessage,
 } from '../error-detail.ts'
 import type {
@@ -15,6 +14,7 @@ import type {
   NativeProbe,
   NativeResult,
 } from '../transport.ts'
+import { WireErrorClassifier } from '../wire-errors.ts'
 import { credentials } from './credentials.ts'
 import { claudeHistory } from './history.ts'
 import { permissions } from './permissions.ts'
@@ -219,13 +219,17 @@ export async function openClaude(options: NativeOpen): Promise<ExternalPeer> {
       typeof frame.total_cost_usd === 'number'
         ? frame.total_cost_usd
         : undefined
-    const detail = failed
-      ? (extractErrorDetail(frame.errors, secrets) ??
-        extractErrorDetail(frame.result, secrets) ??
-        run.lastError ??
-        (typeof frame.subtype === 'string' && frame.subtype !== 'success'
-          ? sanitizeErrorDetail(frame.subtype, secrets)
-          : undefined))
+    const failure = failed
+      ? WireErrorClassifier.toTurnFailure(
+          'claude-code',
+          frame.errors ??
+            frame.result ??
+            run.lastError ??
+            (typeof frame.subtype === 'string' && frame.subtype !== 'success'
+              ? frame.subtype
+              : undefined),
+          secrets,
+        )
       : undefined
     const result: NativeResult = {
       status: failed ? 'failed' : 'completed',
@@ -235,13 +239,7 @@ export async function openClaude(options: NativeOpen): Promise<ExternalPeer> {
       before:
         hasPrior && inputIds.length === 1 ? `before:${inputIds[0]}` : undefined,
       report: usage,
-      ...(failed
-        ? {
-            error: detail
-              ? `Claude Code failed to complete the request: ${detail}`
-              : 'Claude Code failed to complete the request. Check authentication and model availability.',
-          }
-        : { replyText }),
+      ...(failure ?? { replyText }),
     }
     hasPrior = !!after
     if (run.pending.size) {
