@@ -1,7 +1,4 @@
-import { parseAgyTranscript } from './agy.ts'
-import { parseClaudeTranscript } from './claude.ts'
-import { parseCodexTranscript } from './codex.ts'
-import { parsePiTranscript } from './pi.ts'
+import { getHerdrEngineAdapter } from '../adapters/registry.ts'
 import type {
   EngineParseResult,
   IndexedLine,
@@ -23,14 +20,9 @@ export function parseTranscript(
   lines: readonly IndexedLine[],
   sessionId: string,
 ): EngineParseResult {
-  switch (engine) {
-    case 'claude':
-      return parseClaudeTranscript(lines, sessionId)
-    case 'agy':
-      return parseAgyTranscript(lines, sessionId)
-    case 'pi':
-      return parsePiTranscript(lines, sessionId)
-    case 'codex':
-      return parseCodexTranscript(lines, sessionId)
+  const parser = getHerdrEngineAdapter(engine)?.parseTranscript
+  if (!parser) {
+    throw new Error(`Unsupported transcript engine: ${engine}`)
   }
+  return parser(lines, sessionId)
 }

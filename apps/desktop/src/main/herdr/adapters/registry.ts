@@ -3,7 +3,9 @@
  */
 
 import { normalizeHerdrEngine } from '../../../shared/herdr.ts'
+import { agyAdapter } from './agy/index.ts'
 import { claudeAdapter } from './claude/index.ts'
+import { codexAdapter } from './codex/index.ts'
 import { piAdapter } from './pi/index.ts'
 import type { HerdrEngineAdapter, HerdrEngineId } from './types.ts'
 import { velaAdapter } from './vela/index.ts'
@@ -12,6 +14,8 @@ const REGISTERED_ADAPTERS: readonly HerdrEngineAdapter[] = [
   velaAdapter,
   claudeAdapter,
   piAdapter,
+  codexAdapter,
+  agyAdapter,
 ]
 
 export const ADAPTER_REGISTRY: ReadonlyMap<HerdrEngineId, HerdrEngineAdapter> =

@@ -14,6 +14,7 @@ import { compareMessagesChronological } from '../runtime-session-history.ts'
 import { foldToolResults } from '../runtime-stream.ts'
 import {
   asRecord,
+  isMissingTranscriptError,
   isValidVelaSessionId,
   normalizeSessionTitle,
 } from './parsers/normalize.ts'
@@ -23,7 +24,6 @@ import type {
   TranscriptExecResult,
   TranscriptIO,
 } from './parsers/types.ts'
-import { isMissingTranscriptError } from './transcript-tail.ts'
 
 const REMOTE_VELA_TIMEOUT_SEC = 10
 const DEFAULT_READ_LIMIT = 80

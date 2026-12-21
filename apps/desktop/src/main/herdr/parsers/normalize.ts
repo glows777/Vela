@@ -172,6 +172,19 @@ export function isValidPid(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
 }
 
+const MISSING_TRANSCRIPT_RE =
+  /\b(?:enoent|no such file|not found|does not exist)\b/i
+
+/** True when a transcript file or newly launched session row has not materialized on disk/DB yet. */
+export function isMissingTranscriptError(error: unknown): boolean {
+  if (error && typeof error === 'object') {
+    const rec = error as { code?: unknown; kind?: unknown }
+    if (rec.code === 'ENOENT' || rec.kind === 'not_found') return true
+  }
+  const message = error instanceof Error ? error.message : String(error)
+  return MISSING_TRANSCRIPT_RE.test(message)
+}
+
 export function allowedRootRelative(engine: TranscriptEngine): string {
   switch (engine) {
     case 'claude':

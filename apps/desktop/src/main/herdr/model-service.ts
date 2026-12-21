@@ -12,6 +12,7 @@ import type {
   HerdrModelVia,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
+import { getHerdrEngineAdapter } from './adapters/registry.ts'
 import { readAttachSnapshot } from './attach-snapshot.ts'
 import type { HerdrClient } from './client.ts'
 import {
@@ -21,7 +22,6 @@ import {
   type ModelApplyContext,
 } from './model-apply.ts'
 import {
-  CODEX_TERMINAL_HINT,
   HerdrModelCatalog,
   type HerdrModelCatalogOptions,
 } from './model-catalog.ts'
@@ -578,18 +578,39 @@ export class HerdrModelControlService {
       return fail(gate.code, gate.message, fresh ?? undefined)
     }
     const via = gate.via
-
-    if (via === 'codex' && input.change.kind !== 'mode') {
-      const state = await this.buildState(live, via, { freshTranscript: true })
-      return fail('unsupported', CODEX_TERMINAL_HINT, state)
+    const viaAdapter = getHerdrEngineAdapter(via)
+    const unsupportedChangeHint = (
+      adapter: ReturnType<typeof getHerdrEngineAdapter>,
+      engineId: HerdrModelVia,
+      kind: HerdrModelChangeInput['change']['kind'],
+    ): string | null => {
+      if (!adapter) return null
+      if (kind === 'mode' && !adapter.capabilities.supportsModes) {
+        return `${engineId} does not support permission modes.`
+      }
+      if (kind === 'model' && !adapter.capabilities.supportsModelSwitch) {
+        return (
+          adapter.capabilities.unsupportedModelHint ??
+          `${engineId} does not support model switching.`
+        )
+      }
+      if (kind === 'effort' && !adapter.capabilities.supportsEffortSwitch) {
+        return (
+          adapter.capabilities.unsupportedModelHint ??
+          `${engineId} does not support effort switching.`
+        )
+      }
+      return null
     }
-    if ((via === 'pi' || via === 'vela') && input.change.kind === 'mode') {
+
+    const earlyUnsupported = unsupportedChangeHint(
+      viaAdapter,
+      via,
+      input.change.kind,
+    )
+    if (earlyUnsupported) {
       const state = await this.buildState(live, via, { freshTranscript: true })
-      return fail(
-        'unsupported',
-        `${via} does not support permission modes.`,
-        state,
-      )
+      return fail('unsupported', earlyUnsupported, state)
     }
 
     const earlyStatusErr = checkIdleStatus(live)
@@ -644,32 +665,31 @@ export class HerdrModelControlService {
     )
     if (!verified.ok) return verified.result
 
+    const verifiedUnsupported = unsupportedChangeHint(
+      getHerdrEngineAdapter(verified.via),
+      verified.via,
+      input.change.kind,
+    )
+    if (verifiedUnsupported) {
+      return fail('unsupported', verifiedUnsupported, initialState)
+    }
+
     const ctx = this.applyContext()
     if (input.change.kind === 'mode') {
-      if (verified.via === 'pi' || verified.via === 'vela') {
-        return fail(
-          'unsupported',
-          `${verified.via} does not support permission modes.`,
-          initialState,
-        )
-      }
       return executeModeChange(
         ctx,
         verified.live,
-        verified.via,
+        verified.via as Exclude<HerdrModelVia, 'pi' | 'vela'>,
         input.binding,
         input.change.mode,
         initialState,
       )
     }
-    if (verified.via === 'codex') {
-      return fail('unsupported', CODEX_TERMINAL_HINT, initialState)
-    }
     if (input.change.kind === 'effort') {
       return executeEffortChange(
         ctx,
         verified.live,
-        verified.via,
+        verified.via as Exclude<HerdrModelVia, 'codex'>,
         input.binding,
         input.change.effort.toLowerCase(),
         verified.screen,
@@ -679,7 +699,7 @@ export class HerdrModelControlService {
     return executeModelSwitch(
       ctx,
       verified.live,
-      verified.via,
+      verified.via as Exclude<HerdrModelVia, 'codex'>,
       input.binding,
       input.change.model,
       verified.screen,

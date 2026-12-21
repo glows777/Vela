@@ -116,4 +116,51 @@ describe('HerdrEngineAdapter registry & reference vela adapter', () => {
       ),
     ).toBe('11111111-1111-4111-8111-111111111111')
   })
+
+  test('exposes codex and agy adapters and covers all 5 engines in registry', () => {
+    expect([...ADAPTER_REGISTRY.keys()].sort()).toEqual([
+      'agy',
+      'claude',
+      'codex',
+      'pi',
+      'vela',
+    ])
+
+    const codex = getHerdrEngineAdapter('codex')
+    expect(codex?.capabilities.supportsModelSwitch).toBe(false)
+    expect(codex?.capabilities.supportsEffortSwitch).toBe(false)
+    expect(codex?.capabilities.supportsModes).toBe(true)
+    expect(codex?.capabilities.closesMention).toBe(true)
+    expect(codex?.buildLaunchArgv('Audit tests')).toEqual([
+      'codex',
+      '--',
+      'Audit tests',
+    ])
+    expect(
+      codex?.argvHint?.([
+        'codex',
+        'resume',
+        '22222222-2222-4222-8222-222222222222',
+      ]),
+    ).toEqual({ sessionId: '22222222-2222-4222-8222-222222222222' })
+    expect(
+      codex?.idFromPath?.(
+        '/tmp/.codex/sessions/2026/04/rollout-2026-04-22222222-2222-4222-8222-222222222222.jsonl',
+      ),
+    ).toBe('22222222-2222-4222-8222-222222222222')
+
+    const agy = getHerdrEngineAdapter('antigravity')
+    expect(agy?.id).toBe('agy')
+    expect(agy?.capabilities.supportsBypassPermissions).toBe(true)
+    expect(agy?.capabilities.closesMention).toBe(false)
+    expect(agy?.buildLaunchArgv('Inspect logs')).toEqual([
+      'agy',
+      '--prompt-interactive=Inspect logs',
+    ])
+    expect(
+      agy?.idFromPath?.(
+        '/tmp/.gemini/antigravity/brain/33333333-3333-4333-8333-333333333333/.system_generated/logs/transcript.jsonl',
+      ),
+    ).toBe('33333333-3333-4333-8333-333333333333')
+  })
 })

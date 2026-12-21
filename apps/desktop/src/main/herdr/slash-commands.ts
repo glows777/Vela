@@ -13,6 +13,7 @@ import {
   normalizeHerdrEngine,
   terminalMachineOf,
 } from '../../shared/herdr.ts'
+import { getHerdrEngineAdapter } from './adapters/registry.ts'
 import type { HerdrClient } from './client.ts'
 import { detectTerminalEngine } from './parsers/normalize.ts'
 import { isStrictlyInside, readLocalBoundedNoFollow } from './safe-fs.ts'
@@ -29,155 +30,6 @@ const MAX_TERMINAL_LENGTH = 256
 const VALID_COMMAND_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0/C1 controls in terminal identifiers
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f-\x9f]/
-
-type SupportedCommandEngine = 'claude' | 'codex' | 'pi' | 'agy' | 'vela'
-
-function builtin(
-  name: string,
-  description: string,
-  opensTerminal = false,
-): HerdrSlashCommand {
-  return {
-    name,
-    description,
-    source: 'builtin',
-    ...(opensTerminal ? { opensTerminal: true } : {}),
-  }
-}
-
-const BUILTIN_COMMANDS: Readonly<
-  Record<SupportedCommandEngine, readonly HerdrSlashCommand[]>
-> = {
-  claude: [
-    builtin('compact', 'Compact conversation context to free up space'),
-    builtin('clear', 'Clear conversation history and start fresh'),
-    builtin('cost', 'Show token usage and session cost'),
-    builtin('context', 'Inspect current context window usage'),
-    builtin('doctor', 'Check Claude Code installation health', true),
-    builtin('help', 'Show available Claude Code commands'),
-    builtin('init', 'Initialize project CLAUDE.md guide'),
-    builtin('login', 'Sign in or switch Anthropic account', true),
-    builtin('logout', 'Sign out of Anthropic account', true),
-    builtin('memory', 'View or edit CLAUDE.md memory files'),
-    builtin('model', 'Switch or inspect active model'),
-    builtin('effort', 'Set reasoning effort level'),
-    builtin('permissions', 'View or edit tool permission rules', true),
-    builtin('config', 'Open Claude Code configuration', true),
-    builtin('resume', 'Resume a saved conversation', true),
-    builtin('review', 'Request a code review of current changes'),
-    builtin('plan', 'Switch to or inspect plan mode'),
-    builtin('status', 'Show session, account, and connection status'),
-    builtin('usage', 'Show current plan usage limits'),
-    builtin('mcp', 'Manage MCP server connections', true),
-    builtin('skills', 'List available skills'),
-  ],
-  codex: [
-    builtin('compact', 'Compact conversation context to free up space'),
-    builtin('clear', 'Clear conversation history and start fresh'),
-    builtin('init', 'Initialize project AGENTS.md guide'),
-    builtin('model', 'Switch or inspect active model'),
-    builtin('permissions', 'Configure tool approval policy', true),
-    builtin('plan', 'Switch to or inspect plan mode'),
-    builtin('review', 'Review current repository changes'),
-    builtin('resume', 'Resume a previous Codex session', true),
-    builtin('status', 'Show session and model status'),
-    builtin('mcp', 'Manage MCP server connections', true),
-    builtin('skills', 'List available skills'),
-    builtin('config', 'Open Codex configuration', true),
-    builtin('login', 'Sign in to OpenAI account', true),
-    builtin('logout', 'Sign out of OpenAI account', true),
-    builtin('help', 'Show available Codex commands'),
-  ],
-  pi: [
-    builtin('compact', 'Compact conversation context to free up space'),
-    builtin('clear', 'Clear conversation history and start fresh'),
-    builtin('model', 'Switch or inspect active model'),
-    builtin('thinking', 'Set reasoning thinking level'),
-    builtin('tree', 'Browse and switch conversation branches', true),
-    builtin('fork', 'Fork conversation from a previous message'),
-    builtin('resume', 'Resume a saved pi session', true),
-    builtin('settings', 'Open pi settings', true),
-    builtin('login', 'Sign in to a model provider', true),
-    builtin('logout', 'Manage stored provider credentials', true),
-    builtin('skills', 'List loaded skills'),
-    builtin('status', 'Show session overview'),
-    builtin('help', 'Show available pi commands'),
-  ],
-  agy: [
-    builtin('compact', 'Compact conversation context to free up space'),
-    builtin('clear', 'Clear conversation history and start fresh'),
-    builtin('model', 'Switch or inspect active model'),
-    builtin('plan', 'Switch to or inspect plan mode'),
-    builtin('review', 'Review current repository changes'),
-    builtin('status', 'Show session status'),
-    builtin('skills', 'List available skills'),
-    builtin('mcp', 'Manage MCP server connections', true),
-    builtin('settings', 'Open Antigravity settings', true),
-    builtin('login', 'Sign in to Antigravity', true),
-    builtin('logout', 'Sign out of Antigravity', true),
-    builtin('help', 'Show available Antigravity commands'),
-  ],
-  vela: [
-    builtin('compact', 'Manually compact the session context (optional focus)'),
-    builtin(
-      'dream',
-      'Consolidate memory against recent conversations in an isolated model call',
-    ),
-    builtin(
-      'memory',
-      'List memories (/memory search <keywords>, /memory lint)',
-    ),
-    builtin('tasks', "List this session's background tasks (/tasks stop <id>)"),
-    builtin(
-      'bashes',
-      "List this session's background tasks (/tasks stop <id>)",
-    ),
-    builtin('name', 'Set the session name'),
-    builtin('model', 'Select model (/model provider/id switches directly)'),
-    builtin(
-      'thinking',
-      'Set reasoning thinking level (/thinking <level> switches directly)',
-    ),
-    builtin('new', 'Start a new session', true),
-    builtin('resume', 'Resume a saved session', true),
-    builtin('tree', 'Move to another point in the session tree', true),
-    builtin('fork', 'Start a new session from before an earlier message', true),
-    builtin('clone', 'Copy the current branch into a new session', true),
-    builtin(
-      'export',
-      'Write the current branch as HTML (or .jsonl) [path]',
-      true,
-    ),
-    builtin(
-      'approve',
-      'Review or resolve pending tool approvals (/approve [yes|no|cancel])',
-      true,
-    ),
-    builtin('status', 'Show session overview', true),
-    builtin('context', 'Show context window usage', true),
-    builtin('usage', 'Show token usage and cost', true),
-    builtin('skill', 'List skills (run one with /skill:<name>)', true),
-    builtin('skills', 'List skills (run one with /skill:<name>)', true),
-    builtin('extensions', 'Show loaded extensions', true),
-    builtin('channel', 'Manage channels', true),
-    builtin('hooks', 'Show registered hooks', true),
-    builtin('hotkeys', 'Show keyboard shortcuts', true),
-    builtin('login', 'Sign in to a provider or store its API key', true),
-    builtin('logout', "Remove a provider's stored credential", true),
-    builtin('update', 'Review an update for this installation', true),
-    builtin(
-      'reconnect',
-      'Reconnect to the daemon, starting it if needed',
-      true,
-    ),
-  ],
-}
-
-function isSupportedCommandEngine(
-  engine: string | null | undefined,
-): engine is SupportedCommandEngine {
-  return Boolean(engine && Object.hasOwn(BUILTIN_COMMANDS, engine))
-}
 
 /** Resolve the canonical engine for slash command & mention handling. */
 function resolveHerdrSlashEngine(terminal: HerdrTerminal): string | null {
@@ -196,16 +48,15 @@ export function shouldCloseMentionForAddress(
     .terminals.find((item) => item.address === address)
   if (!terminal) return false
   const engine = resolveHerdrSlashEngine(terminal)
-  return engine === 'claude' || engine === 'codex'
+  return getHerdrEngineAdapter(engine)?.capabilities.closesMention ?? false
 }
 
 /** Return a copy of curated built-in commands for the given engine (or `[]` if unsupported). */
 export function getBuiltinHerdrCommands(
   engine: string | null | undefined,
 ): HerdrSlashCommand[] {
-  const normalized = normalizeHerdrEngine(engine)
-  if (!isSupportedCommandEngine(normalized)) return []
-  return BUILTIN_COMMANDS[normalized].map((cmd) => ({ ...cmd }))
+  const adapter = getHerdrEngineAdapter(engine)
+  return adapter ? adapter.builtinCommands.map((cmd) => ({ ...cmd })) : []
 }
 
 function isSafeEntryName(name: string): boolean {
@@ -469,88 +320,6 @@ function scanSkillDirectories(
   }
 }
 
-type ScanSpec = {
-  baseDir: string
-  segments: readonly string[]
-  kind: 'markdown' | 'skills'
-}
-
-function buildScanSpecs(
-  engine: SupportedCommandEngine,
-  homeDir: string,
-  cwd: string,
-): ScanSpec[] {
-  switch (engine) {
-    case 'claude':
-      return [
-        ...(cwd
-          ? [
-              {
-                baseDir: cwd,
-                segments: ['.claude', 'commands'],
-                kind: 'markdown' as const,
-              },
-              {
-                baseDir: cwd,
-                segments: ['.claude', 'skills'],
-                kind: 'skills' as const,
-              },
-            ]
-          : []),
-        {
-          baseDir: homeDir,
-          segments: ['.claude', 'commands'],
-          kind: 'markdown',
-        },
-        {
-          baseDir: homeDir,
-          segments: ['.claude', 'skills'],
-          kind: 'skills',
-        },
-        {
-          baseDir: homeDir,
-          segments: ['.agents', 'skills'],
-          kind: 'skills',
-        },
-      ]
-    case 'codex':
-      return [
-        {
-          baseDir: homeDir,
-          segments: ['.codex', 'skills'],
-          kind: 'skills',
-        },
-        {
-          baseDir: homeDir,
-          segments: ['.agents', 'skills'],
-          kind: 'skills',
-        },
-      ]
-    case 'pi':
-      return [
-        {
-          baseDir: homeDir,
-          segments: ['.pi', 'agent', 'prompts'],
-          kind: 'markdown',
-        },
-        {
-          baseDir: homeDir,
-          segments: ['.agents', 'skills'],
-          kind: 'skills',
-        },
-      ]
-    case 'agy':
-    case 'vela':
-      return [
-        {
-          baseDir: homeDir,
-          segments: ['.agents', 'skills'],
-          kind: 'skills',
-        },
-      ]
-  }
-}
-
 /**
  * Safely discover local slash commands and skills for a supported engine.
  * Enforces `O_NOFOLLOW`, path containment, symlink rejection, and the 100-entry cap.
@@ -561,9 +330,9 @@ export function discoverLocalHerdrCommands(options: {
   cwd?: string
   maxDiscovered?: number
 }): HerdrSlashCommand[] {
-  const normalized = normalizeHerdrEngine(options.engine)
-  if (!isSupportedCommandEngine(normalized)) return []
-  const builtins = getBuiltinHerdrCommands(normalized)
+  const adapter = getHerdrEngineAdapter(options.engine)
+  if (!adapter) return []
+  const builtins = adapter.builtinCommands.map((cmd) => ({ ...cmd }))
   const seenNames = new Set(builtins.map((cmd) => cmd.name.toLowerCase()))
   const discovered: HerdrSlashCommand[] = []
   const limit = Math.max(
@@ -573,9 +342,8 @@ export function discoverLocalHerdrCommands(options: {
       options.maxDiscovered ?? HERDR_MAX_DISCOVERED_COMMANDS,
     ),
   )
-  const prefixSkill = normalized === 'pi' || normalized === 'vela'
-  const specs = buildScanSpecs(
-    normalized,
+  const prefixSkill = adapter.prefixDiscoveredSkills ?? false
+  const specs = adapter.buildCommandScanSpecs(
     options.homeDir,
     options.cwd?.trim() ?? '',
   )
@@ -622,7 +390,7 @@ export class HerdrSlashCommandService implements HerdrSlashCommandServiceLike {
 
   listForTerminal(terminal: HerdrTerminal): HerdrSlashCommand[] {
     const engine = resolveHerdrSlashEngine(terminal)
-    if (!isSupportedCommandEngine(engine)) return []
+    if (!engine || !getHerdrEngineAdapter(engine)) return []
     if (
       terminal.machine !== null ||
       terminalMachineOf(terminal.address) !== null

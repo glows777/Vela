@@ -50,7 +50,7 @@ type AdapterCommandScanSpec = {
   readonly kind: 'markdown' | 'skills'
 }
 
-type LocalVelaCandidatesLister = (
+export type LocalVelaCandidatesLister = (
   cwd: string,
   limit: number,
 ) => Promise<SessionCandidate[]>
@@ -108,7 +108,7 @@ type AdapterSideChatFirstTurnContext = {
   readonly signal: AbortSignal
 }
 
-type AdapterSideChatHost = {
+export type AdapterSideChatHost = {
   readonly client: HerdrSideChatClient
   readonly tmpDir: string
   readonly runCommand: SideChatCommandRunner

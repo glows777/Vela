@@ -1,7 +1,10 @@
 import type { Message } from '../../shared/bridge.ts'
 import { reconcileMessagesById } from '../../shared/message-equal.ts'
 import { parseTranscript } from './parsers/index.ts'
-import { assertUnderAllowedRoot } from './parsers/normalize.ts'
+import {
+  assertUnderAllowedRoot,
+  isMissingTranscriptError,
+} from './parsers/normalize.ts'
 import type {
   FileSessionBinding,
   IndexedLine,
@@ -10,23 +13,13 @@ import type {
   TranscriptReadResult,
 } from './parsers/types.ts'
 
+export { isMissingTranscriptError }
+
 export const DEFAULT_TAIL_PAGE_SIZE = 200
 const OPEN_PROBE_LIMIT = 100
 const MAX_HYDRATE_PER_READ = 50
 const MAX_EARLIER_ROUNDS = 4
 const OFFSET_OUT_OF_RANGE_RE = /offset\s+\d+:\s+the file has\s+(\d+)\s+lines/i
-const MISSING_TRANSCRIPT_RE =
-  /\b(?:enoent|no such file|not found|does not exist)\b/i
-
-/** True when a transcript file or newly launched session row has not materialized on disk/DB yet. */
-export function isMissingTranscriptError(error: unknown): boolean {
-  if (error && typeof error === 'object') {
-    const rec = error as { code?: unknown; kind?: unknown }
-    if (rec.code === 'ENOENT' || rec.kind === 'not_found') return true
-  }
-  const message = error instanceof Error ? error.message : String(error)
-  return MISSING_TRANSCRIPT_RE.test(message)
-}
 
 function parseOffsetOutOfRange(error: unknown): number | null {
   const message = error instanceof Error ? error.message : String(error)

@@ -25,7 +25,7 @@ import type {
 const FIND_TIMEOUT_SEC = 5
 const MAX_TITLE_CHARS = 120
 
-const boundTranscriptPath = (
+export const boundTranscriptPath = (
   abs: string,
   on: string | null,
   io: TranscriptIO,
