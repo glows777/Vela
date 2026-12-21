@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.14.17] - 2026-12-21
+
 ### Added
 
 - Added system default terminal detection, read-only configuration inheritance, and native terminal UX in Vela Desktop: **Settings → General → Terminal** detects installed terminals (Kaku, Ghostty, iTerm2, WezTerm, Warp, Kitty, Alacritty, Terminal.app, and Linux allowlisted terminals), launches your chosen terminal for **Open folder in \<Terminal\>** in Project cards/settings, Herdr topbar `⋯`, and local Space menus, and lets the embedded `@xterm/xterm` surface inherit Light/Dark palettes, font stack (with `Symbols Nerd Font Mono` fallback), font size, line height, cursor style/blink, bounded scrollback (`1,000–50,000`), and granular macOS Left/Right Option-as-Meta (or switch live to curated 16-color Vela Paper & Ink palettes without dropping active PTY streams). Also added focused macOS terminal shortcuts (`⌘K` screen/scrollback clear without stealing global Command Palette outside the terminal, `⌘←`/`⌘→`/`⌘⌫`, `⌥←`/`⌥→`/`⌥⌫`), an embedded `⌘F` / `Ctrl+Shift+F` terminal find bar (`@xterm/addon-search`), strict `⌘+Click` / `Ctrl+Click` `http:`/`https:` WebLinks (`@xterm/addon-web-links`), and default login-shell fallback for bare shell launches in `herdr-core`. [#1099](https://github.com/glows777/Vela/issues/1099)
