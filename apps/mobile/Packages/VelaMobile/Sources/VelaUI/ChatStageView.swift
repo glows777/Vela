@@ -65,6 +65,19 @@ public struct ChatStageView: View {
         terminal.isLive && terminal.status?.state == "working"
     }
 
+    private var sendIntelligentUiHandler: (String) -> Void {
+        { text in
+            Task {
+                await controller.sendIntelligentUiMessage(
+                    text,
+                    terminal: terminal,
+                    session: session,
+                    onSwitchToTerminal: onSwitchToTerminal
+                )
+            }
+        }
+    }
+
     /// Changes whenever a new turn arrives, the active turn streams additional text/blocks/tools,
     /// or `livePreview` grows, without firing when earlier pages are prepended at the top.
     private var streamFollowKey: String {
@@ -128,11 +141,15 @@ public struct ChatStageView: View {
                                             onJumpToSubagent: onJumpToTerminal
                                         )
                                     } else {
+                                        let isLiveTurn = isWorking && turn.id == turns.last?.id
                                         ChatAssistantTurnView(
                                             display: turn,
                                             engine: engine,
                                             textSize: session.chatTextSize,
-                                            highlighted: isMatch
+                                            highlighted: isMatch,
+                                            isLiveTurn: isLiveTurn,
+                                            session: session,
+                                            onSendToAgent: terminal.isLive ? sendIntelligentUiHandler : nil
                                         )
                                     }
                                 }
@@ -146,7 +163,9 @@ public struct ChatStageView: View {
                             ChatLivePreviewView(
                                 preview: preview,
                                 engine: engine,
-                                textSize: session.chatTextSize
+                                textSize: session.chatTextSize,
+                                session: session,
+                                onSendToAgent: terminal.isLive ? sendIntelligentUiHandler : nil
                             )
                             .id("chat-live-preview")
                         }

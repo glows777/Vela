@@ -237,5 +237,23 @@ extension BridgeSessionModel {
             as: HerdrSettings.self
         )
     }
+
+    // MARK: Intelligent UI Host Compiler (`scope: "ui"`)
+
+    public func compileIntelligentUi(
+        source: String,
+        streaming: Bool = false
+    ) async throws -> VelaUiCompileResult {
+        let includeRuntime = cachedIntelligentUiRuntime == nil
+        let result = try await client.compileIntelligentUi(
+            source: source,
+            streaming: streaming,
+            includeRuntime: includeRuntime
+        )
+        if let runtime = result.runtimeSource, !runtime.isEmpty {
+            cachedIntelligentUiRuntime = runtime
+        }
+        return result
+    }
 }
 #endif

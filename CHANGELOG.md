@@ -8,6 +8,7 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 - Wire inline `vela-ui` Intelligent UI interactive views into Vela Desktop chat across Vela Projects and all five Herdr engines (`claude`, `codex`, `pi`, `agy`, and `vela`) with direct `sendToAgent`/`copyText` actions, hover `UI | Code` source toggles preserving state, read-only gating on archived/finished/preview surfaces, and `VELA_INTELLIGENT_UI=off` syntax-highlighted fallback. [#1109](https://github.com/glows777/Vela/issues/1109)
 - Include `session.usage` (`tokens`, `contextWindow`, `percent`) and recent post-reset durable `notices` on tail reads in `vela sessions read <id> --json`. [#1038](https://github.com/glows777/Vela/issues/1038)
+- Add Mobile Bridge `scope: 'ui'` (`ui.compile` with 256-entry SHA-256 LRU cache and optional canonical runtime bootstrap) and native iOS 26 `JavaScriptCore` + SwiftUI 18-primitive inline rendering for `vela-ui` blocks. [#1109](https://github.com/glows777/Vela/issues/1109)
 
 ### Changed
 

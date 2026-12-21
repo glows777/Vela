@@ -102,6 +102,7 @@ describe('Host Bridge isolation, auth, binary PTY, pairing QR, and LaunchAgent',
       'binary-pty.ts',
       'qr.ts',
       'auth.ts',
+      'intelligent-ui.ts',
       'notify-webhook.ts',
       'vela-daemon-bridge.ts',
       'server-ws.ts',
@@ -277,6 +278,20 @@ describe('Host Bridge isolation, auth, binary PTY, pairing QR, and LaunchAgent',
       id: 'r1',
       scope: 'bridge',
       payload: { method: 'getBridgeInfo' },
+    })
+    expect(
+      parseBridgeClientFrame(
+        '{"type":"req","id":"r2","scope":"ui","payload":{"method":"compile","source":"<Text>hi</Text>","streaming":false}}',
+      ),
+    ).toEqual({
+      type: 'req',
+      id: 'r2',
+      scope: 'ui',
+      payload: {
+        method: 'compile',
+        source: '<Text>hi</Text>',
+        streaming: false,
+      },
     })
 
     expect(() => parseBridgeClientFrame('not-json')).toThrow('Malformed JSON')

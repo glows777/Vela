@@ -103,7 +103,7 @@ export type BridgeTestNotificationResult = {
   errors: Array<{ channel: BridgeNotificationChannel; message: string }>
 }
 
-type BridgeRequestScope = 'herdr' | 'workspace' | 'bridge'
+export type BridgeRequestScope = 'herdr' | 'workspace' | 'bridge' | 'ui'
 
 export type BridgeClientFrame =
   | {
@@ -191,7 +191,12 @@ export function extractClientRequestId(raw: string): string | null {
 }
 
 function assertScope(value: unknown): BridgeRequestScope {
-  if (value === 'herdr' || value === 'workspace' || value === 'bridge') {
+  if (
+    value === 'herdr' ||
+    value === 'workspace' ||
+    value === 'bridge' ||
+    value === 'ui'
+  ) {
     return value
   }
   throw new BridgeRpcError(
