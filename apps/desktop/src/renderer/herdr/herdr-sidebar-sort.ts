@@ -387,6 +387,13 @@ export function findNextAttentionAgent(
   currentAddress?: string | null,
 ): string | null {
   if (snapshot.connection !== 'connected') return null
+  if (snapshot.sidebarTree) {
+    const addrs = snapshot.sidebarTree.attentionAddresses
+    if (addrs.length === 0) return null
+    if (!currentAddress) return addrs[0]!
+    const idx = addrs.indexOf(currentAddress)
+    return idx < 0 ? addrs[0]! : addrs[(idx + 1) % addrs.length]!
+  }
   const candidates = snapshot.terminals
     .filter((terminal) => {
       if (terminal.state !== 'live') return false

@@ -53,6 +53,7 @@ import {
   parseHerdrAppDoc,
 } from './model.ts'
 import { isHerdrAppAvailable } from './open-herdr.ts'
+import { buildHerdrSidebarTree } from './projectors/sidebar-tree.ts'
 import {
   classifySocketError,
   type HerdrSocketResolution,
@@ -731,7 +732,7 @@ export class HerdrClient {
   }
 
   private buildSnapshot(): HerdrSnapshot {
-    return {
+    const base = {
       connection: this.connection,
       socketPath: this.socketPath,
       version: this.version,
@@ -744,6 +745,10 @@ export class HerdrClient {
       herdrAppAvailable: this.herdrAppAvailable,
       sessionTitles: { ...this.sessionTitles },
       ...(this.lastError ? { error: this.lastError } : {}),
+    }
+    return {
+      ...base,
+      sidebarTree: buildHerdrSidebarTree(base),
     }
   }
 

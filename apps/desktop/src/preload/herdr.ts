@@ -74,6 +74,7 @@ export function createHerdrBridge(): HerdrBridge<Message> {
     },
     reconnect: () => ask({ method: 'reconnect' }),
     run: (input) => ask({ method: 'run', input }),
+    launchAgent: (intent) => ask({ method: 'launchAgent', intent }),
     get: (terminal) => ask({ method: 'get', terminal }),
     kill: (terminal) => ask({ method: 'kill', terminal }),
     rm: (terminal) => ask({ method: 'rm', terminal }),

@@ -182,7 +182,13 @@ export function SidebarAgents(props: {
     return () => window.clearInterval(timer)
   }, [sortMode])
 
-  const rawModel = useMemo(() => buildHerdrSidebarModel(snapshot), [snapshot])
+  const rawModel = useMemo(
+    () =>
+      snapshot.sidebarTree
+        ? (snapshot.sidebarTree as unknown as HerdrSidebarModel)
+        : buildHerdrSidebarModel(snapshot),
+    [snapshot],
+  )
   const model = useMemo(
     () => sortHerdrSidebarModel(rawModel, sortMode),
     [rawModel, sortMode],

@@ -189,6 +189,57 @@ export const HerdrRunInputSchema = z
   })
   .meta({ id: 'HerdrRunInput' })
 
+export const HerdrLaunchAgentIntentSchema = z
+  .object({
+    agent: identifierString('agent', 256),
+    machine: boundedString('machine', 256)
+      .superRefine((val, ctx) => {
+        if (PROTOCOL_CONTROL_CHARS_RE.test(val)) {
+          ctx.addIssue({
+            code: 'custom',
+            message: 'machine contains invalid control characters',
+          })
+        }
+      })
+      .nullable()
+      .optional(),
+    folder: boundedString('folder', 4096)
+      .superRefine((val, ctx) => {
+        if (PROTOCOL_CONTROL_CHARS_RE.test(val)) {
+          ctx.addIssue({
+            code: 'custom',
+            message: 'folder contains invalid control characters',
+          })
+        }
+      })
+      .optional(),
+    name: boundedString('name', 256)
+      .superRefine((val, ctx) => {
+        if (PROTOCOL_CONTROL_CHARS_RE.test(val)) {
+          ctx.addIssue({
+            code: 'custom',
+            message: 'name contains invalid control characters',
+          })
+        }
+      })
+      .optional(),
+    firstMessage: boundedString('firstMessage', MAX_TEXT_LENGTH).optional(),
+    spaceId: boundedString('spaceId', 256)
+      .superRefine((val, ctx) => {
+        if (PROTOCOL_CONTROL_CHARS_RE.test(val)) {
+          ctx.addIssue({
+            code: 'custom',
+            message: 'spaceId contains invalid control characters',
+          })
+        }
+      })
+      .optional(),
+    bypassPermissions: z
+      .boolean({ error: 'bypassPermissions must be a boolean' })
+      .optional(),
+  })
+  .meta({ id: 'HerdrLaunchAgentIntent' })
+
 export const HerdrSendOptionsSchema = z
   .object({
     force: z.boolean({ error: 'force must be a boolean' }).optional(),

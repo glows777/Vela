@@ -1382,6 +1382,239 @@ public extension GeneratedProtocol {
         case summary
     }
 
+    enum HerdrSidebarAgentTone: String, Codable, Sendable, Equatable {
+        case waiting
+        case working
+        case unread
+        case idle
+    }
+
+    enum HerdrSidebarStatusMarkKind: String, Codable, Sendable, Equatable {
+        case thinking
+        case working
+        case blocked
+        case done
+    }
+
+    struct HerdrSidebarTabPane: Codable, Sendable, Equatable {
+        public var address: String
+        public var index: Int
+        public var title: String
+        public var kind: HerdrSidebarTerminalKind
+
+        public init(
+            address: String,
+            index: Int,
+            title: String,
+            kind: HerdrSidebarTerminalKind
+        ) {
+            self.address = address
+            self.index = index
+            self.title = title
+            self.kind = kind
+        }
+    }
+
+    enum HerdrSidebarTerminalKind: String, Codable, Sendable, Equatable {
+        case agent
+        case process
+        case shell
+    }
+
+    struct HerdrSidebarTree: Codable, Sendable, Equatable {
+        public var machines: [HerdrSidebarTreeMachineGroup]
+        public var other: [HerdrSidebarTreeItem]
+        public var totalLive: Int
+        public var attentionAddresses: [String]
+        public var tabPanesByAddress: [String: [HerdrSidebarTabPane]]
+
+        public init(
+            machines: [HerdrSidebarTreeMachineGroup],
+            other: [HerdrSidebarTreeItem],
+            totalLive: Int,
+            attentionAddresses: [String],
+            tabPanesByAddress: [String: [HerdrSidebarTabPane]]
+        ) {
+            self.machines = machines
+            self.other = other
+            self.totalLive = totalLive
+            self.attentionAddresses = attentionAddresses
+            self.tabPanesByAddress = tabPanesByAddress
+        }
+    }
+
+    struct HerdrSidebarTreeItem: Codable, Sendable, Equatable {
+        public var terminal: HerdrTerminal
+        public var kind: HerdrSidebarTerminalKind
+        public var title: String
+        public var engineTag: String
+        public var tone: HerdrSidebarAgentTone
+        public var statusMark: HerdrSidebarStatusMarkKind?
+        public var pinned: Bool
+        public var depth: Int
+        public var tabKey: String?
+        public var paneDepth: Int
+        public var activityMs: Int64
+        public var attentionRank: Int
+
+        public init(
+            terminal: HerdrTerminal,
+            kind: HerdrSidebarTerminalKind,
+            title: String,
+            engineTag: String,
+            tone: HerdrSidebarAgentTone,
+            statusMark: HerdrSidebarStatusMarkKind? = nil,
+            pinned: Bool,
+            depth: Int,
+            tabKey: String? = nil,
+            paneDepth: Int,
+            activityMs: Int64,
+            attentionRank: Int
+        ) {
+            self.terminal = terminal
+            self.kind = kind
+            self.title = title
+            self.engineTag = engineTag
+            self.tone = tone
+            self.statusMark = statusMark
+            self.pinned = pinned
+            self.depth = depth
+            self.tabKey = tabKey
+            self.paneDepth = paneDepth
+            self.activityMs = activityMs
+            self.attentionRank = attentionRank
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case terminal
+            case kind
+            case title
+            case engineTag
+            case tone
+            case statusMark
+            case pinned
+            case depth
+            case tabKey
+            case paneDepth
+            case activityMs
+            case attentionRank
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(terminal, forKey: .terminal)
+            try container.encode(kind, forKey: .kind)
+            try container.encode(title, forKey: .title)
+            try container.encode(engineTag, forKey: .engineTag)
+            try container.encode(tone, forKey: .tone)
+            try container.encode(statusMark, forKey: .statusMark)
+            try container.encode(pinned, forKey: .pinned)
+            try container.encode(depth, forKey: .depth)
+            try container.encodeIfPresent(tabKey, forKey: .tabKey)
+            try container.encode(paneDepth, forKey: .paneDepth)
+            try container.encode(activityMs, forKey: .activityMs)
+            try container.encode(attentionRank, forKey: .attentionRank)
+        }
+    }
+
+    struct HerdrSidebarTreeMachineGroup: Codable, Sendable, Equatable {
+        public var machine: String?
+        public var isLocal: Bool
+        public var state: String
+        public var host: String?
+        public var spaces: [HerdrSidebarTreeSpace]
+
+        public init(
+            machine: String? = nil,
+            isLocal: Bool,
+            state: String,
+            host: String? = nil,
+            spaces: [HerdrSidebarTreeSpace]
+        ) {
+            self.machine = machine
+            self.isLocal = isLocal
+            self.state = state
+            self.host = host
+            self.spaces = spaces
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case machine
+            case isLocal
+            case state
+            case host
+            case spaces
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(machine, forKey: .machine)
+            try container.encode(isLocal, forKey: .isLocal)
+            try container.encode(state, forKey: .state)
+            try container.encodeIfPresent(host, forKey: .host)
+            try container.encode(spaces, forKey: .spaces)
+        }
+    }
+
+    struct HerdrSidebarTreeSpace: Codable, Sendable, Equatable {
+        public var key: String
+        public var spaceId: String
+        public var realSpaceId: String?
+        public var name: String
+        public var folder: String?
+        public var machine: String?
+        public var inHerdrDoc: Bool
+        public var items: [HerdrSidebarTreeItem]
+        public var terminals: [HerdrSidebarTreeItem]
+
+        public init(
+            key: String,
+            spaceId: String,
+            realSpaceId: String? = nil,
+            name: String,
+            folder: String? = nil,
+            machine: String? = nil,
+            inHerdrDoc: Bool,
+            items: [HerdrSidebarTreeItem],
+            terminals: [HerdrSidebarTreeItem]
+        ) {
+            self.key = key
+            self.spaceId = spaceId
+            self.realSpaceId = realSpaceId
+            self.name = name
+            self.folder = folder
+            self.machine = machine
+            self.inHerdrDoc = inHerdrDoc
+            self.items = items
+            self.terminals = terminals
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case key
+            case spaceId
+            case realSpaceId
+            case name
+            case folder
+            case machine
+            case inHerdrDoc
+            case items
+            case terminals
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(key, forKey: .key)
+            try container.encode(spaceId, forKey: .spaceId)
+            try container.encode(realSpaceId, forKey: .realSpaceId)
+            try container.encode(name, forKey: .name)
+            try container.encode(folder, forKey: .folder)
+            try container.encode(machine, forKey: .machine)
+            try container.encode(inHerdrDoc, forKey: .inHerdrDoc)
+            try container.encode(items, forKey: .items)
+            try container.encode(terminals, forKey: .terminals)
+        }
+    }
+
     struct HerdrSlashCommand: Codable, Sendable, Equatable {
         public var name: String
         public var description: String
@@ -1419,6 +1652,7 @@ public extension GeneratedProtocol {
         public var templates: [HerdrTemplate]
         public var herdrAppAvailable: Bool
         public var sessionTitles: [String: String]
+        public var sidebarTree: HerdrSidebarTree?
         public var error: String?
 
         public init(
@@ -1433,6 +1667,7 @@ public extension GeneratedProtocol {
             templates: [HerdrTemplate] = [],
             herdrAppAvailable: Bool = false,
             sessionTitles: [String: String] = [:],
+            sidebarTree: HerdrSidebarTree? = nil,
             error: String? = nil
         ) {
             self.connection = connection
@@ -1446,6 +1681,7 @@ public extension GeneratedProtocol {
             self.templates = templates
             self.herdrAppAvailable = herdrAppAvailable
             self.sessionTitles = sessionTitles
+            self.sidebarTree = sidebarTree
             self.error = error
         }
 
@@ -1461,6 +1697,7 @@ public extension GeneratedProtocol {
             case templates
             case herdrAppAvailable
             case sessionTitles
+            case sidebarTree
             case error
         }
 
@@ -1477,6 +1714,7 @@ public extension GeneratedProtocol {
             try container.encode(templates, forKey: .templates)
             try container.encode(herdrAppAvailable, forKey: .herdrAppAvailable)
             try container.encode(sessionTitles, forKey: .sessionTitles)
+            try container.encodeIfPresent(sidebarTree, forKey: .sidebarTree)
             try container.encodeIfPresent(error, forKey: .error)
         }
     }

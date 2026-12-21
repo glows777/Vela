@@ -63,6 +63,9 @@ export function herdrTabPanesForTerminal(
   snapshot?: HerdrSnapshot,
 ): HerdrTabPaneInfo[] {
   if (!snapshot || terminal.state !== 'live') return []
+  if (snapshot.sidebarTree) {
+    return snapshot.sidebarTree.tabPanesByAddress[terminal.address] ?? []
+  }
 
   const liveByAddr = new Map<string, HerdrTerminal>()
   for (const item of snapshot.terminals) {

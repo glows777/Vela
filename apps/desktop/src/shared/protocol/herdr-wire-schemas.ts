@@ -131,6 +131,78 @@ const HerdrTemplateSchema = z
   })
   .meta({ id: 'HerdrTemplate' })
 
+const HerdrSidebarTerminalKindSchema = z
+  .enum(['agent', 'process', 'shell'])
+  .meta({ id: 'HerdrSidebarTerminalKind' })
+
+const HerdrSidebarAgentToneSchema = z
+  .enum(['waiting', 'working', 'unread', 'idle'])
+  .meta({ id: 'HerdrSidebarAgentTone' })
+
+const HerdrSidebarStatusMarkKindSchema = z
+  .enum(['thinking', 'working', 'blocked', 'done'])
+  .meta({ id: 'HerdrSidebarStatusMarkKind' })
+
+const HerdrSidebarTreeItemSchema = z
+  .object({
+    terminal: HerdrTerminalSchema,
+    kind: HerdrSidebarTerminalKindSchema,
+    title: z.string(),
+    engineTag: z.string(),
+    tone: HerdrSidebarAgentToneSchema,
+    statusMark: HerdrSidebarStatusMarkKindSchema.nullable(),
+    pinned: z.boolean(),
+    depth: z.number().int(),
+    tabKey: z.string().optional(),
+    paneDepth: z.number().int(),
+    activityMs: z.number().int(),
+    attentionRank: z.number().int(),
+  })
+  .meta({ id: 'HerdrSidebarTreeItem' })
+
+const HerdrSidebarTreeSpaceSchema = z
+  .object({
+    key: z.string(),
+    spaceId: z.string(),
+    realSpaceId: z.string().nullable(),
+    name: z.string(),
+    folder: z.string().nullable(),
+    machine: z.string().nullable(),
+    inHerdrDoc: z.boolean(),
+    items: z.array(HerdrSidebarTreeItemSchema),
+    terminals: z.array(HerdrSidebarTreeItemSchema),
+  })
+  .meta({ id: 'HerdrSidebarTreeSpace' })
+
+const HerdrSidebarTreeMachineGroupSchema = z
+  .object({
+    machine: z.string().nullable(),
+    isLocal: z.boolean(),
+    state: z.string(),
+    host: z.string().nullable().optional(),
+    spaces: z.array(HerdrSidebarTreeSpaceSchema),
+  })
+  .meta({ id: 'HerdrSidebarTreeMachineGroup' })
+
+const HerdrSidebarTabPaneSchema = z
+  .object({
+    address: z.string(),
+    index: z.number().int(),
+    title: z.string(),
+    kind: HerdrSidebarTerminalKindSchema,
+  })
+  .meta({ id: 'HerdrSidebarTabPane' })
+
+const HerdrSidebarTreeSchema = z
+  .object({
+    machines: z.array(HerdrSidebarTreeMachineGroupSchema),
+    other: z.array(HerdrSidebarTreeItemSchema),
+    totalLive: z.number().int(),
+    attentionAddresses: z.array(z.string()),
+    tabPanesByAddress: z.record(z.string(), z.array(HerdrSidebarTabPaneSchema)),
+  })
+  .meta({ id: 'HerdrSidebarTree' })
+
 export const HerdrSnapshotSchema = z
   .object({
     connection: HerdrConnectionStateSchema,
@@ -144,6 +216,7 @@ export const HerdrSnapshotSchema = z
     templates: z.array(HerdrTemplateSchema),
     herdrAppAvailable: z.boolean(),
     sessionTitles: z.record(z.string(), z.string()),
+    sidebarTree: HerdrSidebarTreeSchema.optional(),
     error: z.string().optional(),
   })
   .meta({ id: 'HerdrSnapshot' })

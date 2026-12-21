@@ -1,7 +1,12 @@
 /** Serializable Herdr protocol types and IPC contract shared across Electron processes. */
 
 import type { Message, MessageToolCall } from './bridge-messages.ts'
-import type { CanonicalLiveTurn, CanonicalTurn } from './herdr-canonical.ts'
+import type {
+  CanonicalLiveTurn,
+  CanonicalTurn,
+  HerdrLaunchAgentIntent,
+  HerdrSidebarTree,
+} from './herdr-canonical.ts'
 import {
   DEFAULT_HERDR_SETTINGS,
   type HerdrMachineAddInput,
@@ -181,6 +186,8 @@ export type HerdrSnapshot = {
   herdrAppAvailable: boolean
   /** Auto-resolved session titles keyed by qualified terminal address. */
   sessionTitles: Record<string, string>
+  /** Host-canonical sidebar projection (machine -> space -> agent/process/shell + attention + panes). */
+  sidebarTree?: HerdrSidebarTree<HerdrTerminal>
   error?: string
 }
 
@@ -511,6 +518,7 @@ export type HerdrRequest =
   | { method: 'getSnapshot' }
   | { method: 'reconnect' }
   | { method: 'run'; input: HerdrRunInput }
+  | { method: 'launchAgent'; intent: HerdrLaunchAgentIntent }
   | { method: 'get'; terminal: string }
   | { method: 'kill'; terminal: string }
   | { method: 'rm'; terminal: string }
@@ -574,6 +582,7 @@ export interface HerdrBridge<TMessage = unknown> {
   onSnapshot(listener: (snapshot: HerdrSnapshot) => void): () => void
   reconnect(): Promise<void>
   run(input: HerdrRunInput): Promise<HerdrTerminal>
+  launchAgent?(intent: HerdrLaunchAgentIntent): Promise<HerdrTerminal>
   get(terminal: string): Promise<HerdrTerminal>
   kill(terminal: string): Promise<HerdrTerminal>
   rm(terminal: string): Promise<void>

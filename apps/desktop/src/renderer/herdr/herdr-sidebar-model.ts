@@ -503,6 +503,9 @@ export function buildHerdrSidebarModel(
   if (snapshot.connection !== 'connected') {
     return { machines: [], other: [], totalLive: 0 }
   }
+  if (snapshot.sidebarTree) {
+    return snapshot.sidebarTree as unknown as HerdrSidebarModel
+  }
 
   const live = snapshot.terminals.filter((t) => t.state === 'live')
   const byMachine = new Map<string, HerdrTerminal[]>()

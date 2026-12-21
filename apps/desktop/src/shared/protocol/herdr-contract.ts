@@ -10,6 +10,7 @@ import { defineRpcContract } from './contract.ts'
 import {
   boundedString,
   HerdrAttachOptionsSchema,
+  HerdrLaunchAgentIntentSchema,
   HerdrMachineAddInputSchema,
   HerdrMachineRenameInputSchema,
   HerdrModelChangeInputSchema,
@@ -169,6 +170,13 @@ export const herdrRpcContract = defineRpcContract({
       params: z.object({
         method: z.literal('run'),
         input: HerdrRunInputSchema,
+      }),
+      result: HerdrTerminalSchema,
+    },
+    launchAgent: {
+      params: z.object({
+        method: z.literal('launchAgent'),
+        intent: HerdrLaunchAgentIntentSchema,
       }),
       result: HerdrTerminalSchema,
     },

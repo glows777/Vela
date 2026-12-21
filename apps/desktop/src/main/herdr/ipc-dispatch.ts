@@ -19,6 +19,7 @@ import {
   validateAttachControlPayload,
 } from '../../shared/protocol/herdr-contract.ts'
 import { BridgeRpcError } from '../../shared/protocol/methods.ts'
+import { getHerdrEngineAdapter } from './adapters/registry.ts'
 import { getHerdrApproval, resolveHerdrApproval } from './approval-service.ts'
 import {
   type HerdrAttachmentImageReader,
@@ -221,6 +222,55 @@ export async function dispatchHerdrRequest(
       return launchHerdrTerminal(
         client,
         { ...req.input, bypassPermissions },
+        extras?.launchOptions,
+      )
+    }
+    case 'launchAgent': {
+      const intent = req.intent
+      const templatePrefix = 'template:'
+      const isTemplate = intent.agent.startsWith(templatePrefix)
+      const command = isTemplate
+        ? intent.agent.slice(templatePrefix.length)
+        : intent.agent
+      const trimmedMsg = (intent.firstMessage ?? '').trim()
+      const adapter =
+        isTemplate || command === 'zsh'
+          ? undefined
+          : getHerdrEngineAdapter(command)
+      const argv = isTemplate
+        ? trimmedMsg
+          ? [command, trimmedMsg]
+          : [command]
+        : command === 'zsh'
+          ? ['zsh']
+          : adapter
+            ? adapter.buildLaunchArgv(trimmedMsg)
+            : trimmedMsg
+              ? [command, trimmedMsg]
+              : [command]
+      const trimmedFolder = intent.folder?.trim()
+      const trimmedName = intent.name?.trim()
+      const trimmedSpaceId = intent.spaceId?.trim()
+      const machine = intent.machine?.trim() || undefined
+      const bypassPermissions =
+        intent.bypassPermissions ??
+        extras?.getSettings?.().bypassPermissionsByDefault ??
+        DEFAULT_HERDR_SETTINGS.bypassPermissionsByDefault
+      return launchHerdrTerminal(
+        client,
+        {
+          argv,
+          keep: true,
+          ...(machine ? { on: machine } : {}),
+          ...(trimmedFolder ? { cwd: trimmedFolder } : {}),
+          ...(trimmedName ? { name: trimmedName } : {}),
+          ...(trimmedSpaceId && !trimmedSpaceId.startsWith('folder:')
+            ? { spaceId: trimmedSpaceId }
+            : {}),
+          ...(adapter?.capabilities.supportsBypassPermissions
+            ? { bypassPermissions }
+            : {}),
+        },
         extras?.launchOptions,
       )
     }
