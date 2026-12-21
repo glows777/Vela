@@ -53,6 +53,7 @@ export type * from './herdr-queue.ts'
 export {
   HERDR_ATTACH_CONTROL,
   HERDR_ATTACH_EVENT,
+  HERDR_HOST_CONTEXT_HOOK,
   HERDR_LIVE_PREVIEW,
   HERDR_NAVIGATE_TERMINAL,
   HERDR_REQUEST,
@@ -504,8 +505,6 @@ export type HerdrRequest =
   | { method: 'setActiveTerminal'; terminal: string | null }
   | { method: 'getSettings' }
   | { method: 'saveSettings'; patch: Partial<HerdrSettings> }
-  | { method: 'getHostContextHookStatus' }
-  | { method: 'manageHostContextHook'; action: HerdrAgyHostContextHookAction }
   | { method: 'askSideChat'; input: HerdrSideChatAskInput }
   | { method: 'cancelSideChat'; input: HerdrSideChatCancelInput }
   | { method: 'closeSideChat'; input: HerdrSideChatCloseInput }

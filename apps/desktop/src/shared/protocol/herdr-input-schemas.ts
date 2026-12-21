@@ -395,12 +395,6 @@ export const HerdrSettingsPatchSchema = z.object({
   mutedSpaces: mutedListSchema('mutedSpaces', false),
 })
 
-export const HerdrAgyHostContextHookActionSchema = z
-  .enum(['install', 'update', 'remove'], {
-    error: "action must be 'install', 'update', or 'remove'",
-  })
-  .meta({ id: 'HerdrAgyHostContextHookAction' })
-
 export const HerdrSideChatAskInputSchema = z
   .object({
     terminal: terminalSchema,

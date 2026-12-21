@@ -19,10 +19,6 @@ import {
   validateAttachControlPayload,
 } from '../../shared/protocol/herdr-contract.ts'
 import { BridgeRpcError } from '../../shared/protocol/methods.ts'
-import {
-  getAgyHostContextHookStatus,
-  manageAgyHostContextHook,
-} from './adapters/agy/host-context-hook.ts'
 import { getHerdrEngineAdapter } from './adapters/registry.ts'
 import { getHerdrApproval, resolveHerdrApproval } from './approval-service.ts'
 import {
@@ -440,16 +436,6 @@ export async function dispatchHerdrRequest(
       }
       return extras.saveSettings(req.patch)
     }
-    case 'getHostContextHookStatus':
-      return getAgyHostContextHookStatus({
-        home: extras?.launchOptions?.home,
-        env: extras?.launchOptions?.env,
-      })
-    case 'manageHostContextHook':
-      return manageAgyHostContextHook(req.action, {
-        home: extras?.launchOptions?.home,
-        env: extras?.launchOptions?.env,
-      })
     case 'askSideChat': {
       if (!extras?.sideChatService) {
         return {

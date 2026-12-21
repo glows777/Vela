@@ -3,6 +3,7 @@ import type { Message } from '../shared/bridge.ts'
 import {
   HERDR_ATTACH_CONTROL,
   HERDR_ATTACH_EVENT,
+  HERDR_HOST_CONTEXT_HOOK,
   HERDR_LIVE_PREVIEW,
   HERDR_NAVIGATE_TERMINAL,
   HERDR_REQUEST,
@@ -200,9 +201,13 @@ export function createHerdrBridge(): HerdrBridge<Message> {
     },
     getSettings: () => ask({ method: 'getSettings' }),
     saveSettings: (patch) => ask({ method: 'saveSettings', patch }),
-    getHostContextHookStatus: () => ask({ method: 'getHostContextHookStatus' }),
+    getHostContextHookStatus: () =>
+      ipcRenderer.invoke(HERDR_HOST_CONTEXT_HOOK, { method: 'getStatus' }),
     manageHostContextHook: (action) =>
-      ask({ method: 'manageHostContextHook', action }),
+      ipcRenderer.invoke(HERDR_HOST_CONTEXT_HOOK, {
+        method: 'manage',
+        action,
+      }),
     askSideChat: (input) => ask({ method: 'askSideChat', input }),
     cancelSideChat: (input) => ask({ method: 'cancelSideChat', input }),
     closeSideChat: (input) => ask({ method: 'closeSideChat', input }),

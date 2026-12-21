@@ -8,6 +8,9 @@
  * once on `SessionStart` ONLY when running inside a Vela/Herdr environment
  * (`VELA_DESKTOP=1`, `HC_TERMINAL_ID`, `HERDR_PANE_ID`, or `HERDR_ENV`), and
  * fails open (`{}`) everywhere else with zero tokens or side effects.
+ *
+ * Uses `/bin/sh ./hooks/session-start.sh` on POSIX hosts so it works even under
+ * bare GUI/launchd `PATH`s without `node` on `PATH` (falls back to `node` on `win32`).
  */
 
 import { randomUUID } from 'node:crypto'
@@ -15,7 +18,6 @@ import {
   lstatSync,
   mkdirSync,
   readdirSync,
-  readFileSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -28,18 +30,25 @@ import type {
   HerdrAgyHostContextHookStatus,
 } from '../../../../shared/herdr-machines.ts'
 import { VELA_DESKTOP_HOST_CONTEXT } from '../../host-context.ts'
+import { readLocalBoundedNoFollow } from '../../safe-fs.ts'
 
 export const AGY_HOST_CONTEXT_PLUGIN_NAME = 'vela-desktop-host'
 export const AGY_HOST_CONTEXT_PLUGIN_VERSION = '1.0.0'
 
-const MANAGED_SCRIPT_MARKER = '// managed-by: vela-desktop-host'
+const MAX_PLUGIN_FILE_BYTES = 64 * 1024
+const MANAGED_SH_MARKER = '# managed-by: vela-desktop-host'
+const MANAGED_MJS_MARKER = '// managed-by: vela-desktop-host'
 const ALLOWED_ROOT_ENTRIES = new Set([
   'plugin.json',
   'hooks.json',
   'hooks',
   '.DS_Store',
 ])
-const ALLOWED_HOOKS_ENTRIES = new Set(['session-start.mjs', '.DS_Store'])
+const VALID_ACTIONS = new Set<HerdrAgyHostContextHookAction>([
+  'install',
+  'update',
+  'remove',
+])
 
 export const AGY_HOST_CONTEXT_PLUGIN_JSON = `${JSON.stringify(
   {
@@ -52,25 +61,43 @@ export const AGY_HOST_CONTEXT_PLUGIN_JSON = `${JSON.stringify(
   2,
 )}\n`
 
-export const AGY_HOST_CONTEXT_HOOKS_JSON = `${JSON.stringify(
-  {
-    [AGY_HOST_CONTEXT_PLUGIN_NAME]: {
-      SessionStart: [
-        {
-          type: 'command',
-          command: 'node ./hooks/session-start.mjs',
-          timeout: 5,
-        },
-      ],
-    },
-  },
-  null,
-  2,
-)}\n`
+const SESSION_START_PAYLOAD_JSON = JSON.stringify({
+  injectSteps: [
+    { systemMessage: { systemMessage: VELA_DESKTOP_HOST_CONTEXT } },
+  ],
+})
 
-const AGY_HOST_CONTEXT_SESSION_START_SCRIPT = `${MANAGED_SCRIPT_MARKER}
+function buildHooksJson(command: string): string {
+  return `${JSON.stringify(
+    {
+      [AGY_HOST_CONTEXT_PLUGIN_NAME]: {
+        SessionStart: [
+          {
+            type: 'command',
+            command,
+            timeout: 5,
+          },
+        ],
+      },
+    },
+    null,
+    2,
+  )}\n`
+}
+
+const POSIX_SESSION_START_SCRIPT = `#!/bin/sh
+${MANAGED_SH_MARKER}
+# version: ${AGY_HOST_CONTEXT_PLUGIN_VERSION}
+if [ "\${VELA_DESKTOP:-}" = "1" ] || [ -n "\${HC_TERMINAL_ID:-}" ] || [ -n "\${HERDR_PANE_ID:-}" ] || [ -n "\${HERDR_ENV:-}" ]; then
+  printf '%s\\n' '${SESSION_START_PAYLOAD_JSON}'
+else
+  printf '{}\\n'
+fi
+`
+
+const WIN32_SESSION_START_SCRIPT = `${MANAGED_MJS_MARKER}
 // version: ${AGY_HOST_CONTEXT_PLUGIN_VERSION}
-const HOST_CONTEXT = ${JSON.stringify(VELA_DESKTOP_HOST_CONTEXT)}
+const PAYLOAD = ${JSON.stringify(SESSION_START_PAYLOAD_JSON)}
 
 try {
   const inVelaOrHerdr =
@@ -80,23 +107,40 @@ try {
         process.env.HERDR_PANE_ID?.trim() ||
         process.env.HERDR_ENV?.trim(),
     )
-  if (!inVelaOrHerdr) {
-    process.stdout.write('{}\\n')
-  } else {
-    process.stdout.write(
-      JSON.stringify({
-        injectSteps: [{ systemMessage: { systemMessage: HOST_CONTEXT } }],
-      }) + '\\n',
-    )
-  }
+  process.stdout.write((inVelaOrHerdr ? PAYLOAD : '{}') + '\\n')
 } catch {
   process.stdout.write('{}\\n')
 }
 `
 
+type HookBundleSpec = {
+  readonly scriptName: 'session-start.sh' | 'session-start.mjs'
+  readonly hooksJson: string
+  readonly scriptSource: string
+  readonly allowedHooksEntries: ReadonlySet<string>
+}
+
+function bundleForPlatform(platform: NodeJS.Platform): HookBundleSpec {
+  if (platform === 'win32') {
+    return {
+      scriptName: 'session-start.mjs',
+      hooksJson: buildHooksJson('node ./hooks/session-start.mjs'),
+      scriptSource: WIN32_SESSION_START_SCRIPT,
+      allowedHooksEntries: new Set(['session-start.mjs', '.DS_Store']),
+    }
+  }
+  return {
+    scriptName: 'session-start.sh',
+    hooksJson: buildHooksJson('/bin/sh ./hooks/session-start.sh'),
+    scriptSource: POSIX_SESSION_START_SCRIPT,
+    allowedHooksEntries: new Set(['session-start.sh', '.DS_Store']),
+  }
+}
+
 export type AgyHostContextHookOptions = {
   home?: string
   env?: Record<string, string | undefined>
+  platform?: NodeJS.Platform
 }
 
 export function resolveAgyHostContextPluginDir(
@@ -126,9 +170,9 @@ function lstatOrNull(targetPath: string) {
 }
 
 function readRegularFileOrNull(filePath: string): string | null {
-  const info = lstatOrNull(filePath)
-  if (!info || info.isSymbolicLink() || !info.isFile()) return null
-  return readFileSync(filePath, 'utf8')
+  return readLocalBoundedNoFollow(filePath, MAX_PLUGIN_FILE_BYTES, {
+    rejectOversize: true,
+  })
 }
 
 function extractInstalledVersion(
@@ -143,7 +187,7 @@ function extractInstalledVersion(
   } catch {
     // Fall back to script header comment.
   }
-  const match = /^\/\/ version:\s*(\S+)$/m.exec(scriptRaw)
+  const match = /^(?:#|\/\/)\s*version:\s*(\S+)$/m.exec(scriptRaw)
   return match?.[1] ?? null
 }
 
@@ -155,11 +199,36 @@ function hasOnlyAllowedEntries(
   return entries.every((entry) => allowed.has(entry))
 }
 
-function inspectPluginDir(pluginDir: string): HerdrAgyHostContextHookStatus {
+function hasManagedScriptMarker(scriptRaw: string): boolean {
+  return (
+    scriptRaw.startsWith(`${MANAGED_MJS_MARKER}\n`) ||
+    scriptRaw.startsWith(`#!/bin/sh\n${MANAGED_SH_MARKER}\n`)
+  )
+}
+
+function inspectPluginDir(
+  pluginDir: string,
+  platform: NodeJS.Platform,
+): HerdrAgyHostContextHookStatus {
   const base: Pick<HerdrAgyHostContextHookStatus, 'path' | 'pluginVersion'> = {
     path: pluginDir,
     pluginVersion: AGY_HOST_CONTEXT_PLUGIN_VERSION,
   }
+  const pluginsParent = dirname(pluginDir)
+  const parentInfo = lstatOrNull(pluginsParent)
+  if (
+    parentInfo &&
+    (parentInfo.isSymbolicLink() || !parentInfo.isDirectory())
+  ) {
+    return {
+      ...base,
+      state: 'unmanaged',
+      installedVersion: null,
+      detail:
+        'The Antigravity plugins parent path is a symlink or non-directory; Vela will not modify it.',
+    }
+  }
+
   const dirInfo = lstatOrNull(pluginDir)
   if (!dirInfo) {
     return { ...base, state: 'absent', installedVersion: null }
@@ -176,28 +245,50 @@ function inspectPluginDir(pluginDir: string): HerdrAgyHostContextHookStatus {
 
   const hooksDir = join(pluginDir, 'hooks')
   const hooksDirInfo = lstatOrNull(hooksDir)
+  if (
+    !hooksDirInfo ||
+    hooksDirInfo.isSymbolicLink() ||
+    !hooksDirInfo.isDirectory()
+  ) {
+    return {
+      ...base,
+      state: 'unmanaged',
+      installedVersion: null,
+      detail:
+        'A manually managed plugin already exists at this path; Vela will not overwrite or remove it.',
+    }
+  }
+
+  const bundle = bundleForPlatform(platform)
   const pluginJsonRaw = readRegularFileOrNull(join(pluginDir, 'plugin.json'))
   const hooksJsonRaw = readRegularFileOrNull(join(pluginDir, 'hooks.json'))
-  const scriptRaw = readRegularFileOrNull(join(hooksDir, 'session-start.mjs'))
+  const currentScriptRaw = readRegularFileOrNull(
+    join(hooksDir, bundle.scriptName),
+  )
+  // Recognize an earlier Vela-managed `.mjs` or `.sh` script so users can cleanly update or remove it.
+  const alternateScriptName =
+    bundle.scriptName === 'session-start.sh'
+      ? 'session-start.mjs'
+      : 'session-start.sh'
+  const alternateScriptRaw =
+    currentScriptRaw === null
+      ? readRegularFileOrNull(join(hooksDir, alternateScriptName))
+      : null
+  const scriptRaw = currentScriptRaw ?? alternateScriptRaw
+  const allowedHooksEntries =
+    currentScriptRaw !== null
+      ? bundle.allowedHooksEntries
+      : new Set([alternateScriptName, '.DS_Store'])
 
   const isManaged =
-    Boolean(
-      hooksDirInfo &&
-        !hooksDirInfo.isSymbolicLink() &&
-        hooksDirInfo.isDirectory(),
-    ) &&
     pluginJsonRaw !== null &&
     hooksJsonRaw !== null &&
-    scriptRaw?.startsWith(`${MANAGED_SCRIPT_MARKER}\n`) === true &&
+    scriptRaw !== null &&
+    hasManagedScriptMarker(scriptRaw) &&
     hasOnlyAllowedEntries(pluginDir, ALLOWED_ROOT_ENTRIES) &&
-    hasOnlyAllowedEntries(hooksDir, ALLOWED_HOOKS_ENTRIES)
+    hasOnlyAllowedEntries(hooksDir, allowedHooksEntries)
 
-  if (
-    !isManaged ||
-    pluginJsonRaw === null ||
-    hooksJsonRaw === null ||
-    scriptRaw === null
-  ) {
+  if (!isManaged) {
     return {
       ...base,
       state: 'unmanaged',
@@ -209,9 +300,10 @@ function inspectPluginDir(pluginDir: string): HerdrAgyHostContextHookStatus {
 
   const installedVersion = extractInstalledVersion(pluginJsonRaw, scriptRaw)
   const upToDate =
+    currentScriptRaw !== null &&
     pluginJsonRaw === AGY_HOST_CONTEXT_PLUGIN_JSON &&
-    hooksJsonRaw === AGY_HOST_CONTEXT_HOOKS_JSON &&
-    scriptRaw === AGY_HOST_CONTEXT_SESSION_START_SCRIPT
+    hooksJsonRaw === bundle.hooksJson &&
+    currentScriptRaw === bundle.scriptSource
 
   return {
     ...base,
@@ -224,38 +316,35 @@ export function getAgyHostContextHookStatus(
   options?: AgyHostContextHookOptions,
 ): HerdrAgyHostContextHookStatus {
   const pluginDir = resolveAgyHostContextPluginDir(options)
+  const platform = options?.platform ?? process.platform
   try {
-    return inspectPluginDir(pluginDir)
-  } catch (error) {
+    return inspectPluginDir(pluginDir, platform)
+  } catch {
     return {
       path: pluginDir,
       pluginVersion: AGY_HOST_CONTEXT_PLUGIN_VERSION,
       state: 'unmanaged',
       installedVersion: null,
-      detail:
-        error instanceof Error
-          ? error.message
-          : 'Could not inspect Antigravity plugin directory.',
+      detail: 'Could not inspect Antigravity plugin directory.',
     }
   }
 }
 
-function writePluginBundleTo(stageDir: string): void {
+function writePluginBundleTo(stageDir: string, bundle: HookBundleSpec): void {
   const hooksDir = join(stageDir, 'hooks')
   mkdirSync(hooksDir, { recursive: true })
   writeFileSync(join(stageDir, 'plugin.json'), AGY_HOST_CONTEXT_PLUGIN_JSON, {
     encoding: 'utf8',
     mode: 0o644,
   })
-  writeFileSync(join(stageDir, 'hooks.json'), AGY_HOST_CONTEXT_HOOKS_JSON, {
+  writeFileSync(join(stageDir, 'hooks.json'), bundle.hooksJson, {
     encoding: 'utf8',
     mode: 0o644,
   })
-  writeFileSync(
-    join(hooksDir, 'session-start.mjs'),
-    AGY_HOST_CONTEXT_SESSION_START_SCRIPT,
-    { encoding: 'utf8', mode: 0o755 },
-  )
+  writeFileSync(join(hooksDir, bundle.scriptName), bundle.scriptSource, {
+    encoding: 'utf8',
+    mode: 0o755,
+  })
 }
 
 function cleanupDirQuietly(dirPath: string): void {
@@ -271,6 +360,8 @@ export function manageAgyHostContextHook(
   options?: AgyHostContextHookOptions,
 ): HerdrAgyHostContextHookResult {
   const pluginDir = resolveAgyHostContextPluginDir(options)
+  const platform = options?.platform ?? process.platform
+  const bundle = bundleForPlatform(platform)
   const current = getAgyHostContextHookStatus(options)
 
   if (current.state === 'unmanaged') {
@@ -289,14 +380,11 @@ export function manageAgyHostContextHook(
     try {
       rmSync(pluginDir, { recursive: true, force: true })
       return { ok: true, status: getAgyHostContextHookStatus(options) }
-    } catch (error) {
+    } catch {
       return {
         ok: false,
         status: getAgyHostContextHookStatus(options),
-        error:
-          error instanceof Error
-            ? error.message
-            : 'Could not remove Antigravity host-context hook plugin.',
+        error: 'Could not remove Antigravity host-context hook plugin.',
       }
     }
   }
@@ -314,14 +402,26 @@ export function manageAgyHostContextHook(
 
   try {
     mkdirSync(pluginsParent, { recursive: true })
-    writePluginBundleTo(stageDir)
+    const parentCheck = lstatOrNull(pluginsParent)
+    if (
+      !parentCheck ||
+      parentCheck.isSymbolicLink() ||
+      !parentCheck.isDirectory()
+    ) {
+      return {
+        ok: false,
+        status: getAgyHostContextHookStatus(options),
+        error:
+          'The Antigravity plugins parent path is a symlink or non-directory; Vela will not modify it.',
+      }
+    }
+    writePluginBundleTo(stageDir, bundle)
 
     const existingInfo = lstatOrNull(pluginDir)
     if (!existingInfo) {
       renameSync(stageDir, pluginDir)
     } else {
-      // Re-verify ownership right before swapping to eliminate TOCTOU drift.
-      const verified = inspectPluginDir(pluginDir)
+      const verified = inspectPluginDir(pluginDir, platform)
       if (verified.state === 'unmanaged') {
         cleanupDirQuietly(stageDir)
         return {
@@ -346,15 +446,40 @@ export function manageAgyHostContextHook(
       cleanupDirQuietly(backupDir)
     }
     return { ok: true, status: getAgyHostContextHookStatus(options) }
-  } catch (error) {
+  } catch {
     cleanupDirQuietly(stageDir)
     return {
       ok: false,
       status: getAgyHostContextHookStatus(options),
-      error:
-        error instanceof Error
-          ? error.message
-          : 'Could not install Antigravity host-context hook plugin.',
+      error: 'Could not install Antigravity host-context hook plugin.',
     }
   }
+}
+
+/**
+ * Pure validator/dispatcher for Electron-main-frame-only `HERDR_HOST_CONTEXT_HOOK`
+ * IPC calls (never exposed over the remote Mobile Bridge).
+ */
+export function dispatchHerdrHostContextHookRequest(
+  payload: unknown,
+  options?: AgyHostContextHookOptions,
+): HerdrAgyHostContextHookStatus | HerdrAgyHostContextHookResult {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new TypeError('Invalid host-context hook request payload')
+  }
+  const rec = payload as { method?: unknown; action?: unknown }
+  if (rec.method === 'getStatus') {
+    return getAgyHostContextHookStatus(options)
+  }
+  if (
+    rec.method === 'manage' &&
+    typeof rec.action === 'string' &&
+    VALID_ACTIONS.has(rec.action as HerdrAgyHostContextHookAction)
+  ) {
+    return manageAgyHostContextHook(
+      rec.action as HerdrAgyHostContextHookAction,
+      options,
+    )
+  }
+  throw new TypeError('Invalid host-context hook request method or action')
 }

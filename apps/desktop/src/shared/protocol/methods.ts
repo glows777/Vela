@@ -30,6 +30,7 @@ export const BRIDGE_METHODS = [
 ] as const
 
 export const HERDR_REQUEST = 'vela:herdr-request'
+export const HERDR_HOST_CONTEXT_HOOK = 'vela:herdr-host-context-hook'
 export const HERDR_SNAPSHOT = 'vela:herdr-snapshot'
 export const HERDR_ATTACH_EVENT = 'vela:herdr-attach-event'
 export const HERDR_ATTACH_CONTROL = 'vela:herdr-attach-control'

@@ -11,10 +11,10 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  AGY_HOST_CONTEXT_HOOKS_JSON,
   AGY_HOST_CONTEXT_PLUGIN_JSON,
   AGY_HOST_CONTEXT_PLUGIN_NAME,
   AGY_HOST_CONTEXT_PLUGIN_VERSION,
+  dispatchHerdrHostContextHookRequest,
   getAgyHostContextHookStatus,
   manageAgyHostContextHook,
   resolveAgyHostContextPluginDir,
@@ -80,15 +80,13 @@ function makeTerminal(address: string, argv: string[]): HerdrTerminal {
     signal: null,
     reason: null,
     keep: true,
-    outlive_parent: false,
-    no_notify: false,
-    rm: false,
+    name: '',
     title: '',
     turn: 0,
     reported: false,
     status_ms: null,
     status: null,
-    records: [],
+    records: {},
     labels: {},
     foreground: null,
     engine: null,
@@ -236,7 +234,6 @@ describe('VELA_DESKTOP_HOST_CONTEXT safety & launch injection', () => {
       expect(copy).toEqual(explicit)
     }
 
-    // Other -c keys do NOT block developer_instructions injection.
     const otherConfig = ['codex', '-c', 'model="o3"', '--', 'hi']
     appendCodexDeveloperInstructionsArgv(otherConfig)
     expect(otherConfig).toContain(
@@ -244,38 +241,60 @@ describe('VELA_DESKTOP_HOST_CONTEXT safety & launch injection', () => {
     )
   })
 
-  it('never injects host context into herdr-core templates in launchHerdrTerminal', async () => {
-    let captured: HerdrRunInput | null = null
-    const client: HerdrLaunchClient = {
-      getSnapshot: () =>
-        makeSnapshot([
-          {
-            name: 'my-claude',
-            description: '',
-            command: 'claude',
-            error: null,
-          },
-        ]),
-      run: async (input) => {
-        captured = input
-        return makeTerminal('t1', input.argv ?? [])
-      },
-      get: async (addr) => makeTerminal(addr, []),
-      label: async (addr) => makeTerminal(addr, []),
+  it('never leaks injectHostContext into herdr-core templates named after an engine on fallback', async () => {
+    for (const tplName of ['claude', 'codex']) {
+      let fallbackInput: HerdrRunInput | null = null
+      let finalWireArgv: string[] = []
+      const client: HerdrLaunchClient = {
+        getSnapshot: () =>
+          makeSnapshot([
+            {
+              name: tplName,
+              description: '',
+              command: `${tplName} --custom`,
+              error: null,
+            },
+          ]),
+        run: async (input) => {
+          fallbackInput = input
+          // Simulate real HerdrClient.run -> runTerminal -> prepareRunParams.
+          const wireParams = prepareRunParams(input, {
+            idGenerator: () => 'sid-fallback',
+            telemetry: false,
+          })
+          finalWireArgv = (wireParams.argv as string[]) ?? []
+          return makeTerminal('t1', finalWireArgv)
+        },
+        get: async (addr) => makeTerminal(addr, []),
+        label: async (addr) => makeTerminal(addr, []),
+      }
+      await launchHerdrTerminal(
+        client,
+        {
+          argv: [tplName, 'Review PR'],
+          bypassPermissions: true,
+          injectHostContext: true,
+        },
+        { idGenerator: () => 'sid-t' },
+      )
+      expect(fallbackInput?.injectHostContext).toBeUndefined()
+      expect(fallbackInput?.bypassPermissions).toBeUndefined()
+      expect(finalWireArgv).not.toContain('--append-system-prompt')
+      expect(
+        finalWireArgv.some((a) => a.includes('developer_instructions=')),
+      ).toBe(false)
     }
-    await launchHerdrTerminal(
-      client,
-      { argv: ['my-claude'], injectHostContext: true },
-      { idGenerator: () => 'sid-t' },
-    )
-    expect(captured?.argv).toEqual(['my-claude'])
   })
 })
 
 describe('Antigravity conditional SessionStart hook plugin manager', () => {
-  it('installs, executes conditionally by env, detects outdated, updates, and removes cleanly', () => {
+  it('installs POSIX /bin/sh hook that runs under bare PATH without node, updates, and removes cleanly', () => {
     const fakeHome = makeTempDir('vela-agy-hook-home-')
-    const opts = { home: fakeHome, env: { HOME: fakeHome } }
+    const opts = {
+      home: fakeHome,
+      env: { HOME: fakeHome },
+      platform: 'darwin' as const,
+    }
     const expectedDir = resolveAgyHostContextPluginDir(opts)
 
     expect(getAgyHostContextHookStatus(opts)).toEqual({
@@ -294,23 +313,25 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
     expect(readFileSync(join(expectedDir, 'plugin.json'), 'utf8')).toBe(
       AGY_HOST_CONTEXT_PLUGIN_JSON,
     )
-    expect(readFileSync(join(expectedDir, 'hooks.json'), 'utf8')).toBe(
-      AGY_HOST_CONTEXT_HOOKS_JSON,
-    )
+    const hooksJson = JSON.parse(
+      readFileSync(join(expectedDir, 'hooks.json'), 'utf8'),
+    ) as Record<string, { SessionStart: Array<{ command: string }> }>
+    expect(
+      hooksJson[AGY_HOST_CONTEXT_PLUGIN_NAME]?.SessionStart[0]?.command,
+    ).toBe('/bin/sh ./hooks/session-start.sh')
 
-    // Execute real hook script outside Vela/Herdr -> fail-open empty JSON `{}`.
-    const scriptPath = join(expectedDir, 'hooks', 'session-start.mjs')
-    const outsideOut = execFileSync(process.execPath, [scriptPath], {
+    // Execute real hook under bare PATH=/usr/bin:/bin (no nvm/Homebrew node on PATH).
+    const bareEnv = { PATH: '/usr/bin:/bin' }
+    const outsideOut = execFileSync('/bin/sh', ['./hooks/session-start.sh'], {
       cwd: expectedDir,
-      env: { PATH: process.env.PATH ?? '' },
+      env: bareEnv,
       encoding: 'utf8',
     })
     expect(JSON.parse(outsideOut)).toEqual({})
 
-    // Execute real hook script inside Herdr (`HC_TERMINAL_ID`) -> injects systemMessage.
-    const herdrOut = execFileSync(process.execPath, [scriptPath], {
+    const herdrOut = execFileSync('/bin/sh', ['./hooks/session-start.sh'], {
       cwd: expectedDir,
-      env: { PATH: process.env.PATH ?? '', HC_TERMINAL_ID: 't42' },
+      env: { ...bareEnv, HC_TERMINAL_ID: 't42' },
       encoding: 'utf8',
     })
     expect(JSON.parse(herdrOut)).toEqual({
@@ -319,10 +340,9 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
       ],
     })
 
-    // Execute real hook script with `VELA_DESKTOP=1` -> injects systemMessage.
-    const velaOut = execFileSync(process.execPath, [scriptPath], {
+    const velaOut = execFileSync('/bin/sh', ['./hooks/session-start.sh'], {
       cwd: expectedDir,
-      env: { PATH: process.env.PATH ?? '', VELA_DESKTOP: '1' },
+      env: { ...bareEnv, VELA_DESKTOP: '1' },
       encoding: 'utf8',
     })
     expect(JSON.parse(velaOut)).toEqual({
@@ -331,7 +351,7 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
       ],
     })
 
-    // Simulate older managed bundle -> detected as outdated and cleanly updated.
+    // Older managed bundle -> detected as outdated and cleanly updated.
     writeFileSync(
       join(expectedDir, 'plugin.json'),
       JSON.stringify({ name: AGY_HOST_CONTEXT_PLUGIN_NAME, version: '0.9.0' }),
@@ -354,11 +374,43 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
     expect(removed.status.state).toBe('absent')
   })
 
-  it('refuses to overwrite or remove unmanaged directories or symlinks', () => {
+  it('installs Windows node ESM hook bundle and executes cleanly', () => {
+    const fakeHome = makeTempDir('vela-agy-hook-win32-')
+    const opts = {
+      home: fakeHome,
+      env: { HOME: fakeHome },
+      platform: 'win32' as const,
+    }
+    const expectedDir = resolveAgyHostContextPluginDir(opts)
+    const installed = manageAgyHostContextHook('install', opts)
+    expect(installed.ok).toBe(true)
+    expect(installed.status.state).toBe('installed')
+
+    const scriptPath = join(expectedDir, 'hooks', 'session-start.mjs')
+    const outsideOut = execFileSync(process.execPath, [scriptPath], {
+      cwd: expectedDir,
+      env: { PATH: process.env.PATH ?? '' },
+      encoding: 'utf8',
+    })
+    expect(JSON.parse(outsideOut)).toEqual({})
+
+    const insideOut = execFileSync(process.execPath, [scriptPath], {
+      cwd: expectedDir,
+      env: { PATH: process.env.PATH ?? '', VELA_DESKTOP: '1' },
+      encoding: 'utf8',
+    })
+    expect(JSON.parse(insideOut)).toEqual({
+      injectSteps: [
+        { systemMessage: { systemMessage: VELA_DESKTOP_HOST_CONTEXT } },
+      ],
+    })
+  })
+
+  it('refuses unmanaged dirs, regular-file hooks (no raw ENOTDIR), and symlinked plugin/parent paths', () => {
+    // 1. Unmanaged directory
     const fakeHome = makeTempDir('vela-agy-hook-unmanaged-')
     const opts = { home: fakeHome, env: { HOME: fakeHome } }
     const pluginDir = resolveAgyHostContextPluginDir(opts)
-
     mkdirSync(pluginDir, { recursive: true })
     writeFileSync(join(pluginDir, 'plugin.json'), '{"name":"custom"}', 'utf8')
     expect(getAgyHostContextHookStatus(opts).state).toBe('unmanaged')
@@ -369,7 +421,14 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
       '{"name":"custom"}',
     )
 
-    // Also refuse symlinks at the plugin directory path.
+    // 2. Regular file at `hooks` -> clean unmanaged message without raw ENOTDIR syscall error
+    writeFileSync(join(pluginDir, 'hooks'), 'not-a-dir', 'utf8')
+    const fileHooksStatus = getAgyHostContextHookStatus(opts)
+    expect(fileHooksStatus.state).toBe('unmanaged')
+    expect(fileHooksStatus.detail).not.toContain('ENOTDIR')
+    expect(fileHooksStatus.detail).not.toContain(pluginDir)
+
+    // 3. Symlink at target plugin path
     const symlinkHome = makeTempDir('vela-agy-hook-symlink-')
     const symOpts = { home: symlinkHome, env: { HOME: symlinkHome } }
     const symPluginDir = resolveAgyHostContextPluginDir(symOpts)
@@ -381,11 +440,22 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
     expect(getAgyHostContextHookStatus(symOpts).state).toBe('unmanaged')
     expect(manageAgyHostContextHook('install', symOpts).ok).toBe(false)
     expect(manageAgyHostContextHook('remove', symOpts).ok).toBe(false)
+
+    // 4. Symlink at `~/.gemini/config/plugins` parent dir
+    const parentSymHome = makeTempDir('vela-agy-hook-parent-symlink-')
+    const parentSymOpts = { home: parentSymHome, env: { HOME: parentSymHome } }
+    mkdirSync(join(parentSymHome, '.gemini', 'config'), { recursive: true })
+    symlinkSync(
+      outsideTarget,
+      join(parentSymHome, '.gemini', 'config', 'plugins'),
+    )
+    expect(getAgyHostContextHookStatus(parentSymOpts).state).toBe('unmanaged')
+    expect(manageAgyHostContextHook('install', parentSymOpts).ok).toBe(false)
   })
 })
 
-describe('HerdrSettings persistence, store, and IPC dispatch', () => {
-  it('persists injectHostContext and threads it through IPC launchAgent and hook management', async () => {
+describe('HerdrSettings persistence, store, IPC launch, and Electron-only hook dispatcher', () => {
+  it('persists injectHostContext, threads it through IPC launchAgent, and validates hook IPC requests', async () => {
     const dir = makeTempDir('vela-herdr-prefs-')
     const fakeHome = makeTempDir('vela-herdr-ipc-home-')
 
@@ -407,7 +477,7 @@ describe('HerdrSettings persistence, store, and IPC dispatch', () => {
     await store.update({ injectHostContext: false })
     expect(store.getSnapshot().injectHostContext).toBe(false)
 
-    // Verify IPC dispatch forwards settings.injectHostContext to launchAgent & manages agy hook.
+    // Verify IPC dispatch forwards settings.injectHostContext to launchAgent.
     let runInput: HerdrRunInput | null = null
     const mockClient = {
       getSnapshot: () => makeSnapshot(),
@@ -455,29 +525,32 @@ describe('HerdrSettings persistence, store, and IPC dispatch', () => {
       `developer_instructions=${JSON.stringify(VELA_DESKTOP_HOST_CONTEXT)}`,
     )
 
-    const hookInitial = await dispatchHerdrRequest(
-      mockClient,
-      seen,
-      registry,
-      sender,
-      { method: 'getHostContextHookStatus' },
-      undefined,
-      { launchOptions: { home: fakeHome, env: { HOME: fakeHome } } },
-    )
-    expect((hookInitial as { state: string }).state).toBe('absent')
+    // Electron-only host-context hook dispatcher validates payloads strictly.
+    const hookOpts = { home: fakeHome, env: { HOME: fakeHome } }
+    expect(
+      (
+        dispatchHerdrHostContextHookRequest(
+          { method: 'getStatus' },
+          hookOpts,
+        ) as { state: string }
+      ).state,
+    ).toBe('absent')
 
-    const hookInstalled = await dispatchHerdrRequest(
-      mockClient,
-      seen,
-      registry,
-      sender,
-      { method: 'manageHostContextHook', action: 'install' },
-      undefined,
-      { launchOptions: { home: fakeHome, env: { HOME: fakeHome } } },
-    )
-    expect((hookInstalled as { ok: boolean }).ok).toBe(true)
-    expect((hookInstalled as { status: { state: string } }).status.state).toBe(
-      'installed',
+    const installed = dispatchHerdrHostContextHookRequest(
+      { method: 'manage', action: 'install' },
+      hookOpts,
+    ) as { ok: boolean; status: { state: string } }
+    expect(installed.ok).toBe(true)
+    expect(installed.status.state).toBe('installed')
+
+    expect(() =>
+      dispatchHerdrHostContextHookRequest(
+        { method: 'manage', action: 'evil' },
+        hookOpts,
+      ),
+    ).toThrow(TypeError)
+    expect(() => dispatchHerdrHostContextHookRequest(null, hookOpts)).toThrow(
+      TypeError,
     )
   })
 })
