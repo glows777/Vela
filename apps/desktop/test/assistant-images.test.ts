@@ -1357,4 +1357,131 @@ describe('ReplyText & HerdrTranscriptBody assistant image Markdown rendering', (
     expect(html).not.toContain('file://')
     expect(html).not.toContain('vela-local-img:')
   })
+
+  test('keeps mid-sentence image links unbroken inline with a deduplicated below-block thumbnail strip and block-breaks mid-sentence ![alt] (#1136)', () => {
+    const markdown = [
+      '放大裁切原图 [`photo-1.png`](file:///tmp/photo-1.png) 与 [photo-1.png](file:///tmp/photo-1.png) 后可以看到详情：',
+      '',
+      '放大裁切内联 ![inline-shot.png](/tmp/inline-shot.png) 后继续说明。',
+      '',
+      '### 现场拆解 [heading.png](file:///tmp/heading.png)',
+      '',
+      '| 列 | 说明 |',
+      '| --- | --- |',
+      '| 1 | 详见 [cell.png](file:///tmp/cell.png) |',
+      '',
+      '- 列表内引用 [`list.png`](file:///tmp/list.png) 后跟子列表：',
+      '  - [nested-standalone.png](file:///tmp/nested-standalone.png)',
+    ].join('\n')
+
+    const html = renderToStaticMarkup(
+      createElement(
+        AssistantImageContext.Provider,
+        { value: { scopeKey: 'test', readImage: async () => undefined } },
+        createElement(ReplyText, { text: markdown, live: false }),
+      ),
+    )
+
+    // Mid-sentence paragraph keeps both inline buttons inside `<p>` and places ONE deduplicated strip AFTER `</p>` (valid HTML5, no `<div>` in `<p>`).
+    const paraMatch = html.match(/<p[^>]*>放大裁切原图[\s\S]*?<\/p>/)
+    expect(paraMatch).not.toBeNull()
+    expect(paraMatch![0]).not.toContain('<div')
+    expect(paraMatch![0]).not.toContain('data-assistant-image-link="true"')
+    expect(
+      paraMatch![0].match(/data-assistant-image-inline-link="true"/g) ?? [],
+    ).toHaveLength(2)
+    expect(html).toMatch(
+      /<\/p><div[^>]*data-assistant-image-strip="true"[^>]*>[\s\S]*?photo-1\.png/,
+    )
+
+    // Mid-sentence `![alt]` uses block-level `grid my-2` instead of `inline-grid`.
+    const inlineImgPara = html.match(/<p[^>]*>放大裁切内联[\s\S]*?<\/p>/)
+    expect(inlineImgPara).not.toBeNull()
+    expect(inlineImgPara![0]).toContain('relative grid place-items-center my-2')
+    expect(inlineImgPara![0]).not.toContain('inline-grid')
+
+    // Heading renders strip after `</h3>`; table cell renders inline button + strip inside `<td>`.
+    expect(html).toMatch(
+      /<h3[^>]*>[\s\S]*?data-assistant-image-inline-link="true"[\s\S]*?<\/h3><div[^>]*data-assistant-image-strip="true"/,
+    )
+    expect(html).toMatch(
+      /<td[^>]*>[\s\S]*?data-assistant-image-inline-link="true"[\s\S]*?<div[^>]*data-assistant-image-strip="true"[\s\S]*?<\/td>/,
+    )
+
+    // Tight `<li>` puts strip before nested `<ul>`, and nested standalone bullet stays standalone (not inline-prose).
+    expect(html).toMatch(
+      /列表内引用[\s\S]*?data-assistant-image-inline-link="true"[\s\S]*?<div[^>]*data-assistant-image-strip="true"[\s\S]*?<ul>[\s\S]*?<li><span[^>]*data-assistant-image-link="true"/,
+    )
+
+    // Exactly 5 thumbnail link cards total: deduplicated `photo-1.png`, `heading.png`, `cell.png`, `list.png`, `nested-standalone.png`.
+    expect(html.match(/data-assistant-image-link="true"/g) ?? []).toHaveLength(
+      5,
+    )
+    expect(html).not.toContain('file://')
+    expect(html).not.toContain('vela-local-img:')
+
+    // Without AssistantImageContext, zero inline buttons or strips are rendered.
+    const stripped = renderToStaticMarkup(
+      createElement(ReplyText, { text: markdown, live: false }),
+    )
+    expect(stripped).not.toContain('data-assistant-image')
+    expect(stripped).not.toContain('file://')
+    expect(stripped).not.toContain('vela-local-img:')
+  })
+
+  test('segments tight <li> around nested code blocks without hoisting or duplicating trailing media and keeps single standalone cards out of flex-row (#1136)', () => {
+    const markdown = [
+      '- Intro [a.png](/tmp/a.png)',
+      '  ```js',
+      '  x()',
+      '  ```',
+      '  After code [b.png](/tmp/b.png)',
+      '- ```js',
+      '  y()',
+      '  ```',
+      '  After block ![shot.png](/tmp/shot.png) trailing text',
+      '',
+      '[`single.png`](file:///tmp/single.png)',
+      '',
+      '[one.png](file:///tmp/one.png) [two.png](file:///tmp/two.png)',
+    ].join('\n')
+
+    const html = renderToStaticMarkup(
+      createElement(
+        AssistantImageContext.Provider,
+        { value: { scopeKey: 'test', readImage: async () => undefined } },
+        createElement(ReplyText, { text: markdown, live: false }),
+      ),
+    )
+
+    // First tight <li>: a.png inline link + strip appear BEFORE <pre>, b.png inline link + strip appear AFTER </pre>, with exactly 1 card each (zero duplication).
+    const preIdx = html.indexOf('<pre')
+    const preEndIdx = html.indexOf('</pre>')
+    const aCaptionIdx = html.indexOf('>a.png</span>')
+    const bCaptionIdx = html.indexOf('>b.png</span>')
+    expect(preIdx).toBeGreaterThan(-1)
+    expect(aCaptionIdx).toBeGreaterThan(-1)
+    expect(aCaptionIdx).toBeLessThan(preIdx)
+    expect(bCaptionIdx).toBeGreaterThan(preEndIdx)
+    expect(html.slice(0, preIdx)).toContain('data-assistant-image-strip="true"')
+    expect(html.slice(preEndIdx, bCaptionIdx)).toContain(
+      'data-assistant-image-strip="true"',
+    )
+    expect(html.match(/aria-label="Open image a\.png"/g) ?? []).toHaveLength(1)
+    expect(html.match(/aria-label="Open image b\.png"/g) ?? []).toHaveLength(1)
+    expect(html.match(/>a\.png<\/span>/g) ?? []).toHaveLength(1)
+    expect(html.match(/>b\.png<\/span>/g) ?? []).toHaveLength(1)
+
+    // Second tight <li>: trailing ![shot.png] after fenced code renders as block grid (`my-2`), not `inline-grid`.
+    const afterBlockIdx = html.indexOf('After block')
+    const afterBlockSlice = html.slice(afterBlockIdx, afterBlockIdx + 700)
+    expect(afterBlockSlice).toContain('relative grid place-items-center my-2')
+    expect(afterBlockSlice).not.toContain('inline-grid')
+
+    // Single standalone image link <p> does NOT add `flex flex-wrap`, while 2+ standalone links DO use `flex flex-wrap`.
+    expect(html).not.toMatch(/<p[^>]*flex flex-wrap[^>]*>[\s\S]*?single\.png/)
+    expect(html).toMatch(
+      /<p[^>]*flex flex-wrap[^>]*>[\s\S]*?one\.png[\s\S]*?two\.png/,
+    )
+  })
 })

@@ -25,8 +25,16 @@ public struct ChatStageView: View {
     @State private var showModelSheet = false
     @State private var findQuery = ""
     @State private var activeMatchIndex = 0
-    @State private var hasScrolledToInitialBottom = false
+    @State private var scrollPhase: ScrollPhase = .idle
     @State private var isPinnedToBottom = true
+    @State private var hasUserScrolled = false
+    @State private var lastDistanceFromBottom: CGFloat = 0
+
+    private struct ScrollViewportMetrics: Equatable {
+        let distanceFromBottom: CGFloat
+        let containerHeight: CGFloat
+        let contentHeight: CGFloat
+    }
 
     public init(
         session: BridgeSessionModel,
@@ -50,9 +58,30 @@ public struct ChatStageView: View {
         self.onRemovedFinished = onRemovedFinished
     }
 
+    private var isTranscriptForCurrentTerminal: Bool {
+        controller.transcriptState?.terminal == terminal.address
+    }
+
+    private var currentTurns: [CanonicalTurn] {
+        if isTranscriptForCurrentTerminal {
+            return controller.mergedTurns
+        }
+        return controller.optimisticMessages
+            .filter { $0.sessionId == terminal.address }
+            .map { HerdrChatHelpers.canonicalTurn(for: $0) }
+    }
+
+    private var activeLivePreview: HerdrLivePreview? {
+        guard let preview = controller.livePreview,
+            preview.terminal == terminal.address,
+            preview.text?.isEmpty == false || preview.thinking?.isEmpty == false
+        else { return nil }
+        return preview
+    }
+
     private var matchingTurnIDs: [String] {
         guard showFindBar else { return [] }
-        return HerdrChatSearchMatcher.matchingTurnIDs(in: controller.mergedTurns, query: findQuery)
+        return HerdrChatSearchMatcher.matchingTurnIDs(in: currentTurns, query: findQuery)
     }
 
     private var currentHighlightedTurnID: String? {
@@ -81,20 +110,24 @@ public struct ChatStageView: View {
     /// Changes whenever a new turn arrives, the active turn streams additional text/blocks/tools,
     /// or `livePreview` grows, without firing when earlier pages are prepended at the top.
     private var streamFollowKey: String {
-        let lastTurn = controller.mergedTurns.last
+        let lastTurn = currentTurns.last
         let lastId = lastTurn?.id ?? ""
         let lastTextLen = lastTurn?.message.text.count ?? 0
         let lastBlockCount = lastTurn?.message.blocks?.count ?? 0
         let lastToolCount = lastTurn?.message.tools?.count ?? 0
-        let previewTextLen = controller.livePreview?.text?.count ?? 0
-        let previewThinkLen = controller.livePreview?.thinking?.count ?? 0
+        let previewTextLen = activeLivePreview?.text?.count ?? 0
+        let previewThinkLen = activeLivePreview?.thinking?.count ?? 0
         return "\(lastId)::\(lastTextLen)::\(lastBlockCount)::\(lastToolCount)::\(previewTextLen)::\(previewThinkLen)"
     }
 
     public var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
-        let turns = controller.mergedTurns
+        let turns = currentTurns
+        let preview = activeLivePreview
         let engine = controller.resolvedEngine(for: terminal)
+        let hasEarlier = isTranscriptForCurrentTerminal && controller.transcriptState?.hasEarlier == true
+        let hasMessages = !turns.isEmpty || preview != nil
+        let scrollIdentity = "chat-scroll-\(terminal.address)-\(isTranscriptForCurrentTerminal ? 1 : 0)"
 
         ScrollViewReader { proxy in
             VStack(spacing: 0) {
@@ -102,34 +135,23 @@ public struct ChatStageView: View {
                     findBar(colors: colors)
                 }
 
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 18) {
-                        if !terminal.isLive {
-                            finishedSessionBanner(colors: colors)
-                        }
-
-                        if controller.transcriptState?.hasEarlier == true {
-                            loadEarlierHeader(colors: colors, proxy: proxy)
-                        }
-
-                        if let transcriptError = controller.transcriptError {
-                            inlineErrorBanner(transcriptError, colors: colors) {
-                                Task { await controller.loadTranscriptSnapshot(terminal: terminal, session: session) }
+                if hasMessages {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 18) {
+                            if !terminal.isLive {
+                                finishedSessionBanner(colors: colors)
                             }
-                        }
 
-                        if controller.isLoadingTranscript && turns.isEmpty {
-                            HStack(spacing: 10) {
-                                ProgressView()
-                                Text("Loading transcript…")
-                                    .font(.subheadline)
-                                    .foregroundStyle(colors.inkSecondary)
+                            if hasEarlier {
+                                loadEarlierHeader(colors: colors, proxy: proxy)
                             }
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .padding(.vertical, 40)
-                        } else if turns.isEmpty && controller.livePreview == nil {
-                            emptyOrUnboundCard(engine: engine, colors: colors)
-                        } else {
+
+                            if let transcriptError = controller.transcriptError {
+                                inlineErrorBanner(transcriptError, colors: colors) {
+                                    Task { await controller.loadTranscriptSnapshot(terminal: terminal, session: session) }
+                                }
+                            }
+
                             ForEach(turns) { turn in
                                 let isMatch = turn.id == currentHighlightedTurnID
                                 Group {
@@ -155,61 +177,131 @@ public struct ChatStageView: View {
                                 }
                                 .id(turn.id)
                             }
-                        }
 
-                        if let preview = controller.livePreview,
-                            (preview.text?.isEmpty == false || preview.thinking?.isEmpty == false)
-                        {
-                            ChatLivePreviewView(
-                                preview: preview,
-                                engine: engine,
-                                textSize: session.chatTextSize,
-                                session: session,
-                                onSendToAgent: terminal.isLive ? sendIntelligentUiHandler : nil
-                            )
-                            .id("chat-live-preview")
-                        }
+                            if let preview {
+                                ChatLivePreviewView(
+                                    preview: preview,
+                                    engine: engine,
+                                    textSize: session.chatTextSize,
+                                    session: session,
+                                    onSendToAgent: terminal.isLive ? sendIntelligentUiHandler : nil
+                                )
+                                .id("chat-live-preview")
+                            }
 
-                        Color.clear
-                            .frame(height: 1)
-                            .id("chat-bottom-anchor")
+                            Color.clear
+                                .frame(height: 1)
+                                .id("chat-bottom-anchor")
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 12)
+                        .padding(.bottom, 16)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 12)
-                    .padding(.bottom, 16)
-                }
-                .scrollDismissesKeyboard(.interactively)
-                .scrollEdgeEffectStyle(.soft, for: .all)
-                .onScrollGeometryChange(for: Bool.self) { geo in
-                    geo.contentSize.height - geo.visibleRect.maxY <= 64
-                } action: { _, nearBottom in
-                    isPinnedToBottom = nearBottom
-                }
-                .refreshable {
-                    await controller.loadTranscriptSnapshot(terminal: terminal, session: session)
-                }
-                .onChange(of: streamFollowKey) { _, _ in
-                    guard !showFindBar else { return }
-                    guard !turns.isEmpty || controller.livePreview != nil else { return }
-                    if !hasScrolledToInitialBottom {
-                        hasScrolledToInitialBottom = true
+                    .id(scrollIdentity)
+                    .defaultScrollAnchor(.bottom, for: .initialOffset)
+                    .scrollDismissesKeyboard(.interactively)
+                    .scrollEdgeEffectStyle(.soft, for: .all)
+                    .onScrollPhaseChange { oldPhase, newPhase in
+                        scrollPhase = newPhase
+                        if newPhase == .tracking || newPhase == .interacting {
+                            hasUserScrolled = true
+                        }
+                        if newPhase == .idle && oldPhase != .idle && !controller.isLoadingEarlier {
+                            isPinnedToBottom = lastDistanceFromBottom <= 64
+                        }
+                    }
+                    .onScrollGeometryChange(for: ScrollViewportMetrics.self) { geo in
+                        let maxY = geo.contentSize.height + geo.contentInsets.bottom
+                        return ScrollViewportMetrics(
+                            distanceFromBottom: max(0, maxY - geo.visibleRect.maxY),
+                            containerHeight: geo.containerSize.height,
+                            contentHeight: geo.contentSize.height
+                        )
+                    } action: { oldValue, newValue in
+                        lastDistanceFromBottom = newValue.distanceFromBottom
+                        let isUserScrollPhase =
+                            scrollPhase == .tracking || scrollPhase == .interacting || scrollPhase == .decelerating
+                        if isUserScrollPhase {
+                            isPinnedToBottom = newValue.distanceFromBottom <= 64
+                            return
+                        }
+                        let viewportShrank = newValue.containerHeight < oldValue.containerHeight - 1
+                        let contentGrew = newValue.contentHeight > oldValue.contentHeight + 1
+                        if !showFindBar,
+                            scrollPhase == .idle,
+                            isPinnedToBottom,
+                            !controller.isLoadingEarlier,
+                            newValue.distanceFromBottom > 8,
+                            (viewportShrank || contentGrew)
+                        {
+                            proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                        }
+                    }
+                    .refreshable {
+                        await controller.loadTranscriptSnapshot(terminal: terminal, session: session)
+                    }
+                    .onChange(of: scrollIdentity) { _, _ in
+                        scrollPhase = .idle
                         isPinnedToBottom = true
-                        proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
-                    } else if isPinnedToBottom {
+                        hasUserScrolled = false
+                        lastDistanceFromBottom = 0
+                    }
+                    .onChange(of: streamFollowKey) { _, _ in
+                        guard !showFindBar, isPinnedToBottom else { return }
                         withAnimation(.easeOut(duration: 0.16)) {
                             proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
                         }
                     }
-                }
-                .onChange(of: currentHighlightedTurnID) { _, matchId in
-                    guard let matchId else { return }
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        proxy.scrollTo(matchId, anchor: .center)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 18) {
+                            if !terminal.isLive {
+                                finishedSessionBanner(colors: colors)
+                            }
+
+                            if hasEarlier {
+                                loadEarlierHeader(colors: colors, proxy: proxy)
+                            }
+
+                            if let transcriptError = controller.transcriptError {
+                                inlineErrorBanner(transcriptError, colors: colors) {
+                                    Task { await controller.loadTranscriptSnapshot(terminal: terminal, session: session) }
+                                }
+                            }
+
+                            if controller.isLoadingTranscript {
+                                HStack(spacing: 10) {
+                                    ProgressView()
+                                    Text("Loading transcript…")
+                                        .font(.subheadline)
+                                        .foregroundStyle(colors.inkSecondary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .padding(.vertical, 40)
+                            } else {
+                                emptyOrUnboundCard(engine: engine, colors: colors)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 12)
+                        .padding(.bottom, 16)
+                    }
+                    .scrollDismissesKeyboard(.interactively)
+                    .scrollEdgeEffectStyle(.soft, for: .all)
+                    .refreshable {
+                        await controller.loadTranscriptSnapshot(terminal: terminal, session: session)
                     }
                 }
 
                 if terminal.isLive {
                     bottomDockedStack(colors: colors)
+                }
+            }
+            .onChange(of: currentHighlightedTurnID) { _, matchId in
+                guard let matchId else { return }
+                isPinnedToBottom = false
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    proxy.scrollTo(matchId, anchor: .center)
                 }
             }
         }
@@ -239,8 +331,10 @@ public struct ChatStageView: View {
             await controller.loadSlashCommands(terminal: terminal, session: session)
         }
         .onChange(of: terminal.address) { _, newAddress in
-            hasScrolledToInitialBottom = false
+            scrollPhase = .idle
             isPinnedToBottom = true
+            hasUserScrolled = false
+            lastDistanceFromBottom = 0
             controller.syncActiveTerminal(to: newAddress, session: session)
         }
         .onChange(of: pendingDraftInsertion, initial: true) { _, insertion in
@@ -459,15 +553,20 @@ public struct ChatStageView: View {
         return "\(terminal.address)::\(state)::\(terminal.turn)::\(model)::\(effort)::\(mode)::\(conn)"
     }
 
+    private func triggerLoadEarlier(proxy: ScrollViewProxy, manual: Bool) {
+        isPinnedToBottom = false
+        Task {
+            if let anchorId = await controller.loadEarlier(terminal: terminal, session: session, manual: manual) {
+                proxy.scrollTo(anchorId, anchor: .top)
+            }
+        }
+    }
+
     private func loadEarlierHeader(colors: VelaMonoColors, proxy: ScrollViewProxy) -> some View {
         HStack {
             Spacer()
             Button {
-                Task {
-                    if let anchorId = await controller.loadEarlier(terminal: terminal, session: session, manual: true) {
-                        proxy.scrollTo(anchorId, anchor: .top)
-                    }
-                }
+                triggerLoadEarlier(proxy: proxy, manual: true)
             } label: {
                 HStack(spacing: 6) {
                     if controller.isLoadingEarlier {
@@ -489,12 +588,8 @@ public struct ChatStageView: View {
             .disabled(controller.isLoadingEarlier)
             .accessibilityIdentifier("loadEarlierButton")
             .onAppear {
-                guard hasScrolledToInitialBottom else { return }
-                Task {
-                    if let anchorId = await controller.loadEarlier(terminal: terminal, session: session, manual: false) {
-                        proxy.scrollTo(anchorId, anchor: .top)
-                    }
-                }
+                guard hasUserScrolled, !isPinnedToBottom, !controller.isLoadingEarlier else { return }
+                triggerLoadEarlier(proxy: proxy, manual: false)
             }
             Spacer()
         }

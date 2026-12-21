@@ -2,12 +2,12 @@ import { useReducedMotion } from 'motion/react'
 import {
   type ComponentPropsWithoutRef,
   memo,
+  useContext,
   useMemo,
   useRef,
   useState,
 } from 'react'
 import Markdown, {
-  type AllowElement,
   type Components,
   type ExtraProps,
   type UrlTransform,
@@ -25,14 +25,18 @@ import {
   CodeBlockScopeContext,
 } from './code-block-state.ts'
 import {
-  LocalMarkdownImage,
+  InlineLocalMarkdownImageLink,
   LocalMarkdownImageLink,
-  MarkdownImage,
 } from './image-preview.tsx'
+import {
+  containsImageElement,
+  createMarkdownMediaComponents,
+  InlineMediaLayoutContext,
+  type MarkdownChild,
+  type MarkdownRoot,
+} from './markdown-media-blocks.tsx'
 import { styles } from './message-styles.ts'
 
-type MarkdownRoot = Extract<Parameters<AllowElement>[2], { type: 'root' }>
-type MarkdownChild = MarkdownRoot['children'][number]
 type MarkdownElement = Extract<MarkdownChild, { type: 'element' }>
 
 type InkSlice = { start: number; end: number; delayMs: number; addedAt: number }
@@ -77,27 +81,27 @@ const STAGGER_STEP_MS = 16
 const STAGGER_CAP_MS = 80
 const CJK_CHUNK_SIZE = 3
 
-function containsImageElement(
-  children: readonly MarkdownChild[] | undefined,
-): boolean {
-  if (!children) return false
-  for (const child of children) {
-    if (child.type !== 'element') continue
-    if (child.tagName === 'img') return true
-    if (containsImageElement(child.children)) return true
-  }
-  return false
-}
-
 function MessageLink({
   children,
   href,
   node,
 }: ComponentPropsWithoutRef<'a'> & ExtraProps) {
   const [failed, setFailed] = useState(false)
+  const mediaLayout = useContext(InlineMediaLayoutContext)
   const localImagePath = decodeAssistantImageSentinel(href)
   if (localImagePath) {
     if (containsImageElement(node?.children)) return <>{children}</>
+    if (mediaLayout.inMixedProse) {
+      return (
+        <InlineLocalMarkdownImageLink
+          key={localImagePath}
+          path={localImagePath}
+          unavailable={mediaLayout.unavailablePaths.has(localImagePath)}
+        >
+          {children}
+        </InlineLocalMarkdownImageLink>
+      )
+    }
     return (
       <LocalMarkdownImageLink key={localImagePath} path={localImagePath}>
         {children}
@@ -159,21 +163,7 @@ const MARKDOWN_COMPONENTS: Components = {
   a: MessageLink,
   pre: CodeBlock,
   table: MarkdownTable,
-  img: ({ src, alt }) => {
-    const localPath = decodeAssistantImageSentinel(
-      typeof src === 'string' ? src : undefined,
-    )
-    if (localPath) {
-      return <LocalMarkdownImage key={localPath} path={localPath} alt={alt} />
-    }
-    return (
-      <MarkdownImage
-        key={src}
-        src={typeof src === 'string' ? src : undefined}
-        alt={alt}
-      />
-    )
-  },
+  ...createMarkdownMediaComponents([CodeBlock, MarkdownTable]),
 }
 
 // Identify a top-level Markdown block by its source item and UTF-16 offset.

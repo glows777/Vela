@@ -177,9 +177,17 @@ export async function verifyAssistantMarkdownImages(
             sessionId: 't-agy-1',
             role: 'assistant',
             text: [
+              '放大裁切原图 [`photo-1.png`](file:///Users/dev/.gemini/antigravity-cli/brain/conv-agy-1/scratch/photo-1.png) 后可以看到，屏幕上叠加的是同一 `agy` 会话里的两条不同助手消息：',
+              '',
+              '放大裁切内联 ![inline-shot.png](file:///Users/dev/.gemini/antigravity-cli/brain/conv-agy-1/scratch/inline-shot.png) 后继续说明。',
+              '',
+              '- 列表内引用 [`list-shot.png`](file:///Users/dev/.gemini/antigravity-cli/brain/conv-agy-1/scratch/list-shot.png) 后跟子列表：',
+              '  - 子项说明',
+              '',
               'Saved screenshots:',
               '- [verify-overlay-loading.png](file:///Users/dev/.gemini/antigravity-cli/brain/conv-agy-1/scratch/verify-overlay-loading.png)',
               '- [denied-outside.png](file:///etc/denied-outside.png)',
+              '- 句子里的失效链接 [denied-inline.png](file:///etc/denied-inline.png) 应当无缝回退为纯文本。',
             ].join('\n'),
             createdAt: '2026-12-21T10:01:00.000Z',
           },
@@ -418,17 +426,171 @@ export async function verifyAssistantMarkdownImages(
     await herdrBtn.waitFor()
     expect(await herdrBtn.locator('img').getAttribute('src')).toBe(thumbDataUrl)
 
+    // Scroll through each assistant image slot so IntersectionObserver loads thumbnails above the fold.
+    const slotCount = await page
+      .locator('[data-assistant-image="true"]')
+      .count()
+    for (let i = 0; i < slotCount; i++) {
+      await page
+        .locator('[data-assistant-image="true"]')
+        .nth(i)
+        .scrollIntoViewIfNeeded()
+    }
+
+    const photoBtn = page.getByRole('button', {
+      name: 'View photo-1.png',
+      exact: true,
+    })
+    await photoBtn.waitFor()
+    const inlineShotBtn = page.getByRole('button', {
+      name: 'View inline-shot.png',
+      exact: true,
+    })
+    await inlineShotBtn.waitFor()
+    const listShotBtn = page.getByRole('button', {
+      name: 'View list-shot.png',
+      exact: true,
+    })
+    await listShotBtn.waitFor()
+
     await page.waitForFunction(() => {
-      const denied =
+      const deniedOutside =
         window.__assistantImgTest?.herdrCalls.filter(
           (c) => c.path === '/etc/denied-outside.png',
         ) ?? []
+      const deniedInline =
+        window.__assistantImgTest?.herdrCalls.filter(
+          (c) => c.path === '/etc/denied-inline.png',
+        ) ?? []
       return (
-        denied.length > 0 &&
+        deniedOutside.length > 0 &&
+        deniedInline.length > 0 &&
         document.querySelectorAll('[data-assistant-image-link="true"]')
-          .length === 1
+          .length === 3
       )
     })
+
+    // Mid-sentence image links must keep paragraph prose unbroken and place thumbnail strips below.
+    const layoutMetrics = await page.evaluate(() => {
+      const prose = document.querySelector('[data-reading-text]')
+      if (!prose) return null
+      const photoPara = [...prose.querySelectorAll('p')].find((el) =>
+        el.textContent?.includes('放大裁切原图'),
+      )
+      const photoCard = prose.querySelector(
+        'button[aria-label="View photo-1.png"]',
+      )
+      const inlineLinkBtn = photoPara?.querySelector(
+        'button[data-assistant-image-inline-link="true"]',
+      )
+      const inlineImgPara = [...prose.querySelectorAll('p')].find((el) =>
+        el.textContent?.includes('放大裁切内联'),
+      )
+      const inlineImgCard = prose.querySelector(
+        'button[aria-label="View inline-shot.png"]',
+      )
+      const textRect = (root: Element, needle: string) => {
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+        while (walker.nextNode()) {
+          const node = walker.currentNode as Text
+          const idx = node.data.indexOf(needle)
+          if (idx >= 0) {
+            const range = document.createRange()
+            range.setStart(node, idx)
+            range.setEnd(node, idx + needle.length)
+            const r = range.getBoundingClientRect()
+            return {
+              top: r.top,
+              bottom: r.bottom,
+              left: r.left,
+              right: r.right,
+              height: r.height,
+            }
+          }
+        }
+        return null
+      }
+      const listCard = prose.querySelector(
+        'button[aria-label="View list-shot.png"]',
+      )
+      const subItem = [...prose.querySelectorAll('li')].find(
+        (el) => el.textContent?.trim() === '子项说明',
+      )
+      const listItem = [...prose.querySelectorAll('li')].find((el) =>
+        el.textContent?.includes('列表内引用'),
+      )
+      const deniedInlineLi = [...prose.querySelectorAll('li')].find((el) =>
+        el.textContent?.includes('句子里的失效链接'),
+      )
+      return {
+        photoParaHeight: photoPara?.getBoundingClientRect().height ?? -1,
+        photoParaBottom: photoPara?.getBoundingClientRect().bottom ?? -1,
+        photoCardTop: photoCard?.getBoundingClientRect().top ?? -1,
+        photoCardInPara: Boolean(
+          photoPara && photoCard && photoPara.contains(photoCard),
+        ),
+        hasInlineLinkBtn: Boolean(inlineLinkBtn),
+        inlineLinkHeight: inlineLinkBtn?.getBoundingClientRect().height ?? -1,
+        inlineImgBefore: inlineImgPara
+          ? textRect(inlineImgPara, '放大裁切内联')
+          : null,
+        inlineImgAfter: inlineImgPara
+          ? textRect(inlineImgPara, '后继续说明')
+          : null,
+        inlineImgCardTop: inlineImgCard?.getBoundingClientRect().top ?? -1,
+        inlineImgCardBottom:
+          inlineImgCard?.getBoundingClientRect().bottom ?? -1,
+        listTextRect: listItem ? textRect(listItem, '列表内引用') : null,
+        listCardTop: listCard?.getBoundingClientRect().top ?? -1,
+        listCardBottom: listCard?.getBoundingClientRect().bottom ?? -1,
+        subItemTop: subItem?.getBoundingClientRect().top ?? -1,
+        deniedInlineButtons:
+          deniedInlineLi?.querySelectorAll('button').length ?? -1,
+        deniedInlineStrips:
+          deniedInlineLi?.querySelectorAll(
+            '[data-assistant-image-strip="true"]',
+          ).length ?? -1,
+        deniedInlineOccurrences:
+          document.body.innerText.split('denied-inline.png').length - 1,
+      }
+    })
+    expect(layoutMetrics).not.toBeNull()
+    expect(layoutMetrics!.photoCardInPara).toBe(false)
+    expect(layoutMetrics!.hasInlineLinkBtn).toBe(true)
+    expect(layoutMetrics!.photoParaHeight).toBeLessThan(80)
+    expect(layoutMetrics!.inlineLinkHeight).toBeLessThan(40)
+    expect(layoutMetrics!.photoCardTop).toBeGreaterThanOrEqual(
+      layoutMetrics!.photoParaBottom - 2,
+    )
+    // Mid-sentence `![alt](...)` sits on its own block row between before/after prose.
+    expect(layoutMetrics!.inlineImgCardTop).toBeGreaterThanOrEqual(
+      layoutMetrics!.inlineImgBefore!.bottom - 2,
+    )
+    expect(layoutMetrics!.inlineImgAfter!.top).toBeGreaterThanOrEqual(
+      layoutMetrics!.inlineImgCardBottom - 2,
+    )
+    // Tight `<li>` with nested `<ul>` places thumbnail strip between bullet text and sub-list.
+    expect(layoutMetrics!.listCardTop).toBeGreaterThanOrEqual(
+      layoutMetrics!.listTextRect!.bottom - 2,
+    )
+    expect(layoutMetrics!.subItemTop).toBeGreaterThanOrEqual(
+      layoutMetrics!.listCardBottom - 2,
+    )
+    // Denied inline link collapses cleanly back to plain text with zero buttons or phantom strips.
+    expect(layoutMetrics!.deniedInlineButtons).toBe(0)
+    expect(layoutMetrics!.deniedInlineStrips).toBe(0)
+    expect(layoutMetrics!.deniedInlineOccurrences).toBe(1)
+
+    // Clicking the inline prose link opens the shared full-resolution lightbox too.
+    await page
+      .locator('button[data-assistant-image-inline-link="true"]')
+      .first()
+      .click()
+    const photoDialog = page.getByRole('dialog', { name: 'photo-1.png' })
+    await photoDialog.waitFor()
+    await photoDialog.locator('img').waitFor()
+    await page.keyboard.press('Escape')
+    await photoDialog.waitFor({ state: 'hidden' })
 
     await herdrBtn.click()
     const herdrDialog = page.getByRole('dialog', {

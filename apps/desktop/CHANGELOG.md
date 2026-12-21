@@ -6,6 +6,10 @@
 
 - Added an opt-in **Host context (optional)** section in **Settings → Herdr** (default off) across all five Herdr engines: toggling **Inject Vela Desktop host context** passes a compact, prompt-cache-stable startup note to newly launched Claude Code (`--append-system-prompt`), `pi` (`--append-system-prompt`), Vela CLI (`--append-system-prompt`), and Codex (`-c developer_instructions="..."`) sessions without modifying global agent config files; and an explicit one-click **Antigravity (`agy`) SessionStart hook** installer manages `~/.gemini/config/plugins/vela-desktop-host` (`Install` / `Update` / `Remove`, protecting unmanaged directories and symlinks) to inject the same context once at `SessionStart` strictly inside Vela/Herdr sessions while remaining a no-op (`{}`) in standalone terminals. [#1135](https://github.com/glows777/Vela/issues/1135)
 
+### Fixed
+
+- Fixed mid-sentence local/file assistant Markdown image links and embedded images tearing paragraph prose lines (`inline-flex`/`inline-grid align-top` pinning text to the top edges of tall thumbnails): mixed-prose image links inside paragraphs, tight list items, headings, and table cells now remain unbroken inline lightbox triggers styled like prose links with a deduplicated horizontal thumbnail strip directly below the block (before nested sub-lists, collapsing cleanly to plain text with zero phantom strips when unavailable), while standalone image links stay direct thumbnail cards and mid-sentence `![alt]` images break onto their own block row. [#1136](https://github.com/glows777/Vela/issues/1136)
+
 ## [0.14.19] - 2026-12-21
 
 ### Added

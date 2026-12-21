@@ -135,6 +135,39 @@ final class ChatStageUITests: XCTestCase {
         app.buttons["sideChatClose"].tap()
         XCTAssertTrue(server.waitForSideChatClosed(timeout: 4.0))
 
+        // 4. Open a long 18-turn Antigravity chat and verify initial bottom landing + smooth reverse scroll.
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.tabBars.buttons["Inbox"].tap()
+        let agyRow = app.staticTexts["Long Markdown Session"]
+        XCTAssertTrue(agyRow.waitForExistence(timeout: 5))
+        agyRow.tap()
+
+        // Final turn marker must be visible on screen immediately without manual scrolling,
+        // and `hasEarlier: true` must not prematurely trigger an automatic earlier-page load.
+        let finalTurnMarker = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "FINAL_TURN_SENTINEL_17")).firstMatch
+        XCTAssertTrue(finalTurnMarker.waitForExistence(timeout: 6))
+        XCTAssertTrue(finalTurnMarker.isHittable, "Initial bottom scroll must land on the final assistant turn")
+        XCTAssertEqual(server.loadEarlierCallCount(), 0, "Initial bottom landing must not prematurely trigger loadEarlierTranscript")
+        attachScreenshot("Issue1134_LongChat_InitialBottom_Dark")
+
+        // Swipe up through several screens of tall nested-list turns, verify scroll genuinely moved
+        // to earlier turns (no snap-back), then return to bottom and verify the final turn returns.
+        let scrollView = app.scrollViews.firstMatch
+        XCTAssertTrue(scrollView.waitForExistence(timeout: 4))
+        for _ in 0..<4 {
+            scrollView.swipeDown()
+        }
+        let earlierTurn = app.staticTexts.containing(
+            NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@ OR label CONTAINS %@", "Turn 1 Summary", "Turn 2 Summary", "Turn 3 Summary")
+        ).firstMatch
+        XCTAssertTrue(earlierTurn.waitForExistence(timeout: 4), "Scrolling up must reveal earlier turns without snapping back")
+        attachScreenshot("Issue1134_LongChat_ScrolledUp_Dark")
+        for _ in 0..<5 {
+            scrollView.swipeUp()
+        }
+        XCTAssertTrue(finalTurnMarker.waitForExistence(timeout: 5))
+        XCTAssertTrue(finalTurnMarker.isHittable, "Scrolling back down must return to the final assistant turn")
+
         // Clean up back to System appearance and unpair.
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.tabBars.buttons["Settings"].tap()
@@ -154,8 +187,8 @@ private final class Slice5BridgeStubServer: @unchecked Sendable {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "si.velab.Vela.s5-ui-bridge")
     private let connections = OSAllocatedUnfairLock<[NWConnection]>(initialState: [])
-    private let flags = OSAllocatedUnfairLock<(approved: Bool, modelApplied: Bool, sideClosed: Bool)>(
-        initialState: (false, false, false)
+    private let flags = OSAllocatedUnfairLock<(approved: Bool, modelApplied: Bool, sideClosed: Bool, loadEarlierCalls: Int)>(
+        initialState: (false, false, false, 0)
     )
 
     init(expectedToken: String) throws {
@@ -209,6 +242,10 @@ private final class Slice5BridgeStubServer: @unchecked Sendable {
 
     func waitForSideChatClosed(timeout: TimeInterval) -> Bool {
         waitUntil(timeout: timeout) { self.flags.withLock(\.sideClosed) }
+    }
+
+    func loadEarlierCallCount() -> Int {
+        flags.withLock(\.loadEarlierCalls)
     }
 
     private func waitUntil(timeout: TimeInterval, predicate: () -> Bool) -> Bool {
@@ -293,6 +330,11 @@ private final class Slice5BridgeStubServer: @unchecked Sendable {
         switch method {
         case "getTranscript":
             let terminal = (payload["terminal"] as? String) ?? "t-claude"
+            sendJSON(["type": "res", "id": id, "ok": true, "data": Self.transcriptPayload(for: terminal)], on: conn)
+
+        case "loadEarlierTranscript":
+            flags.withLock { $0.loadEarlierCalls += 1 }
+            let terminal = (payload["terminal"] as? String) ?? "t-agy"
             sendJSON(["type": "res", "id": id, "ok": true, "data": Self.transcriptPayload(for: terminal)], on: conn)
 
         case "getApproval":
@@ -385,34 +427,117 @@ private final class Slice5BridgeStubServer: @unchecked Sendable {
     }
 
     private static func transcriptPayload(for terminal: String) -> [String: Any] {
+        if terminal == "t-agy" {
+            var longMessages: [[String: Any]] = []
+            var canonicalTurns: [[String: Any]] = []
+            for idx in 0..<9 {
+                let userMsg: [String: Any] = [
+                    "id": "agy-u-\(idx)",
+                    "sessionId": terminal,
+                    "role": "user",
+                    "text": "Turn \(idx): verify long nested Markdown layout and scroll landing.",
+                    "createdAt": "2026-12-20T06:1\(idx):00.000Z",
+                ]
+                longMessages.append(userMsg)
+                canonicalTurns.append([
+                    "id": "agy-u-\(idx)",
+                    "message": userMsg,
+                    "mergedMessageIds": ["agy-u-\(idx)"],
+                    "segments": [],
+                ])
+                let sentinel = idx == 8 ? "\n\n**FINAL_TURN_SENTINEL_17**" : ""
+                let body = """
+                1. **Slice 1: Strict isolation and broker — PR [#1117](https://github.com/glows777/Vela/pull/1117)**
+                   - Isolates active views by `(ownerHarness, session)` inside `ArtifactsService`.
+                   - Supports `claude`, `codex`, `agy`, `pi`, and `vela` without hijacking external terminals.
+
+                2. **Slice 2: Optional integrations — PR [#1121](https://github.com/glows777/Vela/pull/1121)**
+                   - Installs strictly on demand under `<VELA_DIR>/skills/open-artifacts`.
+                   - Verification passed `check:static`, `typecheck`, `lint`, and `quality`.
+
+                ---
+
+                ### Turn \(idx) Summary
+
+                1. First nested point with inline `StructuredText` code.
+                2. Second point verifying `ContainerValues` block spacing.
+                3. Third point verifying smooth bidirectional `LazyVStack` scrolling.\(sentinel)
+                """
+                let assistantMsg: [String: Any] = [
+                    "id": "agy-a-\(idx)",
+                    "sessionId": terminal,
+                    "role": "assistant",
+                    "text": body,
+                    "durationMs": 1800,
+                    "createdAt": "2026-12-20T06:1\(idx):05.000Z",
+                ]
+                longMessages.append(assistantMsg)
+                canonicalTurns.append([
+                    "id": "agy-a-\(idx)",
+                    "message": assistantMsg,
+                    "mergedMessageIds": ["agy-a-\(idx)"],
+                    "segments": [
+                        [
+                            "kind": "markdown",
+                            "id": "agy-a-\(idx):md:0",
+                            "text": body,
+                        ]
+                    ],
+                ])
+            }
+            return [
+                "terminal": terminal,
+                "binding": ["kind": "file", "engine": "agy", "sessionId": "sess-agy", "source": "/tmp/agy.jsonl"],
+                "messages": longMessages,
+                "canonicalTurns": canonicalTurns,
+                "model": "gemini-3-pro",
+                "effort": "high",
+                "permissionMode": "default",
+                "hasEarlier": true,
+                "totalLines": 40,
+            ]
+        }
+
         let isCodex = terminal == "t-codex"
         let engine = isCodex ? "codex" : "claude"
-        let messages: [[String: Any]] = [
-            [
-                "id": "u1",
-                "sessionId": terminal,
-                "role": "user",
-                "text": "<hc from=\"worker-bridge\" reach=\"t-codex\">Bridge WS protocol tests passed 10/10.</hc>\nVerify desktop:check and summarize the changes.",
-                "createdAt": "2026-12-20T06:10:00.000Z",
+        let u1: [String: Any] = [
+            "id": "u1",
+            "sessionId": terminal,
+            "role": "user",
+            "text": "<hc from=\"worker-bridge\" reach=\"t-codex\">Bridge WS protocol tests passed 10/10.</hc>\nVerify desktop:check and summarize the changes.",
+            "createdAt": "2026-12-20T06:10:00.000Z",
+        ]
+        let a1Text = "I verified the bridge changes and prepared the validation command:\n\n```bash\nbun run --cwd apps/desktop desktop:check\n```\n\nReady to execute once approved."
+        let a1: [String: Any] = [
+            "id": "a1",
+            "sessionId": terminal,
+            "role": "assistant",
+            "text": a1Text,
+            "thinking": "Checked worker-bridge report and confirmed static checks cover main, bridge, and renderer targets.",
+            "tools": [
+                ["id": "call-1", "name": "read_file", "input": ["path": "apps/desktop/src/bridge/server.ts"], "output": "OK (752 lines)", "status": "done", "durationMs": 220],
+                ["id": "call-2", "name": "bun_test", "input": ["command": "bun test bridge-server.test.ts"], "output": "10 pass, 0 fail", "status": "done", "durationMs": 840],
             ],
+            "durationMs": 1400,
+            "createdAt": "2026-12-20T06:10:02.000Z",
+        ]
+        let messages: [[String: Any]] = [u1, a1]
+        let canonicalTurns: [[String: Any]] = [
+            ["id": "u1", "message": u1, "mergedMessageIds": ["u1"], "segments": []],
             [
                 "id": "a1",
-                "sessionId": terminal,
-                "role": "assistant",
-                "text": "I verified the bridge changes and prepared the validation command:\n\n```bash\nbun run --cwd apps/desktop desktop:check\n```\n\nReady to execute once approved.",
-                "thinking": "Checked worker-bridge report and confirmed static checks cover main, bridge, and renderer targets.",
-                "tools": [
-                    ["id": "call-1", "name": "read_file", "input": ["path": "apps/desktop/src/bridge/server.ts"], "output": "OK (752 lines)", "status": "done", "durationMs": 220],
-                    ["id": "call-2", "name": "bun_test", "input": ["command": "bun test bridge-server.test.ts"], "output": "10 pass, 0 fail", "status": "done", "durationMs": 840],
+                "message": a1,
+                "mergedMessageIds": ["a1"],
+                "segments": [
+                    ["kind": "markdown", "id": "a1:md:0", "text": a1Text],
                 ],
-                "durationMs": 1400,
-                "createdAt": "2026-12-20T06:10:02.000Z",
             ],
         ]
         return [
             "terminal": terminal,
             "binding": ["kind": "file", "engine": engine, "sessionId": "sess-\(engine)", "source": "/tmp/\(engine).jsonl"],
             "messages": messages,
+            "canonicalTurns": canonicalTurns,
             "model": isCodex ? "gpt-5.4" : "claude-sonnet-4-6",
             "effort": "medium",
             "permissionMode": "default",
@@ -503,8 +628,120 @@ private final class Slice5BridgeStubServer: @unchecked Sendable {
 
     private static var snapshotJSON: String {
         let now = Int64(Date().timeIntervalSince1970 * 1000)
-        return """
-        {"type":"event","event":"snapshot","data":{"connection":"connected","version":"0.1.23","coreName":"herdr-core","features":["attach.automatic_input"],"terminals":[{"address":"t-claude","engine":"claude","name":"ios-s5-chat","title":"Review Bridge & Desktop Checks","labels":{"herdr.space":"sp-vela","herdr.pinned":"1"},"argv":["claude"],"cwd":"/workspace/vela","state":"live","created_ms":\(now - 300_000),"finished_ms":null,"pid":4102,"parent":null,"cols":120,"rows":36,"keep":true,"reason":null,"exit_code":null,"signal":null,"turn":4,"reported":true,"status":{"state":"blocked","app":"claude-code","title":"Permission required","msg":"Allow bun run desktop:check in apps/desktop?","kind":"permission","progress":null},"status_ms":\(now - 30_000),"records":{},"foreground":{"pid":4105,"name":"claude","argv":["claude"],"cwd":"/workspace/vela"},"first_message":null,"template":null,"identity":"id-claude"},{"address":"t-codex","engine":"codex","name":"bridge-server","title":"Bridge Server","labels":{"herdr.space":"sp-vela"},"argv":["codex"],"cwd":"/workspace/vela/apps/desktop","state":"live","created_ms":\(now - 600_000),"finished_ms":null,"pid":4201,"parent":null,"cols":120,"rows":36,"keep":false,"reason":null,"exit_code":null,"signal":null,"turn":3,"reported":true,"status":{"state":"idle","app":"codex","title":"Ready","msg":null,"kind":null,"progress":null},"status_ms":\(now - 90_000),"records":{},"foreground":{"pid":4205,"name":"codex","argv":["codex"],"cwd":"/workspace/vela/apps/desktop"},"first_message":null,"template":null,"identity":"id-codex"}],"machines":[],"docs":{"":{"version":1,"spaces":[{"id":"sp-vela","name":"Vela","folder":"/workspace/vela","tabs":[]}]}},"templates":[],"herdrAppAvailable":true,"sessionTitles":{}}}
-        """
+        let claudeTerm: [String: Any] = [
+            "address": "t-claude", "engine": "claude", "name": "ios-s5-chat",
+            "title": "Review Bridge & Desktop Checks",
+            "labels": ["herdr.space": "sp-vela", "herdr.pinned": "1"],
+            "argv": ["claude"], "cwd": "/workspace/vela", "state": "live",
+            "created_ms": now - 300_000, "finished_ms": NSNull(),
+            "pid": 4102, "parent": NSNull(), "cols": 120, "rows": 36,
+            "keep": true, "reason": NSNull(), "exit_code": NSNull(), "signal": NSNull(),
+            "turn": 4, "reported": true,
+            "status": [
+                "state": "blocked", "app": "claude-code", "title": "Permission required",
+                "msg": "Allow bun run desktop:check in apps/desktop?", "kind": "permission", "progress": NSNull(),
+            ],
+            "status_ms": now - 30_000, "records": [:],
+            "foreground": ["pid": 4105, "name": "claude", "argv": ["claude"], "cwd": "/workspace/vela"],
+            "first_message": NSNull(), "template": NSNull(), "identity": "id-claude",
+        ]
+        let codexTerm: [String: Any] = [
+            "address": "t-codex", "engine": "codex", "name": "bridge-server",
+            "title": "Bridge Server", "labels": ["herdr.space": "sp-vela"],
+            "argv": ["codex"], "cwd": "/workspace/vela/apps/desktop", "state": "live",
+            "created_ms": now - 600_000, "finished_ms": NSNull(),
+            "pid": 4201, "parent": NSNull(), "cols": 120, "rows": 36,
+            "keep": false, "reason": NSNull(), "exit_code": NSNull(), "signal": NSNull(),
+            "turn": 3, "reported": true,
+            "status": [
+                "state": "idle", "app": "codex", "title": "Ready",
+                "msg": NSNull(), "kind": NSNull(), "progress": NSNull(),
+            ],
+            "status_ms": now - 90_000, "records": [:],
+            "foreground": ["pid": 4205, "name": "codex", "argv": ["codex"], "cwd": "/workspace/vela/apps/desktop"],
+            "first_message": NSNull(), "template": NSNull(), "identity": "id-codex",
+        ]
+        let agyTerm: [String: Any] = [
+            "address": "t-agy", "engine": "agy", "name": "long-markdown",
+            "title": "Long Markdown Session", "labels": ["herdr.space": "sp-vela"],
+            "argv": ["agy"], "cwd": "/workspace/vela", "state": "live",
+            "created_ms": now - 900_000, "finished_ms": NSNull(),
+            "pid": 4301, "parent": NSNull(), "cols": 120, "rows": 36,
+            "keep": false, "reason": NSNull(), "exit_code": NSNull(), "signal": NSNull(),
+            "turn": 9, "reported": true,
+            "status": [
+                "state": "idle", "app": "agy", "title": "Ready",
+                "msg": NSNull(), "kind": NSNull(), "progress": NSNull(),
+            ],
+            "status_ms": now - 120_000, "records": [:],
+            "foreground": ["pid": 4305, "name": "agy", "argv": ["agy"], "cwd": "/workspace/vela"],
+            "first_message": NSNull(), "template": NSNull(), "identity": "id-agy",
+        ]
+        let sidebarItems: [[String: Any]] = [
+            [
+                "terminal": claudeTerm, "kind": "agent", "title": "Review Bridge & Desktop Checks",
+                "engineTag": "claude", "tone": "waiting", "statusMark": "blocked",
+                "pinned": true, "depth": 0, "paneDepth": 0,
+                "activityMs": now - 30_000, "attentionRank": 0,
+            ],
+            [
+                "terminal": codexTerm, "kind": "agent", "title": "Bridge Server",
+                "engineTag": "codex", "tone": "idle", "statusMark": NSNull(),
+                "pinned": false, "depth": 0, "paneDepth": 0,
+                "activityMs": now - 90_000, "attentionRank": 2,
+            ],
+            [
+                "terminal": agyTerm, "kind": "agent", "title": "Long Markdown Session",
+                "engineTag": "agy", "tone": "idle", "statusMark": NSNull(),
+                "pinned": false, "depth": 0, "paneDepth": 0,
+                "activityMs": now - 120_000, "attentionRank": 2,
+            ],
+        ]
+        let payload: [String: Any] = [
+            "type": "event",
+            "event": "snapshot",
+            "data": [
+                "connection": "connected",
+                "version": "0.1.23",
+                "coreName": "herdr-core",
+                "features": ["attach.automatic_input"],
+                "terminals": [claudeTerm, codexTerm, agyTerm],
+                "machines": [],
+                "docs": [
+                    "": ["version": 1, "spaces": [["id": "sp-vela", "name": "Vela", "folder": "/workspace/vela", "tabs": []]]]
+                ],
+                "templates": [],
+                "herdrAppAvailable": true,
+                "sessionTitles": [:],
+                "sidebarTree": [
+                    "machines": [
+                        [
+                            "machine": NSNull(),
+                            "isLocal": true,
+                            "state": "connected",
+                            "spaces": [
+                                [
+                                    "key": "::sp-vela",
+                                    "spaceId": "sp-vela",
+                                    "realSpaceId": "sp-vela",
+                                    "name": "Vela",
+                                    "folder": "/workspace/vela",
+                                    "machine": NSNull(),
+                                    "inHerdrDoc": true,
+                                    "items": sidebarItems,
+                                    "terminals": [],
+                                ]
+                            ],
+                        ]
+                    ],
+                    "other": [],
+                    "totalLive": 3,
+                    "attentionAddresses": ["t-claude"],
+                    "tabPanesByAddress": [:],
+                ],
+            ],
+        ]
+        let data = try! JSONSerialization.data(withJSONObject: payload)
+        return String(data: data, encoding: .utf8)!
     }
 }

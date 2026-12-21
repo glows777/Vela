@@ -433,7 +433,7 @@ final class ChatStageTests: XCTestCase {
     }
 }
 
-private final class Slice5LoopbackServer: @unchecked Sendable {
+final class Slice5LoopbackServer: @unchecked Sendable {
     private(set) var port: UInt16 = 0
     private let listener: NWListener
     private let queue = DispatchQueue(label: "si.velab.VelaTests.s5-loopback")
@@ -529,6 +529,15 @@ private final class Slice5LoopbackServer: @unchecked Sendable {
 
     func callCount(for method: String) -> Int {
         state.withLock { $0.methods.filter { $0 == method }.count }
+    }
+
+    func pushEvent(_ object: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: object) else { return }
+        let frame = Self.encodeTextFrame(data)
+        let active = connections.withLock { $0 }
+        for conn in active {
+            conn.send(content: frame, completion: .idempotent)
+        }
     }
 
     func waitForMethods(_ expected: Set<String>, timeout: TimeInterval) async -> Set<String> {
