@@ -8,12 +8,14 @@
  * - Strict allowlist of Vela's 5 supported engines (`vela`, `claude-code`,
  *   `codex`, `antigravity`, `pi`) and 3 actions (`install`, `update`, `uninstall`).
  * - Never invokes a shell (`execFile` only), uses `ELECTRON_RUN_AS_NODE=1` on
- *   `process.execPath`, hydrates bare GUI `PATH` on a cloned child env, and
- *   strips inherited agent-session markers so user-clicked Desktop GUI actions
- *   succeed even when Desktop is launched from an agent terminal.
+ *   `process.execPath`, hydrates bare GUI `PATH` on a cloned child env, aborts
+ *   active child processes cleanly on `dispose()`, and strips inherited
+ *   agent-session markers so user-clicked Desktop GUI actions succeed even
+ *   when Desktop is launched from an agent terminal.
  * - Keeps Vela's skill strictly inside `<VELA_DIR>/skills/open-artifacts`
- *   (default `~/.vela/skills/open-artifacts`) without touching `~/.agents/skills`,
- *   and refuses destructive removal of manually placed unmanaged skills.
+ *   (expanding leading `~`, default `~/.vela/skills/open-artifacts`) without
+ *   touching `~/.agents/skills`, and refuses overwriting or removing manually
+ *   placed unmanaged or linked dev skills.
  */
 
 import { execFile } from 'node:child_process'
@@ -32,10 +34,12 @@ import {
   type OpenArtifactsAgentManageResult,
   type OpenArtifactsInstallableAgentId,
 } from '../../shared/open-artifacts.ts'
-import { hydrateDesktopProcessPath } from '../login-shell-path.ts'
+import {
+  hydrateDesktopProcessPath,
+  isBareSystemPath,
+} from '../login-shell-path.ts'
 import {
   type BundledOpenArtifactsRuntime,
-  errorMessageOf,
   KeyedSerialQueue,
   resolveClientHome,
 } from './open-artifacts-runtime.ts'
@@ -47,6 +51,8 @@ const LIST_TIMEOUT_MS = 15_000
 const MUTATE_TIMEOUT_MS = 60_000
 const MAX_CLI_BUFFER_BYTES = 2 * 1024 * 1024
 const VELA_SKILL_DIR_NAME = 'open-artifacts'
+const NODE_REQUIREMENT_WARNING =
+  'Node.js 22.18 or newer is required for installed agent integrations to run.'
 
 const AGENT_LABELS: Record<OpenArtifactsInstallableAgentId, string> = {
   vela: 'Vela',
@@ -104,6 +110,7 @@ type CliSkillRecord = {
 
 type CliAgentsListPayload = {
   version?: unknown
+  node?: { ok?: unknown; version?: unknown }
   apps?: unknown
   skills?: unknown
 }
@@ -124,6 +131,7 @@ export type OpenArtifactsAgentManagerOptions = {
   runCli?: (
     args: readonly string[],
     timeoutMs: number,
+    signal?: AbortSignal,
   ) => Promise<CliExecResult>
 }
 
@@ -140,11 +148,20 @@ function resolveUserHome(env: Record<string, string | undefined>): string {
   return env.HOME?.trim() || env.USERPROFILE?.trim() || homedir()
 }
 
+function expandLeadingTilde(rawPath: string, homeDir: string): string {
+  if (rawPath === '~') return homeDir
+  if (rawPath.startsWith('~/') || rawPath.startsWith('~\\')) {
+    return path.join(homeDir, rawPath.slice(2))
+  }
+  return rawPath
+}
+
 function resolveVelaSkillsDir(env: Record<string, string | undefined>): string {
+  const homeDir = resolveUserHome(env)
   const explicitVelaDir = env.VELA_DIR?.trim()
   const baseDir = explicitVelaDir
-    ? path.resolve(explicitVelaDir)
-    : path.join(resolveUserHome(env), '.vela')
+    ? path.resolve(expandLeadingTilde(explicitVelaDir, homeDir))
+    : path.join(homeDir, '.vela')
   return path.join(baseDir, 'skills')
 }
 
@@ -161,26 +178,50 @@ function parseJsonObject(raw: string): Record<string, unknown> | null {
   }
 }
 
+function sanitizeUiErrorText(raw: string): string {
+  return raw
+    .replace(/^open-artifacts:\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 function extractCliFailureMessage(
   result: CliExecResult,
   parsed: Record<string, unknown> | null,
 ): string {
   if (parsed) {
+    // `@openartifactsai/cli` emits `{ ok: false, error: { code, message }, steps }`.
+    const errorField = parsed.error
+    if (
+      errorField &&
+      typeof errorField === 'object' &&
+      !Array.isArray(errorField)
+    ) {
+      const msg = (errorField as { message?: unknown }).message
+      if (typeof msg === 'string' && msg.trim()) {
+        return sanitizeUiErrorText(msg)
+      }
+      const code = (errorField as { code?: unknown }).code
+      if (typeof code === 'string' && code.trim()) {
+        return `Agent integration failed (${code.trim()}).`
+      }
+    }
     for (const key of ['error', 'message', 'detail'] as const) {
       const value = parsed[key]
-      if (typeof value === 'string' && value.trim()) return value.trim()
+      if (typeof value === 'string' && value.trim()) {
+        return sanitizeUiErrorText(value)
+      }
     }
     if (Array.isArray(parsed.steps)) {
       for (const step of parsed.steps) {
-        if (
-          step &&
-          typeof step === 'object' &&
-          typeof (step as { code?: unknown }).code === 'number' &&
-          (step as { code: number }).code !== 0 &&
-          typeof (step as { tail?: unknown }).tail === 'string' &&
-          (step as { tail: string }).tail.trim()
-        ) {
-          return (step as { tail: string }).tail.trim()
+        if (!step || typeof step !== 'object') continue
+        const rec = step as { code?: unknown; tail?: unknown; error?: unknown }
+        if (rec.code === 0) continue
+        if (typeof rec.tail === 'string' && rec.tail.trim()) {
+          return sanitizeUiErrorText(rec.tail)
+        }
+        if (typeof rec.error === 'string' && rec.error.trim()) {
+          return sanitizeUiErrorText(rec.error)
         }
       }
     }
@@ -189,8 +230,15 @@ function extractCliFailureMessage(
     .split(/\r?\n/)
     .map((line) => line.trim())
     .find(Boolean)
-  if (stderrLine) return stderrLine
-  return result.errorMessage || 'Agent integration command failed.'
+  if (stderrLine) return sanitizeUiErrorText(stderrLine)
+  // Never surface raw Node `execFile` `Command failed: <execPath> <script> ...` strings.
+  if (
+    result.errorMessage &&
+    !result.errorMessage.startsWith('Command failed:')
+  ) {
+    return sanitizeUiErrorText(result.errorMessage)
+  }
+  return 'Agent integration command failed.'
 }
 
 function readStringArray(value: unknown): string[] {
@@ -261,14 +309,39 @@ function extractExternalAppNote(
   return undefined
 }
 
-function resolveVelaSkillEntry(
-  skills: readonly CliSkillRecord[],
-  velaSkillDir: string,
+function buildVelaSkillResult(
+  state: OpenArtifactsAgentInstallState,
+  actions: OpenArtifactsAgentAction[],
+  opts: {
+    version?: string | null
+    note?: string
+    managedPath?: string | null
+    cliState: string | null
+  },
 ): {
   integration: OpenArtifactsAgentIntegration
   managedPath: string | null
   cliState: string | null
 } {
+  return {
+    integration: {
+      id: OPEN_ARTIFACTS_HARNESS_NAME,
+      title: AGENT_LABELS.vela,
+      found: true,
+      state,
+      version: opts.version ?? null,
+      actions,
+      ...(opts.note ? { note: opts.note } : {}),
+    },
+    managedPath: opts.managedPath ?? null,
+    cliState: opts.cliState,
+  }
+}
+
+function resolveVelaSkillEntry(
+  skills: readonly CliSkillRecord[],
+  velaSkillDir: string,
+) {
   const expectedCanonical = canonicalPath(velaSkillDir)
   const matched = skills.find(
     (item) =>
@@ -284,6 +357,13 @@ function resolveVelaSkillEntry(
       typeof matched.version === 'string' && matched.version.trim()
         ? matched.version.trim()
         : null
+    if (rawState === 'dev') {
+      return buildVelaSkillResult('installed', [], {
+        version,
+        note: 'Linked development skill',
+        cliState: 'dev',
+      })
+    }
     const managed = matched.managed !== false
     const state: OpenArtifactsAgentInstallState =
       rawState === 'outdated'
@@ -295,53 +375,48 @@ function resolveVelaSkillEntry(
     if (managed && (state === 'outdated' || state === 'broken')) {
       actions.push('update')
     }
-    if (managed) {
-      actions.push('uninstall')
-    }
-    return {
-      integration: {
-        id: OPEN_ARTIFACTS_HARNESS_NAME,
-        title: AGENT_LABELS.vela,
-        found: true,
-        state,
-        version,
-        actions,
-        ...(!managed ? { note: 'Installed manually' } : {}),
-      },
+    if (managed) actions.push('uninstall')
+    return buildVelaSkillResult(state, actions, {
+      version,
+      note: managed ? undefined : 'Installed manually',
       managedPath: managed ? matched.path : null,
-      cliState: rawState,
-    }
+      cliState: managed ? rawState : 'manual',
+    })
   }
 
   // Respect manually placed skills on disk without offering destructive removal.
   if (existsSync(path.join(velaSkillDir, 'SKILL.md'))) {
-    return {
-      integration: {
-        id: OPEN_ARTIFACTS_HARNESS_NAME,
-        title: AGENT_LABELS.vela,
-        found: true,
-        state: 'installed',
-        version: null,
-        actions: [],
-        note: 'Installed manually',
-      },
-      managedPath: null,
+    return buildVelaSkillResult('installed', [], {
+      note: 'Installed manually',
       cliState: 'manual',
-    }
+    })
   }
-
-  return {
-    integration: {
-      id: OPEN_ARTIFACTS_HARNESS_NAME,
-      title: AGENT_LABELS.vela,
-      found: true,
-      state: 'not_installed',
-      version: null,
-      actions: ['install'],
-    },
-    managedPath: null,
+  return buildVelaSkillResult('not_installed', ['install'], {
     cliState: 'absent',
-  }
+  })
+}
+
+const EMPTY_SNAPSHOT: OpenArtifactsAgentIntegrationsSnapshot = {
+  runtimeVersion: null,
+  available: false,
+  agents: [],
+}
+
+function emptySnapshot(): OpenArtifactsAgentIntegrationsSnapshot {
+  return { ...EMPTY_SNAPSHOT, agents: [] }
+}
+
+function failManage(
+  id: OpenArtifactsInstallableAgentId,
+  action: OpenArtifactsAgentAction,
+  error: string,
+  snapshot: OpenArtifactsAgentIntegrationsSnapshot = emptySnapshot(),
+): OpenArtifactsAgentManageResult {
+  return { ok: false, id, action, snapshot, error }
+}
+
+function failExec(errorMessage: string): CliExecResult {
+  return { ok: false, stdout: '', stderr: '', exitCode: null, errorMessage }
 }
 
 export class OpenArtifactsAgentManager implements OpenArtifactsAgentBridge {
@@ -351,6 +426,7 @@ export class OpenArtifactsAgentManager implements OpenArtifactsAgentBridge {
   private readonly cliScript: string | null
   private readonly runtimeVersion: string | null
   private readonly queue = new KeyedSerialQueue()
+  private readonly activeControllers = new Set<AbortController>()
   private disposed = false
 
   constructor(private readonly options: OpenArtifactsAgentManagerOptions = {}) {
@@ -370,18 +446,23 @@ export class OpenArtifactsAgentManager implements OpenArtifactsAgentBridge {
   }
 
   dispose(): void {
+    if (this.disposed) return
     this.disposed = true
+    for (const controller of this.activeControllers) {
+      controller.abort()
+    }
+    this.activeControllers.clear()
   }
 
   async listAgentIntegrations(): Promise<OpenArtifactsAgentIntegrationsSnapshot> {
-    if (this.disabled || this.disposed) {
-      return { runtimeVersion: null, available: false, agents: [] }
+    if (
+      this.disabled ||
+      this.disposed ||
+      (!this.cliScript && !this.options.runCli)
+    ) {
+      return emptySnapshot()
     }
-    if (!this.cliScript && !this.options.runCli) {
-      return { runtimeVersion: null, available: false, agents: [] }
-    }
-    const inspect = await this.inspectRawList()
-    return inspect.snapshot
+    return (await this.inspectRawList()).snapshot
   }
 
   manageAgentIntegration(
@@ -390,54 +471,59 @@ export class OpenArtifactsAgentManager implements OpenArtifactsAgentBridge {
   ): Promise<OpenArtifactsAgentManageResult> {
     return this.queue.run(id, async () => {
       if (this.disabled || this.disposed) {
-        return {
-          ok: false,
+        return failManage(
           id,
           action,
-          snapshot: { runtimeVersion: null, available: false, agents: [] },
-          error: 'Shared artifact service is disabled in this environment.',
-        }
+          this.disposed
+            ? 'Agent integration manager is shutting down.'
+            : 'Shared artifact service is disabled in this environment.',
+        )
       }
       if (!this.cliScript && !this.options.runCli) {
-        return {
-          ok: false,
+        return failManage(
           id,
           action,
-          snapshot: { runtimeVersion: null, available: false, agents: [] },
-          error: 'No local artifact service runtime is available.',
-        }
+          'No local artifact service runtime is available.',
+        )
       }
 
       const before = await this.inspectRawList()
-      if (!before.snapshot.available) {
-        return {
-          ok: false,
+      if (this.disposed) {
+        return failManage(
           id,
           action,
-          snapshot: before.snapshot,
-          error:
-            before.snapshot.error ||
+          'Agent integration manager is shutting down.',
+        )
+      }
+      if (!before.snapshot.available) {
+        return failManage(
+          id,
+          action,
+          before.snapshot.error ||
             'Could not inspect current agent integrations.',
-        }
+          before.snapshot,
+        )
       }
 
       const args = this.resolveMutationArgs(id, action, before)
       if (!args.ok) {
-        return {
-          ok: false,
-          id,
-          action,
-          snapshot: before.snapshot,
-          error: args.error,
-        }
+        return failManage(id, action, args.error, before.snapshot)
       }
 
       const execRes = await this.execCli(args.argv, MUTATE_TIMEOUT_MS)
       const parsed = parseJsonObject(execRes.stdout)
-      const cliOk = execRes.ok && (parsed === null || parsed.ok !== false)
+      const cliOk =
+        !this.disposed && execRes.ok && (parsed === null || parsed.ok !== false)
       const error = cliOk
         ? undefined
         : extractCliFailureMessage(execRes, parsed)
+      if (this.disposed) {
+        return failManage(
+          id,
+          action,
+          error ?? 'Agent integration command was cancelled.',
+        )
+      }
       const after = await this.inspectRawList()
 
       return {
@@ -465,11 +551,11 @@ export class OpenArtifactsAgentManager implements OpenArtifactsAgentBridge {
   ): { ok: true; argv: string[] } | { ok: false; error: string } {
     if (id === OPEN_ARTIFACTS_HARNESS_NAME) {
       if (action === 'install') {
-        if (inspected.velaCliState === 'manual') {
+        if (inspected.velaCliState !== 'absent') {
           return {
             ok: false,
             error:
-              'A manually installed Vela skill already exists and will not be overwritten automatically.',
+              'An existing Vela skill is already installed and will not be overwritten automatically.',
           }
         }
         return {
@@ -494,15 +580,10 @@ export class OpenArtifactsAgentManager implements OpenArtifactsAgentBridge {
               : 'No managed Vela skill is installed to update.',
         }
       }
+      const subcmd = action === 'update' ? 'update' : 'remove'
       return {
         ok: true,
-        argv: [
-          'agents',
-          'skill',
-          action === 'update' ? 'update' : 'remove',
-          inspected.velaManagedPath,
-          '--json',
-        ],
+        argv: ['agents', 'skill', subcmd, inspected.velaManagedPath, '--json'],
       }
     }
 
@@ -513,29 +594,20 @@ export class OpenArtifactsAgentManager implements OpenArtifactsAgentBridge {
         error: `${AGENT_LABELS[id]} integration status could not be verified.`,
       }
     }
-    let subcommand: string | null = null
-    if (action === 'install') {
-      subcommand = appInfo.cliActions.includes('install') ? 'install' : null
-    } else if (action === 'update') {
-      if (appInfo.cliActions.includes('update')) subcommand = 'update'
-      else if (appInfo.cliActions.includes('migrate')) subcommand = 'migrate'
-      else if (appInfo.cliActions.includes('repair')) subcommand = 'repair'
-    } else if (action === 'uninstall') {
-      if (appInfo.cliActions.includes('uninstall')) subcommand = 'uninstall'
-      else if (appInfo.cliActions.includes('remove-legacy')) {
-        subcommand = 'remove-legacy'
-      }
-    }
+    const candidates =
+      action === 'install'
+        ? ['install']
+        : action === 'update'
+          ? ['update', 'migrate', 'repair']
+          : ['uninstall', 'remove-legacy']
+    const subcommand = candidates.find((c) => appInfo.cliActions.includes(c))
     if (!subcommand) {
       return {
         ok: false,
         error: `Action "${action}" is not currently available for ${AGENT_LABELS[id]}.`,
       }
     }
-    return {
-      ok: true,
-      argv: ['agents', subcommand, id, '--json'],
-    }
+    return { ok: true, argv: ['agents', subcommand, id, '--json'] }
   }
 
   private async inspectRawList(): Promise<{
@@ -584,6 +656,10 @@ export class OpenArtifactsAgentManager implements OpenArtifactsAgentBridge {
       typeof parsed.version === 'string' && parsed.version.trim()
         ? parsed.version.trim()
         : this.runtimeVersion
+    const nodeWarning =
+      parsed.node && typeof parsed.node === 'object' && parsed.node.ok === false
+        ? NODE_REQUIREMENT_WARNING
+        : undefined
     const skills = Array.isArray(parsed.skills)
       ? (parsed.skills as CliSkillRecord[])
       : []
@@ -629,6 +705,7 @@ export class OpenArtifactsAgentManager implements OpenArtifactsAgentBridge {
         runtimeVersion: version,
         available: true,
         agents,
+        ...(nodeWarning ? { nodeWarning } : {}),
       },
       velaSkillsDir,
       velaManagedPath: velaResolved.managedPath,
@@ -641,32 +718,37 @@ export class OpenArtifactsAgentManager implements OpenArtifactsAgentBridge {
     args: readonly string[],
     timeoutMs: number,
   ): Promise<CliExecResult> {
-    if (this.options.runCli) {
-      return this.options.runCli(args, timeoutMs)
+    if (this.disposed) {
+      return failExec('Agent integration command was cancelled.')
     }
-    if (!this.cliScript) {
-      return {
-        ok: false,
-        stdout: '',
-        stderr: '',
-        exitCode: null,
-        errorMessage: 'No local artifact service runtime is available.',
-      }
-    }
-    const childEnv: Record<string, string | undefined> = { ...this.env }
-    await hydrateDesktopProcessPath({
-      env: childEnv,
-      homeDir: resolveUserHome(childEnv),
-    })
-    for (const marker of AGENT_SESSION_MARKER_VARS) {
-      delete childEnv[marker]
-    }
-    childEnv.ELECTRON_RUN_AS_NODE = '1'
-    if (this.resolvedHome) {
-      childEnv.OPEN_ARTIFACTS_HOME = this.resolvedHome
-    }
-
+    const controller = new AbortController()
+    this.activeControllers.add(controller)
     try {
+      if (this.options.runCli) {
+        return await this.options.runCli(args, timeoutMs, controller.signal)
+      }
+      if (!this.cliScript) {
+        return failExec('No local artifact service runtime is available.')
+      }
+      const childEnv: Record<string, string | undefined> = { ...this.env }
+      await hydrateDesktopProcessPath({
+        env: childEnv,
+        homeDir: resolveUserHome(childEnv),
+      })
+      if (this.disposed || controller.signal.aborted) {
+        return failExec('Agent integration command was cancelled.')
+      }
+      for (const marker of AGENT_SESSION_MARKER_VARS) {
+        delete childEnv[marker]
+      }
+      childEnv.ELECTRON_RUN_AS_NODE = '1'
+      if (!isBareSystemPath(childEnv.PATH)) {
+        childEnv.OPEN_ARTIFACTS_AGENTS_LOGIN_SHELL = 'off'
+      }
+      if (this.resolvedHome) {
+        childEnv.OPEN_ARTIFACTS_HOME = this.resolvedHome
+      }
+
       const { stdout, stderr } = await execFileAsync(
         process.execPath,
         [this.cliScript, ...args],
@@ -676,6 +758,7 @@ export class OpenArtifactsAgentManager implements OpenArtifactsAgentBridge {
           maxBuffer: MAX_CLI_BUFFER_BYTES,
           encoding: 'utf8',
           windowsHide: true,
+          signal: controller.signal,
         },
       )
       return { ok: true, stdout, stderr, exitCode: 0 }
@@ -685,16 +768,25 @@ export class OpenArtifactsAgentManager implements OpenArtifactsAgentBridge {
         stderr?: unknown
         code?: unknown
         killed?: unknown
+        name?: unknown
       }
+      const aborted =
+        controller.signal.aborted ||
+        err.name === 'AbortError' ||
+        err.code === 'ABORT_ERR'
       return {
         ok: false,
         stdout: typeof err.stdout === 'string' ? err.stdout : '',
         stderr: typeof err.stderr === 'string' ? err.stderr : '',
         exitCode: typeof err.code === 'number' ? err.code : null,
-        errorMessage: err.killed
-          ? 'Agent integration command timed out.'
-          : errorMessageOf(cause),
+        errorMessage: aborted
+          ? 'Agent integration command was cancelled.'
+          : err.killed
+            ? 'Agent integration command timed out.'
+            : undefined,
       }
+    } finally {
+      this.activeControllers.delete(controller)
     }
   }
 }

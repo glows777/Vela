@@ -339,4 +339,170 @@ describe('OpenArtifacts opt-in agent integrations manager and IPC validation (#1
     expect(refused.ok).toBe(false)
     expect(refused.error).toMatch(/not currently available/i)
   })
+
+  test('extracts structured CLI error.message objects, never leaks execFile paths, propagates nodeWarning, expands ~ VELA_DIR, protects dev/unmanaged Vela skills, and aborts on dispose (#1112 R1)', async () => {
+    const fakeHome = makeTempDir('vela-oa-r1-home-')
+    const expectedTildeSkill = join(
+      fakeHome,
+      'custom-vela',
+      'skills',
+      'open-artifacts',
+    )
+    let mode:
+      | 'needs_replace'
+      | 'raw_exec_fail'
+      | 'dev_vela'
+      | 'unmanaged_vela' = 'needs_replace'
+    const receivedArgs: string[][] = []
+
+    const mgr = new OpenArtifactsAgentManager({
+      env: { HOME: fakeHome, VELA_DIR: '~/custom-vela' },
+      runCli: async (args) => {
+        receivedArgs.push([...args])
+        if (args[0] === 'agents' && args[1] === 'list') {
+          const skills =
+            mode === 'dev_vela'
+              ? [
+                  {
+                    path: expectedTildeSkill,
+                    version: '0.32.1',
+                    state: 'dev',
+                    managed: true,
+                  },
+                ]
+              : mode === 'unmanaged_vela'
+                ? [
+                    {
+                      path: expectedTildeSkill,
+                      version: '0.32.1',
+                      state: 'current',
+                      managed: false,
+                    },
+                  ]
+                : []
+          return {
+            ok: true,
+            exitCode: 0,
+            stderr: '',
+            stdout: JSON.stringify({
+              version: '0.32.1',
+              node: { path: '/usr/bin/node', version: '20.11.0', ok: false },
+              apps: [
+                {
+                  id: 'claude-code',
+                  title: 'Claude Code',
+                  app: { found: true },
+                  plugin: { state: 'absent', version: null },
+                  actions: ['install'],
+                  notes: [],
+                },
+              ],
+              skills,
+            }),
+          }
+        }
+        if (mode === 'needs_replace') {
+          return {
+            ok: false,
+            exitCode: 1,
+            stderr: '',
+            stdout: JSON.stringify({
+              ok: false,
+              steps: [{ label: 'step-copy', code: null, tail: '' }],
+              error: {
+                code: 'needs_replace',
+                message:
+                  'Claude Code already has a plugin installed from another source.',
+              },
+            }),
+            errorMessage:
+              'Command failed: /Applications/Vela.app/Contents/MacOS/Vela /Resources/open-artifacts/scripts/open-artifacts.mjs agents install claude-code --json',
+          }
+        }
+        return {
+          ok: false,
+          exitCode: 1,
+          stderr: '',
+          stdout: '',
+          errorMessage:
+            'Command failed: /Applications/Vela.app/Contents/MacOS/Vela /Resources/open-artifacts/scripts/open-artifacts.mjs agents install claude-code --json',
+        }
+      },
+    })
+
+    // 1. Structured JSON `error.message` object is extracted cleanly + `nodeWarning` surfaced.
+    const replaceRes = await mgr.manageAgentIntegration(
+      'claude-code',
+      'install',
+    )
+    expect(replaceRes.ok).toBe(false)
+    expect(replaceRes.error).toBe(
+      'Claude Code already has a plugin installed from another source.',
+    )
+    expect(replaceRes.snapshot.nodeWarning).toMatch(/Node\.js 22\.18/)
+
+    // 2. Raw Node `execFile` binary/script paths are NEVER leaked into UI error messages.
+    mode = 'raw_exec_fail'
+    const rawFail = await mgr.manageAgentIntegration('claude-code', 'install')
+    expect(rawFail.ok).toBe(false)
+    expect(rawFail.error).toBe('Agent integration command failed.')
+    expect(rawFail.error).not.toContain('open-artifacts')
+    expect(rawFail.error).not.toContain('Vela.app')
+
+    // 3. Tilde-expanded VELA_DIR matches `dev` and unmanaged `managed: false` Vela skills
+    // and refuses both install (overwrite) and uninstall (delete).
+    mode = 'dev_vela'
+    const devSnap = await mgr.listAgentIntegrations()
+    const devVela = devSnap.agents.find((a) => a.id === 'vela')!
+    expect(devVela.state).toBe('installed')
+    expect(devVela.actions).toEqual([])
+    expect(devVela.note).toBe('Linked development skill')
+    expect((await mgr.manageAgentIntegration('vela', 'uninstall')).ok).toBe(
+      false,
+    )
+    expect((await mgr.manageAgentIntegration('vela', 'install')).ok).toBe(false)
+
+    mode = 'unmanaged_vela'
+    const unmanagedSnap = await mgr.listAgentIntegrations()
+    const unmanagedVela = unmanagedSnap.agents.find((a) => a.id === 'vela')!
+    expect(unmanagedVela.state).toBe('installed')
+    expect(unmanagedVela.actions).toEqual([])
+    expect(unmanagedVela.note).toBe('Installed manually')
+    expect((await mgr.manageAgentIntegration('vela', 'install')).ok).toBe(false)
+
+    // 4. `dispose()` aborts in-flight list/mutation signals and blocks subsequent mutating spawns.
+    let sawAborted = false
+    let mutateSpawned = false
+    let releaseList!: () => void
+    const blockingMgr = new OpenArtifactsAgentManager({
+      env: { HOME: fakeHome },
+      runCli: async (args, _timeout, signal) => {
+        if (args[1] === 'list') {
+          await new Promise<void>((resolve) => {
+            releaseList = resolve
+            signal?.addEventListener('abort', () => {
+              sawAborted = true
+              resolve()
+            })
+          })
+          return {
+            ok: true,
+            exitCode: 0,
+            stderr: '',
+            stdout: JSON.stringify({ version: '0.32.1', apps: [], skills: [] }),
+          }
+        }
+        mutateSpawned = true
+        return { ok: true, exitCode: 0, stderr: '', stdout: '{}' }
+      },
+    })
+    const inFlight = blockingMgr.manageAgentIntegration('vela', 'install')
+    await Bun.sleep(10)
+    blockingMgr.dispose()
+    releaseList?.()
+    const cancelled = await inFlight
+    expect(sawAborted).toBe(true)
+    expect(mutateSpawned).toBe(false)
+    expect(cancelled.ok).toBe(false)
+  })
 })

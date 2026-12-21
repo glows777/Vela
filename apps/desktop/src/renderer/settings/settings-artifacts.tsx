@@ -120,6 +120,13 @@ export function SettingsArtifacts() {
     status.state !== 'disabled' &&
     typeof bridge?.listAgentIntegrations === 'function'
 
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
   const refreshAgents = useCallback(async () => {
     const oa = vela?.openArtifacts
     if (!oa || typeof oa.listAgentIntegrations !== 'function') return
@@ -142,13 +149,13 @@ export function SettingsArtifacts() {
   }, [])
 
   useEffect(() => {
-    mountedRef.current = true
-    if (canListAgents) {
-      void refreshAgents()
+    if (!canListAgents) {
+      refreshGenRef.current += 1
+      setAgentsLoading(false)
+      setAgentsError(null)
+      return
     }
-    return () => {
-      mountedRef.current = false
-    }
+    void refreshAgents()
   }, [canListAgents, refreshAgents])
 
   const summary = describeStatus(status)
@@ -178,6 +185,7 @@ export function SettingsArtifacts() {
   ) => {
     if (!bridge || typeof bridge.manageAgentIntegration !== 'function') return
     const gen = ++refreshGenRef.current
+    setAgentsLoading(false)
     setBusyAgent({ id, action })
     setAgentsError(null)
     try {
@@ -296,7 +304,7 @@ export function SettingsArtifacts() {
         artifacts. Nothing is installed automatically.
       </p>
 
-      {agentsError ? (
+      {agentsError && status.state !== 'disabled' ? (
         <p className={styles.error} role="alert">
           {agentsError}
         </p>
@@ -316,79 +324,95 @@ export function SettingsArtifacts() {
         ) : !agentsSnapshot?.available ? (
           <div className={styles.cardRow}>
             <span className={styles.cardSub}>
-              {agentsSnapshot?.error ||
-                'No local artifact service runtime was found on this computer.'}
+              {agentsError
+                ? 'Could not check installed agents. Click Refresh to try again.'
+                : 'No local artifact service runtime was found on this computer.'}
             </span>
           </div>
         ) : (
-          agentsSnapshot.agents.map((agent) => {
-            const isRowBusy = busyAgent?.id === agent.id
-            const anyBusy = busyAgent !== null || agentsLoading
-            return (
-              <div
-                key={agent.id}
-                data-agent-integration-row={agent.id}
-                className={styles.cardRow}
-              >
-                <div className={styles.cardMain}>
-                  <div className={styles.cardTitle}>
-                    <span>{agent.title}</span>
-                    <span
-                      data-agent-integration-state={agent.state}
-                      className={cn(
-                        styles.badge,
-                        agent.state === 'installed' && styles.badgeDefault,
-                      )}
-                    >
-                      {describeAgentBadge(agent)}
+          <>
+            {agentsSnapshot.nodeWarning ? (
+              <div data-agent-node-warning="true" className={styles.cardRow}>
+                <span className={styles.cardSub}>
+                  {agentsSnapshot.nodeWarning}
+                </span>
+              </div>
+            ) : null}
+            {agentsSnapshot.agents.map((agent) => {
+              const isRowBusy = busyAgent?.id === agent.id
+              const anyBusy = busyAgent !== null || agentsLoading
+              return (
+                <div
+                  key={agent.id}
+                  data-agent-integration-row={agent.id}
+                  className={styles.cardRow}
+                >
+                  <div className={styles.cardMain}>
+                    <div className={styles.cardTitle}>
+                      <span>{agent.title}</span>
+                      <span
+                        data-agent-integration-state={agent.state}
+                        className={cn(
+                          styles.badge,
+                          agent.state === 'installed' && styles.badgeDefault,
+                        )}
+                      >
+                        {describeAgentBadge(agent)}
+                      </span>
+                    </div>
+                    <span className={styles.cardSub}>
+                      {describeAgentSub(agent)}
                     </span>
                   </div>
-                  <span className={styles.cardSub}>
-                    {describeAgentSub(agent)}
-                  </span>
+                  {agent.actions.length > 0 ? (
+                    <div className={styles.rowActions}>
+                      {agent.actions.includes('install') ? (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          loading={isRowBusy && busyAgent?.action === 'install'}
+                          disabled={anyBusy}
+                          onClick={() =>
+                            void runAgentAction(agent.id, 'install')
+                          }
+                        >
+                          Install
+                        </Button>
+                      ) : null}
+                      {agent.actions.includes('update') ? (
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          loading={isRowBusy && busyAgent?.action === 'update'}
+                          disabled={anyBusy}
+                          onClick={() =>
+                            void runAgentAction(agent.id, 'update')
+                          }
+                        >
+                          {agent.state === 'broken' ? 'Repair' : 'Update'}
+                        </Button>
+                      ) : null}
+                      {agent.actions.includes('uninstall') ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          loading={
+                            isRowBusy && busyAgent?.action === 'uninstall'
+                          }
+                          disabled={anyBusy}
+                          onClick={() =>
+                            void runAgentAction(agent.id, 'uninstall')
+                          }
+                        >
+                          Remove
+                        </Button>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </div>
-                {agent.actions.length > 0 ? (
-                  <div className={styles.rowActions}>
-                    {agent.actions.includes('install') ? (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        loading={isRowBusy && busyAgent?.action === 'install'}
-                        disabled={anyBusy}
-                        onClick={() => void runAgentAction(agent.id, 'install')}
-                      >
-                        Install
-                      </Button>
-                    ) : null}
-                    {agent.actions.includes('update') ? (
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        loading={isRowBusy && busyAgent?.action === 'update'}
-                        disabled={anyBusy}
-                        onClick={() => void runAgentAction(agent.id, 'update')}
-                      >
-                        {agent.state === 'broken' ? 'Repair' : 'Update'}
-                      </Button>
-                    ) : null}
-                    {agent.actions.includes('uninstall') ? (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        loading={isRowBusy && busyAgent?.action === 'uninstall'}
-                        disabled={anyBusy}
-                        onClick={() =>
-                          void runAgentAction(agent.id, 'uninstall')
-                        }
-                      >
-                        Remove
-                      </Button>
-                    ) : null}
-                  </div>
-                ) : null}
-              </div>
-            )
-          })
+              )
+            })}
+          </>
         )}
       </div>
     </div>

@@ -61,6 +61,7 @@ export type OpenArtifactsAgentIntegrationsSnapshot = {
   runtimeVersion: string | null
   available: boolean
   agents: OpenArtifactsAgentIntegration[]
+  nodeWarning?: string
   error?: string
 }
 
