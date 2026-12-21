@@ -6,13 +6,20 @@
  */
 
 import type { Harness } from '@openartifactsai/harness-kit'
-import type { HerdrSendResult, HerdrSnapshot } from '../../shared/herdr.ts'
 import {
   isValidOpenArtifactsThemeAccent,
-  type OpenArtifactsBridge,
+  OPEN_ARTIFACTS_EXTERNAL_HARNESSES,
+  OPEN_ARTIFACTS_HARNESS_NAME,
+  OPEN_ARTIFACTS_INSTALLABLE_AGENTS,
+  type OpenArtifactsAgentAction,
+  type OpenArtifactsAgentBridge,
+  type OpenArtifactsClientBridge,
   type OpenArtifactsHostCaps,
   type OpenArtifactsHostDestination,
+  type OpenArtifactsInstallableAgentId,
   type OpenArtifactsListFilter,
+  type OpenArtifactsNativeBinding,
+  type OpenArtifactsNativeHarness,
   type OpenArtifactsReconnectOptions,
   type OpenArtifactsRequest,
   type OpenArtifactsSessionCaller,
@@ -363,6 +370,38 @@ function assertOptionalNullableString(
   return assertBoundedString(value, label, maxLen)
 }
 
+const ALLOWED_NATIVE_HARNESSES = new Set<string>([
+  ...OPEN_ARTIFACTS_EXTERNAL_HARNESSES,
+  OPEN_ARTIFACTS_HARNESS_NAME,
+])
+
+function assertNativeBinding(
+  value: unknown,
+): OpenArtifactsNativeBinding | undefined {
+  if (value === undefined) return undefined
+  if (!isRecord(value)) {
+    throw new TypeError('caller.nativeBinding must be an object')
+  }
+  if (
+    typeof value.harness !== 'string' ||
+    !ALLOWED_NATIVE_HARNESSES.has(value.harness)
+  ) {
+    throw new TypeError('caller.nativeBinding.harness is not allowlisted')
+  }
+  const sessionId = assertBoundedString(
+    value.sessionId,
+    'caller.nativeBinding.sessionId',
+    MAX_IDENTIFIER_LENGTH,
+  )
+  if (sessionId.trim().length === 0) {
+    throw new TypeError('caller.nativeBinding.sessionId must be non-empty')
+  }
+  return {
+    harness: value.harness as OpenArtifactsNativeHarness,
+    sessionId,
+  }
+}
+
 function assertCaller(
   value: unknown,
   requireTarget: boolean,
@@ -380,12 +419,14 @@ function assertCaller(
     'caller.workspace',
     MAX_WORKSPACE_LENGTH,
   )
+  const nativeBinding = assertNativeBinding(value.nativeBinding)
   if (requireTarget && !session && !workspace) {
     throw new TypeError('caller must specify session or workspace')
   }
   return {
     ...(session !== undefined ? { session } : {}),
     ...(workspace !== undefined ? { workspace } : {}),
+    ...(nativeBinding !== undefined ? { nativeBinding } : {}),
   }
 }
 
@@ -604,6 +645,31 @@ function assertReconnectOptions(
   return value.start !== undefined ? { start: value.start } : {}
 }
 
+const ALLOWED_INSTALLABLE_AGENTS = new Set<string>(
+  OPEN_ARTIFACTS_INSTALLABLE_AGENTS,
+)
+const ALLOWED_AGENT_ACTIONS = new Set<string>([
+  'install',
+  'update',
+  'uninstall',
+])
+
+function assertInstallableAgentId(
+  value: unknown,
+): OpenArtifactsInstallableAgentId {
+  if (typeof value !== 'string' || !ALLOWED_INSTALLABLE_AGENTS.has(value)) {
+    throw new TypeError('agent id is not allowlisted')
+  }
+  return value as OpenArtifactsInstallableAgentId
+}
+
+function assertAgentAction(value: unknown): OpenArtifactsAgentAction {
+  if (typeof value !== 'string' || !ALLOWED_AGENT_ACTIONS.has(value)) {
+    throw new TypeError('agent action must be install, update, or uninstall')
+  }
+  return value as OpenArtifactsAgentAction
+}
+
 /** Validates an incoming renderer IPC payload into a typed `OpenArtifactsRequest`. */
 export function validateOpenArtifactsRequest(
   request: unknown,
@@ -670,6 +736,14 @@ export function validateOpenArtifactsRequest(
         method: 'setTheme',
         theme: assertTheme(request.theme),
       }
+    case 'listAgentIntegrations':
+      return { method: 'listAgentIntegrations' }
+    case 'manageAgentIntegration':
+      return {
+        method: 'manageAgentIntegration',
+        id: assertInstallableAgentId(request.id),
+        action: assertAgentAction(request.action),
+      }
     default:
       throw new Error(
         `Unsupported Open Artifacts IPC method: ${request.method}`,
@@ -677,10 +751,11 @@ export function validateOpenArtifactsRequest(
   }
 }
 
-/** Validates and dispatches an IPC request against an `OpenArtifactsBridge`-compatible client. */
+/** Validates and dispatches an IPC request against an `OpenArtifactsClientBridge` (+ optional `OpenArtifactsAgentBridge`). */
 export async function dispatchOpenArtifactsRequest(
-  client: Omit<OpenArtifactsBridge, 'onEvent'>,
+  client: OpenArtifactsClientBridge,
   request: unknown,
+  agents?: OpenArtifactsAgentBridge,
 ): Promise<unknown> {
   const valid = validateOpenArtifactsRequest(request)
   switch (valid.method) {
@@ -704,74 +779,15 @@ export async function dispatchOpenArtifactsRequest(
       return client.setSessionStatus(valid.caller, valid.status)
     case 'setTheme':
       return client.setTheme(valid.theme)
-  }
-}
-
-export type DesktopWakeHandlerDeps = {
-  submitVelaSession?: (
-    sessionId: string,
-    text: string,
-  ) => Promise<'delivered' | 'resumed'>
-  getHerdrClient?: () =>
-    | {
-        getSnapshot(): HerdrSnapshot
-        send(terminal: string, text: string): Promise<HerdrSendResult>
+    case 'listAgentIntegrations':
+      if (!agents) {
+        return { runtimeVersion: null, available: false, agents: [] }
       }
-    | undefined
-}
-
-/**
- * Builds Vela Desktop's production wake callbacks for both Vela Project sessions
- * and Herdr terminals. Enforces the Open Artifacts trust boundary: non-owner wakes
- * (`collaborator`, `system`) are never auto-submitted as user prompts, and blocked
- * or exited Herdr terminals fail cleanly so the daemon retains the wake in its inbox.
- */
-export function createDesktopWakeHandlers(deps: DesktopWakeHandlerDeps): {
-  onWakeVelaSession: (
-    sessionId: string,
-    text: string,
-    route: OpenArtifactsWakeRoute,
-  ) => Promise<OpenArtifactsWakeAnswer>
-  onWakeHerdrTerminal: (
-    address: string,
-    text: string,
-    route: OpenArtifactsWakeRoute,
-  ) => Promise<OpenArtifactsWakeAnswer>
-} {
-  return {
-    async onWakeVelaSession(sessionId, text, route) {
-      if (!route.isOwner || !deps.submitVelaSession) return 'failed'
-      const safeText = validateWakeText(text)
-      if (!safeText) return 'failed'
-      try {
-        return await deps.submitVelaSession(sessionId, safeText)
-      } catch {
-        return 'failed'
+      return agents.listAgentIntegrations()
+    case 'manageAgentIntegration':
+      if (!agents) {
+        throw new Error('Agent integrations manager is not configured')
       }
-    },
-    async onWakeHerdrTerminal(address, text, route) {
-      if (!route.isOwner) return 'failed'
-      const safeText = validateWakeText(text)
-      if (!safeText) return 'failed'
-      const herdr = deps.getHerdrClient?.()
-      if (!herdr) return 'failed'
-      const snapshot = herdr.getSnapshot()
-      if (snapshot.connection !== 'connected') return 'failed'
-      const terminal = snapshot.terminals.find((t) => t.address === address)
-      if (
-        terminal?.state !== 'live' ||
-        terminal.finished_ms !== null ||
-        terminal.status?.state === 'blocked'
-      ) {
-        return 'failed'
-      }
-      try {
-        // Omit `{ force: true }` so herdr-core's `draft_wait` and `blocked` guards stay active.
-        const res = await herdr.send(address, safeText)
-        return res.started === true ? 'resumed' : 'delivered'
-      } catch {
-        return 'failed'
-      }
-    },
+      return agents.manageAgentIntegration(valid.id, valid.action)
   }
 }

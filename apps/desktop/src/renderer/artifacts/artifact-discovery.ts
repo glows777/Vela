@@ -16,7 +16,10 @@ import {
   getArtifactMimeType,
 } from '../../shared/artifacts.ts'
 import type { Message, MessageToolCall } from '../../shared/bridge.ts'
-import type { OpenArtifactsArtifactCard } from '../../shared/open-artifacts.ts'
+import type {
+  OpenArtifactsArtifactCard,
+  OpenArtifactsNativeBinding,
+} from '../../shared/open-artifacts.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import {
   artifactKindHumanLabel,
@@ -27,6 +30,8 @@ import {
   inferOpenArtifactsRootFromManifest,
   isBareOpenArtifactsHtmlFragment,
   isExcludedOpenArtifactsSubfile,
+  type ResolvedSessionOpenArtifact,
+  resolveSessionOpenArtifacts,
 } from './open-artifacts-filter.ts'
 
 type ExtractedCodeFence = {
@@ -72,13 +77,14 @@ const PATCH_FILE_RE = /^\*\*\*\s+(?:Add|Update)\s+File:\s+(.+)$/gm
 function collectOpenArtifactsExcludedRoots(
   messages: readonly Message[],
   options: DiscoverSessionArtifactsOptions,
+  sessionOpenArtifacts: readonly ResolvedSessionOpenArtifact[],
 ): string[] {
   const roots = new Set<string>()
   const sessionTexts: string[] = []
   const candidates: Array<{ rel: string; inlineContent?: string }> = []
   let hasCorroboratingFragment = false
 
-  for (const card of options.openArtifacts ?? []) {
+  for (const { card } of sessionOpenArtifacts) {
     if (!card.root) continue
     const rel = toWorkspaceRelativePath(card.root, options.workspaceCwd)
     if (rel) roots.add(rel.replace(/\/+$/, ''))
@@ -497,6 +503,8 @@ export type DiscoverSessionArtifactsOptions = {
   workspaceCwd?: string
   sessionId?: string
   openArtifacts?: readonly OpenArtifactsArtifactCard[]
+  openArtifactsSessionKey?: string
+  openArtifactsNativeBinding?: OpenArtifactsNativeBinding
 }
 
 function formatMcpAppTitle(tool: string, resourceUri: string): string {
@@ -523,7 +531,12 @@ export function discoverSessionArtifacts(
   options: DiscoverSessionArtifactsOptions = {},
 ): SessionArtifactItem[] {
   const raw: Array<Omit<SessionArtifactItem, 'version' | 'versionCount'>> = []
-  const excludedOaRoots = collectOpenArtifactsExcludedRoots(messages, options)
+  const resolvedOpenArtifacts = resolveSessionOpenArtifacts(messages, options)
+  const excludedOaRoots = collectOpenArtifactsExcludedRoots(
+    messages,
+    options,
+    resolvedOpenArtifacts,
+  )
 
   for (const message of messages) {
     if (message.role !== 'assistant') continue
@@ -683,18 +696,18 @@ export function discoverSessionArtifacts(
   }
 
   // 3. Shared Open Artifacts cards scoped to this session (ordered oldest -> newest so latest is default active)
-  if (options.openArtifacts?.length) {
-    let anchorMessageId = 'session:open-artifacts'
+  if (resolvedOpenArtifacts.length) {
+    let fallbackAnchorMessageId = 'session:open-artifacts'
     for (let i = messages.length - 1; i >= 0; i--) {
       if (messages[i]!.role === 'assistant') {
-        anchorMessageId = messages[i]!.id
+        fallbackAnchorMessageId = messages[i]!.id
         break
       }
     }
-    const ordered = [...options.openArtifacts].sort((a, b) =>
-      a.updatedAt.localeCompare(b.updatedAt),
+    const ordered = [...resolvedOpenArtifacts].sort((a, b) =>
+      a.card.updatedAt.localeCompare(b.card.updatedAt),
     )
-    for (const card of ordered) {
+    for (const { card, anchorMessageId } of ordered) {
       raw.push({
         id: `oa:${card.id}`,
         groupKey: `oa:${card.id}`,
@@ -702,7 +715,7 @@ export function discoverSessionArtifacts(
         kind: 'open-artifacts',
         kindLabel: artifactKindHumanLabel('open-artifacts'),
         codeLanguage: 'text',
-        messageId: anchorMessageId,
+        messageId: anchorMessageId ?? fallbackAnchorMessageId,
         inlineBlockCard: false,
         createdAt: card.updatedAt,
         source: {

@@ -1,0 +1,549 @@
+/**
+ * `VelaUiTreeRenderer`, calm jargon-free `VelaUiErrorCard`, and Style A (Frameless)
+ * `VelaUiSurface` wrapper for Vela Intelligent UI.
+ *
+ * Uses `node.key` directly as React reconciliation key and preserves stable wrapper
+ * structure across `live: true -> false` transitions so live updates patch in-place
+ * with zero slider snap-back and zero input focus loss.
+ */
+
+import { type ReactNode, useState } from 'react'
+import {
+  VELA_UI_LIMITS,
+  type VelaUiChild,
+  type VelaUiError,
+  type VelaUiNode,
+  type VelaUiTree,
+} from '../../shared/intelligent-ui/types.ts'
+import { Button } from '../ui/button.tsx'
+import { cn } from '../ui/cn.ts'
+import { FluidSlot, VelaUiPreparing } from './fluid-slot.tsx'
+import { VelaChart } from './primitive-chart.tsx'
+import { VelaDiff, VelaSteps, VelaTable } from './primitives-data.tsx'
+import {
+  VelaButton,
+  VelaChoice,
+  VelaInput,
+  VelaSelect,
+  VelaSlider,
+  VelaTabs,
+  VelaToggle,
+} from './primitives-interactive.tsx'
+import {
+  VelaBadge,
+  VelaCard,
+  VelaDivider,
+  VelaGrid,
+  VelaHeading,
+  VelaMetric,
+  VelaRow,
+  VelaStack,
+  VelaText,
+} from './primitives-layout.tsx'
+import { VelaSvg } from './primitives-svg.tsx'
+import type { VelaUiDispatch } from './tokens.ts'
+
+const MAX_RENDER_DEPTH = VELA_UI_LIMITS.maxDepth
+
+function renderNode(
+  node: VelaUiNode,
+  onDispatch: VelaUiDispatch,
+  depth: number,
+): ReactNode {
+  if (depth > MAX_RENDER_DEPTH) return null
+
+  const renderChildren = (): ReactNode => {
+    if (node.children.length === 0) return null
+    return node.children.map((child: VelaUiChild) =>
+      typeof child === 'string'
+        ? child
+        : renderNode(child, onDispatch, depth + 1),
+    )
+  }
+
+  switch (node.type) {
+    // Layout (4)
+    case 'Stack':
+      return (
+        <VelaStack key={node.key} props={node.props}>
+          {renderChildren()}
+        </VelaStack>
+      )
+    case 'Row':
+      return (
+        <VelaRow key={node.key} props={node.props}>
+          {renderChildren()}
+        </VelaRow>
+      )
+    case 'Grid':
+      return (
+        <VelaGrid key={node.key} props={node.props}>
+          {renderChildren()}
+        </VelaGrid>
+      )
+    case 'Divider':
+      return <VelaDivider key={node.key} props={node.props} />
+
+    // Information (5)
+    case 'Card':
+      return (
+        <VelaCard key={node.key} props={node.props}>
+          {renderChildren()}
+        </VelaCard>
+      )
+    case 'Heading':
+      return (
+        <VelaHeading key={node.key} props={node.props}>
+          {renderChildren()}
+        </VelaHeading>
+      )
+    case 'Text':
+      return (
+        <VelaText key={node.key} props={node.props}>
+          {renderChildren()}
+        </VelaText>
+      )
+    case 'Metric':
+      return <VelaMetric key={node.key} props={node.props} />
+    case 'Badge':
+      return (
+        <VelaBadge key={node.key} props={node.props}>
+          {renderChildren()}
+        </VelaBadge>
+      )
+
+    // Data & Visualization (4)
+    case 'Table':
+      return <VelaTable key={node.key} props={node.props} />
+    case 'Chart':
+      return <VelaChart key={node.key} props={node.props} />
+    case 'Diff':
+      return (
+        <VelaDiff key={node.key} props={node.props} onDispatch={onDispatch} />
+      )
+    case 'Steps':
+      return (
+        <VelaSteps key={node.key} props={node.props} onDispatch={onDispatch} />
+      )
+
+    // Interaction & Decision (7)
+    case 'Tabs':
+      return (
+        <VelaTabs key={node.key} props={node.props} onDispatch={onDispatch} />
+      )
+    case 'Slider':
+      return (
+        <VelaSlider key={node.key} props={node.props} onDispatch={onDispatch} />
+      )
+    case 'Toggle':
+      return (
+        <VelaToggle key={node.key} props={node.props} onDispatch={onDispatch} />
+      )
+    case 'Input':
+      return (
+        <VelaInput key={node.key} props={node.props} onDispatch={onDispatch} />
+      )
+    case 'Select':
+      return (
+        <VelaSelect key={node.key} props={node.props} onDispatch={onDispatch} />
+      )
+    case 'Choice':
+      return (
+        <VelaChoice key={node.key} props={node.props} onDispatch={onDispatch} />
+      )
+    case 'Button':
+      return (
+        <VelaButton key={node.key} props={node.props} onDispatch={onDispatch}>
+          {renderChildren()}
+        </VelaButton>
+      )
+
+    // Controlled Svg root (nested SVG elements only render inside VelaSvg)
+    case 'Svg':
+      return (
+        <VelaSvg
+          key={node.key}
+          node={node}
+          onDispatch={onDispatch}
+          depth={depth}
+          maxDepth={MAX_RENDER_DEPTH}
+        />
+      )
+
+    default:
+      return null
+  }
+}
+
+export interface VelaUiTreeRendererProps {
+  tree: VelaUiTree | null
+  /** Stable identifier scoping FluidSlot entrance claims for this block instance. */
+  instanceId?: string
+  /** True while the owning assistant message is actively streaming. */
+  live?: boolean
+  /** Invoked when the user triggers a primitive event handler (`VelaUiHandlerRef`). */
+  onDispatch: VelaUiDispatch
+}
+
+/**
+ * Renders a serialized `VelaUiTree` using canonical Vela native primitives.
+ * Top-level children of a root `Stack` (or a non-Stack root) always render inside
+ * stable `FluidSlot` wrappers keyed by `node.key`, so streaming arrivals glide in
+ * smoothly (`0fr -> 1fr`) while existing sliders/inputs never remount or lose focus.
+ */
+export function VelaUiTreeRenderer({
+  tree,
+  instanceId = 'iui',
+  live = false,
+  onDispatch,
+}: VelaUiTreeRendererProps) {
+  const root = tree?.root
+  if (!root) return null
+
+  if (root.type === 'Stack') {
+    let textOrdinal = 0
+    const slots = root.children.map((child) => {
+      if (typeof child === 'string') {
+        const key = `${root.key}/text[${textOrdinal++}]`
+        return { kind: 'text' as const, key, text: child }
+      }
+      return { kind: 'node' as const, key: child.key, node: child }
+    })
+
+    return (
+      <div key={instanceId} data-vela-ui-tree="true" className="min-w-0">
+        <VelaStack key={root.key} props={root.props}>
+          {slots.map((slot) =>
+            slot.kind === 'text' ? (
+              <FluidSlot
+                key={`${instanceId}:${slot.key}`}
+                slotKey={`${instanceId}:${slot.key}`}
+                live={live}
+              >
+                <p className="m-0 text-[length:calc(var(--vela-chat-text-size)-0.5px)] leading-[1.55] text-ink select-text">
+                  {slot.text}
+                </p>
+              </FluidSlot>
+            ) : (
+              <FluidSlot
+                key={`${instanceId}:${slot.key}`}
+                slotKey={`${instanceId}:${slot.key}`}
+                live={live}
+              >
+                {renderNode(slot.node, onDispatch, 1)}
+              </FluidSlot>
+            ),
+          )}
+        </VelaStack>
+      </div>
+    )
+  }
+
+  return (
+    <div key={instanceId} data-vela-ui-tree="true" className="min-w-0">
+      <FluidSlot
+        key={`${instanceId}:${root.key}`}
+        slotKey={`${instanceId}:${root.key}`}
+        live={live}
+      >
+        {renderNode(root, onDispatch, 0)}
+      </FluidSlot>
+    </div>
+  )
+}
+
+// ============================================================================
+// Calm, Jargon-Free Error Fallback Card
+// ============================================================================
+
+const INTERNAL_JARGON_RE =
+  /\b(quickjs(?:[-_]?ng)?|sucrase|sandbox(?:\s*trace)?|autoclosed|wasm|worker_threads|vnode|hookstates|emscripten|jscontext|javascriptcore|__vela\w*)\b/i
+
+function describeErrorForUser(error: VelaUiError): {
+  title: string
+  body: string
+  badge: string
+  tone: 'danger' | 'warning'
+} {
+  switch (error.code) {
+    case 'timeout':
+      return {
+        title: 'Interactive view paused',
+        body: 'This view exceeded the execution time limit and was stopped cleanly without affecting the app.',
+        badge: 'Stopped',
+        tone: 'danger',
+      }
+    case 'memory_limit':
+      return {
+        title: 'Interactive view paused',
+        body: 'This view exceeded its memory limit and was stopped cleanly.',
+        badge: 'Memory limit',
+        tone: 'danger',
+      }
+    case 'security_error':
+      return {
+        title: 'Action blocked',
+        body: 'This view attempted a restricted operation that is not allowed.',
+        badge: 'Blocked',
+        tone: 'warning',
+      }
+    case 'node_limit':
+    case 'depth_limit':
+      return {
+        title: 'Interactive view too large',
+        body: 'This view exceeded the display size limit. Switch to Code to inspect the source.',
+        badge: 'Size limit',
+        tone: 'warning',
+      }
+    case 'disabled':
+      return {
+        title: 'Interactive views are turned off',
+        body: 'Switch to Code to read the source.',
+        badge: 'Off',
+        tone: 'warning',
+      }
+    default: {
+      const cleanMessage =
+        error.message.trim() && !INTERNAL_JARGON_RE.test(error.message)
+          ? error.message.trim()
+          : 'Switch to Code to inspect the source or ask to fix it in chat.'
+      return {
+        title: 'Could not display interactive view',
+        body: cleanMessage,
+        badge: 'Unavailable',
+        tone: 'danger',
+      }
+    }
+  }
+}
+
+export interface VelaUiErrorCardProps {
+  error: VelaUiError
+  onInspectCode?: () => void
+  onFixInChat?: () => void
+}
+
+/**
+ * Calm fallback card shown only after streaming settles when a block cannot render.
+ * Never exposes internal engine or compiler jargon.
+ */
+export function VelaUiErrorCard({
+  error,
+  onInspectCode,
+  onFixInChat,
+}: VelaUiErrorCardProps) {
+  const copy = describeErrorForUser(error)
+  return (
+    <section
+      data-vela-ui-error="true"
+      data-error-code={error.code}
+      role="alert"
+      className={cn(
+        'flex min-w-0 flex-col gap-2 rounded-sidebar border px-[15px] py-[13px]',
+        copy.tone === 'warning'
+          ? 'border-[color-mix(in_oklab,var(--vela-running)_32%,transparent)] bg-[color-mix(in_oklab,var(--vela-running)_11%,transparent)]'
+          : 'border-need-ring bg-need-soft',
+      )}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[length:calc(var(--vela-chat-text-size)-0.5px)] font-semibold text-ink">
+          {copy.title}
+        </span>
+        <span
+          className={cn(
+            'inline-flex items-center rounded-[var(--vela-radius-pill)] px-2 py-0.5 text-[11px] font-semibold',
+            copy.tone === 'warning'
+              ? 'bg-[color-mix(in_oklab,var(--vela-running)_14%,transparent)] text-[color-mix(in_oklab,var(--vela-running)_74%,var(--vela-ink))]'
+              : 'bg-accent-soft text-accent-ink',
+          )}
+        >
+          {copy.badge}
+        </span>
+      </div>
+      <p className="m-0 text-[length:calc(var(--vela-chat-text-size)-1px)] leading-[1.5] text-muted select-text">
+        {copy.body}
+      </p>
+      {onInspectCode || onFixInChat ? (
+        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+          {onInspectCode ? (
+            <Button variant="secondary" size="sm" onClick={onInspectCode}>
+              View code
+            </Button>
+          ) : null}
+          {onFixInChat ? (
+            <Button variant="primary" size="sm" onClick={onFixInChat}>
+              Fix in chat
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+    </section>
+  )
+}
+
+// ============================================================================
+// Style A (Calm Frameless) Default Surface Container
+// ============================================================================
+
+const TERMINAL_LIVE_ERROR_CODES = new Set<VelaUiError['code']>([
+  'timeout',
+  'memory_limit',
+  'security_error',
+  'node_limit',
+  'depth_limit',
+  'worker_crashed',
+])
+
+export interface VelaUiSurfaceProps {
+  tree: VelaUiTree | null
+  status: 'pending' | 'ready' | 'error' | 'disabled'
+  error?: VelaUiError
+  source?: string
+  instanceId?: string
+  live?: boolean
+  /** `'frameless'` (Style A, default) blends naturally into chat prose. */
+  shell?: 'frameless' | 'card'
+  /** Optional quiet in-place micro feedback (e.g. `Copied`, `Sent`). */
+  feedback?: string | null
+  /** Preserved Markdown source-offset anchor for conversation scroll tracking. */
+  dataSource?: string
+  onDispatch: VelaUiDispatch
+  onFixInChat?: () => void
+}
+
+/**
+ * Complete inline Intelligent UI surface (Style A Frameless default) with hover-only
+ * `UI | Code` toggle, calm preparing pill, fluid tree renderer, and jargon-free fallback.
+ */
+export function VelaUiSurface({
+  tree,
+  status,
+  error,
+  source,
+  instanceId,
+  live = false,
+  shell = 'frameless',
+  feedback,
+  dataSource,
+  onDispatch,
+  onFixInChat,
+}: VelaUiSurfaceProps) {
+  const [viewMode, setViewMode] = useState<'ui' | 'code'>('ui')
+  const canInspectCode = typeof source === 'string' && source.length > 0
+  const showCode = viewMode === 'code' && canInspectCode
+  const showTerminalError =
+    status === 'error' &&
+    (!live ||
+      (!tree?.root &&
+        error !== undefined &&
+        TERMINAL_LIVE_ERROR_CODES.has(error.code)))
+
+  return (
+    <div
+      data-vela-ui-surface="true"
+      data-shell={shell}
+      data-view={showCode ? 'code' : 'ui'}
+      data-source={dataSource}
+      className="group/iui relative my-1 min-w-0 max-w-full"
+    >
+      {canInspectCode || feedback ? (
+        <div className="pointer-events-none absolute top-1.5 right-1.5 z-10 inline-flex items-center gap-1.5 select-none">
+          {feedback ? (
+            <span
+              role="status"
+              aria-live="polite"
+              data-vela-ui-feedback="true"
+              className="inline-flex h-[26px] items-center rounded-[var(--vela-radius-md)] border border-paper-edge bg-paper/95 px-2 text-[11px] font-medium text-ink shadow-tab"
+            >
+              {feedback}
+            </span>
+          ) : null}
+          {canInspectCode ? (
+            <div
+              role="toolbar"
+              aria-label="Interactive view actions"
+              className={cn(
+                'pointer-events-auto inline-flex items-center gap-0.5 rounded-[var(--vela-radius-md)] border border-paper-edge bg-paper/95 p-0.5 shadow-tab',
+                'opacity-0 transition-opacity duration-micro ease-standard group-hover/iui:opacity-100 group-focus-within/iui:opacity-100',
+                showCode && 'opacity-100',
+              )}
+            >
+              <button
+                type="button"
+                aria-pressed={!showCode}
+                onClick={() => setViewMode('ui')}
+                className={cn(
+                  'h-[22px] rounded-[var(--vela-radius-sm)] border-0 px-2 text-[11px] leading-none font-medium cursor-default transition-colors duration-micro ease-standard',
+                  !showCode
+                    ? 'bg-nav-selected text-on-nav-selected'
+                    : 'bg-transparent text-muted hover:bg-menu-hover hover:text-ink',
+                )}
+              >
+                UI
+              </button>
+              <button
+                type="button"
+                aria-pressed={showCode}
+                onClick={() => setViewMode('code')}
+                className={cn(
+                  'h-[22px] rounded-[var(--vela-radius-sm)] border-0 px-2 text-[11px] leading-none font-medium cursor-default transition-colors duration-micro ease-standard',
+                  showCode
+                    ? 'bg-nav-selected text-on-nav-selected'
+                    : 'bg-transparent text-muted hover:bg-menu-hover hover:text-ink',
+                )}
+              >
+                Code
+              </button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {showCode ? (
+        <div className="overflow-hidden rounded-paper border border-hairline bg-code">
+          <div className="border-b border-hairline bg-code-head px-3 py-1.5 font-mono text-[11px] text-muted select-none">
+            vela-ui
+          </div>
+          <pre className="m-0 overflow-x-auto px-3.5 py-3 font-mono text-[length:calc(var(--vela-chat-text-size)-1px)] leading-[1.55] whitespace-pre text-ink select-text cursor-text">
+            <code data-language="vela-ui">{source}</code>
+          </pre>
+        </div>
+      ) : (
+        <div
+          className={cn(
+            'min-w-0',
+            shell === 'card'
+              ? 'rounded-sidebar border border-paper-edge bg-paper p-4 shadow-paper'
+              : 'bg-transparent py-0.5',
+          )}
+        >
+          {status === 'disabled' ? (
+            <VelaUiErrorCard
+              error={{ code: 'disabled', message: '' }}
+              onInspectCode={
+                canInspectCode ? () => setViewMode('code') : undefined
+              }
+            />
+          ) : showTerminalError ? (
+            <VelaUiErrorCard
+              error={error ?? { code: 'runtime_error', message: '' }}
+              onInspectCode={
+                canInspectCode ? () => setViewMode('code') : undefined
+              }
+              onFixInChat={onFixInChat}
+            />
+          ) : !tree?.root && (status === 'pending' || live) ? (
+            <VelaUiPreparing />
+          ) : (
+            <VelaUiTreeRenderer
+              tree={tree}
+              instanceId={instanceId}
+              live={live}
+              onDispatch={onDispatch}
+            />
+          )}
+        </div>
+      )}
+    </div>
+  )
+}

@@ -69,11 +69,15 @@ export function useTerminalFind({
     }
   }, [searchRef, surfaceRef])
 
-  const closeFind = useCallback(() => {
+  const dismissFind = useCallback(() => {
     setOpen(false)
     searchRef.current?.clearDecorations()
+  }, [searchRef])
+
+  const closeFind = useCallback(() => {
+    dismissFind()
     termRef.current?.focus()
-  }, [searchRef, termRef])
+  }, [dismissFind, termRef])
 
   const handleQueryChange = useCallback(
     (nextQuery: string) => {
@@ -150,6 +154,7 @@ export function useTerminalFind({
     resultCount,
     hasSearched,
     openFind,
+    dismissFind,
     closeFind,
     handleQueryChange,
     findNext,

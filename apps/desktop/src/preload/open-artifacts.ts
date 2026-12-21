@@ -44,6 +44,9 @@ export function createOpenArtifactsBridge(): OpenArtifactsBridge {
     setSessionStatus: (caller, status) =>
       ask({ method: 'setSessionStatus', caller, status }),
     setTheme: (theme) => ask({ method: 'setTheme', theme }),
+    listAgentIntegrations: () => ask({ method: 'listAgentIntegrations' }),
+    manageAgentIntegration: (id, action) =>
+      ask({ method: 'manageAgentIntegration', id, action }),
     onEvent(listener) {
       const wrapped = (
         _event: Electron.IpcRendererEvent,

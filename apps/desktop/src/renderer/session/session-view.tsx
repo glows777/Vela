@@ -494,6 +494,7 @@ export function SessionView({
         session={session}
         project={project}
         messages={messages}
+        intelligentUiDisabled={Boolean(edit) || (!lark && !localConnected)}
         onError={setNotice}
       >
         <Conversation

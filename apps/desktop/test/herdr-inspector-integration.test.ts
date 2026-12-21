@@ -775,7 +775,7 @@ test('Herdr 1A + 2A + 4B inspector integration works end to end', async () => {
 
     // Clicking @ Mention while in Terminal mode appends @src/panel.ts (first selected staged file), switches to Chat, and focuses Composer!
     await filesDrawer.getByRole('button', { name: '@ Mention' }).click()
-    await termStage.waitFor({ state: 'detached' })
+    await termStage.waitFor({ state: 'hidden' })
     const composer = page.getByRole('textbox', {
       name: 'Message Implement Inspector',
       exact: true,
@@ -825,7 +825,7 @@ test('Herdr 1A + 2A + 4B inspector integration works end to end', async () => {
       await commitsDrawer.getByRole('heading', { name: 'Commits' }).click()
     }
     await page.keyboard.press(`${mod}+j`)
-    await termStage.waitFor({ state: 'detached' })
+    await termStage.waitFor({ state: 'hidden' })
 
     // Reduced-motion exit cleanup check for topbar dropdowns, HerdrChatDrawer, and /btw side chat.
     await page.emulateMedia({ reducedMotion: 'reduce' })

@@ -446,13 +446,15 @@ export const ReplyText = memo(function ReplyText({
   blockKey?: string
 }) {
   const reduced = (useReducedMotion() ?? false) || typeof window === 'undefined'
-  const split = useMemo(
-    () =>
-      live && !starts
-        ? splitStableMarkdownPrefix(text)
-        : { stableBlocks: [] as MarkdownSegment[], tail: { text, offset: 0 } },
-    [text, live, starts],
-  )
+  const wasSplitRef = useRef(false)
+  const split = useMemo(() => {
+    if ((live || wasSplitRef.current) && !starts) {
+      const next = splitStableMarkdownPrefix(text)
+      if (next.stableBlocks.length > 0) wasSplitRef.current = true
+      return next
+    }
+    return { stableBlocks: [] as MarkdownSegment[], tail: { text, offset: 0 } }
+  }, [text, live, starts])
 
   const paintedLenRef = useRef(
     text.length > REHYDRATE_SKIP_LEN ? text.length : 0,
@@ -519,7 +521,9 @@ export const ReplyText = memo(function ReplyText({
     () =>
       sessionId && blockKey !== undefined
         ? { sessionId, runId, messageId, live: inLiveTurn, blockKey }
-        : undefined,
+        : inLiveTurn
+          ? { sessionId: '', runId, messageId, live: true, blockKey: '' }
+          : undefined,
     [sessionId, runId, messageId, inLiveTurn, blockKey],
   )
 

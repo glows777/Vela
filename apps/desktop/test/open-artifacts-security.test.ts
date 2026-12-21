@@ -5,8 +5,8 @@ import {
 } from '@openartifactsai/harness-kit/testing'
 import { shouldAllowFrameNavigation } from '../src/main/artifacts/handler.ts'
 import { OpenArtifactsClient } from '../src/main/artifacts/open-artifacts-client.ts'
+import { createDesktopWakeHandlers } from '../src/main/artifacts/open-artifacts-mappers.ts'
 import {
-  createDesktopWakeHandlers,
   dispatchOpenArtifactsRequest,
   isAllowedOpenArtifactsSubframeUrl,
   isAllowedShellUrl,
@@ -776,7 +776,7 @@ describe('OpenArtifacts security boundaries, wake sanitization, and IPC validati
     ).toBe(false)
   })
 
-  test('routes external-engine wake payloads via unique workspace fallback while rejecting malformed Vela/Herdr sessions and ambiguous matches (#1103)', async () => {
+  test('routes external-engine wake payloads via exact unique workspace fallback only while rejecting ancestor paths, malformed tokens, and invalid nativeBinding (#1103, #1112)', async () => {
     const fake = await trackDaemon()
     const delivered: Array<{ address: string; text: string }> = []
     const client = trackClient(
@@ -795,15 +795,28 @@ describe('OpenArtifacts security boundaries, wake sanitization, and IPC validati
       workspace: '/repo/vela',
     })
 
-    // External Claude Code UUID session falls back cleanly to the uniquely attached workspace session.
+    // Exact workspace match falls back cleanly when uniquely attached.
     const extWake = await fake.wake({
       session: '95e5fe04-646e-44d1-866f-a04ab3060c45',
-      workspace: '/repo/vela/artifacts/deck-1',
+      workspace: '/repo/vela',
       text: '[Artifact comment sent to agent] Split slide 3 into two slides',
     })
     expect(extWake).toEqual({ status: 'delivered', session: 'herdr:t1' })
     expect(delivered).toHaveLength(1)
     expect(delivered[0]!.address).toBe('t1')
+
+    // Ancestor workspace (`cwd = /Users/glows777`) MUST NOT hijack wakes from nested repos.
+    await client.attachSession({
+      session: formatHerdrOpenArtifactsSession('t13d'),
+      workspace: '/Users/glows777',
+    })
+    const ancestorWake = await fake.wake({
+      session: null,
+      workspace: '/Users/glows777/codes/wcg/Vela',
+      text: 'Must never wake home-cwd terminal',
+    })
+    expect(ancestorWake).toEqual({ status: 'failed' })
+    expect(delivered).toHaveLength(1)
 
     // Malformed Vela/Herdr session tokens still fail closed without falling back to workspace.
     for (const bad of ['vela:', 'herdr:']) {
@@ -827,5 +840,38 @@ describe('OpenArtifacts security boundaries, wake sanitization, and IPC validati
     })
     expect(ambiguous).toEqual({ status: 'failed' })
     expect(delivered).toHaveLength(1)
+
+    // IPC validation enforces allowlisted nativeBinding harnesses and rejects injection/control chars.
+    expect(
+      validateOpenArtifactsRequest({
+        method: 'attachSession',
+        caller: {
+          session: 'herdr:t1',
+          workspace: '/repo/vela',
+          nativeBinding: { harness: 'claude-code', sessionId: 'uuid-123' },
+        },
+      }),
+    ).toEqual({
+      method: 'attachSession',
+      caller: {
+        session: 'herdr:t1',
+        workspace: '/repo/vela',
+        nativeBinding: { harness: 'claude-code', sessionId: 'uuid-123' },
+      },
+    })
+    for (const badBinding of [
+      { harness: 'cursor', sessionId: 'uuid-123' },
+      { harness: '../evil', sessionId: 'uuid-123' },
+      { harness: 'claude-code', sessionId: '' },
+      { harness: 'claude-code', sessionId: '   ' },
+      { harness: 'claude-code', sessionId: 'bad\nid' },
+    ]) {
+      expect(() =>
+        validateOpenArtifactsRequest({
+          method: 'attachSession',
+          caller: { session: 'herdr:t1', nativeBinding: badBinding },
+        }),
+      ).toThrow()
+    }
   })
 })

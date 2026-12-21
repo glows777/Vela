@@ -8,6 +8,7 @@ import type { Message, Project, Session } from '../../shared/bridge.ts'
 import { formatVelaOpenArtifactsSession } from '../../shared/open-artifacts.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import { isSessionRunning } from '../format.ts'
+import { ProjectIntelligentUiProvider } from '../intelligent-ui/index.ts'
 import { InspectorNavigation } from '../session/inspector-navigation.ts'
 import { SessionArtifactsContext } from './artifact-context.tsx'
 import { prependActiveOpenArtifactContext } from './open-artifacts-store.ts'
@@ -48,12 +49,14 @@ export function ProjectSessionArtifactsProvider({
   session,
   project,
   messages,
+  intelligentUiDisabled = false,
   onError,
   children,
 }: {
   session: Session
   project?: Project
   messages: readonly Message[]
+  intelligentUiDisabled?: boolean
   onError?: (message: string) => void
   children: ReactNode
 }) {
@@ -112,8 +115,15 @@ export function ProjectSessionArtifactsProvider({
   })
 
   return (
-    <SessionArtifactsContext.Provider value={contextValue}>
-      {children}
-    </SessionArtifactsContext.Provider>
+    <ProjectIntelligentUiProvider
+      session={session}
+      project={project}
+      disabled={intelligentUiDisabled}
+      onError={onError}
+    >
+      <SessionArtifactsContext.Provider value={contextValue}>
+        {children}
+      </SessionArtifactsContext.Provider>
+    </ProjectIntelligentUiProvider>
   )
 }
