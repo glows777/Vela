@@ -20,7 +20,9 @@ let package = Package(
     dependencies: [
         // Pin < 1.19.0 so SwiftTerm stays plugin-free (1.19+ added SwiftTermBuildInfoPlugin which blocks headless xcodebuild).
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", "1.18.0"..<"1.19.0"),
-        .package(url: "https://github.com/gonzalezreal/textual.git", from: "0.5.0"),
+        // Pin patched Textual fork (MIT) fixing LazyVStack multi-pass sizing overlaps,
+        // cache key invalidation, attachment cancellation, and selection layout faults.
+        .package(url: "https://github.com/glows777/textual.git", exact: "0.5.1-vela.1"),
     ],
     targets: [
         .target(

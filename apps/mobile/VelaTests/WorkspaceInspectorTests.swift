@@ -110,7 +110,7 @@ final class WorkspaceInspectorTests: XCTestCase {
 
         let testRes = try await session.testNotification(channel: .all)
         XCTAssertTrue(testRes.ok)
-        XCTAssertEqual(testRes.delivered, ["bark"])
+        XCTAssertEqual(testRes.delivered, [.bark])
 
         try await session.machineConnect("linux-box")
         try await session.machineAdd(HerdrMachineAddInput(target: "dev@linux-box.ts.net", name: "linux-box"))
