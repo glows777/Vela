@@ -41,6 +41,7 @@ export const HERDR_METHODS = [
   'getSnapshot',
   'reconnect',
   'run',
+  'launchAgent',
   'get',
   'kill',
   'rm',
