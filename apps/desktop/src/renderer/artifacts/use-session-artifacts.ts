@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef } from 'react'
 import type { Message, Project, Session } from '../../shared/bridge.ts'
 import type {
   OpenArtifactsArtifactCard,
+  OpenArtifactsNativeBinding,
   OpenArtifactsViewResult,
 } from '../../shared/open-artifacts.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
@@ -41,8 +42,16 @@ export type UseSessionArtifactsOptions = {
   workspaceCwd?: string
   sessionId?: string
   openArtifactsSessionKey?: string
+  openArtifactsNativeBinding?: OpenArtifactsNativeBinding
   openArtifactsTitle?: string
   openArtifactsRunning?: boolean
+  /**
+   * When false, the session reads matching Open Artifacts cards read-only
+   * without attaching a live session/broker to the daemon (used for finished
+   * Herdr terminals so exited chats never register as `live: true` or intercept
+   * wakes/opens for a resumed standalone terminal). Defaults to `true`.
+   */
+  attachOpenArtifacts?: boolean
   panelOpen: boolean
   onOpenPanel: () => void
   onClosePanel: () => void
@@ -104,8 +113,10 @@ export function useSessionArtifacts({
   workspaceCwd,
   sessionId,
   openArtifactsSessionKey,
+  openArtifactsNativeBinding,
   openArtifactsTitle,
   openArtifactsRunning = false,
+  attachOpenArtifacts = true,
   panelOpen,
   onOpenPanel,
   onClosePanel,
@@ -139,10 +150,11 @@ export function useSessionArtifacts({
 
   const openArtifacts = useOpenArtifactsSession({
     oaSessionKey: openArtifactsSessionKey,
+    nativeBinding: openArtifactsNativeBinding,
     workspaceCwd,
     title: openArtifactsTitle,
     running: openArtifactsRunning,
-    attachLifecycle: ownsScopeLifecycle,
+    attachLifecycle: ownsScopeLifecycle && attachOpenArtifacts,
     onHostOpen: handleHostOpen,
   })
   openArtifactsRef.current = openArtifacts
@@ -154,8 +166,18 @@ export function useSessionArtifacts({
         workspaceCwd,
         sessionId,
         openArtifacts,
+        openArtifactsSessionKey,
+        openArtifactsNativeBinding,
       }),
-    [messages, workspaceTarget, workspaceCwd, sessionId, openArtifacts],
+    [
+      messages,
+      workspaceTarget,
+      workspaceCwd,
+      sessionId,
+      openArtifacts,
+      openArtifactsSessionKey,
+      openArtifactsNativeBinding,
+    ],
   )
 
   const storedActiveId = useSelectedArtifactForScope(scope)

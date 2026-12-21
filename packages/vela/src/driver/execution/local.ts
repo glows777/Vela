@@ -32,11 +32,14 @@ export class LocalExecutionEnv extends LocalFiles implements ExecutionEnv {
     cwd: string
     shellPath?: string
     tempRoot?: string
+    defaultEnv?: Readonly<Record<string, string>>
   }) {
     super(options.cwd, options.tempRoot)
     this.shellPath = options.shellPath
+    this.defaultEnv = options.defaultEnv
   }
   private readonly shellPath?: string
+  private readonly defaultEnv?: Readonly<Record<string, string>>
   private readonly active = new Set<ChildProcess>()
   async exec(
     command: string | readonly string[],
@@ -99,6 +102,7 @@ export class LocalExecutionEnv extends LocalFiles implements ExecutionEnv {
         env: {
           // vela-boundary: allow
           ...(options.inheritEnv === false ? {} : process.env),
+          ...(options.inheritEnv === false ? {} : this.defaultEnv),
           ...options.env,
         },
         detached: process.platform !== 'win32',
@@ -418,6 +422,7 @@ export function createSessionLocalExecutionEnv(options: {
   cwd: string
   shellPath?: string
   tempRoot: string
+  defaultEnv?: Readonly<Record<string, string>>
 }): ExecutionEnv {
   return new LocalExecutionEnv(options)
 }

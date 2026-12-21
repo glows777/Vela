@@ -6,13 +6,16 @@
  */
 
 import type { Harness } from '@openartifactsai/harness-kit'
-import type { HerdrSendResult, HerdrSnapshot } from '../../shared/herdr.ts'
 import {
   isValidOpenArtifactsThemeAccent,
+  OPEN_ARTIFACTS_EXTERNAL_HARNESSES,
+  OPEN_ARTIFACTS_HARNESS_NAME,
   type OpenArtifactsBridge,
   type OpenArtifactsHostCaps,
   type OpenArtifactsHostDestination,
   type OpenArtifactsListFilter,
+  type OpenArtifactsNativeBinding,
+  type OpenArtifactsNativeHarness,
   type OpenArtifactsReconnectOptions,
   type OpenArtifactsRequest,
   type OpenArtifactsSessionCaller,
@@ -363,6 +366,38 @@ function assertOptionalNullableString(
   return assertBoundedString(value, label, maxLen)
 }
 
+const ALLOWED_NATIVE_HARNESSES = new Set<string>([
+  ...OPEN_ARTIFACTS_EXTERNAL_HARNESSES,
+  OPEN_ARTIFACTS_HARNESS_NAME,
+])
+
+function assertNativeBinding(
+  value: unknown,
+): OpenArtifactsNativeBinding | undefined {
+  if (value === undefined) return undefined
+  if (!isRecord(value)) {
+    throw new TypeError('caller.nativeBinding must be an object')
+  }
+  if (
+    typeof value.harness !== 'string' ||
+    !ALLOWED_NATIVE_HARNESSES.has(value.harness)
+  ) {
+    throw new TypeError('caller.nativeBinding.harness is not allowlisted')
+  }
+  const sessionId = assertBoundedString(
+    value.sessionId,
+    'caller.nativeBinding.sessionId',
+    MAX_IDENTIFIER_LENGTH,
+  )
+  if (sessionId.trim().length === 0) {
+    throw new TypeError('caller.nativeBinding.sessionId must be non-empty')
+  }
+  return {
+    harness: value.harness as OpenArtifactsNativeHarness,
+    sessionId,
+  }
+}
+
 function assertCaller(
   value: unknown,
   requireTarget: boolean,
@@ -380,12 +415,14 @@ function assertCaller(
     'caller.workspace',
     MAX_WORKSPACE_LENGTH,
   )
+  const nativeBinding = assertNativeBinding(value.nativeBinding)
   if (requireTarget && !session && !workspace) {
     throw new TypeError('caller must specify session or workspace')
   }
   return {
     ...(session !== undefined ? { session } : {}),
     ...(workspace !== undefined ? { workspace } : {}),
+    ...(nativeBinding !== undefined ? { nativeBinding } : {}),
   }
 }
 
@@ -704,74 +741,5 @@ export async function dispatchOpenArtifactsRequest(
       return client.setSessionStatus(valid.caller, valid.status)
     case 'setTheme':
       return client.setTheme(valid.theme)
-  }
-}
-
-export type DesktopWakeHandlerDeps = {
-  submitVelaSession?: (
-    sessionId: string,
-    text: string,
-  ) => Promise<'delivered' | 'resumed'>
-  getHerdrClient?: () =>
-    | {
-        getSnapshot(): HerdrSnapshot
-        send(terminal: string, text: string): Promise<HerdrSendResult>
-      }
-    | undefined
-}
-
-/**
- * Builds Vela Desktop's production wake callbacks for both Vela Project sessions
- * and Herdr terminals. Enforces the Open Artifacts trust boundary: non-owner wakes
- * (`collaborator`, `system`) are never auto-submitted as user prompts, and blocked
- * or exited Herdr terminals fail cleanly so the daemon retains the wake in its inbox.
- */
-export function createDesktopWakeHandlers(deps: DesktopWakeHandlerDeps): {
-  onWakeVelaSession: (
-    sessionId: string,
-    text: string,
-    route: OpenArtifactsWakeRoute,
-  ) => Promise<OpenArtifactsWakeAnswer>
-  onWakeHerdrTerminal: (
-    address: string,
-    text: string,
-    route: OpenArtifactsWakeRoute,
-  ) => Promise<OpenArtifactsWakeAnswer>
-} {
-  return {
-    async onWakeVelaSession(sessionId, text, route) {
-      if (!route.isOwner || !deps.submitVelaSession) return 'failed'
-      const safeText = validateWakeText(text)
-      if (!safeText) return 'failed'
-      try {
-        return await deps.submitVelaSession(sessionId, safeText)
-      } catch {
-        return 'failed'
-      }
-    },
-    async onWakeHerdrTerminal(address, text, route) {
-      if (!route.isOwner) return 'failed'
-      const safeText = validateWakeText(text)
-      if (!safeText) return 'failed'
-      const herdr = deps.getHerdrClient?.()
-      if (!herdr) return 'failed'
-      const snapshot = herdr.getSnapshot()
-      if (snapshot.connection !== 'connected') return 'failed'
-      const terminal = snapshot.terminals.find((t) => t.address === address)
-      if (
-        terminal?.state !== 'live' ||
-        terminal.finished_ms !== null ||
-        terminal.status?.state === 'blocked'
-      ) {
-        return 'failed'
-      }
-      try {
-        // Omit `{ force: true }` so herdr-core's `draft_wait` and `blocked` guards stay active.
-        const res = await herdr.send(address, safeText)
-        return res.started === true ? 'resumed' : 'delivered'
-      } catch {
-        return 'failed'
-      }
-    },
   }
 }

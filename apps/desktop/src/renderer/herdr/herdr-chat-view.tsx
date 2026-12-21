@@ -513,9 +513,12 @@ export function HerdrChatView({
 
   const sessionArtifacts = useHerdrSessionArtifacts({
     address: terminal.address,
+    machine: terminal.machine,
     cwd,
     title,
     running: isWorking,
+    binding: effectiveTranscript?.binding,
+    engine: detectedEngine,
     messages: boundTranscript?.messages ?? [],
     isLive,
     isGuiChat,

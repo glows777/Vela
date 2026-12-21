@@ -20,7 +20,14 @@ import {
   artifactHasSourceCode,
   buildArtifactRegisterInput,
 } from '../src/renderer/artifacts/artifact-types.ts'
-import { prependHerdrOpenArtifactContext } from '../src/renderer/artifacts/herdr-artifacts-hook.ts'
+import {
+  prependHerdrOpenArtifactContext,
+  resolveHerdrNativeOpenArtifactsBinding,
+} from '../src/renderer/artifacts/herdr-artifacts-hook.ts'
+import {
+  applyOpenArtifactsReportToCards,
+  findOpenArtifactAnchorMessageId,
+} from '../src/renderer/artifacts/open-artifacts-filter.ts'
 import {
   matchesOpenArtifactsSessionFilter,
   resolveOpenArtifactsHostId,
@@ -523,56 +530,237 @@ describe('Final Integration: Unified discovery (JSX, Open Artifacts, MCP Apps) &
     ])
   })
 
-  test('matchesOpenArtifactsSessionFilter matches external-engine cards by workspace/root while isolating other Vela sessions (#1103)', () => {
-    const baseCard: OpenArtifactsArtifactCard = {
+  test('matchesOpenArtifactsSessionFilter enforces strict native/Vela session ownership and eliminates cross-session leakage (#1112)', () => {
+    const claudeCard: OpenArtifactsArtifactCard = {
       id: 'art_1',
       url: 'open-artifacts://artifact/art_1',
-      title: 'Deck',
+      title: 'Vela Desktop 介绍',
       type: 'slides',
       viewUrl: 'http://127.0.0.1:4800/a/art_1',
       publicUrl: null,
       thumbnail: null,
       updatedAt: '2026-12-21T05:00:00Z',
-      root: '/repo/vela/artifacts/deck',
+      root: '/Users/glows777/codes/wcg/Vela/artifacts/vela-desktop-介绍',
+      ownerHarness: 'claude-code',
+      session: '95e5fe04-646e-44d1-866f-a04ab3060c45',
+      workspace: '/Users/glows777/codes/wcg/Vela',
+    }
+    // Exact native (harness, sessionId) binding matches.
+    expect(
+      matchesOpenArtifactsSessionFilter(claudeCard, 'herdr:t13f', {
+        harness: 'claude-code',
+        sessionId: '95e5fe04-646e-44d1-866f-a04ab3060c45',
+      }),
+    ).toBe(true)
+    // Different engine or different sessionId in the same repo MUST NOT match.
+    expect(
+      matchesOpenArtifactsSessionFilter(claudeCard, 'herdr:t13d', {
+        harness: 'antigravity',
+        sessionId: 'other-agy-session',
+      }),
+    ).toBe(false)
+    expect(
+      matchesOpenArtifactsSessionFilter(claudeCard, 'herdr:t99', {
+        harness: 'claude-code',
+        sessionId: 'other-claude-session',
+      }),
+    ).toBe(false)
+    // Unowned cards (session: null) are NOT blindly matched by ownership filter.
+    expect(
+      matchesOpenArtifactsSessionFilter(
+        { ...claudeCard, ownerHarness: 'cli', session: null },
+        'herdr:t13d',
+      ),
+    ).toBe(false)
+    // Vela-owned cards match only their exact Vela/Herdr session key.
+    expect(
+      matchesOpenArtifactsSessionFilter(
+        { ...claudeCard, ownerHarness: 'vela', session: 'herdr:t1' },
+        'herdr:t1',
+      ),
+    ).toBe(true)
+    expect(
+      matchesOpenArtifactsSessionFilter(
+        { ...claudeCard, ownerHarness: 'vela', session: 'herdr:t2' },
+        'herdr:t1',
+      ),
+    ).toBe(false)
+    expect(
+      matchesOpenArtifactsSessionFilter(
+        { ...claudeCard, ownerHarness: 'vela', session: 'vela:sess-42' },
+        'herdr:t20',
+        { harness: 'vela', sessionId: 'vela:sess-42' },
+      ),
+    ).toBe(true)
+
+    // Repro exact image-6.png leakage: Antigravity session at cwd=/Users/glows777
+    // must NEVER absorb Vela Desktop slides created in /Users/glows777/codes/wcg/Vela.
+    const agyHomeMessages: Message[] = [
+      makeMessage('m-agy-1', {
+        text: 'Completed LockCaseQuery.tsx changes and committed 8ae5152.',
+      }),
+    ]
+    const leakedCheck = discoverSessionArtifacts(agyHomeMessages, {
+      workspaceTarget: { kind: 'herdr', address: 't13d' },
+      workspaceCwd: '/Users/glows777',
+      openArtifactsSessionKey: 'herdr:t13d',
+      openArtifactsNativeBinding: {
+        harness: 'antigravity',
+        sessionId: 'agy-conv-t13d',
+      },
+      openArtifacts: [
+        claudeCard,
+        {
+          ...claudeCard,
+          id: 'art_unowned',
+          url: 'open-artifacts://artifact/art_unowned',
+          ownerHarness: 'cli',
+          session: null,
+        },
+      ],
+    })
+    expect(leakedCheck).toEqual([])
+
+    // Unowned card appears ONLY in a session that explicitly references its URL/path,
+    // anchored directly under the referencing message (not blindly pinned to the last turn).
+    const referencingMessages: Message[] = [
+      makeMessage('m-turn-1', {
+        text: 'Built the deck at http://127.0.0.1:4800/a/art_unowned for review.',
+      }),
+      makeMessage('m-turn-2', {
+        text: 'Unrelated follow-up answer.',
+      }),
+    ]
+    const unownedCard: OpenArtifactsArtifactCard = {
+      ...claudeCard,
+      id: 'art_unowned',
+      url: 'open-artifacts://artifact/art_unowned',
+      ownerHarness: 'cli',
+      session: null,
+    }
+    expect(
+      findOpenArtifactAnchorMessageId(
+        referencingMessages,
+        unownedCard,
+        '/Users/glows777/codes/wcg/Vela',
+      ),
+    ).toBe('m-turn-1')
+    const anchored = discoverSessionArtifacts(referencingMessages, {
+      workspaceTarget: { kind: 'herdr', address: 't13f' },
+      workspaceCwd: '/Users/glows777/codes/wcg/Vela',
+      openArtifactsSessionKey: 'herdr:t13f',
+      openArtifacts: [unownedCard],
+    })
+    expect(anchored).toHaveLength(1)
+    expect(anchored[0]!.messageId).toBe('m-turn-1')
+
+    // resolveHerdrNativeOpenArtifactsBinding maps all 5 engines cleanly.
+    expect(
+      resolveHerdrNativeOpenArtifactsBinding({
+        kind: 'file',
+        engine: 'claude',
+        sessionId: 'c-1',
+        source: 'pid',
+      }),
+    ).toEqual({ harness: 'claude-code', sessionId: 'c-1' })
+    expect(
+      resolveHerdrNativeOpenArtifactsBinding({
+        kind: 'file',
+        engine: 'codex',
+        sessionId: 'x-1',
+        source: 'lock',
+      }),
+    ).toEqual({ harness: 'codex', sessionId: 'x-1' })
+    expect(
+      resolveHerdrNativeOpenArtifactsBinding({
+        kind: 'file',
+        engine: 'agy',
+        sessionId: 'a-1',
+        source: 'lock',
+      }),
+    ).toEqual({ harness: 'antigravity', sessionId: 'a-1' })
+    expect(
+      resolveHerdrNativeOpenArtifactsBinding({
+        kind: 'file',
+        engine: 'pi',
+        sessionId: 'p-1',
+        source: 'pid',
+      }),
+    ).toEqual({ harness: 'pi', sessionId: 'p-1' })
+    expect(
+      resolveHerdrNativeOpenArtifactsBinding({
+        kind: 'vela-rpc',
+        engine: 'vela',
+        sessionId: 'v-1',
+        source: 'label',
+      }),
+    ).toEqual({ harness: 'vela', sessionId: 'vela:v-1' })
+    expect(
+      resolveHerdrNativeOpenArtifactsBinding({
+        kind: 'unbound',
+        engine: 'claude',
+        reason: 'none',
+      }),
+    ).toBeUndefined()
+
+    // Live artifact reports preserve `ownerHarness` through the renderer reducer (#1112 R1 fix).
+    const updatedCards = applyOpenArtifactsReportToCards([], {
+      ownerHarness: 'claude-code',
+      session: '95e5fe04-646e-44d1-866f-a04ab3060c45',
+      workspace: '/Users/glows777/codes/wcg/Vela',
+      artifact: {
+        id: 'art_live_1',
+        url: 'open-artifacts://artifact/art_live_1',
+        title: 'Live Claude Slides',
+        type: 'slides',
+        viewUrl: 'http://127.0.0.1:4800/a/art_live_1',
+        publicUrl: null,
+        thumbnail: null,
+        updatedAt: '2026-12-21T06:30:00Z',
+        root: '/Users/glows777/codes/wcg/Vela/artifacts/live',
+      },
+      change: 'updated',
+    })
+    expect(updatedCards).toHaveLength(1)
+    expect(updatedCards[0]!.ownerHarness).toBe('claude-code')
+    expect(
+      matchesOpenArtifactsSessionFilter(updatedCards[0]!, 'herdr:t13f', {
+        harness: 'claude-code',
+        sessionId: '95e5fe04-646e-44d1-866f-a04ab3060c45',
+      }),
+    ).toBe(true)
+
+    // Unowned card path/URL matching enforces strict boundaries (no `/slides/` substring or `art_1` -> `art_10` prefix leak).
+    const narrowUnowned: OpenArtifactsArtifactCard = {
+      ...claudeCard,
+      id: 'art_1',
+      url: 'open-artifacts://artifact/art_1',
+      root: '/repo/vela/slides',
+      ownerHarness: null,
       session: null,
       workspace: '/repo/vela',
     }
-    // Unowned or external CLI harness card matches exact workspace and parent workspace of root.
     expect(
-      matchesOpenArtifactsSessionFilter(baseCard, 'herdr:t1', '/repo/vela'),
-    ).toBe(true)
-    expect(
-      matchesOpenArtifactsSessionFilter(
-        { ...baseCard, session: '95e5fe04-646e-44d1-866f-a04ab3060c45' },
-        'herdr:t1',
+      findOpenArtifactAnchorMessageId(
+        [
+          makeMessage('m-false-1', {
+            text: 'Updated apps/desktop/src/slides/viewer.tsx and open-artifacts://artifact/art_10',
+          }),
+        ],
+        narrowUnowned,
         '/repo/vela',
       ),
-    ).toBe(true)
+    ).toBeNull()
     expect(
-      matchesOpenArtifactsSessionFilter(
-        { ...baseCard, workspace: null },
-        'herdr:t1',
+      findOpenArtifactAnchorMessageId(
+        [
+          makeMessage('m-true-1', {
+            text: 'Edited ./slides/cover.html',
+          }),
+        ],
+        narrowUnowned,
         '/repo/vela',
       ),
-    ).toBe(true)
-    // Sibling repo prefix must NEVER false-match.
-    expect(
-      matchesOpenArtifactsSessionFilter(baseCard, 'herdr:t1', '/repo/ve'),
-    ).toBe(false)
-    // Cards explicitly owned by another Vela/Herdr session stay isolated.
-    expect(
-      matchesOpenArtifactsSessionFilter(
-        { ...baseCard, session: 'herdr:t2' },
-        'herdr:t1',
-        '/repo/vela',
-      ),
-    ).toBe(false)
-    expect(
-      matchesOpenArtifactsSessionFilter(
-        { ...baseCard, session: 'herdr:t1', workspace: '/other' },
-        'herdr:t1',
-        '/repo/vela',
-      ),
-    ).toBe(true)
+    ).toBe('m-true-1')
   })
 })
