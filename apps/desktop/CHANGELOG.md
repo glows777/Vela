@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Made **Mono** (Black & white) the default out-of-the-box Desktop theme preset (ordered first ahead of **Vela**, **Linen**, **Pacific**, and **Dusk**), applying `mono` tokens synchronously before first paint and across OS light/dark/high-contrast changes while preserving explicit **Vela** (native zero-override Paper & ink), custom OKLCH accents, and **High contrast** (`>= 7:1`). [#1098](https://github.com/glows777/Vela/issues/1098)
+
 ## [0.14.16] - 2026-12-21
 
 ### Added

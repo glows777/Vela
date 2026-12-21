@@ -6,6 +6,7 @@ import type {
 } from '../../shared/bridge.ts'
 import {
   CURATED_ACCENT_SWATCHES,
+  DEFAULT_THEME_PRESET,
   THEME_PRESET_LIST,
 } from '../../shared/theme-palettes.ts'
 import { useCustomAccent } from '../frame/use-custom-accent.ts'
@@ -48,7 +49,8 @@ export function AppearanceControls({
     flush,
   } = useCustomAccent({ appearance: settings, resolvedMode, onUpdate })
 
-  const activePreset: ThemePresetId = settings.themePreset ?? 'vela'
+  const activePreset: ThemePresetId =
+    settings.themePreset ?? DEFAULT_THEME_PRESET
   const isHighContrast = resolvedMode === 'high-contrast'
   const previewMode = resolvedMode === 'dark' ? 'dark' : 'light'
 

@@ -13,6 +13,7 @@ import {
   resolveThemeTokenOverrides,
 } from '../shared/theme-engine.ts'
 import {
+  DEFAULT_THEME_PRESET,
   MANAGED_THEME_TOKEN_KEYS,
   type ResolvedThemeMode,
 } from '../shared/theme-palettes.ts'
@@ -157,7 +158,7 @@ function writeAppearanceDom(
   }
   root.dataset.themePreset = appearance.themeAccent
     ? 'custom'
-    : (appearance.themePreset ?? 'vela')
+    : (appearance.themePreset ?? DEFAULT_THEME_PRESET)
   for (const key of MANAGED_THEME_TOKEN_KEYS) {
     root.style.setProperty(`--${key}`, overrides[key])
   }
@@ -169,7 +170,7 @@ function appearanceSignature(
 ): string {
   const preset = isThemePreset(appearance.themePreset)
     ? appearance.themePreset
-    : 'vela'
+    : DEFAULT_THEME_PRESET
   const accent = normalizeThemeAccent(appearance.themeAccent) ?? ''
   const tint = appearance.themeSurfaceTint === false ? '0' : '1'
   return `${appearance.theme}|${resolvedMode}|${preset}|${accent}|${tint}`
@@ -183,7 +184,8 @@ function persistAppearance(appearance: ThemeAppearance): void {
     else localStorage.setItem(THEME_STORAGE_KEY, appearance.theme)
 
     const preset =
-      isThemePreset(appearance.themePreset) && appearance.themePreset !== 'vela'
+      isThemePreset(appearance.themePreset) &&
+      appearance.themePreset !== DEFAULT_THEME_PRESET
         ? appearance.themePreset
         : undefined
     const accent = normalizeThemeAccent(appearance.themeAccent)
@@ -215,7 +217,7 @@ export function applyAppearance(
   activeAppearance = {
     theme: appearance.theme,
     ...(isThemePreset(appearance.themePreset) &&
-    appearance.themePreset !== 'vela'
+    appearance.themePreset !== DEFAULT_THEME_PRESET
       ? { themePreset: appearance.themePreset }
       : {}),
     ...(normalizeThemeAccent(appearance.themeAccent)
@@ -281,48 +283,51 @@ export function applyChatTextSize(size: ChatTextSize): void {
 
 /** Restore cached appearance before first paint without an inline script. */
 export function applyStoredAppearance(): void {
-  if (typeof localStorage === 'undefined') return
-  try {
-    const storedTheme = localStorage.getItem(THEME_STORAGE_KEY)
-    const theme: ThemePreference = isThemePreference(storedTheme)
-      ? storedTheme
-      : 'system'
-    let themePreset: ThemeAppearance['themePreset']
-    let themeAccent: string | undefined
-    let themeSurfaceTint: boolean | undefined
-    const rawAppearance = localStorage.getItem(APPEARANCE_STORAGE_KEY)
-    if (rawAppearance) {
-      const parsed = JSON.parse(rawAppearance) as {
-        preset?: unknown
-        accent?: unknown
-        surfaceTint?: unknown
+  let theme: ThemePreference = 'system'
+  let themePreset: ThemeAppearance['themePreset']
+  let themeAccent: string | undefined
+  let themeSurfaceTint: boolean | undefined
+  let size: string | null = null
+
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const storedTheme = localStorage.getItem(THEME_STORAGE_KEY)
+      if (isThemePreference(storedTheme)) theme = storedTheme
+      const rawAppearance = localStorage.getItem(APPEARANCE_STORAGE_KEY)
+      if (rawAppearance) {
+        const parsed = JSON.parse(rawAppearance) as {
+          preset?: unknown
+          accent?: unknown
+          surfaceTint?: unknown
+        }
+        if (
+          isThemePreset(parsed?.preset) &&
+          parsed.preset !== DEFAULT_THEME_PRESET
+        ) {
+          themePreset = parsed.preset
+        }
+        themeAccent = normalizeThemeAccent(parsed?.accent)
+        if (parsed?.surfaceTint === false) themeSurfaceTint = false
       }
-      if (isThemePreset(parsed?.preset) && parsed.preset !== 'vela') {
-        themePreset = parsed.preset
-      }
-      themeAccent = normalizeThemeAccent(parsed?.accent)
-      if (parsed?.surfaceTint === false) themeSurfaceTint = false
+      size = localStorage.getItem(CHAT_SIZE_STORAGE_KEY)
+    } catch {
+      // Ignore storage read errors before boot and still apply the default preset.
     }
-    if (
-      theme !== 'system' ||
-      themePreset !== undefined ||
-      themeAccent !== undefined
-    ) {
-      applyAppearance(
-        {
-          theme,
-          ...(themePreset ? { themePreset } : {}),
-          ...(themeAccent ? { themeAccent } : {}),
-          ...(themeSurfaceTint === false ? { themeSurfaceTint: false } : {}),
-        },
-        false,
-        false,
-      )
-    }
-    const size = localStorage.getItem(CHAT_SIZE_STORAGE_KEY)
-    if (isChatTextSize(size)) document.documentElement.dataset.chatSize = size
-  } catch {
-    // Ignore storage read errors before boot.
+  }
+
+  lastAppliedKey = ''
+  applyAppearance(
+    {
+      theme,
+      ...(themePreset ? { themePreset } : {}),
+      ...(themeAccent ? { themeAccent } : {}),
+      ...(themeSurfaceTint === false ? { themeSurfaceTint: false } : {}),
+    },
+    false,
+    false,
+  )
+  if (typeof document !== 'undefined' && isChatTextSize(size)) {
+    document.documentElement.dataset.chatSize = size
   }
 }
 
@@ -335,7 +340,10 @@ export function installSystemThemeSync(
   }
   const onSystemUpdate = () => {
     if (!document.documentElement.dataset.theme) {
-      if (activeAppearance.themePreset || activeAppearance.themeAccent) {
+      if (
+        (activeAppearance.themePreset ?? DEFAULT_THEME_PRESET) !== 'vela' ||
+        activeAppearance.themeAccent
+      ) {
         applyAppearance(activeAppearance, false, true)
       } else {
         suppressThemeTransitionsOnce()

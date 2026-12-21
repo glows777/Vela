@@ -15,6 +15,7 @@ import type {
 } from '../../shared/bridge.ts'
 import {
   CURATED_ACCENT_SWATCHES,
+  DEFAULT_THEME_PRESET,
   THEME_PRESET_LIST,
 } from '../../shared/theme-palettes.ts'
 import { errorMessage } from '../errors.ts'
@@ -180,10 +181,11 @@ export function ThemePopover({
     }
   }, [open, closePopover, updatePosition])
 
-  const activePreset: ThemePresetId = appearance.themePreset ?? 'vela'
+  const activePreset: ThemePresetId =
+    appearance.themePreset ?? DEFAULT_THEME_PRESET
   const isHighContrast = resolvedMode === 'high-contrast'
   const presetLabel =
-    THEME_PRESET_LIST.find((item) => item.id === activePreset)?.label ?? 'Vela'
+    THEME_PRESET_LIST.find((item) => item.id === activePreset)?.label ?? 'Mono'
   const modeLabel = isHighContrast
     ? 'High contrast'
     : resolvedMode === 'dark'

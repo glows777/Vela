@@ -154,7 +154,7 @@ Vela preserves validated SEP-1865 `_meta.ui` metadata on MCP tool results (`ui:/
 Click the **Appearance** button beside **Settings** in the sidebar footer (or open **Settings → General → Appearance**):
 
 - **Color mode:** System, Light, Dark, or High contrast.
-- **Five Light/Dark palettes:** **Vela** (Paper & ink), **Mono**, **Linen**, **Pacific**, and **Dusk**.
+- **Five Light/Dark palettes:** **Mono** (Black & white, default), **Vela** (Paper & ink), **Linen**, **Pacific**, and **Dusk**.
 - **Custom OKLCH accent color:** Pick a curated swatch or custom color with automatic WCAG AA (≥ 4.5:1) contrast enforcement, synced live across the window canvas and embedded terminals.
 - **Text size and zoom:** Choose **Small (12px)**, **Default (14px)**, **Large (16px)**, or **Extra large (18px)** to scale prose, thinking blocks, tool outputs, `<hc>` sub-agent cards, and embedded terminals together. Window zoom (`⌘=` / `⌘-` / `⌘0`) persists across restarts.
 

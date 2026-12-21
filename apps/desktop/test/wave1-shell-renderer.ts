@@ -8,6 +8,8 @@ import type {
   Session,
   SettingsState,
 } from '../src/shared/bridge.ts'
+import { PRESET_TOKEN_OVERRIDES } from '../src/shared/theme-palette-tokens.ts'
+import { DEFAULT_THEME_PRESET } from '../src/shared/theme-palettes.ts'
 
 async function resolveCssColor(page: Page, value: string): Promise<string> {
   return page.evaluate((raw) => {
@@ -214,6 +216,9 @@ export async function verifyWave1ShellLayout(
         listEnvironments: async () => [],
         savePreferences: async (patch) => {
           Object.assign(settings, patch)
+          if (patch.themePreset === DEFAULT_THEME_PRESET) {
+            delete settings.themePreset
+          }
           if (patch.themeAccent === '') delete settings.themeAccent
           return { ...settings }
         },
@@ -245,10 +250,22 @@ export async function verifyWave1ShellLayout(
     await settingsBtn.click()
     await page.getByRole('navigation', { name: 'Settings sections' }).waitFor()
     const expectedSidebarHex: Record<(typeof tokens.themes)[number], string> = {
-      light: '#f1f4f2',
-      dark: '#0b1110',
-      'high-contrast': '#ffffff',
+      light: PRESET_TOKEN_OVERRIDES.mono.light['vela-sidebar'],
+      dark: PRESET_TOKEN_OVERRIDES.mono.dark['vela-sidebar'],
+      'high-contrast': tokens.tokens['vela-sidebar']['high-contrast'],
     }
+    const defaultTokenValue = (
+      key:
+        | 'vela-white'
+        | 'vela-sidebar'
+        | 'vela-sidebar-edge'
+        | 'vela-sidebar-shadow'
+        | 'vela-on-nav-selected-hint',
+      next: (typeof tokens.themes)[number],
+    ) =>
+      next === 'high-contrast'
+        ? tokens.tokens[key]['high-contrast']
+        : PRESET_TOKEN_OVERRIDES.mono[next][key]
     const themeLabels: Record<(typeof tokens.themes)[number], string> = {
       light: 'Light',
       dark: 'Dark',
@@ -260,23 +277,25 @@ export async function verifyWave1ShellLayout(
       await page
         .getByRole('option', { name: themeLabels[next], exact: true })
         .click()
-      expect(tokens.tokens['vela-sidebar'][next]).toBe(expectedSidebarHex[next])
+      expect(defaultTokenValue('vela-sidebar', next)).toBe(
+        expectedSidebarHex[next],
+      )
       const expectedCanvasBg = await resolveCssColor(
         page,
-        tokens.tokens['vela-white'][next],
+        defaultTokenValue('vela-white', next),
       )
       const expectedBg = await resolveCssColor(page, expectedSidebarHex[next])
       const expectedEdge = await resolveCssColor(
         page,
-        tokens.tokens['vela-sidebar-edge'][next],
+        defaultTokenValue('vela-sidebar-edge', next),
       )
       const expectedShadow = await resolveCssBoxShadow(
         page,
-        tokens.tokens['vela-sidebar-shadow'][next],
+        defaultTokenValue('vela-sidebar-shadow', next),
       )
       const expectedHint = await resolveCssColor(
         page,
-        tokens.tokens['vela-on-nav-selected-hint'][next],
+        defaultTokenValue('vela-on-nav-selected-hint', next),
       )
       try {
         // Match verify.ts / verify-controls.ts: wait for Blink to flush the
@@ -576,15 +595,35 @@ export async function verifyWave1ShellLayout(
     await page.keyboard.press('Escape')
     await popover.waitFor({ state: 'hidden' })
 
-    // Switch back to Vela default via Settings › General › Appearance palette card.
+    // Switch to explicit Vela via Settings › General › Appearance palette card (clears inline overrides),
+    // then switch back to Mono default.
     const palettes = page.getByRole('group', { name: 'Theme palettes' })
+    const velaLightBg = await resolveCssColor(
+      page,
+      tokens.tokens['vela-sidebar'].light,
+    )
     await palettes.getByRole('button', { name: /Vela/ }).click()
-    await page.waitForFunction(
-      () =>
+    await page.waitForFunction((expectedBg) => {
+      const aside = document.querySelector('aside[aria-label="Sidebar"]')
+      const panel = aside?.firstElementChild as HTMLElement | null
+      return (
         document.documentElement.dataset.themePreset === undefined &&
         document.documentElement.style.getPropertyValue('--vela-sidebar') ===
-          '',
-    )
+          '' &&
+        panel !== null &&
+        getComputedStyle(panel).backgroundColor === expectedBg
+      )
+    }, velaLightBg)
+    await palettes.getByRole('button', { name: /Mono/ }).click()
+    await page.waitForFunction((expectedBg) => {
+      const aside = document.querySelector('aside[aria-label="Sidebar"]')
+      const panel = aside?.firstElementChild as HTMLElement | null
+      return (
+        document.documentElement.dataset.themePreset === 'mono' &&
+        panel !== null &&
+        getComputedStyle(panel).backgroundColor === expectedBg
+      )
+    }, monoBg)
 
     await selectTheme('dark')
 
@@ -775,7 +814,7 @@ export async function verifyWave1ShellLayout(
     await projDlg.waitFor()
     const expectedMint = await resolveCssColor(
       page,
-      tokens.tokens['vela-nav-selected'].dark,
+      PRESET_TOKEN_OVERRIDES.mono.dark['vela-nav-selected'],
     )
     const generalNav = await projDlg
       .locator('nav button[aria-current="page"]')

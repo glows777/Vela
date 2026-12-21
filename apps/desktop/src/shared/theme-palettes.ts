@@ -1,8 +1,9 @@
 /**
  * Theme mode, preset metadata, and managed CSS token inventory.
  *
- * The default `vela` preset is served natively from `design/tokens.json` /
- * `tokens.generated.css` with zero inline overrides.
+ * `mono` is the default out-of-the-box preset (`DEFAULT_THEME_PRESET`).
+ * The `vela` preset (Paper & ink) and `high-contrast` mode are served natively
+ * from `design/tokens.json` / `tokens.generated.css` with zero inline overrides.
  */
 
 export const THEME_PREFERENCES = [
@@ -15,14 +16,16 @@ export const THEME_PREFERENCES = [
 export type ThemePreference = (typeof THEME_PREFERENCES)[number]
 
 export const THEME_PRESETS = [
-  'vela',
   'mono',
+  'vela',
   'linen',
   'pacific',
   'dusk',
 ] as const
 
 export type ThemePresetId = (typeof THEME_PRESETS)[number]
+
+export const DEFAULT_THEME_PRESET: ThemePresetId = 'mono'
 
 export type ThemeColorMode = 'light' | 'dark'
 
@@ -64,33 +67,6 @@ export const CURATED_ACCENT_SWATCHES: readonly CuratedAccentSwatch[] = [
 
 export const THEME_PRESET_LIST: readonly ThemePresetMeta[] = [
   {
-    id: 'vela',
-    label: 'Vela',
-    description: 'Paper & ink',
-    swatch: 'linear-gradient(135deg, #d6efe0 0 49%, #122f30 51% 100%)',
-    defaultSeed: '#2b6369',
-    preview: {
-      light: {
-        canvas: '#fafbfa',
-        sidebar: '#f1f4f2',
-        paper: '#ffffff',
-        navSelected: '#d6efe0',
-        ink: '#122f30',
-        muted: '#4e6260',
-        button: '#142e2f',
-      },
-      dark: {
-        canvas: '#101716',
-        sidebar: '#0b1110',
-        paper: '#16201e',
-        navSelected: '#1c312b',
-        ink: '#f2f1eb',
-        muted: '#9eb0aa',
-        button: '#f2f1eb',
-      },
-    },
-  },
-  {
     id: 'mono',
     label: 'Mono',
     description: 'Black & white',
@@ -114,6 +90,33 @@ export const THEME_PRESET_LIST: readonly ThemePresetMeta[] = [
         ink: '#f5f5f7',
         muted: '#a1a1a8',
         button: '#f5f5f7',
+      },
+    },
+  },
+  {
+    id: 'vela',
+    label: 'Vela',
+    description: 'Paper & ink',
+    swatch: 'linear-gradient(135deg, #d6efe0 0 49%, #122f30 51% 100%)',
+    defaultSeed: '#2b6369',
+    preview: {
+      light: {
+        canvas: '#fafbfa',
+        sidebar: '#f1f4f2',
+        paper: '#ffffff',
+        navSelected: '#d6efe0',
+        ink: '#122f30',
+        muted: '#4e6260',
+        button: '#142e2f',
+      },
+      dark: {
+        canvas: '#101716',
+        sidebar: '#0b1110',
+        paper: '#16201e',
+        navSelected: '#1c312b',
+        ink: '#f2f1eb',
+        muted: '#9eb0aa',
+        button: '#f2f1eb',
       },
     },
   },

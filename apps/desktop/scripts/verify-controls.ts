@@ -2,13 +2,21 @@ import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
 import type { Page } from 'playwright'
 import tokens from '../design/tokens.json'
+import { PRESET_TOKEN_OVERRIDES } from '../src/shared/theme-palette-tokens.ts'
 
 type Theme = keyof (typeof tokens.tokens)['vela-ink']
 const rgb = (hex: string) =>
   `rgb(${[1, 3, 5].map((offset) => Number.parseInt(hex.slice(offset, offset + 2), 16)).join(', ')})`
 
 async function themeColors(page: Page, theme: Theme) {
-  const expected = tokens.tokens['vela-ink'][theme]
+  const expected =
+    theme === 'high-contrast'
+      ? tokens.tokens['vela-ink']['high-contrast']
+      : PRESET_TOKEN_OVERRIDES.mono[theme]['vela-ink']
+  const expectedPaper =
+    theme === 'high-contrast'
+      ? tokens.tokens['vela-paper']['high-contrast']
+      : PRESET_TOKEN_OVERRIDES.mono[theme]['vela-paper']
   await page.waitForFunction(
     (ink) =>
       getComputedStyle(document.documentElement)
@@ -44,7 +52,7 @@ async function themeColors(page: Page, theme: Theme) {
     await dialog.evaluate((element) =>
       getComputedStyle(element).getPropertyValue('--vela-paper').trim(),
     ),
-    tokens.tokens['vela-paper'][theme],
+    expectedPaper,
   )
   await dialog.getByRole('button', { name: 'Done', exact: true }).click()
   await dialog.waitFor({ state: 'detached' })

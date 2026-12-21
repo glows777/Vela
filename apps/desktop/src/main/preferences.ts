@@ -23,6 +23,7 @@ import {
   isThemePreset,
   normalizeThemeAccent,
 } from '../shared/theme-engine.ts'
+import { DEFAULT_THEME_PRESET } from '../shared/theme-palettes.ts'
 import { isValidWindowBounds } from './window-bounds.ts'
 import { normalizeZoomLevel } from './window-zoom.ts'
 
@@ -257,7 +258,8 @@ function readPreferences(filePath: string): {
       ? parsed.defaultDriver
       : undefined
   const themePreset =
-    isThemePreset(parsed.themePreset) && parsed.themePreset !== 'vela'
+    isThemePreset(parsed.themePreset) &&
+    parsed.themePreset !== DEFAULT_THEME_PRESET
       ? parsed.themePreset
       : undefined
   const themeAccent = normalizeThemeAccent(parsed.themeAccent)
@@ -351,7 +353,8 @@ export function savePreferences(
       : current.defaultDriver
   const themePreset =
     patch.themePreset !== undefined
-      ? isThemePreset(patch.themePreset) && patch.themePreset !== 'vela'
+      ? isThemePreset(patch.themePreset) &&
+        patch.themePreset !== DEFAULT_THEME_PRESET
         ? patch.themePreset
         : undefined
       : current.themePreset
