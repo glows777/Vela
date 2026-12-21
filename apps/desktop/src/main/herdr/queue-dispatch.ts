@@ -5,9 +5,11 @@
  */
 
 import {
+  type HerdrEnqueueMessageInput,
   type HerdrQueueAttachmentInput,
   type HerdrQueuedItemSummary,
   type HerdrSendResult,
+  type HerdrSteerMessageInput,
   type HerdrTerminal,
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
@@ -57,7 +59,7 @@ export function isReadyForAutoDrain(
   return state === 'idle' || state === 'done'
 }
 
-export function copyQueueAttachments(
+function copyQueueAttachments(
   raw: readonly HerdrQueueAttachmentInput[] | undefined,
   maxAttachments: number,
 ): HerdrQueueAttachmentInput[] {
@@ -80,6 +82,32 @@ export function copyQueueAttachments(
       dataBase64: att.dataBase64,
     }
   })
+}
+
+export function prepareQueueMessageInput(
+  input: HerdrEnqueueMessageInput | HerdrSteerMessageInput,
+  maxAttachments: number,
+): {
+  address: string
+  text: string
+  wireText?: string
+  contextPrefix?: string
+  attachments: HerdrQueueAttachmentInput[]
+} {
+  const attachments = copyQueueAttachments(input.attachments, maxAttachments)
+  const text = input.text.trim()
+  if (!text && attachments.length === 0) {
+    throw new TypeError('Message requires text or at least one file')
+  }
+  const wireText = input.wireText?.trim() || undefined
+  const contextPrefix = input.contextPrefix?.trim() || undefined
+  return {
+    address: input.terminal,
+    text,
+    ...(wireText && wireText !== text ? { wireText } : {}),
+    ...(contextPrefix ? { contextPrefix } : {}),
+    attachments,
+  }
 }
 
 export type HerdrQueueDispatchClient = Pick<
@@ -242,6 +270,14 @@ export async function dispatchHerdrQueuePayload(
 
   const before =
     options.beforeTerminal ?? (await readLiveHerdrTerminal(client, address))
+  if (options.onBeforeSend && !options.onBeforeSend()) {
+    return {
+      dispatched: false,
+      steered: false,
+      engine: null,
+      uploadedPaths,
+    }
+  }
   if (before && before.state !== 'live') {
     throw new Error('Terminal is not live')
   }

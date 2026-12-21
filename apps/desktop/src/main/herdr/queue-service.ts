@@ -17,7 +17,6 @@ import {
   HERDR_MAX_QUEUE_ATTACHMENTS,
   HERDR_MAX_QUEUE_ITEMS,
   type HerdrEnqueueMessageInput,
-  type HerdrQueueAttachmentInput,
   type HerdrQueuedItemSummary,
   type HerdrQueueItemInput,
   type HerdrQueuePauseReason,
@@ -33,9 +32,9 @@ import {
 } from '../../shared/herdr.ts'
 import type { HerdrClient } from './client.ts'
 import {
-  copyQueueAttachments,
   dispatchHerdrQueuePayload,
   isReadyForAutoDrain,
+  prepareQueueMessageInput,
   queueErrorText,
   readLiveHerdrTerminal,
   type StoredQueueItem,
@@ -128,40 +127,10 @@ export class HerdrQueueService {
     return out
   }
 
-  private prepareMessageInput(
-    input: HerdrEnqueueMessageInput | HerdrSteerMessageInput,
-  ): {
-    address: string
-    text: string
-    wireText?: string
-    contextPrefix?: string
-    attachments: HerdrQueueAttachmentInput[]
-  } {
-    if (this.disposed) {
-      throw new Error('Herdr queue service is disposed')
-    }
-    const attachments = copyQueueAttachments(
-      input.attachments,
-      this.maxAttachmentsPerItem,
-    )
-    const text = input.text.trim()
-    if (!text && attachments.length === 0) {
-      throw new TypeError('Message requires text or at least one file')
-    }
-    const wireText = input.wireText?.trim() || undefined
-    const contextPrefix = input.contextPrefix?.trim() || undefined
-    return {
-      address: input.terminal,
-      text,
-      ...(wireText && wireText !== text ? { wireText } : {}),
-      ...(contextPrefix ? { contextPrefix } : {}),
-      attachments,
-    }
-  }
-
   enqueueMessage(input: HerdrEnqueueMessageInput): HerdrQueuedItemSummary {
+    if (this.disposed) throw new Error('Herdr queue service is disposed')
     const { address, text, wireText, contextPrefix, attachments } =
-      this.prepareMessageInput(input)
+      prepareQueueMessageInput(input, this.maxAttachmentsPerItem)
     const terminal = this.findTerminal(address)
     if (terminal && terminal.state !== 'live') {
       throw new Error('Cannot queue a message for a finished terminal')
@@ -203,16 +172,32 @@ export class HerdrQueueService {
   async steerMessage(
     input: HerdrSteerMessageInput,
   ): Promise<HerdrSteerMessageResult> {
+    if (this.disposed) throw new Error('Herdr queue service is disposed')
     const { address, text, wireText, contextPrefix, attachments } =
-      this.prepareMessageInput(input)
+      prepareQueueMessageInput(input, this.maxAttachmentsPerItem)
+    const gen = this.getGeneration(address)
+    const interruptEpoch = this.getInterruptEpoch(address)
 
     return this.runExclusive(address, () =>
       this.trackActiveSend(address, async (tracker) => {
+        if (!this.isCurrentEpoch(address, gen, interruptEpoch)) {
+          return {
+            dispatched: false,
+            steered: false,
+            engine: null,
+            uploadedPaths: [],
+          }
+        }
         const outcome = await dispatchHerdrQueuePayload(
           this.client,
           address,
           { text, wireText, contextPrefix, attachments },
-          { steerIfWorking: true, notifySent: this.notifySent },
+          {
+            steerIfWorking: true,
+            notifySent: this.notifySent,
+            onBeforeSend: () =>
+              this.isCurrentEpoch(address, gen, interruptEpoch),
+          },
         )
         if (
           outcome.dispatched &&
@@ -239,39 +224,35 @@ export class HerdrQueueService {
   async sendQueuedNow(
     input: HerdrSendQueuedNowInput,
   ): Promise<HerdrSendQueuedNowResult> {
-    if (this.disposed) {
-      throw new Error('Herdr queue service is disposed')
-    }
+    if (this.disposed) throw new Error('Herdr queue service is disposed')
     const address = input.terminal
+    const notDispatched = (): HerdrSendQueuedNowResult => ({
+      dispatched: false,
+      steered: false,
+      uploadedPaths: [],
+    })
     return this.runExclusive(address, async () => {
-      const entry = this.queues.get(address)
-      if (!entry || entry.items.length === 0) {
-        return { dispatched: false, steered: false, uploadedPaths: [] }
-      }
-      const idx =
-        input.id !== undefined
-          ? entry.items.findIndex((item) => item.id === input.id)
-          : 0
-      if (idx < 0) {
-        return { dispatched: false, steered: false, uploadedPaths: [] }
+      if (!this.locateQueuedItem(address, input.id)) return notDispatched()
+
+      const gen = this.getGeneration(address)
+      const interruptEpoch = this.getInterruptEpoch(address)
+      const live = await readLiveHerdrTerminal(this.client, address)
+      if (!this.isCurrentEpoch(address, gen, interruptEpoch)) {
+        return notDispatched()
       }
 
-      const live = await readLiveHerdrTerminal(this.client, address)
-      if (live?.state !== 'live') {
-        throw new Error('Terminal is not live')
-      }
+      const located = this.locateQueuedItem(address, input.id)
+      if (!located) return notDispatched()
+      if (live?.state !== 'live') throw new Error('Terminal is not live')
       if (live.status?.state === 'blocked') {
         throw new Error(
           'Resolve the pending approval before sending queued messages',
         )
       }
 
-      const gen = this.getGeneration(address)
-      const interruptEpoch = this.interruptEpochs.get(address) ?? 0
+      const { entry, idx } = located
       const [item] = entry.items.splice(idx, 1)
-      if (!item) {
-        return { dispatched: false, steered: false, uploadedPaths: [] }
-      }
+      if (!item) return notDispatched()
       const wasWorking = live.status?.state === 'working'
       if (!wasWorking) {
         entry.paused = false
@@ -296,7 +277,7 @@ export class HerdrQueueService {
               notifySent: this.notifySent,
               onBeforeSend: () =>
                 this.canRestoreTerminal(address, gen) &&
-                (this.interruptEpochs.get(address) ?? 0) === interruptEpoch,
+                this.getInterruptEpoch(address) === interruptEpoch,
               onSentToPty: () => {
                 sentToPty = true
               },
@@ -528,10 +509,37 @@ export class HerdrQueueService {
     return this.generations.get(address) ?? 0
   }
 
+  private getInterruptEpoch(address: string): number {
+    return this.interruptEpochs.get(address) ?? 0
+  }
+
+  private isCurrentEpoch(
+    address: string,
+    gen: number,
+    interruptEpoch: number,
+  ): boolean {
+    return (
+      !this.disposed &&
+      this.getGeneration(address) === gen &&
+      this.getInterruptEpoch(address) === interruptEpoch
+    )
+  }
+
   private bumpGeneration(address: string): number {
     const next = this.getGeneration(address) + 1
     this.generations.set(address, next)
     return next
+  }
+
+  private locateQueuedItem(
+    address: string,
+    id?: string,
+  ): { entry: TerminalQueueEntry; idx: number } | null {
+    const entry = this.queues.get(address)
+    if (!entry || entry.items.length === 0) return null
+    const idx =
+      id !== undefined ? entry.items.findIndex((item) => item.id === id) : 0
+    return idx >= 0 && idx < entry.items.length ? { entry, idx } : null
   }
 
   private findTerminal(address: string): HerdrTerminal | undefined {
@@ -617,8 +625,7 @@ export class HerdrQueueService {
     interruptEpoch: number,
   ): void {
     if (!this.canRestoreTerminal(address, gen)) return
-    const interrupted =
-      (this.interruptEpochs.get(address) ?? 0) !== interruptEpoch
+    const interrupted = this.getInterruptEpoch(address) !== interruptEpoch
     const latestStatus = this.findTerminal(address)?.status?.state
     let restored = this.queues.get(address)
     if (!restored) {
@@ -720,7 +727,7 @@ export class HerdrQueueService {
     if (!isReadyForAutoDrain(snapshotTerminal) || !snapshotTerminal) return
 
     const gen = this.getGeneration(address)
-    const interruptEpoch = this.interruptEpochs.get(address) ?? 0
+    const interruptEpoch = this.getInterruptEpoch(address)
     const item = entry.items.shift()
     if (!item) return
     if (entry.items.length === 0) {
@@ -740,8 +747,10 @@ export class HerdrQueueService {
             beforeTerminal: snapshotTerminal,
             notifySent: this.notifySent,
             onBeforeSend: () => {
-              if (!this.canRestoreTerminal(address, gen)) return false
-              if ((this.interruptEpochs.get(address) ?? 0) !== interruptEpoch) {
+              if (
+                !this.canRestoreTerminal(address, gen) ||
+                this.getInterruptEpoch(address) !== interruptEpoch
+              ) {
                 return false
               }
               const currentEntry = this.queues.get(address)

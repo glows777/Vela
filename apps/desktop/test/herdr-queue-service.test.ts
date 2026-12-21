@@ -94,6 +94,8 @@ type FakeClientHarness = {
   setFailNextSend(error: Error | null): void
   setFailNextKeys(error: Error | null): void
   setFailNextAttach(error: Error | null): void
+  setDeferNextGet(defer: boolean): void
+  resolvePendingGet(): void
   setDeferNextPut(defer: boolean): void
   resolvePendingPut(): void
   setDeferNextSend(defer: boolean): void
@@ -101,6 +103,7 @@ type FakeClientHarness = {
   setAttachAutomaticInput(enabled: boolean): void
   setAttachTerminalOverride(terminal: HerdrTerminal | null): void
   onSendHook?: (terminal: string, text: string) => void
+  readonly getCalls: string[]
   readonly putCalls: Array<{
     terminal: string
     name: string
@@ -135,6 +138,8 @@ function makeFakeQueueClient(
   let failNextSend: Error | null = null
   let failNextKeys: Error | null = null
   let failNextAttach: Error | null = null
+  let deferNextGet = false
+  let pendingGetResolve: (() => void) | null = null
   let deferNextPut = false
   let pendingPutResolve: (() => void) | null = null
   let deferNextSend = false
@@ -143,6 +148,7 @@ function makeFakeQueueClient(
   let attachTerminalOverride: HerdrTerminal | null = null
   let attachClosedCount = 0
 
+  const getCalls: string[] = []
   const putCalls: FakeClientHarness['putCalls'] = []
   const sendCalls: FakeClientHarness['sendCalls'] = []
   const keyCalls: FakeClientHarness['keyCalls'] = []
@@ -169,6 +175,13 @@ function makeFakeQueueClient(
     client: {
       getSnapshot: () => buildSnapshot(),
       async get(address) {
+        getCalls.push(address)
+        if (deferNextGet) {
+          deferNextGet = false
+          await new Promise<void>((resolve) => {
+            pendingGetResolve = resolve
+          })
+        }
         if (nextGetOverride) {
           const t = nextGetOverride
           nextGetOverride = null
@@ -287,6 +300,14 @@ function makeFakeQueueClient(
     setFailNextAttach(error) {
       failNextAttach = error
     },
+    setDeferNextGet(defer) {
+      deferNextGet = defer
+    },
+    resolvePendingGet() {
+      const fn = pendingGetResolve
+      pendingGetResolve = null
+      fn?.()
+    },
     setDeferNextPut(defer) {
       deferNextPut = defer
     },
@@ -309,6 +330,7 @@ function makeFakeQueueClient(
     setAttachTerminalOverride(terminal) {
       attachTerminalOverride = terminal
     },
+    getCalls,
     putCalls,
     sendCalls,
     keyCalls,
@@ -1166,6 +1188,117 @@ describe('HerdrQueueService', () => {
     await Bun.sleep(20)
     expect(fake.sendCalls).toHaveLength(2)
     expect(fake.getSnapshot().queues?.t1?.items).toHaveLength(1)
+  })
+
+  test('sendQueuedNow revalidates queue after readLiveHerdrTerminal when item is removed or queue is cleared mid-fetch', async () => {
+    const term = makeTerminal({
+      address: 't1',
+      status: { state: 'working', app: 'agy' },
+    })
+    const fake = makeFakeQueueClient([term])
+    const service = new HerdrQueueService({ client: fake.client })
+    activeServices.push(service)
+
+    // (a) Removing `first.id` while `client.get` is pending inside `sendQueuedNow({ id: first.id })`
+    //     MUST abort with dispatched=false and leave `second` completely untouched!
+    const first = service.enqueueMessage({ terminal: 't1', text: 'First item' })
+    const second = service.enqueueMessage({
+      terminal: 't1',
+      text: 'Second item',
+    })
+    fake.setDeferNextGet(true)
+    const pendingById = service.sendQueuedNow({ terminal: 't1', id: first.id })
+    await waitFor(() => fake.getCalls.length === 1, 1000, 'first get started')
+
+    expect(service.removeQueuedMessage({ terminal: 't1', id: first.id })).toBe(
+      true,
+    )
+    fake.resolvePendingGet()
+    const resA = await pendingById
+    expect(resA).toEqual({
+      dispatched: false,
+      steered: false,
+      uploadedPaths: [],
+    })
+    expect(fake.sendCalls).toEqual([])
+    expect(fake.getSnapshot().queues?.t1?.items.map((i) => i.id)).toEqual([
+      second.id,
+    ])
+
+    // (b) Calling `clearQueue` while `client.get` is pending inside `sendQueuedNow()`
+    //     MUST abort cleanly without dispatching detached items!
+    fake.setDeferNextGet(true)
+    const pendingHead = service.sendQueuedNow({ terminal: 't1' })
+    await waitFor(() => fake.getCalls.length === 2, 1000, 'second get started')
+
+    service.clearQueue('t1')
+    fake.resolvePendingGet()
+    const resB = await pendingHead
+    expect(resB).toEqual({
+      dispatched: false,
+      steered: false,
+      uploadedPaths: [],
+    })
+    expect(fake.sendCalls).toEqual([])
+    expect(fake.getSnapshot().queues).toBeUndefined()
+  })
+
+  test('steerMessage aborts cleanly before client.send when Stop (pauseOnInterrupt) arrives mid-upload or mid-get', async () => {
+    const term = makeTerminal({
+      address: 't1',
+      status: { state: 'working', app: 'agy' },
+    })
+    const fake = makeFakeQueueClient([term])
+    const service = new HerdrQueueService({ client: fake.client })
+    activeServices.push(service)
+
+    // (a) Stop clicked while attachment upload (`client.put`) is pending inside `steerMessage`.
+    fake.setDeferNextPut(true)
+    const pendingUploadSteer = service.steerMessage({
+      terminal: 't1',
+      text: 'Steer with file',
+      attachments: [
+        {
+          name: 'shot.png',
+          mimeType: 'image/png',
+          isImage: true,
+          size: 4,
+          dataBase64: Buffer.from('data').toString('base64'),
+        },
+      ],
+    })
+    await waitFor(() => fake.putCalls.length === 1, 1000, 'steer put started')
+
+    service.pauseOnInterrupt('t1')
+    fake.resolvePendingPut()
+    const abortedPut = await pendingUploadSteer
+    expect(abortedPut).toEqual({
+      dispatched: false,
+      steered: false,
+      engine: null,
+      uploadedPaths: ['/tmp/uploads/shot.png'],
+    })
+    expect(fake.sendCalls).toEqual([])
+    expect(fake.keyCalls).toEqual([])
+
+    // (b) Stop clicked while text-only `steerMessage` awaits `client.get`.
+    fake.setDeferNextGet(true)
+    const pendingGetSteer = service.steerMessage({
+      terminal: 't1',
+      text: 'Steer text only',
+    })
+    await waitFor(() => fake.getCalls.length === 1, 1000, 'steer get started')
+
+    service.pauseOnInterrupt('t1')
+    fake.resolvePendingGet()
+    const abortedGet = await pendingGetSteer
+    expect(abortedGet).toEqual({
+      dispatched: false,
+      steered: false,
+      engine: null,
+      uploadedPaths: [],
+    })
+    expect(fake.sendCalls).toEqual([])
   })
 
   test('IPC validation rejects oversize attachments, bad filenames, and empty payloads', async () => {

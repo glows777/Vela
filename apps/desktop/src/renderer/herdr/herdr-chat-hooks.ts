@@ -313,15 +313,15 @@ export function useHerdrSend({
             ...(contextPrefix ? { contextPrefix } : {}),
             ...(queueAttachments ? { attachments: queueAttachments } : {}),
           })
+          if (!res.dispatched) {
+            if (optId && isCurrent()) rollbackOptimistic(optId)
+            return false
+          }
           seedWarmPreviewsFromUploadedPaths(
             address,
             res.uploadedPaths,
             optimisticAttachments,
           )
-          if (!res.dispatched) {
-            if (optId && isCurrent()) rollbackOptimistic(optId)
-            return false
-          }
           return true
         }
 
