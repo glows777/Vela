@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.14.16] - 2026-12-21
+
 ### Added
 
 - Bundled the self-contained Apache-2.0 `@openartifactsai/cli` (`0.32.1`) Open Artifacts runtime into Vela Desktop (`Resources/open-artifacts` in packaged macOS/Linux builds, `update: 'bundled'`, zero manual installation required) so clicking **Start service** in **Settings → Artifacts** starts and connects to the shared local daemon on demand without blocking cold startup (`autoStart: false`). [#1094](https://github.com/glows777/Vela/issues/1094)
