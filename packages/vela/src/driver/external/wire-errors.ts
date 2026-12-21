@@ -385,10 +385,11 @@ export const WireErrorClassifier = {
         errorHint: error.errorHint,
       }
     }
-    const message = error instanceof Error ? error.message : String(error)
-    const kind = wireErrorKind(
-      WireErrorClassifier.classify({ engine, raw: error }),
-    )
+    const classified = WireErrorClassifier.classify({ engine, raw: error })
+    const kind = wireErrorKind(classified)
+    const rawMessage = error instanceof Error ? error.message : String(error)
+    const message =
+      sanitizeErrorDetail(rawMessage) ?? formatClassifiedWireError(classified)
     return {
       status: 'failed',
       error: message,

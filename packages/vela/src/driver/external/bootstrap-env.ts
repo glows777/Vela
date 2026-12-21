@@ -57,7 +57,11 @@ export function collectDeterministicPathDirs(
   const agentDir = options.agentDir?.trim()
   if (agentDir && isAbs(agentDir)) dirs.push(pathOps.join(agentDir, 'bin'))
 
-  const rawPath = env.PATH ?? (platform === 'win32' ? env.Path : undefined)
+  const rawPath =
+    env.PATH ??
+    (platform === 'win32'
+      ? Object.entries(env).find(([key]) => key.toLowerCase() === 'path')?.[1]
+      : undefined)
   if (rawPath) {
     for (const entry of rawPath.split(delimiter)) {
       const trimmed = entry.trim()
@@ -134,6 +138,13 @@ export function buildBootstrapEnv(
     nvmDir: options.nvmDir,
   })
   if (pathDirs.length > 0) {
+    if (platform === 'win32') {
+      for (const key of Object.keys(merged)) {
+        if (key !== 'PATH' && key.toLowerCase() === 'path') {
+          delete merged[key]
+        }
+      }
+    }
     merged.PATH = pathDirs.join(delimiter)
   }
   return merged
