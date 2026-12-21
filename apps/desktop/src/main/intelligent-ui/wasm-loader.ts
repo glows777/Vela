@@ -144,3 +144,64 @@ export async function createQuickJsModule(
   const offlineVariant = newVariant(quickjsVariant, { wasmBinary })
   return newQuickJSWASMModuleFromVariant(offlineVariant)
 }
+
+/**
+ * Runs a tiny throwaway warmup pass once per instantiated WASM module so host
+ * WebAssembly JIT tier-up completes outside any guest component's 30 ms CPU
+ * budget. Prevents cold-start false timeouts on the first non-trivial UI block
+ * while keeping the 30 ms interrupt guard strictly enforced for real loops.
+ */
+export function warmQuickJsModule(
+  qjs: QuickJSWASMModule,
+  runtimeSource: string,
+): void {
+  const runtime = qjs.newRuntime()
+  const context = runtime.newContext()
+  const noop = context.newFunction('__warmNoop', () => context.undefined)
+  let factory: ReturnType<typeof context.evalCode> | null = null
+  let bridge: ReturnType<typeof context.callFunction> | null = null
+  let setRenderFn: ReturnType<typeof context.getProp> | null = null
+  try {
+    runtime.setInterruptHandler(() => false)
+    factory = context.evalCode(runtimeSource, 'vela-ui-warmup-runtime.js')
+    if (factory.error) {
+      factory.error.dispose()
+      return
+    }
+    bridge = context.callFunction(factory.value, context.undefined, noop, noop)
+    if (bridge.error) {
+      bridge.error.dispose()
+      return
+    }
+    setRenderFn = context.getProp(bridge.value, 'setRenderFn')
+    for (let pass = 0; pass < 3; pass++) {
+      const comp = context.evalCode(
+        `(function(){
+          const [v, setV] = useState(${pass});
+          const rows = useMemo(() => Array.from({ length: 28 }, (_, i) => ({ ...{ id: \`r\${i}\` }, n: i + v })), [v]);
+          return __h(Stack, { gap: "sm" },
+            __h(Button, { onClick: () => setV(v + 1) }, v > 0 ? "Next" : "Go"),
+            rows.map((r) => __h(Text, { key: r.id, tone: "muted" }, \`\${r.id}:\${r.n}\`))
+          );
+        })`,
+        'vela-ui-warmup.js',
+      )
+      if (comp.error) {
+        comp.error.dispose()
+        break
+      }
+      const res = context.callFunction(setRenderFn, bridge.value, comp.value)
+      if (res.error) res.error.dispose()
+      else res.value.dispose()
+      comp.value.dispose()
+    }
+  } finally {
+    runtime.removeInterruptHandler()
+    setRenderFn?.dispose()
+    if (bridge && !bridge.error) bridge.value.dispose()
+    if (factory && !factory.error) factory.value.dispose()
+    noop.dispose()
+    context.dispose()
+    runtime.dispose()
+  }
+}

@@ -162,6 +162,7 @@ describe('HerdrContextRing, slash command helpers, and shortcut classifier', () 
     expect(items.map((i) => `${i.name}:${i.category}`)).toEqual([
       'btw:session',
       'side:session',
+      'ui:prompt',
       'compact:builtin',
       'login:terminal',
       'ship-it:skill',

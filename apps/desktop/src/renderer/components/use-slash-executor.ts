@@ -5,6 +5,7 @@ import {
   THINKING_LEVELS,
   type ThinkingLevel,
 } from '../../shared/bridge.ts'
+import { resolveUiSlashSubmission } from '../intelligent-ui/ui-command.ts'
 import {
   cloneDesktopSession,
   compactDesktopSession,
@@ -23,6 +24,8 @@ export type SlashExecutionResult = {
   handled: boolean
   notice?: string
   error?: string
+  /** Optional rewritten prompt text sent to `onSend` when `handled` is false. */
+  rewrittenText?: string
 }
 
 function desktopHotkeysText(): string {
@@ -89,6 +92,17 @@ export async function executeDesktopSlashCommand({
   const parsed = parseSlashInput(rawText)
   if (!parsed) return { handled: false }
   const { name, args } = parsed
+
+  if (name.toLowerCase() === 'ui') {
+    const resolved = resolveUiSlashSubmission(rawText)
+    if (resolved.kind === 'empty') {
+      return { handled: true, notice: resolved.hint }
+    }
+    if (resolved.kind === 'expand') {
+      return { handled: false, rewrittenText: resolved.expandedText }
+    }
+    return { handled: false }
+  }
 
   try {
     switch (name) {

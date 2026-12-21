@@ -494,8 +494,9 @@ export function VelaDiff({
         <div
           className={cn(
             'select-text text-[length:calc(var(--vela-chat-text-size)-0.5px)] leading-[1.65] text-ink',
-            granularity === 'line' &&
-              'overflow-x-auto rounded-inner border border-hairline bg-code px-3 py-2.5 font-mono text-[12px] whitespace-pre',
+            granularity === 'line'
+              ? 'overflow-x-auto rounded-inner border border-hairline bg-code px-3 py-2.5 font-mono text-[12px] whitespace-pre'
+              : 'whitespace-pre-wrap',
           )}
         >
           {before}
@@ -504,14 +505,15 @@ export function VelaDiff({
         <div
           className={cn(
             'select-text text-[length:calc(var(--vela-chat-text-size)-0.5px)] leading-[1.65] text-ink',
-            granularity === 'line' &&
-              'overflow-x-auto rounded-inner border border-hairline bg-code px-3 py-2.5 font-mono text-[12px] whitespace-pre',
+            granularity === 'line'
+              ? 'overflow-x-auto rounded-inner border border-hairline bg-code px-3 py-2.5 font-mono text-[12px] whitespace-pre'
+              : 'whitespace-pre-wrap',
           )}
         >
           {after}
         </div>
       ) : granularity === 'word' ? (
-        <div className="select-text text-[length:calc(var(--vela-chat-text-size)-0.5px)] leading-[1.7] text-ink">
+        <div className="select-text whitespace-pre-wrap text-[length:calc(var(--vela-chat-text-size)-0.5px)] leading-[1.7] text-ink">
           {wordOps.map((op) =>
             op.kind === 'del' ? (
               <del

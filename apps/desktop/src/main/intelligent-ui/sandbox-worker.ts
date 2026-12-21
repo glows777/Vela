@@ -35,7 +35,7 @@ import {
   validateSandboxActions,
   validateSandboxTree,
 } from './validate.ts'
-import { createQuickJsModule } from './wasm-loader.ts'
+import { createQuickJsModule, warmQuickJsModule } from './wasm-loader.ts'
 
 export type WorkerRequestMessage =
   | {
@@ -153,6 +153,9 @@ export function createSandboxHost(
       modulePromise = createQuickJsModule({
         wasmPath: options.wasmPath,
         mainDir: options.mainDir,
+      }).then((qjs) => {
+        warmQuickJsModule(qjs, VELA_UI_RUNTIME_SOURCE)
+        return qjs
       })
     }
     return modulePromise

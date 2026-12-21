@@ -45,6 +45,10 @@ import {
 } from '../herdr/herdr-sidebar-model.ts'
 import type { NewAgentPrefill } from '../herdr/new-agent-dialog.tsx'
 import { classifyHerdrTerminal } from '../herdr/view-helpers.ts'
+import {
+  resolveUiSlashSubmission,
+  UI_SLASH_COMMAND,
+} from '../intelligent-ui/ui-command.ts'
 import type { Snapshot } from '../store.ts'
 import { startSession, useStoreSelector } from '../store.ts'
 import { Select } from '../ui/select.tsx'
@@ -285,7 +289,7 @@ export function Home({
   const slashCommands = useMemo(
     () =>
       isHerdrTarget
-        ? undefined
+        ? [UI_SLASH_COMMAND]
         : buildDesktopSlashCommands(undefined, {
             hasSession: false,
             isLark: isLarkTarget,
@@ -401,7 +405,7 @@ export function Home({
                   <ComposerControls
                     onAttachFiles={isHerdrTarget ? undefined : pickFiles}
                     slashOpen={slashOpen}
-                    onToggleSlash={isHerdrTarget ? undefined : toggleSlash}
+                    onToggleSlash={toggleSlash}
                     targetControl={
                       <Select
                         compact
@@ -444,7 +448,14 @@ export function Home({
                 onSend={async (text, attachments, isCurrent) => {
                   setLaunchError('')
                   if (herdrTargetAgent && onLaunchHerdrAgent) {
-                    const body = text.trim()
+                    const uiCmd = resolveUiSlashSubmission(text)
+                    if (uiCmd.kind === 'empty') {
+                      if (isCurrent()) setLaunchError(uiCmd.hint)
+                      return false
+                    }
+                    const body = (
+                      uiCmd.kind === 'expand' ? uiCmd.expandedText : text
+                    ).trim()
                     if (!body) return false
                     try {
                       return await onLaunchHerdrAgent({

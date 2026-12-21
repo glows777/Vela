@@ -202,7 +202,9 @@ export function Composer({
               if (res.error)
                 setCommandBanner({ text: res.error, isError: true })
               else if (res.notice) setCommandBanner({ text: res.notice })
-              return res.handled
+              return res.rewrittenText !== undefined
+                ? { handled: res.handled, rewrittenBody: res.rewrittenText }
+                : res.handled
             } catch (cause) {
               setCommandBanner({ text: errorMessage(cause), isError: true })
               throw cause
