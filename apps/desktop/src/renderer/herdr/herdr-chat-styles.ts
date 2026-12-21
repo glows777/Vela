@@ -13,9 +13,9 @@ export const chatStyles = {
   titleGroup: 'flex flex-col min-w-0',
   titleRow: 'group/title flex items-center gap-1.5 min-w-0',
   title:
-    'm-0 text-ink text-[15px] font-semibold tracking-[-0.015em] leading-[1.2] truncate cursor-default select-none',
+    'm-0 [min-inline-size:min(100%,4ch)] text-ink text-[15px] font-semibold tracking-[-0.015em] leading-[1.2] truncate cursor-default select-none',
   renameBtn:
-    'hidden @[420px]:grid flex-none place-items-center size-[22px] p-0 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-subtle opacity-0 group-hover/title:opacity-100 focus-visible:opacity-100 hover:bg-menu-hover hover:text-ink [transition:opacity_120ms_var(--vela-ease-standard),background-color_120ms_var(--vela-ease-standard)]',
+    'hidden @[420px]:grid flex-none place-items-center w-0 h-[22px] overflow-hidden -ml-1.5 p-0 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-subtle opacity-0 group-hover/title:w-[22px] group-hover/title:ml-0 group-hover/title:opacity-100 focus-visible:w-[22px] focus-visible:ml-0 focus-visible:opacity-100 hover:bg-menu-hover hover:text-ink [transition:opacity_120ms_var(--vela-ease-standard),width_140ms_var(--vela-ease-standard),margin_140ms_var(--vela-ease-standard),background-color_120ms_var(--vela-ease-standard)]',
   subtitle:
     'm-0 text-muted font-mono text-[11px] leading-[1.3] truncate max-w-[360px]',
   machinePill:

@@ -47,10 +47,11 @@ function MobileStepRow({
         aria-hidden="true"
       >
         <span
+          data-mobile-step-circle={step}
           className={cn(
             'relative z-[1] grid size-[22px] flex-none place-items-center rounded-full font-mono text-[11px] font-semibold leading-none',
             status === 'done'
-              ? 'bg-live-dot text-[#ffffff]'
+              ? 'bg-live-dot text-on-button'
               : status === 'current'
                 ? 'bg-button text-on-button'
                 : 'bg-fill-quiet text-subtle',
@@ -60,8 +61,9 @@ function MobileStepRow({
         </span>
         {!isLast ? (
           <span
+            data-mobile-step-rail={step}
             className={cn(
-              'pointer-events-none absolute top-[24px] bottom-[-18px] left-1/2 w-[1.5px] -translate-x-1/2',
+              'pointer-events-none absolute top-[24px] bottom-[-32px] left-1/2 w-[1.5px] -translate-x-1/2',
               status === 'done' ? 'bg-live-dot/45' : 'bg-tree-guide',
             )}
           />
