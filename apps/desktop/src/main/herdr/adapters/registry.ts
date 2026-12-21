@@ -3,10 +3,16 @@
  */
 
 import { normalizeHerdrEngine } from '../../../shared/herdr.ts'
+import { claudeAdapter } from './claude/index.ts'
+import { piAdapter } from './pi/index.ts'
 import type { HerdrEngineAdapter, HerdrEngineId } from './types.ts'
 import { velaAdapter } from './vela/index.ts'
 
-const REGISTERED_ADAPTERS: readonly HerdrEngineAdapter[] = [velaAdapter]
+const REGISTERED_ADAPTERS: readonly HerdrEngineAdapter[] = [
+  velaAdapter,
+  claudeAdapter,
+  piAdapter,
+]
 
 export const ADAPTER_REGISTRY: ReadonlyMap<HerdrEngineId, HerdrEngineAdapter> =
   new Map(REGISTERED_ADAPTERS.map((adapter) => [adapter.id, adapter]))
