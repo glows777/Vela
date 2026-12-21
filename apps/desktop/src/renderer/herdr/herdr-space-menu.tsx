@@ -29,6 +29,7 @@ import { Field, Input } from '../components/field.tsx'
 import { errorMessage } from '../errors.ts'
 import { styles as formStyles } from '../frame/new-project-styles.ts'
 import { openDesktopFolder } from '../owner-api.ts'
+import { snapshot as storeSnapshot } from '../store-snapshot.ts'
 import {
   ensureTerminalProfile,
   resolveExternalTerminalName,
@@ -111,7 +112,10 @@ export async function handleHerdrSpaceContextMenu({
 
   const canOpenLocalFolder = machine === null && Boolean(space.folder)
   const terminalProfile = canOpenLocalFolder
-    ? await ensureTerminalProfile()
+    ? await ensureTerminalProfile({
+        defaultTerminal: storeSnapshot.settings?.defaultTerminal,
+        terminalAppearance: storeSnapshot.settings?.terminalAppearance,
+      })
     : null
   const terminalName = resolveExternalTerminalName(terminalProfile)
 

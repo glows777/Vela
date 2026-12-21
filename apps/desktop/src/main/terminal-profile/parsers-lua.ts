@@ -221,6 +221,44 @@ function parseLuaPaletteTable(
   return hasAnyPaletteColors(palette) ? palette : undefined
 }
 
+/**
+ * Replaces nested sub-config blocks (e.g. `config.window_frame = { ... }`,
+ * `config.window_frame = (function() ... end)()`, `font_rules = { ... }`,
+ * `tab_bar = { ... }`) with spaces so top-level `font` and `font_size` scanners
+ * never pick up tab-bar or rule overrides.
+ */
+function stripNamedLuaBlocks(code: string, names: readonly string[]): string {
+  const pattern = new RegExp(
+    `(?:^|[\\s{;,])(?:config\\.)?(?:${names.join('|')})\\s*=\\s*([{(])`,
+    'g',
+  )
+  const ranges: Array<[number, number]> = []
+  for (const match of code.matchAll(pattern)) {
+    if (match.index === undefined) continue
+    const openChar = match[1] as '{' | '('
+    const closeChar = openChar === '{' ? '}' : ')'
+    const openIdx = match.index + match[0].length - 1
+    const block = extractBalancedBlock(code, openIdx, openChar, closeChar)
+    if (!block) continue
+    let endIdx = block.endIndex
+    if (openChar === '(' && code.slice(endIdx, endIdx + 2) === '()') {
+      endIdx += 2
+    }
+    ranges.push([openIdx, endIdx])
+  }
+  if (ranges.length === 0) return code
+  let cursor = 0
+  const chunks: string[] = []
+  for (const [start, end] of ranges) {
+    if (start < cursor) continue
+    chunks.push(code.slice(cursor, start))
+    chunks.push(code.slice(start, end).replace(/[^\n]/g, ' '))
+    cursor = end
+  }
+  chunks.push(code.slice(cursor))
+  return chunks.join('')
+}
+
 function parseLuaFontFamilies(code: string): string[] {
   const families: string[] = []
   const addFamily = (raw: string) => {
@@ -228,16 +266,37 @@ function parseLuaFontFamilies(code: string): string[] {
     if (clean && !families.includes(clean)) families.push(clean)
   }
 
-  // Prefer explicit `config.font = ...` assignments over nested table fields (e.g. `font_rules`).
+  // 1. Prefer explicit `config.font = wezterm.font[_with_fallback](...)`.
   const configFontRe =
     /(?:^|[\s{;,])config\.font\s*=\s*(?:wezterm\.)?(font_with_fallback|font)\s*\(/g
-  const bareFontRe =
-    /(?:^|[\s{;,])font\s*=\s*(?:wezterm\.)?(font_with_fallback|font)\s*\(/g
   let lastMatch: RegExpExecArray | null = null
   for (const match of code.matchAll(configFontRe)) {
     lastMatch = match
   }
+
+  // 2. Support `local <ident> = wezterm.font[_with_fallback](...)` + `config.font = <ident>`
+  //    (used by Kaku's bundled `build_font_config()`).
   if (!lastMatch) {
+    const refRe = /(?:^|[\s{;,])config\.font\s*=\s*([A-Za-z_][A-Za-z0-9_]*)\b/g
+    let refIdent: string | undefined
+    for (const match of code.matchAll(refRe)) {
+      if (match[1] !== 'wezterm') refIdent = match[1]
+    }
+    if (refIdent) {
+      const localRe = new RegExp(
+        `(?:^|[\\s{;,])local\\s+${refIdent}\\s*=\\s*(?:wezterm\\.)?(font_with_fallback|font)\\s*\\(`,
+        'g',
+      )
+      for (const match of code.matchAll(localRe)) {
+        lastMatch = match
+      }
+    }
+  }
+
+  // 3. Fallback for table-return configs (`return { font = wezterm.font(...) }`).
+  if (!lastMatch) {
+    const bareFontRe =
+      /(?:^|[\s{;,])font\s*=\s*(?:wezterm\.)?(font_with_fallback|font)\s*\(/g
     for (const match of code.matchAll(bareFontRe)) {
       lastMatch = match
     }
@@ -360,50 +419,117 @@ function lastStringAssign(code: string, key: string): string | undefined {
   return value
 }
 
+type AdaptiveSchemeMatch = {
+  dark: string
+  light: string
+  startIndex: number
+  endIndex: number
+}
+
 function parseAdaptiveAppearanceSchemes(
   code: string,
-): { dark: string; light: string } | undefined {
+): AdaptiveSchemeMatch | undefined {
   if (!/get_appearance\s*\(/.test(code)) return undefined
-  // Pattern 1: `appearance:find('Dark') and 'DarkScheme' or 'LightScheme'`
-  const ternary =
-    /find\s*\(\s*['"]Dark['"][^)]*\)\s+and\s+(['"])([^'"]+)\1\s+or\s+(['"])([^'"]+)\3/.exec(
-      code,
-    )
-  if (ternary) {
-    return { dark: ternary[2]!, light: ternary[4]! }
+  let best: AdaptiveSchemeMatch | undefined
+  const record = (candidate: AdaptiveSchemeMatch) => {
+    if (!best || candidate.endIndex >= best.endIndex) best = candidate
   }
-  // Pattern 2: `if appearance:find 'Dark' then return 'DarkScheme' else return 'LightScheme' end`
-  const ifBranch =
-    /find\s*\(?\s*['"]Dark['"]\s*\)?[\s\S]{0,120}?then[\s\S]{0,60}?(?:return|=)\s*(['"])([^'"]+)\1[\s\S]{0,80}?else[\s\S]{0,60}?(?:return|=)\s*(['"])([^'"]+)\3/.exec(
-      code,
-    )
-  if (ifBranch) {
-    return { dark: ifBranch[2]!, light: ifBranch[4]! }
+
+  // Pattern 1: `appearance:find('Dark'|'Light') and 'SchemeA' or 'SchemeB'`
+  const ternaryRe =
+    /find\s*\(\s*['"](Dark|Light)['"][^)]*\)\s+and\s+(['"])([^'"]+)\2\s+or\s+(['"])([^'"]+)\4/g
+  for (const match of code.matchAll(ternaryRe)) {
+    if (match.index === undefined) continue
+    const isDarkFirst = match[1] === 'Dark'
+    record({
+      dark: isDarkFirst ? match[3]! : match[5]!,
+      light: isDarkFirst ? match[5]! : match[3]!,
+      startIndex: match.index,
+      endIndex: match.index + match[0].length,
+    })
   }
-  return undefined
+
+  // Pattern 2: `if ...:find('Dark'|'Light') then (return | config.color_scheme =) 'A' else ... 'B' end`
+  const ifBranchRe =
+    /find\s*\(?\s*['"](Dark|Light)['"][^)\n]*\)?[\s\S]{0,160}?then[\s\S]{0,120}?(?:return|(?:config\.)?color_scheme\s*=)\s*(['"])([^'"]+)\2[\s\S]{0,120}?else[\s\S]{0,120}?(?:return|(?:config\.)?color_scheme\s*=)\s*(['"])([^'"]+)\4[\s\S]{0,40}?\bend\b/g
+  for (const match of code.matchAll(ifBranchRe)) {
+    if (match.index === undefined) continue
+    const isDarkFirst = match[1] === 'Dark'
+    record({
+      dark: isDarkFirst ? match[3]! : match[5]!,
+      light: isDarkFirst ? match[5]! : match[3]!,
+      startIndex: match.index,
+      endIndex: match.index + match[0].length,
+    })
+  }
+
+  return best
+}
+
+function lastStandaloneColorScheme(
+  code: string,
+  adaptive: AdaptiveSchemeMatch | undefined,
+): { value: string; index: number } | undefined {
+  const re =
+    /(?:^|[\s{;,])(?:config\.)?color_scheme\s*=\s*(['"])((?:\\.|[^\\])*?)\1/g
+  let last: { value: string; index: number } | undefined
+  for (const match of code.matchAll(re)) {
+    if (match.index === undefined) continue
+    if (
+      adaptive &&
+      match.index >= adaptive.startIndex &&
+      match.index < adaptive.endIndex
+    ) {
+      continue
+    }
+    last = { value: unescapeLuaString(match[2]!), index: match.index }
+  }
+  return last
 }
 
 function parseLuaSource(rawSource: string): ParsedLuaConfig {
   const code = stripLuaComments(rawSource)
+  const topLevelCode = stripNamedLuaBlocks(code, [
+    'window_frame',
+    'font_rules',
+    'tab_bar',
+  ])
   const constants = extractConstTables(code)
 
-  const fontFamilies = parseLuaFontFamilies(code)
-  const fontSize = lastNumberAssign(code, 'font_size')
-  const lineHeight = lastNumberAssign(code, 'line_height')
-  const scrollback = lastNumberAssign(code, 'scrollback_lines')
-  const cursorRaw = lastStringAssign(code, 'default_cursor_style')
+  const fontFamilies = parseLuaFontFamilies(topLevelCode)
+  const fontSize = lastNumberAssign(topLevelCode, 'font_size')
+  const lineHeight = lastNumberAssign(topLevelCode, 'line_height')
+  const scrollback = lastNumberAssign(topLevelCode, 'scrollback_lines')
+  const cursorRaw = lastStringAssign(topLevelCode, 'default_cursor_style')
   const { cursorStyle, cursorBlink } = parseLuaCursorStyle(cursorRaw)
   const leftAltComposed = lastBoolAssign(
-    code,
+    topLevelCode,
     'send_composed_key_when_left_alt_is_pressed',
   )
   const rightAltComposed = lastBoolAssign(
-    code,
+    topLevelCode,
     'send_composed_key_when_right_alt_is_pressed',
   )
 
-  const colorScheme = lastStringAssign(code, 'color_scheme')
-  const adaptiveSchemes = parseAdaptiveAppearanceSchemes(code)
+  const adaptiveMatch = parseAdaptiveAppearanceSchemes(topLevelCode)
+  const standaloneColorScheme = lastStandaloneColorScheme(
+    topLevelCode,
+    adaptiveMatch,
+  )
+  const hasLaterStaticScheme = Boolean(
+    standaloneColorScheme &&
+      standaloneColorScheme.value.toLowerCase() !== 'auto' &&
+      (!adaptiveMatch || standaloneColorScheme.index > adaptiveMatch.endIndex),
+  )
+  const colorScheme = hasLaterStaticScheme
+    ? standaloneColorScheme?.value
+    : adaptiveMatch
+      ? undefined
+      : standaloneColorScheme?.value
+  const adaptiveSchemes =
+    adaptiveMatch && !hasLaterStaticScheme
+      ? { dark: adaptiveMatch.dark, light: adaptiveMatch.light }
+      : undefined
 
   const colorSchemes: Record<string, TerminalPalette> = {}
   const schemeRe =

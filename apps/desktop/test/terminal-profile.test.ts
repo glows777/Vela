@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -43,6 +44,11 @@ import {
   parseXmlPlist,
 } from '../src/main/terminal-profile/plist.ts'
 import {
+  beginTerminalPrefSave,
+  finishTerminalPrefSave,
+} from '../src/renderer/store-snapshot.ts'
+import {
+  ensureTerminalProfile,
   formatTerminalProfileSummary,
   resolveExternalTerminalName,
 } from '../src/renderer/terminal-profile-store.ts'
@@ -282,6 +288,7 @@ describe('static read-only terminal config parsers', () => {
     const parsed = parseKakuConfig({
       userConfig: { path: '/fixture/kaku.lua', content: userLua },
     })
+    expect(existsSync(sentinel)).toBe(false)
     expect(parsed.sourceAppId).toBe('kaku')
     expect(parsed.fontFamilies).toEqual(['Maple Mono', 'PingFang SC'])
     expect(parsed.fontSize).toBe(15)
@@ -349,6 +356,95 @@ describe('static read-only terminal config parsers', () => {
     expect(parsed.optionAsMeta).toBe('none')
     expect(parsed.lightPalette?.background).toBe('#e1e2e7')
     expect(parsed.darkPalette?.background).toBe('#1a1b26')
+
+    // Direct `if ... get_appearance():find('Dark') then config.color_scheme = ... else ... end`
+    // must keep BOTH lightPalette and darkPalette instead of freezing on the `else` scheme.
+    const ifElseWezTerm = parseWezTermConfig({
+      path: '/fixture/wezterm-ifelse.lua',
+      content: `
+        local wezterm = require 'wezterm'
+        local config = wezterm.config_builder()
+        if wezterm.gui.get_appearance():find('Dark') then
+          config.color_scheme = 'Catppuccin Mocha'
+        else
+          config.color_scheme = 'Catppuccin Latte'
+        end
+        return config
+      `,
+    })
+    expect(ifElseWezTerm.palette).toBeUndefined()
+    expect(ifElseWezTerm.colorSchemeName).toBe(
+      'Catppuccin Latte / Catppuccin Mocha',
+    )
+    expect(ifElseWezTerm.darkPalette?.background).toBe('#1e1e2e')
+    expect(ifElseWezTerm.lightPalette?.background).toBe('#eff1f5')
+
+    // Same `if/else` adaptive scheme in Kaku user config preserves adaptive palettes.
+    const ifElseKaku = parseKakuConfig({
+      userConfig: {
+        path: '/fixture/kaku-ifelse.lua',
+        content: `
+          if wezterm.gui.get_appearance():find('Dark') then
+            config.color_scheme = 'Catppuccin Mocha'
+          else
+            config.color_scheme = 'Catppuccin Latte'
+          end
+        `,
+      },
+    })
+    expect(ifElseKaku.palette).toBeUndefined()
+    expect(ifElseKaku.colorSchemeName).toBe(
+      'Catppuccin Latte / Catppuccin Mocha',
+    )
+    expect(ifElseKaku.darkPalette?.background).toBe('#1e1e2e')
+    expect(ifElseKaku.lightPalette?.background).toBe('#eff1f5')
+  })
+
+  test('Kaku bundled parser ignores config.window_frame font/font_size IIFE and resolves local font fallback stack', () => {
+    const bundledLua = `
+      local function build_font_config(is_light)
+        local font = wezterm.font_with_fallback({
+          { family = 'JetBrains Mono', weight = 'Regular' },
+          { family = 'PingFang SC', weight = 'Regular' },
+          'Apple Symbols',
+          'Apple Color Emoji',
+        })
+        local font_rules = {
+          {
+            intensity = 'Bold',
+            font = wezterm.font({ family = 'Ignored Rule Font' }),
+          },
+        }
+        return font, font_rules
+      end
+      do
+        local font, font_rules = build_font_config(false)
+        config.font = font
+        config.font_rules = font_rules
+      end
+      config.font_size = get_font_size()
+      config.line_height = 1.28
+      config.window_frame = (function()
+        return {
+          font = wezterm.font({ family = 'JetBrains Mono', weight = 'Bold' }),
+          font_size = 14.0,
+        }
+      end)()
+    `
+    const parsed = parseKakuConfig({
+      bundledConfig: {
+        path: '/Applications/Kaku.app/Contents/Resources/kaku.lua',
+        content: bundledLua,
+      },
+    })
+    expect(parsed.fontFamilies).toEqual([
+      'JetBrains Mono',
+      'PingFang SC',
+      'Apple Symbols',
+      'Apple Color Emoji',
+    ])
+    expect(parsed.fontSize).toBeUndefined()
+    expect(parsed.lineHeight).toBe(1.28)
   })
 
   test('Ghostty parser handles adaptive themes, custom theme files, palette overrides, and path traversal guard', () => {
@@ -888,6 +984,95 @@ describe('external folder open, preferences, and local IPC wiring', () => {
     } finally {
       if (prevDesktopHome === undefined) delete process.env.VELA_DESKTOP_HOME
       else process.env.VELA_DESKTOP_HOME = prevDesktopHome
+    }
+  })
+
+  test('ensureTerminalProfile waits for in-flight preference save and drops stale pre-save responses', async () => {
+    const prevWindow = (globalThis as { window?: unknown }).window
+    const makeSnap = (
+      id: 'kaku' | 'ghostty',
+      configured: 'auto' | 'ghostty',
+    ): TerminalProfileSnapshot => ({
+      configuredApp: configured,
+      appearanceMode: 'system',
+      detectedDefaultApp: {
+        id: 'kaku',
+        name: 'Kaku',
+        bundleId: 'fun.tw93.kaku',
+        installed: true,
+      },
+      resolvedApp:
+        id === 'ghostty'
+          ? {
+              id: 'ghostty',
+              name: 'Ghostty',
+              bundleId: 'com.mitchellh.ghostty',
+              installed: true,
+            }
+          : {
+              id: 'kaku',
+              name: 'Kaku',
+              bundleId: 'fun.tw93.kaku',
+              installed: true,
+            },
+      resolutionSource: configured === 'auto' ? 'launchservices' : 'preference',
+      installedApps: [],
+      profile: null,
+    })
+
+    let persisted: 'auto' | 'ghostty' = 'auto'
+    let callCount = 0
+    let resolveSlowStale: ((snap: TerminalProfileSnapshot) => void) | undefined
+    ;(globalThis as { window?: unknown }).window = {
+      vela: {
+        getTerminalProfile: () => {
+          callCount += 1
+          if (callCount === 1) {
+            return new Promise<TerminalProfileSnapshot>((resolve) => {
+              resolveSlowStale = resolve
+            })
+          }
+          return Promise.resolve(
+            persisted === 'ghostty'
+              ? makeSnap('ghostty', 'ghostty')
+              : makeSnap('kaku', 'auto'),
+          )
+        },
+      },
+    }
+
+    try {
+      // Kick off a slow pre-save fetch (#1) that has not resolved yet.
+      const slowInitial = ensureTerminalProfile({ defaultTerminal: 'auto' })
+
+      // Meanwhile, user switches default terminal to Ghostty (optimistic save begins).
+      beginTerminalPrefSave()
+      const pendingEnsure = ensureTerminalProfile({
+        defaultTerminal: 'ghostty',
+      })
+      await new Promise((r) => setTimeout(r, 25))
+      persisted = 'ghostty'
+      finishTerminalPrefSave()
+
+      const updated = await pendingEnsure
+      expect(updated?.configuredApp).toBe('ghostty')
+      expect(updated?.resolvedApp.id).toBe('ghostty')
+
+      // Now the slow pre-save response (#1) arrives late — monotonic sequence guard MUST drop it!
+      resolveSlowStale?.(makeSnap('kaku', 'auto'))
+      await slowInitial
+      const afterLateStale = await ensureTerminalProfile({
+        defaultTerminal: 'ghostty',
+      })
+      expect(afterLateStale?.configuredApp).toBe('ghostty')
+      expect(afterLateStale?.resolvedApp.id).toBe('ghostty')
+      expect(callCount).toBeGreaterThanOrEqual(2)
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window
+      } else {
+        ;(globalThis as { window?: unknown }).window = prevWindow
+      }
     }
   })
 })

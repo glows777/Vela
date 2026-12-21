@@ -1,7 +1,8 @@
 /**
  * Lightweight renderer-side cache and formatting helpers for `TerminalProfileSnapshot`.
  * Shared by Settings, Project cards/settings, and Herdr folder actions so every surface
- * displays the same detected terminal name without redundant IPC round-trips.
+ * displays the same detected terminal name without redundant IPC round-trips, while
+ * guaranteeing fresh post-save reloads after `store.savePreferences` commits to disk.
  */
 
 import { useCallback, useEffect, useState } from 'react'
@@ -14,12 +15,20 @@ import type {
 } from '../shared/bridge.ts'
 import { errorMessage } from './errors.ts'
 import { getTerminalProfile } from './owner-api.ts'
+import {
+  getTerminalPrefSaveState,
+  onTerminalPrefCommitted,
+  waitForTerminalPrefSave,
+} from './store-snapshot.ts'
 import { vela } from './vela.ts'
 
 type Listener = (snapshot: TerminalProfileSnapshot | null) => void
 
 let cachedSnapshot: TerminalProfileSnapshot | null = null
+let cachedCommittedSeq = -1
+let latestFetchSeq = 0
 let inflight: Promise<TerminalProfileSnapshot | null> | null = null
+let inflightCommittedSeq = -1
 const listeners = new Set<Listener>()
 
 function notify(next: TerminalProfileSnapshot | null) {
@@ -27,31 +36,112 @@ function notify(next: TerminalProfileSnapshot | null) {
   for (const listener of listeners) listener(next)
 }
 
-function canFetchTerminalProfile(): boolean {
-  return typeof vela?.getTerminalProfile === 'function'
+function resolveProfileFetcher():
+  | (() => Promise<TerminalProfileSnapshot>)
+  | null {
+  if (typeof vela?.getTerminalProfile === 'function') {
+    return () => getTerminalProfile()
+  }
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.vela?.getTerminalProfile === 'function'
+  ) {
+    return () => window.vela.getTerminalProfile()
+  }
+  return null
 }
 
-/** Refreshes the cached `TerminalProfileSnapshot` from main (deduping concurrent calls). */
-function refreshTerminalProfile(): Promise<TerminalProfileSnapshot | null> {
-  if (!canFetchTerminalProfile()) return Promise.resolve(cachedSnapshot)
-  if (!inflight) {
-    inflight = getTerminalProfile()
-      .then((next) => {
+function canFetchTerminalProfile(): boolean {
+  return resolveProfileFetcher() !== null
+}
+
+function isCacheFresh(expected?: {
+  defaultTerminal?: TerminalAppId
+  terminalAppearance?: TerminalAppearanceMode
+}): boolean {
+  if (cachedSnapshot === null) return false
+  const saveState = getTerminalPrefSaveState()
+  if (saveState.inFlight > 0) return false
+  if (cachedCommittedSeq !== saveState.committedSeq) return false
+  if (
+    expected?.defaultTerminal !== undefined &&
+    cachedSnapshot.configuredApp !== expected.defaultTerminal
+  ) {
+    return false
+  }
+  if (
+    expected?.terminalAppearance !== undefined &&
+    cachedSnapshot.appearanceMode !== expected.terminalAppearance
+  ) {
+    return false
+  }
+  return true
+}
+
+/**
+ * Refreshes the cached `TerminalProfileSnapshot` from main.
+ * Uses a monotonic fetch sequence so stale pre-save responses can never overwrite
+ * a newer post-save snapshot, and bypasses coalescing when `force` is true.
+ */
+function refreshTerminalProfile(options?: {
+  force?: boolean
+}): Promise<TerminalProfileSnapshot | null> {
+  const fetcher = resolveProfileFetcher()
+  if (!fetcher) return Promise.resolve(cachedSnapshot)
+  const startedCommittedSeq = getTerminalPrefSaveState().committedSeq
+  if (
+    !options?.force &&
+    inflight &&
+    inflightCommittedSeq === startedCommittedSeq
+  ) {
+    return inflight
+  }
+  const seq = ++latestFetchSeq
+  const request = fetcher()
+    .then((next) => {
+      if (seq === latestFetchSeq) {
+        cachedCommittedSeq = Math.max(
+          startedCommittedSeq,
+          getTerminalPrefSaveState().committedSeq,
+        )
         notify(next)
         return next
-      })
-      .finally(() => {
+      }
+      return cachedSnapshot
+    })
+    .finally(() => {
+      if (inflight === request) {
         inflight = null
-      })
-  }
-  return inflight
+        inflightCommittedSeq = -1
+      }
+    })
+  inflight = request
+  inflightCommittedSeq = startedCommittedSeq
+  return request
 }
 
-/** Returns cached snapshot immediately if available, otherwise fetches once cleanly. */
-export async function ensureTerminalProfile(): Promise<TerminalProfileSnapshot | null> {
-  if (cachedSnapshot) return cachedSnapshot
+// Always force a non-coalesced reload after `store.savePreferences` persists or rolls back
+// `defaultTerminal` / `terminalAppearance` on disk.
+onTerminalPrefCommitted(() => {
+  if (!canFetchTerminalProfile()) return
+  if (cachedSnapshot === null && inflight === null && listeners.size === 0) {
+    return
+  }
+  void refreshTerminalProfile({ force: true }).catch(() => {})
+})
+
+/**
+ * Returns the cached snapshot when it matches the latest committed preferences,
+ * waiting for any in-flight preference save and refreshing when stale or absent.
+ */
+export async function ensureTerminalProfile(expected?: {
+  defaultTerminal?: TerminalAppId
+  terminalAppearance?: TerminalAppearanceMode
+}): Promise<TerminalProfileSnapshot | null> {
+  await waitForTerminalPrefSave()
+  if (isCacheFresh(expected)) return cachedSnapshot
   try {
-    return await refreshTerminalProfile()
+    return await refreshTerminalProfile({ force: cachedSnapshot !== null })
   } catch {
     return cachedSnapshot
   }
@@ -83,7 +173,7 @@ export function useTerminalProfile(
     }
   }, [])
 
-  const runFetch = useCallback(async () => {
+  const runFetch = useCallback(async (force = true) => {
     if (!canFetchTerminalProfile()) {
       setLoading(false)
       return
@@ -91,7 +181,7 @@ export function useTerminalProfile(
     setLoading(true)
     setError('')
     try {
-      const next = await refreshTerminalProfile()
+      const next = await refreshTerminalProfile({ force })
       setSnapshot(next)
     } catch (cause) {
       setError(errorMessage(cause))
@@ -101,21 +191,23 @@ export function useTerminalProfile(
   }, [])
 
   useEffect(() => {
-    const needsSync =
-      cachedSnapshot === null ||
-      (defaultTerminal !== undefined &&
-        cachedSnapshot.configuredApp !== defaultTerminal) ||
-      (terminalAppearance !== undefined &&
-        cachedSnapshot.appearanceMode !== terminalAppearance)
-    if (!needsSync) {
+    // While `store.savePreferences` is writing to disk, wait for `onTerminalPrefCommitted`
+    // instead of firing a pre-save `getTerminalProfile()` that would read stale disk state.
+    if (getTerminalPrefSaveState().inFlight > 0) return
+    if (isCacheFresh({ defaultTerminal, terminalAppearance })) {
       setSnapshot(cachedSnapshot)
       setLoading(false)
       return
     }
-    void runFetch()
+    void runFetch(cachedSnapshot !== null)
   }, [defaultTerminal, terminalAppearance, runFetch])
 
-  return { snapshot, loading, error, refresh: runFetch }
+  return {
+    snapshot,
+    loading,
+    error,
+    refresh: () => runFetch(true),
+  }
 }
 
 /** Display name for external open actions (e.g. `Kaku`, `Ghostty`, fallback `Terminal`). */

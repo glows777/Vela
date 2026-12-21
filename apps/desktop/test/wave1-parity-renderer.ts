@@ -134,19 +134,32 @@ export async function verifyWave1Parity(
         },
       })
 
+      let persistedDefaultTerminal = settings.defaultTerminal ?? 'auto'
+      let persistedTerminalAppearance = settings.terminalAppearance ?? 'system'
+
       const bridge: Partial<DesktopBridge> = {
         settings: async () => ({ ...settings }),
         savePreferences: async (patch) => {
           prefPatches.push({ ...patch })
+          // Simulate real main-process async disk persistence occurring AFTER
+          // store.savePreferences publishes optimistic settings to React.
+          if (
+            patch.defaultTerminal !== undefined ||
+            patch.terminalAppearance !== undefined
+          ) {
+            await new Promise((r) => setTimeout(r, 40))
+          }
           if (patch.defaultDriver !== undefined) {
             settings.defaultDriver =
               patch.defaultDriver === 'vela' ? undefined : patch.defaultDriver
           }
           if (patch.defaultTerminal !== undefined) {
             settings.defaultTerminal = patch.defaultTerminal
+            persistedDefaultTerminal = patch.defaultTerminal
           }
           if (patch.terminalAppearance !== undefined) {
             settings.terminalAppearance = patch.terminalAppearance
+            persistedTerminalAppearance = patch.terminalAppearance
           }
           if (typeof patch.notificationsMuted === 'boolean') {
             settings.notificationsMuted = patch.notificationsMuted
@@ -174,7 +187,7 @@ export async function verifyWave1Parity(
                   bundleId: 'com.apple.Terminal',
                   installed: true,
                 }
-                const configured = settings.defaultTerminal ?? 'auto'
+                const configured = persistedDefaultTerminal
                 const resolved =
                   configured === 'ghostty'
                     ? ghostty
@@ -183,7 +196,7 @@ export async function verifyWave1Parity(
                       : kaku
                 return {
                   configuredApp: configured,
-                  appearanceMode: settings.terminalAppearance ?? 'system',
+                  appearanceMode: persistedTerminalAppearance,
                   detectedDefaultApp: kaku,
                   resolvedApp: resolved,
                   resolutionSource:
