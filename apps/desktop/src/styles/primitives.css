@@ -2088,7 +2088,7 @@
     }
   }
 
-  /* Unfocused terminal horizontal scroll matches dark terminal surface cleanly. */
+  /* Unfocused terminal scrollbars match dark terminal surface cleanly. */
   .vela-terminal-scroll {
     scrollbar-width: thin;
     scrollbar-color: var(--vela-terminal-border) transparent;

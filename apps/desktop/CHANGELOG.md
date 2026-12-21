@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed Desktop Terminal mode switching, cold-mount resizing, and unfocused viewport clipping: kept the active `HerdrTerminalStage` / `TerminalPane` mounted (hidden and `inert`, without `display: none`) across `Chat ↔ Terminal` toggles within the same live session so switching back preserves the PTY attach stream and scrollback position without leaking Chat keystrokes or hogging size leadership (and detaches immediately on agent switch or exit); pre-warmed `ensureTerminalProfile()` on startup, bounded-waited for terminal profile + `document.fonts.ready` before initial fit/attach, and floated the `Connecting…` status bar so cold mounts emit at most one `RESIZE` with zero `13px → 16px` churn; and switched unfocused `TerminalPane` scroll containers to `overflow-auto` with bottom-pinned auto-scroll and vertical/horizontal scrollbar click guards so tall remote terminals (e.g. `188×51`) immediately show their bottom prompt with zero `RESIZE`. [#1116](https://github.com/glows777/Vela/issues/1116)
+
 ## [0.14.17] - 2026-12-21
 
 ### Added

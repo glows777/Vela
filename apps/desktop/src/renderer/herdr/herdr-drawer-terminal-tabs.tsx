@@ -289,7 +289,8 @@ export function useHerdrDrawerController({
   const [trackedAddress, setTrackedAddress] = useState(terminal.address)
   const lastSpaceTerminalRef = useRef<string | null>(null)
 
-  if (trackedAddress !== terminal.address) {
+  const addressChanged = trackedAddress !== terminal.address
+  if (addressChanged) {
     setTrackedAddress(terminal.address)
     setViewModeState(initialViewMode)
     setDrawer(initialDrawer)
@@ -299,6 +300,15 @@ export function useHerdrDrawerController({
     setPendingSpawn(null)
     lastSpaceTerminalRef.current = null
   }
+
+  const currentViewMode = addressChanged ? initialViewMode : viewMode
+  const currentDrawer = addressChanged ? initialDrawer : drawer
+  const currentMaximized = addressChanged ? false : maximized
+  const currentTerminalAutoFocus = addressChanged
+    ? initialViewMode === 'terminal'
+    : terminalAutoFocus
+  const currentSelectedAddress = addressChanged ? null : selectedAddress
+  const currentPendingSpawn = addressChanged ? null : pendingSpawn
 
   const spaceContext = useMemo(
     () => resolveHerdrSpaceContext(terminal, snapshot),
@@ -325,15 +335,15 @@ export function useHerdrDrawerController({
   const canUseTerminalMode =
     isLive && (isGuiChat || awaitingTranscript || startupActive)
   const effectiveViewMode: HerdrViewMode = canUseTerminalMode
-    ? viewMode
+    ? currentViewMode
     : 'chat'
-  const effectiveDrawer: HerdrDrawerTab | null = drawer
+  const effectiveDrawer: HerdrDrawerTab | null = currentDrawer
 
   const activeTerminalAddress = resolveActiveDrawerTerminalAddress(
     terminal.address,
-    selectedAddress,
+    currentSelectedAddress,
     spaceContext.spaceTerminals,
-    pendingSpawn?.address,
+    currentPendingSpawn?.address,
   )
 
   const setViewMode = useCallback(
@@ -451,11 +461,11 @@ export function useHerdrDrawerController({
   return {
     effectiveViewMode,
     effectiveDrawer,
-    isMaximized: Boolean(effectiveDrawer && maximized),
-    terminalAutoFocus,
+    isMaximized: Boolean(effectiveDrawer && currentMaximized),
+    terminalAutoFocus: currentTerminalAutoFocus,
     spaceContext,
     activeTerminalAddress,
-    pendingSpawn,
+    pendingSpawn: currentPendingSpawn,
     setViewMode,
     toggleViewMode,
     toggleDrawer,
@@ -481,6 +491,7 @@ export function HerdrDrawerTerminalTabs({
   spaceContext,
   activeAddress,
   pendingSpawn,
+  visible = true,
   onSelectAddress,
   onSpawnedTerminal,
   onKilledAddress,
@@ -489,6 +500,7 @@ export function HerdrDrawerTerminalTabs({
   spaceContext: HerdrDrawerSpaceContext
   activeAddress: string
   pendingSpawn: { address: string; title: string } | null
+  visible?: boolean
   onSelectAddress: (address: string) => void
   onSpawnedTerminal: (created: HerdrTerminal) => void
   onKilledAddress: (address: string) => void
@@ -544,6 +556,11 @@ export function HerdrDrawerTerminalTabs({
   }
 
   useEffect(() => {
+    if (!visible) setConfirmClose(null)
+  }, [visible])
+
+  useEffect(() => {
+    if (!visible) return
     void tabs.length
     const list = tablistRef.current
     if (!list || !activeAddress) return
@@ -555,7 +572,7 @@ export function HerdrDrawerTerminalTabs({
     if (typeof scrollTarget?.scrollIntoView === 'function') {
       scrollTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     }
-  }, [activeAddress, tabs.length])
+  }, [activeAddress, tabs.length, visible])
 
   const handleSpawnShell = async () => {
     if (spawningRef.current || spaceContext.connection !== 'connected') return
