@@ -219,9 +219,13 @@ export function parseClaudeTranscript(
     if (!msg) continue
 
     if (entry.type === 'assistant') {
-      const rowModel =
+      const rawModel =
         typeof msg.model === 'string' && msg.model.trim()
           ? msg.model.trim()
+          : undefined
+      const rowModel =
+        rawModel && rawModel.toLowerCase() !== '<synthetic>'
+          ? rawModel
           : undefined
       if (rowModel) {
         model = rowModel

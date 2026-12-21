@@ -7,6 +7,7 @@ import {
   asRecord,
   buildContextUsage,
   formatHcText,
+  inferKnownContextWindow,
   parseIndexedLineRecord,
   readNonNegativeNumber,
   readPositiveNumber,
@@ -500,8 +501,7 @@ export function parseCodexTranscript(
     }
   }
 
-  const maxTokens =
-    contextWindow ?? (model && /gpt-5|codex/i.test(model) ? 272_000 : 200_000)
+  const maxTokens = contextWindow ?? inferKnownContextWindow(model)
   const contextUsage =
     latestUsedTokens !== null
       ? buildContextUsage(latestUsedTokens, maxTokens)
