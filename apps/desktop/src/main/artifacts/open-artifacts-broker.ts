@@ -188,6 +188,44 @@ function parseBrokerRemote(
   return origins.length > 0 ? { type: raw.type, origins } : undefined
 }
 
+type BrokerInbox = Awaited<ReturnType<HarnessClient['attach']>>['inbox']
+type BrokerInboxMessage = BrokerInbox[number]
+
+function toInboxWakeParams(
+  message: BrokerInboxMessage,
+  ref: { session?: string | null; workspace?: string | null },
+): HarnessWakeParams | null {
+  const raw = message as unknown as Record<string, unknown>
+  if (
+    raw.kind !== 'wake' ||
+    typeof raw.text !== 'string' ||
+    !raw.text ||
+    !raw.source ||
+    typeof raw.source !== 'object'
+  ) {
+    return null
+  }
+  const source = raw.source as Record<string, unknown>
+  return {
+    session: ref.session ?? null,
+    workspace: ref.workspace ?? null,
+    artifact:
+      typeof raw.artifact === 'string'
+        ? raw.artifact
+        : typeof source.url === 'string'
+          ? source.url
+          : '',
+    artifactId:
+      typeof raw.artifactId === 'string'
+        ? raw.artifactId
+        : typeof source.artifactId === 'string'
+          ? source.artifactId
+          : '',
+    text: raw.text,
+    source: raw.source as HarnessWakeParams['source'],
+  }
+}
+
 export type OpenArtifactsNativeBrokerDeps = {
   resolvedHome: string | undefined
   env: Record<string, string | undefined>
@@ -213,6 +251,10 @@ export class OpenArtifactsNativeBroker {
   private readonly externalInitPromises = new Map<
     OpenArtifactsExternalHarness,
     Promise<HarnessClient | null>
+  >()
+  private readonly attachedKeysByClient = new WeakMap<
+    HarnessClient,
+    Set<string>
   >()
   private readonly remoteOk: ReturnType<typeof remoteGate>
   private disposed = false
@@ -279,14 +321,7 @@ export class OpenArtifactsNativeBroker {
       return
     }
     if (!ext) return
-    await ext.attach(attachParams).catch((error) => {
-      this.deps.log(
-        `open-artifacts native ${harness} attach ${sessionId}: ${errorMessageOf(error)}`,
-      )
-      if (!ext.connected && !this.disposed && this.hasBindingsFor(harness)) {
-        ext.reconnect()
-      }
-    })
+    await this.attachExternalAndHandOver(harness, ext, key, attachParams)
   }
 
   async setStatus(
@@ -347,6 +382,7 @@ export class OpenArtifactsNativeBroker {
 
     const ext = this.externalClients.get(harness)
     if (ext) {
+      this.attachedKeysByClient.get(ext)?.delete(key)
       await detachQuietly(
         () => ext.detach(target),
         `open-artifacts native ${harness} detach ${sessionId}`,
@@ -386,9 +422,15 @@ export class OpenArtifactsNativeBroker {
         if (
           ext.connected &&
           !this.disposed &&
-          this.bindingsByKey.get(key) === binding
+          this.bindingsByKey.get(key) === binding &&
+          !this.attachedKeysByClient.get(ext)?.has(key)
         ) {
-          await ext.attach(params)
+          await this.attachExternalAndHandOver(
+            binding.harness,
+            ext,
+            key,
+            params,
+          )
         }
       }),
     )
@@ -469,6 +511,7 @@ export class OpenArtifactsNativeBroker {
     if (this.disposed || this.externalClients.get(harnessName) !== client) {
       return
     }
+    const registered = this.attachedKeysByClient.get(client)
     const bindings = [...this.bindingsByKey.values()].filter(
       (item) => item.harness === harnessName,
     )
@@ -478,11 +521,12 @@ export class OpenArtifactsNativeBroker {
         if (
           this.disposed ||
           !client.connected ||
-          this.bindingsByKey.get(key) !== binding
+          this.bindingsByKey.get(key) !== binding ||
+          registered?.has(key)
         ) {
           return
         }
-        await client.attach({
+        await this.attachExternalAndHandOver(harnessName, client, key, {
           session: binding.sessionId,
           workspace: binding.workspace,
           ...(binding.title !== undefined ? { title: binding.title } : {}),
@@ -490,6 +534,84 @@ export class OpenArtifactsNativeBroker {
         })
       }),
     )
+  }
+
+  private async attachExternalAndHandOver(
+    harnessName: OpenArtifactsExternalHarness,
+    client: HarnessClient,
+    key: string,
+    params: {
+      session: string
+      workspace: string | null
+      title?: string
+      status?: OpenArtifactsSessionStatus
+    },
+  ): Promise<void> {
+    let registered = this.attachedKeysByClient.get(client)
+    if (!registered) {
+      registered = new Set<string>()
+      this.attachedKeysByClient.set(client, registered)
+    }
+    registered.add(key)
+    try {
+      const result = await client.attach(params)
+      await this.handOverExternalInbox(
+        harnessName,
+        client,
+        params,
+        result.inbox,
+      )
+    } catch (error) {
+      this.deps.log(
+        `open-artifacts native ${harnessName} attach ${params.session}: ${errorMessageOf(error)}`,
+      )
+      if (
+        !client.connected &&
+        !this.disposed &&
+        this.hasBindingsFor(harnessName)
+      ) {
+        client.reconnect()
+      }
+    }
+  }
+
+  private async handOverExternalInbox(
+    harnessName: OpenArtifactsExternalHarness,
+    client: HarnessClient,
+    ref: { session?: string | null; workspace?: string | null },
+    inbox: BrokerInbox | undefined,
+  ): Promise<void> {
+    if (!inbox?.length) return
+    const untaken: BrokerInboxMessage[] = []
+    for (const message of inbox) {
+      const wakeParams = toInboxWakeParams(message, ref)
+      if (!wakeParams) {
+        untaken.push(message)
+        continue
+      }
+      const answer = await this.handleExternalWake(harnessName, wakeParams)
+      if (answer.status === 'failed' || answer.status === 'held') {
+        untaken.push(message)
+      }
+    }
+    if (
+      untaken.length > 0 &&
+      !this.disposed &&
+      client.connected &&
+      client.features.includes('inbox.return')
+    ) {
+      await client
+        .request('inbox.return', {
+          session: ref.session ?? null,
+          workspace: ref.workspace ?? null,
+          messages: untaken,
+        })
+        .catch((error) => {
+          this.deps.log(
+            `open-artifacts native ${harnessName} inbox.return: ${errorMessageOf(error)}`,
+          )
+        })
+    }
   }
 
   private async ensureExternalClient(
@@ -528,6 +650,14 @@ export class OpenArtifactsNativeBroker {
           if (state === 'connected') {
             void this.syncExternalHarnessBindings(harnessName, client)
           }
+        },
+        onReattach: async (params, result) => {
+          await this.handOverExternalInbox(
+            harnessName,
+            client,
+            params,
+            result.inbox,
+          )
         },
         handlers: {
           'wake.deliver': (params) =>

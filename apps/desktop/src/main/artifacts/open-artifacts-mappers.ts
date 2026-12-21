@@ -238,10 +238,7 @@ export function buildWakeRoute(
   }
   const rawReason = source?.reason
   const reason: OpenArtifactsWakeRoute['reason'] =
-    rawReason === 'comment' ||
-    rawReason === 'request' ||
-    rawReason === 'task' ||
-    rawReason === 'mixed'
+    rawReason === 'comment' || rawReason === 'request' || rawReason === 'task'
       ? rawReason
       : rawText.includes('[Artifact task finished]')
         ? 'task'

@@ -188,6 +188,7 @@ describe('Bundled @openartifactsai/cli runtime resolution and Start service beha
 
     const wakes: Array<{ address: string; text: string; artifactId: string }> =
       []
+    const blockedAddresses = new Set<string>()
     const client = new OpenArtifactsClient({
       home: isolatedHome,
       env: isolatedEnv,
@@ -195,6 +196,7 @@ describe('Bundled @openartifactsai/cli runtime resolution and Start service beha
       autoStart: false,
       reconnect: { minMs: 250, maxMs: 1_000 },
       onWakeHerdrTerminal: (address, text, route) => {
+        if (blockedAddresses.has(address)) return 'failed'
         wakes.push({ address, text, artifactId: route.artifactId })
         return 'delivered'
       },
@@ -392,6 +394,35 @@ describe('Bundled @openartifactsai/cli runtime resolution and Start service beha
     expect(
       existsSync(join(isolatedHome, 'harnesses', 'claude-code.json')),
     ).toBe(false)
+
+    // Queued inbox hand-over + `inbox.return`: a wake sent while the Claude session is
+    // unattached queues on disk (`via: 'inbox'`); attaching while the terminal is blocked
+    // MUST return it via `inbox.return`, and re-attaching once unblocked delivers it live.
+    const queuedCaller = {
+      session: 'herdr:t2',
+      workspace,
+      nativeBinding: {
+        harness: 'claude-code' as const,
+        sessionId: 'standalone-ghostty-claude-99',
+      },
+    }
+    blockedAddresses.add('t2')
+    await client.attachSession(queuedCaller, {
+      title: 'Queued Claude',
+      status: 'idle',
+    })
+    expect(wakes).toHaveLength(1)
+    await client.detachSession(queuedCaller)
+
+    blockedAddresses.delete('t2')
+    await client.attachSession(queuedCaller, {
+      title: 'Queued Claude',
+      status: 'idle',
+    })
+    expect(wakes).toHaveLength(2)
+    expect(wakes[1]!.address).toBe('t2')
+    expect(wakes[1]!.text).toContain('Should stay in external inbox')
+    await client.detachSession(queuedCaller)
 
     // Discovery must present ONLY the single Open Artifacts card and drop internal `cover.html`.
     const discovered = discoverSessionArtifacts(
