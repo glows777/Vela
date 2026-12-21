@@ -162,7 +162,11 @@ export function useTerminalAppearance({
   const applyAppearance = useCallback(
     (
       overrideSnapshot?: TerminalProfileSnapshot | null,
-      options?: { skipLayout?: boolean; forceFontRemeasure?: boolean },
+      options?: {
+        skipLayout?: boolean
+        forceFontRemeasure?: boolean
+        bundledFontsApplied?: boolean
+      },
     ) => {
       const activeSnapshot =
         overrideSnapshot !== undefined
@@ -192,7 +196,7 @@ export function useTerminalAppearance({
       const effectiveMode =
         appearanceModeRef.current ?? activeSnapshot?.appearanceMode ?? 'system'
       if (
-        options?.forceFontRemeasure &&
+        options?.bundledFontsApplied &&
         effectiveMode === 'system' &&
         activeSnapshot?.profile?.sourceAppId
       ) {
@@ -280,7 +284,10 @@ export function useTerminalAppearance({
       if (cancelled || !loaded) return
       if (appliedBundledFontAppRef.current === appId) return
       appliedBundledFontAppRef.current = appId
-      applyAppearance(undefined, { forceFontRemeasure: true })
+      applyAppearance(undefined, {
+        forceFontRemeasure: true,
+        bundledFontsApplied: true,
+      })
     })
     return () => {
       cancelled = true

@@ -1341,9 +1341,10 @@ describe('terminal-fonts and Kaku weight/metric parity', () => {
     })
   })
 
-  test('createTerminalBundledFontLoader deduplicates concurrent calls, caches settled results, handles partial failures, and retries IPC errors', async () => {
+  test('createTerminalBundledFontLoader deduplicates concurrent calls, reports IPC/face errors, avoids caching all-face failures, and retries cleanly', async () => {
     let fetchCalls = 0
-    let failNextFetch = true
+    let mode: 'ipc-error' | 'all-faces-fail' | 'partial-success' = 'ipc-error'
+    const reportedErrors: string[] = []
     const registered: Array<{
       family: string
       weight: string
@@ -1352,10 +1353,23 @@ describe('terminal-fonts and Kaku weight/metric parity', () => {
     }> = []
 
     const loader = createTerminalBundledFontLoader({
+      onError: (message) => {
+        reportedErrors.push(message)
+      },
       fetchFonts: async (appId) => {
         fetchCalls += 1
-        if (failNextFetch) throw new Error('transient ipc failure')
+        if (mode === 'ipc-error') throw new Error('transient ipc failure')
         if (appId === 'terminal') return []
+        if (mode === 'all-faces-fail') {
+          return [
+            {
+              family: 'Broken Font',
+              weight: '400',
+              style: 'normal',
+              data: new Uint8Array([9]),
+            },
+          ]
+        }
         return [
           {
             family: 'JetBrains Mono',
@@ -1411,13 +1425,22 @@ describe('terminal-fonts and Kaku weight/metric parity', () => {
       }),
     })
 
-    // 1. Transient IPC failure returns false without caching settlement so next attempt retries.
+    // 1. Transient IPC failure reports actionable error and stays unsettled so retries work.
     expect(await loader.ensureLoaded('kaku')).toBe(false)
     expect(loader.isSettled('kaku')).toBe(false)
     expect(fetchCalls).toBe(1)
+    expect(reportedErrors.at(-1)).toContain('transient ipc failure')
 
-    // 2. Concurrent calls deduplicate into a single IPC fetch and tolerate one corrupt face.
-    failNextFetch = false
+    // 2. When faces exist but ALL fail to register, report each error and do NOT permanently cache failure.
+    mode = 'all-faces-fail'
+    expect(await loader.ensureLoaded('kaku')).toBe(false)
+    expect(loader.isSettled('kaku')).toBe(false)
+    expect(fetchCalls).toBe(2)
+    expect(reportedErrors.at(-1)).toContain('Broken Font')
+    expect(reportedErrors.at(-1)).toContain('corrupt glyph table')
+
+    // 3. Concurrent retry deduplicates into one IPC fetch, reports partial failure, and caches success.
+    mode = 'partial-success'
     const [a, b] = await Promise.all([
       loader.ensureLoaded('kaku'),
       loader.ensureLoaded('kaku'),
@@ -1425,7 +1448,7 @@ describe('terminal-fonts and Kaku weight/metric parity', () => {
     expect(a).toBe(true)
     expect(b).toBe(true)
     expect(loader.isSettled('kaku')).toBe(true)
-    expect(fetchCalls).toBe(2)
+    expect(fetchCalls).toBe(3)
     expect(registered).toEqual([
       {
         family: 'JetBrains Mono',
@@ -1434,16 +1457,18 @@ describe('terminal-fonts and Kaku weight/metric parity', () => {
         byteLength: 3,
       },
     ])
+    expect(reportedErrors).toHaveLength(3)
 
-    // 3. Subsequent calls hit the cache with zero extra IPC.
+    // 4. Subsequent calls hit the cache with zero extra IPC.
     expect(await loader.ensureLoaded('kaku')).toBe(true)
-    expect(fetchCalls).toBe(2)
+    expect(fetchCalls).toBe(3)
 
-    // 4. Apps with zero bundled fonts settle as false and do not refetch.
+    // 5. Apps with zero bundled fonts settle as false cleanly with no error reported.
     expect(await loader.ensureLoaded('terminal')).toBe(false)
     expect(loader.isSettled('terminal')).toBe(true)
     expect(await loader.ensureLoaded('terminal')).toBe(false)
-    expect(fetchCalls).toBe(3)
+    expect(fetchCalls).toBe(4)
+    expect(reportedErrors).toHaveLength(3)
   })
 
   test('refreshTerminalFontMetrics toggles identical fontFamily so xterm OptionsService triggers CharSizeService re-measure', () => {

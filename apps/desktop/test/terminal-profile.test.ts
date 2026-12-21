@@ -1175,16 +1175,16 @@ describe('app-bundled terminal fonts and Lua typography weights', () => {
     ).toEqual([
       {
         family: 'JetBrains Mono',
-        weight: '500',
+        weight: '400',
         style: 'normal',
-        text: 'TTF-MED',
+        text: 'TTF-REG',
         isPlainUint8Array: true,
       },
       {
         family: 'JetBrains Mono',
-        weight: '400',
+        weight: '500',
         style: 'normal',
-        text: 'TTF-REG',
+        text: 'TTF-MED',
         isPlainUint8Array: true,
       },
       {
@@ -1203,7 +1203,8 @@ describe('app-bundled terminal fonts and Lua typography weights', () => {
       },
     ])
 
-    // Face count cap is strictly respected.
+    // Face count cap is strictly respected and prioritizes core upright weights + symbol font
+    // even when a bundle ships >8 variants whose extra/italic filenames sort alphabetically first.
     const capped = loadAppBundledFonts({
       app: {
         id: 'kaku',
@@ -1215,7 +1216,99 @@ describe('app-bundled terminal fonts and Lua typography weights', () => {
       requestedFamilies: ['JetBrains Mono'],
       maxFaces: 2,
     })
-    expect(capped).toHaveLength(2)
+    expect(capped.map((f) => `${f.family}:${f.weight}:${f.style}`)).toEqual([
+      'JetBrains Mono:400:normal',
+      'JetBrains Mono:500:normal',
+    ])
+
+    const manyVariantsApp = join(appsDir, 'Ghostty.app')
+    const manyFontsDir = join(manyVariantsApp, 'Contents', 'Resources', 'fonts')
+    mkdirSync(manyFontsDir, { recursive: true })
+    for (const file of [
+      'JetBrainsMono-BoldItalic.ttf',
+      'JetBrainsMono-ExtraBold.ttf',
+      'JetBrainsMono-ExtraBoldItalic.ttf',
+      'JetBrainsMono-ExtraLight.ttf',
+      'JetBrainsMono-ExtraLightItalic.ttf',
+      'JetBrainsMono-Italic.ttf',
+      'JetBrainsMono-Light.ttf',
+      'JetBrainsMono-LightItalic.ttf',
+      'JetBrainsMono-Medium.ttf',
+      'JetBrainsMono-Regular.ttf',
+      'JetBrainsMono-SemiBold.ttf',
+      'SymbolsNerdFontMono-Regular.ttf',
+    ]) {
+      writeFileSync(join(manyFontsDir, file), file)
+    }
+    const prioritized = loadAppBundledFonts({
+      app: {
+        id: 'ghostty',
+        name: 'Ghostty',
+        bundleId: 'com.mitchellh.ghostty',
+        path: manyVariantsApp,
+        installed: true,
+      },
+      requestedFamilies: ['JetBrains Mono'],
+      nerdFontFamily: 'Symbols Nerd Font Mono',
+    })
+    expect(prioritized).toHaveLength(8)
+    const prioritizedKeys = prioritized.map(
+      (f) => `${f.family}:${f.weight}:${f.style}`,
+    )
+    expect(prioritizedKeys.slice(0, 4)).toEqual([
+      'JetBrains Mono:400:normal',
+      'JetBrains Mono:500:normal',
+      'JetBrains Mono:600:normal',
+      'Symbols Nerd Font Mono:400:normal',
+    ])
+
+    // Symlinked `Contents/Resources` escaping the `.app` bundle is rejected.
+    const escapedResourcesApp = join(appsDir, 'Kitty.app')
+    mkdirSync(join(escapedResourcesApp, 'Contents'), { recursive: true })
+    const outsideResources = join(outsideDir, 'fake-resources')
+    mkdirSync(join(outsideResources, 'fonts'), { recursive: true })
+    writeFileSync(
+      join(outsideResources, 'fonts', 'JetBrainsMono-Regular.ttf'),
+      'OUTSIDE',
+    )
+    symlinkSync(
+      outsideResources,
+      join(escapedResourcesApp, 'Contents', 'Resources'),
+    )
+    expect(
+      loadAppBundledFonts({
+        app: {
+          id: 'kitty',
+          name: 'Kitty',
+          bundleId: 'net.kovidgoyal.kitty',
+          path: escapedResourcesApp,
+          installed: true,
+        },
+      }),
+    ).toEqual([])
+
+    // Homebrew Cask-style symlinked `.app` whose `Contents/Resources/fonts` stays inside the
+    // real `.app` bundle continues to work cleanly.
+    const caskLinkApp = join(appsDir, 'KakuCask.app')
+    symlinkSync(kakuAppPath, caskLinkApp)
+    expect(
+      loadAppBundledFonts({
+        app: {
+          id: 'kaku',
+          name: 'Kaku',
+          bundleId: 'fun.tw93.kaku',
+          path: caskLinkApp,
+          installed: true,
+        },
+        requestedFamilies: ['JetBrains Mono'],
+        maxFileBytes: 1024,
+      }).map((f) => `${f.family}:${f.weight}`),
+    ).toEqual([
+      'JetBrains Mono:400',
+      'JetBrains Mono:500',
+      'JetBrains Mono:600',
+      'Symbols Nerd Font Mono:400',
+    ])
 
     // Entire `fonts/` directory symlinked outside `Contents/Resources` is rejected.
     const escapedApp = join(appsDir, 'WezTerm.app')

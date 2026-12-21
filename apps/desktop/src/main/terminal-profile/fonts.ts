@@ -79,6 +79,34 @@ const ALWAYS_INCLUDE_SYMBOL_FAMILIES = new Set([
   'symbols nerd font',
 ])
 
+const CORE_WEIGHT_RANK: Readonly<Record<string, number>> = {
+  '400': 0,
+  '500': 1,
+  '600': 2,
+  '700': 3,
+}
+
+function faceSortPriority(parsed: {
+  family: string
+  weight: string
+  style: 'normal' | 'italic'
+}): number {
+  const isSymbol = ALWAYS_INCLUDE_SYMBOL_FAMILIES.has(
+    parsed.family.toLowerCase(),
+  )
+  const isUpright = parsed.style === 'normal'
+  if (isSymbol && isUpright && parsed.weight === '400') return 10
+  if (!isSymbol && isUpright && parsed.weight in CORE_WEIGHT_RANK) {
+    return CORE_WEIGHT_RANK[parsed.weight]!
+  }
+  if (!isSymbol && isUpright)
+    return 20 + Number.parseInt(parsed.weight, 10) / 100
+  if (!isSymbol && parsed.weight in CORE_WEIGHT_RANK) {
+    return 40 + CORE_WEIGHT_RANK[parsed.weight]!
+  }
+  return 60
+}
+
 function normalizeFamilyKey(name: string): string {
   return name.replace(/[\s_-]+/g, '').toLowerCase()
 }
@@ -188,9 +216,14 @@ export function loadAppBundledFonts(
   const maxTotalBytes = options.maxTotalBytes ?? MAX_BUNDLED_FONT_TOTAL_BYTES
   const maxFaces = options.maxFaces ?? MAX_BUNDLED_FONT_FACES
 
-  const resourcesDir = join(app.path, 'Contents', 'Resources')
+  const realAppDir = safeRealpath(app.path)
+  if (!realAppDir) return []
+
+  const resourcesDir = join(realAppDir, 'Contents', 'Resources')
   const realResourcesDir = safeRealpath(resourcesDir)
-  if (!realResourcesDir) return []
+  if (!realResourcesDir || !isConfinedPath(realResourcesDir, realAppDir)) {
+    return []
+  }
 
   const wantedKeys = new Set<string>()
   for (const family of options.requestedFamilies ?? []) {
@@ -203,12 +236,15 @@ export function loadAppBundledFonts(
   }
   const filterByWanted = wantedKeys.size > 0
 
-  const faces: TerminalBundledFontFace[] = []
-  const seenFaceKeys = new Set<string>()
-  let totalBytes = 0
+  type CandidateFont = {
+    entry: string
+    realFontDir: string
+    parsed: { family: string; weight: string; style: 'normal' | 'italic' }
+    priority: number
+  }
 
+  const candidates: CandidateFont[] = []
   for (const subdir of BUNDLED_FONT_SUBDIRS) {
-    if (faces.length >= maxFaces) break
     const fontDir = join(realResourcesDir, subdir)
     const realFontDir = safeRealpath(fontDir)
     if (!realFontDir || !isConfinedPath(realFontDir, realResourcesDir)) {
@@ -223,7 +259,6 @@ export function loadAppBundledFonts(
     }
 
     for (const entry of entries) {
-      if (faces.length >= maxFaces) break
       const parsed = parseBundledFontFilename(entry)
       if (!parsed) continue
 
@@ -237,46 +272,64 @@ export function loadAppBundledFonts(
         continue
       }
 
-      const faceKey = `${familyLower}|${parsed.weight}|${parsed.style}`
-      if (seenFaceKeys.has(faceKey)) continue
-
-      const realFile = safeRealpath(join(realFontDir, entry))
-      if (!realFile?.startsWith(`${realResourcesDir}${sep}`)) {
-        continue
-      }
-
-      let size: number
-      try {
-        const stats = statSync(realFile)
-        if (!stats.isFile()) continue
-        size = stats.size
-      } catch {
-        continue
-      }
-      if (size <= 0 || size > maxFileBytes) continue
-      if (totalBytes + size > maxTotalBytes) continue
-
-      let data: Uint8Array
-      try {
-        const buf = readFileSync(realFile)
-        if (buf.byteLength <= 0 || buf.byteLength > maxFileBytes) continue
-        if (totalBytes + buf.byteLength > maxTotalBytes) continue
-        // Copy into a plain Uint8Array (not a Node Buffer) for clean Electron structured clone.
-        data = new Uint8Array(buf.byteLength)
-        data.set(buf)
-      } catch {
-        continue
-      }
-
-      seenFaceKeys.add(faceKey)
-      totalBytes += data.byteLength
-      faces.push({
-        family: parsed.family,
-        weight: parsed.weight,
-        style: parsed.style,
-        data,
+      candidates.push({
+        entry,
+        realFontDir,
+        parsed,
+        priority: faceSortPriority(parsed),
       })
     }
+  }
+
+  candidates.sort(
+    (a, b) => a.priority - b.priority || a.entry.localeCompare(b.entry),
+  )
+
+  const faces: TerminalBundledFontFace[] = []
+  const seenFaceKeys = new Set<string>()
+  let totalBytes = 0
+
+  for (const { entry, realFontDir, parsed } of candidates) {
+    if (faces.length >= maxFaces) break
+    const faceKey = `${parsed.family.toLowerCase()}|${parsed.weight}|${parsed.style}`
+    if (seenFaceKeys.has(faceKey)) continue
+
+    const realFile = safeRealpath(join(realFontDir, entry))
+    if (!realFile?.startsWith(`${realResourcesDir}${sep}`)) {
+      continue
+    }
+
+    let size: number
+    try {
+      const stats = statSync(realFile)
+      if (!stats.isFile()) continue
+      size = stats.size
+    } catch {
+      continue
+    }
+    if (size <= 0 || size > maxFileBytes) continue
+    if (totalBytes + size > maxTotalBytes) continue
+
+    let data: Uint8Array
+    try {
+      const buf = readFileSync(realFile)
+      if (buf.byteLength <= 0 || buf.byteLength > maxFileBytes) continue
+      if (totalBytes + buf.byteLength > maxTotalBytes) continue
+      // Copy into a plain Uint8Array (not a Node Buffer) for clean Electron structured clone.
+      data = new Uint8Array(buf.byteLength)
+      data.set(buf)
+    } catch {
+      continue
+    }
+
+    seenFaceKeys.add(faceKey)
+    totalBytes += data.byteLength
+    faces.push({
+      family: parsed.family,
+      weight: parsed.weight,
+      style: parsed.style,
+      data,
+    })
   }
 
   return faces

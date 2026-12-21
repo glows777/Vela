@@ -81,7 +81,11 @@ export function useTerminalAttach({
   loadProfile: () => Promise<TerminalProfileSnapshot | null>
   applyAppearance: (
     overrideSnapshot?: TerminalProfileSnapshot | null,
-    options?: { skipLayout?: boolean; forceFontRemeasure?: boolean },
+    options?: {
+      skipLayout?: boolean
+      forceFontRemeasure?: boolean
+      bundledFontsApplied?: boolean
+    },
   ) => void
   syncPtySize: (handle: HerdrAttachHandle | null, term: Terminal | null) => void
   scheduleMeasureOverflow: () => void
@@ -134,13 +138,17 @@ export function useTerminalAttach({
     const startAttach = (
       resolvedSnapshot: TerminalProfileSnapshot | null,
       fontsReady: boolean,
-      forceFontRemeasure = false,
+      options?: {
+        forceFontRemeasure?: boolean
+        bundledFontsApplied?: boolean
+      },
     ) => {
       if (cancelled) return
       fontsLoadedBeforeAttachRef.current = fontsReady
       applyAppearance(resolvedSnapshot, {
         skipLayout: true,
-        forceFontRemeasure,
+        forceFontRemeasure: options?.forceFontRemeasure,
+        bundledFontsApplied: options?.bundledFontsApplied,
       })
 
       if (fitAddon) {
@@ -293,7 +301,10 @@ export function useTerminalAttach({
       !currentBundledAppId || isTerminalBundledFontsSettled(currentBundledAppId)
 
     if (currentSnapshot !== null && fontsLoaded && bundledReady) {
-      startAttach(currentSnapshot, true, Boolean(currentBundledAppId))
+      startAttach(currentSnapshot, true, {
+        forceFontRemeasure: Boolean(currentBundledAppId),
+        bundledFontsApplied: Boolean(currentBundledAppId),
+      })
     } else {
       const ready = waitForTerminalAttachReady({
         getSnapshot: getProfileSnapshot,
@@ -311,11 +322,10 @@ export function useTerminalAttach({
       void ready.promise.then(
         ({ snapshot, fontsReady, bundledFontsLoaded }) => {
           cancelReadyWait = null
-          startAttach(
-            snapshot,
-            fontsReady,
-            Boolean(bundledFontsLoaded || fontsReady),
-          )
+          startAttach(snapshot, fontsReady, {
+            forceFontRemeasure: Boolean(bundledFontsLoaded || fontsReady),
+            bundledFontsApplied: Boolean(bundledFontsLoaded),
+          })
         },
       )
     }
