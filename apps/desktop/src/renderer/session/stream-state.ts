@@ -25,7 +25,7 @@ type LiveToolState = MessageToolCall & {
 }
 
 /** A Lark step that committed before its history row landed, keyed by persisted `messageId`. */
-export type PendingLarkCommit = {
+type PendingLarkCommit = {
   blocks?: ReplyBlock[]
   messageId: string
   text: string

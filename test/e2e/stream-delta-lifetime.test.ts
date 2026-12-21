@@ -20,7 +20,9 @@ test('a completed turn clearing its buffer does not reset the delta cursor for t
   await t.run('first turn')
   const firstTurn = seqsFor(t.deltas, t.sessionId)
   expect(firstTurn.length).toBeGreaterThan(0)
-  expect(t.runtime.events.bufferedDeltas(t.sessionId)).toBeEmpty()
+  expect(
+    (await t.runtime.sessions.getLiveState(t.sessionId)).liveTurn,
+  ).toBeNull()
 
   t.clearEvents()
   await t.run('second turn')

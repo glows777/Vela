@@ -61,7 +61,7 @@ import {
   type RuntimeEventListener,
   type StreamDeltaListener,
 } from './event-bus.ts'
-import type { RuntimeEvent, StreamDeltaEvent } from './events.ts'
+import type { RuntimeEvent } from './events.ts'
 import { type InboxEventRecord, listDeferredWakeSessionIds } from './inbox.ts'
 import type {
   LiveTurnPatchListener,
@@ -468,9 +468,6 @@ export class VelaRuntimeEngine {
     return this.eventBus.list(options)
   }
 
-  bufferedDeltas(sessionId: string, afterSeq?: number): StreamDeltaEvent[] {
-    return this.eventBus.bufferedDeltas(sessionId, afterSeq)
-  }
   getLiveState(sessionId: string): LiveTurnState {
     return this.eventBus.getLiveState(sessionId)
   }

@@ -1,6 +1,6 @@
-export type LiveTurnStatusDto = 'streaming' | 'waiting_human' | 'committed'
+type LiveTurnStatusDto = 'streaming' | 'waiting_human' | 'committed'
 
-export type LiveToolSnapshotDto = {
+type LiveToolSnapshotDto = {
   id: string
   name: string
   input?: unknown
@@ -9,6 +9,7 @@ export type LiveToolSnapshotDto = {
   durationMs?: number
   status: 'pending' | 'running' | 'done' | 'error'
   startedAt?: number
+  resultBlocks?: import('./images.ts').ToolOutputBlock[]
 }
 
 export type LiveTurnSnapshotDto = {

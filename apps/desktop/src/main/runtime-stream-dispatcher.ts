@@ -46,20 +46,44 @@ export type SessionStreamDispatcher = {
   dispose: () => void
 }
 
-export function mapLiveTurnSnapshot(
-  snapshot: LiveTurnSnapshot,
-): LiveTurnSnapshotDto {
+function mapLiveTurnSnapshot(snapshot: LiveTurnSnapshot): LiveTurnSnapshotDto {
   return {
     ...snapshot,
     blocks: snapshot.blocks.map((b) => ({ ...b })),
-    tools: snapshot.tools.map((t) => ({
-      ...t,
-      ...(t.input !== undefined ? { input: clipToolInput(t.input) } : {}),
-    })),
+    tools: snapshot.tools.map(({ result, finishSeq, ...rest }) => {
+      const resultBlocks =
+        result !== undefined
+          ? outputBlocks(
+              result,
+              rest.isError ? undefined : rest.name,
+              (item) => ({
+                kind: 'event',
+                seq: finishSeq ?? snapshot.durableThroughSeq,
+                runId: snapshot.runId,
+                callId: rest.id,
+                item,
+              }),
+            )
+          : undefined
+      const output =
+        resultBlocks !== undefined
+          ? undefined
+          : result !== undefined
+            ? (formatToolOutputPreview(result) ?? rest.output)
+            : rest.output
+      return {
+        ...rest,
+        ...(rest.input !== undefined
+          ? { input: clipToolInput(rest.input) }
+          : {}),
+        ...(output !== undefined ? { output } : {}),
+        ...(resultBlocks ? { resultBlocks } : {}),
+      }
+    }),
   }
 }
 
-export function mapLiveTurnPatch(patch: LiveTurnPatch): LiveTurnPatchDto {
+function mapLiveTurnPatch(patch: LiveTurnPatch): LiveTurnPatchDto {
   switch (patch.kind) {
     case 'deltas':
       return {

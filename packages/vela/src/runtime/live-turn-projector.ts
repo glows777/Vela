@@ -1,131 +1,29 @@
 import type { VelaDatabase } from '../db/index.ts'
-import type { RuntimeEvent, StreamDeltaFrame } from './events.ts'
+import type {
+  LiveReplyBlock,
+  LiveToolSnapshot,
+  LiveTurnDeltaOp,
+  LiveTurnPatch,
+  LiveTurnPatchEvent,
+  LiveTurnPatchListener,
+  LiveTurnSnapshot,
+  LiveTurnState,
+  LiveTurnStatus,
+  RuntimeEvent,
+  StreamDeltaFrame,
+} from './events.ts'
 
-export type LiveTurnStatus = 'streaming' | 'waiting_human' | 'committed'
-
-export interface LiveToolSnapshot {
-  id: string
-  name: string
-  input?: unknown
-  output?: string
-  isError?: boolean
-  durationMs?: number
-  status: 'pending' | 'running' | 'done' | 'error'
-  startedAt?: number
+export type {
+  LiveReplyBlock,
+  LiveToolSnapshot,
+  LiveTurnDeltaOp,
+  LiveTurnPatch,
+  LiveTurnPatchEvent,
+  LiveTurnPatchListener,
+  LiveTurnSnapshot,
+  LiveTurnState,
+  LiveTurnStatus,
 }
-
-export type LiveReplyBlock =
-  | {
-      type: 'text' | 'thinking'
-      text: string
-      index?: number
-      commentary?: boolean
-    }
-  | { type: 'tool'; id: string; index?: number }
-
-export interface LiveTurnSnapshot {
-  sessionId: string
-  runId: string
-  revision: number
-  durableThroughSeq: number
-  status: LiveTurnStatus
-  text: string
-  thinking: string
-  thinkingActive: boolean
-  blocks: LiveReplyBlock[]
-  tools: LiveToolSnapshot[]
-  lastCommittedMessageId?: string
-}
-
-export interface LiveTurnState {
-  durableThroughSeq: number
-  revision: number
-  liveTurn: LiveTurnSnapshot | null
-}
-
-export type LiveTurnDeltaOp =
-  | { kind: 'reasoning_state'; active: boolean }
-  | { kind: 'thinking_delta'; contentIndex: number; delta: string }
-  | {
-      kind: 'text_delta'
-      contentIndex: number
-      delta: string
-      commentary?: true
-    }
-  | {
-      kind: 'toolcall_end'
-      contentIndex: number
-      toolCallId: string
-      toolName: string
-      input: unknown
-    }
-  | {
-      kind: 'tool_output_delta'
-      toolCallId: string
-      toolName: string
-      delta: string
-      replace?: boolean
-    }
-
-export type LiveTurnPatch =
-  | { kind: 'run_started'; runId: string; reset?: boolean }
-  | { kind: 'deltas'; runId: string; ops: LiveTurnDeltaOp[] }
-  | {
-      kind: 'tool_started'
-      runId: string
-      toolCallId: string
-      toolName: string
-      input?: unknown
-    }
-  | {
-      kind: 'tool_finished'
-      runId: string
-      toolCallId: string
-      toolName: string
-      isError: boolean
-      durationMs?: number
-      output?: string
-      result?: unknown
-      seq: number
-    }
-  | {
-      kind: 'step_committed'
-      runId: string
-      messageId: string
-      role: 'assistant'
-      committedToolIds: string[]
-      stepText: string
-      stepThinking: string
-      stepBlocks: LiveReplyBlock[]
-    }
-  | {
-      kind: 'tool_committed'
-      runId: string
-      messageId: string
-      toolOutputs?: { toolCallId: string; output: unknown }[]
-    }
-  | {
-      kind: 'run_finished'
-      runId: string
-      status:
-        | 'completed'
-        | 'stopped'
-        | 'failed'
-        | 'waiting_human'
-        | 'interrupted'
-    }
-  | { kind: 'reset' }
-
-export interface LiveTurnPatchEvent {
-  type: 'live_turn_patch'
-  sessionId: string
-  baseRevision: number
-  revision: number
-  durableThroughSeq: number
-  patch: LiveTurnPatch
-}
-
-export type LiveTurnPatchListener = (event: LiveTurnPatchEvent) => void
 
 interface PendingDeltaBatch {
   runId: string
@@ -242,13 +140,15 @@ function extractToolIds(
   content: unknown,
   detailsTools?: { id: string }[],
 ): string[] {
-  const ids = new Set<string>()
-  if (Array.isArray(content)) {
-    for (const part of content) {
-      if (part?.type === 'tool_call' && typeof part.toolCallId === 'string')
-        ids.add(part.toolCallId)
-    }
-  }
+  const ids = new Set<string>(
+    Array.isArray(content)
+      ? content
+          .filter(
+            (p) => p?.type === 'tool_call' && typeof p.toolCallId === 'string',
+          )
+          .map((p) => p.toolCallId as string)
+      : [],
+  )
   for (const tool of detailsTools ?? []) if (tool.id) ids.add(tool.id)
   return [...ids]
 }
@@ -257,13 +157,11 @@ function extractToolOutputs(
   content: unknown,
 ): { toolCallId: string; output: unknown }[] {
   if (!Array.isArray(content)) return []
-  const out: { toolCallId: string; output: unknown }[] = []
-  for (const part of content) {
-    if (part?.type === 'tool_result' && typeof part.toolCallId === 'string') {
-      out.push({ toolCallId: part.toolCallId, output: part.output })
-    }
-  }
-  return out
+  return content
+    .filter(
+      (p) => p?.type === 'tool_result' && typeof p.toolCallId === 'string',
+    )
+    .map((p) => ({ toolCallId: p.toolCallId as string, output: p.output }))
 }
 
 export class LiveTurnProjector {
@@ -576,12 +474,25 @@ export class LiveTurnProjector {
         }
         return
       case 'run_started':
+        if (
+          state.snapshot?.runId === event.runId &&
+          state.snapshot.status === 'waiting_human'
+        ) {
+          state.snapshot.status = 'streaming'
+        } else {
+          state.snapshot = emptySnapshot(event.sessionId, event.runId, state)
+        }
+        this.emit(event.sessionId, state, {
+          kind: 'run_started',
+          runId: event.runId,
+        })
+        return
       case 'auto_retry_start':
         state.snapshot = emptySnapshot(event.sessionId, event.runId, state)
         this.emit(event.sessionId, state, {
           kind: 'run_started',
           runId: event.runId,
-          ...(event.type === 'auto_retry_start' ? { reset: true } : {}),
+          reset: true,
         })
         return
       case 'tool_started': {
@@ -631,6 +542,9 @@ export class LiveTurnProjector {
               isError: event.isError,
               ...(event.durationMs !== undefined
                 ? { durationMs: event.durationMs }
+                : {}),
+              ...(event.result !== undefined
+                ? { result: event.result, finishSeq: event.seq }
                 : {}),
             }
           }
@@ -722,30 +636,25 @@ export class LiveTurnProjector {
         return
       }
       case 'approval_resolved': {
+        const snap = state.snapshot
+        if (!event.runId || snap?.runId !== event.runId || !this.db?.open)
+          return
+        const run = this.db.get<{ status: string }>(
+          'SELECT status FROM runs WHERE id = ?',
+          event.runId,
+        )
         if (
-          event.runId &&
-          state.snapshot?.runId === event.runId &&
-          state.snapshot.status === 'waiting_human' &&
-          this.db?.open
+          run &&
+          !['queued', 'running', 'waiting_human'].includes(run.status)
         ) {
-          const run = this.db.get<{ status: string }>(
-            'SELECT status FROM runs WHERE id = ?',
-            event.runId,
-          )
-          if (
-            run &&
-            run.status !== 'queued' &&
-            run.status !== 'running' &&
-            run.status !== 'waiting_human'
-          ) {
-            state.snapshot = null
-            this.emit(event.sessionId, state, {
-              kind: 'run_finished',
-              runId: event.runId,
-              status: 'completed',
-            })
-          }
+          state.snapshot = null
+          this.emit(event.sessionId, state, {
+            kind: 'run_finished',
+            runId: event.runId,
+            status: 'completed',
+          })
         }
+        return
       }
     }
   }
@@ -758,6 +667,7 @@ export class LiveTurnProjector {
       this.clear(sessionId)
       return { durableThroughSeq: 0, revision: 0, liveTurn: null }
     }
+    this.flush(sessionId)
     const state = this.sessions.get(sessionId)
     if (!state) return { durableThroughSeq: 0, revision: 0, liveTurn: null }
     return {

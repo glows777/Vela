@@ -67,7 +67,6 @@ import type {
   RuntimeWebhookEvent,
   SessionRecord,
   SessionStatusInfo,
-  StreamDeltaEvent,
   StreamDeltaListener,
   SubscriptionRecord,
   TimerKind,
@@ -564,10 +563,6 @@ export interface VelaRuntime {
       /** Sequence ordering for returned events (default `'asc'`). */
       order?: 'asc' | 'desc'
     }): Promise<RuntimeEvent[]>
-    bufferedDeltas(
-      sessionId: string,
-      afterSeq?: number,
-    ): Promise<StreamDeltaEvent[]>
     subscribe(listener: RuntimeEventListener): () => void
     subscribeDeltas(listener: StreamDeltaListener): () => void
   }

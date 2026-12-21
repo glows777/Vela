@@ -631,7 +631,7 @@ export function mapStreamDeltaEvent(
   }
 }
 
-export function isStreamStepCommit(
+function isStreamStepCommit(
   event: RuntimeEvent,
 ): event is Extract<RuntimeEvent, { type: 'message_committed' }> {
   return (

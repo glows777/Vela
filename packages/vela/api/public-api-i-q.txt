@@ -90,11 +90,13 @@
       | { type: 'tool'; id: string; index?: number }
   interface LiveToolSnapshot
     durationMs?: number | undefined
+    finishSeq?: number | undefined
     id: string
     input?: unknown
     isError?: boolean | undefined
     name: string
     output?: string | undefined
+    result?: unknown
     startedAt?: number | undefined
     status: "pending" | "running" | "error" | "done"
   type LiveTurnDeltaOp = | { kind: 'reasoning_state'; active: boolean }
@@ -220,7 +222,7 @@
     readonly channels: { list(): Promise<ChannelStatusInfo[]>; setEnabled(name: string, enabled: boolean): Promise<ChannelStatusInfo>; chats(channel: string): Promise<ChannelChatInfo[]>; submit(channel: string, input: ChannelHostSubmitInput): Promise<ChannelHostSubmitResult>; subscribe(listener: ChannelRuntimeEventListener): () => void; }
     readonly drivers: { list(): Promise<DriverInfo[]>; models(id: string, options?: { sessionId?: string; refresh?: boolean; }): Promise<DriverModelOptions>; }
     readonly environments: { list(): Promise<OwnerEnvironment[]>; save(name: string, definition: OwnerEnvironmentInput, options?: { force?: boolean; }): Promise<void>; delete(name: string): Promise<void>; restart(name: string, options?: { force?: boolean; }): Promise<void>; catalog(): Promise<HostAssetCatalog>; }
-    readonly events: { list(options?: { sessionId?: string; projectId?: string; afterSeq?: number; limit?: number; types?: readonly RuntimeEvent["type"][]; order?: "asc" | "desc"; }): Promise<RuntimeEvent[]>; bufferedDeltas(sessionId: string, afterSeq?: number): Promise<StreamDeltaEvent[]>; subscribe(listener: RuntimeEventListener): () => void; subscribeDeltas(listener: StreamDeltaListener): () => void; }
+    readonly events: { list(options?: { sessionId?: string; projectId?: string; afterSeq?: number; limit?: number; types?: readonly RuntimeEvent["type"][]; order?: "asc" | "desc"; }): Promise<RuntimeEvent[]>; subscribe(listener: RuntimeEventListener): () => void; subscribeDeltas(listener: StreamDeltaListener): () => void; }
     readonly jobs: { list(sessionId?: string): Promise<BackgroundTask[]>; stop(sessionId: string, jobId: string): Promise<BackgroundSnapshot>; promoteForeground(sessionId: string, toolCallId?: string): Promise<string[]>; }
     readonly memory: { list(projectId?: string | null): Promise<MemoryEntry[]>; get(filename: string, projectId?: string | null): Promise<MemoryEntry | null>; save(entry: Pick<MemoryEntry, "name" | "type" | "description" | "content" | "sources">, options?: { projectId?: string | null; targetFilename?: string; }): Promise<string>; delete(filename: string, projectId?: string | null): Promise<boolean>; lint(projectId?: string | null): Promise<MemoryReport[]>; }
     readonly oauthRegistrations: { get(provider: string): Promise<OAuthRegistration | undefined>; set(provider: string, registration: OAuthRegistration): Promise<void>; delete(provider: string): Promise<boolean>; }

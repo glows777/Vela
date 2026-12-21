@@ -66,17 +66,16 @@ export type {
   StreamDeltaEvent,
   StreamDeltaFrame,
 } from './events.ts'
-export {
-  type LiveReplyBlock,
-  type LiveToolSnapshot,
-  type LiveTurnDeltaOp,
-  type LiveTurnPatch,
-  type LiveTurnPatchEvent,
-  type LiveTurnPatchListener,
-  LiveTurnProjector,
-  type LiveTurnSnapshot,
-  type LiveTurnState,
-  type LiveTurnStatus,
+export type {
+  LiveReplyBlock,
+  LiveToolSnapshot,
+  LiveTurnDeltaOp,
+  LiveTurnPatch,
+  LiveTurnPatchEvent,
+  LiveTurnPatchListener,
+  LiveTurnSnapshot,
+  LiveTurnState,
+  LiveTurnStatus,
 } from './live-turn-projector.ts'
 export * from './memory/index.ts'
 export type {

@@ -127,52 +127,14 @@ export function appendDurableEvent(
  * - Structural state transitions are persisted to SQLite `events(seq)` with post-commit delivery.
  * - High-frequency streaming deltas are held/broadcast strictly in memory per active run.
  */
-const MAX_DELTA_BUFFER_EVENTS = 2000
-const MAX_DELTA_BUFFER_CHARS = 512 * 1024
-const MAX_DELTA_BUFFER_SESSIONS = 64
-
-function deltaSize(frame: StreamDeltaEvent): number {
-  if ('delta' in frame) return frame.delta.length
-  if ('toolCall' in frame) return JSON.stringify(frame.toolCall).length
-  return 1
-}
-
 export class RuntimeEventBus {
   private readonly deltaListeners = new Set<StreamDeltaListener>()
   private readonly channelListeners = new Set<ChannelRuntimeEventListener>()
   readonly liveTurnProjector: LiveTurnProjector
-  private readonly activeDeltaBuffer = new Map<
-    string,
-    { events: StreamDeltaEvent[]; chars: number }
-  >()
   private readonly deltaSeqBySession = new Map<string, number>()
 
   constructor(private readonly db: VelaDatabase) {
     this.liveTurnProjector = new LiveTurnProjector(db)
-  }
-
-  private pruneDeltaBuffers(): void {
-    if (this.activeDeltaBuffer.size < MAX_DELTA_BUFFER_SESSIONS) return
-    const nonRunning: string[] = []
-    if (this.db.open) {
-      for (const sid of this.activeDeltaBuffer.keys()) {
-        const row = this.db.get<{ state: string }>(
-          'SELECT state FROM sessions WHERE id = ?',
-          sid,
-        )
-        if (!row) this.activeDeltaBuffer.delete(sid)
-        else if (row.state !== 'running') nonRunning.push(sid)
-      }
-    }
-    for (const sid of nonRunning) {
-      if (this.activeDeltaBuffer.size < MAX_DELTA_BUFFER_SESSIONS) return
-      this.activeDeltaBuffer.delete(sid)
-    }
-    while (this.activeDeltaBuffer.size >= MAX_DELTA_BUFFER_SESSIONS) {
-      const oldest = this.activeDeltaBuffer.keys().next().value
-      if (oldest === undefined) break
-      this.activeDeltaBuffer.delete(oldest)
-    }
   }
 
   append(input: EventInput): RuntimeEvent {
@@ -184,68 +146,7 @@ export class RuntimeEventBus {
         (payload.type === 'branch_changed' && payload.navigation)
       ) {
         this.clearDeltas(sessionId)
-        return
       }
-      const entry = this.activeDeltaBuffer.get(sessionId)
-      if (!entry) return
-      const dropWhere = (predicate: (frame: StreamDeltaEvent) => boolean) => {
-        entry.events = entry.events.filter((frame) => {
-          if (!predicate(frame)) return true
-          entry.chars -= deltaSize(frame)
-          return false
-        })
-      }
-      // A user receipt can arrive while a steer is still part of the open assistant step.
-      // Tool completion settles one call. Its aggregate is durable, while the call and nearby
-      // text still belong to the live step until an assistant commit or turn boundary.
-      if (payload.type === 'run_started') {
-        dropWhere((frame) => frame.runId !== payload.runId)
-      } else if (payload.type === 'tool_finished') {
-        dropWhere(
-          (frame) =>
-            frame.type === 'tool_output_delta' &&
-            frame.runId === payload.runId &&
-            frame.toolCallId === payload.toolCallId,
-        )
-      } else if (
-        payload.type === 'run_finished' &&
-        payload.status === 'waiting_human'
-      ) {
-        // Keep uncommitted reply and tool frames across an approval pause; drop only transient
-        // reasoning activity so reattaching while parked does not restore a thinking indicator.
-        dropWhere(
-          (frame) =>
-            frame.runId === payload.runId && frame.type === 'reasoning_state',
-        )
-      } else if (
-        payload.type === 'auto_retry_start' ||
-        payload.type === 'run_finished' ||
-        (payload.type === 'message_committed' &&
-          (payload.message.role === 'assistant' ||
-            payload.message.role === 'tool'))
-      ) {
-        dropWhere((frame) => frame.runId === payload.runId)
-      } else if (
-        payload.type === 'approval_resolved' &&
-        payload.runId &&
-        this.db.open
-      ) {
-        // Built-in wait_for_input resolutions can close a waiting_human run without run_finished.
-        const runId = payload.runId
-        const run = this.db.get<{ status: string }>(
-          'SELECT status FROM runs WHERE id = ?',
-          runId,
-        )
-        if (
-          run &&
-          run.status !== 'queued' &&
-          run.status !== 'running' &&
-          run.status !== 'waiting_human'
-        ) {
-          dropWhere((frame) => frame.runId === runId)
-        }
-      }
-      if (entry.events.length === 0) this.clearDeltas(sessionId)
     })
   }
 
@@ -321,32 +222,6 @@ export class RuntimeEventBus {
     const seq = (this.deltaSeqBySession.get(delta.sessionId) ?? 0) + 1
     this.deltaSeqBySession.set(delta.sessionId, seq)
     const event: StreamDeltaEvent = { ...delta, seq }
-    let entry = this.activeDeltaBuffer.get(event.sessionId)
-    if (!entry) {
-      this.pruneDeltaBuffers()
-      entry = { events: [], chars: 0 }
-      this.activeDeltaBuffer.set(event.sessionId, entry)
-    }
-    if (replaceToolOutput && event.type === 'tool_output_delta') {
-      // A command can produce thousands of snapshots. Keep its latest preview from
-      // taking the replay space that holds the call and surrounding answer.
-      const previous = entry.events.findLastIndex(
-        (frame) =>
-          frame.type === 'tool_output_delta' &&
-          frame.runId === event.runId &&
-          frame.toolCallId === event.toolCallId,
-      )
-      if (previous >= 0)
-        entry.chars -= deltaSize(entry.events.splice(previous, 1)[0]!)
-    }
-    entry.events.push(event)
-    entry.chars += deltaSize(event)
-    while (
-      entry.events.length > MAX_DELTA_BUFFER_EVENTS ||
-      (entry.chars > MAX_DELTA_BUFFER_CHARS && entry.events.length > 1)
-    ) {
-      entry.chars -= deltaSize(entry.events.shift()!)
-    }
     this.liveTurnProjector.onDelta(delta, replaceToolOutput)
     for (const listener of this.deltaListeners) {
       try {
@@ -362,27 +237,8 @@ export class RuntimeEventBus {
     return event
   }
 
-  /** Frames still in the active step buffer, ordered by their monotonic cursor. */
-  bufferedDeltas(sessionId: string, afterSeq?: number): StreamDeltaEvent[] {
-    const entry = this.activeDeltaBuffer.get(sessionId)
-    if (!entry) return []
-    if (
-      this.db.open &&
-      !this.db.get('SELECT 1 FROM sessions WHERE id = ?', sessionId)
-    ) {
-      this.clearDeltas(sessionId)
-      return []
-    }
-    if (afterSeq === undefined) return [...entry.events]
-    return entry.events.filter((event) => event.seq > afterSeq)
-  }
-
-  /**
-   * Clears the active step buffer only. The per-session delta cursor deliberately survives, so a
-   * next turn in the same process continues above what a connected client has already applied.
-   */
+  /** Clears transient live projection state for a session while retaining per-session delta seq. */
   clearDeltas(sessionId: string): void {
-    this.activeDeltaBuffer.delete(sessionId)
     this.liveTurnProjector.clear(sessionId)
   }
 
