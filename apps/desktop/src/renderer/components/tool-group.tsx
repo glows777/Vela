@@ -105,6 +105,8 @@ export function ActivityStepBlock({
   const wasLiveRef = useRef(live)
   const wasRollupRef = useRef(rollup)
   const userToggledRef = useRef(false)
+  const canAdoptHandoffRef = useRef(!live)
+  const canAdoptFocusRef = useRef(!live)
 
   const handoff = useSyncExternalStore(
     subscribeThinkingOpen,
@@ -130,8 +132,16 @@ export function ActivityStepBlock({
 
   // Adopt expanded state & focus if a live `ThinkingBlock` handed off when committing into this block.
   useBeforePaint(() => {
-    if (live || !thinkingSessionId || handoff === 0) return
+    if (
+      live ||
+      !canAdoptHandoffRef.current ||
+      !thinkingSessionId ||
+      handoff === 0
+    ) {
+      return
+    }
     if (!isNewestThinkingNode()) return
+    canAdoptHandoffRef.current = false
     if (
       !takeThinkingHandoff(
         thinkingSessionId,
@@ -143,14 +153,28 @@ export function ActivityStepBlock({
     userToggledRef.current = true
     setExpandedFull(true)
     setOpen(true)
-  }, [handoff, thinkingSessionId])
+  }, [handoff, live, thinkingSessionId])
 
   useBeforePaint(() => {
-    if (!thinkingSessionId || focusClaim === 0 || !nothingFocused()) return
+    if (
+      live ||
+      !canAdoptFocusRef.current ||
+      !thinkingSessionId ||
+      focusClaim === 0 ||
+      !nothingFocused()
+    ) {
+      return
+    }
     if (!isNewestThinkingNode()) return
     if (!takeThinkingFocus(thinkingSessionId)) return
+    canAdoptFocusRef.current = false
     triggerRef.current?.focus()
-  }, [focusClaim, thinkingSessionId])
+  }, [focusClaim, live, thinkingSessionId])
+
+  useEffect(() => {
+    canAdoptHandoffRef.current = false
+    canAdoptFocusRef.current = false
+  }, [])
 
   // Handle `live -> settled` AND Herdr multi-step `rollup: false -> true` transitions on the SAME mounted block.
   useEffect(() => {

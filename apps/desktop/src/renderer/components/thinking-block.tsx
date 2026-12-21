@@ -80,6 +80,15 @@ export function ThinkingBlock({
   const focused = useRef(false)
   const selfFocus = useRef(false)
   const live = blockId === LIVE_THINKING_BLOCK
+  const blockKeyRef = useRef(`${sessionId}\0${blockId}`)
+  const canAdoptHandoff = useRef(!live)
+  const canAdoptFocus = useRef(!live)
+  const nextKey = `${sessionId}\0${blockId}`
+  if (blockKeyRef.current !== nextKey) {
+    blockKeyRef.current = nextKey
+    canAdoptHandoff.current = !live
+    canAdoptFocus.current = !live
+  }
   const openNow = useRef(open)
   openNow.current = open
   const trimmed = text.trim()
@@ -99,19 +108,34 @@ export function ThinkingBlock({
   }, [live, sessionId])
 
   useBeforePaint(() => {
-    if (live || handoff === 0) return
-    // A committed answer comes before a live turn still drawing its own reasoning, so the newest
-    // block is the one that replaced the reasoning the reader had open.
+    if (live || !canAdoptHandoff.current || handoff === 0) return
+    // Only a newly mounted committed block may adopt a pending handoff (never an earlier turn
+    // already on screen when a later live block unmounts before its committed message mounts).
     if (!newest()) return
+    canAdoptHandoff.current = false
     takeThinkingHandoff(sessionId, blockId)
   }, [handoff, live, sessionId, blockId])
 
   useBeforePaint(() => {
-    if (focusClaim === 0 || !nothingFocused() || !newest()) return
+    if (
+      live ||
+      !canAdoptFocus.current ||
+      focusClaim === 0 ||
+      !nothingFocused() ||
+      !newest()
+    ) {
+      return
+    }
     if (!takeThinkingFocus(sessionId)) return
+    canAdoptFocus.current = false
     selfFocus.current = true
     button.current?.focus()
-  }, [focusClaim, sessionId])
+  }, [focusClaim, live, sessionId])
+
+  useEffect(() => {
+    canAdoptHandoff.current = false
+    canAdoptFocus.current = false
+  })
 
   useBeforePaint(() => {
     return () => {
