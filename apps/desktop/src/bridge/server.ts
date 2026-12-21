@@ -29,6 +29,7 @@ import {
   resolveBindHost,
   verifyBearerHeader,
 } from './auth.ts'
+import { createBridgeUiCompiler } from './intelligent-ui.ts'
 import { BridgeWebhookNotifier } from './notify-webhook.ts'
 import {
   BRIDGE_DEFAULT_PORT,
@@ -38,6 +39,7 @@ import {
   type BridgeNotificationChannel,
   type BridgeNotificationSettings,
   type BridgeNotificationSettingsPatch,
+  type BridgeRequestScope,
   BridgeRpcError,
   sanitizeNotificationSettingsForWire,
   toBridgeErrorPayload,
@@ -227,6 +229,7 @@ export async function createBridgeServer(
     },
   })
 
+  const uiCompiler = createBridgeUiCompiler()
   const startedAtMs = Date.now()
   const clients = new Map<number, ConnectedBridgeClient>()
   const pendingTerminateTimers = new Set<ReturnType<typeof setTimeout>>()
@@ -398,7 +401,7 @@ export async function createBridgeServer(
   const handleClientRequest = async (
     client: ConnectedBridgeClient,
     id: string,
-    scope: 'herdr' | 'workspace' | 'bridge',
+    scope: BridgeRequestScope,
     payload: unknown,
   ): Promise<void> => {
     syncConfigFromDisk()
@@ -412,6 +415,8 @@ export async function createBridgeServer(
           payload,
           resolveWorkspaceDeps(),
         )
+      } else if (scope === 'ui') {
+        data = uiCompiler.dispatch(payload)
       } else {
         data = await dispatchBridgeScope(payload)
       }

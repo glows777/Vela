@@ -16,6 +16,7 @@ import {
   PTY_FRAME_KIND_OUT,
 } from './binary-pty.ts'
 import {
+  type BridgeRequestScope,
   extractClientRequestId,
   parseBridgeClientFrame,
   toBridgeErrorPayload,
@@ -239,7 +240,7 @@ export function bindBridgeClientSocket(params: {
   onRequest: (
     client: ConnectedBridgeClient,
     id: string,
-    scope: 'herdr' | 'workspace' | 'bridge',
+    scope: BridgeRequestScope,
     payload: unknown,
   ) => Promise<void>
   onClose: (clientId: number) => void

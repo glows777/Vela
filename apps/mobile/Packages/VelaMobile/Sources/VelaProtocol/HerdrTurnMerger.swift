@@ -83,12 +83,14 @@ public struct HerdrTurnStepGroup: Sendable, Equatable, Identifiable {
 public enum HerdrDisplaySegment: Sendable, Equatable, Identifiable {
     case steps(HerdrTurnStepGroup)
     case markdown(id: String, text: String)
+    case intelligentUi(id: String, source: String, isClosed: Bool)
     case image(id: String, image: OutputImage)
 
     public var id: String {
         switch self {
         case .steps(let group): group.id
         case .markdown(let id, _): id
+        case .intelligentUi(let id, _, _): id
         case .image(let id, _): id
         }
     }
@@ -334,12 +336,27 @@ public enum HerdrTurnMerger {
         var pendingSteps: [HerdrTurnStepItem] = []
         var seenToolBlockIds: Set<String> = []
         var segCounter = 0
+        var iuiCounter = 0
 
         func flushSteps() {
             guard !pendingSteps.isEmpty else { return }
             out.append(.steps(HerdrTurnStepGroup(id: "\(msg.id):steps:\(segCounter)", items: pendingSteps)))
             segCounter += 1
             pendingSteps.removeAll()
+        }
+
+        func appendMarkdownOrUi(_ text: String) {
+            let parts = VelaUiFenceSplitter.split(text)
+            for part in parts {
+                switch part {
+                case .markdown(let md):
+                    out.append(.markdown(id: "\(msg.id):md:\(segCounter)", text: md))
+                    segCounter += 1
+                case .intelligentUi(let source, let isClosed):
+                    out.append(.intelligentUi(id: "\(msg.id):iui:\(iuiCounter)", source: source, isClosed: isClosed))
+                    iuiCounter += 1
+                }
+            }
         }
 
         for (idx, block) in blocks.enumerated() {
@@ -356,8 +373,7 @@ public enum HerdrTurnMerger {
                     pendingSteps.append(.commentary(id: "\(msg.id):cm:\(idx)", text: trimmed))
                 } else {
                     flushSteps()
-                    out.append(.markdown(id: "\(msg.id):md:\(segCounter)", text: text))
-                    segCounter += 1
+                    appendMarkdownOrUi(text)
                 }
             case .tool(let id, _):
                 if seenToolBlockIds.insert(id).inserted, let call = toolMap[id] {
@@ -374,7 +390,7 @@ public enum HerdrTurnMerger {
         if out.isEmpty {
             let trimmed = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
-                out.append(.markdown(id: "\(msg.id):md:0", text: msg.text))
+                appendMarkdownOrUi(msg.text)
             }
         }
         return out

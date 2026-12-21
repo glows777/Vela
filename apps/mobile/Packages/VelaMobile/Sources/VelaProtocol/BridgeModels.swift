@@ -106,6 +106,7 @@ public enum BridgeRequestScope: String, Codable, Sendable, Equatable {
     case herdr
     case workspace
     case bridge
+    case ui
 }
 
 /// Canonical error codes returned in `BridgeErrorPayload.code` by the Host Bridge.
@@ -256,6 +257,31 @@ public enum BridgeScopeRequest: Encodable, Sendable, Equatable {
         case .testNotification(let channel):
             try container.encode("testNotification", forKey: .method)
             try container.encodeIfPresent(channel, forKey: .channel)
+        }
+    }
+}
+
+/// Locked `scope: "ui"` RPC requests matching `apps/desktop/src/bridge/intelligent-ui.ts`.
+public enum UIScopeRequest: Encodable, Sendable, Equatable {
+    case compile(source: String, streaming: Bool = false, includeRuntime: Bool = false)
+
+    enum CodingKeys: String, CodingKey {
+        case method
+        case source
+        case streaming
+        case includeRuntime
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .compile(let source, let streaming, let includeRuntime):
+            try container.encode("compile", forKey: .method)
+            try container.encode(source, forKey: .source)
+            try container.encode(streaming, forKey: .streaming)
+            if includeRuntime {
+                try container.encode(true, forKey: .includeRuntime)
+            }
         }
     }
 }

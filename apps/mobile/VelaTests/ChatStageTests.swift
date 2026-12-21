@@ -372,6 +372,65 @@ final class ChatStageTests: XCTestCase {
         XCTAssertEqual(controller.attachments, [att1, att2])
         XCTAssertNotNil(controller.composerError)
     }
+
+    @MainActor
+    func testIntelligentUiCompileCachesRuntimeAndDirectSendPreservesDraft() async throws {
+        let token = "s5-iui-compile-token"
+        let server = try Slice5LoopbackServer(expectedToken: token)
+        defer { server.stop() }
+
+        let runtimeIncludeFlags = OSAllocatedUnfairLock<[Bool]>(initialState: [])
+        server.setHandler("compile") { payload in
+            let requestedRuntime = (payload["includeRuntime"] as? Bool) == true
+            runtimeIncludeFlags.withLock { $0.append(requestedRuntime) }
+            var body: [String: Any] = [
+                "status": "ok",
+                "code": "function __VelaUI() { return __h(Text, null, 'ok'); } return __VelaUI;",
+                "autoClosedCount": 0,
+                "compileMs": 0.4,
+                "cached": !requestedRuntime,
+                "hash": "deadbeef",
+            ]
+            if requestedRuntime {
+                body["runtimeSource"] = "(function(){})"
+            }
+            return try! JSONSerialization.data(withJSONObject: body)
+        }
+        server.setHandler("send") { _ in
+            try! JSONSerialization.data(withJSONObject: ["turn": 3, "started": true])
+        }
+
+        let session = try await connectSession(port: server.port, token: token)
+        defer { try? session.unpair() }
+
+        // 1st compile requests runtimeSource; 2nd reuses cached runtime and omits includeRuntime.
+        let first = try await session.compileIntelligentUi(source: "<Text>ok</Text>", streaming: false)
+        XCTAssertEqual(first.status, .ok)
+        XCTAssertEqual(session.cachedIntelligentUiRuntime, "(function(){})")
+
+        let second = try await session.compileIntelligentUi(source: "<Text>ok</Text>", streaming: false)
+        XCTAssertEqual(second.status, .ok)
+        XCTAssertEqual(runtimeIncludeFlags.withLock { $0 }, [true, false])
+
+        // Direct sendToAgent transmits immediately without touching user's composer draft or attachments.
+        let controller = ChatStageController()
+        let term = makeTerminal(address: "t-claude")
+        let pendingFile = PendingChatAttachment(name: "notes.txt", data: Data("keep".utf8))
+        controller.draft = "Unfinished user draft"
+        controller.attachments = [pendingFile]
+
+        await controller.sendIntelligentUiMessage(
+            "1A 2A — approved",
+            terminal: term,
+            session: session,
+            onSwitchToTerminal: {}
+        )
+
+        XCTAssertEqual(server.lastPayloadString(for: "send", key: "text"), "1A 2A — approved")
+        XCTAssertEqual(controller.draft, "Unfinished user draft")
+        XCTAssertEqual(controller.attachments, [pendingFile])
+        XCTAssertEqual(controller.optimisticMessages.last?.text, "1A 2A — approved")
+    }
 }
 
 private final class Slice5LoopbackServer: @unchecked Sendable {
