@@ -5,7 +5,7 @@ import {
   motion,
   useReducedMotion,
 } from 'motion/react'
-import { type ReactNode, useEffect, useId, useState } from 'react'
+import { type ReactNode, useId, useState } from 'react'
 import type { Project, Session } from '../../shared/bridge.ts'
 import {
   ResizableRightDrawer,
@@ -23,6 +23,7 @@ import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { velaMotion } from '../ui/motion.ts'
+import { hasUnmanagedOpenDialog, useOverlayLayer } from '../ui/overlay-stack.ts'
 import { vela } from '../vela.ts'
 import { CheckoutBadge } from './checkout-controls.tsx'
 import {
@@ -157,35 +158,40 @@ export function ThreadsDrawer({
     minWidth: RAIL_MIN_WIDTH,
   })
 
-  useEffect(() => {
-    if (!open) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing)
-        return
-      if (
-        document.querySelector(
-          '[role="dialog"][data-state="open"], [popover]:popover-open',
-        )
-      )
-        return
+  useOverlayLayer({
+    id: `threads-drawer-${drawerId}`,
+    kind: 'sheet',
+    active: open,
+    blocksAppShortcuts: false,
+    canDismiss: (event) => {
+      if (hasUnmanagedOpenDialog()) return false
       const target = event.target as HTMLElement | null
-      const inEditable =
+      if (
         target instanceof HTMLElement &&
         (target.isContentEditable ||
           target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT')
-      if (inEditable) return
-      event.preventDefault()
+      ) {
+        return false
+      }
+      if (
+        document.querySelector(
+          'aside[aria-label="Threads"] [data-slash-open="true"]',
+        )
+      ) {
+        return false
+      }
+      return true
+    },
+    onDismiss: () => {
       if (activeThread) {
         onBackToList()
       } else {
         onClose()
       }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, activeThread, onBackToList, onClose])
+    },
+  })
 
   const handleThreadContextMenu = async (thread: Session) => {
     const title = thread.task || 'New thread'

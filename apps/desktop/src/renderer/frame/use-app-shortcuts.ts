@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { hasUnmanagedOpenDialog, overlayStack } from '../ui/overlay-stack.ts'
 import { shouldToggleCommandPalette } from './command-palette-model.ts'
 
 export const FIND_IN_SESSION_EVENT = 'vela:find-in-session'
@@ -62,9 +63,7 @@ export function useAppShortcuts({
       if (event.defaultPrevented || event.isComposing || event.repeat) {
         return
       }
-      const hasOpenDialog = Boolean(
-        document.querySelector('[role="dialog"][data-state="open"]'),
-      )
+      const hasOpenDialog = overlayStack.isBlocked() || hasUnmanagedOpenDialog()
       const inEditable =
         event.target instanceof HTMLElement &&
         (event.target.isContentEditable ||

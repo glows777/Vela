@@ -12,10 +12,11 @@ import { FitAddon } from '@xterm/addon-fit'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { type ITheme, Terminal } from '@xterm/xterm'
 import { MoveHorizontal } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { HerdrAttachHandle } from '../../shared/herdr.ts'
 import { errorMessage } from '../errors.ts'
 import { cn } from '../ui/cn.ts'
+import { useOverlayLayer } from '../ui/overlay-stack.ts'
 import { vela } from '../vela.ts'
 import { terminalStyles as styles } from './herdr-chat-styles.ts'
 
@@ -115,11 +116,21 @@ export function TerminalPane({
 
   autoFocusRef.current = Boolean(autoFocus)
 
+  const paneId = useId()
   const [engaged, setEngaged] = useState(Boolean(autoFocus))
   const [status, setStatus] = useState<AttachStatus>('connecting')
   const [statusDetail, setStatusDetail] = useState<string>('')
   const [overflowCols, setOverflowCols] = useState<number | null>(null)
   const [reconnectSeq, setReconnectSeq] = useState(0)
+
+  useOverlayLayer({
+    id: `terminal-focus-${paneId}`,
+    kind: 'terminal-focus',
+    active: engaged,
+    blocksAppShortcuts: false,
+    passthroughEscape: true,
+    onDismiss: () => {},
+  })
 
   const updateStatus = useCallback((next: AttachStatus) => {
     statusRef.current = next

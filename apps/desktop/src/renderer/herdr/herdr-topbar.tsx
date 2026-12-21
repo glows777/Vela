@@ -15,13 +15,15 @@ import {
   Pencil,
   Terminal as TerminalIcon,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { cn } from '../ui/cn.ts'
 import { useDialogPresence } from '../ui/dialog.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
+import { hasUnmanagedOpenDialog, useOverlayLayer } from '../ui/overlay-stack.ts'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
+import { useHerdrSelector } from './herdr-store.ts'
 import type { HerdrTabPaneInfo } from './herdr-tab-panes.ts'
 import { HerdrTopbarMenu } from './herdr-topbar-menu.tsx'
 import type { HerdrDrawerTab, HerdrViewMode } from './view-helpers.ts'
@@ -31,9 +33,19 @@ function HerdrBgTasksPopover({
 }: {
   entries: readonly (readonly [string, HerdrTerminal['records'][string]])[]
 }) {
+  const popoverId = useId()
   const [open, setOpen] = useState(false)
   const wrapRef = useRef<HTMLDivElement>(null)
   const { present, contentRef } = useDialogPresence(open, 105)
+
+  useOverlayLayer({
+    id: `herdr-bg-tasks-${popoverId}`,
+    kind: 'popover',
+    active: open,
+    blocksAppShortcuts: false,
+    canDismiss: () => !hasUnmanagedOpenDialog(),
+    onDismiss: () => setOpen(false),
+  })
 
   useEffect(() => {
     if (!open) return
@@ -46,14 +58,9 @@ function HerdrBgTasksPopover({
         setOpen(false)
       }
     }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false)
-    }
     window.addEventListener('mousedown', onPointerDown)
-    window.addEventListener('keydown', onKeyDown)
     return () => {
       window.removeEventListener('mousedown', onPointerDown)
-      window.removeEventListener('keydown', onKeyDown)
     }
   }, [open])
 
@@ -73,6 +80,7 @@ function HerdrBgTasksPopover({
       {present ? (
         <div
           ref={contentRef}
+          data-overlay-layer="popover"
           data-state={open ? 'open' : 'closed'}
           aria-hidden={!open || undefined}
           inert={!open}
@@ -138,7 +146,7 @@ export function HerdrTopbar({
   viewMode: HerdrViewMode
   effectiveDrawer: HerdrDrawerTab | null
   changedCount?: number
-  herdrAppAvailable: boolean
+  herdrAppAvailable?: boolean
   sidebarCollapsed: boolean
   isMac: boolean
   tabPanes?: readonly HerdrTabPaneInfo[]
@@ -151,6 +159,8 @@ export function HerdrTopbar({
   onCopyAddress: () => void
   onRename: () => void
 }) {
+  const storeHerdrAppAvailable = useHerdrSelector((s) => s.herdrAppAvailable)
+  const resolvedHerdrAppAvailable = herdrAppAvailable ?? storeHerdrAppAvailable
   const recordEntries = useMemo(
     () => Object.entries(terminal.records),
     [terminal.records],
@@ -339,7 +349,7 @@ export function HerdrTopbar({
         <HerdrTopbarMenu
           key={terminal.address}
           terminalAddress={terminal.address}
-          herdrAppAvailable={herdrAppAvailable}
+          herdrAppAvailable={resolvedHerdrAppAvailable}
           showModeSwitch={showModeSwitch}
           isMac={isMac}
           onOpenInHerdr={onOpenInHerdr}

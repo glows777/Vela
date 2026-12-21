@@ -2,6 +2,7 @@ import { AnimatePresence } from 'motion/react'
 import {
   type FocusEvent,
   type ReactNode,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -31,8 +32,10 @@ import {
   shortHomePath,
   stoppableRunId,
 } from '../format.ts'
+import { setLayoutInspectorTab } from '../frame/layout-store.ts'
 import { resolveDesktopApproval } from '../owner-api.ts'
 import type { Panel } from '../panel.ts'
+import { InspectorNavigation } from '../session/inspector-navigation.ts'
 import { RAIL_OVERLAY_BREAKPOINT } from '../session/panel-width.ts'
 import { SessionInspector } from '../session/session-inspector.tsx'
 import { SessionView } from '../session/session-view.tsx'
@@ -214,6 +217,21 @@ export function ProjectPage({
   )
   const drawerBranches = useSessionBranches(drawerThread, connected)
   const inspectedSession = drawerThread ?? fullViewThread ?? hubSession
+  const inspectorNav = useContext(InspectorNavigation)
+  const refreshInspector = () => setInspectorRefreshKey((cur) => cur + 1)
+  const sharedNav = {
+    onUpdateKey,
+    onNewSession,
+    onOpenPalette,
+    onOpenModelsSettings,
+    onOpenLarkSettings,
+  }
+
+  useEffect(() => {
+    if (inspectorOpen && inspectedSession && inspectorNav?.tab) {
+      setLayoutInspectorTab(inspectedSession.sessionId, inspectorNav.tab)
+    }
+  }, [inspectorOpen, inspectedSession, inspectorNav?.tab])
 
   if (project.channel === 'local') {
     const projectLoc = project.location ?? {
@@ -279,19 +297,13 @@ export function ProjectPage({
                   setFullViewSessionId(undefined)
                   onPanel({ open: panel.open })
                 }}
-                onUpdateKey={onUpdateKey}
-                onNewSession={onNewSession}
-                onOpenPalette={onOpenPalette}
-                onOpenModelsSettings={onOpenModelsSettings}
-                onOpenLarkSettings={onOpenLarkSettings}
+                {...sharedNav}
                 onOpenInspector={onOpenInspector}
                 onOpenSession={(sessionId) => {
                   setFullViewSessionId(sessionId)
                   onPanel({ open: true, sessionId })
                 }}
-                onSessionConfigChanged={() =>
-                  setInspectorRefreshKey((cur) => cur + 1)
-                }
+                onSessionConfigChanged={refreshInspector}
               />
             ) : hubSession ? (
               <SessionView
@@ -313,15 +325,9 @@ export function ProjectPage({
                   readyCard,
                   inlineThreadCards,
                 )}
-                onUpdateKey={onUpdateKey}
-                onNewSession={onNewSession}
-                onOpenPalette={onOpenPalette}
-                onOpenModelsSettings={onOpenModelsSettings}
-                onOpenLarkSettings={onOpenLarkSettings}
+                {...sharedNav}
                 onOpenInspector={onOpenInspector}
-                onSessionConfigChanged={() =>
-                  setInspectorRefreshKey((cur) => cur + 1)
-                }
+                onSessionConfigChanged={refreshInspector}
               />
             ) : (
               <div className={styles.chat}>
@@ -466,15 +472,9 @@ export function ProjectPage({
           onClose={closeFocus}
           onOpenFocus={openFocus}
           onPanel={onPanel}
-          onUpdateKey={onUpdateKey}
-          onNewSession={onNewSession}
-          onOpenPalette={onOpenPalette}
-          onOpenModelsSettings={onOpenModelsSettings}
-          onOpenLarkSettings={onOpenLarkSettings}
+          {...sharedNav}
           onOpenInspector={onOpenInspector}
-          onSessionConfigChanged={() =>
-            setInspectorRefreshKey((cur) => cur + 1)
-          }
+          onSessionConfigChanged={refreshInspector}
         />
       </div>
     )
@@ -519,11 +519,7 @@ export function ProjectPage({
                 setFullViewSessionId(undefined)
                 onPanel({ open: true, sessionId: fullViewTopic.sessionId })
               }}
-              onUpdateKey={onUpdateKey}
-              onNewSession={onNewSession}
-              onOpenPalette={onOpenPalette}
-              onOpenModelsSettings={onOpenModelsSettings}
-              onOpenLarkSettings={onOpenLarkSettings}
+              {...sharedNav}
             />
           </main>
         </div>
@@ -769,11 +765,7 @@ export function ProjectPage({
           setFullViewSessionId(undefined)
           onPanel({ open: false, sessionId: panel.sessionId })
         }}
-        onUpdateKey={onUpdateKey}
-        onNewSession={onNewSession}
-        onOpenPalette={onOpenPalette}
-        onOpenModelsSettings={onOpenModelsSettings}
-        onOpenLarkSettings={onOpenLarkSettings}
+        {...sharedNav}
       />
       <ProjectThreadFocus
         snapshot={snapshot}
@@ -784,13 +776,9 @@ export function ProjectPage({
         onClose={closeFocus}
         onOpenFocus={openFocus}
         onPanel={onPanel}
-        onUpdateKey={onUpdateKey}
-        onNewSession={onNewSession}
-        onOpenPalette={onOpenPalette}
-        onOpenModelsSettings={onOpenModelsSettings}
-        onOpenLarkSettings={onOpenLarkSettings}
+        {...sharedNav}
         onOpenInspector={onOpenInspector}
-        onSessionConfigChanged={() => setInspectorRefreshKey((cur) => cur + 1)}
+        onSessionConfigChanged={refreshInspector}
       />
     </div>
   )

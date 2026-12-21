@@ -10,9 +10,10 @@ import {
   ExternalLink,
   MoreHorizontal,
 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { cn } from '../ui/cn.ts'
 import { useDialogPresence } from '../ui/dialog.tsx'
+import { hasUnmanagedOpenDialog, useOverlayLayer } from '../ui/overlay-stack.ts'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 
 export function HerdrTopbarMenu({
@@ -32,6 +33,7 @@ export function HerdrTopbarMenu({
   onToggleViewMode: () => void
   onCopyAddress: () => void
 }) {
+  const menuId = useId()
   const [open, setOpen] = useState(false)
   const [trackedAddress, setTrackedAddress] = useState(terminalAddress)
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -42,6 +44,15 @@ export function HerdrTopbarMenu({
   }
 
   const { present, contentRef } = useDialogPresence(open, 105)
+
+  useOverlayLayer({
+    id: `herdr-topbar-menu-${menuId}`,
+    kind: 'popover',
+    active: open,
+    blocksAppShortcuts: false,
+    canDismiss: () => !hasUnmanagedOpenDialog(),
+    onDismiss: () => setOpen(false),
+  })
 
   useEffect(() => {
     if (!open) return
@@ -54,17 +65,9 @@ export function HerdrTopbarMenu({
         setOpen(false)
       }
     }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.stopPropagation()
-        setOpen(false)
-      }
-    }
     window.addEventListener('mousedown', onPointerDown)
-    window.addEventListener('keydown', onKeyDown)
     return () => {
       window.removeEventListener('mousedown', onPointerDown)
-      window.removeEventListener('keydown', onKeyDown)
     }
   }, [open])
 
