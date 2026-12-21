@@ -14,10 +14,8 @@ import {
 } from 'lucide-react'
 import { LayoutGroup, motion, useReducedMotion } from 'motion/react'
 import {
-  type FormEvent,
   type KeyboardEvent,
   type ReactNode,
-  useEffect,
   useId,
   useRef,
   useState,
@@ -25,20 +23,16 @@ import {
 import type { ContextMenuItem } from '../../shared/bridge.ts'
 import type { HerdrSnapshot } from '../../shared/herdr.ts'
 import { qualifyHerdrSpaceId } from '../../shared/herdr-space.ts'
-import { Field, Input } from '../components/field.tsx'
 import { errorMessage } from '../errors.ts'
-import { styles as formStyles } from '../frame/new-project-styles.ts'
 import { openDesktopFolder } from '../owner-api.ts'
 import { snapshot as storeSnapshot } from '../store-snapshot.ts'
 import {
   ensureTerminalProfile,
   resolveExternalTerminalName,
 } from '../terminal-profile-store.ts'
-import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
-import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import { NavPill } from '../ui/nav-pill.tsx'
 import { vela } from '../vela.ts'
@@ -63,6 +57,7 @@ import {
 } from './herdr-sidebar-sort.ts'
 import { getHerdrBridge } from './herdr-store.ts'
 import type { NewAgentPrefill } from './new-agent-dialog.tsx'
+import { RenameFieldDialog } from './rename-field-dialog.tsx'
 import { agentSidebarStyles as styles } from './sidebar-agents-styles.ts'
 
 export type SidebarSpaceRef =
@@ -208,104 +203,33 @@ export function RenameSpaceDialog({
   target: RenameSpaceTarget | null
   onOpenChange: (open: boolean) => void
 }) {
-  const inputId = useId()
-  const inputRef = useRef<HTMLInputElement>(null)
-  const initialRef = useRef(target?.currentName ?? '')
-  initialRef.current = target?.currentName ?? ''
-  const initializedIdRef = useRef<string | null>(null)
-  const [value, setValue] = useState(target?.currentName ?? '')
-  const [pending, setPending] = useState(false)
-  const [error, setError] = useState('')
-  const spaceId = target?.qualifiedSpaceId ?? null
-
-  useEffect(() => {
-    if (!spaceId) {
-      initializedIdRef.current = null
-      return
-    }
-    if (initializedIdRef.current === spaceId) return
-    initializedIdRef.current = spaceId
-    setValue(initialRef.current)
-    setPending(false)
-    setError('')
-    const frame = requestAnimationFrame(() => {
-      inputRef.current?.focus()
-      inputRef.current?.select()
-    })
-    return () => cancelAnimationFrame(frame)
-  }, [spaceId])
-
-  const handleSubmit = async (event: FormEvent) => {
-    event.preventDefault()
-    if (!target || pending) return
-    const bridge = getHerdrBridge()
-    if (!bridge) {
-      setError('Herdr integration is unavailable.')
-      return
-    }
-    setPending(true)
-    setError('')
-    try {
-      await bridge.renameSpace({
-        spaceId: target.qualifiedSpaceId,
-        name: value,
-      })
-      onOpenChange(false)
-    } catch (cause) {
-      setError(errorMessage(cause))
-    } finally {
-      setPending(false)
-    }
-  }
-
   return (
-    <Dialog open={target !== null} onOpenChange={onOpenChange}>
-      <DialogContent
-        title="Rename space"
-        description={
-          target
-            ? `Rename Herdr space “${target.currentName}”. Leave blank to restore its folder name.`
-            : undefined
-        }
-        className="w-[min(420px,calc(100vw-32px))]"
-      >
-        <form
-          className={formStyles.form}
-          onSubmit={(event) => void handleSubmit(event)}
-        >
-          <Field
-            label="Space name"
-            htmlFor={inputId}
-            note="Leave blank to restore automatic folder naming in Herdr.app."
-            error={error || undefined}
-          >
-            <Input
-              ref={inputRef}
-              id={inputId}
-              type="text"
-              maxLength={120}
-              value={value}
-              disabled={pending}
-              placeholder="Folder name"
-              onChange={(event) => {
-                setValue(event.target.value)
-                if (error) setError('')
-              }}
-            />
-          </Field>
-          <div className={formStyles.actions}>
-            <DialogClose asChild>
-              <Button type="button" variant="secondary" disabled={pending}>
-                Cancel
-              </Button>
-            </DialogClose>
-            <Button type="submit" variant="primary" disabled={pending}>
-              {pending ? 'Saving…' : 'Save'}
-            </Button>
-          </div>
-        </form>
-      </DialogContent>
-    </Dialog>
+    <RenameFieldDialog
+      open={target !== null}
+      targetKey={target?.qualifiedSpaceId ?? null}
+      initialValue={target?.currentName ?? ''}
+      autoSelect
+      title="Rename space"
+      description={
+        target
+          ? `Rename Herdr space “${target.currentName}”. Leave blank to restore its folder name.`
+          : undefined
+      }
+      fieldLabel="Space name"
+      fieldNote="Leave blank to restore automatic folder naming in Herdr.app."
+      placeholder="Folder name"
+      onOpenChange={onOpenChange}
+      onSave={async (value) => {
+        if (!target) return false
+        const bridge = getHerdrBridge()
+        if (!bridge) throw new Error('Herdr integration is unavailable.')
+        await bridge.renameSpace({
+          spaceId: target.qualifiedSpaceId,
+          name: value,
+        })
+        return undefined
+      }}
+    />
   )
 }
 

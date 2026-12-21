@@ -191,6 +191,29 @@ export function ProjectPage({
     if (fullViewSessionId) setFocusState(undefined)
   }, [fullViewSessionId])
 
+  const sessionShellCallbacks = {
+    onUpdateKey,
+    onNewSession,
+    onOpenPalette,
+    onOpenModelsSettings,
+    onOpenLarkSettings,
+  }
+  const inspectorSessionCallbacks = {
+    ...sessionShellCallbacks,
+    onOpenInspector,
+    onSessionConfigChanged: () => setInspectorRefreshKey((cur) => cur + 1),
+  }
+  const sharedThreadFocusProps = {
+    snapshot,
+    project,
+    focusSessionId,
+    panelOpen: panel.open,
+    onClose: closeFocus,
+    onOpenFocus: openFocus,
+    onPanel,
+    ...inspectorSessionCallbacks,
+  }
+
   const localSessions =
     project.channel === 'local' ? projectSessions(snapshot, project) : []
   const hubSession =
@@ -279,19 +302,11 @@ export function ProjectPage({
                   setFullViewSessionId(undefined)
                   onPanel({ open: panel.open })
                 }}
-                onUpdateKey={onUpdateKey}
-                onNewSession={onNewSession}
-                onOpenPalette={onOpenPalette}
-                onOpenModelsSettings={onOpenModelsSettings}
-                onOpenLarkSettings={onOpenLarkSettings}
-                onOpenInspector={onOpenInspector}
                 onOpenSession={(sessionId) => {
                   setFullViewSessionId(sessionId)
                   onPanel({ open: true, sessionId })
                 }}
-                onSessionConfigChanged={() =>
-                  setInspectorRefreshKey((cur) => cur + 1)
-                }
+                {...inspectorSessionCallbacks}
               />
             ) : hubSession ? (
               <SessionView
@@ -313,15 +328,7 @@ export function ProjectPage({
                   readyCard,
                   inlineThreadCards,
                 )}
-                onUpdateKey={onUpdateKey}
-                onNewSession={onNewSession}
-                onOpenPalette={onOpenPalette}
-                onOpenModelsSettings={onOpenModelsSettings}
-                onOpenLarkSettings={onOpenLarkSettings}
-                onOpenInspector={onOpenInspector}
-                onSessionConfigChanged={() =>
-                  setInspectorRefreshKey((cur) => cur + 1)
-                }
+                {...inspectorSessionCallbacks}
               />
             ) : (
               <div className={styles.chat}>
@@ -456,25 +463,10 @@ export function ProjectPage({
           />
         ) : null}
         <ProjectThreadFocus
-          snapshot={snapshot}
-          project={project}
+          {...sharedThreadFocusProps}
           sessions={threads}
-          focusSessionId={focusSessionId}
-          panelOpen={panel.open}
           hint={(thread) => formatLoc(thread.location ?? projectLoc)}
           branches={drawerBranches}
-          onClose={closeFocus}
-          onOpenFocus={openFocus}
-          onPanel={onPanel}
-          onUpdateKey={onUpdateKey}
-          onNewSession={onNewSession}
-          onOpenPalette={onOpenPalette}
-          onOpenModelsSettings={onOpenModelsSettings}
-          onOpenLarkSettings={onOpenLarkSettings}
-          onOpenInspector={onOpenInspector}
-          onSessionConfigChanged={() =>
-            setInspectorRefreshKey((cur) => cur + 1)
-          }
         />
       </div>
     )
@@ -769,29 +761,9 @@ export function ProjectPage({
           setFullViewSessionId(undefined)
           onPanel({ open: false, sessionId: panel.sessionId })
         }}
-        onUpdateKey={onUpdateKey}
-        onNewSession={onNewSession}
-        onOpenPalette={onOpenPalette}
-        onOpenModelsSettings={onOpenModelsSettings}
-        onOpenLarkSettings={onOpenLarkSettings}
+        {...sessionShellCallbacks}
       />
-      <ProjectThreadFocus
-        snapshot={snapshot}
-        project={project}
-        sessions={topics}
-        focusSessionId={focusSessionId}
-        panelOpen={panel.open}
-        onClose={closeFocus}
-        onOpenFocus={openFocus}
-        onPanel={onPanel}
-        onUpdateKey={onUpdateKey}
-        onNewSession={onNewSession}
-        onOpenPalette={onOpenPalette}
-        onOpenModelsSettings={onOpenModelsSettings}
-        onOpenLarkSettings={onOpenLarkSettings}
-        onOpenInspector={onOpenInspector}
-        onSessionConfigChanged={() => setInspectorRefreshKey((cur) => cur + 1)}
-      />
+      <ProjectThreadFocus {...sharedThreadFocusProps} sessions={topics} />
     </div>
   )
 }

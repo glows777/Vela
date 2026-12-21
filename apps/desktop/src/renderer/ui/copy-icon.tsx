@@ -11,6 +11,14 @@ export function CopyIcon({
   size?: number
 }) {
   const reduced = useReducedMotion() ?? false
+  const fadeMotion = {
+    initial: reduced ? false : { opacity: 0, scale: 0.85 },
+    animate: { opacity: 1, scale: 1 },
+    exit: reduced
+      ? { opacity: 0, transition: velaMotion.instant }
+      : { opacity: 0, scale: 0.85, transition: { duration: 0.08 } },
+    transition: reduced ? velaMotion.instant : { duration: 0.12 },
+  }
   return (
     <span
       className="relative inline-grid flex-none place-items-center"
@@ -29,14 +37,7 @@ export function CopyIcon({
             strokeWidth={2.4}
             strokeLinecap="round"
             strokeLinejoin="round"
-            initial={reduced ? false : { opacity: 0, scale: 0.85 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={
-              reduced
-                ? { opacity: 0, transition: velaMotion.instant }
-                : { opacity: 0, scale: 0.85, transition: { duration: 0.08 } }
-            }
-            transition={reduced ? velaMotion.instant : { duration: 0.12 }}
+            {...fadeMotion}
           >
             <motion.path
               d="M5 13l4 4L19 7"
@@ -50,18 +51,7 @@ export function CopyIcon({
             />
           </motion.svg>
         ) : (
-          <motion.span
-            key="copy"
-            className="inline-flex"
-            initial={reduced ? false : { opacity: 0, scale: 0.85 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={
-              reduced
-                ? { opacity: 0, transition: velaMotion.instant }
-                : { opacity: 0, scale: 0.85, transition: { duration: 0.08 } }
-            }
-            transition={reduced ? velaMotion.instant : { duration: 0.12 }}
-          >
+          <motion.span key="copy" className="inline-flex" {...fadeMotion}>
             <Copy size={size} aria-hidden="true" />
           </motion.span>
         )}

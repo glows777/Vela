@@ -28,6 +28,7 @@ import {
 import { AgentIcon } from '../components/agent-icon.tsx'
 import { cn } from '../ui/cn.ts'
 import { isStaleOutsidePointer, useDialogPresence } from '../ui/dialog.tsx'
+import { useListboxHighlight } from '../ui/listbox-highlight.ts'
 import { velaMotion } from '../ui/motion.ts'
 import {
   type CommandPaletteGroup,
@@ -44,17 +45,6 @@ import {
 
 const MAX_LIST_HEIGHT = 320
 const LIST_PAD_Y = 24
-const SCROLL_HOVER_GUARD_MS = 120
-
-function offsetTopWithin(el: HTMLElement, ancestor: HTMLElement): number {
-  let top = 0
-  let cur: HTMLElement | null = el
-  while (cur && cur !== ancestor) {
-    top += cur.offsetTop
-    cur = cur.offsetParent instanceof HTMLElement ? cur.offsetParent : null
-  }
-  return top
-}
 
 const GROUP_ORDER: readonly CommandPaletteGroup[] = [
   'Projects',
@@ -124,15 +114,9 @@ export function CommandPalette({
   const openedAtRef = useRef(0)
   const previousFocusRef = useRef<HTMLElement | null>(null)
   const actionSelectedRef = useRef(false)
-  const hasHighlightRef = useRef(false)
   const hasHeightRef = useRef(false)
-  const scrollingUntilRef = useRef(0)
-  const lastPointerRef = useRef({ x: -1, y: -1 })
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
-  const highlightY = useMotionValue(0)
-  const highlightH = useMotionValue(0)
-  const highlightOpacity = useMotionValue(0)
   const frameHeight = useMotionValue<number | string>('auto')
 
   if (open && !wasOpenRef.current) {
@@ -180,6 +164,23 @@ export function CommandPalette({
 
   const safeActiveIndex =
     flatItems.length === 0 ? 0 : Math.min(activeIndex, flatItems.length - 1)
+  const activeEntry = flatItems[safeActiveIndex]
+  const {
+    highlightY,
+    highlightH,
+    highlightOpacity,
+    markScrolling,
+    shouldHoverPointer,
+  } = useListboxHighlight({
+    open,
+    reduced,
+    containerRef: contentRef,
+    activeKey: activeEntry
+      ? `${safeActiveIndex}:${activeEntry.item.id}:${flatItems.length}`
+      : null,
+    resolveActiveElement: () =>
+      document.getElementById(`${listId}-opt-${safeActiveIndex}`),
+  })
 
   const restorePreviousFocus = useCallback(() => {
     const target = previousFocusRef.current
@@ -195,7 +196,6 @@ export function CommandPalette({
 
   useEffect(() => {
     if (!open) {
-      hasHighlightRef.current = false
       hasHeightRef.current = false
       restorePreviousFocus()
       return
@@ -204,45 +204,6 @@ export function CommandPalette({
     setQuery('')
     setActiveIndex(0)
   }, [open, restorePreviousFocus])
-
-  useLayoutEffect(() => {
-    if (!open) return
-    const container = contentRef.current
-    const activeEl = flatItems[safeActiveIndex]
-      ? document.getElementById(`${listId}-opt-${safeActiveIndex}`)
-      : null
-    if (!container || !activeEl) {
-      highlightOpacity.set(0)
-      hasHighlightRef.current = false
-      return
-    }
-    const y = offsetTopWithin(activeEl, container)
-    const h = activeEl.offsetHeight
-    if (reduced || !hasHighlightRef.current) {
-      highlightY.set(y)
-      highlightH.set(h)
-      highlightOpacity.set(1)
-      hasHighlightRef.current = true
-      return
-    }
-    const controls = [
-      animate(highlightY, y, velaMotion.spring.snappy),
-      animate(highlightH, h, velaMotion.spring.snappy),
-      animate(highlightOpacity, 1, { duration: 0.08 }),
-    ]
-    return () => {
-      for (const control of controls) control.stop()
-    }
-  }, [
-    open,
-    flatItems,
-    safeActiveIndex,
-    listId,
-    reduced,
-    highlightY,
-    highlightH,
-    highlightOpacity,
-  ])
 
   useLayoutEffect(() => {
     if (!open) return
@@ -446,10 +407,7 @@ export function CommandPalette({
                 id={listId}
                 role="listbox"
                 className={styles.list}
-                onScroll={() => {
-                  scrollingUntilRef.current =
-                    performance.now() + SCROLL_HOVER_GUARD_MS
-                }}
+                onScroll={markScrolling}
               >
                 <div ref={contentRef} className="relative">
                   <motion.div
@@ -484,22 +442,14 @@ export function CommandPalette({
                                 active && styles.active,
                               )}
                               onPointerMove={(event) => {
-                                const prev = lastPointerRef.current
                                 if (
-                                  event.clientX === prev.x &&
-                                  event.clientY === prev.y
+                                  shouldHoverPointer(
+                                    event.clientX,
+                                    event.clientY,
+                                  )
                                 ) {
-                                  return
+                                  setActiveIndex(entry.flatIndex)
                                 }
-                                lastPointerRef.current = {
-                                  x: event.clientX,
-                                  y: event.clientY,
-                                }
-                                if (
-                                  performance.now() < scrollingUntilRef.current
-                                )
-                                  return
-                                setActiveIndex(entry.flatIndex)
                               }}
                               onClick={() => choose(entry)}
                             >

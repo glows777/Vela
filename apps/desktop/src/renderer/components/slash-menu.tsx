@@ -1,10 +1,8 @@
-import { animate, motion, useMotionValue, useReducedMotion } from 'motion/react'
-import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
+import { motion, useReducedMotion } from 'motion/react'
+import { useCallback, useEffect, useRef } from 'react'
 import { useDialogPresence } from '../ui/dialog.tsx'
-import { velaMotion } from '../ui/motion.ts'
+import { useListboxHighlight } from '../ui/listbox-highlight.ts'
 import type { SlashCommandItem } from './slash-commands.ts'
-
-const SCROLL_HOVER_GUARD_MS = 120
 
 const styles = {
   menu: 'vela-slash-menu absolute right-0 bottom-[calc(100%+8px)] left-0 z-20 flex flex-col max-h-64 p-[5px] overflow-y-auto border-0 rounded-[12px] bg-popover backdrop-blur-[28px] backdrop-saturate-[1.8] text-ink shadow-popover overscroll-contain origin-bottom',
@@ -17,16 +15,6 @@ const styles = {
   desc: 'flex-1 min-w-0 overflow-hidden text-muted text-[12px] text-ellipsis whitespace-nowrap group-data-[active]/slash:text-on-nav-selected-hint',
   cat: 'flex-none text-subtle text-[10.5px] font-medium capitalize group-data-[active]/slash:text-on-nav-selected-hint',
 } as const
-
-function offsetTopWithin(el: HTMLElement, ancestor: HTMLElement): number {
-  let top = 0
-  let cur: HTMLElement | null = el
-  while (cur && cur !== ancestor) {
-    top += cur.offsetTop
-    cur = cur.offsetParent instanceof HTMLElement ? cur.offsetParent : null
-  }
-  return top
-}
 
 /** Floating `/` autocomplete menu anchored above the composer. */
 export function SlashMenu({
@@ -45,9 +33,6 @@ export function SlashMenu({
   const reduced = useReducedMotion() ?? false
   const listRef = useRef<HTMLDivElement>(null)
   const lastItemsRef = useRef<readonly SlashCommandItem[]>(items)
-  const hasHighlightRef = useRef(false)
-  const scrollingUntilRef = useRef(0)
-  const lastPointerRef = useRef({ x: -1, y: -1 })
   const visible = open && items.length > 0
   const { present, contentRef } = useDialogPresence(visible, 105)
   const setListRef = useCallback(
@@ -63,59 +48,30 @@ export function SlashMenu({
     shown.length === 0
       ? 0
       : Math.max(0, Math.min(activeIndex, shown.length - 1))
-
-  const highlightY = useMotionValue(0)
-  const highlightH = useMotionValue(0)
-  const highlightOpacity = useMotionValue(0)
+  const activeItemName = shown[safeIndex]?.name ?? null
+  const {
+    highlightY,
+    highlightH,
+    highlightOpacity,
+    markScrolling,
+    shouldHoverPointer,
+  } = useListboxHighlight({
+    open: visible,
+    reduced,
+    containerRef: listRef,
+    activeKey:
+      activeItemName !== null ? `${safeIndex}:${activeItemName}` : null,
+    resolveActiveElement: (list) =>
+      list.querySelector<HTMLElement>(`[data-slash-idx="${safeIndex}"]`),
+  })
 
   useEffect(() => {
-    if (!visible) {
-      hasHighlightRef.current = false
-      return
-    }
+    if (!visible) return
     const activeEl = listRef.current?.querySelector<HTMLElement>(
       `[data-slash-idx="${safeIndex}"]`,
     )
     activeEl?.scrollIntoView({ block: 'nearest' })
   }, [visible, safeIndex])
-
-  useLayoutEffect(() => {
-    if (!visible) return
-    const list = listRef.current
-    const activeEl = shown[safeIndex]
-      ? list?.querySelector<HTMLElement>(`[data-slash-idx="${safeIndex}"]`)
-      : null
-    if (!list || !activeEl) {
-      highlightOpacity.set(0)
-      hasHighlightRef.current = false
-      return
-    }
-    const y = offsetTopWithin(activeEl, list)
-    const h = activeEl.offsetHeight
-    if (reduced || !hasHighlightRef.current) {
-      highlightY.set(y)
-      highlightH.set(h)
-      highlightOpacity.set(1)
-      hasHighlightRef.current = true
-      return
-    }
-    const controls = [
-      animate(highlightY, y, velaMotion.spring.snappy),
-      animate(highlightH, h, velaMotion.spring.snappy),
-      animate(highlightOpacity, 1, { duration: 0.08 }),
-    ]
-    return () => {
-      for (const control of controls) control.stop()
-    }
-  }, [
-    visible,
-    shown,
-    safeIndex,
-    reduced,
-    highlightY,
-    highlightH,
-    highlightOpacity,
-  ])
 
   if (!present) return null
 
@@ -126,9 +82,7 @@ export function SlashMenu({
       aria-label="Slash commands"
       data-state={visible ? 'open' : 'closed'}
       className={styles.menu}
-      onScroll={() => {
-        scrollingUntilRef.current = performance.now() + SCROLL_HOVER_GUARD_MS
-      }}
+      onScroll={markScrolling}
     >
       <motion.div
         aria-hidden="true"
@@ -151,14 +105,9 @@ export function SlashMenu({
           className={styles.item}
           onPointerDown={(event) => event.preventDefault()}
           onPointerMove={(event) => {
-            const prev = lastPointerRef.current
-            if (event.clientX === prev.x && event.clientY === prev.y) return
-            lastPointerRef.current = {
-              x: event.clientX,
-              y: event.clientY,
+            if (shouldHoverPointer(event.clientX, event.clientY)) {
+              onHover(index)
             }
-            if (performance.now() < scrollingUntilRef.current) return
-            onHover(index)
           }}
           onClick={() => onSelect(item)}
         >
