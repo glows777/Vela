@@ -119,6 +119,22 @@ function endsWithDanglingOperator(fragment: string): boolean {
   return /(?:&&|\|\||\?\?|=>|[?:,=+\-*/%!&|^~])$/.test(trimmed)
 }
 
+function createOpenTag(tagStart: number, isClosing = false): OpenTagState {
+  return {
+    tagStart,
+    tagName: '',
+    nameDone: isClosing,
+    lastSafeAttrEnd: tagStart,
+    attrCount: 0,
+    awaitingAttrValue: false,
+    inAttrExpr: false,
+    attrExprDepth: 0,
+    attrTemplateDepths: [],
+    attrQuote: null,
+    isClosing,
+  }
+}
+
 /**
  * Balances incomplete JSX tags, expressions, strings, and outer delimiters so
  * streaming `vela-ui` chunks can compile incrementally without flashing errors.
@@ -356,38 +372,14 @@ export function autoCloseStreamingJsx(source: string): AutoCloseResult {
     if (mode === 'jsx-children') {
       if (ch === '<') {
         if (next === '/') {
-          tag = {
-            tagStart: i,
-            tagName: '',
-            nameDone: true,
-            lastSafeAttrEnd: i,
-            attrCount: 0,
-            awaitingAttrValue: false,
-            inAttrExpr: false,
-            attrExprDepth: 0,
-            attrTemplateDepths: [],
-            attrQuote: null,
-            isClosing: true,
-          }
+          tag = createOpenTag(i, true)
           mode = 'jsx-tag'
           i++
           continue
         }
         if (next === '>' || JSX_TAG_START_RE.test(next) || next === '') {
           sawAnyJsx = true
-          tag = {
-            tagStart: i,
-            tagName: '',
-            nameDone: false,
-            lastSafeAttrEnd: i,
-            attrCount: 0,
-            awaitingAttrValue: false,
-            inAttrExpr: false,
-            attrExprDepth: 0,
-            attrTemplateDepths: [],
-            attrQuote: null,
-            isClosing: false,
-          }
+          tag = createOpenTag(i, false)
           mode = 'jsx-tag'
           continue
         }
@@ -429,19 +421,7 @@ export function autoCloseStreamingJsx(source: string): AutoCloseResult {
       (next === '>' || JSX_TAG_START_RE.test(next))
     ) {
       sawAnyJsx = true
-      tag = {
-        tagStart: i,
-        tagName: '',
-        nameDone: false,
-        lastSafeAttrEnd: i,
-        attrCount: 0,
-        awaitingAttrValue: false,
-        inAttrExpr: false,
-        attrExprDepth: 0,
-        attrTemplateDepths: [],
-        attrQuote: null,
-        isClosing: false,
-      }
+      tag = createOpenTag(i, false)
       mode = 'jsx-tag'
       continue
     }

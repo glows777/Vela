@@ -256,6 +256,8 @@ describe('host-side compiler normalization and static security checks', () => {
       `const r = /'/; Object.setPrototypeOf({}, null); const s = /'/; return <Text>ok</Text>`,
       `const r = /\`/; eval("1"); const s = /\`/; return <Text>ok</Text>`,
       `const r = /["'/]/; const x = ({}).constructor; const s = /"/; return <Text>{String(x)}</Text>`,
+      `if (true) /'/; Object.setPrototypeOf({}, null); const s = /'/; return <Text>ok</Text>`,
+      `while (false) /\`/; eval("1"); const s = /\`/; return <Text>ok</Text>`,
     ]
     for (const bad of malicious) {
       const res = compileIntelligentUi(bad, { streaming: false })
@@ -265,8 +267,8 @@ describe('host-side compiler normalization and static security checks', () => {
       }
     }
 
-    // Benign division + regex literal expressions remain allowed.
-    const benignRegex = `const ratio = 10 / 2
+    // Benign division (including after expression parens) + regex literal expressions remain allowed.
+    const benignRegex = `const ratio = (10 + 2) / 3
 const ok = /^v\\d+$/.test("v1")
 return <Text>{ratio} {String(ok)}</Text>`
     expect(compileIntelligentUi(benignRegex, { streaming: false }).status).toBe(

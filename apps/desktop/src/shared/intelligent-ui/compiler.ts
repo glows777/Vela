@@ -47,6 +47,8 @@ const REGEX_PREFIX_KEYWORDS = new Set([
   'instanceof',
 ])
 
+const STMT_HEADER_KEYWORDS = new Set(['if', 'while', 'for', 'with'])
+
 type CodeToken = {
   readonly kind: 'ident' | 'string' | 'number' | 'regex' | 'punct'
   readonly value: string
@@ -81,6 +83,7 @@ function tokenizeForSecurityCheck(source: string): CodeToken[] {
   const len = source.length
   let line = 1
   const templateBraceDepths: number[] = []
+  const parenIsStmtHeader: boolean[] = []
   let braceDepth = 0
 
   const scanTemplateChunk = (startIdx: number): number => {
@@ -254,6 +257,27 @@ function tokenizeForSecurityCheck(source: string): CodeToken[] {
     ) {
       tokens.push({ kind: 'punct', value: ch + next, line })
       i++
+      continue
+    }
+
+    if (ch === '(') {
+      const prevTok = tokens[tokens.length - 1]
+      parenIsStmtHeader.push(
+        Boolean(
+          prevTok?.kind === 'ident' && STMT_HEADER_KEYWORDS.has(prevTok.value),
+        ),
+      )
+      tokens.push({ kind: 'punct', value: '(', line })
+      continue
+    }
+
+    if (ch === ')') {
+      const isStmtHeader = parenIsStmtHeader.pop() === true
+      tokens.push({
+        kind: 'punct',
+        value: isStmtHeader ? ')stmt' : ')',
+        line,
+      })
       continue
     }
 

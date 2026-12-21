@@ -7,17 +7,13 @@
  * live main windows.
  */
 
-import { BrowserWindow, ipcMain, type WebContents } from 'electron'
+import { BrowserWindow, ipcMain } from 'electron'
 import {
   INTELLIGENT_UI_EVENT,
   INTELLIGENT_UI_REQUEST,
   type VelaUiEvent,
 } from '../../shared/intelligent-ui/types.ts'
-import { isArtifactPopoutWindow } from '../artifacts/popout-model.ts'
-import {
-  filterMainWindows,
-  isNotificationHudWindow,
-} from '../notification-hud-model.ts'
+import { filterMainWindows } from '../notification-hud-model.ts'
 import {
   createIntelligentUiPool,
   dispatchIntelligentUiRequest,
@@ -28,21 +24,6 @@ import {
 export type IntelligentUiIpcController = {
   readonly pool: IntelligentUiPool
   dispose(): Promise<void>
-}
-
-function isMainFrameSender(
-  sender: WebContents,
-  senderFrame: WebContents['mainFrame'] | null,
-): boolean {
-  const win = BrowserWindow.fromWebContents(sender)
-  return (
-    Boolean(
-      win &&
-        !win.isDestroyed() &&
-        !isNotificationHudWindow(win) &&
-        !isArtifactPopoutWindow(win),
-    ) && senderFrame === sender.mainFrame
-  )
 }
 
 /** Registers Electron `ipcMain` handlers for Intelligent UI and forwards sandbox updates. */
@@ -64,7 +45,12 @@ export function setupIntelligentUiIpc(
   const unsubscribe = pool.subscribe(broadcast)
 
   ipcMain.handle(INTELLIGENT_UI_REQUEST, (event, request: unknown) => {
-    if (!isMainFrameSender(event.sender, event.senderFrame)) {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (
+      !win ||
+      filterMainWindows([win]).length === 0 ||
+      event.senderFrame !== event.sender.mainFrame
+    ) {
       throw new Error(
         'Rejected Intelligent UI IPC request from unauthorized frame',
       )

@@ -389,6 +389,31 @@ export function createIntelligentUiPool(
     }
   }
 
+  function latchedOrPending(
+    instanceId: string,
+    existing: LatchedEntry | undefined,
+    autoClosedCount: number,
+    compileMs: number,
+  ): VelaUiRenderResult {
+    if (existing?.tree) {
+      return {
+        instanceId,
+        status: 'ready',
+        tree: existing.tree,
+        stale: true,
+        autoClosedCount,
+        compileMs,
+      }
+    }
+    return {
+      instanceId,
+      status: 'pending',
+      tree: null,
+      autoClosedCount,
+      compileMs,
+    }
+  }
+
   return {
     async render(input: VelaUiRenderInput): Promise<VelaUiRenderResult> {
       if (disabled) {
@@ -420,23 +445,12 @@ export function createIntelligentUiPool(
       })
 
       if (compiled.status === 'pending') {
-        if (existing?.tree) {
-          return {
-            instanceId: input.instanceId,
-            status: 'ready',
-            tree: existing.tree,
-            stale: true,
-            autoClosedCount: compiled.autoClosedCount,
-            compileMs: compiled.compileMs,
-          }
-        }
-        return {
-          instanceId: input.instanceId,
-          status: 'pending',
-          tree: null,
-          autoClosedCount: compiled.autoClosedCount,
-          compileMs: compiled.compileMs,
-        }
+        return latchedOrPending(
+          input.instanceId,
+          existing,
+          compiled.autoClosedCount,
+          compiled.compileMs,
+        )
       }
 
       if (compiled.status === 'error') {
@@ -451,23 +465,12 @@ export function createIntelligentUiPool(
           }
         }
         if (input.streaming) {
-          if (existing?.tree) {
-            return {
-              instanceId: input.instanceId,
-              status: 'ready',
-              tree: existing.tree,
-              stale: true,
-              autoClosedCount: compiled.autoClosedCount,
-              compileMs: compiled.compileMs,
-            }
-          }
-          return {
-            instanceId: input.instanceId,
-            status: 'pending',
-            tree: null,
-            autoClosedCount: compiled.autoClosedCount,
-            compileMs: compiled.compileMs,
-          }
+          return latchedOrPending(
+            input.instanceId,
+            existing,
+            compiled.autoClosedCount,
+            compiled.compileMs,
+          )
         }
         return {
           instanceId: input.instanceId,
