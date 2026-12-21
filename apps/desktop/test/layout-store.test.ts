@@ -1,0 +1,141 @@
+import { afterEach, describe, expect, test } from 'bun:test'
+import {
+  getLayoutSnapshot,
+  LAYOUT_MAX_SCOPES,
+  LAYOUT_STORAGE_KEY,
+  resetLayoutStoreForTest,
+  setLayoutHerdrSidebarSort,
+  setLayoutInspectorTab,
+  setLayoutPanelWidth,
+  setLayoutSidebarWidth,
+  setLayoutTerminalDrawerHeight,
+  setLayoutThreadsDrawerOpen,
+} from '../src/renderer/frame/layout-store.ts'
+
+const originalLocalStorage = Object.getOwnPropertyDescriptor(
+  globalThis,
+  'localStorage',
+)
+
+function installMockLocalStorage(initial?: Record<string, string>) {
+  const store = new Map<string, string>(Object.entries(initial ?? {}))
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        store.set(key, value)
+      },
+      removeItem: (key: string) => {
+        store.delete(key)
+      },
+    },
+  })
+  return store
+}
+
+afterEach(() => {
+  resetLayoutStoreForTest()
+  if (originalLocalStorage) {
+    Object.defineProperty(globalThis, 'localStorage', originalLocalStorage)
+  } else {
+    Reflect.deleteProperty(globalThis, 'localStorage')
+  }
+})
+
+describe('LayoutStore (vela:layout:v1)', () => {
+  test('reads legacy localStorage keys as backward-compatible fallback', () => {
+    installMockLocalStorage({
+      'vela:sidebar-width': '310',
+      'vela:rail-width': '480',
+      'vela:inspector-width': '560',
+      'vela:herdr-sidebar-sort': 'time',
+    })
+
+    const snap = getLayoutSnapshot()
+    expect(snap.sidebarWidth).toBe(310)
+    expect(snap.railWidth).toBe(480)
+    expect(snap.inspectorWidth).toBe(560)
+    expect(snap.herdrSidebarSort).toBe('time')
+    expect(snap.terminalDrawerHeight).toBeNull()
+    expect(snap.threadsDrawerByProject).toEqual({})
+    expect(snap.inspectorTabByScope).toEqual({})
+  })
+
+  test('persists layout fields into vela:layout:v1 and keeps legacy keys synchronized', () => {
+    const store = installMockLocalStorage()
+
+    setLayoutSidebarWidth(340)
+    setLayoutPanelWidth('rail', 460)
+    setLayoutPanelWidth('inspector', 600)
+    setLayoutHerdrSidebarSort('status')
+    setLayoutTerminalDrawerHeight(280)
+
+    const rawV1 = store.get(LAYOUT_STORAGE_KEY)
+    expect(rawV1).toBeDefined()
+    const parsed = JSON.parse(rawV1!) as Record<string, unknown>
+    expect(parsed.version).toBe(1)
+    expect(parsed.sidebarWidth).toBe(340)
+    expect(parsed.railWidth).toBe(460)
+    expect(parsed.inspectorWidth).toBe(600)
+    expect(parsed.herdrSidebarSort).toBe('status')
+    expect(parsed.terminalDrawerHeight).toBe(280)
+
+    expect(store.get('vela:sidebar-width')).toBe('340')
+    expect(store.get('vela:rail-width')).toBe('460')
+    expect(store.get('vela:inspector-width')).toBe('600')
+    expect(store.get('vela:herdr-sidebar-sort')).toBe('status')
+
+    setLayoutSidebarWidth(null)
+    expect(store.has('vela:sidebar-width')).toBe(false)
+    expect(getLayoutSnapshot().sidebarWidth).toBeNull()
+  })
+
+  test('enforces 64-scope LRU cap for threadsDrawerByProject and inspectorTabByScope (including numeric keys)', () => {
+    const store = installMockLocalStorage()
+
+    for (let i = 0; i < LAYOUT_MAX_SCOPES; i++) {
+      setLayoutThreadsDrawerOpen(String(i), i % 2 === 0)
+      setLayoutInspectorTab(`scope-${i}`, `tab-${i}`)
+    }
+
+    // Touch key '0' and 'scope-0' so they become MRU; key '1' / 'scope-1' should evict next.
+    setLayoutThreadsDrawerOpen('0', false)
+    setLayoutInspectorTab('scope-0', 'Changes')
+
+    setLayoutThreadsDrawerOpen('extra-project', true)
+    setLayoutInspectorTab('scope-extra', 'Files')
+
+    const snap = getLayoutSnapshot()
+    expect(Object.keys(snap.threadsDrawerByProject)).toHaveLength(
+      LAYOUT_MAX_SCOPES,
+    )
+    expect(snap.threadsDrawerByProject['0']).toBe(false)
+    expect(snap.threadsDrawerByProject['1']).toBeUndefined()
+    expect(snap.threadsDrawerByProject['extra-project']).toBe(true)
+
+    expect(Object.keys(snap.inspectorTabByScope)).toHaveLength(
+      LAYOUT_MAX_SCOPES,
+    )
+    expect(snap.inspectorTabByScope['scope-0']).toBe('Changes')
+    expect(snap.inspectorTabByScope['scope-1']).toBeUndefined()
+    expect(snap.inspectorTabByScope['scope-extra']).toBe('Files')
+
+    // Reloading from raw JSON preserves capped scopes cleanly.
+    resetLayoutStoreForTest()
+    const reloaded = getLayoutSnapshot()
+    expect(Object.keys(reloaded.threadsDrawerByProject)).toHaveLength(
+      LAYOUT_MAX_SCOPES,
+    )
+    expect(reloaded.threadsDrawerByProject['1']).toBeUndefined()
+    expect(reloaded.threadsDrawerByProject['extra-project']).toBe(true)
+    expect(store.get(LAYOUT_STORAGE_KEY)).toBeDefined()
+  })
+
+  test('returns referentially stable snapshot when localStorage has not changed', () => {
+    installMockLocalStorage({ 'vela:sidebar-width': '260' })
+    const first = getLayoutSnapshot()
+    const second = getLayoutSnapshot()
+    expect(first).toBe(second)
+  })
+})

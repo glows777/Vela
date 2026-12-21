@@ -9,10 +9,20 @@ import {
 
 let page: Page
 let scratch: string
-const { openRenderer } = setupRendererHarness((p, s) => {
+const { openRenderer: baseOpenRenderer } = setupRendererHarness((p, s) => {
   page = p
   scratch = s
 })
+const openRenderer = async () => {
+  if (page?.url().startsWith('file:')) {
+    await page.evaluate(() => {
+      try {
+        localStorage.removeItem('vela:layout:v1')
+      } catch {}
+    })
+  }
+  await baseOpenRenderer()
+}
 
 test('solid floating sidebar card, fluid widescreen layout, 0-thread drawer default, and alert hierarchy hold (#920)', async () => {
   const { verifyWave1ShellLayout } = await import('./wave1-shell-renderer.ts')

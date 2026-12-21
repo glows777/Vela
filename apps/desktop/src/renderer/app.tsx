@@ -14,6 +14,10 @@ import {
 import { buildAppPaletteItems } from './frame/app-palette.ts'
 import { BootScreen } from './frame/boot-screen.tsx'
 import { HeaderBar } from './frame/header-bar.tsx'
+import {
+  getLayoutSnapshot,
+  setLayoutThreadsDrawerOpen,
+} from './frame/layout-store.ts'
 import * as projectPanelModel from './frame/project-panel.ts'
 import { Sidebar, useSidebarWidth } from './frame/sidebar.tsx'
 import { useAppShortcuts } from './frame/use-app-shortcuts.ts'
@@ -26,7 +30,11 @@ import {
   findAdjacentLiveAgent,
   findNextAttentionAgent,
 } from './herdr/herdr-sidebar-sort.ts'
-import { getHerdrBridge, useHerdrStoreState } from './herdr/herdr-store.ts'
+import {
+  getHerdrBridge,
+  getHerdrSnapshot,
+  useHerdrStoreState,
+} from './herdr/herdr-store.ts'
 import {
   buildHerdrRunInput,
   herdrEngineDisplayName,
@@ -139,6 +147,22 @@ export function App({ resume }: { resume?: Resume }) {
   )
   useUpdateLifecycle(resume, snapshot, view, projectPanel, fullViewSessionId)
   useApprovalDraftCleanup(snapshot)
+
+  useEffect(() => {
+    if (resume) return
+    const saved = getLayoutSnapshot().threadsDrawerByProject
+    if (Object.keys(saved).length > 0) {
+      setPanelChoice((prev) => ({ ...saved, ...prev }))
+    }
+  }, [resume, setPanelChoice])
+
+  const persistProjectPanel = useCallback(
+    (next: Panel) => {
+      updateProjectPanel(next)
+      if (project) setLayoutThreadsDrawerOpen(project.id, next.open)
+    },
+    [updateProjectPanel, project],
+  )
   const [settingsRequest, setSettingsRequest] = useState<{
     section: SettingsSection
     seq: number
@@ -270,8 +294,10 @@ export function App({ resume }: { resume?: Resume }) {
               : undefined,
           )
           setPanel(openingThread ? { open: true, sessionId } : { open: true })
-          if (openingThread)
+          if (openingThread) {
             setPanelChoice((choices) => ({ ...choices, [projectId]: true }))
+            setLayoutThreadsDrawerOpen(projectId, true)
+          }
           void loadProject(projectId)
         },
         openingThread ? { panelSessionId: sessionId } : undefined,
@@ -289,23 +315,16 @@ export function App({ resume }: { resume?: Resume }) {
   const newContextualSession = useCallback(() => {
     if (project?.channel === 'local') {
       newProjectThread(project.id, (sessionId) =>
-        updateProjectPanel({ open: true, sessionId }),
+        persistProjectPanel({ open: true, sessionId }),
       )
       return
     }
-    if (herdrSnapshot.connection === 'connected') {
+    if (getHerdrSnapshot().connection === 'connected') {
       openNewAgent()
       return
     }
     newSession()
-  }, [
-    project,
-    newProjectThread,
-    updateProjectPanel,
-    herdrSnapshot.connection,
-    openNewAgent,
-    newSession,
-  ])
+  }, [project, newProjectThread, persistProjectPanel, openNewAgent, newSession])
 
   const openSession = useCallback(
     (projectId: string | null, sessionId: string) => {
@@ -334,22 +353,24 @@ export function App({ resume }: { resume?: Resume }) {
     () => openSettingsSection('models'),
     [openSettingsSection],
   )
-
   const openLarkSettings = useCallback(
     () => openSettingsSection('lark'),
     [openSettingsSection],
   )
-
   const openHerdrSettings = useCallback(
     () => openSettingsSection('herdr'),
     [openSettingsSection],
   )
-
   const openGeneralSettings = useCallback(
     () => openSettingsSection('general'),
     [openSettingsSection],
   )
-
+  const openPalette = useCallback(() => setPaletteOpen(true), [])
+  const openNewProject = useCallback(() => setCreating(true), [])
+  const toggleInspector = useCallback(
+    () => setInspectorOpen((cur) => !cur),
+    [setInspectorOpen],
+  )
   const openProjectSettings = useCallback(
     (projectId: string, tab: ProjectSettingsTab = 'general') => {
       setProjectSettingsTarget((prev) => ({
@@ -399,7 +420,7 @@ export function App({ resume }: { resume?: Resume }) {
     const nextOpen = inspectorOpen || inProjectFullView ? true : !threadsOpen
     if (inspectorOpen) setInspectorOpen(false)
     else if (inProjectFullView) setFullViewState(undefined)
-    updateProjectPanel({ ...panel, open: nextOpen })
+    persistProjectPanel({ ...panel, open: nextOpen })
   }, [
     inspectorOpen,
     inProjectFullView,
@@ -407,7 +428,7 @@ export function App({ resume }: { resume?: Resume }) {
     panel,
     setInspectorOpen,
     setFullViewState,
-    updateProjectPanel,
+    persistProjectPanel,
   ])
 
   const stopActiveSession = () => {
@@ -431,22 +452,25 @@ export function App({ resume }: { resume?: Resume }) {
   }
 
   const jumpNextAttentionAgent = useCallback(() => {
-    const next = findNextAttentionAgent(herdrSnapshot, activeAgent?.address)
+    const next = findNextAttentionAgent(
+      getHerdrSnapshot(),
+      activeAgent?.address,
+    )
     if (!next) return false
     openAgent(next)
     return true
-  }, [herdrSnapshot, activeAgent?.address, openAgent])
+  }, [activeAgent?.address, openAgent])
 
   const jumpAdjacentAgent = useCallback(
     (delta: 1 | -1) => {
       const next = findAdjacentLiveAgent(
-        herdrSnapshot,
+        getHerdrSnapshot(),
         activeAgent?.address,
         delta,
       )
       if (next) openAgent(next)
     },
-    [herdrSnapshot, activeAgent?.address, openAgent],
+    [activeAgent?.address, openAgent],
   )
 
   useAppShortcuts({
@@ -458,7 +482,7 @@ export function App({ resume }: { resume?: Resume }) {
     onTogglePalette: () => setPaletteOpen((open) => !open),
     onToggleSidebar: toggleSidebar,
     onOpenGeneralSettings: openGeneralSettings,
-    onToggleInspector: () => setInspectorOpen((cur) => !cur),
+    onToggleInspector: toggleInspector,
     onTogglePanel: toggleThreadsPanel,
     onNewSession: newContextualSession,
     onGoBack: goBack,
@@ -476,88 +500,55 @@ export function App({ resume }: { resume?: Resume }) {
     [view],
   )
 
-  const paletteItems = useMemo(() => {
-    if (!paletteOpen) return EMPTY_PALETTE_ITEMS
-    const mod = isMac ? '⌘' : 'Ctrl+'
-    const shiftMod = isMac ? '⇧⌘' : 'Ctrl+Shift+'
-    return buildAppPaletteItems({
-      projects: snapshot.projects,
-      sessions: snapshot.sessions,
-      herdrSnapshot,
-      activeProject: project,
-      activeAgent,
-      hasSessionsRail,
-      panelOpen: threadsOpen && !inProjectFullView,
-      sidebarCollapsed,
-      canInspect: Boolean(inspectableSession),
-      inspectorOpen,
-      mod,
-      shiftMod,
-      openProjectPage,
-      openSession,
-      openAgent,
-      openNewAgent: () => openNewAgent(),
-      openAgentInHerdr: (address) => {
-        void getHerdrBridge()
-          ?.openInHerdr(address)
-          .catch(() => {})
-      },
-      jumpNextAttentionAgent: () => {
-        jumpNextAttentionAgent()
-      },
-      jumpNextAgent: () => jumpAdjacentAgent(1),
-      jumpPrevAgent: () => jumpAdjacentAgent(-1),
-      newSession: newContextualSession,
-      openNewProject: () => setCreating(true),
-      goHome: () => navigate({ name: 'home' }),
-      goRoutines: () => navigate({ name: 'routines' }),
-      goMemory: () => navigate({ name: 'memory' }),
-      toggleSidebar,
-      togglePanel: toggleThreadsPanel,
-      toggleInspector: () => setInspectorOpen((cur) => !cur),
-      openProjectSettings,
-      openNewMainSession: mainSession.openDialog,
-      openGeneralSettings,
-      openSettingsSection,
-      setTheme: (theme) => {
-        void saveAppearance({ theme }).catch(() => {})
-      },
-      appearance: snapshot.settings,
-      updateAppearance: (patch) => {
-        void saveAppearance(patch).catch(() => {})
-      },
-    })
-  }, [
-    paletteOpen,
-    snapshot.projects,
-    snapshot.sessions,
-    snapshot.settings,
-    herdrSnapshot,
-    activeAgent,
-    hasSessionsRail,
-    threadsOpen,
-    sidebarCollapsed,
-    inspectableSession,
-    inspectorOpen,
-    inProjectFullView,
-    navigate,
-    newContextualSession,
-    openAgent,
-    openNewAgent,
-    jumpNextAttentionAgent,
-    jumpAdjacentAgent,
-    openGeneralSettings,
-    openProjectPage,
-    openProjectSettings,
-    mainSession.openDialog,
-    openSession,
-    openSettingsSection,
-    project,
-    saveAppearance,
-    toggleSidebar,
-    toggleThreadsPanel,
-    setInspectorOpen,
-  ])
+  const paletteItems = !paletteOpen
+    ? EMPTY_PALETTE_ITEMS
+    : buildAppPaletteItems({
+        projects: snapshot.projects,
+        sessions: snapshot.sessions,
+        herdrSnapshot,
+        activeProject: project,
+        activeAgent,
+        hasSessionsRail,
+        panelOpen: threadsOpen && !inProjectFullView,
+        sidebarCollapsed,
+        canInspect: Boolean(inspectableSession),
+        inspectorOpen,
+        mod: isMac ? '⌘' : 'Ctrl+',
+        shiftMod: isMac ? '⇧⌘' : 'Ctrl+Shift+',
+        openProjectPage,
+        openSession,
+        openAgent,
+        openNewAgent: () => openNewAgent(),
+        openAgentInHerdr: (address) => {
+          void getHerdrBridge()
+            ?.openInHerdr(address)
+            .catch(() => {})
+        },
+        jumpNextAttentionAgent: () => {
+          jumpNextAttentionAgent()
+        },
+        jumpNextAgent: () => jumpAdjacentAgent(1),
+        jumpPrevAgent: () => jumpAdjacentAgent(-1),
+        newSession: newContextualSession,
+        openNewProject,
+        goHome: () => navigate({ name: 'home' }),
+        goRoutines: () => navigate({ name: 'routines' }),
+        goMemory: () => navigate({ name: 'memory' }),
+        toggleSidebar,
+        togglePanel: toggleThreadsPanel,
+        toggleInspector,
+        openProjectSettings,
+        openNewMainSession: mainSession.openDialog,
+        openGeneralSettings,
+        openSettingsSection,
+        setTheme: (theme) => {
+          void saveAppearance({ theme }).catch(() => {})
+        },
+        appearance: snapshot.settings,
+        updateAppearance: (patch) => {
+          void saveAppearance(patch).catch(() => {})
+        },
+      })
 
   const allNeeds = needsYou(snapshot)
   const herdrNeeds = useMemo(
@@ -596,9 +587,7 @@ export function App({ resume }: { resume?: Resume }) {
       inspectorOpen={inspectableSession ? inspectorOpen : undefined}
       onToggleSidebar={toggleSidebar}
       onTogglePanel={hasSessionsRail ? toggleThreadsPanel : undefined}
-      onToggleInspector={
-        inspectableSession ? () => setInspectorOpen((cur) => !cur) : undefined
-      }
+      onToggleInspector={inspectableSession ? toggleInspector : undefined}
       onNewMainSession={
         project && mainSession.sessionId && !inProjectFullView
           ? () => mainSession.openDialog(project)
@@ -607,9 +596,7 @@ export function App({ resume }: { resume?: Resume }) {
       previousMainCount={!inProjectFullView ? mainSession.previousCount : 0}
       previousMainOpen={mainSession.historyOpen}
       onTogglePreviousMain={mainSession.controller?.toggleHistory}
-      onOpenProjectSettings={
-        project ? (projectId) => openProjectSettings(projectId) : undefined
-      }
+      onOpenProjectSettings={project ? openProjectSettings : undefined}
     />
   )
 
@@ -647,8 +634,8 @@ export function App({ resume }: { resume?: Resume }) {
         paletteShortcut={`${mod}K`}
         settingsShortcut={`${mod},`}
         onNewSession={newContextualSession}
-        onOpenPalette={() => setPaletteOpen(true)}
-        onNewProject={() => setCreating(true)}
+        onOpenPalette={openPalette}
+        onNewProject={openNewProject}
         agentsSection={
           <SidebarAgents
             snapshot={herdrSnapshot}
@@ -712,13 +699,11 @@ export function App({ resume }: { resume?: Resume }) {
             onFullViewSessionChange={setProjectFullViewSession}
             onCloseInspector={() => setInspectorOpen(false)}
             onOpenInspector={() => setInspectorOpen(true)}
-            onOpenProjectSettings={(projectId) =>
-              openProjectSettings(projectId)
-            }
-            onPanel={updateProjectPanel}
+            onOpenProjectSettings={openProjectSettings}
+            onPanel={persistProjectPanel}
             onUpdateKey={openModelsSettings}
             onNewSession={newContextualSession}
-            onOpenPalette={() => setPaletteOpen(true)}
+            onOpenPalette={openPalette}
             onOpenModelsSettings={openModelsSettings}
             onOpenLarkSettings={openLarkSettings}
           />
@@ -748,10 +733,10 @@ export function App({ resume }: { resume?: Resume }) {
                   onOpenProject={openProjectPage}
                   onOpenSession={openSession}
                   onOpenAgent={openAgent}
-                  onNewProject={() => setCreating(true)}
+                  onNewProject={openNewProject}
                   onNewAgent={openNewAgent}
                   onLaunchHerdrAgent={handleLaunchHerdrAgent}
-                  onOpenPalette={() => setPaletteOpen(true)}
+                  onOpenPalette={openPalette}
                   onOpenModelsSettings={openModelsSettings}
                   onOpenLarkSettings={openLarkSettings}
                 />

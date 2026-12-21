@@ -1,4 +1,5 @@
 import { isPendingLaunchAddress } from '../herdr/use-herdr-launch.ts'
+import { getLayoutSnapshot, setLayoutSidebarWidth } from './layout-store.ts'
 import type { View } from './view-history.ts'
 
 export const LAST_VIEW_STORAGE_KEY = 'vela:last-view'
@@ -11,7 +12,6 @@ export const SIDEBAR_NARROW_DEFAULT_WIDTH = 220
 export const SIDEBAR_MAX_WIDTH = 420
 const SIDEBAR_NARROW_BREAKPOINT = 900
 const SIDEBAR_MIN_MAIN_WIDTH = 520
-const STRICT_INT_RE = /^\d+$/
 
 const MAX_PERSISTED_DRAFTS = 50
 const MAX_DRAFT_CHARS = 32_768
@@ -262,46 +262,14 @@ export function clampSidebarWidth(
 
 /** Loads the persisted left sidebar width override, or `null` when using the `240px` default. */
 export function loadSidebarWidth(): number | null {
-  const storage = getStorage()
-  if (!storage) return null
-  let raw: string | null
-  try {
-    raw = storage.getItem(SIDEBAR_WIDTH_STORAGE_KEY)
-  } catch {
-    return null
-  }
-  if (!raw) return null
-  const trimmed = raw.trim()
-  if (!STRICT_INT_RE.test(trimmed)) {
-    safeRemove(storage, SIDEBAR_WIDTH_STORAGE_KEY)
-    return null
-  }
-  const parsed = Number.parseInt(trimmed, 10)
-  if (
-    !Number.isFinite(parsed) ||
-    parsed < SIDEBAR_MIN_WIDTH ||
-    parsed > SIDEBAR_MAX_WIDTH
-  ) {
-    safeRemove(storage, SIDEBAR_WIDTH_STORAGE_KEY)
-    return null
-  }
-  return parsed
+  return getLayoutSnapshot().sidebarWidth
 }
 
 /** Persists a custom left sidebar width, or clears it back to the `240px` default when `null`. */
 export function saveSidebarWidth(width: number | null): void {
-  const storage = getStorage()
-  if (!storage) return
-  try {
-    if (width === null) {
-      storage.removeItem(SIDEBAR_WIDTH_STORAGE_KEY)
-    } else if (Number.isFinite(width)) {
-      storage.setItem(
-        SIDEBAR_WIDTH_STORAGE_KEY,
-        String(clampSidebarWidth(width)),
-      )
-    }
-  } catch {
-    // Ignore storage quota or security errors safely.
+  if (width === null) {
+    setLayoutSidebarWidth(null)
+  } else if (Number.isFinite(width)) {
+    setLayoutSidebarWidth(clampSidebarWidth(width))
   }
 }

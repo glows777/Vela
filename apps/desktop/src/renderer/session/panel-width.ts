@@ -1,3 +1,8 @@
+import {
+  readLayoutWidthWithStatus,
+  setLayoutPanelWidth,
+} from '../frame/layout-store.ts'
+
 export const RAIL_MIN_WIDTH = 340
 export const RAIL_MAX_WIDTH = 620
 export const RAIL_WIDE_DEFAULT = 464
@@ -12,8 +17,6 @@ const DEFAULT_SIDEBAR_WIDTH = 240
 const MIN_CENTER_WIDTH = 420
 const INSPECTOR_MIN_CENTER_WIDTH = 320
 const INSPECTOR_MAX_RATIO = 0.75
-const RAIL_WIDTH_STORAGE_KEY = 'vela:rail-width'
-const INSPECTOR_WIDTH_STORAGE_KEY = 'vela:inspector-width'
 
 function defaultRailWidth(viewportWidth: number): number {
   return viewportWidth >= RAIL_WIDE_BREAKPOINT
@@ -119,64 +122,43 @@ function formatStorageError(
 }
 
 function loadSavedWidth(
-  key: string,
-  minWidth: number,
+  kind: 'rail' | 'inspector',
   label: string,
 ): {
   width: number | null
   error: string | null
 } {
-  if (typeof localStorage === 'undefined') return { width: null, error: null }
-  try {
-    const raw = localStorage.getItem(key)
-    if (!raw) return { width: null, error: null }
-    const parsed = Number.parseInt(raw, 10)
-    return {
-      width: Number.isFinite(parsed) && parsed >= minWidth ? parsed : null,
-      error: null,
-    }
-  } catch (cause) {
+  const { width, error } = readLayoutWidthWithStatus(kind)
+  if (error !== null) {
     return {
       width: null,
-      error: formatStorageError(label, 'read saved', cause),
+      error: formatStorageError(label, 'read saved', error),
     }
   }
+  return { width, error: null }
 }
 
 function saveWidth(
-  key: string,
+  kind: 'rail' | 'inspector',
   width: number | null,
   label: string,
 ): string | null {
-  if (typeof localStorage === 'undefined') return null
-  try {
-    if (width === null) {
-      localStorage.removeItem(key)
-    } else {
-      localStorage.setItem(key, String(Math.round(width)))
-    }
-    return null
-  } catch (cause) {
-    return formatStorageError(label, 'save', cause)
-  }
+  const cause = setLayoutPanelWidth(kind, width)
+  return cause !== null ? formatStorageError(label, 'save', cause) : null
 }
 
 export function loadSavedRailWidth() {
-  return loadSavedWidth(RAIL_WIDTH_STORAGE_KEY, RAIL_MIN_WIDTH, 'drawer')
+  return loadSavedWidth('rail', 'drawer')
 }
 
 export function saveRailWidth(width: number | null): string | null {
-  return saveWidth(RAIL_WIDTH_STORAGE_KEY, width, 'drawer')
+  return saveWidth('rail', width, 'drawer')
 }
 
 export function loadSavedInspectorWidth() {
-  return loadSavedWidth(
-    INSPECTOR_WIDTH_STORAGE_KEY,
-    INSPECTOR_MIN_WIDTH,
-    'inspector',
-  )
+  return loadSavedWidth('inspector', 'inspector')
 }
 
 export function saveInspectorWidth(width: number | null): string | null {
-  return saveWidth(INSPECTOR_WIDTH_STORAGE_KEY, width, 'inspector')
+  return saveWidth('inspector', width, 'inspector')
 }
