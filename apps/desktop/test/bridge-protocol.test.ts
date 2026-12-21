@@ -11,6 +11,7 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import ts from 'typescript'
+import { z } from 'zod'
 import { buildBridgeLaunchdPlist } from '../scripts/bridge-launchd.ts'
 import {
   isTailscaleIpv4,
@@ -45,6 +46,11 @@ import {
 } from '../src/bridge/protocol.ts'
 import { encodeQrMatrix, renderTerminalQr } from '../src/bridge/qr.ts'
 import { HcReplyError } from '../src/main/herdr/client.ts'
+import { HOST_PROTOCOL_CONTRACTS } from '../src/shared/protocol/index.ts'
+import {
+  BRIDGE_METHODS,
+  WORKSPACE_INSPECTOR_METHODS,
+} from '../src/shared/protocol/methods.ts'
 
 const tempDirs: string[] = []
 
@@ -450,5 +456,33 @@ describe('Host Bridge isolation, auth, binary PTY, pairing QR, and LaunchAgent',
       port: 4747,
     })
     expect(tailscalePlist).toContain('<string>tailscale</string>')
+  })
+
+  test('host protocol contracts stay aligned with static method lists, JSON-Schema export, and zod-free preload', () => {
+    expect(Object.keys(HOST_PROTOCOL_CONTRACTS.bridge.methods)).toEqual([
+      ...BRIDGE_METHODS,
+    ])
+    expect(Object.keys(HOST_PROTOCOL_CONTRACTS.workspace.methods)).toEqual([
+      ...WORKSPACE_INSPECTOR_METHODS,
+    ])
+    for (const contract of Object.values(HOST_PROTOCOL_CONTRACTS)) {
+      for (const schema of Object.values(contract.models)) {
+        const jsonSchema = z.toJSONSchema(schema, { io: 'input' })
+        expect(jsonSchema).toBeDefined()
+      }
+    }
+    const preloadEntry = resolve(
+      import.meta.dir,
+      '../src/preload/workspace-inspector.ts',
+    )
+    const methodsFile = resolve(
+      import.meta.dir,
+      '../src/shared/protocol/methods.ts',
+    )
+    for (const file of [preloadEntry, methodsFile]) {
+      const source = readFileSync(file, 'utf8')
+      const { importedFiles } = ts.preProcessFile(source, true, true)
+      expect(importedFiles.some((imp) => imp.fileName === 'zod')).toBe(false)
+    }
   })
 })

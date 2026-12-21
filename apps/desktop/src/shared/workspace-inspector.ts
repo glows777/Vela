@@ -3,7 +3,7 @@
  * supporting both Herdr terminals (local + remote) and Vela Project sessions.
  */
 
-export const WORKSPACE_INSPECTOR_REQUEST = 'vela:workspace-inspector:request'
+export { WORKSPACE_INSPECTOR_REQUEST } from './protocol/methods.ts'
 
 export type WorkspaceInspectorTarget =
   | { kind: 'herdr'; address: string }
