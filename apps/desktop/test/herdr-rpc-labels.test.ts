@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { CLAUDE_SESSION_TELEMETRY_SETTINGS_JSON } from '../src/main/herdr/adapters/claude/telemetry-hook.ts'
 import { HcReplyError, HerdrClient } from '../src/main/herdr/client.ts'
 import {
   dispatchHerdrRequest,
@@ -77,7 +78,9 @@ describe('HerdrClient RPCs, labels, and IPC dispatch', () => {
     const claudeArgv = runs[2]!.params.argv as string[]
     expect(claudeArgv[0]).toBe('claude')
     expect(claudeArgv[1]).toBe('--session-id')
-    expect(claudeArgv[3]).toBe('hi')
+    expect(claudeArgv[3]).toBe('--settings')
+    expect(claudeArgv[4]).toBe(CLAUDE_SESSION_TELEMETRY_SETTINGS_JSON)
+    expect(claudeArgv[5]).toBe('hi')
     expect(runs[2]!.params.labels).toEqual({
       'herdr.seen': '0',
       'vela.session': `claude:id:${claudeArgv[2]}`,
@@ -487,13 +490,24 @@ describe('HerdrClient RPCs, labels, and IPC dispatch', () => {
 
   test('prepareRunParams pre-binds claude/pi/vela, marks AI engines with vela.gui=1, and leaves shells/templates clean', () => {
     const fixedId = '11111111-2222-4333-8444-555555555555'
-    const opts = { idGenerator: () => fixedId }
+    const opts = {
+      idGenerator: () => fixedId,
+      piTelemetryExtensionPath: '/tmp/vela-pi-telemetry.mjs',
+    }
 
-    // Claude inserts --session-id before `--` prompt and sets vela.session + vela.gui.
+    // Claude inserts --session-id + session-scoped --settings hook before `--` prompt and sets vela.session + vela.gui.
     expect(
       prepareRunParams({ argv: ['claude', '--', '--resume later'] }, opts),
     ).toEqual({
-      argv: ['claude', '--session-id', fixedId, '--', '--resume later'],
+      argv: [
+        'claude',
+        '--session-id',
+        fixedId,
+        '--settings',
+        CLAUDE_SESSION_TELEMETRY_SETTINGS_JSON,
+        '--',
+        '--resume later',
+      ],
       labels: {
         'herdr.seen': '0',
         'vela.session': `claude:id:${fixedId}`,
@@ -505,21 +519,40 @@ describe('HerdrClient RPCs, labels, and IPC dispatch', () => {
     expect(
       prepareRunParams({ argv: ['claude', '--resume', 'existing'] }, opts),
     ).toEqual({
-      argv: ['claude', '--resume', 'existing'],
+      argv: [
+        'claude',
+        '--settings',
+        CLAUDE_SESSION_TELEMETRY_SETTINGS_JSON,
+        '--resume',
+        'existing',
+      ],
       labels: { 'herdr.seen': '0', [HERDR_GUI_LAUNCH_LABEL]: '1' },
     })
     expect(
       prepareRunParams({ argv: ['claude', '--session-id=abc'] }, opts),
     ).toEqual({
-      argv: ['claude', '--session-id=abc'],
+      argv: [
+        'claude',
+        '--settings',
+        CLAUDE_SESSION_TELEMETRY_SETTINGS_JSON,
+        '--session-id=abc',
+      ],
       labels: { 'herdr.seen': '0', [HERDR_GUI_LAUNCH_LABEL]: '1' },
     })
 
-    // pi inserts --session-id before `--` prompt and sets pi:id:<uuid> + vela.gui.
+    // pi inserts --session-id + -e <telemetry-ext> before `--` prompt on local launches and sets pi:id:<uuid> + vela.gui.
     expect(
       prepareRunParams({ argv: ['pi', '--', 'Check diff'] }, opts),
     ).toEqual({
-      argv: ['pi', '--session-id', fixedId, '--', 'Check diff'],
+      argv: [
+        'pi',
+        '--session-id',
+        fixedId,
+        '-e',
+        '/tmp/vela-pi-telemetry.mjs',
+        '--',
+        'Check diff',
+      ],
       labels: {
         'herdr.seen': '0',
         'vela.session': `pi:id:${fixedId}`,
@@ -527,7 +560,7 @@ describe('HerdrClient RPCs, labels, and IPC dispatch', () => {
       },
     })
     expect(prepareRunParams({ argv: ['pi', '--no-session'] }, opts)).toEqual({
-      argv: ['pi', '--no-session'],
+      argv: ['pi', '-e', '/tmp/vela-pi-telemetry.mjs', '--no-session'],
       labels: { 'herdr.seen': '0', [HERDR_GUI_LAUNCH_LABEL]: '1' },
     })
 
@@ -608,7 +641,13 @@ describe('HerdrClient RPCs, labels, and IPC dispatch', () => {
         opts,
       ),
     ).toEqual({
-      argv: ['claude', '--session-id', fixedId],
+      argv: [
+        'claude',
+        '--session-id',
+        fixedId,
+        '--settings',
+        CLAUDE_SESSION_TELEMETRY_SETTINGS_JSON,
+      ],
       labels: {
         'herdr.seen': '0',
         'vela.session': 'claude:id:custom-1',
@@ -619,7 +658,10 @@ describe('HerdrClient RPCs, labels, and IPC dispatch', () => {
 
   test('prepareRunParams injects permission-bypass flags ONLY when bypassPermissions === true for claude/codex/agy, deduplicates before --, and never affects pi/vela/shells/templates', () => {
     const fixedId = '11111111-2222-4333-8444-555555555555'
-    const opts = { idGenerator: () => fixedId }
+    const opts = {
+      idGenerator: () => fixedId,
+      piTelemetryExtensionPath: '/tmp/vela-pi-telemetry.mjs',
+    }
 
     // bypassPermissions: false never injects flags for any engine.
     expect(
@@ -628,7 +670,15 @@ describe('HerdrClient RPCs, labels, and IPC dispatch', () => {
         opts,
       ),
     ).toEqual({
-      argv: ['claude', '--session-id', fixedId, '--', 'Check diff'],
+      argv: [
+        'claude',
+        '--session-id',
+        fixedId,
+        '--settings',
+        CLAUDE_SESSION_TELEMETRY_SETTINGS_JSON,
+        '--',
+        'Check diff',
+      ],
       labels: {
         'herdr.seen': '0',
         'vela.session': `claude:id:${fixedId}`,
@@ -668,6 +718,8 @@ describe('HerdrClient RPCs, labels, and IPC dispatch', () => {
         '--session-id',
         fixedId,
         '--dangerously-skip-permissions',
+        '--settings',
+        CLAUDE_SESSION_TELEMETRY_SETTINGS_JSON,
         '--',
         '--permission-mode',
         'plan',
@@ -695,6 +747,8 @@ describe('HerdrClient RPCs, labels, and IPC dispatch', () => {
     ).toEqual([
       'claude',
       '--dangerously-skip-permissions',
+      '--settings',
+      CLAUDE_SESSION_TELEMETRY_SETTINGS_JSON,
       '--resume',
       'existing',
     ])
@@ -710,7 +764,14 @@ describe('HerdrClient RPCs, labels, and IPC dispatch', () => {
           { argv: ['claude', ...existing], bypassPermissions: true },
           opts,
         ).argv,
-      ).toEqual(['claude', '--session-id', fixedId, ...existing])
+      ).toEqual([
+        'claude',
+        '--session-id',
+        fixedId,
+        '--settings',
+        CLAUDE_SESSION_TELEMETRY_SETTINGS_JSON,
+        ...existing,
+      ])
     }
 
     // Codex: injects --dangerously-bypass-approvals-and-sandbox alongside --no-daemon (never -c), even if --yolo appears after `--`.
@@ -821,7 +882,15 @@ describe('HerdrClient RPCs, labels, and IPC dispatch', () => {
         { argv: ['pi', '--', 'Inspect diff'], bypassPermissions: true },
         opts,
       ).argv,
-    ).toEqual(['pi', '--session-id', fixedId, '--', 'Inspect diff'])
+    ).toEqual([
+      'pi',
+      '--session-id',
+      fixedId,
+      '-e',
+      '/tmp/vela-pi-telemetry.mjs',
+      '--',
+      'Inspect diff',
+    ])
     expect(
       prepareRunParams(
         { argv: ['vela', 'Summarize'], bypassPermissions: true },

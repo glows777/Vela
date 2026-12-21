@@ -479,7 +479,13 @@ const GUI_BINDABLE_ENGINES = new Set(['claude', 'agy', 'codex', 'pi', 'vela'])
  */
 export function prepareRunParams(
   input: HerdrRunInput,
-  options?: { idGenerator?: () => string },
+  options?: {
+    idGenerator?: () => string
+    home?: string
+    env?: Record<string, string | undefined>
+    piTelemetryExtensionPath?: string
+    telemetry?: boolean
+  },
 ): Record<string, unknown> {
   const params: Record<string, unknown> = {}
   let labels: Record<string, string> = {
@@ -496,6 +502,14 @@ export function prepareRunParams(
       labels,
       bypassPermissions: input.bypassPermissions === true,
       ...(input.on !== undefined ? { on: input.on } : {}),
+      ...(options?.home !== undefined ? { home: options.home } : {}),
+      ...(options?.env !== undefined ? { env: options.env } : {}),
+      ...(options?.piTelemetryExtensionPath !== undefined
+        ? { piTelemetryExtensionPath: options.piTelemetryExtensionPath }
+        : {}),
+      ...(options?.telemetry !== undefined
+        ? { telemetry: options.telemetry }
+        : {}),
       idGenerator: nextId,
     })
     if (prepared) {

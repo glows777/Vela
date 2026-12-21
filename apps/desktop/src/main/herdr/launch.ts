@@ -61,6 +61,7 @@ export type HerdrLaunchOptions = FindHerdrAppOptions & {
   idGenerator?: () => string
   platform?: NodeJS.Platform
   userRuntimeDir?: string | null
+  piTelemetryExtensionPath?: string
 }
 
 export type HerdrLaunchClient = {
@@ -456,6 +457,10 @@ export async function launchHerdrTerminal(
     : input
   const prepared = prepareRunParams(effectiveInput, {
     idGenerator: options.idGenerator,
+    home: options.home,
+    env: options.env,
+    piTelemetryExtensionPath: options.piTelemetryExtensionPath,
+    telemetry: !isTemplate,
   })
   const preparedArgv = Array.isArray(prepared.argv)
     ? (prepared.argv as string[])

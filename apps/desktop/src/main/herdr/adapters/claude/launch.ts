@@ -7,6 +7,7 @@ import {
   type EngineLaunchPrepResult,
   hasFlagBeforeDoubleDash,
 } from '../shared.ts'
+import { CLAUDE_SESSION_TELEMETRY_SETTINGS_JSON } from './telemetry-hook.ts'
 
 const CLAUDE_SESSION_FLAGS = new Set([
   '--session-id',
@@ -20,6 +21,7 @@ const CLAUDE_PERMISSION_FLAGS = new Set([
   '--allow-dangerously-skip-permissions',
   '--permission-mode',
 ])
+const CLAUDE_SETTINGS_FLAGS = new Set(['--settings'])
 
 export function buildClaudeLaunchArgv(firstMessage: string): string[] {
   const trimmed = firstMessage.trim()
@@ -31,6 +33,12 @@ export function prepareClaudeLaunch(
 ): EngineLaunchPrepResult {
   const argv = [...input.argv]
   const labels: Record<string, string> = { ...input.labels }
+  if (
+    input.telemetry !== false &&
+    !hasFlagBeforeDoubleDash(argv, CLAUDE_SETTINGS_FLAGS)
+  ) {
+    argv.splice(1, 0, '--settings', CLAUDE_SESSION_TELEMETRY_SETTINGS_JSON)
+  }
   if (
     input.bypassPermissions &&
     !hasFlagBeforeDoubleDash(argv, CLAUDE_PERMISSION_FLAGS)
