@@ -112,6 +112,41 @@ async function waitUntil<T>(
   return last
 }
 
+/**
+ * Waits until an iframe's viewport rect stops moving across consecutive samples.
+ * Playwright checks button stability inside the OOPIF's local coordinates, which
+ * can pass while the parent ResizableRightDrawer slide-in animation is still
+ * translating horizontally, causing macOS Electron OOPIF hit-testing to drop clicks.
+ */
+async function waitForStableIframe(
+  p: Page,
+  selector: string,
+  timeoutMs = 5000,
+): Promise<void> {
+  const loc = p.locator(selector).first()
+  await loc.waitFor({ timeout: timeoutMs })
+  const deadline = Date.now() + timeoutMs
+  let prev = ''
+  let stable = 0
+  while (Date.now() < deadline) {
+    const box = await loc.boundingBox()
+    const key = box
+      ? `${Math.round(box.x * 10)},${Math.round(box.y * 10)},${Math.round(box.width * 10)},${Math.round(box.height * 10)}`
+      : ''
+    if (key && key === prev) {
+      stable += 1
+      if (stable >= 3) return
+    } else {
+      prev = key
+      stable = 0
+    }
+    await Bun.sleep(40)
+  }
+  throw new Error(
+    `Iframe ${selector} did not stabilize within ${timeoutMs}ms (last=${prev || 'none'})`,
+  )
+}
+
 test('Final Integration E2E: offline JSX live preview + comment/error, Open Artifacts embed + context + Settings, and MCP Apps approval + ui/message', async () => {
   if (!page) throw new Error('Electron page not ready')
 
@@ -157,6 +192,7 @@ test('Final Integration E2E: offline JSX live preview + comment/error, Open Arti
   await jsxFrame
     .getByRole('heading', { name: 'Release Readiness Counter' })
     .waitFor({ timeout: 10_000 })
+  await waitForStableIframe(page, '[data-artifact-iframe="true"]')
   expect(await jsxFrame.locator('svg').count()).toBeGreaterThan(0)
   await jsxFrame.locator('#inc-btn').click()
   await jsxFrame.getByRole('button', { name: 'Checks passed: 2' }).waitFor()
@@ -353,6 +389,7 @@ test('Final Integration E2E: offline JSX live preview + comment/error, Open Arti
   const mcpFrame = page.frameLocator('[data-mcp-app-iframe="true"]')
   await mcpFrame.getByText('Connected to host').waitFor({ timeout: 10_000 })
   await mcpFrame.getByText('p95 Latency: 42 ms').waitFor({ timeout: 10_000 })
+  await waitForStableIframe(page, '[data-mcp-app-iframe="true"]')
 
   // Non-readOnly tools/call triggers fail-closed Paper & Ink confirmation prompt
   await mcpFrame.locator('#reset-btn').click()
