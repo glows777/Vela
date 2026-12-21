@@ -62,6 +62,13 @@ import {
   validateOpenArtifactsOpenRequest,
 } from './open-artifacts-mappers.ts'
 import {
+  type BundledOpenArtifactsRuntime,
+  canStartOpenArtifactsDaemon,
+  classifyOpenArtifactsConnectionError,
+  formatOpenArtifactsStartError,
+  isOfflineOpenArtifactsErrorCode,
+} from './open-artifacts-runtime.ts'
+import {
   isAllowedShellUrl,
   isLoopbackDaemonOrigin,
   isOpenArtifactsDisabled,
@@ -73,15 +80,12 @@ import {
 
 const DISPOSE_DETACH_TIMEOUT_MS = 500
 const DEFAULT_MAX_ACTIVE_VIEWS = 32
-const OFFLINE_ERROR_CODES = new Set([
-  'no_daemon',
-  'connect_failed',
-  'disconnected',
-])
 
 export type OpenArtifactsClientOptions = {
   env?: Record<string, string | undefined>
   home?: string
+  /** Optional bundled `@openartifactsai/cli` runtime used when starting on demand. */
+  runtime?: BundledOpenArtifactsRuntime | null
   /** Default `false`: detect a running shared local daemon without spawning one on startup. */
   autoStart?: boolean
   reconnect?: { minMs?: number; maxMs?: number }
@@ -160,6 +164,8 @@ export class OpenArtifactsClient
       null,
       [],
       [],
+      undefined,
+      this.computeCanStart(),
     )
   }
 
@@ -262,7 +268,9 @@ export class OpenArtifactsClient
         await harness.daemon.start()
         await this.handleConnected(harness)
       } catch (error) {
-        this.applyConnectionFailure(error)
+        if (this.disposed) return this.getStatus()
+        const msg = formatOpenArtifactsStartError(error)
+        this.updateStatus('error', null, null, [], [], msg)
       }
       return this.getStatus()
     }
@@ -277,6 +285,7 @@ export class OpenArtifactsClient
       await harness.ready()
       await this.handleConnected(harness)
     } catch (error) {
+      if (this.disposed) return this.getStatus()
       this.applyConnectionFailure(error)
       harness.client.reconnect()
     }
@@ -317,7 +326,7 @@ export class OpenArtifactsClient
       await harness.detach(params)
     } catch (error) {
       const code = errorCodeOf(error)
-      if (!harness.connected || (code && OFFLINE_ERROR_CODES.has(code))) {
+      if (!harness.connected || isOfflineOpenArtifactsErrorCode(code)) {
         harness.client.reconnect()
         return
       }
@@ -396,6 +405,7 @@ export class OpenArtifactsClient
         harness: OPEN_ARTIFACTS_HARNESS_NAME,
         agentName: OPEN_ARTIFACTS_AGENT_NAME,
         autoStart: this.options.autoStart ?? false,
+        ...(this.options.runtime ? { runtime: this.options.runtime } : {}),
         ...(this.resolvedHome ? { home: this.resolvedHome } : {}),
         ...(this.options.env !== undefined
           ? { daemon: { env: this.options.env as NodeJS.ProcessEnv } }
@@ -700,6 +710,7 @@ export class OpenArtifactsClient
         this.status.features,
         mapped.embedOrigins.origins,
         this.status.error,
+        this.status.canStart,
       )
       this.emit({
         type: 'embed_origins',
@@ -736,13 +747,17 @@ export class OpenArtifactsClient
   }
 
   private applyConnectionFailure(error: unknown): void {
-    const code = errorCodeOf(error)
-    const message = errorMessageOf(error)
-    if (code && OFFLINE_ERROR_CODES.has(code)) {
-      this.updateStatus('offline', null, null, [], [])
-      return
-    }
-    this.updateStatus('error', null, null, [], [], message)
+    const classified = classifyOpenArtifactsConnectionError(error)
+    this.updateStatus(classified.state, null, null, [], [], classified.error)
+  }
+
+  private computeCanStart(): boolean {
+    if (this.disabled) return false
+    return canStartOpenArtifactsDaemon({
+      home: this.resolvedHome,
+      env: this.env,
+      runtime: this.options.runtime ?? null,
+    })
   }
 
   private updateStatus(
@@ -760,6 +775,7 @@ export class OpenArtifactsClient
       features,
       embedOrigins,
       error,
+      this.computeCanStart(),
     )
     this.emit({ type: 'status', status: this.getStatusSync() })
   }

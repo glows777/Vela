@@ -1,9 +1,9 @@
 const { VitePlugin } = require('@electron-forge/plugin-vite')
 const { execFileSync } = require('node:child_process')
 const { createPublicKey } = require('node:crypto')
-const { copyFile, mkdir } = require('node:fs/promises')
+const { copyFile, cp, mkdir } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
-const { dirname, join, resolve } = require('node:path')
+const { dirname, join, relative, resolve, sep } = require('node:path')
 
 const release = process.env.VELA_DESKTOP_RELEASE === '1'
 const keychain = process.env.VELA_DESKTOP_SIGNING_KEYCHAIN
@@ -44,6 +44,26 @@ module.exports = {
       '../../README.md',
       '../../docs',
       '../../examples',
+    ],
+    // Copy the self-contained Apache-2.0 @openartifactsai/cli runtime directly
+    // into the packaged resources directory before integrity digest / signing
+    // (zero temp staging directories and zero side effects in prePackage).
+    afterCopyExtraResources: [
+      async ({ buildPath, platform }) => {
+        const oaCliDir = dirname(
+          require.resolve('@openartifactsai/cli/package.json'),
+        )
+        const resourcesRoot =
+          platform === 'darwin'
+            ? join(buildPath, 'Vela.app/Contents/Resources')
+            : join(buildPath, 'resources')
+        await cp(oaCliDir, join(resourcesRoot, 'open-artifacts'), {
+          recursive: true,
+          verbatimSymlinks: true,
+          filter: (src) =>
+            !relative(oaCliDir, src).split(sep).includes('node_modules'),
+        })
+      },
     ],
     appBundleId: release ? 'dev.vela.desktop' : 'dev.vela.desktop.dev',
     appCategoryType: 'public.app-category.developer-tools',

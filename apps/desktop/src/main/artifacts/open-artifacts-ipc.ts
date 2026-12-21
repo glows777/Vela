@@ -6,7 +6,7 @@
  * theme changes, and routes wake callbacks to Vela Project sessions and Herdr terminals.
  */
 
-import { BrowserWindow, ipcMain, type WebContents } from 'electron'
+import { app, BrowserWindow, ipcMain, type WebContents } from 'electron'
 import {
   OPEN_ARTIFACTS_EVENT,
   OPEN_ARTIFACTS_REQUEST,
@@ -29,6 +29,7 @@ import {
   OpenArtifactsClient,
   type OpenArtifactsClientOptions,
 } from './open-artifacts-client.ts'
+import { resolveBundledOpenArtifactsRuntime } from './open-artifacts-runtime.ts'
 import {
   createDesktopWakeHandlers,
   type DesktopWakeHandlerDeps,
@@ -99,8 +100,17 @@ export function setupOpenArtifactsIpc(
     getHerdrClient: options.getHerdrClient,
   })
 
+  const runtime =
+    options.clientOptions?.runtime !== undefined
+      ? options.clientOptions.runtime
+      : resolveBundledOpenArtifactsRuntime({
+          isPackaged: app.isPackaged,
+          resourcesPath: process.resourcesPath,
+        })
+
   const client = new OpenArtifactsClient({
     ...options.clientOptions,
+    runtime,
     autoStart: options.clientOptions?.autoStart ?? false,
     initialTheme: toOpenArtifactsTheme(options.initialAppearance),
     // Fail-closed unless caller supplies an explicit approval gate.

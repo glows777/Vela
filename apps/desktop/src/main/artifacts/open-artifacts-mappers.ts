@@ -127,6 +127,7 @@ export function buildOpenArtifactsStatus(
   features: readonly string[],
   embedOrigins: readonly string[],
   error?: string,
+  canStart?: boolean,
 ): OpenArtifactsStatus {
   return {
     state,
@@ -134,6 +135,7 @@ export function buildOpenArtifactsStatus(
     daemonUrl,
     features: [...features],
     embedOrigins: [...embedOrigins],
+    ...(canStart !== undefined ? { canStart } : {}),
     ...(error ? { error } : {}),
   }
 }
