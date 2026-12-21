@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { createPeerConfigReconciler } from '../config-reconciler.ts'
 import {
   extractErrorDetail,
   formatErrorMap,
-  sanitizeErrorDetail,
   zodErrorMessage,
 } from '../error-detail.ts'
 import type {
@@ -14,6 +14,7 @@ import type {
   NativeProbe,
   NativeResult,
 } from '../transport.ts'
+import { WireErrorClassifier } from '../wire-errors.ts'
 import { credentials } from './credentials.ts'
 import { claudeHistory } from './history.ts'
 import { permissions } from './permissions.ts'
@@ -218,13 +219,17 @@ export async function openClaude(options: NativeOpen): Promise<ExternalPeer> {
       typeof frame.total_cost_usd === 'number'
         ? frame.total_cost_usd
         : undefined
-    const detail = failed
-      ? (extractErrorDetail(frame.errors, secrets) ??
-        extractErrorDetail(frame.result, secrets) ??
-        run.lastError ??
-        (typeof frame.subtype === 'string' && frame.subtype !== 'success'
-          ? sanitizeErrorDetail(frame.subtype, secrets)
-          : undefined))
+    const failure = failed
+      ? WireErrorClassifier.toTurnFailure(
+          'claude-code',
+          frame.errors ??
+            frame.result ??
+            run.lastError ??
+            (typeof frame.subtype === 'string' && frame.subtype !== 'success'
+              ? frame.subtype
+              : undefined),
+          secrets,
+        )
       : undefined
     const result: NativeResult = {
       status: failed ? 'failed' : 'completed',
@@ -234,13 +239,7 @@ export async function openClaude(options: NativeOpen): Promise<ExternalPeer> {
       before:
         hasPrior && inputIds.length === 1 ? `before:${inputIds[0]}` : undefined,
       report: usage,
-      ...(failed
-        ? {
-            error: detail
-              ? `Claude Code failed to complete the request: ${detail}`
-              : 'Claude Code failed to complete the request. Check authentication and model availability.',
-          }
-        : { replyText }),
+      ...(failure ?? { replyText }),
     }
     hasPrior = !!after
     if (run.pending.size) {
@@ -291,6 +290,9 @@ export async function openClaude(options: NativeOpen): Promise<ExternalPeer> {
   const init = await wire.request('initialize')
   auth.verify(init.account)
   checkMode(init.current_permission_mode, mode)
+  const reconciler = createPeerConfigReconciler('claude-code', {
+    permissionMode: mode,
+  })
   if (control) {
     const response = await wire.request('mcp_set_servers', {
       servers: {
@@ -322,8 +324,16 @@ export async function openClaude(options: NativeOpen): Promise<ExternalPeer> {
       wire.signal.throwIfAborted()
       if (active) throw Error('Claude already has an active turn')
       const run = turn(delta, tool, events)
-      active = run
-      void send(run, input).catch(wire.fail)
+      const admit = () => {
+        if (active) throw Error('Claude already has an active turn')
+        active = run
+        void send(run, input).catch(wire.fail)
+      }
+      if (reconciler.reconciling) {
+        void reconciler.admitTurn(admit).catch(wire.fail)
+      } else {
+        admit()
+      }
       return run.result.promise
     },
     async steer(input) {
@@ -364,7 +374,11 @@ export async function openClaude(options: NativeOpen): Promise<ExternalPeer> {
     },
     async set(category, value) {
       if (category === 'model') {
-        await wire.request('set_model', { model: value })
+        await reconciler.reconcile({ model: value }, async (diff) => {
+          if (diff.model !== undefined)
+            await wire.request('set_model', { model: diff.model })
+          return { model: diff.model }
+        })
         return
       }
       if (category === 'thought_level') {
@@ -375,15 +389,27 @@ export async function openClaude(options: NativeOpen): Promise<ExternalPeer> {
           throw Error(
             'Unsupported Claude effort level. Choose low, medium, high, xhigh or max.',
           )
-        await wire.request('apply_flag_settings', {
-          settings: { effortLevel: parsedEffort.data },
-        })
+        await reconciler.reconcile(
+          { effort: parsedEffort.data },
+          async (diff) => {
+            if (diff.effort !== undefined)
+              await wire.request('apply_flag_settings', {
+                settings: { effortLevel: diff.effort },
+              })
+            return { effort: diff.effort }
+          },
+        )
         return
       }
-      const response = await wire.request('set_permission_mode', {
-        mode: claudeMode(value),
+      const nextMode = claudeMode(value)
+      await reconciler.reconcile({ permissionMode: nextMode }, async (diff) => {
+        if (diff.permissionMode == null) return {}
+        const response = await wire.request('set_permission_mode', {
+          mode: diff.permissionMode,
+        })
+        checkMode(response.mode, diff.permissionMode)
+        return { permissionMode: response.mode as string }
       })
-      checkMode(response.mode, value)
     },
   }
 }

@@ -6,6 +6,7 @@ import type { AskExternal } from './decisions.ts'
 import { piWire } from './pi-wire.ts'
 import { piDialog } from './questions.ts'
 import { type ExternalPeer, withSignal } from './transport.ts'
+import { WireErrorClassifier } from './wire-errors.ts'
 
 export async function openPi(
   child: ChildProcessWithoutNullStreams,
@@ -98,7 +99,7 @@ export async function openPi(
         frame.aborted
           ? { status: 'stopped' }
           : active.error
-            ? { status: 'failed', error: active.error }
+            ? WireErrorClassifier.toTurnFailure('pi', active.error)
             : { status: 'completed', replyText: active.text },
       )
       active = undefined

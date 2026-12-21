@@ -1,7 +1,11 @@
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { getBoundChannelForSession } from '../../runtime/channel-binding-lookup.ts'
-import type { AgentDriver, DriverTurnRequest } from '../../runtime/driver.ts'
+import {
+  type AgentDriver,
+  type DriverTurnRequest,
+  LostRunOwnershipError,
+} from '../../runtime/driver.ts'
 import { externalDriverLocation } from '../../runtime/external-driver-location.ts'
 import type { VelaRuntimeEngine } from '../../runtime/runtime.ts'
 import type { ForkWorkspaces } from '../../runtime/worktrees/fork.ts'
@@ -48,6 +52,7 @@ import {
   type NativeOpen,
   withSignal,
 } from './transport.ts'
+import { WireErrorClassifier } from './wire-errors.ts'
 
 interface Entry {
   key: string
@@ -645,8 +650,18 @@ export function createExternalAgentDriver(
       ).catch((error) => {
         if (error instanceof UncertainDeliveryError)
           return { status: 'interrupted' as const, error: error.message }
-        throw error
+        if (run.abortSignal.aborted || error instanceof LostRunOwnershipError)
+          throw error
+        return WireErrorClassifier.toRunFailure(name, error)
       })
+      if (outcome.status === 'failed' && !outcome.errorKind) {
+        const classified = WireErrorClassifier.toTurnFailure(
+          name,
+          outcome.error,
+        )
+        outcome.errorKind = classified.errorKind
+        outcome.errorHint = classified.errorHint
+      }
       if (
         native &&
         outcome.status !== 'completed' &&

@@ -6,6 +6,7 @@ import type { ThinkingLevel } from '../../shared/provider-types.ts'
 import { createLocalExecutionEnv } from '../execution/local.ts'
 import { formatInboxItemText } from '../runtime-turn.ts'
 import type { ExternalPrompt } from './transport.ts'
+import { WireError, WireErrorClassifier } from './wire-errors.ts'
 
 const THINKING_LEVELS = new Set<ThinkingLevel>([
   'off',
@@ -86,14 +87,14 @@ export function parseBlankMode(mode: string): string {
 
 /** A direct refusal from the native CLI. An empty model list is inconclusive. */
 export function authenticationError(id: ExternalDriverId, cause: unknown) {
-  const message = cause instanceof Error ? cause.message : String(cause)
-  if (
-    /\b(authentication required|not authenticated|not logged in|login required|invalid api key|unauthenticated|401 unauthorized)\b/i.test(
-      message,
-    )
-  ) {
+  const classified =
+    cause instanceof WireError
+      ? cause.classified
+      : WireErrorClassifier.classify({ engine: id, raw: cause })
+  if (classified.kind === 'AuthError') {
     const cli = id === 'claude-code' ? 'Claude Code' : id
-    return Error(
+    return new WireError(
+      { kind: 'AuthError', engine: id },
       `Authentication required. Check ${cli} credentials on the daemon host and retry.`,
     )
   }

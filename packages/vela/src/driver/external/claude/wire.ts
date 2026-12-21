@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { sanitizeErrorDetail } from '../error-detail.ts'
 import { jsonLines } from '../json-lines.ts'
 import { type NativeProbe, withSignal } from '../transport.ts'
+import { WireErrorClassifier } from '../wire-errors.ts'
 
 type Payload = Record<string, unknown>
 const reply = z.object({
@@ -65,10 +65,20 @@ export function connect(
       try {
         frame = JSON.parse(line)
       } catch {
-        throw Error('Claude returned invalid stream JSON')
+        throw WireErrorClassifier.toError({
+          engine: 'claude-code',
+          kind: 'transport',
+          dropReason: 'invalid_json',
+          fallbackMessage: 'Claude returned invalid stream JSON',
+        })
       }
       if (!frame || typeof frame.type !== 'string')
-        throw Error('Claude returned an invalid stream frame')
+        throw WireErrorClassifier.toError({
+          engine: 'claude-code',
+          kind: 'transport',
+          dropReason: 'invalid_frame',
+          fallbackMessage: 'Claude returned an invalid stream frame',
+        })
       if (frame.type !== 'control_response') {
         receive(frame)
         continue
@@ -80,25 +90,35 @@ export function connect(
       if (response.subtype === 'success')
         waiter.resolve(response.response ?? {})
       else {
-        const detail = sanitizeErrorDetail(response.error, secrets)
         waiter.reject(
-          Error(
-            detail
-              ? `Claude rejected ${waiter.subtype}: ${detail}`
-              : `Claude rejected ${waiter.subtype}. Check CLI compatibility and settings.`,
-          ),
+          WireErrorClassifier.toError({
+            engine: 'claude-code',
+            kind: 'refusal',
+            method: waiter.subtype,
+            raw: response.error,
+            secrets,
+          }),
         )
       }
     }
-    throw Error(
-      'Claude closed its stream. Check the installed Claude Code version and configuration.',
-    )
+    throw WireErrorClassifier.toError({
+      engine: 'claude-code',
+      kind: 'transport',
+      dropReason: 'stream_closed',
+      fallbackMessage:
+        'Claude closed its stream. Check the installed Claude Code version and configuration.',
+    })
   }
   void read().catch((error) => {
     // Validation paths can contain provider-supplied keys. Keep them out of run errors.
     fail(
       error instanceof z.ZodError
-        ? Error('Claude returned an invalid stream frame')
+        ? WireErrorClassifier.toError({
+            engine: 'claude-code',
+            kind: 'transport',
+            dropReason: 'invalid_frame',
+            fallbackMessage: 'Claude returned an invalid stream frame',
+          })
         : error,
     )
   })
