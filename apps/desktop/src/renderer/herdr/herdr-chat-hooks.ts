@@ -174,6 +174,58 @@ export function useHerdrFindInSession(
   }
 }
 
+/**
+ * Lazy-mounts `HerdrTerminalStage` on first Terminal entry for the current live GUI session,
+ * keeping it mounted (hidden) across `Chat <-> Terminal` toggles and immediately unmounting
+ * when the session address changes, exits, leaves GUI chat, or its hidden tab falls back.
+ */
+export function useHerdrTerminalKeepAlive({
+  canKeep,
+  isTerminalMode,
+  sessionAddress,
+  activeTerminalAddress,
+}: {
+  canKeep: boolean
+  isTerminalMode: boolean
+  sessionAddress: string
+  activeTerminalAddress: string
+}): boolean {
+  const [mountedTarget, setMountedTarget] = useState<{
+    session: string
+    active: string
+  } | null>(null)
+
+  useEffect(() => {
+    if (!canKeep) {
+      setMountedTarget(null)
+      return
+    }
+    if (isTerminalMode) {
+      setMountedTarget((prev) =>
+        prev?.session === sessionAddress &&
+        prev.active === activeTerminalAddress
+          ? prev
+          : { session: sessionAddress, active: activeTerminalAddress },
+      )
+      return
+    }
+    setMountedTarget((prev) =>
+      prev &&
+      prev.session === sessionAddress &&
+      prev.active === activeTerminalAddress
+        ? prev
+        : null,
+    )
+  }, [canKeep, isTerminalMode, sessionAddress, activeTerminalAddress])
+
+  if (!canKeep) return false
+  return (
+    isTerminalMode ||
+    (mountedTarget?.session === sessionAddress &&
+      mountedTarget.active === activeTerminalAddress)
+  )
+}
+
 /** Terminal-scoped topbar & interrupt callbacks that guard stale async errors across switches. */
 export function useHerdrTerminalActions(
   address: string,

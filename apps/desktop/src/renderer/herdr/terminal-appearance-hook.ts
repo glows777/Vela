@@ -10,11 +10,15 @@ import type { Terminal } from '@xterm/xterm'
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 import type {
   TerminalAppearanceMode,
+  TerminalAppId,
   TerminalOptionAsMeta,
   TerminalProfileSnapshot,
 } from '../../shared/terminal-profile.ts'
 import { useStoreSelector } from '../store-snapshot.ts'
-import { useTerminalProfile } from '../terminal-profile-store.ts'
+import {
+  ensureTerminalProfile,
+  useTerminalProfile,
+} from '../terminal-profile-store.ts'
 import {
   type ResolvedTerminalAppearance,
   type ResolvedTerminalSurface,
@@ -59,6 +63,7 @@ export function useTerminalAppearance({
   compact,
   termRef,
   engagedRef,
+  visibleRef,
   fitInteractive,
   scheduleMeasureOverflow,
   refreshDecorations,
@@ -66,6 +71,7 @@ export function useTerminalAppearance({
   compact: boolean
   termRef: RefObject<Terminal | null>
   engagedRef: RefObject<boolean>
+  visibleRef: RefObject<boolean>
   fitInteractive: () => void
   scheduleMeasureOverflow: () => void
   refreshDecorations: (decorations: TerminalSearchDecorations) => void
@@ -81,8 +87,13 @@ export function useTerminalAppearance({
     configuredAppearanceMode,
   )
 
+  const compactRef = useRef(compact)
+  compactRef.current = compact
   const profileSnapshotRef = useRef<TerminalProfileSnapshot | null>(
     profileSnapshot,
+  )
+  const configuredTerminalAppRef = useRef<TerminalAppId | undefined>(
+    configuredTerminalApp,
   )
   const appearanceModeRef = useRef<TerminalAppearanceMode | undefined>(
     configuredAppearanceMode,
@@ -91,6 +102,7 @@ export function useTerminalAppearance({
     profileSnapshot?.profile?.optionAsMeta ?? 'none',
   )
   profileSnapshotRef.current = profileSnapshot
+  configuredTerminalAppRef.current = configuredTerminalApp
   appearanceModeRef.current = configuredAppearanceMode
 
   const [surface, setSurface] = useState<ResolvedTerminalSurface>(
@@ -104,77 +116,108 @@ export function useTerminalAppearance({
   const surfaceRef = useRef(surface)
   surfaceRef.current = surface
 
+  const getProfileSnapshot = useCallback(() => profileSnapshotRef.current, [])
+
+  const loadProfile = useCallback(
+    () =>
+      ensureTerminalProfile({
+        defaultTerminal: configuredTerminalAppRef.current,
+        terminalAppearance: appearanceModeRef.current,
+      }),
+    [],
+  )
+
   const readAppearance = useCallback(
     () =>
       readCurrentTerminalAppearance(
         profileSnapshotRef.current,
         appearanceModeRef.current,
-        compact,
+        compactRef.current,
       ),
-    [compact],
+    [],
   )
 
-  const applyLiveAppearance = useCallback(() => {
-    const next = readAppearance()
-    optionAsMetaRef.current = next.optionAsMeta
-    const prevIsLight = surfaceRef.current.isLight
-    surfaceRef.current = next.surface
-    setSurface((prev) =>
-      surfacesEqual(prev, next.surface) ? prev : next.surface,
-    )
-
-    const term = termRef.current
-    if (!term) return
-
-    const typographyChanged =
-      term.options.fontFamily !== next.fontFamily ||
-      term.options.fontSize !== next.fontSize ||
-      term.options.lineHeight !== next.lineHeight
-
-    term.options.theme = next.theme
-    if (term.options.cursorStyle !== next.cursorStyle) {
-      term.options.cursorStyle = next.cursorStyle
-    }
-    if (term.options.cursorBlink !== next.cursorBlink) {
-      term.options.cursorBlink = next.cursorBlink
-    }
-    if (term.options.scrollback !== next.scrollback) {
-      term.options.scrollback = next.scrollback
-    }
-    if (typographyChanged) {
-      term.options.fontFamily = next.fontFamily
-      term.options.fontSize = next.fontSize
-      term.options.lineHeight = next.lineHeight
-      if (engagedRef.current) {
-        fitInteractive()
-      } else {
-        term.refresh(0, Math.max(0, term.rows - 1))
-        scheduleMeasureOverflow()
+  const applyAppearance = useCallback(
+    (
+      overrideSnapshot?: TerminalProfileSnapshot | null,
+      options?: { skipLayout?: boolean },
+    ) => {
+      const activeSnapshot =
+        overrideSnapshot !== undefined
+          ? overrideSnapshot
+          : profileSnapshotRef.current
+      if (overrideSnapshot !== undefined) {
+        profileSnapshotRef.current = overrideSnapshot
       }
-    }
+      const next = readCurrentTerminalAppearance(
+        activeSnapshot,
+        appearanceModeRef.current,
+        compactRef.current,
+      )
+      optionAsMetaRef.current = next.optionAsMeta
+      const prevIsLight = surfaceRef.current.isLight
+      surfaceRef.current = next.surface
+      setSurface((prev) =>
+        surfacesEqual(prev, next.surface) ? prev : next.surface,
+      )
 
-    if (prevIsLight !== next.surface.isLight) {
-      refreshDecorations(next.surface.searchDecorations)
-    }
-  }, [
-    engagedRef,
-    fitInteractive,
-    readAppearance,
-    refreshDecorations,
-    scheduleMeasureOverflow,
-    termRef,
-  ])
+      const term = termRef.current
+      if (!term) return
+
+      const typographyChanged =
+        term.options.fontFamily !== next.fontFamily ||
+        term.options.fontSize !== next.fontSize ||
+        term.options.lineHeight !== next.lineHeight
+
+      term.options.theme = next.theme
+      if (term.options.cursorStyle !== next.cursorStyle) {
+        term.options.cursorStyle = next.cursorStyle
+      }
+      if (term.options.cursorBlink !== next.cursorBlink) {
+        term.options.cursorBlink = next.cursorBlink
+      }
+      if (term.options.scrollback !== next.scrollback) {
+        term.options.scrollback = next.scrollback
+      }
+      if (typographyChanged) {
+        term.options.fontFamily = next.fontFamily
+        term.options.fontSize = next.fontSize
+        term.options.lineHeight = next.lineHeight
+        if (!options?.skipLayout && visibleRef.current) {
+          if (engagedRef.current) {
+            fitInteractive()
+          } else {
+            term.refresh(0, Math.max(0, term.rows - 1))
+            scheduleMeasureOverflow()
+          }
+        }
+      }
+
+      if (prevIsLight !== next.surface.isLight) {
+        refreshDecorations(next.surface.searchDecorations)
+      }
+    },
+    [
+      engagedRef,
+      fitInteractive,
+      refreshDecorations,
+      scheduleMeasureOverflow,
+      termRef,
+      visibleRef,
+    ],
+  )
 
   // Apply updated profile snapshots and Settings preference toggles live without re-attaching PTY.
   useEffect(() => {
     void profileSnapshot
     void configuredAppearanceMode
-    applyLiveAppearance()
-  }, [profileSnapshot, configuredAppearanceMode, applyLiveAppearance])
+    void compact
+    applyAppearance()
+  }, [profileSnapshot, configuredAppearanceMode, compact, applyAppearance])
 
   // Keep terminal palette and font size synchronized with Vela/OS theme & text-size switches.
   useEffect(() => {
-    const sync = () => applyLiveAppearance()
+    const sync = () => applyAppearance()
     const observer = new MutationObserver(sync)
     observer.observe(document.documentElement, {
       attributes: true,
@@ -202,12 +245,15 @@ export function useTerminalAppearance({
         mql.removeEventListener('change', sync)
       }
     }
-  }, [applyLiveAppearance])
+  }, [applyAppearance])
 
   return {
     surface,
     surfaceRef,
     optionAsMetaRef,
     readAppearance,
+    getProfileSnapshot,
+    loadProfile,
+    applyAppearance,
   }
 }

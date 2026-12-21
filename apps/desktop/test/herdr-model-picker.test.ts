@@ -1045,7 +1045,7 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
       .getByText('Chat', { exact: true })
       .click()
     await page.locator('[data-herdr-terminal-stage="true"]').waitFor({
-      state: 'detached',
+      state: 'hidden',
     })
 
     // 5. In-flight lock + 1s delayed spinner + stale response discard on terminal switch.
@@ -1242,7 +1242,7 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
       .click()
     await page
       .locator('[data-herdr-terminal-stage="true"]')
-      .waitFor({ state: 'detached' })
+      .waitFor({ state: 'hidden' })
     expect(await page.locator('[data-herdr-model-error]').count()).toBe(0)
 
     // Confirmed label retention: if applyModelChange succeeds before backend current.model settles (null), label holds cleanly.

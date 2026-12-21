@@ -6,6 +6,7 @@ import { App } from './app.tsx'
 import { styles } from './app-styles.ts'
 import { Wordmark } from './frame/wordmark.tsx'
 import { UpdateProvider } from './settings/updates.tsx'
+import { ensureTerminalProfile } from './terminal-profile-store.ts'
 import { applyStoredAppearance, installSystemThemeSync } from './theme.ts'
 import { restoreDrafts } from './update-drafts.ts'
 import { vela } from './vela.ts'
@@ -16,6 +17,7 @@ document.documentElement.dataset.platform = navigator.platform.startsWith('Mac')
   : 'other'
 applyStoredAppearance()
 installSystemThemeSync(vela?.onEvent)
+void ensureTerminalProfile().catch(() => {})
 
 function HostError() {
   return (

@@ -52,7 +52,9 @@ export const chatStyles = {
     'inline-flex items-center gap-[2px] flex-none m-0 min-w-0 h-[26px] p-[2px] rounded-[var(--vela-radius-md)] border border-hairline bg-fill-quiet',
   paneBtn:
     'inline-flex items-center justify-center min-w-[20px] @[420px]:min-w-[22px] h-[20px] px-1 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-muted font-mono text-[11px] font-medium tabular-nums leading-none cursor-default hover:text-ink hover:bg-menu-hover data-[active=true]:bg-paper data-[active=true]:text-ink data-[active=true]:font-semibold data-[active=true]:shadow-tab [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)]',
+  stageContainer: 'relative flex flex-1 flex-col min-h-0 min-w-0 isolate',
   terminalStage: 'flex flex-1 flex-col min-h-0 min-w-0',
+  terminalStageHidden: 'invisible pointer-events-none absolute inset-0 -z-10',
   terminalNoticeSlot:
     'flex-none px-4 py-1.5 border-b border-b-hairline bg-canvas',
   terminalStagePane: 'flex flex-1 min-h-0 p-2.5',
@@ -101,6 +103,7 @@ export const terminalStyles = {
   rootCompact: 'h-[220px] flex-none',
   statusBar:
     'flex flex-none items-center justify-between gap-2 h-7 px-2.5 border-b border-b-terminal-border bg-inverse-raised text-[11px] text-terminal-tool select-none',
+  statusBarOverlay: 'absolute top-0 inset-x-0 z-10',
   statusText: 'font-mono text-[10.5px] text-terminal-tool truncate',
   reconnectBtn:
     'px-2.5 py-0.5 border border-terminal-border rounded-[var(--vela-radius-pill)] bg-transparent text-on-inverse text-[11px] font-medium hover:opacity-85',
@@ -115,7 +118,6 @@ export const terminalStyles = {
   findBtn:
     'grid flex-none place-items-center size-6 p-0 border-0 rounded-[var(--vela-radius-sm)] bg-transparent cursor-default [&:hover:not(:disabled)]:opacity-100 opacity-75 disabled:opacity-35',
   viewportWrap: 'relative flex-1 min-h-0 min-w-0 p-2 overflow-hidden',
-  viewportWrapScrollable:
-    'vela-terminal-scroll overflow-x-auto overflow-y-hidden',
+  viewportWrapScrollable: 'vela-terminal-scroll overflow-auto',
   viewport: 'w-full h-full min-h-0 min-w-0',
 } as const

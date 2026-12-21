@@ -37,6 +37,14 @@ import {
   resolveTerminalAppearance,
   resolveTerminalFontSizePx,
 } from '../src/renderer/herdr/terminal-theme.ts'
+import {
+  captureTerminalScrollSnapshot,
+  isPointerOnViewportScrollbar,
+  isViewportWrapAtBottom,
+  raceWithTimeout,
+  restoreTerminalScrollOnShow,
+  waitForTerminalAttachReady,
+} from '../src/renderer/herdr/terminal-viewport-helpers.ts'
 import type {
   InheritedTerminalProfile,
   TerminalOptionAsMeta,
@@ -991,5 +999,233 @@ describe('terminal-find-bar', () => {
     )
     expect(noMatches).toContain('0 / 0')
     expect(noMatches).toContain('disabled=""')
+  })
+})
+
+describe('terminal-viewport-helpers', () => {
+  test('isViewportWrapAtBottom tracks bottom proximity and non-overflowing wrappers', () => {
+    expect(
+      isViewportWrapAtBottom({
+        scrollTop: 0,
+        clientHeight: 500,
+        scrollHeight: 500,
+      }),
+    ).toBe(true)
+    expect(
+      isViewportWrapAtBottom({
+        scrollTop: 494,
+        clientHeight: 500,
+        scrollHeight: 1000,
+      }),
+    ).toBe(true)
+    expect(
+      isViewportWrapAtBottom({
+        scrollTop: 420,
+        clientHeight: 500,
+        scrollHeight: 1000,
+      }),
+    ).toBe(false)
+  })
+
+  test('isPointerOnViewportScrollbar detects both classic and macOS overlay vertical/horizontal scrollbars', () => {
+    // Classic scrollbar gutter: clientWidth < rect.width and clientHeight < rect.height.
+    const classic = {
+      rect: { left: 100, top: 50, width: 600, height: 400 },
+      clientWidth: 590,
+      clientHeight: 390,
+      scrollWidth: 1200,
+      scrollHeight: 900,
+    }
+    expect(isPointerOnViewportScrollbar(classic, 695, 200)).toBe(true)
+    expect(isPointerOnViewportScrollbar(classic, 300, 445)).toBe(true)
+    expect(isPointerOnViewportScrollbar(classic, 300, 200)).toBe(false)
+
+    // macOS overlay scrollbars: client size equals rect size while overflowing.
+    const overlay = {
+      rect: { left: 100, top: 50, width: 600, height: 400 },
+      clientWidth: 600,
+      clientHeight: 400,
+      scrollWidth: 1200,
+      scrollHeight: 900,
+    }
+    expect(isPointerOnViewportScrollbar(overlay, 692, 200)).toBe(true)
+    expect(isPointerOnViewportScrollbar(overlay, 300, 442)).toBe(true)
+    expect(isPointerOnViewportScrollbar(overlay, 300, 200)).toBe(false)
+
+    // Non-overflowing overlay container never blocks interior clicks near edges.
+    const fitting = {
+      rect: { left: 100, top: 50, width: 600, height: 400 },
+      clientWidth: 600,
+      clientHeight: 400,
+      scrollWidth: 600,
+      scrollHeight: 400,
+    }
+    expect(isPointerOnViewportScrollbar(fitting, 692, 200)).toBe(false)
+    expect(isPointerOnViewportScrollbar(fitting, 300, 442)).toBe(false)
+  })
+
+  test('captureTerminalScrollSnapshot and restoreTerminalScrollOnShow preserve scrolled-up and bottom-pinned states', () => {
+    const calls: string[] = []
+    const term = {
+      rows: 30,
+      buffer: { active: { baseY: 80, viewportY: 32 } },
+      refresh: (start: number, end: number) =>
+        calls.push(`refresh:${start}-${end}`),
+      scrollToBottom: () => calls.push('scrollToBottom'),
+      scrollToLine: (line: number) => calls.push(`scrollToLine:${line}`),
+      focus: () => calls.push('focus'),
+    }
+    const wrap = { scrollTop: 140, scrollLeft: 64 }
+    const snapshot = captureTerminalScrollSnapshot(term, wrap, false)
+    expect(snapshot).toEqual({
+      atBottom: false,
+      viewportY: 32,
+      wrapScrollTop: 140,
+      wrapScrollLeft: 64,
+      wrapAtBottom: false,
+    })
+
+    // Returning unfocused preserves exact viewportY and wrap scroll offsets without yanking to bottom.
+    const stick = { current: true }
+    const prog = { current: null as number | null }
+    wrap.scrollTop = 0
+    wrap.scrollLeft = 0
+    restoreTerminalScrollOnShow({
+      term,
+      wrap,
+      saved: snapshot,
+      autoFocus: false,
+      stickWrapToBottom: stick,
+      programmaticWrapScrollTop: prog,
+      engage: () => calls.push('engage'),
+      scheduleWrapBottomScroll: () => calls.push('wrapBottom'),
+      scheduleMeasureOverflow: () => calls.push('measure'),
+    })
+    expect(calls).toEqual(['refresh:0-29', 'scrollToLine:32', 'measure'])
+    expect(stick.current).toBe(false)
+    expect(prog.current).toBe(140)
+    expect(wrap).toEqual({ scrollTop: 140, scrollLeft: 64 })
+
+    // When keep-alive preserved wrap.scrollTop already, do not leave a stale programmatic sentinel.
+    calls.length = 0
+    restoreTerminalScrollOnShow({
+      term,
+      wrap,
+      saved: snapshot,
+      autoFocus: false,
+      stickWrapToBottom: stick,
+      programmaticWrapScrollTop: prog,
+      engage: () => calls.push('engage'),
+      scheduleWrapBottomScroll: () => calls.push('wrapBottom'),
+      scheduleMeasureOverflow: () => calls.push('measure'),
+    })
+    expect(prog.current).toBeNull()
+
+    // Returning with autoFocus engages and focuses while still preserving scrolled-up viewportY.
+    calls.length = 0
+    restoreTerminalScrollOnShow({
+      term,
+      wrap,
+      saved: snapshot,
+      autoFocus: true,
+      stickWrapToBottom: stick,
+      programmaticWrapScrollTop: prog,
+      engage: () => calls.push('engage'),
+      scheduleWrapBottomScroll: () => calls.push('wrapBottom'),
+      scheduleMeasureOverflow: () => calls.push('measure'),
+    })
+    expect(calls).toEqual([
+      'refresh:0-29',
+      'scrollToLine:32',
+      'engage',
+      'focus',
+      'scrollToLine:32',
+    ])
+
+    // Bottom-pinned unfocused return schedules bottom wrap scroll cleanly.
+    calls.length = 0
+    const bottomTerm = {
+      ...term,
+      buffer: { active: { baseY: 80, viewportY: 80 } },
+    }
+    const bottomSnap = captureTerminalScrollSnapshot(bottomTerm, wrap, true)
+    restoreTerminalScrollOnShow({
+      term: bottomTerm,
+      wrap,
+      saved: bottomSnap,
+      autoFocus: false,
+      stickWrapToBottom: stick,
+      programmaticWrapScrollTop: prog,
+      engage: () => calls.push('engage'),
+      scheduleWrapBottomScroll: () => calls.push('wrapBottom'),
+      scheduleMeasureOverflow: () => calls.push('measure'),
+    })
+    expect(calls).toEqual([
+      'refresh:0-29',
+      'scrollToBottom',
+      'wrapBottom',
+      'measure',
+    ])
+    expect(stick.current).toBe(true)
+  })
+
+  test('waitForTerminalAttachReady waits within deadline, falls back on timeout/error, and cancels cleanly', async () => {
+    const fakeSnap: TerminalProfileSnapshot = {
+      configuredApp: 'auto',
+      appearanceMode: 'system',
+      detectedDefaultApp: { id: 'kaku', name: 'Kaku', installed: true },
+      resolvedApp: { id: 'kaku', name: 'Kaku', installed: true },
+      resolutionSource: 'launchservices',
+      installedApps: [{ id: 'kaku', name: 'Kaku', installed: true }],
+      profile: null,
+    }
+
+    // Fast resolution within deadline returns the loaded snapshot and fontsReady: true.
+    const fast = waitForTerminalAttachReady({
+      getSnapshot: () => null,
+      loadProfile: async () => fakeSnap,
+      fontsReady: Promise.resolve(),
+      fontsLoaded: false,
+      profileTimeoutMs: 100,
+      fontsTimeoutMs: 100,
+    })
+    expect(await fast.promise).toEqual({ snapshot: fakeSnap, fontsReady: true })
+
+    // Never-resolving profile and fonts fall back cleanly at their bounded deadlines.
+    const timedOut = waitForTerminalAttachReady({
+      getSnapshot: () => null,
+      loadProfile: () => new Promise<TerminalProfileSnapshot | null>(() => {}),
+      fontsReady: new Promise<void>(() => {}),
+      fontsLoaded: false,
+      profileTimeoutMs: 15,
+      fontsTimeoutMs: 15,
+    })
+    expect(await timedOut.promise).toEqual({
+      snapshot: null,
+      fontsReady: false,
+    })
+
+    // Cancelling an in-flight wait resolves immediately with fallback and clears timers.
+    const cancelled = waitForTerminalAttachReady({
+      getSnapshot: () => null,
+      loadProfile: () => new Promise<TerminalProfileSnapshot | null>(() => {}),
+      fontsReady: new Promise<void>(() => {}),
+      fontsLoaded: false,
+      profileTimeoutMs: 5_000,
+      fontsTimeoutMs: 5_000,
+    })
+    cancelled.cancel()
+    expect(await cancelled.promise).toEqual({
+      snapshot: null,
+      fontsReady: false,
+    })
+
+    // Rejected promises resolve safely to fallback without unhandled rejections.
+    const rejected = raceWithTimeout(
+      Promise.reject(new Error('ipc down')),
+      100,
+      'fallback',
+    )
+    expect(await rejected.promise).toBe('fallback')
   })
 })

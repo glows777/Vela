@@ -211,6 +211,15 @@ export async function verifyMotionAndResize(
         (state: HerdrTranscriptState<unknown>) => void
       >()
       const attachCalls: HerdrAttachOptions[] = []
+      const attachHandlers = new Map<
+        string,
+        (
+          event:
+            | { type: 'data'; data: Uint8Array }
+            | { type: 'resize'; cols: number; rows: number }
+            | { type: 'closed'; reason: Record<string, unknown> | null },
+        ) => void
+      >()
       const resizeCalls: Array<{
         terminal: string
         cols: number
@@ -286,6 +295,18 @@ export async function verifyMotionAndResize(
             ),
           }
           emitHerdr()
+          if (patch.cols !== undefined || patch.rows !== undefined) {
+            const updated = herdrState.terminals.find(
+              (t) => t.address === address,
+            )
+            if (updated) {
+              attachHandlers.get(address)?.({
+                type: 'resize',
+                cols: updated.cols,
+                rows: updated.rows,
+              })
+            }
+          }
         },
         emitConnectionState(connection) {
           herdrState = { ...herdrState, connection }
@@ -407,6 +428,7 @@ export async function verifyMotionAndResize(
         readScreen: async () => ({ text: '', complete: true }),
         attach: async (opts, onEvent) => {
           attachCalls.push(opts)
+          attachHandlers.set(opts.terminal, onEvent)
           const found = herdrState.terminals.find(
             (t) => t.address === opts.terminal,
           )
@@ -434,7 +456,11 @@ export async function verifyMotionAndResize(
             },
             focus: () => {},
             ack: () => {},
-            close: async () => {},
+            close: async () => {
+              if (attachHandlers.get(opts.terminal) === onEvent) {
+                attachHandlers.delete(opts.terminal)
+              }
+            },
           }
         },
         getTranscript: async (terminal) => {
@@ -1126,13 +1152,32 @@ export async function verifyMotionAndResize(
     )
     expect(splitResize).not.toBeNull()
 
-    // Re-entering Terminal mode via [ Chat | Terminal ] keeps unfocused peek (`engaged = false`),
-    // shows `Fit width`, and clicking the pill directly engages, fits, and hides the pill.
+    // Re-entering Terminal mode via [ Chat | Terminal ] keeps the live attach stream alive
+    // without re-attaching, preserves unfocused peek (`engaged = false`), reflects remote
+    // width changes (`140` cols -> `Fit width`), and clicking the pill engages, fits, and hides the pill.
+    const t1AttachesBeforeKeepAlive = await page.evaluate(
+      () =>
+        window.__motionResizeTest?.attachCalls.filter(
+          (c) => c.terminal === 't1',
+        ).length ?? 0,
+    )
     await viewModeGroup.getByText('Chat', { exact: true }).click()
-    await termStage.waitFor({ state: 'detached' })
+    await termStage.waitFor({ state: 'hidden' })
+    await page.evaluate(() =>
+      window.__motionResizeTest?.emitTerminalPatch('t1', { cols: 140 }),
+    )
     await viewModeGroup.getByText('Terminal', { exact: true }).click()
+    await termStage.waitFor()
     await termStage.locator('[data-terminal-status="attached"]').waitFor()
     await settleFrames(page)
+    expect(
+      await page.evaluate(
+        () =>
+          window.__motionResizeTest?.attachCalls.filter(
+            (c) => c.terminal === 't1',
+          ).length ?? 0,
+      ),
+    ).toBe(t1AttachesBeforeKeepAlive)
     await fitPill.waitFor()
     const resizeCountBeforePill = await page.evaluate(
       () =>
@@ -1169,12 +1214,13 @@ export async function verifyMotionAndResize(
     expect(expandedResize!.cols).toBeGreaterThan(splitResize!.cols)
 
     // Unfocused terminal that already fits horizontally shows NO `Fit width` pill.
+    await viewModeGroup.getByText('Chat', { exact: true }).click()
+    await termStage.waitFor({ state: 'hidden' })
     await page.evaluate(() =>
       window.__motionResizeTest?.emitTerminalPatch('t1', { cols: 60 }),
     )
-    await viewModeGroup.getByText('Chat', { exact: true }).click()
-    await termStage.waitFor({ state: 'detached' })
     await viewModeGroup.getByText('Terminal', { exact: true }).click()
+    await termStage.waitFor()
     await termStage.locator('[data-terminal-status="attached"]').waitFor()
     await settleFrames(page)
     expect(
@@ -1189,7 +1235,7 @@ export async function verifyMotionAndResize(
 
     // Switch back to Chat mode via [ Chat | Terminal ] segmented control.
     await viewModeGroup.getByText('Chat', { exact: true }).click()
-    await termStage.waitFor({ state: 'detached' })
+    await termStage.waitFor({ state: 'hidden' })
 
     // --- 6A Addendum (#282 + 2A): ⌘J Main-Stage Space Terminals + Sub-Tabs + `+` New Shell + `×` Close ---
     const attachesBeforeCmdJ = await page.evaluate(
@@ -1376,7 +1422,7 @@ export async function verifyMotionAndResize(
 
     // Pressing ⌘J again returns to Chat mode cleanly (even while focused in terminal)!
     await page.keyboard.press(`${mod}+j`)
-    await termStage.waitFor({ state: 'detached' })
+    await termStage.waitFor({ state: 'hidden' })
     await settleFrames(page)
 
     const wideToolbarSingleLine = await page.evaluate(() => {

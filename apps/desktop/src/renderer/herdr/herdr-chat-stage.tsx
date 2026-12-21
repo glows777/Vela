@@ -18,13 +18,15 @@ import type {
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { Composer } from '../components/composer.tsx'
 import type { SlashCommandItem } from '../components/slash-commands.ts'
+import { cn } from '../ui/cn.ts'
+import { StatusMark } from '../ui/status-mark.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 import { HerdrContextRing } from './herdr-context-ring.tsx'
 import {
   type HerdrDrawerController,
   HerdrDrawerTerminalTabs,
 } from './herdr-drawer-terminal-tabs.tsx'
-import { HerdrFinishedBar } from './herdr-finished-bar.tsx'
+import { HerdrFinishedBar, HerdrFinishedScreen } from './herdr-finished-bar.tsx'
 import { HerdrEditResendBanner } from './herdr-message-actions.tsx'
 import {
   HerdrModelControl,
@@ -38,14 +40,25 @@ export function HerdrTerminalStage({
   terminal,
   drawerCtrl,
   notice,
+  visible = true,
 }: {
   terminal: HerdrTerminal
   drawerCtrl: HerdrDrawerController
   notice: string | null
+  visible?: boolean
 }) {
   return (
-    <div className={styles.terminalStage} data-herdr-terminal-stage="true">
-      {notice ? (
+    <div
+      className={cn(
+        styles.terminalStage,
+        !visible && styles.terminalStageHidden,
+      )}
+      data-herdr-terminal-stage="true"
+      data-terminal-stage-visible={visible ? 'true' : 'false'}
+      aria-hidden={!visible || undefined}
+      inert={!visible || undefined}
+    >
+      {visible && notice ? (
         <div className={styles.terminalNoticeSlot}>
           <div className={styles.noticeRow} role="alert">
             {notice}
@@ -57,6 +70,7 @@ export function HerdrTerminalStage({
         spaceContext={drawerCtrl.spaceContext}
         activeAddress={drawerCtrl.activeTerminalAddress}
         pendingSpawn={drawerCtrl.pendingSpawn}
+        visible={visible}
         onSelectAddress={drawerCtrl.selectTerminalTab}
         onSpawnedTerminal={drawerCtrl.onSpawnedTerminal}
         onKilledAddress={drawerCtrl.onKilledAddress}
@@ -65,11 +79,43 @@ export function HerdrTerminalStage({
         <TerminalPane
           key={drawerCtrl.activeTerminalAddress}
           address={drawerCtrl.activeTerminalAddress}
-          autoFocus={drawerCtrl.terminalAutoFocus}
+          autoFocus={visible && drawerCtrl.terminalAutoFocus}
+          visible={visible}
         />
       </div>
     </div>
   )
+}
+
+export function HerdrChatFallbackBody({
+  address,
+  awaitingTranscript,
+  showColdLoading,
+  isLive,
+}: {
+  address: string
+  awaitingTranscript: boolean
+  showColdLoading: boolean
+  isLive: boolean
+}): ReactNode {
+  if (awaitingTranscript) {
+    return showColdLoading ? (
+      <div className={styles.loadingBody} role="status" aria-busy="true">
+        <StatusMark state="loading" size={15} />
+        <span>Loading transcript…</span>
+      </div>
+    ) : (
+      <div className={styles.loadingBody} aria-busy="true" />
+    )
+  }
+  if (isLive) {
+    return (
+      <div className={styles.tier2Body}>
+        <TerminalPane address={address} />
+      </div>
+    )
+  }
+  return <HerdrFinishedScreen address={address} />
 }
 
 export function HerdrChatComposerDock({
