@@ -417,33 +417,29 @@ export const HerdrModelStateSchema = z
     terminal: z.string(),
     via: HerdrModelViaSchema,
     binding: z.string(),
-    capabilities: z.object({
-      model: HerdrControlCapabilitySchema,
-      effort: HerdrControlCapabilitySchema,
-      mode: HerdrControlCapabilitySchema,
-    }),
+    capabilities: z
+      .object({
+        model: HerdrControlCapabilitySchema,
+        effort: HerdrControlCapabilitySchema,
+        mode: HerdrControlCapabilitySchema,
+      })
+      .meta({ id: 'HerdrModelCapabilities' }),
     models: z.array(HerdrModelChoiceSchema),
     efforts: z.array(z.string()),
     defaultEffort: z.string().optional(),
     modes: z.array(HerdrModeChoiceSchema),
-    current: z.object({
-      model: z.string().nullable(),
-      effort: z.string().nullable(),
-      mode: z.string().nullable(),
-    }),
+    current: z
+      .object({
+        model: z.string().nullable(),
+        effort: z.string().nullable(),
+        mode: z.string().nullable(),
+      })
+      .meta({ id: 'HerdrModelCurrentSelection' }),
     persistsDefault: z.boolean().optional(),
     terminalHint: z.string().optional(),
     error: z.string().optional(),
   })
   .meta({ id: 'HerdrModelState' })
-
-export const HerdrModelChangeSchema = z
-  .discriminatedUnion('kind', [
-    z.object({ kind: z.literal('model'), model: z.string() }),
-    z.object({ kind: z.literal('effort'), effort: z.string() }),
-    z.object({ kind: z.literal('mode'), mode: z.string() }),
-  ])
-  .meta({ id: 'HerdrModelChange' })
 
 export const HerdrModelChangeErrorCodeSchema = z
   .enum([

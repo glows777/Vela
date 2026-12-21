@@ -534,6 +534,27 @@ function safeTokenString(name: string, maxLen: number) {
   })
 }
 
+export const HerdrModelChangeSchema = z
+  .discriminatedUnion(
+    'kind',
+    [
+      z.object({
+        kind: z.literal('model'),
+        model: safeTokenString('change.model', 256),
+      }),
+      z.object({
+        kind: z.literal('effort'),
+        effort: safeTokenString('change.effort', 64),
+      }),
+      z.object({
+        kind: z.literal('mode'),
+        mode: safeTokenString('change.mode', 64),
+      }),
+    ],
+    { error: "change.kind must be 'model', 'effort', or 'mode'" },
+  )
+  .meta({ id: 'HerdrModelChange' })
+
 export const HerdrModelChangeInputSchema = z
   .object({
     terminal: identifierString(
@@ -546,23 +567,6 @@ export const HerdrModelChangeInputSchema = z
       MAX_TERMINAL_LENGTH,
       PROTOCOL_C0_C1_CONTROL_CHARS_RE,
     ),
-    change: z.discriminatedUnion(
-      'kind',
-      [
-        z.object({
-          kind: z.literal('model'),
-          model: safeTokenString('change.model', 256),
-        }),
-        z.object({
-          kind: z.literal('effort'),
-          effort: safeTokenString('change.effort', 64),
-        }),
-        z.object({
-          kind: z.literal('mode'),
-          mode: safeTokenString('change.mode', 64),
-        }),
-      ],
-      { error: "change.kind must be 'model', 'effort', or 'mode'" },
-    ),
+    change: HerdrModelChangeSchema,
   })
   .meta({ id: 'HerdrModelChangeInput' })

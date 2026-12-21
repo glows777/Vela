@@ -497,8 +497,73 @@ struct WireModelsTests {
         """#
         let testNotif = try JSONDecoder().decode(BridgeTestNotificationResult.self, from: Data(testNotifResultJSON.utf8))
         #expect(testNotif.ok)
-        #expect(testNotif.delivered == ["bark"])
-        #expect(testNotif.errors == [BridgeTestNotificationError(channel: "lark", message: "Webhook URL not configured")])
+        #expect(testNotif.delivered == [.bark])
+        #expect(testNotif.errors == [BridgeTestNotificationError(channel: .lark, message: "Webhook URL not configured")])
+    }
+
+    @Test("Round-trips generated protocol DTOs including canonical ChatMessage and required-null fields")
+    func roundTripGeneratedProtocolDTOs() throws {
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+
+        let transcriptJSON = #"""
+        {
+          "terminal": "t1",
+          "binding": { "kind": "file", "engine": "claude", "sessionId": "s1", "source": "label" },
+          "messages": [
+            {
+              "id": "m1",
+              "sessionId": "s1",
+              "role": "assistant",
+              "text": "ok",
+              "createdAt": "2026-12-20T00:00:00.000Z",
+              "blocks": [
+                { "type": "text", "text": "ok", "index": 0 }
+              ],
+              "tools": [
+                { "id": "c1", "name": "Read", "input": { "path": "README.md" }, "status": "done" }
+              ]
+            }
+          ],
+          "hasEarlier": false,
+          "totalLines": 1
+        }
+        """#
+        let generatedTranscript = try decoder.decode(
+            HerdrGeneratedTranscriptState.self,
+            from: Data(transcriptJSON.utf8)
+        )
+        let reEncoded = try encoder.encode(generatedTranscript)
+        let decodedAgain = try decoder.decode(HerdrGeneratedTranscriptState.self, from: reEncoded)
+        #expect(decodedAgain == generatedTranscript)
+
+        let approvalInput = HerdrResolveApprovalInput(
+            terminal: "t1",
+            expectedForegroundPid: nil,
+            expectedTurn: 2,
+            action: .keys(["1", "Enter"])
+        )
+        let approvalData = try encoder.encode(approvalInput)
+        let approvalObj = try JSONSerialization.jsonObject(with: approvalData) as? [String: Any]
+        #expect(approvalObj?["expectedForegroundPid"] is NSNull)
+        let decodedApproval = try decoder.decode(HerdrResolveApprovalInput.self, from: approvalData)
+        #expect(decodedApproval == approvalInput)
+
+        let bridgeInfo = BridgeInfo(
+            bridgeVersion: "0.14.13",
+            serverId: "srv-1",
+            serverName: "Mac",
+            coreVersion: nil,
+            coreName: nil,
+            connection: .connected,
+            velaDaemonConnected: true,
+            connectedClients: 1,
+            uptimeMs: 4200
+        )
+        let bridgeData = try encoder.encode(bridgeInfo)
+        let bridgeObj = try JSONSerialization.jsonObject(with: bridgeData) as? [String: Any]
+        #expect(bridgeObj?["coreVersion"] is NSNull)
+        #expect(try decoder.decode(BridgeInfo.self, from: bridgeData) == bridgeInfo)
     }
 
     @Test("Normalizes Herdr engine names identically to Desktop shared/herdr.ts")

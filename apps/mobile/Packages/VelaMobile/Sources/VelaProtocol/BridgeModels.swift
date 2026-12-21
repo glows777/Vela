@@ -1,79 +1,18 @@
 import Foundation
 
-// MARK: - Host Bridge Protocol Models (Locked §3.1 Contract)
+// MARK: - Host Bridge Protocol Models (Generated Wire Types + Swift Extensions)
 
-public struct BridgeHealthResponse: Codable, Sendable, Equatable {
-    public var ok: Bool
-    public var bridgeVersion: String
-    public var serverId: String
-    public var serverName: String
-    public var coreVersion: String?
-    public var coreName: String?
-    public var connection: HerdrConnectionState
+public typealias BridgeHealthResponse = GeneratedProtocol.BridgeHealthResponse
+public typealias BridgeInfo = GeneratedProtocol.BridgeInfo
+public typealias BridgeNotificationSettings = GeneratedProtocol.BridgeNotificationSettings
+public typealias BridgeRequestScope = GeneratedProtocol.BridgeRequestScope
+public typealias BridgeErrorCode = GeneratedProtocol.BridgeErrorCode
+public typealias BridgeTestNotificationTarget = GeneratedProtocol.BridgeTestNotificationTarget
+public typealias BridgeTestNotificationError = GeneratedProtocol.BridgeTestNotificationError
+public typealias BridgeTestNotificationResult = GeneratedProtocol.BridgeTestNotificationResult
 
-    public init(
-        ok: Bool,
-        bridgeVersion: String,
-        serverId: String,
-        serverName: String,
-        coreVersion: String? = nil,
-        coreName: String? = nil,
-        connection: HerdrConnectionState
-    ) {
-        self.ok = ok
-        self.bridgeVersion = bridgeVersion
-        self.serverId = serverId
-        self.serverName = serverName
-        self.coreVersion = coreVersion
-        self.coreName = coreName
-        self.connection = connection
-    }
-}
-
-public struct BridgeInfo: Codable, Sendable, Equatable {
-    public var bridgeVersion: String
-    public var serverId: String
-    public var serverName: String
-    public var coreVersion: String?
-    public var coreName: String?
-    public var connection: HerdrConnectionState
-    public var velaDaemonConnected: Bool?
-    public var connectedClients: Int?
-    public var uptimeMs: Int64?
-
-    public init(
-        bridgeVersion: String,
-        serverId: String,
-        serverName: String,
-        coreVersion: String? = nil,
-        coreName: String? = nil,
-        connection: HerdrConnectionState,
-        velaDaemonConnected: Bool? = nil,
-        connectedClients: Int? = nil,
-        uptimeMs: Int64? = nil
-    ) {
-        self.bridgeVersion = bridgeVersion
-        self.serverId = serverId
-        self.serverName = serverName
-        self.coreVersion = coreVersion
-        self.coreName = coreName
-        self.connection = connection
-        self.velaDaemonConnected = velaDaemonConnected
-        self.connectedClients = connectedClients
-        self.uptimeMs = uptimeMs
-    }
-}
-
-public struct BridgeNotificationSettings: Codable, Sendable, Equatable {
-    public var barkEnabled: Bool
-    public var barkUrl: String?
-    public var barkGroup: String?
-    public var larkEnabled: Bool
-    public var larkWebhookUrl: String?
-    public var notifyOnBlocked: Bool
-    public var notifyOnTurnComplete: Bool
-
-    public static let defaults = BridgeNotificationSettings(
+public extension BridgeNotificationSettings {
+    static let defaults = BridgeNotificationSettings(
         barkEnabled: false,
         barkUrl: nil,
         barkGroup: "Vela",
@@ -82,41 +21,9 @@ public struct BridgeNotificationSettings: Codable, Sendable, Equatable {
         notifyOnBlocked: true,
         notifyOnTurnComplete: true
     )
-
-    public init(
-        barkEnabled: Bool,
-        barkUrl: String? = nil,
-        barkGroup: String? = nil,
-        larkEnabled: Bool,
-        larkWebhookUrl: String? = nil,
-        notifyOnBlocked: Bool = true,
-        notifyOnTurnComplete: Bool = true
-    ) {
-        self.barkEnabled = barkEnabled
-        self.barkUrl = barkUrl
-        self.barkGroup = barkGroup
-        self.larkEnabled = larkEnabled
-        self.larkWebhookUrl = larkWebhookUrl
-        self.notifyOnBlocked = notifyOnBlocked
-        self.notifyOnTurnComplete = notifyOnTurnComplete
-    }
 }
 
-public enum BridgeRequestScope: String, Codable, Sendable, Equatable {
-    case herdr
-    case workspace
-    case bridge
-}
-
-/// Canonical error codes returned in `BridgeErrorPayload.code` by the Host Bridge.
-public enum BridgeErrorCode: String, Codable, Sendable, Equatable {
-    case unauthorized
-    case invalidRequest = "invalid_request"
-    case notConfigured = "not_configured"
-    case herdrError = "herdr_error"
-    case internalError = "internal_error"
-}
-
+/// Forward-compatible error payload preserving open `code: String` with typed `canonicalCode`.
 public struct BridgeErrorPayload: Codable, Sendable, Equatable {
     public var code: String
     public var message: String
@@ -208,28 +115,6 @@ public struct BridgeNotificationSettingsPatch: Encodable, Sendable, Equatable {
     }
 }
 
-public struct BridgeTestNotificationError: Codable, Sendable, Equatable {
-    public var channel: String
-    public var message: String
-
-    public init(channel: String, message: String) {
-        self.channel = channel
-        self.message = message
-    }
-}
-
-public struct BridgeTestNotificationResult: Codable, Sendable, Equatable {
-    public var ok: Bool
-    public var delivered: [String]
-    public var errors: [BridgeTestNotificationError]
-
-    public init(ok: Bool, delivered: [String], errors: [BridgeTestNotificationError]) {
-        self.ok = ok
-        self.delivered = delivered
-        self.errors = errors
-    }
-}
-
 /// Locked `scope: "bridge"` RPC requests.
 public enum BridgeScopeRequest: Encodable, Sendable, Equatable {
     case getBridgeInfo
@@ -260,11 +145,9 @@ public enum BridgeScopeRequest: Encodable, Sendable, Equatable {
     }
 }
 
-public enum HerdrAttachMode: String, Codable, Sendable, Equatable {
-    case observe
-    case interactive
-}
+public typealias HerdrAttachMode = GeneratedProtocol.HerdrAttachMode
 
+/// JSON-only attach events (binary PTY `data` frames are excluded from JSON Schema codegen).
 public enum HerdrAttachEvent: Codable, Sendable, Equatable {
     case resize(cols: Int, rows: Int)
     case closed(reason: [String: AnyJSON]?)
@@ -319,6 +202,7 @@ public enum HerdrAttachEvent: Codable, Sendable, Equatable {
     }
 }
 
+/// JSON-only attach control payloads (binary PTY `write` frames travel on binary WS frames).
 public enum HerdrAttachControl: Encodable, Sendable, Equatable {
     case write(streamId: String, data: String, automatic: Bool = false)
     case resize(streamId: String, cols: Int, rows: Int)
