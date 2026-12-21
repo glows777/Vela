@@ -25,7 +25,7 @@ export const styles = {
   cardForm: 'p-[14px]',
   cardRow:
     'vela-settings-card-row flex items-center justify-between gap-[var(--vela-space-4)] min-h-[44px] py-[9px] px-[14px] [&+.vela-settings-card-row]:border-t-[0.5px] [&+.vela-settings-card-row]:border-t-hairline',
-  rowControl: 'flex-none w-[180px]',
+  rowControl: 'flex-none w-[204px]',
   rowSwitch: 'flex-row-reverse justify-between w-full',
   cardMain: 'flex flex-1 flex-col gap-[3px] min-w-0',
   cardTitle:

@@ -4,6 +4,7 @@ import { ChevronDown, Link2, Loader2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { HerdrTranscriptCandidate } from '../../shared/herdr.ts'
 import { errorMessage } from '../errors.ts'
+import { Button } from '../ui/button.tsx'
 
 const BINDABLE_ENGINES = new Set(['claude', 'agy', 'pi', 'codex', 'vela'])
 
@@ -98,15 +99,16 @@ export function HerdrBindBanner({
           bound automatically.
         </span>
       </div>
-      <button
-        type="button"
-        className="inline-flex items-center gap-1 flex-none h-7 px-2.5 rounded-[var(--vela-radius-md)] border border-hairline bg-canvas text-ink text-[12px] font-medium hover:bg-menu-hover"
+      <Button
+        variant="secondary"
+        size="sm"
+        className="flex-none gap-1"
         aria-expanded={open}
         onClick={() => void handleToggle()}
       >
         <span>Bind transcript</span>
         <ChevronDown size={12} aria-hidden="true" />
-      </button>
+      </Button>
 
       {open ? (
         <div

@@ -88,7 +88,7 @@ export async function verifyTypography(
   console.log('Initial chat typography', JSON.stringify(initial))
   assert.deepEqual(initial.sizes, [14, 14, 12, 14, 14, 13])
   assert.deepEqual(initial.families, ['Geist', 'Geist Mono'])
-  assert.equal(initial.chrome.at(-1), '4px 12px')
+  assert.equal(initial.chrome.at(-1), '4px 0px')
   await verifyBundledFonts(page)
   const fonts = await page.evaluate(async () => {
     const localFonts = new Set<string>()

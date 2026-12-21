@@ -20,7 +20,7 @@ export const styles = {
   presetTitle:
     'text-[length:var(--vela-text-xs)] font-semibold text-ink leading-[1.2]',
   presetDesc: 'text-[10.5px] text-subtle leading-[1.3]',
-  customControls: 'flex items-center gap-[6px] w-[216px] flex-none',
+  customControls: 'flex items-center gap-[6px] w-[204px] flex-none',
   colorWell:
     'vela-color-well relative flex-none size-[28px] rounded-[8px] border border-border-strong overflow-hidden cursor-default has-[:focus-visible]:outline-[2.5px] has-[:focus-visible]:outline-solid has-[:focus-visible]:outline-focus-ring has-[:focus-visible]:outline-offset-[1px] hc:has-[:focus-visible]:outline-2 hc:has-[:focus-visible]:outline-accent hc:has-[:focus-visible]:outline-offset-2',
   colorInput:
@@ -28,7 +28,7 @@ export const styles = {
   hexInput:
     'flex-1 min-w-0 h-[28px] px-[8px] border-0 rounded-[8px] bg-canvas text-ink font-mono text-[length:var(--vela-text-xs)] shadow-[inset_0_0_0_0.5px_var(--vela-border-strong)] outline-none placeholder:text-subtle focus-visible:shadow-[inset_0_0_0_1px_var(--vela-teal),0_0_0_3px_var(--vela-focus-ring)]',
   resetBtn:
-    'flex-none h-[28px] px-[9px] border-0 rounded-[8px] bg-fill-quiet text-muted text-[11.5px] font-medium cursor-default transition-[background-color,color] duration-[120ms] ease-standard hover:not-disabled:bg-sidebar-selected hover:not-disabled:text-ink disabled:opacity-40',
+    'flex-none h-[28px] px-[11px] border-0 rounded-[var(--vela-radius-pill)] bg-fill-quiet text-muted text-[11.5px] font-medium cursor-default transition-[background-color,color] duration-[120ms] ease-standard hover:not-disabled:bg-sidebar-selected hover:not-disabled:text-ink disabled:opacity-40',
   accentRow: 'flex items-center gap-[8px]',
   hueSlider: 'vela-hue-slider flex-1 min-w-0',
   quickDots: 'flex items-center gap-[6px] flex-none m-0 p-0 border-0 min-w-0',

@@ -183,6 +183,35 @@ export async function verifyMobileBridgeSettingsUi(
     await page.getByRole('img', { name: 'Pairing QR code' }).waitFor()
     await page.getByText('Running · Waiting for phone').waitFor()
 
+    // 0. Unified 3-step stepper rails connect flush into the next step circle with zero gap,
+    //    and completed checkmarks track `--vela-on-button` (never hardcoded white in Dark mode).
+    const stepperGeometry = await page.evaluate(() => {
+      const pairs = [1, 2].map((step) => {
+        const rail = document
+          .querySelector(`[data-mobile-step-rail="${step}"]`)
+          ?.getBoundingClientRect()
+        const nextCircle = document
+          .querySelector(`[data-mobile-step-circle="${step + 1}"]`)
+          ?.getBoundingClientRect()
+        return {
+          step,
+          gap: rail && nextCircle ? nextCircle.top - rail.bottom : 999,
+        }
+      })
+      const doneCircle = document.querySelector('[data-mobile-step-circle="1"]')
+      const root = document.documentElement
+      const prevOnButton = root.style.getPropertyValue('--vela-on-button')
+      root.style.setProperty('--vela-on-button', '#111113')
+      const darkDone = doneCircle ? getComputedStyle(doneCircle).color : ''
+      if (prevOnButton) root.style.setProperty('--vela-on-button', prevOnButton)
+      else root.style.removeProperty('--vela-on-button')
+      return { pairs, darkDone }
+    })
+    for (const pair of stepperGeometry.pairs) {
+      expect(pair.gap).toBeLessThanOrEqual(0.5)
+    }
+    expect(stepperGeometry.darkDone).toBe('rgb(17, 17, 19)')
+
     // 1. Pasting Bark URL and flipping Enable switch ON before Save must NOT wipe the unsaved URL.
     const barkInput = page.getByLabel('Bark push URL')
     await barkInput.fill('https://api.day.app/unsaved-bark-key')

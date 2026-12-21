@@ -63,7 +63,7 @@ export function HerdrContextRing({
     <span
       role="img"
       className={cn(
-        'inline-flex flex-none items-center gap-1.5 h-6 px-1.5 rounded-[var(--vela-radius-pill)] font-mono text-[11px] tabular-nums leading-none whitespace-nowrap select-none cursor-default hover:bg-fill-quiet transition-colors duration-micro',
+        'inline-flex flex-none items-center gap-1.5 h-6 px-1.5 font-mono text-[11px] tabular-nums leading-none whitespace-nowrap select-none cursor-default transition-colors duration-micro',
         isHigh ? 'text-accent-ink' : 'text-subtle',
       )}
       title={tooltip}

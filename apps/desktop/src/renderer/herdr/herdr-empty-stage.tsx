@@ -1,6 +1,6 @@
 /**
  * Centered empty-conversation launch stage (1A) for `HerdrChatView`.
- * Displays the agent brand mark, greeting/starting state, working-folder context pill,
+ * Displays the agent brand mark, greeting/starting state, quiet mono working-folder context,
  * and quick starter prompt pills beneath the centered composer.
  */
 
@@ -56,12 +56,11 @@ export function HerdrEmptyStageHero({
         )}
       </h2>
 
-      <div
-        className="inline-flex max-w-full flex-wrap items-center justify-center gap-1.5 rounded-[var(--vela-radius-pill)] bg-group px-2.5 py-1 font-mono text-[11.5px] text-muted shadow-[inset_0_0_0_0.5px_var(--vela-hairline)]"
+      <p
+        className="m-0 inline-flex max-w-full flex-wrap items-center justify-center gap-1.5 font-mono text-[11.5px] text-subtle select-none"
         title={cwd || undefined}
       >
-        <AgentIcon engine={engine} size={12} />
-        <span className="font-semibold text-teal">{displayName}</span>
+        <span className="font-medium text-muted">{displayName}</span>
         {shortCwd ? (
           <>
             <span className="opacity-45" aria-hidden="true">
@@ -82,7 +81,7 @@ export function HerdrEmptyStageHero({
           ·
         </span>
         <span>{machineLabel}</span>
-      </div>
+      </p>
     </section>
   )
 }
@@ -95,7 +94,7 @@ export function HerdrEmptyStarterPills({
   onPickStarter: (prompt: string) => void
 }) {
   return (
-    <div className="flex flex-col items-center gap-2.5 px-[max(24px,calc((100%-var(--vela-chat-max))/2))] pt-1">
+    <div className="flex flex-col items-center px-[max(24px,calc((100%-var(--vela-chat-max))/2))] pt-1">
       <div className="flex flex-wrap items-center justify-center gap-1.5">
         {STARTER_PROMPTS.map((prompt) => (
           <button
@@ -109,13 +108,6 @@ export function HerdrEmptyStarterPills({
           </button>
         ))}
       </div>
-      <p className="m-0 text-[11.5px] text-subtle">
-        Press{' '}
-        <code className="rounded-[4px] bg-fill-quiet px-1 py-px font-mono text-[11px] text-teal">
-          Enter
-        </code>{' '}
-        to send
-      </p>
     </div>
   )
 }

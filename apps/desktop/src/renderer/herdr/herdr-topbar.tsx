@@ -7,6 +7,7 @@
 
 import {
   AppWindow,
+  ChevronDown,
   FileDiff,
   FolderTree,
   GitCommitHorizontal,
@@ -46,6 +47,7 @@ function HerdrBgTasksPopover({
         <span>
           {entries.length} {entries.length === 1 ? 'bg task' : 'bg tasks'}
         </span>
+        <ChevronDown size={11} className="opacity-70" aria-hidden="true" />
       </button>
       {present ? (
         <div
@@ -189,7 +191,7 @@ export function HerdrTopbar({
             </button>
             {terminal.state !== 'live' ? (
               <span
-                className={styles.machinePill}
+                className={styles.finishedBadge}
                 data-herdr-finished-badge="true"
                 title="Terminal has finished"
               >

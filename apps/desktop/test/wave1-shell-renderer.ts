@@ -422,27 +422,11 @@ export async function verifyWave1ShellLayout(
       expect(Math.round(sidebarCheck.dragCenterY), detail).toBe(26)
     }
 
-    // One-click sidebar Appearance popover + preset switching + custom OKLCH hex color & Reset.
-    const appearanceBtn = sidebar.getByRole('button', { name: 'Appearance' })
-    expect(await appearanceBtn.getAttribute('class')).not.toContain(
-      'active:scale',
-    )
-    await appearanceBtn.click()
-    const popover = page.getByRole('dialog', { name: 'Appearance switcher' })
-    await popover.waitFor()
-    const popBox = await popover.boundingBox()
-    expect(popBox).not.toBeNull()
-    expect(popBox!.x).toBeGreaterThanOrEqual(0)
-    expect(popBox!.y).toBeGreaterThanOrEqual(0)
-    expect(popBox!.x + popBox!.width).toBeLessThanOrEqual(1280)
-
-    // Starting in High Contrast: typing valid hex then backspacing to invalid & blurring/escaping restores HC cleanly.
-    // previewThemeAppearance() runs synchronously inside handleHexChange, so read the preview
-    // immediately before backspacing: awaiting rAF between the two inputs can exceed useCustomAccent's
-    // 180ms debounce window under CI load and commit light/custom before Backspace cancels it.
-    const hexInput = popover.getByLabel('Custom theme hex color')
+    // Starting in High Contrast: custom OKLCH hex input in Settings › General › Appearance
+    // previews live and backspacing to invalid restores HC cleanly without leaving stale overrides.
+    const settingsHexInput = page.getByLabel('Custom theme color hex')
     const previewAndBackspace = async () =>
-      hexInput.evaluate(async (node) => {
+      settingsHexInput.evaluate(async (node) => {
         const input = node as HTMLInputElement
         const setter = Object.getOwnPropertyDescriptor(
           HTMLInputElement.prototype,
@@ -466,31 +450,41 @@ export async function verifyWave1ShellLayout(
       theme: 'light',
       themePreset: 'custom',
     })
-    await hexInput.press('Enter')
+    await settingsHexInput.press('Enter')
     await page.waitForFunction(
       () =>
         document.documentElement.dataset.theme === 'high-contrast' &&
         document.documentElement.dataset.themePreset === undefined,
     )
-    expect(await hexInput.inputValue()).toBe('')
+    expect(await settingsHexInput.inputValue()).toBe('')
 
-    expect(await previewAndBackspace()).toEqual({
-      theme: 'light',
-      themePreset: 'custom',
-    })
-    await page.keyboard.press('Escape')
-    await popover.waitFor({ state: 'hidden' })
-    await page.waitForFunction(
-      () =>
-        document.documentElement.dataset.theme === 'high-contrast' &&
-        document.documentElement.dataset.themePreset === undefined,
+    // One-click sidebar Appearance popover (Mode + 5 Presets + Text size + Settings link).
+    const appearanceBtn = sidebar.getByRole('button', { name: 'Appearance' })
+    expect(await appearanceBtn.getAttribute('class')).not.toContain(
+      'active:scale',
     )
     await appearanceBtn.click()
+    const popover = page.getByRole('dialog', { name: 'Appearance switcher' })
     await popover.waitFor()
+    const popBox = await popover.boundingBox()
+    expect(popBox).not.toBeNull()
+    expect(popBox!.x).toBeGreaterThanOrEqual(0)
+    expect(popBox!.y).toBeGreaterThanOrEqual(0)
+    expect(popBox!.x + popBox!.width).toBeLessThanOrEqual(1280)
+    // Simplified footer popover omits custom hex/tint controls and links to Settings instead.
+    expect(await popover.getByLabel('Custom theme hex color').count()).toBe(0)
+    expect(
+      await popover
+        .getByRole('button', { name: 'Custom color in Settings' })
+        .count(),
+    ).toBe(1)
 
     // Switch from High Contrast into Mono preset (auto-exits HC into Light).
     await popover.getByRole('button', { name: 'Mono' }).click()
-    const monoBg = await resolveCssColor(page, '#f5f5f7')
+    const monoBg = await resolveCssColor(
+      page,
+      PRESET_TOKEN_OVERRIDES.mono.light['vela-sidebar'],
+    )
     await page.waitForFunction((expectedBg) => {
       const aside = document.querySelector('aside[aria-label="Sidebar"]')
       const panel = aside?.firstElementChild as HTMLElement | null
@@ -502,27 +496,8 @@ export async function verifyWave1ShellLayout(
       )
     }, monoBg)
 
-    // Mono has omitted themeAccent (undefined): previewing valid hex then invalidating on blur restores Mono cleanly.
-    await hexInput.fill('#0071e3')
-    await page.waitForFunction(
-      () => document.documentElement.dataset.themePreset === 'custom',
-    )
-    await hexInput.press('Backspace')
-    await hexInput.press('Enter')
-    await page.waitForFunction((expectedBg) => {
-      const aside = document.querySelector('aside[aria-label="Sidebar"]')
-      const panel = aside?.firstElementChild as HTMLElement | null
-      return (
-        document.documentElement.dataset.themePreset === 'mono' &&
-        panel !== null &&
-        getComputedStyle(panel).backgroundColor === expectedBg
-      )
-    }, monoBg)
-
-    // Typing a valid hex then immediately picking a preset cancels the pending debounce cleanly.
-    await hexInput.fill('#0071e3')
+    // Switch preset to Pacific via popover, then verify failed persistence surfaces an alert and rolls back.
     await popover.getByRole('button', { name: 'Pacific' }).click()
-    await page.waitForTimeout(260)
     await page.waitForFunction(
       () => document.documentElement.dataset.themePreset === 'pacific',
     )
@@ -531,9 +506,7 @@ export async function verifyWave1ShellLayout(
         .getByRole('button', { name: 'Pacific' })
         .getAttribute('aria-pressed'),
     ).toBe('true')
-    expect(await hexInput.inputValue()).toBe('')
 
-    // Failed preference persistence surfaces an actionable alert inside the popover and rolls back.
     await page.evaluate(() => {
       const orig = window.vela.savePreferences
       window.vela.savePreferences = async () => {
@@ -546,17 +519,6 @@ export async function verifyWave1ShellLayout(
       .getByRole('alert')
       .filter({ hasText: 'Preferences file is read-only' })
       .waitFor()
-    await page.waitForFunction(
-      () => document.documentElement.dataset.themePreset === 'pacific',
-    )
-
-    // Apply a custom hex seed color, verify override + Reset back to Pacific.
-    await hexInput.fill('#0071e3')
-    await hexInput.press('Enter')
-    await page.waitForFunction(
-      () => document.documentElement.dataset.themePreset === 'custom',
-    )
-    await popover.getByRole('button', { name: 'Reset' }).click()
     await page.waitForFunction(
       () => document.documentElement.dataset.themePreset === 'pacific',
     )
@@ -574,7 +536,8 @@ export async function verifyWave1ShellLayout(
           ?.getAttribute('data-collapsed') === null,
     )
 
-    // Re-open popover, verify quick Text size segmented control updates `--vela-chat-text-size`, then Escape dismisses cleanly.
+    // Re-open popover, verify quick Text size segmented control updates `--vela-chat-text-size`,
+    // then clicking "Custom color in Settings" dismisses popover and stays on Settings › General.
     await appearanceBtn.click()
     await popover.waitFor()
     const sizeGroup = popover.getByRole('radiogroup', { name: 'Text size' })
@@ -592,12 +555,49 @@ export async function verifyWave1ShellLayout(
         expectedPx,
       )
     }
-    await page.keyboard.press('Escape')
+    await popover
+      .getByRole('button', { name: 'Custom color in Settings' })
+      .click()
     await popover.waitFor({ state: 'hidden' })
+
+    // Verify full OKLCH custom color engine + Reset in Settings › General › Appearance.
+    await settingsHexInput.fill('#0071e3')
+    await settingsHexInput.press('Enter')
+    await page.waitForFunction(
+      () => document.documentElement.dataset.themePreset === 'custom',
+    )
+    await page.getByRole('button', { name: 'Reset', exact: true }).click()
+    await page.waitForFunction(
+      () => document.documentElement.dataset.themePreset === 'pacific',
+    )
+    // Typing valid hex then backspacing to invalid restores Pacific cleanly.
+    await settingsHexInput.fill('#0071e3')
+    await page.waitForFunction(
+      () => document.documentElement.dataset.themePreset === 'custom',
+    )
+    await settingsHexInput.press('Backspace')
+    await settingsHexInput.press('Enter')
+    await page.waitForFunction(
+      () => document.documentElement.dataset.themePreset === 'pacific',
+    )
+    // Typing valid hex then picking Mono palette card cancels pending debounce cleanly.
+    await settingsHexInput.fill('#0071e3')
+    const palettes = page.getByRole('group', { name: 'Theme palettes' })
+    await palettes.getByRole('button', { name: /Mono/ }).click()
+    await page.waitForTimeout(260)
+    await page.waitForFunction((expectedBg) => {
+      const aside = document.querySelector('aside[aria-label="Sidebar"]')
+      const panel = aside?.firstElementChild as HTMLElement | null
+      return (
+        document.documentElement.dataset.themePreset === 'mono' &&
+        panel !== null &&
+        getComputedStyle(panel).backgroundColor === expectedBg
+      )
+    }, monoBg)
+    expect(await settingsHexInput.inputValue()).toBe('')
 
     // Switch to explicit Vela via Settings › General › Appearance palette card (clears inline overrides),
     // then switch back to Mono default.
-    const palettes = page.getByRole('group', { name: 'Theme palettes' })
     const velaLightBg = await resolveCssColor(
       page,
       tokens.tokens['vela-sidebar'].light,

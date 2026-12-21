@@ -3,8 +3,8 @@
  * one-click private Tailscale Serve HTTPS (`:8443`), QR pairing, and push webhooks.
  */
 
-import { RefreshCw } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { Check, RefreshCw } from 'lucide-react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import type {
   MobileBridgeNotificationPatch,
   MobileBridgeState,
@@ -17,16 +17,62 @@ import { Switch } from '../ui/switch.tsx'
 import { vela } from '../vela.ts'
 import {
   MobileNotificationsCard,
-  MobilePairingCard,
+  MobilePairingStep,
 } from './settings-mobile-sections.tsx'
 import { styles } from './settings-page-styles.ts'
 
-const BADGE_WARN =
-  'inline-flex items-center gap-[5px] py-[2px] px-[8px] border-0 rounded-[var(--vela-radius-pill)] bg-accent-soft text-accent-ink text-[11px] font-semibold'
-const BADGE_PILL = cn(styles.badge, 'gap-[5px] py-[2px] px-[8px]')
 const STATUS_DOT = 'size-[6px] flex-none rounded-full'
 const ALERT_ERROR =
   'm-0 py-[9px] px-[12px] rounded-[8px] bg-accent-soft text-accent-ink text-[length:var(--vela-text-xs)] leading-[1.45]'
+
+function MobileStepRow({
+  step,
+  status,
+  isLast = false,
+  children,
+}: {
+  step: 1 | 2 | 3
+  status: 'done' | 'current' | 'upcoming'
+  isLast?: boolean
+  children: ReactNode
+}) {
+  return (
+    <div
+      className="vela-mobile-step relative flex items-start gap-3.5 px-4 py-3.5 [&+.vela-mobile-step]:border-t-[0.5px] [&+.vela-mobile-step]:border-t-hairline"
+      data-mobile-step={step}
+      data-mobile-step-status={status}
+    >
+      <div
+        className="relative flex flex-none flex-col items-center self-stretch pt-0.5"
+        aria-hidden="true"
+      >
+        <span
+          data-mobile-step-circle={step}
+          className={cn(
+            'relative z-[1] grid size-[22px] flex-none place-items-center rounded-full font-mono text-[11px] font-semibold leading-none',
+            status === 'done'
+              ? 'bg-live-dot text-on-button'
+              : status === 'current'
+                ? 'bg-button text-on-button'
+                : 'bg-fill-quiet text-subtle',
+          )}
+        >
+          {status === 'done' ? <Check size={12} strokeWidth={2.5} /> : step}
+        </span>
+        {!isLast ? (
+          <span
+            data-mobile-step-rail={step}
+            className={cn(
+              'pointer-events-none absolute top-[24px] bottom-[-32px] left-1/2 w-[1.5px] -translate-x-1/2',
+              status === 'done' ? 'bg-live-dot/45' : 'bg-tree-guide',
+            )}
+          />
+        ) : null}
+      </div>
+      <div className="flex min-w-0 flex-1 flex-col gap-2">{children}</div>
+    </div>
+  )
+}
 
 function formatBridgeStatus(state: MobileBridgeState | null): {
   label: string
@@ -36,7 +82,7 @@ function formatBridgeStatus(state: MobileBridgeState | null): {
   if (!state) {
     return {
       label: 'Checking…',
-      detail: 'Reading Mobile Host Bridge status.',
+      detail: 'Reading Mobile Bridge status.',
       tone: 'muted',
     }
   }
@@ -44,20 +90,20 @@ function formatBridgeStatus(state: MobileBridgeState | null): {
     if (state.errorCode === 'port_in_use') {
       return {
         label: `Port ${state.port} busy`,
-        detail: `Another Host Bridge process is already listening on ${state.localBindAddress}. Stop the standalone bridge process or refresh.`,
+        detail: `Another Host Bridge is already listening on ${state.localBindAddress}. Stop it or refresh.`,
         tone: 'warn',
       }
     }
     return {
       label: 'Error',
-      detail: state.errorMessage || 'Could not start Mobile Host Bridge.',
+      detail: state.errorMessage || 'Could not start Mobile Bridge.',
       tone: 'warn',
     }
   }
   if (state.status === 'starting') {
     return {
       label: 'Starting…',
-      detail: `Starting Host Bridge on ${state.localBindAddress}.`,
+      detail: state.localBindAddress,
       tone: 'muted',
     }
   }
@@ -68,14 +114,13 @@ function formatBridgeStatus(state: MobileBridgeState | null): {
         : 'Waiting for phone'
     return {
       label: `Running · ${clientsLabel}`,
-      detail: `Sharing Vela Desktop’s live Herdr runtime on ${state.localBindAddress}. Stays online while Vela stays in the menu bar.`,
+      detail: state.localBindAddress,
       tone: 'live',
     }
   }
   return {
     label: 'Off',
-    detail:
-      'Turn on to pair Vela for iPhone over private Tailscale HTTPS without running terminal scripts.',
+    detail: 'Turn on to pair Vela for iPhone over private Tailscale HTTPS.',
     tone: 'muted',
   }
 }
@@ -447,8 +492,7 @@ export function SettingsMobile() {
         <div className={styles.heading}>
           <h2 className={styles.title2}>Mobile</h2>
           <p className={styles.note}>
-            Connect Vela for iPhone directly to this Mac over private Tailscale
-            HTTPS.
+            Pair Vela for iPhone to this Mac over private Tailscale HTTPS.
           </p>
         </div>
         <Button
@@ -481,20 +525,19 @@ export function SettingsMobile() {
         </div>
       ) : null}
 
-      <p className={styles.groupLabel}>Host Bridge</p>
-      <div className={styles.card}>
-        <div className={styles.cardRow}>
-          <div className={styles.cardMain}>
-            <div className={styles.cardTitle}>
-              <span>Enable Mobile Bridge</span>
+      <p className={styles.groupLabel}>Setup flow</p>
+      <div className={styles.card} data-mobile-stepper="true">
+        <MobileStepRow step={1} status={running ? 'done' : 'current'}>
+          <div className="flex items-center justify-between gap-4">
+            <div className={styles.cardMain}>
+              <span className={cn(styles.cardTitle, 'font-medium')}>
+                Enable Mobile Bridge
+              </span>
               <span
-                className={
-                  statusInfo.tone === 'live'
-                    ? cn(BADGE_PILL, styles.badgeDefault)
-                    : statusInfo.tone === 'warn'
-                      ? BADGE_WARN
-                      : BADGE_PILL
-                }
+                className={cn(
+                  styles.cardSub,
+                  'inline-flex flex-wrap items-center gap-1.5',
+                )}
               >
                 <span
                   className={cn(
@@ -507,133 +550,168 @@ export function SettingsMobile() {
                   )}
                   aria-hidden="true"
                 />
-                <span>{statusInfo.label}</span>
+                <span
+                  className={
+                    statusInfo.tone === 'live'
+                      ? 'font-medium text-live-dot'
+                      : statusInfo.tone === 'warn'
+                        ? 'font-medium text-accent-ink'
+                        : 'font-medium text-muted'
+                  }
+                >
+                  {statusInfo.label}
+                </span>
+                <span className="opacity-45" aria-hidden="true">
+                  ·
+                </span>
+                <span className={running ? styles.monoPath : undefined}>
+                  {statusInfo.detail}
+                </span>
               </span>
             </div>
-            <span className={styles.cardSub}>{statusInfo.detail}</span>
+            <Switch
+              className="gap-0"
+              label=""
+              aria-label="Enable Mobile Bridge"
+              checked={state?.enabled ?? false}
+              disabled={!loaded || toggling}
+              onCheckedChange={(checked) => void handleToggleBridge(checked)}
+            />
           </div>
-          <Switch
-            className="gap-0"
-            label=""
-            aria-label="Enable Mobile Bridge"
-            checked={state?.enabled ?? false}
-            disabled={!loaded || toggling}
-            onCheckedChange={(checked) => void handleToggleBridge(checked)}
-          />
-        </div>
+        </MobileStepRow>
 
-        <div className={styles.cardRow}>
-          <div className={styles.cardMain}>
-            <div className={styles.cardTitle}>
-              <span>Private Tailscale HTTPS</span>
+        <MobileStepRow
+          step={2}
+          status={tsConnected ? 'done' : running ? 'current' : 'upcoming'}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className={styles.cardMain}>
+              <span className={cn(styles.cardTitle, 'font-medium')}>
+                Private Tailscale HTTPS
+              </span>
               <span
-                className={
-                  tsConnected ? cn(BADGE_PILL, styles.badgeDefault) : BADGE_WARN
-                }
+                className={cn(
+                  styles.cardSub,
+                  'inline-flex flex-wrap items-center gap-1.5',
+                )}
               >
                 <span
                   className={cn(
                     STATUS_DOT,
-                    tsConnected ? 'bg-live-dot' : 'bg-accent',
+                    tsConnected
+                      ? 'bg-live-dot'
+                      : tsUnavailable
+                        ? 'bg-accent'
+                        : 'bg-subtle',
                   )}
                   aria-hidden="true"
                 />
-                <span>
-                  {tsConnected
-                    ? `Tailnet HTTPS · :${ts?.httpsPort ?? 8443}`
-                    : tsUnavailable
-                      ? 'Tailscale unavailable'
-                      : 'Not configured'}
-                </span>
+                {tsConnected && ts?.httpsUrl ? (
+                  ts.canDisable ? (
+                    <>
+                      <span className={styles.monoPath}>{ts.httpsUrl}</span>
+                      <span className="opacity-45" aria-hidden="true">
+                        ·
+                      </span>
+                      <span>Private to your Tailnet</span>
+                    </>
+                  ) : (
+                    <>
+                      <span className={styles.monoPath}>{ts.httpsUrl}</span>
+                      <span className="opacity-45" aria-hidden="true">
+                        ·
+                      </span>
+                      <span>
+                        Managed outside Vela Desktop (
+                        <code>:{ts.httpsPort}</code>)
+                      </span>
+                    </>
+                  )
+                ) : tsUnavailable ? (
+                  <span>
+                    {ts?.error ||
+                      'Tailscale CLI not found. Install and sign in to Tailscale on this Mac.'}
+                  </span>
+                ) : (
+                  <span>
+                    Not configured · Private Tailnet HTTPS on{' '}
+                    <code>:{ts?.httpsPort ?? 8443}</code> for iOS.
+                  </span>
+                )}
               </span>
             </div>
-            <span className={styles.cardSub}>
+            <div className={styles.rowActions}>
               {tsConnected && ts?.httpsUrl ? (
-                ts.canDisable ? (
-                  <>
-                    <span className={styles.monoPath}>{ts.httpsUrl}</span> ·
-                    Tailnet only (never public Funnel; leaves port 443
-                    untouched).
-                  </>
-                ) : (
-                  <>
-                    <span className={styles.monoPath}>{ts.httpsUrl}</span> ·
-                    Managed outside Vela Desktop (port{' '}
-                    <code>:{ts.httpsPort}</code>); manage directly with{' '}
-                    <code>tailscale serve</code>.
-                  </>
-                )
-              ) : tsUnavailable ? (
-                ts?.error ||
-                'Tailscale CLI was not found. Install and sign in to Tailscale on this Mac.'
-              ) : (
                 <>
-                  Maps private Tailnet port{' '}
-                  <code>:{ts?.httpsPort ?? 8443}</code> to{' '}
-                  <code>{state?.localBindAddress ?? '127.0.0.1:4747'}</code>{' '}
-                  using Let’s Encrypt TLS trusted by iOS. Leaves port 443 and
-                  any Funnel untouched.
-                </>
-              )}
-            </span>
-          </div>
-          <div className={styles.rowActions}>
-            {tsConnected && ts?.httpsUrl ? (
-              <>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() =>
-                    void handleCopy(
-                      'ts-url',
-                      ts.httpsUrl!,
-                      'Copied Tailscale URL.',
-                    )
-                  }
-                >
-                  <CopyIcon copied={copiedId === 'ts-url'} size={12} />
-                  <span>{copiedId === 'ts-url' ? 'Copied' : 'Copy URL'}</span>
-                </Button>
-                {ts.canDisable ? (
                   <Button
-                    variant="danger"
+                    variant="secondary"
                     size="sm"
-                    loading={tailscaleBusy}
-                    disabled={!loaded || tailscaleBusy}
-                    onClick={() => void handleDisableTailscale()}
+                    onClick={() =>
+                      void handleCopy(
+                        'ts-url',
+                        ts.httpsUrl!,
+                        'Copied Tailscale URL.',
+                      )
+                    }
                   >
-                    <span>Disable</span>
+                    <CopyIcon copied={copiedId === 'ts-url'} size={12} />
+                    <span>{copiedId === 'ts-url' ? 'Copied' : 'Copy URL'}</span>
                   </Button>
-                ) : null}
-              </>
-            ) : (
-              <Button
-                variant="primary"
-                size="sm"
-                loading={tailscaleBusy}
-                disabled={!loaded || tailscaleBusy}
-                onClick={() => void handleEnableTailscale()}
-              >
-                <span>Enable Tailscale HTTPS</span>
-              </Button>
-            )}
+                  {ts.canDisable ? (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="text-accent-ink hover:bg-accent-soft hover:text-accent-ink"
+                      loading={tailscaleBusy}
+                      disabled={!loaded || tailscaleBusy}
+                      onClick={() => void handleDisableTailscale()}
+                    >
+                      <span>Disable</span>
+                    </Button>
+                  ) : null}
+                </>
+              ) : (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  loading={tailscaleBusy}
+                  disabled={!loaded || tailscaleBusy}
+                  onClick={() => void handleEnableTailscale()}
+                >
+                  <span>Enable Tailscale HTTPS</span>
+                </Button>
+              )}
+            </div>
           </div>
-        </div>
-      </div>
+        </MobileStepRow>
 
-      {running && state ? (
-        <MobilePairingCard
-          state={state}
-          loaded={loaded}
-          rotating={rotating}
-          confirmRotate={confirmRotate}
-          copiedId={copiedId}
-          onAskRotate={() => setConfirmRotate(true)}
-          onCancelRotate={() => setConfirmRotate(false)}
-          onConfirmRotate={() => void handleConfirmRotate()}
-          onCopy={(id, val, msg) => void handleCopy(id, val, msg)}
-        />
-      ) : null}
+        <MobileStepRow
+          step={3}
+          status={running && tsConnected ? 'current' : 'upcoming'}
+          isLast
+        >
+          <span className={cn(styles.cardTitle, 'font-medium')}>
+            Scan with Vela on iPhone
+          </span>
+          {running && state ? (
+            <MobilePairingStep
+              state={state}
+              loaded={loaded}
+              rotating={rotating}
+              confirmRotate={confirmRotate}
+              copiedId={copiedId}
+              onAskRotate={() => setConfirmRotate(true)}
+              onCancelRotate={() => setConfirmRotate(false)}
+              onConfirmRotate={() => void handleConfirmRotate()}
+              onCopy={(id, val, msg) => void handleCopy(id, val, msg)}
+            />
+          ) : (
+            <span className={styles.cardSub}>
+              Turn on Mobile Bridge in Step 1 to generate a pairing QR code.
+            </span>
+          )}
+        </MobileStepRow>
+      </div>
 
       <MobileNotificationsCard
         loaded={loaded}
