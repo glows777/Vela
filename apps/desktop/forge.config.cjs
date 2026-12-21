@@ -1,14 +1,16 @@
 const { VitePlugin } = require('@electron-forge/plugin-vite')
 const { execFileSync } = require('node:child_process')
 const { createPublicKey } = require('node:crypto')
-const { copyFile, mkdir } = require('node:fs/promises')
+const { copyFile, cp, mkdir, rm } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
-const { dirname, join, resolve } = require('node:path')
+const { dirname, join, relative, resolve, sep } = require('node:path')
 
 const release = process.env.VELA_DESKTOP_RELEASE === '1'
 const keychain = process.env.VELA_DESKTOP_SIGNING_KEYCHAIN
 const signing = process.env.VELA_DESKTOP_MAC_SIGNING ?? 'developer-id'
 const pin = process.env.VELA_DESKTOP_UPDATE_PUBLIC_KEY
+const openArtifactsStageRoot = join(tmpdir(), `vela-forge-oa-${process.pid}`)
+const openArtifactsStageDir = join(openArtifactsStageRoot, 'open-artifacts')
 
 module.exports = {
   packagerConfig: {
@@ -44,6 +46,7 @@ module.exports = {
       '../../README.md',
       '../../docs',
       '../../examples',
+      openArtifactsStageDir,
     ],
     appBundleId: release ? 'dev.vela.desktop' : 'dev.vela.desktop.dev',
     appCategoryType: 'public.app-category.developer-tools',
@@ -62,6 +65,19 @@ module.exports = {
       await copyFile(join(dirname(entry), '..', helper), dest)
     },
     prePackage: async (_config, platform) => {
+      // Stage the self-contained Apache-2.0 @openartifactsai/cli runtime outside ASAR
+      // so both macOS and Linux packaged builds can start the shared daemon on demand.
+      const oaCliDir = dirname(
+        require.resolve('@openartifactsai/cli/package.json'),
+      )
+      await rm(openArtifactsStageDir, { recursive: true, force: true })
+      await cp(oaCliDir, openArtifactsStageDir, {
+        recursive: true,
+        verbatimSymlinks: true,
+        filter: (src) =>
+          !relative(oaCliDir, src).split(sep).includes('node_modules'),
+      })
+
       if (!release || platform !== 'darwin') return
       if (signing === 'developer-id' && !keychain)
         throw Error(
@@ -92,6 +108,7 @@ module.exports = {
       }
     },
     postPackage: async (_config, { platform, outputPaths }) => {
+      await rm(openArtifactsStageRoot, { recursive: true, force: true })
       if (platform !== 'darwin' || keychain) return
       for (const outputPath of outputPaths) {
         execFileSync('codesign', [

@@ -97,7 +97,7 @@ Vela Desktop renders interactive artifacts and diagrams natively across all five
   - **Pop out window:** Opens HTML, JSX/TSX, SVG, image, or PDF artifacts in a hardened secondary Electron window (zero preload, navigation denied) with an owned token lifetime so it stays open when you close the side drawer or switch tabs, and auto-closes when the session closes or the app quits.
   - **External network (`Blocked` / `Allowed`):** External network requests inside HTML and JSX/TSX artifact previews are blocked by default (`connect-src 'none'`) and can be explicitly enabled per artifact from the overflow menu.
   - **Reload, Copy source, and Open in browser:** Reload re-fetches framed previews, embeds, and workspace text/Markdown/Mermaid source from disk or remote Herdr; **Open in browser** opens shared document URLs or exports an allowlisted temp preview file cleaned up on exit.
-  - **Settings → Artifacts:** Inspect local shared artifact service status and synced artifact counts, or manually click **Reconnect** / **Start service**. HTML/JSX/embed iframes never grant `allow-downloads` (preventing drive-by downloads).
+  - **Settings → Artifacts:** Inspect local shared artifact service status and synced artifact counts, start the bundled Open Artifacts runtime on demand with **Start service**, or manually **Reconnect** (explicit start failures surface actionable errors, and **Start service** is hidden if no runtime is available). HTML/JSX/embed iframes never grant `allow-downloads` (preventing drive-by downloads).
 
 ### Socket discovery and remote machine management
 
@@ -133,11 +133,12 @@ Vela Desktop serves interactive previews inside an isolated `vela-artifact://<to
 - **Supported offline imports:** Bare specifiers resolve offline through the bundled import map strictly to `react`, `react/jsx-runtime`, `react/jsx-dev-runtime`, `react-dom`, `react-dom/client`, and `lucide-react` (sharing one React 19 singleton under `/_vendor/*.js`). Unbundled bare npm specifiers are not fetched over the network.
 - **Workspace relative modules and errors:** Workspace `.jsx`/`.tsx` previews can import relative `.tsx`, `.jsx`, `.ts`, `.js`, `.css`, and static assets within the workspace root (enforcing symlink confinement, `.git` exclusion, and the 8 MiB asset limit). Compile errors and React render errors render an inline error card and report details to the host preview bridge.
 
-### Shared Open Artifacts daemon bridge (optional)
+### Shared Open Artifacts daemon bridge (bundled on demand)
 
-When a local `open-artifacts` daemon is already running, Vela Desktop optionally connects to it (`autoStart: false` by default, so Desktop startup is never blocked and the app works offline without a bundled runtime):
+Vela Desktop bundles the self-contained Apache-2.0 `@openartifactsai/cli` runtime (`Resources/open-artifacts`, `update: 'bundled'`) alongside `@openartifactsai/harness-kit`. Startup remains non-blocking (`autoStart: false` by default): if a local `open-artifacts` daemon is already running, Vela connects automatically; otherwise, clicking **Start service** in **Settings → Artifacts** starts the bundled daemon on demand (copying it cleanly into `~/.agents/open-artifacts/runtime/<version>/` so app updates never collide with a running daemon):
 
-- **Environment isolation:** Set `VELA_OPEN_ARTIFACTS=off` (or `disabled` / `0`) to disable daemon discovery and connection completely.
+- **Environment isolation:** Set `VELA_OPEN_ARTIFACTS=off` (or `disabled` / `0`) to disable daemon discovery and starting completely.
+- **Honest status & errors:** `Settings → Artifacts` reports whether a startable runtime is available (`canStart`), hides **Start service** when none is installed, and surfaces explicit error messages instead of silently reverting to `Not running` when starting fails.
 - **Packaged Electron embedding & security:** Views open via ticketed loopback `embedUrl` (`mode: 'view'`, `remote: 'ask'`) validated against the daemon's `embedOrigins()` allowlist with fail-closed remote-origin handling, relaying theme/toolbar shell events and commands over the main-process WebSocket.
 - **Session wake & turn context:** Attached Vela Project sessions (`vela:<sessionId>`) and live Herdr terminals (`herdr:<address>`) receive comment/summon `wake` callbacks through the main-process IPC bridge, and active selection context (`getContext`) is supplied at turn time without modifying Vela's system prompt or default tools.
 

@@ -55,10 +55,18 @@ function describeStatus(status: OpenArtifactsStatus): {
       connected: false,
     }
   }
+  if (status.canStart === false) {
+    return {
+      label: 'Not installed',
+      detail:
+        'No local artifact service runtime was found on this computer. Built-in diagrams, web previews, and workspace file previews continue to work normally.',
+      connected: false,
+    }
+  }
   return {
     label: 'Not running',
     detail:
-      'No local artifact service detected. Built-in diagrams, web previews, and workspace file previews continue to work normally.',
+      'Built-in artifact service is ready to start. Diagrams, web previews, and workspace file previews already work offline.',
     connected: false,
   }
 }
@@ -83,7 +91,9 @@ export function SettingsArtifacts() {
   const canReconnect =
     status.state !== 'disabled' && typeof bridge?.reconnect === 'function'
   const showStart =
-    canReconnect && (status.state === 'offline' || status.state === 'error')
+    canReconnect &&
+    status.canStart !== false &&
+    (status.state === 'offline' || status.state === 'error')
 
   const runReconnect = async (start: boolean) => {
     if (!bridge || typeof bridge.reconnect !== 'function') return

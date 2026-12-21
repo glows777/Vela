@@ -28,6 +28,8 @@ export type OpenArtifactsStatus = {
   daemonUrl: string | null
   features: string[]
   embedOrigins: string[]
+  /** True when a bundled or installed runtime can start the local service. */
+  canStart?: boolean
   error?: string
 }
 

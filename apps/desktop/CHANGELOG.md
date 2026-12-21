@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- Bundled the self-contained Apache-2.0 `@openartifactsai/cli` (`0.32.1`) Open Artifacts runtime into Vela Desktop (`Resources/open-artifacts` in packaged macOS/Linux builds, `update: 'bundled'`, zero manual installation required) so clicking **Start service** in **Settings → Artifacts** starts and connects to the shared local daemon on demand without blocking cold startup (`autoStart: false`). [#1094](https://github.com/glows777/Vela/issues/1094)
+
+### Fixed
+
+- Fixed **Settings → Artifacts** **Start service** silently reverting to `Not running` when daemon startup failed (`no_daemon` / start errors): explicit `reconnect({ start: true })` failures now transition status to `error` with an actionable message, and `OpenArtifactsStatus.canStart` hides **Start service** and shows `Not installed` whenever no runnable runtime is present. [#1094](https://github.com/glows777/Vela/issues/1094)
+
 ## [0.14.15] - 2026-12-21
 
 ### Added

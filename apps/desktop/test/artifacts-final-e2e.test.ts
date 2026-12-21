@@ -360,6 +360,51 @@ test('Final Integration E2E: offline JSX live preview + comment/error, Open Arti
   )
   await page.getByText('Connected · v0.4.2', { exact: true }).waitFor()
 
+  // Missing runtime (canStart: false) shows honest Not installed status and hides Start service
+  await page.evaluate(() => {
+    window.__finalApi?.emitOaStatus({
+      state: 'offline',
+      canStart: false,
+      features: [],
+      embedOrigins: [],
+    })
+  })
+  await page.getByText('Not installed', { exact: true }).waitFor()
+  expect(
+    await page
+      .locator('[data-settings-artifacts="true"]')
+      .getByRole('button', { name: 'Start service' })
+      .count(),
+  ).toBe(0)
+
+  // Start failure surfaces explicit Connection error text and keeps Start service available when canStart is true
+  await page.evaluate(() => {
+    window.__finalApi?.emitOaStatus({
+      state: 'error',
+      canStart: true,
+      error: 'Could not start the local artifact service.',
+      features: [],
+      embedOrigins: [],
+    })
+  })
+  await page.getByText('Connection error', { exact: true }).waitFor()
+  await page
+    .getByText('Could not start the local artifact service.', { exact: true })
+    .waitFor()
+  expect(
+    await page
+      .locator('[data-settings-artifacts="true"]')
+      .getByRole('button', { name: 'Start service' })
+      .count(),
+  ).toBe(1)
+
+  // Restore connected state before checking offline card clearing in chat
+  await page
+    .locator('[data-settings-artifacts="true"]')
+    .getByRole('button', { name: 'Reconnect' })
+    .click()
+  await page.getByText('Connected · v0.4.2', { exact: true }).waitFor()
+
   // Going offline clears stale Open Artifact cards so dead cards never linger in chat
   await sidebar.getByRole('button', { name: /Artifact Studio/ }).click()
   await page.locator('[data-artifact-card="oa:oa-roadmap-1"]').first().waitFor()

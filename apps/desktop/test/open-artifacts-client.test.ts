@@ -83,6 +83,7 @@ describe('OpenArtifactsClient lifecycle, shell bridge, and teardown', () => {
         daemonUrl: null,
         features: [],
         embedOrigins: [],
+        canStart: false,
       })
       expect(await client.reconnect()).toEqual(status)
       expect(await client.listArtifacts()).toEqual([])
@@ -760,6 +761,7 @@ describe('OpenArtifactsClient lifecycle, shell bridge, and teardown', () => {
       daemonUrl: null,
       features: [],
       embedOrigins: [],
+      canStart: false,
     })
   })
 })
