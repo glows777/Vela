@@ -58,26 +58,14 @@ const FAILURE_EVENT_TYPES = [
   'branch_changed',
 ] as const satisfies readonly RuntimeEvent['type'][]
 
-const TOOL_EVENT_TYPES = [
-  'run_started',
-  'run_finished',
-  'auto_retry_start',
-  'tool_finished',
-  'message_committed',
-  'session_reset',
-  'branch_changed',
-] as const satisfies readonly RuntimeEvent['type'][]
-
 const SUMMARY_EVENT_TYPE_SET = new Set<RuntimeEvent['type']>(
   SUMMARY_EVENT_TYPES,
 )
 const FAILURE_EVENT_TYPE_SET = new Set<RuntimeEvent['type']>(
   FAILURE_EVENT_TYPES,
 )
-const TOOL_EVENT_TYPE_SET = new Set<RuntimeEvent['type']>(TOOL_EVENT_TYPES)
 
 type RunFinishedEvent = Extract<RuntimeEvent, { type: 'run_finished' }>
-type ToolFinishedEvent = Extract<RuntimeEvent, { type: 'tool_finished' }>
 
 function isHistoryReset(event: RuntimeEvent): boolean {
   return (
@@ -116,11 +104,6 @@ interface PagedSlice<T> {
   refreshing?: Promise<T>
 }
 
-interface ToolFinishState {
-  activeRunId?: string
-  toolFinishes: Map<string, ToolFinishedEvent>
-}
-
 interface CachedSessionHistory {
   createdAt: string
   summary: LastRunSummary
@@ -131,7 +114,6 @@ interface CachedSessionHistory {
   summaryFailedSeq?: number
   summaryRefreshing?: Promise<LastRunSummary>
   failures: PagedSlice<Map<string, Message>>
-  tools: PagedSlice<ToolFinishState>
 }
 
 interface RuntimeHistoryState {
@@ -140,7 +122,6 @@ interface RuntimeHistoryState {
 }
 
 const emptyFailures = (): Map<string, Message> => new Map()
-const emptyTools = (): ToolFinishState => ({ toolFinishes: new Map() })
 
 function createCachedSession(createdAt: string): CachedSessionHistory {
   return {
@@ -148,7 +129,6 @@ function createCachedSession(createdAt: string): CachedSessionHistory {
     summary: {},
     summaryObservedSeq: 0,
     failures: { observedSeq: 0, data: emptyFailures() },
-    tools: { observedSeq: 0, data: emptyTools() },
   }
 }
 
@@ -207,9 +187,6 @@ export function observeSessionHistoryEvent(
       event.seq,
     )
   }
-  if (TOOL_EVENT_TYPE_SET.has(event.type)) {
-    cached.tools.observedSeq = Math.max(cached.tools.observedSeq, event.seq)
-  }
 }
 
 function applyFailureEvent(
@@ -229,47 +206,6 @@ function applyFailureEvent(
       text: formatFailedTaskReply(event.error!, event.errorHint),
       createdAt: event.timestamp,
     })
-  }
-}
-
-function applyToolEvent(state: ToolFinishState, event: RuntimeEvent): void {
-  if (isHistoryReset(event)) {
-    state.activeRunId = undefined
-    state.toolFinishes.clear()
-    return
-  }
-  switch (event.type) {
-    case 'run_started':
-      if (state.activeRunId !== event.runId) {
-        state.activeRunId = event.runId
-        state.toolFinishes.clear()
-      }
-      break
-    case 'auto_retry_start':
-      if (event.runId === state.activeRunId) state.toolFinishes.clear()
-      break
-    case 'tool_finished':
-      if (event.runId === state.activeRunId) {
-        state.toolFinishes.set(event.toolCallId, event)
-      }
-      break
-    case 'message_committed':
-      if (
-        event.runId === state.activeRunId &&
-        event.message.role === 'assistant'
-      ) {
-        state.toolFinishes.clear()
-      }
-      break
-    case 'run_finished':
-      if (
-        event.runId === state.activeRunId &&
-        event.status !== 'waiting_human'
-      ) {
-        state.activeRunId = undefined
-        state.toolFinishes.clear()
-      }
-      break
   }
 }
 
@@ -528,61 +464,6 @@ async function refreshSessionSummary(
     if (!newerEvent) break
   }
   return entry.summary
-}
-
-export async function resolveStreamHydrationTarget(
-  rt: VelaRuntime,
-  record: Pick<SessionRecord, 'id' | 'state'>,
-): Promise<{ runId: string; suspended: boolean } | undefined> {
-  const status = await rt.sessions.status(record.id).catch(() => undefined)
-  if (status?.activeRunId)
-    return { runId: status.activeRunId, suspended: false }
-  const state = status?.session.state ?? record.state
-  if (state === 'running') return { runId: '', suspended: false }
-  if (state !== 'waiting_human') return undefined
-  const waiting = (await rt.approvals.list(record.id).catch(() => []))[0]
-  if (waiting?.runId) return { runId: waiting.runId, suspended: true }
-  const latest = (
-    await rt.events
-      .list({
-        sessionId: record.id,
-        types: ['run_started', 'run_finished'],
-        order: 'desc',
-        limit: 1,
-      })
-      .catch(() => [])
-  )[0]
-  if (latest?.type === 'run_started') {
-    return { runId: latest.runId, suspended: false }
-  }
-  if (latest?.type === 'run_finished' && latest.status === 'waiting_human') {
-    return { runId: latest.runId, suspended: true }
-  }
-  return undefined
-}
-
-export async function fetchActiveToolFinishes(
-  runtime: VelaRuntime,
-  session: Pick<SessionRecord, 'id' | 'createdAt'>,
-  runId: string,
-) {
-  const state = getRuntimeState(runtime)
-  const entry = getOrCreateEntry(state, session.id, session.createdAt)
-  const tools = await readPagedSlice({
-    runtime,
-    sessions: state.sessions,
-    sessionId: session.id,
-    entry,
-    slice: entry.tools,
-    types: TOOL_EVENT_TYPES,
-    createEmpty: emptyTools,
-    clone: (data) => ({
-      activeRunId: data.activeRunId,
-      toolFinishes: new Map(data.toolFinishes),
-    }),
-    apply: applyToolEvent,
-  })
-  if (tools?.activeRunId === runId) return tools.toolFinishes
 }
 
 export async function fetchLastRunSummary(

@@ -1,10 +1,122 @@
+export type LiveTurnStatusDto = 'streaming' | 'waiting_human' | 'committed'
+
+export type LiveToolSnapshotDto = {
+  id: string
+  name: string
+  input?: unknown
+  output?: string
+  isError?: boolean
+  durationMs?: number
+  status: 'pending' | 'running' | 'done' | 'error'
+  startedAt?: number
+}
+
+export type LiveTurnSnapshotDto = {
+  sessionId: string
+  runId: string
+  revision: number
+  durableThroughSeq: number
+  status: LiveTurnStatusDto
+  text: string
+  thinking: string
+  thinkingActive: boolean
+  blocks: import('./bridge-messages.ts').ReplyBlock[]
+  tools: LiveToolSnapshotDto[]
+  lastCommittedMessageId?: string
+}
+
+export type LiveTurnDeltaOpDto =
+  | { kind: 'reasoning_state'; active: boolean }
+  | { kind: 'thinking_delta'; contentIndex: number; delta: string }
+  | {
+      kind: 'text_delta'
+      contentIndex: number
+      delta: string
+      commentary?: true
+    }
+  | {
+      kind: 'toolcall_end'
+      contentIndex: number
+      toolCallId: string
+      toolName: string
+      input: unknown
+    }
+  | {
+      kind: 'tool_output_delta'
+      toolCallId: string
+      toolName: string
+      delta: string
+      replace?: boolean
+    }
+
+export type LiveTurnPatchDto =
+  | { kind: 'run_started'; runId: string; reset?: boolean }
+  | { kind: 'deltas'; runId: string; ops: LiveTurnDeltaOpDto[] }
+  | {
+      kind: 'tool_started'
+      runId: string
+      toolCallId: string
+      toolName: string
+      input?: unknown
+    }
+  | {
+      kind: 'tool_finished'
+      runId: string
+      toolCallId: string
+      toolName: string
+      isError: boolean
+      durationMs?: number
+      output?: string
+      resultBlocks?: import('./images.ts').ToolOutputBlock[]
+    }
+  | {
+      kind: 'step_committed'
+      runId: string
+      messageId: string
+      role: 'assistant'
+      committedToolIds: string[]
+      stepText: string
+      stepThinking: string
+      stepBlocks: import('./bridge-messages.ts').ReplyBlock[]
+    }
+  | {
+      kind: 'tool_committed'
+      runId: string
+      messageId: string
+      toolImages?: {
+        toolCallId: string
+        resultBlocks: import('./images.ts').ToolOutputBlock[]
+      }[]
+    }
+  | {
+      kind: 'run_finished'
+      runId: string
+      status:
+        | 'completed'
+        | 'stopped'
+        | 'failed'
+        | 'waiting_human'
+        | 'interrupted'
+    }
+  | { kind: 'reset' }
+
 export type StreamEvent =
+  | {
+      type: 'live_turn_snapshot'
+      sessionId: string
+      revision: number
+      durableThroughSeq: number
+      liveTurn: LiveTurnSnapshotDto | null
+    }
+  | {
+      type: 'live_turn_patch'
+      sessionId: string
+      baseRevision: number
+      revision: number
+      durableThroughSeq: number
+      patch: LiveTurnPatchDto
+    }
   | { type: 'run_started'; sessionId: string; runId: string; reset?: boolean }
-  /**
-   * The host finished replaying a running run's buffered deltas when a window attached mid-run.
-   * Everything after it is live. The reducer uses it to drop replayed text the session has already
-   * committed, which text alone cannot distinguish from a fresh step that repeats those words.
-   */
   | { type: 'replay_end'; sessionId: string; runId: string }
   | {
       type: 'text_delta'
@@ -13,9 +125,7 @@ export type StreamEvent =
       runId: string
       delta: string
       commentary?: true
-      /** Per-session stream cursor of this frame. */
       seq?: number
-      /** Available when this step committed while the frame was queued. */
       sourceMessageId?: string
     }
   | {
@@ -90,10 +200,6 @@ export type StreamEvent =
         toolCallId: string
         resultBlocks: import('./images.ts').ToolOutputBlock[]
       }[]
-      /**
-       * Highest per-session delta cursor this commit covers, when the host could derive it.
-       * Text/thinking/tool frames at or below it arrived after the commit and are replays.
-       */
       deltaSeq?: number
     }
   | {

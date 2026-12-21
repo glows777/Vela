@@ -202,23 +202,12 @@ export async function startHost(options?: {
     await Promise.all(
       resumable.map(async (record) => {
         if (disposed || conn.runtime() !== rt) return
-        const target = await sessionHistory.resolveStreamHydrationTarget(
-          rt,
-          record,
-        )
-        if (!target || disposed || conn.runtime() !== rt) return
-        const { runId, suspended } = target
         ownershipCache.invalidate(record.id)
-        await dispatcher.hydrateSession(
-          record.id,
-          runId,
-          () => rt.events.bufferedDeltas(record.id),
-          publishTo,
-          record.driver === 'codex' && runId
-            ? () => sessionHistory.fetchActiveToolFinishes(rt, record, runId)
-            : undefined,
-          suspended ? { suspended: true } : undefined,
-        )
+        const liveState = await rt.sessions
+          .getLiveState(record.id)
+          .catch(() => undefined)
+        if (!liveState || disposed || conn.runtime() !== rt) return
+        await dispatcher.hydrateFromLiveState(record.id, liveState, publishTo)
       }),
     )
   }
@@ -328,22 +317,11 @@ export async function startHost(options?: {
                 retryTimersBySession,
                 persistedMeta,
                 isDisposed: () => disposed,
-                // Use the ingress cursor so later steps keep their own deltas.
-                commitDeltaSeq: dispatcher.commitBoundary(
-                  event.sessionId,
-                  event.seq,
-                ),
                 replayed: deliveryMeta.replayed,
-                publish,
+                publish: (desktopEvent) => {
+                  if (desktopEvent.type !== 'stream') publish(desktopEvent)
+                },
               })
-              if (stream.isStreamStepCommit(event)) {
-                // Only now is the commit on the page: hydration may discard snapshots it covers.
-                dispatcher.noteCommitDelivered(
-                  event.sessionId,
-                  event.runId,
-                  event.seq,
-                )
-              }
               notificationsController.notifyRuntimeEvent({
                 event,
                 session: info.session,
@@ -356,22 +334,6 @@ export async function startHost(options?: {
             }),
           () => !disposed && conn.runtime() === rt,
           {
-            onIngress: (event) => {
-              if (stream.isStreamStepCommit(event)) {
-                dispatcher.noteCommitIngress(
-                  event.sessionId,
-                  event.runId,
-                  event.seq,
-                  event.message.role === 'assistant'
-                    ? event.messageId
-                    : undefined,
-                )
-              }
-              dispatcher.reserveDurable(event.sessionId, event.seq)
-            },
-            onSkipped: (event) =>
-              dispatcher.releaseDurable(event.sessionId, event.seq),
-            onResetBarriers: () => dispatcher.clearBarriers(),
             onDropped: (event, error) => {
               const notice = runtimeEvents.logAndBuildDroppedEventError(
                 event,
@@ -381,6 +343,15 @@ export async function startHost(options?: {
             },
           },
         ),
+      )
+
+      subs.push(
+        rt.sessions.subscribeLiveState((patchEvent) => {
+          if (disposed || conn.runtime() !== rt) return
+          dispatcher.applyLiveStatePatch(patchEvent, () =>
+            rt.sessions.getLiveState(patchEvent.sessionId),
+          )
+        }),
       )
 
       subs.push(
@@ -407,13 +378,15 @@ export async function startHost(options?: {
         }),
       )
 
-      subs.push(
-        rt.events.subscribeDeltas((delta) => {
-          if (disposed || conn.runtime() !== rt) return
-          options?.onVelaStreamDelta?.(delta)
-          dispatcher.enqueueDelta(delta)
-        }),
-      )
+      if (options?.onVelaStreamDelta) {
+        const forwardDelta = options.onVelaStreamDelta
+        subs.push(
+          rt.events.subscribeDeltas((delta) => {
+            if (disposed || conn.runtime() !== rt) return
+            forwardDelta(delta)
+          }),
+        )
+      }
 
       return () => {
         if (activeDispatcher === dispatcher) {
