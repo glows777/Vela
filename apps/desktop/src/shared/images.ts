@@ -23,6 +23,12 @@ export type ReadOutputImageInput = {
   thumbnail?: true
 }
 
+export type ReadWorkspaceImageInput = {
+  sessionId: string
+  path: string
+  thumbnail?: boolean
+}
+
 export type ToolOutputBlock =
   | { type: 'text'; index: number; text: string }
   | { type: 'image'; index: number; image: OutputImage }

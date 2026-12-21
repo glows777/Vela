@@ -23,6 +23,10 @@ import {
   type HerdrTranscriptState,
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
+import {
+  AssistantImageContext,
+  type AssistantImageReader,
+} from '../components/assistant-image-context.ts'
 import { Conversation } from '../components/conversation.tsx'
 import {
   LiveMotionContext,
@@ -556,6 +560,16 @@ export function HerdrTranscriptBody({
     following: effectiveFollowing,
     containerRef: transcriptWrapRef,
   })
+  const assistantImages = useMemo<AssistantImageReader>(
+    () => ({
+      scopeKey: `herdr:${terminal.address}`,
+      readImage: (path, opts) =>
+        typeof vela?.herdr?.readAssistantImage === 'function'
+          ? vela.herdr.readAssistantImage(terminal.address, path, opts)
+          : Promise.resolve(undefined),
+    }),
+    [terminal.address],
+  )
   const liveRunId = `herdr:${terminal.address}:turn:${livePreview?.turn ?? terminal.turn}`
   const hasRawLivePreview = Boolean(livePreview?.text || livePreview?.thinking)
   const emptyPrompt =
@@ -565,202 +579,204 @@ export function HerdrTranscriptBody({
 
   return (
     <LiveMotionContext.Provider value={motionScope}>
-      <Conversation
-        ref={activeConversationRef}
-        label={`Transcript for ${title}`}
-        place={`herdr:${terminal.address}`}
-        centered
-        topThresholdPx={AUTO_LOAD_TOP_THRESHOLD_PX}
-        onScrollNearTop={state.hasEarlier ? handleScrollNearTop : undefined}
-        onScrollabilityChange={setCanScroll}
-        onFollowChange={setFollowing}
-      >
-        <div
-          ref={transcriptWrapRef}
-          className="vela-transcript-list flex flex-1 flex-col gap-[26px] w-full"
+      <AssistantImageContext.Provider value={assistantImages}>
+        <Conversation
+          ref={activeConversationRef}
+          label={`Transcript for ${title}`}
+          place={`herdr:${terminal.address}`}
+          centered
+          topThresholdPx={AUTO_LOAD_TOP_THRESHOLD_PX}
+          onScrollNearTop={state.hasEarlier ? handleScrollNearTop : undefined}
+          onScrollabilityChange={setCanScroll}
+          onFollowChange={setFollowing}
         >
-          {state.hasEarlier && loadEarlierError ? (
-            <div
-              className="flex items-center justify-center gap-2 py-1.5 text-[12px] text-accent-ink"
-              role="alert"
-              data-load-earlier-error="true"
-            >
-              <span className="truncate">{loadEarlierError}</span>
-              <button
-                type="button"
-                className="inline-flex flex-none items-center gap-1.5 h-7 px-3 rounded-[var(--vela-radius-pill)] border border-hairline bg-paper text-ink text-[12px] font-medium hover:bg-menu-hover"
-                onClick={handleManualEarlierFallback}
+          <div
+            ref={transcriptWrapRef}
+            className="vela-transcript-list flex flex-1 flex-col gap-[26px] w-full"
+          >
+            {state.hasEarlier && loadEarlierError ? (
+              <div
+                className="flex items-center justify-center gap-2 py-1.5 text-[12px] text-accent-ink"
+                role="alert"
+                data-load-earlier-error="true"
               >
-                Retry loading earlier
-              </button>
-            </div>
-          ) : state.hasEarlier && showLoadingEarlier ? (
-            <div
-              className="flex items-center gap-2.5 py-1.5 text-[11px] text-subtle select-none"
-              role="status"
-              data-loading-earlier="true"
-            >
-              <span className="h-px flex-1 bg-hairline" aria-hidden="true" />
-              <span className="inline-flex flex-none items-center gap-1.5">
-                <Loader2
-                  size={11}
-                  className="animate-spin"
-                  aria-hidden="true"
-                />
-                <span>Loading earlier…</span>
-              </span>
-              <span className="h-px flex-1 bg-hairline" aria-hidden="true" />
-            </div>
-          ) : state.hasEarlier && !canScroll ? (
-            <div
-              className="flex items-center gap-2.5 py-1 text-[11px] text-subtle select-none"
-              data-earlier-fallback="true"
-            >
-              <span className="h-px flex-1 bg-hairline" aria-hidden="true" />
-              <button
-                type="button"
-                className="flex-none border-0 bg-transparent px-1.5 py-0.5 rounded-[var(--vela-radius-sm)] text-[11px] text-subtle hover:text-ink hover:bg-menu-hover transition-colors duration-micro ease-standard"
-                onClick={handleManualEarlierFallback}
+                <span className="truncate">{loadEarlierError}</span>
+                <button
+                  type="button"
+                  className="inline-flex flex-none items-center gap-1.5 h-7 px-3 rounded-[var(--vela-radius-pill)] border border-hairline bg-paper text-ink text-[12px] font-medium hover:bg-menu-hover"
+                  onClick={handleManualEarlierFallback}
+                >
+                  Retry loading earlier
+                </button>
+              </div>
+            ) : state.hasEarlier && showLoadingEarlier ? (
+              <div
+                className="flex items-center gap-2.5 py-1.5 text-[11px] text-subtle select-none"
+                role="status"
+                data-loading-earlier="true"
               >
-                Show earlier messages
-              </button>
-              <span className="h-px flex-1 bg-hairline" aria-hidden="true" />
-            </div>
-          ) : null}
+                <span className="h-px flex-1 bg-hairline" aria-hidden="true" />
+                <span className="inline-flex flex-none items-center gap-1.5">
+                  <Loader2
+                    size={11}
+                    className="animate-spin"
+                    aria-hidden="true"
+                  />
+                  <span>Loading earlier…</span>
+                </span>
+                <span className="h-px flex-1 bg-hairline" aria-hidden="true" />
+              </div>
+            ) : state.hasEarlier && !canScroll ? (
+              <div
+                className="flex items-center gap-2.5 py-1 text-[11px] text-subtle select-none"
+                data-earlier-fallback="true"
+              >
+                <span className="h-px flex-1 bg-hairline" aria-hidden="true" />
+                <button
+                  type="button"
+                  className="flex-none border-0 bg-transparent px-1.5 py-0.5 rounded-[var(--vela-radius-sm)] text-[11px] text-subtle hover:text-ink hover:bg-menu-hover transition-colors duration-micro ease-standard"
+                  onClick={handleManualEarlierFallback}
+                >
+                  Show earlier messages
+                </button>
+                <span className="h-px flex-1 bg-hairline" aria-hidden="true" />
+              </div>
+            ) : null}
 
-          {state.error ? (
-            <div
-              className="px-3 py-2 rounded-inner border border-hairline bg-paper text-accent-ink text-[12px]"
-              role="alert"
-            >
-              {state.error}
-            </div>
-          ) : null}
+            {state.error ? (
+              <div
+                className="px-3 py-2 rounded-inner border border-hairline bg-paper text-accent-ink text-[12px]"
+                role="alert"
+              >
+                {state.error}
+              </div>
+            ) : null}
 
-          {displayMessages.length === 0 && !hasRawLivePreview ? (
-            <div className="my-auto py-12 text-center text-muted text-[13px]">
-              {emptyPrompt}
-            </div>
-          ) : (
-            displayMessages.map((message, idx) => {
-              const hcReports =
-                message.role === 'user' ? extractHcReports(message.text) : []
-              if (hcReports.length > 0 && message.role === 'user') {
-                return (
-                  <div
-                    key={message.id}
-                    data-reading-id={message.id}
-                    className="flex flex-col gap-1.5"
-                  >
-                    {hcReports.map((report) => (
-                      <div
-                        key={`${message.id}:hc:${report.from}:${report.body.slice(0, 24)}`}
-                        className="rounded-inner border border-hairline bg-paper px-3.5 py-2.5 text-[length:calc(var(--vela-chat-text-size)-1px)] text-ink"
-                      >
-                        <div className="flex items-center justify-between gap-2 pb-1 text-[11px] text-muted">
-                          <span className="font-mono font-medium text-ink">
-                            From {report.from}
-                            {report.reach ? ` · ${report.reach}` : ''}
-                          </span>
-                          {onSelectTerminal ? (
-                            <button
-                              type="button"
-                              className="inline-flex items-center gap-1 text-muted hover:text-ink"
-                              onClick={() =>
-                                onSelectTerminal(resolveTarget(report.from))
-                              }
-                            >
-                              <span>Open {report.from}</span>
-                              <ArrowUpRight size={12} aria-hidden="true" />
-                            </button>
-                          ) : null}
-                        </div>
-                        {report.body ? (
-                          <p className="m-0 whitespace-pre-wrap leading-[1.55]">
-                            {report.body}
-                          </p>
-                        ) : null}
-                      </div>
-                    ))}
-                  </div>
-                )
-              }
-              const isPending = optimisticIds.has(message.id)
-              const messageActions = actionsById.get(message.id)
-              if (message.role === 'user') {
-                const parsed = parseHerdrMessageAttachments(message.text)
-                const extra = optimisticAttachments?.get(message.id)
-                const attachments = extra?.length
-                  ? [...parsed.attachments, ...extra]
-                  : parsed.attachments
-                if (attachments.length > 0) {
-                  const time = formatClock(message.createdAt) || undefined
+            {displayMessages.length === 0 && !hasRawLivePreview ? (
+              <div className="my-auto py-12 text-center text-muted text-[13px]">
+                {emptyPrompt}
+              </div>
+            ) : (
+              displayMessages.map((message, idx) => {
+                const hcReports =
+                  message.role === 'user' ? extractHcReports(message.text) : []
+                if (hcReports.length > 0 && message.role === 'user') {
                   return (
                     <div
                       key={message.id}
-                      data-reading-id={parsed.text ? undefined : message.id}
-                      data-optimistic={isPending ? 'true' : undefined}
-                      data-user-attachments="true"
-                      className="flex flex-col items-end gap-1.5 w-full hover:[&>.vela-action-row]:opacity-100 focus-within:[&>.vela-action-row]:opacity-100"
+                      data-reading-id={message.id}
+                      className="flex flex-col gap-1.5"
                     >
-                      <HerdrAttachmentChips
-                        attachments={attachments}
-                        terminalAddress={terminal.address}
-                      />
-                      {parsed.text ? (
-                        <div className="w-full">
-                          <MessageView
-                            message={{ ...message, text: parsed.text }}
-                            assistantLabel={assistantLabel}
-                            messageActions={messageActions}
-                            hideActions={isPending}
-                          />
+                      {hcReports.map((report) => (
+                        <div
+                          key={`${message.id}:hc:${report.from}:${report.body.slice(0, 24)}`}
+                          className="rounded-inner border border-hairline bg-paper px-3.5 py-2.5 text-[length:calc(var(--vela-chat-text-size)-1px)] text-ink"
+                        >
+                          <div className="flex items-center justify-between gap-2 pb-1 text-[11px] text-muted">
+                            <span className="font-mono font-medium text-ink">
+                              From {report.from}
+                              {report.reach ? ` · ${report.reach}` : ''}
+                            </span>
+                            {onSelectTerminal ? (
+                              <button
+                                type="button"
+                                className="inline-flex items-center gap-1 text-muted hover:text-ink"
+                                onClick={() =>
+                                  onSelectTerminal(resolveTarget(report.from))
+                                }
+                              >
+                                <span>Open {report.from}</span>
+                                <ArrowUpRight size={12} aria-hidden="true" />
+                              </button>
+                            ) : null}
+                          </div>
+                          {report.body ? (
+                            <p className="m-0 whitespace-pre-wrap leading-[1.55]">
+                              {report.body}
+                            </p>
+                          ) : null}
                         </div>
-                      ) : !isPending &&
-                        hasAnyMessageAction(messageActions, time) ? (
-                        <MessageActionBar
-                          messageRole="user"
-                          timestamp={time}
-                          timestampIso={message.createdAt}
-                          actions={messageActions}
-                        />
-                      ) : null}
+                      ))}
                     </div>
                   )
                 }
+                const isPending = optimisticIds.has(message.id)
+                const messageActions = actionsById.get(message.id)
+                if (message.role === 'user') {
+                  const parsed = parseHerdrMessageAttachments(message.text)
+                  const extra = optimisticAttachments?.get(message.id)
+                  const attachments = extra?.length
+                    ? [...parsed.attachments, ...extra]
+                    : parsed.attachments
+                  if (attachments.length > 0) {
+                    const time = formatClock(message.createdAt) || undefined
+                    return (
+                      <div
+                        key={message.id}
+                        data-reading-id={parsed.text ? undefined : message.id}
+                        data-optimistic={isPending ? 'true' : undefined}
+                        data-user-attachments="true"
+                        className="flex flex-col items-end gap-1.5 w-full hover:[&>.vela-action-row]:opacity-100 focus-within:[&>.vela-action-row]:opacity-100"
+                      >
+                        <HerdrAttachmentChips
+                          attachments={attachments}
+                          terminalAddress={terminal.address}
+                        />
+                        {parsed.text ? (
+                          <div className="w-full">
+                            <MessageView
+                              message={{ ...message, text: parsed.text }}
+                              assistantLabel={assistantLabel}
+                              messageActions={messageActions}
+                              hideActions={isPending}
+                            />
+                          </div>
+                        ) : !isPending &&
+                          hasAnyMessageAction(messageActions, time) ? (
+                          <MessageActionBar
+                            messageRole="user"
+                            timestamp={time}
+                            timestampIso={message.createdAt}
+                            actions={messageActions}
+                          />
+                        ) : null}
+                      </div>
+                    )
+                  }
+                }
+                const isRevealingTarget = Boolean(
+                  idx === trailing.messageIndex && trailing.committedMessageId,
+                )
+                return (
+                  <HerdrTranscriptMessageItem
+                    key={message.id}
+                    store={isRevealingTarget ? revealStore : null}
+                    message={message}
+                    trailing={isRevealingTarget ? trailing : null}
+                    assistantLabel={assistantLabel}
+                    isPending={isPending}
+                    messageActions={messageActions}
+                  />
+                )
+              })
+            )}
+            <HerdrLivePreviewLeaf
+              store={revealStore}
+              phase={livePreview?.phase}
+              assistantLabel={assistantLabel}
+              showHeader={!trailing.openAssistantTurn}
+              runId={liveRunId}
+              sessionId={terminal.address}
+              thinkingSessionId={
+                state.binding.kind === 'file' ||
+                (state.binding.kind === 'pending' && state.binding.sessionId)
+                  ? state.binding.sessionId
+                  : terminal.address
               }
-              const isRevealingTarget = Boolean(
-                idx === trailing.messageIndex && trailing.committedMessageId,
-              )
-              return (
-                <HerdrTranscriptMessageItem
-                  key={message.id}
-                  store={isRevealingTarget ? revealStore : null}
-                  message={message}
-                  trailing={isRevealingTarget ? trailing : null}
-                  assistantLabel={assistantLabel}
-                  isPending={isPending}
-                  messageActions={messageActions}
-                />
-              )
-            })
-          )}
-          <HerdrLivePreviewLeaf
-            store={revealStore}
-            phase={livePreview?.phase}
-            assistantLabel={assistantLabel}
-            showHeader={!trailing.openAssistantTurn}
-            runId={liveRunId}
-            sessionId={terminal.address}
-            thinkingSessionId={
-              state.binding.kind === 'file' ||
-              (state.binding.kind === 'pending' && state.binding.sessionId)
-                ? state.binding.sessionId
-                : terminal.address
-            }
-          />
-        </div>
-      </Conversation>
+            />
+          </div>
+        </Conversation>
+      </AssistantImageContext.Provider>
     </LiveMotionContext.Provider>
   )
 }

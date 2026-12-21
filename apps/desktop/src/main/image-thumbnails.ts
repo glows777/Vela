@@ -5,6 +5,7 @@ import type { Request } from '../shared/bridge.ts'
 import { decodeImageBytes, imageHeader } from './image-data.ts'
 import { readOutputImage } from './output-images.ts'
 import { readUserImage } from './user-images.ts'
+import { readWorkspaceImage } from './workspace-images.ts'
 
 const PREVIEW_EDGE = 480
 const MAX_PREVIEW_PIXELS = 32_000_000
@@ -115,7 +116,9 @@ export async function readImage(
       : undefined
   const src = await ('ref' in input
     ? readOutputImage(rt, input, pinned, resolve)
-    : readUserImage(rt, input, pinned, resolve)
+    : 'path' in input
+      ? readWorkspaceImage(rt, input, pinned, resolve)
+      : readUserImage(rt, input, pinned, resolve)
   ).catch(() => undefined)
   if (!isCurrent()) return
   return src

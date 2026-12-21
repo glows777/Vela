@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Rendered local and remote assistant Markdown images and raster image file links (`file://`, `/abs`, and `~/...` targets) inline as bounded 480px thumbnails with click-to-lightbox across Herdr (local and remote SSH hosts, including workspace `cwd`, active Antigravity `brain/<sessionId>` / session artifact roots, `herdr-core` upload files, and temp directories) and local Vela Projects sessions via hardened non-symlink main-process containment readers (`readAssistantImage` / `readWorkspaceImage`) with magic-byte raster validation and graceful plain-text fallback. [#1128](https://github.com/glows777/Vela/issues/1128)
+
 ## [0.14.18] - 2026-12-21
 
 ### Added
