@@ -151,7 +151,6 @@ export function parseAgyTranscript(
   sessionId: string,
 ): EngineParseResult {
   const steps: ParsedAgyStep[] = []
-  const byStepIndex = new Map<number, number>()
   const truncatedContentLines: number[] = []
 
   for (const line of lines) {
@@ -191,12 +190,19 @@ export function parseAgyTranscript(
     }
 
     if (stepIndex !== null) {
-      const existingPos = byStepIndex.get(stepIndex)
-      if (existingPos !== undefined) {
-        steps[existingPos] = step
-        continue
+      // `agy` appends rewound steps reusing an earlier `step_index` without truncating
+      // the file; discard all retained steps at or after `stepIndex` (including when a
+      // paginated tail rewinds past `firstLine`).
+      let cut = steps.length
+      for (let idx = steps.length - 1; idx >= 0; idx--) {
+        const prevIndex = steps[idx]!.stepIndex
+        if (prevIndex === null) continue
+        if (prevIndex < stepIndex) break
+        cut = idx
       }
-      byStepIndex.set(stepIndex, steps.length)
+      if (cut < steps.length) {
+        steps.length = cut
+      }
     }
     steps.push(step)
   }

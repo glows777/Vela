@@ -93,6 +93,7 @@ type ParsedEntry = {
   type: string
   uuid: string | null
   parentUuid: string | null
+  hasParentField: boolean
   raw: Record<string, unknown>
 }
 
@@ -112,7 +113,9 @@ function selectActiveBranch(entries: readonly ParsedEntry[]): ParsedEntry[] {
 
   for (const entry of entries) {
     if (entry.uuid) byUuid.set(entry.uuid, entry)
-    if (entry.parentUuid) hasParentLinks = true
+    if (entry.parentUuid || (entry.uuid && entry.hasParentField)) {
+      hasParentLinks = true
+    }
     if (entry.uuid && (entry.type === 'user' || entry.type === 'assistant')) {
       leaf = entry
     }
@@ -164,6 +167,7 @@ export function parseClaudeTranscript(
         typeof raw.parentUuid === 'string' && raw.parentUuid
           ? raw.parentUuid
           : null,
+      hasParentField: Object.hasOwn(raw, 'parentUuid'),
       raw,
     })
   }
