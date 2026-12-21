@@ -18,6 +18,7 @@ import { prependHerdrOpenArtifactContext } from '../artifacts/herdr-artifacts-ho
 import type { Conversation } from '../components/conversation.tsx'
 import { errorMessage } from '../errors.ts'
 import { FIND_IN_SESSION_EVENT } from '../frame/use-app-shortcuts.ts'
+import { resolveUiSlashSubmission } from '../intelligent-ui/ui-command.ts'
 import { openDesktopFolder } from '../owner-api.ts'
 import { useStoreSelector } from '../store.ts'
 import {
@@ -188,13 +189,19 @@ export function useHerdrSend({
         return side.accepted
       }
 
+      const uiCmd = resolveUiSlashSubmission(text)
+      if (uiCmd.kind === 'empty') {
+        if (isCurrent()) setNotice(uiCmd.hint)
+        return false
+      }
+
       const prepared = prepareHerdrSendAttachments(attachments)
       if (!prepared.ok) {
         if (isCurrent()) setNotice(prepared.error)
         return false
       }
 
-      const body = text.trim()
+      const body = (uiCmd.kind === 'expand' ? uiCmd.expandedText : text).trim()
       const optimisticAttachments = prepared.items
       if (!body && optimisticAttachments.length === 0) return false
       const tuiCommand =

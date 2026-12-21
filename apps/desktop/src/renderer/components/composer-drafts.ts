@@ -66,6 +66,7 @@ if (typeof window !== 'undefined') {
 type Submission = {
   order: number
   body: string
+  outboundBody?: string
   replyQuote?: ReplyQuote | null
   command?: boolean
   files: DraftFile[]
@@ -76,6 +77,10 @@ type Submission = {
   ) => Promise<boolean>
   isCurrent: () => boolean
 }
+
+type DraftCommandOutcome =
+  | boolean
+  | { handled: boolean; rewrittenBody?: string }
 
 class ComposerDraft {
   private listeners = new Set<() => void>()
@@ -251,7 +256,7 @@ class ComposerDraft {
     body: string,
     send: Submission['send'],
     isCurrent: () => boolean,
-    command?: () => Promise<boolean>,
+    command?: () => Promise<DraftCommandOutcome>,
     clear = true,
     onConfirm?: () => void,
   ) {
@@ -283,10 +288,17 @@ class ComposerDraft {
     if (clear) setDraftText(this.key, '', true)
     if (command) {
       void command().then(
-        (handled) => {
+        (outcome) => {
           if (this.waiting !== batch) return
+          const handled =
+            typeof outcome === 'boolean' ? outcome : outcome.handled
+          const rewrittenBody =
+            typeof outcome === 'boolean' ? undefined : outcome.rewrittenBody
           batch.command = false
           if (handled) batch.body = ''
+          else if (rewrittenBody !== undefined) {
+            batch.outboundBody = rewrittenBody
+          }
           if (handled || batch.files.some((file) => file.error)) this.cancel()
           else {
             if (isCurrent()) onConfirm?.()
@@ -315,9 +327,10 @@ class ComposerDraft {
     let accepted = false
     try {
       const attachments = batch.files.map((file) => file.ready!)
+      const textBody = batch.outboundBody ?? batch.body
       const outboundBody = batch.replyQuote
-        ? composeReplyMessage(batch.replyQuote.text, batch.body)
-        : batch.body
+        ? composeReplyMessage(batch.replyQuote.text, textBody)
+        : textBody
       accepted = await batch.send(
         outboundBody,
         attachments.length ? attachments : undefined,

@@ -11,6 +11,7 @@ import {
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
 import type { SlashCommandItem } from '../components/slash-commands.ts'
+import { UI_SLASH_COMMAND } from '../intelligent-ui/ui-command.ts'
 import { HERDR_SIDE_CHAT_SLASH_COMMANDS } from './herdr-side-chat.tsx'
 import { getHerdrBridge } from './herdr-store.ts'
 import { detectHerdrTerminalEngine } from './view-helpers.ts'
@@ -129,14 +130,14 @@ export function shouldSkipHerdrOptimisticBubble(
   return VELA_NON_PROMPT_INLINE_COMMANDS.has(parsed.name)
 }
 
-/** Converts engine slash commands and Vela side-chat commands into `SlashMenu` items. */
+/** Converts engine slash commands, `/ui`, and Vela side-chat commands into `SlashMenu` items. */
 export function toHerdrSlashMenuItems(
   commands: readonly HerdrSlashCommand[],
   supportsSideChat: boolean,
 ): SlashCommandItem[] {
   const out: SlashCommandItem[] = supportsSideChat
-    ? [...HERDR_SIDE_CHAT_SLASH_COMMANDS]
-    : []
+    ? [...HERDR_SIDE_CHAT_SLASH_COMMANDS, UI_SLASH_COMMAND]
+    : [UI_SLASH_COMMAND]
   const seen = new Set(out.map((item) => item.name.toLowerCase()))
 
   for (const cmd of commands) {
@@ -268,9 +269,10 @@ export function useHerdrCommands(
   }, [enabled, inSnapshot, scopeKey, terminal.address])
 
   const items = useMemo(() => {
+    if (!enabled) return undefined
     const merged = toHerdrSlashMenuItems(commands, supportsSideChat)
     return merged.length > 0 ? merged : undefined
-  }, [commands, supportsSideChat])
+  }, [enabled, commands, supportsSideChat])
 
   const tuiCommandNames = useMemo(() => {
     const set = new Set<string>()
