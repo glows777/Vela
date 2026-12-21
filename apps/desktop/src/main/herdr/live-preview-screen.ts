@@ -9,14 +9,13 @@ import {
   edgeChar,
   LIVE_PREVIEW_MAX_BYTES,
   previewMatchesCommittedMessage,
-  sliceTailSafe,
   truncatePreviewUtf8,
   visualWidth,
 } from '../../shared/herdr-live-match.ts'
 import { stripAnsi } from './ansi.ts'
 import { extractAgySnapshot } from './live-preview-agy.ts'
 import { extractPiSnapshot } from './live-preview-pi.ts'
-import { stitchScrolled } from './screen-stitch.ts'
+import { capTextWithTail, stitchScrolled } from './screen-stitch.ts'
 
 export {
   LIVE_PREVIEW_MAX_BYTES,
@@ -107,14 +106,7 @@ function capSnapshotText(
   prev: LivePreviewSnapshot | null | undefined,
   maxBytes: number,
 ): LivePreviewSnapshot {
-  if (prev?.tail === undefined && Buffer.byteLength(text, 'utf8') <= maxBytes) {
-    return { text }
-  }
-  const keepPrev = prev?.tail !== undefined && Boolean(prev.text)
-  return {
-    text: keepPrev ? prev.text : truncatePreviewUtf8(text, maxBytes),
-    tail: sliceTailSafe(text, maxBytes),
-  }
+  return capTextWithTail(text, prev?.text, prev?.tail, maxBytes)
 }
 
 function extractClaudeText(screen: string, prevText?: string): string | null {

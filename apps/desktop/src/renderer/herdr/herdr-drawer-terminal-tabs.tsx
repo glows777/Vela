@@ -699,19 +699,18 @@ export function HerdrDrawerTerminalTabs({
           )}
         </button>
 
-        <span
-          className="flex flex-none items-center gap-1.5 pl-1.5 text-[11px] font-medium text-muted select-none"
-          data-drawer-connection={spaceContext.connection}
-        >
+        {!isConnected ? (
           <span
-            className={cn(
-              'size-[6px] flex-none rounded-[var(--vela-radius-round)]',
-              isConnected ? 'bg-live-dot' : 'bg-subtle',
-            )}
-            aria-hidden="true"
-          />
-          <span className="whitespace-nowrap">{statusLabel}</span>
-        </span>
+            className="flex flex-none items-center gap-1.5 pl-1.5 text-[11px] font-medium text-muted select-none"
+            data-drawer-connection={spaceContext.connection}
+          >
+            <span
+              className="size-[6px] flex-none rounded-[var(--vela-radius-round)] bg-subtle"
+              aria-hidden="true"
+            />
+            <span className="whitespace-nowrap">{statusLabel}</span>
+          </span>
+        ) : null}
       </div>
 
       {error ? (

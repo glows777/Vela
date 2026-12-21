@@ -25,7 +25,7 @@ export const styles = {
     'm-0 text-muted text-[length:var(--vela-text-sm)] whitespace-pre-wrap break-words select-text',
   sender: 'text-teal text-[length:var(--vela-text-xs)] font-bold',
   actionRow:
-    'vela-action-row flex flex-wrap items-center gap-0.5 min-h-[24px] [margin-block:4px_12px] text-subtle text-[length:var(--vela-text-xs)] opacity-0 transition-opacity duration-[140ms] ease-standard data-[copied=true]:opacity-100 data-[menu-open=true]:opacity-100 has-[[data-branches=true]]:opacity-100 select-none',
+    'vela-action-row flex flex-wrap items-center gap-0.5 min-h-[24px] [margin-block:4px_0] text-subtle text-[length:var(--vela-text-xs)] opacity-0 transition-opacity duration-[140ms] ease-standard data-[copied=true]:opacity-100 data-[menu-open=true]:opacity-100 has-[[data-branches=true]]:opacity-100 select-none',
   actionTime: 'mr-1 text-subtle text-[11px] tabular-nums select-none',
   branchGroup:
     'inline-flex items-center gap-0.5 mr-1 text-muted text-[11.5px] tabular-nums',

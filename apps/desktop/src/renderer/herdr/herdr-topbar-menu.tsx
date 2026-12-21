@@ -11,9 +11,9 @@ import {
   MoreHorizontal,
   Terminal as TerminalIcon,
 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { cn } from '../ui/cn.ts'
-import { useDialogPresence } from '../ui/dialog.tsx'
+import { useDialogPresence, usePopoverDismiss } from '../ui/dialog.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 
 export function HerdrTopbarMenu({
@@ -47,31 +47,9 @@ export function HerdrTopbarMenu({
   }
 
   const { present, contentRef } = useDialogPresence(open, 105)
-
-  useEffect(() => {
-    if (!open) return
-    const onPointerDown = (event: MouseEvent) => {
-      if (
-        wrapRef.current &&
-        event.target instanceof Node &&
-        !wrapRef.current.contains(event.target)
-      ) {
-        setOpen(false)
-      }
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.stopPropagation()
-        setOpen(false)
-      }
-    }
-    window.addEventListener('mousedown', onPointerDown)
-    window.addEventListener('keydown', onKeyDown)
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown)
-      window.removeEventListener('keydown', onKeyDown)
-    }
-  }, [open])
+  usePopoverDismiss(open, wrapRef, () => setOpen(false), {
+    stopEscapePropagation: true,
+  })
 
   const shortcutHint = isMac ? '⌘J' : 'Ctrl+J'
 

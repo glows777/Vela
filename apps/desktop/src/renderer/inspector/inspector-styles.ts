@@ -62,7 +62,7 @@ export const inspectorStyles = {
   composerHint: 'truncate text-[11px] text-muted tabular-nums',
   pill: 'inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--vela-radius-pill)] bg-live-soft text-live font-mono text-[10.5px] font-semibold tabular-nums',
   localBadge:
-    'inline-flex flex-none items-center px-1.5 py-0.5 rounded-[var(--vela-radius-pill)] bg-live-soft text-live text-[10px] font-semibold leading-none',
+    'inline-flex flex-none items-center font-mono text-[10px] font-semibold text-live-dot leading-none',
   searchBar:
     'flex flex-none items-center gap-1.5 px-2 py-1.5 border-b border-hairline bg-canvas',
   searchInputWrap:

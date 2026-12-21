@@ -79,49 +79,38 @@ export function deriveHerdrStartupState({
   transcriptMessages: readonly Message[]
 }): HerdrStartupState | null {
   const startingLabel = `Starting ${engineLabel}`
+  const initialSteps = (
+    openingState: 'active' | 'failed',
+  ): HerdrStartupStep[] => [
+    { id: 'opening', label: 'Opening the tab', state: openingState },
+    { id: 'starting', label: startingLabel, state: 'pending' },
+    ...(hasFirstMessage
+      ? [
+          {
+            id: 'sending' as const,
+            label: 'Sending message',
+            state: 'pending' as const,
+          },
+        ]
+      : []),
+  ]
 
   if (phase === 'failed') {
-    const steps: HerdrStartupStep[] = [
-      { id: 'opening', label: 'Opening the tab', state: 'failed' },
-      { id: 'starting', label: startingLabel, state: 'pending' },
-      ...(hasFirstMessage
-        ? [
-            {
-              id: 'sending' as const,
-              label: 'Sending message',
-              state: 'pending' as const,
-            },
-          ]
-        : []),
-    ]
     return {
       stage: 'failed',
       headline: `Could not start ${engineLabel}`,
       progressPct: 25,
-      steps,
+      steps: initialSteps('failed'),
       canEscapeToTerminal: false,
     }
   }
 
   if (phase === 'opening' || !terminal) {
-    const steps: HerdrStartupStep[] = [
-      { id: 'opening', label: 'Opening the tab', state: 'active' },
-      { id: 'starting', label: startingLabel, state: 'pending' },
-      ...(hasFirstMessage
-        ? [
-            {
-              id: 'sending' as const,
-              label: 'Sending message',
-              state: 'pending' as const,
-            },
-          ]
-        : []),
-    ]
     return {
       stage: 'opening',
       headline: 'Opening the tab…',
       progressPct: 25,
-      steps,
+      steps: initialSteps('active'),
       canEscapeToTerminal: false,
     }
   }

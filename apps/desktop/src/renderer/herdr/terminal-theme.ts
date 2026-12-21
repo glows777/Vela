@@ -15,6 +15,7 @@ import type {
 } from '../../shared/terminal-profile.ts'
 import { parseHexRgb } from '../../shared/theme-engine.ts'
 import type { ResolvedThemeMode } from '../../shared/theme-palettes.ts'
+import { resolveRenderedThemeMode } from '../theme.ts'
 
 export type VelaTerminalTokens = {
   inverse: string
@@ -350,21 +351,7 @@ export function readDocumentThemeMode(): ResolvedThemeMode {
       return attr
     }
   }
-  if (
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function'
-  ) {
-    if (
-      window.matchMedia('(prefers-contrast: more)').matches ||
-      window.matchMedia('(forced-colors: active)').matches
-    ) {
-      return 'high-contrast'
-    }
-    if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
-      return 'dark'
-    }
-  }
-  return 'light'
+  return resolveRenderedThemeMode('system')
 }
 
 /** Reads whether the OS color scheme currently prefers dark mode. */

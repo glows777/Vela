@@ -7,6 +7,7 @@
 
 import {
   AppWindow,
+  ChevronDown,
   FileDiff,
   FolderTree,
   GitCommitHorizontal,
@@ -16,11 +17,11 @@ import {
   Pencil,
   Terminal as TerminalIcon,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo } from 'react'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { cn } from '../ui/cn.ts'
-import { useDialogPresence } from '../ui/dialog.tsx'
+import { useAnchoredPopover } from '../ui/dialog.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 import type { HerdrTabPaneInfo } from './herdr-tab-panes.ts'
@@ -32,31 +33,7 @@ function HerdrBgTasksPopover({
 }: {
   entries: readonly (readonly [string, HerdrTerminal['records'][string]])[]
 }) {
-  const [open, setOpen] = useState(false)
-  const wrapRef = useRef<HTMLDivElement>(null)
-  const { present, contentRef } = useDialogPresence(open, 105)
-
-  useEffect(() => {
-    if (!open) return
-    const onPointerDown = (event: MouseEvent) => {
-      if (
-        wrapRef.current &&
-        event.target instanceof Node &&
-        !wrapRef.current.contains(event.target)
-      ) {
-        setOpen(false)
-      }
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false)
-    }
-    window.addEventListener('mousedown', onPointerDown)
-    window.addEventListener('keydown', onKeyDown)
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown)
-      window.removeEventListener('keydown', onKeyDown)
-    }
-  }, [open])
+  const { open, setOpen, wrapRef, present, contentRef } = useAnchoredPopover()
 
   return (
     <div ref={wrapRef} className={styles.bgTasksWrap}>
@@ -70,6 +47,7 @@ function HerdrBgTasksPopover({
         <span>
           {entries.length} {entries.length === 1 ? 'bg task' : 'bg tasks'}
         </span>
+        <ChevronDown size={11} className="opacity-70" aria-hidden="true" />
       </button>
       {present ? (
         <div
@@ -213,7 +191,7 @@ export function HerdrTopbar({
             </button>
             {terminal.state !== 'live' ? (
               <span
-                className={styles.machinePill}
+                className={styles.finishedBadge}
                 data-herdr-finished-badge="true"
                 title="Terminal has finished"
               >

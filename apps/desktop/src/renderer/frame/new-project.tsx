@@ -289,7 +289,7 @@ export function NewProjectDialog({
               </Collapsible>
               <footer className={styles.actions}>
                 <DialogClose asChild>
-                  <Button type="button" variant="ghost">
+                  <Button type="button" variant="secondary">
                     Cancel
                   </Button>
                 </DialogClose>
@@ -351,7 +351,7 @@ export function NewProjectDialog({
                   ) : null}
                   <footer className={styles.actions}>
                     <Button
-                      variant="ghost"
+                      variant="secondary"
                       disabled={step === 'saving' || step === 'cancelling'}
                       onClick={() => void cancel(false)}
                     >

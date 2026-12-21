@@ -1,4 +1,4 @@
-/* A macOS 26 unified toolbar: title over a quiet subtitle, actions grouped in one glass capsule. */
+/* Unified 52px toolbar harmonized with HerdrTopbar: 15px semibold title and 8px rounded right toggles. */
 export const styles = {
   bar: 'vela-header-bar flex flex-none items-center gap-[10px] h-[var(--vela-header-height)] py-0 pr-3 pl-5 bg-canvas app-drag data-[sidebar-collapsed=true]:data-[mac=true]:pl-[84px]',
   noDrag: 'app-no-drag',
@@ -14,10 +14,9 @@ export const styles = {
   titleSelect:
     'pl-[6px] text-ink text-[15px] font-semibold tracking-[-0.015em]',
   right: 'flex flex-none items-center gap-2 ml-auto app-no-drag',
-  group:
-    'vela-header-group flex items-center gap-[2px] p-[2px] rounded-[var(--vela-radius-pill)]',
+  group: 'vela-header-group flex items-center gap-[4px]',
   toggle:
-    'vela-header-toggle h-[28px] border-0 rounded-[var(--vela-radius-pill)] bg-transparent text-muted [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)] hover:bg-fill-quiet hover:text-ink active:bg-sidebar-selected active:text-ink aria-pressed:bg-sidebar-selected aria-pressed:text-ink',
+    'vela-header-toggle h-[28px] border-0 rounded-[8px] bg-transparent text-muted [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)] hover:bg-menu-hover hover:text-ink active:bg-sidebar-selected active:text-ink aria-pressed:bg-nav-selected aria-pressed:text-on-nav-selected aria-pressed:font-semibold aria-pressed:dark:shadow-[inset_0_0_0_0.5px_var(--vela-nav-selected-edge)]',
   toggleCount: 'vela-header-toggle-count',
   panelCount:
     'text-[length:var(--vela-text-xs)] font-medium tabular-nums leading-none',

@@ -3,10 +3,15 @@
  * for `herdr-model-picker.tsx`.
  */
 
-import { Check, Search, X } from 'lucide-react'
+import { Search, X } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
-import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
+import { type RefObject, useEffect } from 'react'
 import type { HerdrModelChoice } from '../../shared/herdr-model.ts'
+import {
+  ModelListHoverPill,
+  ModelOptionCheck,
+  useModelListMetrics,
+} from '../components/model-list-primitives.tsx'
 import { levelName } from '../components/thinking-slider.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import { pickerStyles as styles } from './herdr-model-picker-styles.ts'
@@ -48,44 +53,14 @@ export function HerdrModelList({
   listRef: RefObject<HTMLDivElement | null>
   onSelect: (modelId: string) => void
 }) {
-  const listInnerRef = useRef<HTMLDivElement>(null)
-  const [hoverRect, setHoverRect] = useState<{
-    top: number
-    height: number
-  } | null>(null)
-  const [listHeight, setListHeight] = useState<number>()
-  const [scrollEdge, setScrollEdge] = useState({ top: true, bottom: true })
   const trimmedQuery = query.trim()
-
-  const syncScrollEdge = useCallback(() => {
-    const el = listRef.current
-    if (!el) return
-    const top = el.scrollTop <= 2
-    const bottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 2
-    setScrollEdge((prev) =>
-      prev.top === top && prev.bottom === bottom ? prev : { top, bottom },
-    )
-  }, [listRef])
-
-  useEffect(() => {
-    if (!open) {
-      setListHeight(undefined)
-      setHoverRect(null)
-      return
-    }
-    const inner = listInnerRef.current
-    if (!inner) return
-    const measure = () => {
-      const next = Math.min(124, Math.max(37, inner.offsetHeight + 8))
-      setListHeight((prev) => (prev === next ? prev : next))
-      syncScrollEdge()
-    }
-    measure()
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(measure)
-    observer.observe(inner)
-    return () => observer.disconnect()
-  }, [open, syncScrollEdge])
+  const { listInnerRef, hoverRect, listHeight, scrollEdge, syncScrollEdge } =
+    useModelListMetrics({
+      open,
+      listRef,
+      activeIndex,
+      itemCount: models.length,
+    })
 
   useEffect(() => {
     if (!open) return
@@ -113,22 +88,6 @@ export function HerdrModelList({
     })
     return () => cancelAnimationFrame(frame)
   }, [open, hasSearch, listRef, searchRef, syncScrollEdge])
-
-  useEffect(() => {
-    const el = listRef.current
-    if (!el || activeIndex < 0 || activeIndex >= models.length) {
-      setHoverRect(null)
-      return
-    }
-    const target = el.querySelector<HTMLButtonElement>(
-      `[data-model-index="${activeIndex}"]`,
-    )
-    if (!target || target.getAttribute('aria-pressed') === 'true') {
-      setHoverRect(null)
-      return
-    }
-    setHoverRect({ top: target.offsetTop, height: target.offsetHeight })
-  }, [activeIndex, models.length, listRef])
 
   return (
     <>
@@ -210,29 +169,11 @@ export function HerdrModelList({
           onScroll={syncScrollEdge}
           onPointerLeave={() => onActiveIndexChange(-1)}
         >
-          <AnimatePresence>
-            {hoverRect ? (
-              <motion.span
-                key="hover-pill"
-                aria-hidden="true"
-                className={styles.hoverPill}
-                initial={
-                  reduced
-                    ? { opacity: 1 }
-                    : { opacity: 0, y: hoverRect.top, height: hoverRect.height }
-                }
-                animate={{
-                  opacity: 1,
-                  y: hoverRect.top,
-                  height: hoverRect.height,
-                }}
-                exit={{ opacity: 0, transition: { duration: 0.1 } }}
-                transition={
-                  reduced ? velaMotion.instant : velaMotion.spring.snappy
-                }
-              />
-            ) : null}
-          </AnimatePresence>
+          <ModelListHoverPill
+            hoverRect={hoverRect}
+            reduced={reduced}
+            className={styles.hoverPill}
+          />
           <div ref={listInnerRef}>
             {models.length > 0 ? (
               models.map((choice, idx) => {
@@ -260,20 +201,10 @@ export function HerdrModelList({
                           <span className={styles.effortTag}>{effortTag}</span>
                         ) : null}
                         {isSelected ? (
-                          <motion.span
+                          <ModelOptionCheck
+                            reduced={reduced}
                             className={styles.optionCheck}
-                            initial={
-                              reduced ? false : { opacity: 0, scale: 0.55 }
-                            }
-                            animate={{ opacity: 1, scale: 1 }}
-                            transition={
-                              reduced
-                                ? velaMotion.instant
-                                : velaMotion.spring.snappy
-                            }
-                          >
-                            <Check size={13} aria-hidden="true" />
-                          </motion.span>
+                          />
                         ) : null}
                       </span>
                     ) : null}

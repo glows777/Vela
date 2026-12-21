@@ -3,8 +3,8 @@ import { cn } from '../ui/cn.ts'
 import type { TodoItem } from './todo-model.ts'
 
 const styles = {
-  card: 'group/todo flex flex-col gap-2 py-2.5 px-3 border border-paper-edge rounded-inner bg-canvas',
-  compact: 'py-[9px] px-2.5',
+  card: 'group/todo flex flex-col gap-2 py-2.5 px-3 border border-paper-edge rounded-inner bg-paper',
+  compact: 'py-[9px] px-2.5 bg-canvas',
   header: 'flex items-center justify-between gap-[var(--vela-space-2)]',
   titleRow:
     'flex items-center gap-1.5 text-ink text-[length:var(--vela-text-xs)] font-[650]',
@@ -14,13 +14,13 @@ const styles = {
     'w-full h-1 overflow-hidden rounded-[var(--vela-radius-pill)] bg-progress-track',
   barFill:
     'h-full rounded-[var(--vela-radius-pill)] bg-teal transition-[width] duration-quick ease-vela-out motion-reduce:transition-none',
-  list: 'flex flex-col gap-[5px] m-0 p-0 list-none',
-  item: 'flex items-start gap-[7px] text-[length:var(--vela-text-sm)] leading-[1.4]',
+  list: 'flex flex-col gap-[6px] m-0 p-0 list-none',
+  item: "relative flex items-start gap-[8px] text-[length:var(--vela-text-sm)] leading-[1.4] [&:not(:last-child)]:after:content-[''] [&:not(:last-child)]:after:pointer-events-none [&:not(:last-child)]:after:absolute [&:not(:last-child)]:after:left-[6.5px] [&:not(:last-child)]:after:top-[17px] [&:not(:last-child)]:after:bottom-[-6px] [&:not(:last-child)]:after:w-px [&:not(:last-child)]:after:bg-tree-guide",
   itemCompact: 'text-[length:var(--vela-text-xs)]',
-  mark: 'grid flex-none place-items-center w-3.5 h-[18px]',
-  doneMark: 'text-teal',
+  mark: 'relative z-[1] grid flex-none place-items-center w-3.5 h-[18px]',
+  doneMark: 'text-done',
   progressDot:
-    'size-[7px] rounded-[var(--vela-radius-round)] bg-accent group-data-[active=true]/todo:animate-[vela-live-pulse_var(--vela-duration-pulse)_var(--vela-ease-in-out)_infinite] group-data-[active=true]/todo:motion-reduce:animate-none',
+    'size-[7px] rounded-[var(--vela-radius-round)] bg-live-dot shadow-[0_0_0_3px_var(--vela-live-soft)] group-data-[active=true]/todo:animate-[vela-live-pulse_var(--vela-duration-pulse)_var(--vela-ease-in-out)_infinite] group-data-[active=true]/todo:motion-reduce:animate-none',
   pendingMark: 'text-subtle',
   doneText: 'text-muted line-through',
   progressText: 'text-ink font-semibold',

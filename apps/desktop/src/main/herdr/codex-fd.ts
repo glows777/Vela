@@ -10,6 +10,7 @@ import { lstatSync } from 'node:fs'
 import { readdir, readFile, readlink } from 'node:fs/promises'
 import { basename, dirname, posix, resolve } from 'node:path'
 import { promisify } from 'node:util'
+import { MAX_FD_ENTRIES, MAX_LSOF_BYTES, scanLsofFieldOutput } from './lsof.ts'
 import { assertUnderAllowedRoot, isValidPid } from './parsers/normalize.ts'
 import type { TranscriptIO } from './parsers/types.ts'
 
@@ -17,8 +18,6 @@ const execFileAsync = promisify(execFile)
 
 const PROBE_TIMEOUT_MS = 3_000
 const PROBE_TIMEOUT_SEC = 3
-const MAX_LSOF_BYTES = 1024 * 1024
-const MAX_FD_ENTRIES = 4_096
 const MAX_CHILD_PIDS = 16
 const REMOTE_HOME_TTL_MS = 5 * 60_000
 const MAX_REMOTE_HOME_CACHE = 64
@@ -109,62 +108,35 @@ export function parseLinuxFdFlagsWritable(raw: string): boolean {
   return accMode === 1 || accMode === 2
 }
 
+const ORPHAN_FD_TAGS = new Set(['a', 'n'])
+
 /** Parse `lsof -nPbw -a -p <pids> -Ffan` output for numeric file descriptors of `expectedPids`. */
 export function parseCodexLsofFds(
   stdout: string,
   expectedPids: ReadonlySet<number>,
 ): CodexOpenFd[] | null {
   if (!stdout) return []
-  if (stdout.length > MAX_LSOF_BYTES || !stdout.endsWith('\n')) return null
   const entries: CodexOpenFd[] = []
-  let currentPid: number | null = null
-  let currentFd: string | null = null
-  let currentAccess: string | null = null
-  let currentName: string | null = null
-
-  const flush = (): boolean => {
-    if (
-      currentFd !== null &&
-      /^\d+$/.test(currentFd) &&
-      currentName !== null &&
-      !currentName.endsWith(' (deleted)')
-    ) {
+  const ok = scanLsofFieldOutput(stdout, {
+    allowPid: (pid) => expectedPids.has(pid),
+    rejectOrphanTags: ORPHAN_FD_TAGS,
+    onDescriptor: (rec) => {
+      if (
+        !/^\d+$/.test(rec.fd) ||
+        rec.name === undefined ||
+        rec.name.endsWith(' (deleted)')
+      ) {
+        return true
+      }
       if (entries.length >= MAX_FD_ENTRIES) return false
       entries.push({
-        path: currentName,
-        writable: currentAccess === 'w' || currentAccess === 'u',
+        path: rec.name,
+        writable: rec.access === 'w' || rec.access === 'u',
       })
-    }
-    currentFd = null
-    currentAccess = null
-    currentName = null
-    return true
-  }
-
-  for (const line of stdout.slice(0, -1).split('\n')) {
-    if (!line) continue
-    const tag = line[0]
-    const value = line.slice(1)
-    if (tag === 'p') {
-      if (!flush()) return null
-      if (!/^\d+$/.test(value)) return null
-      const pid = Number(value)
-      if (!isValidPid(pid) || !expectedPids.has(pid)) return null
-      currentPid = pid
-    } else if (tag === 'f') {
-      if (!flush()) return null
-      if (currentPid === null) return null
-      currentFd = value
-    } else if (tag === 'a') {
-      if (currentFd === null) return null
-      currentAccess = value
-    } else if (tag === 'n') {
-      if (currentFd === null) return null
-      currentName = value
-    }
-  }
-  if (!flush()) return null
-  return entries
+      return true
+    },
+  })
+  return ok ? entries : null
 }
 
 function parseRemoteLinuxProcOutput(stdout: string): CodexOpenFd[] | null {

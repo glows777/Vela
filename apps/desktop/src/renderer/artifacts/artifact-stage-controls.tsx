@@ -26,7 +26,7 @@ import {
 } from '../inspector/inspector-styles.ts'
 import { cn } from '../ui/cn.ts'
 import { CopyIcon } from '../ui/copy-icon.tsx'
-import { useDialogPresence } from '../ui/dialog.tsx'
+import { useAnchoredPopover } from '../ui/dialog.tsx'
 import { ArtifactKindIcon } from './artifact-card.tsx'
 import type {
   ArtifactPickedElement,
@@ -43,31 +43,7 @@ export function ArtifactSwitcherPopover({
   active: SessionArtifactItem
   onSelect: (id: string) => void
 }) {
-  const [open, setOpen] = useState(false)
-  const wrapRef = useRef<HTMLDivElement>(null)
-  const { present, contentRef } = useDialogPresence(open, 105)
-
-  useEffect(() => {
-    if (!open) return
-    const onPointerDown = (event: MouseEvent) => {
-      if (
-        wrapRef.current &&
-        event.target instanceof Node &&
-        !wrapRef.current.contains(event.target)
-      ) {
-        setOpen(false)
-      }
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false)
-    }
-    window.addEventListener('mousedown', onPointerDown)
-    window.addEventListener('keydown', onKeyDown)
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown)
-      window.removeEventListener('keydown', onKeyDown)
-    }
-  }, [open])
+  const { open, setOpen, wrapRef, present, contentRef } = useAnchoredPopover()
 
   return (
     <div
@@ -207,31 +183,7 @@ export function ArtifactOverflowMenu({
   onCopySource: () => void
   onOpenInBrowser: () => void
 }) {
-  const [open, setOpen] = useState(false)
-  const wrapRef = useRef<HTMLDivElement>(null)
-  const { present, contentRef } = useDialogPresence(open, 105)
-
-  useEffect(() => {
-    if (!open) return
-    const onPointerDown = (event: MouseEvent) => {
-      if (
-        wrapRef.current &&
-        event.target instanceof Node &&
-        !wrapRef.current.contains(event.target)
-      ) {
-        setOpen(false)
-      }
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false)
-    }
-    window.addEventListener('mousedown', onPointerDown)
-    window.addEventListener('keydown', onKeyDown)
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown)
-      window.removeEventListener('keydown', onKeyDown)
-    }
-  }, [open])
+  const { open, setOpen, wrapRef, present, contentRef } = useAnchoredPopover()
 
   const itemClass =
     'flex w-full items-center justify-between gap-3 px-2.5 py-1.5 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-left text-[length:var(--vela-text-xs)] font-medium text-ink cursor-default hover:bg-menu-hover focus-visible:bg-menu-hover focus-visible:outline-none disabled:opacity-45'

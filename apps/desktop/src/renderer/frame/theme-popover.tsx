@@ -1,3 +1,4 @@
+import { ArrowRight } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import {
   useCallback,
@@ -13,19 +14,16 @@ import type {
   ThemePreference,
   ThemePresetId,
 } from '../../shared/bridge.ts'
+import { normalizeThemeAccent } from '../../shared/theme-engine.ts'
 import {
-  CURATED_ACCENT_SWATCHES,
   DEFAULT_THEME_PRESET,
   THEME_PRESET_LIST,
 } from '../../shared/theme-palettes.ts'
 import { errorMessage } from '../errors.ts'
 import { useResolvedThemeMode } from '../theme.ts'
-import { cn } from '../ui/cn.ts'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { velaMotion } from '../ui/motion.ts'
-import { Switch } from '../ui/switch.tsx'
 import { styles } from './theme-popover-styles.ts'
-import { useCustomAccent } from './use-custom-accent.ts'
 
 const MODE_OPTIONS: readonly { value: ThemePreference; label: string }[] = [
   { value: 'system', label: 'Auto' },
@@ -52,22 +50,24 @@ const CHAT_SIZE_PX: Record<ChatTextSize, number> = {
   xl: 18,
 }
 
-const POPOVER_WIDTH = 280
+const POPOVER_WIDTH = 256
 const EDGE_MARGIN = 12
 
-/** Compact one-click theme switcher anchored to the sidebar footer next to Settings. */
+/** Compact one-click appearance switcher anchored to the sidebar footer next to Settings. */
 export function ThemePopover({
   appearance,
   chatTextSize,
   collapsed = false,
   onUpdate,
   onUpdateChatTextSize,
+  onOpenSettings,
 }: {
   appearance: ThemeAppearance
   chatTextSize?: ChatTextSize
   collapsed?: boolean
   onUpdate: (patch: Partial<ThemeAppearance>) => unknown
   onUpdateChatTextSize?: (chatTextSize: ChatTextSize) => unknown
+  onOpenSettings?: () => void
 }) {
   const reduced = useReducedMotion() ?? false
   const [open, setOpen] = useState(false)
@@ -90,29 +90,13 @@ export function ThemePopover({
     [onUpdate],
   )
 
-  const {
-    activeAccent,
-    pickerHex,
-    draftHex,
-    hasCustomAccent,
-    previewAccent,
-    handleHexChange,
-    handleHexBlur,
-    resetAccent,
-    cancelAndClear,
-    updateWithPending,
-    flush,
-    settle,
-  } = useCustomAccent({ appearance, resolvedMode, onUpdate: commitUpdate })
-
   const closePopover = useCallback(
     (restoreFocus = false) => {
-      settle()
       setError('')
       setOpen(false)
       if (restoreFocus && !collapsed) triggerRef.current?.focus()
     },
-    [collapsed, settle],
+    [collapsed],
   )
 
   useEffect(() => {
@@ -126,7 +110,7 @@ export function ThemePopover({
     const asideRect = trigger
       .closest('aside[aria-label="Sidebar"]')
       ?.getBoundingClientRect()
-    const anchorLeft = asideRect ? asideRect.left + 8 : rect.left - 200
+    const anchorLeft = asideRect ? asideRect.left + 8 : rect.left - 180
     const left = Math.max(
       EDGE_MARGIN,
       Math.min(anchorLeft, window.innerWidth - POPOVER_WIDTH - EDGE_MARGIN),
@@ -183,6 +167,8 @@ export function ThemePopover({
 
   const activePreset: ThemePresetId =
     appearance.themePreset ?? DEFAULT_THEME_PRESET
+  const activeAccent = normalizeThemeAccent(appearance.themeAccent) ?? ''
+  const hasCustomAccent = Boolean(activeAccent)
   const isHighContrast = resolvedMode === 'high-contrast'
   const presetLabel =
     THEME_PRESET_LIST.find((item) => item.id === activePreset)?.label ?? 'Mono'
@@ -198,7 +184,6 @@ export function ThemePopover({
       : `${presetLabel} · ${modeLabel}`
 
   const selectPreset = (presetId: ThemePresetId) => {
-    cancelAndClear()
     commitUpdate({
       ...(isHighContrast ? { theme: 'light' } : {}),
       themePreset: presetId,
@@ -278,7 +263,7 @@ export function ThemePopover({
                     value={appearance.theme}
                     options={MODE_OPTIONS}
                     fullWidth
-                    onChange={(theme) => updateWithPending({ theme })}
+                    onChange={(theme) => commitUpdate({ theme })}
                   />
 
                   <fieldset
@@ -296,7 +281,6 @@ export function ThemePopover({
                           type="button"
                           className={styles.presetBtn}
                           aria-pressed={selected}
-                          data-accent-cancel="true"
                           title={`${preset.label} — ${preset.description}`}
                           onClick={() => selectPreset(preset.id)}
                         >
@@ -313,106 +297,17 @@ export function ThemePopover({
                     })}
                   </fieldset>
 
-                  <div className={styles.divider} aria-hidden="true" />
+                  {error ? (
+                    <p className={styles.error} role="alert">
+                      {error}
+                    </p>
+                  ) : null}
 
-                  <div className={styles.customBlock}>
-                    <div className={styles.customHead}>
-                      <span>Custom color</span>
-                      <fieldset
-                        className={styles.accentPicks}
-                        aria-label="Quick accent colors"
-                      >
-                        {CURATED_ACCENT_SWATCHES.map((swatch) => (
-                          <button
-                            key={swatch.hex}
-                            type="button"
-                            className={styles.accentDot}
-                            style={{ backgroundColor: swatch.hex }}
-                            data-accent-cancel="true"
-                            aria-label={`Use ${swatch.label} accent`}
-                            aria-pressed={
-                              !isHighContrast && activeAccent === swatch.hex
-                            }
-                            title={`${swatch.label} (${swatch.hex.toUpperCase()})`}
-                            onClick={() => previewAccent(swatch.hex, true)}
-                          />
-                        ))}
-                      </fieldset>
-                    </div>
-
-                    <div className={styles.customRow}>
-                      <label
-                        className={styles.colorWell}
-                        title="Pick custom theme color"
-                      >
-                        <input
-                          type="color"
-                          className={styles.colorInput}
-                          aria-label="Pick custom theme color"
-                          value={pickerHex}
-                          onChange={(event) =>
-                            previewAccent(event.target.value, false)
-                          }
-                          onBlur={(event) => flush(event.relatedTarget)}
-                        />
-                      </label>
-                      <input
-                        type="text"
-                        className={styles.hexInput}
-                        aria-label="Custom theme hex color"
-                        placeholder="#HEX"
-                        maxLength={7}
-                        spellCheck={false}
-                        value={draftHex}
-                        onChange={(event) =>
-                          handleHexChange(event.target.value)
-                        }
-                        onBlur={(event) => handleHexBlur(event.relatedTarget)}
-                        onKeyDown={(event) => {
-                          if (event.key === 'Enter') {
-                            event.preventDefault()
-                            handleHexBlur()
-                          }
-                        }}
-                      />
-                      <button
-                        type="button"
-                        className={styles.resetBtn}
-                        data-accent-cancel="true"
-                        disabled={!hasCustomAccent}
-                        onClick={resetAccent}
-                      >
-                        Reset
-                      </button>
-                    </div>
-
-                    <div
-                      className={cn(
-                        styles.tintRow,
-                        (!hasCustomAccent || isHighContrast) && 'opacity-55',
-                      )}
-                    >
-                      <Switch
-                        className={styles.tintSwitch}
-                        label="Tinted surfaces"
-                        disabled={!hasCustomAccent || isHighContrast}
-                        checked={appearance.themeSurfaceTint !== false}
-                        onCheckedChange={(checked) =>
-                          updateWithPending({ themeSurfaceTint: checked })
-                        }
-                      />
-                    </div>
-                    {error ? (
-                      <p className={styles.error} role="alert">
-                        {error}
-                      </p>
-                    ) : null}
-                  </div>
                   {chatTextSize && onUpdateChatTextSize ? (
                     <>
                       <div className={styles.divider} aria-hidden="true" />
                       <div className={styles.sizeBlock}>
-                        <div className={styles.customHead}>
+                        <div className={styles.sizeHead}>
                           <span>Text size</span>
                           <span className={styles.sizeValue}>
                             {CHAT_SIZE_PX[chatTextSize]}px
@@ -433,6 +328,23 @@ export function ThemePopover({
                           }}
                         />
                       </div>
+                    </>
+                  ) : null}
+
+                  {onOpenSettings ? (
+                    <>
+                      <div className={styles.divider} aria-hidden="true" />
+                      <button
+                        type="button"
+                        className={styles.settingsLink}
+                        onClick={() => {
+                          closePopover(false)
+                          onOpenSettings()
+                        }}
+                      >
+                        <span>Custom color in Settings</span>
+                        <ArrowRight size={12} aria-hidden="true" />
+                      </button>
                     </>
                   ) : null}
                 </motion.div>

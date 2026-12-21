@@ -35,12 +35,12 @@ function QrSvg({ matrix }: { matrix: boolean[][] }) {
       aria-label="Pairing QR code"
     >
       <rect width={size} height={size} fill="#ffffff" />
-      <path d={pathData} fill="#122f30" />
+      <path d={pathData} fill="#141416" />
     </svg>
   )
 }
 
-export function MobilePairingCard({
+export function MobilePairingStep({
   state,
   loaded,
   rotating,
@@ -65,154 +65,143 @@ export function MobilePairingCard({
   const [tokenRevealed, setTokenRevealed] = useState(false)
 
   return (
-    <>
-      <p className={styles.groupLabel}>Pair iPhone</p>
-      <div className={styles.card}>
-        <div className="grid grid-cols-[184px_minmax(0,1fr)] items-center gap-5 p-4 [@media(width<=600px)]:grid-cols-[minmax(0,1fr)]">
-          {state.qrMatrix && state.pairingUri ? (
-            <div className="flex size-[184px] items-center justify-center rounded-[12px] bg-[#ffffff] p-3 shadow-[0_0_0_0.5px_rgba(18,47,48,0.14),0_4px_14px_-6px_rgba(12,30,30,0.12)]">
-              <QrSvg matrix={state.qrMatrix} />
-            </div>
-          ) : (
-            <div className="flex size-[184px] items-center justify-center rounded-[12px] bg-surface-subtle p-3 text-center text-[12px] leading-[1.45] text-subtle shadow-[inset_0_0_0_0.5px_var(--vela-hairline)]">
-              Enable Tailscale HTTPS above to generate your pairing QR code.
-            </div>
-          )}
-
-          <div className="flex min-w-0 flex-col gap-2.5">
-            <p className="m-0 text-[14.5px] font-semibold text-ink">
-              Scan with Vela on iPhone
-            </p>
-            <ol className="m-0 pl-4 text-[12.5px] leading-[1.55] text-muted">
-              <li>Make sure Tailscale is connected on your iPhone.</li>
-              <li>
-                Open <strong>Vela</strong> → tap <strong>Scan QR</strong> on
-                onboarding or in Settings.
-              </li>
-            </ol>
-
-            {state.endpoint && state.pairingUri ? (
-              <div className="flex items-center justify-between gap-2 rounded-[7px] border-[0.5px] border-hairline bg-surface-subtle px-2.5 py-[7px]">
-                <span className={styles.monoPath}>{state.endpoint}</span>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() =>
-                    onCopy('pair-uri', state.pairingUri!, 'Copied pairing URI.')
-                  }
-                >
-                  <CopyIcon copied={copiedId === 'pair-uri'} size={12} />
-                  <span>{copiedId === 'pair-uri' ? 'Copied' : 'Copy URI'}</span>
-                </Button>
-              </div>
-            ) : null}
-
-            <div className="mt-0.5 flex w-full items-center justify-between gap-2">
-              <button
-                type="button"
-                className="inline-flex items-center gap-1 border-0 bg-transparent p-0 text-[12px] font-medium text-muted hover:text-ink"
-                aria-expanded={manualOpen}
-                onClick={() => setManualOpen((open) => !open)}
-              >
-                {manualOpen ? (
-                  <ChevronDown size={13} aria-hidden="true" />
-                ) : (
-                  <ChevronRight size={13} aria-hidden="true" />
-                )}
-                <span>
-                  {manualOpen ? 'Hide manual details' : 'Manual details'}
-                </span>
-              </button>
-
-              {confirmRotate ? (
-                <div className={styles.rowActions}>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={rotating}
-                    onClick={onCancelRotate}
-                  >
-                    Cancel
-                  </Button>
-                  <Button
-                    variant="danger"
-                    size="sm"
-                    loading={rotating}
-                    disabled={rotating}
-                    onClick={onConfirmRotate}
-                  >
-                    Confirm rotate
-                  </Button>
-                </div>
-              ) : (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={!loaded || rotating}
-                  onClick={onAskRotate}
-                >
-                  Rotate token
-                </Button>
-              )}
-            </div>
+    <div className="flex flex-col gap-2.5">
+      <div className="flex flex-wrap items-center gap-4">
+        {state.qrMatrix && state.pairingUri ? (
+          <div className="flex size-[140px] flex-none items-center justify-center rounded-[10px] bg-[#ffffff] p-2.5 shadow-[0_0_0_0.5px_rgba(0,0,0,0.12)]">
+            <QrSvg matrix={state.qrMatrix} />
           </div>
-        </div>
+        ) : (
+          <div className="flex size-[140px] flex-none items-center justify-center rounded-[10px] bg-surface-subtle p-3 text-center text-[11.5px] leading-[1.45] text-subtle shadow-[inset_0_0_0_0.5px_var(--vela-hairline)]">
+            Enable Tailscale HTTPS in Step 2 to generate a QR code.
+          </div>
+        )}
 
-        {manualOpen ? (
-          <div className="border-t-[0.5px] border-t-hairline bg-surface-subtle px-[14px] py-[10px]">
-            <span className={styles.cardSub}>
-              Use Manual pairing in Vela iOS if the camera cannot scan your
-              display.
-            </span>
-            <div className="mt-2 grid grid-cols-[56px_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-2 text-[12px]">
-              <span className="font-medium text-muted">URL</span>
-              <span className={styles.monoPath}>
-                {state.endpoint || 'Configure Tailscale HTTPS first'}
-              </span>
+        <div className="flex min-w-[200px] flex-1 flex-col gap-2.5">
+          <span className={styles.cardSub}>
+            Open Vela on your iPhone over Tailscale and tap{' '}
+            <strong className="font-semibold text-ink">Scan QR</strong>.
+          </span>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {state.pairingUri ? (
               <Button
                 variant="secondary"
                 size="sm"
-                disabled={!state.endpoint}
                 onClick={() =>
-                  state.endpoint &&
-                  onCopy('manual-url', state.endpoint, 'Copied URL.')
+                  onCopy('pair-uri', state.pairingUri!, 'Copied pairing URI.')
                 }
               >
-                {copiedId === 'manual-url' ? 'Copied' : 'Copy'}
+                <CopyIcon copied={copiedId === 'pair-uri'} size={12} />
+                <span>
+                  {copiedId === 'pair-uri' ? 'Copied' : 'Copy pairing URI'}
+                </span>
               </Button>
+            ) : null}
 
-              <span className="font-medium text-muted">Token</span>
-              <span className={styles.monoPath}>
-                {tokenRevealed && state.token
-                  ? state.token
-                  : '••••••••••••••••••••••••••••••••'}
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-expanded={manualOpen}
+              onClick={() => setManualOpen((open) => !open)}
+            >
+              {manualOpen ? (
+                <ChevronDown size={13} aria-hidden="true" />
+              ) : (
+                <ChevronRight size={13} aria-hidden="true" />
+              )}
+              <span>
+                {manualOpen ? 'Hide manual details' : 'Manual details'}
               </span>
+            </Button>
+
+            {confirmRotate ? (
               <div className={styles.rowActions}>
                 <Button
                   variant="secondary"
                   size="sm"
-                  disabled={!state.token}
-                  onClick={() => setTokenRevealed((shown) => !shown)}
+                  disabled={rotating}
+                  onClick={onCancelRotate}
                 >
-                  {tokenRevealed ? 'Hide' : 'Reveal'}
+                  Cancel
                 </Button>
                 <Button
-                  variant="secondary"
+                  variant="danger"
                   size="sm"
-                  disabled={!state.token}
-                  onClick={() =>
-                    state.token &&
-                    onCopy('manual-token', state.token, 'Copied bearer token.')
-                  }
+                  loading={rotating}
+                  disabled={rotating}
+                  onClick={onConfirmRotate}
                 >
-                  {copiedId === 'manual-token' ? 'Copied' : 'Copy'}
+                  Confirm rotate
                 </Button>
               </div>
+            ) : (
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={!loaded || rotating}
+                onClick={onAskRotate}
+              >
+                Rotate token
+              </Button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {manualOpen ? (
+        <div className="rounded-[9px] border-[0.5px] border-hairline bg-surface-subtle px-3 py-2.5">
+          <span className={styles.cardSub}>
+            Enter these details manually in Vela iOS if scanning is unavailable.
+          </span>
+          <div className="mt-2 grid grid-cols-[56px_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-2 text-[12px]">
+            <span className="font-medium text-muted">URL</span>
+            <span className={styles.monoPath}>
+              {state.endpoint || 'Configure Tailscale HTTPS first'}
+            </span>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={!state.endpoint}
+              onClick={() =>
+                state.endpoint &&
+                onCopy('manual-url', state.endpoint, 'Copied URL.')
+              }
+            >
+              {copiedId === 'manual-url' ? 'Copied' : 'Copy'}
+            </Button>
+
+            <span className="font-medium text-muted">Token</span>
+            <span className={styles.monoPath}>
+              {tokenRevealed && state.token
+                ? state.token
+                : '••••••••••••••••••••••••••••••••'}
+            </span>
+            <div className={styles.rowActions}>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={!state.token}
+                onClick={() => setTokenRevealed((shown) => !shown)}
+              >
+                {tokenRevealed ? 'Hide' : 'Reveal'}
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={!state.token}
+                onClick={() =>
+                  state.token &&
+                  onCopy('manual-token', state.token, 'Copied bearer token.')
+                }
+              >
+                {copiedId === 'manual-token' ? 'Copied' : 'Copy'}
+              </Button>
             </div>
           </div>
-        ) : null}
-      </div>
-    </>
+        </div>
+      ) : null}
+    </div>
   )
 }
 
@@ -330,7 +319,13 @@ export function MobileNotificationsCard({
               <div className={styles.cardTitle}>
                 <span>Lark Bot Webhook</span>
                 {larkHasSecret && !clearLarkSecret ? (
-                  <span className={styles.badge}>Secret saved</span>
+                  <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-subtle">
+                    <span
+                      className="size-[5px] flex-none rounded-full bg-live-dot"
+                      aria-hidden="true"
+                    />
+                    <span>Secret saved</span>
+                  </span>
                 ) : null}
               </div>
               <span className={styles.cardSub}>

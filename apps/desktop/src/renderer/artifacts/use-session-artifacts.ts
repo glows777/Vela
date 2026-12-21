@@ -4,12 +4,17 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef } from 'react'
-import type { Message } from '../../shared/bridge.ts'
+import type { Message, Project, Session } from '../../shared/bridge.ts'
 import type {
   OpenArtifactsArtifactCard,
   OpenArtifactsViewResult,
 } from '../../shared/open-artifacts.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
+import {
+  composerDraft,
+  requestSessionFocus,
+} from '../components/composer-drafts.ts'
+import { sendInSession } from '../store.ts'
 import { vela } from '../vela.ts'
 import type {
   ArtifactFeedbackOutcome,
@@ -60,6 +65,36 @@ export type SessionArtifactsState = {
   activeArtifactId: string | null
   selectArtifact: (artifactId: string) => void
   contextValue: SessionArtifactsContextValue
+}
+
+/** Sends artifact feedback directly into an active session or appends it to the composer draft. */
+export async function sendSessionArtifactFeedback({
+  project,
+  session,
+  text,
+  mode = 'send',
+  onError,
+}: {
+  project: Project | undefined
+  session: Session
+  text: string
+  mode?: 'send' | 'draft'
+  onError?: (message: string) => void
+}): Promise<ArtifactFeedbackOutcome> {
+  if (mode === 'send' && !session.archived) {
+    const sent = await sendInSession(
+      project,
+      session,
+      text,
+      onError ?? (() => {}),
+    )
+    if (sent) return 'sent'
+  }
+  const draft = composerDraft(`session:${session.sessionId}`)
+  const existing = draft.text
+  draft.write(existing ? `${existing}\n\n${text}` : text)
+  requestSessionFocus(session.sessionId)
+  return 'drafted'
 }
 
 export function useSessionArtifacts({

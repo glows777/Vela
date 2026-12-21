@@ -14,7 +14,6 @@ type Options = {
   isStopped: () => boolean
   // A caller can recognize a complete initial screen before the stream goes idle.
   shouldSettle?: (slice: Uint8Array, chunks: readonly Uint8Array[]) => boolean
-  unrefIdle?: boolean
 }
 
 /**
@@ -91,7 +90,7 @@ export async function readAttachSnapshot(options: Options): Promise<{
           }
           clearTimeout(idleTimer)
           idleTimer = setTimeout(() => finish('idle'), options.idleMs)
-          if (options.unrefIdle) idleTimer.unref?.()
+          idleTimer.unref?.()
         },
         onClose: () => finish('close'),
       },
