@@ -1225,3 +1225,77 @@ test('unfocused 188x51 terminal uses overflow-auto, auto-scrolls bottom prompt i
     await script.dispose()
   }
 }, 60_000)
+
+test('classic always-visible scrollbars on unfocused 188x51 terminal emit strictly 1 RESIZE on click-to-engage (no pre-commit gutter churn)', async () => {
+  const tallOutput = `${Array.from({ length: 50 }, (_, i) => `CLASSIC_${String(i + 1).padStart(2, '0')} ${'y'.repeat(140)}`).join('\r\n')}\r\nCLASSIC_PROMPT_51 > `
+  const script = await installSwitchScrollHarness(page, {
+    terminals: [
+      makeHerdrAgentTerminal('t-classic', 'Classic Scrollbar Agent', 188, 51),
+    ],
+    profileFontSize: 16,
+    initialDataByTerminal: { 't-classic': tallOutput },
+  })
+  const pageErrors: string[] = []
+  const onPageError = (err: Error) => pageErrors.push(err.message)
+  page.on('pageerror', onPageError)
+
+  try {
+    await openRenderer()
+    // Force classic non-overlay scrollbars (matching Linux/Windows/macOS-Always) so gutters consume clientWidth/clientHeight.
+    await page.addStyleTag({
+      content: `
+        .vela-terminal-scroll { scrollbar-width: auto !important; scrollbar-color: auto !important; }
+        .vela-terminal-scroll::-webkit-scrollbar { width: 12px; height: 12px; }
+      `,
+    })
+    const sidebar = page.getByRole('complementary', { name: 'Sidebar' })
+    await sidebar
+      .getByRole('button', { name: /Classic Scrollbar Agent/ })
+      .click()
+    await page.getByText('Ready on t-classic', { exact: true }).waitFor()
+
+    await page
+      .getByRole('radiogroup', { name: 'View mode' })
+      .getByText('Terminal', { exact: true })
+      .click()
+    const termStage = page.locator('[data-herdr-terminal-stage="true"]')
+    await termStage
+      .locator('[data-terminal-pane="true"][data-terminal-status="attached"]')
+      .waitFor()
+    await settleFrames(page)
+
+    const wrap = termStage.getByRole('application', { name: 'Terminal' })
+    const gutterMetrics = await wrap.evaluate((el) => {
+      const rect = el.getBoundingClientRect()
+      return {
+        gutterX: Math.round(rect.width - el.clientWidth),
+        gutterY: Math.round(rect.height - el.clientHeight),
+        resizeCount: window.__terminalSwitchScrollTest?.resizeCalls.length ?? 0,
+      }
+    })
+    expect(gutterMetrics.gutterX).toBeGreaterThanOrEqual(10)
+    expect(gutterMetrics.gutterY).toBeGreaterThanOrEqual(10)
+    expect(gutterMetrics.resizeCount).toBe(0)
+
+    const box = (await wrap.boundingBox())!
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+    await settleFrames(page)
+
+    const afterEngage = await wrap.evaluate((el) => ({
+      engaged: el.getAttribute('data-terminal-engaged'),
+      scrollTop: el.scrollTop,
+      scrollLeft: el.scrollLeft,
+      resizeCount: window.__terminalSwitchScrollTest?.resizeCalls.length ?? 0,
+    }))
+    expect(afterEngage).toEqual({
+      engaged: 'true',
+      scrollTop: 0,
+      scrollLeft: 0,
+      resizeCount: 1,
+    })
+    expect(pageErrors).toEqual([])
+  } finally {
+    page.off('pageerror', onPageError)
+    await script.dispose()
+  }
+}, 60_000)

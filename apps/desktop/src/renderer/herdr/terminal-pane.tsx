@@ -13,7 +13,6 @@ import { SearchAddon } from '@xterm/addon-search'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { Terminal } from '@xterm/xterm'
-import { MoveHorizontal, X } from 'lucide-react'
 import {
   useCallback,
   useEffect,
@@ -31,6 +30,7 @@ import {
   type TerminalAttachStatus,
   useTerminalAttach,
 } from './terminal-attach-hook.ts'
+import { TerminalPaneChrome } from './terminal-chrome.tsx'
 import {
   TERMINAL_FIND_HIGHLIGHT_LIMIT,
   TerminalFindBar,
@@ -90,6 +90,10 @@ export function TerminalPane({
   const wrapScrollRafRef = useRef<number | null>(null)
   const stickWrapToBottomRef = useRef(true)
   const programmaticWrapScrollTopRef = useRef<number | null>(null)
+  const pendingEngageFitRef = useRef<{
+    followBottom: boolean
+    preserveViewportY: number | null
+  } | null>(null)
   const savedScrollRef = useRef<TerminalScrollSnapshot | null>(null)
   const fontsLoadedBeforeAttachRef = useRef(false)
   const surfaceRef = useRef<ResolvedTerminalSurface>(null!)
@@ -98,6 +102,7 @@ export function TerminalPane({
   visibleRef.current = visible
 
   const [engaged, setEngaged] = useState(Boolean(autoFocus && visible))
+  const [engageSeq, setEngageSeq] = useState(0)
   const [linkError, setLinkError] = useState('')
   const [overflowCols, setOverflowCols] = useState<number | null>(null)
 
@@ -198,7 +203,7 @@ export function TerminalPane({
   )
 
   const fitInteractive = useCallback(() => {
-    if (!visibleRef.current) return
+    if (!visibleRef.current || pendingEngageFitRef.current !== null) return
     const container = containerRef.current
     const term = termRef.current
     const fitAddon = fitRef.current
@@ -215,42 +220,31 @@ export function TerminalPane({
   }, [syncPtySize])
 
   const engage = useCallback(() => {
-    if (!visibleRef.current) return
+    if (!visibleRef.current || engagedRef.current) return
     const term = termRef.current
-    const fitAddon = fitRef.current
     const handle = handleRef.current
-    const wasEngaged = engagedRef.current
-    const shouldFollowBottom =
-      (term
-        ? term.buffer.active.viewportY >= term.buffer.active.baseY
-        : true) && stickWrapToBottomRef.current
+    const atTermBottom = term
+      ? term.buffer.active.viewportY >= term.buffer.active.baseY
+      : true
+    const followBottom = atTermBottom && stickWrapToBottomRef.current
+    pendingEngageFitRef.current = {
+      followBottom,
+      preserveViewportY: followBottom
+        ? null
+        : (term?.buffer.active.viewportY ?? null),
+    }
     cancelWrapBottomScroll()
     engagedRef.current = true
     setEngaged(true)
+    setEngageSeq((n) => n + 1)
     setOverflowCols(null)
     if (viewportWrapRef.current) {
       programmaticWrapScrollTopRef.current = null
       viewportWrapRef.current.scrollLeft = 0
       viewportWrapRef.current.scrollTop = 0
     }
-    if (term && fitAddon) {
-      const rect = containerRef.current?.getBoundingClientRect()
-      if (!rect || (rect.width >= 24 && rect.height >= 24)) {
-        try {
-          fitAddon.fit()
-        } catch {
-          // Ignore transient layout measurement failures.
-        }
-      }
-      syncPtySize(handle, term)
-      if (shouldFollowBottom) {
-        term.scrollToBottom()
-      }
-    }
-    if (!wasEngaged && handle) {
-      handle.focus(true)
-    }
-  }, [cancelWrapBottomScroll, syncPtySize])
+    handle?.focus(true)
+  }, [cancelWrapBottomScroll])
 
   const clearTerminalScreen = useCallback(() => {
     const term = termRef.current
@@ -426,6 +420,7 @@ export function TerminalPane({
     const onBlur = () => {
       if (!visibleRef.current) return
       const wasEngaged = engagedRef.current
+      pendingEngageFitRef.current = null
       engagedRef.current = false
       setEngaged(false)
       if (wasEngaged) {
@@ -537,6 +532,7 @@ export function TerminalPane({
         cancelAnimationFrame(measureRafRef.current)
         measureRafRef.current = null
       }
+      pendingEngageFitRef.current = null
       engagedRef.current = false
       setEngaged(false)
       setOverflowCols(null)
@@ -575,6 +571,36 @@ export function TerminalPane({
     visible,
   ])
 
+  // Fit & resize once AFTER `engaged` commits `overflow-hidden` to DOM (removing classic
+  // scrollbar gutters before measuring so clicking to engage emits strictly 1 RESIZE).
+  useLayoutEffect(() => {
+    void engageSeq
+    const pending = pendingEngageFitRef.current
+    if (!pending) return
+    if (!visible || !engagedRef.current) {
+      pendingEngageFitRef.current = null
+      return
+    }
+    pendingEngageFitRef.current = null
+    const term = termRef.current
+    const fitAddon = fitRef.current
+    if (!term || !fitAddon) return
+    const rect = containerRef.current?.getBoundingClientRect()
+    if (!rect || (rect.width >= 24 && rect.height >= 24)) {
+      try {
+        fitAddon.fit()
+      } catch {
+        // Ignore transient layout measurement failures.
+      }
+    }
+    syncPtySize(handleRef.current, term)
+    if (pending.followBottom) {
+      term.scrollToBottom()
+    } else if (pending.preserveViewportY !== null) {
+      term.scrollToLine(pending.preserveViewportY)
+    }
+  }, [engageSeq, syncPtySize, visible])
+
   // Re-evaluate unfocused horizontal overflow whenever engagement or attach status changes.
   useEffect(() => {
     if (!visible || engaged || status !== 'attached') {
@@ -606,70 +632,20 @@ export function TerminalPane({
       data-terminal-visible={visible ? 'true' : 'false'}
       data-terminal-light={surface.isLight ? 'true' : 'false'}
     >
-      {status !== 'attached' ? (
-        <div
-          className={cn(
-            styles.statusBar,
-            status === 'connecting' && styles.statusBarOverlay,
-          )}
-          role="status"
-          style={{
-            backgroundColor: surface.raisedBackground,
-            borderBottomColor: surface.borderColor,
-            color: surface.mutedForeground,
-          }}
-        >
-          <span
-            className={styles.statusText}
-            style={{ color: surface.mutedForeground }}
-          >
-            {status === 'connecting'
-              ? 'Connecting…'
-              : statusDetail || 'Disconnected'}
-          </span>
-          {status === 'closed' || status === 'error' ? (
-            <button
-              type="button"
-              className={styles.reconnectBtn}
-              style={{
-                borderColor: surface.borderColor,
-                color: surface.foreground,
-              }}
-              onClick={triggerReconnect}
-            >
-              Reconnect
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-      {linkError ? (
-        <div
-          className={styles.statusBar}
-          role="alert"
-          data-terminal-link-error="true"
-          style={{
-            backgroundColor: surface.raisedBackground,
-            borderBottomColor: surface.borderColor,
-            color: surface.foreground,
-          }}
-        >
-          <span
-            className={styles.statusText}
-            style={{ color: surface.foreground }}
-          >
-            {linkError}
-          </span>
-          <button
-            type="button"
-            className={styles.findBtn}
-            style={{ color: surface.mutedForeground }}
-            aria-label="Dismiss link error"
-            onClick={() => setLinkError('')}
-          >
-            <X size={13} aria-hidden="true" />
-          </button>
-        </div>
-      ) : null}
+      <TerminalPaneChrome
+        status={status}
+        statusDetail={statusDetail}
+        linkError={linkError}
+        surface={surface}
+        showFitPill={!find.open && visible && !engaged && status === 'attached'}
+        overflowCols={overflowCols}
+        onReconnect={triggerReconnect}
+        onDismissLinkError={() => setLinkError('')}
+        onFitWidth={() => {
+          engage()
+          termRef.current?.focus()
+        }}
+      />
       <TerminalFindBar
         open={find.open}
         focusSeq={find.focusSeq}
@@ -684,33 +660,6 @@ export function TerminalPane({
         onFindPrevious={find.findPrevious}
         onClose={find.closeFind}
       />
-      {!find.open &&
-      visible &&
-      !engaged &&
-      status === 'attached' &&
-      overflowCols !== null ? (
-        <button
-          type="button"
-          className={styles.fitPill}
-          style={{
-            backgroundColor: surface.raisedBackground,
-            borderColor: surface.borderColor,
-            color: surface.mutedForeground,
-          }}
-          data-terminal-fit-pill="true"
-          data-terminal-overflow-cols={String(overflowCols)}
-          title={`Terminal is ${overflowCols} columns wide — click to fit this pane`}
-          aria-label={`Fit width (${overflowCols} columns)`}
-          onPointerDown={(event) => event.stopPropagation()}
-          onClick={() => {
-            engage()
-            termRef.current?.focus()
-          }}
-        >
-          <MoveHorizontal size={11} aria-hidden="true" />
-          <span>Fit width</span>
-        </button>
-      ) : null}
       <div
         ref={viewportWrapRef}
         role="application"
