@@ -255,6 +255,7 @@ export function createSessionStreamDispatcher(deps: {
       return schedule(sessionId, async () => {
         const known = revisionBySession.get(sessionId) ?? 0
         if (state.revision < known) return
+        if (!publishTo?.target && known > 0 && state.revision === known) return
         revisionBySession.set(sessionId, state.revision)
         const targetPublish = publishTo?.target ?? deps.publish
         await emitSnapshot(sessionId, state, targetPublish)

@@ -6,7 +6,6 @@ import { DatabaseSync } from 'node:sqlite'
 import {
   createRuntime,
   type RuntimeEvent,
-  type StreamDeltaEvent,
   type VelaRuntime,
 } from '@glows777/vela'
 import { createFauxModel } from '@glows777/vela/testing'
@@ -826,7 +825,7 @@ test('clipToolInput preserves metadata, edit hunks, todos, surrogate pairs, immu
     24_000,
   )
 
-  // Site 5: createSessionStreamDispatcher.hydrateSession synthetic tool_started
+  // Site 5: createSessionStreamDispatcher.hydrateFromLiveState clipped tool input
   const emitted: Event[] = []
   const dispatcher = createSessionStreamDispatcher({
     isActive: () => true,
@@ -834,32 +833,31 @@ test('clipToolInput preserves metadata, edit hunks, todos, surrogate pairs, immu
     isLarkAuthorized: async () => false,
     publish: (ev) => emitted.push(ev),
   })
-  const buffered: StreamDeltaEvent[] = [
-    {
-      type: 'toolcall_end',
+  await dispatcher.hydrateFromLiveState('s', {
+    durableThroughSeq: 1,
+    revision: 1,
+    liveTurn: {
       sessionId: 's',
       runId: 'r',
-      seq: 1,
-      contentIndex: 0,
-      toolCall: { toolCallId: 't5', toolName: 'write', input: huge },
+      revision: 1,
+      durableThroughSeq: 1,
+      status: 'streaming',
+      text: '',
+      thinking: '',
+      thinkingActive: false,
+      blocks: [{ type: 'tool', id: 't5', index: 0 }],
+      tools: [{ id: 't5', name: 'write', input: huge, status: 'pending' }],
     },
-  ]
-  await dispatcher.hydrateSession(
-    's',
-    'r',
-    async () => buffered,
-    undefined,
-    async () => new Map(),
-  )
+  })
   dispatcher.dispose()
   const started = emitted.find(
-    (ev) => ev.type === 'stream' && ev.value.type === 'tool_started',
+    (ev) => ev.type === 'stream' && ev.value.type === 'live_turn_snapshot',
   )
   expect(started).toBeDefined()
   expect(
     JSON.stringify(
-      started?.type === 'stream' && started.value.type === 'tool_started'
-        ? started.value.input
+      started?.type === 'stream' && started.value.type === 'live_turn_snapshot'
+        ? started.value.liveTurn?.tools[0]?.input
         : undefined,
     ).length,
   ).toBeLessThanOrEqual(24_000)

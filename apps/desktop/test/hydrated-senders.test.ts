@@ -167,18 +167,24 @@ test('same-window reload re-hydrates active Local stream text via dispatcher', a
   const runHydrationForLoad = async () => {
     const token = tracker.capture(sender)
     if (!tracker.claim(sender, token)) return false
-    await dispatcher.hydrateSession(
+    await dispatcher.hydrateFromLiveState(
       'local-reload',
-      'run-1',
-      async () => [
-        {
-          type: 'text_delta',
-          seq: 1,
+      {
+        durableThroughSeq: 1,
+        revision: 1,
+        liveTurn: {
           sessionId: 'local-reload',
           runId: 'run-1',
-          delta: 'Active in-flight text',
+          revision: 1,
+          durableThroughSeq: 1,
+          status: 'streaming',
+          text: 'Active in-flight text',
+          thinking: '',
+          thinkingActive: false,
+          blocks: [{ type: 'text', text: 'Active in-flight text', index: 0 }],
+          tools: [],
         },
-      ],
+      },
       createTargetStreamPublisher<Event, FakeWebContents>({
         channel: 'vela:event',
         targetSender: sender,
@@ -191,31 +197,33 @@ test('same-window reload re-hydrates active Local stream text via dispatcher', a
     return true
   }
 
+  const expectedSnapshot = [
+    {
+      type: 'live_turn_snapshot',
+      sessionId: 'local-reload',
+      revision: 1,
+      durableThroughSeq: 1,
+      liveTurn: {
+        sessionId: 'local-reload',
+        runId: 'run-1',
+        revision: 1,
+        durableThroughSeq: 1,
+        status: 'streaming',
+        text: 'Active in-flight text',
+        thinking: '',
+        thinkingActive: false,
+        blocks: [{ type: 'text', text: 'Active in-flight text', index: 0 }],
+        tools: [],
+      },
+    },
+  ]
+
   expect(await runHydrationForLoad()).toBe(true)
   expect(
     sender.sent.map(
       (m) => (m.payload as Extract<Event, { type: 'stream' }>).value,
     ),
-  ).toEqual([
-    {
-      type: 'run_started',
-      sessionId: 'local-reload',
-      runId: 'run-1',
-      reset: true,
-    },
-    {
-      type: 'text_delta',
-      sessionId: 'local-reload',
-      runId: 'run-1',
-      delta: 'Active in-flight text',
-      seq: 1,
-    },
-    {
-      type: 'replay_end',
-      sessionId: 'local-reload',
-      runId: 'run-1',
-    },
-  ])
+  ).toEqual(expectedSnapshot)
 
   // Simulate same-window reload on the exact same WebContents instance.
   sender.sent.length = 0
@@ -227,26 +235,7 @@ test('same-window reload re-hydrates active Local stream text via dispatcher', a
     sender.sent.map(
       (m) => (m.payload as Extract<Event, { type: 'stream' }>).value,
     ),
-  ).toEqual([
-    {
-      type: 'run_started',
-      sessionId: 'local-reload',
-      runId: 'run-1',
-      reset: true,
-    },
-    {
-      type: 'text_delta',
-      sessionId: 'local-reload',
-      runId: 'run-1',
-      delta: 'Active in-flight text',
-      seq: 1,
-    },
-    {
-      type: 'replay_end',
-      sessionId: 'local-reload',
-      runId: 'run-1',
-    },
-  ])
+  ).toEqual(expectedSnapshot)
 
   dispatcher.dispose()
   tracker.dispose()

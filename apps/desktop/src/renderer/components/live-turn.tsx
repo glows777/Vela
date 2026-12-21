@@ -27,7 +27,8 @@ export function hasLiveTurnIndicator(stream?: LiveStreamState): boolean {
     !stream.thinking.trim() &&
     !stream.thinkingActive &&
     !stream.text.trim() &&
-    !stream.tools.length
+    !stream.tools.length &&
+    !stream.pendingCommits?.length
   if (waiting || stream.thinkingActive) return true
   if (
     stream.tools.some(
@@ -93,7 +94,8 @@ export function LiveStreamTurn({
       !stream.thinking.trim() &&
       !stream.thinkingActive &&
       !stream.text.trim() &&
-      !stream.tools.length
+      !stream.tools.length &&
+      !stream.pendingCommits?.length
     if (waiting) return undefined
     const merged = [
       ...(stream.pendingCommits?.flatMap((c) => c.blocks ?? []) ?? []),

@@ -317,7 +317,7 @@ test('a replayed Local run draws the active buffered step, then streams the next
   expect(visibleStream(streams, 'local-2', messages['local-2']!)?.text).toBe('')
 })
 
-test('a Lark commit frame drops late fragments at or below its delta cursor', () => {
+test('a Lark live_turn_patch drops stale/duplicate revisions and applies subsequent revisions cleanly', () => {
   let streams: Record<string, LiveStreamState> = {}
   let messages: Record<string, Message[]> = {}
   const apply = (event: Parameters<typeof applyStreamEvent>[0]['event']) => {
@@ -329,49 +329,77 @@ test('a Lark commit frame drops late fragments at or below its delta cursor', ()
     }))
   }
 
-  apply({ type: 'run_started', sessionId: 'lark-d', runId: 'run-d' })
   apply({
-    type: 'text_delta',
+    type: 'live_turn_patch',
     sessionId: 'lark-d',
-    runId: 'run-d',
-    seq: 17,
-    delta: 'Status:',
+    baseRevision: 0,
+    revision: 1,
+    durableThroughSeq: 1,
+    patch: { kind: 'run_started', runId: 'run-d' },
   })
-  const commit = mapStreamRuntimeEvent(
-    {
-      seq: 23,
-      sessionId: 'lark-d',
-      runId: 'run-d',
-      projectId: null,
-      timestamp: '2026-12-07T00:00:00.000Z',
-      type: 'message_committed',
-      messageId: 'm-17',
-      message: { role: 'assistant', content: 'Status:' },
-    },
-    { deltaSeq: 17 },
-  )
-  expect(
-    commit?.type === 'message_committed' ? commit.deltaSeq : undefined,
-  ).toBe(17)
-  if (commit) apply(commit)
-
-  // The frame is a replay of the step the commit just closed: the preview stays as it was.
   apply({
-    type: 'text_delta',
+    type: 'live_turn_patch',
     sessionId: 'lark-d',
-    runId: 'run-d',
-    seq: 17,
-    delta: 'Status:',
+    baseRevision: 1,
+    revision: 2,
+    durableThroughSeq: 1,
+    patch: {
+      kind: 'deltas',
+      runId: 'run-d',
+      ops: [{ kind: 'text_delta', contentIndex: 0, delta: 'Status:' }],
+    },
+  })
+  apply({
+    type: 'live_turn_patch',
+    sessionId: 'lark-d',
+    baseRevision: 2,
+    revision: 3,
+    durableThroughSeq: 2,
+    patch: {
+      kind: 'step_committed',
+      runId: 'run-d',
+      messageId: 'm-17',
+      role: 'assistant',
+      committedToolIds: [],
+      stepText: 'Status:',
+      stepThinking: '',
+      stepBlocks: [{ type: 'text', text: 'Status:', index: 0 }],
+    },
+  })
+
+  // Stale/duplicate patch at revision <= 3 is ignored without duplicating the closed step.
+  apply({
+    type: 'live_turn_patch',
+    sessionId: 'lark-d',
+    baseRevision: 1,
+    revision: 2,
+    durableThroughSeq: 1,
+    patch: {
+      kind: 'deltas',
+      runId: 'run-d',
+      ops: [{ kind: 'text_delta', contentIndex: 0, delta: 'Status:' }],
+    },
   })
   expect(visibleStream(streams, 'lark-d', [])?.text).toBe('Status:')
 
-  // A frame past the cursor belongs to the next step and is drawn.
+  // Revision 4 belongs to the next step and is drawn.
   apply({
-    type: 'text_delta',
+    type: 'live_turn_patch',
     sessionId: 'lark-d',
-    runId: 'run-d',
-    seq: 18,
-    delta: 'Status: all checks passed.',
+    baseRevision: 3,
+    revision: 4,
+    durableThroughSeq: 2,
+    patch: {
+      kind: 'deltas',
+      runId: 'run-d',
+      ops: [
+        {
+          kind: 'text_delta',
+          contentIndex: 0,
+          delta: 'Status: all checks passed.',
+        },
+      ],
+    },
   })
   expect(visibleStream(streams, 'lark-d', [])?.text).toBe(
     'Status:\n\nStatus: all checks passed.',

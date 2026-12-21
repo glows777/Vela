@@ -683,6 +683,10 @@ export async function start() {
           delta.type === 'tool_output_delta' ||
           (delta.type === 'text_delta' &&
             !!live?.text &&
+            !live.textStepCommitted) ||
+          (delta.type === 'live_turn_patch' &&
+            delta.patch.kind === 'deltas' &&
+            !!live?.text &&
             !live.textStepCommitted)
         publish(
           applyStreamEvent({
