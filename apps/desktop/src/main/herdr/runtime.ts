@@ -16,6 +16,7 @@ import type {
 } from '../../shared/herdr.ts'
 import { extractLatestAssistantPreview } from '../notification-hud-model.ts'
 import { getHerdrApproval } from './approval-service.ts'
+import { createHerdrAssistantImageReader } from './assistant-images.ts'
 import { createHerdrAttachmentImageReader } from './attachment-images.ts'
 import type { LocalVelaCandidatesLister } from './binding.ts'
 import { HerdrClient, type HerdrClientOptions } from './client.ts'
@@ -177,6 +178,14 @@ export function createHerdrRuntime(
   })
   const attachmentImageReader = createHerdrAttachmentImageReader({
     client,
+    home: options?.home,
+    env: options?.env,
+    resizeImage: extras?.resizeAttachmentImage,
+  })
+  const assistantImageReader = createHerdrAssistantImageReader({
+    client,
+    resolveActiveBinding: (address) =>
+      transcriptService.resolveActiveBinding(address),
     home: options?.home,
     env: options?.env,
     resizeImage: extras?.resizeAttachmentImage,
@@ -349,6 +358,7 @@ export function createHerdrRuntime(
     modelControlService,
     slashCommandService,
     attachmentImageReader,
+    assistantImageReader,
     launchOptions: {
       home: options?.home,
       env: options?.env,
@@ -522,6 +532,7 @@ export function createHerdrRuntime(
       modelControlService.dispose()
       slashCommandService.clear()
       attachmentImageReader.clear()
+      assistantImageReader.clear()
       sideChatService.dispose()
       sessionTitleService.dispose()
       transcriptService.dispose()

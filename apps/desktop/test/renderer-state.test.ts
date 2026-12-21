@@ -1044,3 +1044,10 @@ test('collapsibles, find bar, jump pill, scroll fade, and NavPill invariants hol
   const { verifyM2M3Motion } = await import('./m2-m3-motion-renderer.ts')
   await verifyM2M3Motion(page, initialSettings, openRenderer)
 }, 30_000)
+
+test('assistant Markdown local/file images and image links render inline with lightbox and safe fallback (#1128)', async () => {
+  const { verifyAssistantMarkdownImages } = await import(
+    './assistant-images-renderer.ts'
+  )
+  await verifyAssistantMarkdownImages(page, initialSettings, openRenderer)
+}, 30_000)

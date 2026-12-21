@@ -10,15 +10,25 @@ import Markdown, {
   type AllowElement,
   type Components,
   type ExtraProps,
+  type UrlTransform,
 } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import {
+  decodeAssistantImageSentinel,
+  encodeAssistantImageSentinel,
+  parseAssistantImageMarkdownTarget,
+} from '../../shared/assistant-images.ts'
 import { vela } from '../vela.ts'
 import { CodeBlock } from './code-block.tsx'
 import {
   type CodeBlockScope,
   CodeBlockScopeContext,
 } from './code-block-state.ts'
-import { MarkdownImage } from './image-preview.tsx'
+import {
+  LocalMarkdownImage,
+  LocalMarkdownImageLink,
+  MarkdownImage,
+} from './image-preview.tsx'
 import { styles } from './message-styles.ts'
 
 type MarkdownRoot = Extract<Parameters<AllowElement>[2], { type: 'root' }>
@@ -67,9 +77,27 @@ const STAGGER_STEP_MS = 16
 const STAGGER_CAP_MS = 80
 const CJK_CHUNK_SIZE = 3
 
-function MessageLink({ children, href }: ComponentPropsWithoutRef<'a'>) {
+function MessageLink({
+  children,
+  href,
+  node,
+}: ComponentPropsWithoutRef<'a'> & ExtraProps) {
   const [failed, setFailed] = useState(false)
-  if (!href) return <>{children}</>
+  const localImagePath = decodeAssistantImageSentinel(href)
+  if (localImagePath) {
+    const wrapsImage = node?.children?.some(
+      (child) => child.type === 'element' && child.tagName === 'img',
+    )
+    if (wrapsImage) return <>{children}</>
+    return (
+      <LocalMarkdownImageLink key={localImagePath} path={localImagePath}>
+        {children}
+      </LocalMarkdownImageLink>
+    )
+  }
+  if (!href || !URL.canParse(href)) return <>{children}</>
+  const protocol = new URL(href).protocol
+  if (protocol !== 'http:' && protocol !== 'https:') return <>{children}</>
   return (
     <>
       <a
@@ -94,7 +122,14 @@ function MessageLink({ children, href }: ComponentPropsWithoutRef<'a'>) {
   )
 }
 
-const httpLink = (href: string) => {
+const markdownUrlTransform: UrlTransform = (href, key, node) => {
+  if (
+    (key === 'src' && node.tagName === 'img') ||
+    (key === 'href' && node.tagName === 'a')
+  ) {
+    const local = parseAssistantImageMarkdownTarget(href)
+    if (local) return encodeAssistantImageSentinel(local.path)
+  }
   if (!URL.canParse(href)) return ''
   const url = new URL(href)
   return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : ''
@@ -115,13 +150,21 @@ const MARKDOWN_COMPONENTS: Components = {
   a: MessageLink,
   pre: CodeBlock,
   table: MarkdownTable,
-  img: ({ src, alt }) => (
-    <MarkdownImage
-      key={src}
-      src={typeof src === 'string' ? src : undefined}
-      alt={alt}
-    />
-  ),
+  img: ({ src, alt }) => {
+    const localPath = decodeAssistantImageSentinel(
+      typeof src === 'string' ? src : undefined,
+    )
+    if (localPath) {
+      return <LocalMarkdownImage key={localPath} path={localPath} alt={alt} />
+    }
+    return (
+      <MarkdownImage
+        key={src}
+        src={typeof src === 'string' ? src : undefined}
+        alt={alt}
+      />
+    )
+  },
 }
 
 // Identify a top-level Markdown block by its source item and UTF-16 offset.
@@ -403,7 +446,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
       skipHtml
       remarkPlugins={REMARK_PLUGINS}
       rehypePlugins={rehypePlugins}
-      urlTransform={httpLink}
+      urlTransform={markdownUrlTransform}
       components={MARKDOWN_COMPONENTS}
     >
       {text}

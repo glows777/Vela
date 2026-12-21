@@ -15,6 +15,10 @@ import type {
 } from '../../shared/herdr.ts'
 import { getHerdrApproval, resolveHerdrApproval } from './approval-service.ts'
 import {
+  type HerdrAssistantImageReader,
+  readHerdrAssistantImage,
+} from './assistant-images.ts'
+import {
   type HerdrAttachmentImageReader,
   readHerdrAttachmentImage,
 } from './attachment-images.ts'
@@ -88,6 +92,7 @@ export type HerdrDispatchExtras = {
   modelControlService?: HerdrModelServiceLike
   slashCommandService?: HerdrSlashCommandServiceLike
   attachmentImageReader?: HerdrAttachmentImageReader
+  assistantImageReader?: HerdrAssistantImageReader
   launchOptions?: HerdrLaunchOptions
 }
 
@@ -334,6 +339,24 @@ export async function dispatchHerdrRequest(
         thumbnail: input.thumbnail,
         home: extras?.launchOptions?.home,
         env: extras?.launchOptions?.env,
+      })
+    }
+    case 'readAssistantImage': {
+      const input = assertReadAttachmentImageInput(request)
+      if (extras?.assistantImageReader) {
+        return extras.assistantImageReader.read(
+          input.terminal,
+          input.path,
+          input.thumbnail ? { thumbnail: true } : undefined,
+        )
+      }
+      return readHerdrAssistantImage(client, input.terminal, input.path, {
+        thumbnail: input.thumbnail,
+        home: extras?.launchOptions?.home,
+        env: extras?.launchOptions?.env,
+        resolveActiveBinding: transcriptService
+          ? (address) => transcriptService.resolveActiveBinding(address)
+          : undefined,
       })
     }
     case 'readScreen':

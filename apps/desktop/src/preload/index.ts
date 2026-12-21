@@ -99,6 +99,7 @@ const api: DesktopBridge = {
   messages: (input) => ask({ method: 'messages', input }),
   readUserImage: (input) => ask({ method: 'readImage', input }),
   readOutputImage: (input) => ask({ method: 'readImage', input }),
+  readWorkspaceImage: (input) => ask({ method: 'readImage', input }),
   loadExternalImage: (url) => ask({ method: 'loadExternalImage', url }),
   openLarkChat: (chatId) => ask({ method: 'openLarkChat', chatId }),
   openMessageLink: (url) => ask({ method: 'openMessageLink', url }),

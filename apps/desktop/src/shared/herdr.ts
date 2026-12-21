@@ -528,6 +528,12 @@ export type HerdrRequest =
       path: string
       thumbnail?: boolean
     }
+  | {
+      method: 'readAssistantImage'
+      terminal: string
+      path: string
+      thumbnail?: boolean
+    }
   | { method: 'readScreen'; terminal: string }
   | { method: 'openInHerdr'; terminal: string }
   | { method: 'renameSpace'; input: HerdrSpaceRenameInput }
@@ -592,6 +598,11 @@ export interface HerdrBridge<TMessage = unknown> {
     dataBase64: string,
   ): Promise<HerdrPutResult>
   readAttachmentImage(
+    terminal: string,
+    path: string,
+    options?: { thumbnail?: boolean },
+  ): Promise<string | undefined>
+  readAssistantImage?(
     terminal: string,
     path: string,
     options?: { thumbnail?: boolean },
