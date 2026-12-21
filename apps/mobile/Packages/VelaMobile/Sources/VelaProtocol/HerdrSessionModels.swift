@@ -44,6 +44,53 @@ extension CanonicalTurnSegment: Identifiable {
 
 extension CanonicalTurn: Identifiable {}
 
+public enum CanonicalTurnRenderSegment: Sendable, Equatable, Identifiable {
+    case steps(id: String, group: CanonicalTurnStepGroup)
+    case markdown(id: String, text: String)
+    case intelligentUi(id: String, source: String, isClosed: Bool)
+    case image(id: String, image: OutputImage)
+
+    public var id: String {
+        switch self {
+        case .steps(let id, _),
+             .markdown(let id, _),
+             .intelligentUi(let id, _, _),
+             .image(let id, _):
+            id
+        }
+    }
+}
+
+public extension CanonicalTurn {
+    /// Expands host-projected `.markdown` segments into interleaved `.markdown` and `.intelligentUi`
+    /// render segments with stable per-turn IDs (`\(id):iui:\(index)`) across streaming settle.
+    var renderSegments: [CanonicalTurnRenderSegment] {
+        var result: [CanonicalTurnRenderSegment] = []
+        var mdIndex = 0
+        var iuiIndex = 0
+        for segment in segments {
+            switch segment {
+            case .steps(let segId, let group):
+                result.append(.steps(id: segId, group: group))
+            case .image(let segId, let image):
+                result.append(.image(id: segId, image: image))
+            case .markdown(_, let text):
+                for part in VelaUiFenceSplitter.split(text) {
+                    switch part {
+                    case .markdown(let md):
+                        result.append(.markdown(id: "\(id):md:\(mdIndex)", text: md))
+                        mdIndex += 1
+                    case .intelligentUi(let source, let isClosed):
+                        result.append(.intelligentUi(id: "\(id):iui:\(iuiIndex)", source: source, isClosed: isClosed))
+                        iuiIndex += 1
+                    }
+                }
+            }
+        }
+        return result
+    }
+}
+
 public extension CanonicalTurnStepGroup {
     var isRunning: Bool { runningCount > 0 }
     var hasError: Bool { errorCount > 0 }

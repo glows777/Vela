@@ -20,6 +20,7 @@ export const BRIDGE_MAX_JSON_BYTES = 16 * 1024 * 1024
 const MAX_REQUEST_ID_LENGTH = 128
 const MAX_URL_LENGTH = 2048
 const MAX_GROUP_LENGTH = 128
+const MAX_SECRET_LENGTH = 512
 
 const BridgeErrorCodeSchema = z
   .enum([
@@ -71,6 +72,7 @@ const BridgeNotificationSettingsSchema = z
     barkGroup: z.string().nullable(),
     larkEnabled: z.boolean(),
     larkWebhookUrl: z.string().nullable(),
+    larkWebhookSecret: z.string().nullable().optional(),
     notifyOnBlocked: z.boolean(),
     notifyOnTurnComplete: z.boolean(),
   })
@@ -100,7 +102,7 @@ const BridgeTestNotificationResultSchema = z
   .meta({ id: 'BridgeTestNotificationResult' })
 
 const BridgeRequestScopeSchema = z
-  .enum(['herdr', 'workspace', 'bridge'])
+  .enum(['herdr', 'workspace', 'bridge', 'ui'])
   .meta({ id: 'BridgeRequestScope' })
 
 export type BridgeErrorPayload = z.infer<typeof BridgeErrorPayloadSchema>
@@ -133,7 +135,7 @@ export type BridgeClientFrame =
   | { type: 'ping' }
   | { type: 'pong' }
 
-function optionalWebhookUrlSchema(field: string) {
+function optionalPrintableStringSchema(field: string, maxLength: number) {
   return z
     .unknown()
     .transform((value, ctx): string | null | undefined => {
@@ -149,15 +151,24 @@ function optionalWebhookUrlSchema(field: string) {
       const trimmed = value.trim()
       if (trimmed.length === 0) return null
       if (
-        trimmed.length > MAX_URL_LENGTH ||
+        trimmed.length > maxLength ||
         PROTOCOL_CONTROL_CHARS_RE.test(trimmed)
       ) {
         ctx.addIssue({
           code: 'custom',
-          message: `${field} must be <= ${MAX_URL_LENGTH} printable characters`,
+          message: `${field} must be <= ${maxLength} printable characters`,
         })
         return z.NEVER
       }
+      return trimmed
+    })
+    .optional()
+}
+
+function optionalWebhookUrlSchema(field: string) {
+  return optionalPrintableStringSchema(field, MAX_URL_LENGTH).transform(
+    (trimmed, ctx): string | null | undefined => {
+      if (trimmed === undefined || trimmed === null) return trimmed
       let parsed: URL
       try {
         parsed = new URL(trimmed)
@@ -190,37 +201,18 @@ function optionalWebhookUrlSchema(field: string) {
         return z.NEVER
       }
       return trimmed
-    })
-    .optional()
+    },
+  )
 }
 
-const optionalGroupSchema = z
-  .unknown()
-  .transform((value, ctx): string | null | undefined => {
-    if (value === undefined) return undefined
-    if (value === null) return null
-    if (typeof value !== 'string') {
-      ctx.addIssue({
-        code: 'custom',
-        message: 'barkGroup must be a string or null',
-      })
-      return z.NEVER
-    }
-    const trimmed = value.trim()
-    if (trimmed.length === 0) return null
-    if (
-      trimmed.length > MAX_GROUP_LENGTH ||
-      PROTOCOL_CONTROL_CHARS_RE.test(trimmed)
-    ) {
-      ctx.addIssue({
-        code: 'custom',
-        message: `barkGroup must be <= ${MAX_GROUP_LENGTH} printable characters`,
-      })
-      return z.NEVER
-    }
-    return trimmed
-  })
-  .optional()
+const optionalGroupSchema = optionalPrintableStringSchema(
+  'barkGroup',
+  MAX_GROUP_LENGTH,
+)
+
+function optionalSecretSchema(field: string) {
+  return optionalPrintableStringSchema(field, MAX_SECRET_LENGTH)
+}
 
 function optionalBooleanField(field: string) {
   return z
@@ -237,6 +229,7 @@ const BridgeNotificationSettingsPatchSchema = z
     barkGroup: optionalGroupSchema,
     larkEnabled: optionalBooleanField('larkEnabled'),
     larkWebhookUrl: optionalWebhookUrlSchema('larkWebhookUrl'),
+    larkWebhookSecret: optionalSecretSchema('larkWebhookSecret'),
     notifyOnBlocked: optionalBooleanField('notifyOnBlocked'),
     notifyOnTurnComplete: optionalBooleanField('notifyOnTurnComplete'),
   })
@@ -281,7 +274,12 @@ const BridgeClientReqFrameSchema = z.object({
     }
   }),
   scope: z.unknown().superRefine((val, ctx) => {
-    if (val !== 'herdr' && val !== 'workspace' && val !== 'bridge') {
+    if (
+      val !== 'herdr' &&
+      val !== 'workspace' &&
+      val !== 'bridge' &&
+      val !== 'ui'
+    ) {
       ctx.addIssue({
         code: 'custom',
         message: `Unsupported request scope: ${String(val)}`,
@@ -392,6 +390,9 @@ export function validateBridgeNotificationSettingsPatch(
   }
   if (parsed.data.larkWebhookUrl !== undefined) {
     out.larkWebhookUrl = parsed.data.larkWebhookUrl
+  }
+  if (parsed.data.larkWebhookSecret !== undefined) {
+    out.larkWebhookSecret = parsed.data.larkWebhookSecret
   }
   if (parsed.data.notifyOnBlocked !== undefined) {
     out.notifyOnBlocked = parsed.data.notifyOnBlocked

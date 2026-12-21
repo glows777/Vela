@@ -1,10 +1,12 @@
 import {
   Box,
   Info,
+  Layers,
   type LucideIcon,
   MessagesSquare,
   ScrollText,
   Settings,
+  Smartphone,
   Sparkles,
   Terminal,
 } from 'lucide-react'
@@ -19,7 +21,9 @@ import { General } from './general.tsx'
 import { Lark } from './lark.tsx'
 import { LogsData } from './logs-data.tsx'
 import { Models } from './models.tsx'
+import { SettingsArtifacts } from './settings-artifacts.tsx'
 import { SettingsHerdr } from './settings-herdr.tsx'
+import { SettingsMobile } from './settings-mobile.tsx'
 import { styles } from './settings-page-styles.ts'
 
 export type SettingsSection =
@@ -27,6 +31,8 @@ export type SettingsSection =
   | 'models'
   | 'lark'
   | 'herdr'
+  | 'mobile'
+  | 'artifacts'
   | 'environments'
   | 'logs'
   | 'about'
@@ -36,6 +42,8 @@ const SECTIONS: { id: SettingsSection; label: string; icon: LucideIcon }[] = [
   { id: 'models', label: 'Models', icon: Sparkles },
   { id: 'lark', label: 'Lark', icon: MessagesSquare },
   { id: 'herdr', label: 'Herdr', icon: Terminal },
+  { id: 'mobile', label: 'Mobile', icon: Smartphone },
+  { id: 'artifacts', label: 'Artifacts', icon: Layers },
   { id: 'environments', label: 'Environments', icon: Box },
   { id: 'logs', label: 'Logs & Data', icon: ScrollText },
   { id: 'about', label: 'About', icon: Info },
@@ -128,6 +136,10 @@ export function SettingsPage({
               <Lark settings={settings.lark} />
             ) : section === 'herdr' ? (
               <SettingsHerdr />
+            ) : section === 'mobile' ? (
+              <SettingsMobile />
+            ) : section === 'artifacts' ? (
+              <SettingsArtifacts />
             ) : section === 'models' ? (
               <Models settings={settings} />
             ) : section === 'environments' ? (

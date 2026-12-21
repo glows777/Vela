@@ -8,15 +8,13 @@
  * 2-space-indented assistant prose below `> <prompt>`, `● <tool>`, or `▸/▾ Thought ...`.
  */
 
+import { markdownAlnumForms } from '../../../../shared/herdr-live-match.ts'
+import { consumeStyledEscape, type SgrCellStyle } from '../../ansi.ts'
 import {
-  edgeChar,
-  markdownAlnumForms,
-  sliceTailSafe,
-  truncatePreviewUtf8,
-  visualWidth,
-} from '../../../../shared/herdr-live-match.ts'
-import { skipStyledAnsi, stripAnsi } from '../../ansi.ts'
-import { stitchScrolled } from '../../screen-stitch.ts'
+  finalizeScrolledPreviewSnapshot,
+  joinWrappedPreviewLines,
+  splitStyledScreenLines,
+} from '../../screen-stitch.ts'
 
 export type AgyLivePreviewSnapshot = {
   text: string
@@ -34,10 +32,6 @@ export type AgyExtractOptions = {
 
 const DEFAULT_AGY_MAX_BYTES = 64 * 1024
 
-const SGR_AT_START_RE =
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: inspect SGR styling for expanded dim/italic thinking lines
-  /^\x1b\[([0-9;]*)m/
-
 const SOLID_RULE_RE = /^[─━]{8,}$/
 const AGY_SPINNER_RE = /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣷⣯⣟⡿⢿⣻⣽⣾]\s+\S/u
 const AGY_TIP_RE = /^└\s+Tip:\s/u
@@ -54,7 +48,6 @@ const AGY_BANNER_RE = /\bAntigravity\s+CLI\b/i
 const AGY_EXPAND_RE = /\(ctrl\+o\s+to\s+expand\)/iu
 const AGY_PROSE_TOOL_LINE_RE = /^\s*[└⎿]/u
 const AGY_TOOL_CONNECTOR_LINE_RE = /^\s*[└⎿├│]/u
-const CJK_RE = /[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}]/u
 const NON_ALNUM_RE = /[^\p{L}\p{N}]/gu
 const ALNUM_CHAR_RE = /[\p{L}\p{N}]/u
 const MD_LINK_RE = /\[([^\]]+)\]\([^)\s\n]+\)/g
@@ -73,59 +66,26 @@ function analyzeAgyRowStyle(rawLine: string): {
   isMutedThinking: boolean
   hasPlainDefaultProse: boolean
 } {
-  let faint = false
-  let italic = false
-  let fg = false
+  const style: SgrCellStyle = {
+    faint: false,
+    italic: false,
+    fg: false,
+    bg: false,
+  }
   let mutedChars = 0
   let plainDefaultChars = 0
   let pos = 0
 
   while (pos < rawLine.length) {
-    if (rawLine[pos] === '\x1b' || rawLine[pos] === '\x18') {
-      const sgr = SGR_AT_START_RE.exec(rawLine.slice(pos))
-      if (sgr) {
-        const codes = sgr[1] ? sgr[1].split(';').map(Number) : [0]
-        for (let i = 0; i < codes.length; i++) {
-          const c = codes[i]!
-          if (c === 0) {
-            faint = false
-            italic = false
-            fg = false
-          } else if (c === 2) {
-            faint = true
-          } else if (c === 22) {
-            faint = false
-          } else if (c === 3) {
-            italic = true
-          } else if (c === 23) {
-            italic = false
-          } else if ((c >= 30 && c <= 37) || (c >= 90 && c <= 97)) {
-            fg = true
-          } else if (c === 39) {
-            fg = false
-          } else if (c === 38 || c === 48 || c === 58) {
-            if (codes[i + 1] === 5 && codes[i + 2] !== undefined) {
-              if (c === 38) fg = true
-              i += 2
-            } else if (codes[i + 1] === 2 && codes[i + 4] !== undefined) {
-              if (c === 38) fg = true
-              i += 4
-            }
-          }
-        }
-        pos += sgr[0].length
-        continue
-      }
-      const otherLength = skipStyledAnsi(rawLine, pos)
-      if (otherLength > 0) {
-        pos += otherLength
-        continue
-      }
+    const escLen = consumeStyledEscape(rawLine, pos, style)
+    if (escLen > 0) {
+      pos += escLen
+      continue
     }
     const ch = rawLine[pos]!
     if (!/\s/.test(ch)) {
-      if (italic || faint) mutedChars++
-      else if (!fg) plainDefaultChars++
+      if (style.italic || style.faint) mutedChars++
+      else if (!style.fg) plainDefaultChars++
     }
     pos++
   }
@@ -457,43 +417,6 @@ function hasLatestVisiblePromptMatching(
   return false
 }
 
-function joinAgyLines(
-  entries: readonly { text: string; rawClean: string }[],
-  width: number,
-): string {
-  if (entries.length === 0) return ''
-  let out = entries[0]!.text
-  for (let i = 1; i < entries.length; i++) {
-    const cur = entries[i]!.text
-    const before = entries[i - 1]!.rawClean
-    const wrapped =
-      cur.length > 0 &&
-      before.length > 0 &&
-      CJK_RE.test(edgeChar(before, true)) &&
-      CJK_RE.test(edgeChar(cur, false)) &&
-      visualWidth(before) >= width - 2
-    out += wrapped ? cur : `\n${cur}`
-  }
-  return out.trimEnd()
-}
-
-function capTextWithTail(
-  full: string,
-  prevText: string | undefined,
-  prevTail: string | undefined,
-  maxBytes: number,
-): { text: string; tail?: string } {
-  if (!full) return { text: '' }
-  if (prevTail === undefined && Buffer.byteLength(full, 'utf8') <= maxBytes) {
-    return { text: full }
-  }
-  const keepPrev = prevTail !== undefined && Boolean(prevText)
-  return {
-    text: keepPrev ? prevText! : truncatePreviewUtf8(full, maxBytes),
-    tail: sliceTailSafe(full, maxBytes),
-  }
-}
-
 /**
  * Extracts fail-closed live streaming prose (and expanded thinking) from an `agy`
  * terminal screen snapshot (plain or ANSI-styled).
@@ -505,13 +428,9 @@ export function extractAgySnapshot(
 ): AgyLivePreviewSnapshot | null {
   if (!rawScreen || options?.isAltBuffer) return null
   const maxBytes = options?.maxBytes ?? DEFAULT_AGY_MAX_BYTES
-  const rawLines = rawScreen.split(/\r?\n/).map((l) => l.trimEnd())
-  const cleanLines = rawLines.map((l) => stripAnsi(l).trimEnd())
-  while (cleanLines.length > 0 && !cleanLines.at(-1)!.trim()) {
-    cleanLines.pop()
-    rawLines.pop()
-  }
-  if (cleanLines.length < 4) return null
+  const split = splitStyledScreenLines(rawScreen)
+  if (!split) return null
+  const { rawLines, cleanLines } = split
 
   // 1. Anchor bottom composer rule and active working footer (`esc to cancel`).
   let bottomDiv = -1
@@ -694,57 +613,16 @@ export function extractAgySnapshot(
 
   if (expandedThinking && thinkingEntries.length === 0) return null
 
-  let visibleThinking = joinAgyLines(thinkingEntries, screenWidth)
-  let visibleProse = joinAgyLines(proseEntries, screenWidth)
+  const visibleThinking = joinWrappedPreviewLines(thinkingEntries, screenWidth)
+  const visibleProse = joinWrappedPreviewLines(proseEntries, screenWidth)
   if (visibleProse && AGY_EXPAND_RE.test(visibleProse)) {
     return null
   }
-  if (!visibleThinking && !visibleProse) return null
-
-  if (scrolled) {
-    if (visibleThinking && visibleProse) {
-      const stitchedThinking = stitchScrolled(
-        previous?.thinkingTail ?? previous?.thinking,
-        visibleThinking,
-      )
-      visibleThinking =
-        stitchedThinking ?? previous?.thinking ?? visibleThinking
-    } else if (visibleThinking) {
-      const stitched = stitchScrolled(
-        previous?.thinkingTail ?? previous?.thinking,
-        visibleThinking,
-      )
-      if (!stitched) return null
-      visibleThinking = stitched
-    } else {
-      const stitched = stitchScrolled(
-        previous?.tail ?? previous?.text,
-        visibleProse,
-      )
-      if (!stitched) return null
-      visibleProse = stitched
-      if (previous?.thinking) visibleThinking = previous.thinking
-    }
-  }
-
-  const proseCapped = capTextWithTail(
+  return finalizeScrolledPreviewSnapshot({
     visibleProse,
-    previous?.text,
-    previous?.tail,
-    maxBytes,
-  )
-  const thinkingCapped = capTextWithTail(
     visibleThinking,
-    previous?.thinking,
-    previous?.thinkingTail,
+    scrolled,
+    previous,
     maxBytes,
-  )
-  if (!proseCapped.text && !thinkingCapped.text) return null
-
-  return {
-    text: proseCapped.text,
-    ...(thinkingCapped.text ? { thinking: thinkingCapped.text } : {}),
-    ...(proseCapped.tail ? { tail: proseCapped.tail } : {}),
-    ...(thinkingCapped.tail ? { thinkingTail: thinkingCapped.tail } : {}),
-  }
+  })
 }

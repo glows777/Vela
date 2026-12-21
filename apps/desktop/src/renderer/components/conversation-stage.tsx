@@ -92,6 +92,10 @@ export type HerdrConversationSource = ConversationStageBase & {
     hasRawLivePreview: boolean
     optimisticIds?: ReadonlySet<string>
     optimisticCount: number
+    actionsById?: ReadonlyMap<
+      string,
+      ComponentProps<typeof MessageView>['messageActions']
+    >
   }
 }
 
@@ -103,10 +107,14 @@ export type DaemonConversationSource = ConversationStageBase & {
     group?: boolean
     activeTodoToolId?: string | null
     activeRunId?: string
-    actionsForPart?: ComponentProps<typeof MessageView>['actionsForPart']
+    partActionHandlers?: ComponentProps<
+      typeof MessageView
+    >['partActionHandlers']
+    messageActions?: ComponentProps<typeof MessageView>['messageActions']
     retryPrompts?: ReadonlyMap<string, string>
     canRetryMessages?: boolean
-    onRetry?: (prompt: string, messageId: string) => void
+    onRetry?: ComponentProps<typeof MessageView>['onRetry']
+    onReply?: ComponentProps<typeof MessageView>['onReply']
   }
 }
 
@@ -241,8 +249,13 @@ function TurnList({
 }) {
   const { turns, emptyContent, renderSpecialTurn } = source
   if (source.kind === 'herdr') {
-    const { assistantLabel, trailing, optimisticIds, hasRawLivePreview } =
-      source.herdr
+    const {
+      assistantLabel,
+      trailing,
+      optimisticIds,
+      hasRawLivePreview,
+      actionsById,
+    } = source.herdr
     if (turns.length === 0 && !hasRawLivePreview) {
       return <>{emptyContent}</>
     }
@@ -264,6 +277,7 @@ function TurnList({
               trailing={isRevealingTarget ? trailing : null}
               assistantLabel={assistantLabel}
               isPending={isPending}
+              messageActions={actionsById?.get(message.id)}
             />
           )
         })}
@@ -275,10 +289,12 @@ function TurnList({
     group,
     activeTodoToolId,
     activeRunId,
-    actionsForPart,
+    partActionHandlers,
+    messageActions,
     retryPrompts,
     canRetryMessages,
     onRetry,
+    onReply,
   } = source.daemon
 
   if (turns.length === 0) {
@@ -297,9 +313,11 @@ function TurnList({
             message={message}
             group={group}
             activeTodoToolId={activeTodoToolId}
-            actionsForPart={actionsForPart}
+            partActionHandlers={partActionHandlers}
+            messageActions={messageActions}
             retryPrompt={retryPrompts?.get(message.id)}
             onRetry={canRetryMessages ? onRetry : undefined}
+            onReply={onReply}
             hideActions={Boolean(
               activeRunId &&
                 message.role === 'assistant' &&
@@ -385,7 +403,7 @@ function HerdrConversationBody({
   return (
     <div
       ref={listWrapRef}
-      className="vela-transcript-list flex flex-1 flex-col gap-3 w-full"
+      className="vela-transcript-list flex flex-1 flex-col gap-[26px] w-full"
     >
       <PagingHeader
         paging={source.paging}

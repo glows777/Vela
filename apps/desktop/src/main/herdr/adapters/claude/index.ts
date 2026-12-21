@@ -33,12 +33,12 @@ import {
 import { ADAPTER_CAPABILITIES } from '../capabilities.ts'
 import {
   extractArgvFlagValue,
+  extractTitleFromJsonlHead,
   isValidUuidStem,
   jsonlStem,
   listEngineFileCandidates,
   makeFileBinding,
   makePendingBinding,
-  summarizeCandidateTitle,
   validateTranscriptPath,
 } from '../shared.ts'
 import type { HerdrEngineAdapter } from '../types.ts'
@@ -123,27 +123,15 @@ function claudeIdFromPath(filePath: string): string | null {
 }
 
 function extractClaudeTitleFromHead(headText: string): string | undefined {
-  for (const line of headText.split('\n')) {
-    const trimmed = line.trim()
-    if (!trimmed) continue
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(trimmed)
-    } catch {
-      continue
-    }
-    const rec = asRecord(parsed)
-    if (!rec) continue
-    let candidate = ''
+  return extractTitleFromJsonlHead(headText, (rec) => {
     if (rec.type === 'summary' && typeof rec.summary === 'string') {
-      candidate = rec.summary
-    } else if (rec.type === 'user') {
-      candidate = extractTextContent(asRecord(rec.message)?.content)
+      return rec.summary
     }
-    const title = summarizeCandidateTitle(candidate)
-    if (title) return title
-  }
-  return undefined
+    if (rec.type === 'user') {
+      return extractTextContent(asRecord(rec.message)?.content)
+    }
+    return undefined
+  })
 }
 
 export const claudeAdapter: HerdrEngineAdapter = {
@@ -321,13 +309,12 @@ export const claudeAdapter: HerdrEngineAdapter = {
     }
   },
 
-  async runSideChatFollowUp(host, thread, question, deadlineMs, signal) {
-    return runForkFollowUpTurn(
+  runSideChatFollowUp: (host, thread, question, deadlineMs, signal) =>
+    runForkFollowUpTurn(
       host.runCommand,
       thread as typeof thread & { engine: 'claude' },
       question,
       deadlineMs,
       signal,
-    )
-  },
+    ),
 }

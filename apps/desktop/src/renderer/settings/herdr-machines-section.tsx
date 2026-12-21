@@ -9,12 +9,11 @@ import { type FormEvent, useId, useState } from 'react'
 import type { HerdrMachine, HerdrSnapshot } from '../../shared/herdr.ts'
 import { Field, Input } from '../components/field.tsx'
 import { errorMessage } from '../errors.ts'
-import { styles as formStyles } from '../frame/new-project-styles.ts'
+import { RenameFieldDialog } from '../herdr/rename-field-dialog.tsx'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { CopyIcon } from '../ui/copy-icon.tsx'
-import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { Switch } from '../ui/switch.tsx'
 import { vela } from '../vela.ts'
@@ -55,95 +54,37 @@ function RenameMachineDialog({
   machine: HerdrMachine | null
   onOpenChange: (open: boolean) => void
 }) {
-  const inputId = useId()
-  const targetName = machine?.name ?? ''
-  const [value, setValue] = useState(targetName)
-  const [tracked, setTracked] = useState(targetName)
-  const [pending, setPending] = useState(false)
-  const [error, setError] = useState('')
-
-  if (tracked !== targetName) {
-    setTracked(targetName)
-    setValue(targetName)
-    setError('')
-    setPending(false)
-  }
-
-  const handleSubmit = async (event: FormEvent) => {
-    event.preventDefault()
-    if (!machine || pending) return
-    const trimmed = value.trim()
-    if (!trimmed) {
-      setError('Enter a machine name.')
-      return
-    }
-    if (trimmed === machine.name) {
-      onOpenChange(false)
-      return
-    }
-    setPending(true)
-    setError('')
-    try {
-      await vela.herdr.machineRename({
-        machine: machine.name,
-        newName: trimmed,
-      })
-      onOpenChange(false)
-    } catch (cause) {
-      setError(errorMessage(cause))
-    } finally {
-      setPending(false)
-    }
-  }
-
   return (
-    <Dialog open={machine !== null} onOpenChange={onOpenChange}>
-      <DialogContent
-        title="Rename machine"
-        description={
-          machine
-            ? `Rename “${machine.name}” locally in herdr-core. Terminal addresses update to <new-name>/<id>.`
-            : undefined
-        }
-        className="w-[min(420px,calc(100vw-32px))]"
-      >
-        <form
-          className={formStyles.form}
-          onSubmit={(event) => void handleSubmit(event)}
-        >
-          <Field
-            label="Machine name"
-            htmlFor={inputId}
-            note="Letters, digits, '.', '-', or '_'."
-            error={error || undefined}
-          >
-            <Input
-              id={inputId}
-              value={value}
-              disabled={pending}
-              maxLength={64}
-              placeholder="e.g. buildbox"
-              autoComplete="off"
-              spellCheck={false}
-              onChange={(event) => {
-                setValue(event.target.value)
-                if (error) setError('')
-              }}
-            />
-          </Field>
-          <div className={formStyles.actions}>
-            <DialogClose asChild>
-              <Button type="button" variant="secondary" disabled={pending}>
-                Cancel
-              </Button>
-            </DialogClose>
-            <Button type="submit" variant="primary" loading={pending}>
-              Save
-            </Button>
-          </div>
-        </form>
-      </DialogContent>
-    </Dialog>
+    <RenameFieldDialog
+      open={machine !== null}
+      targetKey={machine?.name ?? null}
+      initialValue={machine?.name ?? ''}
+      title="Rename machine"
+      description={
+        machine
+          ? `Rename “${machine.name}” locally in herdr-core. Terminal addresses update to <new-name>/<id>.`
+          : undefined
+      }
+      fieldLabel="Machine name"
+      fieldNote="Letters, digits, '.', '-', or '_'."
+      placeholder="e.g. buildbox"
+      maxLength={64}
+      autoComplete="off"
+      spellCheck={false}
+      useLoadingButton
+      onOpenChange={onOpenChange}
+      onSave={async (raw) => {
+        if (!machine) return false
+        const trimmed = raw.trim()
+        if (!trimmed) throw new Error('Enter a machine name.')
+        if (trimmed === machine.name) return undefined
+        await vela.herdr.machineRename({
+          machine: machine.name,
+          newName: trimmed,
+        })
+        return undefined
+      }}
+    />
   )
 }
 

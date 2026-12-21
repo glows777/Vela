@@ -100,6 +100,15 @@ export function createHerdrBridge(): HerdrBridge<Message> {
           ? { thumbnail: options.thumbnail }
           : {}),
       }),
+    readAssistantImage: (terminal, path, options) =>
+      ask({
+        method: 'readAssistantImage',
+        terminal,
+        path,
+        ...(options?.thumbnail !== undefined
+          ? { thumbnail: options.thumbnail }
+          : {}),
+      }),
     readScreen: (terminal) => ask({ method: 'readScreen', terminal }),
     openInHerdr: (terminal) => ask({ method: 'openInHerdr', terminal }),
     renameSpace: (input) => ask({ method: 'renameSpace', input }),
@@ -198,5 +207,12 @@ export function createHerdrBridge(): HerdrBridge<Message> {
       ask({ method: 'getModelControl', terminal, refresh }),
     applyModelChange: (input) => ask({ method: 'applyModelChange', input }),
     listCommands: (terminal) => ask({ method: 'listCommands', terminal }),
+    enqueueMessage: (input) => ask({ method: 'enqueueMessage', input }),
+    steerMessage: (input) => ask({ method: 'steerMessage', input }),
+    sendQueuedNow: (input) => ask({ method: 'sendQueuedNow', input }),
+    takeQueuedMessage: (input) => ask({ method: 'takeQueuedMessage', input }),
+    removeQueuedMessage: (input) =>
+      ask({ method: 'removeQueuedMessage', input }),
+    clearQueue: (terminal) => ask({ method: 'clearQueue', terminal }),
   }
 }

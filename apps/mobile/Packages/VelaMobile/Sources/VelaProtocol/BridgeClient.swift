@@ -384,6 +384,25 @@ public actor BridgeClient {
         )
     }
 
+    /// Compiles a `vela-ui` JSX/TS source block on the Host Bridge (`scope: "ui"`, `method: "compile"`).
+    public func compileIntelligentUi(
+        source: String,
+        streaming: Bool = false,
+        includeRuntime: Bool = false,
+        timeoutSeconds: Double? = nil
+    ) async throws -> VelaUiCompileResult {
+        try await sendRequest(
+            scope: .ui,
+            payload: UIScopeRequest.compile(
+                source: source,
+                streaming: streaming,
+                includeRuntime: includeRuntime
+            ),
+            as: VelaUiCompileResult.self,
+            timeoutSeconds: timeoutSeconds
+        )
+    }
+
     private func sendRawRequest<Payload: Encodable & Sendable>(
         scope: BridgeRequestScope,
         payload: Payload,

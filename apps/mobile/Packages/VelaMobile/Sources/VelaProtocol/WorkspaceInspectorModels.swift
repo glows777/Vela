@@ -22,8 +22,18 @@ extension WorkspaceChangedFile: Identifiable {
     public var id: String { "\(staged ? "S" : "U"):\(path)" }
 }
 
-extension WorkspaceCommitSummary: Identifiable {
+extension WorkspaceCommitSummary: Hashable, Identifiable {
     public var id: String { sha }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(sha)
+        hasher.combine(shortSha)
+        hasher.combine(subject)
+        hasher.combine(body)
+        hasher.combine(author)
+        hasher.combine(relativeTime)
+        hasher.combine(unpushed)
+    }
 }
 
 extension WorkspaceCommitFile: Identifiable {

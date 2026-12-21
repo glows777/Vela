@@ -89,6 +89,7 @@
       }
       | { type: 'tool'; id: string; index?: number }
   interface LiveToolSnapshot
+    details?: unknown
     durationMs?: number | undefined
     finishSeq?: number | undefined
     id: string
@@ -138,6 +139,7 @@
       isError: boolean
       durationMs?: number
       output?: string
+      details?: unknown
       result?: unknown
       seq: number
       }

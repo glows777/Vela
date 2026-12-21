@@ -22,7 +22,10 @@ import {
   parseBridgeClientFrameFromRaw,
   validateBridgeNotificationSettingsPatch,
 } from '../shared/protocol/bridge-contract.ts'
-import { BridgeRpcError } from '../shared/protocol/methods.ts'
+import {
+  type BridgeRequestScope,
+  BridgeRpcError,
+} from '../shared/protocol/methods.ts'
 
 export {
   BRIDGE_DEFAULT_HOST,
@@ -34,9 +37,27 @@ export {
   type BridgeInfo,
   type BridgeNotificationChannel,
   type BridgeNotificationSettings,
+  type BridgeRequestScope,
   BridgeRpcError,
   type BridgeTestNotificationResult,
   type BridgeTestNotificationTarget,
+}
+
+export type BridgeNotificationSettingsPatch =
+  Partial<BridgeNotificationSettings>
+
+export function sanitizeNotificationSettingsForWire(
+  settings: BridgeNotificationSettings,
+): Omit<BridgeNotificationSettings, 'larkWebhookSecret'> {
+  return {
+    barkEnabled: settings.barkEnabled,
+    barkUrl: settings.barkUrl,
+    barkGroup: settings.barkGroup,
+    larkEnabled: settings.larkEnabled,
+    larkWebhookUrl: settings.larkWebhookUrl,
+    notifyOnBlocked: settings.notifyOnBlocked,
+    notifyOnTurnComplete: settings.notifyOnTurnComplete,
+  }
 }
 
 export const DEFAULT_BRIDGE_NOTIFICATION_SETTINGS: BridgeNotificationSettings =
@@ -95,6 +116,6 @@ export function parseBridgeClientFrame(raw: string): BridgeClientFrame {
 
 export function validateNotificationSettingsPatch(
   value: unknown,
-): Partial<BridgeNotificationSettings> {
+): BridgeNotificationSettingsPatch {
   return validateBridgeNotificationSettingsPatch(value)
 }

@@ -55,6 +55,7 @@ export const HERDR_METHODS = [
   'interrupt',
   'put',
   'readAttachmentImage',
+  'readAssistantImage',
   'readScreen',
   'openInHerdr',
   'renameSpace',
@@ -80,6 +81,12 @@ export const HERDR_METHODS = [
   'getModelControl',
   'applyModelChange',
   'listCommands',
+  'enqueueMessage',
+  'steerMessage',
+  'sendQueuedNow',
+  'takeQueuedMessage',
+  'removeQueuedMessage',
+  'clearQueue',
 ] as const
 
 export const HERDR_CONNECTION_STATES = [
@@ -96,7 +103,7 @@ export type BridgeErrorCode =
   | 'herdr_error'
   | 'internal_error'
 
-export type BridgeRequestScope = 'herdr' | 'workspace' | 'bridge'
+export type BridgeRequestScope = 'herdr' | 'workspace' | 'bridge' | 'ui'
 
 export class BridgeRpcError extends Error {
   readonly code: BridgeErrorCode

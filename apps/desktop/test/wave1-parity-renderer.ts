@@ -127,24 +127,99 @@ export async function verifyWave1Parity(
             openedFolders,
             createdRoutines,
             defaultDriver: settings.defaultDriver,
+            defaultTerminal: settings.defaultTerminal,
+            terminalAppearance: settings.terminalAppearance,
             notificationsMuted: settings.notificationsMuted,
           }),
         },
       })
 
+      let persistedDefaultTerminal = settings.defaultTerminal ?? 'auto'
+      let persistedTerminalAppearance = settings.terminalAppearance ?? 'system'
+
       const bridge: Partial<DesktopBridge> = {
         settings: async () => ({ ...settings }),
         savePreferences: async (patch) => {
           prefPatches.push({ ...patch })
+          // Simulate real main-process async disk persistence occurring AFTER
+          // store.savePreferences publishes optimistic settings to React.
+          if (
+            patch.defaultTerminal !== undefined ||
+            patch.terminalAppearance !== undefined
+          ) {
+            await new Promise((r) => setTimeout(r, 40))
+          }
           if (patch.defaultDriver !== undefined) {
             settings.defaultDriver =
               patch.defaultDriver === 'vela' ? undefined : patch.defaultDriver
+          }
+          if (patch.defaultTerminal !== undefined) {
+            settings.defaultTerminal = patch.defaultTerminal
+            persistedDefaultTerminal = patch.defaultTerminal
+          }
+          if (patch.terminalAppearance !== undefined) {
+            settings.terminalAppearance = patch.terminalAppearance
+            persistedTerminalAppearance = patch.terminalAppearance
           }
           if (typeof patch.notificationsMuted === 'boolean') {
             settings.notificationsMuted = patch.notificationsMuted
           }
           return { ...settings }
         },
+        ...(emptyProjects
+          ? {
+              getTerminalProfile: async () => {
+                const kaku = {
+                  id: 'kaku' as const,
+                  name: 'Kaku',
+                  bundleId: 'fun.tw93.kaku',
+                  installed: true,
+                }
+                const ghostty = {
+                  id: 'ghostty' as const,
+                  name: 'Ghostty',
+                  bundleId: 'com.mitchellh.ghostty',
+                  installed: true,
+                }
+                const terminal = {
+                  id: 'terminal' as const,
+                  name: 'Terminal',
+                  bundleId: 'com.apple.Terminal',
+                  installed: true,
+                }
+                const configured = persistedDefaultTerminal
+                const resolved =
+                  configured === 'ghostty'
+                    ? ghostty
+                    : configured === 'terminal'
+                      ? terminal
+                      : kaku
+                return {
+                  configuredApp: configured,
+                  appearanceMode: persistedTerminalAppearance,
+                  detectedDefaultApp: kaku,
+                  resolvedApp: resolved,
+                  resolutionSource:
+                    configured === 'auto'
+                      ? ('launchservices' as const)
+                      : ('preference' as const),
+                  installedApps: [kaku, ghostty, terminal],
+                  profile: {
+                    sourceAppId: resolved.id,
+                    sourceAppName: resolved.name,
+                    configPaths: [],
+                    fontFamilies: ['JetBrains Mono'],
+                    nerdFontFamily: 'Symbols Nerd Font Mono',
+                    colorSchemeName:
+                      resolved.id === 'kaku'
+                        ? 'Kaku Light / Kaku Dark'
+                        : 'Catppuccin Mocha',
+                    optionAsMeta: 'left' as const,
+                  },
+                }
+              },
+            }
+          : {}),
         channels: async () => [{ name: 'local', description: 'Local' }],
         connection: async () => ({ connected: true }),
         projects: async () => (emptyProjects ? [] : [project, codexProject]),
@@ -452,6 +527,47 @@ export async function verifyWave1Parity(
         .click()
       const sections = page.getByLabel('Settings sections')
 
+      // General -> Terminal default app & appearance inheritance card.
+      const defaultTermSelect = page.getByRole('combobox', {
+        name: 'Default terminal app',
+      })
+      await defaultTermSelect.waitFor()
+      expect(await defaultTermSelect.textContent()).toContain('Auto (Kaku)')
+      const appearanceSelect = page.getByRole('combobox', {
+        name: 'Built-in terminal appearance',
+      })
+      expect(await appearanceSelect.textContent()).toContain(
+        'Match default terminal (Kaku)',
+      )
+      const termSummary = page.locator('[data-terminal-profile-summary="true"]')
+      await termSummary.waitFor()
+      expect(await termSummary.textContent()).toContain(
+        'JetBrains Mono + Symbols Nerd Font Mono · Kaku Light / Kaku Dark · Left ⌥ Meta',
+      )
+      await defaultTermSelect.click()
+      await page.getByRole('option', { name: 'Ghostty', exact: true }).click()
+      await page.waitForFunction(
+        () =>
+          document
+            .getElementById('general-terminal-appearance')
+            ?.textContent?.includes('Match default terminal (Ghostty)') ===
+          true,
+        undefined,
+        { timeout: 10_000 },
+      )
+      await appearanceSelect.click()
+      await page
+        .getByRole('option', { name: 'Match Vela theme', exact: true })
+        .click()
+      await page.waitForFunction(
+        () =>
+          document
+            .querySelector('[data-terminal-profile-summary="true"]')
+            ?.textContent?.includes('Using Vela theme') === true,
+        undefined,
+        { timeout: 10_000 },
+      )
+
       // General -> Mute notification sounds.
       const muteSwitch = page.getByRole('switch', {
         name: 'Mute notification sounds',
@@ -529,6 +645,8 @@ export async function verifyWave1Parity(
                 dbCalls: number
                 restartCalls: number
                 defaultDriver?: string
+                defaultTerminal?: string
+                terminalAppearance?: string
                 notificationsMuted?: boolean
               }
             }
@@ -537,6 +655,8 @@ export async function verifyWave1Parity(
       )
       expect(stats.notificationsMuted).toBe(true)
       expect(stats.defaultDriver).toBe('codex')
+      expect(stats.defaultTerminal).toBe('ghostty')
+      expect(stats.terminalAppearance).toBe('vela')
       expect(stats.restartCalls).toBe(1)
       expect(stats.dbCalls).toBeGreaterThanOrEqual(2)
       return

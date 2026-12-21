@@ -42,7 +42,7 @@ let package = Package(
         ),
         .testTarget(
             name: "VelaMobileTests",
-            dependencies: ["VelaProtocol"],
+            dependencies: ["VelaProtocol", "VelaUI"],
             swiftSettings: [
                 .swiftLanguageMode(.v6)
             ]

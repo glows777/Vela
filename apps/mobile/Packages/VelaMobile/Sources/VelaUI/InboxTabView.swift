@@ -66,7 +66,7 @@ public struct InboxTabView: View {
                             VStack(spacing: 10) {
                                 ForEach(visibleUrgent) { item in
                                     Button {
-                                        path.append(item.terminal.address)
+                                        path.append(TerminalNavRoute(address: item.terminal.address))
                                     } label: {
                                         urgentCard(item, colors: colors)
                                     }
@@ -117,7 +117,7 @@ public struct InboxTabView: View {
                             VStack(spacing: 0) {
                                 ForEach(Array(activeAgents.enumerated()), id: \.element.id) { index, item in
                                     Button {
-                                        path.append(item.terminal.address)
+                                        path.append(TerminalNavRoute(address: item.terminal.address))
                                     } label: {
                                         agentRow(item, colors: colors)
                                     }
@@ -169,10 +169,10 @@ public struct InboxTabView: View {
                     .accessibilityIdentifier("inboxNewAgent")
                 }
             }
-            .navigationDestination(for: String.self) { address in
+            .navigationDestination(for: TerminalNavRoute.self) { route in
                 AgentDetailShellView(
                     session: session,
-                    address: address,
+                    address: route.address,
                     onNewAgentHere: { onTapNewAgent($0) }
                 )
             }

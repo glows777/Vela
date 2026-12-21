@@ -1,6 +1,6 @@
 /**
  * Pure terminal classification, display title, engine/runtime tag, pin, tone,
- * status-mark, and activity timestamp projection for `sidebar-tree.ts`.
+ * status-mark, and activity timestamp projection shared by Host and Renderer.
  */
 
 import {
@@ -13,12 +13,12 @@ import {
   normalizeHerdrEngine,
   resolveHerdrDocTitle,
   unwrapHerdrShellArgv,
-} from '../../../shared/herdr.ts'
+} from '../herdr.ts'
 import type {
   HerdrSidebarAgentTone,
   HerdrSidebarStatusMarkKind,
   HerdrSidebarTerminalKind,
-} from '../../../shared/herdr-canonical.ts'
+} from '../herdr-canonical.ts'
 
 const SHELL_NAMES = new Set([
   'shell',
@@ -65,11 +65,13 @@ export const ATTENTION_RANK_BY_TONE: Record<HerdrSidebarAgentTone, number> = {
   idle: 3,
 }
 
+/** Returns the basename of a POSIX/Windows path without throwing on root or empty strings. */
 export function pathBasename(rawPath: string): string {
-  const trimmed = rawPath.trim().replace(/[/\\]+$/, '')
-  if (!trimmed) return ''
-  const slash = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
-  return slash >= 0 ? trimmed.slice(slash + 1) : trimmed
+  const trimmed = rawPath.replace(/[\\/]+$/, '')
+  if (!trimmed) return rawPath || ''
+  const normalized = trimmed.replaceAll('\\', '/')
+  const idx = normalized.lastIndexOf('/')
+  return idx >= 0 ? normalized.slice(idx + 1) : normalized
 }
 
 function normalizedScriptFromArgv(argv: readonly string[]): string | null {
@@ -85,7 +87,8 @@ function normalizedScriptFromArgv(argv: readonly string[]): string | null {
   return first
 }
 
-function isPureShellTerminal(terminal: HerdrTerminal): boolean {
+/** Returns true when the terminal is a plain interactive shell with no detected agent or process. */
+export function isPureShellTerminal(terminal: HerdrTerminal): boolean {
   const engine = normalizeHerdrEngine(terminal.engine)
   const fgArgv0 = terminal.foreground?.argv.length
     ? normalizeHerdrEngine(unwrapHerdrShellArgv(terminal.foreground.argv)[0])
@@ -103,6 +106,9 @@ function isPureShellTerminal(terminal: HerdrTerminal): boolean {
   return true
 }
 
+/**
+ * Classifies a Herdr terminal into `'shell'`, `'agent'`, or `'process'`.
+ */
 export function classifyTerminalKind(
   terminal: HerdrTerminal,
 ): HerdrSidebarTerminalKind {
@@ -154,17 +160,17 @@ function stripAgentTitlePrefix(rawTitle: string): string {
   return current
 }
 
-function isShortSubcommand(token: string): boolean {
-  return (
-    token.length > 0 &&
-    !token.startsWith('-') &&
-    !token.includes('/') &&
-    !token.includes('\\') &&
-    SHORT_SUBCOMMAND_RE.test(token)
+function isShortSubcommand(token: string | undefined): token is string {
+  return Boolean(
+    token &&
+      !token.startsWith('-') &&
+      !token.includes('/') &&
+      !token.includes('\\') &&
+      SHORT_SUBCOMMAND_RE.test(token),
   )
 }
 
-function processCommandLabel(terminal: HerdrTerminal): string {
+export function processCommandLabel(terminal: HerdrTerminal): string {
   const argv = terminal.foreground?.argv.length
     ? terminal.foreground.argv
     : terminal.argv
@@ -202,12 +208,12 @@ function processCommandLabel(terminal: HerdrTerminal): string {
         const stem = pathBasename(arg).replace(SCRIPT_EXT_RE, '').trim()
         if (stem) {
           const sub = argv[i + 1]
-          return sub && isShortSubcommand(sub) ? `${stem} ${sub}` : stem
+          return isShortSubcommand(sub) ? `${stem} ${sub}` : stem
         }
       }
       if (binLower === 'bun' && arg === 'run') {
         const sub = argv[i + 1]
-        if (sub && isShortSubcommand(sub)) return `bun ${sub}`
+        if (isShortSubcommand(sub)) return `bun ${sub}`
       }
       if (isShortSubcommand(arg)) return `${binLower} ${arg}`
       break
@@ -221,7 +227,7 @@ function processCommandLabel(terminal: HerdrTerminal): string {
 
 export function processRuntimeTag(
   terminal: HerdrTerminal,
-  title: string,
+  title?: string,
 ): string {
   const argv = terminal.foreground?.argv.length
     ? terminal.foreground.argv
@@ -229,7 +235,7 @@ export function processRuntimeTag(
   let binLower = pathBasename(argv[0] ?? '')
   while (binLower.startsWith('-')) binLower = binLower.slice(1)
   binLower = binLower.toLowerCase().replace(/\.(?:exe|cmd|bat)$/, '')
-  const lowerTitle = title.trim().toLowerCase()
+  const lowerTitle = (title ?? '').trim().toLowerCase()
   let tag = 'proc'
   if (PYTHON_BIN_RE.test(binLower)) {
     tag = 'python'
@@ -247,13 +253,16 @@ export function processRuntimeTag(
 
 export function displayTitleOf(
   terminal: HerdrTerminal,
-  snapshot: Pick<HerdrSnapshot, 'docs' | 'sessionTitles'>,
+  snapshot?: Pick<HerdrSnapshot, 'docs' | 'sessionTitles'>,
+  fallbackSessionTitle?: string,
 ): string {
   const custom = terminal.labels[HERDR_TITLE_LABEL]?.trim()
   if (custom) return custom
   const docTitle = resolveHerdrDocTitle(terminal, snapshot)
   if (docTitle) return docTitle
-  const sessionTitle = snapshot.sessionTitles[terminal.address]?.trim()
+  const sessionTitle =
+    snapshot?.sessionTitles?.[terminal.address]?.trim() ||
+    fallbackSessionTitle?.trim()
   if (sessionTitle) return sessionTitle
   const kind = classifyTerminalKind(terminal)
   const rawTitle = terminal.title.trim()

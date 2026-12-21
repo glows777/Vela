@@ -143,6 +143,7 @@ public enum GeneratedProtocol {
         public var barkGroup: String?
         public var larkEnabled: Bool
         public var larkWebhookUrl: String?
+        public var larkWebhookSecret: String?
         public var notifyOnBlocked: Bool
         public var notifyOnTurnComplete: Bool
 
@@ -152,6 +153,7 @@ public enum GeneratedProtocol {
             barkGroup: String? = nil,
             larkEnabled: Bool,
             larkWebhookUrl: String? = nil,
+            larkWebhookSecret: String? = nil,
             notifyOnBlocked: Bool,
             notifyOnTurnComplete: Bool
         ) {
@@ -160,6 +162,7 @@ public enum GeneratedProtocol {
             self.barkGroup = barkGroup
             self.larkEnabled = larkEnabled
             self.larkWebhookUrl = larkWebhookUrl
+            self.larkWebhookSecret = larkWebhookSecret
             self.notifyOnBlocked = notifyOnBlocked
             self.notifyOnTurnComplete = notifyOnTurnComplete
         }
@@ -170,6 +173,7 @@ public enum GeneratedProtocol {
             case barkGroup
             case larkEnabled
             case larkWebhookUrl
+            case larkWebhookSecret
             case notifyOnBlocked
             case notifyOnTurnComplete
         }
@@ -181,6 +185,7 @@ public enum GeneratedProtocol {
             try container.encode(barkGroup, forKey: .barkGroup)
             try container.encode(larkEnabled, forKey: .larkEnabled)
             try container.encode(larkWebhookUrl, forKey: .larkWebhookUrl)
+            try container.encodeIfPresent(larkWebhookSecret, forKey: .larkWebhookSecret)
             try container.encode(notifyOnBlocked, forKey: .notifyOnBlocked)
             try container.encode(notifyOnTurnComplete, forKey: .notifyOnTurnComplete)
         }
@@ -190,6 +195,7 @@ public enum GeneratedProtocol {
         case herdr
         case workspace
         case bridge
+        case ui
     }
 
     public struct BridgeTestNotificationError: Codable, Sendable, Equatable {

@@ -16,6 +16,7 @@ import type {
 } from '../../shared/herdr.ts'
 import { extractLatestAssistantPreview } from '../notification-hud-model.ts'
 import { getHerdrApproval } from './approval-service.ts'
+import { createHerdrAssistantImageReader } from './assistant-images.ts'
 import { createHerdrAttachmentImageReader } from './attachment-images.ts'
 import type { LocalVelaCandidatesLister } from './binding.ts'
 import { HerdrClient, type HerdrClientOptions } from './client.ts'
@@ -32,6 +33,7 @@ import {
   type HerdrNotificationControllerOptions,
 } from './notifications.ts'
 import { loadHerdrSettings, saveHerdrSettings } from './preferences.ts'
+import { HerdrQueueService } from './queue-service.ts'
 import {
   HerdrSessionTitleService,
   type VelaSessionTitleFetcher,
@@ -80,6 +82,7 @@ export type HerdrRuntime = {
   readonly seenTracker: SeenTracker<HerdrTerminal>
   readonly registry: HerdrAttachRegistry
   readonly transcriptService: HerdrTranscriptService
+  readonly queueService: HerdrQueueService
   handleRequest(sender: HerdrIpcSender, request: unknown): Promise<unknown>
   handleAttachControl(senderId: number, payload: unknown): void
   disconnectClient(senderId: number): void
@@ -96,6 +99,43 @@ export type HerdrRuntime = {
   getSettings(): HerdrSettings
   saveSettings(patch: Partial<HerdrSettings>): HerdrSettings
   dispose(): void
+}
+
+export type HerdrPauseState = {
+  setWindowsVisible(visible: boolean): void
+  setExternalActive(active: boolean): void
+  isPaused(): boolean
+}
+
+/**
+ * Tracks Desktop window visibility and external consumers (such as the embedded
+ * Mobile Bridge) separately so closing windows to the macOS menu bar never
+ * pauses `HerdrRuntime` while an external bridge is running.
+ */
+export function createHerdrPauseState(
+  setPaused: (paused: boolean) => void,
+): HerdrPauseState {
+  let windowsVisible = true
+  let externalActive = false
+  let paused = false
+
+  const sync = () => {
+    const nextPaused = !(windowsVisible || externalActive)
+    paused = nextPaused
+    setPaused(nextPaused)
+  }
+
+  return {
+    setWindowsVisible(visible: boolean) {
+      windowsVisible = visible
+      sync()
+    },
+    setExternalActive(active: boolean) {
+      externalActive = active
+      sync()
+    },
+    isPaused: () => paused,
+  }
 }
 
 export function createHerdrRuntime(
@@ -138,8 +178,20 @@ export function createHerdrRuntime(
   const slashCommandService = new HerdrSlashCommandService({
     homeDir: options?.home,
   })
+  const queueService = new HerdrQueueService({
+    client,
+    notifySent: (address) => transcriptService.notifySent(address),
+  })
   const attachmentImageReader = createHerdrAttachmentImageReader({
     client,
+    home: options?.home,
+    env: options?.env,
+    resizeImage: extras?.resizeAttachmentImage,
+  })
+  const assistantImageReader = createHerdrAssistantImageReader({
+    client,
+    resolveActiveBinding: (address) =>
+      transcriptService.resolveActiveBinding(address),
     home: options?.home,
     env: options?.env,
     resizeImage: extras?.resizeAttachmentImage,
@@ -311,7 +363,9 @@ export function createHerdrRuntime(
     sideChatService,
     modelControlService,
     slashCommandService,
+    queueService,
     attachmentImageReader,
+    assistantImageReader,
     launchOptions: {
       home: options?.home,
       env: options?.env,
@@ -380,6 +434,7 @@ export function createHerdrRuntime(
     sessionTitleService.observeSnapshot(snapshot)
     notificationController?.observeSnapshot(snapshot)
     emitSnapshot(snapshot)
+    queueService.observeSnapshot(snapshot)
   })
 
   client.start()
@@ -389,6 +444,7 @@ export function createHerdrRuntime(
     seenTracker,
     registry,
     transcriptService,
+    queueService,
     handleRequest(sender: HerdrIpcSender, request: unknown): Promise<unknown> {
       if (disposed) {
         return Promise.reject(new Error('Herdr runtime is disposed'))
@@ -484,7 +540,9 @@ export function createHerdrRuntime(
       notificationController?.dispose()
       modelControlService.dispose()
       slashCommandService.clear()
+      queueService.dispose()
       attachmentImageReader.clear()
+      assistantImageReader.clear()
       sideChatService.dispose()
       sessionTitleService.dispose()
       transcriptService.dispose()

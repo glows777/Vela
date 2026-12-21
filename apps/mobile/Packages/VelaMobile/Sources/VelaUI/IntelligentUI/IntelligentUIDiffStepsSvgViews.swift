@@ -1,0 +1,487 @@
+#if os(iOS)
+import SwiftUI
+import VelaProtocol
+
+// MARK: - Visualization Primitives: `Diff`, `Steps`, and Controlled `<Svg>`
+
+// MARK: 1. Diff (Word / Line with Diff | Original | Revised Picker)
+
+struct VelaUiDiffView: View {
+    let node: VelaUiNode
+    let palette: VelaUiPalette
+    let textSize: ChatTextSize
+    let onDispatch: VelaUiDispatch
+
+    @State private var localMode: String = "diff"
+
+    private var beforeText: String { node.props["before"]?.stringValue ?? "" }
+    private var afterText: String { node.props["after"]?.stringValue ?? "" }
+    private var granularity: String { node.props["granularity"]?.stringValue?.lowercased() ?? "word" }
+    private var controlledMode: String? { node.props["mode"]?.stringValue?.lowercased() }
+    private var modeHandlerId: String? { node.props["onModeChange"]?.handlerId ?? node.props["onChange"]?.handlerId }
+
+    private var activeMode: String {
+        if modeHandlerId != nil, let controlledMode {
+            return controlledMode
+        }
+        return localMode
+    }
+
+    var body: some View {
+        let modeBinding = Binding<String>(
+            get: { activeMode },
+            set: { next in
+                localMode = next
+                if let handler = modeHandlerId {
+                    onDispatch(handler, [.string(next)])
+                }
+            }
+        )
+
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                if let title = node.props["title"]?.stringValue, !title.isEmpty {
+                    Text(title)
+                        .font(.system(size: max(12, textSize.pointSize - 0.5), weight: .semibold))
+                        .foregroundStyle(palette.colors.ink)
+                }
+                Spacer(minLength: 4)
+                Picker("Diff View", selection: modeBinding) {
+                    Text("Diff").tag("diff")
+                    Text("Original").tag("original")
+                    Text("Revised").tag("revised")
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 216)
+            }
+
+            Group {
+                switch activeMode {
+                case "original":
+                    Text(beforeText)
+                        .font(.system(size: max(12, textSize.pointSize - 0.5)))
+                        .foregroundStyle(palette.colors.ink)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                case "revised":
+                    Text(afterText)
+                        .font(.system(size: max(12, textSize.pointSize - 0.5)))
+                        .foregroundStyle(palette.colors.ink)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                default:
+                    if granularity == "line" {
+                        lineDiffView
+                    } else {
+                        wordDiffText
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .onAppear {
+            if let controlledMode { localMode = controlledMode }
+        }
+        .onChange(of: controlledMode) { _, next in
+            if let next { localMode = next }
+        }
+    }
+
+    private var wordDiffText: some View {
+        let segments = IntelligentUIDiffEngine.diffWords(before: beforeText, after: afterText)
+        let composed: AttributedString = segments.reduce(into: AttributedString()) { acc, seg in
+            switch seg {
+            case .equal(let str):
+                var part = AttributedString(str)
+                part.foregroundColor = palette.colors.ink
+                acc.append(part)
+            case .delete(let str):
+                var part = AttributedString(str)
+                part.foregroundColor = palette.colors.blocked
+                part.backgroundColor = palette.colors.blockedSoft
+                part.strikethroughStyle = .single
+                acc.append(part)
+            case .insert(let str):
+                var part = AttributedString(str)
+                part.foregroundColor = palette.colors.live
+                part.backgroundColor = palette.colors.liveSoft
+                acc.append(part)
+            }
+        }
+        return Text(composed)
+            .font(.system(size: max(12, textSize.pointSize - 0.5)))
+            .lineSpacing(4)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var lineDiffView: some View {
+        let segments = IntelligentUIDiffEngine.diffLines(before: beforeText, after: afterText)
+        return VStack(alignment: .leading, spacing: 2) {
+            ForEach(Array(segments.enumerated()), id: \.offset) { _, seg in
+                let (prefix, text, fg, bg): (String, String, Color, Color) = switch seg {
+                case .equal(let s): (" ", s, palette.colors.inkSecondary, Color.clear)
+                case .delete(let s): ("-", s, palette.colors.blocked, palette.colors.blockedSoft)
+                case .insert(let s): ("+", s, palette.colors.live, palette.colors.liveSoft)
+                }
+                HStack(alignment: .top, spacing: 6) {
+                    Text(prefix)
+                        .font(.system(size: max(11, textSize.pointSize - 2), weight: .bold, design: .monospaced))
+                        .foregroundStyle(fg)
+                    Text(text)
+                        .font(.system(size: max(11, textSize.pointSize - 2), design: .monospaced))
+                        .foregroundStyle(fg)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(bg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+        }
+    }
+}
+
+// MARK: 2. Steps
+
+private struct ParsedStepItem: Identifiable {
+    let id: Int
+    let title: String
+    let description: String?
+    let status: String?
+}
+
+struct VelaUiStepsView: View {
+    let node: VelaUiNode
+    let palette: VelaUiPalette
+    let textSize: ChatTextSize
+    let onDispatch: VelaUiDispatch
+
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    private var activeIndex: Int {
+        node.props["activeIndex"]?.intValue ?? node.props["active"]?.intValue ?? 0
+    }
+
+    private var onSelectHandler: String? {
+        node.props["onSelect"]?.handlerId ?? node.props["onChange"]?.handlerId
+    }
+
+    private var items: [ParsedStepItem] {
+        guard let list = node.props["items"]?.arrayValue else { return [] }
+        return list.enumerated().map { idx, item in
+            if let str = item.stringValue {
+                return ParsedStepItem(id: idx, title: str, description: nil, status: nil)
+            }
+            let obj = item.objectValue ?? [:]
+            return ParsedStepItem(
+                id: idx,
+                title: obj["title"]?.stringValue ?? obj["label"]?.stringValue ?? "Step \(idx + 1)",
+                description: obj["description"]?.stringValue ?? obj["desc"]?.stringValue,
+                status: obj["status"]?.stringValue
+            )
+        }
+    }
+
+    var body: some View {
+        let stepItems = items
+        let colCount = sizeClass == .compact ? min(2, max(1, stepItems.count)) : min(4, max(1, stepItems.count))
+        let gridCols = Array(repeating: GridItem(.flexible(), spacing: 8), count: colCount)
+
+        LazyVGrid(columns: gridCols, spacing: 8) {
+            ForEach(stepItems) { item in
+                let isActive = item.status == "active" || item.id == activeIndex
+                let isDone = item.status == "done"
+                let isError = item.status == "error"
+
+                Button {
+                    if let handler = onSelectHandler {
+                        onDispatch(handler, [.number(Double(item.id))])
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 5) {
+                            Text(String(format: "STEP %02d", item.id + 1))
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(
+                                    isError
+                                        ? palette.colors.blocked
+                                        : (isDone ? palette.colors.live : palette.colors.inkTertiary)
+                                )
+                            Spacer(minLength: 2)
+                            if isDone {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(palette.colors.live)
+                            } else if isError {
+                                Image(systemName: "exclamationmark.circle.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(palette.colors.blocked)
+                            }
+                        }
+                        Text(item.title)
+                            .font(.system(size: max(12, textSize.pointSize - 1.5), weight: .semibold))
+                            .foregroundStyle(palette.colors.ink)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        if let desc = item.description, !desc.isEmpty {
+                            Text(desc)
+                                .font(.caption2)
+                                .foregroundStyle(palette.colors.inkSecondary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(
+                        isActive ? palette.selectedFill : palette.colors.surface,
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(
+                                isError
+                                    ? palette.colors.blockedRing
+                                    : (isActive ? palette.colors.ink : palette.colors.hairline),
+                                lineWidth: isActive ? 1.2 : 0.75
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(onSelectHandler == nil)
+            }
+        }
+    }
+}
+
+// MARK: 3. Controlled `<Svg>` Conceptual Diagram Primitive (Semantic Colors Only)
+
+struct VelaUiSvgView: View {
+    let node: VelaUiNode
+    let palette: VelaUiPalette
+    let onDispatch: VelaUiDispatch
+
+    private var viewBox: CGRect {
+        let raw = node.props["viewBox"]?.stringValue ?? "0 0 320 120"
+        let parts = raw
+            .replacingOccurrences(of: ",", with: " ")
+            .split(whereSeparator: \.isWhitespace)
+            .compactMap { Double($0) }
+        if parts.count == 4, parts[2] > 0, parts[3] > 0 {
+            return CGRect(x: parts[0], y: parts[1], width: parts[2], height: parts[3])
+        }
+        let w = node.props["width"]?.doubleValue ?? 320
+        let h = node.props["height"]?.doubleValue ?? 120
+        return CGRect(x: 0, y: 0, width: max(1, w), height: max(1, h))
+    }
+
+    private var aspectRatio: CGFloat {
+        max(0.25, viewBox.width / max(1, viewBox.height))
+    }
+
+    private var hasInteractiveChildren: Bool {
+        Self.containsClickHandler(node)
+    }
+
+    private static func containsClickHandler(_ current: VelaUiNode) -> Bool {
+        if current.props["onClick"]?.handlerId != nil { return true }
+        return current.childNodes.contains { containsClickHandler($0) }
+    }
+
+    var body: some View {
+        let box = viewBox
+        let explicitHeight = node.props["height"]?.doubleValue.map { CGFloat(min(420, max(48, $0))) }
+
+        GeometryReader { geo in
+            let scale = min(geo.size.width / box.width, geo.size.height / box.height)
+            let originX = (geo.size.width - box.width * scale) * 0.5 - box.minX * scale
+            let originY = (geo.size.height - box.height * scale) * 0.5 - box.minY * scale
+
+            ZStack(alignment: .topLeading) {
+                ForEach(node.childNodes) { child in
+                    svgElementView(child, scale: scale, originX: originX, originY: originY)
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+        }
+        .aspectRatio(aspectRatio, contentMode: .fit)
+        .frame(maxWidth: .infinity)
+        .frame(height: explicitHeight)
+        .accessibilityElement(children: hasInteractiveChildren ? .contain : .ignore)
+        .accessibilityLabel(node.props["label"]?.stringValue ?? "Diagram")
+    }
+
+    private static let maxSvgPathLength = 8192
+    private static let maxStrokeWidth: Double = 32.0
+
+    private func clampedStrokeWidth(_ raw: Double?, defaultValue: Double, scale: CGFloat) -> CGFloat {
+        let clamped = min(Self.maxStrokeWidth, max(0.0, raw ?? defaultValue))
+        return CGFloat(clamped) * max(0.75, scale)
+    }
+
+    private func svgElementView(
+        _ element: VelaUiNode,
+        scale: CGFloat,
+        originX: CGFloat,
+        originY: CGFloat
+    ) -> AnyView {
+        let opacity = min(1.0, max(0.0, element.props["opacity"]?.doubleValue ?? 1.0))
+        let clickHandler = element.props["onClick"]?.handlerId
+
+        let content: AnyView
+        switch element.nodeType {
+        case .g:
+            content = AnyView(
+                ZStack(alignment: .topLeading) {
+                    ForEach(element.childNodes) { sub in
+                        svgElementView(sub, scale: scale, originX: originX, originY: originY)
+                    }
+                }
+            )
+
+        case .rect:
+            let x = CGFloat(element.props["x"]?.doubleValue ?? 0) * scale + originX
+            let y = CGFloat(element.props["y"]?.doubleValue ?? 0) * scale + originY
+            let w = max(0, CGFloat(element.props["width"]?.doubleValue ?? 0) * scale)
+            let h = max(0, CGFloat(element.props["height"]?.doubleValue ?? 0) * scale)
+            let rx = CGFloat(element.props["rx"]?.doubleValue ?? 0) * scale
+            let fillColor = palette.svgColor(element.props["fill"]?.stringValue)
+            let strokeColor = palette.svgColor(element.props["stroke"]?.stringValue)
+            let strokeWidth = clampedStrokeWidth(element.props["strokeWidth"]?.doubleValue, defaultValue: 1, scale: scale)
+            let shape = RoundedRectangle(cornerRadius: rx, style: .continuous)
+
+            content = AnyView(
+                ZStack {
+                    if let fillColor, fillColor != .clear { shape.fill(fillColor) }
+                    if let strokeColor, strokeColor != .clear { shape.stroke(strokeColor, lineWidth: strokeWidth) }
+                }
+                .frame(width: w, height: h)
+                .position(x: x + w * 0.5, y: y + h * 0.5)
+            )
+
+        case .circle:
+            let cx = CGFloat(element.props["cx"]?.doubleValue ?? 0) * scale + originX
+            let cy = CGFloat(element.props["cy"]?.doubleValue ?? 0) * scale + originY
+            let r = max(0, CGFloat(element.props["r"]?.doubleValue ?? 0) * scale)
+            let fillColor = palette.svgColor(element.props["fill"]?.stringValue)
+            let strokeColor = palette.svgColor(element.props["stroke"]?.stringValue)
+            let strokeWidth = clampedStrokeWidth(element.props["strokeWidth"]?.doubleValue, defaultValue: 1, scale: scale)
+
+            content = AnyView(
+                ZStack {
+                    if let fillColor, fillColor != .clear { Circle().fill(fillColor) }
+                    if let strokeColor, strokeColor != .clear { Circle().stroke(strokeColor, lineWidth: strokeWidth) }
+                }
+                .frame(width: r * 2, height: r * 2)
+                .position(x: cx, y: cy)
+            )
+
+        case .line:
+            let x1 = CGFloat(element.props["x1"]?.doubleValue ?? 0) * scale + originX
+            let y1 = CGFloat(element.props["y1"]?.doubleValue ?? 0) * scale + originY
+            let x2 = CGFloat(element.props["x2"]?.doubleValue ?? 0) * scale + originX
+            let y2 = CGFloat(element.props["y2"]?.doubleValue ?? 0) * scale + originY
+            let strokeColor = palette.svgColor(element.props["stroke"]?.stringValue) ?? palette.colors.hairlineStrong
+            let strokeWidth = clampedStrokeWidth(element.props["strokeWidth"]?.doubleValue, defaultValue: 1, scale: scale)
+            let dash = parseDashArray(element.props["strokeDasharray"]?.stringValue, scale: scale)
+
+            content = AnyView(
+                Path { path in
+                    path.move(to: CGPoint(x: x1, y: y1))
+                    path.addLine(to: CGPoint(x: x2, y: y2))
+                }
+                .stroke(strokeColor, style: StrokeStyle(lineWidth: strokeWidth, dash: dash))
+            )
+
+        case .path:
+            let d = element.props["d"]?.stringValue ?? ""
+            guard d.count <= Self.maxSvgPathLength else {
+                content = AnyView(EmptyView())
+                break
+            }
+            let rawPath = SVGPathBuilder.build(pathData: d)
+            let transform = CGAffineTransform(translationX: originX, y: originY).scaledBy(x: scale, y: scale)
+            let transformed = rawPath.applying(transform)
+            let fillColor = palette.svgColor(element.props["fill"]?.stringValue)
+            let strokeColor = palette.svgColor(element.props["stroke"]?.stringValue)
+            let strokeWidth = clampedStrokeWidth(element.props["strokeWidth"]?.doubleValue, defaultValue: 1.5, scale: scale)
+            let dash = parseDashArray(element.props["strokeDasharray"]?.stringValue, scale: scale)
+
+            content = AnyView(
+                ZStack {
+                    if let fillColor, fillColor != .clear { transformed.fill(fillColor) }
+                    if let strokeColor, strokeColor != .clear {
+                        transformed.stroke(
+                            strokeColor,
+                            style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round, lineJoin: .round, dash: dash)
+                        )
+                    }
+                }
+            )
+
+        case .svgText:
+            let x = CGFloat(element.props["x"]?.doubleValue ?? 0) * scale + originX
+            let y = CGFloat(element.props["y"]?.doubleValue ?? 0) * scale + originY
+            let rawFontSize = CGFloat(element.props["fontSize"]?.doubleValue ?? 11)
+            let scaledFont = max(8.5, min(20, rawFontSize * scale))
+            let weight: Font.Weight = (element.props["fontWeight"]?.stringValue == "600"
+                || element.props["fontWeight"]?.stringValue == "700"
+                || element.props["fontWeight"]?.stringValue == "bold"
+                || element.props["fontWeight"]?.stringValue == "semibold") ? .semibold : .regular
+            let isMono = element.props["mono"]?.boolValue ?? false
+            let fillColor = palette.svgColor(element.props["fill"]?.stringValue) ?? palette.colors.ink
+            let text = element.textContent.isEmpty ? (element.props["text"]?.stringValue ?? "") : element.textContent
+            let anchor = element.props["textAnchor"]?.stringValue ?? "start"
+            let alignment: Alignment = switch anchor {
+            case "middle": .center
+            case "end": .trailing
+            default: .leading
+            }
+
+            content = AnyView(
+                Text(text)
+                    .font(
+                        isMono
+                            ? .system(size: scaledFont, weight: weight, design: .monospaced)
+                            : .system(size: scaledFont, weight: weight)
+                    )
+                    .foregroundStyle(fillColor)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .frame(width: 240, alignment: alignment)
+                    .position(
+                        x: anchor == "middle" ? x : (anchor == "end" ? x - 120 : x + 120),
+                        y: y - scaledFont * 0.25
+                    )
+            )
+
+        default:
+            content = AnyView(EmptyView())
+        }
+
+        if let clickHandler {
+            return AnyView(
+                content
+                    .opacity(opacity)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        onDispatch(clickHandler, [])
+                    }
+            )
+        }
+        return AnyView(content.opacity(opacity))
+    }
+
+    private func parseDashArray(_ raw: String?, scale: CGFloat) -> [CGFloat] {
+        guard let raw, !raw.isEmpty else { return [] }
+        return raw
+            .replacingOccurrences(of: ",", with: " ")
+            .split(whereSeparator: \.isWhitespace)
+            .compactMap { Double($0) }
+            .filter { $0 > 0 }
+            .map { CGFloat($0) * max(0.6, scale) }
+    }
+}
+#endif

@@ -1,4 +1,8 @@
-import type { Message, ReplyBlock } from '../../shared/bridge.ts'
+import type { Message } from '../../shared/bridge.ts'
+import {
+  blocksOfMessage,
+  mergeSpanDuration,
+} from '../../shared/herdr-projectors/turn-merge.ts'
 
 export type DisplayMessage = Message & {
   parts?: Message[]
@@ -18,53 +22,6 @@ function hasContent(part: Message) {
       part.tools?.length ||
       part.blocks?.some((block) => block.type === 'image'),
   )
-}
-
-export function blocksOfMessage(
-  msg: Message,
-  treatTextAsCommentary: boolean,
-): ReplyBlock[] {
-  if (msg.blocks?.length) {
-    return treatTextAsCommentary
-      ? msg.blocks.map((b) =>
-          b.type === 'text' ? { ...b, commentary: true } : b,
-        )
-      : [...msg.blocks]
-  }
-  const out: ReplyBlock[] = []
-  if (msg.thinking?.trim()) out.push({ type: 'thinking', text: msg.thinking })
-  if (msg.text.trim() && treatTextAsCommentary) {
-    out.push({ type: 'text', text: msg.text, commentary: true })
-  }
-  if (msg.tools?.length) {
-    for (const tool of msg.tools) out.push({ type: 'tool', id: tool.id })
-  }
-  if (msg.text.trim() && !treatTextAsCommentary) {
-    out.push({ type: 'text', text: msg.text })
-  }
-  return out
-}
-
-export function mergeSpanDuration(
-  span: readonly Message[],
-  spanDuration: number | undefined,
-): number | undefined {
-  let sum = 0
-  let count = 0
-  for (const m of span) {
-    if (
-      m.durationMs !== undefined &&
-      Number.isFinite(m.durationMs) &&
-      m.durationMs >= 0
-    ) {
-      sum += m.durationMs
-      count++
-    }
-  }
-  if (count === span.length) return sum
-  if (count > 0 && spanDuration !== undefined)
-    return Math.max(sum, spanDuration)
-  return count > 0 ? sum : spanDuration
 }
 
 function mergeConsecutiveRunSteps(

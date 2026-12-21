@@ -62,9 +62,16 @@ export function defineRpcContract<
 }
 
 function formatZodIssue(issue: z.core.$ZodIssue): string {
-  const path =
-    issue.path.length > 0 ? `${issue.path.map(String).join('.')}: ` : ''
-  return `${path}${issue.message}`
+  let path = ''
+  for (const segment of issue.path) {
+    if (typeof segment === 'number') {
+      path += `[${segment}]`
+    } else {
+      const text = String(segment)
+      path += path ? `.${text}` : text
+    }
+  }
+  return path ? `${path}: ${issue.message}` : issue.message
 }
 
 export function parseContractRequest<TMethods extends RpcMethodMap>(

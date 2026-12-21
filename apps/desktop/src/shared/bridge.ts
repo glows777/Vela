@@ -61,6 +61,7 @@ export * from './bridge-messages.ts'
 export * from './bridge-projects.ts'
 export * from './bridge-settings.ts'
 export * from './owner-bridge.ts'
+export * from './terminal-profile.ts'
 
 export type Connection = { connected: boolean; error?: string }
 
@@ -328,6 +329,9 @@ export interface DesktopBridge
   readOutputImage(
     input: import('./images.ts').ReadOutputImageInput,
   ): Promise<string | undefined>
+  readWorkspaceImage?(
+    input: import('./images.ts').ReadWorkspaceImageInput,
+  ): Promise<string | undefined>
   loadExternalImage(url: string): Promise<string>
   /** Resolves the OS path of a dropped File object when available in Electron. */
   getDroppedFilePath?(file: File): string | undefined
@@ -418,7 +422,12 @@ export interface DesktopBridge
   trayState(): Promise<TraySnapshot>
   setActiveSessions?(sessionIds: readonly string[]): Promise<void>
   herdr: import('./herdr.ts').HerdrBridge<Message>
+  mobileBridge: import('./mobile-bridge.ts').MobileBridgeApi
   workspaceInspector: import('./workspace-inspector.ts').WorkspaceInspectorBridge
+  artifacts: import('./artifacts.ts').ArtifactBridge
+  intelligentUi: import('./intelligent-ui/types.ts').IntelligentUiBridge
+  openArtifacts: import('./open-artifacts.ts').OpenArtifactsBridge
+  mcpApps: import('./mcp-apps.ts').McpAppsBridge
   onEvent(listener: (event: Event) => void): () => void
 }
 
@@ -478,7 +487,10 @@ export type Request =
   | { method: 'chooseFiles' }
   | {
       method: 'readImage'
-      input: UserImageRequest | import('./images.ts').ReadOutputImageInput
+      input:
+        | UserImageRequest
+        | import('./images.ts').ReadOutputImageInput
+        | import('./images.ts').ReadWorkspaceImageInput
     }
   | { method: 'loadExternalImage'; url: string }
   | { method: 'messages'; input: MessagesInput }

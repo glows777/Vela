@@ -10,10 +10,9 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
-  useState,
   useSyncExternalStore,
 } from 'react'
-import type { HerdrLivePreviewPhase } from '../../shared/herdr.ts'
+import { useStreamingPageGuards } from '../components/streaming-page-guards.ts'
 import {
   computeMarkdownPrefixHandoff,
   HerdrStreamingRevealState,
@@ -33,35 +32,11 @@ export {
   safeRevealBoundary,
 }
 
-export type StreamingRevealInput = {
-  sessionKey: string
-  loading?: boolean
-  loadingEarlier?: boolean
-  revalidating?: boolean
-  silentSyncSeq?: number
-  committedMessageId: string | null
-  committedText: string
-  livePreviewText: string | null
-  livePreviewThinking?: string | null
-  livePreviewPhase?: HerdrLivePreviewPhase
-  following: boolean
-  reducedMotion?: boolean
+export type StreamingRevealInput = Omit<
+  RevealSyncInput,
+  'selecting' | 'hidden' | 'nowMs'
+> & {
   containerRef?: RefObject<HTMLElement | null>
-}
-
-function hasActiveSelection(container?: HTMLElement | null): boolean {
-  if (
-    typeof window === 'undefined' ||
-    typeof window.getSelection !== 'function'
-  )
-    return false
-  const sel = window.getSelection()
-  if (!sel || sel.isCollapsed || !sel.rangeCount) return false
-  if (!container) return true
-  return (
-    (sel.anchorNode !== null && container.contains(sel.anchorNode)) ||
-    (sel.focusNode !== null && container.contains(sel.focusNode))
-  )
 }
 
 function outputsEqual(
@@ -187,55 +162,20 @@ export function useHerdrRevealStore(
   input: StreamingRevealInput,
 ): HerdrRevealStore {
   const { reducedMotion, containerRef } = input
-  const [sysReduced, setSysReduced] = useState(
-    () =>
-      typeof window !== 'undefined' &&
-      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches),
-  )
-  const [selecting, setSelecting] = useState(false)
-  const [hidden, setHidden] = useState(
-    () =>
-      typeof document !== 'undefined' && document.visibilityState === 'hidden',
-  )
   const storeRef = useRef<HerdrRevealStore | null>(null)
   if (!storeRef.current) storeRef.current = new HerdrRevealStore()
   const store = storeRef.current
-
-  useEffect(() => {
-    if (
-      reducedMotion !== undefined ||
-      typeof window === 'undefined' ||
-      !window.matchMedia
-    )
-      return
-    const mq = window.matchMedia('(prefers-reduced-motion: reduce)')
-    const onChange = () => setSysReduced(mq.matches)
-    mq.addEventListener?.('change', onChange)
-    return () => mq.removeEventListener?.('change', onChange)
-  }, [reducedMotion])
-
-  useEffect(() => {
-    if (typeof document === 'undefined') return
-    const onSelection = () =>
-      setSelecting(hasActiveSelection(containerRef?.current))
-    const onVisibility = () => {
-      const isHidden = document.visibilityState === 'hidden'
-      setHidden(isHidden)
-      if (isHidden) store.markHidden()
-    }
-    document.addEventListener('selectionchange', onSelection)
-    document.addEventListener('visibilitychange', onVisibility)
-    return () => {
-      document.removeEventListener('selectionchange', onSelection)
-      document.removeEventListener('visibilitychange', onVisibility)
-    }
-  }, [containerRef, store])
+  const guards = useStreamingPageGuards(
+    containerRef,
+    () => store.markHidden(),
+    reducedMotion,
+  )
 
   store.sync({
     ...input,
-    reducedMotion: reducedMotion ?? sysReduced,
-    selecting,
-    hidden,
+    reducedMotion: guards.reducedMotion,
+    selecting: guards.selecting,
+    hidden: guards.hidden,
   })
 
   // Flush snapshot updates to memoized leaf subscribers before paint and keep rAF active.

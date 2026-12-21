@@ -4,6 +4,7 @@ import type {
   VelaRuntime,
 } from '@glows777/vela'
 import type { Event, MessageToolCall, StreamEvent } from '../shared/bridge.ts'
+import { extractToolMcpApp } from './artifacts/mcp-tool-meta.ts'
 import {
   isOutputImagePart,
   outputBlocks,
@@ -490,13 +491,20 @@ type ToolResultSource = { id: string; details?: unknown }
 
 function extractToolResults(content: unknown, source?: ToolResultSource) {
   if (!Array.isArray(content)) return []
+  const detailsByCall =
+    source?.details &&
+    typeof source.details === 'object' &&
+    !Array.isArray(source.details)
+      ? (source.details as Record<string, unknown>)
+      : undefined
   return content.flatMap(
     (
       part,
       index,
-    ): (Pick<MessageToolCall, 'output' | 'resultBlocks'> & {
+    ): (Pick<MessageToolCall, 'output' | 'resultBlocks' | 'mcpApp'> & {
       toolCallId: string
       isError: boolean
+      callDetails?: unknown
     })[] => {
       if (part?.type !== 'tool_result' || typeof part.toolCallId !== 'string')
         return []
@@ -511,12 +519,20 @@ function extractToolResults(content: unknown, source?: ToolResultSource) {
           callId: toolCallId,
           item,
         }))
+      const isError = isToolResultError(part)
+      const callDetails = detailsByCall?.[toolCallId]
+      const mcpApp =
+        !isError && typeof part.toolName === 'string'
+          ? extractToolMcpApp(part.toolName, callDetails)
+          : undefined
       return [
         {
           toolCallId,
-          isError: isToolResultError(part),
+          isError,
           ...(output !== undefined && { output }),
           ...(resultBlocks && { resultBlocks }),
+          ...(mcpApp && { mcpApp }),
+          ...(callDetails !== undefined && { callDetails }),
         },
       ]
     },
@@ -535,6 +551,12 @@ export function foldToolResults(
     target.status = res.isError ? 'error' : 'done'
     if (res.output !== undefined) target.output = res.output
     if (res.resultBlocks) target.resultBlocks = res.resultBlocks
+    const mcpApp =
+      res.mcpApp ??
+      (!res.isError
+        ? extractToolMcpApp(target.name, res.callDetails)
+        : undefined)
+    if (mcpApp) target.mcpApp = mcpApp
     if (res.isError) target.isError = true
   }
 }
@@ -676,6 +698,9 @@ export function mapStreamRuntimeEvent(
       const output = resultBlocks
         ? undefined
         : formatToolOutputPreview(event.result)
+      const mcpApp = event.isError
+        ? undefined
+        : extractToolMcpApp(event.toolName, event.details)
       return {
         type: 'tool_finished',
         sessionId: event.sessionId,
@@ -689,6 +714,7 @@ export function mapStreamRuntimeEvent(
         ...(options?.replayed ? { replayed: true as const } : {}),
         ...(output !== undefined ? { output } : {}),
         ...(resultBlocks && { resultBlocks }),
+        ...(mcpApp && { mcpApp }),
       }
     }
     case 'message_committed': {

@@ -15,6 +15,13 @@ export const styles = {
     'shadow-[0_0_0_1.5px_var(--vela-teal),0_8px_24px_-12px_rgba(0,0,0,0.2)] dark:shadow-[0_0_0_1.5px_var(--vela-teal),0_10px_28px_-12px_rgba(0,0,0,0.52)] hc:shadow-[0_0_0_2.5px_var(--vela-accent)]',
   dropOverlay:
     'pointer-events-none absolute inset-[5px] z-[5] flex items-center justify-center gap-2 rounded-[14px] border-[1.5px] border-dashed border-teal bg-[color-mix(in_srgb,var(--vela-nav-selected)_62%,var(--vela-paper))] text-[length:var(--vela-text-xs)] font-semibold text-on-nav-selected backdrop-blur-[6px]',
+  replyChip:
+    "relative flex items-center gap-2 mx-3 mt-2.5 py-1.5 pr-1.5 pl-3.5 rounded-inner bg-surface-subtle select-none before:content-[''] before:absolute before:inset-y-1.5 before:left-1.5 before:w-[2.5px] before:rounded-full before:bg-teal",
+  replyChipBody: 'flex flex-1 flex-col gap-0.5 min-w-0',
+  replyChipWho: 'text-teal text-[11px] font-semibold leading-[1.3] truncate',
+  replyChipText: 'text-muted text-[12px] leading-[1.35] truncate',
+  replyChipClose:
+    'grid flex-none place-items-center size-6 p-0 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-subtle cursor-default transition-colors duration-micro ease-standard hover:bg-fill-quiet hover:text-ink',
   attachStrip:
     'flex flex-wrap gap-1.5 m-0 pt-2.5 px-3.5 pb-0 max-h-[140px] overflow-y-auto list-none',
   attachChip:
@@ -32,6 +39,8 @@ export const styles = {
   spacer: 'flex-auto',
   actions: 'relative inline-flex flex-none items-center gap-1.5 ml-auto',
   send: 'grid flex-none place-items-center size-7 p-0 border-0 rounded-[var(--vela-radius-round)] bg-button text-on-button transition-[background-color,color] duration-fast ease-standard active:not-disabled:bg-button-active disabled:bg-sidebar-selected disabled:text-canvas',
+  steer:
+    'inline-flex flex-none items-center gap-1 h-7 px-2.5 border-0 rounded-[var(--vela-radius-pill)] bg-fill-quiet text-ink text-[11.5px] font-medium leading-none cursor-default select-none transition-[background-color,color,opacity] duration-fast ease-standard hover:not-disabled:bg-sidebar-selected active:not-disabled:bg-surface-active disabled:opacity-45',
   stopSecondary:
     'bg-fill-quiet text-ink hover:not-disabled:bg-sidebar-selected active:not-disabled:bg-surface-active',
 } as const

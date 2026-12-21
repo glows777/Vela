@@ -1,5 +1,11 @@
 /** Shared serializable owner configuration, memory, environment, and inspection types. */
 
+import type {
+  KnownTerminalAppId,
+  TerminalBundledFontFace,
+  TerminalProfileSnapshot,
+} from './terminal-profile.ts'
+
 export type MemoryNoteType = 'user' | 'feedback' | 'project' | 'reference'
 
 export type MemoryNote = {
@@ -232,9 +238,15 @@ export type MaintenanceRequest =
   | { method: 'databaseSize' }
   | { method: 'restartDaemon' }
   | { method: 'openFolderInApp'; path: string; target: ExternalAppTarget }
+  | { method: 'getTerminalProfile' }
+  | { method: 'getTerminalBundledFonts'; appId: KnownTerminalAppId }
 
 export interface MaintenanceBridge {
   databaseSize(): Promise<DatabaseStorageInfo>
   restartDaemon(): Promise<void>
   openFolderInApp(path: string, target: ExternalAppTarget): Promise<void>
+  getTerminalProfile(): Promise<TerminalProfileSnapshot>
+  getTerminalBundledFonts(
+    appId: KnownTerminalAppId,
+  ): Promise<TerminalBundledFontFace[]>
 }

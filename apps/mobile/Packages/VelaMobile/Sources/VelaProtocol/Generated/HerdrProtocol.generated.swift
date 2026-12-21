@@ -545,6 +545,28 @@ public extension GeneratedProtocol {
         case unsupported
     }
 
+    struct HerdrEnqueueMessageInput: Codable, Sendable, Equatable {
+        public var terminal: String
+        public var text: String
+        public var wireText: String?
+        public var contextPrefix: String?
+        public var attachments: [HerdrQueueAttachmentInput]?
+
+        public init(
+            terminal: String,
+            text: String,
+            wireText: String? = nil,
+            contextPrefix: String? = nil,
+            attachments: [HerdrQueueAttachmentInput]? = nil
+        ) {
+            self.terminal = terminal
+            self.text = text
+            self.wireText = wireText
+            self.contextPrefix = contextPrefix
+            self.attachments = attachments
+        }
+    }
+
     struct HerdrFirstMessage: Codable, Sendable, Equatable {
         public var sent: Bool
         public var reason: String?
@@ -1078,6 +1100,82 @@ public extension GeneratedProtocol {
         }
     }
 
+    struct HerdrQueueAttachmentInput: Codable, Sendable, Equatable {
+        public var name: String
+        public var mimeType: String?
+        public var isImage: Bool
+        public var size: Int
+        public var dataBase64: String
+
+        public init(
+            name: String,
+            mimeType: String? = nil,
+            isImage: Bool,
+            size: Int,
+            dataBase64: String
+        ) {
+            self.name = name
+            self.mimeType = mimeType
+            self.isImage = isImage
+            self.size = size
+            self.dataBase64 = dataBase64
+        }
+    }
+
+    struct HerdrQueueAttachmentMeta: Codable, Sendable, Equatable {
+        public var name: String
+        public var isImage: Bool
+        public var size: Int
+
+        public init(
+            name: String,
+            isImage: Bool,
+            size: Int
+        ) {
+            self.name = name
+            self.isImage = isImage
+            self.size = size
+        }
+    }
+
+    struct HerdrQueueItemInput: Codable, Sendable, Equatable {
+        public var terminal: String
+        public var id: String
+
+        public init(
+            terminal: String,
+            id: String
+        ) {
+            self.terminal = terminal
+            self.id = id
+        }
+    }
+
+    enum HerdrQueuePauseReason: String, Codable, Sendable, Equatable {
+        case interrupted
+        case blocked
+        case error
+    }
+
+    struct HerdrQueuedItemSummary: Codable, Sendable, Equatable {
+        public var id: String
+        public var text: String
+        public var createdAt: Int
+        public var attachments: [HerdrQueueAttachmentMeta]
+
+        public init(
+            id: String,
+            text: String,
+            createdAt: Int,
+            attachments: [HerdrQueueAttachmentMeta]
+        ) {
+            self.id = id
+            self.text = text
+            self.createdAt = createdAt
+            self.attachments = attachments
+        }
+    }
+
     struct HerdrReadResult: Codable, Sendable, Equatable {
         public var text: String
         public var complete: Bool
@@ -1254,6 +1352,38 @@ public extension GeneratedProtocol {
             self.`if` = `if`
             self.wait = wait
             self.timeout = timeout
+        }
+    }
+
+    struct HerdrSendQueuedNowInput: Codable, Sendable, Equatable {
+        public var terminal: String
+        public var id: String?
+
+        public init(
+            terminal: String,
+            id: String? = nil
+        ) {
+            self.terminal = terminal
+            self.id = id
+        }
+    }
+
+    struct HerdrSendQueuedNowResult: Codable, Sendable, Equatable {
+        public var dispatched: Bool
+        public var steered: Bool
+        public var item: HerdrQueuedItemSummary?
+        public var uploadedPaths: [String]
+
+        public init(
+            dispatched: Bool,
+            steered: Bool,
+            item: HerdrQueuedItemSummary? = nil,
+            uploadedPaths: [String]
+        ) {
+            self.dispatched = dispatched
+            self.steered = steered
+            self.item = item
+            self.uploadedPaths = uploadedPaths
         }
     }
 
@@ -1681,6 +1811,7 @@ public extension GeneratedProtocol {
         public var herdrAppAvailable: Bool
         public var sessionTitles: [String: String]
         public var sidebarTree: HerdrSidebarTree?
+        public var queues: [String: HerdrTerminalQueueState]?
         public var error: String?
 
         public init(
@@ -1696,6 +1827,7 @@ public extension GeneratedProtocol {
             herdrAppAvailable: Bool = false,
             sessionTitles: [String: String] = [:],
             sidebarTree: HerdrSidebarTree? = nil,
+            queues: [String: HerdrTerminalQueueState]? = nil,
             error: String? = nil
         ) {
             self.connection = connection
@@ -1710,6 +1842,7 @@ public extension GeneratedProtocol {
             self.herdrAppAvailable = herdrAppAvailable
             self.sessionTitles = sessionTitles
             self.sidebarTree = sidebarTree
+            self.queues = queues
             self.error = error
         }
 
@@ -1726,6 +1859,7 @@ public extension GeneratedProtocol {
             case herdrAppAvailable
             case sessionTitles
             case sidebarTree
+            case queues
             case error
         }
 
@@ -1743,6 +1877,7 @@ public extension GeneratedProtocol {
             try container.encode(herdrAppAvailable, forKey: .herdrAppAvailable)
             try container.encode(sessionTitles, forKey: .sessionTitles)
             try container.encodeIfPresent(sidebarTree, forKey: .sidebarTree)
+            try container.encodeIfPresent(queues, forKey: .queues)
             try container.encodeIfPresent(error, forKey: .error)
         }
     }
@@ -1806,6 +1941,62 @@ public extension GeneratedProtocol {
         }
     }
 
+    struct HerdrSteerMessageInput: Codable, Sendable, Equatable {
+        public var terminal: String
+        public var text: String
+        public var wireText: String?
+        public var contextPrefix: String?
+        public var attachments: [HerdrQueueAttachmentInput]?
+
+        public init(
+            terminal: String,
+            text: String,
+            wireText: String? = nil,
+            contextPrefix: String? = nil,
+            attachments: [HerdrQueueAttachmentInput]? = nil
+        ) {
+            self.terminal = terminal
+            self.text = text
+            self.wireText = wireText
+            self.contextPrefix = contextPrefix
+            self.attachments = attachments
+        }
+    }
+
+    struct HerdrSteerMessageResult: Codable, Sendable, Equatable {
+        public var dispatched: Bool
+        public var steered: Bool
+        public var engine: String?
+        public var uploadedPaths: [String]
+
+        public init(
+            dispatched: Bool,
+            steered: Bool,
+            engine: String? = nil,
+            uploadedPaths: [String]
+        ) {
+            self.dispatched = dispatched
+            self.steered = steered
+            self.engine = engine
+            self.uploadedPaths = uploadedPaths
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case dispatched
+            case steered
+            case engine
+            case uploadedPaths
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(dispatched, forKey: .dispatched)
+            try container.encode(steered, forKey: .steered)
+            try container.encode(engine, forKey: .engine)
+            try container.encode(uploadedPaths, forKey: .uploadedPaths)
+        }
+    }
+
     struct HerdrTab: Codable, Sendable, Equatable {
         public var id: String
         public var name: String
@@ -1835,6 +2026,25 @@ public extension GeneratedProtocol {
         ) {
             self.paneId = paneId
             self.title = title
+        }
+    }
+
+    struct HerdrTakenQueuedItem: Codable, Sendable, Equatable {
+        public var id: String
+        public var text: String
+        public var createdAt: Int
+        public var attachments: [HerdrQueueAttachmentInput]
+
+        public init(
+            id: String,
+            text: String,
+            createdAt: Int,
+            attachments: [HerdrQueueAttachmentInput]
+        ) {
+            self.id = id
+            self.text = text
+            self.createdAt = createdAt
+            self.attachments = attachments
         }
     }
 
@@ -2023,6 +2233,25 @@ public extension GeneratedProtocol {
             try container.encode(firstMessage, forKey: .firstMessage)
             try container.encode(template, forKey: .template)
             try container.encode(identity, forKey: .identity)
+        }
+    }
+
+    struct HerdrTerminalQueueState: Codable, Sendable, Equatable {
+        public var items: [HerdrQueuedItemSummary]
+        public var paused: Bool
+        public var pausedReason: HerdrQueuePauseReason?
+        public var lastError: String?
+
+        public init(
+            items: [HerdrQueuedItemSummary],
+            paused: Bool,
+            pausedReason: HerdrQueuePauseReason? = nil,
+            lastError: String? = nil
+        ) {
+            self.items = items
+            self.paused = paused
+            self.pausedReason = pausedReason
+            self.lastError = lastError
         }
     }
 

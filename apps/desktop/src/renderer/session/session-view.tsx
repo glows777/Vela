@@ -12,6 +12,10 @@ import type {
   Session,
   SessionInspectionSummary,
 } from '../../shared/bridge.ts'
+import {
+  ProjectSessionArtifactsProvider,
+  prependProjectOpenArtifactContext,
+} from '../artifacts/project-artifacts-provider.tsx'
 import { AgentIcon } from '../components/agent-icon.tsx'
 import { ApprovalCard } from '../components/approval-card.tsx'
 import { Composer } from '../components/composer.tsx'
@@ -59,14 +63,22 @@ import { StatusMark } from '../ui/status-mark.tsx'
 import { StatusShimmer } from '../ui/status-shimmer.tsx'
 import { CheckoutBadge } from './checkout-controls.tsx'
 import { InspectorNavigation } from './inspector-navigation.ts'
-import { currentStage, shouldShowSessionStatusChip } from './progress.ts'
+import {
+  currentStage,
+  deriveSessionWaitingState,
+  shouldShowSessionStatusChip,
+} from './progress.ts'
 import {
   editRenameDraft,
   openRenameDraft,
   renameDraftFor,
   takeRenameDraft,
 } from './rename-draft.ts'
-import { useSessionBranchActions } from './session-branch-actions.tsx'
+import {
+  NATIVE_RETRY_META,
+  useSessionBranchActions,
+  useSessionMessageActions,
+} from './session-branch-actions.tsx'
 import { SessionErrorCard } from './session-error-card.tsx'
 import { SessionFindBar } from './session-find.tsx'
 import { SessionTopbar, type ThreadChrome } from './session-topbar.tsx'
@@ -318,33 +330,8 @@ export function SessionView({
   )
   const activeRunId = stream?.runId
   const earlier = !lark && live.earlier
-  const waitingReason =
-    session.state === 'waiting' &&
-    !session.pendingApproval &&
-    session.waitingReason &&
-    !messages.some(
-      (m) =>
-        m.role === 'assistant' &&
-        m.text.trim() === session.waitingReason?.trim(),
-    )
-      ? session.waitingReason
-      : undefined
-  const activeApproval =
-    session.state === 'waiting' && !running
-      ? session.pendingApproval
-      : undefined
-  const approvalPrompt = (
-    activeApproval?.question ||
-    activeApproval?.summary ||
-    ''
-  ).trim()
-  const duplicatePromptInMessages = Boolean(
-    activeApproval?.kind === 'question' &&
-      approvalPrompt &&
-      messages.some(
-        (m) => m.role === 'assistant' && m.text.trim() === approvalPrompt,
-      ),
-  )
+  const { waitingReason, activeApproval, duplicatePromptInMessages } =
+    deriveSessionWaitingState(session, messages, running)
   const status = live.status || waitingReason
   const rawRetryText =
     activeFailure &&
@@ -405,44 +392,34 @@ export function SessionView({
     else setConfirmDelete(trigger)
   }
 
-  const retryPrompt = useCallback(
-    (prompt: string, runKey: string, holdUntilRun = false) => {
-      if (retryingRunId === runKey) return
-      setRetryingRunId(runKey)
-      setNotice('')
-      transcript.current?.jumpToBottom()
-      void sendInSession(project, session, prompt, setNotice)
-        .then((ok) => {
-          if (!ok || !holdUntilRun) {
-            setRetryingRunId((cur) => (cur === runKey ? undefined : cur))
-          }
-        })
-        .catch(() => {
-          setRetryingRunId((cur) => (cur === runKey ? undefined : cur))
-        })
-    },
-    [project, retryingRunId, session],
+  const focusComposer = useCallback(
+    () => setAutoFocusSeq((value) => value + 1),
+    [],
   )
-
-  const canRetryMessages =
-    !running && !lark && !session.archived && !edit && !retryingRunId
-  const retryPrompts = useMemo(() => {
-    if (!canRetryMessages) return undefined
-    const map = new Map<string, string>()
-    let lastUserPrompt: string | undefined
-    for (const message of messages) {
-      if (message.role === 'user') {
-        const trimmed = message.text.trim()
-        if (trimmed) {
-          lastUserPrompt = trimmed
-          map.set(message.id, trimmed)
-        }
-      } else if (message.role === 'assistant' && lastUserPrompt) {
-        map.set(message.id, lastUserPrompt)
-      }
-    }
-    return map
-  }, [canRetryMessages, messages])
+  const {
+    retryPrompt,
+    canRetryMessages,
+    retryTargets,
+    handleRetryMessage,
+    handleReplyMessage,
+    handleConfirmSend,
+  } = useSessionMessageActions({
+    project,
+    session,
+    messages,
+    lark,
+    running,
+    editing: Boolean(edit),
+    branchBlocked: branching.blocked,
+    branchPending: branching.pending,
+    retryingRunId,
+    setRetryingRunId,
+    setNotice,
+    onFocusComposer: focusComposer,
+    onDismissRewindUndo: branching.dismissRewindUndo,
+    transcriptRef: transcript,
+    retryFromMessage: branching.retryFromMessage,
+  })
   const findVersion = `${messages.length}:${messages[0]?.id ?? ''}:${messages.at(-1)?.id ?? ''}:${stream ? '1' : '0'}`
   const handleLoadEarlier = async () => {
     if (loadingEarlier || lark) return
@@ -473,10 +450,20 @@ export function SessionView({
     group: lark,
     activeTodoToolId,
     activeRunId,
-    actionsForPart: branching.row,
-    retryPrompts,
+    partActionHandlers: branching.row,
+    messageActions: branching.isNativeBranching ? NATIVE_RETRY_META : undefined,
+    retryPrompts: retryTargets
+      ? new Map(
+          [...retryTargets.entries()].map(([id, target]) => [
+            id,
+            target.prompt,
+          ]),
+        )
+      : undefined,
     canRetryMessages,
-    onRetry: canRetryMessages ? retryPrompt : undefined,
+    onRetry: canRetryMessages ? handleRetryMessage : undefined,
+    onReply:
+      !lark && !session.archived && !edit ? handleReplyMessage : undefined,
     hasEarlier: Boolean(earlier),
     loadingEarlier,
     onLoadEarlier: handleLoadEarlier,
@@ -576,7 +563,15 @@ export function SessionView({
         hasEarlier={earlier}
         onClose={closeFind}
       />
-      <ConversationStage source={source} scrollRef={transcript} />
+      <ProjectSessionArtifactsProvider
+        session={session}
+        project={project}
+        messages={messages}
+        intelligentUiDisabled={Boolean(edit) || (!lark && !localConnected)}
+        onError={setNotice}
+      >
+        <ConversationStage source={source} scrollRef={transcript} />
+      </ProjectSessionArtifactsProvider>
       {branching.dialog}
       <div className={styles.composerDock}>
         {session.state === 'running' &&
@@ -595,6 +590,7 @@ export function SessionView({
             />
           </div>
         ) : null}
+        {branching.rewindBanner}
         {edit ? (
           <>
             <Composer
@@ -602,7 +598,7 @@ export function SessionView({
               label="Edit message"
               draftKey={edit.key}
               focusSignal={1}
-              onConfirm={() => transcript.current?.jumpToBottom()}
+              onConfirm={handleConfirmSend}
               onSend={async (text, attachments) => {
                 if (branching.blocked || branching.pending || branching.stale) {
                   setNotice(
@@ -718,10 +714,15 @@ export function SessionView({
                 ? () => void stop(session, lark ? setNotice : undefined)
                 : undefined
             }
-            onConfirm={() => transcript.current?.jumpToBottom()}
-            onSend={(text, attachments, isCurrent) => {
+            onConfirm={handleConfirmSend}
+            onSend={async (text, attachments, isCurrent) => {
               if (isCurrent()) setNotice('')
-              return sendInSession(project, session, text, setNotice, {
+              const wireText = await prependProjectOpenArtifactContext(
+                session,
+                project,
+                text,
+              )
+              return sendInSession(project, session, wireText, setNotice, {
                 attachments,
               })
             }}

@@ -35,7 +35,7 @@ public final class BridgeSessionModel {
     private static let sidebarSortKey = "vela.herdr.sidebarSort"
 
     private let credentialStore: any BridgeCredentialStore
-    private let client: BridgeClient
+    let client: BridgeClient
     private let defaults: UserDefaults
     private let healthVerifier: HealthVerifier
     private let lifecycleTasks = OSAllocatedUnfairLock(initialState: SessionLifecycleTasks())
@@ -53,6 +53,7 @@ public final class BridgeSessionModel {
     private var recentlyCreatedTerminals: [String: HerdrTerminal] = [:]
     private var transcriptWatchGeneration: [String: UInt64] = [:]
     private var transcriptUnwatchTasks: [String: Task<Void, Never>] = [:]
+    public internal(set) var cachedIntelligentUiRuntime: String?
 
     public var pendingTerminalAddress: String?
     public var pendingPairingPayload: VelaPairingPayload?
@@ -194,6 +195,7 @@ public final class BridgeSessionModel {
         self.credentials = newCredentials
         self.snapshot = nil
         self.recentlyCreatedTerminals.removeAll()
+        self.cachedIntelligentUiRuntime = nil
         self.connectionStatus = .connecting
         self.lastHealth = health
         self.lastWireError = nil
@@ -270,6 +272,7 @@ public final class BridgeSessionModel {
         connectionStatus = .disconnected
         snapshot = nil
         recentlyCreatedTerminals.removeAll()
+        cachedIntelligentUiRuntime = nil
         lastHealth = nil
         lastWireError = nil
         pendingTerminalAddress = nil

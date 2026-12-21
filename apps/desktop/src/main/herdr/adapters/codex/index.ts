@@ -32,12 +32,12 @@ import {
 import { ADAPTER_CAPABILITIES } from '../capabilities.ts'
 import {
   extractArgvFlagValue,
+  extractTitleFromJsonlHead,
   findUniqueEngineFile,
   jsonlStem,
   listEngineFileCandidates,
   makeFileBinding,
   makePendingBinding,
-  summarizeCandidateTitle,
   validateTranscriptPath,
 } from '../shared.ts'
 import type { HerdrEngineAdapter } from '../types.ts'
@@ -248,32 +248,20 @@ function codexUserText(value: unknown): string {
 }
 
 function extractCodexTitleFromHead(headText: string): string | undefined {
-  for (const line of headText.split('\n')) {
-    const trimmed = line.trim()
-    if (!trimmed) continue
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(trimmed)
-    } catch {
-      continue
-    }
-    const rec = asRecord(parsed)
-    if (!rec) continue
+  return extractTitleFromJsonlHead(headText, (rec) => {
     const payload = asRecord(rec.payload)
-    let candidate = ''
     if (rec.type === 'event_msg' && payload?.type === 'user_message') {
-      candidate = codexUserText(payload.message)
-    } else if (
+      return codexUserText(payload.message)
+    }
+    if (
       rec.type === 'response_item' &&
       payload?.type === 'message' &&
       payload.role === 'user'
     ) {
-      candidate = codexUserText(payload.content)
+      return codexUserText(payload.content)
     }
-    const title = summarizeCandidateTitle(candidate)
-    if (title) return title
-  }
-  return undefined
+    return undefined
+  })
 }
 
 export const codexAdapter: HerdrEngineAdapter = {

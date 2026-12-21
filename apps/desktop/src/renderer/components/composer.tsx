@@ -1,5 +1,6 @@
 import {
   ArrowUp,
+  CornerDownLeft,
   FileText,
   Image,
   Paperclip,
@@ -34,6 +35,7 @@ import { composerDraft } from './composer-drafts.ts'
 import { styles } from './composer-styles.ts'
 import { localFile } from './draft-files.ts'
 import { ImageViewer } from './image-preview.tsx'
+import { replyQuotePreview } from './markdown-plain.ts'
 import {
   filterSlashCommands,
   getActiveSlashQuery,
@@ -73,9 +75,15 @@ export function Composer({
   onSlashCommand,
   onConfirm,
   onSend,
+  onSteer,
+  sendLabel,
+  sendTitle,
+  steerLabel,
+  steerTitle,
   onStop,
   renderToolbar,
   toolbarEnd,
+  headerSlot,
   children,
 }: {
   label: string
@@ -94,16 +102,28 @@ export function Composer({
     attachments: ComposerAttachment[] | undefined,
     isCurrent: () => boolean,
   ) => Promise<boolean>
+  /** Optional immediate mid-turn steer handler used while `running` (⌘↩ / ⌥↩ / Ctrl+Enter / Alt+Enter or Steer button). */
+  onSteer?: (
+    text: string,
+    attachments: ComposerAttachment[] | undefined,
+    isCurrent: () => boolean,
+  ) => Promise<boolean>
+  sendLabel?: string
+  sendTitle?: string
+  steerLabel?: string
+  steerTitle?: string
   /** When running, queued, or waiting, shows a Stop square (beside Send while a draft or attachment is present). */
   onStop?: () => void
   renderToolbar?: (ctx: ComposerToolbarContext) => ReactNode
   /** Optional compact status element rendered on the right of the toolbar before Send/Stop. */
   toolbarEnd?: ReactNode
+  /** Optional contextual banner rendered inside the composer above the reply quote chip and textarea. */
+  headerSlot?: ReactNode
   children?: ReactNode
 }) {
   const draft = composerDraft(draftKey)
   useSyncExternalStore(draft.subscribe, draft.snapshot)
-  const { text, files, waiting } = draft
+  const { text, files, waiting, replyQuote } = draft
   const attachments = waiting ? [...waiting.files, ...files] : files
   const [dragOver, setDragOver] = useState(false)
   const [exitingStripKey, setExitingStripKey] = useState<string | null>(null)
@@ -184,7 +204,11 @@ export function Composer({
     }
   }, [activeQuery, filteredCommands.length])
 
-  const runTextOrCommand = (rawBody = draft.text, clear = true) => {
+  const runTextOrCommand = (
+    rawBody = draft.text,
+    clear = true,
+    submitFn: typeof onSend = onSend,
+  ) => {
     const body = rawBody.trim()
     const skipSlash = slashDismissed && rawBody === text
     setSlashForcedOpen(false)
@@ -198,7 +222,9 @@ export function Composer({
               if (res.error)
                 setCommandBanner({ text: res.error, isError: true })
               else if (res.notice) setCommandBanner({ text: res.notice })
-              return res.handled
+              return res.rewrittenText !== undefined
+                ? { handled: res.handled, rewrittenBody: res.rewrittenText }
+                : res.handled
             } catch (cause) {
               setCommandBanner({ text: errorMessage(cause), isError: true })
               throw cause
@@ -208,7 +234,7 @@ export function Composer({
     const source = field.current
     const isCurrent = () =>
       !!source?.isConnected && source.dataset.draft === draftKey
-    draft.submit(body, onSend, isCurrent, command, clear, onConfirm)
+    draft.submit(body, submitFn, isCurrent, command, clear, onConfirm)
   }
 
   const selectSlashItem = (item: SlashCommandItem) => {
@@ -400,6 +426,36 @@ export function Composer({
           onHover={setSlashIndex}
           onSelect={selectSlashItem}
         />
+        {headerSlot}
+        {replyQuote ? (
+          <section
+            className={styles.replyChip}
+            data-reply-quote="true"
+            aria-label={`Replying to ${replyQuote.authorLabel}`}
+          >
+            <div className={styles.replyChipBody}>
+              <span className={styles.replyChipWho}>
+                Replying to {replyQuote.authorLabel}
+                {replyQuote.timestamp ? ` · ${replyQuote.timestamp}` : ''}
+              </span>
+              <span className={styles.replyChipText}>
+                {replyQuotePreview(replyQuote.text) || replyQuote.text.trim()}
+              </span>
+            </div>
+            <button
+              type="button"
+              className={styles.replyChipClose}
+              aria-label="Cancel reply"
+              title="Cancel reply"
+              onClick={() => {
+                draft.setReplyQuote(null)
+                field.current?.focus()
+              }}
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
+          </section>
+        ) : null}
         {showAttachStrip ? (
           <motion.div
             className="overflow-hidden"
@@ -573,9 +629,29 @@ export function Composer({
                 return
               }
             }
+            if (
+              event.key === 'Escape' &&
+              !slashDismissible &&
+              !text.trim() &&
+              replyQuote
+            ) {
+              event.preventDefault()
+              event.stopPropagation()
+              draft.setReplyQuote(null)
+              return
+            }
             if (event.key === 'Enter' && !event.shiftKey) {
               event.preventDefault()
-              runTextOrCommand()
+              const steerShortcut = Boolean(
+                running &&
+                  onSteer &&
+                  (event.metaKey || event.ctrlKey || event.altKey),
+              )
+              runTextOrCommand(
+                draft.text,
+                true,
+                steerShortcut ? onSteer : onSend,
+              )
             }
           }}
         />
@@ -600,76 +676,100 @@ export function Composer({
           )}
           <LayoutGroup id={`${draftKey}-actions`}>
             <div className={styles.actions}>
-              <AnimatePresence mode="popLayout" initial={false}>
-                {onStop ? (
-                  <motion.button
-                    key="stop"
-                    type="button"
-                    layout={reduced ? false : 'position'}
-                    className={cn(styles.send, canSend && styles.stopSecondary)}
-                    data-composer-stop="true"
-                    aria-label="Stop"
-                    initial={reduced ? false : { opacity: 0, scale: 0.78 }}
-                    animate={{ opacity: 1, scale: 1, pointerEvents: 'unset' }}
-                    exit={
-                      reduced
-                        ? { opacity: 0, transition: velaMotion.instant }
-                        : {
-                            opacity: 0,
-                            scale: 0.78,
-                            pointerEvents: 'none',
-                            transition: {
-                              duration: velaMotion.duration.micro,
-                            },
-                          }
-                    }
-                    whileTap={reduced ? undefined : { scale: 0.96 }}
-                    transition={
-                      reduced ? velaMotion.instant : velaMotion.spring.snappy
-                    }
-                    onClick={onStop}
-                  >
-                    <Square size={11} fill="currentColor" aria-hidden="true" />
-                  </motion.button>
-                ) : null}
-                {canSend || !onStop ? (
-                  <motion.button
-                    key="send"
-                    type="submit"
-                    layout={reduced ? false : 'position'}
-                    className={styles.send}
-                    aria-label="Send"
-                    disabled={sendDisabled}
-                    initial={reduced ? false : { opacity: 0, scale: 0.78 }}
-                    animate={{ opacity: 1, scale: 1, pointerEvents: 'unset' }}
-                    exit={
-                      reduced
-                        ? { opacity: 0, transition: velaMotion.instant }
-                        : {
-                            opacity: 0,
-                            scale: 0.78,
-                            pointerEvents: 'none',
-                            transition: {
-                              duration: velaMotion.duration.micro,
-                            },
-                          }
-                    }
-                    whileTap={
-                      reduced || sendDisabled ? undefined : { scale: 0.96 }
-                    }
-                    transition={
-                      reduced ? velaMotion.instant : velaMotion.spring.snappy
-                    }
-                  >
-                    <ArrowUp
-                      size={16}
-                      strokeWidth={2.5}
-                      aria-hidden="true"
-                      className="transition-transform duration-[160ms] ease-vela-spring [button:not(:disabled):hover>&]:-translate-y-px"
-                    />
-                  </motion.button>
-                ) : null}
-              </AnimatePresence>
+              {(() => {
+                const actionBtnMotion = {
+                  layout: reduced ? (false as const) : ('position' as const),
+                  initial: reduced ? false : { opacity: 0, scale: 0.78 },
+                  animate: {
+                    opacity: 1,
+                    scale: 1,
+                    pointerEvents: 'unset' as const,
+                  },
+                  exit: reduced
+                    ? { opacity: 0, transition: velaMotion.instant }
+                    : {
+                        opacity: 0,
+                        scale: 0.78,
+                        pointerEvents: 'none' as const,
+                        transition: {
+                          duration: velaMotion.duration.micro,
+                        },
+                      },
+                  transition: reduced
+                    ? velaMotion.instant
+                    : velaMotion.spring.snappy,
+                }
+                return (
+                  <AnimatePresence mode="popLayout" initial={false}>
+                    {onStop ? (
+                      <motion.button
+                        key="stop"
+                        type="button"
+                        {...actionBtnMotion}
+                        className={cn(
+                          styles.send,
+                          canSend && styles.stopSecondary,
+                        )}
+                        data-composer-stop="true"
+                        aria-label="Stop"
+                        whileTap={reduced ? undefined : { scale: 0.96 }}
+                        onClick={onStop}
+                      >
+                        <Square
+                          size={11}
+                          fill="currentColor"
+                          aria-hidden="true"
+                        />
+                      </motion.button>
+                    ) : null}
+                    {running && onSteer && canSend ? (
+                      <motion.button
+                        key="steer"
+                        type="button"
+                        {...actionBtnMotion}
+                        className={styles.steer}
+                        data-composer-steer="true"
+                        aria-label={steerLabel ?? 'Steer now'}
+                        title={steerTitle}
+                        disabled={sendDisabled}
+                        whileTap={
+                          reduced || sendDisabled ? undefined : { scale: 0.96 }
+                        }
+                        onClick={() =>
+                          runTextOrCommand(draft.text, true, onSteer)
+                        }
+                      >
+                        <CornerDownLeft size={12} aria-hidden="true" />
+                        <span>Steer</span>
+                      </motion.button>
+                    ) : null}
+                    {canSend || !onStop ? (
+                      <motion.button
+                        key="send"
+                        type="submit"
+                        {...actionBtnMotion}
+                        className={styles.send}
+                        data-composer-submit-mode={
+                          running && onSteer ? 'queue' : 'send'
+                        }
+                        aria-label={sendLabel ?? 'Send'}
+                        title={sendTitle}
+                        disabled={sendDisabled}
+                        whileTap={
+                          reduced || sendDisabled ? undefined : { scale: 0.96 }
+                        }
+                      >
+                        <ArrowUp
+                          size={16}
+                          strokeWidth={2.5}
+                          aria-hidden="true"
+                          className="transition-transform duration-[160ms] ease-vela-spring [button:not(:disabled):hover>&]:-translate-y-px"
+                        />
+                      </motion.button>
+                    ) : null}
+                  </AnimatePresence>
+                )
+              })()}
             </div>
           </LayoutGroup>
         </div>

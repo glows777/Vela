@@ -1001,8 +1001,9 @@ test('FilesPanel expands dirs, debounces search, filters Dirty files, previews s
   expect(calls?.events.mentionedFiles).toEqual(['src/app.ts'])
   expect(calls?.copyMessageCode).toEqual(['src/app.ts'])
 
-  // Binary file preview
+  // Binary image shows [Preview | Code] and falls back to binary notice in Code view
   await page.getByRole('button', { name: /logo\.png/ }).click()
+  await page.locator('label', { hasText: /^Code$/ }).click()
   await page.getByText(/Binary file \(4\.0 KB\)/).waitFor()
 
   // Debounced search
@@ -1021,6 +1022,8 @@ test('FilesPanel expands dirs, debounces search, filters Dirty files, previews s
   const dirtyList = page.getByRole('list', { name: 'Modified workspace files' })
   await dirtyList.waitFor()
   await dirtyList.getByRole('button', { name: /README\.md/ }).click()
+  await page.locator('[data-files-rich-preview="markdown"]').waitFor()
+  await page.locator('label', { hasText: /^Code$/ }).click()
   await page.getByText(/File truncated/).waitFor()
   expect(
     await dirtyList.getByRole('button', { name: /logo\.png/ }).count(),

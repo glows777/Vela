@@ -50,7 +50,7 @@ public struct VelaRootView: View {
     }
 
     public var body: some View {
-        let colors = VelaMonoColors.palette(for: colorScheme)
+        let effectiveScheme = session.appearance.colorScheme ?? colorScheme
 
         TabView(selection: $selectedTab) {
             Tab("Inbox", systemImage: "tray", value: RootTab.inbox) {
@@ -90,7 +90,8 @@ public struct VelaRootView: View {
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
-        .tint(colors.ink)
+        .tint(VelaMonoColors.adaptiveInk)
+        .environment(\.colorScheme, effectiveScheme)
         .sheet(
             isPresented: $showingPairingSheet,
             onDismiss: {
@@ -157,9 +158,7 @@ public struct VelaRootView: View {
             }
         }
         .onChange(of: session.pendingTerminalAddress, initial: true) { _, address in
-            guard let address, !address.isEmpty, session.rootStage == .main else { return }
-            session.pendingTerminalAddress = nil
-            openTerminal(address)
+            handlePendingTerminal(address)
         }
         .onChange(of: session.rootStage, initial: true) { _, stage in
             switch stage {
@@ -168,28 +167,52 @@ public struct VelaRootView: View {
             case .portalReveal, .main, .replayingIntro, .welcome:
                 inboxRevealed = true
             }
-            if stage == .main, let address = session.pendingTerminalAddress, !address.isEmpty {
-                session.pendingTerminalAddress = nil
-                openTerminal(address)
+            if stage == .main {
+                handlePendingTerminal(session.pendingTerminalAddress)
             }
         }
+    }
+
+    private func handlePendingTerminal(_ address: String?) {
+        guard let address, !address.isEmpty else { return }
+        if session.rootStage == .replayingIntro {
+            session.finishIntroReplay()
+        }
+        guard session.rootStage == .main else { return }
+        showingPairingSheet = false
+        newAgentPrefill = nil
+        session.pendingTerminalAddress = nil
+        openTerminal(address, replacingStack: true)
     }
 
     private func presentNewAgent(prefill: NewAgentSpacePrefill?) {
         newAgentPrefill = NewAgentSheetRequest(prefill: prefill)
     }
 
-    private func openTerminal(_ address: String) {
+    private func openTerminal(_ address: String, replacingStack: Bool = false) {
+        let route = TerminalNavRoute(address: address)
+        if replacingStack {
+            switch selectedTab {
+            case .inbox:
+                inboxPath = NavigationPath([route])
+            case .agents:
+                agentsPath = NavigationPath([route])
+            case .search, .settings:
+                selectedTab = .inbox
+                inboxPath = NavigationPath([route])
+            }
+            return
+        }
         switch selectedTab {
         case .inbox:
-            inboxPath.append(address)
+            inboxPath.append(route)
         case .agents:
-            agentsPath.append(address)
+            agentsPath.append(route)
         case .search:
-            searchPath.append(address)
+            searchPath.append(route)
         case .settings:
             selectedTab = .inbox
-            inboxPath.append(address)
+            inboxPath.append(route)
         }
     }
 }

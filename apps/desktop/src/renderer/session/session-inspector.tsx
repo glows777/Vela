@@ -12,11 +12,17 @@ import type {
   Session,
   SessionInspectionSummary,
 } from '../../shared/bridge.ts'
+import { formatVelaOpenArtifactsSession } from '../../shared/open-artifacts.ts'
 import type {
   WorkspaceFileStatusCode,
   WorkspaceGitStatus,
 } from '../../shared/workspace-inspector.ts'
 import type { SessionDiffOptions } from '../../shared/worktree.ts'
+import { ArtifactsPanel } from '../artifacts/artifacts-panel.tsx'
+import {
+  sendSessionArtifactFeedback,
+  useSessionArtifacts,
+} from '../artifacts/use-session-artifacts.ts'
 import { appendSessionFileMention } from '../components/composer-drafts.ts'
 import {
   ResizableRightDrawer,
@@ -61,6 +67,7 @@ function formatTokenShort(value: number): string {
 
 function parseInspectorTab(value: string): InspectorTab {
   switch (value) {
+    case 'Artifacts':
     case 'Changes':
     case 'Commits':
     case 'Files':
@@ -204,18 +211,19 @@ export function SessionInspector({
     shallowEqual,
   )
   const { messages: sessionMessages, hidden, tools: liveTools } = live
-  const todos = useMemo(
+  const visibleSessionMessages = useMemo(
     () =>
-      extractLatestSessionTodos(
-        sessionMessages
-          ? visibleMessages(
-              { messages: { [session.sessionId]: sessionMessages }, hidden },
-              session.sessionId,
-            )
-          : [],
-        liveTools,
-      ),
-    [sessionMessages, hidden, session.sessionId, liveTools],
+      sessionMessages
+        ? visibleMessages(
+            { messages: { [session.sessionId]: sessionMessages }, hidden },
+            session.sessionId,
+          )
+        : [],
+    [sessionMessages, hidden, session.sessionId],
+  )
+  const todos = useMemo(
+    () => extractLatestSessionTodos(visibleSessionMessages, liveTools),
+    [visibleSessionMessages, liveTools],
   )
 
   const handleCompact = async () => {
@@ -256,6 +264,38 @@ export function SessionInspector({
     () => ({ kind: 'session' as const, sessionId: session.sessionId }),
     [session.sessionId],
   )
+  const workspaceCwd =
+    session.workspaceCwd ??
+    session.location?.cwd ??
+    (project?.channel === 'local' ? project.cwd : undefined)
+  const openArtifactsTab = useCallback(
+    () => selectTab('Artifacts'),
+    [selectTab],
+  )
+  const sendArtifactFeedback = useCallback(
+    (text: string, mode: 'send' | 'draft' = 'send') =>
+      sendSessionArtifactFeedback({
+        project,
+        session,
+        text,
+        mode,
+        onError: setError,
+      }),
+    [project, session],
+  )
+  const sessionArtifacts = useSessionArtifacts({
+    scope: `session:${session.sessionId}`,
+    messages: visibleSessionMessages,
+    workspaceTarget: isLocalWorkspace ? workspaceTarget : undefined,
+    workspaceCwd,
+    sessionId: session.sessionId,
+    openArtifactsSessionKey: formatVelaOpenArtifactsSession(session.sessionId),
+    panelOpen: tab === 'Artifacts',
+    onOpenPanel: openArtifactsTab,
+    onClosePanel: onClose,
+    onSendFeedback: sendArtifactFeedback,
+    ownsScopeLifecycle: false,
+  })
   const commitRevision = `${refreshSignal}:${commitNonce}`
 
   const loadBranchDiff = useCallback(
@@ -398,11 +438,31 @@ export function SessionInspector({
 
         <TabsList className={styles.tabs} aria-label="Inspector view">
           <TabsTrigger value="Overview">Overview</TabsTrigger>
+          <TabsTrigger value="Artifacts">
+            Artifacts
+            {sessionArtifacts.count > 0 ? (
+              <span className="ml-1 font-mono text-[10px] tabular-nums opacity-75">
+                {sessionArtifacts.count}
+              </span>
+            ) : null}
+          </TabsTrigger>
           <TabsTrigger value="Changes">Changes</TabsTrigger>
           <TabsTrigger value="Commits">Commits</TabsTrigger>
           <TabsTrigger value="Files">Files</TabsTrigger>
           {treeBranches && <TabsTrigger value="tree">Branch Tree</TabsTrigger>}
         </TabsList>
+        <TabsContent value="Artifacts" className={styles.tabContent}>
+          {tab === 'Artifacts' ? (
+            <ArtifactsPanel
+              key={session.sessionId}
+              scope={`session:${session.sessionId}`}
+              artifacts={sessionArtifacts.artifacts}
+              activeArtifactId={sessionArtifacts.activeArtifactId}
+              onSelectArtifact={sessionArtifacts.selectArtifact}
+              onSendFeedback={sendArtifactFeedback}
+            />
+          ) : null}
+        </TabsContent>
         <TabsContent value="tree" className={styles.tabContent}>
           {tab === 'Branch Tree' && treeBranches && (
             <BranchTree sessionId={session.sessionId} branches={treeBranches} />

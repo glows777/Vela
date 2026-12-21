@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { startDaemonServer } from '@glows777/vela'
 import { resolveDaemonPaths } from '@glows777/vela/internal/daemon/paths'
 import { selectEnvironment } from '@glows777/vela/internal/shared/environment'
+import { hydrateDesktopProcessPath } from './login-shell-path.ts'
 import {
   settingsTransport,
   verifySettingsCredentials,
@@ -97,6 +98,7 @@ async function main(): Promise<void> {
   const { socketPath } = args
   resolveDaemonPaths(agentDir, socketPath, process.env)
   delete process.env.ELECTRON_RUN_AS_NODE
+  await hydrateDesktopProcessPath()
   const hostEnv: Record<string, string | undefined> = { ...process.env }
   delete hostEnv.ELECTRON_RUN_AS_NODE
   const defaultModel = await resolveDefaultModel()

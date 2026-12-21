@@ -7,7 +7,7 @@ import {
   buildPairingUri,
   detectPairingEndpoint,
   formatPairingInstructions,
-} from './pair.ts'
+} from './pair-model.ts'
 import { BRIDGE_DEFAULT_HOST, BRIDGE_DEFAULT_PORT } from './protocol.ts'
 import { createBridgeServer } from './server.ts'
 

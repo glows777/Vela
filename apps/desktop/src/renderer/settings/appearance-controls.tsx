@@ -5,9 +5,13 @@ import type {
   ThemePresetId,
 } from '../../shared/bridge.ts'
 import {
-  CURATED_ACCENT_SWATCHES,
+  DEFAULT_THEME_PRESET,
   THEME_PRESET_LIST,
 } from '../../shared/theme-palettes.ts'
+import {
+  CuratedAccentSwatches,
+  CustomAccentInputs,
+} from '../frame/custom-accent-controls.tsx'
 import { useCustomAccent } from '../frame/use-custom-accent.ts'
 import { useResolvedThemeMode } from '../theme.ts'
 import { cn } from '../ui/cn.ts'
@@ -32,23 +36,24 @@ export function AppearanceControls({
   onUpdate: (patch: Partial<ThemeAppearance>) => void
 }) {
   const resolvedMode = useResolvedThemeMode(settings.theme)
+  const accent = useCustomAccent({
+    appearance: settings,
+    resolvedMode,
+    onUpdate,
+  })
   const {
     activeAccent,
-    pickerHex,
-    draftHex,
     hueValue,
     hasCustomAccent,
     previewAccent,
-    handleHexChange,
-    handleHexBlur,
     handleHueChange,
-    resetAccent,
     cancelAndClear,
     updateWithPending,
     flush,
-  } = useCustomAccent({ appearance: settings, resolvedMode, onUpdate })
+  } = accent
 
-  const activePreset: ThemePresetId = settings.themePreset ?? 'vela'
+  const activePreset: ThemePresetId =
+    settings.themePreset ?? DEFAULT_THEME_PRESET
   const isHighContrast = resolvedMode === 'high-contrast'
   const previewMode = resolvedMode === 'dark' ? 'dark' : 'light'
 
@@ -166,44 +171,16 @@ export function AppearanceControls({
               Derives cohesive tones in OKLCH while enforcing WCAG AA contrast.
             </span>
           </div>
-          <div className={styles.customControls}>
-            <label className={styles.colorWell} title="Pick custom theme color">
-              <input
-                type="color"
-                className={styles.colorInput}
-                aria-label="Custom theme color picker"
-                value={pickerHex}
-                onChange={(event) => previewAccent(event.target.value, false)}
-                onBlur={(event) => flush(event.relatedTarget)}
-              />
-            </label>
-            <input
-              type="text"
-              className={styles.hexInput}
-              aria-label="Custom theme color hex"
-              placeholder="#HEX"
-              maxLength={7}
-              spellCheck={false}
-              value={draftHex}
-              onChange={(event) => handleHexChange(event.target.value)}
-              onBlur={(event) => handleHexBlur(event.relatedTarget)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') {
-                  event.preventDefault()
-                  handleHexBlur()
-                }
-              }}
-            />
-            <button
-              type="button"
-              className={styles.resetBtn}
-              data-accent-cancel="true"
-              disabled={!hasCustomAccent}
-              onClick={resetAccent}
-            >
-              Reset
-            </button>
-          </div>
+          <CustomAccentInputs
+            accent={accent}
+            rowClassName={styles.customControls}
+            colorWellClassName={styles.colorWell}
+            colorInputClassName={styles.colorInput}
+            colorAriaLabel="Custom theme color picker"
+            hexInputClassName={styles.hexInput}
+            hexAriaLabel="Custom theme color hex"
+            resetBtnClassName={styles.resetBtn}
+          />
         </div>
 
         <div className={styles.accentRow}>
@@ -218,24 +195,14 @@ export function AppearanceControls({
             onPointerUp={() => flush()}
             onBlur={(event) => flush(event.relatedTarget)}
           />
-          <fieldset
-            className={styles.quickDots}
-            aria-label="Suggested custom colors"
-          >
-            {CURATED_ACCENT_SWATCHES.map((swatch) => (
-              <button
-                key={swatch.hex}
-                type="button"
-                className={styles.quickDot}
-                style={{ backgroundColor: swatch.hex }}
-                data-accent-cancel="true"
-                aria-label={`Use ${swatch.label} accent`}
-                aria-pressed={!isHighContrast && activeAccent === swatch.hex}
-                title={`${swatch.label} (${swatch.hex.toUpperCase()})`}
-                onClick={() => previewAccent(swatch.hex, true)}
-              />
-            ))}
-          </fieldset>
+          <CuratedAccentSwatches
+            ariaLabel="Suggested custom colors"
+            fieldsetClassName={styles.quickDots}
+            dotClassName={styles.quickDot}
+            isHighContrast={isHighContrast}
+            activeAccent={activeAccent}
+            onSelectSwatch={(hex) => previewAccent(hex, true)}
+          />
         </div>
 
         <div

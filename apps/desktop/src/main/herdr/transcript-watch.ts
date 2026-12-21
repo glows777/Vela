@@ -13,6 +13,7 @@ import {
   type HerdrTranscriptBinding,
   type HerdrTranscriptState,
 } from '../../shared/herdr.ts'
+import { withCanonicalTurns } from '../../shared/herdr-projectors/turn-merge.ts'
 import type { HerdrClient } from './client.ts'
 import { readLocalFileNoFollow } from './parsers/normalize.ts'
 import type {
@@ -21,7 +22,6 @@ import type {
   SessionBinding,
   TranscriptIO,
 } from './parsers/types.ts'
-import { withCanonicalTurns } from './projectors/turn-merge.ts'
 
 export type WatchEntry = {
   address: string
@@ -463,7 +463,7 @@ export function syncRemoteWorkingTimer(input: {
     terminal &&
       terminal.state === 'live' &&
       terminal.status?.state === 'working' &&
-      (input.bindingKind === 'vela-rpc' ||
+      ((input.bindingKind === 'vela-rpc' && !input.isLocal) ||
         (input.bindingKind === 'file' &&
           (!input.isLocal || !entry.watchingFile))),
   )

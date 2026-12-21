@@ -8,7 +8,6 @@ import { findAgyPresenceLock } from '../../agy-lock.ts'
 import { parseAgyTranscript, stripAgyUserEnvelope } from '../../parsers/agy.ts'
 import {
   allowedRootRelative,
-  asRecord,
   isValidPid,
   isValidSessionId,
   UUID_RE,
@@ -20,10 +19,10 @@ import { ADAPTER_CAPABILITIES } from '../capabilities.ts'
 import {
   boundTranscriptPath,
   extractArgvFlagValue,
+  extractTitleFromJsonlHead,
   listEngineFileCandidates,
   makeFileBinding,
   makePendingBinding,
-  summarizeCandidateTitle,
   validateTranscriptPath,
 } from '../shared.ts'
 import type { HerdrEngineAdapter } from '../types.ts'
@@ -97,23 +96,11 @@ function agyIdFromPath(filePath: string): string | null {
 }
 
 function extractAgyTitleFromHead(headText: string): string | undefined {
-  for (const line of headText.split('\n')) {
-    const trimmed = line.trim()
-    if (!trimmed) continue
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(trimmed)
-    } catch {
-      continue
-    }
-    const rec = asRecord(parsed)
-    if (rec?.type !== 'USER_INPUT' || typeof rec.content !== 'string') {
-      continue
-    }
-    const title = summarizeCandidateTitle(stripAgyUserEnvelope(rec.content))
-    if (title) return title
-  }
-  return undefined
+  return extractTitleFromJsonlHead(headText, (rec) =>
+    rec.type === 'USER_INPUT' && typeof rec.content === 'string'
+      ? stripAgyUserEnvelope(rec.content)
+      : undefined,
+  )
 }
 
 export const agyAdapter: HerdrEngineAdapter = {

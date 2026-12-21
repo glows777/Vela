@@ -1,8 +1,11 @@
-import { readFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { builtinModules, createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { build as viteBuild } from 'vite'
 import { withEnvironment } from './build-environment.mjs'
+import { buildArtifactVendorBundles } from './scripts/artifact-vendor.mjs'
 
 const require = createRequire(import.meta.url)
 const desktopDir = dirname(fileURLToPath(import.meta.url))
@@ -16,6 +19,13 @@ const photonWasm = join(
   dirname(require.resolve('@silvia-odwyer/photon-node')),
   'photon_rs_bg.wasm',
 )
+const quickjsWasm = require.resolve(
+  '@jitl/quickjs-ng-wasmfile-release-sync/wasm',
+)
+const nodeExternals = [
+  ...builtinModules,
+  ...builtinModules.map((mod) => `node:${mod}`),
+]
 
 export const main = {
   resolve: {
@@ -51,6 +61,64 @@ export const main = {
       },
     },
     {
+      name: 'quickjs-ng-wasm',
+      apply: 'build',
+      buildStart() {
+        // QuickJS-NG WASM binary loaded offline by the Intelligent UI worker.
+        this.emitFile({
+          type: 'asset',
+          fileName: 'quickjs-ng.wasm',
+          source: readFileSync(quickjsWasm),
+        })
+      },
+    },
+    {
+      name: 'intelligent-ui-worker',
+      apply: 'build',
+      async buildStart() {
+        // Standalone Worker bundle unpacked beside quickjs-ng.wasm in dev and ASAR builds.
+        const outDir = mkdtempSync(join(tmpdir(), 'vela-iui-worker-'))
+        try {
+          await viteBuild({
+            root: desktopDir,
+            configFile: false,
+            logLevel: 'silent',
+            resolve: {
+              conditions: ['node', 'module', 'import', 'default'],
+            },
+            build: {
+              outDir,
+              emptyOutDir: false,
+              target: 'node22',
+              lib: {
+                entry: join(
+                  desktopDir,
+                  'src/main/intelligent-ui/sandbox-worker.ts',
+                ),
+                fileName: () => 'intelligent-ui-worker.mjs',
+                formats: ['es'],
+              },
+              rolldownOptions: {
+                external: nodeExternals,
+                output: {
+                  codeSplitting: false,
+                  banner:
+                    "import { createRequire as __nodeCreateRequire } from 'node:module'; import { fileURLToPath as __nodeFileURLToPath } from 'node:url'; import { dirname as __nodeDirname } from 'node:path'; const require = __nodeCreateRequire(import.meta.url); const __filename = __nodeFileURLToPath(import.meta.url); const __dirname = __nodeDirname(__filename);",
+                },
+              },
+            },
+          })
+          this.emitFile({
+            type: 'asset',
+            fileName: 'intelligent-ui-worker.mjs',
+            source: readFileSync(join(outDir, 'intelligent-ui-worker.mjs')),
+          })
+        } finally {
+          rmSync(outDir, { recursive: true, force: true })
+        }
+      },
+    },
+    {
       name: 'notification-hud-icons',
       apply: 'build',
       buildStart() {
@@ -71,6 +139,21 @@ export const main = {
         }
       },
     },
+    {
+      name: 'artifact-vendor-esm',
+      apply: 'build',
+      async buildStart() {
+        // Offline browser ESM bundles for vela-artifact:// JSX/TSX previews (dev + ASAR).
+        const bundles = await buildArtifactVendorBundles({ desktopDir })
+        for (const [name, bytes] of bundles) {
+          this.emitFile({
+            type: 'asset',
+            fileName: `artifact-vendor/${name}`,
+            source: bytes,
+          })
+        }
+      },
+    },
   ],
   build: {
     lib: {
@@ -81,7 +164,8 @@ export const main = {
     rolldownOptions: {
       // Node 22.18 omits scheme-only `node:sqlite` from `builtinModules`, so Forge's default
       // externals miss it and Vite replaces it with a browser-compatibility stub in CI.
-      external: ['node:sqlite'],
+      // `bufferutil` and `utf-8-validate` are optional native peer deps probed dynamically by `ws`.
+      external: ['node:sqlite', 'bufferutil', 'utf-8-validate'],
       output: {
         // Extension factories use their names to select configuration.
         keepNames: true,

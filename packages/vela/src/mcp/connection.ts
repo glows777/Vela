@@ -20,6 +20,13 @@ import type {
 } from '@modelcontextprotocol/sdk/types.js'
 import type { McpServerEntry } from './config.ts'
 import type { McpToolCaller } from './tools.ts'
+import {
+  extractMcpUiMeta,
+  isValidMcpUiUri,
+  type McpUiMeta,
+  type McpUiResourceContent,
+  parseMcpUiResourceResult,
+} from './ui-meta.ts'
 
 const DEFAULT_TIMEOUT_MS = 60_000
 const STDERR_TAIL_CHARS = 2_000
@@ -120,6 +127,12 @@ export interface McpConnectionOptions {
   onChange?: (connection: McpConnection) => void
   /** Creates the transport; tests pass an in-memory one */
   createTransport?: (entry: McpServerEntry, cwd: string) => Promise<Transport>
+}
+
+export interface McpToolInfo {
+  tool: McpTool
+  readOnly: boolean
+  ui?: McpUiMeta
 }
 
 /** One configured server, shared by all sessions of a Vela. Connects lazily and reconnects after a drop. */
@@ -367,6 +380,44 @@ export class McpConnection implements McpToolCaller {
     if (this.client !== client) return
     this.tools = tools
     this.options.onTools(this)
+  }
+
+  /** Returns cached tool metadata, read-only hint, and SEP-1865 UI metadata for a tool on this server. */
+  getToolInfo(name: string): McpToolInfo | undefined {
+    const tool = this.tools.find((entry) => entry.name === name)
+    if (!tool) return undefined
+    const ui = extractMcpUiMeta(tool._meta)
+    return {
+      tool,
+      readOnly: tool.annotations?.readOnlyHint === true,
+      ...(ui ? { ui } : {}),
+    }
+  }
+
+  /**
+   * Reads a SEP-1865 `ui://` MCP App HTML resource from this server.
+   * Strictly validates scheme (`ui://`), MIME allowlist, and the 4 MiB byte ceiling.
+   */
+  async readUiResource(
+    uri: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<McpUiResourceContent> {
+    if (!isValidMcpUiUri(uri)) {
+      throw new TypeError(
+        `Invalid MCP UI resource URI "${uri}": must use ui:// scheme`,
+      )
+    }
+    const client = await this.connect()
+    const result = await runRequest(() =>
+      client.readResource(
+        { uri },
+        {
+          signal: options.signal,
+          timeout: this.timeoutMs,
+        },
+      ),
+    )
+    return parseMcpUiResourceResult(uri, result)
   }
 
   async callTool(

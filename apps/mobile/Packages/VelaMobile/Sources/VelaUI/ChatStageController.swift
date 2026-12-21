@@ -646,6 +646,66 @@ public final class ChatStageController {
         }
     }
 
+    /// Directly sends a user-initiated Intelligent UI `sendToAgent` payload without disturbing
+    /// any in-progress composer draft or pending attachments.
+    public func sendIntelligentUiMessage(
+        _ text: String,
+        terminal: HerdrTerminal,
+        session: BridgeSessionModel,
+        onSwitchToTerminal: @escaping () -> Void
+    ) async {
+        let address = terminal.address
+        let generation = beginOperation(for: address, session: session)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= VelaUiLimits.maxActionTextBytes else { return }
+        composerError = nil
+
+        let engine = resolvedEngine(for: terminal)
+        let isTui = HerdrSlashCommandHelper.isTuiCommand(
+            text: trimmed,
+            engine: engine,
+            loaded: commandsLoaded,
+            tuiCommandNames: tuiCommandNames
+        )
+        let skipOptimistic = HerdrSlashCommandHelper.shouldSkipOptimisticBubble(
+            text: trimmed,
+            engine: engine
+        )
+
+        var optimisticId: String?
+        if !isTui && !skipOptimistic {
+            let id = "opt-\(UUID().uuidString)"
+            optimisticId = id
+            optimisticMessages.append(
+                ChatMessage(
+                    id: id,
+                    sessionId: address,
+                    role: .user,
+                    text: trimmed,
+                    createdAt: ISO8601DateFormatter().string(from: Date())
+                )
+            )
+        }
+
+        do {
+            _ = try await session.sendMessage(terminal: address, text: trimmed)
+            guard isCurrent(generation: generation, address: address) else { return }
+            if isTui {
+                onSwitchToTerminal()
+            }
+        } catch is CancellationError {
+            if let optimisticId {
+                optimisticMessages.removeAll { $0.id == optimisticId }
+            }
+        } catch {
+            guard isCurrent(generation: generation, address: address) else { return }
+            composerError = error.localizedDescription
+            if let optimisticId {
+                optimisticMessages.removeAll { $0.id == optimisticId }
+            }
+        }
+    }
+
     public func interruptAgent(terminal: HerdrTerminal, session: BridgeSessionModel) async {
         let address = terminal.address
         let generation = beginOperation(for: address, session: session)

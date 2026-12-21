@@ -9,6 +9,7 @@ import type {
   HerdrTerminal,
   HerdrTranscriptState,
 } from '../../shared/herdr.ts'
+import { withCanonicalTurns } from '../../shared/herdr-projectors/turn-merge.ts'
 import { type BridgedMessage, toDesktopMessage } from '../runtime-history.ts'
 import { compareMessagesChronological } from '../runtime-session-history.ts'
 import { foldToolResults } from '../runtime-stream.ts'
@@ -24,7 +25,16 @@ import type {
   TranscriptExecResult,
   TranscriptIO,
 } from './parsers/types.ts'
-import { withCanonicalTurns } from './projectors/turn-merge.ts'
+import {
+  applyVelaRpcEarlierPage,
+  foldPendingRemoteToolRows,
+  hasUnmatchedToolResult,
+  mergeVelaRpcRefresh,
+  type RemoteVelaSessionResult,
+  type RemoteVelaToolRow,
+} from './vela-rpc-merge.ts'
+
+export { foldPendingRemoteToolRows }
 
 const REMOTE_VELA_TIMEOUT_SEC = 10
 const DEFAULT_READ_LIMIT = 80
@@ -43,18 +53,6 @@ const VELA_SESSIONS_VALIDATION_RE =
   /(?:invalid session id|unknown sessions\b|usage:\s*vela\s+sessions\b|--(?:cwd|limit|before|recent)\b[^\n]*(?:requires|must be|cannot be|invalid)|invalid\s+--(?:cwd|limit|before|recent)\b)/i
 const LEGACY_VELA_CLI_RE =
   /(?:\bunknown option\b|\bunrecognized option\b|\bno prompt\b|usage:\s*vela(?:\s+\[(?:options|prompt)|\s*$))/im
-
-export type RemoteVelaToolRow = BridgedMessage
-
-export type RemoteVelaSessionResult = {
-  messages: Message[]
-  prevCursor?: string
-  model?: string
-  effort?: string
-  contextUsage?: HerdrContextUsage
-  title?: string
-  unmatchedToolRows?: RemoteVelaToolRow[]
-}
 
 /** Derives optional Herdr context usage metrics from Vela `inspect.usage` or remote `session.usage`. */
 export function parseVelaContextUsage(
@@ -338,54 +336,6 @@ function toBridgedMessage(
   }
 }
 
-function hasUnmatchedToolResult(
-  content: unknown,
-  byId: ReadonlyMap<string, MessageToolCall>,
-): boolean {
-  if (!Array.isArray(content)) return false
-  for (const part of content) {
-    const rec = asRecord(part)
-    if (
-      rec?.type === 'tool_result' &&
-      typeof rec.toolCallId === 'string' &&
-      !byId.has(rec.toolCallId)
-    ) {
-      return true
-    }
-  }
-  return false
-}
-
-/**
- * Folds previously unmatched `role === 'tool'` rows from a newer page into an older page's
- * assistant tool calls, carrying forward any rows that remain unmatched for future `loadEarlier` calls.
- */
-export function foldPendingRemoteToolRows(
-  olderMessages: readonly Message[],
-  pendingToolRows: readonly RemoteVelaToolRow[] | undefined,
-  olderUnmatchedToolRows: readonly RemoteVelaToolRow[] | undefined,
-): RemoteVelaToolRow[] | undefined {
-  const stillUnmatched: RemoteVelaToolRow[] = [
-    ...(olderUnmatchedToolRows ?? []),
-  ]
-  if (pendingToolRows?.length) {
-    const byId = new Map<string, MessageToolCall>()
-    for (const msg of olderMessages) {
-      if (!msg.tools?.length) continue
-      for (const tool of msg.tools) byId.set(tool.id, tool)
-    }
-    for (const row of pendingToolRows) {
-      if (byId.size > 0) {
-        foldToolResults(row.content, byId, row)
-      }
-      if (hasUnmatchedToolResult(row.content, byId)) {
-        stillUnmatched.push(row)
-      }
-    }
-  }
-  return stillUnmatched.length > 0 ? stillUnmatched : undefined
-}
-
 /** Reads a remote Vela CLI session page via `vela sessions read --json` and folds tool results. */
 export async function fetchRemoteVelaSession(
   io: Pick<TranscriptIO, 'exec'>,
@@ -583,6 +533,12 @@ async function fetchVelaRpcPage(input: {
   })
 }
 
+type CachedVelaRpcSnapshot = {
+  state: HerdrTranscriptState<Message>
+  prevCursor?: string
+  pendingRemoteToolRows?: readonly RemoteVelaToolRow[]
+}
+
 export async function loadVelaRpcState(input: {
   address: string
   terminal: HerdrTerminal
@@ -590,13 +546,13 @@ export async function loadVelaRpcState(input: {
   io: TranscriptIO
   fetchVelaMessages?: VelaMessagesFetcher
   cachedState?: HerdrTranscriptState<Message>
+  getCached?: () => CachedVelaRpcSnapshot | undefined
 }): Promise<{
   state: HerdrTranscriptState<Message>
   prevCursor?: string
   pendingRemoteToolRows?: RemoteVelaToolRow[]
 }> {
-  const { address, terminal, binding, io, fetchVelaMessages, cachedState } =
-    input
+  const { address, terminal, binding, io, fetchVelaMessages } = input
   try {
     const page = await fetchVelaRpcPage({
       terminal,
@@ -606,22 +562,41 @@ export async function loadVelaRpcState(input: {
       recent: true,
       limit: DEFAULT_READ_LIMIT,
     })
+    const latest = input.getCached?.()
+    const sameSession =
+      latest !== undefined &&
+      latest.state.binding.kind === 'vela-rpc' &&
+      latest.state.binding.sessionId === binding.sessionId
+    const merged = sameSession
+      ? mergeVelaRpcRefresh({
+          cachedMessages: latest.state.messages,
+          cachedPrevCursor: latest.prevCursor,
+          cachedPendingRemoteToolRows: latest.pendingRemoteToolRows,
+          page,
+        })
+      : {
+          messages: page.messages,
+          prevCursor: page.prevCursor,
+          pendingRemoteToolRows: page.unmatchedToolRows,
+        }
     return {
       state: withCanonicalTurns({
         terminal: address,
         binding,
-        messages: page.messages,
+        messages: merged.messages,
         ...(page.model ? { model: page.model } : {}),
         ...(page.effort ? { effort: page.effort } : {}),
         ...(page.contextUsage ? { contextUsage: page.contextUsage } : {}),
         ...(page.title ? { sessionTitle: page.title } : {}),
-        hasEarlier: Boolean(page.prevCursor),
-        totalLines: page.messages.length,
+        hasEarlier: Boolean(merged.prevCursor),
+        totalLines: merged.messages.length,
       }),
-      prevCursor: page.prevCursor,
-      pendingRemoteToolRows: page.unmatchedToolRows,
+      prevCursor: merged.prevCursor,
+      pendingRemoteToolRows: merged.pendingRemoteToolRows,
     }
   } catch (error) {
+    const latest = input.getCached?.()
+    const cachedState = latest?.state ?? input.cachedState
     const isMissing = io.isLocal(terminal.machine)
       ? isMissingTranscriptError(error)
       : isRemoteVelaSessionMissingError(error)
@@ -656,8 +631,29 @@ export async function loadVelaRpcState(input: {
         totalLines: cachedState?.totalLines ?? 0,
         error: error instanceof Error ? error.message : String(error),
       }),
+      prevCursor: latest?.prevCursor,
+      pendingRemoteToolRows: latest?.pendingRemoteToolRows
+        ? [...latest.pendingRemoteToolRows]
+        : undefined,
     }
   }
+}
+
+export async function fetchVelaRpcEarlierPage(input: {
+  terminal: HerdrTerminal
+  binding: Extract<SessionBinding, { kind: 'vela-rpc' }>
+  prevCursor: string
+  io: TranscriptIO
+  fetchVelaMessages?: VelaMessagesFetcher
+}): Promise<RemoteVelaSessionResult> {
+  return fetchVelaRpcPage({
+    terminal: input.terminal,
+    sessionId: input.binding.sessionId,
+    io: input.io,
+    fetchLocal: input.fetchVelaMessages,
+    before: input.prevCursor,
+    limit: DEFAULT_READ_LIMIT,
+  })
 }
 
 export async function loadVelaRpcEarlierState(input: {
@@ -674,52 +670,16 @@ export async function loadVelaRpcEarlierState(input: {
   prevCursor?: string
   pendingRemoteToolRows?: RemoteVelaToolRow[]
 }> {
-  const {
-    address,
-    terminal,
-    binding,
-    prevCursor,
-    cached,
-    pendingRemoteToolRows,
-    io,
-    fetchVelaMessages,
-  } = input
-  const page = await fetchVelaRpcPage({
-    terminal,
-    sessionId: binding.sessionId,
-    io,
-    fetchLocal: fetchVelaMessages,
-    before: prevCursor,
-    limit: DEFAULT_READ_LIMIT,
+  const page = await fetchVelaRpcEarlierPage(input)
+  const applied = applyVelaRpcEarlierPage({
+    address: input.address,
+    binding: input.binding,
+    cached: input.cached,
+    pendingRemoteToolRows: input.pendingRemoteToolRows,
+    page,
   })
-  const existingIds = new Set(cached.messages.map((m) => m.id))
-  const older = page.messages.filter((m) => !existingIds.has(m.id))
-  const nextPending = foldPendingRemoteToolRows(
-    older,
-    pendingRemoteToolRows,
-    page.unmatchedToolRows,
-  )
-  const messages = [...older, ...cached.messages]
-  const sessionTitle = page.title ?? cached.sessionTitle
-  const model = page.model ?? cached.model
-  const effort = page.effort ?? cached.effort
-  const contextUsage = page.contextUsage ?? cached.contextUsage
   return {
-    state: withCanonicalTurns({
-      terminal: address,
-      binding,
-      messages,
-      ...(model ? { model } : {}),
-      ...(effort ? { effort } : {}),
-      ...(cached.permissionMode
-        ? { permissionMode: cached.permissionMode }
-        : {}),
-      ...(contextUsage ? { contextUsage } : {}),
-      ...(sessionTitle ? { sessionTitle } : {}),
-      hasEarlier: Boolean(page.prevCursor),
-      totalLines: messages.length,
-    }),
-    prevCursor: page.prevCursor,
-    pendingRemoteToolRows: nextPending,
+    ...applied,
+    state: withCanonicalTurns(applied.state),
   }
 }

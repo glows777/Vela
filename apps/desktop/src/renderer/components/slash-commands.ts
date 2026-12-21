@@ -1,4 +1,5 @@
 import type { SessionInspectionSummary } from '../../shared/bridge.ts'
+import { UI_SLASH_COMMAND } from '../intelligent-ui/ui-command.ts'
 
 type SlashCommandCategory =
   | 'session'
@@ -30,6 +31,7 @@ export type SlashCommandContext = {
 }
 
 const BUILTIN_DESKTOP_SLASH_COMMANDS: readonly SlashCommandItem[] = [
+  UI_SLASH_COMMAND,
   { name: 'new', description: 'Start a new session', category: 'session' },
   {
     name: 'name',

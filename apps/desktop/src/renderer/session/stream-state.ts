@@ -343,6 +343,7 @@ function applyPatchToState(params: {
                 ...(patch.resultBlocks
                   ? { resultBlocks: patch.resultBlocks }
                   : {}),
+                ...(patch.mcpApp ? { mcpApp: patch.mcpApp } : {}),
               }
             })
           : undefined
@@ -378,6 +379,7 @@ function applyPatchToState(params: {
               ...(patch.resultBlocks
                 ? { resultBlocks: patch.resultBlocks }
                 : {}),
+              ...(patch.mcpApp ? { mcpApp: patch.mcpApp } : {}),
             }
           },
         )

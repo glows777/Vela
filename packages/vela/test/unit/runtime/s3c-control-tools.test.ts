@@ -7,6 +7,10 @@ import { saveTrust } from '../../../src/db/trust.ts'
 import type { ExecutionEnv } from '../../../src/driver/execution/types.ts'
 import { createVelaAgentDriver } from '../../../src/driver/runtime-adapter.ts'
 import { buildRuntimePromptSections } from '../../../src/driver/runtime-prompt.ts'
+import {
+  createRuntimeTools,
+  type RuntimeToolDeps,
+} from '../../../src/driver/runtime-tools.ts'
 import { ToolRegistry } from '../../../src/driver/tools/registry.ts'
 import { createRuntimeMcpAdapter } from '../../../src/mcp/index.ts'
 import { createApprovalRequest } from '../../../src/runtime/approvals.ts'
@@ -27,6 +31,7 @@ import {
   VelaRuntimeEngine,
 } from '../../../src/runtime/index.ts'
 import { claimNextTurnInDb } from '../../../src/runtime/worker.ts'
+import { toJsonSchemaSync } from '../../../src/shared/tool-schema.ts'
 import {
   createFauxModel,
   type FauxStep,
@@ -1486,6 +1491,16 @@ test('runtime prompts preserve passive discussion and project handoff guidance',
   expect(hub.projectSession).toContain('session_start instead of doing it here')
   expect(hub.projectSession).toContain('without repeating the task')
   expect(hub.projectSession).toContain(
+    'keep the default (worktree: true or omitted) for code, branch, or test tasks',
+  )
+  expect(hub.projectSession).toContain(
+    'use worktree: false only for read-only inspection or status tasks that share the project checkout',
+  )
+  expect(hub.projectSession).toContain('never to run git worktree add manually')
+  expect(
+    buildRuntimePromptSections({ ...group, kind: 'hub' }).projectSession,
+  ).toBe(hub.projectSession)
+  expect(hub.projectSession).toContain(
     'use skip_reply for other inter-session updates',
   )
 
@@ -1501,6 +1516,26 @@ test('runtime prompts preserve passive discussion and project handoff guidance',
   })
   expect(childWithoutMessaging.projectSession).toContain('session_read')
   expect(childWithoutMessaging.projectSession).not.toContain('session_message')
+})
+
+test('session_start worktree schema keeps managed worktrees for code, branch, and test tasks', () => {
+  const sessionStart = createRuntimeTools({
+    isProjectHub: true,
+  } as unknown as RuntimeToolDeps).find((tool) => tool.name === 'session_start')
+  expect(sessionStart).toBeDefined()
+  const schema = toJsonSchemaSync(sessionStart!.inputSchema) as {
+    properties?: Record<string, { description?: string }>
+  }
+  const description = schema.properties?.worktree?.description ?? ''
+  expect(description).toContain(
+    'Keep the default (true or omitted) for code, branch, and test tasks',
+  )
+  expect(description).toContain(
+    'Set false only for read-only inspection or status tasks that share the project checkout',
+  )
+  expect(description).toContain(
+    'never pass false and run git worktree add manually, which leaves the child session cwd outside the worktree',
+  )
 })
 
 test('restricted network overrides +web_fetch and explicit selection, prompt sections filter inactive tools, and non-local symlink trust + MCP isolation hold', async () => {

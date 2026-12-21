@@ -43,6 +43,20 @@ import {
   validatedAddressSchema,
 } from './herdr-input-schemas.ts'
 import {
+  HerdrEnqueueMessageInputSchema,
+  HerdrQueueAttachmentInputSchema,
+  HerdrQueueAttachmentMetaSchema,
+  HerdrQueuedItemSummarySchema,
+  HerdrQueueItemInputSchema,
+  HerdrQueuePauseReasonSchema,
+  HerdrSendQueuedNowInputSchema,
+  HerdrSendQueuedNowResultSchema,
+  HerdrSteerMessageInputSchema,
+  HerdrSteerMessageResultSchema,
+  HerdrTakenQueuedItemSchema,
+  HerdrTerminalQueueStateSchema,
+} from './herdr-queue-schemas.ts'
+import {
   HerdrApprovalSnapshotSchema,
   HerdrAttachInfoSchema,
   HerdrInterruptResultSchema,
@@ -297,6 +311,17 @@ export const herdrRpcContract = defineRpcContract({
       }),
       result: z.string().optional(),
     },
+    readAssistantImage: {
+      params: z.object({
+        method: z.literal('readAssistantImage'),
+        terminal: validatedAddressSchema,
+        path: identifierString('path', 4096),
+        thumbnail: z
+          .boolean({ error: 'thumbnail must be a boolean' })
+          .optional(),
+      }),
+      result: z.string().optional(),
+    },
     readScreen: {
       params: z.object({
         method: z.literal('readScreen'),
@@ -478,6 +503,48 @@ export const herdrRpcContract = defineRpcContract({
       }),
       result: z.array(HerdrSlashCommandSchema),
     },
+    enqueueMessage: {
+      params: z.object({
+        method: z.literal('enqueueMessage'),
+        input: HerdrEnqueueMessageInputSchema,
+      }),
+      result: HerdrQueuedItemSummarySchema,
+    },
+    steerMessage: {
+      params: z.object({
+        method: z.literal('steerMessage'),
+        input: HerdrSteerMessageInputSchema,
+      }),
+      result: HerdrSteerMessageResultSchema,
+    },
+    sendQueuedNow: {
+      params: z.object({
+        method: z.literal('sendQueuedNow'),
+        input: HerdrSendQueuedNowInputSchema,
+      }),
+      result: HerdrSendQueuedNowResultSchema,
+    },
+    takeQueuedMessage: {
+      params: z.object({
+        method: z.literal('takeQueuedMessage'),
+        input: HerdrQueueItemInputSchema,
+      }),
+      result: HerdrTakenQueuedItemSchema.nullable(),
+    },
+    removeQueuedMessage: {
+      params: z.object({
+        method: z.literal('removeQueuedMessage'),
+        input: HerdrQueueItemInputSchema,
+      }),
+      result: z.boolean(),
+    },
+    clearQueue: {
+      params: z.object({
+        method: z.literal('clearQueue'),
+        terminal: terminalSchema,
+      }),
+      result: z.void(),
+    },
   },
   models: {
     HerdrRunInput: HerdrRunInputSchema,
@@ -508,5 +575,17 @@ export const herdrRpcContract = defineRpcContract({
     HerdrModelChangeErrorCode: HerdrModelChangeErrorCodeSchema,
     HerdrModelChangeInput: HerdrModelChangeInputSchema,
     HerdrModelChangeResult: HerdrModelChangeResultSchema,
+    HerdrQueuePauseReason: HerdrQueuePauseReasonSchema,
+    HerdrQueueAttachmentInput: HerdrQueueAttachmentInputSchema,
+    HerdrQueueAttachmentMeta: HerdrQueueAttachmentMetaSchema,
+    HerdrQueuedItemSummary: HerdrQueuedItemSummarySchema,
+    HerdrTakenQueuedItem: HerdrTakenQueuedItemSchema,
+    HerdrTerminalQueueState: HerdrTerminalQueueStateSchema,
+    HerdrEnqueueMessageInput: HerdrEnqueueMessageInputSchema,
+    HerdrSteerMessageInput: HerdrSteerMessageInputSchema,
+    HerdrSteerMessageResult: HerdrSteerMessageResultSchema,
+    HerdrSendQueuedNowInput: HerdrSendQueuedNowInputSchema,
+    HerdrSendQueuedNowResult: HerdrSendQueuedNowResultSchema,
+    HerdrQueueItemInput: HerdrQueueItemInputSchema,
   },
 })

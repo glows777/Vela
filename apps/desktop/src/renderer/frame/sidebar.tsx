@@ -581,6 +581,7 @@ export function Sidebar({
                 collapsed={sidebarCollapsed}
                 onUpdate={onUpdateAppearance}
                 onUpdateChatTextSize={onUpdateChatTextSize}
+                onOpenSettings={onSettings}
               />
             ) : null}
           </div>

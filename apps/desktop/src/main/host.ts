@@ -37,12 +37,14 @@ import { applyWindowTheme } from './window-material.ts'
 export interface DesktopHostController {
   readonly userDataDir: string
   readonly agentDir: string
+  isDaemonConnected(): boolean
   initialTheme(): ThemeAppearance
   notifyWindowVisibilityChanged(): void
   fetchSessionMessages: VelaSessionHost['fetchSessionMessages']
   fetchSessionTitle: VelaSessionHost['fetchSessionTitle']
   resolveSessionWorkspaceCwd: VelaSessionHost['resolveSessionWorkspaceCwd']
   listVelaCandidates: VelaSessionHost['listVelaCandidates']
+  readonly submitSessionWake: VelaSessionHost['submitSessionWake']
   readonly herdrVela: VelaSessionHost['herdrVela']
   dispose(): Promise<void>
   beforeQuit(): Promise<boolean>
@@ -54,6 +56,7 @@ export async function startHost(options?: {
   onVelaStreamDelta?: (delta: StreamDeltaEvent) => void
   presentAlert?: DesktopAlertPresenter
   onPreferencesChanged?: (saved: DesktopPreferences) => void
+  getHerdrLocalRoots?: () => readonly string[]
 }): Promise<DesktopHostController> {
   const hydratedSenders = hydrated.createHydratedSenderTracker<WebContents>()
   let trayHost: tray.DesktopTrayHost | undefined
@@ -126,6 +129,7 @@ export async function startHost(options?: {
     readImage,
     openExternalUrl: openExternalHttpUrl,
     revealFile: (resolvedPath) => shell.showItemInFolder(resolvedPath),
+    getExtraOpenFolderRoots: options?.getHerdrLocalRoots,
     handleMainSessionRequest: (rt, request, invalidate) =>
       mainSession.isMainSessionRequest(request)
         ? mainSession.dispatch(rt, request, invalidate)
@@ -213,6 +217,7 @@ export async function startHost(options?: {
         appInfo: getAppInfo(),
         lastRuntimeSettings: sessionHost.getLastRuntimeSettings(),
         cachedLocalProjectRoots: sessionHost.getCachedLocalProjectRoots(),
+        extraOpenFolderRoots: options?.getHerdrLocalRoots?.(),
         copyText: (text) => clipboard.writeText(text),
         openExternalUrl: openExternalHttpUrl,
         chooseFolder: () =>
@@ -285,6 +290,7 @@ export async function startHost(options?: {
     return {
       agentDir: conn.agentDir,
       userDataDir,
+      isDaemonConnected: () => !disposed && !conn.disconnected,
       initialTheme: () => loadPreferences(userDataDir),
       notifyWindowVisibilityChanged: () => {
         if (!isAnyWindowVisible()) {
@@ -296,6 +302,7 @@ export async function startHost(options?: {
       fetchSessionTitle: sessionHost.fetchSessionTitle,
       resolveSessionWorkspaceCwd: sessionHost.resolveSessionWorkspaceCwd,
       listVelaCandidates: sessionHost.listVelaCandidates,
+      submitSessionWake: sessionHost.submitSessionWake,
       herdrVela: sessionHost.herdrVela,
       dispose,
       beforeQuit,

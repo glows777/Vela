@@ -1,6 +1,7 @@
 import { Bookmark } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { errorMessage } from '../errors.ts'
+import { cn } from '../ui/cn.ts'
 import { vela } from '../vela.ts'
 import { styles } from './branching-styles.ts'
 import type { SessionBranches } from './use-session-branches.ts'
@@ -121,21 +122,38 @@ export function BranchTree({
       setActing(false)
     }
   }
+  const lastChildIdxByParent = new Map<string, number>()
+  info.entries.forEach((entry, idx) => {
+    if (entry.parentId) lastChildIdxByParent.set(entry.parentId, idx)
+  })
   return (
     <div className={styles.tree}>
       {notice && <p role="alert">{notice}</p>}
       <ul aria-label="Session branches">
-        {info.entries.map((entry) => {
+        {info.entries.map((entry, idx) => {
           const level = entry.parentId
             ? (depth.get(entry.parentId) ?? 0) + 1
             : 0
           depth.set(entry.id, level)
+          const clampedLevel = Math.min(level, 6)
+          const isChild = clampedLevel > 0
+          const isLastChild =
+            !entry.parentId || lastChildIdxByParent.get(entry.parentId) === idx
           const preview = formatBranchPreview(entry.text)
           const isEditing = editingId === entry.id
           return (
             <li
               key={entry.id}
-              style={{ marginInlineStart: `${Math.min(level, 6) * 8}px` }}
+              data-branch-level={clampedLevel}
+              className={cn(
+                isChild &&
+                  (isLastChild ? styles.treeChildLast : styles.treeChildMid),
+              )}
+              style={
+                isChild
+                  ? { marginInlineStart: `${clampedLevel * 16}px` }
+                  : undefined
+              }
             >
               <div className={styles.treeRow}>
                 <button

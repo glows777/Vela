@@ -119,3 +119,10 @@ test('Herdr two-layer live streaming text, seamless prefix handoff, and reveal g
   )
   await verifyHerdrLiveStream(page, initialSettings, openRenderer)
 }, 40_000)
+
+test('Settings › Mobile preserves unsaved Bark/Lark URL & secret drafts across toggles and refreshes on visibilitychange (#1087)', async () => {
+  const { verifyMobileBridgeSettingsUi } = await import(
+    './mobile-bridge-settings-renderer.ts'
+  )
+  await verifyMobileBridgeSettingsUi(page, initialSettings, openRenderer)
+}, 20_000)

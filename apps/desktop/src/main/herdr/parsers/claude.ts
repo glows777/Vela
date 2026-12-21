@@ -4,6 +4,7 @@ import type {
   ReplyBlock,
 } from '../../../shared/bridge.ts'
 import type { HerdrContextUsage } from '../../../shared/herdr.ts'
+import { extractClaudeSetModelTarget } from '../adapters/claude/fallback-picker.ts'
 import { stripAnsi } from '../ansi.ts'
 import {
   asRecord,
@@ -37,32 +38,9 @@ const SET_MODEL_RE = /\bSet model to\s+(?:`([^`]+)`|"([^"]+)"|([^\r\n]+))/i
 const SET_EFFORT_RE =
   /\b(?:Set effort(?: level)? to|Effort(?: level)? set to)\s+(off|none|minimal|extra-low|low|medium|high|xhigh|max)\b/i
 
-function trimTrailingSentence(text: string): string {
-  const breakIdx = text.search(/\.(?:\s+(?=[A-Z])|\s*$)/)
-  return (breakIdx >= 0 ? text.slice(0, breakIdx) : text).trim()
-}
-
 function extractClaudeSetModel(raw: string): string | null {
   const m = SET_MODEL_RE.exec(raw)
-  if (!m) return null
-  const quoted = (m[1] ?? m[2])?.trim()
-  if (quoted) return quoted
-  const rest = trimTrailingSentence(m[3] ?? '')
-  if (!rest) return null
-  const paren = /^(.+?)\s*\(([^()]+)\)\s*$/.exec(rest)
-  if (paren) {
-    const head = paren[1]!.trim()
-    const inner = paren[2]!.trim()
-    if (
-      /^(?:default|opus|sonnet|haiku)$/i.test(head) &&
-      /[/-]/.test(inner) &&
-      !/\s/.test(inner)
-    ) {
-      return inner
-    }
-    return head
-  }
-  return rest
+  return m ? extractClaudeSetModelTarget(m) : null
 }
 
 function parseClaudeLocalStdout(content: unknown): {
@@ -93,6 +71,7 @@ type ParsedEntry = {
   type: string
   uuid: string | null
   parentUuid: string | null
+  hasParentField: boolean
   raw: Record<string, unknown>
 }
 
@@ -112,7 +91,9 @@ function selectActiveBranch(entries: readonly ParsedEntry[]): ParsedEntry[] {
 
   for (const entry of entries) {
     if (entry.uuid) byUuid.set(entry.uuid, entry)
-    if (entry.parentUuid) hasParentLinks = true
+    if (entry.parentUuid || (entry.uuid && entry.hasParentField)) {
+      hasParentLinks = true
+    }
     if (entry.uuid && (entry.type === 'user' || entry.type === 'assistant')) {
       leaf = entry
     }
@@ -164,6 +145,7 @@ export function parseClaudeTranscript(
         typeof raw.parentUuid === 'string' && raw.parentUuid
           ? raw.parentUuid
           : null,
+      hasParentField: Object.hasOwn(raw, 'parentUuid'),
       raw,
     })
   }
@@ -237,9 +219,13 @@ export function parseClaudeTranscript(
     if (!msg) continue
 
     if (entry.type === 'assistant') {
-      const rowModel =
+      const rawModel =
         typeof msg.model === 'string' && msg.model.trim()
           ? msg.model.trim()
+          : undefined
+      const rowModel =
+        rawModel && rawModel.toLowerCase() !== '<synthetic>'
+          ? rawModel
           : undefined
       if (rowModel) {
         model = rowModel

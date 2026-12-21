@@ -247,12 +247,35 @@ export async function findUniqueEngineFile(
     : null
 }
 
-export function summarizeCandidateTitle(text: string): string | undefined {
+function summarizeCandidateTitle(text: string): string | undefined {
   const single = text.replace(/\s+/g, ' ').trim()
   if (!single) return undefined
   return single.length <= MAX_TITLE_CHARS
     ? single
     : `${single.slice(0, MAX_TITLE_CHARS - 1)}…`
+}
+
+export function extractTitleFromJsonlHead(
+  headText: string,
+  extractCandidate: (record: Record<string, unknown>) => string | undefined,
+): string | undefined {
+  for (const line of headText.split('\n')) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(trimmed)
+    } catch {
+      continue
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      continue
+    }
+    const candidate = extractCandidate(parsed as Record<string, unknown>)
+    const title = candidate ? summarizeCandidateTitle(candidate) : undefined
+    if (title) return title
+  }
+  return undefined
 }
 
 export async function listEngineFileCandidates(input: {

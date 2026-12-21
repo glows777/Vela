@@ -10,6 +10,7 @@ type LiveToolSnapshotDto = {
   status: 'pending' | 'running' | 'done' | 'error'
   startedAt?: number
   resultBlocks?: import('./images.ts').ToolOutputBlock[]
+  mcpApp?: import('./bridge-messages.ts').MessageToolMcpApp
 }
 
 export type LiveTurnSnapshotDto = {
@@ -69,6 +70,7 @@ export type LiveTurnPatchDto =
       durationMs?: number
       output?: string
       resultBlocks?: import('./images.ts').ToolOutputBlock[]
+      mcpApp?: import('./bridge-messages.ts').MessageToolMcpApp
     }
   | {
       kind: 'step_committed'
@@ -190,6 +192,7 @@ export type StreamEvent =
       replayed?: true
       output?: string
       resultBlocks?: import('./images.ts').ToolOutputBlock[]
+      mcpApp?: import('./bridge-messages.ts').MessageToolMcpApp
     }
   | {
       type: 'message_committed'

@@ -31,13 +31,13 @@ import {
 import { ADAPTER_CAPABILITIES } from '../capabilities.ts'
 import {
   extractArgvFlagValue,
+  extractTitleFromJsonlHead,
   findUniqueEngineFile,
   isValidUuidStem,
   jsonlStem,
   listEngineFileCandidates,
   makeFileBinding,
   makePendingBinding,
-  summarizeCandidateTitle,
   validateTranscriptPath,
 } from '../shared.ts'
 import type { HerdrEngineAdapter } from '../types.ts'
@@ -81,28 +81,16 @@ function piIdFromPath(filePath: string): string | null {
 }
 
 function extractPiTitleFromHead(headText: string): string | undefined {
-  for (const line of headText.split('\n')) {
-    const trimmed = line.trim()
-    if (!trimmed) continue
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(trimmed)
-    } catch {
-      continue
-    }
-    const rec = asRecord(parsed)
-    if (!rec) continue
-    let candidate = ''
+  return extractTitleFromJsonlHead(headText, (rec) => {
     if (rec.type === 'session_info' && typeof rec.name === 'string') {
-      candidate = rec.name
-    } else if (rec.type === 'message') {
-      const msg = asRecord(rec.message)
-      if (msg?.role === 'user') candidate = extractTextContent(msg.content)
+      return rec.name
     }
-    const title = summarizeCandidateTitle(candidate)
-    if (title) return title
-  }
-  return undefined
+    if (rec.type === 'message') {
+      const msg = asRecord(rec.message)
+      if (msg?.role === 'user') return extractTextContent(msg.content)
+    }
+    return undefined
+  })
 }
 
 export const piAdapter: HerdrEngineAdapter = {

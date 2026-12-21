@@ -8,6 +8,7 @@
 
 import { type RefObject, useEffect, useRef, useState } from 'react'
 import { StreamingRevealPacer } from '../herdr/streaming-reveal-pacer.ts'
+import { useStreamingPageGuards } from './streaming-page-guards.ts'
 
 const NATIVE_CUSHION_SEC = 0.075
 const NATIVE_DRAIN_SEC = 0.095
@@ -81,21 +82,6 @@ export class NativeStreamMicroPacer {
   }
 }
 
-function hasSelectionIn(node: HTMLElement | null): boolean {
-  if (
-    typeof window === 'undefined' ||
-    typeof window.getSelection !== 'function'
-  )
-    return false
-  const sel = window.getSelection()
-  if (!sel || sel.isCollapsed || !sel.rangeCount) return false
-  if (!node) return true
-  return (
-    (sel.anchorNode !== null && node.contains(sel.anchorNode)) ||
-    (sel.focusNode !== null && node.contains(sel.focusNode))
-  )
-}
-
 function isConversationFollowing(node: HTMLElement | null): boolean {
   if (!node) return true
   const wrap = node.closest('[data-following]')
@@ -137,43 +123,14 @@ export function useNativeStreamMicroPacer(input: {
 }): string {
   const { key, text, streaming, disabled, containerRef } = input
   const [, setTick] = useState(0)
-  const [sysReduced, setSysReduced] = useState(
-    () =>
-      typeof window !== 'undefined' &&
-      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches),
-  )
-  const [selecting, setSelecting] = useState(false)
-  const [hidden, setHidden] = useState(
-    () =>
-      typeof document !== 'undefined' && document.visibilityState === 'hidden',
-  )
   const pacerRef = useRef<NativeStreamMicroPacer | null>(null)
   if (!pacerRef.current) pacerRef.current = new NativeStreamMicroPacer()
   const rafRef = useRef(0)
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return
-    const mq = window.matchMedia('(prefers-reduced-motion: reduce)')
-    const onChange = () => setSysReduced(mq.matches)
-    mq.addEventListener?.('change', onChange)
-    return () => mq.removeEventListener?.('change', onChange)
-  }, [])
-
-  useEffect(() => {
-    if (typeof document === 'undefined') return
-    const onSelection = () => setSelecting(hasSelectionIn(containerRef.current))
-    const onVisibility = () => {
-      const nextHidden = document.visibilityState === 'hidden'
-      setHidden(nextHidden)
-      if (nextHidden) pacerRef.current?.snap()
-    }
-    document.addEventListener('selectionchange', onSelection)
-    document.addEventListener('visibilitychange', onVisibility)
-    return () => {
-      document.removeEventListener('selectionchange', onSelection)
-      document.removeEventListener('visibilitychange', onVisibility)
-    }
-  }, [containerRef])
+  const {
+    reducedMotion: sysReduced,
+    selecting,
+    hidden,
+  } = useStreamingPageGuards(containerRef, () => pacerRef.current?.snap())
 
   const following = isConversationFollowing(containerRef.current)
   const snap = disabled || sysReduced || selecting || hidden || !following

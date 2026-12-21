@@ -11,10 +11,16 @@ import type {
 } from '../../shared/herdr.ts'
 import { stripAgentTitlePrefix } from '../components/agent-icon.tsx'
 import { MessageView } from '../components/message.tsx'
+import {
+  hasAnyMessageAction,
+  MessageActionBar,
+  type MessageActionHandlers,
+} from '../components/message-actions.tsx'
 import { styles } from '../components/message-styles.ts'
 import { ReplyText } from '../components/streaming-markdown.tsx'
 import { ThinkingBlock } from '../components/thinking-block.tsx'
 import { LIVE_THINKING_BLOCK } from '../components/thinking-state.ts'
+import { formatClock } from '../format.ts'
 import type { DisplayMessage } from '../session/native-replies.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { resolveHerdrLiveStatus, StatusMark } from '../ui/status-mark.tsx'
@@ -210,12 +216,14 @@ export const HerdrTranscriptMessageItem = memo(
     trailing,
     assistantLabel,
     isPending,
+    messageActions,
   }: {
     store: HerdrRevealStore | null
     message: DisplayMessage
     trailing: TrailingAssistantTarget | null
     assistantLabel: string
     isPending: boolean
+    messageActions?: MessageActionHandlers
   }) {
     const reveal = useHerdrRevealSnapshot(store)
     const isRevealingTail = Boolean(
@@ -235,7 +243,8 @@ export const HerdrTranscriptMessageItem = memo(
           message={renderedMessage}
           assistantLabel={assistantLabel}
           liveAnswer={isRevealingTail}
-          hideActions
+          messageActions={messageActions}
+          hideActions={isPending || isRevealingTail}
         />
       </div>
     )
@@ -408,6 +417,7 @@ export function HerdrAttachmentUserTurn({
   terminalAddress,
   assistantLabel,
   isPending,
+  messageActions,
 }: {
   message: DisplayMessage
   text: string
@@ -415,12 +425,15 @@ export function HerdrAttachmentUserTurn({
   terminalAddress: string
   assistantLabel: string
   isPending: boolean
+  messageActions?: MessageActionHandlers
 }) {
+  const time = formatClock(message.createdAt) || undefined
   return (
     <div
       data-reading-id={text ? undefined : message.id}
       data-optimistic={isPending ? 'true' : undefined}
-      className="flex flex-col items-end gap-1.5 w-full"
+      data-user-attachments="true"
+      className="flex flex-col items-end gap-1.5 w-full hover:[&>.vela-action-row]:opacity-100 focus-within:[&>.vela-action-row]:opacity-100"
     >
       <HerdrAttachmentChips
         attachments={attachments}
@@ -431,9 +444,17 @@ export function HerdrAttachmentUserTurn({
           <MessageView
             message={{ ...message, text }}
             assistantLabel={assistantLabel}
-            hideActions
+            messageActions={messageActions}
+            hideActions={isPending}
           />
         </div>
+      ) : !isPending && hasAnyMessageAction(messageActions, time) ? (
+        <MessageActionBar
+          messageRole="user"
+          timestamp={time}
+          timestampIso={message.createdAt}
+          actions={messageActions}
+        />
       ) : null}
     </div>
   )

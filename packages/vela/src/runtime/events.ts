@@ -260,6 +260,7 @@ export interface LiveToolSnapshot {
   durationMs?: number
   status: 'pending' | 'running' | 'done' | 'error'
   startedAt?: number
+  details?: unknown
   result?: unknown
   finishSeq?: number
 }
@@ -335,6 +336,7 @@ export type LiveTurnPatch =
       isError: boolean
       durationMs?: number
       output?: string
+      details?: unknown
       result?: unknown
       seq: number
     }

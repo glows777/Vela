@@ -27,7 +27,9 @@ import {
   type HerdrSnapshot,
   type HerdrTemplate,
   type HerdrTerminal,
+  type HerdrTerminalQueueState,
 } from '../../shared/herdr.ts'
+import { buildHerdrSidebarTree } from '../../shared/herdr-projectors/sidebar-tree.ts'
 import {
   execMachine,
   getTerminal,
@@ -53,7 +55,6 @@ import {
   parseHerdrAppDoc,
 } from './model.ts'
 import { isHerdrAppAvailable } from './open-herdr.ts'
-import { buildHerdrSidebarTree } from './projectors/sidebar-tree.ts'
 import {
   classifySocketError,
   type HerdrSocketResolution,
@@ -113,6 +114,7 @@ export class HerdrClient {
   private docs: Record<string, HerdrAppDoc> = {}
   private templates: HerdrTemplate[] = []
   private sessionTitles: Record<string, string> = {}
+  private queues: Record<string, HerdrTerminalQueueState> = {}
   private herdrAppAvailable: boolean
   private lastError: string | undefined
   private snapshot: HerdrSnapshot
@@ -208,6 +210,15 @@ export class HerdrClient {
       return
     }
     this.sessionTitles = { ...next }
+    this.emitSnapshot()
+  }
+
+  /** Replaces Desktop-managed per-terminal queue summaries and emits a snapshot. */
+  setQueues(next: Readonly<Record<string, HerdrTerminalQueueState>>): void {
+    const prevEmpty = Object.keys(this.queues).length === 0
+    const nextEmpty = Object.keys(next).length === 0
+    if (prevEmpty && nextEmpty) return
+    this.queues = { ...next }
     this.emitSnapshot()
   }
 
@@ -693,6 +704,7 @@ export class HerdrClient {
     this.docs = {}
     this.templates = []
     this.sessionTitles = {}
+    this.queues = {}
     this.version = null
     this.coreName = null
     this.features = []
@@ -744,6 +756,9 @@ export class HerdrClient {
       templates: [...this.templates],
       herdrAppAvailable: this.herdrAppAvailable,
       sessionTitles: { ...this.sessionTitles },
+      ...(Object.keys(this.queues).length > 0
+        ? { queues: { ...this.queues } }
+        : {}),
       ...(this.lastError ? { error: this.lastError } : {}),
     }
     return {

@@ -11,6 +11,7 @@ import {
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
 import type { SlashCommandItem } from '../components/slash-commands.ts'
+import { UI_SLASH_COMMAND } from '../intelligent-ui/ui-command.ts'
 import { HERDR_SIDE_CHAT_SLASH_COMMANDS } from './herdr-side-chat.tsx'
 import { getHerdrBridge } from './herdr-store.ts'
 import { detectHerdrTerminalEngine } from './view-helpers.ts'
@@ -115,6 +116,43 @@ export function isHerdrTuiCommand(input: {
   return DEFAULT_TUI_OPENING_COMMANDS.has(parsed.name)
 }
 
+const DEFAULT_IMMEDIATE_SLASH_COMMANDS: ReadonlySet<string> = new Set([
+  ...DEFAULT_TUI_OPENING_COMMANDS,
+  ...DEFAULT_VELA_TUI_OPENING_COMMANDS,
+  'clear',
+  'compact',
+  'model',
+  'effort',
+  'thinking',
+  'plan',
+  'status',
+  'help',
+  'cost',
+  'context',
+  'usage',
+  'memory',
+  'skills',
+  'name',
+  'dream',
+  'tasks',
+  'bashes',
+])
+
+/** True when a leading `/` command should bypass the follow-up queue and run immediately. */
+function isHerdrImmediateSlashCommand(input: {
+  text: string
+  engine: string | null | undefined
+  loaded: boolean
+  tuiCommandNames: ReadonlySet<string>
+  builtinCommandNames: ReadonlySet<string>
+}): boolean {
+  if (isHerdrTuiCommand(input)) return true
+  const parsed = parseLeadingSlashCommand(input.text)
+  if (!parsed) return false
+  if (input.loaded) return input.builtinCommandNames.has(parsed.name)
+  return DEFAULT_IMMEDIATE_SLASH_COMMANDS.has(parsed.name)
+}
+
 /**
  * True when submitting `text` should NOT enqueue an optimistic user chat bubble because
  * the engine handles it as a non-prompt built-in command without writing a user row.
@@ -129,14 +167,14 @@ export function shouldSkipHerdrOptimisticBubble(
   return VELA_NON_PROMPT_INLINE_COMMANDS.has(parsed.name)
 }
 
-/** Converts engine slash commands and Vela side-chat commands into `SlashMenu` items. */
+/** Converts engine slash commands, `/ui`, and Vela side-chat commands into `SlashMenu` items. */
 export function toHerdrSlashMenuItems(
   commands: readonly HerdrSlashCommand[],
   supportsSideChat: boolean,
 ): SlashCommandItem[] {
   const out: SlashCommandItem[] = supportsSideChat
-    ? [...HERDR_SIDE_CHAT_SLASH_COMMANDS]
-    : []
+    ? [...HERDR_SIDE_CHAT_SLASH_COMMANDS, UI_SLASH_COMMAND]
+    : [UI_SLASH_COMMAND]
   const seen = new Set(out.map((item) => item.name.toLowerCase()))
 
   for (const cmd of commands) {
@@ -268,14 +306,23 @@ export function useHerdrCommands(
   }, [enabled, inSnapshot, scopeKey, terminal.address])
 
   const items = useMemo(() => {
+    if (!enabled) return undefined
     const merged = toHerdrSlashMenuItems(commands, supportsSideChat)
     return merged.length > 0 ? merged : undefined
-  }, [commands, supportsSideChat])
+  }, [enabled, commands, supportsSideChat])
 
   const tuiCommandNames = useMemo(() => {
     const set = new Set<string>()
     for (const cmd of commands) {
       if (cmd.opensTerminal) set.add(cmd.name.toLowerCase())
+    }
+    return set
+  }, [commands])
+
+  const builtinCommandNames = useMemo(() => {
+    const set = new Set<string>()
+    for (const cmd of commands) {
+      if (cmd.source === 'builtin') set.add(cmd.name.toLowerCase())
     }
     return set
   }, [commands])
@@ -286,10 +333,27 @@ export function useHerdrCommands(
     [engine, loaded, tuiCommandNames],
   )
 
+  const isImmediateSlashCommand = useCallback(
+    (text: string): boolean =>
+      isHerdrImmediateSlashCommand({
+        text,
+        engine,
+        loaded,
+        tuiCommandNames,
+        builtinCommandNames,
+      }),
+    [engine, loaded, tuiCommandNames, builtinCommandNames],
+  )
+
   const shouldSkipOptimisticBubble = useCallback(
     (text: string): boolean => shouldSkipHerdrOptimisticBubble(text, engine),
     [engine],
   )
 
-  return { items, isTuiCommand, shouldSkipOptimisticBubble }
+  return {
+    items,
+    isTuiCommand,
+    isImmediateSlashCommand,
+    shouldSkipOptimisticBubble,
+  }
 }

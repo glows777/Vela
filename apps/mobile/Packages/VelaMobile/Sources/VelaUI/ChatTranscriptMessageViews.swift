@@ -102,6 +102,9 @@ struct ChatAssistantTurnView: View {
     let engine: String?
     let textSize: ChatTextSize
     let highlighted: Bool
+    let isLiveTurn: Bool
+    let session: BridgeSessionModel
+    let onSendToAgent: ((String) -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -123,12 +126,22 @@ struct ChatAssistantTurnView: View {
                 Spacer()
             }
 
-            ForEach(display.segments) { segment in
+            ForEach(display.renderSegments) { segment in
                 switch segment {
                 case .steps(_, let group):
                     ChatStepGroupCard(group: group, textSize: textSize)
                 case .markdown(_, let text):
                     VelaMarkdownView(markdown: text, textSize: textSize)
+                case .intelligentUi(let id, let source, let isClosed):
+                    IntelligentUIBlockView(
+                        blockId: id,
+                        source: source,
+                        isClosed: isClosed,
+                        isLiveStreaming: isLiveTurn || !isClosed,
+                        session: session,
+                        textSize: textSize,
+                        onSendToAgent: onSendToAgent
+                    )
                 case .image(_, let image):
                     HStack(spacing: 6) {
                         Image(systemName: "photo")
@@ -285,12 +298,14 @@ struct ChatStepGroupCard: View {
     }
 }
 
-/// Live streaming `HerdrLivePreview` prose/thinking surface with ~3.5-line soft glow
-/// and Reduce Motion / instant-snap support.
+/// Live streaming `HerdrLivePreview` prose/thinking surface with ~3.5-line soft glow,
+/// interleaved interactive `vela-ui` blocks, and Reduce Motion / instant-snap support.
 struct ChatLivePreviewView: View {
     let preview: HerdrLivePreview
     let engine: String?
     let textSize: ChatTextSize
+    let session: BridgeSessionModel
+    let onSendToAgent: ((String) -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -300,6 +315,7 @@ struct ChatLivePreviewView: View {
         let speaker = HerdrChatHelpers.assistantLabel(for: engine ?? preview.engine)
         let thinking = preview.thinking?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let prose = preview.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let parts = prose.isEmpty ? [] : indexedLiveParts(from: prose)
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
@@ -328,23 +344,58 @@ struct ChatLivePreviewView: View {
                     )
             }
 
-            if !prose.isEmpty {
-                VelaMarkdownView(markdown: prose, textSize: textSize)
-                    .overlay(alignment: .bottom) {
-                        if !reduced && preview.phase == .streaming {
-                            LinearGradient(
-                                colors: [colors.canvas.opacity(0), colors.canvas.opacity(0.65)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                            .frame(height: textSize.pointSize * 3.5)
-                            .allowsHitTesting(false)
+            ForEach(parts) { entry in
+                switch entry.part {
+                case .markdown(let md):
+                    let isLast = entry.id == parts.last?.id
+                    VelaMarkdownView(markdown: md, textSize: textSize)
+                        .overlay(alignment: .bottom) {
+                            if isLast && !reduced && preview.phase == .streaming {
+                                LinearGradient(
+                                    colors: [colors.canvas.opacity(0), colors.canvas.opacity(0.65)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                                .frame(height: textSize.pointSize * 3.5)
+                                .allowsHitTesting(false)
+                            }
                         }
-                    }
+                case .intelligentUi(let source, let isClosed):
+                    IntelligentUIBlockView(
+                        blockId: entry.id,
+                        source: source,
+                        isClosed: isClosed,
+                        isLiveStreaming: true,
+                        session: session,
+                        textSize: textSize,
+                        onSendToAgent: onSendToAgent
+                    )
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("chatLivePreview")
+    }
+
+    private struct IndexedLivePart: Identifiable {
+        let id: String
+        let part: VelaUiMarkdownPart
+    }
+
+    private func indexedLiveParts(from prose: String) -> [IndexedLivePart] {
+        let raw = VelaUiFenceSplitter.split(prose)
+        var mdIdx = 0
+        var iuiIdx = 0
+        return raw.map { part in
+            switch part {
+            case .markdown:
+                defer { mdIdx += 1 }
+                return IndexedLivePart(id: "live:\(preview.terminal):md:\(mdIdx)", part: part)
+            case .intelligentUi:
+                defer { iuiIdx += 1 }
+                return IndexedLivePart(id: "live:\(preview.terminal):iui:\(iuiIdx)", part: part)
+            }
+        }
     }
 }
 #endif

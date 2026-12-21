@@ -64,7 +64,7 @@ export function peekCodeBlockState(
   scope: CodeBlockScope | undefined,
   offset: number | undefined,
 ): CodeBlockViewState | undefined {
-  if (!scope || offset === undefined) return undefined
+  if (!scope?.sessionId || offset === undefined) return undefined
   const slotKey = slotKeyOf(scope, offset)
   const saved = savedByKey.get(persistentKeyOf(scope, slotKey))
   if (saved) return saved
@@ -79,7 +79,7 @@ export function consumeCodeBlockHandoff(
   scope: CodeBlockScope | undefined,
   offset: number | undefined,
 ): CodeBlockViewState | undefined {
-  if (!scope || offset === undefined) return undefined
+  if (!scope?.sessionId || offset === undefined) return undefined
   const slotKey = slotKeyOf(scope, offset)
   const key = persistentKeyOf(scope, slotKey)
   const saved = savedByKey.get(key)
@@ -103,7 +103,7 @@ export function saveCodeBlockState(
   offset: number | undefined,
   next: CodeBlockViewState,
 ): void {
-  if (!scope || offset === undefined) return
+  if (!scope?.sessionId || offset === undefined) return
   const slotKey = slotKeyOf(scope, offset)
   const key = persistentKeyOf(scope, slotKey)
   if (isDefault(next)) {

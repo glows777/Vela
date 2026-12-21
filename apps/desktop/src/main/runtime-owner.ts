@@ -12,6 +12,7 @@ import {
   canonicalizeExistingOrResolve,
   isAllowedRevealPath,
   openFolderInExternalApp,
+  partitionExtraOpenFolderRoots,
   readDatabaseSize,
   validateAllowedExistingDirectory,
 } from './desktop-maintenance.ts'
@@ -245,12 +246,15 @@ async function resolveAllowedWorkspaceDir(
   rt: VelaRuntime,
   userDataDir: string,
   targetPath: string,
+  extraOpenFolderRoots?: readonly string[],
 ): Promise<string> {
   const allowedRoots = await collectAllowedLocalRoots(rt, userDataDir, false)
+  const extra = partitionExtraOpenFolderRoots(extraOpenFolderRoots)
   return validateAllowedExistingDirectory(
     targetPath,
-    allowedRoots,
+    [...allowedRoots, ...extra.prefixRoots],
     'Cannot open a folder outside project or workspace folders',
+    extra.exactOnlyRoots,
   )
 }
 
@@ -329,10 +333,11 @@ export async function handleDesktopOwnerRequest(
   userDataDir: string,
   request: OwnerRequest,
   revealFile: (resolvedPath: string) => void,
-  openFolder: (
+  openFolder?: (
     resolvedPath: string,
     target: ExternalAppTarget,
-  ) => Promise<void> = openFolderInExternalApp,
+  ) => Promise<void>,
+  extraOpenFolderRoots?: readonly string[],
 ): Promise<unknown> {
   switch (request.method) {
     case 'branchInfo':
@@ -589,8 +594,15 @@ export async function handleDesktopOwnerRequest(
         rt,
         userDataDir,
         request.path,
+        extraOpenFolderRoots,
       )
-      await openFolder(resolved, request.target)
+      if (openFolder) {
+        await openFolder(resolved, request.target)
+      } else {
+        await openFolderInExternalApp(resolved, request.target, {
+          defaultTerminal: loadPreferences(userDataDir).defaultTerminal,
+        })
+      }
       return
     }
     case 'listApprovals':

@@ -1,21 +1,17 @@
 /**
- * Host-canonical assistant turn merger and segment projector.
+ * Host-canonical assistant turn merger and segment projector shared by Host and Renderer.
  * Owns `#1074` final-answer sealing, multi-step tool/thought/commentary collapsing,
  * and flat `steps` / `markdown` / `image` segment projection for Desktop and VelaMobile.
  */
 
-import type {
-  Message,
-  MessageToolCall,
-  ReplyBlock,
-} from '../../../shared/bridge.ts'
-import type { HerdrTranscriptState } from '../../../shared/herdr.ts'
+import type { Message, MessageToolCall, ReplyBlock } from '../bridge.ts'
+import type { HerdrTranscriptState } from '../herdr.ts'
 import type {
   CanonicalStepItem,
   CanonicalTurn,
   CanonicalTurnSegment,
   CanonicalTurnStepGroup,
-} from '../../../shared/herdr-canonical.ts'
+} from '../herdr-canonical.ts'
 
 export type CanonicalDisplayMessage = Message & {
   mergedMessageIds?: string[]
@@ -100,7 +96,7 @@ function endsWithFinalAnswer(msg: Message): boolean {
   return !msg.tools?.length && Boolean(msg.text.trim())
 }
 
-function blocksOfMessage(
+export function blocksOfMessage(
   msg: Message,
   treatTextAsCommentary: boolean,
 ): ReplyBlock[] {
@@ -132,7 +128,7 @@ function blocksOfMessage(
   return out
 }
 
-function mergeSpanDuration(
+export function mergeSpanDuration(
   span: readonly Message[],
   spanDuration: number | undefined,
 ): number | undefined {
@@ -167,10 +163,12 @@ function mergeAssistantSpan(span: readonly Message[]): CanonicalDisplayMessage {
       if (existingIdx !== undefined) {
         const existing = tools[existingIdx]!
         if (toolStatusRank(tool.status) > toolStatusRank(existing.status)) {
-          tools[existingIdx] =
-            tool.input === undefined && existing.input !== undefined
-              ? { ...tool, input: existing.input }
-              : tool
+          const input = tool.input ?? existing.input
+          tools[existingIdx] = {
+            ...existing,
+            ...tool,
+            ...(input !== undefined ? { input } : {}),
+          }
         } else if (existing.input === undefined && tool.input !== undefined) {
           tools[existingIdx] = { ...existing, input: tool.input }
         }
@@ -255,15 +253,23 @@ function mergeAssistantSpan(span: readonly Message[]): CanonicalDisplayMessage {
       : undefined
   const durationMs = mergeSpanDuration(span, spanDuration)
 
+  const {
+    blocks: _blocks,
+    thinking: _thinking,
+    tools: _tools,
+    durationMs: _durationMs,
+    ...base
+  } = first
+
   return {
-    ...first,
+    ...base,
     createdAt,
     text: finalText,
-    ...(blocks.length ? { blocks } : { blocks: undefined }),
-    ...(thinking ? { thinking } : { thinking: undefined }),
-    ...(tools.length ? { tools } : { tools: undefined }),
-    ...(durationMs !== undefined ? { durationMs } : { durationMs: undefined }),
     mergedMessageIds: span.map((msg) => msg.id),
+    ...(blocks.length > 0 ? { blocks } : {}),
+    ...(thinking ? { thinking } : {}),
+    ...(tools.length > 0 ? { tools } : {}),
+    ...(durationMs !== undefined ? { durationMs } : {}),
   }
 }
 

@@ -4,17 +4,17 @@ import {
   HerdrAttachRegistry,
 } from '../src/main/herdr/ipc-dispatch.ts'
 import { SeenTracker } from '../src/main/herdr/labels.ts'
-import { buildHerdrSidebarTree } from '../src/main/herdr/projectors/sidebar-tree.ts'
-import {
-  mergeCanonicalDisplayMessages,
-  projectCanonicalTurns,
-} from '../src/main/herdr/projectors/turn-merge.ts'
 import { buildHerdrSidebarModel } from '../src/renderer/herdr/herdr-sidebar-model.ts'
 import { findNextAttentionAgent } from '../src/renderer/herdr/herdr-sidebar-sort.ts'
 import { herdrTabPanesForTerminal } from '../src/renderer/herdr/herdr-tab-panes.ts'
 import { mergeHerdrAssistantTurns } from '../src/renderer/herdr/herdr-turn-merge.ts'
 import type { Message } from '../src/shared/bridge.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../src/shared/herdr.ts'
+import { buildHerdrSidebarTree } from '../src/shared/herdr-projectors/sidebar-tree.ts'
+import {
+  mergeCanonicalDisplayMessages,
+  projectCanonicalTurns,
+} from '../src/shared/herdr-projectors/turn-merge.ts'
 
 function makeTerminal(
   address: string,

@@ -694,6 +694,7 @@ export function legacyEventToPatch(
           : {}),
         ...(event.output !== undefined ? { output: event.output } : {}),
         ...(event.resultBlocks ? { resultBlocks: event.resultBlocks } : {}),
+        ...(event.mcpApp ? { mcpApp: event.mcpApp } : {}),
       }
     case 'message_committed':
       if (event.role === 'assistant') {

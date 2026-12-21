@@ -461,6 +461,630 @@ describe('HerdrTranscriptService Vela local/remote integration', () => {
     expect(daemonCalls).toBe(1)
     service.dispose()
   })
+
+  test('preserves loaded earlier pages across live vela-rpc refreshes, handles reset/divergence, and stops redundant local working polls', async () => {
+    const waitUntil = async (
+      predicate: () => boolean,
+      label: string,
+      timeoutMs = 1500,
+    ) => {
+      const deadline = Date.now() + timeoutMs
+      while (Date.now() < deadline) {
+        if (predicate()) return
+        await Bun.sleep(10)
+      }
+      throw new Error(`Timed out waiting for: ${label}`)
+    }
+
+    const mkLocalMsg = (n: number, prefix = 'm'): Message => ({
+      id: `${prefix}${n}`,
+      sessionId: 'sess-local-paged',
+      role: n % 2 === 1 ? 'user' : 'assistant',
+      text: `msg-${prefix}${n}`,
+      createdAt: `2026-12-20T00:${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}Z`,
+    })
+
+    const mkRemoteRow = (
+      n: number,
+      extra?: {
+        id?: string
+        role?: 'user' | 'assistant' | 'tool'
+        content?: unknown
+      },
+    ) => ({
+      id: extra?.id ?? `rm${n}`,
+      sessionId: 'sess-remote-paged',
+      runId: 'run-1',
+      seq: n,
+      kind: 'message',
+      role: extra?.role ?? (n % 2 === 1 ? 'user' : 'assistant'),
+      text: extra?.role === 'tool' ? '' : `remote-${n}`,
+      content: extra?.content ?? [{ type: 'text', text: `remote-${n}` }],
+      createdAt: `2026-12-20T01:${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}Z`,
+    })
+
+    const localTerm = makeHerdrTerminal({
+      address: 't-local-paged',
+      machine: null,
+      status: { state: 'working', app: 'vela' },
+      labels: { 'vela.session': 'vela:id:sess-local-paged' },
+    })
+    const remoteTerm = makeHerdrTerminal({
+      address: 'box/t-remote-paged',
+      machine: 'box',
+      status: { state: 'working', app: 'vela' },
+      labels: { 'vela.session': 'vela:id:sess-remote-paged' },
+    })
+
+    let localAll: Message[] = Array.from({ length: 80 }, (_, i) =>
+      mkLocalMsg(i + 1),
+    )
+    let localOverrideRecent: {
+      messages: Message[]
+      prevCursor?: string
+    } | null = null
+    const localBeforeCursors: string[] = []
+    let localFetchCalls = 0
+    let remoteCount = 80
+    let remotePollAfterEarlier = 0
+    let remoteEarlierDone = false
+
+    const { client } = makeFakeClient([localTerm, remoteTerm], ({ argv }) => {
+      if (argv?.[2] !== 'read' || argv[3] !== 'sess-remote-paged') {
+        return { code: 1, stdout: '', stderr: 'unexpected command' }
+      }
+      if (argv.includes('--before')) {
+        const rows = Array.from({ length: 40 }, (_, i) => {
+          const n = i + 1
+          if (n === 40) {
+            return mkRemoteRow(40, {
+              role: 'assistant',
+              content: [
+                { type: 'text', text: 'remote-40' },
+                {
+                  type: 'tool_call',
+                  toolCallId: 'tc-40',
+                  toolName: 'bash',
+                  input: { command: 'echo 40' },
+                },
+              ],
+            })
+          }
+          return mkRemoteRow(n)
+        })
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            session: { id: 'sess-remote-paged', model: 'openai/gpt-5' },
+            messages: rows,
+          }),
+          stderr: '',
+        }
+      }
+      if (remoteEarlierDone) remotePollAfterEarlier += 1
+      const start = remoteCount - 39
+      const rows = []
+      if (start === 41) {
+        rows.push(
+          mkRemoteRow(40, {
+            id: 'rm-tool-40',
+            role: 'tool',
+            content: [
+              {
+                type: 'tool_result',
+                toolCallId: 'tc-40',
+                output: { type: 'text', value: 'tool-40-ok' },
+              },
+            ],
+          }),
+        )
+      } else if (start === 42) {
+        rows.push(
+          mkRemoteRow(41, {
+            id: 'rm-tool-41',
+            role: 'tool',
+            content: [
+              {
+                type: 'tool_result',
+                toolCallId: 'tc-41',
+                output: { type: 'text', value: 'tool-41-ok' },
+              },
+            ],
+          }),
+        )
+      }
+      for (let n = start; n <= remoteCount; n += 1) {
+        if (n === 41) {
+          rows.push(
+            mkRemoteRow(41, {
+              role: 'assistant',
+              content: [
+                { type: 'text', text: 'remote-41' },
+                {
+                  type: 'tool_call',
+                  toolCallId: 'tc-41',
+                  toolName: 'bash',
+                  input: { command: 'echo 41' },
+                },
+              ],
+            }),
+          )
+        } else {
+          rows.push(mkRemoteRow(n))
+        }
+      }
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          session: { id: 'sess-remote-paged', model: 'openai/gpt-5' },
+          prevCursor: String(start),
+          messages: rows,
+        }),
+        stderr: '',
+      }
+    })
+
+    const service = new HerdrTranscriptService({
+      client,
+      homeDir: '/Users/dev',
+      remoteWorkingPollMs: 35,
+      fetchVelaMessages: async (input) => {
+        localFetchCalls += 1
+        if (input.before !== undefined) {
+          localBeforeCursors.push(input.before)
+          const beforeNum = Number(input.before)
+          const older = localAll.slice(0, Math.max(0, beforeNum - 1))
+          return { messages: older }
+        }
+        if (localOverrideRecent) {
+          return {
+            messages: [...localOverrideRecent.messages],
+            ...(localOverrideRecent.prevCursor
+              ? { prevCursor: localOverrideRecent.prevCursor }
+              : {}),
+          }
+        }
+        if (localAll.length <= 40) {
+          return { messages: [...localAll] }
+        }
+        const start = localAll.length - 40
+        return {
+          messages: localAll.slice(start),
+          prevCursor: String(start + 1),
+        }
+      },
+    })
+
+    const updates: HerdrTranscriptState<Message>[] = []
+    service.onUpdate((state) => updates.push(state))
+
+    try {
+      // 1. Local working vela-rpc loads initial 40 messages and MUST NOT run redundant working polls.
+      const localInit = await service.getTranscript('t-local-paged', true)
+      expect(localInit.messages).toHaveLength(40)
+      expect(localInit.messages[0]?.id).toBe('m41')
+      expect(localInit.hasEarlier).toBe(true)
+      const callsAfterInit = localFetchCalls
+      await Bun.sleep(110)
+      expect(localFetchCalls).toBe(callsAfterInit)
+
+      // 2. loadEarlier loads m1..m40 -> 80 messages, hasEarlier = false.
+      const localLoadedAll = await service.loadEarlier('t-local-paged')
+      expect(localLoadedAll.messages).toHaveLength(80)
+      expect(localLoadedAll.messages[0]?.id).toBe('m1')
+      expect(localLoadedAll.hasEarlier).toBe(false)
+
+      // 3. Live notifyVelaSessionChanged appends m81 while preserving m1..m40 and hasEarlier = false.
+      localAll = [...localAll, mkLocalMsg(81)]
+      service.notifyVelaSessionChanged('sess-local-paged')
+      await waitUntil(
+        () =>
+          updates
+            .filter((u) => u.terminal === 't-local-paged')
+            .at(-1)
+            ?.messages.at(-1)?.id === 'm81',
+        'local m81 live refresh',
+      )
+      const localAfterLive = updates
+        .filter((u) => u.terminal === 't-local-paged')
+        .at(-1)!
+      expect(localAfterLive.messages).toHaveLength(81)
+      expect(localAfterLive.messages[0]?.id).toBe('m1')
+      expect(localAfterLive.messages.at(-1)?.id).toBe('m81')
+      expect(localAfterLive.hasEarlier).toBe(false)
+
+      // 4. Disjoint branch switch / session_reset cleanly replaces cached history and prevCursor.
+      localAll = Array.from({ length: 50 }, (_, i) => mkLocalMsg(i + 1, 'b'))
+      service.notifyVelaSessionChanged('sess-local-paged')
+      await waitUntil(
+        () =>
+          updates
+            .filter((u) => u.terminal === 't-local-paged')
+            .at(-1)
+            ?.messages.at(-1)?.id === 'b50',
+        'disjoint branch refresh',
+      )
+      const localAfterBranch = updates
+        .filter((u) => u.terminal === 't-local-paged')
+        .at(-1)!
+      expect(localAfterBranch.messages).toHaveLength(40)
+      expect(localAfterBranch.messages[0]?.id).toBe('b11')
+      expect(localAfterBranch.hasEarlier).toBe(true)
+
+      localAll = [mkLocalMsg(1, 'r')]
+      service.notifyVelaSessionChanged('sess-local-paged')
+      await waitUntil(
+        () =>
+          updates
+            .filter((u) => u.terminal === 't-local-paged')
+            .at(-1)
+            ?.messages.at(-1)?.id === 'r1',
+        'session_reset refresh',
+      )
+      const localAfterReset = updates
+        .filter((u) => u.terminal === 't-local-paged')
+        .at(-1)!
+      expect(localAfterReset.messages.map((m) => m.id)).toEqual(['r1'])
+      expect(localAfterReset.hasEarlier).toBe(false)
+
+      // 4b. Rewind (/tree) with interior-only overlap and a leading stale non-notice failure row
+      //     must replace cleanly with the rewound tail and its older prevCursor (never resurrect failed-run1).
+      const rewindAll = Array.from({ length: 160 }, (_, i) =>
+        mkLocalMsg(i + 1, 'rw'),
+      )
+      localAll = rewindAll
+      const staleFailure: Message = {
+        id: 'failed-run1',
+        sessionId: 'sess-local-paged',
+        role: 'assistant',
+        text: 'Task failed: transient error',
+        createdAt: rewindAll[80]!.createdAt,
+      }
+      localOverrideRecent = {
+        messages: [staleFailure, ...rewindAll.slice(80, 160)],
+        prevCursor: '81',
+      }
+      service.notifyVelaSessionChanged('sess-local-paged')
+      await waitUntil(
+        () =>
+          updates
+            .filter((u) => u.terminal === 't-local-paged')
+            .at(-1)
+            ?.messages.at(-1)?.id === 'rw160',
+        'pre-rewind tail with leading failure row',
+      )
+      // Rewind to rw120: branch_changed clears failed-run1 and fresh tail starts earlier at rw41.
+      localOverrideRecent = {
+        messages: rewindAll.slice(40, 120),
+        prevCursor: '41',
+      }
+      service.notifyVelaSessionChanged('sess-local-paged')
+      await waitUntil(
+        () =>
+          updates
+            .filter((u) => u.terminal === 't-local-paged')
+            .at(-1)
+            ?.messages.at(-1)?.id === 'rw120',
+        'rewound tail rw41..rw120',
+      )
+      const localAfterRewind = updates
+        .filter((u) => u.terminal === 't-local-paged')
+        .at(-1)!
+      expect(localAfterRewind.messages).toHaveLength(80)
+      expect(localAfterRewind.messages[0]?.id).toBe('rw41')
+      expect(localAfterRewind.messages.at(-1)?.id).toBe('rw120')
+      expect(localAfterRewind.hasEarlier).toBe(true)
+
+      localOverrideRecent = null
+      const rewindEarlier = await service.loadEarlier('t-local-paged')
+      expect(localBeforeCursors.at(-1)).toBe('41')
+      expect(rewindEarlier.messages).toHaveLength(120)
+      expect(rewindEarlier.messages[0]?.id).toBe('rw1')
+      expect(rewindEarlier.hasEarlier).toBe(false)
+
+      // 5. Remote working vela-rpc KEEPS throttled working poll, preserves loaded earlier pages,
+      //    and folds cross-page tail tool results into cached prefix without mutating prior snapshots.
+      const remoteInit = await service.getTranscript('box/t-remote-paged', true)
+      expect(remoteInit.messages).toHaveLength(40)
+      expect(remoteInit.messages[0]?.id).toBe('rm41')
+      expect(remoteInit.hasEarlier).toBe(true)
+
+      const remoteLoadedAll = await service.loadEarlier('box/t-remote-paged')
+      expect(remoteLoadedAll.messages).toHaveLength(80)
+      expect(remoteLoadedAll.messages[0]?.id).toBe('rm1')
+      expect(remoteLoadedAll.messages[39]?.tools?.[0]?.output).toBe(
+        'tool-40-ok',
+      )
+      expect(remoteLoadedAll.messages[40]?.tools?.[0]?.status).toBe('pending')
+      expect(remoteLoadedAll.hasEarlier).toBe(false)
+
+      const prevRm41Ref = remoteLoadedAll.messages[40]
+      remoteCount = 81
+      remoteEarlierDone = true
+      await waitUntil(
+        () =>
+          remotePollAfterEarlier > 0 &&
+          updates
+            .filter((u) => u.terminal === 'box/t-remote-paged')
+            .at(-1)
+            ?.messages.at(-1)?.id === 'rm81',
+        'remote working poll with rm81',
+      )
+      const remoteAfterPoll = updates
+        .filter((u) => u.terminal === 'box/t-remote-paged')
+        .at(-1)!
+      expect(remoteAfterPoll.messages).toHaveLength(81)
+      expect(remoteAfterPoll.messages[0]?.id).toBe('rm1')
+      expect(remoteAfterPoll.messages.at(-1)?.id).toBe('rm81')
+      expect(remoteAfterPoll.messages[40]?.tools?.[0]).toMatchObject({
+        id: 'tc-41',
+        status: 'done',
+        output: 'tool-41-ok',
+      })
+      expect(prevRm41Ref?.tools?.[0]?.status).toBe('pending')
+      expect(remoteAfterPoll.hasEarlier).toBe(false)
+    } finally {
+      service.dispose()
+    }
+  })
+
+  test('merges concurrent in-flight loadEarlier with live vela-rpc refresh in both completion orders without dropping pages', async () => {
+    const waitUntil = async (
+      predicate: () => boolean,
+      label: string,
+      timeoutMs = 1500,
+    ) => {
+      const deadline = Date.now() + timeoutMs
+      while (Date.now() < deadline) {
+        if (predicate()) return
+        await Bun.sleep(10)
+      }
+      throw new Error(`Timed out waiting for: ${label}`)
+    }
+
+    const mkMsg = (sessionId: string, n: number, prefix = 'm'): Message => ({
+      id: `${prefix}${n}`,
+      sessionId,
+      role: n % 2 === 1 ? 'user' : 'assistant',
+      text: `${prefix}${n}`,
+      createdAt: `2026-12-20T02:${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}Z`,
+    })
+
+    const termA = makeHerdrTerminal({
+      address: 't-race-a',
+      machine: null,
+      status: { state: 'working', app: 'vela' },
+      labels: { 'vela.session': 'vela:id:sess-race-a' },
+    })
+    const termB = makeHerdrTerminal({
+      address: 't-race-b',
+      machine: null,
+      status: { state: 'working', app: 'vela' },
+      labels: { 'vela.session': 'vela:id:sess-race-b' },
+    })
+    const termReset = makeHerdrTerminal({
+      address: 't-race-reset',
+      machine: null,
+      status: { state: 'working', app: 'vela' },
+      labels: { 'vela.session': 'vela:id:sess-race-reset' },
+    })
+    const termRetry = makeHerdrTerminal({
+      address: 't-race-retry',
+      machine: null,
+      status: { state: 'working', app: 'vela' },
+      labels: { 'vela.session': 'vela:id:sess-race-retry' },
+    })
+
+    const { client } = makeFakeClient(
+      [termA, termB, termReset, termRetry],
+      () => ({
+        code: 1,
+        stdout: '',
+        stderr: 'unused',
+      }),
+    )
+
+    let aTail = Array.from({ length: 40 }, (_, i) =>
+      mkMsg('sess-race-a', i + 41),
+    )
+    let aPrevCursor: string | undefined = '41'
+    let releaseAEarlier: (() => void) | null = null
+    let aEarlierCalls = 0
+
+    let bTail = Array.from({ length: 40 }, (_, i) =>
+      mkMsg('sess-race-b', i + 41),
+    )
+    let bPrevCursor: string | undefined = '41'
+    let gateBRecent = false
+    let releaseBRecent: (() => void) | null = null
+
+    let resetTail = Array.from({ length: 40 }, (_, i) =>
+      mkMsg('sess-race-reset', i + 41),
+    )
+    let resetPrevCursor: string | undefined = '41'
+    let releaseResetEarlier: (() => void) | null = null
+    let retryEarlierCalls = 0
+    let failRetryOnce = true
+
+    const service = new HerdrTranscriptService({
+      client,
+      homeDir: '/Users/dev',
+      fetchVelaMessages: async (input) => {
+        if (input.sessionId === 'sess-race-a') {
+          if (input.before === '41') {
+            aEarlierCalls += 1
+            await new Promise<void>((resolve) => {
+              releaseAEarlier = resolve
+            })
+            return {
+              messages: Array.from({ length: 40 }, (_, i) =>
+                mkMsg('sess-race-a', i + 1),
+              ),
+            }
+          }
+          return { messages: [...aTail], prevCursor: aPrevCursor }
+        }
+        if (input.sessionId === 'sess-race-b') {
+          if (input.before === '41') {
+            return {
+              messages: Array.from({ length: 40 }, (_, i) =>
+                mkMsg('sess-race-b', i + 1),
+              ),
+            }
+          }
+          if (gateBRecent) {
+            gateBRecent = false
+            await new Promise<void>((resolve) => {
+              releaseBRecent = resolve
+            })
+          }
+          return { messages: [...bTail], prevCursor: bPrevCursor }
+        }
+        if (input.sessionId === 'sess-race-reset') {
+          if (input.before === '41') {
+            await new Promise<void>((resolve) => {
+              releaseResetEarlier = resolve
+            })
+            return {
+              messages: Array.from({ length: 40 }, (_, i) =>
+                mkMsg('sess-race-reset', i + 1),
+              ),
+            }
+          }
+          return { messages: [...resetTail], prevCursor: resetPrevCursor }
+        }
+        if (input.sessionId === 'sess-race-retry') {
+          if (input.before === '41') {
+            retryEarlierCalls += 1
+            if (failRetryOnce) {
+              failRetryOnce = false
+              throw new Error('transient daemon timeout')
+            }
+            return {
+              messages: Array.from({ length: 40 }, (_, i) =>
+                mkMsg('sess-race-retry', i + 1),
+              ),
+            }
+          }
+          return {
+            messages: Array.from({ length: 40 }, (_, i) =>
+              mkMsg('sess-race-retry', i + 41),
+            ),
+            prevCursor: '41',
+          }
+        }
+        throw new Error(`unexpected sessionId: ${input.sessionId}`)
+      },
+    })
+
+    const updates: HerdrTranscriptState<Message>[] = []
+    service.onUpdate((state) => updates.push(state))
+
+    try {
+      // Order A: refreshWatched resolves WHILE loadEarlier is in-flight (also dedups concurrent loadEarlier).
+      const initA = await service.getTranscript('t-race-a', true)
+      expect(initA.messages).toHaveLength(40)
+      expect(initA.hasEarlier).toBe(true)
+
+      const earlierA1 = service.loadEarlier('t-race-a')
+      const earlierA2 = service.loadEarlier('t-race-a')
+      await waitUntil(() => releaseAEarlier !== null, 'gated loadEarlier A')
+      expect(aEarlierCalls).toBe(1)
+
+      aTail = [...aTail.slice(1), mkMsg('sess-race-a', 81)]
+      aPrevCursor = '42'
+      service.notifyVelaSessionChanged('sess-race-a')
+      await waitUntil(
+        () =>
+          updates
+            .filter((u) => u.terminal === 't-race-a')
+            .at(-1)
+            ?.messages.at(-1)?.id === 'm81',
+        'concurrent refresh A with m81',
+      )
+      // Live refresh preserved m41..m81 with hasEarlier still true until earlier page completes.
+      const midA = updates.filter((u) => u.terminal === 't-race-a').at(-1)!
+      expect(midA.messages).toHaveLength(41)
+      expect(midA.hasEarlier).toBe(true)
+
+      releaseAEarlier!()
+      const [resA1, resA2] = await Promise.all([earlierA1, earlierA2])
+      expect(resA1.messages).toHaveLength(81)
+      expect(resA1.messages[0]?.id).toBe('m1')
+      expect(resA1.messages.at(-1)?.id).toBe('m81')
+      expect(resA1.hasEarlier).toBe(false)
+      expect(resA2).toEqual(resA1)
+
+      // Order B: loadEarlier finishes WHILE refreshWatched is already in-flight.
+      const initB = await service.getTranscript('t-race-b', true)
+      expect(initB.messages).toHaveLength(40)
+
+      bTail = [...bTail.slice(1), mkMsg('sess-race-b', 81)]
+      bPrevCursor = '42'
+      gateBRecent = true
+      service.notifyVelaSessionChanged('sess-race-b')
+      await waitUntil(() => releaseBRecent !== null, 'gated refresh B')
+
+      const loadedB = await service.loadEarlier('t-race-b')
+      expect(loadedB.messages).toHaveLength(80)
+      expect(loadedB.hasEarlier).toBe(false)
+
+      releaseBRecent!()
+      await waitUntil(
+        () =>
+          updates
+            .filter((u) => u.terminal === 't-race-b')
+            .at(-1)
+            ?.messages.at(-1)?.id === 'm81',
+        'in-flight refresh B resolves after loadEarlier',
+      )
+      const finalB = updates.filter((u) => u.terminal === 't-race-b').at(-1)!
+      expect(finalB.messages).toHaveLength(81)
+      expect(finalB.messages[0]?.id).toBe('m1')
+      expect(finalB.messages.at(-1)?.id).toBe('m81')
+      expect(finalB.hasEarlier).toBe(false)
+
+      // Guard: session_reset during in-flight loadEarlier MUST NOT prepend stale pre-reset pages.
+      await service.getTranscript('t-race-reset', true)
+      const staleResetEarlier = service.loadEarlier('t-race-reset')
+      await waitUntil(
+        () => releaseResetEarlier !== null,
+        'gated reset loadEarlier',
+      )
+      resetTail = [mkMsg('sess-race-reset', 1, 'fresh')]
+      resetPrevCursor = undefined
+      service.notifyVelaSessionChanged('sess-race-reset')
+      await waitUntil(
+        () =>
+          updates
+            .filter((u) => u.terminal === 't-race-reset')
+            .at(-1)
+            ?.messages.at(-1)?.id === 'fresh1',
+        'session reset during in-flight loadEarlier',
+      )
+      releaseResetEarlier!()
+      const resReset = await staleResetEarlier
+      expect(resReset.messages.map((m) => m.id)).toEqual(['fresh1'])
+      expect(resReset.hasEarlier).toBe(false)
+
+      // Guard: failed loadEarlier cleans up inFlightVelaEarlier so a subsequent retry succeeds cleanly.
+      const initRetry = await service.getTranscript('t-race-retry', true)
+      expect(initRetry.messages).toHaveLength(40)
+      const failedRetry = await service.loadEarlier('t-race-retry')
+      expect(failedRetry.error).toBe('transient daemon timeout')
+      expect(failedRetry.messages).toHaveLength(40)
+      expect(failedRetry.hasEarlier).toBe(true)
+
+      const succeededRetry = await service.loadEarlier('t-race-retry')
+      expect(retryEarlierCalls).toBe(2)
+      expect(succeededRetry.error).toBeUndefined()
+      expect(succeededRetry.messages).toHaveLength(80)
+      expect(succeededRetry.messages[0]?.id).toBe('m1')
+      expect(succeededRetry.hasEarlier).toBe(false)
+    } finally {
+      service.dispose()
+    }
+  })
 })
 
 describe('Local runtime Vela helpers and UI surfaces', () => {

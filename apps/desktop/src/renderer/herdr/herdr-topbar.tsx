@@ -6,6 +6,8 @@
  */
 
 import {
+  AppWindow,
+  ChevronDown,
   FileDiff,
   FolderTree,
   GitCommitHorizontal,
@@ -15,13 +17,12 @@ import {
   Pencil,
   Terminal as TerminalIcon,
 } from 'lucide-react'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useMemo } from 'react'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { cn } from '../ui/cn.ts'
-import { useDialogPresence } from '../ui/dialog.tsx'
+import { useAnchoredPopover } from '../ui/dialog.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
-import { hasUnmanagedOpenDialog, useOverlayLayer } from '../ui/overlay-stack.ts'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 import { useHerdrSelector } from './herdr-store.ts'
 import type { HerdrTabPaneInfo } from './herdr-tab-panes.ts'
@@ -33,36 +34,7 @@ function HerdrBgTasksPopover({
 }: {
   entries: readonly (readonly [string, HerdrTerminal['records'][string]])[]
 }) {
-  const popoverId = useId()
-  const [open, setOpen] = useState(false)
-  const wrapRef = useRef<HTMLDivElement>(null)
-  const { present, contentRef } = useDialogPresence(open, 105)
-
-  useOverlayLayer({
-    id: `herdr-bg-tasks-${popoverId}`,
-    kind: 'popover',
-    active: open,
-    blocksAppShortcuts: false,
-    canDismiss: () => !hasUnmanagedOpenDialog(),
-    onDismiss: () => setOpen(false),
-  })
-
-  useEffect(() => {
-    if (!open) return
-    const onPointerDown = (event: MouseEvent) => {
-      if (
-        wrapRef.current &&
-        event.target instanceof Node &&
-        !wrapRef.current.contains(event.target)
-      ) {
-        setOpen(false)
-      }
-    }
-    window.addEventListener('mousedown', onPointerDown)
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown)
-    }
-  }, [open])
+  const { open, setOpen, wrapRef, present, contentRef } = useAnchoredPopover()
 
   return (
     <div ref={wrapRef} className={styles.bgTasksWrap}>
@@ -76,6 +48,7 @@ function HerdrBgTasksPopover({
         <span>
           {entries.length} {entries.length === 1 ? 'bg task' : 'bg tasks'}
         </span>
+        <ChevronDown size={11} className="opacity-70" aria-hidden="true" />
       </button>
       {present ? (
         <div
@@ -123,6 +96,7 @@ export function HerdrTopbar({
   isGuiChat,
   viewMode,
   effectiveDrawer,
+  artifactCount = 0,
   changedCount = 0,
   herdrAppAvailable,
   sidebarCollapsed,
@@ -134,6 +108,8 @@ export function HerdrTopbar({
   onToggleViewMode,
   onToggleDrawer,
   onOpenInHerdr,
+  openFolderTerminalLabel,
+  onOpenFolderInTerminal,
   onCopyAddress,
   onRename,
 }: {
@@ -145,6 +121,7 @@ export function HerdrTopbar({
   isGuiChat: boolean
   viewMode: HerdrViewMode
   effectiveDrawer: HerdrDrawerTab | null
+  artifactCount?: number
   changedCount?: number
   herdrAppAvailable?: boolean
   sidebarCollapsed: boolean
@@ -156,6 +133,8 @@ export function HerdrTopbar({
   onToggleViewMode: () => void
   onToggleDrawer: (tab: HerdrDrawerTab) => void
   onOpenInHerdr: () => void
+  openFolderTerminalLabel?: string
+  onOpenFolderInTerminal?: () => void
   onCopyAddress: () => void
   onRename: () => void
 }) {
@@ -216,7 +195,7 @@ export function HerdrTopbar({
             </button>
             {terminal.state !== 'live' ? (
               <span
-                className={styles.machinePill}
+                className={styles.finishedBadge}
                 data-herdr-finished-badge="true"
                 title="Terminal has finished"
               >
@@ -298,6 +277,29 @@ export function HerdrTopbar({
           <span className={styles.topbarDivider} aria-hidden="true" />
         ) : null}
 
+        {artifactCount > 0 ? (
+          <button
+            type="button"
+            className={styles.inspectorBtn}
+            aria-label={`Artifacts (${artifactCount})`}
+            title="Artifacts"
+            data-inspector-trigger="artifacts"
+            data-active={effectiveDrawer === 'artifacts' ? 'true' : undefined}
+            aria-pressed={effectiveDrawer === 'artifacts'}
+            onClick={() => onToggleDrawer('artifacts')}
+          >
+            <AppWindow size={14} aria-hidden="true" />
+            <span className="hidden @[560px]:inline">Artifacts</span>
+            <span
+              className={styles.dirtyBadge}
+              data-artifact-count={artifactCount}
+              aria-hidden="true"
+            >
+              {artifactCount}
+            </span>
+          </button>
+        ) : null}
+
         <button
           type="button"
           className={styles.inspectorBtn}
@@ -352,7 +354,9 @@ export function HerdrTopbar({
           herdrAppAvailable={resolvedHerdrAppAvailable}
           showModeSwitch={showModeSwitch}
           isMac={isMac}
+          openFolderTerminalLabel={openFolderTerminalLabel}
           onOpenInHerdr={onOpenInHerdr}
+          onOpenFolderInTerminal={onOpenFolderInTerminal}
           onToggleViewMode={onToggleViewMode}
           onCopyAddress={onCopyAddress}
         />

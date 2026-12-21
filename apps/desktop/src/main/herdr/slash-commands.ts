@@ -51,6 +51,16 @@ export function shouldCloseMentionForAddress(
   return getHerdrEngineAdapter(engine)?.capabilities.closesMention ?? false
 }
 
+const TRAILING_MENTION_RE = /(?:^|\s)@\S+$/
+
+/** Appends a trailing space when a non-slash prompt ends with `@mention` so CLI autocomplete does not swallow Enter. */
+export function closeMention(text: string): string {
+  const trimmed = text.trimEnd()
+  if (!trimmed || trimmed.trimStart().startsWith('/')) return text
+  if (!TRAILING_MENTION_RE.test(trimmed)) return text
+  return text[trimmed.length] === ' ' ? text : `${trimmed} `
+}
+
 /** Return a copy of curated built-in commands for the given engine (or `[]` if unsupported). */
 export function getBuiltinHerdrCommands(
   engine: string | null | undefined,

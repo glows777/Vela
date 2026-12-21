@@ -22,6 +22,10 @@ import { BridgeRpcError } from '../../shared/protocol/methods.ts'
 import { getHerdrEngineAdapter } from './adapters/registry.ts'
 import { getHerdrApproval, resolveHerdrApproval } from './approval-service.ts'
 import {
+  type HerdrAssistantImageReader,
+  readHerdrAssistantImage,
+} from './assistant-images.ts'
+import {
   type HerdrAttachmentImageReader,
   readHerdrAttachmentImage,
 } from './attachment-images.ts'
@@ -36,23 +40,18 @@ import {
 } from './model-ipc.ts'
 import { openTerminalInHerdr, renameHerdrTerminal } from './open-herdr.ts'
 import { DEFAULT_HERDR_SETTINGS } from './preferences.ts'
+import { dispatchHerdrQueueRequest } from './queue-ipc.ts'
+import type { HerdrQueueServiceLike } from './queue-service.ts'
 import type { HerdrSideChatService } from './side-chat.ts'
 import {
+  closeMention,
   dispatchHerdrListCommands,
   type HerdrSlashCommandServiceLike,
   shouldCloseMentionForAddress,
 } from './slash-commands.ts'
 import type { HerdrTranscriptService } from './transcript-service.ts'
 
-const TRAILING_MENTION_RE = /(?:^|\s)@\S+$/
-
-/** Appends a trailing space when a non-slash prompt ends with `@mention` so CLI autocomplete does not swallow Enter. */
-export function closeMention(text: string): string {
-  const trimmed = text.trimEnd()
-  if (!trimmed || trimmed.trimStart().startsWith('/')) return text
-  if (!TRAILING_MENTION_RE.test(trimmed)) return text
-  return text[trimmed.length] === ' ' ? text : `${trimmed} `
-}
+export { closeMention }
 
 export type HerdrDispatchExtras = {
   setActiveTerminal?: (terminal: string | null, senderId: number) => void
@@ -66,7 +65,9 @@ export type HerdrDispatchExtras = {
   sideChatService?: Pick<HerdrSideChatService, 'ask' | 'cancel' | 'close'>
   modelControlService?: HerdrModelServiceLike
   slashCommandService?: HerdrSlashCommandServiceLike
+  queueService?: HerdrQueueServiceLike
   attachmentImageReader?: HerdrAttachmentImageReader
+  assistantImageReader?: HerdrAssistantImageReader
   launchOptions?: HerdrLaunchOptions
 }
 
@@ -307,6 +308,7 @@ export async function dispatchHerdrRequest(
     case 'keys':
       return client.keys(req.terminal, req.keys)
     case 'interrupt':
+      extras?.queueService?.pauseOnInterrupt(req.terminal)
       return client.interrupt(req.terminal, req.timeout)
     case 'put': {
       validatePutPayload(req.dataBase64)
@@ -324,6 +326,23 @@ export async function dispatchHerdrRequest(
         thumbnail: req.thumbnail,
         home: extras?.launchOptions?.home,
         env: extras?.launchOptions?.env,
+      })
+    }
+    case 'readAssistantImage': {
+      if (extras?.assistantImageReader) {
+        return extras.assistantImageReader.read(
+          req.terminal,
+          req.path,
+          req.thumbnail ? { thumbnail: true } : undefined,
+        )
+      }
+      return readHerdrAssistantImage(client, req.terminal, req.path, {
+        thumbnail: req.thumbnail,
+        home: extras?.launchOptions?.home,
+        env: extras?.launchOptions?.env,
+        resolveActiveBinding: transcriptService
+          ? (address) => transcriptService.resolveActiveBinding(address)
+          : undefined,
       })
     }
     case 'readScreen':
@@ -434,6 +453,17 @@ export async function dispatchHerdrRequest(
         client,
         req as unknown as Record<string, unknown>,
         extras?.slashCommandService,
+      )
+    case 'enqueueMessage':
+    case 'steerMessage':
+    case 'sendQueuedNow':
+    case 'takeQueuedMessage':
+    case 'removeQueuedMessage':
+    case 'clearQueue':
+      return dispatchHerdrQueueRequest(
+        extras?.queueService,
+        req.method,
+        req as unknown as Record<string, unknown>,
       )
   }
 }

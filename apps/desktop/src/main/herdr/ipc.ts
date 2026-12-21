@@ -32,13 +32,19 @@ import { filterMainWindows } from '../notification-hud-model.ts'
 import type { LocalVelaCandidatesLister } from './binding.ts'
 import type { HerdrClient, HerdrClientOptions } from './client.ts'
 import type { HerdrIpcSender } from './ipc-dispatch.ts'
-import { createHerdrRuntime, type HerdrRuntime } from './runtime.ts'
+import {
+  createHerdrPauseState,
+  createHerdrRuntime,
+  type HerdrRuntime,
+} from './runtime.ts'
 import type { VelaSessionTitleFetcher } from './session-titles.ts'
 import type { VelaMessagesFetcher } from './transcript-service.ts'
 
 export type HerdrIpcController = {
   readonly client: HerdrClient
+  readonly runtime: HerdrRuntime
   notifyWindowVisibility(anyVisible: boolean): void
+  setExternalActive(active: boolean): void
   notifyVelaSessionChanged(sessionId: string): void
   notifyVelaStreamDelta(delta: StreamDeltaEvent): void
   dispose(): void
@@ -223,11 +229,21 @@ export function setupHerdrIpc(
   }
   ipcMain.on(HERDR_ATTACH_CONTROL, onControl)
 
+  const pauseState = createHerdrPauseState((nextPaused) => {
+    if (disposed) return
+    runtime.setPaused(nextPaused)
+  })
+
   return {
     client: runtime.client,
+    runtime,
     notifyWindowVisibility(anyVisible: boolean) {
       if (disposed) return
-      runtime.setPaused(!anyVisible)
+      pauseState.setWindowsVisible(anyVisible)
+    },
+    setExternalActive(active: boolean) {
+      if (disposed) return
+      pauseState.setExternalActive(active)
     },
     notifyVelaSessionChanged(sessionId: string) {
       if (disposed) return

@@ -13,6 +13,7 @@ import {
 } from 'node:fs'
 import { basename, dirname } from 'node:path'
 import { promisify } from 'node:util'
+import { MAX_FD_ENTRIES, MAX_LSOF_BYTES, scanLsofFieldOutput } from './lsof.ts'
 import { isValidPid } from './parsers/normalize.ts'
 import type { TranscriptIO } from './parsers/types.ts'
 
@@ -20,8 +21,6 @@ const execFileAsync = promisify(execFile)
 
 const LOCK_FILE_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.lock$/i
-const MAX_FD_ENTRIES = 4096
-const MAX_LSOF_BYTES = 1024 * 1024
 const PROBE_TIMEOUT_MS = 3000
 const PROBE_TIMEOUT_SEC = 3
 const DARWIN_O_SHLOCK = 0x10
@@ -57,41 +56,21 @@ export function isPresenceLockPath(filePath: string): boolean {
 }
 
 function parseAllDarwinLsofRecords(stdout: string): DarwinLsofRecord[] | null {
-  if (!stdout || stdout.length > MAX_LSOF_BYTES || !stdout.endsWith('\n')) {
-    return null
-  }
   const records: DarwinLsofRecord[] = []
-  let currentPid: number | null = null
-  let current: DarwinLsofRecord | null = null
-
-  const flush = (): boolean => {
-    if (!current) return true
-    if (!current.name && /^\d+$/.test(current.fd)) return false
-    records.push(current)
-    current = null
-    return records.length <= MAX_FD_ENTRIES
-  }
-
-  for (const line of stdout.slice(0, -1).split('\n')) {
-    if (!line) continue
-    const tag = line[0]
-    const value = line.slice(1)
-    if (tag === 'p') {
-      if (!flush()) return null
-      if (!/^\d+$/.test(value)) return null
-      currentPid = Number(value)
-      if (!isValidPid(currentPid)) return null
-    } else if (tag === 'f') {
-      if (currentPid === null || !flush()) return null
-      current = { pid: currentPid, fd: value }
-    } else if (current) {
-      if (tag === 'D') current.device = value
-      else if (tag === 'i') current.inode = value
-      else if (tag === 'n') current.name = value
-    }
-  }
-  if (!flush()) return null
-  return records
+  const ok = scanLsofFieldOutput(stdout, {
+    onDescriptor: (rec) => {
+      if (!rec.name && /^\d+$/.test(rec.fd)) return false
+      records.push({
+        pid: rec.pid,
+        fd: rec.fd,
+        ...(rec.device !== undefined ? { device: rec.device } : {}),
+        ...(rec.inode !== undefined ? { inode: rec.inode } : {}),
+        ...(rec.name !== undefined ? { name: rec.name } : {}),
+      })
+      return records.length <= MAX_FD_ENTRIES
+    },
+  })
+  return ok ? records : null
 }
 
 /**

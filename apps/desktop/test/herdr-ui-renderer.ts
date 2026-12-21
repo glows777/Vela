@@ -15,12 +15,14 @@ import type {
   HerdrSettings,
   HerdrSideChatAskInput,
   HerdrSideChatAskResult,
-  HerdrSideChatCancelInput,
-  HerdrSideChatCloseInput,
   HerdrSnapshot,
   HerdrTerminal,
   HerdrTranscriptState,
 } from '../src/shared/herdr.ts'
+import type {
+  HerdrSideChatCancelInput,
+  HerdrSideChatCloseInput,
+} from '../src/shared/herdr-interactions.ts'
 
 declare global {
   interface Window {

@@ -54,6 +54,7 @@ export type VelaSessionHostDeps = {
   ) => Promise<unknown>
   openExternalUrl: (url: string) => Promise<void>
   revealFile: (resolvedPath: string) => void
+  getExtraOpenFolderRoots?: () => readonly string[]
   handleMainSessionRequest?: (
     rt: VelaRuntime,
     request: Request,
@@ -614,6 +615,8 @@ export class VelaSessionHost {
             userDataDir,
             request as owner.OwnerRequest,
             deps.revealFile,
+            undefined,
+            deps.getExtraOpenFolderRoots?.(),
           )
           if (maintenance.invalidatesLocalProjectCache(request)) {
             this.cachedLocalProjectRoots = []
@@ -641,6 +644,12 @@ export class VelaSessionHost {
 
   listVelaCandidates = (cwd: string, limit: number) =>
     listing.listLocalVelaCandidates(this.deps.getRuntime(), cwd, limit)
+
+  readonly submitSessionWake: listing.SubmitSessionWakeFn =
+    listing.createLocalSessionWakeSubmitter(
+      () => (this.deps.isDisconnected() ? undefined : this.deps.getRuntime()),
+      this.clientIdTracker,
+    )
 
   readonly herdrVela = listing.createDesktopHerdrVelaHelpers(() =>
     this.deps.getRuntime(),

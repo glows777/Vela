@@ -28,6 +28,10 @@ import {
   HerdrHcReportTurn,
   inspectTrailingAssistant,
 } from './herdr-live-preview-turn.tsx'
+import {
+  buildHerdrTranscriptActionsMap,
+  type HerdrMessageActionCallbacks,
+} from './herdr-message-actions.tsx'
 import { mergeHerdrAssistantTurns } from './herdr-turn-merge.ts'
 
 const AUTO_LOAD_TOP_THRESHOLD_PX = 600
@@ -89,6 +93,7 @@ export function useHerdrConversationSource({
   loadEarlierError = null,
   onLoadEarlier,
   onSelectTerminal,
+  messageActionCallbacks,
 }: {
   terminal: HerdrTerminal
   title: string
@@ -103,6 +108,7 @@ export function useHerdrConversationSource({
   loadEarlierError?: string | null
   onLoadEarlier: () => Promise<void>
   onSelectTerminal?: (address: string) => void
+  messageActionCallbacks?: HerdrMessageActionCallbacks
 }): HerdrConversationSource {
   const prevTerminalRef = useRef(terminal.address)
   const prevDisplayRef = useRef<readonly DisplayMessage[]>([])
@@ -164,6 +170,24 @@ export function useHerdrConversationSource({
   const trailing = useMemo(
     () => inspectTrailingAssistant(displayMessages),
     [displayMessages],
+  )
+
+  const actionsById = useMemo(
+    () =>
+      buildHerdrTranscriptActionsMap({
+        messages: displayMessages,
+        assistantLabel,
+        bindingEngine: state.binding.engine,
+        terminal,
+        callbacks: messageActionCallbacks,
+      }),
+    [
+      displayMessages,
+      assistantLabel,
+      state.binding.engine,
+      terminal,
+      messageActionCallbacks,
+    ],
   )
 
   const silentSyncBumped = silentSyncSeq !== prevSilentSyncRef.current
@@ -235,12 +259,14 @@ export function useHerdrConversationSource({
             terminalAddress: terminal.address,
             assistantLabel,
             isPending,
+            messageActions: actionsById.get(message.id),
           })
         }
       }
       return undefined
     },
     [
+      actionsById,
       assistantLabel,
       onSelectTerminal,
       optimisticAttachments,
@@ -303,6 +329,7 @@ export function useHerdrConversationSource({
       hasRawLivePreview,
       optimisticIds,
       optimisticCount: optimisticMessages?.length ?? 0,
+      actionsById,
     },
   }
 }

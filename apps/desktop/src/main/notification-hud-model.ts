@@ -18,11 +18,17 @@ import type {
   NotificationHudThemeVars,
 } from '../shared/notification-hud.ts'
 import {
+  isThemePreset,
+  normalizeThemeAccent,
   parseHexRgb,
   resolveThemeTokenOverrides,
   type ThemeAppearanceOptions,
 } from '../shared/theme-engine.ts'
-import type { ResolvedThemeMode } from '../shared/theme-palettes.ts'
+import {
+  DEFAULT_THEME_PRESET,
+  type ResolvedThemeMode,
+} from '../shared/theme-palettes.ts'
+import { isArtifactPopoutWindow } from './artifacts/popout-model.ts'
 import { extractMessageText } from './runtime-session-history.ts'
 
 const hudWindows = new WeakSet<object>()
@@ -39,11 +45,16 @@ export function isNotificationHudWindow(
   return Boolean(window && hudWindows.has(window))
 }
 
-/** Filters an Electron window list down to live main Vela windows, excluding the Alert HUD overlay. */
+/** Filters an Electron window list down to live main Vela windows, excluding Alert HUD overlays and Artifact pop-outs. */
 export function filterMainWindows<T extends { isDestroyed?: () => boolean }>(
   windows: readonly T[],
 ): T[] {
-  return windows.filter((win) => !win.isDestroyed?.() && !hudWindows.has(win))
+  return windows.filter(
+    (win) =>
+      !win.isDestroyed?.() &&
+      !hudWindows.has(win) &&
+      !isArtifactPopoutWindow(win),
+  )
 }
 
 export const MAX_HUD_CARDS = 3
@@ -339,12 +350,17 @@ export function resolveHudThemeVars(
     : isDark
       ? '0 24px 56px -8px rgba(0, 0, 0, 0.72), 0 4px 16px rgba(0, 0, 0, 0.40), inset 0 1px 0 rgba(255, 255, 255, 0.08)'
       : `0 22px 50px -8px ${hexWithAlpha(ink, 0.24, 'rgba(0, 0, 0, 0.24)')}, 0 4px 14px ${hexWithAlpha(ink, 0.1, 'rgba(0, 0, 0, 0.10)')}, 0 0 0 0.5px ${hudBorder}`
+  const activePreset = isThemePreset(appearance?.themePreset)
+    ? appearance.themePreset
+    : DEFAULT_THEME_PRESET
+  const isMono =
+    !normalizeThemeAccent(appearance?.themeAccent) && activePreset === 'mono'
   const hudBar = isHighContrast
     ? ink
     : isDark
       ? hexWithAlpha(
-          appearance?.themePreset === 'mono' ? ink : liveDot,
-          appearance?.themePreset === 'mono' ? 0.36 : 0.52,
+          isMono ? ink : liveDot,
+          isMono ? 0.36 : 0.52,
           'rgba(127, 220, 164, 0.52)',
         )
       : hexWithAlpha(ink, 0.24, 'rgba(18, 47, 48, 0.24)')

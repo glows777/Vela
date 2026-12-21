@@ -67,10 +67,12 @@ export function useDaemonConversationSource({
   group = false,
   activeTodoToolId,
   activeRunId,
-  actionsForPart,
+  partActionHandlers,
+  messageActions,
   retryPrompts,
   canRetryMessages,
   onRetry,
+  onReply,
   hasEarlier = false,
   loadingEarlier = false,
   onLoadEarlier,
@@ -91,10 +93,12 @@ export function useDaemonConversationSource({
   group?: boolean
   activeTodoToolId?: string | null
   activeRunId?: string
-  actionsForPart?: ComponentProps<typeof MessageView>['actionsForPart']
+  partActionHandlers?: ComponentProps<typeof MessageView>['partActionHandlers']
+  messageActions?: ComponentProps<typeof MessageView>['messageActions']
   retryPrompts?: ReadonlyMap<string, string>
   canRetryMessages?: boolean
-  onRetry?: (prompt: string, messageId: string) => void
+  onRetry?: ComponentProps<typeof MessageView>['onRetry']
+  onReply?: ComponentProps<typeof MessageView>['onReply']
   hasEarlier?: boolean
   loadingEarlier?: boolean
   onLoadEarlier?: () => Promise<void> | void
@@ -163,10 +167,12 @@ export function useDaemonConversationSource({
       group,
       activeTodoToolId,
       activeRunId,
-      actionsForPart,
+      partActionHandlers,
+      messageActions,
       retryPrompts,
       canRetryMessages,
       onRetry,
+      onReply,
     },
   }
 }

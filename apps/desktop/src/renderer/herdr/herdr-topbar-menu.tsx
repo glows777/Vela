@@ -9,11 +9,11 @@ import {
   Copy,
   ExternalLink,
   MoreHorizontal,
+  Terminal as TerminalIcon,
 } from 'lucide-react'
-import { useEffect, useId, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { cn } from '../ui/cn.ts'
-import { useDialogPresence } from '../ui/dialog.tsx'
-import { hasUnmanagedOpenDialog, useOverlayLayer } from '../ui/overlay-stack.ts'
+import { useDialogPresence, usePopoverDismiss } from '../ui/dialog.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 
 export function HerdrTopbarMenu({
@@ -21,7 +21,9 @@ export function HerdrTopbarMenu({
   herdrAppAvailable,
   showModeSwitch,
   isMac,
+  openFolderTerminalLabel,
   onOpenInHerdr,
+  onOpenFolderInTerminal,
   onToggleViewMode,
   onCopyAddress,
 }: {
@@ -29,11 +31,12 @@ export function HerdrTopbarMenu({
   herdrAppAvailable: boolean
   showModeSwitch: boolean
   isMac: boolean
+  openFolderTerminalLabel?: string
   onOpenInHerdr: () => void
+  onOpenFolderInTerminal?: () => void
   onToggleViewMode: () => void
   onCopyAddress: () => void
 }) {
-  const menuId = useId()
   const [open, setOpen] = useState(false)
   const [trackedAddress, setTrackedAddress] = useState(terminalAddress)
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -44,32 +47,9 @@ export function HerdrTopbarMenu({
   }
 
   const { present, contentRef } = useDialogPresence(open, 105)
-
-  useOverlayLayer({
-    id: `herdr-topbar-menu-${menuId}`,
-    kind: 'popover',
-    active: open,
-    blocksAppShortcuts: false,
-    canDismiss: () => !hasUnmanagedOpenDialog(),
-    onDismiss: () => setOpen(false),
+  usePopoverDismiss(open, wrapRef, () => setOpen(false), {
+    stopEscapePropagation: true,
   })
-
-  useEffect(() => {
-    if (!open) return
-    const onPointerDown = (event: MouseEvent) => {
-      if (
-        wrapRef.current &&
-        event.target instanceof Node &&
-        !wrapRef.current.contains(event.target)
-      ) {
-        setOpen(false)
-      }
-    }
-    window.addEventListener('mousedown', onPointerDown)
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown)
-    }
-  }, [open])
 
   const shortcutHint = isMac ? '⌘J' : 'Ctrl+J'
 
@@ -114,6 +94,26 @@ export function HerdrTopbarMenu({
                   aria-hidden="true"
                 />
                 <span>Open in Herdr</span>
+              </span>
+            </button>
+          ) : null}
+          {openFolderTerminalLabel && onOpenFolderInTerminal ? (
+            <button
+              type="button"
+              role="menuitem"
+              className={styles.moreMenuItem}
+              onClick={() => {
+                setOpen(false)
+                onOpenFolderInTerminal()
+              }}
+            >
+              <span className={styles.moreMenuItemLeft}>
+                <TerminalIcon
+                  size={13}
+                  className="flex-none text-muted"
+                  aria-hidden="true"
+                />
+                <span>{openFolderTerminalLabel}</span>
               </span>
             </button>
           ) : null}

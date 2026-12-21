@@ -14,6 +14,10 @@ import {
   type DesktopPreferences,
   isChatTextSize,
   isNotificationStyle,
+  isTerminalAppearanceMode,
+  isTerminalAppId,
+  type TerminalAppearanceMode,
+  type TerminalAppId,
   type WindowBounds,
   type WorkspacePreference,
 } from '../shared/bridge.ts'
@@ -23,6 +27,7 @@ import {
   isThemePreset,
   normalizeThemeAccent,
 } from '../shared/theme-engine.ts'
+import { DEFAULT_THEME_PRESET } from '../shared/theme-palettes.ts'
 import { isValidWindowBounds } from './window-bounds.ts'
 import { normalizeZoomLevel } from './window-zoom.ts'
 
@@ -233,7 +238,10 @@ function readPreferences(filePath: string): {
     automaticUpdates?: unknown
     notificationsMuted?: unknown
     notificationStyle?: unknown
+    mobileBridgeEnabled?: unknown
     defaultDriver?: unknown
+    defaultTerminal?: unknown
+    terminalAppearance?: unknown
     stopDaemonOnQuit?: unknown
     theme?: unknown
     themePreset?: unknown
@@ -255,8 +263,18 @@ function readPreferences(filePath: string): {
     isEngine(parsed.defaultDriver) && parsed.defaultDriver !== 'vela'
       ? parsed.defaultDriver
       : undefined
+  const defaultTerminal: TerminalAppId | undefined =
+    isTerminalAppId(parsed.defaultTerminal) && parsed.defaultTerminal !== 'auto'
+      ? parsed.defaultTerminal
+      : undefined
+  const terminalAppearance: TerminalAppearanceMode | undefined =
+    isTerminalAppearanceMode(parsed.terminalAppearance) &&
+    parsed.terminalAppearance !== 'system'
+      ? parsed.terminalAppearance
+      : undefined
   const themePreset =
-    isThemePreset(parsed.themePreset) && parsed.themePreset !== 'vela'
+    isThemePreset(parsed.themePreset) &&
+    parsed.themePreset !== DEFAULT_THEME_PRESET
       ? parsed.themePreset
       : undefined
   const themeAccent = normalizeThemeAccent(parsed.themeAccent)
@@ -273,7 +291,12 @@ function readPreferences(filePath: string): {
         ? { notificationsMuted: true }
         : {}),
       ...(notificationStyle ? { notificationStyle } : {}),
+      ...(parsed.mobileBridgeEnabled === true
+        ? { mobileBridgeEnabled: true }
+        : {}),
       ...(defaultDriver ? { defaultDriver } : {}),
+      ...(defaultTerminal ? { defaultTerminal } : {}),
+      ...(terminalAppearance ? { terminalAppearance } : {}),
       stopDaemonOnQuit: parsed.stopDaemonOnQuit === true,
       theme: isThemePreference(parsed.theme)
         ? parsed.theme
@@ -335,15 +358,34 @@ export function savePreferences(
         ? undefined
         : patch.notificationStyle
       : current.notificationStyle
+  const mobileBridgeEnabled =
+    typeof patch.mobileBridgeEnabled === 'boolean'
+      ? patch.mobileBridgeEnabled
+      : current.mobileBridgeEnabled
   const defaultDriver: EngineId | undefined =
     patch.defaultDriver !== undefined
       ? isEngine(patch.defaultDriver) && patch.defaultDriver !== 'vela'
         ? patch.defaultDriver
         : undefined
       : current.defaultDriver
+  const defaultTerminal: TerminalAppId | undefined =
+    patch.defaultTerminal !== undefined
+      ? isTerminalAppId(patch.defaultTerminal) &&
+        patch.defaultTerminal !== 'auto'
+        ? patch.defaultTerminal
+        : undefined
+      : current.defaultTerminal
+  const terminalAppearance: TerminalAppearanceMode | undefined =
+    patch.terminalAppearance !== undefined
+      ? isTerminalAppearanceMode(patch.terminalAppearance) &&
+        patch.terminalAppearance !== 'system'
+        ? patch.terminalAppearance
+        : undefined
+      : current.terminalAppearance
   const themePreset =
     patch.themePreset !== undefined
-      ? isThemePreset(patch.themePreset) && patch.themePreset !== 'vela'
+      ? isThemePreset(patch.themePreset) &&
+        patch.themePreset !== DEFAULT_THEME_PRESET
         ? patch.themePreset
         : undefined
       : current.themePreset
@@ -367,7 +409,10 @@ export function savePreferences(
       : {}),
     ...(notificationsMuted === true ? { notificationsMuted: true } : {}),
     ...(notificationStyle ? { notificationStyle } : {}),
+    ...(mobileBridgeEnabled === true ? { mobileBridgeEnabled: true } : {}),
     ...(defaultDriver ? { defaultDriver } : {}),
+    ...(defaultTerminal ? { defaultTerminal } : {}),
+    ...(terminalAppearance ? { terminalAppearance } : {}),
     stopDaemonOnQuit:
       typeof patch.stopDaemonOnQuit === 'boolean'
         ? patch.stopDaemonOnQuit

@@ -218,7 +218,7 @@ export async function verifyImageHistory(
       .getByText('Original image unavailable')
       .waitFor()
     const missing = page.locator('[data-reading-id="missing"]')
-    await missing.getByRole('button', { name: 'Retry' }).click()
+    await missing.getByRole('button', { name: 'Retry', exact: true }).click()
     expect(await bytes('[data-reading-id="missing"] img')).toBe(redPNG)
     expect(await bytes('[data-reading-id="sent-1"] img')).toBe(bluePNG)
     await sent.first().scrollIntoViewIfNeeded()

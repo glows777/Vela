@@ -8,6 +8,7 @@ import { buildAppPaletteItems } from '../src/renderer/frame/app-palette.ts'
 import {
   applyAppearance,
   applyStoredAppearance,
+  installSystemThemeSync,
 } from '../src/renderer/theme.ts'
 import type { ThemeAppearance } from '../src/shared/bridge.ts'
 import {
@@ -22,7 +23,9 @@ import {
 } from '../src/shared/theme-engine.ts'
 import { PRESET_TOKEN_OVERRIDES } from '../src/shared/theme-palette-tokens.ts'
 import {
+  DEFAULT_THEME_PRESET,
   MANAGED_THEME_TOKEN_KEYS,
+  THEME_PRESET_LIST,
   THEME_PRESETS,
   type ThemeColorMode,
 } from '../src/shared/theme-palettes.ts'
@@ -148,13 +151,44 @@ describe('theme engine & curated presets', () => {
     }
   })
 
-  test('vela default and high-contrast emit zero overrides; canvas color stays synced for Electron', () => {
+  test('mono is the default preset ordered first; explicit vela and high-contrast emit zero overrides; canvas color stays synced for Electron', () => {
+    expect(DEFAULT_THEME_PRESET).toBe('mono')
+    expect(THEME_PRESETS).toEqual(['mono', 'vela', 'linen', 'pacific', 'dusk'])
+    expect(THEME_PRESET_LIST.map((preset) => preset.id)).toEqual([
+      'mono',
+      'vela',
+      'linen',
+      'pacific',
+      'dusk',
+    ])
+
+    // Omitted or empty appearance resolves to default mono overrides and canvas colors.
+    expect(resolveThemeTokenOverrides('light')).toEqual(
+      PRESET_TOKEN_OVERRIDES.mono.light,
+    )
+    expect(resolveThemeTokenOverrides('dark', {})).toEqual(
+      PRESET_TOKEN_OVERRIDES.mono.dark,
+    )
+    expect(resolveThemeCanvasColor('light', '#fafbfa')).toBe(
+      PRESET_TOKEN_OVERRIDES.mono.light['vela-white'],
+    )
+    expect(resolveThemeCanvasColor('dark', '#101716')).toBe(
+      PRESET_TOKEN_OVERRIDES.mono.dark['vela-white'],
+    )
+
+    // Explicit vela and high-contrast emit zero overrides and keep native tokens.json canvas colors.
     expect(
       resolveThemeTokenOverrides('light', { themePreset: 'vela' }),
     ).toBeUndefined()
     expect(
       resolveThemeTokenOverrides('dark', { themePreset: 'vela' }),
     ).toBeUndefined()
+    expect(
+      resolveThemeCanvasColor('light', '#fafbfa', { themePreset: 'vela' }),
+    ).toBe('#fafbfa')
+    expect(
+      resolveThemeCanvasColor('dark', '#101716', { themePreset: 'vela' }),
+    ).toBe('#101716')
     expect(
       resolveThemeTokenOverrides('high-contrast', {
         themePreset: 'mono',
@@ -218,10 +252,15 @@ describe('desktop preference persistence & command palette', () => {
     expect(saved.themeSurfaceTint).toBe(false)
     expect(loadPreferences(dir)).toEqual(saved)
 
-    // Clearing accent with empty string and resetting preset to default vela omits defaults cleanly.
+    // Explicit vela persists cleanly so users who opt into Paper & ink keep it across restarts.
+    const explicitVela = savePreferences({ themePreset: 'vela' }, dir)
+    expect(explicitVela.themePreset).toBe('vela')
+    expect(loadPreferences(dir).themePreset).toBe('vela')
+
+    // Clearing accent with empty string and resetting preset to default mono omits defaults cleanly.
     const reset = savePreferences(
       {
-        themePreset: 'vela',
+        themePreset: 'mono',
         themeAccent: '',
         themeSurfaceTint: true,
       },
@@ -290,7 +329,7 @@ describe('desktop preference persistence & command palette', () => {
     expect(themes).toEqual(['high-contrast'])
   })
 
-  test('applyAppearance and applyStoredAppearance apply and clear inline token overrides', () => {
+  test('applyAppearance, applyStoredAppearance, and installSystemThemeSync apply default mono, round-trip explicit vela, and follow OS changes', () => {
     const originalDocument = Object.getOwnPropertyDescriptor(
       globalThis,
       'document',
@@ -299,6 +338,7 @@ describe('desktop preference persistence & command palette', () => {
       globalThis,
       'localStorage',
     )
+    const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
     const props = new Map<string, string>()
     const dataset: Record<string, string> = {}
     const classes = new Set<string>()
@@ -314,6 +354,12 @@ describe('desktop preference persistence & command palette', () => {
         removeProperty: (key: string) => props.delete(key),
       },
     }
+    const mediaState: Record<string, boolean> = {
+      '(prefers-color-scheme: dark)': false,
+      '(prefers-contrast: more)': false,
+      '(forced-colors: active)': false,
+    }
+    const mediaListeners = new Map<string, Set<() => void>>()
 
     Object.defineProperty(globalThis, 'document', {
       configurable: true,
@@ -327,8 +373,63 @@ describe('desktop preference persistence & command palette', () => {
         removeItem: (key: string) => storage.delete(key),
       },
     })
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: {
+        matchMedia: (query: string) => ({
+          get matches() {
+            return Boolean(mediaState[query])
+          },
+          addEventListener: (_event: string, listener: () => void) => {
+            const set = mediaListeners.get(query) ?? new Set<() => void>()
+            set.add(listener)
+            mediaListeners.set(query, set)
+          },
+          removeEventListener: (_event: string, listener: () => void) => {
+            mediaListeners.get(query)?.delete(listener)
+          },
+        }),
+      },
+    })
+
+    const emitMedia = (query: string, matches: boolean) => {
+      mediaState[query] = matches
+      for (const listener of mediaListeners.get(query) ?? []) listener()
+    }
 
     try {
+      // Cold boot with empty localStorage applies default mono synchronously before first paint.
+      applyStoredAppearance()
+      expect(dataset.theme).toBeUndefined()
+      expect(dataset.themePreset).toBe('mono')
+      expect(props.get('--vela-white')).toBe(
+        PRESET_TOKEN_OVERRIDES.mono.light['vela-white'],
+      )
+
+      // OS dark/contrast flips under default mono (themePreset omitted) re-apply inline tokens atomically.
+      const uninstall = installSystemThemeSync()
+      try {
+        emitMedia('(prefers-color-scheme: dark)', true)
+        expect(dataset.themePreset).toBe('mono')
+        expect(props.get('--vela-white')).toBe(
+          PRESET_TOKEN_OVERRIDES.mono.dark['vela-white'],
+        )
+
+        emitMedia('(prefers-contrast: more)', true)
+        expect(dataset.themePreset).toBeUndefined()
+        expect(props.size).toBe(0)
+
+        emitMedia('(prefers-contrast: more)', false)
+        emitMedia('(prefers-color-scheme: dark)', false)
+        expect(dataset.themePreset).toBe('mono')
+        expect(props.get('--vela-white')).toBe(
+          PRESET_TOKEN_OVERRIDES.mono.light['vela-white'],
+        )
+      } finally {
+        uninstall()
+      }
+
+      // Switching to explicit dusk persists and restores across cold boot.
       applyAppearance({ theme: 'dark', themePreset: 'dusk' }, true, false)
       expect(dataset.theme).toBe('dark')
       expect(dataset.themePreset).toBe('dusk')
@@ -336,11 +437,9 @@ describe('desktop preference persistence & command palette', () => {
         PRESET_TOKEN_OVERRIDES.dusk.dark['vela-white'],
       )
 
-      // Simulate cold boot restore from localStorage.
       props.clear()
       delete dataset.theme
       delete dataset.themePreset
-      applyAppearance({ theme: 'system' }, false, false)
       applyStoredAppearance()
       expect(dataset.theme).toBe('dark')
       expect(dataset.themePreset).toBe('dusk')
@@ -348,11 +447,31 @@ describe('desktop preference persistence & command palette', () => {
         PRESET_TOKEN_OVERRIDES.dusk.dark['vela-white'],
       )
 
-      // Returning to default Vela removes all managed inline overrides cleanly.
+      // Choosing explicit Vela removes all managed inline overrides and persists {"preset":"vela"}.
       applyAppearance({ theme: 'light', themePreset: 'vela' }, true, false)
       expect(dataset.theme).toBe('light')
       expect(dataset.themePreset).toBeUndefined()
       expect(props.size).toBe(0)
+      expect(JSON.parse(storage.get('vela:appearance') ?? '{}')).toEqual({
+        preset: 'vela',
+      })
+
+      // Cold boot restores explicit Vela without applying mono overrides.
+      props.set('--vela-white', '#ffffff')
+      dataset.themePreset = 'mono'
+      delete dataset.theme
+      applyStoredAppearance()
+      expect(dataset.theme).toBe('light')
+      expect(dataset.themePreset).toBeUndefined()
+      expect(props.size).toBe(0)
+
+      // Returning to default Mono reapplies mono inline tokens and clears vela:appearance storage.
+      applyAppearance({ theme: 'light', themePreset: 'mono' }, true, false)
+      expect(dataset.theme).toBe('light')
+      expect(dataset.themePreset).toBe('mono')
+      expect(props.get('--vela-white')).toBe(
+        PRESET_TOKEN_OVERRIDES.mono.light['vela-white'],
+      )
       expect(storage.has('vela:appearance')).toBe(false)
     } finally {
       if (originalDocument) {
@@ -364,6 +483,11 @@ describe('desktop preference persistence & command palette', () => {
         Object.defineProperty(globalThis, 'localStorage', originalStorage)
       } else {
         Reflect.deleteProperty(globalThis, 'localStorage')
+      }
+      if (originalWindow) {
+        Object.defineProperty(globalThis, 'window', originalWindow)
+      } else {
+        Reflect.deleteProperty(globalThis, 'window')
       }
     }
   })

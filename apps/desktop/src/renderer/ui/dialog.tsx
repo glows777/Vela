@@ -1,7 +1,7 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
 import { useReducedMotion } from 'motion/react'
-import type { ComponentPropsWithoutRef, ReactNode } from 'react'
+import type { ComponentPropsWithoutRef, ReactNode, RefObject } from 'react'
 import {
   createContext,
   useCallback,
@@ -12,7 +12,11 @@ import {
   useState,
 } from 'react'
 import { cn } from './cn.ts'
-import { escapeClosesPopoverFirst, useOverlayLayer } from './overlay-stack.ts'
+import {
+  escapeClosesPopoverFirst,
+  hasUnmanagedOpenDialog,
+  useOverlayLayer,
+} from './overlay-stack.ts'
 
 export { escapeClosesPopoverFirst }
 
@@ -120,6 +124,53 @@ export function useDialogPresence(open: boolean, exitMs = 125) {
   }, [])
 
   return { present: open || present, contentRef }
+}
+
+/** Dismisses an anchored non-modal popover on outside `mousedown` or `Escape` via OverlayLayerStack. */
+export function usePopoverDismiss(
+  open: boolean,
+  wrapRef: RefObject<HTMLElement | null>,
+  onClose: () => void,
+  _options?: { stopEscapePropagation?: boolean },
+): void {
+  const popoverId = useId()
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+
+  useOverlayLayer({
+    id: `popover-${popoverId}`,
+    kind: 'popover',
+    active: open,
+    blocksAppShortcuts: false,
+    canDismiss: () => !hasUnmanagedOpenDialog(),
+    onDismiss: () => onCloseRef.current(),
+  })
+
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (event: MouseEvent) => {
+      if (
+        wrapRef.current &&
+        event.target instanceof Node &&
+        !wrapRef.current.contains(event.target)
+      ) {
+        onCloseRef.current()
+      }
+    }
+    window.addEventListener('mousedown', onPointerDown)
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown)
+    }
+  }, [open, wrapRef])
+}
+
+/** Convenience state + presence + outside/Escape dismissal hook for anchored non-modal popovers. */
+export function useAnchoredPopover(exitMs = 105) {
+  const [open, setOpen] = useState(false)
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const { present, contentRef } = useDialogPresence(open, exitMs)
+  usePopoverDismiss(open, wrapRef, () => setOpen(false))
+  return { open, setOpen, wrapRef, present, contentRef }
 }
 
 /** Prevents a pointerdown from the gesture that reopened an exiting dialog from dismissing it. */

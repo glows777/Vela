@@ -1,0 +1,217 @@
+/**
+ * Shared renderer types and human-facing copy helpers for Vela Desktop Artifacts.
+ * Never exposes internal transport or protocol plumbing terms in primary UI text.
+ */
+
+import type {
+  ArtifactInlineLanguage,
+  ArtifactKind,
+  ArtifactRegisterInput,
+} from '../../shared/artifacts.ts'
+import type { McpAppToolResult } from '../../shared/mcp-apps.ts'
+import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
+
+type SessionArtifactSource =
+  | {
+      kind: 'inline'
+      messageId: string
+      blockIndex: number
+      language: ArtifactInlineLanguage | 'markdown'
+      content: string
+      /** Optional original path (for example an Antigravity brain markdown artifact). */
+      displayPath?: string
+    }
+  | {
+      kind: 'workspace'
+      target: WorkspaceInspectorTarget
+      path: string
+      mime: string
+      messageId?: string
+      toolCallId?: string
+    }
+  | {
+      kind: 'open-artifacts'
+      url: string
+      artifactId: string
+      oaType: string
+      viewUrl: string | null
+    }
+  | {
+      kind: 'mcp-app'
+      server: string
+      tool: string
+      resourceUri: string
+      toolArguments?: Record<string, unknown>
+      toolResult?: McpAppToolResult
+      prefersBorder?: boolean
+      cwd?: string
+      sessionId?: string
+    }
+
+export type SessionArtifactItem = {
+  /** Stable identifier for this artifact revision. */
+  id: string
+  /** Shared identity across revisions of the same artifact (e.g. same file or title). */
+  groupKey: string
+  /** 1-based revision number within `groupKey`. */
+  version: number
+  /** Total revisions discovered for `groupKey` (`> 1` reveals the version badge). */
+  versionCount: number
+  title: string
+  kind: ArtifactKind
+  /** Human-readable category shown on cards and switcher rows. */
+  kindLabel: string
+  source: SessionArtifactSource
+  /** Syntax-highlighting language hint for Code view. */
+  codeLanguage: string
+  /** Message ID that produced this artifact (used for in-chat card placement). */
+  messageId: string
+  /** True when the artifact originates from a substantial inline code block (replaces raw code in chat). */
+  inlineBlockCard: boolean
+  createdAt?: string
+}
+
+export type ArtifactRuntimeError = {
+  id: string
+  message: string
+  filename?: string
+  lineno?: number
+  colno?: number
+  stack?: string
+}
+
+export type ArtifactPickedElement = {
+  selector: string
+  textExcerpt: string
+  rect: { x: number; y: number; width: number; height: number }
+}
+
+export type ArtifactCommentPayload = {
+  artifactTitle: string
+  artifactPath?: string
+  selector: string
+  textExcerpt: string
+  comment: string
+}
+
+export type ArtifactErrorFixPayload = {
+  artifactTitle: string
+  artifactPath?: string
+  message: string
+  location?: string
+  stack?: string
+}
+
+/** Maps an internal `ArtifactKind` to calm, human-facing UI copy. */
+export function artifactKindHumanLabel(kind: ArtifactKind): string {
+  switch (kind) {
+    case 'html':
+      return 'Interactive'
+    case 'svg':
+      return 'Vector'
+    case 'mermaid':
+      return 'Diagram'
+    case 'markdown':
+      return 'Document'
+    case 'jsx':
+      return 'Component'
+    case 'image':
+      return 'Image'
+    case 'pdf':
+      return 'PDF'
+    case 'open-artifacts':
+      return 'Interactive'
+    case 'mcp-app':
+      return 'App'
+  }
+}
+
+/** True when the artifact has human-readable source text eligible for `[Preview | Code]` toggling. */
+export function artifactHasSourceCode(kind: ArtifactKind): boolean {
+  return (
+    kind !== 'image' &&
+    kind !== 'pdf' &&
+    kind !== 'open-artifacts' &&
+    kind !== 'mcp-app'
+  )
+}
+
+/** Optional workspace/display path referenced in structured agent feedback messages. */
+export function artifactFeedbackPath(
+  item: SessionArtifactItem,
+): string | undefined {
+  if (item.source.kind === 'workspace') return item.source.path
+  if (item.source.kind === 'inline') return item.source.displayPath
+  return undefined
+}
+
+/** Formats an anchored preview comment into concise structured feedback for the active agent. */
+export function formatArtifactCommentMessage(
+  payload: ArtifactCommentPayload,
+): string {
+  const ref = payload.artifactPath
+    ? `${payload.artifactTitle} (${payload.artifactPath})`
+    : payload.artifactTitle
+  const lines = [`Feedback on artifact "${ref}":`]
+  if (payload.selector) {
+    lines.push(`- Element: \`${payload.selector}\``)
+  }
+  if (payload.textExcerpt.trim()) {
+    lines.push(`- Text: "${payload.textExcerpt.trim().slice(0, 140)}"`)
+  }
+  lines.push(`- Note: ${payload.comment.trim()}`)
+  return lines.join('\n')
+}
+
+/** Formats a captured preview runtime error into an actionable fix request for the active agent. */
+export function formatArtifactFixMessage(
+  payload: ArtifactErrorFixPayload,
+): string {
+  const ref = payload.artifactPath
+    ? `${payload.artifactTitle} (${payload.artifactPath})`
+    : payload.artifactTitle
+  const lines = [`Please fix this runtime error in "${ref}":`]
+  lines.push(`- Error: ${payload.message.trim()}`)
+  if (payload.location) {
+    lines.push(`- Location: ${payload.location}`)
+  }
+  if (payload.stack?.trim()) {
+    const snippet = payload.stack.trim().split('\n').slice(0, 6).join('\n')
+    lines.push('```', snippet, '```')
+  }
+  return lines.join('\n')
+}
+
+/** Builds a main-process sandbox registration payload for framed artifacts, or `null` for non-framed kinds. */
+export function buildArtifactRegisterInput(
+  scope: string,
+  item: SessionArtifactItem,
+): ArtifactRegisterInput | null {
+  const src = item.source
+  if (src.kind === 'inline' && src.language !== 'markdown') {
+    return {
+      scope,
+      title: item.title,
+      source: {
+        kind: 'inline',
+        messageId: src.messageId,
+        blockIndex: src.blockIndex,
+        language: src.language,
+      },
+      content: src.content,
+    }
+  }
+  if (src.kind === 'workspace') {
+    return {
+      scope,
+      title: item.title,
+      source: {
+        kind: 'workspace',
+        target: src.target,
+        path: src.path,
+        mime: src.mime,
+      },
+    }
+  }
+  return null
+}

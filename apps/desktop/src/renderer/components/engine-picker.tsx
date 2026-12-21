@@ -1,13 +1,6 @@
-import { Check, ChevronsUpDown, Search, X } from 'lucide-react'
+import { ChevronsUpDown, Search, X } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import {
-  type Ref,
-  useCallback,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-} from 'react'
+import { type Ref, useEffect, useId, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import {
   type EngineAvailability,
@@ -25,6 +18,11 @@ import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import { vela } from '../vela.ts'
 import { styles } from './engine-picker-styles.ts'
+import {
+  ModelListHoverPill,
+  ModelOptionCheck,
+  useModelListMetrics,
+} from './model-list-primitives.tsx'
 import { ThinkingPicker } from './thinking-picker.tsx'
 import { levelName, levelsFor, ThinkingSlider } from './thinking-slider.tsx'
 
@@ -65,18 +63,11 @@ export function EnginePicker({
   const popover = useRef<HTMLDialogElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
-  const listInnerRef = useRef<HTMLDivElement>(null)
   const id = useId()
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState(value)
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(-1)
-  const [hoverRect, setHoverRect] = useState<{
-    top: number
-    height: number
-  } | null>(null)
-  const [listHeight, setListHeight] = useState<number>()
-  const [scrollEdge, setScrollEdge] = useState({ top: true, bottom: true })
   const drafts = useRef(new Map<string, EngineChoice>())
   const refreshDriver = useRef<string | undefined>(undefined)
   const [catalog, setCatalog] = useState<EngineAvailability[]>()
@@ -208,39 +199,29 @@ export function EnginePicker({
             engine.value.toLowerCase().includes(trimmedQuery)),
       )
     : []
+  const {
+    listInnerRef,
+    hoverRect,
+    listHeight,
+    scrollEdge,
+    syncScrollEdge,
+    resetMetrics,
+  } = useModelListMetrics({
+    open,
+    ready: Boolean(choices),
+    listRef,
+    activeIndex,
+    itemCount: modelRows.length,
+  })
   const switchDriver = (next: string) => {
     drafts.current.set(driver, draft)
     setDraft(drafts.current.get(next) ?? { driver: next })
     setQuery('')
     setActiveIndex(-1)
-    setHoverRect(null)
-    setListHeight(undefined)
+    resetMetrics()
     setChoices(undefined)
     setError('')
   }
-  const syncScrollEdge = useCallback(() => {
-    const el = listRef.current
-    if (!el) return
-    const top = el.scrollTop <= 2
-    const bottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 2
-    setScrollEdge((prev) =>
-      prev.top === top && prev.bottom === bottom ? prev : { top, bottom },
-    )
-  }, [])
-  useEffect(() => {
-    if (!open || !choices) return
-    const inner = listInnerRef.current
-    if (!inner) return
-    const measure = () => {
-      const next = Math.min(124, Math.max(37, inner.offsetHeight + 8))
-      setListHeight((prev) => (prev === next ? prev : next))
-      syncScrollEdge()
-    }
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(inner)
-    return () => observer.disconnect()
-  }, [open, choices, syncScrollEdge])
   useEffect(() => {
     if (!open || !choices) return
     const frame = requestAnimationFrame(() => {
@@ -251,21 +232,6 @@ export function EnginePicker({
     })
     return () => cancelAnimationFrame(frame)
   }, [open, choices, syncScrollEdge])
-  useEffect(() => {
-    const el = listRef.current
-    if (!el || activeIndex < 0) {
-      setHoverRect(null)
-      return
-    }
-    const target = el.querySelector<HTMLButtonElement>(
-      `[data-model-index="${activeIndex}"]`,
-    )
-    if (!target || target.getAttribute('aria-pressed') === 'true') {
-      setHoverRect(null)
-      return
-    }
-    setHoverRect({ top: target.offsetTop, height: target.offsetHeight })
-  }, [activeIndex])
   const selectModel = (modelId: string) => {
     if (!choices) return
     const nextModel = modelId || undefined
@@ -337,8 +303,7 @@ export function EnginePicker({
             setDraft(value)
             setQuery('')
             setActiveIndex(-1)
-            setHoverRect(null)
-            setListHeight(undefined)
+            resetMetrics()
             reload()
           })
         }}
@@ -529,33 +494,11 @@ export function EnginePicker({
                 onScroll={syncScrollEdge}
                 onPointerLeave={() => setActiveIndex(-1)}
               >
-                <AnimatePresence>
-                  {hoverRect ? (
-                    <motion.span
-                      key="hover-pill"
-                      aria-hidden="true"
-                      className={styles.hoverPill}
-                      initial={
-                        reduced
-                          ? { opacity: 1 }
-                          : {
-                              opacity: 0,
-                              y: hoverRect.top,
-                              height: hoverRect.height,
-                            }
-                      }
-                      animate={{
-                        opacity: 1,
-                        y: hoverRect.top,
-                        height: hoverRect.height,
-                      }}
-                      exit={{ opacity: 0, transition: { duration: 0.1 } }}
-                      transition={
-                        reduced ? velaMotion.instant : velaMotion.spring.snappy
-                      }
-                    />
-                  ) : null}
-                </AnimatePresence>
+                <ModelListHoverPill
+                  hoverRect={hoverRect}
+                  reduced={reduced}
+                  className={styles.hoverPill}
+                />
                 <div ref={listInnerRef}>
                   {modelRows.length > 0 ? (
                     modelRows.map((m, idx) => {
@@ -584,22 +527,10 @@ export function EnginePicker({
                                 </>
                               ) : null}
                               {isSelected ? (
-                                <motion.span
+                                <ModelOptionCheck
+                                  reduced={reduced}
                                   className={styles.optionCheck}
-                                  initial={
-                                    reduced
-                                      ? false
-                                      : { opacity: 0, scale: 0.55 }
-                                  }
-                                  animate={{ opacity: 1, scale: 1 }}
-                                  transition={
-                                    reduced
-                                      ? velaMotion.instant
-                                      : velaMotion.spring.snappy
-                                  }
-                                >
-                                  <Check size={13} aria-hidden="true" />
-                                </motion.span>
+                                />
                               ) : null}
                             </span>
                           ) : null}

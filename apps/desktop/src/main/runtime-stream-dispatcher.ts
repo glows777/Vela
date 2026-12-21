@@ -10,6 +10,7 @@ import type {
   LiveTurnPatchDto,
   LiveTurnSnapshotDto,
 } from '../shared/stream-event.ts'
+import { extractToolMcpApp } from './artifacts/mcp-tool-meta.ts'
 import { outputBlocks, sourcePart } from './output-image-parts.ts'
 import {
   clipToolInput,
@@ -50,7 +51,7 @@ function mapLiveTurnSnapshot(snapshot: LiveTurnSnapshot): LiveTurnSnapshotDto {
   return {
     ...snapshot,
     blocks: snapshot.blocks.map((b) => ({ ...b })),
-    tools: snapshot.tools.map(({ result, finishSeq, ...rest }) => {
+    tools: snapshot.tools.map(({ details, result, finishSeq, ...rest }) => {
       const resultBlocks =
         result !== undefined
           ? outputBlocks(
@@ -71,6 +72,9 @@ function mapLiveTurnSnapshot(snapshot: LiveTurnSnapshot): LiveTurnSnapshotDto {
           : result !== undefined
             ? (formatToolOutputPreview(result) ?? rest.output)
             : rest.output
+      const mcpApp = rest.isError
+        ? undefined
+        : extractToolMcpApp(rest.name, details)
       return {
         ...rest,
         ...(rest.input !== undefined
@@ -78,6 +82,7 @@ function mapLiveTurnSnapshot(snapshot: LiveTurnSnapshot): LiveTurnSnapshotDto {
           : {}),
         ...(output !== undefined ? { output } : {}),
         ...(resultBlocks ? { resultBlocks } : {}),
+        ...(mcpApp ? { mcpApp } : {}),
       }
     }),
   }
@@ -129,6 +134,9 @@ function mapLiveTurnPatch(patch: LiveTurnPatch): LiveTurnPatchDto {
       const output = resultBlocks
         ? undefined
         : formatToolOutputPreview(patch.result)
+      const mcpApp = patch.isError
+        ? undefined
+        : extractToolMcpApp(patch.toolName, patch.details)
       return {
         kind: 'tool_finished',
         runId: patch.runId,
@@ -140,6 +148,7 @@ function mapLiveTurnPatch(patch: LiveTurnPatch): LiveTurnPatchDto {
           : {}),
         ...(output !== undefined ? { output } : {}),
         ...(resultBlocks ? { resultBlocks } : {}),
+        ...(mcpApp ? { mcpApp } : {}),
       }
     }
     case 'tool_committed': {

@@ -8,7 +8,12 @@ import {
 } from '../shared/bridge.ts'
 
 import { SNAPSHOT, UPDATE } from '../shared/update.ts'
+import { createArtifactsBridge } from './artifacts.ts'
 import { createHerdrBridge } from './herdr.ts'
+import { createIntelligentUiBridge } from './intelligent-ui.ts'
+import { createMcpAppsBridge } from './mcp-apps.ts'
+import { createMobileBridge } from './mobile-bridge.ts'
+import { createOpenArtifactsBridge } from './open-artifacts.ts'
 import { createWorkspaceInspectorBridge } from './workspace-inspector.ts'
 
 const ask = <T>(request: Request) =>
@@ -94,6 +99,7 @@ const api: DesktopBridge = {
   messages: (input) => ask({ method: 'messages', input }),
   readUserImage: (input) => ask({ method: 'readImage', input }),
   readOutputImage: (input) => ask({ method: 'readImage', input }),
+  readWorkspaceImage: (input) => ask({ method: 'readImage', input }),
   loadExternalImage: (url) => ask({ method: 'loadExternalImage', url }),
   openLarkChat: (chatId) => ask({ method: 'openLarkChat', chatId }),
   openMessageLink: (url) => ask({ method: 'openMessageLink', url }),
@@ -150,13 +156,21 @@ const api: DesktopBridge = {
   restartDaemon: () => ask({ method: 'restartDaemon' }),
   openFolderInApp: (path, target) =>
     ask({ method: 'openFolderInApp', path, target }),
+  getTerminalProfile: () => ask({ method: 'getTerminalProfile' }),
+  getTerminalBundledFonts: (appId) =>
+    ask({ method: 'getTerminalBundledFonts', appId }),
   listApprovals: (sessionId) => ask({ method: 'listApprovals', sessionId }),
   resolveApproval: (input) => ask({ method: 'resolveApproval', input }),
   trayState: () => ask({ method: 'trayState' }),
   setActiveSessions: (sessionIds) =>
     ask({ method: 'setActiveSessions', sessionIds }),
   herdr: createHerdrBridge(),
+  mobileBridge: createMobileBridge(),
   workspaceInspector: createWorkspaceInspectorBridge(),
+  artifacts: createArtifactsBridge(),
+  intelligentUi: createIntelligentUiBridge(),
+  openArtifacts: createOpenArtifactsBridge(),
+  mcpApps: createMcpAppsBridge(),
   onEvent: (listener) => {
     const wrapped = (_event: Electron.IpcRendererEvent, value: Event) => {
       listener(value)

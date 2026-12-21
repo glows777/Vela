@@ -1527,4 +1527,32 @@ describe('Herdr.app tab/space launch with safety guards and herdr-core fallback'
     }
     expect(existsSync(join(fakeHome, '.claude'))).toBe(false)
   })
+
+  test('omits argv in herdr-core fallback for bare default shells so herdr-core spawns the host login shell', async () => {
+    for (const shell of ['zsh', '/bin/zsh', 'bash', 'sh', 'fish']) {
+      const { client, runCalls } = makeFakeLaunchClient({
+        herdrAppAvailable: false,
+      })
+      await launchHerdrTerminal(
+        client,
+        { argv: [shell], cwd: '/work/vela' },
+        { home: TEST_HOME, env: TEST_ENV },
+      )
+      expect(runCalls).toHaveLength(1)
+      expect('argv' in runCalls[0]!).toBe(false)
+      expect(runCalls[0]!.cwd).toBe('/work/vela')
+    }
+
+    // Non-bare shell invocations keep their argv intact on fallback.
+    const { client, runCalls } = makeFakeLaunchClient({
+      herdrAppAvailable: false,
+    })
+    await launchHerdrTerminal(
+      client,
+      { argv: ['zsh', '-c', 'htop'], cwd: '/work/vela' },
+      { home: TEST_HOME, env: TEST_ENV },
+    )
+    expect(runCalls).toHaveLength(1)
+    expect(runCalls[0]!.argv).toEqual(['zsh', '-c', 'htop'])
+  })
 })

@@ -13,22 +13,27 @@ import type { ComposerAttachment } from '../../shared/bridge.ts'
 import type {
   HerdrSnapshot,
   HerdrTerminal,
+  HerdrTerminalQueueState,
   HerdrTranscriptState,
 } from '../../shared/herdr.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { Composer } from '../components/composer.tsx'
 import type { SlashCommandItem } from '../components/slash-commands.ts'
+import { cn } from '../ui/cn.ts'
+import { StatusMark } from '../ui/status-mark.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 import { HerdrContextRing } from './herdr-context-ring.tsx'
 import {
   type HerdrDrawerController,
   HerdrDrawerTerminalTabs,
 } from './herdr-drawer-terminal-tabs.tsx'
-import { HerdrFinishedBar } from './herdr-finished-bar.tsx'
+import { HerdrFinishedBar, HerdrFinishedScreen } from './herdr-finished-bar.tsx'
+import { HerdrEditResendBanner } from './herdr-message-actions.tsx'
 import {
   HerdrModelControl,
   type HerdrModelControlHandle,
 } from './herdr-model-picker.tsx'
+import { HerdrQueueDock } from './herdr-queue-dock.tsx'
 import { HerdrSideChatButton, HerdrSideChatStack } from './herdr-side-chat.tsx'
 import type { NewAgentPrefill } from './new-agent-dialog.tsx'
 import { TerminalPane } from './terminal-pane.tsx'
@@ -37,14 +42,25 @@ export function HerdrTerminalStage({
   terminal,
   drawerCtrl,
   notice,
+  visible = true,
 }: {
   terminal: HerdrTerminal
   drawerCtrl: HerdrDrawerController
   notice: string | null
+  visible?: boolean
 }) {
   return (
-    <div className={styles.terminalStage} data-herdr-terminal-stage="true">
-      {notice ? (
+    <div
+      className={cn(
+        styles.terminalStage,
+        !visible && styles.terminalStageHidden,
+      )}
+      data-herdr-terminal-stage="true"
+      data-terminal-stage-visible={visible ? 'true' : 'false'}
+      aria-hidden={!visible || undefined}
+      inert={!visible || undefined}
+    >
+      {visible && notice ? (
         <div className={styles.terminalNoticeSlot}>
           <div className={styles.noticeRow} role="alert">
             {notice}
@@ -56,6 +72,7 @@ export function HerdrTerminalStage({
         spaceContext={drawerCtrl.spaceContext}
         activeAddress={drawerCtrl.activeTerminalAddress}
         pendingSpawn={drawerCtrl.pendingSpawn}
+        visible={visible}
         onSelectAddress={drawerCtrl.selectTerminalTab}
         onSpawnedTerminal={drawerCtrl.onSpawnedTerminal}
         onKilledAddress={drawerCtrl.onKilledAddress}
@@ -64,11 +81,43 @@ export function HerdrTerminalStage({
         <TerminalPane
           key={drawerCtrl.activeTerminalAddress}
           address={drawerCtrl.activeTerminalAddress}
-          autoFocus={drawerCtrl.terminalAutoFocus}
+          autoFocus={visible && drawerCtrl.terminalAutoFocus}
+          visible={visible}
         />
       </div>
     </div>
   )
+}
+
+export function HerdrChatFallbackBody({
+  address,
+  awaitingTranscript,
+  showColdLoading,
+  isLive,
+}: {
+  address: string
+  awaitingTranscript: boolean
+  showColdLoading: boolean
+  isLive: boolean
+}): ReactNode {
+  if (awaitingTranscript) {
+    return showColdLoading ? (
+      <div className={styles.loadingBody} role="status" aria-busy="true">
+        <StatusMark state="loading" size={15} />
+        <span>Loading transcript…</span>
+      </div>
+    ) : (
+      <div className={styles.loadingBody} aria-busy="true" />
+    )
+  }
+  if (isLive) {
+    return (
+      <div className={styles.tier2Body}>
+        <TerminalPane address={address} />
+      </div>
+    )
+  }
+  return <HerdrFinishedScreen address={address} />
 }
 
 export function HerdrChatComposerDock({
@@ -78,7 +127,10 @@ export function HerdrChatComposerDock({
   isLive,
   isGuiChat,
   isWorking,
+  isMac = false,
   supportsSideChat,
+  queue,
+  queueBusy = false,
   notice,
   boundTranscript,
   detectedEngine,
@@ -92,8 +144,15 @@ export function HerdrChatComposerDock({
   onFocusComposer,
   onConfirmSend,
   onSend,
+  onSteer,
+  onQueueSendNow,
+  onQueueEdit,
+  onQueueRemove,
+  onQueueClear,
   onStop,
   onOpenTerminal,
+  editingResend = false,
+  onCancelEdit,
   onNewAgent,
   onRemoved,
 }: {
@@ -103,7 +162,10 @@ export function HerdrChatComposerDock({
   isLive: boolean
   isGuiChat: boolean
   isWorking: boolean
+  isMac?: boolean
   supportsSideChat: boolean
+  queue?: HerdrTerminalQueueState
+  queueBusy?: boolean
   notice: string | null
   boundTranscript: HerdrTranscriptState | null
   detectedEngine?: string
@@ -121,8 +183,19 @@ export function HerdrChatComposerDock({
     attachments: ComposerAttachment[] | undefined,
     isCurrent: () => boolean,
   ) => Promise<boolean>
+  onSteer: (
+    text: string,
+    attachments: ComposerAttachment[] | undefined,
+    isCurrent: () => boolean,
+  ) => Promise<boolean>
+  onQueueSendNow: (id?: string) => void
+  onQueueEdit: (id: string) => void
+  onQueueRemove: (id: string) => void
+  onQueueClear: () => void
   onStop: () => void
   onOpenTerminal: () => void
+  editingResend?: boolean
+  onCancelEdit?: () => void
   onNewAgent?: (prefill?: NewAgentPrefill) => void
   onRemoved?: () => void
 }): ReactNode {
@@ -157,6 +230,8 @@ export function HerdrChatComposerDock({
     )
   }
 
+  const isBlocked = terminal.status?.state === 'blocked'
+  const steerShortcut = isMac ? '⌘↩' : 'Ctrl+Enter'
   const compactModelText = boundTranscript?.model || ''
   const detectedEngineName = agentDisplayName(detectedEngine)
   const modelFallback = (
@@ -182,19 +257,43 @@ export function HerdrChatComposerDock({
           onAddToMessage={onAddSideQuote}
         />
         <div ref={onSetModelErrorSlot} className="mb-2 empty:hidden" />
+        <HerdrQueueDock
+          queue={queue}
+          isWorking={isWorking}
+          isBlocked={isBlocked}
+          busy={queueBusy}
+          onSendNow={onQueueSendNow}
+          onEdit={onQueueEdit}
+          onRemove={onQueueRemove}
+          onClear={onQueueClear}
+        />
         <Composer
           label={`Message ${title}`}
-          runningPlaceholder="Queue a follow-up message…"
+          runningPlaceholder={`Queue a follow-up… (${steerShortcut} to steer)`}
           draftKey={`herdr:${terminal.address}`}
           focusSignal={composerFocusSignal}
           running={isWorking}
           allowAttachments
           slashCommands={slashCommands}
+          sendLabel={isWorking ? 'Queue follow-up' : 'Send'}
+          sendTitle={isWorking ? 'Queue follow-up (Enter)' : 'Send (Enter)'}
+          steerLabel="Steer now"
+          steerTitle={
+            isMac
+              ? 'Steer immediately (⌘↩ or ⌥↩)'
+              : 'Steer immediately (Ctrl+Enter or Alt+Enter)'
+          }
+          headerSlot={
+            editingResend && onCancelEdit ? (
+              <HerdrEditResendBanner onCancel={onCancelEdit} />
+            ) : undefined
+          }
           toolbarEnd={
             <HerdrContextRing usage={boundTranscript?.contextUsage} />
           }
           onConfirm={onConfirmSend}
           onSend={onSend}
+          onSteer={isWorking ? onSteer : undefined}
           onStop={isWorking ? onStop : undefined}
           renderToolbar={({ pickFiles }) => (
             <>

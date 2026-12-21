@@ -41,6 +41,7 @@ const env = {
   VELA_MODEL: 'mock',
   VELA_OFFLINE: '1',
   VELA_HERDR_SOCKET: 'off',
+  VELA_OPEN_ARTIFACTS: 'off',
   VELA_DESKTOP_DISABLE_NOTIFICATIONS: '1',
 }
 const prod = join(home, '.vela')

@@ -24,6 +24,11 @@ const USER_REQUEST_CLOSE = '</USER_REQUEST>'
 const METADATA_BLOCK_RE =
   /<(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>[\s\S]*?<\/\1>/g
 
+type AgyUsageSource = {
+  record: Record<string, unknown>
+  topLevel: boolean
+}
+
 type ParsedAgyStep = {
   lineNumber: number
   stepIndex: number | null
@@ -35,7 +40,7 @@ type ParsedAgyStep = {
   toolCalls: unknown[]
   toolCallId: string | null
   truncatedContent: boolean
-  rawUsage?: Record<string, unknown>
+  rawUsage?: AgyUsageSource
 }
 
 type PendingGeneric = {
@@ -92,37 +97,64 @@ function hasTruncatedContent(entry: Record<string, unknown>): boolean {
   )
 }
 
+const AGY_TOKEN_KEYS = [
+  'input_tokens',
+  'prompt_tokens',
+  'inputTokens',
+  'promptTokens',
+  'cache_read_tokens',
+  'cache_read_input_tokens',
+  'cacheRead',
+  'cache_creation_tokens',
+  'cache_creation_input_tokens',
+  'cacheWrite',
+  'total_tokens',
+  'totalTokens',
+] as const
+
+const CLAUDE_MODEL_RE = /(?:^|\/)claude-/i
+
+function hasAgyTokenField(rec: Record<string, unknown>): boolean {
+  return AGY_TOKEN_KEYS.some((key) => readNonNegativeNumber(rec[key]) !== null)
+}
+
 function readAgyUsageRecord(
   raw: Record<string, unknown>,
-): Record<string, unknown> | undefined {
+): AgyUsageSource | undefined {
   const meta = asRecord(raw.metadata)
-  return (
-    asRecord(raw.usage) ??
-    asRecord(raw.token_usage) ??
-    asRecord(meta?.usage) ??
-    asRecord(meta?.token_usage) ??
-    undefined
+  const nested = [
+    asRecord(raw.usage),
+    asRecord(raw.token_usage),
+    asRecord(meta?.usage),
+    asRecord(meta?.token_usage),
+  ].find((rec): rec is Record<string, unknown> =>
+    Boolean(rec && hasAgyTokenField(rec)),
   )
+  if (nested) return { record: nested, topLevel: false }
+  return hasAgyTokenField(raw) ? { record: raw, topLevel: true } : undefined
 }
 
 function buildAgyUsage(
-  usage: Record<string, unknown>,
+  source: AgyUsageSource,
   model?: string,
 ): HerdrContextUsage | undefined {
+  const usage = source.record
   const input =
     readNonNegativeNumber(usage.input_tokens) ??
     readNonNegativeNumber(usage.prompt_tokens) ??
     readNonNegativeNumber(usage.inputTokens) ??
     readNonNegativeNumber(usage.promptTokens) ??
     0
-  // Only add Anthropic-style additive cache fields; OpenAI/Gemini `cached_input_tokens`
+  // Only add Anthropic/AGY-style additive cache fields; OpenAI/Gemini `cached_input_tokens`
   // is already a subset of `input_tokens`/`prompt_tokens`.
   const cacheRead =
     readNonNegativeNumber(usage.cache_read_input_tokens) ??
+    readNonNegativeNumber(usage.cache_read_tokens) ??
     readNonNegativeNumber(usage.cacheRead) ??
     0
   const cacheWrite =
     readNonNegativeNumber(usage.cache_creation_input_tokens) ??
+    readNonNegativeNumber(usage.cache_creation_tokens) ??
     readNonNegativeNumber(usage.cacheWrite) ??
     0
   const inputSum = input + cacheRead + cacheWrite
@@ -133,11 +165,20 @@ function buildAgyUsage(
         readPositiveNumber(usage.totalTokens) ??
         0)
   if (used <= 0) return undefined
-  const maxTokens =
+  const explicitMax =
     readPositiveNumber(usage.context_window) ??
     readPositiveNumber(usage.contextWindow) ??
-    readPositiveNumber(usage.max_tokens) ??
-    inferKnownContextWindow(model)
+    (!source.topLevel ? readPositiveNumber(usage.max_tokens) : null)
+  let maxTokens = explicitMax ?? inferKnownContextWindow(model)
+  if (
+    explicitMax === null &&
+    maxTokens === 200_000 &&
+    used > 200_000 &&
+    model &&
+    CLAUDE_MODEL_RE.test(model.trim())
+  ) {
+    maxTokens = 1_000_000
+  }
   return buildContextUsage(used, maxTokens)
 }
 
@@ -151,7 +192,6 @@ export function parseAgyTranscript(
   sessionId: string,
 ): EngineParseResult {
   const steps: ParsedAgyStep[] = []
-  const byStepIndex = new Map<number, number>()
   const truncatedContentLines: number[] = []
 
   for (const line of lines) {
@@ -172,7 +212,8 @@ export function parseAgyTranscript(
       typeof raw.model === 'string' && raw.model.trim()
         ? raw.model.trim()
         : null
-    const rawUsage = readAgyUsageRecord(raw)
+    const rawUsage =
+      type === 'PLANNER_RESPONSE' ? readAgyUsageRecord(raw) : undefined
     const step: ParsedAgyStep = {
       lineNumber: line.lineNumber,
       stepIndex,
@@ -191,12 +232,19 @@ export function parseAgyTranscript(
     }
 
     if (stepIndex !== null) {
-      const existingPos = byStepIndex.get(stepIndex)
-      if (existingPos !== undefined) {
-        steps[existingPos] = step
-        continue
+      // `agy` appends rewound steps reusing an earlier `step_index` without truncating
+      // the file; discard all retained steps at or after `stepIndex` (including when a
+      // paginated tail rewinds past `firstLine`).
+      let cut = steps.length
+      for (let idx = steps.length - 1; idx >= 0; idx--) {
+        const prevIndex = steps[idx]!.stepIndex
+        if (prevIndex === null) continue
+        if (prevIndex < stepIndex) break
+        cut = idx
       }
-      byStepIndex.set(stepIndex, steps.length)
+      if (cut < steps.length) {
+        steps.length = cut
+      }
     }
     steps.push(step)
   }

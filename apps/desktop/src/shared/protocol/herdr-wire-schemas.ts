@@ -8,6 +8,7 @@
 import { z } from 'zod'
 import { CanonicalTurnSchema, ChatMessageSchema } from './canonical-models.ts'
 import { HerdrConnectionStateSchema } from './common.ts'
+import { HerdrTerminalQueueStateSchema } from './herdr-queue-schemas.ts'
 
 const HerdrStatusSchema = z
   .object({
@@ -217,6 +218,7 @@ export const HerdrSnapshotSchema = z
     herdrAppAvailable: z.boolean(),
     sessionTitles: z.record(z.string(), z.string()),
     sidebarTree: HerdrSidebarTreeSchema.optional(),
+    queues: z.record(z.string(), HerdrTerminalQueueStateSchema).optional(),
     error: z.string().optional(),
   })
   .meta({ id: 'HerdrSnapshot' })

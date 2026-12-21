@@ -3,7 +3,14 @@
  * for `HerdrChatView` and `herdr-turn-merge` / `herdr-attachment-chips` tests.
  */
 
-import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import type { Message } from '../../shared/bridge.ts'
 import {
   HERDR_GUI_LAUNCH_LABEL,
@@ -14,6 +21,10 @@ import {
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
 import {
+  AssistantImageContext,
+  type AssistantImageReader,
+} from '../components/assistant-image-context.ts'
+import {
   ConversationStage,
   type ScrollAnchor,
 } from '../components/conversation-stage.tsx'
@@ -21,6 +32,7 @@ import { errorMessage } from '../errors.ts'
 import { vela } from '../vela.ts'
 import type { HerdrMessageAttachment } from './herdr-attachment-chips.tsx'
 import { HerdrLiveStatusRow } from './herdr-live-preview-turn.tsx'
+import type { HerdrMessageActionCallbacks } from './herdr-message-actions.tsx'
 import {
   herdrTerminalCacheIdentity,
   readCachedHerdrTranscript,
@@ -321,6 +333,7 @@ export function HerdrTranscriptBody({
   loadEarlierError = null,
   onLoadEarlier,
   onSelectTerminal,
+  messageActionCallbacks,
   conversationRef,
 }: {
   terminal: HerdrTerminal
@@ -336,6 +349,7 @@ export function HerdrTranscriptBody({
   loadEarlierError?: string | null
   onLoadEarlier: () => Promise<void>
   onSelectTerminal?: (address: string) => void
+  messageActionCallbacks?: HerdrMessageActionCallbacks
   conversationRef?: RefObject<ScrollAnchor | null>
 }) {
   const source = useHerdrConversationSource({
@@ -352,6 +366,21 @@ export function HerdrTranscriptBody({
     loadEarlierError,
     onLoadEarlier,
     onSelectTerminal,
+    messageActionCallbacks,
   })
-  return <ConversationStage source={source} scrollRef={conversationRef} />
+  const assistantImages = useMemo<AssistantImageReader>(
+    () => ({
+      scopeKey: `herdr:${terminal.address}`,
+      readImage: (path, opts) =>
+        typeof vela?.herdr?.readAssistantImage === 'function'
+          ? vela.herdr.readAssistantImage(terminal.address, path, opts)
+          : Promise.resolve(undefined),
+    }),
+    [terminal.address],
+  )
+  return (
+    <AssistantImageContext.Provider value={assistantImages}>
+      <ConversationStage source={source} scrollRef={conversationRef} />
+    </AssistantImageContext.Provider>
+  )
 }

@@ -12,6 +12,7 @@ public struct ChatStageView: View {
     private let terminal: HerdrTerminal
     @Binding private var showFindBar: Bool
     @Binding private var showBindSheet: Bool
+    @Binding private var pendingDraftInsertion: String?
     private let onSwitchToTerminal: () -> Void
     private let onJumpToTerminal: (String) -> Void
     private let onNewAgentHere: (NewAgentSpacePrefill) -> Void
@@ -32,6 +33,7 @@ public struct ChatStageView: View {
         terminal: HerdrTerminal,
         showFindBar: Binding<Bool>,
         showBindSheet: Binding<Bool>,
+        pendingDraftInsertion: Binding<String?> = .constant(nil),
         onSwitchToTerminal: @escaping () -> Void,
         onJumpToTerminal: @escaping (String) -> Void,
         onNewAgentHere: @escaping (NewAgentSpacePrefill) -> Void,
@@ -41,6 +43,7 @@ public struct ChatStageView: View {
         self.terminal = terminal
         _showFindBar = showFindBar
         _showBindSheet = showBindSheet
+        _pendingDraftInsertion = pendingDraftInsertion
         self.onSwitchToTerminal = onSwitchToTerminal
         self.onJumpToTerminal = onJumpToTerminal
         self.onNewAgentHere = onNewAgentHere
@@ -60,6 +63,19 @@ public struct ChatStageView: View {
 
     private var isWorking: Bool {
         terminal.isLive && terminal.status?.state == "working"
+    }
+
+    private var sendIntelligentUiHandler: (String) -> Void {
+        { text in
+            Task {
+                await controller.sendIntelligentUiMessage(
+                    text,
+                    terminal: terminal,
+                    session: session,
+                    onSwitchToTerminal: onSwitchToTerminal
+                )
+            }
+        }
     }
 
     /// Changes whenever a new turn arrives, the active turn streams additional text/blocks/tools,
@@ -125,11 +141,15 @@ public struct ChatStageView: View {
                                             onJumpToSubagent: onJumpToTerminal
                                         )
                                     } else {
+                                        let isLiveTurn = isWorking && turn.id == turns.last?.id
                                         ChatAssistantTurnView(
                                             display: turn,
                                             engine: engine,
                                             textSize: session.chatTextSize,
-                                            highlighted: isMatch
+                                            highlighted: isMatch,
+                                            isLiveTurn: isLiveTurn,
+                                            session: session,
+                                            onSendToAgent: terminal.isLive ? sendIntelligentUiHandler : nil
                                         )
                                     }
                                 }
@@ -143,7 +163,9 @@ public struct ChatStageView: View {
                             ChatLivePreviewView(
                                 preview: preview,
                                 engine: engine,
-                                textSize: session.chatTextSize
+                                textSize: session.chatTextSize,
+                                session: session,
+                                onSendToAgent: terminal.isLive ? sendIntelligentUiHandler : nil
                             )
                             .id("chat-live-preview")
                         }
@@ -220,6 +242,11 @@ public struct ChatStageView: View {
             hasScrolledToInitialBottom = false
             isPinnedToBottom = true
             controller.syncActiveTerminal(to: newAddress, session: session)
+        }
+        .onChange(of: pendingDraftInsertion, initial: true) { _, insertion in
+            guard let insertion, !insertion.isEmpty else { return }
+            controller.draft = WorkspaceInspectorHelpers.insertingMention(insertion, into: controller.draft)
+            pendingDraftInsertion = nil
         }
         .onDisappear {
             controller.teardown(address: terminal.address, session: session)

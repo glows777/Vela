@@ -585,6 +585,14 @@ export class LiveTurnProjector {
         return
       }
       case 'tool_finished': {
+        const outcome = {
+          isError: event.isError,
+          ...(event.durationMs !== undefined
+            ? { durationMs: event.durationMs }
+            : {}),
+          ...(event.details !== undefined ? { details: event.details } : {}),
+          ...(event.result !== undefined ? { result: event.result } : {}),
+        }
         if (state.snapshot && state.snapshot.runId === event.runId) {
           const idx = state.snapshot.tools.findIndex(
             (t) => t.id === event.toolCallId,
@@ -593,13 +601,8 @@ export class LiveTurnProjector {
             state.snapshot.tools[idx] = {
               ...state.snapshot.tools[idx]!,
               status: event.isError ? 'error' : 'done',
-              isError: event.isError,
-              ...(event.durationMs !== undefined
-                ? { durationMs: event.durationMs }
-                : {}),
-              ...(event.result !== undefined
-                ? { result: event.result, finishSeq: event.seq }
-                : {}),
+              ...outcome,
+              ...(event.result !== undefined ? { finishSeq: event.seq } : {}),
             }
           }
         }
@@ -608,11 +611,7 @@ export class LiveTurnProjector {
           runId: event.runId,
           toolCallId: event.toolCallId,
           toolName: event.toolName,
-          isError: event.isError,
-          ...(event.durationMs !== undefined
-            ? { durationMs: event.durationMs }
-            : {}),
-          ...(event.result !== undefined ? { result: event.result } : {}),
+          ...outcome,
           seq: event.seq,
         })
         return

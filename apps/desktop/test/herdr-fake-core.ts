@@ -6,8 +6,10 @@ import {
   encodeData,
   encodeFrame,
   encodeResize,
+  FRAME_AUTOMATIC_INPUT,
   FRAME_CLOSE,
   FRAME_CREDIT,
+  FRAME_DATA,
   FRAME_SIZE_CONTROL,
   FrameReader,
   type HerdrFrame,
@@ -100,6 +102,8 @@ type StreamState = {
   queue: Uint8Array[]
   receivedCredit: number
   closed: boolean
+  terminal?: string
+  observe: boolean
 }
 
 export class FakeCoreConnection {
@@ -127,13 +131,15 @@ export class FakeCoreConnection {
     })
   }
 
-  allocateChannel(): number {
+  allocateChannel(opts?: { terminal?: string; observe?: boolean }): number {
     const ch = this.nextChannel++
     this.streams.set(ch, {
       credit: this.core.initialCredit,
       queue: [],
       receivedCredit: 0,
       closed: false,
+      ...(opts?.terminal ? { terminal: opts.terminal } : {}),
+      observe: opts?.observe === true,
     })
     return ch
   }
@@ -280,6 +286,21 @@ export class FakeCoreConnection {
         stream.receivedCredit += grant
         stream.credit += grant
         this.flushStream(frame.channel, stream)
+      }
+      return
+    }
+    if (
+      stream &&
+      (frame.kind === FRAME_DATA || frame.kind === FRAME_AUTOMATIC_INPUT)
+    ) {
+      // Match real `herdr-core` `viewers.rs`: drop all viewer input when `observe: true`.
+      if (!stream.observe && stream.terminal) {
+        this.core.acceptedViewerInput.push({
+          terminal: stream.terminal,
+          channel: frame.channel,
+          kind: frame.kind,
+          payload: frame.payload,
+        })
       }
       return
     }
@@ -482,10 +503,18 @@ export class FakeCoreConnection {
         this.core.terminals.set(t.address, updated)
         return updated
       }
-      case 'terminal.send':
-        return { turn: 1, started: true, status: 'working' }
-      case 'terminal.keys':
-        return { turn: 1, status: 'working' }
+      case 'terminal.send': {
+        const t = this.core.terminals.get(String(call.params.terminal))
+        const turn = typeof t?.turn === 'number' ? t.turn : 0
+        return { turn, started: true, status: 'working' }
+      }
+      case 'terminal.keys': {
+        const t = this.core.terminals.get(String(call.params.terminal))
+        return {
+          turn: typeof t?.turn === 'number' && t.turn > 0 ? t.turn : 1,
+          status: 'working',
+        }
+      }
       case 'terminal.interrupt':
         return { outcome: 'interrupted', key: 'ctrl+c' }
       case 'terminal.put': {
@@ -532,7 +561,10 @@ export class FakeCoreConnection {
       case 'terminal.attach': {
         const t = this.core.terminals.get(String(call.params.terminal))
         if (!t) throw new FakeRpcError('not_found', 'missing terminal')
-        const ch = this.allocateChannel()
+        const ch = this.allocateChannel({
+          terminal: t.address,
+          observe: call.params.observe === true,
+        })
         if (this.core.attachEarlyPaint !== undefined) {
           this.sendStreamData(ch, this.core.attachEarlyPaint)
         }
@@ -578,6 +610,12 @@ export class FakeHerdrCore {
   readonly connections = new Set<FakeCoreConnection>()
   readonly calls: RpcCall[] = []
   readonly frames: HerdrFrame[] = []
+  readonly acceptedViewerInput: Array<{
+    terminal: string
+    channel: number
+    kind: number
+    payload: Uint8Array
+  }> = []
   readonly terminals = new Map<string, FakeTerminalRecord>()
   readonly docs = new Map<string, { value: unknown; version: number }>()
   machines: Array<Record<string, unknown>> = []

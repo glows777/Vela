@@ -4,6 +4,7 @@ export function verificationEnv(scratch: string) {
   const env: Record<string, string> = {
     VELA_TEST_ROOT: scratch,
     VELA_HERDR_SOCKET: 'off',
+    VELA_OPEN_ARTIFACTS: 'off',
   }
   for (const key of [
     'PATH',

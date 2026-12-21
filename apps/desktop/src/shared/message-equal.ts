@@ -72,7 +72,8 @@ function toolsEqual(
       x.durationMs !== y.durationMs ||
       x.output !== y.output ||
       !isEqualJson(x.input, y.input) ||
-      !isEqualJson(x.resultBlocks, y.resultBlocks)
+      !isEqualJson(x.resultBlocks, y.resultBlocks) ||
+      !isEqualJson(x.mcpApp, y.mcpApp)
     ) {
       return false
     }

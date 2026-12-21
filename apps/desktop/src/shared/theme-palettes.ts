@@ -1,8 +1,9 @@
 /**
  * Theme mode, preset metadata, and managed CSS token inventory.
  *
- * The default `vela` preset is served natively from `design/tokens.json` /
- * `tokens.generated.css` with zero inline overrides.
+ * `mono` is the default out-of-the-box preset (`DEFAULT_THEME_PRESET`).
+ * The `vela` preset (Paper & ink) and `high-contrast` mode are served natively
+ * from `design/tokens.json` / `tokens.generated.css` with zero inline overrides.
  */
 
 export const THEME_PREFERENCES = [
@@ -15,14 +16,16 @@ export const THEME_PREFERENCES = [
 export type ThemePreference = (typeof THEME_PREFERENCES)[number]
 
 export const THEME_PRESETS = [
-  'vela',
   'mono',
+  'vela',
   'linen',
   'pacific',
   'dusk',
 ] as const
 
 export type ThemePresetId = (typeof THEME_PRESETS)[number]
+
+export const DEFAULT_THEME_PRESET: ThemePresetId = 'mono'
 
 export type ThemeColorMode = 'light' | 'dark'
 
@@ -64,6 +67,33 @@ export const CURATED_ACCENT_SWATCHES: readonly CuratedAccentSwatch[] = [
 
 export const THEME_PRESET_LIST: readonly ThemePresetMeta[] = [
   {
+    id: 'mono',
+    label: 'Mono',
+    description: 'Black & white',
+    swatch: 'linear-gradient(135deg, #ffffff 0 49%, #141416 51% 100%)',
+    defaultSeed: '#141416',
+    preview: {
+      light: {
+        canvas: '#f7f7f8',
+        sidebar: '#f0f0f2',
+        paper: '#ffffff',
+        navSelected: '#e5e5ea',
+        ink: '#141416',
+        muted: '#4d4d54',
+        button: '#141416',
+      },
+      dark: {
+        canvas: '#111113',
+        sidebar: '#0a0a0c',
+        paper: '#18181b',
+        navSelected: '#27272b',
+        ink: '#f5f5f7',
+        muted: '#a1a1a8',
+        button: '#f5f5f7',
+      },
+    },
+  },
+  {
     id: 'vela',
     label: 'Vela',
     description: 'Paper & ink',
@@ -87,33 +117,6 @@ export const THEME_PRESET_LIST: readonly ThemePresetMeta[] = [
         ink: '#f2f1eb',
         muted: '#9eb0aa',
         button: '#f2f1eb',
-      },
-    },
-  },
-  {
-    id: 'mono',
-    label: 'Mono',
-    description: 'Black & white',
-    swatch: 'linear-gradient(135deg, #ffffff 0 49%, #141416 51% 100%)',
-    defaultSeed: '#141416',
-    preview: {
-      light: {
-        canvas: '#ffffff',
-        sidebar: '#f5f5f7',
-        paper: '#ffffff',
-        navSelected: '#e7e7ec',
-        ink: '#141416',
-        muted: '#4d4d54',
-        button: '#141416',
-      },
-      dark: {
-        canvas: '#111113',
-        sidebar: '#0a0a0c',
-        paper: '#18181b',
-        navSelected: '#27272b',
-        ink: '#f5f5f7',
-        muted: '#a1a1a8',
-        button: '#f5f5f7',
       },
     },
   },

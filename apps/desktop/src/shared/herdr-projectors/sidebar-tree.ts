@@ -1,7 +1,7 @@
 /**
  * Host-canonical Herdr sidebar tree projector (`Machine -> Space -> Agent/Process/Shell`),
  * space/doc/tab grouping, same-tab multi-pane resolution, and scalar sort keys (`activityMs`,
- * `attentionRank`) shared by Desktop and VelaMobile.
+ * `attentionRank`) shared by Host, Desktop Renderer, and VelaMobile.
  */
 
 import {
@@ -12,18 +12,15 @@ import {
   type HerdrSnapshot,
   type HerdrSpace,
   type HerdrTerminal,
-} from '../../../shared/herdr.ts'
+} from '../herdr.ts'
 import type {
   HerdrSidebarTabPane,
   HerdrSidebarTree,
   HerdrSidebarTreeItem,
   HerdrSidebarTreeMachineGroup,
   HerdrSidebarTreeSpace,
-} from '../../../shared/herdr-canonical.ts'
-import {
-  isSameOrSubpath,
-  normalizeHerdrFolder,
-} from '../../../shared/herdr-space.ts'
+} from '../herdr-canonical.ts'
+import { isSameOrSubpath, normalizeHerdrFolder } from '../herdr-space.ts'
 import {
   ATTENTION_RANK_BY_TONE,
   classifyTerminalKind,
@@ -80,10 +77,16 @@ function computeEffectiveSpaceFolder(
 }
 
 function whereSpaceSegment(terminal: HerdrTerminal): string | undefined {
-  const where = terminal.labels['herdr.where']?.trim()
-  if (!where) return undefined
-  const idx = where.indexOf(':')
-  const seg = (idx >= 0 ? where.slice(0, idx) : where).trim()
+  const where = terminal.labels.where?.trim()
+  if (where) {
+    const slash = where.indexOf('/')
+    const seg = (slash >= 0 ? where.slice(0, slash) : where).trim()
+    if (seg) return seg
+  }
+  const legacyWhere = terminal.labels['herdr.where']?.trim()
+  if (!legacyWhere) return undefined
+  const idx = legacyWhere.indexOf(':')
+  const seg = (idx >= 0 ? legacyWhere.slice(0, idx) : legacyWhere).trim()
   return seg || undefined
 }
 
@@ -721,6 +724,9 @@ export function buildHerdrSidebarTree(
     }
 
     spaces.sort((a, b) => {
+      const aHasAgents = a.items.length > 0 ? 0 : 1
+      const bHasAgents = b.items.length > 0 ? 0 : 1
+      if (aHasAgents !== bHasAgents) return aHasAgents - bHasAgents
       const aOrd = docIndex.spaceOrder.get(a.spaceId)
       const bOrd = docIndex.spaceOrder.get(b.spaceId)
       if (aOrd !== undefined && bOrd !== undefined && aOrd !== bOrd) {
@@ -728,17 +734,21 @@ export function buildHerdrSidebarTree(
       }
       if (aOrd !== undefined && bOrd === undefined) return -1
       if (aOrd === undefined && bOrd !== undefined) return 1
-      return a.name.localeCompare(b.name)
+      const nameDiff = a.name.localeCompare(b.name)
+      return nameDiff !== 0 ? nameDiff : a.spaceId.localeCompare(b.spaceId)
     })
 
-    const meta = machineKey ? machineMeta.get(machineKey) : undefined
-    machines.push({
-      machine: machineKey || null,
-      isLocal: machineKey === '',
-      state: meta?.state ?? (machineKey === '' ? 'connected' : 'offline'),
-      ...(meta?.host ? { host: meta.host } : {}),
-      spaces,
-    })
+    if (spaces.length > 0) {
+      const meta = machineKey ? machineMeta.get(machineKey) : undefined
+      const host = meta?.host ?? meta?.target ?? null
+      machines.push({
+        machine: machineKey || null,
+        isLocal: machineKey === '',
+        state: machineKey === '' ? 'connected' : (meta?.state ?? 'unknown'),
+        ...(host ? { host } : {}),
+        spaces,
+      })
+    }
   }
 
   const otherAgents: HerdrTerminal[] = []

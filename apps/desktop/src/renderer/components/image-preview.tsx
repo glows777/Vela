@@ -1,5 +1,6 @@
 import {
   createContext,
+  isValidElement,
   type ReactNode,
   useCallback,
   useContext,
@@ -15,6 +16,7 @@ import {
   DialogTrigger,
 } from '../ui/dialog.tsx'
 import { vela } from '../vela.ts'
+import { AssistantImageContext } from './assistant-image-context.ts'
 import { styles } from './image-preview-styles.ts'
 
 export type LoadImage = () => Promise<string | undefined>
@@ -189,6 +191,7 @@ export function ImagePreview({
   load,
   previewLoad = load,
   onRetry,
+  onUnavailable,
   width,
   height,
   retained,
@@ -202,6 +205,7 @@ export function ImagePreview({
   load?: LoadImage
   previewLoad?: LoadImage
   onRetry?: () => void
+  onUnavailable?: () => void
   width?: number
   height?: number
   retained?: boolean
@@ -213,7 +217,10 @@ export function ImagePreview({
   dataAttributes?: Readonly<Record<string, string | undefined>>
 }) {
   const host = useRef<HTMLSpanElement>(null)
+  const onUnavailableRef = useRef(onUnavailable)
+  onUnavailableRef.current = onUnavailable
   const [preview, setPreview] = useState<string | null | undefined>(initialSrc)
+  const [naturalRatio, setNaturalRatio] = useState<number>()
   useEffect(() => {
     if (!previewLoad || preview !== undefined || !host.current) return
     let active = true
@@ -224,10 +231,23 @@ export function ImagePreview({
         .then((src) => (src ? thumbnail(src) : undefined))
         .then(
           (image) => {
-            if (active) setPreview(image?.src ?? null)
+            if (!active) return
+            if (image?.src) {
+              if (image.width > 0 && image.height > 0) {
+                setNaturalRatio(
+                  Math.min(2.4, Math.max(0.55, image.width / image.height)),
+                )
+              }
+              setPreview(image.src)
+            } else {
+              setPreview(null)
+              onUnavailableRef.current?.()
+            }
           },
           () => {
-            if (active) setPreview(null)
+            if (!active) return
+            setPreview(null)
+            onUnavailableRef.current?.()
           },
         )
     })
@@ -240,7 +260,7 @@ export function ImagePreview({
   if (fallback !== undefined && (!load || preview === null)) {
     return <>{fallback}</>
   }
-  const ratio = width && height ? width / height : 4 / 3
+  const ratio = width && height ? width / height : (naturalRatio ?? 4 / 3)
   return (
     <span
       ref={host}
@@ -257,7 +277,10 @@ export function ImagePreview({
             src={preview}
             alt={name}
             decoding="async"
-            onError={() => setPreview(null)}
+            onError={() => {
+              setPreview(null)
+              onUnavailableRef.current?.()
+            }}
           />
         </ImageViewer>
       ) : !load || preview === null ? (
@@ -299,6 +322,97 @@ export function TranscriptImage({
           : undefined
       }
     />
+  )
+}
+
+function basenameOfPath(filePath: string): string {
+  const slash = filePath.lastIndexOf('/')
+  return (slash >= 0 ? filePath.slice(slash + 1) : filePath) || 'Image'
+}
+
+function extractNodeText(node: ReactNode): string {
+  if (typeof node === 'string') return node
+  if (typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(extractNodeText).join('')
+  if (isValidElement<{ children?: ReactNode }>(node)) {
+    return extractNodeText(node.props.children)
+  }
+  return ''
+}
+
+function useAssistantImageLoaders(path: string) {
+  const ctx = useContext(AssistantImageContext)
+  const previewLoad = useCallback(
+    () =>
+      ctx?.readImage(path, { thumbnail: true }) ?? Promise.resolve(undefined),
+    [ctx, path],
+  )
+  const load = useCallback(
+    () => ctx?.readImage(path) ?? Promise.resolve(undefined),
+    [ctx, path],
+  )
+  return {
+    ctx,
+    scopePathKey: `${ctx?.scopeKey ?? ''}\0${path}`,
+    previewLoad,
+    load,
+  }
+}
+
+export function LocalMarkdownImage({
+  path,
+  alt,
+}: {
+  path: string
+  alt?: string
+}) {
+  const { ctx, scopePathKey, previewLoad, load } =
+    useAssistantImageLoaders(path)
+  if (!ctx) return alt ? <span>{alt}</span> : null
+  const name = alt?.trim() || basenameOfPath(path)
+  return (
+    <ImagePreview
+      key={scopePathKey}
+      name={name}
+      maxWidth={360}
+      previewLoad={previewLoad}
+      load={load}
+      fallback={alt ? <span>{alt}</span> : null}
+      dataAttributes={{ 'data-assistant-image': 'true' }}
+    />
+  )
+}
+
+export function LocalMarkdownImageLink({
+  path,
+  children,
+}: {
+  path: string
+  children: ReactNode
+}) {
+  const { ctx, scopePathKey, previewLoad, load } =
+    useAssistantImageLoaders(path)
+  const [unavailableKey, setUnavailableKey] = useState<string | null>(null)
+  const markUnavailable = useCallback(() => {
+    setUnavailableKey(scopePathKey)
+  }, [scopePathKey])
+
+  if (!ctx || unavailableKey === scopePathKey) return <>{children}</>
+  const name = extractNodeText(children).trim() || basenameOfPath(path)
+  return (
+    <span className={styles.localLink} data-assistant-image-link="true">
+      <ImagePreview
+        key={scopePathKey}
+        name={name}
+        maxWidth={280}
+        previewLoad={previewLoad}
+        load={load}
+        onUnavailable={markUnavailable}
+        fallback={children}
+        dataAttributes={{ 'data-assistant-image': 'true' }}
+      />
+      <span className={styles.localLinkCaption}>{children}</span>
+    </span>
   )
 }
 

@@ -3,7 +3,7 @@
  * inside `adapters/` (never imported directly by `runtime.ts` or UI).
  */
 
-import { skipStyledAnsi, stripAnsi } from '../ansi.ts'
+import { findVisibleCharOffset, skipStyledAnsi, stripAnsi } from '../ansi.ts'
 
 export const DIVIDER_RE = /^[\s─━═\-_*·╭╮╰╯┌┐└┘┬┴┼]+$/
 export const BOX_DIVIDER_RE = /[─━═]{8,}/
@@ -330,39 +330,16 @@ function isAllVisibleTextDim(
 }
 
 function findFirstContentOffsetInRawLine(rawLine: string): number {
-  let pos = 0
-  while (pos < rawLine.length) {
-    if (rawLine[pos] === '\x1b' || rawLine[pos] === '\x18') {
-      const length = skipStyledAnsi(rawLine, pos)
-      if (length > 0) {
-        pos += length
-        continue
-      }
-    }
-    const ch = rawLine[pos]!
-    if (ch === '│' || ch === '┃' || /\s/.test(ch)) {
-      pos++
-      continue
-    }
-    return pos
-  }
-  return rawLine.length
+  const offset = findVisibleCharOffset(
+    rawLine,
+    (ch) => ch !== '│' && ch !== '┃' && !/\s/.test(ch),
+  )
+  return offset >= 0 ? offset : rawLine.length
 }
 
 function findGlyphEndInRawLine(rawLine: string, glyph: string): number {
-  let pos = 0
-  while (pos < rawLine.length) {
-    if (rawLine[pos] === '\x1b' || rawLine[pos] === '\x18') {
-      const length = skipStyledAnsi(rawLine, pos)
-      if (length > 0) {
-        pos += length
-        continue
-      }
-    }
-    if (rawLine[pos] === glyph) return pos + glyph.length
-    pos++
-  }
-  return -1
+  const offset = findVisibleCharOffset(rawLine, (ch) => ch === glyph)
+  return offset >= 0 ? offset + glyph.length : -1
 }
 
 export function detectGenericOpenModal(

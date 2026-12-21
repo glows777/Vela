@@ -373,14 +373,21 @@ describe('database size and open-in-app validation', () => {
       }
     }
 
+    const fakeAppsDir = makeTempDir('vela-parity-apps-')
+    mkdirSync(join(fakeAppsDir, 'Terminal.app'))
     await openFolderInExternalApp(weirdDir, 'terminal', {
       platform: 'darwin',
       env: {},
       run: runner,
+      terminalOptions: {
+        home: fakeAppsDir,
+        macAppDirs: [fakeAppsDir],
+        readPlistFile: async () => null,
+      },
     })
     expect(calls.at(-1)).toEqual({
       command: '/usr/bin/open',
-      args: ['-a', 'Terminal', weirdDir],
+      args: ['-b', 'com.apple.Terminal', weirdDir],
     })
 
     calls.length = 0

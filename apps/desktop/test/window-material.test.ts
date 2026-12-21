@@ -2,6 +2,13 @@ import { expect, test } from 'bun:test'
 import { join } from 'node:path'
 import { $ } from 'bun'
 import tokens from '../design/tokens.json'
+import { PRESET_TOKEN_OVERRIDES } from '../src/shared/theme-palette-tokens.ts'
+
+const defaultCanvas = {
+  light: PRESET_TOKEN_OVERRIDES.mono.light['vela-white'],
+  dark: PRESET_TOKEN_OVERRIDES.mono.dark['vela-white'],
+  'high-contrast': tokens.tokens['vela-white']['high-contrast'],
+} as const
 
 function runFixture(platform: 'darwin' | 'linux' | 'win32') {
   const fixture = join(import.meta.dir, 'fixtures/window-material.ts')
@@ -12,10 +19,10 @@ for (const platform of ['darwin', 'linux'] as const) {
   test(`windowMaterialOptions and applyWindowTheme use solid canvas colors on ${platform}`, async () => {
     const result = await runFixture(platform)
     expect(result.options).toEqual({
-      light: { backgroundColor: tokens.tokens['vela-white'].light },
-      dark: { backgroundColor: tokens.tokens['vela-white'].dark },
+      light: { backgroundColor: defaultCanvas.light },
+      dark: { backgroundColor: defaultCanvas.dark },
       'high-contrast': {
-        backgroundColor: tokens.tokens['vela-white']['high-contrast'],
+        backgroundColor: defaultCanvas['high-contrast'],
       },
     })
     for (const theme of tokens.themes) {
@@ -25,31 +32,28 @@ for (const platform of ['darwin', 'linux'] as const) {
 
     expect(result.afterDark).toEqual({
       themeSource: platform === 'darwin' ? 'dark' : 'system',
-      live: [tokens.tokens['vela-white'].dark],
+      live: [defaultCanvas.dark],
       gone: [],
     })
     expect(result.afterHighContrast).toEqual({
       themeSource: platform === 'darwin' ? 'light' : 'system',
-      live: [
-        tokens.tokens['vela-white'].dark,
-        tokens.tokens['vela-white']['high-contrast'],
-      ],
+      live: [defaultCanvas.dark, defaultCanvas['high-contrast']],
     })
     expect(result.afterSystemNoSync).toEqual({
       themeSource: platform === 'darwin' ? 'light' : 'system',
       live: [
-        tokens.tokens['vela-white'].dark,
-        tokens.tokens['vela-white']['high-contrast'],
-        tokens.tokens['vela-white'].dark,
+        defaultCanvas.dark,
+        defaultCanvas['high-contrast'],
+        defaultCanvas.dark,
       ],
     })
     expect(result.afterSystemSync).toEqual({
       themeSource: 'system',
       live: [
-        tokens.tokens['vela-white'].dark,
-        tokens.tokens['vela-white']['high-contrast'],
-        tokens.tokens['vela-white'].dark,
-        tokens.tokens['vela-white'].dark,
+        defaultCanvas.dark,
+        defaultCanvas['high-contrast'],
+        defaultCanvas.dark,
+        defaultCanvas.dark,
       ],
     })
   })

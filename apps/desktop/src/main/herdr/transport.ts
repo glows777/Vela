@@ -245,6 +245,7 @@ export class HerdrTransport {
         stream.closeWaiters.push(resolve)
       })
     }
+    stream.ready = true
     stream.closing = true
     stream.queued.length = 0
     return new Promise<void>((resolve) => {

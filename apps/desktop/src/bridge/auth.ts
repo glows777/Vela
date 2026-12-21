@@ -77,7 +77,7 @@ function generateBridgeToken(): string {
   return randomBytes(TOKEN_BYTES).toString('hex')
 }
 
-function defaultServerName(): string {
+export function defaultBridgeServerName(): string {
   const raw = hostname().trim()
   return raw.replace(/\.local$/i, '') || 'Vela Host'
 }
@@ -93,7 +93,7 @@ function sanitizeLoadedConfig(raw: unknown, filePath: string): BridgeConfig {
   const serverName =
     typeof raw.serverName === 'string' && raw.serverName.trim()
       ? raw.serverName.trim()
-      : defaultServerName()
+      : defaultBridgeServerName()
   if (!serverId) {
     throw new Error(
       `Invalid Host Bridge config at ${filePath}: missing serverId`,
@@ -145,29 +145,21 @@ function saveBridgeConfig(
   return filePath
 }
 
-export function loadOrCreateBridgeConfig(
+export function readBridgeConfigIfPresent(
   options: BridgeConfigPathOptions & { serverName?: string } = {},
-): { config: BridgeConfig; path: string; created: boolean } {
+): { config: BridgeConfig; path: string } | null {
   const filePath = resolveBridgeConfigPath(options)
   let rawText: string
   try {
     rawText = readFileSync(filePath, 'utf8')
   } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-      const detail = error instanceof Error ? error.message : String(error)
-      throw new Error(
-        `Could not read Host Bridge config at ${filePath}: ${detail}`,
-      )
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      return null
     }
-    const fresh: BridgeConfig = {
-      version: 1,
-      serverId: randomUUID(),
-      serverName: options.serverName?.trim() || defaultServerName(),
-      token: generateBridgeToken(),
-      notifications: { ...DEFAULT_BRIDGE_NOTIFICATION_SETTINGS },
-    }
-    saveBridgeConfig(fresh, { configPath: filePath })
-    return { config: fresh, path: filePath, created: true }
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new Error(
+      `Could not read Host Bridge config at ${filePath}: ${detail}`,
+    )
   }
 
   let parsed: unknown
@@ -183,7 +175,26 @@ export function loadOrCreateBridgeConfig(
   if (options.serverName?.trim()) {
     config.serverName = options.serverName.trim()
   }
-  return { config, path: filePath, created: false }
+  return { config, path: filePath }
+}
+
+export function loadOrCreateBridgeConfig(
+  options: BridgeConfigPathOptions & { serverName?: string } = {},
+): { config: BridgeConfig; path: string; created: boolean } {
+  const existing = readBridgeConfigIfPresent(options)
+  if (existing) {
+    return { ...existing, created: false }
+  }
+  const filePath = resolveBridgeConfigPath(options)
+  const fresh: BridgeConfig = {
+    version: 1,
+    serverId: randomUUID(),
+    serverName: options.serverName?.trim() || defaultBridgeServerName(),
+    token: generateBridgeToken(),
+    notifications: { ...DEFAULT_BRIDGE_NOTIFICATION_SETTINGS },
+  }
+  saveBridgeConfig(fresh, { configPath: filePath })
+  return { config: fresh, path: filePath, created: true }
 }
 
 export function rotateBridgeToken(
@@ -205,6 +216,7 @@ export type BridgeConfigStore = {
     strict?: boolean
     onError?: (err: unknown) => void
   }): boolean
+  rotateToken(): BridgeConfig
   updateNotifications(
     patch: Partial<BridgeNotificationSettings>,
   ): BridgeNotificationSettings
@@ -275,6 +287,18 @@ export function createBridgeConfigStore(options: {
     config,
     configPath,
     syncFromDisk,
+    rotateToken() {
+      syncFromDisk({ strict: true })
+      config.token = generateBridgeToken()
+      if (configPath) {
+        saveBridgeConfig(config, { configPath })
+        lastStamp = statConfigStamp(configPath)
+      }
+      return {
+        ...config,
+        notifications: { ...config.notifications },
+      }
+    },
     updateNotifications(patch) {
       syncFromDisk({ strict: true })
       config.notifications = {

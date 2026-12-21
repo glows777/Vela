@@ -17,10 +17,45 @@ import {
 } from 'electron'
 import { EVENT, type ThemeAppearance } from '../shared/bridge.ts'
 import { configureAppIdentity, resolveAppIconPath } from './app-identity.ts'
+import {
+  type ArtifactsIpcController,
+  setupArtifactsIpc,
+} from './artifacts/ipc.ts'
+import {
+  type McpAppsIpcController,
+  setupMcpAppsIpc,
+} from './artifacts/mcp-apps-ipc.ts'
+import {
+  type OpenArtifactsIpcController,
+  setupOpenArtifactsIpc,
+} from './artifacts/open-artifacts-ipc.ts'
+import {
+  type ArtifactPopoutController,
+  createArtifactPopoutController,
+} from './artifacts/popout.ts'
+import {
+  type ArtifactProtocolController,
+  installArtifactProtocol,
+  registerArtifactScheme,
+  shouldAllowFrameNavigation,
+} from './artifacts/protocol.ts'
+import {
+  type ArtifactRegistry,
+  createArtifactRegistry,
+} from './artifacts/registry.ts'
+import { createArtifactWorkspaceProxy } from './artifacts/workspace-proxy.ts'
 import { installDefaultContextMenu } from './context-menu.ts'
 import { type HerdrIpcController, setupHerdrIpc } from './herdr/ipc.ts'
 import { type DesktopHostController, startHost } from './host.ts'
+import {
+  type IntelligentUiIpcController,
+  setupIntelligentUiIpc,
+} from './intelligent-ui/ipc.ts'
 import { hydrateDesktopProcessPath } from './login-shell-path.ts'
+import {
+  type MobileBridgeIpcController,
+  setupMobileBridgeIpc,
+} from './mobile-bridge/ipc.ts'
 import {
   createNotificationHudController,
   type NotificationHudController,
@@ -68,6 +103,8 @@ if (environment.name !== 'Vela') {
   app.setAppLogsPath(path.join(profile, 'logs'))
 }
 
+registerArtifactScheme()
+
 const mainDir = path.dirname(fileURLToPath(import.meta.url))
 
 let updates: ReturnType<typeof setupUpdates> | undefined
@@ -75,6 +112,14 @@ let switching = false
 let hostController: DesktopHostController | undefined
 let herdrController: HerdrIpcController | undefined
 let workspaceInspectorController: WorkspaceInspectorIpcController | undefined
+let mobileBridgeController: MobileBridgeIpcController | undefined
+let artifactRegistry: ArtifactRegistry | undefined
+let artifactPopoutController: ArtifactPopoutController | undefined
+let artifactProtocolController: ArtifactProtocolController | undefined
+let artifactsIpcController: ArtifactsIpcController | undefined
+let intelligentUiController: IntelligentUiIpcController | undefined
+let openArtifactsController: OpenArtifactsIpcController | undefined
+let mcpAppsIpcController: McpAppsIpcController | undefined
 let notificationHud: NotificationHudController | undefined
 let activeZoomLevel = 0
 
@@ -106,6 +151,14 @@ const shutdown = createShutdownController({
     const ok = hostController ? await hostController.beforeQuit() : true
     if (ok) {
       notificationHud?.dispose()
+      await mcpAppsIpcController?.dispose()
+      await openArtifactsController?.dispose()
+      await intelligentUiController?.dispose()
+      artifactsIpcController?.dispose()
+      artifactPopoutController?.dispose()
+      artifactProtocolController?.dispose()
+      artifactRegistry?.dispose()
+      await mobileBridgeController?.dispose()
       workspaceInspectorController?.dispose()
       herdrController?.dispose()
     }
@@ -257,6 +310,7 @@ const createWindow = (hostError = false, initial?: ThemeAppearance) => {
     windowHider.cancel(window)
     hostController?.notifyWindowVisibilityChanged()
     syncHerdrVisibility()
+    mobileBridgeController?.notifyWindowShown()
   })
   window.on('hide', () => {
     hostController?.notifyWindowVisibilityChanged()
@@ -276,6 +330,40 @@ const createWindow = (hostError = false, initial?: ThemeAppearance) => {
 
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (event) => event.preventDefault())
+  const guardSubframeNavigation = (details: {
+    url: string
+    isMainFrame: boolean
+    initiator?: Electron.WebFrameMain | null
+    frame?: Electron.WebFrameMain | null
+    preventDefault: () => void
+  }) => {
+    if (details.isMainFrame) return
+    const parentFrame = details.frame?.parent
+    const parentFrameUrl =
+      parentFrame && parentFrame !== window.webContents.mainFrame
+        ? parentFrame.url
+        : null
+    const navInput = {
+      url: details.url,
+      isMainFrame: details.isMainFrame,
+      isInitiatedByMainFrame:
+        details.initiator != null &&
+        details.initiator === window.webContents.mainFrame,
+      frameUrl: details.frame?.url,
+      initiatorUrl: details.initiator?.url,
+      parentFrameUrl,
+    }
+    const allowed = shouldAllowFrameNavigation(navInput, {
+      allowOpenArtifactsFrame: (input) =>
+        openArtifactsController?.client.isAllowedEmbedFrameNavigation(
+          input.url,
+          input,
+        ) ?? false,
+    })
+    if (!allowed) details.preventDefault()
+  }
+  window.webContents.on('will-frame-navigate', guardSubframeNavigation)
+  window.webContents.on('will-redirect', guardSubframeNavigation)
   window.webContents.on('dom-ready', () => {
     if (!window.isDestroyed()) {
       window.webContents.setZoomLevel(activeZoomLevel)
@@ -350,9 +438,24 @@ async function startDesktop() {
       presentAlert: notificationHud.presentAlert,
       onPreferencesChanged: (saved) => {
         notificationHud?.updateTheme(saved)
+        openArtifactsController?.updateTheme(saved)
         if ((saved.notificationStyle ?? 'hud') !== 'hud') {
           notificationHud?.dismissAll()
         }
+      },
+      getHerdrLocalRoots: () => {
+        const snapshot = herdrController?.client.getSnapshot()
+        if (!snapshot) return []
+        const roots: string[] = []
+        for (const space of snapshot.docs['']?.spaces ?? []) {
+          if (space.folder) roots.push(space.folder)
+        }
+        for (const terminal of snapshot.terminals) {
+          if (terminal.machine !== null) continue
+          if (terminal.foreground?.cwd) roots.push(terminal.foreground.cwd)
+          if (terminal.cwd) roots.push(terminal.cwd)
+        }
+        return roots
       },
     })
   } catch (error) {
@@ -384,6 +487,7 @@ async function startDesktop() {
       window.webContents.send(EVENT, { type: 'system_theme_changed' })
     }
     notificationHud?.updateTheme(prefs)
+    openArtifactsController?.updateTheme(prefs)
   })
   updates = setupUpdates({
     show: () => showOrCreateMainWindow(hostError),
@@ -391,6 +495,14 @@ async function startDesktop() {
     agentDir: hostController?.agentDir,
     async quit() {
       notificationHud?.dispose()
+      await mcpAppsIpcController?.dispose()
+      await openArtifactsController?.dispose()
+      await intelligentUiController?.dispose()
+      artifactsIpcController?.dispose()
+      artifactPopoutController?.dispose()
+      artifactProtocolController?.dispose()
+      artifactRegistry?.dispose()
+      await mobileBridgeController?.dispose()
       workspaceInspectorController?.dispose()
       herdrController?.dispose()
       await hostController?.dispose()
@@ -424,8 +536,71 @@ async function startDesktop() {
       loadPreferences(hostController?.userDataDir).notificationStyle === 'off',
     presentAlert: notificationHud.presentAlert,
   })
-  workspaceInspectorController = setupWorkspaceInspectorIpc({
+  const getWorkspaceResolver = () => ({
     getHerdrClient: () => herdrController?.client,
+    resolveSessionCwd: hostController
+      ? (sessionId: string) =>
+          hostController!.resolveSessionWorkspaceCwd(sessionId)
+      : undefined,
+  })
+  workspaceInspectorController = setupWorkspaceInspectorIpc(
+    getWorkspaceResolver(),
+  )
+  mobileBridgeController = setupMobileBridgeIpc({
+    herdrController,
+    workspaceResolver: getWorkspaceResolver,
+    userDataDir: hostController?.userDataDir,
+    isVelaDaemonConnected: () => hostController?.isDaemonConnected() ?? false,
+  })
+  artifactRegistry = createArtifactRegistry({
+    onRevoke: (token) => {
+      artifactPopoutController?.closeByToken(token)
+    },
+  })
+  const artifactWorkspaceProxy =
+    createArtifactWorkspaceProxy(getWorkspaceResolver)
+  artifactPopoutController = createArtifactPopoutController({
+    registry: artifactRegistry,
+    workspaceProxy: artifactWorkspaceProxy,
+    getThemeAppearance: () => loadPreferences(hostController?.userDataDir),
+  })
+  artifactProtocolController = installArtifactProtocol(
+    session.defaultSession,
+    artifactRegistry,
+    artifactWorkspaceProxy,
+    {
+      mainDir,
+      getParentOrigin: () =>
+        MAIN_WINDOW_VITE_DEV_SERVER_URL
+          ? new URL(MAIN_WINDOW_VITE_DEV_SERVER_URL).origin
+          : undefined,
+    },
+  )
+  artifactsIpcController = setupArtifactsIpc({
+    registry: artifactRegistry,
+    getWorkspaceResolver,
+    openPopout: (handle, title) =>
+      artifactPopoutController?.open(handle, title) ?? false,
+    closePopoutByToken: (token) =>
+      artifactPopoutController?.closeByToken(token),
+    closePopoutByScope: (scope) =>
+      artifactPopoutController?.closeByScope(scope),
+    openInBrowser: (token) =>
+      artifactPopoutController
+        ? artifactPopoutController.openInBrowser(token)
+        : Promise.resolve(false),
+  })
+  intelligentUiController = setupIntelligentUiIpc({ mainDir })
+  openArtifactsController = setupOpenArtifactsIpc({
+    initialAppearance: hostController?.initialTheme(),
+    submitVelaSession: hostController
+      ? (sessionId, text) => hostController!.submitSessionWake(sessionId, text)
+      : undefined,
+    getHerdrClient: () => herdrController?.client,
+  })
+  mcpAppsIpcController = setupMcpAppsIpc({
+    registry: artifactRegistry,
+    getAgentDir: () => hostController?.agentDir ?? environment.agentDir,
     resolveSessionCwd: hostController
       ? (sessionId) => hostController!.resolveSessionWorkspaceCwd(sessionId)
       : undefined,

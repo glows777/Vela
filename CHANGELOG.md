@@ -6,7 +6,14 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Added
 
+- Add the canonical cross-5-engine `intelligent-ui` skill (`examples/skills/intelligent-ui/SKILL.md`) and Desktop Composer `/ui` per-turn hint across Vela Projects and all five Herdr engines (`claude`, `codex`, `pi`, `agy`, and `vela`) with zero impact on `packages/vela` static system prompts or tool schemas, plus QuickJS-NG cold-start WASM warmup and multi-line word `Diff` formatting calibration. [#1109](https://github.com/glows777/Vela/issues/1109)
+- Wire inline `vela-ui` Intelligent UI interactive views into Vela Desktop chat across Vela Projects and all five Herdr engines (`claude`, `codex`, `pi`, `agy`, and `vela`) with direct `sendToAgent`/`copyText` actions, hover `UI | Code` source toggles preserving state, read-only gating on archived/finished/preview surfaces, and `VELA_INTELLIGENT_UI=off` syntax-highlighted fallback. [#1109](https://github.com/glows777/Vela/issues/1109)
 - Include `session.usage` (`tokens`, `contextWindow`, `percent`) and recent post-reset durable `notices` on tail reads in `vela sessions read <id> --json`. [#1038](https://github.com/glows777/Vela/issues/1038)
+- Add Mobile Bridge `scope: 'ui'` (`ui.compile` with 256-entry SHA-256 LRU cache and optional canonical runtime bootstrap) and native iOS 26 `JavaScriptCore` + SwiftUI 18-primitive inline rendering for `vela-ui` blocks. [#1109](https://github.com/glows777/Vela/issues/1109)
+
+### Changed
+
+- Clarify `session_start` worktree guidance in the tool schema and hub runtime prompt: keep the default managed worktree for code, branch, or test tasks, and use `worktree: false` only for read-only inspection or status tasks sharing the project checkout. [#1091](https://github.com/glows777/Vela/issues/1091)
 
 ### Fixed
 

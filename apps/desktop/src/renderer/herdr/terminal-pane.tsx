@@ -9,119 +9,106 @@
 
 import '@xterm/xterm/css/xterm.css'
 import { FitAddon } from '@xterm/addon-fit'
+import { SearchAddon } from '@xterm/addon-search'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
-import { type ITheme, Terminal } from '@xterm/xterm'
-import { MoveHorizontal } from 'lucide-react'
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { WebLinksAddon } from '@xterm/addon-web-links'
+import { Terminal } from '@xterm/xterm'
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 import type { HerdrAttachHandle } from '../../shared/herdr.ts'
 import { errorMessage } from '../errors.ts'
 import { cn } from '../ui/cn.ts'
 import { useOverlayLayer } from '../ui/overlay-stack.ts'
 import { vela } from '../vela.ts'
 import { terminalStyles as styles } from './herdr-chat-styles.ts'
+import { useTerminalAppearance } from './terminal-appearance-hook.ts'
+import {
+  type TerminalAttachStatus,
+  useTerminalAttach,
+} from './terminal-attach-hook.ts'
+import { TerminalPaneChrome } from './terminal-chrome.tsx'
+import {
+  TERMINAL_FIND_HIGHLIGHT_LIMIT,
+  TerminalFindBar,
+  useTerminalFind,
+} from './terminal-find-bar.tsx'
+import { refreshTerminalFontMetrics } from './terminal-fonts.ts'
+import {
+  createAltModifierState,
+  createTerminalKeyHandler,
+  matchTerminalWrapperShortcut,
+  resetAltModifierState,
+  updateAltModifierState,
+} from './terminal-keys.ts'
+import { createTerminalWebLinkHandler } from './terminal-links.ts'
+import type { ResolvedTerminalSurface } from './terminal-theme.ts'
+import {
+  captureTerminalScrollSnapshot,
+  getNavigatorKeyboard,
+  isMacPlatform,
+  isPointerOnViewportScrollbar,
+  isViewportWrapAtBottom,
+  OVERFLOW_THRESHOLD_PX,
+  restoreTerminalScrollOnShow,
+  type TerminalScrollSnapshot,
+} from './terminal-viewport-helpers.ts'
 
 export type TerminalPaneProps = {
   address: string
   compact?: boolean
   autoFocus?: boolean
+  visible?: boolean
   className?: string
-}
-
-type AttachStatus = 'connecting' | 'attached' | 'closed' | 'error'
-
-const OVERFLOW_THRESHOLD_PX = 4
-const FALLBACK_MONO_FONT =
-  '"Geist Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace'
-
-function readTokenColor(token: string, fallback: string): string {
-  if (typeof window === 'undefined' || typeof document === 'undefined') {
-    return fallback
-  }
-  const value = getComputedStyle(document.documentElement)
-    .getPropertyValue(token)
-    .trim()
-  return value || fallback
-}
-
-function resolveTerminalFontFamily(): string {
-  if (typeof window === 'undefined' || typeof document === 'undefined') {
-    return FALLBACK_MONO_FONT
-  }
-  const value = getComputedStyle(document.documentElement)
-    .getPropertyValue('--vela-family-mono')
-    .trim()
-  return value && !value.includes('var(') ? value : FALLBACK_MONO_FONT
-}
-
-/** Derives xterm font size from the active `--vela-chat-text-size` token. */
-function resolveTerminalFontSize(compact: boolean): number {
-  const offset = compact ? 2 : 1
-  if (typeof window === 'undefined' || typeof document === 'undefined') {
-    return 14 - offset
-  }
-  const raw = getComputedStyle(document.documentElement)
-    .getPropertyValue('--vela-chat-text-size')
-    .trim()
-  const parsed = Number.parseFloat(raw)
-  const chatPx = Number.isFinite(parsed) && parsed > 0 ? parsed : 14
-  return Math.max(10, Math.round(chatPx) - offset)
-}
-
-function buildTerminalTheme(): ITheme {
-  const background = readTokenColor('--vela-inverse', '#141918')
-  const foreground = readTokenColor('--vela-on-inverse', '#f5f5f0')
-  const cursor = readTokenColor('--vela-mint', '#b8e8c8')
-  const selectionBackground = readTokenColor(
-    '--vela-terminal-border',
-    '#2e3b38',
-  )
-  return {
-    background,
-    foreground,
-    cursor,
-    cursorAccent: background,
-    selectionBackground,
-  }
-}
-
-function formatCloseReason(reason: Record<string, unknown> | null): string {
-  if (!reason) return 'Disconnected'
-  const text =
-    typeof reason.message === 'string'
-      ? reason.message
-      : typeof reason.reason === 'string'
-        ? reason.reason
-        : ''
-  return text ? `Disconnected: ${text}` : 'Disconnected'
 }
 
 export function TerminalPane({
   address,
   compact = false,
   autoFocus = false,
+  visible = true,
   className,
 }: TerminalPaneProps) {
+  const isMac = isMacPlatform()
+
+  const rootRef = useRef<HTMLDivElement>(null)
   const viewportWrapRef = useRef<HTMLDivElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const termRef = useRef<Terminal | null>(null)
   const fitRef = useRef<FitAddon | null>(null)
+  const searchRef = useRef<SearchAddon | null>(null)
   const handleRef = useRef<HerdrAttachHandle | null>(null)
   const autoFocusRef = useRef(Boolean(autoFocus))
-  const engagedRef = useRef(Boolean(autoFocus))
-  const statusRef = useRef<AttachStatus>('connecting')
+  const visibleRef = useRef(visible)
+  const prevVisibleRef = useRef(visible)
+  const engagedRef = useRef(Boolean(autoFocus && visible))
+  const statusRef = useRef<TerminalAttachStatus>('connecting')
   const ptySizeRef = useRef<{ cols: number; rows: number } | null>(null)
   const measureRafRef = useRef<number | null>(null)
-  const disconnectedInBackgroundRef = useRef(false)
-  const autoReattachedRef = useRef(false)
+  const wrapScrollRafRef = useRef<number | null>(null)
+  const stickWrapToBottomRef = useRef(true)
+  const programmaticWrapScrollTopRef = useRef<number | null>(null)
+  const pendingEngageFitRef = useRef<{
+    followBottom: boolean
+    preserveViewportY: number | null
+  } | null>(null)
+  const savedScrollRef = useRef<TerminalScrollSnapshot | null>(null)
+  const fontsLoadedBeforeAttachRef = useRef(false)
+  const surfaceRef = useRef<ResolvedTerminalSurface>(null!)
 
   autoFocusRef.current = Boolean(autoFocus)
+  visibleRef.current = visible
 
   const paneId = useId()
-  const [engaged, setEngaged] = useState(Boolean(autoFocus))
-  const [status, setStatus] = useState<AttachStatus>('connecting')
-  const [statusDetail, setStatusDetail] = useState<string>('')
+  const [engaged, setEngaged] = useState(Boolean(autoFocus && visible))
+  const [engageSeq, setEngageSeq] = useState(0)
+  const [linkError, setLinkError] = useState('')
   const [overflowCols, setOverflowCols] = useState<number | null>(null)
-  const [reconnectSeq, setReconnectSeq] = useState(0)
 
   useOverlayLayer({
     id: `terminal-focus-${paneId}`,
@@ -132,14 +119,51 @@ export function TerminalPane({
     onDismiss: () => {},
   })
 
-  const updateStatus = useCallback((next: AttachStatus) => {
-    statusRef.current = next
-    setStatus(next)
-    if (next !== 'attached') setOverflowCols(null)
+  const cancelWrapBottomScroll = useCallback(() => {
+    if (wrapScrollRafRef.current !== null) {
+      cancelAnimationFrame(wrapScrollRafRef.current)
+      wrapScrollRafRef.current = null
+    }
   }, [])
 
+  const scrollWrapToBottomNow = useCallback(() => {
+    if (
+      !visibleRef.current ||
+      engagedRef.current ||
+      !stickWrapToBottomRef.current
+    ) {
+      return
+    }
+    const wrap = viewportWrapRef.current
+    if (!wrap) return
+    const target = Math.max(0, wrap.scrollHeight - wrap.clientHeight)
+    if (target <= 0 || Math.abs(wrap.scrollTop - target) <= 1) return
+    programmaticWrapScrollTopRef.current = target
+    wrap.scrollTop = target
+  }, [])
+
+  const scheduleWrapBottomScroll = useCallback(() => {
+    if (
+      !visibleRef.current ||
+      engagedRef.current ||
+      !stickWrapToBottomRef.current
+    ) {
+      return
+    }
+    scrollWrapToBottomNow()
+    cancelWrapBottomScroll()
+    wrapScrollRafRef.current = requestAnimationFrame(() => {
+      wrapScrollRafRef.current = null
+      scrollWrapToBottomNow()
+    })
+  }, [cancelWrapBottomScroll, scrollWrapToBottomNow])
+
   const measureOverflow = useCallback(() => {
-    if (engagedRef.current || statusRef.current !== 'attached') {
+    if (
+      !visibleRef.current ||
+      engagedRef.current ||
+      statusRef.current !== 'attached'
+    ) {
       setOverflowCols(null)
       return
     }
@@ -165,7 +189,11 @@ export function TerminalPane({
       cancelAnimationFrame(measureRafRef.current)
       measureRafRef.current = null
     }
-    if (engagedRef.current || statusRef.current !== 'attached') {
+    if (
+      !visibleRef.current ||
+      engagedRef.current ||
+      statusRef.current !== 'attached'
+    ) {
       setOverflowCols(null)
       return
     }
@@ -175,13 +203,20 @@ export function TerminalPane({
     })
   }, [measureOverflow])
 
-  const triggerReconnect = useCallback(() => {
-    disconnectedInBackgroundRef.current = false
-    autoReattachedRef.current = false
-    setReconnectSeq((n) => n + 1)
-  }, [])
+  const syncPtySize = useCallback(
+    (handle: HerdrAttachHandle | null, term: Terminal | null) => {
+      if (!handle || !term || term.cols <= 0 || term.rows <= 0) return
+      const cur = ptySizeRef.current
+      if (!cur || cur.cols !== term.cols || cur.rows !== term.rows) {
+        ptySizeRef.current = { cols: term.cols, rows: term.rows }
+        handle.resize(term.cols, term.rows)
+      }
+    },
+    [],
+  )
 
   const fitInteractive = useCallback(() => {
+    if (!visibleRef.current || pendingEngageFitRef.current !== null) return
     const container = containerRef.current
     const term = termRef.current
     const fitAddon = fitRef.current
@@ -193,60 +228,94 @@ export function TerminalPane({
     } catch {
       return
     }
-    if (!engagedRef.current || term.cols <= 0 || term.rows <= 0) return
-    const cur = ptySizeRef.current
-    if (!cur || cur.cols !== term.cols || cur.rows !== term.rows) {
-      ptySizeRef.current = { cols: term.cols, rows: term.rows }
-      handleRef.current?.resize(term.cols, term.rows)
-    }
-  }, [])
+    if (!engagedRef.current) return
+    syncPtySize(handleRef.current, term)
+  }, [syncPtySize])
 
   const engage = useCallback(() => {
+    if (!visibleRef.current || engagedRef.current) return
     const term = termRef.current
-    const fitAddon = fitRef.current
     const handle = handleRef.current
-    const wasEngaged = engagedRef.current
+    const atTermBottom = term
+      ? term.buffer.active.viewportY >= term.buffer.active.baseY
+      : true
+    const followBottom = atTermBottom && stickWrapToBottomRef.current
+    pendingEngageFitRef.current = {
+      followBottom,
+      preserveViewportY: followBottom
+        ? null
+        : (term?.buffer.active.viewportY ?? null),
+    }
+    cancelWrapBottomScroll()
     engagedRef.current = true
     setEngaged(true)
+    setEngageSeq((n) => n + 1)
     setOverflowCols(null)
     if (viewportWrapRef.current) {
+      programmaticWrapScrollTopRef.current = null
       viewportWrapRef.current.scrollLeft = 0
+      viewportWrapRef.current.scrollTop = 0
     }
-    if (term && fitAddon) {
-      const rect = containerRef.current?.getBoundingClientRect()
-      if (!rect || (rect.width >= 24 && rect.height >= 24)) {
-        try {
-          fitAddon.fit()
-        } catch {
-          // Ignore transient layout measurement failures.
-        }
-      }
-      if (handle && term.cols > 0 && term.rows > 0) {
-        const cur = ptySizeRef.current
-        if (!cur || cur.cols !== term.cols || cur.rows !== term.rows) {
-          ptySizeRef.current = { cols: term.cols, rows: term.rows }
-          handle.resize(term.cols, term.rows)
-        }
-      }
-    }
-    if (!wasEngaged && handle) {
-      handle.focus(true)
-    }
+    handle?.focus(true)
+  }, [cancelWrapBottomScroll])
+
+  const clearTerminalScreen = useCallback(() => {
+    const term = termRef.current
+    if (!term) return
+    term.clearSelection()
+    term.clear()
   }, [])
+
+  const find = useTerminalFind({
+    address,
+    termRef,
+    searchRef,
+    surfaceRef,
+  })
+  const { openFind, dismissFind, handleResultsChanged, refreshDecorations } =
+    find
+
+  const appearance = useTerminalAppearance({
+    compact,
+    termRef,
+    engagedRef,
+    visibleRef,
+    fitInteractive,
+    scheduleMeasureOverflow,
+    refreshDecorations,
+  })
+  const {
+    surface,
+    fontLigatures,
+    optionAsMetaRef,
+    readAppearance,
+    getProfileSnapshot,
+    getEffectiveAppearanceMode,
+    loadProfile,
+    applyAppearance,
+  } = appearance
+  surfaceRef.current = surface
 
   // Mount and configure the xterm instance once per container lifecycle.
   useEffect(() => {
     const container = containerRef.current
     if (!container) return
 
+    const initial = readAppearance()
+    optionAsMetaRef.current = initial.optionAsMeta
+
     const term = new Terminal({
       allowProposedApi: true,
-      cursorBlink: true,
-      fontFamily: resolveTerminalFontFamily(),
-      fontSize: resolveTerminalFontSize(compact),
-      lineHeight: 1.35,
-      scrollback: 5_000,
-      theme: buildTerminalTheme(),
+      cursorBlink: initial.cursorBlink,
+      cursorStyle: initial.cursorStyle,
+      fontFamily: initial.fontFamily,
+      fontSize: initial.fontSize,
+      fontWeight: initial.fontWeight,
+      fontWeightBold: initial.fontWeightBold,
+      lineHeight: initial.lineHeight,
+      macOptionIsMeta: false,
+      scrollback: initial.scrollback,
+      theme: initial.theme,
     })
 
     const fitAddon = new FitAddon()
@@ -256,105 +325,124 @@ export function TerminalPane({
     term.loadAddon(unicode11)
     term.unicode.activeVersion = '11'
 
-    term.open(container)
-
-    try {
-      fitAddon.fit()
-    } catch {
-      // Container may not have layout dimensions on first paint.
-    }
+    const searchAddon = new SearchAddon({
+      highlightLimit: TERMINAL_FIND_HIGHLIGHT_LIMIT,
+    })
+    term.loadAddon(searchAddon)
 
     let disposed = false
-    void document.fonts?.ready.then(() => {
-      if (disposed) return
-      term.options.fontFamily = resolveTerminalFontFamily()
-      if (engagedRef.current) {
-        fitInteractive()
-      } else {
-        term.refresh(0, Math.max(0, term.rows - 1))
-        scheduleMeasureOverflow()
-      }
-    })
+    let activeLayoutMap: ReadonlyMap<string, string> | null = null
+    const keyboard = getNavigatorKeyboard()
+    const refreshLayoutMap = () => {
+      void keyboard
+        ?.getLayoutMap?.()
+        .then((map) => {
+          if (!disposed) activeLayoutMap = map
+        })
+        .catch(() => {})
+    }
+    refreshLayoutMap()
+    keyboard?.addEventListener?.('layoutchange', refreshLayoutMap)
 
-    // Keep terminal colors and font size aligned with theme and text-size switches.
-    const syncAppearance = () => {
-      if (disposed) return
-      term.options.theme = buildTerminalTheme()
-      const nextFontSize = resolveTerminalFontSize(compact)
-      if (term.options.fontSize !== nextFontSize) {
-        term.options.fontSize = nextFontSize
+    const webLinksAddon = new WebLinksAddon(
+      createTerminalWebLinkHandler({
+        isMac,
+        openUrl: (url) => vela.openMessageLink(url),
+        onOpenStart: () => {
+          if (!disposed) setLinkError('')
+        },
+        onError: (cause, url) => {
+          if (!disposed) {
+            setLinkError(`Could not open ${url}: ${errorMessage(cause)}`)
+          }
+        },
+      }),
+    )
+    term.loadAddon(webLinksAddon)
+
+    const searchResultsSub =
+      searchAddon.onDidChangeResults(handleResultsChanged)
+
+    term.open(container)
+
+    if (document.fonts && document.fonts.status !== 'loaded') {
+      void document.fonts.ready.then(() => {
+        if (
+          disposed ||
+          fontsLoadedBeforeAttachRef.current ||
+          statusRef.current !== 'attached' ||
+          !visibleRef.current
+        ) {
+          return
+        }
+        refreshTerminalFontMetrics(term, readAppearance().fontFamily)
         if (engagedRef.current) {
           fitInteractive()
         } else {
           term.refresh(0, Math.max(0, term.rows - 1))
           scheduleMeasureOverflow()
         }
-      }
+      })
     }
-    const themeObserver = new MutationObserver(syncAppearance)
-    themeObserver.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: [
-        'data-theme',
-        'data-theme-preset',
-        'data-chat-size',
-        'style',
-      ],
-    })
-    const colorSchemeQuery =
-      typeof window.matchMedia === 'function'
-        ? window.matchMedia('(prefers-color-scheme: dark)')
-        : null
-    const contrastQuery =
-      typeof window.matchMedia === 'function'
-        ? window.matchMedia('(prefers-contrast: more)')
-        : null
-    const forcedColorsQuery =
-      typeof window.matchMedia === 'function'
-        ? window.matchMedia('(forced-colors: active)')
-        : null
-    colorSchemeQuery?.addEventListener('change', syncAppearance)
-    contrastQuery?.addEventListener('change', syncAppearance)
-    forcedColorsQuery?.addEventListener('change', syncAppearance)
 
-    // IME-safe key handling: never interfere with composition; handle macOS ⌘C / ⌘V cleanly.
-    term.attachCustomKeyEventHandler((ev) => {
-      if (ev.isComposing || ev.key === 'Process' || ev.keyCode === 229) {
-        return true
-      }
-      if (ev.metaKey && !ev.ctrlKey && !ev.altKey) {
-        const key = ev.key.toLowerCase()
-        if (key === 'c') {
-          if (ev.type === 'keydown' && term.hasSelection()) {
-            void navigator.clipboard?.writeText(term.getSelection())
-          }
-          return false
-        }
-        if (key === 'v') {
-          // Return false so Electron/Chromium fires the native paste event into xterm's textarea.
-          return false
-        }
-        if (key === 'j' && !ev.shiftKey) {
-          // Let ⌘J bubble to HerdrChatView so it cleanly closes the Terminal drawer.
-          return false
-        }
-      }
-      return true
-    })
+    const altState = createAltModifierState()
+    const onWindowKey = (ev: KeyboardEvent) =>
+      updateAltModifierState(altState, ev)
+    const onWindowBlur = () => resetAltModifierState(altState)
+    window.addEventListener('keydown', onWindowKey, true)
+    window.addEventListener('keyup', onWindowKey, true)
+    window.addEventListener('blur', onWindowBlur)
+
+    term.attachCustomKeyEventHandler(
+      createTerminalKeyHandler({
+        isMac,
+        getOptionAsMeta: () => optionAsMetaRef.current,
+        getLayoutMap: () => activeLayoutMap,
+        altState,
+        hasSelection: () => term.hasSelection(),
+        getSelection: () => term.getSelection(),
+        copyText: (text) => {
+          void navigator.clipboard?.writeText(text)
+        },
+        sendData: (data) => {
+          if (!visibleRef.current) return
+          if (!engagedRef.current) engage()
+          handleRef.current?.write(data)
+        },
+        clearTerminal: () => {
+          if (!visibleRef.current) return
+          clearTerminalScreen()
+        },
+        openFind: () => {
+          if (!visibleRef.current) return
+          openFind()
+        },
+      }),
+    )
 
     const dataSub = term.onData((data) => {
+      if (!visibleRef.current) return
       if (!engagedRef.current) engage()
       handleRef.current?.write(data)
     })
 
     const textarea = term.textarea
     const onFocus = () => {
+      if (!visibleRef.current) {
+        term.textarea?.blur()
+        return
+      }
       engage()
     }
     const onBlur = () => {
+      if (!visibleRef.current) return
+      const wasEngaged = engagedRef.current
+      pendingEngageFitRef.current = null
       engagedRef.current = false
       setEngaged(false)
-      handleRef.current?.focus(false)
+      if (wasEngaged) {
+        handleRef.current?.focus(false)
+      }
       scheduleMeasureOverflow()
     }
     textarea?.addEventListener('focus', onFocus)
@@ -362,9 +450,13 @@ export function TerminalPane({
 
     const viewportWrap = viewportWrapRef.current
     const resizeObserver = new ResizeObserver(() => {
+      if (!visibleRef.current) return
       // On herdr-core v0.1.23, RESIZE calls touch() immediately; only resize when actively engaged.
       if (!engagedRef.current) {
         scheduleMeasureOverflow()
+        if (stickWrapToBottomRef.current) {
+          scheduleWrapBottomScroll()
+        }
         return
       }
       fitInteractive()
@@ -374,253 +466,219 @@ export function TerminalPane({
 
     termRef.current = term
     fitRef.current = fitAddon
+    searchRef.current = searchAddon
 
     return () => {
       disposed = true
+      cancelWrapBottomScroll()
       if (measureRafRef.current !== null) {
         cancelAnimationFrame(measureRafRef.current)
         measureRafRef.current = null
       }
-      themeObserver.disconnect()
-      colorSchemeQuery?.removeEventListener('change', syncAppearance)
-      contrastQuery?.removeEventListener('change', syncAppearance)
-      forcedColorsQuery?.removeEventListener('change', syncAppearance)
+      window.removeEventListener('keydown', onWindowKey, true)
+      window.removeEventListener('keyup', onWindowKey, true)
+      window.removeEventListener('blur', onWindowBlur)
+      keyboard?.removeEventListener?.('layoutchange', refreshLayoutMap)
       resizeObserver.disconnect()
       textarea?.removeEventListener('focus', onFocus)
       textarea?.removeEventListener('blur', onBlur)
+      searchResultsSub.dispose()
       dataSub.dispose()
       term.dispose()
       termRef.current = null
       fitRef.current = null
+      searchRef.current = null
     }
-  }, [compact, engage, fitInteractive, scheduleMeasureOverflow])
+  }, [
+    cancelWrapBottomScroll,
+    clearTerminalScreen,
+    engage,
+    fitInteractive,
+    handleResultsChanged,
+    isMac,
+    openFind,
+    optionAsMetaRef,
+    readAppearance,
+    scheduleMeasureOverflow,
+    scheduleWrapBottomScroll,
+  ])
 
-  // Manage the single framed `terminal.attach` stream for (address, reconnectSeq).
-  useEffect(() => {
-    let cancelled = false
-    let activeHandle: HerdrAttachHandle | null = null
+  const { status, statusDetail, triggerReconnect } = useTerminalAttach({
+    address,
+    termRef,
+    fitRef,
+    viewportWrapRef,
+    handleRef,
+    autoFocusRef,
+    visibleRef,
+    engagedRef,
+    statusRef,
+    ptySizeRef,
+    stickWrapToBottomRef,
+    programmaticWrapScrollTopRef,
+    savedScrollRef,
+    fontsLoadedBeforeAttachRef,
+    setEngaged,
+    setOverflowCols,
+    setLinkError,
+    getProfileSnapshot,
+    getEffectiveAppearanceMode,
+    loadProfile,
+    applyAppearance,
+    syncPtySize,
+    scheduleMeasureOverflow,
+    scheduleWrapBottomScroll,
+  })
+
+  // Preserve live attach stream & scroll position across hidden <-> visible toggles.
+  useLayoutEffect(() => {
+    const wasVisible = prevVisibleRef.current
+    prevVisibleRef.current = visible
+    if (wasVisible === visible) return
+
+    const term = termRef.current
+    const wrap = viewportWrapRef.current
+
+    if (!visible) {
+      savedScrollRef.current = captureTerminalScrollSnapshot(
+        term,
+        wrap,
+        stickWrapToBottomRef.current,
+      )
+      cancelWrapBottomScroll()
+      if (measureRafRef.current !== null) {
+        cancelAnimationFrame(measureRafRef.current)
+        measureRafRef.current = null
+      }
+      pendingEngageFitRef.current = null
+      engagedRef.current = false
+      setEngaged(false)
+      setOverflowCols(null)
+      handleRef.current?.focus(false)
+      dismissFind()
+      const activeEl = document.activeElement
+      if (
+        activeEl instanceof HTMLElement &&
+        rootRef.current?.contains(activeEl)
+      ) {
+        activeEl.blur()
+      }
+      term?.textarea?.blur()
+      return
+    }
+
+    const saved = savedScrollRef.current
+    savedScrollRef.current = null
+    restoreTerminalScrollOnShow({
+      term,
+      wrap,
+      saved,
+      autoFocus: autoFocusRef.current,
+      stickWrapToBottom: stickWrapToBottomRef,
+      programmaticWrapScrollTop: programmaticWrapScrollTopRef,
+      engage,
+      scheduleWrapBottomScroll,
+      scheduleMeasureOverflow,
+    })
+  }, [
+    cancelWrapBottomScroll,
+    dismissFind,
+    engage,
+    scheduleMeasureOverflow,
+    scheduleWrapBottomScroll,
+    visible,
+  ])
+
+  // Fit & resize once AFTER `engaged` commits `overflow-hidden` to DOM (removing classic
+  // scrollbar gutters before measuring so clicking or ⌘J-engaging emits strictly 1 RESIZE).
+  useLayoutEffect(() => {
+    void engageSeq
+    const pending = pendingEngageFitRef.current
+    if (!pending) return
+    if (!visible || !engagedRef.current) {
+      pendingEngageFitRef.current = null
+      return
+    }
+    if (!engaged) return
+    pendingEngageFitRef.current = null
     const term = termRef.current
     const fitAddon = fitRef.current
-
-    if (!term) return
-
-    const shouldAutoFocus = autoFocusRef.current && reconnectSeq === 0
-    engagedRef.current = shouldAutoFocus
-    setEngaged(shouldAutoFocus)
-    ptySizeRef.current = null
-    updateStatus('connecting')
-    setStatusDetail('')
-    term.reset()
-
-    if (fitAddon) {
+    if (!term || !fitAddon) return
+    const rect = containerRef.current?.getBoundingClientRect()
+    if (!rect || (rect.width >= 24 && rect.height >= 24)) {
       try {
         fitAddon.fit()
       } catch {
-        // Use current cols/rows if container is not measurable yet.
+        // Ignore transient layout measurement failures.
       }
     }
-
-    const cols = Math.max(1, term.cols || 80)
-    const rows = Math.max(1, term.rows || 24)
-    const shouldResume = !shouldAutoFocus
-
-    void vela.herdr
-      .attach(
-        {
-          terminal: address,
-          cols,
-          rows,
-          observe: false,
-          resizeNotifications: true,
-          resumed: shouldResume,
-        },
-        (event) => {
-          if (cancelled) return
-          if (event.type === 'data') {
-            const bytes = event.data
-            const byteLength = bytes.byteLength
-            term.write(bytes, () => {
-              if (!cancelled && activeHandle) {
-                activeHandle.ack(byteLength)
-              }
-            })
-            return
-          }
-          if (event.type === 'resize') {
-            if (event.cols > 0 && event.rows > 0) {
-              ptySizeRef.current = { cols: event.cols, rows: event.rows }
-              if (!engagedRef.current) {
-                try {
-                  term.resize(event.cols, event.rows)
-                } catch {
-                  // Ignore out-of-range resize from remote during teardown.
-                }
-                scheduleMeasureOverflow()
-              }
-            }
-            return
-          }
-          if (event.type === 'closed') {
-            activeHandle = null
-            handleRef.current = null
-            updateStatus('closed')
-            setStatusDetail(formatCloseReason(event.reason))
-            if (document.visibilityState !== 'visible') {
-              disconnectedInBackgroundRef.current = true
-            }
-          }
-        },
-      )
-      .then(
-        (handle) => {
-          if (cancelled) {
-            void handle.close().catch(() => {})
-            return
-          }
-          activeHandle = handle
-          handleRef.current = handle
-          ptySizeRef.current = {
-            cols: handle.terminal.cols,
-            rows: handle.terminal.rows,
-          }
-          disconnectedInBackgroundRef.current = false
-          autoReattachedRef.current = false
-          updateStatus('attached')
-          setStatusDetail('')
-          if (shouldAutoFocus || engagedRef.current) {
-            engagedRef.current = true
-            setEngaged(true)
-            setOverflowCols(null)
-            term.focus()
-            if (
-              term.cols > 0 &&
-              term.rows > 0 &&
-              (handle.terminal.cols !== term.cols ||
-                handle.terminal.rows !== term.rows)
-            ) {
-              ptySizeRef.current = { cols: term.cols, rows: term.rows }
-              handle.resize(term.cols, term.rows)
-            }
-            handle.focus(true)
-          } else {
-            const remoteCols = handle.terminal.cols
-            const remoteRows = handle.terminal.rows
-            if (
-              remoteCols > 0 &&
-              remoteRows > 0 &&
-              (remoteCols !== term.cols || remoteRows !== term.rows)
-            ) {
-              try {
-                term.resize(remoteCols, remoteRows)
-              } catch {
-                // Keep existing dimensions if resize fails.
-              }
-            }
-            scheduleMeasureOverflow()
-          }
-        },
-        (cause) => {
-          if (cancelled) return
-          updateStatus('error')
-          setStatusDetail(errorMessage(cause))
-          if (document.visibilityState !== 'visible') {
-            disconnectedInBackgroundRef.current = true
-          }
-        },
-      )
-
-    return () => {
-      cancelled = true
-      const toClose = activeHandle
-      activeHandle = null
-      if (handleRef.current === toClose) handleRef.current = null
-      if (toClose) {
-        void toClose.close().catch(() => {})
-      }
+    syncPtySize(handleRef.current, term)
+    if (pending.followBottom) {
+      term.scrollToBottom()
+    } else if (pending.preserveViewportY !== null) {
+      term.scrollToLine(pending.preserveViewportY)
     }
-  }, [address, reconnectSeq, scheduleMeasureOverflow, updateStatus])
+  }, [engaged, engageSeq, syncPtySize, visible])
 
   // Re-evaluate unfocused horizontal overflow whenever engagement or attach status changes.
   useEffect(() => {
-    if (engaged || status !== 'attached') {
+    if (!visible || engaged || status !== 'attached') {
       setOverflowCols(null)
       return
     }
     scheduleMeasureOverflow()
-  }, [engaged, status, scheduleMeasureOverflow])
+  }, [visible, engaged, status, scheduleMeasureOverflow])
 
-  // Engage cleanly when `autoFocus` flips to true on an already-mounted terminal pane.
+  // Engage cleanly when `autoFocus` flips to true on an already-mounted visible terminal pane.
   useEffect(() => {
-    if (!autoFocus) return
+    if (!autoFocus || !visible || engagedRef.current) return
     termRef.current?.focus()
     engage()
-  }, [autoFocus, engage])
-
-  // Auto-reattach once when returning to visible after a background disconnect.
-  useEffect(() => {
-    const onVisibilityChange = () => {
-      if (document.visibilityState !== 'visible') return
-      if (
-        disconnectedInBackgroundRef.current &&
-        !autoReattachedRef.current &&
-        !handleRef.current
-      ) {
-        autoReattachedRef.current = true
-        disconnectedInBackgroundRef.current = false
-        setReconnectSeq((n) => n + 1)
-      }
-    }
-    document.addEventListener('visibilitychange', onVisibilityChange)
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibilityChange)
-    }
-  }, [])
+  }, [autoFocus, visible, engage])
 
   return (
     <div
+      ref={rootRef}
       className={cn(styles.root, compact && styles.rootCompact, className)}
+      style={{
+        backgroundColor: surface.background,
+        borderColor: surface.borderColor,
+        color: surface.foreground,
+      }}
       data-terminal-pane="true"
       data-terminal-address={address}
       data-terminal-status={status}
+      data-terminal-visible={visible ? 'true' : 'false'}
+      data-terminal-light={surface.isLight ? 'true' : 'false'}
     >
-      {status !== 'attached' ? (
-        <div className={styles.statusBar} role="status">
-          <span className={styles.statusText}>
-            {status === 'connecting'
-              ? 'Connecting…'
-              : statusDetail || 'Disconnected'}
-          </span>
-          {status === 'closed' || status === 'error' ? (
-            <button
-              type="button"
-              className={styles.reconnectBtn}
-              onClick={triggerReconnect}
-            >
-              Reconnect
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-      {!engaged && status === 'attached' && overflowCols !== null ? (
-        <button
-          type="button"
-          className={styles.fitPill}
-          data-terminal-fit-pill="true"
-          data-terminal-overflow-cols={String(overflowCols)}
-          title={`Terminal is ${overflowCols} columns wide — click to fit this pane`}
-          aria-label={`Fit width (${overflowCols} columns)`}
-          onPointerDown={(event) => {
-            event.stopPropagation()
-          }}
-          onClick={() => {
-            engage()
-            termRef.current?.focus()
-          }}
-        >
-          <MoveHorizontal size={11} aria-hidden="true" />
-          <span>Fit width</span>
-        </button>
-      ) : null}
+      <TerminalPaneChrome
+        status={status}
+        statusDetail={statusDetail}
+        linkError={linkError}
+        surface={surface}
+        showFitPill={!find.open && visible && !engaged && status === 'attached'}
+        overflowCols={overflowCols}
+        onReconnect={triggerReconnect}
+        onDismissLinkError={() => setLinkError('')}
+        onFitWidth={() => {
+          engage()
+          termRef.current?.focus()
+        }}
+      />
+      <TerminalFindBar
+        open={find.open}
+        focusSeq={find.focusSeq}
+        query={find.query}
+        resultIndex={find.resultIndex}
+        resultCount={find.resultCount}
+        hasSearched={find.hasSearched}
+        surface={surface}
+        isMac={isMac}
+        onQueryChange={find.handleQueryChange}
+        onFindNext={find.findNext}
+        onFindPrevious={find.findPrevious}
+        onClose={find.closeFind}
+      />
       <div
         ref={viewportWrapRef}
         role="application"
@@ -630,13 +688,64 @@ export function TerminalPane({
           styles.viewportWrap,
           !engaged && styles.viewportWrapScrollable,
         )}
+        style={
+          !engaged
+            ? { scrollbarColor: `${surface.borderColor} transparent` }
+            : undefined
+        }
         data-terminal-engaged={engaged ? 'true' : 'false'}
-        onPointerDown={(event) => {
+        onScroll={(event) => {
+          if (!visibleRef.current || engagedRef.current) return
           const wrap = event.currentTarget
-          const rect = wrap.getBoundingClientRect()
+          const programmaticTarget = programmaticWrapScrollTopRef.current
           if (
-            event.clientY > rect.top + wrap.clientHeight ||
-            event.clientX > rect.left + wrap.clientWidth
+            programmaticTarget !== null &&
+            Math.abs(wrap.scrollTop - programmaticTarget) <= 2
+          ) {
+            programmaticWrapScrollTopRef.current = null
+            return
+          }
+          programmaticWrapScrollTopRef.current = null
+          stickWrapToBottomRef.current = isViewportWrapAtBottom(wrap)
+        }}
+        onKeyDown={(event) => {
+          if (!visibleRef.current || event.defaultPrevented) return
+          const action = matchTerminalWrapperShortcut(
+            {
+              key: event.key,
+              keyCode: event.keyCode,
+              metaKey: event.metaKey,
+              ctrlKey: event.ctrlKey,
+              altKey: event.altKey,
+              shiftKey: event.shiftKey,
+              isComposing: event.nativeEvent.isComposing,
+            },
+            isMac,
+          )
+          if (!action) return
+          event.preventDefault()
+          event.stopPropagation()
+          if (event.repeat) return
+          if (action === 'find') openFind()
+          else clearTerminalScreen()
+        }}
+        onPointerDown={(event) => {
+          if (!visibleRef.current) return
+          const wrap = event.currentTarget
+          if (
+            isPointerOnViewportScrollbar(
+              {
+                rect: wrap.getBoundingClientRect(),
+                clientLeft: wrap.clientLeft,
+                clientTop: wrap.clientTop,
+                clientWidth: wrap.clientWidth,
+                clientHeight: wrap.clientHeight,
+                scrollWidth: wrap.scrollWidth,
+                scrollHeight: wrap.scrollHeight,
+              },
+              event.clientX,
+              event.clientY,
+            )
           ) {
             return
           }
@@ -644,7 +753,18 @@ export function TerminalPane({
           termRef.current?.focus()
         }}
       >
-        <div ref={containerRef} className={styles.viewport} />
+        <div
+          ref={containerRef}
+          className={styles.viewport}
+          style={
+            fontLigatures
+              ? undefined
+              : {
+                  fontVariantLigatures: 'none',
+                  fontFeatureSettings: '"calt" 0, "clig" 0, "liga" 0',
+                }
+          }
+        />
       </div>
     </div>
   )
