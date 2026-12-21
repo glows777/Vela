@@ -216,4 +216,42 @@ describe('OverlayLayerStack', () => {
     expect(stack.handleKeyDown(esc.event)).toBe(false)
     expect(dismissed).toEqual([])
   })
+
+  test('Dialog over Drawer blocks app shortcuts until Dialog pops while leaving Drawer open', () => {
+    const stack = createOverlayStack()
+    const dismissed: string[] = []
+
+    const unDrawer = stack.push({
+      id: 'threads-drawer',
+      kind: 'sheet',
+      blocksAppShortcuts: false,
+      onDismiss: () => {
+        dismissed.push('drawer')
+        unDrawer()
+      },
+    })
+    expect(stack.isBlocked()).toBe(false)
+
+    const unDialog = stack.push({
+      id: 'project-settings-dialog',
+      kind: 'dialog',
+      blocksAppShortcuts: true,
+      onDismiss: () => {
+        dismissed.push('dialog')
+        unDialog()
+      },
+    })
+    expect(stack.isBlocked()).toBe(true)
+
+    const esc1 = makeEscapeEvent()
+    expect(stack.handleKeyDown(esc1.event)).toBe(true)
+    expect(dismissed).toEqual(['dialog'])
+    expect(stack.isBlocked()).toBe(false)
+    expect(stack.top()?.id).toBe('threads-drawer')
+
+    const esc2 = makeEscapeEvent()
+    expect(stack.handleKeyDown(esc2.event)).toBe(true)
+    expect(dismissed).toEqual(['dialog', 'drawer'])
+    expect(stack.top()).toBeUndefined()
+  })
 })

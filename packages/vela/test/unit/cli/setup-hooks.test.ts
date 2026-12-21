@@ -1,6 +1,12 @@
 import { afterEach, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { tempDir } from '../../../../../test/support/vela.ts'
 import {
@@ -220,3 +226,88 @@ test('hooksSetup fails loudly on malformed JSON without overwriting user files',
   expect(out.join('')).toContain('is not valid JSON')
   expect(readFileSync(claudePath, 'utf8')).toBe('{broken json')
 })
+
+test('hooksSetup does not partially write Claude settings when Codex hooks.json is malformed or has invalid shape', async () => {
+  const dir = tempDir()
+  dirs.push(dir)
+  const claudePath = join(dir.path, '.claude', 'settings.json')
+  const codexPath = join(dir.path, '.codex', 'hooks.json')
+  mkdirSync(join(dir.path, '.claude'), { recursive: true })
+  mkdirSync(join(dir.path, '.codex'), { recursive: true })
+  writeFileSync(claudePath, '{"env":{"A":"1"}}\n')
+
+  for (const invalidCodex of [
+    '{broken',
+    '[]',
+    '{"hooks":[]}',
+    '{"hooks":{"SessionStart":"not-an-array"}}',
+  ]) {
+    writeFileSync(codexPath, invalidCodex)
+    const out: string[] = []
+    const code = await hooksSetup({
+      homeDir: dir.path,
+      interactive: false,
+      yes: true,
+      write: (text) => out.push(text),
+    })
+    expect(code).toBe(1)
+    expect(readFileSync(claudePath, 'utf8')).toBe('{"env":{"A":"1"}}\n')
+    expect(readFileSync(codexPath, 'utf8')).toBe(invalidCodex)
+  }
+})
+
+test.skipIf(process.platform === 'win32')(
+  'installed SessionStart hooks invoke hc label with session/thread id when HC_TERMINAL_ID is set',
+  () => {
+    const dir = tempDir()
+    dirs.push(dir)
+    const binDir = join(dir.path, 'bin')
+    const logFile = join(dir.path, 'hc-calls.log')
+    mkdirSync(binDir, { recursive: true })
+    const fakeHc = join(binDir, 'hc')
+    writeFileSync(fakeHc, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${logFile}"\n`)
+    chmodSync(fakeHc, 0o755)
+
+    const plans = planHerdrHooksSetup({ homeDir: dir.path })
+    const claudeDoc = JSON.parse(plans[0]!.afterText) as {
+      hooks: { SessionStart: Array<{ hooks: Array<{ command: string }> }> }
+    }
+    const codexDoc = JSON.parse(plans[1]!.afterText) as {
+      hooks: { SessionStart: Array<{ hooks: Array<{ command: string }> }> }
+    }
+
+    const extractShell = (cmd: string) =>
+      cmd.replace(/^\/bin\/sh -c '/, '').slice(0, -1)
+
+    const claudeRes = spawnSync(
+      '/bin/sh',
+      ['-c', extractShell(claudeDoc.hooks.SessionStart[0]!.hooks[0]!.command)],
+      {
+        env: {
+          PATH: `${binDir}:/usr/bin:/bin`,
+          HC_TERMINAL_ID: 'term-claude-1',
+        },
+        input: JSON.stringify({ session_id: 'uuid-c-123' }),
+        encoding: 'utf8',
+      },
+    )
+    const codexRes = spawnSync(
+      '/bin/sh',
+      ['-c', extractShell(codexDoc.hooks.SessionStart[0]!.hooks[0]!.command)],
+      {
+        env: {
+          PATH: `${binDir}:/usr/bin:/bin`,
+          HC_TERMINAL_ID: 'term-codex-1',
+        },
+        input: JSON.stringify({ thread_id: 'uuid-x-456' }),
+        encoding: 'utf8',
+      },
+    )
+    expect(claudeRes.status).toBe(0)
+    expect(codexRes.status).toBe(0)
+    expect(readFileSync(logFile, 'utf8').trim().split('\n')).toEqual([
+      'label term-claude-1 vela.session=claude:id:uuid-c-123 vela.phase=idle',
+      'label term-codex-1 vela.session=codex:id:uuid-x-456 vela.phase=idle',
+    ])
+  },
+)

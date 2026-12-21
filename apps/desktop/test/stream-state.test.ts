@@ -1716,3 +1716,206 @@ test('replayed tool events preserve durationMs and never fabricate 0ms/1ms when 
   )
   expect(state.messages[sessionId]?.[0]?.tools?.[1]?.durationMs).toBe(450)
 })
+
+test('commitLiveStep does not wipe step-2 deltas or live_turn_snapshot when step_committed arrives before local message', () => {
+  const sessionId = 'local-race-step2'
+  const runId = 'run-race-1'
+  const step1Msg: Message = {
+    id: 'a-step-1',
+    sessionId,
+    role: 'assistant',
+    text: 'Step 1 finished',
+    tools: [{ id: 'tool-1', name: 'bash', status: 'done' }],
+    createdAt: '2026-12-21T10:00:01.000Z',
+  }
+
+  // Case A: live_turn_patch step_committed + step-2 deltas arrive before { type: 'local', type: 'message' }.
+  let snapshot: Snapshot = initialSnapshot
+  const attempts = new Map<string, LiveFailure>()
+  const publish = (change: Partial<Snapshot>) => {
+    snapshot = { ...snapshot, ...change }
+  }
+  const mergeMessages = (
+    id: string,
+    incoming: Message[],
+    handedOver?: Record<string, LiveStreamState>,
+  ) => {
+    publish({
+      messages: {
+        ...snapshot.messages,
+        [id]: mergeSessionMessages(snapshot.messages[id] ?? [], incoming),
+      },
+      ...(handedOver ? { streams: handedOver } : {}),
+    })
+  }
+  const applyStream = (
+    event: Parameters<typeof applyStreamEvent>[0]['event'],
+  ) => {
+    publish(
+      applyStreamEvent({
+        streams: snapshot.streams,
+        messages: snapshot.messages,
+        finishedRuns: snapshot.finishedRuns,
+        channel: 'local',
+        event,
+      }),
+    )
+  }
+
+  applyStream({
+    type: 'live_turn_patch',
+    sessionId,
+    baseRevision: 0,
+    revision: 1,
+    durableThroughSeq: 1,
+    patch: { kind: 'run_started', runId },
+  })
+  applyStream({
+    type: 'live_turn_patch',
+    sessionId,
+    baseRevision: 1,
+    revision: 2,
+    durableThroughSeq: 1,
+    patch: {
+      kind: 'deltas',
+      runId,
+      ops: [{ kind: 'text_delta', contentIndex: 0, delta: 'Step 1 finished' }],
+    },
+  })
+  applyStream({
+    type: 'live_turn_patch',
+    sessionId,
+    baseRevision: 2,
+    revision: 3,
+    durableThroughSeq: 2,
+    patch: {
+      kind: 'step_committed',
+      runId,
+      messageId: step1Msg.id,
+      role: 'assistant',
+      committedToolIds: ['tool-1'],
+      stepText: 'Step 1 finished',
+      stepThinking: '',
+      stepBlocks: [{ type: 'text', text: 'Step 1 finished', index: 0 }],
+    },
+  })
+  applyStream({
+    type: 'live_turn_patch',
+    sessionId,
+    baseRevision: 3,
+    revision: 4,
+    durableThroughSeq: 2,
+    patch: {
+      kind: 'deltas',
+      runId,
+      ops: [
+        { kind: 'thinking_delta', contentIndex: 0, delta: 'Step 2 thought' },
+        { kind: 'text_delta', contentIndex: 1, delta: 'Step 2 reply' },
+        {
+          kind: 'toolcall_end',
+          contentIndex: 2,
+          toolCallId: 'tool-2',
+          toolName: 'read_file',
+        },
+      ],
+    },
+  })
+
+  // Delayed local message commit for step 1 arrives after step 2 is already live.
+  applyLocalEventState({
+    value: { type: 'message', sessionId, runId, data: step1Msg },
+    snapshot,
+    attempts,
+    publish,
+    mergeSessions: () => {},
+    mergeMessages,
+  })
+
+  const liveAfterStep1Message = visibleStream(
+    snapshot.streams,
+    sessionId,
+    snapshot.messages[sessionId] ?? [],
+  )
+  expect(liveAfterStep1Message?.revision).toBe(4)
+  expect(liveAfterStep1Message?.thinking).toBe('Step 2 thought')
+  expect(liveAfterStep1Message?.text).toBe('Step 2 reply')
+  expect(liveAfterStep1Message?.tools.map((t) => t.id)).toEqual(['tool-2'])
+})
+
+test('commitLiveStep does not wipe live_turn_snapshot when snapshot hydrates before local message', () => {
+  const sessionId = 'local-race-snapshot'
+  const runId = 'run-race-2'
+  const step1Msg: Message = {
+    id: 'a-step-1b',
+    sessionId,
+    role: 'assistant',
+    text: 'Step 1 finished',
+    tools: [{ id: 'tool-1b', name: 'bash', status: 'done' }],
+    createdAt: '2026-12-21T10:00:01.000Z',
+  }
+
+  // live_turn_snapshot for step 2 hydrates before delayed { type: 'local', type: 'message' } for step 1.
+  let snapB: Snapshot = initialSnapshot
+  const publishB = (change: Partial<Snapshot>) => {
+    snapB = { ...snapB, ...change }
+  }
+  const mergeMessagesB = (
+    id: string,
+    incoming: Message[],
+    handedOver?: Record<string, LiveStreamState>,
+  ) => {
+    publishB({
+      messages: {
+        ...snapB.messages,
+        [id]: mergeSessionMessages(snapB.messages[id] ?? [], incoming),
+      },
+      ...(handedOver ? { streams: handedOver } : {}),
+    })
+  }
+  publishB(
+    applyStreamEvent({
+      streams: snapB.streams,
+      messages: snapB.messages,
+      finishedRuns: snapB.finishedRuns,
+      channel: 'local',
+      event: {
+        type: 'live_turn_snapshot',
+        sessionId,
+        revision: 4,
+        durableThroughSeq: 2,
+        liveTurn: {
+          sessionId,
+          runId,
+          revision: 4,
+          durableThroughSeq: 2,
+          status: 'streaming',
+          text: 'Hydrated step 2',
+          thinking: 'Hydrated reasoning',
+          thinkingActive: false,
+          blocks: [
+            { type: 'thinking', text: 'Hydrated reasoning', index: 0 },
+            { type: 'text', text: 'Hydrated step 2', index: 1 },
+          ],
+          tools: [{ id: 'tool-2b', name: 'bash', status: 'running' }],
+          lastCommittedMessageId: step1Msg.id,
+        },
+      },
+    }),
+  )
+  applyLocalEventState({
+    value: { type: 'message', sessionId, runId, data: step1Msg },
+    snapshot: snapB,
+    attempts: new Map<string, LiveFailure>(),
+    publish: publishB,
+    mergeSessions: () => {},
+    mergeMessages: mergeMessagesB,
+  })
+  const liveB = visibleStream(
+    snapB.streams,
+    sessionId,
+    snapB.messages[sessionId] ?? [],
+  )
+  expect(liveB?.text).toBe('Hydrated step 2')
+  expect(liveB?.thinking).toBe('Hydrated reasoning')
+  expect(liveB?.tools.map((t) => t.id)).toEqual(['tool-2b'])
+})

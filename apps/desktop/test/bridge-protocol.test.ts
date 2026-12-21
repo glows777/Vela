@@ -47,6 +47,13 @@ import {
 import { encodeQrMatrix, renderTerminalQr } from '../src/bridge/qr.ts'
 import { HcReplyError } from '../src/main/herdr/client.ts'
 import {
+  BRIDGE_MAX_JSON_BYTES,
+  parseBridgeClientFrameFromRaw,
+} from '../src/shared/protocol/bridge-contract.ts'
+import { parseContractRequest } from '../src/shared/protocol/contract.ts'
+import { validateAttachControlPayload } from '../src/shared/protocol/herdr-contract.ts'
+import { MAX_PUT_BASE64_LENGTH } from '../src/shared/protocol/herdr-input-schemas.ts'
+import {
   CANONICAL_PROTOCOL_MODELS,
   HOST_PROTOCOL_CONTRACTS,
 } from '../src/shared/protocol/index.ts'
@@ -496,5 +503,180 @@ describe('Host Bridge isolation, auth, binary PTY, pairing QR, and LaunchAgent',
       const { importedFiles } = ts.preProcessFile(source, true, true)
       expect(importedFiles.some((imp) => imp.fileName === 'zod')).toBe(false)
     }
+  })
+
+  test('shared/protocol Zod boundaries reject oversized UTF-8 payloads, control chars, invalid schemes, and missing fields', () => {
+    // 1. Bridge client frame byte-length & header bounds (including multi-byte UTF-8 < 16M chars but > 16 MiB bytes).
+    const multiByteOverLimit = `{"type":"req","id":"r1","scope":"bridge","payload":{"method":"getBridgeInfo","pad":"${'中'.repeat(6_000_000)}"}}`
+    expect(multiByteOverLimit.length).toBeLessThan(BRIDGE_MAX_JSON_BYTES)
+    expect(() => parseBridgeClientFrameFromRaw(multiByteOverLimit)).toThrow(
+      'byte limit',
+    )
+
+    for (const badId of ['', 'a'.repeat(129), 'bad\x00id', 'bad\x7fid']) {
+      expect(() =>
+        parseBridgeClientFrameFromRaw(
+          JSON.stringify({
+            type: 'req',
+            id: badId,
+            scope: 'bridge',
+            payload: { method: 'getBridgeInfo' },
+          }),
+        ),
+      ).toThrow('Request id')
+    }
+    expect(() =>
+      parseBridgeClientFrameFromRaw(
+        JSON.stringify({ type: 'req', id: 'r1', scope: 'bridge', payload: [] }),
+      ),
+    ).toThrow('JSON object')
+    expect(() =>
+      parseBridgeClientFrameFromRaw(
+        JSON.stringify({ type: 'attachControl', payload: 'bad' }),
+      ),
+    ).toThrow('attachControl payload must be an object')
+
+    // 2. Notification webhook URLs reject ws://, wss://, file://, javascript:, control chars, and > 2048 chars.
+    for (const badUrl of [
+      'ws://bridge.example.test/hook',
+      'wss://bridge.example.test/hook',
+      'file:///etc/passwd',
+      'javascript:alert(1)',
+      'https://bridge.example.test/\nline',
+      `https://bridge.example.test/${'a'.repeat(2040)}`,
+    ]) {
+      expect(() =>
+        validateNotificationSettingsPatch({ barkUrl: badUrl }),
+      ).toThrow()
+    }
+    expect(() =>
+      validateNotificationSettingsPatch({ barkGroup: 'bad\x1fgroup' }),
+    ).toThrow('printable characters')
+    expect(() =>
+      validateNotificationSettingsPatch({ barkGroup: 'g'.repeat(129) }),
+    ).toThrow('printable characters')
+
+    // 3. Workspace Inspector Zod contract rejects traversal, NUL, bad SHAs, out-of-range limits, and missing fields.
+    const workspace = HOST_PROTOCOL_CONTRACTS.workspace
+    for (const badPath of [
+      '../secret',
+      'src/../../secret',
+      '/etc/passwd',
+      'src\\file.ts',
+      'bad\0.ts',
+    ]) {
+      expect(() =>
+        parseContractRequest(workspace, {
+          method: 'readFile',
+          target: { kind: 'session', sessionId: 's1' },
+          path: badPath,
+        }),
+      ).toThrow()
+    }
+    expect(() =>
+      parseContractRequest(workspace, {
+        method: 'commit',
+        target: { kind: 'herdr', address: 't1' },
+        message: '   ',
+      }),
+    ).toThrow('Commit message cannot be empty')
+    expect(() =>
+      parseContractRequest(workspace, {
+        method: 'commit',
+        target: { kind: 'herdr', address: 't1' },
+        message: 'a'.repeat(64 * 1024 + 1),
+      }),
+    ).toThrow('exceeds')
+    expect(() =>
+      parseContractRequest(workspace, {
+        method: 'gitCommitDetail',
+        target: { kind: 'session', sessionId: 's1' },
+        sha: 'xyz',
+      }),
+    ).toThrow('Invalid Git commit SHA')
+    expect(() =>
+      parseContractRequest(workspace, {
+        method: 'gitLog',
+        target: { kind: 'session', sessionId: 's1' },
+        limit: 0,
+      }),
+    ).toThrow('limit must be an integer')
+    expect(() =>
+      parseContractRequest(workspace, {
+        method: 'stage',
+        target: { kind: 'session', sessionId: 's1' },
+        paths: [],
+      }),
+    ).toThrow('paths must be')
+
+    // 4. Herdr Zod contract rejects control chars, oversized payloads, bad attachControl bounds, and missing fields.
+    const herdr = HOST_PROTOCOL_CONTRACTS.herdr
+    expect(() => parseContractRequest(herdr, { method: 'get' })).toThrow(
+      'terminal',
+    )
+    expect(() =>
+      parseContractRequest(herdr, { method: 'launchAgent', intent: {} }),
+    ).toThrow('agent')
+    expect(() =>
+      parseContractRequest(herdr, {
+        method: 'getModelControl',
+        terminal: 't\x85bad',
+      }),
+    ).toThrow('valid identifier')
+    expect(() =>
+      parseContractRequest(herdr, {
+        method: 'applyModelChange',
+        input: {
+          terminal: 't1',
+          binding: 'b1',
+          change: { kind: 'model', model: 'bad model' },
+        },
+      }),
+    ).toThrow('without spaces or control characters')
+    expect(() =>
+      parseContractRequest(herdr, {
+        method: 'put',
+        terminal: 't1',
+        name: '../evil.png',
+        dataBase64: 'AAAA',
+      }),
+    ).toThrow('plain filename')
+    expect(() =>
+      parseContractRequest(herdr, {
+        method: 'put',
+        terminal: 't1',
+        name: 'ok.png',
+        dataBase64: 'A'.repeat(MAX_PUT_BASE64_LENGTH + 1),
+      }),
+    ).toThrow('exceeds')
+    expect(() =>
+      parseContractRequest(herdr, {
+        method: 'keys',
+        terminal: 't1',
+        keys: [],
+      }),
+    ).toThrow('non-empty array')
+    expect(() =>
+      parseContractRequest(herdr, {
+        method: 'attach',
+        streamId: 's1',
+        opts: { terminal: 't1', cols: 0, rows: 24 },
+      }),
+    ).toThrow('cols must be an integer')
+    expect(() =>
+      validateAttachControlPayload({
+        type: 'write',
+        streamId: 's1',
+        data: new Uint8Array(16 * 1024 * 1024 + 1),
+      }),
+    ).toThrow('frame limit')
+    expect(() =>
+      validateAttachControlPayload({
+        type: 'resize',
+        streamId: 's1',
+        cols: 80,
+        rows: 65_536,
+      }),
+    ).toThrow('rows must be an integer')
   })
 })

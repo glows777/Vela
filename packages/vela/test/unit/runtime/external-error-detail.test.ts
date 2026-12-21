@@ -558,3 +558,38 @@ test('WireErrorClassifier maps all 6 ClassifiedWireError variants 1:1 onto Agent
   expect(unknown.message.length).toBeLessThanOrEqual(200)
   expect(unknown.message).not.toContain('secret123')
 })
+
+test('WireErrorClassifier.toRunFailure never leaks raw credentials on non-WireError failures', () => {
+  const authFail = WireErrorClassifier.toRunFailure(
+    'codex',
+    new Error(
+      'Transport error: 401 Unauthorized Authorization: Bearer sk-proj-secret999 token=my-secret-token',
+    ),
+  )
+  expect(authFail.errorKind).toBe('auth')
+  expect(authFail.error).not.toContain('sk-proj-secret999')
+  expect(authFail.error).not.toContain('my-secret-token')
+
+  const unknownFail = WireErrorClassifier.toRunFailure(
+    'pi',
+    new Error(
+      'Unexpected failure with https://user:pass@proxy.local and x-api-key: xk-secret-123 and sk-ant-12345678',
+    ),
+  )
+  expect(unknownFail.errorKind).toBe('unknown')
+  expect(unknownFail.error).not.toContain('user:pass')
+  expect(unknownFail.error).not.toContain('xk-secret-123')
+  expect(unknownFail.error).not.toContain('sk-ant-12345678')
+})
+
+test('sanitizeErrorDetail redacts non-bearer Authorization schemes and password-only URL userinfo', () => {
+  const apiKeyHeader = sanitizeErrorDetail(
+    'Authorization: ApiKey my-super-secret-key-123',
+  )
+  expect(apiKeyHeader).not.toContain('my-super-secret-key-123')
+
+  const passwordOnlyUrl = sanitizeErrorDetail(
+    'https://:secretpass@proxy.local/v1',
+  )
+  expect(passwordOnlyUrl).not.toContain('secretpass')
+})

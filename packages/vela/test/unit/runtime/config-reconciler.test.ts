@@ -104,3 +104,40 @@ test('PeerConfigReconciler serializes config reconciliation with turn admission 
   expect(order).toEqual(['reconcile:start', 'reconcile:end', 'turn:admitted'])
   expect(reconciler.reconciling).toBe(false)
 })
+
+test('PeerConfigReconciler releases mutex cleanly for queued admitTurn when apply fails (#900, #887)', async () => {
+  const reconciler = createPeerConfigReconciler('codex', {
+    model: 'm1',
+    effort: 'low',
+  })
+  const order: string[] = []
+  const gate = Promise.withResolvers<void>()
+
+  const failed = reconciler
+    .reconcile({ model: 'm2' }, async () => {
+      order.push('reconcile:start')
+      await gate.promise
+      order.push('reconcile:throw')
+      throw new Error('apply failed')
+    })
+    .catch((err: Error) => {
+      order.push(`reconcile:caught:${err.message}`)
+    })
+
+  const turn = reconciler.admitTurn(() => {
+    order.push('turn:admitted')
+    return 'turn-ok'
+  })
+
+  gate.resolve()
+  await failed
+  expect(await turn).toBe('turn-ok')
+  expect(order).toEqual([
+    'reconcile:start',
+    'reconcile:throw',
+    'turn:admitted',
+    'reconcile:caught:apply failed',
+  ])
+  expect(reconciler.reconciling).toBe(false)
+  expect(reconciler.observed).toEqual({ model: 'm1', effort: 'low' })
+})

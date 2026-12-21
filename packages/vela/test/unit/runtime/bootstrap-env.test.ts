@@ -70,3 +70,21 @@ test('buildBootstrapEnv merges hostEnv and overrides deterministically and prese
   expect(parts).toContain('/home/linuxbrew/.linuxbrew/bin')
   expect(parts).toContain('/usr/bin')
 })
+
+test('collectDeterministicPathDirs includes nonexistent agentDir/bin deterministically and ignores process.env.PATH', () => {
+  const originalPath = process.env.PATH
+  process.env.PATH = '/toxic/process-env-dir'
+  try {
+    const dirs = collectDeterministicPathDirs({
+      platform: 'darwin',
+      agentDir: '/definitely/nonexistent/agent-dir',
+      env: { SHELL: '/bin/false-must-never-spawn' },
+    })
+    expect(dirs[0]).toBe('/definitely/nonexistent/agent-dir/bin')
+    expect(dirs).not.toContain('/toxic/process-env-dir')
+    expect(dirs).toContain('/opt/homebrew/bin')
+    expect(dirs).toContain('/usr/bin')
+  } finally {
+    process.env.PATH = originalPath
+  }
+})

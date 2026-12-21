@@ -157,4 +157,42 @@ describe('LayoutStore (vela:layout:v1)', () => {
       '<span>false:260</span>',
     )
   })
+
+  test('recovers cleanly from corrupt vela:layout:v1 JSON, out-of-range dimensions, and oversized persisted LRU maps', () => {
+    const oversizedMap: Record<string, boolean> = {}
+    const oversizedOrder: string[] = []
+    for (let i = 0; i < LAYOUT_MAX_SCOPES + 10; i++) {
+      const k = `proj-${i}`
+      oversizedMap[k] = i % 2 === 0
+      oversizedOrder.push(k)
+    }
+    const store = installMockLocalStorage({
+      [LAYOUT_STORAGE_KEY]: JSON.stringify({
+        version: 1,
+        sidebarWidth: 12,
+        railWidth: 'not-a-number',
+        herdrSidebarSort: 'invalid-sort',
+        terminalDrawerHeight: 50,
+        threadsDrawerByProject: oversizedMap,
+        threadsDrawerOrder: oversizedOrder,
+      }),
+    })
+
+    const snap = getLayoutSnapshot()
+    expect(snap.sidebarWidth).toBeNull()
+    expect(snap.railWidth).toBeNull()
+    expect(snap.herdrSidebarSort).toBe('space')
+    expect(snap.terminalDrawerHeight).toBeNull()
+    expect(Object.keys(snap.threadsDrawerByProject)).toHaveLength(
+      LAYOUT_MAX_SCOPES,
+    )
+    expect(snap.threadsDrawerByProject['proj-0']).toBeUndefined()
+    expect(snap.threadsDrawerByProject['proj-10']).toBe(true)
+
+    resetLayoutStoreForTest()
+    store.set(LAYOUT_STORAGE_KEY, '{corrupt-json')
+    const recovered = getLayoutSnapshot()
+    expect(recovered.herdrSidebarSort).toBe('space')
+    expect(store.get(LAYOUT_STORAGE_KEY)).toBeUndefined()
+  })
 })

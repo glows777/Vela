@@ -173,6 +173,104 @@ describe('host canonical turn-merge projector', () => {
       'markdown',
     ])
   })
+
+  test('matches renderer #1074 duplicate-tool-receipt merging and blocks-thinking/unseen-tool turn boundaries', () => {
+    // 1. Duplicate tool receipt (status update for already-seen tool ID) after sealed final answer must merge into turn 1.
+    const dupReceiptMessages: Message[] = [
+      {
+        id: 'a-sealed',
+        sessionId: 's-dup',
+        role: 'assistant',
+        text: 'Done.',
+        tools: [{ id: 't1', name: 'bash', status: 'running' }],
+        blocks: [
+          { type: 'tool', id: 't1' },
+          { type: 'text', text: 'Done.' },
+        ],
+        createdAt: '2026-12-20T12:00:01.000Z',
+      },
+      {
+        id: 'a-receipt',
+        sessionId: 's-dup',
+        role: 'assistant',
+        text: '',
+        tools: [{ id: 't1', name: 'bash', status: 'done', output: 'ok' }],
+        createdAt: '2026-12-20T12:00:02.000Z',
+      },
+    ]
+    const rendererDup = mergeHerdrAssistantTurns(dupReceiptMessages)
+    const canonicalDup = mergeCanonicalDisplayMessages(dupReceiptMessages)
+    expect(rendererDup).toHaveLength(1)
+    expect(canonicalDup.map((m) => m.id)).toEqual(rendererDup.map((m) => m.id))
+    expect(canonicalDup[0]!.mergedMessageIds).toEqual(['a-sealed', 'a-receipt'])
+    expect(canonicalDup[0]!.tools?.[0]?.status).toBe('done')
+  })
+
+  test('matches renderer #1074 blocks-thinking and unseen-tool turn boundaries with trailing images', () => {
+    const imgRef = { kind: 'message' as const, messageId: 'e-img-2', part: 0 }
+
+    // Trailing message with blocks-based thinking + image after sealed final answer must start a new turn.
+    const blocksThinkingMessages: Message[] = [
+      {
+        id: 'a-first',
+        sessionId: 's-th',
+        role: 'assistant',
+        text: 'First answer.',
+        createdAt: '2026-12-20T12:00:01.000Z',
+      },
+      {
+        id: 'e-img-2',
+        sessionId: 's-th',
+        role: 'assistant',
+        text: '',
+        blocks: [
+          { type: 'thinking', text: 'Next turn reasoning in blocks' },
+          {
+            type: 'image',
+            index: 0,
+            image: { name: 'next.png', ref: imgRef },
+          },
+        ],
+        createdAt: '2026-12-20T12:00:05.000Z',
+      },
+    ]
+    const rendererTh = mergeHerdrAssistantTurns(blocksThinkingMessages)
+    const canonicalTh = mergeCanonicalDisplayMessages(blocksThinkingMessages)
+    expect(rendererTh).toHaveLength(2)
+    expect(canonicalTh.map((m) => m.id)).toEqual(rendererTh.map((m) => m.id))
+
+    // 3. Trailing message with an unseen block tool + image after sealed final answer must start a new turn.
+    const blocksToolMessages: Message[] = [
+      {
+        id: 'a-base',
+        sessionId: 's-tool',
+        role: 'assistant',
+        text: 'Base answer.',
+        createdAt: '2026-12-20T12:00:01.000Z',
+      },
+      {
+        id: 'e-img-2',
+        sessionId: 's-tool',
+        role: 'assistant',
+        text: '',
+        blocks: [
+          { type: 'tool', id: 't-unseen' },
+          {
+            type: 'image',
+            index: 0,
+            image: { name: 'next2.png', ref: imgRef },
+          },
+        ],
+        createdAt: '2026-12-20T12:00:05.000Z',
+      },
+    ]
+    const rendererTool = mergeHerdrAssistantTurns(blocksToolMessages)
+    const canonicalTool = mergeCanonicalDisplayMessages(blocksToolMessages)
+    expect(rendererTool).toHaveLength(2)
+    expect(canonicalTool.map((m) => m.id)).toEqual(
+      rendererTool.map((m) => m.id),
+    )
+  })
 })
 
 describe('host canonical sidebar tree projector & launchAgent intent', () => {

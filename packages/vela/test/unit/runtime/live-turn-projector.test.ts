@@ -382,3 +382,161 @@ test('daemon IPC exposes sessions.getLiveState and sessions.subscribeLiveState (
   expect(settled.revision).toBeGreaterThanOrEqual(patches.at(-1)!.revision)
   expect(settled.durableThroughSeq).toBeGreaterThan(0)
 })
+
+test('LiveTurnProjector ignores rolled-back DB transactions and preserves baseRevision continuity across waiting_human, steer, and branch_changed', () => {
+  const database = setupDb('s-cont')
+  const bus = new RuntimeEventBus(database)
+  const patches: LiveTurnPatchEvent[] = []
+  const off = bus.subscribeLiveState((ev) => patches.push(ev))
+  cleanups.push(off)
+
+  try {
+    database.transaction(() => {
+      bus.append({
+        sessionId: 's-cont',
+        projectId: null,
+        runId: 'r-tx',
+        payload: { type: 'run_started', runId: 'r-tx', trigger: 'user' },
+      })
+      throw new Error('rollback')
+    })
+  } catch {}
+  expect(patches).toHaveLength(0)
+  expect(bus.getLiveState('s-cont')).toEqual({
+    durableThroughSeq: 0,
+    revision: 0,
+    liveTurn: null,
+  })
+
+  bus.append({
+    sessionId: 's-cont',
+    projectId: null,
+    runId: 'r1',
+    payload: { type: 'run_started', runId: 'r1', trigger: 'user' },
+  })
+  bus.emitDelta({
+    type: 'text_delta',
+    sessionId: 's-cont',
+    runId: 'r1',
+    contentIndex: 0,
+    delta: 'Part 1 ',
+  })
+  bus.append({
+    sessionId: 's-cont',
+    projectId: null,
+    runId: 'r1',
+    payload: { type: 'run_finished', runId: 'r1', status: 'waiting_human' },
+  })
+  bus.append({
+    sessionId: 's-cont',
+    projectId: null,
+    runId: 'r1',
+    payload: { type: 'run_started', runId: 'r1', trigger: 'approval' },
+  })
+  bus.append({
+    sessionId: 's-cont',
+    projectId: null,
+    runId: 'r1',
+    payload: {
+      type: 'message_committed',
+      runId: 'r1',
+      messageId: 'u-steer',
+      message: { role: 'user', content: 'overlapping steer' },
+    },
+  })
+  bus.emitDelta({
+    type: 'text_delta',
+    sessionId: 's-cont',
+    runId: 'r1',
+    contentIndex: 1,
+    delta: 'Part 2',
+  })
+  bus.append({
+    sessionId: 's-cont',
+    projectId: null,
+    runId: 'r1',
+    payload: {
+      type: 'message_committed',
+      runId: 'r1',
+      messageId: 'a1',
+      message: { role: 'assistant', content: 'Part 1 Part 2' },
+    },
+  })
+  // Non-navigation branch_changed preserves live state.
+  bus.append({
+    sessionId: 's-cont',
+    projectId: null,
+    runId: 'r1',
+    payload: { type: 'branch_changed', navigation: false },
+  })
+  expect(bus.getLiveState('s-cont').liveTurn?.lastCommittedMessageId).toBe(
+    'a1',
+  )
+  // Navigation branch_changed clears live state and emits reset.
+  bus.append({
+    sessionId: 's-cont',
+    projectId: null,
+    payload: { type: 'branch_changed', navigation: true },
+  })
+  expect(bus.getLiveState('s-cont').liveTurn).toBeNull()
+  for (let i = 1; i < patches.length; i++) {
+    expect(patches[i]!.baseRevision).toBe(patches[i - 1]!.revision)
+  }
+  bus.dispose()
+})
+
+test('LiveTurnProjector preserves per-session monotonic revision across >256 sessions so clients never drop post-eviction turns', () => {
+  const projector = new LiveTurnProjector(undefined, { coalesceMs: 0 })
+  const patchesBySession = new Map<string, LiveTurnPatchEvent[]>()
+  const off = projector.subscribe((ev) => {
+    const list = patchesBySession.get(ev.sessionId) ?? []
+    list.push(ev)
+    patchesBySession.set(ev.sessionId, list)
+  })
+  cleanups.push(off)
+
+  const runCompletedTurn = (sid: string, runId: string) => {
+    projector.onDurableEvent({
+      seq: 1,
+      sessionId: sid,
+      projectId: null,
+      timestamp: '',
+      type: 'run_started',
+      runId,
+      trigger: 'user',
+    })
+    projector.onDelta({
+      type: 'text_delta',
+      sessionId: sid,
+      runId,
+      contentIndex: 0,
+      delta: 'hi',
+    })
+    projector.onDurableEvent({
+      seq: 2,
+      sessionId: sid,
+      projectId: null,
+      timestamp: '',
+      type: 'run_finished',
+      runId,
+      status: 'completed',
+    })
+  }
+
+  runCompletedTurn('s-0', 'r-0')
+  const revAfterFirstTurn = projector.getLiveState('s-0').revision
+  expect(revAfterFirstTurn).toBe(3)
+
+  for (let i = 1; i <= 256; i++) {
+    runCompletedTurn(`s-${i}`, `r-${i}`)
+  }
+
+  // Subsequent turn on s-0 must continue monotonically from revAfterFirstTurn rather than resetting to 0.
+  runCompletedTurn('s-0', 'r-0-next')
+  const s0Patches = patchesBySession.get('s-0') ?? []
+  expect(s0Patches[3]?.baseRevision).toBe(revAfterFirstTurn)
+  expect(s0Patches[3]?.revision).toBe(revAfterFirstTurn + 1)
+  expect(projector.getLiveState('s-0').revision).toBe(revAfterFirstTurn + 3)
+
+  projector.dispose()
+})
