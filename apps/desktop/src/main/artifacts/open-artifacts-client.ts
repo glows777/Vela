@@ -268,6 +268,7 @@ export class OpenArtifactsClient
         await harness.daemon.start()
         await this.handleConnected(harness)
       } catch (error) {
+        if (this.disposed) return this.getStatus()
         const msg = formatOpenArtifactsStartError(error)
         this.updateStatus('error', null, null, [], [], msg)
       }
@@ -284,6 +285,7 @@ export class OpenArtifactsClient
       await harness.ready()
       await this.handleConnected(harness)
     } catch (error) {
+      if (this.disposed) return this.getStatus()
       this.applyConnectionFailure(error)
       harness.client.reconnect()
     }

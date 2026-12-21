@@ -24,17 +24,39 @@ describe('Bundled @openartifactsai/cli runtime resolution and Start service beha
   }
 
   afterEach(async () => {
+    const errors: unknown[] = []
+    const unstoppedHomes = new Set<string>()
     while (clients.length > 0) {
-      await clients.pop()!.dispose()
+      try {
+        await clients.pop()!.dispose()
+      } catch (error) {
+        errors.push(error)
+      }
     }
     while (daemonHomes.length > 0) {
       const home = daemonHomes.pop()!
-      await stopDaemon({ home, env: { OPEN_ARTIFACTS_HOME: home } }).catch(
-        () => undefined,
-      )
+      try {
+        await stopDaemon({ home, env: { OPEN_ARTIFACTS_HOME: home } })
+      } catch (error) {
+        unstoppedHomes.add(home)
+        errors.push(error)
+      }
     }
     while (tempDirs.length > 0) {
-      rmSync(tempDirs.pop()!, { recursive: true, force: true })
+      const dir = tempDirs.pop()!
+      if (unstoppedHomes.has(dir)) continue
+      try {
+        rmSync(dir, { recursive: true, force: true })
+      } catch (error) {
+        errors.push(error)
+      }
+    }
+    if (errors.length === 1) throw errors[0]
+    if (errors.length > 1) {
+      throw new AggregateError(
+        errors,
+        'Open Artifacts runtime test cleanup failed',
+      )
     }
   })
 
@@ -138,6 +160,9 @@ describe('Bundled @openartifactsai/cli runtime resolution and Start service beha
       ...process.env,
       HOME: isolatedHome,
       OPEN_ARTIFACTS_HOME: isolatedHome,
+      OPEN_ARTIFACT_HOME: undefined,
+      OPEN_ARTIFACTS_DAEMON_BIN: undefined,
+      OPEN_ARTIFACT_DAEMON_BIN: undefined,
       OPEN_ARTIFACTS_RUNTIME_UPDATE: 'off',
       VELA_OPEN_ARTIFACTS: undefined,
     }
