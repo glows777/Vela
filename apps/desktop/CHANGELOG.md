@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.14.15] - 2026-12-21
+
 ### Added
 
 - Embedded the Mobile Host Bridge directly into the Electron main process (ported from `Bun.serve` to shared Node `node:http` + `ws` while preserving 100% of the standalone `bridge` / `bridge:pair` / `bridge:launchd` CLI and wire protocol) with a new **Settings › Mobile** screen: opt-in bridge toggle (`mobileBridgeEnabled`, off by default) sharing Desktop's live `HerdrRuntime` (isolated negative mobile client IDs and menu-bar pause guard) and Workspace Inspector, clean `EADDRINUSE` conflict reporting & refresh recovery, one-click private Tailscale Serve HTTPS (`:8443`, never Funnel, never touching `:443`) with truth verification, native SVG QR pairing + manual URL/token disclosure + two-step token rotation (`4001` disconnect), and optional Bark / Lark push webhooks with HMAC-SHA256 secret signing (`hasSecret` / explicit clear). [#1087](https://github.com/glows777/Vela/issues/1087)
