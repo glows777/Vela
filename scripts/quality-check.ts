@@ -6,6 +6,8 @@
  * - no owned package or desktop TS/TSX source file passes 800 lines, except files already over it
  *   when the limit landed: each is pinned at its size that day and may only shrink, so a ceiling above its
  *   file must be lowered in the same change;
+ * - per-source code duplication (jscpd token clones >=10 lines and >=50 tokens across .ts/.tsx) stays
+ *   at or below DUPLICATION_CEILINGS so large files are refactored rather than split into copy-pasted twins;
  * - relative links in the Markdown docs point at a file and, with a #fragment, at a heading.
  *
  * The ceilings are numbers in this file. Lowering one is a normal edit; raising one should be
@@ -14,6 +16,7 @@
 
 import { join, relative, resolve } from 'node:path'
 import { $, Glob } from 'bun'
+import { getJscpdReport, type JscpdDuplicate } from 'jscpd'
 // @ts-expect-error madge ships no type definitions
 import madge from 'madge'
 import desktopConfig from '../apps/desktop/tsconfig.json'
@@ -36,6 +39,23 @@ const MAX_CYCLES = 0
 
 /** Files that were already over the limit when the ratchet landed, pinned at their size that day. */
 const LINE_CEILINGS = new Map<string, number>()
+
+const DUPLICATION_MIN_LINES = 10
+const DUPLICATION_MIN_TOKENS = 50
+const DUPLICATION_IGNORE = [
+  '**/*.txt',
+  '**/*.generated.*',
+  '**/catalog.generated.ts',
+].join(',')
+
+/**
+ * Per-source upper ceilings on jscpd token clones (>=10 lines, >=50 tokens across .ts/.tsx).
+ * Stops dodging the 800-line file limit via copy-pasted twin files; ceilings only come down.
+ */
+const DUPLICATION_CEILINGS: Readonly<Record<string, number>> = {
+  'packages/vela/src': 55,
+  'apps/desktop/src': 47,
+}
 
 interface CheckResult {
   ok: boolean
@@ -215,12 +235,110 @@ async function checkFileSizes(): Promise<CheckResult> {
   }
 }
 
+function formatClonePair(clone: JscpdDuplicate): string {
+  const firstPath = relative(
+    ROOT,
+    resolve(ROOT, clone.firstFile.name),
+  ).replaceAll('\\', '/')
+  const secondPath = relative(
+    ROOT,
+    resolve(ROOT, clone.secondFile.name),
+  ).replaceAll('\\', '/')
+  const first = `${firstPath}:${clone.firstFile.start}-${clone.firstFile.end}`
+  const second = `${secondPath}:${clone.secondFile.start}-${clone.secondFile.end}`
+  const [left, right] = first <= second ? [first, second] : [second, first]
+  return `${left} ↔ ${right} (${clone.lines} lines, ${clone.tokens} tokens)`
+}
+
+async function checkDuplication(): Promise<CheckResult> {
+  await Promise.resolve()
+
+  const counts: string[] = []
+  const errors: string[] = []
+  const reminders: string[] = []
+
+  for (const sourceAbs of SOURCES) {
+    const source = relative(ROOT, sourceAbs).replaceAll('\\', '/')
+    const ceiling = DUPLICATION_CEILINGS[source]
+    if (ceiling === undefined) {
+      errors.push(
+        `${source}: missing entry in DUPLICATION_CEILINGS in scripts/quality-check.ts`,
+      )
+      continue
+    }
+
+    const report = getJscpdReport(
+      [
+        '--absolute',
+        '--mode',
+        'mild',
+        '--min-lines',
+        String(DUPLICATION_MIN_LINES),
+        '--min-tokens',
+        String(DUPLICATION_MIN_TOKENS),
+        '--format',
+        'typescript,tsx',
+        '--pattern',
+        '**/*.{ts,tsx}',
+        '--ignore',
+        DUPLICATION_IGNORE,
+        source,
+      ],
+      { cwd: ROOT },
+    )
+
+    const total = report.statistics.total
+    const clones = report.duplicates.length
+    counts.push(`${source} ${clones}/${ceiling}`)
+
+    if (total.sources === 0) {
+      errors.push(
+        `${source}: jscpd analyzed 0 files; check source path and filter patterns`,
+      )
+      continue
+    }
+
+    if (clones > ceiling) {
+      if (errors.length > 0) errors.push('')
+      errors.push(
+        `${source}: ${clones} clone(s), ${clones - ceiling} over its ceiling of ${ceiling} (${total.duplicatedLines} duplicated lines, ${total.percentage.toFixed(2)}%)`,
+      )
+      const pairs = report.duplicates.map(formatClonePair).sort()
+      for (const pair of pairs) errors.push(`  ${pair}`)
+    } else if (clones < ceiling) {
+      reminders.push(
+        `${source}: ${clones} clone(s), ${ceiling - clones} under its ceiling of ${ceiling}; lower DUPLICATION_CEILINGS in scripts/quality-check.ts to ${clones}`,
+      )
+    }
+  }
+
+  const summaryCounts = counts.join(', ')
+  if (errors.length === 0) {
+    return {
+      ok: true,
+      summary: `code duplication: ${summaryCounts}`,
+      details: reminders,
+    }
+  }
+
+  return {
+    ok: false,
+    summary: `code duplication: ${summaryCounts}`,
+    details: [
+      ...errors,
+      '',
+      'Extract shared primitives or helpers instead of copy-pasting twin code; DUPLICATION_CEILINGS in scripts/quality-check.ts only come down.',
+    ],
+  }
+}
+
 const started = performance.now()
 const [
   deadCode,
   runtimeDeps,
   cycles,
   fileSizes,
+  duplication,
   boundaries,
   execution,
   links,
@@ -231,6 +349,7 @@ const [
   checkRuntimeDependencies(),
   checkCycles(),
   checkFileSizes(),
+  checkDuplication(),
   checkBoundaries(ROOT),
   checkExecutionBoundaries(ROOT),
   checkDocLinks(ROOT),
@@ -241,6 +360,7 @@ report(deadCode)
 report(runtimeDeps)
 report(cycles)
 report(fileSizes)
+report(duplication)
 report({
   ok: boundaries.length === 0,
   summary: `package boundaries: ${boundaries.length === 0 ? 'ok' : 'failed'}`,
