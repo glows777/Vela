@@ -516,6 +516,8 @@ export function HerdrChatView({
     cwd,
     title,
     running: isWorking,
+    binding: effectiveTranscript?.binding,
+    engine: detectedEngine,
     messages: boundTranscript?.messages ?? [],
     isLive,
     isGuiChat,

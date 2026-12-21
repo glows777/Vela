@@ -16,6 +16,48 @@ export const OPEN_ARTIFACTS_HARNESS_NAME = 'vela'
 export const OPEN_ARTIFACTS_AGENT_NAME = 'Vela'
 const OPEN_ARTIFACTS_HOST_PROTOCOL = 1
 
+export const OPEN_ARTIFACTS_EXTERNAL_HARNESSES = [
+  'claude-code',
+  'codex',
+  'antigravity',
+  'pi',
+] as const
+
+export type OpenArtifactsExternalHarness =
+  (typeof OPEN_ARTIFACTS_EXTERNAL_HARNESSES)[number]
+
+export type OpenArtifactsNativeHarness =
+  | OpenArtifactsExternalHarness
+  | typeof OPEN_ARTIFACTS_HARNESS_NAME
+
+export type OpenArtifactsNativeBinding = {
+  harness: OpenArtifactsNativeHarness
+  sessionId: string
+}
+
+/** Maps a Herdr terminal/transcript engine name to its canonical Open Artifacts harness ID. */
+export function mapHerdrEngineToOpenArtifactsHarness(
+  engine: string | null | undefined,
+): OpenArtifactsNativeHarness | null {
+  if (!engine) return null
+  switch (engine.trim().toLowerCase()) {
+    case 'claude':
+    case 'claude-code':
+      return 'claude-code'
+    case 'codex':
+      return 'codex'
+    case 'agy':
+    case 'antigravity':
+      return 'antigravity'
+    case 'pi':
+      return 'pi'
+    case 'vela':
+      return OPEN_ARTIFACTS_HARNESS_NAME
+    default:
+      return null
+  }
+}
+
 export type OpenArtifactsConnectionState =
   | 'connected'
   | 'offline'
@@ -44,6 +86,8 @@ export type OpenArtifactsSessionStatus = 'idle' | 'running'
 export type OpenArtifactsSessionCaller = {
   session?: string | null
   workspace?: string | null
+  /** Optional native CLI engine session identity bound to a local Herdr terminal. */
+  nativeBinding?: OpenArtifactsNativeBinding
 }
 
 export type OpenArtifactsSessionMeta = {
@@ -95,6 +139,8 @@ type OpenArtifactsArtifact = {
 }
 
 export type OpenArtifactsArtifactCard = OpenArtifactsArtifact & {
+  /** Owning Open Artifacts harness name reported by the daemon (e.g. `vela`, `claude-code`, `codex`, `antigravity`, `pi`). */
+  ownerHarness?: string | null
   session: string | null
   workspace: string | null
   author?: string
@@ -104,6 +150,8 @@ export type OpenArtifactsArtifactCard = OpenArtifactsArtifact & {
 type OpenArtifactsArtifactChange = 'created' | 'updated' | 'removed'
 
 export type OpenArtifactsArtifactReport = {
+  /** Owning Open Artifacts harness name reported by the daemon when known. */
+  ownerHarness?: string | null
   session: string | null
   workspace: string | null
   artifact: OpenArtifactsArtifact

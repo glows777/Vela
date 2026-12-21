@@ -11,8 +11,16 @@ import {
   useMemo,
 } from 'react'
 import type { ComposerAttachment, Message } from '../../shared/bridge.ts'
-import { terminalMachineOf } from '../../shared/herdr.ts'
-import { formatHerdrOpenArtifactsSession } from '../../shared/open-artifacts.ts'
+import {
+  type HerdrTranscriptBinding,
+  terminalMachineOf,
+} from '../../shared/herdr.ts'
+import {
+  formatHerdrOpenArtifactsSession,
+  formatVelaOpenArtifactsSession,
+  mapHerdrEngineToOpenArtifactsHarness,
+  type OpenArtifactsNativeBinding,
+} from '../../shared/open-artifacts.ts'
 import { composerDraft } from '../components/composer-drafts.ts'
 import type { HerdrDrawerController } from '../herdr/herdr-drawer-terminal-tabs.tsx'
 import type { ArtifactFeedbackOutcome } from './artifact-context.tsx'
@@ -24,6 +32,40 @@ import {
 
 function isRemoteHerdrAddress(address: string): boolean {
   return terminalMachineOf(address) !== null
+}
+
+/** Resolves a local Herdr terminal's bound transcript into its native Open Artifacts harness identity. */
+export function resolveHerdrNativeOpenArtifactsBinding(
+  binding: HerdrTranscriptBinding | undefined,
+  fallbackEngine?: string | null,
+): OpenArtifactsNativeBinding | undefined {
+  if (!binding || binding.kind === 'unbound') return undefined
+  if (binding.kind === 'file') {
+    const harness = mapHerdrEngineToOpenArtifactsHarness(binding.engine)
+    if (!harness || !binding.sessionId.trim()) return undefined
+    return { harness, sessionId: binding.sessionId.trim() }
+  }
+  if (binding.kind === 'vela-rpc') {
+    const trimmed = binding.sessionId.trim()
+    if (!trimmed) return undefined
+    return {
+      harness: 'vela',
+      sessionId: formatVelaOpenArtifactsSession(trimmed),
+    }
+  }
+  const pendingId = binding.sessionId?.trim()
+  if (!pendingId) return undefined
+  const harness = mapHerdrEngineToOpenArtifactsHarness(
+    binding.engine || fallbackEngine,
+  )
+  if (!harness) return undefined
+  return {
+    harness,
+    sessionId:
+      harness === 'vela'
+        ? formatVelaOpenArtifactsSession(pendingId)
+        : pendingId,
+  }
 }
 
 /** Prepends active Open Artifact selection context to a Herdr user turn message when open. */
@@ -44,6 +86,8 @@ export function useHerdrSessionArtifacts({
   cwd,
   title,
   running,
+  binding,
+  engine,
   messages,
   isLive,
   isGuiChat,
@@ -56,6 +100,8 @@ export function useHerdrSessionArtifacts({
   cwd: string
   title?: string
   running?: boolean
+  binding?: HerdrTranscriptBinding
+  engine?: string | null
   messages: readonly Message[]
   isLive: boolean
   isGuiChat: boolean
@@ -115,6 +161,18 @@ export function useHerdrSessionArtifacts({
   )
 
   const isRemote = isRemoteHerdrAddress(address)
+  const resolvedBinding = isRemote
+    ? undefined
+    : resolveHerdrNativeOpenArtifactsBinding(binding, engine)
+  const bindingHarness = resolvedBinding?.harness
+  const bindingSessionId = resolvedBinding?.sessionId
+  const nativeBinding = useMemo<OpenArtifactsNativeBinding | undefined>(
+    () =>
+      bindingHarness && bindingSessionId
+        ? { harness: bindingHarness, sessionId: bindingSessionId }
+        : undefined,
+    [bindingHarness, bindingSessionId],
+  )
 
   return useSessionArtifacts({
     scope: `herdr:${address}`,
@@ -124,6 +182,7 @@ export function useHerdrSessionArtifacts({
     openArtifactsSessionKey: isRemote
       ? undefined
       : formatHerdrOpenArtifactsSession(address),
+    openArtifactsNativeBinding: nativeBinding,
     openArtifactsTitle: title,
     openArtifactsRunning: running,
     panelOpen: drawerCtrl.effectiveDrawer === 'artifacts',

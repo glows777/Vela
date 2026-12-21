@@ -32,12 +32,12 @@ import {
   OpenArtifactsClient,
   type OpenArtifactsClientOptions,
 } from './open-artifacts-client.ts'
-import { resolveBundledOpenArtifactsRuntime } from './open-artifacts-runtime.ts'
 import {
   createDesktopWakeHandlers,
   type DesktopWakeHandlerDeps,
-  dispatchOpenArtifactsRequest,
-} from './open-artifacts-security.ts'
+} from './open-artifacts-mappers.ts'
+import { resolveBundledOpenArtifactsRuntime } from './open-artifacts-runtime.ts'
+import { dispatchOpenArtifactsRequest } from './open-artifacts-security.ts'
 import { isArtifactPopoutWindow } from './popout-model.ts'
 
 export type OpenArtifactsIpcController = {

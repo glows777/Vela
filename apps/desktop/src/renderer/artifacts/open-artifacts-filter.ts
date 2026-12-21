@@ -5,6 +5,13 @@
  * without ever suppressing ordinary repository deliverables (such as `history/timeline.html`).
  */
 
+import type { Message } from '../../shared/bridge.ts'
+import {
+  OPEN_ARTIFACTS_HARNESS_NAME,
+  type OpenArtifactsArtifactCard,
+  type OpenArtifactsNativeBinding,
+} from '../../shared/open-artifacts.ts'
+
 /** Unambiguous Open Artifacts manifest markers that never collide with ordinary repos. */
 const UNAMBIGUOUS_OA_MANIFEST_SUFFIXES = [
   '/.artifact.json',
@@ -103,4 +110,196 @@ export function isExcludedOpenArtifactsSubfile(
     if (relPath === root || relPath.startsWith(`${root}/`)) return true
   }
   return isBareOpenArtifactsHtmlFragment(relPath, inlineContent)
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function stripTrailingSlashes(raw: string): string {
+  const normalized = normalizePosixPath(raw)
+  if (!normalized || normalized === '/') return normalized
+  return normalized.replace(/\/+$/, '')
+}
+
+function relativeRootUnderCwd(
+  root: string | null | undefined,
+  workspaceCwd: string | undefined,
+): string | null {
+  if (!root || !workspaceCwd) return null
+  const normRoot = stripTrailingSlashes(root)
+  const normCwd = stripTrailingSlashes(workspaceCwd)
+  if (!normRoot || !normCwd || normCwd === '/') return null
+  if (!normRoot.startsWith(`${normCwd}/`)) return null
+  const rel = normRoot.slice(normCwd.length + 1)
+  return rel.length > 0 ? rel : null
+}
+
+function collectMessageSearchTexts(message: Message): string[] {
+  const texts: string[] = []
+  if (message.text) texts.push(message.text)
+  for (const block of message.blocks ?? []) {
+    if (block.type === 'text' && block.text) texts.push(block.text)
+  }
+  for (const tool of message.tools ?? []) {
+    collectToolSearchTexts(tool, texts)
+  }
+  const maybeParts = (message as { parts?: readonly Message[] }).parts
+  if (Array.isArray(maybeParts)) {
+    for (const part of maybeParts) {
+      if (part.text) texts.push(part.text)
+      for (const tool of part.tools ?? []) {
+        collectToolSearchTexts(tool, texts)
+      }
+    }
+  }
+  return texts
+}
+
+function collectToolSearchTexts(
+  tool: NonNullable<Message['tools']>[number],
+  out: string[],
+): void {
+  if (typeof tool.input === 'string') {
+    out.push(tool.input)
+  } else if (tool.input && typeof tool.input === 'object') {
+    try {
+      out.push(JSON.stringify(tool.input))
+    } catch {
+      // Ignore unserializable inputs.
+    }
+  }
+  if (typeof tool.output === 'string' && tool.output) {
+    out.push(tool.output)
+  }
+}
+
+function containsPathReference(text: string, targetPath: string): boolean {
+  const normalizedText = text.replaceAll('\\', '/')
+  let idx = normalizedText.indexOf(targetPath)
+  while (idx !== -1) {
+    const before = idx > 0 ? normalizedText[idx - 1]! : ''
+    const after = normalizedText[idx + targetPath.length] ?? ''
+    const okBefore =
+      idx === 0 ||
+      before === '/' ||
+      /[\s"'`([{:;=]/.test(before) ||
+      (targetPath.startsWith('/') && before === '')
+    const okAfter =
+      after === '' || after === '/' || /[\s"'`),\]}:;!?]/.test(after)
+    if (okBefore && okAfter) return true
+    idx = normalizedText.indexOf(targetPath, idx + 1)
+  }
+  return false
+}
+
+/**
+ * Finds the latest assistant message in `messages` that explicitly references
+ * an Open Artifacts card by its `open-artifacts://artifact/<id>` URL, its
+ * `/a/<id>` shell path, or its filesystem `root` (absolute or workspace-relative).
+ * Returns `null` when no message in the session mentions the artifact.
+ */
+export function findOpenArtifactAnchorMessageId(
+  messages: readonly Message[],
+  card: Pick<OpenArtifactsArtifactCard, 'id' | 'url' | 'root'>,
+  workspaceCwd?: string,
+): string | null {
+  const id = card.id.trim()
+  const url = card.url.trim()
+  const viewPathRe = id
+    ? new RegExp(`/a/${escapeRegex(id)}(?![a-zA-Z0-9_-])`)
+    : null
+  const absRoot = card.root ? stripTrailingSlashes(card.root) : null
+  const relRoot = relativeRootUnderCwd(card.root, workspaceCwd)
+
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!
+    if (message.role !== 'assistant') continue
+    const texts = collectMessageSearchTexts(message)
+    for (const text of texts) {
+      if (url && text.includes(url)) return message.id
+      if (viewPathRe?.test(text)) return message.id
+      if (absRoot && absRoot !== '/' && containsPathReference(text, absRoot)) {
+        return message.id
+      }
+      if (relRoot && containsPathReference(text, relRoot)) {
+        return message.id
+      }
+    }
+  }
+  return null
+}
+
+/**
+ * Strictly matches Open Artifacts cards owned by this exact session:
+ * either Vela/Herdr session (`oaSessionKey`) or the Herdr terminal's bound
+ * native engine session (`nativeBinding`). Never matches by workspace/cwd
+ * path prefix so ancestor directories (such as `~`) or sibling sessions in
+ * the same repo cannot leak unrelated artifacts across chats.
+ */
+export function matchesOpenArtifactsSessionFilter(
+  card: OpenArtifactsArtifactCard,
+  oaSessionKey?: string,
+  nativeBinding?: OpenArtifactsNativeBinding,
+): boolean {
+  if (!card.session) return false
+  if (
+    oaSessionKey &&
+    card.session === oaSessionKey &&
+    (!card.ownerHarness || card.ownerHarness === OPEN_ARTIFACTS_HARNESS_NAME)
+  ) {
+    return true
+  }
+  if (
+    nativeBinding &&
+    card.session === nativeBinding.sessionId &&
+    card.ownerHarness === nativeBinding.harness
+  ) {
+    return true
+  }
+  return false
+}
+
+export type ResolvedSessionOpenArtifact = {
+  card: OpenArtifactsArtifactCard
+  anchorMessageId: string | null
+}
+
+/**
+ * Resolves the Open Artifacts cards that truly belong to a session:
+ * - Session-owned cards match strictly by `(ownerHarness, session)`.
+ * - Unowned cards (`owner.session == null`) are included ONLY when an assistant
+ *   message or tool call in this session explicitly references the artifact.
+ */
+export function resolveSessionOpenArtifacts(
+  messages: readonly Message[],
+  options: {
+    openArtifacts?: readonly OpenArtifactsArtifactCard[]
+    openArtifactsSessionKey?: string
+    openArtifactsNativeBinding?: OpenArtifactsNativeBinding
+    workspaceCwd?: string
+  },
+): ResolvedSessionOpenArtifact[] {
+  if (!options.openArtifacts?.length) return []
+  const enforceOwnership = Boolean(
+    options.openArtifactsSessionKey || options.openArtifactsNativeBinding,
+  )
+  const resolved: ResolvedSessionOpenArtifact[] = []
+  for (const card of options.openArtifacts) {
+    const owned = enforceOwnership
+      ? matchesOpenArtifactsSessionFilter(
+          card,
+          options.openArtifactsSessionKey,
+          options.openArtifactsNativeBinding,
+        )
+      : Boolean(card.session)
+    const anchorMessageId = findOpenArtifactAnchorMessageId(
+      messages,
+      card,
+      options.workspaceCwd,
+    )
+    if (!owned && (card.session || !anchorMessageId)) continue
+    resolved.push({ card, anchorMessageId })
+  }
+  return resolved
 }

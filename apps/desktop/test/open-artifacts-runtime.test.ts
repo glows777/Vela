@@ -9,7 +9,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { stopDaemon } from '@openartifactsai/harness-kit'
+import { api, readDaemon, stopDaemon } from '@openartifactsai/harness-kit'
 import { shouldAllowFrameNavigation } from '../src/main/artifacts/handler.ts'
 import { OpenArtifactsClient } from '../src/main/artifacts/open-artifacts-client.ts'
 import {
@@ -185,12 +185,18 @@ describe('Bundled @openartifactsai/cli runtime resolution and Start service beha
       }),
     ).toBe(true)
 
+    const wakes: Array<{ address: string; text: string; artifactId: string }> =
+      []
     const client = new OpenArtifactsClient({
       home: isolatedHome,
       env: isolatedEnv,
       runtime,
       autoStart: false,
       reconnect: { minMs: 250, maxMs: 1_000 },
+      onWakeHerdrTerminal: (address, text, route) => {
+        wakes.push({ address, text, artifactId: route.artifactId })
+        return 'delivered'
+      },
     })
     clients.push(client)
 
@@ -220,8 +226,13 @@ describe('Bundled @openartifactsai/cli runtime resolution and Start service beha
     client.subscribe((event) => {
       if (event.type === 'artifact') liveReports.push(event.report)
     })
+    const claudeSessionId = 'external-claude-session-1103'
     await client.attachSession(
-      { session: 'herdr:t1', workspace },
+      {
+        session: 'herdr:t1',
+        workspace,
+        nativeBinding: { harness: 'claude-code', sessionId: claudeSessionId },
+      },
       { title: 'Local Claude Session', status: 'idle' },
     )
 
@@ -231,8 +242,10 @@ describe('Bundled @openartifactsai/cli runtime resolution and Start service beha
       ANTIGRAVITY_AGENT: undefined,
       ANTIGRAVITY_CONVERSATION_ID: undefined,
       CODEX_THREAD_ID: undefined,
+      OPEN_ARTIFACTS_HARNESS: 'claude-code',
+      OPEN_ARTIFACTS_SESSION: claudeSessionId,
       CLAUDECODE: '1',
-      CLAUDE_CODE_SESSION_ID: 'external-claude-session-1103',
+      CLAUDE_CODE_SESSION_ID: claudeSessionId,
     }
     const publishRes = spawnSync(
       process.execPath,
@@ -296,11 +309,83 @@ describe('Bundled @openartifactsai/cli runtime resolution and Start service beha
 
     const slideCard = matched.find((card) => card.url === published.url)
     expect(slideCard).toBeDefined()
+    expect(slideCard?.ownerHarness).toBe('claude-code')
+    expect(slideCard?.session).toBe(claudeSessionId)
     expect(slideCard?.workspace).toBe(workspace)
     expect(slideCard?.root).toBe(published.root)
     expect(
-      matchesOpenArtifactsSessionFilter(slideCard!, 'herdr:t1', workspace),
+      matchesOpenArtifactsSessionFilter(slideCard!, 'herdr:t1', {
+        harness: 'claude-code',
+        sessionId: claudeSessionId,
+      }),
     ).toBe(true)
+    // Unrelated Antigravity or sibling Claude session must NEVER match this slide.
+    expect(
+      matchesOpenArtifactsSessionFilter(slideCard!, 'herdr:t13d', {
+        harness: 'antigravity',
+        sessionId: 'agy-home-session',
+      }),
+    ).toBe(false)
+    expect(
+      matchesOpenArtifactsSessionFilter(slideCard!, 'herdr:t2', {
+        harness: 'claude-code',
+        sessionId: 'other-claude-session',
+      }),
+    ).toBe(false)
+
+    // Real daemon Send-to-Claude wake routes LIVE through the native `claude-code` broker to `herdr:t1`.
+    const daemonState = await readDaemon(isolatedHome)
+    expect(daemonState).not.toBeNull()
+    const wakeResult = await api<{ via?: string; status?: string }>(
+      daemonState!,
+      'artifacts.ask',
+      { id: slideCard!.id, text: 'Make cover headline larger' },
+    )
+    expect(wakeResult.via).toBe('live')
+    expect(wakeResult.status).toBe('delivered')
+    expect(wakes).toHaveLength(1)
+    expect(wakes[0]!.address).toBe('t1')
+    expect(wakes[0]!.text).toContain('Make cover headline larger')
+
+    // Standalone external Claude Code session (NOT attached to Vela) in the SAME workspace
+    // MUST NOT be hijacked by Vela's native `claude-code` broker.
+    const externalPublish = spawnSync(
+      process.execPath,
+      [
+        cliScript,
+        'artifact',
+        JSON.stringify({
+          action: 'publish',
+          type_url: 'open-artifacts://type/slides',
+          title: 'External Standalone Slides',
+          location: 'workspace',
+        }),
+      ],
+      {
+        cwd: workspace,
+        env: {
+          ...cliEnv,
+          OPEN_ARTIFACTS_SESSION: 'standalone-ghostty-claude-99',
+          CLAUDE_CODE_SESSION_ID: 'standalone-ghostty-claude-99',
+        } as NodeJS.ProcessEnv,
+        encoding: 'utf8',
+      },
+    )
+    expect(externalPublish.status).toBe(0)
+    const externalPublished = JSON.parse(externalPublish.stdout) as {
+      id?: string
+      url: string
+    }
+    const externalId =
+      externalPublished.id ?? externalPublished.url.split('/').at(-1)!
+    expect(externalId).toBeTruthy()
+    const externalWake = await api<{ via?: string }>(
+      daemonState!,
+      'artifacts.ask',
+      { id: externalId, text: 'Should stay in external inbox' },
+    )
+    expect(externalWake.via).toBe('inbox')
+    expect(wakes).toHaveLength(1)
 
     // Discovery must present ONLY the single Open Artifacts card and drop internal `cover.html`.
     const discovered = discoverSessionArtifacts(
@@ -329,6 +414,11 @@ describe('Bundled @openartifactsai/cli runtime resolution and Start service beha
         workspaceTarget: { kind: 'herdr', address: 't1' },
         workspaceCwd: workspace,
         openArtifacts: [slideCard!],
+        openArtifactsSessionKey: 'herdr:t1',
+        openArtifactsNativeBinding: {
+          harness: 'claude-code',
+          sessionId: claudeSessionId,
+        },
       },
     )
     expect(discovered.map((item) => `${item.kind}:${item.title}`)).toEqual([

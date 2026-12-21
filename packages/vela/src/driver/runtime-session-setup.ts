@@ -216,6 +216,10 @@ export async function prepareSessionSetup(params: {
           },
         ),
         tempRoot: spillDir,
+        defaultEnv: {
+          OPEN_ARTIFACTS_HARNESS: 'vela',
+          OPEN_ARTIFACTS_SESSION: `vela:${sessionId}`,
+        },
       })
     }
     return resolveSandboxEnvironment(state, sessionId, location)

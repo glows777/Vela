@@ -10,17 +10,20 @@
  */
 
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
-import {
-  type OpenArtifactsArtifactCard,
-  type OpenArtifactsBridge,
-  type OpenArtifactsEvent,
-  type OpenArtifactsSessionCaller,
-  type OpenArtifactsShellEvent,
-  type OpenArtifactsStatus,
-  type OpenArtifactsViewResult,
-  parseOpenArtifactsSession,
+import type {
+  OpenArtifactsArtifactCard,
+  OpenArtifactsBridge,
+  OpenArtifactsEvent,
+  OpenArtifactsNativeBinding,
+  OpenArtifactsSessionCaller,
+  OpenArtifactsShellEvent,
+  OpenArtifactsStatus,
+  OpenArtifactsViewResult,
 } from '../../shared/open-artifacts.ts'
 import { vela } from '../vela.ts'
+import { matchesOpenArtifactsSessionFilter } from './open-artifacts-filter.ts'
+
+export { matchesOpenArtifactsSessionFilter }
 
 const CONTEXT_TIMEOUT_MS = 800
 
@@ -300,48 +303,21 @@ export function subscribeOpenArtifactsShellEvents(
   }
 }
 
-function normalizePath(raw?: string | null): string {
-  if (!raw) return ''
-  const clean = raw.replaceAll('\\', '/').trim()
-  if (clean === '/') return '/'
-  return clean.replace(/\/+$/, '')
-}
-
-function workspacePathMatches(
-  candidate: string | null | undefined,
-  workspaceCwd: string | undefined,
-): boolean {
-  const normCandidate = normalizePath(candidate)
-  const normCwd = normalizePath(workspaceCwd)
-  if (!normCandidate || !normCwd) return false
-  if (normCandidate === normCwd) return true
-  if (normCwd === '/') return normCandidate.startsWith('/')
-  return normCandidate.startsWith(`${normCwd}/`)
-}
-
-export function matchesOpenArtifactsSessionFilter(
-  card: OpenArtifactsArtifactCard,
-  oaSessionKey?: string,
-  workspaceCwd?: string,
-): boolean {
-  if (oaSessionKey && card.session === oaSessionKey) return true
-  // Cards owned by a different Vela/Herdr session stay strictly isolated to that session.
-  if (card.session && parseOpenArtifactsSession(card.session)) return false
-  // Unowned cards and cards from external CLI harnesses (claude-code, codex, agy, cli)
-  // match the active session when their workspace or artifact root lies inside `workspaceCwd`.
-  return (
-    workspacePathMatches(card.workspace, workspaceCwd) ||
-    workspacePathMatches(card.root, workspaceCwd)
-  )
+/** True when a daemon artifact has no owning session (`owner.session == null`). */
+function isUnownedOpenArtifactsCard(card: OpenArtifactsArtifactCard): boolean {
+  return !card.session
 }
 
 /**
  * Attaches an active Herdr or Vela Project session to the local Open Artifacts
  * daemon when connected, tracks session status, routes daemon `open` events, and
- * returns session-scoped Open Artifact cards.
+ * returns session-scoped Open Artifact candidate cards (strictly owned by this
+ * session, plus unowned cards awaiting message-level verification in
+ * `discoverSessionArtifacts`).
  */
 export function useOpenArtifactsSession(options: {
   oaSessionKey?: string
+  nativeBinding?: OpenArtifactsNativeBinding
   workspaceCwd?: string
   title?: string
   running?: boolean
@@ -350,12 +326,22 @@ export function useOpenArtifactsSession(options: {
 }): readonly OpenArtifactsArtifactCard[] {
   const {
     oaSessionKey,
+    nativeBinding,
     workspaceCwd,
     title,
     running = false,
     attachLifecycle,
     onHostOpen,
   } = options
+  const nativeHarness = nativeBinding?.harness
+  const nativeSessionId = nativeBinding?.sessionId
+  const stableNativeBinding = useMemo<OpenArtifactsNativeBinding | undefined>(
+    () =>
+      nativeHarness && nativeSessionId
+        ? { harness: nativeHarness, sessionId: nativeSessionId }
+        : undefined,
+    [nativeHarness, nativeSessionId],
+  )
   const state = useOpenArtifactsStatus()
   const isConnected = state.status.state === 'connected'
   const onHostOpenRef = useRef(onHostOpen)
@@ -374,6 +360,7 @@ export function useOpenArtifactsSession(options: {
     const caller: OpenArtifactsSessionCaller = {
       session: oaSessionKey,
       ...(workspaceCwd ? { workspace: workspaceCwd } : {}),
+      ...(stableNativeBinding ? { nativeBinding: stableNativeBinding } : {}),
     }
     let active = true
 
@@ -395,7 +382,13 @@ export function useOpenArtifactsSession(options: {
         void bridge.detachSession(caller).catch(() => {})
       }
     }
-  }, [attachLifecycle, oaSessionKey, workspaceCwd, isConnected])
+  }, [
+    attachLifecycle,
+    oaSessionKey,
+    workspaceCwd,
+    stableNativeBinding,
+    isConnected,
+  ])
 
   // Sync running/idle status updates while attached.
   useEffect(() => {
@@ -405,11 +398,19 @@ export function useOpenArtifactsSession(options: {
     const caller: OpenArtifactsSessionCaller = {
       session: oaSessionKey,
       ...(workspaceCwd ? { workspace: workspaceCwd } : {}),
+      ...(stableNativeBinding ? { nativeBinding: stableNativeBinding } : {}),
     }
     void bridge
       .setSessionStatus(caller, running ? 'running' : 'idle')
       .catch(() => {})
-  }, [attachLifecycle, oaSessionKey, workspaceCwd, isConnected, running])
+  }, [
+    attachLifecycle,
+    oaSessionKey,
+    workspaceCwd,
+    stableNativeBinding,
+    isConnected,
+    running,
+  ])
 
   // Listen for daemon-initiated `open` requests targeting this session.
   useEffect(() => {
@@ -427,10 +428,15 @@ export function useOpenArtifactsSession(options: {
 
   return useMemo(() => {
     if (!isConnected || !oaSessionKey || state.cards.length === 0) return []
-    return state.cards.filter((card) =>
-      matchesOpenArtifactsSessionFilter(card, oaSessionKey, workspaceCwd),
+    return state.cards.filter(
+      (card) =>
+        matchesOpenArtifactsSessionFilter(
+          card,
+          oaSessionKey,
+          stableNativeBinding,
+        ) || isUnownedOpenArtifactsCard(card),
     )
-  }, [isConnected, oaSessionKey, workspaceCwd, state.cards])
+  }, [isConnected, oaSessionKey, stableNativeBinding, state.cards])
 }
 
 /** Records the currently displayed Open Artifact URL for a session scope so user turns can include its selection context. */

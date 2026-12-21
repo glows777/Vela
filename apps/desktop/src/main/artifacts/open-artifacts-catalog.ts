@@ -30,7 +30,7 @@ export type ArtifactRecordFetcher = (
   id: string,
 ) => Promise<unknown>
 
-export type ArtifactEnrichmentResult = {
+type ArtifactEnrichmentResult = {
   report: OpenArtifactsArtifactReport
   error: string | null
 }
@@ -42,7 +42,7 @@ export function normalizeWorkspacePath(raw: string): string {
   return clean.replace(/\/+$/, '')
 }
 
-export function workspaceMatches(
+function workspaceMatches(
   candidate: string | null | undefined,
   filterWorkspace: string,
 ): boolean {
@@ -74,12 +74,15 @@ function parseDaemonArtifactRecord(
     rec.owner && typeof rec.owner === 'object'
       ? (rec.owner as Record<string, unknown>)
       : null
-  const ownSession =
+  const ownerHarness =
+    owner && typeof owner.harness === 'string' && owner.harness.trim()
+      ? owner.harness.trim()
+      : null
+  const ownerSession =
     owner &&
-    owner.harness === OPEN_ARTIFACTS_HARNESS_NAME &&
     typeof owner.session === 'string' &&
     owner.session.trim().length > 0
-      ? owner.session
+      ? owner.session.trim()
       : null
   const ownerWorkspace =
     owner && typeof owner.workspace === 'string' && owner.workspace.trim()
@@ -114,7 +117,8 @@ function parseDaemonArtifactRecord(
     ),
     updatedAt: rec.updatedAt,
     ...(root ? { root } : {}),
-    session: ownSession,
+    ...(ownerHarness ? { ownerHarness } : {}),
+    session: ownerSession,
     workspace: ownWorkspace,
   }
 }
@@ -172,14 +176,16 @@ function extractDaemonEnvelopeError(response: unknown): string | null {
  * an external CLI harness (such as `claude-code`, `codex`, `antigravity`, or `cli`).
  * Surfaces real daemon lookup failures explicitly instead of silently swallowing them.
  */
-export async function enrichArtifactReportFromDaemon(
+async function enrichArtifactReportFromDaemon(
   harness: Harness,
   report: OpenArtifactsArtifactReport,
   sanitizeShellUrl: (raw: string | null | undefined) => string | null,
   fetcher?: ArtifactRecordFetcher,
 ): Promise<ArtifactEnrichmentResult> {
   if (report.change === 'removed') return { report, error: null }
-  if (report.workspace && report.artifact.root) return { report, error: null }
+  if (report.ownerHarness && report.workspace && report.artifact.root) {
+    return { report, error: null }
+  }
   const state = harness.client.state
   if (!state || !harness.connected) return { report, error: null }
   try {
@@ -204,8 +210,9 @@ export async function enrichArtifactReportFromDaemon(
       error: null,
       report: {
         ...report,
-        session: report.session ?? parsed.session,
-        workspace: report.workspace ?? parsed.workspace,
+        ownerHarness: parsed.ownerHarness ?? report.ownerHarness ?? null,
+        session: parsed.session ?? report.session,
+        workspace: parsed.workspace ?? report.workspace,
         artifact: {
           ...report.artifact,
           ...(parsed.root
@@ -316,7 +323,7 @@ export function filterAndSortArtifactCards(
   return cards
 }
 
-export function applyArtifactReportToCache(
+function applyArtifactReportToCache(
   artifacts: Map<string, OpenArtifactsArtifactCard>,
   report: OpenArtifactsArtifactReport,
 ): OpenArtifactsArtifactReport {
@@ -325,6 +332,16 @@ export function applyArtifactReportToCache(
     return report
   }
   const prev = artifacts.get(report.artifact.id)
+  const mergedOwnerHarness =
+    report.ownerHarness !== undefined && report.ownerHarness !== null
+      ? report.ownerHarness
+      : (prev?.ownerHarness ?? null)
+  const mergedSession =
+    report.session !== null
+      ? report.session
+      : report.ownerHarness == null
+        ? (prev?.session ?? null)
+        : null
   const mergedWorkspace = report.workspace ?? prev?.workspace ?? null
   const mergedRoot =
     report.artifact.root !== undefined
@@ -334,6 +351,8 @@ export function applyArtifactReportToCache(
         : undefined
   const mergedReport: OpenArtifactsArtifactReport = {
     ...report,
+    ...(mergedOwnerHarness ? { ownerHarness: mergedOwnerHarness } : {}),
+    session: mergedSession,
     workspace: mergedWorkspace,
     artifact: {
       ...report.artifact,
@@ -342,6 +361,7 @@ export function applyArtifactReportToCache(
   }
   artifacts.set(report.artifact.id, {
     ...mergedReport.artifact,
+    ...(mergedOwnerHarness ? { ownerHarness: mergedOwnerHarness } : {}),
     session: mergedReport.session,
     workspace: mergedReport.workspace,
     ...(mergedReport.author !== undefined
@@ -352,11 +372,61 @@ export function applyArtifactReportToCache(
   return mergedReport
 }
 
-export function sanitizeArtifactReport(
+function needsArtifactReportEnrichment(
+  report: OpenArtifactsArtifactReport,
+): boolean {
+  return (
+    report.change !== 'removed' &&
+    (report.ownerHarness == null ||
+      report.workspace === null ||
+      report.artifact.root == null)
+  )
+}
+
+export async function processLiveArtifactReport(
+  harness: Harness,
+  rawReport: ArtifactReport,
+  ctx: {
+    artifacts: Map<string, OpenArtifactsArtifactCard>
+    eventSeqById: Map<string, number>
+    nextSeq: () => number
+    isCurrent: () => boolean
+    sanitizeShellUrl: (raw: string | null | undefined) => string | null
+    fetcher?: ArtifactRecordFetcher
+    onEmit: (report: OpenArtifactsArtifactReport) => void
+    onEnrichError: (artifactId: string, error: string) => void
+    onEnrichRecovered: () => void
+  },
+): Promise<void> {
+  const clean = sanitizeArtifactReport(rawReport, ctx.sanitizeShellUrl)
+  const seq = ctx.nextSeq()
+  ctx.eventSeqById.set(clean.artifact.id, seq)
+  const cached = applyArtifactReportToCache(ctx.artifacts, clean)
+  if (!needsArtifactReportEnrichment(clean)) {
+    ctx.onEmit(cached)
+    return
+  }
+  const { report: enriched, error } = await enrichArtifactReportFromDaemon(
+    harness,
+    clean,
+    ctx.sanitizeShellUrl,
+    ctx.fetcher,
+  )
+  if (!ctx.isCurrent() || ctx.eventSeqById.get(enriched.artifact.id) !== seq) {
+    return
+  }
+  const finalReport = applyArtifactReportToCache(ctx.artifacts, enriched)
+  if (error) ctx.onEnrichError(enriched.artifact.id, error)
+  else ctx.onEnrichRecovered()
+  ctx.onEmit(finalReport)
+}
+
+function sanitizeArtifactReport(
   report: ArtifactReport,
   sanitizeShellUrl: (raw: string | null | undefined) => string | null,
 ): OpenArtifactsArtifactReport {
   return {
+    ...(report.session ? { ownerHarness: OPEN_ARTIFACTS_HARNESS_NAME } : {}),
     session: report.session,
     workspace: report.workspace,
     artifact: {

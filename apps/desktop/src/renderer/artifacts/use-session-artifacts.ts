@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef } from 'react'
 import type { Message, Project, Session } from '../../shared/bridge.ts'
 import type {
   OpenArtifactsArtifactCard,
+  OpenArtifactsNativeBinding,
   OpenArtifactsViewResult,
 } from '../../shared/open-artifacts.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
@@ -41,6 +42,7 @@ export type UseSessionArtifactsOptions = {
   workspaceCwd?: string
   sessionId?: string
   openArtifactsSessionKey?: string
+  openArtifactsNativeBinding?: OpenArtifactsNativeBinding
   openArtifactsTitle?: string
   openArtifactsRunning?: boolean
   panelOpen: boolean
@@ -104,6 +106,7 @@ export function useSessionArtifacts({
   workspaceCwd,
   sessionId,
   openArtifactsSessionKey,
+  openArtifactsNativeBinding,
   openArtifactsTitle,
   openArtifactsRunning = false,
   panelOpen,
@@ -139,6 +142,7 @@ export function useSessionArtifacts({
 
   const openArtifacts = useOpenArtifactsSession({
     oaSessionKey: openArtifactsSessionKey,
+    nativeBinding: openArtifactsNativeBinding,
     workspaceCwd,
     title: openArtifactsTitle,
     running: openArtifactsRunning,
@@ -154,8 +158,18 @@ export function useSessionArtifacts({
         workspaceCwd,
         sessionId,
         openArtifacts,
+        openArtifactsSessionKey,
+        openArtifactsNativeBinding,
       }),
-    [messages, workspaceTarget, workspaceCwd, sessionId, openArtifacts],
+    [
+      messages,
+      workspaceTarget,
+      workspaceCwd,
+      sessionId,
+      openArtifacts,
+      openArtifactsSessionKey,
+      openArtifactsNativeBinding,
+    ],
   )
 
   const storedActiveId = useSelectedArtifactForScope(scope)

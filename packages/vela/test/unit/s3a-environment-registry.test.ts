@@ -1,7 +1,10 @@
 import { afterEach, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import { tempDir } from '../../../../test/support/vela.ts'
-import { createLocalExecutionEnv } from '../../src/driver/execution/local.ts'
+import {
+  createLocalExecutionEnv,
+  createSessionLocalExecutionEnv,
+} from '../../src/driver/execution/local.ts'
 import {
   dockerClientPath,
   dockerContainerId,
@@ -217,4 +220,57 @@ test('EnvironmentRegistry preserves healthy adapters on inconclusive probe error
   expect(disposeSettled).toBe(false)
   releaseInvalidate()
   await expect(disposing).rejects.toThrow('cleanup boom')
+})
+
+test('createSessionLocalExecutionEnv injects session defaultEnv while honoring overrides and inheritEnv: false (#1112)', async () => {
+  const dir = tempDir('vela-local-default-env-')
+  dirs.push(dir)
+
+  const env = createSessionLocalExecutionEnv({
+    cwd: dir.path,
+    tempRoot: dir.path,
+    defaultEnv: {
+      OPEN_ARTIFACTS_HARNESS: 'vela',
+      OPEN_ARTIFACTS_SESSION: 'vela:proj-123',
+    },
+  })
+
+  const run = async (
+    command: string,
+    opts?: { env?: Record<string, string>; inheritEnv?: boolean },
+  ) => {
+    let stdout = ''
+    const result = await env.exec(command, {
+      ...opts,
+      onOutput: (chunk, _signal, info) => {
+        if (info.stream === 'stdout') stdout += chunk
+      },
+    })
+    expect(result.ok).toBe(true)
+    return stdout
+  }
+
+  try {
+    expect(
+      await run(
+        'printf "[%s|%s]" "$OPEN_ARTIFACTS_HARNESS" "$OPEN_ARTIFACTS_SESSION"',
+      ),
+    ).toBe('[vela|vela:proj-123]')
+
+    expect(
+      await run(
+        'printf "[%s|%s]" "$OPEN_ARTIFACTS_HARNESS" "$OPEN_ARTIFACTS_SESSION"',
+        { env: { OPEN_ARTIFACTS_SESSION: 'custom:9' } },
+      ),
+    ).toBe('[vela|custom:9]')
+
+    expect(
+      await run(
+        'printf "[%s|%s]" "$OPEN_ARTIFACTS_HARNESS" "$OPEN_ARTIFACTS_SESSION"',
+        { inheritEnv: false },
+      ),
+    ).toBe('[|]')
+  } finally {
+    await env.cleanup()
+  }
 })

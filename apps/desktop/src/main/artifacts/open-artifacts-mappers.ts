@@ -10,6 +10,7 @@ import type {
   OpenRequest,
   WakeAnswer,
 } from '@openartifactsai/harness-kit'
+import type { HerdrSendResult, HerdrSnapshot } from '../../shared/herdr.ts'
 import {
   buildVelaHostHello,
   type OpenArtifactsConnectionState,
@@ -23,11 +24,9 @@ import {
   type ParsedOpenArtifactsSession,
   parseOpenArtifactsSession,
 } from '../../shared/open-artifacts.ts'
+import { normalizeWorkspacePath } from './open-artifacts-catalog.ts'
 import {
-  normalizeWorkspacePath,
-  workspaceMatches,
-} from './open-artifacts-catalog.ts'
-import {
+  isAllowedShellUrl,
   isLoopbackDaemonOrigin,
   isSafeExternalHttpUrl,
   type OpenArtifactsEmbedOrigins,
@@ -250,7 +249,9 @@ export async function validateOpenArtifactsOpenRequest(
   }
 }
 
-function buildWakeRoute(params: HarnessWakeParams): OpenArtifactsWakeRoute {
+export function buildWakeRoute(
+  params: HarnessWakeParams,
+): OpenArtifactsWakeRoute {
   return {
     rawSession: params.session,
     workspace: params.workspace,
@@ -277,10 +278,28 @@ function buildWakeRoute(params: HarnessWakeParams): OpenArtifactsWakeRoute {
 function resolveWakeTarget(
   params: HarnessWakeParams,
   attachedSessions: Iterable<TrackedOpenArtifactsSession>,
+  resolveVelaHerdrAddress?: (sessionKey: string) => string | null,
 ): { target: ParsedOpenArtifactsSession; matchedRawSession?: string } | null {
   const direct = parseOpenArtifactsSession(params.session)
-  if (direct) return { target: direct }
-  // Reject malformed Vela/Herdr session tokens fail-closed; allow null or external CLI session IDs to fall back by workspace.
+  if (direct) {
+    if (direct.kind === 'vela' && params.session && resolveVelaHerdrAddress) {
+      let hasVelaProjectAttach = false
+      for (const entry of attachedSessions) {
+        if (entry.session === params.session) {
+          hasVelaProjectAttach = true
+          break
+        }
+      }
+      if (!hasVelaProjectAttach) {
+        const herdrAddr = resolveVelaHerdrAddress(params.session)
+        if (herdrAddr) {
+          return { target: { kind: 'herdr', address: herdrAddr } }
+        }
+      }
+    }
+    return { target: direct }
+  }
+  // Reject malformed Vela/Herdr session tokens fail-closed; allow null or external CLI session IDs to fall back by exact workspace only.
   if (
     typeof params.session === 'string' &&
     (params.session.startsWith('vela:') || params.session.startsWith('herdr:'))
@@ -292,26 +311,21 @@ function resolveWakeTarget(
   const wanted = normalizeWorkspacePath(params.workspace)
   if (!wanted) return null
   const exactMatches: TrackedOpenArtifactsSession[] = []
-  const nestedMatches: TrackedOpenArtifactsSession[] = []
   for (const entry of attachedSessions) {
     if (!entry.session || !entry.workspace) continue
     const normEntry = normalizeWorkspacePath(entry.workspace)
-    if (!normEntry) continue
-    if (normEntry === wanted) {
+    if (normEntry && normEntry === wanted) {
       exactMatches.push(entry)
-    } else if (workspaceMatches(wanted, normEntry)) {
-      nestedMatches.push(entry)
     }
   }
-  const matches = exactMatches.length > 0 ? exactMatches : nestedMatches
-  if (matches.length !== 1 || !matches[0]!.session) return null
-  const candidate = parseOpenArtifactsSession(matches[0]!.session)
+  if (exactMatches.length !== 1 || !exactMatches[0]!.session) return null
+  const candidate = parseOpenArtifactsSession(exactMatches[0]!.session)
   return candidate
-    ? { target: candidate, matchedRawSession: matches[0]!.session }
+    ? { target: candidate, matchedRawSession: exactMatches[0]!.session }
     : null
 }
 
-function normalizeWakeAnswer(
+export function normalizeWakeAnswer(
   answer: OpenArtifactsWakeAnswer,
   fallbackSession?: string,
 ): WakeAnswer {
@@ -329,6 +343,8 @@ export async function dispatchOpenArtifactsWake(
   params: HarnessWakeParams,
   deps: {
     attachedSessions: Iterable<TrackedOpenArtifactsSession>
+    resolveVelaHerdrAddress?: (sessionKey: string) => string | null
+    onWakeDelivered?: (artifactUrl: string, deliveredText: string) => void
     onWakeVelaSession?: (
       sessionId: string,
       text: string,
@@ -348,7 +364,11 @@ export async function dispatchOpenArtifactsWake(
     return { status: 'failed' }
   }
   const route = buildWakeRoute(params)
-  const resolved = resolveWakeTarget(params, deps.attachedSessions)
+  const resolved = resolveWakeTarget(
+    params,
+    deps.attachedSessions,
+    deps.resolveVelaHerdrAddress,
+  )
   if (!resolved) return { status: 'failed' }
 
   try {
@@ -368,10 +388,90 @@ export async function dispatchOpenArtifactsWake(
               route,
             )
           : 'failed'
-    return normalizeWakeAnswer(answer, resolved.matchedRawSession)
+    const normalized = normalizeWakeAnswer(answer, resolved.matchedRawSession)
+    const deliveredStatus =
+      typeof normalized === 'string' ? normalized : normalized.status
+    if (
+      deliveredStatus === 'delivered' ||
+      deliveredStatus === 'resumed' ||
+      deliveredStatus === 'queued' ||
+      deliveredStatus === 'drafted'
+    ) {
+      deps.onWakeDelivered?.(params.artifact, safeText)
+    }
+    return normalized
   } catch (error) {
     deps.log(`open-artifacts wake: ${errorMessageOf(error)}`)
     return { status: 'failed' }
+  }
+}
+
+export type DesktopWakeHandlerDeps = {
+  submitVelaSession?: (
+    sessionId: string,
+    text: string,
+  ) => Promise<'delivered' | 'resumed'>
+  getHerdrClient?: () =>
+    | {
+        getSnapshot(): HerdrSnapshot
+        send(terminal: string, text: string): Promise<HerdrSendResult>
+      }
+    | undefined
+}
+
+/**
+ * Builds Vela Desktop's production wake callbacks for both Vela Project sessions
+ * and Herdr terminals. Enforces the Open Artifacts trust boundary: non-owner wakes
+ * (`collaborator`, `system`) are never auto-submitted as user prompts, and blocked
+ * or exited Herdr terminals fail cleanly so the daemon retains the wake in its inbox.
+ */
+export function createDesktopWakeHandlers(deps: DesktopWakeHandlerDeps): {
+  onWakeVelaSession: (
+    sessionId: string,
+    text: string,
+    route: OpenArtifactsWakeRoute,
+  ) => Promise<OpenArtifactsWakeAnswer>
+  onWakeHerdrTerminal: (
+    address: string,
+    text: string,
+    route: OpenArtifactsWakeRoute,
+  ) => Promise<OpenArtifactsWakeAnswer>
+} {
+  return {
+    async onWakeVelaSession(sessionId, text, route) {
+      if (!route.isOwner || !deps.submitVelaSession) return 'failed'
+      const safeText = validateWakeText(text)
+      if (!safeText) return 'failed'
+      try {
+        return await deps.submitVelaSession(sessionId, safeText)
+      } catch {
+        return 'failed'
+      }
+    },
+    async onWakeHerdrTerminal(address, text, route) {
+      if (!route.isOwner) return 'failed'
+      const safeText = validateWakeText(text)
+      if (!safeText) return 'failed'
+      const herdr = deps.getHerdrClient?.()
+      if (!herdr) return 'failed'
+      const snapshot = herdr.getSnapshot()
+      if (snapshot.connection !== 'connected') return 'failed'
+      const terminal = snapshot.terminals.find((t) => t.address === address)
+      if (
+        terminal?.state !== 'live' ||
+        terminal.finished_ms !== null ||
+        terminal.status?.state === 'blocked'
+      ) {
+        return 'failed'
+      }
+      try {
+        // Omit `{ force: true }` so herdr-core's `draft_wait` and `blocked` guards stay active.
+        const res = await herdr.send(address, safeText)
+        return res.started === true ? 'resumed' : 'delivered'
+      } catch {
+        return 'failed'
+      }
+    },
   }
 }
 
@@ -417,6 +517,41 @@ export function trackBoundedView(
   }
 }
 
+export async function verifyOrRefreshShellUrl(
+  rawUrl: string,
+  harness: Harness,
+  getEmbedOrigins: () => OpenArtifactsEmbedOrigins | null,
+  approvedRemoteOrigins: ReadonlySet<string>,
+  refreshOrigins: () => Promise<void>,
+): Promise<boolean> {
+  const fallback = daemonOriginOf(harness)
+  if (
+    isAllowedShellUrl(
+      rawUrl,
+      getEmbedOrigins(),
+      approvedRemoteOrigins,
+      fallback,
+    )
+  ) {
+    return true
+  }
+  await refreshOrigins()
+  return isAllowedShellUrl(
+    rawUrl,
+    getEmbedOrigins(),
+    approvedRemoteOrigins,
+    fallback,
+  )
+}
+
+export function resolveConnectedOrigins(
+  cachedEmbedOrigins: OpenArtifactsEmbedOrigins | null,
+  daemonUrl: string | null,
+): string[] {
+  if (cachedEmbedOrigins) return [...cachedEmbedOrigins.origins]
+  return daemonUrl && isLoopbackDaemonOrigin(daemonUrl) ? [daemonUrl] : []
+}
+
 export async function routeOpenArtifactsShellEvent(
   harness: Harness,
   params: HarnessShellEvent,
@@ -428,6 +563,7 @@ export async function routeOpenArtifactsShellEvent(
     removeActiveView: (view: string) => void
     getTheme: () => OpenArtifactsTheme | undefined
     verifyAllowedShellUrl: (rawUrl: string) => Promise<boolean>
+    shouldSuppressCommentSummon?: (view: string, text: string) => boolean
     emit: (event: OpenArtifactsEvent) => void
     onOpenBrowser?: (url: string) => void | Promise<void>
     onOpenExternal?: (url: string) => void | Promise<void>
@@ -496,6 +632,13 @@ export async function routeOpenArtifactsShellEvent(
           deps.log(`open-artifacts host_hello: ${errorMessageOf(error)}`),
         )
     }
+    return
+  }
+
+  if (
+    event.openArtifacts === 'comment_summon' &&
+    deps.shouldSuppressCommentSummon?.(params.view, event.text)
+  ) {
     return
   }
 

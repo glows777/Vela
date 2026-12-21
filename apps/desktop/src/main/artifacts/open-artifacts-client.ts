@@ -34,12 +34,14 @@ import type {
   OpenArtifactsViewResult,
 } from '../../shared/open-artifacts.ts'
 import {
-  applyArtifactReportToCache,
-  enrichArtifactReportFromDaemon,
+  OpenArtifactsNativeBroker,
+  RecentWakeLedger,
+} from './open-artifacts-broker.ts'
+import {
   fetchHydratedArtifactCards,
   filterAndSortArtifactCards,
+  processLiveArtifactReport,
   reconcileHydratedArtifacts,
-  sanitizeArtifactReport,
 } from './open-artifacts-catalog.ts'
 import {
   broadcastThemeToActiveViews,
@@ -56,11 +58,13 @@ import {
   mapDaemonBroadcastEvent,
   type OpenArtifactsDaemonBroadcast,
   resolveClientHome,
+  resolveConnectedOrigins,
   routeOpenArtifactsShellEvent,
   sessionMapKey,
   type TrackedOpenArtifactsSession,
   trackBoundedView,
   validateOpenArtifactsOpenRequest,
+  verifyOrRefreshShellUrl,
 } from './open-artifacts-mappers.ts'
 import {
   buildOpenArtifactsHarnessOptions,
@@ -73,7 +77,6 @@ import {
 import {
   isAllowedOpenArtifactsSubframeUrl,
   isAllowedShellUrl,
-  isLoopbackDaemonOrigin,
   isOpenArtifactsDisabled,
   isValidRemoteOrigin,
   type OpenArtifactsEmbedOrigins,
@@ -109,6 +112,8 @@ export class OpenArtifactsClient
   >()
   private readonly approvedRemoteOrigins = new Set<string>()
   private readonly harnessUnsubs: Array<() => void> = []
+  private readonly recentWakes = new RecentWakeLedger()
+  private readonly nativeBroker: OpenArtifactsNativeBroker
 
   private harness: Harness | null = null
   private initPromise: Promise<Harness | null> | null = null
@@ -139,6 +144,16 @@ export class OpenArtifactsClient
       undefined,
       this.computeCanStart(),
     )
+    this.nativeBroker = new OpenArtifactsNativeBroker({
+      resolvedHome: this.resolvedHome,
+      env: this.env,
+      reconnect: options.reconnect,
+      allowRemote: (request) => this.handleAllowRemote(request),
+      onHostOpen: (request) => this.handleHostOpen(request),
+      onWakeHerdrTerminal: options.onWakeHerdrTerminal,
+      recentWakes: this.recentWakes,
+      log: this.log,
+    })
   }
 
   /** Starts connecting asynchronously (non-blocking; no-op when `VELA_OPEN_ARTIFACTS=off`). */
@@ -211,10 +226,12 @@ export class OpenArtifactsClient
       )
     }
     if (validated.view) {
-      this.trackActiveView(validated.view, {
-        url: validated.url,
-        session: validated.session,
-      })
+      trackBoundedView(
+        this.activeViews,
+        validated.view,
+        { url: validated.url, session: validated.session },
+        this.maxActiveViews,
+      )
     }
     return validated
   }
@@ -292,6 +309,9 @@ export class OpenArtifactsClient
     }
     const result = await harness.attach(params)
     this.attachedSessions.set(sessionMapKey(caller), params)
+    if (caller.nativeBinding) {
+      await this.nativeBroker.attach(caller, meta, harness)
+    }
     return { key: result.key, inboxCount: result.inbox.length }
   }
 
@@ -308,6 +328,9 @@ export class OpenArtifactsClient
     }
     this.attachedSessions.delete(sessionMapKey(caller))
     const harness = this.harness
+    if (caller.nativeBinding) {
+      await this.nativeBroker.detach(caller, harness)
+    }
     if (!harness) return
     try {
       await harness.detach(params)
@@ -335,6 +358,9 @@ export class OpenArtifactsClient
       this.attachedSessions.set(sessionMapKey(caller), { ...existing, status })
     }
     await harness.status(params, status)
+    if (caller.nativeBinding) {
+      await this.nativeBroker.setStatus(caller, status, harness)
+    }
   }
 
   async setTheme(theme: OpenArtifactsTheme): Promise<void> {
@@ -365,6 +391,7 @@ export class OpenArtifactsClient
     this.hydrationError = null
     this.approvedRemoteOrigins.clear()
     this.cachedEmbedOrigins = null
+    this.recentWakes.clear()
 
     if (this.initPromise && !this.harness) {
       await this.initPromise.catch(() => undefined)
@@ -375,6 +402,7 @@ export class OpenArtifactsClient
 
     const tracked = [...this.attachedSessions.values()]
     this.attachedSessions.clear()
+    await this.nativeBroker.dispose(harness, DISPOSE_DETACH_TIMEOUT_MS)
     if (!harness) return
 
     await detachSessionsWithTimeout(harness, tracked, DISPOSE_DETACH_TIMEOUT_MS)
@@ -488,6 +516,8 @@ export class OpenArtifactsClient
     if (!this.isCurrentGeneration(harness, gen)) return
     await this.refreshEmbedOrigins(harness, gen)
     if (!this.isCurrentGeneration(harness, gen)) return
+    await this.nativeBroker.syncOnPrimaryConnected(harness)
+    if (!this.isCurrentGeneration(harness, gen)) return
     await this.refreshHydrationAndStatus(harness, gen)
   }
 
@@ -498,22 +528,31 @@ export class OpenArtifactsClient
     const daemonUrl = harness.client.state?.url ?? null
     const version = harness.client.hello?.daemon ?? null
     const features = [...harness.features]
-    const origins = this.cachedEmbedOrigins
-      ? [...this.cachedEmbedOrigins.origins]
-      : daemonUrl && isLoopbackDaemonOrigin(daemonUrl)
-        ? [daemonUrl]
-        : []
+    const origins = resolveConnectedOrigins(this.cachedEmbedOrigins, daemonUrl)
 
     let hydrationError: string | undefined
     try {
-      await this.hydrateArtifacts(harness, gen)
+      const startSeq = this.artifactEventSeq
+      const result = await fetchHydratedArtifactCards(
+        harness,
+        (raw) => this.sanitizeShellUrl(raw),
+        this.options.fetchLibraryArtifacts,
+      )
+      if (!this.isCurrentGeneration(harness, gen)) return undefined
+      if (result.kind === 'ok') {
+        reconcileHydratedArtifacts(
+          this.artifacts,
+          result.cards,
+          this.artifactEventSeqById,
+          startSeq,
+        )
+      }
+      this.hydrationError = null
     } catch (error) {
       hydrationError = `Artifact library hydration failed: ${errorMessageOf(error)}`
       this.log(`open-artifacts hydrate: ${hydrationError}`)
     }
-    if (!this.isCurrentGeneration(harness, gen)) {
-      return hydrationError
-    }
+    if (!this.isCurrentGeneration(harness, gen)) return hydrationError
     this.hydrationError = hydrationError ?? null
     this.updateStatus(
       'connected',
@@ -524,25 +563,6 @@ export class OpenArtifactsClient
       hydrationError,
     )
     return hydrationError
-  }
-
-  private async hydrateArtifacts(harness: Harness, gen: number): Promise<void> {
-    const startSeq = this.artifactEventSeq
-    const result = await fetchHydratedArtifactCards(
-      harness,
-      (raw) => this.sanitizeShellUrl(raw),
-      this.options.fetchLibraryArtifacts,
-    )
-    if (!this.isCurrentGeneration(harness, gen)) return
-    if (result.kind === 'ok') {
-      reconcileHydratedArtifacts(
-        this.artifacts,
-        result.cards,
-        this.artifactEventSeqById,
-        startSeq,
-      )
-    }
-    this.hydrationError = null
   }
 
   private async refreshEmbedOrigins(
@@ -563,8 +583,13 @@ export class OpenArtifactsClient
   private async handleAllowRemote(
     request: OpenArtifactsRemoteRequest,
   ): Promise<boolean> {
-    if (this.disposed || !isValidRemoteOrigin(request.origin)) return false
-    if (!this.options.allowRemote) return false
+    if (
+      this.disposed ||
+      !isValidRemoteOrigin(request.origin) ||
+      !this.options.allowRemote
+    ) {
+      return false
+    }
     try {
       const approved = (await this.options.allowRemote(request)) === true
       if (approved) this.approvedRemoteOrigins.add(request.origin)
@@ -583,43 +608,27 @@ export class OpenArtifactsClient
     )
     if (!validated) return false
     if (validated.view) {
-      this.trackActiveView(validated.view, {
-        url: validated.url,
-        session: validated.session,
-      })
+      trackBoundedView(
+        this.activeViews,
+        validated.view,
+        { url: validated.url, session: validated.session },
+        this.maxActiveViews,
+      )
     }
     this.emit({ type: 'open', request: validated })
     return true
   }
 
-  private trackActiveView(
-    view: string,
-    meta: { url: string; session: string | null },
-  ): void {
-    trackBoundedView(this.activeViews, view, meta, this.maxActiveViews)
-  }
-
-  private async verifyAllowedShellUrl(
+  private verifyAllowedShellUrl(
     rawUrl: string,
     harness: Harness,
   ): Promise<boolean> {
-    const fallback = daemonOriginOf(harness)
-    if (
-      isAllowedShellUrl(
-        rawUrl,
-        this.cachedEmbedOrigins,
-        this.approvedRemoteOrigins,
-        fallback,
-      )
-    ) {
-      return true
-    }
-    await this.refreshEmbedOrigins(harness, this.connGen)
-    return isAllowedShellUrl(
+    return verifyOrRefreshShellUrl(
       rawUrl,
-      this.cachedEmbedOrigins,
+      harness,
+      () => this.cachedEmbedOrigins,
       this.approvedRemoteOrigins,
-      fallback,
+      () => this.refreshEmbedOrigins(harness, this.connGen),
     )
   }
 
@@ -641,13 +650,19 @@ export class OpenArtifactsClient
     params: HarnessShellEvent,
   ): Promise<void> {
     return routeOpenArtifactsShellEvent(harness, params, {
-      trackActiveView: (view, meta) => this.trackActiveView(view, meta),
+      trackActiveView: (view, meta) =>
+        trackBoundedView(this.activeViews, view, meta, this.maxActiveViews),
       removeActiveView: (view) => {
         this.activeViews.delete(view)
       },
       getTheme: () => this.currentTheme,
       verifyAllowedShellUrl: (rawUrl) =>
         this.verifyAllowedShellUrl(rawUrl, harness),
+      shouldSuppressCommentSummon: (view, text) =>
+        this.recentWakes.consumeCommentSummon(
+          this.activeViews.get(view)?.url,
+          text,
+        ),
       emit: (event) => this.emit(event),
       onOpenBrowser: this.options.onOpenBrowser,
       onOpenExternal: this.options.onOpenExternal,
@@ -656,44 +671,28 @@ export class OpenArtifactsClient
   }
 
   private handleArtifactReport(harness: Harness, report: ArtifactReport): void {
-    const clean = sanitizeArtifactReport(report, (raw) =>
-      this.sanitizeShellUrl(raw),
-    )
     const gen = this.connGen
-    const seq = ++this.artifactEventSeq
-    this.artifactEventSeqById.set(clean.artifact.id, seq)
-    const cached = applyArtifactReportToCache(this.artifacts, clean)
-    if (
-      clean.change === 'removed' ||
-      (clean.workspace !== null && clean.artifact.root != null)
-    ) {
-      this.emit({ type: 'artifact', report: cached })
-      return
-    }
-    void enrichArtifactReportFromDaemon(
-      harness,
-      clean,
-      (raw) => this.sanitizeShellUrl(raw),
-      this.options.fetchArtifactRecord,
-    ).then(({ report: enriched, error }) => {
-      if (
-        !this.isCurrentGeneration(harness, gen) ||
-        this.artifactEventSeqById.get(enriched.artifact.id) !== seq
-      ) {
-        return
-      }
-      const finalReport = applyArtifactReportToCache(this.artifacts, enriched)
-      if (error) {
-        this.log(`open-artifacts enrich ${enriched.artifact.id}: ${error}`)
+    void processLiveArtifactReport(harness, report, {
+      artifacts: this.artifacts,
+      eventSeqById: this.artifactEventSeqById,
+      nextSeq: () => ++this.artifactEventSeq,
+      isCurrent: () => this.isCurrentGeneration(harness, gen),
+      sanitizeShellUrl: (raw) => this.sanitizeShellUrl(raw),
+      fetcher: this.options.fetchArtifactRecord,
+      onEmit: (resolved) => this.emit({ type: 'artifact', report: resolved }),
+      onEnrichError: (artifactId, error) => {
+        this.log(`open-artifacts enrich ${artifactId}: ${error}`)
         this.hydrationError = error
         this.setCurrentStatusError(error)
-      } else if (
-        this.hydrationError?.startsWith('Artifact metadata lookup failed:')
-      ) {
-        this.hydrationError = null
-        this.setCurrentStatusError(undefined)
-      }
-      this.emit({ type: 'artifact', report: finalReport })
+      },
+      onEnrichRecovered: () => {
+        if (
+          this.hydrationError?.startsWith('Artifact metadata lookup failed:')
+        ) {
+          this.hydrationError = null
+          this.setCurrentStatusError(undefined)
+        }
+      },
     })
   }
 
@@ -730,6 +729,10 @@ export class OpenArtifactsClient
     if (this.disposed) return Promise.resolve({ status: 'failed' })
     return dispatchOpenArtifactsWake(params, {
       attachedSessions: this.attachedSessions.values(),
+      resolveVelaHerdrAddress: (sessionKey) =>
+        this.nativeBroker.resolveVelaHerdrAddress(sessionKey),
+      onWakeDelivered: (artifactUrl, deliveredText) =>
+        this.recentWakes.record(artifactUrl, deliveredText),
       onWakeVelaSession: this.options.onWakeVelaSession,
       onWakeHerdrTerminal: this.options.onWakeHerdrTerminal,
       log: this.log,
