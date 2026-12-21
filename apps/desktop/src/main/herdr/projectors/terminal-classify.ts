@@ -296,7 +296,7 @@ export function statusMarkOf(
       const kind = status.kind?.trim() ?? ''
       const explicitThinking = Boolean(msg && THINKING_MSG_RE.test(msg))
       const hasConcreteWork =
-        status.progress !== undefined ||
+        status.progress != null ||
         (Boolean(kind) && WORKING_KIND_RE.test(kind)) ||
         (Boolean(msg) && !explicitThinking) ||
         (Object.keys(terminal.records).length > 0 && !explicitThinking)
