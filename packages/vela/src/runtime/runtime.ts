@@ -63,6 +63,10 @@ import {
 } from './event-bus.ts'
 import type { RuntimeEvent, StreamDeltaEvent } from './events.ts'
 import { type InboxEventRecord, listDeferredWakeSessionIds } from './inbox.ts'
+import type {
+  LiveTurnPatchListener,
+  LiveTurnState,
+} from './live-turn-projector.ts'
 import { registerMainResetHost, restartSessionInRuntime } from './main-reset.ts'
 import { OutboxDispatcher } from './outbox.ts'
 import { isSessionInChannels, scheduleRuntimeWakeTimer } from './recovery.ts'
@@ -467,6 +471,12 @@ export class VelaRuntimeEngine {
   bufferedDeltas(sessionId: string, afterSeq?: number): StreamDeltaEvent[] {
     return this.eventBus.bufferedDeltas(sessionId, afterSeq)
   }
+  getLiveState(sessionId: string): LiveTurnState {
+    return this.eventBus.getLiveState(sessionId)
+  }
+  subscribeLiveState(listener: LiveTurnPatchListener): () => void {
+    return this.eventBus.subscribeLiveState(listener)
+  }
 
   isSessionBusy(sessionId: string): boolean {
     return (
@@ -653,6 +663,7 @@ export class VelaRuntimeEngine {
       )
     }
     try {
+      this.eventBus.dispose()
       await disposeRuntimeResources({
         channels,
         workerPromises: [...this.activeWorkers.values()].map((w) => w.promise),

@@ -10,6 +10,11 @@ import type {
   StreamDeltaEvent,
   StreamDeltaFrame,
 } from './events.ts'
+import {
+  type LiveTurnPatchListener,
+  LiveTurnProjector,
+  type LiveTurnState,
+} from './live-turn-projector.ts'
 
 export type RuntimeEventListener = (event: RuntimeEvent) => void
 export type StreamDeltaListener = (delta: StreamDeltaEvent) => void
@@ -74,7 +79,7 @@ const durableListeners = new WeakMap<VelaDatabase, Set<RuntimeEventListener>>()
 export function appendDurableEvent(
   db: VelaDatabase,
   input: EventInput,
-  beforePublish?: () => void,
+  beforePublish?: (event: RuntimeEvent) => void,
 ): RuntimeEvent {
   const createdAt = new Date().toISOString()
   const payloadJson = JSON.stringify(input.payload)
@@ -101,7 +106,7 @@ export function appendDurableEvent(
     timestamp: createdAt,
   }
   db.afterCommit(() => {
-    beforePublish?.()
+    beforePublish?.(event)
     for (const listener of [...(durableListeners.get(db) ?? [])]) {
       try {
         const maybePromise = listener(event) as unknown
@@ -135,13 +140,16 @@ function deltaSize(frame: StreamDeltaEvent): number {
 export class RuntimeEventBus {
   private readonly deltaListeners = new Set<StreamDeltaListener>()
   private readonly channelListeners = new Set<ChannelRuntimeEventListener>()
+  readonly liveTurnProjector: LiveTurnProjector
   private readonly activeDeltaBuffer = new Map<
     string,
     { events: StreamDeltaEvent[]; chars: number }
   >()
   private readonly deltaSeqBySession = new Map<string, number>()
 
-  constructor(private readonly db: VelaDatabase) {}
+  constructor(private readonly db: VelaDatabase) {
+    this.liveTurnProjector = new LiveTurnProjector(db)
+  }
 
   private pruneDeltaBuffers(): void {
     if (this.activeDeltaBuffer.size < MAX_DELTA_BUFFER_SESSIONS) return
@@ -169,7 +177,8 @@ export class RuntimeEventBus {
 
   append(input: EventInput): RuntimeEvent {
     const { payload, sessionId } = input
-    return appendDurableEvent(this.db, input, () => {
+    return appendDurableEvent(this.db, input, (event) => {
+      this.liveTurnProjector.onDurableEvent(event)
       if (
         payload.type === 'session_reset' ||
         (payload.type === 'branch_changed' && payload.navigation)
@@ -338,6 +347,7 @@ export class RuntimeEventBus {
     ) {
       entry.chars -= deltaSize(entry.events.shift()!)
     }
+    this.liveTurnProjector.onDelta(delta, replaceToolOutput)
     for (const listener of this.deltaListeners) {
       try {
         const maybePromise = listener(event) as unknown
@@ -373,6 +383,19 @@ export class RuntimeEventBus {
    */
   clearDeltas(sessionId: string): void {
     this.activeDeltaBuffer.delete(sessionId)
+    this.liveTurnProjector.clear(sessionId)
+  }
+
+  getLiveState(sessionId: string): LiveTurnState {
+    return this.liveTurnProjector.getLiveState(sessionId)
+  }
+
+  subscribeLiveState(listener: LiveTurnPatchListener): () => void {
+    return this.liveTurnProjector.subscribe(listener)
+  }
+
+  dispose(): void {
+    this.liveTurnProjector.dispose()
   }
 
   subscribeEvents(listener: RuntimeEventListener): () => void {
