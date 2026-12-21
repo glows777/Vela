@@ -35,7 +35,7 @@ public struct QuickSwitcherView: View {
 
     private var matchingFinished: [HerdrTerminal] {
         guard let snapshot = session.snapshot else { return [] }
-        return filterTerminals(HerdrSidebarBuilder.finishedTerminals(from: snapshot))
+        return filterTerminals(HerdrSidebarQueries.finishedTerminals(from: snapshot))
     }
 
     public var body: some View {
@@ -142,9 +142,9 @@ public struct QuickSwitcherView: View {
         isFinished: Bool,
         colors: VelaMonoColors
     ) -> some View {
-        let title = HerdrTerminalClassifier.displayTitle(terminal, snapshot: session.snapshot)
-        let engine = HerdrTerminalClassifier.engineTag(terminal)
-        let mark = isFinished ? nil : HerdrTerminalClassifier.sidebarStatusMark(terminal)
+        let title = HerdrSidebarQueries.displayTitle(for: terminal, in: session.snapshot)
+        let engine = HerdrSidebarQueries.engineTag(for: terminal, in: session.snapshot)
+        let mark = isFinished ? nil : HerdrSidebarQueries.statusMark(for: terminal, in: session.snapshot)
         let ts = isFinished
             ? (terminal.finishedMs ?? terminal.statusMs ?? terminal.createdMs)
             : (terminal.statusMs ?? terminal.createdMs)
@@ -175,7 +175,7 @@ public struct QuickSwitcherView: View {
             Spacer(minLength: 6)
 
             if let mark {
-                VelaStatusMark(state: mark, size: 13)
+                VelaStatusMark(state: mark.statusMarkState, size: 13)
             } else if isFinished {
                 Text("Finished")
                     .font(.caption2.weight(.medium))
@@ -193,17 +193,17 @@ public struct QuickSwitcherView: View {
         guard !normalizedQuery.isEmpty else { return list }
         let q = normalizedQuery
         return list.filter { terminal in
-            let title = HerdrTerminalClassifier.displayTitle(terminal, snapshot: session.snapshot).lowercased()
+            let title = HerdrSidebarQueries.displayTitle(for: terminal, in: session.snapshot).lowercased()
             return title.contains(q)
                 || terminal.address.lowercased().contains(q)
-                || HerdrTerminalClassifier.engineTag(terminal).lowercased().contains(q)
+                || HerdrSidebarQueries.engineTag(for: terminal, in: session.snapshot).lowercased().contains(q)
                 || (terminal.machine?.lowercased().contains(q) ?? false)
                 || terminal.cwd.lowercased().contains(q)
         }
     }
 
     private func spawnHere(_ terminal: HerdrTerminal) {
-        let ctx = HerdrSidebarBuilder.resolveSpaceContext(for: terminal, in: session.snapshot)
+        let ctx = HerdrSidebarQueries.resolveSpaceContext(for: terminal, in: session.snapshot)
         onTapNewAgent(NewAgentSpacePrefill(machine: ctx.machine, cwd: ctx.cwd, spaceId: ctx.realSpaceId))
     }
 

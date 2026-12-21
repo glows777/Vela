@@ -31,17 +31,17 @@ public struct InboxTabView: View {
         self.onTapNewAgent = onTapNewAgent
     }
 
-    private var needsYou: [HerdrTerminal] {
+    private var needsYou: [HerdrSidebarTreeItem] {
         guard let snapshot = session.snapshot else { return [] }
-        return HerdrSidebarBuilder.needsYou(from: snapshot)
+        return HerdrSidebarQueries.needsYou(from: snapshot)
     }
 
-    private var activeAgents: [HerdrTerminal] {
+    private var activeAgents: [HerdrSidebarTreeItem] {
         guard let snapshot = session.snapshot else { return [] }
-        return HerdrSidebarBuilder.activeAgents(from: snapshot)
+        return HerdrSidebarQueries.activeAgents(from: snapshot)
     }
 
-    private var visibleUrgent: [HerdrTerminal] {
+    private var visibleUrgent: [HerdrSidebarTreeItem] {
         showAllUrgent ? needsYou : Array(needsYou.prefix(2))
     }
 
@@ -64,16 +64,16 @@ public struct InboxTabView: View {
                                 colors: colors
                             )
                             VStack(spacing: 10) {
-                                ForEach(visibleUrgent) { terminal in
+                                ForEach(visibleUrgent) { item in
                                     Button {
-                                        path.append(terminal.address)
+                                        path.append(item.terminal.address)
                                     } label: {
-                                        urgentCard(terminal, colors: colors)
+                                        urgentCard(item, colors: colors)
                                     }
                                     .buttonStyle(.plain)
                                     .contextMenu {
                                         TerminalContextMenuItems(
-                                            terminal: terminal,
+                                            terminal: item.terminal,
                                             session: session,
                                             actions: actions,
                                             onNewAgentHere: { onTapNewAgent($0) }
@@ -115,16 +115,16 @@ public struct InboxTabView: View {
                                 .padding(.horizontal, 6)
                         } else {
                             VStack(spacing: 0) {
-                                ForEach(Array(activeAgents.enumerated()), id: \.element.id) { index, terminal in
+                                ForEach(Array(activeAgents.enumerated()), id: \.element.id) { index, item in
                                     Button {
-                                        path.append(terminal.address)
+                                        path.append(item.terminal.address)
                                     } label: {
-                                        agentRow(terminal, colors: colors)
+                                        agentRow(item, colors: colors)
                                     }
                                     .buttonStyle(.plain)
                                     .contextMenu {
                                         TerminalContextMenuItems(
-                                            terminal: terminal,
+                                            terminal: item.terminal,
                                             session: session,
                                             actions: actions,
                                             onNewAgentHere: { onTapNewAgent($0) }
@@ -195,16 +195,16 @@ public struct InboxTabView: View {
         .accessibilityIdentifier("connectionPill")
     }
 
-    private func urgentCard(_ terminal: HerdrTerminal, colors: VelaMonoColors) -> some View {
-        let title = HerdrTerminalClassifier.displayTitle(terminal, snapshot: session.snapshot)
-        let ctx = HerdrSidebarBuilder.resolveSpaceContext(for: terminal, in: session.snapshot)
+    private func urgentCard(_ item: HerdrSidebarTreeItem, colors: VelaMonoColors) -> some View {
+        let terminal = item.terminal
+        let ctx = HerdrSidebarQueries.resolveSpaceContext(for: terminal, in: session.snapshot)
         let badge = terminal.status?.kind?.capitalized ?? terminal.status?.state.capitalized ?? "Blocked"
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 VelaStatusMark(state: .blocked, size: 14)
-                EngineIcon(engine: HerdrTerminalClassifier.engineTag(terminal), size: 17)
-                Text(title)
+                EngineIcon(engine: item.engineTag, size: 17)
+                Text(item.title)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(colors.ink)
                     .lineLimit(1)
@@ -236,23 +236,21 @@ public struct InboxTabView: View {
         )
     }
 
-    private func agentRow(_ terminal: HerdrTerminal, colors: VelaMonoColors) -> some View {
-        let title = HerdrTerminalClassifier.displayTitle(terminal, snapshot: session.snapshot)
-        let statusMark = HerdrTerminalClassifier.sidebarStatusMark(terminal)
-        let pinned = HerdrTerminalClassifier.isPinned(terminal)
-        let ctx = HerdrSidebarBuilder.resolveSpaceContext(for: terminal, in: session.snapshot)
-        let relTime = HerdrSidebarSorter.formatRelativeTime(timestampMs: terminal.statusMs ?? terminal.createdMs)
+    private func agentRow(_ item: HerdrSidebarTreeItem, colors: VelaMonoColors) -> some View {
+        let terminal = item.terminal
+        let ctx = HerdrSidebarQueries.resolveSpaceContext(for: terminal, in: session.snapshot)
+        let relTime = HerdrSidebarSorter.formatRelativeTime(timestampMs: item.activityMs)
 
         return HStack(spacing: 12) {
-            EngineIcon(engine: HerdrTerminalClassifier.engineTag(terminal), size: 20)
+            EngineIcon(engine: item.engineTag, size: 20)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
-                    if pinned {
+                    if item.pinned {
                         Image(systemName: "pin.fill")
                             .font(.system(size: 9))
                             .foregroundStyle(colors.inkTertiary)
                     }
-                    Text(title)
+                    Text(item.title)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(colors.ink)
                         .lineLimit(1)
@@ -264,8 +262,8 @@ public struct InboxTabView: View {
             }
             Spacer(minLength: 8)
             HStack(spacing: 8) {
-                if let statusMark {
-                    VelaStatusMark(state: statusMark, size: 14)
+                if let statusMark = item.statusMark {
+                    VelaStatusMark(state: statusMark.statusMarkState, size: 14)
                 }
                 Text(relTime)
                     .font(.caption2.monospaced())
@@ -359,7 +357,7 @@ public struct InboxTabView: View {
 
     private var toolbarStatusLabel: String {
         if let snapshot = session.snapshot, session.connectionStatus.isConnected {
-            let summary = HerdrSidebarBuilder.footerSummary(from: snapshot)
+            let summary = HerdrSidebarQueries.footerSummary(from: snapshot)
             let hostLabel = summary.hostCount == 1 ? "1 host" : "\(summary.hostCount) hosts"
             return "\(hostLabel) · \(summary.liveCount) live"
         }

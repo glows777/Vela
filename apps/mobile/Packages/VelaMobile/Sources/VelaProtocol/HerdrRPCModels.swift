@@ -4,6 +4,7 @@ import Foundation
 
 public typealias HerdrTerminalSize = GeneratedProtocol.HerdrTerminalSize
 public typealias HerdrRunInput = GeneratedProtocol.HerdrRunInput
+public typealias HerdrLaunchAgentIntent = GeneratedProtocol.HerdrLaunchAgentIntent
 public typealias HerdrAttachOptions = GeneratedProtocol.HerdrAttachOptions
 public typealias HerdrAttachInfo = GeneratedProtocol.HerdrAttachInfo
 public typealias HerdrInterruptResult = GeneratedProtocol.HerdrInterruptResult
@@ -20,6 +21,27 @@ public typealias HerdrModelChangeResult = GeneratedProtocol.HerdrModelChangeResu
 public typealias HerdrSideChatAskInput = GeneratedProtocol.HerdrSideChatAskInput
 public typealias HerdrSideChatCancelInput = GeneratedProtocol.HerdrSideChatCancelInput
 public typealias HerdrSideChatCloseInput = GeneratedProtocol.HerdrSideChatCloseInput
+
+public extension HerdrLaunchAgentIntent {
+    private static let bypassPermissionEngines: Set<String> = ["claude", "codex", "agy"]
+    static let templatePrefix = "template:"
+
+    /// Returns true for built-in engines supporting launch-time permission bypass flags (`claude`, `codex`, `agy`).
+    static func supportsBypassPermissions(agent: String) -> Bool {
+        bypassPermissionEngines.contains(agent)
+    }
+
+    static func bypassFlagDescription(for agent: String) -> String? {
+        switch agent {
+        case "claude", "agy":
+            return "--dangerously-skip-permissions"
+        case "codex":
+            return "--dangerously-bypass-approvals-and-sandbox"
+        default:
+            return nil
+        }
+    }
+}
 
 public extension HerdrRunInput {
     private static let doubleDashPromptEngines: Set<String> = ["claude", "codex", "pi"]
@@ -142,6 +164,7 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
     case getSnapshot
     case reconnect
     case run(input: HerdrRunInput)
+    case launchAgent(intent: HerdrLaunchAgentIntent)
     case kill(terminal: String)
     case rm(terminal: String)
     case rename(terminal: String, title: String)
@@ -171,6 +194,7 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case method
         case input
+        case intent
         case terminal
         case title
         case again
@@ -197,6 +221,9 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
         case .run(let input):
             try container.encode("run", forKey: .method)
             try container.encode(input, forKey: .input)
+        case .launchAgent(let intent):
+            try container.encode("launchAgent", forKey: .method)
+            try container.encode(intent, forKey: .intent)
         case .kill(let terminal):
             try container.encode("kill", forKey: .method)
             try container.encode(terminal, forKey: .terminal)

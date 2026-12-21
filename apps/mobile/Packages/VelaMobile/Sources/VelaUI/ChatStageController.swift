@@ -58,13 +58,16 @@ public final class ChatStageController {
         case .file(let engine, _, _), .velaRPC(let engine, _, _), .pending(let engine, _, _), .unbound(let engine, _):
             return engine
         case nil:
-            return HerdrTerminalClassifier.engineTag(terminal)
+            return terminal.normalizedEngine ?? "shell"
         }
     }
 
-    public var mergedTurns: [HerdrDisplayMessage] {
-        let base = transcriptState?.messages ?? []
-        return HerdrTurnMerger.mergeAssistantTurns(base + optimisticMessages)
+    public var mergedTurns: [CanonicalTurn] {
+        let base = transcriptState?.canonicalTurns ?? (transcriptState?.messages ?? []).map {
+            HerdrChatHelpers.canonicalTurn(for: $0)
+        }
+        guard !optimisticMessages.isEmpty else { return base }
+        return base + optimisticMessages.map { HerdrChatHelpers.canonicalTurn(for: $0) }
     }
 
     public func slashItems(for terminal: HerdrTerminal) -> [HerdrSlashMenuItem] {

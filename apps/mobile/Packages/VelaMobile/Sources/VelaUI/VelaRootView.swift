@@ -46,7 +46,7 @@ public struct VelaRootView: View {
 
     private var needsYouCount: Int {
         guard let snapshot = session.snapshot else { return 0 }
-        return HerdrSidebarBuilder.needsYou(from: snapshot).count
+        return HerdrSidebarQueries.needsYou(from: snapshot).count
     }
 
     public var body: some View {

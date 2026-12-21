@@ -25,14 +25,22 @@ public struct AgentsTabView: View {
         self.onTapNewAgent = onTapNewAgent
     }
 
-    private var baseModel: HerdrSidebarModel {
-        guard let snapshot = session.snapshot else { return HerdrSidebarModel() }
-        return HerdrSidebarBuilder.buildSidebarModel(from: snapshot)
+    private var baseTree: HerdrSidebarTree {
+        guard let snapshot = session.snapshot else {
+            return HerdrSidebarTree(
+                machines: [],
+                other: [],
+                totalLive: 0,
+                attentionAddresses: [],
+                tabPanesByAddress: [:]
+            )
+        }
+        return HerdrSidebarQueries.tree(from: snapshot)
     }
 
     public var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
-        let model = HerdrSidebarSorter.sortModel(baseModel, mode: session.sidebarSortMode)
+        let model = HerdrSidebarSorter.sortTree(baseTree, mode: session.sidebarSortMode)
 
         NavigationStack(path: $path) {
             ScrollView {
@@ -45,12 +53,12 @@ public struct AgentsTabView: View {
                             machineSpaceTree(model: model, colors: colors)
                         case .time:
                             timeSortedSections(
-                                view: HerdrSidebarSorter.buildTimeView(baseModel),
+                                view: HerdrSidebarSorter.buildTimeView(baseTree),
                                 colors: colors
                             )
                         case .status:
                             statusSortedSections(
-                                view: HerdrSidebarSorter.buildStatusView(baseModel),
+                                view: HerdrSidebarSorter.buildStatusView(baseTree),
                                 colors: colors
                             )
                         }
@@ -116,7 +124,7 @@ public struct AgentsTabView: View {
     // MARK: - Machine -> Space Tree
 
     @ViewBuilder
-    private func machineSpaceTree(model: HerdrSidebarModel, colors: VelaMonoColors) -> some View {
+    private func machineSpaceTree(model: HerdrSidebarTree, colors: VelaMonoColors) -> some View {
         ForEach(model.machines) { machineGroup in
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
@@ -165,7 +173,7 @@ public struct AgentsTabView: View {
         }
     }
 
-    private func spaceCard(_ space: HerdrSidebarSpaceGroup, colors: VelaMonoColors) -> some View {
+    private func spaceCard(_ space: HerdrSidebarTreeSpace, colors: VelaMonoColors) -> some View {
         let isCollapsed = collapsedSpaces.contains(space.key)
         let terminalsExpanded = expandedSpaceTerminals.contains(space.key)
 
@@ -347,14 +355,14 @@ public struct AgentsTabView: View {
     // MARK: - Row Subviews
 
     private func sidebarItemButton(
-        _ item: HerdrSidebarItem,
+        _ item: HerdrSidebarTreeItem,
         spaceSubtitle: String?,
         colors: VelaMonoColors
     ) -> some View {
         let relTime = HerdrSidebarSorter.formatRelativeTime(
-            timestampMs: item.terminal.statusMs ?? item.terminal.createdMs
+            timestampMs: item.activityMs
         )
-        let panes = HerdrSidebarBuilder.tabPanes(for: item.terminal, in: session.snapshot)
+        let panes = HerdrSidebarQueries.tabPanes(for: item.terminal, in: session.snapshot)
         let paneIndex = panes.first(where: { $0.address == item.terminal.address })?.index
 
         return Button {
@@ -406,7 +414,7 @@ public struct AgentsTabView: View {
                             .background(colors.surfaceSubtle, in: Capsule())
                     }
                     if let mark = item.statusMark {
-                        VelaStatusMark(state: mark, size: 14)
+                        VelaStatusMark(state: mark.statusMarkState, size: 14)
                     }
                     Text(relTime)
                         .font(.caption2.monospaced())
@@ -428,7 +436,7 @@ public struct AgentsTabView: View {
         }
     }
 
-    private func sidebarTerminalButton(_ item: HerdrSidebarItem, colors: VelaMonoColors) -> some View {
+    private func sidebarTerminalButton(_ item: HerdrSidebarTreeItem, colors: VelaMonoColors) -> some View {
         Button {
             path.append(item.terminal.address)
         } label: {

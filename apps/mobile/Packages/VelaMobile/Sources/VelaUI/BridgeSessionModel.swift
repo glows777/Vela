@@ -318,6 +318,16 @@ public final class BridgeSessionModel {
         return created
     }
 
+    public func launchAgent(_ intent: HerdrLaunchAgentIntent) async throws -> HerdrTerminal {
+        let created: HerdrTerminal = try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.launchAgent(intent: intent),
+            as: HerdrTerminal.self
+        )
+        recentlyCreatedTerminals[created.address] = created
+        return created
+    }
+
     public func killTerminal(_ address: String) async throws -> HerdrTerminal {
         let updated: HerdrTerminal = try await client.sendRequest(
             scope: .herdr,

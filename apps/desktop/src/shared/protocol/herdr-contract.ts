@@ -481,6 +481,7 @@ export const herdrRpcContract = defineRpcContract({
   },
   models: {
     HerdrRunInput: HerdrRunInputSchema,
+    HerdrLaunchAgentIntent: HerdrLaunchAgentIntentSchema,
     HerdrSendOptions: HerdrSendOptionsSchema,
     HerdrAttachOptions: HerdrAttachOptionsSchema,
     HerdrAttachInfo: HerdrAttachInfoSchema,

@@ -620,6 +620,34 @@ public extension GeneratedProtocol {
         }
     }
 
+    struct HerdrLaunchAgentIntent: Codable, Sendable, Equatable {
+        public var agent: String
+        public var machine: String?
+        public var folder: String?
+        public var name: String?
+        public var firstMessage: String?
+        public var spaceId: String?
+        public var bypassPermissions: Bool?
+
+        public init(
+            agent: String,
+            machine: String? = nil,
+            folder: String? = nil,
+            name: String? = nil,
+            firstMessage: String? = nil,
+            spaceId: String? = nil,
+            bypassPermissions: Bool? = nil
+        ) {
+            self.agent = agent
+            self.machine = machine
+            self.folder = folder
+            self.name = name
+            self.firstMessage = firstMessage
+            self.spaceId = spaceId
+            self.bypassPermissions = bypassPermissions
+        }
+    }
+
     struct HerdrLivePreview: Codable, Sendable, Equatable {
         public var terminal: String
         public var engine: String

@@ -26,6 +26,31 @@ public typealias HerdrAppDoc = GeneratedProtocol.HerdrAppDoc
 public typealias HerdrTemplate = GeneratedProtocol.HerdrTemplate
 public typealias HerdrSnapshot = GeneratedProtocol.HerdrSnapshot
 public typealias HerdrSettings = GeneratedProtocol.HerdrSettings
+public typealias HerdrSidebarTerminalKind = GeneratedProtocol.HerdrSidebarTerminalKind
+public typealias HerdrSidebarAgentTone = GeneratedProtocol.HerdrSidebarAgentTone
+public typealias HerdrSidebarStatusMarkKind = GeneratedProtocol.HerdrSidebarStatusMarkKind
+public typealias HerdrSidebarTabPane = GeneratedProtocol.HerdrSidebarTabPane
+public typealias HerdrSidebarTree = GeneratedProtocol.HerdrSidebarTree
+public typealias HerdrSidebarTreeItem = GeneratedProtocol.HerdrSidebarTreeItem
+public typealias HerdrSidebarTreeSpace = GeneratedProtocol.HerdrSidebarTreeSpace
+public typealias HerdrSidebarTreeMachineGroup = GeneratedProtocol.HerdrSidebarTreeMachineGroup
+
+extension HerdrSidebarTabPane: Identifiable {
+    public var id: String { address }
+}
+
+extension HerdrSidebarTreeItem: Identifiable {
+    public var id: String { terminal.address }
+}
+
+extension HerdrSidebarTreeSpace: Identifiable {
+    public var id: String { key }
+}
+
+extension HerdrSidebarTreeMachineGroup: Identifiable {
+    public var id: String { machine ?? "__local__" }
+    public var displayName: String { machine ?? "This computer" }
+}
 
 extension HerdrTerminal: Identifiable {
     public var id: String { address }

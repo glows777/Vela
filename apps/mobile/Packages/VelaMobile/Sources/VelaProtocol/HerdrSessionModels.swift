@@ -1,6 +1,6 @@
 import Foundation
 
-// MARK: - Transcript, Live Preview, Approval, Side Chat & Model Control (Generated Wire Types + Extensions)
+// MARK: - Transcript, Canonical Turn, Live Preview, Approval, Side Chat & Model Control (Generated Wire Types + Extensions)
 
 public typealias HerdrTranscriptBinding = GeneratedProtocol.HerdrTranscriptBinding
 public typealias HerdrTranscriptCandidate = GeneratedProtocol.HerdrTranscriptCandidate
@@ -10,6 +10,11 @@ public typealias HerdrSlashCommand = GeneratedProtocol.HerdrSlashCommand
 public typealias HerdrLivePreviewPhase = GeneratedProtocol.HerdrLivePreviewPhase
 public typealias HerdrLivePreview = GeneratedProtocol.HerdrLivePreview
 public typealias HerdrGeneratedTranscriptState = GeneratedProtocol.HerdrTranscriptState
+public typealias CanonicalStepItem = GeneratedProtocol.CanonicalStepItem
+public typealias CanonicalTurnStepGroup = GeneratedProtocol.CanonicalTurnStepGroup
+public typealias CanonicalTurnSegment = GeneratedProtocol.CanonicalTurnSegment
+public typealias CanonicalTurn = GeneratedProtocol.CanonicalTurn
+public typealias CanonicalLiveTurn = GeneratedProtocol.CanonicalLiveTurn
 
 extension HerdrTranscriptCandidate: Identifiable {
     public var id: String { "\(engine):\(sessionId):\(path)" }
@@ -19,10 +24,37 @@ extension HerdrSlashCommand: Identifiable {
     public var id: String { "\(source.rawValue):\(name)" }
 }
 
+extension CanonicalStepItem: Identifiable {
+    public var id: String {
+        switch self {
+        case .thought(let id, _), .commentary(let id, _), .tool(let id, _):
+            id
+        }
+    }
+}
+
+extension CanonicalTurnSegment: Identifiable {
+    public var id: String {
+        switch self {
+        case .steps(let id, _), .markdown(let id, _), .image(let id, _):
+            id
+        }
+    }
+}
+
+extension CanonicalTurn: Identifiable {}
+
+public extension CanonicalTurnStepGroup {
+    var isRunning: Bool { runningCount > 0 }
+    var hasError: Bool { errorCount > 0 }
+}
+
 public struct HerdrTranscriptState<Message: Codable & Sendable>: Codable, Sendable {
     public var terminal: String
     public var binding: HerdrTranscriptBinding
     public var messages: [Message]
+    public var canonicalTurns: [CanonicalTurn]?
+    public var liveTurn: CanonicalLiveTurn?
     public var model: String?
     public var sessionTitle: String?
     public var effort: String?
@@ -37,6 +69,8 @@ public struct HerdrTranscriptState<Message: Codable & Sendable>: Codable, Sendab
         terminal: String,
         binding: HerdrTranscriptBinding,
         messages: [Message],
+        canonicalTurns: [CanonicalTurn]? = nil,
+        liveTurn: CanonicalLiveTurn? = nil,
         model: String? = nil,
         sessionTitle: String? = nil,
         effort: String? = nil,
@@ -50,6 +84,8 @@ public struct HerdrTranscriptState<Message: Codable & Sendable>: Codable, Sendab
         self.terminal = terminal
         self.binding = binding
         self.messages = messages
+        self.canonicalTurns = canonicalTurns
+        self.liveTurn = liveTurn
         self.model = model
         self.sessionTitle = sessionTitle
         self.effort = effort

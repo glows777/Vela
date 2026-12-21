@@ -2,64 +2,105 @@ import Foundation
 import Testing
 @testable import VelaProtocol
 
-@Suite("Herdr Chat Turn Merging, Step Folding, <hc> Reports, Slash & Slice 5 RPC Parity")
+@Suite("Herdr Canonical Turn Consumption, <hc> Reports, Slash Helpers & Slice 5 RPC Parity")
 struct HerdrChatTransformsTests {
-    @Test("Merges consecutive assistant steps across 5 engines and folds flat Thought + Commands")
-    func mergeAssistantTurnsAndFoldSteps() {
-        let step1 = ChatMessage(
-            id: "a1",
-            sessionId: "s1",
-            role: .assistant,
-            text: "Checking the SwiftPM package layout...",
-            createdAt: "2026-12-20T06:00:00.000Z",
-            thinking: "Let me inspect Package.swift first.",
-            tools: [
-                MessageToolCall(id: "t1", name: "read_file", input: .object(["path": .string("Package.swift")]), status: .running),
-            ],
-            durationMs: 1200
-        )
-        let step2 = ChatMessage(
-            id: "a2",
-            sessionId: "s1",
-            role: .assistant,
-            text: "All 5 engines (`claude`, `codex`, `pi`, `agy`, `vela`) are wired cleanly.",
-            createdAt: "2026-12-20T06:00:02.000Z",
-            thinking: "Everything compiled with zero errors.",
-            tools: [
-                MessageToolCall(id: "t1", name: "read_file", output: "ok", status: .done),
-                MessageToolCall(id: "t2", name: "swift_test", output: "27/27 passed", status: .done),
-            ],
-            durationMs: 800
-        )
-        let user = ChatMessage(id: "u1", sessionId: "s1", role: .user, text: "Check all engines", createdAt: "2026-12-20T05:59:58.000Z")
-
-        let merged = HerdrTurnMerger.mergeAssistantTurns([user, step1, step2])
-        #expect(merged.count == 2)
-        #expect(merged[0].id == "u1")
-        #expect(merged[1].id == "a1")
-        #expect(merged[1].mergedMessageIds == ["a1", "a2"])
-        #expect(merged[1].message.durationMs == 2000)
-        // Tool t1 status upgraded from running -> done while preserving original input.
-        let t1 = merged[1].message.tools?.first(where: { $0.id == "t1" })
-        #expect(t1?.status == .done)
-        let expectedInput: AnyJSON = .object(["path": .string("Package.swift")])
-        #expect(t1?.input == expectedInput)
-
-        // Segments fold intermediate thoughts, commentary, and tools into one flat step group before final markdown.
-        let segs = HerdrTurnMerger.segments(for: merged[1])
-        #expect(segs.count == 2)
-        if case .steps(let group) = segs[0] {
-            #expect(group.thoughtCount == 3) // 2 thinking + 1 intermediate commentary
-            #expect(group.commandCount == 2) // t1 + t2
-            #expect(group.isRunning == false)
-            #expect(group.summaryLabel == "3 thoughts · 2 commands")
-        } else {
-            Issue.record("Expected leading flat Thought + Commands step group")
+    @Test("Consumes host-canonical CanonicalTurn segments and step groups")
+    func canonicalTurnDecodingAndHelpers() throws {
+        let json = #"""
+        {
+          "terminal": "t1",
+          "binding": { "kind": "file", "engine": "claude", "sessionId": "s1", "source": "pid" },
+          "messages": [
+            {
+              "id": "u1",
+              "sessionId": "s1",
+              "role": "user",
+              "text": "Check all engines",
+              "createdAt": "2026-12-20T05:59:58.000Z"
+            },
+            {
+              "id": "a1",
+              "sessionId": "s1",
+              "role": "assistant",
+              "text": "All 5 engines are wired cleanly.",
+              "createdAt": "2026-12-20T06:00:00.000Z"
+            }
+          ],
+          "canonicalTurns": [
+            {
+              "id": "u1",
+              "message": {
+                "id": "u1",
+                "sessionId": "s1",
+                "role": "user",
+                "text": "Check all engines",
+                "createdAt": "2026-12-20T05:59:58.000Z"
+              },
+              "mergedMessageIds": ["u1"],
+              "segments": []
+            },
+            {
+              "id": "a1",
+              "message": {
+                "id": "a1",
+                "sessionId": "s1",
+                "role": "assistant",
+                "text": "All 5 engines are wired cleanly.",
+                "createdAt": "2026-12-20T06:00:00.000Z",
+                "durationMs": 2000
+              },
+              "mergedMessageIds": ["a1", "a2"],
+              "segments": [
+                {
+                  "kind": "steps",
+                  "id": "a1:steps:0",
+                  "group": {
+                    "id": "a1:steps:0",
+                    "items": [
+                      { "kind": "thought", "id": "a1:th:0", "text": "Inspecting Package.swift" },
+                      {
+                        "kind": "tool",
+                        "id": "tool:t1",
+                        "tool": { "id": "t1", "name": "read_file", "output": "ok", "status": "done" }
+                      }
+                    ],
+                    "thoughtCount": 1,
+                    "commandCount": 1,
+                    "runningCount": 0,
+                    "errorCount": 0,
+                    "summaryLabel": "1 thought · 1 command"
+                  }
+                },
+                {
+                  "kind": "markdown",
+                  "id": "a1:md:1",
+                  "text": "All 5 engines are wired cleanly."
+                }
+              ]
+            }
+          ],
+          "hasEarlier": false,
+          "totalLines": 2
         }
-        if case .markdown(_, let body) = segs[1] {
+        """#
+
+        let state = try JSONDecoder().decode(HerdrTranscriptState<ChatMessage>.self, from: Data(json.utf8))
+        let turns = try #require(state.canonicalTurns)
+        #expect(turns.count == 2)
+        #expect(turns[1].mergedMessageIds == ["a1", "a2"])
+        #expect(turns[1].segments.count == 2)
+        if case .steps(_, let group) = turns[1].segments[0] {
+            #expect(group.thoughtCount == 1)
+            #expect(group.commandCount == 1)
+            #expect(!group.isRunning)
+            #expect(group.summaryLabel == "1 thought · 1 command")
+        } else {
+            Issue.record("Expected leading steps segment")
+        }
+        if case .markdown(_, let body) = turns[1].segments[1] {
             #expect(body.contains("All 5 engines"))
         } else {
-            Issue.record("Expected trailing final markdown reply")
+            Issue.record("Expected trailing markdown segment")
         }
     }
 
@@ -90,37 +131,6 @@ struct HerdrChatTransformsTests {
         #expect(HerdrHcParser.strippingHcReports(from: legacyWithProse) == "Proceed to merge.")
     }
 
-    @Test("Deduplicates duplicate tool IDs in single-step assistant turns without crashing")
-    func singleStepDuplicateToolIdsSafe() {
-        let single = ChatMessage(
-            id: "a-dup",
-            sessionId: "s1",
-            role: .assistant,
-            text: "Done.",
-            createdAt: "2026-12-20T06:00:00.000Z",
-            tools: [
-                MessageToolCall(id: "t1", name: "bash", input: .object(["cmd": .string("swift test")]), status: .running),
-                MessageToolCall(id: "t1", name: "bash", output: "32 passed", status: .done),
-            ]
-        )
-        let merged = HerdrTurnMerger.mergeAssistantTurns([single])
-        #expect(merged.count == 1)
-        let segs = HerdrTurnMerger.segments(for: merged[0])
-        #expect(segs.count == 2)
-        if case .steps(let group) = segs[0] {
-            #expect(group.commandCount == 1)
-            if case .tool(let call) = group.items.first {
-                #expect(call.status == .done)
-                #expect(call.input == .object(["cmd": .string("swift test")]))
-                #expect(call.output == "32 passed")
-            } else {
-                Issue.record("Expected deduplicated tool item")
-            }
-        } else {
-            Issue.record("Expected leading steps segment")
-        }
-    }
-
     @Test("Sanitizes put filenames and joins uploaded attachment paths without @ prefix")
     func attachmentFilenameAndMessageLineParity() {
         #expect(HerdrChatHelpers.sanitizePutFilename("../dir/sub\\img\u{0007}1.png") == "img_1.png")
@@ -133,20 +143,24 @@ struct HerdrChatTransformsTests {
         #expect(HerdrChatHelpers.joinMessageLines(body: "", extras: ["/tmp/photo-1.jpg"]) == "/tmp/photo-1.jpg")
     }
 
-    @Test("Matches in-chat Find queries across user text, assistant prose, thinking, and tool output")
+    @Test("Matches in-chat Find queries across CanonicalTurn prose, thinking, and tool output")
     func inChatSearchMatching() {
-        let turns = HerdrTurnMerger.mergeAssistantTurns([
-            ChatMessage(id: "u1", sessionId: "s1", role: .user, text: "Check Tailscale bridge", createdAt: ""),
-            ChatMessage(
-                id: "a1",
-                sessionId: "s1",
-                role: .assistant,
-                text: "Looks good",
-                createdAt: "",
-                thinking: "Examining binary PTY codec",
-                tools: [MessageToolCall(id: "t1", name: "rg", output: "CREDIT_ACK_OK", status: .done)]
+        let turns = [
+            HerdrChatHelpers.canonicalTurn(
+                for: ChatMessage(id: "u1", sessionId: "s1", role: .user, text: "Check Tailscale bridge", createdAt: "")
             ),
-        ])
+            HerdrChatHelpers.canonicalTurn(
+                for: ChatMessage(
+                    id: "a1",
+                    sessionId: "s1",
+                    role: .assistant,
+                    text: "Looks good",
+                    createdAt: "",
+                    thinking: "Examining binary PTY codec",
+                    tools: [MessageToolCall(id: "t1", name: "rg", output: "CREDIT_ACK_OK", status: .done)]
+                )
+            ),
+        ]
         #expect(HerdrChatSearchMatcher.matchingTurnIDs(in: turns, query: "tailscale") == ["u1"])
         #expect(HerdrChatSearchMatcher.matchingTurnIDs(in: turns, query: "pty codec") == ["a1"])
         #expect(HerdrChatSearchMatcher.matchingTurnIDs(in: turns, query: "credit_ack") == ["a1"])
@@ -155,7 +169,6 @@ struct HerdrChatTransformsTests {
 
     @Test("Matches Desktop slash command filtering, TUI-only routing, /btw parsing, and context ring thresholds")
     func slashCommandsSideChatAndContextRing() {
-        // Vela bare `/model` opens TUI; `/model sonnet` runs inline without optimistic bubble.
         #expect(HerdrSlashCommandHelper.isTuiCommand(text: "/model", engine: "vela", loaded: false, tuiCommandNames: []))
         #expect(!HerdrSlashCommandHelper.isTuiCommand(text: "/model sonnet", engine: "vela", loaded: false, tuiCommandNames: []))
         #expect(HerdrSlashCommandHelper.shouldSkipOptimisticBubble(text: "/compact", engine: "vela"))
@@ -188,7 +201,7 @@ struct HerdrChatTransformsTests {
         #expect(HerdrChatHelpers.assistantLabel(for: "agy") == "Antigravity")
     }
 
-    @Test("Encodes Slice 5 HerdrScopeRequest RPCs and decodes approval/model responses with exact Desktop parity")
+    @Test("Encodes Slice 5 HerdrScopeRequest RPCs and decodes approval/model responses cleanly")
     func slice5WireEncodingAndDecoding() throws {
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()

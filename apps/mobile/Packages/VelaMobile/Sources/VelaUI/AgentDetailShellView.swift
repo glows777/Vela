@@ -43,8 +43,8 @@ public struct AgentDetailShellView: View {
         session.terminal(for: activeAddress)
     }
 
-    private var kind: HerdrTerminalKind {
-        terminal.map(HerdrTerminalClassifier.classify) ?? .agent
+    private var kind: HerdrSidebarTerminalKind {
+        terminal.map { HerdrSidebarQueries.kind(for: $0, in: session.snapshot) } ?? .agent
     }
 
     private var isTerminalOnly: Bool {
@@ -59,9 +59,9 @@ public struct AgentDetailShellView: View {
         return stageMode
     }
 
-    private var tabPanes: [HerdrTabPaneInfo] {
+    private var tabPanes: [HerdrSidebarTabPane] {
         guard let terminal else { return [] }
-        return HerdrSidebarBuilder.tabPanes(for: terminal, in: session.snapshot)
+        return HerdrSidebarQueries.tabPanes(for: terminal, in: session.snapshot)
     }
 
     public var body: some View {
@@ -165,7 +165,7 @@ public struct AgentDetailShellView: View {
             await session.setActiveTerminal(activeAddress)
             if let terminal,
                 terminal.isLive,
-                HerdrTerminalClassifier.terminalTone(terminal) == .unread
+                HerdrSidebarQueries.tone(for: terminal, in: session.snapshot) == .unread
             {
                 try? await session.markSeen(activeAddress)
             }
@@ -185,8 +185,8 @@ public struct AgentDetailShellView: View {
     }
 
     private func headerTitle(colors: VelaMonoColors) -> some View {
-        let title = terminal.map { HerdrTerminalClassifier.displayTitle($0, snapshot: session.snapshot) } ?? activeAddress
-        let engine = terminal.map(HerdrTerminalClassifier.engineTag)
+        let title = terminal.map { HerdrSidebarQueries.displayTitle(for: $0, in: session.snapshot) } ?? activeAddress
+        let engine = terminal.map { HerdrSidebarQueries.engineTag(for: $0, in: session.snapshot) }
         let cwd = terminal.map { HerdrPathHelpers.shortenedCwd($0.foreground?.cwd ?? $0.cwd) } ?? ""
 
         return HStack(spacing: 7) {
@@ -245,7 +245,7 @@ public struct AgentDetailShellView: View {
         .fixedSize(horizontal: true, vertical: false)
     }
 
-    private func multiPaneStrip(panes: [HerdrTabPaneInfo], colors: VelaMonoColors) -> some View {
+    private func multiPaneStrip(panes: [HerdrSidebarTabPane], colors: VelaMonoColors) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 Text("PANES")
@@ -258,7 +258,7 @@ public struct AgentDetailShellView: View {
                         activeAddress = pane.address
                         if let next = session.terminal(for: pane.address),
                             next.isLive,
-                            HerdrTerminalClassifier.classify(next) != .agent
+                            HerdrSidebarQueries.kind(for: next, in: session.snapshot) != .agent
                         {
                             stageMode = .terminal
                         }
