@@ -4,12 +4,13 @@ import {
   type RefObject,
   useCallback,
   useEffect,
-  useEffectEvent,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
 } from 'react'
 import { velaMotion } from '../ui/motion.ts'
+import { useOverlayLayer } from '../ui/overlay-stack.ts'
 import { styles } from './session-view-styles.ts'
 
 const HIGHLIGHT_ALL = 'vela-find'
@@ -171,6 +172,7 @@ export function SessionFindBar({
   onClose: () => void
 }) {
   const reduced = useReducedMotion() ?? false
+  const findId = useId()
   const [query, setQuery] = useState('')
   const [matchCount, setMatchCount] = useState(0)
   const [activeIndex, setActiveIndex] = useState(0)
@@ -268,37 +270,33 @@ export function SessionFindBar({
     applyActive(ranges, next, ranges.length > 0 && termChanged)
   }, [applyActive, containerRef, contentVersion, open, term])
 
-  const handleDocumentEscape = useEffectEvent((event: KeyboardEvent) => {
-    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) {
-      return
-    }
-    if (document.querySelector('[popover]:popover-open')) return
-    const root = containerRef.current
-    const hostDialog = root?.closest('[role="dialog"]')
-    const openDialogs = document.querySelectorAll(
-      '[role="dialog"][data-state="open"]',
-    )
-    const topDialog = openDialogs.item(openDialogs.length - 1)
-    if (topDialog && topDialog !== hostDialog) return
-    const target = event.target instanceof Element ? event.target : null
-    const activeSession = target?.closest('[data-session-view]')
-    if (
-      activeSession &&
-      activeSession !== root &&
-      activeSession.querySelector('search[aria-label="Find in session"]')
-    ) {
-      return
-    }
-    event.preventDefault()
-    onClose()
+  useOverlayLayer({
+    id: `session-find-${findId}`,
+    kind: 'find',
+    active: open,
+    blocksAppShortcuts: false,
+    canDismiss: (event) => {
+      if (!openRef.current) return false
+      const root = containerRef.current
+      const hostDialog = root?.closest('[role="dialog"]')
+      const openDialogs = document.querySelectorAll(
+        '[role="dialog"][data-state="open"]:not([data-overlay-layer])',
+      )
+      const topDialog = openDialogs.item(openDialogs.length - 1)
+      if (topDialog && topDialog !== hostDialog) return false
+      const target = event.target instanceof Element ? event.target : null
+      const activeSession = target?.closest('[data-session-view]')
+      if (
+        activeSession &&
+        activeSession !== root &&
+        activeSession.querySelector('search[aria-label="Find in session"]')
+      ) {
+        return false
+      }
+      return true
+    },
+    onDismiss: onClose,
   })
-
-  useEffect(() => {
-    if (!open) return
-    const onKeyDown = (event: KeyboardEvent) => handleDocumentEscape(event)
-    document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
-  }, [open])
 
   useEffect(() => {
     const root = containerRef.current
@@ -330,21 +328,6 @@ export function SessionFindBar({
           key="session-find"
           className={styles.findBar}
           aria-label="Find in session"
-          onKeyDown={(event) => {
-            if (
-              !openRef.current ||
-              event.defaultPrevented ||
-              event.nativeEvent.isComposing ||
-              event.key === 'Process'
-            ) {
-              return
-            }
-            if (event.key === 'Escape') {
-              event.preventDefault()
-              event.stopPropagation()
-              onClose()
-            }
-          }}
           initial={reduced ? { opacity: 0 } : { opacity: 0, y: -8 }}
           animate={{ opacity: 1, y: 0, pointerEvents: 'unset' }}
           exit={
