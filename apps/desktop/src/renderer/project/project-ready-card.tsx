@@ -1,6 +1,11 @@
 import { AlertCircle, ArrowRight, Check, Code2, Terminal } from 'lucide-react'
 import type { ExternalAppTarget, Project } from '../../shared/bridge.ts'
 import { projectName } from '../format.ts'
+import { useStoreSelector } from '../store.ts'
+import {
+  resolveExternalTerminalName,
+  useTerminalProfile,
+} from '../terminal-profile-store.ts'
 import { Button } from '../ui/button.tsx'
 import { styles } from './project-page-styles.ts'
 
@@ -30,6 +35,11 @@ export function ProjectReadyCard({
   onOpenFolder?: (target: ExternalAppTarget) => void
 }) {
   const isLocalHost = (project.location?.environment ?? 'local') === 'local'
+  const defaultTerminal = useStoreSelector(
+    (state) => state.settings?.defaultTerminal,
+  )
+  const { snapshot: terminalProfile } = useTerminalProfile(defaultTerminal)
+  const terminalName = resolveExternalTerminalName(terminalProfile)
   return (
     <section className={styles.readyCard}>
       <p className={styles.readyTitle}>{projectName(project)} is ready.</p>
@@ -52,7 +62,7 @@ export function ProjectReadyCard({
             onClick={() => onOpenFolder('terminal')}
           >
             <Terminal size={13} aria-hidden="true" />
-            Open in Terminal
+            {`Open in ${terminalName}`}
           </Button>
         </div>
       ) : null}

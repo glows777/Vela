@@ -305,10 +305,16 @@ export function HerdrChatView({
     }
   }, [])
 
+  const cwd = terminal.foreground?.cwd || terminal.cwd
   const openInteractiveTerminal = drawerCtrl.openInteractiveTerminal
   const setViewMode = drawerCtrl.setViewMode
-  const { handleOpenInHerdr, handleCopyAddress, handleStop } =
-    useHerdrTerminalActions(terminal.address, activeAddressRef, setNotice)
+  const actions = useHerdrTerminalActions(
+    terminal.address,
+    terminal.machine,
+    cwd,
+    activeAddressRef,
+    setNotice,
+  )
 
   const handleSend = useCallback(
     async (
@@ -425,7 +431,6 @@ export function HerdrChatView({
   )
   const detectedEngine =
     effectiveTranscript?.binding.engine ?? detectHerdrTerminalEngine(terminal)
-  const cwd = terminal.foreground?.cwd || terminal.cwd
   const branch = terminal.labels['git.branch'] || terminal.labels.branch || ''
   const subtitle = [formatHerdrCwd(cwd), branch].filter(Boolean).join(' · ')
   const engineLabel = boundTranscript?.model
@@ -558,8 +563,10 @@ export function HerdrChatView({
           onChangeViewMode={drawerCtrl.setViewMode}
           onToggleViewMode={drawerCtrl.toggleViewMode}
           onToggleDrawer={drawerCtrl.toggleDrawer}
-          onOpenInHerdr={handleOpenInHerdr}
-          onCopyAddress={handleCopyAddress}
+          onOpenInHerdr={actions.handleOpenInHerdr}
+          openFolderTerminalLabel={actions.openFolderTerminalLabel}
+          onOpenFolderInTerminal={actions.handleOpenFolderInTerminal}
+          onCopyAddress={actions.handleCopyAddress}
           onRename={() => setRenameOpen(true)}
         />
 
@@ -696,7 +703,7 @@ export function HerdrChatView({
                   onFocusComposer={focusComposer}
                   onConfirmSend={handleConfirmSend}
                   onSend={handleSend}
-                  onStop={handleStop}
+                  onStop={actions.handleStop}
                   onOpenTerminal={openInteractiveTerminal}
                   editingResend={messageActions.editingResend}
                   onCancelEdit={messageActions.cancelEdit}

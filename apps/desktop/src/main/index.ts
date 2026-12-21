@@ -416,6 +416,20 @@ async function startDesktop() {
           notificationHud?.dismissAll()
         }
       },
+      getHerdrLocalRoots: () => {
+        const snapshot = herdrController?.client.getSnapshot()
+        if (!snapshot) return []
+        const roots: string[] = []
+        for (const space of snapshot.docs['']?.spaces ?? []) {
+          if (space.folder) roots.push(space.folder)
+        }
+        for (const terminal of snapshot.terminals) {
+          if (terminal.machine !== null) continue
+          if (terminal.foreground?.cwd) roots.push(terminal.foreground.cwd)
+          if (terminal.cwd) roots.push(terminal.cwd)
+        }
+        return roots
+      },
     })
   } catch (error) {
     hostError = true

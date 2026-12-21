@@ -14,6 +14,8 @@ import type {
   Project,
   Request,
   SettingsState,
+  TerminalAppId,
+  TerminalProfileSnapshot,
 } from '../shared/bridge.ts'
 import type { EngineId } from '../shared/engine.ts'
 import {
@@ -21,6 +23,11 @@ import {
   validateDefaultDriver,
 } from './engine-selection.ts'
 import { loadPreferences, savePreferences } from './preferences.ts'
+import {
+  type ResolveTerminalProfileOptions,
+  resolveExternalTerminalCandidates,
+  resolveTerminalProfileForUserData,
+} from './terminal-profile/index.ts'
 
 export type ExternalAppRunner = (
   command: string,
@@ -151,6 +158,8 @@ export async function openFolderInExternalApp(
     platform?: NodeJS.Platform
     env?: Record<string, string | undefined>
     run?: ExternalAppRunner
+    defaultTerminal?: TerminalAppId
+    terminalOptions?: Omit<ResolveTerminalProfileOptions, 'configuredApp'>
   },
 ): Promise<void> {
   if (target !== 'editor' && target !== 'terminal') {
@@ -170,8 +179,24 @@ export async function openFolderInExternalApp(
 
   if (platform === 'darwin') {
     if (target === 'terminal') {
-      await run(MAC_OPEN_BIN, ['-a', 'Terminal', dirPath])
-      return
+      const candidates = await resolveExternalTerminalCandidates(dirPath, {
+        ...options?.terminalOptions,
+        platform,
+        env,
+        configuredApp: options?.defaultTerminal ?? 'auto',
+      })
+      let lastError: unknown
+      for (const candidate of candidates) {
+        try {
+          await run(candidate.command, candidate.args)
+          return
+        } catch (error) {
+          lastError = error
+        }
+      }
+      throw lastError instanceof Error
+        ? lastError
+        : new Error('Unable to open folder in terminal')
     }
     const preferredCli = preferredEditorCli(env)
     const preferredApp = preferredCli
@@ -197,18 +222,18 @@ export async function openFolderInExternalApp(
 
   if (platform === 'linux') {
     if (target === 'terminal') {
-      const terminals: readonly [string, readonly string[]][] = [
-        ['xdg-terminal-exec', []],
-        ['x-terminal-emulator', []],
-        ['gnome-terminal', ['--working-directory', dirPath]],
-        ['konsole', ['--workdir', dirPath]],
-        ['alacritty', ['--working-directory', dirPath]],
-        ['kitty', ['--directory', dirPath]],
-        ['xterm', []],
-      ]
-      for (const [cmd, args] of terminals) {
+      const candidates = await resolveExternalTerminalCandidates(dirPath, {
+        ...options?.terminalOptions,
+        platform,
+        env,
+        configuredApp: options?.defaultTerminal ?? 'auto',
+      })
+      for (const candidate of candidates) {
         try {
-          await run(cmd, args, { cwd: dirPath, detached: true })
+          await run(candidate.command, candidate.args, {
+            cwd: dirPath,
+            detached: candidate.detached ?? true,
+          })
           return
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
@@ -254,6 +279,8 @@ export function applyDesktopPreferences(
   return {
     ...state,
     ...(prefs.defaultDriver ? { defaultDriver: prefs.defaultDriver } : {}),
+    defaultTerminal: prefs.defaultTerminal ?? 'auto',
+    terminalAppearance: prefs.terminalAppearance ?? 'system',
     notificationsMuted: prefs.notificationsMuted === true,
     notificationStyle: prefs.notificationStyle ?? 'hud',
     stopDaemonOnQuit: prefs.stopDaemonOnQuit,
@@ -383,11 +410,50 @@ export function isAllowedRevealPath(
   return false
 }
 
+/** Partitions extra open-folder roots so bare `$HOME` matches only exact `$HOME`, never descendants. */
+export function partitionExtraOpenFolderRoots(
+  roots: readonly string[] | undefined,
+): { prefixRoots: string[]; exactOnlyRoots: string[] } {
+  if (!roots || roots.length === 0) {
+    return { prefixRoots: [], exactOnlyRoots: [] }
+  }
+  const home = canonicalizeExistingOrResolve(
+    process.env.VELA_DESKTOP_HOME || homedir(),
+  )
+  const prefixRoots: string[] = []
+  const exactOnlyRoots: string[] = []
+  for (const raw of roots) {
+    const trimmed = typeof raw === 'string' ? raw.trim() : ''
+    if (!trimmed || trimmed.includes('\0') || !isAbsolute(trimmed)) continue
+    const canonical = canonicalizeExistingOrResolve(trimmed)
+    if (canonical === '/') continue
+    if (canonical === home) exactOnlyRoots.push(canonical)
+    else prefixRoots.push(canonical)
+  }
+  return { prefixRoots, exactOnlyRoots }
+}
+
+function isAllowedExactRoot(
+  targetPath: string,
+  exactOnlyRoots: readonly string[] | undefined,
+): boolean {
+  if (!exactOnlyRoots || exactOnlyRoots.length === 0) return false
+  const resolvedTarget = canonicalizeExistingOrResolve(targetPath)
+  if (resolvedTarget === '/') return false
+  return exactOnlyRoots.some((root) => {
+    const trimmed = root.trim()
+    if (!trimmed || trimmed.includes('\0') || !isAbsolute(trimmed)) return false
+    const resolvedRoot = canonicalizeExistingOrResolve(trimmed)
+    return resolvedRoot !== '/' && resolvedTarget === resolvedRoot
+  })
+}
+
 /** Validates that `targetPath` resolves to an existing directory inside `allowedRoots`. */
 export async function validateAllowedExistingDirectory(
   targetPath: unknown,
   allowedRoots: readonly string[],
   outsideError: string,
+  exactOnlyRoots?: readonly string[],
 ): Promise<string> {
   const trimmed = typeof targetPath === 'string' ? targetPath.trim() : ''
   if (!trimmed || trimmed.includes('\0') || !isAbsolute(trimmed)) {
@@ -395,7 +461,10 @@ export async function validateAllowedExistingDirectory(
       'Only absolute local project or workspace folders can be opened',
     )
   }
-  if (!isAllowedRevealPath(trimmed, allowedRoots)) {
+  if (
+    !isAllowedRevealPath(trimmed, allowedRoots) &&
+    !isAllowedExactRoot(trimmed, exactOnlyRoots)
+  ) {
     throw new Error(outsideError)
   }
   let canonical: string
@@ -414,7 +483,10 @@ export async function validateAllowedExistingDirectory(
       'Only existing local project or workspace folders can be opened',
     )
   }
-  if (!isAllowedRevealPath(canonical, allowedRoots)) {
+  if (
+    !isAllowedRevealPath(canonical, allowedRoots) &&
+    !isAllowedExactRoot(canonical, exactOnlyRoots)
+  ) {
     throw new Error(outsideError)
   }
   return canonical
@@ -450,12 +522,14 @@ export async function tryHandleLocalRequest(
     appInfo: AppInfo
     lastRuntimeSettings: RuntimeSettingsState | undefined
     cachedLocalProjectRoots: readonly string[]
+    extraOpenFolderRoots?: readonly string[]
     copyText: (text: string) => void
     openExternalUrl: (url: string) => Promise<void>
     chooseFolder: () => Promise<string | undefined>
     chooseFiles: () => Promise<ComposerAttachment[]>
     revealFile: (resolvedPath: string) => void
     openFolder?: (dirPath: string, target: ExternalAppTarget) => Promise<void>
+    getTerminalProfile?: () => Promise<TerminalProfileSnapshot>
     onPreferencesSaved: (saved: DesktopPreferences) => void
     onActiveSessionsChanged?: (sessionIds: readonly string[]) => void
   },
@@ -487,6 +561,14 @@ export async function tryHandleLocalRequest(
       return { handled: true, value: await deps.chooseFolder() }
     case 'chooseFiles':
       return { handled: true, value: await deps.chooseFiles() }
+    case 'getTerminalProfile':
+      return {
+        handled: true,
+        value: await (
+          deps.getTerminalProfile ??
+          (() => resolveTerminalProfileForUserData(deps.userDataDir))
+        )(),
+      }
     case 'databaseSize':
       if (!deps.disconnected) return { handled: false }
       return { handled: true, value: await readDatabaseSize(deps.agentDir) }
@@ -513,19 +595,25 @@ export async function tryHandleLocalRequest(
         throw new Error('Unsupported application target')
       }
       const prefs = loadPreferences(deps.userDataDir)
+      const extra = partitionExtraOpenFolderRoots(deps.extraOpenFolderRoots)
       const allowedRoots = [
         ...(prefs.pinnedWorkspaces ?? []),
         ...deps.cachedLocalProjectRoots,
+        ...extra.prefixRoots,
       ]
       const resolved = await validateAllowedExistingDirectory(
         request.path,
         allowedRoots,
         'Cannot open a folder outside pinned workspaces or cached local projects while the background service is disconnected',
+        extra.exactOnlyRoots,
       )
-      await (deps.openFolder ?? openFolderInExternalApp)(
-        resolved,
-        request.target,
-      )
+      if (deps.openFolder) {
+        await deps.openFolder(resolved, request.target)
+      } else {
+        await openFolderInExternalApp(resolved, request.target, {
+          defaultTerminal: prefs.defaultTerminal,
+        })
+      }
       return { handled: true, value: undefined }
     }
     case 'savePreferences': {

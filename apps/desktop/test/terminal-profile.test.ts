@@ -1,0 +1,893 @@
+import { afterEach, describe, expect, test } from 'bun:test'
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { RuntimeSettingsState } from '@glows777/vela'
+import {
+  applyDesktopPreferences,
+  type ExternalAppRunner,
+  openFolderInExternalApp,
+  partitionExtraOpenFolderRoots,
+  tryHandleLocalRequest,
+  validateAllowedExistingDirectory,
+} from '../src/main/desktop-maintenance.ts'
+import { loadPreferences, savePreferences } from '../src/main/preferences.ts'
+import {
+  detectInstalledNerdFont,
+  detectTerminalApps,
+  extractLaunchServicesTerminalBundleId,
+} from '../src/main/terminal-profile/detect.ts'
+import { resolveTerminalProfileSnapshot } from '../src/main/terminal-profile/index.ts'
+import {
+  parseKakuConfig,
+  parseWezTermConfig,
+  stripLuaComments,
+} from '../src/main/terminal-profile/parsers-lua.ts'
+import {
+  parseITerm2Plist,
+  parseTerminalAppPlist,
+} from '../src/main/terminal-profile/parsers-macos.ts'
+import {
+  parseAlacrittyConfig,
+  parseGhosttyConfig,
+  parseKittyConfig,
+} from '../src/main/terminal-profile/parsers-text.ts'
+import {
+  type PlistValue,
+  parseXmlPlist,
+} from '../src/main/terminal-profile/plist.ts'
+import {
+  formatTerminalProfileSummary,
+  resolveExternalTerminalName,
+} from '../src/renderer/terminal-profile-store.ts'
+import type { AppInfo, TerminalProfileSnapshot } from '../src/shared/bridge.ts'
+
+const tempDirs: string[] = []
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+function makeFakeMacFs(appNames: readonly string[]) {
+  const root = makeTempDir('vela-term-mac-')
+  const appsDir = join(root, 'Applications')
+  const home = join(root, 'home')
+  const fontsDir = join(home, 'Library', 'Fonts')
+  mkdirSync(appsDir, { recursive: true })
+  mkdirSync(fontsDir, { recursive: true })
+  for (const appName of appNames) {
+    mkdirSync(join(appsDir, appName), { recursive: true })
+  }
+  return { root, appsDir, home, fontsDir }
+}
+
+const TEST_APP_INFO: AppInfo = {
+  name: 'Vela',
+  version: '0.14.16',
+  sdkVersion: '0.14.16',
+  description: 'Test',
+  copyright: '',
+  license: 'MIT',
+  homepage: 'https://velab.si',
+  repository: 'https://github.com/glows777/Vela',
+  electron: '45.0.0',
+  chrome: '130.0.0',
+  node: '22.0.0',
+  platform: 'darwin',
+  arch: 'arm64',
+}
+
+describe('terminal detection (macOS LaunchServices / env / Linux)', () => {
+  test('resolves macOS preference -> LaunchServices shell-script/.command -> $TERM_PROGRAM -> Terminal.app', async () => {
+    const { appsDir, home } = makeFakeMacFs([
+      'Kaku.app',
+      'Ghostty.app',
+      'iTerm.app',
+      'Terminal.app',
+    ])
+
+    // 1. LaunchServices `com.apple.terminal.shell-script` wins over `$TERM_PROGRAM`.
+    const lsShellPlist: PlistValue = {
+      LSHandlers: [
+        {
+          LSHandlerContentType: 'com.apple.terminal.shell-script',
+          LSHandlerRoleAll: 'fun.tw93.kaku',
+        },
+      ],
+    }
+    const viaLs = await detectTerminalApps('auto', {
+      platform: 'darwin',
+      home,
+      macAppDirs: [appsDir],
+      env: { TERM_PROGRAM: 'ghostty' },
+      readPlistFile: async () => lsShellPlist,
+    })
+    expect(viaLs.resolvedApp.id).toBe('kaku')
+    expect(viaLs.resolvedApp.bundleId).toBe('fun.tw93.kaku')
+    expect(viaLs.resolutionSource).toBe('launchservices')
+    expect(viaLs.installedApps.map((a) => a.id)).toEqual([
+      'kaku',
+      'ghostty',
+      'iterm2',
+      'terminal',
+    ])
+
+    // 2. Explicit preference overrides LaunchServices while preserving `detectedDefaultApp`.
+    const viaPref = await detectTerminalApps('ghostty', {
+      platform: 'darwin',
+      home,
+      macAppDirs: [appsDir],
+      env: {},
+      readPlistFile: async () => lsShellPlist,
+    })
+    expect(viaPref.resolvedApp.id).toBe('ghostty')
+    expect(viaPref.resolutionSource).toBe('preference')
+    expect(viaPref.detectedDefaultApp.id).toBe('kaku')
+
+    // 3. Uninstalled preference falls back cleanly to LaunchServices default.
+    const viaMissingPref = await detectTerminalApps('wezterm', {
+      platform: 'darwin',
+      home,
+      macAppDirs: [appsDir],
+      env: {},
+      readPlistFile: async () => lsShellPlist,
+    })
+    expect(viaMissingPref.resolvedApp.id).toBe('kaku')
+    expect(viaMissingPref.resolutionSource).toBe('launchservices')
+
+    // 4. `.command` handler works when `shell-script` is absent.
+    const lsCommandPlist: PlistValue = {
+      LSHandlers: [
+        {
+          LSHandlerContentTag: 'command',
+          LSHandlerContentTagClass: 'public.filename-extension',
+          LSHandlerRoleAll: 'com.mitchellh.ghostty',
+        },
+      ],
+    }
+    expect(extractLaunchServicesTerminalBundleId(lsCommandPlist)).toBe(
+      'com.mitchellh.ghostty',
+    )
+    const viaCmd = await detectTerminalApps('auto', {
+      platform: 'darwin',
+      home,
+      macAppDirs: [appsDir],
+      env: {},
+      readPlistFile: async () => lsCommandPlist,
+    })
+    expect(viaCmd.resolvedApp.id).toBe('ghostty')
+    expect(viaCmd.resolutionSource).toBe('launchservices')
+
+    // 5. Unknown/non-allowlisted LaunchServices bundle ID is ignored; falls through to `$TERM_PROGRAM`.
+    const viaEnv = await detectTerminalApps('auto', {
+      platform: 'darwin',
+      home,
+      macAppDirs: [appsDir],
+      env: { TERM_PROGRAM: 'iTerm.app' },
+      readPlistFile: async () => ({
+        LSHandlers: [
+          {
+            LSHandlerContentType: 'com.apple.terminal.shell-script',
+            LSHandlerRoleAll: 'com.evil.untrusted',
+          },
+        ],
+      }),
+    })
+    expect(viaEnv.resolvedApp.id).toBe('iterm2')
+    expect(viaEnv.resolutionSource).toBe('env')
+
+    // 6. Falls back to Terminal.app when neither LaunchServices nor `$TERM_PROGRAM` matches.
+    const viaFallback = await detectTerminalApps('auto', {
+      platform: 'darwin',
+      home,
+      macAppDirs: [appsDir],
+      env: {},
+      readPlistFile: async () => ({ LSHandlers: [] }),
+    })
+    expect(viaFallback.resolvedApp.id).toBe('terminal')
+    expect(viaFallback.resolutionSource).toBe('fallback')
+  })
+
+  test('resolves Linux $TERMINAL -> xdg-terminals.list -> allowlist fallback', async () => {
+    const root = makeTempDir('vela-term-linux-')
+    const home = join(root, 'home')
+    const cfgDir = join(home, '.config')
+    mkdirSync(cfgDir, { recursive: true })
+    writeFileSync(
+      join(cfgDir, 'xdg-terminals.list'),
+      '# default terminal\ncom.mitchellh.ghostty.desktop\n',
+    )
+    const fakeBins: Record<string, string> = {
+      ghostty: '/usr/bin/ghostty',
+      kitty: '/usr/bin/kitty',
+      xterm: '/usr/bin/xterm',
+    }
+    const findExecutableOnPath = (bin: string) => fakeBins[bin]
+
+    const viaEnv = await detectTerminalApps('auto', {
+      platform: 'linux',
+      home,
+      env: { TERMINAL: '/usr/bin/kitty' },
+      findExecutableOnPath,
+    })
+    expect(viaEnv.resolvedApp.id).toBe('kitty')
+    expect(viaEnv.resolutionSource).toBe('env')
+
+    const viaXdg = await detectTerminalApps('auto', {
+      platform: 'linux',
+      home,
+      env: {},
+      findExecutableOnPath,
+    })
+    expect(viaXdg.resolvedApp.id).toBe('ghostty')
+    expect(viaXdg.resolutionSource).toBe('xdg')
+  })
+
+  test('detects installed Nerd Font symbols statically from injected font directories', () => {
+    const dir = makeTempDir('vela-fonts-')
+    expect(detectInstalledNerdFont({ fontDirs: [dir] })).toBeUndefined()
+
+    writeFileSync(join(dir, 'SymbolsNerdFontMono-Regular.ttf'), '')
+    expect(detectInstalledNerdFont({ fontDirs: [dir] })).toBe(
+      'Symbols Nerd Font Mono',
+    )
+
+    const dir2 = makeTempDir('vela-fonts-2-')
+    writeFileSync(join(dir2, 'JetBrainsMonoNerdFont-Regular.ttf'), '')
+    expect(detectInstalledNerdFont({ fontDirs: [dir2] })).toBe(
+      'JetBrainsMono Nerd Font',
+    )
+  })
+})
+
+describe('static read-only terminal config parsers', () => {
+  test('Kaku Lua parser inherits Kaku Light/Dark adaptive palettes, fonts, cursor, Option-as-Meta, and never executes Lua', () => {
+    const sentinel = join(makeTempDir('vela-kaku-sec-'), 'pwned')
+    const userLua = `
+      -- Malicious code that MUST never execute:
+      os.execute('touch ${sentinel}')
+      -- config.color_scheme = 'Dracula'
+      --[[
+        config.font_size = 99
+      ]]
+      config.font = wezterm.font_with_fallback({
+        { family = 'Maple Mono', weight = 'Medium' },
+        'PingFang SC',
+      })
+      config.font_size = 15
+      config.line_height = 1.32
+      config.default_cursor_style = 'BlinkingBar'
+      config.scrollback_lines = 12000
+      config.color_scheme = wezterm.gui.get_appearance():find('Dark') and 'Kaku Dark' or 'Kaku Light'
+      config.send_composed_key_when_left_alt_is_pressed = false
+      config.send_composed_key_when_right_alt_is_pressed = true
+    `
+    expect(stripLuaComments(userLua)).not.toContain('Dracula')
+    expect(stripLuaComments(userLua)).not.toContain('99')
+
+    const parsed = parseKakuConfig({
+      userConfig: { path: '/fixture/kaku.lua', content: userLua },
+    })
+    expect(parsed.sourceAppId).toBe('kaku')
+    expect(parsed.fontFamilies).toEqual(['Maple Mono', 'PingFang SC'])
+    expect(parsed.fontSize).toBe(15)
+    expect(parsed.lineHeight).toBe(1.32)
+    expect(parsed.cursorStyle).toBe('bar')
+    expect(parsed.cursorBlink).toBe(true)
+    expect(parsed.scrollback).toBe(12_000)
+    expect(parsed.optionAsMeta).toBe('left')
+    expect(parsed.colorSchemeName).toBe('Kaku Light / Kaku Dark')
+    expect(parsed.lightPalette?.background).toBe('#fffcf0')
+    expect(parsed.lightPalette?.foreground).toBe('#100f0f')
+    expect(parsed.darkPalette?.background).toBe('#15141b')
+    expect(parsed.darkPalette?.cursor).toBe('#8e6ad9')
+    expect(parsed.darkPalette?.brightBlue).toBe('#90c9e6')
+    expect(parsed.palette).toBeUndefined()
+
+    // Explicit static user scheme switches off adaptive palettes and merges `config.colors`.
+    const staticOverride = parseKakuConfig({
+      userConfig: {
+        path: '/fixture/kaku-light.lua',
+        content: `
+          config.color_scheme = 'Kaku Light'
+          config.colors = { background = '#FAF8EE' }
+          config.send_composed_key_when_right_alt_is_pressed = false
+        `,
+      },
+    })
+    expect(staticOverride.colorSchemeName).toBe('Kaku Light')
+    expect(staticOverride.palette?.background).toBe('#faf8ee')
+    expect(staticOverride.palette?.red).toBe('#af3029')
+    expect(staticOverride.lightPalette).toBeUndefined()
+    expect(staticOverride.darkPalette).toBeUndefined()
+    expect(staticOverride.optionAsMeta).toBe('both')
+  })
+
+  test('WezTerm Lua parser handles adaptive appearance, custom color_schemes, and static table return', () => {
+    const lua = `
+      local wezterm = require 'wezterm'
+      local function scheme_for_appearance(appearance)
+        if appearance:find 'Dark' then
+          return 'Tokyo Night'
+        else
+          return 'Tokyo Night Day'
+        end
+      end
+      return {
+        font = wezterm.font('JetBrains Mono'),
+        font_size = 13.5,
+        default_cursor_style = 'SteadyUnderline',
+        scrollback_lines = 8000,
+        color_scheme = scheme_for_appearance(wezterm.gui.get_appearance()),
+        send_composed_key_when_left_alt_is_pressed = true,
+        send_composed_key_when_right_alt_is_pressed = true,
+      }
+    `
+    const parsed = parseWezTermConfig({
+      path: '/fixture/wezterm.lua',
+      content: lua,
+    })
+    expect(parsed.fontFamilies).toEqual(['JetBrains Mono'])
+    expect(parsed.fontSize).toBe(13.5)
+    expect(parsed.cursorStyle).toBe('underline')
+    expect(parsed.cursorBlink).toBe(false)
+    expect(parsed.scrollback).toBe(8000)
+    expect(parsed.optionAsMeta).toBe('none')
+    expect(parsed.lightPalette?.background).toBe('#e1e2e7')
+    expect(parsed.darkPalette?.background).toBe('#1a1b26')
+  })
+
+  test('Ghostty parser handles adaptive themes, custom theme files, palette overrides, and path traversal guard', () => {
+    const themeDir = makeTempDir('vela-ghostty-themes-')
+    writeFileSync(
+      join(themeDir, 'CustomWarm'),
+      `
+        background = #fffaf0
+        foreground = #222222
+        palette = 0=#111111
+        palette = 1=#cc3333
+      `,
+    )
+    const outsideFile = join(themeDir, '..', 'outside-secret')
+    const config = `
+      # Ghostty fixture
+      font-family = Menlo
+      font-family =
+      font-family = JetBrains Mono
+      font-family = PingFang SC
+      font-size = 14
+      adjust-cell-height = 20%
+      theme = light:CustomWarm,dark:Catppuccin Mocha
+      cursor-style = bar
+      cursor-style-blink = false
+      macos-option-as-alt = left
+      cursor-color = #ff8800
+      palette = 2=#22aa44
+    `
+    const parsed = parseGhosttyConfig({
+      files: [{ path: '/fixture/ghostty/config', content: config }],
+      themeDirs: [themeDir],
+      readText: (p) => {
+        if (p === join(themeDir, 'CustomWarm')) {
+          return 'background = #fffaf0\nforeground = #222222\npalette = 1=#cc3333'
+        }
+        if (p === outsideFile) return 'background = #badbad'
+        return null
+      },
+    })
+    expect(parsed.fontFamilies).toEqual(['JetBrains Mono', 'PingFang SC'])
+    expect(parsed.fontSize).toBe(14)
+    expect(parsed.lineHeight).toBe(1.2)
+    expect(parsed.cursorStyle).toBe('bar')
+    expect(parsed.cursorBlink).toBe(false)
+    expect(parsed.optionAsMeta).toBe('left')
+    expect(parsed.lightPalette?.background).toBe('#fffaf0')
+    expect(parsed.lightPalette?.green).toBe('#22aa44')
+    expect(parsed.lightPalette?.cursor).toBe('#ff8800')
+    expect(parsed.darkPalette?.background).toBe('#1e1e2e')
+    expect(parsed.darkPalette?.cursor).toBe('#ff8800')
+
+    // Path traversal theme name MUST NOT read outside themeDir.
+    const traversal = parseGhosttyConfig({
+      files: [
+        {
+          path: '/fixture/ghostty/config',
+          content: 'theme = ../outside-secret',
+        },
+      ],
+      themeDirs: [themeDir],
+      readText: () => 'background = #badbad',
+    })
+    expect(traversal.palette).toBeUndefined()
+  })
+
+  test('iTerm2 plist parser resolves Default Bookmark Guid, fonts, sRGB colors, cursor, and Option keys', () => {
+    const plist: PlistValue = {
+      'Default Bookmark Guid': 'guid-main',
+      'New Bookmarks': [
+        { Guid: 'guid-other', Name: 'Ignored', 'Normal Font': 'Courier 10' },
+        {
+          Guid: 'guid-main',
+          Name: 'Vela Custom',
+          'Normal Font': 'JetBrainsMono-Regular 14',
+          'Use Non-ASCII Font': true,
+          'Non Ascii Font': 'PingFang SC 14',
+          'Vertical Spacing': 1.15,
+          'Cursor Type': 1,
+          'Blinking Cursor': true,
+          'Scrollback Lines': 15000,
+          'Option Key Sends': 2,
+          'Right Option Key Sends': 0,
+          'Background Color': {
+            'Red Component': 0.1,
+            'Green Component': 0.12,
+            'Blue Component': 0.15,
+          },
+          'Foreground Color': {
+            'Red Component': 0.9,
+            'Green Component': 0.9,
+            'Blue Component': 0.88,
+          },
+          'Ansi 1 Color': {
+            'Red Component': 1,
+            'Green Component': 0,
+            'Blue Component': 0,
+          },
+          'Ansi 12 Color': {
+            'Red Component': 0.2,
+            'Green Component': 0.6,
+            'Blue Component': 1,
+          },
+        },
+      ],
+    }
+    const parsed = parseITerm2Plist(
+      plist,
+      '/fixture/com.googlecode.iterm2.plist',
+    )
+    expect(parsed).not.toBeNull()
+    expect(parsed!.fontFamilies).toEqual(['JetBrains Mono', 'PingFang SC'])
+    expect(parsed!.fontSize).toBe(14)
+    expect(parsed!.lineHeight).toBe(1.15)
+    expect(parsed!.cursorStyle).toBe('bar')
+    expect(parsed!.cursorBlink).toBe(true)
+    expect(parsed!.scrollback).toBe(15000)
+    expect(parsed!.optionAsMeta).toBe('left')
+    expect(parsed!.colorSchemeName).toBe('Vela Custom')
+    expect(parsed!.palette?.background).toBe('#1a1f26')
+    expect(parsed!.palette?.red).toBe('#ff0000')
+    expect(parsed!.palette?.brightBlue).toBe('#3399ff')
+  })
+
+  test('Terminal.app XML1 + NSKeyedArchiver parser decodes Font, NSColor, cursor, and Option-as-Meta', async () => {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>Default Window Settings</key>
+  <string>Pro</string>
+  <key>LastTerminalStartTime</key>
+  <date>2026-12-11T03:12:27Z</date>
+  <key>Window Settings</key>
+  <dict>
+    <key>Pro</key>
+    <dict>
+      <key>Font</key>
+      <data>Rk9OVA==</data>
+      <key>BackgroundColor</key>
+      <data>Qkc=</data>
+      <key>TextColor</key>
+      <data>Rkc=</data>
+      <key>CursorType</key>
+      <integer>0</integer>
+      <key>CursorBlink</key>
+      <true/>
+      <key>useOptionAsMetaKey</key>
+      <true/>
+    </dict>
+  </dict>
+</dict>
+</plist>`
+    const parsedPlist = parseXmlPlist(xml)
+    const decodeArchive = async (buf: Buffer): Promise<PlistValue | null> => {
+      const tag = buf.toString('utf8')
+      if (tag === 'FONT') {
+        return {
+          $top: { root: { CF$UID: 1 } },
+          $objects: [
+            '$null',
+            { NSName: { CF$UID: 2 }, NSSize: 13 },
+            'SFMono-Regular',
+          ],
+        }
+      }
+      if (tag === 'BG') {
+        return {
+          $top: { root: { CF$UID: 1 } },
+          $objects: [
+            '$null',
+            { NSRGB: Buffer.from('0.05 0.06 0.08\0').toString('base64') },
+          ],
+        }
+      }
+      if (tag === 'FG') {
+        return {
+          $top: { root: { CF$UID: 1 } },
+          $objects: [
+            '$null',
+            { NSWhite: Buffer.from('0.95 1\0').toString('base64') },
+          ],
+        }
+      }
+      return null
+    }
+
+    const profile = await parseTerminalAppPlist(
+      parsedPlist,
+      '/fixture/com.apple.Terminal.plist',
+      decodeArchive,
+    )
+    expect(profile).not.toBeNull()
+    expect(profile!.fontFamilies).toEqual(['SF Mono'])
+    expect(profile!.fontSize).toBe(13)
+    expect(profile!.cursorStyle).toBe('block')
+    expect(profile!.cursorBlink).toBe(true)
+    expect(profile!.optionAsMeta).toBe('both')
+    expect(profile!.colorSchemeName).toBe('Pro')
+    expect(profile!.palette?.background).toBe('#0d0f14')
+    expect(profile!.palette?.foreground).toBe('#f2f2f2')
+  })
+
+  test('Kitty and Alacritty parsers extract fonts, colors, cursor, scrollback, and Option-as-Meta safely', () => {
+    const kittyDir = makeTempDir('vela-kitty-')
+    const kitty = parseKittyConfig({
+      path: join(kittyDir, 'kitty.conf'),
+      configDir: kittyDir,
+      content: `
+        font_family Fira Code
+        font_size 13.5
+        modify_font cell_height 125%
+        cursor_shape beam
+        cursor_blink_interval 0
+        scrollback_lines 20000
+        macos_option_as_alt left
+        include current-theme.conf
+        include ../escape.conf
+      `,
+      readText: (target) => {
+        if (target === join(kittyDir, 'current-theme.conf')) {
+          return 'background #101418\nforeground #e6edf3\ncolor1 #ff7b72\n'
+        }
+        return 'background #ff00ff'
+      },
+    })
+    expect(kitty.fontFamilies).toEqual(['Fira Code'])
+    expect(kitty.fontSize).toBe(13.5)
+    expect(kitty.lineHeight).toBe(1.25)
+    expect(kitty.cursorStyle).toBe('bar')
+    expect(kitty.cursorBlink).toBe(false)
+    expect(kitty.scrollback).toBe(20000)
+    expect(kitty.optionAsMeta).toBe('left')
+    expect(kitty.palette?.background).toBe('#101418')
+    expect(kitty.palette?.red).toBe('#ff7b72')
+
+    const alacritty = parseAlacrittyConfig({
+      path: '/fixture/alacritty.toml',
+      content: `
+        [font]
+        size = 13
+        [font.normal]
+        family = "IBM Plex Mono"
+        [cursor.style]
+        shape = "Underline"
+        blinking = "On"
+        [scrolling]
+        history = 15000
+        [window]
+        option_as_alt = "OnlyLeft"
+        [colors.primary]
+        background = "#181818"
+        foreground = "#eeeeee"
+        [colors.normal]
+        green = "#00cc66"
+        [colors.bright]
+        blue = "#66aaff"
+      `,
+    })
+    expect(alacritty.fontFamilies).toEqual(['IBM Plex Mono'])
+    expect(alacritty.fontSize).toBe(13)
+    expect(alacritty.cursorStyle).toBe('underline')
+    expect(alacritty.cursorBlink).toBe(true)
+    expect(alacritty.scrollback).toBe(15000)
+    expect(alacritty.optionAsMeta).toBe('left')
+    expect(alacritty.palette?.background).toBe('#181818')
+    expect(alacritty.palette?.green).toBe('#00cc66')
+    expect(alacritty.palette?.brightBlue).toBe('#66aaff')
+  })
+
+  test('Warp resolves cleanly with graceful null profile fallback', async () => {
+    const { appsDir, home } = makeFakeMacFs(['Warp.app', 'Terminal.app'])
+    const snapshot = await resolveTerminalProfileSnapshot({
+      platform: 'darwin',
+      home,
+      macAppDirs: [appsDir],
+      fontDirs: [],
+      configuredApp: 'warp',
+      readPlistFile: async () => null,
+    })
+    expect(snapshot.resolvedApp.id).toBe('warp')
+    expect(snapshot.profile).toBeNull()
+    expect(formatTerminalProfileSummary(snapshot, 'system')).toContain('Warp')
+    expect(formatTerminalProfileSummary(snapshot, 'vela')).toContain('Vela')
+  })
+})
+
+describe('external folder open, preferences, and local IPC wiring', () => {
+  test('openFolderInExternalApp launches resolved bundleId with strict argv and falls back to Terminal.app', async () => {
+    const { appsDir, home } = makeFakeMacFs(['Kaku.app', 'Terminal.app'])
+    const calls: { command: string; args: readonly string[] }[] = []
+    const weirdDir = '/fixture/folder with spaces; $(touch pwned)'
+
+    const runner: ExternalAppRunner = async (command, args) => {
+      calls.push({ command, args })
+    }
+    await openFolderInExternalApp(weirdDir, 'terminal', {
+      platform: 'darwin',
+      defaultTerminal: 'kaku',
+      run: runner,
+      terminalOptions: {
+        home,
+        macAppDirs: [appsDir],
+        readPlistFile: async () => null,
+      },
+    })
+    expect(calls).toEqual([
+      { command: '/usr/bin/open', args: ['-b', 'fun.tw93.kaku', weirdDir] },
+    ])
+
+    // If Kaku launch fails, falls back cleanly to `com.apple.Terminal`.
+    calls.length = 0
+    await openFolderInExternalApp(weirdDir, 'terminal', {
+      platform: 'darwin',
+      defaultTerminal: 'kaku',
+      run: async (command, args) => {
+        calls.push({ command, args })
+        if (args[1] === 'fun.tw93.kaku') {
+          throw new Error('Unable to find application')
+        }
+      },
+      terminalOptions: {
+        home,
+        macAppDirs: [appsDir],
+        readPlistFile: async () => null,
+      },
+    })
+    expect(calls).toEqual([
+      { command: '/usr/bin/open', args: ['-b', 'fun.tw93.kaku', weirdDir] },
+      {
+        command: '/usr/bin/open',
+        args: ['-b', 'com.apple.Terminal', weirdDir],
+      },
+    ])
+  })
+
+  test('preferences persist defaultTerminal and terminalAppearance and getTerminalProfile works online/offline', async () => {
+    const root = makeTempDir('vela-term-prefs-')
+    const userDataDir = join(root, 'userdata')
+    const agentDir = join(root, 'agent')
+    const herdrSpaceDir = join(root, 'herdr-space')
+    const outsideDir = join(root, 'outside')
+    mkdirSync(userDataDir, { recursive: true })
+    mkdirSync(agentDir, { recursive: true })
+    mkdirSync(herdrSpaceDir, { recursive: true })
+    mkdirSync(outsideDir, { recursive: true })
+
+    savePreferences(
+      { defaultTerminal: 'kaku', terminalAppearance: 'vela' },
+      userDataDir,
+    )
+    expect(loadPreferences(userDataDir)).toMatchObject({
+      defaultTerminal: 'kaku',
+      terminalAppearance: 'vela',
+    })
+
+    const runtimeSettings: RuntimeSettingsState = {
+      folder: agentDir,
+      files: {
+        config: join(agentDir, 'config.json'),
+        auth: join(agentDir, 'auth.json'),
+      },
+      setup: { required: false },
+      lark: {
+        appId: '',
+        appSecretSaved: false,
+        chats: [],
+        envExpression: false,
+        enabled: false,
+        loaded: false,
+      },
+      providers: [],
+    }
+    const merged = applyDesktopPreferences(
+      runtimeSettings,
+      userDataDir,
+      TEST_APP_INFO,
+    )
+    expect(merged.defaultTerminal).toBe('kaku')
+    expect(merged.terminalAppearance).toBe('vela')
+
+    // Resetting to defaults omits optional keys on disk and exposes `'auto'` / `'system'` in SettingsState.
+    savePreferences(
+      { defaultTerminal: 'auto', terminalAppearance: 'system' },
+      userDataDir,
+    )
+    expect(loadPreferences(userDataDir).defaultTerminal).toBeUndefined()
+    expect(loadPreferences(userDataDir).terminalAppearance).toBeUndefined()
+    const mergedDefault = applyDesktopPreferences(
+      runtimeSettings,
+      userDataDir,
+      TEST_APP_INFO,
+    )
+    expect(mergedDefault.defaultTerminal).toBe('auto')
+    expect(mergedDefault.terminalAppearance).toBe('system')
+
+    // `getTerminalProfile` is always handled locally (both online and offline).
+    const stubSnapshot: TerminalProfileSnapshot = {
+      configuredApp: 'auto',
+      appearanceMode: 'system',
+      detectedDefaultApp: {
+        id: 'kaku',
+        name: 'Kaku',
+        bundleId: 'fun.tw93.kaku',
+        installed: true,
+      },
+      resolvedApp: {
+        id: 'kaku',
+        name: 'Kaku',
+        bundleId: 'fun.tw93.kaku',
+        installed: true,
+      },
+      resolutionSource: 'launchservices',
+      installedApps: [
+        {
+          id: 'kaku',
+          name: 'Kaku',
+          bundleId: 'fun.tw93.kaku',
+          installed: true,
+        },
+      ],
+      profile: {
+        sourceAppId: 'kaku',
+        sourceAppName: 'Kaku',
+        configPaths: [],
+        fontFamilies: ['JetBrains Mono'],
+        nerdFontFamily: 'Symbols Nerd Font Mono',
+        colorSchemeName: 'Kaku Light / Kaku Dark',
+        optionAsMeta: 'left',
+      },
+    }
+    expect(resolveExternalTerminalName(stubSnapshot)).toBe('Kaku')
+    expect(resolveExternalTerminalName(null)).toBe('Terminal')
+    expect(formatTerminalProfileSummary(stubSnapshot, 'system')).toBe(
+      'JetBrains Mono + Symbols Nerd Font Mono · Kaku Light / Kaku Dark · Left ⌥ Meta',
+    )
+
+    const opened: Array<{ dir: string; target: string }> = []
+    for (const disconnected of [false, true]) {
+      const res = await tryHandleLocalRequest(
+        { method: 'getTerminalProfile' },
+        {
+          disconnected,
+          agentDir,
+          userDataDir,
+          appInfo: TEST_APP_INFO,
+          lastRuntimeSettings: runtimeSettings,
+          cachedLocalProjectRoots: [],
+          extraOpenFolderRoots: [herdrSpaceDir],
+          copyText: () => {},
+          openExternalUrl: async () => {},
+          chooseFolder: async () => undefined,
+          chooseFiles: async () => [],
+          revealFile: () => {},
+          getTerminalProfile: async () => stubSnapshot,
+          onPreferencesSaved: () => {},
+        },
+      )
+      expect(res).toEqual({ handled: true, value: stubSnapshot })
+    }
+
+    // Offline `openFolderInApp` honors extra local Herdr space root while still blocking outside dirs.
+    await tryHandleLocalRequest(
+      { method: 'openFolderInApp', path: herdrSpaceDir, target: 'terminal' },
+      {
+        disconnected: true,
+        agentDir,
+        userDataDir,
+        appInfo: TEST_APP_INFO,
+        lastRuntimeSettings: runtimeSettings,
+        cachedLocalProjectRoots: [],
+        extraOpenFolderRoots: [herdrSpaceDir],
+        copyText: () => {},
+        openExternalUrl: async () => {},
+        chooseFolder: async () => undefined,
+        chooseFiles: async () => [],
+        revealFile: () => {},
+        openFolder: async (dir, target) => {
+          opened.push({ dir, target })
+        },
+        onPreferencesSaved: () => {},
+      },
+    )
+    expect(opened).toEqual([
+      { dir: realpathSync(herdrSpaceDir), target: 'terminal' },
+    ])
+
+    await expect(
+      tryHandleLocalRequest(
+        { method: 'openFolderInApp', path: outsideDir, target: 'terminal' },
+        {
+          disconnected: true,
+          agentDir,
+          userDataDir,
+          appInfo: TEST_APP_INFO,
+          lastRuntimeSettings: runtimeSettings,
+          cachedLocalProjectRoots: [],
+          extraOpenFolderRoots: [herdrSpaceDir],
+          copyText: () => {},
+          openExternalUrl: async () => {},
+          chooseFolder: async () => undefined,
+          chooseFiles: async () => [],
+          revealFile: () => {},
+          openFolder: async () => {},
+          onPreferencesSaved: () => {},
+        },
+      ),
+    ).rejects.toThrow(/outside/i)
+  })
+
+  test('partitionExtraOpenFolderRoots restricts bare $HOME to exact match only and rejects root /', async () => {
+    const fakeHome = makeTempDir('vela-fake-home-')
+    const secretSubdir = join(fakeHome, 'secret')
+    mkdirSync(secretSubdir)
+    const prevDesktopHome = process.env.VELA_DESKTOP_HOME
+    process.env.VELA_DESKTOP_HOME = fakeHome
+    try {
+      const part = partitionExtraOpenFolderRoots(['/', fakeHome])
+      expect(part.prefixRoots).toEqual([])
+      expect(part.exactOnlyRoots).toEqual([realpathSync(fakeHome)])
+
+      const resolvedHome = await validateAllowedExistingDirectory(
+        fakeHome,
+        part.prefixRoots,
+        'outside',
+        part.exactOnlyRoots,
+      )
+      expect(resolvedHome).toBe(realpathSync(fakeHome))
+
+      await expect(
+        validateAllowedExistingDirectory(
+          secretSubdir,
+          part.prefixRoots,
+          'outside',
+          part.exactOnlyRoots,
+        ),
+      ).rejects.toThrow(/outside/)
+    } finally {
+      if (prevDesktopHome === undefined) delete process.env.VELA_DESKTOP_HOME
+      else process.env.VELA_DESKTOP_HOME = prevDesktopHome
+    }
+  })
+})

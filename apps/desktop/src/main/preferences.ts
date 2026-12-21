@@ -14,6 +14,10 @@ import {
   type DesktopPreferences,
   isChatTextSize,
   isNotificationStyle,
+  isTerminalAppearanceMode,
+  isTerminalAppId,
+  type TerminalAppearanceMode,
+  type TerminalAppId,
   type WindowBounds,
   type WorkspacePreference,
 } from '../shared/bridge.ts'
@@ -235,6 +239,8 @@ function readPreferences(filePath: string): {
     notificationStyle?: unknown
     mobileBridgeEnabled?: unknown
     defaultDriver?: unknown
+    defaultTerminal?: unknown
+    terminalAppearance?: unknown
     stopDaemonOnQuit?: unknown
     theme?: unknown
     themePreset?: unknown
@@ -255,6 +261,15 @@ function readPreferences(filePath: string): {
   const defaultDriver: EngineId | undefined =
     isEngine(parsed.defaultDriver) && parsed.defaultDriver !== 'vela'
       ? parsed.defaultDriver
+      : undefined
+  const defaultTerminal: TerminalAppId | undefined =
+    isTerminalAppId(parsed.defaultTerminal) && parsed.defaultTerminal !== 'auto'
+      ? parsed.defaultTerminal
+      : undefined
+  const terminalAppearance: TerminalAppearanceMode | undefined =
+    isTerminalAppearanceMode(parsed.terminalAppearance) &&
+    parsed.terminalAppearance !== 'system'
+      ? parsed.terminalAppearance
       : undefined
   const themePreset =
     isThemePreset(parsed.themePreset) && parsed.themePreset !== 'vela'
@@ -278,6 +293,8 @@ function readPreferences(filePath: string): {
         ? { mobileBridgeEnabled: true }
         : {}),
       ...(defaultDriver ? { defaultDriver } : {}),
+      ...(defaultTerminal ? { defaultTerminal } : {}),
+      ...(terminalAppearance ? { terminalAppearance } : {}),
       stopDaemonOnQuit: parsed.stopDaemonOnQuit === true,
       theme: isThemePreference(parsed.theme)
         ? parsed.theme
@@ -349,6 +366,20 @@ export function savePreferences(
         ? patch.defaultDriver
         : undefined
       : current.defaultDriver
+  const defaultTerminal: TerminalAppId | undefined =
+    patch.defaultTerminal !== undefined
+      ? isTerminalAppId(patch.defaultTerminal) &&
+        patch.defaultTerminal !== 'auto'
+        ? patch.defaultTerminal
+        : undefined
+      : current.defaultTerminal
+  const terminalAppearance: TerminalAppearanceMode | undefined =
+    patch.terminalAppearance !== undefined
+      ? isTerminalAppearanceMode(patch.terminalAppearance) &&
+        patch.terminalAppearance !== 'system'
+        ? patch.terminalAppearance
+        : undefined
+      : current.terminalAppearance
   const themePreset =
     patch.themePreset !== undefined
       ? isThemePreset(patch.themePreset) && patch.themePreset !== 'vela'
@@ -377,6 +408,8 @@ export function savePreferences(
     ...(notificationStyle ? { notificationStyle } : {}),
     ...(mobileBridgeEnabled === true ? { mobileBridgeEnabled: true } : {}),
     ...(defaultDriver ? { defaultDriver } : {}),
+    ...(defaultTerminal ? { defaultTerminal } : {}),
+    ...(terminalAppearance ? { terminalAppearance } : {}),
     stopDaemonOnQuit:
       typeof patch.stopDaemonOnQuit === 'boolean'
         ? patch.stopDaemonOnQuit

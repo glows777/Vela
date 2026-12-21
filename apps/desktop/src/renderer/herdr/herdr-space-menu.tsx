@@ -28,6 +28,11 @@ import { qualifyHerdrSpaceId } from '../../shared/herdr-space.ts'
 import { Field, Input } from '../components/field.tsx'
 import { errorMessage } from '../errors.ts'
 import { styles as formStyles } from '../frame/new-project-styles.ts'
+import { openDesktopFolder } from '../owner-api.ts'
+import {
+  ensureTerminalProfile,
+  resolveExternalTerminalName,
+} from '../terminal-profile-store.ts'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
@@ -104,6 +109,12 @@ export async function handleHerdrSpaceContextMenu({
     ...space.terminals.map((item) => item.terminal.address),
   ]
 
+  const canOpenLocalFolder = machine === null && Boolean(space.folder)
+  const terminalProfile = canOpenLocalFolder
+    ? await ensureTerminalProfile()
+    : null
+  const terminalName = resolveExternalTerminalName(terminalProfile)
+
   const items: ContextMenuItem[] = [
     { id: 'new-agent', label: 'New agent…' },
     { id: 'new-terminal', label: 'New terminal' },
@@ -115,6 +126,14 @@ export async function handleHerdrSpaceContextMenu({
     ...(space.folder
       ? [
           { type: 'separator' as const },
+          ...(canOpenLocalFolder
+            ? [
+                {
+                  id: 'open-folder-terminal',
+                  label: `Open folder in ${terminalName}`,
+                },
+              ]
+            : []),
           { id: 'copy-folder', label: 'Copy folder path' },
         ]
       : []),
@@ -158,6 +177,12 @@ export async function handleHerdrSpaceContextMenu({
       await updateHerdrSettings({
         mutedSpaces: toggleMutedEntry(latest.mutedSpaces, space.key),
       })
+    } else if (
+      action === 'open-folder-terminal' &&
+      canOpenLocalFolder &&
+      space.folder
+    ) {
+      await openDesktopFolder(space.folder, 'terminal')
     } else if (action === 'copy-folder' && space.folder) {
       await vela.copyMessageCode(space.folder)
     } else if (action === 'close-all' && liveAddresses.length > 0) {

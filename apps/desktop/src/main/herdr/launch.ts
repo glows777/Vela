@@ -517,12 +517,18 @@ export async function launchHerdrTerminal(
 
   // Transparent fallback to `herdr-core` `terminal.run`, tagging `herdr.space`
   // with the unqualified `localSpaceId` when an existing space matched.
-  // Omit `bypassPermissions` because `preparedArgv` already incorporates it.
+  // Omit `bypassPermissions` because `preparedArgv` already incorporates it,
+  // and omit `argv` for bare default shells (`zsh`/`bash`/`sh`/`fish`) so
+  // `herdr-core` spawns the target host's native login shell cleanly.
   const {
     spaceId: _omittedSpaceId,
     bypassPermissions: _omittedBypass,
+    argv: _omittedArgv,
     ...restInput
   } = input
+  const omitFallbackArgv = Boolean(
+    preparedArgv && isBareDefaultShellArgv(preparedArgv),
+  )
   const fallbackLabels: Record<string, string> = {
     ...(targetSpace.localSpaceId && !input.labels?.[HERDR_SPACE_LABEL]
       ? { [HERDR_SPACE_LABEL]: targetSpace.localSpaceId }
@@ -531,7 +537,7 @@ export async function launchHerdrTerminal(
   }
   const fallbackInput: HerdrRunInput = {
     ...restInput,
-    ...(preparedArgv ? { argv: preparedArgv } : {}),
+    ...(preparedArgv && !omitFallbackArgv ? { argv: preparedArgv } : {}),
     labels: fallbackLabels,
   }
   return client.run(fallbackInput)

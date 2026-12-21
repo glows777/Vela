@@ -737,6 +737,7 @@ test('Herdr client gaps E2E: remote machines, mute/notifications, sidebar sort +
       'rename-space',
       'mute-space',
       'sep',
+      'open-folder-terminal',
       'copy-folder',
       'sep',
       'close-all',

@@ -128,6 +128,8 @@ export function HerdrTopbar({
   onToggleViewMode,
   onToggleDrawer,
   onOpenInHerdr,
+  openFolderTerminalLabel,
+  onOpenFolderInTerminal,
   onCopyAddress,
   onRename,
 }: {
@@ -151,6 +153,8 @@ export function HerdrTopbar({
   onToggleViewMode: () => void
   onToggleDrawer: (tab: HerdrDrawerTab) => void
   onOpenInHerdr: () => void
+  openFolderTerminalLabel?: string
+  onOpenFolderInTerminal?: () => void
   onCopyAddress: () => void
   onRename: () => void
 }) {
@@ -368,7 +372,9 @@ export function HerdrTopbar({
           herdrAppAvailable={herdrAppAvailable}
           showModeSwitch={showModeSwitch}
           isMac={isMac}
+          openFolderTerminalLabel={openFolderTerminalLabel}
           onOpenInHerdr={onOpenInHerdr}
+          onOpenFolderInTerminal={onOpenFolderInTerminal}
           onToggleViewMode={onToggleViewMode}
           onCopyAddress={onCopyAddress}
         />

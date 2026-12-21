@@ -16,6 +16,10 @@ import {
   revealDesktopPath,
 } from '../owner-api.ts'
 import { errorMessage, updateProjectSettings } from '../store.ts'
+import {
+  resolveExternalTerminalName,
+  useTerminalProfile,
+} from '../terminal-profile-store.ts'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
@@ -67,6 +71,10 @@ export function ProjectSettingsDialog({
   onNewMainSession?: (project: Project) => void
 }) {
   const reduced = useReducedMotion() ?? false
+  const { snapshot: terminalProfile } = useTerminalProfile(
+    settings.defaultTerminal,
+  )
+  const terminalName = resolveExternalTerminalName(terminalProfile)
   const { present, contentRef } = useDialogPresence(open, 125)
   const [tab, setTab] = useState<ProjectSettingsTab>(initialTab)
   const [nameInput, setNameInput] = useState('')
@@ -490,7 +498,7 @@ export function ProjectSettingsDialog({
                                     )
                                   }}
                                 >
-                                  Open in Terminal
+                                  {`Open in ${terminalName}`}
                                 </Button>
                                 <Button
                                   type="button"

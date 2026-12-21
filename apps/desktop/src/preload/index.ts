@@ -154,6 +154,7 @@ const api: DesktopBridge = {
   restartDaemon: () => ask({ method: 'restartDaemon' }),
   openFolderInApp: (path, target) =>
     ask({ method: 'openFolderInApp', path, target }),
+  getTerminalProfile: () => ask({ method: 'getTerminalProfile' }),
   listApprovals: (sessionId) => ask({ method: 'listApprovals', sessionId }),
   resolveApproval: (input) => ask({ method: 'resolveApproval', input }),
   trayState: () => ask({ method: 'trayState' }),

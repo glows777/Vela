@@ -3,6 +3,10 @@
 import type { EngineId } from './engine.ts'
 import type { NotificationStyle } from './notification-hud.ts'
 import type { AppInfo, WorkspacePreference } from './owner-bridge.ts'
+import type {
+  TerminalAppearanceMode,
+  TerminalAppId,
+} from './terminal-profile.ts'
 import type { ThemeAppearance } from './theme-engine.ts'
 
 /** One model a provider offers, without anything that would name a key. */
@@ -41,6 +45,8 @@ export type DesktopPreferences = ThemeAppearance & {
   notificationStyle?: NotificationStyle
   mobileBridgeEnabled?: boolean
   defaultDriver?: EngineId
+  defaultTerminal?: TerminalAppId
+  terminalAppearance?: TerminalAppearanceMode
   stopDaemonOnQuit: boolean
   chatTextSize: ChatTextSize
   zoomLevel?: number
@@ -68,6 +74,8 @@ export type SettingsState = ThemeAppearance & {
   /** The saved default model, `provider/id`. */
   model?: string
   defaultDriver?: EngineId
+  defaultTerminal?: TerminalAppId
+  terminalAppearance?: TerminalAppearanceMode
   notificationsMuted?: boolean
   notificationStyle?: NotificationStyle
   thinkingLevel?: ThinkingLevel | 'max'
