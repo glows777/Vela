@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { THINKING_LEVELS } from '../../../shared/provider-types.ts'
+import { resolveCompatibleThinkingLevel } from '../config-reconciler.ts'
 import { extractErrorDetail, zodErrorMessage } from '../error-detail.ts'
 import type {
   NativeEvents,
@@ -105,23 +105,18 @@ export async function openCodex(options: NativeOpen) {
         'Reopen the Codex thread with sessions.setMode to change its policy.',
       )
     const model = category === 'model' ? value : settings.model
-    let level = category === 'thought_level' ? value : settings.effort
     const choice = available.models.find((m) => m.id === model)
     if (!choice) throw Error('Unavailable Codex model. Refresh model options.')
-    if (level !== undefined && !choice.thinkingLevels?.includes(level)) {
-      if (category === 'thought_level')
-        throw Error('Unsupported Codex effort for the selected model')
-      const supported = THINKING_LEVELS.filter((entry) =>
-        choice.thinkingLevels?.includes(entry),
-      )
-      const order: readonly string[] = THINKING_LEVELS
-      const rank = order.indexOf(level)
-      level =
-        supported.find((entry) => THINKING_LEVELS.indexOf(entry) >= rank) ??
-        supported.at(-1)
-    }
+    const level = resolveCompatibleThinkingLevel(
+      category === 'thought_level' ? value : settings.effort,
+      choice.thinkingLevels,
+      category === 'thought_level',
+    )
     try {
-      await settings.set(model, level)
+      await settings.set(model, level, () => {
+        if (active)
+          throw Error('Cannot change Codex options during a turn or branch')
+      })
       return level
     } catch (error) {
       options.revoke(Error('Codex settings change failed. Reopen the session.'))
@@ -208,7 +203,13 @@ export async function openCodex(options: NativeOpen) {
       if (active || options.branching)
         throw Error('Codex session is busy or reserved for branching')
       const run = makeTurn(input, items(delta, tool, events))
-      active = run
+      const admit = () => {
+        if (active || options.branching)
+          throw Error('Codex session is busy or reserved for branching')
+        active = run
+      }
+      if (settings?.reconciling) await settings.admitTurn(admit)
+      else admit()
       const before = thread.tip
       thread.tip = undefined
       try {
