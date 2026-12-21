@@ -18,6 +18,15 @@ import type {
   HerdrModelVia,
 } from './herdr-model.ts'
 
+export {
+  HERDR_ATTACH_CONTROL,
+  HERDR_ATTACH_EVENT,
+  HERDR_LIVE_PREVIEW,
+  HERDR_NAVIGATE_TERMINAL,
+  HERDR_REQUEST,
+  HERDR_SNAPSHOT,
+  HERDR_TRANSCRIPT_UPDATE,
+} from './protocol/methods.ts'
 export type {
   HerdrControlCapability,
   HerdrMachineAddInput,
@@ -33,14 +42,6 @@ export type {
   HerdrSpaceRenameInput,
 }
 export { DEFAULT_HERDR_SETTINGS }
-
-export const HERDR_REQUEST = 'vela:herdr-request'
-export const HERDR_SNAPSHOT = 'vela:herdr-snapshot'
-export const HERDR_ATTACH_EVENT = 'vela:herdr-attach-event'
-export const HERDR_ATTACH_CONTROL = 'vela:herdr-attach-control'
-export const HERDR_TRANSCRIPT_UPDATE = 'vela:herdr-transcript-update'
-export const HERDR_LIVE_PREVIEW = 'vela:herdr-live-preview'
-export const HERDR_NAVIGATE_TERMINAL = 'vela:herdr-navigate-terminal'
 
 /** Maximum raw byte length accepted by `terminal.put` (8 MiB). */
 export const HERDR_MAX_PUT_BYTES = 8 * 1024 * 1024
@@ -493,11 +494,11 @@ export type HerdrSideChatAskResult =
       message: string
     }
 
-export type HerdrSideChatCancelInput = {
+type HerdrSideChatCancelInput = {
   requestId: string
 }
 
-export type HerdrSideChatCloseInput = {
+type HerdrSideChatCloseInput = {
   thread: string
 }
 

@@ -17,9 +17,9 @@ import {
   type HerdrSnapshot,
   type HerdrTranscriptState,
 } from '../shared/herdr.ts'
+import { createContractInvoker } from './contract-proxy.ts'
 
-const ask = <T>(request: HerdrRequest) =>
-  ipcRenderer.invoke(HERDR_REQUEST, request) as Promise<T>
+const ask = createContractInvoker<HerdrRequest>(HERDR_REQUEST)
 
 const sendControl = (control: HerdrAttachControl) => {
   ipcRenderer.send(HERDR_ATTACH_CONTROL, control)

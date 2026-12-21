@@ -5,7 +5,7 @@
 import { BrowserWindow, ipcMain, type WebContents } from 'electron'
 import { isNotificationHudWindow } from './notification-hud-model.ts'
 
-function isAuthorizedMainFrameSender(
+export function isAuthorizedMainFrameSender(
   sender: WebContents,
   senderFrame: WebContents['mainFrame'] | null,
 ): boolean {

@@ -29,6 +29,58 @@ export const BRIDGE_METHODS = [
   'testNotification',
 ] as const
 
+export const HERDR_REQUEST = 'vela:herdr-request'
+export const HERDR_SNAPSHOT = 'vela:herdr-snapshot'
+export const HERDR_ATTACH_EVENT = 'vela:herdr-attach-event'
+export const HERDR_ATTACH_CONTROL = 'vela:herdr-attach-control'
+export const HERDR_TRANSCRIPT_UPDATE = 'vela:herdr-transcript-update'
+export const HERDR_LIVE_PREVIEW = 'vela:herdr-live-preview'
+export const HERDR_NAVIGATE_TERMINAL = 'vela:herdr-navigate-terminal'
+
+export const HERDR_METHODS = [
+  'getSnapshot',
+  'reconnect',
+  'run',
+  'get',
+  'kill',
+  'rm',
+  'label',
+  'rename',
+  'markSeen',
+  'markUnread',
+  'setPinned',
+  'send',
+  'keys',
+  'interrupt',
+  'put',
+  'readAttachmentImage',
+  'readScreen',
+  'openInHerdr',
+  'renameSpace',
+  'machineConnect',
+  'machineAdd',
+  'machineRename',
+  'machineRm',
+  'attach',
+  'detach',
+  'getTranscript',
+  'unwatchTranscript',
+  'loadEarlierTranscript',
+  'listTranscriptCandidates',
+  'bindTranscript',
+  'getApproval',
+  'resolveApproval',
+  'setActiveTerminal',
+  'getSettings',
+  'saveSettings',
+  'askSideChat',
+  'cancelSideChat',
+  'closeSideChat',
+  'getModelControl',
+  'applyModelChange',
+  'listCommands',
+] as const
+
 export const HERDR_CONNECTION_STATES = [
   'connected',
   'disconnected',

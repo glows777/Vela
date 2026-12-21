@@ -1,0 +1,185 @@
+/**
+ * Zod v4 schemas for canonical chat messages, reply blocks, tool calls, images,
+ * and composer attachments shared across Desktop and VelaMobile.
+ * Imported only by `main/`, `bridge/`, and `scripts/generate-host-protocol.ts`.
+ */
+
+import { z } from 'zod'
+
+const OutputImageRefSchema = z
+  .discriminatedUnion('kind', [
+    z.object({
+      kind: z.literal('message'),
+      messageId: z.string(),
+      part: z.number().int(),
+      callId: z.string().optional(),
+      item: z.number().int().optional(),
+    }),
+    z.object({
+      kind: z.literal('native'),
+      messageId: z.string(),
+      callId: z.string(),
+      item: z.number().int(),
+    }),
+    z.object({
+      kind: z.literal('event'),
+      seq: z.number().int(),
+      runId: z.string(),
+      callId: z.string(),
+      item: z.number().int(),
+    }),
+    z.object({
+      kind: z.literal('delivered'),
+      messageId: z.string(),
+      blobId: z.string(),
+      proof: z.string(),
+    }),
+  ])
+  .meta({ id: 'OutputImageRef' })
+
+const OutputImageSchema = z
+  .object({
+    name: z.string(),
+    ref: OutputImageRefSchema.optional(),
+    width: z.number().int().optional(),
+    height: z.number().int().optional(),
+  })
+  .meta({ id: 'OutputImage' })
+
+const ToolOutputBlockSchema = z
+  .discriminatedUnion('type', [
+    z.object({
+      type: z.literal('text'),
+      index: z.number().int(),
+      text: z.string(),
+    }),
+    z.object({
+      type: z.literal('image'),
+      index: z.number().int(),
+      image: OutputImageSchema,
+    }),
+  ])
+  .meta({ id: 'ToolOutputBlock' })
+
+const MessageToolCallStatusSchema = z
+  .enum(['pending', 'running', 'done', 'error'])
+  .meta({ id: 'MessageToolCallStatus' })
+
+const MessageToolCallSchema = z
+  .object({
+    id: z.string(),
+    name: z.string(),
+    input: z.unknown().optional(),
+    output: z.string().optional(),
+    resultBlocks: z.array(ToolOutputBlockSchema).optional(),
+    isError: z.boolean().optional(),
+    durationMs: z.number().optional(),
+    status: MessageToolCallStatusSchema,
+  })
+  .meta({ id: 'MessageToolCall' })
+
+const ReplyBlockSchema = z
+  .discriminatedUnion('type', [
+    z.object({
+      type: z.literal('text'),
+      text: z.string(),
+      index: z.number().int().optional(),
+      commentary: z.boolean().optional(),
+    }),
+    z.object({
+      type: z.literal('thinking'),
+      text: z.string(),
+      index: z.number().int().optional(),
+      commentary: z.boolean().optional(),
+    }),
+    z.object({
+      type: z.literal('tool'),
+      id: z.string(),
+      index: z.number().int().optional(),
+    }),
+    z.object({
+      type: z.literal('image'),
+      image: OutputImageSchema,
+      index: z.number().int(),
+    }),
+  ])
+  .meta({ id: 'ReplyBlock' })
+
+const UserImageSchema = z
+  .discriminatedUnion('source', [
+    z.object({
+      source: z.literal('original'),
+      name: z.string(),
+    }),
+    z.object({
+      source: z.literal('retained'),
+      name: z.string(),
+    }),
+    z.object({
+      source: z.literal('draft'),
+      name: z.string(),
+      preview: z.string(),
+    }),
+  ])
+  .meta({ id: 'UserImage' })
+
+const ChatMessageRoleSchema = z
+  .enum(['user', 'assistant', 'system'])
+  .meta({ id: 'ChatMessageRole' })
+
+const ChatMessageNativePartSchema = z
+  .object({
+    runId: z.string(),
+    final: z.boolean(),
+    messageIds: z.array(z.string()).optional(),
+  })
+  .meta({ id: 'ChatMessageNativePart' })
+
+export const ChatMessageSchema = z
+  .object({
+    images: z.array(UserImageSchema).optional(),
+    id: z.string(),
+    runId: z.string().optional(),
+    blocks: z.array(ReplyBlockSchema).optional(),
+    sessionId: z.string(),
+    role: ChatMessageRoleSchema,
+    text: z.string(),
+    createdAt: z.string(),
+    senderName: z.string().optional(),
+    postedByApp: z.boolean().optional(),
+    clientMessageId: z.string().optional(),
+    clientMessageIds: z.array(z.string()).optional(),
+    nativePart: ChatMessageNativePartSchema.optional(),
+    thinking: z.string().optional(),
+    tools: z.array(MessageToolCallSchema).optional(),
+    durationMs: z.number().optional(),
+    sourceMessageId: z.string().optional(),
+    sourceRunId: z.string().optional(),
+  })
+  .meta({ id: 'ChatMessage' })
+
+const ComposerAttachmentSchema = z
+  .object({
+    id: z.string(),
+    name: z.string(),
+    mimeType: z.string().optional(),
+    size: z.number().int(),
+    isImage: z.boolean(),
+    path: z.string().optional(),
+    dataBase64: z.string().optional(),
+  })
+  .meta({ id: 'ComposerAttachment' })
+
+export const CANONICAL_PROTOCOL_MODELS = {
+  OutputImageRef: OutputImageRefSchema,
+  OutputImage: OutputImageSchema,
+  ToolOutputBlock: ToolOutputBlockSchema,
+  MessageToolCallStatus: MessageToolCallStatusSchema,
+  MessageToolCall: MessageToolCallSchema,
+  ReplyBlock: ReplyBlockSchema,
+  UserImage: UserImageSchema,
+  ChatMessageRole: ChatMessageRoleSchema,
+  ChatMessageNativePart: ChatMessageNativePartSchema,
+  ChatMessage: ChatMessageSchema,
+  ComposerAttachment: ComposerAttachmentSchema,
+} as const
