@@ -116,6 +116,43 @@ export function isHerdrTuiCommand(input: {
   return DEFAULT_TUI_OPENING_COMMANDS.has(parsed.name)
 }
 
+const DEFAULT_IMMEDIATE_SLASH_COMMANDS: ReadonlySet<string> = new Set([
+  ...DEFAULT_TUI_OPENING_COMMANDS,
+  ...DEFAULT_VELA_TUI_OPENING_COMMANDS,
+  'clear',
+  'compact',
+  'model',
+  'effort',
+  'thinking',
+  'plan',
+  'status',
+  'help',
+  'cost',
+  'context',
+  'usage',
+  'memory',
+  'skills',
+  'name',
+  'dream',
+  'tasks',
+  'bashes',
+])
+
+/** True when a leading `/` command should bypass the follow-up queue and run immediately. */
+function isHerdrImmediateSlashCommand(input: {
+  text: string
+  engine: string | null | undefined
+  loaded: boolean
+  tuiCommandNames: ReadonlySet<string>
+  builtinCommandNames: ReadonlySet<string>
+}): boolean {
+  if (isHerdrTuiCommand(input)) return true
+  const parsed = parseLeadingSlashCommand(input.text)
+  if (!parsed) return false
+  if (input.loaded) return input.builtinCommandNames.has(parsed.name)
+  return DEFAULT_IMMEDIATE_SLASH_COMMANDS.has(parsed.name)
+}
+
 /**
  * True when submitting `text` should NOT enqueue an optimistic user chat bubble because
  * the engine handles it as a non-prompt built-in command without writing a user row.
@@ -282,10 +319,30 @@ export function useHerdrCommands(
     return set
   }, [commands])
 
+  const builtinCommandNames = useMemo(() => {
+    const set = new Set<string>()
+    for (const cmd of commands) {
+      if (cmd.source === 'builtin') set.add(cmd.name.toLowerCase())
+    }
+    return set
+  }, [commands])
+
   const isTuiCommand = useCallback(
     (text: string): boolean =>
       isHerdrTuiCommand({ text, engine, loaded, tuiCommandNames }),
     [engine, loaded, tuiCommandNames],
+  )
+
+  const isImmediateSlashCommand = useCallback(
+    (text: string): boolean =>
+      isHerdrImmediateSlashCommand({
+        text,
+        engine,
+        loaded,
+        tuiCommandNames,
+        builtinCommandNames,
+      }),
+    [engine, loaded, tuiCommandNames, builtinCommandNames],
   )
 
   const shouldSkipOptimisticBubble = useCallback(
@@ -293,5 +350,10 @@ export function useHerdrCommands(
     [engine],
   )
 
-  return { items, isTuiCommand, shouldSkipOptimisticBubble }
+  return {
+    items,
+    isTuiCommand,
+    isImmediateSlashCommand,
+    shouldSkipOptimisticBubble,
+  }
 }

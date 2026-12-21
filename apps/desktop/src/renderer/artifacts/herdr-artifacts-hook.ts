@@ -24,7 +24,10 @@ import {
 import { composerDraft } from '../components/composer-drafts.ts'
 import type { HerdrDrawerController } from '../herdr/herdr-drawer-terminal-tabs.tsx'
 import type { ArtifactFeedbackOutcome } from './artifact-context.tsx'
-import { prependActiveOpenArtifactContext } from './open-artifacts-store.ts'
+import {
+  prependActiveOpenArtifactContext,
+  readActiveOpenArtifactContextPrefix,
+} from './open-artifacts-store.ts'
 import {
   type SessionArtifactsState,
   useSessionArtifacts,
@@ -66,6 +69,18 @@ export function resolveHerdrNativeOpenArtifactsBinding(
         ? formatVelaOpenArtifactsSession(pendingId)
         : pendingId,
   }
+}
+
+/** Reads active Open Artifact selection context prefix for a Herdr user turn without mutating display text. */
+export function readHerdrOpenArtifactContextPrefix(
+  address: string,
+  cwd: string | undefined,
+): Promise<string | undefined> {
+  if (isRemoteHerdrAddress(address)) return Promise.resolve(undefined)
+  return readActiveOpenArtifactContextPrefix(`herdr:${address}`, {
+    session: formatHerdrOpenArtifactsSession(address),
+    ...(cwd ? { workspace: cwd } : {}),
+  })
 }
 
 /** Prepends active Open Artifact selection context to a Herdr user turn message when open. */

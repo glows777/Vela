@@ -13,6 +13,7 @@ import type { ComposerAttachment } from '../../shared/bridge.ts'
 import type {
   HerdrSnapshot,
   HerdrTerminal,
+  HerdrTerminalQueueState,
   HerdrTranscriptState,
 } from '../../shared/herdr.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
@@ -32,6 +33,7 @@ import {
   HerdrModelControl,
   type HerdrModelControlHandle,
 } from './herdr-model-picker.tsx'
+import { HerdrQueueDock } from './herdr-queue-dock.tsx'
 import { HerdrSideChatButton, HerdrSideChatStack } from './herdr-side-chat.tsx'
 import type { NewAgentPrefill } from './new-agent-dialog.tsx'
 import { TerminalPane } from './terminal-pane.tsx'
@@ -125,7 +127,10 @@ export function HerdrChatComposerDock({
   isLive,
   isGuiChat,
   isWorking,
+  isMac = false,
   supportsSideChat,
+  queue,
+  queueBusy = false,
   notice,
   boundTranscript,
   detectedEngine,
@@ -139,6 +144,11 @@ export function HerdrChatComposerDock({
   onFocusComposer,
   onConfirmSend,
   onSend,
+  onSteer,
+  onQueueSendNow,
+  onQueueEdit,
+  onQueueRemove,
+  onQueueClear,
   onStop,
   onOpenTerminal,
   editingResend = false,
@@ -152,7 +162,10 @@ export function HerdrChatComposerDock({
   isLive: boolean
   isGuiChat: boolean
   isWorking: boolean
+  isMac?: boolean
   supportsSideChat: boolean
+  queue?: HerdrTerminalQueueState
+  queueBusy?: boolean
   notice: string | null
   boundTranscript: HerdrTranscriptState | null
   detectedEngine?: string
@@ -170,6 +183,15 @@ export function HerdrChatComposerDock({
     attachments: ComposerAttachment[] | undefined,
     isCurrent: () => boolean,
   ) => Promise<boolean>
+  onSteer: (
+    text: string,
+    attachments: ComposerAttachment[] | undefined,
+    isCurrent: () => boolean,
+  ) => Promise<boolean>
+  onQueueSendNow: (id?: string) => void
+  onQueueEdit: (id: string) => void
+  onQueueRemove: (id: string) => void
+  onQueueClear: () => void
   onStop: () => void
   onOpenTerminal: () => void
   editingResend?: boolean
@@ -208,6 +230,8 @@ export function HerdrChatComposerDock({
     )
   }
 
+  const isBlocked = terminal.status?.state === 'blocked'
+  const steerShortcut = isMac ? '⌘↩' : 'Ctrl+Enter'
   const compactModelText = boundTranscript?.model || ''
   const detectedEngineName = agentDisplayName(detectedEngine)
   const modelFallback = (
@@ -233,14 +257,32 @@ export function HerdrChatComposerDock({
           onAddToMessage={onAddSideQuote}
         />
         <div ref={onSetModelErrorSlot} className="mb-2 empty:hidden" />
+        <HerdrQueueDock
+          queue={queue}
+          isWorking={isWorking}
+          isBlocked={isBlocked}
+          busy={queueBusy}
+          onSendNow={onQueueSendNow}
+          onEdit={onQueueEdit}
+          onRemove={onQueueRemove}
+          onClear={onQueueClear}
+        />
         <Composer
           label={`Message ${title}`}
-          runningPlaceholder="Queue a follow-up message…"
+          runningPlaceholder={`Queue a follow-up… (${steerShortcut} to steer)`}
           draftKey={`herdr:${terminal.address}`}
           focusSignal={composerFocusSignal}
           running={isWorking}
           allowAttachments
           slashCommands={slashCommands}
+          sendLabel={isWorking ? 'Queue follow-up' : 'Send'}
+          sendTitle={isWorking ? 'Queue follow-up (Enter)' : 'Send (Enter)'}
+          steerLabel="Steer now"
+          steerTitle={
+            isMac
+              ? 'Steer immediately (⌘↩ or ⌥↩)'
+              : 'Steer immediately (Ctrl+Enter or Alt+Enter)'
+          }
           headerSlot={
             editingResend && onCancelEdit ? (
               <HerdrEditResendBanner onCancel={onCancelEdit} />
@@ -251,6 +293,7 @@ export function HerdrChatComposerDock({
           }
           onConfirm={onConfirmSend}
           onSend={onSend}
+          onSteer={isWorking ? onSteer : undefined}
           onStop={isWorking ? onStop : undefined}
           renderToolbar={({ pickFiles }) => (
             <>

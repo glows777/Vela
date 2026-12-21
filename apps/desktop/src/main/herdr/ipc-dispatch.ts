@@ -57,23 +57,18 @@ import {
 } from './model-ipc.ts'
 import { openTerminalInHerdr, renameHerdrTerminal } from './open-herdr.ts'
 import { DEFAULT_HERDR_SETTINGS } from './preferences.ts'
+import { dispatchHerdrQueueRequest } from './queue-ipc.ts'
+import type { HerdrQueueServiceLike } from './queue-service.ts'
 import type { HerdrSideChatService } from './side-chat.ts'
 import {
+  closeMention,
   dispatchHerdrListCommands,
   type HerdrSlashCommandServiceLike,
   shouldCloseMentionForAddress,
 } from './slash-commands.ts'
 import type { HerdrTranscriptService } from './transcript-service.ts'
 
-const TRAILING_MENTION_RE = /(?:^|\s)@\S+$/
-
-/** Appends a trailing space when a non-slash prompt ends with `@mention` so CLI autocomplete does not swallow Enter. */
-export function closeMention(text: string): string {
-  const trimmed = text.trimEnd()
-  if (!trimmed || trimmed.trimStart().startsWith('/')) return text
-  if (!TRAILING_MENTION_RE.test(trimmed)) return text
-  return text[trimmed.length] === ' ' ? text : `${trimmed} `
-}
+export { closeMention }
 
 export type HerdrDispatchExtras = {
   setActiveTerminal?: (terminal: string | null, senderId: number) => void
@@ -87,6 +82,7 @@ export type HerdrDispatchExtras = {
   sideChatService?: Pick<HerdrSideChatService, 'ask' | 'cancel' | 'close'>
   modelControlService?: HerdrModelServiceLike
   slashCommandService?: HerdrSlashCommandServiceLike
+  queueService?: HerdrQueueServiceLike
   attachmentImageReader?: HerdrAttachmentImageReader
   launchOptions?: HerdrLaunchOptions
 }
@@ -307,11 +303,11 @@ export async function dispatchHerdrRequest(
       )
       return client.keys(terminal, keys)
     }
-    case 'interrupt':
-      return client.interrupt(
-        assertTerminal(request.terminal),
-        assertOptionalTimeout(request.timeout),
-      )
+    case 'interrupt': {
+      const address = assertTerminal(request.terminal)
+      extras?.queueService?.pauseOnInterrupt(address)
+      return client.interrupt(address, assertOptionalTimeout(request.timeout))
+    }
     case 'put': {
       const terminal = assertTerminal(request.terminal)
       const name = assertPutName(request.name)
@@ -473,6 +469,17 @@ export async function dispatchHerdrRequest(
         client,
         request,
         extras?.slashCommandService,
+      )
+    case 'enqueueMessage':
+    case 'steerMessage':
+    case 'sendQueuedNow':
+    case 'takeQueuedMessage':
+    case 'removeQueuedMessage':
+    case 'clearQueue':
+      return dispatchHerdrQueueRequest(
+        extras?.queueService,
+        request.method,
+        request,
       )
     default:
       throw new Error(`Unsupported Herdr IPC method: ${request.method}`)

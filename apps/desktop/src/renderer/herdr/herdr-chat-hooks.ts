@@ -9,13 +9,24 @@ import {
   type SetStateAction,
   useCallback,
   useEffect,
+  useRef,
   useState,
 } from 'react'
 import { attachmentMimeType } from '../../shared/attachment-mime.ts'
 import type { ComposerAttachment } from '../../shared/bridge.ts'
-import { HERDR_MAX_PUT_BYTES } from '../../shared/herdr.ts'
-import { prependHerdrOpenArtifactContext } from '../artifacts/herdr-artifacts-hook.ts'
+import { restoreDraft } from '../../shared/draft.ts'
+import {
+  HERDR_MAX_PUT_BYTES,
+  type HerdrQueueAttachmentInput,
+  type HerdrTerminalQueueState,
+} from '../../shared/herdr.ts'
+import {
+  prependHerdrOpenArtifactContext,
+  readHerdrOpenArtifactContextPrefix,
+} from '../artifacts/herdr-artifacts-hook.ts'
+import { composerDraft } from '../components/composer-drafts.ts'
 import type { Conversation } from '../components/conversation.tsx'
+import { readyFile } from '../components/draft-files.ts'
 import { errorMessage } from '../errors.ts'
 import { FIND_IN_SESSION_EVENT } from '../frame/use-app-shortcuts.ts'
 import { resolveUiSlashSubmission } from '../intelligent-ui/ui-command.ts'
@@ -147,14 +158,45 @@ async function sendHerdrPayloadWithContext(options: {
   return true
 }
 
-/** Shared Herdr composer/UI direct-send callback with optimistic bubble + side-chat + rollback. */
+function toHerdrQueueAttachments(
+  rawAttachments: readonly ComposerAttachment[] | undefined,
+): HerdrQueueAttachmentInput[] | undefined {
+  if (!rawAttachments || rawAttachments.length === 0) return undefined
+  return rawAttachments.map((attachment) => {
+    const name = sanitizePutFilename(attachment.name)
+    const mimeType = attachmentMimeType(name, attachment.mimeType)
+    return {
+      name,
+      ...(mimeType ? { mimeType } : {}),
+      isImage: attachment.isImage || isImageAttachmentName(name),
+      size: attachment.size,
+      dataBase64: attachment.dataBase64!,
+    }
+  })
+}
+
+function seedWarmPreviewsFromUploadedPaths(
+  address: string,
+  uploadedPaths: readonly string[],
+  optimisticAttachments: readonly HerdrMessageAttachment[],
+): void {
+  for (let i = 0; i < uploadedPaths.length; i++) {
+    const preview = optimisticAttachments[i]?.preview
+    const path = uploadedPaths[i]
+    if (preview && path) seedHerdrAttachmentPreview(address, path, preview)
+  }
+}
+
+/** Shared Herdr composer/UI send, busy-queue, and native mid-turn steer callbacks. */
 export function useHerdrSend({
   address,
   cwd,
+  isWorking,
   enqueueOptimistic,
   rollbackOptimistic,
   askSideChat,
   isTuiCommand,
+  isImmediateSlashCommand,
   shouldSkipOptimisticBubble,
   conversationRef,
   setPendingSendCount,
@@ -163,6 +205,7 @@ export function useHerdrSend({
 }: {
   address: string
   cwd: string
+  isWorking: boolean
   enqueueOptimistic: (
     body: string,
     attachments: readonly HerdrMessageAttachment[],
@@ -170,14 +213,19 @@ export function useHerdrSend({
   rollbackOptimistic: (id: string) => void
   askSideChat: (question: string) => void
   isTuiCommand: (body: string) => boolean
+  isImmediateSlashCommand?: (body: string) => boolean
   shouldSkipOptimisticBubble: (body: string) => boolean
   conversationRef: RefObject<Conversation | null>
   setPendingSendCount: Dispatch<SetStateAction<number>>
   setNotice: (notice: string | null) => void
   openInteractiveTerminal: () => void
 }) {
-  return useCallback(
+  const isWorkingRef = useRef(isWorking)
+  isWorkingRef.current = isWorking
+
+  const submitWithMode = useCallback(
     async (
+      mode: 'default' | 'steer',
       text: string,
       attachments: ComposerAttachment[] | undefined,
       isCurrent: () => boolean,
@@ -206,10 +254,39 @@ export function useHerdrSend({
       if (!body && optimisticAttachments.length === 0) return false
       const tuiCommand =
         optimisticAttachments.length === 0 && isTuiCommand(body)
+      const immediateSlash =
+        tuiCommand ||
+        (optimisticAttachments.length === 0 &&
+          Boolean(isImmediateSlashCommand?.(body)))
+      const queueAttachments = toHerdrQueueAttachments(attachments)
+
+      if (!immediateSlash && mode === 'default' && isWorkingRef.current) {
+        setPendingSendCount((count) => count + 1)
+        try {
+          const contextPrefix = await readHerdrOpenArtifactContextPrefix(
+            address,
+            cwd,
+          )
+          await vela.herdr.enqueueMessage({
+            terminal: address,
+            text: body,
+            ...(contextPrefix ? { contextPrefix } : {}),
+            ...(queueAttachments ? { attachments: queueAttachments } : {}),
+          })
+          return true
+        } catch (cause) {
+          if (isCurrent()) setNotice(errorMessage(cause))
+          return false
+        } finally {
+          if (isCurrent()) {
+            setPendingSendCount((count) => Math.max(0, count - 1))
+          }
+        }
+      }
+
       const skipOptimistic =
         tuiCommand ||
         (optimisticAttachments.length === 0 && shouldSkipOptimisticBubble(body))
-
       const optId = skipOptimistic
         ? null
         : enqueueOptimistic(body, optimisticAttachments)
@@ -217,6 +294,29 @@ export function useHerdrSend({
       setPendingSendCount((count) => count + 1)
 
       try {
+        if (!immediateSlash && mode === 'steer') {
+          const contextPrefix = await readHerdrOpenArtifactContextPrefix(
+            address,
+            cwd,
+          )
+          const res = await vela.herdr.steerMessage({
+            terminal: address,
+            text: body,
+            ...(contextPrefix ? { contextPrefix } : {}),
+            ...(queueAttachments ? { attachments: queueAttachments } : {}),
+          })
+          seedWarmPreviewsFromUploadedPaths(
+            address,
+            res.uploadedPaths,
+            optimisticAttachments,
+          )
+          if (!res.dispatched) {
+            if (optId && isCurrent()) rollbackOptimistic(optId)
+            return false
+          }
+          return true
+        }
+
         const sent = await sendHerdrPayloadWithContext({
           address,
           cwd,
@@ -250,6 +350,7 @@ export function useHerdrSend({
       rollbackOptimistic,
       askSideChat,
       isTuiCommand,
+      isImmediateSlashCommand,
       shouldSkipOptimisticBubble,
       conversationRef,
       setPendingSendCount,
@@ -257,6 +358,189 @@ export function useHerdrSend({
       openInteractiveTerminal,
     ],
   )
+
+  const handleSend = useCallback(
+    (
+      text: string,
+      attachments: ComposerAttachment[] | undefined,
+      isCurrent: () => boolean,
+    ) => submitWithMode('default', text, attachments, isCurrent),
+    [submitWithMode],
+  )
+
+  const handleSteer = useCallback(
+    (
+      text: string,
+      attachments: ComposerAttachment[] | undefined,
+      isCurrent: () => boolean,
+    ) => submitWithMode('steer', text, attachments, isCurrent),
+    [submitWithMode],
+  )
+
+  return { handleSend, handleSteer }
+}
+
+/** Queue Dock action handlers (`Steer` / `Send now`, `Edit`, `Remove`, `Clear`) for `HerdrChatView`. */
+export function useHerdrQueueDockActions({
+  address,
+  queue,
+  activeAddressRef,
+  enqueueOptimistic,
+  rollbackOptimistic,
+  shouldSkipOptimisticBubble,
+  conversationRef,
+  focusComposer,
+  setNotice,
+}: {
+  address: string
+  queue: HerdrTerminalQueueState | undefined
+  activeAddressRef: RefObject<string>
+  enqueueOptimistic: (
+    body: string,
+    attachments: readonly HerdrMessageAttachment[],
+  ) => string
+  rollbackOptimistic: (id: string) => void
+  shouldSkipOptimisticBubble: (body: string) => boolean
+  conversationRef: RefObject<Conversation | null>
+  focusComposer: () => void
+  setNotice: (notice: string | null) => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const queueRef = useRef(queue)
+  queueRef.current = queue
+
+  const handleSendNow = useCallback(
+    (id?: string) => {
+      const targetAddress = address
+      setNotice(null)
+      const items = queueRef.current?.items ?? []
+      const target = id ? items.find((item) => item.id === id) : items[0]
+      const optimisticAttachments: HerdrMessageAttachment[] =
+        target?.attachments.map((att) => ({
+          name: att.name,
+          isImage: att.isImage,
+        })) ?? []
+      const skipOptimistic =
+        !target ||
+        (optimisticAttachments.length === 0 &&
+          shouldSkipOptimisticBubble(target.text))
+      const optId =
+        target && !skipOptimistic
+          ? enqueueOptimistic(target.text, optimisticAttachments)
+          : null
+      if (optId) conversationRef.current?.jumpToBottom()
+
+      setBusy(true)
+      void vela.herdr
+        .sendQueuedNow({
+          terminal: targetAddress,
+          ...(id !== undefined ? { id } : {}),
+        })
+        .then((res) => {
+          if (
+            !res.dispatched &&
+            optId &&
+            activeAddressRef.current === targetAddress
+          ) {
+            rollbackOptimistic(optId)
+          }
+        })
+        .catch((cause) => {
+          if (activeAddressRef.current === targetAddress) {
+            if (optId) rollbackOptimistic(optId)
+            setNotice(errorMessage(cause))
+          }
+        })
+        .finally(() => {
+          if (activeAddressRef.current === targetAddress) {
+            setBusy(false)
+          }
+        })
+    },
+    [
+      address,
+      activeAddressRef,
+      enqueueOptimistic,
+      rollbackOptimistic,
+      shouldSkipOptimisticBubble,
+      conversationRef,
+      setNotice,
+    ],
+  )
+
+  const handleEdit = useCallback(
+    (id: string) => {
+      const targetAddress = address
+      setNotice(null)
+      void vela.herdr
+        .takeQueuedMessage({ terminal: targetAddress, id })
+        .then((taken) => {
+          if (!taken) return
+          const draft = composerDraft(`herdr:${targetAddress}`)
+          if (taken.text) {
+            draft.write(
+              draft.text ? restoreDraft(taken.text, draft.text) : taken.text,
+            )
+          }
+          if (taken.attachments.length > 0) {
+            draft.add(
+              taken.attachments.map((att) =>
+                readyFile({
+                  id: crypto.randomUUID(),
+                  name: att.name,
+                  mimeType: att.mimeType ?? attachmentMimeType(att.name),
+                  size: att.size,
+                  isImage: att.isImage,
+                  dataBase64: att.dataBase64,
+                }),
+              ),
+            )
+          }
+          if (activeAddressRef.current === targetAddress) {
+            focusComposer()
+          }
+        })
+        .catch((cause) => {
+          if (activeAddressRef.current === targetAddress) {
+            setNotice(errorMessage(cause))
+          }
+        })
+    },
+    [address, activeAddressRef, focusComposer, setNotice],
+  )
+
+  const handleRemove = useCallback(
+    (id: string) => {
+      const targetAddress = address
+      setNotice(null)
+      void vela.herdr
+        .removeQueuedMessage({ terminal: targetAddress, id })
+        .catch((cause) => {
+          if (activeAddressRef.current === targetAddress) {
+            setNotice(errorMessage(cause))
+          }
+        })
+    },
+    [address, activeAddressRef, setNotice],
+  )
+
+  const handleClear = useCallback(() => {
+    const targetAddress = address
+    setNotice(null)
+    void vela.herdr.clearQueue(targetAddress).catch((cause) => {
+      if (activeAddressRef.current === targetAddress) {
+        setNotice(errorMessage(cause))
+      }
+    })
+  }, [address, activeAddressRef, setNotice])
+
+  return {
+    busy,
+    handleSendNow,
+    handleEdit,
+    handleRemove,
+    handleClear,
+  }
 }
 
 /** Listens for `⌘F` / `Ctrl+F` find events on the active Herdr chat `<main>` container. */
