@@ -42,8 +42,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/glows777/textual.git",
       "state" : {
-        "revision" : "b06f0f06357c3b8d14c169edf311495c605f474f",
-        "version" : "0.5.1-vela.1"
+        "revision" : "da4aa381681d3789090e45a71d3e6ce9c156163d",
+        "version" : "0.5.1-vela.2"
       }
     }
   ],

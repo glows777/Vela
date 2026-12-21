@@ -142,22 +142,31 @@ final class ChatStageUITests: XCTestCase {
         XCTAssertTrue(agyRow.waitForExistence(timeout: 5))
         agyRow.tap()
 
-        // Final turn marker must be visible on screen immediately without manual scrolling.
+        // Final turn marker must be visible on screen immediately without manual scrolling,
+        // and `hasEarlier: true` must not prematurely trigger an automatic earlier-page load.
         let finalTurnMarker = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "FINAL_TURN_SENTINEL_17")).firstMatch
         XCTAssertTrue(finalTurnMarker.waitForExistence(timeout: 6))
         XCTAssertTrue(finalTurnMarker.isHittable, "Initial bottom scroll must land on the final assistant turn")
+        XCTAssertEqual(server.loadEarlierCallCount(), 0, "Initial bottom landing must not prematurely trigger loadEarlierTranscript")
         attachScreenshot("Issue1134_LongChat_InitialBottom_Dark")
 
-        // Swipe up through several screens of tall nested-list turns and back down without overlap or crash.
+        // Swipe up through several screens of tall nested-list turns, verify scroll genuinely moved
+        // to earlier turns (no snap-back), then return to bottom and verify the final turn returns.
         let scrollView = app.scrollViews.firstMatch
         XCTAssertTrue(scrollView.waitForExistence(timeout: 4))
         for _ in 0..<4 {
             scrollView.swipeDown()
         }
+        let earlierTurn = app.staticTexts.containing(
+            NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@ OR label CONTAINS %@", "Turn 1 Summary", "Turn 2 Summary", "Turn 3 Summary")
+        ).firstMatch
+        XCTAssertTrue(earlierTurn.waitForExistence(timeout: 4), "Scrolling up must reveal earlier turns without snapping back")
         attachScreenshot("Issue1134_LongChat_ScrolledUp_Dark")
-        for _ in 0..<4 {
+        for _ in 0..<5 {
             scrollView.swipeUp()
         }
+        XCTAssertTrue(finalTurnMarker.waitForExistence(timeout: 5))
+        XCTAssertTrue(finalTurnMarker.isHittable, "Scrolling back down must return to the final assistant turn")
 
         // Clean up back to System appearance and unpair.
         app.navigationBars.buttons.element(boundBy: 0).tap()
@@ -178,8 +187,8 @@ private final class Slice5BridgeStubServer: @unchecked Sendable {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "si.velab.Vela.s5-ui-bridge")
     private let connections = OSAllocatedUnfairLock<[NWConnection]>(initialState: [])
-    private let flags = OSAllocatedUnfairLock<(approved: Bool, modelApplied: Bool, sideClosed: Bool)>(
-        initialState: (false, false, false)
+    private let flags = OSAllocatedUnfairLock<(approved: Bool, modelApplied: Bool, sideClosed: Bool, loadEarlierCalls: Int)>(
+        initialState: (false, false, false, 0)
     )
 
     init(expectedToken: String) throws {
@@ -233,6 +242,10 @@ private final class Slice5BridgeStubServer: @unchecked Sendable {
 
     func waitForSideChatClosed(timeout: TimeInterval) -> Bool {
         waitUntil(timeout: timeout) { self.flags.withLock(\.sideClosed) }
+    }
+
+    func loadEarlierCallCount() -> Int {
+        flags.withLock(\.loadEarlierCalls)
     }
 
     private func waitUntil(timeout: TimeInterval, predicate: () -> Bool) -> Bool {
@@ -317,6 +330,11 @@ private final class Slice5BridgeStubServer: @unchecked Sendable {
         switch method {
         case "getTranscript":
             let terminal = (payload["terminal"] as? String) ?? "t-claude"
+            sendJSON(["type": "res", "id": id, "ok": true, "data": Self.transcriptPayload(for: terminal)], on: conn)
+
+        case "loadEarlierTranscript":
+            flags.withLock { $0.loadEarlierCalls += 1 }
+            let terminal = (payload["terminal"] as? String) ?? "t-agy"
             sendJSON(["type": "res", "id": id, "ok": true, "data": Self.transcriptPayload(for: terminal)], on: conn)
 
         case "getApproval":
@@ -475,8 +493,8 @@ private final class Slice5BridgeStubServer: @unchecked Sendable {
                 "model": "gemini-3-pro",
                 "effort": "high",
                 "permissionMode": "default",
-                "hasEarlier": false,
-                "totalLines": 18,
+                "hasEarlier": true,
+                "totalLines": 40,
             ]
         }
 

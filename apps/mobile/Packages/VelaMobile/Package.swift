@@ -22,7 +22,7 @@ let package = Package(
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", "1.18.0"..<"1.19.0"),
         // Pin patched Textual fork (MIT) fixing LazyVStack multi-pass sizing overlaps,
         // cache key invalidation, attachment cancellation, and selection layout faults.
-        .package(url: "https://github.com/glows777/textual.git", exact: "0.5.1-vela.1"),
+        .package(url: "https://github.com/glows777/textual.git", exact: "0.5.1-vela.2"),
     ],
     targets: [
         .target(

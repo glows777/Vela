@@ -1,6 +1,7 @@
 #if os(iOS)
 import SwiftUI
 import UIKit
+import VelaProtocol
 @testable import VelaUI
 import XCTest
 
@@ -162,6 +163,147 @@ final class ChatMarkdownLayoutTests: XCTestCase {
         model.turns.append(LayoutFixtureTurn(id: "a-10", isUser: false, text: Self.nestedReportMarkdownA))
         pumpCycles(12, step: 0.05)
         XCTAssertEqual(tracker.overlapCount(), 0, "Live turn append must maintain 0 row overlaps")
+    }
+
+    func testRealChatStageViewLivePreviewFirstAndStreamingStayPinned() async throws {
+        let token = "issue-1134-real-chatstage"
+        let server = try Slice5LoopbackServer(expectedToken: token)
+        defer { server.stop() }
+
+        func makeTranscript(turnPairs: Int, extraTail: String = "", hasEarlier: Bool = true) -> [String: Any] {
+            var msgs: [[String: Any]] = []
+            var canonical: [[String: Any]] = []
+            for idx in 0..<turnPairs {
+                let u: [String: Any] = [
+                    "id": "u-\(idx)",
+                    "sessionId": "t-agy",
+                    "role": "user",
+                    "text": "User prompt \(idx)",
+                    "createdAt": "2026-12-20T06:00:0\(idx % 10).000Z",
+                ]
+                let body = """
+                1. **Point A for turn \(idx)**
+                   - Nested detail with `StructuredText` and `BlockVStack`.
+                   - Verifying synchronous layout pass on `LazyVStack`.
+                2. **Point B for turn \(idx)**
+                   - Additional wrapped prose so each turn spans multiple lines.\(idx == turnPairs - 1 ? extraTail : "")
+                """
+                let a: [String: Any] = [
+                    "id": "a-\(idx)",
+                    "sessionId": "t-agy",
+                    "role": "assistant",
+                    "text": body,
+                    "createdAt": "2026-12-20T06:00:0\(idx % 10).500Z",
+                ]
+                msgs.append(u)
+                msgs.append(a)
+                canonical.append(["id": "u-\(idx)", "message": u, "mergedMessageIds": ["u-\(idx)"], "segments": []])
+                canonical.append([
+                    "id": "a-\(idx)",
+                    "message": a,
+                    "mergedMessageIds": ["a-\(idx)"],
+                    "segments": [["kind": "markdown", "id": "a-\(idx):md:0", "text": body]],
+                ])
+            }
+            return [
+                "terminal": "t-agy",
+                "binding": ["kind": "file", "engine": "agy", "sessionId": "s-agy", "source": "/tmp/agy.jsonl"],
+                "messages": msgs,
+                "canonicalTurns": canonical,
+                "hasEarlier": hasEarlier,
+                "totalLines": turnPairs * 2 + 20,
+            ]
+        }
+
+        let initialTranscriptData = try JSONSerialization.data(
+            withJSONObject: makeTranscript(turnPairs: 8, hasEarlier: true)
+        )
+        server.setDelay(method: "getTranscript", seconds: 0.25)
+        server.setHandler("getTranscript") { _ in
+            initialTranscriptData
+        }
+
+        let creds = BridgeCredentials(
+            baseURL: URL(string: "http://127.0.0.1:\(server.port)")!,
+            token: token,
+            name: "Loopback"
+        )
+        let session = BridgeSessionModel(
+            credentialStore: InMemoryCredentialStore(initial: creds),
+            defaults: UserDefaults(suiteName: "VelaTest.1134.\(UUID().uuidString)")!
+        )
+        defer { try? session.unpair() }
+        let deadline = Date().addingTimeInterval(5.0)
+        while !session.connectionStatus.isConnected && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        XCTAssertTrue(session.connectionStatus.isConnected)
+
+        let term = HerdrTerminal(
+            address: "t-agy",
+            machine: "local",
+            engine: "agy",
+            name: "agy-live",
+            title: "Live Stream",
+            argv: ["agy"],
+            cwd: "/tmp/repo",
+            state: "live",
+            status: HerdrStatus(state: "working", app: "agy")
+        )
+
+        let host = UIHostingController(
+            rootView: ChatStageView(
+                session: session,
+                terminal: term,
+                showFindBar: .constant(false),
+                showBindSheet: .constant(false),
+                onSwitchToTerminal: {},
+                onJumpToTerminal: { _ in },
+                onNewAgentHere: { _ in },
+                onRemovedFinished: {}
+            )
+            .preferredColorScheme(.dark)
+        )
+        let window = makeTestWindow(rootViewController: host, style: .dark)
+        defer { teardownWindow(window) }
+
+        // Push livePreview BEFORE getTranscript returns to exercise livePreview-first landing.
+        _ = await server.waitForMethods(["getTranscript"], timeout: 3.0)
+        server.pushEvent([
+            "type": "event",
+            "event": "livePreview",
+            "data": ["terminal": "t-agy", "text": "Streaming chunk before snapshot resolves…"],
+        ])
+
+        try await Task.sleep(for: .milliseconds(650))
+        XCTAssertEqual(
+            server.callCount(for: "loadEarlierTranscript"),
+            0,
+            "livePreview-first with hasEarlier=true must never trigger unsolicited loadEarlierTranscript"
+        )
+
+        let scrollView = try XCTUnwrap(findVerticalScrollView(in: window))
+        let maxOffset1 = max(0, scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom)
+        let dist1 = abs(scrollView.contentOffset.y - maxOffset1)
+        XCTAssertLessThan(dist1, 64, "livePreview-first transcript load must land at real bottom, got dist=\(dist1)")
+
+        // Push 3 rapid streaming bursts (>120pt each) 45ms apart while animating; must stay pinned.
+        var tail = ""
+        for burst in 1...3 {
+            tail += "\n\n### Streaming burst \(burst)\n- Line 1 of burst \(burst)\n- Line 2 of burst \(burst)\n- Line 3 of burst \(burst)\n- Line 4 of burst \(burst)"
+            server.pushEvent([
+                "type": "event",
+                "event": "transcript",
+                "data": makeTranscript(turnPairs: 8, extraTail: tail, hasEarlier: true),
+            ])
+            try await Task.sleep(for: .milliseconds(45))
+        }
+        try await Task.sleep(for: .milliseconds(450))
+
+        let maxOffset2 = max(0, scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom)
+        let dist2 = abs(scrollView.contentOffset.y - maxOffset2)
+        XCTAssertLessThan(dist2, 64, "Rapid streaming bursts mid-animation must keep bottom pin attached, got dist=\(dist2)")
+        XCTAssertEqual(server.callCount(for: "loadEarlierTranscript"), 0)
     }
 
     // MARK: - Helpers

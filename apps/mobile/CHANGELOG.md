@@ -17,5 +17,5 @@
 
 ### Fixed
 
-- Fixed vertical overlap of long assistant Markdown messages in `ChatStageView`'s `LazyVStack` by pinning a patched `Textual` fork (`0.5.1-vela.1`) with synchronous first-pass layout derivation, parser/`textEnvironment` cache keys, attachment cancellation guards, and origin-insensitive text-selection layout identity, eliminating `AnyTextLayoutCollection` multi-update-per-frame faults.
+- Fixed vertical overlap of long assistant Markdown messages in `ChatStageView`'s `LazyVStack` by pinning a patched `Textual` fork (`0.5.1-vela.2`) with synchronous first-pass layout derivation, parser/`textEnvironment` cache keys, attachment cancellation guards, and origin-insensitive text-selection layout identity, eliminating `AnyTextLayoutCollection` multi-update-per-frame faults.
 - Fixed initial bottom-scroll landing on long multi-turn chats by mounting the transcript `ScrollView` with iOS 26 `.defaultScrollAnchor(.bottom, for: .initialOffset)` once transcript messages or live preview arrive.
