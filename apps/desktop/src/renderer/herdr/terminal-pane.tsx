@@ -36,6 +36,7 @@ import {
   TerminalFindBar,
   useTerminalFind,
 } from './terminal-find-bar.tsx'
+import { refreshTerminalFontMetrics } from './terminal-fonts.ts'
 import {
   createAltModifierState,
   createTerminalKeyHandler,
@@ -273,9 +274,11 @@ export function TerminalPane({
   })
   const {
     surface,
+    fontLigatures,
     optionAsMetaRef,
     readAppearance,
     getProfileSnapshot,
+    getEffectiveAppearanceMode,
     loadProfile,
     applyAppearance,
   } = appearance
@@ -295,6 +298,8 @@ export function TerminalPane({
       cursorStyle: initial.cursorStyle,
       fontFamily: initial.fontFamily,
       fontSize: initial.fontSize,
+      fontWeight: initial.fontWeight,
+      fontWeightBold: initial.fontWeightBold,
       lineHeight: initial.lineHeight,
       macOptionIsMeta: false,
       scrollback: initial.scrollback,
@@ -358,7 +363,7 @@ export function TerminalPane({
         ) {
           return
         }
-        term.options.fontFamily = readAppearance().fontFamily
+        refreshTerminalFontMetrics(term, readAppearance().fontFamily)
         if (engagedRef.current) {
           fitInteractive()
         } else {
@@ -505,6 +510,7 @@ export function TerminalPane({
     setOverflowCols,
     setLinkError,
     getProfileSnapshot,
+    getEffectiveAppearanceMode,
     loadProfile,
     applyAppearance,
     syncPtySize,
@@ -735,7 +741,18 @@ export function TerminalPane({
           termRef.current?.focus()
         }}
       >
-        <div ref={containerRef} className={styles.viewport} />
+        <div
+          ref={containerRef}
+          className={styles.viewport}
+          style={
+            fontLigatures
+              ? undefined
+              : {
+                  fontVariantLigatures: 'none',
+                  fontFeatureSettings: '"calt" 0, "clig" 0, "liga" 0',
+                }
+          }
+        />
       </div>
     </div>
   )

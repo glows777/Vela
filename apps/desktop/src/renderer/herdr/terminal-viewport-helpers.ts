@@ -10,7 +10,7 @@ export const OVERFLOW_THRESHOLD_PX = 4
 const WRAP_BOTTOM_THRESHOLD_PX = 8
 const OVERLAY_SCROLLBAR_GUARD_PX = 14
 const TERMINAL_PROFILE_WAIT_MS = 250
-const TERMINAL_FONTS_WAIT_MS = 150
+const TERMINAL_FONTS_WAIT_MS = 200
 
 export type NavigatorKeyboardLike = {
   getLayoutMap?: () => Promise<ReadonlyMap<string, string>>
@@ -238,6 +238,9 @@ export function raceWithTimeout<T>(
 export function waitForTerminalAttachReady(options: {
   getSnapshot: () => TerminalProfileSnapshot | null
   loadProfile: () => Promise<TerminalProfileSnapshot | null>
+  loadBundledFonts?: (
+    snapshot: TerminalProfileSnapshot | null,
+  ) => Promise<boolean>
   fontsReady?: Promise<unknown> | null
   fontsLoaded?: boolean
   profileTimeoutMs?: number
@@ -246,6 +249,7 @@ export function waitForTerminalAttachReady(options: {
   promise: Promise<{
     snapshot: TerminalProfileSnapshot | null
     fontsReady: boolean
+    bundledFontsLoaded?: boolean
   }>
   cancel: () => void
 } {
@@ -266,23 +270,54 @@ export function waitForTerminalAttachReady(options: {
       if (cancelled) return { snapshot: null, fontsReady: false }
     }
 
+    const fontTimeout = options.fontsTimeoutMs ?? TERMINAL_FONTS_WAIT_MS
+    let bundledFontsLoaded = false
     let fontsReady = Boolean(options.fontsLoaded)
-    if (!fontsReady && options.fontsReady) {
-      const fontsRace = raceWithTimeout(
-        options.fontsReady.then(
-          () => true,
-          () => false,
-        ),
-        options.fontsTimeoutMs ?? TERMINAL_FONTS_WAIT_MS,
-        false,
+
+    const waits: Promise<void>[] = []
+    if (options.loadBundledFonts) {
+      waits.push(
+        options
+          .loadBundledFonts(snapshot)
+          .then((loaded) => {
+            bundledFontsLoaded = Boolean(loaded)
+          })
+          .catch(() => {
+            bundledFontsLoaded = false
+          }),
       )
-      cancelActive = fontsRace.cancel
-      fontsReady = await fontsRace.promise
-      cancelActive = null
-      if (cancelled) return { snapshot, fontsReady: false }
+    }
+    if (!fontsReady && options.fontsReady) {
+      waits.push(
+        options.fontsReady.then(
+          () => {
+            fontsReady = true
+          },
+          () => {
+            fontsReady = false
+          },
+        ),
+      )
     }
 
-    return { snapshot, fontsReady }
+    if (waits.length > 0) {
+      const combined = raceWithTimeout(
+        Promise.all(waits).then(() => true),
+        fontTimeout,
+        false,
+      )
+      cancelActive = combined.cancel
+      const completedInTime = await combined.promise
+      cancelActive = null
+      if (cancelled) return { snapshot, fontsReady: false }
+      if (completedInTime && options.fontsReady && bundledFontsLoaded) {
+        fontsReady = true
+      }
+    }
+
+    return options.loadBundledFonts
+      ? { snapshot, fontsReady, bundledFontsLoaded }
+      : { snapshot, fontsReady }
   })()
 
   return {

@@ -16,6 +16,37 @@ import type {
 import { parseHexRgb } from '../../shared/theme-engine.ts'
 import type { ResolvedThemeMode } from '../../shared/theme-palettes.ts'
 import { resolveRenderedThemeMode } from '../theme.ts'
+import {
+  buildTerminalFontFamily,
+  clampTerminalLineHeight,
+  clampTerminalScrollback,
+  DEFAULT_TERMINAL_FONT_WEIGHT,
+  DEFAULT_TERMINAL_FONT_WEIGHT_BOLD,
+  DEFAULT_TERMINAL_LINE_HEIGHT,
+  DEFAULT_TERMINAL_SCROLLBACK,
+  FALLBACK_MONO_FONT,
+  MAX_TERMINAL_SCROLLBACK,
+  MIN_TERMINAL_SCROLLBACK,
+  NERD_FONT_FALLBACK,
+  resolveTerminalFontSizePx,
+  resolveTerminalFontWeights,
+} from './terminal-typography.ts'
+
+export {
+  buildTerminalFontFamily,
+  clampTerminalLineHeight,
+  clampTerminalScrollback,
+  DEFAULT_TERMINAL_FONT_WEIGHT,
+  DEFAULT_TERMINAL_FONT_WEIGHT_BOLD,
+  DEFAULT_TERMINAL_LINE_HEIGHT,
+  DEFAULT_TERMINAL_SCROLLBACK,
+  FALLBACK_MONO_FONT,
+  MAX_TERMINAL_SCROLLBACK,
+  MIN_TERMINAL_SCROLLBACK,
+  NERD_FONT_FALLBACK,
+  resolveTerminalFontSizePx,
+  resolveTerminalFontWeights,
+}
 
 export type VelaTerminalTokens = {
   inverse: string
@@ -51,6 +82,9 @@ export type ResolvedTerminalAppearance = {
   theme: ITheme
   fontFamily: string
   fontSize: number
+  fontWeight: number
+  fontWeightBold: number
+  fontLigatures: boolean
   lineHeight: number
   cursorStyle: TerminalCursorStyle
   cursorBlink: boolean
@@ -59,16 +93,7 @@ export type ResolvedTerminalAppearance = {
   surface: ResolvedTerminalSurface
 }
 
-export const MIN_TERMINAL_SCROLLBACK = 1_000
-export const MAX_TERMINAL_SCROLLBACK = 50_000
-export const DEFAULT_TERMINAL_SCROLLBACK = 5_000
-const MIN_TERMINAL_LINE_HEIGHT = 1.0
-const MAX_TERMINAL_LINE_HEIGHT = 2.0
-export const DEFAULT_TERMINAL_LINE_HEIGHT = 1.35
 const DEFAULT_TERMINAL_CURSOR_STYLE: TerminalCursorStyle = 'block'
-export const NERD_FONT_FALLBACK = 'Symbols Nerd Font Mono'
-export const FALLBACK_MONO_FONT =
-  '"Geist Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace'
 
 type Ansi16Palette = Required<
   Pick<
@@ -243,22 +268,6 @@ const LIGHT_SEARCH_DECORATIONS: TerminalSearchDecorations = {
   activeMatchColorOverviewRuler: '#2b6369',
 }
 
-const GENERIC_FONT_FAMILIES = new Set([
-  'serif',
-  'sans-serif',
-  'monospace',
-  'cursive',
-  'fantasy',
-  'system-ui',
-  'ui-serif',
-  'ui-sans-serif',
-  'ui-monospace',
-  'ui-rounded',
-  'math',
-  'emoji',
-  'fangsong',
-])
-
 const PALETTE_KEYS = [
   'background',
   'foreground',
@@ -426,199 +435,6 @@ export function buildVelaTerminalTheme(
   }
 }
 
-function splitFontList(raw: string): string[] {
-  const out: string[] = []
-  let current = ''
-  let quote: '"' | "'" | null = null
-  for (const ch of raw) {
-    if (quote) {
-      if (ch === quote) quote = null
-      else current += ch
-      continue
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch
-      continue
-    }
-    if (ch === ',') {
-      if (current.trim()) out.push(current.trim())
-      current = ''
-      continue
-    }
-    current += ch
-  }
-  if (current.trim()) out.push(current.trim())
-  return out
-}
-
-function sanitizeFontName(raw: string): string | null {
-  const cleaned = raw
-    .replaceAll(/[;{}\r\n\0"']/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-  return cleaned || null
-}
-
-function formatCssFontFamily(name: string): string {
-  const lower = name.toLowerCase()
-  if (GENERIC_FONT_FAMILIES.has(lower)) return lower
-  if (/^[a-z0-9-]+$/i.test(name)) return name
-  return `"${name}"`
-}
-
-const SYMBOL_NERD_FONT_RE =
-  /^(?:symbols\s+nerd\s+font|nerd\s+fonts?\s+symbols)\b/i
-
-const NON_MONO_FALLBACK_FONT_RE =
-  /^(?:pingfang|hiragino|heiti|stheiti|songti|stsong|kaiti|stkaiti|yuanti|yu\s*gothic|yu\s*mincho|meiryo|ms\s+gothic|malgun\s+gothic|apple\s+sd\s+gothic\s+neo|noto\s+(?:sans|serif)(?:\s+cjk|\s+(?:sc|tc|jp|kr|hk))?\b|source\s+han\s+(?:sans|serif)|microsoft\s+yahei|simsun|simhei|wenquanyi|apple\s+symbols|apple\s+color\s+emoji|segoe\s+ui\s+(?:emoji|symbol)|noto\s+(?:color\s+)?emoji|twemoji|joypixels|symbola|last\s+resort)\b/i
-
-const NON_MONO_GENERIC_FAMILIES = new Set([
-  'serif',
-  'sans-serif',
-  'cursive',
-  'fantasy',
-  'system-ui',
-  'ui-serif',
-  'ui-sans-serif',
-  'ui-rounded',
-  'math',
-  'emoji',
-  'fangsong',
-])
-
-function isSymbolNerdFont(name: string): boolean {
-  return SYMBOL_NERD_FONT_RE.test(name)
-}
-
-function isSecondaryFallbackFont(name: string): boolean {
-  const lower = name.toLowerCase()
-  if (NON_MONO_GENERIC_FAMILIES.has(lower)) return true
-  if (/\b(?:mono|term|code)\b/i.test(name)) return false
-  return NON_MONO_FALLBACK_FONT_RE.test(name)
-}
-
-/**
- * Builds a deduplicated CSS `font-family` stack that keeps guaranteed monospace fonts
- * ahead of proportional CJK/Symbol/Emoji fallbacks (preventing missing app-bundled fonts
- * like Kaku's JetBrains Mono from falling into proportional PingFang SC for ASCII cells):
- * 1. Inherited primary monospace fonts
- * 2. Vela guaranteed monospace fallbacks before generic `monospace`
- * 3. Nerd Font symbol fallback (`nerdFontFamily`, `"Symbols Nerd Font Mono"`)
- * 4. Inherited CJK / Symbol / Emoji fallbacks
- * 5. Generic `monospace`
- */
-export function buildTerminalFontFamily(options: {
-  inheritedFamilies?: readonly string[]
-  nerdFontFamily?: string
-  velaMonoFont?: string
-}): string {
-  const velaParts = splitFontList(options.velaMonoFont || FALLBACK_MONO_FONT)
-  const inheritedParts = (options.inheritedFamilies ?? []).flatMap(
-    splitFontList,
-  )
-
-  const primaryMono: string[] = []
-  const inheritedNerd: string[] = []
-  const secondaryFallback: string[] = []
-  for (const raw of inheritedParts) {
-    const name = sanitizeFontName(raw)
-    if (!name) continue
-    if (name.toLowerCase() === 'monospace') continue
-    if (isSymbolNerdFont(name)) {
-      inheritedNerd.push(name)
-    } else if (isSecondaryFallbackFont(name)) {
-      secondaryFallback.push(name)
-    } else {
-      primaryMono.push(name)
-    }
-  }
-
-  const velaMonoNonGeneric: string[] = []
-  for (const raw of velaParts) {
-    const name = sanitizeFontName(raw)
-    if (!name || name.toLowerCase() === 'monospace') continue
-    velaMonoNonGeneric.push(name)
-  }
-
-  const nerdParts = [
-    ...inheritedNerd,
-    ...(options.nerdFontFamily ? splitFontList(options.nerdFontFamily) : []),
-    NERD_FONT_FALLBACK,
-  ]
-
-  const combined = [
-    ...primaryMono,
-    ...velaMonoNonGeneric,
-    ...nerdParts,
-    ...secondaryFallback,
-    'monospace',
-  ]
-
-  const seen = new Set<string>()
-  const formatted: string[] = []
-  for (const candidate of combined) {
-    const name = sanitizeFontName(candidate)
-    if (!name) continue
-    const key = name.toLowerCase()
-    if (seen.has(key)) continue
-    seen.add(key)
-    formatted.push(formatCssFontFamily(name))
-  }
-  return formatted.join(', ') || FALLBACK_MONO_FONT
-}
-
-/** Clamps terminal scrollback to a safe memory range (`1,000..50,000`). */
-export function clampTerminalScrollback(value: number | undefined): number {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-    return DEFAULT_TERMINAL_SCROLLBACK
-  }
-  return Math.max(
-    MIN_TERMINAL_SCROLLBACK,
-    Math.min(MAX_TERMINAL_SCROLLBACK, Math.round(value)),
-  )
-}
-
-/** Clamps terminal line-height to a readable range (`1.0..2.0`). */
-export function clampTerminalLineHeight(value: number | undefined): number {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-    return DEFAULT_TERMINAL_LINE_HEIGHT
-  }
-  const clamped = Math.max(
-    MIN_TERMINAL_LINE_HEIGHT,
-    Math.min(MAX_TERMINAL_LINE_HEIGHT, value),
-  )
-  return Math.round(clamped * 100) / 100
-}
-
-/** Resolves xterm font size from inherited size (scaled by `--vela-chat-text-size` delta) or Vela default. */
-export function resolveTerminalFontSizePx(options: {
-  inheritedFontSize?: number
-  chatTextPx: number
-  compact: boolean
-}): number {
-  const baseChatPx =
-    Number.isFinite(options.chatTextPx) && options.chatTextPx > 0
-      ? Math.round(options.chatTextPx)
-      : 14
-  if (
-    typeof options.inheritedFontSize === 'number' &&
-    Number.isFinite(options.inheritedFontSize) &&
-    options.inheritedFontSize > 0
-  ) {
-    const delta = baseChatPx - 14
-    const compactOffset = options.compact ? -1 : 0
-    return Math.max(
-      10,
-      Math.min(
-        28,
-        Math.round(options.inheritedFontSize + delta + compactOffset),
-      ),
-    )
-  }
-  const offset = options.compact ? 2 : 1
-  return Math.max(10, baseChatPx - offset)
-}
-
 /** Selects the Light, Dark, or static inherited palette matching the active theme mode. */
 function selectInheritedPalette(
   profile: InheritedTerminalProfile | null | undefined,
@@ -756,6 +572,8 @@ export function resolveTerminalAppearance(options: {
     }
   }
 
+  const weights = resolveTerminalFontWeights(activeProfile, surface.isLight)
+
   return {
     theme,
     fontFamily: buildTerminalFontFamily({
@@ -768,6 +586,12 @@ export function resolveTerminalAppearance(options: {
       chatTextPx: resolvedTokens.chatTextPx,
       compact,
     }),
+    fontWeight: weights.fontWeight,
+    fontWeightBold: weights.fontWeightBold,
+    fontLigatures:
+      typeof activeProfile?.fontLigatures === 'boolean'
+        ? activeProfile.fontLigatures
+        : true,
     lineHeight: clampTerminalLineHeight(activeProfile?.lineHeight),
     cursorStyle: isValidCursorStyle(activeProfile?.cursorStyle)
       ? activeProfile.cursorStyle

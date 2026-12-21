@@ -156,6 +156,8 @@ const api: DesktopBridge = {
   openFolderInApp: (path, target) =>
     ask({ method: 'openFolderInApp', path, target }),
   getTerminalProfile: () => ask({ method: 'getTerminalProfile' }),
+  getTerminalBundledFonts: (appId) =>
+    ask({ method: 'getTerminalBundledFonts', appId }),
   listApprovals: (sessionId) => ask({ method: 'listApprovals', sessionId }),
   resolveApproval: (input) => ask({ method: 'resolveApproval', input }),
   trayState: () => ask({ method: 'trayState' }),

@@ -18,9 +18,21 @@ import {
   mergePalettes,
   normalizeColorString,
 } from './palettes.ts'
+import {
+  extractBalancedLuaBlock,
+  parseLuaFontSettings,
+  unescapeLuaString,
+} from './parsers-lua-font.ts'
 
 type ParsedLuaConfig = {
   fontFamilies: string[]
+  fontWeight?: number
+  fontWeightBold?: number
+  lightFontWeight?: number
+  lightFontWeightBold?: number
+  darkFontWeight?: number
+  darkFontWeightBold?: number
+  fontLigatures?: boolean
   fontSize?: number
   lineHeight?: number
   cursorStyle?: TerminalCursorStyle
@@ -79,59 +91,13 @@ export function stripLuaComments(source: string): string {
   return out.join('')
 }
 
-/** Extracts a balanced `{ ... }` or `( ... )` block starting at `openIndex`. */
-function extractBalancedBlock(
-  text: string,
-  openIndex: number,
-  openChar: '{' | '(',
-  closeChar: '}' | ')',
-): { body: string; endIndex: number } | null {
-  if (text[openIndex] !== openChar) return null
-  let depth = 0
-  let i = openIndex
-  const len = text.length
-  while (i < len) {
-    const ch = text[i]!
-    if (ch === '"' || ch === "'") {
-      const quote = ch
-      i++
-      while (i < len) {
-        const cur = text[i]!
-        i++
-        if (cur === '\\' && i < len) {
-          i++
-          continue
-        }
-        if (cur === quote) break
-      }
-      continue
-    }
-    if (ch === openChar) depth++
-    else if (ch === closeChar) {
-      depth--
-      if (depth === 0) {
-        return {
-          body: text.slice(openIndex + 1, i),
-          endIndex: i + 1,
-        }
-      }
-    }
-    i++
-  }
-  return null
-}
-
-function unescapeLuaString(raw: string): string {
-  return raw.replace(/\\(['"\\])/g, '$1').trim()
-}
-
 function extractConstTables(code: string): Map<string, string> {
   const constants = new Map<string, string>()
   const tableRe = /\blocal\s+([A-Z_][A-Z0-9_]*)\s*=\s*\{/g
   for (const match of code.matchAll(tableRe)) {
     const tableName = match[1]!
     const openIdx = (match.index ?? 0) + match[0].length - 1
-    const block = extractBalancedBlock(code, openIdx, '{', '}')
+    const block = extractBalancedLuaBlock(code, openIdx, '{', '}')
     if (!block) continue
     const entryRe =
       /\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(['"])((?:\\.|[^\\])*?)\2/g
@@ -202,7 +168,7 @@ function parseLuaPaletteTable(
     const re = new RegExp(`\\b${luaKey}\\s*=\\s*\\{`)
     const match = re.exec(body)
     if (!match || match.index === undefined) continue
-    const block = extractBalancedBlock(
+    const block = extractBalancedLuaBlock(
       body,
       match.index + match[0].length - 1,
       '{',
@@ -238,7 +204,7 @@ function stripNamedLuaBlocks(code: string, names: readonly string[]): string {
     const openChar = match[1] as '{' | '('
     const closeChar = openChar === '{' ? '}' : ')'
     const openIdx = match.index + match[0].length - 1
-    const block = extractBalancedBlock(code, openIdx, openChar, closeChar)
+    const block = extractBalancedLuaBlock(code, openIdx, openChar, closeChar)
     if (!block) continue
     let endIdx = block.endIndex
     if (openChar === '(' && code.slice(endIdx, endIdx + 2) === '()') {
@@ -257,108 +223,6 @@ function stripNamedLuaBlocks(code: string, names: readonly string[]): string {
   }
   chunks.push(code.slice(cursor))
   return chunks.join('')
-}
-
-function parseLuaFontFamilies(code: string): string[] {
-  const families: string[] = []
-  const addFamily = (raw: string) => {
-    const clean = unescapeLuaString(raw)
-    if (clean && !families.includes(clean)) families.push(clean)
-  }
-
-  // 1. Prefer explicit `config.font = wezterm.font[_with_fallback](...)`.
-  const configFontRe =
-    /(?:^|[\s{;,])config\.font\s*=\s*(?:wezterm\.)?(font_with_fallback|font)\s*\(/g
-  let lastMatch: RegExpExecArray | null = null
-  for (const match of code.matchAll(configFontRe)) {
-    lastMatch = match
-  }
-
-  // 2. Support `local <ident> = wezterm.font[_with_fallback](...)` + `config.font = <ident>`
-  //    (used by Kaku's bundled `build_font_config()`).
-  if (!lastMatch) {
-    const refRe = /(?:^|[\s{;,])config\.font\s*=\s*([A-Za-z_][A-Za-z0-9_]*)\b/g
-    let refIdent: string | undefined
-    for (const match of code.matchAll(refRe)) {
-      if (match[1] !== 'wezterm') refIdent = match[1]
-    }
-    if (refIdent) {
-      const localRe = new RegExp(
-        `(?:^|[\\s{;,])local\\s+${refIdent}\\s*=\\s*(?:wezterm\\.)?(font_with_fallback|font)\\s*\\(`,
-        'g',
-      )
-      for (const match of code.matchAll(localRe)) {
-        lastMatch = match
-      }
-    }
-  }
-
-  // 3. Fallback for table-return configs (`return { font = wezterm.font(...) }`).
-  if (!lastMatch) {
-    const bareFontRe =
-      /(?:^|[\s{;,])font\s*=\s*(?:wezterm\.)?(font_with_fallback|font)\s*\(/g
-    for (const match of code.matchAll(bareFontRe)) {
-      lastMatch = match
-    }
-  }
-  if (!lastMatch || lastMatch.index === undefined) return families
-
-  const callKind = lastMatch[1]!
-  const openIdx = lastMatch.index + lastMatch[0].length - 1
-  const callBlock = extractBalancedBlock(code, openIdx, '(', ')')
-  if (!callBlock) return families
-
-  const inner = callBlock.body.trim()
-  if (callKind === 'font') {
-    const directStr = /^(['"])((?:\\.|[^\\])*?)\1/.exec(inner)
-    if (directStr) {
-      addFamily(directStr[2]!)
-      return families
-    }
-    const familyProp = /\bfamily\s*=\s*(['"])((?:\\.|[^\\])*?)\1/.exec(inner)
-    if (familyProp) addFamily(familyProp[2]!)
-    return families
-  }
-
-  // `font_with_fallback({ ... })`
-  const braceIdx = inner.indexOf('{')
-  const listBody =
-    braceIdx >= 0
-      ? (extractBalancedBlock(inner, braceIdx, '{', '}')?.body ?? inner)
-      : inner
-
-  // Scan top-level elements of the fallback array in declaration order.
-  let i = 0
-  while (i < listBody.length) {
-    const ch = listBody[i]!
-    if (ch === '{') {
-      const itemBlock = extractBalancedBlock(listBody, i, '{', '}')
-      if (!itemBlock) break
-      const familyProp = /\bfamily\s*=\s*(['"])((?:\\.|[^\\])*?)\1/.exec(
-        itemBlock.body,
-      )
-      if (familyProp) addFamily(familyProp[2]!)
-      i = itemBlock.endIndex
-      continue
-    }
-    if (ch === '"' || ch === "'") {
-      const quote = ch
-      let j = i + 1
-      while (j < listBody.length) {
-        if (listBody[j] === '\\') {
-          j += 2
-          continue
-        }
-        if (listBody[j] === quote) break
-        j++
-      }
-      addFamily(listBody.slice(i + 1, j))
-      i = j + 1
-      continue
-    }
-    i++
-  }
-  return families
 }
 
 function parseLuaCursorStyle(raw: string | undefined): {
@@ -496,7 +360,7 @@ function parseLuaSource(rawSource: string): ParsedLuaConfig {
   ])
   const constants = extractConstTables(code)
 
-  const fontFamilies = parseLuaFontFamilies(topLevelCode)
+  const fontSettings = parseLuaFontSettings(code, topLevelCode)
   const fontSize = lastNumberAssign(topLevelCode, 'font_size')
   const lineHeight = lastNumberAssign(topLevelCode, 'line_height')
   const scrollback = lastNumberAssign(topLevelCode, 'scrollback_lines')
@@ -538,7 +402,7 @@ function parseLuaSource(rawSource: string): ParsedLuaConfig {
     if (match.index === undefined) continue
     const schemeName = unescapeLuaString(match[2]!)
     const openIdx = match.index + match[0].length - 1
-    const block = extractBalancedBlock(code, openIdx, '{', '}')
+    const block = extractBalancedLuaBlock(code, openIdx, '{', '}')
     if (!block) continue
     const parsed = parseLuaPaletteTable(block.body, constants)
     if (parsed) colorSchemes[schemeName] = parsed
@@ -549,14 +413,14 @@ function parseLuaSource(rawSource: string): ParsedLuaConfig {
   for (const match of code.matchAll(colorsRe)) {
     if (match.index === undefined) continue
     const openIdx = match.index + match[0].length - 1
-    const block = extractBalancedBlock(code, openIdx, '{', '}')
+    const block = extractBalancedLuaBlock(code, openIdx, '{', '}')
     if (!block) continue
     const parsed = parseLuaPaletteTable(block.body, constants)
     if (parsed) colors = mergePalettes(colors, parsed)
   }
 
   return {
-    fontFamilies,
+    ...fontSettings,
     ...(fontSize !== undefined && fontSize >= 6 && fontSize <= 72
       ? { fontSize }
       : {}),
@@ -641,12 +505,34 @@ export function parseKakuConfig(options: {
     }
   }
 
-  const fontFamilies =
-    user && user.fontFamilies.length > 0
-      ? user.fontFamilies
-      : bundled && bundled.fontFamilies.length > 0
-        ? bundled.fontFamilies
-        : ['JetBrains Mono', 'PingFang SC']
+  const hasUserCustomFont = Boolean(user && user.fontFamilies.length > 0)
+  const fontFamilies = hasUserCustomFont
+    ? user!.fontFamilies
+    : bundled && bundled.fontFamilies.length > 0
+      ? bundled.fontFamilies
+      : ['JetBrains Mono', 'PingFang SC']
+
+  // Kaku's managed font stack pairs Light (Medium 500 / SemiBold 600) and Dark
+  // (Regular 400 / Medium 500) unless the user declares a custom primary font.
+  const fontWeight = hasUserCustomFont
+    ? user?.fontWeight
+    : (user?.fontWeight ?? bundled?.fontWeight)
+  const fontWeightBold = hasUserCustomFont
+    ? user?.fontWeightBold
+    : (user?.fontWeightBold ?? bundled?.fontWeightBold)
+  const lightFontWeight = hasUserCustomFont
+    ? user?.lightFontWeight
+    : (user?.lightFontWeight ?? bundled?.lightFontWeight ?? 500)
+  const lightFontWeightBold = hasUserCustomFont
+    ? user?.lightFontWeightBold
+    : (user?.lightFontWeightBold ?? bundled?.lightFontWeightBold ?? 600)
+  const darkFontWeight = hasUserCustomFont
+    ? user?.darkFontWeight
+    : (user?.darkFontWeight ?? bundled?.darkFontWeight ?? 400)
+  const darkFontWeightBold = hasUserCustomFont
+    ? user?.darkFontWeightBold
+    : (user?.darkFontWeightBold ?? bundled?.darkFontWeightBold ?? 500)
+  const fontLigatures = user?.fontLigatures ?? bundled?.fontLigatures ?? false
 
   const fontSize = user?.fontSize ?? bundled?.fontSize
   const lineHeight = user?.lineHeight ?? bundled?.lineHeight ?? 1.28
@@ -696,6 +582,13 @@ export function parseKakuConfig(options: {
     configPaths,
     fontFamilies,
     ...(fontSize !== undefined ? { fontSize } : {}),
+    ...(fontWeight !== undefined ? { fontWeight } : {}),
+    ...(fontWeightBold !== undefined ? { fontWeightBold } : {}),
+    ...(lightFontWeight !== undefined ? { lightFontWeight } : {}),
+    ...(lightFontWeightBold !== undefined ? { lightFontWeightBold } : {}),
+    ...(darkFontWeight !== undefined ? { darkFontWeight } : {}),
+    ...(darkFontWeightBold !== undefined ? { darkFontWeightBold } : {}),
+    fontLigatures,
     lineHeight,
     cursorStyle,
     cursorBlink,
@@ -752,6 +645,27 @@ export function parseWezTermConfig(options: {
     configPaths: [options.path],
     fontFamilies: parsed.fontFamilies,
     ...(parsed.fontSize !== undefined ? { fontSize: parsed.fontSize } : {}),
+    ...(parsed.fontWeight !== undefined
+      ? { fontWeight: parsed.fontWeight }
+      : {}),
+    ...(parsed.fontWeightBold !== undefined
+      ? { fontWeightBold: parsed.fontWeightBold }
+      : {}),
+    ...(parsed.lightFontWeight !== undefined
+      ? { lightFontWeight: parsed.lightFontWeight }
+      : {}),
+    ...(parsed.lightFontWeightBold !== undefined
+      ? { lightFontWeightBold: parsed.lightFontWeightBold }
+      : {}),
+    ...(parsed.darkFontWeight !== undefined
+      ? { darkFontWeight: parsed.darkFontWeight }
+      : {}),
+    ...(parsed.darkFontWeightBold !== undefined
+      ? { darkFontWeightBold: parsed.darkFontWeightBold }
+      : {}),
+    ...(parsed.fontLigatures !== undefined
+      ? { fontLigatures: parsed.fontLigatures }
+      : {}),
     ...(parsed.lineHeight !== undefined
       ? { lineHeight: parsed.lineHeight }
       : {}),

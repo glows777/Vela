@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -24,7 +25,14 @@ import {
   detectTerminalApps,
   extractLaunchServicesTerminalBundleId,
 } from '../src/main/terminal-profile/detect.ts'
-import { resolveTerminalProfileSnapshot } from '../src/main/terminal-profile/index.ts'
+import {
+  loadAppBundledFonts,
+  parseBundledFontFilename,
+} from '../src/main/terminal-profile/fonts.ts'
+import {
+  resolveTerminalBundledFonts,
+  resolveTerminalProfileSnapshot,
+} from '../src/main/terminal-profile/index.ts'
 import {
   parseKakuConfig,
   parseWezTermConfig,
@@ -1074,5 +1082,407 @@ describe('external folder open, preferences, and local IPC wiring', () => {
         ;(globalThis as { window?: unknown }).window = prevWindow
       }
     }
+  })
+})
+
+describe('app-bundled terminal fonts and Lua typography weights', () => {
+  test('parseBundledFontFilename parses Kaku JetBrainsMono weights, italics, and SymbolsNerdFontMono while rejecting non-fonts', () => {
+    expect(parseBundledFontFilename('JetBrainsMono-Regular.ttf')).toEqual({
+      family: 'JetBrains Mono',
+      weight: '400',
+      style: 'normal',
+    })
+    expect(parseBundledFontFilename('JetBrainsMono-Medium.ttf')).toEqual({
+      family: 'JetBrains Mono',
+      weight: '500',
+      style: 'normal',
+    })
+    expect(parseBundledFontFilename('JetBrainsMono-SemiBold.ttf')).toEqual({
+      family: 'JetBrains Mono',
+      weight: '600',
+      style: 'normal',
+    })
+    expect(parseBundledFontFilename('JetBrainsMono-BoldItalic.otf')).toEqual({
+      family: 'JetBrains Mono',
+      weight: '700',
+      style: 'italic',
+    })
+    expect(parseBundledFontFilename('JetBrainsMono-Light.woff2')).toEqual({
+      family: 'JetBrains Mono',
+      weight: '300',
+      style: 'normal',
+    })
+    expect(parseBundledFontFilename('SymbolsNerdFontMono-Regular.ttf')).toEqual(
+      {
+        family: 'Symbols Nerd Font Mono',
+        weight: '400',
+        style: 'normal',
+      },
+    )
+    expect(parseBundledFontFilename('JetBrainsMono-OFL.txt')).toBeNull()
+    expect(parseBundledFontFilename('README.md')).toBeNull()
+  })
+
+  test('loadAppBundledFonts enforces realpath bundle confinement, regular-file check, byte caps, and face count cap', async () => {
+    const { root, appsDir, home } = makeFakeMacFs(['Kaku.app'])
+    const kakuAppPath = join(appsDir, 'Kaku.app')
+    const resourcesDir = join(kakuAppPath, 'Contents', 'Resources')
+    const fontsDir = join(resourcesDir, 'fonts')
+    const outsideDir = join(root, 'outside-secret')
+    mkdirSync(fontsDir, { recursive: true })
+    mkdirSync(outsideDir, { recursive: true })
+
+    // Valid bundled Kaku font files.
+    writeFileSync(join(fontsDir, 'JetBrainsMono-Regular.ttf'), 'TTF-REG')
+    writeFileSync(join(fontsDir, 'JetBrainsMono-Medium.ttf'), 'TTF-MED')
+    writeFileSync(join(fontsDir, 'JetBrainsMono-SemiBold.ttf'), 'TTF-SB')
+    writeFileSync(join(fontsDir, 'SymbolsNerdFontMono-Regular.ttf'), 'TTF-NERD')
+    // Non-font license file must be ignored.
+    writeFileSync(join(fontsDir, 'JetBrainsMono-OFL.txt'), 'SIL OFL')
+    // Non-regular directory disguised with `.ttf` extension must be rejected.
+    mkdirSync(join(fontsDir, 'JetBrainsMono-Bold.ttf'))
+    // Symlink escaping `<app.path>/Contents/Resources` must be rejected.
+    const secretFont = join(outsideDir, 'Secret-Light.ttf')
+    writeFileSync(secretFont, 'SECRET-FONT-BYTES')
+    symlinkSync(secretFont, join(fontsDir, 'JetBrainsMono-Light.ttf'))
+    // Oversized file must be rejected when exceeding `maxFileBytes`.
+    writeFileSync(
+      join(fontsDir, 'JetBrainsMono-ExtraBold.ttf'),
+      Buffer.alloc(2048, 0x41),
+    )
+
+    const loaded = loadAppBundledFonts({
+      app: {
+        id: 'kaku',
+        name: 'Kaku',
+        bundleId: 'fun.tw93.kaku',
+        path: kakuAppPath,
+        installed: true,
+      },
+      requestedFamilies: ['JetBrains Mono', 'PingFang SC'],
+      nerdFontFamily: 'Symbols Nerd Font Mono',
+      maxFileBytes: 1024,
+    })
+
+    expect(
+      loaded.map(({ family, weight, style, data }) => ({
+        family,
+        weight,
+        style,
+        text: new TextDecoder().decode(data),
+        isPlainUint8Array: data.constructor === Uint8Array,
+      })),
+    ).toEqual([
+      {
+        family: 'JetBrains Mono',
+        weight: '400',
+        style: 'normal',
+        text: 'TTF-REG',
+        isPlainUint8Array: true,
+      },
+      {
+        family: 'JetBrains Mono',
+        weight: '500',
+        style: 'normal',
+        text: 'TTF-MED',
+        isPlainUint8Array: true,
+      },
+      {
+        family: 'JetBrains Mono',
+        weight: '600',
+        style: 'normal',
+        text: 'TTF-SB',
+        isPlainUint8Array: true,
+      },
+      {
+        family: 'Symbols Nerd Font Mono',
+        weight: '400',
+        style: 'normal',
+        text: 'TTF-NERD',
+        isPlainUint8Array: true,
+      },
+    ])
+
+    // Face count cap is strictly respected and prioritizes core upright weights + symbol font
+    // even when a bundle ships >8 variants whose extra/italic filenames sort alphabetically first.
+    const capped = loadAppBundledFonts({
+      app: {
+        id: 'kaku',
+        name: 'Kaku',
+        bundleId: 'fun.tw93.kaku',
+        path: kakuAppPath,
+        installed: true,
+      },
+      requestedFamilies: ['JetBrains Mono'],
+      maxFaces: 2,
+    })
+    expect(capped.map((f) => `${f.family}:${f.weight}:${f.style}`)).toEqual([
+      'JetBrains Mono:400:normal',
+      'JetBrains Mono:500:normal',
+    ])
+
+    const manyVariantsApp = join(appsDir, 'Ghostty.app')
+    const manyFontsDir = join(manyVariantsApp, 'Contents', 'Resources', 'fonts')
+    mkdirSync(manyFontsDir, { recursive: true })
+    for (const file of [
+      'JetBrainsMono-BoldItalic.ttf',
+      'JetBrainsMono-ExtraBold.ttf',
+      'JetBrainsMono-ExtraBoldItalic.ttf',
+      'JetBrainsMono-ExtraLight.ttf',
+      'JetBrainsMono-ExtraLightItalic.ttf',
+      'JetBrainsMono-Italic.ttf',
+      'JetBrainsMono-Light.ttf',
+      'JetBrainsMono-LightItalic.ttf',
+      'JetBrainsMono-Medium.ttf',
+      'JetBrainsMono-Regular.ttf',
+      'JetBrainsMono-SemiBold.ttf',
+      'SymbolsNerdFontMono-Regular.ttf',
+    ]) {
+      writeFileSync(join(manyFontsDir, file), file)
+    }
+    const prioritized = loadAppBundledFonts({
+      app: {
+        id: 'ghostty',
+        name: 'Ghostty',
+        bundleId: 'com.mitchellh.ghostty',
+        path: manyVariantsApp,
+        installed: true,
+      },
+      requestedFamilies: ['JetBrains Mono'],
+      nerdFontFamily: 'Symbols Nerd Font Mono',
+    })
+    expect(prioritized).toHaveLength(8)
+    const prioritizedKeys = prioritized.map(
+      (f) => `${f.family}:${f.weight}:${f.style}`,
+    )
+    expect(prioritizedKeys.slice(0, 4)).toEqual([
+      'JetBrains Mono:400:normal',
+      'JetBrains Mono:500:normal',
+      'JetBrains Mono:600:normal',
+      'Symbols Nerd Font Mono:400:normal',
+    ])
+
+    // Symlinked `Contents/Resources` escaping the `.app` bundle is rejected.
+    const escapedResourcesApp = join(appsDir, 'Kitty.app')
+    mkdirSync(join(escapedResourcesApp, 'Contents'), { recursive: true })
+    const outsideResources = join(outsideDir, 'fake-resources')
+    mkdirSync(join(outsideResources, 'fonts'), { recursive: true })
+    writeFileSync(
+      join(outsideResources, 'fonts', 'JetBrainsMono-Regular.ttf'),
+      'OUTSIDE',
+    )
+    symlinkSync(
+      outsideResources,
+      join(escapedResourcesApp, 'Contents', 'Resources'),
+    )
+    expect(
+      loadAppBundledFonts({
+        app: {
+          id: 'kitty',
+          name: 'Kitty',
+          bundleId: 'net.kovidgoyal.kitty',
+          path: escapedResourcesApp,
+          installed: true,
+        },
+      }),
+    ).toEqual([])
+
+    // Homebrew Cask-style symlinked `.app` whose `Contents/Resources/fonts` stays inside the
+    // real `.app` bundle continues to work cleanly.
+    const caskLinkApp = join(appsDir, 'KakuCask.app')
+    symlinkSync(kakuAppPath, caskLinkApp)
+    expect(
+      loadAppBundledFonts({
+        app: {
+          id: 'kaku',
+          name: 'Kaku',
+          bundleId: 'fun.tw93.kaku',
+          path: caskLinkApp,
+          installed: true,
+        },
+        requestedFamilies: ['JetBrains Mono'],
+        maxFileBytes: 1024,
+      }).map((f) => `${f.family}:${f.weight}`),
+    ).toEqual([
+      'JetBrains Mono:400',
+      'JetBrains Mono:500',
+      'JetBrains Mono:600',
+      'Symbols Nerd Font Mono:400',
+    ])
+
+    // Entire `fonts/` directory symlinked outside `Contents/Resources` is rejected.
+    const escapedApp = join(appsDir, 'WezTerm.app')
+    mkdirSync(join(escapedApp, 'Contents', 'Resources'), { recursive: true })
+    symlinkSync(outsideDir, join(escapedApp, 'Contents', 'Resources', 'fonts'))
+    expect(
+      loadAppBundledFonts({
+        app: {
+          id: 'wezterm',
+          name: 'WezTerm',
+          bundleId: 'com.github.wez.wezterm',
+          path: escapedApp,
+          installed: true,
+        },
+      }),
+    ).toEqual([])
+
+    // `resolveTerminalBundledFonts` resolves allowlisted app cleanly and rejects invalid IDs.
+    const resolved = await resolveTerminalBundledFonts('kaku', {
+      platform: 'darwin',
+      home,
+      macAppDirs: [appsDir],
+      env: {},
+      readPlistFile: async () => null,
+    })
+    expect(resolved.map((f) => `${f.family}:${f.weight}`)).toContain(
+      'JetBrains Mono:500',
+    )
+    expect(resolved.map((f) => `${f.family}:${f.weight}`)).toContain(
+      'Symbols Nerd Font Mono:400',
+    )
+
+    // `tryHandleLocalRequest` validates `appId` at IPC boundary and rejects path-like input.
+    const userDataDir = join(root, 'userdata')
+    const agentDir = join(root, 'agent')
+    mkdirSync(userDataDir, { recursive: true })
+    mkdirSync(agentDir, { recursive: true })
+    const runtimeSettings: RuntimeSettingsState = {
+      folder: agentDir,
+      files: {
+        config: join(agentDir, 'config.json'),
+        auth: join(agentDir, 'auth.json'),
+      },
+      setup: { required: false },
+      lark: {
+        appId: '',
+        appSecretSaved: false,
+        chats: [],
+        envExpression: false,
+        enabled: false,
+        loaded: false,
+      },
+      providers: [],
+    }
+
+    const ipcRes = await tryHandleLocalRequest(
+      { method: 'getTerminalBundledFonts', appId: 'kaku' },
+      {
+        disconnected: true,
+        agentDir,
+        userDataDir,
+        appInfo: TEST_APP_INFO,
+        lastRuntimeSettings: runtimeSettings,
+        cachedLocalProjectRoots: [],
+        copyText: () => {},
+        openExternalUrl: async () => {},
+        chooseFolder: async () => undefined,
+        chooseFiles: async () => [],
+        revealFile: () => {},
+        getTerminalBundledFonts: async () => loaded,
+        onPreferencesSaved: () => {},
+      },
+    )
+    expect(ipcRes).toEqual({ handled: true, value: loaded })
+
+    await expect(
+      tryHandleLocalRequest(
+        {
+          method: 'getTerminalBundledFonts',
+          appId: '../etc/passwd' as unknown as 'kaku',
+        },
+        {
+          disconnected: false,
+          agentDir,
+          userDataDir,
+          appInfo: TEST_APP_INFO,
+          lastRuntimeSettings: runtimeSettings,
+          cachedLocalProjectRoots: [],
+          copyText: () => {},
+          openExternalUrl: async () => {},
+          chooseFolder: async () => undefined,
+          chooseFiles: async () => [],
+          revealFile: () => {},
+          onPreferencesSaved: () => {},
+        },
+      ),
+    ).rejects.toThrow(/Unsupported terminal application id/)
+  })
+
+  test('Lua parser extracts Kaku adaptive Light/Dark weights, harfbuzz ligatures, and custom WezTerm weights', () => {
+    const kakuBundled = `
+      local function build_font_config(is_light)
+        local base_weight = is_light and 'Medium' or 'Regular'
+        local bold_weight = is_light and 'SemiBold' or 'Medium'
+        local font = wezterm.font_with_fallback({
+          { family = 'JetBrains Mono', weight = base_weight },
+          { family = 'PingFang SC', weight = base_weight },
+        })
+        return font, {}
+      end
+      do
+        local font = build_font_config(false)
+        config.font = font
+      end
+      config.line_height = 1.28
+      config.harfbuzz_features = { 'calt=0', 'clig=0', 'liga=0' }
+    `
+    const kakuParsed = parseKakuConfig({
+      bundledConfig: {
+        path: '/Applications/Kaku.app/Contents/Resources/kaku.lua',
+        content: kakuBundled,
+      },
+      userConfig: {
+        path: '/fixture/kaku.lua',
+        content: 'config.font_size = 16',
+      },
+    })
+    expect(kakuParsed.fontFamilies).toEqual(['JetBrains Mono', 'PingFang SC'])
+    expect(kakuParsed.fontSize).toBe(16)
+    expect(kakuParsed.lineHeight).toBe(1.28)
+    expect(kakuParsed.lightFontWeight).toBe(500)
+    expect(kakuParsed.lightFontWeightBold).toBe(600)
+    expect(kakuParsed.darkFontWeight).toBe(400)
+    expect(kakuParsed.darkFontWeightBold).toBe(500)
+    expect(kakuParsed.fontLigatures).toBe(false)
+
+    // User custom font overrides Kaku's managed JetBrains Mono adaptive weights.
+    const kakuCustom = parseKakuConfig({
+      bundledConfig: {
+        path: '/Applications/Kaku.app/Contents/Resources/kaku.lua',
+        content: kakuBundled,
+      },
+      userConfig: {
+        path: '/fixture/kaku-custom.lua',
+        content: `
+          config.font = wezterm.font_with_fallback({
+            { family = 'Maple Mono', weight = 'Medium' },
+          })
+          config.harfbuzz_features = { 'calt=1', 'liga=1' }
+        `,
+      },
+    })
+    expect(kakuCustom.fontFamilies).toEqual(['Maple Mono'])
+    expect(kakuCustom.fontWeight).toBe(500)
+    expect(kakuCustom.lightFontWeight).toBeUndefined()
+    expect(kakuCustom.darkFontWeight).toBeUndefined()
+    expect(kakuCustom.fontLigatures).toBe(true)
+
+    // WezTerm static weights and Bold font_rules.
+    const wez = parseWezTermConfig({
+      path: '/fixture/wezterm.lua',
+      content: `
+        config.font = wezterm.font('JetBrains Mono', { weight = 'Medium' })
+        config.font_rules = {
+          {
+            intensity = 'Bold',
+            font = wezterm.font({ family = 'JetBrains Mono', weight = 'SemiBold' }),
+          },
+        }
+        config.harfbuzz_features = { 'calt=0', 'liga=0' }
+      `,
+    })
+    expect(wez.fontWeight).toBe(500)
+    expect(wez.fontWeightBold).toBe(600)
+    expect(wez.fontLigatures).toBe(false)
   })
 })

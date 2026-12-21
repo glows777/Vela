@@ -3,6 +3,7 @@ import type {
   DatabaseStorageInfo,
   ExternalAppTarget,
   HostAssetCatalog,
+  KnownTerminalAppId,
   MemoryLintReport,
   MemoryNote,
   MemoryNoteInput,
@@ -13,6 +14,7 @@ import type {
   ResolveApprovalInput,
   SessionCommandResult,
   SessionInspectionSummary,
+  TerminalBundledFontFace,
   TerminalProfileSnapshot,
   ThinkingLevel,
 } from '../shared/bridge.ts'
@@ -93,6 +95,12 @@ export function openDesktopFolder(
 
 export function getTerminalProfile(): Promise<TerminalProfileSnapshot> {
   return vela.getTerminalProfile()
+}
+
+export function getTerminalBundledFonts(
+  appId: KnownTerminalAppId,
+): Promise<TerminalBundledFontFace[]> {
+  return vela.getTerminalBundledFonts(appId)
 }
 
 export function getProjectInstructions(

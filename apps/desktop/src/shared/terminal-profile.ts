@@ -23,7 +23,9 @@ const TERMINAL_APP_IDS = ['auto', ...KNOWN_TERMINAL_APP_IDS] as const
 
 export type TerminalAppId = (typeof TERMINAL_APP_IDS)[number]
 
-function isKnownTerminalAppId(value: unknown): value is KnownTerminalAppId {
+export function isKnownTerminalAppId(
+  value: unknown,
+): value is KnownTerminalAppId {
   return (
     typeof value === 'string' &&
     (KNOWN_TERMINAL_APP_IDS as readonly string[]).includes(value)
@@ -105,6 +107,20 @@ export type InheritedTerminalProfile = {
   nerdFontFamily?: string
   /** Base font size in px/pt when declared in the terminal config. */
   fontSize?: number
+  /** Base normal CSS font weight (`100..900`) when statically declared. */
+  fontWeight?: number
+  /** Bold CSS font weight (`100..900`) when statically declared. */
+  fontWeightBold?: number
+  /** Light-mode normal CSS font weight when the terminal adapts weight to theme polarity. */
+  lightFontWeight?: number
+  /** Light-mode bold CSS font weight when the terminal adapts weight to theme polarity. */
+  lightFontWeightBold?: number
+  /** Dark-mode normal CSS font weight when the terminal adapts weight to theme polarity. */
+  darkFontWeight?: number
+  /** Dark-mode bold CSS font weight when the terminal adapts weight to theme polarity. */
+  darkFontWeightBold?: number
+  /** Explicit ligature toggle (`false` when e.g. `harfbuzz_features` disables `calt`/`liga`). */
+  fontLigatures?: boolean
   /** Line height multiplier (e.g. `1.2`, `1.45`) when declared in the terminal config. */
   lineHeight?: number
   cursorStyle?: TerminalCursorStyle
@@ -138,4 +154,12 @@ export type TerminalProfileSnapshot = {
   installedApps: DetectedTerminalApp[]
   /** Statically parsed read-only profile for `resolvedApp`, or `null` when none available. */
   profile: InheritedTerminalProfile | null
+}
+
+/** In-memory font face loaded from an allowlisted terminal app bundle for renderer `FontFace` registration. */
+export type TerminalBundledFontFace = {
+  family: string
+  weight: string
+  style: 'normal' | 'italic'
+  data: Uint8Array
 }
