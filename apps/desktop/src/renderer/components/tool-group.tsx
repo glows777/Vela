@@ -12,6 +12,7 @@ import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { useLiveMotionScope } from './live-motion-context.ts'
+import { isUnclaimedFocus } from './thinking-block.tsx'
 import {
   subscribeThinkingOpen,
   takeThinkingFocus,
@@ -33,9 +34,7 @@ const useBeforePaint =
   typeof window === 'undefined' ? useEffect : useLayoutEffect
 
 function nothingFocused(): boolean {
-  return (
-    document.activeElement === null || document.activeElement === document.body
-  )
+  return isUnclaimedFocus()
 }
 
 function StepIcon({ icon, live }: { icon: StepBlockIconKind; live: boolean }) {

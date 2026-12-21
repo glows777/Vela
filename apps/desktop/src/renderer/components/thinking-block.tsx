@@ -24,9 +24,25 @@ import {
 const useBeforePaint =
   typeof window === 'undefined' ? useEffect : useLayoutEffect
 
-/** The element the keyboard is on, or none; a removed node leaves Chromium on `body`. */
-const nothingFocused = () =>
-  document.activeElement === null || document.activeElement === document.body
+/** The element the keyboard is on, or none; removed nodes leave focus on `body` or Radix dialog root. */
+export function isUnclaimedFocus(
+  active: Element | null = document.activeElement,
+): boolean {
+  if (
+    active === null ||
+    active === document.body ||
+    active === document.documentElement
+  ) {
+    return true
+  }
+  return (
+    active.getAttribute('role') === 'dialog' ||
+    active.getAttribute('data-overlay-layer') === 'dialog' ||
+    active.classList.contains('vela-sheet-content')
+  )
+}
+
+const nothingFocused = () => isUnclaimedFocus()
 
 /**
  * Collapsible reasoning block (`Thinking…` with live dot while active, `Thought` once complete).

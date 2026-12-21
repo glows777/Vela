@@ -469,9 +469,7 @@ test('LiveTurnProjector ignores rolled-back DB transactions and preserves baseRe
     runId: 'r1',
     payload: { type: 'branch_changed', navigation: false },
   })
-  expect(bus.getLiveState('s-cont').liveTurn?.lastCommittedMessageId).toBe(
-    'a1',
-  )
+  expect(bus.getLiveState('s-cont').liveTurn?.lastCommittedMessageId).toBe('a1')
   // Navigation branch_changed clears live state and emits reset.
   bus.append({
     sessionId: 's-cont',
@@ -538,5 +536,48 @@ test('LiveTurnProjector preserves per-session monotonic revision across >256 ses
   expect(s0Patches[3]?.revision).toBe(revAfterFirstTurn + 1)
   expect(projector.getLiveState('s-0').revision).toBe(revAfterFirstTurn + 3)
 
+  projector.dispose()
+})
+
+test('LiveTurnProjector.parseDeltaOutput normalizes { type: "text" | "error-text", value } tool output deltas', () => {
+  const projector = new LiveTurnProjector(undefined, { coalesceMs: 0 })
+  projector.onDurableEvent({
+    seq: 1,
+    sessionId: 's-out',
+    projectId: null,
+    timestamp: '',
+    type: 'run_started',
+    runId: 'r-out',
+    trigger: 'user',
+  })
+  projector.onDelta({
+    type: 'toolcall_end',
+    sessionId: 's-out',
+    runId: 'r-out',
+    contentIndex: 0,
+    toolCall: { toolCallId: 'c1', toolName: 'bash', input: { command: 'ls' } },
+  })
+  projector.onDelta({
+    type: 'tool_output_delta',
+    sessionId: 's-out',
+    runId: 'r-out',
+    toolCallId: 'c1',
+    toolName: 'bash',
+    delta: JSON.stringify({ type: 'text', value: 'stdout text' }),
+  })
+  expect(projector.getLiveState('s-out').liveTurn?.tools[0]?.output).toBe(
+    'stdout text',
+  )
+  projector.onDelta({
+    type: 'tool_output_delta',
+    sessionId: 's-out',
+    runId: 'r-out',
+    toolCallId: 'c1',
+    toolName: 'bash',
+    delta: JSON.stringify({ type: 'error-text', value: 'stderr text' }),
+  })
+  expect(projector.getLiveState('s-out').liveTurn?.tools[0]?.output).toBe(
+    'stderr text',
+  )
   projector.dispose()
 })

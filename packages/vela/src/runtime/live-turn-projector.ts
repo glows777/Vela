@@ -40,12 +40,26 @@ interface SessionProjectorState {
 
 const DEFAULT_COALESCE_MS = 16
 const MAX_TRACKED_SESSIONS = 256
+const MAX_RETIRED_REVISIONS = 4096
 const MAX_TOOL_OUTPUT_TAIL = 16_000
 
 const clipTail = (text: string): string =>
   text.length <= MAX_TOOL_OUTPUT_TAIL
     ? text
     : text.slice(text.length - MAX_TOOL_OUTPUT_TAIL)
+
+const replaceDelta = (
+  text: string,
+): { text: string; replace: boolean } | undefined =>
+  text
+    ? {
+        text:
+          text.length <= MAX_TOOL_OUTPUT_TAIL
+            ? text
+            : `…(truncated)\n${clipTail(text)}`,
+        replace: true,
+      }
+    : undefined
 
 function parseDeltaOutput(
   raw: string,
@@ -54,25 +68,26 @@ function parseDeltaOutput(
   const trimmed = raw.trim()
   if (trimmed.startsWith('{')) {
     try {
-      const obj = JSON.parse(trimmed) as { content?: unknown } | null
-      if (obj && typeof obj === 'object' && Array.isArray(obj.content)) {
-        const text = obj.content
-          .filter(
-            (p): p is { type: string; text: string } =>
-              typeof p === 'object' &&
-              p !== null &&
-              (p as { type?: unknown }).type === 'text' &&
-              typeof (p as { text?: unknown }).text === 'string',
-          )
-          .map((p) => p.text)
-          .join('\n')
-        if (!text) return undefined
-        return {
-          text:
-            text.length <= MAX_TOOL_OUTPUT_TAIL
-              ? text
-              : `…(truncated)\n${clipTail(text)}`,
-          replace: true,
+      const obj = JSON.parse(trimmed) as Record<string, unknown> | null
+      if (obj && typeof obj === 'object') {
+        if (Array.isArray(obj.content)) {
+          const text = obj.content
+            .filter(
+              (p): p is { type: string; text: string } =>
+                typeof p === 'object' &&
+                p !== null &&
+                (p as { type?: unknown }).type === 'text' &&
+                typeof (p as { text?: unknown }).text === 'string',
+            )
+            .map((p) => p.text)
+            .join('\n')
+          return replaceDelta(text)
+        }
+        if (
+          (obj.type === 'text' || obj.type === 'error-text') &&
+          typeof obj.value === 'string'
+        ) {
+          return replaceDelta(obj.value)
         }
       }
     } catch {}
@@ -166,6 +181,7 @@ function extractToolOutputs(
 
 export class LiveTurnProjector {
   private readonly sessions = new Map<string, SessionProjectorState>()
+  private readonly retiredRevisionBySession = new Map<string, number>()
   private readonly listeners = new Set<LiveTurnPatchListener>()
   private readonly coalesceMs: number
   private disposed = false
@@ -189,10 +205,23 @@ export class LiveTurnProjector {
     }
   }
 
+  private rememberRetiredRevision(sessionId: string, revision: number): void {
+    if (revision <= 0) return
+    const prev = this.retiredRevisionBySession.get(sessionId) ?? 0
+    this.retiredRevisionBySession.delete(sessionId)
+    this.retiredRevisionBySession.set(sessionId, Math.max(prev, revision))
+    while (this.retiredRevisionBySession.size > MAX_RETIRED_REVISIONS) {
+      const oldest = this.retiredRevisionBySession.keys().next().value
+      if (oldest === undefined) break
+      this.retiredRevisionBySession.delete(oldest)
+    }
+  }
+
   private pruneSessionsIfNeeded(): void {
     if (this.sessions.size < MAX_TRACKED_SESSIONS) return
     for (const [sid, state] of this.sessions) {
       if (!state.snapshot && !state.pending) {
+        this.rememberRetiredRevision(sid, state.revision)
         this.sessions.delete(sid)
         if (this.sessions.size < MAX_TRACKED_SESSIONS) return
       }
@@ -202,6 +231,7 @@ export class LiveTurnProjector {
       if (oldest === undefined) break
       const state = this.sessions.get(oldest)
       if (state?.pending?.timer) clearTimeout(state.pending.timer)
+      if (state) this.rememberRetiredRevision(oldest, state.revision)
       this.sessions.delete(oldest)
     }
   }
@@ -214,7 +244,14 @@ export class LiveTurnProjector {
       return state
     }
     this.pruneSessionsIfNeeded()
-    state = { revision: 0, durableThroughSeq: 0, snapshot: null, pending: null }
+    const priorRevision = this.retiredRevisionBySession.get(sessionId) ?? 0
+    this.retiredRevisionBySession.delete(sessionId)
+    state = {
+      revision: priorRevision,
+      durableThroughSeq: 0,
+      snapshot: null,
+      pending: null,
+    }
     this.sessions.set(sessionId, state)
     return state
   }
@@ -665,11 +702,18 @@ export class LiveTurnProjector {
       !this.db.get('SELECT 1 FROM sessions WHERE id = ?', sessionId)
     ) {
       this.clear(sessionId)
+      this.retiredRevisionBySession.delete(sessionId)
       return { durableThroughSeq: 0, revision: 0, liveTurn: null }
     }
     this.flush(sessionId)
     const state = this.sessions.get(sessionId)
-    if (!state) return { durableThroughSeq: 0, revision: 0, liveTurn: null }
+    if (!state) {
+      return {
+        durableThroughSeq: 0,
+        revision: this.retiredRevisionBySession.get(sessionId) ?? 0,
+        liveTurn: null,
+      }
+    }
     return {
       durableThroughSeq: state.durableThroughSeq,
       revision: state.revision,

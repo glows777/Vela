@@ -67,6 +67,18 @@ export function clientMessageIdsOf(message: Message): string[] {
 export type LiveMessagesPatch = Record<string, Message[]>
 export type FinishedRunsPatch = Record<string, string[]>
 
+function putStream(
+  streams: Record<string, LiveStreamState>,
+  sessionId: string,
+  prev: LiveStreamState | undefined,
+  next: LiveStreamState,
+  meta?: { deltaSeq?: number; retireId?: string },
+): Record<string, LiveStreamState> {
+  if (prev && prev !== next) copyLegacyMeta(prev, next, meta)
+  else if (meta) copyLegacyMeta(undefined, next, meta)
+  return { ...streams, [sessionId]: next }
+}
+
 function emptyStream(
   runId: string,
   channel: 'local' | 'lark',
@@ -186,13 +198,10 @@ function applyPatchToState(params: {
       if (!patch.reset && cur && cur.runId === patch.runId) {
         return cur.suspended || revision !== undefined
           ? {
-              streams: {
-                ...streams,
-                [sessionId]: {
-                  ...resumeStream(cur),
-                  ...(revision !== undefined ? { revision } : {}),
-                },
-              },
+              streams: putStream(streams, sessionId, cur, {
+                ...resumeStream(cur),
+                ...(revision !== undefined ? { revision } : {}),
+              }),
               messages,
               finishedRuns,
             }
@@ -236,7 +245,7 @@ function applyPatchToState(params: {
         return { streams, messages, finishedRuns }
       }
       return {
-        streams: { ...streams, [sessionId]: nextStream },
+        streams: putStream(streams, sessionId, cur, nextStream),
         messages: nextMessages,
         finishedRuns,
       }
@@ -264,14 +273,11 @@ function applyPatchToState(params: {
         if (patched) {
           return {
             streams: cur
-              ? {
-                  ...streams,
-                  [sessionId]: {
-                    ...active,
-                    ...(revision !== undefined ? { revision } : {}),
-                    thinkingActive: false,
-                  },
-                }
+              ? putStream(streams, sessionId, cur, {
+                  ...active,
+                  ...(revision !== undefined ? { revision } : {}),
+                  thinkingActive: false,
+                })
               : streams,
             messages: patched,
             finishedRuns,
@@ -291,22 +297,19 @@ function applyPatchToState(params: {
           ? active.tools.map((t, i) => (i === idx ? nextTool : t))
           : [...active.tools, nextTool]
       return {
-        streams: {
-          ...streams,
-          [sessionId]: {
-            ...resumeStream(active),
-            ...(revision !== undefined ? { revision } : {}),
-            thinkingActive: false,
-            blocks:
-              idx >= 0
-                ? active.blocks
-                : updateBlocks(active.blocks, {
-                    type: 'tool_started',
-                    toolCallId: patch.toolCallId,
-                  }),
-            tools: nextTools,
-          },
-        },
+        streams: putStream(streams, sessionId, cur, {
+          ...resumeStream(active),
+          ...(revision !== undefined ? { revision } : {}),
+          thinkingActive: false,
+          blocks:
+            idx >= 0
+              ? active.blocks
+              : updateBlocks(active.blocks, {
+                  type: 'tool_started',
+                  toolCallId: patch.toolCallId,
+                }),
+          tools: nextTools,
+        }),
         messages,
         finishedRuns,
       }
@@ -344,16 +347,13 @@ function applyPatchToState(params: {
             })
           : undefined
       const nextStreams = nextTools
-        ? {
-            ...streams,
-            [sessionId]: {
-              ...active,
-              ...(revision !== undefined ? { revision } : {}),
-              tools: nextTools,
-            },
-          }
+        ? putStream(streams, sessionId, cur, {
+            ...active,
+            ...(revision !== undefined ? { revision } : {}),
+            tools: nextTools,
+          })
         : cur && revision !== undefined
-          ? { ...streams, [sessionId]: { ...cur, revision } }
+          ? putStream(streams, sessionId, cur, { ...cur, revision })
           : streams
       if (streamChannel === 'local') {
         const patched = patchCommittedTool(
@@ -390,17 +390,23 @@ function applyPatchToState(params: {
     case 'step_committed': {
       if (!cur) return { streams, messages, finishedRuns }
       if (streamChannel === 'local') {
-        if (
-          revision === undefined &&
-          isLegacyCommitRetired(cur, patch.messageId)
-        ) {
-          return { streams, messages, finishedRuns }
+        if (isLegacyCommitRetired(cur, patch.messageId)) {
+          return {
+            streams:
+              revision !== undefined
+                ? putStream(streams, sessionId, cur, { ...cur, revision })
+                : streams,
+            messages,
+            finishedRuns,
+          }
         }
         const cleared = {
           ...clearCommittedStep(cur, patch.committedToolIds),
           ...(revision !== undefined ? { revision } : {}),
         }
+        copyLegacyMeta(cur, cleared, { retireId: patch.messageId })
         const next = setOrDropEmptySuspended(streams, sessionId, cleared)
+        if (next[sessionId]) copyLegacyMeta(cleared, next[sessionId]!)
         return {
           streams: next,
           messages,
@@ -457,7 +463,7 @@ function applyPatchToState(params: {
     case 'tool_committed': {
       const nextStreams =
         cur && revision !== undefined
-          ? { ...streams, [sessionId]: { ...cur, revision } }
+          ? putStream(streams, sessionId, cur, { ...cur, revision })
           : streams
       return {
         streams: nextStreams,
@@ -476,7 +482,7 @@ function applyPatchToState(params: {
       return finishStreamRun({
         streams:
           cur && revision !== undefined
-            ? { ...streams, [sessionId]: { ...cur, revision } }
+            ? putStream(streams, sessionId, cur, { ...cur, revision })
             : streams,
         messages,
         finishedRuns,
@@ -523,21 +529,28 @@ export function applyStreamEvent(params: {
       delete next[sessionId]
       return { streams: next, messages, finishedRuns }
     }
+    const prev = streams[sessionId]
+    const nextStream: LiveStreamState = {
+      channel: streamChannel,
+      runId: snap.runId,
+      revision: event.revision,
+      text: snap.text,
+      thinking: snap.thinking,
+      thinkingActive: snap.thinkingActive,
+      ...(snap.status === 'waiting_human' ? { suspended: true } : {}),
+      blocks: snap.blocks.length > 0 ? snap.blocks : undefined,
+      tools: snap.tools,
+    }
     return {
-      streams: {
-        ...streams,
-        [sessionId]: {
-          channel: streamChannel,
-          runId: snap.runId,
-          revision: event.revision,
-          text: snap.text,
-          thinking: snap.thinking,
-          thinkingActive: snap.thinkingActive,
-          ...(snap.status === 'waiting_human' ? { suspended: true } : {}),
-          blocks: snap.blocks.length > 0 ? snap.blocks : undefined,
-          tools: snap.tools,
-        },
-      },
+      streams: putStream(
+        streams,
+        sessionId,
+        prev?.runId === snap.runId ? prev : undefined,
+        nextStream,
+        snap.lastCommittedMessageId
+          ? { retireId: snap.lastCommittedMessageId }
+          : undefined,
+      ),
       messages,
       finishedRuns,
     }

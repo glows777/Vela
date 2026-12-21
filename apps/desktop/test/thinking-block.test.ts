@@ -3,6 +3,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { LiveStreamTurn } from '../src/renderer/components/live-turn.tsx'
 import { MessageView } from '../src/renderer/components/message.tsx'
+import { isUnclaimedFocus } from '../src/renderer/components/thinking-block.tsx'
 import {
   claimThinkingFocus,
   clearThinkingHandoff,
@@ -146,4 +147,33 @@ test('keyboard focus is handed from the live toggle to the committed one, once a
   releaseThinkingFocus('sess-1')
   expect(thinkingFocusClaim('sess-1')).toBe(0)
   expect(takeThinkingFocus('sess-1')).toBe(false)
+})
+
+test('isUnclaimedFocus treats body and Radix dialog fallback containers as unclaimed while preserving focus on real controls', () => {
+  const prevDoc = globalThis.document
+  const makeEl = (attrs: Record<string, string>, classes: string[] = []) =>
+    ({
+      getAttribute: (name: string) => attrs[name] ?? null,
+      classList: { contains: (cls: string) => classes.includes(cls) },
+    }) as unknown as Element
+  const fakeBody = makeEl({})
+  const fakeRoot = makeEl({})
+  ;(globalThis as { document?: unknown }).document = {
+    body: fakeBody,
+    documentElement: fakeRoot,
+  }
+  try {
+    expect(isUnclaimedFocus(null)).toBe(true)
+    expect(isUnclaimedFocus(fakeBody)).toBe(true)
+    expect(isUnclaimedFocus(fakeRoot)).toBe(true)
+    expect(isUnclaimedFocus(makeEl({ role: 'dialog' }))).toBe(true)
+    expect(isUnclaimedFocus(makeEl({ 'data-overlay-layer': 'dialog' }))).toBe(
+      true,
+    )
+    expect(isUnclaimedFocus(makeEl({}, ['vela-sheet-content']))).toBe(true)
+    expect(isUnclaimedFocus(makeEl({}))).toBe(false)
+    expect(isUnclaimedFocus(makeEl({ 'data-role': 'composer' }))).toBe(false)
+  } finally {
+    ;(globalThis as { document?: unknown }).document = prevDoc
+  }
 })
