@@ -95,7 +95,7 @@ export type HerdrConversationSource = ConversationStageBase & {
   }
 }
 
-type DaemonConversationSource = ConversationStageBase & {
+export type DaemonConversationSource = ConversationStageBase & {
   kind: 'daemon'
   daemon: {
     sessionId: string
@@ -272,7 +272,6 @@ function TurnList({
   }
 
   const {
-    stream,
     group,
     activeTodoToolId,
     activeRunId,
@@ -282,7 +281,7 @@ function TurnList({
     onRetry,
   } = source.daemon
 
-  if (turns.length === 0 && !stream && emptyContent !== undefined) {
+  if (turns.length === 0) {
     return <>{emptyContent}</>
   }
 
