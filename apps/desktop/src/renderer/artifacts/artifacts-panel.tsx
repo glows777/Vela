@@ -16,6 +16,7 @@ import {
   inspectorStyles as codeStyles,
   inspectorTargetKey,
 } from '../inspector/inspector-styles.ts'
+import { IntelligentUiContext } from '../intelligent-ui/index.ts'
 import { cn } from '../ui/cn.ts'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { vela } from '../vela.ts'
@@ -645,16 +646,18 @@ export function ArtifactsPanel({
         ) : active.kind === 'mermaid' ? (
           <MermaidFigure source={sourceText} variant="stage" />
         ) : active.kind === 'markdown' ? (
-          <SessionArtifactsContext.Provider value={undefined}>
-            <div
-              className="flex-1 min-h-0 overflow-y-auto px-7 py-6 bg-paper"
-              data-artifact-markdown-preview="true"
-            >
-              <div className="mx-auto max-w-[720px]">
-                <ReplyText text={sourceText} live={false} />
+          <IntelligentUiContext.Provider value={undefined}>
+            <SessionArtifactsContext.Provider value={undefined}>
+              <div
+                className="flex-1 min-h-0 overflow-y-auto px-7 py-6 bg-paper"
+                data-artifact-markdown-preview="true"
+              >
+                <div className="mx-auto max-w-[720px]">
+                  <ReplyText text={sourceText} live={false} />
+                </div>
               </div>
-            </div>
-          </SessionArtifactsContext.Provider>
+            </SessionArtifactsContext.Provider>
+          </IntelligentUiContext.Provider>
         ) : active.source.kind === 'open-artifacts' ? (
           <OpenArtifactStage
             scope={scope}

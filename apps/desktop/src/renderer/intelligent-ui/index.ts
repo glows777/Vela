@@ -3,6 +3,12 @@ export {
   type FluidSlotProps,
   VelaUiPreparing,
 } from './fluid-slot.tsx'
+export { IntelligentUiBlock } from './intelligent-ui-block.tsx'
+export {
+  IntelligentUiContext,
+  ProjectIntelligentUiProvider,
+  useHerdrIntelligentUi,
+} from './intelligent-ui-context.tsx'
 export {
   VelaUiErrorCard,
   type VelaUiErrorCardProps,

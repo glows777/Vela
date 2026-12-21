@@ -20,6 +20,7 @@ import {
   inspectorTargetKey,
   inspectorStyles as styles,
 } from '../inspector/inspector-styles.ts'
+import { IntelligentUiContext } from '../intelligent-ui/index.ts'
 import { vela } from '../vela.ts'
 import { SessionArtifactsContext } from './artifact-context.tsx'
 import { MermaidFigure } from './mermaid-figure.tsx'
@@ -153,16 +154,18 @@ export function FilesRichPreview({
       )
     }
     return (
-      <SessionArtifactsContext.Provider value={undefined}>
-        <div
-          className="flex-1 min-h-0 overflow-y-auto bg-paper px-6 py-5"
-          data-files-rich-preview="markdown"
-        >
-          <div className="mx-auto max-w-[720px]">
-            <ReplyText text={textContent ?? ''} live={false} />
+      <IntelligentUiContext.Provider value={undefined}>
+        <SessionArtifactsContext.Provider value={undefined}>
+          <div
+            className="flex-1 min-h-0 overflow-y-auto bg-paper px-6 py-5"
+            data-files-rich-preview="markdown"
+          >
+            <div className="mx-auto max-w-[720px]">
+              <ReplyText text={textContent ?? ''} live={false} />
+            </div>
           </div>
-        </div>
-      </SessionArtifactsContext.Provider>
+        </SessionArtifactsContext.Provider>
+      </IntelligentUiContext.Provider>
     )
   }
 

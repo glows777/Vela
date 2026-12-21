@@ -706,6 +706,7 @@ export function tokenizeCode(code: string, language?: string): SyntaxToken[] {
     case 'typescript':
     case 'js':
     case 'jsx':
+    case 'vela-ui':
     case 'mjs':
     case 'cjs':
     case 'javascript':

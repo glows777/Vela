@@ -15,21 +15,22 @@ import {
   useRef,
   useState,
 } from 'react'
-import type { ComposerAttachment } from '../../shared/bridge.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import { SessionArtifactsContext } from '../artifacts/artifact-context.tsx'
 import { useHerdrSessionArtifacts } from '../artifacts/herdr-artifacts-hook.ts'
 import type { Conversation } from '../components/conversation.tsx'
-import { errorMessage } from '../errors.ts'
+import {
+  IntelligentUiContext,
+  useHerdrIntelligentUi,
+} from '../intelligent-ui/index.ts'
 import { SessionFindBar } from '../session/session-find.tsx'
 import { cn } from '../ui/cn.ts'
 import { HerdrApprovalCard } from './herdr-approval.tsx'
 import { HerdrBindBanner } from './herdr-bind-banner.tsx'
 import { HerdrChatDrawer } from './herdr-chat-drawer.tsx'
 import {
-  prepareHerdrSendAttachments,
-  sendHerdrPayloadWithContext,
   useHerdrFindInSession,
+  useHerdrSend,
   useHerdrTerminalActions,
   useHerdrTerminalKeepAlive,
 } from './herdr-chat-hooks.ts'
@@ -55,7 +56,6 @@ import {
   isSideChatSupportedTerminal,
   useHerdrSideChat,
 } from './herdr-side-chat.tsx'
-import { trySubmitSideChat } from './herdr-side-chat-store.ts'
 import {
   deriveHerdrStartupState,
   HerdrStartupBody,
@@ -321,80 +321,19 @@ export function HerdrChatView({
     setNotice,
   )
 
-  const handleSend = useCallback(
-    async (
-      text: string,
-      attachments: ComposerAttachment[] | undefined,
-      isCurrent: () => boolean,
-    ): Promise<boolean> => {
-      setNotice(null)
-      const side = trySubmitSideChat(text, attachments, sideChat.ask)
-      if (side.handled) {
-        if (side.notice && isCurrent()) setNotice(side.notice)
-        return side.accepted
-      }
-
-      const prepared = prepareHerdrSendAttachments(attachments)
-      if (!prepared.ok) {
-        if (isCurrent()) setNotice(prepared.error)
-        return false
-      }
-
-      const body = text.trim()
-      const optimisticAttachments = prepared.items
-      if (!body && optimisticAttachments.length === 0) return false
-      const isTuiCommand =
-        optimisticAttachments.length === 0 && commands.isTuiCommand(body)
-      const skipOptimistic =
-        isTuiCommand ||
-        (optimisticAttachments.length === 0 &&
-          commands.shouldSkipOptimisticBubble(body))
-
-      // Enqueue optimistic bubble & snap to bottom IMMEDIATELY before awaiting `put` uploads or `send`.
-      const optId = skipOptimistic
-        ? null
-        : optimistic.enqueue(body, optimisticAttachments)
-      if (optId) conversationRef.current?.jumpToBottom()
-      setPendingSendCount((count) => count + 1)
-
-      try {
-        const sent = await sendHerdrPayloadWithContext({
-          address: terminal.address,
-          cwd: terminal.cwd,
-          body,
-          attachments,
-          optimisticAttachments,
-          isTuiCommand,
-        })
-        if (!sent) {
-          if (optId && isCurrent()) optimistic.rollback(optId)
-          return false
-        }
-        if (isTuiCommand && isCurrent()) openInteractiveTerminal()
-        return true
-      } catch (cause) {
-        if (isCurrent()) {
-          if (optId) optimistic.rollback(optId)
-          setNotice(errorMessage(cause))
-        }
-        return false
-      } finally {
-        if (isCurrent()) {
-          setPendingSendCount((count) => Math.max(0, count - 1))
-        }
-      }
-    },
-    [
-      terminal.address,
-      terminal.cwd,
-      optimistic.enqueue,
-      optimistic.rollback,
-      sideChat.ask,
-      commands.isTuiCommand,
-      commands.shouldSkipOptimisticBubble,
-      openInteractiveTerminal,
-    ],
-  )
+  const handleSend = useHerdrSend({
+    address: terminal.address,
+    cwd: terminal.cwd,
+    enqueueOptimistic: optimistic.enqueue,
+    rollbackOptimistic: optimistic.rollback,
+    askSideChat: sideChat.ask,
+    isTuiCommand: commands.isTuiCommand,
+    shouldSkipOptimisticBubble: commands.shouldSkipOptimisticBubble,
+    conversationRef,
+    setPendingSendCount,
+    setNotice,
+    openInteractiveTerminal,
+  })
 
   const focusComposer = useCallback(
     () => setComposerFocusSignal((n) => n + 1),
@@ -530,6 +469,14 @@ export function HerdrChatView({
     activeAddressRef,
     handleSend,
     setComposerFocusSignal,
+  })
+  const intelligentUi = useHerdrIntelligentUi({
+    address: terminal.address,
+    isLive,
+    isGuiChat,
+    busy: pendingSendCount > 0,
+    activeAddressRef,
+    onSend: handleSend,
   })
 
   const shellContent = (
@@ -753,8 +700,10 @@ export function HerdrChatView({
   )
 
   return (
-    <SessionArtifactsContext.Provider value={sessionArtifacts.contextValue}>
-      {shellContent}
-    </SessionArtifactsContext.Provider>
+    <IntelligentUiContext.Provider value={intelligentUi}>
+      <SessionArtifactsContext.Provider value={sessionArtifacts.contextValue}>
+        {shellContent}
+      </SessionArtifactsContext.Provider>
+    </IntelligentUiContext.Provider>
   )
 }

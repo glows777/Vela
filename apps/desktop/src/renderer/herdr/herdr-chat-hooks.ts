@@ -3,11 +3,19 @@
  * resetting cleanly on `terminal.address` switches while `<HerdrChatView />` stays mounted.
  */
 
-import { type RefObject, useCallback, useEffect, useState } from 'react'
+import {
+  type Dispatch,
+  type RefObject,
+  type SetStateAction,
+  useCallback,
+  useEffect,
+  useState,
+} from 'react'
 import { attachmentMimeType } from '../../shared/attachment-mime.ts'
 import type { ComposerAttachment } from '../../shared/bridge.ts'
 import { HERDR_MAX_PUT_BYTES } from '../../shared/herdr.ts'
 import { prependHerdrOpenArtifactContext } from '../artifacts/herdr-artifacts-hook.ts'
+import type { Conversation } from '../components/conversation.tsx'
 import { errorMessage } from '../errors.ts'
 import { FIND_IN_SESSION_EVENT } from '../frame/use-app-shortcuts.ts'
 import { openDesktopFolder } from '../owner-api.ts'
@@ -22,6 +30,7 @@ import {
   isImageAttachmentName,
   seedHerdrAttachmentPreview,
 } from './herdr-attachment-chips.tsx'
+import { trySubmitSideChat } from './herdr-side-chat-store.ts'
 import { sanitizePutFilename } from './view-helpers.ts'
 
 const PREVIEWABLE_RASTER_MIMES = new Set([
@@ -111,7 +120,7 @@ async function uploadHerdrAttachments(
 }
 
 /** Uploads attachments, prepends active Open Artifact selection context, and sends to Herdr. */
-export async function sendHerdrPayloadWithContext(options: {
+async function sendHerdrPayloadWithContext(options: {
   address: string
   cwd: string | undefined
   body: string
@@ -135,6 +144,112 @@ export async function sendHerdrPayloadWithContext(options: {
       )
   await vela.herdr.send(options.address, wire)
   return true
+}
+
+/** Shared Herdr composer/UI direct-send callback with optimistic bubble + side-chat + rollback. */
+export function useHerdrSend({
+  address,
+  cwd,
+  enqueueOptimistic,
+  rollbackOptimistic,
+  askSideChat,
+  isTuiCommand,
+  shouldSkipOptimisticBubble,
+  conversationRef,
+  setPendingSendCount,
+  setNotice,
+  openInteractiveTerminal,
+}: {
+  address: string
+  cwd: string
+  enqueueOptimistic: (
+    body: string,
+    attachments: readonly HerdrMessageAttachment[],
+  ) => string
+  rollbackOptimistic: (id: string) => void
+  askSideChat: (question: string) => void
+  isTuiCommand: (body: string) => boolean
+  shouldSkipOptimisticBubble: (body: string) => boolean
+  conversationRef: RefObject<Conversation | null>
+  setPendingSendCount: Dispatch<SetStateAction<number>>
+  setNotice: (notice: string | null) => void
+  openInteractiveTerminal: () => void
+}) {
+  return useCallback(
+    async (
+      text: string,
+      attachments: ComposerAttachment[] | undefined,
+      isCurrent: () => boolean,
+    ): Promise<boolean> => {
+      setNotice(null)
+      const side = trySubmitSideChat(text, attachments, askSideChat)
+      if (side.handled) {
+        if (side.notice && isCurrent()) setNotice(side.notice)
+        return side.accepted
+      }
+
+      const prepared = prepareHerdrSendAttachments(attachments)
+      if (!prepared.ok) {
+        if (isCurrent()) setNotice(prepared.error)
+        return false
+      }
+
+      const body = text.trim()
+      const optimisticAttachments = prepared.items
+      if (!body && optimisticAttachments.length === 0) return false
+      const tuiCommand =
+        optimisticAttachments.length === 0 && isTuiCommand(body)
+      const skipOptimistic =
+        tuiCommand ||
+        (optimisticAttachments.length === 0 && shouldSkipOptimisticBubble(body))
+
+      const optId = skipOptimistic
+        ? null
+        : enqueueOptimistic(body, optimisticAttachments)
+      if (optId) conversationRef.current?.jumpToBottom()
+      setPendingSendCount((count) => count + 1)
+
+      try {
+        const sent = await sendHerdrPayloadWithContext({
+          address,
+          cwd,
+          body,
+          attachments,
+          optimisticAttachments,
+          isTuiCommand: tuiCommand,
+        })
+        if (!sent) {
+          if (optId && isCurrent()) rollbackOptimistic(optId)
+          return false
+        }
+        if (tuiCommand && isCurrent()) openInteractiveTerminal()
+        return true
+      } catch (cause) {
+        if (isCurrent()) {
+          if (optId) rollbackOptimistic(optId)
+          setNotice(errorMessage(cause))
+        }
+        return false
+      } finally {
+        if (isCurrent()) {
+          setPendingSendCount((count) => Math.max(0, count - 1))
+        }
+      }
+    },
+    [
+      address,
+      cwd,
+      enqueueOptimistic,
+      rollbackOptimistic,
+      askSideChat,
+      isTuiCommand,
+      shouldSkipOptimisticBubble,
+      conversationRef,
+      setPendingSendCount,
+      setNotice,
+      openInteractiveTerminal,
+    ],
+  )
 }
 
 /** Listens for `⌘F` / `Ctrl+F` find events on the active Herdr chat `<main>` container. */
