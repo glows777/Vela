@@ -1,4 +1,8 @@
 import { afterEach, expect, test } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { connectRuntime, startDaemonServer } from '../../../src/daemon/index.ts'
 import { openDatabase, type VelaDatabase } from '../../../src/db/index.ts'
 import { createApprovalRequest } from '../../../src/runtime/approvals.ts'
 import { RuntimeEventBus } from '../../../src/runtime/event-bus.ts'
@@ -6,10 +10,13 @@ import {
   type LiveTurnPatchEvent,
   LiveTurnProjector,
 } from '../../../src/runtime/live-turn-projector.ts'
+import { createFauxModel, fauxText } from '../../../src/testing/index.ts'
 
 let db: VelaDatabase | undefined
+const cleanups: Array<() => Promise<void> | void> = []
 
-afterEach(() => {
+afterEach(async () => {
+  for (const fn of cleanups.splice(0).reverse()) await fn()
   db?.close()
   db = undefined
 })
@@ -318,4 +325,60 @@ test('LiveTurnProjector preserves waiting_human content, handles approval_resolv
     liveTurn: null,
   })
   bus.dispose()
+})
+
+test('daemon IPC exposes sessions.getLiveState and sessions.subscribeLiveState (protocol v14)', async () => {
+  const agentDir = mkdtempSync(join(tmpdir(), 'vela-live-ipc-'))
+  cleanups.push(() => rmSync(agentDir, { recursive: true, force: true }))
+  const daemon = await startDaemonServer({
+    agentDir,
+    hostEnv: {},
+    defaultModel: createFauxModel({ responses: [fauxText('Hello over IPC')] }),
+    enableWebhooks: false,
+    enableLark: false,
+    docs: false,
+    registerSignalHandlers: false,
+  })
+  cleanups.push(() => daemon.close('test-cleanup'))
+
+  const client = await connectRuntime({
+    agentDir,
+    socketPath: daemon.socketPath,
+    autoStart: false,
+  })
+  cleanups.push(() => client.dispose())
+
+  const session = await client.sessions.create({
+    kind: 'chat',
+    location: { environment: 'local', cwd: agentDir },
+  })
+  expect(await client.sessions.getLiveState(session.id)).toEqual({
+    durableThroughSeq: 0,
+    revision: 0,
+    liveTurn: null,
+  })
+
+  const patches: LiveTurnPatchEvent[] = []
+  const unsub = client.sessions.subscribeLiveState((ev) => patches.push(ev))
+  cleanups.push(unsub)
+
+  await client.prompt(session.id, { text: 'say hi' })
+  await client.waitForIdle(session.id)
+  // Allow final NDJSON push frames to drain to client socket.
+  await new Promise((r) => setTimeout(r, 30))
+
+  expect(patches.some((p) => p.patch.kind === 'run_started')).toBe(true)
+  expect(
+    patches.some(
+      (p) =>
+        p.patch.kind === 'step_committed' &&
+        p.patch.role === 'assistant' &&
+        p.patch.stepText.includes('Hello over IPC'),
+    ),
+  ).toBe(true)
+  expect(patches.some((p) => p.patch.kind === 'run_finished')).toBe(true)
+  const settled = await client.sessions.getLiveState(session.id)
+  expect(settled.liveTurn).toBeNull()
+  expect(settled.revision).toBeGreaterThanOrEqual(patches.at(-1)!.revision)
+  expect(settled.durableThroughSeq).toBeGreaterThan(0)
 })

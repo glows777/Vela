@@ -8,12 +8,13 @@ import type { AuthEvent, AuthPrompt } from '../providers/auth/types.ts'
 import type {
   ChannelRuntimeEvent,
   ChannelStatusInfo,
+  LiveTurnPatchEvent,
   RuntimeEvent,
   RuntimeWebhookStatus,
   StreamDeltaEvent,
 } from '../runtime/index.ts'
 
-export const DAEMON_PROTOCOL_VERSION = 13
+export const DAEMON_PROTOCOL_VERSION = 14
 const MAX_WIRE_FRAME_BYTES = 128 * 1024 * 1024
 
 declare const __VELA_SDK_VERSION__: string | undefined
@@ -67,6 +68,7 @@ type DaemonResponse =
 type DaemonPushMessage =
   | { type: 'event'; event: RuntimeEvent }
   | { type: 'delta'; delta: StreamDeltaEvent }
+  | LiveTurnPatchEvent
   | { type: 'channel_event'; event: ChannelRuntimeEvent }
   | { type: 'auth_event'; loginId: number; event: AuthEvent }
   | {

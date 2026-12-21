@@ -23,6 +23,7 @@ export interface ConnectedClient {
   disconnected: boolean
   subEvents: boolean
   subDeltas: boolean
+  subLiveTurns: boolean
   subChannels: boolean
   configuredSessions: Set<string>
   activeLogins: Map<number, PendingLoginClient>
@@ -189,6 +190,15 @@ export function createDaemonHandlers(deps: {
     'sessions.reset': (p) =>
       serializeSessionConfigure(p.id, () => runtime.sessions.reset(p.id)),
     'sessions.status': (p) => runtime.sessions.status(p.id),
+    'sessions.getLiveState': (p) => runtime.sessions.getLiveState(p.sessionId),
+    'sessions.subscribeLiveState': (_p, c) => {
+      c.subLiveTurns = true
+      return true
+    },
+    'sessions.unsubscribeLiveState': (_p, c) => {
+      c.subLiveTurns = false
+      return true
+    },
     'sessions.activity': (p) => runtime.sessions.activity(p),
     'sessions.searchMessages': (p) => runtime.sessions.searchMessages(p),
     'sessions.messages': (p) => runtime.sessions.messages(p),
