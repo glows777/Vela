@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- Fixed Herdr transcript parsers retaining abandoned turns after TUI rewind: `agy` now truncates all retained steps at or after a reused `step_index` (including cross-page rewinds past `firstLine`, eliminating stale assistant steps and orphaned `Tool output` cards), `codex` handles `event_msg: thread_rolled_back` (`num_turns`) with accurate per-turn `contextUsage` restoration and paired image-only turn boundaries, and `claude` drops abandoned Turn-1 prompts when rewinding before the first assistant reply. [#1096](https://github.com/glows777/Vela/issues/1096)
 - Fixed **Settings → Artifacts** **Start service** silently reverting to `Not running` when daemon startup failed (`no_daemon` / start errors): explicit `reconnect({ start: true })` failures now transition status to `error` with an actionable message, and `OpenArtifactsStatus.canStart` hides **Start service** and shows `Not installed` whenever no runnable runtime is present. [#1094](https://github.com/glows777/Vela/issues/1094)
 
 ## [0.14.15] - 2026-12-21

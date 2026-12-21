@@ -339,6 +339,52 @@ describe('Claude parser', () => {
       text: 'All good.',
     })
   })
+
+  test('drops abandoned Turn-1 user prompt on root rewind before any assistant reply (#1096)', () => {
+    const rewoundRoot = jsonl([
+      {
+        type: 'user',
+        uuid: 'u1',
+        parentUuid: null,
+        timestamp: TS,
+        message: { role: 'user', content: 'old turn 1' },
+      },
+      {
+        type: 'user',
+        uuid: 'u2',
+        parentUuid: null,
+        timestamp: TS,
+        message: { role: 'user', content: 'rewound turn 1' },
+      },
+    ])
+    const res = parseClaudeTranscript(rewoundRoot, 'c-root-rewind')
+    expect(res.messages).toHaveLength(1)
+    expect(res.messages[0]).toMatchObject({
+      role: 'user',
+      text: 'rewound turn 1',
+    })
+
+    // Synthetic entries omitting `parentUuid` altogether keep backward-compatible linear parsing.
+    const syntheticNoParentKey = jsonl([
+      {
+        type: 'user',
+        uuid: 'u1',
+        timestamp: TS,
+        message: { role: 'user', content: 'first' },
+      },
+      {
+        type: 'user',
+        uuid: 'u2',
+        timestamp: TS,
+        message: { role: 'user', content: 'second' },
+      },
+    ])
+    expect(
+      parseClaudeTranscript(syntheticNoParentKey, 'c-no-parent').messages.map(
+        (m) => m.text,
+      ),
+    ).toEqual(['first', 'second'])
+  })
 })
 
 describe('Agy parser', () => {
@@ -413,6 +459,83 @@ describe('Agy parser', () => {
       },
     ])
     expect(res.messages[2]!.text).toBe('Short preview')
+  })
+
+  test('truncates abandoned suffix when TUI rewind reuses an earlier step_index (#1096)', () => {
+    const base = [
+      {
+        type: 'USER_INPUT',
+        step_index: 53,
+        status: 'DONE',
+        content: '<USER_REQUEST>Earlier prompt</USER_REQUEST>',
+      },
+      {
+        type: 'USER_INPUT',
+        step_index: 54,
+        status: 'DONE',
+        content: '<USER_REQUEST>Abandoned prompt</USER_REQUEST>',
+        truncated_fields: ['content'],
+      },
+      {
+        type: 'PLANNER_RESPONSE',
+        step_index: 55,
+        status: 'DONE',
+        model: 'gemini-4-neon-high',
+        thinking: 'Old plan',
+        tool_calls: [
+          { name: 'read_file', args: { Path: '"/repo/old.ts"' } },
+          { name: 'run_command', args: { CommandLine: '"ls"' } },
+        ],
+      },
+      {
+        type: 'GENERIC',
+        step_index: 56,
+        status: 'DONE',
+        content: 'old file output',
+      },
+      {
+        type: 'GENERIC',
+        step_index: 57,
+        status: 'DONE',
+        content: 'old shell output',
+      },
+      // Rewind back to step_index 54 with a new user prompt.
+      {
+        type: 'USER_INPUT',
+        step_index: 54,
+        status: 'DONE',
+        content: '<USER_REQUEST>Rewound prompt</USER_REQUEST>',
+      },
+    ]
+
+    const atRewind = parseAgyTranscript(jsonl(base), 'agy-rewind')
+    expect(atRewind.messages.map((m) => [m.role, m.text])).toEqual([
+      ['user', 'Earlier prompt'],
+      ['user', 'Rewound prompt'],
+    ])
+    // Discarded abandoned USER_INPUT (line 2) must not be queued for hydration.
+    expect(atRewind.truncatedContentLines).toBeUndefined()
+
+    // Once the new text-only reply lands at step_index 55, no orphaned Tool output cards remain.
+    const afterReply = parseAgyTranscript(
+      jsonl([
+        ...base,
+        {
+          type: 'PLANNER_RESPONSE',
+          step_index: 55,
+          status: 'DONE',
+          model: 'gemini-4-neon-high',
+          content: 'Clean rewound answer',
+        },
+      ]),
+      'agy-rewind',
+    )
+    expect(afterReply.messages.map((m) => [m.role, m.text])).toEqual([
+      ['user', 'Earlier prompt'],
+      ['user', 'Rewound prompt'],
+      ['assistant', 'Clean rewound answer'],
+    ])
+    expect(afterReply.messages.at(-1)?.tools).toBeUndefined()
   })
 })
 
@@ -692,6 +815,197 @@ describe('Codex parser', () => {
     expect(res.messages[2]).toMatchObject({
       role: 'assistant',
       text: 'Third turn answer.',
+    })
+  })
+
+  test('drops rolled-back turns on thread_rolled_back and allows resending identical text (#1096)', () => {
+    const row = (type: string, payload: unknown, timestamp = TS) => ({
+      type,
+      timestamp,
+      payload,
+    })
+    const lines = jsonl([
+      row(
+        'event_msg',
+        { type: 'user_message', message: 'Turn 1' },
+        '2026-01-01T00:00:01Z',
+      ),
+      row(
+        'event_msg',
+        { type: 'agent_message', message: 'Answer 1' },
+        '2026-01-01T00:00:02Z',
+      ),
+      row(
+        'event_msg',
+        { type: 'user_message', message: 'Retryable prompt' },
+        '2026-01-01T00:00:03Z',
+      ),
+      row(
+        'response_item',
+        {
+          type: 'function_call',
+          call_id: 'call-abandoned',
+          name: 'exec_command',
+          arguments: '{"cmd":"pwd"}',
+        },
+        '2026-01-01T00:00:03.100Z',
+      ),
+      row(
+        'event_msg',
+        { type: 'agent_message', message: 'Abandoned answer 2' },
+        '2026-01-01T00:00:03.200Z',
+      ),
+      // Invalid num_turns values are ignored without mutating history.
+      row(
+        'event_msg',
+        { type: 'thread_rolled_back', num_turns: 0 },
+        '2026-01-01T00:00:03.300Z',
+      ),
+      row(
+        'event_msg',
+        { type: 'thread_rolled_back', num_turns: 1.5 },
+        '2026-01-01T00:00:03.350Z',
+      ),
+      // Real rollback of 1 turn drops Turn 2, clears pendingTools, and clears dedup window.
+      row(
+        'event_msg',
+        { type: 'thread_rolled_back', num_turns: 1 },
+        '2026-01-01T00:00:03.400Z',
+      ),
+      // Late output for dropped tool call must not attach anywhere.
+      row(
+        'response_item',
+        {
+          type: 'function_call_output',
+          call_id: 'call-abandoned',
+          output: 'late output',
+        },
+        '2026-01-01T00:00:03.450Z',
+      ),
+      // Re-sending the exact same prompt text within 1s must not be deduplicated away.
+      row(
+        'event_msg',
+        { type: 'user_message', message: 'Retryable prompt' },
+        '2026-01-01T00:00:03.500Z',
+      ),
+      row(
+        'event_msg',
+        { type: 'agent_message', message: 'Fresh answer 2' },
+        '2026-01-01T00:00:04Z',
+      ),
+    ])
+
+    const res = parseCodexTranscript(lines, 'cx-rollback')
+    expect(res.messages.map((m) => [m.role, m.text])).toEqual([
+      ['user', 'Turn 1'],
+      ['assistant', 'Answer 1'],
+      ['user', 'Retryable prompt'],
+      ['assistant', 'Fresh answer 2'],
+    ])
+
+    // Rolling back >= loaded turn count clears all messages and stale context usage.
+    const wiped = parseCodexTranscript(
+      jsonl([
+        row('event_msg', {
+          type: 'token_count',
+          info: {
+            model_context_window: 200_000,
+            last_token_usage: { total_tokens: 50_000 },
+          },
+        }),
+        row('event_msg', { type: 'user_message', message: 'Only turn' }),
+        row('event_msg', { type: 'agent_message', message: 'Only answer' }),
+        row('event_msg', { type: 'thread_rolled_back', num_turns: 3 }),
+      ]),
+      'cx-rollback-all',
+    )
+    expect(wiped.messages).toEqual([])
+    expect(wiped.contextUsage).toBeUndefined()
+
+    // Partial rollback restores contextUsage from the last surviving turn and counts
+    // paired image-only user turns as a single turn boundary without over-deleting Turn 1.
+    const partialAndImageOnly = parseCodexTranscript(
+      jsonl([
+        row(
+          'event_msg',
+          { type: 'user_message', message: 'Turn 1' },
+          '2026-01-01T00:00:01Z',
+        ),
+        row(
+          'event_msg',
+          {
+            type: 'token_count',
+            info: {
+              model_context_window: 200_000,
+              last_token_usage: { total_tokens: 10_000 },
+            },
+          },
+          '2026-01-01T00:00:02Z',
+        ),
+        row(
+          'event_msg',
+          { type: 'agent_message', message: 'Answer 1' },
+          '2026-01-01T00:00:02.100Z',
+        ),
+        // Image-only Turn 2 emitted as paired event_msg + response_item without caption text.
+        row(
+          'event_msg',
+          {
+            type: 'user_message',
+            message: '',
+            images: ['data:image/png;base64,AAA='],
+          },
+          '2026-01-01T00:00:05Z',
+        ),
+        row(
+          'response_item',
+          {
+            type: 'message',
+            role: 'user',
+            content: [
+              { type: 'input_text', text: '<image name=[Image #1]>' },
+              { type: 'input_image', image_url: 'data:image/png;base64,AAA=' },
+              { type: 'input_text', text: '</image>' },
+            ],
+          },
+          '2026-01-01T00:00:05.100Z',
+        ),
+        row(
+          'event_msg',
+          {
+            type: 'token_count',
+            info: {
+              model_context_window: 200_000,
+              last_token_usage: { total_tokens: 180_000 },
+            },
+          },
+          '2026-01-01T00:00:06Z',
+        ),
+        row(
+          'response_item',
+          {
+            type: 'message',
+            role: 'assistant',
+            content: [{ type: 'output_text', text: 'I see the screenshot' }],
+          },
+          '2026-01-01T00:00:06.100Z',
+        ),
+        row(
+          'event_msg',
+          { type: 'thread_rolled_back', num_turns: 1 },
+          '2026-01-01T00:00:07Z',
+        ),
+      ]),
+      'cx-rollback-image-only',
+    )
+    expect(partialAndImageOnly.messages.map((m) => [m.role, m.text])).toEqual([
+      ['user', 'Turn 1'],
+      ['assistant', 'Answer 1'],
+    ])
+    expect(partialAndImageOnly.contextUsage).toEqual({
+      usedTokens: 10_000,
+      maxTokens: 200_000,
+      percent: 5,
     })
   })
 })
@@ -1420,6 +1734,72 @@ describe('contextUsage extraction and preservation', () => {
     expect(readCalls).toEqual([
       { offset: 1, limit: 100 },
       { offset: 101, limit: 100 },
+    ])
+  })
+
+  test('paginated agy tail reader drops stale suffix when rewind crosses before firstLine and stitches on loadEarlier (#1096)', async () => {
+    const home = '/home/test'
+    const compact =
+      '.gemini/antigravity-cli/brain/id-rewind/.system_generated/logs/transcript.jsonl'
+    const row = (stepIndex: number, type: string, content: string) =>
+      JSON.stringify({
+        type,
+        step_index: stepIndex,
+        status: 'DONE',
+        content,
+      })
+    const initial = [
+      row(1, 'USER_INPUT', '<USER_REQUEST>Turn 1</USER_REQUEST>'),
+      row(2, 'PLANNER_RESPONSE', 'Answer 1'),
+      row(3, 'USER_INPUT', '<USER_REQUEST>Abandoned 2</USER_REQUEST>'),
+      row(4, 'PLANNER_RESPONSE', 'Abandoned answer 2'),
+      row(5, 'USER_INPUT', '<USER_REQUEST>Abandoned 3</USER_REQUEST>'),
+      row(6, 'PLANNER_RESPONSE', 'Abandoned answer 3'),
+    ]
+    const files: Record<string, string> = {
+      [compact]: `${initial.join('\n')}\n`,
+    }
+    const io: TranscriptIO = {
+      ...makeMemoryIO(files, home),
+      isLocal: () => false,
+    }
+    const binding: FileSessionBinding = {
+      kind: 'file',
+      engine: 'agy',
+      sessionId: 'id-rewind',
+      path: compact,
+      source: 'label',
+    }
+
+    const reader = createTranscriptTailReader({
+      binding,
+      on: 'remote',
+      io,
+      pageSize: 3,
+    })
+    const opened = await reader.open()
+    expect(opened.firstLine).toBe(4)
+    expect(opened.messages.map((m) => m.text)).toEqual([
+      'Abandoned answer 2',
+      'Abandoned 3',
+      'Abandoned answer 3',
+    ])
+
+    // Rewind all the way back to step_index 3 (which sits BEFORE firstLine = 4).
+    files[compact] +=
+      `${row(3, 'USER_INPUT', '<USER_REQUEST>Rewound 2</USER_REQUEST>')}\n`
+    const rewound = await reader.tail()
+    expect(rewound.messages.map((m) => [m.role, m.text])).toEqual([
+      ['user', 'Rewound 2'],
+    ])
+
+    // Loading earlier lines 1..3 stitches Turn 1 + Answer 1 cleanly without reviving abandoned 2/3.
+    const earlier = await reader.loadEarlier()
+    expect(earlier.firstLine).toBe(1)
+    expect(earlier.messages.map((m) => [m.role, m.text])).toEqual([
+      ['user', 'Turn 1'],
+      ['assistant', 'Answer 1'],
+      ['user', 'Rewound 2'],
     ])
   })
 })

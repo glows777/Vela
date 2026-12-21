@@ -35,10 +35,16 @@ type TextReplyBlock = Extract<ReplyBlock, { text: string }>
 type SeenText = {
   role: 'user' | 'assistant'
   text: string
+  imageOnly?: boolean
   source: 'event' | 'response'
   ts: string
   paired: boolean
   block?: TextReplyBlock
+}
+
+type UserTurnBoundary = {
+  messageIndex: number
+  tokensBefore: number | null
 }
 
 function isContextOnly(text: string): boolean {
@@ -74,6 +80,21 @@ function extractCodexText(value: unknown, isUser = false): string {
     }
   }
   return parts.join('\n')
+}
+
+function hasCodexContentImage(value: unknown): boolean {
+  if (!Array.isArray(value)) return false
+  return value.some((item) => {
+    const type = asRecord(item)?.type
+    return type === 'input_image' || type === 'local_image'
+  })
+}
+
+function hasCodexEventImage(payload: Record<string, unknown>): boolean {
+  return (
+    (Array.isArray(payload.images) && payload.images.length > 0) ||
+    (Array.isArray(payload.local_images) && payload.local_images.length > 0)
+  )
 }
 
 function stripMemoryCitations(text: string): string {
@@ -119,6 +140,7 @@ export function parseCodexTranscript(
   sessionId: string,
 ): EngineParseResult {
   const messages: Message[] = []
+  const userTurns: UserTurnBoundary[] = []
   const pendingTools = new Map<string, MessageToolCall>()
   const recent: SeenText[] = []
   let currentAssistant: AssistantDraft | null = null
@@ -212,6 +234,10 @@ export function parseCodexTranscript(
 
     if (role === 'user') {
       currentAssistant = null
+      userTurns.push({
+        messageIndex: messages.length,
+        tokensBefore: latestUsedTokens,
+      })
       messages.push({
         id: `codex:${sessionId}:L${lineNumber}`,
         sessionId,
@@ -233,6 +259,63 @@ export function parseCodexTranscript(
       recent.push({ role, text: body, source, ts, paired: false, block })
     }
     if (recent.length > 8) recent.shift()
+  }
+
+  const recordImageOnlyUserTurn = (
+    source: 'event' | 'response',
+    ts: string,
+  ): void => {
+    const duplicate = [...recent]
+      .reverse()
+      .find(
+        (other) =>
+          !other.paired &&
+          other.role === 'user' &&
+          other.imageOnly === true &&
+          other.source !== source &&
+          timestampsClose(other.ts, ts),
+      )
+    if (duplicate) {
+      duplicate.paired = true
+      return
+    }
+    currentAssistant = null
+    userTurns.push({
+      messageIndex: messages.length,
+      tokensBefore: latestUsedTokens,
+    })
+    recent.push({
+      role: 'user',
+      text: '',
+      imageOnly: true,
+      source,
+      ts,
+      paired: false,
+    })
+    if (recent.length > 8) recent.shift()
+  }
+
+  const rollbackTurns = (numTurns: number): void => {
+    let cut = 0
+    let restoredTokens: number | null = null
+    if (numTurns <= userTurns.length) {
+      const cutIdx = userTurns.length - numTurns
+      const boundary = userTurns[cutIdx]!
+      cut = boundary.messageIndex
+      restoredTokens = boundary.tokensBefore
+      userTurns.length = cutIdx
+    } else {
+      userTurns.length = 0
+    }
+    for (let idx = cut; idx < messages.length; idx++) {
+      for (const tool of messages[idx]!.tools ?? []) {
+        pendingTools.delete(tool.id)
+      }
+    }
+    messages.length = cut
+    currentAssistant = null
+    recent.length = 0
+    latestUsedTokens = cut === 0 ? null : restoredTokens
   }
 
   for (const line of lines) {
@@ -286,13 +369,12 @@ export function parseCodexTranscript(
         evType === 'user_message' &&
         (!payload.kind || payload.kind === 'plain')
       ) {
-        pushText(
-          'user',
-          extractCodexText(payload.message, true),
-          'event',
-          line.lineNumber,
-          ts,
-        )
+        const userText = extractCodexText(payload.message, true)
+        if (userText.trim()) {
+          pushText('user', userText, 'event', line.lineNumber, ts)
+        } else if (hasCodexEventImage(payload)) {
+          recordImageOnlyUserTurn('event', ts)
+        }
       } else if (evType === 'agent_message') {
         const phase =
           payload.phase === 'commentary' || payload.phase === 'final_answer'
@@ -331,6 +413,11 @@ export function parseCodexTranscript(
           )
         }
         currentAssistant = null
+      } else if (evType === 'thread_rolled_back') {
+        const numTurns = readPositiveNumber(payload.num_turns)
+        if (numTurns !== null && Number.isSafeInteger(numTurns)) {
+          rollbackTurns(numTurns)
+        }
       }
       continue
     }
@@ -343,13 +430,12 @@ export function parseCodexTranscript(
       const role = typeof payload.role === 'string' ? payload.role : ''
       if (role === 'developer' || role === 'system') continue
       if (role === 'user') {
-        pushText(
-          'user',
-          extractCodexText(payload.content, true),
-          'response',
-          line.lineNumber,
-          ts,
-        )
+        const userText = extractCodexText(payload.content, true)
+        if (userText.trim()) {
+          pushText('user', userText, 'response', line.lineNumber, ts)
+        } else if (hasCodexContentImage(payload.content)) {
+          recordImageOnlyUserTurn('response', ts)
+        }
       } else if (role === 'assistant') {
         const body = extractCodexText(payload.content)
         if (payload.channel === 'analysis') {
