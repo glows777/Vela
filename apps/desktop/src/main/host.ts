@@ -1,8 +1,4 @@
-import type {
-  RuntimeSettingsState,
-  StreamDeltaEvent,
-  VelaRuntime,
-} from '@glows777/vela'
+import type { StreamDeltaEvent, VelaRuntime } from '@glows777/vela'
 import {
   BrowserWindow,
   clipboard,
@@ -17,36 +13,23 @@ import {
   type NotificationStyle,
   REQUEST,
   type Request,
-  type SettingsState,
   type ThemeAppearance,
 } from '../shared/bridge.ts'
 import { getAppInfo, openExternalHttpUrl } from './app-identity.ts'
 import { pickNativeDialogPaths, showNativeContextMenu } from './context-menu.ts'
 import * as maintenance from './desktop-maintenance.ts'
-import { resolveGlobalDefaultDriver } from './engine-selection.ts'
-import { createReconnectableEventCatchUp } from './event-catchup.ts'
 import { loadExternalImage } from './external-images.ts'
 import * as hydrated from './hydrated-senders.ts'
 import { readImage } from './image-thumbnails.ts'
 import * as mainSession from './main-session-request.ts'
-import { desktopMessageSearch, workspaceActivity } from './message-search.ts'
 import type { DesktopAlertPresenter } from './notification-hud.ts'
 import { filterMainWindows } from './notification-hud-model.ts'
 import { createDesktopNotificationController } from './notifications.ts'
-import { createSessionOwnershipCache } from './ownership-cache.ts'
-import { loadPreferences, pinWorkspacePreference } from './preferences.ts'
+import { loadPreferences } from './preferences.ts'
 import * as attachments from './runtime-attachments.ts'
-import * as bridge from './runtime-bridge.ts'
 import * as runtimeConn from './runtime-connection.ts'
-import * as runtimeEvents from './runtime-events.ts'
-import { localCommitMetadata } from './runtime-history.ts'
-import * as listing from './runtime-listing.ts'
-import * as owner from './runtime-owner.ts'
 import * as reveal from './runtime-reveal.ts'
-import { handleDesktopRoutineRequest } from './runtime-routines.ts'
-import * as sessionHistory from './runtime-session-history.ts'
-import * as stream from './runtime-stream.ts'
-import * as streamDispatch from './runtime-stream-dispatcher.ts'
+import { VelaSessionHost } from './session-host.ts'
 import { handleTerminal } from './terminal-request.ts'
 import * as tray from './tray-host.ts'
 import { applyWindowTheme } from './window-material.ts'
@@ -56,16 +39,11 @@ export interface DesktopHostController {
   readonly agentDir: string
   initialTheme(): ThemeAppearance
   notifyWindowVisibilityChanged(): void
-  fetchSessionMessages(
-    input: Parameters<typeof listing.fetchLocalVelaSessionMessages>[1],
-  ): ReturnType<typeof listing.fetchLocalVelaSessionMessages>
-  fetchSessionTitle(sessionId: string): Promise<string | undefined>
-  resolveSessionWorkspaceCwd(sessionId: string): Promise<string>
-  listVelaCandidates(
-    cwd: string,
-    limit: number,
-  ): ReturnType<typeof listing.listLocalVelaCandidates>
-  readonly herdrVela: ReturnType<typeof listing.createDesktopHerdrVelaHelpers>
+  fetchSessionMessages: VelaSessionHost['fetchSessionMessages']
+  fetchSessionTitle: VelaSessionHost['fetchSessionTitle']
+  resolveSessionWorkspaceCwd: VelaSessionHost['resolveSessionWorkspaceCwd']
+  listVelaCandidates: VelaSessionHost['listVelaCandidates']
+  readonly herdrVela: VelaSessionHost['herdrVela']
   dispose(): Promise<void>
   beforeQuit(): Promise<boolean>
 }
@@ -77,18 +55,10 @@ export async function startHost(options?: {
   presentAlert?: DesktopAlertPresenter
   onPreferencesChanged?: (saved: DesktopPreferences) => void
 }): Promise<DesktopHostController> {
-  const clientIdTracker = new bridge.DesktopClientIdTracker()
-  const eventCatchUp = createReconnectableEventCatchUp()
-  const liveSeq = () => eventCatchUp.liveSeq()
-  const ownershipCache = createSessionOwnershipCache()
-  const retryTimersBySession = new Map<string, ReturnType<typeof setTimeout>>()
-  let activeDispatcher: streamDispatch.SessionStreamDispatcher | undefined
-  let activeDispatcherRt: VelaRuntime | undefined
   const hydratedSenders = hydrated.createHydratedSenderTracker<WebContents>()
-  let pendingLarkDiscovery: { chatId: string; name?: string } | undefined
   let trayHost: tray.DesktopTrayHost | undefined
   let disposed = false
-  let cachedLocalProjectRoots: string[] = []
+  let sessionHost!: VelaSessionHost
 
   const getMainWindows = () => filterMainWindows(BrowserWindow.getAllWindows())
   const publish = (event: Event) => {
@@ -117,298 +87,73 @@ export async function startHost(options?: {
     isMuted: () => notificationsMuted,
   })
 
-  const clearTimersAndCache = () => {
-    if (activeDispatcherRt)
-      sessionHistory.evictSessionEventHistory(activeDispatcherRt)
-    ownershipCache.clear()
-    activeDispatcher?.dispose()
-    activeDispatcher = undefined
-    activeDispatcherRt = undefined
-    hydratedSenders.reset()
-    for (const timer of retryTimersBySession.values()) clearTimeout(timer)
-    retryTimersBySession.clear()
-    notificationsController.clearPreviews()
-    cachedLocalProjectRoots = []
-  }
-
-  let hydrateRunningStreams = async (
-    _rt: VelaRuntime,
-    _targetSender?: WebContents,
-    _targetToken?: number,
-  ) => {}
   let refreshTray = async (_rt?: VelaRuntime) => {}
   let markTrayDisconnected = () => {}
   const conn = await runtimeConn.createManagedDaemonClient(
     publish,
-    clearTimersAndCache,
+    () => {
+      hydratedSenders.reset()
+      sessionHost.clearCaches()
+    },
     (nextRt) => {
-      void hydrateRunningStreams(nextRt).catch(() => {})
+      void sessionHost.hydrateRunningStreams(nextRt).catch(() => {})
       void refreshTray(nextRt).catch(() => {})
     },
     () => markTrayDisconnected(),
   )
   const userDataDir = runtimeConn.safeUserDataDir(conn.agentDir)
   const initialPrefs = loadPreferences(userDataDir)
-  let pinnedWorkspaces = initialPrefs.pinnedWorkspaces ?? []
-  let lastRuntimeSettings: RuntimeSettingsState | undefined
   notificationsMuted = initialPrefs.notificationsMuted === true
   notificationStyle = initialPrefs.notificationStyle ?? 'hud'
-  const syncPinned = (next: readonly string[] | undefined) => {
-    pinnedWorkspaces = ownershipCache.syncPinned(pinnedWorkspaces, next)
-  }
+
   const applySavedPreferences = (saved: DesktopPreferences) => {
-    syncPinned(saved.pinnedWorkspaces)
+    sessionHost.syncPinned(saved.pinnedWorkspaces)
     notificationsMuted = saved.notificationsMuted === true
     notificationStyle = saved.notificationStyle ?? 'hud'
     applyWindowTheme(getMainWindows(), saved.theme, { appearance: saved })
     options?.onPreferencesChanged?.(saved)
   }
-  const withPreferences = (state: RuntimeSettingsState): SettingsState => {
-    lastRuntimeSettings = state
-    return maintenance.applyDesktopPreferences(state, userDataDir, getAppInfo())
-  }
 
-  hydrateRunningStreams = async (
-    rt: VelaRuntime,
-    targetSender?: WebContents,
-    targetToken?: number,
-  ) => {
-    if (
-      disposed ||
-      conn.runtime() !== rt ||
-      activeDispatcherRt !== rt ||
-      !activeDispatcher
-    ) {
-      return
-    }
-    const dispatcher = activeDispatcher
-    const publishTo = targetSender
-      ? hydrated.createTargetStreamPublisher<Event, WebContents>({
-          channel: EVENT,
-          targetSender,
-          targetToken,
-          isDisposed: () => disposed,
-          isCurrent: hydratedSenders.isCurrent,
-          getAllWindows: () => getMainWindows(),
-        })
-      : undefined
-    const all = await rt.sessions
-      .list({ includeArchived: false })
-      .catch(() => [])
-    const resumable = all.filter(
-      (record) =>
-        record.state === 'running' || record.state === 'waiting_human',
-    )
-    await Promise.all(
-      resumable.map(async (record) => {
-        if (disposed || conn.runtime() !== rt) return
-        ownershipCache.invalidate(record.id)
-        const liveState = await rt.sessions
-          .getLiveState(record.id)
-          .catch(() => undefined)
-        if (!liveState || disposed || conn.runtime() !== rt) return
-        await dispatcher.hydrateFromLiveState(record.id, liveState, publishTo)
-      }),
-    )
-  }
+  sessionHost = new VelaSessionHost({
+    userDataDir,
+    initialPinnedWorkspaces: initialPrefs.pinnedWorkspaces ?? [],
+    getRuntime: () => conn.runtime(),
+    isDisconnected: () => conn.disconnected,
+    isDisposed: () => disposed,
+    isWindowFocused: isAnyWindowFocused,
+    getAppInfo,
+    publish,
+    readImage,
+    openExternalUrl: openExternalHttpUrl,
+    revealFile: (resolvedPath) => shell.showItemInFolder(resolvedPath),
+    handleMainSessionRequest: (rt, request, invalidate) =>
+      mainSession.isMainSessionRequest(request)
+        ? mainSession.dispatch(rt, request, invalidate)
+        : undefined,
+    onPreferencesSaved: applySavedPreferences,
+    onObserveEvent: (event) => notificationsController.observeEvent(event),
+    onNotifyEvent: (params) =>
+      notificationsController.notifyRuntimeEvent(params),
+    onEvictNotificationSession: (sessionId) =>
+      notificationsController.evictSession(sessionId),
+    onClearNotifications: () => notificationsController.clearPreviews(),
+    onRefreshTray: (rt) => refreshTray(rt),
+    onVelaSessionChanged: options?.onVelaSessionChanged,
+    onVelaStreamDelta: options?.onVelaStreamDelta,
+  })
 
   try {
-    const bindSubscriptions = (rt: VelaRuntime): (() => void) => {
-      activeDispatcher?.dispose()
-      const dispatcher = streamDispatch.createSessionStreamDispatcher({
-        isActive: () => !disposed && conn.runtime() === rt,
-        ...ownershipCache.forRuntime(rt, () => pinnedWorkspaces),
-        publish,
-      })
-      activeDispatcher = dispatcher
-      activeDispatcherRt = rt
-
-      const subs: (() => void)[] = []
-      subs.push(
-        eventCatchUp.bind(
-          rt,
-          (event, deliveryMeta) =>
-            dispatcher.enqueueDurable(event.sessionId, event.seq, async () => {
-              if (disposed || conn.runtime() !== rt) return
-              sessionHistory.observeSessionHistoryEvent(rt, event)
-              notificationsController.observeEvent(event)
-              ownershipCache.onRuntimeEvent(event)
-              if (runtimeEvents.isStandaloneVelaChangeEvent(event)) {
-                options?.onVelaSessionChanged?.(event.sessionId)
-              }
-              if (event.type === 'session_reset') {
-                sessionHistory.evictSessionEventHistory(rt, event.sessionId)
-                dispatcher.invalidateSession(event.sessionId)
-              } else if (
-                event.type === 'thread_updated' &&
-                event.reason === 'deleted'
-              ) {
-                sessionHistory.evictSessionEventHistory(
-                  rt,
-                  event.threadSessionId,
-                )
-              } else if (
-                event.type === 'run_finished' &&
-                event.status !== 'waiting_human'
-              ) {
-                clientIdTracker.onRunFinished(event.runId)
-              }
-              const throughSeq = deliveryMeta.replayed ? undefined : event.seq
-              const info = await listing.buildDesktopSession(
-                event.sessionId,
-                undefined,
-                rt,
-                throughSeq,
-                pinnedWorkspaces,
-              )
-              if (!info || disposed || conn.runtime() !== rt) return
-              if (
-                info.channel === 'lark' &&
-                !(await stream.isLarkChannelEnabled(rt))
-              ) {
-                return
-              }
-              if (event.type === 'run_started' && info.channel === 'local') {
-                clientIdTracker.onRunStarted(event.runId, event.inboxEventIds)
-              }
-              if (event.type === 'thread_updated' && info.channel === 'local') {
-                const threadInfo =
-                  event.reason === 'deleted'
-                    ? undefined
-                    : await listing.buildDesktopSession(
-                        event.threadSessionId,
-                        undefined,
-                        rt,
-                        throughSeq,
-                        pinnedWorkspaces,
-                      )
-                if (disposed || conn.runtime() !== rt) return
-                const mapped = runtimeEvents.mapThreadUpdatedEvent(
-                  event,
-                  info.chatId,
-                  threadInfo?.session,
-                )
-                if (mapped) publish(mapped)
-              }
-              let persistedMeta: Exclude<
-                Awaited<ReturnType<typeof localCommitMetadata>>,
-                null
-              >
-              if (
-                info.channel === 'local' &&
-                event.type === 'message_committed'
-              ) {
-                try {
-                  const meta = await localCommitMetadata(rt, event)
-                  if (meta === null) return
-                  persistedMeta = meta
-                } catch (cause) {
-                  if (!disposed && conn.runtime() === rt) {
-                    publish(runtimeEvents.buildMessageProvenanceError(cause))
-                  }
-                  throw cause
-                }
-              }
-              if (disposed || conn.runtime() !== rt) return
-              runtimeEvents.publishDesktopRuntimeEvent({
-                event,
-                info,
-                clientIdTracker,
-                retryTimersBySession,
-                persistedMeta,
-                isDisposed: () => disposed,
-                replayed: deliveryMeta.replayed,
-                publish: (desktopEvent) => {
-                  if (desktopEvent.type !== 'stream') publish(desktopEvent)
-                },
-              })
-              notificationsController.notifyRuntimeEvent({
-                event,
-                session: info.session,
-                windowFocused: isAnyWindowFocused(),
-                replayed: deliveryMeta.replayed,
-              })
-              if (runtimeEvents.shouldRefreshTrayForEvent(event)) {
-                void refreshTray(rt).catch(() => {})
-              }
-            }),
-          () => !disposed && conn.runtime() === rt,
-          {
-            onDropped: (event, error) => {
-              const notice = runtimeEvents.logAndBuildDroppedEventError(
-                event,
-                error,
-              )
-              if (!disposed && conn.runtime() === rt) publish(notice)
-            },
-          },
-        ),
-      )
-
-      subs.push(
-        rt.sessions.subscribeLiveState((patchEvent) => {
-          if (disposed || conn.runtime() !== rt) return
-          dispatcher.applyLiveStatePatch(patchEvent, () =>
-            rt.sessions.getLiveState(patchEvent.sessionId),
-          )
-        }),
-      )
-
-      subs.push(
-        rt.channels.subscribe((event) => {
-          if (event.type === 'channel_status') {
-            ownershipCache.clear()
-            for (const mapped of runtimeEvents.mapChannelStatusEvents(event))
-              publish(mapped)
-            if (event.channel === 'lark') {
-              void refreshTray(rt).catch(() => {})
-            }
-            return
-          }
-          if (event.type === 'channel_history_changed') {
-            const emit = () =>
-              publish(runtimeEvents.mapChannelHistoryChangedEvent(event))
-            // Keep session-scoped refreshes behind queued commit frames on the dispatcher tail.
-            if (event.sessionId) {
-              void dispatcher.enqueueTask(event.sessionId, async () => emit())
-            } else {
-              emit()
-            }
-          }
-        }),
-      )
-
-      if (options?.onVelaStreamDelta) {
-        const forwardDelta = options.onVelaStreamDelta
-        subs.push(
-          rt.events.subscribeDeltas((delta) => {
-            if (disposed || conn.runtime() !== rt) return
-            forwardDelta(delta)
-          }),
-        )
-      }
-
-      return () => {
-        if (activeDispatcher === dispatcher) {
-          activeDispatcher = undefined
-          activeDispatcherRt = undefined
-        }
-        dispatcher.dispose()
-        for (const unsub of subs.splice(0)) unsub()
-      }
-    }
-
-    conn.setSubscriptionBinder(bindSubscriptions)
+    conn.setSubscriptionBinder(sessionHost.bindSubscriptions)
 
     trayHost = await tray.startDesktopTrayHost({
       getRuntime: () => conn.runtime(),
-      getPinnedWorkspaces: () => pinnedWorkspaces,
-      getLiveSeq: liveSeq,
-      onLarkSaved: () => ownershipCache.clear(),
+      getPinnedWorkspaces: sessionHost.getPinnedWorkspaces,
+      getLiveSeq: sessionHost.liveSeq,
+      onLarkSaved: sessionHost.clearOwnershipCache,
       isDisposed: () => disposed,
       isDisconnected: () => conn.disconnected,
       isWindowVisible: isAnyWindowVisible,
-      withPreferences,
+      withPreferences: sessionHost.withPreferences,
       publish,
       revealAndPublish,
       revealAndNavigate,
@@ -416,220 +161,32 @@ export async function startHost(options?: {
     refreshTray = (targetRt) => trayHost!.refresh(targetRt)
     markTrayDisconnected = () => trayHost?.markDisconnected()
 
-    const executeRequest = async (
-      rt: VelaRuntime,
-      request: Request,
-      sender?: WebContents,
-    ) => {
-      const current = () => !disposed && conn.runtime() === rt
-      switch (request.method) {
-        case 'channels':
-          return maintenance.listAvailableChannels(rt, () =>
-            stream.isLarkChannelEnabled(rt),
-          )
-        case 'settings': {
-          const token = hydratedSenders.capture(sender)
-          const state = withPreferences(await rt.settings.get())
-          if (sender && hydratedSenders.claim(sender, token)) {
-            void hydrateRunningStreams(rt, sender, token).catch(() => {})
-          }
-          return state
-        }
-        case 'saveModel':
-          return withPreferences(await rt.settings.saveModel(request.input))
-        case 'saveLark': {
-          if (
-            ('enabled' in request.input && request.input.enabled === false) ||
-            (!('enabled' in request.input) && !('removeChat' in request.input))
-          ) {
-            pendingLarkDiscovery = undefined
-          }
-          return withPreferences(await rt.settings.saveLark(request.input))
-        }
-        case 'savePreferences': {
-          applySavedPreferences(
-            await maintenance.saveValidatedPreferences(
-              rt,
-              userDataDir,
-              request.input,
-            ),
-          )
-          return withPreferences(await rt.settings.get())
-        }
-        case 'pinWorkspace': {
-          const { cwd, preferences } = pinWorkspacePreference(
-            request.cwd,
-            userDataDir,
-          )
-          syncPinned(preferences.pinnedWorkspaces)
-          return { cwd, settings: withPreferences(await rt.settings.get()) }
-        }
-        case 'discoverLarkGroup': {
-          const found = await rt.settings.discoverLarkGroup()
-          pendingLarkDiscovery = found
-          return found
-        }
-        case 'confirmLarkGroup': {
-          if (!pendingLarkDiscovery?.chatId) {
-            throw new Error('No pending group approval.')
-          }
-          const chatId = pendingLarkDiscovery.chatId
-          pendingLarkDiscovery = undefined
-          await rt.settings.confirmLarkGroup(chatId)
-          return
-        }
-        case 'cancelLarkSetup':
-          pendingLarkDiscovery = undefined
-          return rt.settings.cancelLarkSetup()
-        case 'sessions':
-          return listing.listDesktopSessions(
-            rt,
-            request.channel,
-            request.chatId,
-            pinnedWorkspaces,
-            liveSeq(),
-          )
-        case 'createSession': {
-          const wsDefaults = request.input.projectId
-            ? {}
-            : await owner.resolveSessionEngineDefaults(
-                rt,
-                userDataDir,
-                request.input.cwd,
-                request.input.environment,
-              )
-          return bridge.createDesktopSession(rt, request.input, wsDefaults)
-        }
-        case 'renameSession':
-          return bridge.renameDesktopSession(rt, request.input, liveSeq())
-        case 'setSessionArchived':
-          return bridge.setDesktopSessionArchived(rt, request.input, liveSeq())
-        case 'ensureProjectHub':
-          return bridge.ensureLocalProjectHub(rt, request.input)
-        case 'deleteSession': {
-          const deleted = await bridge.deleteDesktopSession(rt, request.input)
-          if (deleted) {
-            const { sessionId } = request.input
-            activeDispatcher?.invalidateSession(sessionId, 'deleted')
-            notificationsController.evictSession(sessionId)
-            sessionHistory.evictSessionEventHistory(rt, sessionId)
-            publish({
-              type: 'channel',
-              channel: 'local',
-              value: { type: 'channel_status', connected: true, reset: true },
-            })
-          }
-          return deleted
-        }
-        case 'connection':
-          return maintenance.readConnectionState(
-            rt,
-            request.channel,
-            conn.disconnected,
-          )
-        case 'submit': {
-          const driver = await maintenance.resolveSubmitDefaultDriver(
-            rt,
-            userDataDir,
-            request,
-          )
-          return bridge.submitDesktopMessage(
-            rt,
-            await stream.isLarkChannelEnabled(rt),
-            clientIdTracker,
-            request,
-            driver,
-          )
-        }
-        case 'stop':
-          return bridge.stopDesktopTarget(rt, request)
-        case 'projects': {
-          const projects = await listing.listDesktopProjects(rt)
-          cachedLocalProjectRoots = maintenance.localProjectRootsFrom(projects)
-          return projects
-        }
-        case 'openProject':
-          return bridge.openLocalDesktopProject(
-            rt,
-            request.input,
-            !request.input.environment || request.input.environment === 'local'
-              ? await resolveGlobalDefaultDriver(rt, userDataDir)
-              : undefined,
-          )
-        case 'removeProject': {
-          const removed = await bridge.removeDesktopProject(rt, request.input)
-          if (removed) {
-            cachedLocalProjectRoots = []
-            sessionHistory.evictSessionEventHistory(rt)
-            publish({
-              type: 'channel',
-              channel: 'local',
-              value: { type: 'channel_status', connected: true, reset: true },
-            })
-          }
-          return removed
-        }
-        case 'readImage':
-          return readImage(rt, request.input, pinnedWorkspaces, current)
-        case 'workspaceActivity':
-          return workspaceActivity(rt, request.input, pinnedWorkspaces)
-        case 'searchMessages':
-        case 'openMessage':
-          return desktopMessageSearch(rt, request, pinnedWorkspaces)
-        case 'messages': {
-          // Let commits and history notifications already queued for this session publish first,
-          // so a read cannot return the row before the commit frame that ordered it.
-          if (activeDispatcher && activeDispatcherRt === rt) {
-            await activeDispatcher.settle(request.input.sessionId)
-          }
-          return bridge.fetchDesktopMessages(rt, request.input, clientIdTracker)
-        }
-        case 'openLarkChat':
-          return maintenance.openEnabledLarkChat(
-            rt,
-            request.chatId,
-            () => stream.isLarkChannelEnabled(rt),
-            (url) => shell.openExternal(url),
-          )
-        case 'trayState':
-          return listing.fetchDesktopTraySnapshot(
-            rt,
-            pinnedWorkspaces,
-            liveSeq(),
-          )
-        case 'listRoutines':
-        case 'createRoutine':
-        case 'editRoutine':
-        case 'cancelRoutine':
-          return handleDesktopRoutineRequest(rt, undefined, request)
-        default:
-          if (mainSession.isMainSessionRequest(request))
-            return mainSession.dispatch(rt, request, (sid) => {
-              activeDispatcher?.invalidateSession(sid)
-              ownershipCache.invalidate(sid)
-            })
-          if (owner.isOwnerRequestMethod(request.method)) {
-            const result = await owner.handleDesktopOwnerRequest(
-              rt,
-              userDataDir,
-              request as owner.OwnerRequest,
-              (resolvedPath) => shell.showItemInFolder(resolvedPath),
-            )
-            if (maintenance.invalidatesLocalProjectCache(request))
-              cachedLocalProjectRoots = []
-            return result
-          }
-          throw new Error('Unknown desktop request')
-      }
-    }
-
     const executeAndRefreshTray = async (
       rt: VelaRuntime,
       request: Request,
       sender?: WebContents,
     ) => {
-      const result = await executeRequest(rt, request, sender)
-      ownershipCache.afterRequest(request, result)
+      const result = await sessionHost.executeRequest(rt, request, {
+        onSettingsRead: () => {
+          const token = hydratedSenders.capture(sender)
+          if (sender && hydratedSenders.claim(sender, token)) {
+            const publishTo = hydrated.createTargetStreamPublisher<
+              Event,
+              WebContents
+            >({
+              channel: EVENT,
+              targetSender: sender,
+              targetToken: token,
+              isDisposed: () => disposed,
+              isCurrent: hydratedSenders.isCurrent,
+              getAllWindows: () => getMainWindows(),
+            })
+            void sessionHost
+              .hydrateRunningStreams(rt, publishTo)
+              .catch(() => {})
+          }
+        },
+      })
       if (
         tray.TRAY_REFRESH_METHODS.has(request.method) ||
         (request.method === 'savePreferences' &&
@@ -654,8 +211,8 @@ export async function startHost(options?: {
         agentDir: conn.agentDir,
         userDataDir,
         appInfo: getAppInfo(),
-        lastRuntimeSettings,
-        cachedLocalProjectRoots,
+        lastRuntimeSettings: sessionHost.getLastRuntimeSettings(),
+        cachedLocalProjectRoots: sessionHost.getCachedLocalProjectRoots(),
         copyText: (text) => clipboard.writeText(text),
         openExternalUrl: openExternalHttpUrl,
         chooseFolder: () =>
@@ -707,9 +264,9 @@ export async function startHost(options?: {
       notificationsController.dispose()
       ipcMain.removeHandler(REQUEST)
       hydratedSenders.dispose()
-      clearTimersAndCache()
+      sessionHost.clearCaches()
       attachments.clearApprovedAttachmentPaths()
-      await eventCatchUp.drain().catch(() => {})
+      await sessionHost.drain().catch(() => {})
     }
 
     const dispose = async () => {
@@ -735,26 +292,18 @@ export async function startHost(options?: {
         }
         trayHost?.refreshMenu()
       },
-      fetchSessionMessages: (input) =>
-        listing.fetchLocalVelaSessionMessages(
-          conn.runtime(),
-          input,
-          clientIdTracker,
-        ),
-      fetchSessionTitle: (sessionId) =>
-        listing.fetchDesktopSessionTitle(conn.runtime(), sessionId),
-      resolveSessionWorkspaceCwd: (sessionId) =>
-        listing.resolveLocalSessionWorkspaceCwd(conn.runtime(), sessionId),
-      listVelaCandidates: (cwd, limit) =>
-        listing.listLocalVelaCandidates(conn.runtime(), cwd, limit),
-      herdrVela: listing.createDesktopHerdrVelaHelpers(() => conn.runtime()),
+      fetchSessionMessages: sessionHost.fetchSessionMessages,
+      fetchSessionTitle: sessionHost.fetchSessionTitle,
+      resolveSessionWorkspaceCwd: sessionHost.resolveSessionWorkspaceCwd,
+      listVelaCandidates: sessionHost.listVelaCandidates,
+      herdrVela: sessionHost.herdrVela,
       dispose,
       beforeQuit,
     }
   } catch (error) {
     trayHost?.dispose()
     ipcMain.removeHandler(REQUEST)
-    clearTimersAndCache()
+    sessionHost.clearCaches()
     notificationsController.dispose()
     await conn.dispose()
     throw error
