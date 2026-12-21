@@ -40,6 +40,7 @@ import {
 import { compileIntelligentUi } from '../src/shared/intelligent-ui/compiler.ts'
 import {
   isVelaUiHandlerRef,
+  VELA_UI_ALL_TYPES,
   type VelaUiNode,
 } from '../src/shared/intelligent-ui/types.ts'
 
@@ -70,6 +71,44 @@ function findNode(
     }
   }
   return null
+}
+
+/**
+ * Waits for a `ComposerDraft` submission to reach an observable settled state
+ * via `draft.subscribe` (plus a bounded fallback check for silent `submitting--`
+ * transitions on accepted sends) with a hard deadline.
+ */
+function waitForDraftCondition(
+  draft: ReturnType<typeof composerDraft>,
+  predicate: () => boolean,
+  timeoutMs = 2000,
+): Promise<void> {
+  if (predicate()) return Promise.resolve()
+  return new Promise((resolveDone, rejectDone) => {
+    let settled = false
+    const finish = (err?: Error) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      clearInterval(poll)
+      unsubscribe()
+      if (err) rejectDone(err)
+      else resolveDone()
+    }
+    const check = () => {
+      if (predicate()) finish()
+    }
+    const unsubscribe = draft.subscribe(check)
+    const poll = setInterval(check, 5)
+    const timer = setTimeout(() => {
+      finish(
+        new Error(
+          `Timed out after ${timeoutMs} ms waiting for ComposerDraft to settle`,
+        ),
+      )
+    }, timeoutMs)
+    check()
+  })
 }
 
 afterEach(async () => {
@@ -118,6 +157,16 @@ describe('Desktop Composer /ui slash command (Projects & Herdr 5 engines)', () =
       expect(expanded.expandedText).toContain('For this turn only')
       expect(expanded.expandedText).toContain('intelligent-ui')
       expect(expanded.expandedText).toContain('```vela-ui')
+      // Self-contained fallback contract works on fresh installs without installed SKILL.md
+      expect(expanded.expandedText).toContain('useState')
+      expect(expanded.expandedText).toContain('sendToAgent(text)')
+      expect(expanded.expandedText).toContain('copyText(text)')
+      expect(expanded.expandedText).toContain('Never use `import`')
+      expect(expanded.expandedText).toContain('`style`')
+      expect(expanded.expandedText).toContain('`className`')
+      for (const primitive of VELA_UI_ALL_TYPES) {
+        expect(expanded.expandedText).toContain(primitive)
+      }
     }
   })
 
@@ -202,46 +251,60 @@ describe('Desktop Composer /ui slash command (Projects & Herdr 5 engines)', () =
 
     const delivered: string[] = []
     let acceptSend = false
+    let commandSettled = false
+    let deliverCount = 0
     const makeCommand = (capturedRaw: string) => async () => {
       const res = await executeDesktopSlashCommand({ rawText: capturedRaw })
+      commandSettled = true
       return res.rewrittenText !== undefined
         ? { handled: res.handled, rewrittenBody: res.rewrittenText }
         : res.handled
     }
 
+    commandSettled = false
     draft.submit(
       draft.text,
       async (body) => {
         delivered.push(body)
+        deliverCount++
         return acceptSend
       },
       () => true,
       makeCommand(draft.text),
     )
-    await new Promise((r) => setTimeout(r, 15))
+    await waitForDraftCondition(
+      draft,
+      () => commandSettled && deliverCount === 1 && !draft.transient,
+    )
     expect(delivered).toEqual([formatUiTurnPrompt('capacity calculator')])
     // Original user input restored (never polluted with the per-turn expansion suffix)
     expect(draft.text).toBe('/ui capacity calculator')
 
     // Successful submit clears the draft and delivers the expanded per-turn message
     acceptSend = true
+    commandSettled = false
     draft.submit(
       draft.text,
       async (body) => {
         delivered.push(body)
+        deliverCount++
         return acceptSend
       },
       () => true,
       makeCommand(draft.text),
     )
-    await new Promise((r) => setTimeout(r, 15))
+    await waitForDraftCondition(
+      draft,
+      () => commandSettled && deliverCount === 2 && !draft.transient,
+    )
     expect(delivered).toHaveLength(2)
     expect(delivered[1]).toBe(formatUiTurnPrompt('capacity calculator'))
     expect(draft.text).toBe('')
 
-    // Bare `/ui` never invokes onSend
+    // Bare `/ui` resolves handled=true and never invokes onSend
     draft.write('/ui')
     const bareSent: string[] = []
+    let bareCommandHandled: boolean | undefined
     draft.submit(
       draft.text,
       async (body) => {
@@ -251,10 +314,15 @@ describe('Desktop Composer /ui slash command (Projects & Herdr 5 engines)', () =
       () => true,
       async () => {
         const res = await executeDesktopSlashCommand({ rawText: '/ui' })
+        bareCommandHandled = res.handled
         return res.handled
       },
     )
-    await new Promise((r) => setTimeout(r, 15))
+    await waitForDraftCondition(
+      draft,
+      () => bareCommandHandled === true && !draft.transient,
+    )
+    expect(bareCommandHandled).toBe(true)
     expect(bareSent).toEqual([])
   })
 

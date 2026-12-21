@@ -46,14 +46,22 @@ export function parseUiSlashCommand(text: string): ParsedUiSlashCommand | null {
   }
 }
 
+const UI_TURN_FALLBACK_CONTRACT = [
+  '[For this turn only: use the `intelligent-ui` skill if available; otherwise follow this contract and reply with a brief Markdown summary followed by one fenced ```vela-ui JSX block.',
+  'Entry: shorthand `const [x, setX] = useState(...); return (<Stack gap="md">...</Stack>)` or `export default function App()`.',
+  'Pre-injected globals (no `import`): `useState`/`useMemo`/`useRef`/`useEffect`, `setTimeout`/`setInterval`, user-click `sendToAgent(text)`/`copyText(text)`, and capitalized primitives ONLY (`Stack`, `Row`, `Grid`, `Divider`, `Card`, `Heading`, `Text`, `Metric`, `Badge`, `Table`, `Chart`, `Diff`, `Steps`, `Tabs`, `Slider`, `Toggle`, `Input`, `Select`, `Choice`, `Button`, plus `Svg`/`G`/`Rect`/`Circle`/`Line`/`Path`/`SvgText` with semantic tones `neutral|muted|accent|positive|warning|danger` and SVG colors `none|ink|muted|subtle|surface|paper|hairline|accent|done|positive|warning|danger|chart1..chart4`).',
+  'Never use `import`, `fetch`, lowercase HTML/SVG tags, `style`, `className`, `href`, or raw hex/rgb colors.]',
+].join(' ')
+
 /**
  * Formats a compact per-turn user message pointing to the shared `intelligent-ui`
- * skill and requesting a concise Markdown summary followed by a `vela-ui` block.
- * Scoped explicitly to this turn so cached system prompts and later turns stay unaffected.
+ * skill (when installed) with a self-contained inline fallback contract so fresh
+ * Desktop installs work immediately without auto-installing skills or modifying
+ * cached system prompts / tool schemas.
  */
 export function formatUiTurnPrompt(request: string): string {
   const clean = request.trim()
-  return `${clean}\n\n[For this turn only: use the \`intelligent-ui\` skill and reply with a brief Markdown summary followed by one fenced \`\`\`vela-ui interactive block.]`
+  return `${clean}\n\n${UI_TURN_FALLBACK_CONTRACT}`
 }
 
 /**
