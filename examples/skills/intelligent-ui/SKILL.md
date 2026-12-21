@@ -5,7 +5,7 @@ description: Build interactive inline Vela UI views inside ```vela-ui JSX blocks
 
 # Vela Intelligent UI (`vela-ui`)
 
-Render lightweight, theme-native interactive UIs inline inside chat with one fenced `vela-ui` JSX block. Desktop and iOS 26 execute the block in an isolated JS VM (QuickJS-NG / JavaScriptCore) and map primitives directly to native Vela controls.
+Render lightweight, theme-native interactive UIs inline inside chat with one fenced `vela-ui` JSX block. Vela Desktop and iOS 26 parse `vela-ui` blocks natively in both Projects and CLI/Herdr panes (QuickJS-NG / JavaScriptCore) and map primitives directly to native Vela controls.
 
 ## Contract & Sandbox Rules
 
@@ -55,7 +55,8 @@ Shared enums: `tone = "neutral" | "muted" | "accent" | "positive" | "warning" | 
 1. **Brief prose first**: Write 1–3 concise Markdown sentences with the conclusion BEFORE the `vela-ui` fence so CLI, Lark, and plain-text readers stay complete.
 2. **No invented image URLs**: Draw concept visuals with `Svg`, `Chart`, `Steps`, or `mermaid`.
 3. **Zero dead controls**: Every interactive control must update live derived output or pair with a `Button` calling `sendToAgent(...)` / `copyText(...)`. Skip redundant outer `Card` wrappers around the root `Stack`.
-- **When NOT to use `vela-ui`**: Use ```` ```mermaid ```` for flowcharts/sequence/state/ER diagrams; use ```` ```html ```` / ```` ```jsx ```` Artifacts (side drawer) for 3D/Canvas/Web Audio/multi-file/full-page apps.
+4. **Prefer inline `vela-ui` over HTML artifacts — even inside CLI / Herdr panes**: Vela Desktop and iOS 26 render ```` ```vela-ui ```` directly from CLI agent transcripts (`claude`, `codex`, `pi`, `agy`, `vela`). Do **not** switch to standalone HTML files or external browser-artifact publishers (such as `publish_artifact`) just because your CLI wrapper says replies are read in a terminal or editor; the brief prose above the fence already covers plain-terminal readers.
+- **When NOT to use `vela-ui`**: Use ```` ```mermaid ```` for flowcharts/sequence/state/ER diagrams; use HTML/Artifact views only for 3D/Canvas/Web Audio, multi-file apps, or full-page tools that exceed the 18 primitives.
 
 ## Verified Examples
 
