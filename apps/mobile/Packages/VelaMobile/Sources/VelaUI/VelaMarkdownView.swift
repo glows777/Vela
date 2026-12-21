@@ -9,19 +9,30 @@ import UIKit
 public struct VelaMarkdownView: View {
     public let markdown: String
     public var textSize: ChatTextSize
+    /// Optional tone tint for the body ink (defaults to the palette ink).
+    public var foreground: Color?
+    /// Optional body point size override (defaults to `textSize.pointSize`).
+    public var pointSize: CGFloat?
 
     @Environment(\.colorScheme) private var colorScheme
 
-    public init(markdown: String, textSize: ChatTextSize = .default) {
+    public init(
+        markdown: String,
+        textSize: ChatTextSize = .default,
+        foreground: Color? = nil,
+        pointSize: CGFloat? = nil
+    ) {
         self.markdown = markdown
         self.textSize = textSize
+        self.foreground = foreground
+        self.pointSize = pointSize
     }
 
     public var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
         StructuredText(markdown: markdown, syntaxExtensions: [.math])
-            .font(.system(size: textSize.pointSize))
-            .foregroundStyle(colors.ink)
+            .font(.system(size: pointSize ?? textSize.pointSize))
+            .foregroundStyle(foreground ?? colors.ink)
             // Innermost `.environment(\.codeBlockStyle)` wins over `.structuredTextStyle(.gitHub)`.
             .textual.codeBlockStyle(VelaMonoCodeBlockStyle(colors: colors))
             .textual.structuredTextStyle(.gitHub)

@@ -406,6 +406,32 @@ describe('Canonical intelligent-ui SKILL.md contract & verified examples', () =>
         expect(dispatched.actions![0]!.type).toBe('sendToAgent')
         expect(dispatched.actions![0]!.text.length).toBeGreaterThan(10)
       }
+
+      // Example 1 exercises reactive <Markdown> prose + hoisted helpers end-to-end.
+      if (i === 0) {
+        const prose = findNode(tree.root, (n) => n.type === 'Markdown')
+        expect(prose?.children.join('')).toContain(
+          'At **400 rps** the *balanced* tier needs **3 pods** (`$144/mo`)',
+        )
+        const slider = findNode(tree.root, (n) => n.type === 'Slider')
+        const onChange = slider?.props.onChange
+        expect(isVelaUiHandlerRef(onChange)).toBe(true)
+        if (isVelaUiHandlerRef(onChange)) {
+          const moved = await pool.dispatch({
+            instanceId: `skill-example-${i}`,
+            handlerId: onChange.__velaHandler,
+            args: [900],
+          })
+          expect(moved.status).toBe('ready')
+          const live = findNode(
+            moved.tree?.root ?? null,
+            (n) => n.type === 'Markdown',
+          )
+          expect(live?.children.join('')).toContain(
+            'At **900 rps** the *balanced* tier needs **5 pods** (`$240/mo`)',
+          )
+        }
+      }
     }
   })
 

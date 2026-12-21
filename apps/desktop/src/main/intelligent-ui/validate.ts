@@ -108,6 +108,29 @@ function validatePropValue(value: unknown, depth: number): VelaUiPropValue {
   )
 }
 
+/**
+ * Caps one `<Markdown>` node at `maxMarkdownBytes` UTF-8 bytes across its
+ * `content` prop and string children so large documents never ride the VNode IPC.
+ */
+function assertMarkdownWithinBudget(
+  props: Readonly<Record<string, VelaUiPropValue>>,
+  children: readonly unknown[],
+): void {
+  let bytes =
+    typeof props.content === 'string'
+      ? Buffer.byteLength(props.content, 'utf8')
+      : 0
+  for (const child of children) {
+    if (typeof child === 'string') bytes += Buffer.byteLength(child, 'utf8')
+  }
+  if (bytes > VELA_UI_LIMITS.maxMarkdownBytes) {
+    throw new SandboxValidationError(
+      'node_limit',
+      `<Markdown> content exceeded ${VELA_UI_LIMITS.maxMarkdownBytes} UTF-8 bytes (${bytes}).`,
+    )
+  }
+}
+
 function validateNode(
   raw: unknown,
   depth: number,
@@ -182,6 +205,8 @@ function validateNode(
       cleanProps[k] = validatePropValue(v, 0)
     }
   }
+
+  if (type === 'Markdown') assertMarkdownWithinBudget(cleanProps, children)
 
   const cleanChildren: VelaUiChild[] = children.map((child) => {
     if (typeof child === 'string') return child

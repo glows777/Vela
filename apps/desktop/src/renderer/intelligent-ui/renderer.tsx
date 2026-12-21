@@ -19,6 +19,7 @@ import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { FluidSlot, VelaUiPreparing } from './fluid-slot.tsx'
 import { VelaChart } from './primitive-chart.tsx'
+import { VelaMarkdown } from './primitive-markdown.tsx'
 import { VelaDiff, VelaSteps, VelaTable } from './primitives-data.tsx'
 import {
   VelaButton,
@@ -84,7 +85,7 @@ function renderNode(
     case 'Divider':
       return <VelaDivider key={node.key} props={node.props} />
 
-    // Information (5)
+    // Information (6)
     case 'Card':
       return (
         <VelaCard key={node.key} props={node.props}>
@@ -102,6 +103,14 @@ function renderNode(
         <VelaText key={node.key} props={node.props}>
           {renderChildren()}
         </VelaText>
+      )
+    case 'Markdown':
+      return (
+        <VelaMarkdown
+          key={node.key}
+          props={node.props}
+          nodeChildren={node.children}
+        />
       )
     case 'Metric':
       return <VelaMetric key={node.key} props={node.props} />

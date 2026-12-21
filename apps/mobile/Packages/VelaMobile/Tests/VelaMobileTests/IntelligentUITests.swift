@@ -16,7 +16,7 @@ struct IntelligentUITests {
     /// Loads the live canonical `VELA_UI_RUNTIME_SOURCE` from `apps/desktop/src/shared/intelligent-ui/runtime-source.ts`
     /// and substitutes its 6 compile-time limit/allowlist constants so Swift tests execute the exact
     /// same runtime JS that Desktop QuickJS-NG and Mobile Bridge serve.
-    private static func loadCanonicalRuntimeSource() throws -> String {
+    static func loadCanonicalRuntimeSource() throws -> String {
         let testFile = URL(fileURLWithPath: #filePath)
         // .../apps/mobile/Packages/VelaMobile/Tests/VelaMobileTests/IntelligentUITests.swift
         let repoRoot = testFile
