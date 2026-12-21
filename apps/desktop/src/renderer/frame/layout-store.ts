@@ -419,9 +419,7 @@ export function useLayoutSelector<T>(
     cache.hasValue = true
     return nextValue
   }
-  return useSyncExternalStore(subscribe, getSnapshot, () =>
-    selector(DEFAULT_SNAPSHOT),
-  )
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 
 export function setLayoutSidebarWidth(width: number | null): void {
