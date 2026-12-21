@@ -12,7 +12,6 @@ const SIDEBAR_MIN_WIDTH = 180
 const SIDEBAR_MAX_WIDTH = 420
 const RAIL_MIN_WIDTH = 340
 const INSPECTOR_MIN_WIDTH = 320
-const TERMINAL_DRAWER_MIN_HEIGHT = 120
 const STRICT_INT_RE = /^\d+$/
 
 export type LayoutHerdrSortMode = 'space' | 'time' | 'status' | 'name'
@@ -22,7 +21,6 @@ export interface LayoutSnapshot {
   railWidth: number | null
   inspectorWidth: number | null
   herdrSidebarSort: LayoutHerdrSortMode
-  terminalDrawerHeight: number | null
   threadsDrawerByProject: Record<string, boolean>
   inspectorTabByScope: Record<string, string>
 }
@@ -33,7 +31,6 @@ interface PersistedLayoutRecord {
   railWidth?: number | null
   inspectorWidth?: number | null
   herdrSidebarSort?: LayoutHerdrSortMode
-  terminalDrawerHeight?: number | null
   threadsDrawerByProject?: Record<string, boolean>
   threadsDrawerOrder?: string[]
   inspectorTabByScope?: Record<string, string>
@@ -45,7 +42,6 @@ const DEFAULT_SNAPSHOT: LayoutSnapshot = {
   railWidth: null,
   inspectorWidth: null,
   herdrSidebarSort: 'space',
-  terminalDrawerHeight: null,
   threadsDrawerByProject: {},
   inspectorTabByScope: {},
 }
@@ -56,11 +52,7 @@ interface InternalLayoutState {
   inspectorTabOrder: string[]
   /** Tracks which fields were explicitly written into `vela:layout:v1`. */
   explicitKeys: Set<
-    | 'sidebarWidth'
-    | 'railWidth'
-    | 'inspectorWidth'
-    | 'herdrSidebarSort'
-    | 'terminalDrawerHeight'
+    'sidebarWidth' | 'railWidth' | 'inspectorWidth' | 'herdrSidebarSort'
   >
 }
 
@@ -167,11 +159,7 @@ function loadInternalState(throwOnStorageError = false): InternalLayoutState {
   if (signature === lastSignature) return cachedInternal
 
   const explicitKeys = new Set<
-    | 'sidebarWidth'
-    | 'railWidth'
-    | 'inspectorWidth'
-    | 'herdrSidebarSort'
-    | 'terminalDrawerHeight'
+    'sidebarWidth' | 'railWidth' | 'inspectorWidth' | 'herdrSidebarSort'
   >()
   let parsedV1: Record<string, unknown> | null = null
   const rawV1 = storage.getItem(LAYOUT_STORAGE_KEY)
@@ -244,25 +232,16 @@ function loadInternalState(throwOnStorageError = false): InternalLayoutState {
     )
   }
 
+  const rawLegacySort = storage.getItem(LEGACY_HERDR_SORT_KEY)
+  const parsedLegacySort = parseSortMode(rawLegacySort)
   let herdrSidebarSort: LayoutHerdrSortMode = 'space'
-  if (parsedV1 && Object.hasOwn(parsedV1, 'herdrSidebarSort')) {
+  if (rawLegacySort !== null && parsedLegacySort === undefined) {
+    herdrSidebarSort = 'space'
+  } else if (parsedV1 && Object.hasOwn(parsedV1, 'herdrSidebarSort')) {
     explicitKeys.add('herdrSidebarSort')
     herdrSidebarSort = parseSortMode(parsedV1.herdrSidebarSort) ?? 'space'
   } else {
-    herdrSidebarSort =
-      parseSortMode(storage.getItem(LEGACY_HERDR_SORT_KEY)) ?? 'space'
-  }
-
-  let terminalDrawerHeight: number | null = null
-  if (parsedV1 && Object.hasOwn(parsedV1, 'terminalDrawerHeight')) {
-    explicitKeys.add('terminalDrawerHeight')
-    terminalDrawerHeight =
-      parsedV1.terminalDrawerHeight === null
-        ? null
-        : parseIntInRange(
-            parsedV1.terminalDrawerHeight,
-            TERMINAL_DRAWER_MIN_HEIGHT,
-          )
+    herdrSidebarSort = parsedLegacySort ?? 'space'
   }
 
   const threads = normalizeLruMap(
@@ -281,7 +260,6 @@ function loadInternalState(throwOnStorageError = false): InternalLayoutState {
     railWidth,
     inspectorWidth,
     herdrSidebarSort,
-    terminalDrawerHeight,
     threadsDrawerByProject: threads.map,
     inspectorTabByScope: inspectorTabs.map,
   }
@@ -317,9 +295,6 @@ function persistState(
         : {}),
       ...(next.explicitKeys.has('herdrSidebarSort')
         ? { herdrSidebarSort: next.snapshot.herdrSidebarSort }
-        : {}),
-      ...(next.explicitKeys.has('terminalDrawerHeight')
-        ? { terminalDrawerHeight: next.snapshot.terminalDrawerHeight }
         : {}),
       ...(next.threadsDrawerOrder.length > 0
         ? {
@@ -508,21 +483,6 @@ export function setLayoutHerdrSidebarSort(mode: LayoutHerdrSortMode): void {
     },
     { key: LEGACY_HERDR_SORT_KEY, value: mode },
   )
-}
-
-export function setLayoutTerminalDrawerHeight(height: number | null): void {
-  const cur = loadInternalState()
-  const normalized =
-    height === null
-      ? null
-      : Math.max(TERMINAL_DRAWER_MIN_HEIGHT, Math.round(height))
-  const explicitKeys = new Set(cur.explicitKeys)
-  explicitKeys.add('terminalDrawerHeight')
-  persistState({
-    ...cur,
-    explicitKeys,
-    snapshot: { ...cur.snapshot, terminalDrawerHeight: normalized },
-  })
 }
 
 export function setLayoutThreadsDrawerOpen(

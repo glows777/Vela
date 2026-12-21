@@ -1081,6 +1081,7 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
 
     // Switch to Pi while Claude change is in flight, then resolve Claude's stale change.
     await agents.getByRole('button', { name: /Pi Agent/ }).click()
+    await modelDialog.waitFor({ state: 'hidden' })
     await page.waitForFunction(
       () =>
         document
@@ -1123,7 +1124,13 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
         },
         { c: code, m: msg },
       )
-      if (!(await modelDialog.isVisible())) {
+      const popoverOpen = await page.evaluate(() =>
+        Boolean(
+          document.querySelector('dialog[aria-label="Model"]:popover-open'),
+        ),
+      )
+      if (!popoverOpen) {
+        await modelDialog.waitFor({ state: 'hidden' })
         await modelBtn.click()
         await modelDialog.waitFor()
       }
