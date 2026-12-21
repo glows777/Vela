@@ -7,9 +7,14 @@ import { type ReactNode, useCallback, useContext, useMemo } from 'react'
 import type { Message, Project, Session } from '../../shared/bridge.ts'
 import { formatVelaOpenArtifactsSession } from '../../shared/open-artifacts.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
+import {
+  AssistantImageContext,
+  type AssistantImageReader,
+} from '../components/assistant-image-context.ts'
 import { isSessionRunning } from '../format.ts'
 import { ProjectIntelligentUiProvider } from '../intelligent-ui/index.ts'
 import { InspectorNavigation } from '../session/inspector-navigation.ts'
+import { vela } from '../vela.ts'
 import { SessionArtifactsContext } from './artifact-context.tsx'
 import { prependActiveOpenArtifactContext } from './open-artifacts-store.ts'
 import {
@@ -114,6 +119,24 @@ export function ProjectSessionArtifactsProvider({
     onSendFeedback: handleSendFeedback,
   })
 
+  const assistantImages = useMemo<AssistantImageReader | null>(
+    () =>
+      isLocalWorkspace
+        ? {
+            scopeKey: `session:${session.sessionId}`,
+            readImage: (path, opts) =>
+              typeof vela?.readWorkspaceImage === 'function'
+                ? vela.readWorkspaceImage({
+                    sessionId: session.sessionId,
+                    path,
+                    ...(opts?.thumbnail ? { thumbnail: true } : {}),
+                  })
+                : Promise.resolve(undefined),
+          }
+        : null,
+    [isLocalWorkspace, session.sessionId],
+  )
+
   return (
     <ProjectIntelligentUiProvider
       session={session}
@@ -122,7 +145,9 @@ export function ProjectSessionArtifactsProvider({
       onError={onError}
     >
       <SessionArtifactsContext.Provider value={contextValue}>
-        {children}
+        <AssistantImageContext.Provider value={assistantImages}>
+          {children}
+        </AssistantImageContext.Provider>
       </SessionArtifactsContext.Provider>
     </ProjectIntelligentUiProvider>
   )

@@ -329,6 +329,9 @@ export interface DesktopBridge
   readOutputImage(
     input: import('./images.ts').ReadOutputImageInput,
   ): Promise<string | undefined>
+  readWorkspaceImage?(
+    input: import('./images.ts').ReadWorkspaceImageInput,
+  ): Promise<string | undefined>
   loadExternalImage(url: string): Promise<string>
   /** Resolves the OS path of a dropped File object when available in Electron. */
   getDroppedFilePath?(file: File): string | undefined
@@ -484,7 +487,10 @@ export type Request =
   | { method: 'chooseFiles' }
   | {
       method: 'readImage'
-      input: UserImageRequest | import('./images.ts').ReadOutputImageInput
+      input:
+        | UserImageRequest
+        | import('./images.ts').ReadOutputImageInput
+        | import('./images.ts').ReadWorkspaceImageInput
     }
   | { method: 'loadExternalImage'; url: string }
   | { method: 'messages'; input: MessagesInput }

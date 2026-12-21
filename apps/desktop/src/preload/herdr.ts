@@ -99,6 +99,15 @@ export function createHerdrBridge(): HerdrBridge<Message> {
           ? { thumbnail: options.thumbnail }
           : {}),
       }),
+    readAssistantImage: (terminal, path, options) =>
+      ask({
+        method: 'readAssistantImage',
+        terminal,
+        path,
+        ...(options?.thumbnail !== undefined
+          ? { thumbnail: options.thumbnail }
+          : {}),
+      }),
     readScreen: (terminal) => ask({ method: 'readScreen', terminal }),
     openInHerdr: (terminal) => ask({ method: 'openInHerdr', terminal }),
     renameSpace: (input) => ask({ method: 'renameSpace', input }),
