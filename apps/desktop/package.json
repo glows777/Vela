@@ -29,6 +29,7 @@
   },
   "dependencies": {
     "@glows777/vela": "workspace:*",
+    "@jitl/quickjs-ng-wasmfile-release-sync": "0.32.0",
     "@modelcontextprotocol/ext-apps": "1.7.5",
     "@openartifactsai/cli": "0.32.1",
     "@openartifactsai/harness-kit": "0.32.1",
@@ -46,6 +47,7 @@
     "lucide-react": "1.73.0",
     "mermaid": "13.0.0",
     "motion": "14.14.0",
+    "quickjs-emscripten-core": "0.32.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-markdown": "10.1.0",
