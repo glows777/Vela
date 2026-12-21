@@ -65,17 +65,6 @@ struct IntelligentUIMarkdownTests {
 
     // MARK: - Sanitizer
 
-    @Test("Sanitizer collapses images to alt text (zero remote loads)")
-    func sanitizerStripsImages() {
-        let out = VelaUiMarkdownSanitizer.sanitize(
-            "Trend: ![p95 trend](https://tracker.example/pixel.gif \"t\") and ![logo][ref] and [![badge](https://x.example/b.svg)](https://ok.example)\n\n[ref]: https://cdn.example/logo.png"
-        )
-        #expect(!out.contains("!["))
-        #expect(!out.contains("tracker.example"))
-        #expect(!out.contains("x.example"))
-        #expect(out.contains("Trend: p95 trend and logo and [badge](https://ok.example)"))
-    }
-
     @Test("Sanitizer keeps only http, https, and mailto links active")
     func sanitizerNeutralizesUnsafeLinks() {
         let input = """
@@ -109,8 +98,8 @@ struct IntelligentUIMarkdownTests {
         #expect(!VelaUiMarkdownSanitizer.isAllowedLink("/relative/path"))
     }
 
-    @Test("Sanitizer removes raw HTML but leaves standard Markdown, code, and math intact")
-    func sanitizerStripsHtmlAndPreservesMarkdown() {
+    @Test("Sanitizer leaves standard Markdown, raw HTML, images, code, and math byte-for-byte intact")
+    func sanitizerPreservesNonLinkMarkdown() {
         let markdown = """
         ### Plan
         Pick **8 cores** for *steady* load, run `bun test`, see [docs](https://example.com).
@@ -120,7 +109,8 @@ struct IntelligentUIMarkdownTests {
         | Tier | Pods |
         | --- | --- |
         | lean | 2 |
-        Math: $E = mc^2$ and `<b>kept</b>` and `[x](javascript:kept)`.
+        Math: $E = mc^2$ and `<b>kept</b>` and `[x](javascript:kept)` and Array<String>.
+        Raw <b>html</b> stays literal; ![chart](https://x.example/c.png) is left to the image loader.
         """
         #expect(VelaUiMarkdownSanitizer.sanitize(markdown) == markdown)
 
@@ -134,20 +124,12 @@ struct IntelligentUIMarkdownTests {
         """
         #expect(VelaUiMarkdownSanitizer.sanitize(fenced) == fenced)
 
-        let html = VelaUiMarkdownSanitizer.sanitize(
-            "Safe <script>alert(1)</script> text <img src=x onerror=\"alert(2)\"> <!-- hidden --> <iframe src=\"https://evil.example\"></iframe> end a < b && c > d"
-        )
-        #expect(!html.contains("<script"))
-        #expect(!html.contains("<img"))
-        #expect(!html.contains("<iframe"))
-        #expect(!html.contains("onerror"))
-        #expect(!html.contains("hidden"))
-        #expect(html.contains("Safe"))
-        #expect(html.contains("a < b && c > d"))
-
-        // Code spans in a link label cannot smuggle an unsafe destination past the mask.
+        // Code spans in a link label cannot smuggle an unsafe destination past the mask,
+        // and a code span never swallows the next paragraph.
         let smuggled = VelaUiMarkdownSanitizer.sanitize("[`run`](javascript:alert(1)) and \u{E000}0\u{E001}")
         #expect(smuggled == "`run` and 0")
+        let crossParagraph = VelaUiMarkdownSanitizer.sanitize("a ` b\n\n[x](javascript:alert(1))\n\nc ` d")
+        #expect(crossParagraph == "a ` b\n\nx\n\nc ` d")
     }
 
     // MARK: - JavaScriptCore Reactivity
@@ -193,3 +175,62 @@ struct IntelligentUIMarkdownTests {
         await sandbox.dispose()
     }
 }
+
+#if os(iOS)
+import os
+import SwiftUI
+import Textual
+import UIKit
+
+/// Records every image URL an outer loader is asked for, and never fetches.
+private struct RecordingImageLoader: AttachmentLoader {
+    let seen: OSAllocatedUnfairLock<Set<String>>
+
+    func attachment(
+        for url: URL,
+        text: String,
+        environment: ColorEnvironmentValues
+    ) async throws -> VelaUiBlockedImageLoader.NoAttachment {
+        seen.withLock { _ = $0.insert(url.absoluteString) }
+        throw VelaUiBlockedImageLoader.Blocked()
+    }
+}
+
+@Suite("Intelligent UI <Markdown> image loading (iOS)")
+@MainActor
+struct IntelligentUIMarkdownImageTests {
+    @Test("<Markdown> overrides any outer image loader, so its images are never requested")
+    func markdownViewNeverUsesOuterImageLoader() async throws {
+        let seen = OSAllocatedUnfairLock<Set<String>>(initialState: [])
+        let control = "https://control.example/c.png"
+        let evil = "https://evil.example/px.png"
+        let node = VelaUiNode(
+            key: "Markdown[0]",
+            nodeType: .markdown,
+            props: [:],
+            children: [.text("Pixel ![px](\(evil)) and nested ![[[x]]](\(evil)) here")]
+        )
+        let root = VStack {
+            // Control: plain chat Markdown inherits the outer loader, proving the probe works.
+            VelaMarkdownView(markdown: "Control ![c](\(control))")
+            VelaUiMarkdownView(node: node, palette: .forScheme(.light), textSize: .default)
+        }
+        .textual.imageAttachmentLoader(RecordingImageLoader(seen: seen))
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = UIHostingController(rootView: root)
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !seen.withLock({ $0.contains(control) }), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        // Both views resolve attachments in the same render pass; give stragglers a beat.
+        try await Task.sleep(for: .milliseconds(200))
+        let requested = seen.withLock { $0 }
+        #expect(requested.contains(control), "control image never resolved; probe is not exercising Textual")
+        #expect(!requested.contains(evil))
+    }
+}
+#endif

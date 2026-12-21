@@ -1,17 +1,15 @@
 import Foundation
 
-// MARK: - `<Markdown>` Primitive Sanitizer (platform-neutral, unit-tested on macOS)
+// MARK: - `<Markdown>` Link Sanitizer (platform-neutral, unit-tested on macOS)
 
-/// Neutralizes the parts of sandbox-produced Markdown that could reach outside the
-/// Intelligent UI sandbox before it is handed to the native Markdown renderer:
+/// Collapses non-allowlisted links in sandbox-produced Markdown to their plain label so
+/// `<Markdown>` matches Desktop, where only `http:` / `https:` links are interactive and every
+/// other scheme or relative path renders as inert text. iOS additionally keeps `mailto:`.
 ///
-/// - images (`![alt](url)`, `![alt][ref]`) collapse to their alt text (zero remote loads);
-/// - inline links, autolinks, and reference definitions keep only `http:`, `https:`,
-///   and `mailto:` destinations; every other scheme or relative path becomes plain text;
-/// - raw HTML tags and comments are removed.
-///
-/// Fenced code blocks and inline code spans pass through byte-for-byte, so code samples,
-/// nested `vela-ui` fences, and math stay intact (and are never executed or recursed into).
+/// This is a display-level pass: the security guarantees live in `VelaUiMarkdownView`
+/// (an `openURL` allowlist guard and an image loader that never fetches). Raw HTML is left
+/// alone because the Markdown parser already shows it as literal text. Fenced code blocks and
+/// inline code spans pass through byte-for-byte.
 public enum VelaUiMarkdownSanitizer {
     static let allowedLinkSchemes: Set<String> = ["http", "https", "mailto"]
 
@@ -79,35 +77,25 @@ public enum VelaUiMarkdownSanitizer {
         return trimmed.dropFirst(run).allSatisfy { $0 == " " || $0 == "\t" || $0 == "\r" }
     }
 
-    // MARK: - Prose
+    // MARK: - Links
 
     private static let maskOpen: Character = "\u{E000}"
     private static let maskClose: Character = "\u{E001}"
 
-    // One or two levels of balanced parentheses inside a link destination.
-    private static let destination = #"\s*(<[^<>\n]*>|(?:[^()\s]|\((?:[^()\s]|\([^()\s]*\))*\))*)(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*"#
-    private static let label = #"((?:[^\[\]]|\[[^\[\]]*\])*)"#
-
+    // Code spans never cross a blank line (CommonMark ends them at the paragraph).
     private static let codeSpanRegex = try! NSRegularExpression(
-        pattern: #"(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)"#
+        pattern: #"(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\n)[\s\S])*?(?<!`)\1(?!`)"#
     )
-    private static let inlineImageRegex = try! NSRegularExpression(
-        pattern: #"!\["# + label + #"\]\("# + destination + #"\)"#
-    )
-    private static let otherImageRegex = try! NSRegularExpression(
-        pattern: #"!\["# + label + #"\](?:\[[^\[\]]*\])?"#
-    )
+    // `[label](destination "title")` with up to two levels of balanced parentheses.
+    // A leading `!` (image) is left to the image loader in `VelaUiMarkdownView`.
     private static let inlineLinkRegex = try! NSRegularExpression(
-        pattern: #"\["# + label + #"\]\("# + destination + #"\)"#
+        pattern: #"(?<!!)\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\(\s*(<[^<>\n]*>|(?:[^()\s]|\((?:[^()\s]|\([^()\s]*\))*\))*)(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)"#
     )
     private static let referenceDefinitionRegex = try! NSRegularExpression(
         pattern: #"(?m)^ {0,3}\[[^\[\]\n]+\]:\s*(<[^<>\n]*>|\S+)[^\n]*"#
     )
     private static let schemeAutolinkRegex = try! NSRegularExpression(
         pattern: #"<([A-Za-z][A-Za-z0-9+.-]{1,31}:[^<>\s]*)>"#
-    )
-    private static let htmlRegex = try! NSRegularExpression(
-        pattern: #"<!--[\s\S]*?-->|</?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?/?>"#
     )
 
     private static func sanitizeProse(_ chunk: String) -> String {
@@ -118,9 +106,6 @@ public enum VelaUiMarkdownSanitizer {
             spans.append(ns.substring(with: match.range))
             return "\(maskOpen)\(spans.count - 1)\(maskClose)"
         }
-
-        text = replace(inlineImageRegex, in: text) { match, ns in ns.substring(with: match.range(at: 1)) }
-        text = replace(otherImageRegex, in: text) { match, ns in ns.substring(with: match.range(at: 1)) }
         text = replace(inlineLinkRegex, in: text) { match, ns in
             isAllowedLink(ns.substring(with: match.range(at: 2)))
                 ? ns.substring(with: match.range)
@@ -133,8 +118,6 @@ public enum VelaUiMarkdownSanitizer {
             let target = ns.substring(with: match.range(at: 1))
             return isAllowedLink(target) ? ns.substring(with: match.range) : target
         }
-        text = replace(htmlRegex, in: text) { _, _ in "" }
-
         return restoreMasks(text, spans: spans)
     }
 
@@ -176,12 +159,34 @@ public enum VelaUiMarkdownSanitizer {
 
 #if os(iOS)
 import SwiftUI
+import Textual
 import VelaProtocol
 
 // MARK: - `<Markdown>` Native View
 
-/// Reactive prose primitive: sanitized Markdown rendered through the chat `VelaMarkdownView`
-/// (Textual) with semantic tone tinting, `size="sm"`, and an `openURL` allowlist guard.
+/// Image loader for sandboxed `<Markdown>`: refuses every URL before any I/O, so whatever the
+/// parser recognizes as an image never reaches the network and stays as its alt text.
+struct VelaUiBlockedImageLoader: AttachmentLoader {
+    struct Blocked: Error {}
+
+    /// Never constructed; only satisfies `AttachmentLoader.Attachment`.
+    struct NoAttachment: Textual.Attachment {
+        var description: String { "" }
+        var body: some View { EmptyView() }
+        func sizeThatFits(_: ProposedViewSize, in _: TextEnvironmentValues) -> CGSize { .zero }
+    }
+
+    func attachment(
+        for url: URL,
+        text: String,
+        environment: ColorEnvironmentValues
+    ) async throws -> NoAttachment {
+        throw Blocked()
+    }
+}
+
+/// Reactive prose primitive: Markdown rendered through the chat `VelaMarkdownView` (Textual)
+/// with semantic tone tinting and `size="sm"`, zero image loads, and an `openURL` allowlist.
 struct VelaUiMarkdownView: View {
     let node: VelaUiNode
     let palette: VelaUiPalette
@@ -198,6 +203,7 @@ struct VelaUiMarkdownView: View {
                 foreground: palette.foreground(for: tone),
                 pointSize: small ? max(11, textSize.pointSize - 2) : nil
             )
+            .textual.imageAttachmentLoader(VelaUiBlockedImageLoader())
             .environment(\.openURL, OpenURLAction { url in
                 VelaUiMarkdownSanitizer.isAllowedLink(url.absoluteString) ? .systemAction : .discarded
             })
