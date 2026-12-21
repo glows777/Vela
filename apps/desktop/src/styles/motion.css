@@ -107,6 +107,121 @@
   }
 }
 
+@keyframes vela-iui-dot {
+  0%,
+  100% {
+    opacity: 0.28;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+}
+
+/* Intelligent UI fluid 0fr -> 1fr slot reveal (critically damped, bounce: 0). */
+.vela-iui-slot {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.vela-iui-slot-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.vela-iui-slot[data-settled="true"] > .vela-iui-slot-inner {
+  overflow: visible;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .vela-iui-slot[data-live-enter="true"] {
+    transition:
+      grid-template-rows var(--vela-duration-spring) var(--vela-ease-out),
+      opacity var(--vela-duration-spring) var(--vela-ease-out),
+      transform var(--vela-duration-spring) var(--vela-ease-out);
+
+    @starting-style {
+      grid-template-rows: 0fr;
+      opacity: 0;
+      transform: translateY(8px);
+    }
+  }
+}
+
+/* Intelligent UI chart bar/line/reference smooth updates (220ms ease-out). */
+.vela-iui-chart-bar {
+  transition:
+    y 220ms var(--vela-ease-out),
+    height 220ms var(--vela-ease-out),
+    fill var(--vela-duration-fast) var(--vela-ease-standard);
+}
+
+.vela-iui-chart-ref {
+  transition:
+    y1 220ms var(--vela-ease-out),
+    y2 220ms var(--vela-ease-out);
+}
+
+.vela-iui-chart-line {
+  transition:
+    opacity var(--vela-duration-fast) var(--vela-ease-standard),
+    stroke var(--vela-duration-fast) var(--vela-ease-standard);
+}
+
+.vela-iui-dot {
+  animation: vela-iui-dot 1.3s ease-in-out infinite;
+}
+
+.vela-iui-dot:nth-child(2) {
+  animation-delay: 140ms;
+}
+
+.vela-iui-dot:nth-child(3) {
+  animation-delay: 280ms;
+}
+
+/* Intelligent UI native range slider using canonical Vela tokens. */
+.vela-iui-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 5px;
+  margin: 4px 0;
+  border-radius: var(--vela-radius-pill);
+  background: var(--vela-progress-track);
+  cursor: ew-resize;
+}
+
+.vela-iui-range:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.vela-iui-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--vela-radius-round);
+  background: var(--vela-button);
+  border: 2px solid var(--vela-paper);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+  cursor: ew-resize;
+  transition: transform var(--vela-duration-instant) var(--vela-ease-standard);
+}
+
+.vela-iui-range:not(:disabled):active::-webkit-slider-thumb {
+  transform: scale(1.12);
+}
+
+.vela-iui-range:focus-visible {
+  outline: 2.5px solid var(--vela-focus-ring);
+  outline-offset: 4px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   html:root:root:root *,
   html:root:root:root *::before,
