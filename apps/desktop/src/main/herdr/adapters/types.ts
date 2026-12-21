@@ -132,12 +132,26 @@ export type AdapterSideChatHost = {
   cleanupAgyKey(record: SideChatCleanupRecord | null): void
 }
 
+type AdapterLaunchPrepInput = {
+  readonly argv: readonly string[]
+  readonly labels: Readonly<Record<string, string>>
+  readonly bypassPermissions: boolean
+  readonly on?: string
+  readonly idGenerator: () => string
+}
+
+type AdapterLaunchPrepResult = {
+  readonly argv: string[]
+  readonly labels: Record<string, string>
+}
+
 export type HerdrEngineAdapter = {
   readonly id: HerdrEngineId
   readonly capabilities: AdapterCapabilities
   readonly builtinCommands: readonly HerdrSlashCommand[]
   readonly prefixDiscoveredSkills?: boolean
   buildLaunchArgv(firstMessage: string): string[]
+  prepareLaunch?(input: AdapterLaunchPrepInput): AdapterLaunchPrepResult
   buildCommandScanSpecs(homeDir: string, cwd: string): AdapterCommandScanSpec[]
   resolveBinding(ctx: AdapterBindingContext): Promise<SessionBinding | null>
   resolveById?(

@@ -76,6 +76,33 @@ export function makePendingBinding(
   }
 }
 
+export type EngineLaunchPrepInput = {
+  readonly argv: readonly string[]
+  readonly labels: Readonly<Record<string, string>>
+  readonly bypassPermissions: boolean
+  readonly on?: string
+  readonly idGenerator: () => string
+}
+
+export type EngineLaunchPrepResult = {
+  readonly argv: string[]
+  readonly labels: Record<string, string>
+}
+
+export function hasFlagBeforeDoubleDash(
+  argv: readonly string[],
+  flags: ReadonlySet<string>,
+): boolean {
+  for (let i = 1; i < argv.length; i++) {
+    const arg = argv[i]!
+    if (arg === '--') break
+    if (flags.has(arg)) return true
+    const eq = arg.indexOf('=')
+    if (eq > 0 && flags.has(arg.slice(0, eq))) return true
+  }
+  return false
+}
+
 export function extractArgvFlagValue(
   argv: readonly string[],
   flags: readonly string[],

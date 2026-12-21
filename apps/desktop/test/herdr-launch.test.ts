@@ -1325,4 +1325,40 @@ describe('Herdr.app tab/space launch with safety guards and herdr-core fallback'
       '--dangerously-skip-permissions',
     ])
   })
+
+  test('P3-S1: remote --on claude & pi launches receive deterministic --session-id + vela.session label', async () => {
+    const fixedId = '33333333-4444-4555-8666-777777777777'
+    const { client, runCalls } = makeFakeLaunchClient({
+      herdrAppAvailable: false,
+    })
+    await launchHerdrTerminal(
+      client,
+      { argv: ['claude', '--', 'Inspect remote'], on: 'buildbox', keep: true },
+      { home: TEST_HOME, env: TEST_ENV, idGenerator: () => fixedId },
+    )
+    await launchHerdrTerminal(
+      client,
+      { argv: ['pi', '--', 'Check remote'], on: 'buildbox', keep: true },
+      { home: TEST_HOME, env: TEST_ENV, idGenerator: () => fixedId },
+    )
+    expect(runCalls).toHaveLength(2)
+    expect(runCalls[0]!.on).toBe('buildbox')
+    expect(runCalls[0]!.argv).toEqual([
+      'claude',
+      '--session-id',
+      fixedId,
+      '--',
+      'Inspect remote',
+    ])
+    expect(runCalls[0]!.labels?.['vela.session']).toBe(`claude:id:${fixedId}`)
+    expect(runCalls[1]!.on).toBe('buildbox')
+    expect(runCalls[1]!.argv).toEqual([
+      'pi',
+      '--session-id',
+      fixedId,
+      '--',
+      'Check remote',
+    ])
+    expect(runCalls[1]!.labels?.['vela.session']).toBe(`pi:id:${fixedId}`)
+  })
 })

@@ -40,6 +40,7 @@ import {
   validateTranscriptPath,
 } from '../shared.ts'
 import type { HerdrEngineAdapter } from '../types.ts'
+import { buildPiLaunchArgv, preparePiLaunch } from './launch.ts'
 
 function builtin(
   name: string,
@@ -118,10 +119,8 @@ export const piAdapter: HerdrEngineAdapter = {
   builtinCommands: PI_BUILTIN_COMMANDS,
   prefixDiscoveredSkills: true,
 
-  buildLaunchArgv(firstMessage: string): string[] {
-    const trimmed = firstMessage.trim()
-    return trimmed ? ['pi', '--', trimmed] : ['pi']
-  },
+  buildLaunchArgv: buildPiLaunchArgv,
+  prepareLaunch: preparePiLaunch,
 
   buildCommandScanSpecs(homeDir: string) {
     return [

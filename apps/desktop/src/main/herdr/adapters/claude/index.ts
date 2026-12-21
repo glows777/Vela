@@ -41,6 +41,7 @@ import {
   validateTranscriptPath,
 } from '../shared.ts'
 import type { HerdrEngineAdapter } from '../types.ts'
+import { buildClaudeLaunchArgv, prepareClaudeLaunch } from './launch.ts'
 
 const MAX_META_BYTES = 64 * 1024
 
@@ -159,10 +160,8 @@ export const claudeAdapter: HerdrEngineAdapter = {
   },
   builtinCommands: CLAUDE_BUILTIN_COMMANDS,
 
-  buildLaunchArgv(firstMessage: string): string[] {
-    const trimmed = firstMessage.trim()
-    return trimmed ? ['claude', '--', trimmed] : ['claude']
-  },
+  buildLaunchArgv: buildClaudeLaunchArgv,
+  prepareLaunch: prepareClaudeLaunch,
 
   buildCommandScanSpecs(homeDir: string, cwd: string) {
     return [

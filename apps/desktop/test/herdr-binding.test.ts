@@ -10,6 +10,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { parseCodexOsc7577ResumeCommand } from '../src/main/herdr/adapters/codex/index.ts'
 import {
   findAgyPresenceLock,
   isPresenceLockPath,
@@ -1875,5 +1876,108 @@ describe('strict session binding (2A)', () => {
       await findAgyPresenceLock({ pid: 902, on: 'devbox', io: agyIo }),
     ).toMatchObject({ sessionId: UUID_A })
     expect(unameExecs).toBe(2)
+  })
+
+  test('P3-S1: parses OSC 7577 terminal.keep resume commands in codex adapter BEFORE codex-fd.ts fallback', async () => {
+    expect(parseCodexOsc7577ResumeCommand(`codex resume ${UUID_A}`)).toBe(
+      UUID_A,
+    )
+    expect(
+      parseCodexOsc7577ResumeCommand(
+        `\x1b]7577;codex resume ${UUID_A}:pid=42:time=1000:mac=deadbeef\x07`,
+      ),
+    ).toBe(UUID_A)
+    expect(
+      parseCodexOsc7577ResumeCommand(
+        `sh -lc "codex --no-daemon resume ${UUID_B}"`,
+      ),
+    ).toBe(UUID_B)
+    expect(
+      parseCodexOsc7577ResumeCommand(
+        `\x1b]7577;codex resume ${UUID_A}\x07\x1b]7577;clear\x07`,
+      ),
+    ).toBeNull()
+    expect(parseCodexOsc7577ResumeCommand('codex resume --last')).toBeNull()
+    expect(
+      parseCodexOsc7577ResumeCommand(`codex -- resume ${UUID_A}`),
+    ).toBeNull()
+
+    const home = makeTempHome()
+    const codexDir = join(home, '.codex', 'sessions', '2026', '12', '21')
+    mkdirSync(codexDir, { recursive: true })
+    const rolloutPath = join(
+      codexDir,
+      `rollout-2026-12-21T10-00-00-${UUID_A}.jsonl`,
+    )
+    writeFileSync(rolloutPath, '{}\n')
+
+    let fdProbeInvoked = false
+    const remoteIo = makeIO(home, {
+      remoteFiles: {
+        [`.codex/sessions/2026/12/21/rollout-2026-12-21T10-00-00-${UUID_A}.jsonl`]:
+          '{}\n',
+      },
+      onExec(argv) {
+        if (argv[0] === 'find') {
+          return {
+            code: 0,
+            stdout: `.codex/sessions/2026/12/21/rollout-2026-12-21T10-00-00-${UUID_A}.jsonl\n`,
+            stderr: '',
+          }
+        }
+        // Any printenv/lsof/proc FD probe would indicate codex-fd fallback ran!
+        fdProbeInvoked = true
+        return { code: 1, stdout: '', stderr: 'should not probe fd' }
+      },
+    })
+
+    // 1. Remote keep-recovered terminal with OSC 7577 resume command label binds WITHOUT invoking codex-fd.ts.
+    const boundFromKeepLabel = await resolveSessionBinding({
+      terminal: makeTerminal({
+        machine: 'devbox',
+        argv: ['codex'],
+        labels: {
+          'herdr.resume': `\x1b]7577;codex resume ${UUID_A}:mac=abc\x07`,
+        },
+        foreground: {
+          pid: 555,
+          name: 'codex',
+          argv: ['codex'],
+          cwd: '/home/dev/repo',
+        },
+      }),
+      io: remoteIo,
+    })
+    expect(fdProbeInvoked).toBe(false)
+    expect(boundFromKeepLabel).toEqual({
+      kind: 'file',
+      engine: 'codex',
+      sessionId: UUID_A,
+      path: `.codex/sessions/2026/12/21/rollout-2026-12-21T10-00-00-${UUID_A}.jsonl`,
+      source: 'argv',
+    })
+
+    // 2. Shell-wrapped terminal.argv resume command also resolves BEFORE codex-fd.ts even if foreground.argv is bare ['codex'].
+    const boundFromTerminalArgv = await resolveSessionBinding({
+      terminal: makeTerminal({
+        machine: 'devbox',
+        argv: ['sh', '-lc', `codex resume ${UUID_A}`],
+        foreground: {
+          pid: 556,
+          name: 'codex',
+          argv: ['codex'],
+          cwd: '/home/dev/repo',
+        },
+      }),
+      io: remoteIo,
+    })
+    expect(fdProbeInvoked).toBe(false)
+    expect(boundFromTerminalArgv).toEqual({
+      kind: 'file',
+      engine: 'codex',
+      sessionId: UUID_A,
+      path: `.codex/sessions/2026/12/21/rollout-2026-12-21T10-00-00-${UUID_A}.jsonl`,
+      source: 'argv',
+    })
   })
 })

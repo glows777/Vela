@@ -8,6 +8,7 @@ import { runVelaFirstTurn, runVelaFollowUpTurn } from '../../side-chat-vela.ts'
 import { listRemoteVelaCandidates } from '../../vela-remote.ts'
 import { extractArgvFlagValue, makePendingBinding } from '../shared.ts'
 import type { HerdrEngineAdapter } from '../types.ts'
+import { buildVelaLaunchArgv, prepareVelaLaunch } from './launch.ts'
 
 function builtin(
   name: string,
@@ -82,13 +83,8 @@ export const velaAdapter: HerdrEngineAdapter = {
   builtinCommands: VELA_BUILTIN_COMMANDS,
   prefixDiscoveredSkills: true,
 
-  buildLaunchArgv(firstMessage: string): string[] {
-    const trimmed = firstMessage.trim()
-    if (!trimmed) return ['vela']
-    return trimmed.startsWith('-') && trimmed.length > 1
-      ? ['vela', '--', trimmed]
-      : ['vela', trimmed]
-  },
+  buildLaunchArgv: buildVelaLaunchArgv,
+  prepareLaunch: prepareVelaLaunch,
 
   buildCommandScanSpecs(homeDir: string) {
     return [

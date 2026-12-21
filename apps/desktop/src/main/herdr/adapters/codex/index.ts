@@ -2,7 +2,11 @@
  * Vertical engine adapter for OpenAI Codex CLI (`codex`).
  */
 
-import type { HerdrSlashCommand } from '../../../../shared/herdr.ts'
+import {
+  type HerdrSlashCommand,
+  normalizeHerdrEngine,
+  unwrapHerdrShellArgv,
+} from '../../../../shared/herdr.ts'
 import {
   findCodexOpenSession,
   isStaleUncorroboratedCodexLaunch,
@@ -15,6 +19,7 @@ import {
   isValidPid,
   isValidSessionId,
 } from '../../parsers/normalize.ts'
+import type { BindingTerminal } from '../../parsers/types.ts'
 import type { SideChatCleanupRecord } from '../../side-chat-cleanup.ts'
 import {
   buildCodexEnv,
@@ -40,9 +45,149 @@ import {
   validateTranscriptPath,
 } from '../shared.ts'
 import type { HerdrEngineAdapter } from '../types.ts'
+import { buildCodexLaunchArgv, prepareCodexLaunch } from './launch.ts'
 
 const CODEX_UUID_RE =
   /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i
+// biome-ignore lint/suspicious/noControlCharactersInRegex: match OSC 7577 terminal.keep resume-command frames
+const OSC_7577_RE = /\x1b\]7577;([^\x07\x1b]*)(?:\x07|\x1b\\|$)/g
+const OSC_7577_META_SUFFIX_RE = /(?::(?:pid|time|mac)=[^:\s]*)+$/
+
+function splitCommandTokens(command: string): string[] {
+  const tokens: string[] = []
+  let current = ''
+  let quote: '"' | "'" | null = null
+  let escaped = false
+  let hasToken = false
+
+  for (const ch of command.trim()) {
+    if (escaped) {
+      current += ch
+      escaped = false
+      hasToken = true
+      continue
+    }
+    if (ch === '\\' && quote !== "'") {
+      escaped = true
+      hasToken = true
+      continue
+    }
+    if (quote) {
+      if (ch === quote) quote = null
+      else current += ch
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      hasToken = true
+      continue
+    }
+    if (/\s/.test(ch)) {
+      if (hasToken) {
+        tokens.push(current)
+        current = ''
+        hasToken = false
+      }
+      continue
+    }
+    current += ch
+    hasToken = true
+  }
+  if (hasToken) tokens.push(current)
+  return tokens
+}
+
+const WRAPPER_SHELLS = new Set([
+  'sh',
+  'zsh',
+  'bash',
+  'dash',
+  'ksh',
+  'ash',
+  'fish',
+])
+const SHELL_C_FLAG_RE = /^-[a-zA-Z]*c[a-zA-Z]*$/
+
+function parseCodexResumeTokens(argv: readonly string[]): string | null {
+  let unwrapped = unwrapHerdrShellArgv(argv)
+  if (
+    unwrapped.length === 3 &&
+    SHELL_C_FLAG_RE.test(unwrapped[1] ?? '') &&
+    WRAPPER_SHELLS.has(normalizeHerdrEngine(unwrapped[0]) ?? '')
+  ) {
+    const inner = splitCommandTokens(unwrapped[2] ?? '')
+    unwrapped = inner[0] === 'exec' ? inner.slice(1) : inner
+  }
+  if (unwrapped.length < 2) return null
+  if (normalizeHerdrEngine(unwrapped[0]) !== 'codex') return null
+  const val = extractArgvFlagValue(unwrapped, ['--resume', '-r'])
+  if (val && isValidSessionId(val)) return val
+  for (let i = 1; i < unwrapped.length; i++) {
+    const arg = unwrapped[i]!
+    if (arg === '--') break
+    if (arg === 'resume') {
+      const next = unwrapped[i + 1]
+      return next && !next.startsWith('-') && isValidSessionId(next)
+        ? next
+        : null
+    }
+  }
+  return null
+}
+
+/**
+ * Parses a `herdr-core` `OSC 7577` / `terminal.keep` resume-command payload
+ * (e.g. `codex resume <uuid>` or `\x1b]7577;codex resume <uuid>:pid=...:mac=...\x07`).
+ * Returns `null` for `clear`, non-Codex commands, `--last`, or arguments after `--`.
+ */
+export function parseCodexOsc7577ResumeCommand(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  let payload = trimmed
+  if (trimmed.includes('\x1b]7577;')) {
+    let lastPayload: string | null = null
+    OSC_7577_RE.lastIndex = 0
+    for (
+      let match = OSC_7577_RE.exec(trimmed);
+      match;
+      match = OSC_7577_RE.exec(trimmed)
+    ) {
+      lastPayload = match[1]?.trim() ?? ''
+    }
+    if (!lastPayload) return null
+    payload = lastPayload
+  }
+  payload = payload.replace(OSC_7577_META_SUFFIX_RE, '').trim()
+  if (!payload || payload === 'clear') return null
+  if (payload.startsWith('cmd=')) payload = payload.slice(4).trim()
+  const tokens = splitCommandTokens(payload)
+  return parseCodexResumeTokens(tokens)
+}
+
+function extractCodexKeepResumeSessionId(
+  terminal: BindingTerminal,
+  argv: readonly string[],
+): string | null {
+  const recordExtras = terminal as BindingTerminal & {
+    records?: Record<string, { msg?: unknown }>
+    resumeCommand?: unknown
+    resume_command?: unknown
+  }
+  const keepSources: unknown[] = [
+    terminal.labels['herdr.resume'],
+    terminal.labels['hc.resume'],
+    terminal.labels['vela.keep_resume'],
+    recordExtras.resumeCommand,
+    recordExtras.resume_command,
+    recordExtras.records?.['7577']?.msg,
+  ]
+  for (const src of keepSources) {
+    if (typeof src !== 'string') continue
+    const parsed = parseCodexOsc7577ResumeCommand(src)
+    if (parsed) return parsed
+  }
+  return parseCodexResumeTokens(argv) ?? parseCodexResumeTokens(terminal.argv)
+}
 
 function builtin(
   name: string,
@@ -147,10 +292,8 @@ export const codexAdapter: HerdrEngineAdapter = {
   },
   builtinCommands: CODEX_BUILTIN_COMMANDS,
 
-  buildLaunchArgv(firstMessage: string): string[] {
-    const trimmed = firstMessage.trim()
-    return trimmed ? ['codex', '--', trimmed] : ['codex']
-  },
+  buildLaunchArgv: buildCodexLaunchArgv,
+  prepareLaunch: prepareCodexLaunch,
 
   buildCommandScanSpecs(homeDir: string) {
     return [
@@ -170,14 +313,8 @@ export const codexAdapter: HerdrEngineAdapter = {
   idFromPath: codexIdFromPath,
 
   argvHint(argv: readonly string[]) {
-    if (argv.length < 2) return null
-    const val = extractArgvFlagValue(argv, ['--resume', '-r'])
-    if (val && isValidSessionId(val)) return { sessionId: val }
-    const idx = argv.indexOf('resume', 1)
-    const next = idx >= 1 ? argv[idx + 1] : undefined
-    return next && !next.startsWith('-') && isValidSessionId(next)
-      ? { sessionId: next }
-      : null
+    const sessionId = parseCodexResumeTokens(argv)
+    return sessionId ? { sessionId } : null
   },
 
   async resolveById(sessionId, _cwd, source, on, io) {
@@ -195,6 +332,23 @@ export const codexAdapter: HerdrEngineAdapter = {
   },
 
   async resolveBinding(ctx) {
+    // Tier 1: OSC 7577 / terminal.keep resume command & explicit argv hints BEFORE codex-fd.ts fallback.
+    const keepSessionId = extractCodexKeepResumeSessionId(
+      ctx.terminal,
+      ctx.argv,
+    )
+    if (keepSessionId) {
+      const bound = await codexAdapter.resolveById?.(
+        keepSessionId,
+        ctx.cwd,
+        'argv',
+        ctx.on,
+        ctx.io,
+      )
+      if (bound) return bound
+      if (ctx.isLive) return makePendingBinding('codex', keepSessionId)
+    }
+
     if (isValidPid(ctx.probePid)) {
       const open = await findCodexOpenSession({
         pid: ctx.probePid,
@@ -234,19 +388,6 @@ export const codexAdapter: HerdrEngineAdapter = {
         if (bound) return bound
         if (ctx.isLive) return makePendingBinding('codex', open.sessionId)
       }
-    }
-
-    const hint = codexAdapter.argvHint?.(ctx.argv)
-    if (hint?.sessionId) {
-      const bound = await codexAdapter.resolveById?.(
-        hint.sessionId,
-        ctx.cwd,
-        'argv',
-        ctx.on,
-        ctx.io,
-      )
-      if (bound) return bound
-      if (ctx.isLive) return makePendingBinding('codex', hint.sessionId)
     }
 
     if (ctx.isGuiLaunch && ctx.isLive) {
