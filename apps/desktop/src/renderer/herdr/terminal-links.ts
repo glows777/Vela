@@ -52,12 +52,24 @@ export function isTerminalLinkActivationEvent(
 export function createTerminalWebLinkHandler(options: {
   isMac: boolean
   openUrl: (url: string) => void | Promise<void>
+  onOpenStart?: (url: string) => void
+  onError?: (cause: unknown, url: string) => void
 }): (event: TerminalLinkMouseEventLike, uri: string) => void {
   return (event, uri) => {
     if (!isTerminalLinkActivationEvent(event, options.isMac)) return
     const safeUrl = parseSafeTerminalLinkUrl(uri)
     if (!safeUrl) return
     event.preventDefault?.()
-    void Promise.resolve(options.openUrl(safeUrl)).catch(() => {})
+    options.onOpenStart?.(safeUrl)
+    try {
+      const pending = options.openUrl(safeUrl)
+      if (pending && typeof pending.catch === 'function') {
+        void pending.catch((cause: unknown) => {
+          options.onError?.(cause, safeUrl)
+        })
+      }
+    } catch (cause: unknown) {
+      options.onError?.(cause, safeUrl)
+    }
   }
 }

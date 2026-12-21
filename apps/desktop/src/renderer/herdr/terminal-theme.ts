@@ -234,9 +234,9 @@ const DARK_SEARCH_DECORATIONS: TerminalSearchDecorations = {
 }
 
 const LIGHT_SEARCH_DECORATIONS: TerminalSearchDecorations = {
-  matchBackground: '#e6d8a2',
-  matchBorder: '#b89b44',
-  matchOverviewRuler: '#c4a64a',
+  matchBackground: '#f2ead0',
+  matchBorder: '#c8b468',
+  matchOverviewRuler: '#c8b468',
   activeMatchBackground: '#9bdab4',
   activeMatchBorder: '#2b6369',
   activeMatchColorOverviewRuler: '#2b6369',
@@ -479,9 +479,46 @@ function formatCssFontFamily(name: string): string {
   return `"${name}"`
 }
 
+const SYMBOL_NERD_FONT_RE =
+  /^(?:symbols\s+nerd\s+font|nerd\s+fonts?\s+symbols)\b/i
+
+const NON_MONO_FALLBACK_FONT_RE =
+  /^(?:pingfang|hiragino|heiti|stheiti|songti|stsong|kaiti|stkaiti|yuanti|yu\s*gothic|yu\s*mincho|meiryo|ms\s+gothic|malgun\s+gothic|apple\s+sd\s+gothic\s+neo|noto\s+(?:sans|serif)(?:\s+cjk|\s+(?:sc|tc|jp|kr|hk))?\b|source\s+han\s+(?:sans|serif)|microsoft\s+yahei|simsun|simhei|wenquanyi|apple\s+symbols|apple\s+color\s+emoji|segoe\s+ui\s+(?:emoji|symbol)|noto\s+(?:color\s+)?emoji|twemoji|joypixels|symbola|last\s+resort)\b/i
+
+const NON_MONO_GENERIC_FAMILIES = new Set([
+  'serif',
+  'sans-serif',
+  'cursive',
+  'fantasy',
+  'system-ui',
+  'ui-serif',
+  'ui-sans-serif',
+  'ui-rounded',
+  'math',
+  'emoji',
+  'fangsong',
+])
+
+function isSymbolNerdFont(name: string): boolean {
+  return SYMBOL_NERD_FONT_RE.test(name)
+}
+
+function isSecondaryFallbackFont(name: string): boolean {
+  const lower = name.toLowerCase()
+  if (NON_MONO_GENERIC_FAMILIES.has(lower)) return true
+  if (/\b(?:mono|term|code)\b/i.test(name)) return false
+  return NON_MONO_FALLBACK_FONT_RE.test(name)
+}
+
 /**
- * Builds a deduplicated CSS `font-family` stack that preserves inherited font priority,
- * appends `"Symbols Nerd Font Mono"` for Starship/Powerline glyphs, and falls back to Vela's mono stack.
+ * Builds a deduplicated CSS `font-family` stack that keeps guaranteed monospace fonts
+ * ahead of proportional CJK/Symbol/Emoji fallbacks (preventing missing app-bundled fonts
+ * like Kaku's JetBrains Mono from falling into proportional PingFang SC for ASCII cells):
+ * 1. Inherited primary monospace fonts
+ * 2. Vela guaranteed monospace fallbacks before generic `monospace`
+ * 3. Nerd Font symbol fallback (`nerdFontFamily`, `"Symbols Nerd Font Mono"`)
+ * 4. Inherited CJK / Symbol / Emoji fallbacks
+ * 5. Generic `monospace`
  */
 export function buildTerminalFontFamily(options: {
   inheritedFamilies?: readonly string[]
@@ -492,20 +529,43 @@ export function buildTerminalFontFamily(options: {
   const inheritedParts = (options.inheritedFamilies ?? []).flatMap(
     splitFontList,
   )
+
+  const primaryMono: string[] = []
+  const inheritedNerd: string[] = []
+  const secondaryFallback: string[] = []
+  for (const raw of inheritedParts) {
+    const name = sanitizeFontName(raw)
+    if (!name) continue
+    if (name.toLowerCase() === 'monospace') continue
+    if (isSymbolNerdFont(name)) {
+      inheritedNerd.push(name)
+    } else if (isSecondaryFallbackFont(name)) {
+      secondaryFallback.push(name)
+    } else {
+      primaryMono.push(name)
+    }
+  }
+
+  const velaMonoNonGeneric: string[] = []
+  for (const raw of velaParts) {
+    const name = sanitizeFontName(raw)
+    if (!name || name.toLowerCase() === 'monospace') continue
+    velaMonoNonGeneric.push(name)
+  }
+
   const nerdParts = [
+    ...inheritedNerd,
     ...(options.nerdFontFamily ? splitFontList(options.nerdFontFamily) : []),
     NERD_FONT_FALLBACK,
   ]
 
-  let combined: string[]
-  if (inheritedParts.length > 0) {
-    combined = [...inheritedParts, ...nerdParts, ...velaParts]
-  } else if (velaParts.length > 0) {
-    // Keep Vela's primary mono font first, then Nerd Font symbols, then platform fallbacks.
-    combined = [velaParts[0]!, ...nerdParts, ...velaParts.slice(1)]
-  } else {
-    combined = [...nerdParts, 'monospace']
-  }
+  const combined = [
+    ...primaryMono,
+    ...velaMonoNonGeneric,
+    ...nerdParts,
+    ...secondaryFallback,
+    'monospace',
+  ]
 
   const seen = new Set<string>()
   const formatted: string[] = []

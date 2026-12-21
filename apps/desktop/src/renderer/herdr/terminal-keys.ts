@@ -106,10 +106,50 @@ const CODE_ASCII_MAP: Readonly<Record<string, readonly [string, string]>> = {
   Space: [' ', ' '],
 }
 
+const SHIFTED_ASCII_MAP: Readonly<Record<string, string>> = {
+  '0': ')',
+  '1': '!',
+  '2': '@',
+  '3': '#',
+  '4': '$',
+  '5': '%',
+  '6': '^',
+  '7': '&',
+  '8': '*',
+  '9': '(',
+  '-': '_',
+  '=': '+',
+  '[': '{',
+  ']': '}',
+  '\\': '|',
+  ';': ':',
+  "'": '"',
+  '`': '~',
+  ',': '<',
+  '.': '>',
+  '/': '?',
+}
+
+function applyShiftToAsciiChar(ch: string, shiftKey: boolean): string {
+  if (!shiftKey) return ch
+  if (ch >= 'a' && ch <= 'z') return ch.toUpperCase()
+  return SHIFTED_ASCII_MAP[ch] ?? ch
+}
+
 function resolveAsciiCharFromKeyEvent(
   ev: Pick<TerminalKeyEventLike, 'key' | 'code' | 'shiftKey'>,
+  layoutMap?: ReadonlyMap<string, string> | null,
 ): string | null {
   const code = ev.code ?? ''
+  if (code && layoutMap) {
+    const mapped = layoutMap.get(code)
+    if (mapped && mapped.length === 1) {
+      const charCode = mapped.charCodeAt(0)
+      if (charCode >= 0x20 && charCode <= 0x7e) {
+        return applyShiftToAsciiChar(mapped, ev.shiftKey)
+      }
+    }
+  }
   if (code.length === 4 && code.startsWith('Key')) {
     const letter = code[3]!
     if (letter >= 'A' && letter <= 'Z') {
@@ -148,6 +188,7 @@ function mapOptionKeyToMetaSequence(
   >,
   metaActive: boolean,
   isMac: boolean,
+  layoutMap?: ReadonlyMap<string, string> | null,
 ): string | null {
   if (!isMac || !ev.altKey || ev.ctrlKey || ev.metaKey) return null
 
@@ -162,7 +203,7 @@ function mapOptionKeyToMetaSequence(
 
   if (ev.key === 'Enter' && !ev.shiftKey) return '\x1b\r'
 
-  const ascii = resolveAsciiCharFromKeyEvent(ev)
+  const ascii = resolveAsciiCharFromKeyEvent(ev, layoutMap)
   if (ascii !== null) return `\x1b${ascii}`
   return null
 }
@@ -205,6 +246,7 @@ export function matchTerminalWrapperShortcut(
 export type TerminalKeyHandlerDeps = {
   isMac: boolean
   getOptionAsMeta: () => TerminalOptionAsMeta
+  getLayoutMap?: () => ReadonlyMap<string, string> | null
   altState: AltModifierState
   hasSelection: () => boolean
   getSelection: () => string
@@ -315,7 +357,12 @@ export function createTerminalKeyHandler(
         ev,
         deps.altState,
       )
-      const seq = mapOptionKeyToMetaSequence(ev, metaActive, deps.isMac)
+      const seq = mapOptionKeyToMetaSequence(
+        ev,
+        metaActive,
+        deps.isMac,
+        deps.getLayoutMap?.(),
+      )
       if (seq !== null) {
         ev.preventDefault()
         ev.stopPropagation()

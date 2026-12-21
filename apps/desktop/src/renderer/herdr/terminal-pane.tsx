@@ -13,7 +13,7 @@ import { SearchAddon } from '@xterm/addon-search'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { Terminal } from '@xterm/xterm'
-import { MoveHorizontal } from 'lucide-react'
+import { MoveHorizontal, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { HerdrAttachHandle } from '../../shared/herdr.ts'
 import { errorMessage } from '../errors.ts'
@@ -46,6 +46,18 @@ export type TerminalPaneProps = {
 type AttachStatus = 'connecting' | 'attached' | 'closed' | 'error'
 
 const OVERFLOW_THRESHOLD_PX = 4
+
+type NavigatorKeyboardLike = {
+  getLayoutMap?: () => Promise<ReadonlyMap<string, string>>
+  addEventListener?: (type: 'layoutchange', listener: () => void) => void
+  removeEventListener?: (type: 'layoutchange', listener: () => void) => void
+}
+
+function getNavigatorKeyboard(): NavigatorKeyboardLike | undefined {
+  if (typeof navigator === 'undefined') return undefined
+  return (navigator as Navigator & { keyboard?: NavigatorKeyboardLike })
+    .keyboard
+}
 
 function isMacPlatform(): boolean {
   return (
@@ -92,6 +104,7 @@ export function TerminalPane({
   const [engaged, setEngaged] = useState(Boolean(autoFocus))
   const [status, setStatus] = useState<AttachStatus>('connecting')
   const [statusDetail, setStatusDetail] = useState<string>('')
+  const [linkError, setLinkError] = useState<string>('')
   const [overflowCols, setOverflowCols] = useState<number | null>(null)
   const [reconnectSeq, setReconnectSeq] = useState(0)
 
@@ -255,10 +268,32 @@ export function TerminalPane({
     })
     term.loadAddon(searchAddon)
 
+    let disposed = false
+    let activeLayoutMap: ReadonlyMap<string, string> | null = null
+    const keyboard = getNavigatorKeyboard()
+    const refreshLayoutMap = () => {
+      void keyboard
+        ?.getLayoutMap?.()
+        .then((map) => {
+          if (!disposed) activeLayoutMap = map
+        })
+        .catch(() => {})
+    }
+    refreshLayoutMap()
+    keyboard?.addEventListener?.('layoutchange', refreshLayoutMap)
+
     const webLinksAddon = new WebLinksAddon(
       createTerminalWebLinkHandler({
         isMac,
         openUrl: (url) => vela.openMessageLink(url),
+        onOpenStart: () => {
+          if (!disposed) setLinkError('')
+        },
+        onError: (cause, url) => {
+          if (!disposed) {
+            setLinkError(`Could not open ${url}: ${errorMessage(cause)}`)
+          }
+        },
       }),
     )
     term.loadAddon(webLinksAddon)
@@ -274,7 +309,6 @@ export function TerminalPane({
       // Container may not have layout dimensions on first paint.
     }
 
-    let disposed = false
     void document.fonts?.ready.then(() => {
       if (disposed) return
       term.options.fontFamily = readAppearance().fontFamily
@@ -298,6 +332,7 @@ export function TerminalPane({
       createTerminalKeyHandler({
         isMac,
         getOptionAsMeta: () => optionAsMetaRef.current,
+        getLayoutMap: () => activeLayoutMap,
         altState,
         hasSelection: () => term.hasSelection(),
         getSelection: () => term.getSelection(),
@@ -354,6 +389,7 @@ export function TerminalPane({
       window.removeEventListener('keydown', onWindowKey, true)
       window.removeEventListener('keyup', onWindowKey, true)
       window.removeEventListener('blur', onWindowBlur)
+      keyboard?.removeEventListener?.('layoutchange', refreshLayoutMap)
       resizeObserver.disconnect()
       textarea?.removeEventListener('focus', onFocus)
       textarea?.removeEventListener('blur', onBlur)
@@ -390,6 +426,7 @@ export function TerminalPane({
     ptySizeRef.current = null
     updateStatus('connecting')
     setStatusDetail('')
+    setLinkError('')
     term.reset()
 
     if (fitAddon) {
@@ -595,6 +632,34 @@ export function TerminalPane({
               Reconnect
             </button>
           ) : null}
+        </div>
+      ) : null}
+      {linkError ? (
+        <div
+          className={styles.statusBar}
+          role="alert"
+          data-terminal-link-error="true"
+          style={{
+            backgroundColor: surface.raisedBackground,
+            borderBottomColor: surface.borderColor,
+            color: surface.foreground,
+          }}
+        >
+          <span
+            className={styles.statusText}
+            style={{ color: surface.foreground }}
+          >
+            {linkError}
+          </span>
+          <button
+            type="button"
+            className={styles.findBtn}
+            style={{ color: surface.mutedForeground }}
+            aria-label="Dismiss link error"
+            onClick={() => setLinkError('')}
+          >
+            <X size={13} aria-hidden="true" />
+          </button>
         </div>
       ) : null}
       <TerminalFindBar

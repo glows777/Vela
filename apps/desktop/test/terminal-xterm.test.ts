@@ -299,25 +299,57 @@ describe('terminal-theme', () => {
     expect(contrastRatioRgb(blue!, bg!)).toBeGreaterThanOrEqual(4.5)
   })
 
-  test('builds deduplicated font stacks with Symbols Nerd Font Mono and strips unsafe CSS chars', () => {
-    const inherited = buildTerminalFontFamily({
+  test('builds deduplicated font stacks keeping guaranteed monospace before CJK/Symbol/Emoji fallbacks and strips unsafe CSS chars', () => {
+    // Regression: Kaku bundles JetBrains Mono privately inside Kaku.app; Vela mono fallbacks
+    // must come strictly before proportional CJK/Symbol/Emoji families so ASCII never stretches.
+    const kakuDefault = buildTerminalFontFamily({
+      inheritedFamilies: [
+        'JetBrains Mono',
+        'PingFang SC',
+        'Apple Symbols',
+        'Apple Color Emoji',
+      ],
+      nerdFontFamily: 'Symbols Nerd Font Mono',
+      velaMonoFont: FALLBACK_MONO_FONT,
+    })
+    expect(kakuDefault).toBe(
+      '"JetBrains Mono", "Geist Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Symbols Nerd Font Mono", "PingFang SC", "Apple Symbols", "Apple Color Emoji", monospace',
+    )
+    expect(kakuDefault.indexOf('"Geist Mono"')).toBeLessThan(
+      kakuDefault.indexOf('"PingFang SC"'),
+    )
+    expect(kakuDefault.indexOf('"SF Mono"')).toBeLessThan(
+      kakuDefault.indexOf('"PingFang SC"'),
+    )
+    expect(kakuDefault.indexOf('Menlo')).toBeLessThan(
+      kakuDefault.indexOf('"Apple Symbols"'),
+    )
+    expect(kakuDefault.indexOf('"Symbols Nerd Font Mono"')).toBeLessThan(
+      kakuDefault.indexOf('"Apple Color Emoji"'),
+    )
+
+    // Patched monospace Nerd Fonts stay primary, while CJK/Emoji fallbacks move behind Vela mono.
+    const mixed = buildTerminalFontFamily({
       inheritedFamilies: [
         'Berkeley Mono',
+        'Maple Mono NF',
+        'Hiragino Sans',
+        'Noto Sans CJK SC',
         'Symbols Nerd Font Mono',
         'Menlo; }',
       ],
       nerdFontFamily: 'Symbols Nerd Font Mono',
       velaMonoFont: FALLBACK_MONO_FONT,
     })
-    expect(inherited).toBe(
-      '"Berkeley Mono", "Symbols Nerd Font Mono", Menlo, "Geist Mono", ui-monospace, "SF Mono", SFMono-Regular, Consolas, monospace',
+    expect(mixed).toBe(
+      '"Berkeley Mono", "Maple Mono NF", Menlo, "Geist Mono", ui-monospace, "SF Mono", SFMono-Regular, Consolas, "Symbols Nerd Font Mono", "Hiragino Sans", "Noto Sans CJK SC", monospace',
     )
 
     const velaOnly = buildTerminalFontFamily({
       velaMonoFont: FALLBACK_MONO_FONT,
     })
     expect(velaOnly).toBe(
-      '"Geist Mono", "Symbols Nerd Font Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace',
+      '"Geist Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Symbols Nerd Font Mono", monospace',
     )
   })
 
@@ -386,6 +418,7 @@ describe('terminal-keys', () => {
       isMac?: boolean
       optionAsMeta?: TerminalOptionAsMeta
       selection?: string
+      layoutMap?: ReadonlyMap<string, string> | null
     } = {},
   ) {
     const sent: string[] = []
@@ -399,6 +432,7 @@ describe('terminal-keys', () => {
     const handler = createTerminalKeyHandler({
       isMac: options.isMac ?? true,
       getOptionAsMeta: () => optionAsMeta,
+      getLayoutMap: () => options.layoutMap ?? null,
       altState,
       hasSelection: () => selection.length > 0,
       getSelection: () => selection,
@@ -702,6 +736,42 @@ describe('terminal-keys', () => {
       ),
     ).toBeNull()
   })
+
+  test('respects active keyboard layout map (Dvorak/QWERTZ/AZERTY) when synthesizing Option-as-Meta', () => {
+    const dvorak = new Map<string, string>([
+      ['KeyN', 'b'],
+      ['Period', 'v'],
+      ['KeyY', 'f'],
+    ])
+    const ctx = setupHandler({ optionAsMeta: 'left', layoutMap: dvorak })
+    ctx.handler(
+      makeKeyEvent({
+        key: 'Alt',
+        code: 'AltLeft',
+        location: DOM_KEY_LOCATION_LEFT,
+        altKey: true,
+      }),
+    )
+    // On Dvorak, physical KeyN produces 'b' (Meta+b -> \x1bb, not \x1bn).
+    expect(
+      ctx.handler(
+        makeKeyEvent({ key: '∫', code: 'KeyN', location: 0, altKey: true }),
+      ),
+    ).toBe(false)
+    // Shifted Dvorak Period ('v') produces \x1bV.
+    expect(
+      ctx.handler(
+        makeKeyEvent({
+          key: '◊',
+          code: 'Period',
+          location: 0,
+          altKey: true,
+          shiftKey: true,
+        }),
+      ),
+    ).toBe(false)
+    expect(ctx.sent).toEqual(['\x1bb', '\x1bV'])
+  })
 })
 
 describe('terminal-links', () => {
@@ -779,6 +849,34 @@ describe('terminal-links', () => {
         false,
       ),
     ).toBe(false)
+  })
+
+  test('surfaces link-opening rejections and throws via onError instead of failing silently', async () => {
+    const starts: string[] = []
+    const errors: Array<{ message: string; url: string }> = []
+    const failingHandler = createTerminalWebLinkHandler({
+      isMac: true,
+      openUrl: async () => {
+        throw new Error('Browser launch failed')
+      },
+      onOpenStart: (url) => starts.push(url),
+      onError: (cause, url) => {
+        errors.push({
+          message: cause instanceof Error ? cause.message : String(cause),
+          url,
+        })
+      },
+    })
+
+    failingHandler(
+      { metaKey: true, ctrlKey: false, altKey: false, shiftKey: false },
+      'https://velab.si/help',
+    )
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(starts).toEqual(['https://velab.si/help'])
+    expect(errors).toEqual([
+      { message: 'Browser launch failed', url: 'https://velab.si/help' },
+    ])
   })
 })
 
