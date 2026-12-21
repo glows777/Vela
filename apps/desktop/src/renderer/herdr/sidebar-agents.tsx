@@ -65,7 +65,12 @@ import {
   type RenameSpaceTarget,
   type SidebarRowMeta,
 } from './herdr-space-menu.tsx'
-import { getHerdrBridge } from './herdr-store.ts'
+import {
+  getHerdrBridge,
+  sameHerdrSidebarSnapshot,
+  shallowEqual,
+  useHerdrSelector,
+} from './herdr-store.ts'
 import type { NewAgentPrefill } from './new-agent-dialog.tsx'
 import { RenameAgentDialog } from './rename-agent-dialog.tsx'
 import { agentSidebarStyles as styles } from './sidebar-agents-styles.ts'
@@ -101,14 +106,6 @@ function loadCollapsed(): Record<string, boolean> {
   }
 }
 
-function rowWrapClass(item: HerdrSidebarItem, next?: HerdrSidebarItem) {
-  if (item.kind !== 'agent') return undefined
-  if (item.paneDepth === 0) return item.depth > 0 ? styles.childWrap : undefined
-  return !next || next.paneDepth === 0 || next.tabKey !== item.tabKey
-    ? styles.paneChildLast
-    : styles.paneChildMid
-}
-
 const chevronIcon = (open: boolean) => (
   <ChevronRight
     size={12}
@@ -118,44 +115,18 @@ const chevronIcon = (open: boolean) => (
   />
 )
 
-const STATUS_MARK_SR_LABEL: Readonly<Record<HerdrSidebarStatusMark, string>> = {
-  thinking: 'Thinking',
-  working: 'Working',
-  blocked: 'Needs attention',
-  done: 'Unread',
-}
-
-function renderAgentStatusMark(statusMark: HerdrSidebarStatusMark | null) {
-  if (!statusMark) return null
-  if (statusMark === 'thinking') {
-    return (
-      <StatusMark
-        state="thinking"
-        size={12}
-        tone="live"
-        className={styles.statusMark}
-      />
-    )
-  }
-  return (
-    <StatusMark
-      state={statusMark}
-      size={13}
-      tone={statusMark === 'blocked' ? 'accent' : 'live'}
-      className={
-        statusMark === 'blocked' ? styles.statusMarkBlocked : styles.statusMark
-      }
-    />
-  )
-}
-
 export function SidebarAgents(props: {
-  snapshot: HerdrSnapshot
+  snapshot?: HerdrSnapshot
   current: string
   onSelectAgent: (address: string) => void
   onNewAgent: (prefill?: NewAgentPrefill) => void
 }) {
-  const { snapshot, current, onSelectAgent, onNewAgent } = props
+  const storeSnapshot = useHerdrSelector(
+    (s) => (props.snapshot ? null : s),
+    sameHerdrSidebarSnapshot,
+  )
+  const snapshot = props.snapshot ?? storeSnapshot!
+  const { current, onSelectAgent, onNewAgent } = props
   const [collapsed, setCollapsed] = useState(loadCollapsed)
   const [sortMode, setSortMode] = useState<HerdrSidebarSortMode>(
     loadHerdrSidebarSortMode,
@@ -441,7 +412,18 @@ export function SidebarAgents(props: {
             <span className={styles.statusMeta}>{meta.label}</span>
           )}
           {isAgent ? (
-            renderAgentStatusMark(item.statusMark)
+            item.statusMark ? (
+              <StatusMark
+                state={item.statusMark}
+                size={item.statusMark === 'thinking' ? 12 : 13}
+                tone={item.statusMark === 'blocked' ? 'accent' : 'live'}
+                className={
+                  item.statusMark === 'blocked'
+                    ? styles.statusMarkBlocked
+                    : styles.statusMark
+                }
+              />
+            ) : null
           ) : (
             <span className={styles.engineTag}>{item.engineTag}</span>
           )}
@@ -763,26 +745,50 @@ export function SidebarAgents(props: {
   )
 }
 
+const STATUS_MARK_SR_LABEL: Readonly<Record<HerdrSidebarStatusMark, string>> = {
+  thinking: 'Thinking',
+  working: 'Working',
+  blocked: 'Needs attention',
+  done: 'Unread',
+}
+
+function rowWrapClass(item: HerdrSidebarItem, next?: HerdrSidebarItem) {
+  if (item.kind !== 'agent') return undefined
+  if (item.paneDepth === 0) return item.depth > 0 ? styles.childWrap : undefined
+  return !next || next.paneDepth === 0 || next.tabKey !== item.tabKey
+    ? styles.paneChildLast
+    : styles.paneChildMid
+}
+
 export function SidebarHerdrFooter(props: {
-  snapshot: HerdrSnapshot
+  snapshot?: HerdrSnapshot
   onOpenSettings: () => void
 }) {
-  if (props.snapshot.connection === 'disabled') return null
-  const connected = props.snapshot.connection === 'connected'
-  const { liveCount, hostCount } = herdrFooterSummary(props.snapshot)
+  const summary = useHerdrSelector((s) => {
+    const src = props.snapshot ?? s
+    const { liveCount, hostCount } = herdrFooterSummary(src)
+    return {
+      connection: src.connection,
+      error: src.error,
+      liveCount,
+      hostCount,
+    }
+  }, shallowEqual)
+  if (summary.connection === 'disabled') return null
+  const connected = summary.connection === 'connected'
   return (
     <button
       type="button"
       className={sidebarStyles.larkRow}
       data-connected={connected}
-      title={props.snapshot.error || 'Open Herdr settings'}
+      title={summary.error || 'Open Herdr settings'}
       onClick={props.onOpenSettings}
     >
       <span className={sidebarStyles.connectionDot} aria-hidden="true" />
       <span className={sidebarStyles.larkText}>Herdr</span>
       <span className={sidebarStyles.larkGroups}>
         {connected
-          ? `${hostCount} host${hostCount === 1 ? '' : 's'} · ${liveCount}`
+          ? `${summary.hostCount} host${summary.hostCount === 1 ? '' : 's'} · ${summary.liveCount}`
           : 'offline'}
       </span>
     </button>

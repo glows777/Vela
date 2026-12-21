@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { ChatTextSize, ThemeAppearance } from '../shared/bridge.ts'
 import { styles } from './app-styles.ts'
 import { useApprovalDraftCleanup } from './components/approval-drafts.ts'
@@ -33,7 +33,9 @@ import {
 import {
   getHerdrBridge,
   getHerdrSnapshot,
-  useHerdrStoreState,
+  shallowEqual,
+  useHerdrReady,
+  useHerdrSelector,
 } from './herdr/herdr-store.ts'
 import {
   buildHerdrRunInput,
@@ -74,11 +76,13 @@ import { type Resume, useUpdateLifecycle } from './update-drafts.ts'
 
 const isMac = navigator.platform.startsWith('Mac')
 const EMPTY_PALETTE_ITEMS: ReturnType<typeof buildAppPaletteItems> = []
+const EMPTY_HERDR_TERMINALS: readonly import('../shared/herdr.ts').HerdrTerminal[] =
+  []
 
 /** The frame: a fixed sidebar, command palette, and header bar around Home or one project. */
 export function App({ resume }: { resume?: Resume }) {
   const snapshot = useFrameSnapshot()
-  const { snapshot: herdrSnapshot, ready: herdrReady } = useHerdrStoreState()
+  const herdrReady = useHerdrReady()
   const [creating, setCreating] = useState(false)
   const [creatingAgent, setCreatingAgent] = useState(false)
   const [agentPrefill, setAgentPrefill] = useState<NewAgentPrefill>()
@@ -108,6 +112,22 @@ export function App({ resume }: { resume?: Resume }) {
     setProjectFullViewSession,
     navigation,
   } = useAppNavigation(panel, setPanel, snapshot, initialNav, ready)
+  const needsFullHerdr =
+    paletteOpen ||
+    creatingAgent ||
+    view.name === 'home' ||
+    view.name === 'agent'
+  const herdrConnection = useHerdrSelector(
+    (s) =>
+      view.name === 'agent'
+        ? { connection: s.connection, error: s.error }
+        : null,
+    shallowEqual,
+  )
+  const herdrNeedsCount = useHerdrSelector((s) => herdrNeedsYou(s).length)
+  const herdrSnapshot = useHerdrSelector((s) =>
+    needsFullHerdr ? s : undefined,
+  )
   const project =
     view.name === 'project'
       ? snapshot.projects.find((item) => item.id === view.projectId)
@@ -115,7 +135,10 @@ export function App({ resume }: { resume?: Resume }) {
   const herdrLaunch = useHerdrLaunch({
     view,
     navigate,
-    herdrTerminals: herdrSnapshot.terminals,
+    herdrTerminals:
+      view.name === 'agent' && herdrSnapshot
+        ? herdrSnapshot.terminals
+        : EMPTY_HERDR_TERMINALS,
   })
   const activePendingLaunch =
     view.name === 'agent'
@@ -123,7 +146,7 @@ export function App({ resume }: { resume?: Resume }) {
       : null
   const activeAgent =
     view.name === 'agent'
-      ? (herdrSnapshot.terminals.find(
+      ? (herdrSnapshot?.terminals.find(
           (terminal) => terminal.address === view.address,
         ) ??
         (herdrLaunch.launchedAgent?.address === view.address
@@ -209,7 +232,10 @@ export function App({ resume }: { resume?: Resume }) {
     ) {
       return
     }
-    if (herdrSnapshot.connection === 'disconnected' && !herdrSnapshot.error) {
+    if (
+      herdrConnection?.connection === 'disconnected' &&
+      !herdrConnection.error
+    ) {
       return
     }
     navigate({ name: 'home' })
@@ -218,8 +244,7 @@ export function App({ resume }: { resume?: Resume }) {
     view.name,
     activeAgent,
     activePendingLaunch,
-    herdrSnapshot.connection,
-    herdrSnapshot.error,
+    herdrConnection,
     navigate,
   ])
 
@@ -551,10 +576,6 @@ export function App({ resume }: { resume?: Resume }) {
       })
 
   const allNeeds = needsYou(snapshot)
-  const herdrNeeds = useMemo(
-    () => herdrNeedsYou(herdrSnapshot),
-    [herdrSnapshot],
-  )
   const sidebarCurrent =
     view.name === 'project'
       ? view.projectId
@@ -612,7 +633,7 @@ export function App({ resume }: { resume?: Resume }) {
         projects={snapshot.projects}
         sessions={snapshot.sessions}
         connections={snapshot.connections}
-        needsCount={allNeeds.length + herdrNeeds.length}
+        needsCount={allNeeds.length + herdrNeedsCount}
         current={sidebarCurrent}
         collapsed={sidebarCollapsed}
         sidebarWidth={sidebarResize.effectiveWidth}
@@ -638,18 +659,12 @@ export function App({ resume }: { resume?: Resume }) {
         onNewProject={openNewProject}
         agentsSection={
           <SidebarAgents
-            snapshot={herdrSnapshot}
             current={sidebarCurrent}
             onSelectAgent={openAgent}
             onNewAgent={openNewAgent}
           />
         }
-        footerExtra={
-          <SidebarHerdrFooter
-            snapshot={herdrSnapshot}
-            onOpenSettings={openHerdrSettings}
-          />
-        }
+        footerExtra={<SidebarHerdrFooter onOpenSettings={openHerdrSettings} />}
         appearance={snapshot.settings}
         chatTextSize={snapshot.settings.chatTextSize}
         onUpdateAppearance={saveAppearance}
@@ -662,7 +677,7 @@ export function App({ resume }: { resume?: Resume }) {
           <HerdrRouteView
             pendingLaunch={activePendingLaunch}
             activeAgent={activeAgent}
-            herdrSnapshot={herdrSnapshot}
+            herdrSnapshot={herdrSnapshot ?? getHerdrSnapshot()}
             herdrReady={herdrReady}
             herdrLaunch={herdrLaunch}
             sidebarCollapsed={sidebarCollapsed}
@@ -728,7 +743,7 @@ export function App({ resume }: { resume?: Resume }) {
                 <Home
                   resumePick={resume?.homePick}
                   snapshot={snapshot}
-                  herdrSnapshot={herdrSnapshot}
+                  herdrSnapshot={herdrSnapshot ?? getHerdrSnapshot()}
                   focusSignal={focusSignal}
                   onOpenProject={openProjectPage}
                   onOpenSession={openSession}

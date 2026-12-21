@@ -23,6 +23,7 @@ import { useDialogPresence } from '../ui/dialog.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { hasUnmanagedOpenDialog, useOverlayLayer } from '../ui/overlay-stack.ts'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
+import { useHerdrSelector } from './herdr-store.ts'
 import type { HerdrTabPaneInfo } from './herdr-tab-panes.ts'
 import { HerdrTopbarMenu } from './herdr-topbar-menu.tsx'
 import type { HerdrDrawerTab, HerdrViewMode } from './view-helpers.ts'
@@ -145,7 +146,7 @@ export function HerdrTopbar({
   viewMode: HerdrViewMode
   effectiveDrawer: HerdrDrawerTab | null
   changedCount?: number
-  herdrAppAvailable: boolean
+  herdrAppAvailable?: boolean
   sidebarCollapsed: boolean
   isMac: boolean
   tabPanes?: readonly HerdrTabPaneInfo[]
@@ -158,6 +159,8 @@ export function HerdrTopbar({
   onCopyAddress: () => void
   onRename: () => void
 }) {
+  const storeHerdrAppAvailable = useHerdrSelector((s) => s.herdrAppAvailable)
+  const resolvedHerdrAppAvailable = herdrAppAvailable ?? storeHerdrAppAvailable
   const recordEntries = useMemo(
     () => Object.entries(terminal.records),
     [terminal.records],
@@ -346,7 +349,7 @@ export function HerdrTopbar({
         <HerdrTopbarMenu
           key={terminal.address}
           terminalAddress={terminal.address}
-          herdrAppAvailable={herdrAppAvailable}
+          herdrAppAvailable={resolvedHerdrAppAvailable}
           showModeSwitch={showModeSwitch}
           isMac={isMac}
           onOpenInHerdr={onOpenInHerdr}
