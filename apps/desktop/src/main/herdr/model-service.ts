@@ -12,7 +12,15 @@ import type {
   HerdrModelVia,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
-import { getHerdrEngineAdapter } from './adapters/registry.ts'
+import { getHerdrAdapterCapabilities } from './adapters/capabilities.ts'
+import {
+  detectAdapterOpenModal,
+  extractAdapterComposerBodyText,
+  extractAttachFirstPaint,
+  hasAdapterComposerAnchor,
+  hasAdapterComposerDraft,
+  parseAdapterModelScreen,
+} from './adapters/fallback-model-dispatch.ts'
 import { readAttachSnapshot } from './attach-snapshot.ts'
 import type { HerdrClient } from './client.ts'
 import {
@@ -35,14 +43,6 @@ import {
   validateChangeTarget,
   validateGateTerminal,
 } from './model-match.ts'
-import { parseModelScreen } from './model-screen.ts'
-import {
-  detectOpenModal,
-  extractAttachFirstPaint,
-  extractComposerBodyText,
-  hasComposerAnchor,
-  hasComposerDraft,
-} from './model-screen-safety.ts'
 import { detectTerminalEngine } from './parsers/normalize.ts'
 import { createKeyedLock } from './side-chat-io.ts'
 import { toBindingTerminal } from './transcript-watch.ts'
@@ -267,7 +267,7 @@ export class HerdrModelControlService {
       terminal,
       via,
       models: catalogRes.models,
-      parsed: parseModelScreen(via, screen),
+      parsed: parseAdapterModelScreen(via, screen),
       meta,
       catalogError: catalogRes.error,
       overrideCurrent: opts?.overrideCurrent,
@@ -362,7 +362,7 @@ export class HerdrModelControlService {
       }
     }
 
-    if (detectOpenModal(initial.via, readRes.text)) {
+    if (detectAdapterOpenModal(initial.via, readRes.text)) {
       return {
         ok: false,
         result: fail(
@@ -372,18 +372,18 @@ export class HerdrModelControlService {
         ),
       }
     }
-    if (hasComposerDraft(initial.via, readRes.text)) {
+    if (hasAdapterComposerDraft(initial.via, readRes.text)) {
       let styledBody: string | null = null
       if (!readRes.text.includes('\x1b')) {
         const styled = await this.readStyledScreen(initial.live)
         if (this.disposed) return { ok: false, result: DISPOSED_RESULT }
         if (
           styled !== null &&
-          !detectOpenModal(initial.via, styled) &&
-          hasComposerAnchor(initial.via, styled) &&
-          !hasComposerDraft(initial.via, styled)
+          !detectAdapterOpenModal(initial.via, styled) &&
+          hasAdapterComposerAnchor(initial.via, styled) &&
+          !hasAdapterComposerDraft(initial.via, styled)
         ) {
-          styledBody = extractComposerBodyText(initial.via, styled)
+          styledBody = extractAdapterComposerBodyText(initial.via, styled)
         }
       }
       if (styledBody === null) {
@@ -412,7 +412,7 @@ export class HerdrModelControlService {
           result: fail('failed', postRead.message, fallbackState),
         }
       }
-      if (detectOpenModal(fresh.via, postRead.text)) {
+      if (detectAdapterOpenModal(fresh.via, postRead.text)) {
         return {
           ok: false,
           result: fail(
@@ -422,7 +422,7 @@ export class HerdrModelControlService {
           ),
         }
       }
-      if (!hasComposerAnchor(fresh.via, postRead.text)) {
+      if (!hasAdapterComposerAnchor(fresh.via, postRead.text)) {
         return {
           ok: false,
           result: fail(
@@ -433,9 +433,10 @@ export class HerdrModelControlService {
         }
       }
       if (
-        hasComposerDraft(fresh.via, postRead.text) &&
+        hasAdapterComposerDraft(fresh.via, postRead.text) &&
         (fresh.via !== initial.via ||
-          extractComposerBodyText(fresh.via, postRead.text) !== styledBody)
+          extractAdapterComposerBodyText(fresh.via, postRead.text) !==
+            styledBody)
       ) {
         return {
           ok: false,
@@ -453,7 +454,7 @@ export class HerdrModelControlService {
         screen: postRead.text,
       }
     }
-    if (!hasComposerAnchor(initial.via, readRes.text)) {
+    if (!hasAdapterComposerAnchor(initial.via, readRes.text)) {
       return {
         ok: false,
         result: fail(
@@ -578,25 +579,25 @@ export class HerdrModelControlService {
       return fail(gate.code, gate.message, fresh ?? undefined)
     }
     const via = gate.via
-    const viaAdapter = getHerdrEngineAdapter(via)
+    const viaCaps = getHerdrAdapterCapabilities(via)
     const unsupportedChangeHint = (
-      adapter: ReturnType<typeof getHerdrEngineAdapter>,
+      caps: ReturnType<typeof getHerdrAdapterCapabilities>,
       engineId: HerdrModelVia,
       kind: HerdrModelChangeInput['change']['kind'],
     ): string | null => {
-      if (!adapter) return null
-      if (kind === 'mode' && !adapter.capabilities.supportsModes) {
+      if (!caps) return null
+      if (kind === 'mode' && !caps.supportsModes) {
         return `${engineId} does not support permission modes.`
       }
-      if (kind === 'model' && !adapter.capabilities.supportsModelSwitch) {
+      if (kind === 'model' && !caps.supportsModelSwitch) {
         return (
-          adapter.capabilities.unsupportedModelHint ??
+          caps.unsupportedModelHint ??
           `${engineId} does not support model switching.`
         )
       }
-      if (kind === 'effort' && !adapter.capabilities.supportsEffortSwitch) {
+      if (kind === 'effort' && !caps.supportsEffortSwitch) {
         return (
-          adapter.capabilities.unsupportedModelHint ??
+          caps.unsupportedModelHint ??
           `${engineId} does not support effort switching.`
         )
       }
@@ -604,7 +605,7 @@ export class HerdrModelControlService {
     }
 
     const earlyUnsupported = unsupportedChangeHint(
-      viaAdapter,
+      viaCaps,
       via,
       input.change.kind,
     )
@@ -666,7 +667,7 @@ export class HerdrModelControlService {
     if (!verified.ok) return verified.result
 
     const verifiedUnsupported = unsupportedChangeHint(
-      getHerdrEngineAdapter(verified.via),
+      getHerdrAdapterCapabilities(verified.via),
       verified.via,
       input.change.kind,
     )

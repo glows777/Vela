@@ -7,11 +7,6 @@ import {
   normalizeHerdrEngine,
   unwrapHerdrShellArgv,
 } from '../../../../shared/herdr.ts'
-import {
-  findCodexOpenSession,
-  isStaleUncorroboratedCodexLaunch,
-} from '../../codex-fd.ts'
-import { CODEX_TERMINAL_HINT } from '../../model-catalog.ts'
 import { parseCodexTranscript } from '../../parsers/codex.ts'
 import {
   asRecord,
@@ -34,6 +29,7 @@ import {
   runForkFollowUpTurn,
   sideChatFail,
 } from '../../side-chat-io.ts'
+import { ADAPTER_CAPABILITIES } from '../capabilities.ts'
 import {
   extractArgvFlagValue,
   findUniqueEngineFile,
@@ -45,6 +41,10 @@ import {
   validateTranscriptPath,
 } from '../shared.ts'
 import type { HerdrEngineAdapter } from '../types.ts'
+import {
+  findCodexOpenSession,
+  isStaleUncorroboratedCodexLaunch,
+} from './fallback-fd.ts'
 import { buildCodexLaunchArgv, prepareCodexLaunch } from './launch.ts'
 
 const CODEX_UUID_RE =
@@ -278,18 +278,7 @@ function extractCodexTitleFromHead(headText: string): string | undefined {
 
 export const codexAdapter: HerdrEngineAdapter = {
   id: 'codex',
-  capabilities: {
-    liveStreamMode: 'jsonl-plus-hook',
-    modelControlMode: 'tui-picker-fallback',
-    supportsSideChat: true,
-    supportsBypassPermissions: true,
-    bypassFlag: '--dangerously-bypass-approvals-and-sandbox',
-    closesMention: true,
-    supportsModes: true,
-    supportsModelSwitch: false,
-    supportsEffortSwitch: false,
-    unsupportedModelHint: CODEX_TERMINAL_HINT,
-  },
+  capabilities: ADAPTER_CAPABILITIES.codex,
   builtinCommands: CODEX_BUILTIN_COMMANDS,
 
   buildLaunchArgv: buildCodexLaunchArgv,

@@ -10,8 +10,8 @@ import { lstatSync } from 'node:fs'
 import { readdir, readFile, readlink } from 'node:fs/promises'
 import { basename, dirname, posix, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { assertUnderAllowedRoot, isValidPid } from './parsers/normalize.ts'
-import type { TranscriptIO } from './parsers/types.ts'
+import { assertUnderAllowedRoot, isValidPid } from '../../parsers/normalize.ts'
+import type { TranscriptIO } from '../../parsers/types.ts'
 
 const execFileAsync = promisify(execFile)
 

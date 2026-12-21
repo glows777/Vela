@@ -13,8 +13,8 @@ import type {
   HerdrModelVia,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
+import type { ParsedScreenModelState } from './adapters/fallback-model-dispatch.ts'
 import { CODEX_TERMINAL_HINT } from './model-catalog.ts'
-import type { ParsedScreenModelState } from './model-screen.ts'
 import { detectTerminalEngine } from './parsers/normalize.ts'
 import { toBindingTerminal } from './transcript-watch.ts'
 

@@ -13,8 +13,9 @@ import {
   truncatePreviewUtf8,
   visualWidth,
 } from '../../shared/herdr-live-match.ts'
+import { extractAgySnapshot } from './adapters/agy/fallback-preview.ts'
+import { getHerdrAdapterCapabilities } from './adapters/capabilities.ts'
 import { stripAnsi } from './ansi.ts'
-import { extractAgySnapshot } from './live-preview-agy.ts'
 import { extractPiSnapshot } from './live-preview-pi.ts'
 import { stitchScrolled } from './screen-stitch.ts'
 
@@ -77,12 +78,17 @@ const CODEX_SPLIT_PANE_RE = /│\s*[•›❯»]\s/u
 const CODEX_MODAL_HINT_RE =
   /(?:↑\/↓\s*(?:to\s+)?navigate|↑↓\s*(?:to\s+)?navigate|\besc\s+to\s+(?:cancel|close|exit|go back|skip)\b|\benter\s+to\s+(?:confirm|select|submit|accept)\b|\bspace\s+to\s+toggle\b|\bselect\s+(?:a\s+)?(?:model|reasoning|an?\s+option)\b)/i
 
-/** Returns true when `engine` has a verified fail-closed Layer 1 PTY extractor. */
+/** Returns true when `engine` has a verified fail-closed Tier 2 PTY extractor allowed by `AdapterCapabilities`. */
 export function supportsLivePreviewEngine(
   engine: string | null | undefined,
 ): engine is LivePreviewEngine {
   const norm = normalizeHerdrEngine(engine)
-  return norm !== null && LIVE_ENGINES.has(norm as LivePreviewEngine)
+  if (!norm || !LIVE_ENGINES.has(norm as LivePreviewEngine)) return false
+  const caps = getHerdrAdapterCapabilities(norm)
+  return (
+    caps?.liveStreamMode === 'jsonl-plus-hook' ||
+    caps?.liveStreamMode === 'pty-fallback'
+  )
 }
 
 const plainLines = (s: string) =>

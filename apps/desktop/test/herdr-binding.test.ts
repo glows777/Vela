@@ -10,6 +10,16 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import {
+  extractUuidV7TimestampMs,
+  findCodexOpenSession,
+  hasCodexResumeIntent,
+  isStaleUncorroboratedCodexLaunch,
+  parseCodexLsofFds,
+  parseLinuxFdFlagsWritable,
+  readLinuxProcFds,
+  selectUniqueCodexSession,
+} from '../src/main/herdr/adapters/codex/fallback-fd.ts'
 import { parseCodexOsc7577ResumeCommand } from '../src/main/herdr/adapters/codex/index.ts'
 import {
   findAgyPresenceLock,
@@ -22,16 +32,6 @@ import {
   listCandidates,
   resolveSessionBinding,
 } from '../src/main/herdr/binding.ts'
-import {
-  extractUuidV7TimestampMs,
-  findCodexOpenSession,
-  hasCodexResumeIntent,
-  isStaleUncorroboratedCodexLaunch,
-  parseCodexLsofFds,
-  parseLinuxFdFlagsWritable,
-  readLinuxProcFds,
-  selectUniqueCodexSession,
-} from '../src/main/herdr/codex-fd.ts'
 import {
   detectTerminalEngine,
   encodeClaudeCwd,

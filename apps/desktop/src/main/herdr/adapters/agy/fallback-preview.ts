@@ -14,9 +14,9 @@ import {
   sliceTailSafe,
   truncatePreviewUtf8,
   visualWidth,
-} from '../../shared/herdr-live-match.ts'
-import { skipStyledAnsi, stripAnsi } from './ansi.ts'
-import { stitchScrolled } from './screen-stitch.ts'
+} from '../../../../shared/herdr-live-match.ts'
+import { skipStyledAnsi, stripAnsi } from '../../ansi.ts'
+import { stitchScrolled } from '../../screen-stitch.ts'
 
 export type AgyLivePreviewSnapshot = {
   text: string

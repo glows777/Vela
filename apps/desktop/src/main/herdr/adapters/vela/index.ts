@@ -6,6 +6,7 @@ import type { HerdrSlashCommand } from '../../../../shared/herdr.ts'
 import { isValidVelaSessionId } from '../../parsers/normalize.ts'
 import { runVelaFirstTurn, runVelaFollowUpTurn } from '../../side-chat-vela.ts'
 import { listRemoteVelaCandidates } from '../../vela-remote.ts'
+import { ADAPTER_CAPABILITIES } from '../capabilities.ts'
 import { extractArgvFlagValue, makePendingBinding } from '../shared.ts'
 import type { HerdrEngineAdapter } from '../types.ts'
 import { buildVelaLaunchArgv, prepareVelaLaunch } from './launch.ts'
@@ -70,16 +71,7 @@ const VELA_BUILTIN_COMMANDS: readonly HerdrSlashCommand[] = [
 
 export const velaAdapter: HerdrEngineAdapter = {
   id: 'vela',
-  capabilities: {
-    liveStreamMode: 'daemon-rpc',
-    modelControlMode: 'slash',
-    supportsSideChat: true,
-    supportsBypassPermissions: false,
-    closesMention: false,
-    supportsModes: false,
-    supportsModelSwitch: true,
-    supportsEffortSwitch: true,
-  },
+  capabilities: ADAPTER_CAPABILITIES.vela,
   builtinCommands: VELA_BUILTIN_COMMANDS,
   prefixDiscoveredSkills: true,
 

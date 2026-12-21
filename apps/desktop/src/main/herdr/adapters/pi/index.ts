@@ -28,6 +28,7 @@ import {
   runForkFollowUpTurn,
   sideChatFail,
 } from '../../side-chat-io.ts'
+import { ADAPTER_CAPABILITIES } from '../capabilities.ts'
 import {
   extractArgvFlagValue,
   findUniqueEngineFile,
@@ -106,16 +107,7 @@ function extractPiTitleFromHead(headText: string): string | undefined {
 
 export const piAdapter: HerdrEngineAdapter = {
   id: 'pi',
-  capabilities: {
-    liveStreamMode: 'jsonl-plus-hook',
-    modelControlMode: 'slash',
-    supportsSideChat: true,
-    supportsBypassPermissions: false,
-    closesMention: false,
-    supportsModes: false,
-    supportsModelSwitch: true,
-    supportsEffortSwitch: true,
-  },
+  capabilities: ADAPTER_CAPABILITIES.pi,
   builtinCommands: PI_BUILTIN_COMMANDS,
   prefixDiscoveredSkills: true,
 

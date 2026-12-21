@@ -28,21 +28,9 @@ import type {
   SideChatFileReader,
 } from '../side-chat-io.ts'
 import type { VelaSideServiceOptions } from '../side-chat-vela.ts'
+import type { HerdrAdapterCapabilities } from './capabilities.ts'
 
 export type HerdrEngineId = 'claude' | 'codex' | 'agy' | 'pi' | 'vela'
-
-type AdapterCapabilities = {
-  readonly liveStreamMode: 'daemon-rpc' | 'jsonl-plus-hook' | 'pty-fallback'
-  readonly modelControlMode: 'native-rpc' | 'slash' | 'tui-picker-fallback'
-  readonly supportsSideChat: boolean
-  readonly supportsBypassPermissions: boolean
-  readonly bypassFlag?: string
-  readonly closesMention: boolean
-  readonly supportsModes: boolean
-  readonly supportsModelSwitch: boolean
-  readonly supportsEffortSwitch: boolean
-  readonly unsupportedModelHint?: string
-}
 
 type AdapterCommandScanSpec = {
   readonly baseDir: string
@@ -147,7 +135,7 @@ type AdapterLaunchPrepResult = {
 
 export type HerdrEngineAdapter = {
   readonly id: HerdrEngineId
-  readonly capabilities: AdapterCapabilities
+  readonly capabilities: HerdrAdapterCapabilities
   readonly builtinCommands: readonly HerdrSlashCommand[]
   readonly prefixDiscoveredSkills?: boolean
   buildLaunchArgv(firstMessage: string): string[]

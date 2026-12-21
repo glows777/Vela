@@ -2,20 +2,22 @@ import { describe, expect, test } from 'bun:test'
 import {
   countClaudeSetEffortLines,
   countClaudeSetModelLines,
-  parseModelScreen,
-} from '../src/main/herdr/model-screen.ts'
+  parseClaudeSwitchConfirmDialog,
+} from '../src/main/herdr/adapters/claude/fallback-picker.ts'
+import {
+  detectAdapterOpenModal as detectOpenModal,
+  extractAttachFirstPaint,
+  hasAdapterComposerAnchor as hasComposerAnchor,
+  hasAdapterComposerDraft as hasComposerDraft,
+  parseAdapterModelScreen as parseModelScreen,
+} from '../src/main/herdr/adapters/fallback-model-dispatch.ts'
+import { detectPiModelSelector } from '../src/main/herdr/adapters/pi/fallback-screen.ts'
 import {
   countVelaSetEffortLines,
   countVelaSetModelLines,
-  detectOpenModal,
-  detectPiModelSelector,
   detectVelaModelSelector,
-  extractAttachFirstPaint,
-  hasComposerAnchor,
-  hasComposerDraft,
-  parseClaudeSwitchConfirmDialog,
   readVelaUnsupportedEffortLines,
-} from '../src/main/herdr/model-screen-safety.ts'
+} from '../src/main/herdr/adapters/vela/fallback-screen.ts'
 
 describe('parseModelScreen', () => {
   test('parses Claude modes, Set model/effort confirmations, and start banner', () => {

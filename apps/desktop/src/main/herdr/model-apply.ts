@@ -11,6 +11,23 @@ import type {
   HerdrModelVia,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
+import { getHerdrAdapterCapabilities } from './adapters/capabilities.ts'
+import {
+  countClaudeSetEffortLines,
+  countClaudeSetModelLines,
+  parseClaudeSwitchConfirmDialog,
+} from './adapters/claude/fallback-picker.ts'
+import {
+  detectAdapterOpenModal,
+  parseAdapterModelScreen,
+} from './adapters/fallback-model-dispatch.ts'
+import { detectPiModelSelector } from './adapters/pi/fallback-screen.ts'
+import {
+  countVelaSetEffortLines,
+  countVelaSetModelLines,
+  detectVelaModelSelector,
+  readVelaUnsupportedEffortLines,
+} from './adapters/vela/fallback-screen.ts'
 import type { HerdrClient } from './client.ts'
 import {
   matchesClaudeTarget,
@@ -20,20 +37,6 @@ import {
   type TranscriptModelMeta,
   validateGateTerminal,
 } from './model-match.ts'
-import {
-  countClaudeSetEffortLines,
-  countClaudeSetModelLines,
-  parseModelScreen,
-} from './model-screen.ts'
-import {
-  countVelaSetEffortLines,
-  countVelaSetModelLines,
-  detectOpenModal,
-  detectPiModelSelector,
-  detectVelaModelSelector,
-  parseClaudeSwitchConfirmDialog,
-  readVelaUnsupportedEffortLines,
-} from './model-screen-safety.ts'
 
 const MAX_MODE_CYCLE_STEPS = 5
 const MAX_CODEX_MODE_STEPS = 3
@@ -117,7 +120,7 @@ export async function executeModelSwitch(
         : 0
   const baselineText =
     via === 'claude' || via === 'vela'
-      ? (parseModelScreen(via, baselineScreen).setModelText ?? null)
+      ? (parseAdapterModelScreen(via, baselineScreen).setModelText ?? null)
       : null
   const baselineMeta =
     via === 'claude' || via === 'pi' || via === 'vela'
@@ -208,7 +211,7 @@ export async function executeModelSwitch(
         continue
       }
 
-      const parsed = parseModelScreen('claude', screen)
+      const parsed = parseAdapterModelScreen('claude', screen)
       const sawNew =
         Boolean(parsed.setModelText) &&
         (countClaudeSetModelLines(screen) > baselineCount ||
@@ -250,7 +253,7 @@ export async function executeModelSwitch(
           fresh,
         )
       }
-      const parsed = parseModelScreen(via, screen)
+      const parsed = parseAdapterModelScreen(via, screen)
       const screenModel = resolvePiModelId(parsed.model, initialState.models)
       const sawNewVelaNotice =
         via === 'vela' &&
@@ -275,7 +278,7 @@ export async function executeModelSwitch(
       continue
     }
 
-    const parsed = parseModelScreen('agy', screen)
+    const parsed = parseAdapterModelScreen('agy', screen)
     const resolvedSlug = resolveAgyFromLabel(
       parsed.modelLabel,
       initialState.models,
@@ -323,7 +326,7 @@ export async function executeEffortChange(
         : 0
   const baselineUnsupportedCount =
     via === 'vela' ? readVelaUnsupportedEffortLines(baselineScreen).count : 0
-  const baselineParsed = parseModelScreen(via, baselineScreen)
+  const baselineParsed = parseAdapterModelScreen(via, baselineScreen)
   const baselineText =
     via === 'claude' || via === 'vela'
       ? (baselineParsed.setEffortText ?? null)
@@ -348,7 +351,7 @@ export async function executeEffortChange(
   while (ctx.now() <= deadline && !ctx.isDisposed()) {
     const screen = await readConfirmationScreen(ctx, terminal.address)
     if (screen === null) return ctx.disposedResult
-    const parsed = parseModelScreen(via, screen)
+    const parsed = parseAdapterModelScreen(via, screen)
 
     if (via === 'claude') {
       const sawNew =
@@ -447,6 +450,15 @@ export async function executeModeChange(
   targetMode: string,
   initialState: HerdrModelState,
 ): Promise<HerdrModelChangeResult> {
+  if (
+    getHerdrAdapterCapabilities(via)?.modelControlMode !== 'tui-picker-fallback'
+  ) {
+    return fail(
+      'unsupported',
+      `${via} does not support interactive mode switching.`,
+      initialState,
+    )
+  }
   if (via === 'codex' && targetMode === 'plan') {
     const sendErr = await ctx.sendSlashCommand(
       terminal.address,
@@ -460,7 +472,7 @@ export async function executeModeChange(
     while (ctx.now() <= deadline && !ctx.isDisposed()) {
       const screen = await readConfirmationScreen(ctx, terminal.address)
       if (screen === null) return ctx.disposedResult
-      if (detectOpenModal('codex', screen)) {
+      if (detectAdapterOpenModal('codex', screen)) {
         const fresh = await ctx.buildState(terminal, via, { screen })
         return fail(
           'blocked',
@@ -468,7 +480,7 @@ export async function executeModeChange(
           fresh,
         )
       }
-      if (parseModelScreen('codex', screen).mode === 'plan') {
+      if (parseAdapterModelScreen('codex', screen).mode === 'plan') {
         const fresh = await ctx.buildState(terminal, via, {
           screen,
           overrideCurrent: { mode: 'plan' },
@@ -521,7 +533,7 @@ export async function executeModeChange(
       const current = await readConfirmationScreen(ctx, terminal.address, false)
       if (current === null) return ctx.disposedResult
       screen = current
-      if (detectOpenModal(via, screen)) {
+      if (detectAdapterOpenModal(via, screen)) {
         const fresh = await ctx.buildState(live, via, { screen })
         return fail(
           'blocked',
@@ -529,7 +541,7 @@ export async function executeModeChange(
           fresh,
         )
       }
-      nextMode = parseModelScreen(via, screen).mode
+      nextMode = parseAdapterModelScreen(via, screen).mode
       if (nextMode !== null && nextMode !== prevMode) break
       if (ctx.now() >= stepDeadline) break
       await ctx.sleep(ctx.pollIntervalMs)

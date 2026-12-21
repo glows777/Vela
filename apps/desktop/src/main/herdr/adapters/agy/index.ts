@@ -16,6 +16,7 @@ import {
 import type { FileSessionBinding, TranscriptIO } from '../../parsers/types.ts'
 import { runAgyFirstTurn, runAgyFollowUpTurn } from '../../side-chat-agy.ts'
 import { sideChatFail } from '../../side-chat-io.ts'
+import { ADAPTER_CAPABILITIES } from '../capabilities.ts'
 import {
   boundTranscriptPath,
   extractArgvFlagValue,
@@ -117,17 +118,7 @@ function extractAgyTitleFromHead(headText: string): string | undefined {
 
 export const agyAdapter: HerdrEngineAdapter = {
   id: 'agy',
-  capabilities: {
-    liveStreamMode: 'pty-fallback',
-    modelControlMode: 'tui-picker-fallback',
-    supportsSideChat: true,
-    supportsBypassPermissions: true,
-    bypassFlag: '--dangerously-skip-permissions',
-    closesMention: false,
-    supportsModes: true,
-    supportsModelSwitch: true,
-    supportsEffortSwitch: true,
-  },
+  capabilities: ADAPTER_CAPABILITIES.agy,
   builtinCommands: AGY_BUILTIN_COMMANDS,
 
   buildLaunchArgv: buildAgyLaunchArgv,

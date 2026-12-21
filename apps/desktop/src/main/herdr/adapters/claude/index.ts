@@ -30,6 +30,7 @@ import {
   runForkFollowUpTurn,
   sideChatFail,
 } from '../../side-chat-io.ts'
+import { ADAPTER_CAPABILITIES } from '../capabilities.ts'
 import {
   extractArgvFlagValue,
   isValidUuidStem,
@@ -147,17 +148,7 @@ function extractClaudeTitleFromHead(headText: string): string | undefined {
 
 export const claudeAdapter: HerdrEngineAdapter = {
   id: 'claude',
-  capabilities: {
-    liveStreamMode: 'jsonl-plus-hook',
-    modelControlMode: 'slash',
-    supportsSideChat: true,
-    supportsBypassPermissions: true,
-    bypassFlag: '--dangerously-skip-permissions',
-    closesMention: true,
-    supportsModes: true,
-    supportsModelSwitch: true,
-    supportsEffortSwitch: true,
-  },
+  capabilities: ADAPTER_CAPABILITIES.claude,
   builtinCommands: CLAUDE_BUILTIN_COMMANDS,
 
   buildLaunchArgv: buildClaudeLaunchArgv,
