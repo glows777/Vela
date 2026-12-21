@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import type { ExternalDriverId } from '../../shared/external-drivers.ts'
 import { agentAsset } from './assets.ts'
+import { buildBootstrapEnv } from './bootstrap-env.ts'
 import { openClaude, probeClaude } from './claude/index.ts'
 import { openCodex, probeCodex } from './codex/index.ts'
 import { openPi } from './pi.ts'
@@ -77,9 +78,16 @@ export async function openPeer(
   stageDir?: string,
 ) {
   const { previous, spawn, control, launch, branching, ask } = options
+  let config: NativeOpen['launch'] = {
+    ...launch,
+    env: buildBootstrapEnv({
+      hostEnv: launch.env,
+      agentDir: options.agentDir,
+    }),
+  }
   const native = nativePeers[name]
   if (native) {
-    const peer = await native.open(options)
+    const peer = await native.open({ ...options, launch: config })
     if (
       !peer.id.trim() ||
       (previous &&
@@ -101,17 +109,19 @@ export async function openPeer(
     stageDir ?? join(options.agentDir, 'pi-sessions'),
     ...(previous ? [stageDir ? '--fork' : '--session', previous] : []),
   ]
-  let config = launch
   if (control) {
     args.push('--extension', agentAsset('runtime-control.mjs'))
     config = {
-      ...launch,
-      env: {
-        ...launch.env,
-        VELA_RUNTIME_CONTROL_URL: control.url,
-        VELA_RUNTIME_CONTROL_TOKEN: control.token,
-        VELA_RUNTIME_ROLE_GUIDANCE: control.guidance,
-      },
+      ...config,
+      env: buildBootstrapEnv({
+        hostEnv: launch.env,
+        agentDir: options.agentDir,
+        overrides: {
+          VELA_RUNTIME_CONTROL_URL: control.url,
+          VELA_RUNTIME_CONTROL_TOKEN: control.token,
+          VELA_RUNTIME_ROLE_GUIDANCE: control.guidance,
+        },
+      }),
     }
   }
   return openPi(
