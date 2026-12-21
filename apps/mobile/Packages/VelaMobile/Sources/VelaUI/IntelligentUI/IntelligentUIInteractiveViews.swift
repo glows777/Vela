@@ -347,6 +347,7 @@ struct VelaUiSelectView: View {
     let onDispatch: VelaUiDispatch
 
     private var label: String? { node.props["label"]?.stringValue }
+    private var placeholder: String? { node.props["placeholder"]?.stringValue }
     private var disabled: Bool { node.props["disabled"]?.boolValue ?? false }
     private var onChangeHandler: String? { node.props["onChange"]?.handlerId }
 
@@ -364,50 +365,79 @@ struct VelaUiSelectView: View {
         }
     }
 
-    private var selectedValue: String {
+    private func selectedOption(in opts: [ParsedSelectOption]) -> ParsedSelectOption? {
         if let explicit = node.props["value"]?.displayString, !explicit.isEmpty {
-            return explicit
+            if let match = opts.first(where: { $0.value == explicit }) {
+                return match
+            }
+            return ParsedSelectOption(id: "explicit:\(explicit)", value: explicit, label: explicit, disabled: false)
         }
-        return options.first(where: { !$0.disabled })?.value ?? options.first?.value ?? ""
+        if let placeholder, !placeholder.isEmpty {
+            return nil
+        }
+        return opts.first(where: { !$0.disabled }) ?? opts.first
     }
 
     var body: some View {
         let opts = options
-        let binding = Binding<String>(
-            get: { selectedValue },
-            set: { next in
-                if let handler = onChangeHandler,
-                    next != selectedValue,
-                    opts.first(where: { $0.value == next })?.disabled != true
-                {
-                    onDispatch(handler, [.string(next)])
-                }
-            }
-        )
+        let current = selectedOption(in: opts)
+        let currentValue = current?.value ?? ""
+        let displayText = current?.label ?? placeholder ?? "Select"
+        let isPlaceholder = current == nil
+        let hasLabel = !(label?.isEmpty ?? true)
+        let isInteractive = !disabled && onChangeHandler != nil && !opts.isEmpty
 
-        HStack(spacing: 10) {
-            if let label, !label.isEmpty {
-                Text(label)
-                    .font(.system(size: max(12, textSize.pointSize - 1.5), weight: .medium))
-                    .foregroundStyle(palette.colors.ink)
-                Spacer(minLength: 8)
-            }
-            Picker(label ?? "Select", selection: binding) {
-                ForEach(opts) { opt in
-                    Text(opt.label).tag(opt.value)
+        Menu {
+            ForEach(opts) { opt in
+                Button {
+                    if let handler = onChangeHandler, opt.value != currentValue, !opt.disabled {
+                        onDispatch(handler, [.string(opt.value)])
+                    }
+                } label: {
+                    if opt.value == currentValue {
+                        Label(opt.label, systemImage: "checkmark")
+                    } else {
+                        Text(opt.label)
+                    }
                 }
+                .disabled(opt.disabled)
             }
-            .pickerStyle(.menu)
-            .tint(VelaMonoColors.adaptiveInk)
-            .disabled(disabled || onChangeHandler == nil)
+        } label: {
+            HStack(alignment: .center, spacing: 10) {
+                if let label, !label.isEmpty {
+                    Text(label)
+                        .font(.system(size: max(12, textSize.pointSize - 1.5), weight: .medium))
+                        .foregroundStyle(palette.colors.inkSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 8)
+                }
+                Text(displayText)
+                    .font(.system(size: max(13, textSize.pointSize - 0.5), weight: .medium))
+                    .foregroundStyle(isPlaceholder ? palette.colors.inkTertiary : palette.colors.ink)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if !hasLabel {
+                    Spacer(minLength: 8)
+                }
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(palette.colors.inkSecondary)
+                    .fixedSize()
+            }
+            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(palette.colors.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(palette.colors.hairlineStrong, lineWidth: 0.75)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(palette.colors.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(palette.colors.hairlineStrong, lineWidth: 0.75)
-        )
+        .buttonStyle(.plain)
+        .disabled(!isInteractive)
+        .opacity(disabled ? 0.55 : 1.0)
     }
 }
 

@@ -565,4 +565,74 @@ struct IntelligentUITests {
             #expect(!summary.badge.localizedCaseInsensitiveContains(forbidden))
         }
     }
+
+    // MARK: - Responsive SVG Layout & Proportional Font Scaling
+
+    @Test("Preserves proportional SVG text scaling and scrolls wide diagrams on narrow iPhones")
+    func svgResponsiveLayoutAndProportionalFonts() {
+        // Wide 3-column desktop diagram on ~361pt iPhone activates horizontal scroll at 0.78x readable scale.
+        let wide = VelaUiSvgLayout.compute(
+            viewBoxMinX: 0,
+            viewBoxMinY: 0,
+            viewBoxWidth: 740,
+            viewBoxHeight: 320,
+            availableWidth: 361
+        )
+        #expect(wide.needsHorizontalScroll == true)
+        #expect(abs(wide.scale - VelaUiSvgLayout.minReadableScale) < 0.001)
+        #expect(abs(wide.canvasWidth - 740 * VelaUiSvgLayout.minReadableScale) < 0.5)
+        #expect(abs(wide.canvasHeight - 320 * VelaUiSvgLayout.minReadableScale) < 0.5)
+
+        // Font size scales strictly proportionally with boxes (no upward distortion above box scale).
+        let subFont = VelaUiSvgLayout.proportionalFontSize(raw: 9.5, scale: wide.scale)
+        #expect(abs(subFont - 9.5 * wide.scale) < 0.001)
+        #expect(subFont < 8.5)
+
+        // Narrow diagram fits full width without horizontal scroll.
+        let narrow = VelaUiSvgLayout.compute(
+            viewBoxMinX: 0,
+            viewBoxMinY: 0,
+            viewBoxWidth: 320,
+            viewBoxHeight: 120,
+            availableWidth: 361
+        )
+        #expect(narrow.needsHorizontalScroll == false)
+        #expect(abs(narrow.canvasWidth - 361) < 0.001)
+        #expect(abs(narrow.scale - (361.0 / 320.0)) < 0.001)
+
+        // Explicit compact height centers content horizontally.
+        let compact = VelaUiSvgLayout.compute(
+            viewBoxMinX: 0,
+            viewBoxMinY: 0,
+            viewBoxWidth: 320,
+            viewBoxHeight: 200,
+            availableWidth: 361,
+            explicitHeight: 100
+        )
+        #expect(compact.needsHorizontalScroll == false)
+        #expect(abs(compact.canvasHeight - 100) < 0.001)
+        #expect(abs(compact.scale - 0.5) < 0.001)
+        #expect(abs(compact.originX - (361.0 - 160.0) * 0.5) < 0.001)
+
+        // Pathological huge viewBox clamps scroll canvas width cleanly.
+        let huge = VelaUiSvgLayout.compute(
+            viewBoxMinX: 0,
+            viewBoxMinY: 0,
+            viewBoxWidth: 3000,
+            viewBoxHeight: 1000,
+            availableWidth: 361
+        )
+        #expect(huge.needsHorizontalScroll == true)
+        #expect(huge.canvasWidth <= VelaUiSvgLayout.maxScrollCanvasWidth + 0.5)
+
+        // Translate parser accumulates safe translate transforms and ignores garbage.
+        let single = VelaUiSvgLayout.parseTranslateOffset("translate(12, -4.5)")
+        #expect(abs(single.dx - 12.0) < 0.001 && abs(single.dy - (-4.5)) < 0.001)
+        let chained = VelaUiSvgLayout.parseTranslateOffset("translate(10 5) translate(-2, 3)")
+        #expect(abs(chained.dx - 8.0) < 0.001 && abs(chained.dy - 8.0) < 0.001)
+        let xOnly = VelaUiSvgLayout.parseTranslateOffset("translate(15)")
+        #expect(abs(xOnly.dx - 15.0) < 0.001 && abs(xOnly.dy) < 0.001)
+        let invalid = VelaUiSvgLayout.parseTranslateOffset("rotate(45)")
+        #expect(invalid.dx == 0 && invalid.dy == 0)
+    }
 }
