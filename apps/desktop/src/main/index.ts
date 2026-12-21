@@ -324,7 +324,13 @@ const createWindow = (hostError = false, initial?: ThemeAppearance) => {
 
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (event) => event.preventDefault())
-  window.webContents.on('will-frame-navigate', (details) => {
+  const guardSubframeNavigation = (details: {
+    url: string
+    isMainFrame: boolean
+    initiator?: Electron.WebFrameMain | null
+    frame?: Electron.WebFrameMain | null
+    preventDefault: () => void
+  }) => {
     if (details.isMainFrame) return
     const parentFrame = details.frame?.parent
     const parentFrameUrl =
@@ -349,7 +355,9 @@ const createWindow = (hostError = false, initial?: ThemeAppearance) => {
         ) ?? false,
     })
     if (!allowed) details.preventDefault()
-  })
+  }
+  window.webContents.on('will-frame-navigate', guardSubframeNavigation)
+  window.webContents.on('will-redirect', guardSubframeNavigation)
   window.webContents.on('dom-ready', () => {
     if (!window.isDestroyed()) {
       window.webContents.setZoomLevel(activeZoomLevel)

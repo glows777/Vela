@@ -147,6 +147,29 @@ export function daemonOriginOf(harness: Harness): string | null {
   }
 }
 
+/** Fetches embed origins from the daemon (falling back to the loopback daemon origin when unsupported). */
+export async function fetchHarnessEmbedOrigins(
+  harness: Harness,
+  log: (line: string) => void,
+): Promise<OpenArtifactsEmbedOrigins | null | undefined> {
+  if (!harness.connected) return undefined
+  if (!harness.features.includes('embed.origins')) {
+    const origin = daemonOriginOf(harness)
+    return origin
+      ? {
+          origins: [origin],
+          entries: [{ origin, kind: 'daemon', remote: false }],
+        }
+      : null
+  }
+  try {
+    return await harness.embedOrigins()
+  } catch (error) {
+    log(`open-artifacts embed.origins: ${errorMessageOf(error)}`)
+    return undefined
+  }
+}
+
 export type OpenArtifactsDaemonBroadcast = {
   type: string
   origins?: string[]
@@ -259,7 +282,7 @@ function resolveWakeTarget(
   if (direct) return { target: direct }
   // Reject malformed Vela/Herdr session tokens fail-closed; allow null or external CLI session IDs to fall back by workspace.
   if (
-    params.session !== null &&
+    typeof params.session === 'string' &&
     (params.session.startsWith('vela:') || params.session.startsWith('herdr:'))
   ) {
     return null
@@ -267,11 +290,13 @@ function resolveWakeTarget(
   if (!params.workspace) return null
 
   const wanted = normalizeWorkspacePath(params.workspace)
+  if (!wanted) return null
   const exactMatches: TrackedOpenArtifactsSession[] = []
   const nestedMatches: TrackedOpenArtifactsSession[] = []
   for (const entry of attachedSessions) {
     if (!entry.session || !entry.workspace) continue
     const normEntry = normalizeWorkspacePath(entry.workspace)
+    if (!normEntry) continue
     if (normEntry === wanted) {
       exactMatches.push(entry)
     } else if (workspaceMatches(wanted, normEntry)) {

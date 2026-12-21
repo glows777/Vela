@@ -722,9 +722,61 @@ describe('OpenArtifacts security boundaries, wake sanitization, and IPC validati
         allowWith(null),
       ),
     ).toBe(false)
+
+    // Control characters, initiator-less/all-blank context, about:blank grandchild, and
+    // approved remote origins from untrusted vela-artifact:// MUST all be rejected.
+    expect(
+      shouldAllowFrameNavigation(
+        {
+          url: 'http://slides.type.localhost:4800/slides/abc\n123/',
+          isMainFrame: false,
+          isInitiatedByMainFrame: false,
+          frameUrl: '',
+          initiatorUrl: 'http://127.0.0.1:4800/a/art_1',
+          parentFrameUrl: 'http://127.0.0.1:4800/a/art_1',
+        },
+        allowWith(expandedAllowlist),
+      ),
+    ).toBe(false)
+    expect(
+      shouldAllowFrameNavigation(
+        {
+          url: 'http://slides.type.localhost:4800/slides/abc/',
+          isMainFrame: false,
+          isInitiatedByMainFrame: false,
+          frameUrl: 'about:blank',
+          initiatorUrl: '',
+          parentFrameUrl: null,
+        },
+        allowWith(expandedAllowlist),
+      ),
+    ).toBe(false)
+    expect(
+      isAllowedOpenArtifactsSubframeUrl(
+        'https://approved.example.com/page',
+        {
+          isInitiatedByMainFrame: false,
+          frameUrl: sandboxOrigin,
+          initiatorUrl: sandboxOrigin,
+          parentFrameUrl: null,
+        },
+        {
+          origins: ['https://approved.example.com'],
+          entries: [
+            {
+              origin: 'https://approved.example.com',
+              kind: 'url',
+              remote: true,
+            },
+          ],
+        },
+        new Set(['https://approved.example.com']),
+        daemonOrigin,
+      ),
+    ).toBe(false)
   })
 
-  test('routes external-engine wake payloads via unique workspace fallback while rejecting malformed Vela sessions (#1103)', async () => {
+  test('routes external-engine wake payloads via unique workspace fallback while rejecting malformed Vela/Herdr sessions and ambiguous matches (#1103)', async () => {
     const fake = await trackDaemon()
     const delivered: Array<{ address: string; text: string }> = []
     const client = trackClient(
@@ -754,12 +806,26 @@ describe('OpenArtifacts security boundaries, wake sanitization, and IPC validati
     expect(delivered[0]!.address).toBe('t1')
 
     // Malformed Vela/Herdr session tokens still fail closed without falling back to workspace.
-    const badVela = await fake.wake({
-      session: 'vela:',
+    for (const bad of ['vela:', 'herdr:']) {
+      const res = await fake.wake({
+        session: bad,
+        workspace: '/repo/vela',
+        text: 'Should be rejected',
+      })
+      expect(res).toEqual({ status: 'failed' })
+    }
+
+    // Ambiguous two-session match on the same workspace fails closed.
+    await client.attachSession({
+      session: formatHerdrOpenArtifactsSession('t2'),
       workspace: '/repo/vela',
-      text: 'Should be rejected',
     })
-    expect(badVela).toEqual({ status: 'failed' })
+    const ambiguous = await fake.wake({
+      session: '95e5fe04-646e-44d1-866f-a04ab3060c45',
+      workspace: '/repo/vela',
+      text: 'Ambiguous wake',
+    })
+    expect(ambiguous).toEqual({ status: 'failed' })
     expect(delivered).toHaveLength(1)
   })
 })

@@ -49,6 +49,7 @@ let snapshot: OpenArtifactsStoreSnapshot = {
 let started = false
 let unsubscribeIpc: (() => void) | null = null
 let activeBridge: OpenArtifactsBridge | null = null
+let refreshGeneration = 0
 
 const storeListeners = new Set<() => void>()
 const shellListeners = new Set<ShellEventListener>()
@@ -104,10 +105,17 @@ function applyArtifactReport(
 }
 
 function refreshCards(bridge: OpenArtifactsBridge): void {
+  const gen = ++refreshGeneration
   void bridge
     .listArtifacts()
     .then((listed) => {
-      if (activeBridge !== bridge) return
+      if (
+        activeBridge !== bridge ||
+        gen !== refreshGeneration ||
+        snapshot.status.state !== 'connected'
+      ) {
+        return
+      }
       snapshot = {
         ...snapshot,
         cards: sortCards(listed),
@@ -131,6 +139,7 @@ function handleEvent(bridge: OpenArtifactsBridge, event: OpenArtifactsEvent) {
         event.status.state === 'connected' &&
         Boolean(prevStatus.error) &&
         !event.status.error
+      if (event.status.state !== 'connected') refreshGeneration += 1
       snapshot = {
         ...snapshot,
         status: event.status,
@@ -142,6 +151,8 @@ function handleEvent(bridge: OpenArtifactsBridge, event: OpenArtifactsEvent) {
       return
     }
     case 'artifact': {
+      // Advance refreshGeneration so an older in-flight listArtifacts() cannot clobber a fresher live event.
+      refreshGeneration += 1
       snapshot = {
         ...snapshot,
         cards: applyArtifactReport(snapshot.cards, event.report),

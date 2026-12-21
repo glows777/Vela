@@ -217,6 +217,14 @@ function isDaemonSubdomainUrl(
   rawUrl: string,
   daemonOrigin: string | null | undefined,
 ): boolean {
+  if (
+    typeof rawUrl !== 'string' ||
+    rawUrl.length === 0 ||
+    rawUrl.length > MAX_URL_LENGTH ||
+    CONTROL_CHARS_RE.test(rawUrl)
+  ) {
+    return false
+  }
   if (!daemonOrigin || !isLoopbackDaemonOrigin(daemonOrigin)) return false
   let daemonParsed: URL
   let parsed: URL

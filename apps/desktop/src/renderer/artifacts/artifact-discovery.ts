@@ -23,7 +23,9 @@ import {
   type SessionArtifactItem,
 } from './artifact-types.ts'
 import {
+  hasOpenArtifactsSessionSignal,
   inferOpenArtifactsRootFromManifest,
+  isBareOpenArtifactsHtmlFragment,
   isExcludedOpenArtifactsSubfile,
 } from './open-artifacts-filter.ts'
 
@@ -72,6 +74,10 @@ function collectOpenArtifactsExcludedRoots(
   options: DiscoverSessionArtifactsOptions,
 ): string[] {
   const roots = new Set<string>()
+  const sessionTexts: string[] = []
+  const candidates: Array<{ rel: string; inlineContent?: string }> = []
+  let hasCorroboratingFragment = false
+
   for (const card of options.openArtifacts ?? []) {
     if (!card.root) continue
     const rel = toWorkspaceRelativePath(card.root, options.workspaceCwd)
@@ -79,17 +85,33 @@ function collectOpenArtifactsExcludedRoots(
   }
   for (const message of messages) {
     if (message.role !== 'assistant') continue
+    sessionTexts.push(...messageMarkdownTexts(message))
     for (const tool of collectMessageTools(message)) {
+      if (typeof tool.input === 'string') sessionTexts.push(tool.input)
+      else if (tool.input && typeof tool.input === 'object') {
+        const cmd = (tool.input as Record<string, unknown>).command
+        if (typeof cmd === 'string') sessionTexts.push(cmd)
+      }
       for (const candidate of extractToolDeliverables(tool)) {
         const rel = toWorkspaceRelativePath(
           candidate.rawPath,
           options.workspaceCwd,
         )
         if (!rel) continue
-        const manifestRoot = inferOpenArtifactsRootFromManifest(rel)
-        if (manifestRoot) roots.add(manifestRoot)
+        candidates.push({ rel, inlineContent: candidate.inlineContent })
+        if (isBareOpenArtifactsHtmlFragment(rel, candidate.inlineContent)) {
+          hasCorroboratingFragment = true
+        }
       }
     }
+  }
+  const corroborated =
+    roots.size > 0 ||
+    hasCorroboratingFragment ||
+    hasOpenArtifactsSessionSignal(sessionTexts)
+  for (const { rel } of candidates) {
+    const manifestRoot = inferOpenArtifactsRootFromManifest(rel, corroborated)
+    if (manifestRoot) roots.add(manifestRoot)
   }
   return [...roots]
 }

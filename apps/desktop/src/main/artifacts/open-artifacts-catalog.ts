@@ -18,17 +18,28 @@ import { isSafeExternalHttpUrl } from './open-artifacts-security.ts'
 
 const LIBRARY_ARTIFACTS_ROUTE = 'artifacts'
 const LIBRARY_ARTIFACT_ROUTE = 'artifact'
+const ENRICH_LOOKUP_TIMEOUT_MS = 3_000
 
 export type HydratedArtifactsResult =
   | { kind: 'ok'; cards: OpenArtifactsArtifactCard[] }
   | { kind: 'unsupported' }
 
 export type LibraryArtifactsFetcher = (harness: Harness) => Promise<unknown>
+export type ArtifactRecordFetcher = (
+  harness: Harness,
+  id: string,
+) => Promise<unknown>
+
+export type ArtifactEnrichmentResult = {
+  report: OpenArtifactsArtifactReport
+  error: string | null
+}
 
 export function normalizeWorkspacePath(raw: string): string {
-  const trimmed = raw.trim()
-  if (trimmed === '/' || trimmed === '\\') return trimmed
-  return trimmed.replace(/[\\/]+$/, '')
+  const clean = raw.replaceAll('\\', '/').trim()
+  if (!clean) return ''
+  if (/^\/+$/.test(clean)) return '/'
+  return clean.replace(/\/+$/, '')
 }
 
 export function workspaceMatches(
@@ -40,10 +51,8 @@ export function workspaceMatches(
   const normFilter = normalizeWorkspacePath(filterWorkspace)
   if (!normCandidate || !normFilter) return false
   if (normCandidate === normFilter) return true
-  return (
-    normCandidate.startsWith(`${normFilter}/`) ||
-    normCandidate.startsWith(`${normFilter}\\`)
-  )
+  if (normFilter === '/') return normCandidate.startsWith('/')
+  return normCandidate.startsWith(`${normFilter}/`)
 }
 
 function parseDaemonArtifactRecord(
@@ -68,15 +77,19 @@ function parseDaemonArtifactRecord(
   const ownSession =
     owner &&
     owner.harness === OPEN_ARTIFACTS_HARNESS_NAME &&
-    typeof owner.session === 'string'
+    typeof owner.session === 'string' &&
+    owner.session.trim().length > 0
       ? owner.session
       : null
-  const ownWorkspace =
-    owner && typeof owner.workspace === 'string'
-      ? owner.workspace
-      : typeof rec.project === 'string'
-        ? rec.project
-        : null
+  const ownerWorkspace =
+    owner && typeof owner.workspace === 'string' && owner.workspace.trim()
+      ? owner.workspace.trim()
+      : null
+  const projectWorkspace =
+    typeof rec.project === 'string' && rec.project.trim()
+      ? rec.project.trim()
+      : null
+  const ownWorkspace = ownerWorkspace ?? projectWorkspace
   const root =
     typeof rec.root === 'string' && rec.root.trim().length > 0
       ? rec.root.trim()
@@ -127,44 +140,6 @@ function parseHydratedArtifactCards(
   return cards
 }
 
-/**
- * Enriches a live `artifacts/changed` report with authoritative `workspace` and
- * `root` from the daemon record when `harness-kit` stripped owner metadata for
- * an external CLI harness (such as `claude-code`, `codex`, `antigravity`, or `cli`).
- */
-export async function enrichArtifactReportFromDaemon(
-  harness: Harness,
-  report: OpenArtifactsArtifactReport,
-  sanitizeShellUrl: (raw: string | null | undefined) => string | null,
-): Promise<OpenArtifactsArtifactReport> {
-  if (report.change === 'removed') return report
-  if (report.workspace && report.artifact.root) return report
-  const state = harness.client.state
-  if (!state || !harness.connected) return report
-  try {
-    const raw = await api<unknown>(state, LIBRARY_ARTIFACT_ROUTE, undefined, {
-      query: { id: report.artifact.id },
-    })
-    const parsed = parseDaemonArtifactRecord(raw, sanitizeShellUrl)
-    if (!parsed || parsed.id !== report.artifact.id) return report
-    return {
-      ...report,
-      session: report.session ?? parsed.session,
-      workspace: report.workspace ?? parsed.workspace,
-      artifact: {
-        ...report.artifact,
-        ...(parsed.root
-          ? { root: parsed.root }
-          : report.artifact.root !== undefined
-            ? { root: report.artifact.root }
-            : {}),
-      },
-    }
-  } catch {
-    return report
-  }
-}
-
 function isFakeDaemonUnsupportedResponse(response: unknown): boolean {
   if (!response || typeof response !== 'object' || Array.isArray(response)) {
     return false
@@ -177,6 +152,79 @@ function isFakeDaemonUnsupportedResponse(response: unknown): boolean {
   )
 }
 
+function extractDaemonEnvelopeError(response: unknown): string | null {
+  if (!response || typeof response !== 'object' || Array.isArray(response)) {
+    return null
+  }
+  const rec = response as { code?: unknown; message?: unknown }
+  if (typeof rec.message === 'string' && rec.message.trim().length > 0) {
+    return rec.message.trim()
+  }
+  if (typeof rec.code === 'string' && rec.code.trim().length > 0) {
+    return `Daemon returned error code "${rec.code.trim()}"`
+  }
+  return null
+}
+
+/**
+ * Enriches a live `artifacts/changed` report with authoritative `workspace` and
+ * `root` from the daemon record when `harness-kit` stripped owner metadata for
+ * an external CLI harness (such as `claude-code`, `codex`, `antigravity`, or `cli`).
+ * Surfaces real daemon lookup failures explicitly instead of silently swallowing them.
+ */
+export async function enrichArtifactReportFromDaemon(
+  harness: Harness,
+  report: OpenArtifactsArtifactReport,
+  sanitizeShellUrl: (raw: string | null | undefined) => string | null,
+  fetcher?: ArtifactRecordFetcher,
+): Promise<ArtifactEnrichmentResult> {
+  if (report.change === 'removed') return { report, error: null }
+  if (report.workspace && report.artifact.root) return { report, error: null }
+  const state = harness.client.state
+  if (!state || !harness.connected) return { report, error: null }
+  try {
+    const raw = fetcher
+      ? await fetcher(harness, report.artifact.id)
+      : await api<unknown>(state, LIBRARY_ARTIFACT_ROUTE, undefined, {
+          query: { id: report.artifact.id },
+          signal: AbortSignal.timeout(ENRICH_LOOKUP_TIMEOUT_MS),
+        })
+    if (isFakeDaemonUnsupportedResponse(raw)) return { report, error: null }
+    const parsed = parseDaemonArtifactRecord(raw, sanitizeShellUrl)
+    if (!parsed || parsed.id !== report.artifact.id) {
+      const envelopeErr = extractDaemonEnvelopeError(raw)
+      return {
+        report,
+        error: envelopeErr
+          ? `Artifact metadata lookup failed: ${envelopeErr}`
+          : 'Artifact metadata lookup returned a malformed record',
+      }
+    }
+    return {
+      error: null,
+      report: {
+        ...report,
+        session: report.session ?? parsed.session,
+        workspace: report.workspace ?? parsed.workspace,
+        artifact: {
+          ...report.artifact,
+          ...(parsed.root
+            ? { root: parsed.root }
+            : report.artifact.root !== undefined
+              ? { root: report.artifact.root }
+              : {}),
+        },
+      },
+    }
+  } catch (cause) {
+    const detail = cause instanceof Error ? cause.message : String(cause)
+    return {
+      report,
+      error: `Artifact metadata lookup failed: ${detail}`,
+    }
+  }
+}
+
 function assertLibraryArtifactsResponse(response: unknown): void {
   if (Array.isArray(response)) return
   if (
@@ -187,15 +235,8 @@ function assertLibraryArtifactsResponse(response: unknown): void {
   ) {
     return
   }
-  if (response && typeof response === 'object') {
-    const rec = response as { code?: unknown; message?: unknown }
-    if (typeof rec.message === 'string' && rec.message.trim().length > 0) {
-      throw new Error(rec.message)
-    }
-    if (typeof rec.code === 'string' && rec.code.trim().length > 0) {
-      throw new Error(`Daemon returned error code "${rec.code}"`)
-    }
-  }
+  const envelopeErr = extractDaemonEnvelopeError(response)
+  if (envelopeErr) throw new Error(envelopeErr)
   throw new Error('Malformed Open Artifacts library response')
 }
 
@@ -278,18 +319,37 @@ export function filterAndSortArtifactCards(
 export function applyArtifactReportToCache(
   artifacts: Map<string, OpenArtifactsArtifactCard>,
   report: OpenArtifactsArtifactReport,
-): void {
+): OpenArtifactsArtifactReport {
   if (report.change === 'removed') {
     artifacts.delete(report.artifact.id)
-    return
+    return report
+  }
+  const prev = artifacts.get(report.artifact.id)
+  const mergedWorkspace = report.workspace ?? prev?.workspace ?? null
+  const mergedRoot =
+    report.artifact.root !== undefined
+      ? report.artifact.root
+      : prev?.root !== undefined
+        ? prev.root
+        : undefined
+  const mergedReport: OpenArtifactsArtifactReport = {
+    ...report,
+    workspace: mergedWorkspace,
+    artifact: {
+      ...report.artifact,
+      ...(mergedRoot !== undefined ? { root: mergedRoot } : {}),
+    },
   }
   artifacts.set(report.artifact.id, {
-    ...report.artifact,
-    session: report.session,
-    workspace: report.workspace,
-    ...(report.author !== undefined ? { author: report.author } : {}),
-    ...(report.paths ? { paths: [...report.paths] } : {}),
+    ...mergedReport.artifact,
+    session: mergedReport.session,
+    workspace: mergedReport.workspace,
+    ...(mergedReport.author !== undefined
+      ? { author: mergedReport.author }
+      : {}),
+    ...(mergedReport.paths ? { paths: [...mergedReport.paths] } : {}),
   })
+  return mergedReport
 }
 
 export function sanitizeArtifactReport(

@@ -11,6 +11,7 @@ import {
   useMemo,
 } from 'react'
 import type { ComposerAttachment, Message } from '../../shared/bridge.ts'
+import { terminalMachineOf } from '../../shared/herdr.ts'
 import { formatHerdrOpenArtifactsSession } from '../../shared/open-artifacts.ts'
 import { composerDraft } from '../components/composer-drafts.ts'
 import type { HerdrDrawerController } from '../herdr/herdr-drawer-terminal-tabs.tsx'
@@ -22,7 +23,7 @@ import {
 } from './use-session-artifacts.ts'
 
 function isRemoteHerdrAddress(address: string): boolean {
-  return address.includes('/')
+  return terminalMachineOf(address) !== null
 }
 
 /** Prepends active Open Artifact selection context to a Herdr user turn message when open. */

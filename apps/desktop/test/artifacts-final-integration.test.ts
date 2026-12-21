@@ -20,6 +20,7 @@ import {
   artifactHasSourceCode,
   buildArtifactRegisterInput,
 } from '../src/renderer/artifacts/artifact-types.ts'
+import { prependHerdrOpenArtifactContext } from '../src/renderer/artifacts/herdr-artifacts-hook.ts'
 import {
   matchesOpenArtifactsSessionFilter,
   resolveOpenArtifactsHostId,
@@ -357,7 +358,7 @@ describe('Final Integration: Unified discovery (JSX, Open Artifacts, MCP Apps) &
     }
   })
 
-  test('suppresses Open Artifacts internal slide/artboard fragments while preserving standalone workspace HTML (#1103)', () => {
+  test('suppresses Open Artifacts internal slide/artboard fragments while preserving standalone workspace HTML (#1103)', async () => {
     const cwd = '/Users/glows777/codes/wcg/Vela'
     const messages: Message[] = [
       makeMessage('m-slides', {
@@ -420,6 +421,66 @@ describe('Final Integration: Unified discovery (JSX, Open Artifacts, MCP Apps) &
       workspaceCwd: cwd,
     })
     expect(offlineItems.map((i) => i.title)).toEqual(['pricing.html'])
+
+    // Ordinary repo deliverables under `history/` or beside generic `project/design-system.json`
+    // MUST NEVER be falsely suppressed when the session has no Open Artifacts signals.
+    const normalRepoMessages: Message[] = [
+      makeMessage('m-normal-repo', {
+        text: 'Updated timeline, diagram, and design system JSON.',
+        tools: [
+          {
+            id: 't-hist',
+            name: 'Write',
+            input: {
+              file_path: `${cwd}/history/timeline.html`,
+              content: '<!doctype html><html><body>Timeline</body></html>',
+            },
+            status: 'done',
+          },
+          {
+            id: 't-docs-hist',
+            name: 'Write',
+            input: {
+              file_path: `${cwd}/docs/history/diagram.svg`,
+              content: '<svg><circle r="10"/></svg>',
+            },
+            status: 'done',
+          },
+          {
+            id: 't-ds',
+            name: 'Write',
+            input: {
+              file_path: `${cwd}/my-app/project/design-system.json`,
+              content: '{"tokens":{}}',
+            },
+            status: 'done',
+          },
+          {
+            id: 't-app-page',
+            name: 'Write',
+            input: {
+              file_path: `${cwd}/my-app/landing.html`,
+              content: '<!doctype html><html><body>Landing</body></html>',
+            },
+            status: 'done',
+          },
+        ],
+      }),
+    ]
+    const normalItems = discoverSessionArtifacts(normalRepoMessages, {
+      workspaceTarget: { kind: 'herdr', address: 't1' },
+      workspaceCwd: cwd,
+    })
+    expect(normalItems.map((i) => i.title)).toEqual([
+      'timeline.html',
+      'diagram.svg',
+      'landing.html',
+    ])
+
+    // Remote Herdr addresses skip local Open Artifacts turn context completely.
+    await expect(
+      prependHerdrOpenArtifactContext('100.75.47.115/t13f', cwd, 'hello'),
+    ).resolves.toBe('hello')
 
     // With a connected local Open Artifacts card carrying `root`, any file under `root`
     // (even standalone `index.html` inside a `page` artifact) is suppressed in favor of the OA card.
