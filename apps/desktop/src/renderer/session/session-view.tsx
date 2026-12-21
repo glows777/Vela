@@ -20,15 +20,16 @@ import {
   subscribeSessionFocus,
   takeSessionFocus,
 } from '../components/composer-drafts.ts'
-import { Conversation } from '../components/conversation.tsx'
 import {
-  hasLiveTurnIndicator,
-  LiveStreamTurn,
-} from '../components/live-turn.tsx'
-import { MessageView, messageRenderKey } from '../components/message.tsx'
+  ConversationStage,
+  type ScrollAnchor,
+  useConversationFind,
+} from '../components/conversation-stage.tsx'
+import { hasLiveTurnIndicator } from '../components/live-turn.tsx'
 import { PageError } from '../components/page-error.tsx'
 import { buildDesktopSlashCommands } from '../components/slash-commands.ts'
 import { latestActiveTodoToolId } from '../components/todo-model.ts'
+import { useDaemonConversationSource } from '../components/use-daemon-conversation-source.ts'
 import { executeDesktopSlashCommand } from '../components/use-slash-executor.ts'
 import {
   isSessionRunning,
@@ -37,7 +38,6 @@ import {
   visibleMessages,
 } from '../format.ts'
 import { RenameSessionDialog } from '../frame/rename-session-dialog.tsx'
-import { FIND_IN_SESSION_EVENT } from '../frame/use-app-shortcuts.ts'
 import { inspectDesktopSession, resolveDesktopApproval } from '../owner-api.ts'
 import type { Snapshot } from '../store.ts'
 import {
@@ -148,8 +148,6 @@ export function SessionView({
   )
   const [confirmDelete, setConfirmDelete] = useState<HTMLButtonElement>()
   const [retryingRunId, setRetryingRunId] = useState<string | undefined>()
-  const [findOpen, setFindOpen] = useState(false)
-  const [findFocusSeq, setFindFocusSeq] = useState(0)
   const [autoFocusSeq, setAutoFocusSeq] = useState(0)
   const [loadingEarlier, setLoadingEarlier] = useState(false)
   const [, bumpDismissed] = useState(0)
@@ -159,7 +157,12 @@ export function SessionView({
   const [inspectionError, setInspectionError] = useState('')
   const [localConfigSeq, setLocalConfigSeq] = useState(0)
   const wrapRef = useRef<HTMLDivElement>(null)
-  const transcript = useRef<Conversation>(null)
+  const transcript = useRef<ScrollAnchor>(null)
+  const { findOpen, findFocusSeq, closeFind } = useConversationFind(
+    wrapRef,
+    session.sessionId,
+    true,
+  )
   const renameInputRef = useRef<HTMLInputElement>(null)
   const modelTriggerRef = useRef<HTMLButtonElement>(null)
   const thinkingTriggerRef = useRef<HTMLButtonElement>(null)
@@ -190,17 +193,6 @@ export function SessionView({
       if (id === session.sessionId) focusIfPending()
     })
   }, [session.sessionId])
-
-  useEffect(() => {
-    const node = wrapRef.current
-    if (!node) return
-    const openFind = () => {
-      setFindOpen(true)
-      setFindFocusSeq((value) => value + 1)
-    }
-    node.addEventListener(FIND_IN_SESSION_EVENT, openFind)
-    return () => node.removeEventListener(FIND_IN_SESSION_EVENT, openFind)
-  }, [])
 
   useEffect(() => {
     activeSessionRef.current = session.sessionId
@@ -463,6 +455,77 @@ export function SessionView({
     }
   }
 
+  const showEmpty =
+    (sessionMessages !== undefined || Boolean(session.blank)) &&
+    messages.length === 0 &&
+    !earlier &&
+    !visibleFailure &&
+    !stream &&
+    !afterMessages
+
+  const source = useDaemonConversationSource({
+    sessionId: session.sessionId,
+    place: `session:${session.sessionId}`,
+    label: 'Session messages',
+    messages,
+    hydrated: sessionMessages !== undefined || Boolean(session.blank),
+    stream,
+    group: lark,
+    activeTodoToolId,
+    activeRunId,
+    actionsForPart: branching.row,
+    retryPrompts,
+    canRetryMessages,
+    onRetry: canRetryMessages ? retryPrompt : undefined,
+    hasEarlier: Boolean(earlier),
+    loadingEarlier,
+    onLoadEarlier: handleLoadEarlier,
+    emptyContent: showEmpty
+      ? (emptyState ?? (
+          <div className={styles.empty}>
+            <AgentIcon engine="vela" size={28} />
+            <p className="m-0 max-w-[420px]">
+              {emptyCopy ??
+                'Ask Vela anything here. Your conversation stays in this session.'}
+            </p>
+          </div>
+        ))
+      : undefined,
+    footerSlots: (
+      <>
+        <ApprovalCard
+          approval={activeApproval}
+          disabled={running}
+          duplicatePromptInMessages={duplicatePromptInMessages}
+          onResolve={resolveDesktopApproval}
+        />
+        {visibleFailure ? (
+          <SessionErrorCard
+            message={visibleFailure.message}
+            hint={visibleFailure.errorHint}
+            errorKind={visibleFailure.errorKind}
+            retrying={retrying}
+            onUpdateKey={onUpdateKey}
+            onDismiss={
+              failureDismissKey
+                ? () => {
+                    dismissedFailures.set(session.sessionId, failureDismissKey)
+                    bumpDismissed((n) => n + 1)
+                  }
+                : undefined
+            }
+            onRetry={
+              !running && !lark && retryText
+                ? () => retryPrompt(retryText, retryRunKey, true)
+                : undefined
+            }
+          />
+        ) : null}
+        {afterMessages}
+      </>
+    ),
+  })
+
   return (
     <div
       ref={wrapRef}
@@ -511,98 +574,9 @@ export function SessionView({
         contentVersion={findVersion}
         focusSeq={findFocusSeq}
         hasEarlier={earlier}
-        onClose={() => setFindOpen(false)}
+        onClose={closeFind}
       />
-      <Conversation
-        ref={transcript}
-        label="Session messages"
-        place={`session:${session.sessionId}`}
-        centered
-      >
-        {earlier ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            loading={loadingEarlier}
-            data-history-control="true"
-            onClick={() => void handleLoadEarlier()}
-          >
-            Show earlier messages
-          </Button>
-        ) : null}
-        {(sessionMessages !== undefined || Boolean(session.blank)) &&
-        messages.length === 0 &&
-        !earlier &&
-        !visibleFailure &&
-        !stream &&
-        !afterMessages ? (
-          emptyState ? (
-            emptyState
-          ) : (
-            <div className={styles.empty}>
-              <AgentIcon engine="vela" size={28} />
-              <p className="m-0 max-w-[420px]">
-                {emptyCopy ??
-                  'Ask Vela anything here. Your conversation stays in this session.'}
-              </p>
-            </div>
-          )
-        ) : (
-          messages.map((message) => (
-            <MessageView
-              key={messageRenderKey(message)}
-              message={message}
-              group={lark}
-              activeTodoToolId={activeTodoToolId}
-              actionsForPart={branching.row}
-              retryPrompt={retryPrompts?.get(message.id)}
-              onRetry={canRetryMessages ? retryPrompt : undefined}
-              hideActions={Boolean(
-                activeRunId &&
-                  message.role === 'assistant' &&
-                  message.nativePart?.runId === activeRunId &&
-                  !message.nativePart.final,
-              )}
-            />
-          ))
-        )}
-        <LiveStreamTurn
-          stream={stream}
-          sessionId={session.sessionId}
-          group={lark}
-          activeTodoToolId={activeTodoToolId}
-        />
-        <ApprovalCard
-          approval={activeApproval}
-          disabled={running}
-          duplicatePromptInMessages={duplicatePromptInMessages}
-          onResolve={resolveDesktopApproval}
-        />
-        {visibleFailure ? (
-          <SessionErrorCard
-            message={visibleFailure.message}
-            hint={visibleFailure.errorHint}
-            errorKind={visibleFailure.errorKind}
-            retrying={retrying}
-            onUpdateKey={onUpdateKey}
-            onDismiss={
-              failureDismissKey
-                ? () => {
-                    dismissedFailures.set(session.sessionId, failureDismissKey)
-                    bumpDismissed((n) => n + 1)
-                  }
-                : undefined
-            }
-            onRetry={
-              !running && !lark && retryText
-                ? () => retryPrompt(retryText, retryRunKey, true)
-                : undefined
-            }
-          />
-        ) : null}
-        {afterMessages}
-      </Conversation>
+      <ConversationStage source={source} scrollRef={transcript} />
       {branching.dialog}
       <div className={styles.composerDock}>
         {session.state === 'running' &&

@@ -34,6 +34,10 @@ import {
 } from '../src/main/runtime-owner.ts'
 import { handleDesktopRoutineRequest } from '../src/main/runtime-routines.ts'
 import { ToolCard } from '../src/renderer/components/tool-card.tsx'
+import {
+  buildEmptyDaemonSource,
+  projectLiveTurnSnapshot,
+} from '../src/renderer/components/use-daemon-conversation-source.ts'
 import { resolveDraftDefaults } from '../src/renderer/components/use-engine-draft.ts'
 import { applyStreamEvent } from '../src/renderer/session/stream-state.ts'
 import { formatStorageBytes } from '../src/renderer/settings/logs-data.tsx'
@@ -611,5 +615,69 @@ describe('routines rootId round-trip', () => {
     } finally {
       await rt.dispose()
     }
+  })
+
+  test('projectLiveTurnSnapshot projects P1 LiveTurnSnapshotDto and LiveStreamState into CanonicalLiveTurn', () => {
+    expect(projectLiveTurnSnapshot(undefined, null)).toBeNull()
+    expect(
+      projectLiveTurnSnapshot(undefined, {
+        sessionId: 's1',
+        runId: 'r1',
+        revision: 4,
+        durableThroughSeq: 12,
+        status: 'streaming',
+        text: 'Partial reply',
+        thinking: 'Reasoning',
+        thinkingActive: true,
+        blocks: [],
+        tools: [],
+      }),
+    ).toEqual({
+      turn: 4,
+      phase: 'streaming',
+      text: 'Partial reply',
+      thinking: 'Reasoning',
+      showHeader: true,
+    })
+    expect(
+      projectLiveTurnSnapshot(undefined, {
+        sessionId: 's1',
+        runId: 'r1',
+        revision: 5,
+        durableThroughSeq: 14,
+        status: 'committed',
+        text: '',
+        thinking: '',
+        thinkingActive: false,
+        blocks: [],
+        tools: [],
+      }),
+    ).toBeNull()
+    expect(
+      projectLiveTurnSnapshot({
+        channel: 'local',
+        runId: 'r2',
+        revision: 2,
+        text: 'Waiting',
+        thinking: '',
+        thinkingActive: false,
+        suspended: true,
+        tools: [],
+      }),
+    ).toEqual({
+      turn: 2,
+      phase: 'settling',
+      text: 'Waiting',
+      thinking: null,
+      showHeader: true,
+    })
+    const emptySource = buildEmptyDaemonSource({
+      sessionId: 'p1',
+      place: 'project:p1',
+      label: 'Project chat',
+      emptyContent: null,
+    })
+    expect(emptySource.kind).toBe('daemon')
+    expect(emptySource.turns).toEqual([])
   })
 })

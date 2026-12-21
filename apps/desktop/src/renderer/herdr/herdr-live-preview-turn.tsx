@@ -3,6 +3,7 @@
  * for `HerdrTranscriptBody`. Reuses `MessageView` typography and `ReplyText` streaming markdown.
  */
 
+import { ArrowUpRight } from 'lucide-react'
 import { memo, useEffect, useRef, useState } from 'react'
 import type {
   HerdrLivePreviewPhase,
@@ -18,7 +19,12 @@ import type { DisplayMessage } from '../session/native-replies.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { resolveHerdrLiveStatus, StatusMark } from '../ui/status-mark.tsx'
 import { StatusShimmer } from '../ui/status-shimmer.tsx'
+import {
+  HerdrAttachmentChips,
+  type HerdrMessageAttachment,
+} from './herdr-attachment-chips.tsx'
 import { chatStyles } from './herdr-chat-styles.ts'
+import type { extractHcReports } from './herdr-hc-reports.ts'
 import {
   type HerdrRevealStore,
   useHerdrRevealSnapshot,
@@ -347,5 +353,88 @@ export function HerdrLiveStatusRow({
         ) : null}
       </div>
     </Collapsible>
+  )
+}
+
+export function HerdrHcReportTurn({
+  messageId,
+  reports,
+  onSelectTerminal,
+  resolveTarget,
+}: {
+  messageId: string
+  reports: ReturnType<typeof extractHcReports>
+  onSelectTerminal?: (address: string) => void
+  resolveTarget: (from: string) => string
+}) {
+  return (
+    <div data-reading-id={messageId} className="flex flex-col gap-1.5">
+      {reports.map((report) => (
+        <div
+          key={`${messageId}:hc:${report.from}:${report.body.slice(0, 24)}`}
+          className="rounded-inner border border-hairline bg-paper px-3.5 py-2.5 text-[length:calc(var(--vela-chat-text-size)-1px)] text-ink"
+        >
+          <div className="flex items-center justify-between gap-2 pb-1 text-[11px] text-muted">
+            <span className="font-mono font-medium text-ink">
+              From {report.from}
+              {report.reach ? ` · ${report.reach}` : ''}
+            </span>
+            {onSelectTerminal ? (
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 text-muted hover:text-ink"
+                onClick={() => onSelectTerminal(resolveTarget(report.from))}
+              >
+                <span>Open {report.from}</span>
+                <ArrowUpRight size={12} aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
+          {report.body ? (
+            <p className="m-0 whitespace-pre-wrap leading-[1.55]">
+              {report.body}
+            </p>
+          ) : null}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+export function HerdrAttachmentUserTurn({
+  message,
+  text,
+  attachments,
+  terminalAddress,
+  assistantLabel,
+  isPending,
+}: {
+  message: DisplayMessage
+  text: string
+  attachments: readonly HerdrMessageAttachment[]
+  terminalAddress: string
+  assistantLabel: string
+  isPending: boolean
+}) {
+  return (
+    <div
+      data-reading-id={text ? undefined : message.id}
+      data-optimistic={isPending ? 'true' : undefined}
+      className="flex flex-col items-end gap-1.5 w-full"
+    >
+      <HerdrAttachmentChips
+        attachments={attachments}
+        terminalAddress={terminalAddress}
+      />
+      {text ? (
+        <div className="w-full">
+          <MessageView
+            message={{ ...message, text }}
+            assistantLabel={assistantLabel}
+            hideActions
+          />
+        </div>
+      ) : null}
+    </div>
   )
 }

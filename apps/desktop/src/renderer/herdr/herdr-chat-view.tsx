@@ -17,7 +17,10 @@ import {
 } from 'react'
 import type { ComposerAttachment } from '../../shared/bridge.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
-import type { Conversation } from '../components/conversation.tsx'
+import {
+  type ScrollAnchor,
+  useConversationFind,
+} from '../components/conversation-stage.tsx'
 import { errorMessage } from '../errors.ts'
 import { SessionFindBar } from '../session/session-find.tsx'
 import { cn } from '../ui/cn.ts'
@@ -30,7 +33,6 @@ import { HerdrChatDrawer } from './herdr-chat-drawer.tsx'
 import {
   joinHerdrMessageLines,
   prepareHerdrSendAttachments,
-  useHerdrFindInSession,
 } from './herdr-chat-hooks.ts'
 import {
   HerdrChatComposerDock,
@@ -277,7 +279,7 @@ export function HerdrChatView({
   )
   const shellRef = useRef<HTMLDivElement>(null)
   const mainRef = useRef<HTMLElement>(null)
-  const conversationRef = useRef<Conversation>(null)
+  const conversationRef = useRef<ScrollAnchor>(null)
   const modelControlRef = useRef<HerdrModelControlHandle>(null)
   const autoFocusedAddressRef = useRef<string>('')
   const activeAddressRef = useRef(terminal.address)
@@ -286,7 +288,7 @@ export function HerdrChatView({
   const effectiveDrawer = drawerCtrl.effectiveDrawer
   const effectiveViewMode = drawerCtrl.effectiveViewMode
   const isTerminalMode = isGuiChat && isLive && effectiveViewMode === 'terminal'
-  const { findOpen, findFocusSeq, closeFind } = useHerdrFindInSession(
+  const { findOpen, findFocusSeq, closeFind } = useConversationFind(
     mainRef,
     terminal.address,
     isGuiChat && !isTerminalMode,

@@ -17,6 +17,7 @@ import {
 } from '../src/main/main-session.ts'
 import { publishDesktopRuntimeEvent } from '../src/main/runtime-events.ts'
 import { DesktopClientIdTracker } from '../src/main/runtime-history.ts'
+import { VelaSessionHost } from '../src/main/session-host.ts'
 import {
   applyLarkSessionResetState,
   initialSnapshot,
@@ -475,3 +476,93 @@ test('built SDK and internal desktop-main-session share one WeakMap across daemo
   )) as PreviousMainConversationPage<Message>
   expect(page.messages.map((m) => m.text)).toContain('Persist before reopen')
 }, 15_000)
+
+test('VelaSessionHost runs headless request dispatch and passive bridge without Electron', async () => {
+  const dir = makeTempDir('vd-sh-')
+  const published: Event[] = []
+  let disposed = false
+  let prefsSavedCount = 0
+  const fakeRt = {
+    agentDir: dir,
+    settings: {
+      get: async () => ({
+        folder: dir,
+        homeDir: dir,
+        model: null,
+        thinkingLevel: 'off',
+        models: [],
+        providers: [],
+        lark: { enabled: false, chats: [] },
+        larkEnv: { configured: false },
+      }),
+    },
+    channels: {
+      list: async () => [],
+      subscribe: () => () => {},
+    },
+    events: {
+      subscribe: () => () => {},
+      subscribeDeltas: () => () => {},
+    },
+    sessions: {
+      list: async () => [],
+      get: async (id: string) => ({ id, name: 'Headless Session' }),
+      getLiveState: async () => ({ durableThroughSeq: 0, liveTurn: null }),
+      subscribeLiveState: () => () => {},
+    },
+    bindings: { list: async () => [] },
+    projects: { list: async () => [] },
+    models: async () => [
+      { ref: 'openai/gpt-5', provider: 'openai', name: 'GPT-5' },
+    ],
+    dispose: async () => {},
+  } as unknown as VelaRuntime
+
+  const host = new VelaSessionHost({
+    userDataDir: dir,
+    initialPinnedWorkspaces: [],
+    getRuntime: () => fakeRt,
+    isDisconnected: () => false,
+    isDisposed: () => disposed,
+    isWindowFocused: () => true,
+    getAppInfo: () => ({
+      name: 'Vela',
+      version: '0.0.0',
+      platform: 'darwin',
+      arch: 'arm64',
+      electronVersion: '0.0.0',
+      isPackaged: false,
+    }),
+    publish: (event) => published.push(event),
+    readImage: async () => undefined,
+    openExternalUrl: async () => {},
+    revealFile: () => {},
+    onPreferencesSaved: () => {
+      prefsSavedCount += 1
+    },
+  })
+
+  const unsub = host.bindSubscriptions(fakeRt)
+  const settings = (await host.executeRequest(fakeRt, {
+    method: 'settings',
+  })) as { folder: string }
+  expect(settings.folder).toBe(dir)
+  expect(host.getLastRuntimeSettings()?.folder).toBe(dir)
+  expect(await host.fetchSessionTitle('s-1')).toBe('Headless Session')
+  expect(prefsSavedCount).toBe(0)
+  expect(published).toEqual([])
+  unsub()
+  disposed = true
+  host.clearCaches()
+
+  const passive = VelaSessionHost.connectPassive({
+    retryIntervalMs: 0,
+    connectFn: async () =>
+      ({ ...fakeRt, ready: async () => {} }) as VelaRuntime,
+  })
+  await passive.start()
+  expect(passive.isConnected()).toBe(true)
+  expect(await passive.fetchVelaSessionTitle('s-1')).toBe('Headless Session')
+  await passive.dispose()
+  expect(passive.isConnected()).toBe(false)
+})
