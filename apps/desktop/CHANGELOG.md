@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed packaged `vela daemon` (`apps/desktop/src/main/daemon.ts`) retaining a bare macOS/Linux GUI `PATH` when launched by an older updater process or LaunchAgent: `daemon.ts` now calls `await hydrateDesktopProcessPath()` before snapshotting `hostEnv` for `startDaemonServer()`, while preserving the `0ms` no-op fast path for already-hydrated terminal/test `PATH`s. [#1090](https://github.com/glows777/Vela/issues/1090)
+
 ## [0.14.17] - 2026-12-21
 
 ### Added
