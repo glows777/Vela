@@ -3,7 +3,7 @@
  *
  * Bridges streaming Markdown code blocks to `window.vela.intelligentUi`:
  * - Stable `instanceId` scoped to `sessionId + messageId + blockKey + offset`
- * - Coalesced, deduplicated `render()` calls with monotonic response ordering
+ * - Coalesced, deduplicated `render()` calls with monotonic epoch/sequence ordering
  * - Live `onEvent` subscription for timer-driven updates & LRU eviction recovery
  * - User-gesture `dispatch()` action execution (`sendToAgent`, `copyText`)
  * - Clean fallback to standard syntax-highlighted code when disabled
@@ -35,6 +35,7 @@ import {
   getClipboardCopyFn,
   getIntelligentUiBridge,
   readCachedIntelligentUiResult,
+  registerHerdrPreviewHandoff,
   releaseIntelligentUiInstance,
   resolveIntelligentUiInstanceId,
   resolveIntelligentUiScope,
@@ -59,6 +60,23 @@ type BlockViewState = {
   status: VelaUiRenderStatus
   tree: VelaUiTree | null
   error?: VelaUiError
+}
+
+type ScopedViewState = {
+  readonly instanceId: string
+  readonly state: BlockViewState
+}
+
+function initialViewForInstance(instanceId: string): BlockViewState {
+  const cached = readCachedIntelligentUiResult(instanceId)
+  if (cached) {
+    return {
+      status: cached.status,
+      tree: cached.tree,
+      error: cached.error,
+    }
+  }
+  return { status: 'pending', tree: null }
 }
 
 function stateFromResult(
@@ -111,42 +129,36 @@ export function IntelligentUiBlock({
   )
   const instanceId = useMemo(
     () =>
-      resolveIntelligentUiInstanceId(blockScope, offset, sessionScope, reactId),
-    [blockScope, offset, sessionScope, reactId],
+      resolveIntelligentUiInstanceId(
+        blockScope,
+        offset,
+        sessionScope,
+        reactId,
+        source,
+      ),
+    [blockScope, offset, sessionScope, reactId, source],
   )
 
-  const [view, setView] = useState<BlockViewState>(() => {
-    const cached = readCachedIntelligentUiResult(instanceId)
-    if (cached) {
-      return {
-        status: cached.status,
-        tree: cached.tree,
-        error: cached.error,
-      }
-    }
-    return { status: 'pending', tree: null }
-  })
+  const [viewEntry, setViewEntry] = useState<ScopedViewState>(() => ({
+    instanceId,
+    state: initialViewForInstance(instanceId),
+  }))
+  const view =
+    viewEntry.instanceId === instanceId
+      ? viewEntry.state
+      : initialViewForInstance(instanceId)
   const [feedback, setFeedback] = useState<string | null>(null)
 
   const mountedRef = useRef(true)
-  const activeInstanceRef = useRef(instanceId)
-  activeInstanceRef.current = instanceId
+  const instanceEpochRef = useRef(0)
   const sessionScopeRef = useRef(sessionScope)
-  sessionScopeRef.current = sessionScope
   const streamingRef = useRef(streaming)
-  streamingRef.current = streaming
   const latestInputRef = useRef<VelaUiRenderInput>({
     instanceId,
     scope: sessionScope,
     source,
     streaming,
   })
-  latestInputRef.current = {
-    instanceId,
-    scope: sessionScope,
-    source,
-    streaming,
-  }
   const opSeqRef = useRef(0)
   const appliedSeqRef = useRef(0)
   const inFlightRenderRef = useRef(false)
@@ -161,21 +173,24 @@ export function IntelligentUiBlock({
     undefined,
   )
   const sendInFlightRef = useRef(false)
-  const prevInstanceIdRef = useRef(instanceId)
 
-  if (prevInstanceIdRef.current !== instanceId) {
-    prevInstanceIdRef.current = instanceId
-    lastSubmittedRef.current = null
-    pendingRenderRef.current = null
-    hasSentRenderRef.current = false
-    inFlightRenderRef.current = false
-    const cached = readCachedIntelligentUiResult(instanceId)
-    setView(
-      cached
-        ? { status: cached.status, tree: cached.tree, error: cached.error }
-        : { status: 'pending', tree: null },
+  useEffect(() => {
+    sessionScopeRef.current = sessionScope
+    streamingRef.current = streaming
+    latestInputRef.current = {
+      instanceId,
+      scope: sessionScope,
+      source,
+      streaming,
+    }
+    registerHerdrPreviewHandoff(
+      sessionScope,
+      blockScope,
+      offset,
+      instanceId,
+      source,
     )
-  }
+  }, [instanceId, sessionScope, blockScope, offset, source, streaming])
 
   const flashFeedback = useCallback((label: string) => {
     if (!mountedRef.current) return
@@ -188,10 +203,11 @@ export function IntelligentUiBlock({
   }, [])
 
   const applyResult = useCallback(
-    (result: VelaUiRenderResult, seq?: number) => {
+    (result: VelaUiRenderResult, epoch: number, seq?: number) => {
       if (
         !mountedRef.current ||
-        result.instanceId !== activeInstanceRef.current
+        epoch !== instanceEpochRef.current ||
+        result.instanceId !== instanceId
       ) {
         return
       }
@@ -213,7 +229,16 @@ export function IntelligentUiBlock({
       ) {
         deleteCachedIntelligentUiResult(instanceId)
       }
-      setView((prev) => stateFromResult(prev, result, streamingRef.current))
+      setViewEntry((prev) => {
+        const base =
+          prev.instanceId === instanceId
+            ? prev.state
+            : initialViewForInstance(instanceId)
+        return {
+          instanceId,
+          state: stateFromResult(base, result, streamingRef.current),
+        }
+      })
     },
     [instanceId],
   )
@@ -305,13 +330,14 @@ export function IntelligentUiBlock({
     hasSentRenderRef.current = true
     lastRenderStartMsRef.current = performance.now()
     inFlightRenderRef.current = true
+    const epoch = instanceEpochRef.current
     const seq = ++opSeqRef.current
 
     void bridge
       .render(next)
       .then(
         (result) => {
-          applyResult(result, seq)
+          applyResult(result, epoch, seq)
         },
         (cause) => {
           applyResult(
@@ -324,12 +350,13 @@ export function IntelligentUiBlock({
                 message: cause instanceof Error ? cause.message : String(cause),
               },
             },
+            epoch,
             seq,
           )
         },
       )
       .finally(() => {
-        if (activeInstanceRef.current !== next.instanceId) return
+        if (instanceEpochRef.current !== epoch) return
         inFlightRenderRef.current = false
         if (mountedRef.current && pendingRenderRef.current) {
           flushRender()
@@ -353,12 +380,28 @@ export function IntelligentUiBlock({
   }, [])
 
   useEffect(() => {
+    const epoch = ++instanceEpochRef.current
+    appliedSeqRef.current = ++opSeqRef.current
+    lastSubmittedRef.current = null
+    pendingRenderRef.current = null
+    hasSentRenderRef.current = false
+    inFlightRenderRef.current = false
+    if (coalesceTimerRef.current) {
+      clearTimeout(coalesceTimerRef.current)
+      coalesceTimerRef.current = undefined
+    }
+    setViewEntry((prev) =>
+      prev.instanceId === instanceId
+        ? prev
+        : { instanceId, state: initialViewForInstance(instanceId) },
+    )
+
     if (!bridge) return
     acquireIntelligentUiInstance(instanceId)
     const unsubscribe = bridge.onEvent((event) => {
-      if (!mountedRef.current) return
+      if (!mountedRef.current || instanceEpochRef.current !== epoch) return
       if (event.type === 'update' && event.result.instanceId === instanceId) {
-        applyResult(event.result)
+        applyResult(event.result, epoch)
       } else if (event.type === 'disposed' && event.instanceId === instanceId) {
         lastSubmittedRef.current = null
         deleteCachedIntelligentUiResult(instanceId)
@@ -366,6 +409,12 @@ export function IntelligentUiBlock({
     })
     return () => {
       unsubscribe()
+      ++instanceEpochRef.current
+      appliedSeqRef.current = ++opSeqRef.current
+      if (coalesceTimerRef.current) {
+        clearTimeout(coalesceTimerRef.current)
+        coalesceTimerRef.current = undefined
+      }
       releaseIntelligentUiInstance(instanceId, () => {
         void bridge.dispose(instanceId).catch(() => {})
       })
@@ -390,10 +439,13 @@ export function IntelligentUiBlock({
   const handleDispatch = useCallback(
     (handlerId: string, args: readonly unknown[]) => {
       if (!bridge || !mountedRef.current) return
+      const epoch = instanceEpochRef.current
       const seq = ++opSeqRef.current
       void bridge.dispatch({ instanceId, handlerId, args }).then(
         (result) => {
-          if (!mountedRef.current) return
+          if (!mountedRef.current || instanceEpochRef.current !== epoch) {
+            return
+          }
           if (
             result.status === 'error' &&
             result.error?.code === 'instance_not_found'
@@ -404,11 +456,13 @@ export function IntelligentUiBlock({
             flushRender()
             return
           }
-          applyResult(result, seq)
+          applyResult(result, epoch, seq)
           void runActions(result.actions)
         },
         () => {
-          flashFeedback('Could not update')
+          if (mountedRef.current && instanceEpochRef.current === epoch) {
+            flashFeedback('Could not update')
+          }
         },
       )
     },

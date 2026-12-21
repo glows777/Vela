@@ -14,12 +14,22 @@ const MAX_BOUNDED_ID_LEN = 160
 const MAX_CACHE_ENTRIES = 64
 const MAX_HANDOFF_SESSIONS = 64
 const MAX_HANDOFF_PER_SESSION = 64
-const MAX_ADOPTED_ENTRIES = 128
-const DISPOSE_GRACE_MS = 50
+const MAX_COMMITTED_ENTRIES = 256
+const MAX_HERDR_PREVIEW_SCOPES = 32
+const MAX_HERDR_PREVIEW_PER_SCOPE = 8
+const SOURCE_HEAD_LEN = 64
+const MIN_SOURCE_HEAD_MATCH_LEN = 12
+const DISPOSE_GRACE_MS = 100
 
 type CachedEntry = {
   readonly scope: string
   readonly result: VelaUiRenderResult
+}
+
+type HerdrPreviewEntry = {
+  readonly instanceId: string
+  readonly slotKey: string
+  sourceHead: string
 }
 
 const activeMounts = new Map<string, number>()
@@ -31,7 +41,8 @@ const liveHandoffBySession = new Map<
   string,
   { runId: string; entries: Map<string, string> }
 >()
-const adoptedByCommittedKey = new Map<string, string>()
+const committedIdByKey = new Map<string, string>()
+const herdrPreviewByScope = new Map<string, HerdrPreviewEntry[]>()
 
 function putBounded<K, V>(map: Map<K, V>, key: K, value: V, max: number): void {
   map.delete(key)
@@ -48,6 +59,74 @@ function fnv1aHex(input: string, seed: number): string {
     hash = Math.imul(hash, 0x01000193) >>> 0
   }
   return hash.toString(16).padStart(8, '0')
+}
+
+function normalizeSourceHead(source: string | undefined): string {
+  if (!source) return ''
+  return source.replace(/\s+/g, '').slice(0, SOURCE_HEAD_LEN)
+}
+
+function sourceHeadsMatch(previewHead: string, committedHead: string): boolean {
+  if (
+    previewHead.length < MIN_SOURCE_HEAD_MATCH_LEN ||
+    committedHead.length < MIN_SOURCE_HEAD_MATCH_LEN
+  ) {
+    return false
+  }
+  return (
+    committedHead.startsWith(previewHead) ||
+    previewHead.startsWith(committedHead)
+  )
+}
+
+function recordHerdrPreviewHandoff(
+  scope: string,
+  slotKey: string,
+  instanceId: string,
+  source: string | undefined,
+): void {
+  if (!scope.startsWith('herdr:')) return
+  const sourceHead = normalizeSourceHead(source)
+  let list = herdrPreviewByScope.get(scope)
+  if (!list) {
+    list = []
+    putBounded(herdrPreviewByScope, scope, list, MAX_HERDR_PREVIEW_SCOPES)
+  }
+  const existing = list.find((entry) => entry.instanceId === instanceId)
+  if (existing) {
+    if (sourceHead.length >= existing.sourceHead.length) {
+      existing.sourceHead = sourceHead
+    }
+    return
+  }
+  list.push({ instanceId, slotKey, sourceHead })
+  if (list.length > MAX_HERDR_PREVIEW_PER_SCOPE) list.shift()
+}
+
+function consumeHerdrPreviewHandoff(
+  scope: string,
+  source: string | undefined,
+): string | undefined {
+  if (!scope.startsWith('herdr:')) return undefined
+  const list = herdrPreviewByScope.get(scope)
+  if (!list?.length) return undefined
+  const committedHead = normalizeSourceHead(source)
+  const idx = list.findIndex((entry) =>
+    sourceHeadsMatch(entry.sourceHead, committedHead),
+  )
+  if (idx < 0) return undefined
+  const [matched] = list.splice(idx, 1)
+  if (list.length === 0) herdrPreviewByScope.delete(scope)
+  return matched?.instanceId
+}
+
+function removeHerdrPreviewInstance(instanceId: string): void {
+  for (const [scope, list] of Array.from(herdrPreviewByScope.entries())) {
+    const idx = list.findIndex((entry) => entry.instanceId === instanceId)
+    if (idx < 0) continue
+    list.splice(idx, 1)
+    if (list.length === 0) herdrPreviewByScope.delete(scope)
+  }
 }
 
 /**
@@ -76,20 +155,22 @@ export function resolveIntelligentUiScope(
 /**
  * Derives a stable `instanceId` scoped to `sessionId + messageId + blockKey + offset`
  * (or `runId` while streaming), seamlessly adopting the live sandbox instance across
- * `LiveStreamTurn -> MessageView` commits so user edits survive turn settlement.
+ * both Vela `LiveStreamTurn -> MessageView` and Herdr `HerdrLivePreviewTurn -> MessageView`
+ * commits so user edits survive turn settlement without historical turns stealing state.
  */
 export function resolveIntelligentUiInstanceId(
   blockScope: CodeBlockScope | undefined,
   offset: number | undefined,
-  fallbackScope: string,
+  sessionScope: string,
   reactId: string,
+  source?: string,
 ): string {
   if (blockScope?.sessionId) {
     const slotKey = `${blockScope.blockKey}:${offset ?? 0}`
     if (blockScope.messageId) {
-      const committedKey = `${blockScope.sessionId}\u0000m:${blockScope.messageId}\u0000${slotKey}`
-      const alreadyAdopted = adoptedByCommittedKey.get(committedKey)
-      if (alreadyAdopted) return alreadyAdopted
+      const committedKey = `${sessionScope}\u0000${blockScope.sessionId}\u0000m:${blockScope.messageId}\u0000${slotKey}`
+      const existingId = committedIdByKey.get(committedKey)
+      if (existingId) return existingId
 
       const handoff = liveHandoffBySession.get(blockScope.sessionId)
       if (
@@ -103,25 +184,43 @@ export function resolveIntelligentUiInstanceId(
             liveHandoffBySession.delete(blockScope.sessionId)
           }
           putBounded(
-            adoptedByCommittedKey,
+            committedIdByKey,
             committedKey,
             liveId,
-            MAX_ADOPTED_ENTRIES,
+            MAX_COMMITTED_ENTRIES,
           )
           return liveId
         }
       }
 
-      return boundIntelligentUiId(
+      const herdrPreviewId = consumeHerdrPreviewHandoff(sessionScope, source)
+      if (herdrPreviewId) {
+        putBounded(
+          committedIdByKey,
+          committedKey,
+          herdrPreviewId,
+          MAX_COMMITTED_ENTRIES,
+        )
+        return herdrPreviewId
+      }
+
+      const committedId = boundIntelligentUiId(
         `iui:${blockScope.sessionId}:m:${blockScope.messageId}:${slotKey}`,
       )
+      putBounded(
+        committedIdByKey,
+        committedKey,
+        committedId,
+        MAX_COMMITTED_ENTRIES,
+      )
+      return committedId
     }
 
     const runKey = blockScope.runId ?? 'live'
     const liveId = boundIntelligentUiId(
       `iui:${blockScope.sessionId}:r:${runKey}:${slotKey}`,
     )
-    if (blockScope.live) {
+    if (blockScope.live && blockScope.blockKey !== 'herdr-live-preview') {
       let handoff = liveHandoffBySession.get(blockScope.sessionId)
       if (!handoff || handoff.runId !== runKey) {
         handoff = { runId: runKey, entries: new Map() }
@@ -137,9 +236,29 @@ export function resolveIntelligentUiInstanceId(
     return liveId
   }
 
-  return boundIntelligentUiId(
-    `iui:${fallbackScope}:u:${reactId}:${offset ?? 0}`,
-  )
+  return boundIntelligentUiId(`iui:${sessionScope}:u:${reactId}:${offset ?? 0}`)
+}
+
+/** Records/refreshes a live Herdr preview block's handoff entry as streaming chunks commit. */
+export function registerHerdrPreviewHandoff(
+  sessionScope: string,
+  blockScope: CodeBlockScope | undefined,
+  offset: number | undefined,
+  instanceId: string,
+  source: string,
+): void {
+  if (
+    blockScope?.live &&
+    !blockScope.messageId &&
+    blockScope.blockKey === 'herdr-live-preview'
+  ) {
+    recordHerdrPreviewHandoff(
+      sessionScope,
+      `${blockScope.blockKey}:${offset ?? 0}`,
+      instanceId,
+      source,
+    )
+  }
 }
 
 /** Reads the live preload `window.vela.intelligentUi` bridge if available. */
@@ -188,7 +307,7 @@ export function acquireIntelligentUiInstance(instanceId: string): void {
 /**
  * Releases a mount lease on `instanceId`. When no mounts remain, disposes the
  * sandbox instance after a brief grace window so same-commit remounts (StrictMode
- * or `LiveStreamTurn -> MessageView` handoff) preserve VM state without flicker.
+ * or live-preview -> committed handoff) preserve VM state without flicker.
  */
 export function releaseIntelligentUiInstance(
   instanceId: string,
@@ -206,12 +325,14 @@ export function releaseIntelligentUiInstance(
     pendingDisposes.delete(instanceId)
     if ((activeMounts.get(instanceId) ?? 0) > 0) return
     cachedResults.delete(instanceId)
+    removeHerdrPreviewInstance(instanceId)
     onDispose()
   }, DISPOSE_GRACE_MS)
   pendingDisposes.set(instanceId, timer)
 }
 
 function clearCachedScope(scope: string): void {
+  herdrPreviewByScope.delete(scope)
   for (const [id, entry] of Array.from(cachedResults.entries())) {
     if (entry.scope !== scope) continue
     cachedResults.delete(id)

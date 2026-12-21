@@ -29,8 +29,16 @@ const INTERNAL_JARGON_DENYLIST = [
 ] as const
 
 interface E2eState {
-  mode?: 'markdown' | 'herdr-5' | 'project-provider' | 'showcase'
+  mode?:
+    | 'markdown'
+    | 'herdr-5'
+    | 'herdr-handoff'
+    | 'preview-isolation'
+    | 'project-provider'
+    | 'showcase'
   markdown?: string
+  historicalMarkdown?: string
+  handoffStage?: 'preview' | 'committed'
   live?: boolean
   allowLiveMotion?: boolean
   sessionId?: string
@@ -666,6 +674,90 @@ function MarkdownHarness({ state }: { state: any }) {
   )
 }
 
+function HerdrHandoffHarness({
+  stage,
+  markdown,
+  historicalMarkdown,
+}: {
+  stage: 'preview' | 'committed'
+  markdown: string
+  historicalMarkdown: string
+}) {
+  const address = 'local/claude-handoff'
+  const boundSessionUuid = '11111111-2222-3333-4444-555555555555'
+  const activeAddressRef = useRef(address)
+  activeAddressRef.current = address
+  const iui = useHerdrIntelligentUi({
+    address,
+    isLive: true,
+    isGuiChat: true,
+    busy: false,
+    activeAddressRef,
+    onSend: async (text) => {
+      window.__iuiE2eHerdrSent!.push({ engine: 'claude', text })
+      return true
+    },
+  })
+  return (
+    <IntelligentUiContext.Provider value={iui}>
+      <div data-herdr-history="true">
+        <ReplyText
+          text={historicalMarkdown}
+          live={false}
+          sessionId={boundSessionUuid}
+          messageId="hist-msg-1"
+          blockKey='["",0]'
+        />
+      </div>
+      {stage === 'preview' ? (
+        <div data-herdr-live-preview="true">
+          <ReplyText
+            text={markdown}
+            live
+            inLiveTurn
+            sessionId={address}
+            runId="herdr:local/claude-handoff:turn:2"
+            blockKey="herdr-live-preview"
+          />
+        </div>
+      ) : (
+        <div data-herdr-committed="true">
+          <ReplyText
+            text={markdown}
+            live={false}
+            inLiveTurn={false}
+            sessionId={boundSessionUuid}
+            messageId="committed-msg-2"
+            blockKey='["",0]'
+          />
+        </div>
+      )}
+    </IntelligentUiContext.Provider>
+  )
+}
+
+function PreviewDrawerIsolationHarness({ markdown }: { markdown: string }) {
+  const liveCtx = useMemo(
+    () => ({
+      scope: 'herdr:local/claude-preview',
+      disabled: false,
+      sendToAgent: (text: string) => {
+        window.__iuiE2eSent!.push(text)
+      },
+    }),
+    [],
+  )
+  return (
+    <IntelligentUiContext.Provider value={liveCtx}>
+      <div data-preview-drawer="true">
+        <IntelligentUiContext.Provider value={undefined}>
+          <ReplyText text={markdown} live={false} />
+        </IntelligentUiContext.Provider>
+      </div>
+    </IntelligentUiContext.Provider>
+  )
+}
+
 window.__iuiE2eRender = (state) => {
   if (state.resetLogs) {
     window.__iuiE2eSent = []
@@ -704,6 +796,30 @@ window.__iuiE2eRender = (state) => {
               busy={state.herdrBusy ?? false}
               markdown={state.markdown ?? ''}
             />
+          </div>
+        </LiveMotionContext.Provider>,
+      )
+      return
+    }
+    if (state.mode === 'herdr-handoff') {
+      root.render(
+        <LiveMotionContext.Provider value={motionScope}>
+          <div style={{ height: '100vh', overflowY: 'auto', padding: 20 }}>
+            <HerdrHandoffHarness
+              stage={state.handoffStage ?? 'preview'}
+              markdown={state.markdown ?? ''}
+              historicalMarkdown={state.historicalMarkdown ?? ''}
+            />
+          </div>
+        </LiveMotionContext.Provider>,
+      )
+      return
+    }
+    if (state.mode === 'preview-isolation') {
+      root.render(
+        <LiveMotionContext.Provider value={motionScope}>
+          <div style={{ height: '100vh', overflowY: 'auto', padding: 20 }}>
+            <PreviewDrawerIsolationHarness markdown={state.markdown ?? ''} />
           </div>
         </LiveMotionContext.Provider>,
       )
@@ -1218,7 +1334,9 @@ window.__iuiE2eUnmount = () => {
       })
     }, coexistMd)
 
-    await page.locator('[data-mermaid-figure="true"] svg').waitFor()
+    await page
+      .locator('[data-mermaid-figure="true"] svg[data-mermaid-version]')
+      .waitFor()
     await page.locator('[data-vela-ui-surface="true"]').waitFor()
     await page.locator('[data-artifact-card]').waitFor()
 
@@ -1415,6 +1533,151 @@ window.__iuiE2eUnmount = () => {
         document.querySelector('[data-vela-ui-feedback="true"]')
           ?.textContent === 'Read-only',
     )
+
+    // 6f. Herdr live-preview (`blockKey="herdr-live-preview"`, `sessionId=terminal.address`, `runId="herdr:..."`)
+    //     -> committed `MessageView` (`blockKey='["",0]'`, `sessionId=boundUuid`, `runId=undefined`) preserves slider state
+    //     while an earlier historical turn with identical source keeps its own isolated VM.
+    const herdrHandoffPreviewMd = [
+      'Live sizing preview:',
+      '',
+      '```vela-ui',
+      'const [workers, setWorkers] = useState(4)',
+      'return (',
+      '  <Stack gap="sm">',
+      '    <Metric label="Herdr Pods" value={workers + " pods"} />',
+      '    <Slider label="Herdr Workers" value={workers} min={1} max={12} unit=" pods" onChange={setWorkers} />',
+    ].join('\n')
+    const herdrHandoffCommittedMd = [
+      'Live sizing preview:',
+      '',
+      '```vela-ui',
+      'const [workers, setWorkers] = useState(4)',
+      'return (',
+      '  <Stack gap="sm">',
+      '    <Metric label="Herdr Pods" value={workers + " pods"} />',
+      '    <Slider label="Herdr Workers" value={workers} min={1} max={12} unit=" pods" onChange={setWorkers} />',
+      '    <Badge tone="positive">Committed</Badge>',
+      '  </Stack>',
+      ')',
+      '```',
+    ].join('\n')
+
+    await page.evaluate(
+      ({ previewMd, histMd }) => {
+        window.__iuiE2eRender?.({
+          mode: 'herdr-handoff',
+          handoffStage: 'preview',
+          markdown: previewMd,
+          historicalMarkdown: histMd,
+          resetLogs: true,
+        })
+      },
+      { previewMd: herdrHandoffPreviewMd, histMd: herdrHandoffCommittedMd },
+    )
+
+    const histSlider = page.locator(
+      '[data-herdr-history="true"] [data-vela-ui="Slider"] input[type="range"]',
+    )
+    const liveSlider = page.locator(
+      '[data-herdr-live-preview="true"] [data-vela-ui="Slider"] input[type="range"]',
+    )
+    await histSlider.waitFor()
+    await liveSlider.waitFor()
+    expect(await histSlider.inputValue()).toBe('4')
+    expect(await liveSlider.inputValue()).toBe('4')
+
+    // Drag the live-preview slider to 10 (leaving the identical historical turn at 4).
+    await liveSlider.fill('10')
+    await page.waitForFunction(() =>
+      document
+        .querySelector('[data-herdr-live-preview="true"]')
+        ?.textContent?.includes('10 pods'),
+    )
+    expect(await histSlider.inputValue()).toBe('4')
+
+    // Transition from HerdrLivePreviewTurn -> committed MessageView (all 3 scope fields change!).
+    await page.evaluate(
+      ({ committedMd, histMd }) => {
+        window.__iuiE2eRender?.({
+          mode: 'herdr-handoff',
+          handoffStage: 'committed',
+          markdown: committedMd,
+          historicalMarkdown: histMd,
+        })
+      },
+      { committedMd: herdrHandoffCommittedMd, histMd: herdrHandoffCommittedMd },
+    )
+
+    const committedSlider = page.locator(
+      '[data-herdr-committed="true"] [data-vela-ui="Slider"] input[type="range"]',
+    )
+    await committedSlider.waitFor()
+    await page
+      .locator('[data-herdr-committed="true"] [data-vela-ui="Badge"]')
+      .waitFor()
+    expect(await committedSlider.inputValue()).toBe('10')
+    expect(
+      await page.locator('[data-herdr-committed="true"]').textContent(),
+    ).toContain('10 pods')
+    // Historical turn stayed isolated at 4.
+    expect(await histSlider.inputValue()).toBe('4')
+
+    // 6g. Read-only Markdown preview drawers clear inherited live IntelligentUiContext.
+    await page.evaluate((markdown) => {
+      window.__iuiE2eRender?.({
+        mode: 'preview-isolation',
+        markdown,
+        resetLogs: true,
+      })
+    }, pingMd)
+    await page
+      .locator('[data-preview-drawer="true"] [data-vela-ui="Button"]')
+      .getByText('Dispatch Action')
+      .click()
+    await page.waitForFunction(
+      () =>
+        document.querySelector('[data-vela-ui-feedback="true"]')
+          ?.textContent === 'Read-only',
+    )
+    expect(await page.evaluate(() => window.__iuiE2eSent)).toEqual([])
+
+    // 6h. Rapid A -> B -> A instanceId switch cancels pending work and stays clean with zero stale bleed.
+    const mdA =
+      '```vela-ui\nreturn <Metric label="Slot" value="Alpha-A" />\n```'
+    const mdB = '```vela-ui\nreturn <Metric label="Slot" value="Beta-B" />\n```'
+    await page.evaluate(
+      ({ a, b }) => {
+        window.__iuiE2eRender?.({
+          mode: 'markdown',
+          markdown: a,
+          live: true,
+          sessionId: 'switch-sess',
+          messageId: 'switch-A',
+          blockKey: '["",0]',
+        })
+        window.__iuiE2eRender?.({
+          mode: 'markdown',
+          markdown: b,
+          live: true,
+          sessionId: 'switch-sess',
+          messageId: 'switch-B',
+          blockKey: '["",0]',
+        })
+        window.__iuiE2eRender?.({
+          mode: 'markdown',
+          markdown: a,
+          live: false,
+          sessionId: 'switch-sess',
+          messageId: 'switch-A',
+          blockKey: '["",0]',
+        })
+      },
+      { a: mdA, b: mdB },
+    )
+    await page.waitForFunction(() =>
+      document.body.textContent?.includes('Alpha-A'),
+    )
+    expect(await page.locator('body').textContent()).not.toContain('Beta-B')
   })
 
   test('7. renders full-window Mono Light and Mono Dark Vela chat showcase with zero overlap or page errors', async () => {
