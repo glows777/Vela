@@ -30,6 +30,7 @@ import type {
   Session,
   ThemeAppearance,
 } from '../../shared/bridge.ts'
+import type { LocalePreference } from '../../shared/i18n/index.ts'
 import {
   projectIsUnnamed,
   projectName,
@@ -41,6 +42,7 @@ import { UpdateNotice } from '../settings/updates.tsx'
 import { cn } from '../ui/cn.ts'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { NavPill } from '../ui/nav-pill.tsx'
+import { TurningText } from '../ui/turning-text.tsx'
 import { vela } from '../vela.ts'
 import { styles } from './sidebar-styles.ts'
 import { ThemePopover } from './theme-popover.tsx'
@@ -98,6 +100,7 @@ export function useSidebarWidth() {
 function Row({
   icon,
   label,
+  labelDelayMs,
   current = false,
   pill = false,
   pillDependency,
@@ -108,6 +111,7 @@ function Row({
 }: {
   icon: ReactNode
   label: string
+  labelDelayMs?: number
   current?: boolean
   pill?: boolean
   pillDependency?: string
@@ -134,7 +138,13 @@ function Row({
       <span className={styles.icon} aria-hidden="true">
         {icon}
       </span>
-      <span className={styles.rowLabel}>{label}</span>
+      <span className={styles.rowLabel}>
+        {labelDelayMs !== undefined ? (
+          <TurningText text={label} delayMs={labelDelayMs} />
+        ) : (
+          label
+        )}
+      </span>
       {badge ? (
         <span className={styles.badge} aria-hidden="true">
           {badge}
@@ -199,8 +209,10 @@ export function Sidebar({
   footerExtra,
   appearance,
   chatTextSize,
+  localePreference,
   onUpdateAppearance,
   onUpdateChatTextSize,
+  onUpdateLocale,
 }: {
   projects: Project[]
   sessions: Record<string, Session>
@@ -237,10 +249,14 @@ export function Sidebar({
   appearance?: ThemeAppearance
   /** Active chat text size tier surfaced in the compact appearance popover. */
   chatTextSize?: ChatTextSize
+  /** Active locale preference surfaced in the compact appearance popover. */
+  localePreference?: LocalePreference
   /** Persists updates made from the sidebar footer theme switcher. */
   onUpdateAppearance?: (patch: Partial<ThemeAppearance>) => unknown
   /** Persists chat text size updates from the compact appearance popover. */
   onUpdateChatTextSize?: (chatTextSize: ChatTextSize) => unknown
+  /** Persists display language updates from the compact appearance popover. */
+  onUpdateLocale?: (locale: LocalePreference) => unknown
 }) {
   const { locale, t } = useI18n()
   const lark = connections.lark
@@ -409,7 +425,7 @@ export function Sidebar({
           >
             <Search size={13} aria-hidden="true" />
             <span className={styles.searchLabel}>
-              {t('nav.sidebar.searchLabel')}
+              <TurningText text={t('nav.sidebar.searchLabel')} delayMs={25} />
             </span>
             <span className={styles.searchShortcut} aria-hidden="true">
               {paletteShortcut}
@@ -433,6 +449,7 @@ export function Sidebar({
               <Row
                 icon={<House size={15} />}
                 label={t('nav.page.home')}
+                labelDelayMs={40}
                 current={current === 'home'}
                 pill
                 pillDependency={current}
@@ -442,6 +459,7 @@ export function Sidebar({
               <Row
                 icon={<Clock size={15} />}
                 label={t('nav.page.routines')}
+                labelDelayMs={70}
                 current={current === 'routines'}
                 pill
                 pillDependency={current}
@@ -450,6 +468,7 @@ export function Sidebar({
               <Row
                 icon={<Bookmark size={15} />}
                 label={t('nav.page.memory')}
+                labelDelayMs={100}
                 current={current === 'memory'}
                 pill
                 pillDependency={current}
@@ -584,6 +603,7 @@ export function Sidebar({
             <Row
               icon={<SlidersHorizontal size={15} />}
               label={t('nav.page.settings')}
+              labelDelayMs={135}
               hint={settingsShortcut}
               current={current === 'settings'}
               onClick={onSettings}
@@ -592,9 +612,11 @@ export function Sidebar({
               <ThemePopover
                 appearance={appearance}
                 chatTextSize={chatTextSize}
+                localePreference={localePreference}
                 collapsed={sidebarCollapsed}
                 onUpdate={onUpdateAppearance}
                 onUpdateChatTextSize={onUpdateChatTextSize}
+                onUpdateLocale={onUpdateLocale}
                 onOpenSettings={onSettings}
               />
             ) : null}

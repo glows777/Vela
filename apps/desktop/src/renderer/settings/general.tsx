@@ -6,53 +6,36 @@ import type {
 } from '../../shared/bridge.ts'
 import {
   LOCALE_COVERAGE,
-  LOCALE_SPEC_LIST,
-  type LocaleCoverageSnapshot,
   type LocalePreference,
-  type SupportedLocale,
-  type TranslateFn,
 } from '../../shared/i18n/index.ts'
 import { useI18n } from '../i18n.tsx'
 import { savePreferences } from '../store.ts'
-import { Select, type SelectOption } from '../ui/select.tsx'
+import { cn } from '../ui/cn.ts'
+import {
+  buildLanguageOptions,
+  LanguageReel,
+  resolveBrowserSystemLocale,
+} from '../ui/language-reel.tsx'
+import {
+  ScenicBackdrop,
+  useScenicBackdropState,
+} from '../ui/scenic-backdrop.tsx'
+import { Select } from '../ui/select.tsx'
 import { Switch } from '../ui/switch.tsx'
+import { TurningText } from '../ui/turning-text.tsx'
 import { AppearanceControls } from './appearance-controls.tsx'
 import { Row } from './row.tsx'
 import { styles } from './settings-page-styles.ts'
 import { Terminal } from './terminal.tsx'
 
-/**
- * Builds the `Settings › General › Language` selector options following quiet mode (1A):
- * `System` + clean autonyms for 100% locales, and `· XX%` only for in-progress locales.
- */
-export function buildLanguageOptions(
-  t: TranslateFn,
-  coverage: Readonly<
-    Record<SupportedLocale, LocaleCoverageSnapshot>
-  > = LOCALE_COVERAGE,
-): SelectOption<LocalePreference>[] {
-  return [
-    { value: 'system', label: t('settings.general.language.system') },
-    ...LOCALE_SPEC_LIST.map((spec) => {
-      const percent = coverage[spec.id].percent
-      return {
-        value: spec.id,
-        label:
-          percent < 100
-            ? t('settings.general.language.inProgress', {
-                autonym: spec.autonym,
-                percent,
-              })
-            : spec.autonym,
-      }
-    }),
-  ]
-}
+export { buildLanguageOptions }
 
 /** General paths, language, appearance, and desktop lifecycle preferences. */
 export function General({ settings }: { settings: SettingsState }) {
   const { locale, t } = useI18n()
   const [error, setError] = useState('')
+  const scenic = useScenicBackdropState()
+
   const updatePref = (
     patch: Partial<
       Pick<
@@ -78,6 +61,7 @@ export function General({ settings }: { settings: SettingsState }) {
   }
 
   const languageOptions = useMemo(() => buildLanguageOptions(t), [t])
+  const systemResolvedLocale = resolveBrowserSystemLocale()
   const chatSizeOptions = useMemo<{ value: ChatTextSize; label: string }[]>(
     () => [
       {
@@ -119,12 +103,21 @@ export function General({ settings }: { settings: SettingsState }) {
   const localePreference: LocalePreference = settings.locale ?? 'system'
   const activeCoverage = LOCALE_COVERAGE[locale]
 
+  const handleLanguageChange = (nextLocale: LocalePreference) => {
+    scenic.triggerForPreference(nextLocale)
+    updatePref({ locale: nextLocale })
+  }
+
   return (
     <>
       <div className={styles.panelHead}>
         <div className={styles.heading}>
-          <h2 className={styles.title2}>{t('settings.general.title')}</h2>
-          <p className={styles.note}>{t('settings.general.note')}</p>
+          <h2 className={styles.title2}>
+            <TurningText text={t('settings.general.title')} delayMs={25} />
+          </h2>
+          <p className={styles.note}>
+            <TurningText text={t('settings.general.note')} delayMs={55} />
+          </p>
         </div>
       </div>
       {error ? (
@@ -132,7 +125,9 @@ export function General({ settings }: { settings: SettingsState }) {
           {error}
         </p>
       ) : null}
-      <p className={styles.groupLabel}>{t('settings.general.files.group')}</p>
+      <p className={styles.groupLabel}>
+        <TurningText text={t('settings.general.files.group')} delayMs={40} />
+      </p>
       <dl className={styles.rows}>
         <Row
           label={t('settings.general.files.velaFolder')}
@@ -146,16 +141,30 @@ export function General({ settings }: { settings: SettingsState }) {
         />
       </dl>
       <p className={styles.groupLabel}>
-        {t('settings.general.language.group')}
+        <TurningText text={t('settings.general.language.group')} delayMs={65} />
       </p>
-      <div className={styles.card}>
-        <div className={styles.cardRow}>
+      <div className={cn(styles.card, 'relative overflow-visible')}>
+        <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-paper">
+          <ScenicBackdrop
+            previewLocale={scenic.previewLocale}
+            triggeredLocale={scenic.triggeredLocale}
+            triggerKey={scenic.triggerKey}
+            variant="card"
+          />
+        </div>
+        <div className={cn(styles.cardRow, 'relative z-[1]')}>
           <div className={styles.cardMain}>
             <label className={styles.cardTitle} htmlFor="general-language">
-              {t('settings.general.language.label')}
+              <TurningText
+                text={t('settings.general.language.label')}
+                delayMs={55}
+              />
             </label>
             <span className={styles.cardSub}>
-              {t('settings.general.language.description')}
+              <TurningText
+                text={t('settings.general.language.description')}
+                delayMs={85}
+              />
             </span>
             {activeCoverage.percent < 100 ? (
               <span className={styles.cardSub} data-locale-fallback-note="true">
@@ -165,19 +174,24 @@ export function General({ settings }: { settings: SettingsState }) {
               </span>
             ) : null}
           </div>
-          <Select
+          <LanguageReel
             id="general-language"
             label={t('settings.general.language.label')}
             value={localePreference}
             options={languageOptions}
-            hideDot
-            className={styles.rowControl}
-            onChange={(nextLocale) => updatePref({ locale: nextLocale })}
+            systemResolvedLocale={systemResolvedLocale}
+            expandDirection="down"
+            size="settings"
+            onPreviewLocale={scenic.setPreviewLocale}
+            onChange={handleLanguageChange}
           />
         </div>
       </div>
       <p className={styles.groupLabel}>
-        {t('settings.general.appearance.group')}
+        <TurningText
+          text={t('settings.general.appearance.group')}
+          delayMs={90}
+        />
       </p>
       <div className={styles.card}>
         <AppearanceControls settings={settings} onUpdate={updatePref} />
@@ -203,7 +217,10 @@ export function General({ settings }: { settings: SettingsState }) {
       </div>
       <Terminal settings={settings} onUpdate={updatePref} />
       <p className={styles.groupLabel}>
-        {t('settings.general.notifications.group')}
+        <TurningText
+          text={t('settings.general.notifications.group')}
+          delayMs={115}
+        />
       </p>
       <div className={styles.card}>
         <div className={styles.cardRow}>
@@ -245,7 +262,10 @@ export function General({ settings }: { settings: SettingsState }) {
         </div>
       </div>
       <p className={styles.groupLabel}>
-        {t('settings.general.lifecycle.group')}
+        <TurningText
+          text={t('settings.general.lifecycle.group')}
+          delayMs={140}
+        />
       </p>
       <div className={styles.card}>
         <div className={styles.cardRow}>

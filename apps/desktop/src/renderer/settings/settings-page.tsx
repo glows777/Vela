@@ -17,6 +17,7 @@ import type { MessageKey } from '../../shared/i18n/index.ts'
 import { useI18n } from '../i18n.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import { NavPill } from '../ui/nav-pill.tsx'
+import { TurningText } from '../ui/turning-text.tsx'
 import { About } from './about.tsx'
 import { Environments } from './environments.tsx'
 import { General } from './general.tsx'
@@ -91,7 +92,9 @@ export function SettingsPage({
   return (
     <div className={styles.page}>
       <div className={styles.column}>
-        <h1 className={styles.title}>{t('settings.page.title')}</h1>
+        <h1 className={styles.title}>
+          <TurningText text={t('settings.page.title')} delayMs={20} />
+        </h1>
         <div className={styles.body}>
           <LayoutGroup id="settings-nav">
             <motion.nav
@@ -99,7 +102,7 @@ export function SettingsPage({
               className={styles.nav}
               aria-label={t('settings.page.sectionsAria')}
             >
-              {SECTIONS.map((item) => {
+              {SECTIONS.map((item, idx) => {
                 const active = section === item.id
                 return (
                   <button
@@ -119,7 +122,12 @@ export function SettingsPage({
                     <span className={styles.navIcon} aria-hidden="true">
                       <item.icon size={15} />
                     </span>
-                    <span className="relative z-[1]">{t(item.labelKey)}</span>
+                    <span className="relative z-[1]">
+                      <TurningText
+                        text={t(item.labelKey)}
+                        delayMs={25 + idx * 15}
+                      />
+                    </span>
                   </button>
                 )
               })}

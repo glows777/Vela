@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Upgraded Vela Desktop language switching with a dual-entry morphing **`LanguageReel`** picker (in both the sidebar footer `Appearance` popover and **Settings → General → Language**), a mathematical 3D-projected meridian SVG **`LanguageGlobe`**, staggered per-character **`<TurningText>`** locale transitions across `LanguageReel`, `ThemePopover`, Sidebar navigation, `HeaderBar`, `Settings` tabs, and `Settings → General` headings, and a 2-second multi-layer colorful animated **`<ScenicBackdrop>`** (`zh-Hans` Jiangnan water town and `en` Manhattan golden dusk) behind a WCAG-legible theme scrim with full keyboard navigation, `useOverlayLayer` Escape stacking, and `prefers-reduced-motion` support. [#1162](https://github.com/glows777/Vela/issues/1162)
+
 ### Fixed
 
 - Fixed bare `:lang(zh)` and `:lang(ja)` CSS rules in `base.css` breaking `font-family` inheritance on all descendants whenever Desktop i18n sets `<html lang="zh-Hans">` (or `lang="ja"`), which had forced `@xterm/xterm` terminal rows/spans and syntax-highlighted `font-mono` code token `<span>`s into proportional sans-serif with uneven character spacing: scoped both selectors strictly to `:root:lang(zh), [lang|="zh" i]` and `:root:lang(ja), [lang|="ja" i]`. [#1159](https://github.com/glows777/Vela/issues/1159)

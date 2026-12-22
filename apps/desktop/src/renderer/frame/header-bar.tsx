@@ -9,6 +9,7 @@ import {
 import type { Project } from '../../shared/bridge.ts'
 import { projectName, projectTag, shortHomePath } from '../format.ts'
 import { useI18n } from '../i18n.tsx'
+import { TurningText } from '../ui/turning-text.tsx'
 import { styles } from './header-bar-styles.ts'
 
 /** 52px conversation bar: optional sidebar expand toggle, page/project title, and right actions. */
@@ -98,13 +99,15 @@ export function HeaderBar({
       ) : null}
       <div className={styles.titles}>
         <h2 className={styles.title} title={fullDetail}>
-          {heading}
+          {project ? heading : <TurningText text={heading} delayMs={25} />}
         </h2>
         {project ? (
           <div className={styles.subtitle}>
             {project.channel === 'local' || fullViewTitle ? (
               <span className={styles.breadcrumb}>
-                {fullViewTitle ?? t('common.session.main')}
+                {fullViewTitle ?? (
+                  <TurningText text={t('common.session.main')} delayMs={55} />
+                )}
               </span>
             ) : null}
             <span className={styles.tag}>{projectTag(project, locale)}</span>
