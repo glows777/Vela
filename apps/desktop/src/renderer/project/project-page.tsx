@@ -441,7 +441,10 @@ export function ProjectPage({
             )}
           </main>
         </div>
-        <AnimatePresence>
+        <AnimatePresence
+          key={inspectedSession?.sessionId ?? project.id}
+          initial={false}
+        >
           {inspectorOpen && inspectedSession && onCloseInspector && (
             <SessionInspector
               key={inspectedSession.sessionId}
@@ -557,7 +560,7 @@ export function ProjectPage({
             />
           </main>
         </div>
-        <AnimatePresence>
+        <AnimatePresence key={fullViewTopic.sessionId} initial={false}>
           {inspectorOpen && onCloseInspector && (
             <SessionInspector
               key={fullViewTopic.sessionId}

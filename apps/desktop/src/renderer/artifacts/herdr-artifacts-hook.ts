@@ -22,7 +22,7 @@ import {
   type OpenArtifactsNativeBinding,
 } from '../../shared/open-artifacts.ts'
 import { composerDraft } from '../components/composer-drafts.ts'
-import type { HerdrDrawerController } from '../herdr/herdr-drawer-terminal-tabs.tsx'
+import type { HerdrDrawerController } from '../herdr/herdr-drawer-controller.ts'
 import type { ArtifactFeedbackOutcome } from './artifact-context.tsx'
 import {
   prependActiveOpenArtifactContext,

@@ -8,7 +8,14 @@
 
 import { Maximize2, Minimize2, RefreshCw, X } from 'lucide-react'
 import { AnimatePresence } from 'motion/react'
-import { type RefObject, useCallback, useMemo, useRef, useState } from 'react'
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
 import type {
   WorkspaceFileStatusCode,
@@ -26,7 +33,7 @@ import { CommitPanel } from '../inspector/commit-panel.tsx'
 import { FilesPanel } from '../inspector/files-panel.tsx'
 import { cn } from '../ui/cn.ts'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
-import type { HerdrDrawerController } from './herdr-drawer-terminal-tabs.tsx'
+import type { HerdrDrawerController } from './herdr-drawer-controller.ts'
 import { formatHerdrDrawerMeta } from './herdr-inspector-state.ts'
 import {
   clampHerdrDrawerWidth,
@@ -108,6 +115,12 @@ export function HerdrChatDrawer({
     setFilesInitialPath(undefined)
     setCommitInitialSha(undefined)
   }
+
+  useEffect(() => {
+    if (drawer !== 'files') setFilesInitialPath(undefined)
+    if (drawer !== 'change') setChangeInitialPath(undefined)
+    if (drawer !== 'commit') setCommitInitialSha(undefined)
+  }, [drawer])
 
   const drawerResize = useResizableRightDrawer({
     containerRef: shellRef,

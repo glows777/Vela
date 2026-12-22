@@ -1,5 +1,5 @@
 import { ExternalLink } from 'lucide-react'
-import { type ReactNode, useMemo } from 'react'
+import { type ReactNode, type RefObject, useMemo } from 'react'
 import type { WorkspaceDiffPatch } from '../../shared/workspace-inspector.ts'
 import { inspectorStyles as styles } from './inspector-styles.ts'
 
@@ -124,6 +124,8 @@ export interface InspectorDiffViewerProps {
   emptyLabel?: string
   header?: ReactNode
   ariaLabel?: string
+  scrollRef?: RefObject<HTMLDivElement | null>
+  onScroll?: () => void
 }
 
 export function InspectorDetailHeader({
@@ -168,6 +170,8 @@ export function InspectorDiffViewer({
   emptyLabel = 'No diff to display.',
   header,
   ariaLabel = 'File diff',
+  scrollRef,
+  onScroll,
 }: InspectorDiffViewerProps) {
   const rows = useMemo(
     () => (patch && !patch.binary ? parseUnifiedDiff(patch.text) : []),
@@ -199,7 +203,11 @@ export function InspectorDiffViewer({
               Showing a truncated diff.
             </div>
           ) : null}
-          <div className={styles.codeScroll}>
+          <div
+            ref={scrollRef}
+            onScroll={onScroll}
+            className={styles.codeScroll}
+          >
             <table className={styles.codeTable} aria-label="Unified diff">
               <tbody>
                 {rows.map((row) => (

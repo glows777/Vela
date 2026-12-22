@@ -107,6 +107,7 @@ export function App({ resume }: { resume?: Resume }) {
     newProjectThread,
     inspectorOpen,
     setInspectorOpen,
+    closeProjectInspector,
     fullViewSessionId,
     setFullViewState,
     setProjectFullViewSession,
@@ -320,6 +321,7 @@ export function App({ resume }: { resume?: Resume }) {
           )
           setPanel(openingThread ? { open: true, sessionId } : { open: true })
           if (openingThread) {
+            closeProjectInspector(projectId, hubId, sessionId)
             setPanelChoice((choices) => ({ ...choices, [projectId]: true }))
             setLayoutThreadsDrawerOpen(projectId, true)
           }
@@ -332,6 +334,7 @@ export function App({ resume }: { resume?: Resume }) {
       navigate,
       snapshot.projects,
       snapshot.sessions,
+      closeProjectInspector,
       setFullViewState,
       setPanelChoice,
     ],

@@ -259,6 +259,7 @@ import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import ${JSON.stringify(join(desktopRoot, 'src/styles/base.css'))}
 import { discardComposerDraft } from ${JSON.stringify(join(rendererDir, 'components/composer-drafts.ts'))}
+import { resetInspectorStateStoreForTest } from ${JSON.stringify(join(rendererDir, 'inspector/inspector-state-store.ts'))}
 import { InspectorNavigation } from ${JSON.stringify(join(rendererDir, 'session/inspector-navigation.ts'))}
 import { SessionInspector } from ${JSON.stringify(join(rendererDir, 'session/session-inspector.tsx'))}
 import { SessionView } from ${JSON.stringify(join(rendererDir, 'session/session-view.tsx'))}
@@ -460,6 +461,7 @@ function Harness({ config }) {
 window.__mountSessionInspector = (config) => {
   mountSeq += 1
   discardComposerDraft('session:' + config.session.sessionId)
+  resetInspectorStateStoreForTest()
   if (config.savedWidth === null || config.savedWidth === undefined) {
     localStorage.removeItem('vela:inspector-width')
   } else {
