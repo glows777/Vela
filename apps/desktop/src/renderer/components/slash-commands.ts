@@ -1,7 +1,12 @@
 import type { SessionInspectionSummary } from '../../shared/bridge.ts'
+import {
+  createTranslator,
+  type SupportedLocale,
+} from '../../shared/i18n/index.ts'
+import { getLocaleState } from '../i18n.tsx'
 import { UI_SLASH_COMMAND } from '../intelligent-ui/ui-command.ts'
 
-type SlashCommandCategory =
+export type SlashCommandCategory =
   | 'session'
   | 'model'
   | 'info'
@@ -30,162 +35,176 @@ export type SlashCommandContext = {
   isLark?: boolean
 }
 
-const BUILTIN_DESKTOP_SLASH_COMMANDS: readonly SlashCommandItem[] = [
-  UI_SLASH_COMMAND,
-  { name: 'new', description: 'Start a new session', category: 'session' },
-  {
-    name: 'name',
-    description: 'Set the session name',
-    category: 'session',
-    argumentHint: '[title]',
-    takesArgs: true,
-    requiresSession: true,
-  },
-  {
-    name: 'model',
-    description: 'Select model (/model provider/id switches directly)',
-    category: 'model',
-    argumentHint: '[provider/id]',
-    takesArgs: true,
-    localOnly: true,
-  },
-  {
-    name: 'thinking',
-    description: 'Select thinking level (/thinking high switches directly)',
-    category: 'model',
-    argumentHint: '[level]',
-    takesArgs: true,
-    localOnly: true,
-  },
-  {
-    name: 'compact',
-    description: 'Manually compact the session context (optional focus)',
-    category: 'session',
-    argumentHint: '[focus]',
-    takesArgs: true,
-    requiresSession: true,
-    localOnly: true,
-  },
-  {
-    name: 'tree',
-    description: 'Open the Branch Tree inspector',
-    category: 'session',
-    requiresSession: true,
-    localOnly: true,
-  },
-  {
-    name: 'fork',
-    description: 'Fork from a saved message',
-    category: 'session',
-    requiresSession: true,
-    localOnly: true,
-  },
-  {
-    name: 'clone',
-    description: 'Copy the current branch into a new session',
-    category: 'session',
-    requiresSession: true,
-    localOnly: true,
-  },
-  {
-    name: 'export',
-    description: 'Export the current branch as HTML (or .jsonl) [path]',
-    category: 'session',
-    argumentHint: '[path]',
-    takesArgs: true,
-    requiresSession: true,
-    localOnly: true,
-  },
-  {
-    name: 'copy',
-    description: 'Copy the last answer to the clipboard',
-    category: 'session',
-    requiresSession: true,
-  },
-  {
-    name: 'approve',
-    description:
-      'Review or resolve pending tool approvals (/approve yes|no|cancel)',
-    category: 'session',
-    argumentHint: '[yes|no|cancel]',
-    takesArgs: true,
-    requiresSession: true,
-    localOnly: true,
-  },
-  {
-    name: 'status',
-    description: 'Session overview',
-    category: 'info',
-    requiresSession: true,
-    localOnly: true,
-  },
-  {
-    name: 'context',
-    description: 'Context usage',
-    category: 'info',
-    requiresSession: true,
-    localOnly: true,
-  },
-  {
-    name: 'usage',
-    description: 'Token usage and cost',
-    category: 'info',
-    requiresSession: true,
-    localOnly: true,
-  },
-  {
-    name: 'skill',
-    description: 'List skills (run one with /skill:<name>)',
-    category: 'skill',
-    requiresSession: true,
-    localOnly: true,
-  },
-  {
-    name: 'extensions',
-    description: 'Loaded extensions',
-    category: 'info',
-    requiresSession: true,
-    localOnly: true,
-  },
-  {
-    name: 'hooks',
-    description: 'Registered hooks',
-    category: 'info',
-    requiresSession: true,
-    localOnly: true,
-  },
-  {
-    name: 'resume',
-    description: 'Resume or switch to a saved session',
-    category: 'app',
-  },
-  {
-    name: 'login',
-    description: 'Sign in to a provider or store its API key',
-    category: 'app',
-  },
-  {
-    name: 'logout',
-    description: 'Manage stored provider credentials',
-    category: 'app',
-  },
-  {
-    name: 'channel',
-    description: 'Open Lark channel settings',
-    category: 'app',
-  },
-  { name: 'hotkeys', description: 'Show keyboard shortcuts', category: 'app' },
-]
+function buildBuiltinSlashCommands(
+  locale: SupportedLocale,
+): readonly SlashCommandItem[] {
+  const t = createTranslator(locale)
+  return [
+    {
+      ...UI_SLASH_COMMAND,
+      description: t('chat.slash.desc.ui'),
+      argumentHint: t('chat.slash.arg.request'),
+    },
+    { name: 'new', description: t('chat.slash.desc.new'), category: 'session' },
+    {
+      name: 'name',
+      description: t('chat.slash.desc.name'),
+      category: 'session',
+      argumentHint: t('chat.slash.arg.title'),
+      takesArgs: true,
+      requiresSession: true,
+    },
+    {
+      name: 'model',
+      description: t('chat.slash.desc.model'),
+      category: 'model',
+      argumentHint: '[provider/id]',
+      takesArgs: true,
+      localOnly: true,
+    },
+    {
+      name: 'thinking',
+      description: t('chat.slash.desc.thinking'),
+      category: 'model',
+      argumentHint: t('chat.slash.arg.level'),
+      takesArgs: true,
+      localOnly: true,
+    },
+    {
+      name: 'compact',
+      description: t('chat.slash.desc.compact'),
+      category: 'session',
+      argumentHint: t('chat.slash.arg.focus'),
+      takesArgs: true,
+      requiresSession: true,
+      localOnly: true,
+    },
+    {
+      name: 'tree',
+      description: t('chat.slash.desc.tree'),
+      category: 'session',
+      requiresSession: true,
+      localOnly: true,
+    },
+    {
+      name: 'fork',
+      description: t('chat.slash.desc.fork'),
+      category: 'session',
+      requiresSession: true,
+      localOnly: true,
+    },
+    {
+      name: 'clone',
+      description: t('chat.slash.desc.clone'),
+      category: 'session',
+      requiresSession: true,
+      localOnly: true,
+    },
+    {
+      name: 'export',
+      description: t('chat.slash.desc.export'),
+      category: 'session',
+      argumentHint: t('chat.slash.arg.path'),
+      takesArgs: true,
+      requiresSession: true,
+      localOnly: true,
+    },
+    {
+      name: 'copy',
+      description: t('chat.slash.desc.copy'),
+      category: 'session',
+      requiresSession: true,
+    },
+    {
+      name: 'approve',
+      description: t('chat.slash.desc.approve'),
+      category: 'session',
+      argumentHint: '[yes|no|cancel]',
+      takesArgs: true,
+      requiresSession: true,
+      localOnly: true,
+    },
+    {
+      name: 'status',
+      description: t('chat.slash.desc.status'),
+      category: 'info',
+      requiresSession: true,
+      localOnly: true,
+    },
+    {
+      name: 'context',
+      description: t('chat.slash.desc.context'),
+      category: 'info',
+      requiresSession: true,
+      localOnly: true,
+    },
+    {
+      name: 'usage',
+      description: t('chat.slash.desc.usage'),
+      category: 'info',
+      requiresSession: true,
+      localOnly: true,
+    },
+    {
+      name: 'skill',
+      description: t('chat.slash.desc.skill'),
+      category: 'skill',
+      requiresSession: true,
+      localOnly: true,
+    },
+    {
+      name: 'extensions',
+      description: t('chat.slash.desc.extensions'),
+      category: 'info',
+      requiresSession: true,
+      localOnly: true,
+    },
+    {
+      name: 'hooks',
+      description: t('chat.slash.desc.hooks'),
+      category: 'info',
+      requiresSession: true,
+      localOnly: true,
+    },
+    {
+      name: 'resume',
+      description: t('chat.slash.desc.resume'),
+      category: 'app',
+    },
+    {
+      name: 'login',
+      description: t('chat.slash.desc.login'),
+      category: 'app',
+    },
+    {
+      name: 'logout',
+      description: t('chat.slash.desc.logout'),
+      category: 'app',
+    },
+    {
+      name: 'channel',
+      description: t('chat.slash.desc.channel'),
+      category: 'app',
+    },
+    {
+      name: 'hotkeys',
+      description: t('chat.slash.desc.hotkeys'),
+      category: 'app',
+    },
+  ]
+}
 
 /** Builds the TUI-parity slash command catalog merged with live session inspection items. */
 export function buildDesktopSlashCommands(
   inspection?: SessionInspectionSummary,
   context?: SlashCommandContext,
+  locale: SupportedLocale = getLocaleState().locale,
 ): SlashCommandItem[] {
+  const t = createTranslator(locale)
   const hasSession = context?.hasSession ?? true
   const isLark = context?.isLark ?? false
   const byName = new Map<string, SlashCommandItem>()
-  for (const item of BUILTIN_DESKTOP_SLASH_COMMANDS) {
+  for (const item of buildBuiltinSlashCommands(locale)) {
     if (item.requiresSession && !hasSession) continue
     if (item.localOnly && isLark) continue
     byName.set(item.name, item)
@@ -195,7 +214,8 @@ export function buildDesktopSlashCommands(
       if (!byName.has(template.name)) {
         byName.set(template.name, {
           name: template.name,
-          description: template.description || 'Prompt template',
+          description:
+            template.description || t('chat.slash.promptTemplateDefault'),
           category: 'prompt',
           ...(template.argumentHint
             ? { argumentHint: template.argumentHint }
@@ -210,7 +230,9 @@ export function buildDesktopSlashCommands(
       if (!byName.has(name)) {
         byName.set(name, {
           name,
-          description: skill.description || `Run skill ${skill.name}`,
+          description:
+            skill.description ||
+            t('chat.slash.skillDefault', { name: skill.name }),
           category: 'skill',
           takesArgs: true,
           submitAsPrompt: true,
@@ -223,7 +245,9 @@ export function buildDesktopSlashCommands(
           name: cmd.name,
           description:
             cmd.description ??
-            (cmd.extension ? `Extension ${cmd.extension}` : 'Built-in command'),
+            (cmd.extension
+              ? t('chat.slash.extensionDefault', { name: cmd.extension })
+              : t('chat.slash.builtinDefault')),
           category: cmd.source === 'extension' ? 'extension' : 'session',
           takesArgs: true,
         })

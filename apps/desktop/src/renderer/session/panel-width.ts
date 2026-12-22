@@ -1,7 +1,9 @@
+import { createTranslator } from '../../shared/i18n/index.ts'
 import {
   readLayoutWidthWithStatus,
   setLayoutPanelWidth,
 } from '../frame/layout-store.ts'
+import { getLocaleState } from '../i18n.tsx'
 
 export const RAIL_MIN_WIDTH = 340
 export const RAIL_MAX_WIDTH = 620
@@ -111,20 +113,30 @@ export function resolveInspectorWidth(
 }
 
 function formatStorageError(
-  label: string,
-  action: string,
+  kind: 'rail' | 'inspector',
+  action: 'load' | 'save',
   cause: unknown,
 ): string {
+  const t = createTranslator(getLocaleState().locale)
+  const label = t(
+    kind === 'rail'
+      ? 'common.drawer.labelRail'
+      : 'common.drawer.labelInspector',
+  )
+  const actionLabel = t(
+    action === 'load' ? 'common.drawer.actionLoad' : 'common.drawer.actionSave',
+  )
   const detail = cause instanceof Error ? cause.message : String(cause)
   return detail
-    ? `Could not ${action} ${label} width: ${detail}`
-    : `Could not ${action} ${label} width.`
+    ? t('common.drawer.widthErrorDetail', {
+        action: actionLabel,
+        label,
+        detail,
+      })
+    : t('common.drawer.widthError', { action: actionLabel, label })
 }
 
-function loadSavedWidth(
-  kind: 'rail' | 'inspector',
-  label: string,
-): {
+function loadSavedWidth(kind: 'rail' | 'inspector'): {
   width: number | null
   error: string | null
 } {
@@ -132,7 +144,7 @@ function loadSavedWidth(
   if (error !== null) {
     return {
       width: null,
-      error: formatStorageError(label, 'read saved', error),
+      error: formatStorageError(kind, 'load', error),
     }
   }
   return { width, error: null }
@@ -141,24 +153,23 @@ function loadSavedWidth(
 function saveWidth(
   kind: 'rail' | 'inspector',
   width: number | null,
-  label: string,
 ): string | null {
   const cause = setLayoutPanelWidth(kind, width)
-  return cause !== null ? formatStorageError(label, 'save', cause) : null
+  return cause !== null ? formatStorageError(kind, 'save', cause) : null
 }
 
 export function loadSavedRailWidth() {
-  return loadSavedWidth('rail', 'drawer')
+  return loadSavedWidth('rail')
 }
 
 export function saveRailWidth(width: number | null): string | null {
-  return saveWidth('rail', width, 'drawer')
+  return saveWidth('rail', width)
 }
 
 export function loadSavedInspectorWidth() {
-  return loadSavedWidth('inspector', 'inspector')
+  return loadSavedWidth('inspector')
 }
 
 export function saveInspectorWidth(width: number | null): string | null {
-  return saveWidth('inspector', width, 'inspector')
+  return saveWidth('inspector', width)
 }

@@ -1,8 +1,37 @@
 import { motion, useReducedMotion } from 'motion/react'
 import { useCallback, useEffect, useRef } from 'react'
+import { useI18n } from '../i18n.tsx'
 import { useDialogPresence } from '../ui/dialog.tsx'
 import { useListboxHighlight } from '../ui/listbox-highlight.ts'
-import type { SlashCommandItem } from './slash-commands.ts'
+import type {
+  SlashCommandCategory,
+  SlashCommandItem,
+} from './slash-commands.ts'
+
+const SLASH_CATEGORY_KEYS: Readonly<
+  Record<
+    SlashCommandCategory,
+    | 'chat.slash.category.session'
+    | 'chat.slash.category.model'
+    | 'chat.slash.category.info'
+    | 'chat.slash.category.skill'
+    | 'chat.slash.category.prompt'
+    | 'chat.slash.category.extension'
+    | 'chat.slash.category.app'
+    | 'chat.slash.category.builtin'
+    | 'chat.slash.category.terminal'
+  >
+> = {
+  session: 'chat.slash.category.session',
+  model: 'chat.slash.category.model',
+  info: 'chat.slash.category.info',
+  skill: 'chat.slash.category.skill',
+  prompt: 'chat.slash.category.prompt',
+  extension: 'chat.slash.category.extension',
+  app: 'chat.slash.category.app',
+  builtin: 'chat.slash.category.builtin',
+  terminal: 'chat.slash.category.terminal',
+}
 
 const styles = {
   menu: 'vela-slash-menu absolute right-0 bottom-[calc(100%+8px)] left-0 z-20 flex flex-col max-h-64 p-[5px] overflow-y-auto border-0 rounded-[12px] bg-popover backdrop-blur-[28px] backdrop-saturate-[1.8] text-ink shadow-popover overscroll-contain origin-bottom',
@@ -30,6 +59,7 @@ export function SlashMenu({
   onHover: (index: number) => void
   onSelect: (item: SlashCommandItem) => void
 }) {
+  const { t } = useI18n()
   const reduced = useReducedMotion() ?? false
   const listRef = useRef<HTMLDivElement>(null)
   const lastItemsRef = useRef<readonly SlashCommandItem[]>(items)
@@ -79,7 +109,7 @@ export function SlashMenu({
     <div
       ref={setListRef}
       role="listbox"
-      aria-label="Slash commands"
+      aria-label={t('chat.composer.slashAria')}
       data-state={visible ? 'open' : 'closed'}
       className={styles.menu}
       onScroll={markScrolling}
@@ -118,7 +148,9 @@ export function SlashMenu({
             ) : null}
             <span className={styles.desc}>{item.description}</span>
           </span>
-          <span className={styles.cat}>{item.category}</span>
+          <span className={styles.cat}>
+            {t(SLASH_CATEGORY_KEYS[item.category])}
+          </span>
         </button>
       ))}
     </div>

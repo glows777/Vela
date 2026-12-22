@@ -8,7 +8,9 @@ import {
   useRef,
   useState,
 } from 'react'
+import { createTranslator } from '../../shared/i18n/index.ts'
 import { externalImageUrl, type OutputImage } from '../../shared/images.ts'
+import { getLocaleState, useI18n } from '../i18n.tsx'
 import {
   Dialog,
   DialogContent,
@@ -22,6 +24,7 @@ import { styles } from './image-preview-styles.ts'
 export type LoadImage = () => Promise<string | undefined>
 
 function FullImage({ name, load }: { name: string; load: LoadImage }) {
+  const { t } = useI18n()
   const [src, setSrc] = useState<string | null>()
   useEffect(() => {
     if (src !== undefined) return
@@ -50,13 +53,13 @@ function FullImage({ name, load }: { name: string; load: LoadImage }) {
   if (src === null)
     return (
       <span role="status">
-        Image unavailable{' '}
+        {t('chat.image.unavailable')}{' '}
         <button type="button" onClick={() => setSrc(undefined)}>
-          Retry
+          {t('common.action.retry')}
         </button>
       </span>
     )
-  return <span role="status">Loading image…</span>
+  return <span role="status">{t('chat.image.loading')}</span>
 }
 
 type ViewerImage = { name: string; load: LoadImage }
@@ -145,8 +148,9 @@ export function ImageViewer({
   dataAttributes?: Readonly<Record<string, string | undefined>>
   children: ReactNode
 }) {
+  const { t } = useI18n()
   const openImage = useContext(ImageViewerContext)
-  const label = ariaLabel ?? `View ${name}`
+  const label = ariaLabel ?? t('chat.image.viewAria', { name })
   if (openImage)
     return (
       <button
@@ -188,7 +192,12 @@ async function thumbnail(src: string) {
   canvas.width = Math.max(1, Math.round(width * scale))
   canvas.height = Math.max(1, Math.round(height * scale))
   const context = canvas.getContext('2d')
-  if (!context) throw Error('Image preview is unavailable.')
+  if (!context)
+    throw Error(
+      createTranslator(getLocaleState().locale)(
+        'chat.image.previewUnavailable',
+      ),
+    )
   context.drawImage(image, 0, 0, canvas.width, canvas.height)
   return { src: canvas.toDataURL('image/png'), width, height }
 }
@@ -204,7 +213,7 @@ export function ImagePreview({
   retained,
   initialSrc,
   maxWidth = 320,
-  missing = 'Image unavailable',
+  missing,
   block = false,
   fallback,
   dataAttributes,
@@ -226,6 +235,7 @@ export function ImagePreview({
   fallback?: ReactNode
   dataAttributes?: Readonly<Record<string, string | undefined>>
 }) {
+  const { t } = useI18n()
   const host = useRef<HTMLSpanElement>(null)
   const onUnavailableRef = useRef(onUnavailable)
   onUnavailableRef.current = onUnavailable
@@ -295,20 +305,20 @@ export function ImagePreview({
         </ImageViewer>
       ) : !load || preview === null ? (
         <span role="status">
-          {missing}{' '}
+          {missing ?? t('chat.image.unavailable')}{' '}
           {load && (
             <button
               type="button"
               onClick={onRetry ?? (() => setPreview(undefined))}
             >
-              Retry
+              {t('common.action.retry')}
             </button>
           )}
         </span>
       ) : (
-        <span role="status">Loading image…</span>
+        <span role="status">{t('chat.image.loading')}</span>
       )}
-      {retained && preview && <small>Retained version</small>}
+      {retained && preview && <small>{t('chat.image.retained')}</small>}
     </span>
   )
 }
@@ -335,9 +345,9 @@ export function TranscriptImage({
   )
 }
 
-function basenameOfPath(filePath: string): string {
+function basenameOfPath(filePath: string, fallback: string): string {
   const slash = filePath.lastIndexOf('/')
-  return (slash >= 0 ? filePath.slice(slash + 1) : filePath) || 'Image'
+  return (slash >= 0 ? filePath.slice(slash + 1) : filePath) || fallback
 }
 
 function extractNodeText(node: ReactNode): string {
@@ -378,10 +388,11 @@ export function LocalMarkdownImage({
   alt?: string
   block?: boolean
 }) {
+  const { t } = useI18n()
   const { ctx, scopePathKey, previewLoad, load } =
     useAssistantImageLoaders(path)
   if (!ctx) return alt ? <span>{alt}</span> : null
-  const name = alt?.trim() || basenameOfPath(path)
+  const name = alt?.trim() || basenameOfPath(path, t('chat.image.fallbackName'))
   return (
     <ImagePreview
       key={scopePathKey}
@@ -405,15 +416,18 @@ export function InlineLocalMarkdownImageLink({
   unavailable?: boolean
   children: ReactNode
 }) {
+  const { t } = useI18n()
   const { ctx, load } = useAssistantImageLoaders(path)
   if (!ctx || unavailable) return <>{children}</>
-  const name = extractNodeText(children).trim() || basenameOfPath(path)
+  const name =
+    extractNodeText(children).trim() ||
+    basenameOfPath(path, t('chat.image.fallbackName'))
   return (
     <ImageViewer
       name={name}
       load={load}
       className={styles.inlineLink}
-      ariaLabel={`Open image ${name}`}
+      ariaLabel={t('chat.image.openAria', { name })}
       dataAttributes={{ 'data-assistant-image-inline-link': 'true' }}
     >
       {children}
@@ -434,6 +448,7 @@ export function LocalMarkdownImageLink({
   onUnavailable?: () => void
   children?: ReactNode
 }) {
+  const { t } = useI18n()
   const { ctx, scopePathKey, previewLoad, load } =
     useAssistantImageLoaders(path)
   const [unavailableKey, setUnavailableKey] = useState<string | null>(null)
@@ -446,7 +461,9 @@ export function LocalMarkdownImageLink({
     return hideOnUnavailable ? null : (children ?? null)
   }
   const name =
-    label?.trim() || extractNodeText(children).trim() || basenameOfPath(path)
+    label?.trim() ||
+    extractNodeText(children).trim() ||
+    basenameOfPath(path, t('chat.image.fallbackName'))
   return (
     <span className={styles.localLink} data-assistant-image-link="true">
       <ImagePreview
@@ -501,13 +518,14 @@ export function MarkdownImage({
   alt?: string
   block?: boolean
 }) {
+  const { t } = useI18n()
   const url = externalImageUrl(src ?? '')
   const [loaded, setLoaded] = useState<{ url: string; data: string }>()
   const [pending, setPending] = useState(false)
   const [failed, setFailed] = useState(false)
   if (!url) return alt ? <span>{alt}</span> : null
   const href = url.href
-  const name = alt || 'External image'
+  const name = alt || t('chat.image.externalDefault')
   const requestImage = () => {
     setLoaded(undefined)
     setPending(true)
@@ -529,17 +547,18 @@ export function MarkdownImage({
         onRetry={requestImage}
       />
     )
+  const loadFromHost = t('chat.image.loadFromHost', { host: url.host })
   return (
     <span className={styles.external}>
       <button
         type="button"
         disabled={pending}
-        aria-label={`Load image from ${url.host}`}
+        aria-label={loadFromHost}
         onClick={requestImage}
       >
-        {pending ? 'Loading image…' : `Load image from ${url.host}`}
+        {pending ? t('chat.image.loading') : loadFromHost}
       </button>
-      {failed && <span role="status">Image could not be loaded</span>}
+      {failed && <span role="status">{t('chat.image.loadError')}</span>}
     </span>
   )
 }

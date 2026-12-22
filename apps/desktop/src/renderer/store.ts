@@ -8,9 +8,11 @@ import type {
   Session,
   SettingsState,
 } from '../shared/bridge.ts'
+import { createTranslator } from '../shared/i18n/index.ts'
 import { discardComposerDraft } from './components/composer-drafts.ts'
 import { errorMessage } from './errors.ts'
 import { sessionProjectId } from './format.ts'
+import { getLocaleState } from './i18n.tsx'
 import {
   cancelSessionSend,
   clearSessionBranchDrafts,
@@ -386,7 +388,7 @@ export async function confirmLarkGroup(chatId: string) {
   )
   if (!project) {
     throw new Error(
-      'Group saved, but it is missing from the active Lark configuration.',
+      createTranslator(getLocaleState().locale)('chat.store.larkGroupMissing'),
     )
   }
   return project

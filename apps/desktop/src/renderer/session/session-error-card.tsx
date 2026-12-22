@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { isKeyError } from '../format.ts'
+import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { vela } from '../vela.ts'
 import { styles } from './session-view-styles.ts'
@@ -7,12 +8,15 @@ import { styles } from './session-view-styles.ts'
 const SUMMARY_MAX_LINES = 3
 const SUMMARY_MAX_CHARS = 240
 
-function summarizeErrorMessage(message: string): {
+function summarizeErrorMessage(
+  message: string,
+  unknownFallback: string,
+): {
   summary: string
   hasDetails: boolean
 } {
   const trimmed = message.trim()
-  if (!trimmed) return { summary: 'Unknown error.', hasDetails: false }
+  if (!trimmed) return { summary: unknownFallback, hasDetails: false }
   const lines = trimmed.split(/\r?\n/)
   if (
     lines.length <= SUMMARY_MAX_LINES &&
@@ -52,9 +56,10 @@ export function SessionErrorCard({
   onRetry?: () => void
   onDismiss?: () => void
 }) {
-  const [copyLabel, setCopyLabel] = useState<
-    'Copy' | 'Copied' | 'Could not copy'
-  >('Copy')
+  const { t } = useI18n()
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>(
+    'idle',
+  )
   const resetTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   )
@@ -65,7 +70,7 @@ export function SessionErrorCard({
       clearTimeout(resetTimer.current)
       resetTimer.current = undefined
     }
-    setCopyLabel('Copy')
+    setCopyState('idle')
   }, [message])
 
   useEffect(() => {
@@ -75,37 +80,51 @@ export function SessionErrorCard({
   }, [])
 
   const keyIssue = isKeyError(message, errorKind)
-  const { summary, hasDetails } = summarizeErrorMessage(message)
+  const { summary, hasDetails } = summarizeErrorMessage(
+    message,
+    t('chat.error.unknown'),
+  )
   const detailHint = formatErrorHint(hint)
 
   const handleCopy = () => {
     if (resetTimer.current) clearTimeout(resetTimer.current)
     void vela.copyMessageCode(message.replace(/\n$/, '')).then(
       () => {
-        setCopyLabel('Copied')
-        resetTimer.current = setTimeout(() => setCopyLabel('Copy'), 1800)
+        setCopyState('copied')
+        resetTimer.current = setTimeout(() => setCopyState('idle'), 1800)
       },
       () => {
-        setCopyLabel('Could not copy')
-        resetTimer.current = setTimeout(() => setCopyLabel('Copy'), 2200)
+        setCopyState('error')
+        resetTimer.current = setTimeout(() => setCopyState('idle'), 2200)
       },
     )
   }
+
+  const copyLabel =
+    copyState === 'copied'
+      ? t('common.action.copied')
+      : copyState === 'error'
+        ? t('common.action.copyFailed')
+        : t('common.action.copy')
 
   return (
     <section className={styles.errorCard} role="alert">
       <div className={styles.errorMain}>
         <div className={styles.errorHead}>
-          <h3 className={styles.errorTitle}>Vela stopped on an error.</h3>
+          <h3 className={styles.errorTitle}>{t('chat.error.stoppedTitle')}</h3>
           {keyIssue ? (
-            <span className={styles.errorLabel}>Model error</span>
+            <span className={styles.errorLabel}>
+              {t('chat.error.modelError')}
+            </span>
           ) : null}
         </div>
         <p className={styles.errorMessage}>{summary}</p>
         {detailHint ? <p className={styles.errorText}>{detailHint}</p> : null}
         {hasDetails ? (
           <details className={styles.errorDetails}>
-            <summary className={styles.errorText}>Technical details</summary>
+            <summary className={styles.errorText}>
+              {t('chat.error.technicalDetails')}
+            </summary>
             <pre className={styles.raw}>{message}</pre>
           </details>
         ) : null}
@@ -128,7 +147,7 @@ export function SessionErrorCard({
             className={styles.errorActionQuiet}
             onClick={onDismiss}
           >
-            Dismiss
+            {t('common.action.dismiss')}
           </Button>
         ) : null}
         {keyIssue && onUpdateKey ? (
@@ -138,7 +157,7 @@ export function SessionErrorCard({
             variant="primary"
             onClick={onUpdateKey}
           >
-            Update the key
+            {t('chat.error.updateKey')}
           </Button>
         ) : null}
         {onRetry ? (
@@ -152,7 +171,7 @@ export function SessionErrorCard({
             disabled={retrying}
             onClick={onRetry}
           >
-            Retry
+            {t('common.action.retry')}
           </Button>
         ) : null}
       </div>

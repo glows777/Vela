@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Session } from '../../shared/bridge.ts'
 import { Input } from '../components/field.tsx'
+import { useI18n } from '../i18n.tsx'
 import { errorMessage, renameSession } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx'
@@ -16,6 +17,7 @@ export function RenameSessionDialog({
   session?: Session
   onOpenChange: (open: boolean) => void
 }) {
+  const { t } = useI18n()
   const lastSessionRef = useRef<Session | undefined>(session)
   if (session) lastSessionRef.current = session
   const active = session ?? lastSessionRef.current
@@ -48,7 +50,7 @@ export function RenameSessionDialog({
   const handleSubmit = async () => {
     if (pending) return
     if (!trimmed) {
-      setError('Session name cannot be empty')
+      setError(t('nav.renameSession.emptyError'))
       return
     }
     if (trimmed === active.task) {
@@ -70,11 +72,11 @@ export function RenameSessionDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        title="Rename session"
+        title={t('nav.renameSession.title')}
         description={
           active.location?.cwd
-            ? 'Update the title shown in this workspace.'
-            : 'Update the title shown in Quick chats.'
+            ? t('nav.renameSession.descWorkspace')
+            : t('nav.renameSession.descQuick')
         }
       >
         <form
@@ -87,7 +89,7 @@ export function RenameSessionDialog({
           <div className={styles.card}>
             <div className={styles.row}>
               <label className={styles.label} htmlFor="rename-session-input">
-                Session name
+                {t('nav.renameSession.label')}
               </label>
               <div className={styles.control}>
                 <Input
@@ -95,7 +97,7 @@ export function RenameSessionDialog({
                   id="rename-session-input"
                   value={name}
                   disabled={pending}
-                  placeholder="New session"
+                  placeholder={t('common.session.new')}
                   onChange={(event) => setName(event.target.value)}
                 />
               </div>
@@ -113,7 +115,7 @@ export function RenameSessionDialog({
             <div className={styles.actionGroup}>
               <DialogClose asChild>
                 <Button type="button" variant="secondary" disabled={pending}>
-                  Cancel
+                  {t('common.action.cancel')}
                 </Button>
               </DialogClose>
               <Button
@@ -121,7 +123,7 @@ export function RenameSessionDialog({
                 variant="primary"
                 disabled={pending || !trimmed}
               >
-                {pending ? 'Saving…' : 'Save'}
+                {pending ? t('common.action.saving') : t('common.action.save')}
               </Button>
             </div>
           </div>

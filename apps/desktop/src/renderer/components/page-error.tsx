@@ -1,4 +1,5 @@
 import { X } from 'lucide-react'
+import { useI18n } from '../i18n.tsx'
 import { dismissPageError } from '../store.ts'
 import { cn } from '../ui/cn.ts'
 
@@ -17,13 +18,14 @@ export function PageError({
   className?: string
   onDismiss?: () => void
 }) {
+  const { t } = useI18n()
   return (
     <div className={cn(className, styles.banner)}>
       <span role="alert">{message}</span>
       <button
         type="button"
         className={styles.dismiss}
-        aria-label="Dismiss error"
+        aria-label={t('chat.error.dismissAria')}
         onClick={onDismiss}
       >
         <X size={14} aria-hidden="true" />

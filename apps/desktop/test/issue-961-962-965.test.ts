@@ -126,6 +126,8 @@ const baseSettings: SettingsState = {
     },
   ],
   setup: { required: false },
+  locale: 'en',
+  resolvedLocale: 'en',
   theme: 'system',
   chatTextSize: 'default',
   homeDir: '/Users/tester',
@@ -211,7 +213,7 @@ beforeAll(async () => {
   )
   await Bun.write(
     join(scratch, 'clear.html'),
-    '<!doctype html><meta charset="utf-8"><script>for(const k of ["vela:sidebar-groups-collapsed","vela:last-view","vela:composer-drafts","vela:rail-width","vela:layout:v1","vela:theme"])try{localStorage.removeItem(k)}catch{}</script>',
+    '<!doctype html><meta charset="utf-8"><script>for(const k of ["vela:sidebar-groups-collapsed","vela:last-view","vela:composer-drafts","vela:rail-width","vela:layout:v1","vela:theme","vela:locale"])try{localStorage.removeItem(k)}catch{}</script>',
   )
   const entry = join(scratch, 'electron.cjs')
   await Bun.write(
@@ -270,6 +272,7 @@ async function openRenderer(clearLastView = true) {
         'vela:rail-width',
         'vela:layout:v1',
         'vela:theme',
+        'vela:locale',
         ...(dropLastView ? ['vela:last-view'] : []),
       ]) {
         localStorage.removeItem(key)

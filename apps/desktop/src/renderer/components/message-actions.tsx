@@ -30,6 +30,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { formatFullTime } from '../format.ts'
+import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { CopyIcon } from '../ui/copy-icon.tsx'
 import { useDialogPresence } from '../ui/dialog.tsx'
@@ -241,6 +242,7 @@ export function MessageActionBar({
   actions?: MessageActionHandlers
   extra?: ReactNode
 }) {
+  const { locale, t } = useI18n()
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>(
     'idle',
   )
@@ -360,7 +362,9 @@ export function MessageActionBar({
     [copyMarkdown],
   )
 
-  const fullTime = timestampIso ? formatFullTime(timestampIso) : undefined
+  const fullTime = timestampIso
+    ? formatFullTime(timestampIso, locale)
+    : undefined
   const branches =
     actions?.branches && actions.branches.count > 1
       ? actions.branches
@@ -375,19 +379,19 @@ export function MessageActionBar({
 
   const copyAriaLabel =
     copyState === 'idle'
-      ? 'Copy message'
+      ? t('chat.actions.copyAria')
       : copyState === 'copied'
-        ? 'Copied message'
-        : 'Could not copy message'
+        ? t('chat.actions.copiedAria')
+        : t('chat.actions.copyFailedAria')
   const copyTitle =
     copyState === 'idle'
-      ? 'Copy as Markdown'
+      ? t('chat.actions.copyAsMarkdown')
       : copyState === 'copied'
-        ? 'Copied'
-        : 'Could not copy'
-  const retryLabel = actions?.retryLabel ?? 'Retry'
-  const editLabel = actions?.editLabel ?? 'Edit & resend'
-  const rewindLabel = actions?.rewindLabel ?? 'Rewind to here'
+        ? t('common.action.copied')
+        : t('common.action.copyFailed')
+  const retryLabel = actions?.retryLabel ?? t('common.action.retry')
+  const editLabel = actions?.editLabel ?? t('chat.actions.editAndResend')
+  const rewindLabel = actions?.rewindLabel ?? t('chat.actions.rewindToHere')
   const rewindTitle = actions?.rewindHint
     ? `${rewindLabel} (${actions.rewindHint})`
     : rewindLabel
@@ -423,8 +427,8 @@ export function MessageActionBar({
           <button
             type="button"
             className={styles.branchBtn}
-            aria-label="Previous branch"
-            title="Previous branch"
+            aria-label={t('chat.actions.branchPrev')}
+            title={t('chat.actions.branchPrev')}
             disabled={branches.disabled || branches.index < 1}
             onClick={branches.onPrev}
           >
@@ -436,8 +440,8 @@ export function MessageActionBar({
           <button
             type="button"
             className={styles.branchBtn}
-            aria-label="Next branch"
-            title="Next branch"
+            aria-label={t('chat.actions.branchNext')}
+            title={t('chat.actions.branchNext')}
             disabled={branches.disabled || branches.index >= branches.count - 1}
             onClick={branches.onNext}
           >
@@ -449,8 +453,8 @@ export function MessageActionBar({
       {actions?.onReply ? (
         <ActionIconButton
           icon={Reply}
-          label="Reply to message"
-          title="Reply"
+          label={t('chat.actions.replyAria')}
+          title={t('chat.actions.reply')}
           onClick={actions.onReply}
         />
       ) : null}
@@ -471,7 +475,7 @@ export function MessageActionBar({
       {actions?.onRetry ? (
         <ActionIconButton
           icon={RotateCw}
-          label="Retry message"
+          label={t('chat.actions.retryAria')}
           title={
             actions.retryHint
               ? `${retryLabel} (${actions.retryHint})`
@@ -485,7 +489,7 @@ export function MessageActionBar({
       {actions?.onEdit ? (
         <ActionIconButton
           icon={Pencil}
-          label="Edit & resend"
+          label={t('chat.actions.editAndResend')}
           title={editLabel}
           disabled={actions.editDisabled}
           onClick={actions.onEdit}
@@ -509,8 +513,8 @@ export function MessageActionBar({
           ref={triggerRef}
           type="button"
           className={styles.iconBtn}
-          aria-label="More message actions"
-          title="More actions"
+          aria-label={t('chat.actions.moreAria')}
+          title={t('chat.actions.moreTitle')}
           aria-haspopup="menu"
           aria-expanded={menuOpen}
           aria-controls={menuOpen ? menuId : undefined}
@@ -538,7 +542,7 @@ export function MessageActionBar({
               ref={bindMenuRef}
               id={menuId}
               role="menu"
-              aria-label="Message actions"
+              aria-label={t('chat.actions.menuAria')}
               data-message-actions="true"
               data-message-actions-menu="true"
               data-state={menuOpen ? 'open' : 'closed'}
@@ -560,7 +564,7 @@ export function MessageActionBar({
                 <>
                   <ActionMenuItem
                     icon={Copy}
-                    label="Copy as Markdown"
+                    label={t('chat.actions.copyAsMarkdown')}
                     onClick={(event) => {
                       closeMenu(event.detail === 0)
                       handleCopy('markdown')
@@ -568,7 +572,7 @@ export function MessageActionBar({
                   />
                   <ActionMenuItem
                     icon={FileText}
-                    label="Copy as Plain Text"
+                    label={t('chat.actions.copyAsPlainText')}
                     onClick={(event) => {
                       closeMenu(event.detail === 0)
                       handleCopy('plain')
@@ -580,7 +584,7 @@ export function MessageActionBar({
               {actions?.onReply ? (
                 <ActionMenuItem
                   icon={Reply}
-                  label="Reply"
+                  label={t('chat.actions.reply')}
                   onClick={() => {
                     closeMenu(false)
                     actions.onReply?.()
@@ -621,7 +625,7 @@ export function MessageActionBar({
               {actions?.onFork ? (
                 <ActionMenuItem
                   icon={GitBranch}
-                  label="Fork from here"
+                  label={t('chat.actions.forkFromHere')}
                   disabled={actions.forkDisabled}
                   onClick={() => {
                     closeMenu(false)

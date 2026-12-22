@@ -26,6 +26,7 @@ import {
   useState,
 } from 'react'
 import { AgentIcon } from '../components/agent-icon.tsx'
+import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { isStaleOutsidePointer, useDialogPresence } from '../ui/dialog.tsx'
 import { useListboxHighlight } from '../ui/listbox-highlight.ts'
@@ -54,6 +55,23 @@ const GROUP_ORDER: readonly CommandPaletteGroup[] = [
   'Commands',
   'Messages',
 ]
+
+const GROUP_LABEL_KEY: Readonly<
+  Record<
+    CommandPaletteGroup,
+    | 'nav.palette.group.projects'
+    | 'nav.palette.group.agents'
+    | 'nav.palette.group.sessions'
+    | 'nav.palette.group.commands'
+    | 'nav.palette.group.messages'
+  >
+> = {
+  Projects: 'nav.palette.group.projects',
+  Agents: 'nav.palette.group.agents',
+  Sessions: 'nav.palette.group.sessions',
+  Commands: 'nav.palette.group.commands',
+  Messages: 'nav.palette.group.messages',
+}
 
 function itemIcon(kind: CommandPaletteIconKind, agentEngine?: string) {
   switch (kind) {
@@ -106,6 +124,7 @@ export function CommandPalette({
   items: readonly CommandPaletteItem[]
   onOpenChange: (open: boolean) => void
 }) {
+  const { t } = useI18n()
   const reduced = useReducedMotion() ?? false
   const listId = useId()
   const inputRef = useRef<HTMLInputElement>(null)
@@ -351,10 +370,10 @@ export function CommandPalette({
             onKeyDown={handleKeyDown}
           >
             <DialogPrimitive.Title className={styles.srOnly}>
-              Command palette
+              {t('nav.palette.title')}
             </DialogPrimitive.Title>
             <DialogPrimitive.Description className={styles.srOnly}>
-              Search projects, sessions, commands, and messages.
+              {t('nav.palette.description')}
             </DialogPrimitive.Description>
             <div className={styles.head}>
               <Search
@@ -373,9 +392,9 @@ export function CommandPalette({
                     ? optionId(safeActiveIndex)
                     : undefined
                 }
-                aria-label="Command palette search"
+                aria-label={t('nav.palette.searchAria')}
                 className={styles.input}
-                placeholder="Search projects, sessions, commands, or messages…"
+                placeholder={t('nav.palette.searchPlaceholder')}
                 value={query}
                 onCompositionStart={() => {
                   composingRef.current = true
@@ -388,20 +407,22 @@ export function CommandPalette({
                   setActiveIndex(0)
                 }}
               />
-              <span className={styles.esc} aria-hidden="true">
-                Esc
-              </span>
+              <kbd className={styles.esc}>Esc</kbd>
             </div>
             {query.trim() && (
               <div className={styles.searchScope}>
                 {messages.controls}
                 {messages.pending && (
-                  <span role="status">Searching messages…</span>
+                  <span role="status">
+                    {t('nav.palette.searchingMessages')}
+                  </span>
                 )}
                 {messages.error && <span role="alert">{messages.error}</span>}
                 {!messages.pending &&
                   !messages.error &&
-                  !messages.items.length && <span>No matching messages.</span>}
+                  !messages.items.length && (
+                    <span>{t('nav.palette.emptyMessages')}</span>
+                  )}
               </div>
             )}
             <motion.div
@@ -425,82 +446,82 @@ export function CommandPalette({
                     }}
                   />
                   {orderedSections.length === 0 ? (
-                    <p className={styles.empty}>
-                      No matching projects, sessions, or commands.
-                    </p>
+                    <p className={styles.empty}>{t('nav.palette.empty')}</p>
                   ) : (
-                    orderedSections.map((section) => (
-                      <section key={section.group} aria-label={section.group}>
-                        <div className={styles.groupLabel}>{section.group}</div>
-                        {section.entries.map((entry) => {
-                          const active = entry.flatIndex === safeActiveIndex
-                          return (
-                            <button
-                              key={entry.item.id}
-                              id={optionId(entry.flatIndex)}
-                              type="button"
-                              tabIndex={-1}
-                              role="option"
-                              aria-selected={active}
-                              className={cn(
-                                styles.item,
-                                active && styles.active,
-                              )}
-                              onPointerMove={(event) => {
-                                if (
-                                  shouldHoverPointer(
-                                    event.clientX,
-                                    event.clientY,
-                                  )
-                                ) {
-                                  setActiveIndex(entry.flatIndex)
-                                }
-                              }}
-                              onClick={() => choose(entry)}
-                            >
-                              <span className={styles.itemLeft}>
-                                <span className={styles.itemIcon}>
-                                  {itemIcon(
-                                    entry.item.iconKind,
-                                    entry.item.agentEngine,
-                                  )}
-                                </span>
-                                <span className={styles.itemLabel}>
-                                  {entry.item.label}
-                                </span>
-                                {entry.item.detail ? (
-                                  <span className={styles.itemDetail}>
-                                    {entry.item.detail}
+                    orderedSections.map((section) => {
+                      const groupLabel = t(GROUP_LABEL_KEY[section.group])
+                      return (
+                        <section key={section.group} aria-label={groupLabel}>
+                          <div className={styles.groupLabel}>{groupLabel}</div>
+                          {section.entries.map((entry) => {
+                            const active = entry.flatIndex === safeActiveIndex
+                            return (
+                              <button
+                                key={entry.item.id}
+                                id={optionId(entry.flatIndex)}
+                                type="button"
+                                tabIndex={-1}
+                                role="option"
+                                aria-selected={active}
+                                className={cn(
+                                  styles.item,
+                                  active && styles.active,
+                                )}
+                                onPointerMove={(event) => {
+                                  if (
+                                    shouldHoverPointer(
+                                      event.clientX,
+                                      event.clientY,
+                                    )
+                                  ) {
+                                    setActiveIndex(entry.flatIndex)
+                                  }
+                                }}
+                                onClick={() => choose(entry)}
+                              >
+                                <span className={styles.itemLeft}>
+                                  <span className={styles.itemIcon}>
+                                    {itemIcon(
+                                      entry.item.iconKind,
+                                      entry.item.agentEngine,
+                                    )}
                                   </span>
-                                ) : null}
-                              </span>
-                              <span className={styles.itemRight}>
-                                {entry.item.tone ? (
-                                  <span
-                                    className={`${styles.dot} ${toneClass(entry.item.tone)}`}
-                                    aria-hidden="true"
-                                  />
-                                ) : null}
-                                {entry.item.shortcut ? (
-                                  <kbd className={styles.shortcut}>
-                                    {entry.item.shortcut}
-                                  </kbd>
-                                ) : null}
-                              </span>
-                            </button>
-                          )
-                        })}
-                      </section>
-                    ))
+                                  <span className={styles.itemLabel}>
+                                    {entry.item.label}
+                                  </span>
+                                  {entry.item.detail ? (
+                                    <span className={styles.itemDetail}>
+                                      {entry.item.detail}
+                                    </span>
+                                  ) : null}
+                                </span>
+                                <span className={styles.itemRight}>
+                                  {entry.item.tone ? (
+                                    <span
+                                      className={`${styles.dot} ${toneClass(entry.item.tone)}`}
+                                      aria-hidden="true"
+                                    />
+                                  ) : null}
+                                  {entry.item.shortcut ? (
+                                    <kbd className={styles.shortcut}>
+                                      {entry.item.shortcut}
+                                    </kbd>
+                                  ) : null}
+                                </span>
+                              </button>
+                            )
+                          })}
+                        </section>
+                      )
+                    })
                   )}
                 </div>
               </div>
             </motion.div>
             <div className={styles.foot} aria-hidden="true">
-              <span>↑↓ Navigate · ↵ Open · Esc Close</span>
+              <span>{t('nav.palette.footerHints')}</span>
               <span>
-                {flatItems.length}{' '}
-                {flatItems.length === 1 ? 'result' : 'results'}
+                {t('nav.palette.resultCount', { count: flatItems.length })}
               </span>
             </div>
           </DialogPrimitive.Content>

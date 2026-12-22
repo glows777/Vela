@@ -1,4 +1,10 @@
 import type { Message, Project, Session } from '../shared/bridge.ts'
+import {
+  createFormatters,
+  createTranslator,
+  type SupportedLocale,
+} from '../shared/i18n/index.ts'
+import { getLocaleState } from './i18n.tsx'
 import { hasSessionDraft } from './session/branch-drafts.ts'
 import {
   type DisplayMessage,
@@ -14,6 +20,28 @@ export const stateWord = {
   done: 'Done',
   stopped: 'Stopped',
 } as const
+
+export type DisplayState = keyof typeof stateWord
+
+export function formatStateWord(
+  state: DisplayState,
+  locale: SupportedLocale = getLocaleState().locale,
+): string {
+  const t = createTranslator(locale)
+  switch (state) {
+    case 'running':
+    case 'queued':
+      return t('common.status.working')
+    case 'unstarted':
+      return t('common.status.notStarted')
+    case 'waiting':
+      return t('common.status.needsYou')
+    case 'done':
+      return t('common.status.done')
+    case 'stopped':
+      return t('common.status.stopped')
+  }
+}
 
 export function displayState(session: Session) {
   return session.channel === 'local' &&
@@ -42,23 +70,35 @@ export const providerOf = (ref?: string) =>
 export const larkGroupComposer =
   'Vela posts it in the group as the bot, signed Vela app. It does not post as you.'
 
-export const larkTopicComposer =
-  'Vela posts it in this topic as the bot, signed Vela app. It does not post as you.'
-
 /** Home starts a session here: a Lark project opens a topic in its group. */
-export const larkStartHint = (name: string) =>
-  `Vela opens a topic in ${name} for it, started by you.`
+export const larkStartHint = (
+  name: string,
+  locale: SupportedLocale = getLocaleState().locale,
+) => createTranslator(locale)('nav.home.larkStartHint', { name })
 
-export const projectTag = (project?: Project) =>
-  project?.channel === 'lark' ? 'Lark' : 'Local'
+export const projectTag = (
+  project?: Project,
+  locale: SupportedLocale = getLocaleState().locale,
+) => {
+  const t = createTranslator(locale)
+  return project?.channel === 'lark'
+    ? t('common.channel.lark')
+    : t('common.channel.local')
+}
 
 /**
  * A Lark group Vela cannot name (Lark is off, or the bot cannot read it) shows a short label
  * that still tells groups apart; the full chat ID stays in tooltips and Settings.
  */
-export const projectName = (project: Project) =>
+export const projectName = (
+  project: Project,
+  locale: SupportedLocale = getLocaleState().locale,
+) =>
   project.channel === 'lark'
-    ? (project.name ?? `Lark group ${project.id.slice(-6)}`)
+    ? (project.name ??
+      createTranslator(locale)('common.project.larkUnnamed', {
+        suffix: project.id.slice(-6),
+      }))
     : project.name
 
 export const projectIsUnnamed = (project: Project) =>
@@ -76,59 +116,72 @@ export function shortHomePath(path: string, homeDir?: string): string {
     : path
 }
 
-export function formatClock(iso: string): string {
+export function formatClock(
+  iso: string,
+  locale: SupportedLocale = getLocaleState().locale,
+): string {
   const ts = Date.parse(iso)
   if (!Number.isFinite(ts)) return ''
-  return new Intl.DateTimeFormat('en-US', {
+  return createFormatters(locale).dateTime(ts, {
     hour: '2-digit',
     minute: '2-digit',
-    hour12: false,
-  }).format(ts)
+    hourCycle: 'h23',
+  })
 }
 
-export function formatShortTime(iso: string, now = Date.now()): string {
-  const ts = Date.parse(iso)
-  if (!Number.isFinite(ts)) return ''
-  const d = new Date(ts)
-  const ref = new Date(now)
-  if (
-    d.getFullYear() === ref.getFullYear() &&
-    d.getMonth() === ref.getMonth() &&
-    d.getDate() === ref.getDate()
-  ) {
-    return formatClock(iso)
+function calendarDayDiff(ts: number, now: number): number {
+  const startOf = (ms: number) => {
+    const date = new Date(ms)
+    return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate())
   }
-  return new Intl.DateTimeFormat('en-US', {
-    month: 'short',
-    day: 'numeric',
-  }).format(ts)
+  return Math.round((startOf(now) - startOf(ts)) / 86_400_000)
 }
 
-export function formatApprovalAge(iso: string, now = Date.now()): string {
+export function formatShortTime(
+  iso: string,
+  now = Date.now(),
+  locale: SupportedLocale = getLocaleState().locale,
+): string {
   const ts = Date.parse(iso)
   if (!Number.isFinite(ts)) return ''
-  const d = new Date(ts)
-  const ref = new Date(now)
-  const startOf = (date: Date) =>
-    Date.UTC(date.getFullYear(), date.getMonth(), date.getDate())
-  const dayDiff = Math.round((startOf(ref) - startOf(d)) / 86_400_000)
-  if (dayDiff === 0) return formatClock(iso)
-  if (dayDiff === 1) return 'Yesterday'
-  if (dayDiff > 1) return `${formatShortTime(iso, now)} · ${dayDiff}d ago`
-  return formatShortTime(iso, now)
+  if (calendarDayDiff(ts, now) === 0) return formatClock(iso, locale)
+  return createFormatters(locale).shortDate(ts)
 }
 
-export function formatFullTime(iso: string): string | undefined {
+export function formatApprovalAge(
+  iso: string,
+  now = Date.now(),
+  locale: SupportedLocale = getLocaleState().locale,
+): string {
+  const ts = Date.parse(iso)
+  if (!Number.isFinite(ts)) return ''
+  const dayDiff = calendarDayDiff(ts, now)
+  if (dayDiff === 0) return formatClock(iso, locale)
+  const fmt = createFormatters(locale)
+  if (dayDiff === 1) {
+    const yesterday = fmt.relativeTime(-1, 'day')
+    return yesterday.charAt(0).toUpperCase() + yesterday.slice(1)
+  }
+  if (dayDiff > 1) {
+    return `${formatShortTime(iso, now, locale)} · ${fmt.relativeTime(-dayDiff, 'day', { style: 'narrow' })}`
+  }
+  return formatShortTime(iso, now, locale)
+}
+
+export function formatFullTime(
+  iso: string,
+  locale: SupportedLocale = getLocaleState().locale,
+): string | undefined {
   const ts = Date.parse(iso)
   if (!Number.isFinite(ts)) return undefined
-  return new Intl.DateTimeFormat('en-US', {
+  return createFormatters(locale).dateTime(ts, {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
-    hour12: false,
-  }).format(ts)
+    hourCycle: 'h23',
+  })
 }
 
 export function isKeyError(message: string, errorKind?: string): boolean {
@@ -196,7 +249,11 @@ export function visibleMessages(
   )
 }
 
-export function groupThreads(threads: readonly Session[]) {
+export function groupThreads(
+  threads: readonly Session[],
+  locale: SupportedLocale = getLocaleState().locale,
+) {
+  const t = createTranslator(locale)
   const active = threads
     .filter((session) => !session.archived)
     .sort(newestFirst)
@@ -205,24 +262,24 @@ export function groupThreads(threads: readonly Session[]) {
     .sort(newestFirst)
   const activeGroups = [
     {
-      label: 'Needs you',
+      label: t('common.status.needsYou'),
       sessions: active.filter((session) => session.state === 'waiting'),
     },
     {
-      label: 'Working',
+      label: t('common.status.working'),
       sessions: active.filter(
         (session) => session.state === 'running' || session.state === 'queued',
       ),
     },
     {
-      label: 'Ready for review',
+      label: t('common.status.readyForReview'),
       sessions: active.filter(
         (session) =>
           displayState(session) === 'done' || session.state === 'stopped',
       ),
     },
     {
-      label: 'Not started',
+      label: t('common.status.notStarted'),
       sessions: active.filter(
         (session) => displayState(session) === 'unstarted',
       ),

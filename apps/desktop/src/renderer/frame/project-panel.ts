@@ -229,7 +229,9 @@ export function resolveActiveStopSession(params: {
   const runningHub = stoppable(hubSession)
   if (runningDrawer && runningHub && typeof document !== 'undefined') {
     const inDrawer = Boolean(
-      document.activeElement?.closest?.('aside[aria-label="Threads"]'),
+      document.activeElement?.closest?.(
+        'aside[data-vela-threads-drawer="true"], aside[aria-label="Threads"]',
+      ),
     )
     return inDrawer ? runningDrawer : runningHub
   }

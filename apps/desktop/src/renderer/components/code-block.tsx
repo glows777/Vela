@@ -13,6 +13,7 @@ import type { ExtraProps } from 'react-markdown'
 import { ArtifactCard } from '../artifacts/artifact-card.tsx'
 import { useSessionArtifactsContext } from '../artifacts/artifact-context.tsx'
 import { MermaidFigure } from '../artifacts/mermaid-figure.tsx'
+import { useI18n } from '../i18n.tsx'
 import { IntelligentUiBlock } from '../intelligent-ui/index.ts'
 import { cn } from '../ui/cn.ts'
 import { CopyIcon } from '../ui/copy-icon.tsx'
@@ -110,7 +111,8 @@ function StandardCodeBlock({
   offset?: number
   dataSource?: unknown
 }) {
-  const [copy, setCopy] = useState<'Copy' | 'Copied' | 'Could not copy'>('Copy')
+  const { t } = useI18n()
+  const [copy, setCopy] = useState<'idle' | 'copied' | 'error'>('idle')
   const [wrapped, setWrapped] = useState(
     () => peekCodeBlockState(scope, offset)?.wrapped ?? false,
   )
@@ -161,15 +163,22 @@ function StandardCodeBlock({
     if (resetTimer.current) clearTimeout(resetTimer.current)
     void vela.copyMessageCode(text.replace(/\n$/, '')).then(
       () => {
-        setCopy('Copied')
-        resetTimer.current = setTimeout(() => setCopy('Copy'), 1800)
+        setCopy('copied')
+        resetTimer.current = setTimeout(() => setCopy('idle'), 1800)
       },
       () => {
-        setCopy('Could not copy')
-        resetTimer.current = setTimeout(() => setCopy('Copy'), 2200)
+        setCopy('error')
+        resetTimer.current = setTimeout(() => setCopy('idle'), 2200)
       },
     )
   }
+
+  const copyLabel =
+    copy === 'copied'
+      ? t('common.action.copied')
+      : copy === 'error'
+        ? t('common.action.copyFailed')
+        : t('common.action.copy')
 
   return (
     <div
@@ -201,11 +210,11 @@ function StandardCodeBlock({
               }
             }}
           >
-            {wrapped ? 'No wrap' : 'Wrap'}
+            {wrapped ? t('chat.code.noWrap') : t('chat.code.wrap')}
           </button>
           <button type="button" className={styles.action} onClick={handleCopy}>
-            <CopyIcon copied={copy === 'Copied'} size={11} />
-            {copy}
+            <CopyIcon copied={copy === 'copied'} size={11} />
+            {copyLabel}
           </button>
         </div>
       </div>

@@ -3,6 +3,7 @@ import { type Ref, useEffect, useId, useRef, useState } from 'react'
 import { THINKING_LEVELS } from '../../shared/bridge.ts'
 import type { EngineChoice } from '../../shared/engine.ts'
 import { errorMessage } from '../errors.ts'
+import { useI18n } from '../i18n.tsx'
 import { vela } from '../vela.ts'
 import { styles } from './engine-picker-styles.ts'
 import { levelName, levelsFor, ThinkingSlider } from './thinking-slider.tsx'
@@ -37,6 +38,7 @@ export function ThinkingPicker({
   onChange: (choice: EngineChoice) => void | Promise<void>
   disabled?: boolean
 }) {
+  const { locale, t } = useI18n()
   const id = useId()
   const pop = useRef<HTMLDialogElement>(null)
   const request = useRef<Promise<readonly string[]> | null>(null)
@@ -105,14 +107,17 @@ export function ThinkingPicker({
     gesture.current = null
     setDistance(undefined)
   }
+  const shownLabel = shown
+    ? levelName(shown, locale)
+    : t('common.status.default')
   return (
     <>
       <button
         type="button"
         ref={triggerRef}
-        aria-label="Thinking level"
-        aria-description={shown ? levelName(shown) : 'Default'}
-        title={shown ? `Thinking: ${levelName(shown)}` : 'Thinking: Default'}
+        aria-label={t('chat.thinking.levelAria')}
+        aria-description={shownLabel}
+        title={t('chat.thinking.title', { level: shownLabel })}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={id}
@@ -175,14 +180,14 @@ export function ThinkingPicker({
             />
           ))}
         </span>
-        {shown ? levelName(shown) : 'Thinking'}
+        {shown ? levelName(shown, locale) : t('chat.thinking.label')}
         <ChevronDown size={12} aria-hidden="true" className={styles.chevron} />
       </button>
       <dialog
         popover="auto"
         id={id}
         ref={pop}
-        aria-label="Thinking level"
+        aria-label={t('chat.thinking.levelAria')}
         className={`${styles.popover} ${styles.above} ${styles.quick}`}
         onKeyDownCapture={(e) => {
           if (e.key === 'Escape') cancel()
@@ -196,7 +201,7 @@ export function ThinkingPicker({
         }}
       >
         {error && <p role="alert">{error}</p>}
-        {!levels && !error && <p role="status">Loading levels…</p>}
+        {!levels && !error && <p role="status">{t('chat.thinking.loading')}</p>}
         {open && levels && (!error || levels.length > 0) && (
           <ThinkingSlider
             quick

@@ -20,21 +20,19 @@ import {
 } from '../components/use-engine-draft.ts'
 import { executeDesktopSlashCommand } from '../components/use-slash-executor.ts'
 import {
-  countWord,
   defaultHomePick,
   displayState,
   formatApprovalAge,
   formatFullTime,
   formatShortTime,
+  formatStateWord,
   larkStartHint,
   needsYou,
-  plural,
   projectName,
   projectOf,
   projectTag,
   recentSessions,
   sessionProjectId,
-  stateWord,
 } from '../format.ts'
 import {
   herdrActiveAgents,
@@ -44,7 +42,7 @@ import {
   herdrTerminalTone,
 } from '../herdr/herdr-sidebar-model.ts'
 import type { NewAgentPrefill } from '../herdr/new-agent-dialog.tsx'
-import { classifyHerdrTerminal } from '../herdr/view-helpers.ts'
+import { useI18n } from '../i18n.tsx'
 import {
   resolveUiSlashSubmission,
   UI_SLASH_COMMAND,
@@ -52,103 +50,24 @@ import {
 import type { Snapshot } from '../store.ts'
 import { startSession, useStoreSelector } from '../store.ts'
 import { Select } from '../ui/select.tsx'
+import {
+  HERDR_HOME_TARGETS,
+  HERDR_PICK_PREFIX,
+  herdrAgentStatusLabel,
+  herdrTargetPlaceholder,
+  homeHeadline,
+  homeSummary,
+} from './home-helpers.ts'
 import { styles } from './home-styles.ts'
 
-function homeHeadline(itemCount: number, needsCount: number): string {
-  if (itemCount === 0 && needsCount === 0) return 'Give Vela a task'
-  if (needsCount === 0) return 'All clear'
-  if (needsCount === 1) return 'One thing needs you'
-  return `${countWord(needsCount)} things need you`
-}
-
-function homeSummary(
-  snapshot: Snapshot,
-  herdrSnapshot?: HerdrSnapshot,
-): string {
-  const lark = snapshot.connections.lark
-  const running = Object.values(snapshot.sessions).filter(
-    (session) =>
-      !session.archived &&
-      session.chatKind !== 'quick' &&
-      sessionProjectId(session) !== null &&
-      (session.state === 'running' || session.state === 'queued'),
-  ).length
-  const herdrLive =
-    herdrSnapshot?.connection === 'connected'
-      ? herdrSnapshot.terminals.filter(
-          (t) => t.state === 'live' && classifyHerdrTerminal(t) === 'agent',
-        ).length
-      : 0
-  return [
-    running > 0 ? `${plural(running, 'session')} running` : undefined,
-    plural(snapshot.projects.length, 'project'),
-    herdrLive > 0 ? `${plural(herdrLive, 'agent')} live` : undefined,
-    lark ? `Lark ${lark.connected ? 'on' : 'off'}` : undefined,
-  ]
-    .filter(Boolean)
-    .join(' · ')
-}
-
-function herdrAgentStatusLabel(terminal: HerdrTerminal): string {
-  const tone = herdrTerminalTone(terminal)
-  if (terminal.status?.state === 'error') return 'Error'
-  if (tone === 'waiting') return 'Needs you'
-  if (tone === 'running') return terminal.status?.msg || 'Working'
-  if (tone === 'unread') return 'Unread'
-  return 'Idle'
-}
+export { HERDR_HOME_TARGETS }
 
 /** Vela's head from the resting portrait, hair down past the eyes. */
 const PORTRAIT_CROP = { x: 0.24, y: 0.33, width: 0.52, height: 0.31 }
 
 const NEW_PROJECT_PICK = '__new_project__'
 const NEW_AGENT_PICK = '__new_agent__'
-const HERDR_PICK_PREFIX = 'herdr:'
 const RECENT_INITIAL_LIMIT = 8
-
-export const HERDR_HOME_TARGETS: ReadonlyArray<{
-  value: string
-  agent: string
-  label: string
-  displayName: string
-  placeholder: string
-}> = [
-  {
-    value: `${HERDR_PICK_PREFIX}claude`,
-    agent: 'claude',
-    label: 'Claude Code · Herdr',
-    displayName: 'Claude Code',
-    placeholder: 'Start a Claude Code session…',
-  },
-  {
-    value: `${HERDR_PICK_PREFIX}agy`,
-    agent: 'agy',
-    label: 'Antigravity (agy) · Herdr',
-    displayName: 'Antigravity (agy)',
-    placeholder: 'Start an Antigravity session…',
-  },
-  {
-    value: `${HERDR_PICK_PREFIX}codex`,
-    agent: 'codex',
-    label: 'Codex · Herdr',
-    displayName: 'Codex',
-    placeholder: 'Start a Codex session…',
-  },
-  {
-    value: `${HERDR_PICK_PREFIX}pi`,
-    agent: 'pi',
-    label: 'pi · Herdr',
-    displayName: 'pi',
-    placeholder: 'Start a pi session…',
-  },
-  {
-    value: `${HERDR_PICK_PREFIX}vela`,
-    agent: 'vela',
-    label: 'Vela · Herdr',
-    displayName: 'Vela',
-    placeholder: 'Start a Vela CLI session…',
-  },
-]
 
 /** Desktop workbench: display summary, attention & recent sessions above, composer dock below. */
 export function Home({
@@ -184,6 +103,7 @@ export function Home({
   onOpenModelsSettings?: () => void
   onOpenLarkSettings?: () => void
 }) {
+  const { locale, t } = useI18n()
   const needs = needsYou(snapshot)
   const herdrConnected = herdrSnapshot?.connection === 'connected'
   const herdrNeeds = useMemo(
@@ -289,12 +209,22 @@ export function Home({
   const slashCommands = useMemo(
     () =>
       isHerdrTarget
-        ? [UI_SLASH_COMMAND]
-        : buildDesktopSlashCommands(undefined, {
-            hasSession: false,
-            isLark: isLarkTarget,
-          }),
-    [isHerdrTarget, isLarkTarget],
+        ? [
+            {
+              ...UI_SLASH_COMMAND,
+              description: t('chat.slash.desc.ui'),
+              argumentHint: t('chat.slash.arg.request'),
+            },
+          ]
+        : buildDesktopSlashCommands(
+            undefined,
+            {
+              hasSession: false,
+              isLark: isLarkTarget,
+            },
+            locale,
+          ),
+    [isHerdrTarget, isLarkTarget, locale, t],
   )
   const defaults = project ? workerChoice(project) : { driver: 'vela' as const }
   const draft = useEngineDraft(activePick, defaults)
@@ -310,12 +240,17 @@ export function Home({
       snapshot.projects.length > 0
         ? snapshot.projects.map((item) => ({
             value: item.id,
-            label: `${projectName(item)} · ${projectTag(item)}`,
+            label: `${projectName(item, locale)} · ${projectTag(item, locale)}`,
           }))
         : [
-            { value: '', label: 'No projects yet' },
+            { value: '', label: t('nav.home.noProjectsYet') },
             ...(onNewProject
-              ? [{ value: NEW_PROJECT_PICK, label: 'New project…' }]
+              ? [
+                  {
+                    value: NEW_PROJECT_PICK,
+                    label: t('nav.home.newProjectOption'),
+                  },
+                ]
               : []),
           ]
     if (!herdrConnected) return projectOpts
@@ -326,15 +261,21 @@ export function Home({
         label,
         icon: <AgentIcon engine={agent} size={13} />,
       })),
-      ...(onNewAgent ? [{ value: NEW_AGENT_PICK, label: 'New agent…' }] : []),
+      ...(onNewAgent
+        ? [{ value: NEW_AGENT_PICK, label: t('nav.home.newAgentOption') }]
+        : []),
     ]
-  }, [snapshot.projects, onNewProject, herdrConnected, onNewAgent])
+  }, [snapshot.projects, onNewProject, herdrConnected, onNewAgent, locale, t])
   if (!snapshot.ready)
     return (
       <div className={styles.page} aria-busy="true">
-        <p>Loading workspace…</p>
+        <p>{t('nav.home.loadingWorkspace')}</p>
       </div>
     )
+
+  const herdrPlaceholder = herdrTargetAgent
+    ? herdrTargetPlaceholder(herdrTargetAgent, t)
+    : undefined
 
   return (
     <div className={styles.page}>
@@ -352,36 +293,37 @@ export function Home({
                   herdrActive.length +
                   herdrNeeds.length,
                 totalNeedsCount,
+                t,
+                locale,
               )}
             </h1>
             <p className={styles.heroMeta}>
-              {homeSummary(snapshot, herdrSnapshot)}
+              {homeSummary(snapshot, t, herdrSnapshot)}
             </p>
           </header>
 
           <section className={styles.dock} aria-labelledby="start">
             <div className={styles.dockInner}>
               <h2 id="start" className={styles.visuallyHidden}>
-                Start a session
+                {t('nav.home.startSession')}
               </h2>
               <Composer
-                label={
-                  herdrTargetAgent
-                    ? (HERDR_HOME_TARGETS.find(
-                        (item) => item.value === activePick,
-                      )?.placeholder ?? `Start a ${herdrTargetAgent} session…`)
-                    : 'Message Vela'
-                }
+                label={herdrPlaceholder ?? t('nav.home.composerLabel')}
                 draftKey={`home:${activePick}`}
                 focusSignal={focusSignal}
                 hint={
                   herdrTargetAgent
-                    ? `Starts ${HERDR_HOME_TARGETS.find((item) => item.value === activePick)?.displayName ?? herdrTargetAgent} via herdr-core`
+                    ? t('nav.home.herdrStartHint', {
+                        name:
+                          HERDR_HOME_TARGETS.find(
+                            (item) => item.value === activePick,
+                          )?.displayName ?? herdrTargetAgent,
+                      })
                     : project?.channel === 'lark'
-                      ? larkStartHint(projectName(project))
+                      ? larkStartHint(projectName(project, locale), locale)
                       : (setup?.hint ??
                         (!project
-                          ? 'Create a project to start a session.'
+                          ? t('nav.home.createProjectHint')
                           : undefined))
                 }
                 slashCommands={slashCommands}
@@ -409,7 +351,7 @@ export function Home({
                     targetControl={
                       <Select
                         compact
-                        label="Project"
+                        label={t('nav.home.projectLabel')}
                         value={activePick}
                         options={targetOptions}
                         triggerRef={picker}
@@ -450,7 +392,8 @@ export function Home({
                   if (herdrTargetAgent && onLaunchHerdrAgent) {
                     const uiCmd = resolveUiSlashSubmission(text)
                     if (uiCmd.kind === 'empty') {
-                      if (isCurrent()) setLaunchError(uiCmd.hint)
+                      if (isCurrent())
+                        setLaunchError(t('chat.slash.uiEmptyHint'))
                       return false
                     }
                     const body = (
@@ -505,21 +448,27 @@ export function Home({
           <section className={styles.section} aria-labelledby="needs-you">
             <div className={styles.sectionBar}>
               <h2 id="needs-you" className={styles.label}>
-                Needs you
+                {t('nav.home.needsYou')}
               </h2>
               {totalNeedsCount > 0 ? (
                 <span className={styles.count}>{totalNeedsCount}</span>
               ) : null}
             </div>
             {totalNeedsCount === 0 ? (
-              <p className={styles.emptyLine}>Nothing needs you right now.</p>
+              <p className={styles.emptyLine}>
+                {t('nav.home.nothingNeedsYou')}
+              </p>
             ) : (
               <ul className={styles.needs}>
                 {needs.map((session) => {
                   const owner = projectOf(snapshot, session)
                   const approvalTime =
                     session.pendingApproval?.createdAt ?? session.updatedAt
-                  const when = formatApprovalAge(approvalTime)
+                  const when = formatApprovalAge(
+                    approvalTime,
+                    undefined,
+                    locale,
+                  )
                   return (
                     <li key={session.sessionId} className={styles.groupItem}>
                       <button
@@ -543,23 +492,25 @@ export function Home({
                             {session.pendingApproval?.question ||
                               session.pendingApproval?.summary ||
                               session.waitingReason ||
-                              'Vela needs your input'}
+                              t('nav.home.needsYouDefault')}
                           </span>
                           <span className={styles.attentionMeta}>
                             {[
                               session.isHub
-                                ? 'Main session'
-                                : session.task || 'New session',
+                                ? t('common.session.main')
+                                : session.task || t('common.session.new'),
                               owner
-                                ? `${projectName(owner)} · ${projectTag(owner)}`
+                                ? `${projectName(owner, locale)} · ${projectTag(owner, locale)}`
                                 : undefined,
                               session.pendingApproval?.kind === 'tool_approval'
                                 ? session.pendingApproval.replyMode === 'choice'
-                                  ? 'Tool approval'
-                                  : `Approval for ${session.pendingApproval.toolName}`
+                                  ? t('nav.home.approvalKindTool')
+                                  : t('nav.home.approvalForTool', {
+                                      tool: session.pendingApproval.toolName,
+                                    })
                                 : session.pendingApproval?.kind === 'question'
-                                  ? 'Question for you'
-                                  : 'Needs you',
+                                  ? t('nav.home.approvalKindQuestion')
+                                  : t('common.status.needsYou'),
                             ]
                               .filter(Boolean)
                               .join(' · ')}
@@ -569,15 +520,15 @@ export function Home({
                           <time
                             className={styles.time}
                             dateTime={approvalTime}
-                            title={formatFullTime(approvalTime)}
+                            title={formatFullTime(approvalTime, locale)}
                           >
                             {when}
                           </time>
                         ) : null}
                         <span className={styles.go}>
                           {session.pendingApproval?.kind === 'question'
-                            ? 'Answer'
-                            : 'Review'}
+                            ? t('nav.home.approvalActionAnswer')
+                            : t('nav.home.approvalActionReview')}
                         </span>
                       </button>
                     </li>
@@ -589,7 +540,9 @@ export function Home({
                   const stampIso = stampMs
                     ? new Date(stampMs).toISOString()
                     : ''
-                  const when = stampIso ? formatApprovalAge(stampIso) : ''
+                  const when = stampIso
+                    ? formatApprovalAge(stampIso, undefined, locale)
+                    : ''
                   const displayTitle = herdrDisplayTitle(
                     terminal,
                     herdrSnapshot,
@@ -604,8 +557,10 @@ export function Home({
                   const meta = [
                     displayTitle,
                     agentDisplayName(engineTag),
-                    terminal.machine ?? 'Local',
-                    isError ? 'Error' : 'Needs input',
+                    terminal.machine ?? t('common.channel.local'),
+                    isError
+                      ? t('common.status.error')
+                      : t('nav.home.needsInput'),
                   ]
                     .filter(Boolean)
                     .join(' · ')
@@ -630,13 +585,15 @@ export function Home({
                           <time
                             className={styles.time}
                             dateTime={stampIso}
-                            title={formatFullTime(stampIso)}
+                            title={formatFullTime(stampIso, locale)}
                           >
                             {when}
                           </time>
                         ) : null}
                         <span className={styles.go}>
-                          {isError ? 'Inspect' : 'Review'}
+                          {isError
+                            ? t('nav.home.approvalActionInspect')
+                            : t('nav.home.approvalActionReview')}
                         </span>
                       </button>
                     </li>
@@ -649,7 +606,9 @@ export function Home({
           <section className={styles.section} aria-labelledby="recent">
             <div className={styles.sectionBar}>
               <h2 id="recent" className={styles.label}>
-                {herdrConnected ? 'Active & recent' : 'Recent sessions'}
+                {herdrConnected
+                  ? t('nav.home.activeAndRecent')
+                  : t('nav.home.recentSessions')}
               </h2>
               {unifiedRecent.length > RECENT_INITIAL_LIMIT ? (
                 <>
@@ -662,13 +621,15 @@ export function Home({
                     aria-expanded={showAllRecent}
                     onClick={() => setShowAllRecent((value) => !value)}
                   >
-                    {showAllRecent ? 'Show less' : 'Show more'}
+                    {showAllRecent
+                      ? t('nav.home.showLess')
+                      : t('nav.home.showMore')}
                   </button>
                 </>
               ) : null}
             </div>
             {unifiedRecent.length === 0 ? (
-              <p className={styles.emptyLine}>No sessions yet.</p>
+              <p className={styles.emptyLine}>{t('nav.home.noSessionsYet')}</p>
             ) : (
               <ul className={styles.group}>
                 {visibleRecent.map((entry) => {
@@ -678,12 +639,14 @@ export function Home({
                     const stampIso = entry.timestampMs
                       ? new Date(entry.timestampMs).toISOString()
                       : ''
-                    const when = stampIso ? formatShortTime(stampIso) : ''
+                    const when = stampIso
+                      ? formatShortTime(stampIso, undefined, locale)
+                      : ''
                     const engineTag = herdrEngineTag(terminal)
                     const meta = [
                       agentDisplayName(engineTag),
-                      terminal.machine ?? 'Local',
-                      herdrAgentStatusLabel(terminal),
+                      terminal.machine ?? t('common.channel.local'),
+                      herdrAgentStatusLabel(terminal, t),
                     ]
                       .filter(Boolean)
                       .join(' · ')
@@ -723,7 +686,11 @@ export function Home({
                   }
                   const { session } = entry
                   const owner = projectOf(snapshot, session)
-                  const when = formatShortTime(session.updatedAt)
+                  const when = formatShortTime(
+                    session.updatedAt,
+                    undefined,
+                    locale,
+                  )
                   return (
                     <li key={entry.key} className={styles.groupItem}>
                       <button
@@ -751,15 +718,15 @@ export function Home({
                         <span className={styles.rowBody}>
                           <span className={styles.rowTitle}>
                             {session.isHub
-                              ? 'Main session'
-                              : session.task || 'New session'}
+                              ? t('common.session.main')
+                              : session.task || t('common.session.new')}
                           </span>
                           <span className={styles.meta}>
                             {[
                               owner
-                                ? `${projectName(owner)} · ${projectTag(owner)}`
+                                ? `${projectName(owner, locale)} · ${projectTag(owner, locale)}`
                                 : undefined,
-                              stateWord[displayState(session)],
+                              formatStateWord(displayState(session), locale),
                             ]
                               .filter(Boolean)
                               .join(' · ')}

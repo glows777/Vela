@@ -8,6 +8,7 @@ import {
 } from 'lucide-react'
 import type { Project } from '../../shared/bridge.ts'
 import { projectName, projectTag, shortHomePath } from '../format.ts'
+import { useI18n } from '../i18n.tsx'
 import { styles } from './header-bar-styles.ts'
 
 /** 52px conversation bar: optional sidebar expand toggle, page/project title, and right actions. */
@@ -53,6 +54,7 @@ export function HeaderBar({
   onTogglePreviousMain?: () => void
   onOpenProjectSettings?: (projectId: string) => void
 }) {
+  const { locale, t } = useI18n()
   const fullDetail = project?.channel === 'lark' ? project.id : project?.cwd
   const detail =
     project?.channel === 'local'
@@ -63,7 +65,17 @@ export function HeaderBar({
             : undefined,
         )
       : undefined
-  const heading = project ? projectName(project) : (title ?? 'Home')
+  const heading = project
+    ? projectName(project, locale)
+    : (title ?? t('nav.page.home'))
+  const panelActionLabel =
+    panelKind === 'threads'
+      ? panelOpen
+        ? t('nav.header.hideThreads')
+        : t('nav.header.showThreads')
+      : panelOpen
+        ? t('nav.header.hideSessions')
+        : t('nav.header.showSessions')
 
   return (
     <header
@@ -75,8 +87,10 @@ export function HeaderBar({
         <button
           type="button"
           className={`${styles.toggle} ${styles.noDrag}`}
-          aria-label="Show sidebar"
-          title={`Show sidebar (${isMac ? '⌘\\' : 'Ctrl+\\'})`}
+          aria-label={t('nav.header.showSidebar')}
+          title={t('nav.header.showSidebarTitle', {
+            shortcut: isMac ? '⌘\\' : 'Ctrl+\\',
+          })}
           onClick={onToggleSidebar}
         >
           <PanelLeft size={15} aria-hidden="true" />
@@ -90,10 +104,10 @@ export function HeaderBar({
           <div className={styles.subtitle}>
             {project.channel === 'local' || fullViewTitle ? (
               <span className={styles.breadcrumb}>
-                {fullViewTitle ?? 'Main session'}
+                {fullViewTitle ?? t('common.session.main')}
               </span>
             ) : null}
-            <span className={styles.tag}>{projectTag(project)}</span>
+            <span className={styles.tag}>{projectTag(project, locale)}</span>
             {detail ? (
               <span className={styles.path} title={fullDetail}>
                 {detail}
@@ -111,7 +125,9 @@ export function HeaderBar({
             className={styles.history}
           >
             <History size={14} aria-hidden="true" />
-            Previous Main conversations ({previousMainCount})
+            {t('nav.header.previousMainConversations', {
+              count: previousMainCount,
+            })}
           </button>
         ) : null}
         {onNewMainSession ? (
@@ -121,7 +137,7 @@ export function HeaderBar({
             className={styles.history}
           >
             <MessageSquarePlus size={14} aria-hidden="true" />
-            New Main session…
+            {t('nav.header.newMainSession')}
           </button>
         ) : null}
         <div className={styles.group}>
@@ -129,8 +145,8 @@ export function HeaderBar({
             <button
               type="button"
               className={styles.toggle}
-              aria-label="Project Settings"
-              title="Project Settings"
+              aria-label={t('nav.header.projectSettings')}
+              title={t('nav.header.projectSettings')}
               onClick={() => onOpenProjectSettings(project.id)}
             >
               <Settings size={15} aria-hidden="true" />
@@ -140,8 +156,10 @@ export function HeaderBar({
             <button
               type="button"
               className={styles.toggle}
-              aria-label="Toggle Inspector"
-              title={`Inspector (${isMac ? '⌘I' : 'Ctrl+I'})`}
+              aria-label={t('nav.header.toggleInspector')}
+              title={t('nav.header.inspectorTitle', {
+                shortcut: isMac ? '⌘I' : 'Ctrl+I',
+              })}
               aria-pressed={inspectorOpen}
               onClick={onToggleInspector}
             >
@@ -156,24 +174,11 @@ export function HeaderBar({
                   ? `${styles.toggle} ${styles.toggleCount}`
                   : styles.toggle
               }
-              aria-label={
-                panelKind === 'threads'
-                  ? panelOpen
-                    ? 'Hide threads'
-                    : 'Show threads'
-                  : panelOpen
-                    ? 'Hide sessions'
-                    : 'Show sessions'
-              }
-              title={`${
-                panelKind === 'threads'
-                  ? panelOpen
-                    ? 'Hide threads'
-                    : 'Show threads'
-                  : panelOpen
-                    ? 'Hide sessions'
-                    : 'Show sessions'
-              } (${isMac ? '⇧⌘I' : 'Ctrl+Shift+I'})`}
+              aria-label={panelActionLabel}
+              title={t('nav.header.togglePanelTitle', {
+                action: panelActionLabel,
+                shortcut: isMac ? '⇧⌘I' : 'Ctrl+Shift+I',
+              })}
               aria-pressed={panelOpen}
               onClick={onTogglePanel}
             >

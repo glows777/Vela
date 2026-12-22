@@ -8,6 +8,7 @@ import {
   useSyncExternalStore,
 } from 'react'
 import type { MessageToolCall } from '../../shared/bridge.ts'
+import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { StatusMark } from '../ui/status-mark.tsx'
@@ -98,6 +99,7 @@ export function ActivityStepBlock({
   rollup?: boolean
   children: ReactNode
 }) {
+  const { t } = useI18n()
   const { allowLiveMotion } = useLiveMotionScope()
   const [open, setOpen] = useState(() => Boolean(live || defaultOpen))
   const [expandedFull, setExpandedFull] = useState(() => !live)
@@ -258,7 +260,9 @@ export function ActivityStepBlock({
           {label}
         </span>
         {failedCount > 0 ? (
-          <span className={styles.errBadge}>{failedCount} failed</span>
+          <span className={styles.errBadge}>
+            {t('chat.tool.failedCount', { count: failedCount })}
+          </span>
         ) : null}
         <ChevronRight
           size={13}
@@ -323,14 +327,18 @@ export function TurnRollup({
   thinkingSessionId?: string
   children: ReactNode
 }) {
-  const label = formatStepBlockLabel({
-    tools,
-    toolCount,
-    hasThinking,
-    hasCommentary,
-    durationMs,
-    live: false,
-  })
+  const { locale } = useI18n()
+  const label = formatStepBlockLabel(
+    {
+      tools,
+      toolCount,
+      hasThinking,
+      hasCommentary,
+      durationMs,
+      live: false,
+    },
+    locale,
+  )
   const icon = pickStepBlockIcon(tools, hasThinking)
 
   return (

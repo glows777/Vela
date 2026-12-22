@@ -2,10 +2,17 @@ import { MotionConfig } from 'motion/react'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import '../styles/base.css'
+import { createTranslator } from '../shared/i18n/index.ts'
 import { App } from './app.tsx'
 import { styles } from './app-styles.ts'
 import { Wordmark } from './frame/wordmark.tsx'
-import { applyStoredLocale, I18nProvider, installLocaleSync } from './i18n.tsx'
+import {
+  applyStoredLocale,
+  getLocaleState,
+  I18nProvider,
+  installLocaleSync,
+  useI18n,
+} from './i18n.tsx'
 import { UpdateProvider } from './settings/updates.tsx'
 import { ensureTerminalProfile } from './terminal-profile-store.ts'
 import { applyStoredAppearance, installSystemThemeSync } from './theme.ts'
@@ -23,10 +30,11 @@ installLocaleSync(vela?.onEvent)
 void ensureTerminalProfile().catch(() => {})
 
 function HostError() {
+  const { t } = useI18n()
   return (
     <main className={styles.hostError}>
       <Wordmark heading />
-      <p role="alert">Vela could not start. Check your settings and restart.</p>
+      <p role="alert">{t('nav.boot.hostError')}</p>
     </main>
   )
 }
@@ -54,6 +62,7 @@ void vela
     )
   })
   .catch(() => {
-    root.textContent =
-      'Unable to restore Desktop drafts. Keep your user data and restart Vela.'
+    root.textContent = createTranslator(getLocaleState().locale)(
+      'nav.boot.restoreError',
+    )
   })

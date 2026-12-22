@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { MessageToolCall } from '../../shared/bridge.ts'
+import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { TranscriptImage } from './image-preview.tsx'
@@ -159,6 +160,7 @@ export function EditDiffView({ input }: { input: unknown }) {
 }
 
 function RunningBashDrawerBody({ tool }: { tool: ToolData }) {
+  const { t } = useI18n()
   const [elapsedMs, setElapsedMs] = useState(() =>
     tool.startedAt ? Math.max(0, Date.now() - tool.startedAt) : 0,
   )
@@ -166,7 +168,7 @@ function RunningBashDrawerBody({ tool }: { tool: ToolData }) {
   const isBash = tool.name.toLowerCase() === 'bash'
   const command =
     stripShellWrapper(extractRawToolArg(tool.name, tool.input)) ||
-    (isBash ? 'bash' : 'Shell')
+    (isBash ? 'bash' : t('chat.tool.kindShell'))
 
   useEffect(() => {
     const start = tool.startedAt ?? Date.now()
@@ -187,7 +189,10 @@ function RunningBashDrawerBody({ tool }: { tool: ToolData }) {
       <section
         className={styles.bashBox}
         data-bash-drawer="true"
-        aria-label={`Running ${isBash ? 'bash' : 'command'}: ${command}`}
+        aria-label={t('chat.tool.bashRunningAria', {
+          kind: isBash ? 'bash' : t('chat.tool.bashRunningKindCommand'),
+          command,
+        })}
       >
         <div className={styles.bashHead}>
           <span className={styles.bashTitle}>
@@ -196,7 +201,9 @@ function RunningBashDrawerBody({ tool }: { tool: ToolData }) {
           </span>
           <span className={styles.bashMeta}>
             <span className={styles.bashDot} aria-hidden="true" />
-            running · {formatDuration(elapsedMs)}
+            {t('chat.tool.bashRunning', {
+              duration: formatDuration(elapsedMs),
+            })}
           </span>
         </div>
         {tool.output ? (
@@ -227,6 +234,7 @@ export function ToolCard({
   sessionId: string
   active?: boolean
 }) {
+  const { locale, t } = useI18n()
   const [open, setOpen] = useState(false)
   const motionScope = useLiveMotionScope()
   const animateEnterRef = useRef<boolean | null>(null)
@@ -247,7 +255,7 @@ export function ToolCard({
     }
   }
 
-  const { kind, category, arg } = normalizeToolDisplay(tool)
+  const { kind, category, arg } = normalizeToolDisplay(tool, locale)
   const isRunning = tool.status === 'running'
   const isPending = tool.status === 'pending'
   const isSettled = !isRunning && !isPending
@@ -259,12 +267,12 @@ export function ToolCard({
     (tool.name === 'edit' || tool.name === 'fileChange') &&
     extractEditHunks(tool.input).length > 0
   const statusLabel = isRunning
-    ? 'running'
+    ? t('chat.tool.statusRunning')
     : isPending
-      ? 'pending'
+      ? t('chat.tool.statusPending')
       : isError
-        ? 'failed'
-        : 'completed'
+        ? t('chat.tool.statusFailed')
+        : t('chat.tool.statusCompleted')
 
   return (
     <div

@@ -1,4 +1,5 @@
 import { Check, Circle, ListChecks } from 'lucide-react'
+import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import type { TodoItem } from './todo-model.ts'
 
@@ -38,6 +39,7 @@ export function TodoCard({
   compact?: boolean
   active?: boolean
 }) {
+  const { t } = useI18n()
   const doneCount = items.filter((item) => item.status === 'done').length
   const totalCount = items.length
   const pct = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0
@@ -54,12 +56,12 @@ export function TodoCard({
       className={cn(styles.card, compact && styles.compact)}
       data-tool-name="todo"
       data-active={active ? 'true' : undefined}
-      aria-label="Task progress"
+      aria-label={t('chat.todo.aria')}
     >
       <div className={styles.header}>
         <span className={styles.titleRow}>
           <ListChecks size={13} className={styles.icon} aria-hidden="true" />
-          <span>Tasks</span>
+          <span>{t('chat.todo.title')}</span>
         </span>
         <span className={styles.count}>
           {doneCount}/{totalCount}
@@ -67,7 +69,7 @@ export function TodoCard({
       </div>
 
       {totalCount === 0 ? (
-        <p className={styles.cleared}>Task list cleared.</p>
+        <p className={styles.cleared}>{t('chat.todo.cleared')}</p>
       ) : (
         <>
           <div className={styles.barTrack} aria-hidden="true">

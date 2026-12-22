@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { useI18n } from '../i18n.tsx'
 import { cn } from './cn.ts'
 import {
   escapeClosesPopoverFirst,
@@ -192,6 +193,7 @@ export function DialogContent({
   onPointerDownOutside,
   ...props
 }: DialogContentProps) {
+  const { t } = useI18n()
   const overlayId = useId()
   const dialog = useContext(DialogContext)
   const open = dialog ? dialog.open : null
@@ -248,7 +250,7 @@ export function DialogContent({
         </div>
         <DialogPrimitive.Close
           className="-mt-0.5 -mr-1 grid size-6 flex-none place-items-center rounded-[var(--vela-radius-round)] border-0 bg-transparent p-0 text-muted cursor-default hover:bg-fill-quiet hover:text-ink active:bg-surface-active"
-          aria-label="Close dialog"
+          aria-label={t('common.dialog.close')}
         >
           <X size={16} aria-hidden="true" />
         </DialogPrimitive.Close>

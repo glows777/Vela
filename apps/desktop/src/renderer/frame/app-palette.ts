@@ -5,6 +5,10 @@ import type {
   ThemePreference,
 } from '../../shared/bridge.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import {
+  createTranslator,
+  type SupportedLocale,
+} from '../../shared/i18n/index.ts'
 import { THEME_PRESET_LIST } from '../../shared/theme-palettes.ts'
 import { agentDisplayName } from '../components/agent-icon.tsx'
 import { projectName, sessionProjectId, visibleSession } from '../format.ts'
@@ -14,12 +18,21 @@ import {
   herdrTerminalTone,
 } from '../herdr/herdr-sidebar-model.ts'
 import { formatHerdrCwd } from '../herdr/view-helpers.ts'
+import { getLocaleState } from '../i18n.tsx'
 import type { ProjectSettingsTab } from '../project/project-settings.tsx'
 import type { SettingsSection } from '../settings/settings-page.tsx'
 import { resolveRenderedThemeMode } from '../theme.ts'
 import type { CommandPaletteItem } from './command-palette-model.ts'
 
 const MAX_FINISHED_AGENTS_IN_PALETTE = 20
+
+const PRESET_DESC_KEYS = {
+  mono: 'nav.theme.presetDesc.mono',
+  vela: 'nav.theme.presetDesc.vela',
+  linen: 'nav.theme.presetDesc.linen',
+  pacific: 'nav.theme.presetDesc.pacific',
+  dusk: 'nav.theme.presetDesc.dusk',
+} as const
 
 function agentPaletteTone(
   terminal: HerdrTerminal,
@@ -39,6 +52,7 @@ function sessionTone(
 }
 
 export function buildAppPaletteItems({
+  locale = getLocaleState().locale,
   projects,
   sessions,
   herdrSnapshot,
@@ -75,6 +89,7 @@ export function buildAppPaletteItems({
   appearance,
   updateAppearance,
 }: {
+  locale?: SupportedLocale
   projects: readonly Project[]
   sessions: Readonly<Record<string, Session>>
   herdrSnapshot?: HerdrSnapshot
@@ -111,14 +126,22 @@ export function buildAppPaletteItems({
   appearance?: ThemeAppearance
   updateAppearance?: (patch: Partial<ThemeAppearance>) => void
 }): CommandPaletteItem[] {
+  const t = createTranslator(locale)
+  const tEn = createTranslator('en')
+  const bi = (labelEn: string, kwEn: string, kwLoc: string) =>
+    locale === 'en' ? kwEn : [labelEn, kwEn, kwLoc].filter(Boolean).join(' ')
+
   const projectMap = new Map(projects.map((item) => [item.id, item]))
   const projectItems: CommandPaletteItem[] = projects.map((item) => ({
     id: `project:${item.id}`,
     group: 'Projects',
-    label: projectName(item),
-    detail: item.channel === 'local' ? item.cwd : 'Lark',
+    label: projectName(item, locale),
+    detail: item.channel === 'local' ? item.cwd : t('common.channel.lark'),
     iconKind: item.channel === 'lark' ? 'lark' : 'local',
-    keywords: item.channel,
+    keywords:
+      item.channel === 'lark'
+        ? bi('lark', 'lark', '飞书 群组')
+        : bi('local', 'local', '本地 项目'),
     onSelect: () => openProjectPage(item.id),
   }))
 
@@ -127,13 +150,13 @@ export function buildAppPaletteItems({
     herdrConnected && herdrSnapshot && openAgent
       ? (() => {
           const live = herdrSnapshot.terminals
-            .filter((t) => t.state === 'live')
+            .filter((term) => term.state === 'live')
             .sort(
               (a, b) =>
                 (b.status_ms ?? b.created_ms) - (a.status_ms ?? a.created_ms),
             )
           const finished = herdrSnapshot.terminals
-            .filter((t) => t.state !== 'live')
+            .filter((term) => term.state !== 'live')
             .sort(
               (a, b) =>
                 (b.finished_ms ?? b.status_ms ?? b.created_ms) -
@@ -146,7 +169,9 @@ export function buildAppPaletteItems({
             const detail = [
               agentDisplayName(engineTag),
               terminal.machine ?? undefined,
-              terminal.state !== 'live' ? 'Finished' : undefined,
+              terminal.state !== 'live'
+                ? t('common.status.finished')
+                : undefined,
               formatHerdrCwd(cwd),
             ]
               .filter(Boolean)
@@ -165,8 +190,9 @@ export function buildAppPaletteItems({
                 terminal.title,
                 engineTag,
                 terminal.engine ?? '',
-                terminal.machine ?? 'local',
+                terminal.machine ?? (locale === 'en' ? 'local' : 'local 本地'),
                 cwd,
+                locale === 'en' ? '' : '终端 代理',
               ]
                 .filter(Boolean)
                 .join(' '),
@@ -193,15 +219,28 @@ export function buildAppPaletteItems({
       return {
         id: `session:${item.sessionId}`,
         group: 'Sessions',
-        label: item.isHub ? 'Main session' : item.task || 'New session',
-        detail: owner ? projectName(owner) : undefined,
+        label: item.isHub
+          ? t('common.session.main')
+          : item.task || t('common.session.new'),
+        detail: owner ? projectName(owner, locale) : undefined,
         iconKind: 'session',
         tone: sessionTone(item.state),
-        keywords: item.channel,
+        keywords: [
+          item.channel,
+          item.isHub && locale !== 'en' ? 'Main session 主会话' : '',
+        ]
+          .filter(Boolean)
+          .join(' '),
         onSelect: () => openSession(pid, item.sessionId),
       }
     })
 
+  const activeProjectName = activeProject
+    ? projectName(activeProject, locale)
+    : ''
+  const activeProjectNameEn = activeProject
+    ? projectName(activeProject, 'en')
+    : ''
   const contextualCommands: CommandPaletteItem[] = activeProject
     ? [
         ...(openNewMainSession &&
@@ -220,10 +259,17 @@ export function buildAppPaletteItems({
               {
                 id: 'cmd:new-main-session',
                 group: 'Commands' as const,
-                label: `New Main session… · ${projectName(activeProject)}`,
+                label: t('nav.palette.cmd.newMainSession', {
+                  project: activeProjectName,
+                }),
                 iconKind: 'new' as const,
-                keywords:
-                  'new main session restart coordinator reset fresh conversation',
+                keywords: bi(
+                  tEn('nav.palette.cmd.newMainSession', {
+                    project: activeProjectNameEn,
+                  }),
+                  tEn('nav.palette.cmd.newMainSessionKeywords'),
+                  t('nav.palette.cmd.newMainSessionKeywords'),
+                ),
                 onSelect: () => openNewMainSession(activeProject),
               },
             ]
@@ -231,45 +277,86 @@ export function buildAppPaletteItems({
         {
           id: 'cmd:project-settings',
           group: 'Commands' as const,
-          label: `Project Settings · ${projectName(activeProject)}`,
+          label: t('nav.palette.cmd.projectSettings', {
+            project: activeProjectName,
+          }),
           iconKind: 'settings' as const,
-          keywords: 'project settings model instructions memory routines',
+          keywords: bi(
+            tEn('nav.palette.cmd.projectSettings', {
+              project: activeProjectNameEn,
+            }),
+            tEn('nav.palette.cmd.projectSettingsKeywords'),
+            t('nav.palette.cmd.projectSettingsKeywords'),
+          ),
           onSelect: () => openProjectSettings(activeProject.id, 'general'),
         },
         {
           id: 'cmd:project-instructions',
           group: 'Commands' as const,
-          label: 'Project Instructions (AGENTS.md)',
+          label: t('nav.palette.cmd.projectInstructions'),
           iconKind: 'settings' as const,
-          keywords: 'agents.md instructions prompt rules',
+          keywords: bi(
+            tEn('nav.palette.cmd.projectInstructions'),
+            tEn('nav.palette.cmd.projectInstructionsKeywords'),
+            t('nav.palette.cmd.projectInstructionsKeywords'),
+          ),
           onSelect: () => openProjectSettings(activeProject.id, 'instructions'),
         },
         {
           id: 'cmd:project-environment',
           group: 'Commands' as const,
-          label: 'Project Environment & Sandbox',
+          label: t('nav.palette.cmd.projectEnvironment'),
           iconKind: 'settings' as const,
-          keywords: 'docker sandbox skills mcp prompts',
+          keywords: bi(
+            tEn('nav.palette.cmd.projectEnvironment'),
+            tEn('nav.palette.cmd.projectEnvironmentKeywords'),
+            t('nav.palette.cmd.projectEnvironmentKeywords'),
+          ),
           onSelect: () => openProjectSettings(activeProject.id, 'environment'),
         },
       ]
     : []
 
+  const activeAgentTitle =
+    activeAgent && herdrSnapshot
+      ? herdrDisplayTitle(activeAgent, herdrSnapshot)
+      : ''
   const agentContextualCommands: CommandPaletteItem[] =
     activeAgent && herdrSnapshot?.herdrAppAvailable && openAgentInHerdr
       ? [
           {
             id: 'cmd:open-in-herdr',
             group: 'Commands',
-            label: `Open in Herdr · ${herdrDisplayTitle(activeAgent, herdrSnapshot)}`,
+            label: t('nav.palette.cmd.openInHerdr', {
+              agent: activeAgentTitle,
+            }),
             iconKind: 'agent',
-            keywords: `herdr terminal focus ${activeAgent.address}`,
+            keywords: `${bi(
+              tEn('nav.palette.cmd.openInHerdr', { agent: activeAgentTitle }),
+              tEn('nav.palette.cmd.openInHerdrKeywords'),
+              t('nav.palette.cmd.openInHerdrKeywords'),
+            )} ${activeAgent.address}`,
             onSelect: () => openAgentInHerdr(activeAgent.address),
           },
         ]
       : []
 
   const altMod = mod === '⌘' ? '⌥⌘' : 'Alt+Ctrl+'
+  const panelLabelKey =
+    activeProject?.channel === 'local'
+      ? panelOpen
+        ? 'nav.palette.cmd.hideThreadsDrawer'
+        : 'nav.palette.cmd.showThreadsDrawer'
+      : panelOpen
+        ? 'nav.palette.cmd.hideSessionsDrawer'
+        : 'nav.palette.cmd.showSessionsDrawer'
+  const sidebarLabelKey = sidebarCollapsed
+    ? 'nav.palette.cmd.showSidebar'
+    : 'nav.palette.cmd.hideSidebar'
+  const inspectorLabelKey = inspectorOpen
+    ? 'nav.palette.cmd.hideInspector'
+    : 'nav.palette.cmd.showInspector'
+
   const commands: CommandPaletteItem[] = [
     ...contextualCommands,
     ...agentContextualCommands,
@@ -278,9 +365,13 @@ export function buildAppPaletteItems({
           {
             id: 'cmd:new-agent',
             group: 'Commands' as const,
-            label: 'New agent…',
+            label: t('nav.palette.cmd.newAgent'),
             iconKind: 'agent' as const,
-            keywords: 'launch herdr cli claude agy codex pi shell',
+            keywords: bi(
+              tEn('nav.palette.cmd.newAgent'),
+              tEn('nav.palette.cmd.newAgentKeywords'),
+              t('nav.palette.cmd.newAgentKeywords'),
+            ),
             onSelect: openNewAgent,
           },
         ]
@@ -290,10 +381,14 @@ export function buildAppPaletteItems({
           {
             id: 'cmd:next-attention-agent',
             group: 'Commands' as const,
-            label: 'Agents: Jump to next needing input',
+            label: t('nav.palette.cmd.nextAttentionAgent'),
             shortcut: `${altMod}]`,
             iconKind: 'agent' as const,
-            keywords: 'herdr attention blocked approval unread waiting next',
+            keywords: bi(
+              tEn('nav.palette.cmd.nextAttentionAgent'),
+              tEn('nav.palette.cmd.nextAttentionAgentKeywords'),
+              t('nav.palette.cmd.nextAttentionAgentKeywords'),
+            ),
             onSelect: jumpNextAttentionAgent,
           },
         ]
@@ -303,9 +398,13 @@ export function buildAppPaletteItems({
           {
             id: 'cmd:next-agent',
             group: 'Commands' as const,
-            label: 'Agents: Next agent',
+            label: t('nav.palette.cmd.nextAgent'),
             iconKind: 'agent' as const,
-            keywords: 'herdr cycle switch next live agent',
+            keywords: bi(
+              tEn('nav.palette.cmd.nextAgent'),
+              tEn('nav.palette.cmd.nextAgentKeywords'),
+              t('nav.palette.cmd.nextAgentKeywords'),
+            ),
             onSelect: jumpNextAgent,
           },
         ]
@@ -315,9 +414,13 @@ export function buildAppPaletteItems({
           {
             id: 'cmd:prev-agent',
             group: 'Commands' as const,
-            label: 'Agents: Previous agent',
+            label: t('nav.palette.cmd.prevAgent'),
             iconKind: 'agent' as const,
-            keywords: 'herdr cycle switch previous live agent',
+            keywords: bi(
+              tEn('nav.palette.cmd.prevAgent'),
+              tEn('nav.palette.cmd.prevAgentKeywords'),
+              t('nav.palette.cmd.prevAgentKeywords'),
+            ),
             onSelect: jumpPrevAgent,
           },
         ]
@@ -325,51 +428,75 @@ export function buildAppPaletteItems({
     {
       id: 'cmd:new-session',
       group: 'Commands',
-      label: 'New session',
+      label: t('nav.palette.cmd.newSession'),
       shortcut: `${mod}N`,
       iconKind: 'new',
-      keywords: 'create compose chat thread',
+      keywords: bi(
+        tEn('nav.palette.cmd.newSession'),
+        tEn('nav.palette.cmd.newSessionKeywords'),
+        t('nav.palette.cmd.newSessionKeywords'),
+      ),
       onSelect: newSession,
     },
     {
       id: 'cmd:new-project',
       group: 'Commands',
-      label: 'New project',
+      label: t('nav.palette.cmd.newProject'),
       iconKind: 'local',
-      keywords: 'folder lark group add',
+      keywords: bi(
+        tEn('nav.palette.cmd.newProject'),
+        tEn('nav.palette.cmd.newProjectKeywords'),
+        t('nav.palette.cmd.newProjectKeywords'),
+      ),
       onSelect: openNewProject,
     },
     {
       id: 'cmd:home',
       group: 'Commands',
-      label: 'Go to Home',
+      label: t('nav.palette.cmd.goHome'),
       iconKind: 'home',
-      keywords: 'overview dashboard',
+      keywords: bi(
+        tEn('nav.palette.cmd.goHome'),
+        tEn('nav.palette.cmd.goHomeKeywords'),
+        t('nav.palette.cmd.goHomeKeywords'),
+      ),
       onSelect: goHome,
     },
     {
       id: 'cmd:routines',
       group: 'Commands',
-      label: 'Open Routines',
+      label: t('nav.palette.cmd.openRoutines'),
       iconKind: 'routines',
-      keywords: 'schedules timers',
+      keywords: bi(
+        tEn('nav.palette.cmd.openRoutines'),
+        tEn('nav.palette.cmd.openRoutinesKeywords'),
+        t('nav.palette.cmd.openRoutinesKeywords'),
+      ),
       onSelect: goRoutines,
     },
     {
       id: 'cmd:memory',
       group: 'Commands',
-      label: 'Open Memory',
+      label: t('nav.palette.cmd.openMemory'),
       iconKind: 'memory',
-      keywords: 'notes memory knowledge',
+      keywords: bi(
+        tEn('nav.palette.cmd.openMemory'),
+        tEn('nav.palette.cmd.openMemoryKeywords'),
+        t('nav.palette.cmd.openMemoryKeywords'),
+      ),
       onSelect: goMemory,
     },
     {
       id: 'cmd:toggle-sidebar',
       group: 'Commands',
-      label: sidebarCollapsed ? 'Show sidebar' : 'Hide sidebar',
+      label: t(sidebarLabelKey),
       shortcut: `${mod}\\`,
       iconKind: 'panel',
-      keywords: 'sidebar collapse expand navigation',
+      keywords: bi(
+        tEn(sidebarLabelKey),
+        tEn('nav.palette.cmd.sidebarKeywords'),
+        t('nav.palette.cmd.sidebarKeywords'),
+      ),
       onSelect: toggleSidebar,
     },
     ...(hasSessionsRail
@@ -377,17 +504,14 @@ export function buildAppPaletteItems({
           {
             id: 'cmd:toggle-panel',
             group: 'Commands' as const,
-            label:
-              activeProject?.channel === 'local'
-                ? panelOpen
-                  ? 'Hide Threads drawer'
-                  : 'Show Threads drawer'
-                : panelOpen
-                  ? 'Hide Sessions drawer'
-                  : 'Show Sessions drawer',
+            label: t(panelLabelKey),
             shortcut: `${shiftMod}I`,
             iconKind: 'panel' as const,
-            keywords: 'rail sidebar panel threads',
+            keywords: bi(
+              tEn(panelLabelKey),
+              tEn('nav.palette.cmd.panelKeywords'),
+              t('nav.palette.cmd.panelKeywords'),
+            ),
             onSelect: togglePanel,
           },
         ]
@@ -397,10 +521,14 @@ export function buildAppPaletteItems({
           {
             id: 'cmd:toggle-inspector',
             group: 'Commands' as const,
-            label: inspectorOpen ? 'Hide Inspector' : 'Show Inspector',
+            label: t(inspectorLabelKey),
             shortcut: `${mod}I`,
             iconKind: 'panel' as const,
-            keywords: 'inspector context compact todo boundary',
+            keywords: bi(
+              tEn(inspectorLabelKey),
+              tEn('nav.palette.cmd.inspectorKeywords'),
+              t('nav.palette.cmd.inspectorKeywords'),
+            ),
             onSelect: toggleInspector,
           },
         ]
@@ -408,26 +536,38 @@ export function buildAppPaletteItems({
     {
       id: 'cmd:settings',
       group: 'Commands',
-      label: 'Open Settings',
+      label: t('nav.palette.cmd.openSettings'),
       shortcut: `${mod},`,
       iconKind: 'settings',
-      keywords: 'preferences general',
+      keywords: bi(
+        tEn('nav.palette.cmd.openSettings'),
+        tEn('nav.palette.cmd.openSettingsKeywords'),
+        t('nav.palette.cmd.openSettingsKeywords'),
+      ),
       onSelect: openGeneralSettings,
     },
     {
       id: 'cmd:settings-models',
       group: 'Commands',
-      label: 'Settings: Models & API Keys',
+      label: t('nav.palette.cmd.settingsModels'),
       iconKind: 'settings',
-      keywords: 'models provider api key thinking openai anthropic',
+      keywords: bi(
+        tEn('nav.palette.cmd.settingsModels'),
+        tEn('nav.palette.cmd.settingsModelsKeywords'),
+        t('nav.palette.cmd.settingsModelsKeywords'),
+      ),
       onSelect: () => openSettingsSection('models'),
     },
     {
       id: 'cmd:settings-lark',
       group: 'Commands',
-      label: 'Settings: Lark',
+      label: t('nav.palette.cmd.settingsLark'),
       iconKind: 'lark',
-      keywords: 'lark feishu channel bot group chats',
+      keywords: bi(
+        tEn('nav.palette.cmd.settingsLark'),
+        tEn('nav.palette.cmd.settingsLarkKeywords'),
+        t('nav.palette.cmd.settingsLarkKeywords'),
+      ),
       onSelect: () => openSettingsSection('lark'),
     },
     ...(herdrSnapshot && herdrSnapshot.connection !== 'disabled'
@@ -435,9 +575,13 @@ export function buildAppPaletteItems({
           {
             id: 'cmd:settings-herdr',
             group: 'Commands' as const,
-            label: 'Settings: Herdr',
+            label: t('nav.palette.cmd.settingsHerdr'),
             iconKind: 'agent' as const,
-            keywords: 'herdr hc agents machines socket notifications hooks',
+            keywords: bi(
+              tEn('nav.palette.cmd.settingsHerdr'),
+              tEn('nav.palette.cmd.settingsHerdrKeywords'),
+              t('nav.palette.cmd.settingsHerdrKeywords'),
+            ),
             onSelect: () => openSettingsSection('herdr'),
           },
         ]
@@ -445,41 +589,61 @@ export function buildAppPaletteItems({
     {
       id: 'cmd:settings-artifacts',
       group: 'Commands',
-      label: 'Settings: Artifacts',
+      label: t('nav.palette.cmd.settingsArtifacts'),
       iconKind: 'settings',
-      keywords: 'artifacts preview diagrams interactive service',
+      keywords: bi(
+        tEn('nav.palette.cmd.settingsArtifacts'),
+        tEn('nav.palette.cmd.settingsArtifactsKeywords'),
+        t('nav.palette.cmd.settingsArtifactsKeywords'),
+      ),
       onSelect: () => openSettingsSection('artifacts'),
     },
     {
       id: 'cmd:settings-environments',
       group: 'Commands',
-      label: 'Settings: Environments',
+      label: t('nav.palette.cmd.settingsEnvironments'),
       iconKind: 'settings',
-      keywords: 'docker sandbox catalog skills mcp',
+      keywords: bi(
+        tEn('nav.palette.cmd.settingsEnvironments'),
+        tEn('nav.palette.cmd.settingsEnvironmentsKeywords'),
+        t('nav.palette.cmd.settingsEnvironmentsKeywords'),
+      ),
       onSelect: () => openSettingsSection('environments'),
     },
     {
       id: 'cmd:settings-logs',
       group: 'Commands',
-      label: 'Settings: Logs & Data',
+      label: t('nav.palette.cmd.settingsLogs'),
       iconKind: 'settings',
-      keywords: 'daemon log folder config auth',
+      keywords: bi(
+        tEn('nav.palette.cmd.settingsLogs'),
+        tEn('nav.palette.cmd.settingsLogsKeywords'),
+        t('nav.palette.cmd.settingsLogsKeywords'),
+      ),
       onSelect: () => openSettingsSection('logs'),
     },
     {
       id: 'cmd:settings-about',
       group: 'Commands',
-      label: 'Settings: About',
+      label: t('nav.palette.cmd.settingsAbout'),
       iconKind: 'settings',
-      keywords: 'about version license copyright diagnostics',
+      keywords: bi(
+        tEn('nav.palette.cmd.settingsAbout'),
+        tEn('nav.palette.cmd.settingsAboutKeywords'),
+        t('nav.palette.cmd.settingsAboutKeywords'),
+      ),
       onSelect: () => openSettingsSection('about'),
     },
     {
       id: 'cmd:theme-toggle',
       group: 'Commands',
-      label: 'Theme: Toggle Light / Dark',
+      label: t('nav.palette.cmd.themeToggle'),
       iconKind: 'theme',
-      keywords: 'appearance toggle flip dark light mode',
+      keywords: bi(
+        tEn('nav.palette.cmd.themeToggle'),
+        tEn('nav.palette.cmd.themeToggleKeywords'),
+        t('nav.palette.cmd.themeToggleKeywords'),
+      ),
       onSelect: () => {
         const resolved = resolveRenderedThemeMode(appearance?.theme ?? 'system')
         setTheme(resolved === 'dark' ? 'light' : 'dark')
@@ -488,62 +652,91 @@ export function buildAppPaletteItems({
     {
       id: 'cmd:theme-light',
       group: 'Commands',
-      label: 'Theme: Light',
+      label: t('nav.palette.cmd.themeLight'),
       iconKind: 'theme',
-      keywords: 'appearance warm light',
+      keywords: bi(
+        tEn('nav.palette.cmd.themeLight'),
+        tEn('nav.palette.cmd.themeLightKeywords'),
+        t('nav.palette.cmd.themeLightKeywords'),
+      ),
       onSelect: () => setTheme('light'),
     },
     {
       id: 'cmd:theme-dark',
       group: 'Commands',
-      label: 'Theme: Dark',
+      label: t('nav.palette.cmd.themeDark'),
       iconKind: 'theme',
-      keywords: 'appearance dark night',
+      keywords: bi(
+        tEn('nav.palette.cmd.themeDark'),
+        tEn('nav.palette.cmd.themeDarkKeywords'),
+        t('nav.palette.cmd.themeDarkKeywords'),
+      ),
       onSelect: () => setTheme('dark'),
     },
     {
       id: 'cmd:theme-system',
       group: 'Commands',
-      label: 'Theme: System',
+      label: t('nav.palette.cmd.themeSystem'),
       iconKind: 'theme',
-      keywords: 'appearance auto system',
+      keywords: bi(
+        tEn('nav.palette.cmd.themeSystem'),
+        tEn('nav.palette.cmd.themeSystemKeywords'),
+        t('nav.palette.cmd.themeSystemKeywords'),
+      ),
       onSelect: () => setTheme('system'),
     },
     {
       id: 'cmd:theme-high-contrast',
       group: 'Commands',
-      label: 'Theme: High contrast',
+      label: t('nav.palette.cmd.themeHighContrast'),
       iconKind: 'theme',
-      keywords: 'appearance high contrast hc accessibility',
+      keywords: bi(
+        tEn('nav.palette.cmd.themeHighContrast'),
+        tEn('nav.palette.cmd.themeHighContrastKeywords'),
+        t('nav.palette.cmd.themeHighContrastKeywords'),
+      ),
       onSelect: () => setTheme('high-contrast'),
     },
     ...(updateAppearance
       ? [
-          ...THEME_PRESET_LIST.map((preset) => ({
-            id: `cmd:theme-preset-${preset.id}`,
-            group: 'Commands' as const,
-            label: `Theme preset: ${preset.label}`,
-            detail: preset.description,
-            iconKind: 'theme' as const,
-            keywords: `theme palette preset color appearance ${preset.id} ${preset.label} ${preset.description}`,
-            onSelect: () =>
-              updateAppearance({
-                ...(resolveRenderedThemeMode(appearance?.theme ?? 'system') ===
-                'high-contrast'
-                  ? { theme: 'light' }
-                  : {}),
-                themePreset: preset.id,
-                themeAccent: '',
-              }),
-          })),
+          ...THEME_PRESET_LIST.map((preset) => {
+            const descKey = PRESET_DESC_KEYS[preset.id]
+            const localizedDesc = descKey ? t(descKey) : preset.description
+            return {
+              id: `cmd:theme-preset-${preset.id}`,
+              group: 'Commands' as const,
+              label: t('nav.palette.cmd.themePreset', { label: preset.label }),
+              detail: localizedDesc,
+              iconKind: 'theme' as const,
+              keywords: `${bi(
+                tEn('nav.palette.cmd.themePreset', { label: preset.label }),
+                `${tEn('nav.palette.cmd.themePresetKeywords')} ${preset.id} ${preset.label} ${preset.description}`,
+                t('nav.palette.cmd.themePresetKeywords'),
+              )}`,
+              onSelect: () =>
+                updateAppearance({
+                  ...(resolveRenderedThemeMode(
+                    appearance?.theme ?? 'system',
+                  ) === 'high-contrast'
+                    ? { theme: 'light' }
+                    : {}),
+                  themePreset: preset.id,
+                  themeAccent: '',
+                }),
+            }
+          }),
           ...(appearance?.themeAccent
             ? [
                 {
                   id: 'cmd:theme-reset-accent',
                   group: 'Commands' as const,
-                  label: 'Theme: Reset custom color',
+                  label: t('nav.palette.cmd.themeResetAccent'),
                   iconKind: 'theme' as const,
-                  keywords: 'theme accent custom color reset default',
+                  keywords: bi(
+                    tEn('nav.palette.cmd.themeResetAccent'),
+                    tEn('nav.palette.cmd.themeResetAccentKeywords'),
+                    t('nav.palette.cmd.themeResetAccentKeywords'),
+                  ),
                   onSelect: () => updateAppearance({ themeAccent: '' }),
                 },
               ]

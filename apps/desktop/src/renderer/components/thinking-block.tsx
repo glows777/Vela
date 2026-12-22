@@ -1,5 +1,6 @@
 import { ChevronRight } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
+import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { StatusMark } from '../ui/status-mark.tsx'
@@ -66,6 +67,7 @@ export function ThinkingBlock({
   sessionId: string
   blockId: string
 }) {
+  const { t } = useI18n()
   const readOpen = () => thinkingOpen(sessionId, blockId)
   const open = useSyncExternalStore(subscribeThinkingOpen, readOpen, readOpen)
   const focusClaim = useSyncExternalStore(
@@ -191,7 +193,7 @@ export function ThinkingBlock({
         />
         <StatusShimmer
           className={styles.label}
-          label={active ? 'Thinking…' : 'Thought'}
+          label={active ? t('chat.live.thinking') : t('chat.live.thought')}
           active={active}
         />
         <ChevronRight

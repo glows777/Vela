@@ -18,6 +18,7 @@ import {
   encodeAssistantImageSentinel,
   parseAssistantImageMarkdownTarget,
 } from '../../shared/assistant-images.ts'
+import { useI18n } from '../i18n.tsx'
 import { vela } from '../vela.ts'
 import { CodeBlock } from './code-block.tsx'
 import {
@@ -86,6 +87,7 @@ function MessageLink({
   href,
   node,
 }: ComponentPropsWithoutRef<'a'> & ExtraProps) {
+  const { t } = useI18n()
   const [failed, setFailed] = useState(false)
   const mediaLayout = useContext(InlineMediaLayoutContext)
   const localImagePath = decodeAssistantImageSentinel(href)
@@ -130,7 +132,9 @@ function MessageLink({
       >
         {children}
       </a>
-      {failed ? <span role="status"> Could not open link.</span> : null}
+      {failed ? (
+        <span role="status"> {t('chat.markdown.linkOpenError')}</span>
+      ) : null}
     </>
   )
 }

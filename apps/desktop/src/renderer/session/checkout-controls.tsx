@@ -4,6 +4,7 @@ import {
   type CheckoutPreview,
   hasCheckoutChanges,
 } from '../../shared/worktree.ts'
+import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { Dialog, DialogContent } from '../ui/dialog.tsx'
 import { vela } from '../vela.ts'
@@ -57,33 +58,43 @@ export function CheckoutBadge({
   /** Thread headers: say only what needs a look (a linked PR, uncommitted changes); the branch moves to the tooltip. */
   quiet?: boolean
 }) {
+  const { t } = useI18n()
   const navigation = useContext(InspectorNavigation)
   const result = useCheckoutPreview(session, true)
   if (!session.worktreeId) return null
   const preview = result?.preview
   const pr = preview?.linkedPrUrl?.match(/\/pull\/(\d+)/)?.[1]
+  const showChangesAria = t('chat.checkout.badgeShowChanges', {
+    name: session.task || t('chat.checkout.sessionFallback'),
+  })
   if (quiet) {
     const dirty = Boolean(preview && hasCheckoutChanges(preview))
     if (!preview?.linkedPrUrl && !dirty) return null
     return (
       <button
         type="button"
-        aria-label={`Show changes for ${session.task || 'session'}`}
+        aria-label={showChangesAria}
         onClick={() => navigation?.openChanges(session.sessionId)}
         className={styles.badgeQuiet}
         title={[
           preview?.branch,
-          dirty ? 'Dirty' : undefined,
+          dirty ? t('chat.checkout.badgeDirty') : undefined,
           preview?.linkedPrUrl,
         ]
           .filter(Boolean)
           .join(' · ')}
       >
         <span className={styles.badgePrimary}>
-          {preview?.linkedPrUrl ? (pr ? `PR #${pr}` : 'Linked PR') : 'Changes'}
+          {preview?.linkedPrUrl
+            ? pr
+              ? `PR #${pr}`
+              : t('chat.checkout.badgeLinkedPr')
+            : t('chat.checkout.badgeChanges')}
         </span>
         {preview?.linkedPrUrl && dirty ? (
-          <span className={styles.badgeQuietMeta}>· Dirty</span>
+          <span className={styles.badgeQuietMeta}>
+            {t('chat.checkout.badgeDirtyMeta')}
+          </span>
         ) : null}
       </button>
     )
@@ -91,7 +102,7 @@ export function CheckoutBadge({
   return (
     <button
       type="button"
-      aria-label={`Show changes for ${session.task || 'session'}`}
+      aria-label={showChangesAria}
       onClick={() => navigation?.openChanges(session.sessionId)}
       className={styles.badge}
       title={
@@ -103,15 +114,17 @@ export function CheckoutBadge({
         {preview
           ? `⎇ ${preview.branch}`
           : result?.error
-            ? 'Worktree unavailable'
-            : 'Worktree…'}
+            ? t('chat.checkout.badgeUnavailable')
+            : t('chat.checkout.badgeLoading')}
       </span>
       {preview && hasCheckoutChanges(preview) && (
-        <span className={styles.badgeMeta}>· Dirty</span>
+        <span className={styles.badgeMeta}>
+          {t('chat.checkout.badgeDirtyMeta')}
+        </span>
       )}
       {preview?.linkedPrUrl && (
         <span className={styles.badgeMeta}>
-          · {pr ? `PR #${pr}` : 'Linked PR'}
+          · {pr ? `PR #${pr}` : t('chat.checkout.badgeLinkedPr')}
         </span>
       )}
     </button>
@@ -152,11 +165,14 @@ function CheckoutDialog({
   question: CheckoutQuestion
   close: (preview?: CheckoutPreview) => void
 }) {
+  const { t } = useI18n()
   const result = useCheckoutPreview(question.session)
   const preview = result?.preview
   const dirty = preview && hasCheckoutChanges(preview)
   const resolving = question.action === 'Resolve'
-  const title = resolving ? 'Resolve thread' : 'Delete session and worktree'
+  const title = resolving
+    ? t('chat.checkout.resolveTitle')
+    : t('chat.checkout.deleteTitle')
   return (
     <Dialog
       open
@@ -168,8 +184,8 @@ function CheckoutDialog({
         title={title}
         description={
           resolving
-            ? 'Resolving closes the checkout and keeps the thread history.'
-            : 'Deleting removes the session, its messages and its checkout.'
+            ? t('chat.checkout.resolveDesc')
+            : t('chat.checkout.deleteDesc')
         }
       >
         {result?.error ? (
@@ -178,18 +194,24 @@ function CheckoutDialog({
           <div className={styles.preview}>
             <strong>⎇ {preview.branch}</strong>
             {preview.status === 'archived' ? (
-              <p>The checkout is archived.</p>
+              <p>{t('chat.checkout.archived')}</p>
             ) : (
               <>
                 {preview.mergeState === 'unmerged' && (
-                  <p>The branch has commits outside {preview.baseRef}.</p>
+                  <p>
+                    {t('chat.checkout.unmerged', { baseRef: preview.baseRef })}
+                  </p>
                 )}
                 {preview.mergeState === 'unknown' && (
-                  <p>Merge status is unknown for {preview.baseRef}.</p>
+                  <p>
+                    {t('chat.checkout.mergeUnknown', {
+                      baseRef: preview.baseRef,
+                    })}
+                  </p>
                 )}
                 {preview.changedPaths.length > 0 && (
                   <div>
-                    <strong>Changed files</strong>
+                    <strong>{t('chat.checkout.changedFiles')}</strong>
                     <ul>
                       {preview.changedPaths.map((path) => (
                         <li key={path}>
@@ -201,7 +223,7 @@ function CheckoutDialog({
                 )}
                 {preview.atRiskLocalFiles.length > 0 && (
                   <div>
-                    <strong>Local files at risk</strong>
+                    <strong>{t('chat.checkout.atRiskLocalFiles')}</strong>
                     <ul>
                       {preview.atRiskLocalFiles.map((path) => (
                         <li key={path}>
@@ -214,20 +236,20 @@ function CheckoutDialog({
                 {dirty && (
                   <p>
                     {resolving
-                      ? 'Save or revert the changes before resolving.'
-                      : 'Deleting discards the listed checkout changes.'}
+                      ? t('chat.checkout.resolveDirtyNote')
+                      : t('chat.checkout.deleteDirtyNote')}
                   </p>
                 )}
-                {!dirty && <p>No uncommitted changes.</p>}
+                {!dirty && <p>{t('chat.checkout.noUncommitted')}</p>}
               </>
             )}
           </div>
         ) : (
-          <p role="status">Checking worktree…</p>
+          <p role="status">{t('chat.checkout.checking')}</p>
         )}
         <footer className={styles.actions}>
           <Button variant="secondary" onClick={() => close()}>
-            Cancel
+            {t('common.action.cancel')}
           </Button>
           <Button
             variant={resolving ? 'primary' : 'danger'}
@@ -239,10 +261,10 @@ function CheckoutDialog({
             onClick={() => preview && close(preview)}
           >
             {resolving
-              ? 'Resolve thread'
+              ? t('chat.checkout.resolveTitle')
               : dirty
-                ? 'Delete and discard changes'
-                : 'Delete session'}
+                ? t('chat.checkout.deleteAndDiscard')
+                : t('chat.session.deleteTitle')}
           </Button>
         </footer>
       </DialogContent>

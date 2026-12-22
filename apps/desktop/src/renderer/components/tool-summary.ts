@@ -3,6 +3,11 @@ import type {
   MessageToolCall,
   ReplyBlock,
 } from '../../shared/bridge.ts'
+import {
+  createTranslator,
+  type SupportedLocale,
+} from '../../shared/i18n/index.ts'
+import { getLocaleState } from '../i18n.tsx'
 
 type ToolCategory =
   | 'command'
@@ -72,7 +77,11 @@ export function extractRawToolArg(name: string, input: unknown): string {
   return ''
 }
 
-export function normalizeToolDisplay(tool: MessageToolCall): NormalizedTool {
+export function normalizeToolDisplay(
+  tool: MessageToolCall,
+  locale: SupportedLocale = getLocaleState().locale,
+): NormalizedTool {
+  const t = createTranslator(locale)
   const rawArg = extractRawToolArg(tool.name, tool.input)
   const lower = tool.name.toLowerCase()
 
@@ -82,16 +91,16 @@ export function normalizeToolDisplay(tool: MessageToolCall): NormalizedTool {
     lower === 'run_command'
   ) {
     return {
-      kind: 'Shell',
+      kind: t('chat.tool.kindShell'),
       category: 'command',
       arg: stripShellWrapper(rawArg),
     }
   }
   if (lower === 'websearch' || lower === 'web_search') {
-    return { kind: 'Web search', category: 'web', arg: rawArg }
+    return { kind: t('chat.tool.kindWebSearch'), category: 'web', arg: rawArg }
   }
   if (lower === 'read' || lower === 'read_file' || lower === 'view_file') {
-    return { kind: 'Read', category: 'read', arg: rawArg }
+    return { kind: t('chat.tool.kindRead'), category: 'read', arg: rawArg }
   }
   if (
     lower === 'edit' ||
@@ -103,7 +112,7 @@ export function normalizeToolDisplay(tool: MessageToolCall): NormalizedTool {
     lower === 'multi_replace_file_content' ||
     lower === 'write_to_file'
   ) {
-    return { kind: 'Edit', category: 'edit', arg: rawArg }
+    return { kind: t('chat.tool.kindEdit'), category: 'edit', arg: rawArg }
   }
   if (
     lower === 'grep' ||
@@ -115,7 +124,7 @@ export function normalizeToolDisplay(tool: MessageToolCall): NormalizedTool {
     lower === 'list_dir' ||
     lower === 'search_web'
   ) {
-    return { kind: 'Search', category: 'search', arg: rawArg }
+    return { kind: t('chat.tool.kindSearch'), category: 'search', arg: rawArg }
   }
   if (lower.startsWith('github.') || lower.startsWith('github_')) {
     const action = tool.name.slice(7)
@@ -141,7 +150,9 @@ export type ToolGroupSummary = {
 
 export function summarizeToolGroup(
   tools: readonly MessageToolCall[],
+  locale: SupportedLocale = getLocaleState().locale,
 ): ToolGroupSummary {
+  const t = createTranslator(locale)
   const counts: Record<ToolCategory, number> = {
     command: 0,
     read: 0,
@@ -157,7 +168,7 @@ export function summarizeToolGroup(
   let hasDuration = false
 
   for (const tool of tools) {
-    const { category } = normalizeToolDisplay(tool)
+    const { category } = normalizeToolDisplay(tool, locale)
     counts[category]++
     if (tool.status === 'error' || tool.isError) failedCount++
     if (tool.durationMs !== undefined && Number.isFinite(tool.durationMs)) {
@@ -167,34 +178,34 @@ export function summarizeToolGroup(
   }
 
   const phrases: string[] = []
-  const plural = (n: number, one: string, many: string) =>
-    n === 1 ? `1 ${one}` : `${n} ${many}`
-
   if (counts.command)
-    phrases.push(`ran ${plural(counts.command, 'command', 'commands')}`)
+    phrases.push(t('chat.tool.summaryRanCommands', { count: counts.command }))
   if (counts.script)
-    phrases.push(`ran ${plural(counts.script, 'script', 'scripts')}`)
-  if (counts.read) phrases.push(`read ${plural(counts.read, 'file', 'files')}`)
+    phrases.push(t('chat.tool.summaryRanScripts', { count: counts.script }))
+  if (counts.read)
+    phrases.push(t('chat.tool.summaryReadFiles', { count: counts.read }))
   if (counts.edit)
-    phrases.push(`edited ${plural(counts.edit, 'file', 'files')}`)
+    phrases.push(t('chat.tool.summaryEditedFiles', { count: counts.edit }))
   if (counts.search)
-    phrases.push(`searched ${plural(counts.search, 'time', 'times')}`)
+    phrases.push(t('chat.tool.summarySearched', { count: counts.search }))
   if (counts.web)
     phrases.push(
       counts.web === 1
-        ? 'searched the web'
-        : `searched the web (${counts.web})`,
+        ? t('chat.tool.summarySearchedWebOne')
+        : t('chat.tool.summarySearchedWebMany', { count: counts.web }),
     )
   if (counts.github)
     phrases.push(
-      counts.github === 1 ? 'used GitHub' : `used GitHub (${counts.github})`,
+      counts.github === 1
+        ? t('chat.tool.summaryUsedGithubOne')
+        : t('chat.tool.summaryUsedGithubMany', { count: counts.github }),
     )
   if (counts.other)
-    phrases.push(`used ${plural(counts.other, 'tool', 'tools')}`)
+    phrases.push(t('chat.tool.summaryUsedTools', { count: counts.other }))
 
   const rawLabel = phrases.length
-    ? phrases.join(', ')
-    : `used ${plural(tools.length, 'tool', 'tools')}`
+    ? phrases.join(t('chat.tool.listSep'))
+    : t('chat.tool.summaryUsedTools', { count: tools.length })
   const label = rawLabel[0]!.toUpperCase() + rawLabel.slice(1)
 
   const icon: ToolGroupSummary['icon'] =
@@ -215,33 +226,46 @@ export function summarizeToolGroup(
   }
 }
 
-function formatTurnDuration(ms?: number): string {
+function formatTurnDuration(
+  ms: number | undefined,
+  locale: SupportedLocale,
+): string {
   if (ms === undefined || !Number.isFinite(ms) || ms < 0) return ''
-  if (ms < 1000) return '<1s'
+  const t = createTranslator(locale)
+  if (ms < 1000) return t('chat.tool.durSubSecond')
   const totalSeconds = Math.round(ms / 1000)
-  if (totalSeconds < 60) return `${totalSeconds}s`
+  if (totalSeconds < 60)
+    return t('chat.tool.durSeconds', { seconds: totalSeconds })
   const minutes = Math.floor(totalSeconds / 60)
   const seconds = totalSeconds % 60
   if (minutes < 60)
-    return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`
+    return seconds > 0
+      ? t('chat.tool.durMinutesSeconds', { minutes, seconds })
+      : t('chat.tool.durMinutes', { minutes })
   const hours = Math.floor(minutes / 60)
   const remMinutes = minutes % 60
-  return remMinutes > 0 ? `${hours}h ${remMinutes}m` : `${hours}h`
+  return remMinutes > 0
+    ? t('chat.tool.durHoursMinutes', { hours, minutes: remMinutes })
+    : t('chat.tool.durHours', { hours })
 }
 
-export function formatRollupLabel(opts: {
-  durationMs?: number
-  toolCount: number
-  hasCommentary: boolean
-}): string {
-  const dur = formatTurnDuration(opts.durationMs)
-  if (dur) return `Worked for ${dur}`
+export function formatRollupLabel(
+  opts: {
+    durationMs?: number
+    toolCount: number
+    hasCommentary: boolean
+  },
+  locale: SupportedLocale = getLocaleState().locale,
+): string {
+  const t = createTranslator(locale)
+  const dur = formatTurnDuration(opts.durationMs, locale)
+  if (dur) return t('chat.tool.rollupWorkedFor', { duration: dur })
   if (opts.toolCount > 0) {
-    return opts.toolCount === 1
-      ? 'Worked · 1 step'
-      : `Worked · ${opts.toolCount} steps`
+    return t('chat.tool.rollupWorkedSteps', { count: opts.toolCount })
   }
-  return opts.hasCommentary ? 'Worked' : 'Thought'
+  return opts.hasCommentary
+    ? t('chat.tool.rollupWorked')
+    : t('chat.live.thought')
 }
 
 export type StepBlockIconKind =
@@ -251,10 +275,6 @@ export type StepBlockIconKind =
   | 'wrench'
   | 'thinking'
 
-function pluralUnit(n: number, one: string, many: string): string {
-  return n === 1 ? `1 ${one}` : `${n} ${many}`
-}
-
 /**
  * Formats a concise single-line summary for tools inside a flat `ActivityStepBlock`,
  * e.g. `Ran 1 command, 2 other steps` (settled) or `Running 1 command, 2 other steps` (live).
@@ -262,31 +282,38 @@ function pluralUnit(n: number, one: string, many: string): string {
 export function formatCompactStepTools(
   tools: readonly MessageToolCall[],
   live = false,
+  locale: SupportedLocale = getLocaleState().locale,
 ): string {
   if (tools.length === 0) return ''
+  const t = createTranslator(locale)
   let commandCount = 0
   const categories = new Set<ToolCategory>()
   for (const tool of tools) {
-    const { category } = normalizeToolDisplay(tool)
+    const { category } = normalizeToolDisplay(tool, locale)
     categories.add(category)
     if (category === 'command') commandCount++
   }
   const otherSteps = tools.length - commandCount
   if (commandCount > 0 && otherSteps > 0) {
-    const verb = live ? 'Running' : 'Ran'
-    return `${verb} ${pluralUnit(commandCount, 'command', 'commands')}, ${pluralUnit(otherSteps, 'other step', 'other steps')}`
+    const commands = t(
+      live ? 'chat.tool.runningCommands' : 'chat.tool.ranCommands',
+      { count: commandCount },
+    )
+    const other = t('chat.tool.otherSteps', { count: otherSteps })
+    return t('chat.tool.ranCommandsAndOther', { commands, other })
   }
   if (commandCount > 0) {
-    const verb = live ? 'Running' : 'Ran'
-    return `${verb} ${pluralUnit(commandCount, 'command', 'commands')}`
+    return t(live ? 'chat.tool.runningCommands' : 'chat.tool.ranCommands', {
+      count: commandCount,
+    })
   }
   if (live) {
-    return `Running ${pluralUnit(tools.length, 'step', 'steps')}`
+    return t('chat.tool.runningSteps', { count: tools.length })
   }
   if (categories.size === 1) {
-    return summarizeToolGroup(tools).label
+    return summarizeToolGroup(tools, locale).label
   }
-  return `Completed ${pluralUnit(tools.length, 'step', 'steps')}`
+  return t('chat.tool.completedSteps', { count: tools.length })
 }
 
 /**
@@ -297,48 +324,70 @@ export function formatCompactStepTools(
  * - `Ran 1 command, 2 other steps`
  * - `Worked for 10s · Ran 1 command, 1 other step`
  */
-export function formatStepBlockLabel(opts: {
-  tools?: readonly MessageToolCall[]
-  toolCount?: number
-  hasThinking?: boolean
-  hasCommentary?: boolean
-  durationMs?: number
-  live?: boolean
-}): string {
-  const dur = formatTurnDuration(opts.durationMs)
+export function formatStepBlockLabel(
+  opts: {
+    tools?: readonly MessageToolCall[]
+    toolCount?: number
+    hasThinking?: boolean
+    hasCommentary?: boolean
+    durationMs?: number
+    live?: boolean
+  },
+  locale: SupportedLocale = getLocaleState().locale,
+): string {
+  const t = createTranslator(locale)
+  const dur = formatTurnDuration(opts.durationMs, locale)
   const toolList = opts.tools ?? []
   const count = toolList.length > 0 ? toolList.length : (opts.toolCount ?? 0)
   const toolPhrase =
     toolList.length > 0
-      ? formatCompactStepTools(toolList, Boolean(opts.live))
+      ? formatCompactStepTools(toolList, Boolean(opts.live), locale)
       : count > 0
-        ? opts.live
-          ? `Running ${pluralUnit(count, 'step', 'steps')}`
-          : `Completed ${pluralUnit(count, 'step', 'steps')}`
+        ? t(opts.live ? 'chat.tool.runningSteps' : 'chat.tool.completedSteps', {
+            count,
+          })
         : ''
 
   if (opts.live) {
     if (toolPhrase) {
-      return opts.hasThinking ? `Thought · ${toolPhrase}…` : `${toolPhrase}…`
+      return opts.hasThinking
+        ? t('chat.tool.stepLiveThoughtTools', { tools: toolPhrase })
+        : t('chat.tool.stepLiveTools', { tools: toolPhrase })
     }
-    return opts.hasThinking ? 'Thinking…' : 'Working…'
+    return opts.hasThinking
+      ? t('chat.live.thinking')
+      : t('chat.tool.stepLiveWorking')
   }
 
   if (opts.hasThinking && toolPhrase) {
     return dur
-      ? `Thought for ${dur} · ${toolPhrase}`
-      : `Thought · ${toolPhrase}`
+      ? t('chat.tool.stepThoughtForAndTools', {
+          duration: dur,
+          tools: toolPhrase,
+        })
+      : t('chat.tool.stepThoughtAndTools', { tools: toolPhrase })
   }
   if (opts.hasThinking) {
-    return dur ? `Thought for ${dur}` : 'Thought'
+    return dur
+      ? t('chat.tool.stepThoughtFor', { duration: dur })
+      : t('chat.live.thought')
   }
   if (toolPhrase) {
-    return dur ? `Worked for ${dur} · ${toolPhrase}` : toolPhrase
+    return dur
+      ? t('chat.tool.rollupWorkedForAndTools', {
+          duration: dur,
+          tools: toolPhrase,
+        })
+      : toolPhrase
   }
   if (opts.hasCommentary) {
-    return dur ? `Worked for ${dur}` : 'Worked'
+    return dur
+      ? t('chat.tool.rollupWorkedFor', { duration: dur })
+      : t('chat.tool.rollupWorked')
   }
-  return dur ? `Thought for ${dur}` : 'Thought'
+  return dur
+    ? t('chat.tool.stepThoughtFor', { duration: dur })
+    : t('chat.live.thought')
 }
 
 export function pickStepBlockIcon(

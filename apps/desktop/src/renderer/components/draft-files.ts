@@ -3,6 +3,8 @@ import {
   isImageMimeType,
 } from '../../shared/attachment-mime.ts'
 import type { ComposerAttachment } from '../../shared/bridge.ts'
+import { createTranslator } from '../../shared/i18n/index.ts'
+import { getLocaleState } from '../i18n.tsx'
 
 export type DraftFile = {
   id: string
@@ -24,7 +26,12 @@ export function localFile(file: File): DraftFile {
   const id = crypto.randomUUID()
   const slot = { id, name, image }
   if (file.size > 20 * 1024 * 1024)
-    return { ...slot, error: 'Exceeds the 20 MiB attachment limit' }
+    return {
+      ...slot,
+      error: createTranslator(getLocaleState().locale)(
+        'chat.composer.attachLimit',
+      ),
+    }
   const metadata = {
     id,
     name,
@@ -45,7 +52,15 @@ export function localFile(file: File): DraftFile {
           ])
         }
         reader.onabort = reader.onerror = () =>
-          reject(reader.error ?? Error(`Could not read ${name}`))
+          reject(
+            reader.error ??
+              Error(
+                createTranslator(getLocaleState().locale)(
+                  'chat.composer.attachReadError',
+                  { name },
+                ),
+              ),
+          )
         reader.readAsDataURL(file)
       }),
   }

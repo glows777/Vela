@@ -8,11 +8,16 @@ import {
 } from 'react'
 import type { Session } from '../../shared/bridge.ts'
 import {
+  createTranslator,
+  type SupportedLocale,
+} from '../../shared/i18n/index.ts'
+import {
   prunePersistedDrafts,
   requestSessionFocus,
 } from '../components/composer-drafts.ts'
 import { sessionProjectId } from '../format.ts'
 import { getHerdrSnapshot } from '../herdr/herdr-store.ts'
+import { getLocaleState } from '../i18n.tsx'
 import type { Panel } from '../panel.ts'
 import { useInspectorNavigation } from '../session/inspector-navigation.ts'
 import {
@@ -51,17 +56,19 @@ export const errorViewFor = (view: View): string =>
 export function pageHeadingFor(
   view: View,
   sessions: Record<string, Session>,
+  locale: SupportedLocale = getLocaleState().locale,
 ): { title?: string } {
-  if (view.name === 'routines') return { title: 'Routines' }
-  if (view.name === 'memory') return { title: 'Memory' }
-  if (view.name === 'settings') return { title: 'Settings' }
+  const t = createTranslator(locale)
+  if (view.name === 'routines') return { title: t('nav.page.routines') }
+  if (view.name === 'memory') return { title: t('nav.page.memory') }
+  if (view.name === 'settings') return { title: t('nav.page.settings') }
   if (view.name === 'agent') return { title: view.address }
   if (view.name === 'history') {
     return {
       title:
         sessions[view.target.sessionId]?.task ||
         view.target.sessionTitle ||
-        'Message',
+        t('nav.page.message'),
     }
   }
   return {}

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react'
 import type { ReplyBlock } from '../../shared/bridge.ts'
+import { useI18n } from '../i18n.tsx'
 import type { LiveStreamState } from '../session/stream-state.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { StatusShimmer } from '../ui/status-shimmer.tsx'
@@ -82,6 +83,7 @@ export function LiveStreamTurn({
   group?: boolean
   activeTodoToolId?: string | null
 }) {
+  const { t } = useI18n()
   const articleRef = useRef<HTMLElement>(null)
   const runId = stream?.runId
   useEffect(() => {
@@ -175,9 +177,9 @@ export function LiveStreamTurn({
     !thinking.trim() && !thinkingActive && !text.trim() && !tools.length
   if (waiting && suspended) return null
   const statusLabel = waiting
-    ? 'Waiting for response…'
+    ? t('chat.live.waiting')
     : activeThinking && !thinking.trim()
-      ? 'Thinking…'
+      ? t('chat.live.thinking')
       : undefined
 
   let blocks = rawBlocks
@@ -208,7 +210,7 @@ export function LiveStreamTurn({
           >
             <span className={styles.sender}>Vela</span>
             {group && !suspended ? (
-              <span className={styles.liveTag}>Live</span>
+              <span className={styles.liveTag}>{t('chat.live.liveTag')}</span>
             ) : null}
           </div>
         ) : null}

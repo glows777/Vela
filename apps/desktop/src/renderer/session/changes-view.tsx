@@ -3,6 +3,7 @@ import { LayoutGroup } from 'motion/react'
 import { Fragment, useEffect, useId, useRef, useState } from 'react'
 import type { Session } from '../../shared/bridge.ts'
 import type { SessionDiff, SessionDiffOptions } from '../../shared/worktree.ts'
+import { useI18n } from '../i18n.tsx'
 import { errorMessage } from '../store.ts'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { NavPill } from '../ui/nav-pill.tsx'
@@ -91,6 +92,7 @@ export function ChangesView({
   revision,
   hasWorktree,
 }: ChangesViewProps) {
+  const { t } = useI18n()
   const resolvedTargetKey = targetKey ?? session?.sessionId ?? ''
   const resolvedHasWorktree = hasWorktree ?? Boolean(session?.worktreeId)
   const [scope, setScope] = useState<SessionDiffOptions['scope']>(
@@ -120,25 +122,25 @@ export function ChangesView({
   )
   const patch = detail?.result?.patch
   return (
-    <section className={styles.changes} aria-label="Checkout changes">
+    <section className={styles.changes} aria-label={t('chat.changes.aria')}>
       <div className={styles.tools}>
         {resolvedHasWorktree ? (
           <MacSegmented
-            label="Diff scope"
+            label={t('chat.changes.scopeAria')}
             value={effectiveScope}
             onChange={setScope}
             options={[
-              { value: 'branch', label: 'Branch' },
-              { value: 'working', label: 'Working' },
+              { value: 'branch', label: t('chat.changes.scopeBranch') },
+              { value: 'working', label: t('chat.changes.scopeWorking') },
             ]}
           />
         ) : (
-          <strong>Working changes</strong>
+          <strong>{t('chat.changes.workingHeading')}</strong>
         )}
         <button
           type="button"
-          aria-label="Refresh changes"
-          title="Refresh changes"
+          aria-label={t('chat.changes.refresh')}
+          title={t('chat.changes.refresh')}
           onClick={() => setRefresh((value) => value + 1)}
         >
           <RefreshCw size={14} />
@@ -147,13 +149,16 @@ export function ChangesView({
       {list?.error ? (
         <p role="alert">{list.error}</p>
       ) : !files ? (
-        <p role="status">Loading changes…</p>
+        <p role="status">{t('chat.changes.loading')}</p>
       ) : !files.length ? (
-        <p>No changed files.</p>
+        <p>{t('chat.changes.empty')}</p>
       ) : (
         <>
           <LayoutGroup id={`${groupId}-files`}>
-            <ul className={styles.files} aria-label="Changed files">
+            <ul
+              className={styles.files}
+              aria-label={t('chat.changes.filesAria')}
+            >
               {files.map((item) => {
                 const active = item.path === file?.path
                 return (
@@ -177,7 +182,9 @@ export function ChangesView({
                         {item.path}
                       </span>
                       {item.binary ? (
-                        <span className="relative z-[1]">Binary</span>
+                        <span className="relative z-[1]">
+                          {t('chat.changes.binary')}
+                        </span>
                       ) : (
                         <span className={`relative z-[1] ${styles.stats}`}>
                           <span>+{item.additions}</span>{' '}
@@ -191,18 +198,21 @@ export function ChangesView({
             </ul>
           </LayoutGroup>
           {file && (
-            <section className={styles.detail} aria-label="File diff">
+            <section
+              className={styles.detail}
+              aria-label={t('chat.changes.diffAria')}
+            >
               <strong className={styles.fileName}>{file.path}</strong>
               {file.binary || patch?.binary ? (
-                <p>Binary file</p>
+                <p>{t('chat.changes.binaryFile')}</p>
               ) : detail?.error ? (
                 <p role="alert">{detail.error}</p>
               ) : !patch ? (
-                <p role="status">Loading diff…</p>
+                <p role="status">{t('chat.changes.loadingDiff')}</p>
               ) : (
                 <>
                   {patch.truncated && (
-                    <p role="status">Showing a truncated diff.</p>
+                    <p role="status">{t('chat.changes.truncated')}</p>
                   )}
                   <pre className={styles.patch}>
                     <code>

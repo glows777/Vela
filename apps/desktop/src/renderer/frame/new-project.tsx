@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { OwnerEnvironment, Project } from '../../shared/bridge.ts'
 import { Field, Input } from '../components/field.tsx'
+import { useI18n } from '../i18n.tsx'
 import { listOwnerEnvironments } from '../owner-api.ts'
 import {
   confirmLarkGroup,
@@ -25,6 +26,7 @@ export function NewProjectDialog({
   onOpenChange: (open: boolean) => void
   onCreated: (project: Project) => void
 }) {
+  const { t } = useI18n()
   const projects = useStoreSelector((state) => state.projects)
   const [source, setSource] = useState('local')
   const [step, setStep] = useState<
@@ -102,9 +104,7 @@ export function NewProjectDialog({
         setGroup(found)
         setStep('confirm')
       } else {
-        setError(
-          'No Lark group was detected. Mention Vela in a group and try again.',
-        )
+        setError(t('nav.newProject.larkNotDetected'))
         setStep('list')
         active.current = false
       }
@@ -182,11 +182,11 @@ export function NewProjectDialog({
       onOpenChange={(next) => (next ? onOpenChange(true) : void cancel(true))}
     >
       <DialogContent
-        title="New project"
+        title={t('nav.newProject.title')}
         description={
           source === 'local'
-            ? 'Choose a folder on this computer.'
-            : 'Choose a Lark group.'
+            ? t('nav.newProject.descLocal')
+            : t('nav.newProject.descLark')
         }
       >
         <Tabs
@@ -196,12 +196,12 @@ export function NewProjectDialog({
             setError('')
           }}
         >
-          <TabsList aria-label="Project source">
+          <TabsList aria-label={t('nav.newProject.sourceAria')}>
             <TabsTrigger value="local" disabled={step !== 'list'}>
-              Local
+              {t('common.channel.local')}
             </TabsTrigger>
             <TabsTrigger value="lark" disabled={pending}>
-              Lark
+              {t('common.channel.lark')}
             </TabsTrigger>
           </TabsList>
           <TabsContent value="local">
@@ -212,7 +212,10 @@ export function NewProjectDialog({
                 void create()
               }}
             >
-              <Field label="Folder path" htmlFor="project-folder">
+              <Field
+                label={t('nav.newProject.folderPath')}
+                htmlFor="project-folder"
+              >
                 <div className={styles.row}>
                   <Input
                     id="project-folder"
@@ -227,31 +230,34 @@ export function NewProjectDialog({
                     variant="secondary"
                     onClick={() => void choose()}
                   >
-                    Choose folder
+                    {t('nav.newProject.chooseFolder')}
                   </Button>
                 </div>
               </Field>
               <Field
-                label="Name"
+                label={t('nav.newProject.nameLabel')}
                 htmlFor="project-name"
-                note="The name is optional; Vela uses the folder's name otherwise."
+                note={t('nav.newProject.nameNote')}
               >
                 <Input
                   id="project-name"
                   value={name}
                   onChange={(event) => setName(event.target.value)}
-                  placeholder="The folder's name"
+                  placeholder={t('nav.newProject.namePlaceholder')}
                   autoComplete="off"
                 />
               </Field>
-              <Field label="Environment" htmlFor="project-environment">
+              <Field
+                label={t('nav.newProject.envLabel')}
+                htmlFor="project-environment"
+              >
                 <Select
                   id="project-environment"
-                  label="Environment"
+                  label={t('nav.newProject.envLabel')}
                   value={environment}
                   disabled={pending || envLoading}
                   options={[
-                    { value: 'local', label: 'Local (Host machine)' },
+                    { value: 'local', label: t('nav.newProject.envHost') },
                     ...environments
                       .filter((env) => env.definition && env.name !== 'local')
                       .map((env) => ({
@@ -265,7 +271,7 @@ export function NewProjectDialog({
                   {envError ? (
                     <div className={styles.envErrorRow} role="alert">
                       <span className={styles.error}>
-                        Could not load environments: {envError}
+                        {t('nav.newProject.envLoadError', { error: envError })}
                       </span>
                       <Button
                         type="button"
@@ -274,7 +280,9 @@ export function NewProjectDialog({
                         disabled={pending || envLoading}
                         onClick={() => void loadEnvironments()}
                       >
-                        {envLoading ? 'Retrying…' : 'Retry'}
+                        {envLoading
+                          ? t('common.status.retryingEllipsis')
+                          : t('common.action.retry')}
                       </Button>
                     </div>
                   ) : null}
@@ -290,7 +298,7 @@ export function NewProjectDialog({
               <footer className={styles.actions}>
                 <DialogClose asChild>
                   <Button type="button" variant="secondary">
-                    Cancel
+                    {t('common.action.cancel')}
                   </Button>
                 </DialogClose>
                 <Button
@@ -298,7 +306,7 @@ export function NewProjectDialog({
                   loading={pending}
                   disabled={folder.trim() === ''}
                 >
-                  Create project
+                  {t('nav.newProject.createProject')}
                 </Button>
               </footer>
             </form>
@@ -321,23 +329,24 @@ export function NewProjectDialog({
                         {project.name ?? <code>{project.id}</code>}
                       </Button>
                     ))}
-                  <Button onClick={() => void discover()}>Add a group</Button>
+                  <Button onClick={() => void discover()}>
+                    {t('nav.newProject.addGroup')}
+                  </Button>
                 </>
               ) : (
                 <>
                   {step === 'mention' ? (
-                    <p role="status">
-                      Mention the bot in the new Lark group. Until a new group
-                      is found or you cancel, the Lark connection pauses briefly
-                      while Local chats keep running. Vela won’t answer messages
-                      sent to enabled groups during this time.
-                    </p>
+                    <p role="status">{t('nav.newProject.larkMentionHint')}</p>
                   ) : null}
                   {group && (step === 'confirm' || step === 'saving') ? (
                     <Field
-                      label={group.name ? 'Lark group' : 'Lark group ID'}
+                      label={
+                        group.name
+                          ? t('nav.newProject.larkGroup')
+                          : t('nav.newProject.larkGroupId')
+                      }
                       htmlFor="lark-candidate-id"
-                      note="Enable this group only if the ID matches the group you intended. Every member will have full access to Vela’s tools, including running commands on this computer."
+                      note={t('nav.newProject.larkConfirmNote')}
                     >
                       <output id="lark-candidate-id">
                         {group.name ? (
@@ -355,14 +364,14 @@ export function NewProjectDialog({
                       disabled={step === 'saving' || step === 'cancelling'}
                       onClick={() => void cancel(false)}
                     >
-                      Cancel
+                      {t('common.action.cancel')}
                     </Button>
                     {step === 'confirm' || step === 'saving' ? (
                       <Button
                         loading={step === 'saving'}
                         onClick={() => void enable()}
                       >
-                        Enable group
+                        {t('nav.newProject.enableGroup')}
                       </Button>
                     ) : null}
                   </footer>

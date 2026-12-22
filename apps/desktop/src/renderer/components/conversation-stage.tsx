@@ -24,6 +24,7 @@ import {
   type HerdrRevealStore,
   useHerdrRevealStore,
 } from '../herdr/use-herdr-streaming-reveal.ts'
+import { useI18n } from '../i18n.tsx'
 import type { DisplayMessage } from '../session/native-replies.ts'
 import type { LiveStreamState } from '../session/stream-state.ts'
 import { Button } from '../ui/button.tsx'
@@ -170,6 +171,7 @@ function PagingHeader({
   showLoadingEarlier: boolean
   onManualEarlier: () => void
 }) {
+  const { t } = useI18n()
   if (!paging.hasEarlier) return null
   if (paging.mode === 'button') {
     return (
@@ -181,7 +183,7 @@ function PagingHeader({
         data-history-control="true"
         onClick={() => void paging.onLoadEarlier()}
       >
-        Show earlier messages
+        {t('chat.conversation.showEarlier')}
       </Button>
     )
   }
@@ -198,7 +200,7 @@ function PagingHeader({
           className="inline-flex flex-none items-center gap-1.5 h-7 px-3 rounded-[var(--vela-radius-pill)] border border-hairline bg-paper text-ink text-[12px] font-medium hover:bg-menu-hover"
           onClick={onManualEarlier}
         >
-          Retry loading earlier
+          {t('chat.conversation.retryEarlier')}
         </button>
       </div>
     )
@@ -213,7 +215,7 @@ function PagingHeader({
         <span className="h-px flex-1 bg-hairline" aria-hidden="true" />
         <span className="inline-flex flex-none items-center gap-1.5">
           <Loader2 size={11} className="animate-spin" aria-hidden="true" />
-          <span>Loading earlier…</span>
+          <span>{t('chat.conversation.loadingEarlier')}</span>
         </span>
         <span className="h-px flex-1 bg-hairline" aria-hidden="true" />
       </div>
@@ -231,7 +233,7 @@ function PagingHeader({
           className="flex-none border-0 bg-transparent px-1.5 py-0.5 rounded-[var(--vela-radius-sm)] text-[11px] text-subtle hover:text-ink hover:bg-menu-hover transition-colors duration-micro ease-standard"
           onClick={onManualEarlier}
         >
-          Show earlier messages
+          {t('chat.conversation.showEarlier')}
         </button>
         <span className="h-px flex-1 bg-hairline" aria-hidden="true" />
       </div>
