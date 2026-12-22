@@ -21,6 +21,7 @@ import { ReplyText } from '../components/streaming-markdown.tsx'
 import { ThinkingBlock } from '../components/thinking-block.tsx'
 import { LIVE_THINKING_BLOCK } from '../components/thinking-state.ts'
 import { formatClock } from '../format.ts'
+import { VelaUiPreparing } from '../intelligent-ui/fluid-slot.tsx'
 import type { DisplayMessage } from '../session/native-replies.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { resolveHerdrLiveStatus, StatusMark } from '../ui/status-mark.tsx'
@@ -139,6 +140,7 @@ function applyRevealedTailText(
 
 function HerdrLivePreviewTurn({
   text,
+  maskedIntelligentUi = false,
   thinking,
   phase = 'streaming',
   assistantLabel,
@@ -148,6 +150,7 @@ function HerdrLivePreviewTurn({
   thinkingSessionId,
 }: {
   text: string
+  maskedIntelligentUi?: boolean
   thinking?: string | null
   phase?: HerdrLivePreviewPhase
   assistantLabel: string
@@ -160,11 +163,12 @@ function HerdrLivePreviewTurn({
   const thinkingBody = HIDDEN_THINKING_LABEL_RE.test(trimmedThinking)
     ? ''
     : trimmedThinking
-  const thinkingActive = !text && phase === 'streaming'
+  const hasVisibleReply = Boolean(text || maskedIntelligentUi)
+  const thinkingActive = !hasVisibleReply && phase === 'streaming'
   const showThinking = Boolean(
     thinkingBody || (trimmedThinking && thinkingActive),
   )
-  if (!text && !showThinking) return null
+  if (!hasVisibleReply && !showThinking) return null
   return (
     <article
       className={styles.assistant}
@@ -197,6 +201,11 @@ function HerdrLivePreviewTurn({
           runId={runId}
           blockKey="herdr-live-preview"
         />
+      ) : null}
+      {maskedIntelligentUi ? (
+        <div>
+          <VelaUiPreparing />
+        </div>
       ) : null}
     </article>
   )
@@ -272,10 +281,17 @@ export function HerdrLivePreviewLeaf({
   thinkingSessionId?: string
 }) {
   const reveal = useHerdrRevealSnapshot(store)
-  if (!reveal.previewText && !reveal.previewThinking) return null
+  if (
+    !reveal.previewText &&
+    !reveal.previewThinking &&
+    !reveal.previewMaskedIntelligentUi
+  ) {
+    return null
+  }
   return (
     <HerdrLivePreviewTurn
       text={reveal.previewText ?? ''}
+      maskedIntelligentUi={reveal.previewMaskedIntelligentUi}
       thinking={reveal.previewThinking}
       phase={phase}
       assistantLabel={assistantLabel}

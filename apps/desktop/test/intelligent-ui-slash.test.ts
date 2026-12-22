@@ -407,7 +407,7 @@ describe('Canonical intelligent-ui SKILL.md contract & verified examples', () =>
         expect(dispatched.actions![0]!.text.length).toBeGreaterThan(10)
       }
 
-      // Example 1 exercises reactive <Markdown> prose + hoisted helpers end-to-end.
+      // Example 1 exercises reactive <Markdown> prose + top-down inline derived state end-to-end.
       if (i === 0) {
         const prose = findNode(tree.root, (n) => n.type === 'Markdown')
         expect(prose?.children.join('')).toContain(
@@ -433,6 +433,54 @@ describe('Canonical intelligent-ui SKILL.md contract & verified examples', () =>
         }
       }
     }
+  })
+
+  test('SKILL.md Example 1 streams progressively in QuickJS-NG with multiple controls rendered before 75% of source arrives', async () => {
+    const raw = readFileSync(SKILL_PATH, 'utf8')
+    const blocks = [...raw.matchAll(/```vela-ui\r?\n([\s\S]*?)```/g)].map(
+      (m) => m[1]!,
+    )
+    expect(blocks.length).toBe(2)
+    const example1 = blocks[0]!
+    const lines = example1.split('\n')
+
+    const pool = createTrackedPool()
+    const observedCountsBefore75: number[] = []
+    const observedTypesBefore75 = new Set<string>()
+    let prevFreshChildCount = 0
+
+    for (let lineIdx = 1; lineIdx <= lines.length; lineIdx++) {
+      const prefix = lines.slice(0, lineIdx).join('\n')
+      const ratio = prefix.length / example1.length
+      const res = await pool.render({
+        instanceId: 'skill-ex1-stream',
+        scope: 'test:skill-stream',
+        source: prefix,
+        streaming: lineIdx < lines.length,
+      })
+      if (res.status !== 'ready' || !res.tree?.root) continue
+
+      const childTypes = res.tree.root.children
+        .filter((c): c is VelaUiNode => typeof c !== 'string')
+        .map((c) => c.type)
+
+      // Fresh streaming updates must never regress child count or freeze on ReferenceError.
+      if (!res.stale) {
+        expect(childTypes.length).toBeGreaterThanOrEqual(prevFreshChildCount)
+        prevFreshChildCount = childTypes.length
+        if (ratio < 0.75 && childTypes.length > 0) {
+          observedCountsBefore75.push(childTypes.length)
+          for (const t of childTypes) observedTypesBefore75.add(t)
+        }
+      }
+    }
+
+    // Multiple distinct progressive frames (Tabs -> Slider -> Markdown -> Grid) arrive before 75% of Example 1!
+    expect(new Set(observedCountsBefore75).size).toBeGreaterThanOrEqual(3)
+    expect(observedTypesBefore75.has('Tabs')).toBe(true)
+    expect(observedTypesBefore75.has('Slider')).toBe(true)
+    expect(observedTypesBefore75.has('Markdown')).toBe(true)
+    expect(prevFreshChildCount).toBe(6)
   })
 
   test('cold-start QuickJS-NG worker renders a realistic 50+ node diagram under 30ms while still interrupting infinite loops', async () => {

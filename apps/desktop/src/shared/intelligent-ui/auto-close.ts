@@ -17,6 +17,8 @@ export type AutoCloseResult =
       readonly autoClosedCount: number
     }
 
+type DirectLiteralState = 'before' | 'open' | 'closed' | 'invalid'
+
 type StackFrame =
   | {
       readonly kind: 'paren'
@@ -32,6 +34,7 @@ type StackFrame =
       readonly isJsxExpr: boolean
       readonly isTemplateExpr: boolean
       hasCompletedJsx: boolean
+      directLiteralState: DirectLiteralState
     }
   | {
       readonly kind: 'jsx'
@@ -119,6 +122,42 @@ function endsWithDanglingOperator(fragment: string): boolean {
   return /(?:&&|\|\||\?\?|=>|[?:,=+\-*/%!&|^~])$/.test(trimmed)
 }
 
+function invalidateDirectLiteral(stack: readonly StackFrame[]): void {
+  const top = topFrame(stack)
+  if (top?.kind === 'brace' && top.isJsxExpr) {
+    top.directLiteralState = 'invalid'
+  }
+}
+
+const INCOMPLETE_HEX_OR_UNICODE_ESCAPE_RE =
+  /\\(?:x[0-9a-fA-F]?|u(?:[0-9a-fA-F]{0,3}|\{[0-9a-fA-F]*))$/
+
+/**
+ * Strips any dangling escape sequence at the tail of an open string/template
+ * literal (an odd run of trailing backslashes or an incomplete `\x`/`\u` escape)
+ * so appending the synthetic closing quote always yields valid JS syntax.
+ */
+function sanitizeTrailingLiteralEscape(text: string): string {
+  let backslashes = 0
+  for (let i = text.length - 1; i >= 0 && text[i] === '\\'; i--) {
+    backslashes++
+  }
+  if (backslashes % 2 === 1) {
+    return text.slice(0, -1)
+  }
+  const incomplete = INCOMPLETE_HEX_OR_UNICODE_ESCAPE_RE.exec(text)
+  if (incomplete) {
+    let prefixBackslashes = 0
+    for (let i = incomplete.index - 1; i >= 0 && text[i] === '\\'; i--) {
+      prefixBackslashes++
+    }
+    if (prefixBackslashes % 2 === 0) {
+      return text.slice(0, incomplete.index)
+    }
+  }
+  return text
+}
+
 function createOpenTag(tagStart: number, isClosing = false): OpenTagState {
   return {
     tagStart,
@@ -184,6 +223,7 @@ export function autoCloseStreamingJsx(source: string): AutoCloseResult {
             isJsxExpr: false,
             isTemplateExpr: true,
             hasCompletedJsx: false,
+            directLiteralState: 'invalid',
           })
           prevCodeToken = '{'
         }
@@ -193,6 +233,16 @@ export function autoCloseStreamingJsx(source: string): AutoCloseResult {
       if (ch === quote) {
         quote = null
         prevCodeToken = 'LITERAL'
+        if (mode === 'code') {
+          const top = topFrame(stack)
+          if (
+            top?.kind === 'brace' &&
+            top.isJsxExpr &&
+            top.directLiteralState === 'open'
+          ) {
+            top.directLiteralState = 'closed'
+          }
+        }
       }
       continue
     }
@@ -391,6 +441,7 @@ export function autoCloseStreamingJsx(source: string): AutoCloseResult {
           isJsxExpr: true,
           isTemplateExpr: false,
           hasCompletedJsx: false,
+          directLiteralState: 'before',
         })
         mode = 'code'
         prevCodeToken = '{'
@@ -400,20 +451,46 @@ export function autoCloseStreamingJsx(source: string): AutoCloseResult {
 
     // Mode 3: Normal JS/TS code (top-level or inside `{...}` JSX expression).
     if (ch === '/' && next === '/') {
+      invalidateDirectLiteral(stack)
       comment = 'line'
       i++
       continue
     }
     if (ch === '/' && next === '*') {
+      invalidateDirectLiteral(stack)
       comment = 'block'
       i++
       continue
     }
     if (ch === '"' || ch === "'" || ch === '`') {
+      const top = topFrame(stack)
+      if (top?.kind === 'brace' && top.isJsxExpr) {
+        top.directLiteralState =
+          top.directLiteralState === 'before' ? 'open' : 'invalid'
+      }
       quote = ch
       continue
     }
     if (isWhitespace(ch)) continue
+
+    if (ch === '}') {
+      const top = topFrame(stack)
+      if (top?.kind === 'brace') {
+        stack.pop()
+        if (top.isTemplateExpr) {
+          quote = '`'
+          continue
+        }
+        if (top.isJsxExpr) {
+          mode = 'jsx-children'
+          continue
+        }
+      }
+      prevCodeToken = '}'
+      continue
+    }
+
+    invalidateDirectLiteral(stack)
 
     if (
       ch === '<' &&
@@ -453,24 +530,9 @@ export function autoCloseStreamingJsx(source: string): AutoCloseResult {
         isJsxExpr: false,
         isTemplateExpr: false,
         hasCompletedJsx: false,
+        directLiteralState: 'invalid',
       })
       prevCodeToken = '{'
-      continue
-    }
-    if (ch === '}') {
-      const top = topFrame(stack)
-      if (top?.kind === 'brace') {
-        stack.pop()
-        if (top.isTemplateExpr) {
-          quote = '`'
-          continue
-        }
-        if (top.isJsxExpr) {
-          mode = 'jsx-children'
-          continue
-        }
-      }
-      prevCodeToken = '}'
       continue
     }
 
@@ -524,10 +586,26 @@ export function autoCloseStreamingJsx(source: string): AutoCloseResult {
     }
   }
 
-  // Step 3: If we ended inside an unclosed JSX `{expr` container with no completed JSX or dangling operator, drop that incomplete expression cleanly.
+  // Step 3: Resolve unclosed JSX `{expr` containers:
+  // - Case A: Direct string/template literal (`<Markdown>{`...` / `{"..."`) closes synthetically so prose streams progressively.
+  // - Case B: Unclosed `${...` interpolation inside a direct template literal truncates back to `${` and closes `` `}` ``.
+  // - Case C: Any other incomplete JSX expression (or dangling operator) drops cleanly to `{`.
   while (stack.length > 0) {
     const top = topFrame(stack)!
     if (top.kind === 'brace' && top.isJsxExpr) {
+      if (top.directLiteralState === 'open' && quote !== null) {
+        patched = `${sanitizeTrailingLiteralEscape(patched)}${quote}}`
+        stack.pop()
+        quote = null
+        autoClosedCount += 2
+        continue
+      }
+      if (top.directLiteralState === 'closed' && quote === null) {
+        patched += '}'
+        stack.pop()
+        autoClosedCount++
+        continue
+      }
       const inner = patched.slice(top.start + 1)
       if (!top.hasCompletedJsx || endsWithDanglingOperator(inner)) {
         patched = patched.slice(0, top.start)
@@ -536,32 +614,61 @@ export function autoCloseStreamingJsx(source: string): AutoCloseResult {
         continue
       }
     }
-    // Also unwind nested parens/brackets inside an unclosed jsxExpr that had no completed JSX.
+    // Unwind nested frames inside an unclosed jsxExpr (Case B template interpolation or Case C incomplete JS).
     const jsxExprIdx = stack.findLastIndex(
       (frame) => frame.kind === 'brace' && frame.isJsxExpr,
     )
     if (jsxExprIdx >= 0) {
       const exprFrame = stack[jsxExprIdx]!
-      if (
-        exprFrame.kind === 'brace' &&
-        !exprFrame.hasCompletedJsx &&
-        (quote !== null ||
-          top.kind === 'paren' ||
-          top.kind === 'bracket' ||
-          top.kind === 'brace')
-      ) {
-        patched = patched.slice(0, exprFrame.start)
-        stack.splice(jsxExprIdx)
-        quote = null
-        continue
+      if (exprFrame.kind === 'brace') {
+        const nextFrame = stack[jsxExprIdx + 1]
+        if (
+          exprFrame.directLiteralState === 'open' &&
+          nextFrame?.kind === 'brace' &&
+          nextFrame.isTemplateExpr
+        ) {
+          patched = `${sanitizeTrailingLiteralEscape(patched.slice(0, nextFrame.start))}\`}`
+          stack.splice(jsxExprIdx)
+          quote = null
+          autoClosedCount += 2
+          continue
+        }
+        if (
+          !exprFrame.hasCompletedJsx &&
+          (quote !== null ||
+            top.kind === 'paren' ||
+            top.kind === 'bracket' ||
+            top.kind === 'brace')
+        ) {
+          patched = patched.slice(0, exprFrame.start)
+          stack.splice(jsxExprIdx)
+          quote = null
+          continue
+        }
       }
     }
     break
   }
 
+  // Step 3b: If any unclosed `${...` template interpolation remains on the stack
+  // (e.g. inside a non-direct JSX expression that already has completed JSX),
+  // truncate back to the outermost remaining `${` and close its enclosing template literal.
+  const remainingTemplateIdx = stack.findIndex(
+    (frame) => frame.kind === 'brace' && frame.isTemplateExpr,
+  )
+  if (remainingTemplateIdx >= 0) {
+    const templateFrame = stack[remainingTemplateIdx]!
+    if (templateFrame.kind === 'brace') {
+      patched = `${sanitizeTrailingLiteralEscape(patched.slice(0, templateFrame.start))}\``
+      stack.splice(remainingTemplateIdx)
+      quote = null
+      autoClosedCount++
+    }
+  }
+
   // Close any remaining unclosed quote if outside truncated jsxExpr.
   if (quote !== null) {
-    patched += quote
+    patched = `${sanitizeTrailingLiteralEscape(patched)}${quote}`
     autoClosedCount++
   }
 

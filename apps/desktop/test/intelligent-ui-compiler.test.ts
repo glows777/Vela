@@ -217,6 +217,130 @@ return (
       'ok',
     )
   })
+
+  test('streams direct template and string literals inside JSX children (Case A) and truncates unclosed template interpolations (Case B)', () => {
+    // Case A: direct template literal streams text incrementally instead of blanking out.
+    const midMarkdown = `const rps = 400
+return (
+  <Stack gap="md">
+    <Markdown>{\`At **\${rps} rps** the latency is about 42ms and`
+    const closedA = autoCloseStreamingJsx(midMarkdown)
+    expect(closedA.status).toBe('ready')
+    expect(closedA.source).toContain(
+      `<Markdown>{\`At **\${rps} rps** the latency is about 42ms and\`}</Markdown>`,
+    )
+    expect(compileIntelligentUi(midMarkdown, { streaming: true }).status).toBe(
+      'ok',
+    )
+
+    // Case A: direct double/single-quoted strings and closing quote right before `}`.
+    const directStrings = [
+      `return (<Stack><Markdown>{"Streaming **bold** prose`,
+      `return (<Stack><Markdown>{'Single-quoted prose`,
+      `return (<Stack><Markdown>{\`Complete literal waiting for brace\``,
+      `return (<Stack><Markdown>{\`Line 1\\n\\n- **Item** with \\\`code\\\``,
+      `return (<Stack><Markdown>{\`Price is $`,
+      `return (<Stack><Markdown>{\`Escaped dollar \\$`,
+    ]
+    for (const sample of directStrings) {
+      const closed = autoCloseStreamingJsx(sample)
+      expect(closed.status).toBe('ready')
+      expect(closed.source).toContain('}</Markdown>')
+      expect(compileIntelligentUi(sample, { streaming: true }).status).toBe(
+        'ok',
+      )
+    }
+
+    // Trailing backslashes and incomplete unicode/hex escapes must never escape the synthetic closing quote.
+    const oddBackslash = `return (<Stack><Markdown>{\`path C:\\\\dir\\`
+    const closedOdd = autoCloseStreamingJsx(oddBackslash)
+    expect(closedOdd.status).toBe('ready')
+    expect(closedOdd.source).toContain('path C:\\\\dir`}</Markdown>')
+    expect(compileIntelligentUi(oddBackslash, { streaming: true }).status).toBe(
+      'ok',
+    )
+
+    const evenBackslash = `return (<Stack><Markdown>{\`path C:\\\\`
+    const closedEven = autoCloseStreamingJsx(evenBackslash)
+    expect(closedEven.status).toBe('ready')
+    expect(closedEven.source).toContain('path C:\\\\`}</Markdown>')
+    expect(
+      compileIntelligentUi(evenBackslash, { streaming: true }).status,
+    ).toBe('ok')
+
+    const escapedBacktick = `return (<Stack><Markdown>{\`inline \\\`code\\\``
+    const closedTick = autoCloseStreamingJsx(escapedBacktick)
+    expect(closedTick.status).toBe('ready')
+    expect(closedTick.source).toContain('inline \\`code\\``}</Markdown>')
+    expect(
+      compileIntelligentUi(escapedBacktick, { streaming: true }).status,
+    ).toBe('ok')
+
+    const incompleteUnicode = `return (<Stack><Markdown>{\`arrow \\u21`
+    expect(
+      compileIntelligentUi(incompleteUnicode, { streaming: true }).status,
+    ).toBe('ok')
+
+    // Case B: unclosed `${...` (including nested parens/brackets/braces and nested templates) truncates to `${` cleanly.
+    const caseBSamples = [
+      `const rps = 400\nreturn (<Stack><Markdown>{\`At **\${rps`,
+      `const rps = 400\nconst pods = 3\nreturn (<Stack><Markdown>{\`At **\${rps} rps** (\${Math.max(2, [pods`,
+      `const rps = 400\nconst tier = 'fast'\nreturn (<Stack><Markdown>{\`At **\${rps} rps** \${tier === 'fast' ? \`headroom \${rps`,
+      `const rps = 400\nreturn (<Stack><Markdown>{\`At **\${rps} rps** \${({ a: 1`,
+    ]
+    for (const sample of caseBSamples) {
+      const closed = autoCloseStreamingJsx(sample)
+      expect(closed.status).toBe('ready')
+      expect(closed.source).toContain('At **')
+      expect(closed.source).toContain('`}</Markdown>')
+      expect(compileIntelligentUi(sample, { streaming: true }).status).toBe(
+        'ok',
+      )
+    }
+
+    // Case C: non-direct JSX expressions containing template/string literals still drop cleanly without broken syntax.
+    const caseCSamples = [
+      `const cond = true\nreturn (<Stack><Markdown>{cond ? \`a\` : \`b`,
+      `const fn = (s: string) => s\nreturn (<Stack><Markdown>{fn(\`abc`,
+      `const b = 'x'\nreturn (<Stack><Markdown>{\`a\` + b`,
+      `return (<Stack><Markdown>{\`a\` + \`b`,
+    ]
+    for (const sample of caseCSamples) {
+      const closed = autoCloseStreamingJsx(sample)
+      expect(closed.status).toBe('ready')
+      expect(closed.source).toContain('<Markdown></Markdown>')
+      expect(compileIntelligentUi(sample, { streaming: true }).status).toBe(
+        'ok',
+      )
+    }
+
+    // Non-direct JSX expressions that already contain completed JSX + an unclosed template interpolation
+    // must close the enclosing template literal cleanly before closing outer delimiters.
+    const completedJsxThenTemplate = [
+      `const cond = true, err = "x"\nreturn (<Stack>{cond ? <Badge label="ok" /> : \`err \${err`,
+      `const cond = true, err = "x"\nreturn (<Stack>{cond ? <Badge label="ok" /> : \`err \${err + `,
+      `const n = 1\nreturn (<Stack>{[<Badge label="ok" />, \`Count: \${n`,
+      `const n = 1, ok = true\nreturn (<Stack>{[<Badge label="ok" />, \`Count: \${ok ? \`inner \${n`,
+    ]
+    for (const sample of completedJsxThenTemplate) {
+      const closed = autoCloseStreamingJsx(sample)
+      expect(closed.status).toBe('ready')
+      expect(closed.source).toContain('</Stack>)')
+      expect(compileIntelligentUi(sample, { streaming: true }).status).toBe(
+        'ok',
+      )
+    }
+
+    // Security check: synthetic closing never bypasses static security checks inside template interpolations.
+    const maliciousTemplate = `return (<Stack><Markdown>{\`Leak: \${({}).constructor} trailing`
+    const secResult = compileIntelligentUi(maliciousTemplate, {
+      streaming: true,
+    })
+    expect(secResult.status).toBe('error')
+    if (secResult.status === 'error') {
+      expect(secResult.error.code).toBe('security_error')
+    }
+  })
 })
 
 describe('host-side compiler normalization and static security checks', () => {

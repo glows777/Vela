@@ -12,6 +12,10 @@ import {
   previewMatchesCommittedMessage,
   safeRevealBoundary,
 } from '../../shared/herdr-live-match.ts'
+import {
+  maskScrapedIntelligentUiPreview,
+  stripScrapedVelaUiHeader,
+} from './herdr-live-iui-mask.ts'
 
 export { computeMarkdownPrefixHandoff, safeRevealBoundary }
 
@@ -52,9 +56,19 @@ export function reconcileLivePreview(
   lastAssistantText: string | null | undefined,
 ): string | null {
   if (!previewText) return null
-  return previewMatchesCommittedMessage(previewText, lastAssistantText)
-    ? null
-    : previewText
+  if (previewMatchesCommittedMessage(previewText, lastAssistantText)) {
+    return null
+  }
+  if (maskScrapedIntelligentUiPreview(previewText).maskedIntelligentUi) {
+    const withoutHeader = stripScrapedVelaUiHeader(previewText)
+    if (
+      withoutHeader &&
+      previewMatchesCommittedMessage(withoutHeader, lastAssistantText)
+    ) {
+      return null
+    }
+  }
+  return previewText
 }
 
 /**
@@ -332,6 +346,7 @@ export type RevealSyncInput = {
 
 export type StreamingRevealOutput = {
   previewText: string | null
+  previewMaskedIntelligentUi: boolean
   previewThinking: string | null
   committedVisibleText: string
   isRevealingCommitted: boolean
@@ -356,6 +371,7 @@ export class HerdrStreamingRevealState {
   private wasRevalidating = false
   private lastSilentSyncSeq = 0
   private forceSnap = false
+  private previewMaskedIntelligentUi = false
   private rawThinkingPlaceholder: string | null = null
   private readonly previewPacer = new StreamingRevealPacer('')
   private readonly thinkingPacer = new StreamingRevealPacer('')
@@ -415,16 +431,23 @@ export class HerdrStreamingRevealState {
     this.forceSnap = reducedMotion || !following || selecting || hidden
     const isStreamingPhase = livePreviewPhase !== 'settling'
 
-    let activePreview = reconcileLivePreview(livePreviewText, committedText)
+    const activePreview = reconcileLivePreview(livePreviewText, committedText)
+    const maskedPreview = activePreview
+      ? maskScrapedIntelligentUiPreview(activePreview)
+      : null
+    let previewProse: string | null = maskedPreview?.prose || null
+    let previewMasked = maskedPreview?.maskedIntelligentUi ?? false
+
     if (this.hydratedKey !== sessionKey) {
       this.seenIds.clear()
       this.activeCommitId = committedMessageId
-      this.lastPreviewShown = activePreview ?? ''
+      this.lastPreviewShown = previewProse ?? ''
+      this.previewMaskedIntelligentUi = previewMasked
       this.suppressNextCommit = false
       this.hiddenCommitId = null
       this.wasRevalidating = revalidating
       this.lastSilentSyncSeq = silentSyncSeq
-      this.previewPacer.reset(activePreview ?? '')
+      this.previewPacer.reset(previewProse ?? '')
       this.syncThinking(livePreviewThinking, false, true, nowMs)
       this.committedPacer.reset(committedText)
       if (!loading) {
@@ -484,7 +507,10 @@ export class HerdrStreamingRevealState {
         streaming: false,
         nowMs,
       })
-      if (handoff > 0) activePreview = null
+      if (handoff > 0) {
+        previewProse = null
+        previewMasked = false
+      }
     } else if (committedGrew) {
       const shownPreview =
         this.previewPacer.currentText || this.lastPreviewShown
@@ -501,7 +527,10 @@ export class HerdrStreamingRevealState {
         nowMs,
         ...(handoff !== undefined ? { minRevealedLen: handoff } : {}),
       })
-      if (handoff !== undefined && handoff > 0) activePreview = null
+      if (handoff !== undefined && handoff > 0) {
+        previewProse = null
+        previewMasked = false
+      }
     } else if (
       committedChanged ||
       committedText !== this.committedPacer.targetText
@@ -514,14 +543,18 @@ export class HerdrStreamingRevealState {
       !hidden &&
       !revalidating &&
       this.suppressNextCommit &&
-      (revalidationSettled || activePreview || committedMessageId === null)
+      (revalidationSettled ||
+        previewProse ||
+        previewMasked ||
+        committedMessageId === null)
     ) {
       this.suppressNextCommit = false
       this.hiddenCommitId = null
     }
 
-    if (activePreview) {
-      this.previewPacer.setTarget(activePreview, {
+    this.previewMaskedIntelligentUi = previewMasked
+    if (previewProse) {
+      this.previewPacer.setTarget(previewProse, {
         snap: this.forceSnap,
         streaming: isStreamingPhase,
         nowMs,
@@ -533,7 +566,8 @@ export class HerdrStreamingRevealState {
       this.previewPacer.reset('')
     }
 
-    const thinkingStreaming = isStreamingPhase && !activePreview
+    const thinkingStreaming =
+      isStreamingPhase && !previewProse && !previewMasked
     this.syncThinking(
       livePreviewThinking,
       thinkingStreaming,
@@ -579,6 +613,7 @@ export class HerdrStreamingRevealState {
         this.previewPacer.targetLength > 0
           ? this.previewPacer.currentText
           : null,
+      previewMaskedIntelligentUi: this.previewMaskedIntelligentUi,
       previewThinking,
       committedVisibleText: this.committedPacer.currentText,
       isRevealingCommitted: !this.forceSnap && this.committedPacer.isAnimating,
