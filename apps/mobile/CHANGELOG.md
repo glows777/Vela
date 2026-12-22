@@ -4,6 +4,7 @@
 
 ### Added
 
+- Native English (`en`) and Simplified Chinese (`zh-Hans`) localization via Apple String Catalogs (`.xcstrings`) across the Paper Press onboarding, Info.plist camera permission prompt, and all `VelaUI` views (`VelaL10n` routed through `Bundle.module` with locale-aware relative time, duration, byte size, percent, and plural formatting), plus a **Settings → Language** row displaying the active language autonym and opening Vela's native iOS Settings page for per-app language switching. [#1146](https://github.com/glows777/Vela/issues/1146)
 - Render the Intelligent UI `<Markdown>` reactive prose primitive natively with `Textual`, semantic tone tinting, and `size="sm"`, with an image loader that never fetches (images stay as alt text), an `openURL` allowlist that only opens `http`, `https`, and `mailto` links, and other links collapsed to plain text; `<Markdown>` nodes over 8 KiB UTF-8 are rejected like on Desktop. [#1109](https://github.com/glows777/Vela/issues/1109)
 - Meet Vela through three illustrated Paper Press prints. Swipe, pull the strip, turn the dial, or tap the green key to tear off the final postcard and reveal Host Bridge pairing.
 - Pause the printer, respect Reduce Motion, enable mechanical sounds, or replay the Paper Press introduction from Settings.

@@ -59,7 +59,7 @@ final class LocalizationUITests: XCTestCase {
         let app = launchCleanApp(language: "zh-Hans", locale: "zh_Hans_CN", settingsTabTitle: "设置")
         XCTAssertTrue(app.staticTexts["pageTitle"].wait(for: \.label, toEqual: "认识 Vela。", timeout: 5))
 
-        pair(app: app, port: server.port, token: token, expectedPage3Title: "所见即所得。")
+        pair(app: app, port: server.port, token: token, expectedPage3Title: "查看成果。")
 
         // Verify localized native tabs ("收件箱", "Agents", "设置")
         XCTAssertTrue(app.tabBars.buttons["收件箱"].waitForExistence(timeout: 8))

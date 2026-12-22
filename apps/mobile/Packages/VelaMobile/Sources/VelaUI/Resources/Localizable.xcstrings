@@ -518,7 +518,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "添加远程主机……"
+            "value": "添加远程主机…"
           }
         }
       }
@@ -550,7 +550,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在添加……"
+            "value": "正在添加…"
           }
         }
       }
@@ -694,7 +694,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "继续追问……"
+            "value": "继续追问…"
           }
         }
       }
@@ -742,7 +742,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在接入 PTY……"
+            "value": "正在接入 PTY…"
           }
         }
       }
@@ -886,7 +886,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "绑定会话记录……"
+            "value": "绑定会话记录…"
           }
         }
       }
@@ -1414,7 +1414,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "输入提交说明……"
+            "value": "输入提交说明…"
           }
         }
       }
@@ -1478,7 +1478,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在生成交互视图……"
+            "value": "正在生成交互视图…"
           }
         }
       }
@@ -1590,7 +1590,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在连接宿主桥接……"
+            "value": "正在连接宿主桥接…"
           }
         }
       }
@@ -2262,7 +2262,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "筛选文件……"
+            "value": "筛选文件…"
           }
         }
       }
@@ -2278,7 +2278,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "筛选模型……"
+            "value": "筛选模型…"
           }
         }
       }
@@ -2294,7 +2294,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "筛选行……"
+            "value": "筛选行…"
           }
         }
       }
@@ -2326,7 +2326,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在对话中查找……"
+            "value": "在对话中查找…"
           }
         }
       }
@@ -2678,7 +2678,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在检查 Git 状态……"
+            "value": "正在检查 Git 状态…"
           }
         }
       }
@@ -2982,7 +2982,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在启动……"
+            "value": "正在启动…"
           }
         }
       }
@@ -3078,7 +3078,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已读取 %@ 的二维码，正在验证连接……"
+            "value": "已读取 %@ 的二维码，正在验证连接…"
           }
         }
       }
@@ -3110,7 +3110,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在加载提交文件……"
+            "value": "正在加载提交文件…"
           }
         }
       }
@@ -3126,7 +3126,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在加载提交记录……"
+            "value": "正在加载提交记录…"
           }
         }
       }
@@ -3142,7 +3142,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在加载 Diff……"
+            "value": "正在加载 Diff…"
           }
         }
       }
@@ -3158,7 +3158,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在加载更早消息……"
+            "value": "正在加载更早消息…"
           }
         }
       }
@@ -3174,7 +3174,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在加载文件……"
+            "value": "正在加载文件…"
           }
         }
       }
@@ -3190,7 +3190,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在加载文件……"
+            "value": "正在加载文件…"
           }
         }
       }
@@ -3206,7 +3206,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在加载模型设置……"
+            "value": "正在加载模型设置…"
           }
         }
       }
@@ -3222,7 +3222,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在加载通知设置……"
+            "value": "正在加载通知设置…"
           }
         }
       }
@@ -3238,7 +3238,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在加载会话记录……"
+            "value": "正在加载会话记录…"
           }
         }
       }
@@ -3478,7 +3478,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "输入消息或 /命令……"
+            "value": "输入消息或 /命令…"
           }
         }
       }
@@ -5126,7 +5126,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "重命名……"
+            "value": "重命名…"
           }
         }
       }
@@ -5158,7 +5158,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在请求相机权限……"
+            "value": "正在请求相机权限…"
           }
         }
       }
@@ -5334,7 +5334,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在保存……"
+            "value": "正在保存…"
           }
         }
       }
@@ -5462,7 +5462,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在搜索可绑定的会话记录……"
+            "value": "正在搜索可绑定的会话记录…"
           }
         }
       }
@@ -5670,7 +5670,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "整理中……"
+            "value": "整理中…"
           }
         }
       }
@@ -5990,7 +5990,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "输出中……"
+            "value": "输出中…"
           }
         }
       }
@@ -6278,7 +6278,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "思考中……"
+            "value": "思考中…"
           }
         }
       }
@@ -6470,7 +6470,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "输入审批回复……"
+            "value": "输入审批回复…"
           }
         }
       }
@@ -6806,7 +6806,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在验证 /v1/health……"
+            "value": "正在验证 /v1/health…"
           }
         }
       }
@@ -6984,7 +6984,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "工作区检查器……"
+            "value": "工作区检查器…"
           }
         }
       }

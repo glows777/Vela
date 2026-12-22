@@ -60,7 +60,13 @@ struct LocalizationTests {
         let tempBundleURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("VelaUIL10nTest-\(UUID().uuidString).bundle", isDirectory: true)
         try FileManager.default.createDirectory(at: tempBundleURL, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempBundleURL) }
+        defer {
+            do {
+                try FileManager.default.removeItem(at: tempBundleURL)
+            } catch {
+                Issue.record("Failed to remove temporary localization bundle at \(tempBundleURL.path): \(error)")
+            }
+        }
 
         #if os(macOS)
         let process = Process()
@@ -72,8 +78,18 @@ struct LocalizationTests {
         ]
         let errPipe = Pipe()
         process.standardError = errPipe
+        let finished = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in finished.signal() }
         try process.run()
-        process.waitUntilExit()
+        if finished.wait(timeout: .now() + 30) == .timedOut {
+            process.terminate()
+            if finished.wait(timeout: .now() + 5) == .timedOut {
+                kill(process.processIdentifier, SIGKILL)
+                _ = finished.wait(timeout: .now() + 2)
+            }
+            Issue.record("xcstringstool compile timed out after 30s for \(embeddedCatalog.path)")
+            return
+        }
         if process.terminationStatus != 0 {
             let errText = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
             Issue.record("xcstringstool compile failed (\(process.terminationStatus)): \(errText)")
