@@ -1,0 +1,33 @@
+{
+  "common.action.back": "Back",
+  "common.action.cancel": "Cancel",
+  "common.action.choose": "Choose…",
+  "common.action.close": "Close",
+  "common.action.confirm": "Confirm",
+  "common.action.copied": "Copied",
+  "common.action.copy": "Copy",
+  "common.action.create": "Create",
+  "common.action.delete": "Delete",
+  "common.action.done": "Done",
+  "common.action.edit": "Edit",
+  "common.action.next": "Next",
+  "common.action.open": "Open",
+  "common.action.refresh": "Refresh",
+  "common.action.remove": "Remove",
+  "common.action.reset": "Reset",
+  "common.action.retry": "Retry",
+  "common.action.save": "Save",
+  "common.action.search": "Search",
+  "common.count.items": {
+    "one": "{count} item",
+    "other": "{count} items"
+  },
+  "common.status.done": "Done",
+  "common.status.finished": "Finished",
+  "common.status.loading": "Loading…",
+  "common.status.needsYou": "Needs you",
+  "common.status.notStarted": "Not started",
+  "common.status.stopped": "Stopped",
+  "common.status.working": "Working",
+  "common.system": "System"
+}

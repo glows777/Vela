@@ -97,6 +97,8 @@ export const initialSettings: SettingsState = {
     },
   ],
   setup: { required: false },
+  locale: 'en',
+  resolvedLocale: 'en',
   theme: 'system',
   chatTextSize: 'default',
   folder: '/fixture',
@@ -136,7 +138,7 @@ export function setupRendererHarness(
     )
     await Bun.write(
       join(scratch, 'clear.html'),
-      '<!doctype html><meta charset="utf-8"><script>for(const k of ["vela:sidebar-groups-collapsed","vela:sidebar-width","vela.herdr.drawerWidth","vela:last-view","vela:composer-drafts","vela:appearance"])try{localStorage.removeItem(k)}catch{}</script>',
+      '<!doctype html><meta charset="utf-8"><script>for(const k of ["vela:sidebar-groups-collapsed","vela:sidebar-width","vela.herdr.drawerWidth","vela:last-view","vela:composer-drafts","vela:appearance","vela:locale"])try{localStorage.removeItem(k)}catch{}</script>',
     )
     await Bun.write(
       join(scratch, 'preload.cjs'),
@@ -205,6 +207,7 @@ app.whenReady().then(() => {
           'vela:last-view',
           'vela:composer-drafts',
           'vela:appearance',
+          'vela:locale',
         ]) {
           localStorage.removeItem(key)
         }

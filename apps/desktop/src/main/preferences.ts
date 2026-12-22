@@ -22,6 +22,7 @@ import {
   type WorkspacePreference,
 } from '../shared/bridge.ts'
 import { type EngineId, isEngine } from '../shared/engine.ts'
+import { isLocalePreference } from '../shared/i18n/locales.ts'
 import {
   isThemePreference,
   isThemePreset,
@@ -235,6 +236,7 @@ function readPreferences(filePath: string): {
   }
 
   const parsed = parsedUnknown as {
+    locale?: unknown
     automaticUpdates?: unknown
     notificationsMuted?: unknown
     notificationStyle?: unknown
@@ -284,8 +286,13 @@ function readPreferences(filePath: string): {
     parsed.notificationStyle !== 'hud'
       ? parsed.notificationStyle
       : undefined
+  const locale =
+    isLocalePreference(parsed.locale) && parsed.locale !== 'system'
+      ? parsed.locale
+      : undefined
   return {
     prefs: {
+      ...(locale ? { locale } : {}),
       ...(parsed.automaticUpdates === false ? { automaticUpdates: false } : {}),
       ...(parsed.notificationsMuted === true
         ? { notificationsMuted: true }
@@ -403,7 +410,14 @@ export function savePreferences(
     patch.zoomLevel !== undefined
       ? normalizeZoomLevel(patch.zoomLevel)
       : current.zoomLevel
+  const locale =
+    patch.locale !== undefined && isLocalePreference(patch.locale)
+      ? patch.locale === 'system'
+        ? undefined
+        : patch.locale
+      : current.locale
   const next: DesktopPreferences = {
+    ...(locale ? { locale } : {}),
     ...((patch.automaticUpdates ?? current.automaticUpdates) === false
       ? { automaticUpdates: false }
       : {}),

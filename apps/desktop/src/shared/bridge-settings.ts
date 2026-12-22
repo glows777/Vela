@@ -1,6 +1,7 @@
 /** Serializable settings, preferences, model setup, and Lark configuration bridge types. */
 
 import type { EngineId } from './engine.ts'
+import type { LocalePreference, SupportedLocale } from './i18n/locales.ts'
 import type { NotificationStyle } from './notification-hud.ts'
 import type { AppInfo, WorkspacePreference } from './owner-bridge.ts'
 import type {
@@ -40,6 +41,7 @@ export type WindowBounds = {
 }
 
 export type DesktopPreferences = ThemeAppearance & {
+  locale?: LocalePreference
   automaticUpdates?: boolean
   notificationsMuted?: boolean
   notificationStyle?: NotificationStyle
@@ -73,6 +75,8 @@ export type SettingsState = ThemeAppearance & {
   }
   /** The saved default model, `provider/id`. */
   model?: string
+  locale?: LocalePreference
+  resolvedLocale?: SupportedLocale
   defaultDriver?: EngineId
   defaultTerminal?: TerminalAppId
   terminalAppearance?: TerminalAppearanceMode

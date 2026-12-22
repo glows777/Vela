@@ -21,6 +21,7 @@ import {
   type TerminalProfileSnapshot,
 } from '../shared/bridge.ts'
 import type { EngineId } from '../shared/engine.ts'
+import { resolveLocale } from '../shared/i18n/locales.ts'
 import {
   resolveGlobalDefaultDriver,
   validateDefaultDriver,
@@ -273,15 +274,28 @@ export async function openFolderInExternalApp(
   )
 }
 
+function defaultSystemLanguages(): readonly string[] {
+  const locale = Intl.DateTimeFormat().resolvedOptions().locale
+  return locale ? [locale] : []
+}
+
 /** Merges saved desktop-only preferences explicitly into runtime settings state. */
 export function applyDesktopPreferences(
   state: RuntimeSettingsState,
   userDataDir: string,
   appInfo: AppInfo,
+  systemLanguages?: readonly string[],
 ): SettingsState {
   const prefs = loadPreferences(userDataDir)
+  const locale = prefs.locale ?? 'system'
+  const resolvedLocale = resolveLocale(
+    locale,
+    systemLanguages ?? defaultSystemLanguages(),
+  )
   return {
     ...state,
+    locale,
+    resolvedLocale,
     ...(prefs.defaultDriver ? { defaultDriver: prefs.defaultDriver } : {}),
     defaultTerminal: prefs.defaultTerminal ?? 'auto',
     terminalAppearance: prefs.terminalAppearance ?? 'system',
@@ -524,6 +538,7 @@ export async function tryHandleLocalRequest(
     agentDir: string
     userDataDir: string
     appInfo: AppInfo
+    getSystemLanguages?: () => readonly string[]
     lastRuntimeSettings: RuntimeSettingsState | undefined
     cachedLocalProjectRoots: readonly string[]
     extraOpenFolderRoots?: readonly string[]
@@ -655,6 +670,7 @@ export async function tryHandleLocalRequest(
           deps.lastRuntimeSettings,
           deps.userDataDir,
           deps.appInfo,
+          deps.getSystemLanguages?.(),
         ),
       }
     }

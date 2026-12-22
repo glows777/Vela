@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import type {
   SettingsState,
   ThemeAppearance,
@@ -13,19 +14,13 @@ import {
   CustomAccentInputs,
 } from '../frame/custom-accent-controls.tsx'
 import { useCustomAccent } from '../frame/use-custom-accent.ts'
+import { useI18n } from '../i18n.tsx'
 import { useResolvedThemeMode } from '../theme.ts'
 import { cn } from '../ui/cn.ts'
 import { Select } from '../ui/select.tsx'
 import { Switch } from '../ui/switch.tsx'
 import { styles } from './appearance-controls-styles.ts'
 import { styles as pageStyles } from './settings-page-styles.ts'
-
-const THEME_OPTIONS: { value: ThemePreference; label: string }[] = [
-  { value: 'system', label: 'System' },
-  { value: 'light', label: 'Light' },
-  { value: 'dark', label: 'Dark' },
-  { value: 'high-contrast', label: 'High contrast' },
-]
 
 /** Mode selector, curated theme palette cards, and custom OKLCH accent controls inside Settings › General. */
 export function AppearanceControls({
@@ -35,6 +30,7 @@ export function AppearanceControls({
   settings: SettingsState
   onUpdate: (patch: Partial<ThemeAppearance>) => void
 }) {
+  const { t } = useI18n()
   const resolvedMode = useResolvedThemeMode(settings.theme)
   const accent = useCustomAccent({
     appearance: settings,
@@ -51,6 +47,28 @@ export function AppearanceControls({
     updateWithPending,
     flush,
   } = accent
+
+  const themeOptions = useMemo<{ value: ThemePreference; label: string }[]>(
+    () => [
+      {
+        value: 'system',
+        label: t('settings.general.appearance.themeOption.system'),
+      },
+      {
+        value: 'light',
+        label: t('settings.general.appearance.themeOption.light'),
+      },
+      {
+        value: 'dark',
+        label: t('settings.general.appearance.themeOption.dark'),
+      },
+      {
+        value: 'high-contrast',
+        label: t('settings.general.appearance.themeOption.highContrast'),
+      },
+    ],
+    [t],
+  )
 
   const activePreset: ThemePresetId =
     settings.themePreset ?? DEFAULT_THEME_PRESET
@@ -71,17 +89,17 @@ export function AppearanceControls({
       <div className={pageStyles.cardRow}>
         <div className={pageStyles.cardMain}>
           <label className={pageStyles.cardTitle} htmlFor="general-theme">
-            Theme
+            {t('settings.general.appearance.theme')}
           </label>
           <span className={pageStyles.cardSub}>
-            Follows your system appearance by default.
+            {t('settings.general.appearance.themeSub')}
           </span>
         </div>
         <Select
           id="general-theme"
-          label="Theme"
+          label={t('settings.general.appearance.theme')}
           value={settings.theme}
-          options={THEME_OPTIONS}
+          options={themeOptions}
           hideDot
           className={pageStyles.rowControl}
           onChange={(theme) => updateWithPending({ theme })}
@@ -89,12 +107,17 @@ export function AppearanceControls({
       </div>
       <div className={styles.stackRow}>
         <div className={pageStyles.cardMain}>
-          <span className={pageStyles.cardTitle}>Palette</span>
+          <span className={pageStyles.cardTitle}>
+            {t('settings.general.appearance.palette')}
+          </span>
           <span className={pageStyles.cardSub}>
-            Hand-tuned Light and Dark themes. High contrast always locks 7:1.
+            {t('settings.general.appearance.paletteSub')}
           </span>
         </div>
-        <fieldset className={styles.presetGrid} aria-label="Theme palettes">
+        <fieldset
+          className={styles.presetGrid}
+          aria-label={t('settings.general.appearance.palettesAria')}
+        >
           {THEME_PRESET_LIST.map((preset) => {
             const p = preset.preview[previewMode]
             const selected =
@@ -166,9 +189,11 @@ export function AppearanceControls({
       <div className={styles.stackRow}>
         <div className={styles.rowHead}>
           <div className={pageStyles.cardMain}>
-            <span className={pageStyles.cardTitle}>Custom theme color</span>
+            <span className={pageStyles.cardTitle}>
+              {t('settings.general.appearance.customColor')}
+            </span>
             <span className={pageStyles.cardSub}>
-              Derives cohesive tones in OKLCH while enforcing WCAG AA contrast.
+              {t('settings.general.appearance.customColorSub')}
             </span>
           </div>
           <CustomAccentInputs
@@ -176,9 +201,11 @@ export function AppearanceControls({
             rowClassName={styles.customControls}
             colorWellClassName={styles.colorWell}
             colorInputClassName={styles.colorInput}
-            colorAriaLabel="Custom theme color picker"
+            colorAriaLabel={t(
+              'settings.general.appearance.customColorPickerAria',
+            )}
             hexInputClassName={styles.hexInput}
-            hexAriaLabel="Custom theme color hex"
+            hexAriaLabel={t('settings.general.appearance.customColorHexAria')}
             resetBtnClassName={styles.resetBtn}
           />
         </div>
@@ -187,7 +214,7 @@ export function AppearanceControls({
           <input
             type="range"
             className={styles.hueSlider}
-            aria-label="Custom theme hue"
+            aria-label={t('settings.general.appearance.customColorHueAria')}
             min={0}
             max={360}
             value={hueValue}
@@ -196,7 +223,7 @@ export function AppearanceControls({
             onBlur={(event) => flush(event.relatedTarget)}
           />
           <CuratedAccentSwatches
-            ariaLabel="Suggested custom colors"
+            ariaLabel={t('settings.general.appearance.suggestedColorsAria')}
             fieldsetClassName={styles.quickDots}
             dotClassName={styles.quickDot}
             isHighContrast={isHighContrast}
@@ -213,7 +240,7 @@ export function AppearanceControls({
         >
           <Switch
             className={pageStyles.rowSwitch}
-            label="Tinted surfaces"
+            label={t('settings.general.appearance.tintedSurfaces')}
             disabled={!hasCustomAccent || isHighContrast}
             checked={settings.themeSurfaceTint !== false}
             onCheckedChange={(checked) =>
@@ -221,7 +248,7 @@ export function AppearanceControls({
             }
           />
           <span className={pageStyles.cardSub}>
-            Subtly tint canvas and sidebar surfaces to match your custom color.
+            {t('settings.general.appearance.tintedSurfacesSub')}
           </span>
         </div>
       </div>

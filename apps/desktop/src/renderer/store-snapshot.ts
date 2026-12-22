@@ -1,4 +1,5 @@
 import { useRef, useSyncExternalStore } from 'react'
+import { applyLocalePreference } from './i18n.tsx'
 import { initialSnapshot, type Snapshot } from './store-state.ts'
 import { applyAppearance, applyChatTextSize } from './theme.ts'
 
@@ -19,6 +20,10 @@ export function publish(change: Partial<Snapshot>, batch = false) {
   if (change.settings) {
     applyAppearance(change.settings)
     applyChatTextSize(change.settings.chatTextSize)
+    applyLocalePreference(
+      change.settings.locale ?? 'system',
+      change.settings.resolvedLocale,
+    )
   }
   snapshot = { ...snapshot, ...change }
   // The callback never closes over a delta. A commit or reset supersedes the pending frame.

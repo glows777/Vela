@@ -45,6 +45,7 @@ export type VelaSessionHostDeps = {
   isDisposed: () => boolean
   isWindowFocused: () => boolean
   getAppInfo: () => AppInfo
+  getSystemLanguages?: () => readonly string[]
   publish: (event: Event) => void
   readImage: (
     rt: VelaRuntime,
@@ -165,6 +166,7 @@ export class VelaSessionHost {
       state,
       this.deps.userDataDir,
       this.deps.getAppInfo(),
+      this.deps.getSystemLanguages?.(),
     )
   }
 
