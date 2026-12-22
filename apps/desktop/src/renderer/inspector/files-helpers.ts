@@ -8,7 +8,7 @@ import type {
 } from '../components/code-highlight.ts'
 import { splitRelPath } from './inspector-styles.ts'
 
-interface HighlightedSpan {
+export interface HighlightedSpan {
   key: string
   kind: SyntaxTokenKind
   text: string
@@ -19,12 +19,133 @@ export interface HighlightedLine {
   spans: HighlightedSpan[]
 }
 
+const EXACT_FILENAME_LANGUAGES: Readonly<Record<string, string>> = {
+  dockerfile: 'docker',
+  makefile: 'make',
+  gnumakefile: 'make',
+  '.bashrc': 'shellscript',
+  '.zshrc': 'shellscript',
+  '.profile': 'shellscript',
+  '.bash_profile': 'shellscript',
+  '.zprofile': 'shellscript',
+  '.zshenv': 'shellscript',
+  '.env': 'ini',
+  '.gitignore': 'ini',
+  '.dockerignore': 'ini',
+  '.editorconfig': 'ini',
+  '.npmrc': 'ini',
+  'cargo.lock': 'toml',
+  'package.resolved': 'json',
+  '.prettierrc': 'json',
+  '.eslintrc': 'json',
+  podfile: 'ruby',
+  gemfile: 'ruby',
+  rakefile: 'ruby',
+  fastfile: 'ruby',
+}
+
+const EXTENSION_LANGUAGES: Readonly<Record<string, string>> = {
+  ts: 'typescript',
+  mts: 'typescript',
+  cts: 'typescript',
+  tsx: 'tsx',
+  js: 'javascript',
+  mjs: 'javascript',
+  cjs: 'javascript',
+  jsx: 'jsx',
+  swift: 'swift',
+  rs: 'rust',
+  go: 'go',
+  py: 'python',
+  pyi: 'python',
+  pyw: 'python',
+  c: 'c',
+  h: 'c',
+  cc: 'cpp',
+  cpp: 'cpp',
+  cxx: 'cpp',
+  hpp: 'cpp',
+  hh: 'cpp',
+  hxx: 'cpp',
+  m: 'objective-c',
+  mm: 'objective-c',
+  java: 'java',
+  kt: 'kotlin',
+  kts: 'kotlin',
+  rb: 'ruby',
+  gemspec: 'ruby',
+  php: 'php',
+  lua: 'lua',
+  zig: 'zig',
+  cs: 'csharp',
+  dart: 'dart',
+  ex: 'elixir',
+  exs: 'elixir',
+  sql: 'sql',
+  sh: 'shellscript',
+  bash: 'shellscript',
+  zsh: 'shellscript',
+  ps1: 'powershell',
+  psm1: 'powershell',
+  psd1: 'powershell',
+  json: 'json',
+  jsonc: 'jsonc',
+  webmanifest: 'json',
+  yml: 'yaml',
+  yaml: 'yaml',
+  toml: 'toml',
+  ini: 'ini',
+  env: 'ini',
+  dotenv: 'ini',
+  conf: 'ini',
+  cfg: 'ini',
+  properties: 'ini',
+  css: 'css',
+  scss: 'scss',
+  html: 'html',
+  htm: 'html',
+  xml: 'xml',
+  svg: 'xml',
+  plist: 'xml',
+  xhtml: 'xml',
+  astro: 'astro',
+  vue: 'vue',
+  svelte: 'svelte',
+  graphql: 'graphql',
+  gql: 'graphql',
+  proto: 'proto',
+  prisma: 'prisma',
+  dockerfile: 'docker',
+  mk: 'make',
+  md: 'markdown',
+  markdown: 'markdown',
+  mdx: 'mdx',
+  diff: 'diff',
+  patch: 'diff',
+  nix: 'nix',
+}
+
 export function languageFromPath(relPath: string): string {
   const { name } = splitRelPath(relPath)
   const lower = name.toLowerCase()
-  if (lower === 'dockerfile') return 'sh'
+  if (!lower) return 'text'
+
+  const exact = EXACT_FILENAME_LANGUAGES[lower]
+  if (exact) return exact
+
+  if (lower.startsWith('dockerfile.')) return 'docker'
+  if (lower.startsWith('.env.')) return 'ini'
+  if (
+    (lower.startsWith('tsconfig') || lower.startsWith('jsconfig')) &&
+    lower.endsWith('.json')
+  ) {
+    return 'jsonc'
+  }
+
   const dot = lower.lastIndexOf('.')
-  return dot === -1 ? 'text' : lower.slice(dot + 1)
+  if (dot <= 0 || dot === lower.length - 1) return 'text'
+  const ext = lower.slice(dot + 1)
+  return EXTENSION_LANGUAGES[ext] ?? ext
 }
 
 export function splitTokensIntoLines(tokens: SyntaxToken[]): HighlightedLine[] {

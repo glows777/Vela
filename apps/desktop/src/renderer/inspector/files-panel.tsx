@@ -8,18 +8,11 @@ import type {
   WorkspaceInspectorTarget,
 } from '../../shared/workspace-inspector.ts'
 import { FilesRichPreview } from '../artifacts/files-rich-preview.tsx'
-import { tokenizeCode } from '../components/code-highlight.ts'
 import { errorMessage } from '../errors.ts'
 import { CopyIcon } from '../ui/copy-icon.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { vela } from '../vela.ts'
-import {
-  ancestorDirs,
-  formatByteSize,
-  languageFromPath,
-  sortEntries,
-  splitTokensIntoLines,
-} from './files-helpers.ts'
+import { ancestorDirs, formatByteSize, sortEntries } from './files-helpers.ts'
 import {
   FilesCodePreview,
   FilesTreeBranch,
@@ -38,6 +31,7 @@ import {
   inspectorTargetKey,
   inspectorStyles as styles,
 } from './inspector-styles.ts'
+import { useHighlightedLines } from './shiki-highlighter.ts'
 
 export interface FilesPanelProps {
   target: WorkspaceInspectorTarget
@@ -395,12 +389,12 @@ export function FilesPanel({
     return items.sort((a, b) => a.path.localeCompare(b.path))
   }, [dirtyOnly, gitStatusMap, trimmedQuery])
 
-  const highlightedLines = useMemo(() => {
-    const preview = previewState.preview
-    if (!preview || preview.binary) return []
-    const tokens = tokenizeCode(preview.content, languageFromPath(preview.path))
-    return splitTokensIntoLines(tokens)
-  }, [previewState.preview])
+  const preview = previewState.preview
+  const highlightedLines = useHighlightedLines(
+    preview?.binary ? undefined : preview?.content,
+    preview?.path,
+    { isPath: true },
+  )
 
   const handleCopyPath = async (relPath: string) => {
     try {

@@ -12,13 +12,36 @@ import type {
   WorkspaceFileStatusCode,
 } from '../../shared/workspace-inspector.ts'
 import { cn } from '../ui/cn.ts'
-import { dirHasDirtyDescendant, type HighlightedLine } from './files-helpers.ts'
+import {
+  dirHasDirtyDescendant,
+  type HighlightedLine,
+  type HighlightedSpan,
+} from './files-helpers.ts'
 import {
   inspectorStatusBadgeClass,
   SYNTAX_TOKEN_CLASS,
   splitRelPath,
   inspectorStyles as styles,
 } from './inspector-styles.ts'
+
+export function CodeLineSpans({
+  spans,
+  emptyFallback = ' ',
+}: {
+  spans: readonly HighlightedSpan[]
+  emptyFallback?: string
+}) {
+  if (spans.length === 0) return emptyFallback
+  return spans.map((span) =>
+    span.kind === 'plain' ? (
+      <span key={span.key}>{span.text}</span>
+    ) : (
+      <span key={span.key} className={SYNTAX_TOKEN_CLASS[span.kind]}>
+        {span.text}
+      </span>
+    ),
+  )
+}
 
 export function FlatFileRow({
   path,
@@ -103,20 +126,7 @@ export function FilesCodePreview({
                   {line.lineNumber}
                 </td>
                 <td className={styles.codeCell}>
-                  {line.spans.length === 0
-                    ? ' '
-                    : line.spans.map((span) =>
-                        span.kind === 'plain' ? (
-                          <span key={span.key}>{span.text}</span>
-                        ) : (
-                          <span
-                            key={span.key}
-                            className={SYNTAX_TOKEN_CLASS[span.kind]}
-                          >
-                            {span.text}
-                          </span>
-                        ),
-                      )}
+                  <CodeLineSpans spans={line.spans} />
                 </td>
               </tr>
             ))}

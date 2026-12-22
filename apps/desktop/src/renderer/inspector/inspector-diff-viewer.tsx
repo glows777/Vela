@@ -1,7 +1,16 @@
 import { ExternalLink } from 'lucide-react'
 import { type ReactNode, type RefObject, useMemo } from 'react'
 import type { WorkspaceDiffPatch } from '../../shared/workspace-inspector.ts'
+import { type HighlightedSpan, languageFromPath } from './files-helpers.ts'
+import { CodeLineSpans } from './files-parts.tsx'
 import { inspectorStyles as styles } from './inspector-styles.ts'
+import {
+  highlightLinesBest,
+  MAX_SHIKI_HIGHLIGHT_CHARS,
+  resolveShikiLanguage,
+  type ShikiLanguageId,
+  useShikiLanguageReady,
+} from './shiki-highlighter.ts'
 
 type DiffLineKind = 'add' | 'del' | 'hunk' | 'meta' | 'ctx'
 
@@ -116,6 +125,122 @@ function rowClassName(kind: DiffLineKind): string {
   }
 }
 
+function diffSignClassName(kind: 'add' | 'del' | 'ctx'): string {
+  switch (kind) {
+    case 'add':
+      return 'font-semibold text-live-dot select-none'
+    case 'del':
+      return 'font-semibold text-accent-ink select-none'
+    default:
+      return 'text-subtle select-none'
+  }
+}
+
+function splitDiffRowText(row: ParsedDiffRow): { sign: string; body: string } {
+  const prefix = row.kind === 'add' ? '+' : row.kind === 'del' ? '-' : ' '
+  if (row.text.startsWith(prefix)) {
+    return { sign: prefix, body: row.text.slice(1) }
+  }
+  return { sign: '', body: row.text }
+}
+
+function stripTrailingCr(line: string): string {
+  return line.endsWith('\r') ? line.slice(0, -1) : line
+}
+
+interface HighlightedDiffBody {
+  sign: string
+  spans: readonly HighlightedSpan[]
+}
+
+function highlightDiffRows(
+  rows: readonly ParsedDiffRow[],
+  rawLang: string,
+  shikiLang: ShikiLanguageId | null,
+): ReadonlyMap<number, HighlightedDiffBody> {
+  const result = new Map<number, HighlightedDiffBody>()
+  if (rows.length === 0) return result
+
+  // Guard total code volume across the entire diff to avoid main-thread stalls.
+  let totalCodeChars = 0
+  for (const row of rows) {
+    if (row.kind === 'ctx' || row.kind === 'add' || row.kind === 'del') {
+      totalCodeChars += row.text.length
+    }
+  }
+  if (totalCodeChars > MAX_SHIKI_HIGHLIGHT_CHARS) return result
+
+  let i = 0
+  while (i < rows.length) {
+    const row = rows[i]!
+    if (row.kind === 'meta' || row.kind === 'hunk') {
+      i += 1
+      continue
+    }
+
+    const oldIndices: number[] = []
+    const oldBodies: string[] = []
+    const newIndices: number[] = []
+    const newBodies: string[] = []
+    let hasDel = false
+
+    while (i < rows.length) {
+      const current = rows[i]!
+      if (current.kind === 'meta' || current.kind === 'hunk') break
+      const { sign, body } = splitDiffRowText(current)
+      const cleanBody = stripTrailingCr(body)
+      result.set(i, { sign, spans: [] })
+
+      if (current.kind === 'del') {
+        hasDel = true
+        oldIndices.push(i)
+        oldBodies.push(cleanBody)
+      } else if (current.kind === 'add') {
+        newIndices.push(i)
+        newBodies.push(cleanBody)
+      } else {
+        oldIndices.push(i)
+        oldBodies.push(cleanBody)
+        newIndices.push(i)
+        newBodies.push(cleanBody)
+      }
+      i += 1
+    }
+
+    if (hasDel && oldBodies.length > 0) {
+      const oldLines = highlightLinesBest(
+        oldBodies.join('\n'),
+        rawLang,
+        shikiLang,
+        { cache: false },
+      )
+      for (let k = 0; k < oldIndices.length; k += 1) {
+        const idx = oldIndices[k]!
+        if (rows[idx]!.kind === 'del') {
+          const entry = result.get(idx)!
+          entry.spans = oldLines[k]?.spans ?? []
+        }
+      }
+    }
+
+    if (newBodies.length > 0) {
+      const newLines = highlightLinesBest(
+        newBodies.join('\n'),
+        rawLang,
+        shikiLang,
+        { cache: false },
+      )
+      for (let k = 0; k < newIndices.length; k += 1) {
+        const idx = newIndices[k]!
+        const entry = result.get(idx)!
+        entry.spans = newLines[k]?.spans ?? []
+      }
+    }
+  }
+
+  return result
+}
+
 export interface InspectorDiffViewerProps {
   patch?: WorkspaceDiffPatch | null
   binary?: boolean
@@ -178,6 +303,27 @@ export function InspectorDiffViewer({
     [patch],
   )
   const isBinary = binary || Boolean(patch?.binary)
+  const rawLang = patch?.path ? languageFromPath(patch.path) : 'text'
+  const shikiLang = resolveShikiLanguage(rawLang)
+  const canHighlight = useMemo(() => {
+    if (isBinary) return false
+    let chars = 0
+    let hasCode = false
+    for (const row of rows) {
+      if (row.kind === 'ctx' || row.kind === 'add' || row.kind === 'del') {
+        hasCode = true
+        chars += row.text.length
+        if (chars > MAX_SHIKI_HIGHLIGHT_CHARS) return false
+      }
+    }
+    return hasCode
+  }, [isBinary, rows])
+  const readyTick = useShikiLanguageReady(shikiLang, canHighlight)
+  const highlightedByRow = useMemo(() => {
+    void readyTick
+    if (!canHighlight) return null
+    return highlightDiffRows(rows, rawLang, shikiLang)
+  }, [rows, rawLang, shikiLang, canHighlight, readyTick])
 
   return (
     <section className={styles.detailPane} aria-label={ariaLabel}>
@@ -210,21 +356,49 @@ export function InspectorDiffViewer({
           >
             <table className={styles.codeTable} aria-label="Unified diff">
               <tbody>
-                {rows.map((row) => (
-                  <tr
-                    key={row.key}
-                    className={rowClassName(row.kind)}
-                    data-diff-kind={row.kind}
-                  >
-                    <td className={styles.gutter} aria-hidden="true">
-                      {row.oldLine ?? ''}
-                    </td>
-                    <td className={styles.gutter} aria-hidden="true">
-                      {row.newLine ?? ''}
-                    </td>
-                    <td className={styles.codeCell}>{row.text || ' '}</td>
-                  </tr>
-                ))}
+                {rows.map((row, rowIndex) => {
+                  const highlighted = highlightedByRow?.get(rowIndex)
+                  return (
+                    <tr
+                      key={row.key}
+                      className={rowClassName(row.kind)}
+                      data-diff-kind={row.kind}
+                    >
+                      <td className={styles.gutter} aria-hidden="true">
+                        {row.oldLine ?? ''}
+                      </td>
+                      <td className={styles.gutter} aria-hidden="true">
+                        {row.newLine ?? ''}
+                      </td>
+                      <td className={styles.codeCell}>
+                        {highlighted &&
+                        (row.kind === 'add' ||
+                          row.kind === 'del' ||
+                          row.kind === 'ctx') ? (
+                          <>
+                            {highlighted.sign ? (
+                              <span className={diffSignClassName(row.kind)}>
+                                {highlighted.sign}
+                              </span>
+                            ) : null}
+                            <span
+                              className={
+                                row.kind === 'ctx' ? undefined : 'text-ink'
+                              }
+                            >
+                              <CodeLineSpans
+                                spans={highlighted.spans}
+                                emptyFallback={highlighted.sign ? '' : ' '}
+                              />
+                            </span>
+                          </>
+                        ) : (
+                          row.text || ' '
+                        )}
+                      </td>
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>

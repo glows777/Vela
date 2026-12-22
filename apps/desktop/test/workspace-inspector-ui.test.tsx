@@ -10,6 +10,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { InspectorDiffViewer } from '../src/renderer/inspector/inspector-diff-viewer.tsx'
 import { inspectorSplitClasses } from '../src/renderer/inspector/inspector-styles.ts'
+import { ensureShikiLanguage } from '../src/renderer/inspector/shiki-highlighter.ts'
 import type {
   WorkspaceChangedFile,
   WorkspaceCommitDetail,
@@ -297,6 +298,12 @@ function makeFixtures(): MockFixtures {
         truncated: false,
         entries: [
           { name: 'app.ts', path: 'src/app.ts', kind: 'file', size: 256 },
+          {
+            name: 'Model.swift',
+            path: 'src/Model.swift',
+            kind: 'file',
+            size: 128,
+          },
           { name: 'logo.png', path: 'src/logo.png', kind: 'file', size: 4096 },
         ],
       },
@@ -318,6 +325,14 @@ function makeFixtures(): MockFixtures {
         binary: false,
         truncated: false,
         lineCount: 2,
+      },
+      'src/Model.swift': {
+        path: 'src/Model.swift',
+        content: 'struct Model {\n  let title: String = "Vela"\n}',
+        size: 46,
+        binary: false,
+        truncated: false,
+        lineCount: 3,
       },
       'README.md': {
         path: 'README.md',
@@ -719,12 +734,78 @@ test('InspectorDiffViewer renders line numbers, semantic diff classes, binary, t
   )
   expect(hunkPrefixMarkup).toContain('bg-accent-soft text-accent-ink')
   expect(hunkPrefixMarkup).toContain('bg-live-soft text-live')
-  expect(hunkPrefixMarkup).toContain('--- old comment')
-  expect(hunkPrefixMarkup).toContain('+++ new comment')
+  const strippedHunkText = hunkPrefixMarkup.replace(/<[^>]+>/g, '')
+  expect(strippedHunkText).toContain('--- old comment')
+  expect(strippedHunkText).toContain('+++ new comment')
 
   expect(inspectorSplitClasses(false).listPane).toContain('max-h-[44%]')
   expect(inspectorSplitClasses(true).listPane).toContain('w-[248px]')
   expect(inspectorSplitClasses(true).listPane).toContain('border-r')
+})
+
+test('InspectorDiffViewer syntax-highlights ctx/add/del rows per hunk while leaving meta and hunk rows untouched', async () => {
+  await ensureShikiLanguage('typescript')
+  await ensureShikiLanguage('swift')
+
+  const tsMarkup = renderToStaticMarkup(
+    createElement(InspectorDiffViewer, {
+      patch: {
+        path: 'src/demo.ts',
+        text: [
+          'diff --git a/src/demo.ts b/src/demo.ts',
+          '--- a/src/demo.ts',
+          '+++ b/src/demo.ts',
+          '@@ -1,4 +1,5 @@',
+          ' /* block comment',
+          '+ * still inside comment',
+          '  */',
+          '-const label = "old"',
+          '+const label = "new"',
+        ].join('\n'),
+        binary: false,
+        truncated: false,
+      },
+    }),
+  )
+  const trMatches = Array.from(
+    tsMarkup.matchAll(
+      /<tr[^>]*data-diff-kind="([^"]+)"[^>]*>([\s\S]*?)<\/tr>/g,
+    ),
+  )
+  const byKind = (kind: string) =>
+    trMatches.filter((m) => m[1] === kind).map((m) => m[2]!)
+
+  // meta and hunk rows never emit syntax spans
+  for (const rowHtml of [...byKind('meta'), ...byKind('hunk')]) {
+    expect(rowHtml).not.toContain('text-syn-')
+  }
+  // Multi-line comment continues across ctx -> add -> ctx
+  expect(byKind('add')[0]).toContain('text-syn-cm')
+  // Added and deleted code lines emit kw and str spans
+  expect(byKind('del')[0]).toContain('text-syn-kw')
+  expect(byKind('del')[0]).toContain('text-syn-str')
+  expect(byKind('add')[1]).toContain('text-syn-kw')
+  expect(byKind('add')[1]).toContain('text-syn-str')
+
+  const swiftMarkup = renderToStaticMarkup(
+    createElement(InspectorDiffViewer, {
+      patch: {
+        path: 'Sources/App.swift',
+        text: [
+          '@@ -1,2 +1,3 @@',
+          ' struct App {',
+          '+  let title: String = "Vela" // label',
+          ' }',
+        ].join('\n'),
+        binary: false,
+        truncated: false,
+      },
+    }),
+  )
+  expect(swiftMarkup).toContain('text-syn-kw')
+  expect(swiftMarkup).toContain('text-syn-type')
+  expect(swiftMarkup).toContain('text-syn-str')
+  expect(swiftMarkup).toContain('text-syn-cm')
 })
 
 test('ChangePanel groups staged/unstaged files, stages/unstages, confirms discard via ConfirmDialog, and commits', async () => {
@@ -749,8 +830,14 @@ test('ChangePanel groups staged/unstaged files, stages/unstages, confirms discar
   expect(listClass).toContain('w-[248px]')
   expect(listClass).toContain('border-r')
 
-  // Initial selected staged file diff loaded
+  // Initial selected staged file diff loaded with syntax highlighting
   await page.getByText('+const b = 3').waitFor()
+  expect(
+    await page.locator('tr[data-diff-kind="add"] .text-syn-kw').count(),
+  ).toBeGreaterThan(0)
+  expect(
+    await page.locator('tr[data-diff-kind="hunk"] .text-syn-kw').count(),
+  ).toBe(0)
   let calls = await page.evaluate(() => window.__getInspectorCalls?.())
   expect(calls?.events.statusUpdates).toBe(1)
   expect(calls?.gitDiff[0]?.options).toEqual({
@@ -994,6 +1081,16 @@ test('FilesPanel expands dirs, debounces search, filters Dirty files, previews s
   await page.getByText('"hello"').waitFor()
   expect(await page.locator('.text-syn-kw').count()).toBeGreaterThan(0)
   expect(await page.locator('.text-syn-str').count()).toBeGreaterThan(0)
+
+  // Swift file upgrades asynchronously via Shiki grammar loading (not supported by fallback tokenizer)
+  await page.getByRole('button', { name: /Model\.swift/ }).click()
+  await page.getByText('"Vela"').waitFor()
+  await page.locator('.text-syn-kw', { hasText: 'struct' }).waitFor()
+  await page.locator('.text-syn-type', { hasText: 'String' }).waitFor()
+
+  // Switch back to app.ts for action assertions
+  await page.getByRole('button', { name: /app\.ts/ }).click()
+  await page.getByText('"hello"').waitFor()
 
   await page.getByRole('button', { name: 'View diff' }).click()
   await page.getByRole('button', { name: '@ Mention' }).click()
