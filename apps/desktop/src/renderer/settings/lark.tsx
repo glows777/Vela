@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { LarkSetup, SettingsState } from '../../shared/bridge.ts'
 import { Field, Input } from '../components/field.tsx'
+import { useI18n } from '../i18n.tsx'
 import { errorMessage, saveLark } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
@@ -9,12 +10,18 @@ import { vela } from '../vela.ts'
 import { styles as form } from './model-form-styles.ts'
 import { styles } from './settings-page-styles.ts'
 
+type ConnectionStatus =
+  | { kind: 'connected' }
+  | { kind: 'disconnected' }
+  | { kind: 'error'; message: string }
+
 export function Lark({ settings }: { settings: SettingsState['lark'] }) {
+  const { t } = useI18n()
   const [id, setId] = useState(settings.appId)
   const [secret, setSecret] = useState('')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
-  const [status, setStatus] = useState('')
+  const [status, setStatus] = useState<ConnectionStatus>()
   const [removing, setRemoving] = useState<{
     chat: string
     trigger: HTMLButtonElement
@@ -24,7 +31,13 @@ export function Lark({ settings }: { settings: SettingsState['lark'] }) {
     let current = true
     let observed = false
     const show = (value: Awaited<ReturnType<typeof vela.connection>>) =>
-      setStatus(value.connected ? 'Connected' : (value.error ?? 'Disconnected'))
+      setStatus(
+        value.connected
+          ? { kind: 'connected' }
+          : value.error
+            ? { kind: 'error', message: value.error }
+            : { kind: 'disconnected' },
+      )
     const off = vela.onEvent((event) => {
       if (event.type === 'connection' && event.channel === 'lark') {
         observed = true
@@ -36,7 +49,8 @@ export function Lark({ settings }: { settings: SettingsState['lark'] }) {
         if (current && !observed) show(value)
       },
       (cause) => {
-        if (current && !observed) setStatus(errorMessage(cause))
+        if (current && !observed)
+          setStatus({ kind: 'error', message: errorMessage(cause) })
       },
     )
     return () => {
@@ -68,43 +82,53 @@ export function Lark({ settings }: { settings: SettingsState['lark'] }) {
       setPending(false)
     }
   }
+
+  const statusText = !status
+    ? ''
+    : status.kind === 'connected'
+      ? t('settings.lark.statusConnected')
+      : status.kind === 'disconnected'
+        ? t('settings.lark.statusDisconnected')
+        : status.message
+
   return (
     <>
       <div className={styles.heading}>
-        <h2 className={styles.title2}>Lark</h2>
+        <h2 className={styles.title2}>{t('settings.lark.title')}</h2>
         {settings.startupError ? (
           <p className={form.error} role="alert">
-            {settings.startupError} Local is available.
+            {t('settings.lark.startupLocalAvailable', {
+              error: settings.startupError,
+            })}
           </p>
         ) : (
           <p className={styles.note} role="status">
             {settings.loaded
-              ? status
+              ? statusText
               : settings.enabled
-                ? 'Lark is not loaded in this app'
-                : 'Off on this computer'}
+                ? t('settings.lark.statusNotLoaded')
+                : t('settings.lark.statusOff')}
           </p>
         )}
       </div>
-      <p className={styles.groupLabel}>Connection</p>
+      <p className={styles.groupLabel}>{t('settings.lark.connectionGroup')}</p>
       <div className={styles.card}>
         <div className={styles.cardRow}>
           <div className={styles.cardMain}>
             <Switch
               className={styles.rowSwitch}
-              label="Enable Lark connection on this computer"
+              label={t('settings.lark.enableLabel')}
               checked={optimisticEnabled ?? settings.enabled}
               disabled={pending}
               onCheckedChange={(enabled) => void save({ enabled })}
             />
             <span className={styles.cardSub}>
-              Saved locally on this computer. Local chats keep running even when
-              Lark is turned off.
+              {t('settings.lark.enableSub')}
             </span>
           </div>
         </div>
       </div>
-      <p className={styles.groupLabel}>Credentials</p>
+      <p className={styles.groupLabel}>{t('settings.lark.credentialsGroup')}</p>
       <form
         data-update-blocked={
           pending ||
@@ -118,7 +142,11 @@ export function Lark({ settings }: { settings: SettingsState['lark'] }) {
           void save({ appId: id, ...(secret ? { appSecret: secret } : {}) })
         }}
       >
-        <Field htmlFor="lark-app-id" label="App ID" note="config.json">
+        <Field
+          htmlFor="lark-app-id"
+          label={t('settings.lark.appId')}
+          note="config.json"
+        >
           <Input
             id="lark-app-id"
             required
@@ -129,11 +157,11 @@ export function Lark({ settings }: { settings: SettingsState['lark'] }) {
         </Field>
         <Field
           htmlFor="lark-secret"
-          label="App secret"
+          label={t('settings.lark.appSecret')}
           note={
             settings.appSecretSaved
-              ? 'Leave blank to keep the current secret. Changes are saved in config.json.'
-              : 'Saved to config.json after verification.'
+              ? t('settings.lark.appSecretSavedNote')
+              : t('settings.lark.appSecretNewNote')
           }
         >
           <Input
@@ -148,11 +176,11 @@ export function Lark({ settings }: { settings: SettingsState['lark'] }) {
         </Field>
         <div className={form.actions}>
           <Button type="submit" variant="secondary" disabled={pending}>
-            Save credentials
+            {t('settings.lark.saveCredentials')}
           </Button>
           {savedNotice ? (
             <span className={styles.note} role="status">
-              Saved
+              {t('settings.lark.saved')}
             </span>
           ) : null}
         </div>
@@ -162,12 +190,12 @@ export function Lark({ settings }: { settings: SettingsState['lark'] }) {
           {error}
         </p>
       )}
-      <p className={styles.groupLabel}>Enabled chats</p>
+      <p className={styles.groupLabel}>{t('settings.lark.chatsGroup')}</p>
       <div className={styles.heading}>
         <p className={styles.note}>
           {settings.envExpression
-            ? 'These chats use an environment expression. Edit it in config.json.'
-            : 'Add groups from Projects › + (Lark tab). Removing a chat updates config.json.'}
+            ? t('settings.lark.chatsEnvNote')
+            : t('settings.lark.chatsAddNote')}
         </p>
       </div>
       {settings.chats.length ? (
@@ -177,24 +205,26 @@ export function Lark({ settings }: { settings: SettingsState['lark'] }) {
               <code>{chat}</code>
               <Button
                 variant="secondary"
-                aria-label={`Remove ${chat}`}
+                aria-label={t('settings.lark.removeAria', { chat })}
                 disabled={pending || settings.envExpression}
                 onClick={(event) =>
                   setRemoving({ chat, trigger: event.currentTarget })
                 }
               >
-                Remove
+                {t('common.action.remove')}
               </Button>
             </li>
           ))}
         </ul>
       ) : (
-        <p className={styles.note}>No enabled chats.</p>
+        <p className={styles.note}>{t('settings.lark.noChats')}</p>
       )}
       {removing ? (
         <ConfirmDialog
-          title="Remove chat"
-          description={`Vela will stop answering in ${removing.chat}.`}
+          title={t('settings.lark.removeConfirmTitle')}
+          description={t('settings.lark.removeConfirmDesc', {
+            chat: removing.chat,
+          })}
           trigger={removing.trigger}
           onCancel={() => setRemoving(undefined)}
           onConfirm={() => {

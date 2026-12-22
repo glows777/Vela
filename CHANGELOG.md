@@ -6,7 +6,7 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Added
 
-- Add the Vela Desktop i18n foundation (`en` and `zh-Hans`, BCP-47 system-language resolution, typed domain catalogs, and `Intl.*` formatters), an immediately applied **Settings → General → Language** preference persisted in `desktop-preferences.json` (with `Settings → General` localized first as Desktop migration rolls out), and the unified `bun run i18n:status` / `i18n:generate` / `i18n:check` progress tracker and CI ratchet. [#1146](https://github.com/glows777/Vela/issues/1146)
+- Add full English (`en`) and Simplified Chinese (`zh-Hans`) localization across Vela Desktop (Electron main-process menus/tray/dialogs/notifications, navigation, chat, Herdr, inspector, artifacts, Projects, Memory, Routines, first-run setup, and all nine Settings panes) with BCP-47 system-language resolution, typed domain catalogs, `Intl.*` formatters, an immediately applied **Settings → General → Language** preference persisted in `desktop-preferences.json`, and the unified `bun run i18n:status` / `i18n:generate` / `i18n:check` progress tracker and CI ratchet. [#1146](https://github.com/glows777/Vela/issues/1146)
 
 ## [0.13.4] - 2026-12-22
 

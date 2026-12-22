@@ -1,13 +1,19 @@
 import { useEffect, useState } from 'react'
-import type { SettingsState } from '../../shared/bridge.ts'
+import {
+  type SettingsState,
+  THINKING_LEVELS,
+  type ThinkingLevel,
+} from '../../shared/bridge.ts'
 import {
   type EngineAvailability,
   type EngineId,
   engineLabel,
   engines,
 } from '../../shared/engine.ts'
+import type { TranslateFn } from '../../shared/i18n/index.ts'
 import { errorMessage } from '../errors.ts'
 import { providerOf } from '../format.ts'
+import { useI18n } from '../i18n.tsx'
 import { savePreferences } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
@@ -21,10 +27,13 @@ function engineStatusLabel(
   isVela: boolean,
   loaded: boolean,
   available: boolean,
+  t: TranslateFn,
 ): string {
-  if (isVela) return 'Built-in'
-  if (!loaded) return 'Checking…'
-  return available ? 'Installed' : 'Unavailable'
+  if (isVela) return t('settings.models.engineStatusBuiltIn')
+  if (!loaded) return t('settings.models.engineStatusChecking')
+  return available
+    ? t('settings.models.engineStatusInstalled')
+    : t('settings.models.engineStatusUnavailable')
 }
 
 function engineSubtitle(
@@ -33,19 +42,28 @@ function engineSubtitle(
   available: boolean,
   model: string | undefined,
   reason: string | undefined,
+  t: TranslateFn,
 ): string {
   if (isVela) {
     return model
-      ? `Built-in engine · ${model}`
-      : 'Built-in engine (not yet configured)'
+      ? t('settings.models.engineSubBuiltIn', { model })
+      : t('settings.models.engineSubBuiltInUnset')
   }
-  if (!loaded) return 'Checking installation on this computer…'
-  if (available) return 'Installed external engine'
-  return reason ?? 'Not installed on this computer'
+  if (!loaded) return t('settings.models.engineSubChecking')
+  if (available) return t('settings.models.engineSubInstalled')
+  return reason ?? t('settings.models.engineSubUnavailable')
+}
+
+function formatThinkingLevel(level: string, t: TranslateFn): string {
+  if ((THINKING_LEVELS as readonly string[]).includes(level)) {
+    return t(`settings.models.thinking.${level as ThinkingLevel}`)
+  }
+  return level
 }
 
 /** The model Vela answers with, each row naming the file it writes. */
 export function Models({ settings }: { settings: SettingsState }) {
+  const { t } = useI18n()
   const [editing, setEditing] = useState(false)
   const [drivers, setDrivers] = useState<EngineAvailability[]>()
   const [driversError, setDriversError] = useState('')
@@ -99,55 +117,58 @@ export function Models({ settings }: { settings: SettingsState }) {
     <>
       <div className={styles.panelHead}>
         <div className={styles.heading}>
-          <h2 className={styles.title2}>Models</h2>
-          <p className={styles.note}>
-            The model Vela answers with and the default engine for new chats. A
-            new key is checked with one small request before it is saved.
-          </p>
+          <h2 className={styles.title2}>{t('settings.models.title')}</h2>
+          <p className={styles.note}>{t('settings.models.note')}</p>
         </div>
         <Button variant="secondary" onClick={() => setEditing(true)}>
-          Change model
+          {t('settings.models.changeButton')}
         </Button>
       </div>
-      <p className={styles.groupLabel}>Active model</p>
+      <p className={styles.groupLabel}>{t('settings.models.activeGroup')}</p>
       <dl className={styles.rows}>
         <Row
-          label="Model"
-          value={settings.model ?? 'Not set'}
+          label={t('settings.models.model')}
+          value={settings.model ?? t('settings.models.notSet')}
           file="config.json"
         />
         {settings.thinkingLevel ? (
           <Row
-            label="Thinking level"
-            value={settings.thinkingLevel}
+            label={t('settings.models.thinkingLevel')}
+            value={formatThinkingLevel(settings.thinkingLevel, t)}
             file="config.json"
           />
         ) : null}
         <Row
-          label="API key"
-          value={keySource ? 'Saved' : 'Not saved'}
+          label={t('settings.models.apiKey')}
+          value={
+            keySource
+              ? t('settings.models.apiKeySaved')
+              : t('settings.models.apiKeyNotSaved')
+          }
           // Where the credential actually comes from: a key Vela did not store is not in auth.json.
           file={keySource ?? 'auth.json'}
         />
         {provider?.custom ? (
           <Row
-            label="Custom provider"
+            label={t('settings.models.customProvider')}
             value={`${provider.name} · ${provider.models.map((item) => item.id).join(', ')}`}
             file="config.json"
           />
         ) : null}
       </dl>
 
-      <p className={styles.groupLabel}>Engines &amp; default</p>
-      <p className={styles.note}>
-        Used for new local chats, workspaces, and projects unless overridden.
-      </p>
+      <p className={styles.groupLabel}>{t('settings.models.enginesGroup')}</p>
+      <p className={styles.note}>{t('settings.models.enginesNote')}</p>
       {defaultUnavailable ? (
         <p className={styles.error} role="alert">
-          {engineLabel(activeDefault)} is currently unavailable
-          {defaultEntry?.reason ? ` (${defaultEntry.reason})` : ''}. New chats
-          fall back to Vela until it is reinstalled or you choose another
-          default.
+          {defaultEntry?.reason
+            ? t('settings.models.unavailableFallbackReason', {
+                engine: engineLabel(activeDefault),
+                reason: defaultEntry.reason,
+              })
+            : t('settings.models.unavailableFallback', {
+                engine: engineLabel(activeDefault),
+              })}
         </p>
       ) : null}
       {saveError ? (
@@ -160,7 +181,9 @@ export function Models({ settings }: { settings: SettingsState }) {
           <div className={styles.cardRow}>
             <div className={styles.cardMain}>
               <span className={styles.error} role="alert">
-                Could not check installed engines: {driversError}
+                {t('settings.models.driversCheckError', {
+                  error: driversError,
+                })}
               </span>
             </div>
             <Button
@@ -169,7 +192,7 @@ export function Models({ settings }: { settings: SettingsState }) {
               size="sm"
               onClick={() => setDriverSeq((seq) => seq + 1)}
             >
-              Retry
+              {t('common.action.retry')}
             </Button>
           </div>
         </div>
@@ -181,13 +204,14 @@ export function Models({ settings }: { settings: SettingsState }) {
             const available = isVela || entry?.available === true
             const isDefault = activeDefault === engine.value
             const loaded = drivers !== undefined
-            const statusText = engineStatusLabel(isVela, loaded, available)
+            const statusText = engineStatusLabel(isVela, loaded, available, t)
             const subtitle = engineSubtitle(
               isVela,
               loaded,
               available,
               settings.model,
               entry?.reason,
+              t,
             )
             return (
               <div
@@ -200,7 +224,7 @@ export function Models({ settings }: { settings: SettingsState }) {
                     <span>{engine.label}</span>
                     {isDefault ? (
                       <span className={cn(styles.badge, styles.badgeDefault)}>
-                        Default
+                        {t('settings.models.defaultBadge')}
                       </span>
                     ) : null}
                     <span className={styles.badge}>{statusText}</span>
@@ -220,8 +244,8 @@ export function Models({ settings }: { settings: SettingsState }) {
                       onClick={() => void selectDefault(engine.value)}
                     >
                       {savingDriver === engine.value
-                        ? 'Saving…'
-                        : 'Set as default'}
+                        ? t('settings.models.saving')
+                        : t('settings.models.setDefault')}
                     </Button>
                   )}
                 </div>
@@ -233,12 +257,12 @@ export function Models({ settings }: { settings: SettingsState }) {
 
       <Dialog open={editing} onOpenChange={setEditing}>
         <DialogContent
-          title="Change the model"
-          description="Vela checks the key with one small request before saving it."
+          title={t('settings.models.changeDialogTitle')}
+          description={t('settings.models.changeDialogDesc')}
         >
           <ModelForm
             settings={settings}
-            submitLabel="Verify and save"
+            submitLabel={t('projects.setup.submitVerifySave')}
             done={() => setEditing(false)}
           />
         </DialogContent>

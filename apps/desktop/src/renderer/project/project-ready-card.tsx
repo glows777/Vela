@@ -1,6 +1,7 @@
 import { AlertCircle, ArrowRight, Check, Code2, Terminal } from 'lucide-react'
 import type { ExternalAppTarget, Project } from '../../shared/bridge.ts'
 import { projectName } from '../format.ts'
+import { useI18n } from '../i18n.tsx'
 import { useStoreSelector } from '../store.ts'
 import {
   resolveExternalTerminalName,
@@ -8,21 +9,6 @@ import {
 } from '../terminal-profile-store.ts'
 import { Button } from '../ui/button.tsx'
 import { styles } from './project-page-styles.ts'
-
-const STARTER_ASKS = [
-  {
-    prompt: 'Summarize what this repository is for and how it is structured.',
-    kind: 'Quick overview',
-  },
-  {
-    prompt: 'Find where tests and build scripts live in this folder.',
-    kind: 'Starts a session',
-  },
-  {
-    prompt: 'Review recent changes or open issues to tackle next.',
-    kind: 'Starts a session',
-  },
-] as const
 
 /** Empty-project readiness summary and starter prompts shown inside a local project's Main session. */
 export function ProjectReadyCard({
@@ -34,16 +20,37 @@ export function ProjectReadyCard({
   onPickStarter: (prompt: string) => void
   onOpenFolder?: (target: ExternalAppTarget) => void
 }) {
+  const { t } = useI18n()
   const isLocalHost = (project.location?.environment ?? 'local') === 'local'
   const defaultTerminal = useStoreSelector(
     (state) => state.settings?.defaultTerminal,
   )
   const { snapshot: terminalProfile } = useTerminalProfile(defaultTerminal)
   const terminalName = resolveExternalTerminalName(terminalProfile)
+  const starterAsks = [
+    {
+      key: 'overview',
+      prompt: t('projects.ready.starterOverview'),
+      kind: t('projects.ready.starterKindOverview'),
+    },
+    {
+      key: 'tests',
+      prompt: t('projects.ready.starterTests'),
+      kind: t('projects.ready.starterKindSession'),
+    },
+    {
+      key: 'recent',
+      prompt: t('projects.ready.starterRecent'),
+      kind: t('projects.ready.starterKindSession'),
+    },
+  ]
+
   return (
     <section className={styles.readyCard}>
-      <p className={styles.readyTitle}>{projectName(project)} is ready.</p>
-      <p className={styles.empty}>Ask a short question or try one below.</p>
+      <p className={styles.readyTitle}>
+        {t('projects.ready.title', { name: projectName(project) })}
+      </p>
+      <p className={styles.empty}>{t('projects.ready.subtitle')}</p>
       {isLocalHost && project.cwd && onOpenFolder ? (
         <div className={styles.readyActions}>
           <Button
@@ -53,7 +60,7 @@ export function ProjectReadyCard({
             onClick={() => onOpenFolder('editor')}
           >
             <Code2 size={13} aria-hidden="true" />
-            Open in Editor
+            {t('projects.ready.openInEditor')}
           </Button>
           <Button
             type="button"
@@ -62,34 +69,40 @@ export function ProjectReadyCard({
             onClick={() => onOpenFolder('terminal')}
           >
             <Terminal size={13} aria-hidden="true" />
-            {`Open in ${terminalName}`}
+            {t('projects.ready.openInTerminal', { terminal: terminalName })}
           </Button>
         </div>
       ) : null}
       {project.checks ? (
-        <ul className={styles.checks} aria-label="Folder checklist">
+        <ul
+          className={styles.checks}
+          aria-label={t('projects.ready.checklistAria')}
+        >
           {[
             {
+              key: 'folder',
               ok: project.checks.folderExists,
               label: project.checks.folderExists
-                ? 'Folder is ready on disk'
-                : 'Folder could not be reached on disk',
+                ? t('projects.ready.checkFolderOk')
+                : t('projects.ready.checkFolderMissing'),
             },
             {
+              key: 'git',
               ok: project.checks.hasGit,
               label: project.checks.hasGit
-                ? 'Git repository detected'
-                : 'No git repository detected yet',
+                ? t('projects.ready.checkGitOk')
+                : t('projects.ready.checkGitMissing'),
             },
             {
+              key: 'agents',
               ok: project.checks.hasAgentsMd,
               label: project.checks.hasAgentsMd
-                ? 'AGENTS.md found'
-                : 'No AGENTS.md yet (add one to guide Vela)',
+                ? t('projects.ready.checkAgentsOk')
+                : t('projects.ready.checkAgentsMissing'),
             },
           ].map((check) => (
             <li
-              key={check.label}
+              key={check.key}
               className={styles.checkRow}
               data-check-ok={check.ok ? 'true' : 'false'}
             >
@@ -105,11 +118,11 @@ export function ProjectReadyCard({
         </ul>
       ) : null}
       <div className={styles.trySection}>
-        <p className={styles.tryLabel}>Try one</p>
+        <p className={styles.tryLabel}>{t('projects.ready.tryOne')}</p>
         <div className={styles.chips}>
-          {STARTER_ASKS.map((item) => (
+          {starterAsks.map((item) => (
             <button
-              key={item.prompt}
+              key={item.key}
               type="button"
               className={styles.chip}
               onClick={() => onPickStarter(item.prompt)}

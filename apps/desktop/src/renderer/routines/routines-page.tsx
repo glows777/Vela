@@ -3,12 +3,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import yawnUrl from '../../assets/vela-yawn.webp'
 import type { Project, Routine } from '../../shared/bridge.ts'
 import { PageHero } from '../components/page-hero.tsx'
-import { countWord, projectName, projectTag } from '../format.ts'
+import { countWord, projectName } from '../format.ts'
+import { useI18n } from '../i18n.tsx'
 import { errorMessage, type Snapshot } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { showUndo } from '../ui/undo-bar.tsx'
 import { vela } from '../vela.ts'
 import { RoutineDialog } from './routine-dialog.tsx'
+import {
+  formatRoutineSchedule,
+  formatRoutineTargetLabel,
+} from './routine-form.ts'
 import { styles } from './routines-page-styles.ts'
 
 /** Vela mid-yawn: nothing on the clock. */
@@ -37,6 +42,7 @@ async function loadGroup(project: Project): Promise<Group> {
 
 /** Every routine Vela will send, grouped by the project it answers in. */
 export function RoutinesPage({ snapshot }: { snapshot: Snapshot }) {
+  const { locale, t } = useI18n()
   const projects = useMemo(() => snapshot.projects, [snapshot.projects])
   const [groups, setGroups] = useState<Group[]>([])
   const [loaded, setLoaded] = useState(false)
@@ -189,7 +195,9 @@ export function RoutinesPage({ snapshot }: { snapshot: Snapshot }) {
         routine.id,
       )
       showUndo({
-        message: `Deleted routine “${routine.message}”.`,
+        message: t('projects.routines.deletedUndo', {
+          message: routine.message,
+        }),
         onUndo: async () => {
           const schedule =
             'at' in routine.schedule
@@ -238,7 +246,7 @@ export function RoutinesPage({ snapshot }: { snapshot: Snapshot }) {
   if (!loaded || !snapshot.ready) {
     return (
       <div className={styles.page} aria-busy="true">
-        <p className={styles.note}>Loading routines…</p>
+        <p className={styles.note}>{t('projects.routines.loading')}</p>
       </div>
     )
   }
@@ -249,18 +257,23 @@ export function RoutinesPage({ snapshot }: { snapshot: Snapshot }) {
     .sort((a, b) => (a.nextRun ?? '').localeCompare(b.nextRun ?? ''))[0]
   const title =
     groups.length === 0
-      ? 'No projects yet'
+      ? t('projects.routines.heroNoProjects')
       : scheduled.length === 0
-        ? 'Nothing scheduled'
-        : scheduled.length === 1
-          ? 'One routine'
-          : `${countWord(scheduled.length)} routines`
+        ? t('projects.routines.heroNothingScheduled')
+        : t('projects.routines.heroCount', {
+            count: scheduled.length,
+            label:
+              locale === 'en' ? countWord(scheduled.length) : scheduled.length,
+          })
   const meta =
     groups.length === 0
-      ? 'Create or connect a project to give Vela a routine.'
+      ? t('projects.routines.heroMetaNoProjects')
       : next
-        ? `Next: ${next.message} · ${next.nextRun}`
-        : 'A routine is a message Vela sends itself at a set time. It answers it like any other message.'
+        ? t('projects.routines.heroMetaNext', {
+            message: next.message,
+            nextRun: next.nextRun ?? '',
+          })
+        : t('projects.routines.heroMetaDefault')
 
   return (
     <div className={styles.page}>
@@ -272,7 +285,7 @@ export function RoutinesPage({ snapshot }: { snapshot: Snapshot }) {
             disabled={targets.length === 0}
             onClick={() => setCreating(true)}
           >
-            New routine
+            {t('projects.routines.newButton')}
           </Button>
         </PageHero>
         {groups.map((group) => (
@@ -283,9 +296,17 @@ export function RoutinesPage({ snapshot }: { snapshot: Snapshot }) {
           >
             <h2 className={styles.groupHead}>
               <span>{projectName(group.project)}</span>
-              <span className={styles.tag}>{projectTag(group.project)}</span>
+              <span className={styles.tag}>
+                {group.project.channel === 'lark'
+                  ? t('projects.tag.lark')
+                  : t('projects.tag.local')}
+              </span>
               {group.timezone ? (
-                <span className={styles.zone}>times in {group.timezone}</span>
+                <span className={styles.zone}>
+                  {t('projects.routines.timesInTag', {
+                    timezone: group.timezone,
+                  })}
+                </span>
               ) : null}
             </h2>
             {group.actionError ? (
@@ -307,14 +328,21 @@ export function RoutinesPage({ snapshot }: { snapshot: Snapshot }) {
                     <div className={styles.what}>
                       <p className={styles.message}>{routine.message}</p>
                       <p className={styles.meta}>
-                        <span>{routine.scheduleText}</span>
+                        <span>{formatRoutineSchedule(routine, t)}</span>
                         <span aria-hidden="true"> · </span>
                         <span>
-                          Next: {routine.nextRun ?? 'no future occurrence'}
+                          {t('projects.routines.nextLabel', {
+                            nextRun:
+                              routine.nextRun ??
+                              t('projects.routines.noFutureOccurrence'),
+                          })}
                         </span>
                         <span aria-hidden="true"> · </span>
                         <span>
-                          {routine.target} · set by {routine.creator.name}
+                          {t('projects.routines.setBy', {
+                            target: formatRoutineTargetLabel(routine.target, t),
+                            creator: routine.creator.name,
+                          })}
                         </span>
                       </p>
                     </div>
@@ -323,8 +351,10 @@ export function RoutinesPage({ snapshot }: { snapshot: Snapshot }) {
                         type="button"
                         variant="ghost"
                         size="sm"
-                        aria-label={`Edit routine: ${routine.message}`}
-                        title="Edit"
+                        aria-label={t('projects.routines.editAria', {
+                          message: routine.message,
+                        })}
+                        title={t('common.action.edit')}
                         onClick={() =>
                           setEditing({ project: group.project, routine })
                         }
@@ -335,8 +365,10 @@ export function RoutinesPage({ snapshot }: { snapshot: Snapshot }) {
                         type="button"
                         variant="ghost"
                         size="sm"
-                        aria-label={`Delete routine: ${routine.message}`}
-                        title="Delete"
+                        aria-label={t('projects.routines.deleteAria', {
+                          message: routine.message,
+                        })}
+                        title={t('common.action.delete')}
                         onClick={() => void remove(group, routine)}
                       >
                         <Trash2 size={14} aria-hidden="true" />
@@ -346,7 +378,7 @@ export function RoutinesPage({ snapshot }: { snapshot: Snapshot }) {
                 ))}
               </ul>
             ) : (
-              <p className={styles.note}>No routines yet.</p>
+              <p className={styles.note}>{t('projects.routines.emptyGroup')}</p>
             )}
           </section>
         ))}

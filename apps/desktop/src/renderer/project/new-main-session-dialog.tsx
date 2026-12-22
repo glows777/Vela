@@ -7,6 +7,7 @@ import type {
 } from '../../shared/main-session.ts'
 import { errorMessage } from '../errors.ts'
 import { projectName } from '../format.ts'
+import { useI18n } from '../i18n.tsx'
 import { useStoreSelector } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { Dialog, DialogContent } from '../ui/dialog.tsx'
@@ -23,13 +24,16 @@ function CoordinatorActions({
   onClose: () => void
   onNewMainSession?: (project: Project) => void
 }) {
+  const { t } = useI18n()
   const mainSessionId = useStoreSelector((s) =>
     projectMainSessionId(project, s.sessions),
   )
   const canRestart = Boolean(onNewMainSession && mainSessionId)
   return (
     <div className={settingsStyles.rowControl}>
-      <span className={settingsStyles.activeBadge}>Active</span>
+      <span className={settingsStyles.activeBadge}>
+        {t('projects.mainSession.activeBadge')}
+      </span>
       {canRestart ? (
         <Button
           type="button"
@@ -40,7 +44,7 @@ function CoordinatorActions({
             onNewMainSession?.(project)
           }}
         >
-          New Main session…
+          {t('projects.mainSession.newMainButton')}
         </Button>
       ) : null}
     </div>
@@ -56,14 +60,17 @@ export function CoordinatorRow({
   onClose: () => void
   onNewMainSession?: (project: Project) => void
 }) {
+  const { t } = useI18n()
   return (
     <div className={settingsStyles.row}>
       <div className={settingsStyles.rowText}>
-        <span className={settingsStyles.rowTitle}>Coordinator</span>
+        <span className={settingsStyles.rowTitle}>
+          {t('projects.mainSession.coordinator')}
+        </span>
         <span className={settingsStyles.rowSub}>
           {project.channel === 'lark'
-            ? 'Group timeline with topic threads'
-            : 'Main session dispatches tasks into Threads drawer'}
+            ? t('projects.mainSession.coordinatorLarkSub')
+            : t('projects.mainSession.coordinatorLocalSub')}
         </span>
       </div>
       <CoordinatorActions
@@ -93,6 +100,7 @@ export function NewMainSessionDialog({
   ) => Promise<void>
   onRefreshAfterFailure: (project: Project) => Promise<void>
 }) {
+  const { t } = useI18n()
   const open = Boolean(target)
   const [preflight, setPreflight] = useState<MainSessionPreflight>()
   const [loading, setLoading] = useState(false)
@@ -182,8 +190,8 @@ export function NewMainSessionDialog({
   const isLark =
     (preflight?.channel ?? activeTarget?.project.channel) === 'lark'
   const confirmLabel = preflight?.hasActiveWork
-    ? 'Stop active work and start new Main session'
-    : 'Start new Main session'
+    ? t('projects.mainSession.confirmStopActive')
+    : t('projects.mainSession.confirmFresh')
 
   return (
     <Dialog
@@ -193,10 +201,12 @@ export function NewMainSessionDialog({
       }}
     >
       <DialogContent
-        title="Start a new Main session?"
+        title={t('projects.mainSession.dialogTitle')}
         description={
           activeTarget
-            ? `Project: ${projectName(activeTarget.project)}`
+            ? t('projects.mainSession.projectDesc', {
+                name: projectName(activeTarget.project),
+              })
             : undefined
         }
         className="w-[min(520px,calc(100vw-32px))]"
@@ -210,65 +220,77 @@ export function NewMainSessionDialog({
         <div className="flex flex-col gap-3 text-[length:var(--vela-text-sm)] leading-[1.45] text-ink">
           <div className="flex flex-col gap-2 rounded-inner border border-paper-edge bg-group p-3">
             <div>
-              <p className="m-0 font-semibold text-ink">What is kept</p>
+              <p className="m-0 font-semibold text-ink">
+                {t('projects.mainSession.whatKept')}
+              </p>
               <p className="m-0 mt-0.5 text-[length:var(--vela-text-xs)] text-muted">
-                The project, folder/workspace, AGENTS.md, project and global
-                memory, engine and model settings, Lark group binding, existing
-                threads and topics with their history, managed worktrees,
-                routines, and subscriptions stay intact.
+                {t('projects.mainSession.whatKeptBody')}
               </p>
             </div>
             <div className="border-t-[0.5px] border-t-hairline pt-2">
-              <p className="m-0 font-semibold text-ink">What changes</p>
+              <p className="m-0 font-semibold text-ink">
+                {t('projects.mainSession.whatChanges')}
+              </p>
               <p className="m-0 mt-0.5 text-[length:var(--vela-text-xs)] text-muted">
-                The Main coordinator starts a fresh model conversation without
-                making a model call, and the previous Main conversation is kept
-                as read-only history. The background service stays running.
-                {isLark ? ' The Lark group timeline remains unchanged.' : ''}
+                {isLark
+                  ? t('projects.mainSession.whatChangesLark')
+                  : t('projects.mainSession.whatChangesBody')}
               </p>
             </div>
           </div>
 
           <section
-            aria-label="Current Main session impact"
+            aria-label={t('projects.mainSession.impactAria')}
             className="flex flex-col gap-2 rounded-inner border border-paper-edge bg-canvas p-3"
           >
             <p className="m-0 text-[length:var(--vela-text-xs)] font-semibold text-muted">
-              Current activity
+              {t('projects.mainSession.currentActivity')}
             </p>
             {loading && !preflight ? (
               <p className="m-0 text-[length:var(--vela-text-xs)] text-muted">
-                Checking active work…
+                {t('projects.mainSession.checkingActivity')}
               </p>
             ) : preflight ? (
               <>
                 <dl className="m-0 grid grid-cols-2 gap-x-4 gap-y-1.5 text-[length:var(--vela-text-xs)]">
                   <div className="flex items-center justify-between gap-2">
-                    <dt className="text-muted">Active run</dt>
+                    <dt className="text-muted">
+                      {t('projects.mainSession.activeRun')}
+                    </dt>
                     <dd className="m-0 font-mono font-semibold tabular-nums text-ink">
-                      {preflight.activeRunId ? '1 running' : 'None'}
+                      {preflight.activeRunId
+                        ? t('projects.mainSession.activeRunOne')
+                        : t('projects.mainSession.activeRunNone')}
                     </dd>
                   </div>
                   <div className="flex items-center justify-between gap-2">
-                    <dt className="text-muted">Queued inputs</dt>
+                    <dt className="text-muted">
+                      {t('projects.mainSession.queuedInputs')}
+                    </dt>
                     <dd className="m-0 font-mono font-semibold tabular-nums text-ink">
                       {preflight.queuedInputs}
                     </dd>
                   </div>
                   <div className="flex items-center justify-between gap-2">
-                    <dt className="text-muted">Pending approvals</dt>
+                    <dt className="text-muted">
+                      {t('projects.mainSession.pendingApprovals')}
+                    </dt>
                     <dd className="m-0 font-mono font-semibold tabular-nums text-ink">
                       {preflight.pendingApprovals}
                     </dd>
                   </div>
                   <div className="flex items-center justify-between gap-2">
-                    <dt className="text-muted">Running background jobs</dt>
+                    <dt className="text-muted">
+                      {t('projects.mainSession.runningJobs')}
+                    </dt>
                     <dd className="m-0 font-mono font-semibold tabular-nums text-ink">
                       {preflight.runningJobs}
                     </dd>
                   </div>
                   <div className="col-span-2 flex items-center justify-between gap-2">
-                    <dt className="text-muted">One-off follow-up timers</dt>
+                    <dt className="text-muted">
+                      {t('projects.mainSession.followups')}
+                    </dt>
                     <dd className="m-0 font-mono font-semibold tabular-nums text-ink">
                       {preflight.pendingFollowups}
                     </dd>
@@ -282,29 +304,23 @@ export function NewMainSessionDialog({
                       aria-hidden="true"
                     />
                     <p className="m-0">
-                      Confirming stops the active run, drops the listed queued
-                      inputs, cancels pending approvals, stops running
-                      background jobs, and cancels one-off follow-up timers.
-                      Routines keep running. New messages arriving after you
-                      confirm are held for the new Main session.
+                      {t('projects.mainSession.noteActiveWork')}
                     </p>
                   </div>
                 ) : preflight.isFresh ? (
                   <p className="m-0 text-[length:var(--vela-text-xs)] text-muted">
-                    This Main session is already at a fresh conversation.
-                    Routines keep running.
+                    {t('projects.mainSession.noteAlreadyFresh')}
                   </p>
                 ) : (
                   <p className="m-0 text-[length:var(--vela-text-xs)] text-muted">
-                    One-off follow-up timers are cancelled while routines keep
-                    running.
+                    {t('projects.mainSession.noteIdle')}
                   </p>
                 )}
               </>
             ) : (
               <div className="flex items-center justify-between gap-2">
                 <p className="m-0 text-[length:var(--vela-text-xs)] text-muted">
-                  Could not load current activity.
+                  {t('projects.mainSession.loadActivityError')}
                 </p>
                 {target ? (
                   <Button
@@ -317,7 +333,7 @@ export function NewMainSessionDialog({
                       void loadPreflight(target.sessionId)
                     }}
                   >
-                    Retry
+                    {t('common.action.retry')}
                   </Button>
                 ) : null}
               </div>
@@ -342,7 +358,7 @@ export function NewMainSessionDialog({
             disabled={submitting}
             onClick={onClose}
           >
-            Cancel
+            {t('common.action.cancel')}
           </Button>
           <Button
             type="button"

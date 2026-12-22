@@ -4,6 +4,7 @@ import type {
   MemoryNoteType,
   Project,
 } from '../../shared/bridge.ts'
+import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { Select } from '../ui/select.tsx'
 import { formatMemoryScopeLabel } from './memory-model.ts'
@@ -39,6 +40,8 @@ export function MemoryNoteEditor({
   onSave: () => void
   onDelete: (note: MemoryNote) => void
 }) {
+  const { t } = useI18n()
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (
@@ -56,6 +59,14 @@ export function MemoryNoteEditor({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [isMac, canSave, saving, onSave])
 
+  const globalShort = t('projects.memory.scopeGlobalShort')
+  const typeLabel =
+    noteTypeOptions.find((item) => item.value === draft.type)?.label ??
+    draft.type
+  const privateScope = draft.projectId
+    ? formatMemoryScopeLabel(draft.projectId, projects, globalShort)
+    : t('projects.memory.editor.allProjectsScope')
+
   return (
     <form
       onSubmit={(event) => {
@@ -66,10 +77,11 @@ export function MemoryNoteEditor({
       <div className={styles.editorHead}>
         <div>
           <div className={styles.editorEyebrow}>
-            {draft.type} · {formatMemoryScopeLabel(draft.projectId, projects)}
+            {typeLabel} ·{' '}
+            {formatMemoryScopeLabel(draft.projectId, projects, globalShort)}
           </div>
           <div className={styles.editorTitle}>
-            {draft.name.trim() || 'New memory note'}
+            {draft.name.trim() || t('projects.memory.editor.newTitle')}
           </div>
         </div>
         <div className={styles.editorActions}>
@@ -81,7 +93,7 @@ export function MemoryNoteEditor({
               disabled={saving}
               onClick={() => onDelete(draftNote)}
             >
-              Delete
+              {t('common.action.delete')}
             </Button>
           ) : null}
           <Button
@@ -92,10 +104,12 @@ export function MemoryNoteEditor({
             onClick={onSave}
           >
             {saving
-              ? 'Saving…'
+              ? t('projects.memory.editor.saving')
               : savedFlash
-                ? '✓ Saved'
-                : `Save  ${isMac ? '⌘S' : 'Ctrl+S'}`}
+                ? t('projects.memory.editor.savedBadge')
+                : t('projects.memory.editor.saveShortcut', {
+                    shortcut: isMac ? '⌘S' : 'Ctrl+S',
+                  })}
           </Button>
         </div>
       </div>
@@ -104,13 +118,13 @@ export function MemoryNoteEditor({
         <input
           type="text"
           className={styles.metaInput}
-          aria-label="Note name"
-          placeholder="Note name (e.g. Testing conventions)"
+          aria-label={t('projects.memory.editor.nameAria')}
+          placeholder={t('projects.memory.editor.namePlaceholder')}
           value={draft.name}
           onChange={(event) => onChangeDraft({ name: event.target.value })}
         />
         <Select
-          label="Note type"
+          label={t('projects.memory.editor.typeAria')}
           compact
           value={draft.type}
           options={noteTypeOptions}
@@ -119,7 +133,7 @@ export function MemoryNoteEditor({
         {!draft.targetFilename && projects.length > 0 ? (
           <div className={styles.metaFull}>
             <Select
-              label="Target scope"
+              label={t('projects.memory.editor.targetScopeAria')}
               compact
               value={draft.projectId ?? '__global__'}
               options={targetScopeOptions}
@@ -134,8 +148,8 @@ export function MemoryNoteEditor({
         <input
           type="text"
           className={`${styles.metaInput} ${styles.metaFull}`}
-          aria-label="Note description"
-          placeholder="Short one-line summary"
+          aria-label={t('projects.memory.editor.descriptionAria')}
+          placeholder={t('projects.memory.editor.descriptionPlaceholder')}
           value={draft.description}
           onChange={(event) =>
             onChangeDraft({ description: event.target.value })
@@ -145,27 +159,23 @@ export function MemoryNoteEditor({
 
       <textarea
         className={`${styles.textarea} selectable`}
-        aria-label="Note content"
-        placeholder="Write durable facts, decisions, or preferences…"
+        aria-label={t('projects.memory.editor.contentAria')}
+        placeholder={t('projects.memory.editor.contentPlaceholder')}
         value={draft.content}
         onChange={(event) => onChangeDraft({ content: event.target.value })}
       />
       <div className={styles.editorFoot}>
         <span role="status">
           {saving
-            ? 'Saving…'
+            ? t('projects.memory.editor.saving')
             : dirty
-              ? 'Unsaved changes'
+              ? t('projects.memory.editor.statusUnsaved')
               : draft.targetFilename
-                ? 'Saved'
-                : 'Not saved yet'}
+                ? t('projects.memory.editor.statusSaved')
+                : t('projects.memory.editor.statusNotSaved')}
         </span>
         <span>
-          Private to{' '}
-          {draft.projectId
-            ? formatMemoryScopeLabel(draft.projectId, projects)
-            : 'all projects'}
-          .
+          {t('projects.memory.editor.privateTo', { scope: privateScope })}
         </span>
       </div>
     </form>

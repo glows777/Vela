@@ -2,7 +2,9 @@ import { Clock, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Project, Routine } from '../../shared/bridge.ts'
 import { projectName } from '../format.ts'
+import { useI18n } from '../i18n.tsx'
 import { RoutineDialog } from '../routines/routine-dialog.tsx'
+import { formatRoutineSchedule } from '../routines/routine-form.ts'
 import { errorMessage } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { showUndo } from '../ui/undo-bar.tsx'
@@ -18,6 +20,7 @@ export function ProjectSettingsRoutines({
   project: Project
   addTriggerSeq: number
 }) {
+  const { t } = useI18n()
   const [timezone, setTimezone] = useState('')
   const timezones = useMemo(
     () => new Map(timezone ? [[project.id, timezone]] : []),
@@ -72,7 +75,9 @@ export function ProjectSettingsRoutines({
     try {
       await vela.cancelRoutine(project.channel, project.id, routine.id)
       showUndo({
-        message: `Deleted routine “${routine.message}”.`,
+        message: t('projects.routines.deletedUndo', {
+          message: routine.message,
+        }),
         onUndo: async () => {
           const schedule =
             'at' in routine.schedule
@@ -106,15 +111,15 @@ export function ProjectSettingsRoutines({
 
       <div>
         <div className={styles.groupLabel}>
-          Scheduled prompts in {projectName(project)}
+          {t('projects.routines.scheduledIn', { name: projectName(project) })}
           {timezone ? ` · ${timezone}` : ''}
         </div>
         <div className={styles.card}>
           {loading && routines.length === 0 ? (
-            <p className={styles.emptyCopy}>Loading routines…</p>
+            <p className={styles.emptyCopy}>{t('projects.routines.loading')}</p>
           ) : routines.length === 0 ? (
             <p className={styles.emptyCopy}>
-              No routines scheduled for this project yet.
+              {t('projects.routines.emptyProject')}
             </p>
           ) : (
             routines.map((routine) => (
@@ -124,10 +129,12 @@ export function ProjectSettingsRoutines({
                   <div className={styles.rowText}>
                     <span className={styles.rowTitle}>{routine.message}</span>
                     <span className={styles.rowSub}>
-                      {routine.scheduleText} ·{' '}
+                      {formatRoutineSchedule(routine, t)} ·{' '}
                       {routine.nextRun
-                        ? `Next: ${routine.nextRun}`
-                        : 'no future occurrence'}
+                        ? t('projects.routines.nextLabel', {
+                            nextRun: routine.nextRun,
+                          })
+                        : t('projects.routines.noFutureOccurrence')}
                     </span>
                   </div>
                 </div>
@@ -144,13 +151,15 @@ export function ProjectSettingsRoutines({
                       setDialogOpen(true)
                     }}
                   >
-                    Edit
+                    {t('common.action.edit')}
                   </Button>
                   <Button
                     type="button"
                     variant="ghost"
                     size="sm"
-                    aria-label={`Delete routine: ${routine.message}`}
+                    aria-label={t('projects.routines.deleteAria', {
+                      message: routine.message,
+                    })}
                     onClick={() => void removeRoutine(routine)}
                   >
                     <Trash2 size={13} aria-hidden="true" />

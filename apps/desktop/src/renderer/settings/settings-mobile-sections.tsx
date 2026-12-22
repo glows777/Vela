@@ -7,12 +7,15 @@ import { ChevronDown, ChevronRight } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import type { MobileBridgeState } from '../../shared/mobile-bridge.ts'
 import { Input } from '../components/field.tsx'
+import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { CopyIcon } from '../ui/copy-icon.tsx'
 import { Switch } from '../ui/switch.tsx'
+import { renderRichText, richToken } from './rich-text.tsx'
 import { styles } from './settings-page-styles.ts'
 
 function QrSvg({ matrix }: { matrix: boolean[][] }) {
+  const { t } = useI18n()
   const size = matrix.length
   const pathData = useMemo(() => {
     const parts: string[] = []
@@ -32,7 +35,7 @@ function QrSvg({ matrix }: { matrix: boolean[][] }) {
       className="block size-full"
       shapeRendering="crispEdges"
       role="img"
-      aria-label="Pairing QR code"
+      aria-label={t('settings.mobile.qrAria')}
     >
       <rect width={size} height={size} fill="#ffffff" />
       <path d={pathData} fill="#141416" />
@@ -61,6 +64,7 @@ export function MobilePairingStep({
   onConfirmRotate: () => void
   onCopy: (id: string, value: string, message: string) => void
 }) {
+  const { t } = useI18n()
   const [manualOpen, setManualOpen] = useState(false)
   const [tokenRevealed, setTokenRevealed] = useState(false)
 
@@ -73,14 +77,24 @@ export function MobilePairingStep({
           </div>
         ) : (
           <div className="flex size-[140px] flex-none items-center justify-center rounded-[10px] bg-surface-subtle p-3 text-center text-[11.5px] leading-[1.45] text-subtle shadow-[inset_0_0_0_0.5px_var(--vela-hairline)]">
-            Enable Tailscale HTTPS in Step 2 to generate a QR code.
+            {t('settings.mobile.qrEmpty')}
           </div>
         )}
 
         <div className="flex min-w-[200px] flex-1 flex-col gap-2.5">
           <span className={styles.cardSub}>
-            Open Vela on your iPhone over Tailscale and tap{' '}
-            <strong className="font-semibold text-ink">Scan QR</strong>.
+            {renderRichText(
+              t('settings.mobile.qrInstructions', {
+                action: richToken('action'),
+              }),
+              {
+                action: (
+                  <strong className="font-semibold text-ink">
+                    {t('settings.mobile.qrScanAction')}
+                  </strong>
+                ),
+              },
+            )}
           </span>
 
           <div className="flex flex-wrap items-center gap-1.5">
@@ -89,12 +103,18 @@ export function MobilePairingStep({
                 variant="secondary"
                 size="sm"
                 onClick={() =>
-                  onCopy('pair-uri', state.pairingUri!, 'Copied pairing URI.')
+                  onCopy(
+                    'pair-uri',
+                    state.pairingUri!,
+                    t('settings.mobile.copiedUriFeedback'),
+                  )
                 }
               >
                 <CopyIcon copied={copiedId === 'pair-uri'} size={12} />
                 <span>
-                  {copiedId === 'pair-uri' ? 'Copied' : 'Copy pairing URI'}
+                  {copiedId === 'pair-uri'
+                    ? t('common.action.copied')
+                    : t('settings.mobile.copyPairingUri')}
                 </span>
               </Button>
             ) : null}
@@ -111,7 +131,9 @@ export function MobilePairingStep({
                 <ChevronRight size={13} aria-hidden="true" />
               )}
               <span>
-                {manualOpen ? 'Hide manual details' : 'Manual details'}
+                {manualOpen
+                  ? t('settings.mobile.hideManualDetails')
+                  : t('settings.mobile.manualDetails')}
               </span>
             </Button>
 
@@ -123,7 +145,7 @@ export function MobilePairingStep({
                   disabled={rotating}
                   onClick={onCancelRotate}
                 >
-                  Cancel
+                  {t('common.action.cancel')}
                 </Button>
                 <Button
                   variant="danger"
@@ -132,7 +154,7 @@ export function MobilePairingStep({
                   disabled={rotating}
                   onClick={onConfirmRotate}
                 >
-                  Confirm rotate
+                  {t('settings.mobile.confirmRotate')}
                 </Button>
               </div>
             ) : (
@@ -142,7 +164,7 @@ export function MobilePairingStep({
                 disabled={!loaded || rotating}
                 onClick={onAskRotate}
               >
-                Rotate token
+                {t('settings.mobile.rotateToken')}
               </Button>
             )}
           </div>
@@ -152,12 +174,12 @@ export function MobilePairingStep({
       {manualOpen ? (
         <div className="rounded-[9px] border-[0.5px] border-hairline bg-surface-subtle px-3 py-2.5">
           <span className={styles.cardSub}>
-            Enter these details manually in Vela iOS if scanning is unavailable.
+            {t('settings.mobile.manualHint')}
           </span>
           <div className="mt-2 grid grid-cols-[56px_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-2 text-[12px]">
             <span className="font-medium text-muted">URL</span>
             <span className={styles.monoPath}>
-              {state.endpoint || 'Configure Tailscale HTTPS first'}
+              {state.endpoint || t('settings.mobile.manualUrlPlaceholder')}
             </span>
             <Button
               variant="secondary"
@@ -165,10 +187,16 @@ export function MobilePairingStep({
               disabled={!state.endpoint}
               onClick={() =>
                 state.endpoint &&
-                onCopy('manual-url', state.endpoint, 'Copied URL.')
+                onCopy(
+                  'manual-url',
+                  state.endpoint,
+                  t('settings.mobile.copiedUrlFeedback'),
+                )
               }
             >
-              {copiedId === 'manual-url' ? 'Copied' : 'Copy'}
+              {copiedId === 'manual-url'
+                ? t('common.action.copied')
+                : t('common.action.copy')}
             </Button>
 
             <span className="font-medium text-muted">Token</span>
@@ -184,7 +212,9 @@ export function MobilePairingStep({
                 disabled={!state.token}
                 onClick={() => setTokenRevealed((shown) => !shown)}
               >
-                {tokenRevealed ? 'Hide' : 'Reveal'}
+                {tokenRevealed
+                  ? t('settings.mobile.hide')
+                  : t('settings.mobile.reveal')}
               </Button>
               <Button
                 variant="secondary"
@@ -192,10 +222,16 @@ export function MobilePairingStep({
                 disabled={!state.token}
                 onClick={() =>
                   state.token &&
-                  onCopy('manual-token', state.token, 'Copied bearer token.')
+                  onCopy(
+                    'manual-token',
+                    state.token,
+                    t('settings.mobile.copiedTokenFeedback'),
+                  )
                 }
               >
-                {copiedId === 'manual-token' ? 'Copied' : 'Copy'}
+                {copiedId === 'manual-token'
+                  ? t('common.action.copied')
+                  : t('common.action.copy')}
               </Button>
             </div>
           </div>
@@ -250,23 +286,30 @@ export function MobileNotificationsCard({
   onSaveLark: () => void
   onTestChannel: (target: 'bark' | 'lark') => void
 }) {
+  const { t } = useI18n()
   return (
     <>
-      <p className={styles.groupLabel}>Push Notifications (Optional)</p>
+      <p className={styles.groupLabel}>{t('settings.mobile.pushGroup')}</p>
       <div className={styles.card}>
         <div className="flex flex-col gap-2 px-[14px] py-[11px]">
           <div className="flex items-center justify-between gap-3">
             <div className={styles.cardMain}>
-              <span className={styles.cardTitle}>Bark (iOS Push)</span>
+              <span className={styles.cardTitle}>
+                {t('settings.mobile.barkTitle')}
+              </span>
               <span className={styles.cardSub}>
-                Sends lock-screen alerts with a <code>vela://terminal/…</code>{' '}
-                deep link when an agent needs approval or finishes.
+                {renderRichText(
+                  t('settings.mobile.barkDesc', {
+                    deepLink: richToken('link'),
+                  }),
+                  { link: <code>vela://terminal/…</code> },
+                )}
               </span>
             </div>
             <Switch
               className="gap-0"
               label=""
-              aria-label="Enable Bark push notifications"
+              aria-label={t('settings.mobile.barkEnableAria')}
               checked={barkEnabled}
               disabled={!loaded || savingChannel !== null}
               onCheckedChange={onToggleBark}
@@ -275,7 +318,7 @@ export function MobileNotificationsCard({
           <div className="flex items-center gap-2">
             <Input
               type="url"
-              aria-label="Bark push URL"
+              aria-label={t('settings.mobile.barkUrlAria')}
               className="font-mono text-[12px]"
               value={barkUrl}
               disabled={!loaded || savingChannel !== null}
@@ -294,7 +337,7 @@ export function MobileNotificationsCard({
               }
               onClick={() => onTestChannel('bark')}
             >
-              Test
+              {t('settings.mobile.test')}
             </Button>
             <Button
               variant="secondary"
@@ -308,7 +351,7 @@ export function MobileNotificationsCard({
               }
               onClick={onSaveBark}
             >
-              Save
+              {t('common.action.save')}
             </Button>
           </div>
         </div>
@@ -317,26 +360,25 @@ export function MobileNotificationsCard({
           <div className="flex items-center justify-between gap-3">
             <div className={styles.cardMain}>
               <div className={styles.cardTitle}>
-                <span>Lark Bot Webhook</span>
+                <span>{t('settings.mobile.larkTitle')}</span>
                 {larkHasSecret && !clearLarkSecret ? (
                   <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-subtle">
                     <span
                       className="size-[5px] flex-none rounded-full bg-live-dot"
                       aria-hidden="true"
                     />
-                    <span>Secret saved</span>
+                    <span>{t('settings.mobile.larkSecretSaved')}</span>
                   </span>
                 ) : null}
               </div>
               <span className={styles.cardSub}>
-                Optional group bot webhook for turn-complete and approval
-                alerts.
+                {t('settings.mobile.larkDesc')}
               </span>
             </div>
             <Switch
               className="gap-0"
               label=""
-              aria-label="Enable Lark bot webhook notifications"
+              aria-label={t('settings.mobile.larkEnableAria')}
               checked={larkEnabled}
               disabled={!loaded || savingChannel !== null}
               onCheckedChange={onToggleLark}
@@ -345,7 +387,7 @@ export function MobileNotificationsCard({
           <div className="flex items-center gap-2">
             <Input
               type="url"
-              aria-label="Lark webhook URL"
+              aria-label={t('settings.mobile.larkUrlAria')}
               className="font-mono text-[12px]"
               value={larkUrl}
               disabled={!loaded || savingChannel !== null}
@@ -364,7 +406,7 @@ export function MobileNotificationsCard({
               }
               onClick={() => onTestChannel('lark')}
             >
-              Test
+              {t('settings.mobile.test')}
             </Button>
             <Button
               variant="secondary"
@@ -378,23 +420,23 @@ export function MobileNotificationsCard({
               }
               onClick={onSaveLark}
             >
-              Save
+              {t('common.action.save')}
             </Button>
           </div>
           <div className="flex items-center gap-2">
             <Input
               type="password"
               autoComplete="new-password"
-              aria-label="Lark webhook signing secret"
+              aria-label={t('settings.mobile.larkSecretAria')}
               className="font-mono text-[12px]"
               value={larkSecretDraft}
               disabled={!loaded || savingChannel !== null || clearLarkSecret}
               placeholder={
                 clearLarkSecret
-                  ? 'Saved signing secret will be cleared on Save'
+                  ? t('settings.mobile.larkSecretClearingPlaceholder')
                   : larkHasSecret
-                    ? 'Signing secret saved — leave blank to keep'
-                    : 'Optional signing secret (HMAC-SHA256)'
+                    ? t('settings.mobile.larkSecretSavedPlaceholder')
+                    : t('settings.mobile.larkSecretOptionalPlaceholder')
               }
               onChange={(event) => onLarkSecretDraftChange(event.target.value)}
             />
@@ -405,7 +447,9 @@ export function MobileNotificationsCard({
                 disabled={!loaded || savingChannel !== null}
                 onClick={onToggleClearLarkSecret}
               >
-                {clearLarkSecret ? 'Keep secret' : 'Clear secret'}
+                {clearLarkSecret
+                  ? t('settings.mobile.larkKeepSecret')
+                  : t('settings.mobile.larkClearSecret')}
               </Button>
             ) : null}
           </div>

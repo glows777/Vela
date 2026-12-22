@@ -178,7 +178,9 @@ export function AppearanceControls({
                 </div>
                 <div>
                   <div className={styles.presetTitle}>{preset.label}</div>
-                  <div className={styles.presetDesc}>{preset.description}</div>
+                  <div className={styles.presetDesc}>
+                    {t(`settings.general.appearance.presetDesc.${preset.id}`)}
+                  </div>
                 </div>
               </button>
             )

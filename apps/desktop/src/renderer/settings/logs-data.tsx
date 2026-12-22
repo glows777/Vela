@@ -1,6 +1,8 @@
 import { Copy, FolderOpen, RotateCw } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DatabaseStorageInfo, SettingsState } from '../../shared/bridge.ts'
+import type { TranslateFn } from '../../shared/i18n/index.ts'
+import { useI18n } from '../i18n.tsx'
 import {
   getDatabaseSize,
   restartDesktopDaemon,
@@ -23,16 +25,20 @@ export function formatStorageBytes(bytes: number): string {
 function formatDatabaseHint(
   dbInfo: DatabaseStorageInfo | undefined,
   dbError: string,
+  t: TranslateFn,
 ): string {
-  if (dbError) return `Could not read size: ${dbError}`
-  if (dbInfo === undefined) return 'vela.db · Calculating…'
-  if (!dbInfo.exists) return 'vela.db · Not created yet'
-  const wal = dbInfo.includesWal ? ' (including WAL/SHM)' : ''
-  return `vela.db · ${formatStorageBytes(dbInfo.bytes)}${wal}`
+  if (dbError) return t('settings.logs.dbError', { error: dbError })
+  if (dbInfo === undefined) return t('settings.logs.dbCalculating')
+  if (!dbInfo.exists) return t('settings.logs.dbNotCreated')
+  const size = formatStorageBytes(dbInfo.bytes)
+  return dbInfo.includesWal
+    ? t('settings.logs.dbSizeWithWal', { size })
+    : `vela.db · ${size}`
 }
 
 /** Daemon log path, database storage size, and restart/reveal maintenance actions. */
 export function LogsData({ settings }: { settings: SettingsState }) {
+  const { t } = useI18n()
   const [copiedKey, setCopiedKey] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -97,7 +103,7 @@ export function LogsData({ settings }: { settings: SettingsState }) {
     setNotice('')
     try {
       await restartDesktopDaemon()
-      setNotice('Background service restarted.')
+      setNotice(t('settings.logs.restartedNotice'))
       if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
       noticeTimerRef.current = setTimeout(() => setNotice(''), 3000)
       await refreshDatabaseSize()
@@ -109,38 +115,38 @@ export function LogsData({ settings }: { settings: SettingsState }) {
   }
 
   const dbPath = dbInfo?.path ?? `${settings.folder}/vela.db`
-  const dbHint = formatDatabaseHint(dbInfo, dbError)
+  const dbHint = formatDatabaseHint(dbInfo, dbError, t)
 
   const entries = [
     {
       key: 'database',
-      label: 'Database',
+      label: t('settings.logs.databaseLabel'),
       value: dbPath,
       hint: dbHint,
     },
     {
       key: 'logPath',
-      label: 'Daemon log',
+      label: t('settings.logs.daemonLogLabel'),
       value: settings.logPath ?? `${settings.folder}/daemon.log`,
-      hint: 'Daemon log stream',
+      hint: t('settings.logs.daemonLogHint'),
     },
     {
       key: 'folder',
-      label: 'Vela folder',
+      label: t('settings.general.files.velaFolder'),
       value: settings.folder,
-      hint: 'VELA_DIR root',
+      hint: t('settings.logs.velaFolderHint'),
     },
     {
       key: 'config',
-      label: 'Config file',
+      label: t('settings.general.files.configFile'),
       value: settings.files.config,
       hint: 'config.json',
     },
     {
       key: 'auth',
-      label: 'Credentials file',
+      label: t('settings.logs.authLabel'),
       value: settings.files.auth,
-      hint: 'auth.json (private)',
+      hint: t('settings.logs.authHint'),
     },
   ]
 
@@ -148,11 +154,8 @@ export function LogsData({ settings }: { settings: SettingsState }) {
     <>
       <div className={styles.panelHead}>
         <div className={styles.heading}>
-          <h2 className={styles.title2}>Logs & Data</h2>
-          <p className={styles.note}>
-            Local daemon log file, database storage, and owner data paths on
-            this computer.
-          </p>
+          <h2 className={styles.title2}>{t('settings.logs.title')}</h2>
+          <p className={styles.note}>{t('settings.logs.note')}</p>
         </div>
       </div>
 
@@ -165,14 +168,15 @@ export function LogsData({ settings }: { settings: SettingsState }) {
         <output className={styles.microFeedback}>{notice}</output>
       ) : null}
 
-      <p className={styles.groupLabel}>Background service</p>
+      <p className={styles.groupLabel}>{t('settings.logs.backgroundGroup')}</p>
       <div className={styles.card}>
         <div className={styles.cardRow}>
           <div className={styles.cardMain}>
-            <div className={styles.cardTitle}>Restart daemon</div>
+            <div className={styles.cardTitle}>
+              {t('settings.logs.restartButton')}
+            </div>
             <div className={styles.cardSub}>
-              Stops and restarts the local Vela background service and
-              reconnects this window.
+              {t('settings.logs.restartDesc')}
             </div>
           </div>
           <div className={styles.rowActions}>
@@ -184,13 +188,15 @@ export function LogsData({ settings }: { settings: SettingsState }) {
               onClick={() => void handleRestartDaemon()}
             >
               <RotateCw size={13} aria-hidden="true" />
-              {restarting ? 'Restarting…' : 'Restart daemon'}
+              {restarting
+                ? t('settings.logs.restarting')
+                : t('settings.logs.restartButton')}
             </Button>
           </div>
         </div>
       </div>
 
-      <p className={styles.groupLabel}>Daemon diagnostics & storage</p>
+      <p className={styles.groupLabel}>{t('settings.logs.diagnosticsGroup')}</p>
       <div className={styles.card}>
         {entries.map((entry) => (
           <div key={entry.key} className={styles.cardRow}>
@@ -209,7 +215,7 @@ export function LogsData({ settings }: { settings: SettingsState }) {
                 onClick={() => void reveal(entry.value)}
               >
                 <FolderOpen size={13} aria-hidden="true" />
-                Reveal
+                {t('settings.logs.reveal')}
               </Button>
               <Button
                 type="button"
@@ -218,7 +224,9 @@ export function LogsData({ settings }: { settings: SettingsState }) {
                 onClick={() => void copyPath(entry.key, entry.value)}
               >
                 <Copy size={13} aria-hidden="true" />
-                {copiedKey === entry.key ? '✓ Copied' : 'Copy'}
+                {copiedKey === entry.key
+                  ? t('settings.logs.copiedBadge')
+                  : t('common.action.copy')}
               </Button>
             </div>
           </div>

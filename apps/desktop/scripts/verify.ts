@@ -4021,7 +4021,7 @@ async function firstRunJourney() {
     const savedLevel = async () =>
       (await Bun.file(resolve(dir, 'config.json')).json()).thinkingLevel
     assert.equal(await savedLevel(), 'high')
-    await page.getByText('high', { exact: true }).waitFor()
+    await page.getByText('High', { exact: true }).waitFor()
 
     // The host must be using the model it saved: an endpoint that only answers `good-key` and
     // streams a reply, driven through the app's own composer.
@@ -4109,7 +4109,7 @@ async function firstRunJourney() {
       .getByRole('button', { name: 'Settings' })
       .click()
     await sections.getByRole('button', { name: 'Models' }).click()
-    await page.getByText('high', { exact: true }).waitFor()
+    await page.getByText('High', { exact: true }).waitFor()
     checks.push(
       'Thinking High reaches the local provider on a fresh session in the running host, survives Keep current on a second session, and remains visible after reload.',
     )

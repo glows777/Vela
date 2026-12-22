@@ -1,15 +1,17 @@
 import { ArrowLeft, GitBranch, History, Info } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import type { LocalProject, Message, Session } from '../../shared/bridge.ts'
+import type { I18nFormatters, TranslateFn } from '../../shared/i18n/index.ts'
 import type {
   PreviousMainBranch,
   PreviousMainConversation,
 } from '../../shared/main-session.ts'
 import { MessageView } from '../components/message.tsx'
 import { errorMessage } from '../errors.ts'
-import { formatFullTime, formatShortTime } from '../format.ts'
+import { useI18n } from '../i18n.tsx'
 import { openDesktopFolder } from '../owner-api.ts'
 import { groupNativeReplies } from '../session/native-replies.ts'
+import { renderRichText, richToken } from '../settings/rich-text.tsx'
 import {
   reportPageError,
   sendInNewLocalSession,
@@ -24,29 +26,38 @@ import type {
   MainSessionController,
 } from './use-main-session.ts'
 
-const READ_ONLY_BANNER =
-  'Read-only previous Main conversation · not part of the current model context'
-const LARK_FRESH_STATUS =
-  'Main session: new conversation — next group message starts the model context'
-const LARK_PREVIOUS_DESCRIPTION =
-  'Previous Main conversations (model transcript) — read-only; the group timeline is unchanged and these turns are not sent to the model.'
-const RECORDED_TIP_LABEL = 'Last active when this conversation was replaced'
-const OTHER_BRANCH_LABEL = 'Viewing another branch from this conversation'
-const OTHER_BRANCHES_HEADING = 'Other branches in this conversation'
-const UNRECORDED_TIP_BANNER =
-  'Active tip was not recorded for this older conversation; showing all branches, not an exact reconstruction of what was active.'
+function formatLocalizedDateTime(
+  iso: string | null | undefined,
+  fmt: I18nFormatters,
+): string | undefined {
+  if (!iso) return undefined
+  const text = fmt.dateTime(iso, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  })
+  return text || undefined
+}
 
-function restartCountsNote(notice?: MainRestartNotice): string | undefined {
+function restartCountsNote(
+  t: TranslateFn,
+  notice?: MainRestartNotice,
+): string | undefined {
   if (!notice) return undefined
   const parts: string[] = []
   if (notice.droppedInboxCount > 0) {
     parts.push(
-      `${notice.droppedInboxCount} confirmed queued ${notice.droppedInboxCount === 1 ? 'input was' : 'inputs were'} dropped.`,
+      t('projects.mainHistory.droppedInputs', {
+        count: notice.droppedInboxCount,
+      }),
     )
   }
   if (notice.heldInboxCount > 0) {
     parts.push(
-      `${notice.heldInboxCount} ${notice.heldInboxCount === 1 ? 'input' : 'inputs'} received after confirmation ${notice.heldInboxCount === 1 ? 'was' : 'were'} held for the new Main session.`,
+      t('projects.mainHistory.heldInputs', { count: notice.heldInboxCount }),
     )
   }
   return parts.length > 0 ? parts.join(' ') : undefined
@@ -63,17 +74,18 @@ function LocalMainBoundaryCard({
   notice?: MainRestartNotice
   onOpenPrevious: () => void
 }) {
-  const formatted = resetAt ? formatFullTime(resetAt) : undefined
-  const countsNote = restartCountsNote(notice)
+  const { t, fmt } = useI18n()
+  const formatted = formatLocalizedDateTime(resetAt, fmt)
+  const countsNote = restartCountsNote(t, notice)
   return (
     <section
-      aria-label="New Main conversation"
+      aria-label={t('projects.mainHistory.newConversationAria')}
       className="mx-auto my-4 flex w-full max-w-[var(--vela-chat-max)] flex-col gap-2 rounded-paper border border-paper-edge bg-group p-4"
     >
       <p className="m-0 text-[length:var(--vela-text-sm)] font-medium text-ink">
         {formatted
-          ? `New Main conversation started ${formatted}. Previous conversation is kept in read-only history.`
-          : 'New Main conversation started. Previous conversation is kept in read-only history.'}
+          ? t('projects.mainHistory.localBoundaryAt', { time: formatted })
+          : t('projects.mainHistory.localBoundary')}
       </p>
       {countsNote ? (
         <p className="m-0 text-[length:var(--vela-text-xs)] text-muted">
@@ -89,7 +101,7 @@ function LocalMainBoundaryCard({
             onClick={onOpenPrevious}
           >
             <History size={13} aria-hidden="true" />
-            Previous Main conversations ({previousCount})
+            {t('projects.mainHistory.previousButton', { count: previousCount })}
           </Button>
         </div>
       ) : null}
@@ -147,18 +159,22 @@ export function formatProjectLocationHint(
   projectLoc: { environment: string; cwd: string },
   homeDir: string | undefined,
   shortPath: (path: string, home?: string) => string,
+  t: TranslateFn,
 ): ReactNode {
   if (loc.environment === 'local' && loc.cwd === projectLoc.cwd)
     return undefined
-  return loc.environment === 'local' ? (
-    <>
-      Runs in <code>{shortPath(loc.cwd, homeDir)}</code> on this computer.
-    </>
-  ) : (
-    <>
-      Runs in <code>{loc.cwd}</code> ({loc.environment}).
-    </>
-  )
+  return loc.environment === 'local'
+    ? renderRichText(
+        t('projects.mainHistory.runsInLocal', { path: richToken('path') }),
+        { path: <code>{shortPath(loc.cwd, homeDir)}</code> },
+      )
+    : renderRichText(
+        t('projects.mainHistory.runsInEnv', {
+          path: richToken('path'),
+          environment: loc.environment,
+        }),
+        { path: <code>{loc.cwd}</code> },
+      )
 }
 
 export function LarkMainStatusBar({
@@ -166,6 +182,7 @@ export function LarkMainStatusBar({
 }: {
   controller?: MainSessionController
 }) {
+  const { t } = useI18n()
   const list = controller?.list
   const notice = controller?.lastRestart
   const previousCount = list?.conversations.length ?? 0
@@ -176,22 +193,28 @@ export function LarkMainStatusBar({
         notice !== undefined),
   )
   if (!showFresh) return null
-  const countsNote = restartCountsNote(notice)
+  const countsNote = restartCountsNote(t, notice)
   return (
     <div
       role="status"
       className="mx-auto flex w-full max-w-[var(--vela-chat-max)] flex-col gap-0.5 border-b-[0.5px] border-b-hairline px-6 py-2 text-[length:var(--vela-text-xs)] text-muted"
     >
-      <span className="font-medium text-ink">{LARK_FRESH_STATUS}</span>
+      <span className="font-medium text-ink">
+        {t('projects.mainHistory.larkFreshStatus')}
+      </span>
       {countsNote ? <span>{countsNote}</span> : null}
     </div>
   )
 }
 
-function branchLabel(branch: PreviousMainBranch, index: number): string {
+function branchLabel(
+  branch: PreviousMainBranch,
+  index: number,
+  t: TranslateFn,
+): string {
   if (branch.label?.trim()) return branch.label.trim()
   if (branch.preview.trim()) return branch.preview.trim()
-  return `Branch ${index + 1}`
+  return t('projects.mainHistory.branchFallback', { index: index + 1 })
 }
 
 export function PreviousMainHistoryView({
@@ -199,6 +222,7 @@ export function PreviousMainHistoryView({
 }: {
   controller: MainSessionController
 }) {
+  const { t, fmt } = useI18n()
   const { project, sessionId, list, closeHistory, reloadList } = controller
   const isLark = project.channel === 'lark'
   const conversations = list?.conversations ?? []
@@ -304,7 +328,7 @@ export function PreviousMainHistoryView({
 
   return (
     <section
-      aria-label="Previous Main conversations"
+      aria-label={t('projects.mainHistory.previousSectionAria')}
       className="flex min-h-0 min-w-0 flex-1 flex-col bg-canvas"
     >
       <div className="flex flex-none flex-col gap-1.5 border-b border-b-line bg-group px-6 py-2.5">
@@ -315,7 +339,7 @@ export function PreviousMainHistoryView({
               className="flex-none text-muted"
               aria-hidden="true"
             />
-            <span>{READ_ONLY_BANNER}</span>
+            <span>{t('projects.mainHistory.readOnlyBanner')}</span>
           </div>
           <div className="flex flex-none items-center gap-2">
             {selectedRootId && conversations.length > 1 ? (
@@ -337,7 +361,9 @@ export function PreviousMainHistoryView({
                   setError('')
                 }}
               >
-                All previous ({conversations.length})
+                {t('projects.mainHistory.allPrevious', {
+                  count: conversations.length,
+                })}
               </Button>
             ) : null}
             <Button
@@ -347,13 +373,13 @@ export function PreviousMainHistoryView({
               onClick={closeHistory}
             >
               <ArrowLeft size={13} aria-hidden="true" />
-              Back to active Main session
+              {t('projects.mainHistory.backToActive')}
             </Button>
           </div>
         </div>
         {isLark ? (
           <p className="mx-auto m-0 w-full max-w-[var(--vela-chat-max)] text-[length:var(--vela-text-xs)] text-muted">
-            {LARK_PREVIOUS_DESCRIPTION}
+            {t('projects.mainHistory.larkPreviousDesc')}
           </p>
         ) : null}
       </div>
@@ -372,7 +398,7 @@ export function PreviousMainHistoryView({
           {!selectedRootId ? (
             conversations.length === 0 ? (
               <p className="m-0 text-[length:var(--vela-text-sm)] text-muted">
-                No previous Main conversations are stored for this project.
+                {t('projects.mainHistory.emptyList')}
               </p>
             ) : (
               <ul className="m-0 flex list-none flex-col overflow-hidden rounded-paper border border-paper-edge bg-group p-0">
@@ -388,22 +414,28 @@ export function PreviousMainHistoryView({
                     >
                       <div className="flex min-w-0 flex-col gap-1">
                         <span className="truncate text-[length:var(--vela-text-sm)] font-medium text-ink">
-                          {conv.preview || 'Untitled Main conversation'}
+                          {conv.preview ||
+                            t('projects.mainHistory.untitledConversation')}
                         </span>
                         <span className="text-[length:var(--vela-text-xs)] text-muted">
-                          {conv.messageCount}{' '}
-                          {conv.messageCount === 1 ? 'message' : 'messages'}
+                          {t('projects.mainHistory.messagesCount', {
+                            count: conv.messageCount,
+                          })}
                           {conv.branches.length > 1
-                            ? ` · ${conv.branches.length} branches`
+                            ? ` · ${t('projects.mainHistory.branchesCount', {
+                                count: conv.branches.length,
+                              })}`
                             : ''}
                           {!conv.hasRecordedTip
-                            ? ' · Active tip unrecorded'
+                            ? ` · ${t('projects.mainHistory.tipUnrecorded')}`
                             : ''}
                         </span>
                       </div>
                       <span className="flex-none text-[length:var(--vela-text-xs)] text-subtle tabular-nums">
-                        {formatFullTime(conv.resetAt ?? conv.lastAt) ??
-                          formatShortTime(conv.resetAt ?? conv.lastAt)}
+                        {formatLocalizedDateTime(
+                          conv.resetAt ?? conv.lastAt,
+                          fmt,
+                        ) ?? fmt.shortDate(conv.resetAt ?? conv.lastAt)}
                       </span>
                     </button>
                   </li>
@@ -418,7 +450,7 @@ export function PreviousMainHistoryView({
                   className="flex flex-col gap-2.5 rounded-inner border border-paper-edge bg-group p-3.5"
                 >
                   <p className="m-0 text-[length:var(--vela-text-xs)] font-medium text-ink">
-                    {UNRECORDED_TIP_BANNER}
+                    {t('projects.mainHistory.unrecordedTipBanner')}
                   </p>
                   <div className="flex flex-wrap gap-2">
                     {otherBranches.map((branch, index) => (
@@ -438,7 +470,7 @@ export function PreviousMainHistoryView({
                       >
                         <GitBranch size={12} aria-hidden="true" />
                         <span className="max-w-[260px] truncate">
-                          {branchLabel(branch, index)}
+                          {branchLabel(branch, index, t)}
                         </span>
                         <span className="text-[11px] opacity-75 tabular-nums">
                           ({branch.messageCount})
@@ -455,8 +487,8 @@ export function PreviousMainHistoryView({
                     <span className="inline-flex items-center gap-1.5 text-[length:var(--vela-text-xs)] font-semibold text-ink">
                       <GitBranch size={12} aria-hidden="true" />
                       {selectedTipId === recordedBranch.tipId
-                        ? RECORDED_TIP_LABEL
-                        : OTHER_BRANCH_LABEL}
+                        ? t('projects.mainHistory.recordedTipLabel')
+                        : t('projects.mainHistory.otherBranchLabel')}
                     </span>
                     {selectedTipId !== recordedBranch.tipId ? (
                       <Button
@@ -470,14 +502,14 @@ export function PreviousMainHistoryView({
                           )
                         }
                       >
-                        Show replaced branch
+                        {t('projects.mainHistory.showReplacedBranch')}
                       </Button>
                     ) : null}
                   </div>
                   {otherBranches.length > 0 ? (
                     <div className="flex flex-col gap-1.5 border-t-[0.5px] border-t-hairline pt-2">
                       <span className="text-[length:var(--vela-text-xs)] font-medium text-muted">
-                        {OTHER_BRANCHES_HEADING}
+                        {t('projects.mainHistory.otherBranchesHeading')}
                       </span>
                       <div className="flex flex-wrap gap-1.5">
                         {otherBranches.map((branch, index) => (
@@ -500,7 +532,7 @@ export function PreviousMainHistoryView({
                           >
                             <GitBranch size={12} aria-hidden="true" />
                             <span className="max-w-[240px] truncate">
-                              {branchLabel(branch, index)}
+                              {branchLabel(branch, index, t)}
                             </span>
                             <span className="text-[11px] opacity-75 tabular-nums">
                               ({branch.messageCount})
@@ -524,15 +556,15 @@ export function PreviousMainHistoryView({
 
               {loading ? (
                 <p className="m-0 text-[length:var(--vela-text-sm)] text-muted">
-                  Loading previous conversation…
+                  {t('projects.mainHistory.loadingConversation')}
                 </p>
               ) : selectedTipId === null ? (
                 <p className="m-0 text-[length:var(--vela-text-sm)] text-muted">
-                  Select a branch above to view its read-only transcript.
+                  {t('projects.mainHistory.selectBranch')}
                 </p>
               ) : messages.length === 0 ? (
                 <p className="m-0 text-[length:var(--vela-text-sm)] text-muted">
-                  No visible messages were recorded on this branch.
+                  {t('projects.mainHistory.emptyMessages')}
                 </p>
               ) : (
                 <div className="flex flex-col gap-3">
@@ -553,7 +585,7 @@ export function PreviousMainHistoryView({
                         loading={loadingMore}
                         onClick={() => void handleLoadMore()}
                       >
-                        Load more messages
+                        {t('projects.mainHistory.loadMore')}
                       </Button>
                     </div>
                   ) : null}
@@ -578,8 +610,12 @@ export function LocalThreadCards({
   className: string
   onOpen: (sessionId: string) => void
 }) {
+  const { t } = useI18n()
   return (
-    <section className={className} aria-label="Project threads">
+    <section
+      className={className}
+      aria-label={t('projects.mainHistory.threadsAria')}
+    >
       {threads.map((thread) => (
         <SessionCard
           key={thread.sessionId}
@@ -600,12 +636,13 @@ export function ProjectLoadingPage({
   header?: ReactNode
   styles: { page: string; center: string; centerBody: string; empty: string }
 }) {
+  const { t } = useI18n()
   return (
     <div className={styles.page}>
       <div className={styles.center}>
         {header}
         <main className={styles.centerBody} aria-busy="true">
-          <p className={styles.empty}>Loading messages…</p>
+          <p className={styles.empty}>{t('projects.loading.messages')}</p>
         </main>
       </div>
     </div>

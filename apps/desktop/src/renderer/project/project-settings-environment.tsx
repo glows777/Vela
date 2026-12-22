@@ -5,6 +5,7 @@ import type {
   OwnerEnvironment,
   Project,
 } from '../../shared/bridge.ts'
+import { useI18n } from '../i18n.tsx'
 import {
   fetchHostAssetCatalog,
   listOwnerEnvironments,
@@ -29,6 +30,7 @@ function isForceRetryableError(message: string): boolean {
 }
 
 export function ProjectSettingsEnvironment({ project }: { project: Project }) {
+  const { t } = useI18n()
   const [environments, setEnvironments] = useState<OwnerEnvironment[]>([])
   const [catalog, setCatalog] = useState<HostAssetCatalog | undefined>()
   const [loading, setLoading] = useState(true)
@@ -81,7 +83,7 @@ export function ProjectSettingsEnvironment({ project }: { project: Project }) {
 
   const envOptions = useMemo(() => {
     const opts: Array<{ value: string; label: string }> = [
-      { value: 'local', label: 'Local (Host machine)' },
+      { value: 'local', label: t('projects.settings.env.localHostOption') },
     ]
     const seen = new Set<string>(['local'])
     for (const env of environments) {
@@ -96,7 +98,7 @@ export function ProjectSettingsEnvironment({ project }: { project: Project }) {
       })
     }
     return opts
-  }, [environments, currentEnvName])
+  }, [environments, currentEnvName, t])
 
   const handleEnvironmentSelect = async (nextEnv: string) => {
     if (pending || project.channel !== 'local') return
@@ -106,7 +108,7 @@ export function ProjectSettingsEnvironment({ project }: { project: Project }) {
     setPendingForceSave(undefined)
     try {
       await updateProjectSettings(project.id, { defaultEnvironment: nextEnv })
-      setSavedNotice('✓ Saved')
+      setSavedNotice(t('projects.settings.savedBadge'))
     } catch (cause) {
       setError(errorMessage(cause))
     } finally {
@@ -136,20 +138,22 @@ export function ProjectSettingsEnvironment({ project }: { project: Project }) {
     try {
       await saveOwnerEnvironment(selectedEnv.name, nextDef)
       await loadData()
-      setSavedNotice('✓ Saved')
+      setSavedNotice(t('projects.settings.savedBadge'))
     } catch (cause) {
       setEnvironments(prevEnvs)
       const msg = errorMessage(cause)
       setError(msg)
       if (isForceRetryableError(msg)) {
         setPendingForceSave({
-          label: `Force recreate ${selectedEnv.name} & save`,
+          label: t('projects.settings.env.forceRecreate', {
+            name: selectedEnv.name,
+          }),
           runForce: async () => {
             await saveOwnerEnvironment(selectedEnv.name, nextDef, {
               force: true,
             })
             await loadData()
-            setSavedNotice('✓ Saved')
+            setSavedNotice(t('projects.settings.savedBadge'))
           },
         })
       }
@@ -165,17 +169,19 @@ export function ProjectSettingsEnvironment({ project }: { project: Project }) {
     setError('')
     try {
       await restartOwnerEnvironment(selectedEnv.name)
-      setSavedNotice('✓ Restarted')
+      setSavedNotice(t('projects.settings.env.restartedBadge'))
     } catch (cause) {
       const msg = errorMessage(cause)
       if (isForceRetryableError(msg)) {
         setConfirmForce({
-          title: `Force restart ${selectedEnv.name}?`,
+          title: t('projects.settings.env.forceRestartTitle', {
+            name: selectedEnv.name,
+          }),
           description: msg,
           trigger,
           runForce: async () => {
             await restartOwnerEnvironment(selectedEnv.name, { force: true })
-            setSavedNotice('✓ Restarted')
+            setSavedNotice(t('projects.settings.env.restartedBadge'))
           },
         })
       } else {
@@ -222,7 +228,9 @@ export function ProjectSettingsEnvironment({ project }: { project: Project }) {
 
       <div>
         <div className={styles.groupHeadRow}>
-          <span className={styles.groupLabel}>Execution Sandbox</span>
+          <span className={styles.groupLabel}>
+            {t('projects.settings.env.groupTitle')}
+          </span>
           {savedNotice ? (
             <span className={styles.statusBadge}>{savedNotice}</span>
           ) : null}
@@ -230,18 +238,20 @@ export function ProjectSettingsEnvironment({ project }: { project: Project }) {
         <div className={styles.card}>
           <div className={styles.row}>
             <div className={styles.rowText}>
-              <span className={styles.rowTitle}>Environment</span>
+              <span className={styles.rowTitle}>
+                {t('projects.settings.env.envLabel')}
+              </span>
               <span className={styles.rowSub}>
                 {project.channel === 'local'
-                  ? 'Run directly on this computer or inside a Docker sandbox'
-                  : 'Configured via daemon host settings for Lark groups'}
+                  ? t('projects.settings.env.envLocalSub')
+                  : t('projects.settings.env.envLarkSub')}
               </span>
             </div>
             {project.channel === 'local' ? (
               <div>
                 <Select
                   id="proj-settings-env"
-                  label="Project environment"
+                  label={t('projects.settings.env.envSelectAria')}
                   compact
                   disabled={loading || pending}
                   value={currentEnvName}
@@ -256,11 +266,13 @@ export function ProjectSettingsEnvironment({ project }: { project: Project }) {
           {selectedDef ? (
             <div className={styles.row}>
               <div className={styles.rowText}>
-                <span className={styles.rowTitle}>Env passthrough</span>
+                <span className={styles.rowTitle}>
+                  {t('projects.settings.env.envPassthrough')}
+                </span>
                 <span className={`${styles.rowSub} ${styles.mono}`}>
                   {envVarKeys.length > 0
                     ? envVarKeys.join(' · ')
-                    : 'None configured'}
+                    : t('projects.settings.env.noneConfigured')}
                 </span>
               </div>
               <Button
@@ -271,7 +283,7 @@ export function ProjectSettingsEnvironment({ project }: { project: Project }) {
                 onClick={(event) => void handleRestartEnv(event.currentTarget)}
               >
                 <RefreshCw size={12} aria-hidden="true" />
-                Restart environment
+                {t('projects.settings.env.restartButton')}
               </Button>
             </div>
           ) : null}
@@ -280,24 +292,25 @@ export function ProjectSettingsEnvironment({ project }: { project: Project }) {
 
       {currentEnvName === 'local' ? (
         <p className={styles.emptyCopy}>
-          Local runs inherit all host skills, MCP servers, and prompts directly.
-          Switch to a Docker sandbox above to customize per-container access.
+          {t('projects.settings.env.localHint')}
         </p>
       ) : (
         <>
           <div>
             <div className={styles.groupLabel}>
-              Allowed Skills (read-only inside sandbox)
+              {t('projects.settings.env.allowedSkills')}
             </div>
             <div className={styles.card}>
               {!selectedDef ? (
                 <p className={styles.emptyCopy}>
                   {loading
-                    ? 'Loading host skills…'
-                    : 'Selected environment definition could not be loaded.'}
+                    ? t('projects.settings.env.loadingSkills')
+                    : t('projects.settings.env.loadDefError')}
                 </p>
               ) : skills.length === 0 ? (
-                <p className={styles.emptyCopy}>No host skills found.</p>
+                <p className={styles.emptyCopy}>
+                  {t('projects.settings.env.noSkills')}
+                </p>
               ) : (
                 <div className={styles.cardBody}>
                   <div className={styles.checkGrid}>
@@ -325,18 +338,18 @@ export function ProjectSettingsEnvironment({ project }: { project: Project }) {
 
           <div>
             <div className={styles.groupLabel}>
-              Allowed MCP Servers &amp; Host Prompts
+              {t('projects.settings.env.allowedMcp')}
             </div>
             <div className={styles.card}>
               {!selectedDef ? (
                 <p className={styles.emptyCopy}>
                   {loading
-                    ? 'Loading host MCP servers and prompts…'
-                    : 'Selected environment definition could not be loaded.'}
+                    ? t('projects.settings.env.loadingMcp')
+                    : t('projects.settings.env.loadDefError')}
                 </p>
               ) : mcpServers.length === 0 && prompts.length === 0 ? (
                 <p className={styles.emptyCopy}>
-                  No host MCP servers or prompts configured.
+                  {t('projects.settings.env.noMcp')}
                 </p>
               ) : (
                 <div className={styles.cardBody}>
@@ -357,7 +370,7 @@ export function ProjectSettingsEnvironment({ project }: { project: Project }) {
                       <MacCheckboxTile
                         key={`prompt:${prompt.name}`}
                         title={prompt.name}
-                        description="Host prompt"
+                        description={t('projects.settings.env.hostPrompt')}
                         checked={(selectedDef.prompts ?? []).includes(
                           prompt.name,
                         )}

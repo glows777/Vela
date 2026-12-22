@@ -145,9 +145,14 @@ describe('scripts/i18n-status', () => {
     writeGeneratedFiles(initial, root)
     writeRatchetFile(initial, root)
 
-    // Corrupt generated file -> drift detected.
+    // Corrupt generated files -> drift detected on both barrel and per-domain type file.
     writeFileSync(
       join(root, 'apps/desktop/src/shared/i18n/types.generated.ts'),
+      '// stale\n',
+      'utf8',
+    )
+    writeFileSync(
+      join(root, 'apps/desktop/src/shared/i18n/generated/common.generated.ts'),
       '// stale\n',
       'utf8',
     )
@@ -155,6 +160,11 @@ describe('scripts/i18n-status', () => {
     expect(
       drifted.errors.some((e) =>
         e.includes('types.generated.ts is out of date'),
+      ),
+    ).toBe(true)
+    expect(
+      drifted.errors.some((e) =>
+        e.includes('generated/common.generated.ts is out of date'),
       ),
     ).toBe(true)
 

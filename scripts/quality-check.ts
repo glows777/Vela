@@ -54,7 +54,7 @@ const DUPLICATION_IGNORE = [
  */
 const DUPLICATION_CEILINGS: Readonly<Record<string, number>> = {
   'packages/vela/src': 55,
-  'apps/desktop/src': 47,
+  'apps/desktop/src': 46,
 }
 
 interface CheckResult {

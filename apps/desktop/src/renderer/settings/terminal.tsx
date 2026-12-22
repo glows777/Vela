@@ -5,6 +5,7 @@ import type {
   TerminalAppId,
 } from '../../shared/bridge.ts'
 import type { TerminalAction, TerminalStatus } from '../../shared/terminal.ts'
+import { useI18n } from '../i18n.tsx'
 import { errorMessage } from '../store.ts'
 import {
   formatTerminalProfileSummary,
@@ -14,6 +15,7 @@ import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { Select, type SelectOption } from '../ui/select.tsx'
 import { vela } from '../vela.ts'
+import { renderRichText, richToken } from './rich-text.tsx'
 import { styles } from './settings-page-styles.ts'
 
 type TerminalPreferencePatch = Partial<
@@ -27,6 +29,7 @@ export function Terminal({
   settings?: Pick<SettingsState, 'defaultTerminal' | 'terminalAppearance'>
   onUpdate?: (patch: TerminalPreferencePatch) => void
 }) {
+  const { t } = useI18n()
   const configuredApp: TerminalAppId = settings?.defaultTerminal ?? 'auto'
   const appearanceMode: TerminalAppearanceMode =
     settings?.terminalAppearance ?? 'system'
@@ -60,7 +63,10 @@ export function Terminal({
 
   const appOptions = useMemo<SelectOption<TerminalAppId>[]>(() => {
     const items: SelectOption<TerminalAppId>[] = [
-      { value: 'auto', label: `Auto (${detectedDefaultName})` },
+      {
+        value: 'auto',
+        label: t('settings.terminal.autoOption', { app: detectedDefaultName }),
+      },
     ]
     const seen = new Set<TerminalAppId>(['auto'])
     for (const app of profileSnapshot?.installedApps ?? []) {
@@ -72,17 +78,22 @@ export function Terminal({
       items.push({ value: configuredApp, label: configuredApp })
     }
     return items
-  }, [configuredApp, detectedDefaultName, profileSnapshot?.installedApps])
+  }, [configuredApp, detectedDefaultName, profileSnapshot?.installedApps, t])
 
   const appearanceOptions = useMemo<SelectOption<TerminalAppearanceMode>[]>(
     () => [
       {
         value: 'system',
-        label: `Match default terminal (${resolvedAppName})`,
+        label: t('settings.terminal.appearanceMatchDefault', {
+          app: resolvedAppName,
+        }),
       },
-      { value: 'vela', label: 'Match Vela theme' },
+      {
+        value: 'vela',
+        label: t('settings.terminal.appearanceMatchVela'),
+      },
     ],
-    [resolvedAppName],
+    [resolvedAppName, t],
   )
 
   const summaryText = profileSnapshot
@@ -93,7 +104,7 @@ export function Terminal({
     <>
       {onUpdate ? (
         <>
-          <p className={styles.groupLabel}>Terminal</p>
+          <p className={styles.groupLabel}>{t('settings.terminal.group')}</p>
           <div className={styles.card}>
             <div className={styles.cardRow}>
               <div className={styles.cardMain}>
@@ -101,16 +112,15 @@ export function Terminal({
                   className={styles.cardTitle}
                   htmlFor="general-default-terminal"
                 >
-                  Default terminal app
+                  {t('settings.terminal.defaultApp')}
                 </label>
                 <span className={styles.cardSub}>
-                  Used when opening folders in an external terminal and
-                  inheriting terminal preferences.
+                  {t('settings.terminal.defaultAppSub')}
                 </span>
               </div>
               <Select
                 id="general-default-terminal"
-                label="Default terminal app"
+                label={t('settings.terminal.defaultApp')}
                 value={configuredApp}
                 options={appOptions}
                 hideDot
@@ -124,11 +134,10 @@ export function Terminal({
                   className={styles.cardTitle}
                   htmlFor="general-terminal-appearance"
                 >
-                  Built-in terminal appearance
+                  {t('settings.terminal.appearance')}
                 </label>
                 <span className={styles.cardSub}>
-                  Inherit colors, typography, and Option-key behavior from your
-                  default terminal, or follow Vela’s theme.
+                  {t('settings.terminal.appearanceSub')}
                 </span>
                 {summaryText ? (
                   <span
@@ -141,7 +150,7 @@ export function Terminal({
               </div>
               <Select
                 id="general-terminal-appearance"
-                label="Built-in terminal appearance"
+                label={t('settings.terminal.appearance')}
                 value={appearanceMode}
                 options={appearanceOptions}
                 hideDot
@@ -160,7 +169,7 @@ export function Terminal({
                   variant="secondary"
                   onClick={() => void refreshProfile()}
                 >
-                  Retry
+                  {t('common.action.retry')}
                 </Button>
               </div>
             ) : null}
@@ -170,31 +179,42 @@ export function Terminal({
 
       {status || error ? (
         <>
-          <p className={styles.groupLabel}>Command line</p>
+          <p className={styles.groupLabel}>{t('settings.terminal.cliGroup')}</p>
           <div className={styles.card}>
             {status && (
               <div className={styles.cardRow}>
                 <div className={styles.cardMain}>
-                  <span className={styles.cardTitle}>Terminal launcher</span>
+                  <span className={styles.cardTitle}>
+                    {t('settings.terminal.launcher')}
+                  </span>
                   <code className={styles.monoPath}>{status.target}</code>
                   <span className={styles.cardSub}>
-                    {status.active ? (
-                      <>
-                        Desktop finds <code>{status.active}</code> first on
-                        PATH.
-                      </>
-                    ) : (
-                      'Desktop found no vela on PATH.'
-                    )}{' '}
-                    Check your shell with <code>command -v vela</code>.
+                    {status.active
+                      ? renderRichText(
+                          t('settings.terminal.pathFound', {
+                            active: richToken('active'),
+                            checkCmd: richToken('cmd'),
+                          }),
+                          {
+                            active: <code>{status.active}</code>,
+                            cmd: <code>command -v vela</code>,
+                          },
+                        )
+                      : renderRichText(
+                          t('settings.terminal.pathMissing', {
+                            checkCmd: richToken('cmd'),
+                          }),
+                          {
+                            cmd: <code>command -v vela</code>,
+                          },
+                        )}
                   </span>
                   {status.conflict && (
                     <span className={styles.cardSub}>{status.conflict}</span>
                   )}
                   {status.installed && !status.active && (
                     <span className={styles.cardSub}>
-                      Use the full path or add ~/.local/bin to your shell’s
-                      PATH.
+                      {t('settings.terminal.addPathHint')}
                     </span>
                   )}
                 </div>
@@ -206,7 +226,9 @@ export function Terminal({
                       void run(status.installed ? 'remove' : 'install')
                     }
                   >
-                    {status.installed ? 'Remove launcher' : 'Install launcher'}
+                    {status.installed
+                      ? t('settings.terminal.removeLauncher')
+                      : t('settings.terminal.installLauncher')}
                   </Button>
                 )}
               </div>
@@ -214,7 +236,9 @@ export function Terminal({
             {status?.conflict && (
               <div className={styles.cardRow}>
                 <div className={styles.cardMain}>
-                  <span className={styles.cardTitle}>Bundled command</span>
+                  <span className={styles.cardTitle}>
+                    {t('settings.terminal.bundledCommand')}
+                  </span>
                   <code className={styles.monoPath}>{status.command}</code>
                 </div>
                 <Button
@@ -222,7 +246,7 @@ export function Terminal({
                   disabled={busy}
                   onClick={() => void run('status')}
                 >
-                  Refresh
+                  {t('common.action.refresh')}
                 </Button>
               </div>
             )}
@@ -236,7 +260,7 @@ export function Terminal({
                   disabled={busy}
                   onClick={() => void run('status')}
                 >
-                  Retry
+                  {t('common.action.retry')}
                 </Button>
               </div>
             )}

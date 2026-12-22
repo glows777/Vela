@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import type { Project } from '../../shared/bridge.ts'
 import { projectName } from '../format.ts'
+import { useI18n } from '../i18n.tsx'
 import type { Snapshot } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { styles } from './project-page-styles.ts'
@@ -17,6 +18,7 @@ export function LarkOff({
   header?: ReactNode
   onOpenLarkSettings?: () => void
 }) {
+  const { t } = useI18n()
   const error = snapshot.connections.lark?.error
   return (
     <div className={styles.page}>
@@ -25,11 +27,9 @@ export function LarkOff({
         <main className={styles.centerBody}>
           <div className={styles.chat}>
             <section className={styles.emptyCard} role="status">
-              <h2 className={styles.offTitle}>Lark is off.</h2>
+              <h2 className={styles.offTitle}>{t('projects.larkOff.title')}</h2>
               <p className={styles.empty}>
-                {projectName(project)} is a Lark group, and this app cannot
-                reach Lark right now, so it does not read the group or its
-                topics. Local projects keep working.
+                {t('projects.larkOff.body', { name: projectName(project) })}
               </p>
               {error ? (
                 <p className={styles.error} role="alert">
@@ -44,7 +44,7 @@ export function LarkOff({
                     size="sm"
                     onClick={onOpenLarkSettings}
                   >
-                    Open Lark Settings
+                    {t('projects.larkOff.openSettings')}
                   </Button>
                 </div>
               ) : null}

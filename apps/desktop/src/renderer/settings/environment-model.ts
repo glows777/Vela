@@ -1,4 +1,5 @@
 import type { OwnerEnvironmentInput } from '../../shared/bridge.ts'
+import { createTranslator, type TranslateFn } from '../../shared/i18n/index.ts'
 
 export type EnvEditorDraft = {
   editingExisting: boolean
@@ -12,18 +13,24 @@ export type EnvEditorDraft = {
   prompts: string[]
 }
 
-function parseEnvLines(raw: string): Record<string, string> {
+function parseEnvLines(raw: string, t: TranslateFn): Record<string, string> {
   const out: Record<string, string> = {}
   for (const line of raw.split('\n')) {
     const trimmed = line.trim()
     if (!trimmed) continue
     const eq = trimmed.indexOf('=')
     if (eq <= 0) {
-      throw new Error(`Env passthrough must use KEY=VALUE format: "${trimmed}"`)
+      throw new Error(
+        t('settings.environments.errorEnvFormat', { line: trimmed }),
+      )
     }
     const key = trimmed.slice(0, eq).trim()
     const value = trimmed.slice(eq + 1)
-    if (!key) throw new Error(`Missing env variable name in "${trimmed}"`)
+    if (!key) {
+      throw new Error(
+        t('settings.environments.errorEnvKeyMissing', { line: trimmed }),
+      )
+    }
     out[key] = value
   }
   return out
@@ -31,6 +38,7 @@ function parseEnvLines(raw: string): Record<string, string> {
 
 export function buildEnvironmentDefinition(
   draft: EnvEditorDraft,
+  t: TranslateFn = createTranslator('en'),
 ): OwnerEnvironmentInput {
   const allow =
     draft.network === 'restricted'
@@ -39,7 +47,7 @@ export function buildEnvironmentDefinition(
           .map((item) => item.trim())
           .filter(Boolean)
       : []
-  const env = parseEnvLines(draft.envText)
+  const env = parseEnvLines(draft.envText, t)
   return {
     type: 'docker',
     image: draft.image.trim(),

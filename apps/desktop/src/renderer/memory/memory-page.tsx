@@ -16,7 +16,8 @@ import type {
   Project,
 } from '../../shared/bridge.ts'
 import { PageHero } from '../components/page-hero.tsx'
-import { plural, projectName } from '../format.ts'
+import { projectName } from '../format.ts'
+import { useI18n } from '../i18n.tsx'
 import { lintMemoryNotes, listMemoryNotes } from '../owner-api.ts'
 import { errorMessage } from '../store.ts'
 import { Button } from '../ui/button.tsx'
@@ -35,25 +36,19 @@ import { MemoryNoteEditor } from './memory-note-editor.tsx'
 import { styles } from './memory-page-styles.ts'
 import { useMemoryNoteEditor } from './use-memory-note-editor.tsx'
 
-const CATEGORY_TABS: ReadonlyArray<{
-  id: MemoryCategoryFilter
-  label: string
-}> = [
-  { id: 'all', label: 'All' },
-  { id: 'project', label: 'Project' },
-  { id: 'feedback', label: 'Feedback' },
-  { id: 'user', label: 'User' },
-  { id: 'reference', label: 'Reference' },
+const CATEGORY_IDS: readonly MemoryCategoryFilter[] = [
+  'all',
+  'project',
+  'feedback',
+  'user',
+  'reference',
 ]
 
-const NOTE_TYPE_OPTIONS: ReadonlyArray<{
-  value: MemoryNoteType
-  label: string
-}> = [
-  { value: 'project', label: 'project' },
-  { value: 'feedback', label: 'feedback' },
-  { value: 'user', label: 'user' },
-  { value: 'reference', label: 'reference' },
+const NOTE_TYPE_IDS: readonly MemoryNoteType[] = [
+  'project',
+  'feedback',
+  'user',
+  'reference',
 ]
 
 const isMac = navigator.platform.startsWith('Mac')
@@ -71,6 +66,7 @@ export function MemoryPage({
   requestedScope?: { scope: MemoryScopeFilter; seq: number }
   navigationGuard?: RefObject<((proceed: () => void) => void) | undefined>
 }) {
+  const { t } = useI18n()
   const [scope, setScope] = useState<MemoryScopeFilter>(
     () => requestedScope?.scope ?? 'all',
   )
@@ -124,16 +120,19 @@ export function MemoryPage({
           Promise.allSettled(targets.map((id) => lintMemoryNotes(id))),
         ])
         if (!isCurrentLoad()) return
+        const globalShort = t('projects.memory.scopeGlobalShort')
         const combinedNotes = collectSettledMemoryScopes(
           targets.map((id, idx) => ({
-            scopeLabel: formatMemoryScopeLabel(id, projects),
+            scopeLabel: formatMemoryScopeLabel(id, projects, globalShort),
             result: noteResults[idx]!,
           })),
           errorMessage,
         )
         const combinedLint = collectSettledMemoryScopes(
           targets.map((id, idx) => ({
-            scopeLabel: `${formatMemoryScopeLabel(id, projects)} lint`,
+            scopeLabel: t('projects.memory.scopeLintLabel', {
+              scope: formatMemoryScopeLabel(id, projects, globalShort),
+            }),
             result: lintResults[idx]!,
           })),
           errorMessage,
@@ -142,7 +141,11 @@ export function MemoryPage({
         setLintReports(combinedLint.items)
         const scopeErrors = [...combinedNotes.errors, ...combinedLint.errors]
         if (scopeErrors.length > 0) {
-          setError(`Failed to load memory: ${scopeErrors.join('; ')}`)
+          setError(
+            t('projects.memory.loadFailed', {
+              errors: scopeErrors.join('; '),
+            }),
+          )
         }
       } catch (cause) {
         if (!isCurrentLoad()) return
@@ -153,7 +156,7 @@ export function MemoryPage({
         }
       }
     },
-    [projects],
+    [projects, t],
   )
 
   useEffect(() => {
@@ -222,21 +225,41 @@ export function MemoryPage({
     [lintReports],
   )
 
+  const categoryTabs = useMemo(
+    () =>
+      CATEGORY_IDS.map((id) => ({
+        id,
+        label: t(`projects.memory.category.${id}`),
+      })),
+    [t],
+  )
+
+  const noteTypeOptions = useMemo(
+    () =>
+      NOTE_TYPE_IDS.map((value) => ({
+        value,
+        label: t(`projects.memory.noteType.${value}`),
+      })),
+    [t],
+  )
+
+  const globalShort = t('projects.memory.scopeGlobalShort')
+
   const scopeOptions = useMemo(
     () => [
-      { value: 'all', label: 'All projects' },
-      { value: 'global', label: 'Global (all projects)' },
+      { value: 'all', label: t('projects.memory.scopeAllProjects') },
+      { value: 'global', label: t('projects.memory.scopeGlobalAll') },
       ...projects.map((p) => ({ value: p.id, label: projectName(p) })),
     ],
-    [projects],
+    [projects, t],
   )
 
   const targetScopeOptions = useMemo(
     () => [
-      { value: '__global__', label: 'Global (all projects)' },
+      { value: '__global__', label: t('projects.memory.scopeGlobalAll') },
       ...projects.map((p) => ({ value: p.id, label: projectName(p) })),
     ],
-    [projects],
+    [projects, t],
   )
 
   const empty = !loading && !error && notes.length === 0 && !draft
@@ -254,7 +277,7 @@ export function MemoryPage({
       }
     >
       <Plus size={14} aria-hidden="true" />
-      New note
+      {t('projects.memory.newNote')}
     </Button>
   )
 
@@ -267,11 +290,15 @@ export function MemoryPage({
         <PageHero
           art={recallUrl}
           crop={RECALL_CROP}
-          title={empty ? 'Nothing remembered yet' : 'What Vela remembers'}
+          title={
+            empty
+              ? t('projects.memory.heroEmptyTitle')
+              : t('projects.memory.heroTitle')
+          }
           meta={
             empty
-              ? 'Notes kept here follow Vela into Main session and every Thread of a project.'
-              : `${plural(notes.length, 'note')} · shared across Main session and every Thread in a project`
+              ? t('projects.memory.heroEmptyMeta')
+              : t('projects.memory.heroMeta', { count: notes.length })
           }
         >
           {empty ? newNoteButton : null}
@@ -288,8 +315,8 @@ export function MemoryPage({
               <input
                 type="search"
                 className={styles.searchInput}
-                placeholder="Search memories…"
-                aria-label="Search memories"
+                placeholder={t('projects.memory.searchPlaceholder')}
+                aria-label={t('projects.memory.searchAria')}
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
               />
@@ -297,9 +324,9 @@ export function MemoryPage({
             <div
               className={styles.tabs}
               role="tablist"
-              aria-label="Memory types"
+              aria-label={t('projects.memory.typesAria')}
             >
-              {CATEGORY_TABS.map((tab, index) => (
+              {categoryTabs.map((tab, index) => (
                 <button
                   key={tab.id}
                   type="button"
@@ -318,9 +345,9 @@ export function MemoryPage({
                     event.preventDefault()
                     const delta = event.key === 'ArrowRight' ? 1 : -1
                     const nextIndex =
-                      (index + delta + CATEGORY_TABS.length) %
-                      CATEGORY_TABS.length
-                    const nextTab = CATEGORY_TABS[nextIndex]!
+                      (index + delta + categoryTabs.length) %
+                      categoryTabs.length
+                    const nextTab = categoryTabs[nextIndex]!
                     setCategory(nextTab.id)
                     const buttons =
                       event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
@@ -336,7 +363,7 @@ export function MemoryPage({
             <div className={styles.headControls}>
               <Select
                 id="memory-scope-select"
-                label="Memory scope"
+                label={t('projects.memory.scopeAria')}
                 value={scope}
                 options={scopeOptions}
                 onChange={(next) => guardDiscard(() => changeScope(next))}
@@ -363,14 +390,19 @@ export function MemoryPage({
         {empty ? null : (
           <div className={styles.grid}>
             <div className={styles.card}>
-              <ul className={styles.noteList} aria-label="Memory notes">
+              <ul
+                className={styles.noteList}
+                aria-label={t('projects.memory.notesAria')}
+              >
                 {loading && notes.length === 0 ? (
-                  <li className={styles.emptyRow}>Loading memory notes…</li>
+                  <li className={styles.emptyRow}>
+                    {t('projects.memory.loading')}
+                  </li>
                 ) : filtered.length === 0 ? (
                   <li className={styles.emptyRow}>
                     {notes.length === 0
-                      ? 'No memory notes yet.'
-                      : 'No matching memory notes.'}
+                      ? t('projects.memory.emptyList')
+                      : t('projects.memory.emptyFiltered')}
                   </li>
                 ) : (
                   filtered.map((note) => {
@@ -391,8 +423,12 @@ export function MemoryPage({
                         >
                           <span className={styles.noteTitle}>{note.name}</span>
                           <span className={styles.noteMeta}>
-                            {note.type} ·{' '}
-                            {formatMemoryScopeLabel(note.projectId, projects)}
+                            {t(`projects.memory.noteType.${note.type}`)} ·{' '}
+                            {formatMemoryScopeLabel(
+                              note.projectId,
+                              projects,
+                              globalShort,
+                            )}
                           </span>
                           {note.description ? (
                             <span className={styles.noteDesc}>
@@ -421,7 +457,7 @@ export function MemoryPage({
                       : undefined
                   }
                   projects={projects}
-                  noteTypeOptions={NOTE_TYPE_OPTIONS}
+                  noteTypeOptions={noteTypeOptions}
                   targetScopeOptions={targetScopeOptions}
                   canSave={canSave}
                   saving={saving}
@@ -435,8 +471,8 @@ export function MemoryPage({
               ) : (
                 <div className={styles.emptyRow}>
                   {notes.length === 0
-                    ? 'Create a memory note to save durable context for Vela.'
-                    : 'Select a memory note to inspect or create a new note.'}
+                    ? t('projects.memory.emptyEditorNoNotes')
+                    : t('projects.memory.emptyEditorSelect')}
                 </div>
               )}
             </div>

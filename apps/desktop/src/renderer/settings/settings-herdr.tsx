@@ -12,6 +12,7 @@ import type {
   HerdrSettings,
   HerdrSnapshot,
 } from '../../shared/herdr.ts'
+import type { TranslateFn } from '../../shared/i18n/index.ts'
 import { errorMessage } from '../errors.ts'
 import {
   refreshHerdrSettings,
@@ -23,12 +24,14 @@ import {
   buildHerdrSidebarModel,
   herdrDisplayTitle,
 } from '../herdr/herdr-sidebar-model.ts'
+import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { CopyIcon } from '../ui/copy-icon.tsx'
 import { Switch } from '../ui/switch.tsx'
 import { vela } from '../vela.ts'
 import { HerdrMachinesSection } from './herdr-machines-section.tsx'
+import { renderRichText, richToken } from './rich-text.tsx'
 import { styles } from './settings-page-styles.ts'
 
 const AGY_HOOK_SNIPPET = JSON.stringify(
@@ -55,15 +58,18 @@ const AGY_HOOK_SNIPPET = JSON.stringify(
 const CODEX_SNIPPET =
   'hc run -- codex --no-daemon\n# Or add --no-daemon to your Herdr template so Codex writes a per-session rollout.'
 
-function formatConnectionSummary(snapshot: HerdrSnapshot | null): {
+function formatConnectionSummary(
+  snapshot: HerdrSnapshot | null,
+  t: TranslateFn,
+): {
   label: string
   detail: string
   connected: boolean
 } {
   if (!snapshot) {
     return {
-      label: 'Checking…',
-      detail: 'Reading Herdr connection status.',
+      label: t('settings.herdr.statusChecking'),
+      detail: t('settings.herdr.statusCheckingDetail'),
       connected: false,
     }
   }
@@ -73,33 +79,30 @@ function formatConnectionSummary(snapshot: HerdrSnapshot | null): {
       : 'herdr-core'
     const core = snapshot.coreName ? ` (${snapshot.coreName})` : ''
     return {
-      label: `Connected · ${version}${core}`,
-      detail:
-        'Receiving live terminal snapshots and events over the local socket.',
+      label: t('settings.herdr.statusConnected', {
+        version: `${version}${core}`,
+      }),
+      detail: t('settings.herdr.statusConnectedDetail'),
       connected: true,
     }
   }
   if (snapshot.connection === 'disabled') {
     return {
-      label: 'Disabled',
-      detail: 'Disabled by VELA_HERDR_SOCKET=off in this environment.',
+      label: t('settings.herdr.statusDisabled'),
+      detail: t('settings.herdr.statusDisabledDetail'),
       connected: false,
     }
   }
   if (snapshot.connection === 'unavailable') {
     return {
-      label: 'Unavailable',
-      detail:
-        snapshot.error ||
-        'Herdr socket was not found. Start herdr-core (hc) or Herdr.app, then click Reconnect.',
+      label: t('settings.herdr.statusUnavailable'),
+      detail: snapshot.error || t('settings.herdr.statusUnavailableDetail'),
       connected: false,
     }
   }
   return {
-    label: 'Not running',
-    detail:
-      snapshot.error ||
-      'herdr-core is not running on this socket. Start hc or open Herdr.app, then click Reconnect.',
+    label: t('settings.herdr.statusNotRunning'),
+    detail: snapshot.error || t('settings.herdr.statusNotRunningDetail'),
     connected: false,
   }
 }
@@ -122,25 +125,43 @@ function formatHookStatusBadge(
   status: HerdrAgyHostContextHookStatus | null,
   loading: boolean,
   unavailable: boolean,
+  t: TranslateFn,
 ): {
   label: string
   installed: boolean
 } {
-  if (loading && !status) return { label: 'Checking…', installed: false }
-  if (unavailable || !status) return { label: 'Unavailable', installed: false }
+  if (loading && !status)
+    return { label: t('settings.herdr.agyHookBadgeChecking'), installed: false }
+  if (unavailable || !status)
+    return {
+      label: t('settings.herdr.agyHookBadgeUnavailable'),
+      installed: false,
+    }
   switch (status.state) {
     case 'installed':
-      return { label: `Installed · v${status.pluginVersion}`, installed: true }
+      return {
+        label: t('settings.herdr.agyHookBadgeInstalled', {
+          version: status.pluginVersion,
+        }),
+        installed: true,
+      }
     case 'outdated':
-      return { label: 'Update available', installed: false }
+      return {
+        label: t('settings.herdr.agyHookBadgeOutdated'),
+        installed: false,
+      }
     case 'unmanaged':
-      return { label: 'Custom', installed: false }
+      return { label: t('settings.herdr.agyHookBadgeCustom'), installed: false }
     default:
-      return { label: 'Not installed', installed: false }
+      return {
+        label: t('settings.herdr.agyHookBadgeNotInstalled'),
+        installed: false,
+      }
   }
 }
 
 export function SettingsHerdr() {
+  const { t } = useI18n()
   const [snapshot, setSnapshot] = useState<HerdrSnapshot | null>(null)
   const herdrSettings = useHerdrSettings()
   const [reconnecting, setReconnecting] = useState(false)
@@ -241,7 +262,7 @@ export function SettingsHerdr() {
     return map
   }, [snapshot])
 
-  const summary = formatConnectionSummary(snapshot)
+  const summary = formatConnectionSummary(snapshot, t)
   const localLive = liveCounts.get('') ?? 0
 
   const handleReconnect = async () => {
@@ -277,9 +298,7 @@ export function SettingsHerdr() {
       setHookStatus(result.status)
       setHookUnavailable(false)
       if (!result.ok) {
-        setHookError(
-          result.error || 'Could not update Antigravity host-context hook.',
-        )
+        setHookError(result.error || t('settings.herdr.agyHookUpdateFailed'))
       }
     } catch (cause) {
       if (mountedRef.current && gen === hookRefreshGenRef.current) {
@@ -294,6 +313,7 @@ export function SettingsHerdr() {
     hookStatus,
     hookLoading,
     hookUnavailable,
+    t,
   )
   const canCheckHook = typeof vela.herdr.getHostContextHookStatus === 'function'
   const showHookError = Boolean(hookError && hookError !== hookStatus?.detail)
@@ -317,11 +337,8 @@ export function SettingsHerdr() {
     <>
       <div className={styles.panelHead}>
         <div className={styles.heading}>
-          <h2 className={styles.title2}>Herdr</h2>
-          <p className={styles.note}>
-            Connect Vela Desktop to local and remote coding agents managed by
-            herdr-core.
-          </p>
+          <h2 className={styles.title2}>{t('settings.herdr.title')}</h2>
+          <p className={styles.note}>{t('settings.herdr.note')}</p>
         </div>
         <Button
           variant="secondary"
@@ -331,7 +348,7 @@ export function SettingsHerdr() {
           onClick={() => void handleReconnect()}
         >
           <RefreshCw size={13} aria-hidden="true" />
-          <span>Reconnect</span>
+          <span>{t('settings.herdr.reconnect')}</span>
         </Button>
       </div>
 
@@ -341,12 +358,12 @@ export function SettingsHerdr() {
         </p>
       ) : null}
 
-      <p className={styles.groupLabel}>Connection</p>
+      <p className={styles.groupLabel}>{t('settings.herdr.connectionGroup')}</p>
       <div className={styles.card}>
         <div className={styles.cardRow}>
           <div className={styles.cardMain}>
             <div className={styles.cardTitle}>
-              <span>Status</span>
+              <span>{t('settings.herdr.statusLabel')}</span>
               <span
                 className={cn(
                   styles.badge,
@@ -361,9 +378,11 @@ export function SettingsHerdr() {
         </div>
         <div className={styles.cardRow}>
           <div className={styles.cardMain}>
-            <span className={styles.cardTitle}>Unix socket</span>
+            <span className={styles.cardTitle}>
+              {t('settings.herdr.socketLabel')}
+            </span>
             <span className={styles.monoPath}>
-              {snapshot?.socketPath ?? 'Not configured'}
+              {snapshot?.socketPath ?? t('settings.herdr.socketUnset')}
             </span>
           </div>
         </div>
@@ -379,49 +398,64 @@ export function SettingsHerdr() {
         onError={setError}
       />
 
-      <p className={styles.groupLabel}>Permissions</p>
+      <p className={styles.groupLabel}>
+        {t('settings.herdr.permissionsGroup')}
+      </p>
       <div className={styles.card}>
         <div className={styles.cardRow}>
           <div className={styles.cardMain}>
             <Switch
               className={styles.rowSwitch}
-              label="Bypass permissions by default"
+              label={t('settings.herdr.bypassLabel')}
               checked={herdrSettings.bypassPermissionsByDefault}
               onCheckedChange={(checked) =>
                 void handleSaveSettings({ bypassPermissionsByDefault: checked })
               }
             />
             <span className={styles.cardSub}>
-              Starts new Claude Code, Codex, and Antigravity (<code>agy</code>)
-              chats with permission prompts bypassed. Does not affect{' '}
-              <code>pi</code>, Vela CLI, shells, or templates, and can be
-              overridden per launch in New agent.
+              {renderRichText(
+                t('settings.herdr.bypassSub', {
+                  agy: richToken('agy'),
+                  pi: richToken('pi'),
+                }),
+                { agy: <code>agy</code>, pi: <code>pi</code> },
+              )}
             </span>
           </div>
         </div>
       </div>
 
-      <p className={styles.groupLabel}>Host context (optional)</p>
+      <p className={styles.groupLabel}>
+        {t('settings.herdr.hostContextGroup')}
+      </p>
       <div data-settings-herdr-host-context="true" className={styles.card}>
         <div className={styles.cardRow}>
           <div className={styles.cardMain}>
             <Switch
               className={styles.rowSwitch}
-              label="Inject Vela Desktop host context"
+              label={t('settings.herdr.hostContextLabel')}
               checked={herdrSettings.injectHostContext}
               onCheckedChange={(checked) =>
                 void handleSaveSettings({ injectHostContext: checked })
               }
             />
             <span className={styles.cardSub}>
-              Passes a short startup note to new Claude Code, Codex,{' '}
-              <code>pi</code>, and Vela CLI sessions (local and remote) so they
-              render inline <code>vela-ui</code> and sandboxed Artifacts
-              directly instead of assuming a plain terminal. Does not modify
-              global config files; per session, overrides{' '}
-              <code>APPEND_SYSTEM.md</code> (<code>pi</code>/Vela) or{' '}
-              <code>config.toml</code> <code>developer_instructions</code>{' '}
-              (Codex).
+              {renderRichText(
+                t('settings.herdr.hostContextSub', {
+                  pi: richToken('pi'),
+                  velaUi: richToken('velaUi'),
+                  appendFile: richToken('appendFile'),
+                  configToml: richToken('configToml'),
+                  devInstr: richToken('devInstr'),
+                }),
+                {
+                  pi: <code>pi</code>,
+                  velaUi: <code>vela-ui</code>,
+                  appendFile: <code>APPEND_SYSTEM.md</code>,
+                  configToml: <code>config.toml</code>,
+                  devInstr: <code>developer_instructions</code>,
+                },
+              )}
             </span>
           </div>
         </div>
@@ -431,7 +465,10 @@ export function SettingsHerdr() {
             <div className="flex items-center justify-between gap-2">
               <div className={styles.cardTitle}>
                 <span>
-                  Antigravity (<code>agy</code>) SessionStart hook
+                  {renderRichText(
+                    t('settings.herdr.agyHookTitle', { agy: richToken('agy') }),
+                    { agy: <code>agy</code> },
+                  )}
                 </span>
                 <span
                   data-agy-host-hook-state={
@@ -456,7 +493,7 @@ export function SettingsHerdr() {
                     disabled={hookLoading || hookBusy !== null}
                     onClick={() => void refreshHookStatus()}
                   >
-                    Retry
+                    {t('common.action.retry')}
                   </Button>
                 ) : null}
                 {hookStatus?.state === 'absent' ? (
@@ -468,7 +505,7 @@ export function SettingsHerdr() {
                     disabled={hookBusy !== null || hookLoading}
                     onClick={() => void handleManageHook('install')}
                   >
-                    Install
+                    {t('settings.herdr.agyHookInstall')}
                   </Button>
                 ) : null}
                 {hookStatus?.state === 'outdated' ? (
@@ -480,7 +517,7 @@ export function SettingsHerdr() {
                     disabled={hookBusy !== null || hookLoading}
                     onClick={() => void handleManageHook('update')}
                   >
-                    Update
+                    {t('settings.herdr.agyHookUpdate')}
                   </Button>
                 ) : null}
                 {hookStatus?.state === 'installed' ||
@@ -493,14 +530,13 @@ export function SettingsHerdr() {
                     disabled={hookBusy !== null || hookLoading}
                     onClick={() => void handleManageHook('remove')}
                   >
-                    Remove
+                    {t('common.action.remove')}
                   </Button>
                 ) : null}
               </div>
             </div>
             <span className={styles.cardSub}>
-              {hookStatus?.detail ||
-                'Applies to local agy sessions on this computer (~/.gemini/config/plugins/vela-desktop-host); activates only inside Vela/Herdr sessions with zero effect in standalone terminals. Start a new agy session after installing.'}
+              {hookStatus?.detail || t('settings.herdr.agyHookDefaultDetail')}
             </span>
             {showHookError ? (
               <span className={styles.error} role="alert">
@@ -511,21 +547,22 @@ export function SettingsHerdr() {
         </div>
       </div>
 
-      <p className={styles.groupLabel}>Notifications</p>
+      <p className={styles.groupLabel}>
+        {t('settings.herdr.notificationsGroup')}
+      </p>
       <div className={styles.card}>
         <div className={styles.cardRow}>
           <div className={styles.cardMain}>
             <Switch
               className={styles.rowSwitch}
-              label="Notify when an agent finishes a turn"
+              label={t('settings.herdr.notifyTurnLabel')}
               checked={herdrSettings.notifyOnTurnComplete}
               onCheckedChange={(checked) =>
                 void handleSaveSettings({ notifyOnTurnComplete: checked })
               }
             />
             <span className={styles.cardSub}>
-              Sends a desktop alert when a working agent completes its turn
-              while Vela is unfocused.
+              {t('settings.herdr.notifyTurnSub')}
             </span>
           </div>
         </div>
@@ -534,16 +571,14 @@ export function SettingsHerdr() {
           <div className={styles.cardMain}>
             <Switch
               className={styles.rowSwitch}
-              label="Suppress Herdr alerts while Herdr.app is active"
+              label={t('settings.herdr.suppressHerdrLabel')}
               checked={herdrSettings.suppressWhenHerdrFrontmost}
               onCheckedChange={(checked) =>
                 void handleSaveSettings({ suppressWhenHerdrFrontmost: checked })
               }
             />
             <span className={styles.cardSub}>
-              Avoids duplicate desktop notifications when Herdr.app is already
-              frontmost. Alerts are always suppressed for the terminal you are
-              actively viewing in Vela.
+              {t('settings.herdr.suppressHerdrSub')}
             </span>
           </div>
         </div>
@@ -558,7 +593,9 @@ export function SettingsHerdr() {
                     className="text-muted"
                     aria-hidden="true"
                   />
-                  <span>Muted spaces &amp; agents ({totalMuted})</span>
+                  <span>
+                    {t('settings.herdr.mutedHeading', { count: totalMuted })}
+                  </span>
                 </span>
                 <Button
                   type="button"
@@ -571,7 +608,7 @@ export function SettingsHerdr() {
                     })
                   }
                 >
-                  Unmute all
+                  {t('settings.herdr.unmuteAll')}
                 </Button>
               </div>
               <div className={styles.credList}>
@@ -585,7 +622,7 @@ export function SettingsHerdr() {
                         styles.credItem,
                         'inline-flex items-center gap-1.5 hover:text-ink hover:border-border-strong',
                       )}
-                      title={`Unmute space ${label}`}
+                      title={t('settings.herdr.unmuteSpaceTitle', { label })}
                       onClick={() =>
                         void handleSaveSettings({
                           mutedSpaces: toggleMutedEntry(
@@ -595,7 +632,9 @@ export function SettingsHerdr() {
                         })
                       }
                     >
-                      <span>Space: {label}</span>
+                      <span>
+                        {t('settings.herdr.mutedSpaceItem', { label })}
+                      </span>
                       <X size={11} aria-hidden="true" />
                     </button>
                   )
@@ -610,7 +649,10 @@ export function SettingsHerdr() {
                         styles.credItem,
                         'inline-flex items-center gap-1.5 hover:text-ink hover:border-border-strong',
                       )}
-                      title={`Unmute agent ${label} (${address})`}
+                      title={t('settings.herdr.unmuteAgentTitle', {
+                        label,
+                        address,
+                      })}
                       onClick={() =>
                         void handleSaveSettings({
                           mutedTerminals: toggleMutedEntry(
@@ -631,7 +673,7 @@ export function SettingsHerdr() {
         ) : null}
       </div>
 
-      <p className={styles.groupLabel}>Optional hooks &amp; tips</p>
+      <p className={styles.groupLabel}>{t('settings.herdr.hooksGroup')}</p>
       <div className={styles.card}>
         <div className={styles.cardRow}>
           <button
@@ -640,7 +682,7 @@ export function SettingsHerdr() {
             aria-expanded={hooksOpen}
             onClick={() => setHooksOpen((open) => !open)}
           >
-            <span>Transcript binding snippets (agy &amp; Codex)</span>
+            <span>{t('settings.herdr.hooksToggle')}</span>
             {hooksOpen ? (
               <ChevronDown
                 size={15}
@@ -664,7 +706,12 @@ export function SettingsHerdr() {
                 <div className="flex items-center justify-between gap-2">
                   <span className={styles.cardTitle}>
                     <span>
-                      Antigravity CLI (<code>hooks.json</code>)
+                      {renderRichText(
+                        t('settings.herdr.hooksAgyTitle', {
+                          file: richToken('file'),
+                        }),
+                        { file: <code>hooks.json</code> },
+                      )}
                     </span>
                   </span>
                   <Button
@@ -675,12 +722,15 @@ export function SettingsHerdr() {
                     }
                   >
                     <CopyIcon copied={copiedId === 'agy-hook'} size={12} />
-                    <span>{copiedId === 'agy-hook' ? 'Copied' : 'Copy'}</span>
+                    <span>
+                      {copiedId === 'agy-hook'
+                        ? t('common.action.copied')
+                        : t('common.action.copy')}
+                    </span>
                   </Button>
                 </div>
                 <span className={styles.cardSub}>
-                  Labels each agy terminal with its conversation ID for instant
-                  binding on local and remote hosts.
+                  {t('settings.herdr.hooksAgyDesc')}
                 </span>
                 <pre className="m-0 mt-1.5 p-2.5 overflow-x-auto rounded-[var(--vela-radius-md)] border border-hairline bg-canvas text-ink font-mono text-[11.5px] leading-[1.45]">
                   {AGY_HOOK_SNIPPET}
@@ -693,7 +743,12 @@ export function SettingsHerdr() {
                 <div className="flex items-center justify-between gap-2">
                   <span className={styles.cardTitle}>
                     <span>
-                      Codex CLI (<code>--no-daemon</code>)
+                      {renderRichText(
+                        t('settings.herdr.codexSnippetTitle', {
+                          flag: richToken('flag'),
+                        }),
+                        { flag: <code>--no-daemon</code> },
+                      )}
                     </span>
                   </span>
                   <Button
@@ -702,12 +757,20 @@ export function SettingsHerdr() {
                     onClick={() => void handleCopy('codex-tip', CODEX_SNIPPET)}
                   >
                     <CopyIcon copied={copiedId === 'codex-tip'} size={12} />
-                    <span>{copiedId === 'codex-tip' ? 'Copied' : 'Copy'}</span>
+                    <span>
+                      {copiedId === 'codex-tip'
+                        ? t('common.action.copied')
+                        : t('common.action.copy')}
+                    </span>
                   </Button>
                 </div>
                 <span className={styles.cardSub}>
-                  Vela injects <code>--no-daemon</code> when launching Codex so
-                  shared daemon multiplexing does not block transcript binding.
+                  {renderRichText(
+                    t('settings.herdr.codexSnippetDesc', {
+                      flag: richToken('flag'),
+                    }),
+                    { flag: <code>--no-daemon</code> },
+                  )}
                 </span>
                 <pre className="m-0 mt-1.5 p-2.5 overflow-x-auto rounded-[var(--vela-radius-md)] border border-hairline bg-canvas text-ink font-mono text-[11.5px] leading-[1.45]">
                   {CODEX_SNIPPET}

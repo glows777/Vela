@@ -18,8 +18,9 @@ export function memoryNoteKey(
 export function formatMemoryScopeLabel(
   projectId: string | null,
   projects: readonly Project[],
+  globalLabel = 'Global',
 ): string {
-  if (!projectId) return 'Global'
+  if (!projectId) return globalLabel
   const found = projects.find((project) => project.id === projectId)
   return found ? projectName(found) : projectId
 }

@@ -4,16 +4,26 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { RuntimeSettingsState } from '@glows777/vela'
 import { Glob } from 'bun'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { applyDesktopPreferences } from '../src/main/desktop-maintenance.ts'
 import { loadPreferences, savePreferences } from '../src/main/preferences.ts'
 import {
   applyLocalePreference,
   applyStoredLocale,
   getLocaleState,
+  I18nProvider,
   installLocaleSync,
   LOCALE_STORAGE_KEY,
 } from '../src/renderer/i18n.tsx'
+import { MemoryLintBanner } from '../src/renderer/memory/memory-lint-banner.tsx'
+import { LarkOff } from '../src/renderer/project/lark-off.tsx'
+import { ProjectSettingsUsage } from '../src/renderer/project/project-settings-usage.tsx'
 import { buildLanguageOptions } from '../src/renderer/settings/general.tsx'
+import {
+  renderRichText,
+  richToken,
+} from '../src/renderer/settings/rich-text.tsx'
 import type { AppInfo, Event } from '../src/shared/bridge.ts'
 import {
   createCatalogTranslator,
@@ -390,5 +400,183 @@ describe('renderer i18n hot-switching & quiet mode (1A)', () => {
         /\b(?:resolvedLocale|vela:locale|shared\/i18n|LOCALE_SPECS)\b/,
       )
     }
+  })
+})
+
+describe('Slice 5 Projects & Settings localization (Glossary 4A)', () => {
+  test('settings and projects catalogs align with Glossary 4A terms and pluralization', () => {
+    const tEn = createTranslator('en')
+    const tZh = createTranslator('zh-Hans')
+
+    // All 9 Settings tabs strictly match Glossary 4A.
+    expect([
+      tZh('settings.sections.general'),
+      tZh('settings.sections.models'),
+      tZh('settings.sections.lark'),
+      tZh('settings.sections.herdr'),
+      tZh('settings.sections.mobile'),
+      tZh('settings.sections.artifacts'),
+      tZh('settings.sections.environments'),
+      tZh('settings.sections.logs'),
+      tZh('settings.sections.about'),
+    ]).toEqual([
+      '通用',
+      '模型',
+      'Lark',
+      'Herdr',
+      '移动端',
+      'Artifacts',
+      '执行环境',
+      '日志与数据',
+      '关于',
+    ])
+
+    // Projects Glossary terms.
+    expect(tZh('projects.settings.mainSession')).toBe('主会话')
+    expect(tZh('projects.settings.workerThreads')).toBe('子线程')
+    expect(tZh('projects.settings.nav.memory')).toBe('记忆')
+    expect(tZh('projects.settings.nav.routines')).toBe('定时唤醒')
+    expect(tZh('settings.logs.restartButton')).toBe('重启守护进程')
+    expect(tZh('settings.mobile.enableBridge')).toBe('启用宿主桥接')
+
+    // Plurals across en and zh-Hans.
+    expect(tEn('projects.memory.heroMeta', { count: 1 })).toContain('1 note')
+    expect(tEn('projects.memory.heroMeta', { count: 3 })).toContain('3 notes')
+    expect(tZh('projects.memory.heroMeta', { count: 3 })).toContain('3 条记忆')
+    expect(tEn('settings.herdr.machines.liveTerminals', { count: 1 })).toBe(
+      '1 live terminal',
+    )
+    expect(tEn('settings.herdr.machines.liveTerminals', { count: 4 })).toBe(
+      '4 live terminals',
+    )
+    expect(tZh('settings.herdr.machines.liveTerminals', { count: 4 })).toBe(
+      '4 个活跃终端',
+    )
+    expect(tEn('settings.mobile.statusRunningClients', { count: 1 })).toBe(
+      '1 iPhone connected',
+    )
+    expect(tZh('settings.mobile.statusRunningClients', { count: 2 })).toBe(
+      '已连接 2 台 iPhone',
+    )
+  })
+
+  test('renderRichText preserves inline JSX nodes across repeated tokens and word-order changes', () => {
+    const tEn = createTranslator('en')
+    const tZh = createTranslator('zh-Hans')
+
+    const enHtml = renderToStaticMarkup(
+      createElement(
+        'p',
+        null,
+        renderRichText(
+          tEn('projects.setup.filesHint', {
+            configFile: richToken('config'),
+            authFile: richToken('auth'),
+          }),
+          {
+            config: createElement('code', null, 'config.json'),
+            auth: createElement('code', null, 'auth.json'),
+          },
+        ),
+      ),
+    )
+    expect(enHtml).toBe(
+      '<p>The model goes in <code>config.json</code> and the key in <code>auth.json</code>. Settings › General shows the folder.</p>',
+    )
+
+    const zhHostHtml = renderToStaticMarkup(
+      createElement(
+        'span',
+        null,
+        renderRichText(
+          tZh('settings.herdr.hostContextSub', {
+            pi: richToken('pi'),
+            velaUi: richToken('velaUi'),
+            appendFile: richToken('appendFile'),
+            configToml: richToken('configToml'),
+            devInstr: richToken('devInstr'),
+          }),
+          {
+            pi: createElement('code', null, 'pi'),
+            velaUi: createElement('code', null, 'vela-ui'),
+            appendFile: createElement('code', null, 'APPEND_SYSTEM.md'),
+            configToml: createElement('code', null, 'config.toml'),
+            devInstr: createElement('code', null, 'developer_instructions'),
+          },
+        ),
+      ),
+    )
+    expect(zhHostHtml).toContain('<code>pi</code> 与 Vela CLI')
+    expect(zhHostHtml).toContain(
+      '(<code>pi</code>/Vela)'.replace('(', '（').replace(')', '）'),
+    )
+    expect(zhHostHtml).toContain('<code>vela-ui</code>')
+    expect(zhHostHtml).toContain('<code>APPEND_SYSTEM.md</code>')
+  })
+
+  test('renders Projects components in zh-Hans and en under I18nProvider', () => {
+    const zhUsage = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'zh-Hans', preference: 'zh-Hans' },
+        createElement(ProjectSettingsUsage, {
+          usage: {
+            runs: 12,
+            records: 12,
+            inputTokens: 1500,
+            outputTokens: 500,
+            cacheReadTokens: 200,
+            cacheWriteTokens: 0,
+            knownCostUsd: 0.1234,
+            unknownCostRecords: 0,
+          },
+          error: '',
+          onRetry: () => {},
+        }),
+      ),
+    )
+    expect(zhUsage).toContain('用量')
+    expect(zhUsage).toContain('运行次数')
+    expect(zhUsage).toContain('缓存读取')
+    expect(zhUsage).toContain('已知费用')
+
+    const zhLarkOff = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'zh-Hans', preference: 'zh-Hans' },
+        createElement(LarkOff, {
+          snapshot: {
+            ready: true,
+            connections: { lark: { connected: false } },
+            projects: [],
+            sessions: {},
+            messages: {},
+            earlier: {},
+            streams: {},
+            hidden: {},
+          },
+          project: {
+            channel: 'lark',
+            id: 'oc_123',
+            name: 'Ops Group',
+            sessionId: 'hub-1',
+          },
+          onOpenLarkSettings: () => {},
+        }),
+      ),
+    )
+    expect(zhLarkOff).toContain('Lark 未连接。')
+    expect(zhLarkOff).toContain('打开 Lark 设置')
+
+    const zhLint = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'zh-Hans', preference: 'zh-Hans' },
+        createElement(MemoryLintBanner, {
+          issues: [{ key: '1', name: 'conventions.md', message: 'Stale path' }],
+        }),
+      ),
+    )
+    expect(zhLint).toContain('记忆检查（1）')
   })
 })
