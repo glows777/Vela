@@ -4,6 +4,7 @@
 
 ### Added
 
+- Completed full **English (`en`)** and **Simplified Chinese (`zh-Hans`)** localization across Vela Desktop (`System` / `English` / `简体中文`): localized all Electron main-process native surfaces (application menu, tray menu, context menus, dialogs, HUD, and OS notifications) and every renderer domain (common chrome, navigation, Chat, Herdr, Inspector, Artifacts, Intelligent UI, Projects, Memory, Routines, first-run Setup, and all nine Settings panes), with zero-restart live hot-switching, native `Intl.*` formatting, and bilingual `⌘K` command-palette search. [#1146](https://github.com/glows777/Vela/issues/1146)
 - Upgraded Vela Desktop language switching with a dual-entry morphing **`LanguageReel`** picker (in both the sidebar footer `Appearance` popover and **Settings → General → Language**), a mathematical 3D-projected meridian SVG **`LanguageGlobe`**, staggered per-character **`<TurningText>`** locale transitions across `LanguageReel`, `ThemePopover`, Sidebar navigation, `HeaderBar`, `Settings` tabs, and `Settings → General` headings, and a 2-second multi-layer colorful animated **`<ScenicBackdrop>`** (`zh-Hans` Jiangnan water town and `en` Manhattan golden dusk) behind a WCAG-legible theme scrim with full keyboard navigation, `useOverlayLayer` Escape stacking, and `prefers-reduced-motion` support. [#1162](https://github.com/glows777/Vela/issues/1162)
 
 ### Fixed
