@@ -3,7 +3,10 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { maskScrapedIntelligentUiPreview } from '../src/renderer/herdr/herdr-live-iui-mask.ts'
 import { HerdrLivePreviewLeaf } from '../src/renderer/herdr/herdr-live-preview-turn.tsx'
-import { HerdrRevealStore } from '../src/renderer/herdr/use-herdr-streaming-reveal.ts'
+import {
+  HerdrRevealStore,
+  HerdrStreamingRevealState,
+} from '../src/renderer/herdr/use-herdr-streaming-reveal.ts'
 
 describe('maskScrapedIntelligentUiPreview (Layer 1 PTY live preview)', () => {
   test('masks fence-stripped agy/claude/codex/pi vela-ui outputs while preserving leading prose', () => {
@@ -113,6 +116,21 @@ describe('maskScrapedIntelligentUiPreview (Layer 1 PTY live preview)', () => {
       ].join('\n'),
       maskedIntelligentUi: true,
     })
+    // 7. Destructured const preambles above useState are absorbed cleanly into the masked block
+    const destructuredPreamble = [
+      'Here is the live calculator.',
+      '',
+      '  const { minRps, maxRps } = { minRps: 100, maxRps: 1000 }',
+      '  const [defaultRps] = [400]',
+      '  const [rps, setRps] = useState(defaultRps)',
+      '  return (',
+      '    <Stack gap="md">',
+      '      <Slider value={rps} min={minRps} max={maxRps} onChange={setRps} />',
+    ].join('\n')
+    expect(maskScrapedIntelligentUiPreview(destructuredPreamble)).toEqual({
+      prose: 'Here is the live calculator.',
+      maskedIntelligentUi: true,
+    })
   })
 
   test('passes through real fenced vela-ui, normal fenced tsx, React/HTML tutorials, and plain prose untouched', () => {
@@ -201,6 +219,25 @@ describe('maskScrapedIntelligentUiPreview (Layer 1 PTY live preview)', () => {
       prose: plainProse,
       maskedIntelligentUi: false,
     })
+
+    // 6. Fence-stripped non-vela-ui language header (tsx/jsx/ts/js/html/vue/svelte) disqualifies Rule (b)
+    for (const lang of ['tsx', 'jsx', 'typescript', 'javascript', 'vue']) {
+      const strippedOtherLang = [
+        'MUI Stack example:',
+        '',
+        `  ${lang}`,
+        '  const [n, setN] = useState(0)',
+        '  return (',
+        '    <Stack gap="md">',
+        '      <Button onClick={() => setN(n + 1)}>{n}</Button>',
+        '    </Stack>',
+        '  )',
+      ].join('\n')
+      expect(maskScrapedIntelligentUiPreview(strippedOtherLang)).toEqual({
+        prose: strippedOtherLang,
+        maskedIntelligentUi: false,
+      })
+    }
   })
 })
 
@@ -291,5 +328,81 @@ describe('HerdrLivePreviewLeaf masked vela-ui rendering', () => {
     )
     expect(html).toContain('Live estimator:')
     expect(html).not.toContain('data-vela-ui-preparing="true"')
+  })
+
+  test('pre-pacer masking leaks zero raw JS/JSX frames under default reducedMotion: false multi-poll pacing', () => {
+    const state = new HerdrStreamingRevealState()
+    const baseInput = {
+      sessionKey: 'herdr:paced-mask',
+      committedMessageId: null,
+      committedText: '',
+      livePreviewThinking: null,
+      livePreviewPhase: 'streaming' as const,
+      following: true,
+      reducedMotion: false,
+    }
+
+    // Hydrate empty session first so subsequent polls pace at 60fps instead of snapping on mount.
+    state.sync({ ...baseInput, livePreviewText: null, nowMs: 0 })
+
+    // Poll 1: leading prose starts streaming smoothly.
+    const proseOnly = 'Here is a live estimator to compare replica sizing.'
+    state.sync({ ...baseInput, livePreviewText: proseOnly, nowMs: 16 })
+    for (let f = 0; f < 5; f++) {
+      const { output } = state.step(16)
+      expect(output.previewMaskedIntelligentUi).toBe(false)
+      expect(output.previewText ?? '').not.toContain('useState')
+      expect(output.previewText ?? '').not.toContain('<Stack')
+    }
+
+    // Poll 2: scraped vela-ui code arrives without fences (no vela-ui header).
+    const scrapedWithCode = [
+      proseOnly,
+      '',
+      '  const [rps, setRps] = useState(400)',
+      '  return (',
+      '    <Stack gap="md">',
+      '      <Slider value={rps} min={100} max={1000} onChange={setRps} />',
+    ].join('\n')
+    const afterCode = state.sync({
+      ...baseInput,
+      livePreviewText: scrapedWithCode,
+      nowMs: 120,
+    })
+    expect(afterCode.previewMaskedIntelligentUi).toBe(true)
+    expect(afterCode.previewText ?? '').not.toContain('useState')
+    expect(afterCode.previewText ?? '').not.toContain('<Stack')
+
+    // Step 40 frames (640ms) to drain the pacer completely: zero raw JS/JSX ever leaks.
+    for (let f = 0; f < 40; f++) {
+      const { output } = state.step(16)
+      expect(output.previewMaskedIntelligentUi).toBe(true)
+      expect(output.previewText ?? '').not.toContain('useState')
+      expect(output.previewText ?? '').not.toContain('return (')
+      expect(output.previewText ?? '').not.toContain('<Stack')
+    }
+    expect(state.snapshot().previewText).toBe(proseOnly)
+
+    // Also verify standalone `vela-ui` header variant never leaks `vela-ui` or `const` across paced frames.
+    const headerState = new HerdrStreamingRevealState()
+    headerState.sync({
+      ...baseInput,
+      sessionKey: 'herdr:paced-header',
+      livePreviewText: null,
+      nowMs: 0,
+    })
+    headerState.sync({
+      ...baseInput,
+      sessionKey: 'herdr:paced-header',
+      livePreviewText: `${proseOnly}\n\n  vela-ui\n  const [rps, setRps] = useState(400)`,
+      nowMs: 32,
+    })
+    for (let f = 0; f < 40; f++) {
+      const { output } = headerState.step(16)
+      expect(output.previewMaskedIntelligentUi).toBe(true)
+      expect(output.previewText ?? '').not.toContain('vela-ui')
+      expect(output.previewText ?? '').not.toContain('const [rps')
+    }
+    expect(headerState.snapshot().previewText).toBe(proseOnly)
   })
 })

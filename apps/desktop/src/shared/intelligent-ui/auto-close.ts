@@ -650,6 +650,22 @@ export function autoCloseStreamingJsx(source: string): AutoCloseResult {
     break
   }
 
+  // Step 3b: If any unclosed `${...` template interpolation remains on the stack
+  // (e.g. inside a non-direct JSX expression that already has completed JSX),
+  // truncate back to the outermost remaining `${` and close its enclosing template literal.
+  const remainingTemplateIdx = stack.findIndex(
+    (frame) => frame.kind === 'brace' && frame.isTemplateExpr,
+  )
+  if (remainingTemplateIdx >= 0) {
+    const templateFrame = stack[remainingTemplateIdx]!
+    if (templateFrame.kind === 'brace') {
+      patched = `${sanitizeTrailingLiteralEscape(patched.slice(0, templateFrame.start))}\``
+      stack.splice(remainingTemplateIdx)
+      quote = null
+      autoClosedCount++
+    }
+  }
+
   // Close any remaining unclosed quote if outside truncated jsxExpr.
   if (quote !== null) {
     patched = `${sanitizeTrailingLiteralEscape(patched)}${quote}`

@@ -45,6 +45,7 @@ function outputsEqual(
 ): boolean {
   return (
     a.previewText === b.previewText &&
+    a.previewMaskedIntelligentUi === b.previewMaskedIntelligentUi &&
     a.previewThinking === b.previewThinking &&
     a.committedVisibleText === b.committedVisibleText &&
     a.isRevealingCommitted === b.isRevealingCommitted &&

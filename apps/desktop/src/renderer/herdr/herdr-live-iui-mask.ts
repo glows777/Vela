@@ -40,7 +40,9 @@ const ANCHOR_RETURN_RE =
   /^[ \t]*return\s*(?:\(\s*$|\(?\s*<(?:Stack|Row|Grid|Divider|Card|Heading|Text|Metric|Badge|Table|Chart|Diff|Steps|Tabs|Slider|Toggle|Input|Select|Choice|Markdown|Button|Svg)(?=[\s/>]|$))/
 
 const PREAMBLE_DECL_START_RE =
-  /^(?:const|let|var|function|type|interface)\s+[A-Za-z_$][\w$]*/
+  /^(?:(?:const|let|var)\s+(?:[A-Za-z_$][\w$]*|\{|\[)|(?:function|type|interface)\s+[A-Za-z_$][\w$]*)/
+const NON_VELA_UI_LANG_HEADER_RE =
+  /^(?:tsx|jsx|ts|typescript|js|javascript|html|vue|svelte)$/i
 const CLOSING_DELIM_TAIL_RE = /[}\])];?$/
 const MAX_PREAMBLE_WALK_LINES = 40
 
@@ -182,6 +184,17 @@ function walkBackPreambleStart(
   return codeStart
 }
 
+function hasNonVelaUiLanguageHeaderAbove(
+  lines: readonly string[],
+  inFence: readonly boolean[],
+  codeStart: number,
+): boolean {
+  let prev = codeStart - 1
+  while (prev >= 0 && !inFence[prev] && lines[prev]!.trim() === '') prev--
+  if (prev < 0 || inFence[prev]) return false
+  return NON_VELA_UI_LANG_HEADER_RE.test(lines[prev]!.trim())
+}
+
 function isAnchorCodeLine(line: string): boolean {
   return (
     ANCHOR_USESTATE_RE.test(line) ||
@@ -263,6 +276,7 @@ export function maskScrapedIntelligentUiPreview(
     if (!isAnchorCodeLine(lines[i]!)) continue
     if (!hasVelaUiBodySignal(lines, inFence, i)) continue
     const codeStart = walkBackPreambleStart(lines, inFence, i)
+    if (hasNonVelaUiLanguageHeaderAbove(lines, inFence, codeStart)) continue
     if (hasDisqualifierInTail(lines, inFence, codeStart)) continue
     return {
       prose: lines.slice(0, codeStart).join('\n').trimEnd(),

@@ -32,7 +32,6 @@ import {
 } from './herdr-attachment-chips.tsx'
 import { chatStyles } from './herdr-chat-styles.ts'
 import type { extractHcReports } from './herdr-hc-reports.ts'
-import { maskScrapedIntelligentUiPreview } from './herdr-live-iui-mask.ts'
 import {
   type HerdrRevealStore,
   useHerdrRevealSnapshot,
@@ -141,6 +140,7 @@ function applyRevealedTailText(
 
 function HerdrLivePreviewTurn({
   text,
+  maskedIntelligentUi = false,
   thinking,
   phase = 'streaming',
   assistantLabel,
@@ -150,6 +150,7 @@ function HerdrLivePreviewTurn({
   thinkingSessionId,
 }: {
   text: string
+  maskedIntelligentUi?: boolean
   thinking?: string | null
   phase?: HerdrLivePreviewPhase
   assistantLabel: string
@@ -162,8 +163,7 @@ function HerdrLivePreviewTurn({
   const thinkingBody = HIDDEN_THINKING_LABEL_RE.test(trimmedThinking)
     ? ''
     : trimmedThinking
-  const { prose, maskedIntelligentUi } = maskScrapedIntelligentUiPreview(text)
-  const hasVisibleReply = Boolean(prose || maskedIntelligentUi)
+  const hasVisibleReply = Boolean(text || maskedIntelligentUi)
   const thinkingActive = !hasVisibleReply && phase === 'streaming'
   const showThinking = Boolean(
     thinkingBody || (trimmedThinking && thinkingActive),
@@ -192,9 +192,9 @@ function HerdrLivePreviewTurn({
           blockId={LIVE_THINKING_BLOCK}
         />
       ) : null}
-      {prose ? (
+      {text ? (
         <ReplyText
-          text={prose}
+          text={text}
           live
           inLiveTurn
           sessionId={sessionId}
@@ -281,10 +281,17 @@ export function HerdrLivePreviewLeaf({
   thinkingSessionId?: string
 }) {
   const reveal = useHerdrRevealSnapshot(store)
-  if (!reveal.previewText && !reveal.previewThinking) return null
+  if (
+    !reveal.previewText &&
+    !reveal.previewThinking &&
+    !reveal.previewMaskedIntelligentUi
+  ) {
+    return null
+  }
   return (
     <HerdrLivePreviewTurn
       text={reveal.previewText ?? ''}
+      maskedIntelligentUi={reveal.previewMaskedIntelligentUi}
       thinking={reveal.previewThinking}
       phase={phase}
       assistantLabel={assistantLabel}

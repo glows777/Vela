@@ -314,6 +314,23 @@ return (
       )
     }
 
+    // Non-direct JSX expressions that already contain completed JSX + an unclosed template interpolation
+    // must close the enclosing template literal cleanly before closing outer delimiters.
+    const completedJsxThenTemplate = [
+      `const cond = true, err = "x"\nreturn (<Stack>{cond ? <Badge label="ok" /> : \`err \${err`,
+      `const cond = true, err = "x"\nreturn (<Stack>{cond ? <Badge label="ok" /> : \`err \${err + `,
+      `const n = 1\nreturn (<Stack>{[<Badge label="ok" />, \`Count: \${n`,
+      `const n = 1, ok = true\nreturn (<Stack>{[<Badge label="ok" />, \`Count: \${ok ? \`inner \${n`,
+    ]
+    for (const sample of completedJsxThenTemplate) {
+      const closed = autoCloseStreamingJsx(sample)
+      expect(closed.status).toBe('ready')
+      expect(closed.source).toContain('</Stack>)')
+      expect(compileIntelligentUi(sample, { streaming: true }).status).toBe(
+        'ok',
+      )
+    }
+
     // Security check: synthetic closing never bypasses static security checks inside template interpolations.
     const maliciousTemplate = `return (<Stack><Markdown>{\`Leak: \${({}).constructor} trailing`
     const secResult = compileIntelligentUi(maliciousTemplate, {
