@@ -34,7 +34,7 @@ export function buildLanguageOptions(
   return [
     { value: 'system', label: t('settings.general.language.system') },
     ...LOCALE_SPEC_LIST.map((spec) => {
-      const percent = coverage[spec.id]?.percent ?? 100
+      const percent = coverage[spec.id].percent
       return {
         value: spec.id,
         label:

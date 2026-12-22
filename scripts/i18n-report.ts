@@ -240,18 +240,6 @@ export function formatTextReport(analysis: I18nAnalysis): string {
     )
   }
 
-  if (analysis.ratchet) {
-    const canLowerDesktop =
-      ext.hardcodedCount < analysis.ratchet.desktop.totalHardcoded
-    const canLowerIos =
-      analysis.ios.uncatalogedCount < analysis.ratchet.ios.uncatalogedStrings
-    if (canLowerDesktop || canLowerIos) {
-      lines.push(
-        `Note: hardcoded counts dropped below scripts/i18n-ratchet.json (Desktop ${ext.hardcodedCount}/${analysis.ratchet.desktop.totalHardcoded}, iOS ${analysis.ios.uncatalogedCount}/${analysis.ratchet.ios.uncatalogedStrings}). Lower the ratchet with --update-ratchet when ready.`,
-      )
-    }
-  }
-
   if (analysis.warnings.length > 0) {
     lines.push('', 'Warnings:')
     for (const warning of analysis.warnings) lines.push(`  ! ${warning}`)

@@ -432,6 +432,10 @@ export async function analyzeI18n(
       errors.push(
         `Desktop hardcoded UI strings regressed: ${extraction.hardcodedCount} > ratchet ceiling ${ratchet.desktop.totalHardcoded}`,
       )
+    } else if (extraction.hardcodedCount < ratchet.desktop.totalHardcoded) {
+      errors.push(
+        `Desktop hardcoded UI strings dropped below ratchet ceiling (${extraction.hardcodedCount} < ${ratchet.desktop.totalHardcoded}); lower the ceiling by running \`bun scripts/i18n-status.ts --update-ratchet\`.`,
+      )
     }
     for (const domain of I18N_DOMAINS) {
       const actual = extraction.byDomain[domain].hardcodedCount
@@ -445,6 +449,10 @@ export async function analyzeI18n(
         errors.push(
           `Desktop domain "${domain}" hardcoded strings regressed: ${actual} > ceiling ${ceiling}${sample ? ` (e.g. ${sample})` : ''}`,
         )
+      } else if (actual < ceiling) {
+        errors.push(
+          `Desktop domain "${domain}" hardcoded strings dropped below ratchet ceiling (${actual} < ${ceiling}); lower the ceiling by running \`bun scripts/i18n-status.ts --update-ratchet\`.`,
+        )
       }
     }
     if (ios.uncatalogedCount > ratchet.ios.uncatalogedStrings) {
@@ -454,6 +462,10 @@ export async function analyzeI18n(
         .join('; ')
       errors.push(
         `iOS uncataloged Swift UI strings regressed: ${ios.uncatalogedCount} > ceiling ${ratchet.ios.uncatalogedStrings}${sample ? ` (e.g. ${sample})` : ''}`,
+      )
+    } else if (ios.uncatalogedCount < ratchet.ios.uncatalogedStrings) {
+      errors.push(
+        `iOS uncataloged Swift UI strings dropped below ratchet ceiling (${ios.uncatalogedCount} < ${ratchet.ios.uncatalogedStrings}); lower the ceiling by running \`bun scripts/i18n-status.ts --update-ratchet\`.`,
       )
     }
   }

@@ -829,6 +829,7 @@ describe('external folder open, preferences, and local IPC wiring', () => {
       runtimeSettings,
       userDataDir,
       TEST_APP_INFO,
+      [],
     )
     expect(merged.defaultTerminal).toBe('kaku')
     expect(merged.terminalAppearance).toBe('vela')
@@ -844,6 +845,7 @@ describe('external folder open, preferences, and local IPC wiring', () => {
       runtimeSettings,
       userDataDir,
       TEST_APP_INFO,
+      [],
     )
     expect(mergedDefault.defaultTerminal).toBe('auto')
     expect(mergedDefault.terminalAppearance).toBe('system')

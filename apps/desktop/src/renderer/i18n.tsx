@@ -12,7 +12,6 @@ import {
   DEFAULT_LOCALE,
   type I18nFormatters,
   isLocalePreference,
-  isSupportedLocale,
   LOCALE_SPECS,
   type LocalePreference,
   resolveLocale,
@@ -98,17 +97,13 @@ export function applyLocalePreference(
   resolvedOverride?: SupportedLocale,
   persist = true,
 ): I18nState {
-  const cleanPref: LocalePreference = isLocalePreference(preference)
-    ? preference
-    : 'system'
   const locale: SupportedLocale =
-    cleanPref !== 'system'
-      ? cleanPref
-      : resolvedOverride && isSupportedLocale(resolvedOverride)
-        ? resolvedOverride
-        : resolveLocale('system', readBrowserSystemLanguages())
-  updateState({ preference: cleanPref, locale })
-  if (persist) persistLocalePreference(cleanPref)
+    preference !== 'system'
+      ? preference
+      : (resolvedOverride ??
+        resolveLocale('system', readBrowserSystemLanguages()))
+  updateState({ preference, locale })
+  if (persist) persistLocalePreference(preference)
   return activeState
 }
 

@@ -274,24 +274,16 @@ export async function openFolderInExternalApp(
   )
 }
 
-function defaultSystemLanguages(): readonly string[] {
-  const locale = Intl.DateTimeFormat().resolvedOptions().locale
-  return locale ? [locale] : []
-}
-
 /** Merges saved desktop-only preferences explicitly into runtime settings state. */
 export function applyDesktopPreferences(
   state: RuntimeSettingsState,
   userDataDir: string,
   appInfo: AppInfo,
-  systemLanguages?: readonly string[],
+  systemLanguages: readonly string[],
 ): SettingsState {
   const prefs = loadPreferences(userDataDir)
   const locale = prefs.locale ?? 'system'
-  const resolvedLocale = resolveLocale(
-    locale,
-    systemLanguages ?? defaultSystemLanguages(),
-  )
+  const resolvedLocale = resolveLocale(locale, systemLanguages)
   return {
     ...state,
     locale,
@@ -670,7 +662,7 @@ export async function tryHandleLocalRequest(
           deps.lastRuntimeSettings,
           deps.userDataDir,
           deps.appInfo,
-          deps.getSystemLanguages?.(),
+          deps.getSystemLanguages?.() ?? [],
         ),
       }
     }

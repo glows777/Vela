@@ -45,7 +45,6 @@ export interface DesktopHostController {
   readonly agentDir: string
   isDaemonConnected(): boolean
   initialTheme(): ThemeAppearance
-  currentLocale(): SupportedLocale
   notifyWindowVisibilityChanged(): void
   fetchSessionMessages: VelaSessionHost['fetchSessionMessages']
   fetchSessionTitle: VelaSessionHost['fetchSessionTitle']
@@ -63,18 +62,11 @@ export async function startHost(options?: {
   onVelaStreamDelta?: (delta: StreamDeltaEvent) => void
   presentAlert?: DesktopAlertPresenter
   onPreferencesChanged?: (saved: DesktopPreferences) => void
-  onLocaleChanged?: (
-    locale: SupportedLocale,
-    preference: LocalePreference,
-  ) => void
   getHerdrLocalRoots?: () => readonly string[]
 }): Promise<DesktopHostController> {
   const readSystemLanguages = (): readonly string[] => {
-    const preferred =
-      typeof app.getPreferredSystemLanguages === 'function'
-        ? app.getPreferredSystemLanguages()
-        : []
-    const fallback = typeof app.getLocale === 'function' ? app.getLocale() : ''
+    const preferred = app.getPreferredSystemLanguages()
+    const fallback = app.getLocale()
     return fallback ? [...preferred, fallback] : preferred
   }
   const hydratedSenders = hydrated.createHydratedSenderTracker<WebContents>()
@@ -154,7 +146,6 @@ export async function startHost(options?: {
         locale: nextLocalePref,
         resolvedLocale: nextResolvedLocale,
       })
-      options?.onLocaleChanged?.(nextResolvedLocale, nextLocalePref)
     }
     options?.onPreferencesChanged?.(saved)
   }
@@ -336,7 +327,6 @@ export async function startHost(options?: {
       userDataDir,
       isDaemonConnected: () => !disposed && !conn.disconnected,
       initialTheme: () => loadPreferences(userDataDir),
-      currentLocale: () => activeResolvedLocale,
       notifyWindowVisibilityChanged: () => {
         if (!isAnyWindowVisible()) {
           notificationsController.setActiveSessions([])

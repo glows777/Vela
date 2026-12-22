@@ -166,7 +166,7 @@ export class VelaSessionHost {
       state,
       this.deps.userDataDir,
       this.deps.getAppInfo(),
-      this.deps.getSystemLanguages?.(),
+      this.deps.getSystemLanguages?.() ?? [],
     )
   }
 

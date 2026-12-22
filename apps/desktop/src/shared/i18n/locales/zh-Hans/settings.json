@@ -3,7 +3,7 @@
   "settings.general.appearance.chatSize.large": "大",
   "settings.general.appearance.chatSize.small": "小",
   "settings.general.appearance.chatSize.xl": "超大",
-  "settings.general.appearance.chatTextSize": "聊天字号",
+  "settings.general.appearance.chatTextSize": "对话字号",
   "settings.general.appearance.chatTextSizeSub": "同步缩放消息、代码块与内嵌终端字号。",
   "settings.general.appearance.customColor": "自定义主题色",
   "settings.general.appearance.customColorHexAria": "自定义主题色十六进制值",

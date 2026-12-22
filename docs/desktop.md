@@ -169,6 +169,7 @@ Click the **Appearance** button beside **Settings** in the sidebar footer (or op
 - **Five Light/Dark palettes:** **Mono** (Black & white, default), **Vela** (Paper & ink), **Linen**, **Pacific**, and **Dusk**.
 - **Custom OKLCH accent color:** Pick a curated swatch or custom color with automatic WCAG AA (≥ 4.5:1) contrast enforcement, synced live across the window canvas and embedded terminals.
 - **Text size and zoom:** Choose **Small (12px)**, **Default (14px)**, **Large (16px)**, or **Extra large (18px)** to scale prose, thinking blocks, tool outputs, `<hc>` sub-agent cards, and embedded terminals together. Window zoom (`⌘=` / `⌘-` / `⌘0`) persists across restarts.
+- **Display language (`Settings → General → Language`):** Choose **System** (default), **English**, or **简体中文**. System mode follows your OS preferred languages (Simplified Chinese tags such as `zh-CN`, `zh-SG`, and `zh-Hans*` resolve to **简体中文**; other locales fall back to **English**). Switching languages applies immediately without restarting and updates `<html lang>` for CJK typography. UI localization is rolling out incrementally across Desktop, starting with **Settings → General**.
 
 ## Keyboard shortcuts
 

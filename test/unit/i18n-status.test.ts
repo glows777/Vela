@@ -178,13 +178,13 @@ describe('scripts/i18n-status', () => {
     ).toBe(true)
   })
 
-  test('enforces Desktop extraction ratchet ceilings and allows improvements below ceiling', async () => {
+  test('enforces Desktop extraction ratchet ceilings and requires tightening when counts drop', async () => {
     const root = createFixtureRepo()
     const initial = await analyzeI18n(root)
     writeGeneratedFiles(initial, root)
     writeRatchetFile(initial, root)
 
-    // Introduce a new hardcoded JSX string -> regresses settings domain from 0 -> 1.
+    // Introduce a new hardcoded JSX string -> regresses settings domain from 0 -> 2.
     writeFileSync(
       join(root, 'apps/desktop/src/renderer/settings/sample.tsx'),
       `export function Sample() {
@@ -201,7 +201,7 @@ describe('scripts/i18n-status', () => {
       ),
     ).toBe(true)
 
-    // Raise ratchet to 2, then remove hardcoded strings -> passes without error (improvement allowed).
+    // Record ratchet at 2, then remove hardcoded strings -> must fail until ratchet is lowered.
     writeRatchetFile(regressed, root)
     writeFileSync(
       join(root, 'apps/desktop/src/renderer/settings/sample.tsx'),
@@ -213,9 +213,43 @@ export function Sample() {
 `,
       'utf8',
     )
-    const improved = await analyzeI18n(root, { checkRatchet: true })
-    expect(improved.errors).toEqual([])
-    expect(formatTextReport(improved)).toContain('dropped below')
+    const staleCeiling = await analyzeI18n(root, { checkRatchet: true })
+    expect(
+      staleCeiling.errors.some(
+        (e) =>
+          e.includes(
+            'Desktop hardcoded UI strings dropped below ratchet ceiling',
+          ) && e.includes('--update-ratchet'),
+      ),
+    ).toBe(true)
+    expect(
+      staleCeiling.errors.some(
+        (e) =>
+          e.includes(
+            'Desktop domain "settings" hardcoded strings dropped below ratchet ceiling',
+          ) && e.includes('--update-ratchet'),
+      ),
+    ).toBe(true)
+
+    // Tightening the ratchet restores green status.
+    writeRatchetFile(staleCeiling, root)
+    const tightened = await analyzeI18n(root, { checkRatchet: true })
+    expect(tightened.errors).toEqual([])
+
+    // Verify iOS ratchet tightening too: simulate ceiling 1 -> actual 0 fails with --update-ratchet.
+    writeJson(join(root, 'scripts/i18n-ratchet.json'), {
+      ...tightened.ratchet!,
+      ios: { uncatalogedStrings: 1 },
+    })
+    const staleIos = await analyzeI18n(root, { checkRatchet: true })
+    expect(
+      staleIos.errors.some(
+        (e) =>
+          e.includes(
+            'iOS uncataloged Swift UI strings dropped below ratchet ceiling',
+          ) && e.includes('--update-ratchet'),
+      ),
+    ).toBe(true)
   })
 
   test('parses iOS .xcstrings catalogs and flags missing translations, specifier mismatches, and bare VelaUI Text()', async () => {

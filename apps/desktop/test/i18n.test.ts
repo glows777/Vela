@@ -165,6 +165,7 @@ describe('shared/i18n translator & formatters', () => {
       '悬浮通知',
     )
     expect(tZh('settings.general.language.system')).toBe('跟随系统')
+    expect(tZh('settings.general.appearance.chatTextSize')).toBe('对话字号')
     expect(tZh('settings.general.lifecycle.stopDaemonSub')).toContain('Lark')
     expect(tZh('settings.general.files.velaFolder')).toContain('Vela')
 
