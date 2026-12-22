@@ -117,6 +117,7 @@ export function LanguageReel({
   const triggerRef = useRef<HTMLButtonElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
   const prevLocaleRef = useRef<SupportedLocale>(activeLocale)
+  const pendingSpinLocaleRef = useRef<SupportedLocale | null>(null)
   const [open, setOpen] = useState(false)
   const [spinKey, setSpinKey] = useState(0)
   const [scrollMask, setScrollMask] = useState({ top: false, bottom: false })
@@ -140,6 +141,11 @@ export function LanguageReel({
   useEffect(() => {
     if (prevLocaleRef.current === activeLocale) return
     prevLocaleRef.current = activeLocale
+    if (pendingSpinLocaleRef.current === activeLocale) {
+      pendingSpinLocaleRef.current = null
+      return
+    }
+    pendingSpinLocaleRef.current = null
     setSpinKey((count) => count + 1)
   }, [activeLocale])
 
@@ -255,6 +261,9 @@ export function LanguageReel({
   const selectIndex = (index: number) => {
     const option = options[index]
     if (!option) return
+    const targetLocale = resolveOptionLocale(option.value)
+    pendingSpinLocaleRef.current =
+      targetLocale !== activeLocale ? targetLocale : null
     setSpinKey((count) => count + 1)
     closeReel(true)
     onChange(option.value)

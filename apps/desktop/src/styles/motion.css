@@ -581,22 +581,22 @@
 .vela-scenic-scrim[data-variant="popover"] {
   background: linear-gradient(
     to bottom,
-    color-mix(in oklab, var(--vela-popover-bg) 90%, transparent) 0%,
-    color-mix(in oklab, var(--vela-popover-bg) 76%, transparent) 36%,
-    color-mix(in oklab, var(--vela-popover-bg) 48%, transparent) 64%,
-    color-mix(in oklab, var(--vela-popover-bg) 56%, transparent) 82%,
-    color-mix(in oklab, var(--vela-popover-bg) 82%, transparent) 100%
+    color-mix(in oklab, var(--vela-popover-bg) 92%, transparent) 0%,
+    color-mix(in oklab, var(--vela-popover-bg) 82%, transparent) 38%,
+    color-mix(in oklab, var(--vela-popover-bg) 68%, transparent) 58%,
+    color-mix(in oklab, var(--vela-popover-bg) 54%, transparent) 76%,
+    color-mix(in oklab, var(--vela-popover-bg) 84%, transparent) 100%
   );
 }
 
 :root[data-theme="dark"] .vela-scenic-scrim[data-variant="popover"] {
   background: linear-gradient(
     to bottom,
-    color-mix(in oklab, var(--vela-popover-bg) 82%, transparent) 0%,
-    color-mix(in oklab, var(--vela-popover-bg) 62%, transparent) 38%,
-    color-mix(in oklab, var(--vela-popover-bg) 34%, transparent) 66%,
-    color-mix(in oklab, var(--vela-popover-bg) 48%, transparent) 84%,
-    color-mix(in oklab, var(--vela-popover-bg) 74%, transparent) 100%
+    color-mix(in oklab, var(--vela-popover-bg) 88%, transparent) 0%,
+    color-mix(in oklab, var(--vela-popover-bg) 74%, transparent) 38%,
+    color-mix(in oklab, var(--vela-popover-bg) 60%, transparent) 58%,
+    color-mix(in oklab, var(--vela-popover-bg) 44%, transparent) 78%,
+    color-mix(in oklab, var(--vela-popover-bg) 78%, transparent) 100%
   );
 }
 
@@ -606,12 +606,30 @@
   :root:not([data-theme]) .vela-scenic-scrim[data-variant="popover"] {
     background: linear-gradient(
       to bottom,
-      color-mix(in oklab, var(--vela-popover-bg) 82%, transparent) 0%,
-      color-mix(in oklab, var(--vela-popover-bg) 62%, transparent) 38%,
-      color-mix(in oklab, var(--vela-popover-bg) 34%, transparent) 66%,
-      color-mix(in oklab, var(--vela-popover-bg) 48%, transparent) 84%,
-      color-mix(in oklab, var(--vela-popover-bg) 74%, transparent) 100%
+      color-mix(in oklab, var(--vela-popover-bg) 88%, transparent) 0%,
+      color-mix(in oklab, var(--vela-popover-bg) 74%, transparent) 38%,
+      color-mix(in oklab, var(--vela-popover-bg) 60%, transparent) 58%,
+      color-mix(in oklab, var(--vela-popover-bg) 44%, transparent) 78%,
+      color-mix(in oklab, var(--vela-popover-bg) 78%, transparent) 100%
     );
+  }
+}
+
+/* Promote muted popover labels to full primary ink while scenic backdrop is visible (WCAG AA >= 4.5:1). */
+.vela-scenic-host:has(> .vela-scenic-root[data-scenic-visible="true"])
+.vela-scenic-label {
+  color: var(--vela-ink);
+  transition: color 200ms var(--vela-ease-out);
+}
+
+/* High Contrast locks >= 7:1 surfaces by suppressing decorative scenic backdrops completely. */
+:root[data-theme="high-contrast"] .vela-scenic-root {
+  display: none;
+}
+
+@media (prefers-contrast: more), (forced-colors: active) {
+  .vela-scenic-root {
+    display: none;
   }
 }
 

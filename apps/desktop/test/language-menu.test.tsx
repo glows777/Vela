@@ -365,6 +365,10 @@ describe('LanguageReel, TurningText, and ScenicBackdrop live renderer behavior',
         'zh-Hans',
       )
 
+      // LanguageGlobe spins exactly once per language switch (no double-spin snap when IPC emits locale_changed).
+      const popGlobe = zhPopover.locator('[data-language-globe="true"]')
+      expect(await popGlobe.getAttribute('data-spin-key')).toBe('1')
+
       // TurningText animates per-char spans on locale switch, then auto-cleans back to 0 idle spans.
       await page.waitForFunction(
         () => document.querySelectorAll('[data-turning="true"]').length === 0,
@@ -380,6 +384,38 @@ describe('LanguageReel, TurningText, and ScenicBackdrop live renderer behavior',
             ?.getAttribute('data-scenic-visible') === 'false',
         undefined,
         { timeout: 5_000 },
+      )
+
+      // Closing and reopening ThemePopover must NOT replay the previous scenic backdrop (regression check).
+      await page.keyboard.press('Escape')
+      await zhPopover.waitFor({ state: 'hidden' })
+      await page.getByRole('button', { name: '外观', exact: true }).click()
+      await zhPopover.waitFor()
+      expect(await zhPopBackdrop.getAttribute('data-scenic-visible')).toBe(
+        'false',
+      )
+      expect(await zhPopBackdrop.getAttribute('data-scenic-mode')).toBe('idle')
+
+      // High Contrast mode locks >= 7:1 surfaces by suppressing ScenicBackdrop completely.
+      await zhPopover
+        .getByRole('radiogroup', { name: '主题模式' })
+        .getByText('高对比', { exact: true })
+        .click()
+      await page.waitForFunction(
+        () => document.documentElement.dataset.theme === 'high-contrast',
+      )
+      const hcDisplay = await zhPopBackdrop.evaluate(
+        (el) => getComputedStyle(el).display,
+      )
+      expect(hcDisplay).toBe('none')
+
+      // Restore Light mode before navigating to Settings.
+      await zhPopover
+        .getByRole('radiogroup', { name: '主题模式' })
+        .getByText('浅色', { exact: true })
+        .click()
+      await page.waitForFunction(
+        () => document.documentElement.dataset.theme === 'light',
       )
 
       // Open Settings via popover link and verify Settings -> General -> Language uses LanguageReel (#general-language).

@@ -27,14 +27,15 @@ export function useScenicBackdropState() {
     setTrigger((prev) => ({ locale: resolved, key: prev.key + 1 }))
   }, [])
 
-  const clearPreview = useCallback(() => {
+  const reset = useCallback(() => {
     setPreviewLocale(null)
+    setTrigger({ locale: null, key: 0 })
   }, [])
 
   return {
     previewLocale,
     setPreviewLocale,
-    clearPreview,
+    reset,
     triggeredLocale: trigger.locale,
     triggerKey: trigger.key,
     triggerForPreference,
@@ -76,23 +77,36 @@ export function ScenicBackdrop({
   const lastLocaleRef = useRef<SupportedLocale | null>(null)
   const lastKeyRef = useRef(0)
 
+  // Latch new trigger keys into `committed` state and clear cleanly on reset (`triggerKey <= 0`).
   useEffect(() => {
-    if (triggerKey <= 0 || triggerKey === lastKeyRef.current) return
+    if (triggerKey <= 0) {
+      lastKeyRef.current = 0
+      setCommitted(null)
+      return
+    }
+    if (triggerKey === lastKeyRef.current) return
     lastKeyRef.current = triggerKey
     if (!triggeredLocale || !getScenicScene(triggeredLocale)) {
       setCommitted(null)
       return
     }
     setCommitted({ locale: triggeredLocale, key: triggerKey })
+  }, [triggerKey, triggeredLocale])
+
+  // Idempotent auto-clear timer keyed solely on `[committed, durationMs]` so StrictMode
+  // remounts or prop updates can never leave `committed` stuck visible.
+  useEffect(() => {
+    if (!committed) return
+    const activeKey = committed.key
     const timer = window.setTimeout(() => {
       setCommitted((current) =>
-        current && current.key === triggerKey ? null : current,
+        current && current.key === activeKey ? null : current,
       )
     }, durationMs)
     return () => {
       window.clearTimeout(timer)
     }
-  }, [triggerKey, triggeredLocale, durationMs])
+  }, [committed, durationMs])
 
   const previewScene = getScenicScene(previewLocale)
   const committedScene = getScenicScene(committed?.locale)

@@ -378,8 +378,14 @@ function ManhattanScene({ uid, variant }: ScenicSceneRenderProps) {
       {/* Layer 1: Golden dusk sky glow & drifting sunset clouds */}
       <g className="vela-scenic-layer-float">
         <rect width="280" height="200" fill={`url(#${uid}-ny-sky)`} />
-        <circle cx="206" cy="70" r="36" fill={`url(#${uid}-ny-sun)`} />
-        <circle cx="206" cy="70" r="12.5" fill="#ffdf94" opacity="0.9" />
+        <circle
+          cx="212"
+          cy="86"
+          r="32"
+          fill={`url(#${uid}-ny-sun)`}
+          opacity="0.72"
+        />
+        <circle cx="212" cy="86" r="11" fill="#f7cf86" opacity="0.76" />
         <path
           d="M24 52 C42 45, 70 46, 86 52 C96 49, 112 51, 118 56 C92 58, 42 58, 24 52 Z"
           fill="#ffebd2"
@@ -412,27 +418,27 @@ function ManhattanScene({ uid, variant }: ScenicSceneRenderProps) {
         <rect x="8" y="98" width="22" height="42" fill="#324666" />
         <rect
           x="12"
-          y="104"
+          y="112"
           width="4"
           height="3"
           fill="#ffe29a"
-          opacity="0.88"
+          opacity="0.58"
         />
         <rect
           x="20"
-          y="110"
-          width="4"
-          height="3"
-          fill="#ffe29a"
-          opacity="0.8"
-        />
-        <rect
-          x="12"
           y="118"
           width="4"
           height="3"
           fill="#ffe29a"
-          opacity="0.75"
+          opacity="0.55"
+        />
+        <rect
+          x="12"
+          y="126"
+          width="4"
+          height="3"
+          fill="#ffe29a"
+          opacity="0.52"
         />
 
         {/* Sculpted Art-Deco stepped skyscraper spire */}
@@ -445,32 +451,39 @@ function ManhattanScene({ uid, variant }: ScenicSceneRenderProps) {
           fill="none"
           stroke="#f5b47c"
           strokeWidth="1.2"
-          opacity="0.8"
+          opacity="0.64"
         />
-        <rect x="52" y="92" width="3" height="4" fill="#ffe39c" opacity="0.9" />
+        <rect
+          x="52"
+          y="112"
+          width="3"
+          height="4"
+          fill="#ffe39c"
+          opacity="0.58"
+        />
         <rect
           x="60"
           y="84"
           width="4"
           height="4"
           fill="#ffe39c"
-          opacity="0.85"
+          opacity="0.52"
         />
         <rect
           x="67"
-          y="100"
+          y="116"
           width="3"
           height="4"
           fill="#ffe39c"
-          opacity="0.8"
+          opacity="0.55"
         />
         <rect
           x="56"
-          y="108"
+          y="124"
           width="3"
           height="4"
           fill="#ffe39c"
-          opacity="0.75"
+          opacity="0.52"
         />
 
         {/* Neighboring bronze-glass tower */}
@@ -526,13 +539,13 @@ function ManhattanScene({ uid, variant }: ScenicSceneRenderProps) {
           x="0"
           y="138"
           width="280"
-          height="18"
+          height="23"
           fill={`url(#${uid}-ny-water)`}
         />
         <g className="vela-scenic-layer-water">
           <ellipse
             cx="206"
-            cy="145"
+            cy="146"
             rx="28"
             ry="2.4"
             fill="#f7c580"
@@ -540,7 +553,7 @@ function ManhattanScene({ uid, variant }: ScenicSceneRenderProps) {
           />
           <ellipse
             cx="62"
-            cy="148"
+            cy="150"
             rx="18"
             ry="1.8"
             fill="#e5976d"
@@ -548,9 +561,9 @@ function ManhattanScene({ uid, variant }: ScenicSceneRenderProps) {
           />
           <line
             x1="126"
-            y1="152"
+            y1="155"
             x2="232"
-            y2="152"
+            y2="155"
             stroke="#f9d89c"
             strokeWidth="1.2"
             strokeLinecap="round"
@@ -561,55 +574,55 @@ function ManhattanScene({ uid, variant }: ScenicSceneRenderProps) {
 
       {/* Layer 5: Foreground waterfront avenue & cruising yellow cabs (rise 120ms + cross) */}
       <g className="vela-scenic-layer-rise" style={delayStyle(120)}>
-        <rect x="0" y="155" width="280" height="3.5" fill="#b49d86" />
+        <rect x="0" y="160" width="280" height="3.5" fill="#9a8370" />
         <rect
           x="0"
-          y="158.5"
+          y="163.5"
           width="280"
-          height="41.5"
+          height="36.5"
           fill={`url(#${uid}-ny-road)`}
         />
         <line
           x1="8"
-          y1="168"
+          y1="173"
           x2="272"
-          y2="168"
+          y2="173"
           stroke="#f5cb69"
           strokeWidth="1.1"
           strokeDasharray="10 9"
           opacity="0.6"
         />
-        <circle cx="38" cy="153" r="2.1" fill="#ffe194" opacity="0.92" />
-        <circle cx="132" cy="153" r="2.1" fill="#ffe194" opacity="0.92" />
-        <circle cx="228" cy="153" r="2.1" fill="#ffe194" opacity="0.92" />
+        <circle cx="38" cy="158" r="1.9" fill="#ffe194" opacity="0.82" />
+        <circle cx="132" cy="158" r="1.9" fill="#ffe194" opacity="0.82" />
+        <circle cx="228" cy="158" r="1.9" fill="#ffe194" opacity="0.82" />
       </g>
 
       {/* Iconic NYC yellow cab cruising right along the avenue */}
       <g className="vela-scenic-layer-cross">
-        <rect x="78" y="160" width="22" height="6.8" rx="2" fill="#f7c52b" />
-        <path d="M82 160 L85 156.2 H93 L96 160 Z" fill="#f7c52b" />
-        <rect x="86" y="157.2" width="6" height="2.4" rx="0.6" fill="#233044" />
-        <circle cx="83" cy="167" r="1.9" fill="#171b24" />
-        <circle cx="95" cy="167" r="1.9" fill="#171b24" />
-        <circle cx="100" cy="163" r="1.4" fill="#fff6d6" />
-        <circle cx="78" cy="163" r="1.1" fill="#e84a3c" />
+        <rect x="78" y="165" width="22" height="6.8" rx="2" fill="#f7c52b" />
+        <path d="M82 165 L85 161.2 H93 L96 165 Z" fill="#f7c52b" />
+        <rect x="86" y="162.2" width="6" height="2.4" rx="0.6" fill="#233044" />
+        <circle cx="83" cy="172" r="1.9" fill="#171b24" />
+        <circle cx="95" cy="172" r="1.9" fill="#171b24" />
+        <circle cx="100" cy="168" r="1.4" fill="#fff6d6" />
+        <circle cx="78" cy="168" r="1.1" fill="#e84a3c" />
       </g>
 
       {/* Second yellow cab cruising left in opposing lane */}
       <g className="vela-scenic-layer-cross-rev">
-        <rect x="184" y="164" width="19" height="6" rx="1.8" fill="#f2b824" />
-        <path d="M188 164 L190 160.6 H197 L199 164 Z" fill="#f2b824" />
+        <rect x="184" y="169" width="19" height="6" rx="1.8" fill="#f2b824" />
+        <path d="M188 169 L190 165.6 H197 L199 169 Z" fill="#f2b824" />
         <rect
           x="191"
-          y="161.5"
+          y="166.5"
           width="5"
           height="2.2"
           rx="0.5"
           fill="#233044"
         />
-        <circle cx="188" cy="170" r="1.7" fill="#171b24" />
-        <circle cx="199" cy="170" r="1.7" fill="#171b24" />
-        <circle cx="184" cy="167" r="1.3" fill="#fff6d6" />
+        <circle cx="188" cy="175" r="1.7" fill="#171b24" />
+        <circle cx="199" cy="175" r="1.7" fill="#171b24" />
+        <circle cx="184" cy="172" r="1.3" fill="#fff6d6" />
       </g>
 
       {/* Layer 6: Soaring harbor gulls */}

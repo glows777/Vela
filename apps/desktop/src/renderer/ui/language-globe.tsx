@@ -115,6 +115,7 @@ export function LanguageGlobe({
       strokeLinecap="round"
       aria-hidden="true"
       data-language-globe="true"
+      data-spin-key={spinKey}
     >
       <circle cx="12" cy="12" r="9" />
       <path d="M3 12h18" />

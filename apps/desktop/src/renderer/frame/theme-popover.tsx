@@ -121,11 +121,11 @@ export function ThemePopover({
   const closePopover = useCallback(
     (restoreFocus = false) => {
       setError('')
-      scenic.clearPreview()
+      scenic.reset()
       setOpen(false)
       if (restoreFocus && !collapsed) triggerRef.current?.focus()
     },
-    [collapsed, scenic.clearPreview],
+    [collapsed, scenic.reset],
   )
 
   useEffect(() => {
