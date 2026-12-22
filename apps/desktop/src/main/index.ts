@@ -68,6 +68,7 @@ import {
 } from './notification-hud.ts'
 import { filterMainWindows } from './notification-hud-model.ts'
 import { loadPreferences, savePreferences } from './preferences.ts'
+import { safeUserDataDir } from './runtime-connection.ts'
 import { createShutdownController } from './shutdown.ts'
 import { setupUpdates } from './updates/controller.ts'
 import {
@@ -137,7 +138,11 @@ const readSystemLanguages = (): readonly string[] => {
 }
 
 const syncMainLocaleFromPreferences = (userDataDir?: string) => {
-  const pref = loadPreferences(userDataDir).locale
+  const dir =
+    userDataDir ??
+    hostController?.userDataDir ??
+    safeUserDataDir(environment.agentDir)
+  const pref = loadPreferences(dir).locale
   const resolved = resolveLocale(pref, readSystemLanguages())
   setMainLocale(resolved)
   return resolved

@@ -16,6 +16,7 @@ import {
 import {
   assembleHerdrModelState,
   checkIdleStatus,
+  classifySendError,
 } from '../src/main/herdr/model-match.ts'
 import {
   HerdrNotificationController,
@@ -412,31 +413,43 @@ describe('main i18n: floating alert HUD HTML, state chips, and OS notifications'
       'Claude Code',
     )
 
-    const store = new NotificationHudStore(() => 1_000)
-    store.push({
+    let now = 1_000
+    const store = new NotificationHudStore(() => now)
+    const first = store.push({
       engine: 'vela',
       title: 'Build',
       body: 'Done',
       subtitle: 'Vela',
       state: 'done',
     })
-    store.push({
+    const second = store.push({
       engine: 'claude',
       title: 'Review',
       body: 'Approve?',
       subtitle: 'vela · Claude Code',
       state: 'blocked',
     })
-    expect(store.snapshot(1_000).map((c) => c.stateLabel)).toEqual([
+    expect(store.snapshot(now).map((c) => c.stateLabel)).toEqual([
       'Needs input',
       'Finished',
     ])
 
+    // Hover-pausing every card suspends expiry; reloading the HUD for a locale switch
+    // clears hover pauses via resumeAll() so cards never stay stuck open indefinitely.
+    expect(store.setHovered(first.card.id, true, now)).toBe(true)
+    expect(store.setHovered(second.card.id, true, now)).toBe(true)
+    expect(store.nextExpiryDelayMs(now)).toBeNull()
+
+    now += 2_000
     store.relabelStates('zh-Hans')
-    expect(store.snapshot(1_000).map((c) => c.stateLabel)).toEqual([
+    expect(store.resumeAll(now)).toBe(true)
+    expect(store.resumeAll(now)).toBe(false)
+    expect(store.snapshot(now).map((c) => c.stateLabel)).toEqual([
       '待你确认',
       '已完成',
     ])
+    expect(store.snapshot(now).every((c) => !c.paused)).toBe(true)
+    expect(store.nextExpiryDelayMs(now)).toBe(first.card.durationMs)
   })
 
   test('hot-switches OS notification payloads for Vela Project and Herdr controllers without restart', async () => {
@@ -655,6 +668,10 @@ describe('main i18n: native dialogs and main-process live locale services', () =
     expect(checkIdleStatus(terminal)).toEqual({
       code: 'busy',
       message: 'Agent 正在忙碌，请等待本轮完成后重试。',
+    })
+    expect(classifySendError('', null)).toEqual({
+      code: 'failed',
+      message: '发送模型命令失败。',
     })
 
     const modelState = assembleHerdrModelState({

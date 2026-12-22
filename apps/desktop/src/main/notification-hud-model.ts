@@ -527,6 +527,18 @@ export class NotificationHudStore {
     }
   }
 
+  resumeAll(nowMs = this.nowFn()): boolean {
+    this.advanceTimers(nowMs)
+    let resumed = false
+    for (const item of this.items) {
+      if (!item.paused) continue
+      item.paused = false
+      item.lastTickMs = nowMs
+      resumed = true
+    }
+    return resumed
+  }
+
   clear(): NotificationHudCardPayload[] {
     return this.items.splice(0).map((entry) => this.toPayload(entry))
   }

@@ -529,5 +529,5 @@ export function classifySendError(
       message: t('main.herdr.model.agentBlocked'),
     }
   }
-  return { code: 'failed', message: msg || 'Failed to send model command.' }
+  return { code: 'failed', message: msg || t('main.herdr.model.sendFailed') }
 }

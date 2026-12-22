@@ -33,6 +33,7 @@
   "main.herdr.model.mode.plan": "Plan",
   "main.herdr.model.processChanged": "Active agent process changed; refresh and try again.",
   "main.herdr.model.screenEmpty": "Terminal screen is empty; cannot verify prompt safety before switching.",
+  "main.herdr.model.sendFailed": "Failed to send model command.",
   "main.herdr.model.serviceUnavailable": "Herdr model control service is unavailable.",
   "main.herdr.model.terminalNotRunning": "Terminal is not running.",
   "main.herdr.sideChat.agyDismissed": "Antigravity side question was dismissed before answering.",

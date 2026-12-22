@@ -33,6 +33,7 @@
   "main.herdr.model.mode.plan": "规划",
   "main.herdr.model.processChanged": "当前运行的 Agent 进程已变更，请刷新后重试。",
   "main.herdr.model.screenEmpty": "终端屏幕为空，切换前无法确认提示符状态是否安全。",
+  "main.herdr.model.sendFailed": "发送模型命令失败。",
   "main.herdr.model.serviceUnavailable": "Herdr 模型控制服务不可用。",
   "main.herdr.model.terminalNotRunning": "终端未运行。",
   "main.herdr.sideChat.agyDismissed": "Antigravity 旁白追问在回答前已被关闭。",

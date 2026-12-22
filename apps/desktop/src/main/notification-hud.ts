@@ -484,6 +484,8 @@ export function createNotificationHudController(options: {
     }
     rendererReady = false
     measuredStackHeight = undefined
+    store.resumeAll()
+    scheduleExpiry()
     loadHudDocument(hudWindow, locale)
   }
 

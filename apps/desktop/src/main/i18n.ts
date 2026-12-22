@@ -9,7 +9,6 @@
 import {
   createTranslator,
   DEFAULT_LOCALE,
-  isSupportedLocale,
   type SupportedLocale,
   type TranslateFn,
 } from '../shared/i18n/index.ts'
@@ -21,7 +20,7 @@ export function getMainLocale(): SupportedLocale {
 }
 
 export function setMainLocale(locale: SupportedLocale): void {
-  activeMainLocale = isSupportedLocale(locale) ? locale : DEFAULT_LOCALE
+  activeMainLocale = locale
 }
 
 export function getMainTranslator(locale?: SupportedLocale): TranslateFn {
