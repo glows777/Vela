@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { HerdrClient } from '../src/main/herdr/client.ts'
 import {
+  encodeData,
   FRAME_AUTOMATIC_INPUT,
   FRAME_DATA,
   FRAME_FOCUS,
@@ -17,6 +18,7 @@ import {
 } from '../src/shared/herdr.ts'
 import {
   FakeHerdrCore,
+  HANDLED,
   makeTerminalRecord,
   waitFor,
 } from './herdr-fake-core.ts'
@@ -735,5 +737,314 @@ describe('HerdrClient', () => {
       }),
     ).toBe(true)
     expect(terminals.has('box/t7')).toBe(false)
+  })
+
+  test('attach forwards events.subscribe size and missed updates to onResize when resize_notifications is false', async () => {
+    const core = trackCore(
+      new FakeHerdrCore({ attachResizeNotifications: false }),
+    )
+    core.terminals.set('t1', makeTerminalRecord('t1', { cols: 188, rows: 51 }))
+    core.terminals.set(
+      'box/t9',
+      makeTerminalRecord('box/t9', { cols: 160, rows: 42 }),
+    )
+    await core.listen()
+
+    const client = trackClient(new HerdrClient({ socketPath: core.socketPath }))
+    client.start()
+    await waitFor(() => client.getSnapshot().connection === 'connected')
+
+    const localSizes: Array<{ cols: number; rows: number }> = []
+    const localHandle = await client.attach(
+      {
+        terminal: 't1',
+        cols: 0,
+        rows: 0,
+        observe: false,
+        resizeNotifications: true,
+        resumed: true,
+      },
+      {
+        onData: () => {},
+        onResize: (cols, rows) => localSizes.push({ cols, rows }),
+      },
+    )
+    expect(localHandle.resizeNotifications).toBe(false)
+
+    const remoteSizes: Array<{ cols: number; rows: number }> = []
+    const remoteHandle = await client.attach(
+      {
+        terminal: 'box/t9',
+        cols: 0,
+        rows: 0,
+        observe: false,
+        resizeNotifications: true,
+        resumed: true,
+      },
+      {
+        onData: () => {},
+        onResize: (cols, rows) => remoteSizes.push({ cols, rows }),
+      },
+    )
+
+    const conn = core.latestConnection()
+    conn.sendEvent({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: {
+        seq: 10,
+        type: 'size',
+        terminal: 't1',
+        data: { cols: 145, rows: 29 },
+      },
+    })
+    conn.sendEvent({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: {
+        seq: 11,
+        type: 'size',
+        machine: 'box',
+        terminal: 't9',
+        data: { cols: 200, rows: 55 },
+      },
+    })
+    await waitFor(() => localSizes.length === 1 && remoteSizes.length === 1)
+    expect(localSizes).toEqual([{ cols: 145, rows: 29 }])
+    expect(remoteSizes).toEqual([{ cols: 200, rows: 55 }])
+
+    // `missed` snapshot refresh also notifies changed dimensions.
+    conn.sendEvent({
+      jsonrpc: '2.0',
+      method: 'missed',
+      params: {
+        seq: 20,
+        terminals: [
+          makeTerminalRecord('t1', { cols: 188, rows: 51 }),
+          makeTerminalRecord('box/t9', { cols: 200, rows: 55 }),
+        ],
+      },
+    })
+    await waitFor(() => localSizes.length === 2)
+    expect(localSizes).toEqual([
+      { cols: 145, rows: 29 },
+      { cols: 188, rows: 51 },
+    ])
+    expect(remoteSizes).toEqual([{ cols: 200, rows: 55 }])
+
+    // Closing unregisters the fallback listener.
+    await localHandle.close()
+    await remoteHandle.close()
+    conn.sendEvent({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: {
+        seq: 21,
+        type: 'size',
+        terminal: 't1',
+        data: { cols: 120, rows: 40 },
+      },
+    })
+    await waitFor(
+      () =>
+        client.getSnapshot().terminals.find((t) => t.address === 't1')?.cols ===
+        120,
+    )
+    expect(localSizes).toHaveLength(2)
+
+    // When inline resize_notifications is true, events.subscribe must NOT double-deliver.
+    core.attachResizeNotifications = true
+    const inlineSizes: Array<{ cols: number; rows: number }> = []
+    const inlineHandle = await client.attach(
+      {
+        terminal: 't1',
+        cols: 0,
+        rows: 0,
+        observe: true,
+        resizeNotifications: true,
+      },
+      {
+        onData: () => {},
+        onResize: (cols, rows) => inlineSizes.push({ cols, rows }),
+      },
+    )
+    expect(inlineHandle.resizeNotifications).toBe(true)
+    conn.sendEvent({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: {
+        seq: 22,
+        type: 'size',
+        terminal: 't1',
+        data: { cols: 132, rows: 44 },
+      },
+    })
+    await waitFor(
+      () =>
+        client.getSnapshot().terminals.find((t) => t.address === 't1')?.cols ===
+        132,
+    )
+    expect(inlineSizes).toEqual([])
+    await inlineHandle.close()
+
+    // Streams that do not opt into resizeNotifications must not register fallback listeners.
+    core.attachResizeNotifications = false
+    const optOutSizes: Array<{ cols: number; rows: number }> = []
+    const optOutHandle = await client.attach(
+      {
+        terminal: 't1',
+        cols: 0,
+        rows: 0,
+        observe: false,
+        resizeNotifications: false,
+      },
+      {
+        onData: () => {},
+        onResize: (cols, rows) => optOutSizes.push({ cols, rows }),
+      },
+    )
+    conn.sendEvent({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: {
+        seq: 23,
+        type: 'size',
+        terminal: 't1',
+        data: { cols: 140, rows: 45 },
+      },
+    })
+    await waitFor(
+      () =>
+        client.getSnapshot().terminals.find((t) => t.address === 't1')?.cols ===
+        140,
+    )
+    expect(optOutSizes).toEqual([])
+    await optOutHandle.close()
+    await optOutHandle.close()
+
+    // Buffered coalesced terminal output must flush strictly BEFORE fallback resize notifications.
+    const slowClient = trackClient(
+      new HerdrClient({ socketPath: core.socketPath, attachFlushMs: 500 }),
+    )
+    slowClient.start()
+    await waitFor(() => slowClient.getSnapshot().connection === 'connected')
+    const dec = new TextDecoder()
+    const ordered: string[] = []
+    const orderedHandle = await slowClient.attach(
+      {
+        terminal: 't1',
+        cols: 0,
+        rows: 0,
+        observe: false,
+        resizeNotifications: true,
+        resumed: true,
+      },
+      {
+        onData: (chunk) => ordered.push(`data:${dec.decode(chunk)}`),
+        onResize: (cols, rows) => ordered.push(`resize:${cols}x${rows}`),
+      },
+    )
+    const slowConn = core.latestConnection()
+    const streamCh = [...slowConn.streams.keys()].find(
+      (c) => c !== slowConn.eventChannel,
+    )!
+    // First chunk flushes immediately via coalescer leading edge; second chunk stays buffered until resize flushes it.
+    slowConn.sendStreamData(streamCh, 'A')
+    slowConn.sendStreamData(streamCh, 'old-grid-output')
+    slowConn.sendEvent({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: {
+        seq: 24,
+        type: 'size',
+        terminal: 't1',
+        data: { cols: 120, rows: 30 },
+      },
+    })
+    await waitFor(() => ordered.includes('resize:120x30'))
+    expect(ordered).toEqual(['data:A', 'data:old-grid-output', 'resize:120x30'])
+    await orderedHandle.close()
+
+    // Same-chunk race: [earlyPaint, attachReply(120x40), sizeEvent(188x51), newGridOutput] in
+    // one socket chunk must preserve exact wire order via HerdrTransport's deferred stream queue.
+    const sameChunkCore = trackCore(
+      new FakeHerdrCore({
+        attachResizeNotifications: false,
+        onRpc: (call, c) => {
+          if (call.method !== 'terminal.attach') return undefined
+          const ch = c.allocateChannel({ terminal: 't1', observe: false })
+          const earlyPaint = encodeData(ch, 'early-120x40')
+          const reply = encodeData(
+            0,
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: call.id,
+              result: {
+                channel: ch,
+                terminal: makeTerminalRecord('t1', { cols: 120, rows: 40 }),
+                automatic_input: true,
+                resize_notifications: false,
+              },
+            }),
+          )
+          const sizeEvent = encodeData(
+            c.eventChannel!,
+            `${JSON.stringify({
+              jsonrpc: '2.0',
+              method: 'event',
+              params: {
+                seq: 30,
+                type: 'size',
+                terminal: 't1',
+                data: { cols: 188, rows: 51 },
+              },
+            })}\n`,
+          )
+          const newGridOutput = encodeData(ch, 'new-188x51')
+          c.sendRaw(
+            Buffer.concat([earlyPaint, reply, sizeEvent, newGridOutput]),
+          )
+          return HANDLED
+        },
+      }),
+    )
+    sameChunkCore.terminals.set(
+      't1',
+      makeTerminalRecord('t1', { cols: 120, rows: 40 }),
+    )
+    await sameChunkCore.listen()
+    const raceClient = trackClient(
+      new HerdrClient({
+        socketPath: sameChunkCore.socketPath,
+        attachFlushMs: 500,
+      }),
+    )
+    raceClient.start()
+    await waitFor(() => raceClient.getSnapshot().connection === 'connected')
+
+    const raceOrder: string[] = []
+    const raceHandle = await raceClient.attach(
+      {
+        terminal: 't1',
+        cols: 0,
+        rows: 0,
+        observe: false,
+        resizeNotifications: true,
+        resumed: true,
+      },
+      {
+        onData: (chunk) => raceOrder.push(`data:${dec.decode(chunk)}`),
+        onResize: (cols, rows) => raceOrder.push(`resize:${cols}x${rows}`),
+      },
+    )
+    expect(raceHandle.terminal.cols).toBe(120)
+    expect(raceHandle.terminal.rows).toBe(40)
+    await waitFor(() => raceOrder.includes('data:new-188x51'))
+    expect(raceOrder).toEqual([
+      'data:early-120x40',
+      'resize:188x51',
+      'data:new-188x51',
+    ])
+    await raceHandle.close()
   })
 })

@@ -141,13 +141,16 @@ export function validateAttachControlPayload(payload: unknown):
         data: assertAttachWritePayload(payload.data),
         automatic: payload.automatic === true,
       }
-    case 'resize':
-      return {
-        type: 'resize',
-        streamId,
-        cols: assertAttachControlIntRange(payload.cols, 'cols', 1, 65_535),
-        rows: assertAttachControlIntRange(payload.rows, 'rows', 1, 65_535),
+    case 'resize': {
+      const cols = assertAttachControlIntRange(payload.cols, 'cols', 0, 65_535)
+      const rows = assertAttachControlIntRange(payload.rows, 'rows', 0, 65_535)
+      if ((cols === 0) !== (rows === 0)) {
+        throw new RangeError(
+          'cols and rows must both be 0 (release size) or each must be an integer in [1, 65535]',
+        )
       }
+      return { type: 'resize', streamId, cols, rows }
+    }
     case 'focus':
       if (typeof payload.focused !== 'boolean') return null
       return { type: 'focus', streamId, focused: payload.focused }

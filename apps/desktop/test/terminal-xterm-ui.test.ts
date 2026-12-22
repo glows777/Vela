@@ -31,6 +31,7 @@ declare global {
       profileCalls: () => number
       releaseProfileAfter: (ms: number) => void
       pushData: (terminal: string, text: string) => void
+      pushResize: (terminal: string, cols: number, rows: number) => void
     }
   }
 }
@@ -584,7 +585,11 @@ async function installSwitchScrollHarness(
       const writes: Array<{ terminal: string; data: string }> = []
       const dataHandlers = new Map<
         string,
-        (event: { type: 'data'; data: Uint8Array }) => void
+        (
+          event:
+            | { type: 'data'; data: Uint8Array }
+            | { type: 'resize'; cols: number; rows: number },
+        ) => void
       >()
 
       window.__terminalSwitchScrollTest = {
@@ -604,6 +609,13 @@ async function installSwitchScrollHarness(
           dataHandlers.get(terminal)?.({
             type: 'data',
             data: encoder.encode(text),
+          })
+        },
+        pushResize(terminal: string, cols: number, rows: number) {
+          dataHandlers.get(terminal)?.({
+            type: 'resize',
+            cols,
+            rows,
           })
         },
       }
@@ -1070,7 +1082,7 @@ test('Chat <-> Terminal keep-alive preserves attach stream & scrollback, prevent
   }
 }, 60_000)
 
-test('cold-mount waits for delayed 16px terminal profile before attach and emits at most 1 RESIZE (zero 13px -> 16px churn)', async () => {
+test('cold-mount via ⌘J waits for delayed 16px terminal profile, attaches with cols:0/rows:0/resumed:true, focuses for typing, and emits 0 RESIZE', async () => {
   const script = await installSwitchScrollHarness(page, {
     terminals: [
       makeHerdrAgentTerminal('t-cold', 'Cold Profile Agent', 188, 51),
@@ -1100,7 +1112,7 @@ test('cold-mount waits for delayed 16px terminal profile before attach and emits
     await sidebar.getByRole('button', { name: /Cold Profile Agent/ }).click()
     await page.getByText('Ready on t-cold', { exact: true }).waitFor()
 
-    // Release delayed 16px profile 80ms after pressing ⌘J so TerminalPane genuinely waits before initial fit/attach.
+    // Release delayed 16px profile 80ms after pressing ⌘J so TerminalPane waits before attach.
     await page.evaluate(() =>
       window.__terminalSwitchScrollTest?.releaseProfileAfter(80),
     )
@@ -1112,19 +1124,23 @@ test('cold-mount waits for delayed 16px terminal profile before attach and emits
     await page.waitForTimeout(250)
     await settleFrames(page)
 
+    await page.keyboard.type('hi')
+    await settleFrames(page)
+
     const coldMetrics = await page.evaluate(() => ({
       attachCalls: [...(window.__terminalSwitchScrollTest?.attachCalls ?? [])],
       resizeCalls: [...(window.__terminalSwitchScrollTest?.resizeCalls ?? [])],
+      writes: [...(window.__terminalSwitchScrollTest?.writes ?? [])],
     }))
     const lastAttach = coldMetrics.attachCalls.at(-1)!
-    expect(coldMetrics.resizeCalls.length).toBeLessThanOrEqual(1)
-    if (coldMetrics.resizeCalls.length === 1) {
-      expect(coldMetrics.resizeCalls[0]).toEqual({
-        terminal: 't-cold',
-        cols: lastAttach.cols,
-        rows: lastAttach.rows,
-      })
-    }
+    expect(lastAttach).toEqual({
+      terminal: 't-cold',
+      cols: 0,
+      rows: 0,
+      resumed: true,
+    })
+    expect(coldMetrics.resizeCalls).toEqual([])
+    expect(coldMetrics.writes.map((w) => w.data).join('')).toBe('hi')
     expect(pageErrors).toEqual([])
   } finally {
     page.off('pageerror', onPageError)
@@ -1132,7 +1148,7 @@ test('cold-mount waits for delayed 16px terminal profile before attach and emits
   }
 }, 60_000)
 
-test('unfocused 188x51 terminal uses overflow-auto, auto-scrolls bottom prompt into view with 0 RESIZE, respects manual scroll-up, and ignores scrollbar clicks', async () => {
+test('188x51 terminal preserves remote size across click/focus/typing with 0 RESIZE, resizes strictly once via Fit width, and yields back with RESIZE(0,0) on external takeover', async () => {
   const tallOutput = `${Array.from({ length: 50 }, (_, i) => `ROW_${String(i + 1).padStart(2, '0')} ${'x'.repeat(140)}`).join('\r\n')}\r\nPROMPT_ROW_51 > `
   const script = await installSwitchScrollHarness(page, {
     terminals: [makeHerdrAgentTerminal('t-tall', 'Tall Herdr Agent', 188, 51)],
@@ -1160,8 +1176,12 @@ test('unfocused 188x51 terminal uses overflow-auto, auto-scrolls bottom prompt i
     await settleFrames(page)
 
     const wrap = termStage.getByRole('application', { name: 'Terminal' })
+    const fitPill = termStage.locator('[data-terminal-fit-pill="true"]')
+    await fitPill.waitFor()
+
     const initialMetrics = await wrap.evaluate((el) => ({
-      engaged: el.getAttribute('data-terminal-engaged'),
+      fitted: el.getAttribute('data-terminal-fitted'),
+      focused: el.getAttribute('data-terminal-focused'),
       overflowX: getComputedStyle(el).overflowX,
       overflowY: getComputedStyle(el).overflowY,
       scrollTop: el.scrollTop,
@@ -1169,7 +1189,8 @@ test('unfocused 188x51 terminal uses overflow-auto, auto-scrolls bottom prompt i
       scrollHeight: el.scrollHeight,
       resizeCalls: [...(window.__terminalSwitchScrollTest?.resizeCalls ?? [])],
     }))
-    expect(initialMetrics.engaged).toBe('false')
+    expect(initialMetrics.fitted).toBe('false')
+    expect(initialMetrics.focused).toBe('false')
     expect(initialMetrics.overflowX).toBe('auto')
     expect(initialMetrics.overflowY).toBe('auto')
     expect(initialMetrics.scrollHeight).toBeGreaterThan(
@@ -1198,31 +1219,190 @@ test('unfocused 188x51 terminal uses overflow-auto, auto-scrolls bottom prompt i
     const afterStreamScrollTop = await wrap.evaluate((el) => el.scrollTop)
     expect(afterStreamScrollTop).toBe(24)
 
-    // Clicking on the vertical scrollbar track does NOT engage or trigger RESIZE.
+    // Clicking on the vertical scrollbar track neither focuses nor triggers RESIZE.
     const box = (await wrap.boundingBox())!
     await page.mouse.click(box.x + box.width - 3, box.y + box.height / 2)
     await settleFrames(page)
-    expect(await wrap.getAttribute('data-terminal-engaged')).toBe('false')
+    expect(await wrap.getAttribute('data-terminal-focused')).toBe('false')
+    expect(await wrap.getAttribute('data-terminal-fitted')).toBe('false')
     expect(
       await page.evaluate(
         () => window.__terminalSwitchScrollTest?.resizeCalls ?? [],
       ),
     ).toEqual([])
 
-    // Clicking the center of the terminal engages cleanly, resets wrap scroll offsets, and sends 1 RESIZE.
+    // Clicking the center of the terminal focuses without yanking scroll or emitting RESIZE,
+    // keeps the Fit width pill visible while focused, and typing re-pins to bottom with 0 RESIZE.
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
     await settleFrames(page)
-    const engagedMetrics = await wrap.evaluate((el) => ({
-      engaged: el.getAttribute('data-terminal-engaged'),
+    expect(await fitPill.isVisible()).toBe(true)
+    const afterClick = await wrap.evaluate((el) => ({
+      fitted: el.getAttribute('data-terminal-fitted'),
+      focused: el.getAttribute('data-terminal-focused'),
+      scrollTop: el.scrollTop,
+      resizeCount: window.__terminalSwitchScrollTest?.resizeCalls.length ?? 0,
+    }))
+    expect(afterClick).toEqual({
+      fitted: 'false',
+      focused: 'true',
+      scrollTop: 24,
+      resizeCount: 0,
+    })
+
+    await page.keyboard.type('ls')
+    await settleFrames(page)
+    const afterType = await wrap.evaluate((el) => ({
+      atBottom: el.scrollHeight - el.clientHeight - el.scrollTop <= 8,
+      writes: (window.__terminalSwitchScrollTest?.writes ?? [])
+        .map((w) => w.data)
+        .join(''),
+      resizeCount: window.__terminalSwitchScrollTest?.resizeCalls.length ?? 0,
+    }))
+    expect(afterType).toEqual({
+      atBottom: true,
+      writes: 'ls',
+      resizeCount: 0,
+    })
+
+    // Explicitly clicking Fit width enters fitted mode, resets wrap scroll offsets, hides pill, and sends strictly 1 RESIZE.
+    await fitPill.click()
+    await settleFrames(page)
+    expect(await fitPill.count()).toBe(0)
+    const fittedMetrics = await wrap.evaluate((el) => ({
+      fitted: el.getAttribute('data-terminal-fitted'),
+      focused: el.getAttribute('data-terminal-focused'),
       scrollTop: el.scrollTop,
       scrollLeft: el.scrollLeft,
       resizeCount: window.__terminalSwitchScrollTest?.resizeCalls.length ?? 0,
+      firstResize: window.__terminalSwitchScrollTest?.resizeCalls[0] ?? null,
     }))
-    expect(engagedMetrics).toEqual({
-      engaged: 'true',
+    expect(fittedMetrics).toMatchObject({
+      fitted: 'true',
+      focused: 'true',
       scrollTop: 0,
       scrollLeft: 0,
       resizeCount: 1,
+    })
+
+    // Echoing Vela's own Fit width resize back over the stream must be classified as a local echo
+    // (staying fitted, emitting 0 extra RESIZE, and keeping the Fit width pill hidden).
+    await page.evaluate(
+      ({ cols, rows }) => {
+        window.__terminalSwitchScrollTest?.pushResize('t-tall', cols, rows)
+      },
+      {
+        cols: fittedMetrics.firstResize!.cols,
+        rows: fittedMetrics.firstResize!.rows,
+      },
+    )
+    await settleFrames(page)
+    expect(await wrap.getAttribute('data-terminal-fitted')).toBe('true')
+    expect(await fitPill.count()).toBe(0)
+    expect(
+      await page.evaluate(
+        () => window.__terminalSwitchScrollTest?.resizeCalls.length ?? 0,
+      ),
+    ).toBe(1)
+
+    // If another viewer (e.g. Herdr.app) resizes back to 188x51 while Vela is unfocused,
+    // Vela yields fitted mode, emits RESIZE(0, 0) to clear its viewer size, and shows Fit width again.
+    await page.evaluate(() => {
+      ;(document.activeElement as HTMLElement | null)?.blur()
+    })
+    await settleFrames(page)
+    await page.evaluate(() => {
+      window.__terminalSwitchScrollTest?.pushResize('t-tall', 188, 51)
+    })
+    await fitPill.waitFor()
+    await settleFrames(page)
+    const afterTakeover = await wrap.evaluate((el) => ({
+      fitted: el.getAttribute('data-terminal-fitted'),
+      lastResize: window.__terminalSwitchScrollTest?.resizeCalls.at(-1) ?? null,
+    }))
+    expect(afterTakeover).toEqual({
+      fitted: 'false',
+      lastResize: { terminal: 't-tall', cols: 0, rows: 0 },
+    })
+
+    // Re-focusing and typing after external takeover must emit 0 new RESIZE.
+    const resizeCountAfterYield = await page.evaluate(
+      () => window.__terminalSwitchScrollTest?.resizeCalls.length ?? 0,
+    )
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+    await page.keyboard.type('x')
+    await settleFrames(page)
+    expect(
+      await page.evaluate(
+        () => window.__terminalSwitchScrollTest?.resizeCalls.length ?? 0,
+      ),
+    ).toBe(resizeCountAfterYield)
+    expect(pageErrors).toEqual([])
+  } finally {
+    page.off('pageerror', onPageError)
+    await script.dispose()
+  }
+}, 60_000)
+
+test('fresh 120x40 shell keeps Row 1 prompt visible on attach and typing without yanking to empty bottom or emitting RESIZE', async () => {
+  const script = await installSwitchScrollHarness(page, {
+    terminals: [
+      makeHerdrAgentTerminal('t-fresh', 'Fresh Shell Agent', 120, 40),
+    ],
+    profileFontSize: 16,
+    initialDataByTerminal: { 't-fresh': '~/repo % ' },
+  })
+  const pageErrors: string[] = []
+  const onPageError = (err: Error) => pageErrors.push(err.message)
+  page.on('pageerror', onPageError)
+
+  try {
+    await openRenderer()
+    const sidebar = page.getByRole('complementary', { name: 'Sidebar' })
+    await sidebar.getByRole('button', { name: /Fresh Shell Agent/ }).click()
+    await page.getByText('Ready on t-fresh', { exact: true }).waitFor()
+
+    const viewModeGroup = page.getByRole('radiogroup', { name: 'View mode' })
+    await viewModeGroup.getByText('Terminal', { exact: true }).click()
+    const termStage = page.locator('[data-herdr-terminal-stage="true"]')
+    await termStage
+      .locator('[data-terminal-pane="true"][data-terminal-status="attached"]')
+      .waitFor()
+    await settleFrames(page)
+
+    const wrap = termStage.getByRole('application', { name: 'Terminal' })
+    const initial = await wrap.evaluate((el) => ({
+      fitted: el.getAttribute('data-terminal-fitted'),
+      scrollTop: el.scrollTop,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+      resizeCount: window.__terminalSwitchScrollTest?.resizeCalls.length ?? 0,
+    }))
+    expect(initial.fitted).toBe('false')
+    expect(initial.scrollHeight).toBeGreaterThan(initial.clientHeight + 20)
+    expect(initial.scrollTop).toBe(0)
+    expect(initial.resizeCount).toBe(0)
+
+    // Clicking and typing at Row 1 must keep Row 1 visible (scrollTop stays 0) with 0 RESIZE.
+    const box = (await wrap.boundingBox())!
+    await page.mouse.click(box.x + box.width / 2, box.y + 40)
+    await page.keyboard.type('ls')
+    await settleFrames(page)
+    const afterType = await wrap.evaluate((el) => ({
+      scrollTop: el.scrollTop,
+      focused: el.getAttribute('data-terminal-focused'),
+      fitted: el.getAttribute('data-terminal-fitted'),
+      resizeCount: window.__terminalSwitchScrollTest?.resizeCalls.length ?? 0,
+      writes: (window.__terminalSwitchScrollTest?.writes ?? [])
+        .filter((w) => w.terminal === 't-fresh')
+        .map((w) => w.data)
+        .join(''),
+    }))
+    expect(afterType).toEqual({
+      scrollTop: 0,
+      focused: 'true',
+      fitted: 'false',
+      resizeCount: 0,
+      writes: 'ls',
     })
     expect(pageErrors).toEqual([])
   } finally {
@@ -1231,7 +1411,7 @@ test('unfocused 188x51 terminal uses overflow-auto, auto-scrolls bottom prompt i
   }
 }, 60_000)
 
-test('classic always-visible scrollbars on unfocused 188x51 terminal emit strictly 1 RESIZE on click-to-engage and on Chat -> ⌘J', async () => {
+test('classic always-visible scrollbars on 188x51 terminal emit 0 RESIZE on click and Chat -> ⌘J, and strictly 1 RESIZE on explicit Fit width', async () => {
   const tallOutput = `${Array.from({ length: 50 }, (_, i) => `CLASSIC_${String(i + 1).padStart(2, '0')} ${'y'.repeat(140)}`).join('\r\n')}\r\nCLASSIC_PROMPT_51 > `
   const script = await installSwitchScrollHarness(page, {
     terminals: [
@@ -1276,6 +1456,8 @@ test('classic always-visible scrollbars on unfocused 188x51 terminal emit strict
     await settleFrames(page)
 
     const wrap = termStage.getByRole('application', { name: 'Terminal' })
+    const fitPill = termStage.locator('[data-terminal-fit-pill="true"]')
+    await fitPill.waitFor()
     const gutterMetrics = await wrap.evaluate((el) => {
       const rect = el.getBoundingClientRect()
       return {
@@ -1291,12 +1473,27 @@ test('classic always-visible scrollbars on unfocused 188x51 terminal emit strict
     expect(gutterMetrics.gutterY).toBeGreaterThanOrEqual(10)
     expect(gutterMetrics.resizeCount).toBe(0)
 
+    // Clicking inside focuses without resizing.
     const box = (await wrap.boundingBox())!
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
     await settleFrames(page)
+    expect(await wrap.getAttribute('data-terminal-focused')).toBe('true')
+    expect(await wrap.getAttribute('data-terminal-fitted')).toBe('false')
+    expect(
+      await page.evaluate(
+        () =>
+          window.__terminalSwitchScrollTest?.resizeCalls.filter(
+            (c) => c.terminal === 't-classic',
+          ).length ?? 0,
+      ),
+    ).toBe(0)
 
-    const afterEngage = await wrap.evaluate((el) => ({
-      engaged: el.getAttribute('data-terminal-engaged'),
+    // Clicking Fit width waits for committed overflow-hidden before fitting -> strictly 1 RESIZE (not 2).
+    await fitPill.click()
+    await settleFrames(page)
+
+    const afterFit = await wrap.evaluate((el) => ({
+      fitted: el.getAttribute('data-terminal-fitted'),
       scrollTop: el.scrollTop,
       scrollLeft: el.scrollLeft,
       resizeCount:
@@ -1304,15 +1501,15 @@ test('classic always-visible scrollbars on unfocused 188x51 terminal emit strict
           (c) => c.terminal === 't-classic',
         ).length ?? 0,
     }))
-    expect(afterEngage).toEqual({
-      engaged: 'true',
+    expect(afterFit).toEqual({
+      fitted: 'true',
       scrollTop: 0,
       scrollLeft: 0,
       resizeCount: 1,
     })
 
-    // Unfocused 188x51 with classic scrollbars -> hide to Chat -> ⌘J/Ctrl+J must also wait for
-    // committed overflow-hidden before fitting, emitting strictly 1 RESIZE (not 2).
+    // Unfitted 188x51 with classic scrollbars -> hide to Chat -> ⌘J/Ctrl+J focuses with 0 RESIZE,
+    // and clicking Fit width afterwards emits strictly 1 RESIZE.
     await sidebar.getByRole('button', { name: /Classic CmdJ Agent/ }).click()
     await page.getByText('Ready on t-classic-cmdj', { exact: true }).waitFor()
     await viewModeGroup.getByText('Terminal', { exact: true }).click()
@@ -1340,7 +1537,26 @@ test('classic always-visible scrollbars on unfocused 188x51 terminal emit strict
     const afterCmdJ = await termStage
       .getByRole('application', { name: 'Terminal' })
       .evaluate((el) => ({
-        engaged: el.getAttribute('data-terminal-engaged'),
+        fitted: el.getAttribute('data-terminal-fitted'),
+        focused: el.getAttribute('data-terminal-focused'),
+        resizeCount:
+          window.__terminalSwitchScrollTest?.resizeCalls.filter(
+            (c) => c.terminal === 't-classic-cmdj',
+          ).length ?? 0,
+      }))
+    expect(afterCmdJ).toEqual({
+      fitted: 'false',
+      focused: 'true',
+      resizeCount: 0,
+    })
+
+    await fitPill.waitFor()
+    await fitPill.click()
+    await settleFrames(page)
+    const afterCmdJFit = await termStage
+      .getByRole('application', { name: 'Terminal' })
+      .evaluate((el) => ({
+        fitted: el.getAttribute('data-terminal-fitted'),
         scrollTop: el.scrollTop,
         scrollLeft: el.scrollLeft,
         resizeCount:
@@ -1348,8 +1564,8 @@ test('classic always-visible scrollbars on unfocused 188x51 terminal emit strict
             (c) => c.terminal === 't-classic-cmdj',
           ).length ?? 0,
       }))
-    expect(afterCmdJ).toEqual({
-      engaged: 'true',
+    expect(afterCmdJFit).toEqual({
+      fitted: 'true',
       scrollTop: 0,
       scrollLeft: 0,
       resizeCount: 1,

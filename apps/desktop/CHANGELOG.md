@@ -2,10 +2,13 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed Desktop Terminal mode still triggering `SIGWINCH` full-transcript scroll bursts on main-screen TUIs (`agy`) when entering via `⌘J`, terminal sub-tabs, or clicking/typing inside a differently sized PTY (e.g. `188×51` from `Herdr.app` or `120×40`): `TerminalPane` now decouples keyboard focus from explicit pane-size ownership, attaching interactively with `cols: 0, rows: 0, resumed: true` so focusing and typing emit `0` `RESIZE` while keeping remote grids scrollable with cursor/active-content scroll tracking (keeping Row 1 visible on fresh/cleared shells and top-cursor TUIs while bottom-pinning full-height TUIs), keeping the top-right `Fit width` pill available while focused whenever the remote grid overflows horizontally or vertically, emitting `RESIZE` only when clicking `Fit width`, and cleanly yielding back with `RESIZE(0, 0)` whenever another viewer changes PTY size (including via flush-ordered `events.subscribe` `size` updates on interactive streams where `herdr-core` reports `resize_notifications: false`). [#1152](https://github.com/glows777/Vela/issues/1152)
+
 ## [0.14.21] - 2026-12-22
 
 ### Fixed
-
 - Polished **Vela Intelligent UI** live streaming across native Vela sessions and external CLI Herdr panes: rewrote the `intelligent-ui` skill Rule 5 and Capacity Estimator example to use compact streaming-first top-down derived state (eliminating forward-reference `ReferenceError` freezes on bottom-hoisted helpers until EOF), upgraded `autoCloseStreamingJsx` to synthetically close direct template/string literals inside JSX expressions (and cleanly truncate unclosed `${...}` interpolations, dangling backslashes, and incomplete escapes) so `<Markdown>` prose streams incrementally instead of staying blank until `}` arrives, and added a fail-closed Layer 1 PTY preview mask (`maskScrapedIntelligentUiPreview` applied pre-pacer in `HerdrStreamingRevealState` and rendered via `HerdrLivePreviewTurn`) that keeps leading prose visible and shows the calm `Composing interactive view…` placeholder when `agy`/`claude`/`codex`/`pi` TUIs strip ```` ```vela-ui ```` fences before `transcript.jsonl` commits. [#1109](https://github.com/glows777/Vela/issues/1109)
 - Fixed classic 15px opaque boxed Chromium scrollbars appearing on macOS when an external mouse or `Show scroll bars: Always` is active: applied standard `scrollbar-width: thin` with transparent tracks and hover/active-reveal translucent thumbs under `:root[data-platform="mac"]` (keeping native `0px` overlay scrollbars intact on trackpads, preserving always-visible thumbs in High Contrast mode, and leaving `.vela-terminal-scroll` and `[scrollbar-width:none]` overrides untouched). [#1141](https://github.com/glows777/Vela/issues/1141)
 

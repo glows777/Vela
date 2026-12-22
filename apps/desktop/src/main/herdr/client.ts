@@ -31,6 +31,7 @@ import {
 } from '../../shared/herdr.ts'
 import { buildHerdrSidebarTree } from '../../shared/herdr-projectors/sidebar-tree.ts'
 import {
+  AttachSizeRegistry,
   execMachine,
   getTerminal,
   type HerdrAttachHandlers,
@@ -38,8 +39,8 @@ import {
   keysTerminal,
   killTerminal,
   labelTerminal,
-  openTerminalAttach,
   putTerminal,
+  qualifyHerdrTerminalAddress,
   readRemoteFile,
   readTerminalScreen,
   runTerminal,
@@ -104,6 +105,7 @@ export class HerdrClient {
   private readonly listeners = new Set<(snapshot: HerdrSnapshot) => void>()
   private readonly terminals = new Map<string, HerdrTerminal>()
   private readonly appliedDocGen = new Map<string, number>()
+  private readonly attachSizeRegistry = new AttachSizeRegistry()
 
   private connection: HerdrConnectionState = 'disconnected'
   private socketPath: string | null = null
@@ -393,18 +395,13 @@ export class HerdrClient {
     opts: HerdrAttachOptions,
     handlers: HerdrAttachHandlers,
   ): Promise<HerdrAttachHandle> {
-    return new Promise<HerdrAttachHandle>((resolve, reject) => {
-      openTerminalAttach(
-        this.requireTransport(),
-        opts,
-        handlers,
-        this.attachFlushMs,
-        this.attachMaxBytes,
-      ).then(({ handle, activate }) => {
-        resolve(handle)
-        queueMicrotask(activate)
-      }, reject)
-    })
+    return this.attachSizeRegistry.open(
+      this.requireTransport(),
+      opts,
+      handlers,
+      this.attachFlushMs,
+      this.attachMaxBytes,
+    )
   }
 
   private connect(): void {
@@ -555,8 +552,10 @@ export class HerdrClient {
         transport.destroy('herdr-core sent malformed missed notification')
         return
       }
+      const prevSizes = this.attachSizeRegistry.snapshotWatched(this.terminals)
       this.lastSeq = params.seq
       this.replaceTerminals(params.terminals)
+      this.attachSizeRegistry.notifyChanged(prevSizes, this.terminals)
       this.emitSnapshot()
       void this.refreshMetadata(transport)
       return
@@ -577,14 +576,26 @@ export class HerdrClient {
       }
       return
     }
+    const eventTerminal =
+      typeof params.terminal === 'string' ? params.terminal : undefined
+    const eventMachine =
+      typeof params.machine === 'string' ? params.machine : undefined
     const changed = applyTerminalEvent(this.terminals, {
       type: params.type,
-      terminal:
-        typeof params.terminal === 'string' ? params.terminal : undefined,
-      machine: typeof params.machine === 'string' ? params.machine : undefined,
+      terminal: eventTerminal,
+      machine: eventMachine,
       data: params.data,
     })
-    if (changed) this.emitSnapshot()
+    if (changed) {
+      if (params.type === 'size' && eventTerminal) {
+        const address = qualifyHerdrTerminalAddress(eventTerminal, eventMachine)
+        const updated = this.terminals.get(address)
+        if (updated) {
+          this.attachSizeRegistry.notify(address, updated.cols, updated.rows)
+        }
+      }
+      this.emitSnapshot()
+    }
   }
 
   private async refreshMetadata(transport: HerdrTransport): Promise<void> {
@@ -700,6 +711,7 @@ export class HerdrClient {
   private clearState(): void {
     this.terminals.clear()
     this.appliedDocGen.clear()
+    this.attachSizeRegistry.clear()
     this.machines = []
     this.docs = {}
     this.templates = []

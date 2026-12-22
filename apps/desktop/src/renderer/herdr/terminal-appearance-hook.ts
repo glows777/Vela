@@ -67,7 +67,7 @@ function readCurrentTerminalAppearance(
 export function useTerminalAppearance({
   compact,
   termRef,
-  engagedRef,
+  fittedRef,
   visibleRef,
   fitInteractive,
   scheduleMeasureOverflow,
@@ -75,7 +75,7 @@ export function useTerminalAppearance({
 }: {
   compact: boolean
   termRef: RefObject<Terminal | null>
-  engagedRef: RefObject<boolean>
+  fittedRef: RefObject<boolean>
   visibleRef: RefObject<boolean>
   fitInteractive: () => void
   scheduleMeasureOverflow: () => void
@@ -236,7 +236,7 @@ export function useTerminalAppearance({
         term.options.fontSize = next.fontSize
         term.options.lineHeight = next.lineHeight
         if (!options?.skipLayout && visibleRef.current) {
-          if (engagedRef.current) {
+          if (fittedRef.current) {
             fitInteractive()
           } else {
             term.refresh(0, Math.max(0, term.rows - 1))
@@ -252,7 +252,7 @@ export function useTerminalAppearance({
       }
     },
     [
-      engagedRef,
+      fittedRef,
       fitInteractive,
       refreshDecorations,
       scheduleMeasureOverflow,

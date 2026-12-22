@@ -19,6 +19,7 @@ import {
   type HerdrSendOptions,
   type HerdrSendResult,
   type HerdrTerminal,
+  terminalMachineOf,
 } from '../../shared/herdr.ts'
 import { ChunkCoalescer } from './coalesce.ts'
 import { normalizeTerminal, prepareRunParams } from './model.ts'
@@ -33,6 +34,151 @@ export type HerdrAttachHandlers = {
   onResize?: (cols: number, rows: number) => void
   onMode?: (mode: HerdrAttachMode, cols?: number, rows?: number) => void
   onClose?: (reason: Record<string, unknown> | null) => void
+}
+
+export type TerminalSizeListener = (cols: number, rows: number) => void
+
+export function qualifyHerdrTerminalAddress(
+  terminal: string,
+  machine?: string,
+): string {
+  const raw = terminal.trim()
+  const prefix = machine?.trim()
+  return prefix && raw && !raw.includes('/') ? `${prefix}/${raw}` : raw
+}
+
+/**
+ * Fallback `events.subscribe` size registry for attach streams whose path
+ * reports `resize_notifications: false` (including interactive `observe: false`
+ * streams on `herdr-core`, which only emit inline stream `RESIZE` frames to
+ * observers).
+ */
+export class AttachSizeRegistry {
+  private readonly listeners = new Map<string, Set<TerminalSizeListener>>()
+
+  add(address: string, listener: TerminalSizeListener): () => void {
+    let set = this.listeners.get(address)
+    if (!set) {
+      set = new Set()
+      this.listeners.set(address, set)
+    }
+    set.add(listener)
+    return () => {
+      const current = this.listeners.get(address)
+      if (!current) return
+      current.delete(listener)
+      if (current.size === 0) this.listeners.delete(address)
+    }
+  }
+
+  notify(address: string, cols: number, rows: number): void {
+    if (cols <= 0 || rows <= 0) return
+    const set = this.listeners.get(address)
+    if (!set) return
+    for (const listener of [...set]) listener(cols, rows)
+  }
+
+  snapshotWatched(
+    terminals: ReadonlyMap<string, Pick<HerdrTerminal, 'cols' | 'rows'>>,
+  ): Map<string, { cols: number; rows: number }> {
+    const prev = new Map<string, { cols: number; rows: number }>()
+    for (const address of this.listeners.keys()) {
+      const terminal = terminals.get(address)
+      if (terminal) {
+        prev.set(address, { cols: terminal.cols, rows: terminal.rows })
+      }
+    }
+    return prev
+  }
+
+  notifyChanged(
+    prev: ReadonlyMap<string, { cols: number; rows: number }>,
+    terminals: ReadonlyMap<string, Pick<HerdrTerminal, 'cols' | 'rows'>>,
+  ): void {
+    for (const address of this.listeners.keys()) {
+      const next = terminals.get(address)
+      if (!next || next.cols <= 0 || next.rows <= 0) continue
+      const before = prev.get(address)
+      if (!before || before.cols !== next.cols || before.rows !== next.rows) {
+        this.notify(address, next.cols, next.rows)
+      }
+    }
+  }
+
+  clear(): void {
+    this.listeners.clear()
+  }
+
+  open(
+    transport: HerdrTransport,
+    opts: HerdrAttachOptions,
+    handlers: HerdrAttachHandlers,
+    flushMs: number,
+    maxBytes: number,
+  ): Promise<HerdrAttachHandle> {
+    let unregister: (() => void) | null = null
+    let closed = false
+    const release = () => {
+      closed = true
+      unregister?.()
+      unregister = null
+    }
+    const wrappedHandlers: HerdrAttachHandlers = {
+      ...handlers,
+      onClose: (reason) => {
+        release()
+        handlers.onClose?.(reason)
+      },
+    }
+    return new Promise<HerdrAttachHandle>((resolve, reject) => {
+      openTerminalAttach(
+        transport,
+        opts,
+        wrappedHandlers,
+        flushMs,
+        maxBytes,
+        (reply) => {
+          if (
+            closed ||
+            opts.resizeNotifications !== true ||
+            reply.resize_notifications === true ||
+            !handlers.onResize
+          ) {
+            return
+          }
+          const terminal = normalizeTerminal(reply.terminal)
+          if (!terminal) return
+          const address = qualifyHerdrTerminalAddress(
+            terminal.address,
+            terminalMachineOf(opts.terminal) ?? undefined,
+          )
+          unregister = this.add(address, (cols, rows) => {
+            if (!closed) {
+              transport.deliverStreamResize(reply.channel, cols, rows)
+            }
+          })
+        },
+      ).then(
+        ({ handle, activate }) => {
+          const tracked: HerdrAttachHandle = unregister
+            ? {
+                ...handle,
+                close: () => {
+                  release()
+                  return handle.close()
+                },
+              }
+            : handle
+          resolve(tracked)
+          queueMicrotask(activate)
+        },
+        (cause) => {
+          release()
+          reject(cause)
+        },
+      )
+    })
+  }
 }
 
 export function validatePutPayload(dataBase64: string): number {
@@ -276,24 +422,31 @@ export async function execMachine(
   }
 }
 
-export async function openTerminalAttach(
+type AttachReplyPayload = {
+  channel: number
+  terminal: unknown
+  automatic_input?: boolean
+  resize_notifications?: boolean
+}
+
+async function openTerminalAttach(
   transport: HerdrTransport,
   opts: HerdrAttachOptions,
   handlers: HerdrAttachHandlers,
   flushMs: number,
   maxBytes: number,
-): Promise<{ handle: HerdrAttachHandle; activate: () => void }> {
+  onOpenResult?: (reply: AttachReplyPayload) => void,
+): Promise<{
+  handle: HerdrAttachHandle
+  activate: () => void
+}> {
   const coalescer = new ChunkCoalescer(
     (data) => handlers.onData(data),
     flushMs,
     maxBytes,
   )
-  const reply = await transport.openStream<{
-    channel: number
-    terminal: unknown
-    automatic_input?: boolean
-    resize_notifications?: boolean
-  }>(
+  const flush = () => coalescer.flush()
+  const reply = await transport.openStream<AttachReplyPayload>(
     'terminal.attach',
     {
       terminal: opts.terminal,
@@ -307,19 +460,22 @@ export async function openTerminalAttach(
     {
       onData: (payload) => coalescer.push(payload),
       onResize: (cols, rows) => {
-        coalescer.flush()
+        flush()
         handlers.onResize?.(cols, rows)
       },
       onSizeControl: (cols, rows, leads) => {
-        coalescer.flush()
+        flush()
         handlers.onMode?.(leads ? 'interactive' : 'observe', cols, rows)
       },
       onClose: (reason) => {
-        coalescer.flush()
+        flush()
         handlers.onClose?.(reason)
       },
     },
-    { deferEarly: true },
+    {
+      deferEarly: true,
+      onOpenResult,
+    },
   )
   const terminal = normalizeTerminal(reply.terminal)
   if (!terminal) {

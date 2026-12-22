@@ -2238,7 +2238,7 @@ export async function verifyHerdrUi(
       .getByRole('alert')
       .filter({ hasText: /First message was not delivered.*trust_prompt/ })
       .waitFor()
-    // Main stage opens in Terminal mode with autoFocus (resumed: false), strict single-input hides Composer, and alert stays visible.
+    // Main stage opens in Terminal mode with autoFocus (non-resizing cols:0/rows:0, resumed:true), strict single-input hides Composer, and alert stays visible.
     await page.locator('[data-herdr-terminal-stage="true"]').waitFor()
     expect(
       await page
@@ -2253,9 +2253,11 @@ export async function verifyHerdrUi(
     expect(t50Attaches.length).toBeGreaterThanOrEqual(1)
     expect(t50Attaches.at(-1)).toMatchObject({
       terminal: 't50',
+      cols: 0,
+      rows: 0,
       observe: false,
       resizeNotifications: true,
-      resumed: false,
+      resumed: true,
     })
     // Switching back to Chat reveals the GUI chat composer cleanly.
     await page
@@ -2329,12 +2331,14 @@ export async function verifyHerdrUi(
     for (const call of t2AttachesBefore) {
       expect(call).toMatchObject({
         terminal: 't2',
+        cols: 0,
+        rows: 0,
         observe: false,
         resizeNotifications: true,
         resumed: true,
       })
     }
-    // Resizing window while unfocused must NOT send RESIZE to herdr-core.
+    // Resizing window while unfitted must NOT send RESIZE to herdr-core.
     await page.setViewportSize({ width: 1100, height: 760 })
     await settleFrames(page)
     expect(
@@ -2345,7 +2349,7 @@ export async function verifyHerdrUi(
     await page.setViewportSize({ width: 1280, height: 800 })
     await settleFrames(page)
 
-    // Clicking viewport engages directly on the same attach handle (no reconnect!), syncs size, and forwards keystrokes + blur FOCUS(0).
+    // Clicking viewport focuses directly on the same attach handle (no reconnect, 0 RESIZE!) and forwards keystrokes + blur FOCUS(0).
     await page.getByRole('application', { name: 'Terminal' }).click()
     await page.keyboard.type('x')
     await settleFrames(page)
@@ -2365,7 +2369,7 @@ export async function verifyHerdrUi(
         .join(''),
     }))
     expect(engagedState.attaches).toBe(t2AttachesBefore.length)
-    expect(engagedState.resizes).toBeGreaterThanOrEqual(1)
+    expect(engagedState.resizes).toBe(0)
     expect(engagedState.focuses).toEqual([{ terminal: 't2', focused: true }])
     expect(engagedState.writes).toBe('x')
     await page.evaluate(() => {

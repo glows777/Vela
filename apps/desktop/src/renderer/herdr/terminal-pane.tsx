@@ -1,10 +1,11 @@
 /**
  * Embedded `@xterm/xterm` surface for Herdr terminals.
  * Uses a single always-interactive `terminal.attach` stream (`observe: false`,
- * `resizeNotifications: true`) with `herdr-core v0.1.23` safe size-leadership:
- * unfocused panes attach with `resumed: true` and follow the active viewer's
- * size without sending `RESIZE`; clicking, focusing, or typing engages immediately
- * with `RESIZE` + `FOCUS(1)` + `DATA` and zero reconnect flicker.
+ * `resizeNotifications: true`, `cols: 0, rows: 0, resumed: true`): opening,
+ * `⌘J`, clicking, focusing, or typing delivers input immediately while preserving
+ * the remote PTY dimensions (`0` `RESIZE` / `0` `SIGWINCH`). Only clicking the
+ * explicit `Fit width` pill fits the PTY to this pane; if another viewer later
+ * resizes the PTY while unfocused/hidden, Vela yields cleanly with `RESIZE(0, 0)`.
  */
 
 import '@xterm/xterm/css/xterm.css'
@@ -50,12 +51,17 @@ import { createTerminalWebLinkHandler } from './terminal-links.ts'
 import type { ResolvedTerminalSurface } from './terminal-theme.ts'
 import {
   captureTerminalScrollSnapshot,
+  computeTerminalWrapFollowScrollTop,
   getNavigatorKeyboard,
   isMacPlatform,
-  isPointerOnViewportScrollbar,
-  isViewportWrapAtBottom,
-  OVERFLOW_THRESHOLD_PX,
+  isPointerOnElementScrollbar,
+  isViewportWrapFollowing,
+  measureTerminalViewportOverflow,
+  type PendingLocalResize,
   restoreTerminalScrollOnShow,
+  revealTerminalWrapCursor,
+  sameTerminalOverflow,
+  type TerminalOverflowInfo,
   type TerminalScrollSnapshot,
 } from './terminal-viewport-helpers.ts'
 
@@ -66,6 +72,8 @@ export type TerminalPaneProps = {
   visible?: boolean
   className?: string
 }
+
+const MAX_PENDING_LOCAL_RESIZES = 64
 
 export function TerminalPane({
   address,
@@ -86,14 +94,16 @@ export function TerminalPane({
   const autoFocusRef = useRef(Boolean(autoFocus))
   const visibleRef = useRef(visible)
   const prevVisibleRef = useRef(visible)
-  const engagedRef = useRef(Boolean(autoFocus && visible))
+  const focusedRef = useRef(Boolean(autoFocus && visible))
+  const fittedRef = useRef(false)
   const statusRef = useRef<TerminalAttachStatus>('connecting')
   const ptySizeRef = useRef<{ cols: number; rows: number } | null>(null)
+  const pendingLocalResizesRef = useRef<PendingLocalResize[]>([])
   const measureRafRef = useRef<number | null>(null)
   const wrapScrollRafRef = useRef<number | null>(null)
   const stickWrapToBottomRef = useRef(true)
   const programmaticWrapScrollTopRef = useRef<number | null>(null)
-  const pendingEngageFitRef = useRef<{
+  const pendingFitRef = useRef<{
     followBottom: boolean
     preserveViewportY: number | null
   } | null>(null)
@@ -105,15 +115,16 @@ export function TerminalPane({
   visibleRef.current = visible
 
   const paneId = useId()
-  const [engaged, setEngaged] = useState(Boolean(autoFocus && visible))
-  const [engageSeq, setEngageSeq] = useState(0)
+  const [focused, setFocused] = useState(Boolean(autoFocus && visible))
+  const [fitted, setFitted] = useState(false)
+  const [fitSeq, setFitSeq] = useState(0)
   const [linkError, setLinkError] = useState('')
-  const [overflowCols, setOverflowCols] = useState<number | null>(null)
+  const [overflow, setOverflow] = useState<TerminalOverflowInfo | null>(null)
 
   useOverlayLayer({
     id: `terminal-focus-${paneId}`,
     kind: 'terminal-focus',
-    active: engaged,
+    active: focused,
     blocksAppShortcuts: false,
     passthroughEscape: true,
     onDismiss: () => {},
@@ -129,15 +140,15 @@ export function TerminalPane({
   const scrollWrapToBottomNow = useCallback(() => {
     if (
       !visibleRef.current ||
-      engagedRef.current ||
+      fittedRef.current ||
       !stickWrapToBottomRef.current
     ) {
       return
     }
     const wrap = viewportWrapRef.current
     if (!wrap) return
-    const target = Math.max(0, wrap.scrollHeight - wrap.clientHeight)
-    if (target <= 0 || Math.abs(wrap.scrollTop - target) <= 1) return
+    const target = computeTerminalWrapFollowScrollTop(wrap, termRef.current)
+    if (Math.abs(wrap.scrollTop - target) <= 1) return
     programmaticWrapScrollTopRef.current = target
     wrap.scrollTop = target
   }, [])
@@ -145,7 +156,7 @@ export function TerminalPane({
   const scheduleWrapBottomScroll = useCallback(() => {
     if (
       !visibleRef.current ||
-      engagedRef.current ||
+      fittedRef.current ||
       !stickWrapToBottomRef.current
     ) {
       return
@@ -161,27 +172,18 @@ export function TerminalPane({
   const measureOverflow = useCallback(() => {
     if (
       !visibleRef.current ||
-      engagedRef.current ||
+      fittedRef.current ||
       statusRef.current !== 'attached'
     ) {
-      setOverflowCols(null)
+      setOverflow((prev) => (prev === null ? prev : null))
       return
     }
-    const wrap = viewportWrapRef.current
-    const term = termRef.current
-    if (!wrap || !term) {
-      setOverflowCols(null)
-      return
-    }
-    if (
-      wrap.clientWidth <= 0 ||
-      wrap.scrollWidth <= wrap.clientWidth + OVERFLOW_THRESHOLD_PX
-    ) {
-      setOverflowCols(null)
-      return
-    }
-    const cols = ptySizeRef.current?.cols ?? term.cols
-    setOverflowCols(cols > 0 ? cols : null)
+    const next = measureTerminalViewportOverflow(
+      viewportWrapRef.current,
+      termRef.current,
+      ptySizeRef.current,
+    )
+    setOverflow((prev) => (sameTerminalOverflow(prev, next) ? prev : next))
   }, [])
 
   const scheduleMeasureOverflow = useCallback(() => {
@@ -191,10 +193,10 @@ export function TerminalPane({
     }
     if (
       !visibleRef.current ||
-      engagedRef.current ||
+      fittedRef.current ||
       statusRef.current !== 'attached'
     ) {
-      setOverflowCols(null)
+      setOverflow((prev) => (prev === null ? prev : null))
       return
     }
     measureRafRef.current = requestAnimationFrame(() => {
@@ -209,6 +211,11 @@ export function TerminalPane({
       const cur = ptySizeRef.current
       if (!cur || cur.cols !== term.cols || cur.rows !== term.rows) {
         ptySizeRef.current = { cols: term.cols, rows: term.rows }
+        const queue = pendingLocalResizesRef.current
+        queue.push({ key: `${term.cols}x${term.rows}`, sentAt: Date.now() })
+        if (queue.length > MAX_PENDING_LOCAL_RESIZES) {
+          queue.splice(0, queue.length - MAX_PENDING_LOCAL_RESIZES)
+        }
         handle.resize(term.cols, term.rows)
       }
     },
@@ -216,7 +223,13 @@ export function TerminalPane({
   )
 
   const fitInteractive = useCallback(() => {
-    if (!visibleRef.current || pendingEngageFitRef.current !== null) return
+    if (
+      !visibleRef.current ||
+      !fittedRef.current ||
+      pendingFitRef.current !== null
+    ) {
+      return
+    }
     const container = containerRef.current
     const term = termRef.current
     const fitAddon = fitRef.current
@@ -228,36 +241,50 @@ export function TerminalPane({
     } catch {
       return
     }
-    if (!engagedRef.current) return
+    if (!fittedRef.current) return
     syncPtySize(handleRef.current, term)
   }, [syncPtySize])
 
-  const engage = useCallback(() => {
-    if (!visibleRef.current || engagedRef.current) return
+  const focusTerminal = useCallback(() => {
+    if (!visibleRef.current) return
+    const wasFocused = focusedRef.current
+    focusedRef.current = true
+    if (!wasFocused) {
+      setFocused(true)
+      handleRef.current?.focus(true)
+    }
+    termRef.current?.focus()
+  }, [])
+
+  const fitToPane = useCallback(() => {
+    if (!visibleRef.current) return
+    if (fittedRef.current) {
+      focusTerminal()
+      return
+    }
     const term = termRef.current
-    const handle = handleRef.current
     const atTermBottom = term
       ? term.buffer.active.viewportY >= term.buffer.active.baseY
       : true
     const followBottom = atTermBottom && stickWrapToBottomRef.current
-    pendingEngageFitRef.current = {
+    pendingFitRef.current = {
       followBottom,
       preserveViewportY: followBottom
         ? null
         : (term?.buffer.active.viewportY ?? null),
     }
     cancelWrapBottomScroll()
-    engagedRef.current = true
-    setEngaged(true)
-    setEngageSeq((n) => n + 1)
-    setOverflowCols(null)
+    fittedRef.current = true
+    setFitted(true)
+    setFitSeq((n) => n + 1)
+    setOverflow(null)
     if (viewportWrapRef.current) {
       programmaticWrapScrollTopRef.current = null
       viewportWrapRef.current.scrollLeft = 0
       viewportWrapRef.current.scrollTop = 0
     }
-    handle?.focus(true)
-  }, [cancelWrapBottomScroll])
+    focusTerminal()
+  }, [cancelWrapBottomScroll, focusTerminal])
 
   const clearTerminalScreen = useCallback(() => {
     const term = termRef.current
@@ -278,7 +305,7 @@ export function TerminalPane({
   const appearance = useTerminalAppearance({
     compact,
     termRef,
-    engagedRef,
+    fittedRef,
     visibleRef,
     fitInteractive,
     scheduleMeasureOverflow,
@@ -376,7 +403,7 @@ export function TerminalPane({
           return
         }
         refreshTerminalFontMetrics(term, readAppearance().fontFamily)
-        if (engagedRef.current) {
+        if (fittedRef.current) {
           fitInteractive()
         } else {
           term.refresh(0, Math.max(0, term.rows - 1))
@@ -393,6 +420,20 @@ export function TerminalPane({
     window.addEventListener('keyup', onWindowKey, true)
     window.addEventListener('blur', onWindowBlur)
 
+    const forwardInput = (data: string) => {
+      if (!visibleRef.current) return
+      if (!focusedRef.current) focusTerminal()
+      if (!fittedRef.current) {
+        revealTerminalWrapCursor(
+          viewportWrapRef.current,
+          term,
+          programmaticWrapScrollTopRef,
+          stickWrapToBottomRef,
+        )
+      }
+      handleRef.current?.write(data)
+    }
+
     term.attachCustomKeyEventHandler(
       createTerminalKeyHandler({
         isMac,
@@ -404,11 +445,7 @@ export function TerminalPane({
         copyText: (text) => {
           void navigator.clipboard?.writeText(text)
         },
-        sendData: (data) => {
-          if (!visibleRef.current) return
-          if (!engagedRef.current) engage()
-          handleRef.current?.write(data)
-        },
+        sendData: forwardInput,
         clearTerminal: () => {
           if (!visibleRef.current) return
           clearTerminalScreen()
@@ -420,11 +457,7 @@ export function TerminalPane({
       }),
     )
 
-    const dataSub = term.onData((data) => {
-      if (!visibleRef.current) return
-      if (!engagedRef.current) engage()
-      handleRef.current?.write(data)
-    })
+    const dataSub = term.onData(forwardInput)
 
     const textarea = term.textarea
     const onFocus = () => {
@@ -432,18 +465,24 @@ export function TerminalPane({
         term.textarea?.blur()
         return
       }
-      engage()
+      const wasFocused = focusedRef.current
+      focusedRef.current = true
+      if (!wasFocused) {
+        setFocused(true)
+        handleRef.current?.focus(true)
+      }
     }
     const onBlur = () => {
       if (!visibleRef.current) return
-      const wasEngaged = engagedRef.current
-      pendingEngageFitRef.current = null
-      engagedRef.current = false
-      setEngaged(false)
-      if (wasEngaged) {
+      const wasFocused = focusedRef.current
+      focusedRef.current = false
+      setFocused(false)
+      if (wasFocused) {
         handleRef.current?.focus(false)
       }
-      scheduleMeasureOverflow()
+      if (!fittedRef.current) {
+        scheduleMeasureOverflow()
+      }
     }
     textarea?.addEventListener('focus', onFocus)
     textarea?.addEventListener('blur', onBlur)
@@ -451,8 +490,7 @@ export function TerminalPane({
     const viewportWrap = viewportWrapRef.current
     const resizeObserver = new ResizeObserver(() => {
       if (!visibleRef.current) return
-      // On herdr-core v0.1.23, RESIZE calls touch() immediately; only resize when actively engaged.
-      if (!engagedRef.current) {
+      if (!fittedRef.current) {
         scheduleMeasureOverflow()
         if (stickWrapToBottomRef.current) {
           scheduleWrapBottomScroll()
@@ -492,8 +530,8 @@ export function TerminalPane({
   }, [
     cancelWrapBottomScroll,
     clearTerminalScreen,
-    engage,
     fitInteractive,
+    focusTerminal,
     handleResultsChanged,
     isMac,
     openFind,
@@ -506,26 +544,27 @@ export function TerminalPane({
   const { status, statusDetail, triggerReconnect } = useTerminalAttach({
     address,
     termRef,
-    fitRef,
-    viewportWrapRef,
     handleRef,
     autoFocusRef,
     visibleRef,
-    engagedRef,
+    focusedRef,
+    fittedRef,
+    pendingFitRef,
+    pendingLocalResizesRef,
     statusRef,
     ptySizeRef,
     stickWrapToBottomRef,
     programmaticWrapScrollTopRef,
     savedScrollRef,
     fontsLoadedBeforeAttachRef,
-    setEngaged,
-    setOverflowCols,
+    setFocused,
+    setFitted,
+    setOverflow,
     setLinkError,
     getProfileSnapshot,
     getEffectiveAppearanceMode,
     loadProfile,
     applyAppearance,
-    syncPtySize,
     scheduleMeasureOverflow,
     scheduleWrapBottomScroll,
   })
@@ -544,17 +583,21 @@ export function TerminalPane({
         term,
         wrap,
         stickWrapToBottomRef.current,
+        fittedRef.current,
       )
       cancelWrapBottomScroll()
       if (measureRafRef.current !== null) {
         cancelAnimationFrame(measureRafRef.current)
         measureRafRef.current = null
       }
-      pendingEngageFitRef.current = null
-      engagedRef.current = false
-      setEngaged(false)
-      setOverflowCols(null)
-      handleRef.current?.focus(false)
+      pendingFitRef.current = null
+      const wasFocused = focusedRef.current
+      focusedRef.current = false
+      setFocused(false)
+      setOverflow(null)
+      if (wasFocused) {
+        handleRef.current?.focus(false)
+      }
       dismissFind()
       const activeEl = document.activeElement
       if (
@@ -574,33 +617,36 @@ export function TerminalPane({
       wrap,
       saved,
       autoFocus: autoFocusRef.current,
+      fitted: fittedRef.current,
       stickWrapToBottom: stickWrapToBottomRef,
       programmaticWrapScrollTop: programmaticWrapScrollTopRef,
-      engage,
+      focusTerminal,
+      fitInteractive,
       scheduleWrapBottomScroll,
       scheduleMeasureOverflow,
     })
   }, [
     cancelWrapBottomScroll,
     dismissFind,
-    engage,
+    fitInteractive,
+    focusTerminal,
     scheduleMeasureOverflow,
     scheduleWrapBottomScroll,
     visible,
   ])
 
-  // Fit & resize once AFTER `engaged` commits `overflow-hidden` to DOM (removing classic
-  // scrollbar gutters before measuring so clicking or ⌘J-engaging emits strictly 1 RESIZE).
+  // Fit & resize once AFTER `fitted` commits `overflow-hidden` to DOM (removing classic
+  // scrollbar gutters before measuring so clicking `Fit width` emits strictly 1 RESIZE).
   useLayoutEffect(() => {
-    void engageSeq
-    const pending = pendingEngageFitRef.current
+    void fitSeq
+    const pending = pendingFitRef.current
     if (!pending) return
-    if (!visible || !engagedRef.current) {
-      pendingEngageFitRef.current = null
+    if (!visible || !fittedRef.current) {
+      pendingFitRef.current = null
       return
     }
-    if (!engaged) return
-    pendingEngageFitRef.current = null
+    if (!fitted) return
+    pendingFitRef.current = null
     const term = termRef.current
     const fitAddon = fitRef.current
     if (!term || !fitAddon) return
@@ -618,23 +664,22 @@ export function TerminalPane({
     } else if (pending.preserveViewportY !== null) {
       term.scrollToLine(pending.preserveViewportY)
     }
-  }, [engaged, engageSeq, syncPtySize, visible])
+  }, [fitted, fitSeq, syncPtySize, visible])
 
-  // Re-evaluate unfocused horizontal overflow whenever engagement or attach status changes.
+  // Re-evaluate overflow whenever pane-fit mode, visibility, or attach status changes.
   useEffect(() => {
-    if (!visible || engaged || status !== 'attached') {
-      setOverflowCols(null)
+    if (!visible || fitted || status !== 'attached') {
+      setOverflow(null)
       return
     }
     scheduleMeasureOverflow()
-  }, [visible, engaged, status, scheduleMeasureOverflow])
+  }, [visible, fitted, status, scheduleMeasureOverflow])
 
-  // Engage cleanly when `autoFocus` flips to true on an already-mounted visible terminal pane.
+  // Focus cleanly (without resizing PTY) when `autoFocus` flips to true on an already-mounted visible pane.
   useEffect(() => {
-    if (!autoFocus || !visible || engagedRef.current) return
-    termRef.current?.focus()
-    engage()
-  }, [autoFocus, visible, engage])
+    if (!autoFocus || !visible || focusedRef.current) return
+    focusTerminal()
+  }, [autoFocus, visible, focusTerminal])
 
   return (
     <div
@@ -656,14 +701,11 @@ export function TerminalPane({
         statusDetail={statusDetail}
         linkError={linkError}
         surface={surface}
-        showFitPill={!find.open && visible && !engaged && status === 'attached'}
-        overflowCols={overflowCols}
+        showFitPill={!find.open && visible && !fitted && status === 'attached'}
+        overflow={overflow}
         onReconnect={triggerReconnect}
         onDismissLinkError={() => setLinkError('')}
-        onFitWidth={() => {
-          engage()
-          termRef.current?.focus()
-        }}
+        onFitWidth={fitToPane}
       />
       <TerminalFindBar
         open={find.open}
@@ -686,27 +728,25 @@ export function TerminalPane({
         tabIndex={-1}
         className={cn(
           styles.viewportWrap,
-          !engaged && styles.viewportWrapScrollable,
+          !fitted && styles.viewportWrapScrollable,
         )}
         style={
-          !engaged
+          !fitted
             ? { scrollbarColor: `${surface.borderColor} transparent` }
             : undefined
         }
-        data-terminal-engaged={engaged ? 'true' : 'false'}
+        data-terminal-fitted={fitted ? 'true' : 'false'}
+        data-terminal-focused={focused ? 'true' : 'false'}
         onScroll={(event) => {
-          if (!visibleRef.current || engagedRef.current) return
+          if (!visibleRef.current || fittedRef.current) return
           const wrap = event.currentTarget
-          const programmaticTarget = programmaticWrapScrollTopRef.current
-          if (
-            programmaticTarget !== null &&
-            Math.abs(wrap.scrollTop - programmaticTarget) <= 2
-          ) {
-            programmaticWrapScrollTopRef.current = null
-            return
-          }
+          const target = programmaticWrapScrollTopRef.current
           programmaticWrapScrollTopRef.current = null
-          stickWrapToBottomRef.current = isViewportWrapAtBottom(wrap)
+          if (target !== null && Math.abs(wrap.scrollTop - target) <= 2) return
+          stickWrapToBottomRef.current = isViewportWrapFollowing(
+            wrap,
+            termRef.current,
+          )
         }}
         onKeyDown={(event) => {
           if (!visibleRef.current || event.defaultPrevented) return
@@ -731,26 +771,14 @@ export function TerminalPane({
         }}
         onPointerDown={(event) => {
           if (!visibleRef.current) return
-          const wrap = event.currentTarget
-          if (
-            isPointerOnViewportScrollbar(
-              {
-                rect: wrap.getBoundingClientRect(),
-                clientLeft: wrap.clientLeft,
-                clientTop: wrap.clientTop,
-                clientWidth: wrap.clientWidth,
-                clientHeight: wrap.clientHeight,
-                scrollWidth: wrap.scrollWidth,
-                scrollHeight: wrap.scrollHeight,
-              },
+          const onScrollbar =
+            !fittedRef.current &&
+            isPointerOnElementScrollbar(
+              event.currentTarget,
               event.clientX,
               event.clientY,
             )
-          ) {
-            return
-          }
-          engage()
-          termRef.current?.focus()
+          if (!onScrollbar) focusTerminal()
         }}
       >
         <div

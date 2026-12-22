@@ -682,13 +682,24 @@ describe('Host Bridge isolation, auth, binary PTY, pairing QR, and LaunchAgent',
         keys: [],
       }),
     ).toThrow('non-empty array')
+    expect(
+      parseContractRequest(herdr, {
+        method: 'attach',
+        streamId: 's1',
+        opts: { terminal: 't1', cols: 0, rows: 0, resumed: true },
+      }),
+    ).toEqual({
+      method: 'attach',
+      streamId: 's1',
+      opts: { terminal: 't1', cols: 0, rows: 0, resumed: true },
+    })
     expect(() =>
       parseContractRequest(herdr, {
         method: 'attach',
         streamId: 's1',
         opts: { terminal: 't1', cols: 0, rows: 24 },
       }),
-    ).toThrow('cols must be an integer')
+    ).toThrow('cols and rows must both be 0')
     expect(() =>
       validateAttachControlPayload({
         type: 'write',
@@ -696,6 +707,27 @@ describe('Host Bridge isolation, auth, binary PTY, pairing QR, and LaunchAgent',
         data: new Uint8Array(16 * 1024 * 1024 + 1),
       }),
     ).toThrow('frame limit')
+    expect(
+      validateAttachControlPayload({
+        type: 'resize',
+        streamId: 's1',
+        cols: 0,
+        rows: 0,
+      }),
+    ).toEqual({
+      type: 'resize',
+      streamId: 's1',
+      cols: 0,
+      rows: 0,
+    })
+    expect(() =>
+      validateAttachControlPayload({
+        type: 'resize',
+        streamId: 's1',
+        cols: 0,
+        rows: 24,
+      }),
+    ).toThrow('cols and rows must both be 0')
     expect(() =>
       validateAttachControlPayload({
         type: 'resize',

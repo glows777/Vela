@@ -1,5 +1,5 @@
 /**
- * Status, link-error, and unfocused `Fit width` overlay chrome for `TerminalPane`.
+ * Status, link-error, and `Fit width` overlay chrome for `TerminalPane`.
  */
 
 import { MoveHorizontal, X } from 'lucide-react'
@@ -7,6 +7,7 @@ import { cn } from '../ui/cn.ts'
 import { terminalStyles as styles } from './herdr-chat-styles.ts'
 import type { TerminalAttachStatus } from './terminal-attach-hook.ts'
 import type { ResolvedTerminalSurface } from './terminal-theme.ts'
+import type { TerminalOverflowInfo } from './terminal-viewport-helpers.ts'
 
 export function TerminalPaneChrome({
   status,
@@ -14,7 +15,7 @@ export function TerminalPaneChrome({
   linkError,
   surface,
   showFitPill,
-  overflowCols,
+  overflow,
   onReconnect,
   onDismissLinkError,
   onFitWidth,
@@ -24,7 +25,7 @@ export function TerminalPaneChrome({
   linkError: string
   surface: ResolvedTerminalSurface
   showFitPill: boolean
-  overflowCols: number | null
+  overflow: TerminalOverflowInfo | null
   onReconnect: () => void
   onDismissLinkError: () => void
   onFitWidth: () => void
@@ -95,7 +96,7 @@ export function TerminalPaneChrome({
           </button>
         </div>
       ) : null}
-      {showFitPill && overflowCols !== null ? (
+      {showFitPill && overflow !== null ? (
         <button
           type="button"
           className={styles.fitPill}
@@ -105,9 +106,10 @@ export function TerminalPaneChrome({
             color: surface.mutedForeground,
           }}
           data-terminal-fit-pill="true"
-          data-terminal-overflow-cols={String(overflowCols)}
-          title={`Terminal is ${overflowCols} columns wide — click to fit this pane`}
-          aria-label={`Fit width (${overflowCols} columns)`}
+          data-terminal-overflow-cols={String(overflow.cols)}
+          data-terminal-overflow-rows={String(overflow.rows)}
+          title={`Terminal is ${overflow.cols}×${overflow.rows} (${overflow.cols} columns) — click to fit this pane`}
+          aria-label={`Fit width (${overflow.cols} columns)`}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={onFitWidth}
         >
