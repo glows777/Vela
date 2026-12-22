@@ -21,6 +21,7 @@ import { ReplyText } from '../components/streaming-markdown.tsx'
 import { ThinkingBlock } from '../components/thinking-block.tsx'
 import { LIVE_THINKING_BLOCK } from '../components/thinking-state.ts'
 import { formatClock } from '../format.ts'
+import { VelaUiPreparing } from '../intelligent-ui/fluid-slot.tsx'
 import type { DisplayMessage } from '../session/native-replies.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { resolveHerdrLiveStatus, StatusMark } from '../ui/status-mark.tsx'
@@ -31,6 +32,7 @@ import {
 } from './herdr-attachment-chips.tsx'
 import { chatStyles } from './herdr-chat-styles.ts'
 import type { extractHcReports } from './herdr-hc-reports.ts'
+import { maskScrapedIntelligentUiPreview } from './herdr-live-iui-mask.ts'
 import {
   type HerdrRevealStore,
   useHerdrRevealSnapshot,
@@ -160,11 +162,13 @@ function HerdrLivePreviewTurn({
   const thinkingBody = HIDDEN_THINKING_LABEL_RE.test(trimmedThinking)
     ? ''
     : trimmedThinking
-  const thinkingActive = !text && phase === 'streaming'
+  const { prose, maskedIntelligentUi } = maskScrapedIntelligentUiPreview(text)
+  const hasVisibleReply = Boolean(prose || maskedIntelligentUi)
+  const thinkingActive = !hasVisibleReply && phase === 'streaming'
   const showThinking = Boolean(
     thinkingBody || (trimmedThinking && thinkingActive),
   )
-  if (!text && !showThinking) return null
+  if (!hasVisibleReply && !showThinking) return null
   return (
     <article
       className={styles.assistant}
@@ -188,15 +192,20 @@ function HerdrLivePreviewTurn({
           blockId={LIVE_THINKING_BLOCK}
         />
       ) : null}
-      {text ? (
+      {prose ? (
         <ReplyText
-          text={text}
+          text={prose}
           live
           inLiveTurn
           sessionId={sessionId}
           runId={runId}
           blockKey="herdr-live-preview"
         />
+      ) : null}
+      {maskedIntelligentUi ? (
+        <div>
+          <VelaUiPreparing />
+        </div>
       ) : null}
     </article>
   )

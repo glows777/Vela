@@ -399,4 +399,67 @@ function calc(load) {
       'At **400 rps** you need **3 pods**.',
     ])
   })
+
+  test('streams <Markdown> template prose incrementally in QuickJS across completed and unclosed template interpolations', async () => {
+    const pool = trackedPool()
+    const full = `const [rps, setRps] = useState(400)
+const [tier, setTier] = useState('balanced')
+const pods = Math.max(2, Math.ceil(rps / 180))
+const monthly = pods * 48
+return (
+  <Stack gap="md">
+    <Slider label="Peak load" value={rps} min={100} max={1000} onChange={setRps} />
+    <Markdown>{\`At **\${rps} rps** the *\${tier}* tier needs **\${pods} pods** (\\\`$\${monthly}/mo\\\`) and stays under budget.\`}</Markdown>
+  </Stack>
+)
+`
+    const mdStart = full.indexOf('<Markdown>')
+    const checkpoints = [
+      // Mid-first interpolation `${rps` -> shows `At **`
+      full.indexOf('rps} rps**') + 2,
+      // After `${rps} rps** the *` before `${tier}` completes -> shows `At **400 rps** the *`
+      full.indexOf('tier}*') + 2,
+      // After `${pods} pods**` inside escaped backtick code span
+      full.indexOf('monthly}/mo') + 3,
+      // Near end of template before closing `` `}` ``
+      full.indexOf('under budget') + 'under'.length,
+      // Full settled view
+      full.length,
+    ]
+
+    expect(mdStart).toBeGreaterThan(0)
+    const renderedTexts: string[] = []
+    for (let i = 0; i < checkpoints.length; i++) {
+      const cut = checkpoints[i]!
+      const res = await pool.render({
+        instanceId: 'md-stream-grow',
+        scope: 'test:md',
+        source: full.slice(0, cut),
+        streaming: i < checkpoints.length - 1,
+      })
+      expect(res.status).toBe('ready')
+      expect(res.stale).toBeFalsy()
+      const mdNode = findNode(res.tree?.root, 'Markdown')
+      expect(mdNode).not.toBeNull()
+      renderedTexts.push(mdNode!.children.join(''))
+    }
+
+    expect(renderedTexts[0]).toBe('At **')
+    expect(renderedTexts[1]).toBe('At **400 rps** the *')
+    expect(renderedTexts[2]).toBe(
+      'At **400 rps** the *balanced* tier needs **3 pods** (`$',
+    )
+    expect(renderedTexts[3]).toBe(
+      'At **400 rps** the *balanced* tier needs **3 pods** (`$144/mo`) and stays under',
+    )
+    expect(renderedTexts[4]).toBe(
+      'At **400 rps** the *balanced* tier needs **3 pods** (`$144/mo`) and stays under budget.',
+    )
+    for (let i = 1; i < renderedTexts.length; i++) {
+      expect(renderedTexts[i]!.length).toBeGreaterThan(
+        renderedTexts[i - 1]!.length,
+      )
+      expect(renderedTexts[i]!.startsWith(renderedTexts[i - 1]!)).toBe(true)
+    }
+  })
 })

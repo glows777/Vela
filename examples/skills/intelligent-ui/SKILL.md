@@ -57,7 +57,7 @@ Shared enums: `tone = "neutral" | "muted" | "accent" | "positive" | "warning" | 
 2. **No invented image URLs**: Draw concept visuals with `Svg`, `Chart`, `Steps`, or `mermaid`.
 3. **Zero dead controls**: Every interactive control must update live derived output or pair with a `Button` calling `sendToAgent(...)` / `copyText(...)`. Skip redundant outer `Card` wrappers around the root `Stack`.
 4. **Prefer inline `vela-ui` over HTML artifacts — even inside CLI / Herdr panes**: Vela Desktop and iOS 26 render ```` ```vela-ui ```` directly from CLI agent transcripts (`claude`, `codex`, `pi`, `agy`, `vela`). Do **not** switch to standalone HTML files or external browser-artifact publishers (such as `publish_artifact`) just because your CLI wrapper says replies are read in a terminal or editor; the brief prose above the fence already covers plain-terminal readers.
-5. **Fast first frame**: Keep only `useState` and the main controls above `return (<Stack>...)`; declare derived math and view helpers as `function calc(...) { ... }` / `function Plan(...) { ... }` BELOW the return (Example 1). Hoisting makes them available, and the controls stream in before the helpers finish.
+5. **Streaming-first top-down order**: Declare only compact `useState` and short inline derived `const`s (<= 8 lines total; no large upfront data tables or bottom-hoisted helpers) before `return (<Stack gap="md">...</Stack>)`. Write JSX strictly top-down with zero forward references to functions or components declared below `return (...)`, so every control (`Tabs` → `Slider` → `Markdown` → `Grid` → `Chart` → `Button`) glides in one by one while streaming (Example 1).
 6. **Micro-interactions welcome**: A compact 5–15 line view (e.g. `Tabs` + `<Markdown>` command switcher, unit converter) often clarifies better than a dashboard; do not over-build. Use `<Markdown>` for live prose instead of stitching `Text` fragments.
 - **When NOT to use `vela-ui`**: Use ```` ```mermaid ```` for flowcharts/sequence/state/ER diagrams; use HTML/Artifact views only for 3D/Canvas/Web Audio, multi-file apps, or full-page tools that exceed the 19 primitives.
 
@@ -68,38 +68,26 @@ Shared enums: `tone = "neutral" | "muted" | "accent" | "positive" | "warning" | 
 ```vela-ui
 const [rps, setRps] = useState(400)
 const [tier, setTier] = useState('balanced')
+const pods = Math.max(2, Math.ceil((rps * (tier === 'fast' ? 1.5 : tier === 'lean' ? 0.7 : 1)) / 180))
+const p95At = (load) => Math.round(28 + (load / (pods * 180)) * 42)
+const p95 = p95At(rps)
+const monthly = pods * 48
 return (
   <Stack gap="md">
     <Tabs value={tier} onChange={setTier} items={[{ id: 'lean', label: 'Lean' }, { id: 'balanced', label: 'Balanced' }, { id: 'fast', label: 'Headroom' }]} />
     <Slider label="Peak load" value={rps} min={100} max={1000} step={50} unit=" rps" onChange={setRps} />
-    <Plan rps={rps} tier={tier} />
+    <Markdown>{`At **${rps} rps** the *${tier}* tier needs **${pods} pods** (\`$${monthly}/mo\`) and ${p95 <= 60 ? 'meets' : '**misses**'} the 60 ms p95 SLO.`}</Markdown>
+    <Grid cols={3} gap="sm">
+      <Metric label="Replicas" value={`${pods} pods`} />
+      <Metric label="Est. p95" value={`${p95} ms`} tone={p95 <= 60 ? 'positive' : 'warning'} />
+      <Metric label="Monthly" value={`$${monthly}`} />
+    </Grid>
+    <Chart type="bar" data={[200, 400, 600, 800, 1000].map((load) => ({ load: `${load}`, p95: p95At(load) }))} xKey="load" series={[{ key: 'p95', label: 'p95 (ms)', tone: 'accent' }]} referenceLine={{ value: 60, label: '60ms SLO', tone: 'positive' }} height={150} />
+    <Row justify="end" gap="sm">
+      <Button variant="primary" onClick={() => sendToAgent(`Apply ${tier} profile: ${pods} pods for ${rps} rps (~$${monthly}/mo)`)}>Apply sizing</Button>
+    </Row>
   </Stack>
 )
-// Hoisted helpers stream last; the controls above render first.
-function Plan({ rps, tier }) {
-  const { pods, p95, monthly, data } = calc(rps, tier)
-  return (
-    <Stack gap="md">
-      <Markdown>{`At **${rps} rps** the *${tier}* tier needs **${pods} pods** (\`$${monthly}/mo\`) and ${p95 <= 60 ? 'meets' : '**misses**'} the 60 ms p95 SLO.`}</Markdown>
-      <Grid cols={3} gap="sm">
-        <Metric label="Replicas" value={`${pods} pods`} />
-        <Metric label="Est. p95" value={`${p95} ms`} tone={p95 <= 60 ? 'positive' : 'warning'} />
-        <Metric label="Monthly" value={`$${monthly}`} />
-      </Grid>
-      <Chart type="bar" data={data} xKey="load" series={[{ key: 'p95', label: 'p95 (ms)', tone: 'accent' }]} referenceLine={{ value: 60, label: '60ms SLO', tone: 'positive' }} height={150} />
-      <Row justify="end" gap="sm">
-        <Button variant="primary" onClick={() => sendToAgent(`Apply ${tier} profile: ${pods} pods for ${rps} rps (~$${monthly}/mo)`)}>Apply sizing</Button>
-      </Row>
-    </Stack>
-  )
-}
-function calc(rps, tier) {
-  const mult = tier === 'fast' ? 1.5 : tier === 'lean' ? 0.7 : 1
-  const pods = Math.max(2, Math.ceil((rps * mult) / 180))
-  const p95At = (load) => Math.round(28 + (load / (pods * 180)) * 42)
-  const data = [200, 400, 600, 800, 1000].map((load) => ({ load: `${load}`, p95: p95At(load) }))
-  return { pods, p95: p95At(rps), monthly: pods * 48, data }
-}
 ```
 
 ### 2. Decision Picker (`Choice` + `Diff` + `sendToAgent`)
