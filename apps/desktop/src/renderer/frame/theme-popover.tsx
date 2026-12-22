@@ -20,29 +20,20 @@ import {
   THEME_PRESET_LIST,
 } from '../../shared/theme-palettes.ts'
 import { errorMessage } from '../errors.ts'
+import { useI18n } from '../i18n.tsx'
 import { useResolvedThemeMode } from '../theme.ts'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import { hasUnmanagedOpenDialog, useOverlayLayer } from '../ui/overlay-stack.ts'
 import { styles } from './theme-popover-styles.ts'
 
-const MODE_OPTIONS: readonly { value: ThemePreference; label: string }[] = [
-  { value: 'system', label: 'Auto' },
-  { value: 'light', label: 'Light' },
-  { value: 'dark', label: 'Dark' },
-  { value: 'high-contrast', label: 'HC' },
-]
-
-const CHAT_SIZE_OPTIONS: readonly {
-  value: ChatTextSize
-  label: string
-  title: string
-}[] = [
-  { value: 'small', label: 'S', title: 'Small (12px)' },
-  { value: 'default', label: 'M', title: 'Default (14px)' },
-  { value: 'large', label: 'L', title: 'Large (16px)' },
-  { value: 'xl', label: 'XL', title: 'Extra large (18px)' },
-]
+const PRESET_DESC_KEYS = {
+  mono: 'nav.theme.presetDesc.mono',
+  vela: 'nav.theme.presetDesc.vela',
+  linen: 'nav.theme.presetDesc.linen',
+  pacific: 'nav.theme.presetDesc.pacific',
+  dusk: 'nav.theme.presetDesc.dusk',
+} as const
 
 const CHAT_SIZE_PX: Record<ChatTextSize, number> = {
   small: 12,
@@ -70,6 +61,7 @@ export function ThemePopover({
   onUpdateChatTextSize?: (chatTextSize: ChatTextSize) => unknown
   onOpenSettings?: () => void
 }) {
+  const { t } = useI18n()
   const reduced = useReducedMotion() ?? false
   const [open, setOpen] = useState(false)
   const [error, setError] = useState('')
@@ -109,7 +101,7 @@ export function ThemePopover({
     if (!trigger) return
     const rect = trigger.getBoundingClientRect()
     const asideRect = trigger
-      .closest('aside[aria-label="Sidebar"]')
+      .closest('aside[data-vela-sidebar="true"], aside[aria-label="Sidebar"]')
       ?.getBoundingClientRect()
     const anchorLeft = asideRect ? asideRect.left + 8 : rect.left - 180
     const left = Math.max(
@@ -165,17 +157,36 @@ export function ThemePopover({
   const activeAccent = normalizeThemeAccent(appearance.themeAccent) ?? ''
   const hasCustomAccent = Boolean(activeAccent)
   const isHighContrast = resolvedMode === 'high-contrast'
+  const modeOptions: readonly { value: ThemePreference; label: string }[] = [
+    { value: 'system', label: t('nav.theme.modeAuto') },
+    { value: 'light', label: t('nav.theme.modeLight') },
+    { value: 'dark', label: t('nav.theme.modeDark') },
+    { value: 'high-contrast', label: t('nav.theme.modeHighContrastShort') },
+  ]
+  const chatSizeOptions: readonly {
+    value: ChatTextSize
+    label: string
+    title: string
+  }[] = [
+    { value: 'small', label: 'S', title: t('nav.theme.textSizeSmall') },
+    { value: 'default', label: 'M', title: t('nav.theme.textSizeDefault') },
+    { value: 'large', label: 'L', title: t('nav.theme.textSizeLarge') },
+    { value: 'xl', label: 'XL', title: t('nav.theme.textSizeXl') },
+  ]
   const presetLabel =
     THEME_PRESET_LIST.find((item) => item.id === activePreset)?.label ?? 'Mono'
   const modeLabel = isHighContrast
-    ? 'High contrast'
+    ? t('nav.theme.modeHighContrast')
     : resolvedMode === 'dark'
-      ? 'Dark'
-      : 'Light'
+      ? t('nav.theme.modeDark')
+      : t('nav.theme.modeLight')
   const summaryLabel = isHighContrast
-    ? 'High contrast'
+    ? t('nav.theme.modeHighContrast')
     : hasCustomAccent
-      ? `Custom ${activeAccent.toUpperCase()} · ${modeLabel}`
+      ? t('nav.theme.summaryCustom', {
+          hex: activeAccent.toUpperCase(),
+          mode: modeLabel,
+        })
       : `${presetLabel} · ${modeLabel}`
 
   const selectPreset = (presetId: ThemePresetId) => {
@@ -192,10 +203,10 @@ export function ThemePopover({
         ref={triggerRef}
         type="button"
         className={styles.trigger}
-        aria-label="Appearance"
+        aria-label={t('nav.theme.appearance')}
         aria-haspopup="dialog"
         aria-expanded={open}
-        title="Appearance & theme"
+        title={t('nav.theme.triggerTitle')}
         onClick={() => {
           if (open) closePopover(false)
           else setOpen(true)
@@ -210,7 +221,7 @@ export function ThemePopover({
                 <motion.div
                   ref={panelRef}
                   role="dialog"
-                  aria-label="Appearance switcher"
+                  aria-label={t('nav.theme.switcherAria')}
                   data-overlay-layer="popover"
                   data-update-blocked="false"
                   tabIndex={-1}
@@ -250,34 +261,36 @@ export function ThemePopover({
                   }
                 >
                   <div className={styles.head}>
-                    <span>Appearance</span>
+                    <span>{t('nav.theme.appearance')}</span>
                     <span className={styles.summary}>{summaryLabel}</span>
                   </div>
 
                   <MacSegmented
-                    label="Theme mode"
+                    label={t('nav.theme.modeLabel')}
                     value={appearance.theme}
-                    options={MODE_OPTIONS}
+                    options={modeOptions}
                     fullWidth
                     onChange={(theme) => commitUpdate({ theme })}
                   />
 
                   <fieldset
                     className={styles.presetRow}
-                    aria-label="Theme presets"
+                    aria-label={t('nav.theme.presetsAria')}
                   >
                     {THEME_PRESET_LIST.map((preset) => {
                       const selected =
                         resolvedMode !== 'high-contrast' &&
                         !hasCustomAccent &&
                         activePreset === preset.id
+                      const descKey = PRESET_DESC_KEYS[preset.id]
+                      const desc = descKey ? t(descKey) : preset.description
                       return (
                         <button
                           key={preset.id}
                           type="button"
                           className={styles.presetBtn}
                           aria-pressed={selected}
-                          title={`${preset.label} — ${preset.description}`}
+                          title={`${preset.label} — ${desc}`}
                           onClick={() => selectPreset(preset.id)}
                         >
                           <span
@@ -304,15 +317,15 @@ export function ThemePopover({
                       <div className={styles.divider} aria-hidden="true" />
                       <div className={styles.sizeBlock}>
                         <div className={styles.sizeHead}>
-                          <span>Text size</span>
+                          <span>{t('nav.theme.textSize')}</span>
                           <span className={styles.sizeValue}>
                             {CHAT_SIZE_PX[chatTextSize]}px
                           </span>
                         </div>
                         <MacSegmented
-                          label="Text size"
+                          label={t('nav.theme.textSize')}
                           value={chatTextSize}
-                          options={CHAT_SIZE_OPTIONS}
+                          options={chatSizeOptions}
                           fullWidth
                           onChange={(next) => {
                             setError('')
@@ -338,7 +351,7 @@ export function ThemePopover({
                           onOpenSettings()
                         }}
                       >
-                        <span>Custom color in Settings</span>
+                        <span>{t('nav.theme.customColorLink')}</span>
                         <ArrowRight size={12} aria-hidden="true" />
                       </button>
                     </>

@@ -1,5 +1,7 @@
 import type { Session } from '../../shared/bridge.ts'
+import { createTranslator } from '../../shared/i18n/index.ts'
 import type { CheckoutPreview } from '../../shared/worktree.ts'
+import { getLocaleState } from '../i18n.tsx'
 
 export type CheckoutQuestion = {
   session: Session
@@ -21,6 +23,13 @@ export function confirmCheckout(
 ) {
   return new Promise<CheckoutPreview | undefined>((resolve, reject) => {
     if (show) show({ session, action, finish: resolve })
-    else reject(Error('Worktree confirmation is unavailable.'))
+    else
+      reject(
+        Error(
+          createTranslator(getLocaleState().locale)(
+            'chat.checkout.confirmationUnavailable',
+          ),
+        ),
+      )
   })
 }

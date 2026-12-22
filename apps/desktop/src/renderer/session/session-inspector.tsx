@@ -28,9 +28,11 @@ import {
   ResizableRightDrawer,
   useResizableRightDrawer,
 } from '../components/resizable-right-drawer.tsx'
+import { levelName } from '../components/thinking-slider.tsx'
 import { TodoCard } from '../components/todo-card.tsx'
 import { extractLatestSessionTodos } from '../components/todo-model.ts'
 import { shortHomePath, visibleMessages } from '../format.ts'
+import { useI18n } from '../i18n.tsx'
 import { ChangePanel } from '../inspector/change-panel.tsx'
 import { CommitPanel } from '../inspector/commit-panel.tsx'
 import { FilesPanel } from '../inspector/files-panel.tsx'
@@ -124,6 +126,7 @@ export function SessionInspector({
   onBackToMain?: () => void
   onMentionFile?: (relPath: string) => void
 }) {
+  const { locale, t } = useI18n()
   const navigation = useContext(InspectorNavigation)
   const [localTab, setLocalTab] = useState<InspectorTab>('Overview')
   const tab = navigation?.tab ?? localTab
@@ -258,7 +261,7 @@ export function SessionInspector({
     if (compacting) return
     if (info && info.usage.tokens === 0) {
       setError('')
-      setCompactNote('Nothing to compact')
+      setCompactNote(t('chat.inspector.nothingToCompact'))
       return
     }
     const targetId = session.sessionId
@@ -268,7 +271,11 @@ export function SessionInspector({
     try {
       const compacted = await compactDesktopSession(targetId)
       if (activeSessionRef.current !== targetId) return
-      setCompactNote(compacted ? '✓ Compacted' : 'Nothing to compact')
+      setCompactNote(
+        compacted
+          ? t('chat.inspector.compacted')
+          : t('chat.inspector.nothingToCompact'),
+      )
       await refresh()
     } catch (cause) {
       if (activeSessionRef.current === targetId) {
@@ -286,7 +293,8 @@ export function SessionInspector({
       ? project.location?.environment
       : undefined) ??
     'local'
-  const envLabel = envName === 'local' ? 'Local' : `Docker · ${envName}`
+  const envLabel =
+    envName === 'local' ? t('common.channel.local') : `Docker · ${envName}`
   const isLocalWorkspace = session.channel === 'local' && envName === 'local'
   const workspaceTarget = useMemo(
     () => ({ kind: 'session' as const, sessionId: session.sessionId }),
@@ -411,9 +419,9 @@ export function SessionInspector({
         className={cn(styles.inspector, maximized && styles.inspectorMaximized)}
         width={maximized || isOverlay ? undefined : drawer.width}
         data-inspector-maximized={maximized ? 'true' : undefined}
-        aria-label="Inspector"
+        aria-label={t('chat.inspector.aria')}
         resizerHidden={drawer.resizerHidden}
-        resizerLabel="Resize inspector panel"
+        resizerLabel={t('chat.inspector.resizeAria')}
         resizerClassName={styles.resizer}
         resizerDraggingClassName={styles.dragging}
         dragging={drawer.dragging}
@@ -425,14 +433,22 @@ export function SessionInspector({
           data-sidebar-collapsed={sidebarCollapsed ? 'true' : undefined}
           data-mac={isMac ? 'true' : undefined}
         >
-          <h2 className={styles.title}>Inspector</h2>
+          <h2 className={styles.title}>{t('chat.inspector.title')}</h2>
           <div className={styles.headActions}>
             <button
               type="button"
               className={styles.closeBtn}
-              aria-label={maximized ? 'Restore inspector' : 'Expand inspector'}
+              aria-label={
+                maximized
+                  ? t('chat.inspector.restoreAria')
+                  : t('chat.inspector.expandAria')
+              }
               aria-pressed={maximized}
-              title={maximized ? 'Restore split' : 'Expand'}
+              title={
+                maximized
+                  ? t('chat.inspector.restoreTitle')
+                  : t('common.action.expand')
+              }
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => updateMaximized(!maximized)}
             >
@@ -445,8 +461,8 @@ export function SessionInspector({
             <button
               type="button"
               className={styles.closeBtn}
-              aria-label="Close inspector"
-              title="Close inspector"
+              aria-label={t('chat.inspector.close')}
+              title={t('chat.inspector.close')}
               onClick={handleClose}
             >
               <X size={15} aria-hidden="true" />
@@ -462,7 +478,7 @@ export function SessionInspector({
             <button
               type="button"
               className={styles.storageErrorDismiss}
-              aria-label="Dismiss inspector width error"
+              aria-label={t('chat.inspector.dismissWidthError')}
               onClick={drawer.dismissStorageError}
             >
               <X size={13} aria-hidden="true" />
@@ -470,20 +486,35 @@ export function SessionInspector({
           </div>
         ) : null}
 
-        <TabsList className={styles.tabs} aria-label="Inspector view">
-          <TabsTrigger value="Overview">Overview</TabsTrigger>
+        <TabsList
+          className={styles.tabs}
+          aria-label={t('chat.inspector.tabsAria')}
+        >
+          <TabsTrigger value="Overview">
+            {t('chat.inspector.tabOverview')}
+          </TabsTrigger>
           <TabsTrigger value="Artifacts">
-            Artifacts
+            {t('chat.inspector.tabArtifacts')}
             {sessionArtifacts.count > 0 ? (
               <span className="ml-1 font-mono text-[10px] tabular-nums opacity-75">
                 {sessionArtifacts.count}
               </span>
             ) : null}
           </TabsTrigger>
-          <TabsTrigger value="Changes">Changes</TabsTrigger>
-          <TabsTrigger value="Commits">Commits</TabsTrigger>
-          <TabsTrigger value="Files">Files</TabsTrigger>
-          {treeBranches && <TabsTrigger value="tree">Branch Tree</TabsTrigger>}
+          <TabsTrigger value="Changes">
+            {t('chat.inspector.tabChanges')}
+          </TabsTrigger>
+          <TabsTrigger value="Commits">
+            {t('chat.inspector.tabCommits')}
+          </TabsTrigger>
+          <TabsTrigger value="Files">
+            {t('chat.inspector.tabFiles')}
+          </TabsTrigger>
+          {treeBranches && (
+            <TabsTrigger value="tree">
+              {t('chat.inspector.tabBranchTree')}
+            </TabsTrigger>
+          )}
         </TabsList>
         <TabsContent value="Artifacts" className={styles.tabContent}>
           {tab === 'Artifacts' ? (
@@ -538,7 +569,7 @@ export function SessionInspector({
               />
             ) : (
               <p className={styles.scroll}>
-                Commits are available for local sessions.
+                {t('chat.inspector.commitsLocalOnly')}
               </p>
             )
           ) : null}
@@ -558,7 +589,7 @@ export function SessionInspector({
               />
             ) : (
               <p className={styles.scroll}>
-                Workspace files are available for local sessions.
+                {t('chat.inspector.filesLocalOnly')}
               </p>
             )
           ) : null}
@@ -566,7 +597,7 @@ export function SessionInspector({
         <TabsContent value="Overview" className={styles.tabContent}>
           {session.channel === 'lark' ? (
             <p className={styles.scroll}>
-              Session overview is available for local sessions.
+              {t('chat.inspector.overviewLocalOnly')}
             </p>
           ) : (
             <div className={styles.scroll}>
@@ -576,14 +607,19 @@ export function SessionInspector({
                 </p>
               ) : null}
 
-              <section className={styles.section} aria-label="Context window">
+              <section
+                className={styles.section}
+                aria-label={t('chat.inspector.contextWindowAria')}
+              >
                 <div className={styles.secHead}>
-                  <span className={styles.secTitle}>Context Window</span>
+                  <span className={styles.secTitle}>
+                    {t('chat.inspector.contextWindow')}
+                  </span>
                   <span className={styles.secMetric}>
                     {info
                       ? `${formatTokenShort(info.usage.tokens)} / ${formatTokenShort(info.usage.contextWindow)}`
                       : loading
-                        ? 'Loading…'
+                        ? t('common.status.loading')
                         : '—'}
                   </span>
                 </div>
@@ -601,7 +637,9 @@ export function SessionInspector({
                     disabled={compacting || !info}
                     onClick={() => void handleCompact()}
                   >
-                    {compacting ? 'Compacting…' : 'Compact now'}
+                    {compacting
+                      ? t('chat.inspector.compacting')
+                      : t('chat.inspector.compactNow')}
                   </Button>
                   {compactNote ? (
                     <span className={styles.notice}>{compactNote}</span>
@@ -610,7 +648,10 @@ export function SessionInspector({
               </section>
 
               {todos !== null && todos.length > 0 ? (
-                <section className={styles.section} aria-label="Session tasks">
+                <section
+                  className={styles.section}
+                  aria-label={t('chat.inspector.sessionTasksAria')}
+                >
                   <TodoCard
                     items={todos}
                     compact
@@ -621,28 +662,38 @@ export function SessionInspector({
 
               <section
                 className={styles.section}
-                aria-label="Session and boundary"
+                aria-label={t('chat.inspector.boundaryAria')}
               >
-                <span className={styles.secTitle}>Session &amp; Boundary</span>
+                <span className={styles.secTitle}>
+                  {t('chat.inspector.boundaryHeading')}
+                </span>
                 <div className={styles.card}>
                   <div className={styles.kvRow}>
-                    <span className={styles.k}>Model</span>
+                    <span className={styles.k}>
+                      {t('chat.inspector.model')}
+                    </span>
                     <span className={`${styles.v} ${styles.mono}`}>
-                      {info?.modelLabel ?? 'Default'}
+                      {info?.modelLabel ?? t('common.status.default')}
                     </span>
                   </div>
                   <div className={styles.kvRow}>
-                    <span className={styles.k}>Thinking</span>
+                    <span className={styles.k}>
+                      {t('chat.inspector.thinking')}
+                    </span>
                     <span className={styles.v}>
-                      {info?.thinkingLevel ?? '—'}
+                      {info?.thinkingLevel
+                        ? levelName(info.thinkingLevel, locale)
+                        : '—'}
                     </span>
                   </div>
                   <div className={styles.kvRow}>
-                    <span className={styles.k}>Environment</span>
+                    <span className={styles.k}>
+                      {t('chat.inspector.environment')}
+                    </span>
                     <span className={styles.v}>{envLabel}</span>
                   </div>
                   <div className={styles.kvRow}>
-                    <span className={styles.k}>Path</span>
+                    <span className={styles.k}>{t('chat.inspector.path')}</span>
                     <span
                       className={`${styles.v} ${styles.mono}`}
                       title={info?.cwd}
@@ -656,24 +707,32 @@ export function SessionInspector({
                       {info
                         ? info.skills.length > 0
                           ? info.skills.map((s) => s.name).join(', ')
-                          : 'none'
+                          : t('common.status.none')
                         : '—'}
                     </span>
                   </div>
                   <div className={styles.kvRow}>
-                    <span className={styles.k}>Tools</span>
+                    <span className={styles.k}>
+                      {t('chat.inspector.tools')}
+                    </span>
                     <span className={styles.v}>
-                      {info ? `${info.activeTools.length} active` : '—'}
+                      {info
+                        ? t('chat.inspector.toolsActive', {
+                            count: info.activeTools.length,
+                          })
+                        : '—'}
                     </span>
                   </div>
                   <div className={styles.kvRow}>
-                    <span className={styles.k}>Running jobs</span>
+                    <span className={styles.k}>
+                      {t('chat.inspector.runningJobs')}
+                    </span>
                     <span className={styles.v}>
                       {info ? String(info.runningJobs.length) : '—'}
                     </span>
                   </div>
                   <div className={styles.kvRow}>
-                    <span className={styles.k}>Cost</span>
+                    <span className={styles.k}>{t('chat.inspector.cost')}</span>
                     <span className={`${styles.v} ${styles.mono}`}>
                       {info ? `$${info.usage.costTotal.toFixed(4)}` : '—'}
                     </span>
@@ -683,8 +742,13 @@ export function SessionInspector({
 
               {(project && onOpenProjectSettings) ||
               (inFullViewThread && onBackToMain) ? (
-                <section className={styles.section} aria-label="Quick actions">
-                  <span className={styles.secTitle}>Actions</span>
+                <section
+                  className={styles.section}
+                  aria-label={t('chat.inspector.quickActionsAria')}
+                >
+                  <span className={styles.secTitle}>
+                    {t('chat.inspector.actions')}
+                  </span>
                   <div className={styles.actionList}>
                     {inFullViewThread && onBackToMain ? (
                       <Button
@@ -693,7 +757,7 @@ export function SessionInspector({
                         size="sm"
                         onClick={onBackToMain}
                       >
-                        Back to Main session
+                        {t('chat.inspector.backToMain')}
                       </Button>
                     ) : null}
                     {project && onOpenProjectSettings ? (
@@ -703,7 +767,7 @@ export function SessionInspector({
                         size="sm"
                         onClick={() => onOpenProjectSettings(project.id)}
                       >
-                        Project Settings…
+                        {t('chat.inspector.projectSettings')}
                       </Button>
                     ) : null}
                   </div>

@@ -5,6 +5,12 @@ import {
   THINKING_LEVELS,
   type ThinkingLevel,
 } from '../../shared/bridge.ts'
+import {
+  createFormatters,
+  createTranslator,
+  type SupportedLocale,
+} from '../../shared/i18n/index.ts'
+import { getLocaleState } from '../i18n.tsx'
 import { resolveUiSlashSubmission } from '../intelligent-ui/ui-command.ts'
 import {
   cloneDesktopSession,
@@ -19,6 +25,7 @@ import {
 import { errorMessage, refreshLocalSessions, renameSession } from '../store.ts'
 import { vela } from '../vela.ts'
 import { parseSlashInput } from './slash-commands.ts'
+import { levelName } from './thinking-slider.tsx'
 
 export type SlashExecutionResult = {
   handled: boolean
@@ -28,28 +35,40 @@ export type SlashExecutionResult = {
   rewrittenText?: string
 }
 
-function desktopHotkeysText(): string {
+function desktopHotkeysText(locale: SupportedLocale): string {
+  const t = createTranslator(locale)
   const isMac =
     typeof navigator !== 'undefined' && navigator.platform.startsWith('Mac')
   const mod = isMac ? '⌘' : 'Ctrl+'
   const shiftMod = isMac ? '⇧⌘' : 'Ctrl+Shift+'
   return [
-    'Enter send (or steer while running) · Shift+Enter newline',
-    `${mod}K Command palette · ${mod}\\ Toggle sidebar · ${mod}N New session`,
-    `${mod}I Toggle Inspector · ${shiftMod}I Toggle Threads · ${mod}, Settings`,
-    'Paste images or drop files directly into the composer',
+    t('chat.slash.exec.hotkeysLine1'),
+    t('chat.slash.exec.hotkeysLine2', { mod }),
+    t('chat.slash.exec.hotkeysLine3', { mod, shiftMod }),
+    t('chat.slash.exec.hotkeysLine4'),
   ].join('\n')
 }
 
 function formatInspectionStatus(
   info: Awaited<ReturnType<typeof inspectDesktopSession>>,
+  locale: SupportedLocale,
 ): string {
+  const t = createTranslator(locale)
+  const fmt = createFormatters(locale)
   const parts = [
-    `Model: ${info.modelLabel ?? 'Default'}`,
-    `Thinking: ${info.thinkingLevel}`,
-    `Folder: ${info.cwd}`,
-    `Tools: ${info.activeTools.length} active`,
-    `Running jobs: ${info.runningJobs.length}`,
+    t('chat.slash.exec.statusModel', {
+      model: info.modelLabel ?? t('common.status.default'),
+    }),
+    t('chat.slash.exec.statusThinking', {
+      level: levelName(info.thinkingLevel, locale),
+    }),
+    t('chat.slash.exec.statusFolder', { cwd: info.cwd }),
+    t('chat.slash.exec.statusTools', {
+      count: fmt.number(info.activeTools.length),
+    }),
+    t('chat.slash.exec.statusRunningJobs', {
+      count: fmt.number(info.runningJobs.length),
+    }),
   ]
   return parts.join('\n')
 }
@@ -71,6 +90,7 @@ export async function executeDesktopSlashCommand({
   onSetPendingModel,
   onSetPendingThinking,
   onSessionConfigChanged,
+  locale = getLocaleState().locale,
 }: {
   rawText: string
   session?: Session
@@ -88,15 +108,18 @@ export async function executeDesktopSlashCommand({
   onSetPendingModel?: (modelRef: string) => void
   onSetPendingThinking?: (level: ThinkingLevel) => void
   onSessionConfigChanged?: () => void
+  locale?: SupportedLocale
 }): Promise<SlashExecutionResult> {
   const parsed = parseSlashInput(rawText)
   if (!parsed) return { handled: false }
   const { name, args } = parsed
+  const t = createTranslator(locale)
+  const fmt = createFormatters(locale)
 
   if (name.toLowerCase() === 'ui') {
     const resolved = resolveUiSlashSubmission(rawText)
     if (resolved.kind === 'empty') {
-      return { handled: true, notice: resolved.hint }
+      return { handled: true, notice: t('chat.slash.uiEmptyHint') }
     }
     if (resolved.kind === 'expand') {
       return { handled: false, rewrittenText: resolved.expandedText }
@@ -111,7 +134,7 @@ export async function executeDesktopSlashCommand({
           onNewSession()
           return { handled: true }
         }
-        return { handled: true, notice: 'Click + to start a new session.' }
+        return { handled: true, notice: t('chat.slash.exec.newNotice') }
       case 'resume':
         if (onOpenPalette) {
           onOpenPalette()
@@ -119,10 +142,16 @@ export async function executeDesktopSlashCommand({
         }
         return {
           handled: true,
-          notice: `Press ${typeof navigator !== 'undefined' && navigator.platform.startsWith('Mac') ? '⌘K' : 'Ctrl+K'} to browse sessions.`,
+          notice: t('chat.slash.exec.resumeNotice', {
+            shortcut:
+              typeof navigator !== 'undefined' &&
+              navigator.platform.startsWith('Mac')
+                ? '⌘K'
+                : 'Ctrl+K',
+          }),
         }
       case 'hotkeys':
-        return { handled: true, notice: desktopHotkeysText() }
+        return { handled: true, notice: desktopHotkeysText(locale) }
       case 'login':
       case 'logout':
         if (onOpenModelsSettings) {
@@ -131,19 +160,19 @@ export async function executeDesktopSlashCommand({
         }
         return {
           handled: true,
-          notice: 'Open Settings › Models to configure provider credentials.',
+          notice: t('chat.slash.exec.loginNotice'),
         }
       case 'channel':
         if (onOpenLarkSettings) {
           onOpenLarkSettings()
           return { handled: true }
         }
-        return { handled: true, notice: 'Open Settings › Lark.' }
+        return { handled: true, notice: t('chat.slash.exec.channelNotice') }
       case 'name': {
         if (!session) {
           return {
             handled: true,
-            notice: 'Start a session first before renaming it.',
+            notice: t('chat.slash.exec.nameNeedSession'),
           }
         }
         if (!args) {
@@ -153,18 +182,22 @@ export async function executeDesktopSlashCommand({
           }
           return {
             handled: true,
-            notice: `Session name: ${session.task || '(unnamed)'}`,
+            notice: t('chat.slash.exec.nameCurrent', {
+              name: session.task || t('chat.slash.exec.nameUnnamed'),
+            }),
           }
         }
         await renameSession(session.sessionId, args)
-        return { handled: true, notice: `Session renamed to “${args}”.` }
+        return {
+          handled: true,
+          notice: t('chat.slash.exec.nameRenamed', { name: args }),
+        }
       }
       case 'model': {
         if (isLark || session?.channel === 'lark') {
           return {
             handled: true,
-            error:
-              'Model overrides are not available for Lark chats. Change the default in Project Settings or Settings › Models.',
+            error: t('chat.slash.exec.modelLarkError'),
           }
         }
         if (!args) {
@@ -173,17 +206,23 @@ export async function executeDesktopSlashCommand({
         }
         if (!session) {
           onSetPendingModel?.(args)
-          return { handled: true, notice: `Model set to ${args}.` }
+          return {
+            handled: true,
+            notice: t('chat.slash.exec.modelSet', { model: args }),
+          }
         }
         const updated = await setDesktopSessionModel(session.sessionId, args)
         onSessionConfigChanged?.()
-        return { handled: true, notice: `Model set to ${updated.modelLabel}.` }
+        return {
+          handled: true,
+          notice: t('chat.slash.exec.modelSet', { model: updated.modelLabel }),
+        }
       }
       case 'thinking': {
         if (isLark || session?.channel === 'lark') {
           return {
             handled: true,
-            error: 'Thinking level overrides are not available for Lark chats.',
+            error: t('chat.slash.exec.thinkingLarkError'),
           }
         }
         if (!args) {
@@ -194,13 +233,21 @@ export async function executeDesktopSlashCommand({
         if (!(THINKING_LEVELS as readonly string[]).includes(normalized)) {
           return {
             handled: true,
-            error: `Invalid thinking level "${args}". Choose one of: ${THINKING_LEVELS.join(', ')}.`,
+            error: t('chat.slash.exec.thinkingInvalid', {
+              level: args,
+              levels: THINKING_LEVELS.join(', '),
+            }),
           }
         }
         const level = normalized as ThinkingLevel
         if (!session) {
           onSetPendingThinking?.(level)
-          return { handled: true, notice: `Thinking level set to ${level}.` }
+          return {
+            handled: true,
+            notice: t('chat.slash.exec.thinkingSet', {
+              level: levelName(level, locale),
+            }),
+          }
         }
         const updated = await setDesktopSessionThinkingLevel(
           session.sessionId,
@@ -209,25 +256,27 @@ export async function executeDesktopSlashCommand({
         onSessionConfigChanged?.()
         return {
           handled: true,
-          notice: `Thinking level set to ${updated.thinkingLevel}.`,
+          notice: t('chat.slash.exec.thinkingSet', {
+            level: levelName(updated.thinkingLevel, locale),
+          }),
         }
       }
       case 'copy': {
         const text = lastAssistantMessage?.text.trim()
         if (!text) {
-          return { handled: true, notice: 'No assistant reply to copy yet.' }
+          return { handled: true, notice: t('chat.slash.exec.copyEmpty') }
         }
         await vela.copyMessageCode(text)
         return {
           handled: true,
-          notice: 'Copied last answer to clipboard.',
+          notice: t('chat.slash.exec.copyDone'),
         }
       }
       case 'compact': {
         if (!session) {
           return {
             handled: true,
-            notice: 'Start a session first before compacting.',
+            notice: t('chat.slash.exec.compactNeedSession'),
           }
         }
         const compacted = await compactDesktopSession(
@@ -238,15 +287,15 @@ export async function executeDesktopSlashCommand({
         return {
           handled: true,
           notice: compacted
-            ? 'Context compacted.'
-            : 'Nothing to compact right now.',
+            ? t('chat.slash.exec.compactDone')
+            : t('chat.slash.exec.compactNothing'),
         }
       }
       case 'export': {
         if (!session) {
           return {
             handled: true,
-            notice: 'Start a session first before exporting.',
+            notice: t('chat.slash.exec.exportNeedSession'),
           }
         }
         const format = args.endsWith('.jsonl') ? 'jsonl' : 'html'
@@ -255,33 +304,35 @@ export async function executeDesktopSlashCommand({
           format,
           args || undefined,
         )
-        return { handled: true, notice: `Exported to ${outPath}` }
+        return {
+          handled: true,
+          notice: t('chat.slash.exec.exportDone', { path: outPath }),
+        }
       }
       case 'clone': {
         if (!session) {
           return {
             handled: true,
-            notice: 'Start a session first before cloning.',
+            notice: t('chat.slash.exec.cloneNeedSession'),
           }
         }
         const res = await cloneDesktopSession(session.sessionId)
         if (res.sessionId) {
           await refreshLocalSessions()
           onOpenSession?.(res.sessionId)
-          return { handled: true, notice: 'Cloned branch into a new session.' }
+          return { handled: true, notice: t('chat.slash.exec.cloneSuccess') }
         }
-        return { handled: true, notice: 'Clone cancelled.' }
+        return { handled: true, notice: t('chat.slash.exec.cloneCancelled') }
       }
       case 'approve': {
         if (!session?.pendingApproval) {
-          return { handled: true, notice: 'No pending tool approvals.' }
+          return { handled: true, notice: t('chat.slash.exec.approveNone') }
         }
         const decisionWord = args.toLowerCase()
         if (!decisionWord) {
           return {
             handled: true,
-            notice:
-              'Pending approval — review the card above, or run /approve yes | no | cancel.',
+            notice: t('chat.slash.exec.approvePrompt'),
           }
         }
         const decision =
@@ -295,18 +346,22 @@ export async function executeDesktopSlashCommand({
         if (!decision) {
           return {
             handled: true,
-            error: 'Usage: /approve yes | no | cancel',
+            error: t('chat.slash.exec.approveUsage'),
           }
         }
         const ok = await resolveDesktopApproval({
           approvalId: session.pendingApproval.id,
           decision,
         })
+        const decisionKey =
+          decision === 'approved'
+            ? 'chat.slash.exec.approveDecision.approved'
+            : decision === 'denied'
+              ? 'chat.slash.exec.approveDecision.denied'
+              : 'chat.slash.exec.approveDecision.cancelled'
         return {
           handled: true,
-          notice: ok
-            ? `Approval ${decision}.`
-            : 'Could not resolve pending approval.',
+          notice: ok ? t(decisionKey) : t('chat.slash.exec.approveFailed'),
         }
       }
       case 'status':
@@ -318,24 +373,40 @@ export async function executeDesktopSlashCommand({
         if (!session) {
           return {
             handled: true,
-            notice: 'Start a session first to inspect live details.',
+            notice: t('chat.slash.exec.inspectNeedSession'),
           }
         }
         const info = await inspectDesktopSession(session.sessionId)
         if (name === 'status') {
-          return { handled: true, notice: formatInspectionStatus(info) }
+          return {
+            handled: true,
+            notice: formatInspectionStatus(info, locale),
+          }
         }
         if (name === 'context') {
           onOpenInspector?.()
           return {
             handled: true,
-            notice: `Context: ${info.usage.tokens.toLocaleString()} / ${info.usage.contextWindow.toLocaleString()} tokens (${info.usage.percent.toFixed(1)}%)`,
+            notice: t('chat.slash.exec.contextUsage', {
+              tokens: fmt.number(info.usage.tokens),
+              contextWindow: fmt.number(info.usage.contextWindow),
+              percent: fmt.number(info.usage.percent, {
+                minimumFractionDigits: 1,
+                maximumFractionDigits: 1,
+              }),
+            }),
           }
         }
         if (name === 'usage') {
           return {
             handled: true,
-            notice: `Usage: ${info.usage.tokens.toLocaleString()} tokens · Cost: $${info.usage.costTotal.toFixed(4)}`,
+            notice: t('chat.slash.exec.usageSummary', {
+              tokens: fmt.number(info.usage.tokens),
+              cost: fmt.number(info.usage.costTotal, {
+                minimumFractionDigits: 4,
+                maximumFractionDigits: 4,
+              }),
+            }),
           }
         }
         if (name === 'skill') {
@@ -343,7 +414,7 @@ export async function executeDesktopSlashCommand({
             ? info.skills
                 .map((s) => `/${`skill:${s.name}`} — ${s.description}`)
                 .join('\n')
-            : 'No skills loaded.'
+            : t('chat.slash.exec.skillsEmpty')
           return { handled: true, notice: list }
         }
         if (name === 'extensions') {
@@ -354,16 +425,19 @@ export async function executeDesktopSlashCommand({
                     `${ext.name}${ext.commands.length ? ` (/${ext.commands.join(', /')})` : ''}`,
                 )
                 .join('\n')
-            : 'No extensions loaded.'
+            : t('chat.slash.exec.extensionsEmpty')
           return { handled: true, notice: list }
         }
-        const pre = info.hooks.pre.length ? info.hooks.pre.join(', ') : 'none'
+        const noneLabel = t('common.status.none')
+        const pre = info.hooks.pre.length
+          ? info.hooks.pre.join(', ')
+          : noneLabel
         const post = info.hooks.post.length
           ? info.hooks.post.join(', ')
-          : 'none'
+          : noneLabel
         return {
           handled: true,
-          notice: `Hooks — pre: ${pre}; post: ${post}`,
+          notice: t('chat.slash.exec.hooksSummary', { pre, post }),
         }
       }
       default: {
@@ -372,7 +446,8 @@ export async function executeDesktopSlashCommand({
         if (!res.handled) return { handled: false }
         return {
           handled: true,
-          notice: res.notices.join('\n') || `Ran /${name}.`,
+          notice:
+            res.notices.join('\n') || t('chat.slash.exec.ranCommand', { name }),
         }
       }
     }

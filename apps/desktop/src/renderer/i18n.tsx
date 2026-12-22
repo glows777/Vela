@@ -159,7 +159,11 @@ export function I18nProvider({
   locale?: SupportedLocale
   preference?: LocalePreference
 }) {
-  const storeState = useSyncExternalStore(subscribeLocale, getLocaleState)
+  const storeState = useSyncExternalStore(
+    subscribeLocale,
+    getLocaleState,
+    getLocaleState,
+  )
   const preference = preferenceOverride ?? storeState.preference
   const locale = localeOverride ?? storeState.locale
   const value = useMemo<I18nContextValue>(
@@ -176,7 +180,11 @@ export function I18nProvider({
 
 export function useI18n(): I18nContextValue {
   const context = useContext(I18nContext)
-  const storeState = useSyncExternalStore(subscribeLocale, getLocaleState)
+  const storeState = useSyncExternalStore(
+    subscribeLocale,
+    getLocaleState,
+    getLocaleState,
+  )
   const fallback = useMemo<I18nContextValue>(
     () => ({
       preference: storeState.preference,

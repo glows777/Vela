@@ -4,6 +4,7 @@ import type {
   UserImage,
   UserImageRequest,
 } from '../../shared/bridge.ts'
+import { useI18n } from '../i18n.tsx'
 import { vela } from '../vela.ts'
 import { ImagePreview } from './image-preview.tsx'
 import { styles } from './message-styles.ts'
@@ -14,6 +15,7 @@ function Preview({
   messageId,
   index,
 }: UserImageRequest & { image: UserImage }) {
+  const { t } = useI18n()
   const draftPreview = image.source === 'draft' ? image.preview : undefined
   const previewLoad = useCallback(
     () =>
@@ -42,8 +44,8 @@ function Preview({
       retained={image.source === 'retained'}
       missing={
         image.source === 'original'
-          ? 'Original image unavailable'
-          : 'Image unavailable'
+          ? t('chat.image.originalUnavailable')
+          : t('chat.image.unavailable')
       }
       previewLoad={previewLoad}
       load={load}

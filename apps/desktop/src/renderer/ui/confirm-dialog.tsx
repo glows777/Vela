@@ -1,4 +1,5 @@
 import { useRef } from 'react'
+import { useI18n } from '../i18n.tsx'
 import { Button } from './button.tsx'
 import { Dialog, DialogContent } from './dialog.tsx'
 
@@ -15,6 +16,7 @@ export function ConfirmDialog({
   onCancel: () => void
   onConfirm: () => void
 }) {
+  const { t } = useI18n()
   const cancel = useRef<HTMLButtonElement>(null)
   return (
     <Dialog open onOpenChange={(open) => !open && onCancel()}>
@@ -32,7 +34,7 @@ export function ConfirmDialog({
       >
         <footer className="flex justify-end gap-2">
           <Button ref={cancel} variant="secondary" onClick={onCancel}>
-            Cancel
+            {t('common.action.cancel')}
           </Button>
           <Button variant="danger" onClick={onConfirm}>
             {title}

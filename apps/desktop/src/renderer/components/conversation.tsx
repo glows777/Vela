@@ -7,6 +7,7 @@ import {
   type SyntheticEvent,
   type WheelEvent,
 } from 'react'
+import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { velaMotion } from '../ui/motion.ts'
 import { styles } from './conversation-styles.ts'
@@ -19,6 +20,7 @@ function JumpToBottom({
   visible: boolean
   onClick: () => void
 }) {
+  const { t } = useI18n()
   const reduced = useReducedMotion() ?? false
   return (
     <AnimatePresence>
@@ -27,7 +29,7 @@ function JumpToBottom({
           key="jump"
           type="button"
           className={styles.jumpBottom}
-          aria-label="Jump to bottom"
+          aria-label={t('chat.conversation.jumpToBottom')}
           initial={reduced ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.96 }}
           animate={{ opacity: 1, y: 0, scale: 1, pointerEvents: 'unset' }}
           exit={
@@ -60,7 +62,7 @@ function JumpToBottom({
           onClick={onClick}
         >
           <ArrowDown size={13} aria-hidden="true" />
-          <span>Jump to bottom</span>
+          <span>{t('chat.conversation.jumpToBottom')}</span>
         </motion.button>
       ) : null}
     </AnimatePresence>

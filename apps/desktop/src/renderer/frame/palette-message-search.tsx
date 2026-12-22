@@ -4,6 +4,7 @@ import type {
   MessageTarget,
 } from '../../shared/message-search.ts'
 import { errorMessage } from '../errors.ts'
+import { useI18n } from '../i18n.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { vela } from '../vela.ts'
 import type { CommandPaletteItem } from './command-palette-model.ts'
@@ -19,6 +20,7 @@ export function usePaletteMessages(
   query: string,
   { projectId, onMessage, onScopeChange }: PaletteMessageProps,
 ) {
+  const { t } = useI18n()
   const [scope, setScope] = useState<'all' | 'project'>('all')
   const [response, setResponse] = useState<{
     key: string
@@ -56,7 +58,7 @@ export function usePaletteMessages(
     group: 'Messages',
     iconKind: 'session',
     label: hit.snippet,
-    detail: [hit.sessionTitle, hit.archived && 'Resolved']
+    detail: [hit.sessionTitle, hit.archived && t('common.status.resolved')]
       .filter(Boolean)
       .join(' · '),
     onSelect: () =>
@@ -69,15 +71,19 @@ export function usePaletteMessages(
   }))
   const controls = (
     <MacSegmented
-      label="Message search scope"
+      label={t('nav.palette.scopeAria')}
       value={project ? 'project' : 'all'}
       onChange={(next) => {
         setScope(next)
         onScopeChange?.()
       }}
       options={[
-        { value: 'all', label: 'All' },
-        { value: 'project', label: 'Current project', disabled: !projectId },
+        { value: 'all', label: t('nav.palette.scopeAll') },
+        {
+          value: 'project',
+          label: t('nav.palette.scopeProject'),
+          disabled: !projectId,
+        },
       ]}
     />
   )

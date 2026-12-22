@@ -8,6 +8,11 @@ import {
 import { type PointerEvent, useEffect, useRef, useState } from 'react'
 import { THINKING_LEVELS } from '../../shared/bridge.ts'
 import type { EngineModels } from '../../shared/engine.ts'
+import {
+  createTranslator,
+  type SupportedLocale,
+} from '../../shared/i18n/index.ts'
+import { getLocaleState, useI18n } from '../i18n.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import { styles } from './thinking-slider-styles.ts'
 
@@ -29,10 +34,24 @@ export function levelsFor(
     : choices.thinkingLevels
 }
 
-export function levelName(level: string) {
-  return level === 'xhigh'
-    ? 'XHigh'
-    : level.charAt(0).toUpperCase() + level.slice(1)
+const THINKING_LEVEL_KEYS = {
+  off: 'common.thinking.off',
+  minimal: 'common.thinking.minimal',
+  low: 'common.thinking.low',
+  medium: 'common.thinking.medium',
+  high: 'common.thinking.high',
+  xhigh: 'common.thinking.xhigh',
+  max: 'common.thinking.max',
+} as const
+
+export function levelName(
+  level: string,
+  locale: SupportedLocale = getLocaleState().locale,
+) {
+  const key =
+    THINKING_LEVEL_KEYS[level.toLowerCase() as keyof typeof THINKING_LEVEL_KEYS]
+  if (key) return createTranslator(locale)(key)
+  return level.charAt(0).toUpperCase() + level.slice(1)
 }
 
 function clamp(v: number, min: number, max: number) {
@@ -60,6 +79,7 @@ export function ThinkingSlider({
   scrub?: number
   onChange: (level: string, close?: boolean) => void
 }) {
+  const { locale, t } = useI18n()
   const reduced = useReducedMotion() ?? false
   const input = useRef<HTMLInputElement>(null)
   const drag = useRef<{ id: number; offset: number } | null>(null)
@@ -70,7 +90,9 @@ export function ThinkingSlider({
   const activePos = scrub ?? pendingIndex ?? current
   const index = Math.round(activePos)
   const selected = levels[index]
-  const displayLabel = selected ? levelName(selected) : 'Default'
+  const displayLabel = selected
+    ? levelName(selected, locale)
+    : t('common.status.default')
 
   const targetFraction =
     last > 0 && index >= 0 ? clamp(activePos / last, 0, 1) : 0
@@ -100,8 +122,8 @@ export function ThinkingSlider({
     return (
       <div className={styles.fixed}>
         {levels.length === 1
-          ? `Thinking level: ${levelName(levels[0])} (fixed)`
-          : 'No thinking levels available.'}
+          ? t('chat.thinking.fixed', { level: levelName(levels[0], locale) })
+          : t('chat.thinking.noneAvailable')}
       </div>
     )
   }
@@ -131,7 +153,7 @@ export function ThinkingSlider({
     <>
       {!quick && (
         <div className={styles.heading}>
-          <span>Thinking level</span>
+          <span>{t('chat.thinking.levelAria')}</span>
           <span className={styles.valueWrap}>
             <AnimatePresence mode="wait" initial={false}>
               <motion.strong
@@ -224,7 +246,7 @@ export function ThinkingSlider({
           min={0}
           max={last}
           disabled={disabled}
-          aria-label="Thinking level"
+          aria-label={t('chat.thinking.levelAria')}
           aria-valuetext={displayLabel}
           value={index < 0 ? Math.max(0, levels.indexOf('medium')) : index}
           onChange={(e) => select(e.currentTarget.valueAsNumber)}
@@ -283,7 +305,7 @@ export function ThinkingSlider({
               data-selected={i === index}
               style={{ left: `${(100 * i) / last}%` }}
             >
-              {levelName(level)}
+              {levelName(level, locale)}
             </span>
           ))}
         </div>

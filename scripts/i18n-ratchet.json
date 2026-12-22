@@ -1,10 +1,10 @@
 {
   "desktop": {
-    "totalHardcoded": 1027,
+    "totalHardcoded": 763,
     "byDomain": {
-      "common": 3,
-      "nav": 74,
-      "chat": 187,
+      "common": 0,
+      "nav": 0,
+      "chat": 0,
       "herdr": 164,
       "inspector": 65,
       "artifacts": 56,

@@ -21,6 +21,7 @@ import type { MessageActionHandlers } from '../components/message-actions.tsx'
 import { parseSlashInput } from '../components/slash-commands.ts'
 import { errorMessage } from '../errors.ts'
 import { formatClock } from '../format.ts'
+import { useI18n } from '../i18n.tsx'
 import { sendInSession } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { vela } from '../vela.ts'
@@ -37,105 +38,13 @@ import {
 import { ForkDialog } from './fork-dialog.tsx'
 import { InspectorNavigation } from './inspector-navigation.ts'
 import type { DisplayMessage } from './native-replies.ts'
+import { collectRetryTargets, loadRetryAttachments } from './retry-targets.ts'
 import type { SessionBranches } from './use-session-branches.ts'
 
-export type RetryTarget = {
-  prompt: string
-  userMessageId: string
-  images?: readonly UserImage[]
-}
-
-const DATA_URL_BASE64_RE = /^data:([^;,]+);base64,(.+)$/s
-
-/** Decodes a `data:image/...;base64,...` URL into a `ComposerAttachment`, or `null` if invalid. */
-export function parseRetryImageDataUrl(
-  url: string | undefined,
-  name: string,
-  index: number,
-): ComposerAttachment | null {
-  if (!url) return null
-  const match = DATA_URL_BASE64_RE.exec(url)
-  if (!match) return null
-  const mimeType = match[1]?.trim().toLowerCase() ?? ''
-  const dataBase64 = match[2]?.replace(/\s+/g, '') ?? ''
-  if (!mimeType.startsWith('image/') || !dataBase64) return null
-  let size: number
-  try {
-    size = atob(dataBase64).length
-  } catch {
-    return null
-  }
-  if (size === 0) return null
-  const label = name.trim() || `image-${index + 1}`
-  return {
-    id: `retry-img-${index}-${label}`,
-    name: label,
-    mimeType,
-    size,
-    isImage: true,
-    dataBase64,
-  }
-}
-
-async function loadRetryAttachments(
-  sessionId: string,
-  userMessageId: string,
-  images: readonly UserImage[] | undefined,
-): Promise<ComposerAttachment[] | undefined> {
-  if (!images?.length) return undefined
-  const loaded: ComposerAttachment[] = []
-  for (let index = 0; index < images.length; index++) {
-    const image = images[index]!
-    const url =
-      image.source === 'draft' && image.preview.startsWith('data:')
-        ? image.preview
-        : await vela.readUserImage({
-            sessionId,
-            messageId: userMessageId,
-            index,
-          })
-    const parsed = parseRetryImageDataUrl(url, image.name, index)
-    if (!parsed) {
-      const label = image.name.trim() || `image-${index + 1}`
-      throw Error(
-        `Could not read original image “${label}” to retry this message.`,
-      )
-    }
-    loaded.push(parsed)
-  }
-  return loaded
-}
-
-/** Maps each user and assistant message to its retry prompt, owning user message ID, and images. */
-export function collectRetryTargets(
-  messages: readonly DisplayMessage[],
-): Map<string, RetryTarget> {
-  const map = new Map<string, RetryTarget>()
-  let lastUser: RetryTarget | undefined
-  for (const message of messages) {
-    if (message.role === 'user') {
-      const trimmed = message.text.trim()
-      const images = message.images?.length ? message.images : undefined
-      if (trimmed || images) {
-        lastUser = {
-          prompt: trimmed,
-          userMessageId: message.id,
-          ...(images ? { images } : {}),
-        }
-        map.set(message.id, lastUser)
-      } else {
-        lastUser = undefined
-      }
-    } else if (message.role === 'assistant' && lastUser) {
-      map.set(message.id, lastUser)
-    }
-  }
-  return map
-}
-
-export const NATIVE_RETRY_META: MessageActionHandlers = {
-  retryHint: 'New branch',
-}
+export {
+  collectRetryTargets,
+  parseRetryImageDataUrl,
+} from './retry-targets.ts'
 
 export function useSessionMessageActions({
   project,
@@ -177,6 +86,7 @@ export function useSessionMessageActions({
     ) => Promise<boolean>,
   ) => Promise<boolean>
 }) {
+  const { locale, t } = useI18n()
   const activeSessionIdRef = useRef(session.sessionId)
   useEffect(() => {
     activeSessionIdRef.current = session.sessionId
@@ -285,13 +195,13 @@ export function useSessionMessageActions({
     (message: DisplayMessage) => {
       composerDraft(`session:${session.sessionId}`).setReplyQuote({
         messageId: message.id,
-        authorLabel: message.role === 'user' ? 'You' : 'Vela',
-        timestamp: formatClock(message.createdAt) || undefined,
+        authorLabel: message.role === 'user' ? t('common.you') : 'Vela',
+        timestamp: formatClock(message.createdAt, locale) || undefined,
         text: message.text,
       })
       onFocusComposer()
     },
-    [onFocusComposer, session.sessionId],
+    [locale, onFocusComposer, session.sessionId, t],
   )
 
   const handleConfirmSend = useCallback(() => {
@@ -326,6 +236,7 @@ export function useSessionBranchActions(
   report: (text: string) => void,
   openSession?: (id: string) => void,
 ) {
+  const { t } = useI18n()
   const id = session.sessionId
   const inspector = useContext(InspectorNavigation)
   const edit = useSyncExternalStore(subscribeBranchEdits, () =>
@@ -424,10 +335,10 @@ export function useSessionBranchActions(
         exact,
         expectedLeafId,
       })
-      if (result.cancelled) throw Error('Navigation cancelled.')
+      if (result.cancelled) throw Error(t('chat.branch.navigationCancelled'))
       return result
     },
-    [id],
+    [id, t],
   )
   const beginEdit = useCallback(
     (entryId: string) => {
@@ -438,13 +349,13 @@ export function useSessionBranchActions(
           const result = await navigate(entryId, false, oldLeaf)
           if (result.editorText === undefined || result.leafId === undefined) {
             await navigate(oldLeaf, true, result.leafId ?? null).catch(() => {})
-            throw Error('This message has no editable text')
+            throw Error(t('chat.branch.editNoText'))
           }
           return { text: result.editorText, leaf: result.leafId }
         })
       })
     },
-    [id, info, navigate, run, unavailable],
+    [id, info, navigate, run, t, unavailable],
   )
   const rewindTo = useCallback(
     (entryId: string) => {
@@ -481,9 +392,7 @@ export function useSessionBranchActions(
     rewindUndoRef.current = nextUndoing
     setRewindUndo(nextUndoing)
     try {
-      if (lock.current) {
-        throw Error('Finish the current operation before undoing.')
-      }
+      if (lock.current) throw Error(t('chat.branch.undoBusy'))
       lock.current = true
       setPending(true)
       report('')
@@ -515,7 +424,15 @@ export function useSessionBranchActions(
         scheduleRewindDismiss(active.id)
       }
     }
-  }, [clearRewindTimer, id, navigate, refresh, report, scheduleRewindDismiss])
+  }, [
+    clearRewindTimer,
+    id,
+    navigate,
+    refresh,
+    report,
+    scheduleRewindDismiss,
+    t,
+  ])
   function cancel() {
     if (!edit) return
     void run(async () => {
@@ -661,8 +578,8 @@ export function useSessionBranchActions(
         ...(canEdit
           ? {
               onEdit: () => beginEdit(entry.id),
-              editLabel: 'Edit & resend',
-              editHint: 'New branch',
+              editLabel: t('chat.actions.editAndResend'),
+              editHint: t('chat.actions.newBranchHint'),
               editDisabled: unavailable,
             }
           : {}),
@@ -675,7 +592,7 @@ export function useSessionBranchActions(
         ...(canRewind
           ? {
               onRewind: () => rewindTo(entry.id),
-              rewindLabel: 'Rewind to here',
+              rewindLabel: t('chat.actions.rewindToHere'),
               rewindDisabled: unavailable,
             }
           : {}),
@@ -693,6 +610,7 @@ export function useSessionBranchActions(
       run,
       session.archived,
       session.channel,
+      t,
       unavailable,
     ],
   )
@@ -700,25 +618,19 @@ export function useSessionBranchActions(
     const parsed = parseSlashInput(text)
     if (!parsed || !['tree', 'fork', 'clone'].includes(parsed.name)) return
     if (session.channel !== 'local' || session.archived)
-      return {
-        handled: true,
-        error: 'Branch actions require a current Local session.',
-      }
+      return { handled: true, error: t('chat.branch.actionLocalOnly') }
     if (parsed.name === 'tree') {
       inspector?.openTree(id)
       return { handled: true }
     }
     if (unavailable)
-      return {
-        handled: true,
-        error: 'Finish the current operation before branching.',
-      }
+      return { handled: true, error: t('chat.branch.actionBusy') }
     if (
       parsed.name === 'clone'
         ? !info?.canClone
         : !info?.entries.some((e) => e.forkPosition) && !info?.canClone
     )
-      return { handled: true, error: 'The engine has no available fork point.' }
+      return { handled: true, error: t('chat.branch.noForkPoint') }
     setFork({ id, entry: parsed.name === 'clone' ? '' : undefined })
     return { handled: true }
   }
@@ -739,7 +651,9 @@ export function useSessionBranchActions(
             className="flex-none text-teal"
             aria-hidden="true"
           />
-          <span className="min-w-0 truncate">Rewound to earlier message</span>
+          <span className="min-w-0 truncate">
+            {t('chat.branch.rewoundBanner')}
+          </span>
           {rewindUndo.error ? (
             <span
               className="text-[length:var(--vela-text-xs)] text-accent-ink"
@@ -757,13 +671,15 @@ export function useSessionBranchActions(
             disabled={rewindUndo.undoing}
             onClick={() => void undoRewind()}
           >
-            {rewindUndo.undoing ? 'Undoing…' : 'Undo'}
+            {rewindUndo.undoing
+              ? t('common.action.undoing')
+              : t('common.action.undo')}
           </Button>
           <Button
             type="button"
             variant="ghost"
             size="sm"
-            aria-label="Dismiss"
+            aria-label={t('common.action.dismiss')}
             disabled={rewindUndo.undoing}
             onClick={clearActiveUndo}
           >

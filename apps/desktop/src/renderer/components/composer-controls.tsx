@@ -1,6 +1,7 @@
 import { Paperclip } from 'lucide-react'
 import type { ReactNode, Ref } from 'react'
 import type { EngineChoice } from '../../shared/engine.ts'
+import { useI18n } from '../i18n.tsx'
 import { EnginePicker } from './engine-picker.tsx'
 
 const styles = {
@@ -44,14 +45,15 @@ export function ComposerControls({
   sessionId?: string
   handoffLabel?: string
 }) {
+  const { t } = useI18n()
   return (
     <div className={styles.cluster}>
       {onAttachFiles ? (
         <button
           type="button"
           className={styles.iconBtn}
-          aria-label="Attach files"
-          title="Attach files or images"
+          aria-label={t('chat.composer.attachAria')}
+          title={t('chat.composer.attachTitle')}
           disabled={attachDisabled}
           onClick={onAttachFiles}
         >
@@ -62,8 +64,8 @@ export function ComposerControls({
         <button
           type="button"
           className={styles.iconBtn}
-          aria-label="Slash commands"
-          title="Slash commands (/)"
+          aria-label={t('chat.composer.slashAria')}
+          title={t('chat.composer.slashTitle')}
           aria-pressed={slashOpen}
           onClick={onToggleSlash}
         >
@@ -77,7 +79,7 @@ export function ComposerControls({
       {engine && onEngineChange && (
         <EnginePicker
           compact
-          label="Engine and model"
+          label={t('chat.composer.engineAndModel')}
           value={engine}
           sessionId={sessionId}
           environment={environment}

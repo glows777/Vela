@@ -11,7 +11,8 @@ import {
 import { type ContextType, type RefObject, useId } from 'react'
 import type { ContextMenuItem, Project, Session } from '../../shared/bridge.ts'
 import { StateMark } from '../components/state-mark.tsx'
-import { displayState, stateWord } from '../format.ts'
+import { displayState, formatStateWord } from '../format.ts'
+import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { useOverlayLayer } from '../ui/overlay-stack.ts'
 import { vela } from '../vela.ts'
@@ -85,6 +86,7 @@ export function SessionTopbar({
   onStop: () => void
   onOpenLarkChat: () => void
 }) {
+  const { locale, t } = useI18n()
   const renameId = useId()
   useOverlayLayer({
     id: `session-inline-rename-${renameId}`,
@@ -106,14 +108,14 @@ export function SessionTopbar({
       <input
         ref={renameInputRef}
         type="text"
-        aria-label="Session name"
+        aria-label={t('chat.topbar.sessionNameAria')}
         data-update-blocked="true"
         className={styles.renameInput}
         value={draftName}
         onChange={(event) => onDraftNameChange(event.target.value)}
       />
       <Button type="submit" size="sm" variant="secondary">
-        Save
+        {t('common.action.save')}
       </Button>
     </form>
   )
@@ -122,21 +124,24 @@ export function SessionTopbar({
     if (!threadChrome) return
     const items: ContextMenuItem[] = []
     if (lark && project)
-      items.push({ id: 'lark', label: 'Open the group in Lark' })
-    if (!lark) items.push({ id: 'rename', label: 'Rename session' })
+      items.push({ id: 'lark', label: t('chat.topbar.openGroupInLark') })
+    if (!lark)
+      items.push({ id: 'rename', label: t('chat.topbar.renameSession') })
     if (
       threadChrome.onToggleArchive &&
       (state !== 'unstarted' || session.archived)
     )
       items.push({
         id: 'archive',
-        label: session.archived ? 'Reopen thread' : 'Resolve thread',
+        label: session.archived
+          ? t('chat.threads.reopenThread')
+          : t('chat.threads.resolveThread'),
       })
     if (session.worktreeId && navigation)
-      items.push({ id: 'changes', label: 'Show changes' })
+      items.push({ id: 'changes', label: t('chat.topbar.showChanges') })
     if (!lark) {
       items.push({ type: 'separator' })
-      items.push({ id: 'delete', label: 'Delete session' })
+      items.push({ id: 'delete', label: t('chat.topbar.deleteSession') })
     }
     const choice = await vela.showContextMenu(items)
     if (choice === 'lark') onOpenLarkChat()
@@ -157,8 +162,8 @@ export function SessionTopbar({
             <button
               type="button"
               className={styles.iconBack}
-              aria-label="Back to threads"
-              title="Threads"
+              aria-label={t('chat.threads.backToThreads')}
+              title={t('chat.threads.title')}
               onClick={threadChrome.onBack}
             >
               <ChevronLeft size={16} aria-hidden="true" />
@@ -169,9 +174,9 @@ export function SessionTopbar({
           ) : (
             <h3
               className={styles.threadTitle}
-              title={session.task || 'New thread'}
+              title={session.task || t('common.session.newThread')}
             >
-              {session.task || 'New thread'}
+              {session.task || t('common.session.newThread')}
             </h3>
           )}
           {!renaming ? <CheckoutBadge session={session} quiet /> : null}
@@ -182,7 +187,7 @@ export function SessionTopbar({
               data-failed={activeFailure ? 'true' : undefined}
             >
               <StateMark state={state} size={13} quiet={state === 'waiting'} />
-              <span>{stateWord[state]}</span>
+              <span>{formatStateWord(state, locale)}</span>
               {stage ? (
                 <>
                   <span aria-hidden="true">·</span>
@@ -200,7 +205,7 @@ export function SessionTopbar({
               size="sm"
               onClick={onStop}
             >
-              Stop
+              {t('common.action.stop')}
             </Button>
           ) : threadChrome.onToggleArchive &&
             state === 'done' &&
@@ -209,10 +214,10 @@ export function SessionTopbar({
               type="button"
               variant="secondary"
               size="sm"
-              aria-label="Resolve thread"
+              aria-label={t('chat.threads.resolveThread')}
               onClick={() => threadChrome.onToggleArchive?.(true)}
             >
-              Resolve
+              {t('chat.threads.resolve')}
             </Button>
           ) : null}
           {lark && project ? (
@@ -220,8 +225,8 @@ export function SessionTopbar({
               type="button"
               variant="ghost"
               size="sm"
-              aria-label="Open the group in Lark"
-              title="Open the group in Lark"
+              aria-label={t('chat.topbar.openGroupInLark')}
+              title={t('chat.topbar.openGroupInLark')}
               onClick={onOpenLarkChat}
             >
               <ExternalLink size={14} aria-hidden="true" />
@@ -232,8 +237,8 @@ export function SessionTopbar({
               type="button"
               variant="ghost"
               size="sm"
-              aria-label="Expand thread"
-              title="Expand"
+              aria-label={t('chat.threads.contextExpand')}
+              title={t('common.action.expand')}
               onClick={threadChrome.onExpand}
             >
               <Maximize2 size={14} aria-hidden="true" />
@@ -244,8 +249,8 @@ export function SessionTopbar({
               type="button"
               variant="ghost"
               size="sm"
-              aria-label="Thread actions"
-              title="More"
+              aria-label={t('chat.topbar.threadActions')}
+              title={t('common.action.more')}
               onClick={(event) => void openThreadMenu(event.currentTarget)}
             >
               <MoreHorizontal size={16} aria-hidden="true" />
@@ -280,7 +285,9 @@ export function SessionTopbar({
           renameForm
         ) : !hideTitle ? (
           <h3 className={styles.title}>
-            {session.isHub ? 'Main session' : session.task || 'New session'}
+            {session.isHub
+              ? t('common.session.main')
+              : session.task || t('common.session.new')}
           </h3>
         ) : null}
         {!hideTitle && <CheckoutBadge session={session} />}
@@ -291,7 +298,7 @@ export function SessionTopbar({
             data-failed={activeFailure ? 'true' : undefined}
           >
             <StateMark state={state} quiet={state === 'waiting'} />
-            <span>{stateWord[state]}</span>
+            <span>{formatStateWord(state, locale)}</span>
             {stage ? (
               <>
                 <span aria-hidden="true">·</span>
@@ -310,7 +317,7 @@ export function SessionTopbar({
             onClick={onOpenLarkChat}
           >
             <ExternalLink size={14} aria-hidden="true" />
-            Open the group in Lark
+            {t('chat.topbar.openGroupInLark')}
           </Button>
         ) : null}
         {!lark && !session.isHub && !renaming ? (
@@ -319,7 +326,7 @@ export function SessionTopbar({
               type="button"
               variant="ghost"
               size="sm"
-              aria-label="Rename session"
+              aria-label={t('chat.topbar.renameSession')}
               onClick={onStartRename}
             >
               <Pencil size={14} aria-hidden="true" />
@@ -328,7 +335,7 @@ export function SessionTopbar({
               type="button"
               variant="ghost"
               size="sm"
-              aria-label="Delete session"
+              aria-label={t('chat.topbar.deleteSession')}
               onClick={(event) => onAskDelete(event.currentTarget)}
             >
               <Trash2 size={14} aria-hidden="true" />
@@ -337,7 +344,7 @@ export function SessionTopbar({
         ) : null}
         {stopRunId ? (
           <Button type="button" variant="secondary" size="sm" onClick={onStop}>
-            Stop
+            {t('common.action.stop')}
           </Button>
         ) : null}
       </div>

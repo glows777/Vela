@@ -1,5 +1,6 @@
 import { X } from 'lucide-react'
 import { useState, useSyncExternalStore } from 'react'
+import { useI18n } from '../i18n.tsx'
 import { Button } from './button.tsx'
 
 type UndoEntry = {
@@ -32,7 +33,7 @@ function dismissUndo(id?: number) {
 
 export function showUndo({
   message,
-  undoLabel = 'Undo',
+  undoLabel,
   onUndo,
   durationMs = 5500,
 }: {
@@ -63,6 +64,7 @@ function getSnapshot() {
 
 /** Lightweight floating Undo banner mounted once in the desktop frame. */
 export function UndoBar() {
+  const { t } = useI18n()
   const entry = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
   const [status, setStatus] = useState<{
     id: number
@@ -122,13 +124,15 @@ export function UndoBar() {
           disabled={undoing}
           onClick={() => void runUndo()}
         >
-          {undoing ? 'Undoing…' : (entry.undoLabel ?? 'Undo')}
+          {undoing
+            ? t('common.action.undoing')
+            : (entry.undoLabel ?? t('common.action.undo'))}
         </Button>
         <Button
           type="button"
           variant="ghost"
           size="sm"
-          aria-label="Dismiss"
+          aria-label={t('common.action.dismiss')}
           disabled={undoing}
           onClick={() => dismissUndo(entry.id)}
         >

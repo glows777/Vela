@@ -4,6 +4,7 @@ import type { MessageTarget } from '../../shared/message-search.ts'
 import { Composer } from '../components/composer.tsx'
 import { MessageView } from '../components/message.tsx'
 import { errorMessage } from '../errors.ts'
+import { useI18n } from '../i18n.tsx'
 import { sendInSession } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { vela } from '../vela.ts'
@@ -28,6 +29,7 @@ export function MessageSearchSession({
     resolved: Session,
   ) => void
 }) {
+  const { t } = useI18n()
   const [page, setPage] = useState<SearchWindow>()
   const [error, setError] = useState('')
   const anchor = useRef<HTMLDivElement>(null)
@@ -64,17 +66,21 @@ export function MessageSearchSession({
       !(session.channel === 'lark' && project?.channel !== 'lark'),
   )
   return (
-    <main className={styles.page} aria-label="Session history">
+    <main className={styles.page} aria-label={t('chat.history.title')}>
       <header className={styles.header}>
         <div className={styles.heading}>
           <h1>
             {currentTitle ||
               session?.task ||
               target.sessionTitle ||
-              (session?.isHub ? 'Main session' : 'Session history')}
+              (session?.isHub
+                ? t('common.session.main')
+                : t('chat.history.title'))}
           </h1>
           {session?.archived && (
-            <span className={styles.badge}>Resolved · Read only</span>
+            <span className={styles.badge}>
+              {t('chat.history.resolvedReadOnly')}
+            </span>
           )}
         </div>
         {canOpenFull && session ? (
@@ -86,14 +92,15 @@ export function MessageSearchSession({
               onContinue(target.projectId, session.sessionId, session)
             }
           >
-            Open full session
+            {t('chat.history.openFullSession')}
           </Button>
         ) : null}
       </header>
       {error && <p role="alert">{error}</p>}
       <section
         className={styles.history}
-        aria-label="Session messages"
+        aria-label={t('chat.conversation.sessionMessagesAria')}
+        data-conversation-scroll="true"
         aria-busy={!page && !error}
       >
         {page &&
@@ -129,12 +136,12 @@ export function MessageSearchSession({
             draftKey={`session:${session.sessionId}`}
             label={
               session.archived
-                ? 'Send a message to reopen this session'
-                : 'Message Vela'
+                ? t('chat.history.reopenComposerLabel')
+                : t('nav.home.composerLabel')
             }
             onSend={async (text, attachments, isCurrent) => {
               if (session.channel === 'lark' && project?.channel !== 'lark') {
-                setError('This Lark project is no longer available.')
+                setError(t('chat.history.larkUnavailable'))
                 return false
               }
               const sent = await sendInSession(

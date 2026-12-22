@@ -10,6 +10,7 @@ import {
 import type { Message, ReplyBlock } from '../../shared/bridge.ts'
 import { MessageArtifactCards } from '../artifacts/artifact-card.tsx'
 import { formatClock, formatFullTime } from '../format.ts'
+import { useI18n } from '../i18n.tsx'
 import type { DisplayMessage } from '../session/native-replies.ts'
 import { committedTextStarts } from '../session/reply-blocks.ts'
 import { serializeReadingIds } from './conversation.tsx'
@@ -136,6 +137,7 @@ export const MessageView = memo(function MessageView({
   /** Marks only the trailing answer prose as actively revealing without unrolling `TurnRollup`. */
   liveAnswer?: boolean
 }) {
+  const { locale, t } = useI18n()
   const [enteringUser, setEnteringUser] = useState(() =>
     shouldAnimateUserEntrance(message),
   )
@@ -184,7 +186,7 @@ export const MessageView = memo(function MessageView({
       }
     }
   }
-  const time = formatClock(message.createdAt)
+  const time = formatClock(message.createdAt, locale)
   const copyText =
     !group && message.text.trim() ? message.text.replace(/\n$/, '') : undefined
   const hasRetry = !group && retryPrompt !== undefined && Boolean(onRetry)
@@ -255,7 +257,9 @@ export const MessageView = memo(function MessageView({
         onAnimationEnd={onUserAnimationEnd}
       >
         <div className={styles.metaLine}>
-          <span className={styles.name}>{message.senderName ?? 'Someone'}</span>
+          <span className={styles.name}>
+            {message.senderName ?? t('chat.message.someone')}
+          </span>
           {time ? <time className={styles.time}>{time}</time> : null}
         </div>
         <p className={styles.personBubble}>
@@ -302,7 +306,9 @@ export const MessageView = memo(function MessageView({
             {message.text}
           </p>
           <p className={styles.appCaption}>
-            Posted as bot{time ? ` · ${time}` : ''}
+            {time
+              ? t('chat.message.postedAsBotWithTime', { time })
+              : t('chat.message.postedAsBot')}
           </p>
         </div>
       </div>
@@ -373,7 +379,7 @@ export const MessageView = memo(function MessageView({
           <time
             className={styles.time}
             dateTime={message.createdAt}
-            title={formatFullTime(message.createdAt)}
+            title={formatFullTime(message.createdAt, locale)}
           >
             {time}
           </time>
@@ -543,6 +549,7 @@ export const AssistantBody = memo(function AssistantBody({
   initialPreviousCall?: string
   initialTextOrdinal?: number
 }) {
+  const { locale } = useI18n()
   const runId = message.runId ?? message.nativePart?.runId
   const tools = new Map(message.tools?.map((t) => [t.id, t]))
   const blocks = resolveMessageBlocks(message)
@@ -688,13 +695,16 @@ export const AssistantBody = memo(function AssistantBody({
       )
     const durationMs =
       message.durationMs ?? (hasToolDuration ? summedDuration : undefined)
-    const label = formatStepBlockLabel({
-      tools: stepTools,
-      hasThinking,
-      hasCommentary,
-      durationMs: stepLive ? undefined : durationMs,
-      live: stepLive,
-    })
+    const label = formatStepBlockLabel(
+      {
+        tools: stepTools,
+        hasThinking,
+        hasCommentary,
+        durationMs: stepLive ? undefined : durationMs,
+        live: stepLive,
+      },
+      locale,
+    )
     const processCursor = advanceBlockCursor(
       processBlocks,
       initialPreviousCall,

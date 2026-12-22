@@ -12,6 +12,7 @@ import {
   preserveCompatibleThinking,
 } from '../../shared/engine.ts'
 import { errorMessage } from '../errors.ts'
+import { useI18n } from '../i18n.tsx'
 import { useStoreSelector } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
@@ -59,6 +60,7 @@ export function EnginePicker({
   triggerRef?: Ref<HTMLButtonElement>
   thinkingRef?: Ref<HTMLButtonElement>
 }) {
+  const { locale, t } = useI18n()
   const reduced = useReducedMotion() ?? false
   const popover = useRef<HTMLDialogElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
@@ -94,12 +96,12 @@ export function EnginePicker({
   if (catalog && !available) {
     if (restricted)
       issues.push(
-        `${engineLabel(driver)} requires a local workspace. Choose Vela for Docker.`,
+        t('chat.enginePicker.requiresLocal', { engine: engineLabel(driver) }),
       )
     else
       issues.push(
         selected?.reason ??
-          `${engineLabel(driver)} is unavailable on the daemon host. Check its installation or choose another engine.`,
+          t('chat.enginePicker.unavailable', { engine: engineLabel(driver) }),
       )
   } else if (!docker && driver === 'vela') {
     for (const entry of catalog ?? []) {
@@ -113,7 +115,10 @@ export function EnginePicker({
   )
   if (missingModel)
     issues.push(
-      `${draft.model} is no longer listed by ${engineLabel(driver)}. Choose a model or retry.`,
+      t('chat.enginePicker.missingModel', {
+        model: draft.model ?? '',
+        engine: engineLabel(driver),
+      }),
     )
   const reload = (refresh = false) => {
     refreshDriver.current = refresh ? driver : undefined
@@ -178,15 +183,18 @@ export function EnginePicker({
   const levels = choices ? levelsFor(choices, driver, model(draft, driver)) : []
   const handoff = driver !== current ? handoffLabel : undefined
   const instantApply = Boolean(compact && !handoff)
+  const defaultOptionLabel = t('chat.enginePicker.engineDefault')
   const trimmedQuery = query.trim().toLowerCase()
   const showDefaultOption =
     (!handoffLabel || Boolean(handoff)) &&
-    (!trimmedQuery || 'engine default'.includes(trimmedQuery))
+    (!trimmedQuery ||
+      'engine default'.includes(trimmedQuery) ||
+      defaultOptionLabel.toLowerCase().includes(trimmedQuery))
   const filteredModels = choices
     ? filterEngineModels(choices.models, query)
     : []
   const modelRows = [
-    ...(showDefaultOption ? [{ id: '', name: 'Engine default' }] : []),
+    ...(showDefaultOption ? [{ id: '', name: defaultOptionLabel }] : []),
     ...filteredModels,
   ]
   const matchingOtherEngines = trimmedQuery
@@ -314,7 +322,7 @@ export function EnginePicker({
         {catalog && visible.length > 1 && (
           <MacSegmented
             fullWidth
-            label="Engine"
+            label={t('chat.enginePicker.engineAria')}
             value={driver}
             options={visible.map((e) => ({
               ...e,
@@ -347,12 +355,12 @@ export function EnginePicker({
         {catalogError || error ? (
           <p role="alert">{catalogError || error}</p>
         ) : !catalog || (available && !choices) ? (
-          <p role="status">Loading choices…</p>
+          <p role="status">{t('chat.enginePicker.loading')}</p>
         ) : null}
         {choices && (
           <>
             <div className={styles.heading}>
-              <span>Model</span>
+              <span>{t('chat.enginePicker.model')}</span>
               {choices.models.length > 0 && (
                 <span className={styles.headingCount}>
                   {trimmedQuery
@@ -372,8 +380,8 @@ export function EnginePicker({
                   ref={searchRef}
                   type="search"
                   className={styles.searchInput}
-                  aria-label="Filter models"
-                  placeholder="Filter engines or models…"
+                  aria-label={t('chat.enginePicker.filterAria')}
+                  placeholder={t('chat.enginePicker.filterPlaceholder')}
                   value={query}
                   disabled={saving}
                   onChange={(event) => {
@@ -433,7 +441,7 @@ export function EnginePicker({
                         key="clear"
                         type="button"
                         className={styles.searchClear}
-                        aria-label="Clear filter"
+                        aria-label={t('chat.enginePicker.clearFilter')}
                         initial={
                           reduced
                             ? { opacity: 0 }
@@ -488,7 +496,7 @@ export function EnginePicker({
                 ref={listRef}
                 className={styles.list}
                 role="group"
-                aria-label="Model"
+                aria-label={t('chat.enginePicker.model')}
                 data-at-top={scrollEdge.top ? 'true' : undefined}
                 data-at-bottom={scrollEdge.bottom ? 'true' : undefined}
                 onScroll={syncScrollEdge}
@@ -540,7 +548,9 @@ export function EnginePicker({
                   ) : (
                     <>
                       <div className={styles.empty} role="status">
-                        No models match “{query.trim()}”.
+                        {t('chat.enginePicker.noModelsMatch', {
+                          query: query.trim(),
+                        })}
                       </div>
                       {matchingOtherEngines.map((engine) => (
                         <button
@@ -550,7 +560,9 @@ export function EnginePicker({
                           disabled={saving}
                           onClick={() => switchDriver(engine.value)}
                         >
-                          Switch to {engine.label}
+                          {t('chat.enginePicker.switchTo', {
+                            engine: engine.label,
+                          })}
                         </button>
                       ))}
                     </>
@@ -572,7 +584,9 @@ export function EnginePicker({
         <footer>
           <span className={styles.footSummary}>
             <b>{engineLabel(driver)}</b>
-            {draft.thinkingLevel ? ` · ${levelName(draft.thinkingLevel)}` : ''}
+            {draft.thinkingLevel
+              ? ` · ${levelName(draft.thinkingLevel, locale)}`
+              : ''}
           </span>
           <div className={styles.footActions}>
             {(catalogError || error || (!restricted && issues.length > 0)) && (
@@ -582,7 +596,7 @@ export function EnginePicker({
                 disabled={saving}
                 onClick={() => reload(true)}
               >
-                Retry
+                {t('common.action.retry')}
               </Button>
             )}
             <Button
@@ -593,7 +607,7 @@ export function EnginePicker({
               }
               onClick={() => void choose({ ...draft, driver })}
             >
-              {handoff || 'Apply'}
+              {handoff || t('common.action.apply')}
             </Button>
           </div>
         </footer>

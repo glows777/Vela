@@ -35,13 +35,9 @@ import { buildDesktopSlashCommands } from '../components/slash-commands.ts'
 import { latestActiveTodoToolId } from '../components/todo-model.ts'
 import { useDaemonConversationSource } from '../components/use-daemon-conversation-source.ts'
 import { executeDesktopSlashCommand } from '../components/use-slash-executor.ts'
-import {
-  isSessionRunning,
-  larkTopicComposer,
-  stoppableRunId,
-  visibleMessages,
-} from '../format.ts'
+import { isSessionRunning, stoppableRunId, visibleMessages } from '../format.ts'
 import { RenameSessionDialog } from '../frame/rename-session-dialog.tsx'
+import { useI18n } from '../i18n.tsx'
 import { inspectDesktopSession, resolveDesktopApproval } from '../owner-api.ts'
 import type { Snapshot } from '../store.ts'
 import {
@@ -75,7 +71,6 @@ import {
   takeRenameDraft,
 } from './rename-draft.ts'
 import {
-  NATIVE_RETRY_META,
   useSessionBranchActions,
   useSessionMessageActions,
 } from './session-branch-actions.tsx'
@@ -108,7 +103,7 @@ export function SessionView({
   compact = false,
   hideTitle = false,
   hideTopbar = false,
-  backLabel = 'Back to group chat',
+  backLabel,
   composerLabel,
   focusSignal,
   threadChrome,
@@ -150,6 +145,7 @@ export function SessionView({
   onOpenSession?: (sessionId: string) => void
   onSessionConfigChanged?: () => void
 }) {
+  const { locale, t } = useI18n()
   // A rename left open on this session comes back with its text when the view is mounted again.
   const renamingDraft = renameDraftFor(session.sessionId)
   const [notice, setNotice] = useState('')
@@ -251,7 +247,7 @@ export function SessionView({
         if (inspectSeqRef.current === seq) {
           setInspection(undefined)
           setInspectionError(
-            `Session configuration unavailable: ${errorMessage(cause)}`,
+            t('chat.session.configUnavailable', { error: errorMessage(cause) }),
           )
         }
       })
@@ -261,22 +257,24 @@ export function SessionView({
     session.sessionId,
     session.engine?.driver,
     localConfigSeq,
+    t,
   ])
 
   const slashCommands = useMemo(
     () =>
-      buildDesktopSlashCommands(inspection, {
-        hasSession: true,
-        isLark: lark,
-      }),
-    [inspection, lark],
+      buildDesktopSlashCommands(
+        inspection,
+        { hasSession: true, isLark: lark },
+        locale,
+      ),
+    [inspection, lark, locale],
   )
 
   const { sessionId, task } = session
   const live = useSessionSlice(sessionId)
   const running = isSessionRunning(session)
   const stopRunId = stoppableRunId(session)
-  const stage = running ? currentStage(live.progress) : undefined
+  const stage = running ? currentStage(live.progress, locale) : undefined
   const liveFailure = live.failure
   const matchingLive =
     liveFailure &&
@@ -440,10 +438,14 @@ export function SessionView({
     !stream &&
     !afterMessages
 
+  const nativeRetryMeta = useMemo(
+    () => ({ retryHint: t('chat.actions.newBranchHint') }),
+    [t],
+  )
   const source = useDaemonConversationSource({
     sessionId: session.sessionId,
     place: `session:${session.sessionId}`,
-    label: 'Session messages',
+    label: t('chat.conversation.sessionMessagesAria'),
     messages,
     hydrated: sessionMessages !== undefined || Boolean(session.blank),
     stream,
@@ -451,7 +453,7 @@ export function SessionView({
     activeTodoToolId,
     activeRunId,
     partActionHandlers: branching.row,
-    messageActions: branching.isNativeBranching ? NATIVE_RETRY_META : undefined,
+    messageActions: branching.isNativeBranching ? nativeRetryMeta : undefined,
     retryPrompts: retryTargets
       ? new Map(
           [...retryTargets.entries()].map(([id, target]) => [
@@ -472,8 +474,7 @@ export function SessionView({
           <div className={styles.empty}>
             <AgentIcon engine="vela" size={28} />
             <p className="m-0 max-w-[420px]">
-              {emptyCopy ??
-                'Ask Vela anything here. Your conversation stays in this session.'}
+              {emptyCopy ?? t('chat.session.emptyDefault')}
             </p>
           </div>
         ))
@@ -529,7 +530,7 @@ export function SessionView({
         lark={lark}
         hideTitle={hideTitle}
         hideTopbar={hideTopbar}
-        backLabel={backLabel}
+        backLabel={backLabel ?? t('chat.session.backToGroup')}
         showStatusChip={showStatusChip}
         activeFailure={Boolean(visibleFailure)}
         stage={stage}
@@ -585,7 +586,11 @@ export function SessionView({
               tone={stage ? 'teal' : 'live'}
             />
             <StatusShimmer
-              label={stage ? `Working · ${stage}` : 'Thinking…'}
+              label={
+                stage
+                  ? t('chat.live.workingStage', { stage })
+                  : t('chat.live.thinking')
+              }
               active
             />
           </div>
@@ -595,15 +600,13 @@ export function SessionView({
           <>
             <Composer
               key={edit.key}
-              label="Edit message"
+              label={t('chat.session.editMessage')}
               draftKey={edit.key}
               focusSignal={1}
               onConfirm={handleConfirmSend}
               onSend={async (text, attachments) => {
                 if (branching.blocked || branching.pending || branching.stale) {
-                  setNotice(
-                    'The branch changed or is busy. Review before resending.',
-                  )
+                  setNotice(t('chat.branch.editBusy'))
                   return false
                 }
                 const sent = await sendInSession(
@@ -626,8 +629,8 @@ export function SessionView({
               }
             >
               {branching.stale || branching.blocked
-                ? 'Discard edit'
-                : 'Cancel edit'}
+                ? t('chat.session.discardEdit')
+                : t('chat.session.cancelEdit')}
             </Button>
           </>
         ) : (
@@ -636,15 +639,15 @@ export function SessionView({
             label={
               composerLabel ??
               (lark
-                ? 'Message Vela in this topic'
+                ? t('chat.session.composerLarkTopic')
                 : session.isHub
-                  ? 'Message Vela in this project'
-                  : 'Message Vela')
+                  ? t('chat.session.composerProject')
+                  : t('nav.home.composerLabel'))
             }
             draftKey={`session:${session.sessionId}`}
             focusSignal={(focusSignal ?? 0) + autoFocusSeq}
             running={running}
-            hint={lark ? larkTopicComposer : hint}
+            hint={lark ? t('chat.lark.topicComposer') : hint}
             slashCommands={slashCommands}
             onSlashCommand={(rawText) =>
               Promise.resolve(
@@ -663,6 +666,7 @@ export function SessionView({
                     onOpenRenameDialog: () => setRenameDialogOpen(true),
                     onOpenSession,
                     onSessionConfigChanged: notifyConfigChanged,
+                    locale,
                   }),
               )
             }
@@ -691,7 +695,9 @@ export function SessionView({
                 }
                 handoffLabel={
                   session.blank === false
-                    ? `Start new ${session.projectId ? 'Thread' : 'Session'} with summary`
+                    ? session.projectId
+                      ? t('chat.session.handoffThread')
+                      : t('chat.session.handoffSession')
                     : undefined
                 }
                 onEngineChange={async (choice) => {
@@ -744,8 +750,10 @@ export function SessionView({
       </div>
       {confirmDelete ? (
         <ConfirmDialog
-          title="Delete session"
-          description={`Delete “${session.task || 'this session'}”? Its messages will be removed.`}
+          title={t('chat.session.deleteTitle')}
+          description={t('chat.session.deleteConfirmDesc', {
+            name: session.task || t('chat.session.deleteFallbackName'),
+          })}
           trigger={confirmDelete}
           onCancel={() => setConfirmDelete(undefined)}
           onConfirm={() => {

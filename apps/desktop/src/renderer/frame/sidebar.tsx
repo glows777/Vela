@@ -36,6 +36,7 @@ import {
   projectTag,
   sessionProjectId,
 } from '../format.ts'
+import { useI18n } from '../i18n.tsx'
 import { UpdateNotice } from '../settings/updates.tsx'
 import { cn } from '../ui/cn.ts'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
@@ -241,6 +242,7 @@ export function Sidebar({
   /** Persists chat text size updates from the compact appearance popover. */
   onUpdateChatTextSize?: (chatTextSize: ChatTextSize) => unknown
 }) {
+  const { locale, t } = useI18n()
   const lark = connections.lark
   const larkGroupCount = projects.filter((p) => p.channel === 'lark').length
   const [confirmRemove, setConfirmRemove] = useState<{
@@ -335,13 +337,15 @@ export function Sidebar({
   ) => {
     if (project.channel === 'local') {
       const action = await vela.showContextMenu([
-        { id: 'open', label: 'Open project' },
+        { id: 'open', label: t('nav.sidebar.contextOpenProject') },
         ...(onOpenProjectSettings
-          ? [{ id: 'settings', label: 'Project Settings…' }]
+          ? [{ id: 'settings', label: t('nav.sidebar.contextProjectSettings') }]
           : []),
         { type: 'separator' },
-        { id: 'copy-path', label: 'Copy folder path' },
-        ...(onRemoveProject ? [{ id: 'remove', label: 'Remove project' }] : []),
+        { id: 'copy-path', label: t('nav.sidebar.contextCopyPath') },
+        ...(onRemoveProject
+          ? [{ id: 'remove', label: t('nav.sidebar.contextRemoveProject') }]
+          : []),
       ])
       if (action === 'open') onProject(project.id)
       else if (action === 'settings') onOpenProjectSettings?.(project.id)
@@ -350,12 +354,12 @@ export function Sidebar({
       return
     }
     const action = await vela.showContextMenu([
-      { id: 'open', label: 'Open group' },
+      { id: 'open', label: t('nav.sidebar.contextOpenGroup') },
       ...(onOpenProjectSettings
-        ? [{ id: 'settings', label: 'Project Settings…' }]
+        ? [{ id: 'settings', label: t('nav.sidebar.contextProjectSettings') }]
         : []),
       { type: 'separator' },
-      { id: 'open-lark', label: 'Open in Lark' },
+      { id: 'open-lark', label: t('nav.sidebar.contextOpenInLark') },
     ])
     if (action === 'open') onProject(project.id)
     else if (action === 'settings') onOpenProjectSettings?.(project.id)
@@ -366,7 +370,8 @@ export function Sidebar({
     <aside
       ref={asideRef}
       className={styles.sidebar}
-      aria-label="Sidebar"
+      data-vela-sidebar="true"
+      aria-label={t('nav.sidebar.aria')}
       data-collapsed={sidebarCollapsed ? 'true' : undefined}
       inert={sidebarCollapsed}
     >
@@ -376,11 +381,11 @@ export function Sidebar({
             <button
               type="button"
               className={styles.collapseBtn}
-              aria-label="Hide sidebar"
+              aria-label={t('nav.sidebar.hide')}
               title={
                 sidebarShortcut
-                  ? `Hide sidebar (${sidebarShortcut})`
-                  : 'Hide sidebar'
+                  ? t('nav.sidebar.hideTitle', { shortcut: sidebarShortcut })
+                  : t('nav.sidebar.hide')
               }
               onClick={onToggleCollapse}
             >
@@ -396,14 +401,16 @@ export function Sidebar({
           <button
             type="button"
             className={styles.searchTrigger}
-            aria-label="Search commands"
+            aria-label={t('nav.sidebar.searchAria')}
             onClick={(event) => {
               event.currentTarget.focus()
               onOpenPalette()
             }}
           >
             <Search size={13} aria-hidden="true" />
-            <span className={styles.searchLabel}>Search…</span>
+            <span className={styles.searchLabel}>
+              {t('nav.sidebar.searchLabel')}
+            </span>
             <span className={styles.searchShortcut} aria-hidden="true">
               {paletteShortcut}
             </span>
@@ -411,8 +418,10 @@ export function Sidebar({
           <button
             type="button"
             className={styles.newIconBtn}
-            aria-label="New session"
-            title={`New session (${newSessionShortcut})`}
+            aria-label={t('nav.sidebar.newSession')}
+            title={t('nav.sidebar.newSessionTitle', {
+              shortcut: newSessionShortcut,
+            })}
             onClick={onNewSession}
           >
             <SquarePen size={14} aria-hidden="true" />
@@ -420,10 +429,10 @@ export function Sidebar({
         </div>
         <LayoutGroup id="sidebar-nav">
           <motion.div layoutScroll className={styles.inner}>
-            <nav className={styles.nav} aria-label="Pages">
+            <nav className={styles.nav} aria-label={t('nav.sidebar.pagesAria')}>
               <Row
                 icon={<House size={15} />}
-                label="Home"
+                label={t('nav.page.home')}
                 current={current === 'home'}
                 pill
                 pillDependency={current}
@@ -432,7 +441,7 @@ export function Sidebar({
               />
               <Row
                 icon={<Clock size={15} />}
-                label="Routines"
+                label={t('nav.page.routines')}
                 current={current === 'routines'}
                 pill
                 pillDependency={current}
@@ -440,30 +449,33 @@ export function Sidebar({
               />
               <Row
                 icon={<Bookmark size={15} />}
-                label="Memory"
+                label={t('nav.page.memory')}
                 current={current === 'memory'}
                 pill
                 pillDependency={current}
                 onClick={onMemory}
               />
             </nav>
-            <section className={styles.projects} aria-label="Projects">
+            <section
+              className={styles.projects}
+              aria-label={t('nav.sidebar.projects')}
+            >
               <div
                 className={styles.sectionHead}
                 data-empty={projects.length === 0 ? 'true' : undefined}
               >
-                <h2 className={styles.label}>Projects</h2>
+                <h2 className={styles.label}>{t('nav.sidebar.projects')}</h2>
                 <button
                   type="button"
                   className={styles.add}
-                  aria-label="New project"
+                  aria-label={t('nav.sidebar.newProject')}
                   onClick={onNewProject}
                 >
                   <Plus size={14} aria-hidden="true" />
                 </button>
               </div>
               {projects.length === 0 ? (
-                <p className={styles.empty}>No projects yet.</p>
+                <p className={styles.empty}>{t('nav.sidebar.noProjects')}</p>
               ) : (
                 <ul className={styles.list}>
                   {projects.map((project) => {
@@ -512,11 +524,11 @@ export function Sidebar({
                                 : project.cwd
                             }
                           >
-                            {projectName(project)}
+                            {projectName(project, locale)}
                           </span>
                           {/* The icon shows the kind; screen readers hear it with the name. */}
                           <span className={styles.srOnly}>
-                            {projectTag(project)}
+                            {projectTag(project, locale)}
                           </span>
                           {tone !== 'idle' ? (
                             <span
@@ -545,16 +557,18 @@ export function Sidebar({
                 type="button"
                 className={styles.larkRow}
                 data-connected={lark.connected}
-                title={lark.error || 'Open Lark settings'}
+                title={lark.error || t('nav.sidebar.larkSettingsTitle')}
                 onClick={onLarkSettings}
               >
                 <span className={styles.connectionDot} aria-hidden="true" />
                 <span className={styles.larkText}>
-                  Lark · {lark.connected ? 'on' : 'off'}
+                  {lark.connected
+                    ? t('nav.sidebar.larkOn')
+                    : t('nav.sidebar.larkOff')}
                 </span>
                 {larkGroupCount > 0 ? (
                   <span className={styles.larkGroups}>
-                    {larkGroupCount} {larkGroupCount === 1 ? 'group' : 'groups'}
+                    {t('nav.sidebar.larkGroups', { count: larkGroupCount })}
                   </span>
                 ) : null}
               </button>
@@ -569,7 +583,7 @@ export function Sidebar({
           <div className={styles.footerBottom}>
             <Row
               icon={<SlidersHorizontal size={15} />}
-              label="Settings"
+              label={t('nav.page.settings')}
               hint={settingsShortcut}
               current={current === 'settings'}
               onClick={onSettings}
@@ -590,12 +604,12 @@ export function Sidebar({
       {!sidebarCollapsed && onResizeWidth ? (
         <hr
           className={cn(styles.resizer, resizing && styles.resizerDragging)}
-          aria-label="Resize sidebar"
+          aria-label={t('nav.sidebar.resizeAria')}
           aria-orientation="vertical"
           aria-valuemin={SIDEBAR_MIN_WIDTH}
           aria-valuemax={upperWidth}
           aria-valuenow={resolvedWidth}
-          title="Drag to resize · Double-click to reset"
+          title={t('common.drawer.resizeTitle')}
           tabIndex={0}
           onPointerDown={beginDrag}
           onDoubleClick={resetWidth}
@@ -604,8 +618,11 @@ export function Sidebar({
       ) : null}
       {confirmRemove && onRemoveProject ? (
         <ConfirmDialog
-          title="Remove project"
-          description={`Remove “${projectName(confirmRemove.project)}” from Vela? Its Vela chat history will be deleted; files in ${confirmRemove.project.cwd} stay on this computer.`}
+          title={t('nav.sidebar.removeProjectTitle')}
+          description={t('nav.sidebar.removeProjectConfirm', {
+            name: projectName(confirmRemove.project, locale),
+            cwd: confirmRemove.project.cwd,
+          })}
           trigger={confirmRemove.trigger}
           onCancel={() => setConfirmRemove(undefined)}
           onConfirm={() => {

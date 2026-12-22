@@ -15,9 +15,10 @@ import { StateMark } from '../components/state-mark.tsx'
 import {
   displayState,
   formatShortTime,
+  formatStateWord,
   groupThreads,
-  stateWord,
 } from '../format.ts'
+import { useI18n } from '../i18n.tsx'
 import type { Snapshot } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
@@ -50,12 +51,13 @@ const defaultThreadsWidth = (viewportWidth: number): number | null =>
       ? THREADS_STANDARD_DEFAULT
       : null
 
-const groupHeading = (label: string) =>
-  `thread-group-${label.toLowerCase().replaceAll(' ', '-')}`
+const groupHeading = (index: number) => `thread-group-${index}`
 
-const groupTone = (label: string) => {
-  if (label === 'Needs you') return styles.labelWaiting
-  if (label === 'Working') return styles.labelWorking
+const groupTone = (sessions: readonly Session[]) => {
+  const first = sessions[0]
+  if (first?.state === 'waiting') return styles.labelWaiting
+  if (first?.state === 'running' || first?.state === 'queued')
+    return styles.labelWorking
   return styles.labelDone
 }
 
@@ -136,10 +138,11 @@ export function ThreadsDrawer({
   onOpenModelsSettings?: () => void
   onOpenLarkSettings?: () => void
 }) {
+  const { locale, t } = useI18n()
   const reduced = useReducedMotion()
   const drawerId = useId()
   const [resolvedOpen, setResolvedOpen] = useState(false)
-  const { activeCount, activeGroups, resolved } = groupThreads(threads)
+  const { activeCount, activeGroups, resolved } = groupThreads(threads, locale)
   const activeThread = activeThreadId
     ? threads.find((s) => s.sessionId === activeThreadId)
     : undefined
@@ -177,7 +180,7 @@ export function ThreadsDrawer({
       }
       if (
         document.querySelector(
-          'aside[aria-label="Threads"] [data-slash-open="true"]',
+          'aside[data-vela-threads-drawer="true"] [data-slash-open="true"], aside[aria-label="Threads"] [data-slash-open="true"]',
         )
       ) {
         return false
@@ -194,21 +197,23 @@ export function ThreadsDrawer({
   })
 
   const handleThreadContextMenu = async (thread: Session) => {
-    const title = thread.task || 'New thread'
+    const title = thread.task || t('common.session.newThread')
     const action = await vela.showContextMenu([
-      { id: 'open', label: 'Open thread' },
-      { id: 'full', label: 'Expand thread' },
+      { id: 'open', label: t('chat.threads.contextOpen') },
+      { id: 'full', label: t('chat.threads.contextExpand') },
       ...(onToggleArchive &&
       (displayState(thread) !== 'unstarted' || thread.archived)
         ? [
             {
               id: 'archive',
-              label: thread.archived ? 'Reopen thread' : 'Resolve thread',
+              label: thread.archived
+                ? t('chat.threads.reopenThread')
+                : t('chat.threads.resolveThread'),
             },
           ]
         : []),
       { type: 'separator' },
-      { id: 'copy-title', label: 'Copy title' },
+      { id: 'copy-title', label: t('chat.threads.contextCopyTitle') },
     ])
     if (action === 'open') onSelectThread(thread.sessionId)
     else if (action === 'full') onOpenFullView(thread.sessionId)
@@ -221,7 +226,7 @@ export function ThreadsDrawer({
 
   const renderThreadRow = (thread: Session, isResolved = false) => {
     const state = displayState(thread)
-    const when = formatShortTime(thread.updatedAt)
+    const when = formatShortTime(thread.updatedAt, undefined, locale)
     const metaId = `${drawerId}-${thread.sessionId}`
     return (
       <li
@@ -246,7 +251,7 @@ export function ThreadsDrawer({
           <span className={styles.rowTop}>
             <StateMark state={state} />
             <span className={styles.rowTitle}>
-              {thread.task || 'New thread'}
+              {thread.task || t('common.session.newThread')}
             </span>
             <ChevronRight
               size={14}
@@ -256,7 +261,11 @@ export function ThreadsDrawer({
           </span>
         </button>
         <span id={metaId} className={styles.rowMeta}>
-          <span>{isResolved ? 'Resolved' : stateWord[state]}</span>
+          <span>
+            {isResolved
+              ? t('common.status.resolved')
+              : formatStateWord(state, locale)}
+          </span>
           <CheckoutBadge session={thread} />
           {when ? (
             <>
@@ -276,9 +285,10 @@ export function ThreadsDrawer({
           animated
           className={styles.panel}
           width={drawer.isOverlay ? undefined : drawer.width}
-          aria-label="Threads"
+          data-vela-threads-drawer="true"
+          aria-label={t('chat.threads.aria')}
           resizerHidden={drawer.resizerHidden}
-          resizerLabel="Resize threads panel"
+          resizerLabel={t('chat.threads.resizeAria')}
           resizerClassName={styles.resizer}
           resizerDraggingClassName={styles.dragging}
           dragging={drawer.dragging}
@@ -292,7 +302,7 @@ export function ThreadsDrawer({
               <button
                 type="button"
                 className={styles.storageErrorDismiss}
-                aria-label="Dismiss drawer width error"
+                aria-label={t('chat.threads.dismissWidthError')}
                 onClick={drawer.dismissStorageError}
               >
                 <X size={13} aria-hidden="true" />
@@ -319,7 +329,7 @@ export function ThreadsDrawer({
                         : undefined,
                       onExpand: () => onOpenFullView(activeThread.sessionId),
                       onClose,
-                      closeLabel: 'Close threads',
+                      closeLabel: t('chat.threads.closeThreads'),
                     }}
                     snapshot={snapshot}
                     place={`project:${project.id}`}
@@ -327,7 +337,7 @@ export function ThreadsDrawer({
                     project={project}
                     branches={branches}
                     hint={hint}
-                    emptyCopy="Ask Vela in this thread. Progress updates sync live."
+                    emptyCopy={t('chat.threads.threadEmptyCopy')}
                     onDeleted={onBackToList}
                     onOpenSession={onSelectThread}
                     onUpdateKey={onUpdateKey}
@@ -345,7 +355,9 @@ export function ThreadsDrawer({
                 >
                   <header className={styles.head}>
                     <div className={styles.headLeft}>
-                      <h2 className={styles.title}>Threads</h2>
+                      <h2 className={styles.title}>
+                        {t('chat.threads.title')}
+                      </h2>
                       <span className={styles.count}>{activeCount}</span>
                     </div>
                     <div className={styles.actions}>
@@ -354,8 +366,8 @@ export function ThreadsDrawer({
                           type="button"
                           variant="ghost"
                           size="sm"
-                          aria-label="New thread"
-                          title="New thread"
+                          aria-label={t('chat.threads.newThread')}
+                          title={t('chat.threads.newThread')}
                           onClick={onNewThread}
                         >
                           <Plus size={15} aria-hidden="true" />
@@ -365,7 +377,7 @@ export function ThreadsDrawer({
                         type="button"
                         variant="ghost"
                         size="sm"
-                        aria-label="Close threads"
+                        aria-label={t('chat.threads.closeThreads')}
                         onClick={onClose}
                       >
                         <X size={15} aria-hidden="true" />
@@ -378,25 +390,26 @@ export function ThreadsDrawer({
                         <span className={styles.emptyIcon} aria-hidden="true">
                           <MessageSquareDashed size={20} />
                         </span>
-                        <p className={styles.emptyHeading}>No threads yet</p>
+                        <p className={styles.emptyHeading}>
+                          {t('chat.threads.emptyHeading')}
+                        </p>
                         <p className={styles.emptySubtle}>
-                          {emptyCopy ??
-                            'Ask the coordinator to split work or click + to start a thread.'}
+                          {emptyCopy ?? t('chat.threads.emptyCopy')}
                         </p>
                       </div>
                     ) : (
                       <>
-                        {activeGroups.map((group) => (
+                        {activeGroups.map((group, idx) => (
                           <section
                             key={group.label}
                             className={styles.group}
-                            aria-labelledby={groupHeading(group.label)}
+                            aria-labelledby={groupHeading(idx)}
                           >
                             <h3
-                              id={groupHeading(group.label)}
+                              id={groupHeading(idx)}
                               className={[
                                 styles.label,
-                                groupTone(group.label),
+                                groupTone(group.sessions),
                               ].join(' ')}
                             >
                               {group.label}
@@ -411,7 +424,7 @@ export function ThreadsDrawer({
                         {resolved.length > 0 ? (
                           <section
                             className={styles.group}
-                            aria-label="Resolved"
+                            aria-label={t('common.status.resolved')}
                           >
                             <button
                               type="button"
@@ -427,7 +440,7 @@ export function ThreadsDrawer({
                                   resolvedOpen && styles.resolvedChevronOpen,
                                 )}
                               />
-                              <span>Resolved</span>
+                              <span>{t('common.status.resolved')}</span>
                               <span className={styles.resolvedCount}>
                                 {resolved.length}
                               </span>

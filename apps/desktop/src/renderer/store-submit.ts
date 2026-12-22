@@ -6,8 +6,10 @@ import type {
   Session,
   SubmitReceipt,
 } from '../shared/bridge.ts'
+import { createTranslator } from '../shared/i18n/index.ts'
 import { firstMessageTitle } from '../shared/local-submit.ts'
 import { errorMessage } from './errors.ts'
+import { getLocaleState } from './i18n.tsx'
 import { hasSessionDraft } from './session/branch-drafts.ts'
 import {
   draftImages,
@@ -23,20 +25,24 @@ const topicTitle = (text: string) =>
     .find((line) => line.trim() !== '')
     ?.trim() ?? text.trim()
 
-const larkNotice = (result: SubmitReceipt, place: string) => {
+const larkNotice = (result: SubmitReceipt, placeKind: 'group' | 'topic') => {
+  const t = createTranslator(getLocaleState().locale)
+  const place = t(
+    placeKind === 'group' ? 'chat.store.placeGroup' : 'chat.store.placeTopic',
+  )
   const reason = result.error
     ? ` ${result.error.trim().replace(/\.$/, '')}.`
     : ''
   if (result.outcome === 'posted') {
-    return `Vela posted it in the ${place}, but the rest of the submission failed.${reason} It did not send it again; check the ${place}.`
+    return t('chat.store.larkPostFailed', { place, reason })
   }
-  return `It may have been posted.${reason} Vela did not send it again; check the ${place} before sending.`
+  return t('chat.store.larkPostMayHavePosted', { place, reason })
 }
 
 const larkPlaceOf = (
   projects: readonly Project[],
   sessionId: string | undefined,
-) =>
+): 'group' | 'topic' =>
   sessionId !== undefined &&
   projects.some(
     (project) => project.channel === 'lark' && project.sessionId === sessionId,
@@ -63,7 +69,10 @@ async function submitLarkFlow(params: {
   try {
     const result = await params.submit('lark', input)
     if (result.outcome === 'not-sent') {
-      params.report(result.error ?? 'Lark did not accept the message.')
+      params.report(
+        result.error ??
+          createTranslator(getLocaleState().locale)('chat.store.larkRejected'),
+      )
       return false
     }
     const project = params.projects.find(
@@ -260,10 +269,17 @@ export function createSubmitActions(deps: SubmitActionsDeps) {
     const attachments = options?.attachments
     if (!body && !attachments?.length) return false
     if (body.length > 100_000) {
-      report('Message is too long (maximum 100,000 characters)')
+      report(
+        createTranslator(getLocaleState().locale)('chat.store.messageTooLong'),
+      )
       return false
     }
-    const fallbackTitle = body || attachments?.[0]?.name || 'Attachment session'
+    const fallbackTitle =
+      body ||
+      attachments?.[0]?.name ||
+      createTranslator(getLocaleState().locale)(
+        'chat.store.attachmentSessionTitle',
+      )
     let created: Session
     try {
       created = await deps.createSession(projectId, {
@@ -337,10 +353,15 @@ export function createSubmitActions(deps: SubmitActionsDeps) {
       )
     }
     if (body.length > 100_000) {
-      reportHome('Message is too long (maximum 100,000 characters)')
+      reportHome(
+        createTranslator(getLocaleState().locale)('chat.store.messageTooLong'),
+      )
       return false
     }
-    const fallbackTitle = body || attachments?.[0]?.name || 'New topic'
+    const fallbackTitle =
+      body ||
+      attachments?.[0]?.name ||
+      createTranslator(getLocaleState().locale)('chat.store.newTopicTitle')
     return submitLark(
       {
         chatId: destination.id,

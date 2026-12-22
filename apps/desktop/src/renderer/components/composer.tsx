@@ -27,6 +27,7 @@ import {
 } from 'react'
 import type { ComposerAttachment } from '../../shared/bridge.ts'
 import { errorMessage } from '../errors.ts'
+import { useI18n } from '../i18n.tsx'
 import { chooseDesktopFiles } from '../owner-api.ts'
 import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
@@ -65,7 +66,7 @@ export type ComposerToolbarContext = {
  */
 export function Composer({
   label,
-  runningPlaceholder = 'Steer the running task.',
+  runningPlaceholder,
   hint,
   draftKey,
   running = false,
@@ -121,6 +122,7 @@ export function Composer({
   headerSlot?: ReactNode
   children?: ReactNode
 }) {
+  const { t } = useI18n()
   const draft = composerDraft(draftKey)
   useSyncExternalStore(draft.subscribe, draft.snapshot)
   const { text, files, waiting, replyQuote } = draft
@@ -253,7 +255,7 @@ export function Composer({
     draft.add([
       {
         id: crypto.randomUUID(),
-        name: 'Choose files',
+        name: t('chat.composer.chooseFiles'),
         image: false,
         read: chooseDesktopFiles,
       },
@@ -322,12 +324,26 @@ export function Composer({
     draft.sendingEdit ||
     !!waiting ||
     (files.some((file) => file.error) && !text.trim().startsWith('/'))
+  const actionBtnMotion = {
+    layout: reduced ? (false as const) : ('position' as const),
+    initial: reduced ? false : { opacity: 0, scale: 0.78 },
+    animate: { opacity: 1, scale: 1, pointerEvents: 'unset' as const },
+    exit: reduced
+      ? { opacity: 0, transition: velaMotion.instant }
+      : {
+          opacity: 0,
+          scale: 0.78,
+          pointerEvents: 'none' as const,
+          transition: { duration: velaMotion.duration.micro },
+        },
+    transition: reduced ? velaMotion.instant : velaMotion.spring.snappy,
+  }
 
   return (
     <div className={styles.wrap}>
       <Collapsible open={Boolean(draft.rejected && canSend)} animateOnMount>
         <span role="alert" className={styles.hint}>
-          Message not sent. Review the restored draft before sending again.
+          {t('chat.composer.notSent')}
         </span>
       </Collapsible>
       <Collapsible open={Boolean(commandBanner)} animateOnMount>
@@ -341,7 +357,7 @@ export function Composer({
             <button
               type="button"
               className={styles.commandBannerClose}
-              aria-label="Dismiss command output"
+              aria-label={t('chat.composer.dismissCommandOutput')}
               onClick={() => setCommandBanner(null)}
             >
               <X size={13} aria-hidden="true" />
@@ -414,7 +430,7 @@ export function Composer({
               }
             >
               <Paperclip size={14} aria-hidden="true" />
-              <span>Drop files or images to attach</span>
+              <span>{t('chat.composer.dropOverlay')}</span>
             </motion.div>
           ) : null}
         </AnimatePresence>
@@ -431,12 +447,20 @@ export function Composer({
           <section
             className={styles.replyChip}
             data-reply-quote="true"
-            aria-label={`Replying to ${replyQuote.authorLabel}`}
+            aria-label={t('chat.composer.replyingTo', {
+              author: replyQuote.authorLabel,
+            })}
           >
             <div className={styles.replyChipBody}>
               <span className={styles.replyChipWho}>
-                Replying to {replyQuote.authorLabel}
-                {replyQuote.timestamp ? ` · ${replyQuote.timestamp}` : ''}
+                {replyQuote.timestamp
+                  ? t('chat.composer.replyingToWithTime', {
+                      author: replyQuote.authorLabel,
+                      time: replyQuote.timestamp,
+                    })
+                  : t('chat.composer.replyingTo', {
+                      author: replyQuote.authorLabel,
+                    })}
               </span>
               <span className={styles.replyChipText}>
                 {replyQuotePreview(replyQuote.text) || replyQuote.text.trim()}
@@ -445,8 +469,8 @@ export function Composer({
             <button
               type="button"
               className={styles.replyChipClose}
-              aria-label="Cancel reply"
-              title="Cancel reply"
+              aria-label={t('chat.composer.cancelReply')}
+              title={t('chat.composer.cancelReply')}
               onClick={() => {
                 draft.setReplyQuote(null)
                 field.current?.focus()
@@ -467,7 +491,10 @@ export function Composer({
                 : { duration: 0.2, ease: [...velaMotion.ease.out] }
             }
           >
-            <ul className={styles.attachStrip} aria-label="Attachments">
+            <ul
+              className={styles.attachStrip}
+              aria-label={t('chat.composer.attachmentsAria')}
+            >
               <AnimatePresence
                 initial={false}
                 onExitComplete={() => setExitingStripKey(null)}
@@ -529,17 +556,19 @@ export function Composer({
                     >
                       {att.error
                         ? att.read
-                          ? 'Read failed'
+                          ? t('chat.composer.readFailed')
                           : att.error
                         : att.ready
                           ? formatAttachmentSize(att.ready.size)
-                          : 'Reading…'}
+                          : t('chat.composer.reading')}
                     </span>
                     {att.error && att.read && (
                       <button
                         type="button"
                         className={styles.attachRemove}
-                        aria-label={`Retry ${att.name}`}
+                        aria-label={t('chat.composer.retryAttachment', {
+                          name: att.name,
+                        })}
                         onClick={() => draft.retry(att)}
                       >
                         <RotateCw size={13} aria-hidden="true" />
@@ -548,7 +577,9 @@ export function Composer({
                     <button
                       type="button"
                       className={styles.attachRemove}
-                      aria-label={`Remove ${att.name}`}
+                      aria-label={t('chat.composer.removeAttachment', {
+                        name: att.name,
+                      })}
                       onClick={() => {
                         if (
                           !reduced &&
@@ -573,7 +604,11 @@ export function Composer({
           ref={field}
           className={styles.text}
           aria-label={label}
-          placeholder={running ? runningPlaceholder : label}
+          placeholder={
+            running
+              ? (runningPlaceholder ?? t('chat.composer.runningPlaceholder'))
+              : label
+          }
           rows={2}
           value={text}
           onPaste={handlePaste}
@@ -666,110 +701,75 @@ export function Composer({
           {toolbarEnd}
           {waiting && !waiting.command && (
             <span className={styles.attachSize} role="status">
-              Sending when ready…
+              {t('chat.composer.sendingWhenReady')}
             </span>
           )}
           {draft.sendingEdit && (
             <span className={styles.attachSize} role="status">
-              Resending…
+              {t('chat.composer.resending')}
             </span>
           )}
           <LayoutGroup id={`${draftKey}-actions`}>
             <div className={styles.actions}>
-              {(() => {
-                const actionBtnMotion = {
-                  layout: reduced ? (false as const) : ('position' as const),
-                  initial: reduced ? false : { opacity: 0, scale: 0.78 },
-                  animate: {
-                    opacity: 1,
-                    scale: 1,
-                    pointerEvents: 'unset' as const,
-                  },
-                  exit: reduced
-                    ? { opacity: 0, transition: velaMotion.instant }
-                    : {
-                        opacity: 0,
-                        scale: 0.78,
-                        pointerEvents: 'none' as const,
-                        transition: {
-                          duration: velaMotion.duration.micro,
-                        },
-                      },
-                  transition: reduced
-                    ? velaMotion.instant
-                    : velaMotion.spring.snappy,
-                }
-                return (
-                  <AnimatePresence mode="popLayout" initial={false}>
-                    {onStop ? (
-                      <motion.button
-                        key="stop"
-                        type="button"
-                        {...actionBtnMotion}
-                        className={cn(
-                          styles.send,
-                          canSend && styles.stopSecondary,
-                        )}
-                        data-composer-stop="true"
-                        aria-label="Stop"
-                        whileTap={reduced ? undefined : { scale: 0.96 }}
-                        onClick={onStop}
-                      >
-                        <Square
-                          size={11}
-                          fill="currentColor"
-                          aria-hidden="true"
-                        />
-                      </motion.button>
-                    ) : null}
-                    {running && onSteer && canSend ? (
-                      <motion.button
-                        key="steer"
-                        type="button"
-                        {...actionBtnMotion}
-                        className={styles.steer}
-                        data-composer-steer="true"
-                        aria-label={steerLabel ?? 'Steer now'}
-                        title={steerTitle}
-                        disabled={sendDisabled}
-                        whileTap={
-                          reduced || sendDisabled ? undefined : { scale: 0.96 }
-                        }
-                        onClick={() =>
-                          runTextOrCommand(draft.text, true, onSteer)
-                        }
-                      >
-                        <CornerDownLeft size={12} aria-hidden="true" />
-                        <span>Steer</span>
-                      </motion.button>
-                    ) : null}
-                    {canSend || !onStop ? (
-                      <motion.button
-                        key="send"
-                        type="submit"
-                        {...actionBtnMotion}
-                        className={styles.send}
-                        data-composer-submit-mode={
-                          running && onSteer ? 'queue' : 'send'
-                        }
-                        aria-label={sendLabel ?? 'Send'}
-                        title={sendTitle}
-                        disabled={sendDisabled}
-                        whileTap={
-                          reduced || sendDisabled ? undefined : { scale: 0.96 }
-                        }
-                      >
-                        <ArrowUp
-                          size={16}
-                          strokeWidth={2.5}
-                          aria-hidden="true"
-                          className="transition-transform duration-[160ms] ease-vela-spring [button:not(:disabled):hover>&]:-translate-y-px"
-                        />
-                      </motion.button>
-                    ) : null}
-                  </AnimatePresence>
-                )
-              })()}
+              <AnimatePresence mode="popLayout" initial={false}>
+                {onStop ? (
+                  <motion.button
+                    key="stop"
+                    type="button"
+                    {...actionBtnMotion}
+                    className={cn(styles.send, canSend && styles.stopSecondary)}
+                    data-composer-stop="true"
+                    aria-label={t('common.action.stop')}
+                    whileTap={reduced ? undefined : { scale: 0.96 }}
+                    onClick={onStop}
+                  >
+                    <Square size={11} fill="currentColor" aria-hidden="true" />
+                  </motion.button>
+                ) : null}
+                {running && onSteer && canSend ? (
+                  <motion.button
+                    key="steer"
+                    type="button"
+                    {...actionBtnMotion}
+                    className={styles.steer}
+                    data-composer-steer="true"
+                    aria-label={steerLabel ?? t('chat.composer.steerAria')}
+                    title={steerTitle}
+                    disabled={sendDisabled}
+                    whileTap={
+                      reduced || sendDisabled ? undefined : { scale: 0.96 }
+                    }
+                    onClick={() => runTextOrCommand(draft.text, true, onSteer)}
+                  >
+                    <CornerDownLeft size={12} aria-hidden="true" />
+                    <span>{t('chat.composer.steer')}</span>
+                  </motion.button>
+                ) : null}
+                {canSend || !onStop ? (
+                  <motion.button
+                    key="send"
+                    type="submit"
+                    {...actionBtnMotion}
+                    className={styles.send}
+                    data-composer-submit-mode={
+                      running && onSteer ? 'queue' : 'send'
+                    }
+                    aria-label={sendLabel ?? t('common.action.send')}
+                    title={sendTitle}
+                    disabled={sendDisabled}
+                    whileTap={
+                      reduced || sendDisabled ? undefined : { scale: 0.96 }
+                    }
+                  >
+                    <ArrowUp
+                      size={16}
+                      strokeWidth={2.5}
+                      aria-hidden="true"
+                      className="transition-transform duration-[160ms] ease-vela-spring [button:not(:disabled):hover>&]:-translate-y-px"
+                    />
+                  </motion.button>
+                ) : null}
+              </AnimatePresence>
             </div>
           </LayoutGroup>
         </div>

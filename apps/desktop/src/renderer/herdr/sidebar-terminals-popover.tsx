@@ -35,7 +35,9 @@ type PopoverSpace = {
 
 function computePosition(anchor: HTMLElement, panelH: number) {
   const rect = anchor.getBoundingClientRect()
-  const aside = anchor.closest('aside[aria-label="Sidebar"]')
+  const aside = anchor.closest(
+    'aside[data-vela-sidebar="true"], aside[aria-label="Sidebar"]',
+  )
   const vw = window.innerWidth
   const vh = window.innerHeight
   const width = Math.min(POPOVER_WIDTH, Math.max(160, vw - EDGE_MARGIN * 2))
@@ -143,7 +145,9 @@ export function SidebarTerminalsPopover(props: {
 
   useEffect(() => {
     if (!visible || !anchorEl) return
-    const aside = anchorEl.closest<HTMLElement>('aside[aria-label="Sidebar"]')
+    const aside = anchorEl.closest<HTMLElement>(
+      'aside[data-vela-sidebar="true"], aside[aria-label="Sidebar"]',
+    )
     const scrollBox = findScrollContainer(anchorEl, aside)
     const rowToggle = terminalOnly
       ? anchorEl

@@ -1,6 +1,8 @@
 import { type RefObject, useState } from 'react'
 import type { Project, SettingsState } from '../../shared/bridge.ts'
 import type { EngineChoice } from '../../shared/engine.ts'
+import { createTranslator } from '../../shared/i18n/index.ts'
+import { getLocaleState } from '../i18n.tsx'
 import { shallowEqual, useStoreSelector } from '../store.ts'
 
 /** Applies the saved global default external engine when a Home scope has no explicit override. */
@@ -45,7 +47,9 @@ export function standaloneEngineSetup(
 ) {
   if (!required || value.driver !== 'vela' || value.model) return
   return {
-    hint: 'Choose an installed agent in Engine and model, or set up Vela in Settings → Models.',
+    hint: createTranslator(getLocaleState().locale)(
+      'chat.enginePicker.setupHint',
+    ),
     async choose() {
       picker.current?.click()
       return false

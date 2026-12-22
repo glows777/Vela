@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { useI18n } from '../i18n.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import { useOverlayLayer } from '../ui/overlay-stack.ts'
 import { styles } from './session-view-styles.ts'
@@ -171,6 +172,7 @@ export function SessionFindBar({
   hasEarlier?: boolean
   onClose: () => void
 }) {
+  const { t } = useI18n()
   const reduced = useReducedMotion() ?? false
   const findId = useId()
   const [query, setQuery] = useState('')
@@ -289,7 +291,9 @@ export function SessionFindBar({
       if (
         activeSession &&
         activeSession !== root &&
-        activeSession.querySelector('search[aria-label="Find in session"]')
+        activeSession.querySelector(
+          '[data-session-find="true"], search[aria-label="Find in session"]',
+        )
       ) {
         return false
       }
@@ -317,8 +321,8 @@ export function SessionFindBar({
 
   const counter = term
     ? matchCount > 0
-      ? `${activeIndex + 1} of ${matchCount}`
-      : '0 of 0'
+      ? t('chat.find.counter', { current: activeIndex + 1, total: matchCount })
+      : t('chat.find.counter', { current: 0, total: 0 })
     : ''
 
   return (
@@ -326,8 +330,9 @@ export function SessionFindBar({
       {open ? (
         <motion.search
           key="session-find"
+          data-session-find="true"
           className={styles.findBar}
-          aria-label="Find in session"
+          aria-label={t('chat.find.aria')}
           initial={reduced ? { opacity: 0 } : { opacity: 0, y: -8 }}
           animate={{ opacity: 1, y: 0, pointerEvents: 'unset' }}
           exit={
@@ -365,8 +370,8 @@ export function SessionFindBar({
             ref={inputRef}
             type="text"
             className={styles.findInput}
-            aria-label="Find in session"
-            placeholder="Find in session…"
+            aria-label={t('chat.find.aria')}
+            placeholder={t('chat.find.placeholder')}
             value={query}
             onChange={(event) => {
               setActiveIndex(0)
@@ -389,8 +394,8 @@ export function SessionFindBar({
           <button
             type="button"
             className={styles.findBtn}
-            aria-label="Previous match"
-            title="Previous match (Shift+Enter)"
+            aria-label={t('chat.find.prevAria')}
+            title={t('chat.find.prevTitle')}
             disabled={matchCount === 0}
             onClick={() => step(-1)}
           >
@@ -399,8 +404,8 @@ export function SessionFindBar({
           <button
             type="button"
             className={styles.findBtn}
-            aria-label="Next match"
-            title="Next match (Enter)"
+            aria-label={t('chat.find.nextAria')}
+            title={t('chat.find.nextTitle')}
             disabled={matchCount === 0}
             onClick={() => step(1)}
           >
@@ -409,8 +414,8 @@ export function SessionFindBar({
           <button
             type="button"
             className={styles.findBtn}
-            aria-label="Close find"
-            title="Close (Esc)"
+            aria-label={t('chat.find.closeAria')}
+            title={t('chat.find.closeTitle')}
             onClick={onClose}
           >
             <X size={14} aria-hidden="true" />
@@ -420,7 +425,7 @@ export function SessionFindBar({
               className={styles.findCount}
               style={{ flexBasis: '100%', paddingInline: 0 }}
             >
-              Loaded only · ⌘K for all
+              {t('chat.find.loadedOnly')}
             </span>
           ) : null}
         </motion.search>

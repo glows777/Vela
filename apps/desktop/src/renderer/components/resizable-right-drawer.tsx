@@ -15,6 +15,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { velaMotion } from '../ui/motion.ts'
 
@@ -74,6 +75,7 @@ export function useResizableRightDrawer({
   maxWidth,
   minWidth,
 }: UseResizableRightDrawerOptions) {
+  const { t } = useI18n()
   const [containerWidth, setContainerWidth] = useState<number | undefined>(
     () =>
       containerRef
@@ -211,7 +213,7 @@ export function useResizableRightDrawer({
     'aria-valuemin': lowerWidth,
     'aria-valuemax': upperWidth,
     'aria-valuenow': width,
-    title: 'Drag to resize · Double-click to reset',
+    title: t('common.drawer.resizeTitle'),
     onPointerDown: beginDrag,
     onDoubleClick: resetWidth,
     onKeyDown: handleResizerKeyDown,

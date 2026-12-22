@@ -1,4 +1,9 @@
 import type { Session } from '../../shared/bridge.ts'
+import {
+  createTranslator,
+  DEFAULT_LOCALE,
+  type SupportedLocale,
+} from '../../shared/i18n/index.ts'
 
 /** The last stage a run reported, as the Local channel publishes it. */
 export interface SessionProgress {
@@ -14,12 +19,14 @@ export interface SessionProgress {
  */
 export function currentStage(
   progress: SessionProgress | undefined,
+  locale: SupportedLocale = DEFAULT_LOCALE,
 ): string | undefined {
   if (!progress) return undefined
   if (progress.state === 'finished' || progress.state === 'failed')
     return undefined
   if (progress.stage === 'tool') return progress.tool
-  if (progress.stage === 'retry') return 'Retrying'
+  if (progress.stage === 'retry')
+    return createTranslator(locale)('common.status.retrying')
   return undefined
 }
 

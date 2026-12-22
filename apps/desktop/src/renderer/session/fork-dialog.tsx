@@ -4,6 +4,7 @@ import type {
   SessionBranchInfo,
 } from '../../shared/session-branching.ts'
 import { seedComposerDraft } from '../components/composer-drafts.ts'
+import { useI18n } from '../i18n.tsx'
 import { errorMessage, refreshLocalSessions } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { Collapsible } from '../ui/collapsible.tsx'
@@ -26,6 +27,7 @@ export function ForkDialog({
   close: () => void
   openSession?: (id: string) => void
 }) {
+  const { t } = useI18n()
   const [selected, select] = useState<string | undefined>(
     initial ?? (info.canClone ? '' : undefined),
   )
@@ -68,7 +70,7 @@ export function ForkDialog({
         expectedCheckout: preview,
       })
       if (!res.sessionId || res.cancelled) {
-        setNotice('Fork cancelled.')
+        setNotice(t('chat.fork.cancelled'))
         return
       }
       if (res.selectedText)
@@ -90,6 +92,17 @@ export function ForkDialog({
       setWorking(false)
     }
   }
+  const roleLabel = (role: string) =>
+    role === 'user'
+      ? t('common.role.user')
+      : role === 'assistant'
+        ? t('common.role.assistant')
+        : role === 'system'
+          ? t('common.role.system')
+          : role
+  const [worktreeBefore, worktreeAfter] = preview
+    ? t('chat.fork.worktreeNotice', { head: '\0' }).split('\0')
+    : ['', '']
   return (
     <Dialog
       open
@@ -98,8 +111,8 @@ export function ForkDialog({
       }}
     >
       <DialogContent
-        title="Fork to new session"
-        description="Choose where the new session starts."
+        title={t('chat.fork.title')}
+        description={t('chat.fork.description')}
       >
         <div className={styles.choices}>
           {info.canClone && (
@@ -108,7 +121,7 @@ export function ForkDialog({
               aria-pressed={tip}
               onClick={() => select('')}
             >
-              Current tip
+              {t('chat.fork.currentTip')}
             </Button>
           )}
           {eligible.map((row) => (
@@ -119,8 +132,9 @@ export function ForkDialog({
               onClick={() => select(row.id)}
             >
               <small>
-                {row.forkPosition === 'at' ? 'Through' : 'Before'} {row.role}{' '}
-                message
+                {row.forkPosition === 'at'
+                  ? t('chat.fork.throughMessage', { role: roleLabel(row.role) })
+                  : t('chat.fork.beforeMessage', { role: roleLabel(row.role) })}
               </small>
               <span>{row.text}</span>
             </button>
@@ -128,11 +142,13 @@ export function ForkDialog({
         </div>
         {preview && (
           <p>
-            A separate worktree starts at{' '}
-            <code>{preview.head.slice(0, 12)}</code>. Uncommitted changes stay
-            in the original.
+            {worktreeBefore}
+            <code>{preview.head.slice(0, 12)}</code>
+            {worktreeAfter}
             {preview.changedPaths.length > 0 &&
-              ` Changed paths: ${preview.changedPaths.join(', ')}`}
+              t('chat.fork.changedPaths', {
+                paths: preview.changedPaths.join(', '),
+              })}
           </p>
         )}
         <Collapsible open={Boolean(notice)} animateOnMount>
@@ -147,7 +163,7 @@ export function ForkDialog({
           }
           onClick={() => void submit()}
         >
-          Fork
+          {t('chat.fork.action')}
         </Button>
       </DialogContent>
     </Dialog>

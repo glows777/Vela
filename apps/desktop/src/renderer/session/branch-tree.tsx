@@ -1,6 +1,7 @@
 import { Bookmark } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { errorMessage } from '../errors.ts'
+import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { vela } from '../vela.ts'
 import { styles } from './branching-styles.ts'
@@ -34,6 +35,7 @@ function BookmarkEditor({
   onSave: (label: string | undefined) => Promise<boolean>
   onClose: () => void
 }) {
+  const { t } = useI18n()
   const [value, setValue] = useState(savedLabel ?? '')
   const inputRef = useRef<HTMLInputElement>(null)
   const cancelledRef = useRef(false)
@@ -51,8 +53,8 @@ function BookmarkEditor({
   return (
     <input
       ref={inputRef}
-      aria-label={`Bookmark for ${preview}`}
-      placeholder="Bookmark"
+      aria-label={t('chat.branch.bookmarkAria', { preview })}
+      placeholder={t('chat.branch.bookmarkPlaceholder')}
       value={value}
       disabled={disabled}
       onChange={(event) => setValue(event.currentTarget.value)}
@@ -97,14 +99,23 @@ export function BranchTree({
   sessionId: string
   branches: SessionBranches
 }) {
+  const { t } = useI18n()
   const [notice, setNotice] = useState('')
   const [acting, setActing] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const actLock = useRef(false)
   const depth = new Map<string, number>()
-  if (!info) return <p role="status">{error ?? 'Loading branches…'}</p>
-  if (!info.native) return <p>This engine keeps its own session history.</p>
-  if (!info.entries.length) return <p>No messages in this session yet.</p>
+  if (!info) return <p role="status">{error ?? t('chat.branch.loading')}</p>
+  if (!info.native) return <p>{t('chat.branch.externalHistory')}</p>
+  if (!info.entries.length) return <p>{t('chat.branch.empty')}</p>
+  const roleLabel = (role: string) =>
+    role === 'user'
+      ? t('common.role.user')
+      : role === 'assistant'
+        ? t('common.role.assistant')
+        : role === 'system'
+          ? t('common.role.system')
+          : role
   const act = async (task: () => Promise<unknown>) => {
     if (actLock.current) return false
     actLock.current = true
@@ -129,7 +140,7 @@ export function BranchTree({
   return (
     <div className={styles.tree}>
       {notice && <p role="alert">{notice}</p>}
-      <ul aria-label="Session branches">
+      <ul aria-label={t('chat.branch.listAria')}>
         {info.entries.map((entry, idx) => {
           const level = entry.parentId
             ? (depth.get(entry.parentId) ?? 0) + 1
@@ -169,13 +180,14 @@ export function BranchTree({
                         exact: true,
                         expectedLeafId: info.leafId,
                       })
-                      if (result.cancelled) setNotice('Navigation cancelled.')
+                      if (result.cancelled)
+                        setNotice(t('chat.branch.navigationCancelled'))
                     })
                   }
                 >
                   <small>
-                    {entry.role}
-                    {entry.active ? ' · Active path' : ''}
+                    {roleLabel(entry.role)}
+                    {entry.active ? t('chat.branch.activePath') : ''}
                   </small>
                   <span className={styles.treeText}>{preview}</span>
                 </button>
@@ -183,8 +195,8 @@ export function BranchTree({
                   <button
                     type="button"
                     className={styles.bookmarkTrigger}
-                    aria-label="Add bookmark"
-                    title="Add bookmark"
+                    aria-label={t('chat.branch.addBookmark')}
+                    title={t('chat.branch.addBookmark')}
                     disabled={blocked || acting}
                     onClick={() => setEditingId(entry.id)}
                   >
@@ -216,8 +228,10 @@ export function BranchTree({
                 <button
                   type="button"
                   className={styles.bookmarkChip}
-                  aria-label={`Edit bookmark: ${entry.label}`}
-                  title={`Edit bookmark: ${entry.label}`}
+                  aria-label={t('chat.branch.editBookmark', {
+                    label: entry.label,
+                  })}
+                  title={t('chat.branch.editBookmark', { label: entry.label })}
                   disabled={blocked || acting}
                   onClick={() => setEditingId(entry.id)}
                 >

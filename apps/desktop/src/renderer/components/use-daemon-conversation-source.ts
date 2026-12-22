@@ -5,6 +5,7 @@ import type {
   CanonicalTurn,
 } from '../../shared/herdr-canonical.ts'
 import type { LiveTurnSnapshotDto } from '../../shared/stream-event.ts'
+import { useI18n } from '../i18n.tsx'
 import type { DisplayMessage } from '../session/native-replies.ts'
 import type { LiveStreamState } from '../session/stream-state.ts'
 import type { DaemonConversationSource } from './conversation-stage.tsx'
@@ -58,7 +59,7 @@ export function projectLiveTurnSnapshot(
 export function useDaemonConversationSource({
   sessionId,
   place,
-  label = 'Session messages',
+  label,
   messages,
   turns: turnsOverride,
   hydrated = true,
@@ -111,6 +112,8 @@ export function useDaemonConversationSource({
     index: number,
   ) => ReactNode | undefined
 }): DaemonConversationSource {
+  const { t } = useI18n()
+  const resolvedLabel = label ?? t('chat.conversation.sessionMessagesAria')
   const turns = useMemo<readonly CanonicalTurn<DisplayMessage>[]>(
     () =>
       turnsOverride ??
@@ -141,7 +144,7 @@ export function useDaemonConversationSource({
     kind: 'daemon',
     key: place,
     place,
-    label,
+    label: resolvedLabel,
     turns,
     liveTurn,
     paging: {
@@ -238,6 +241,7 @@ export function useLarkGroupConversationSource({
   onLoadEarlier: () => Promise<void> | void
   renderSessionCard: (session: Session) => ReactNode
 }): DaemonConversationSource {
+  const { t } = useI18n()
   const turns = useMemo<CanonicalTurn<DisplayMessage>[]>(
     () =>
       timeline.map((item) =>
@@ -266,7 +270,7 @@ export function useLarkGroupConversationSource({
   return useDaemonConversationSource({
     sessionId: project.sessionId,
     place: `project:${project.id}`,
-    label: 'Project chat',
+    label: t('chat.conversation.projectChatAria'),
     messages: [],
     turns,
     stream: groupStream,

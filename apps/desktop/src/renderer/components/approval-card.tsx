@@ -5,6 +5,7 @@ import type {
   ResolveApprovalInput,
 } from '../../shared/bridge.ts'
 import { formatApprovalAge, formatFullTime } from '../format.ts'
+import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import { styles } from './approval-card-styles.ts'
@@ -64,6 +65,7 @@ function ApprovalCardBody({
   reduced: boolean
   onResolve: (input: ResolveApprovalInput) => Promise<boolean>
 }) {
+  const { locale, t } = useI18n()
   const [draft, setDraft] = useState(
     () => approvalDrafts.get(approval.id) ?? '',
   )
@@ -82,15 +84,15 @@ function ApprovalCardBody({
   const isQuestion = approval.kind === 'question'
   const isChoice = approval.replyMode === 'choice'
   const usesPromptLayout = isQuestion || isChoice
-  const createdLabel = formatApprovalAge(approval.createdAt)
-  const createdTitle = formatFullTime(approval.createdAt)
+  const createdLabel = formatApprovalAge(approval.createdAt, undefined, locale)
+  const createdTitle = formatFullTime(approval.createdAt, locale)
   const rawTitle =
-    approval.question || approval.summary || 'Vela needs your input'
+    approval.question || approval.summary || t('chat.approval.defaultTitle')
   const title =
     isQuestion && !approval.replyMode && duplicatePromptInMessages
       ? approval.options?.length
-        ? 'Choose an option'
-        : 'Your reply'
+        ? t('chat.approval.chooseOption')
+        : t('chat.approval.yourReply')
       : rawTitle
   const rawSubtitle = usesPromptLayout ? approval.reason : approval.summary
   const subtitle =
@@ -108,7 +110,7 @@ function ApprovalCardBody({
       const resolved = await onResolve(input)
       approvalDrafts.delete(approval.id)
       if (!resolved) {
-        setError('This request was already resolved.')
+        setError(t('chat.approval.alreadyResolved'))
         setSubmittingAction(null)
       }
     } catch (cause) {
@@ -120,7 +122,11 @@ function ApprovalCardBody({
   return (
     <motion.section
       className={styles.card}
-      aria-label={isQuestion ? 'Question from Vela' : 'Tool approval request'}
+      aria-label={
+        isQuestion
+          ? t('chat.approval.ariaQuestion')
+          : t('chat.approval.ariaTool')
+      }
       data-approval-id={approval.id}
       data-approval-kind={approval.kind}
       initial={reduced ? { opacity: 0 } : { opacity: 0, y: 8 }}
@@ -150,7 +156,9 @@ function ApprovalCardBody({
     >
       <div className={styles.header}>
         <p className={styles.eyebrow}>
-          {isQuestion ? 'Needs you · Question' : 'Needs you · Tool approval'}
+          {isQuestion
+            ? t('chat.approval.eyebrowQuestion')
+            : t('chat.approval.eyebrowTool')}
         </p>
         {createdLabel || !usesPromptLayout ? (
           <div className={styles.headerMeta}>
@@ -194,7 +202,9 @@ function ApprovalCardBody({
                   <span className={styles.optionHead}>
                     <span className={styles.optionLabel}>{option.label}</span>
                     {option.recommended ? (
-                      <span className={styles.recommended}>Recommended</span>
+                      <span className={styles.recommended}>
+                        {t('chat.approval.recommended')}
+                      </span>
                     ) : null}
                   </span>
                   {option.description ? (
@@ -210,9 +220,7 @@ function ApprovalCardBody({
           {isChoice ? (
             <>
               {approval.options?.length ? null : (
-                <p role="alert">
-                  No permission options available. Stop this run and try again.
-                </p>
+                <p role="alert">{t('chat.approval.noOptions')}</p>
               )}
               <div className={styles.actions}>
                 <Button
@@ -226,7 +234,9 @@ function ApprovalCardBody({
                     })
                   }
                 >
-                  {submittingAction === 'cancelled' ? 'Cancelling…' : 'Cancel'}
+                  {submittingAction === 'cancelled'
+                    ? t('chat.approval.cancelling')
+                    : t('common.action.cancel')}
                 </Button>
               </div>
             </>
@@ -247,11 +257,11 @@ function ApprovalCardBody({
               <input
                 type="text"
                 className={styles.textInput}
-                aria-label="Custom reply"
+                aria-label={t('chat.approval.customReplyAria')}
                 placeholder={
                   approval.options?.length
-                    ? 'Or type a custom answer…'
-                    : 'Type your answer…'
+                    ? t('chat.approval.customReplyPlaceholderWithOptions')
+                    : t('chat.approval.customReplyPlaceholder')
                 }
                 value={draft}
                 disabled={busy}
@@ -262,7 +272,9 @@ function ApprovalCardBody({
                 variant={approval.options?.length ? 'secondary' : 'primary'}
                 disabled={busy || draft.trim().length === 0}
               >
-                {submittingAction === 'approved' ? 'Sending…' : 'Send reply'}
+                {submittingAction === 'approved'
+                  ? t('common.action.sending')
+                  : t('chat.approval.sendReply')}
               </Button>
               <Button
                 type="button"
@@ -275,7 +287,9 @@ function ApprovalCardBody({
                   })
                 }
               >
-                {submittingAction === 'cancelled' ? 'Cancelling…' : 'Cancel'}
+                {submittingAction === 'cancelled'
+                  ? t('chat.approval.cancelling')
+                  : t('common.action.cancel')}
               </Button>
             </form>
           )}
@@ -288,8 +302,10 @@ function ApprovalCardBody({
           <input
             type="text"
             className={styles.textInput}
-            aria-label="Optional note"
-            placeholder={`Optional note for Vela… (${isMac ? '⌘' : 'Ctrl+'}Enter to approve)`}
+            aria-label={t('chat.approval.optionalNoteAria')}
+            placeholder={t('chat.approval.optionalNotePlaceholder', {
+              mod: isMac ? '⌘' : 'Ctrl+',
+            })}
             value={draft}
             disabled={busy}
             onChange={(event) => updateDraft(event.target.value)}
@@ -328,7 +344,9 @@ function ApprovalCardBody({
                 })
               }
             >
-              {submittingAction === 'approved' ? 'Approving…' : 'Approve'}
+              {submittingAction === 'approved'
+                ? t('chat.approval.approving')
+                : t('chat.approval.approve')}
             </Button>
             <Button
               type="button"
@@ -342,7 +360,9 @@ function ApprovalCardBody({
                 })
               }
             >
-              {submittingAction === 'denied' ? 'Denying…' : 'Deny'}
+              {submittingAction === 'denied'
+                ? t('chat.approval.denying')
+                : t('chat.approval.deny')}
             </Button>
             <Button
               type="button"
@@ -355,7 +375,9 @@ function ApprovalCardBody({
                 })
               }
             >
-              {submittingAction === 'cancelled' ? 'Cancelling…' : 'Cancel'}
+              {submittingAction === 'cancelled'
+                ? t('chat.approval.cancelling')
+                : t('common.action.cancel')}
             </Button>
           </div>
         </form>

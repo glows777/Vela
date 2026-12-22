@@ -37,15 +37,12 @@ import {
   useHerdrReady,
   useHerdrSelector,
 } from './herdr/herdr-store.ts'
-import {
-  buildHerdrRunInput,
-  herdrEngineDisplayName,
-  type NewAgentPrefill,
-} from './herdr/new-agent-dialog.tsx'
+import type { NewAgentPrefill } from './herdr/new-agent-dialog.tsx'
 import { SidebarAgents, SidebarHerdrFooter } from './herdr/sidebar-agents.tsx'
 import { useHerdrLaunch } from './herdr/use-herdr-launch.ts'
-import { pathBasename } from './herdr/view-helpers.ts'
 import { Home } from './home/home.tsx'
+import { buildHomeHerdrLaunch } from './home/home-helpers.ts'
+import { useI18n } from './i18n.tsx'
 import type { MemoryScopeFilter } from './memory/memory-model.ts'
 import { MemoryPage } from './memory/memory-page.tsx'
 import type { Panel } from './panel.ts'
@@ -78,9 +75,15 @@ const isMac = navigator.platform.startsWith('Mac')
 const EMPTY_PALETTE_ITEMS: ReturnType<typeof buildAppPaletteItems> = []
 const EMPTY_HERDR_TERMINALS: readonly import('../shared/herdr.ts').HerdrTerminal[] =
   []
+const openAgentInHerdr = (address: string) => {
+  void getHerdrBridge()
+    ?.openInHerdr(address)
+    .catch(() => {})
+}
 
 /** The frame: a fixed sidebar, command palette, and header bar around Home or one project. */
 export function App({ resume }: { resume?: Resume }) {
+  const { locale, t } = useI18n()
   const snapshot = useFrameSnapshot()
   const herdrReady = useHerdrReady()
   const [creating, setCreating] = useState(false)
@@ -263,34 +266,13 @@ export function App({ resume }: { resume?: Resume }) {
   }, [])
 
   const handleLaunchHerdrAgent = useCallback(
-    async ({
-      agent,
-      text,
-      cwd,
-    }: {
+    async (payload: {
       agent: string
       text: string
       cwd?: string
     }): Promise<boolean> => {
       if (!getHerdrBridge()) return false
-      const trimmedFirst = text.trim()
-      const trimmedCwd = cwd?.trim() ?? ''
-      const engineLabel = herdrEngineDisplayName(agent)
-      herdrLaunch.startLaunch({
-        input: buildHerdrRunInput({
-          machine: '',
-          agent,
-          folder: trimmedCwd,
-          name: '',
-          firstMessage: trimmedFirst,
-        }),
-        engineLabel,
-        title: (trimmedCwd ? pathBasename(trimmedCwd) : '') || engineLabel,
-        cwd: trimmedCwd,
-        machine: null,
-        ...(trimmedFirst ? { firstMessage: trimmedFirst } : {}),
-        isShell: agent === 'zsh',
-      })
+      herdrLaunch.startLaunch(buildHomeHerdrLaunch(payload))
       return true
     },
     [herdrLaunch.startLaunch],
@@ -527,10 +509,16 @@ export function App({ resume }: { resume?: Resume }) {
       }),
     [view],
   )
+  const applyAppearance = (
+    patch: Partial<ThemeAppearance & { chatTextSize: ChatTextSize }>,
+  ) => {
+    void saveAppearance(patch).catch(() => {})
+  }
 
   const paletteItems = !paletteOpen
     ? EMPTY_PALETTE_ITEMS
     : buildAppPaletteItems({
+        locale,
         projects: snapshot.projects,
         sessions: snapshot.sessions,
         herdrSnapshot,
@@ -547,14 +535,8 @@ export function App({ resume }: { resume?: Resume }) {
         openSession,
         openAgent,
         openNewAgent: () => openNewAgent(),
-        openAgentInHerdr: (address) => {
-          void getHerdrBridge()
-            ?.openInHerdr(address)
-            .catch(() => {})
-        },
-        jumpNextAttentionAgent: () => {
-          jumpNextAttentionAgent()
-        },
+        openAgentInHerdr,
+        jumpNextAttentionAgent,
         jumpNextAgent: () => jumpAdjacentAgent(1),
         jumpPrevAgent: () => jumpAdjacentAgent(-1),
         newSession: newContextualSession,
@@ -569,13 +551,9 @@ export function App({ resume }: { resume?: Resume }) {
         openNewMainSession: mainSession.openDialog,
         openGeneralSettings,
         openSettingsSection,
-        setTheme: (theme) => {
-          void saveAppearance({ theme }).catch(() => {})
-        },
+        setTheme: (theme) => applyAppearance({ theme }),
         appearance: snapshot.settings,
-        updateAppearance: (patch) => {
-          void saveAppearance(patch).catch(() => {})
-        },
+        updateAppearance: applyAppearance,
       })
 
   const allNeeds = needsYou(snapshot)
@@ -592,14 +570,16 @@ export function App({ resume }: { resume?: Resume }) {
     return <FirstRun settings={snapshot.settings} onContinue={onContinue} />
 
   const mod = isMac ? '⌘' : 'Ctrl+'
-  const heading = pageHeadingFor(view, snapshot.sessions)
+  const heading = pageHeadingFor(view, snapshot.sessions, locale)
   const headerBar = (
     <HeaderBar
       project={project}
       homeDir={homeDir}
       title={heading.title}
       fullViewTitle={
-        inProjectFullView ? fullViewSession?.task || 'New thread' : undefined
+        inProjectFullView
+          ? fullViewSession?.task || t('common.session.newThread')
+          : undefined
       }
       sidebarCollapsed={sidebarCollapsed}
       isMac={isMac}
