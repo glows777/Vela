@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import type { Project, Session } from '../../shared/bridge.ts'
+import { useI18n } from '../i18n.tsx'
 import type { Panel } from '../panel.ts'
 import { SessionView } from '../session/session-view.tsx'
 import { ThreadFocus } from '../session/thread-focus.tsx'
@@ -45,6 +46,7 @@ export function ProjectThreadFocus({
   onOpenInspector?: () => void
   onSessionConfigChanged?: () => void
 }) {
+  const { t } = useI18n()
   const thread = focusSessionId
     ? sessions.find((s) => s.sessionId === focusSessionId)
     : undefined
@@ -52,7 +54,7 @@ export function ProjectThreadFocus({
   return (
     <ThreadFocus
       open={Boolean(thread)}
-      title={thread?.task || 'New thread'}
+      title={thread?.task || t('projects.page.newThreadFallback')}
       onClose={onClose}
     >
       {thread ? (
@@ -64,7 +66,7 @@ export function ProjectThreadFocus({
           project={project}
           branches={branches}
           hint={hint?.(thread)}
-          emptyCopy="Ask Vela in this thread. Progress updates sync live."
+          emptyCopy={t('projects.page.threadEmpty')}
           threadChrome={{
             onToggleArchive:
               project.channel === 'local'
@@ -76,7 +78,7 @@ export function ProjectThreadFocus({
                   }
                 : undefined,
             onClose,
-            closeLabel: 'Close expanded thread',
+            closeLabel: t('projects.page.closeExpandedThread'),
           }}
           onDeleted={() => {
             onClose()

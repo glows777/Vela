@@ -5,11 +5,12 @@
  */
 
 import { Pencil, Plus, Trash2 } from 'lucide-react'
-import { type FormEvent, useId, useState } from 'react'
+import { type FormEvent, useId, useMemo, useState } from 'react'
 import type { HerdrMachine, HerdrSnapshot } from '../../shared/herdr.ts'
 import { Field, Input } from '../components/field.tsx'
 import { errorMessage } from '../errors.ts'
 import { RenameFieldDialog } from '../herdr/rename-field-dialog.tsx'
+import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
@@ -17,17 +18,10 @@ import { CopyIcon } from '../ui/copy-icon.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { Switch } from '../ui/switch.tsx'
 import { vela } from '../vela.ts'
+import { renderRichText, richToken } from './rich-text.tsx'
 import { styles } from './settings-page-styles.ts'
 
 type TransportKind = 'ssh' | 'via'
-
-const TRANSPORT_OPTIONS: ReadonlyArray<{
-  value: TransportKind
-  label: string
-}> = [
-  { value: 'ssh', label: 'SSH host' },
-  { value: 'via', label: 'Custom command (--via)' },
-]
 
 const SAFE_MACHINE_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 const SAFE_POSIX_USER_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/
@@ -54,20 +48,21 @@ function RenameMachineDialog({
   machine: HerdrMachine | null
   onOpenChange: (open: boolean) => void
 }) {
+  const { t } = useI18n()
   return (
     <RenameFieldDialog
       open={machine !== null}
       targetKey={machine?.name ?? null}
       initialValue={machine?.name ?? ''}
-      title="Rename machine"
+      title={t('settings.herdr.machines.renameTitle')}
       description={
         machine
-          ? `Rename “${machine.name}” locally in herdr-core. Terminal addresses update to <new-name>/<id>.`
+          ? t('settings.herdr.machines.renameDesc', { name: machine.name })
           : undefined
       }
-      fieldLabel="Machine name"
-      fieldNote="Letters, digits, '.', '-', or '_'."
-      placeholder="e.g. buildbox"
+      fieldLabel={t('settings.herdr.machines.renameFieldLabel')}
+      fieldNote={t('settings.herdr.machines.renameFieldNote')}
+      placeholder={t('settings.herdr.machines.renamePlaceholder')}
       maxLength={64}
       autoComplete="off"
       spellCheck={false}
@@ -76,7 +71,8 @@ function RenameMachineDialog({
       onSave={async (raw) => {
         if (!machine) return false
         const trimmed = raw.trim()
-        if (!trimmed) throw new Error('Enter a machine name.')
+        if (!trimmed)
+          throw new Error(t('settings.herdr.machines.errorEnterName'))
         if (trimmed === machine.name) return undefined
         await vela.herdr.machineRename({
           machine: machine.name,
@@ -105,6 +101,7 @@ export function HerdrMachinesSection({
   onCopy: (id: string, text: string) => void
   onError: (message: string | null) => void
 }) {
+  const { t } = useI18n()
   const [connectingMachine, setConnectingMachine] = useState<string | null>(
     null,
   )
@@ -126,6 +123,16 @@ export function HerdrMachinesSection({
   const targetId = useId()
   const nameId = useId()
   const sessionId = useId()
+
+  const transportOptions = useMemo<
+    ReadonlyArray<{ value: TransportKind; label: string }>
+  >(
+    () => [
+      { value: 'ssh', label: t('settings.herdr.machines.methodSsh') },
+      { value: 'via', label: t('settings.herdr.machines.methodVia') },
+    ],
+    [t],
+  )
 
   const resetAddForm = () => {
     setTarget('')
@@ -157,13 +164,13 @@ export function HerdrMachinesSection({
     if (!trimmedTarget) {
       setAddError(
         transport === 'ssh'
-          ? 'Enter an SSH host (e.g. user@host or ~/.ssh/config alias).'
-          : 'Enter a transport command (e.g. fly ssh console -a app --pty=false -C).',
+          ? t('settings.herdr.machines.errorEnterSsh')
+          : t('settings.herdr.machines.errorEnterVia'),
       )
       return
     }
     if (transport === 'via' && !trimmedName) {
-      setAddError('A machine name is required for --via commands.')
+      setAddError(t('settings.herdr.machines.errorViaNameRequired'))
       return
     }
     setSubmittingAdd(true)
@@ -204,7 +211,9 @@ export function HerdrMachinesSection({
   return (
     <>
       <div className="flex items-center justify-between gap-2 mt-[14px] mb-[-2px]">
-        <p className={cn(styles.groupLabel, 'mt-0 mb-0')}>Machines</p>
+        <p className={cn(styles.groupLabel, 'mt-0 mb-0')}>
+          {t('settings.herdr.machines.group')}
+        </p>
         {connected && !adding ? (
           <Button
             type="button"
@@ -216,7 +225,7 @@ export function HerdrMachinesSection({
             }}
           >
             <Plus size={13} aria-hidden="true" />
-            <span>Add machine</span>
+            <span>{t('settings.herdr.machines.addButton')}</span>
           </Button>
         ) : null}
       </div>
@@ -225,15 +234,18 @@ export function HerdrMachinesSection({
         <div className={styles.cardRow}>
           <div className={styles.cardMain}>
             <div className={styles.cardTitle}>
-              <span>This computer</span>
+              <span>{t('settings.herdr.machines.thisComputer')}</span>
               <span
                 className={cn(styles.badge, connected && styles.badgeDefault)}
               >
-                {connected ? 'connected' : (snapshot?.connection ?? 'offline')}
+                {connected
+                  ? t('settings.herdr.machines.connected')
+                  : (snapshot?.connection ??
+                    t('settings.herdr.machines.offline'))}
               </span>
             </div>
             <span className={styles.cardSub}>
-              {localLive} live {localLive === 1 ? 'terminal' : 'terminals'}
+              {t('settings.herdr.machines.liveTerminals', { count: localLive })}
             </span>
           </div>
         </div>
@@ -269,20 +281,30 @@ export function HerdrMachinesSection({
                     <span className={styles.badge}>via</span>
                   ) : null}
                   {machine.temporary ? (
-                    <span className={styles.badge}>temp</span>
+                    <span className={styles.badge}>
+                      {t('settings.herdr.machines.badgeTemp')}
+                    </span>
                   ) : null}
                 </div>
                 <span className={styles.cardSub}>
-                  {machine.host || machine.target} · {count} live{' '}
-                  {count === 1 ? 'terminal' : 'terminals'}
+                  {machine.host || machine.target} ·{' '}
+                  {t('settings.herdr.machines.liveTerminals', { count })}
                   {machine.version ? ` · hc ${machine.version}` : ''}
                   {machine.why ? ` · ${machine.why}` : ''}
                 </span>
                 {needsLogin ? (
                   <div className="flex flex-wrap items-center gap-2 mt-1 text-[11.5px] text-accent-ink">
                     <span>
-                      Run <code className={styles.monoPath}>{loginCmd}</code> in
-                      a terminal, then click Reconnect.
+                      {renderRichText(
+                        t('settings.herdr.machines.loginHint', {
+                          command: richToken('cmd'),
+                        }),
+                        {
+                          cmd: (
+                            <code className={styles.monoPath}>{loginCmd}</code>
+                          ),
+                        },
+                      )}
                     </span>
                     <button
                       type="button"
@@ -295,8 +317,8 @@ export function HerdrMachinesSection({
                       />
                       <span>
                         {copiedId === `login:${machine.name}`
-                          ? 'Copied'
-                          : 'Copy'}
+                          ? t('common.action.copied')
+                          : t('common.action.copy')}
                       </span>
                     </button>
                   </div>
@@ -304,8 +326,16 @@ export function HerdrMachinesSection({
                 {stopsAtLogout ? (
                   <div className="flex flex-wrap items-center gap-2 mt-1 text-[11.5px] text-muted">
                     <span>
-                      Terminals stop at logout. Enable systemd linger:{' '}
-                      <code className={styles.monoPath}>{lingerCmd}</code>
+                      {renderRichText(
+                        t('settings.herdr.machines.lingerHint', {
+                          command: richToken('cmd'),
+                        }),
+                        {
+                          cmd: (
+                            <code className={styles.monoPath}>{lingerCmd}</code>
+                          ),
+                        },
+                      )}
                     </span>
                     <button
                       type="button"
@@ -320,8 +350,8 @@ export function HerdrMachinesSection({
                       />
                       <span>
                         {copiedId === `linger:${machine.name}`
-                          ? 'Copied'
-                          : 'Copy'}
+                          ? t('common.action.copied')
+                          : t('common.action.copy')}
                       </span>
                     </button>
                   </div>
@@ -336,14 +366,18 @@ export function HerdrMachinesSection({
                   disabled={busy || !connected}
                   onClick={() => void handleMachineConnect(machine.name)}
                 >
-                  Reconnect
+                  {t('settings.herdr.machines.reconnect')}
                 </Button>
                 <Button
                   type="button"
                   variant="secondary"
                   size="sm"
-                  aria-label={`Rename ${machine.name}`}
-                  title={`Rename ${machine.name}`}
+                  aria-label={t('settings.herdr.machines.renameAria', {
+                    name: machine.name,
+                  })}
+                  title={t('settings.herdr.machines.renameAria', {
+                    name: machine.name,
+                  })}
                   disabled={busy || !connected}
                   onClick={() => setRenameTarget(machine)}
                 >
@@ -353,8 +387,12 @@ export function HerdrMachinesSection({
                   type="button"
                   variant="secondary"
                   size="sm"
-                  aria-label={`Remove ${machine.name}`}
-                  title={`Remove ${machine.name}`}
+                  aria-label={t('settings.herdr.machines.removeAria', {
+                    name: machine.name,
+                  })}
+                  title={t('settings.herdr.machines.removeAria', {
+                    name: machine.name,
+                  })}
                   disabled={busy || !connected}
                   onClick={(event) =>
                     setConfirmRemove({
@@ -380,9 +418,9 @@ export function HerdrMachinesSection({
             onSubmit={(event) => void handleAddSubmit(event)}
           >
             <MacSegmented
-              label="Connection method"
+              label={t('settings.herdr.machines.methodLabel')}
               value={transport}
-              options={TRANSPORT_OPTIONS}
+              options={transportOptions}
               disabled={submittingAdd}
               onChange={(next) => {
                 setTransport(next)
@@ -390,12 +428,16 @@ export function HerdrMachinesSection({
               }}
             />
             <Field
-              label={transport === 'ssh' ? 'SSH target' : 'Transport command'}
+              label={
+                transport === 'ssh'
+                  ? t('settings.herdr.machines.sshTargetLabel')
+                  : t('settings.herdr.machines.viaLabel')
+              }
               htmlFor={targetId}
               note={
                 transport === 'ssh'
-                  ? 'Host alias from ~/.ssh/config or user@host[:port].'
-                  : 'Command given a remote shell line as its final argument (e.g. wsl.exe or fly ssh console).'
+                  ? t('settings.herdr.machines.sshNote')
+                  : t('settings.herdr.machines.viaNote')
               }
             >
               <Input
@@ -404,7 +446,7 @@ export function HerdrMachinesSection({
                 disabled={submittingAdd}
                 placeholder={
                   transport === 'ssh'
-                    ? 'user@10.0.0.7 or vps'
+                    ? t('settings.herdr.machines.sshPlaceholder')
                     : 'fly ssh console -a app --pty=false -C'
                 }
                 autoComplete="off"
@@ -417,16 +459,24 @@ export function HerdrMachinesSection({
             </Field>
             <div className="grid grid-cols-2 gap-3 [@media(width<=640px)]:grid-cols-1">
               <Field
-                label={transport === 'via' ? 'Name (required)' : 'Name'}
+                label={
+                  transport === 'via'
+                    ? t('settings.herdr.machines.nameRequiredLabel')
+                    : t('settings.herdr.machines.nameLabel')
+                }
                 htmlFor={nameId}
-                note="Optional short alias shown in the sidebar."
+                note={t('settings.herdr.machines.nameNote')}
               >
                 <Input
                   id={nameId}
                   value={name}
                   disabled={submittingAdd}
                   maxLength={64}
-                  placeholder={transport === 'via' ? 'e.g. fly-prod' : 'auto'}
+                  placeholder={
+                    transport === 'via'
+                      ? t('settings.herdr.machines.namePlaceholderVia')
+                      : t('settings.herdr.machines.namePlaceholderAuto')
+                  }
                   autoComplete="off"
                   spellCheck={false}
                   onChange={(event) => {
@@ -436,9 +486,9 @@ export function HerdrMachinesSection({
                 />
               </Field>
               <Field
-                label="Remote session"
+                label={t('settings.herdr.machines.sessionLabel')}
                 htmlFor={sessionId}
-                note="Optional herdr-core session name."
+                note={t('settings.herdr.machines.sessionNote')}
               >
                 <Input
                   id={sessionId}
@@ -454,7 +504,7 @@ export function HerdrMachinesSection({
             </div>
             <Switch
               className={styles.rowSwitch}
-              label="Mark as temporary sandbox"
+              label={t('settings.herdr.machines.tempSwitch')}
               checked={temporary}
               disabled={submittingAdd}
               onCheckedChange={setTemporary}
@@ -472,7 +522,7 @@ export function HerdrMachinesSection({
                 disabled={submittingAdd}
                 onClick={resetAddForm}
               >
-                Cancel
+                {t('common.action.cancel')}
               </Button>
               <Button
                 type="submit"
@@ -481,19 +531,31 @@ export function HerdrMachinesSection({
                 loading={submittingAdd}
                 disabled={submittingAdd}
               >
-                Add machine
+                {t('settings.herdr.machines.addButton')}
               </Button>
             </div>
           </form>
         ) : (
           <div className={styles.cardRow}>
             <span className={styles.cardSub}>
-              Connect remote Linux/macOS/WSL hosts over SSH or Tailscale using{' '}
-              <code className={styles.monoPath}>Add machine</code> above or{' '}
-              <code className={styles.monoPath}>
-                hc machine add &lt;user@host&gt;
-              </code>
-              .
+              {renderRichText(
+                t('settings.herdr.machines.connectHint', {
+                  addButton: richToken('add'),
+                  cliCommand: richToken('cli'),
+                }),
+                {
+                  add: (
+                    <code className={styles.monoPath}>
+                      {t('settings.herdr.machines.addButton')}
+                    </code>
+                  ),
+                  cli: (
+                    <code className={styles.monoPath}>
+                      hc machine add &lt;user@host&gt;
+                    </code>
+                  ),
+                },
+              )}
             </span>
           </div>
         )}
@@ -508,8 +570,11 @@ export function HerdrMachinesSection({
 
       {confirmRemove ? (
         <ConfirmDialog
-          title="Remove machine"
-          description={`Forget “${confirmRemove.machine.name}” (${confirmRemove.machine.host || confirmRemove.machine.target})? Terminals running on that machine stay alive and can be reconnected later.`}
+          title={t('settings.herdr.machines.removeConfirmTitle')}
+          description={t('settings.herdr.machines.removeConfirmDesc', {
+            name: confirmRemove.machine.name,
+            target: confirmRemove.machine.host || confirmRemove.machine.target,
+          })}
           trigger={confirmRemove.trigger}
           onCancel={() => setConfirmRemove(null)}
           onConfirm={() => void handleConfirmRemove()}

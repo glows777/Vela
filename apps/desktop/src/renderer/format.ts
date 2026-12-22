@@ -12,16 +12,13 @@ import {
 } from './session/native-replies.ts'
 import type { Snapshot } from './store-state.ts'
 
-export const stateWord = {
-  running: 'Working',
-  queued: 'Working',
-  unstarted: 'Not started',
-  waiting: 'Needs you',
-  done: 'Done',
-  stopped: 'Stopped',
-} as const
-
-export type DisplayState = keyof typeof stateWord
+export type DisplayState =
+  | 'running'
+  | 'queued'
+  | 'unstarted'
+  | 'waiting'
+  | 'done'
+  | 'stopped'
 
 export function formatStateWord(
   state: DisplayState,
@@ -65,10 +62,6 @@ export function stoppableRunId(
 
 export const providerOf = (ref?: string) =>
   ref?.includes('/') ? ref.slice(0, ref.indexOf('/')) : ''
-
-/** The bot speaks for the app, never as a person; each Lark composer says so. */
-export const larkGroupComposer =
-  'Vela posts it in the group as the bot, signed Vela app. It does not post as you.'
 
 /** Home starts a session here: a Lark project opens a topic in its group. */
 export const larkStartHint = (
@@ -388,9 +381,4 @@ const COUNT_WORDS = [
 /** A small count as a capitalised word for headlines ("Two things need you"). */
 export function countWord(count: number): string {
   return COUNT_WORDS[count] ?? String(count)
-}
-
-/** `3 projects`, `1 project`. */
-export function plural(count: number, word: string): string {
-  return `${count} ${count === 1 ? word : `${word}s`}`
 }

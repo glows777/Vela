@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import helloUrl from '../../assets/vela-hello.webp'
 import type { AppInfo, SettingsState } from '../../shared/bridge.ts'
 import { HalftonePortrait } from '../components/halftone-portrait.tsx'
+import { useI18n } from '../i18n.tsx'
 import { errorMessage } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { vela } from '../vela.ts'
@@ -31,7 +32,9 @@ const FALLBACK_APP_INFO: AppInfo = {
 
 /** Application identity, version, external links, and runtime diagnostics. */
 export function About({ settings }: { settings: SettingsState }) {
-  const service = useServiceBuild() ?? 'Checking…'
+  const { t } = useI18n()
+  const rawService = useServiceBuild()
+  const service = rawService ?? 'Checking…'
   const info = settings.appInfo ?? FALLBACK_APP_INFO
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState('')
@@ -75,28 +78,29 @@ export function About({ settings }: { settings: SettingsState }) {
   }
 
   const links = [
-    { key: 'homepage', label: 'Website', url: info.homepage },
+    { key: 'homepage', label: t('settings.about.website'), url: info.homepage },
     { key: 'repository', label: 'GitHub', url: info.repository },
   ]
 
   const runtimeRows = [
     { label: 'Vela Desktop', value: info.version },
-    { label: 'Directory', value: settings.folder },
+    { label: t('settings.about.directory'), value: settings.folder },
     { label: 'Vela SDK', value: info.sdkVersion },
     { label: 'Electron', value: info.electron },
     { label: 'Chromium', value: info.chrome },
     { label: 'Node.js', value: info.node },
-    { label: 'Platform', value: `${info.platform} (${info.arch})` },
+    {
+      label: t('settings.about.platform'),
+      value: `${info.platform} (${info.arch})`,
+    },
   ]
 
   return (
     <>
       <div className={styles.panelHead}>
         <div className={styles.heading}>
-          <h2 className={styles.title2}>About</h2>
-          <p className={styles.note}>
-            Application version, license, and runtime diagnostics.
-          </p>
+          <h2 className={styles.title2}>{t('settings.about.title')}</h2>
+          <p className={styles.note}>{t('settings.about.note')}</p>
         </div>
       </div>
 
@@ -118,11 +122,14 @@ export function About({ settings }: { settings: SettingsState }) {
         </div>
         <p className={aboutStyles.tagline}>{info.description}</p>
         <p className={aboutStyles.legal}>
-          {info.copyright} · {info.license} License
+          {t('settings.about.license', {
+            copyright: info.copyright,
+            license: info.license,
+          })}
         </p>
       </div>
       <UpdateControls />
-      <p className={styles.groupLabel}>Links</p>
+      <p className={styles.groupLabel}>{t('settings.about.links')}</p>
       <div className={styles.card}>
         {links.map((item) => (
           <div key={item.key} className={styles.cardRow}>
@@ -138,7 +145,7 @@ export function About({ settings }: { settings: SettingsState }) {
                 onClick={() => void openLink(item.url)}
               >
                 <ExternalLink size={13} aria-hidden="true" />
-                Open
+                {t('common.action.open')}
               </Button>
             </div>
           </div>
@@ -146,7 +153,9 @@ export function About({ settings }: { settings: SettingsState }) {
       </div>
 
       <div className={aboutStyles.sectionBar}>
-        <p className={aboutStyles.groupLabelClean}>Runtime</p>
+        <p className={aboutStyles.groupLabelClean}>
+          {t('settings.about.runtime')}
+        </p>
         <Button
           type="button"
           variant="ghost"
@@ -154,7 +163,9 @@ export function About({ settings }: { settings: SettingsState }) {
           onClick={() => void copyDiagnostics()}
         >
           <Copy size={13} aria-hidden="true" />
-          {copied ? '✓ Copied' : 'Copy diagnostics'}
+          {copied
+            ? t('settings.about.copiedBadge')
+            : t('settings.about.copyDiagnostics')}
         </Button>
       </div>
       <div className={styles.card}>

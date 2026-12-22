@@ -8,6 +8,8 @@ import {
   Settings,
 } from 'lucide-react'
 import { LayoutGroup } from 'motion/react'
+import type { MessageKey } from '../../shared/i18n/index.ts'
+import { useI18n } from '../i18n.tsx'
 import { NavPill } from '../ui/nav-pill.tsx'
 import { styles } from './project-settings-styles.ts'
 
@@ -20,13 +22,13 @@ export type ProjectSettingsTab =
 
 export const PROJECT_SETTINGS_NAV_ITEMS: ReadonlyArray<{
   id: ProjectSettingsTab
-  label: string
+  labelKey: Extract<MessageKey, `projects.settings.nav.${string}`>
 }> = [
-  { id: 'general', label: 'General' },
-  { id: 'instructions', label: 'Instructions' },
-  { id: 'environment', label: 'Environment' },
-  { id: 'memory', label: 'Memory' },
-  { id: 'routines', label: 'Routines' },
+  { id: 'general', labelKey: 'projects.settings.nav.general' },
+  { id: 'instructions', labelKey: 'projects.settings.nav.instructions' },
+  { id: 'environment', labelKey: 'projects.settings.nav.environment' },
+  { id: 'memory', labelKey: 'projects.settings.nav.memory' },
+  { id: 'routines', labelKey: 'projects.settings.nav.routines' },
 ]
 
 function navIcon(tab: ProjectSettingsTab) {
@@ -55,8 +57,12 @@ export function ProjectSettingsNav({
   tab: ProjectSettingsTab
   onSelect: (next: ProjectSettingsTab, trigger: HTMLButtonElement) => void
 }) {
+  const { t } = useI18n()
   return (
-    <nav className={styles.navPane} aria-label="Project settings sections">
+    <nav
+      className={styles.navPane}
+      aria-label={t('projects.settings.nav.aria')}
+    >
       <div className={styles.projectIdent}>
         <span className={styles.identIcon}>
           {channel === 'lark' ? (
@@ -67,7 +73,9 @@ export function ProjectSettingsNav({
         </span>
         <div className={styles.identText}>
           <span className={styles.identName}>{title}</span>
-          <span className={styles.identSub}>Project Settings</span>
+          <span className={styles.identSub}>
+            {t('projects.settings.nav.subtitle')}
+          </span>
         </div>
       </div>
       <LayoutGroup id="project-settings-nav">
@@ -94,7 +102,7 @@ export function ProjectSettingsNav({
                 <span className="relative z-[1] inline-flex flex-none">
                   {navIcon(item.id)}
                 </span>
-                <span className="relative z-[1]">{item.label}</span>
+                <span className="relative z-[1]">{t(item.labelKey)}</span>
               </button>
             )
           })}

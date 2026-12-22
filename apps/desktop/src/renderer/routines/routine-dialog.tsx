@@ -7,6 +7,7 @@ import type {
 } from '../../shared/bridge.ts'
 import { localRoutineInstant } from '../../shared/routine-time.ts'
 import { projectName } from '../format.ts'
+import { useI18n } from '../i18n.tsx'
 import { errorMessage } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { Collapsible } from '../ui/collapsible.tsx'
@@ -14,16 +15,21 @@ import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx'
 import { Select } from '../ui/select.tsx'
 import { vela } from '../vela.ts'
 import { styles } from './routine-dialog-styles.ts'
-import { defaultRoutineDateTime, oneOffRoutineError } from './routine-form.ts'
+import {
+  defaultRoutineDateTime,
+  formatRoutineTargetLabel,
+  formatWeekdayLabel,
+  oneOffRoutineError,
+} from './routine-form.ts'
 
-const weekdays: { day: Weekday; label: string }[] = [
-  { day: 'mon', label: 'Mon' },
-  { day: 'tue', label: 'Tue' },
-  { day: 'wed', label: 'Wed' },
-  { day: 'thu', label: 'Thu' },
-  { day: 'fri', label: 'Fri' },
-  { day: 'sat', label: 'Sat' },
-  { day: 'sun', label: 'Sun' },
+const WEEKDAYS: readonly Weekday[] = [
+  'mon',
+  'tue',
+  'wed',
+  'thu',
+  'fri',
+  'sat',
+  'sun',
 ]
 
 /** A place a routine can answer in: a project's chat, or one of its topics. */
@@ -51,6 +57,7 @@ export function RoutineDialog({
   onOpenChange: (open: boolean) => void
   onSaved: (projectId: string) => void
 }) {
+  const { t } = useI18n()
   const [message, setMessage] = useState('')
   const [mode, setMode] = useState<'once' | 'repeat'>('once')
   const [date, setDate] = useState('')
@@ -139,8 +146,8 @@ export function RoutineDialog({
               key: `${project.id}:`,
               label:
                 project.channel === 'lark'
-                  ? `${name} · Group chat`
-                  : `${name} · Project default`,
+                  ? t('projects.routines.placeLarkGroup', { name })
+                  : t('projects.routines.placeLocalDefault', { name }),
               project,
               target: { chatId: project.id },
             }
@@ -151,7 +158,10 @@ export function RoutineDialog({
                   ? [
                       {
                         key: `${project.id}:${session.topic.rootId}`,
-                        label: `${name} · topic “${session.task}”`,
+                        label: t('projects.routines.placeLarkTopic', {
+                          name,
+                          task: session.task,
+                        }),
                         project,
                         target: {
                           chatId: project.id,
@@ -164,7 +174,11 @@ export function RoutineDialog({
               return [
                 {
                   key: `${project.id}:${session.sessionId}`,
-                  label: `${name} · session “${session.task || 'New session'}”`,
+                  label: t('projects.routines.placeLocalSession', {
+                    name,
+                    task:
+                      session.task || t('projects.routines.placeNewSession'),
+                  }),
                   project,
                   target: {
                     chatId: project.id,
@@ -179,7 +193,11 @@ export function RoutineDialog({
         if (!live) return
         const all = found.flat()
         setPlaces(all)
-        setWhere(all[0]?.key ?? '')
+        setWhere((prev) =>
+          prev && all.some((place) => place.key === prev)
+            ? prev
+            : (all[0]?.key ?? ''),
+        )
       } catch (cause) {
         if (live) {
           setPlaces([])
@@ -190,10 +208,12 @@ export function RoutineDialog({
     return () => {
       live = false
     }
-  }, [open, editing, targets])
+  }, [open, editing, targets, t])
 
   const scheduleError =
-    mode === 'once' ? oneOffRoutineError(date, time, timezone) : ''
+    mode === 'once'
+      ? oneOffRoutineError(date, time, timezone, undefined, t)
+      : ''
   const ready =
     message.trim() !== '' &&
     !scheduleError &&
@@ -203,15 +223,14 @@ export function RoutineDialog({
   const save = async () => {
     if (!ready || pending) return
     if (mode === 'once') {
-      const validation = oneOffRoutineError(date, time, timezone)
+      const validation = oneOffRoutineError(date, time, timezone, undefined, t)
       if (validation) {
         refreshTime((value) => value + 1)
         return
       }
     }
-    const order = weekdays.map(({ day }) => day)
     const sorted = [...days].sort(
-      (one, other) => order.indexOf(one) - order.indexOf(other),
+      (one, other) => WEEKDAYS.indexOf(one) - WEEKDAYS.indexOf(other),
     )
     const schedule: RoutineSchedule =
       mode === 'once'
@@ -230,7 +249,7 @@ export function RoutineDialog({
         onSaved(editing.project.id)
         if (!updated) {
           // The host keeps no routine under that id, so say the change did not land.
-          setError('This routine is no longer in this project.')
+          setError(t('projects.routines.errorMissing'))
           return
         }
         onOpenChange(false)
@@ -261,8 +280,12 @@ export function RoutineDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        title={editing ? 'Edit routine' : 'New routine'}
-        description="Vela sends this message itself at the set time, then answers it like any other message."
+        title={
+          editing
+            ? t('projects.routines.editTitle')
+            : t('projects.routines.newTitle')
+        }
+        description={t('projects.routines.dialogDesc')}
       >
         <form
           className={styles.form}
@@ -273,7 +296,7 @@ export function RoutineDialog({
         >
           <div className={styles.field}>
             <label className={styles.label} htmlFor="routine-message">
-              What Vela should do
+              {t('projects.routines.messageLabel')}
             </label>
             <textarea
               id="routine-message"
@@ -291,11 +314,13 @@ export function RoutineDialog({
                   void save()
                 }
               }}
-              placeholder="Review the pull requests that still wait for me"
+              placeholder={t('projects.routines.messagePlaceholder')}
             />
           </div>
           <fieldset className={styles.when}>
-            <legend className={styles.label}>When</legend>
+            <legend className={styles.label}>
+              {t('projects.routines.whenLabel')}
+            </legend>
             <div className={styles.modes}>
               {(['once', 'repeat'] as const).map((choice) => (
                 <Button
@@ -306,7 +331,9 @@ export function RoutineDialog({
                   aria-pressed={mode === choice}
                   onClick={() => setMode(choice)}
                 >
-                  {choice === 'once' ? 'Once' : 'Repeat'}
+                  {choice === 'once'
+                    ? t('projects.routines.modeOnce')
+                    : t('projects.routines.modeRepeat')}
                 </Button>
               ))}
             </div>
@@ -314,7 +341,7 @@ export function RoutineDialog({
               <div className={styles.row}>
                 <div className={styles.field}>
                   <label className={styles.label} htmlFor="routine-date">
-                    Date
+                    {t('projects.routines.dateLabel')}
                   </label>
                   <input
                     id="routine-date"
@@ -333,7 +360,7 @@ export function RoutineDialog({
                 </div>
                 <div className={styles.field}>
                   <label className={styles.label} htmlFor="routine-time">
-                    Time
+                    {t('projects.routines.timeLabel')}
                   </label>
                   <input
                     id="routine-time"
@@ -354,14 +381,16 @@ export function RoutineDialog({
             ) : (
               <>
                 <fieldset className={styles.days}>
-                  <legend className={styles.label}>Days</legend>
+                  <legend className={styles.label}>
+                    {t('projects.routines.daysLabel')}
+                  </legend>
                   <button
                     type="button"
                     className={styles.day}
                     aria-pressed={days.length === 0}
                     onClick={() => setDays([])}
                   >
-                    Every day
+                    {t('projects.routines.everyDay')}
                   </button>
                   <button
                     type="button"
@@ -374,9 +403,9 @@ export function RoutineDialog({
                     }
                     onClick={() => setDays(['mon', 'tue', 'wed', 'thu', 'fri'])}
                   >
-                    Weekdays
+                    {t('projects.routines.weekdays')}
                   </button>
-                  {weekdays.map(({ day, label }) => (
+                  {WEEKDAYS.map((day) => (
                     <button
                       key={day}
                       type="button"
@@ -384,13 +413,13 @@ export function RoutineDialog({
                       aria-pressed={days.includes(day)}
                       onClick={() => toggleDay(day)}
                     >
-                      {label}
+                      {formatWeekdayLabel(day, t)}
                     </button>
                   ))}
                 </fieldset>
                 <div className={styles.field}>
                   <label className={styles.label} htmlFor="routine-time">
-                    Time
+                    {t('projects.routines.timeLabel')}
                   </label>
                   <input
                     id="routine-time"
@@ -400,7 +429,7 @@ export function RoutineDialog({
                     onChange={(event) => setTime(event.target.value)}
                   />
                 </div>
-                <p className={styles.note}>No day selected means every day.</p>
+                <p className={styles.note}>{t('projects.routines.daysHint')}</p>
               </>
             )}
             <Collapsible open={Boolean(scheduleError)} animateOnMount>
@@ -414,34 +443,41 @@ export function RoutineDialog({
                 </p>
               ) : null}
             </Collapsible>
-            <p className={styles.note}>Times in {timezone}.</p>
+            <p className={styles.note}>
+              {t('projects.routines.timesIn', { timezone })}
+            </p>
           </fieldset>
           {editing ? (
             <div className={styles.field}>
-              <span className={styles.label}>Where</span>
-              <p className={styles.value}>{editing.routine.target}</p>
+              <span className={styles.label}>
+                {t('projects.routines.whereLabel')}
+              </span>
+              <p className={styles.value}>
+                {formatRoutineTargetLabel(editing.routine.target, t)}
+              </p>
               <p className={styles.note}>
-                A routine answers where it was set; this edits its message and
-                time.
+                {t('projects.routines.whereEditNote')}
               </p>
             </div>
           ) : (
             <div className={styles.field}>
               <label className={styles.label} htmlFor="routine-where">
-                Where
+                {t('projects.routines.whereLabel')}
               </label>
               {places === undefined ? (
-                <p className={styles.note}>Reading where Vela can answer…</p>
+                <p className={styles.note}>
+                  {t('projects.routines.whereLoading')}
+                </p>
               ) : places.length === 0 ? (
                 <p className={styles.note}>
                   {targets.length === 0
-                    ? 'Create or connect a project before adding a routine.'
-                    : 'Routines answer in a project chat, so send a message in a project first.'}
+                    ? t('projects.routines.whereNoProjects')
+                    : t('projects.routines.whereNoPlaces')}
                 </p>
               ) : (
                 <Select
                   id="routine-where"
-                  label="Where"
+                  label={t('projects.routines.whereLabel')}
                   value={where}
                   onChange={setWhere}
                   options={places.map(({ key, label }) => ({
@@ -450,9 +486,7 @@ export function RoutineDialog({
                   }))}
                 />
               )}
-              <p className={styles.note}>
-                Vela answers there, so anyone in that chat can read the answer.
-              </p>
+              <p className={styles.note}>{t('projects.routines.whereNote')}</p>
             </div>
           )}
           <Collapsible open={Boolean(error)} animateOnMount>
@@ -465,11 +499,13 @@ export function RoutineDialog({
           <footer className={styles.actions}>
             <DialogClose asChild>
               <Button type="button" variant="ghost">
-                Cancel
+                {t('common.action.cancel')}
               </Button>
             </DialogClose>
             <Button type="submit" loading={pending} disabled={!ready}>
-              {editing ? 'Save' : 'Create routine'}
+              {editing
+                ? t('common.action.save')
+                : t('projects.routines.createButton')}
             </Button>
           </footer>
         </form>

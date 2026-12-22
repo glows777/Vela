@@ -5,16 +5,19 @@
 
 import { Check, RefreshCw } from 'lucide-react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
+import type { TranslateFn } from '../../shared/i18n/index.ts'
 import type {
   MobileBridgeNotificationPatch,
   MobileBridgeState,
 } from '../../shared/mobile-bridge.ts'
 import { errorMessage } from '../errors.ts'
+import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { CopyIcon } from '../ui/copy-icon.tsx'
 import { Switch } from '../ui/switch.tsx'
 import { vela } from '../vela.ts'
+import { renderRichText, richToken } from './rich-text.tsx'
 import {
   MobileNotificationsCard,
   MobilePairingStep,
@@ -74,58 +77,62 @@ function MobileStepRow({
   )
 }
 
-function formatBridgeStatus(state: MobileBridgeState | null): {
-  label: string
-  detail: string
-  tone: 'live' | 'warn' | 'muted'
-} {
+function formatBridgeStatus(
+  state: MobileBridgeState | null,
+  t: TranslateFn,
+): { label: string; detail: string; tone: 'live' | 'warn' | 'muted' } {
   if (!state) {
     return {
-      label: 'Checking…',
-      detail: 'Reading Mobile Bridge status.',
+      label: t('settings.mobile.statusChecking'),
+      detail: t('settings.mobile.statusCheckingDetail'),
       tone: 'muted',
     }
   }
   if (state.status === 'error') {
     if (state.errorCode === 'port_in_use') {
       return {
-        label: `Port ${state.port} busy`,
-        detail: `Another Host Bridge is already listening on ${state.localBindAddress}. Stop it or refresh.`,
+        label: t('settings.mobile.statusPortBusy', { port: state.port }),
+        detail: t('settings.mobile.statusPortBusyDetail', {
+          address: state.localBindAddress,
+        }),
         tone: 'warn',
       }
     }
     return {
-      label: 'Error',
-      detail: state.errorMessage || 'Could not start Mobile Bridge.',
+      label: t('settings.mobile.statusError'),
+      detail: state.errorMessage || t('settings.mobile.statusErrorDetail'),
       tone: 'warn',
     }
   }
   if (state.status === 'starting') {
     return {
-      label: 'Starting…',
+      label: t('settings.mobile.statusStarting'),
       detail: state.localBindAddress,
       tone: 'muted',
     }
   }
   if (state.status === 'running') {
-    const clientsLabel =
+    const clients =
       state.connectedClients > 0
-        ? `${state.connectedClients} ${state.connectedClients === 1 ? 'iPhone' : 'iPhones'} connected`
-        : 'Waiting for phone'
+        ? t('settings.mobile.statusRunningClients', {
+            count: state.connectedClients,
+          })
+        : t('settings.mobile.statusWaitingPhone')
     return {
-      label: `Running · ${clientsLabel}`,
+      label: t('settings.mobile.statusRunning', { clients }),
       detail: state.localBindAddress,
       tone: 'live',
     }
   }
   return {
-    label: 'Off',
-    detail: 'Turn on to pair Vela for iPhone over private Tailscale HTTPS.',
+    label: t('settings.mobile.statusOff'),
+    detail: t('settings.mobile.statusOffDetail'),
     tone: 'muted',
   }
 }
 
 export function SettingsMobile() {
+  const { t } = useI18n()
   const mobileBridge = vela?.mobileBridge
   const [state, setState] = useState<MobileBridgeState | null>(null)
   const [loaded, setLoaded] = useState(false)
@@ -160,7 +167,6 @@ export function SettingsMobile() {
   useEffect(() => {
     mountedRef.current = true
     if (!mobileBridge) {
-      setActionError('Mobile Host Bridge IPC is unavailable in this session.')
       return () => {
         mountedRef.current = false
       }
@@ -240,7 +246,7 @@ export function SettingsMobile() {
       const next = await mobileBridge.refresh()
       if (mountedRef.current) {
         setState(next)
-        showFeedback('Refreshed Bridge and Tailscale Serve status.')
+        showFeedback(t('settings.mobile.refreshedFeedback'))
       }
     } catch (cause) {
       if (mountedRef.current) setActionError(errorMessage(cause))
@@ -260,9 +266,13 @@ export function SettingsMobile() {
       if (!mountedRef.current) return
       setState(next)
       if (nextEnabled && next.status === 'running') {
-        showFeedback(`Mobile Bridge started on ${next.localBindAddress}.`)
+        showFeedback(
+          t('settings.mobile.bridgeStartedFeedback', {
+            address: next.localBindAddress,
+          }),
+        )
       } else if (!nextEnabled) {
-        showFeedback('Mobile Bridge stopped.')
+        showFeedback(t('settings.mobile.bridgeStoppedFeedback'))
       }
     } catch (cause) {
       if (mountedRef.current) setActionError(errorMessage(cause))
@@ -281,7 +291,10 @@ export function SettingsMobile() {
       if (!mountedRef.current) return
       setState(next)
       showFeedback(
-        `Enabled private Tailscale HTTPS on :${next.tailscale.httpsPort} → ${next.localBindAddress}.`,
+        t('settings.mobile.tailscaleEnabledFeedback', {
+          port: next.tailscale.httpsPort,
+          address: next.localBindAddress,
+        }),
       )
     } catch (cause) {
       if (mountedRef.current) setActionError(errorMessage(cause))
@@ -301,11 +314,15 @@ export function SettingsMobile() {
       setState(next)
       if (next.tailscale.status !== 'connected') {
         showFeedback(
-          `Disabled Tailscale Serve proxy on :${next.tailscale.httpsPort}.`,
+          t('settings.mobile.tailscaleDisabledFeedback', {
+            port: next.tailscale.httpsPort,
+          }),
         )
       } else {
         setActionError(
-          `Tailscale Serve listener on port :${next.tailscale.httpsPort} is still active.`,
+          t('settings.mobile.tailscaleStillActiveError', {
+            port: next.tailscale.httpsPort,
+          }),
         )
       }
     } catch (cause) {
@@ -325,9 +342,7 @@ export function SettingsMobile() {
       if (!mountedRef.current) return
       setState(next)
       setConfirmRotate(false)
-      showFeedback(
-        'Rotated bearer token. Previously paired devices were disconnected.',
-      )
+      showFeedback(t('settings.mobile.rotatedFeedback'))
     } catch (cause) {
       if (mountedRef.current) setActionError(errorMessage(cause))
     } finally {
@@ -415,8 +430,8 @@ export function SettingsMobile() {
       'bark',
       { barkEnabled: checked },
       checked
-        ? 'Enabled Bark push notifications.'
-        : 'Disabled Bark push notifications.',
+        ? t('settings.mobile.barkEnabledFeedback')
+        : t('settings.mobile.barkDisabledFeedback'),
     )
     if (!ok && mountedRef.current && savedNotif) {
       setBarkEnabled(savedNotif.barkEnabled)
@@ -430,8 +445,8 @@ export function SettingsMobile() {
       'lark',
       { larkEnabled: checked },
       checked
-        ? 'Enabled Lark webhook notifications.'
-        : 'Disabled Lark webhook notifications.',
+        ? t('settings.mobile.larkEnabledFeedback')
+        : t('settings.mobile.larkDisabledFeedback'),
     )
     if (!ok && mountedRef.current && savedNotif) {
       setLarkEnabled(savedNotif.larkEnabled)
@@ -447,14 +462,14 @@ export function SettingsMobile() {
       const saved = await saveNotificationsPatch(
         'bark',
         { barkEnabled, barkUrl: barkUrl.trim() || null },
-        'Saved Bark push settings.',
+        t('settings.mobile.barkSavedFeedback'),
       )
       if (!saved) return
     } else if (target === 'lark' && larkDirty) {
       const saved = await saveNotificationsPatch(
         'lark',
         buildLarkSavePatch(),
-        'Saved Lark webhook settings.',
+        t('settings.mobile.larkSavedFeedback'),
       )
       if (!saved) return
     }
@@ -463,14 +478,13 @@ export function SettingsMobile() {
     try {
       const result = await mobileBridge.testNotification(target)
       if (!mountedRef.current) return
+      const targetName = target === 'bark' ? 'Bark' : 'Lark'
       if (result.ok) {
-        showFeedback(
-          `Sent test notification to ${target === 'bark' ? 'Bark' : 'Lark'}.`,
-        )
+        showFeedback(t('settings.mobile.testSent', { target: targetName }))
       } else {
         setActionError(
           result.error ||
-            `Failed to send test notification to ${target === 'bark' ? 'Bark' : 'Lark'}.`,
+            t('settings.mobile.testFailed', { target: targetName }),
         )
       }
     } catch (cause) {
@@ -480,20 +494,20 @@ export function SettingsMobile() {
     }
   }
 
-  const statusInfo = formatBridgeStatus(state)
+  const statusInfo = formatBridgeStatus(state, t)
   const running = state?.status === 'running'
   const ts = state?.tailscale
   const tsConnected = ts?.status === 'connected' && Boolean(ts.httpsUrl)
   const tsUnavailable = ts?.status === 'unavailable'
+  const effectiveActionError =
+    actionError ?? (!mobileBridge ? t('settings.mobile.ipcUnavailable') : null)
 
   return (
     <>
       <div className={styles.panelHead}>
         <div className={styles.heading}>
-          <h2 className={styles.title2}>Mobile</h2>
-          <p className={styles.note}>
-            Pair Vela for iPhone to this Mac over private Tailscale HTTPS.
-          </p>
+          <h2 className={styles.title2}>{t('settings.mobile.title')}</h2>
+          <p className={styles.note}>{t('settings.mobile.note')}</p>
         </div>
         <Button
           variant="secondary"
@@ -503,7 +517,7 @@ export function SettingsMobile() {
           onClick={() => void handleRefresh()}
         >
           <RefreshCw size={13} aria-hidden="true" />
-          <span>Refresh</span>
+          <span>{t('common.action.refresh')}</span>
         </Button>
       </div>
 
@@ -513,9 +527,9 @@ export function SettingsMobile() {
         </p>
       ) : null}
 
-      {actionError ? (
+      {effectiveActionError ? (
         <div className={ALERT_ERROR} role="alert">
-          {actionError}
+          {effectiveActionError}
         </div>
       ) : null}
 
@@ -525,13 +539,13 @@ export function SettingsMobile() {
         </div>
       ) : null}
 
-      <p className={styles.groupLabel}>Setup flow</p>
+      <p className={styles.groupLabel}>{t('settings.mobile.setupFlowGroup')}</p>
       <div className={styles.card} data-mobile-stepper="true">
         <MobileStepRow step={1} status={running ? 'done' : 'current'}>
           <div className="flex items-center justify-between gap-4">
             <div className={styles.cardMain}>
               <span className={cn(styles.cardTitle, 'font-medium')}>
-                Enable Mobile Bridge
+                {t('settings.mobile.enableBridge')}
               </span>
               <span
                 className={cn(
@@ -572,7 +586,7 @@ export function SettingsMobile() {
             <Switch
               className="gap-0"
               label=""
-              aria-label="Enable Mobile Bridge"
+              aria-label={t('settings.mobile.enableBridge')}
               checked={state?.enabled ?? false}
               disabled={!loaded || toggling}
               onCheckedChange={(checked) => void handleToggleBridge(checked)}
@@ -587,7 +601,7 @@ export function SettingsMobile() {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className={styles.cardMain}>
               <span className={cn(styles.cardTitle, 'font-medium')}>
-                Private Tailscale HTTPS
+                {t('settings.mobile.tailscaleTitle')}
               </span>
               <span
                 className={cn(
@@ -613,7 +627,7 @@ export function SettingsMobile() {
                       <span className="opacity-45" aria-hidden="true">
                         ·
                       </span>
-                      <span>Private to your Tailnet</span>
+                      <span>{t('settings.mobile.tailscalePrivate')}</span>
                     </>
                   ) : (
                     <>
@@ -622,20 +636,27 @@ export function SettingsMobile() {
                         ·
                       </span>
                       <span>
-                        Managed outside Vela Desktop (
-                        <code>:{ts.httpsPort}</code>)
+                        {renderRichText(
+                          t('settings.mobile.tailscaleManagedOutside', {
+                            port: richToken('port'),
+                          }),
+                          { port: <code>:{ts.httpsPort}</code> },
+                        )}
                       </span>
                     </>
                   )
                 ) : tsUnavailable ? (
                   <span>
-                    {ts?.error ||
-                      'Tailscale CLI not found. Install and sign in to Tailscale on this Mac.'}
+                    {ts?.error || t('settings.mobile.tailscaleUnavailable')}
                   </span>
                 ) : (
                   <span>
-                    Not configured · Private Tailnet HTTPS on{' '}
-                    <code>:{ts?.httpsPort ?? 8443}</code> for iOS.
+                    {renderRichText(
+                      t('settings.mobile.tailscaleNotConfigured', {
+                        port: richToken('port'),
+                      }),
+                      { port: <code>:{ts?.httpsPort ?? 8443}</code> },
+                    )}
                   </span>
                 )}
               </span>
@@ -650,12 +671,16 @@ export function SettingsMobile() {
                       void handleCopy(
                         'ts-url',
                         ts.httpsUrl!,
-                        'Copied Tailscale URL.',
+                        t('settings.mobile.tailscaleCopiedFeedback'),
                       )
                     }
                   >
                     <CopyIcon copied={copiedId === 'ts-url'} size={12} />
-                    <span>{copiedId === 'ts-url' ? 'Copied' : 'Copy URL'}</span>
+                    <span>
+                      {copiedId === 'ts-url'
+                        ? t('common.action.copied')
+                        : t('settings.mobile.copyUrl')}
+                    </span>
                   </Button>
                   {ts.canDisable ? (
                     <Button
@@ -666,7 +691,7 @@ export function SettingsMobile() {
                       disabled={!loaded || tailscaleBusy}
                       onClick={() => void handleDisableTailscale()}
                     >
-                      <span>Disable</span>
+                      <span>{t('settings.mobile.disable')}</span>
                     </Button>
                   ) : null}
                 </>
@@ -678,7 +703,7 @@ export function SettingsMobile() {
                   disabled={!loaded || tailscaleBusy}
                   onClick={() => void handleEnableTailscale()}
                 >
-                  <span>Enable Tailscale HTTPS</span>
+                  <span>{t('settings.mobile.enableTailscale')}</span>
                 </Button>
               )}
             </div>
@@ -691,7 +716,7 @@ export function SettingsMobile() {
           isLast
         >
           <span className={cn(styles.cardTitle, 'font-medium')}>
-            Scan with Vela on iPhone
+            {t('settings.mobile.step3Title')}
           </span>
           {running && state ? (
             <MobilePairingStep
@@ -707,7 +732,7 @@ export function SettingsMobile() {
             />
           ) : (
             <span className={styles.cardSub}>
-              Turn on Mobile Bridge in Step 1 to generate a pairing QR code.
+              {t('settings.mobile.step3Empty')}
             </span>
           )}
         </MobileStepRow>
@@ -732,7 +757,7 @@ export function SettingsMobile() {
           void saveNotificationsPatch(
             'bark',
             { barkEnabled, barkUrl: barkUrl.trim() || null },
-            'Saved Bark push settings.',
+            t('settings.mobile.barkSavedFeedback'),
           )
         }
         onToggleLark={(checked) => void handleToggleLark(checked)}
@@ -749,7 +774,7 @@ export function SettingsMobile() {
           void saveNotificationsPatch(
             'lark',
             buildLarkSavePatch(),
-            'Saved Lark webhook settings.',
+            t('settings.mobile.larkSavedFeedback'),
           )
         }
         onTestChannel={(target) => void handleTestChannel(target)}

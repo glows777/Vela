@@ -10,6 +10,7 @@ import type {
 import { EnginePicker } from '../components/engine-picker.tsx'
 import { Input } from '../components/field.tsx'
 import { projectName, shortHomePath } from '../format.ts'
+import { useI18n } from '../i18n.tsx'
 import {
   getProjectUsage,
   openDesktopFolder,
@@ -70,6 +71,7 @@ export function ProjectSettingsDialog({
   onRemoveProject: (projectId: string) => Promise<void>
   onNewMainSession?: (project: Project) => void
 }) {
+  const { t } = useI18n()
   const reduced = useReducedMotion() ?? false
   const { snapshot: terminalProfile } = useTerminalProfile(
     settings.defaultTerminal,
@@ -201,7 +203,7 @@ export function ProjectSettingsDialog({
     if (!localProject || generalPending) return
     const trimmed = nameInput.trim()
     if (!trimmed) {
-      setGeneralError('Project name cannot be empty')
+      setGeneralError(t('projects.settings.nameEmptyError'))
       return
     }
     setGeneralPending(true)
@@ -281,7 +283,9 @@ export function ProjectSettingsDialog({
               generalPending ||
               (Boolean(localProject) && nameInput.trim() !== currentTitle)
             }
-            aria-label={`${displayTitle} · Project Settings`}
+            aria-label={t('projects.settings.dialogAria', {
+              title: displayTitle,
+            })}
             aria-describedby={undefined}
             onEscapeKeyDown={escapeClosesPopoverFirst}
             onPointerDownOutside={(event) => {
@@ -307,7 +311,7 @@ export function ProjectSettingsDialog({
             <div className={styles.mainPane}>
               <header className={styles.paneHeader}>
                 <DialogPrimitive.Title className={styles.paneTitle}>
-                  {activeNav.label}
+                  {t(activeNav.labelKey)}
                 </DialogPrimitive.Title>
                 <div className={styles.paneHeaderRight}>
                   {tab === 'instructions' ? (
@@ -318,7 +322,11 @@ export function ProjectSettingsDialog({
                       disabled={instructionsSaving || !instructionsCanSave}
                       onClick={() => void instructionsRef.current?.save()}
                     >
-                      {instructionsFlash ? '✓ Saved' : `Save ${mod}`}
+                      {instructionsFlash
+                        ? t('projects.settings.savedBadge')
+                        : t('projects.settings.instructions.saveShortcut', {
+                            shortcut: mod,
+                          })}
                     </Button>
                   ) : tab === 'memory' ? (
                     <Button
@@ -333,7 +341,7 @@ export function ProjectSettingsDialog({
                         }, event.currentTarget)
                       }}
                     >
-                      Open Memory page
+                      {t('projects.settings.openMemoryPage')}
                     </Button>
                   ) : tab === 'routines' ? (
                     <Button
@@ -342,12 +350,12 @@ export function ProjectSettingsDialog({
                       size="sm"
                       onClick={() => setAddRoutineSeq((s) => s + 1)}
                     >
-                      + Add
+                      {t('projects.routines.addButton')}
                     </Button>
                   ) : null}
                   <DialogPrimitive.Close
                     className={styles.closeBtn}
-                    aria-label="Close dialog"
+                    aria-label={t('projects.settings.closeDialog')}
                   >
                     <X size={16} aria-hidden="true" />
                   </DialogPrimitive.Close>
@@ -378,9 +386,13 @@ export function ProjectSettingsDialog({
 
                       <div>
                         <div className={styles.groupHeadRow}>
-                          <span className={styles.groupLabel}>Project</span>
+                          <span className={styles.groupLabel}>
+                            {t('projects.settings.projectGroup')}
+                          </span>
                           {savedFlash ? (
-                            <span className={styles.statusBadge}>✓ Saved</span>
+                            <span className={styles.statusBadge}>
+                              {t('projects.settings.savedBadge')}
+                            </span>
                           ) : null}
                         </div>
                         <div className={styles.card}>
@@ -389,7 +401,7 @@ export function ProjectSettingsDialog({
                               className={styles.rowTitle}
                               htmlFor="proj-settings-name"
                             >
-                              Name
+                              {t('projects.settings.name')}
                             </label>
                             {localProject ? (
                               <div className={styles.rowControl}>
@@ -424,7 +436,7 @@ export function ProjectSettingsDialog({
                                   }
                                   onClick={() => void handleRenameSave()}
                                 >
-                                  Save
+                                  {t('common.action.save')}
                                 </Button>
                               </div>
                             ) : (
@@ -438,8 +450,8 @@ export function ProjectSettingsDialog({
                             <div className={styles.rowText}>
                               <span className={styles.rowTitle}>
                                 {activeProject.channel === 'lark'
-                                  ? 'Lark group'
-                                  : 'Folder'}
+                                  ? t('projects.settings.larkGroup')
+                                  : t('projects.settings.folder')}
                               </span>
                               <span
                                 className={`${styles.rowSub} ${styles.mono}`}
@@ -464,7 +476,9 @@ export function ProjectSettingsDialog({
                                     )
                                 }}
                               >
-                                {copiedId ? '✓ Copied' : 'Copy Group ID'}
+                                {copiedId
+                                  ? t('projects.settings.copiedBadge')
+                                  : t('projects.settings.copyGroupId')}
                               </Button>
                             ) : projectEnv === 'local' &&
                               activeProject.channel === 'local' &&
@@ -483,7 +497,7 @@ export function ProjectSettingsDialog({
                                     )
                                   }}
                                 >
-                                  Open in Editor
+                                  {t('projects.ready.openInEditor')}
                                 </Button>
                                 <Button
                                   type="button"
@@ -498,7 +512,9 @@ export function ProjectSettingsDialog({
                                     )
                                   }}
                                 >
-                                  {`Open in ${terminalName}`}
+                                  {t('projects.ready.openInTerminal', {
+                                    terminal: terminalName,
+                                  })}
                                 </Button>
                                 <Button
                                   type="button"
@@ -513,8 +529,8 @@ export function ProjectSettingsDialog({
                                   }}
                                 >
                                   {navigator.platform.startsWith('Mac')
-                                    ? 'Reveal in Finder'
-                                    : 'Show in folder'}
+                                    ? t('projects.settings.revealFinder')
+                                    : t('projects.settings.showInFolder')}
                                 </Button>
                               </div>
                             ) : null}
@@ -531,16 +547,18 @@ export function ProjectSettingsDialog({
                       {
                         <div>
                           <div className={styles.groupLabel}>
-                            Defaults &amp; Visibility
+                            {t('projects.settings.defaultsGroup')}
                           </div>
                           <div className={styles.card}>
                             <div className={styles.engineSlots}>
                               <div>
                                 <span className={styles.rowTitle}>
-                                  Main Session
+                                  {t('projects.settings.mainSession')}
                                 </span>
                                 <EnginePicker
-                                  label="Main Session engine and model"
+                                  label={t(
+                                    'projects.settings.mainSessionPickerAria',
+                                  )}
                                   value={{
                                     driver:
                                       activeProject.defaultDriver ?? 'vela',
@@ -572,12 +590,16 @@ export function ProjectSettingsDialog({
                               </div>
                               <div>
                                 <span className={styles.rowTitle}>
-                                  Worker Threads
+                                  {t('projects.settings.workerThreads')}
                                 </span>
                                 <EnginePicker
-                                  label="Worker Threads engine and model"
+                                  label={t(
+                                    'projects.settings.workerThreadsPickerAria',
+                                  )}
                                   value={activeProject.workerEngine ?? {}}
-                                  inheritLabel="Use Main Session"
+                                  inheritLabel={t(
+                                    'projects.settings.useMainSession',
+                                  )}
                                   inheritDriver={activeProject.defaultDriver}
                                   sessionId={
                                     activeProject.channel === 'local'
@@ -613,7 +635,7 @@ export function ProjectSettingsDialog({
                             id="proj-settings-danger"
                             className={`${styles.groupLabel} ${styles.dangerLabel}`}
                           >
-                            Danger zone
+                            {t('projects.settings.dangerTitle')}
                           </h3>
                           <div
                             className={`${styles.card} ${styles.dangerCard}`}
@@ -621,11 +643,10 @@ export function ProjectSettingsDialog({
                             <div className={styles.row}>
                               <div className={styles.rowText}>
                                 <span className={styles.rowTitle}>
-                                  Remove project
+                                  {t('projects.settings.removeButton')}
                                 </span>
                                 <span className={styles.rowSub}>
-                                  Remove from Vela and delete its Vela chat
-                                  history (files on disk stay untouched)
+                                  {t('projects.settings.dangerDesc')}
                                 </span>
                               </div>
                               <Button
@@ -636,7 +657,7 @@ export function ProjectSettingsDialog({
                                   setConfirmRemove(event.currentTarget)
                                 }
                               >
-                                Remove project
+                                {t('projects.settings.removeButton')}
                               </Button>
                             </div>
                           </div>
@@ -674,8 +695,10 @@ export function ProjectSettingsDialog({
 
       {confirmRemove ? (
         <ConfirmDialog
-          title="Remove project"
-          description={`Remove “${displayTitle}” from Vela? Files on disk stay untouched, but its Vela chat history will be permanently deleted.`}
+          title={t('projects.settings.removeConfirmTitle')}
+          description={t('projects.settings.removeConfirmDesc', {
+            title: displayTitle,
+          })}
           trigger={confirmRemove}
           onCancel={() => setConfirmRemove(undefined)}
           onConfirm={() => {
@@ -688,8 +711,8 @@ export function ProjectSettingsDialog({
       ) : null}
       {confirmDiscard ? (
         <ConfirmDialog
-          title="Discard unsaved changes"
-          description="You have unsaved edits in this tab."
+          title={t('projects.settings.discardTitle')}
+          description={t('projects.settings.discardDesc')}
           trigger={confirmDiscard.trigger}
           onCancel={() => setConfirmDiscard(undefined)}
           onConfirm={() => {

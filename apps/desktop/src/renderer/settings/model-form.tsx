@@ -8,6 +8,7 @@ import {
 } from '../../shared/bridge.ts'
 import { Field, Input } from '../components/field.tsx'
 import { fileName, providerOf } from '../format.ts'
+import { useI18n } from '../i18n.tsx'
 import { errorMessage, saveModel } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { Select } from '../ui/select.tsx'
@@ -57,6 +58,7 @@ export function ModelForm({
   submitLabel: string
   done?: () => void
 }) {
+  const { t } = useI18n()
   const [initial] = useState(() => initialSelection(settings))
   const [provider, setProvider] = useState(initial.provider)
   const [name, setName] = useState('')
@@ -121,27 +123,29 @@ export function ModelForm({
 
   return (
     <form className={styles.form} onSubmit={submit}>
-      <Field label="Provider" htmlFor="model-provider">
+      <Field label={t('settings.models.provider')} htmlFor="model-provider">
         <Select
           id="model-provider"
-          label="Provider"
+          label={t('settings.models.provider')}
           value={provider}
           onChange={pickProvider}
           options={[
             ...settings.providers.map((item) => ({
               value: item.name,
-              label: item.credential ? item.name : `${item.name} (no key)`,
+              label: item.credential
+                ? item.name
+                : t('settings.models.providerNoKey', { name: item.name }),
             })),
-            { value: CUSTOM, label: 'Custom provider' },
+            { value: CUSTOM, label: t('settings.models.customProvider') },
           ]}
         />
       </Field>
       {custom ? (
         <>
           <Field
-            label="Provider name"
+            label={t('settings.models.providerName')}
             htmlFor="model-provider-name"
-            note="The name in config.json and auth.json."
+            note={t('settings.models.providerNameNote')}
           >
             <Input
               id="model-provider-name"
@@ -151,19 +155,19 @@ export function ModelForm({
               spellCheck={false}
             />
           </Field>
-          <Field label="Protocol" htmlFor="model-api">
+          <Field label={t('settings.models.protocol')} htmlFor="model-api">
             <Select
               id="model-api"
-              label="Protocol"
+              label={t('settings.models.protocol')}
               value={api}
               onChange={setApi}
               options={APIS}
             />
           </Field>
           <Field
-            label="Base URL"
+            label={t('settings.models.baseUrl')}
             htmlFor="model-base-url"
-            note="The endpoint without /chat/completions or /responses."
+            note={t('settings.models.baseUrlNote')}
           >
             <Input
               id="model-base-url"
@@ -177,12 +181,20 @@ export function ModelForm({
         </>
       ) : null}
       <Field
-        label={custom ? 'API key' : `API key for ${provider}`}
+        label={
+          custom
+            ? t('settings.models.apiKey')
+            : t('settings.models.apiKeyForProvider', { provider })
+        }
         htmlFor="model-key"
         note={
           custom || !chosen?.credential
-            ? `Saved in ${fileName(settings.files.auth)}.`
-            : `Saved in ${chosen.credential}; leave empty to keep it.`
+            ? t('settings.models.apiKeySavedIn', {
+                file: fileName(settings.files.auth),
+              })
+            : t('settings.models.apiKeySavedKeep', {
+                credential: chosen.credential,
+              })
         }
       >
         <Input
@@ -196,9 +208,9 @@ export function ModelForm({
       </Field>
       {custom || !chosen || chosen.models.length === 0 ? (
         <Field
-          label="Model ID"
+          label={t('settings.models.modelId')}
           htmlFor="model-id"
-          note="Exactly as the provider names it."
+          note={t('settings.models.modelIdNote')}
         >
           <Input
             id="model-id"
@@ -209,10 +221,10 @@ export function ModelForm({
           />
         </Field>
       ) : (
-        <Field label="Model" htmlFor="model-id">
+        <Field label={t('settings.models.model')} htmlFor="model-id">
           <Select
             id="model-id"
-            label="Model"
+            label={t('settings.models.model')}
             value={model}
             onChange={setModel}
             options={chosen.models.map(({ id }) => ({ value: id, label: id }))}
@@ -221,24 +233,23 @@ export function ModelForm({
       )}
       {!settings.setup.required ? (
         <Field
-          label="Thinking level"
+          label={t('settings.models.thinkingLevel')}
           htmlFor="model-thinking"
-          note={canThink ? undefined : 'This model does not support reasoning.'}
+          note={
+            canThink ? undefined : t('settings.models.thinking.unsupported')
+          }
         >
           <Select
             id="model-thinking"
-            label="Thinking level"
+            label={t('settings.models.thinkingLevel')}
             value={canThink ? thinkingLevel : ''}
             onChange={setThinkingLevel}
             disabled={!canThink}
             options={[
-              { value: '', label: 'Keep current' },
+              { value: '', label: t('settings.models.thinking.keepCurrent') },
               ...THINKING_LEVELS.map((level) => ({
                 value: level,
-                label:
-                  level === 'xhigh'
-                    ? 'Extra high'
-                    : level[0]!.toUpperCase() + level.slice(1),
+                label: t(`settings.models.thinking.${level}`),
               })),
             ]}
           />

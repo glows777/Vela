@@ -8,6 +8,7 @@ import {
   useState,
 } from 'react'
 import type { MemoryNote, MemoryNoteType } from '../../shared/bridge.ts'
+import { useI18n } from '../i18n.tsx'
 import { deleteMemoryNote, saveMemoryNote } from '../owner-api.ts'
 import { errorMessage } from '../store.ts'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
@@ -52,6 +53,7 @@ export function useMemoryNoteEditor({
   onDirtyChange?: (dirty: boolean) => void
   onRemove?: (key: string) => void
 }) {
+  const { t } = useI18n()
   const [selectedKey, setSelectedKey] = useState<string>()
   const [creatingNew, setCreatingNew] = useState(false)
   const [draft, setDraft] = useState<MemoryDraftNote>()
@@ -255,7 +257,7 @@ export function useMemoryNoteEditor({
     try {
       await deleteMemoryNote(note.filename, note.projectId)
       showUndo({
-        message: `Deleted memory note “${note.name}”.`,
+        message: t('projects.memory.editor.deletedUndo', { name: note.name }),
         onUndo: async () => {
           const { projectId, filename, name, type, description, content } = note
           await saveMemoryNote(
@@ -281,8 +283,8 @@ export function useMemoryNoteEditor({
 
   const discardDialog = confirmDiscard && (
     <ConfirmDialog
-      title="Discard unsaved changes"
-      description="You have unsaved edits to this memory note."
+      title={t('projects.memory.editor.discardTitle')}
+      description={t('projects.memory.editor.discardDesc')}
       trigger={confirmDiscard.trigger}
       onCancel={() => setConfirmDiscard(undefined)}
       onConfirm={() => {

@@ -7,6 +7,7 @@ import {
   useState,
 } from 'react'
 import type { DesktopUpdate, UpdateAction } from '../../shared/update.ts'
+import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { Dialog, DialogContent } from '../ui/dialog.tsx'
@@ -18,6 +19,7 @@ import { styles } from './settings-page-styles.ts'
 const Updates = createContext<DesktopUpdate | undefined>(undefined)
 
 export function UpdateProvider({ children }: { children: ReactNode }) {
+  const { t } = useI18n()
   const [state, setState] = useState<DesktopUpdate>()
   const [open, setOpen] = useState(false)
   useEffect(() => {
@@ -33,10 +35,14 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
       {children}
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent
-          title="Desktop updates"
+          title={t('settings.updates.dialogTitle')}
           description={
             state &&
-            `Desktop ${state.version} · Bundled Core ${state.core} · Service ${state.service ?? 'Checking…'}`
+            t('settings.updates.dialogDesc', {
+              version: state.version,
+              core: state.core,
+              service: state.service ?? t('settings.updates.checking'),
+            })
           }
           data-update-dialog=""
         >
@@ -48,6 +54,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
 }
 
 export function UpdateNotice({ className }: { className: string }) {
+  const { t } = useI18n()
   const state = useContext(Updates)
   if (
     !state ||
@@ -62,8 +69,8 @@ export function UpdateNotice({ className }: { className: string }) {
     >
       <ArrowDownCircle size={15} aria-hidden />
       {state.phase === 'available'
-        ? `Update to ${state.target}`
-        : 'Update progress'}
+        ? t('settings.updates.noticeAvailable', { target: state.target ?? '' })
+        : t('settings.updates.noticeProgress')}
     </button>
   )
 }
@@ -73,6 +80,7 @@ export function useServiceBuild() {
 }
 
 export function UpdateControls({ dialog = false }: { dialog?: boolean }) {
+  const { t } = useI18n()
   const state = useContext(Updates)
   const [blocked, setBlocked] = useState<string>()
   if (!state) return null
@@ -81,14 +89,19 @@ export function UpdateControls({ dialog = false }: { dialog?: boolean }) {
   const available = state.phase === 'available' && state.digest
   return (
     <>
-      {!dialog && <p className={styles.groupLabel}>Updates</p>}
+      {!dialog && (
+        <p className={styles.groupLabel}>{t('settings.updates.group')}</p>
+      )}
       <div className={styles.card}>
         <div className={styles.cardRow}>
           <div className={styles.cardMain}>
             <span className={styles.cardTitle}>
               {state.targetCore
-                ? `Desktop ${state.target} · Core ${state.targetCore}`
-                : 'Desktop updates'}
+                ? t('settings.updates.targetVersion', {
+                    target: state.target ?? '',
+                    core: state.targetCore,
+                  })
+                : t('settings.updates.dialogTitle')}
             </span>
             <span
               role="status"
@@ -100,7 +113,9 @@ export function UpdateControls({ dialog = false }: { dialog?: boolean }) {
             </span>
             {!dialog && (
               <span className={styles.cardSub}>
-                Running service · {state.service ?? 'Checking…'}
+                {t('settings.updates.runningService', {
+                  service: state.service ?? t('settings.updates.checking'),
+                })}
               </span>
             )}
           </div>
@@ -115,7 +130,7 @@ export function UpdateControls({ dialog = false }: { dialog?: boolean }) {
                     variant="ghost"
                     onClick={() => act('notes')}
                   >
-                    Release notes
+                    {t('settings.updates.releaseNotes')}
                   </Button>
                 )}
                 {busy && (
@@ -124,7 +139,7 @@ export function UpdateControls({ dialog = false }: { dialog?: boolean }) {
                     variant="secondary"
                     onClick={() => act('cancel')}
                   >
-                    Cancel update
+                    {t('settings.updates.cancelUpdate')}
                   </Button>
                 )}
                 {available && dialog && (
@@ -136,7 +151,7 @@ export function UpdateControls({ dialog = false }: { dialog?: boolean }) {
                       if (!editing) act({ install: available })
                     }}
                   >
-                    Update and restart when idle
+                    {t('settings.updates.installWhenIdle')}
                   </Button>
                 )}
                 {!busy &&
@@ -148,7 +163,9 @@ export function UpdateControls({ dialog = false }: { dialog?: boolean }) {
                       loading={state.phase === 'checking'}
                       onClick={() => act('check')}
                     >
-                      {state.phase === 'failed' ? 'Retry' : 'Check for Updates'}
+                      {state.phase === 'failed'
+                        ? t('common.action.retry')
+                        : t('settings.updates.checkForUpdates')}
                     </Button>
                   )}
               </div>
@@ -164,12 +181,12 @@ export function UpdateControls({ dialog = false }: { dialog?: boolean }) {
               <div className={styles.cardMain}>
                 <Switch
                   className={styles.rowSwitch}
-                  label="Automatically check for updates"
+                  label={t('settings.updates.autoCheck')}
                   checked={state.automatic}
                   onCheckedChange={(automatic) => act({ automatic })}
                 />
                 <span className={styles.cardSub}>
-                  Vela always asks before installing.
+                  {t('settings.updates.autoCheckSub')}
                 </span>
               </div>
             </div>

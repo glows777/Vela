@@ -1,3 +1,4 @@
+import { useI18n } from '../i18n.tsx'
 import type { getProjectUsage } from '../owner-api.ts'
 import { Button } from '../ui/button.tsx'
 import { styles } from './project-settings-styles.ts'
@@ -19,25 +20,30 @@ export function ProjectSettingsUsage({
   error: string
   onRetry: () => void
 }) {
+  const { t, fmt } = useI18n()
   return (
     <div>
-      <div className={styles.groupLabel}>Usage</div>
+      <div className={styles.groupLabel}>
+        {t('projects.settings.usage.group')}
+      </div>
       {error ? (
         <div className={styles.row}>
           <p className={styles.errorBanner} role="alert">
             {error}
           </p>
           <Button type="button" variant="secondary" size="sm" onClick={onRetry}>
-            Retry
+            {t('common.action.retry')}
           </Button>
         </div>
       ) : (
         <div className={styles.usageGrid}>
           <div className={styles.usageCell}>
             <span className={styles.usageNum}>
-              {usage ? String(usage.runs) : '—'}
+              {usage ? fmt.number(usage.runs) : '—'}
             </span>
-            <span className={styles.usageLabel}>Runs</span>
+            <span className={styles.usageLabel}>
+              {t('projects.settings.usage.runs')}
+            </span>
           </div>
           <div className={styles.usageCell}>
             <span className={styles.usageNum}>
@@ -45,13 +51,17 @@ export function ProjectSettingsUsage({
                 ? formatCompactCount(usage.inputTokens + usage.outputTokens)
                 : '—'}
             </span>
-            <span className={styles.usageLabel}>Tokens</span>
+            <span className={styles.usageLabel}>
+              {t('projects.settings.usage.tokens')}
+            </span>
           </div>
           <div className={styles.usageCell}>
             <span className={styles.usageNum}>
               {usage ? formatCompactCount(usage.cacheReadTokens) : '—'}
             </span>
-            <span className={styles.usageLabel}>Cache read</span>
+            <span className={styles.usageLabel}>
+              {t('projects.settings.usage.cacheRead')}
+            </span>
           </div>
           <div className={styles.usageCell}>
             <span className={styles.usageNum}>
@@ -61,7 +71,9 @@ export function ProjectSettingsUsage({
                   : '—'
                 : '—'}
             </span>
-            <span className={styles.usageLabel}>Known cost</span>
+            <span className={styles.usageLabel}>
+              {t('projects.settings.usage.knownCost')}
+            </span>
           </div>
         </div>
       )}

@@ -8,6 +8,7 @@
 
 import { Play, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { TranslateFn } from '../../shared/i18n/index.ts'
 import type {
   OpenArtifactsAgentAction,
   OpenArtifactsAgentIntegration,
@@ -20,85 +21,109 @@ import {
   useOpenArtifactsStatus,
 } from '../artifacts/open-artifacts-store.ts'
 import { errorMessage } from '../errors.ts'
+import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { vela } from '../vela.ts'
 import { styles } from './settings-page-styles.ts'
 
-function describeStatus(status: OpenArtifactsStatus): {
+function describeStatus(
+  status: OpenArtifactsStatus,
+  t: TranslateFn,
+): {
   label: string
   detail: string
   connected: boolean
 } {
   if (status.state === 'connected') {
-    const version = status.version ? ` · v${status.version}` : ''
     if (status.error) {
       return {
-        label: `Connected${version} · Sync issue`,
+        label: status.version
+          ? t('settings.artifacts.statusSyncIssueVersion', {
+              version: status.version,
+            })
+          : t('settings.artifacts.statusSyncIssue'),
         detail: status.error,
         connected: false,
       }
     }
     return {
-      label: `Connected${version}`,
-      detail:
-        'Synced with active sessions. Shared interactive documents open beside chat.',
+      label: status.version
+        ? t('settings.artifacts.statusConnectedVersion', {
+            version: status.version,
+          })
+        : t('settings.artifacts.statusConnected'),
+      detail: t('settings.artifacts.statusConnectedDetail'),
       connected: true,
     }
   }
   if (status.state === 'disabled') {
     return {
-      label: 'Disabled',
-      detail: 'Disabled in this environment.',
+      label: t('settings.artifacts.statusDisabled'),
+      detail: t('settings.artifacts.statusDisabledDetail'),
       connected: false,
     }
   }
   if (status.state === 'error') {
     return {
-      label: 'Connection error',
-      detail:
-        status.error ||
-        'Could not reach the local artifact service. Try reconnecting or starting it again.',
+      label: t('settings.artifacts.statusError'),
+      detail: status.error || t('settings.artifacts.statusErrorDetail'),
       connected: false,
     }
   }
   if (status.canStart === false) {
     return {
-      label: 'Not installed',
-      detail: 'No local artifact service runtime was found on this computer.',
+      label: t('settings.artifacts.statusNotInstalled'),
+      detail: t('settings.artifacts.statusNotInstalledDetail'),
       connected: false,
     }
   }
   return {
-    label: 'Not running',
-    detail: 'Ready to start on demand for shared interactive documents.',
+    label: t('settings.artifacts.statusNotRunning'),
+    detail: t('settings.artifacts.statusNotRunningDetail'),
     connected: false,
   }
 }
 
-function describeAgentBadge(agent: OpenArtifactsAgentIntegration): string {
-  const version = agent.version ? ` · v${agent.version}` : ''
+function describeAgentBadge(
+  agent: OpenArtifactsAgentIntegration,
+  t: TranslateFn,
+): string {
   switch (agent.state) {
     case 'installed':
-      return `Installed${version}`
+      return agent.version
+        ? t('settings.artifacts.badgeInstalledVersion', {
+            version: agent.version,
+          })
+        : t('settings.artifacts.badgeInstalled')
     case 'outdated':
-      return `Update available${version}`
+      return agent.version
+        ? t('settings.artifacts.badgeOutdatedVersion', {
+            version: agent.version,
+          })
+        : t('settings.artifacts.badgeOutdated')
     case 'broken':
-      return 'Needs repair'
+      return t('settings.artifacts.badgeBroken')
     case 'not_found':
-      return 'Not detected'
+      return t('settings.artifacts.badgeNotDetected')
     default:
-      return 'Not installed'
+      return t('settings.artifacts.badgeNotInstalled')
   }
 }
 
-function describeAgentSub(agent: OpenArtifactsAgentIntegration): string {
+function describeAgentSub(
+  agent: OpenArtifactsAgentIntegration,
+  t: TranslateFn,
+): string {
   if (agent.note) return agent.note
-  if (!agent.found) return 'Not detected on this computer.'
-  return agent.id === 'vela' ? 'Vela Projects and CLI skill.' : 'Agent plugin.'
+  if (!agent.found) return t('settings.artifacts.agentNotDetected')
+  return agent.id === 'vela'
+    ? t('settings.artifacts.agentVelaSkill')
+    : t('settings.artifacts.agentPlugin')
 }
 
 export function SettingsArtifacts() {
+  const { t } = useI18n()
   const { status, cards } = useOpenArtifactsStatus()
   const [busyAction, setBusyAction] = useState<'reconnect' | 'start' | null>(
     null,
@@ -158,7 +183,7 @@ export function SettingsArtifacts() {
     void refreshAgents()
   }, [canListAgents, refreshAgents])
 
-  const summary = describeStatus(status)
+  const summary = describeStatus(status, t)
   const canReconnect =
     status.state !== 'disabled' && typeof bridge?.reconnect === 'function'
   const showStart =
@@ -193,7 +218,9 @@ export function SettingsArtifacts() {
       if (!mountedRef.current || gen !== refreshGenRef.current) return
       setAgentsSnapshot(result.snapshot)
       if (!result.ok) {
-        setAgentsError(result.error || 'Could not update agent integration.')
+        setAgentsError(
+          result.error || t('settings.artifacts.agentUpdateFailed'),
+        )
       }
     } catch (cause) {
       if (mountedRef.current && gen === refreshGenRef.current) {
@@ -208,12 +235,8 @@ export function SettingsArtifacts() {
     <div data-settings-artifacts="true" className="flex flex-col gap-[10px]">
       <div className={styles.panelHead}>
         <div className={styles.heading}>
-          <h2 className={styles.title2}>Artifacts</h2>
-          <p className={styles.note}>
-            Built-in diagrams, interactive web previews, and workspace files
-            work offline with strict isolation; external network access is
-            blocked by default and toggleable per artifact.
-          </p>
+          <h2 className={styles.title2}>{t('settings.artifacts.title')}</h2>
+          <p className={styles.note}>{t('settings.artifacts.note')}</p>
         </div>
         <div className="flex flex-none items-center gap-2">
           {showStart ? (
@@ -225,7 +248,7 @@ export function SettingsArtifacts() {
               onClick={() => void runReconnect(true)}
             >
               <Play size={12.5} aria-hidden="true" />
-              <span>Start service</span>
+              <span>{t('settings.artifacts.startService')}</span>
             </Button>
           ) : null}
           <Button
@@ -236,7 +259,7 @@ export function SettingsArtifacts() {
             onClick={() => void runReconnect(false)}
           >
             <RefreshCw size={13} aria-hidden="true" />
-            <span>Reconnect</span>
+            <span>{t('settings.artifacts.reconnect')}</span>
           </Button>
         </div>
       </div>
@@ -247,12 +270,14 @@ export function SettingsArtifacts() {
         </p>
       ) : null}
 
-      <p className={styles.groupLabel}>Shared artifact service</p>
+      <p className={styles.groupLabel}>
+        {t('settings.artifacts.serviceGroup')}
+      </p>
       <div className={styles.card}>
         <div className={styles.cardRow}>
           <div className={styles.cardMain}>
             <div className={styles.cardTitle}>
-              <span>Status</span>
+              <span>{t('settings.artifacts.statusLabel')}</span>
               <span
                 data-artifacts-service-status={status.state}
                 className={cn(
@@ -269,13 +294,15 @@ export function SettingsArtifacts() {
         {status.state === 'connected' ? (
           <div className={styles.cardRow}>
             <div className={styles.cardMain}>
-              <span className={styles.cardTitle}>Synced artifacts</span>
+              <span className={styles.cardTitle}>
+                {t('settings.artifacts.syncedTitle')}
+              </span>
               <span className={styles.cardSub}>
                 {cards.length === 0
-                  ? 'No shared artifacts in active sessions yet.'
-                  : cards.length === 1
-                    ? '1 shared artifact available.'
-                    : `${cards.length} shared artifacts available.`}
+                  ? t('settings.artifacts.syncedEmpty')
+                  : t('settings.artifacts.syncedCount', {
+                      count: cards.length,
+                    })}
               </span>
             </div>
           </div>
@@ -284,7 +311,7 @@ export function SettingsArtifacts() {
 
       <div className="mt-[14px] mb-[-2px] flex items-center justify-between gap-2 pl-[2px]">
         <p className="m-0 text-muted text-[length:var(--vela-text-xs)] font-semibold">
-          Agent integrations (optional)
+          {t('settings.artifacts.agentsGroup')}
         </p>
         {canListAgents ? (
           <Button
@@ -295,13 +322,12 @@ export function SettingsArtifacts() {
             onClick={() => void refreshAgents()}
           >
             <RefreshCw size={12} aria-hidden="true" />
-            <span>Refresh</span>
+            <span>{t('common.action.refresh')}</span>
           </Button>
         ) : null}
       </div>
       <p className={cn(styles.cardSub, 'm-0 pl-[2px]')}>
-        Optional plugins and skills so coding agents can create shared
-        artifacts. Nothing is installed automatically.
+        {t('settings.artifacts.agentsDesc')}
       </p>
 
       {agentsError && status.state !== 'disabled' ? (
@@ -314,19 +340,21 @@ export function SettingsArtifacts() {
         {status.state === 'disabled' ? (
           <div className={styles.cardRow}>
             <span className={styles.cardSub}>
-              Unavailable while disabled in this environment.
+              {t('settings.artifacts.agentsDisabled')}
             </span>
           </div>
         ) : !agentsSnapshot && agentsLoading ? (
           <div className={styles.cardRow}>
-            <span className={styles.cardSub}>Checking installed agents…</span>
+            <span className={styles.cardSub}>
+              {t('settings.artifacts.agentChecking')}
+            </span>
           </div>
         ) : !agentsSnapshot?.available ? (
           <div className={styles.cardRow}>
             <span className={styles.cardSub}>
               {agentsError
-                ? 'Could not check installed agents. Click Refresh to try again.'
-                : 'No local artifact service runtime was found on this computer.'}
+                ? t('settings.artifacts.agentCheckFailed')
+                : t('settings.artifacts.statusNotInstalledDetail')}
             </span>
           </div>
         ) : (
@@ -357,11 +385,11 @@ export function SettingsArtifacts() {
                           agent.state === 'installed' && styles.badgeDefault,
                         )}
                       >
-                        {describeAgentBadge(agent)}
+                        {describeAgentBadge(agent, t)}
                       </span>
                     </div>
                     <span className={styles.cardSub}>
-                      {describeAgentSub(agent)}
+                      {describeAgentSub(agent, t)}
                     </span>
                   </div>
                   {agent.actions.length > 0 ? (
@@ -376,7 +404,7 @@ export function SettingsArtifacts() {
                             void runAgentAction(agent.id, 'install')
                           }
                         >
-                          Install
+                          {t('settings.artifacts.install')}
                         </Button>
                       ) : null}
                       {agent.actions.includes('update') ? (
@@ -389,7 +417,9 @@ export function SettingsArtifacts() {
                             void runAgentAction(agent.id, 'update')
                           }
                         >
-                          {agent.state === 'broken' ? 'Repair' : 'Update'}
+                          {agent.state === 'broken'
+                            ? t('settings.artifacts.repair')
+                            : t('settings.artifacts.update')}
                         </Button>
                       ) : null}
                       {agent.actions.includes('uninstall') ? (
@@ -404,7 +434,7 @@ export function SettingsArtifacts() {
                             void runAgentAction(agent.id, 'uninstall')
                           }
                         >
-                          Remove
+                          {t('common.action.remove')}
                         </Button>
                       ) : null}
                     </div>

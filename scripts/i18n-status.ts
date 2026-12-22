@@ -30,6 +30,7 @@ import {
   type ParsedCatalogEntry,
   percentOf,
   renderCoverageGenerated,
+  renderDomainTypesGenerated,
   renderTypesGenerated,
 } from './i18n-report.ts'
 import {
@@ -359,7 +360,14 @@ export async function analyzeI18n(
   }
 
   // 3. Render generated files and optionally check drift.
-  const generatedTypes = renderTypesGenerated(sortedSourceEntries)
+  const generatedDomainTypes = {} as Record<I18nDomain, string>
+  for (const domain of I18N_DOMAINS) {
+    const domainEntries = [...(sourceByDomain.get(domain) ?? [])].sort((a, b) =>
+      a.key.localeCompare(b.key),
+    )
+    generatedDomainTypes[domain] = renderDomainTypesGenerated(domainEntries)
+  }
+  const generatedTypes = renderTypesGenerated()
   const generatedCoverage = renderCoverageGenerated(desktopLocales)
 
   if (options?.checkGenerated) {
@@ -378,6 +386,20 @@ export async function analyzeI18n(
       errors.push(
         'apps/desktop/src/shared/i18n/types.generated.ts is out of date. Run `bun run i18n:generate`.',
       )
+    }
+    for (const domain of I18N_DOMAINS) {
+      const domainPath = join(
+        repoRoot,
+        `apps/desktop/src/shared/i18n/generated/${domain}.generated.ts`,
+      )
+      if (
+        !existsSync(domainPath) ||
+        readFileSync(domainPath, 'utf8') !== generatedDomainTypes[domain]
+      ) {
+        errors.push(
+          `apps/desktop/src/shared/i18n/generated/${domain}.generated.ts is out of date. Run \`bun run i18n:generate\`.`,
+        )
+      }
     }
     if (
       !existsSync(coveragePath) ||
@@ -474,6 +496,7 @@ export async function analyzeI18n(
     desktop: {
       locales: desktopLocales,
       extraction,
+      generatedDomainTypes,
       generatedTypes,
       generatedCoverage,
     },
@@ -492,11 +515,20 @@ export function writeGeneratedFiles(
     repoRoot,
     'apps/desktop/src/shared/i18n/types.generated.ts',
   )
+  const generatedDir = join(repoRoot, 'apps/desktop/src/shared/i18n/generated')
   const coveragePath = join(
     repoRoot,
     'apps/desktop/src/shared/i18n/coverage.generated.ts',
   )
   mkdirSync(dirname(typesPath), { recursive: true })
+  mkdirSync(generatedDir, { recursive: true })
+  for (const domain of I18N_DOMAINS) {
+    writeFileSync(
+      join(generatedDir, `${domain}.generated.ts`),
+      analysis.desktop.generatedDomainTypes[domain],
+      'utf8',
+    )
+  }
   writeFileSync(typesPath, analysis.desktop.generatedTypes, 'utf8')
   writeFileSync(coveragePath, analysis.desktop.generatedCoverage, 'utf8')
 }

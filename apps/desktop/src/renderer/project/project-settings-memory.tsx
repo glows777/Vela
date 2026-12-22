@@ -1,6 +1,7 @@
 import { Plus, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { MemoryNote, MemoryNoteType } from '../../shared/bridge.ts'
+import { useI18n } from '../i18n.tsx'
 import { memoryNoteKey } from '../memory/memory-model.ts'
 import { useMemoryNoteEditor } from '../memory/use-memory-note-editor.tsx'
 import { listMemoryNotes } from '../owner-api.ts'
@@ -9,16 +10,6 @@ import { Button } from '../ui/button.tsx'
 import { Select } from '../ui/select.tsx'
 import { styles } from './project-settings-styles.ts'
 
-const NOTE_TYPE_OPTIONS: ReadonlyArray<{
-  value: MemoryNoteType
-  label: string
-}> = [
-  { value: 'project', label: 'Project · conventions & architecture' },
-  { value: 'feedback', label: 'Feedback · corrections & preferences' },
-  { value: 'user', label: 'User · role & working style' },
-  { value: 'reference', label: 'Reference · external docs & links' },
-]
-
 export function ProjectSettingsMemory({
   projectId,
   onDirtyChange,
@@ -26,9 +17,25 @@ export function ProjectSettingsMemory({
   projectId: string
   onDirtyChange?: (dirty: boolean) => void
 }) {
+  const { t } = useI18n()
   const [loadedNotes, setNotes] = useState<MemoryNote[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+
+  const noteTypeOptions = useMemo<
+    ReadonlyArray<{ value: MemoryNoteType; label: string }>
+  >(
+    () => [
+      { value: 'project', label: t('projects.settings.memory.typeProject') },
+      { value: 'feedback', label: t('projects.settings.memory.typeFeedback') },
+      { value: 'user', label: t('projects.settings.memory.typeUser') },
+      {
+        value: 'reference',
+        label: t('projects.settings.memory.typeReference'),
+      },
+    ],
+    [t],
+  )
 
   const loadReqRef = useRef(0)
   const activeProjectRef = useRef(projectId)
@@ -103,8 +110,9 @@ export function ProjectSettingsMemory({
       <div>
         <div className={styles.groupHeadRow}>
           <span className={styles.groupLabel}>
-            {notes.length} project {notes.length === 1 ? 'note' : 'notes'} ·
-            shared with Threads
+            {t('projects.settings.memory.countHeader', {
+              count: notes.length,
+            })}
           </span>
           <Button
             type="button"
@@ -115,18 +123,25 @@ export function ProjectSettingsMemory({
             }
           >
             <Plus size={13} aria-hidden="true" />
-            New note
+            {t('projects.memory.newNote')}
           </Button>
         </div>
 
         <div className={styles.memoryGrid}>
           <div className={styles.card}>
             {loading && notes.length === 0 ? (
-              <p className={styles.emptyCopy}>Loading notes…</p>
+              <p className={styles.emptyCopy}>
+                {t('projects.settings.memory.loading')}
+              </p>
             ) : notes.length === 0 ? (
-              <p className={styles.emptyCopy}>No project memory notes yet.</p>
+              <p className={styles.emptyCopy}>
+                {t('projects.settings.memory.emptyList')}
+              </p>
             ) : (
-              <ul className={styles.noteList} aria-label="Project memory notes">
+              <ul
+                className={styles.noteList}
+                aria-label={t('projects.settings.memory.listAria')}
+              >
                 {notes.map((note) => {
                   const key = memoryNoteKey(note)
                   const active =
@@ -176,7 +191,8 @@ export function ProjectSettingsMemory({
               >
                 <div className={styles.memEditorHead}>
                   <span className={styles.noteTitle}>
-                    {draft.name.trim() || 'New project note'}
+                    {draft.name.trim() ||
+                      t('projects.settings.memory.newTitle')}
                   </span>
                   <div className={styles.rowControl}>
                     {draft.targetFilename && selectedNote ? (
@@ -184,7 +200,7 @@ export function ProjectSettingsMemory({
                         type="button"
                         variant="ghost"
                         size="sm"
-                        aria-label="Delete project memory note"
+                        aria-label={t('projects.settings.memory.deleteAria')}
                         onClick={() => void removeNote(selectedNote)}
                       >
                         <Trash2 size={13} aria-hidden="true" />
@@ -196,7 +212,9 @@ export function ProjectSettingsMemory({
                       size="sm"
                       disabled={saving || !canSave}
                     >
-                      {savedFlash ? '✓ Saved' : 'Save'}
+                      {savedFlash
+                        ? t('projects.settings.savedBadge')
+                        : t('common.action.save')}
                     </Button>
                   </div>
                 </div>
@@ -204,25 +222,27 @@ export function ProjectSettingsMemory({
                   <input
                     type="text"
                     className={styles.memInput}
-                    aria-label="Project note name"
-                    placeholder="Note title"
+                    aria-label={t('projects.settings.memory.nameAria')}
+                    placeholder={t('projects.settings.memory.namePlaceholder')}
                     value={draft.name}
                     onChange={(event) =>
                       changeDraft({ name: event.target.value })
                     }
                   />
                   <Select
-                    label="Project note type"
+                    label={t('projects.settings.memory.typeAria')}
                     compact
                     value={draft.type}
-                    options={NOTE_TYPE_OPTIONS}
+                    options={noteTypeOptions}
                     onChange={(type) => changeDraft({ type })}
                   />
                   <input
                     type="text"
                     className={`${styles.memInput} ${styles.memMetaFull}`}
-                    aria-label="Project note description"
-                    placeholder="Short one-line summary"
+                    aria-label={t('projects.settings.memory.descriptionAria')}
+                    placeholder={t(
+                      'projects.settings.memory.descriptionPlaceholder',
+                    )}
                     value={draft.description}
                     onChange={(event) =>
                       changeDraft({ description: event.target.value })
@@ -231,8 +251,8 @@ export function ProjectSettingsMemory({
                 </div>
                 <textarea
                   className={`${styles.memTextarea} selectable`}
-                  aria-label="Project note content"
-                  placeholder="Write project conventions, decisions, or context…"
+                  aria-label={t('projects.settings.memory.contentAria')}
+                  placeholder={t('projects.settings.memory.contentPlaceholder')}
                   value={draft.content}
                   onChange={(event) =>
                     changeDraft({ content: event.target.value })
@@ -241,7 +261,7 @@ export function ProjectSettingsMemory({
               </form>
             ) : (
               <p className={styles.emptyCopy}>
-                Select a note or click New note to add durable project memory.
+                {t('projects.settings.memory.emptyEditor')}
               </p>
             )}
           </div>

@@ -27,11 +27,13 @@ import {
   collectSettledMemoryScopes,
   filterMemoryNotes,
   flattenMemoryLintIssues,
+  formatMemoryScopeLabel,
   memoryNoteKey,
   shouldSyncMemoryDraft,
 } from '../src/renderer/memory/memory-model.ts'
 import { buildEnvironmentDefinition } from '../src/renderer/settings/environment-model.ts'
 import type { LocalProject, MemoryNote } from '../src/shared/bridge.ts'
+import { createTranslator } from '../src/shared/i18n/index.ts'
 
 const cleanups: Array<() => Promise<void> | void> = []
 
@@ -410,6 +412,14 @@ test('memory-model filters notes by scope, category, and query and flattens lint
     false,
   )
   expect(shouldSyncMemoryDraft(notes[0], undefined, true, false)).toBe(false)
+  expect(formatMemoryScopeLabel(null, [])).toBe('Global')
+  expect(
+    formatMemoryScopeLabel(
+      null,
+      [],
+      createTranslator('zh-Hans')('projects.memory.scopeGlobalShort'),
+    ),
+  ).toBe('全局')
 })
 
 test('buildEnvironmentDefinition omits allowlist when network is not restricted and createDesktopSession rejects host path in Docker', async () => {
@@ -439,6 +449,22 @@ test('buildEnvironmentDefinition omits allowlist when network is not restricted 
     prompts: [],
   })
   expect(restrictedDef.allow).toEqual(['api.github.com', 'registry.npmjs.org'])
+  expect(() =>
+    buildEnvironmentDefinition(
+      {
+        editingExisting: false,
+        name: 'bad',
+        image: 'alpine:3.20',
+        network: 'off',
+        allowText: '',
+        envText: 'INVALID_LINE',
+        skills: [],
+        mcp: [],
+        prompts: [],
+      },
+      createTranslator('zh-Hans'),
+    ),
+  ).toThrow(/KEY=VALUE/)
 
   const agentDir = tempDir('vela-docker-ws-')
   const hostWs = tempDir('vela-host-ws-')

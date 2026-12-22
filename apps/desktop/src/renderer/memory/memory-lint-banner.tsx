@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { styles } from './memory-page-styles.ts'
@@ -19,6 +20,7 @@ export function MemoryLintBanner({
   issues: readonly LintIssueItem[]
   onSelectNote?: (name: string) => void
 }) {
+  const { t } = useI18n()
   const [expanded, setExpanded] = useState(false)
   if (issues.length === 0) return null
   const head = issues.slice(0, COLLAPSED_LIMIT)
@@ -38,7 +40,9 @@ export function MemoryLintBanner({
 
   return (
     <div className={styles.lintNote} role="status">
-      <strong>Memory lint ({issues.length})</strong>
+      <strong>
+        {t('projects.memory.lintHeading', { count: issues.length })}
+      </strong>
       <ul className={styles.lintList}>{head.map(renderIssue)}</ul>
       {overflow.length > 0 ? (
         <>
@@ -51,7 +55,9 @@ export function MemoryLintBanner({
             size="sm"
             onClick={() => setExpanded((cur) => !cur)}
           >
-            {expanded ? 'Show fewer' : `Show ${overflow.length} more`}
+            {expanded
+              ? t('projects.memory.lintShowFewer')
+              : t('projects.memory.lintShowMore', { count: overflow.length })}
           </Button>
         </>
       ) : null}

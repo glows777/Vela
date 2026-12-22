@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { useI18n } from '../i18n.tsx'
 import {
   getProjectInstructions,
   saveProjectInstructions,
@@ -44,6 +45,7 @@ export const ProjectSettingsInstructions = forwardRef<
   { projectId, onSavingChange, onCanSaveChange, onDirtyChange, onSavedFlash },
   ref,
 ) {
+  const { t } = useI18n()
   const [path, setPath] = useState('')
   const [content, setContent] = useState('')
   const [loading, setLoading] = useState(true)
@@ -147,7 +149,7 @@ export const ProjectSettingsInstructions = forwardRef<
                 size="sm"
                 onClick={loadInstructions}
               >
-                Retry
+                {t('common.action.retry')}
               </Button>
             </div>
           ) : null}
@@ -156,7 +158,7 @@ export const ProjectSettingsInstructions = forwardRef<
       <div>
         <div className={styles.groupHeadRow}>
           <span className={styles.groupLabel}>
-            Project AGENTS.md · inherited by Main session &amp; Threads
+            {t('projects.settings.instructions.groupLabel')}
           </span>
           {path ? (
             <span className={styles.fileBadge} title={path}>
@@ -166,14 +168,14 @@ export const ProjectSettingsInstructions = forwardRef<
         </div>
         <div className={styles.card}>
           <textarea
-            aria-label="Project AGENTS.md instructions"
+            aria-label={t('projects.settings.instructions.textareaAria')}
             className={`${styles.editorFlush} selectable`}
             placeholder={
               loading
-                ? 'Loading AGENTS.md…'
+                ? t('projects.settings.instructions.loadingPlaceholder')
                 : !loaded
-                  ? 'AGENTS.md could not be loaded.'
-                  : 'Shared project instructions inherited by Main session and every Thread…'
+                  ? t('projects.settings.instructions.loadFailedPlaceholder')
+                  : t('projects.settings.instructions.placeholder')
             }
             disabled={loading || !loaded}
             value={content}

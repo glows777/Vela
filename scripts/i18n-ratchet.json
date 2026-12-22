@@ -1,6 +1,6 @@
 {
   "desktop": {
-    "totalHardcoded": 373,
+    "totalHardcoded": 0,
     "byDomain": {
       "common": 0,
       "nav": 0,
@@ -8,8 +8,8 @@
       "herdr": 0,
       "inspector": 0,
       "artifacts": 0,
-      "projects": 164,
-      "settings": 209,
+      "projects": 0,
+      "settings": 0,
       "main": 0
     }
   },

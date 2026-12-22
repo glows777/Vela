@@ -1,11 +1,12 @@
 import { Plus, RefreshCw, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type {
   HostAssetCatalog,
   OwnerEnvironment,
   OwnerEnvironmentInput,
 } from '../../shared/bridge.ts'
 import { Field, Input } from '../components/field.tsx'
+import { useI18n } from '../i18n.tsx'
 import {
   deleteOwnerEnvironment,
   fetchHostAssetCatalog,
@@ -23,16 +24,8 @@ import {
   buildEnvironmentDefinition,
   type EnvEditorDraft,
 } from './environment-model.ts'
+import { renderRichText, richToken } from './rich-text.tsx'
 import { styles } from './settings-page-styles.ts'
-
-const NETWORK_OPTIONS: ReadonlyArray<{
-  value: 'on' | 'off' | 'restricted'
-  label: string
-}> = [
-  { value: 'restricted', label: 'Restricted (allowlist)' },
-  { value: 'off', label: 'Off (offline)' },
-  { value: 'on', label: 'On (unrestricted)' },
-]
 
 function toggleSelection(list: readonly string[], item: string): string[] {
   return list.includes(item)
@@ -46,6 +39,7 @@ function isForceRetryableError(message: string): boolean {
 
 /** Owner execution environments (`environments.*`) and host asset catalog (`environments.catalog()`). */
 export function Environments() {
+  const { t } = useI18n()
   const [environments, setEnvironments] = useState<OwnerEnvironment[]>([])
   const [catalog, setCatalog] = useState<HostAssetCatalog | undefined>()
   const [loading, setLoading] = useState(true)
@@ -64,6 +58,20 @@ export function Environments() {
     trigger: HTMLButtonElement
     runForce: () => Promise<void>
   }>()
+
+  const networkOptions = useMemo<
+    ReadonlyArray<{ value: 'on' | 'off' | 'restricted'; label: string }>
+  >(
+    () => [
+      {
+        value: 'restricted',
+        label: t('settings.environments.networkRestricted'),
+      },
+      { value: 'off', label: t('settings.environments.networkOff') },
+      { value: 'on', label: t('settings.environments.networkOn') },
+    ],
+    [t],
+  )
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -126,33 +134,33 @@ export function Environments() {
     setNotice('')
     let definition: OwnerEnvironmentInput
     try {
-      definition = buildEnvironmentDefinition(editor)
+      definition = buildEnvironmentDefinition(editor, t)
     } catch (cause) {
       setEditorError(errorMessage(cause))
       return
     }
     const name = editor.name.trim()
     if (!name || !definition.image) {
-      setEditorError('Environment name and Docker image are required.')
+      setEditorError(t('settings.environments.errorRequired'))
       return
     }
     setPending(true)
     try {
       await saveOwnerEnvironment(name, definition)
       setEditor(undefined)
-      setNotice(`✓ Saved environment "${name}"`)
+      setNotice(t('settings.environments.savedNotice', { name }))
       await refresh()
     } catch (cause) {
       const msg = errorMessage(cause)
       if (isForceRetryableError(msg)) {
         setConfirmForce({
-          title: `Force save "${name}"`,
+          title: t('settings.environments.forceSaveTitle', { name }),
           description: msg,
           trigger,
           runForce: async () => {
             await saveOwnerEnvironment(name, definition, { force: true })
             setEditor(undefined)
-            setNotice(`✓ Saved environment "${name}"`)
+            setNotice(t('settings.environments.savedNotice', { name }))
             await refresh()
           },
         })
@@ -171,17 +179,17 @@ export function Environments() {
     setPending(true)
     try {
       await restartOwnerEnvironment(name)
-      setNotice(`✓ Restarted "${name}"`)
+      setNotice(t('settings.environments.restartedNotice', { name }))
     } catch (cause) {
       const msg = errorMessage(cause)
       if (isForceRetryableError(msg)) {
         setConfirmForce({
-          title: `Force restart "${name}"`,
+          title: t('settings.environments.forceRestartTitle', { name }),
           description: msg,
           trigger,
           runForce: async () => {
             await restartOwnerEnvironment(name, { force: true })
-            setNotice(`✓ Restarted "${name}"`)
+            setNotice(t('settings.environments.restartedNotice', { name }))
           },
         })
       } else {
@@ -199,7 +207,7 @@ export function Environments() {
     setPending(true)
     try {
       await deleteOwnerEnvironment(name)
-      setNotice(`✓ Deleted "${name}"`)
+      setNotice(t('settings.environments.deletedNotice', { name }))
       await refresh()
     } catch (cause) {
       setError(errorMessage(cause))
@@ -212,10 +220,14 @@ export function Environments() {
     <>
       <div className={styles.panelHead}>
         <div className={styles.heading}>
-          <h2 className={styles.title2}>Environments</h2>
+          <h2 className={styles.title2}>{t('settings.environments.title')}</h2>
           <p className={styles.note}>
-            Configure Docker sandboxes, network rules, and host asset allowlists
-            (<code>environments.&lt;name&gt;</code>).
+            {renderRichText(
+              t('settings.environments.note', {
+                configPath: richToken('cfg'),
+              }),
+              { cfg: <code>environments.&lt;name&gt;</code> },
+            )}
           </p>
         </div>
         <Button
@@ -226,7 +238,7 @@ export function Environments() {
           onClick={openNewEditor}
         >
           <Plus size={14} aria-hidden="true" />
-          Add environment
+          {t('settings.environments.addButton')}
         </Button>
       </div>
 
@@ -241,11 +253,15 @@ export function Environments() {
         </p>
       ) : null}
 
-      <p className={styles.groupLabel}>Execution sandboxes</p>
+      <p className={styles.groupLabel}>
+        {t('settings.environments.sandboxesGroup')}
+      </p>
       <div className={styles.card}>
         {loading && environments.length === 0 ? (
           <div className={styles.cardRow}>
-            <span className={styles.note}>Loading environments…</span>
+            <span className={styles.note}>
+              {t('settings.environments.loading')}
+            </span>
           </div>
         ) : (
           environments.map((env) => {
@@ -256,21 +272,32 @@ export function Environments() {
                   <div className={styles.cardTitle}>
                     <span>{env.name}</span>
                     <span className={styles.badge}>
-                      {def ? `docker · ${def.network ?? 'restricted'}` : 'host'}
+                      {def
+                        ? `docker · ${def.network ?? 'restricted'}`
+                        : t('settings.environments.badgeHost')}
                     </span>
                   </div>
                   <div className={styles.cardSub}>
                     {def
-                      ? `Image ${def.image} · Skills: ${(def.skills ?? []).length} · MCP: ${(def.mcp ?? []).length} · Prompts: ${(def.prompts ?? []).length}`
-                      : 'Runs directly on this computer without container isolation.'}
+                      ? t('settings.environments.dockerSummary', {
+                          image: def.image,
+                          skills: (def.skills ?? []).length,
+                          mcp: (def.mcp ?? []).length,
+                          prompts: (def.prompts ?? []).length,
+                        })
+                      : t('settings.environments.hostDesc')}
                   </div>
                   {env.credentials.length > 0 ? (
                     <div className={styles.credList}>
                       {env.credentials.map((cred) => (
                         <span key={cred.name} className={styles.credItem}>
                           {cred.name} ({cred.reference}) ·{' '}
-                          {cred.present ? 'Present' : 'Missing'} ·{' '}
-                          {cred.origins.join(', ') || 'No origins'}
+                          {cred.present
+                            ? t('settings.environments.credPresent')
+                            : t('settings.environments.credMissing')}{' '}
+                          ·{' '}
+                          {cred.origins.join(', ') ||
+                            t('settings.environments.credNoOrigins')}
                         </span>
                       ))}
                     </div>
@@ -285,27 +312,31 @@ export function Environments() {
                       disabled={pending}
                       onClick={() => openEditEditor(env)}
                     >
-                      Edit
+                      {t('common.action.edit')}
                     </Button>
                     <Button
                       type="button"
                       variant="ghost"
                       size="sm"
                       disabled={pending}
-                      aria-label={`Restart ${env.name}`}
+                      aria-label={t('settings.environments.restartAria', {
+                        name: env.name,
+                      })}
                       onClick={(event) =>
                         void handleRestart(env.name, event.currentTarget)
                       }
                     >
                       <RefreshCw size={13} aria-hidden="true" />
-                      Restart
+                      {t('settings.environments.restart')}
                     </Button>
                     <Button
                       type="button"
                       variant="ghost"
                       size="sm"
                       disabled={pending}
-                      aria-label={`Delete ${env.name}`}
+                      aria-label={t('settings.environments.deleteAria', {
+                        name: env.name,
+                      })}
                       onClick={(event) =>
                         setConfirmDelete({
                           name: env.name,
@@ -323,19 +354,26 @@ export function Environments() {
         )}
       </div>
 
-      <p className={styles.groupLabel}>Host asset catalog</p>
+      <p className={styles.groupLabel}>
+        {t('settings.environments.catalogGroup')}
+      </p>
       <div className={styles.card}>
         <div className={styles.cardRow}>
           <div className={styles.cardMain}>
             <div className={styles.cardTitle}>
-              Host skills, MCP servers, and prompts
+              {t('settings.environments.catalogTitle')}
             </div>
             <div className={styles.cardSub}>
               {catalog
-                ? `${catalog.skills.length} skills · ${catalog.mcp.length} MCP servers · ${catalog.prompts.length} host prompts · ${catalog.builtinTools.length} built-in tools`
+                ? t('settings.environments.catalogSummary', {
+                    skills: catalog.skills.length,
+                    mcp: catalog.mcp.length,
+                    prompts: catalog.prompts.length,
+                    tools: catalog.builtinTools.length,
+                  })
                 : loading
-                  ? 'Loading host catalog…'
-                  : 'Host catalog unavailable.'}
+                  ? t('settings.environments.catalogLoading')
+                  : t('settings.environments.catalogUnavailable')}
             </div>
             {catalog ? (
               <div className={styles.credList}>
@@ -369,10 +407,12 @@ export function Environments() {
         <DialogContent
           title={
             editor?.editingExisting
-              ? `Edit environment · ${editor.name}`
-              : 'Add Docker environment'
+              ? t('settings.environments.editDialogTitle', {
+                  name: editor.name,
+                })
+              : t('settings.environments.addDialogTitle')
           }
-          description="Owner credentials stay in config.json and are never modified from this modal."
+          description={t('settings.environments.dialogDesc')}
         >
           {editor ? (
             <form
@@ -386,7 +426,10 @@ export function Environments() {
                 if (submitButton) void submitEditor(submitButton)
               }}
             >
-              <Field label="Environment name" htmlFor="env-name-input">
+              <Field
+                label={t('settings.environments.envName')}
+                htmlFor="env-name-input"
+              >
                 <Input
                   id="env-name-input"
                   value={editor.name}
@@ -399,7 +442,10 @@ export function Environments() {
                   }
                 />
               </Field>
-              <Field label="Docker image" htmlFor="env-image-input">
+              <Field
+                label={t('settings.environments.dockerImage')}
+                htmlFor="env-image-input"
+              >
                 <Input
                   id="env-image-input"
                   value={editor.image}
@@ -412,13 +458,16 @@ export function Environments() {
                   }
                 />
               </Field>
-              <Field label="Network policy" htmlFor="env-network-select">
+              <Field
+                label={t('settings.environments.networkPolicy')}
+                htmlFor="env-network-select"
+              >
                 <Select
                   id="env-network-select"
-                  label="Network policy"
+                  label={t('settings.environments.networkPolicy')}
                   value={editor.network}
                   disabled={pending}
-                  options={NETWORK_OPTIONS}
+                  options={networkOptions}
                   onChange={(network) =>
                     setEditor((cur) => (cur ? { ...cur, network } : undefined))
                   }
@@ -426,15 +475,17 @@ export function Environments() {
               </Field>
               {editor.network === 'restricted' ? (
                 <Field
-                  label="Allowed domains"
+                  label={t('settings.environments.allowedDomains')}
                   htmlFor="env-allow-input"
-                  note="Comma-separated hosts allowed through restricted egress."
+                  note={t('settings.environments.allowedDomainsNote')}
                 >
                   <Input
                     id="env-allow-input"
                     value={editor.allowText}
                     disabled={pending}
-                    placeholder="api.github.com, registry.npmjs.org"
+                    placeholder={t(
+                      'settings.environments.allowedDomainsPlaceholder',
+                    )}
                     onChange={(event) =>
                       setEditor((cur) =>
                         cur
@@ -446,7 +497,7 @@ export function Environments() {
                 </Field>
               ) : null}
               <Field
-                label="Env passthrough (KEY=VALUE per line)"
+                label={t('settings.environments.envPassthrough')}
                 htmlFor="env-vars-input"
               >
                 <textarea
@@ -454,7 +505,9 @@ export function Environments() {
                   className={`${styles.codeArea} selectable`}
                   rows={3}
                   disabled={pending}
-                  placeholder="NODE_ENV=development"
+                  placeholder={t(
+                    'settings.environments.envPassthroughPlaceholder',
+                  )}
                   value={editor.envText}
                   onChange={(event) =>
                     setEditor((cur) =>
@@ -466,13 +519,18 @@ export function Environments() {
 
               {catalog && catalog.skills.length > 0 ? (
                 <div className={styles.tileSection}>
-                  <span className={styles.tileLabel}>Allowed Skills (:ro)</span>
+                  <span className={styles.tileLabel}>
+                    {t('settings.environments.allowedSkills')}
+                  </span>
                   <div className={styles.tileGrid}>
                     {catalog.skills.map((skill) => (
                       <MacCheckboxTile
                         key={skill.name}
                         title={skill.name}
-                        description={skill.description || 'Host skill'}
+                        description={
+                          skill.description ||
+                          t('settings.environments.hostSkill')
+                        }
                         checked={editor.skills.includes(skill.name)}
                         onChange={() =>
                           setEditor((cur) =>
@@ -497,7 +555,7 @@ export function Environments() {
               (catalog.mcp.length > 0 || catalog.prompts.length > 0) ? (
                 <div className={styles.tileSection}>
                   <span className={styles.tileLabel}>
-                    Allowed MCP & Host Prompts
+                    {t('settings.environments.allowedMcp')}
                   </span>
                   <div className={styles.tileGrid}>
                     {catalog.mcp.map((server) => (
@@ -522,7 +580,7 @@ export function Environments() {
                       <MacCheckboxTile
                         key={`prompt:${prompt.name}`}
                         title={prompt.name}
-                        description="Host prompt"
+                        description={t('settings.environments.hostPrompt')}
                         checked={editor.prompts.includes(prompt.name)}
                         onChange={() =>
                           setEditor((cur) =>
@@ -551,11 +609,13 @@ export function Environments() {
               <div className={styles.modalActions}>
                 <DialogClose asChild>
                   <Button type="button" variant="secondary" disabled={pending}>
-                    Cancel
+                    {t('common.action.cancel')}
                   </Button>
                 </DialogClose>
                 <Button type="submit" variant="primary" disabled={pending}>
-                  {pending ? 'Saving…' : 'Save environment'}
+                  {pending
+                    ? t('settings.environments.saving')
+                    : t('settings.environments.saveButton')}
                 </Button>
               </div>
             </form>
@@ -565,8 +625,10 @@ export function Environments() {
 
       {confirmDelete ? (
         <ConfirmDialog
-          title="Delete environment"
-          description={`Remove environment "${confirmDelete.name}" from config.json? Any project or session referencing it must be rebound first.`}
+          title={t('settings.environments.deleteConfirmTitle')}
+          description={t('settings.environments.deleteConfirmDesc', {
+            name: confirmDelete.name,
+          })}
           trigger={confirmDelete.trigger}
           onCancel={() => setConfirmDelete(undefined)}
           onConfirm={() => {

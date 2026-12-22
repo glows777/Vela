@@ -30,13 +30,13 @@ import { useEngineDraft } from '../components/use-engine-draft.ts'
 import { executeDesktopSlashCommand } from '../components/use-slash-executor.ts'
 import {
   isSessionRunning,
-  larkGroupComposer,
   projectSessions,
   projectTimeline,
   shortHomePath,
   stoppableRunId,
 } from '../format.ts'
 import { setLayoutInspectorTab } from '../frame/layout-store.ts'
+import { useI18n } from '../i18n.tsx'
 import { resolveDesktopApproval } from '../owner-api.ts'
 import type { Panel } from '../panel.ts'
 import { InspectorNavigation } from '../session/inspector-navigation.ts'
@@ -139,6 +139,7 @@ export function ProjectPage({
   onOpenModelsSettings?: () => void
   onOpenLarkSettings?: () => void
 }) {
+  const { t } = useI18n()
   useEffect(() => watchLarkProject(project), [project])
 
   const larkSessionId =
@@ -288,6 +289,7 @@ export function ProjectPage({
         projectLoc,
         homeDir,
         shortHomePath,
+        t,
       )
     const readyCard = (
       <mainHistory.LocalProjectReadyCard
@@ -333,8 +335,8 @@ export function ProjectPage({
                 project={project}
                 branches={mainBranches}
                 hint={formatLoc(fullViewThread.location ?? projectLoc)}
-                emptyCopy="Ask Vela in this thread. Progress updates sync live."
-                backLabel="Main session"
+                emptyCopy={t('projects.page.threadEmpty')}
+                backLabel={t('projects.page.backToMain')}
                 onBack={() => setFullViewSessionId(undefined)}
                 onDeleted={() => {
                   setFullViewSessionId(undefined)
@@ -359,7 +361,7 @@ export function ProjectPage({
                   onCloseInspector?.()
                   onPanel({ open: true, sessionId })
                 }}
-                composerLabel="Message Vela in this project"
+                composerLabel={t('projects.page.localComposerLabel')}
                 hideTopbar
                 {...mainHistory.localMainSlots(
                   mainSession,
@@ -374,7 +376,7 @@ export function ProjectPage({
                   source={buildEmptyDaemonSource({
                     sessionId: project.id,
                     place: `project:${project.id}`,
-                    label: 'Project chat',
+                    label: t('projects.page.projectChatLabel'),
                     emptyContent:
                       activeThreads.length === 0
                         ? readyCard
@@ -384,7 +386,7 @@ export function ProjectPage({
                 <div className={styles.composerDock}>
                   <Composer
                     key={project.id}
-                    label="Message Vela in this project"
+                    label={t('projects.page.localComposerLabel')}
                     draftKey={`project:${project.id}`}
                     hint={formatLoc(projectLoc)}
                     slashCommands={slashCommands}
@@ -645,8 +647,7 @@ export function ProjectPage({
                 emptyContent={
                   timeline.length === 0 && !groupStream && !groupApproval ? (
                     <p className={styles.empty}>
-                      Ask Vela a short question here. It posts in the group as
-                      the bot; bigger work opens a topic.
+                      {t('projects.page.larkEmpty')}
                     </p>
                   ) : undefined
                 }
@@ -678,15 +679,15 @@ export function ProjectPage({
                     role="status"
                   >
                     <StatusMark state="thinking" size={14} tone="live" />
-                    <StatusShimmer label="Thinking…" active />
+                    <StatusShimmer label={t('projects.page.thinking')} active />
                   </div>
                 ) : null}
                 <Composer
                   key={project.id}
-                  label="Message Vela in this group"
+                  label={t('projects.page.larkComposerLabel')}
                   draftKey={`project:${project.id}`}
                   running={groupRunning}
-                  hint={larkGroupComposer}
+                  hint={t('projects.page.larkGroupComposer')}
                   slashCommands={slashCommands}
                   onSlashCommand={(rawText) =>
                     executeDesktopSlashCommand({
@@ -715,7 +716,7 @@ export function ProjectPage({
                       environment={project.location?.environment}
                       handoffLabel={
                         groupSession?.blank === false
-                          ? 'Start new Thread with summary'
+                          ? t('projects.page.handoffLabel')
                           : undefined
                       }
                       onEngineChange={async (choice) => {
@@ -757,7 +758,7 @@ export function ProjectPage({
         threads={topics}
         open={panel.open}
         activeThreadId={focusSessionId ? undefined : panel.sessionId}
-        emptyCopy="When you start bigger work, Vela opens a topic in the group."
+        emptyCopy={t('projects.page.larkTopicsEmpty')}
         onSelectThread={(sessionId) => {
           setFullViewSessionId(undefined)
           onPanel({ open: true, sessionId })

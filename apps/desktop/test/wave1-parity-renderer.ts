@@ -593,6 +593,48 @@ export async function verifyWave1Parity(
         { timeout: 10_000 },
       )
       await page.getByRole('heading', { name: '通用', exact: true }).waitFor()
+      const zhSections = page.getByLabel('设置分栏')
+      await zhSections.waitFor()
+      for (const tabLabel of [
+        '通用',
+        '模型',
+        'Lark',
+        'Herdr',
+        '移动端',
+        'Artifacts',
+        '执行环境',
+        '日志与数据',
+        '关于',
+      ]) {
+        await zhSections
+          .getByRole('button', { name: tabLabel, exact: true })
+          .waitFor()
+      }
+      await zhSections
+        .getByRole('button', { name: '模型', exact: true })
+        .click()
+      await page.getByRole('heading', { name: '模型', exact: true }).waitFor()
+      await page.getByText('当前模型', { exact: true }).waitFor()
+      await zhSections
+        .getByRole('button', { name: '日志与数据', exact: true })
+        .click()
+      await page
+        .getByRole('heading', { name: '日志与数据', exact: true })
+        .waitFor()
+      await page.getByText(/4\.2 MB（含 WAL\/SHM）/).waitFor()
+      await page
+        .getByRole('button', { name: '重启守护进程', exact: true })
+        .waitFor()
+      await zhSections
+        .getByRole('button', { name: '关于', exact: true })
+        .click()
+      await page.getByRole('heading', { name: '关于', exact: true }).waitFor()
+      await page
+        .getByRole('button', { name: '复制诊断信息', exact: true })
+        .waitFor()
+      await zhSections
+        .getByRole('button', { name: '通用', exact: true })
+        .click()
       const zhLanguageSelect = page.getByRole('combobox', {
         name: '显示语言',
       })
