@@ -19,12 +19,15 @@ import {
 import { MemoryLintBanner } from '../src/renderer/memory/memory-lint-banner.tsx'
 import { LarkOff } from '../src/renderer/project/lark-off.tsx'
 import { ProjectSettingsUsage } from '../src/renderer/project/project-settings-usage.tsx'
+import { About } from '../src/renderer/settings/about.tsx'
 import { buildLanguageOptions } from '../src/renderer/settings/general.tsx'
+import { HerdrMachinesSection } from '../src/renderer/settings/herdr-machines-section.tsx'
 import {
   renderRichText,
   richToken,
 } from '../src/renderer/settings/rich-text.tsx'
-import type { AppInfo, Event } from '../src/shared/bridge.ts'
+import type { AppInfo, Event, SettingsState } from '../src/shared/bridge.ts'
+import type { HerdrSnapshot } from '../src/shared/herdr.ts'
 import {
   createCatalogTranslator,
   createFormatters,
@@ -578,5 +581,99 @@ describe('Slice 5 Projects & Settings localization (Glossary 4A)', () => {
       ),
     )
     expect(zhLint).toContain('记忆检查（1）')
+  })
+
+  test('localizes About tagline and Herdr machine connection badges in zh-Hans without raw enum leaks', () => {
+    const baseSettings: SettingsState = {
+      folder: '/tmp/vela',
+      files: { config: '/tmp/vela/config.json', auth: '/tmp/vela/auth.json' },
+      lark: { enabled: false, chats: [], owners: [] },
+      providers: [],
+      stopDaemonOnQuit: false,
+      theme: 'light',
+      chatTextSize: 'default',
+      appInfo: {
+        name: 'Vela',
+        version: '0.14.21',
+        sdkVersion: '0.13.4',
+        description: 'An AI coworker for your group chat.',
+        copyright: 'Copyright © 2026 glows777',
+        license: 'MIT',
+        homepage: 'https://velab.si',
+        repository: 'https://github.com/glows777/Vela',
+        electron: '45.3.2',
+        chrome: '146.0.0.0',
+        node: '24.0.0',
+        platform: 'darwin',
+        arch: 'arm64',
+      },
+    }
+
+    const aboutZh = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'zh-Hans', preference: 'zh-Hans' },
+        createElement(About, { settings: baseSettings }),
+      ),
+    )
+    expect(aboutZh).toContain('群聊里的 AI 协作伙伴。')
+    expect(aboutZh).not.toContain('An AI coworker for your group chat.')
+
+    const aboutCustomZh = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'zh-Hans', preference: 'zh-Hans' },
+        createElement(About, {
+          settings: {
+            ...baseSettings,
+            appInfo: { ...baseSettings.appInfo!, description: 'Custom fork.' },
+          },
+        }),
+      ),
+    )
+    expect(aboutCustomZh).toContain('Custom fork.')
+
+    const disabledSnapshot: HerdrSnapshot = {
+      connection: 'disabled',
+      socketPath: null,
+      version: null,
+      coreName: null,
+      features: [],
+      terminals: [],
+      machines: [
+        {
+          name: 'buildbox',
+          target: 'dev@buildbox',
+          id: 'm1',
+          host: 'buildbox',
+          version: '0.4.0',
+          state: 'disconnected',
+          session: null,
+          temporary: false,
+        },
+      ],
+      docs: {},
+    }
+
+    const machinesZh = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'zh-Hans', preference: 'zh-Hans' },
+        createElement(HerdrMachinesSection, {
+          snapshot: disabledSnapshot,
+          connected: false,
+          localLive: 0,
+          liveCounts: new Map(),
+          copiedId: null,
+          onCopy: () => {},
+          onError: () => {},
+        }),
+      ),
+    )
+    expect(machinesZh).toContain('本机')
+    expect(machinesZh).toContain('已禁用')
+    expect(machinesZh).not.toContain('>disabled<')
+    expect(machinesZh).toContain('离线')
+    expect(machinesZh).not.toContain('>disconnected<')
   })
 })

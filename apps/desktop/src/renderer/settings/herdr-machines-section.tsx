@@ -7,6 +7,7 @@
 import { Pencil, Plus, Trash2 } from 'lucide-react'
 import { type FormEvent, useId, useMemo, useState } from 'react'
 import type { HerdrMachine, HerdrSnapshot } from '../../shared/herdr.ts'
+import type { TranslateFn } from '../../shared/i18n/index.ts'
 import { Field, Input } from '../components/field.tsx'
 import { errorMessage } from '../errors.ts'
 import { RenameFieldDialog } from '../herdr/rename-field-dialog.tsx'
@@ -82,6 +83,28 @@ function RenameMachineDialog({
       }}
     />
   )
+}
+
+function formatMachineStateBadge(
+  state: string | undefined,
+  t: TranslateFn,
+): string {
+  switch (state) {
+    case 'connected':
+      return t('settings.herdr.machines.connected')
+    case 'disabled':
+      return t('settings.herdr.statusDisabled')
+    case 'unavailable':
+      return t('settings.herdr.statusUnavailable')
+    case 'disconnected':
+    case 'offline':
+    case undefined:
+      return t('settings.herdr.machines.offline')
+    case 'connecting':
+      return t('herdr.terminal.connecting')
+    default:
+      return state
+  }
 }
 
 export function HerdrMachinesSection({
@@ -240,8 +263,7 @@ export function HerdrMachinesSection({
               >
                 {connected
                   ? t('settings.herdr.machines.connected')
-                  : (snapshot?.connection ??
-                    t('settings.herdr.machines.offline'))}
+                  : formatMachineStateBadge(snapshot?.connection, t)}
               </span>
             </div>
             <span className={styles.cardSub}>
@@ -275,7 +297,7 @@ export function HerdrMachinesSection({
                       needsLogin && 'bg-accent/15 text-accent-ink font-medium',
                     )}
                   >
-                    {machine.state}
+                    {formatMachineStateBadge(machine.state, t)}
                   </span>
                   {machine.via ? (
                     <span className={styles.badge}>via</span>
