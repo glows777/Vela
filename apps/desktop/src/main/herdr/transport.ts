@@ -217,6 +217,38 @@ export class HerdrTransport {
     this.writeRaw(encodeFocus(channel, focused))
   }
 
+  /**
+   * Routes a fallback `events.subscribe` size update through the stream's own
+   * ordered frame queue so deferred early frames and live output preserve exact
+   * arrival order relative to `RESIZE`.
+   */
+  deliverStreamResize(channel: number, cols: number, rows: number): void {
+    const stream = this.streams.get(channel)
+    if (
+      this.dead ||
+      !stream ||
+      stream.closing ||
+      !Number.isInteger(cols) ||
+      !Number.isInteger(rows) ||
+      cols <= 0 ||
+      cols > 0xffff ||
+      rows <= 0 ||
+      rows > 0xffff
+    ) {
+      return
+    }
+    const payload = new Uint8Array(4)
+    const view = new DataView(payload.buffer)
+    view.setUint16(0, cols, true)
+    view.setUint16(2, rows, true)
+    const frame: HerdrFrame = { channel, kind: FRAME_RESIZE, payload }
+    if (!stream.ready) {
+      stream.queued.push(frame)
+      return
+    }
+    this.dispatchStreamFrame(channel, stream, frame)
+  }
+
   activateStream(channel: number): void {
     const stream = this.streams.get(channel)
     if (this.dead || !stream || stream.closing || stream.ready) return

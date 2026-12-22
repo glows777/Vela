@@ -965,8 +965,8 @@ describe('HerdrClient', () => {
     expect(ordered).toEqual(['data:A', 'data:old-grid-output', 'resize:120x30'])
     await orderedHandle.close()
 
-    // Same-chunk race: a size event arriving in the exact same socket chunk as the attach reply
-    // must be captured synchronously in onOpenResult and delivered after early paint flushes.
+    // Same-chunk race: [earlyPaint, attachReply(120x40), sizeEvent(188x51), newGridOutput] in
+    // one socket chunk must preserve exact wire order via HerdrTransport's deferred stream queue.
     const sameChunkCore = trackCore(
       new FakeHerdrCore({
         attachResizeNotifications: false,
@@ -1000,7 +1000,10 @@ describe('HerdrClient', () => {
               },
             })}\n`,
           )
-          c.sendRaw(Buffer.concat([earlyPaint, reply, sizeEvent]))
+          const newGridOutput = encodeData(ch, 'new-188x51')
+          c.sendRaw(
+            Buffer.concat([earlyPaint, reply, sizeEvent, newGridOutput]),
+          )
           return HANDLED
         },
       }),
@@ -1036,8 +1039,12 @@ describe('HerdrClient', () => {
     )
     expect(raceHandle.terminal.cols).toBe(120)
     expect(raceHandle.terminal.rows).toBe(40)
-    await waitFor(() => raceOrder.includes('resize:188x51'))
-    expect(raceOrder).toEqual(['data:early-120x40', 'resize:188x51'])
+    await waitFor(() => raceOrder.includes('data:new-188x51'))
+    expect(raceOrder).toEqual([
+      'data:early-120x40',
+      'resize:188x51',
+      'data:new-188x51',
+    ])
     await raceHandle.close()
   })
 })

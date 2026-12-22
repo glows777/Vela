@@ -118,12 +118,8 @@ export class AttachSizeRegistry {
   ): Promise<HerdrAttachHandle> {
     let unregister: (() => void) | null = null
     let closed = false
-    let activated = false
-    let flushData: (() => void) | null = null
-    const pendingSizes: Array<{ cols: number; rows: number }> = []
     const release = () => {
       closed = true
-      pendingSizes.length = 0
       unregister?.()
       unregister = null
     }
@@ -141,7 +137,7 @@ export class AttachSizeRegistry {
         wrappedHandlers,
         flushMs,
         maxBytes,
-        (reply, flush) => {
+        (reply) => {
           if (
             closed ||
             opts.resizeNotifications !== true ||
@@ -152,20 +148,14 @@ export class AttachSizeRegistry {
           }
           const terminal = normalizeTerminal(reply.terminal)
           if (!terminal) return
-          flushData = flush
-          const onResize = handlers.onResize
           const address = qualifyHerdrTerminalAddress(
             terminal.address,
             terminalMachineOf(opts.terminal) ?? undefined,
           )
           unregister = this.add(address, (cols, rows) => {
-            if (closed) return
-            if (!activated) {
-              pendingSizes.push({ cols, rows })
-              return
+            if (!closed) {
+              transport.deliverStreamResize(reply.channel, cols, rows)
             }
-            flush()
-            onResize(cols, rows)
           })
         },
       ).then(
@@ -180,17 +170,7 @@ export class AttachSizeRegistry {
               }
             : handle
           resolve(tracked)
-          queueMicrotask(() => {
-            activate()
-            activated = true
-            if (closed || pendingSizes.length === 0) return
-            const queued = pendingSizes.splice(0)
-            flushData?.()
-            for (const size of queued) {
-              if (closed) break
-              handlers.onResize?.(size.cols, size.rows)
-            }
-          })
+          queueMicrotask(activate)
         },
         (cause) => {
           release()
@@ -455,7 +435,7 @@ async function openTerminalAttach(
   handlers: HerdrAttachHandlers,
   flushMs: number,
   maxBytes: number,
-  onOpenResult?: (reply: AttachReplyPayload, flush: () => void) => void,
+  onOpenResult?: (reply: AttachReplyPayload) => void,
 ): Promise<{
   handle: HerdrAttachHandle
   activate: () => void
@@ -494,7 +474,7 @@ async function openTerminalAttach(
     },
     {
       deferEarly: true,
-      onOpenResult: (result) => onOpenResult?.(result, flush),
+      onOpenResult,
     },
   )
   const terminal = normalizeTerminal(reply.terminal)
