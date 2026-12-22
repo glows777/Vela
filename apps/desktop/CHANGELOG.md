@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.14.22] - 2026-12-22
+
 ### Added
 
 - Completed full **English (`en`)** and **Simplified Chinese (`zh-Hans`)** localization across Vela Desktop (`System` / `English` / `简体中文`): localized all Electron main-process native surfaces (application menu, tray menu, context menus, dialogs, HUD, and OS notifications) and every renderer domain (common chrome, navigation, Chat, Herdr, Inspector, Artifacts, Intelligent UI, Projects, Memory, Routines, first-run Setup, and all nine Settings panes), with zero-restart live hot-switching, native `Intl.*` formatting, and bilingual `⌘K` command-palette search. [#1146](https://github.com/glows777/Vela/issues/1146)
