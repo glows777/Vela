@@ -262,14 +262,24 @@ export const HerdrSendOptionsSchema = z
 export const HerdrAttachOptionsSchema = z
   .object({
     terminal: terminalSchema,
-    cols: intRange('cols', 1, 65_535),
-    rows: intRange('rows', 1, 65_535),
+    cols: intRange('cols', 0, 65_535),
+    rows: intRange('rows', 0, 65_535),
     observe: z.boolean({ error: 'observe must be a boolean' }).optional(),
     resizeNotifications: z
       .boolean({ error: 'resizeNotifications must be a boolean' })
       .optional(),
     history: intRange('history', 0, MAX_HISTORY_LINES).optional(),
     resumed: z.boolean({ error: 'resumed must be a boolean' }).optional(),
+  })
+  .superRefine((value, ctx) => {
+    if ((value.cols === 0) !== (value.rows === 0)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [value.cols === 0 ? 'cols' : 'rows'],
+        message:
+          'cols and rows must both be 0 (preserve size) or each must be an integer in [1, 65535]',
+      })
+    }
   })
   .meta({ id: 'HerdrAttachOptions' })
 

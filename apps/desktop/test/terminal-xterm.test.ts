@@ -49,8 +49,10 @@ import {
   captureTerminalScrollSnapshot,
   isPointerOnViewportScrollbar,
   isViewportWrapAtBottom,
+  measureTerminalViewportOverflow,
   raceWithTimeout,
   restoreTerminalScrollOnShow,
+  sameTerminalOverflow,
   waitForTerminalAttachReady,
 } from '../src/renderer/herdr/terminal-viewport-helpers.ts'
 import type {
@@ -1035,6 +1037,58 @@ describe('terminal-viewport-helpers', () => {
     ).toBe(false)
   })
 
+  test('measureTerminalViewportOverflow detects horizontal, vertical-only (120x40), and fitting (60x24) panes', () => {
+    const wideAndTall = measureTerminalViewportOverflow(
+      {
+        clientWidth: 1000,
+        clientHeight: 600,
+        scrollWidth: 1800,
+        scrollHeight: 1350,
+      },
+      { cols: 188, rows: 51 },
+      { cols: 188, rows: 51 },
+    )
+    expect(wideAndTall).toEqual({
+      cols: 188,
+      rows: 51,
+      horizontal: true,
+      vertical: true,
+    })
+
+    const tallOnly = measureTerminalViewportOverflow(
+      {
+        clientWidth: 1200,
+        clientHeight: 600,
+        scrollWidth: 1152,
+        scrollHeight: 1060,
+      },
+      { cols: 120, rows: 40 },
+      { cols: 120, rows: 40 },
+    )
+    expect(tallOnly).toEqual({
+      cols: 120,
+      rows: 40,
+      horizontal: false,
+      vertical: true,
+    })
+
+    expect(
+      measureTerminalViewportOverflow(
+        {
+          clientWidth: 1200,
+          clientHeight: 700,
+          scrollWidth: 576,
+          scrollHeight: 636,
+        },
+        { cols: 60, rows: 24 },
+        { cols: 60, rows: 24 },
+      ),
+    ).toBeNull()
+
+    expect(sameTerminalOverflow(wideAndTall, { ...wideAndTall! })).toBe(true)
+    expect(sameTerminalOverflow(wideAndTall, tallOnly)).toBe(false)
+  })
+
   test('isPointerOnViewportScrollbar detects both classic and macOS overlay vertical/horizontal scrollbars', () => {
     // Classic scrollbar gutter: clientWidth < rect.width and clientHeight < rect.height.
     const classic = {
@@ -1093,7 +1147,7 @@ describe('terminal-viewport-helpers', () => {
       wrapAtBottom: false,
     })
 
-    // Returning unfocused preserves exact viewportY and wrap scroll offsets without yanking to bottom.
+    // Returning unfocused & unfitted preserves exact viewportY and wrap scroll offsets without yanking to bottom.
     const stick = { current: true }
     const prog = { current: null as number | null }
     wrap.scrollTop = 0
@@ -1103,9 +1157,11 @@ describe('terminal-viewport-helpers', () => {
       wrap,
       saved: snapshot,
       autoFocus: false,
+      fitted: false,
       stickWrapToBottom: stick,
       programmaticWrapScrollTop: prog,
-      engage: () => calls.push('engage'),
+      focusTerminal: () => calls.push('focusTerminal'),
+      fitInteractive: () => calls.push('fitInteractive'),
       scheduleWrapBottomScroll: () => calls.push('wrapBottom'),
       scheduleMeasureOverflow: () => calls.push('measure'),
     })
@@ -1121,36 +1177,61 @@ describe('terminal-viewport-helpers', () => {
       wrap,
       saved: snapshot,
       autoFocus: false,
+      fitted: false,
       stickWrapToBottom: stick,
       programmaticWrapScrollTop: prog,
-      engage: () => calls.push('engage'),
+      focusTerminal: () => calls.push('focusTerminal'),
+      fitInteractive: () => calls.push('fitInteractive'),
       scheduleWrapBottomScroll: () => calls.push('wrapBottom'),
       scheduleMeasureOverflow: () => calls.push('measure'),
     })
     expect(prog.current).toBeNull()
 
-    // Returning with autoFocus engages and focuses while still preserving scrolled-up viewportY.
+    // Returning with autoFocus while unfitted focuses without calling fitInteractive and preserves wrap scroll + viewportY.
     calls.length = 0
     restoreTerminalScrollOnShow({
       term,
       wrap,
       saved: snapshot,
       autoFocus: true,
+      fitted: false,
       stickWrapToBottom: stick,
       programmaticWrapScrollTop: prog,
-      engage: () => calls.push('engage'),
+      focusTerminal: () => calls.push('focusTerminal'),
+      fitInteractive: () => calls.push('fitInteractive'),
       scheduleWrapBottomScroll: () => calls.push('wrapBottom'),
       scheduleMeasureOverflow: () => calls.push('measure'),
     })
     expect(calls).toEqual([
       'refresh:0-29',
       'scrollToLine:32',
-      'engage',
-      'focus',
-      'scrollToLine:32',
+      'measure',
+      'focusTerminal',
     ])
 
-    // Bottom-pinned unfocused return schedules bottom wrap scroll cleanly.
+    // Returning while fitted calls fitInteractive without touching unfocused wrapper scroll.
+    calls.length = 0
+    restoreTerminalScrollOnShow({
+      term,
+      wrap,
+      saved: snapshot,
+      autoFocus: true,
+      fitted: true,
+      stickWrapToBottom: stick,
+      programmaticWrapScrollTop: prog,
+      focusTerminal: () => calls.push('focusTerminal'),
+      fitInteractive: () => calls.push('fitInteractive'),
+      scheduleWrapBottomScroll: () => calls.push('wrapBottom'),
+      scheduleMeasureOverflow: () => calls.push('measure'),
+    })
+    expect(calls).toEqual([
+      'refresh:0-29',
+      'fitInteractive',
+      'scrollToLine:32',
+      'focusTerminal',
+    ])
+
+    // Bottom-pinned unfitted return schedules bottom wrap scroll cleanly.
     calls.length = 0
     const bottomTerm = {
       ...term,
@@ -1162,9 +1243,11 @@ describe('terminal-viewport-helpers', () => {
       wrap,
       saved: bottomSnap,
       autoFocus: false,
+      fitted: false,
       stickWrapToBottom: stick,
       programmaticWrapScrollTop: prog,
-      engage: () => calls.push('engage'),
+      focusTerminal: () => calls.push('focusTerminal'),
+      fitInteractive: () => calls.push('fitInteractive'),
       scheduleWrapBottomScroll: () => calls.push('wrapBottom'),
       scheduleMeasureOverflow: () => calls.push('measure'),
     })

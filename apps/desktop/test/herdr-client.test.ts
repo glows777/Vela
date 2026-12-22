@@ -736,4 +736,153 @@ describe('HerdrClient', () => {
     ).toBe(true)
     expect(terminals.has('box/t7')).toBe(false)
   })
+
+  test('attach forwards events.subscribe size and missed updates to onResize when resize_notifications is false', async () => {
+    const core = trackCore(
+      new FakeHerdrCore({ attachResizeNotifications: false }),
+    )
+    core.terminals.set('t1', makeTerminalRecord('t1', { cols: 188, rows: 51 }))
+    core.terminals.set(
+      'box/t9',
+      makeTerminalRecord('box/t9', { cols: 160, rows: 42 }),
+    )
+    await core.listen()
+
+    const client = trackClient(new HerdrClient({ socketPath: core.socketPath }))
+    client.start()
+    await waitFor(() => client.getSnapshot().connection === 'connected')
+
+    const localSizes: Array<{ cols: number; rows: number }> = []
+    const localHandle = await client.attach(
+      {
+        terminal: 't1',
+        cols: 0,
+        rows: 0,
+        observe: false,
+        resizeNotifications: true,
+        resumed: true,
+      },
+      {
+        onData: () => {},
+        onResize: (cols, rows) => localSizes.push({ cols, rows }),
+      },
+    )
+    expect(localHandle.resizeNotifications).toBe(false)
+
+    const remoteSizes: Array<{ cols: number; rows: number }> = []
+    const remoteHandle = await client.attach(
+      {
+        terminal: 'box/t9',
+        cols: 0,
+        rows: 0,
+        observe: false,
+        resizeNotifications: true,
+        resumed: true,
+      },
+      {
+        onData: () => {},
+        onResize: (cols, rows) => remoteSizes.push({ cols, rows }),
+      },
+    )
+
+    const conn = core.latestConnection()
+    conn.sendEvent({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: {
+        seq: 10,
+        type: 'size',
+        terminal: 't1',
+        data: { cols: 145, rows: 29 },
+      },
+    })
+    conn.sendEvent({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: {
+        seq: 11,
+        type: 'size',
+        machine: 'box',
+        terminal: 't9',
+        data: { cols: 200, rows: 55 },
+      },
+    })
+    await waitFor(() => localSizes.length === 1 && remoteSizes.length === 1)
+    expect(localSizes).toEqual([{ cols: 145, rows: 29 }])
+    expect(remoteSizes).toEqual([{ cols: 200, rows: 55 }])
+
+    // `missed` snapshot refresh also notifies changed dimensions.
+    conn.sendEvent({
+      jsonrpc: '2.0',
+      method: 'missed',
+      params: {
+        seq: 20,
+        terminals: [
+          makeTerminalRecord('t1', { cols: 188, rows: 51 }),
+          makeTerminalRecord('box/t9', { cols: 200, rows: 55 }),
+        ],
+      },
+    })
+    await waitFor(() => localSizes.length === 2)
+    expect(localSizes).toEqual([
+      { cols: 145, rows: 29 },
+      { cols: 188, rows: 51 },
+    ])
+    expect(remoteSizes).toEqual([{ cols: 200, rows: 55 }])
+
+    // Closing unregisters the fallback listener.
+    await localHandle.close()
+    await remoteHandle.close()
+    conn.sendEvent({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: {
+        seq: 21,
+        type: 'size',
+        terminal: 't1',
+        data: { cols: 120, rows: 40 },
+      },
+    })
+    await waitFor(
+      () =>
+        client.getSnapshot().terminals.find((t) => t.address === 't1')?.cols ===
+        120,
+    )
+    expect(localSizes).toHaveLength(2)
+
+    // When inline resize_notifications is true, events.subscribe must NOT double-deliver.
+    core.attachResizeNotifications = true
+    const inlineSizes: Array<{ cols: number; rows: number }> = []
+    const inlineHandle = await client.attach(
+      {
+        terminal: 't1',
+        cols: 0,
+        rows: 0,
+        observe: true,
+        resizeNotifications: true,
+      },
+      {
+        onData: () => {},
+        onResize: (cols, rows) => inlineSizes.push({ cols, rows }),
+      },
+    )
+    expect(inlineHandle.resizeNotifications).toBe(true)
+    conn.sendEvent({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: {
+        seq: 22,
+        type: 'size',
+        terminal: 't1',
+        data: { cols: 132, rows: 44 },
+      },
+    })
+    await waitFor(
+      () =>
+        client.getSnapshot().terminals.find((t) => t.address === 't1')?.cols ===
+        132,
+    )
+    expect(inlineSizes).toEqual([])
+    await inlineHandle.close()
+  })
 })

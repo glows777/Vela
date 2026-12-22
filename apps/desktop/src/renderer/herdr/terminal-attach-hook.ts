@@ -1,11 +1,12 @@
 /**
  * Framed `terminal.attach` stream lifecycle hook for `TerminalPane`.
- * Coordinates bounded cold-mount profile/font readiness before initial `fitAddon.fit()`
- * and `vela.herdr.attach()`, handles data/resize/close frames, and auto-reattaches
- * once after returning to foreground from a background disconnect.
+ * Coordinates bounded cold-mount profile/font readiness before `vela.herdr.attach()`,
+ * attaches with `cols: 0, rows: 0, resumed: true` so opening, focusing, `⌘J`, or typing
+ * never steals PTY size leadership or emits `SIGWINCH`, handles data/resize/close frames
+ * (yielding cleanly when another viewer resizes the PTY while unfocused/hidden), and
+ * auto-reattaches once after returning to foreground from a background disconnect.
  */
 
-import type { FitAddon } from '@xterm/addon-fit'
 import type { Terminal } from '@xterm/xterm'
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 import type { HerdrAttachHandle } from '../../shared/herdr.ts'
@@ -21,6 +22,7 @@ import {
 } from './terminal-fonts.ts'
 import {
   formatCloseReason,
+  type TerminalOverflowInfo,
   type TerminalScrollSnapshot,
   waitForTerminalAttachReady,
 } from './terminal-viewport-helpers.ts'
@@ -34,45 +36,51 @@ export type TerminalAttachStatus =
 export function useTerminalAttach({
   address,
   termRef,
-  fitRef,
-  viewportWrapRef,
   handleRef,
   autoFocusRef,
   visibleRef,
-  engagedRef,
+  focusedRef,
+  fittedRef,
+  pendingFitRef,
+  pendingLocalResizesRef,
   statusRef,
   ptySizeRef,
   stickWrapToBottomRef,
   programmaticWrapScrollTopRef,
   savedScrollRef,
   fontsLoadedBeforeAttachRef,
-  setEngaged,
-  setOverflowCols,
+  setFocused,
+  setFitted,
+  setOverflow,
   setLinkError,
   getProfileSnapshot,
   getEffectiveAppearanceMode,
   loadProfile,
   applyAppearance,
-  syncPtySize,
   scheduleMeasureOverflow,
   scheduleWrapBottomScroll,
 }: {
   address: string
   termRef: RefObject<Terminal | null>
-  fitRef: RefObject<FitAddon | null>
-  viewportWrapRef: RefObject<HTMLDivElement | null>
   handleRef: RefObject<HerdrAttachHandle | null>
   autoFocusRef: RefObject<boolean>
   visibleRef: RefObject<boolean>
-  engagedRef: RefObject<boolean>
+  focusedRef: RefObject<boolean>
+  fittedRef: RefObject<boolean>
+  pendingFitRef: RefObject<{
+    followBottom: boolean
+    preserveViewportY: number | null
+  } | null>
+  pendingLocalResizesRef: RefObject<string[]>
   statusRef: RefObject<TerminalAttachStatus>
   ptySizeRef: RefObject<{ cols: number; rows: number } | null>
   stickWrapToBottomRef: RefObject<boolean>
   programmaticWrapScrollTopRef: RefObject<number | null>
   savedScrollRef: RefObject<TerminalScrollSnapshot | null>
   fontsLoadedBeforeAttachRef: RefObject<boolean>
-  setEngaged: (engaged: boolean) => void
-  setOverflowCols: (cols: number | null) => void
+  setFocused: (focused: boolean) => void
+  setFitted: (fitted: boolean) => void
+  setOverflow: (overflow: TerminalOverflowInfo | null) => void
   setLinkError: (error: string) => void
   getProfileSnapshot: () => TerminalProfileSnapshot | null
   getEffectiveAppearanceMode: (
@@ -87,7 +95,6 @@ export function useTerminalAttach({
       bundledFontsApplied?: boolean
     },
   ) => void
-  syncPtySize: (handle: HerdrAttachHandle | null, term: Terminal | null) => void
   scheduleMeasureOverflow: () => void
   scheduleWrapBottomScroll: () => void
 }) {
@@ -101,9 +108,9 @@ export function useTerminalAttach({
     (next: TerminalAttachStatus) => {
       statusRef.current = next
       setStatus(next)
-      if (next !== 'attached') setOverflowCols(null)
+      if (next !== 'attached') setOverflow(null)
     },
-    [setOverflowCols, statusRef],
+    [setOverflow, statusRef],
   )
 
   const triggerReconnect = useCallback(() => {
@@ -118,13 +125,16 @@ export function useTerminalAttach({
     let activeHandle: HerdrAttachHandle | null = null
     let cancelReadyWait: (() => void) | null = null
     const term = termRef.current
-    const fitAddon = fitRef.current
     if (!term) return
 
     const shouldAutoFocus = autoFocusRef.current && reconnectSeq === 0
-    const initialEngage = shouldAutoFocus && visibleRef.current
-    engagedRef.current = initialEngage
-    setEngaged(initialEngage)
+    const initialFocus = shouldAutoFocus && visibleRef.current
+    focusedRef.current = initialFocus
+    setFocused(initialFocus)
+    fittedRef.current = false
+    setFitted(false)
+    pendingFitRef.current = null
+    pendingLocalResizesRef.current.length = 0
     ptySizeRef.current = null
     stickWrapToBottomRef.current = true
     programmaticWrapScrollTopRef.current = null
@@ -151,28 +161,15 @@ export function useTerminalAttach({
         bundledFontsApplied: options?.bundledFontsApplied,
       })
 
-      if (fitAddon) {
-        try {
-          fitAddon.fit()
-        } catch {
-          // Use current cols/rows if container is not measurable yet.
-        }
-      }
-
-      const cols = Math.max(1, term.cols || 80)
-      const rows = Math.max(1, term.rows || 24)
-      const engageOnAttach =
-        visibleRef.current && (shouldAutoFocus || engagedRef.current)
-
       void vela.herdr
         .attach(
           {
             terminal: address,
-            cols,
-            rows,
+            cols: 0,
+            rows: 0,
             observe: false,
             resizeNotifications: true,
-            resumed: !engageOnAttach,
+            resumed: true,
           },
           (event) => {
             if (cancelled) return
@@ -184,7 +181,7 @@ export function useTerminalAttach({
                 if (
                   !cancelled &&
                   visibleRef.current &&
-                  !engagedRef.current &&
+                  !fittedRef.current &&
                   stickWrapToBottomRef.current
                 ) {
                   scheduleWrapBottomScroll()
@@ -195,7 +192,27 @@ export function useTerminalAttach({
             if (event.type === 'resize') {
               if (event.cols > 0 && event.rows > 0) {
                 ptySizeRef.current = { cols: event.cols, rows: event.rows }
-                if (!engagedRef.current) {
+                const resizeKey = `${event.cols}x${event.rows}`
+                const pendingIdx =
+                  pendingLocalResizesRef.current.indexOf(resizeKey)
+                const isLocalEcho = pendingIdx >= 0
+                if (isLocalEcho) {
+                  pendingLocalResizesRef.current.splice(0, pendingIdx + 1)
+                }
+                const externalTakeover =
+                  fittedRef.current &&
+                  !isLocalEcho &&
+                  (event.cols !== term.cols || event.rows !== term.rows)
+                if (externalTakeover) {
+                  pendingFitRef.current = null
+                  pendingLocalResizesRef.current.length = 0
+                  stickWrapToBottomRef.current =
+                    term.buffer.active.viewportY >= term.buffer.active.baseY
+                  fittedRef.current = false
+                  setFitted(false)
+                  activeHandle?.resize(0, 0)
+                }
+                if (!fittedRef.current) {
                   try {
                     term.resize(event.cols, event.rows)
                   } catch {
@@ -230,33 +247,12 @@ export function useTerminalAttach({
             }
             activeHandle = handle
             handleRef.current = handle
-            ptySizeRef.current = {
-              cols: handle.terminal.cols,
-              rows: handle.terminal.rows,
-            }
-            disconnectedInBackgroundRef.current = false
-            autoReattachedRef.current = false
-            updateStatus('attached')
-            setStatusDetail('')
-            if (visibleRef.current && (shouldAutoFocus || engagedRef.current)) {
-              engagedRef.current = true
-              setEngaged(true)
-              setOverflowCols(null)
-              if (viewportWrapRef.current) {
-                viewportWrapRef.current.scrollLeft = 0
-                viewportWrapRef.current.scrollTop = 0
-              }
-              term.focus()
-              syncPtySize(handle, term)
-              handle.focus(true)
-            } else {
-              engagedRef.current = false
-              setEngaged(false)
-              const remoteCols = handle.terminal.cols
-              const remoteRows = handle.terminal.rows
+            const remoteCols = handle.terminal.cols
+            const remoteRows = handle.terminal.rows
+            if (remoteCols > 0 && remoteRows > 0) {
+              ptySizeRef.current = { cols: remoteCols, rows: remoteRows }
               if (
-                remoteCols > 0 &&
-                remoteRows > 0 &&
+                !fittedRef.current &&
                 (remoteCols !== term.cols || remoteRows !== term.rows)
               ) {
                 try {
@@ -265,13 +261,27 @@ export function useTerminalAttach({
                   // Keep existing dimensions if resize fails.
                 }
               }
-              if (visibleRef.current) {
-                scheduleMeasureOverflow()
-                if (stickWrapToBottomRef.current) {
-                  scheduleWrapBottomScroll()
-                }
-              } else {
+            }
+            disconnectedInBackgroundRef.current = false
+            autoReattachedRef.current = false
+            updateStatus('attached')
+            setStatusDetail('')
+            if (visibleRef.current && (shouldAutoFocus || focusedRef.current)) {
+              focusedRef.current = true
+              setFocused(true)
+              term.focus()
+              handle.focus(true)
+            } else {
+              focusedRef.current = false
+              setFocused(false)
+              if (!visibleRef.current) {
                 handle.focus(false)
+              }
+            }
+            if (visibleRef.current && !fittedRef.current) {
+              scheduleMeasureOverflow()
+              if (stickWrapToBottomRef.current) {
+                scheduleWrapBottomScroll()
               }
             }
           },
@@ -343,27 +353,27 @@ export function useTerminalAttach({
     address,
     applyAppearance,
     autoFocusRef,
-    engagedRef,
-    fitRef,
+    fittedRef,
+    focusedRef,
     fontsLoadedBeforeAttachRef,
     getEffectiveAppearanceMode,
     getProfileSnapshot,
     handleRef,
     loadProfile,
+    pendingFitRef,
+    pendingLocalResizesRef,
     programmaticWrapScrollTopRef,
     ptySizeRef,
     reconnectSeq,
     savedScrollRef,
     scheduleMeasureOverflow,
     scheduleWrapBottomScroll,
-    setEngaged,
+    setFitted,
+    setFocused,
     setLinkError,
-    setOverflowCols,
     stickWrapToBottomRef,
-    syncPtySize,
     termRef,
     updateStatus,
-    viewportWrapRef,
     visibleRef,
   ])
 

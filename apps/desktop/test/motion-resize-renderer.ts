@@ -1138,7 +1138,8 @@ export async function verifyMotionAndResize(
         const before = el.scrollLeft
         el.scrollLeft = 100
         return {
-          engaged: el.getAttribute('data-terminal-engaged'),
+          fitted: el.getAttribute('data-terminal-fitted'),
+          focused: el.getAttribute('data-terminal-focused'),
           overflowX: getComputedStyle(el).overflowX,
           scrollWidth: el.scrollWidth,
           clientWidth: el.clientWidth,
@@ -1146,7 +1147,8 @@ export async function verifyMotionAndResize(
           after: el.scrollLeft,
         }
       })
-    expect(unfocusedScroll.engaged).toBe('false')
+    expect(unfocusedScroll.fitted).toBe('false')
+    expect(unfocusedScroll.focused).toBe('false')
     expect(unfocusedScroll.overflowX).toBe('auto')
     expect(unfocusedScroll.scrollWidth).toBeGreaterThan(
       unfocusedScroll.clientWidth,
@@ -1154,17 +1156,42 @@ export async function verifyMotionAndResize(
     expect(unfocusedScroll.after).toBeGreaterThan(0)
     expect(await fitPill.isVisible()).toBe(true)
 
-    // Click terminal to engage -> scrollLeft resets to 0, fits columns, sends RESIZE, hides Fit width pill.
+    // Clicking terminal focuses without resizing PTY or hiding Fit width pill.
     await termStage.getByRole('application', { name: 'Terminal' }).click()
     await settleFrames(page)
-    expect(await fitPill.count()).toBe(0)
-    const engagedCheck = await termStage
+    expect(await fitPill.isVisible()).toBe(true)
+    const focusedNotFitted = await termStage
       .getByRole('application', { name: 'Terminal' })
       .evaluate((el) => ({
-        engaged: el.getAttribute('data-terminal-engaged'),
+        fitted: el.getAttribute('data-terminal-fitted'),
+        focused: el.getAttribute('data-terminal-focused'),
+        resizes:
+          window.__motionResizeTest?.resizeCalls.filter(
+            (c) => c.terminal === 't1',
+          ).length ?? 0,
+      }))
+    expect(focusedNotFitted).toEqual({
+      fitted: 'false',
+      focused: 'true',
+      resizes: 0,
+    })
+
+    // Explicitly clicking Fit width resets scrollLeft to 0, fits columns, sends RESIZE, and hides the pill.
+    await fitPill.click()
+    await settleFrames(page)
+    expect(await fitPill.count()).toBe(0)
+    const fittedCheck = await termStage
+      .getByRole('application', { name: 'Terminal' })
+      .evaluate((el) => ({
+        fitted: el.getAttribute('data-terminal-fitted'),
+        focused: el.getAttribute('data-terminal-focused'),
         scrollLeft: el.scrollLeft,
       }))
-    expect(engagedCheck).toEqual({ engaged: 'true', scrollLeft: 0 })
+    expect(fittedCheck).toEqual({
+      fitted: 'true',
+      focused: 'true',
+      scrollLeft: 0,
+    })
     const splitResize = await page.evaluate(
       () =>
         window.__motionResizeTest?.resizeCalls
@@ -1174,8 +1201,9 @@ export async function verifyMotionAndResize(
     expect(splitResize).not.toBeNull()
 
     // Re-entering Terminal mode via [ Chat | Terminal ] keeps the live attach stream alive
-    // without re-attaching, preserves unfocused peek (`engaged = false`), reflects remote
-    // width changes (`140` cols -> `Fit width`), and clicking the pill engages, fits, and hides the pill.
+    // without re-attaching; if another viewer resizes to 140 cols while hidden, Vela yields
+    // (`fitted = false`, `RESIZE(0, 0)`), reflects the remote width (`Fit width`), and clicking
+    // the pill re-fits and hides the pill.
     const t1AttachesBeforeKeepAlive = await page.evaluate(
       () =>
         window.__motionResizeTest?.attachCalls.filter(
@@ -1212,7 +1240,7 @@ export async function verifyMotionAndResize(
     expect(
       await termStage
         .getByRole('application', { name: 'Terminal' })
-        .getAttribute('data-terminal-engaged'),
+        .getAttribute('data-terminal-fitted'),
     ).toBe('true')
     const resizeCountAfterPill = await page.evaluate(
       () =>
@@ -1234,7 +1262,7 @@ export async function verifyMotionAndResize(
     )
     expect(expandedResize!.cols).toBeGreaterThan(splitResize!.cols)
 
-    // Unfocused terminal that already fits horizontally shows NO `Fit width` pill.
+    // Vertical-only overflow (60x40) keeps the Fit width pill available; once both width and height fit (60x20), the pill disappears.
     await viewModeGroup.getByText('Chat', { exact: true }).click()
     await termStage.waitFor({ state: 'hidden' })
     await page.evaluate(() =>
@@ -1247,11 +1275,24 @@ export async function verifyMotionAndResize(
     expect(
       await termStage
         .getByRole('application', { name: 'Terminal' })
-        .getAttribute('data-terminal-engaged'),
+        .getAttribute('data-terminal-fitted'),
     ).toBe('false')
+    await fitPill.waitFor()
+    expect(await fitPill.getAttribute('data-terminal-overflow-rows')).toBe('40')
+
+    await page.evaluate(() =>
+      window.__motionResizeTest?.emitTerminalPatch('t1', {
+        cols: 60,
+        rows: 20,
+      }),
+    )
+    await settleFrames(page)
     expect(await fitPill.count()).toBe(0)
     await page.evaluate(() =>
-      window.__motionResizeTest?.emitTerminalPatch('t1', { cols: 140 }),
+      window.__motionResizeTest?.emitTerminalPatch('t1', {
+        cols: 140,
+        rows: 40,
+      }),
     )
 
     // Switch back to Chat mode via [ Chat | Terminal ] segmented control.

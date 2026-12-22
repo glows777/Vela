@@ -6,7 +6,7 @@
 import type { Terminal } from '@xterm/xterm'
 import type { TerminalProfileSnapshot } from '../../shared/terminal-profile.ts'
 
-export const OVERFLOW_THRESHOLD_PX = 4
+const OVERFLOW_THRESHOLD_PX = 4
 const WRAP_BOTTOM_THRESHOLD_PX = 8
 const OVERLAY_SCROLLBAR_GUARD_PX = 14
 const TERMINAL_PROFILE_WAIT_MS = 250
@@ -43,6 +43,46 @@ export function formatCloseReason(
   return text ? `Disconnected: ${text}` : 'Disconnected'
 }
 
+export type TerminalOverflowInfo = {
+  cols: number
+  rows: number
+  horizontal: boolean
+  vertical: boolean
+}
+
+export function sameTerminalOverflow(
+  a: TerminalOverflowInfo | null,
+  b: TerminalOverflowInfo | null,
+): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return (
+    a.cols === b.cols &&
+    a.rows === b.rows &&
+    a.horizontal === b.horizontal &&
+    a.vertical === b.vertical
+  )
+}
+
+export function measureTerminalViewportOverflow(
+  wrap: Pick<
+    HTMLElement,
+    'clientWidth' | 'clientHeight' | 'scrollWidth' | 'scrollHeight'
+  > | null,
+  term: Pick<Terminal, 'cols' | 'rows'> | null,
+  ptySize: { cols: number; rows: number } | null,
+): TerminalOverflowInfo | null {
+  if (!wrap || !term || wrap.clientWidth <= 0 || wrap.clientHeight <= 0) {
+    return null
+  }
+  const horizontal = wrap.scrollWidth > wrap.clientWidth + OVERFLOW_THRESHOLD_PX
+  const vertical = wrap.scrollHeight > wrap.clientHeight + OVERFLOW_THRESHOLD_PX
+  if (!horizontal && !vertical) return null
+  const cols = ptySize?.cols ?? term.cols
+  const rows = ptySize?.rows ?? term.rows
+  return cols > 0 && rows > 0 ? { cols, rows, horizontal, vertical } : null
+}
+
 export type TerminalScrollSnapshot = {
   atBottom: boolean
   viewportY: number
@@ -55,16 +95,18 @@ export function captureTerminalScrollSnapshot(
   term: Pick<Terminal, 'buffer'> | null,
   wrap: Pick<HTMLElement, 'scrollTop' | 'scrollLeft'> | null,
   wrapAtBottom: boolean,
+  fitted = false,
 ): TerminalScrollSnapshot {
   const active = term?.buffer.active
   const baseY = active?.baseY ?? 0
   const viewportY = active?.viewportY ?? 0
+  const atBottom = viewportY >= baseY
   return {
-    atBottom: viewportY >= baseY,
+    atBottom,
     viewportY,
     wrapScrollTop: wrap?.scrollTop ?? 0,
     wrapScrollLeft: wrap?.scrollLeft ?? 0,
-    wrapAtBottom,
+    wrapAtBottom: fitted ? atBottom : wrapAtBottom,
   }
 }
 
@@ -76,9 +118,11 @@ export function restoreTerminalScrollOnShow(options: {
   wrap: Pick<HTMLElement, 'scrollTop' | 'scrollLeft'> | null
   saved: TerminalScrollSnapshot | null
   autoFocus: boolean
+  fitted: boolean
   stickWrapToBottom: { current: boolean }
   programmaticWrapScrollTop: { current: number | null }
-  engage: () => void
+  focusTerminal: () => void
+  fitInteractive: () => void
   scheduleWrapBottomScroll: () => void
   scheduleMeasureOverflow: () => void
 }): void {
@@ -87,9 +131,11 @@ export function restoreTerminalScrollOnShow(options: {
     wrap,
     saved,
     autoFocus,
+    fitted,
     stickWrapToBottom,
     programmaticWrapScrollTop,
-    engage,
+    focusTerminal,
+    fitInteractive,
     scheduleWrapBottomScroll,
     scheduleMeasureOverflow,
   } = options
@@ -98,20 +144,8 @@ export function restoreTerminalScrollOnShow(options: {
     term.refresh(0, Math.max(0, term.rows - 1))
   }
 
-  if (autoFocus) {
-    if (term && saved) {
-      if (saved.atBottom) {
-        stickWrapToBottom.current = true
-      } else {
-        term.scrollToLine(saved.viewportY)
-      }
-    }
-    engage()
-    term?.focus()
-    if (term && saved && !saved.atBottom) {
-      term.scrollToLine(saved.viewportY)
-    }
-    return
+  if (fitted) {
+    fitInteractive()
   }
 
   if (term && saved) {
@@ -121,21 +155,28 @@ export function restoreTerminalScrollOnShow(options: {
       term.scrollToLine(saved.viewportY)
     }
   }
-  if (wrap && saved) {
-    stickWrapToBottom.current = saved.wrapAtBottom
-    wrap.scrollLeft = saved.wrapScrollLeft
-    if (saved.wrapAtBottom) {
+
+  if (!fitted) {
+    if (wrap && saved) {
+      stickWrapToBottom.current = saved.wrapAtBottom
+      wrap.scrollLeft = saved.wrapScrollLeft
+      if (saved.wrapAtBottom) {
+        scheduleWrapBottomScroll()
+      } else if (Math.abs(wrap.scrollTop - saved.wrapScrollTop) > 1) {
+        programmaticWrapScrollTop.current = saved.wrapScrollTop
+        wrap.scrollTop = saved.wrapScrollTop
+      } else {
+        programmaticWrapScrollTop.current = null
+      }
+    } else if (stickWrapToBottom.current) {
       scheduleWrapBottomScroll()
-    } else if (Math.abs(wrap.scrollTop - saved.wrapScrollTop) > 1) {
-      programmaticWrapScrollTop.current = saved.wrapScrollTop
-      wrap.scrollTop = saved.wrapScrollTop
-    } else {
-      programmaticWrapScrollTop.current = null
     }
-  } else if (stickWrapToBottom.current) {
-    scheduleWrapBottomScroll()
+    scheduleMeasureOverflow()
   }
-  scheduleMeasureOverflow()
+
+  if (autoFocus) {
+    focusTerminal()
+  }
 }
 
 export function isViewportWrapAtBottom(metrics: {
@@ -198,6 +239,26 @@ export function isPointerOnViewportScrollbar(
     metrics.scrollWidth > metrics.clientWidth + 2 &&
     clientY >= innerBottom - OVERLAY_SCROLLBAR_GUARD_PX
   return verticalOverlay || horizontalOverlay
+}
+
+export function isPointerOnElementScrollbar(
+  wrap: HTMLElement,
+  clientX: number,
+  clientY: number,
+): boolean {
+  return isPointerOnViewportScrollbar(
+    {
+      rect: wrap.getBoundingClientRect(),
+      clientLeft: wrap.clientLeft,
+      clientTop: wrap.clientTop,
+      clientWidth: wrap.clientWidth,
+      clientHeight: wrap.clientHeight,
+      scrollWidth: wrap.scrollWidth,
+      scrollHeight: wrap.scrollHeight,
+    },
+    clientX,
+    clientY,
+  )
 }
 
 export function raceWithTimeout<T>(
