@@ -7,6 +7,15 @@ import {
   type IncrementalTokenState,
   tokenizeCodeIncremental,
 } from '../src/renderer/components/code-highlight-incremental.ts'
+import { languageFromPath } from '../src/renderer/inspector/files-helpers.ts'
+import {
+  ensureShikiLanguage,
+  highlightLinesAsync,
+  highlightLinesSync,
+  MAX_SHIKI_HIGHLIGHT_CHARS,
+  resolveShikiLanguage,
+  SUPPORTED_SHIKI_LANGUAGES,
+} from '../src/renderer/inspector/shiki-highlighter.ts'
 
 const reconstruct = (code: string, lang?: string) =>
   tokenizeCode(code, lang)
@@ -147,3 +156,128 @@ test('tokenizeCodeIncremental matches full tokenizeCode losslessly while reusing
     expect(sawReuse, `${lang} should reuse prefix tokens`).toBe(true)
   }
 })
+
+test('languageFromPath and resolveShikiLanguage resolve dotfiles, special filenames, and language aliases', () => {
+  expect(languageFromPath('Dockerfile')).toBe('docker')
+  expect(languageFromPath('ops/Dockerfile.prod')).toBe('docker')
+  expect(languageFromPath('deploy/app.dockerfile')).toBe('docker')
+  expect(languageFromPath('Makefile')).toBe('make')
+  expect(languageFromPath('GNUmakefile')).toBe('make')
+  expect(languageFromPath('rules/build.mk')).toBe('make')
+  expect(languageFromPath('.zshrc')).toBe('shellscript')
+  expect(languageFromPath('.bash_profile')).toBe('shellscript')
+  expect(languageFromPath('.env')).toBe('ini')
+  expect(languageFromPath('.env.production')).toBe('ini')
+  expect(languageFromPath('.gitignore')).toBe('ini')
+  expect(languageFromPath('app.properties')).toBe('ini')
+  expect(languageFromPath('Cargo.lock')).toBe('toml')
+  expect(languageFromPath('Cargo.toml')).toBe('toml')
+  expect(languageFromPath('Package.resolved')).toBe('json')
+  expect(languageFromPath('.prettierrc')).toBe('json')
+  expect(languageFromPath('tsconfig.app.json')).toBe('jsonc')
+  expect(languageFromPath('Podfile')).toBe('ruby')
+  expect(languageFromPath('Fastfile')).toBe('ruby')
+  expect(languageFromPath('Sources/App.swift')).toBe('swift')
+  expect(languageFromPath('native/bridge.mm')).toBe('objective-c')
+  expect(languageFromPath('include/foo.h')).toBe('c')
+  expect(languageFromPath('src/foo.cpp')).toBe('cpp')
+  expect(languageFromPath('src/Main.kt')).toBe('kotlin')
+  expect(languageFromPath('src/Page.astro')).toBe('astro')
+  expect(languageFromPath('src/App.vue')).toBe('vue')
+  expect(languageFromPath('src/App.svelte')).toBe('svelte')
+  expect(languageFromPath('schema.graphql')).toBe('graphql')
+  expect(languageFromPath('api/service.proto')).toBe('proto')
+  expect(languageFromPath('prisma/schema.prisma')).toBe('prisma')
+  expect(languageFromPath('src/main.zig')).toBe('zig')
+  expect(languageFromPath('Program.cs')).toBe('csharp')
+  expect(languageFromPath('lib/main.dart')).toBe('dart')
+  expect(languageFromPath('lib/app.exs')).toBe('elixir')
+  expect(languageFromPath('flake.nix')).toBe('nix')
+  expect(languageFromPath('Info.plist')).toBe('xml')
+  expect(languageFromPath('docs/intro.mdx')).toBe('mdx')
+  expect(languageFromPath('scripts/deploy.ps1')).toBe('powershell')
+  expect(languageFromPath('README')).toBe('text')
+  expect(languageFromPath('foo.')).toBe('text')
+  // Prototype property names must never leak Object.prototype methods
+  expect(languageFromPath('constructor')).toBe('text')
+  expect(languageFromPath('__proto__')).toBe('text')
+  expect(languageFromPath('src/foo.constructor')).toBe('constructor')
+  expect(languageFromPath('src/foo.toString')).toBe('tostring')
+
+  expect(resolveShikiLanguage('language-ts title="a.ts"')).toBe('typescript')
+  expect(resolveShikiLanguage('vela-ui')).toBe('jsx')
+  expect(resolveShikiLanguage('c++')).toBe('cpp')
+  expect(resolveShikiLanguage('objc')).toBe('objective-c')
+  expect(resolveShikiLanguage('c#')).toBe('csharp')
+  expect(resolveShikiLanguage('bash')).toBe('shellscript')
+  expect(resolveShikiLanguage('dockerfile')).toBe('docker')
+  expect(resolveShikiLanguage('unknown-ext')).toBeNull()
+  expect(resolveShikiLanguage('constructor')).toBeNull()
+  expect(resolveShikiLanguage('__proto__')).toBeNull()
+  expect(resolveShikiLanguage(languageFromPath('constructor'))).toBeNull()
+  expect(resolveShikiLanguage(languageFromPath('foo.toString'))).toBeNull()
+})
+
+test('pure-JS Shiki highlighter tokenizes TextMate grammars losslessly, caches sync hits, and guards oversized files', async () => {
+  const swift = [
+    'import Foundation',
+    'struct User: Codable {',
+    '  // greeting helper',
+    '  func greet(name: String) -> String {',
+    '    return "Hi \\(name)"',
+    '  }',
+    '}',
+  ].join('\n')
+
+  const swiftLines = await highlightLinesAsync(swift, 'Sources/User.swift', {
+    isPath: true,
+  })
+  expect(swiftLines.map((l) => l.spans.map((s) => s.text).join(''))).toEqual(
+    swift.split('\n'),
+  )
+  const swiftSpans = swiftLines.flatMap((l) => l.spans)
+  expect(swiftSpans).toContainEqual(
+    expect.objectContaining({ kind: 'kw', text: 'struct' }),
+  )
+  expect(swiftSpans).toContainEqual(
+    expect.objectContaining({ kind: 'type', text: 'User' }),
+  )
+  expect(swiftSpans).toContainEqual(
+    expect.objectContaining({ kind: 'fn', text: 'greet' }),
+  )
+  expect(swiftSpans).toContainEqual(
+    expect.objectContaining({ kind: 'cm', text: '// greeting helper' }),
+  )
+  expect(swiftSpans.some((s) => s.kind === 'str')).toBe(true)
+
+  // Synchronous hit returns the cached lines immediately without re-tokenizing
+  expect(highlightLinesSync(swift, 'swift')).toBe(swiftLines)
+
+  // TypeScript full cold line check (verifies tokenizeTimeLimit does not abort cold compile)
+  const ts =
+    'export async function greet(name: string, count = 42): Promise<boolean> {\n  return count > 0\n}'
+  const tsLines = await highlightLinesAsync(ts, 'typescript')
+  expect(tsLines[0]?.spans).toContainEqual(
+    expect.objectContaining({ kind: 'type', text: 'Promise' }),
+  )
+  expect(tsLines[0]?.spans).toContainEqual(
+    expect.objectContaining({ kind: 'num', text: '42' }),
+  )
+  expect(tsLines[1]?.spans).toContainEqual(
+    expect.objectContaining({ kind: 'kw', text: 'return' }),
+  )
+
+  // Oversized code bypasses Shiki cleanly
+  const oversized = 'const x = 1\n'.repeat(
+    Math.ceil(MAX_SHIKI_HIGHLIGHT_CHARS / 12) + 5,
+  )
+  expect(highlightLinesSync(oversized, 'typescript')).toBeNull()
+  const fallbackOversized = await highlightLinesAsync(oversized, 'typescript')
+  expect(fallbackOversized.length).toBeGreaterThan(1000)
+  expect(fallbackOversized[0]?.spans[0]?.kind).toBe('plain')
+
+  // Every curated grammar loads cleanly in the pure-JS engine without WASM
+  for (const lang of SUPPORTED_SHIKI_LANGUAGES) {
+    expect(await ensureShikiLanguage(lang), `load ${lang}`).toBe(true)
+  }
+}, 20_000)

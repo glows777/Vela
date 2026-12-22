@@ -113,6 +113,71 @@ describe('theme engine & curated presets', () => {
     assertWcagAA('high-contrast', baseThemeTokens('high-contrast'))
   })
 
+  test('mono Light and Dark syntax tokens pass WCAG AA on both code-bg and paper while keeping semantic chroma and monochrome UI chrome', () => {
+    const allSynKeys = [
+      'vela-syn-kw',
+      'vela-syn-fn',
+      'vela-syn-str',
+      'vela-syn-num',
+      'vela-syn-type',
+      'vela-syn-cm',
+      'vela-syn-op',
+    ] as const
+    const chromaticSynKeys = [
+      'vela-syn-kw',
+      'vela-syn-fn',
+      'vela-syn-str',
+      'vela-syn-num',
+      'vela-syn-type',
+    ] as const
+    const chromeKeys = [
+      'vela-white',
+      'vela-paper',
+      'vela-sidebar',
+      'vela-ink',
+      'vela-button',
+      'vela-nav-selected',
+    ] as const
+
+    for (const mode of ['light', 'dark'] as const) {
+      const mono = PRESET_TOKEN_OVERRIDES.mono[mode]
+      const codeBg = parseHexRgb(mono['vela-code-bg'])!
+      const paperBg = parseHexRgb(mono['vela-paper'])!
+      expect(codeBg).toBeDefined()
+      expect(paperBg).toBeDefined()
+
+      for (const key of allSynKeys) {
+        const hex = mono[key]
+        const fg = parseHexRgb(hex)!
+        expect(fg, `mono:${mode}:${key} valid hex`).toBeDefined()
+        expect(
+          contrastRatioRgb(fg, codeBg),
+          `mono:${mode} ${key} (${hex}) on vela-code-bg (${mono['vela-code-bg']})`,
+        ).toBeGreaterThanOrEqual(4.5)
+        expect(
+          contrastRatioRgb(fg, paperBg),
+          `mono:${mode} ${key} (${hex}) on vela-paper (${mono['vela-paper']})`,
+        ).toBeGreaterThanOrEqual(4.5)
+      }
+
+      for (const key of chromaticSynKeys) {
+        const { C } = hexToOklch(mono[key])
+        expect(
+          C,
+          `mono:${mode} ${key} (${mono[key]}) should be chromatic`,
+        ).toBeGreaterThan(0.05)
+      }
+
+      for (const key of chromeKeys) {
+        const { C } = hexToOklch(mono[key])
+        expect(
+          C,
+          `mono:${mode} UI chrome ${key} (${mono[key]}) must remain monochrome`,
+        ).toBeLessThan(0.01)
+      }
+    }
+  })
+
   test('custom OKLCH derivation guarantees WCAG AA for extreme hex seeds and 360-degree hue sweep', () => {
     const extremes = [
       '#ffee00',

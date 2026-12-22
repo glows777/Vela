@@ -17,13 +17,10 @@ import {
   Send,
   X,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { tokenizeCode } from '../components/code-highlight.ts'
-import { splitTokensIntoLines } from '../inspector/files-helpers.ts'
-import {
-  inspectorStyles as codeStyles,
-  SYNTAX_TOKEN_CLASS,
-} from '../inspector/inspector-styles.ts'
+import { useEffect, useRef, useState } from 'react'
+import { CodeLineSpans } from '../inspector/files-parts.tsx'
+import { inspectorStyles as codeStyles } from '../inspector/inspector-styles.ts'
+import { useHighlightedLines } from '../inspector/shiki-highlighter.ts'
 import { cn } from '../ui/cn.ts'
 import { CopyIcon } from '../ui/copy-icon.tsx'
 import { useAnchoredPopover } from '../ui/dialog.tsx'
@@ -496,10 +493,10 @@ export function ArtifactCodeView({
   sourceText: string
   language: string
 }) {
-  const highlightedLines = useMemo(() => {
-    if (!sourceText) return []
-    return splitTokensIntoLines(tokenizeCode(sourceText, language))
-  }, [sourceText, language])
+  const highlightedLines = useHighlightedLines(
+    sourceText || undefined,
+    language,
+  )
 
   return (
     <div className={codeStyles.codeScroll}>
@@ -514,20 +511,7 @@ export function ArtifactCodeView({
                 {line.lineNumber}
               </td>
               <td className={codeStyles.codeCell}>
-                {line.spans.length === 0
-                  ? ' '
-                  : line.spans.map((span) =>
-                      span.kind === 'plain' ? (
-                        <span key={span.key}>{span.text}</span>
-                      ) : (
-                        <span
-                          key={span.key}
-                          className={SYNTAX_TOKEN_CLASS[span.kind]}
-                        >
-                          {span.text}
-                        </span>
-                      ),
-                    )}
+                <CodeLineSpans spans={line.spans} />
               </td>
             </tr>
           ))}
