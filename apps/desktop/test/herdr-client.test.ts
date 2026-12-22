@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { HerdrClient } from '../src/main/herdr/client.ts'
 import {
+  encodeData,
   FRAME_AUTOMATIC_INPUT,
   FRAME_DATA,
   FRAME_FOCUS,
@@ -17,6 +18,7 @@ import {
 } from '../src/shared/herdr.ts'
 import {
   FakeHerdrCore,
+  HANDLED,
   makeTerminalRecord,
   waitFor,
 } from './herdr-fake-core.ts'
@@ -962,5 +964,80 @@ describe('HerdrClient', () => {
     await waitFor(() => ordered.includes('resize:120x30'))
     expect(ordered).toEqual(['data:A', 'data:old-grid-output', 'resize:120x30'])
     await orderedHandle.close()
+
+    // Same-chunk race: a size event arriving in the exact same socket chunk as the attach reply
+    // must be captured synchronously in onOpenResult and delivered after early paint flushes.
+    const sameChunkCore = trackCore(
+      new FakeHerdrCore({
+        attachResizeNotifications: false,
+        onRpc: (call, c) => {
+          if (call.method !== 'terminal.attach') return undefined
+          const ch = c.allocateChannel({ terminal: 't1', observe: false })
+          const earlyPaint = encodeData(ch, 'early-120x40')
+          const reply = encodeData(
+            0,
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: call.id,
+              result: {
+                channel: ch,
+                terminal: makeTerminalRecord('t1', { cols: 120, rows: 40 }),
+                automatic_input: true,
+                resize_notifications: false,
+              },
+            }),
+          )
+          const sizeEvent = encodeData(
+            c.eventChannel!,
+            `${JSON.stringify({
+              jsonrpc: '2.0',
+              method: 'event',
+              params: {
+                seq: 30,
+                type: 'size',
+                terminal: 't1',
+                data: { cols: 188, rows: 51 },
+              },
+            })}\n`,
+          )
+          c.sendRaw(Buffer.concat([earlyPaint, reply, sizeEvent]))
+          return HANDLED
+        },
+      }),
+    )
+    sameChunkCore.terminals.set(
+      't1',
+      makeTerminalRecord('t1', { cols: 120, rows: 40 }),
+    )
+    await sameChunkCore.listen()
+    const raceClient = trackClient(
+      new HerdrClient({
+        socketPath: sameChunkCore.socketPath,
+        attachFlushMs: 500,
+      }),
+    )
+    raceClient.start()
+    await waitFor(() => raceClient.getSnapshot().connection === 'connected')
+
+    const raceOrder: string[] = []
+    const raceHandle = await raceClient.attach(
+      {
+        terminal: 't1',
+        cols: 0,
+        rows: 0,
+        observe: false,
+        resizeNotifications: true,
+        resumed: true,
+      },
+      {
+        onData: (chunk) => raceOrder.push(`data:${dec.decode(chunk)}`),
+        onResize: (cols, rows) => raceOrder.push(`resize:${cols}x${rows}`),
+      },
+    )
+    expect(raceHandle.terminal.cols).toBe(120)
+    expect(raceHandle.terminal.rows).toBe(40)
+    await waitFor(() => raceOrder.includes('resize:188x51'))
+    expect(raceOrder).toEqual(['data:early-120x40', 'resize:188x51'])
+    await raceHandle.close()
   })
 })

@@ -118,8 +118,12 @@ export class AttachSizeRegistry {
   ): Promise<HerdrAttachHandle> {
     let unregister: (() => void) | null = null
     let closed = false
+    let activated = false
+    let flushData: (() => void) | null = null
+    const pendingSizes: Array<{ cols: number; rows: number }> = []
     const release = () => {
       closed = true
+      pendingSizes.length = 0
       unregister?.()
       unregister = null
     }
@@ -137,35 +141,62 @@ export class AttachSizeRegistry {
         wrappedHandlers,
         flushMs,
         maxBytes,
-      ).then(({ handle, activate, flush }) => {
-        if (
-          !closed &&
-          opts.resizeNotifications === true &&
-          !handle.resizeNotifications &&
-          handlers.onResize
-        ) {
+        (reply, flush) => {
+          if (
+            closed ||
+            opts.resizeNotifications !== true ||
+            reply.resize_notifications === true ||
+            !handlers.onResize
+          ) {
+            return
+          }
+          const terminal = normalizeTerminal(reply.terminal)
+          if (!terminal) return
+          flushData = flush
           const onResize = handlers.onResize
           const address = qualifyHerdrTerminalAddress(
-            handle.terminal.address,
+            terminal.address,
             terminalMachineOf(opts.terminal) ?? undefined,
           )
           unregister = this.add(address, (cols, rows) => {
+            if (closed) return
+            if (!activated) {
+              pendingSizes.push({ cols, rows })
+              return
+            }
             flush()
             onResize(cols, rows)
           })
-        }
-        const tracked: HerdrAttachHandle = unregister
-          ? {
-              ...handle,
-              close: () => {
-                release()
-                return handle.close()
-              },
+        },
+      ).then(
+        ({ handle, activate }) => {
+          const tracked: HerdrAttachHandle = unregister
+            ? {
+                ...handle,
+                close: () => {
+                  release()
+                  return handle.close()
+                },
+              }
+            : handle
+          resolve(tracked)
+          queueMicrotask(() => {
+            activate()
+            activated = true
+            if (closed || pendingSizes.length === 0) return
+            const queued = pendingSizes.splice(0)
+            flushData?.()
+            for (const size of queued) {
+              if (closed) break
+              handlers.onResize?.(size.cols, size.rows)
             }
-          : handle
-        resolve(tracked)
-        queueMicrotask(activate)
-      }, reject)
+          })
+        },
+        (cause) => {
+          release()
+          reject(cause)
+        },
+      )
     })
   }
 }
@@ -411,28 +442,31 @@ export async function execMachine(
   }
 }
 
+type AttachReplyPayload = {
+  channel: number
+  terminal: unknown
+  automatic_input?: boolean
+  resize_notifications?: boolean
+}
+
 async function openTerminalAttach(
   transport: HerdrTransport,
   opts: HerdrAttachOptions,
   handlers: HerdrAttachHandlers,
   flushMs: number,
   maxBytes: number,
+  onOpenResult?: (reply: AttachReplyPayload, flush: () => void) => void,
 ): Promise<{
   handle: HerdrAttachHandle
   activate: () => void
-  flush: () => void
 }> {
   const coalescer = new ChunkCoalescer(
     (data) => handlers.onData(data),
     flushMs,
     maxBytes,
   )
-  const reply = await transport.openStream<{
-    channel: number
-    terminal: unknown
-    automatic_input?: boolean
-    resize_notifications?: boolean
-  }>(
+  const flush = () => coalescer.flush()
+  const reply = await transport.openStream<AttachReplyPayload>(
     'terminal.attach',
     {
       terminal: opts.terminal,
@@ -446,19 +480,22 @@ async function openTerminalAttach(
     {
       onData: (payload) => coalescer.push(payload),
       onResize: (cols, rows) => {
-        coalescer.flush()
+        flush()
         handlers.onResize?.(cols, rows)
       },
       onSizeControl: (cols, rows, leads) => {
-        coalescer.flush()
+        flush()
         handlers.onMode?.(leads ? 'interactive' : 'observe', cols, rows)
       },
       onClose: (reason) => {
-        coalescer.flush()
+        flush()
         handlers.onClose?.(reason)
       },
     },
-    { deferEarly: true },
+    {
+      deferEarly: true,
+      onOpenResult: (result) => onOpenResult?.(result, flush),
+    },
   )
   const terminal = normalizeTerminal(reply.terminal)
   if (!terminal) {
@@ -489,6 +526,5 @@ async function openTerminalAttach(
       },
     },
     activate: () => transport.activateStream(channel),
-    flush: () => coalescer.flush(),
   }
 }
