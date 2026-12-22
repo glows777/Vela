@@ -117,7 +117,11 @@ export function ArtifactsPanel({
   } | null>(null)
   const handle =
     active && registered?.id === active.id ? registered.handle : null
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<
+    | { key: 'artifacts.error.previewServiceUnavailable' }
+    | { text: string }
+    | null
+  >(null)
   const [actionNotice, setActionNotice] = useState<string | null>(null)
   const [workspaceText, setWorkspaceText] = useState<{
     key: string
@@ -206,7 +210,7 @@ export function ArtifactsPanel({
     const bridge = vela?.artifacts
     if (typeof bridge?.register !== 'function') {
       setRegistered(null)
-      setLoadError(t('artifacts.error.previewServiceUnavailable'))
+      setLoadError({ key: 'artifacts.error.previewServiceUnavailable' })
       return
     }
     const registerInput = buildArtifactRegisterInput(scope, current)
@@ -232,7 +236,7 @@ export function ArtifactsPanel({
       (cause) => {
         if (!cancelled) {
           setRegistered(null)
-          setLoadError(errorMessage(cause))
+          setLoadError({ text: errorMessage(cause) })
         }
       },
     )
@@ -243,7 +247,7 @@ export function ArtifactsPanel({
         void bridge.revoke(registeredToken).catch(() => {})
       }
     }
-  }, [scope, registrationKey, t])
+  }, [scope, registrationKey])
 
   const workspaceTextKey =
     active?.source.kind === 'workspace' && artifactHasSourceCode(active.kind)
@@ -282,7 +286,7 @@ export function ArtifactsPanel({
           }
         },
         (cause) => {
-          if (!cancelled) setLoadError(errorMessage(cause))
+          if (!cancelled) setLoadError({ text: errorMessage(cause) })
         },
       )
     return () => {
@@ -653,7 +657,9 @@ export function ArtifactsPanel({
       >
         {loadError ? (
           <div className={codeStyles.alert} role="alert">
-            <span>{loadError}</span>
+            <span>
+              {'key' in loadError ? t(loadError.key) : loadError.text}
+            </span>
           </div>
         ) : null}
 

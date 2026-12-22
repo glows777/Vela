@@ -500,6 +500,35 @@ export function ArtifactErrorStrip({
   )
 }
 
+type ArtifactLoadErrorKey =
+  | 'artifacts.error.previewServiceUnavailable'
+  | 'artifacts.error.mcpServiceUnavailable'
+  | 'artifacts.error.openArtifactServiceUnavailable'
+  | 'artifacts.error.previewUrlDisallowed'
+
+export type ArtifactLoadError = { key: ArtifactLoadErrorKey } | { text: string }
+
+/** Shared loading / error status view for sandboxed artifact stage subcomponents. */
+export function ArtifactStageFallback({
+  loadError,
+}: {
+  loadError: ArtifactLoadError | null
+}) {
+  const { t } = useI18n()
+  if (loadError) {
+    return (
+      <div className={codeStyles.alert} role="alert">
+        <span>{'key' in loadError ? t(loadError.key) : loadError.text}</span>
+      </div>
+    )
+  }
+  return (
+    <div className="flex flex-1 items-center justify-center p-6 text-[12px] text-muted">
+      {t('artifacts.loadingPreview')}
+    </div>
+  )
+}
+
 /** Syntax-highlighted line-numbered source code view for `<ArtifactsPanel />`. */
 export function ArtifactCodeView({
   title,

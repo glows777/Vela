@@ -17,9 +17,12 @@ import {
 } from '../../shared/open-artifacts.ts'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
-import { inspectorStyles as codeStyles } from '../inspector/inspector-styles.ts'
 import { vela } from '../vela.ts'
 import type { ArtifactFeedbackOutcome } from './artifact-context.tsx'
+import {
+  type ArtifactLoadError,
+  ArtifactStageFallback,
+} from './artifact-stage-controls.tsx'
 import {
   setActiveOpenArtifactForScope,
   subscribeOpenArtifactsShellEvents,
@@ -84,8 +87,10 @@ export function OpenArtifactStage({
     result: OpenArtifactsViewResult
   } | null>(null)
   const viewResult = loaded?.key === requestKey ? loaded.result : null
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<ArtifactLoadError | null>(null)
   const viewTicketRef = useRef<string | null>(null)
+  const tRef = useRef(t)
+  tRef.current = t
   const callbacksRef = useRef({
     onViewUrlChange,
     onSendFeedback,
@@ -116,7 +121,7 @@ export function OpenArtifactStage({
     const bridge = vela?.openArtifacts
     if (typeof bridge?.view !== 'function') {
       setLoaded(null)
-      setLoadError(t('artifacts.error.openArtifactServiceUnavailable'))
+      setLoadError({ key: 'artifacts.error.openArtifactServiceUnavailable' })
       callbacksRef.current.onViewUrlChange?.(fallbackViewUrl)
       return
     }
@@ -130,7 +135,7 @@ export function OpenArtifactStage({
       (result) => {
         if (cancelled) return
         if (!isSafeEmbedUrl(result.embedUrl)) {
-          setLoadError(t('artifacts.error.previewUrlDisallowed'))
+          setLoadError({ key: 'artifacts.error.previewUrlDisallowed' })
           return
         }
         viewTicketRef.current = result.view ?? null
@@ -142,7 +147,7 @@ export function OpenArtifactStage({
       (cause) => {
         if (!cancelled) {
           setLoaded(null)
-          setLoadError(errorMessage(cause))
+          setLoadError({ text: errorMessage(cause) })
         }
       },
     )
@@ -151,7 +156,7 @@ export function OpenArtifactStage({
       cancelled = true
       viewTicketRef.current = null
     }
-  }, [url, requestKey, fallbackViewUrl, t])
+  }, [url, requestKey, fallbackViewUrl])
 
   // Sync live Light/Dark/accent theme into the active Shell view.
   useEffect(() => {
@@ -190,8 +195,8 @@ export function OpenArtifactStage({
           (outcome) =>
             callbacksRef.current.onNotice?.(
               outcome === 'drafted'
-                ? t('artifacts.feedback.drafted')
-                : t('artifacts.feedback.sent'),
+                ? tRef.current('artifacts.feedback.drafted')
+                : tRef.current('artifacts.feedback.sent'),
             ),
           (cause) => callbacksRef.current.onNotice?.(errorMessage(cause)),
         )
@@ -209,22 +214,10 @@ export function OpenArtifactStage({
         callbacksRef.current.onClose?.()
       }
     })
-  }, [viewResult?.view, t])
+  }, [viewResult?.view])
 
-  if (loadError) {
-    return (
-      <div className={codeStyles.alert} role="alert">
-        <span>{loadError}</span>
-      </div>
-    )
-  }
-
-  if (!viewResult) {
-    return (
-      <div className="flex flex-1 items-center justify-center p-6 text-[12px] text-muted">
-        {t('artifacts.loadingPreview')}
-      </div>
-    )
+  if (loadError || !viewResult) {
+    return <ArtifactStageFallback loadError={loadError} />
   }
 
   return (

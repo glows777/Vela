@@ -63,6 +63,8 @@ export function McpAppFrame(props: McpAppFrameProps) {
   const controllerRef = useRef<McpAppBridgeController | null>(null)
   const callbacksRef = useRef(props)
   callbacksRef.current = props
+  const tRef = useRef(t)
+  tRef.current = t
 
   const [height, setHeight] = useState(DEFAULT_FRAME_HEIGHT)
   const [approvals, setApprovals] = useState<PendingApproval[]>([])
@@ -72,7 +74,9 @@ export function McpAppFrame(props: McpAppFrameProps) {
 
   useEffect(() => {
     if (!safeUrl) {
-      callbacksRef.current.onError?.(t('artifacts.error.previewUrlDisallowed'))
+      callbacksRef.current.onError?.(
+        tRef.current('artifacts.error.previewUrlDisallowed'),
+      )
       return
     }
     const contentWindow = iframeRef.current?.contentWindow
@@ -139,7 +143,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
       setApprovals([])
       void active?.dispose()
     }
-  }, [handle, safeUrl, t])
+  }, [handle, safeUrl])
 
   useEffect(() => {
     controllerRef.current?.setTheme(theme)

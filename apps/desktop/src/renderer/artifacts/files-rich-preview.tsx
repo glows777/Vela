@@ -58,7 +58,11 @@ export function FilesRichPreview({
     key: string
     handle: ArtifactSessionHandle
   } | null>(null)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<
+    | { key: 'artifacts.error.previewServiceUnavailable' }
+    | { text: string }
+    | null
+  >(null)
   const [loadingHandle, setLoadingHandle] = useState(needsProtocol)
   const handle = registered?.key === requestKey ? registered.handle : null
   const iframeRef = useRef<HTMLIFrameElement>(null)
@@ -75,7 +79,7 @@ export function FilesRichPreview({
     const bridge = vela?.artifacts
     if (typeof bridge?.register !== 'function') {
       setRegistered(null)
-      setLoadError(t('artifacts.error.previewServiceUnavailable'))
+      setLoadError({ key: 'artifacts.error.previewServiceUnavailable' })
       setLoadingHandle(false)
       return
     }
@@ -108,7 +112,7 @@ export function FilesRichPreview({
         (cause) => {
           if (!cancelled) {
             setRegistered(null)
-            setLoadError(errorMessage(cause))
+            setLoadError({ text: errorMessage(cause) })
             setLoadingHandle(false)
           }
         },
@@ -120,7 +124,7 @@ export function FilesRichPreview({
         void bridge.revoke(token).catch(() => {})
       }
     }
-  }, [needsProtocol, targetKey, path, requestKey, t])
+  }, [needsProtocol, targetKey, path, requestKey])
 
   const syncIframeTheme = useCallback(() => {
     const win = iframeRef.current?.contentWindow
@@ -192,7 +196,7 @@ export function FilesRichPreview({
   if (loadError) {
     return (
       <div className={styles.alert} role="alert">
-        <span>{loadError}</span>
+        <span>{'key' in loadError ? t(loadError.key) : loadError.text}</span>
       </div>
     )
   }
