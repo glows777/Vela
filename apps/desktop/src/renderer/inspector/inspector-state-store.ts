@@ -52,6 +52,7 @@ export interface CommitPanelState {
 interface ScopedInspectorEntry {
   herdr?: HerdrTabState
   projectOpen?: boolean
+  projectMaximized?: boolean
   files?: FilesPanelState
   change?: ChangePanelState
   commit?: CommitPanelState
@@ -127,6 +128,7 @@ export function pruneHerdrInspectorScopes(
     | {
         connection: string
         terminals: readonly { address: string }[]
+        machines?: readonly { name: string; state: string }[]
       }
     | undefined,
   keepAddresses?: readonly (string | undefined)[],
@@ -141,14 +143,25 @@ export function pruneHerdrInspectorScopes(
       if (address) live.add(address)
     }
   }
+  const disconnectedMachines = new Set<string>()
+  if (snapshot.machines) {
+    for (const machine of snapshot.machines) {
+      if (machine.name && machine.state !== 'connected') {
+        disconnectedMachines.add(machine.name)
+      }
+    }
+  }
   let removed = 0
   for (const key of Array.from(scopes.keys())) {
     if (!key.startsWith(HERDR_SCOPE_PREFIX)) continue
     const address = key.slice(HERDR_SCOPE_PREFIX.length)
-    if (!live.has(address)) {
-      scopes.delete(key)
-      removed += 1
+    if (live.has(address)) continue
+    const slash = address.indexOf('/')
+    if (slash > 0 && disconnectedMachines.has(address.slice(0, slash))) {
+      continue
     }
+    scopes.delete(key)
+    removed += 1
   }
   return removed
 }
@@ -192,6 +205,21 @@ export function setProjectInspectorOpen(scopeKey: string, open: boolean): void {
   upsertScope(scopeKey, (entry) => ({
     ...entry,
     projectOpen: open,
+    ...(open ? {} : { projectMaximized: false }),
+  }))
+}
+
+export function getProjectInspectorMaximized(scopeKey: string): boolean {
+  return scopes.get(scopeKey)?.projectMaximized ?? false
+}
+
+export function setProjectInspectorMaximized(
+  scopeKey: string,
+  maximized: boolean,
+): void {
+  upsertScope(scopeKey, (entry) => ({
+    ...entry,
+    projectMaximized: maximized,
   }))
 }
 

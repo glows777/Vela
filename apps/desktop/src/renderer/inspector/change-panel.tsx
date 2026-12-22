@@ -170,11 +170,11 @@ export function ChangePanel({
       appliedInitialKeyRef.current = undefined
       return
     }
+    const key = `${targetKey}:${initialPath}`
+    if (appliedInitialKeyRef.current === key) return
     setScope('working')
     patchChangePanelState(activeTargetKeyRef.current, { scope: 'working' })
     if (!status) return
-    const key = `${targetKey}:${initialPath}`
-    if (appliedInitialKeyRef.current === key) return
     appliedInitialKeyRef.current = key
     const match =
       status.files.find((f) => !f.staged && f.path === initialPath) ??

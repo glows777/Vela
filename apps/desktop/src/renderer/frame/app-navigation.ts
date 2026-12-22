@@ -205,7 +205,8 @@ export function useAppNavigation(
     setPanel,
     sessions,
   )
-  const { setInspectorOpen, setFullViewState } = inspector
+  const { setInspectorOpen, closeProjectInspector, setFullViewState } =
+    inspector
 
   const navigate = useCallback(
     (next: View, onProceed?: () => void, options?: NavigateOptions) => {
@@ -350,14 +351,30 @@ export function useAppNavigation(
               : { open: true },
           )
           if (entry.view.name === 'project') {
-            void loadProject(entry.view.projectId)
+            const { projectId } = entry.view
+            if (validSessionId) {
+              const targetProject = snap.projects.find(
+                (item) => item.id === projectId,
+              )
+              const hubId =
+                targetProject?.channel === 'local'
+                  ? targetProject.hubSessionId
+                  : targetProject?.sessionId
+              if (
+                validSessionId !== hubId &&
+                snap.sessions[validSessionId]?.isHub !== true
+              ) {
+                closeProjectInspector(projectId, hubId)
+              }
+            }
+            void loadProject(projectId)
           }
         },
         { recordHistory: false },
       )
       return true
     },
-    [navigate, setFullViewState, setPanel],
+    [navigate, closeProjectInspector, setFullViewState, setPanel],
   )
 
   const goBack = useCallback(() => stepHistory(-1), [stepHistory])
@@ -371,7 +388,7 @@ export function useAppNavigation(
         .then((created) => {
           const dest = destination.current
           if (dest.name !== 'project' || dest.projectId !== projectId) return
-          setInspectorOpen(false)
+          closeProjectInspector(projectId)
           setFullViewState(undefined)
           requestSessionFocus(created.sessionId)
           onOpened(created.sessionId)
@@ -381,7 +398,7 @@ export function useAppNavigation(
           creatingRef.current = false
         })
     },
-    [setInspectorOpen, setFullViewState],
+    [closeProjectInspector, setFullViewState],
   )
 
   return {

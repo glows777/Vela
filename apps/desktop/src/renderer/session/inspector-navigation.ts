@@ -99,6 +99,10 @@ export function useInspectorNavigation(
   scopeKeyRef.current = scopeKey
   const inspectorOpenRef = useRef(inspectorOpen)
   inspectorOpenRef.current = inspectorOpen
+  const sessionsRef = useRef(sessions)
+  sessionsRef.current = sessions
+  const targetRef = useRef(target)
+  targetRef.current = target
 
   useEffect(() => {
     if (scopeKey) touchInspectorScope(scopeKey)
@@ -114,6 +118,42 @@ export function useInspectorNavigation(
     }
     setInspectorOpenState(resolved)
   }, [])
+
+  const closeProjectInspector = useCallback(
+    (
+      targetProjectId: string,
+      targetHubId?: string,
+      openingSessionId?: string,
+    ) => {
+      if (!targetProjectId) return
+      if (
+        openingSessionId &&
+        targetRef.current?.projectId === targetProjectId &&
+        targetRef.current.sessionId === openingSessionId
+      ) {
+        return
+      }
+      const resolvedHubId =
+        targetHubId ??
+        Object.values(sessionsRef.current ?? {}).find(
+          (s) => s.projectId === targetProjectId && s.isHub,
+        )?.sessionId
+      const primaryKey = resolvedHubId ?? targetProjectId
+      const keys = resolvedHubId
+        ? [resolvedHubId, targetProjectId]
+        : [targetProjectId]
+      for (const key of keys) {
+        if (key === primaryKey || getProjectInspectorOpen(key) !== undefined) {
+          setProjectInspectorOpen(key, false)
+        }
+      }
+      if (scopeKeyRef.current && keys.includes(scopeKeyRef.current)) {
+        inspectorOpenRef.current = false
+        setInspectorOpenState(false)
+      }
+    },
+    [],
+  )
 
   const select = useCallback(
     (next: InspectorTab) => {
@@ -143,6 +183,7 @@ export function useInspectorNavigation(
   return {
     inspectorOpen,
     setInspectorOpen,
+    closeProjectInspector,
     fullViewSessionId,
     setFullViewState: setTarget,
     setProjectFullViewSession,

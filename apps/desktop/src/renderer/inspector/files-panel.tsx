@@ -291,6 +291,7 @@ export function FilesPanel({
     void revision
     const gen = ++treeGenRef.current
     setDirErrors({})
+    setLoadingDirs(new Set(['', ...expandedDirsRef.current]))
     loadDirectory('', gen)
     for (const dir of expandedDirsRef.current) loadDirectory(dir, gen)
   }, [targetKey, revision, loadDirectory])
@@ -426,7 +427,7 @@ export function FilesPanel({
       ? `q:${trimmedQuery}`
       : 'tree'
   const treeReady = dirtyOnly
-    ? true
+    ? dirtyEntries.length > 0
     : trimmedQuery
       ? !searchState.loading
       : '' in dirEntries && loadingDirs.size === 0

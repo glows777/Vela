@@ -364,6 +364,7 @@ export function useHerdrDrawerController({
           ? terminal.address
           : stateRef.current.selectedAddress
       setSelectedAddress(nextSelected)
+      if (address === terminal.address) return
       commitState({
         selectedAddress: nextSelected,
         lastSpaceTerminalAddress: nextLastSpace,

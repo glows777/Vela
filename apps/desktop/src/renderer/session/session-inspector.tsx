@@ -34,6 +34,10 @@ import { shortHomePath, visibleMessages } from '../format.ts'
 import { ChangePanel } from '../inspector/change-panel.tsx'
 import { CommitPanel } from '../inspector/commit-panel.tsx'
 import { FilesPanel } from '../inspector/files-panel.tsx'
+import {
+  getProjectInspectorMaximized,
+  setProjectInspectorMaximized,
+} from '../inspector/inspector-state-store.ts'
 import { compactDesktopSession, inspectDesktopSession } from '../owner-api.ts'
 import type { Snapshot } from '../store.ts'
 import { errorMessage, shallowEqual, useStoreSelector } from '../store.ts'
@@ -135,7 +139,31 @@ export function SessionInspector({
   const [compacting, setCompacting] = useState(false)
   const [compactNote, setCompactNote] = useState('')
   const [error, setError] = useState('')
-  const [maximized, setMaximized] = useState(false)
+  const [maximizedState, setMaximizedState] = useState(() =>
+    getProjectInspectorMaximized(session.sessionId),
+  )
+  const [trackedMaxSessionId, setTrackedMaxSessionId] = useState(
+    session.sessionId,
+  )
+  const maximized =
+    trackedMaxSessionId !== session.sessionId
+      ? getProjectInspectorMaximized(session.sessionId)
+      : maximizedState
+  if (trackedMaxSessionId !== session.sessionId) {
+    setTrackedMaxSessionId(session.sessionId)
+    setMaximizedState(maximized)
+  }
+  const updateMaximized = useCallback(
+    (next: boolean) => {
+      setMaximizedState(next)
+      setProjectInspectorMaximized(session.sessionId, next)
+    },
+    [session.sessionId],
+  )
+  const handleClose = useCallback(() => {
+    updateMaximized(false)
+    onClose()
+  }, [updateMaximized, onClose])
   const [gitStatusMap, setGitStatusMap] = useState<
     ReadonlyMap<string, WorkspaceFileStatusCode>
   >(() => new Map())
@@ -336,9 +364,9 @@ export function SessionInspector({
     (relPath: string) => {
       if (onMentionFile) onMentionFile(relPath)
       else appendSessionFileMention(session.sessionId, relPath)
-      setMaximized(false)
+      updateMaximized(false)
     },
-    [onMentionFile, session.sessionId],
+    [onMentionFile, session.sessionId, updateMaximized],
   )
 
   useEffect(() => {
@@ -406,7 +434,7 @@ export function SessionInspector({
               aria-pressed={maximized}
               title={maximized ? 'Restore split' : 'Expand'}
               onMouseDown={(event) => event.preventDefault()}
-              onClick={() => setMaximized((prev) => !prev)}
+              onClick={() => updateMaximized(!maximized)}
             >
               {maximized ? (
                 <Minimize2 size={13.5} aria-hidden="true" />
@@ -419,7 +447,7 @@ export function SessionInspector({
               className={styles.closeBtn}
               aria-label="Close inspector"
               title="Close inspector"
-              onClick={onClose}
+              onClick={handleClose}
             >
               <X size={15} aria-hidden="true" />
             </button>
