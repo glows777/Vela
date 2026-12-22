@@ -197,6 +197,12 @@ test('languageFromPath and resolveShikiLanguage resolve dotfiles, special filena
   expect(languageFromPath('docs/intro.mdx')).toBe('mdx')
   expect(languageFromPath('scripts/deploy.ps1')).toBe('powershell')
   expect(languageFromPath('README')).toBe('text')
+  expect(languageFromPath('foo.')).toBe('text')
+  // Prototype property names must never leak Object.prototype methods
+  expect(languageFromPath('constructor')).toBe('text')
+  expect(languageFromPath('__proto__')).toBe('text')
+  expect(languageFromPath('src/foo.constructor')).toBe('constructor')
+  expect(languageFromPath('src/foo.toString')).toBe('tostring')
 
   expect(resolveShikiLanguage('language-ts title="a.ts"')).toBe('typescript')
   expect(resolveShikiLanguage('vela-ui')).toBe('jsx')
@@ -206,6 +212,10 @@ test('languageFromPath and resolveShikiLanguage resolve dotfiles, special filena
   expect(resolveShikiLanguage('bash')).toBe('shellscript')
   expect(resolveShikiLanguage('dockerfile')).toBe('docker')
   expect(resolveShikiLanguage('unknown-ext')).toBeNull()
+  expect(resolveShikiLanguage('constructor')).toBeNull()
+  expect(resolveShikiLanguage('__proto__')).toBeNull()
+  expect(resolveShikiLanguage(languageFromPath('constructor'))).toBeNull()
+  expect(resolveShikiLanguage(languageFromPath('foo.toString'))).toBeNull()
 })
 
 test('pure-JS Shiki highlighter tokenizes TextMate grammars losslessly, caches sync hits, and guards oversized files', async () => {
