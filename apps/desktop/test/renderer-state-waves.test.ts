@@ -1,4 +1,4 @@
-import { test } from 'bun:test'
+import { expect, test } from 'bun:test'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { Page } from 'playwright'
@@ -125,4 +125,126 @@ test('Settings › Mobile preserves unsaved Bark/Lark URL & secret drafts across
     './mobile-bridge-settings-renderer.ts'
   )
   await verifyMobileBridgeSettingsUi(page, initialSettings, openRenderer)
+}, 20_000)
+
+test('macOS uses transparent hover-reveal thin scrollbars while preserving high-contrast, terminal, and non-macOS rules (#1141)', async () => {
+  const script = await page.addInitScript((settings) => {
+    window.vela = {
+      ...window.vela,
+      settings: async () => settings,
+      channels: async () => [{ name: 'local', description: 'Local' }],
+      connection: async () => ({ connected: true }),
+      projects: async () => [],
+      sessions: async () => [],
+      listDrivers: async () => [{ id: 'vela', available: true }],
+      driverModels: async () => ({ models: [], thinkingLevels: [] }),
+      listApprovals: async () => [],
+      listEnvironments: async () => [],
+      onEvent: () => () => {},
+    }
+  }, initialSettings)
+  try {
+    await openRenderer()
+    await page.evaluate(() => {
+      document.documentElement.dataset.platform = 'mac'
+      document.documentElement.dataset.theme = 'light'
+    })
+
+    const sidebarScroll = page.locator(
+      'aside[aria-label="Sidebar"] .overflow-y-auto',
+    )
+    const main = page.locator('main').first()
+    await sidebarScroll.waitFor()
+
+    // Move pointer away from scrollable regions for idle check.
+    await page.mouse.move(1, 1)
+    const idle = await page.evaluate(() => {
+      const sb = document.querySelector<HTMLElement>(
+        'aside[aria-label="Sidebar"] .overflow-y-auto',
+      )!
+      const cs = getComputedStyle(sb)
+      return {
+        width: cs.scrollbarWidth,
+        color: cs.scrollbarColor,
+      }
+    })
+    expect(idle.width).toBe('thin')
+    expect(idle.color).toBe('rgba(0, 0, 0, 0) rgba(0, 0, 0, 0)')
+
+    // Hovering the sidebar reveals a translucent thumb with transparent track without revealing unhovered main.
+    const sbBox = await sidebarScroll.boundingBox()
+    expect(sbBox).not.toBeNull()
+    await page.mouse.move(sbBox!.x + sbBox!.width / 2, sbBox!.y + 20)
+    const hovered = await page.evaluate(() => {
+      const sb = document.querySelector<HTMLElement>(
+        'aside[aria-label="Sidebar"] .overflow-y-auto',
+      )!
+      const m = document.querySelector<HTMLElement>('main')!
+      return {
+        sbColor: getComputedStyle(sb).scrollbarColor,
+        mainColor: getComputedStyle(m).scrollbarColor,
+      }
+    })
+    expect(hovered.sbColor).not.toBe('rgba(0, 0, 0, 0) rgba(0, 0, 0, 0)')
+    expect(hovered.sbColor.endsWith('rgba(0, 0, 0, 0)')).toBe(true)
+    expect(hovered.mainColor).toBe('rgba(0, 0, 0, 0) rgba(0, 0, 0, 0)')
+
+    // High-contrast mode (explicit and media query) keeps scrollbars visible even when idle.
+    await page.mouse.move(1, 1)
+    const hcIdle = await page.evaluate(() => {
+      document.documentElement.dataset.theme = 'high-contrast'
+      const sb = document.querySelector<HTMLElement>(
+        'aside[aria-label="Sidebar"] .overflow-y-auto',
+      )!
+      const color = getComputedStyle(sb).scrollbarColor
+      document.documentElement.dataset.theme = 'light'
+      return color
+    })
+    expect(hcIdle).not.toBe('rgba(0, 0, 0, 0) rgba(0, 0, 0, 0)')
+    expect(hcIdle.endsWith('rgba(0, 0, 0, 0)')).toBe(true)
+
+    await page.emulateMedia({ contrast: 'more' })
+    const mediaHcIdle = await page.evaluate(() => {
+      const sb = document.querySelector<HTMLElement>(
+        'aside[aria-label="Sidebar"] .overflow-y-auto',
+      )!
+      return getComputedStyle(sb).scrollbarColor
+    })
+    await page.emulateMedia({ contrast: 'no-preference' })
+    expect(mediaHcIdle).not.toBe('rgba(0, 0, 0, 0) rgba(0, 0, 0, 0)')
+    expect(mediaHcIdle.endsWith('rgba(0, 0, 0, 0)')).toBe(true)
+
+    // Component/utility overrides (.vela-terminal-scroll and [scrollbar-width:none]) remain intact.
+    const overrides = await page.evaluate(() => {
+      const term = document.createElement('div')
+      term.className = 'vela-terminal-scroll'
+      const hidden = document.createElement('div')
+      hidden.className = '[scrollbar-width:none]'
+      document.body.append(term, hidden)
+      const result = {
+        termColor: getComputedStyle(term).scrollbarColor,
+        hiddenWidth: getComputedStyle(hidden).scrollbarWidth,
+      }
+      term.remove()
+      hidden.remove()
+      return result
+    })
+    expect(overrides.termColor).not.toBe('rgba(0, 0, 0, 0) rgba(0, 0, 0, 0)')
+    expect(overrides.hiddenWidth).toBe('none')
+
+    // Non-macOS leaves standard scrollbar properties at `auto` so `::-webkit-scrollbar` remains active.
+    const otherPlatform = await page.evaluate(() => {
+      document.documentElement.dataset.platform = 'other'
+      const sb = document.querySelector<HTMLElement>(
+        'aside[aria-label="Sidebar"] .overflow-y-auto',
+      )!
+      const cs = getComputedStyle(sb)
+      return { width: cs.scrollbarWidth, color: cs.scrollbarColor }
+    })
+    expect(otherPlatform).toEqual({ width: 'auto', color: 'auto' })
+    await main.waitFor()
+  } finally {
+    await page.emulateMedia({ contrast: 'no-preference' })
+    await script.dispose()
+  }
 }, 20_000)

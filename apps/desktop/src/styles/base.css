@@ -133,7 +133,35 @@
     background: var(--vela-mint);
   }
 
-  /* macOS keeps its native overlay scrollbars; other platforms get a thin themed bar. */
+  /*
+   * macOS: standard `scrollbar-width`/`scrollbar-color` keep native 0px overlay
+   * scrollbars under trackpad ("When scrolling") while eliminating Chromium's
+   * 15px opaque boxed gutter when an external mouse or "Always" mode is active.
+   * Keep thumbs invisible until hovered/dragged; high-contrast keeps them visible.
+   */
+  :root[data-platform="mac"] * {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+
+  :root[data-platform="mac"] *:is(:hover, :active) {
+    scrollbar-color: color-mix(in oklab, var(--vela-ink) 22%, transparent)
+      transparent;
+  }
+
+  :root[data-platform="mac"][data-theme="high-contrast"] *,
+  :root[data-platform="mac"][data-theme="high-contrast"] *:is(:hover, :active) {
+    scrollbar-color: var(--vela-border-strong) transparent;
+  }
+
+  @media (prefers-contrast: more), (forced-colors: active) {
+    :root[data-platform="mac"] *,
+    :root[data-platform="mac"] *:is(:hover, :active) {
+      scrollbar-color: var(--vela-border-strong) transparent;
+    }
+  }
+
+  /* Other platforms get a thin themed WebKit scrollbar. */
   :root:not([data-platform="mac"]) ::-webkit-scrollbar {
     width: 7px;
     height: 7px;

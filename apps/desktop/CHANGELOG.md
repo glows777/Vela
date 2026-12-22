@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed classic 15px opaque boxed Chromium scrollbars appearing on macOS when an external mouse or `Show scroll bars: Always` is active: applied standard `scrollbar-width: thin` with transparent tracks and hover/active-reveal translucent thumbs under `:root[data-platform="mac"]` (keeping native `0px` overlay scrollbars intact on trackpads, preserving always-visible thumbs in High Contrast mode, and leaving `.vela-terminal-scroll` and `[scrollbar-width:none]` overrides untouched). [#1141](https://github.com/glows777/Vela/issues/1141)
+
 ## [0.14.20] - 2026-12-22
 
 ### Added
