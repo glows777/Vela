@@ -10,6 +10,7 @@ import type {
   McpAppsBridge,
   McpAppToolResult,
 } from '../../shared/mcp-apps.ts'
+import { useI18n } from '../i18n.tsx'
 import { vela } from '../vela.ts'
 import {
   attachMcpAppBridge,
@@ -49,6 +50,7 @@ type PendingApproval = {
 
 /** Standalone interactive frame rendering a sandboxed MCP App preview. */
 export function McpAppFrame(props: McpAppFrameProps) {
+  const { t } = useI18n()
   const {
     handle,
     theme,
@@ -70,7 +72,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
 
   useEffect(() => {
     if (!safeUrl) {
-      callbacksRef.current.onError?.('Preview URL is not allowed')
+      callbacksRef.current.onError?.(t('artifacts.error.previewUrlDisallowed'))
       return
     }
     const contentWindow = iframeRef.current?.contentWindow
@@ -137,7 +139,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
       setApprovals([])
       void active?.dispose()
     }
-  }, [handle, safeUrl])
+  }, [handle, safeUrl, t])
 
   useEffect(() => {
     controllerRef.current?.setTheme(theme)
@@ -166,7 +168,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
   if (!safeUrl) {
     return (
       <div className="p-3 text-sm text-[var(--vela-subtle)]">
-        Preview unavailable.
+        {t('artifacts.error.previewUnavailable')}
       </div>
     )
   }
@@ -179,7 +181,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
       {activeApproval ? (
         <div
           role="alertdialog"
-          aria-label="Action approval required"
+          aria-label={t('artifacts.approval.requiredAria')}
           data-mcp-app-approval="true"
           className="flex flex-none items-center justify-between gap-2 border-b border-b-hairline bg-note-paper px-3.5 py-2 text-[12px] text-ink"
         >
@@ -195,14 +197,14 @@ export function McpAppFrame(props: McpAppFrameProps) {
               onClick={() => resolveActiveApproval(false)}
               className="h-[26px] rounded-[var(--vela-radius-pill)] border border-hairline bg-paper px-2.5 text-[11.5px] font-medium text-muted cursor-default hover:bg-menu-hover hover:text-ink"
             >
-              Deny
+              {t('artifacts.actions.deny')}
             </button>
             <button
               type="button"
               onClick={() => resolveActiveApproval(true)}
               className="h-[26px] rounded-[var(--vela-radius-pill)] border-0 bg-button px-3 text-[11.5px] font-medium text-on-button cursor-default hover:bg-button-hover active:bg-button-active"
             >
-              Allow
+              {t('artifacts.actions.allow')}
             </button>
           </div>
         </div>

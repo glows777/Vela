@@ -1,13 +1,13 @@
 {
   "desktop": {
-    "totalHardcoded": 658,
+    "totalHardcoded": 373,
     "byDomain": {
       "common": 0,
       "nav": 0,
       "chat": 0,
-      "herdr": 164,
-      "inspector": 65,
-      "artifacts": 56,
+      "herdr": 0,
+      "inspector": 0,
+      "artifacts": 0,
       "projects": 164,
       "settings": 209,
       "main": 0

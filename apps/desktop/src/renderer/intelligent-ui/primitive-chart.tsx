@@ -5,6 +5,7 @@
  */
 
 import { useState } from 'react'
+import type { I18nFormatters, TranslateFn } from '../../shared/i18n/index.ts'
 import {
   isVelaUiSvgColor,
   isVelaUiTone,
@@ -12,6 +13,7 @@ import {
   type VelaUiSvgColor,
   type VelaUiTone,
 } from '../../shared/intelligent-ui/types.ts'
+import { useI18n } from '../i18n.tsx'
 import {
   CHART_SERIES_COLORS,
   readArray,
@@ -151,22 +153,45 @@ function inferXKey(
   return 'label'
 }
 
-function formatAxisNumber(n: number): string {
+function formatAxisNumber(n: number, fmt: I18nFormatters): string {
   const abs = Math.abs(n)
-  if (abs >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
-  if (abs >= 10_000) return `${(n / 1_000).toFixed(0)}k`
-  if (abs >= 1_000) return `${(n / 1_000).toFixed(1)}k`
-  if (Number.isInteger(n)) return String(n)
-  return n.toFixed(1)
+  if (abs >= 1_000_000) {
+    return fmt.number(n, { notation: 'compact', maximumFractionDigits: 1 })
+  }
+  if (abs >= 10_000) {
+    return fmt.number(n, { notation: 'compact', maximumFractionDigits: 0 })
+  }
+  if (abs >= 1_000) {
+    return fmt.number(n, { notation: 'compact', maximumFractionDigits: 1 })
+  }
+  if (Number.isInteger(n)) return fmt.number(n)
+  return fmt.number(n, {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  })
 }
 
-function formatDatumNumber(n: number): string {
+function formatDatumNumber(n: number, fmt: I18nFormatters): string {
   if (!Number.isFinite(n)) return '—'
-  if (Number.isInteger(n)) return n.toLocaleString()
-  return Number(n.toFixed(2)).toLocaleString()
+  if (Number.isInteger(n)) return fmt.number(n)
+  return fmt.number(n, { maximumFractionDigits: 2 })
+}
+
+function localizeChartKind(kind: ChartKind, t: TranslateFn): string {
+  switch (kind) {
+    case 'bar':
+      return t('artifacts.iui.chart.kind.bar')
+    case 'line':
+      return t('artifacts.iui.chart.kind.line')
+    case 'area':
+      return t('artifacts.iui.chart.kind.area')
+    case 'sparkline':
+      return t('artifacts.iui.chart.kind.sparkline')
+  }
 }
 
 export function VelaChart({ props }: { props: VelaUiProps }) {
+  const { t, fmt } = useI18n()
   const rawType = readString(props.type)
   const kind: ChartKind =
     rawType === 'bar' ||
@@ -207,7 +232,7 @@ export function VelaChart({ props }: { props: VelaUiProps }) {
         data-chart-type={kind}
         className="rounded-paper border border-hairline bg-surface-subtle px-3 py-4 text-center text-[length:var(--vela-text-xs)] text-subtle"
       >
-        No data to display
+        {t('artifacts.iui.chart.empty')}
       </div>
     )
   }
@@ -326,7 +351,7 @@ export function VelaChart({ props }: { props: VelaUiProps }) {
                 return (
                   <span key={s.id} className="font-semibold">
                     {series.length > 1 ? `${s.label}: ` : ''}
-                    {v === undefined ? '—' : formatDatumNumber(v)}
+                    {v === undefined ? '—' : formatDatumNumber(v, fmt)}
                   </span>
                 )
               })}
@@ -342,7 +367,10 @@ export function VelaChart({ props }: { props: VelaUiProps }) {
           role="img"
           aria-label={
             readString(props.label) ??
-            `${kind} chart with ${rows.length} data points`
+            t('artifacts.iui.chart.ariaLabel', {
+              kind: localizeChartKind(kind, t),
+              count: rows.length,
+            })
           }
         >
           {gridTicks.map((tick) => (
@@ -363,7 +391,7 @@ export function VelaChart({ props }: { props: VelaUiProps }) {
                 fontSize="9.5"
                 fontFamily="var(--vela-family-mono)"
               >
-                {formatAxisNumber(tick.val)}
+                {formatAxisNumber(tick.val, fmt)}
               </text>
             </g>
           ))}
@@ -443,7 +471,7 @@ export function VelaChart({ props }: { props: VelaUiProps }) {
                               fontSize="9.5"
                               fontFamily="var(--vela-family-mono)"
                             >
-                              {formatAxisNumber(val)}
+                              {formatAxisNumber(val, fmt)}
                             </text>
                           ) : null}
                         </g>
@@ -552,7 +580,7 @@ export function VelaChart({ props }: { props: VelaUiProps }) {
               const summary = series
                 .map((s) => {
                   const v = readFiniteNumber(row[s.key])
-                  return `${s.label} ${v === undefined ? 'none' : formatDatumNumber(v)}`
+                  return `${s.label} ${v === undefined ? t('artifacts.iui.chart.none') : formatDatumNumber(v, fmt)}`
                 })
                 .join(', ')
               return (

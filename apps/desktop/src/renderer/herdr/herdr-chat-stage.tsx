@@ -19,6 +19,7 @@ import type {
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { Composer } from '../components/composer.tsx'
 import type { SlashCommandItem } from '../components/slash-commands.ts'
+import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
@@ -98,11 +99,12 @@ export function HerdrChatFallbackBody({
   showColdLoading: boolean
   isLive: boolean
 }): ReactNode {
+  const { t } = useI18n()
   if (awaitingTranscript) {
     return showColdLoading ? (
       <div className={styles.loadingBody} role="status" aria-busy="true">
         <StatusMark state="loading" size={15} />
-        <span>Loading transcript…</span>
+        <span>{t('herdr.stage.loadingTranscript')}</span>
       </div>
     ) : (
       <div className={styles.loadingBody} aria-busy="true" />
@@ -197,6 +199,7 @@ export function HerdrChatComposerDock({
   onNewAgent?: (prefill?: NewAgentPrefill) => void
   onRemoved?: () => void
 }): ReactNode {
+  const { t } = useI18n()
   if (!isLive) {
     return (
       <div className={styles.composerDock}>
@@ -266,20 +269,30 @@ export function HerdrChatComposerDock({
           onClear={onQueueClear}
         />
         <Composer
-          label={`Message ${title}`}
-          runningPlaceholder={`Queue a follow-up… (${steerShortcut} to steer)`}
+          label={t('herdr.composer.label', { title })}
+          runningPlaceholder={t('herdr.composer.runningPlaceholder', {
+            shortcut: steerShortcut,
+          })}
           draftKey={`herdr:${terminal.address}`}
           focusSignal={composerFocusSignal}
           running={isWorking}
           allowAttachments
           slashCommands={slashCommands}
-          sendLabel={isWorking ? 'Queue follow-up' : 'Send'}
-          sendTitle={isWorking ? 'Queue follow-up (Enter)' : 'Send (Enter)'}
-          steerLabel="Steer now"
+          sendLabel={
+            isWorking
+              ? t('herdr.composer.queueFollowUp')
+              : t('herdr.composer.send')
+          }
+          sendTitle={
+            isWorking
+              ? t('herdr.composer.queueFollowUpTitle')
+              : t('herdr.composer.sendTitle')
+          }
+          steerLabel={t('herdr.composer.steerNow')}
           steerTitle={
             isMac
-              ? 'Steer immediately (⌘↩ or ⌥↩)'
-              : 'Steer immediately (Ctrl+Enter or Alt+Enter)'
+              ? t('herdr.composer.steerTitleMac')
+              : t('herdr.composer.steerTitleOther')
           }
           headerSlot={
             editingResend && onCancelEdit ? (
@@ -298,8 +311,8 @@ export function HerdrChatComposerDock({
               <button
                 type="button"
                 className={styles.attachBtn}
-                aria-label="Attach image or file"
-                title="Attach image or file (max 8 MiB)"
+                aria-label={t('herdr.composer.attachAria')}
+                title={t('herdr.composer.attachTitle')}
                 onClick={pickFiles}
               >
                 <Paperclip size={15} aria-hidden="true" />

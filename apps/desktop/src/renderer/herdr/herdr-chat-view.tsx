@@ -22,6 +22,7 @@ import {
   type ScrollAnchor,
   useConversationFind,
 } from '../components/conversation-stage.tsx'
+import { useI18n } from '../i18n.tsx'
 import {
   IntelligentUiContext,
   useHerdrIntelligentUi,
@@ -149,6 +150,7 @@ export function HerdrChatView({
   onStartupComplete,
   onRemoved,
 }: HerdrChatViewProps) {
+  const { t } = useI18n()
   const { snapshot, herdrAppAvailable, tabPanes } = useHerdrChatSnapshot(
     terminal,
     snapshotProp,
@@ -224,6 +226,7 @@ export function HerdrChatView({
         ? 'unbound'
         : (autoTranscript.state?.binding.kind ?? null),
       transcriptMessages: boundTranscript?.messages ?? [],
+      t,
     })
   }, [
     activeStartup,
@@ -232,6 +235,7 @@ export function HerdrChatView({
     terminal,
     autoTranscript.state?.binding.kind,
     boundTranscript,
+    t,
   ])
 
   useEffect(() => {
@@ -402,8 +406,8 @@ export function HerdrChatView({
   const branch = terminal.labels['git.branch'] || terminal.labels.branch || ''
   const subtitle = [formatHerdrCwd(cwd), branch].filter(Boolean).join(' · ')
   const engineLabel = boundTranscript?.model
-    ? `${formatHerdrEngineLabel(terminal)} · ${boundTranscript.model}`
-    : formatHerdrEngineLabel(terminal)
+    ? `${formatHerdrEngineLabel(terminal, t)} · ${boundTranscript.model}`
+    : formatHerdrEngineLabel(terminal, t)
   const diffRevision = `${terminal.turn}:${terminal.status_ms ?? 0}:${cwd}`
   const inspectorStatus = useHerdrInspectorStatus(
     terminal.address,

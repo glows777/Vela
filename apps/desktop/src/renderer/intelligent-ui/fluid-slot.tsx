@@ -8,6 +8,7 @@
 
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useLiveMotionScope } from '../components/live-motion-context.ts'
+import { useI18n } from '../i18n.tsx'
 
 const SETTLE_FALLBACK_MS = 320
 
@@ -73,11 +74,9 @@ export function FluidSlot({ slotKey, live, children }: FluidSlotProps) {
  * Calm single-line placeholder shown briefly while a live block is opening before
  * its first complete subtree arrives. Contains zero internal engine terminology.
  */
-export function VelaUiPreparing({
-  label = 'Composing interactive view…',
-}: {
-  label?: string
-}) {
+export function VelaUiPreparing({ label }: { label?: string }) {
+  const { t } = useI18n()
+  const resolvedLabel = label ?? t('artifacts.iui.preparing')
   return (
     <div
       className="inline-flex items-center gap-2 rounded-paper border border-hairline bg-surface-subtle px-3 py-2 text-[length:var(--vela-text-xs)] text-muted select-none"
@@ -90,7 +89,7 @@ export function VelaUiPreparing({
         <i className="vela-iui-dot block size-[3.5px] rounded-full bg-muted" />
         <i className="vela-iui-dot block size-[3.5px] rounded-full bg-muted" />
       </span>
-      <span>{label}</span>
+      <span>{resolvedLabel}</span>
     </div>
   )
 }

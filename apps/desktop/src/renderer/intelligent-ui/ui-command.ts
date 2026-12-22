@@ -9,6 +9,8 @@
  * leaving `packages/vela` static system prompts and tool definitions untouched.
  */
 
+import type { TranslateFn } from '../../shared/i18n/index.ts'
+
 export const UI_SLASH_COMMAND = {
   name: 'ui',
   description: 'Ask for an interactive inline vela-ui view',
@@ -18,6 +20,13 @@ export const UI_SLASH_COMMAND = {
   submitAsPrompt: true,
   prefixOnly: true,
 } as const
+
+export function localizedUiSlashCommand(t: TranslateFn) {
+  return {
+    ...UI_SLASH_COMMAND,
+    description: t('artifacts.iui.slash.description'),
+  } as const
+}
 
 export const UI_COMMAND_EMPTY_HINT =
   'Describe what interactive view you want after /ui (e.g. /ui latency & cost estimator with sliders).'
@@ -70,11 +79,17 @@ export function formatUiTurnPrompt(request: string): string {
  * - `empty`: bare `/ui` without a request (surface inline hint, do not send)
  * - `expand`: `/ui <request>` expanded into a per-turn `intelligent-ui` user message
  */
-export function resolveUiSlashSubmission(text: string): UiSlashResolution {
+export function resolveUiSlashSubmission(
+  text: string,
+  t?: TranslateFn,
+): UiSlashResolution {
   const parsed = parseUiSlashCommand(text)
   if (!parsed) return { kind: 'none' }
   if (!parsed.request) {
-    return { kind: 'empty', hint: UI_COMMAND_EMPTY_HINT }
+    return {
+      kind: 'empty',
+      hint: t ? t('artifacts.iui.slash.emptyHint') : UI_COMMAND_EMPTY_HINT,
+    }
   }
   return {
     kind: 'expand',

@@ -7,6 +7,7 @@
 
 import { type ReactNode, useCallback, useEffect } from 'react'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import { useI18n } from '../i18n.tsx'
 import {
   evictInspectorScope,
   herdrScopeKey,
@@ -62,6 +63,7 @@ export function HerdrRouteView({
   onNewAgent,
   onAgentRemoved,
 }: HerdrRouteViewProps) {
+  const { t } = useI18n()
   const activeAddress = activeAgent?.address
   const launchedAddress = herdrLaunch.launchedAgent?.address
 
@@ -92,6 +94,7 @@ export function HerdrRouteView({
             terminal: null,
             bindingKind: null,
             transcriptMessages: [],
+            t,
           })!
         }
         startedAtMs={pendingLaunch.startedAtMs}

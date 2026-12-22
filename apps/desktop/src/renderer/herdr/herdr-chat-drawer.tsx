@@ -17,6 +17,7 @@ import {
   useState,
 } from 'react'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
+import type { TranslateFn } from '../../shared/i18n/index.ts'
 import type {
   WorkspaceFileStatusCode,
   WorkspaceGitStatus,
@@ -28,6 +29,7 @@ import {
   ResizableRightDrawer,
   useResizableRightDrawer,
 } from '../components/resizable-right-drawer.tsx'
+import { useI18n } from '../i18n.tsx'
 import { ChangePanel } from '../inspector/change-panel.tsx'
 import { CommitPanel } from '../inspector/commit-panel.tsx'
 import { FilesPanel } from '../inspector/files-panel.tsx'
@@ -46,18 +48,30 @@ import {
   saveHerdrDrawerWidth,
 } from './view-helpers.ts'
 
-const DRAWER_TITLES: Readonly<Record<HerdrDrawerTab, string>> = {
-  artifacts: 'Artifacts',
-  change: 'Changes',
-  commit: 'Commits',
-  files: 'Files',
+function drawerTitle(drawer: HerdrDrawerTab, t: TranslateFn): string {
+  switch (drawer) {
+    case 'artifacts':
+      return t('herdr.drawer.title.artifacts')
+    case 'change':
+      return t('herdr.drawer.title.change')
+    case 'commit':
+      return t('herdr.drawer.title.commit')
+    case 'files':
+      return t('herdr.drawer.title.files')
+  }
 }
 
-const DRAWER_ARIA_LABELS: Readonly<Record<HerdrDrawerTab, string>> = {
-  artifacts: 'Artifacts drawer',
-  change: 'Changes drawer',
-  commit: 'Commits drawer',
-  files: 'Files drawer',
+function drawerAriaLabel(drawer: HerdrDrawerTab, t: TranslateFn): string {
+  switch (drawer) {
+    case 'artifacts':
+      return t('herdr.drawer.aria.artifacts')
+    case 'change':
+      return t('herdr.drawer.aria.change')
+    case 'commit':
+      return t('herdr.drawer.aria.commit')
+    case 'files':
+      return t('herdr.drawer.aria.files')
+  }
 }
 
 type HerdrChatDrawerProps = {
@@ -91,6 +105,7 @@ export function HerdrChatDrawer({
   onMentionFile,
   shellRef,
 }: HerdrChatDrawerProps) {
+  const { t } = useI18n()
   const {
     effectiveDrawer: drawer,
     isMaximized: maximized,
@@ -191,7 +206,7 @@ export function HerdrChatDrawer({
   const artifactsCtx = useSessionArtifactsContext()
   const panelRevision = `${diffRevision}:${refreshSeq}`
   const metaSummary = drawer
-    ? formatHerdrDrawerMeta(drawer, gitStatus, cwd, branch)
+    ? formatHerdrDrawerMeta(drawer, gitStatus, cwd, branch, t)
     : ''
 
   return (
@@ -206,9 +221,9 @@ export function HerdrChatDrawer({
           data-drawer-maximized={maximized ? 'true' : undefined}
           data-drawer-tab={drawer}
           data-drawer-wide={isWide ? 'true' : 'false'}
-          aria-label={DRAWER_ARIA_LABELS[drawer]}
+          aria-label={drawerAriaLabel(drawer, t)}
           resizerHidden={drawerResize.resizerHidden}
-          resizerLabel="Resize drawer"
+          resizerLabel={t('herdr.drawer.resizerLabel')}
           resizerClassName={styles.drawerResizer}
           resizerDraggingClassName={styles.drawerDragging}
           dragging={drawerResize.dragging}
@@ -238,7 +253,7 @@ export function HerdrChatDrawer({
               >
                 <div className={styles.drawerHeadLeft}>
                   <h2 className={styles.drawerTitle}>
-                    {DRAWER_TITLES[drawer]}
+                    {drawerTitle(drawer, t)}
                   </h2>
                   {metaSummary ? (
                     <span className={styles.drawerMeta} title={metaSummary}>
@@ -250,8 +265,8 @@ export function HerdrChatDrawer({
                   <button
                     type="button"
                     className={styles.drawerClose}
-                    aria-label="Refresh"
-                    title="Refresh"
+                    aria-label={t('common.action.refresh')}
+                    title={t('common.action.refresh')}
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={handleRefresh}
                   >
@@ -261,10 +276,16 @@ export function HerdrChatDrawer({
                     type="button"
                     className={styles.drawerClose}
                     aria-label={
-                      maximized ? 'Restore split view' : 'Expand drawer'
+                      maximized
+                        ? t('herdr.drawer.restoreSplitView')
+                        : t('herdr.drawer.expandDrawer')
                     }
                     aria-pressed={maximized}
-                    title={maximized ? 'Restore split' : 'Expand'}
+                    title={
+                      maximized
+                        ? t('herdr.drawer.restoreSplit')
+                        : t('herdr.drawer.expand')
+                    }
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={toggleMaximize}
                   >
@@ -277,8 +298,8 @@ export function HerdrChatDrawer({
                   <button
                     type="button"
                     className={styles.drawerClose}
-                    aria-label="Close drawer"
-                    title="Close drawer"
+                    aria-label={t('herdr.drawer.close')}
+                    title={t('herdr.drawer.close')}
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={closeDrawer}
                   >

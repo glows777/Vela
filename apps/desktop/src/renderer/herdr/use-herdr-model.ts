@@ -19,7 +19,9 @@ import type {
   HerdrModelState,
   HerdrModelVia,
 } from '../../shared/herdr-model.ts'
+import { createTranslator } from '../../shared/i18n/index.ts'
 import { errorMessage } from '../errors.ts'
+import { getLocaleState } from '../i18n.tsx'
 import { vela } from '../vela.ts'
 import {
   herdrTerminalCacheIdentity,
@@ -399,9 +401,10 @@ export function useHerdrModel(
       if (inFlightRef.current) return false
       const applyModelChange = apiRef.current?.applyModelChange
       if (!applyModelChange) {
+        const t = createTranslator(getLocaleState().locale)
         setError({
           code: 'unsupported',
-          message: 'Live model switching is unavailable for this session.',
+          message: t('herdr.model.error.unavailable'),
           retryable: false,
         })
         setLastFailedChange(null)
@@ -450,11 +453,11 @@ export function useHerdrModel(
           resolve(res)
         }
         timeoutTimer = setTimeout(() => {
+          const t = createTranslator(getLocaleState().locale)
           finish({
             ok: false,
             code: 'timeout',
-            message:
-              'Model switch timed out. Try again or switch in the terminal.',
+            message: t('herdr.model.error.timeout'),
           })
         }, CHANGE_TIMEOUT_MS)
         timeoutTimerRef.current = timeoutTimer
@@ -535,9 +538,10 @@ export function useHerdrModel(
         })
       }
       const retryable = RETRYABLE_ERROR_CODES.has(result.code)
+      const t = createTranslator(getLocaleState().locale)
       setError({
         code: result.code,
-        message: result.message || 'Unable to apply change.',
+        message: result.message || t('herdr.model.error.applyFailed'),
         retryable,
       })
       setLastFailedChange(retryable ? change : null)

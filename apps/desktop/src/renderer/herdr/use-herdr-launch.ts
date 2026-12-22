@@ -10,6 +10,7 @@ import type { HerdrRunInput, HerdrTerminal } from '../../shared/herdr.ts'
 import type { HerdrLaunchAgentIntent } from '../../shared/herdr-canonical.ts'
 import { errorMessage } from '../errors.ts'
 import { sameView, type View } from '../frame/view-history.ts'
+import { useI18n } from '../i18n.tsx'
 import {
   evictInspectorScope,
   herdrScopeKey,
@@ -72,6 +73,7 @@ export function useHerdrLaunch({
   navigate: NavigateFn
   herdrTerminals: readonly HerdrTerminal[]
 }) {
+  const { t } = useI18n()
   const [launchedAgent, setLaunchedAgent] = useState<HerdrTerminal>()
   const [launchHint, setLaunchHint] = useState<AgentLaunchHint>()
   const [startup, setStartup] = useState<ActiveHerdrStartup | null>(null)
@@ -149,7 +151,7 @@ export function useHerdrLaunch({
           request,
           phase: 'failed',
           startedAtMs,
-          error: 'Herdr bridge is unavailable in this environment.',
+          error: t('herdr.launch.bridgeUnavailable'),
         })
         return
       }
@@ -159,7 +161,7 @@ export function useHerdrLaunch({
           ? bridge.launchAgent(request.intent)
           : request.input
             ? bridge.run(request.input)
-            : Promise.reject(new Error('Missing Herdr launch payload.'))
+            : Promise.reject(new Error(t('herdr.launch.missingPayload')))
 
       void launchPromise.then(
         (created) => {
@@ -168,13 +170,15 @@ export function useHerdrLaunch({
           const trimmedFirst = request.firstMessage?.trim() || ''
           setLaunchedAgent(created)
           if (created.first_message?.sent === false) {
-            const reason = created.first_message.reason
-              ? ` (${created.first_message.reason})`
-              : ''
+            const initialNotice = created.first_message.reason
+              ? t('herdr.launch.firstMessageUndeliveredReason', {
+                  reason: created.first_message.reason,
+                })
+              : t('herdr.launch.firstMessageUndelivered')
             setLaunchHint({
               address: created.address,
               initialViewMode: 'terminal',
-              initialNotice: `First message was not delivered${reason}. Check Terminal for a startup or trust prompt, then send again.`,
+              initialNotice,
             })
             setStartup(null)
           } else if (trimmedFirst) {
@@ -229,7 +233,7 @@ export function useHerdrLaunch({
         },
       )
     },
-    [navigate],
+    [navigate, t],
   )
 
   const startLaunch = useCallback(

@@ -5,10 +5,12 @@
  */
 
 import type { HerdrSnapshot } from '../../shared/herdr.ts'
+import { createTranslator, type TranslateFn } from '../../shared/i18n/index.ts'
 import {
   getLayoutSnapshot,
   setLayoutHerdrSidebarSort,
 } from '../frame/layout-store.ts'
+import { getLocaleState } from '../i18n.tsx'
 import {
   buildHerdrSidebarModel,
   type HerdrAgentTone,
@@ -66,22 +68,45 @@ export type HerdrTimeSidebarView = {
   terminals: HerdrGroupedSidebarItem[]
 }
 
-const STATUS_ORDER: ReadonlyArray<{ tone: HerdrAgentTone; label: string }> = [
-  { tone: 'waiting', label: 'Needs input' },
-  { tone: 'running', label: 'Working' },
-  { tone: 'unread', label: 'Unread' },
-  { tone: 'idle', label: 'Idle' },
+const STATUS_ORDER: readonly HerdrAgentTone[] = [
+  'waiting',
+  'running',
+  'unread',
+  'idle',
 ]
 
-const TIME_BUCKET_ORDER: ReadonlyArray<{
-  bucket: HerdrTimeBucket
-  label: string
-}> = [
-  { bucket: 'pinned', label: 'Pinned' },
-  { bucket: 'today', label: 'Today' },
-  { bucket: 'yesterday', label: 'Yesterday' },
-  { bucket: 'earlier', label: 'Earlier' },
+const TIME_BUCKET_ORDER: readonly HerdrTimeBucket[] = [
+  'pinned',
+  'today',
+  'yesterday',
+  'earlier',
 ]
+
+function statusBucketLabel(tone: HerdrAgentTone, t: TranslateFn): string {
+  switch (tone) {
+    case 'waiting':
+      return t('herdr.sort.status.waiting')
+    case 'running':
+      return t('herdr.sort.status.running')
+    case 'unread':
+      return t('herdr.sort.status.unread')
+    case 'idle':
+      return t('herdr.sort.status.idle')
+  }
+}
+
+function timeBucketLabel(bucket: HerdrTimeBucket, t: TranslateFn): string {
+  switch (bucket) {
+    case 'pinned':
+      return t('herdr.sort.bucket.pinned')
+    case 'today':
+      return t('herdr.sort.bucket.today')
+    case 'yesterday':
+      return t('herdr.sort.bucket.yesterday')
+    case 'earlier':
+      return t('herdr.sort.bucket.earlier')
+  }
+}
 
 export function loadHerdrSidebarSortMode(): HerdrSidebarSortMode {
   return getLayoutSnapshot().herdrSidebarSort
@@ -157,7 +182,10 @@ function compareStatusItems(
   return compareActivityDesc(a, b)
 }
 
-function collectGroupedSidebarEntries(model: HerdrSidebarModel): {
+function collectGroupedSidebarEntries(
+  model: HerdrSidebarModel,
+  t: TranslateFn,
+): {
   agents: HerdrGroupedSidebarItem[]
   terminals: HerdrGroupedSidebarItem[]
 } {
@@ -188,8 +216,9 @@ function collectGroupedSidebarEntries(model: HerdrSidebarModel): {
     }
   }
 
+  const otherLabel = t('herdr.sidebar.other')
   for (const item of model.other) {
-    const entry = toEntry(item, 'Other', '__other__', item.terminal.machine)
+    const entry = toEntry(item, otherLabel, '__other__', item.terminal.machine)
     if (item.kind === 'agent') agents.push(entry)
     else terminals.push(entry)
   }
@@ -203,12 +232,17 @@ function collectGroupedSidebarEntries(model: HerdrSidebarModel): {
 export function formatHerdrRelativeTime(
   tsMs: number,
   now = Date.now(),
+  t: TranslateFn = createTranslator(getLocaleState().locale),
 ): string {
   const diffMs = Math.max(0, now - tsMs)
-  if (diffMs < MINUTE_MS) return 'now'
-  if (diffMs < HOUR_MS) return `${Math.floor(diffMs / MINUTE_MS)}m`
-  if (diffMs < DAY_MS) return `${Math.floor(diffMs / HOUR_MS)}h`
-  return `${Math.floor(diffMs / DAY_MS)}d`
+  if (diffMs < MINUTE_MS) return t('herdr.sort.time.now')
+  if (diffMs < HOUR_MS)
+    return t('herdr.sort.time.minutes', {
+      count: Math.floor(diffMs / MINUTE_MS),
+    })
+  if (diffMs < DAY_MS)
+    return t('herdr.sort.time.hours', { count: Math.floor(diffMs / HOUR_MS) })
+  return t('herdr.sort.time.days', { count: Math.floor(diffMs / DAY_MS) })
 }
 
 /**
@@ -218,10 +252,11 @@ export function formatHerdrRelativeTime(
 export function buildHerdrTimeSidebarView(
   model: HerdrSidebarModel,
   now = Date.now(),
+  t: TranslateFn = createTranslator(getLocaleState().locale),
 ): HerdrTimeSidebarView {
-  const { agents, terminals } = collectGroupedSidebarEntries(model)
+  const { agents, terminals } = collectGroupedSidebarEntries(model, t)
   const buckets = new Map<HerdrTimeBucket, HerdrGroupedSidebarItem[]>(
-    TIME_BUCKET_ORDER.map(({ bucket }) => [bucket, []]),
+    TIME_BUCKET_ORDER.map((bucket) => [bucket, []]),
   )
   const nowDate = new Date(now)
   const startOfToday = new Date(
@@ -248,11 +283,11 @@ export function buildHerdrTimeSidebarView(
   }
 
   const sections: HerdrTimeSection[] = []
-  for (const { bucket, label } of TIME_BUCKET_ORDER) {
+  for (const bucket of TIME_BUCKET_ORDER) {
     const list = buckets.get(bucket) ?? []
     if (list.length === 0) continue
     list.sort(compareActivityDesc)
-    sections.push({ bucket, label, items: list })
+    sections.push({ bucket, label: timeBucketLabel(bucket, t), items: list })
   }
   terminals.sort(compareStatusItems)
 
@@ -265,10 +300,11 @@ export function buildHerdrTimeSidebarView(
  */
 export function buildHerdrStatusSidebarView(
   model: HerdrSidebarModel,
+  t: TranslateFn = createTranslator(getLocaleState().locale),
 ): HerdrStatusSidebarView {
-  const { agents, terminals } = collectGroupedSidebarEntries(model)
+  const { agents, terminals } = collectGroupedSidebarEntries(model, t)
   const buckets = new Map<HerdrAgentTone, HerdrGroupedSidebarItem[]>(
-    STATUS_ORDER.map(({ tone }) => [tone, []]),
+    STATUS_ORDER.map((tone) => [tone, []]),
   )
 
   for (const entry of agents) {
@@ -276,11 +312,11 @@ export function buildHerdrStatusSidebarView(
   }
 
   const sections: HerdrStatusSection[] = []
-  for (const { tone, label } of STATUS_ORDER) {
+  for (const tone of STATUS_ORDER) {
     const list = buckets.get(tone) ?? []
     if (list.length === 0) continue
     list.sort(compareStatusItems)
-    sections.push({ tone, label, items: list })
+    sections.push({ tone, label: statusBucketLabel(tone, t), items: list })
   }
   terminals.sort(compareStatusItems)
 

@@ -8,7 +8,9 @@ import type {
   HerdrSideChatErrorCode,
   HerdrSideChatVia,
 } from '../../shared/herdr.ts'
+import { createTranslator, type TranslateFn } from '../../shared/i18n/index.ts'
 import { errorMessage } from '../errors.ts'
+import { getLocaleState } from '../i18n.tsx'
 import { getHerdrBridge } from './herdr-store.ts'
 
 const MAX_SIDE_CHAT_CARDS = 5
@@ -82,6 +84,7 @@ export function trySubmitSideChat(
   text: string,
   attachments: ComposerAttachment[] | undefined,
   ask: (question: string) => void,
+  t: TranslateFn = createTranslator(getLocaleState().locale),
 ): SideChatSubmitOutcome {
   const parsed = parseBtwQuestion(text)
   if (!parsed) return { handled: false }
@@ -89,15 +92,14 @@ export function trySubmitSideChat(
     return {
       handled: true,
       accepted: false,
-      notice: 'Side questions do not support file attachments.',
+      notice: t('herdr.sideChat.error.noAttachments'),
     }
   }
   if (!parsed.question) {
     return {
       handled: true,
       accepted: false,
-      notice:
-        'Type a question after /btw (e.g. /btw what port is configured?).',
+      notice: t('herdr.sideChat.error.emptyQuestion'),
     }
   }
   ask(parsed.question)
@@ -244,6 +246,7 @@ function dispatchAsk(input: {
 }): void {
   const bridge = getHerdrBridge()
   if (!bridge) {
+    const t = createTranslator(getLocaleState().locale)
     settleExchange({
       address: input.address,
       cardId: input.cardId,
@@ -252,7 +255,7 @@ function dispatchAsk(input: {
       result: {
         ok: false,
         code: 'side_question_failed',
-        message: 'Herdr bridge is unavailable.',
+        message: t('herdr.sideChat.error.bridgeUnavailable'),
       },
     })
     return
@@ -396,6 +399,7 @@ export function cancelSideQuestion(address: string, cardId: string): void {
   if (!card) return
   const active = card.exchanges.find((ex) => ex.status === 'asking')
   if (!active) return
+  const t = createTranslator(getLocaleState().locale)
   updateCard(address, cardId, (prev) => ({
     ...prev,
     exchanges: prev.exchanges.map((ex) =>
@@ -403,7 +407,7 @@ export function cancelSideQuestion(address: string, cardId: string): void {
         ? {
             ...ex,
             status: 'cancelled' as const,
-            error: 'Cancelled.',
+            error: t('herdr.sideChat.cancelled'),
             errorCode: 'side_question_cancelled' as const,
           }
         : ex,

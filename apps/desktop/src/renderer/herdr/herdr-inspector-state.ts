@@ -4,11 +4,13 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createTranslator, type TranslateFn } from '../../shared/i18n/index.ts'
 import type {
   WorkspaceFileStatusCode,
   WorkspaceGitStatus,
 } from '../../shared/workspace-inspector.ts'
 import { composerDraft } from '../components/composer-drafts.ts'
+import { getLocaleState } from '../i18n.tsx'
 import { vela } from '../vela.ts'
 import { type HerdrDrawerTab, pathBasename } from './view-helpers.ts'
 
@@ -51,6 +53,7 @@ export function formatHerdrDrawerMeta(
   gitStatus: WorkspaceGitStatus | null,
   cwd: string,
   fallbackBranch?: string,
+  t: TranslateFn = createTranslator(getLocaleState().locale),
 ): string {
   if (drawer === 'artifacts') {
     return ''
@@ -75,7 +78,7 @@ export function formatHerdrDrawerMeta(
   const parts: string[] = []
   if (branch) parts.push(branch)
   if (gitStatus?.isRepo && gitStatus.ahead > 0) {
-    parts.push(`↑${gitStatus.ahead} ahead`)
+    parts.push(t('herdr.drawer.ahead', { count: gitStatus.ahead }))
   }
   return parts.join(' · ')
 }

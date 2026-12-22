@@ -14,6 +14,7 @@ import { Field, Input } from '../components/field.tsx'
 import { errorMessage } from '../errors.ts'
 import { shortHomePath } from '../format.ts'
 import { styles as formStyles } from '../frame/new-project-styles.ts'
+import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx'
 import { Select, type SelectOption } from '../ui/select.tsx'
@@ -177,6 +178,7 @@ export function NewAgentDialog({
   onOpenChange: (open: boolean) => void
   onLaunch: (request: HerdrLaunchRequest) => void
 }) {
+  const { t } = useI18n()
   const [selectedSpaceKey, setSelectedSpaceKey] = useState(CUSTOM_SPACE_VALUE)
   const [machine, setMachine] = useState(LOCAL_MACHINE_VALUE)
   const [agent, setAgent] = useState('claude')
@@ -192,8 +194,8 @@ export function NewAgentDialog({
   const bypassLoadedRef = useRef(false)
 
   const spaces = useMemo(
-    () => (open ? collectNewAgentSpaces(snapshot) : []),
-    [open, snapshot],
+    () => (open ? collectNewAgentSpaces(snapshot, t) : []),
+    [open, snapshot, t],
   )
   const latestRef = useRef({ snapshot, spaces, activeAgentAddress })
   latestRef.current = { snapshot, spaces, activeAgentAddress }
@@ -267,7 +269,11 @@ export function NewAgentDialog({
       value: space.key,
       label: space.name,
       detail: formatSpacePath(space.folder, space.machine, homeDir),
-      badge: space.empty ? 'empty' : !space.inHerdrDoc ? 'folder' : undefined,
+      badge: space.empty
+        ? t('herdr.newAgent.badgeEmpty')
+        : !space.inHerdrDoc
+          ? t('herdr.newAgent.badgeFolder')
+          : undefined,
       group: space.machineLabel,
       groupIcon:
         space.machine !== null ? (
@@ -284,7 +290,7 @@ export function NewAgentDialog({
       ...existing,
       {
         value: CUSTOM_SPACE_VALUE,
-        label: 'New space (custom folder)…',
+        label: t('herdr.newAgent.customSpaceOption'),
         dividerBefore: existing.length > 0,
         icon: (
           <Plus
@@ -294,7 +300,7 @@ export function NewAgentDialog({
         ),
       },
     ]
-  }, [spaces, homeDir])
+  }, [spaces, homeDir, t])
 
   const machineOptions = useMemo(() => {
     const connectedRemotes = snapshot.machines
@@ -307,14 +313,19 @@ export function NewAgentDialog({
     const extras =
       machine !== LOCAL_MACHINE_VALUE &&
       !connectedRemotes.some((m) => m.value === machine)
-        ? [{ value: machine, label: `${machine} (offline)` }]
+        ? [
+            {
+              value: machine,
+              label: t('herdr.newAgent.machineOffline', { machine }),
+            },
+          ]
         : []
     return [
-      { value: LOCAL_MACHINE_VALUE, label: 'This computer' },
+      { value: LOCAL_MACHINE_VALUE, label: t('herdr.newAgent.thisComputer') },
       ...connectedRemotes,
       ...extras,
     ]
-  }, [snapshot.machines, machine])
+  }, [snapshot.machines, machine, t])
 
   const agentOptions = useMemo(() => {
     const validTemplates = snapshot.templates
@@ -323,16 +334,18 @@ export function NewAgentDialog({
         value: `${TEMPLATE_PREFIX}${tpl.name}`,
         label: tpl.description
           ? `${tpl.name} · ${tpl.description}`
-          : `${tpl.name} (template)`,
+          : t('herdr.newAgent.templateOption', { name: tpl.name }),
       }))
     return [
       ...BUILTIN_AGENTS.map((item) => ({
-        ...item,
+        value: item.value,
+        label:
+          item.value === 'zsh' ? t('herdr.newAgent.engine.zsh') : item.label,
         icon: <AgentIcon engine={item.value} size={14} />,
       })),
       ...validTemplates,
     ]
-  }, [snapshot.templates])
+  }, [snapshot.templates, t])
 
   const isLocal = effectiveMachine === LOCAL_MACHINE_VALUE
   const isShell = agent === 'zsh'
@@ -343,20 +356,41 @@ export function NewAgentDialog({
 
   const spaceNote = useMemo(() => {
     if (!selectedSpace) return undefined
-    const action = selectedSpace.inHerdrDoc
-      ? 'Opens a new tab in this space'
-      : 'Starts in this folder group'
-    const hostSuffix =
-      selectedSpace.machine !== null ? ` on ${selectedSpace.machineLabel}` : ''
     const displayPath = formatSpacePath(
       selectedSpace.folder,
       selectedSpace.machine,
       homeDir,
     )
+    const isRemote = selectedSpace.machine !== null
+    if (selectedSpace.inHerdrDoc) {
+      if (isRemote) {
+        return displayPath
+          ? t('herdr.newAgent.spaceNoteDocRemotePath', {
+              machine: selectedSpace.machineLabel,
+              path: displayPath,
+            })
+          : t('herdr.newAgent.spaceNoteDocRemote', {
+              machine: selectedSpace.machineLabel,
+            })
+      }
+      return displayPath
+        ? t('herdr.newAgent.spaceNoteDocLocalPath', { path: displayPath })
+        : t('herdr.newAgent.spaceNoteDocLocal')
+    }
+    if (isRemote) {
+      return displayPath
+        ? t('herdr.newAgent.spaceNoteFolderRemotePath', {
+            machine: selectedSpace.machineLabel,
+            path: displayPath,
+          })
+        : t('herdr.newAgent.spaceNoteFolderRemote', {
+            machine: selectedSpace.machineLabel,
+          })
+    }
     return displayPath
-      ? `${action}${hostSuffix} · ${displayPath}`
-      : `${action}${hostSuffix}.`
-  }, [selectedSpace, homeDir])
+      ? t('herdr.newAgent.spaceNoteFolderLocalPath', { path: displayPath })
+      : t('herdr.newAgent.spaceNoteFolderLocal')
+  }, [selectedSpace, homeDir, t])
 
   const handleSpaceChange = (nextKey: string) => {
     if (nextKey === CUSTOM_SPACE_VALUE) {
@@ -455,8 +489,8 @@ export function NewAgentDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        title="New agent"
-        description="Start a local or remote agent chat via herdr-core."
+        title={t('herdr.newAgent.title')}
+        description={t('herdr.newAgent.description')}
         className="w-[min(520px,calc(100vw-32px))]"
       >
         <form
@@ -466,14 +500,20 @@ export function NewAgentDialog({
             handleSubmit()
           }}
         >
-          <Field label="Space" htmlFor="new-agent-space" note={spaceNote}>
+          <Field
+            label={t('herdr.newAgent.spaceLabel')}
+            htmlFor="new-agent-space"
+            note={spaceNote}
+          >
             <Select
               id="new-agent-space"
-              label="Space"
+              label={t('herdr.newAgent.spaceLabel')}
               value={effectiveSpaceKey}
               options={spaceOptions}
               displayLabel={
-                selectedSpace ? selectedSpace.name : 'New space (custom folder)'
+                selectedSpace
+                  ? selectedSpace.name
+                  : t('herdr.newAgent.customSpaceSelected')
               }
               displaySuffix={
                 selectedSpace ? (
@@ -492,10 +532,13 @@ export function NewAgentDialog({
 
           {isCustomSpace ? (
             <>
-              <Field label="Machine" htmlFor="new-agent-machine">
+              <Field
+                label={t('herdr.newAgent.machineLabel')}
+                htmlFor="new-agent-machine"
+              >
                 <Select
                   id="new-agent-machine"
-                  label="Machine"
+                  label={t('herdr.newAgent.machineLabel')}
                   value={machine}
                   options={machineOptions}
                   onChange={handleMachineChange}
@@ -503,12 +546,12 @@ export function NewAgentDialog({
               </Field>
 
               <Field
-                label="Folder"
+                label={t('herdr.newAgent.folderLabel')}
                 htmlFor="new-agent-folder"
                 note={
                   isLocal
-                    ? 'Optional. Leave blank to start in the default folder.'
-                    : 'Optional remote path. Defaults to that machine’s home directory.'
+                    ? t('herdr.newAgent.folderNoteLocal')
+                    : t('herdr.newAgent.folderNoteRemote')
                 }
               >
                 <div className={formStyles.row}>
@@ -527,7 +570,7 @@ export function NewAgentDialog({
                       variant="secondary"
                       onClick={() => void handleChooseFolder()}
                     >
-                      Choose folder
+                      {t('herdr.newAgent.chooseFolder')}
                     </Button>
                   ) : null}
                 </div>
@@ -535,10 +578,13 @@ export function NewAgentDialog({
             </>
           ) : null}
 
-          <Field label="Agent / Template" htmlFor="new-agent-engine">
+          <Field
+            label={t('herdr.newAgent.agentTemplateLabel')}
+            htmlFor="new-agent-engine"
+          >
             <Select
               id="new-agent-engine"
-              label="Agent / Template"
+              label={t('herdr.newAgent.agentTemplateLabel')}
               value={agent}
               options={agentOptions}
               onChange={setAgent}
@@ -550,7 +596,7 @@ export function NewAgentDialog({
               <Switch
                 id="new-agent-bypass-permissions"
                 className={bypassSwitchClass}
-                label="Bypass permissions"
+                label={t('herdr.newAgent.bypassPermissions')}
                 checked={bypassPermissions}
                 onCheckedChange={(checked) => {
                   bypassTouchedRef.current = true
@@ -558,22 +604,23 @@ export function NewAgentDialog({
                 }}
               />
               <p className={bypassNoteClass}>
-                Starts with{' '}
-                <code className={bypassCodeClass}>{bypassFlag}</code>.
+                {t('herdr.newAgent.startsWithPrefix')}{' '}
+                <code className={bypassCodeClass}>{bypassFlag}</code>
+                {t('herdr.newAgent.startsWithSuffix')}
               </p>
             </div>
           ) : null}
 
           <Field
-            label="Name"
+            label={t('herdr.newAgent.nameLabel')}
             htmlFor="new-agent-name"
-            note="Optional unique label (a-z, 0-9, -, _)."
+            note={t('herdr.newAgent.nameNote')}
           >
             <Input
               id="new-agent-name"
               value={name}
               onChange={(event) => setName(event.target.value)}
-              placeholder="e.g. review-pr"
+              placeholder={t('herdr.newAgent.namePlaceholder')}
               autoComplete="off"
               spellCheck={false}
             />
@@ -581,16 +628,16 @@ export function NewAgentDialog({
 
           {!isShell ? (
             <Field
-              label="First message"
+              label={t('herdr.newAgent.firstMessageLabel')}
               htmlFor="new-agent-message"
-              note="Optional initial task delivered as soon as the agent is ready."
+              note={t('herdr.newAgent.firstMessageNote')}
             >
               <textarea
                 id="new-agent-message"
                 className={textareaClass}
                 value={firstMessage}
                 onChange={(event) => setFirstMessage(event.target.value)}
-                placeholder="Ask the agent what to work on…"
+                placeholder={t('herdr.newAgent.firstMessagePlaceholder')}
               />
             </Field>
           ) : null}
@@ -604,11 +651,11 @@ export function NewAgentDialog({
           <footer className={formStyles.actions}>
             <DialogClose asChild>
               <Button type="button" variant="secondary">
-                Cancel
+                {t('common.action.cancel')}
               </Button>
             </DialogClose>
             <Button type="submit" variant="primary" disabled={!connected}>
-              Launch agent
+              {t('herdr.newAgent.launchButton')}
             </Button>
           </footer>
         </form>

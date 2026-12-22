@@ -9,6 +9,8 @@ import type {
   HerdrQueueAttachmentMeta,
   HerdrTerminalQueueState,
 } from '../../shared/herdr.ts'
+import type { TranslateFn } from '../../shared/i18n/index.ts'
+import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { velaMotion } from '../ui/motion.ts'
 
@@ -50,17 +52,18 @@ const dockStyles = {
 
 function formatAttachmentBadge(
   attachments: readonly HerdrQueueAttachmentMeta[],
+  t: TranslateFn,
 ): { label: string; allImages: boolean } {
   const count = attachments.length
   const allImages = count > 0 && attachments.every((att) => att.isImage)
   if (allImages) {
     return {
-      label: count === 1 ? '1 image' : `${count} images`,
+      label: t('herdr.queue.images', { count }),
       allImages: true,
     }
   }
   return {
-    label: count === 1 ? '1 file' : `${count} files`,
+    label: t('herdr.queue.files', { count }),
     allImages: false,
   }
 }
@@ -68,22 +71,23 @@ function formatAttachmentBadge(
 function queueHeaderLabel(
   queue: HerdrTerminalQueueState,
   isBlocked: boolean,
+  t: TranslateFn,
 ): string {
   const count = queue.items.length
-  if (!queue.paused) return `Queued · ${count}`
+  if (!queue.paused) return t('herdr.queue.headerQueued', { count })
   switch (queue.pausedReason) {
     case 'blocked':
       return isBlocked
-        ? `Paused (needs approval) · ${count} queued`
-        : `Paused · ${count} queued`
+        ? t('herdr.queue.headerPausedBlocked', { count })
+        : t('herdr.queue.headerPaused', { count })
     case 'error':
       return queue.lastError
-        ? `Paused (send failed) · ${count} queued`
-        : `Paused (error) · ${count} queued`
+        ? t('herdr.queue.headerPausedSendFailed', { count })
+        : t('herdr.queue.headerPausedError', { count })
     case 'interrupted':
-      return `Paused after stop · ${count} queued`
+      return t('herdr.queue.headerPausedStopped', { count })
     default:
-      return `Paused · ${count} queued`
+      return t('herdr.queue.headerPaused', { count })
   }
 }
 
@@ -97,10 +101,11 @@ export function HerdrQueueDock({
   onRemove,
   onClear,
 }: HerdrQueueDockProps) {
+  const { t } = useI18n()
   const reduced = useReducedMotion() ?? false
   if (!queue || queue.items.length === 0) return null
 
-  const headerText = queueHeaderLabel(queue, isBlocked)
+  const headerText = queueHeaderLabel(queue, isBlocked, t)
   const isAlert =
     queue.paused &&
     ((queue.pausedReason === 'blocked' && isBlocked) ||
@@ -110,7 +115,7 @@ export function HerdrQueueDock({
   return (
     <motion.section
       className={dockStyles.root}
-      aria-label="Queued follow-up messages"
+      aria-label={t('herdr.queue.dockAria')}
       data-herdr-queue-dock="true"
       data-queue-paused={queue.paused ? 'true' : undefined}
       data-queue-paused-reason={queue.pausedReason}
@@ -150,13 +155,13 @@ export function HerdrQueueDock({
               disabled={busy || isBlocked}
               title={
                 isBlocked
-                  ? 'Resolve pending approval before sending'
-                  : 'Send next queued message now'
+                  ? t('herdr.queue.resolveApprovalBeforeSend')
+                  : t('herdr.queue.sendNextTitle')
               }
               data-queue-action="header-send-now"
               onClick={() => onSendNow()}
             >
-              Send now
+              {t('herdr.queue.sendNow')}
             </button>
           ) : null}
           {queue.paused || queue.items.length > 1 ? (
@@ -166,24 +171,26 @@ export function HerdrQueueDock({
               data-queue-action="clear"
               onClick={onClear}
             >
-              Clear
+              {t('herdr.queue.clear')}
             </button>
           ) : null}
         </div>
       </div>
 
-      <ul className={dockStyles.list} aria-label="Queued messages">
+      <ul className={dockStyles.list} aria-label={t('herdr.queue.listAria')}>
         {queue.items.map((item, index) => {
           const badge =
             item.attachments.length > 0
-              ? formatAttachmentBadge(item.attachments)
+              ? formatAttachmentBadge(item.attachments, t)
               : null
           const previewText =
             item.text ||
             item.attachments[0]?.name ||
             badge?.label ||
-            'Queued message'
-          const actionLabel = isWorking ? 'Steer' : 'Send now'
+            t('herdr.queue.fallbackItem')
+          const actionLabel = isWorking
+            ? t('herdr.queue.steer')
+            : t('herdr.queue.sendNow')
           const disableSend = busy || (!isWorking && isBlocked)
           return (
             <li
@@ -212,13 +219,16 @@ export function HerdrQueueDock({
                   type="button"
                   className={dockStyles.rowPrimaryBtn}
                   disabled={disableSend}
-                  aria-label={`${actionLabel}: ${previewText}`}
+                  aria-label={t('herdr.queue.actionAria', {
+                    action: actionLabel,
+                    preview: previewText,
+                  })}
                   title={
                     isWorking
-                      ? 'Send immediately to steer the running turn'
+                      ? t('herdr.queue.steerTitle')
                       : isBlocked
-                        ? 'Resolve pending approval first'
-                        : 'Send now'
+                        ? t('herdr.queue.resolveApprovalFirst')
+                        : t('herdr.queue.sendNow')
                   }
                   data-queue-action={isWorking ? 'steer' : 'send-now'}
                   onClick={() => onSendNow(item.id)}
@@ -228,8 +238,10 @@ export function HerdrQueueDock({
                 <button
                   type="button"
                   className={dockStyles.rowIconBtn}
-                  aria-label={`Edit queued message: ${previewText}`}
-                  title="Edit in composer"
+                  aria-label={t('herdr.queue.editAria', {
+                    preview: previewText,
+                  })}
+                  title={t('herdr.queue.editTitle')}
                   data-queue-action="edit"
                   onClick={() => onEdit(item.id)}
                 >
@@ -238,8 +250,10 @@ export function HerdrQueueDock({
                 <button
                   type="button"
                   className={dockStyles.rowIconBtn}
-                  aria-label={`Remove queued message: ${previewText}`}
-                  title="Remove from queue"
+                  aria-label={t('herdr.queue.removeAria', {
+                    preview: previewText,
+                  })}
+                  title={t('herdr.queue.removeTitle')}
                   data-queue-action="remove"
                   onClick={() => onRemove(item.id)}
                 >

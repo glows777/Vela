@@ -19,6 +19,7 @@ import type {
   VelaUiChild,
   VelaUiTone,
 } from '../../shared/intelligent-ui/types.ts'
+import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { vela } from '../vela.ts'
 import {
@@ -51,6 +52,7 @@ function MarkdownLink({
   href,
   children,
 }: ComponentPropsWithoutRef<'a'> & ExtraProps) {
+  const { t } = useI18n()
   const [failed, setFailed] = useState(false)
   const target = openableHref(href)
   if (!target) return <span data-vela-md-link="inert">{children}</span>
@@ -68,7 +70,9 @@ function MarkdownLink({
       >
         {children}
       </a>
-      {failed ? <span role="status"> Could not open link.</span> : null}
+      {failed ? (
+        <span role="status"> {t('artifacts.iui.markdown.linkError')}</span>
+      ) : null}
     </>
   )
 }

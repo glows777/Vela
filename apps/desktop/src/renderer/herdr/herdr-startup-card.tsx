@@ -17,11 +17,13 @@ import type {
   HerdrTerminal,
   HerdrTranscriptBinding,
 } from '../../shared/herdr.ts'
+import { createTranslator, type TranslateFn } from '../../shared/i18n/index.ts'
 import { styles as messageStyles } from '../components/message-styles.ts'
+import { getLocaleState, useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { chatStyles } from './herdr-chat-styles.ts'
-import { formatHerdrCwd } from './view-helpers.ts'
+import { formatHerdrCwd, formatHerdrElapsed } from './view-helpers.ts'
 
 export const HERDR_STARTUP_STALL_MS = 8_000
 
@@ -49,12 +51,11 @@ export type HerdrStartupState = {
 }
 
 /** Formats elapsed startup duration (`0s`, `1s`, …, `1m 5s`). */
-export function formatStartupElapsed(ms: number): string {
-  const secs = Math.max(0, Math.floor(ms / 1000))
-  if (secs < 60) return `${secs}s`
-  const mins = Math.floor(secs / 60)
-  const rem = secs % 60
-  return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`
+export function formatStartupElapsed(
+  ms: number,
+  t: TranslateFn = createTranslator(getLocaleState().locale),
+): string {
+  return formatHerdrElapsed(ms, t)
 }
 
 /**
@@ -70,6 +71,7 @@ export function deriveHerdrStartupState({
   terminal,
   bindingKind,
   transcriptMessages,
+  t = createTranslator(getLocaleState().locale),
 }: {
   phase: 'opening' | 'running' | 'failed'
   engineLabel: string
@@ -77,18 +79,23 @@ export function deriveHerdrStartupState({
   terminal: HerdrTerminal | null
   bindingKind: HerdrTranscriptBinding['kind'] | null
   transcriptMessages: readonly Message[]
+  t?: TranslateFn
 }): HerdrStartupState | null {
-  const startingLabel = `Starting ${engineLabel}`
+  const openingLabel = t('herdr.startup.step.opening')
+  const startingLabel = t('herdr.startup.step.starting', {
+    engine: engineLabel,
+  })
+  const sendingLabel = t('herdr.startup.step.sending')
   const initialSteps = (
     openingState: 'active' | 'failed',
   ): HerdrStartupStep[] => [
-    { id: 'opening', label: 'Opening the tab', state: openingState },
+    { id: 'opening', label: openingLabel, state: openingState },
     { id: 'starting', label: startingLabel, state: 'pending' },
     ...(hasFirstMessage
       ? [
           {
             id: 'sending' as const,
-            label: 'Sending message',
+            label: sendingLabel,
             state: 'pending' as const,
           },
         ]
@@ -98,7 +105,7 @@ export function deriveHerdrStartupState({
   if (phase === 'failed') {
     return {
       stage: 'failed',
-      headline: `Could not start ${engineLabel}`,
+      headline: t('herdr.startup.headline.failed', { engine: engineLabel }),
       progressPct: 25,
       steps: initialSteps('failed'),
       canEscapeToTerminal: false,
@@ -108,7 +115,7 @@ export function deriveHerdrStartupState({
   if (phase === 'opening' || !terminal) {
     return {
       stage: 'opening',
-      headline: 'Opening the tab…',
+      headline: t('herdr.startup.headline.opening'),
       progressPct: 25,
       steps: initialSteps('active'),
       canEscapeToTerminal: false,
@@ -148,10 +155,10 @@ export function deriveHerdrStartupState({
     if (isTerminalReady || transcriptMessages.length > 0) return null
     return {
       stage: 'starting',
-      headline: `${startingLabel}…`,
+      headline: t('herdr.startup.headline.starting', { engine: engineLabel }),
       progressPct: 62,
       steps: [
-        { id: 'opening', label: 'Opening the tab', state: 'done' },
+        { id: 'opening', label: openingLabel, state: 'done' },
         { id: 'starting', label: startingLabel, state: 'active' },
       ],
       canEscapeToTerminal: true,
@@ -163,12 +170,12 @@ export function deriveHerdrStartupState({
   if (!isTerminalReady) {
     return {
       stage: 'starting',
-      headline: `${startingLabel}…`,
+      headline: t('herdr.startup.headline.starting', { engine: engineLabel }),
       progressPct: 56,
       steps: [
-        { id: 'opening', label: 'Opening the tab', state: 'done' },
+        { id: 'opening', label: openingLabel, state: 'done' },
         { id: 'starting', label: startingLabel, state: 'active' },
-        { id: 'sending', label: 'Sending message', state: 'pending' },
+        { id: 'sending', label: sendingLabel, state: 'pending' },
       ],
       canEscapeToTerminal: true,
     }
@@ -183,12 +190,12 @@ export function deriveHerdrStartupState({
   if (!messageDelivered) {
     return {
       stage: 'sending',
-      headline: 'Sending message…',
+      headline: t('herdr.startup.headline.sending'),
       progressPct: 82,
       steps: [
-        { id: 'opening', label: 'Opening the tab', state: 'done' },
+        { id: 'opening', label: openingLabel, state: 'done' },
         { id: 'starting', label: startingLabel, state: 'done' },
-        { id: 'sending', label: 'Sending message', state: 'active' },
+        { id: 'sending', label: sendingLabel, state: 'active' },
       ],
       canEscapeToTerminal: true,
     }
@@ -196,12 +203,12 @@ export function deriveHerdrStartupState({
 
   return {
     stage: 'waiting',
-    headline: `Waiting for ${engineLabel}…`,
+    headline: t('herdr.startup.headline.waiting', { engine: engineLabel }),
     progressPct: 92,
     steps: [
-      { id: 'opening', label: 'Opening the tab', state: 'done' },
+      { id: 'opening', label: openingLabel, state: 'done' },
       { id: 'starting', label: startingLabel, state: 'done' },
-      { id: 'sending', label: 'Sending message', state: 'done' },
+      { id: 'sending', label: sendingLabel, state: 'done' },
     ],
     canEscapeToTerminal: true,
   }
@@ -261,6 +268,7 @@ export function HerdrStartupCard({
   onDismiss,
   onOpenTerminal,
 }: HerdrStartupCardProps) {
+  const { t } = useI18n()
   const [nowMs, setNowMs] = useState(() => Date.now())
 
   useEffect(() => {
@@ -273,6 +281,7 @@ export function HerdrStartupCard({
   }, [startedAtMs, state.stage])
 
   const elapsedMs = Math.max(0, nowMs - startedAtMs)
+  const elapsedLabel = formatStartupElapsed(elapsedMs, t)
   const showEscapeHatch =
     state.canEscapeToTerminal &&
     Boolean(onOpenTerminal) &&
@@ -281,7 +290,7 @@ export function HerdrStartupCard({
   return (
     <section
       className={cardStyles.card}
-      aria-label="Agent startup progress"
+      aria-label={t('herdr.startup.cardAria')}
       data-herdr-startup-card={state.stage}
     >
       <div className={cardStyles.header}>
@@ -294,9 +303,9 @@ export function HerdrStartupCard({
         <time
           className={cardStyles.elapsed}
           data-startup-elapsed=""
-          title={`Elapsed ${formatStartupElapsed(elapsedMs)}`}
+          title={t('herdr.startup.elapsedTitle', { elapsed: elapsedLabel })}
         >
-          {formatStartupElapsed(elapsedMs)}
+          {elapsedLabel}
         </time>
       </div>
 
@@ -369,7 +378,7 @@ export function HerdrStartupCard({
                 onClick={onRetry}
               >
                 <RotateCcw size={12} aria-hidden="true" />
-                <span>Retry</span>
+                <span>{t('common.action.retry')}</span>
               </Button>
             ) : null}
             {onDismiss ? (
@@ -379,7 +388,7 @@ export function HerdrStartupCard({
                 size="sm"
                 onClick={onDismiss}
               >
-                Dismiss
+                {t('herdr.startup.dismiss')}
               </Button>
             ) : null}
           </div>
@@ -389,7 +398,7 @@ export function HerdrStartupCard({
       {showEscapeHatch && onOpenTerminal ? (
         <div className={cardStyles.escapeRow}>
           <span className={cardStyles.escapeHint}>
-            Waiting on CLI login or trust prompt?
+            {t('herdr.startup.escapeHint')}
           </span>
           <button
             type="button"
@@ -397,7 +406,7 @@ export function HerdrStartupCard({
             onClick={onOpenTerminal}
           >
             <TerminalIcon size={12} aria-hidden="true" />
-            <span>Open Terminal</span>
+            <span>{t('herdr.startup.openTerminal')}</span>
           </button>
         </div>
       ) : null}
@@ -476,6 +485,7 @@ export function HerdrLaunchingView({
   onRetry: () => void
   onDismiss: () => void
 }) {
+  const { t } = useI18n()
   const subtitle = formatHerdrCwd(cwd)
   return (
     <div className={chatStyles.shell} data-herdr-launching="true">
@@ -490,8 +500,10 @@ export function HerdrLaunchingView({
               <button
                 type="button"
                 className={chatStyles.sidebarToggle}
-                aria-label="Show sidebar"
-                title={`Show sidebar (${isMac ? '⌘\\' : 'Ctrl+\\'})`}
+                aria-label={t('herdr.startup.showSidebar')}
+                title={t('herdr.startup.showSidebarTitle', {
+                  shortcut: isMac ? '⌘\\' : 'Ctrl+\\',
+                })}
                 onClick={onToggleSidebar}
               >
                 <PanelLeft size={15} aria-hidden="true" />
@@ -503,7 +515,7 @@ export function HerdrLaunchingView({
                 {machine !== null ? (
                   <span
                     className={chatStyles.machinePill}
-                    title={`Remote machine: ${machine}`}
+                    title={t('herdr.startup.remoteMachineTitle', { machine })}
                   >
                     {machine}
                   </span>

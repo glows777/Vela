@@ -21,6 +21,7 @@ import { ReplyText } from '../components/streaming-markdown.tsx'
 import { ThinkingBlock } from '../components/thinking-block.tsx'
 import { LIVE_THINKING_BLOCK } from '../components/thinking-state.ts'
 import { formatClock } from '../format.ts'
+import { useI18n } from '../i18n.tsx'
 import { VelaUiPreparing } from '../intelligent-ui/fluid-slot.tsx'
 import type { DisplayMessage } from '../session/native-replies.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
@@ -36,14 +37,7 @@ import {
   type HerdrRevealStore,
   useHerdrRevealSnapshot,
 } from './use-herdr-streaming-reveal.ts'
-
-function formatStatusElapsed(ms: number): string {
-  const secs = Math.max(0, Math.floor(ms / 1000))
-  if (secs < 60) return `${secs}s`
-  const mins = Math.floor(secs / 60)
-  const rem = secs % 60
-  return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`
-}
+import { formatHerdrElapsed } from './view-helpers.ts'
 
 const HIDDEN_THINKING_LABEL_RE = /^thinking(?:\.{3}|…)$/i
 
@@ -311,6 +305,7 @@ export function HerdrLiveStatusRow({
   terminal: HerdrTerminal
   visible?: boolean
 }) {
+  const { t } = useI18n()
   const startedMs = terminal.status_ms
   const [now, setNow] = useState(() => Date.now())
   const isWorking = visible && terminal.status?.state === 'working'
@@ -337,7 +332,7 @@ export function HerdrLiveStatusRow({
 
   if (isWorking && terminal.status) {
     const recordCount = Object.keys(terminal.records).length
-    const elapsed = startedMs ? formatStatusElapsed(now - startedMs) : ''
+    const elapsed = startedMs ? formatHerdrElapsed(now - startedMs, t) : ''
     const rawTitle = terminal.status.title
       ? stripAgentTitlePrefix(terminal.status.title)
       : ''
@@ -367,8 +362,7 @@ export function HerdrLiveStatusRow({
         ) : null}
         {content.recordCount > 0 ? (
           <span className="font-mono text-subtle">
-            · {content.recordCount}{' '}
-            {content.recordCount === 1 ? 'task' : 'tasks'}
+            {t('herdr.liveStatus.tasks', { count: content.recordCount })}
           </span>
         ) : null}
         {content.elapsed ? (
@@ -392,6 +386,7 @@ export function HerdrHcReportTurn({
   onSelectTerminal?: (address: string) => void
   resolveTarget: (from: string) => string
 }) {
+  const { t } = useI18n()
   return (
     <div data-reading-id={messageId} className="flex flex-col gap-1.5">
       {reports.map((report) => (
@@ -401,7 +396,7 @@ export function HerdrHcReportTurn({
         >
           <div className="flex items-center justify-between gap-2 pb-1 text-[11px] text-muted">
             <span className="font-mono font-medium text-ink">
-              From {report.from}
+              {t('herdr.hcReport.from', { from: report.from })}
               {report.reach ? ` · ${report.reach}` : ''}
             </span>
             {onSelectTerminal ? (
@@ -410,7 +405,7 @@ export function HerdrHcReportTurn({
                 className="inline-flex items-center gap-1 text-muted hover:text-ink"
                 onClick={() => onSelectTerminal(resolveTarget(report.from))}
               >
-                <span>Open {report.from}</span>
+                <span>{t('herdr.hcReport.open', { from: report.from })}</span>
                 <ArrowUpRight size={12} aria-hidden="true" />
               </button>
             ) : null}

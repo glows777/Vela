@@ -13,6 +13,7 @@ import {
   parseHerdrMessageAttachments,
 } from '../../shared/herdr-attachments.ts'
 import { ImagePreview } from '../components/image-preview.tsx'
+import { useI18n } from '../i18n.tsx'
 import { vela } from '../vela.ts'
 
 export {
@@ -85,6 +86,7 @@ function readWarmHerdrAttachmentPreview(
 }
 
 function AttachmentPill({ item }: { item: HerdrMessageAttachment }) {
+  const { t } = useI18n()
   const [copied, setCopied] = useState(false)
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
@@ -132,9 +134,15 @@ function AttachmentPill({ item }: { item: HerdrMessageAttachment }) {
     <button
       type="button"
       className={CHIP_BUTTON_CLASS}
-      title={copied ? `Copied: ${fullPath}` : fullPath}
+      title={
+        copied
+          ? t('herdr.attachment.copiedTitle', { path: fullPath })
+          : fullPath
+      }
       aria-label={
-        copied ? `Copied path for ${item.name}` : `Copy path for ${item.name}`
+        copied
+          ? t('herdr.attachment.copiedPathAria', { name: item.name })
+          : t('herdr.attachment.copyPathAria', { name: item.name })
       }
       data-herdr-attachment-chip="true"
       data-attachment-kind={item.isImage ? 'image' : 'file'}

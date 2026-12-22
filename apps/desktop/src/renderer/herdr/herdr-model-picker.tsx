@@ -19,13 +19,19 @@ import {
 } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
-import type { HerdrModelVia } from '../../shared/herdr-model.ts'
 import { AgentIcon } from '../components/agent-icon.tsx'
-import { levelName, ThinkingSlider } from '../components/thinking-slider.tsx'
+import { ThinkingSlider } from '../components/thinking-slider.tsx'
+import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { Select } from '../ui/select.tsx'
-import { HerdrModelList } from './herdr-model-list.tsx'
+import {
+  activeHerdrMeterIndex as activeMeterIndex,
+  HERDR_MODEL_ENGINE_TITLES as ENGINE_TITLES,
+  HerdrModelList,
+  localizeHerdrEffort,
+  HERDR_MODEL_METER_BARS as METER_BARS,
+} from './herdr-model-list.tsx'
 import { pickerStyles as styles } from './herdr-model-picker-styles.ts'
 import {
   filterHerdrModels,
@@ -33,16 +39,7 @@ import {
   useHerdrModel,
 } from './use-herdr-model.ts'
 
-const ENGINE_TITLES: Readonly<Record<HerdrModelVia, string>> = {
-  claude: 'Claude',
-  agy: 'Antigravity',
-  pi: 'pi',
-  codex: 'Codex',
-  vela: 'Vela',
-}
-
 const SEARCH_THRESHOLD = 6
-const METER_BARS = [0, 1, 2, 3, 4] as const
 const SPINNER_ICON = (
   <Loader2
     size={12}
@@ -51,20 +48,6 @@ const SPINNER_ICON = (
     data-herdr-model-spinner="true"
   />
 )
-
-function activeMeterIndex(
-  efforts: readonly string[],
-  current: string | null,
-): number {
-  if (!current || current === 'off') return -1
-  const idx = efforts.indexOf(current)
-  if (idx < 0) return -1
-  const hasOff = efforts[0] === 'off'
-  const activeIdx = hasOff ? idx - 1 : idx
-  const activeCount = Math.max(1, efforts.length - (hasOff ? 1 : 0))
-  if (activeCount <= 1) return METER_BARS.length - 1
-  return Math.round((activeIdx / (activeCount - 1)) * (METER_BARS.length - 1))
-}
 
 export type HerdrModelControlHandle = {
   openModel: () => boolean
@@ -102,6 +85,7 @@ export function HerdrModelControl({
   controlRef,
   api,
 }: HerdrModelControlProps) {
+  const { t } = useI18n()
   const reduced = useReducedMotion() ?? false
   const model = useHerdrModel(
     terminal,
@@ -253,7 +237,8 @@ export function HerdrModelControl({
       : null)
   const meterIdx = activeMeterIndex(model.activeEfforts, displayedEffort)
   const matchedMode = state?.modes.find((m) => m.id === model.current.mode)
-  const activeModeLabel = matchedMode?.label ?? state?.modes[0]?.label ?? 'Mode'
+  const activeModeLabel =
+    matchedMode?.label ?? state?.modes[0]?.label ?? t('herdr.model.mode')
 
   const handleOpenTerminal = () => {
     modelPopRef.current?.hidePopover()
@@ -366,7 +351,7 @@ export function HerdrModelControl({
               disabled={busy}
               onClick={() => void model.retry()}
             >
-              Retry
+              {t('common.action.retry')}
             </button>
           ) : null}
           {onOpenTerminal ? (
@@ -375,13 +360,13 @@ export function HerdrModelControl({
               className={styles.inlineAction}
               onClick={handleOpenTerminal}
             >
-              Switch in Terminal
+              {t('herdr.model.switchInTerminal')}
             </button>
           ) : null}
           <button
             type="button"
             className={styles.inlineDismiss}
-            aria-label="Dismiss model error"
+            aria-label={t('herdr.model.dismissErrorAria')}
             onClick={model.dismissError}
           >
             <X size={11} aria-hidden="true" />
@@ -396,7 +381,7 @@ export function HerdrModelControl({
         <button
           ref={modelTriggerRef}
           type="button"
-          aria-label="Model"
+          aria-label={t('herdr.model.heading')}
           aria-haspopup="dialog"
           aria-expanded={modelOpen}
           popoverTarget={modelPopId}
@@ -421,7 +406,7 @@ export function HerdrModelControl({
             <button
               ref={effortTriggerRef}
               type="button"
-              aria-label="Reasoning effort"
+              aria-label={t('herdr.model.reasoningEffort')}
               aria-haspopup="dialog"
               aria-expanded={effortOpen}
               aria-controls={effortPopId}
@@ -429,8 +414,10 @@ export function HerdrModelControl({
               disabled={busy}
               title={
                 displayedEffort
-                  ? `Effort: ${levelName(displayedEffort)}`
-                  : 'Effort: Default'
+                  ? t('herdr.model.effortTitle', {
+                      effort: localizeHerdrEffort(displayedEffort, t),
+                    })
+                  : t('herdr.model.effortDefaultTitle')
               }
               className={styles.effortTrigger}
             >
@@ -452,7 +439,9 @@ export function HerdrModelControl({
                 </span>
               )}
               <span>
-                {displayedEffort ? levelName(displayedEffort) : 'Effort'}
+                {displayedEffort
+                  ? localizeHerdrEffort(displayedEffort, t)
+                  : t('herdr.model.effortButton')}
               </span>
               <ChevronDown
                 size={12}
@@ -476,7 +465,7 @@ export function HerdrModelControl({
                 triggerRef={modeTriggerRef}
                 compact
                 dropUp
-                label="Mode"
+                label={t('herdr.model.mode')}
                 value={model.current.mode ?? state.modes[0]!.id}
                 displayLabel={activeModeLabel}
                 options={modeOptions}
@@ -495,7 +484,7 @@ export function HerdrModelControl({
           ref={modelPopRef}
           id={modelPopId}
           popover="auto"
-          aria-label="Model"
+          aria-label={t('herdr.model.heading')}
           className={`${styles.popover} ${styles.above}`}
           onKeyDown={handleModelDialogKeyDown}
           onBeforeToggle={(event) => {
@@ -521,7 +510,7 @@ export function HerdrModelControl({
             </p>
           ) : null}
           {!state && model.loading && !model.error ? (
-            <p role="status">Loading models…</p>
+            <p role="status">{t('herdr.model.loading')}</p>
           ) : null}
           {state && canSwitchModel ? (
             <HerdrModelList
@@ -544,12 +533,12 @@ export function HerdrModelControl({
           {state && isTerminalOnlyModel ? (
             <>
               <div className={styles.heading}>
-                <span>Model</span>
+                <span>{t('herdr.model.heading')}</span>
                 <span className={styles.headingCount}>{modelLabel}</span>
               </div>
               <p className={styles.terminalHint}>
                 {state.terminalHint ||
-                  `Switch ${engineTitle} models directly in the terminal.`}
+                  t('herdr.model.terminalOnlyHint', { engine: engineTitle })}
               </p>
             </>
           ) : null}
@@ -568,10 +557,10 @@ export function HerdrModelControl({
           {state && canSwitchMode ? (
             <div className={styles.sectionGap}>
               <div className={styles.heading}>
-                <span>Mode</span>
+                <span>{t('herdr.model.mode')}</span>
               </div>
               <MacSegmented
-                label="Mode"
+                label={t('herdr.model.mode')}
                 value={model.current.mode ?? state.modes[0]!.id}
                 options={modeOptions}
                 fullWidth={state.modes.length <= 3}
@@ -591,12 +580,14 @@ export function HerdrModelControl({
               <span className={styles.footSummary}>
                 {state?.persistsDefault ? (
                   <span className={styles.persistsNote}>
-                    Persists as default
+                    {t('herdr.model.persistsDefault')}
                   </span>
                 ) : (
                   <>
                     <b>{engineTitle}</b>
-                    {displayedEffort ? ` · ${levelName(displayedEffort)}` : ''}
+                    {displayedEffort
+                      ? ` · ${localizeHerdrEffort(displayedEffort, t)}`
+                      : ''}
                   </>
                 )}
               </span>
@@ -608,7 +599,7 @@ export function HerdrModelControl({
                     disabled={busy}
                     onClick={() => void handleRetryInModelPopover()}
                   >
-                    Retry
+                    {t('common.action.retry')}
                   </Button>
                 ) : null}
                 {(isTerminalOnlyModel || model.error) && onOpenTerminal ? (
@@ -621,7 +612,7 @@ export function HerdrModelControl({
                     }
                     onClick={handleOpenTerminal}
                   >
-                    Switch in Terminal
+                    {t('herdr.model.switchInTerminal')}
                   </Button>
                 ) : null}
               </div>
@@ -634,7 +625,7 @@ export function HerdrModelControl({
             ref={effortPopRef}
             id={effortPopId}
             popover="auto"
-            aria-label="Reasoning effort"
+            aria-label={t('herdr.model.reasoningEffort')}
             className={`${styles.popover} ${styles.above} ${styles.quick}`}
             onToggle={(event) => {
               const opened = event.newState === 'open'
@@ -671,7 +662,7 @@ export function HerdrModelControl({
                     disabled={busy}
                     onClick={() => void handleRetryInEffortPopover()}
                   >
-                    Retry
+                    {t('common.action.retry')}
                   </Button>
                 ) : null}
                 {onOpenTerminal ? (
@@ -680,7 +671,7 @@ export function HerdrModelControl({
                     variant="secondary"
                     onClick={handleOpenTerminal}
                   >
-                    Switch in Terminal
+                    {t('herdr.model.switchInTerminal')}
                   </Button>
                 ) : null}
               </div>

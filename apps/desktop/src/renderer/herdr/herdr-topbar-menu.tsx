@@ -12,6 +12,7 @@ import {
   Terminal as TerminalIcon,
 } from 'lucide-react'
 import { useRef, useState } from 'react'
+import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { useDialogPresence, usePopoverDismiss } from '../ui/dialog.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
@@ -37,6 +38,7 @@ export function HerdrTopbarMenu({
   onToggleViewMode: () => void
   onCopyAddress: () => void
 }) {
+  const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const [trackedAddress, setTrackedAddress] = useState(terminalAddress)
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -52,14 +54,15 @@ export function HerdrTopbarMenu({
   })
 
   const shortcutHint = isMac ? '⌘J' : 'Ctrl+J'
+  const moreActionsLabel = t('herdr.topbar.moreActions')
 
   return (
     <div ref={wrapRef} className={styles.moreWrap}>
       <button
         type="button"
         className={styles.inspectorBtn}
-        aria-label="More actions"
-        title="More actions"
+        aria-label={moreActionsLabel}
+        title={moreActionsLabel}
         aria-haspopup="menu"
         aria-expanded={open}
         data-active={open ? 'true' : undefined}
@@ -75,7 +78,7 @@ export function HerdrTopbarMenu({
           inert={!open}
           className={cn('vela-dropdown origin-top-right', styles.moreMenu)}
           role="menu"
-          aria-label="More actions"
+          aria-label={moreActionsLabel}
         >
           {herdrAppAvailable ? (
             <button
@@ -93,7 +96,7 @@ export function HerdrTopbarMenu({
                   className="flex-none text-muted"
                   aria-hidden="true"
                 />
-                <span>Open in Herdr</span>
+                <span>{t('herdr.topbar.openInHerdr')}</span>
               </span>
             </button>
           ) : null}
@@ -133,7 +136,7 @@ export function HerdrTopbarMenu({
                   className="flex-none text-muted"
                   aria-hidden="true"
                 />
-                <span>Switch Chat / Terminal</span>
+                <span>{t('herdr.topbar.switchChatTerminal')}</span>
               </span>
               <span className={styles.moreMenuHint}>{shortcutHint}</span>
             </button>
@@ -153,7 +156,7 @@ export function HerdrTopbarMenu({
                 className="flex-none text-muted"
                 aria-hidden="true"
               />
-              <span>Copy terminal address</span>
+              <span>{t('herdr.topbar.copyTerminalAddress')}</span>
             </span>
           </button>
         </div>

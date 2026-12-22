@@ -17,6 +17,7 @@ import type {
   VelaUiNode,
 } from '../../shared/intelligent-ui/types.ts'
 import { isVelaUiSvgElementType } from '../../shared/intelligent-ui/types.ts'
+import { useI18n } from '../i18n.tsx'
 import {
   readBoolean,
   readFiniteNumber,
@@ -344,12 +345,15 @@ export function VelaSvg({
   depth: number
   maxDepth: number
 }) {
+  const { t } = useI18n()
   const { props } = node
   const viewBox = readViewBox(props.viewBox)
   const width = readPositiveBound(props.width, 1, 4096)
   const height = readPositiveBound(props.height, 1, 4096)
   const ariaLabel =
-    readString(props.label) ?? readString(props.ariaLabel) ?? 'Diagram'
+    readString(props.label) ??
+    readString(props.ariaLabel) ??
+    t('artifacts.diagram.label')
   const aspectRaw = readString(props.preserveAspectRatio)
   const preserveAspectRatio =
     aspectRaw && SAFE_ASPECT_RATIOS.has(aspectRaw) ? aspectRaw : 'xMidYMid meet'

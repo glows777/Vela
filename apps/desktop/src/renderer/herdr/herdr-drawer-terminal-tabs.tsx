@@ -13,8 +13,10 @@ import {
   type HerdrTerminal,
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
+import { createTranslator, type TranslateFn } from '../../shared/i18n/index.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { errorMessage } from '../errors.ts'
+import { getLocaleState, useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { StatusMark } from '../ui/status-mark.tsx'
@@ -149,16 +151,17 @@ export function resolveActiveDrawerTerminalAddress(
 /** Formats the right-edge connection indicator label for every `HerdrConnectionState`. */
 export function herdrDrawerConnectionLabel(
   connection: HerdrConnectionState,
+  t: TranslateFn = createTranslator(getLocaleState().locale),
 ): string {
   switch (connection) {
     case 'connected':
-      return 'Connected'
+      return t('herdr.connection.connected')
     case 'unavailable':
-      return 'Unavailable'
+      return t('herdr.connection.unavailable')
     case 'disabled':
-      return 'Disabled'
+      return t('herdr.connection.disabled')
     case 'disconnected':
-      return 'Offline'
+      return t('herdr.connection.disconnected')
   }
 }
 
@@ -200,6 +203,7 @@ export function HerdrDrawerTerminalTabs({
   onSpawnedTerminal: (created: HerdrTerminal) => void
   onKilledAddress: (address: string) => void
 }) {
+  const { t } = useI18n()
   const [spawning, setSpawning] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [confirmClose, setConfirmClose] = useState<PendingClose | null>(null)
@@ -313,7 +317,7 @@ export function HerdrDrawerTerminalTabs({
   }
 
   const isConnected = spaceContext.connection === 'connected'
-  const statusLabel = herdrDrawerConnectionLabel(spaceContext.connection)
+  const statusLabel = herdrDrawerConnectionLabel(spaceContext.connection, t)
 
   return (
     <div className="flex flex-none flex-col border-b border-b-line bg-paper">
@@ -322,7 +326,7 @@ export function HerdrDrawerTerminalTabs({
           ref={tablistRef}
           className="flex flex-1 items-center gap-1 min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           role="tablist"
-          aria-label="Workspace terminals"
+          aria-label={t('herdr.terminalTabs.listAria')}
         >
           <button
             type="button"
@@ -372,8 +376,12 @@ export function HerdrDrawerTerminalTabs({
                 </button>
                 <button
                   type="button"
-                  aria-label={`Close ${tab.title}`}
-                  title={`Close ${tab.title}`}
+                  aria-label={t('herdr.terminalTabs.closeAria', {
+                    title: tab.title,
+                  })}
+                  title={t('herdr.terminalTabs.closeAria', {
+                    title: tab.title,
+                  })}
                   className={cn(
                     'grid place-items-center size-[18px] mr-0.5 p-0 border-0 rounded-[4px] bg-transparent text-current cursor-default hover:bg-sidebar-selected focus-visible:opacity-100 [transition:opacity_120ms_var(--vela-ease-standard),background-color_120ms_var(--vela-ease-standard)]',
                     selected
@@ -398,8 +406,10 @@ export function HerdrDrawerTerminalTabs({
 
         <button
           type="button"
-          aria-label="New terminal in workspace"
-          title={`New terminal in ${spaceContext.spaceName}`}
+          aria-label={t('herdr.terminalTabs.newAria')}
+          title={t('herdr.terminalTabs.newTitle', {
+            space: spaceContext.spaceName,
+          })}
           disabled={spawning || !isConnected}
           className="grid flex-none place-items-center size-[22px] p-0 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-muted hover:bg-menu-hover hover:text-ink disabled:opacity-45"
           onClick={() => void handleSpawnShell()}
@@ -436,15 +446,18 @@ export function HerdrDrawerTerminalTabs({
             className="flex-none border-0 bg-transparent p-0 text-[11px] font-medium text-muted hover:text-ink"
             onClick={() => setError(null)}
           >
-            Dismiss
+            {t('herdr.terminalTabs.dismiss')}
           </button>
         </div>
       ) : null}
 
       {confirmClose ? (
         <ConfirmDialog
-          title="Close terminal"
-          description={`Close “${confirmClose.title}” (${confirmClose.address})? Any running process inside it will stop.`}
+          title={t('herdr.terminalTabs.confirmCloseTitle')}
+          description={t('herdr.terminalTabs.confirmCloseDesc', {
+            title: confirmClose.title,
+            address: confirmClose.address,
+          })}
           trigger={confirmClose.trigger}
           onCancel={() => setConfirmClose(null)}
           onConfirm={() => void handleConfirmClose()}

@@ -16,6 +16,7 @@ import {
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import { ReplyText } from '../components/streaming-markdown.tsx'
 import { errorMessage } from '../errors.ts'
+import { useI18n } from '../i18n.tsx'
 import {
   inspectorTargetKey,
   inspectorStyles as styles,
@@ -44,6 +45,7 @@ export function FilesRichPreview({
   textContent,
   loadingText = false,
 }: FilesRichPreviewProps) {
+  const { t } = useI18n()
   const theme = useLiveVelaThemeSnapshot()
   const targetKey = inspectorTargetKey(target)
   const targetRef = useRef(target)
@@ -73,7 +75,7 @@ export function FilesRichPreview({
     const bridge = vela?.artifacts
     if (typeof bridge?.register !== 'function') {
       setRegistered(null)
-      setLoadError('Preview service is unavailable.')
+      setLoadError(t('artifacts.error.previewServiceUnavailable'))
       setLoadingHandle(false)
       return
     }
@@ -118,7 +120,7 @@ export function FilesRichPreview({
         void bridge.revoke(token).catch(() => {})
       }
     }
-  }, [needsProtocol, targetKey, path, requestKey])
+  }, [needsProtocol, targetKey, path, requestKey, t])
 
   const syncIframeTheme = useCallback(() => {
     const win = iframeRef.current?.contentWindow
@@ -149,7 +151,7 @@ export function FilesRichPreview({
     if (loadingText) {
       return (
         <div className={styles.emptyState} role="status">
-          Loading preview…
+          {t('artifacts.loadingPreview')}
         </div>
       )
     }
@@ -173,7 +175,7 @@ export function FilesRichPreview({
     if (loadingText) {
       return (
         <div className={styles.emptyState} role="status">
-          Loading preview…
+          {t('artifacts.loadingPreview')}
         </div>
       )
     }
@@ -198,7 +200,7 @@ export function FilesRichPreview({
   if (loadingHandle || !handle) {
     return (
       <div className={styles.emptyState} role="status">
-        Loading preview…
+        {t('artifacts.loadingPreview')}
       </div>
     )
   }

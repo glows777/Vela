@@ -15,6 +15,7 @@ import type {
 } from '../../shared/workspace-inspector.ts'
 import type { SessionDiff, SessionDiffOptions } from '../../shared/worktree.ts'
 import { errorMessage } from '../errors.ts'
+import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
@@ -65,6 +66,7 @@ export function ChangePanel({
   onStatusChange,
   onCommitted,
 }: ChangePanelProps) {
+  const { t } = useI18n()
   const targetKey = inspectorTargetKey(target)
   const targetRef = useRef(target)
   targetRef.current = target
@@ -402,10 +404,10 @@ export function ChangePanel({
   const activeKey = selectedFile ? fileSelectionKey(selectedFile) : undefined
   const commitHint =
     staged.length > 0
-      ? `${staged.length} staged`
+      ? t('inspector.change.hintStaged', { count: staged.length })
       : unstaged.length > 0
-        ? `All ${unstaged.length} changes`
-        : 'Working tree clean'
+        ? t('inspector.change.hintAllChanges', { count: unstaged.length })
+        : t('inspector.change.hintClean')
 
   const handleListScroll = useScrollRestore({
     elementRef: listScrollRef,
@@ -445,24 +447,27 @@ export function ChangePanel({
   })
 
   return (
-    <section className={styles.root} aria-label="Workspace changes">
+    <section
+      className={styles.root}
+      aria-label={t('inspector.change.ariaLabel')}
+    >
       <div className={styles.toolbar}>
         <div className={styles.toolbarGroup}>
           {canShowBranch ? (
             <MacSegmented
-              label="Diff scope"
+              label={t('inspector.change.scopeAria')}
               value={effectiveScope}
               onChange={changeScope}
               options={[
-                { value: 'working', label: 'Working' },
-                { value: 'branch', label: 'Branch' },
+                { value: 'working', label: t('inspector.change.scopeWorking') },
+                { value: 'branch', label: t('inspector.change.scopeBranch') },
               ]}
             />
           ) : (
             <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-ink">
               <GitBranch size={13} className="flex-none text-muted" />
               <span className="truncate font-mono text-[11.5px]">
-                {status?.branch || 'Working changes'}
+                {status?.branch || t('inspector.change.workingChanges')}
               </span>
             </span>
           )}
@@ -478,8 +483,8 @@ export function ChangePanel({
         <button
           type="button"
           className={styles.iconBtn}
-          aria-label="Refresh changes"
-          title="Refresh changes"
+          aria-label={t('inspector.change.refresh')}
+          title={t('inspector.change.refresh')}
           disabled={busy}
           onClick={() => setRefreshNonce((n) => n + 1)}
         >
@@ -493,7 +498,7 @@ export function ChangePanel({
           <button
             type="button"
             className={styles.rowActionDanger}
-            aria-label="Dismiss error"
+            aria-label={t('inspector.dismissError')}
             onClick={() => setActionError(undefined)}
           >
             <X size={12} aria-hidden="true" />
@@ -514,11 +519,11 @@ export function ChangePanel({
         </div>
       ) : loadingStatus && !status ? (
         <div className={styles.emptyState} role="status">
-          Loading changes…
+          {t('inspector.change.loading')}
         </div>
       ) : status && !status.isRepo ? (
         <div className={styles.emptyState}>
-          {status.error || 'Not a Git repository.'}
+          {status.error || t('inspector.notGitRepo')}
         </div>
       ) : (
         <>
@@ -536,14 +541,14 @@ export function ChangePanel({
               >
                 {totalChanges === 0 ? (
                   <div className={styles.emptyState}>
-                    Working tree clean — no uncommitted changes.
+                    {t('inspector.change.clean')}
                   </div>
                 ) : (
                   <>
                     <ChangedFileGroup
-                      label="Staged changes"
-                      heading="Staged Changes"
-                      actionLabel="Unstage all"
+                      label={t('inspector.change.stagedAria')}
+                      heading={t('inspector.change.stagedHeading')}
+                      actionLabel={t('inspector.change.unstageAll')}
                       files={staged}
                       selectedKey={activeKey}
                       busy={busy}
@@ -554,9 +559,9 @@ export function ChangePanel({
                       }
                     />
                     <ChangedFileGroup
-                      label="Unstaged changes"
-                      heading="Changes"
-                      actionLabel="Stage all"
+                      label={t('inspector.change.unstagedAria')}
+                      heading={t('inspector.change.unstagedHeading')}
+                      actionLabel={t('inspector.change.stageAll')}
                       files={unstaged}
                       selectedKey={activeKey}
                       busy={busy}
@@ -581,8 +586,8 @@ export function ChangePanel({
               onScroll={handleDiffScroll}
               emptyLabel={
                 selectedFile
-                  ? 'Empty diff.'
-                  : 'Select a file to inspect its diff.'
+                  ? t('inspector.diff.emptyShort')
+                  : t('inspector.diff.selectFile')
               }
               header={
                 selectedFile ? (
@@ -605,7 +610,11 @@ export function ChangePanel({
                         ) : (
                           <Plus size={11} aria-hidden="true" />
                         )}
-                        <span>{selectedFile.staged ? 'Unstage' : 'Stage'}</span>
+                        <span>
+                          {selectedFile.staged
+                            ? t('inspector.change.unstage')
+                            : t('inspector.change.stage')}
+                        </span>
                       </button>
                     }
                   />
@@ -617,8 +626,8 @@ export function ChangePanel({
           <div className={styles.composer}>
             <textarea
               className={styles.textarea}
-              aria-label="Commit message"
-              placeholder="Commit message…"
+              aria-label={t('inspector.change.commitMessageAria')}
+              placeholder={t('inspector.change.commitMessagePlaceholder')}
               value={commitMessage}
               disabled={committing}
               onChange={(event) => setCommitMessage(event.target.value)}
@@ -633,7 +642,7 @@ export function ChangePanel({
                 disabled={!canCommit}
                 onClick={() => void handleCommit()}
               >
-                Commit
+                {t('inspector.change.commitButton')}
               </Button>
             </div>
           </div>
@@ -642,11 +651,15 @@ export function ChangePanel({
 
       {pendingDiscard ? (
         <ConfirmDialog
-          title="Discard changes"
+          title={t('inspector.change.discardTitle')}
           description={
             pendingDiscard.file.status === '?'
-              ? `Delete untracked file "${pendingDiscard.file.path}"? This cannot be undone.`
-              : `Discard all unstaged changes in "${pendingDiscard.file.path}"? This cannot be undone.`
+              ? t('inspector.change.discardUntrackedDesc', {
+                  path: pendingDiscard.file.path,
+                })
+              : t('inspector.change.discardTrackedDesc', {
+                  path: pendingDiscard.file.path,
+                })
           }
           trigger={pendingDiscard.trigger}
           onCancel={() => setPendingDiscard(null)}

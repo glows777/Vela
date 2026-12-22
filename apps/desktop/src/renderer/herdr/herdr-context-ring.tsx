@@ -5,6 +5,12 @@
  */
 
 import type { HerdrContextUsage } from '../../shared/herdr.ts'
+import {
+  createFormatters,
+  createTranslator,
+  type SupportedLocale,
+} from '../../shared/i18n/index.ts'
+import { getLocaleState, useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 
 const RING_SIZE = 14
@@ -27,15 +33,20 @@ export function formatContextTokens(tokens: number): string {
   return String(Math.round(tokens))
 }
 
-/** Builds a detailed tooltip string (`Context: 113,420 / 200,000 (56%)`). */
-export function formatContextTooltip(usage: HerdrContextUsage): string {
-  const used = Math.round(usage.usedTokens).toLocaleString('en-US')
+/** Builds a localized detailed tooltip string (`Context: 113,420 / 200,000 (56%)`). */
+export function formatContextTooltip(
+  usage: HerdrContextUsage,
+  locale: SupportedLocale = getLocaleState().locale,
+): string {
+  const fmt = createFormatters(locale)
+  const t = createTranslator(locale)
+  const used = fmt.number(Math.round(usage.usedTokens))
   if (usage.maxTokens !== null && usage.percent !== null) {
-    const max = Math.round(usage.maxTokens).toLocaleString('en-US')
+    const max = fmt.number(Math.round(usage.maxTokens))
     const pct = Math.max(0, Math.min(100, Math.round(usage.percent)))
-    return `Context: ${used} / ${max} (${pct}%)`
+    return t('herdr.context.tooltipWithMax', { used, max, percent: pct })
   }
-  return `Context: ${used} tokens`
+  return t('herdr.context.tooltipUsedOnly', { used })
 }
 
 export function HerdrContextRing({
@@ -43,6 +54,7 @@ export function HerdrContextRing({
 }: {
   usage?: HerdrContextUsage | null
 }) {
+  const { locale } = useI18n()
   if (!usage || !Number.isFinite(usage.usedTokens) || usage.usedTokens <= 0) {
     return null
   }
@@ -56,7 +68,7 @@ export function HerdrContextRing({
     percent !== null ? (percent > 0 ? percent / 100 : 0.02) : null
   const dashOffset =
     fraction !== null ? RING_CIRCUMFERENCE * (1 - fraction) : RING_CIRCUMFERENCE
-  const tooltip = formatContextTooltip(usage)
+  const tooltip = formatContextTooltip(usage, locale)
   const tokenText = formatContextTokens(usage.usedTokens)
 
   return (

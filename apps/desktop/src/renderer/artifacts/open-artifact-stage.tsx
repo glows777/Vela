@@ -16,6 +16,7 @@ import {
   type OpenArtifactsViewResult,
 } from '../../shared/open-artifacts.ts'
 import { errorMessage } from '../errors.ts'
+import { useI18n } from '../i18n.tsx'
 import { inspectorStyles as codeStyles } from '../inspector/inspector-styles.ts'
 import { vela } from '../vela.ts'
 import type { ArtifactFeedbackOutcome } from './artifact-context.tsx'
@@ -76,6 +77,7 @@ export function OpenArtifactStage({
   onNotice,
   onClose,
 }: OpenArtifactStageProps) {
+  const { t } = useI18n()
   const requestKey = `${url}\0${reloadNonce}`
   const [loaded, setLoaded] = useState<{
     key: string
@@ -114,7 +116,7 @@ export function OpenArtifactStage({
     const bridge = vela?.openArtifacts
     if (typeof bridge?.view !== 'function') {
       setLoaded(null)
-      setLoadError('Artifact preview service is unavailable.')
+      setLoadError(t('artifacts.error.openArtifactServiceUnavailable'))
       callbacksRef.current.onViewUrlChange?.(fallbackViewUrl)
       return
     }
@@ -128,7 +130,7 @@ export function OpenArtifactStage({
       (result) => {
         if (cancelled) return
         if (!isSafeEmbedUrl(result.embedUrl)) {
-          setLoadError('Preview URL is not allowed.')
+          setLoadError(t('artifacts.error.previewUrlDisallowed'))
           return
         }
         viewTicketRef.current = result.view ?? null
@@ -149,7 +151,7 @@ export function OpenArtifactStage({
       cancelled = true
       viewTicketRef.current = null
     }
-  }, [url, requestKey, fallbackViewUrl])
+  }, [url, requestKey, fallbackViewUrl, t])
 
   // Sync live Light/Dark/accent theme into the active Shell view.
   useEffect(() => {
@@ -188,8 +190,8 @@ export function OpenArtifactStage({
           (outcome) =>
             callbacksRef.current.onNotice?.(
               outcome === 'drafted'
-                ? 'Saved to composer draft'
-                : '✓ Sent to agent',
+                ? t('artifacts.feedback.drafted')
+                : t('artifacts.feedback.sent'),
             ),
           (cause) => callbacksRef.current.onNotice?.(errorMessage(cause)),
         )
@@ -207,7 +209,7 @@ export function OpenArtifactStage({
         callbacksRef.current.onClose?.()
       }
     })
-  }, [viewResult?.view])
+  }, [viewResult?.view, t])
 
   if (loadError) {
     return (
@@ -220,7 +222,7 @@ export function OpenArtifactStage({
   if (!viewResult) {
     return (
       <div className="flex flex-1 items-center justify-center p-6 text-[12px] text-muted">
-        Loading preview…
+        {t('artifacts.loadingPreview')}
       </div>
     )
   }

@@ -10,6 +10,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { McpAppHandle, McpAppToolResult } from '../../shared/mcp-apps.ts'
 import { errorMessage } from '../errors.ts'
+import { useI18n } from '../i18n.tsx'
 import { inspectorStyles as codeStyles } from '../inspector/inspector-styles.ts'
 import { vela } from '../vela.ts'
 import type { ArtifactFeedbackOutcome } from './artifact-context.tsx'
@@ -50,6 +51,7 @@ export function McpAppStage({
   onSendFeedback,
   onNotice,
 }: McpAppStageProps) {
+  const { t } = useI18n()
   const [loaded, setLoaded] = useState<{
     key: string
     handle: McpAppHandle
@@ -65,7 +67,7 @@ export function McpAppStage({
     const bridge = vela?.mcpApps
     if (typeof bridge?.fetchUiResource !== 'function') {
       setLoaded(null)
-      setLoadError('Interactive app preview service is unavailable.')
+      setLoadError(t('artifacts.error.mcpServiceUnavailable'))
       return
     }
 
@@ -108,7 +110,7 @@ export function McpAppStage({
         void vela.artifacts.revoke(registeredToken).catch(() => {})
       }
     }
-  }, [scope, server, tool, resourceUri, cwd, sessionId, title, requestKey])
+  }, [scope, server, tool, resourceUri, cwd, sessionId, title, requestKey, t])
 
   if (loadError) {
     return (
@@ -121,7 +123,7 @@ export function McpAppStage({
   if (!handle) {
     return (
       <div className="flex flex-1 items-center justify-center p-6 text-[12px] text-muted">
-        Loading preview…
+        {t('artifacts.loadingPreview')}
       </div>
     )
   }
@@ -146,8 +148,8 @@ export function McpAppStage({
           )
           callbacksRef.current.onNotice?.(
             outcome === 'drafted'
-              ? 'Saved to composer draft'
-              : '✓ Sent to agent',
+              ? t('artifacts.feedback.drafted')
+              : t('artifacts.feedback.sent'),
           )
         }}
         onError={(message) => setLoadError(message)}

@@ -2,6 +2,7 @@ import { type FormEvent, useEffect, useId, useRef, useState } from 'react'
 import { Field, Input } from '../components/field.tsx'
 import { errorMessage } from '../errors.ts'
 import { styles as formStyles } from '../frame/new-project-styles.ts'
+import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx'
 
@@ -42,6 +43,7 @@ export function RenameFieldDialog({
   onOpenChange: (open: boolean) => void
   onSave: (value: string) => Promise<boolean | undefined>
 }) {
+  const { t } = useI18n()
   const inputId = useId()
   const inputRef = useRef<HTMLInputElement>(null)
   const initialRef = useRef(initialValue)
@@ -122,16 +124,16 @@ export function RenameFieldDialog({
           <div className={formStyles.actions}>
             <DialogClose asChild>
               <Button type="button" variant="secondary" disabled={pending}>
-                Cancel
+                {t('common.action.cancel')}
               </Button>
             </DialogClose>
             {useLoadingButton ? (
               <Button type="submit" variant="primary" loading={pending}>
-                Save
+                {t('common.action.save')}
               </Button>
             ) : (
               <Button type="submit" variant="primary" disabled={pending}>
-                {pending ? 'Saving…' : 'Save'}
+                {pending ? t('herdr.rename.saving') : t('common.action.save')}
               </Button>
             )}
           </div>

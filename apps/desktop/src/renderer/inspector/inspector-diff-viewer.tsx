@@ -1,6 +1,7 @@
 import { ExternalLink } from 'lucide-react'
 import { type ReactNode, type RefObject, useMemo } from 'react'
 import type { WorkspaceDiffPatch } from '../../shared/workspace-inspector.ts'
+import { useI18n } from '../i18n.tsx'
 import { type HighlightedSpan, languageFromPath } from './files-helpers.ts'
 import { CodeLineSpans } from './files-parts.tsx'
 import { inspectorStyles as styles } from './inspector-styles.ts'
@@ -262,6 +263,7 @@ export function InspectorDetailHeader({
   onOpenFile?: (relPath: string) => void
   actions?: ReactNode
 }) {
+  const { t } = useI18n()
   return (
     <div className={styles.detailHeader}>
       <span className={styles.detailPath} title={path}>
@@ -276,7 +278,7 @@ export function InspectorDetailHeader({
               onClick={() => onOpenFile(path)}
             >
               <ExternalLink size={11} aria-hidden="true" />
-              <span>Open file</span>
+              <span>{t('inspector.diff.openFile')}</span>
             </button>
           ) : null}
           {actions}
@@ -292,12 +294,13 @@ export function InspectorDiffViewer({
   binary = false,
   loading = false,
   error,
-  emptyLabel = 'No diff to display.',
+  emptyLabel,
   header,
-  ariaLabel = 'File diff',
+  ariaLabel,
   scrollRef,
   onScroll,
 }: InspectorDiffViewerProps) {
+  const { t } = useI18n()
   const rows = useMemo(
     () => (patch && !patch.binary ? parseUnifiedDiff(patch.text) : []),
     [patch],
@@ -324,13 +327,15 @@ export function InspectorDiffViewer({
     if (!canHighlight) return null
     return highlightDiffRows(rows, rawLang, shikiLang)
   }, [rows, rawLang, shikiLang, canHighlight, readyTick])
+  const resolvedEmptyLabel = emptyLabel ?? t('inspector.diff.empty')
+  const resolvedAriaLabel = ariaLabel ?? t('inspector.diff.ariaLabel')
 
   return (
-    <section className={styles.detailPane} aria-label={ariaLabel}>
+    <section className={styles.detailPane} aria-label={resolvedAriaLabel}>
       {header}
       {isBinary ? (
         <div className={styles.emptyState}>
-          Binary file — diff preview unavailable.
+          {t('inspector.diff.binaryUnavailable')}
         </div>
       ) : error ? (
         <div className={styles.alert} role="alert">
@@ -338,15 +343,15 @@ export function InspectorDiffViewer({
         </div>
       ) : loading ? (
         <div className={styles.emptyState} role="status">
-          Loading diff…
+          {t('inspector.diff.loading')}
         </div>
       ) : !patch || rows.length === 0 ? (
-        <div className={styles.emptyState}>{emptyLabel}</div>
+        <div className={styles.emptyState}>{resolvedEmptyLabel}</div>
       ) : (
         <>
           {patch.truncated ? (
             <div className={styles.statusBanner} role="status">
-              Showing a truncated diff.
+              {t('inspector.diff.truncated')}
             </div>
           ) : null}
           <div
@@ -354,7 +359,10 @@ export function InspectorDiffViewer({
             onScroll={onScroll}
             className={styles.codeScroll}
           >
-            <table className={styles.codeTable} aria-label="Unified diff">
+            <table
+              className={styles.codeTable}
+              aria-label={t('inspector.diff.unifiedAria')}
+            >
               <tbody>
                 {rows.map((row, rowIndex) => {
                   const highlighted = highlightedByRow?.get(rowIndex)

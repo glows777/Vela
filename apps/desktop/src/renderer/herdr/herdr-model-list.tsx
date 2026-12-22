@@ -6,20 +6,74 @@
 import { Search, X } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { type RefObject, useEffect } from 'react'
-import type { HerdrModelChoice } from '../../shared/herdr-model.ts'
+import type {
+  HerdrModelChoice,
+  HerdrModelVia,
+} from '../../shared/herdr-model.ts'
+import type { TranslateFn } from '../../shared/i18n/index.ts'
 import {
   ModelListHoverPill,
   ModelOptionCheck,
   useModelListMetrics,
 } from '../components/model-list-primitives.tsx'
 import { levelName } from '../components/thinking-slider.tsx'
+import { useI18n } from '../i18n.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import { pickerStyles as styles } from './herdr-model-picker-styles.ts'
 
-function formatEffortTag(efforts: readonly string[]): string {
+export const HERDR_MODEL_ENGINE_TITLES: Readonly<
+  Record<HerdrModelVia, string>
+> = {
+  claude: 'Claude',
+  agy: 'Antigravity',
+  pi: 'pi',
+  codex: 'Codex',
+  vela: 'Vela',
+}
+
+export const HERDR_MODEL_METER_BARS = [0, 1, 2, 3, 4] as const
+
+export function activeHerdrMeterIndex(
+  efforts: readonly string[],
+  current: string | null,
+): number {
+  if (!current || current === 'off') return -1
+  const idx = efforts.indexOf(current)
+  if (idx < 0) return -1
+  const hasOff = efforts[0] === 'off'
+  const activeIdx = hasOff ? idx - 1 : idx
+  const activeCount = Math.max(1, efforts.length - (hasOff ? 1 : 0))
+  if (activeCount <= 1) return HERDR_MODEL_METER_BARS.length - 1
+  return Math.round(
+    (activeIdx / (activeCount - 1)) * (HERDR_MODEL_METER_BARS.length - 1),
+  )
+}
+
+export function localizeHerdrEffort(level: string, t: TranslateFn): string {
+  switch (level.toLowerCase()) {
+    case 'off':
+      return t('herdr.model.effort.off')
+    case 'minimal':
+      return t('herdr.model.effort.minimal')
+    case 'low':
+      return t('herdr.model.effort.low')
+    case 'medium':
+      return t('herdr.model.effort.medium')
+    case 'high':
+      return t('herdr.model.effort.high')
+    case 'xhigh':
+      return t('herdr.model.effort.xhigh')
+    case 'max':
+      return t('herdr.model.effort.max')
+    default:
+      return levelName(level)
+  }
+}
+
+function formatEffortTag(efforts: readonly string[], t: TranslateFn): string {
   return efforts.length === 1
-    ? levelName(efforts[0]!)
-    : `${efforts.length} efforts`
+    ? localizeHerdrEffort(efforts[0]!, t)
+    : t('herdr.model.effortCount', { count: efforts.length })
 }
 
 export function HerdrModelList({
@@ -53,6 +107,7 @@ export function HerdrModelList({
   listRef: RefObject<HTMLDivElement | null>
   onSelect: (modelId: string) => void
 }) {
+  const { t } = useI18n()
   const trimmedQuery = query.trim()
   const { listInnerRef, hoverRect, listHeight, scrollEdge, syncScrollEdge } =
     useModelListMetrics({
@@ -92,7 +147,7 @@ export function HerdrModelList({
   return (
     <>
       <div className={styles.heading}>
-        <span>Model</span>
+        <span>{t('herdr.model.heading')}</span>
         {totalCount > 0 ? (
           <span className={styles.headingCount}>
             {trimmedQuery ? `${models.length} / ${totalCount}` : totalCount}
@@ -106,8 +161,8 @@ export function HerdrModelList({
             ref={searchRef}
             type="search"
             className={styles.searchInput}
-            aria-label="Filter models"
-            placeholder="Filter models…"
+            aria-label={t('herdr.model.filterAria')}
+            placeholder={t('herdr.model.filterPlaceholder')}
             value={query}
             disabled={disabled}
             onChange={(event) => {
@@ -122,7 +177,7 @@ export function HerdrModelList({
                   key="clear"
                   type="button"
                   className={styles.searchClear}
-                  aria-label="Clear filter"
+                  aria-label={t('herdr.model.clearFilter')}
                   initial={
                     reduced ? { opacity: 0 } : { opacity: 0, scale: 0.72 }
                   }
@@ -163,7 +218,7 @@ export function HerdrModelList({
           ref={listRef}
           className={styles.list}
           role="group"
-          aria-label="Model choices"
+          aria-label={t('herdr.model.choicesAria')}
           data-at-top={scrollEdge.top ? 'true' : undefined}
           data-at-bottom={scrollEdge.bottom ? 'true' : undefined}
           onScroll={syncScrollEdge}
@@ -179,7 +234,7 @@ export function HerdrModelList({
               models.map((choice, idx) => {
                 const isSelected = selectedId === choice.id
                 const effortTag = choice.efforts?.length
-                  ? formatEffortTag(choice.efforts)
+                  ? formatEffortTag(choice.efforts, t)
                   : undefined
                 return (
                   <button
@@ -214,8 +269,8 @@ export function HerdrModelList({
             ) : (
               <div className={styles.empty} role="status">
                 {trimmedQuery
-                  ? `No models match “${trimmedQuery}”.`
-                  : 'No models available.'}
+                  ? t('herdr.model.noMatch', { query: trimmedQuery })
+                  : t('herdr.model.noneAvailable')}
               </div>
             )}
           </div>

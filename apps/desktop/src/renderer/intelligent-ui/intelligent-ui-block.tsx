@@ -27,6 +27,7 @@ import type {
   VelaUiTree,
 } from '../../shared/intelligent-ui/types.ts'
 import type { CodeBlockScope } from '../components/code-block-state.ts'
+import { useI18n } from '../i18n.tsx'
 import { useIntelligentUiContext } from './intelligent-ui-context.tsx'
 import {
   acquireIntelligentUiInstance,
@@ -120,6 +121,7 @@ export function IntelligentUiBlock({
   dataSource,
   fallback,
 }: IntelligentUiBlockProps) {
+  const { t } = useI18n()
   const reactId = useId()
   const ctx = useIntelligentUiContext()
   const bridge = getIntelligentUiBridge()
@@ -248,21 +250,21 @@ export function IntelligentUiBlock({
   const sendMessage = useCallback(
     async (text: string) => {
       if (!canSend || !ctx?.sendToAgent) {
-        flashFeedback('Read-only')
+        flashFeedback(t('artifacts.iui.feedback.readOnly'))
         return
       }
       if (sendInFlightRef.current) return
       sendInFlightRef.current = true
       try {
         await ctx.sendToAgent(text)
-        flashFeedback('Sent')
+        flashFeedback(t('artifacts.iui.feedback.sent'))
       } catch {
-        flashFeedback('Could not send')
+        flashFeedback(t('artifacts.iui.feedback.couldNotSend'))
       } finally {
         sendInFlightRef.current = false
       }
     },
-    [canSend, ctx, flashFeedback],
+    [canSend, ctx, flashFeedback, t],
   )
 
   const runActions = useCallback(
@@ -275,19 +277,19 @@ export function IntelligentUiBlock({
         } else if (action.type === 'copyText') {
           const copy = ctx?.copyText ?? getClipboardCopyFn()
           if (!copy) {
-            flashFeedback('Could not copy')
+            flashFeedback(t('artifacts.iui.feedback.couldNotCopy'))
             continue
           }
           try {
             await copy(action.text)
-            flashFeedback('Copied')
+            flashFeedback(t('common.action.copied'))
           } catch {
-            flashFeedback('Could not copy')
+            flashFeedback(t('artifacts.iui.feedback.couldNotCopy'))
           }
         }
       }
     },
-    [ctx, flashFeedback, sendMessage],
+    [ctx, flashFeedback, sendMessage, t],
   )
 
   const flushRender = useCallback(() => {
@@ -461,12 +463,20 @@ export function IntelligentUiBlock({
         },
         () => {
           if (mountedRef.current && instanceEpochRef.current === epoch) {
-            flashFeedback('Could not update')
+            flashFeedback(t('artifacts.iui.feedback.couldNotUpdate'))
           }
         },
       )
     },
-    [bridge, instanceId, applyResult, flushRender, runActions, flashFeedback],
+    [
+      bridge,
+      instanceId,
+      applyResult,
+      flushRender,
+      runActions,
+      flashFeedback,
+      t,
+    ],
   )
 
   const handleFixInChat = useCallback(() => {

@@ -11,6 +11,7 @@ import type {
   WorkspaceFilePreview,
   WorkspaceFileStatusCode,
 } from '../../shared/workspace-inspector.ts'
+import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import {
   dirHasDirtyDescendant,
@@ -56,6 +57,7 @@ export function FlatFileRow({
   statusCode?: WorkspaceFileStatusCode
   onClick: () => void
 }) {
+  const { t } = useI18n()
   const { name, dir } = splitRelPath(path)
   return (
     <li className={cn(styles.row, active && styles.rowActive)}>
@@ -86,7 +88,7 @@ export function FlatFileRow({
         {statusCode ? (
           <span
             className={inspectorStatusBadgeClass(statusCode)}
-            title={`Git status ${statusCode}`}
+            title={t('inspector.files.gitStatusTitle', { status: statusCode })}
           >
             {statusCode}
           </span>
@@ -107,17 +109,20 @@ export function FilesCodePreview({
   scrollRef: RefObject<HTMLDivElement | null>
   onScroll: () => void
 }) {
+  const { t } = useI18n()
   return (
     <>
       {preview.truncated ? (
         <div className={styles.statusBanner} role="status">
-          File truncated — showing first {preview.lineCount} lines.
+          {t('inspector.files.fileTruncated', { count: preview.lineCount })}
         </div>
       ) : null}
       <div ref={scrollRef} onScroll={onScroll} className={styles.codeScroll}>
         <table
           className={styles.codeTable}
-          aria-label={`Source code for ${preview.path}`}
+          aria-label={t('inspector.files.sourceCodeAria', {
+            path: preview.path,
+          })}
         >
           <tbody>
             {lines.map((line) => (
@@ -160,6 +165,7 @@ export function FilesTreeBranch({
   onToggleDir: (dirPath: string) => void
   onSelectFile: (filePath: string) => void
 }) {
+  const { t } = useI18n()
   const entries = dirEntries[dir]
   const error = dirErrors[dir]
   if (error) {
@@ -176,17 +182,23 @@ export function FilesTreeBranch({
         style={{ paddingLeft: `${12 + depth * 14}px` }}
         role="status"
       >
-        Loading…
+        {t('common.status.loading')}
       </div>
     ) : null
   }
   if (entries.length === 0 && depth === 0) {
-    return <div className={styles.emptyState}>Empty workspace.</div>
+    return (
+      <div className={styles.emptyState}>
+        {t('inspector.files.emptyWorkspace')}
+      </div>
+    )
   }
   return (
     <ul
       className="m-0 list-none p-0"
-      aria-label={depth === 0 ? 'Workspace files' : undefined}
+      aria-label={
+        depth === 0 ? t('inspector.files.workspaceFilesAria') : undefined
+      }
     >
       {entries.map((entry) => {
         if (entry.kind === 'dir') {
@@ -233,7 +245,7 @@ export function FilesTreeBranch({
                   {hasDirty ? (
                     <span
                       className="ml-auto size-1.5 flex-none rounded-[var(--vela-radius-round)] bg-live-dot"
-                      title="Contains modified files"
+                      title={t('inspector.files.containsModified')}
                     />
                   ) : null}
                 </button>
@@ -282,7 +294,9 @@ export function FilesTreeBranch({
               {statusCode ? (
                 <span
                   className={inspectorStatusBadgeClass(statusCode)}
-                  title={`Git status ${statusCode}`}
+                  title={t('inspector.files.gitStatusTitle', {
+                    status: statusCode,
+                  })}
                 >
                   {statusCode}
                 </span>

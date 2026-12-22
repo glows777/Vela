@@ -6,6 +6,7 @@
 
 import { Check } from 'lucide-react'
 import { type KeyboardEvent, type ReactNode, useId, useState } from 'react'
+import { useI18n } from '../i18n.tsx'
 import { Button as VelaNativeButton } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { type SelectOption, Select as VelaNativeSelect } from '../ui/select.tsx'
@@ -111,6 +112,7 @@ export function VelaTabs({
   props: VelaUiProps
   onDispatch: VelaUiDispatch
 }) {
+  const { t } = useI18n()
   const rawItems = readArray(props.items ?? props.options)
   const items: NormalizedTab[] = []
   const seenTabIds = new Set<string>()
@@ -133,7 +135,7 @@ export function VelaTabs({
   }
 
   const variant = readString(props.variant) === 'tabs' ? 'tabs' : 'segmented'
-  const label = readString(props.label) ?? 'Tabs'
+  const label = readString(props.label) ?? t('artifacts.iui.tabs.defaultLabel')
   const controlled = readString(props.value)
   const onChange = readHandler(props.onChange)
   const firstEnabledId = items.find((item) => !item.disabled)?.id
@@ -241,6 +243,7 @@ export function VelaSlider({
   props: VelaUiProps
   onDispatch: VelaUiDispatch
 }) {
+  const { t } = useI18n()
   const inputId = useId()
   const label = readString(props.label)
   const rawMin = readFiniteNumber(props.min) ?? 0
@@ -282,7 +285,7 @@ export function VelaSlider({
         id={inputId}
         type="range"
         className="vela-iui-range"
-        aria-label={label ?? 'Slider'}
+        aria-label={label ?? t('artifacts.iui.slider.defaultLabel')}
         min={min}
         max={max}
         step={step}
@@ -310,6 +313,7 @@ export function VelaToggle({
   props: VelaUiProps
   onDispatch: VelaUiDispatch
 }) {
+  const { t } = useI18n()
   const toggleId = useId()
   const label = readString(props.label) ?? ''
   const description = readString(props.description)
@@ -351,7 +355,7 @@ export function VelaToggle({
         type="button"
         role="switch"
         aria-checked={isChecked}
-        aria-label={label || 'Toggle'}
+        aria-label={label || t('artifacts.iui.toggle.defaultLabel')}
         disabled={disabled}
         onClick={flip}
         className={cn(
@@ -384,6 +388,7 @@ export function VelaInput({
   props: VelaUiProps
   onDispatch: VelaUiDispatch
 }) {
+  const { t } = useI18n()
   const inputId = useId()
   const label = readString(props.label)
   const placeholder = readString(props.placeholder)
@@ -409,7 +414,9 @@ export function VelaInput({
       <input
         id={inputId}
         type={inputType}
-        aria-label={label ?? placeholder ?? 'Input'}
+        aria-label={
+          label ?? placeholder ?? t('artifacts.iui.input.defaultLabel')
+        }
         value={current}
         placeholder={placeholder}
         disabled={disabled}
@@ -441,6 +448,7 @@ export function VelaSelect({
   props: VelaUiProps
   onDispatch: VelaUiDispatch
 }) {
+  const { t } = useI18n()
   const selectId = useId()
   const label = readString(props.label)
   const placeholder = readString(props.placeholder)
@@ -474,7 +482,8 @@ export function VelaSelect({
   )
   const current = controlled ?? localVal
   const hasSelection = options.some((opt) => opt.value === current)
-  const fallbackLabel = disabledLabels.get(current) ?? placeholder ?? 'Choose…'
+  const fallbackLabel =
+    disabledLabels.get(current) ?? placeholder ?? t('common.action.choose')
 
   return (
     <div data-vela-ui="Select" className="flex min-w-0 flex-col gap-1">
@@ -488,7 +497,7 @@ export function VelaSelect({
       ) : null}
       <VelaNativeSelect
         id={selectId}
-        label={label ?? placeholder ?? 'Select option'}
+        label={label ?? placeholder ?? t('artifacts.iui.select.defaultLabel')}
         value={current}
         options={options}
         disabled={disabled}
@@ -523,6 +532,7 @@ export function VelaChoice({
   props: VelaUiProps
   onDispatch: VelaUiDispatch
 }) {
+  const { t } = useI18n()
   const groupName = useId()
   const title = readString(props.title)
   const multiple = readBoolean(props.multiple, false)
@@ -658,7 +668,7 @@ export function VelaChoice({
 
   const listNode = (
     <fieldset
-      aria-label={title ?? 'Options'}
+      aria-label={title ?? t('artifacts.iui.choice.defaultLabel')}
       className="m-0 flex min-w-0 flex-col gap-1.5 border-0 p-0"
     >
       {options.map(renderOption)}

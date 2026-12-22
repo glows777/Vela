@@ -23,7 +23,9 @@ import {
 import type { ContextMenuItem } from '../../shared/bridge.ts'
 import type { HerdrSnapshot } from '../../shared/herdr.ts'
 import { qualifyHerdrSpaceId } from '../../shared/herdr-space.ts'
+import { createTranslator, type TranslateFn } from '../../shared/i18n/index.ts'
 import { errorMessage } from '../errors.ts'
+import { getLocaleState, useI18n } from '../i18n.tsx'
 import { openDesktopFolder } from '../owner-api.ts'
 import { snapshot as storeSnapshot } from '../store-snapshot.ts'
 import {
@@ -74,6 +76,49 @@ export type ConfirmCloseSpaceTarget = {
   trigger: HTMLButtonElement
 }
 
+export function buildHerdrAgentContextMenuItems({
+  herdrAppAvailable,
+  pinned,
+  isMuted,
+  canMarkUnread,
+  t = createTranslator(getLocaleState().locale),
+}: {
+  herdrAppAvailable: boolean
+  pinned: boolean
+  isMuted: boolean
+  canMarkUnread: boolean
+  t?: TranslateFn
+}): ContextMenuItem[] {
+  return [
+    ...(herdrAppAvailable
+      ? [{ id: 'open-herdr', label: t('herdr.sidebar.menu.openHerdr') }]
+      : []),
+    { id: 'rename', label: t('herdr.sidebar.menu.rename') },
+    {
+      id: 'pin',
+      label: pinned
+        ? t('herdr.sidebar.menu.unpin')
+        : t('herdr.sidebar.menu.pin'),
+    },
+    {
+      id: 'mute',
+      label: isMuted
+        ? t('herdr.sidebar.menu.unmute')
+        : t('herdr.sidebar.menu.mute'),
+    },
+    {
+      id: 'mark-unread',
+      label: t('herdr.sidebar.menu.markUnread'),
+      enabled: canMarkUnread,
+    },
+    { type: 'separator' },
+    { id: 'copy-address', label: t('herdr.sidebar.menu.copyAddress') },
+    { id: 'interrupt', label: t('herdr.sidebar.menu.interrupt') },
+    { type: 'separator' },
+    { id: 'kill', label: t('herdr.sidebar.menu.kill') },
+  ]
+}
+
 export async function handleHerdrSpaceContextMenu({
   space,
   machine,
@@ -84,6 +129,7 @@ export async function handleHerdrSpaceContextMenu({
   onRenameSpace,
   onConfirmCloseAll,
   onError,
+  t = createTranslator(getLocaleState().locale),
 }: {
   space: SidebarSpaceRef
   machine: string | null
@@ -94,6 +140,7 @@ export async function handleHerdrSpaceContextMenu({
   onRenameSpace: (target: RenameSpaceTarget) => void
   onConfirmCloseAll: (target: ConfirmCloseSpaceTarget) => void
   onError: (message: string) => void
+  t?: TranslateFn
 }): Promise<void> {
   const bridge = getHerdrBridge()
   if (!bridge) return
@@ -115,12 +162,16 @@ export async function handleHerdrSpaceContextMenu({
   const terminalName = resolveExternalTerminalName(terminalProfile)
 
   const items: ContextMenuItem[] = [
-    { id: 'new-agent', label: 'New agent…' },
-    { id: 'new-terminal', label: 'New terminal' },
-    ...(canRename ? [{ id: 'rename-space', label: 'Rename space…' }] : []),
+    { id: 'new-agent', label: t('herdr.spaceMenu.newAgent') },
+    { id: 'new-terminal', label: t('herdr.spaceMenu.newTerminal') },
+    ...(canRename
+      ? [{ id: 'rename-space', label: t('herdr.spaceMenu.renameSpace') }]
+      : []),
     {
       id: 'mute-space',
-      label: isMuted ? 'Unmute notifications' : 'Mute notifications',
+      label: isMuted
+        ? t('herdr.sidebar.menu.unmute')
+        : t('herdr.sidebar.menu.mute'),
     },
     ...(space.folder
       ? [
@@ -129,11 +180,13 @@ export async function handleHerdrSpaceContextMenu({
             ? [
                 {
                   id: 'open-folder-terminal',
-                  label: `Open folder in ${terminalName}`,
+                  label: t('herdr.spaceMenu.openFolderIn', {
+                    terminal: terminalName,
+                  }),
                 },
               ]
             : []),
-          { id: 'copy-folder', label: 'Copy folder path' },
+          { id: 'copy-folder', label: t('herdr.spaceMenu.copyFolderPath') },
         ]
       : []),
     ...(liveAddresses.length > 0
@@ -141,7 +194,9 @@ export async function handleHerdrSpaceContextMenu({
           { type: 'separator' as const },
           {
             id: 'close-all',
-            label: `Close all in space (${liveAddresses.length})…`,
+            label: t('herdr.spaceMenu.closeAll', {
+              count: liveAddresses.length,
+            }),
           },
         ]
       : []),
@@ -203,26 +258,27 @@ export function RenameSpaceDialog({
   target: RenameSpaceTarget | null
   onOpenChange: (open: boolean) => void
 }) {
+  const { t } = useI18n()
   return (
     <RenameFieldDialog
       open={target !== null}
       targetKey={target?.qualifiedSpaceId ?? null}
       initialValue={target?.currentName ?? ''}
       autoSelect
-      title="Rename space"
+      title={t('herdr.spaceMenu.renameTitle')}
       description={
         target
-          ? `Rename Herdr space “${target.currentName}”. Leave blank to restore its folder name.`
+          ? t('herdr.spaceMenu.renameDesc', { name: target.currentName })
           : undefined
       }
-      fieldLabel="Space name"
-      fieldNote="Leave blank to restore automatic folder naming in Herdr.app."
-      placeholder="Folder name"
+      fieldLabel={t('herdr.spaceMenu.renameFieldLabel')}
+      fieldNote={t('herdr.spaceMenu.renameFieldNote')}
+      placeholder={t('herdr.spaceMenu.renamePlaceholder')}
       onOpenChange={onOpenChange}
       onSave={async (value) => {
         if (!target) return false
         const bridge = getHerdrBridge()
-        if (!bridge) throw new Error('Herdr integration is unavailable.')
+        if (!bridge) throw new Error(t('herdr.rename.integrationUnavailable'))
         await bridge.renameSpace({
           spaceId: target.qualifiedSpaceId,
           name: value,
@@ -242,12 +298,16 @@ export function ConfirmCloseSpaceDialog({
   onCancel: () => void
   onRunAction: (fn: () => Promise<unknown>) => Promise<void>
 }) {
+  const { t } = useI18n()
   if (!target) return null
   const count = target.addresses.length
   return (
     <ConfirmDialog
-      title={`Close all in ${target.spaceName}`}
-      description={`Close ${count} live ${count === 1 ? 'terminal' : 'terminals'} in “${target.spaceName}”? Running processes inside them will stop.`}
+      title={t('herdr.spaceMenu.closeAllTitle', { space: target.spaceName })}
+      description={t('herdr.spaceMenu.closeAllDesc', {
+        count,
+        space: target.spaceName,
+      })}
       trigger={target.trigger}
       onCancel={onCancel}
       onConfirm={() => {
@@ -276,11 +336,30 @@ export type SidebarRowMeta = {
   hidePin?: boolean
 }
 
-const SORT_SHORT_LABELS: Readonly<Record<HerdrSidebarSortMode, string>> = {
-  space: 'Space',
-  time: 'Recent',
-  status: 'Status',
-  name: 'Name',
+function sortShortLabel(mode: HerdrSidebarSortMode, t: TranslateFn): string {
+  switch (mode) {
+    case 'space':
+      return t('herdr.sort.short.space')
+    case 'time':
+      return t('herdr.sort.short.time')
+    case 'status':
+      return t('herdr.sort.short.status')
+    case 'name':
+      return t('herdr.sort.short.name')
+  }
+}
+
+function sortOptionLabel(mode: HerdrSidebarSortMode, t: TranslateFn): string {
+  switch (mode) {
+    case 'space':
+      return t('herdr.sort.option.space')
+    case 'time':
+      return t('herdr.sort.option.time')
+    case 'status':
+      return t('herdr.sort.option.status')
+    case 'name':
+      return t('herdr.sort.option.name')
+  }
 }
 
 function renderSortOptionIcon(mode: HerdrSidebarSortMode): ReactNode {
@@ -301,6 +380,7 @@ export function HerdrSortMenu({
   value: HerdrSidebarSortMode
   onChange: (mode: HerdrSidebarSortMode) => void
 }) {
+  const { t } = useI18n()
   const reduced = useReducedMotion() ?? false
   const listId = useId()
   const menu = useRef<HTMLDivElement>(null)
@@ -310,7 +390,7 @@ export function HerdrSortMenu({
     (item) => item.value === value,
   )
   const itemId = (index: number) => `${listId}-${index}`
-  const label = `Sort agents: ${SORT_SHORT_LABELS[value]}`
+  const label = t('herdr.sort.buttonLabel', { mode: sortShortLabel(value, t) })
 
   const showMenu = (source: HTMLElement) => {
     const el = menu.current as
@@ -403,7 +483,7 @@ export function HerdrSortMenu({
     ).find((i) => {
       const opt = HERDR_SIDEBAR_SORT_OPTIONS[i]
       return opt
-        ? SORT_SHORT_LABELS[opt.value].toLocaleLowerCase().startsWith(prefix)
+        ? sortShortLabel(opt.value, t).toLocaleLowerCase().startsWith(prefix)
         : false
     })
     if (offset === undefined) return
@@ -447,7 +527,7 @@ export function HerdrSortMenu({
       <div
         id={listId}
         role="listbox"
-        aria-label="Sort agents"
+        aria-label={t('herdr.sort.ariaLabel')}
         className={styles.sortMenu}
         ref={menu}
         popover="auto"
@@ -487,7 +567,9 @@ export function HerdrSortMenu({
                 <span className={styles.sortOptionIcon} aria-hidden="true">
                   {renderSortOptionIcon(item.value)}
                 </span>
-                <span className="min-w-0 truncate">{item.label}</span>
+                <span className="min-w-0 truncate">
+                  {sortOptionLabel(item.value, t)}
+                </span>
               </span>
               {index === selected ? (
                 <motion.span
@@ -538,6 +620,7 @@ export function HerdrGroupedSidebarList({
     meta?: SidebarRowMeta,
   ) => ReactNode
 }) {
+  const { t } = useI18n()
   const terminals = view.data.terminals
   const termItems = terminals.map((entry) => entry.item)
 
@@ -551,7 +634,7 @@ export function HerdrGroupedSidebarList({
           buildMeta: (
             entry: (typeof section.items)[number],
           ): SidebarRowMeta => {
-            const rel = formatHerdrRelativeTime(entry.activityMs, view.now)
+            const rel = formatHerdrRelativeTime(entry.activityMs, view.now, t)
             const location = entry.machine
               ? `${entry.machine} · ${entry.spaceName}`
               : entry.spaceName
@@ -628,7 +711,7 @@ export function HerdrGroupedSidebarList({
             onClick={onToggleTerms}
           >
             {renderChevron(!termsCollapsed)}
-            <span>Terminals</span>
+            <span>{t('herdr.sidebar.terminals')}</span>
             <span className={styles.bucketCount}>{terminals.length}</span>
           </button>
           <Collapsible open={!termsCollapsed} {...collapsibleProps}>

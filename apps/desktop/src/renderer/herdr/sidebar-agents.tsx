@@ -12,8 +12,8 @@ import {
   Terminal,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ContextMenuItem } from '../../shared/bridge.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import type { TranslateFn } from '../../shared/i18n/index.ts'
 import {
   AgentIcon,
   agentDisplayName,
@@ -22,6 +22,7 @@ import {
 import { errorMessage } from '../errors.ts'
 import { useLayoutSelector } from '../frame/layout-store.ts'
 import { styles as sidebarStyles } from '../frame/sidebar-styles.ts'
+import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
@@ -41,7 +42,6 @@ import {
   type HerdrSidebarStatusMark,
   herdrDependentChildCount,
   herdrDisplayTitle,
-  herdrFooterSummary,
 } from './herdr-sidebar-model.ts'
 import {
   autoExpandHerdrCollapsed,
@@ -56,6 +56,7 @@ import {
   sortHerdrSidebarModel,
 } from './herdr-sidebar-sort.ts'
 import {
+  buildHerdrAgentContextMenuItems,
   ConfirmCloseSpaceDialog,
   type ConfirmCloseSpaceTarget,
   HerdrGroupedSidebarList,
@@ -68,7 +69,6 @@ import {
 import {
   getHerdrBridge,
   sameHerdrSidebarSnapshot,
-  shallowEqual,
   useHerdrSelector,
 } from './herdr-store.ts'
 import type { NewAgentPrefill } from './new-agent-dialog.tsx'
@@ -121,6 +121,7 @@ export function SidebarAgents(props: {
   onSelectAgent: (address: string) => void
   onNewAgent: (prefill?: NewAgentPrefill) => void
 }) {
+  const { t } = useI18n()
   const storeSnapshot = useHerdrSelector(
     (s) => (props.snapshot ? null : s),
     sameHerdrSidebarSnapshot,
@@ -164,14 +165,14 @@ export function SidebarAgents(props: {
   )
   const statusView = useMemo(
     () =>
-      sortMode === 'status' ? buildHerdrStatusSidebarView(rawModel) : null,
-    [rawModel, sortMode],
+      sortMode === 'status' ? buildHerdrStatusSidebarView(rawModel, t) : null,
+    [rawModel, sortMode, t],
   )
   const timeView = useMemo(() => {
     if (sortMode !== 'time') return null
     const now = Math.max(nowMs, Date.now())
-    return { now, data: buildHerdrTimeSidebarView(rawModel, now) }
-  }, [rawModel, sortMode, nowMs])
+    return { now, data: buildHerdrTimeSidebarView(rawModel, now, t) }
+  }, [rawModel, sortMode, nowMs, t])
   const mutedTerminalSet = useMemo(
     () => new Set(settings.mutedTerminals),
     [settings.mutedTerminals],
@@ -281,23 +282,13 @@ export function SidebarAgents(props: {
     const { terminal, pinned } = item
     const addr = terminal.address
     const isMuted = getHerdrSettingsSnapshot().mutedTerminals.includes(addr)
-    const items: ContextMenuItem[] = [
-      ...(snapshot.herdrAppAvailable
-        ? [{ id: 'open-herdr', label: 'Open in Herdr ↗' }]
-        : []),
-      { id: 'rename', label: 'Rename…' },
-      { id: 'pin', label: pinned ? 'Unpin' : 'Pin' },
-      {
-        id: 'mute',
-        label: isMuted ? 'Unmute notifications' : 'Mute notifications',
-      },
-      { id: 'mark-unread', label: 'Mark unread', enabled: terminal.turn > 0 },
-      { type: 'separator' },
-      { id: 'copy-address', label: 'Copy address' },
-      { id: 'interrupt', label: 'Interrupt' },
-      { type: 'separator' },
-      { id: 'kill', label: 'Close / Kill' },
-    ]
+    const items = buildHerdrAgentContextMenuItems({
+      herdrAppAvailable: snapshot.herdrAppAvailable,
+      pinned,
+      isMuted,
+      canMarkUnread: terminal.turn > 0,
+      t,
+    })
     const action = await vela.showContextMenu(items)
     if (!action) return
     if (action === 'open-herdr' || action === 'rename' || action === 'kill')
@@ -391,7 +382,7 @@ export function SidebarAgents(props: {
           {isAgent && (
             <span className={sidebarStyles.srOnly}>
               {item.statusMark
-                ? `${engineLabel ?? item.engineTag}, ${STATUS_MARK_SR_LABEL[item.statusMark]}`
+                ? `${engineLabel ?? item.engineTag}, ${statusMarkSrLabel(item.statusMark, t)}`
                 : (engineLabel ?? item.engineTag)}
             </span>
           )}
@@ -399,11 +390,15 @@ export function SidebarAgents(props: {
             <BellOff
               size={10}
               className={styles.muteIcon}
-              aria-label="Notifications muted"
+              aria-label={t('herdr.sidebar.notificationsMuted')}
             />
           )}
           {item.pinned && !meta?.hidePin && (
-            <Pin size={10} className={styles.pinIcon} aria-label="Pinned" />
+            <Pin
+              size={10}
+              className={styles.pinIcon}
+              aria-label={t('herdr.sidebar.pinned')}
+            />
           )}
           {meta?.label && (
             <span className={styles.statusMeta}>{meta.label}</span>
@@ -444,8 +439,11 @@ export function SidebarAgents(props: {
     const isCollapsed = hasAgents ? (collapsed[space.key] ?? false) : true
     const isOpen = openPopover?.spaceKey === space.key
     const isSpaceMuted = mutedSpaceSet.has(space.key)
-    const termLabel = `Terminals in ${space.name} (${space.terminals.length})`
-    const newLabel = `New agent in ${space.name}`
+    const termLabel = t('herdr.sidebar.terminalsInSpaceCount', {
+      space: space.name,
+      count: space.terminals.length,
+    })
+    const newLabel = t('herdr.sidebar.newAgentInSpace', { space: space.name })
     const openSpaceMenu = (trigger: HTMLButtonElement) => {
       setActionError(null)
       void handleHerdrSpaceContextMenu({
@@ -458,6 +456,7 @@ export function SidebarAgents(props: {
         onRenameSpace: setRenameSpaceTarget,
         onConfirmCloseAll: setConfirmCloseSpace,
         onError: setActionError,
+        t,
       })
     }
     return (
@@ -471,7 +470,11 @@ export function SidebarAgents(props: {
             <button
               type="button"
               className={styles.chevronBtn}
-              aria-label={`${isCollapsed ? 'Expand' : 'Collapse'} ${space.name}`}
+              aria-label={
+                isCollapsed
+                  ? t('herdr.sidebar.expandSpaceAria', { space: space.name })
+                  : t('herdr.sidebar.collapseSpaceAria', { space: space.name })
+              }
               aria-expanded={!isCollapsed}
               onClick={() => setCollapsedKey(space.key, !isCollapsed)}
             >
@@ -503,7 +506,9 @@ export function SidebarAgents(props: {
             <BellOff
               size={11}
               className={styles.spaceMuteIcon}
-              aria-label={`${space.name} notifications muted`}
+              aria-label={t('herdr.sidebar.spaceMutedAria', {
+                space: space.name,
+              })}
             />
           )}
           <button
@@ -539,7 +544,7 @@ export function SidebarAgents(props: {
                   aria-hidden="true"
                 />
               )}
-              <span aria-hidden="true">&gt;_</span>
+              <span aria-hidden="true">{'>_'}</span>
               <span>{space.terminals.length}</span>
             </button>
           )}
@@ -582,19 +587,19 @@ export function SidebarAgents(props: {
     : null
 
   return (
-    <section className={styles.section} aria-label="Agents">
+    <section className={styles.section} aria-label={t('herdr.sidebar.agents')}>
       <div
         className={sidebarStyles.sectionHead}
         data-empty={model.totalLive === 0 ? 'true' : undefined}
       >
-        <h2 className={sidebarStyles.label}>Agents</h2>
+        <h2 className={sidebarStyles.label}>{t('herdr.sidebar.agents')}</h2>
         {connected && (
           <div className={styles.headerActions}>
             <button
               type="button"
               className={sidebarStyles.add}
-              aria-label="New agent"
-              title="New agent"
+              aria-label={t('herdr.sidebar.newAgent')}
+              title={t('herdr.sidebar.newAgent')}
               onClick={() => launch()}
             >
               <Plus size={14} aria-hidden="true" />
@@ -614,13 +619,16 @@ export function SidebarAgents(props: {
 
       {snapshot.connection === 'disabled' ||
       (connected && model.totalLive === 0) ? (
-        <p className={sidebarStyles.empty}>No live agents.</p>
+        <p className={sidebarStyles.empty}>{t('herdr.sidebar.noLiveAgents')}</p>
       ) : !connected ? (
         <div className={styles.offlineBox}>
-          <p className={styles.offlineTitle}>herdr-core is not running</p>
+          <p className={styles.offlineTitle}>
+            {t('herdr.sidebar.offlineTitle')}
+          </p>
           <p className={styles.offlineHint}>
-            Start with <code className={styles.code}>hc server start</code> or
-            open Herdr.
+            {t('herdr.sidebar.offlineHintPrefix')}{' '}
+            <code className={styles.code}>hc server start</code>{' '}
+            {t('herdr.sidebar.offlineHintSuffix')}
           </p>
         </div>
       ) : groupedView ? (
@@ -678,7 +686,7 @@ export function SidebarAgents(props: {
                 }
               >
                 {chevronIcon(!otherCollapsed)}
-                <span>Other</span>
+                <span>{t('herdr.sidebar.other')}</span>
                 <span className={styles.bucketCount}>{model.other.length}</span>
               </button>
               <Collapsible open={!otherCollapsed} {...COLLAPSIBLE_PROPS}>
@@ -709,8 +717,19 @@ export function SidebarAgents(props: {
 
       {confirmKill && (
         <ConfirmDialog
-          title="Close agent"
-          description={`Close “${herdrDisplayTitle(confirmKill.terminal, snapshot)}” (${confirmKill.terminal.address})? This ends the process and ${killChildren > 0 ? `${killChildren} dependent child ${killChildren === 1 ? 'terminal' : 'terminals'}` : 'any dependent child terminals'}.`}
+          title={t('herdr.sidebar.closeAgentTitle')}
+          description={
+            killChildren > 0
+              ? t('herdr.sidebar.closeAgentDescCount', {
+                  title: herdrDisplayTitle(confirmKill.terminal, snapshot),
+                  address: confirmKill.terminal.address,
+                  count: killChildren,
+                })
+              : t('herdr.sidebar.closeAgentDescAny', {
+                  title: herdrDisplayTitle(confirmKill.terminal, snapshot),
+                  address: confirmKill.terminal.address,
+                })
+          }
           trigger={confirmKill.trigger}
           onCancel={() => setConfirmKill(undefined)}
           onConfirm={() => {
@@ -742,11 +761,14 @@ export function SidebarAgents(props: {
   )
 }
 
-const STATUS_MARK_SR_LABEL: Readonly<Record<HerdrSidebarStatusMark, string>> = {
-  thinking: 'Thinking',
-  working: 'Working',
-  blocked: 'Needs attention',
-  done: 'Unread',
+function statusMarkSrLabel(
+  mark: HerdrSidebarStatusMark,
+  t: TranslateFn,
+): string {
+  if (mark === 'thinking') return t('herdr.sidebar.statusSr.thinking')
+  if (mark === 'working') return t('herdr.sidebar.statusSr.working')
+  if (mark === 'blocked') return t('herdr.sidebar.statusSr.blocked')
+  return t('herdr.sidebar.statusSr.done')
 }
 
 function rowWrapClass(item: HerdrSidebarItem, next?: HerdrSidebarItem) {
@@ -757,37 +779,4 @@ function rowWrapClass(item: HerdrSidebarItem, next?: HerdrSidebarItem) {
     : styles.paneChildMid
 }
 
-export function SidebarHerdrFooter(props: {
-  snapshot?: HerdrSnapshot
-  onOpenSettings: () => void
-}) {
-  const summary = useHerdrSelector((s) => {
-    const src = props.snapshot ?? s
-    const { liveCount, hostCount } = herdrFooterSummary(src)
-    return {
-      connection: src.connection,
-      error: src.error,
-      liveCount,
-      hostCount,
-    }
-  }, shallowEqual)
-  if (summary.connection === 'disabled') return null
-  const connected = summary.connection === 'connected'
-  return (
-    <button
-      type="button"
-      className={sidebarStyles.larkRow}
-      data-connected={connected}
-      title={summary.error || 'Open Herdr settings'}
-      onClick={props.onOpenSettings}
-    >
-      <span className={sidebarStyles.connectionDot} aria-hidden="true" />
-      <span className={sidebarStyles.larkText}>Herdr</span>
-      <span className={sidebarStyles.larkGroups}>
-        {connected
-          ? `${summary.hostCount} host${summary.hostCount === 1 ? '' : 's'} · ${summary.liveCount}`
-          : 'offline'}
-      </span>
-    </button>
-  )
-}
+export { SidebarHerdrFooter } from './sidebar-herdr-footer.tsx'

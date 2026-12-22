@@ -13,8 +13,10 @@ import {
   type HerdrSnapshot,
   type HerdrTerminal,
 } from '../../shared/herdr.ts'
+import { createTranslator, type TranslateFn } from '../../shared/i18n/index.ts'
 import { errorMessage } from '../errors.ts'
 import { formatApprovalAge } from '../format.ts'
+import { getLocaleState, useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { vela } from '../vela.ts'
 import { getHerdrBridge } from './herdr-store.ts'
@@ -31,7 +33,10 @@ const RELAUNCHABLE_ENGINES = new Set([
   'zsh',
 ])
 
-export function formatFinishedSummary(terminal: HerdrTerminal): {
+export function formatFinishedSummary(
+  terminal: HerdrTerminal,
+  t: TranslateFn = createTranslator(getLocaleState().locale),
+): {
   label: string
   failed: boolean
 } {
@@ -39,19 +44,19 @@ export function formatFinishedSummary(terminal: HerdrTerminal): {
   let failed = false
   if (terminal.exit_code !== null) {
     if (terminal.exit_code === 0) {
-      parts.push('Finished · exit 0')
+      parts.push(t('herdr.finished.exitZero'))
     } else {
-      parts.push(`Exited · code ${terminal.exit_code}`)
+      parts.push(t('herdr.finished.exitCode', { code: terminal.exit_code }))
       failed = true
     }
   } else if (terminal.signal !== null) {
-    parts.push(`Stopped · signal ${terminal.signal}`)
+    parts.push(t('herdr.finished.stoppedSignal', { signal: terminal.signal }))
     failed = true
   } else if (terminal.reason) {
-    parts.push(`Finished · ${terminal.reason}`)
+    parts.push(t('herdr.finished.withReason', { reason: terminal.reason }))
     failed = terminal.reason !== 'exited'
   } else {
-    parts.push('Finished')
+    parts.push(t('common.status.finished'))
   }
 
   if (terminal.finished_ms) {
@@ -153,6 +158,7 @@ export function HerdrFinishedBar({
   onNewAgent?: (prefill?: NewAgentPrefill) => void
   onRemoved?: () => void
 }) {
+  const { t } = useI18n()
   const [trackedAddress, setTrackedAddress] = useState(terminal.address)
   const [removing, setRemoving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -165,7 +171,7 @@ export function HerdrFinishedBar({
     setError(null)
   }
 
-  const summary = formatFinishedSummary(terminal)
+  const summary = formatFinishedSummary(terminal, t)
 
   const handleRemove = async () => {
     const bridge = getHerdrBridge()
@@ -223,7 +229,7 @@ export function HerdrFinishedBar({
               }
             >
               <Plus size={13} aria-hidden="true" />
-              <span>New agent here</span>
+              <span>{t('herdr.finished.newAgentHere')}</span>
             </Button>
           ) : null}
           <Button
@@ -235,7 +241,7 @@ export function HerdrFinishedBar({
             onClick={() => void handleRemove()}
           >
             <Trash2 size={13} aria-hidden="true" />
-            <span>Remove</span>
+            <span>{t('common.action.remove')}</span>
           </Button>
         </div>
       </div>
@@ -252,6 +258,7 @@ export function HerdrFinishedBar({
 }
 
 export function HerdrFinishedScreen({ address }: { address: string }) {
+  const { t } = useI18n()
   const [loading, setLoading] = useState(true)
   const [text, setText] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -293,7 +300,7 @@ export function HerdrFinishedScreen({ address }: { address: string }) {
           aria-busy="true"
         >
           <Loader2 size={14} className="animate-spin" aria-hidden="true" />
-          <span>Loading final terminal output…</span>
+          <span>{t('herdr.finished.loadingScreen')}</span>
         </div>
       ) : error ? (
         <div
@@ -308,7 +315,7 @@ export function HerdrFinishedScreen({ address }: { address: string }) {
         </pre>
       ) : (
         <div className="flex flex-1 items-center justify-center text-muted text-[length:var(--vela-text-sm)]">
-          No terminal output recorded.
+          {t('herdr.finished.noOutput')}
         </div>
       )}
     </div>

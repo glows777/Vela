@@ -17,6 +17,7 @@ import type {
   CanonicalTurn,
 } from '../../shared/herdr-canonical.ts'
 import type { HerdrConversationSource } from '../components/conversation-stage.tsx'
+import { useI18n } from '../i18n.tsx'
 import type { DisplayMessage } from '../session/native-replies.ts'
 import {
   type HerdrMessageAttachment,
@@ -110,6 +111,7 @@ export function useHerdrConversationSource({
   onSelectTerminal?: (address: string) => void
   messageActionCallbacks?: HerdrMessageActionCallbacks
 }): HerdrConversationSource {
+  const { t } = useI18n()
   const prevTerminalRef = useRef(terminal.address)
   const prevDisplayRef = useRef<readonly DisplayMessage[]>([])
   const prevSilentSyncRef = useRef(silentSyncSeq)
@@ -180,6 +182,7 @@ export function useHerdrConversationSource({
         bindingEngine: state.binding.engine,
         terminal,
         callbacks: messageActionCallbacks,
+        t,
       }),
     [
       displayMessages,
@@ -187,6 +190,7 @@ export function useHerdrConversationSource({
       state.binding.engine,
       terminal,
       messageActionCallbacks,
+      t,
     ],
   )
 
@@ -278,8 +282,8 @@ export function useHerdrConversationSource({
 
   const emptyPrompt =
     state.binding.kind === 'pending' && terminal.status?.state === 'working'
-      ? `Starting ${assistantLabel}…`
-      : `Start a conversation with ${assistantLabel}…`
+      ? t('herdr.empty.starting', { assistant: assistantLabel })
+      : t('herdr.transcript.startConversation', { assistant: assistantLabel })
 
   const thinkingSessionId =
     (state.binding.kind === 'file' || state.binding.kind === 'pending') &&
@@ -291,7 +295,7 @@ export function useHerdrConversationSource({
     kind: 'herdr',
     key: terminal.address,
     place: `herdr:${terminal.address}`,
-    label: `Transcript for ${title}`,
+    label: t('herdr.transcript.ariaLabel', { title }),
     turns,
     liveTurn,
     paging: {

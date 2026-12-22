@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { useI18n } from '../i18n.tsx'
 import { CodeLineSpans } from '../inspector/files-parts.tsx'
 import { inspectorStyles as codeStyles } from '../inspector/inspector-styles.ts'
 import { useHighlightedLines } from '../inspector/shiki-highlighter.ts'
@@ -25,10 +26,11 @@ import { cn } from '../ui/cn.ts'
 import { CopyIcon } from '../ui/copy-icon.tsx'
 import { useAnchoredPopover } from '../ui/dialog.tsx'
 import { ArtifactKindIcon } from './artifact-card.tsx'
-import type {
-  ArtifactPickedElement,
-  ArtifactRuntimeError,
-  SessionArtifactItem,
+import {
+  type ArtifactPickedElement,
+  type ArtifactRuntimeError,
+  localizeArtifactKindLabel,
+  type SessionArtifactItem,
 } from './artifact-types.ts'
 
 export function ArtifactSwitcherPopover({
@@ -40,6 +42,7 @@ export function ArtifactSwitcherPopover({
   active: SessionArtifactItem
   onSelect: (id: string) => void
 }) {
+  const { t } = useI18n()
   const { open, setOpen, wrapRef, present, contentRef } = useAnchoredPopover()
 
   return (
@@ -89,11 +92,11 @@ export function ArtifactSwitcherPopover({
           aria-hidden={!open || undefined}
           inert={!open}
           role="listbox"
-          aria-label="Session artifacts"
+          aria-label={t('artifacts.switcher.sessionAria')}
           className="vela-dropdown origin-top-left absolute left-0 top-[calc(100%+6px)] z-30 w-[296px] max-h-[340px] overflow-y-auto p-1 rounded-inner border border-paper-edge bg-paper shadow-popover"
         >
           <div className="px-2.5 py-1 text-[11px] font-semibold text-muted select-none">
-            Artifacts ({artifacts.length})
+            {t('artifacts.switcher.countHeader', { count: artifacts.length })}
           </div>
           {artifacts.map((item) => {
             const selected = item.id === active.id
@@ -140,7 +143,7 @@ export function ArtifactSwitcherPopover({
                       selected ? 'opacity-80' : 'text-subtle',
                     )}
                   >
-                    {item.kindLabel}
+                    {localizeArtifactKindLabel(item.kind, t)}
                   </span>
                 </span>
                 {selected ? (
@@ -180,6 +183,7 @@ export function ArtifactOverflowMenu({
   onCopySource: () => void
   onOpenInBrowser: () => void
 }) {
+  const { t } = useI18n()
   const { open, setOpen, wrapRef, present, contentRef } = useAnchoredPopover()
 
   const itemClass =
@@ -190,10 +194,10 @@ export function ArtifactOverflowMenu({
       <button
         type="button"
         data-artifact-overflow-trigger="true"
-        aria-label="More artifact actions"
+        aria-label={t('artifacts.actions.moreArtifactActions')}
         aria-haspopup="menu"
         aria-expanded={open}
-        title="More actions"
+        title={t('artifacts.actions.moreActions')}
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => setOpen((prev) => !prev)}
         className="grid place-items-center size-[var(--vela-control-xs)] p-0 border-0 rounded-control bg-transparent text-muted cursor-default hover:bg-menu-hover hover:text-ink"
@@ -208,7 +212,7 @@ export function ArtifactOverflowMenu({
           aria-hidden={!open || undefined}
           inert={!open}
           role="menu"
-          aria-label="Artifact actions"
+          aria-label={t('artifacts.actions.menuAria')}
           className="vela-dropdown origin-top-right absolute right-0 top-[calc(100%+6px)] z-30 min-w-[228px] p-1 rounded-inner border border-paper-edge bg-paper shadow-popover"
         >
           {canPopout ? (
@@ -223,7 +227,7 @@ export function ArtifactOverflowMenu({
             >
               <span className="inline-flex items-center gap-2">
                 <PictureInPicture2 size={13} aria-hidden="true" />
-                <span>Pop out window</span>
+                <span>{t('artifacts.actions.popOutWindow')}</span>
               </span>
             </button>
           ) : null}
@@ -242,7 +246,7 @@ export function ArtifactOverflowMenu({
             >
               <span className="inline-flex items-center gap-2">
                 <Globe size={13} aria-hidden="true" />
-                <span>External network</span>
+                <span>{t('artifacts.actions.externalNetwork')}</span>
               </span>
               <span
                 className={cn(
@@ -252,7 +256,9 @@ export function ArtifactOverflowMenu({
                     : 'bg-fill-quiet text-muted',
                 )}
               >
-                {allowNetwork ? 'Allowed' : 'Blocked'}
+                {allowNetwork
+                  ? t('artifacts.actions.networkAllowed')
+                  : t('artifacts.actions.networkBlocked')}
               </span>
             </button>
           ) : null}
@@ -268,7 +274,7 @@ export function ArtifactOverflowMenu({
           >
             <span className="inline-flex items-center gap-2">
               <RefreshCw size={13} aria-hidden="true" />
-              <span>Reload</span>
+              <span>{t('artifacts.actions.reload')}</span>
             </span>
           </button>
 
@@ -284,7 +290,11 @@ export function ArtifactOverflowMenu({
             >
               <span className="inline-flex items-center gap-2">
                 <CopyIcon copied={copied} size={13} />
-                <span>{copied ? 'Copied source' : 'Copy source'}</span>
+                <span>
+                  {copied
+                    ? t('artifacts.actions.copiedSource')
+                    : t('artifacts.actions.copySource')}
+                </span>
               </span>
             </button>
           ) : null}
@@ -301,7 +311,7 @@ export function ArtifactOverflowMenu({
             >
               <span className="inline-flex items-center gap-2">
                 <ArrowUpRight size={13} aria-hidden="true" />
-                <span>Open in browser</span>
+                <span>{t('artifacts.actions.openInBrowser')}</span>
               </span>
             </button>
           ) : null}
@@ -322,6 +332,7 @@ export function ArtifactCommentNote({
   onCancel: () => void
   onSubmit: (comment: string) => void
 }) {
+  const { t } = useI18n()
   const [text, setText] = useState('')
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
@@ -353,7 +364,7 @@ export function ArtifactCommentNote({
     <div
       data-artifact-comment-note="true"
       role="dialog"
-      aria-label="Add artifact comment"
+      aria-label={t('artifacts.comment.addAria')}
       style={{
         left: `${Math.round(left)}px`,
         top: `${Math.round(top)}px`,
@@ -364,7 +375,7 @@ export function ArtifactCommentNote({
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
           <div className="text-[11px] font-semibold leading-[1.3] opacity-75">
-            Comment on selection
+            {t('artifacts.comment.onSelection')}
           </div>
           <div className="truncate font-mono text-[11px] leading-[1.35] opacity-90">
             {picked.textExcerpt || picked.selector}
@@ -372,7 +383,7 @@ export function ArtifactCommentNote({
         </div>
         <button
           type="button"
-          aria-label="Close comment note"
+          aria-label={t('artifacts.comment.closeNoteAria')}
           onClick={onCancel}
           className="grid flex-none place-items-center size-5 rounded-[5px] border-0 bg-transparent text-note-ink opacity-65 cursor-default hover:opacity-100"
         >
@@ -397,7 +408,7 @@ export function ArtifactCommentNote({
             handleSend()
           }
         }}
-        placeholder="Describe what should change…"
+        placeholder={t('artifacts.comment.placeholder')}
         className="w-full resize-none rounded-control border border-paper-edge bg-paper px-2.5 py-2 text-[12.5px] leading-[1.45] text-ink placeholder:text-subtle select-text cursor-text focus:outline-none focus:border-border-strong"
       />
 
@@ -407,7 +418,7 @@ export function ArtifactCommentNote({
           onClick={onCancel}
           className="h-[26px] px-2.5 rounded-[var(--vela-radius-pill)] border-0 bg-transparent text-[11.5px] font-medium text-note-ink opacity-75 cursor-default hover:opacity-100"
         >
-          Cancel
+          {t('common.action.cancel')}
         </button>
         <button
           type="button"
@@ -417,7 +428,7 @@ export function ArtifactCommentNote({
           className="inline-flex items-center gap-1.5 h-[26px] px-3 rounded-[var(--vela-radius-pill)] border-0 bg-button text-[11.5px] font-medium text-on-button cursor-default hover:bg-button-hover active:bg-button-active disabled:opacity-45"
         >
           <Send size={11} aria-hidden="true" />
-          <span>Send to agent</span>
+          <span>{t('artifacts.comment.sendToAgent')}</span>
         </button>
       </div>
     </div>
@@ -433,9 +444,15 @@ export function ArtifactErrorStrip({
   onFixInChat: () => void
   onDismiss: () => void
 }) {
+  const { t } = useI18n()
   const location =
     error.lineno !== undefined
-      ? `Line ${error.lineno}${error.colno !== undefined ? `:${error.colno}` : ''}`
+      ? error.colno !== undefined
+        ? t('artifacts.error.lineCol', {
+            line: error.lineno,
+            col: error.colno,
+          })
+        : t('artifacts.error.lineOnly', { line: error.lineno })
       : undefined
 
   return (
@@ -468,7 +485,7 @@ export function ArtifactErrorStrip({
           onClick={onDismiss}
           className="h-[26px] px-2 rounded-[var(--vela-radius-pill)] border-0 bg-transparent text-[11.5px] font-medium text-muted cursor-default hover:bg-menu-hover hover:text-ink"
         >
-          Dismiss
+          {t('artifacts.actions.dismiss')}
         </button>
         <button
           type="button"
@@ -476,7 +493,7 @@ export function ArtifactErrorStrip({
           onClick={onFixInChat}
           className="inline-flex items-center gap-1 h-[26px] px-3 rounded-[var(--vela-radius-pill)] border-0 bg-button text-[11.5px] font-medium text-on-button cursor-default hover:bg-button-hover active:bg-button-active"
         >
-          <span>Fix in chat</span>
+          <span>{t('artifacts.error.fixInChat')}</span>
         </button>
       </div>
     </div>
@@ -493,6 +510,7 @@ export function ArtifactCodeView({
   sourceText: string
   language: string
 }) {
+  const { t } = useI18n()
   const highlightedLines = useHighlightedLines(
     sourceText || undefined,
     language,
@@ -502,7 +520,7 @@ export function ArtifactCodeView({
     <div className={codeStyles.codeScroll}>
       <table
         className={codeStyles.codeTable}
-        aria-label={`Source code for ${title}`}
+        aria-label={t('artifacts.code.sourceAria', { title })}
       >
         <tbody>
           {highlightedLines.map((line) => (
