@@ -1,5 +1,9 @@
+import { Minus, Plus, RotateCcw } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { WorkspaceDiffPatch } from '../../shared/workspace-inspector.ts'
+import type {
+  WorkspaceChangedFile,
+  WorkspaceDiffPatch,
+} from '../../shared/workspace-inspector.ts'
 import type { SessionDiff, SessionDiffOptions } from '../../shared/worktree.ts'
 import { errorMessage } from '../errors.ts'
 import { cn } from '../ui/cn.ts'
@@ -9,11 +13,156 @@ import {
 } from './inspector-diff-viewer.tsx'
 import {
   inspectorSplitClasses,
+  inspectorStatusBadgeClass,
   splitRelPath,
   inspectorStyles as styles,
 } from './inspector-styles.ts'
 
-export function FileStatSummary({
+export function fileSelectionKey(
+  file: Pick<WorkspaceChangedFile, 'path' | 'staged'>,
+) {
+  return `${file.staged ? 'staged' : 'working'}:${file.path}`
+}
+
+export function unstagePathsForFile(
+  file: Pick<WorkspaceChangedFile, 'path' | 'origPath'>,
+): string[] {
+  return file.origPath && file.origPath !== file.path
+    ? [file.origPath, file.path]
+    : [file.path]
+}
+
+export function ChangedFileGroup({
+  label,
+  heading,
+  actionLabel,
+  files,
+  selectedKey,
+  busy,
+  onBulkAction,
+  onSelect,
+  onStage,
+  onUnstage,
+  onDiscard,
+}: {
+  label: string
+  heading: string
+  actionLabel: string
+  files: WorkspaceChangedFile[]
+  selectedKey?: string
+  busy: boolean
+  onBulkAction: () => void
+  onSelect: (key: string) => void
+  onStage?: (path: string) => void
+  onUnstage?: (file: WorkspaceChangedFile) => void
+  onDiscard?: (
+    file: WorkspaceChangedFile,
+    trigger: HTMLButtonElement | null,
+  ) => void
+}) {
+  if (files.length === 0) return null
+  return (
+    <section aria-label={label}>
+      <div className={styles.sectionHeader}>
+        <span>
+          {heading} ({files.length})
+        </span>
+        <button
+          type="button"
+          className={styles.sectionAction}
+          disabled={busy}
+          onClick={onBulkAction}
+        >
+          {actionLabel}
+        </button>
+      </div>
+      <ul className="m-0 list-none p-0">
+        {files.map((file) => {
+          const key = fileSelectionKey(file)
+          const active = key === selectedKey
+          const { name, dir } = splitRelPath(file.path)
+          return (
+            <li
+              key={key}
+              className={cn(styles.row, active && styles.rowActive)}
+            >
+              <button
+                type="button"
+                className={styles.rowBtn}
+                aria-pressed={active}
+                title={
+                  file.origPath ? `${file.origPath} → ${file.path}` : file.path
+                }
+                onClick={() => onSelect(key)}
+              >
+                <span
+                  className={inspectorStatusBadgeClass(file.status)}
+                  title={`Status ${file.status}`}
+                >
+                  {file.status}
+                </span>
+                <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
+                  <span className={styles.fileName}>{name}</span>
+                  {dir ? <span className={styles.fileDir}>{dir}</span> : null}
+                </span>
+                <FileStatSummary
+                  additions={file.additions}
+                  deletions={file.deletions}
+                  binary={file.binary}
+                />
+              </button>
+              <div
+                className={cn(
+                  styles.rowActions,
+                  active && styles.rowActionsVisible,
+                )}
+              >
+                {file.staged && onUnstage ? (
+                  <button
+                    type="button"
+                    className={styles.rowActionBtn}
+                    aria-label={`Unstage ${file.path}`}
+                    title="Unstage"
+                    disabled={busy}
+                    onClick={() => onUnstage(file)}
+                  >
+                    <Minus size={12} aria-hidden="true" />
+                  </button>
+                ) : null}
+                {!file.staged && onStage ? (
+                  <button
+                    type="button"
+                    className={styles.rowActionBtn}
+                    aria-label={`Stage ${file.path}`}
+                    title="Stage"
+                    disabled={busy}
+                    onClick={() => onStage(file.path)}
+                  >
+                    <Plus size={12} aria-hidden="true" />
+                  </button>
+                ) : null}
+                {!file.staged && onDiscard ? (
+                  <button
+                    type="button"
+                    className={styles.rowActionDanger}
+                    aria-label={`Discard ${file.path}`}
+                    title="Discard changes"
+                    disabled={busy}
+                    onClick={(event) => onDiscard(file, event.currentTarget)}
+                  >
+                    <RotateCcw size={12} aria-hidden="true" />
+                  </button>
+                ) : null}
+              </div>
+            </li>
+          )
+        })}
+      </ul>
+    </section>
+  )
+}
+
+function FileStatSummary({
   additions,
   deletions,
   binary,

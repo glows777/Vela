@@ -10,6 +10,10 @@ import type { HerdrRunInput, HerdrTerminal } from '../../shared/herdr.ts'
 import type { HerdrLaunchAgentIntent } from '../../shared/herdr-canonical.ts'
 import { errorMessage } from '../errors.ts'
 import { sameView, type View } from '../frame/view-history.ts'
+import {
+  evictInspectorScope,
+  herdrScopeKey,
+} from '../inspector/inspector-state-store.ts'
 import { getHerdrBridge } from './herdr-store.ts'
 import type { HerdrDrawerTab, HerdrViewMode } from './view-helpers.ts'
 
@@ -160,6 +164,7 @@ export function useHerdrLaunch({
       void launchPromise.then(
         (created) => {
           if (activeAttemptRef.current !== attempt) return
+          evictInspectorScope(herdrScopeKey(created.address))
           const trimmedFirst = request.firstMessage?.trim() || ''
           setLaunchedAgent(created)
           if (created.first_message?.sent === false) {

@@ -1,5 +1,5 @@
 import { ArrowUp, GitBranch, RefreshCw, X } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   WorkspaceCommitDetail,
   WorkspaceCommitLog,
@@ -15,6 +15,12 @@ import {
   InspectorDetailHeader,
   InspectorDiffViewer,
 } from './inspector-diff-viewer.tsx'
+import {
+  getCommitPanelState,
+  patchCommitPanelState,
+  touchInspectorScope,
+  useScrollRestore,
+} from './inspector-state-store.ts'
 import {
   inspectorSplitClasses,
   inspectorStatusBadgeClass,
@@ -56,19 +62,24 @@ export function CommitPanel({
     }
   }, [])
 
+  const [initState] = useState(() => getCommitPanelState(targetKey))
   const [refreshNonce, setRefreshNonce] = useState(0)
   const [log, setLog] = useState<WorkspaceCommitLog | null>(null)
   const [loadingLog, setLoadingLog] = useState(true)
   const [logError, setLogError] = useState<string>()
 
-  const [selectedSha, setSelectedSha] = useState<string | undefined>(initialSha)
+  const [selectedSha, setSelectedSha] = useState<string | undefined>(
+    initialSha ?? initState?.selectedSha,
+  )
   const [detailState, setDetailState] = useState<{
     loading: boolean
     detail?: WorkspaceCommitDetail | null
     error?: string
   }>({ loading: false })
 
-  const [selectedFilePath, setSelectedFilePath] = useState<string>()
+  const [selectedFilePath, setSelectedFilePath] = useState<string | undefined>(
+    initialSha ? undefined : initState?.selectedFilePath,
+  )
   const [diffState, setDiffState] = useState<{
     loading: boolean
     patch?: WorkspaceDiffPatch | null
@@ -84,6 +95,12 @@ export function CommitPanel({
     undefined,
   )
   const hasLogRef = useRef(false)
+  const restoredShaRef = useRef<string | undefined>(
+    initialSha ? undefined : initState?.selectedSha,
+  )
+  const prevTargetKeyRef = useRef(targetKey)
+  const listScrollRef = useRef<HTMLUListElement | null>(null)
+  const diffScrollRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     return () => {
@@ -92,23 +109,61 @@ export function CommitPanel({
   }, [])
 
   const initialShaRef = useRef(initialSha)
+  const prevInitialShaRef = useRef(initialSha)
   initialShaRef.current = initialSha
 
-  useEffect(() => {
-    if (initialSha) setSelectedSha(initialSha)
-  }, [initialSha])
+  const selectCommitSha = useCallback((sha: string) => {
+    restoredShaRef.current = undefined
+    setSelectedSha(sha)
+    setSelectedFilePath(undefined)
+    patchCommitPanelState(activeTargetKeyRef.current, {
+      selectedSha: sha,
+      selectedFilePath: undefined,
+      diffScrollTop: 0,
+    })
+  }, [])
 
   useEffect(() => {
-    void targetKey
+    if (prevInitialShaRef.current === initialSha) return
+    prevInitialShaRef.current = initialSha
+    if (initialSha) selectCommitSha(initialSha)
+  }, [initialSha, selectCommitSha])
+
+  useEffect(() => {
+    const jumpSha = initialShaRef.current
+    if (prevTargetKeyRef.current === targetKey) {
+      if (jumpSha) {
+        patchCommitPanelState(targetKey, {
+          selectedSha: jumpSha,
+          selectedFilePath: undefined,
+          diffScrollTop: 0,
+        })
+      } else {
+        touchInspectorScope(targetKey)
+      }
+      return
+    }
+    prevTargetKeyRef.current = targetKey
+    const saved = getCommitPanelState(targetKey)
     hasLogRef.current = false
+    restoredShaRef.current = jumpSha ? undefined : saved?.selectedSha
     setLog(null)
-    setSelectedSha(initialShaRef.current)
+    setSelectedSha(jumpSha ?? saved?.selectedSha)
     setDetailState({ loading: false, detail: null })
-    setSelectedFilePath(undefined)
+    setSelectedFilePath(jumpSha ? undefined : saved?.selectedFilePath)
     setDiffState({ loading: false, patch: null })
     setPushing(false)
     setPushNotice(undefined)
     setPushError(undefined)
+    if (jumpSha) {
+      patchCommitPanelState(targetKey, {
+        selectedSha: jumpSha,
+        selectedFilePath: undefined,
+        diffScrollTop: 0,
+      })
+    } else {
+      touchInspectorScope(targetKey)
+    }
   }, [targetKey])
 
   useEffect(() => {
@@ -159,7 +214,9 @@ export function CommitPanel({
     }
     let active = true
     setDetailState({ loading: true })
-    setSelectedFilePath(undefined)
+    if (activeSha !== restoredShaRef.current) {
+      setSelectedFilePath(undefined)
+    }
     setDiffState({ loading: false, patch: null })
     void vela.workspaceInspector
       .gitCommitDetail(targetRef.current, activeSha)
@@ -254,6 +311,59 @@ export function CommitPanel({
     }
   }
 
+  const handleSelectCommitFile = useCallback(
+    (filePath: string) => {
+      setSelectedFilePath(filePath)
+      patchCommitPanelState(activeTargetKeyRef.current, {
+        selectedSha: activeSha,
+        selectedFilePath: filePath,
+        diffScrollTop: 0,
+      })
+    },
+    [activeSha],
+  )
+
+  const handleListScroll = useScrollRestore({
+    elementRef: listScrollRef,
+    restoreKey: `${targetKey}:commits`,
+    ready:
+      Boolean(log?.isRepo) && !loadingLog && (log?.commits.length ?? 0) > 0,
+    getSavedScrollTop: () => getCommitPanelState(targetKey)?.listScrollTop ?? 0,
+    onSaveScrollTop: (listScrollTop) =>
+      patchCommitPanelState(targetKey, { listScrollTop }),
+  })
+
+  const handleDiffScroll = useScrollRestore({
+    elementRef: diffScrollRef,
+    restoreKey: `${targetKey}:diff:${activeSha ?? ''}:${selectedFileKey ?? ''}`,
+    ready: Boolean(
+      activeSha &&
+        selectedFileKey &&
+        !diffState.loading &&
+        diffState.patch &&
+        !diffState.patch.binary &&
+        diffState.patch.path === selectedFileKey,
+    ),
+    getSavedScrollTop: () => {
+      const saved = getCommitPanelState(targetKey)
+      return activeSha &&
+        selectedFileKey &&
+        saved?.selectedSha === activeSha &&
+        saved.selectedFilePath === selectedFileKey
+        ? saved.diffScrollTop
+        : 0
+    },
+    onSaveScrollTop: (diffScrollTop) => {
+      if (activeSha && selectedFileKey) {
+        patchCommitPanelState(targetKey, {
+          selectedSha: activeSha,
+          selectedFilePath: selectedFileKey,
+          diffScrollTop,
+        })
+      }
+    },
+  })
+
   const split = inspectorSplitClasses(wide)
 
   return (
@@ -333,6 +443,8 @@ export function CommitPanel({
               <div className={styles.emptyState}>No commits yet.</div>
             ) : (
               <ul
+                ref={listScrollRef}
+                onScroll={handleListScroll}
                 className={`${styles.listScroll} m-0 list-none px-0`}
                 aria-label="Commits"
               >
@@ -349,7 +461,11 @@ export function CommitPanel({
                         className="flex flex-1 min-w-0 items-start gap-2.5 py-1.5 px-2 border-0 bg-transparent text-left text-inherit cursor-default rounded-control focus-visible:outline-[2px] focus-visible:outline-focus-ring focus-visible:outline-offset-[-2px]"
                         aria-pressed={active}
                         title={`${commit.shortSha} · ${commit.subject}`}
-                        onClick={() => setSelectedSha(commit.sha)}
+                        onClick={() => {
+                          if (commit.sha !== activeSha) {
+                            selectCommitSha(commit.sha)
+                          }
+                        }}
                       >
                         <span
                           className="relative flex w-3 flex-none flex-col items-center self-stretch pt-[5px]"
@@ -455,7 +571,7 @@ export function CommitPanel({
                               className={styles.chipBtn}
                               aria-pressed={active}
                               title={file.path}
-                              onClick={() => setSelectedFilePath(file.path)}
+                              onClick={() => handleSelectCommitFile(file.path)}
                             >
                               <span
                                 className={inspectorStatusBadgeClass(
@@ -498,6 +614,8 @@ export function CommitPanel({
                   binary={selectedFile?.binary}
                   loading={diffState.loading}
                   error={diffState.error}
+                  scrollRef={diffScrollRef}
+                  onScroll={handleDiffScroll}
                   emptyLabel={
                     detail.files.length === 0
                       ? 'No file changes in this commit.'

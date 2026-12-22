@@ -23,10 +23,8 @@ import { cn } from '../ui/cn.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 import { HerdrContextRing } from './herdr-context-ring.tsx'
-import {
-  type HerdrDrawerController,
-  HerdrDrawerTerminalTabs,
-} from './herdr-drawer-terminal-tabs.tsx'
+import type { HerdrDrawerController } from './herdr-drawer-controller.ts'
+import { HerdrDrawerTerminalTabs } from './herdr-drawer-terminal-tabs.tsx'
 import { HerdrFinishedBar, HerdrFinishedScreen } from './herdr-finished-bar.tsx'
 import { HerdrEditResendBanner } from './herdr-message-actions.tsx'
 import {

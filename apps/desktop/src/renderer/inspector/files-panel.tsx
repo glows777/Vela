@@ -1,13 +1,4 @@
-import {
-  ChevronDown,
-  ChevronRight,
-  FileDiff,
-  File as FileIcon,
-  Folder,
-  FolderOpen,
-  Search,
-  X,
-} from 'lucide-react'
+import { FileDiff, Search, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { detectFilesPreviewKind } from '../../shared/artifacts.ts'
 import type {
@@ -19,25 +10,32 @@ import type {
 import { FilesRichPreview } from '../artifacts/files-rich-preview.tsx'
 import { tokenizeCode } from '../components/code-highlight.ts'
 import { errorMessage } from '../errors.ts'
-import { cn } from '../ui/cn.ts'
 import { CopyIcon } from '../ui/copy-icon.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { vela } from '../vela.ts'
 import {
   ancestorDirs,
-  dirHasDirtyDescendant,
   formatByteSize,
   languageFromPath,
   sortEntries,
   splitTokensIntoLines,
 } from './files-helpers.ts'
+import {
+  FilesCodePreview,
+  FilesTreeBranch,
+  FlatFileRow,
+} from './files-parts.tsx'
 import { InspectorDetailHeader } from './inspector-diff-viewer.tsx'
 import {
+  getFilesPanelState,
+  patchFilesPanelState,
+  resolveInitialFilesPanelState,
+  touchInspectorScope,
+  useScrollRestore,
+} from './inspector-state-store.ts'
+import {
   inspectorSplitClasses,
-  inspectorStatusBadgeClass,
   inspectorTargetKey,
-  SYNTAX_TOKEN_CLASS,
-  splitRelPath,
   inspectorStyles as styles,
 } from './inspector-styles.ts'
 
@@ -53,59 +51,6 @@ export interface FilesPanelProps {
 
 const SEARCH_DEBOUNCE_MS = 150
 
-function FlatFileRow({
-  path,
-  kind,
-  active,
-  statusCode,
-  onClick,
-}: {
-  path: string
-  kind: 'dir' | 'file'
-  active: boolean
-  statusCode?: WorkspaceFileStatusCode
-  onClick: () => void
-}) {
-  const { name, dir } = splitRelPath(path)
-  return (
-    <li className={cn(styles.row, active && styles.rowActive)}>
-      <button
-        type="button"
-        className={styles.rowBtn}
-        aria-pressed={active}
-        title={path}
-        onClick={onClick}
-      >
-        {kind === 'dir' ? (
-          <Folder
-            size={12}
-            className="flex-none text-muted"
-            aria-hidden="true"
-          />
-        ) : (
-          <FileIcon
-            size={12}
-            className="flex-none text-subtle"
-            aria-hidden="true"
-          />
-        )}
-        <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-          <span className={styles.fileName}>{name}</span>
-          {dir ? <span className={styles.fileDir}>{dir}</span> : null}
-        </span>
-        {statusCode ? (
-          <span
-            className={inspectorStatusBadgeClass(statusCode)}
-            title={`Git status ${statusCode}`}
-          >
-            {statusCode}
-          </span>
-        ) : null}
-      </button>
-    </li>
-  )
-}
-
 /** Shared Files explorer & syntax-highlighted preview panel. */
 export function FilesPanel({
   target,
@@ -119,18 +64,28 @@ export function FilesPanel({
   const targetKey = inspectorTargetKey(target)
   const targetRef = useRef(target)
   targetRef.current = target
+  const targetKeyRef = useRef(targetKey)
+  targetKeyRef.current = targetKey
 
-  const [query, setQuery] = useState('')
-  const [dirtyOnly, setDirtyOnly] = useState(false)
+  const [initState] = useState(() =>
+    resolveInitialFilesPanelState(
+      targetKey,
+      initialPath,
+      initialPath ? ancestorDirs(initialPath) : undefined,
+    ),
+  )
+
+  const [query, setQuery] = useState(initState.query)
+  const [dirtyOnly, setDirtyOnly] = useState(initState.dirtyOnly)
   const [rootName, setRootName] = useState('')
   const [expandedDirs, setExpandedDirs] = useState<ReadonlySet<string>>(
-    () => new Set(initialPath ? ancestorDirs(initialPath) : []),
+    () => new Set(initState.expandedDirs),
   )
   const [dirEntries, setDirEntries] = useState<
     Record<string, WorkspaceFileEntry[]>
   >({})
   const [loadingDirs, setLoadingDirs] = useState<ReadonlySet<string>>(
-    () => new Set(['']),
+    () => new Set(['', ...initState.expandedDirs]),
   )
   const [dirErrors, setDirErrors] = useState<Record<string, string>>({})
   const [rootTruncated, setRootTruncated] = useState(false)
@@ -140,21 +95,18 @@ export function FilesPanel({
     entries: WorkspaceFileEntry[]
     truncated: boolean
     error?: string
-  }>({ loading: false, entries: [], truncated: false })
+  }>(() => ({
+    loading: Boolean(initState.query.trim() && !initState.dirtyOnly),
+    entries: [],
+    truncated: false,
+  }))
 
   const [selectedPath, setSelectedPath] = useState<string | undefined>(
-    initialPath,
+    initState.selectedPath,
   )
   const [fileViewMode, setFileViewMode] = useState<'preview' | 'code'>(
-    'preview',
+    initState.fileViewMode,
   )
-  const [trackedSelectedPath, setTrackedSelectedPath] = useState<
-    string | undefined
-  >(initialPath)
-  if (trackedSelectedPath !== selectedPath) {
-    setTrackedSelectedPath(selectedPath)
-    setFileViewMode('preview')
-  }
   const [previewState, setPreviewState] = useState<{
     loading: boolean
     preview?: WorkspaceFilePreview | null
@@ -167,7 +119,13 @@ export function FilesPanel({
   )
   const expandedDirsRef = useRef(expandedDirs)
   expandedDirsRef.current = expandedDirs
+  const selectedPathRef = useRef(selectedPath)
+  selectedPathRef.current = selectedPath
+  const dirtyOnlyRef = useRef(dirtyOnly)
+  dirtyOnlyRef.current = dirtyOnly
   const treeGenRef = useRef(0)
+  const treeScrollRef = useRef<HTMLDivElement | null>(null)
+  const codeScrollRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     return () => {
@@ -216,23 +174,116 @@ export function FilesPanel({
 
   const initialPathRef = useRef(initialPath)
   const prevInitialPathRef = useRef(initialPath)
+  const prevTargetKeyRef = useRef(targetKey)
   initialPathRef.current = initialPath
 
-  useEffect(() => {
-    void targetKey
-    const nextPath = initialPathRef.current
-    const nextExpanded = new Set(nextPath ? ancestorDirs(nextPath) : [])
-    expandedDirsRef.current = nextExpanded
-    setQuery('')
-    setDirtyOnly(false)
+  const selectFile = useCallback((nextPath: string) => {
+    if (selectedPathRef.current === nextPath) return
+    selectedPathRef.current = nextPath
     setSelectedPath(nextPath)
+    setFileViewMode('preview')
+    patchFilesPanelState(targetKeyRef.current, {
+      selectedPath: nextPath,
+      fileViewMode: 'preview',
+      codeScrollTop: 0,
+    })
+  }, [])
+
+  const updateQuery = useCallback((next: string) => {
+    setQuery(next)
+    patchFilesPanelState(targetKeyRef.current, {
+      query: next,
+      treeScrollTop: 0,
+    })
+  }, [])
+
+  const toggleDirtyOnly = useCallback(() => {
+    const next = !dirtyOnlyRef.current
+    dirtyOnlyRef.current = next
+    setDirtyOnly(next)
+    patchFilesPanelState(targetKeyRef.current, {
+      dirtyOnly: next,
+      treeScrollTop: 0,
+    })
+  }, [])
+
+  const updateFileViewMode = useCallback((next: 'preview' | 'code') => {
+    setFileViewMode(next)
+    patchFilesPanelState(targetKeyRef.current, { fileViewMode: next })
+  }, [])
+
+  const expandDirs = useCallback(
+    (dirs: readonly string[]) => {
+      if (dirs.length === 0) return
+      const gen = treeGenRef.current
+      const missing = dirs.filter((dir) => !expandedDirsRef.current.has(dir))
+      const next = new Set(expandedDirsRef.current)
+      for (const dir of dirs) next.add(dir)
+      expandedDirsRef.current = next
+      setExpandedDirs(next)
+      patchFilesPanelState(targetKeyRef.current, {
+        expandedDirs: Array.from(next),
+      })
+      for (const dir of missing) loadDirectory(dir, gen)
+    },
+    [loadDirectory],
+  )
+
+  useEffect(() => {
+    const jumpPath = initialPathRef.current
+    if (prevTargetKeyRef.current === targetKey) {
+      touchInspectorScope(targetKey)
+      if (jumpPath) {
+        const resolved = resolveInitialFilesPanelState(
+          targetKey,
+          jumpPath,
+          ancestorDirs(jumpPath),
+        )
+        patchFilesPanelState(targetKey, {
+          selectedPath: resolved.selectedPath,
+          expandedDirs: resolved.expandedDirs,
+          fileViewMode: resolved.fileViewMode,
+          codeScrollTop: resolved.codeScrollTop,
+        })
+      }
+      return
+    }
+    prevTargetKeyRef.current = targetKey
+    const restored = resolveInitialFilesPanelState(
+      targetKey,
+      jumpPath,
+      jumpPath ? ancestorDirs(jumpPath) : undefined,
+    )
+    const nextExpanded = new Set(restored.expandedDirs)
+    expandedDirsRef.current = nextExpanded
+    selectedPathRef.current = restored.selectedPath
+    dirtyOnlyRef.current = restored.dirtyOnly
+    setQuery(restored.query)
+    setDirtyOnly(restored.dirtyOnly)
+    setSelectedPath(restored.selectedPath)
+    setFileViewMode(restored.fileViewMode)
     setExpandedDirs(nextExpanded)
     setRootName('')
     setRootTruncated(false)
-    setLoadingDirs(new Set())
+    setLoadingDirs(new Set(['', ...restored.expandedDirs]))
     setDirEntries({})
     setDirErrors({})
+    setSearchState({
+      loading: Boolean(restored.query.trim() && !restored.dirtyOnly),
+      entries: [],
+      truncated: false,
+    })
     setPreviewState({ loading: false, preview: null })
+    if (jumpPath) {
+      patchFilesPanelState(targetKey, {
+        selectedPath: restored.selectedPath,
+        expandedDirs: restored.expandedDirs,
+        fileViewMode: restored.fileViewMode,
+        codeScrollTop: restored.codeScrollTop,
+      })
+    } else {
+      touchInspectorScope(targetKey)
+    }
   }, [targetKey])
 
   useEffect(() => {
@@ -248,18 +299,9 @@ export function FilesPanel({
     if (prevInitialPathRef.current === initialPath) return
     prevInitialPathRef.current = initialPath
     if (!initialPath) return
-    setSelectedPath(initialPath)
-    const dirs = ancestorDirs(initialPath)
-    if (dirs.length === 0) return
-    const gen = treeGenRef.current
-    const missing = dirs.filter((dir) => !expandedDirsRef.current.has(dir))
-    setExpandedDirs((prev) => {
-      const next = new Set(prev)
-      for (const dir of dirs) next.add(dir)
-      return next
-    })
-    for (const dir of missing) loadDirectory(dir, gen)
-  }, [initialPath, loadDirectory])
+    selectFile(initialPath)
+    expandDirs(ancestorDirs(initialPath))
+  }, [initialPath, selectFile, expandDirs])
 
   const trimmedQuery = query.trim()
 
@@ -326,12 +368,14 @@ export function FilesPanel({
   }, [targetKey, revision, selectedPath])
 
   const toggleDir = (dirPath: string) => {
-    const isExpanded = expandedDirs.has(dirPath)
-    setExpandedDirs((prev) => {
-      const next = new Set(prev)
-      if (isExpanded) next.delete(dirPath)
-      else next.add(dirPath)
-      return next
+    const isExpanded = expandedDirsRef.current.has(dirPath)
+    const next = new Set(expandedDirsRef.current)
+    if (isExpanded) next.delete(dirPath)
+    else next.add(dirPath)
+    expandedDirsRef.current = next
+    setExpandedDirs(next)
+    patchFilesPanelState(targetKeyRef.current, {
+      expandedDirs: Array.from(next),
     })
     if (!isExpanded && !(dirPath in dirEntries)) {
       loadDirectory(dirPath, treeGenRef.current)
@@ -368,129 +412,6 @@ export function FilesPanel({
     }
   }
 
-  const renderTree = (dir: string, depth: number) => {
-    const entries = dirEntries[dir]
-    const error = dirErrors[dir]
-    if (error) {
-      return (
-        <div className={styles.alert} role="alert">
-          <span>{error}</span>
-        </div>
-      )
-    }
-    if (!entries) {
-      return loadingDirs.has(dir) ? (
-        <div
-          className="px-3 py-1.5 text-[11px] text-subtle"
-          style={{ paddingLeft: `${12 + depth * 14}px` }}
-          role="status"
-        >
-          Loading…
-        </div>
-      ) : null
-    }
-    if (entries.length === 0 && depth === 0) {
-      return <div className={styles.emptyState}>Empty workspace.</div>
-    }
-    return (
-      <ul
-        className="m-0 list-none p-0"
-        aria-label={depth === 0 ? 'Workspace files' : undefined}
-      >
-        {entries.map((entry) => {
-          if (entry.kind === 'dir') {
-            const expanded = expandedDirs.has(entry.path)
-            const hasDirty = dirHasDirtyDescendant(entry.path, gitStatusMap)
-            return (
-              <li key={entry.path}>
-                <div className={styles.row}>
-                  <button
-                    type="button"
-                    className={styles.rowBtn}
-                    style={{ paddingLeft: `${8 + depth * 14}px` }}
-                    aria-expanded={expanded}
-                    title={entry.path}
-                    onClick={() => toggleDir(entry.path)}
-                  >
-                    {expanded ? (
-                      <ChevronDown
-                        size={12}
-                        className="flex-none text-subtle"
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <ChevronRight
-                        size={12}
-                        className="flex-none text-subtle"
-                        aria-hidden="true"
-                      />
-                    )}
-                    {expanded ? (
-                      <FolderOpen
-                        size={13}
-                        className="flex-none text-teal"
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <Folder
-                        size={13}
-                        className="flex-none text-muted"
-                        aria-hidden="true"
-                      />
-                    )}
-                    <span className={styles.fileName}>{entry.name}</span>
-                    {hasDirty ? (
-                      <span
-                        className="ml-auto size-1.5 flex-none rounded-[var(--vela-radius-round)] bg-live-dot"
-                        title="Contains modified files"
-                      />
-                    ) : null}
-                  </button>
-                </div>
-                {expanded ? renderTree(entry.path, depth + 1) : null}
-              </li>
-            )
-          }
-
-          const active = entry.path === selectedPath
-          const statusCode = gitStatusMap?.get(entry.path)
-          return (
-            <li
-              key={entry.path}
-              className={cn(styles.row, active && styles.rowActive)}
-            >
-              <button
-                type="button"
-                className={styles.rowBtn}
-                style={{ paddingLeft: `${22 + depth * 14}px` }}
-                aria-pressed={active}
-                title={entry.path}
-                onClick={() => setSelectedPath(entry.path)}
-              >
-                <FileIcon
-                  size={12}
-                  className="flex-none text-subtle"
-                  aria-hidden="true"
-                />
-                <span className={cn(styles.fileName, 'flex-1')}>
-                  {entry.name}
-                </span>
-                {statusCode ? (
-                  <span
-                    className={inspectorStatusBadgeClass(statusCode)}
-                    title={`Git status ${statusCode}`}
-                  >
-                    {statusCode}
-                  </span>
-                ) : null}
-              </button>
-            </li>
-          )
-        })}
-      </ul>
-    )
-  }
-
   const split = inspectorSplitClasses(wide)
   const selectedStatus = selectedPath
     ? gitStatusMap?.get(selectedPath)
@@ -498,6 +419,50 @@ export function FilesPanel({
   const previewKind = selectedPath ? detectFilesPreviewKind(selectedPath) : null
   const showRichPreview = previewKind !== null && fileViewMode === 'preview'
   const dirtyCount = gitStatusMap?.size ?? 0
+
+  const treeModeKey = dirtyOnly
+    ? 'dirty'
+    : trimmedQuery
+      ? `q:${trimmedQuery}`
+      : 'tree'
+  const treeReady = dirtyOnly
+    ? true
+    : trimmedQuery
+      ? !searchState.loading
+      : '' in dirEntries && loadingDirs.size === 0
+  const handleTreeScroll = useScrollRestore({
+    elementRef: treeScrollRef,
+    restoreKey: `${targetKey}:tree:${treeModeKey}`,
+    ready: treeReady,
+    getSavedScrollTop: () => getFilesPanelState(targetKey)?.treeScrollTop ?? 0,
+    onSaveScrollTop: (treeScrollTop) =>
+      patchFilesPanelState(targetKey, { treeScrollTop }),
+  })
+
+  const codeReady = Boolean(
+    selectedPath &&
+      !showRichPreview &&
+      !previewState.loading &&
+      previewState.preview &&
+      !previewState.preview.binary &&
+      previewState.preview.path === selectedPath,
+  )
+  const handleCodeScroll = useScrollRestore({
+    elementRef: codeScrollRef,
+    restoreKey: `${targetKey}:code:${selectedPath ?? ''}`,
+    ready: codeReady,
+    getSavedScrollTop: () => {
+      const saved = getFilesPanelState(targetKey)
+      return selectedPath && saved?.selectedPath === selectedPath
+        ? saved.codeScrollTop
+        : 0
+    },
+    onSaveScrollTop: (codeScrollTop) => {
+      if (selectedPath) {
+        patchFilesPanelState(targetKey, { selectedPath, codeScrollTop })
+      }
+    },
+  })
 
   return (
     <section className={styles.root} aria-label="Workspace files explorer">
@@ -516,14 +481,14 @@ export function FilesPanel({
                 aria-label="Filter files"
                 placeholder="Filter files…"
                 value={query}
-                onChange={(event) => setQuery(event.target.value)}
+                onChange={(event) => updateQuery(event.target.value)}
               />
               {query ? (
                 <button
                   type="button"
                   className="absolute right-1 inline-flex size-4 items-center justify-center rounded-control border-0 bg-transparent text-subtle cursor-default hover:text-ink"
                   aria-label="Clear filter"
-                  onClick={() => setQuery('')}
+                  onClick={() => updateQuery('')}
                 >
                   <X size={11} aria-hidden="true" />
                 </button>
@@ -538,7 +503,7 @@ export function FilesPanel({
                   ? `Show only ${dirtyCount} modified file(s)`
                   : 'Show only modified files'
               }
-              onClick={() => setDirtyOnly((prev) => !prev)}
+              onClick={toggleDirtyOnly}
             >
               <span>Dirty</span>
               {dirtyCount > 0 ? (
@@ -558,7 +523,11 @@ export function FilesPanel({
             </div>
           ) : null}
 
-          <div className={styles.listScroll}>
+          <div
+            ref={treeScrollRef}
+            onScroll={handleTreeScroll}
+            className={styles.listScroll}
+          >
             {dirtyOnly ? (
               dirtyEntries.length === 0 ? (
                 <div className={styles.emptyState}>No modified files.</div>
@@ -574,7 +543,7 @@ export function FilesPanel({
                       kind="file"
                       active={path === selectedPath}
                       statusCode={status}
-                      onClick={() => setSelectedPath(path)}
+                      onClick={() => selectFile(path)}
                     />
                   ))}
                 </ul>
@@ -610,23 +579,13 @@ export function FilesPanel({
                         statusCode={gitStatusMap?.get(entry.path)}
                         onClick={() => {
                           if (entry.kind === 'dir') {
-                            setQuery('')
-                            const dirs = [
+                            updateQuery('')
+                            expandDirs([
                               ...ancestorDirs(entry.path),
                               entry.path,
-                            ]
-                            const gen = treeGenRef.current
-                            const missing = dirs.filter(
-                              (dir) => !expandedDirsRef.current.has(dir),
-                            )
-                            setExpandedDirs((prev) => {
-                              const next = new Set(prev)
-                              for (const dir of dirs) next.add(dir)
-                              return next
-                            })
-                            for (const dir of missing) loadDirectory(dir, gen)
+                            ])
                           } else {
-                            setSelectedPath(entry.path)
+                            selectFile(entry.path)
                           }
                         }}
                       />
@@ -635,7 +594,18 @@ export function FilesPanel({
                 </>
               )
             ) : (
-              renderTree('', 0)
+              <FilesTreeBranch
+                dir=""
+                depth={0}
+                dirEntries={dirEntries}
+                dirErrors={dirErrors}
+                loadingDirs={loadingDirs}
+                expandedDirs={expandedDirs}
+                selectedPath={selectedPath}
+                gitStatusMap={gitStatusMap}
+                onToggleDir={toggleDir}
+                onSelectFile={selectFile}
+              />
             )}
           </div>
         </div>
@@ -651,7 +621,7 @@ export function FilesPanel({
                       <MacSegmented<'preview' | 'code'>
                         label="File preview mode"
                         value={fileViewMode}
-                        onChange={setFileViewMode}
+                        onChange={updateFileViewMode}
                         className="[&>label]:h-[20px] [&>label]:px-2 [&>label]:text-[11px]"
                         options={[
                           { value: 'preview', label: 'Preview' },
@@ -722,48 +692,12 @@ export function FilesPanel({
                   preview unavailable.
                 </div>
               ) : (
-                <>
-                  {previewState.preview.truncated ? (
-                    <div className={styles.statusBanner} role="status">
-                      File truncated — showing first{' '}
-                      {previewState.preview.lineCount} lines.
-                    </div>
-                  ) : null}
-                  <div className={styles.codeScroll}>
-                    <table
-                      className={styles.codeTable}
-                      aria-label={`Source code for ${previewState.preview.path}`}
-                    >
-                      <tbody>
-                        {highlightedLines.map((line) => (
-                          <tr key={line.lineNumber}>
-                            <td className={styles.gutter} aria-hidden="true">
-                              {line.lineNumber}
-                            </td>
-                            <td className={styles.codeCell}>
-                              {line.spans.length === 0
-                                ? ' '
-                                : line.spans.map((span) =>
-                                    span.kind === 'plain' ? (
-                                      <span key={span.key}>{span.text}</span>
-                                    ) : (
-                                      <span
-                                        key={span.key}
-                                        className={
-                                          SYNTAX_TOKEN_CLASS[span.kind]
-                                        }
-                                      >
-                                        {span.text}
-                                      </span>
-                                    ),
-                                  )}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </>
+                <FilesCodePreview
+                  preview={previewState.preview}
+                  lines={highlightedLines}
+                  scrollRef={codeScrollRef}
+                  onScroll={handleCodeScroll}
+                />
               )}
             </>
           ) : (

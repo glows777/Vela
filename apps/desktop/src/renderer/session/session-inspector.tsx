@@ -342,6 +342,12 @@ export function SessionInspector({
   )
 
   useEffect(() => {
+    if (tab !== 'Files') setSelectedFilePath(undefined)
+    if (tab !== 'Changes') setSelectedChangePath(undefined)
+    if (tab !== 'Commits') setCommittedSha(undefined)
+  }, [tab])
+
+  useEffect(() => {
     void refreshSignal
     if (!isLocalWorkspace || tab !== 'Files') return
     if (!vela?.workspaceInspector?.gitStatus) return

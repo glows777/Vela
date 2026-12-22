@@ -43,7 +43,7 @@ import {
   HerdrTerminalStage,
 } from './herdr-chat-stage.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
-import { useHerdrDrawerController } from './herdr-drawer-terminal-tabs.tsx'
+import { useHerdrDrawerController } from './herdr-drawer-controller.ts'
 import {
   HerdrEmptyStageHero,
   HerdrEmptyStarterPills,

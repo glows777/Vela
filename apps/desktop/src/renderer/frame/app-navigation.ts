@@ -221,7 +221,6 @@ export function useAppNavigation(
         }
         restoredRef.current = undefined
         setErrorView(errorViewFor(next))
-        setInspectorOpen(false)
         destination.current = next
         setView(next)
         if (options?.recordHistory !== false) {
@@ -241,7 +240,7 @@ export function useAppNavigation(
         memoryNavigationGuard.current(proceed)
       else proceed()
     },
-    [setInspectorOpen],
+    [],
   )
 
   // Keep the active history entry synchronized when ThreadsDrawer switches threads.

@@ -5,8 +5,13 @@
  * while the initial Herdr snapshot is still connecting.
  */
 
-import type { ReactNode } from 'react'
+import { type ReactNode, useCallback, useEffect } from 'react'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import {
+  evictInspectorScope,
+  herdrScopeKey,
+  pruneHerdrInspectorScopes,
+} from '../inspector/inspector-state-store.ts'
 import { HerdrChatView } from './herdr-chat-view.tsx'
 import {
   deriveHerdrStartupState,
@@ -57,6 +62,19 @@ export function HerdrRouteView({
   onNewAgent,
   onAgentRemoved,
 }: HerdrRouteViewProps) {
+  const activeAddress = activeAgent?.address
+  const launchedAddress = herdrLaunch.launchedAgent?.address
+
+  useEffect(() => {
+    if (!herdrReady) return
+    pruneHerdrInspectorScopes(herdrSnapshot, [activeAddress, launchedAddress])
+  }, [herdrReady, herdrSnapshot, activeAddress, launchedAddress])
+
+  const handleAgentRemoved = useCallback(() => {
+    if (activeAddress) evictInspectorScope(herdrScopeKey(activeAddress))
+    onAgentRemoved?.()
+  }, [activeAddress, onAgentRemoved])
+
   if (pendingLaunch) {
     return (
       <HerdrLaunchingView
@@ -109,7 +127,7 @@ export function HerdrRouteView({
         autoFocusComposer={hint?.autoFocusComposer ?? false}
         startupLaunch={herdrLaunch.startup}
         onStartupComplete={herdrLaunch.clearStartup}
-        onRemoved={onAgentRemoved}
+        onRemoved={handleAgentRemoved}
       />
     )
   }

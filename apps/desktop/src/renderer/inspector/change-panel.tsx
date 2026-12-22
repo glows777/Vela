@@ -1,4 +1,4 @@
-import { GitBranch, Minus, Plus, RefreshCw, RotateCcw, X } from 'lucide-react'
+import { GitBranch, Minus, Plus, RefreshCw, X } from 'lucide-react'
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   useCallback,
@@ -16,20 +16,28 @@ import type {
 import type { SessionDiff, SessionDiffOptions } from '../../shared/worktree.ts'
 import { errorMessage } from '../errors.ts'
 import { Button } from '../ui/button.tsx'
-import { cn } from '../ui/cn.ts'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { vela } from '../vela.ts'
-import { BranchDiffView, FileStatSummary } from './change-branch-diff.tsx'
+import {
+  BranchDiffView,
+  ChangedFileGroup,
+  fileSelectionKey,
+  unstagePathsForFile,
+} from './change-branch-diff.tsx'
 import {
   InspectorDetailHeader,
   InspectorDiffViewer,
 } from './inspector-diff-viewer.tsx'
 import {
+  getChangePanelState,
+  patchChangePanelState,
+  touchInspectorScope,
+  useScrollRestore,
+} from './inspector-state-store.ts'
+import {
   inspectorSplitClasses,
-  inspectorStatusBadgeClass,
   inspectorTargetKey,
-  splitRelPath,
   inspectorStyles as styles,
 } from './inspector-styles.ts'
 
@@ -43,148 +51,6 @@ export interface ChangePanelProps {
   onOpenFile?: (relPath: string) => void
   onStatusChange?: (status: WorkspaceGitStatus) => void
   onCommitted?: (sha: string) => void
-}
-
-function fileSelectionKey(file: Pick<WorkspaceChangedFile, 'path' | 'staged'>) {
-  return `${file.staged ? 'staged' : 'working'}:${file.path}`
-}
-
-function unstagePathsForFile(
-  file: Pick<WorkspaceChangedFile, 'path' | 'origPath'>,
-): string[] {
-  return file.origPath && file.origPath !== file.path
-    ? [file.origPath, file.path]
-    : [file.path]
-}
-
-function ChangedFileGroup({
-  label,
-  heading,
-  actionLabel,
-  files,
-  selectedKey,
-  busy,
-  onBulkAction,
-  onSelect,
-  onStage,
-  onUnstage,
-  onDiscard,
-}: {
-  label: string
-  heading: string
-  actionLabel: string
-  files: WorkspaceChangedFile[]
-  selectedKey?: string
-  busy: boolean
-  onBulkAction: () => void
-  onSelect: (key: string) => void
-  onStage?: (path: string) => void
-  onUnstage?: (file: WorkspaceChangedFile) => void
-  onDiscard?: (
-    file: WorkspaceChangedFile,
-    trigger: HTMLButtonElement | null,
-  ) => void
-}) {
-  if (files.length === 0) return null
-  return (
-    <section aria-label={label}>
-      <div className={styles.sectionHeader}>
-        <span>
-          {heading} ({files.length})
-        </span>
-        <button
-          type="button"
-          className={styles.sectionAction}
-          disabled={busy}
-          onClick={onBulkAction}
-        >
-          {actionLabel}
-        </button>
-      </div>
-      <ul className="m-0 list-none p-0">
-        {files.map((file) => {
-          const key = fileSelectionKey(file)
-          const active = key === selectedKey
-          const { name, dir } = splitRelPath(file.path)
-          return (
-            <li
-              key={key}
-              className={cn(styles.row, active && styles.rowActive)}
-            >
-              <button
-                type="button"
-                className={styles.rowBtn}
-                aria-pressed={active}
-                title={
-                  file.origPath ? `${file.origPath} → ${file.path}` : file.path
-                }
-                onClick={() => onSelect(key)}
-              >
-                <span
-                  className={inspectorStatusBadgeClass(file.status)}
-                  title={`Status ${file.status}`}
-                >
-                  {file.status}
-                </span>
-                <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-                  <span className={styles.fileName}>{name}</span>
-                  {dir ? <span className={styles.fileDir}>{dir}</span> : null}
-                </span>
-                <FileStatSummary
-                  additions={file.additions}
-                  deletions={file.deletions}
-                  binary={file.binary}
-                />
-              </button>
-              <div
-                className={cn(
-                  styles.rowActions,
-                  active && styles.rowActionsVisible,
-                )}
-              >
-                {file.staged && onUnstage ? (
-                  <button
-                    type="button"
-                    className={styles.rowActionBtn}
-                    aria-label={`Unstage ${file.path}`}
-                    title="Unstage"
-                    disabled={busy}
-                    onClick={() => onUnstage(file)}
-                  >
-                    <Minus size={12} aria-hidden="true" />
-                  </button>
-                ) : null}
-                {!file.staged && onStage ? (
-                  <button
-                    type="button"
-                    className={styles.rowActionBtn}
-                    aria-label={`Stage ${file.path}`}
-                    title="Stage"
-                    disabled={busy}
-                    onClick={() => onStage(file.path)}
-                  >
-                    <Plus size={12} aria-hidden="true" />
-                  </button>
-                ) : null}
-                {!file.staged && onDiscard ? (
-                  <button
-                    type="button"
-                    className={styles.rowActionDanger}
-                    aria-label={`Discard ${file.path}`}
-                    title="Discard changes"
-                    disabled={busy}
-                    onClick={(event) => onDiscard(file, event.currentTarget)}
-                  >
-                    <RotateCcw size={12} aria-hidden="true" />
-                  </button>
-                ) : null}
-              </div>
-            </li>
-          )
-        })}
-      </ul>
-    </section>
-  )
 }
 
 /** Shared Change panel for staging, unstaging, discarding, diffing, and committing workspace changes. */
@@ -217,7 +83,10 @@ export function ChangePanel({
   onCommittedRef.current = onCommitted
 
   const canShowBranch = Boolean(hasWorktree && loadBranchDiff)
-  const [scope, setScope] = useState<'working' | 'branch'>('working')
+  const [initState] = useState(() => getChangePanelState(targetKey))
+  const [scope, setScope] = useState<'working' | 'branch'>(
+    initialPath ? 'working' : (initState?.scope ?? 'working'),
+  )
   const effectiveScope = canShowBranch ? scope : 'working'
   const [refreshNonce, setRefreshNonce] = useState(0)
   const refreshKey = `${targetKey}:${revision}:${refreshNonce}`
@@ -229,7 +98,9 @@ export function ChangePanel({
   const [busy, setBusy] = useState(false)
   const [committing, setCommitting] = useState(false)
   const [commitMessage, setCommitMessage] = useState('')
-  const [selectedKey, setSelectedKey] = useState<string>()
+  const [selectedKey, setSelectedKey] = useState<string | undefined>(
+    initialPath ? undefined : initState?.selectedKey,
+  )
   const [diffNonce, setDiffNonce] = useState(0)
   const [pendingDiscard, setPendingDiscard] = useState<{
     file: WorkspaceChangedFile
@@ -244,6 +115,24 @@ export function ChangePanel({
   const statusSeqRef = useRef(0)
   const hasStatusRef = useRef(false)
   const appliedInitialKeyRef = useRef<string | undefined>(undefined)
+  const initialPathRef = useRef(initialPath)
+  initialPathRef.current = initialPath
+  const prevTargetKeyRef = useRef(targetKey)
+  const listScrollRef = useRef<HTMLDivElement | null>(null)
+  const diffScrollRef = useRef<HTMLDivElement | null>(null)
+
+  const selectFileKey = useCallback((key: string) => {
+    setSelectedKey(key)
+    patchChangePanelState(activeTargetKeyRef.current, {
+      selectedKey: key,
+      diffScrollTop: 0,
+    })
+  }, [])
+
+  const changeScope = useCallback((next: 'working' | 'branch') => {
+    setScope(next)
+    patchChangePanelState(activeTargetKeyRef.current, { scope: next })
+  }, [])
 
   const applyStatus = useCallback((next: WorkspaceGitStatus) => {
     hasStatusRef.current = true
@@ -254,16 +143,23 @@ export function ChangePanel({
   }, [])
 
   useEffect(() => {
-    void targetKey
+    if (prevTargetKeyRef.current === targetKey) {
+      touchInspectorScope(targetKey)
+      return
+    }
+    prevTargetKeyRef.current = targetKey
+    const saved = getChangePanelState(targetKey)
+    touchInspectorScope(targetKey)
     statusSeqRef.current += 1
     hasStatusRef.current = false
     appliedInitialKeyRef.current = undefined
+    setScope(initialPathRef.current ? 'working' : (saved?.scope ?? 'working'))
     setStatus(null)
     setStatusError(undefined)
     setBusy(false)
     setCommitting(false)
     setCommitMessage('')
-    setSelectedKey(undefined)
+    setSelectedKey(initialPathRef.current ? undefined : saved?.selectedKey)
     setPendingDiscard(null)
     setActionError(undefined)
     setDiffState({ loading: false, patch: null })
@@ -274,6 +170,8 @@ export function ChangePanel({
       appliedInitialKeyRef.current = undefined
       return
     }
+    setScope('working')
+    patchChangePanelState(activeTargetKeyRef.current, { scope: 'working' })
     if (!status) return
     const key = `${targetKey}:${initialPath}`
     if (appliedInitialKeyRef.current === key) return
@@ -281,8 +179,8 @@ export function ChangePanel({
     const match =
       status.files.find((f) => !f.staged && f.path === initialPath) ??
       status.files.find((f) => f.path === initialPath)
-    if (match) setSelectedKey(fileSelectionKey(match))
-  }, [targetKey, initialPath, status])
+    if (match) selectFileKey(fileSelectionKey(match))
+  }, [targetKey, initialPath, status, selectFileKey])
 
   useEffect(() => {
     void refreshKey
@@ -509,6 +407,43 @@ export function ChangePanel({
         ? `All ${unstaged.length} changes`
         : 'Working tree clean'
 
+  const handleListScroll = useScrollRestore({
+    elementRef: listScrollRef,
+    restoreKey: `${targetKey}:list`,
+    ready:
+      effectiveScope === 'working' && Boolean(status?.isRepo) && !loadingStatus,
+    getSavedScrollTop: () => getChangePanelState(targetKey)?.listScrollTop ?? 0,
+    onSaveScrollTop: (listScrollTop) =>
+      patchChangePanelState(targetKey, { listScrollTop }),
+  })
+
+  const handleDiffScroll = useScrollRestore({
+    elementRef: diffScrollRef,
+    restoreKey: `${targetKey}:diff:${activeKey ?? ''}`,
+    ready: Boolean(
+      effectiveScope === 'working' &&
+        activeKey &&
+        !diffState.loading &&
+        diffState.patch &&
+        !diffState.patch.binary &&
+        diffState.patch.path === selectedFilePath,
+    ),
+    getSavedScrollTop: () => {
+      const saved = getChangePanelState(targetKey)
+      return activeKey && saved?.selectedKey === activeKey
+        ? saved.diffScrollTop
+        : 0
+    },
+    onSaveScrollTop: (diffScrollTop) => {
+      if (activeKey) {
+        patchChangePanelState(targetKey, {
+          selectedKey: activeKey,
+          diffScrollTop,
+        })
+      }
+    },
+  })
+
   return (
     <section className={styles.root} aria-label="Workspace changes">
       <div className={styles.toolbar}>
@@ -517,7 +452,7 @@ export function ChangePanel({
             <MacSegmented
               label="Diff scope"
               value={effectiveScope}
-              onChange={setScope}
+              onChange={changeScope}
               options={[
                 { value: 'working', label: 'Working' },
                 { value: 'branch', label: 'Branch' },
@@ -594,7 +529,11 @@ export function ChangePanel({
           ) : null}
           <div className={split.container} data-layout={split.layout}>
             <div className={split.listPane}>
-              <div className={styles.listScroll}>
+              <div
+                ref={listScrollRef}
+                onScroll={handleListScroll}
+                className={styles.listScroll}
+              >
                 {totalChanges === 0 ? (
                   <div className={styles.emptyState}>
                     Working tree clean — no uncommitted changes.
@@ -609,7 +548,7 @@ export function ChangePanel({
                       selectedKey={activeKey}
                       busy={busy}
                       onBulkAction={() => handleUnstage('all')}
-                      onSelect={setSelectedKey}
+                      onSelect={selectFileKey}
                       onUnstage={(file) =>
                         handleUnstage(unstagePathsForFile(file))
                       }
@@ -622,7 +561,7 @@ export function ChangePanel({
                       selectedKey={activeKey}
                       busy={busy}
                       onBulkAction={() => handleStage('all')}
-                      onSelect={setSelectedKey}
+                      onSelect={selectFileKey}
                       onStage={(path) => handleStage([path])}
                       onDiscard={(file, trigger) =>
                         setPendingDiscard({ file, trigger })
@@ -638,6 +577,8 @@ export function ChangePanel({
               binary={selectedFile?.binary}
               loading={diffState.loading}
               error={diffState.error}
+              scrollRef={diffScrollRef}
+              onScroll={handleDiffScroll}
               emptyLabel={
                 selectedFile
                   ? 'Empty diff.'

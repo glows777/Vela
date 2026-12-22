@@ -356,6 +356,7 @@ import { createRoot } from 'react-dom/client'
 import { ChangePanel } from ${JSON.stringify(join(inspectorDir, 'change-panel.tsx'))}
 import { CommitPanel } from ${JSON.stringify(join(inspectorDir, 'commit-panel.tsx'))}
 import { FilesPanel } from ${JSON.stringify(join(inspectorDir, 'files-panel.tsx'))}
+import { resetInspectorStateStoreForTest } from ${JSON.stringify(join(inspectorDir, 'inspector-state-store.ts'))}
 
 const rootEl = document.getElementById('root')!
 const root = createRoot(rootEl)
@@ -393,6 +394,7 @@ let calls = createEmptyCalls()
 window.__setInspectorFixtures = (next) => {
   fixtures = structuredClone(next)
   calls = createEmptyCalls()
+  resetInspectorStateStoreForTest()
 }
 window.__getInspectorCalls = () => calls
 
@@ -522,6 +524,7 @@ window.__mountInspector = (config) => {
         target={config.target}
         revision={revision}
         wide={config.wide}
+        initialPath={config.initialPath}
         hasWorktree={config.hasWorktree}
         loadBranchDiff={loadBranchDiff}
         onOpenFile={(relPath) => calls.events.openedFiles.push(relPath)}
@@ -1043,4 +1046,136 @@ test('FilesPanel expands dirs, debounces search, filters Dirty files, previews s
   expect(await wideEl.locator('> div').first().getAttribute('class')).toContain(
     'w-[248px]',
   )
+}, 30_000)
+
+test('FilesPanel, ChangePanel, and CommitPanel preserve per-target state across remounts and honor explicit jump overrides', async () => {
+  const scopeTarget: WorkspaceInspectorTarget = {
+    kind: 'session',
+    sessionId: 'sess-preserve-1',
+  }
+
+  // FilesPanel: query + dirtyOnly + selectedPath + fileViewMode='code' survive remount; explicit initialPath overrides selection.
+  await page.evaluate((target) => {
+    window.__mountInspector?.({
+      panel: 'files',
+      target,
+      wide: true,
+      gitStatusEntries: [
+        ['src/app.ts', 'M'],
+        ['README.md', '?'],
+      ],
+    })
+  }, scopeTarget)
+  await page.getByText('vela-repo').waitFor()
+  await page.getByRole('button', { name: /Dirty/ }).click()
+  await page.getByRole('textbox', { name: 'Filter files' }).fill('read')
+  const dirtyList = page.getByRole('list', { name: 'Modified workspace files' })
+  await dirtyList.getByRole('button', { name: /README\.md/ }).click()
+  await page.locator('[data-files-rich-preview="markdown"]').waitFor()
+  await page.locator('label', { hasText: /^Code$/ }).click()
+  await page.getByText(/File truncated/).waitFor()
+
+  // Remount without initialPath -> restores dirtyOnly, query, README.md, and Code view mode.
+  await page.evaluate((target) => {
+    window.__mountInspector?.({
+      panel: 'files',
+      target,
+      wide: true,
+      gitStatusEntries: [
+        ['src/app.ts', 'M'],
+        ['README.md', '?'],
+      ],
+    })
+  }, scopeTarget)
+  await page.getByText(/File truncated/).waitFor()
+  expect(
+    await page.getByRole('textbox', { name: 'Filter files' }).inputValue(),
+  ).toBe('read')
+  expect(
+    await page
+      .getByRole('button', { name: /Dirty/ })
+      .getAttribute('aria-pressed'),
+  ).toBe('true')
+
+  // Remount WITH explicit initialPath -> overrides saved selectedPath and loads its ancestor dirs.
+  await page.evaluate((target) => {
+    window.__mountInspector?.({
+      panel: 'files',
+      target,
+      wide: true,
+      initialPath: 'src/app.ts',
+      gitStatusEntries: [
+        ['src/app.ts', 'M'],
+        ['README.md', '?'],
+      ],
+    })
+  }, scopeTarget)
+  await page.getByText('"hello"').waitFor()
+
+  // ChangePanel: Branch scope persists across remount, and explicit initialPath overrides saved working selection.
+  await page.evaluate((target) => {
+    window.__mountInspector?.({
+      panel: 'change',
+      target,
+      wide: true,
+      hasWorktree: true,
+    })
+  }, scopeTarget)
+  await page.getByText('Staged Changes (1)').waitFor()
+  await page.locator('button[title="src/utils/format.ts"]').click()
+  await page.getByText('+export const extra = 1').waitFor()
+  await page.getByRole('radio', { name: 'Branch' }).click({ force: true })
+  await page.getByText('+branch-line').waitFor()
+
+  await page.evaluate((target) => {
+    window.__mountInspector?.({
+      panel: 'change',
+      target,
+      wide: true,
+      hasWorktree: true,
+    })
+  }, scopeTarget)
+  await page.getByText('+branch-line').waitFor()
+
+  // Explicit initialPath overrides saved Branch scope + working selection -> notes/todo.md.
+  await page.evaluate((target) => {
+    window.__mountInspector?.({
+      panel: 'change',
+      target,
+      wide: true,
+      hasWorktree: true,
+      initialPath: 'notes/todo.md',
+    })
+  }, scopeTarget)
+  await page.getByText('+Ship inspector').waitFor()
+
+  // CommitPanel: selectedSha + selectedFilePath persist across remount, and explicit initialSha overrides saved SHA.
+  await page.evaluate((target) => {
+    window.__mountInspector?.({
+      panel: 'commit',
+      target,
+      wide: true,
+    })
+  }, scopeTarget)
+  await page.getByRole('button', { name: /panel\.tsx/ }).click()
+  await page.getByText('+export function Panel() {}').waitFor()
+
+  await page.evaluate((target) => {
+    window.__mountInspector?.({
+      panel: 'commit',
+      target,
+      wide: true,
+    })
+  }, scopeTarget)
+  await page.getByText('+export function Panel() {}').waitFor()
+
+  await page.evaluate((target) => {
+    window.__mountInspector?.({
+      panel: 'commit',
+      target,
+      wide: true,
+      initialSha: 'bbb5555666677778888',
+    })
+  }, scopeTarget)
+  await page.getByText('+export const IPC = true').waitFor()
 }, 30_000)
