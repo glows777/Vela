@@ -13,6 +13,7 @@ public struct SettingsTabView: View {
     private let onUnpairError: (String) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openURL) private var openURL
 
     @State private var bridgeInfo: BridgeInfo?
     @State private var notificationSummary: BridgeNotificationSettings?
@@ -40,11 +41,11 @@ public struct SettingsTabView: View {
     }
 
     private var notificationSummaryLabel: String {
-        guard let summary = notificationSummary else { return "Configure" }
+        guard let summary = notificationSummary else { return VelaL10n.tr("Configure") }
         var active: [String] = []
         if summary.barkEnabled { active.append("Bark") }
         if summary.larkEnabled { active.append("Lark") }
-        return active.isEmpty ? "Off" : active.joined(separator: " · ")
+        return active.isEmpty ? VelaL10n.tr("Off") : active.joined(separator: " · ")
     }
 
     public var body: some View {
@@ -53,15 +54,20 @@ public struct SettingsTabView: View {
         NavigationStack {
             List {
                 if let expiry = session.signingExpiry, expiry.isExpiringSoon() {
+                    let countdown = VelaL10n.formatExpiryCountdown(expiry)
                     Section {
                         HStack(spacing: 10) {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .foregroundStyle(colors.blocked)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Personal signing expires in \(expiry.formattedCountdown())")
+                                Text(
+                                    expiry.isExpired()
+                                        ? VelaL10n.r("Personal signing expired")
+                                        : VelaL10n.r("Personal signing expires in \(countdown)")
+                                )
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(colors.blocked)
-                                Text("Re-run ./scripts/install-device.sh from your Mac before launch fails.")
+                                Text(VelaL10n.r("Re-run ./scripts/install-device.sh from your Mac before launch fails."))
                                     .font(.caption)
                                     .foregroundStyle(colors.inkSecondary)
                             }
@@ -73,8 +79,8 @@ public struct SettingsTabView: View {
 
                 hostBridgeSection(colors: colors)
 
-                Section("Appearance (Mono)") {
-                    Picker("Color Scheme", selection: $session.appearance) {
+                Section(VelaL10n.r("Appearance (Mono)")) {
+                    Picker(VelaL10n.r("Color Scheme"), selection: $session.appearance) {
                         ForEach(MonoAppearance.allCases) { option in
                             Text(option.title).tag(option)
                         }
@@ -82,24 +88,43 @@ public struct SettingsTabView: View {
                     .pickerStyle(.segmented)
                     .accessibilityIdentifier("appearancePicker")
 
-                    Picker("Chat & Terminal Text Size", selection: $session.chatTextSize) {
+                    Picker(VelaL10n.r("Chat & Terminal Text Size"), selection: $session.chatTextSize) {
                         ForEach(ChatTextSize.allCases) { size in
-                            Text("\(size.title) (\(size.badgeLabel))").tag(size)
+                            Text(verbatim: "\(size.title) (\(size.badgeLabel))").tag(size)
                         }
                     }
                     .tint(VelaMonoColors.adaptiveInkSecondary)
 
                     Button {
+                        if let settingsURL = URL(string: UIApplication.openSettingsURLString) {
+                            openURL(settingsURL)
+                        }
+                    } label: {
+                        HStack {
+                            Label(VelaL10n.r("Language"), systemImage: "globe")
+                                .foregroundStyle(colors.ink)
+                            Spacer()
+                            Text(verbatim: VelaL10n.resolvedLanguageAutonym())
+                                .font(.subheadline)
+                                .foregroundStyle(colors.inkSecondary)
+                            Image(systemName: "arrow.up.forward")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(colors.inkTertiary)
+                        }
+                    }
+                    .accessibilityIdentifier("settingsLanguageRow")
+
+                    Button {
                         onReplayPaperPress()
                     } label: {
-                        Label("Replay Paper Press intro", systemImage: "arrow.counterclockwise")
+                        Label(VelaL10n.r("Replay Paper Press intro"), systemImage: "arrow.counterclockwise")
                     }
                     .accessibilityIdentifier("replayIntroSetting")
                 }
 
                 remoteMachinesSection(colors: colors)
 
-                Section("Notifications & Herdr") {
+                Section(VelaL10n.r("Notifications & Herdr")) {
                     NavigationLink {
                         SettingsNotificationsView(
                             session: session,
@@ -109,7 +134,7 @@ public struct SettingsTabView: View {
                         )
                     } label: {
                         HStack {
-                            Label("Push Webhooks & Herdr", systemImage: "bell.badge")
+                            Label(VelaL10n.r("Push Webhooks & Herdr"), systemImage: "bell.badge")
                             Spacer()
                             Text(notificationSummaryLabel)
                                 .font(.caption.weight(.semibold))
@@ -122,7 +147,7 @@ public struct SettingsTabView: View {
                 personalSigningSection(colors: colors)
             }
             .scrollEdgeEffectStyle(.soft, for: .all)
-            .navigationTitle("Settings")
+            .navigationTitle(VelaL10n.r("Settings"))
             .task(id: session.connectionStatus.isConnected) {
                 guard session.connectionStatus.isConnected else { return }
                 if let info = try? await session.getBridgeInfo() {
@@ -143,7 +168,7 @@ public struct SettingsTabView: View {
                 }
             }
             .confirmationDialog(
-                "Remove Machine?",
+                VelaL10n.r("Remove Machine?"),
                 isPresented: Binding(
                     get: { confirmRemoveMachine != nil },
                     set: { if !$0 { confirmRemoveMachine = nil } }
@@ -151,15 +176,15 @@ public struct SettingsTabView: View {
                 titleVisibility: .visible
             ) {
                 if let machine = confirmRemoveMachine {
-                    Button("Remove \(machine.name)", role: .destructive) {
+                    Button(VelaL10n.r("Remove \(machine.name)"), role: .destructive) {
                         confirmRemoveMachine = nil
                         Task { await removeMachine(machine.name) }
                     }
                 }
-                Button("Cancel", role: .cancel) { confirmRemoveMachine = nil }
+                Button(VelaL10n.r("Cancel"), role: .cancel) { confirmRemoveMachine = nil }
             } message: {
                 if let machine = confirmRemoveMachine {
-                    Text("Removes '\(machine.name)' from herdr-core configuration on the Host Bridge.")
+                    Text(VelaL10n.r("Removes '\(machine.name)' from herdr-core configuration on the Host Bridge."))
                 }
             }
         }
@@ -168,7 +193,7 @@ public struct SettingsTabView: View {
     // MARK: - Host Bridge Section
 
     private func hostBridgeSection(colors: VelaMonoColors) -> some View {
-        Section("Host Bridge (Tailscale)") {
+        Section(VelaL10n.r("Host Bridge (Tailscale)")) {
             if let creds = session.credentials {
                 HStack(spacing: 12) {
                     VelaStatusDot(state: signalState(for: session.connectionStatus))
@@ -190,15 +215,15 @@ public struct SettingsTabView: View {
 
             if let info = bridgeInfo {
                 HStack(spacing: 8) {
-                    Text("\(info.coreName ?? "herdr-core") \(info.coreVersion ?? "–")")
+                    Text(verbatim: "\(info.coreName ?? "herdr-core") \(info.coreVersion ?? "–")")
                         .font(.caption.monospaced().weight(.medium))
                         .foregroundStyle(colors.ink)
                         .lineLimit(1)
                     Spacer()
-                    Text(info.velaDaemonConnected == true ? "Daemon Live" : "Daemon Off")
+                    Text(info.velaDaemonConnected == true ? VelaL10n.r("Daemon Live") : VelaL10n.r("Daemon Off"))
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(info.velaDaemonConnected == true ? colors.live : colors.inkTertiary)
-                    Text("· \(info.connectedClients) client\(info.connectedClients == 1 ? "" : "s")")
+                    Text(VelaL10n.r("· \(info.connectedClients) clients"))
                         .font(.caption2.monospaced())
                         .foregroundStyle(colors.inkSecondary)
                 }
@@ -208,13 +233,13 @@ public struct SettingsTabView: View {
             Button {
                 session.reconnect()
             } label: {
-                Label("Reconnect Bridge", systemImage: "arrow.triangle.2.circlepath")
+                Label(VelaL10n.r("Reconnect Bridge"), systemImage: "arrow.triangle.2.circlepath")
             }
 
             Button {
                 onRepairBridge()
             } label: {
-                Label("Re-pair Host Bridge", systemImage: "qrcode.viewfinder")
+                Label(VelaL10n.r("Re-pair Host Bridge"), systemImage: "qrcode.viewfinder")
             }
             .accessibilityIdentifier("repairBridge")
 
@@ -225,7 +250,7 @@ public struct SettingsTabView: View {
                     onUnpairError(error.localizedDescription)
                 }
             } label: {
-                Label("Disconnect & Clear Keychain", systemImage: "trash")
+                Label(VelaL10n.r("Disconnect & Clear Keychain"), systemImage: "trash")
             }
             .accessibilityIdentifier("unpairBridge")
         }
@@ -242,7 +267,7 @@ public struct SettingsTabView: View {
             }
 
             if machines.isEmpty {
-                Text("No remote SSH / --via machines configured.")
+                Text(VelaL10n.r("No remote SSH / --via machines configured."))
                     .font(.footnote)
                     .foregroundStyle(colors.inkSecondary)
             } else {
@@ -254,12 +279,12 @@ public struct SettingsTabView: View {
             Button {
                 showAddMachine = true
             } label: {
-                Label("Add Remote Machine…", systemImage: "plus.circle")
+                Label(VelaL10n.r("Add Remote Machine…"), systemImage: "plus.circle")
             }
             .disabled(!session.connectionStatus.isConnected)
             .accessibilityIdentifier("addMachineButton")
         } header: {
-            Text("Remote Machines (SSH / --via)")
+            Text(VelaL10n.r("Remote Machines (SSH / --via)"))
         }
     }
 
@@ -283,7 +308,7 @@ public struct SettingsTabView: View {
                         .lineLimit(1)
                 }
                 Spacer()
-                Text(machine.state)
+                Text(VelaL10n.machineStateLabel(machine.state))
                     .font(.caption2.monospaced().weight(.semibold))
                     .foregroundStyle(machine.isOnline ? colors.live : colors.blocked)
                     .padding(.horizontal, 7)
@@ -300,7 +325,7 @@ public struct SettingsTabView: View {
             if needsLogin {
                 diagnosticCopyChip(
                     id: "login:\(machine.name)",
-                    label: "Login required:",
+                    label: VelaL10n.tr("Login required:"),
                     command: cmds.loginCmd,
                     colors: colors
                 )
@@ -309,7 +334,7 @@ public struct SettingsTabView: View {
             if needsLinger {
                 diagnosticCopyChip(
                     id: "linger:\(machine.name)",
-                    label: "Keep running after logout:",
+                    label: VelaL10n.tr("Keep running after logout:"),
                     command: cmds.lingerCmd,
                     colors: colors
                 )
@@ -322,7 +347,7 @@ public struct SettingsTabView: View {
                     if connectingMachine == machine.name {
                         ProgressView().controlSize(.mini)
                     } else {
-                        Text("Reconnect")
+                        Text(VelaL10n.r("Reconnect"))
                     }
                 }
                 .font(.caption.weight(.semibold))
@@ -331,7 +356,7 @@ public struct SettingsTabView: View {
                 .disabled(connectingMachine != nil)
                 .accessibilityIdentifier("reconnectMachine_\(machine.name)")
 
-                Button("Rename") {
+                Button(VelaL10n.r("Rename")) {
                     renameMachineTarget = machine
                 }
                 .font(.caption.weight(.semibold))
@@ -341,7 +366,7 @@ public struct SettingsTabView: View {
 
                 Spacer()
 
-                Button("Remove", role: .destructive) {
+                Button(VelaL10n.r("Remove"), role: .destructive) {
                     confirmRemoveMachine = machine
                 }
                 .font(.caption.weight(.semibold))
@@ -394,18 +419,19 @@ public struct SettingsTabView: View {
     // MARK: - Personal Signing Section
 
     private func personalSigningSection(colors: VelaMonoColors) -> some View {
-        Section("Personal Signing") {
+        Section(VelaL10n.r("Personal Signing")) {
             if let expiry = session.signingExpiry {
+                let formattedDate = expiry.expirationDate.formatted(date: .abbreviated, time: .shortened)
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(expiry.profileName ?? "Free Personal Profile")
+                        Text(expiry.profileName ?? VelaL10n.tr("Free Personal Profile"))
                             .font(.body.weight(.medium))
-                        Text("Expires \(expiry.expirationDate.formatted(date: .abbreviated, time: .shortened))")
+                        Text(VelaL10n.r("Expires \(formattedDate)"))
                             .font(.caption)
                             .foregroundStyle(colors.inkSecondary)
                     }
                     Spacer()
-                    Text(expiry.formattedCountdown())
+                    Text(VelaL10n.formatExpiryCountdown(expiry))
                         .font(.caption.monospaced().weight(.bold))
                         .foregroundStyle(expiry.isExpiringSoon() ? colors.blocked : colors.live)
                 }
@@ -416,14 +442,14 @@ public struct SettingsTabView: View {
             } else {
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("Simulator Build")
+                        Text(VelaL10n.r("Simulator Build"))
                             .font(.body.weight(.medium))
-                        Text("No embedded.mobileprovision present")
+                        Text(VelaL10n.r("No embedded.mobileprovision present"))
                             .font(.caption)
                             .foregroundStyle(colors.inkSecondary)
                     }
                     Spacer()
-                    Text("Unsigned")
+                    Text(VelaL10n.r("Unsigned"))
                         .font(.caption.monospaced())
                         .foregroundStyle(colors.inkTertiary)
                 }
@@ -464,11 +490,11 @@ public struct SettingsTabView: View {
 
     private var connectionBadgeLabel: String {
         switch session.connectionStatus {
-        case .connected: "Live"
-        case .connecting: "Connecting"
-        case .reconnecting(let attempt, _, _): "Retry #\(attempt)"
-        case .failed: "Error"
-        case .disconnected: "Offline"
+        case .connected: VelaL10n.tr("Live")
+        case .connecting: VelaL10n.tr("Connecting")
+        case .reconnecting(let attempt, _, _): VelaL10n.tr("Retry #\(attempt)")
+        case .failed: VelaL10n.tr("Error")
+        case .disconnected: VelaL10n.tr("Offline")
         }
     }
 

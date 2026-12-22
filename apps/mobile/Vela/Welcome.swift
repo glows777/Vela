@@ -217,7 +217,11 @@ struct Welcome: View {
                                 .contentShape(Circle())
                         }
                         .glassEffect(.regular.interactive(), in: .circle)
-                        .accessibilityLabel(director.sound ? "Mute sounds" : "Enable mechanical sounds")
+                        .accessibilityLabel(
+                            director.sound
+                                ? LocalizedStringResource("Mute sounds")
+                                : LocalizedStringResource("Enable mechanical sounds")
+                        )
                         .accessibilityIdentifier("sound")
                         .sensoryFeedback(.selection, trigger: director.sound)
 
@@ -263,8 +267,10 @@ struct Welcome: View {
                             .disabled(director.phase == .tearing)
                             .accessibilityLabel(
                                 isDraft
-                                    ? "Replay onboarding"
-                                    : (director.paused ? "Resume motion" : "Pause motion")
+                                    ? LocalizedStringResource("Replay onboarding")
+                                    : (director.paused
+                                        ? LocalizedStringResource("Resume motion")
+                                        : LocalizedStringResource("Pause motion"))
                             )
                             .accessibilityIdentifier(isDraft ? "replay" : "motion")
                         }
@@ -290,7 +296,7 @@ struct Welcome: View {
             .onChange(of: touching) { _, down in if !down { director.release(cancelled: true) } }
             .accessibilityElement()
             .accessibilityLabel("Illustrated paper emerging from a red printer")
-            .accessibilityValue("Page \(Int(director.page.rounded())+1) of 3")
+            .accessibilityValue(LocalizedStringResource("Page \(Int(director.page.rounded()) + 1) of 3"))
             .accessibilityIdentifier("printer")
             .accessibilityAdjustableAction { direction in
                 let current = Int(director.page.rounded())
@@ -362,7 +368,7 @@ struct Welcome: View {
                 .frame(height: max(44, height * 0.063))
                 Button(action: director.next) {
                     HStack(spacing: 12) {
-                        Text(index == 2 ? "Get started" : "Continue")
+                        Text(index == 2 ? LocalizedStringResource("Get started") : LocalizedStringResource("Continue"))
                         if !large { Image(systemName: "arrow.right").fontWeight(.semibold) }
                     }
                 }

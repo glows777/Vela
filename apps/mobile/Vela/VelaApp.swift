@@ -250,10 +250,10 @@ struct PrimaryAction: ButtonStyle {
 
 struct Wordmark: View {
     var body: some View {
-        Text("VELA")
+        Text(verbatim: "VELA")
             .font(.custom("BarlowCondensed-ExtraBold", fixedSize: 32))
             .tracking(0.5)
             .foregroundStyle(Palette.ink)
-            .accessibilityLabel("Vela")
+            .accessibilityLabel(Text(verbatim: "Vela"))
     }
 }

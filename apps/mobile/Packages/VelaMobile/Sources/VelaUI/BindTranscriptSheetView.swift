@@ -25,7 +25,7 @@ struct BindTranscriptSheetView: View {
                         dismiss()
                         onOpenTerminal()
                     } label: {
-                        Label("Open Terminal First (>_)", systemImage: "terminal")
+                        Label(VelaL10n.r("Open Terminal First (>_)"), systemImage: "terminal")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(colors.onProminent)
                             .frame(maxWidth: .infinity, minHeight: 44)
@@ -46,7 +46,7 @@ struct BindTranscriptSheetView: View {
                     if isLoading {
                         HStack(spacing: 10) {
                             ProgressView()
-                            Text("Searching transcript candidates…")
+                            Text(VelaL10n.r("Searching transcript candidates…"))
                                 .font(.subheadline)
                                 .foregroundStyle(colors.inkSecondary)
                         }
@@ -54,9 +54,9 @@ struct BindTranscriptSheetView: View {
                         .padding(.vertical, 24)
                     } else if candidates.isEmpty {
                         ContentUnavailableView(
-                            "No Transcripts Found",
+                            VelaL10n.r("No Transcripts Found"),
                             systemImage: "doc.text.magnifyingglass",
-                            description: Text("No matching local session transcripts were detected for this working folder yet.")
+                            description: Text(VelaL10n.r("No matching local session transcripts were detected for this working folder yet."))
                         )
                     } else {
                         VStack(spacing: 0) {
@@ -79,7 +79,7 @@ struct BindTranscriptSheetView: View {
                                         }
                                         Spacer(minLength: 8)
                                         if let updatedMs = candidate.updatedAtMs {
-                                            Text(HerdrSidebarSorter.formatRelativeTime(timestampMs: Int64(updatedMs)))
+                                            Text(VelaL10n.formatRelativeTime(timestampMs: Int64(updatedMs)))
                                                 .font(.caption2.monospaced())
                                                 .foregroundStyle(colors.inkTertiary)
                                         }
@@ -108,11 +108,11 @@ struct BindTranscriptSheetView: View {
             }
             .background(colors.canvas.ignoresSafeArea())
             .scrollEdgeEffectStyle(.soft, for: .all)
-            .navigationTitle("Bind Transcript")
+            .navigationTitle(VelaL10n.r("Bind Transcript"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button(VelaL10n.r("Cancel")) { dismiss() }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -120,7 +120,7 @@ struct BindTranscriptSheetView: View {
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
-                    .accessibilityLabel("Refresh candidates")
+                    .accessibilityLabel(VelaL10n.r("Refresh candidates"))
                 }
             }
         }

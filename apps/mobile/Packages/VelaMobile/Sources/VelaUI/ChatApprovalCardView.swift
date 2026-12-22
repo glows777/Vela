@@ -25,12 +25,12 @@ struct ChatApprovalCardView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 VelaStatusMark(state: .blocked, size: 14)
-                Text(parsed.title.isEmpty ? "Action Required" : parsed.title)
+                Text(parsed.title.isEmpty ? VelaL10n.tr("Action Required") : parsed.title)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(colors.ink)
                     .lineLimit(2)
                 Spacer(minLength: 6)
-                Text(parsed.kind.rawValue.capitalized)
+                Text(VelaL10n.approvalKindLabel(parsed.kind))
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(colors.blocked)
                     .padding(.horizontal, 8)
@@ -58,7 +58,7 @@ struct ChatApprovalCardView: View {
                         .foregroundStyle(colors.blocked)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
-                    Button("Refresh", action: onRefresh)
+                    Button(VelaL10n.r("Refresh"), action: onRefresh)
                         .font(.caption.weight(.bold))
                         .foregroundStyle(colors.ink)
                 }
@@ -115,7 +115,7 @@ struct ChatApprovalCardView: View {
 
         case .textInput:
             HStack(spacing: 8) {
-                TextField("Type approval reply…", text: $replyText)
+                TextField(VelaL10n.r("Type approval reply…"), text: $replyText)
                     .font(.callout)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
@@ -150,7 +150,7 @@ struct ChatApprovalCardView: View {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             onOpenTerminal()
         } label: {
-            Label("Open Terminal (>_)", systemImage: "terminal")
+            Label(VelaL10n.r("Open Terminal (>_)"), systemImage: "terminal")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(colors.onProminent)
                 .frame(maxWidth: .infinity, minHeight: 38)

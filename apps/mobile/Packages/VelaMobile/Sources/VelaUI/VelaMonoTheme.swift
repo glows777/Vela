@@ -11,9 +11,9 @@ public enum MonoAppearance: String, CaseIterable, Codable, Sendable, Identifiabl
 
     public var title: String {
         switch self {
-        case .system: "System"
-        case .light: "Light"
-        case .dark: "OLED Dark"
+        case .system: VelaL10n.tr("System")
+        case .light: VelaL10n.tr("Light")
+        case .dark: VelaL10n.tr("OLED Dark")
         }
     }
 
@@ -36,10 +36,10 @@ public enum ChatTextSize: String, CaseIterable, Codable, Sendable, Identifiable 
 
     public var title: String {
         switch self {
-        case .small: "Small"
-        case .default: "Default"
-        case .large: "Large"
-        case .xl: "XL"
+        case .small: VelaL10n.tr("Small")
+        case .default: VelaL10n.tr("Default")
+        case .large: VelaL10n.tr("Large")
+        case .xl: VelaL10n.tr("XL")
         }
     }
 
@@ -192,10 +192,10 @@ public struct VelaMonoWordmark: View {
     }
 
     public var body: some View {
-        Text("VELA")
+        Text(verbatim: "VELA")
             .font(.custom("BarlowCondensed-ExtraBold", fixedSize: size))
             .tracking(0.6)
-            .accessibilityLabel("Vela")
+            .accessibilityLabel(Text(verbatim: "Vela"))
     }
 }
 

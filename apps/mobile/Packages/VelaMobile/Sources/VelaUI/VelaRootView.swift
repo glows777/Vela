@@ -53,7 +53,7 @@ public struct VelaRootView: View {
         let effectiveScheme = session.appearance.colorScheme ?? colorScheme
 
         TabView(selection: $selectedTab) {
-            Tab("Inbox", systemImage: "tray", value: RootTab.inbox) {
+            Tab(VelaL10n.r("Inbox"), systemImage: "tray", value: RootTab.inbox) {
                 InboxTabView(
                     session: session,
                     path: $inboxPath,
@@ -64,7 +64,7 @@ public struct VelaRootView: View {
             }
             .badge(needsYouCount)
 
-            Tab("Agents", systemImage: "cpu", value: RootTab.agents) {
+            Tab(VelaL10n.r("Agents"), systemImage: "cpu", value: RootTab.agents) {
                 AgentsTabView(
                     session: session,
                     path: $agentsPath,
@@ -72,7 +72,7 @@ public struct VelaRootView: View {
                 )
             }
 
-            Tab("Settings", systemImage: "gearshape", value: RootTab.settings) {
+            Tab(VelaL10n.r("Settings"), systemImage: "gearshape", value: RootTab.settings) {
                 SettingsTabView(
                     session: session,
                     onRepairBridge: { showingPairingSheet = true },
@@ -100,11 +100,11 @@ public struct VelaRootView: View {
         ) {
             NavigationStack {
                 PairingView(session: session, mode: .sheet)
-                    .navigationTitle("Re-pair Host Bridge")
+                    .navigationTitle(VelaL10n.r("Re-pair Host Bridge"))
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
-                            Button("Close") { showingPairingSheet = false }
+                            Button(VelaL10n.r("Close")) { showingPairingSheet = false }
                         }
                     }
             }
@@ -120,37 +120,37 @@ public struct VelaRootView: View {
             )
         }
         .alert(
-            "Deep Link Error",
+            VelaL10n.r("Deep Link Error"),
             isPresented: Binding(
                 get: { session.deepLinkError != nil },
                 set: { if !$0 { session.deepLinkError = nil } }
             )
         ) {
-            Button("OK") { session.deepLinkError = nil }
+            Button(VelaL10n.r("OK")) { session.deepLinkError = nil }
         } message: {
-            Text(session.deepLinkError ?? "")
+            Text(verbatim: session.deepLinkError ?? "")
         }
         .alert(
-            "Keychain Error",
+            VelaL10n.r("Keychain Error"),
             isPresented: Binding(
                 get: { session.credentialStoreError != nil },
                 set: { if !$0 { session.clearCredentialStoreError() } }
             )
         ) {
-            Button("OK") { session.clearCredentialStoreError() }
+            Button(VelaL10n.r("OK")) { session.clearCredentialStoreError() }
         } message: {
-            Text(session.credentialStoreError ?? "")
+            Text(verbatim: session.credentialStoreError ?? "")
         }
         .alert(
-            "Unpair Error",
+            VelaL10n.r("Unpair Error"),
             isPresented: Binding(
                 get: { unpairError != nil },
                 set: { if !$0 { unpairError = nil } }
             )
         ) {
-            Button("OK") { unpairError = nil }
+            Button(VelaL10n.r("OK")) { unpairError = nil }
         } message: {
-            Text(unpairError ?? "")
+            Text(verbatim: unpairError ?? "")
         }
         .onChange(of: session.pendingPairingPayload, initial: true) { _, payload in
             if payload != nil {

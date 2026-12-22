@@ -8,6 +8,7 @@ final class ChatStageUITests: XCTestCase {
     private func launchCleanApp() -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
         if app.buttons["page1"].waitForExistence(timeout: 3) {
             XCTAssertTrue(app.buttons["enter"].waitForExistence(timeout: 6))

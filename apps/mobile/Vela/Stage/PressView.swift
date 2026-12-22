@@ -36,7 +36,9 @@ import SwiftUI
 
     func attach(_ view: MTKView) {
         do {
-            guard let device = view.device else { throw PressError("Vela’s paper press requires Metal.") }
+            guard let device = view.device else {
+                throw PressError(String(localized: "Vela’s paper press requires Metal."))
+            }
             renderer = try PressRenderer(device: device, samples: view.sampleCount)
             self.view = view
             view.delegate = self
@@ -151,14 +153,14 @@ import SwiftUI
     private func play(_ cue: PressMotion.Cue) {
         do {
             guard let url = Bundle.main.url(forResource: cue.rawValue, withExtension: "wav") else {
-                throw PressError("The bundled \(cue.rawValue) sound is missing.")
+                throw PressError(String(localized: "The bundled \(cue.rawValue) sound is missing."))
             }
             if players.isEmpty { try AVAudioSession.sharedInstance().setCategory(.ambient) }
             let player = try players[cue] ?? AVAudioPlayer(contentsOf: url)
             players[cue] = player
             player.currentTime = 0
             guard player.play() else {
-                throw PressError("Unable to play \(cue.rawValue). Check your audio output.")
+                throw PressError(String(localized: "Unable to play \(cue.rawValue). Check your audio output."))
             }
         } catch {
             sound = false
@@ -199,7 +201,8 @@ import SwiftUI
             let commands = try renderer.encode(pose, pass: pass)
             commands.addCompletedHandler { [weak self] command in
                 guard let error = command.error else { return }
-                let failure = PressError("Metal could not draw the printer. " + error.localizedDescription)
+                let detail = error.localizedDescription
+                let failure = PressError(String(localized: "Metal could not draw the printer. \(detail)"))
                 Task { @MainActor in self?.fail(failure) }
             }
             commands.present(drawable)

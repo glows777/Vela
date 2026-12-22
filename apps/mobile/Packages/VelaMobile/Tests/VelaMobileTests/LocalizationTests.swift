@@ -1,0 +1,306 @@
+import Foundation
+import Testing
+@testable import VelaProtocol
+@testable import VelaUI
+
+private struct StringCatalogDocument: Decodable {
+    let sourceLanguage: String
+    let version: String
+    let strings: [String: StringCatalogEntry]
+}
+
+private struct StringCatalogEntry: Decodable {
+    let extractionState: String?
+    let localizations: [String: StringCatalogLocalization]?
+}
+
+private struct StringCatalogLocalization: Decodable {
+    let stringUnit: StringCatalogUnit?
+    let variations: StringCatalogVariations?
+}
+
+private struct StringCatalogVariations: Decodable {
+    let plural: [String: StringCatalogLocalization]?
+}
+
+private struct StringCatalogUnit: Decodable {
+    let state: String
+    let value: String
+}
+
+@Suite("iOS Native Localization (.xcstrings Integrity & Bundle.module Runtime Resolution)")
+struct LocalizationTests {
+    private static var mobileRootURL: URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // VelaMobileTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // VelaMobile
+            .deletingLastPathComponent() // Packages
+            .deletingLastPathComponent() // apps/mobile
+    }
+
+    /// Returns `VelaUI`'s compiled localization bundle:
+    /// - Under `xcodebuild`, `VelaL10n.bundle` (`Bundle.module`) already contains Xcode-compiled `.lproj` tables.
+    /// - Under CLI `swift test` (which copies raw `.xcstrings` into `Bundle.module` without running `xcstringstool`),
+    ///   compiles `Bundle.module`'s embedded `Localizable.xcstrings` with Apple's `xcstringstool compile`
+    ///   into a temporary bundle and removes it on cleanup.
+    private static func withCompiledVelaUIBundle(_ body: (Bundle) throws -> Void) throws {
+        let resolvedModule = VelaL10n.resourceBundle
+
+        if resolvedModule.localizations.contains("zh-Hans") {
+            try body(resolvedModule)
+            return
+        }
+
+        let embeddedCatalog = try #require(
+            resolvedModule.url(forResource: "Localizable", withExtension: "xcstrings"),
+            "Expected Localizable.xcstrings inside VelaUI Bundle.module"
+        )
+
+        let tempBundleURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("VelaUIL10nTest-\(UUID().uuidString).bundle", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempBundleURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempBundleURL) }
+
+        #if os(macOS)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        process.arguments = [
+            "xcstringstool", "compile",
+            embeddedCatalog.path,
+            "--output-directory", tempBundleURL.path,
+        ]
+        let errPipe = Pipe()
+        process.standardError = errPipe
+        try process.run()
+        process.waitUntilExit()
+        if process.terminationStatus != 0 {
+            let errText = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            Issue.record("xcstringstool compile failed (\(process.terminationStatus)): \(errText)")
+            return
+        }
+        #endif
+
+        let compiled = try #require(Bundle(url: tempBundleURL), "Failed to open compiled localization bundle")
+        try body(compiled)
+    }
+
+    /// Extracts format placeholders (`%@`, `%lld`, `%1$@`, etc.) while skipping escaped `%%`.
+    private static func extractPlaceholders(from text: String) -> [String] {
+        let stripped = text.replacingOccurrences(of: "%%", with: "")
+        let regex = try! NSRegularExpression(pattern: #"%(\d+\$)?(lld|ld|d|@|f|u)"#)
+        let ns = stripped as NSString
+        return regex.matches(in: stripped, range: NSRange(location: 0, length: ns.length)).map { match in
+            let specifier = ns.substring(with: match.range(at: 2))
+            return "%\(specifier)"
+        }.sorted()
+    }
+
+    private static func validateCatalog(at url: URL, minimumKeyCount: Int) throws -> StringCatalogDocument {
+        let data = try Data(contentsOf: url)
+        let doc = try JSONDecoder().decode(StringCatalogDocument.self, from: data)
+        #expect(doc.sourceLanguage == "en", "Expected sourceLanguage=en in \(url.lastPathComponent)")
+        #expect(doc.version == "1.0", "Expected version=1.0 in \(url.lastPathComponent)")
+        #expect(doc.strings.count >= minimumKeyCount, "Expected >= \(minimumKeyCount) keys in \(url.lastPathComponent)")
+
+        for (key, entry) in doc.strings {
+            #expect(entry.extractionState != "stale", "Stale key in \(url.lastPathComponent): \(key)")
+            let localizations = try #require(
+                entry.localizations,
+                "Missing localizations for '\(key)' in \(url.lastPathComponent)"
+            )
+            let en = try #require(localizations["en"], "Missing 'en' localization for '\(key)' in \(url.lastPathComponent)")
+            let zh = try #require(localizations["zh-Hans"], "Missing 'zh-Hans' localization for '\(key)' in \(url.lastPathComponent)")
+
+            if let enPlural = en.variations?.plural {
+                let enOne = try #require(enPlural["one"]?.stringUnit, "Missing en.plural.one for '\(key)'")
+                let enOther = try #require(enPlural["other"]?.stringUnit, "Missing en.plural.other for '\(key)'")
+                #expect(enOne.state == "translated" && !enOne.value.isEmpty)
+                #expect(enOther.state == "translated" && !enOther.value.isEmpty)
+
+                let zhPlural = try #require(zh.variations?.plural, "Missing zh-Hans plural variations for '\(key)'")
+                let zhOther = try #require(zhPlural["other"]?.stringUnit, "Missing zh-Hans.plural.other for '\(key)'")
+                #expect(zhOther.state == "translated", "Untranslated zh-Hans plural for '\(key)'")
+                #expect(!zhOther.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "Empty zh-Hans plural for '\(key)'")
+
+                let expectedPlaceholders = extractPlaceholders(from: enOther.value)
+                #expect(
+                    extractPlaceholders(from: enOne.value) == expectedPlaceholders,
+                    "Placeholder mismatch in en.plural.one for '\(key)'"
+                )
+                #expect(
+                    extractPlaceholders(from: zhOther.value) == expectedPlaceholders,
+                    "Placeholder mismatch between en and zh-Hans plural for '\(key)'"
+                )
+            } else {
+                let enUnit = try #require(en.stringUnit, "Missing en stringUnit for '\(key)'")
+                let zhUnit = try #require(zh.stringUnit, "Missing zh-Hans stringUnit for '\(key)'")
+                #expect(enUnit.state == "translated" && !enUnit.value.isEmpty, "Invalid en unit for '\(key)'")
+                #expect(zhUnit.state == "translated", "zh-Hans state != translated for '\(key)'")
+                #expect(
+                    !zhUnit.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    "Empty zh-Hans translation for '\(key)'"
+                )
+                #expect(
+                    extractPlaceholders(from: enUnit.value) == extractPlaceholders(from: zhUnit.value),
+                    "Placeholder mismatch for '\(key)': en='\(enUnit.value)' zh='\(zhUnit.value)'"
+                )
+            }
+        }
+        return doc
+    }
+
+    @Test("All three .xcstrings catalogs have 100% translated zh-Hans entries and matching placeholders")
+    func stringCatalogsIntegrityAndParity() throws {
+        let root = Self.mobileRootURL
+
+        let velaUICatalog = try Self.validateCatalog(
+            at: root.appendingPathComponent("Packages/VelaMobile/Sources/VelaUI/Resources/Localizable.xcstrings"),
+            minimumKeyCount: 250
+        )
+        let appCatalog = try Self.validateCatalog(
+            at: root.appendingPathComponent("Vela/Localizable.xcstrings"),
+            minimumKeyCount: 20
+        )
+        let infoPlistCatalog = try Self.validateCatalog(
+            at: root.appendingPathComponent("Vela/InfoPlist.xcstrings"),
+            minimumKeyCount: 1
+        )
+
+        let cameraZh = try #require(infoPlistCatalog.strings["NSCameraUsageDescription"]?.localizations?["zh-Hans"]?.stringUnit?.value)
+        #expect(cameraZh.contains("Vela"))
+        #expect(cameraZh.contains("Tailscale"))
+        #expect(cameraZh.contains("二维码"))
+
+        #expect(appCatalog.strings["Meet Vela."]?.localizations?["zh-Hans"]?.stringUnit?.value == "认识 Vela。")
+
+        #expect(velaUICatalog.strings["Needs You"]?.localizations?["zh-Hans"]?.stringUnit?.value == "待你确认")
+        #expect(velaUICatalog.strings["Inbox"]?.localizations?["zh-Hans"]?.stringUnit?.value == "收件箱")
+        #expect(velaUICatalog.strings["Agents"]?.localizations?["zh-Hans"]?.stringUnit?.value == "Agents")
+        #expect(velaUICatalog.strings["Settings"]?.localizations?["zh-Hans"]?.stringUnit?.value == "设置")
+        #expect(velaUICatalog.strings["System"]?.localizations?["zh-Hans"]?.stringUnit?.value == "跟随系统")
+        #expect(velaUICatalog.strings["Side question"]?.localizations?["zh-Hans"]?.stringUnit?.value == "旁白追问")
+    }
+
+    @Test("VelaL10n resolves real Chinese and English strings from Bundle.module at runtime including plurals")
+    func runtimeBundleModuleResolution() throws {
+        let en = Locale(identifier: "en")
+        let zh = Locale(identifier: "zh-Hans")
+
+        try Self.withCompiledVelaUIBundle { bundle in
+            #expect(VelaL10n.tr("Inbox", locale: en, bundle: bundle) == "Inbox")
+            #expect(VelaL10n.tr("Inbox", locale: zh, bundle: bundle) == "收件箱")
+            #expect(VelaL10n.tr("Needs You", locale: zh, bundle: bundle) == "待你确认")
+            #expect(VelaL10n.tr("Settings", locale: zh, bundle: bundle) == "设置")
+            #expect(VelaL10n.tr("Language", locale: zh, bundle: bundle) == "语言")
+            #expect(VelaL10n.tr("Agents", locale: zh, bundle: bundle) == "Agents")
+            #expect(VelaL10n.tr("Side question", locale: zh, bundle: bundle) == "旁白追问")
+
+            let resZh = VelaL10n.r("Connect to Host Bridge", locale: zh, bundle: bundle)
+            #expect(String(localized: resZh) == "连接宿主桥接")
+            let resEn = VelaL10n.r("Connect to Host Bridge", locale: en, bundle: bundle)
+            #expect(String(localized: resEn) == "Connect to Host Bridge")
+
+            #expect(VelaL10n.tr("Context usage \(84) percent", locale: en, bundle: bundle) == "Context usage 84 percent")
+            #expect(VelaL10n.tr("Context usage \(84) percent", locale: zh, bundle: bundle) == "上下文用量 84%")
+            #expect(VelaL10n.tr("Committed \("c0ffee1")", locale: en, bundle: bundle) == "Committed c0ffee1")
+            #expect(VelaL10n.tr("Committed \("c0ffee1")", locale: zh, bundle: bundle) == "已提交 c0ffee1")
+
+            #expect(VelaL10n.tr("Workspace Inspector, \(1) changed files", locale: en, bundle: bundle) == "Workspace Inspector, 1 changed file")
+            #expect(VelaL10n.tr("Workspace Inspector, \(2) changed files", locale: en, bundle: bundle) == "Workspace Inspector, 2 changed files")
+            #expect(VelaL10n.tr("Workspace Inspector, \(2) changed files", locale: zh, bundle: bundle) == "工作区检查器，2 个已变更文件")
+
+            #expect(VelaL10n.formatHostSummary(hostCount: 1, liveCount: 3, locale: en, bundle: bundle) == "1 host · 3 live")
+            #expect(VelaL10n.formatHostSummary(hostCount: 2, liveCount: 5, locale: en, bundle: bundle) == "2 hosts · 5 live")
+            #expect(VelaL10n.formatHostSummary(hostCount: 2, liveCount: 5, locale: zh, bundle: bundle) == "2 台主机 · 5 运行中")
+
+            #expect(VelaL10n.tr("· \(1) clients", locale: en, bundle: bundle) == "· 1 client")
+            #expect(VelaL10n.tr("· \(3) clients", locale: en, bundle: bundle) == "· 3 clients")
+            #expect(VelaL10n.tr("· \(3) clients", locale: zh, bundle: bundle) == "· 3 个客户端")
+
+            #expect(VelaL10n.tr("\(1) workspace terminals in \("Vela")", locale: en, bundle: bundle) == "1 workspace terminal in Vela")
+            #expect(VelaL10n.tr("\(2) workspace terminals in \("Vela")", locale: en, bundle: bundle) == "2 workspace terminals in Vela")
+            #expect(VelaL10n.tr("\(2) workspace terminals in \("Vela")", locale: zh, bundle: bundle) == "2 个工作区终端（Vela）")
+
+            #expect(VelaL10n.tr("\(1) dependent child sessions", locale: en, bundle: bundle) == "1 dependent child session")
+            #expect(VelaL10n.tr("\(2) dependent child sessions", locale: en, bundle: bundle) == "2 dependent child sessions")
+            #expect(VelaL10n.tr("\(2) dependent child sessions", locale: zh, bundle: bundle) == "2 个关联子会话")
+
+            let group = CanonicalTurnStepGroup(
+                id: "g1",
+                items: [],
+                thoughtCount: 1,
+                commandCount: 2,
+                runningCount: 0,
+                errorCount: 0,
+                summaryLabel: "1 thought · 2 commands"
+            )
+            #expect(VelaL10n.stepGroupSummary(group, locale: en, bundle: bundle) == "1 thought · 2 commands")
+            #expect(VelaL10n.stepGroupSummary(group, locale: zh, bundle: bundle) == "1 条思考 · 2 条命令")
+
+            let timeoutSummary = VelaUiErrorPresentation.describe(
+                VelaUiError(code: .timeout, message: "JavaScriptCore timeout"),
+                locale: zh,
+                bundle: bundle
+            )
+            #expect(timeoutSummary.title.contains("超出执行时间上限"))
+            #expect(timeoutSummary.badge == "已中断")
+        }
+    }
+
+    @Test("Language autonyms and locale-aware formatters respect active locale")
+    func autonymsAndLocaleAwareFormatters() throws {
+        #expect(VelaL10n.resolvedLanguageAutonym(preferredLocalizations: ["en"]) == "English")
+        #expect(VelaL10n.resolvedLanguageAutonym(preferredLocalizations: ["zh-Hans"]) == "简体中文")
+        #expect(VelaL10n.resolvedLanguageAutonym(preferredLocalizations: ["zh-Hans-CN"]) == "简体中文")
+        #expect(VelaL10n.resolvedLanguageAutonym(preferredLocalizations: ["zh_CN"]) == "简体中文")
+
+        let en = Locale(identifier: "en")
+        let zh = Locale(identifier: "zh-Hans")
+        let now = Date(timeIntervalSince1970: 1_766_200_000)
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000)
+
+        try Self.withCompiledVelaUIBundle { bundle in
+            #expect(VelaL10n.formatRelativeTime(timestampMs: nowMs - 15_000, now: now, locale: en, bundle: bundle) == "now")
+            #expect(VelaL10n.formatRelativeTime(timestampMs: nowMs - 15_000, now: now, locale: zh, bundle: bundle) == "刚刚")
+            let twoMinZh = VelaL10n.formatRelativeTime(timestampMs: nowMs - 125_000, now: now, locale: zh, bundle: bundle)
+            #expect(twoMinZh.contains("分钟"))
+
+            let expiry5d = ProvisioningExpiryInfo(expirationDate: now.addingTimeInterval(5 * 86_400 + 3_600))
+            #expect(VelaL10n.formatExpiryCountdown(expiry5d, from: now, locale: en, bundle: bundle) == "5d left")
+            #expect(VelaL10n.formatExpiryCountdown(expiry5d, from: now, locale: zh, bundle: bundle) == "剩余 5 天")
+
+            let expired = ProvisioningExpiryInfo(expirationDate: now.addingTimeInterval(-60))
+            #expect(VelaL10n.formatExpiryCountdown(expired, from: now, locale: en, bundle: bundle) == "Expired")
+            #expect(VelaL10n.formatExpiryCountdown(expired, from: now, locale: zh, bundle: bundle) == "已过期")
+
+            let durZh = VelaL10n.formatDuration(ms: 2_400, locale: zh)
+            #expect(durZh?.contains("2.4") == true)
+            #expect(VelaL10n.formatPercent(84, locale: zh) == "84%")
+            #expect(!VelaL10n.formatByteSize(2048, locale: zh).isEmpty)
+        }
+    }
+
+    @Test("No VelaUI SwiftUI view bypasses VelaL10n with bare localized string literals")
+    func noBareSwiftUIStringsInVelaUI() throws {
+        let uiRoot = Self.mobileRootURL.appendingPathComponent("Packages/VelaMobile/Sources/VelaUI")
+        let bareRegex = try NSRegularExpression(
+            pattern: #"(?:\b(?:Text|Button|Label|Section|Toggle|Picker|TextField|ProgressView|ContentUnavailableView|Link|Tab)\(\s*"|\.(?:navigationTitle|accessibilityLabel|accessibilityValue|alert|confirmationDialog)\(\s*")"#,
+            options: []
+        )
+        var violations: [String] = []
+        let enumerator = try #require(FileManager.default.enumerator(at: uiRoot, includingPropertiesForKeys: nil))
+        for case let fileURL as URL in enumerator where fileURL.pathExtension == "swift" {
+            let source = try String(contentsOf: fileURL, encoding: .utf8)
+            for (index, line) in source.components(separatedBy: .newlines).enumerated() {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("//") { continue }
+                let ns = line as NSString
+                if bareRegex.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) != nil {
+                    violations.append("\(fileURL.lastPathComponent):\(index + 1): \(trimmed)")
+                }
+            }
+        }
+        #expect(violations.isEmpty, "Found bare SwiftUI string literals bypassing VelaL10n: \(violations)")
+    }
+}

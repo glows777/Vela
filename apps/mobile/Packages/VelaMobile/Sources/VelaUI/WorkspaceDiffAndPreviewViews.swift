@@ -30,28 +30,28 @@ struct WorkspaceDiffView: View {
 
         Group {
             if isLoading {
-                ProgressView("Loading diff…")
+                ProgressView(VelaL10n.r("Loading diff…"))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let errorMessage {
                 ContentUnavailableView(
-                    "Unable to Load Diff",
+                    VelaL10n.r("Unable to Load Diff"),
                     systemImage: "exclamationmark.triangle",
-                    description: Text(errorMessage)
+                    description: Text(verbatim: errorMessage)
                 )
             } else if let patch {
                 if patch.binary {
                     ContentUnavailableView(
-                        "Binary File",
+                        VelaL10n.r("Binary File"),
                         systemImage: "doc.zipper",
-                        description: Text("Binary diff preview is not available for \(patch.path).")
+                        description: Text(VelaL10n.r("Binary diff preview is not available for \(patch.path)."))
                     )
                 } else {
                     let rows = WorkspaceUnifiedDiffParser.parse(patch.text)
                     if rows.isEmpty {
                         ContentUnavailableView(
-                            "No Diff Changes",
+                            VelaL10n.r("No Diff Changes"),
                             systemImage: "checkmark.circle",
-                            description: Text("No text differences found for \(patch.path).")
+                            description: Text(VelaL10n.r("No text differences found for \(patch.path)."))
                         )
                     } else {
                         VStack(spacing: 0) {
@@ -63,7 +63,7 @@ struct WorkspaceDiffView: View {
                                     .truncationMode(.middle)
                                 Spacer()
                                 if patch.truncated {
-                                    Label("Truncated", systemImage: "scissors")
+                                    Label(VelaL10n.r("Truncated"), systemImage: "scissors")
                                         .font(.caption2.weight(.semibold))
                                         .foregroundStyle(colors.blocked)
                                 }
@@ -99,7 +99,7 @@ struct WorkspaceDiffView: View {
                     Button {
                         onMentionFile(subtitle)
                     } label: {
-                        Label("@ Mention", systemImage: "at")
+                        Label(VelaL10n.r("@ Mention"), systemImage: "at")
                             .font(.caption.weight(.semibold))
                     }
                     .accessibilityIdentifier("diffMentionButton")
@@ -211,7 +211,7 @@ struct WorkspaceCommitDetailView: View {
                             .background(colors.surfaceSubtle, in: Capsule())
 
                         if activeCommit.unpushed {
-                            Text("Unpushed")
+                            Text(VelaL10n.r("Unpushed"))
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(colors.live)
                                 .padding(.horizontal, 7)
@@ -230,7 +230,10 @@ struct WorkspaceCommitDetailView: View {
                                 copiedSha = false
                             }
                         } label: {
-                            Label(copiedSha ? "Copied" : "Copy SHA", systemImage: copiedSha ? "checkmark" : "doc.on.doc")
+                            Label(
+                                copiedSha ? VelaL10n.r("Copied") : VelaL10n.r("Copy SHA"),
+                                systemImage: copiedSha ? "checkmark" : "doc.on.doc"
+                            )
                                 .font(.caption.weight(.semibold))
                         }
                         .buttonStyle(.bordered)
@@ -238,18 +241,18 @@ struct WorkspaceCommitDetailView: View {
                         .accessibilityIdentifier("copyCommitShaButton")
                     }
 
-                    Text("\(activeCommit.author) · \(activeCommit.relativeTime)")
+                    Text(verbatim: "\(activeCommit.author) · \(activeCommit.relativeTime)")
                         .font(.caption)
                         .foregroundStyle(colors.inkTertiary)
                 }
                 .padding(.vertical, 4)
             }
 
-            Section("Changed Files (\(detail?.files.count ?? 0))") {
+            Section(VelaL10n.r("Changed Files (\(detail?.files.count ?? 0))")) {
                 if isLoading && detail == nil {
                     HStack(spacing: 8) {
                         ProgressView()
-                        Text("Loading commit files…")
+                        Text(VelaL10n.r("Loading commit files…"))
                             .font(.footnote)
                             .foregroundStyle(colors.inkSecondary)
                     }
@@ -280,7 +283,7 @@ struct WorkspaceCommitDetailView: View {
                         .buttonStyle(.plain)
                     }
                 } else {
-                    Text("No file changes recorded.")
+                    Text(VelaL10n.r("No file changes recorded."))
                         .font(.footnote)
                         .foregroundStyle(colors.inkSecondary)
                 }
@@ -324,23 +327,25 @@ struct WorkspaceFilePreviewView: View {
 
         Group {
             if isLoading {
-                ProgressView("Loading file…")
+                ProgressView(VelaL10n.r("Loading file…"))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let errorMessage {
                 ContentUnavailableView(
-                    "Unable to Read File",
+                    VelaL10n.r("Unable to Read File"),
                     systemImage: "exclamationmark.triangle",
-                    description: Text(errorMessage)
+                    description: Text(verbatim: errorMessage)
                 )
             } else if let preview {
                 if preview.binary {
+                    let formattedSize = VelaL10n.formatByteSize(preview.size)
                     ContentUnavailableView(
-                        "Binary File",
+                        VelaL10n.r("Binary File"),
                         systemImage: "doc.zipper",
-                        description: Text("\(preview.path) (\(WorkspaceInspectorHelpers.formatByteSize(preview.size))) cannot be previewed as text.")
+                        description: Text(VelaL10n.r("\(preview.path) (\(formattedSize)) cannot be previewed as text."))
                     )
                 } else {
                     let lines = preview.content.components(separatedBy: "\n")
+                    let formattedSize = VelaL10n.formatByteSize(preview.size)
                     VStack(spacing: 0) {
                         HStack(spacing: 8) {
                             Text(preview.path)
@@ -349,11 +354,11 @@ struct WorkspaceFilePreviewView: View {
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                             Spacer()
-                            Text("\(preview.lineCount)L · \(WorkspaceInspectorHelpers.formatByteSize(preview.size))")
+                            Text(VelaL10n.r("\(preview.lineCount)L · \(formattedSize)"))
                                 .font(.caption2.monospaced())
                                 .foregroundStyle(colors.inkTertiary)
                             if preview.truncated {
-                                Text("Truncated")
+                                Text(VelaL10n.r("Truncated"))
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(colors.blocked)
                             }
@@ -366,7 +371,7 @@ struct WorkspaceFilePreviewView: View {
                             LazyVStack(alignment: .leading, spacing: 0) {
                                 ForEach(Array(lines.enumerated()), id: \.offset) { idx, line in
                                     HStack(alignment: .firstTextBaseline, spacing: 10) {
-                                        Text("\(idx + 1)")
+                                        Text(verbatim: "\(idx + 1)")
                                             .font(.system(size: 11, design: .monospaced))
                                             .foregroundStyle(colors.inkTertiary)
                                             .frame(width: 40, alignment: .trailing)
@@ -399,7 +404,7 @@ struct WorkspaceFilePreviewView: View {
                     Button {
                         onViewDiff(dirtyFile)
                     } label: {
-                        Text("View Diff")
+                        Text(VelaL10n.r("View Diff"))
                             .font(.caption.weight(.semibold))
                     }
                     .accessibilityIdentifier("filePreviewViewDiffButton")
@@ -409,7 +414,7 @@ struct WorkspaceFilePreviewView: View {
                     Button {
                         onMentionFile(path)
                     } label: {
-                        Label("@ Mention", systemImage: "at")
+                        Label(VelaL10n.r("@ Mention"), systemImage: "at")
                             .font(.caption.weight(.semibold))
                     }
                     .accessibilityIdentifier("filePreviewMentionButton")
@@ -460,17 +465,17 @@ struct DiffStatLabel: View {
     var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
         if binary {
-            Text("BIN")
+            Text(verbatim: "BIN")
                 .font(.caption2.monospaced().weight(.semibold))
                 .foregroundStyle(colors.inkTertiary)
         } else {
             HStack(spacing: 4) {
                 if let additions, additions > 0 {
-                    Text("+\(additions)")
+                    Text(verbatim: "+\(additions)")
                         .foregroundStyle(colors.live)
                 }
                 if let deletions, deletions > 0 {
-                    Text("-\(deletions)")
+                    Text(verbatim: "-\(deletions)")
                         .foregroundStyle(colors.blocked)
                 }
             }

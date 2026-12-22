@@ -3,6 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "VelaMobile",
+    defaultLocalization: "en",
     platforms: [
         .iOS(.v26),
         .macOS(.v15),
@@ -37,6 +38,9 @@ let package = Package(
                 "VelaProtocol",
                 .product(name: "SwiftTerm", package: "SwiftTerm", condition: .when(platforms: [.iOS])),
                 .product(name: "Textual", package: "textual", condition: .when(platforms: [.iOS])),
+            ],
+            resources: [
+                .process("Resources"),
             ],
             swiftSettings: [
                 .swiftLanguageMode(.v6)

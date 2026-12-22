@@ -58,8 +58,8 @@ public struct InboxTabView: View {
                     if !needsYou.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
                             sectionHeader(
-                                "Needs You",
-                                trailing: "\(needsYou.count) urgent",
+                                VelaL10n.tr("Needs You"),
+                                trailing: VelaL10n.tr("\(needsYou.count) urgent"),
                                 trailingColor: colors.blocked,
                                 colors: colors
                             )
@@ -87,7 +87,11 @@ public struct InboxTabView: View {
                                         showAllUrgent.toggle()
                                     }
                                 } label: {
-                                    Text(showAllUrgent ? "Show fewer" : "Show all \(needsYou.count) urgent")
+                                    Text(
+                                        showAllUrgent
+                                            ? VelaL10n.r("Show fewer")
+                                            : VelaL10n.r("Show all \(needsYou.count) urgent")
+                                    )
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(colors.inkSecondary)
                                         .padding(.horizontal, 6)
@@ -100,8 +104,8 @@ public struct InboxTabView: View {
 
                     VStack(alignment: .leading, spacing: 12) {
                         sectionHeader(
-                            "Active & Recent",
-                            trailing: "\(activeAgents.count) live",
+                            VelaL10n.tr("Active & Recent"),
+                            trailing: VelaL10n.tr("\(activeAgents.count) live"),
                             trailingColor: colors.inkSecondary,
                             colors: colors
                         )
@@ -109,7 +113,7 @@ public struct InboxTabView: View {
                         if activeAgents.isEmpty && needsYou.isEmpty {
                             emptyInboxCard(colors: colors)
                         } else if activeAgents.isEmpty {
-                            Text("All active agents currently need your input above.")
+                            Text(VelaL10n.r("All active agents currently need your input above."))
                                 .font(.footnote)
                                 .foregroundStyle(colors.inkSecondary)
                                 .padding(.horizontal, 6)
@@ -153,7 +157,7 @@ public struct InboxTabView: View {
             }
             .background(colors.canvas.ignoresSafeArea())
             .scrollEdgeEffectStyle(.soft, for: .all)
-            .navigationTitle("Inbox")
+            .navigationTitle(VelaL10n.r("Inbox"))
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     connectionStatusPill(colors: colors)
@@ -165,7 +169,7 @@ public struct InboxTabView: View {
                         Image(systemName: "plus")
                             .fontWeight(.semibold)
                     }
-                    .accessibilityLabel("New agent")
+                    .accessibilityLabel(VelaL10n.r("New agent"))
                     .accessibilityIdentifier("inboxNewAgent")
                 }
             }
@@ -198,7 +202,7 @@ public struct InboxTabView: View {
     private func urgentCard(_ item: HerdrSidebarTreeItem, colors: VelaMonoColors) -> some View {
         let terminal = item.terminal
         let ctx = HerdrSidebarQueries.resolveSpaceContext(for: terminal, in: session.snapshot)
-        let badge = terminal.status?.kind?.capitalized ?? terminal.status?.state.capitalized ?? "Blocked"
+        let badge = VelaL10n.statusBadgeLabel(kind: terminal.status?.kind, state: terminal.status?.state)
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
@@ -223,7 +227,7 @@ public struct InboxTabView: View {
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Text([terminal.machine ?? "This computer", ctx.spaceName].joined(separator: " · "))
+            Text([terminal.machine ?? VelaL10n.tr("This computer"), ctx.spaceName].joined(separator: " · "))
                 .font(.caption2)
                 .foregroundStyle(colors.inkTertiary)
                 .lineLimit(1)
@@ -239,7 +243,7 @@ public struct InboxTabView: View {
     private func agentRow(_ item: HerdrSidebarTreeItem, colors: VelaMonoColors) -> some View {
         let terminal = item.terminal
         let ctx = HerdrSidebarQueries.resolveSpaceContext(for: terminal, in: session.snapshot)
-        let relTime = HerdrSidebarSorter.formatRelativeTime(timestampMs: item.activityMs)
+        let relTime = VelaL10n.formatRelativeTime(timestampMs: item.activityMs)
 
         return HStack(spacing: 12) {
             EngineIcon(engine: item.engineTag, size: 20)
@@ -255,7 +259,7 @@ public struct InboxTabView: View {
                         .foregroundStyle(colors.ink)
                         .lineLimit(1)
                 }
-                Text([terminal.machine ?? "This computer", ctx.spaceName].joined(separator: " · "))
+                Text([terminal.machine ?? VelaL10n.tr("This computer"), ctx.spaceName].joined(separator: " · "))
                     .font(.caption)
                     .foregroundStyle(colors.inkSecondary)
                     .lineLimit(1)
@@ -277,12 +281,16 @@ public struct InboxTabView: View {
 
     private func emptyInboxCard(colors: VelaMonoColors) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(session.connectionStatus.isConnected ? "No Active Agents Yet" : "Waiting for Host Bridge")
+            Text(
+                session.connectionStatus.isConnected
+                    ? VelaL10n.r("No Active Agents Yet")
+                    : VelaL10n.r("Waiting for Host Bridge")
+            )
                 .font(.headline)
             Text(
                 session.connectionStatus.isConnected
-                    ? "Your Host Bridge is connected over Tailscale. Tap + to launch a local or remote agent."
-                    : "Start the bridge on your host (`bun run --cwd apps/desktop bridge`) and confirm Tailscale is connected."
+                    ? VelaL10n.r("Your Host Bridge is connected over Tailscale. Tap + to launch a local or remote agent.")
+                    : VelaL10n.r("Start the bridge on your host (`bun run --cwd apps/desktop bridge`) and confirm Tailscale is connected.")
             )
             .font(.subheadline)
             .foregroundStyle(colors.inkSecondary)
@@ -290,7 +298,7 @@ public struct InboxTabView: View {
                 Button {
                     onTapNewAgent(nil)
                 } label: {
-                    Label("New Agent", systemImage: "plus")
+                    Label(VelaL10n.r("New Agent"), systemImage: "plus")
                         .foregroundStyle(colors.onProminent)
                 }
                 .buttonStyle(.glassProminent)
@@ -299,7 +307,7 @@ public struct InboxTabView: View {
                 Button {
                     session.reconnect()
                 } label: {
-                    Text("Reconnect Now")
+                    Text(VelaL10n.r("Reconnect Now"))
                         .foregroundStyle(colors.onProminent)
                 }
                 .buttonStyle(.glassProminent)
@@ -316,9 +324,10 @@ public struct InboxTabView: View {
     }
 
     private func signingBanner(expiry: ProvisioningExpiryInfo, colors: VelaMonoColors) -> some View {
-        HStack(spacing: 10) {
+        let countdown = VelaL10n.formatExpiryCountdown(expiry)
+        return HStack(spacing: 10) {
             VelaStatusDot(state: .blocked)
-            Text("Personal signing profile: \(expiry.formattedCountdown()). Re-run `install-device.sh` soon.")
+            Text(VelaL10n.r("Personal signing profile: \(countdown). Re-run `install-device.sh` soon."))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(colors.blocked)
             Spacer()
@@ -358,15 +367,14 @@ public struct InboxTabView: View {
     private var toolbarStatusLabel: String {
         if let snapshot = session.snapshot, session.connectionStatus.isConnected {
             let summary = HerdrSidebarQueries.footerSummary(from: snapshot)
-            let hostLabel = summary.hostCount == 1 ? "1 host" : "\(summary.hostCount) hosts"
-            return "\(hostLabel) · \(summary.liveCount) live"
+            return VelaL10n.formatHostSummary(hostCount: summary.hostCount, liveCount: summary.liveCount)
         }
         switch session.connectionStatus {
-        case .connected: return "Live"
-        case .connecting: return "Connecting"
-        case .reconnecting(let attempt, _, _): return "Retry #\(attempt)"
-        case .failed: return "Error"
-        case .disconnected: return "Offline"
+        case .connected: return VelaL10n.tr("Live")
+        case .connecting: return VelaL10n.tr("Connecting")
+        case .reconnecting(let attempt, _, _): return VelaL10n.tr("Retry #\(attempt)")
+        case .failed: return VelaL10n.tr("Error")
+        case .disconnected: return VelaL10n.tr("Offline")
         }
     }
 }

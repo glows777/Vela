@@ -171,13 +171,13 @@ public struct PairingView: View {
     @ViewBuilder
     private func headerCopy(colors: VelaMonoColors) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Connect to Host Bridge")
+            Text(VelaL10n.r("Connect to Host Bridge"))
                 .font(.title2.bold())
                 .tracking(-0.5)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("pairHeading")
             if !(mode == .onboarding && focusedField != nil) {
-                Text("Scan from `bun run bridge:pair` or enter your Tailscale Bridge URL and token.")
+                Text(VelaL10n.r("Scan from `bun run bridge:pair` or enter your Tailscale Bridge URL and token."))
                     .font(.footnote)
                     .foregroundStyle(colors.inkSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -191,7 +191,7 @@ public struct PairingView: View {
                 focusedField = nil
                 showingScanner = true
             } label: {
-                Label("Scan QR", systemImage: "qrcode.viewfinder")
+                Label(VelaL10n.r("Scan QR"), systemImage: "qrcode.viewfinder")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(colors.onProminent)
                     .frame(maxWidth: .infinity, minHeight: 38)
@@ -205,7 +205,7 @@ public struct PairingView: View {
                 focusedField = nil
                 pastePairingLink()
             } label: {
-                Label("Paste Link", systemImage: "doc.on.clipboard")
+                Label(VelaL10n.r("Paste Link"), systemImage: "doc.on.clipboard")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(colors.ink)
                     .frame(maxWidth: .infinity, minHeight: 38)
@@ -220,13 +220,13 @@ public struct PairingView: View {
     @ViewBuilder
     private func manualCredentialsCard(colors: VelaMonoColors) -> some View {
         let content = VStack(alignment: .leading, spacing: 10) {
-            Text("MANUAL BRIDGE SETUP")
+            Text(VelaL10n.r("MANUAL BRIDGE SETUP"))
                 .font(.caption2.weight(.bold))
                 .tracking(0.8)
                 .foregroundStyle(colors.inkTertiary)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("Bridge URL")
+                Text(VelaL10n.r("Bridge URL"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(colors.inkSecondary)
                 TextField(
@@ -234,7 +234,7 @@ public struct PairingView: View {
                     prompt: Text(verbatim: "https://host.tailnet.ts.net:8443")
                         .foregroundStyle(colors.inkTertiary)
                 ) {
-                    Text("Bridge URL")
+                    Text(VelaL10n.r("Bridge URL"))
                 }
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -258,17 +258,17 @@ public struct PairingView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text("Bearer Token")
+                    Text(VelaL10n.r("Bearer Token"))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(colors.inkSecondary)
                     Spacer()
-                    Button(showToken ? "Hide" : "Show") {
+                    Button(showToken ? VelaL10n.r("Hide") : VelaL10n.r("Show")) {
                         showToken.toggle()
                     }
                     .font(.caption.weight(.medium))
                     .foregroundStyle(colors.inkSecondary)
                 }
-                TextField("256-bit bridge token", text: $token)
+                TextField(VelaL10n.r("256-bit bridge token"), text: $token)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.done)
@@ -298,10 +298,10 @@ public struct PairingView: View {
             .id(Field.token)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("Host Name (optional)")
+                Text(VelaL10n.r("Host Name (optional)"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(colors.inkSecondary)
-                TextField("My Workstation", text: $hostName)
+                TextField(VelaL10n.r("My Workstation"), text: $hostName)
                     .autocorrectionDisabled()
                     .submitLabel(.done)
                     .onSubmit { focusedField = nil }
@@ -348,7 +348,7 @@ public struct PairingView: View {
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(.white)
                     .contentTransition(.symbolEffect(.replace.downUp))
-                Text("\(host) · Live")
+                Text(VelaL10n.r("\(host) · Live"))
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
@@ -358,7 +358,7 @@ public struct PairingView: View {
             .glassEffect(.regular.tint(colors.live), in: .capsule)
             .glassEffectID("pairPrimary", in: glassNS)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("Connected to \(host)")
+            .accessibilityLabel(VelaL10n.r("Connected to \(host)"))
             .accessibilityIdentifier("pairVerified")
         } else {
             Button {
@@ -374,7 +374,7 @@ public struct PairingView: View {
                             .fontWeight(.semibold)
                             .contentTransition(.symbolEffect(.replace.downUp))
                     }
-                    Text(isVerifying ? "Verifying /v1/health…" : "Verify & Connect")
+                    Text(isVerifying ? VelaL10n.r("Verifying /v1/health…") : VelaL10n.r("Verify & Connect"))
                         .font(.headline.weight(.semibold))
                 }
                 .foregroundStyle(canSubmit || isVerifying ? colors.onProminent : colors.inkSecondary)
@@ -420,7 +420,7 @@ public struct PairingView: View {
         guard let raw = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
             !raw.isEmpty
         else {
-            errorMessage = "Clipboard is empty. Copy a vela://pair?... link from `bun run bridge:pair` first."
+            errorMessage = VelaL10n.tr("Clipboard is empty. Copy a vela://pair?... link from `bun run bridge:pair` first.")
             infoMessage = nil
             return
         }
@@ -428,7 +428,7 @@ public struct PairingView: View {
         do {
             let parsed = try VelaDeepLink.parse(raw)
             guard case .pair(let payload) = parsed else {
-                errorMessage = "Clipboard contains a terminal link, not a vela://pair?... link."
+                errorMessage = VelaL10n.tr("Clipboard contains a terminal link, not a vela://pair?... link.")
                 infoMessage = nil
                 return
             }
@@ -447,10 +447,10 @@ public struct PairingView: View {
         session.deepLinkError = nil
 
         if autoVerify {
-            infoMessage = "Loaded QR code for \(payload.name). Verifying connection…"
+            infoMessage = VelaL10n.tr("Loaded QR code for \(payload.name). Verifying connection…")
             startVerifyTask()
         } else {
-            infoMessage = "Loaded pairing link for \(payload.name). Review the URL and tap Verify & Connect."
+            infoMessage = VelaL10n.tr("Loaded pairing link for \(payload.name). Review the URL and tap Verify & Connect.")
         }
     }
 

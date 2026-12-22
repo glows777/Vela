@@ -121,7 +121,7 @@ struct VelaUiTableView: View {
                             Image(systemName: "magnifyingglass")
                                 .font(.caption2)
                                 .foregroundStyle(palette.colors.inkTertiary)
-                            TextField("Filter rows…", text: $searchQuery)
+                            TextField(VelaL10n.r("Filter rows…"), text: $searchQuery)
                                 .font(.system(size: 12))
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
@@ -158,7 +158,7 @@ struct VelaUiTableView: View {
                     Rectangle().fill(palette.colors.hairline).frame(height: 0.5)
 
                     if rows.isEmpty {
-                        Text(searchQuery.isEmpty ? "No rows" : "No matching rows")
+                        Text(searchQuery.isEmpty ? VelaL10n.r("No rows") : VelaL10n.r("No matching rows"))
                             .font(.caption)
                             .foregroundStyle(palette.colors.inkTertiary)
                             .padding(.horizontal, 12)
@@ -386,7 +386,7 @@ struct VelaUiChartView: View {
             }
 
             if points.isEmpty {
-                Text("No chart data")
+                Text(VelaL10n.r("No chart data"))
                     .font(.caption)
                     .foregroundStyle(palette.colors.inkTertiary)
                     .frame(maxWidth: .infinity, minHeight: chartHeight, alignment: .center)
@@ -510,9 +510,9 @@ struct VelaUiChartView: View {
 
     private func formatChartNumber(_ value: Double) -> String {
         if value.rounded(.towardZero) == value, abs(value) < 1e12 {
-            return String(Int64(value))
+            return Int64(value).formatted()
         }
-        return String(format: "%.1f", value)
+        return value.formatted(.number.precision(.fractionLength(0...1)))
     }
 }
 #endif

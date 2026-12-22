@@ -75,7 +75,7 @@ private struct VelaMonoCodeBlockView: View {
                     HStack(spacing: 4) {
                         Image(systemName: copied ? "checkmark" : "doc.on.doc")
                             .font(.system(size: 10, weight: .semibold))
-                        Text(copied ? "Copied" : "Copy")
+                        Text(copied ? VelaL10n.r("Copied") : VelaL10n.r("Copy"))
                             .font(.caption2.weight(.semibold))
                     }
                     .foregroundStyle(copied ? colors.live : colors.inkSecondary)
@@ -84,7 +84,7 @@ private struct VelaMonoCodeBlockView: View {
                     .background(colors.surface, in: Capsule())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(copied ? "Copied code block" : "Copy code block")
+                .accessibilityLabel(copied ? VelaL10n.r("Copied code block") : VelaL10n.r("Copy code block"))
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)

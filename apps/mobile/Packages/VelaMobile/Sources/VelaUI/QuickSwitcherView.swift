@@ -45,17 +45,17 @@ public struct QuickSwitcherView: View {
             List {
                 if matchingLive.isEmpty && matchingFinished.isEmpty {
                     ContentUnavailableView(
-                        normalizedQuery.isEmpty ? "Quick Switcher Ready" : "No Matching Sessions",
+                        normalizedQuery.isEmpty ? VelaL10n.r("Quick Switcher Ready") : VelaL10n.r("No Matching Sessions"),
                         systemImage: "magnifyingglass",
                         description: Text(
                             normalizedQuery.isEmpty
-                                ? "Search live and finished local or remote Herdr sessions."
-                                : "No sessions matched \"\(searchText)\"."
+                                ? VelaL10n.r("Search live and finished local or remote Herdr sessions.")
+                                : VelaL10n.r("No sessions matched \"\(searchText)\".")
                         )
                     )
                 } else {
                     if !matchingLive.isEmpty {
-                        Section("Live (\(matchingLive.count))") {
+                        Section(VelaL10n.r("Live (\(matchingLive.count))")) {
                             ForEach(matchingLive) { terminal in
                                 Button {
                                     path.append(TerminalNavRoute(address: terminal.address))
@@ -76,7 +76,7 @@ public struct QuickSwitcherView: View {
                     }
 
                     if !matchingFinished.isEmpty {
-                        Section("Finished (\(matchingFinished.count))") {
+                        Section(VelaL10n.r("Finished (\(matchingFinished.count))")) {
                             ForEach(matchingFinished) { terminal in
                                 Button {
                                     path.append(TerminalNavRoute(address: terminal.address))
@@ -88,14 +88,14 @@ public struct QuickSwitcherView: View {
                                     Button(role: .destructive) {
                                         removeFinished(terminal.address)
                                     } label: {
-                                        Label("Remove", systemImage: "trash")
+                                        Label(VelaL10n.r("Remove"), systemImage: "trash")
                                     }
                                 }
                                 .swipeActions(edge: .leading, allowsFullSwipe: false) {
                                     Button {
                                         spawnHere(terminal)
                                     } label: {
-                                        Label("New Agent", systemImage: "plus")
+                                        Label(VelaL10n.r("New Agent"), systemImage: "plus")
                                     }
                                     .tint(colors.live)
                                 }
@@ -112,9 +112,9 @@ public struct QuickSwitcherView: View {
                     }
                 }
             }
-            .searchable(text: $searchText, prompt: "Search live & finished agents")
+            .searchable(text: $searchText, prompt: VelaL10n.r("Search live & finished agents"))
             .scrollEdgeEffectStyle(.soft, for: .all)
-            .navigationTitle("Quick Switcher")
+            .navigationTitle(VelaL10n.r("Quick Switcher"))
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -123,7 +123,7 @@ public struct QuickSwitcherView: View {
                         Image(systemName: "plus")
                             .fontWeight(.semibold)
                     }
-                    .accessibilityLabel("New agent")
+                    .accessibilityLabel(VelaL10n.r("New agent"))
                 }
             }
             .navigationDestination(for: TerminalNavRoute.self) { route in
@@ -148,7 +148,7 @@ public struct QuickSwitcherView: View {
         let ts = isFinished
             ? (terminal.finishedMs ?? terminal.statusMs ?? terminal.createdMs)
             : (terminal.statusMs ?? terminal.createdMs)
-        let rel = HerdrSidebarSorter.formatRelativeTime(timestampMs: ts)
+        let rel = VelaL10n.formatRelativeTime(timestampMs: ts)
 
         return HStack(spacing: 11) {
             EngineIcon(engine: engine, size: 19, monochrome: isFinished)
@@ -161,7 +161,7 @@ public struct QuickSwitcherView: View {
                     .lineLimit(1)
                 Text(
                     [
-                        terminal.machine ?? "This computer",
+                        terminal.machine ?? VelaL10n.tr("This computer"),
                         HerdrPathHelpers.shortenedCwd(terminal.foreground?.cwd ?? terminal.cwd),
                     ]
                     .filter { !$0.isEmpty }
@@ -177,7 +177,7 @@ public struct QuickSwitcherView: View {
             if let mark {
                 VelaStatusMark(state: mark.statusMarkState, size: 13)
             } else if isFinished {
-                Text("Finished")
+                Text(VelaL10n.r("Finished"))
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(colors.inkTertiary)
             }
