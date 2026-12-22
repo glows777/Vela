@@ -107,7 +107,7 @@ Each colour has one job so a glance tells you what a thing is (values in [`token
 ### Material & Chrome (`A1` solid floating paper card)
 
 - All platforms (including macOS) paint a solid `canvas` (`--vela-white`, updated live for active preset/custom color) `BrowserWindow` background without `vibrancy: 'sidebar'`. The outer sidebar wrapper sits on `--vela-white` with `8px 0 8px 8px` gutter; inside it, `.panel` renders as a solid floating paper card (`--vela-sidebar`) with `14px` radius (`--vela-radius-sidebar`), `1px` `--vela-sidebar-edge` border, layered `--vela-sidebar-shadow` (`none` in high-contrast), `8px` inner padding, and `overflow: hidden`. The top drag strip stays centered on the `52px` titlebar and macOS traffic lights (`{ x: 20, y: 19 }`). `nativeTheme.themeSource` stays synced on macOS for native menus, scrollbars, and traffic lights.
-- Toolbars have no bottom rule; `⌘K` has no scrim; macOS keeps native overlay scrollbars (other platforms use thin `7px` themed scrollbars). Unnamed Lark groups display as `Lark group <last 6 chars>` with the full ID in tooltips and Settings.
+- Toolbars have no bottom rule; `⌘K` has no scrim; macOS uses standard `scrollbar-width: thin` with transparent tracks and hover/active-reveal thumbs (preserving native `0px` overlay scrollbars on trackpads while eliminating Chromium's `15px` boxed classic gutter under external mice or `Always` mode; high-contrast keeps thumbs visible, and non-macOS platforms keep thin `7px` themed scrollbars). Unnamed Lark groups display as `Lark group <last 6 chars>` with the full ID in tooltips and Settings.
 
 ## 5. Appearance & Multi-Theme Architecture
 
