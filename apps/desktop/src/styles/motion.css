@@ -222,6 +222,548 @@
   outline-offset: 4px;
 }
 
+/* TurningText: per-character locale switch transition (zero DOM overhead when idle). */
+.vela-turning-word {
+  --vela-turn-delay: 0ms;
+  display: inline-grid;
+  justify-items: start;
+  position: relative;
+  vertical-align: bottom;
+  transition: width 400ms var(--vela-ease-standard) var(--vela-turn-delay);
+}
+
+.vela-turning-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.vela-turning-letters {
+  grid-area: 1 / 1;
+  white-space: pre;
+  width: max-content;
+  display: inline-block;
+}
+
+.vela-turning-letters > span {
+  --vela-turn-i: 0;
+  display: inline-block;
+  white-space: pre;
+}
+
+.vela-turning-letters[data-turn-state="in"] > span {
+  animation: 460ms cubic-bezier(0.2, 0.9, 0.25, 1.12) both vela-turn-in;
+  animation-delay: calc(
+    var(--vela-turn-delay) +
+    60ms +
+    var(--vela-turn-i) *
+    17ms
+  );
+}
+
+.vela-turning-letters[data-turn-state="out"] > span {
+  animation: 240ms cubic-bezier(0.5, 0, 0.8, 0.4) both vela-turn-out;
+  animation-delay: calc(var(--vela-turn-delay) + var(--vela-turn-i) * 12ms);
+}
+
+@keyframes vela-turn-in {
+  0% {
+    opacity: 0;
+    filter: blur(5px);
+    transform: translateY(0.62em) rotate(9deg) scale(0.82);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0);
+    transform: none;
+  }
+}
+
+@keyframes vela-turn-out {
+  0% {
+    opacity: 1;
+    filter: blur(0);
+    transform: none;
+  }
+  100% {
+    opacity: 0;
+    filter: blur(4px);
+    transform: translateY(-0.55em) rotate(-7deg) scale(0.86);
+  }
+}
+
+/* Morphing in-place Language Reel picker. */
+.vela-lang-reel-anchor {
+  position: relative;
+  height: 32px;
+  flex-shrink: 0;
+}
+
+.vela-lang-reel {
+  --vela-reel-radius: 9px;
+  position: absolute;
+  right: 0;
+  z-index: 30;
+  background: color-mix(
+    in oklab,
+    var(--vela-paper) 78%,
+    var(--vela-fill-quiet)
+  );
+  color: var(--vela-ink);
+  border-radius: var(--vela-reel-radius);
+  font-size: var(--vela-text-sm);
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+  overflow: hidden;
+  border: 0.5px solid var(--vela-hairline);
+  backdrop-filter: blur(10px);
+  transition:
+    width 360ms var(--vela-ease-standard),
+    height 360ms var(--vela-ease-standard),
+    border-radius 280ms var(--vela-ease-out),
+    background-color 180ms var(--vela-ease-out),
+    box-shadow 220ms var(--vela-ease-out),
+    border-color 180ms var(--vela-ease-out);
+}
+
+.vela-lang-reel[data-expand="up"] {
+  bottom: 0;
+}
+
+.vela-lang-reel[data-expand="down"] {
+  top: 0;
+}
+
+.vela-lang-reel:hover:not([data-open="true"]):not([data-disabled="true"]) {
+  background: color-mix(
+    in oklab,
+    var(--vela-paper) 88%,
+    var(--vela-menu-hover)
+  );
+  border-color: var(--vela-paper-edge);
+}
+
+.vela-lang-reel:has(> .vela-lang-reel-trigger:focus-visible):not(
+  [data-open="true"]
+) {
+  box-shadow: 0 0 0 2.5px var(--vela-focus-ring);
+}
+
+.vela-lang-reel[data-open="true"] {
+  background: var(--vela-paper);
+  border-radius: 13px;
+  border-color: var(--vela-paper-edge);
+  box-shadow: var(--vela-popover-shadow);
+  z-index: 48;
+}
+
+.vela-lang-reel-trigger {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  cursor: default;
+  outline: none;
+}
+
+.vela-lang-reel[data-open="true"] .vela-lang-reel-trigger {
+  pointer-events: none;
+  z-index: 0;
+}
+
+.vela-lang-reel-viewport {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.vela-lang-reel[data-open="true"][data-scrollable="true"]
+  .vela-lang-reel-viewport {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.vela-lang-reel-viewport[data-mask-top="true"][data-mask-bottom="true"] {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 14px,
+    #000 calc(100% - 14px),
+    transparent 100%
+  );
+}
+
+.vela-lang-reel-viewport[data-mask-top="true"]:not([data-mask-bottom="true"]) {
+  mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 100%);
+}
+
+.vela-lang-reel-viewport[data-mask-bottom="true"]:not([data-mask-top="true"]) {
+  mask-image: linear-gradient(
+    to bottom,
+    #000 0,
+    #000 calc(100% - 14px),
+    transparent 100%
+  );
+}
+
+.vela-lang-reel-names {
+  position: relative;
+  width: 100%;
+  padding: 4px;
+  transition: transform 360ms var(--vela-ease-standard);
+}
+
+.vela-lang-reel-over {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  right: 4px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--vela-nav-selected);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform 220ms var(--vela-ease-standard),
+    opacity 140ms var(--vela-ease-out);
+}
+
+.vela-lang-reel[data-open="true"] .vela-lang-reel-over[data-visible="true"] {
+  opacity: 1;
+}
+
+.vela-lang-reel-item {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 32px;
+  padding: 0 9px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-radius: 8px;
+  color: var(--vela-ink);
+  opacity: 0;
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+  white-space: nowrap;
+  transition:
+    opacity 150ms var(--vela-ease-out),
+    color 120ms var(--vela-ease-out);
+}
+
+.vela-lang-reel-item[data-selected="true"],
+.vela-lang-reel[data-open="true"] .vela-lang-reel-item {
+  opacity: 1;
+}
+
+.vela-lang-reel[data-open="true"] .vela-lang-reel-item {
+  transition:
+    opacity 200ms var(--vela-ease-out) 40ms,
+    color 120ms var(--vela-ease-out);
+}
+
+.vela-lang-reel[data-open="true"] .vela-lang-reel-item[data-active="true"] {
+  color: var(--vela-on-nav-selected);
+}
+
+.vela-lang-reel-item-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vela-lang-reel-check {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--vela-teal);
+  opacity: 0;
+  transform: scale(0.55);
+  transition:
+    opacity 140ms var(--vela-ease-out),
+    transform 280ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.vela-lang-reel[data-open="true"]
+  .vela-lang-reel-item[data-active="true"]
+  .vela-lang-reel-check {
+  color: currentColor;
+}
+
+.vela-lang-reel[data-open="true"]
+  .vela-lang-reel-item[data-selected="true"]
+  .vela-lang-reel-check {
+  opacity: 1;
+  transform: none;
+  transition-delay: 95ms;
+}
+
+.vela-lang-reel-globe {
+  position: absolute;
+  right: 9px;
+  z-index: 2;
+  color: var(--vela-muted);
+  pointer-events: none;
+  transition: opacity 150ms var(--vela-ease-out) 60ms;
+}
+
+.vela-lang-reel[data-expand="up"] .vela-lang-reel-globe {
+  bottom: 8.5px;
+}
+
+.vela-lang-reel[data-expand="down"] .vela-lang-reel-globe {
+  top: 8.5px;
+}
+
+.vela-lang-reel[data-open="true"] .vela-lang-reel-globe {
+  opacity: 0;
+  transition-delay: 0ms;
+}
+
+/* 2-second multi-layer colorful scenic backdrop (ThemePopover & Settings card). */
+.vela-scenic-root {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 460ms var(--vela-ease-in-out);
+}
+
+.vela-scenic-root[data-scenic-visible="true"] {
+  opacity: 1;
+  transition: opacity 300ms var(--vela-ease-out);
+}
+
+.vela-scenic-root[data-scenic-mode="preview"][data-scenic-visible="true"] {
+  opacity: 0.88;
+}
+
+.vela-scenic-art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+}
+
+.vela-scenic-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.vela-scenic-scrim {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.vela-scenic-scrim[data-variant="popover"] {
+  background: linear-gradient(
+    to bottom,
+    color-mix(in oklab, var(--vela-popover-bg) 92%, transparent) 0%,
+    color-mix(in oklab, var(--vela-popover-bg) 82%, transparent) 38%,
+    color-mix(in oklab, var(--vela-popover-bg) 68%, transparent) 58%,
+    color-mix(in oklab, var(--vela-popover-bg) 54%, transparent) 76%,
+    color-mix(in oklab, var(--vela-popover-bg) 84%, transparent) 100%
+  );
+}
+
+:root[data-theme="dark"] .vela-scenic-scrim[data-variant="popover"] {
+  background: linear-gradient(
+    to bottom,
+    color-mix(in oklab, var(--vela-popover-bg) 88%, transparent) 0%,
+    color-mix(in oklab, var(--vela-popover-bg) 74%, transparent) 38%,
+    color-mix(in oklab, var(--vela-popover-bg) 60%, transparent) 58%,
+    color-mix(in oklab, var(--vela-popover-bg) 44%, transparent) 78%,
+    color-mix(in oklab, var(--vela-popover-bg) 78%, transparent) 100%
+  );
+}
+
+@media (prefers-color-scheme: dark) and (prefers-contrast: no-preference) and (
+    forced-colors: none
+  ) {
+  :root:not([data-theme]) .vela-scenic-scrim[data-variant="popover"] {
+    background: linear-gradient(
+      to bottom,
+      color-mix(in oklab, var(--vela-popover-bg) 88%, transparent) 0%,
+      color-mix(in oklab, var(--vela-popover-bg) 74%, transparent) 38%,
+      color-mix(in oklab, var(--vela-popover-bg) 60%, transparent) 58%,
+      color-mix(in oklab, var(--vela-popover-bg) 44%, transparent) 78%,
+      color-mix(in oklab, var(--vela-popover-bg) 78%, transparent) 100%
+    );
+  }
+}
+
+/* Promote muted popover labels to full primary ink while scenic backdrop is visible (WCAG AA >= 4.5:1). */
+.vela-scenic-host:has(> .vela-scenic-root[data-scenic-visible="true"])
+.vela-scenic-label {
+  color: var(--vela-ink);
+  transition: color 200ms var(--vela-ease-out);
+}
+
+/* High Contrast locks >= 7:1 surfaces by suppressing decorative scenic backdrops completely. */
+:root[data-theme="high-contrast"] .vela-scenic-root {
+  display: none;
+}
+
+@media (prefers-contrast: more), (forced-colors: active) {
+  .vela-scenic-root {
+    display: none;
+  }
+}
+
+.vela-scenic-scrim[data-variant="card"] {
+  background: linear-gradient(
+    to right,
+    color-mix(in oklab, var(--vela-paper) 94%, transparent) 0%,
+    color-mix(in oklab, var(--vela-paper) 84%, transparent) 46%,
+    color-mix(in oklab, var(--vela-paper) 44%, transparent) 76%,
+    color-mix(in oklab, var(--vela-paper) 28%, transparent) 100%
+  );
+}
+
+.vela-scenic-layer-rise {
+  --vela-scenic-delay: 0ms;
+  animation: vela-scenic-rise 620ms cubic-bezier(0.2, 0.9, 0.25, 1) both;
+  animation-delay: var(--vela-scenic-delay);
+}
+
+.vela-scenic-layer-float {
+  animation: vela-scenic-float 4.4s ease-in-out infinite alternate;
+}
+
+.vela-scenic-layer-water {
+  animation: vela-scenic-water 2.5s ease-in-out infinite alternate;
+}
+
+.vela-scenic-layer-cross {
+  animation: vela-scenic-cross 2.9s cubic-bezier(0.25, 0.46, 0.45, 0.94) both;
+}
+
+.vela-scenic-layer-cross-rev {
+  animation: vela-scenic-cross-rev 2.7s cubic-bezier(0.25, 0.46, 0.45, 0.94)
+    both;
+}
+
+.vela-scenic-layer-birds {
+  animation: vela-scenic-birds 3.1s ease-out both;
+}
+
+.vela-scenic-layer-petals {
+  animation: vela-scenic-petals 2.8s ease-in-out infinite;
+}
+
+@keyframes vela-scenic-rise {
+  0% {
+    opacity: 0;
+    transform: translateY(16px) scale(1.015);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes vela-scenic-float {
+  0% {
+    transform: translateX(-4px) translateY(0);
+  }
+  100% {
+    transform: translateX(6px) translateY(-2.5px);
+  }
+}
+
+@keyframes vela-scenic-water {
+  0% {
+    opacity: 0.72;
+    transform: translateX(-3px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(4px);
+  }
+}
+
+@keyframes vela-scenic-cross {
+  0% {
+    opacity: 0;
+    transform: translateX(-28px);
+  }
+  14% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(26px);
+  }
+}
+
+@keyframes vela-scenic-cross-rev {
+  0% {
+    opacity: 0;
+    transform: translateX(22px);
+  }
+  14% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(-24px);
+  }
+}
+
+@keyframes vela-scenic-birds {
+  0% {
+    opacity: 0;
+    transform: translate(-14px, 6px);
+  }
+  18% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0.92;
+    transform: translate(16px, -6px);
+  }
+}
+
+@keyframes vela-scenic-petals {
+  0% {
+    opacity: 0;
+    transform: translate(-6px, -6px) rotate(-10deg);
+  }
+  20% {
+    opacity: 0.95;
+  }
+  85% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(14px, 18px) rotate(24deg);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   html:root:root:root *,
   html:root:root:root *::before,

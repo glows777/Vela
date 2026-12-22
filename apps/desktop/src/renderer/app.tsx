@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { ChatTextSize, ThemeAppearance } from '../shared/bridge.ts'
+import type { LocalePreference } from '../shared/i18n/index.ts'
 import { styles } from './app-styles.ts'
 import { useApprovalDraftCleanup } from './components/approval-drafts.ts'
 import { needsYou } from './format.ts'
@@ -502,7 +503,14 @@ export function App({ resume }: { resume?: Resume }) {
   })
 
   const saveAppearance = useCallback(
-    (patch: Partial<ThemeAppearance & { chatTextSize: ChatTextSize }>) =>
+    (
+      patch: Partial<
+        ThemeAppearance & {
+          chatTextSize: ChatTextSize
+          locale: LocalePreference
+        }
+      >,
+    ) =>
       savePreferences(patch).catch((cause) => {
         reportPageError(errorViewFor(view), cause)
         throw cause
@@ -650,10 +658,12 @@ export function App({ resume }: { resume?: Resume }) {
         footerExtra={<SidebarHerdrFooter onOpenSettings={openHerdrSettings} />}
         appearance={snapshot.settings}
         chatTextSize={snapshot.settings.chatTextSize}
+        localePreference={snapshot.settings.locale ?? 'system'}
         onUpdateAppearance={saveAppearance}
         onUpdateChatTextSize={(chatTextSize) =>
           saveAppearance({ chatTextSize })
         }
+        onUpdateLocale={(nextLocale) => saveAppearance({ locale: nextLocale })}
       />
       <InspectorNavigation.Provider value={navigation}>
         {view.name === 'agent' ? (
