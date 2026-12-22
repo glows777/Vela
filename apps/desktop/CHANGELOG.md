@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.14.20] - 2026-12-22
+
 ### Added
 
 - Added an opt-in **Host context (optional)** section in **Settings → Herdr** (default off) across all five Herdr engines: toggling **Inject Vela Desktop host context** passes a compact, prompt-cache-stable startup note to newly launched Claude Code (`--append-system-prompt`), `pi` (`--append-system-prompt`), Vela CLI (`--append-system-prompt`), and Codex (`-c developer_instructions="..."`) sessions without modifying global agent config files; and an explicit one-click **Antigravity (`agy`) SessionStart hook** installer manages `~/.gemini/config/plugins/vela-desktop-host` (`Install` / `Update` / `Remove`, protecting unmanaged directories and symlinks) to inject the same context once at `SessionStart` strictly inside Vela/Herdr sessions while remaining a no-op (`{}`) in standalone terminals. [#1135](https://github.com/glows777/Vela/issues/1135)
