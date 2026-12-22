@@ -9,6 +9,7 @@ import { existsSync } from 'node:fs'
 import { parseTailscaleServeUrl } from '../../bridge/pair-model.ts'
 import { BRIDGE_DEFAULT_PORT } from '../../bridge/protocol.ts'
 import type { MobileBridgeTailscaleState } from '../../shared/mobile-bridge.ts'
+import { getMainTranslator } from '../i18n.ts'
 
 export const DEFAULT_TAILSCALE_HTTPS_PORT = 8443
 const INSPECT_TIMEOUT_MS = 4_000
@@ -102,6 +103,7 @@ function formatTailscaleError(error: unknown): {
   code?: string
   message: string
 } {
+  const t = getMainTranslator()
   if (error instanceof Error) {
     const err = error as NodeJS.ErrnoException & {
       stderr?: string
@@ -110,20 +112,19 @@ function formatTailscaleError(error: unknown): {
     if (err.code === 'ENOENT') {
       return {
         code: 'ENOENT',
-        message:
-          'Tailscale CLI was not found on this machine. Install Tailscale and sign in to your Tailnet.',
+        message: t('main.tailscale.notFound'),
       }
     }
     if (err.killed) {
       return {
         code: 'ETIMEDOUT',
-        message: 'Timed out waiting for Tailscale CLI to respond.',
+        message: t('main.tailscale.timeout'),
       }
     }
     const stderr = typeof err.stderr === 'string' ? err.stderr.trim() : ''
     return {
       code: err.code,
-      message: stderr || err.message || 'Tailscale command failed.',
+      message: stderr || err.message || t('main.tailscale.commandFailed'),
     }
   }
   return { message: String(error) }

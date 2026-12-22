@@ -1,5 +1,6 @@
 import { Menu, type NativeImage, nativeImage, Tray } from 'electron'
 import type { TraySnapshot, TrayStatus } from '../shared/bridge.ts'
+import { DEFAULT_LOCALE, type SupportedLocale } from '../shared/i18n/index.ts'
 import { buildTrayMenuEntries, formatTrayStatusText } from './tray-model.ts'
 
 export interface DesktopTrayController {
@@ -86,6 +87,7 @@ function createTemplateTrayIcon(status: TrayStatus): NativeImage {
 export function createDesktopTray(options: {
   initialSnapshot: TraySnapshot
   isWindowVisible: () => boolean
+  getLocale?: () => SupportedLocale
   onShowOrHideWindow: () => void
   onNavigateSession: (sessionId: string, channel: string) => void
   onToggleLark: (nextEnabled: boolean) => void
@@ -106,9 +108,11 @@ export function createDesktopTray(options: {
 
   const applyMenu = () => {
     if (disposed || tray.isDestroyed()) return
+    const locale = options.getLocale?.() ?? DEFAULT_LOCALE
     const descriptors = buildTrayMenuEntries(
       currentSnapshot,
       options.isWindowVisible(),
+      locale,
     )
     const mapEntry = (
       entry: ReturnType<typeof buildTrayMenuEntries>[number],
@@ -145,7 +149,7 @@ export function createDesktopTray(options: {
       }
     }
     const template = descriptors.map(mapEntry)
-    tray.setToolTip(formatTrayStatusText(currentSnapshot))
+    tray.setToolTip(formatTrayStatusText(currentSnapshot, locale))
     tray.setContextMenu(Menu.buildFromTemplate(template))
   }
 

@@ -6,6 +6,12 @@
  * driven by tests instead of only by hand.
  */
 
+import {
+  createTranslator,
+  DEFAULT_LOCALE,
+  type SupportedLocale,
+} from '../shared/i18n/index.ts'
+
 /** One confirmation, described the way both the dialog and a test need it. */
 export interface QuitConfirmation {
   type: 'question' | 'warning'
@@ -23,6 +29,8 @@ export type DaemonWorkState = 'active-work' | 'idle' | 'unknown'
 export interface QuitDecisionDeps {
   /** Whether the reader asked to stop the daemon with the app. */
   stopDaemonOnQuit: boolean
+  /** Active UI locale for confirmation dialogs (defaults to English). */
+  locale?: SupportedLocale
   /** Reads the daemon's own status; a throw means the state is unknown. */
   inspectWork: () => Promise<DaemonWorkState>
   /** Whether a daemon is resident; asked only when `inspectWork` was unknown. */
@@ -38,24 +46,45 @@ export interface QuitDecisionDeps {
   reportStopFailure: (error: unknown) => Promise<void>
 }
 
-/** The two-button confirmation for work that is still running. */
-export const ACTIVE_WORK_CONFIRMATION: QuitConfirmation = {
-  type: 'question',
-  buttons: ['Stop and quit', 'Cancel'],
-  cancelId: 1,
-  message: 'A session or routine is still running.',
-  detail: 'Stopping the background service will interrupt active work.',
+/** Builds the two-button confirmation for work that is still running. */
+export function buildActiveWorkConfirmation(
+  locale: SupportedLocale = DEFAULT_LOCALE,
+): QuitConfirmation {
+  const t = createTranslator(locale)
+  return {
+    type: 'question',
+    buttons: [t('main.quit.stopAndQuit'), t('main.quit.cancel')],
+    cancelId: 1,
+    message: t('main.quit.activeWorkMessage'),
+    detail: t('main.quit.activeWorkDetail'),
+  }
 }
 
-/** The three-button confirmation for a daemon whose state could not be read. */
-export const UNKNOWN_STATE_CONFIRMATION: QuitConfirmation = {
-  type: 'warning',
-  buttons: ['Stop and quit', 'Leave running and quit', 'Cancel'],
-  cancelId: 2,
-  message: 'Could not check whether background work is running.',
-  detail:
-    'Stopping the background service could interrupt active sessions or routines.',
+/** Builds the three-button confirmation for a daemon whose state could not be read. */
+export function buildUnknownStateConfirmation(
+  locale: SupportedLocale = DEFAULT_LOCALE,
+): QuitConfirmation {
+  const t = createTranslator(locale)
+  return {
+    type: 'warning',
+    buttons: [
+      t('main.quit.stopAndQuit'),
+      t('main.quit.leaveRunningAndQuit'),
+      t('main.quit.cancel'),
+    ],
+    cancelId: 2,
+    message: t('main.quit.unknownStateMessage'),
+    detail: t('main.quit.unknownStateDetail'),
+  }
 }
+
+/** The two-button confirmation for work that is still running (English default). */
+export const ACTIVE_WORK_CONFIRMATION: QuitConfirmation =
+  buildActiveWorkConfirmation(DEFAULT_LOCALE)
+
+/** The three-button confirmation for a daemon whose state could not be read (English default). */
+export const UNKNOWN_STATE_CONFIRMATION: QuitConfirmation =
+  buildUnknownStateConfirmation(DEFAULT_LOCALE)
 
 /**
  * Whether this quit may go ahead. `true` means the caller may end the app; `false` means the
@@ -69,6 +98,7 @@ export async function confirmAndStopBeforeQuit(
     return true
   }
 
+  const locale = deps.locale ?? DEFAULT_LOCALE
   const state = await deps.inspectWork().catch((): DaemonWorkState => 'unknown')
   if (state === 'unknown') {
     // Nothing to stop: the daemon is already gone, so this quit loses nothing.
@@ -77,15 +107,16 @@ export async function confirmAndStopBeforeQuit(
       await deps.dispose()
       return true
     }
-    const choice = await deps.ask(UNKNOWN_STATE_CONFIRMATION)
-    if (choice.response === UNKNOWN_STATE_CONFIRMATION.cancelId) return false
+    const confirmation = buildUnknownStateConfirmation(locale)
+    const choice = await deps.ask(confirmation)
+    if (choice.response === confirmation.cancelId) return false
     if (choice.response === 1) {
       // Leave running and quit: the daemon stays, the app goes.
       await deps.dispose()
       return true
     }
   } else if (state === 'active-work') {
-    const choice = await deps.ask(ACTIVE_WORK_CONFIRMATION)
+    const choice = await deps.ask(buildActiveWorkConfirmation(locale))
     if (choice.response !== 0) return false
   }
 

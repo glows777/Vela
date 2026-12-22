@@ -8,6 +8,7 @@ import type {
   HerdrModelChangeResult,
   HerdrModelState,
 } from '../../shared/herdr.ts'
+import { getMainTranslator } from '../i18n.ts'
 import { isRecord } from './model.ts'
 
 const MAX_TERMINAL_LENGTH = 256
@@ -130,7 +131,7 @@ export async function dispatchHerdrModelRequest(
     return {
       ok: false,
       code: 'failed',
-      message: 'Herdr model control service is unavailable.',
+      message: getMainTranslator()('main.herdr.model.serviceUnavailable'),
     }
   }
   return service.apply(input)

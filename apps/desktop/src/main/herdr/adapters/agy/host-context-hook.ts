@@ -29,6 +29,7 @@ import type {
   HerdrAgyHostContextHookResult,
   HerdrAgyHostContextHookStatus,
 } from '../../../../shared/herdr-machines.ts'
+import { getMainTranslator } from '../../../i18n.ts'
 import { VELA_DESKTOP_HOST_CONTEXT } from '../../host-context.ts'
 import { readLocalBoundedNoFollow } from '../../safe-fs.ts'
 
@@ -210,6 +211,7 @@ function inspectPluginDir(
   pluginDir: string,
   platform: NodeJS.Platform,
 ): HerdrAgyHostContextHookStatus {
+  const t = getMainTranslator()
   const base: Pick<HerdrAgyHostContextHookStatus, 'path' | 'pluginVersion'> = {
     path: pluginDir,
     pluginVersion: AGY_HOST_CONTEXT_PLUGIN_VERSION,
@@ -224,8 +226,7 @@ function inspectPluginDir(
       ...base,
       state: 'unmanaged',
       installedVersion: null,
-      detail:
-        'The Antigravity plugins parent path is a symlink or non-directory; Vela will not modify it.',
+      detail: t('main.herdr.agyPlugin.parentInvalid'),
     }
   }
 
@@ -238,8 +239,7 @@ function inspectPluginDir(
       ...base,
       state: 'unmanaged',
       installedVersion: null,
-      detail:
-        'A custom file or symlink already exists at this plugin path; Vela will not modify it.',
+      detail: t('main.herdr.agyPlugin.customExists'),
     }
   }
 
@@ -254,8 +254,7 @@ function inspectPluginDir(
       ...base,
       state: 'unmanaged',
       installedVersion: null,
-      detail:
-        'A manually managed plugin already exists at this path; Vela will not overwrite or remove it.',
+      detail: t('main.herdr.agyPlugin.manualExists'),
     }
   }
 
@@ -293,8 +292,7 @@ function inspectPluginDir(
       ...base,
       state: 'unmanaged',
       installedVersion: null,
-      detail:
-        'A manually managed plugin already exists at this path; Vela will not overwrite or remove it.',
+      detail: t('main.herdr.agyPlugin.manualExists'),
     }
   }
 
@@ -325,7 +323,7 @@ export function getAgyHostContextHookStatus(
       pluginVersion: AGY_HOST_CONTEXT_PLUGIN_VERSION,
       state: 'unmanaged',
       installedVersion: null,
-      detail: 'Could not inspect Antigravity plugin directory.',
+      detail: getMainTranslator()('main.herdr.agyPlugin.inspectFailed'),
     }
   }
 }

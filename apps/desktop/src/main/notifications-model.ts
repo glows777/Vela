@@ -1,5 +1,10 @@
 import type { RuntimeEvent, VelaRuntime } from '@glows777/vela'
 import type { NotificationStyle, Session } from '../shared/bridge.ts'
+import {
+  createTranslator,
+  DEFAULT_LOCALE,
+  type SupportedLocale,
+} from '../shared/i18n/index.ts'
 import type {
   NotificationHudEngine,
   NotificationHudState,
@@ -106,6 +111,7 @@ export function resolveNotificationPayload(input: {
   activeSessionId?: string | null
   assistantPreview?: string
   suppressed?: boolean
+  locale?: SupportedLocale
 }): DesktopNotificationPayload | undefined {
   if (!isProjectAlertSession(input.session)) return undefined
   const viewingTargetSession =
@@ -116,9 +122,10 @@ export function resolveNotificationPayload(input: {
         input.activeSessionId === input.session.sessionId)
   if (input.suppressed || viewingTargetSession) return undefined
 
+  const t = createTranslator(input.locale ?? DEFAULT_LOCALE)
   const titleBase =
     input.session.task.trim() ||
-    (input.session.channel === 'lark' ? 'Lark session' : 'Vela')
+    (input.session.channel === 'lark' ? t('main.notify.larkSession') : 'Vela')
   const driverEngine = input.session.engine?.driver
     ? resolveHudEngine(input.session.engine.driver)
     : 'vela'
@@ -126,16 +133,16 @@ export function resolveNotificationPayload(input: {
     driverEngine === 'shell' ? 'vela' : driverEngine
   const subtitle =
     input.session.channel === 'lark'
-      ? 'Vela Project · Lark'
-      : 'Vela Project · Local'
+      ? t('main.notify.projectLark')
+      : t('main.notify.projectLocal')
 
   if (input.event.type === 'approval_requested') {
     const body =
       formatNotificationPreview(
         input.session.pendingApproval?.question || input.event.summary || '',
-      ) || 'Needs your confirmation to continue'
+      ) || t('main.notify.approvalFallback')
     return {
-      title: `Waiting on you · ${titleBase}`,
+      title: t('main.notify.waitingTitle', { title: titleBase }),
       cardTitle: titleBase,
       body,
       subtitle,
@@ -153,7 +160,7 @@ export function resolveNotificationPayload(input: {
       return {
         title: titleBase,
         cardTitle: titleBase,
-        body: preview || 'Finished and ready to review.',
+        body: preview || t('main.notify.completedFallback'),
         subtitle,
         engine,
         state: 'done',
@@ -165,9 +172,9 @@ export function resolveNotificationPayload(input: {
       const body =
         formatNotificationPreview(
           input.event.error || input.session.lastFailure?.message || '',
-        ) || 'A run stopped and needs attention.'
+        ) || t('main.notify.failedFallback')
       return {
-        title: `Stopped with error · ${titleBase}`,
+        title: t('main.notify.failedTitle', { title: titleBase }),
         cardTitle: titleBase,
         body,
         subtitle,
@@ -210,11 +217,11 @@ function readSessionAssistantPreview(
     .catch(() => undefined)
 }
 
-/** Pure Node notification controller supporting active-session suppression, live reply previews, and pluggable presenters. */
-export function createNotificationLifecycleController(options: {
+export type NotificationLifecycleOptions = {
   onNavigateSession: (sessionId: string, channel: string) => void
   present: DesktopNotificationPresenter
   getStyle?: () => NotificationStyle
+  getLocale?: () => SupportedLocale
   getRuntime?: () => VelaRuntime | undefined
   isWindowFocused?: () => boolean
   isMuted?: () => boolean
@@ -224,7 +231,12 @@ export function createNotificationLifecycleController(options: {
   ) => Promise<string | undefined> | string | undefined
   previewTimeoutMs?: number
   env?: Record<string, string | undefined>
-}): DesktopNotificationController {
+}
+
+/** Pure Node notification controller supporting active-session suppression, live reply previews, and pluggable presenters. */
+export function createNotificationLifecycleController(
+  options: NotificationLifecycleOptions,
+): DesktopNotificationController {
   const activeCleanups = new Set<() => void>()
   const assistantPreviews = new Map<string, string>()
   let activeSessionIds = new Set<string>()
@@ -290,6 +302,7 @@ export function createNotificationLifecycleController(options: {
         windowFocused,
         activeSessionIds,
         suppressed,
+        locale: options.getLocale?.(),
       })
       if (!basePayload) return
 

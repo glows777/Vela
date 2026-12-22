@@ -20,6 +20,7 @@ import {
   type VelaUiRenderResult,
   type VelaUiTree,
 } from '../../shared/intelligent-ui/types.ts'
+import { getMainTranslator } from '../i18n.ts'
 import type {
   WorkerRequestMessage,
   WorkerResponseMessage,
@@ -414,19 +415,19 @@ export function createIntelligentUiPool(
     }
   }
 
+  const disabledResult = (instanceId: string): VelaUiRenderResult => ({
+    instanceId,
+    status: 'disabled',
+    tree: null,
+    error: {
+      code: 'disabled',
+      message: getMainTranslator()('main.iui.disabled'),
+    },
+  })
+
   return {
     async render(input: VelaUiRenderInput): Promise<VelaUiRenderResult> {
-      if (disabled) {
-        return {
-          instanceId: input.instanceId,
-          status: 'disabled',
-          tree: null,
-          error: {
-            code: 'disabled',
-            message: 'Intelligent UI is disabled (VELA_INTELLIGENT_UI=off).',
-          },
-        }
-      }
+      if (disabled) return disabledResult(input.instanceId)
       if (disposed) {
         return {
           instanceId: input.instanceId,
@@ -434,7 +435,7 @@ export function createIntelligentUiPool(
           tree: null,
           error: {
             code: 'worker_crashed',
-            message: 'Intelligent UI pool has been disposed.',
+            message: getMainTranslator()('main.iui.disposed'),
           },
         }
       }
@@ -523,7 +524,7 @@ export function createIntelligentUiPool(
           tree: null,
           error: {
             code: 'worker_crashed',
-            message: 'Unexpected response from Intelligent UI worker.',
+            message: getMainTranslator()('main.iui.unexpectedResponse'),
           },
           autoClosedCount: compiled.autoClosedCount,
           compileMs: compiled.compileMs,
@@ -578,17 +579,7 @@ export function createIntelligentUiPool(
     },
 
     async dispatch(input: VelaUiDispatchInput): Promise<VelaUiRenderResult> {
-      if (disabled) {
-        return {
-          instanceId: input.instanceId,
-          status: 'disabled',
-          tree: null,
-          error: {
-            code: 'disabled',
-            message: 'Intelligent UI is disabled (VELA_INTELLIGENT_UI=off).',
-          },
-        }
-      }
+      if (disabled) return disabledResult(input.instanceId)
       if (!worker || !latched.has(input.instanceId)) {
         return {
           instanceId: input.instanceId,
@@ -626,7 +617,7 @@ export function createIntelligentUiPool(
           tree: null,
           error: {
             code: 'worker_crashed',
-            message: 'Unexpected response from Intelligent UI worker.',
+            message: getMainTranslator()('main.iui.unexpectedResponse'),
           },
         }
       }

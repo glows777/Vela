@@ -13,6 +13,7 @@ import type {
   HerdrModelVia,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
+import { getMainTranslator } from '../i18n.ts'
 import type { ParsedScreenModelState } from './adapters/fallback-model-dispatch.ts'
 import { CODEX_TERMINAL_HINT } from './model-catalog.ts'
 import { detectTerminalEngine } from './parsers/normalize.ts'
@@ -24,30 +25,6 @@ const CLAUDE_CTX_SUFFIX_RE = /\[[^\]]+\]$/
 const CLAUDE_LABEL_CTX_RE = /\s*\([^)]*context\)\s*$/i
 
 const CLAUDE_DEFAULT_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
-const CLAUDE_BASE_MODES: readonly HerdrModeChoice[] = [
-  { id: 'default', label: 'Default' },
-  { id: 'acceptEdits', label: 'Accept edits' },
-  { id: 'plan', label: 'Plan' },
-  { id: 'auto', label: 'Auto' },
-]
-const CLAUDE_BYPASS_MODE: HerdrModeChoice = {
-  id: 'bypassPermissions',
-  label: 'Bypass',
-}
-const AGY_MODES: readonly HerdrModeChoice[] = [
-  { id: 'default', label: 'Default' },
-  { id: 'accept-edits', label: 'Accept edits' },
-  { id: 'plan', label: 'Plan' },
-  { id: 'auto', label: 'Auto' },
-]
-const AGY_BEST_OF_N_MODE: HerdrModeChoice = {
-  id: 'best-of-n',
-  label: 'Best-of-N',
-}
-const CODEX_MODES: readonly HerdrModeChoice[] = [
-  { id: 'default', label: 'Default' },
-  { id: 'plan', label: 'Plan' },
-]
 
 export type TranscriptModelMeta = {
   model?: string
@@ -75,8 +52,13 @@ export function validateGateTerminal(
 ):
   | { ok: true; via: HerdrModelVia }
   | { ok: false; code: HerdrModelChangeErrorCode; message: string } {
+  const t = getMainTranslator()
   if (!isLiveTerminal(live)) {
-    return { ok: false, code: 'stale', message: 'Terminal is not running.' }
+    return {
+      ok: false,
+      code: 'stale',
+      message: t('main.herdr.model.terminalNotRunning'),
+    }
   }
   const engine = detectTerminalEngine(toBindingTerminal(live))
   if (!isSupportedVia(engine)) {
@@ -90,7 +72,7 @@ export function validateGateTerminal(
     return {
       ok: false,
       code: 'stale',
-      message: 'Active agent process changed; refresh and try again.',
+      message: t('main.herdr.model.processChanged'),
     }
   }
   return { ok: true, via: engine }
@@ -101,21 +83,22 @@ export function checkIdleStatus(
 ): { code: HerdrModelChangeErrorCode; message: string } | null {
   const status = live.status?.state
   if (status === 'idle' || status === 'done') return null
+  const t = getMainTranslator()
   if (status === 'working') {
     return {
       code: 'busy',
-      message: 'Agent is busy. Wait for the current turn to finish.',
+      message: t('main.herdr.model.agentBusy'),
     }
   }
   if (status === 'blocked') {
     return {
       code: 'blocked',
-      message: 'Agent is waiting for approval or input.',
+      message: t('main.herdr.model.agentBlocked'),
     }
   }
   return {
     code: 'busy',
-    message: 'Agent is not idle yet. Wait a moment and try again.',
+    message: t('main.herdr.model.agentNotIdle'),
   }
 }
 
@@ -308,17 +291,43 @@ function modesFor(
   via: HerdrModelVia,
   currentMode: string | null,
 ): HerdrModeChoice[] {
+  const t = getMainTranslator()
   if (via === 'claude') {
-    const modes = [...CLAUDE_BASE_MODES]
-    if (currentMode === 'bypassPermissions') modes.push(CLAUDE_BYPASS_MODE)
+    const modes: HerdrModeChoice[] = [
+      { id: 'default', label: t('main.herdr.model.mode.default') },
+      { id: 'acceptEdits', label: t('main.herdr.model.mode.acceptEdits') },
+      { id: 'plan', label: t('main.herdr.model.mode.plan') },
+      { id: 'auto', label: t('main.herdr.model.mode.auto') },
+    ]
+    if (currentMode === 'bypassPermissions') {
+      modes.push({
+        id: 'bypassPermissions',
+        label: t('main.herdr.model.mode.bypass'),
+      })
+    }
     return modes
   }
   if (via === 'agy') {
-    const modes = [...AGY_MODES]
-    if (currentMode === 'best-of-n') modes.push(AGY_BEST_OF_N_MODE)
+    const modes: HerdrModeChoice[] = [
+      { id: 'default', label: t('main.herdr.model.mode.default') },
+      { id: 'accept-edits', label: t('main.herdr.model.mode.acceptEdits') },
+      { id: 'plan', label: t('main.herdr.model.mode.plan') },
+      { id: 'auto', label: t('main.herdr.model.mode.auto') },
+    ]
+    if (currentMode === 'best-of-n') {
+      modes.push({
+        id: 'best-of-n',
+        label: t('main.herdr.model.mode.bestOfN'),
+      })
+    }
     return modes
   }
-  if (via === 'codex') return [...CODEX_MODES]
+  if (via === 'codex') {
+    return [
+      { id: 'default', label: t('main.herdr.model.mode.default') },
+      { id: 'plan', label: t('main.herdr.model.mode.plan') },
+    ]
+  }
   return []
 }
 
@@ -491,16 +500,17 @@ export function classifySendError(
   error: unknown,
   live: HerdrTerminal | null,
 ): { code: HerdrModelChangeErrorCode; message: string } {
+  const t = getMainTranslator()
   if (live?.status?.state === 'working') {
     return {
       code: 'busy',
-      message: 'Agent is busy. Wait for the current turn to finish.',
+      message: t('main.herdr.model.agentBusy'),
     }
   }
   if (live?.status?.state === 'blocked') {
     return {
       code: 'blocked',
-      message: 'Agent is waiting for approval or input.',
+      message: t('main.herdr.model.agentBlocked'),
     }
   }
   const msg = error instanceof Error ? error.message : String(error)
@@ -510,14 +520,14 @@ export function classifySendError(
   ) {
     return {
       code: 'busy',
-      message: 'Agent is busy. Wait for the current turn to finish.',
+      message: t('main.herdr.model.agentBusy'),
     }
   }
   if (/\bblocked\b/i.test(msg)) {
     return {
       code: 'blocked',
-      message: 'Agent is waiting for approval or input.',
+      message: t('main.herdr.model.agentBlocked'),
     }
   }
-  return { code: 'failed', message: msg || 'Failed to send model command.' }
+  return { code: 'failed', message: msg || t('main.herdr.model.sendFailed') }
 }

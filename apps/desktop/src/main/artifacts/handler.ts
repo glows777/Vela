@@ -190,6 +190,7 @@ function encodeUtf8Bytes(text: string): Uint8Array {
 
 function parseRawArtifactUrl(rawUrl: string): ParsedArtifactUrl {
   if (!rawUrl.toLowerCase().startsWith(SCHEME_PREFIX)) {
+    // i18n-ignore: internal vela-artifact:// protocol validation status text
     return { ok: false, status: 400, message: 'Unsupported scheme' }
   }
   const rest = rawUrl.slice(SCHEME_PREFIX.length)
@@ -205,6 +206,7 @@ function parseRawArtifactUrl(rawUrl: string): ParsedArtifactUrl {
     rawAuthority.includes(':') ||
     rawAuthority.includes('\\')
   ) {
+    // i18n-ignore: internal vela-artifact:// protocol validation status text
     return { ok: false, status: 404, message: 'Invalid artifact authority' }
   }
 
@@ -217,6 +219,7 @@ function parseRawArtifactUrl(rawUrl: string): ParsedArtifactUrl {
         return {
           ok: false,
           status: 403,
+          // i18n-ignore: internal vela-artifact:// protocol validation status text
           message: 'Forbidden empty path segment',
         }
       }
@@ -224,6 +227,7 @@ function parseRawArtifactUrl(rawUrl: string): ParsedArtifactUrl {
         return {
           ok: false,
           status: 403,
+          // i18n-ignore: internal vela-artifact:// protocol validation status text
           message: 'Forbidden encoded separator or NUL in artifact path',
         }
       }
@@ -234,6 +238,7 @@ function parseRawArtifactUrl(rawUrl: string): ParsedArtifactUrl {
         return {
           ok: false,
           status: 400,
+          // i18n-ignore: internal vela-artifact:// protocol validation status text
           message: 'Malformed percent-encoding in artifact path',
         }
       }
@@ -247,6 +252,7 @@ function parseRawArtifactUrl(rawUrl: string): ParsedArtifactUrl {
         return {
           ok: false,
           status: 403,
+          // i18n-ignore: internal vela-artifact:// protocol validation status text
           message: 'Path traversal is forbidden in artifact URLs',
         }
       }
@@ -257,6 +263,7 @@ function parseRawArtifactUrl(rawUrl: string): ParsedArtifactUrl {
   try {
     parsed = new URL(rawUrl)
   } catch {
+    // i18n-ignore: internal vela-artifact:// protocol validation status text
     return { ok: false, status: 400, message: 'Malformed artifact URL' }
   }
   if (
@@ -265,11 +272,13 @@ function parseRawArtifactUrl(rawUrl: string): ParsedArtifactUrl {
     parsed.password !== '' ||
     parsed.port !== ''
   ) {
+    // i18n-ignore: internal vela-artifact:// protocol validation status text
     return { ok: false, status: 404, message: 'Invalid artifact URL' }
   }
 
   const token = parsed.hostname.toLowerCase()
   if (!isValidArtifactToken(token)) {
+    // i18n-ignore: internal vela-artifact:// protocol validation status text
     return { ok: false, status: 404, message: 'Unknown artifact token' }
   }
 
@@ -286,6 +295,7 @@ function parseRawArtifactUrl(rawUrl: string): ParsedArtifactUrl {
       return {
         ok: false,
         status: 400,
+        // i18n-ignore: internal vela-artifact:// protocol validation status text
         message: 'Malformed percent-encoding in artifact path',
       }
     }
@@ -297,6 +307,7 @@ function parseRawArtifactUrl(rawUrl: string): ParsedArtifactUrl {
     return {
       ok: false,
       status: 403,
+      // i18n-ignore: internal vela-artifact:// protocol validation status text
       message: 'Path traversal is forbidden in artifact URLs',
     }
   }

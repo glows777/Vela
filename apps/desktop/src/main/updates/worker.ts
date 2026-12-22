@@ -23,6 +23,15 @@ import {
 import { copyStagedArtifact, download, stageDesktop } from './installer.ts'
 
 const MAX_STAGED_ENVELOPE_BYTES = 1024 * 1024
+const SWITCH_IN_PROGRESS_FALLBACK =
+  'Switch in progress. Cancellation is no longer available.'
+const UPDATE_CANCELLED_FALLBACK = 'Update cancelled.'
+const workerSwitchInProgressMessage =
+  process.env.VELA_UPDATE_MSG_SWITCHING || SWITCH_IN_PROGRESS_FALLBACK
+const workerCancelledMessage =
+  process.env.VELA_UPDATE_MSG_CANCELLED || UPDATE_CANCELLED_FALLBACK
+delete process.env.VELA_UPDATE_MSG_SWITCHING
+delete process.env.VELA_UPDATE_MSG_CANCELLED
 
 function report(value: WorkerProgress) {
   if (process.connected) process.send?.(value)
@@ -140,7 +149,7 @@ async function main() {
     ) {
       report({
         phase: 'switching',
-        message: 'Switch in progress. Cancellation is no longer available.',
+        message: workerSwitchInProgressMessage,
       })
     }
   })
@@ -299,7 +308,7 @@ main()
     const cancelled = error instanceof Error && error.name === 'AbortError'
     report({
       phase: cancelled ? 'cancelled' : 'failed',
-      message: cancelled ? 'Update cancelled.' : message,
+      message: cancelled ? workerCancelledMessage : message,
     })
     console.error(message)
     process.exitCode = 1

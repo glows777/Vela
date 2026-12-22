@@ -11,6 +11,11 @@ import type { RuntimeEvent } from '@glows777/vela'
 import tokens from '../../design/tokens.json'
 import type { Message } from '../shared/bridge.ts'
 import { normalizeHerdrEngine } from '../shared/herdr.ts'
+import {
+  createTranslator,
+  DEFAULT_LOCALE,
+  type SupportedLocale,
+} from '../shared/i18n/index.ts'
 import type {
   NotificationHudCardPayload,
   NotificationHudEngine,
@@ -145,16 +150,18 @@ export function resolveHudEngine(raw?: string | null): NotificationHudEngine {
 export function hudEngineDisplayName(
   engine: NotificationHudEngine,
   raw?: string | null,
+  locale: SupportedLocale = DEFAULT_LOCALE,
 ): string {
   if (engine !== 'shell') return HUD_ENGINE_LABELS[engine]
+  const shellLabel = createTranslator(locale)('main.hud.engine.shell')
   const trimmed = raw?.trim() ?? ''
-  if (!trimmed) return HUD_ENGINE_LABELS.shell
+  if (!trimmed) return shellLabel
   const normalized = normalizeHerdrEngine(trimmed)
   if (
     SHELL_ENGINE_NAMES.has(trimmed.toLowerCase()) ||
     (normalized && SHELL_ENGINE_NAMES.has(normalized))
   ) {
-    return HUD_ENGINE_LABELS.shell
+    return shellLabel
   }
   return normalized ?? trimmed
 }
@@ -174,10 +181,14 @@ export function stripHudTitlePrefix(rawTitle: string): string {
   return current || trimmed
 }
 
-export function defaultHudStateLabel(state: NotificationHudState): string {
-  if (state === 'done') return 'Finished'
-  if (state === 'error') return 'Error'
-  return 'Needs input'
+export function defaultHudStateLabel(
+  state: NotificationHudState,
+  locale: SupportedLocale = DEFAULT_LOCALE,
+): string {
+  const t = createTranslator(locale)
+  if (state === 'done') return t('main.hud.state.done')
+  if (state === 'error') return t('main.hud.state.error')
+  return t('main.hud.state.blocked')
 }
 
 /** Strips markdown formatting and HTML tags into a compact single-block plain-text preview. */
@@ -508,6 +519,24 @@ export class NotificationHudStore {
     if (idx < 0) return undefined
     const [removed] = this.items.splice(idx, 1)
     return removed ? this.toPayload(removed) : undefined
+  }
+
+  relabelStates(locale: SupportedLocale): void {
+    for (const item of this.items) {
+      item.stateLabel = defaultHudStateLabel(item.state, locale)
+    }
+  }
+
+  resumeAll(nowMs = this.nowFn()): boolean {
+    this.advanceTimers(nowMs)
+    let resumed = false
+    for (const item of this.items) {
+      if (!item.paused) continue
+      item.paused = false
+      item.lastTickMs = nowMs
+      resumed = true
+    }
+    return resumed
   }
 
   clear(): NotificationHudCardPayload[] {

@@ -15,6 +15,7 @@ import type {
   HerdrTranscriptState,
 } from '../../shared/herdr.ts'
 import { extractLatestAssistantPreview } from '../notification-hud-model.ts'
+import { isGenericApprovalTitle } from './approval-parser.ts'
 import { getHerdrApproval } from './approval-service.ts'
 import { createHerdrAssistantImageReader } from './assistant-images.ts'
 import { createHerdrAttachmentImageReader } from './attachment-images.ts'
@@ -238,11 +239,8 @@ export function createHerdrRuntime(
       const approval = await getHerdrApproval(client, terminal.address)
       if (!approval) return undefined
       const parsedTitle = approval.parsed.title.trim()
-      const isGeneric =
-        parsedTitle === 'Approval required' ||
-        parsedTitle === 'Agent needs an answer' ||
-        parsedTitle === 'Authentication required'
-      if (parsedTitle && !isGeneric) return parsedTitle
+      if (parsedTitle && !isGenericApprovalTitle(parsedTitle))
+        return parsedTitle
       return terminal.status?.msg?.trim() || parsedTitle || undefined
     }
     return undefined

@@ -137,9 +137,56 @@ type SimpleMessageKey =
   | "common.status.unread" | "common.status.working" | "common.system" | "common.thinking.high"
   | "common.thinking.low" | "common.thinking.max" | "common.thinking.medium"
   | "common.thinking.minimal" | "common.thinking.off" | "common.thinking.xhigh" | "common.you"
-  | "nav.accent.pickColor" | "nav.accent.swatch.amber" | "nav.accent.swatch.blue"
-  | "nav.accent.swatch.burgundy" | "nav.accent.swatch.iris" | "nav.accent.swatch.pine"
-  | "nav.boot.connecting" | "nav.boot.errorHint" | "nav.boot.hostError" | "nav.boot.restoreError"
+  | "main.about.description" | "main.daemon.reconnecting" | "main.daemon.reconnectingRetry"
+  | "main.dialog.anotherInstanceBody" | "main.dialog.anotherInstanceTitle"
+  | "main.dialog.chooseFiles" | "main.dialog.chooseFolder" | "main.dialog.devStillWorking"
+  | "main.dialog.ok" | "main.dialog.openButton" | "main.dialog.openLinkErrorTitle"
+  | "main.herdr.agyPlugin.customExists" | "main.herdr.agyPlugin.inspectFailed"
+  | "main.herdr.agyPlugin.manualExists" | "main.herdr.agyPlugin.parentInvalid"
+  | "main.herdr.approval.authRequired" | "main.herdr.approval.needsAnswer"
+  | "main.herdr.approval.no" | "main.herdr.approval.required" | "main.herdr.approval.yes"
+  | "main.herdr.model.agentBlocked" | "main.herdr.model.agentBusy" | "main.herdr.model.agentNotIdle"
+  | "main.herdr.model.mode.acceptEdits" | "main.herdr.model.mode.auto"
+  | "main.herdr.model.mode.bestOfN" | "main.herdr.model.mode.bypass"
+  | "main.herdr.model.mode.default" | "main.herdr.model.mode.plan"
+  | "main.herdr.model.processChanged" | "main.herdr.model.screenEmpty"
+  | "main.herdr.model.sendFailed" | "main.herdr.model.serviceUnavailable"
+  | "main.herdr.model.terminalNotRunning" | "main.herdr.sideChat.agyDismissed"
+  | "main.herdr.sideChat.agyNoText" | "main.herdr.sideChat.agyUnreadableJson"
+  | "main.herdr.sideChat.cancelled" | "main.herdr.sideChat.claudeEmpty"
+  | "main.herdr.sideChat.claudeNoText" | "main.herdr.sideChat.claudeUnreadableJson"
+  | "main.herdr.sideChat.codexNoText" | "main.herdr.sideChat.piNoText"
+  | "main.herdr.sideChat.serviceUnavailable" | "main.herdr.sideChat.timedOut"
+  | "main.herdr.sideChat.velaNoText" | "main.herdr.sideChat.velaRequiresBinding"
+  | "main.herdrNotify.blockedFallback" | "main.herdrNotify.errorFallback"
+  | "main.herdrNotify.finishedFallback" | "main.hud.dismissAria" | "main.hud.dismissTitle"
+  | "main.hud.engine.shell" | "main.hud.state.blocked" | "main.hud.state.done"
+  | "main.hud.state.error" | "main.hud.windowTitle" | "main.iui.disabled" | "main.iui.disposed"
+  | "main.iui.unexpectedResponse" | "main.menu.actualSize" | "main.menu.bringAllToFront"
+  | "main.menu.checkUpdates" | "main.menu.closeWindow" | "main.menu.copy" | "main.menu.cut"
+  | "main.menu.edit" | "main.menu.file" | "main.menu.forceReload" | "main.menu.githubRepository"
+  | "main.menu.help" | "main.menu.hideOthers" | "main.menu.minimize" | "main.menu.paste"
+  | "main.menu.quit" | "main.menu.redo" | "main.menu.reload" | "main.menu.selectAll"
+  | "main.menu.services" | "main.menu.settings" | "main.menu.showAll" | "main.menu.toggleDevTools"
+  | "main.menu.toggleFullScreen" | "main.menu.undo" | "main.menu.velaWebsite" | "main.menu.view"
+  | "main.menu.window" | "main.menu.zoom" | "main.menu.zoomIn" | "main.menu.zoomOut"
+  | "main.notify.approvalFallback" | "main.notify.completedFallback" | "main.notify.failedFallback"
+  | "main.notify.larkSession" | "main.notify.projectLark" | "main.notify.projectLocal"
+  | "main.quit.activeWorkDetail" | "main.quit.activeWorkMessage" | "main.quit.cancel"
+  | "main.quit.leaveRunningAndQuit" | "main.quit.stopAndQuit" | "main.quit.stopFailed"
+  | "main.quit.unknownStateDetail" | "main.quit.unknownStateMessage"
+  | "main.tailscale.commandFailed" | "main.tailscale.notFound" | "main.tailscale.timeout"
+  | "main.tray.daemonOffline" | "main.tray.hideVela" | "main.tray.larkConnecting"
+  | "main.tray.larkError" | "main.tray.larkOff" | "main.tray.larkOn" | "main.tray.larkSession"
+  | "main.tray.quitVela" | "main.tray.showVela" | "main.tray.statusIdle" | "main.tray.statusOffline"
+  | "main.tray.untitledSession" | "main.tray.waitingFallback" | "main.tray.waitingHeader"
+  | "main.updates.available" | "main.updates.cachedHint" | "main.updates.cancelled"
+  | "main.updates.checking" | "main.updates.downloading" | "main.updates.idle"
+  | "main.updates.notRunning" | "main.updates.savingDrafts" | "main.updates.switchInProgress"
+  | "main.updates.unknownVersion" | "main.updates.upToDate" | "nav.accent.pickColor"
+  | "nav.accent.swatch.amber" | "nav.accent.swatch.blue" | "nav.accent.swatch.burgundy"
+  | "nav.accent.swatch.iris" | "nav.accent.swatch.pine" | "nav.boot.connecting"
+  | "nav.boot.errorHint" | "nav.boot.hostError" | "nav.boot.restoreError"
   | "nav.header.hideSessions" | "nav.header.hideThreads" | "nav.header.newMainSession"
   | "nav.header.projectSettings" | "nav.header.showSessions" | "nav.header.showSidebar"
   | "nav.header.showThreads" | "nav.header.toggleInspector" | "nav.home.activeAndRecent"
@@ -330,6 +377,26 @@ interface ParameterizedMessageParams {
   readonly "common.drawer.widthError": { readonly action: string | number; readonly label: string | number }
   readonly "common.drawer.widthErrorDetail": { readonly action: string | number; readonly detail: string | number; readonly label: string | number }
   readonly "common.project.larkUnnamed": { readonly suffix: string | number }
+  readonly "main.about.licenseLine": { readonly homepage: string | number; readonly license: string | number }
+  readonly "main.daemon.disconnectedWithError": { readonly detail: string | number }
+  readonly "main.dialog.openLinkErrorBody": { readonly detail: string | number; readonly url: string | number }
+  readonly "main.herdrNotify.authTitle": { readonly label: string | number }
+  readonly "main.herdrNotify.errorTitle": { readonly label: string | number }
+  readonly "main.herdrNotify.finishedTitle": { readonly label: string | number }
+  readonly "main.herdrNotify.needsInputTitle": { readonly label: string | number }
+  readonly "main.herdrNotify.questionTitle": { readonly label: string | number }
+  readonly "main.menu.about": { readonly name: string | number }
+  readonly "main.menu.hide": { readonly name: string | number }
+  readonly "main.menu.quitName": { readonly name: string | number }
+  readonly "main.notify.failedTitle": { readonly title: string | number }
+  readonly "main.notify.waitingTitle": { readonly title: string | number }
+  readonly "main.tray.larkErrorDetail": { readonly detail: string | number }
+  readonly "main.tray.moreWaiting": { readonly count: string | number }
+  readonly "main.tray.refreshFailed": { readonly detail: string | number }
+  readonly "main.tray.statusErrorSessions": { readonly count: number }
+  readonly "main.tray.statusRunning": { readonly count: string | number }
+  readonly "main.tray.statusWaiting": { readonly count: string | number }
+  readonly "main.updates.disabled": { readonly name: string | number }
   readonly "nav.accent.useSwatch": { readonly label: string | number }
   readonly "nav.header.inspectorTitle": { readonly shortcut: string | number }
   readonly "nav.header.previousMainConversations": { readonly count: string | number }

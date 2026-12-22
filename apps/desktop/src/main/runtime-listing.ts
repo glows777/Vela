@@ -629,6 +629,7 @@ export async function listDesktopSessions(
   throw new Error(`Unknown channel: ${channel}`)
 }
 
+import type { SupportedLocale } from '../shared/i18n/index.ts'
 import { projectEngines } from './engine-selection.ts'
 
 export async function listDesktopProjects(rt: VelaRuntime): Promise<Project[]> {
@@ -677,6 +678,7 @@ export async function fetchDesktopTraySnapshot(
   rt: VelaRuntime,
   pinnedWorkspaces: readonly string[] = [],
   throughSeq?: number,
+  locale?: SupportedLocale,
 ): Promise<TraySnapshot> {
   const [settings, ctx] = await Promise.all([
     rt.settings.get(),
@@ -704,6 +706,7 @@ export async function fetchDesktopTraySnapshot(
     larkEnabled,
     larkConnected: Boolean(larkEnabled && larkStatus?.connected),
     ...(larkError ? { larkError } : {}),
+    ...(locale ? { locale } : {}),
   })
 }
 
