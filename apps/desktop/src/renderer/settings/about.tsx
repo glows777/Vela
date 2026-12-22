@@ -36,6 +36,10 @@ export function About({ settings }: { settings: SettingsState }) {
   const rawService = useServiceBuild()
   const service = rawService ?? 'Checking…'
   const info = settings.appInfo ?? FALLBACK_APP_INFO
+  const description =
+    !info.description || info.description === FALLBACK_APP_INFO.description
+      ? t('main.about.description')
+      : info.description
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState('')
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -120,7 +124,7 @@ export function About({ settings }: { settings: SettingsState }) {
           <h3 className={aboutStyles.appName}>{info.name}</h3>
           <span className={aboutStyles.versionBadge}>v{info.version}</span>
         </div>
-        <p className={aboutStyles.tagline}>{info.description}</p>
+        <p className={aboutStyles.tagline}>{description}</p>
         <p className={aboutStyles.legal}>
           {t('settings.about.license', {
             copyright: info.copyright,
