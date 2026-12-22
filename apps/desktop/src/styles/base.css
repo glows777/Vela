@@ -65,11 +65,16 @@
     -moz-osx-font-smoothing: auto;
   }
 
-  :lang(zh) {
+  /* Scope language sans stacks strictly to `:root` (or elements explicitly declaring `lang=`)
+     so inherited `<html lang="zh-Hans">` never hijacks descendants inside `.xterm-rows` or
+     `font-mono` code blocks back to proportional sans-serif. */
+  :root:lang(zh),
+  [lang|="zh" i] {
     font-family: var(--vela-family-sans-zh);
   }
 
-  :lang(ja) {
+  :root:lang(ja),
+  [lang|="ja" i] {
     font-family: var(--vela-family-sans-ja);
   }
 

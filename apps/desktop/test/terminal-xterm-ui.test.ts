@@ -2501,3 +2501,102 @@ test('late bundled-font completion past the 200ms attach timeout still refreshes
     await script.dispose()
   }
 }, 60_000)
+
+test('zh-Hans and ja html lang keep monospace font inheritance intact inside xterm rows/spans and font-mono code spans (#1159)', async () => {
+  const script = await installSwitchScrollHarness(page, {
+    terminals: [makeHerdrAgentTerminal('t-zh-font', 'ZH Font Agent', 120, 30)],
+    profileFontSize: 16,
+    initialDataByTerminal: {
+      't-zh-font':
+        '\u001b[34mduplex-ai-extension\u001b[0m \u001b[35mmain\u001b[0m Waiting for application startup\r\n',
+    },
+  })
+  const pageErrors: string[] = []
+  const onPageError = (err: Error) => pageErrors.push(err.message)
+  page.on('pageerror', onPageError)
+
+  try {
+    await openRenderer()
+    const sidebar = page.getByRole('complementary', { name: 'Sidebar' })
+    await sidebar.getByRole('button', { name: /ZH Font Agent/ }).click()
+    await page.getByText('Ready on t-zh-font', { exact: true }).waitFor()
+
+    const viewModeGroup = page.getByRole('radiogroup', { name: 'View mode' })
+    await viewModeGroup.getByText('Terminal', { exact: true }).click()
+    const pane = page.locator(
+      '[data-terminal-pane="true"][data-terminal-address="t-zh-font"][data-terminal-status="attached"]',
+    )
+    await pane.waitFor()
+    await settleFrames(page)
+
+    const metrics = await page.evaluate(() => {
+      const prevLang = document.documentElement.lang
+      const probe = document.createElement('div')
+      probe.innerHTML =
+        '<pre class="font-mono"><code><span>const x = 1;</span></code></pre>' +
+        '<p class="zh-explicit" lang="zh">中文样本</p>' +
+        '<p class="ja-explicit" lang="ja">日本語サンプル</p>'
+      document.body.appendChild(probe)
+
+      const measure = (htmlLang: string) => {
+        document.documentElement.lang = htmlLang
+        const rows = document.querySelector(
+          '[data-terminal-pane="true"] .xterm-rows',
+        ) as HTMLElement | null
+        const row = rows?.querySelector(':scope > div') as HTMLElement | null
+        const span = row?.querySelector('span') as HTMLElement | null
+        const codeSpan = probe.querySelector('code > span') as HTMLElement
+        const zhExplicit = probe.querySelector('.zh-explicit') as HTMLElement
+        const jaExplicit = probe.querySelector('.ja-explicit') as HTMLElement
+        return {
+          rootFont: getComputedStyle(document.documentElement).fontFamily,
+          bodyFont: getComputedStyle(document.body).fontFamily,
+          rowsFont: rows ? getComputedStyle(rows).fontFamily : '',
+          rowFont: row ? getComputedStyle(row).fontFamily : '',
+          spanFont: span ? getComputedStyle(span).fontFamily : '',
+          codeSpanFont: getComputedStyle(codeSpan).fontFamily,
+          zhExplicitFont: getComputedStyle(zhExplicit).fontFamily,
+          jaExplicitFont: getComputedStyle(jaExplicit).fontFamily,
+        }
+      }
+
+      try {
+        return {
+          zh: measure('zh-Hans'),
+          ja: measure('ja'),
+          en: measure('en'),
+        }
+      } finally {
+        probe.remove()
+        document.documentElement.lang = prevLang
+      }
+    })
+
+    // Under zh-Hans: root/body resolve --vela-family-sans-zh, while xterm rows/spans & code spans stay monospace.
+    expect(metrics.zh.rootFont).toContain('Microsoft YaHei')
+    expect(metrics.zh.bodyFont).toContain('Microsoft YaHei')
+    expect(metrics.zh.rowsFont).toContain('Geist Mono')
+    expect(metrics.zh.rowFont).toBe(metrics.zh.rowsFont)
+    expect(metrics.zh.spanFont).toBe(metrics.zh.rowsFont)
+    expect(metrics.zh.spanFont).not.toContain('Microsoft YaHei')
+    expect(metrics.zh.codeSpanFont).toContain('Geist Mono')
+    expect(metrics.zh.codeSpanFont).not.toContain('Microsoft YaHei')
+
+    // Under ja: root/body resolve --vela-family-sans-ja, while xterm & code spans still inherit monospace.
+    expect(metrics.ja.rootFont).toContain('Yu Gothic')
+    expect(metrics.ja.bodyFont).toContain('Yu Gothic')
+    expect(metrics.ja.rowFont).toBe(metrics.ja.rowsFont)
+    expect(metrics.ja.spanFont).toBe(metrics.ja.rowsFont)
+    expect(metrics.ja.spanFont).not.toContain('Yu Gothic')
+    expect(metrics.ja.codeSpanFont).toContain('Geist Mono')
+    expect(metrics.ja.codeSpanFont).not.toContain('Yu Gothic')
+
+    // Explicit `lang="zh"` / `lang="ja"` elements (e.g. specimen.tsx) still receive CJK stacks under `lang="en"`.
+    expect(metrics.en.zhExplicitFont).toContain('Microsoft YaHei')
+    expect(metrics.en.jaExplicitFont).toContain('Yu Gothic')
+    expect(pageErrors).toEqual([])
+  } finally {
+    page.off('pageerror', onPageError)
+    await script.dispose()
+  }
+}, 60_000)
