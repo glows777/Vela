@@ -9,6 +9,7 @@ import type {
 } from '../../shared/workspace-inspector.ts'
 import { FilesRichPreview } from '../artifacts/files-rich-preview.tsx'
 import { errorMessage } from '../errors.ts'
+import { useI18n } from '../i18n.tsx'
 import { CopyIcon } from '../ui/copy-icon.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { vela } from '../vela.ts'
@@ -55,6 +56,7 @@ export function FilesPanel({
   onMentionFile,
   onViewDiff,
 }: FilesPanelProps) {
+  const { t } = useI18n()
   const targetKey = inspectorTargetKey(target)
   const targetRef = useRef(target)
   targetRef.current = target
@@ -460,7 +462,10 @@ export function FilesPanel({
   })
 
   return (
-    <section className={styles.root} aria-label="Workspace files explorer">
+    <section
+      className={styles.root}
+      aria-label={t('inspector.files.ariaLabel')}
+    >
       <div className={split.container} data-layout={split.layout}>
         <div className={split.listPane}>
           <div className={styles.searchBar}>
@@ -473,8 +478,8 @@ export function FilesPanel({
               <input
                 type="text"
                 className={styles.searchInput}
-                aria-label="Filter files"
-                placeholder="Filter files…"
+                aria-label={t('inspector.files.filterAria')}
+                placeholder={t('inspector.files.filterPlaceholder')}
                 value={query}
                 onChange={(event) => updateQuery(event.target.value)}
               />
@@ -482,7 +487,7 @@ export function FilesPanel({
                 <button
                   type="button"
                   className="absolute right-1 inline-flex size-4 items-center justify-center rounded-control border-0 bg-transparent text-subtle cursor-default hover:text-ink"
-                  aria-label="Clear filter"
+                  aria-label={t('inspector.files.clearFilter')}
                   onClick={() => updateQuery('')}
                 >
                   <X size={11} aria-hidden="true" />
@@ -495,12 +500,12 @@ export function FilesPanel({
               aria-pressed={dirtyOnly}
               title={
                 dirtyCount > 0
-                  ? `Show only ${dirtyCount} modified file(s)`
-                  : 'Show only modified files'
+                  ? t('inspector.files.dirtyTitleCount', { count: dirtyCount })
+                  : t('inspector.files.dirtyTitle')
               }
               onClick={toggleDirtyOnly}
             >
-              <span>Dirty</span>
+              <span>{t('inspector.files.dirty')}</span>
               {dirtyCount > 0 ? (
                 <span className="font-mono text-[10px] tabular-nums">
                   {dirtyCount}
@@ -513,7 +518,7 @@ export function FilesPanel({
             <div className="flex flex-none items-center justify-between px-2.5 py-1 border-b border-hairline text-[11px] text-subtle">
               <span className="truncate font-mono">{rootName}</span>
               {rootTruncated && !trimmedQuery && !dirtyOnly ? (
-                <span>Truncated</span>
+                <span>{t('inspector.files.truncated')}</span>
               ) : null}
             </div>
           ) : null}
@@ -525,11 +530,13 @@ export function FilesPanel({
           >
             {dirtyOnly ? (
               dirtyEntries.length === 0 ? (
-                <div className={styles.emptyState}>No modified files.</div>
+                <div className={styles.emptyState}>
+                  {t('inspector.files.noModified')}
+                </div>
               ) : (
                 <ul
                   className="m-0 list-none p-0"
-                  aria-label="Modified workspace files"
+                  aria-label={t('inspector.files.modifiedAria')}
                 >
                   {dirtyEntries.map(({ path, status }) => (
                     <FlatFileRow
@@ -550,20 +557,24 @@ export function FilesPanel({
                 </div>
               ) : searchState.loading ? (
                 <div className={styles.emptyState} role="status">
-                  Searching files…
+                  {t('inspector.files.searching')}
                 </div>
               ) : searchState.entries.length === 0 ? (
-                <div className={styles.emptyState}>No matching files.</div>
+                <div className={styles.emptyState}>
+                  {t('inspector.files.noMatches')}
+                </div>
               ) : (
                 <>
                   {searchState.truncated ? (
                     <div className={styles.statusBanner} role="status">
-                      Showing first {searchState.entries.length} matches.
+                      {t('inspector.files.showingFirstMatches', {
+                        count: searchState.entries.length,
+                      })}
                     </div>
                   ) : null}
                   <ul
                     className="m-0 list-none p-0"
-                    aria-label="File search results"
+                    aria-label={t('inspector.files.searchResultsAria')}
                   >
                     {searchState.entries.map((entry) => (
                       <FlatFileRow
@@ -605,7 +616,10 @@ export function FilesPanel({
           </div>
         </div>
 
-        <section className={styles.detailPane} aria-label="File preview">
+        <section
+          className={styles.detailPane}
+          aria-label={t('inspector.files.previewAria')}
+        >
           {selectedPath ? (
             <>
               <InspectorDetailHeader
@@ -614,13 +628,19 @@ export function FilesPanel({
                   <>
                     {previewKind ? (
                       <MacSegmented<'preview' | 'code'>
-                        label="File preview mode"
+                        label={t('inspector.files.previewModeAria')}
                         value={fileViewMode}
                         onChange={updateFileViewMode}
                         className="[&>label]:h-[20px] [&>label]:px-2 [&>label]:text-[11px]"
                         options={[
-                          { value: 'preview', label: 'Preview' },
-                          { value: 'code', label: 'Code' },
+                          {
+                            value: 'preview',
+                            label: t('inspector.files.modePreview'),
+                          },
+                          {
+                            value: 'code',
+                            label: t('inspector.files.modeCode'),
+                          },
                         ]}
                       />
                     ) : null}
@@ -631,7 +651,7 @@ export function FilesPanel({
                         onClick={() => onViewDiff(selectedPath)}
                       >
                         <FileDiff size={11} aria-hidden="true" />
-                        <span>View diff</span>
+                        <span>{t('inspector.files.viewDiff')}</span>
                       </button>
                     ) : null}
                     {onMentionFile ? (
@@ -640,7 +660,7 @@ export function FilesPanel({
                         className={styles.chipBtn}
                         onClick={() => onMentionFile(selectedPath)}
                       >
-                        <span>@ Mention</span>
+                        <span>{t('inspector.files.mention')}</span>
                       </button>
                     ) : null}
                     <button
@@ -649,7 +669,11 @@ export function FilesPanel({
                       onClick={() => void handleCopyPath(selectedPath)}
                     >
                       <CopyIcon copied={copiedPath} size={11} />
-                      <span>{copiedPath ? 'Copied' : 'Copy'}</span>
+                      <span>
+                        {copiedPath
+                          ? t('common.action.copied')
+                          : t('common.action.copy')}
+                      </span>
                     </button>
                   </>
                 }
@@ -677,14 +701,17 @@ export function FilesPanel({
                 </div>
               ) : previewState.loading ? (
                 <div className={styles.emptyState} role="status">
-                  Loading file…
+                  {t('inspector.files.loadingFile')}
                 </div>
               ) : !previewState.preview ? (
-                <div className={styles.emptyState}>Unable to preview file.</div>
+                <div className={styles.emptyState}>
+                  {t('inspector.files.unableToPreview')}
+                </div>
               ) : previewState.preview.binary ? (
                 <div className={styles.emptyState}>
-                  Binary file ({formatByteSize(previewState.preview.size)}) —
-                  preview unavailable.
+                  {t('inspector.files.binaryUnavailable', {
+                    size: formatByteSize(previewState.preview.size),
+                  })}
                 </div>
               ) : (
                 <FilesCodePreview
@@ -696,7 +723,9 @@ export function FilesPanel({
               )}
             </>
           ) : (
-            <div className={styles.emptyState}>Select a file to preview.</div>
+            <div className={styles.emptyState}>
+              {t('inspector.files.selectFile')}
+            </div>
           )}
         </section>
       </div>

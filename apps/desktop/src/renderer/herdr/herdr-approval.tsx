@@ -19,9 +19,11 @@ import type {
   HerdrApprovalSnapshot,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
+import type { TranslateFn } from '../../shared/i18n/index.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { styles as cardStyles } from '../components/approval-card-styles.ts'
 import { errorMessage } from '../errors.ts'
+import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { vela } from '../vela.ts'
@@ -41,10 +43,10 @@ export type HerdrApprovalCardProps = {
   inlineTerminalLocation?: 'above' | 'drawer'
 }
 
-function eyebrowForKind(kind: HerdrApprovalKind): string {
-  if (kind === 'question') return 'Agent question'
-  if (kind === 'auth') return 'Authentication required'
-  return 'Permission required'
+function eyebrowForKind(kind: HerdrApprovalKind, t: TranslateFn): string {
+  if (kind === 'question') return t('herdr.approval.eyebrow.question')
+  if (kind === 'auth') return t('herdr.approval.eyebrow.auth')
+  return t('herdr.approval.eyebrow.permission')
 }
 
 export function HerdrApprovalCard({
@@ -53,6 +55,7 @@ export function HerdrApprovalCard({
   hideInlineTerminal = false,
   inlineTerminalLocation = 'above',
 }: HerdrApprovalCardProps) {
+  const { t } = useI18n()
   const blocked = terminal.status?.state === 'blocked'
   const address = terminal.address
   const fgPid = terminal.foreground?.pid ?? null
@@ -136,7 +139,7 @@ export function HerdrApprovalCard({
       })
       if (!result.ok) {
         if (result.stale) {
-          setStaleNotice('Screen changed — refreshed prompt.')
+          setStaleNotice(t('herdr.approval.staleNotice'))
           setSubmitting(false)
           refresh()
           return
@@ -156,19 +159,30 @@ export function HerdrApprovalCard({
   if (!blocked) return null
 
   const detectedEngine = detectHerdrTerminalEngine(terminal)
-  const engineLabel = formatHerdrEngineLabel(terminal)
+  const engineLabel = formatHerdrEngineLabel(terminal, t)
   const parsed = currentSnapshot?.parsed
+  const answerInTerminalButton = onExpandTerminal ? (
+    <Button
+      variant="secondary"
+      size="sm"
+      disabled={submitting}
+      onClick={onExpandTerminal}
+    >
+      <TerminalIcon size={13} aria-hidden="true" />
+      <span>{t('herdr.approval.answerInTerminal')}</span>
+    </Button>
+  ) : null
 
   return (
     <section
-      aria-label="Approval required"
+      aria-label={t('herdr.approval.sectionAria')}
       data-herdr-approval={address}
       data-herdr-approval-mode={parsed?.mode ?? 'loading'}
       className="flex flex-none flex-col gap-[var(--vela-space-3)] py-3.5 px-4 border-[1.5px] border-accent rounded-[14px] bg-paper"
     >
       <div className={cardStyles.header}>
         <p className={cardStyles.eyebrow}>
-          {eyebrowForKind(parsed?.kind ?? 'permission')}
+          {eyebrowForKind(parsed?.kind ?? 'permission', t)}
         </p>
         <div className={cardStyles.headerMeta}>
           <span
@@ -181,12 +195,12 @@ export function HerdrApprovalCard({
           <Button
             variant="secondary"
             size="sm"
-            aria-label="Refresh prompt"
+            aria-label={t('herdr.approval.refreshAria')}
             disabled={loading || submitting}
             onClick={refresh}
           >
             <RefreshCw size={11} aria-hidden="true" />
-            <span>Refresh</span>
+            <span>{t('common.action.refresh')}</span>
           </Button>
         </div>
       </div>
@@ -194,7 +208,7 @@ export function HerdrApprovalCard({
       {loading && !parsed ? (
         <div className="flex items-center gap-2 text-muted text-[length:var(--vela-text-xs)]">
           <Loader2 size={13} className="animate-spin" aria-hidden="true" />
-          <span>Reading terminal prompt…</span>
+          <span>{t('herdr.approval.readingPrompt')}</span>
         </div>
       ) : null}
 
@@ -230,23 +244,17 @@ export function HerdrApprovalCard({
                         {option.label}
                       </span>
                       {option.primary ? (
-                        <span className={cardStyles.recommended}>Default</span>
+                        <span className={cardStyles.recommended}>
+                          {t('herdr.approval.defaultBadge')}
+                        </span>
                       ) : null}
                     </span>
                   </button>
                 ))}
               </div>
-              {onExpandTerminal ? (
+              {answerInTerminalButton ? (
                 <div className={cardStyles.actions}>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={submitting}
-                    onClick={onExpandTerminal}
-                  >
-                    <TerminalIcon size={13} aria-hidden="true" />
-                    <span>Answer in Terminal</span>
-                  </Button>
+                  {answerInTerminalButton}
                 </div>
               ) : null}
             </>
@@ -274,8 +282,8 @@ export function HerdrApprovalCard({
                 <input
                   type="text"
                   className={cardStyles.textInput}
-                  placeholder="Type your response or feedback…"
-                  aria-label="Approval response"
+                  placeholder={t('herdr.approval.responsePlaceholder')}
+                  aria-label={t('herdr.approval.responseAria')}
                   value={replyText}
                   disabled={submitting}
                   onChange={(event) => setReplyText(event.target.value)}
@@ -287,26 +295,16 @@ export function HerdrApprovalCard({
                   loading={submitting}
                   disabled={!replyText.trim() || submitting}
                 >
-                  Send
+                  {t('herdr.approval.send')}
                 </Button>
-                {onExpandTerminal ? (
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={submitting}
-                    onClick={onExpandTerminal}
-                  >
-                    <TerminalIcon size={13} aria-hidden="true" />
-                    <span>Answer in Terminal</span>
-                  </Button>
-                ) : null}
+                {answerInTerminalButton}
               </form>
             </>
           ) : hideInlineTerminal ? (
             <p className={cardStyles.reason}>
               {inlineTerminalLocation === 'drawer'
-                ? 'Respond directly in the Terminal drawer.'
-                : 'Respond directly in the live terminal above.'}
+                ? t('herdr.approval.respondInDrawer')
+                : t('herdr.approval.respondAbove')}
             </p>
           ) : (
             <>
@@ -319,7 +317,7 @@ export function HerdrApprovalCard({
                     onClick={onExpandTerminal}
                   >
                     <ExternalLink size={13} aria-hidden="true" />
-                    <span>Open in Terminal</span>
+                    <span>{t('herdr.approval.openInTerminal')}</span>
                   </Button>
                 </div>
               ) : null}

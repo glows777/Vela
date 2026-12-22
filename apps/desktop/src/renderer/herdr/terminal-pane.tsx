@@ -23,7 +23,7 @@ import {
   useState,
 } from 'react'
 import type { HerdrAttachHandle } from '../../shared/herdr.ts'
-import { errorMessage } from '../errors.ts'
+import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { useOverlayLayer } from '../ui/overlay-stack.ts'
 import { vela } from '../vela.ts'
@@ -52,6 +52,7 @@ import type { ResolvedTerminalSurface } from './terminal-theme.ts'
 import {
   captureTerminalScrollSnapshot,
   computeTerminalWrapFollowScrollTop,
+  formatTerminalLinkError,
   getNavigatorKeyboard,
   isMacPlatform,
   isPointerOnElementScrollbar,
@@ -82,6 +83,7 @@ export function TerminalPane({
   visible = true,
   className,
 }: TerminalPaneProps) {
+  const { t } = useI18n()
   const isMac = isMacPlatform()
 
   const rootRef = useRef<HTMLDivElement>(null)
@@ -379,9 +381,7 @@ export function TerminalPane({
           if (!disposed) setLinkError('')
         },
         onError: (cause, url) => {
-          if (!disposed) {
-            setLinkError(`Could not open ${url}: ${errorMessage(cause)}`)
-          }
+          if (!disposed) setLinkError(formatTerminalLinkError(url, cause))
         },
       }),
     )
@@ -724,7 +724,7 @@ export function TerminalPane({
       <div
         ref={viewportWrapRef}
         role="application"
-        aria-label="Terminal"
+        aria-label={t('herdr.terminal.paneAria')}
         tabIndex={-1}
         className={cn(
           styles.viewportWrap,

@@ -11,6 +11,8 @@ import {
   normalizeHerdrFolder,
   stripHerdrMachinePrefix,
 } from '../../shared/herdr-space.ts'
+import { createTranslator, type TranslateFn } from '../../shared/i18n/index.ts'
+import { getLocaleState } from '../i18n.tsx'
 import { buildHerdrSidebarModel } from './herdr-sidebar-model.ts'
 import { pathBasename } from './view-helpers.ts'
 
@@ -49,6 +51,7 @@ type NewAgentSpaceOption = {
  */
 export function collectNewAgentSpaces(
   snapshot: HerdrSnapshot,
+  t: TranslateFn = createTranslator(getLocaleState().locale),
 ): NewAgentSpaceOption[] {
   if (snapshot.connection !== 'connected') return []
 
@@ -60,7 +63,7 @@ export function collectNewAgentSpaces(
   const connectedMachines: Array<{
     machine: string | null
     label: string
-  }> = [{ machine: null, label: 'This computer' }]
+  }> = [{ machine: null, label: t('herdr.newAgent.thisComputer') }]
 
   for (const item of snapshot.machines) {
     if (item.state !== 'connected') continue

@@ -3,6 +3,7 @@
  */
 
 import { MoveHorizontal, X } from 'lucide-react'
+import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { terminalStyles as styles } from './herdr-chat-styles.ts'
 import type { TerminalAttachStatus } from './terminal-attach-hook.ts'
@@ -30,6 +31,7 @@ export function TerminalPaneChrome({
   onDismissLinkError: () => void
   onFitWidth: () => void
 }) {
+  const { t } = useI18n()
   return (
     <>
       {status !== 'attached' ? (
@@ -50,8 +52,8 @@ export function TerminalPaneChrome({
             style={{ color: surface.mutedForeground }}
           >
             {status === 'connecting'
-              ? 'Connecting…'
-              : statusDetail || 'Disconnected'}
+              ? t('herdr.terminal.connecting')
+              : statusDetail || t('herdr.terminal.disconnected')}
           </span>
           {status === 'closed' || status === 'error' ? (
             <button
@@ -63,7 +65,7 @@ export function TerminalPaneChrome({
               }}
               onClick={onReconnect}
             >
-              Reconnect
+              {t('herdr.terminal.reconnect')}
             </button>
           ) : null}
         </div>
@@ -89,7 +91,7 @@ export function TerminalPaneChrome({
             type="button"
             className={styles.findBtn}
             style={{ color: surface.mutedForeground }}
-            aria-label="Dismiss link error"
+            aria-label={t('herdr.terminal.dismissLinkErrorAria')}
             onClick={onDismissLinkError}
           >
             <X size={13} aria-hidden="true" />
@@ -108,13 +110,16 @@ export function TerminalPaneChrome({
           data-terminal-fit-pill="true"
           data-terminal-overflow-cols={String(overflow.cols)}
           data-terminal-overflow-rows={String(overflow.rows)}
-          title={`Terminal is ${overflow.cols}×${overflow.rows} (${overflow.cols} columns) — click to fit this pane`}
-          aria-label={`Fit width (${overflow.cols} columns)`}
+          title={t('herdr.terminal.fitWidthTitle', {
+            cols: overflow.cols,
+            rows: overflow.rows,
+          })}
+          aria-label={t('herdr.terminal.fitWidthAria', { cols: overflow.cols })}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={onFitWidth}
         >
           <MoveHorizontal size={11} aria-hidden="true" />
-          <span>Fit width</span>
+          <span>{t('herdr.terminal.fitWidth')}</span>
         </button>
       ) : null}
     </>

@@ -20,6 +20,7 @@ import {
   type HerdrQueueAttachmentInput,
   type HerdrTerminalQueueState,
 } from '../../shared/herdr.ts'
+import { createTranslator, type TranslateFn } from '../../shared/i18n/index.ts'
 import {
   prependHerdrOpenArtifactContext,
   readHerdrOpenArtifactContextPrefix,
@@ -28,6 +29,7 @@ import { composerDraft } from '../components/composer-drafts.ts'
 import type { Conversation } from '../components/conversation.tsx'
 import { readyFile } from '../components/draft-files.ts'
 import { errorMessage } from '../errors.ts'
+import { getLocaleState, useI18n } from '../i18n.tsx'
 import { resolveUiSlashSubmission } from '../intelligent-ui/ui-command.ts'
 import { openDesktopFolder } from '../owner-api.ts'
 import { useStoreSelector } from '../store.ts'
@@ -74,6 +76,7 @@ function joinHerdrMessageLines(
 
 export function prepareHerdrSendAttachments(
   attachments: ComposerAttachment[] | undefined,
+  t: TranslateFn = createTranslator(getLocaleState().locale),
 ):
   | { ok: true; items: HerdrMessageAttachment[] }
   | { ok: false; error: string } {
@@ -82,13 +85,13 @@ export function prepareHerdrSendAttachments(
     if (attachment.size > HERDR_MAX_PUT_BYTES) {
       return {
         ok: false,
-        error: `${attachment.name} exceeds the 8 MiB Herdr upload limit.`,
+        error: t('herdr.upload.exceedsLimit', { name: attachment.name }),
       }
     }
     if (!attachment.dataBase64) {
       return {
         ok: false,
-        error: `Could not read ${attachment.name} for upload.`,
+        error: t('herdr.upload.couldNotRead', { name: attachment.name }),
       }
     }
     const name = sanitizePutFilename(attachment.name)
@@ -219,6 +222,7 @@ export function useHerdrSend({
   setNotice: (notice: string | null) => void
   openInteractiveTerminal: () => void
 }) {
+  const { t } = useI18n()
   const isWorkingRef = useRef(isWorking)
   isWorkingRef.current = isWorking
 
@@ -230,19 +234,19 @@ export function useHerdrSend({
       isCurrent: () => boolean,
     ): Promise<boolean> => {
       setNotice(null)
-      const side = trySubmitSideChat(text, attachments, askSideChat)
+      const side = trySubmitSideChat(text, attachments, askSideChat, t)
       if (side.handled) {
         if (side.notice && isCurrent()) setNotice(side.notice)
         return side.accepted
       }
 
-      const uiCmd = resolveUiSlashSubmission(text)
+      const uiCmd = resolveUiSlashSubmission(text, t)
       if (uiCmd.kind === 'empty') {
         if (isCurrent()) setNotice(uiCmd.hint)
         return false
       }
 
-      const prepared = prepareHerdrSendAttachments(attachments)
+      const prepared = prepareHerdrSendAttachments(attachments, t)
       if (!prepared.ok) {
         if (isCurrent()) setNotice(prepared.error)
         return false
@@ -363,6 +367,7 @@ export function useHerdrSend({
       setPendingSendCount,
       setNotice,
       openInteractiveTerminal,
+      t,
     ],
   )
 
@@ -621,13 +626,16 @@ export function useHerdrTerminalActions(
   activeAddressRef: RefObject<string>,
   setNotice: (notice: string | null) => void,
 ) {
+  const { t } = useI18n()
   const defaultTerminal = useStoreSelector(
     (state) => state.settings?.defaultTerminal,
   )
   const { snapshot: terminalProfile } = useTerminalProfile(defaultTerminal)
   const canOpenLocalFolder = machine === null && Boolean(cwd)
   const openFolderTerminalLabel = canOpenLocalFolder
-    ? `Open folder in ${resolveExternalTerminalName(terminalProfile)}`
+    ? t('herdr.spaceMenu.openFolderIn', {
+        terminal: resolveExternalTerminalName(terminalProfile),
+      })
     : undefined
 
   const handleOpenInHerdr = useCallback(async () => {

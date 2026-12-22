@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ArtifactSessionHandle } from '../../shared/artifacts.ts'
 import { ReplyText } from '../components/streaming-markdown.tsx'
 import { errorMessage } from '../errors.ts'
+import { useI18n } from '../i18n.tsx'
 import {
   inspectorStyles as codeStyles,
   inspectorTargetKey,
@@ -92,6 +93,7 @@ export function ArtifactsPanel({
   onToggleMaximize,
   onClose,
 }: ArtifactsPanelProps) {
+  const { t } = useI18n()
   const theme = useLiveVelaThemeSnapshot()
   const active = useMemo(
     () =>
@@ -115,7 +117,11 @@ export function ArtifactsPanel({
   } | null>(null)
   const handle =
     active && registered?.id === active.id ? registered.handle : null
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<
+    | { key: 'artifacts.error.previewServiceUnavailable' }
+    | { text: string }
+    | null
+  >(null)
   const [actionNotice, setActionNotice] = useState<string | null>(null)
   const [workspaceText, setWorkspaceText] = useState<{
     key: string
@@ -204,7 +210,7 @@ export function ArtifactsPanel({
     const bridge = vela?.artifacts
     if (typeof bridge?.register !== 'function') {
       setRegistered(null)
-      setLoadError('Preview service is unavailable')
+      setLoadError({ key: 'artifacts.error.previewServiceUnavailable' })
       return
     }
     const registerInput = buildArtifactRegisterInput(scope, current)
@@ -230,7 +236,7 @@ export function ArtifactsPanel({
       (cause) => {
         if (!cancelled) {
           setRegistered(null)
-          setLoadError(errorMessage(cause))
+          setLoadError({ text: errorMessage(cause) })
         }
       },
     )
@@ -280,7 +286,7 @@ export function ArtifactsPanel({
           }
         },
         (cause) => {
-          if (!cancelled) setLoadError(errorMessage(cause))
+          if (!cancelled) setLoadError({ text: errorMessage(cause) })
         },
       )
     return () => {
@@ -410,13 +416,13 @@ export function ArtifactsPanel({
         (outcome) =>
           showTransientNotice(
             outcome === 'drafted'
-              ? 'Saved to composer draft'
-              : '✓ Sent to agent',
+              ? t('artifacts.feedback.drafted')
+              : t('artifacts.feedback.sent'),
           ),
         (cause) => showTransientNotice(errorMessage(cause)),
       )
     },
-    [active, onSendFeedback, picked, showTransientNotice],
+    [active, onSendFeedback, picked, showTransientNotice, t],
   )
 
   const handleFixInChat = useCallback(() => {
@@ -436,11 +442,11 @@ export function ArtifactsPanel({
     void Promise.resolve(onSendFeedback(payload, 'send')).then(
       (outcome) => {
         if (outcome === 'drafted')
-          showTransientNotice('Saved to composer draft')
+          showTransientNotice(t('artifacts.feedback.drafted'))
       },
       (cause) => showTransientNotice(errorMessage(cause)),
     )
-  }, [active, onSendFeedback, runtimeError, showTransientNotice])
+  }, [active, onSendFeedback, runtimeError, showTransientNotice, t])
 
   const sourceText =
     active?.source.kind === 'inline'
@@ -452,7 +458,7 @@ export function ArtifactsPanel({
       <section
         className="flex flex-1 flex-col min-h-0 bg-paper text-ink"
         data-artifacts-panel="true"
-        aria-label="Artifacts"
+        aria-label={t('artifacts.panel.title')}
       >
         {onClose || onToggleMaximize ? (
           <header
@@ -462,14 +468,14 @@ export function ArtifactsPanel({
             data-mac={isMac ? 'true' : undefined}
           >
             <h2 className="m-0 text-[length:var(--vela-text-sm)] font-semibold tracking-[-0.015em] text-ink">
-              Artifacts
+              {t('artifacts.panel.title')}
             </h2>
             <div className="flex flex-none items-center gap-1 app-no-drag">
               {onClose ? (
                 <button
                   type="button"
-                  aria-label="Close artifacts"
-                  title="Close"
+                  aria-label={t('artifacts.actions.closeArtifacts')}
+                  title={t('common.action.close')}
                   onClick={onClose}
                   className="grid place-items-center size-[var(--vela-control-xs)] p-0 border-0 rounded-control bg-transparent text-muted cursor-default hover:bg-menu-hover hover:text-ink"
                 >
@@ -480,7 +486,7 @@ export function ArtifactsPanel({
           </header>
         ) : null}
         <div className="flex flex-1 items-center justify-center p-6 text-center text-[length:var(--vela-text-xs)] text-muted">
-          No artifacts in this session yet.
+          {t('artifacts.empty')}
         </div>
       </section>
     )
@@ -506,7 +512,7 @@ export function ArtifactsPanel({
       className="@container flex flex-1 flex-col min-h-0 overflow-hidden bg-paper text-ink"
       data-artifacts-panel="true"
       data-artifact-active={active.id}
-      aria-label="Artifacts"
+      aria-label={t('artifacts.panel.title')}
     >
       <header
         data-artifacts-header="true"
@@ -534,7 +540,7 @@ export function ArtifactsPanel({
         <div className="flex flex-none items-center gap-1 app-no-drag">
           {hasSource ? (
             <MacSegmented<'preview' | 'code'>
-              label="Artifact view mode"
+              label={t('artifacts.mode.viewModeAria')}
               value={mode}
               onChange={(next) => {
                 setMode(next)
@@ -545,8 +551,8 @@ export function ArtifactsPanel({
               }}
               className="[&>label]:h-[22px] [&>label]:px-2"
               options={[
-                { value: 'preview', label: 'Preview' },
-                { value: 'code', label: 'Code' },
+                { value: 'preview', label: t('artifacts.mode.preview') },
+                { value: 'code', label: t('artifacts.mode.code') },
               ]}
             />
           ) : null}
@@ -555,9 +561,17 @@ export function ArtifactsPanel({
             <button
               type="button"
               data-artifact-comment-toggle="true"
-              aria-label={commentMode ? 'Exit comment mode' : 'Comment'}
+              aria-label={
+                commentMode
+                  ? t('artifacts.actions.exitCommentMode')
+                  : t('artifacts.actions.comment')
+              }
               aria-pressed={commentMode}
-              title={commentMode ? 'Exit comment mode' : 'Comment on element'}
+              title={
+                commentMode
+                  ? t('artifacts.actions.exitCommentMode')
+                  : t('artifacts.actions.commentOnElement')
+              }
               onClick={() => {
                 setCommentMode((prev) => {
                   const next = !prev
@@ -573,7 +587,9 @@ export function ArtifactsPanel({
               )}
             >
               <MessageSquarePlus size={13} aria-hidden="true" />
-              <span className="hidden @[500px]:inline">Comment</span>
+              <span className="hidden @[500px]:inline">
+                {t('artifacts.actions.comment')}
+              </span>
             </button>
           ) : null}
 
@@ -596,9 +612,17 @@ export function ArtifactsPanel({
           {onToggleMaximize ? (
             <button
               type="button"
-              aria-label={maximized ? 'Restore split view' : 'Expand drawer'}
+              aria-label={
+                maximized
+                  ? t('artifacts.actions.restoreSplitView')
+                  : t('artifacts.actions.expandDrawer')
+              }
               aria-pressed={maximized}
-              title={maximized ? 'Restore split' : 'Expand'}
+              title={
+                maximized
+                  ? t('artifacts.actions.restoreSplit')
+                  : t('artifacts.actions.expand')
+              }
               onMouseDown={(event) => event.preventDefault()}
               onClick={onToggleMaximize}
               className="grid flex-none place-items-center size-[var(--vela-control-xs)] p-0 border-0 rounded-control bg-transparent text-muted cursor-default hover:bg-menu-hover hover:text-ink"
@@ -614,8 +638,8 @@ export function ArtifactsPanel({
           {onClose ? (
             <button
               type="button"
-              aria-label="Close drawer"
-              title="Close drawer"
+              aria-label={t('artifacts.actions.closeDrawer')}
+              title={t('artifacts.actions.closeDrawer')}
               onMouseDown={(event) => event.preventDefault()}
               onClick={onClose}
               className="grid flex-none place-items-center size-[var(--vela-control-xs)] p-0 border-0 rounded-control bg-transparent text-muted cursor-default hover:bg-menu-hover hover:text-ink"
@@ -633,7 +657,9 @@ export function ArtifactsPanel({
       >
         {loadError ? (
           <div className={codeStyles.alert} role="alert">
-            <span>{loadError}</span>
+            <span>
+              {'key' in loadError ? t(loadError.key) : loadError.text}
+            </span>
           </div>
         ) : null}
 
@@ -716,7 +742,7 @@ export function ArtifactsPanel({
           />
         ) : (
           <div className="flex flex-1 items-center justify-center p-6 text-[12px] text-muted">
-            Loading preview…
+            {t('artifacts.loadingPreview')}
           </div>
         )}
 

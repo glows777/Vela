@@ -6,6 +6,7 @@ import type {
 } from '../../shared/workspace-inspector.ts'
 import type { SessionDiff, SessionDiffOptions } from '../../shared/worktree.ts'
 import { errorMessage } from '../errors.ts'
+import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import {
   InspectorDetailHeader,
@@ -60,6 +61,7 @@ export function ChangedFileGroup({
     trigger: HTMLButtonElement | null,
   ) => void
 }) {
+  const { t } = useI18n()
   if (files.length === 0) return null
   return (
     <section aria-label={label}>
@@ -97,7 +99,9 @@ export function ChangedFileGroup({
               >
                 <span
                   className={inspectorStatusBadgeClass(file.status)}
-                  title={`Status ${file.status}`}
+                  title={t('inspector.statusBadgeTitle', {
+                    status: file.status,
+                  })}
                 >
                   {file.status}
                 </span>
@@ -121,8 +125,10 @@ export function ChangedFileGroup({
                   <button
                     type="button"
                     className={styles.rowActionBtn}
-                    aria-label={`Unstage ${file.path}`}
-                    title="Unstage"
+                    aria-label={t('inspector.change.unstageFileAria', {
+                      path: file.path,
+                    })}
+                    title={t('inspector.change.unstage')}
                     disabled={busy}
                     onClick={() => onUnstage(file)}
                   >
@@ -133,8 +139,10 @@ export function ChangedFileGroup({
                   <button
                     type="button"
                     className={styles.rowActionBtn}
-                    aria-label={`Stage ${file.path}`}
-                    title="Stage"
+                    aria-label={t('inspector.change.stageFileAria', {
+                      path: file.path,
+                    })}
+                    title={t('inspector.change.stage')}
                     disabled={busy}
                     onClick={() => onStage(file.path)}
                   >
@@ -145,8 +153,10 @@ export function ChangedFileGroup({
                   <button
                     type="button"
                     className={styles.rowActionDanger}
-                    aria-label={`Discard ${file.path}`}
-                    title="Discard changes"
+                    aria-label={t('inspector.change.discardFileAria', {
+                      path: file.path,
+                    })}
+                    title={t('inspector.change.discardTitle')}
                     disabled={busy}
                     onClick={(event) => onDiscard(file, event.currentTarget)}
                   >
@@ -171,8 +181,14 @@ function FileStatSummary({
   deletions: number | null
   binary: boolean
 }) {
-  if (binary)
-    return <span className={`${styles.stats} ${styles.statBin}`}>Bin</span>
+  const { t } = useI18n()
+  if (binary) {
+    return (
+      <span className={`${styles.stats} ${styles.statBin}`}>
+        {t('inspector.binaryShort')}
+      </span>
+    )
+  }
   if (additions === null && deletions === null) return null
   return (
     <span className={styles.stats}>
@@ -197,6 +213,7 @@ export function BranchDiffView({
   loadBranchDiff: (options: SessionDiffOptions) => Promise<SessionDiff>
   onOpenFile?: (relPath: string) => void
 }) {
+  const { t } = useI18n()
   const split = inspectorSplitClasses(wide)
   const loadRef = useRef(loadBranchDiff)
   loadRef.current = loadBranchDiff
@@ -263,14 +280,14 @@ export function BranchDiffView({
           </div>
         ) : list.loading ? (
           <div className={styles.emptyState} role="status">
-            Loading branch diff…
+            {t('inspector.branch.loading')}
           </div>
         ) : list.files.length === 0 ? (
-          <div className={styles.emptyState}>No branch changes.</div>
+          <div className={styles.emptyState}>{t('inspector.branch.empty')}</div>
         ) : (
           <ul
             className={`${styles.listScroll} m-0 list-none px-0`}
-            aria-label="Branch changed files"
+            aria-label={t('inspector.branch.filesAria')}
           >
             {list.files.map((item) => {
               const active = item.path === selected?.path
@@ -311,7 +328,9 @@ export function BranchDiffView({
         loading={diff.loading}
         error={diff.error}
         emptyLabel={
-          selected ? 'Empty diff.' : 'Select a file to inspect its diff.'
+          selected
+            ? t('inspector.diff.emptyShort')
+            : t('inspector.diff.selectFile')
         }
         header={
           selected ? (

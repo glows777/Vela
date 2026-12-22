@@ -7,6 +7,7 @@
 import { ArrowUpRight } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { tokenizeCode } from '../components/code-highlight.ts'
+import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import {
   isSafeSvgHref,
@@ -82,6 +83,7 @@ export function MermaidFigure({
   variant = 'inline',
   dataSource,
 }: MermaidFigureProps) {
+  const { t } = useI18n()
   const theme = useLiveVelaThemeSnapshot()
   const [mode, setMode] = useState<'diagram' | 'code'>('diagram')
   const [svgMarkup, setSvgMarkup] = useState<string | null>(null)
@@ -150,14 +152,14 @@ export function MermaidFigure({
       >
         {renderFailed ? (
           <div className="max-w-[420px] text-center text-[length:var(--vela-text-xs)] text-muted">
-            Could not render diagram. Switch to Code to inspect the source.
+            {t('artifacts.diagram.renderFailedStage')}
           </div>
         ) : (
           <div
             ref={svgHostRef}
             className="flex max-w-full items-center justify-center"
             role="img"
-            aria-label="Diagram preview"
+            aria-label={t('artifacts.diagram.previewAria')}
           />
         )}
       </div>
@@ -178,7 +180,7 @@ export function MermaidFigure({
           showCode && 'opacity-100',
         )}
         role="toolbar"
-        aria-label="Diagram actions"
+        aria-label={t('artifacts.diagram.actionsAria')}
       >
         <button
           type="button"
@@ -192,7 +194,7 @@ export function MermaidFigure({
           disabled={renderFailed && !streaming}
           onClick={() => setMode('diagram')}
         >
-          Diagram
+          {t('artifacts.diagram.label')}
         </button>
         <button
           type="button"
@@ -205,16 +207,16 @@ export function MermaidFigure({
           aria-pressed={showCode}
           onClick={() => setMode('code')}
         >
-          Code
+          {t('artifacts.diagram.code')}
         </button>
         {onOpen ? (
           <button
             type="button"
             className="inline-flex items-center gap-0.5 h-[22px] px-2 rounded-[var(--vela-radius-sm)] border-0 bg-transparent text-[11px] font-medium leading-none text-muted cursor-default hover:bg-menu-hover hover:text-ink transition-colors duration-micro ease-standard"
-            title="Open in Artifacts panel"
+            title={t('artifacts.diagram.openInPanel')}
             onClick={onOpen}
           >
-            <span>Open</span>
+            <span>{t('common.action.open')}</span>
             <ArrowUpRight size={11} aria-hidden="true" />
           </button>
         ) : null}
@@ -224,7 +226,7 @@ export function MermaidFigure({
         <div className="bg-code">
           {renderFailed ? (
             <div className="px-3.5 pt-2.5 text-[11px] text-muted select-none">
-              Could not render diagram — showing source
+              {t('artifacts.diagram.renderFailedInline')}
             </div>
           ) : null}
           <pre className="m-0 py-3 px-3.5 overflow-x-auto font-mono text-[length:calc(var(--vela-chat-text-size)-1px)] leading-[1.55] whitespace-pre select-text cursor-text">
@@ -250,11 +252,11 @@ export function MermaidFigure({
             ref={svgHostRef}
             className="flex min-h-[64px] items-center justify-center"
             role="img"
-            aria-label="Diagram"
+            aria-label={t('artifacts.diagram.label')}
           />
           {!svgMarkup ? (
             <div className="py-3 text-center text-[11.5px] text-subtle select-none">
-              Rendering diagram…
+              {t('artifacts.diagram.rendering')}
             </div>
           ) : null}
         </div>

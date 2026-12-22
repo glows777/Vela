@@ -10,9 +10,13 @@
 import { useEffect, useRef, useState } from 'react'
 import type { McpAppHandle, McpAppToolResult } from '../../shared/mcp-apps.ts'
 import { errorMessage } from '../errors.ts'
-import { inspectorStyles as codeStyles } from '../inspector/inspector-styles.ts'
+import { useI18n } from '../i18n.tsx'
 import { vela } from '../vela.ts'
 import type { ArtifactFeedbackOutcome } from './artifact-context.tsx'
+import {
+  type ArtifactLoadError,
+  ArtifactStageFallback,
+} from './artifact-stage-controls.tsx'
 import { McpAppFrame } from './mcp-app-frame.tsx'
 import type { VelaThemeSnapshot } from './theme-sync.ts'
 
@@ -50,11 +54,12 @@ export function McpAppStage({
   onSendFeedback,
   onNotice,
 }: McpAppStageProps) {
+  const { t } = useI18n()
   const [loaded, setLoaded] = useState<{
     key: string
     handle: McpAppHandle
   } | null>(null)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<ArtifactLoadError | null>(null)
   const requestKey = `${scope}\0${server}\0${tool}\0${resourceUri}\0${reloadNonce}`
   const handle = loaded?.key === requestKey ? loaded.handle : null
 
@@ -65,7 +70,7 @@ export function McpAppStage({
     const bridge = vela?.mcpApps
     if (typeof bridge?.fetchUiResource !== 'function') {
       setLoaded(null)
-      setLoadError('Interactive app preview service is unavailable.')
+      setLoadError({ key: 'artifacts.error.mcpServiceUnavailable' })
       return
     }
 
@@ -97,7 +102,7 @@ export function McpAppStage({
         (cause) => {
           if (!cancelled) {
             setLoaded(null)
-            setLoadError(errorMessage(cause))
+            setLoadError({ text: errorMessage(cause) })
           }
         },
       )
@@ -110,20 +115,8 @@ export function McpAppStage({
     }
   }, [scope, server, tool, resourceUri, cwd, sessionId, title, requestKey])
 
-  if (loadError) {
-    return (
-      <div className={codeStyles.alert} role="alert">
-        <span>{loadError}</span>
-      </div>
-    )
-  }
-
-  if (!handle) {
-    return (
-      <div className="flex flex-1 items-center justify-center p-6 text-[12px] text-muted">
-        Loading preview…
-      </div>
-    )
+  if (loadError || !handle) {
+    return <ArtifactStageFallback loadError={loadError} />
   }
 
   return (
@@ -146,11 +139,11 @@ export function McpAppStage({
           )
           callbacksRef.current.onNotice?.(
             outcome === 'drafted'
-              ? 'Saved to composer draft'
-              : '✓ Sent to agent',
+              ? t('artifacts.feedback.drafted')
+              : t('artifacts.feedback.sent'),
           )
         }}
-        onError={(message) => setLoadError(message)}
+        onError={(message) => setLoadError({ text: message })}
       />
     </div>
   )

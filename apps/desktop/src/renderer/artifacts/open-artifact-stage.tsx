@@ -16,9 +16,13 @@ import {
   type OpenArtifactsViewResult,
 } from '../../shared/open-artifacts.ts'
 import { errorMessage } from '../errors.ts'
-import { inspectorStyles as codeStyles } from '../inspector/inspector-styles.ts'
+import { useI18n } from '../i18n.tsx'
 import { vela } from '../vela.ts'
 import type { ArtifactFeedbackOutcome } from './artifact-context.tsx'
+import {
+  type ArtifactLoadError,
+  ArtifactStageFallback,
+} from './artifact-stage-controls.tsx'
 import {
   setActiveOpenArtifactForScope,
   subscribeOpenArtifactsShellEvents,
@@ -76,14 +80,17 @@ export function OpenArtifactStage({
   onNotice,
   onClose,
 }: OpenArtifactStageProps) {
+  const { t } = useI18n()
   const requestKey = `${url}\0${reloadNonce}`
   const [loaded, setLoaded] = useState<{
     key: string
     result: OpenArtifactsViewResult
   } | null>(null)
   const viewResult = loaded?.key === requestKey ? loaded.result : null
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<ArtifactLoadError | null>(null)
   const viewTicketRef = useRef<string | null>(null)
+  const tRef = useRef(t)
+  tRef.current = t
   const callbacksRef = useRef({
     onViewUrlChange,
     onSendFeedback,
@@ -114,7 +121,7 @@ export function OpenArtifactStage({
     const bridge = vela?.openArtifacts
     if (typeof bridge?.view !== 'function') {
       setLoaded(null)
-      setLoadError('Artifact preview service is unavailable.')
+      setLoadError({ key: 'artifacts.error.openArtifactServiceUnavailable' })
       callbacksRef.current.onViewUrlChange?.(fallbackViewUrl)
       return
     }
@@ -128,7 +135,7 @@ export function OpenArtifactStage({
       (result) => {
         if (cancelled) return
         if (!isSafeEmbedUrl(result.embedUrl)) {
-          setLoadError('Preview URL is not allowed.')
+          setLoadError({ key: 'artifacts.error.previewUrlDisallowed' })
           return
         }
         viewTicketRef.current = result.view ?? null
@@ -140,7 +147,7 @@ export function OpenArtifactStage({
       (cause) => {
         if (!cancelled) {
           setLoaded(null)
-          setLoadError(errorMessage(cause))
+          setLoadError({ text: errorMessage(cause) })
         }
       },
     )
@@ -188,8 +195,8 @@ export function OpenArtifactStage({
           (outcome) =>
             callbacksRef.current.onNotice?.(
               outcome === 'drafted'
-                ? 'Saved to composer draft'
-                : '✓ Sent to agent',
+                ? tRef.current('artifacts.feedback.drafted')
+                : tRef.current('artifacts.feedback.sent'),
             ),
           (cause) => callbacksRef.current.onNotice?.(errorMessage(cause)),
         )
@@ -209,20 +216,8 @@ export function OpenArtifactStage({
     })
   }, [viewResult?.view])
 
-  if (loadError) {
-    return (
-      <div className={codeStyles.alert} role="alert">
-        <span>{loadError}</span>
-      </div>
-    )
-  }
-
-  if (!viewResult) {
-    return (
-      <div className="flex flex-1 items-center justify-center p-6 text-[12px] text-muted">
-        Loading preview…
-      </div>
-    )
+  if (loadError || !viewResult) {
+    return <ArtifactStageFallback loadError={loadError} />
   }
 
   return (

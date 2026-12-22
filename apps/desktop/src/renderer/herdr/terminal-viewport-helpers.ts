@@ -4,7 +4,10 @@
  */
 
 import type { Terminal } from '@xterm/xterm'
+import { createTranslator, type TranslateFn } from '../../shared/i18n/index.ts'
 import type { TerminalProfileSnapshot } from '../../shared/terminal-profile.ts'
+import { errorMessage } from '../errors.ts'
+import { getLocaleState } from '../i18n.tsx'
 
 const OVERFLOW_THRESHOLD_PX = 4
 const WRAP_BOTTOM_THRESHOLD_PX = 8
@@ -38,15 +41,29 @@ export function isMacPlatform(): boolean {
 
 export function formatCloseReason(
   reason: Record<string, unknown> | null,
+  t: TranslateFn = createTranslator(getLocaleState().locale),
 ): string {
-  if (!reason) return 'Disconnected'
+  if (!reason) return t('herdr.terminal.disconnected')
   const text =
     typeof reason.message === 'string'
       ? reason.message
       : typeof reason.reason === 'string'
         ? reason.reason
         : ''
-  return text ? `Disconnected: ${text}` : 'Disconnected'
+  return text
+    ? t('herdr.terminal.disconnectedReason', { reason: text })
+    : t('herdr.terminal.disconnected')
+}
+
+export function formatTerminalLinkError(
+  url: string,
+  cause: unknown,
+  t: TranslateFn = createTranslator(getLocaleState().locale),
+): string {
+  return t('herdr.terminal.couldNotOpenLink', {
+    url,
+    error: errorMessage(cause),
+  })
 }
 
 export type TerminalOverflowInfo = {

@@ -26,9 +26,11 @@ import {
   useSyncExternalStore,
 } from 'react'
 import { type HerdrTerminal, normalizeHerdrEngine } from '../../shared/herdr.ts'
+import type { TranslateFn } from '../../shared/i18n/index.ts'
 import { composerDraft } from '../components/composer-drafts.ts'
 import type { SlashCommandItem } from '../components/slash-commands.ts'
 import { ReplyText } from '../components/streaming-markdown.tsx'
+import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { CopyIcon } from '../ui/copy-icon.tsx'
 import { velaMotion } from '../ui/motion.ts'
@@ -73,6 +75,21 @@ export const HERDR_SIDE_CHAT_SLASH_COMMANDS: readonly SlashCommandItem[] = [
     prefixOnly: true,
   },
 ]
+
+export function localizedHerdrSideChatSlashCommands(
+  t: TranslateFn,
+): readonly SlashCommandItem[] {
+  return [
+    {
+      ...HERDR_SIDE_CHAT_SLASH_COMMANDS[0]!,
+      description: t('herdr.sideChat.slash.btwDesc'),
+    },
+    {
+      ...HERDR_SIDE_CHAT_SLASH_COMMANDS[1]!,
+      description: t('herdr.sideChat.slash.sideDesc'),
+    },
+  ]
+}
 
 export function isSideChatSupportedTerminal(terminal: HerdrTerminal): boolean {
   const engine =
@@ -196,6 +213,7 @@ function HerdrSideChatCard({
   onClose: () => void
   onAddToMessage: (quoted: string) => void
 }) {
+  const { t } = useI18n()
   const isPresent = useIsPresent()
   const [followText, setFollowText] = useState('')
   const [expandedForId, setExpandedForId] = useState<string | null>(null)
@@ -296,7 +314,7 @@ function HerdrSideChatCard({
   return (
     <motion.section
       className={styles.card}
-      aria-label="Side question"
+      aria-label={t('herdr.sideChat.title')}
       aria-hidden={!isPresent || undefined}
       inert={!isPresent}
       data-side-chat-card={card.id}
@@ -333,9 +351,13 @@ function HerdrSideChatCard({
             className="flex-none text-teal"
             aria-hidden="true"
           />
-          <span className={styles.headerTitle}>Side question</span>
+          <span className={styles.headerTitle}>
+            {t('herdr.sideChat.title')}
+          </span>
           {card.via === 'summary' ? (
-            <span className={styles.viaBadge}>via summary</span>
+            <span className={styles.viaBadge}>
+              {t('herdr.sideChat.viaSummary')}
+            </span>
           ) : null}
         </div>
         <div className={styles.headerActions}>
@@ -345,7 +367,7 @@ function HerdrSideChatCard({
               className={styles.actionBtn}
               onClick={onCancel}
             >
-              Cancel
+              {t('common.action.cancel')}
             </button>
           ) : (
             <>
@@ -354,32 +376,40 @@ function HerdrSideChatCard({
                   <button
                     type="button"
                     className={styles.actionBtn}
-                    aria-label={copied ? 'Copied answer' : 'Copy answer'}
-                    title="Copy answer"
+                    aria-label={
+                      copied
+                        ? t('herdr.sideChat.copiedAnswer')
+                        : t('herdr.sideChat.copyAnswer')
+                    }
+                    title={t('herdr.sideChat.copyAnswer')}
                     onClick={handleCopy}
                   >
                     <CopyIcon copied={copied} size={12} />
                     <span className={styles.actionLabel}>
-                      {copied ? 'Copied' : 'Copy'}
+                      {copied
+                        ? t('common.action.copied')
+                        : t('common.action.copy')}
                     </span>
                   </button>
                   <button
                     type="button"
                     className={styles.actionBtn}
-                    aria-label="Add to message"
-                    title="Insert quoted side question into message composer"
+                    aria-label={t('herdr.sideChat.addToMessage')}
+                    title={t('herdr.sideChat.addToMessageTitle')}
                     onClick={handleAddToMessage}
                   >
                     <MessageSquarePlus size={12} aria-hidden="true" />
-                    <span className={styles.actionLabel}>Add to message</span>
+                    <span className={styles.actionLabel}>
+                      {t('herdr.sideChat.addToMessage')}
+                    </span>
                   </button>
                 </>
               ) : null}
               <button
                 type="button"
                 className={styles.iconBtn}
-                aria-label="Fold side question"
-                title="Fold"
+                aria-label={t('herdr.sideChat.foldAria')}
+                title={t('herdr.sideChat.fold')}
                 onClick={onToggleFold}
               >
                 <ChevronDown size={14} aria-hidden="true" />
@@ -387,8 +417,8 @@ function HerdrSideChatCard({
               <button
                 type="button"
                 className={styles.iconBtn}
-                aria-label="Close side question"
-                title="Close"
+                aria-label={t('herdr.sideChat.closeAria')}
+                title={t('common.action.close')}
                 onClick={onClose}
               >
                 <X size={13} aria-hidden="true" />
@@ -409,7 +439,9 @@ function HerdrSideChatCard({
             ) : ex.status === 'failed' ? (
               <p className={styles.errorText}>{ex.error}</p>
             ) : ex.status === 'cancelled' ? (
-              <p className={styles.cancelledText}>Cancelled.</p>
+              <p className={styles.cancelledText}>
+                {t('herdr.sideChat.cancelled')}
+              </p>
             ) : null}
           </div>
         ))}
@@ -420,7 +452,7 @@ function HerdrSideChatCard({
             {latest.status === 'asking' ? (
               <div className={styles.askingRow} role="status" aria-busy="true">
                 <StatusMark state="thinking" size={13} tone="teal" />
-                <StatusShimmer label="Thinking…" active />
+                <StatusShimmer label={t('herdr.sideChat.thinking')} active />
               </div>
             ) : latest.status === 'answered' ? (
               <>
@@ -448,17 +480,19 @@ function HerdrSideChatCard({
                       )
                     }
                   >
-                    {expandedAnswer ? 'Show less' : 'Show more'}
+                    {expandedAnswer
+                      ? t('herdr.sideChat.showLess')
+                      : t('herdr.sideChat.showMore')}
                   </button>
                 ) : null}
               </>
             ) : latest.status === 'failed' ? (
               <p className={styles.errorText} role="alert">
-                {latest.error || 'Side question failed.'}
+                {latest.error || t('herdr.sideChat.failedFallback')}
               </p>
             ) : (
               <p className={styles.cancelledText} role="status">
-                {latest.error || 'Cancelled.'}
+                {latest.error || t('herdr.sideChat.cancelled')}
               </p>
             )}
           </div>
@@ -479,15 +513,15 @@ function HerdrSideChatCard({
           <input
             type="text"
             className={styles.followInput}
-            placeholder="Ask a follow-up…"
-            aria-label="Ask a follow-up"
+            placeholder={t('herdr.sideChat.followUpPlaceholder')}
+            aria-label={t('herdr.sideChat.followUpAria')}
             value={followText}
             onChange={(event) => setFollowText(event.target.value)}
           />
           <button
             type="submit"
             className={styles.followSubmit}
-            aria-label="Send follow-up"
+            aria-label={t('herdr.sideChat.sendFollowUpAria')}
             disabled={!followText.trim()}
           >
             <ArrowUp size={13} strokeWidth={2.4} aria-hidden="true" />
@@ -507,10 +541,12 @@ function HerdrSideChatPill({
   reduced: boolean
   onToggleFold: () => void
 }) {
+  const { t } = useI18n()
   const isPresent = useIsPresent()
   const first = card.exchanges[0]
   const asking = card.exchanges.some((ex) => ex.status === 'asking')
   const failed = card.exchanges.at(-1)?.status === 'failed'
+  const fallbackTitle = t('herdr.sideChat.title')
   return (
     <motion.button
       type="button"
@@ -518,7 +554,7 @@ function HerdrSideChatPill({
       data-side-chat-pill={isPresent ? card.id : undefined}
       aria-hidden={!isPresent || undefined}
       inert={!isPresent}
-      title={first?.question ?? 'Side question'}
+      title={first?.question ?? fallbackTitle}
       initial={reduced ? { opacity: 0 } : { opacity: 0, y: 4, scale: 0.98 }}
       animate={{ opacity: 1, y: 0, scale: 1, pointerEvents: 'auto' }}
       exit={
@@ -556,7 +592,7 @@ function HerdrSideChatPill({
         />
       )}
       <span className={styles.pillText}>
-        {first?.question ?? 'Side question'}
+        {first?.question ?? fallbackTitle}
       </span>
       {card.exchanges.length > 1 ? (
         <span className={styles.pillCount}>{card.exchanges.length}</span>
@@ -626,6 +662,7 @@ export function HerdrSideChatButton({
   className: string
   onFocus: () => void
 }) {
+  const { t } = useI18n()
   const handleClick = () => {
     const draft = composerDraft(`herdr:${terminalAddress}`)
     const current = draft.text.trim()
@@ -636,12 +673,13 @@ export function HerdrSideChatButton({
     }
     onFocus()
   }
+  const label = t('herdr.sideChat.buttonLabel')
   return (
     <button
       type="button"
       className={className}
-      aria-label="Side question (/btw)"
-      title="Side question (/btw)"
+      aria-label={label}
+      title={label}
       onClick={handleClick}
     >
       <CornerDownRight size={15} aria-hidden="true" />

@@ -8,6 +8,7 @@ import type { ISearchResultChangeEvent, SearchAddon } from '@xterm/addon-search'
 import type { Terminal } from '@xterm/xterm'
 import { ChevronDown, ChevronUp, X } from 'lucide-react'
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
+import { useI18n } from '../i18n.tsx'
 import { terminalStyles as styles } from './herdr-chat-styles.ts'
 import type {
   ResolvedTerminalSurface,
@@ -200,6 +201,7 @@ export function TerminalFindBar({
   onFindPrevious,
   onClose,
 }: TerminalFindBarProps) {
+  const { t } = useI18n()
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -224,7 +226,7 @@ export function TerminalFindBar({
   return (
     <search
       className={styles.findBar}
-      aria-label="Find in terminal"
+      aria-label={t('herdr.terminalFind.ariaLabel')}
       data-terminal-find-bar="true"
       data-terminal-light={surface.isLight ? 'true' : 'false'}
       style={{
@@ -287,8 +289,8 @@ export function TerminalFindBar({
         type="text"
         className={styles.findInput}
         style={{ color: surface.foreground }}
-        aria-label="Find in terminal"
-        placeholder="Find in terminal…"
+        aria-label={t('herdr.terminalFind.ariaLabel')}
+        placeholder={t('herdr.terminalFind.placeholder')}
         value={query}
         onChange={(event) => onQueryChange(event.target.value)}
         onKeyDown={(event) => {
@@ -316,8 +318,8 @@ export function TerminalFindBar({
         type="button"
         className={styles.findBtn}
         style={{ color: surface.mutedForeground }}
-        aria-label="Previous match"
-        title="Previous match (Shift+Enter)"
+        aria-label={t('herdr.terminalFind.previousAria')}
+        title={t('herdr.terminalFind.previousTitle')}
         disabled={!hasMatches}
         onClick={onFindPrevious}
       >
@@ -327,8 +329,8 @@ export function TerminalFindBar({
         type="button"
         className={styles.findBtn}
         style={{ color: surface.mutedForeground }}
-        aria-label="Next match"
-        title="Next match (Enter)"
+        aria-label={t('herdr.terminalFind.nextAria')}
+        title={t('herdr.terminalFind.nextTitle')}
         disabled={!hasMatches}
         onClick={onFindNext}
       >
@@ -338,8 +340,8 @@ export function TerminalFindBar({
         type="button"
         className={styles.findBtn}
         style={{ color: surface.mutedForeground }}
-        aria-label="Close find"
-        title="Close (Esc)"
+        aria-label={t('herdr.terminalFind.closeAria')}
+        title={t('herdr.terminalFind.closeTitle')}
         onClick={onClose}
       >
         <X size={14} aria-hidden="true" />

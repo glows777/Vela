@@ -8,6 +8,7 @@
  */
 
 import { type ReactNode, useState } from 'react'
+import type { TranslateFn } from '../../shared/i18n/index.ts'
 import {
   VELA_UI_LIMITS,
   type VelaUiChild,
@@ -15,6 +16,7 @@ import {
   type VelaUiNode,
   type VelaUiTree,
 } from '../../shared/intelligent-ui/types.ts'
+import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { FluidSlot, VelaUiPreparing } from './fluid-slot.tsx'
@@ -268,7 +270,10 @@ export function VelaUiTreeRenderer({
 const INTERNAL_JARGON_RE =
   /\b(quickjs(?:[-_]?ng)?|sucrase|sandbox(?:\s*trace)?|autoclosed|wasm|worker_threads|vnode|hookstates|emscripten|jscontext|javascriptcore|__vela\w*)\b/i
 
-function describeErrorForUser(error: VelaUiError): {
+function describeErrorForUser(
+  error: VelaUiError,
+  t: TranslateFn,
+): {
   title: string
   body: string
   badge: string
@@ -277,49 +282,49 @@ function describeErrorForUser(error: VelaUiError): {
   switch (error.code) {
     case 'timeout':
       return {
-        title: 'Interactive view paused',
-        body: 'This view exceeded the execution time limit and was stopped cleanly without affecting the app.',
-        badge: 'Stopped',
+        title: t('artifacts.iui.error.pausedTitle'),
+        body: t('artifacts.iui.error.timeoutBody'),
+        badge: t('artifacts.iui.error.timeoutBadge'),
         tone: 'danger',
       }
     case 'memory_limit':
       return {
-        title: 'Interactive view paused',
-        body: 'This view exceeded its memory limit and was stopped cleanly.',
-        badge: 'Memory limit',
+        title: t('artifacts.iui.error.pausedTitle'),
+        body: t('artifacts.iui.error.memoryBody'),
+        badge: t('artifacts.iui.error.memoryBadge'),
         tone: 'danger',
       }
     case 'security_error':
       return {
-        title: 'Action blocked',
-        body: 'This view attempted a restricted operation that is not allowed.',
-        badge: 'Blocked',
+        title: t('artifacts.iui.error.securityTitle'),
+        body: t('artifacts.iui.error.securityBody'),
+        badge: t('artifacts.iui.error.securityBadge'),
         tone: 'warning',
       }
     case 'node_limit':
     case 'depth_limit':
       return {
-        title: 'Interactive view too large',
-        body: 'This view exceeded the display size limit. Switch to Code to inspect the source.',
-        badge: 'Size limit',
+        title: t('artifacts.iui.error.sizeTitle'),
+        body: t('artifacts.iui.error.sizeBody'),
+        badge: t('artifacts.iui.error.sizeBadge'),
         tone: 'warning',
       }
     case 'disabled':
       return {
-        title: 'Interactive views are turned off',
-        body: 'Switch to Code to read the source.',
-        badge: 'Off',
+        title: t('artifacts.iui.error.disabledTitle'),
+        body: t('artifacts.iui.error.disabledBody'),
+        badge: t('artifacts.iui.error.disabledBadge'),
         tone: 'warning',
       }
     default: {
       const cleanMessage =
         error.message.trim() && !INTERNAL_JARGON_RE.test(error.message)
           ? error.message.trim()
-          : 'Switch to Code to inspect the source or ask to fix it in chat.'
+          : t('artifacts.iui.error.defaultBody')
       return {
-        title: 'Could not display interactive view',
+        title: t('artifacts.iui.error.defaultTitle'),
         body: cleanMessage,
-        badge: 'Unavailable',
+        badge: t('artifacts.iui.error.unavailableBadge'),
         tone: 'danger',
       }
     }
@@ -341,7 +346,8 @@ export function VelaUiErrorCard({
   onInspectCode,
   onFixInChat,
 }: VelaUiErrorCardProps) {
-  const copy = describeErrorForUser(error)
+  const { t } = useI18n()
+  const copy = describeErrorForUser(error, t)
   return (
     <section
       data-vela-ui-error="true"
@@ -376,12 +382,12 @@ export function VelaUiErrorCard({
         <div className="flex flex-wrap items-center gap-2 pt-0.5">
           {onInspectCode ? (
             <Button variant="secondary" size="sm" onClick={onInspectCode}>
-              View code
+              {t('artifacts.iui.viewCode')}
             </Button>
           ) : null}
           {onFixInChat ? (
             <Button variant="primary" size="sm" onClick={onFixInChat}>
-              Fix in chat
+              {t('artifacts.error.fixInChat')}
             </Button>
           ) : null}
         </div>
@@ -437,6 +443,7 @@ export function VelaUiSurface({
   onDispatch,
   onFixInChat,
 }: VelaUiSurfaceProps) {
+  const { t } = useI18n()
   const [viewMode, setViewMode] = useState<'ui' | 'code'>('ui')
   const canInspectCode = typeof source === 'string' && source.length > 0
   const showCode = viewMode === 'code' && canInspectCode
@@ -470,7 +477,7 @@ export function VelaUiSurface({
           {canInspectCode ? (
             <div
               role="toolbar"
-              aria-label="Interactive view actions"
+              aria-label={t('artifacts.iui.actionsAria')}
               className={cn(
                 'pointer-events-auto inline-flex items-center gap-0.5 rounded-[var(--vela-radius-md)] border border-paper-edge bg-paper/95 p-0.5 shadow-tab',
                 'opacity-0 transition-opacity duration-micro ease-standard group-hover/iui:opacity-100 group-focus-within/iui:opacity-100',
@@ -488,7 +495,7 @@ export function VelaUiSurface({
                     : 'bg-transparent text-muted hover:bg-menu-hover hover:text-ink',
                 )}
               >
-                UI
+                {t('artifacts.iui.viewUi')}
               </button>
               <button
                 type="button"
@@ -501,7 +508,7 @@ export function VelaUiSurface({
                     : 'bg-transparent text-muted hover:bg-menu-hover hover:text-ink',
                 )}
               >
-                Code
+                {t('artifacts.mode.code')}
               </button>
             </div>
           ) : null}

@@ -15,6 +15,7 @@ import {
   useState,
 } from 'react'
 import { createPortal } from 'react-dom'
+import { useI18n } from '../i18n.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import { hasUnmanagedOpenDialog, useOverlayLayer } from '../ui/overlay-stack.ts'
 import type { HerdrSidebarItem } from './herdr-sidebar-model.ts'
@@ -97,6 +98,7 @@ export function SidebarTerminalsPopover(props: {
     trigger: HTMLButtonElement,
   ) => void | Promise<void>
 }) {
+  const { t } = useI18n()
   const { space, current, anchorEl, onClose } = props
   const popoverId = useId()
   const reduced = useReducedMotion() ?? false
@@ -205,7 +207,9 @@ export function SidebarTerminalsPopover(props: {
           ref={bindPanelRef}
           role="dialog"
           data-overlay-layer="popover"
-          aria-label={`Terminals in ${space.name}`}
+          aria-label={t('herdr.sidebar.terminalsInSpace', {
+            space: space.name,
+          })}
           data-terminals-popover={space.spaceId}
           data-update-blocked="false"
           tabIndex={-1}
@@ -230,7 +234,7 @@ export function SidebarTerminalsPopover(props: {
           <div className={styles.popoverHeader}>
             <span className={styles.popoverSpaceName}>{space.name}</span>
             <span className={styles.popoverCount}>
-              Terminals · {terminals.length}
+              {t('herdr.sidebar.terminalsCount', { count: terminals.length })}
             </span>
           </div>
           <ul className={styles.popoverList}>
@@ -266,7 +270,7 @@ export function SidebarTerminalsPopover(props: {
                     <Pin
                       size={10}
                       className={styles.popoverPinIcon}
-                      aria-label="Pinned"
+                      aria-label={t('herdr.sidebar.pinned')}
                     />
                   )}
                   <span className={styles.popoverEngineTag}>

@@ -16,6 +16,7 @@ import {
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import { ReplyText } from '../components/streaming-markdown.tsx'
 import { errorMessage } from '../errors.ts'
+import { useI18n } from '../i18n.tsx'
 import {
   inspectorTargetKey,
   inspectorStyles as styles,
@@ -44,6 +45,7 @@ export function FilesRichPreview({
   textContent,
   loadingText = false,
 }: FilesRichPreviewProps) {
+  const { t } = useI18n()
   const theme = useLiveVelaThemeSnapshot()
   const targetKey = inspectorTargetKey(target)
   const targetRef = useRef(target)
@@ -56,7 +58,11 @@ export function FilesRichPreview({
     key: string
     handle: ArtifactSessionHandle
   } | null>(null)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<
+    | { key: 'artifacts.error.previewServiceUnavailable' }
+    | { text: string }
+    | null
+  >(null)
   const [loadingHandle, setLoadingHandle] = useState(needsProtocol)
   const handle = registered?.key === requestKey ? registered.handle : null
   const iframeRef = useRef<HTMLIFrameElement>(null)
@@ -73,7 +79,7 @@ export function FilesRichPreview({
     const bridge = vela?.artifacts
     if (typeof bridge?.register !== 'function') {
       setRegistered(null)
-      setLoadError('Preview service is unavailable.')
+      setLoadError({ key: 'artifacts.error.previewServiceUnavailable' })
       setLoadingHandle(false)
       return
     }
@@ -106,7 +112,7 @@ export function FilesRichPreview({
         (cause) => {
           if (!cancelled) {
             setRegistered(null)
-            setLoadError(errorMessage(cause))
+            setLoadError({ text: errorMessage(cause) })
             setLoadingHandle(false)
           }
         },
@@ -149,7 +155,7 @@ export function FilesRichPreview({
     if (loadingText) {
       return (
         <div className={styles.emptyState} role="status">
-          Loading preview…
+          {t('artifacts.loadingPreview')}
         </div>
       )
     }
@@ -173,7 +179,7 @@ export function FilesRichPreview({
     if (loadingText) {
       return (
         <div className={styles.emptyState} role="status">
-          Loading preview…
+          {t('artifacts.loadingPreview')}
         </div>
       )
     }
@@ -190,7 +196,7 @@ export function FilesRichPreview({
   if (loadError) {
     return (
       <div className={styles.alert} role="alert">
-        <span>{loadError}</span>
+        <span>{'key' in loadError ? t(loadError.key) : loadError.text}</span>
       </div>
     )
   }
@@ -198,7 +204,7 @@ export function FilesRichPreview({
   if (loadingHandle || !handle) {
     return (
       <div className={styles.emptyState} role="status">
-        Loading preview…
+        {t('artifacts.loadingPreview')}
       </div>
     )
   }

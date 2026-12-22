@@ -7,6 +7,7 @@
 import { Pencil, X } from 'lucide-react'
 import { type MutableRefObject, useCallback, useMemo, useState } from 'react'
 import { type HerdrTerminal, normalizeHerdrEngine } from '../../shared/herdr.ts'
+import { createTranslator, type TranslateFn } from '../../shared/i18n/index.ts'
 import {
   composerDraft,
   type ReplyQuote,
@@ -14,6 +15,7 @@ import {
 import type { MessageActionHandlers } from '../components/message-actions.tsx'
 import { errorMessage } from '../errors.ts'
 import { formatClock } from '../format.ts'
+import { getLocaleState, useI18n } from '../i18n.tsx'
 import type { DisplayMessage } from '../session/native-replies.ts'
 import { vela } from '../vela.ts'
 import { parseHerdrMessageAttachments } from './herdr-attachment-chips.tsx'
@@ -98,6 +100,7 @@ export function buildHerdrMessageActions({
   isWorking,
   isBlocked = false,
   callbacks,
+  t = createTranslator(getLocaleState().locale),
 }: {
   message: Pick<DisplayMessage, 'id' | 'role'>
   cleanText: string
@@ -109,6 +112,7 @@ export function buildHerdrMessageActions({
   isWorking: boolean
   isBlocked?: boolean
   callbacks?: HerdrMessageActionCallbacks
+  t?: TranslateFn
 }): MessageActionHandlers | undefined {
   if (message.role === 'system') return undefined
   const trimmed = cleanText.trim()
@@ -122,7 +126,8 @@ export function buildHerdrMessageActions({
       ? () =>
           callbacks.onReply?.({
             messageId: message.id,
-            authorLabel: message.role === 'user' ? 'You' : assistantLabel,
+            authorLabel:
+              message.role === 'user' ? t('herdr.message.you') : assistantLabel,
             timestamp,
             text: copyMarkdown,
           })
@@ -147,12 +152,12 @@ export function buildHerdrMessageActions({
     copyMarkdown,
     onReply,
     onRetry,
-    retryHint: onRetry ? 'Resend' : undefined,
+    retryHint: onRetry ? t('herdr.message.retryHint') : undefined,
     onEdit,
-    editLabel: onEdit ? 'Edit & resend' : undefined,
-    editHint: onEdit ? 'To composer' : undefined,
+    editLabel: onEdit ? t('herdr.message.editLabel') : undefined,
+    editHint: onEdit ? t('herdr.message.editHint') : undefined,
     onRewind,
-    rewindLabel: onRewind ? 'Rewind in Terminal' : undefined,
+    rewindLabel: onRewind ? t('herdr.message.rewindLabel') : undefined,
     rewindHint: rewindSpec?.hint,
   }
 }
@@ -164,12 +169,14 @@ export function buildHerdrTranscriptActionsMap({
   bindingEngine,
   terminal,
   callbacks,
+  t = createTranslator(getLocaleState().locale),
 }: {
   messages: readonly DisplayMessage[]
   assistantLabel: string
   bindingEngine: string
   terminal: HerdrTerminal
   callbacks?: HerdrMessageActionCallbacks
+  t?: TranslateFn
 }): Map<string, MessageActionHandlers> {
   const resolvedEngine =
     normalizeHerdrEngine(bindingEngine) ??
@@ -199,6 +206,7 @@ export function buildHerdrTranscriptActionsMap({
       isWorking,
       isBlocked,
       callbacks,
+      t,
     })
     if (handlers) map.set(message.id, handlers)
   }
@@ -328,6 +336,7 @@ export function useHerdrMessageActions({
 }
 
 export function HerdrEditResendBanner({ onCancel }: { onCancel: () => void }) {
+  const { t } = useI18n()
   return (
     <div
       className="mx-3 mt-2.5 flex items-center justify-between gap-2 rounded-[9px] bg-nav-selected px-2.5 py-1.5 text-[12px] font-medium text-on-nav-selected select-none"
@@ -336,15 +345,15 @@ export function HerdrEditResendBanner({ onCancel }: { onCancel: () => void }) {
     >
       <span className="inline-flex min-w-0 items-center gap-1.5">
         <Pencil size={12} className="flex-none" aria-hidden="true" />
-        <span className="truncate">Editing message to resend</span>
+        <span className="truncate">{t('herdr.message.editingBanner')}</span>
       </span>
       <button
         type="button"
         className="inline-flex flex-none items-center gap-1 rounded-[var(--vela-radius-sm)] border-0 bg-transparent px-1.5 py-0.5 text-[11.5px] font-medium text-on-nav-selected cursor-default transition-colors duration-micro ease-standard hover:bg-fill-quiet"
-        aria-label="Cancel editing message"
+        aria-label={t('herdr.message.cancelEditingAria')}
         onClick={onCancel}
       >
-        <span>Cancel</span>
+        <span>{t('common.action.cancel')}</span>
         <X size={12} aria-hidden="true" />
       </button>
     </div>

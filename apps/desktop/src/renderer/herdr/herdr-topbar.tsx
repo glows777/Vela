@@ -20,6 +20,7 @@ import {
 import { useMemo } from 'react'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
+import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { useAnchoredPopover } from '../ui/dialog.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
@@ -34,6 +35,7 @@ function HerdrBgTasksPopover({
 }: {
   entries: readonly (readonly [string, HerdrTerminal['records'][string]])[]
 }) {
+  const { t } = useI18n()
   const { open, setOpen, wrapRef, present, contentRef } = useAnchoredPopover()
 
   return (
@@ -45,9 +47,7 @@ function HerdrBgTasksPopover({
         onClick={() => setOpen((prev) => !prev)}
       >
         <Layers size={11} aria-hidden="true" />
-        <span>
-          {entries.length} {entries.length === 1 ? 'bg task' : 'bg tasks'}
-        </span>
+        <span>{t('herdr.topbar.bgTasksCount', { count: entries.length })}</span>
         <ChevronDown size={11} className="opacity-70" aria-hidden="true" />
       </button>
       {present ? (
@@ -59,10 +59,10 @@ function HerdrBgTasksPopover({
           inert={!open}
           className={cn('vela-dropdown origin-top-left', styles.bgTasksPopover)}
           role="dialog"
-          aria-label="Background tasks"
+          aria-label={t('herdr.topbar.bgTasksAria')}
         >
           <div className={styles.bgTasksHeader}>
-            Background tasks ({entries.length})
+            {t('herdr.topbar.bgTasksHeader', { count: entries.length })}
           </div>
           {entries.map(([id, record]) => (
             <div key={id} className={styles.bgTaskRow}>
@@ -138,6 +138,7 @@ export function HerdrTopbar({
   onCopyAddress: () => void
   onRename: () => void
 }) {
+  const { t } = useI18n()
   const storeHerdrAppAvailable = useHerdrSelector((s) => s.herdrAppAvailable)
   const resolvedHerdrAppAvailable = herdrAppAvailable ?? storeHerdrAppAvailable
   const recordEntries = useMemo(
@@ -161,8 +162,10 @@ export function HerdrTopbar({
           <button
             type="button"
             className={styles.sidebarToggle}
-            aria-label="Show sidebar"
-            title={`Show sidebar (${isMac ? '⌘\\' : 'Ctrl+\\'})`}
+            aria-label={t('herdr.startup.showSidebar')}
+            title={t('herdr.startup.showSidebarTitle', {
+              shortcut: isMac ? '⌘\\' : 'Ctrl+\\',
+            })}
             onClick={onToggleSidebar}
           >
             <PanelLeft size={15} aria-hidden="true" />
@@ -179,7 +182,7 @@ export function HerdrTopbar({
             ) : null}
             <h1
               className={styles.title}
-              title={`${title} (double-click to rename)`}
+              title={t('herdr.topbar.titleRenameHint', { title })}
               onDoubleClick={onRename}
             >
               {title}
@@ -187,8 +190,8 @@ export function HerdrTopbar({
             <button
               type="button"
               className={styles.renameBtn}
-              aria-label="Rename agent"
-              title="Rename agent"
+              aria-label={t('herdr.topbar.renameAgent')}
+              title={t('herdr.topbar.renameAgent')}
               onClick={onRename}
             >
               <Pencil size={12} aria-hidden="true" />
@@ -197,15 +200,17 @@ export function HerdrTopbar({
               <span
                 className={styles.finishedBadge}
                 data-herdr-finished-badge="true"
-                title="Terminal has finished"
+                title={t('herdr.topbar.finishedTitle')}
               >
-                Finished
+                {t('common.status.finished')}
               </span>
             ) : null}
             {terminal.machine !== null ? (
               <span
                 className={styles.machinePill}
-                title={`Remote machine: ${terminal.machine}`}
+                title={t('herdr.startup.remoteMachineTitle', {
+                  machine: terminal.machine,
+                })}
               >
                 {terminal.machine}
               </span>
@@ -227,7 +232,10 @@ export function HerdrTopbar({
 
       <div className={styles.topbarRight}>
         {showTabPanes ? (
-          <fieldset className={styles.paneSwitcher} aria-label="Tab panes">
+          <fieldset
+            className={styles.paneSwitcher}
+            aria-label={t('herdr.topbar.tabPanesAria')}
+          >
             {tabPanes!.map((pane) => {
               const active = pane.address === terminal.address
               return (
@@ -238,7 +246,10 @@ export function HerdrTopbar({
                   aria-pressed={active}
                   data-active={active ? 'true' : undefined}
                   data-pane-address={pane.address}
-                  title={`Pane ${pane.index}: ${pane.title}`}
+                  title={t('herdr.topbar.paneTitle', {
+                    index: pane.index,
+                    title: pane.title,
+                  })}
                   onClick={() => {
                     if (!active) onSelectTerminal!(pane.address)
                   }}
@@ -252,22 +263,26 @@ export function HerdrTopbar({
 
         {showModeSwitch ? (
           <MacSegmented<HerdrViewMode>
-            label="View mode"
+            label={t('herdr.topbar.viewModeAria')}
             value={viewMode}
             onChange={onChangeViewMode}
             className={styles.modeSwitch}
             options={[
               {
                 value: 'chat',
-                label: 'Chat',
+                label: t('herdr.topbar.modeChat'),
                 icon: <MessageSquare size={12.5} aria-hidden="true" />,
-                title: `Chat (${shortcutHint})`,
+                title: t('herdr.topbar.modeChatTitle', {
+                  shortcut: shortcutHint,
+                }),
               },
               {
                 value: 'terminal',
-                label: 'Terminal',
+                label: t('herdr.topbar.modeTerminal'),
                 icon: <TerminalIcon size={12.5} aria-hidden="true" />,
-                title: `Terminal (${shortcutHint})`,
+                title: t('herdr.topbar.modeTerminalTitle', {
+                  shortcut: shortcutHint,
+                }),
               },
             ]}
           />
@@ -281,15 +296,19 @@ export function HerdrTopbar({
           <button
             type="button"
             className={styles.inspectorBtn}
-            aria-label={`Artifacts (${artifactCount})`}
-            title="Artifacts"
+            aria-label={t('herdr.topbar.artifactsCountAria', {
+              count: artifactCount,
+            })}
+            title={t('herdr.drawer.title.artifacts')}
             data-inspector-trigger="artifacts"
             data-active={effectiveDrawer === 'artifacts' ? 'true' : undefined}
             aria-pressed={effectiveDrawer === 'artifacts'}
             onClick={() => onToggleDrawer('artifacts')}
           >
             <AppWindow size={14} aria-hidden="true" />
-            <span className="hidden @[560px]:inline">Artifacts</span>
+            <span className="hidden @[560px]:inline">
+              {t('herdr.drawer.title.artifacts')}
+            </span>
             <span
               className={styles.dirtyBadge}
               data-artifact-count={artifactCount}
@@ -303,8 +322,8 @@ export function HerdrTopbar({
         <button
           type="button"
           className={styles.inspectorBtn}
-          aria-label="Files"
-          title="Files"
+          aria-label={t('herdr.drawer.title.files')}
+          title={t('herdr.drawer.title.files')}
           data-inspector-trigger="files"
           data-active={effectiveDrawer === 'files' ? 'true' : undefined}
           aria-pressed={effectiveDrawer === 'files'}
@@ -316,8 +335,8 @@ export function HerdrTopbar({
         <button
           type="button"
           className={styles.inspectorBtn}
-          aria-label="Changes"
-          title="Changes"
+          aria-label={t('herdr.drawer.title.change')}
+          title={t('herdr.drawer.title.change')}
           data-inspector-trigger="change"
           data-active={effectiveDrawer === 'change' ? 'true' : undefined}
           aria-pressed={effectiveDrawer === 'change'}
@@ -338,8 +357,8 @@ export function HerdrTopbar({
         <button
           type="button"
           className={styles.inspectorBtn}
-          aria-label="Commits"
-          title="Commits"
+          aria-label={t('herdr.drawer.title.commit')}
+          title={t('herdr.drawer.title.commit')}
           data-inspector-trigger="commit"
           data-active={effectiveDrawer === 'commit' ? 'true' : undefined}
           aria-pressed={effectiveDrawer === 'commit'}

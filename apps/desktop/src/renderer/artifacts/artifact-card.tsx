@@ -14,9 +14,13 @@ import {
   Shapes,
 } from 'lucide-react'
 import type { ArtifactKind } from '../../shared/artifacts.ts'
+import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { useSessionArtifactsContext } from './artifact-context.tsx'
-import type { SessionArtifactItem } from './artifact-types.ts'
+import {
+  localizeArtifactKindLabel,
+  type SessionArtifactItem,
+} from './artifact-types.ts'
 
 export function ArtifactKindIcon({
   kind,
@@ -61,6 +65,7 @@ export function ArtifactCard({
   className,
   dataSource,
 }: ArtifactCardProps) {
+  const { t } = useI18n()
   return (
     <button
       type="button"
@@ -106,7 +111,9 @@ export function ArtifactCard({
         </span>
 
         <span className="flex min-w-0 items-center gap-1.5 text-[12px] leading-[1.35] text-muted">
-          <span className="truncate">{artifact.kindLabel}</span>
+          <span className="truncate">
+            {localizeArtifactKindLabel(artifact.kind, t)}
+          </span>
           <span className="flex-none text-subtle" aria-hidden="true">
             ·
           </span>
@@ -116,11 +123,11 @@ export function ArtifactCard({
                 className="size-1.5 flex-none rounded-[var(--vela-radius-round)] bg-live-dot"
                 aria-hidden="true"
               />
-              <span>Open</span>
+              <span>{t('artifacts.card.open')}</span>
             </span>
           ) : (
             <span className="flex-none text-subtle group-hover/acard:text-muted">
-              Click to view
+              {t('artifacts.card.clickToView')}
             </span>
           )}
         </span>
@@ -140,6 +147,7 @@ export function MessageArtifactCards({
   messageId: string
   mergedMessageIds?: readonly string[]
 }) {
+  const { t } = useI18n()
   const ctx = useSessionArtifactsContext()
   if (!ctx) return null
   const items = ctx.workspaceArtifactsForMessage(messageId, mergedMessageIds)
@@ -149,7 +157,7 @@ export function MessageArtifactCards({
     <section
       className="flex flex-wrap gap-2.5 my-2.5"
       data-artifact-card-row="true"
-      aria-label="Session artifacts"
+      aria-label={t('artifacts.switcher.sessionAria')}
     >
       {items.map((item) => (
         <ArtifactCard

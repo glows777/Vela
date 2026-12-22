@@ -11,6 +11,8 @@ import {
   DEFAULT_HERDR_SETTINGS,
   type HerdrSettings,
 } from '../../shared/herdr.ts'
+import { createTranslator } from '../../shared/i18n/index.ts'
+import { getLocaleState } from '../i18n.tsx'
 import { getHerdrBridge } from './herdr-store.ts'
 
 type HerdrSettingsApi = {
@@ -146,7 +148,11 @@ export function createHerdrSettingsStore(
   ): Promise<HerdrSettings> => {
     const api = getApi()
     if (!api || typeof api.saveSettings !== 'function') {
-      throw new Error('Herdr integration is unavailable.')
+      throw new Error(
+        createTranslator(getLocaleState().locale)(
+          'herdr.rename.integrationUnavailable',
+        ),
+      )
     }
     const touchedKeys = SETTINGS_KEYS.filter((key) => patch[key] !== undefined)
     if (touchedKeys.length === 0) return current

@@ -13,7 +13,9 @@ import {
   Search,
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
+import type { I18nFormatters } from '../../shared/i18n/index.ts'
 import type { VelaUiPropValue } from '../../shared/intelligent-ui/types.ts'
+import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import {
   readArray,
@@ -91,20 +93,26 @@ function readCell(
   return null
 }
 
-function compareCells(a: VelaUiPropValue, b: VelaUiPropValue): number {
+function compareCells(
+  a: VelaUiPropValue,
+  b: VelaUiPropValue,
+  fmt: I18nFormatters,
+): number {
   if (typeof a === 'number' && typeof b === 'number') {
     return a - b
   }
   const sa = readDisplayString(a) ?? ''
   const sb = readDisplayString(b) ?? ''
-  return sa.localeCompare(sb, undefined, { numeric: true, sensitivity: 'base' })
+  return fmt.compare(sa, sb)
 }
 
 export function VelaTable({ props }: { props: VelaUiProps }) {
+  const { t, fmt } = useI18n()
   const tableSortable = readBoolean(props.sortable, false)
   const searchable = readBoolean(props.searchable, false)
   const title = readString(props.title)
-  const emptyText = readString(props.emptyText) ?? 'No matching rows'
+  const emptyText =
+    readString(props.emptyText) ?? t('artifacts.iui.table.empty')
 
   const columns = useMemo(
     () => normalizeColumns(readArray(props.columns), tableSortable),
@@ -139,10 +147,11 @@ export function VelaTable({ props }: { props: VelaUiProps }) {
       const cmp = compareCells(
         readCell(a.row, col, sortState.colIndex),
         readCell(b.row, col, sortState.colIndex),
+        fmt,
       )
       return cmp !== 0 ? cmp * factor : a.idx - b.idx
     })
-  }, [rawRows, columns, query, sortState])
+  }, [rawRows, columns, query, sortState, fmt])
 
   const toggleSort = (colIndex: number) => {
     setSortState((prev) => {
@@ -169,7 +178,7 @@ export function VelaTable({ props }: { props: VelaUiProps }) {
             </span>
           ) : (
             <span className="text-[11.5px] text-subtle tabular-nums">
-              {visibleRows.length} {visibleRows.length === 1 ? 'row' : 'rows'}
+              {t('artifacts.iui.table.rowCount', { count: visibleRows.length })}
             </span>
           )}
           {searchable ? (
@@ -181,9 +190,9 @@ export function VelaTable({ props }: { props: VelaUiProps }) {
               />
               <input
                 type="search"
-                aria-label="Filter table rows"
+                aria-label={t('artifacts.iui.table.filterAria')}
                 value={query}
-                placeholder="Filter rows…"
+                placeholder={t('artifacts.iui.table.filterPlaceholder')}
                 onChange={(e) => setQuery(e.target.value)}
                 className="w-[180px] rounded-control border border-paper-edge bg-paper py-1 pr-2.5 pl-7 text-[12px] text-ink select-text cursor-text placeholder:text-subtle focus-visible:border-border-strong focus-visible:outline-2 focus-visible:outline-focus-ring"
               />
@@ -389,12 +398,6 @@ function readDiffMode(value: unknown): DiffMode | undefined {
     : undefined
 }
 
-const DIFF_MODES: readonly { id: DiffMode; label: string }[] = [
-  { id: 'diff', label: 'Diff' },
-  { id: 'original', label: 'Original' },
-  { id: 'revised', label: 'Revised' },
-]
-
 export function VelaDiff({
   props,
   onDispatch,
@@ -402,6 +405,7 @@ export function VelaDiff({
   props: VelaUiProps
   onDispatch: VelaUiDispatch
 }) {
+  const { t } = useI18n()
   const before = readString(props.before) ?? ''
   const after = readString(props.after) ?? ''
   const controlledMode = readDiffMode(props.mode)
@@ -462,10 +466,19 @@ export function VelaDiff({
           {showControls ? (
             <div
               role="tablist"
-              aria-label="Diff view mode"
+              aria-label={t('artifacts.iui.diff.viewModeAria')}
               className="inline-flex items-center gap-0.5 rounded-[9px] border border-hairline bg-fill-quiet p-[2.5px] select-none"
             >
-              {DIFF_MODES.map((m) => {
+              {(
+                [
+                  { id: 'diff', label: t('artifacts.iui.diff.modeDiff') },
+                  {
+                    id: 'original',
+                    label: t('artifacts.iui.diff.modeOriginal'),
+                  },
+                  { id: 'revised', label: t('artifacts.iui.diff.modeRevised') },
+                ] as const
+              ).map((m) => {
                 const active = activeMode === m.id
                 return (
                   <button
@@ -577,6 +590,7 @@ export function VelaSteps({
   props: VelaUiProps
   onDispatch: VelaUiDispatch
 }) {
+  const { t } = useI18n()
   const rawItems = readArray(props.items)
   const activeIndex = Math.round(
     readFiniteNumber(props.activeIndex) ?? readFiniteNumber(props.active) ?? 0,
@@ -632,7 +646,9 @@ export function VelaSteps({
           (item.status === undefined && item.index === activeIndex)
         const isDone = item.status === 'done'
         const isError = item.status === 'error'
-        const stepLabel = `STEP ${String(item.index + 1).padStart(2, '0')}`
+        const stepLabel = t('artifacts.iui.steps.stepLabel', {
+          number: String(item.index + 1).padStart(2, '0'),
+        })
         const cardClasses = cn(
           'flex h-full w-full min-w-0 flex-col gap-0.5 rounded-inner border px-2.5 py-2 text-left transition-[border-color,background-color,color] duration-micro ease-standard',
           isCurrent

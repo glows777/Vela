@@ -7,6 +7,7 @@ import type {
   WorkspaceInspectorTarget,
 } from '../../shared/workspace-inspector.ts'
 import { errorMessage } from '../errors.ts'
+import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { CopyIcon } from '../ui/copy-icon.tsx'
@@ -47,6 +48,7 @@ export function CommitPanel({
   onOpenFile,
   onPushed,
 }: CommitPanelProps) {
+  const { t } = useI18n()
   const targetKey = inspectorTargetKey(target)
   const targetRef = useRef(target)
   targetRef.current = target
@@ -285,7 +287,7 @@ export function CommitPanel({
       if (!mountedRef.current || activeTargetKeyRef.current !== runTargetKey) {
         return
       }
-      setPushNotice(result.summary || 'Pushed successfully.')
+      setPushNotice(result.summary || t('inspector.commit.pushedSuccess'))
       setRefreshNonce((n) => n + 1)
       onPushedRef.current?.()
     } catch (cause) {
@@ -367,18 +369,24 @@ export function CommitPanel({
   const split = inspectorSplitClasses(wide)
 
   return (
-    <section className={styles.root} aria-label="Commit history">
+    <section
+      className={styles.root}
+      aria-label={t('inspector.commit.ariaLabel')}
+    >
       <div className={styles.toolbar}>
         <div className={styles.toolbarGroup}>
           <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-ink">
             <GitBranch size={13} className="flex-none text-muted" />
             <span className="truncate font-mono text-[11.5px]">
-              {log?.branch || 'Commits'}
+              {log?.branch || t('inspector.commit.commits')}
             </span>
           </span>
           {log && log.ahead > 0 ? (
-            <span className={styles.pill} title={`${log.ahead} commits ahead`}>
-              ↑{log.ahead} ahead
+            <span
+              className={styles.pill}
+              title={t('inspector.commit.aheadTitle', { count: log.ahead })}
+            >
+              {t('inspector.commit.aheadBadge', { count: log.ahead })}
             </span>
           ) : null}
         </div>
@@ -391,13 +399,13 @@ export function CommitPanel({
             onClick={() => void handlePush()}
           >
             <ArrowUp size={12} aria-hidden="true" />
-            <span>Push</span>
+            <span>{t('inspector.commit.push')}</span>
           </Button>
           <button
             type="button"
             className={styles.iconBtn}
-            aria-label="Refresh commits"
-            title="Refresh commits"
+            aria-label={t('inspector.commit.refresh')}
+            title={t('inspector.commit.refresh')}
             disabled={pushing}
             onClick={() => setRefreshNonce((n) => n + 1)}
           >
@@ -412,7 +420,7 @@ export function CommitPanel({
           <button
             type="button"
             className={styles.rowActionDanger}
-            aria-label="Dismiss error"
+            aria-label={t('inspector.dismissError')}
             onClick={() => setPushError(undefined)}
           >
             <X size={12} aria-hidden="true" />
@@ -432,21 +440,23 @@ export function CommitPanel({
         </div>
       ) : loadingLog && !log ? (
         <div className={styles.emptyState} role="status">
-          Loading commits…
+          {t('inspector.commit.loading')}
         </div>
       ) : log && !log.isRepo ? (
-        <div className={styles.emptyState}>Not a Git repository.</div>
+        <div className={styles.emptyState}>{t('inspector.notGitRepo')}</div>
       ) : (
         <div className={split.container} data-layout={split.layout}>
           <div className={split.listPane}>
             {(log?.commits.length ?? 0) === 0 ? (
-              <div className={styles.emptyState}>No commits yet.</div>
+              <div className={styles.emptyState}>
+                {t('inspector.commit.empty')}
+              </div>
             ) : (
               <ul
                 ref={listScrollRef}
                 onScroll={handleListScroll}
                 className={`${styles.listScroll} m-0 list-none px-0`}
-                aria-label="Commits"
+                aria-label={t('inspector.commit.commits')}
               >
                 {log!.commits.map((commit, idx) => {
                   const active = commit.sha === selectedCommit?.sha
@@ -494,7 +504,9 @@ export function CommitPanel({
                               {commit.subject}
                             </span>
                             {commit.unpushed ? (
-                              <span className={styles.localBadge}>local</span>
+                              <span className={styles.localBadge}>
+                                {t('inspector.commit.localBadge')}
+                              </span>
                             ) : null}
                           </span>
                           <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-subtle">
@@ -513,18 +525,21 @@ export function CommitPanel({
             )}
           </div>
 
-          <section className={styles.detailPane} aria-label="Commit detail">
+          <section
+            className={styles.detailPane}
+            aria-label={t('inspector.commit.detailAria')}
+          >
             {detailState.error ? (
               <div className={styles.alert} role="alert">
                 <span>{detailState.error}</span>
               </div>
             ) : detailState.loading && !detail ? (
               <div className={styles.emptyState} role="status">
-                Loading commit…
+                {t('inspector.commit.loadingDetail')}
               </div>
             ) : !detail ? (
               <div className={styles.emptyState}>
-                Select a commit to inspect its changes.
+                {t('inspector.commit.selectCommit')}
               </div>
             ) : (
               <>
@@ -548,7 +563,11 @@ export function CommitPanel({
                       onClick={() => void handleCopySha(detail.commit.sha)}
                     >
                       <CopyIcon copied={copiedSha} size={11} />
-                      <span>{copiedSha ? 'Copied' : 'Copy SHA'}</span>
+                      <span>
+                        {copiedSha
+                          ? t('common.action.copied')
+                          : t('inspector.commit.copySha')}
+                      </span>
                     </Button>
                   </div>
                   {detail.commit.body ? (
@@ -559,7 +578,7 @@ export function CommitPanel({
                   {detail.files.length > 0 ? (
                     <ul
                       className="m-0 flex max-h-[96px] flex-wrap gap-1 overflow-y-auto p-0 pt-1 list-none"
-                      aria-label="Commit changed files"
+                      aria-label={t('inspector.commit.changedFilesAria')}
                     >
                       {detail.files.map((file) => {
                         const active = file.path === selectedFile?.path
@@ -584,7 +603,9 @@ export function CommitPanel({
                                 {name}
                               </span>
                               {file.binary ? (
-                                <span className={styles.statBin}>Bin</span>
+                                <span className={styles.statBin}>
+                                  {t('inspector.binaryShort')}
+                                </span>
                               ) : (
                                 <span className={styles.stats}>
                                   {file.additions !== null &&
@@ -618,8 +639,8 @@ export function CommitPanel({
                   onScroll={handleDiffScroll}
                   emptyLabel={
                     detail.files.length === 0
-                      ? 'No file changes in this commit.'
-                      : 'Empty diff.'
+                      ? t('inspector.commit.noFileChanges')
+                      : t('inspector.diff.emptyShort')
                   }
                   header={
                     selectedFile ? (

@@ -8,6 +8,7 @@ import type {
   ArtifactKind,
   ArtifactRegisterInput,
 } from '../../shared/artifacts.ts'
+import type { TranslateFn } from '../../shared/i18n/index.ts'
 import type { McpAppToolResult } from '../../shared/mcp-apps.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 
@@ -123,6 +124,32 @@ export function artifactKindHumanLabel(kind: ArtifactKind): string {
       return 'Interactive'
     case 'mcp-app':
       return 'App'
+  }
+}
+
+/** Localized human-facing label for an `ArtifactKind` (updates reactively on locale switch). */
+export function localizeArtifactKindLabel(
+  kind: ArtifactKind,
+  t: TranslateFn,
+): string {
+  switch (kind) {
+    case 'html':
+    case 'open-artifacts':
+      return t('artifacts.kind.interactive')
+    case 'svg':
+      return t('artifacts.kind.vector')
+    case 'mermaid':
+      return t('artifacts.kind.diagram')
+    case 'markdown':
+      return t('artifacts.kind.document')
+    case 'jsx':
+      return t('artifacts.kind.component')
+    case 'image':
+      return t('artifacts.kind.image')
+    case 'pdf':
+      return t('artifacts.kind.pdf')
+    case 'mcp-app':
+      return t('artifacts.kind.app')
   }
 }
 

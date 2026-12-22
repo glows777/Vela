@@ -3,19 +3,23 @@
 import { ChevronDown, Link2, Loader2 } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import type { HerdrTranscriptCandidate } from '../../shared/herdr.ts'
+import type { TranslateFn } from '../../shared/i18n/index.ts'
 import { errorMessage } from '../errors.ts'
+import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { hasUnmanagedOpenDialog, useOverlayLayer } from '../ui/overlay-stack.ts'
 
 const BINDABLE_ENGINES = new Set(['claude', 'agy', 'pi', 'codex', 'vela'])
 
-function formatCandidateTime(updatedAtMs?: number): string {
+function formatCandidateTime(t: TranslateFn, updatedAtMs?: number): string {
   if (!updatedAtMs || !Number.isFinite(updatedAtMs)) return ''
   const diffSec = Math.max(0, Math.floor((Date.now() - updatedAtMs) / 1000))
-  if (diffSec < 60) return 'just now'
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`
-  if (diffSec < 86_400) return `${Math.floor(diffSec / 3600)}h ago`
-  return `${Math.floor(diffSec / 86_400)}d ago`
+  if (diffSec < 60) return t('herdr.bind.time.justNow')
+  if (diffSec < 3600)
+    return t('herdr.bind.time.minutesAgo', { count: Math.floor(diffSec / 60) })
+  if (diffSec < 86_400)
+    return t('herdr.bind.time.hoursAgo', { count: Math.floor(diffSec / 3600) })
+  return t('herdr.bind.time.daysAgo', { count: Math.floor(diffSec / 86_400) })
 }
 
 export function HerdrBindBanner({
@@ -27,6 +31,7 @@ export function HerdrBindBanner({
   listCandidates: () => Promise<HerdrTranscriptCandidate[]>
   onBind: (sessionId: string, path: string) => Promise<void>
 }) {
+  const { t } = useI18n()
   const bannerId = useId()
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -100,9 +105,7 @@ export function HerdrBindBanner({
       <div className="flex items-center gap-2 min-w-0">
         <Link2 size={13} className="flex-none text-subtle" aria-hidden="true" />
         <span className="truncate">
-          Showing live terminal — transcript for{' '}
-          <span className="font-mono text-ink">{engine}</span> could not be
-          bound automatically.
+          {t('herdr.bind.bannerMessage', { engine })}
         </span>
       </div>
       <Button
@@ -112,7 +115,7 @@ export function HerdrBindBanner({
         aria-expanded={open}
         onClick={() => void handleToggle()}
       >
-        <span>Bind transcript</span>
+        <span>{t('herdr.bind.button')}</span>
         <ChevronDown size={12} aria-hidden="true" />
       </Button>
 
@@ -121,12 +124,12 @@ export function HerdrBindBanner({
           className="absolute right-0 top-[calc(100%+6px)] z-20 w-[380px] max-h-[300px] overflow-y-auto p-1.5 rounded-inner border border-paper-edge bg-paper shadow-popover"
           role="dialog"
           data-overlay-layer="popover"
-          aria-label="Bind transcript"
+          aria-label={t('herdr.bind.button')}
         >
           {busy ? (
             <div className="flex items-center gap-2 px-2.5 py-3 text-muted text-[12px]">
               <Loader2 size={13} className="animate-spin" aria-hidden="true" />
-              <span>Loading sessions…</span>
+              <span>{t('herdr.bind.loadingSessions')}</span>
             </div>
           ) : error ? (
             <div className="px-2.5 py-2 text-accent-ink text-[12px]">
@@ -134,7 +137,7 @@ export function HerdrBindBanner({
             </div>
           ) : candidates.length === 0 ? (
             <div className="px-2.5 py-3 text-muted text-[12px]">
-              No recent {engine} sessions found.
+              {t('herdr.bind.noSessions', { engine })}
             </div>
           ) : (
             candidates.map((item) => (
@@ -150,7 +153,7 @@ export function HerdrBindBanner({
                   </span>
                   {item.updatedAtMs ? (
                     <span className="flex-none font-mono text-[10.5px] text-subtle">
-                      {formatCandidateTime(item.updatedAtMs)}
+                      {formatCandidateTime(t, item.updatedAtMs)}
                     </span>
                   ) : null}
                 </div>

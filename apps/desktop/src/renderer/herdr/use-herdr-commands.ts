@@ -10,9 +10,14 @@ import {
   type HerdrTerminal,
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
+import {
+  createTranslator,
+  type TranslateFn,
+} from '../../shared/i18n/translate.ts'
 import type { SlashCommandItem } from '../components/slash-commands.ts'
-import { UI_SLASH_COMMAND } from '../intelligent-ui/ui-command.ts'
-import { HERDR_SIDE_CHAT_SLASH_COMMANDS } from './herdr-side-chat.tsx'
+import { getLocaleState, useI18n } from '../i18n.tsx'
+import { localizedUiSlashCommand } from '../intelligent-ui/ui-command.ts'
+import { localizedHerdrSideChatSlashCommands } from './herdr-side-chat.tsx'
 import { getHerdrBridge } from './herdr-store.ts'
 import { detectHerdrTerminalEngine } from './view-helpers.ts'
 
@@ -171,10 +176,12 @@ export function shouldSkipHerdrOptimisticBubble(
 export function toHerdrSlashMenuItems(
   commands: readonly HerdrSlashCommand[],
   supportsSideChat: boolean,
+  t: TranslateFn = createTranslator(getLocaleState().locale),
 ): SlashCommandItem[] {
+  const uiSlashCommand = localizedUiSlashCommand(t)
   const out: SlashCommandItem[] = supportsSideChat
-    ? [...HERDR_SIDE_CHAT_SLASH_COMMANDS, UI_SLASH_COMMAND]
-    : [UI_SLASH_COMMAND]
+    ? [...localizedHerdrSideChatSlashCommands(t), uiSlashCommand]
+    : [uiSlashCommand]
   const seen = new Set(out.map((item) => item.name.toLowerCase()))
 
   for (const cmd of commands) {
@@ -231,6 +238,7 @@ export function useHerdrCommands(
   snapshot?: HerdrSnapshot,
   boundEngine?: string,
 ) {
+  const { t } = useI18n()
   const engine =
     normalizeHerdrEngine(boundEngine) ??
     detectHerdrTerminalEngine(terminal) ??
@@ -307,9 +315,9 @@ export function useHerdrCommands(
 
   const items = useMemo(() => {
     if (!enabled) return undefined
-    const merged = toHerdrSlashMenuItems(commands, supportsSideChat)
+    const merged = toHerdrSlashMenuItems(commands, supportsSideChat, t)
     return merged.length > 0 ? merged : undefined
-  }, [enabled, commands, supportsSideChat])
+  }, [enabled, commands, supportsSideChat, t])
 
   const tuiCommandNames = useMemo(() => {
     const set = new Set<string>()

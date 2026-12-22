@@ -6,15 +6,10 @@
 
 import type { HerdrTerminal } from '../../shared/herdr.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
+import { useI18n } from '../i18n.tsx'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { StatusShimmer } from '../ui/status-shimmer.tsx'
 import { formatHerdrCwd } from './view-helpers.ts'
-
-const STARTER_PROMPTS: readonly string[] = [
-  'Summarize this repository and recent changes',
-  'Review the current git diff',
-  'Investigate recent test or build failures',
-]
 
 export function HerdrEmptyStageHero({
   terminal,
@@ -31,15 +26,17 @@ export function HerdrEmptyStageHero({
   cwd: string
   branch: string
 }) {
+  const { t } = useI18n()
   const shortCwd = formatHerdrCwd(cwd)
   const displayName = agentDisplayName(engine)
-  const machineLabel = terminal.machine ?? 'Local'
+  const machineLabel = terminal.machine ?? t('herdr.empty.localMachine')
+  const startLabel = t('herdr.empty.startWith', { assistant: assistantLabel })
 
   return (
     <section
       className="flex flex-col items-center gap-2.5 px-[max(24px,calc((100%-var(--vela-chat-max))/2))] pb-4 text-center"
       data-herdr-empty-stage="true"
-      aria-label={`Start with ${assistantLabel}`}
+      aria-label={startLabel}
     >
       <div className="relative grid size-12 place-items-center rounded-[14px] border border-paper-edge bg-paper shadow-paper">
         <AgentIcon engine={engine} size={24} title={displayName} />
@@ -49,10 +46,13 @@ export function HerdrEmptyStageHero({
         {starting ? (
           <>
             <StatusMark state="thinking" size={16} tone="live" />
-            <StatusShimmer label={`Starting ${assistantLabel}…`} active />
+            <StatusShimmer
+              label={t('herdr.empty.starting', { assistant: assistantLabel })}
+              active
+            />
           </>
         ) : (
-          <span>Start with {assistantLabel}</span>
+          <span>{startLabel}</span>
         )}
       </h2>
 
@@ -93,10 +93,16 @@ export function HerdrEmptyStarterPills({
   disabled?: boolean
   onPickStarter: (prompt: string) => void
 }) {
+  const { t } = useI18n()
+  const starterPrompts = [
+    t('herdr.empty.starter.summarize'),
+    t('herdr.empty.starter.reviewDiff'),
+    t('herdr.empty.starter.investigateFailures'),
+  ]
   return (
     <div className="flex flex-col items-center px-[max(24px,calc((100%-var(--vela-chat-max))/2))] pt-1">
       <div className="flex flex-wrap items-center justify-center gap-1.5">
-        {STARTER_PROMPTS.map((prompt) => (
+        {starterPrompts.map((prompt) => (
           <button
             key={prompt}
             type="button"

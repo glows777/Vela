@@ -9,6 +9,11 @@ import {
   processCommandLabel,
   processRuntimeTag,
 } from '../../shared/herdr-projectors/terminal-classify.ts'
+import {
+  createTranslator,
+  type TranslateFn,
+} from '../../shared/i18n/translate.ts'
+import { getLocaleState } from '../i18n.tsx'
 
 export const HERDR_DRAWER_MIN_WIDTH = 280
 export const HERDR_DRAWER_DEFAULT_WIDTH = 448
@@ -134,13 +139,16 @@ export function detectHerdrTerminalEngine(
 }
 
 /** Formats the read-only bottom-left engine summary shown in the Herdr Composer toolbar. */
-export function formatHerdrEngineLabel(terminal: HerdrTerminal): string {
+export function formatHerdrEngineLabel(
+  terminal: HerdrTerminal,
+  t: TranslateFn = createTranslator(getLocaleState().locale),
+): string {
   const raw =
     normalizeHerdrEngine(terminal.status?.app) ??
     normalizeHerdrEngine(terminal.engine) ??
     normalizeHerdrEngine(terminal.foreground?.name)
   const label = raw ? (ENGINE_DISPLAY_NAMES[raw] ?? raw) : 'agent'
-  return `${label} · via herdr-core`
+  return t('herdr.engine.viaHerdrCore', { engine: label })
 }
 
 /** Sanitizes an attachment filename into a plain filename accepted by `terminal.put`. */
@@ -151,6 +159,20 @@ export function sanitizePutFilename(name: string): string {
     .trim()
   if (!base || base === '.' || base === '..') return 'attachment'
   return base.slice(0, 200)
+}
+
+/** Formats an elapsed duration in seconds/minutes (`0s`, `1s`, …, `1m 5s`). */
+export function formatHerdrElapsed(
+  ms: number,
+  t: TranslateFn = createTranslator(getLocaleState().locale),
+): string {
+  const secs = Math.max(0, Math.floor(ms / 1000))
+  if (secs < 60) return t('herdr.time.elapsedSec', { secs })
+  const mins = Math.floor(secs / 60)
+  const rem = secs % 60
+  return rem > 0
+    ? t('herdr.time.elapsedMinSec', { mins, secs: rem })
+    : t('herdr.time.elapsedMin', { mins })
 }
 
 /** Formats a shortened cwd path for the Herdr topbar subtitle. */
