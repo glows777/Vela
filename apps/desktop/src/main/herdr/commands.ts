@@ -137,13 +137,22 @@ export class AttachSizeRegistry {
         wrappedHandlers,
         flushMs,
         maxBytes,
-      ).then(({ handle, activate }) => {
-        if (!closed && !handle.resizeNotifications && handlers.onResize) {
+      ).then(({ handle, activate, flush }) => {
+        if (
+          !closed &&
+          opts.resizeNotifications === true &&
+          !handle.resizeNotifications &&
+          handlers.onResize
+        ) {
+          const onResize = handlers.onResize
           const address = qualifyHerdrTerminalAddress(
             handle.terminal.address,
             terminalMachineOf(opts.terminal) ?? undefined,
           )
-          unregister = this.add(address, handlers.onResize)
+          unregister = this.add(address, (cols, rows) => {
+            flush()
+            onResize(cols, rows)
+          })
         }
         const tracked: HerdrAttachHandle = unregister
           ? {
@@ -408,7 +417,11 @@ async function openTerminalAttach(
   handlers: HerdrAttachHandlers,
   flushMs: number,
   maxBytes: number,
-): Promise<{ handle: HerdrAttachHandle; activate: () => void }> {
+): Promise<{
+  handle: HerdrAttachHandle
+  activate: () => void
+  flush: () => void
+}> {
   const coalescer = new ChunkCoalescer(
     (data) => handlers.onData(data),
     flushMs,
@@ -476,5 +489,6 @@ async function openTerminalAttach(
       },
     },
     activate: () => transport.activateStream(channel),
+    flush: () => coalescer.flush(),
   }
 }

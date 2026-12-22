@@ -884,5 +884,83 @@ describe('HerdrClient', () => {
     )
     expect(inlineSizes).toEqual([])
     await inlineHandle.close()
+
+    // Streams that do not opt into resizeNotifications must not register fallback listeners.
+    core.attachResizeNotifications = false
+    const optOutSizes: Array<{ cols: number; rows: number }> = []
+    const optOutHandle = await client.attach(
+      {
+        terminal: 't1',
+        cols: 0,
+        rows: 0,
+        observe: false,
+        resizeNotifications: false,
+      },
+      {
+        onData: () => {},
+        onResize: (cols, rows) => optOutSizes.push({ cols, rows }),
+      },
+    )
+    conn.sendEvent({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: {
+        seq: 23,
+        type: 'size',
+        terminal: 't1',
+        data: { cols: 140, rows: 45 },
+      },
+    })
+    await waitFor(
+      () =>
+        client.getSnapshot().terminals.find((t) => t.address === 't1')?.cols ===
+        140,
+    )
+    expect(optOutSizes).toEqual([])
+    await optOutHandle.close()
+    await optOutHandle.close()
+
+    // Buffered coalesced terminal output must flush strictly BEFORE fallback resize notifications.
+    const slowClient = trackClient(
+      new HerdrClient({ socketPath: core.socketPath, attachFlushMs: 500 }),
+    )
+    slowClient.start()
+    await waitFor(() => slowClient.getSnapshot().connection === 'connected')
+    const dec = new TextDecoder()
+    const ordered: string[] = []
+    const orderedHandle = await slowClient.attach(
+      {
+        terminal: 't1',
+        cols: 0,
+        rows: 0,
+        observe: false,
+        resizeNotifications: true,
+        resumed: true,
+      },
+      {
+        onData: (chunk) => ordered.push(`data:${dec.decode(chunk)}`),
+        onResize: (cols, rows) => ordered.push(`resize:${cols}x${rows}`),
+      },
+    )
+    const slowConn = core.latestConnection()
+    const streamCh = [...slowConn.streams.keys()].find(
+      (c) => c !== slowConn.eventChannel,
+    )!
+    // First chunk flushes immediately via coalescer leading edge; second chunk stays buffered until resize flushes it.
+    slowConn.sendStreamData(streamCh, 'A')
+    slowConn.sendStreamData(streamCh, 'old-grid-output')
+    slowConn.sendEvent({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: {
+        seq: 24,
+        type: 'size',
+        terminal: 't1',
+        data: { cols: 120, rows: 30 },
+      },
+    })
+    await waitFor(() => ordered.includes('resize:120x30'))
+    expect(ordered).toEqual(['data:A', 'data:old-grid-output', 'resize:120x30'])
+    await orderedHandle.close()
   })
 })

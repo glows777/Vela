@@ -51,12 +51,15 @@ import { createTerminalWebLinkHandler } from './terminal-links.ts'
 import type { ResolvedTerminalSurface } from './terminal-theme.ts'
 import {
   captureTerminalScrollSnapshot,
+  computeTerminalWrapFollowScrollTop,
   getNavigatorKeyboard,
   isMacPlatform,
   isPointerOnElementScrollbar,
-  isViewportWrapAtBottom,
+  isViewportWrapFollowing,
   measureTerminalViewportOverflow,
+  type PendingLocalResize,
   restoreTerminalScrollOnShow,
+  revealTerminalWrapCursor,
   sameTerminalOverflow,
   type TerminalOverflowInfo,
   type TerminalScrollSnapshot,
@@ -95,7 +98,7 @@ export function TerminalPane({
   const fittedRef = useRef(false)
   const statusRef = useRef<TerminalAttachStatus>('connecting')
   const ptySizeRef = useRef<{ cols: number; rows: number } | null>(null)
-  const pendingLocalResizesRef = useRef<string[]>([])
+  const pendingLocalResizesRef = useRef<PendingLocalResize[]>([])
   const measureRafRef = useRef<number | null>(null)
   const wrapScrollRafRef = useRef<number | null>(null)
   const stickWrapToBottomRef = useRef(true)
@@ -144,8 +147,8 @@ export function TerminalPane({
     }
     const wrap = viewportWrapRef.current
     if (!wrap) return
-    const target = Math.max(0, wrap.scrollHeight - wrap.clientHeight)
-    if (target <= 0 || Math.abs(wrap.scrollTop - target) <= 1) return
+    const target = computeTerminalWrapFollowScrollTop(wrap, termRef.current)
+    if (Math.abs(wrap.scrollTop - target) <= 1) return
     programmaticWrapScrollTopRef.current = target
     wrap.scrollTop = target
   }, [])
@@ -209,7 +212,7 @@ export function TerminalPane({
       if (!cur || cur.cols !== term.cols || cur.rows !== term.rows) {
         ptySizeRef.current = { cols: term.cols, rows: term.rows }
         const queue = pendingLocalResizesRef.current
-        queue.push(`${term.cols}x${term.rows}`)
+        queue.push({ key: `${term.cols}x${term.rows}`, sentAt: Date.now() })
         if (queue.length > MAX_PENDING_LOCAL_RESIZES) {
           queue.splice(0, queue.length - MAX_PENDING_LOCAL_RESIZES)
         }
@@ -421,8 +424,12 @@ export function TerminalPane({
       if (!visibleRef.current) return
       if (!focusedRef.current) focusTerminal()
       if (!fittedRef.current) {
-        stickWrapToBottomRef.current = true
-        scheduleWrapBottomScroll()
+        revealTerminalWrapCursor(
+          viewportWrapRef.current,
+          term,
+          programmaticWrapScrollTopRef,
+          stickWrapToBottomRef,
+        )
       }
       handleRef.current?.write(data)
     }
@@ -733,16 +740,13 @@ export function TerminalPane({
         onScroll={(event) => {
           if (!visibleRef.current || fittedRef.current) return
           const wrap = event.currentTarget
-          const programmaticTarget = programmaticWrapScrollTopRef.current
-          if (
-            programmaticTarget !== null &&
-            Math.abs(wrap.scrollTop - programmaticTarget) <= 2
-          ) {
-            programmaticWrapScrollTopRef.current = null
-            return
-          }
+          const target = programmaticWrapScrollTopRef.current
           programmaticWrapScrollTopRef.current = null
-          stickWrapToBottomRef.current = isViewportWrapAtBottom(wrap)
+          if (target !== null && Math.abs(wrap.scrollTop - target) <= 2) return
+          stickWrapToBottomRef.current = isViewportWrapFollowing(
+            wrap,
+            termRef.current,
+          )
         }}
         onKeyDown={(event) => {
           if (!visibleRef.current || event.defaultPrevented) return
@@ -767,17 +771,14 @@ export function TerminalPane({
         }}
         onPointerDown={(event) => {
           if (!visibleRef.current) return
-          if (
+          const onScrollbar =
             !fittedRef.current &&
             isPointerOnElementScrollbar(
               event.currentTarget,
               event.clientX,
               event.clientY,
             )
-          ) {
-            return
-          }
-          focusTerminal()
+          if (!onScrollbar) focusTerminal()
         }}
       >
         <div

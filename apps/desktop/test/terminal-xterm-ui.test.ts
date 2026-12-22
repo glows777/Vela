@@ -1274,14 +1274,35 @@ test('188x51 terminal preserves remote size across click/focus/typing with 0 RES
       scrollTop: el.scrollTop,
       scrollLeft: el.scrollLeft,
       resizeCount: window.__terminalSwitchScrollTest?.resizeCalls.length ?? 0,
+      firstResize: window.__terminalSwitchScrollTest?.resizeCalls[0] ?? null,
     }))
-    expect(fittedMetrics).toEqual({
+    expect(fittedMetrics).toMatchObject({
       fitted: 'true',
       focused: 'true',
       scrollTop: 0,
       scrollLeft: 0,
       resizeCount: 1,
     })
+
+    // Echoing Vela's own Fit width resize back over the stream must be classified as a local echo
+    // (staying fitted, emitting 0 extra RESIZE, and keeping the Fit width pill hidden).
+    await page.evaluate(
+      ({ cols, rows }) => {
+        window.__terminalSwitchScrollTest?.pushResize('t-tall', cols, rows)
+      },
+      {
+        cols: fittedMetrics.firstResize!.cols,
+        rows: fittedMetrics.firstResize!.rows,
+      },
+    )
+    await settleFrames(page)
+    expect(await wrap.getAttribute('data-terminal-fitted')).toBe('true')
+    expect(await fitPill.count()).toBe(0)
+    expect(
+      await page.evaluate(
+        () => window.__terminalSwitchScrollTest?.resizeCalls.length ?? 0,
+      ),
+    ).toBe(1)
 
     // If another viewer (e.g. Herdr.app) resizes back to 188x51 while Vela is unfocused,
     // Vela yields fitted mode, emits RESIZE(0, 0) to clear its viewer size, and shows Fit width again.
@@ -1315,6 +1336,74 @@ test('188x51 terminal preserves remote size across click/focus/typing with 0 RES
         () => window.__terminalSwitchScrollTest?.resizeCalls.length ?? 0,
       ),
     ).toBe(resizeCountAfterYield)
+    expect(pageErrors).toEqual([])
+  } finally {
+    page.off('pageerror', onPageError)
+    await script.dispose()
+  }
+}, 60_000)
+
+test('fresh 120x40 shell keeps Row 1 prompt visible on attach and typing without yanking to empty bottom or emitting RESIZE', async () => {
+  const script = await installSwitchScrollHarness(page, {
+    terminals: [
+      makeHerdrAgentTerminal('t-fresh', 'Fresh Shell Agent', 120, 40),
+    ],
+    profileFontSize: 16,
+    initialDataByTerminal: { 't-fresh': '~/repo % ' },
+  })
+  const pageErrors: string[] = []
+  const onPageError = (err: Error) => pageErrors.push(err.message)
+  page.on('pageerror', onPageError)
+
+  try {
+    await openRenderer()
+    const sidebar = page.getByRole('complementary', { name: 'Sidebar' })
+    await sidebar.getByRole('button', { name: /Fresh Shell Agent/ }).click()
+    await page.getByText('Ready on t-fresh', { exact: true }).waitFor()
+
+    const viewModeGroup = page.getByRole('radiogroup', { name: 'View mode' })
+    await viewModeGroup.getByText('Terminal', { exact: true }).click()
+    const termStage = page.locator('[data-herdr-terminal-stage="true"]')
+    await termStage
+      .locator('[data-terminal-pane="true"][data-terminal-status="attached"]')
+      .waitFor()
+    await settleFrames(page)
+
+    const wrap = termStage.getByRole('application', { name: 'Terminal' })
+    const initial = await wrap.evaluate((el) => ({
+      fitted: el.getAttribute('data-terminal-fitted'),
+      scrollTop: el.scrollTop,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+      resizeCount: window.__terminalSwitchScrollTest?.resizeCalls.length ?? 0,
+    }))
+    expect(initial.fitted).toBe('false')
+    expect(initial.scrollHeight).toBeGreaterThan(initial.clientHeight + 20)
+    expect(initial.scrollTop).toBe(0)
+    expect(initial.resizeCount).toBe(0)
+
+    // Clicking and typing at Row 1 must keep Row 1 visible (scrollTop stays 0) with 0 RESIZE.
+    const box = (await wrap.boundingBox())!
+    await page.mouse.click(box.x + box.width / 2, box.y + 40)
+    await page.keyboard.type('ls')
+    await settleFrames(page)
+    const afterType = await wrap.evaluate((el) => ({
+      scrollTop: el.scrollTop,
+      focused: el.getAttribute('data-terminal-focused'),
+      fitted: el.getAttribute('data-terminal-fitted'),
+      resizeCount: window.__terminalSwitchScrollTest?.resizeCalls.length ?? 0,
+      writes: (window.__terminalSwitchScrollTest?.writes ?? [])
+        .filter((w) => w.terminal === 't-fresh')
+        .map((w) => w.data)
+        .join(''),
+    }))
+    expect(afterType).toEqual({
+      scrollTop: 0,
+      focused: 'true',
+      fitted: 'false',
+      resizeCount: 0,
+      writes: 'ls',
+    })
     expect(pageErrors).toEqual([])
   } finally {
     page.off('pageerror', onPageError)

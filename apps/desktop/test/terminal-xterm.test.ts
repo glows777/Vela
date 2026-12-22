@@ -47,8 +47,11 @@ import {
 } from '../src/renderer/herdr/terminal-theme.ts'
 import {
   captureTerminalScrollSnapshot,
+  computeTerminalWrapCursorRevealScrollTop,
+  computeTerminalWrapFollowScrollTop,
   isPointerOnViewportScrollbar,
   isViewportWrapAtBottom,
+  isViewportWrapFollowing,
   measureTerminalViewportOverflow,
   raceWithTimeout,
   restoreTerminalScrollOnShow,
@@ -1013,6 +1016,67 @@ describe('terminal-find-bar', () => {
 })
 
 describe('terminal-viewport-helpers', () => {
+  test('cursor-aware unfitted scroll helpers keep fresh/top-cursor shells at Row 1 while bottom-pinning full TUIs', () => {
+    const makeTerm = (
+      rows: number,
+      cursorY: number,
+      nonEmptyRows: number[],
+    ) => {
+      const filled = new Set(nonEmptyRows)
+      return {
+        rows,
+        buffer: {
+          active: {
+            cursorY,
+            viewportY: 0,
+            getLine: (index: number) => ({
+              translateToString: () => (filled.has(index) ? 'prompt' : ''),
+            }),
+          },
+        },
+      } as Parameters<typeof computeTerminalWrapFollowScrollTop>[1]
+    }
+
+    // 1. Fresh 120x40 shell with prompt on Row 1 (cursorY = 0): stays at scrollTop 0.
+    const freshShell = makeTerm(40, 0, [0])
+    const wrapTop = { scrollTop: 0, clientHeight: 500, scrollHeight: 880 }
+    expect(computeTerminalWrapFollowScrollTop(wrapTop, freshShell)).toBe(0)
+    expect(computeTerminalWrapCursorRevealScrollTop(wrapTop, freshShell)).toBe(
+      0,
+    )
+    expect(isViewportWrapFollowing(wrapTop, freshShell)).toBe(true)
+
+    // Typing on Row 1 when scrolled down to blank bottom brings Row 1 back into view.
+    const wrapBlankBottom = {
+      scrollTop: 380,
+      clientHeight: 500,
+      scrollHeight: 880,
+    }
+    expect(
+      computeTerminalWrapCursorRevealScrollTop(wrapBlankBottom, freshShell),
+    ).toBe(0)
+
+    // 2. Full 188x51 bottom-anchored TUI (cursor on Row 50, content to Row 51): pins to bottom.
+    const fullTui = makeTerm(51, 49, [0, 49, 50])
+    const wrapScrolledUp = {
+      scrollTop: 24,
+      clientHeight: 500,
+      scrollHeight: 1122,
+    }
+    expect(computeTerminalWrapFollowScrollTop(wrapScrolledUp, fullTui)).toBe(
+      622,
+    )
+    expect(isViewportWrapFollowing(wrapScrolledUp, fullTui)).toBe(false)
+    expect(
+      computeTerminalWrapCursorRevealScrollTop(wrapScrolledUp, fullTui),
+    ).toBe(622)
+
+    // 3. Top-cursor TUI (e.g. vim with cursor on Row 2 and status bar on Row 51): never hides cursor.
+    const vimTop = makeTerm(51, 1, [0, 1, 50])
+    expect(computeTerminalWrapFollowScrollTop(wrapTop, vimTop)).toBe(0)
+    expect(computeTerminalWrapCursorRevealScrollTop(wrapTop, vimTop)).toBe(0)
+  })
+
   test('isViewportWrapAtBottom tracks bottom proximity and non-overflowing wrappers', () => {
     expect(
       isViewportWrapAtBottom({

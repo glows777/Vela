@@ -22,6 +22,8 @@ import {
 } from './terminal-fonts.ts'
 import {
   formatCloseReason,
+  PENDING_LOCAL_RESIZE_TTL_MS,
+  type PendingLocalResize,
   type TerminalOverflowInfo,
   type TerminalScrollSnapshot,
   waitForTerminalAttachReady,
@@ -71,7 +73,7 @@ export function useTerminalAttach({
     followBottom: boolean
     preserveViewportY: number | null
   } | null>
-  pendingLocalResizesRef: RefObject<string[]>
+  pendingLocalResizesRef: RefObject<PendingLocalResize[]>
   statusRef: RefObject<TerminalAttachStatus>
   ptySizeRef: RefObject<{ cols: number; rows: number } | null>
   stickWrapToBottomRef: RefObject<boolean>
@@ -191,13 +193,24 @@ export function useTerminalAttach({
             }
             if (event.type === 'resize') {
               if (event.cols > 0 && event.rows > 0) {
-                ptySizeRef.current = { cols: event.cols, rows: event.rows }
+                const now = Date.now()
+                const pending = pendingLocalResizesRef.current
+                while (
+                  pending.length > 0 &&
+                  now - pending[0]!.sentAt > PENDING_LOCAL_RESIZE_TTL_MS
+                ) {
+                  pending.shift()
+                }
                 const resizeKey = `${event.cols}x${event.rows}`
-                const pendingIdx =
-                  pendingLocalResizesRef.current.indexOf(resizeKey)
+                const pendingIdx = pending.findIndex(
+                  (entry) => entry.key === resizeKey,
+                )
                 const isLocalEcho = pendingIdx >= 0
                 if (isLocalEcho) {
-                  pendingLocalResizesRef.current.splice(0, pendingIdx + 1)
+                  pending.splice(0, pendingIdx + 1)
+                }
+                if (!isLocalEcho || pending.length === 0) {
+                  ptySizeRef.current = { cols: event.cols, rows: event.rows }
                 }
                 const externalTakeover =
                   fittedRef.current &&
@@ -205,7 +218,7 @@ export function useTerminalAttach({
                   (event.cols !== term.cols || event.rows !== term.rows)
                 if (externalTakeover) {
                   pendingFitRef.current = null
-                  pendingLocalResizesRef.current.length = 0
+                  pending.length = 0
                   stickWrapToBottomRef.current =
                     term.buffer.active.viewportY >= term.buffer.active.baseY
                   fittedRef.current = false
