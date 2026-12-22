@@ -4,6 +4,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+## [0.13.4] - 2026-12-22
+
 ### Added
 
 - Add the canonical cross-5-engine `intelligent-ui` skill (`examples/skills/intelligent-ui/SKILL.md`) and Desktop Composer `/ui` per-turn hint across Vela Projects and all five Herdr engines (`claude`, `codex`, `pi`, `agy`, and `vela`) with zero impact on `packages/vela` static system prompts or tool schemas, plus QuickJS-NG cold-start WASM warmup and multi-line word `Diff` formatting calibration. [#1109](https://github.com/glows777/Vela/issues/1109)
