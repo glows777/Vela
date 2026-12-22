@@ -9,6 +9,7 @@ import {
   shell,
 } from 'electron'
 import type { AppInfo } from '../shared/bridge.ts'
+import { createTranslator, type SupportedLocale } from '../shared/i18n/index.ts'
 import {
   APP_IDENTITY,
   type AppMenuAction,
@@ -17,7 +18,12 @@ import {
   buildApplicationMenuDescriptors,
   formatAboutCredits,
 } from './app-identity-model.ts'
+import { getMainLocale } from './i18n.ts'
 import type { ZoomDirection } from './window-zoom.ts'
+
+export interface AppIdentityController {
+  setLocale(locale: SupportedLocale): void
+}
 
 /** Validates that a URL is HTTP/HTTPS and opens it in the OS browser. */
 export async function openExternalHttpUrl(rawUrl: unknown): Promise<void> {
@@ -89,20 +95,13 @@ export function configureAppIdentity(options: {
   onCheckUpdates: () => void
   onOpenSettings: (section?: 'general' | 'about') => void
   onZoom?: (direction: ZoomDirection) => void
-}): void {
+  initialLocale?: SupportedLocale
+}): AppIdentityController {
   const info = getAppInfo()
   const iconPath = resolveAppIconPath(options.mainDir)
+  let currentLocale: SupportedLocale = options.initialLocale ?? getMainLocale()
 
   app.setName(info.name)
-  app.setAboutPanelOptions({
-    applicationName: info.name,
-    applicationVersion: info.version,
-    version: '',
-    copyright: info.copyright,
-    credits: formatAboutCredits(info),
-    website: info.homepage,
-    ...(iconPath ? { iconPath } : {}),
-  })
 
   if (process.platform === 'darwin' && !app.isPackaged && iconPath) {
     app.dock?.setIcon(iconPath)
@@ -111,10 +110,11 @@ export function configureAppIdentity(options: {
   const openMenuLink = (url: string) => {
     void openExternalHttpUrl(url).catch((error: unknown) => {
       const detail = error instanceof Error ? error.message : String(error)
+      const t = createTranslator(currentLocale)
       console.error(`Failed to open ${url}:`, error)
       dialog.showErrorBox(
-        'Could not open link',
-        `Unable to open ${url}.\n\n${detail}`,
+        t('main.dialog.openLinkErrorTitle'),
+        t('main.dialog.openLinkErrorBody', { url, detail }),
       )
     })
   }
@@ -148,11 +148,30 @@ export function configureAppIdentity(options: {
     }
   }
 
-  const descriptors = buildApplicationMenuDescriptors(process.platform, {
-    isDev: !app.isPackaged,
-    name: info.name,
-  })
-  Menu.setApplicationMenu(
-    Menu.buildFromTemplate(toElectronMenuTemplate(descriptors, handleAction)),
-  )
+  const applyLocale = (locale: SupportedLocale) => {
+    currentLocale = locale
+    app.setAboutPanelOptions({
+      applicationName: info.name,
+      applicationVersion: info.version,
+      version: '',
+      copyright: info.copyright,
+      credits: formatAboutCredits(info, locale),
+      website: info.homepage,
+      ...(iconPath ? { iconPath } : {}),
+    })
+    const descriptors = buildApplicationMenuDescriptors(process.platform, {
+      isDev: !app.isPackaged,
+      name: info.name,
+      locale,
+    })
+    Menu.setApplicationMenu(
+      Menu.buildFromTemplate(toElectronMenuTemplate(descriptors, handleAction)),
+    )
+  }
+
+  applyLocale(currentLocale)
+
+  return {
+    setLocale: applyLocale,
+  }
 }

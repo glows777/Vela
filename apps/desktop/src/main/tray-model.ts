@@ -4,6 +4,11 @@ import type {
   TrayStatus,
   TrayWaitingItem,
 } from '../shared/bridge.ts'
+import {
+  createTranslator,
+  DEFAULT_LOCALE,
+  type SupportedLocale,
+} from '../shared/i18n/index.ts'
 
 const MAX_TRAY_WAITING_ITEMS = 6
 
@@ -62,7 +67,9 @@ export function buildTraySnapshot(input: {
   larkConnected: boolean
   larkError?: string
   disconnected?: boolean
+  locale?: SupportedLocale
 }): TraySnapshot {
+  const t = createTranslator(input.locale ?? DEFAULT_LOCALE)
   const activeSessions = input.sessions.filter(
     (session) =>
       !session.archived &&
@@ -91,12 +98,14 @@ export function buildTraySnapshot(input: {
     .map((session) => {
       const title =
         session.task.trim() ||
-        (session.channel === 'lark' ? 'Lark session' : 'Untitled session')
+        (session.channel === 'lark'
+          ? t('main.tray.larkSession')
+          : t('main.tray.untitledSession'))
       const subtitle =
         session.pendingApproval?.question ||
         session.pendingApproval?.summary ||
         session.waitingReason ||
-        'Waiting for your response'
+        t('main.tray.waitingFallback')
       return {
         sessionId: session.sessionId,
         channel: session.channel,
@@ -110,9 +119,11 @@ export function buildTraySnapshot(input: {
 
   const waitingCount = waitingSessions.length
   const errorSummary = input.disconnected
-    ? 'Daemon offline (reconnecting…)'
+    ? t('main.tray.daemonOffline')
     : larkFailure
-      ? `Lark error: ${truncateLabel(input.larkError!, 48)}`
+      ? t('main.tray.larkErrorDetail', {
+          detail: truncateLabel(input.larkError!, 48),
+        })
       : undefined
   return {
     status: deriveTrayStatus({
@@ -133,20 +144,22 @@ export function buildTraySnapshot(input: {
 }
 
 /** Formats concise status copy shared by tray tooltip and menu header. */
-export function formatTrayStatusText(snapshot: TraySnapshot): string {
-  if (snapshot.disconnected) return 'Vela · Offline (reconnecting…)'
+export function formatTrayStatusText(
+  snapshot: TraySnapshot,
+  locale: SupportedLocale = DEFAULT_LOCALE,
+): string {
+  const t = createTranslator(locale)
+  if (snapshot.disconnected) return t('main.tray.statusOffline')
   switch (snapshot.status) {
     case 'waiting':
-      return `Vela · ${snapshot.waitingCount} waiting on you`
+      return t('main.tray.statusWaiting', { count: snapshot.waitingCount })
     case 'running':
-      return `Vela · ${snapshot.runningCount} running`
+      return t('main.tray.statusRunning', { count: snapshot.runningCount })
     case 'error':
       if (snapshot.errorSummary) return `Vela · ${snapshot.errorSummary}`
-      return snapshot.errorCount === 1
-        ? 'Vela · 1 session stopped with error'
-        : `Vela · ${snapshot.errorCount} sessions stopped with error`
+      return t('main.tray.statusErrorSessions', { count: snapshot.errorCount })
     case 'idle':
-      return 'Vela · Idle'
+      return t('main.tray.statusIdle')
   }
 }
 
@@ -154,14 +167,16 @@ export function formatTrayStatusText(snapshot: TraySnapshot): string {
 export function buildTrayMenuEntries(
   snapshot: TraySnapshot,
   windowVisible: boolean,
+  locale: SupportedLocale = DEFAULT_LOCALE,
 ): TrayMenuDescriptor[] {
+  const t = createTranslator(locale)
   const entries: TrayMenuDescriptor[] = [
-    { type: 'header', label: formatTrayStatusText(snapshot) },
+    { type: 'header', label: formatTrayStatusText(snapshot, locale) },
   ]
 
   if (snapshot.waitingItems.length > 0) {
     entries.push({ type: 'separator' })
-    entries.push({ type: 'header', label: 'Waiting on you' })
+    entries.push({ type: 'header', label: t('main.tray.waitingHeader') })
     for (const item of snapshot.waitingItems) {
       entries.push({
         type: 'waiting',
@@ -173,7 +188,10 @@ export function buildTrayMenuEntries(
     }
     const overflow = snapshot.waitingCount - snapshot.waitingItems.length
     if (overflow > 0) {
-      entries.push({ type: 'header', label: `+ ${overflow} more waiting…` })
+      entries.push({
+        type: 'header',
+        label: t('main.tray.moreWaiting', { count: overflow }),
+      })
     }
   }
 
@@ -182,19 +200,19 @@ export function buildTrayMenuEntries(
     type: 'toggle_lark',
     label: snapshot.larkEnabled
       ? snapshot.larkConnected
-        ? 'Lark · On'
+        ? t('main.tray.larkOn')
         : snapshot.errorSummary
-          ? 'Lark · Error'
-          : 'Lark · Connecting…'
-      : 'Lark · Off',
+          ? t('main.tray.larkError')
+          : t('main.tray.larkConnecting')
+      : t('main.tray.larkOff'),
     checked: snapshot.larkEnabled,
     enabled: true,
   })
   entries.push({ type: 'separator' })
   entries.push({
     type: 'toggle_window',
-    label: windowVisible ? 'Hide Vela' : 'Show Vela',
+    label: windowVisible ? t('main.tray.hideVela') : t('main.tray.showVela'),
   })
-  entries.push({ type: 'quit', label: 'Quit Vela' })
+  entries.push({ type: 'quit', label: t('main.tray.quitVela') })
   return entries
 }

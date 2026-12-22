@@ -22,6 +22,11 @@ import {
   isSameOrSubpath,
   normalizeHerdrFolder,
 } from '../../shared/herdr-space.ts'
+import {
+  createTranslator,
+  DEFAULT_LOCALE,
+  type SupportedLocale,
+} from '../../shared/i18n/index.ts'
 import type { NotificationHudEngine } from '../../shared/notification-hud.ts'
 import {
   defaultHudStateLabel,
@@ -65,6 +70,7 @@ export type HerdrNotificationControllerOptions = {
   isMuted?: () => boolean
   isDisabled?: () => boolean
   isDedupEnabled?: () => boolean
+  getLocale?: () => SupportedLocale
   getSettings?: () => HerdrSettings
   isHerdrFrontmost?: () => Promise<boolean>
   resolvePreview?: (
@@ -292,9 +298,10 @@ function buildSubtitle(
   terminal: HerdrTerminal,
   engine: NotificationHudEngine,
   rawEngine: string | null | undefined,
-  snapshot?: HerdrSnapshot,
+  snapshot: HerdrSnapshot | undefined,
+  locale: SupportedLocale,
 ): string {
-  const engineName = hudEngineDisplayName(engine, rawEngine)
+  const engineName = hudEngineDisplayName(engine, rawEngine, locale)
   const spaceName = resolveHerdrSpaceDisplayName(terminal, snapshot)
   const machine = terminal.machine?.trim() ?? ''
   if (machine && spaceName) return `${machine} / ${spaceName} · ${engineName}`
@@ -309,14 +316,16 @@ function buildPayload(
   silent: boolean,
   snapshot?: HerdrSnapshot,
   preview?: string,
+  locale: SupportedLocale = DEFAULT_LOCALE,
 ): HerdrNotificationPayload {
+  const t = createTranslator(locale)
   const label = terminalLabel(terminal, snapshot)
   const cardTitle = stripHudTitlePrefix(label) || label
   const rawEngine =
     terminal.engine || terminal.status?.app || terminal.foreground?.name
   const engine = resolveHudEngine(rawEngine)
-  const subtitle = buildSubtitle(terminal, engine, rawEngine, snapshot)
-  const stateLabel = defaultHudStateLabel(alertState)
+  const subtitle = buildSubtitle(terminal, engine, rawEngine, snapshot, locale)
+  const stateLabel = defaultHudStateLabel(alertState, locale)
   const previewText = formatNotificationPreview(preview ?? '')
   const fallbackStatus = formatNotificationPreview(
     terminal.status?.msg?.trim() || terminal.status?.title?.trim() || '',
@@ -326,9 +335,10 @@ function buildPayload(
     return {
       address: terminal.address,
       state: 'done',
-      title: `Agent finished · ${label}`,
+      title: t('main.herdrNotify.finishedTitle', { label }),
       cardTitle,
-      body: previewText || fallbackStatus || 'Ready for your next message.',
+      body:
+        previewText || fallbackStatus || t('main.herdrNotify.finishedFallback'),
       subtitle,
       engine,
       stateLabel,
@@ -339,27 +349,29 @@ function buildPayload(
     return {
       address: terminal.address,
       state: 'error',
-      title: `Agent error · ${label}`,
+      title: t('main.herdrNotify.errorTitle', { label }),
       cardTitle,
-      body: previewText || fallbackStatus || 'Stopped with an error.',
+      body:
+        previewText || fallbackStatus || t('main.herdrNotify.errorFallback'),
       subtitle,
       engine,
       stateLabel,
       silent,
     }
   }
-  const kindPrefix =
+  const title =
     terminal.status?.kind === 'auth'
-      ? 'Sign-in required'
+      ? t('main.herdrNotify.authTitle', { label })
       : terminal.status?.kind === 'question'
-        ? 'Question'
-        : 'Needs your input'
+        ? t('main.herdrNotify.questionTitle', { label })
+        : t('main.herdrNotify.needsInputTitle', { label })
   return {
     address: terminal.address,
     state: 'blocked',
-    title: `${kindPrefix} · ${label}`,
+    title,
     cardTitle,
-    body: previewText || fallbackStatus || 'Waiting for your confirmation.',
+    body:
+      previewText || fallbackStatus || t('main.herdrNotify.blockedFallback'),
     subtitle,
     engine,
     stateLabel,
@@ -538,6 +550,7 @@ export class HerdrNotificationController {
       this.options.isMuted?.() === true,
       snapshot,
       preview,
+      this.options.getLocale?.() ?? DEFAULT_LOCALE,
     )
     let cleanup: (() => void) | undefined
     const removeCleanup = () => {

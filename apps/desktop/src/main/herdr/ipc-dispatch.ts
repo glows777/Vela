@@ -19,6 +19,7 @@ import {
   validateAttachControlPayload,
 } from '../../shared/protocol/herdr-contract.ts'
 import { BridgeRpcError } from '../../shared/protocol/methods.ts'
+import { getMainTranslator } from '../i18n.ts'
 import { getHerdrEngineAdapter } from './adapters/registry.ts'
 import { getHerdrApproval, resolveHerdrApproval } from './approval-service.ts'
 import {
@@ -441,7 +442,9 @@ export async function dispatchHerdrRequest(
         return {
           ok: false,
           code: 'side_question_failed',
-          message: 'Herdr side chat service is unavailable.',
+          message: getMainTranslator()(
+            'main.herdr.sideChat.serviceUnavailable',
+          ),
         }
       }
       return extras.sideChatService.ask(req.input)

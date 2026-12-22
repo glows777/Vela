@@ -11,6 +11,12 @@
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import {
+  createTranslator,
+  DEFAULT_LOCALE,
+  LOCALE_SPECS,
+  type SupportedLocale,
+} from '../shared/i18n/index.ts'
 import type {
   NotificationHudEngine,
   NotificationHudIcons,
@@ -105,9 +111,32 @@ export function loadHudIcons(
   return resolved
 }
 
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+}
+
+function serializeScriptString(text: string): string {
+  return JSON.stringify(text)
+    .replaceAll('<', '\\u003c')
+    .replaceAll('\u2028', '\\u2028')
+    .replaceAll('\u2029', '\\u2029')
+}
+
 /** Builds the complete self-contained HTML document for the transparent HUD window. */
-export function buildNotificationHudHtml(nonce: string): string {
+export function buildNotificationHudHtml(
+  nonce: string,
+  locale: SupportedLocale = DEFAULT_LOCALE,
+): string {
   const safeNonce = nonce.replace(/[^A-Za-z0-9+/=_-]/g, '')
+  const t = createTranslator(locale)
+  const htmlLang = LOCALE_SPECS[locale].htmlLang
+  const windowTitle = escapeHtml(t('main.hud.windowTitle'))
+  const dismissAriaLiteral = serializeScriptString(t('main.hud.dismissAria'))
+  const dismissTitleLiteral = serializeScriptString(t('main.hud.dismissTitle'))
   const css = `
 * { box-sizing: border-box; }
 html, body {
@@ -427,8 +456,8 @@ html, body {
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'hud-close';
-    closeBtn.setAttribute('aria-label', 'Dismiss alert');
-    closeBtn.title = 'Dismiss';
+    closeBtn.setAttribute('aria-label', ${dismissAriaLiteral});
+    closeBtn.title = ${dismissTitleLiteral};
     closeBtn.appendChild(makeSvgIcon(['M18 6 6 18', 'm6 6 12 12'], 11));
     closeBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -587,11 +616,11 @@ html, body {
 
   return [
     '<!doctype html>',
-    '<html lang="en" data-theme="light">',
+    `<html lang="${htmlLang}" data-theme="light">`,
     '<head>',
     '<meta charset="utf-8" />',
     `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'nonce-${safeNonce}'; script-src 'nonce-${safeNonce}';" />`,
-    '<title>Vela Alert HUD</title>',
+    `<title>${windowTitle}</title>`,
     `<style nonce="${safeNonce}">${css}</style>`,
     '</head>',
     '<body>',

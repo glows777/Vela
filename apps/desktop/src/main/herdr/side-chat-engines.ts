@@ -6,6 +6,7 @@
 
 import { accessSync, constants, statSync } from 'node:fs'
 import path from 'node:path'
+import { getMainTranslator } from '../i18n.ts'
 import { collectHydratedPathDirs } from '../login-shell-path.ts'
 import { parseAgyTranscript } from './parsers/agy.ts'
 import { asRecord, truncateUtf16, UUID_RE } from './parsers/normalize.ts'
@@ -168,9 +169,10 @@ function parseJsonObjectFromOutput(
 }
 
 export function parseClaudeOutput(stdout: string): SideChatParseResult {
+  const t = getMainTranslator()
   const rec = parseJsonObjectFromOutput(stdout)
   if (!rec) {
-    return { ok: false, message: 'Claude returned unreadable JSON output.' }
+    return { ok: false, message: t('main.herdr.sideChat.claudeUnreadableJson') }
   }
   if (rec.is_error === true) {
     const detail =
@@ -180,11 +182,11 @@ export function parseClaudeOutput(stdout: string): SideChatParseResult {
     return { ok: false, message: detail }
   }
   if (typeof rec.result !== 'string') {
-    return { ok: false, message: 'Claude did not return a text answer.' }
+    return { ok: false, message: t('main.herdr.sideChat.claudeNoText') }
   }
   const answer = rec.result.trim()
   if (!answer) {
-    return { ok: false, message: 'Claude returned an empty answer.' }
+    return { ok: false, message: t('main.herdr.sideChat.claudeEmpty') }
   }
   return { ok: true, answer }
 }
@@ -295,7 +297,7 @@ export function parseCodexOutput(
   }
   return {
     ok: false,
-    message: 'Codex did not return a text answer.',
+    message: getMainTranslator()('main.herdr.sideChat.codexNoText'),
     threadId,
   }
 }
@@ -414,7 +416,10 @@ export function parsePiOutput(stdout: string): SideChatParseResult {
 
   if (lastAnswer !== null) return { ok: true, answer: lastAnswer }
   if (lastError !== null) return { ok: false, message: lastError }
-  return { ok: false, message: 'pi did not return a final text answer.' }
+  return {
+    ok: false,
+    message: getMainTranslator()('main.herdr.sideChat.piNoText'),
+  }
 }
 
 // --- agy ---
@@ -479,11 +484,12 @@ export function buildAgyEnv(agyDataDir?: string): Record<string, string> {
 }
 
 export function parseAgyPrintOutput(stdout: string): AgyPrintParseResult {
+  const t = getMainTranslator()
   const rec = parseJsonObjectFromOutput(stdout)
   if (!rec) {
     return {
       ok: false,
-      message: 'agy returned unreadable JSON output.',
+      message: t('main.herdr.sideChat.agyUnreadableJson'),
       conversationId: null,
     }
   }
@@ -501,7 +507,7 @@ export function parseAgyPrintOutput(stdout: string): AgyPrintParseResult {
   if (typeof rec.response !== 'string' || !rec.response.trim()) {
     return {
       ok: false,
-      message: 'agy did not return a text response.',
+      message: t('main.herdr.sideChat.agyNoText'),
       conversationId,
     }
   }

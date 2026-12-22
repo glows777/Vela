@@ -3,6 +3,7 @@
  */
 
 import type { HerdrSlashCommand } from '../../../../shared/herdr.ts'
+import { getMainTranslator } from '../../../i18n.ts'
 import { isValidVelaSessionId } from '../../parsers/normalize.ts'
 import { runVelaFirstTurn, runVelaFollowUpTurn } from '../../side-chat-vela.ts'
 import { listRemoteVelaCandidates } from '../../vela-remote.ts'
@@ -132,7 +133,7 @@ export const velaAdapter: HerdrEngineAdapter = {
       return {
         ok: false,
         code: 'side_question_unsupported',
-        message: 'Vela side chat requires a vela-rpc session binding.',
+        message: getMainTranslator()('main.herdr.sideChat.velaRequiresBinding'),
       }
     }
     const parentId = ctx.binding.sessionId

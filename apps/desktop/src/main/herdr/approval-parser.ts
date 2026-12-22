@@ -1,3 +1,5 @@
+import { createTranslator, SUPPORTED_LOCALES } from '../../shared/i18n/index.ts'
+import { getMainTranslator } from '../i18n.ts'
 import { stripAnsi } from './ansi.ts'
 import { normalizeEngine, sanitizeText } from './parsers/normalize.ts'
 import type { ParsedApproval, ParsedApprovalOption } from './parsers/types.ts'
@@ -43,9 +45,27 @@ function normalizeKind(
 }
 
 function fallbackTitle(kind: 'permission' | 'question' | 'auth'): string {
-  if (kind === 'question') return 'Agent needs an answer'
-  if (kind === 'auth') return 'Authentication required'
-  return 'Approval required'
+  const t = getMainTranslator()
+  if (kind === 'question') return t('main.herdr.approval.needsAnswer')
+  if (kind === 'auth') return t('main.herdr.approval.authRequired')
+  return t('main.herdr.approval.required')
+}
+
+/** True when `title` matches any locale's generic fallback approval heading. */
+export function isGenericApprovalTitle(title: string): boolean {
+  const trimmed = title.trim()
+  if (!trimmed) return true
+  for (const locale of SUPPORTED_LOCALES) {
+    const t = createTranslator(locale)
+    if (
+      trimmed === t('main.herdr.approval.required') ||
+      trimmed === t('main.herdr.approval.needsAnswer') ||
+      trimmed === t('main.herdr.approval.authRequired')
+    ) {
+      return true
+    }
+  }
+  return false
 }
 
 function isFooterLine(line: string): boolean {
@@ -181,16 +201,17 @@ function parseConfirmPrompt(
     const defaultNo = tag === 'y/N'
     const title = prefix || findPromptLine(lines, i) || msg?.trim()
     if (!title) return null
+    const t = getMainTranslator()
     return {
       title,
       options: [
         {
-          label: 'Yes',
+          label: t('main.herdr.approval.yes'),
           keys: ['y', 'enter'],
           ...(!defaultNo ? { primary: true } : {}),
         },
         {
-          label: 'No',
+          label: t('main.herdr.approval.no'),
           keys: ['n', 'enter'],
           ...(defaultNo ? { primary: true } : {}),
         },

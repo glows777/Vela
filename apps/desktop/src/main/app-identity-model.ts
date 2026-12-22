@@ -1,4 +1,9 @@
 import type { AppInfo } from '../shared/bridge.ts'
+import {
+  createTranslator,
+  DEFAULT_LOCALE,
+  type SupportedLocale,
+} from '../shared/i18n/index.ts'
 
 export const APP_IDENTITY = {
   name: 'Vela',
@@ -90,10 +95,21 @@ export function buildAppInfo(input: {
 }
 
 /** Formats concise credits text for the native OS About dialog. */
-export function formatAboutCredits(info: AppInfo): string {
+export function formatAboutCredits(
+  info: AppInfo,
+  locale: SupportedLocale = DEFAULT_LOCALE,
+): string {
+  const t = createTranslator(locale)
+  const description =
+    info.description === APP_IDENTITY.description
+      ? t('main.about.description')
+      : info.description
   return [
-    info.description,
-    `${info.license} License · ${info.homepage}`,
+    description,
+    t('main.about.licenseLine', {
+      license: info.license,
+      homepage: info.homepage,
+    }),
     `Electron ${info.electron} · Node ${info.node}`,
   ].join('\n')
 }
@@ -101,120 +117,124 @@ export function formatAboutCredits(info: AppInfo): string {
 /** Builds the platform-aware native application menu descriptor tree. */
 export function buildApplicationMenuDescriptors(
   platform: NodeJS.Platform,
-  options: { isDev: boolean; name?: string },
+  options: { isDev: boolean; name?: string; locale?: SupportedLocale },
 ): AppMenuDescriptor[] {
   const name = options.name ?? APP_IDENTITY.name
+  const t = createTranslator(options.locale ?? DEFAULT_LOCALE)
   const isMac = platform === 'darwin'
   const leadingMenus: AppMenuDescriptor[] = isMac
     ? [
         {
           label: name,
           submenu: [
-            { label: `About ${name}`, role: 'about' },
-            { label: 'Check for Updates…', action: 'check_updates' },
+            { label: t('main.menu.about', { name }), role: 'about' },
+            { label: t('main.menu.checkUpdates'), action: 'check_updates' },
             { type: 'separator' },
             {
-              label: 'Settings…',
+              label: t('main.menu.settings'),
               accelerator: 'CommandOrControl+,',
               action: 'open_settings',
             },
             { type: 'separator' },
-            { label: 'Services', role: 'services' },
+            { label: t('main.menu.services'), role: 'services' },
             { type: 'separator' },
-            { label: `Hide ${name}`, role: 'hide' },
-            { label: 'Hide Others', role: 'hideOthers' },
-            { label: 'Show All', role: 'unhide' },
+            { label: t('main.menu.hide', { name }), role: 'hide' },
+            { label: t('main.menu.hideOthers'), role: 'hideOthers' },
+            { label: t('main.menu.showAll'), role: 'unhide' },
             { type: 'separator' },
-            { label: `Quit ${name}`, role: 'quit' },
+            { label: t('main.menu.quitName', { name }), role: 'quit' },
           ],
         },
         {
-          label: 'File',
-          submenu: [{ role: 'close' }],
+          label: t('main.menu.file'),
+          submenu: [{ label: t('main.menu.closeWindow'), role: 'close' }],
         },
       ]
     : [
         {
-          label: 'File',
+          label: t('main.menu.file'),
           submenu: [
             {
-              label: 'Settings…',
+              label: t('main.menu.settings'),
               accelerator: 'CommandOrControl+,',
               action: 'open_settings',
             },
             { type: 'separator' },
-            { label: 'Quit', role: 'quit' },
+            { label: t('main.menu.quit'), role: 'quit' },
           ],
         },
       ]
 
   const editMenu: AppMenuDescriptor = {
-    label: 'Edit',
+    label: t('main.menu.edit'),
     submenu: [
-      { role: 'undo' },
-      { role: 'redo' },
+      { label: t('main.menu.undo'), role: 'undo' },
+      { label: t('main.menu.redo'), role: 'redo' },
       { type: 'separator' },
-      { role: 'cut' },
-      { role: 'copy' },
-      { role: 'paste' },
-      { role: 'selectAll' },
+      { label: t('main.menu.cut'), role: 'cut' },
+      { label: t('main.menu.copy'), role: 'copy' },
+      { label: t('main.menu.paste'), role: 'paste' },
+      { label: t('main.menu.selectAll'), role: 'selectAll' },
     ],
   }
 
   const viewSubmenu: AppMenuDescriptor[] = [
     ...(options.isDev
       ? ([
-          { role: 'reload' },
-          { role: 'forceReload' },
-          { role: 'toggleDevTools' },
+          { label: t('main.menu.reload'), role: 'reload' },
+          { label: t('main.menu.forceReload'), role: 'forceReload' },
+          { label: t('main.menu.toggleDevTools'), role: 'toggleDevTools' },
           { type: 'separator' },
         ] satisfies AppMenuDescriptor[])
       : []),
     {
-      label: 'Actual Size',
+      label: t('main.menu.actualSize'),
       accelerator: 'CommandOrControl+0',
       action: 'zoom_reset',
     },
     {
-      label: 'Zoom In',
+      label: t('main.menu.zoomIn'),
       accelerator: 'CommandOrControl+=',
       action: 'zoom_in',
     },
     {
-      label: 'Zoom Out',
+      label: t('main.menu.zoomOut'),
       accelerator: 'CommandOrControl+-',
       action: 'zoom_out',
     },
     { type: 'separator' },
-    { role: 'togglefullscreen' },
+    { label: t('main.menu.toggleFullScreen'), role: 'togglefullscreen' },
   ]
 
   const windowSubmenu: AppMenuDescriptor[] = isMac
     ? [
-        { role: 'minimize' },
-        { role: 'zoom' },
+        { label: t('main.menu.minimize'), role: 'minimize' },
+        { label: t('main.menu.zoom'), role: 'zoom' },
         { type: 'separator' },
-        { role: 'front' },
+        { label: t('main.menu.bringAllToFront'), role: 'front' },
       ]
-    : [{ role: 'minimize' }, { role: 'close' }]
+    : [
+        { label: t('main.menu.minimize'), role: 'minimize' },
+        { label: t('main.menu.closeWindow'), role: 'close' },
+      ]
 
   const helpSubmenu: AppMenuDescriptor[] = [
-    { label: 'Vela Website', action: 'open_website' },
-    { label: 'GitHub Repository', action: 'open_repository' },
+    { label: t('main.menu.velaWebsite'), action: 'open_website' },
+    { label: t('main.menu.githubRepository'), action: 'open_repository' },
     ...(isMac
       ? []
       : ([
           { type: 'separator' },
-          { label: `About ${name}`, action: 'open_about' },
-          { label: 'Check for Updates…', action: 'check_updates' },
+          { label: t('main.menu.about', { name }), action: 'open_about' },
+          { label: t('main.menu.checkUpdates'), action: 'check_updates' },
         ] satisfies AppMenuDescriptor[])),
   ]
 
   return [
     ...leadingMenus,
     editMenu,
-    { label: 'View', submenu: viewSubmenu },
-    { label: 'Window', submenu: windowSubmenu },
-    { label: 'Help', submenu: helpSubmenu },
+    { label: t('main.menu.view'), submenu: viewSubmenu },
+    { label: t('main.menu.window'), submenu: windowSubmenu },
+    { label: t('main.menu.help'), submenu: helpSubmenu },
   ]
 }

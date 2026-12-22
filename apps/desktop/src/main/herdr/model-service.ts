@@ -12,6 +12,7 @@ import type {
   HerdrModelVia,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
+import { getMainTranslator } from '../i18n.ts'
 import { getHerdrAdapterCapabilities } from './adapters/capabilities.ts'
 import {
   detectAdapterOpenModal,
@@ -215,8 +216,7 @@ export class HerdrModelControlService {
       if (!res.text.trim()) {
         return {
           ok: false,
-          message:
-            'Terminal screen is empty; cannot verify prompt safety before switching.',
+          message: getMainTranslator()('main.herdr.model.screenEmpty'),
         }
       }
       return { ok: true, text: res.text }

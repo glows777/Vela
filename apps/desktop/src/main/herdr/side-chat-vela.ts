@@ -9,6 +9,7 @@ import type {
   HerdrSideChatVia,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
+import { getMainTranslator } from '../i18n.ts'
 import { asRecord, isValidVelaSessionId } from './parsers/normalize.ts'
 import type { SideChatCleanupRecord } from './side-chat-cleanup.ts'
 import {
@@ -293,7 +294,7 @@ export function parseVelaSideOutput(
   }
   return {
     ok: false,
-    message: 'Vela did not return a text answer.',
+    message: getMainTranslator()('main.herdr.sideChat.velaNoText'),
     copyId,
     hadStructuredError: false,
   }

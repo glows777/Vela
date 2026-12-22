@@ -9,6 +9,7 @@ import type {
   HerdrSideChatVia,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
+import { getMainTranslator } from '../i18n.ts'
 import { UUID_RE } from './parsers/normalize.ts'
 import type { FileSessionBinding } from './parsers/types.ts'
 import type { SideChatCleanupRecord } from './side-chat-cleanup.ts'
@@ -97,7 +98,7 @@ export async function runAgyFirstTurn(
       return {
         ok: false,
         code: 'side_question_cancelled',
-        message: 'Side question cancelled.',
+        message: getMainTranslator()('main.herdr.sideChat.cancelled'),
       }
     }
   }
@@ -198,7 +199,7 @@ async function tryAgyNativeFirst(
         outcome: {
           ok: false,
           code: 'side_question_failed',
-          message: 'Antigravity side question was dismissed before answering.',
+          message: getMainTranslator()('main.herdr.sideChat.agyDismissed'),
         },
       }
     }
@@ -208,7 +209,7 @@ async function tryAgyNativeFirst(
         outcome: {
           ok: false,
           code: 'side_question_cancelled',
-          message: 'Side question cancelled.',
+          message: getMainTranslator()('main.herdr.sideChat.cancelled'),
         },
       }
     }
@@ -220,12 +221,12 @@ async function tryAgyNativeFirst(
       ? {
           ok: false,
           code: 'side_question_cancelled',
-          message: 'Side question cancelled.',
+          message: getMainTranslator()('main.herdr.sideChat.cancelled'),
         }
       : {
           ok: false,
           code: 'side_question_timeout',
-          message: 'Side question timed out.',
+          message: getMainTranslator()('main.herdr.sideChat.timedOut'),
         },
   }
 }
@@ -251,7 +252,7 @@ async function runAgySummaryTurn(
     return {
       ok: false,
       code: 'side_question_timeout',
-      message: 'Side question timed out.',
+      message: getMainTranslator()('main.herdr.sideChat.timedOut'),
     }
   }
   const parentText =
@@ -316,7 +317,7 @@ async function runAgySummaryTurn(
     return {
       ok: false,
       code: 'side_question_cancelled',
-      message: 'Side question cancelled.',
+      message: getMainTranslator()('main.herdr.sideChat.cancelled'),
     }
   }
   if (res.timedOut) {
@@ -324,7 +325,7 @@ async function runAgySummaryTurn(
     return {
       ok: false,
       code: 'side_question_timeout',
-      message: 'Side question timed out.',
+      message: getMainTranslator()('main.herdr.sideChat.timedOut'),
     }
   }
   if (!parsed.ok || res.code !== 0) {
@@ -355,7 +356,7 @@ async function runAgySummaryTurn(
     return {
       ok: false,
       code: 'side_question_cancelled',
-      message: 'Side question cancelled.',
+      message: getMainTranslator()('main.herdr.sideChat.cancelled'),
     }
   }
 
@@ -412,14 +413,14 @@ export async function runAgyFollowUpTurn(
     return {
       ok: false,
       code: 'side_question_cancelled',
-      message: 'Side question cancelled.',
+      message: getMainTranslator()('main.herdr.sideChat.cancelled'),
     }
   }
   if (res.timedOut) {
     return {
       ok: false,
       code: 'side_question_timeout',
-      message: 'Side question timed out.',
+      message: getMainTranslator()('main.herdr.sideChat.timedOut'),
     }
   }
 
@@ -466,7 +467,7 @@ export async function runAgyFollowUpTurn(
       return {
         ok: false,
         code: 'side_question_cancelled',
-        message: 'Side question cancelled.',
+        message: getMainTranslator()('main.herdr.sideChat.cancelled'),
       }
     }
     thread.via = 'summary'

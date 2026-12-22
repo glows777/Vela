@@ -16,7 +16,12 @@ import {
   session,
 } from 'electron'
 import { EVENT, type ThemeAppearance } from '../shared/bridge.ts'
-import { configureAppIdentity, resolveAppIconPath } from './app-identity.ts'
+import { createTranslator, resolveLocale } from '../shared/i18n/index.ts'
+import {
+  type AppIdentityController,
+  configureAppIdentity,
+  resolveAppIconPath,
+} from './app-identity.ts'
 import {
   type ArtifactsIpcController,
   setupArtifactsIpc,
@@ -47,6 +52,7 @@ import { createArtifactWorkspaceProxy } from './artifacts/workspace-proxy.ts'
 import { installDefaultContextMenu } from './context-menu.ts'
 import { type HerdrIpcController, setupHerdrIpc } from './herdr/ipc.ts'
 import { type DesktopHostController, startHost } from './host.ts'
+import { getMainLocale, setMainLocale } from './i18n.ts'
 import {
   type IntelligentUiIpcController,
   setupIntelligentUiIpc,
@@ -121,7 +127,21 @@ let intelligentUiController: IntelligentUiIpcController | undefined
 let openArtifactsController: OpenArtifactsIpcController | undefined
 let mcpAppsIpcController: McpAppsIpcController | undefined
 let notificationHud: NotificationHudController | undefined
+let appIdentity: AppIdentityController | undefined
 let activeZoomLevel = 0
+
+const readSystemLanguages = (): readonly string[] => {
+  const preferred = app.getPreferredSystemLanguages()
+  const fallback = app.getLocale()
+  return fallback ? [...preferred, fallback] : preferred
+}
+
+const syncMainLocaleFromPreferences = (userDataDir?: string) => {
+  const pref = loadPreferences(userDataDir).locale
+  const resolved = resolveLocale(pref, readSystemLanguages())
+  setMainLocale(resolved)
+  return resolved
+}
 
 const getMainWindows = () => filterMainWindows(BrowserWindow.getAllWindows())
 
@@ -375,7 +395,7 @@ const createWindow = (hostError = false, initial?: ThemeAppearance) => {
     event.preventDefault()
     applyWindowZoom(direction)
   })
-  installDefaultContextMenu(window.webContents)
+  installDefaultContextMenu(window.webContents, getMainLocale)
   if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
     const entry = process.argv.includes('--vela-specimen')
       ? 'specimen.html'
@@ -422,11 +442,13 @@ const primary = app.requestSingleInstanceLock({ executable: process.execPath })
 async function startDesktop() {
   let hostError = false
   await hydrateDesktopProcessPath()
+  syncMainLocaleFromPreferences()
   notificationHud = createNotificationHudController({
     mainDir,
     getThemeAppearance: () => loadPreferences(hostController?.userDataDir),
     getNotificationStyle: () =>
       loadPreferences(hostController?.userDataDir).notificationStyle ?? 'hud',
+    getLocale: getMainLocale,
   })
   try {
     hostController = await startHost({
@@ -436,6 +458,11 @@ async function startDesktop() {
       onVelaStreamDelta: (delta) =>
         herdrController?.notifyVelaStreamDelta(delta),
       presentAlert: notificationHud.presentAlert,
+      onLocaleChanged: (resolvedLocale) => {
+        appIdentity?.setLocale(resolvedLocale)
+        notificationHud?.updateLocale(resolvedLocale)
+        updates?.refreshLocale()
+      },
       onPreferencesChanged: (saved) => {
         notificationHud?.updateTheme(saved)
         openArtifactsController?.updateTheme(saved)
@@ -466,13 +493,17 @@ async function startDesktop() {
       error instanceof Error &&
       error.message.startsWith('Vela Dev build ')
     ) {
+      const t = createTranslator(getMainLocale())
       void dialog.showMessageBox({
         type: 'warning',
-        message: 'Vela Dev is still working',
+        message: t('main.dialog.devStillWorking'),
         detail: error.message,
       })
     }
   }
+  notificationHud?.updateLocale(
+    hostController?.currentLocale() ?? getMainLocale(),
+  )
   session.defaultSession.setPermissionRequestHandler(
     (_contents, _permission, respond) => respond(false),
   )
@@ -534,6 +565,7 @@ async function startDesktop() {
       loadPreferences(hostController?.userDataDir).notificationsMuted === true,
     isNotificationsDisabled: () =>
       loadPreferences(hostController?.userDataDir).notificationStyle === 'off',
+    getLocale: getMainLocale,
     presentAlert: notificationHud.presentAlert,
   })
   const getWorkspaceResolver = () => ({
@@ -606,9 +638,10 @@ async function startDesktop() {
       : undefined,
   })
   createWindow(hostError, hostController?.initialTheme())
-  configureAppIdentity({
+  appIdentity = configureAppIdentity({
     onCheckUpdates: () => updates?.request(),
     mainDir,
+    initialLocale: hostController?.currentLocale() ?? getMainLocale(),
     onZoom: applyWindowZoom,
     onOpenSettings: (section) => {
       const win = showOrCreateMainWindow(hostError)
@@ -645,9 +678,12 @@ app.on('second-instance', (_event, args, _cwd, data) => {
       !('executable' in data) ||
       data.executable !== process.execPath
     ) {
+      const t = createTranslator(
+        syncMainLocaleFromPreferences(hostController?.userDataDir),
+      )
       dialog.showErrorBox(
-        'Another Vela installation is open',
-        'Quit it before updating the Desktop installation selected in your terminal.',
+        t('main.dialog.anotherInstanceTitle'),
+        t('main.dialog.anotherInstanceBody'),
       )
     } else if (updates) updates.request()
     else process.argv.push('--vela-desktop-update')

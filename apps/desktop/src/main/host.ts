@@ -17,15 +17,17 @@ import {
   type ThemeAppearance,
 } from '../shared/bridge.ts'
 import {
+  createTranslator,
   type LocalePreference,
   resolveLocale,
   type SupportedLocale,
-} from '../shared/i18n/locales.ts'
+} from '../shared/i18n/index.ts'
 import { getAppInfo, openExternalHttpUrl } from './app-identity.ts'
 import { pickNativeDialogPaths, showNativeContextMenu } from './context-menu.ts'
 import * as maintenance from './desktop-maintenance.ts'
 import { loadExternalImage } from './external-images.ts'
 import * as hydrated from './hydrated-senders.ts'
+import { setMainLocale } from './i18n.ts'
 import { readImage } from './image-thumbnails.ts'
 import * as mainSession from './main-session-request.ts'
 import type { DesktopAlertPresenter } from './notification-hud.ts'
@@ -45,6 +47,7 @@ export interface DesktopHostController {
   readonly agentDir: string
   isDaemonConnected(): boolean
   initialTheme(): ThemeAppearance
+  currentLocale(): SupportedLocale
   notifyWindowVisibilityChanged(): void
   fetchSessionMessages: VelaSessionHost['fetchSessionMessages']
   fetchSessionTitle: VelaSessionHost['fetchSessionTitle']
@@ -62,6 +65,7 @@ export async function startHost(options?: {
   onVelaStreamDelta?: (delta: StreamDeltaEvent) => void
   presentAlert?: DesktopAlertPresenter
   onPreferencesChanged?: (saved: DesktopPreferences) => void
+  onLocaleChanged?: (resolvedLocale: SupportedLocale) => void
   getHerdrLocalRoots?: () => readonly string[]
 }): Promise<DesktopHostController> {
   const readSystemLanguages = (): readonly string[] => {
@@ -92,10 +96,16 @@ export async function startHost(options?: {
 
   let notificationsMuted = false
   let notificationStyle: NotificationStyle = 'hud'
+  let activeLocalePref: LocalePreference = 'system'
+  let activeResolvedLocale: SupportedLocale = resolveLocale(
+    activeLocalePref,
+    readSystemLanguages(),
+  )
   const notificationsController = createDesktopNotificationController({
     onNavigateSession: revealAndNavigate,
     present: options?.presentAlert,
     getStyle: () => notificationStyle,
+    getLocale: () => activeResolvedLocale,
     getRuntime: () => (conn.disconnected ? undefined : conn.runtime()),
     isWindowFocused: isAnyWindowFocused,
     isMuted: () => notificationsMuted,
@@ -114,16 +124,15 @@ export async function startHost(options?: {
       void refreshTray(nextRt).catch(() => {})
     },
     () => markTrayDisconnected(),
+    () => activeResolvedLocale,
   )
   const userDataDir = runtimeConn.safeUserDataDir(conn.agentDir)
   const initialPrefs = loadPreferences(userDataDir)
   notificationsMuted = initialPrefs.notificationsMuted === true
   notificationStyle = initialPrefs.notificationStyle ?? 'hud'
-  let activeLocalePref: LocalePreference = initialPrefs.locale ?? 'system'
-  let activeResolvedLocale: SupportedLocale = resolveLocale(
-    activeLocalePref,
-    readSystemLanguages(),
-  )
+  activeLocalePref = initialPrefs.locale ?? 'system'
+  activeResolvedLocale = resolveLocale(activeLocalePref, readSystemLanguages())
+  setMainLocale(activeResolvedLocale)
 
   const applySavedPreferences = (saved: DesktopPreferences) => {
     sessionHost.syncPinned(saved.pinnedWorkspaces)
@@ -141,6 +150,9 @@ export async function startHost(options?: {
     activeLocalePref = nextLocalePref
     activeResolvedLocale = nextResolvedLocale
     if (localeChanged) {
+      setMainLocale(nextResolvedLocale)
+      trayHost?.onLocaleChanged()
+      options?.onLocaleChanged?.(nextResolvedLocale)
       publish({
         type: 'locale_changed',
         locale: nextLocalePref,
@@ -187,6 +199,7 @@ export async function startHost(options?: {
       getRuntime: () => conn.runtime(),
       getPinnedWorkspaces: sessionHost.getPinnedWorkspaces,
       getLiveSeq: sessionHost.liveSeq,
+      getLocale: () => activeResolvedLocale,
       onLarkSaved: sessionHost.clearOwnershipCache,
       isDisposed: () => disposed,
       isDisconnected: () => conn.disconnected,
@@ -256,11 +269,14 @@ export async function startHost(options?: {
         copyText: (text) => clipboard.writeText(text),
         openExternalUrl: openExternalHttpUrl,
         chooseFolder: () =>
-          pickNativeDialogPaths(['openDirectory']).then((p) => p[0]),
-        chooseFiles: () =>
-          pickNativeDialogPaths(['openFile', 'multiSelections']).then(
-            attachments.pickAttachments,
+          pickNativeDialogPaths(['openDirectory'], activeResolvedLocale).then(
+            (p) => p[0],
           ),
+        chooseFiles: () =>
+          pickNativeDialogPaths(
+            ['openFile', 'multiSelections'],
+            activeResolvedLocale,
+          ).then(attachments.pickAttachments),
         revealFile: (resolvedPath) => shell.showItemInFolder(resolvedPath),
         onPreferencesSaved: applySavedPreferences,
         onActiveSessionsChanged: (sessionIds) =>
@@ -272,7 +288,9 @@ export async function startHost(options?: {
         if (mutating) {
           void conn.reconnect().catch(() => {})
           throw new Error(
-            'Background service disconnected and is reconnecting. Please try again.',
+            createTranslator(activeResolvedLocale)(
+              'main.daemon.reconnectingRetry',
+            ),
           )
         }
         await conn.reconnect()
@@ -327,6 +345,7 @@ export async function startHost(options?: {
       userDataDir,
       isDaemonConnected: () => !disposed && !conn.disconnected,
       initialTheme: () => loadPreferences(userDataDir),
+      currentLocale: () => activeResolvedLocale,
       notifyWindowVisibilityChanged: () => {
         if (!isAnyWindowVisible()) {
           notificationsController.setActiveSessions([])

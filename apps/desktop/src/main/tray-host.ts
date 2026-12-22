@@ -1,6 +1,11 @@
 import type { RuntimeSettingsState, VelaRuntime } from '@glows777/vela'
 import { app, BrowserWindow } from 'electron'
 import type { Event, Request, SettingsState } from '../shared/bridge.ts'
+import {
+  createTranslator,
+  DEFAULT_LOCALE,
+  type SupportedLocale,
+} from '../shared/i18n/index.ts'
 import { filterMainWindows } from './notification-hud-model.ts'
 import { isDisconnectError } from './runtime-connection.ts'
 import { fetchDesktopTraySnapshot } from './runtime-listing.ts'
@@ -24,6 +29,7 @@ export interface DesktopTrayHost {
   refresh(rt?: VelaRuntime): Promise<void>
   markDisconnected(): void
   refreshMenu(): void
+  onLocaleChanged(): void
   dispose(): void
 }
 
@@ -34,6 +40,7 @@ export async function startDesktopTrayHost(options: {
   getRuntime: () => VelaRuntime
   getPinnedWorkspaces: () => readonly string[]
   getLiveSeq?: () => number | undefined
+  getLocale?: () => SupportedLocale
   onLarkSaved?: () => void
   debounceMs?: number
   isDisposed: () => boolean
@@ -44,6 +51,8 @@ export async function startDesktopTrayHost(options: {
   revealAndPublish: (postEvent?: Event) => void
   revealAndNavigate: (sessionId?: string, channel?: string) => void
 }): Promise<DesktopTrayHost> {
+  const currentLocale = (): SupportedLocale =>
+    options.getLocale?.() ?? DEFAULT_LOCALE
   const debounceMs = Math.max(
     0,
     options.debounceMs ?? DEFAULT_REFRESH_DEBOUNCE_MS,
@@ -85,12 +94,13 @@ export async function startDesktopTrayHost(options: {
     console.error('Desktop tray refresh failed:', cause)
     if (isDisconnectError(cause)) return
     const msg = cause instanceof Error ? cause.message : String(cause)
+    const t = createTranslator(currentLocale())
     options.publish({
       type: 'error',
       channel: 'local',
       value: {
         code: 'tray_refresh_failed',
-        message: `Could not refresh menu bar status: ${msg}`,
+        message: t('main.tray.refreshFailed', { detail: msg }),
       },
     })
   }
@@ -122,6 +132,7 @@ export async function startDesktopTrayHost(options: {
           rt,
           options.getPinnedWorkspaces(),
           options.getLiveSeq?.(),
+          currentLocale(),
         )
         if (!disposed && !options.isDisposed() && seq === refreshSeq) {
           controller?.update(snapshot)
@@ -172,11 +183,13 @@ export async function startDesktopTrayHost(options: {
       sessions: [],
       larkEnabled: false,
       larkConnected: false,
+      locale: currentLocale(),
     })
 
     controller = createDesktopTray({
       initialSnapshot,
       isWindowVisible: options.isWindowVisible,
+      getLocale: currentLocale,
       onShowOrHideWindow: () => {
         if (options.isWindowVisible()) {
           for (const win of filterMainWindows(BrowserWindow.getAllWindows())) {
@@ -219,22 +232,34 @@ export async function startDesktopTrayHost(options: {
     void runFlush()
   }
 
+  const markDisconnected = () => {
+    if (disposed || options.isDisposed()) return
+    refreshSeq += 1
+    resetPending()
+    controller?.update(
+      buildTraySnapshot({
+        sessions: [],
+        larkEnabled: false,
+        larkConnected: false,
+        disconnected: true,
+        locale: currentLocale(),
+      }),
+    )
+  }
+
   return {
     refresh,
-    markDisconnected: () => {
-      if (disposed || options.isDisposed()) return
-      refreshSeq += 1
-      resetPending()
-      controller?.update(
-        buildTraySnapshot({
-          sessions: [],
-          larkEnabled: false,
-          larkConnected: false,
-          disconnected: true,
-        }),
-      )
-    },
+    markDisconnected,
     refreshMenu: () => controller?.refreshMenu(),
+    onLocaleChanged: () => {
+      if (disposed || options.isDisposed()) return
+      if (options.isDisconnected()) {
+        markDisconnected()
+        return
+      }
+      controller?.refreshMenu()
+      void refresh().catch(() => {})
+    },
     dispose: () => {
       disposed = true
       refreshSeq += 1

@@ -23,6 +23,7 @@ import {
   type WorkerProgress,
 } from '../../shared/update.ts'
 import { getAppInfo } from '../app-identity.ts'
+import { getMainTranslator } from '../i18n.ts'
 import {
   filterMainWindows,
   isNotificationHudWindow,
@@ -65,8 +66,8 @@ export function setupUpdates(options: {
     automatic: release && loadPreferences(dir).automaticUpdates !== false,
     phase: 'idle',
     message: release
-      ? 'Check for a new Desktop release.'
-      : `Release updates are disabled for ${info.name}.`,
+      ? getMainTranslator()('main.updates.idle')
+      : getMainTranslator()('main.updates.disabled', { name: info.name }),
   }
   const netFetch: FeedFetcher = async (url, init) => {
     const response = await net.fetch(url, {
@@ -134,14 +135,14 @@ export function setupUpdates(options: {
           publish({
             phase: 'available',
             target: saved.target,
-            message: 'Check again to verify the available release.',
+            message: getMainTranslator()('main.updates.cachedHint'),
           })
         return
       }
       target = null
       publish({
         phase: 'checking',
-        message: 'Checking for updates…',
+        message: getMainTranslator()('main.updates.checking'),
         target: undefined,
         targetCore: undefined,
         digest: undefined,
@@ -159,14 +160,16 @@ export function setupUpdates(options: {
         { mode: 0o600 },
       )
       if (!target)
-        return publish({ phase: 'current', message: 'Vela is up to date.' })
+        return publish({
+          phase: 'current',
+          message: getMainTranslator()('main.updates.upToDate'),
+        })
       publish({
         phase: 'available',
         target: target.version,
         targetCore: target.coreVersion,
         digest: target.sha256,
-        message:
-          'Updates Desktop, the bundled CLI and its service. Vela waits for active work to finish, then restarts. Separate CLI installations stay unchanged.',
+        message: getMainTranslator()('main.updates.available'),
       })
     } catch (error) {
       fail(error)
@@ -184,7 +187,7 @@ export function setupUpdates(options: {
     downloadAbort = abort
     publish({
       phase: 'preparing',
-      message: 'Downloading and verifying the release…',
+      message: getMainTranslator()('main.updates.downloading'),
     })
 
     const spawnWorker = (
@@ -207,6 +210,12 @@ export function setupUpdates(options: {
           env: {
             ...process.env,
             ELECTRON_RUN_AS_NODE: '1',
+            VELA_UPDATE_MSG_SWITCHING: getMainTranslator()(
+              'main.updates.switchInProgress',
+            ),
+            VELA_UPDATE_MSG_CANCELLED: getMainTranslator()(
+              'main.updates.cancelled',
+            ),
             VELA_UPDATE_STAGED_ENVELOPE: envelopePath,
             VELA_UPDATE_STAGED_ARCHIVE: archivePath,
           },
@@ -231,7 +240,7 @@ export function setupUpdates(options: {
         }
         publish({
           phase: 'switching',
-          message: 'Saving drafts before restarting…',
+          message: getMainTranslator()('main.updates.savingDrafts'),
         })
         const win = filterMainWindows(BrowserWindow.getAllWindows())[0]
         if (!win) return child.send('blocked')
@@ -339,7 +348,10 @@ export function setupUpdates(options: {
         if (downloadAbort === abort) downloadAbort = undefined
         if (stagedDir) rmSync(stagedDir, { recursive: true, force: true })
         if (abort.signal.aborted) {
-          publish({ phase: 'cancelled', message: 'Update cancelled.' })
+          publish({
+            phase: 'cancelled',
+            message: getMainTranslator()('main.updates.cancelled'),
+          })
           return
         }
         fail(error)
@@ -360,12 +372,16 @@ export function setupUpdates(options: {
         hostEnv: process.env,
         timeoutMs: 1500,
       })
+      const t = getMainTranslator()
       publish({
         service: status.running
-          ? [status.appVersion ?? 'Unknown version', status.build]
+          ? [
+              status.appVersion ?? t('main.updates.unknownVersion'),
+              status.build,
+            ]
               .filter(Boolean)
               .join(' · ')
-          : 'Not running',
+          : t('main.updates.notRunning'),
       })
     } catch (error) {
       publish({ service: String(error) })
@@ -486,8 +502,31 @@ export function setupUpdates(options: {
     requested = true
   } else if (requested) void check()
   else if (current && state.automatic && net.isOnline()) void check(true)
+  function refreshLocale() {
+    const t = getMainTranslator()
+    if (state.phase === 'idle') {
+      publish({
+        message: release
+          ? t('main.updates.idle')
+          : t('main.updates.disabled', { name: info.name }),
+      })
+    } else if (state.phase === 'current') {
+      publish({ message: t('main.updates.upToDate') })
+    } else if (state.phase === 'available') {
+      publish({
+        message: target
+          ? t('main.updates.available')
+          : t('main.updates.cachedHint'),
+      })
+    } else if (state.phase === 'cancelled') {
+      publish({ message: t('main.updates.cancelled') })
+    }
+    if (state.service) void service()
+  }
+
   return {
     request,
+    refreshLocale,
     get active() {
       return Boolean(worker || downloadAbort)
     },

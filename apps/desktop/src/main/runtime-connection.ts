@@ -9,6 +9,8 @@ import {
 } from '@glows777/vela'
 import { app, BrowserWindow, dialog, powerMonitor } from 'electron'
 import type { Event, Request } from '../shared/bridge.ts'
+import { createTranslator, type SupportedLocale } from '../shared/i18n/index.ts'
+import { getMainLocale } from './i18n.ts'
 import { hydrateDesktopProcessPath } from './login-shell-path.ts'
 import {
   filterMainWindows,
@@ -122,6 +124,7 @@ export async function createManagedDaemonClient(
   onClearCaches: () => void,
   onReconnected?: (rt: VelaRuntime) => void,
   onDisconnected?: () => void,
+  getLocale: () => SupportedLocale = getMainLocale,
 ): Promise<ManagedDaemonClient> {
   const daemonEntry = resolveDaemonEntry()
   let current!: VelaRuntime
@@ -232,7 +235,7 @@ export async function createManagedDaemonClient(
           value: {
             type: 'channel_status',
             connected: false,
-            error: 'Background service disconnected. Reconnecting…',
+            error: createTranslator(getLocale())('main.daemon.reconnecting'),
           },
         })
         cancelBackgroundRetry(true)
@@ -335,7 +338,10 @@ export async function createManagedDaemonClient(
           value: {
             type: 'channel_status',
             connected: false,
-            error: `Background service disconnected. ${failure.message}`,
+            error: createTranslator(getLocale())(
+              'main.daemon.disconnectedWithError',
+              { detail: failure.message },
+            ),
           },
         })
       }
@@ -448,8 +454,10 @@ export async function createManagedDaemonClient(
         ? dialog.showMessageBox(owner, options)
         : dialog.showMessageBox(options)
     }
+    const locale = getLocale()
     return decideQuit({
       stopDaemonOnQuit,
+      locale,
       inspectWork,
       daemonRunning: async () =>
         (
@@ -480,10 +488,11 @@ export async function createManagedDaemonClient(
         if (disconnected && !disposed) void reconnect().catch(() => {})
       },
       reportStopFailure: async (error) => {
+        const t = createTranslator(getLocale())
         const options: Electron.MessageBoxOptions = {
           type: 'error',
-          buttons: ['OK'],
-          message: 'Could not stop the background service.',
+          buttons: [t('main.dialog.ok')],
+          message: t('main.quit.stopFailed'),
           detail: error instanceof Error ? error.message : String(error),
         }
         await (owner

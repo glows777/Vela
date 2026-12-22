@@ -18,6 +18,7 @@ import {
   screen,
 } from 'electron'
 import type { NotificationStyle, ThemeAppearance } from '../shared/bridge.ts'
+import { DEFAULT_LOCALE, type SupportedLocale } from '../shared/i18n/index.ts'
 import {
   NOTIFICATION_HUD_ACTION,
   NOTIFICATION_HUD_STATE,
@@ -29,6 +30,7 @@ import {
 } from './notification-hud-html.ts'
 import {
   computeHudBounds,
+  defaultHudStateLabel,
   type HudWorkArea,
   type NotificationHudPushInput,
   NotificationHudStore,
@@ -60,6 +62,7 @@ export type DesktopAlertPresenter = (
 export interface NotificationHudController {
   readonly presentAlert: DesktopAlertPresenter
   updateTheme(appearance?: ThemeAppearance): void
+  updateLocale(locale: SupportedLocale): void
   dismissAll(): void
   dispose(): void
 }
@@ -130,12 +133,14 @@ export function createNotificationHudController(options: {
   mainDir: string
   getThemeAppearance: () => ThemeAppearance
   getNotificationStyle: () => NotificationStyle
+  getLocale?: () => SupportedLocale
   env?: Record<string, string | undefined>
 }): NotificationHudController {
   const store = new NotificationHudStore()
   const handlersById = new Map<string, DesktopAlertHandlers>()
   const activeSoundProcesses = new Set<ChildProcess>()
   const icons = loadHudIcons(options.mainDir)
+  let currentLocale: SupportedLocale = options.getLocale?.() ?? DEFAULT_LOCALE
   let hudWindow: BrowserWindow | undefined
   let rendererReady = false
   let disposed = false
@@ -250,6 +255,22 @@ export function createNotificationHudController(options: {
     }
   }
 
+  const loadHudDocument = (
+    targetWin: BrowserWindow,
+    locale: SupportedLocale,
+  ) => {
+    const nonce = randomBytes(16).toString('base64')
+    const html = buildNotificationHudHtml(nonce, locale)
+    void targetWin
+      .loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`)
+      .catch((error) => {
+        if (disposed || hudWindow !== targetWin || targetWin.isDestroyed())
+          return
+        console.error('Failed to load Alert HUD window:', error)
+        targetWin.destroy()
+      })
+  }
+
   const ensureWindow = (): BrowserWindow | undefined => {
     if (disposed) return undefined
     if (hudWindow && !hudWindow.isDestroyed()) return hudWindow
@@ -308,15 +329,7 @@ export function createNotificationHudController(options: {
       }
     })
 
-    const nonce = randomBytes(16).toString('base64')
-    const html = buildNotificationHudHtml(nonce)
-    void win
-      .loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`)
-      .catch((error) => {
-        if (disposed || hudWindow !== win || win.isDestroyed()) return
-        console.error('Failed to load Alert HUD window:', error)
-        win.destroy()
-      })
+    loadHudDocument(win, currentLocale)
     return win
   }
 
@@ -413,7 +426,11 @@ export function createNotificationHudController(options: {
     }
     if (!win) return undefined
 
-    const { card, evicted } = store.push(input)
+    const { card, evicted } = store.push({
+      ...input,
+      stateLabel:
+        input.stateLabel ?? defaultHudStateLabel(input.state, currentLocale),
+    })
     handlersById.set(card.id, handlers)
     for (const dropped of evicted) {
       invokeClose(dropped.id)
@@ -449,6 +466,25 @@ export function createNotificationHudController(options: {
     if (hudWindow && !hudWindow.isDestroyed() && rendererReady) {
       hudWindow.webContents.send(NOTIFICATION_HUD_STATE, buildRenderState())
     }
+  }
+
+  const updateLocale = (locale: SupportedLocale) => {
+    if (disposed || locale === currentLocale) return
+    currentLocale = locale
+    store.relabelStates(locale)
+    if (!hudWindow || hudWindow.isDestroyed()) return
+    if (store.size === 0) {
+      const idleWin = hudWindow
+      hudWindow = undefined
+      rendererReady = false
+      measuredStackHeight = undefined
+      lastAppliedBounds = undefined
+      idleWin.destroy()
+      return
+    }
+    rendererReady = false
+    measuredStackHeight = undefined
+    loadHudDocument(hudWindow, locale)
   }
 
   const dismissAll = () => {
@@ -489,6 +525,7 @@ export function createNotificationHudController(options: {
   return {
     presentAlert,
     updateTheme,
+    updateLocale,
     dismissAll,
     dispose,
   }

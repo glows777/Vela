@@ -24,6 +24,7 @@ import {
   type HerdrSnapshot,
   type HerdrTranscriptState,
 } from '../../shared/herdr.ts'
+import type { SupportedLocale } from '../../shared/i18n/index.ts'
 import {
   isAuthorizedMainFrameSender,
   registerContractIpcHandler,
@@ -78,6 +79,7 @@ export function setupHerdrIpc(
     onShowWindow?: () => BrowserWindow | undefined
     isNotificationsMuted?: () => boolean
     isNotificationsDisabled?: () => boolean
+    getLocale?: () => SupportedLocale
     presentAlert?: DesktopAlertPresenter
   },
 ): HerdrIpcController {
@@ -154,6 +156,7 @@ export function setupHerdrIpc(
         getMainWindows().some((window) => window.isFocused()),
       isMuted: () => extras?.isNotificationsMuted?.() === true,
       isDisabled: () => extras?.isNotificationsDisabled?.() === true,
+      getLocale: extras?.getLocale,
     },
   })
 

@@ -6,7 +6,14 @@ import {
   type WebContents,
 } from 'electron'
 import type { ContextMenuItem } from '../shared/bridge.ts'
-import { sanitizeContextMenuItems } from './context-menu-items.ts'
+import type { SupportedLocale } from '../shared/i18n/index.ts'
+import {
+  buildDefaultContextMenuDescriptors,
+  buildOpenDialogOptions,
+  type OpenDialogProperty,
+  sanitizeContextMenuItems,
+} from './context-menu-items.ts'
+import { getMainLocale } from './i18n.ts'
 import {
   filterMainWindows,
   isNotificationHudWindow,
@@ -69,7 +76,8 @@ export function showNativeContextMenu(
 
 /** Opens a native file/folder picker dialog (or returns scripted verification fixture paths). */
 export async function pickNativeDialogPaths(
-  properties: Array<'openDirectory' | 'openFile' | 'multiSelections'>,
+  properties: OpenDialogProperty[],
+  locale?: SupportedLocale,
 ): Promise<string[]> {
   const fixturePaths = consumeVerifyOpenDialogPaths()
   if (fixturePaths !== null) return fixturePaths
@@ -78,32 +86,28 @@ export async function pickNativeDialogPaths(
     focused && !isNotificationHudWindow(focused)
       ? focused
       : filterMainWindows(BrowserWindow.getAllWindows())[0]
+  const dialogOptions = buildOpenDialogOptions(
+    properties,
+    locale ?? getMainLocale(),
+  )
   const result = owner
-    ? await dialog.showOpenDialog(owner, { properties })
-    : await dialog.showOpenDialog({ properties })
+    ? await dialog.showOpenDialog(owner, dialogOptions)
+    : await dialog.showOpenDialog(dialogOptions)
   return result.canceled ? [] : result.filePaths
 }
 
 /** Replaces Chromium's default WebKit menu with native Cut/Copy/Paste only on editable or selected text. */
-export function installDefaultContextMenu(webContents: WebContents): void {
+export function installDefaultContextMenu(
+  webContents: WebContents,
+  getLocale: () => SupportedLocale = getMainLocale,
+): void {
   webContents.on('context-menu', (_event, params) => {
     const window = BrowserWindow.fromWebContents(webContents)
     if (!window || window.isDestroyed()) return
-    if (params.isEditable) {
-      const template: MenuItemConstructorOptions[] = [
-        { role: 'undo', enabled: params.editFlags.canUndo },
-        { role: 'redo', enabled: params.editFlags.canRedo },
-        { type: 'separator' },
-        { role: 'cut', enabled: params.editFlags.canCut },
-        { role: 'copy', enabled: params.editFlags.canCopy },
-        { role: 'paste', enabled: params.editFlags.canPaste },
-        { role: 'selectAll', enabled: params.editFlags.canSelectAll },
-      ]
-      Menu.buildFromTemplate(template).popup({ window })
-      return
-    }
-    if (params.selectionText.trim().length > 0) {
-      Menu.buildFromTemplate([{ role: 'copy' }]).popup({ window })
-    }
+    const descriptors = buildDefaultContextMenuDescriptors(params, getLocale())
+    if (descriptors.length === 0) return
+    Menu.buildFromTemplate(descriptors as MenuItemConstructorOptions[]).popup({
+      window,
+    })
   })
 }

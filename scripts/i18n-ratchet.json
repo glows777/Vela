@@ -1,6 +1,6 @@
 {
   "desktop": {
-    "totalHardcoded": 763,
+    "totalHardcoded": 658,
     "byDomain": {
       "common": 0,
       "nav": 0,
@@ -10,7 +10,7 @@
       "artifacts": 56,
       "projects": 164,
       "settings": 209,
-      "main": 105
+      "main": 0
     }
   },
   "ios": {
