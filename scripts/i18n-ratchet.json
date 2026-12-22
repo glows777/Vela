@@ -1,0 +1,19 @@
+{
+  "desktop": {
+    "totalHardcoded": 1027,
+    "byDomain": {
+      "common": 3,
+      "nav": 74,
+      "chat": 187,
+      "herdr": 164,
+      "inspector": 65,
+      "artifacts": 56,
+      "projects": 164,
+      "settings": 209,
+      "main": 105
+    }
+  },
+  "ios": {
+    "uncatalogedStrings": 242
+  }
+}

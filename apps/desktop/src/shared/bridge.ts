@@ -19,6 +19,7 @@ import type {
   EngineCatalogRequest,
   EngineChoice,
 } from './engine.ts'
+import type { LocalePreference, SupportedLocale } from './i18n/locales.ts'
 import type { LocalSubmit } from './local-submit.ts'
 import type { MainSessionBridge, MainSessionRequest } from './main-session.ts'
 import type * as MessageSearch from './message-search.ts'
@@ -193,6 +194,11 @@ export type Event =
   | { type: 'local'; channel: 'local'; value: LocalEvent }
   | { type: 'stream'; channel: string; value: StreamEvent }
   | { type: 'system_theme_changed' }
+  | {
+      type: 'locale_changed'
+      locale: LocalePreference
+      resolvedLocale: SupportedLocale
+    }
   | { type: 'settings'; value: SettingsState }
   | { type: 'open_settings'; section?: 'general' | 'about' }
   | { type: 'navigate_session'; sessionId: string; channel?: string }

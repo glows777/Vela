@@ -13,6 +13,10 @@ const checks: CheckCommand[] = [
     cmd: [process.execPath, 'scripts/tokens.ts', '--check'],
   },
   {
+    label: 'i18n --check',
+    cmd: [process.execPath, '../../scripts/i18n-status.ts', '--check'],
+  },
+  {
     label: 'tsc main',
     cmd: [
       process.execPath,

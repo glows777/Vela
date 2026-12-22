@@ -359,7 +359,12 @@ export async function savePreferences(
   if (touchesTerminalPrefs) beginTerminalPrefSave()
   const prev = snapshot.settings
   if (prev) {
-    publish({ settings: { ...prev, ...input } })
+    const optimistic: SettingsState = { ...prev, ...input }
+    if (input.locale !== undefined) {
+      if (input.locale === 'system') delete optimistic.resolvedLocale
+      else optimistic.resolvedLocale = input.locale
+    }
+    publish({ settings: optimistic })
   }
   try {
     const settings = await vela.savePreferences(input)

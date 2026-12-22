@@ -1,5 +1,6 @@
 import type { StreamDeltaEvent, VelaRuntime } from '@glows777/vela'
 import {
+  app,
   BrowserWindow,
   clipboard,
   ipcMain,
@@ -15,6 +16,11 @@ import {
   type Request,
   type ThemeAppearance,
 } from '../shared/bridge.ts'
+import {
+  type LocalePreference,
+  resolveLocale,
+  type SupportedLocale,
+} from '../shared/i18n/locales.ts'
 import { getAppInfo, openExternalHttpUrl } from './app-identity.ts'
 import { pickNativeDialogPaths, showNativeContextMenu } from './context-menu.ts'
 import * as maintenance from './desktop-maintenance.ts'
@@ -58,6 +64,11 @@ export async function startHost(options?: {
   onPreferencesChanged?: (saved: DesktopPreferences) => void
   getHerdrLocalRoots?: () => readonly string[]
 }): Promise<DesktopHostController> {
+  const readSystemLanguages = (): readonly string[] => {
+    const preferred = app.getPreferredSystemLanguages()
+    const fallback = app.getLocale()
+    return fallback ? [...preferred, fallback] : preferred
+  }
   const hydratedSenders = hydrated.createHydratedSenderTracker<WebContents>()
   let trayHost: tray.DesktopTrayHost | undefined
   let disposed = false
@@ -108,12 +119,34 @@ export async function startHost(options?: {
   const initialPrefs = loadPreferences(userDataDir)
   notificationsMuted = initialPrefs.notificationsMuted === true
   notificationStyle = initialPrefs.notificationStyle ?? 'hud'
+  let activeLocalePref: LocalePreference = initialPrefs.locale ?? 'system'
+  let activeResolvedLocale: SupportedLocale = resolveLocale(
+    activeLocalePref,
+    readSystemLanguages(),
+  )
 
   const applySavedPreferences = (saved: DesktopPreferences) => {
     sessionHost.syncPinned(saved.pinnedWorkspaces)
     notificationsMuted = saved.notificationsMuted === true
     notificationStyle = saved.notificationStyle ?? 'hud'
     applyWindowTheme(getMainWindows(), saved.theme, { appearance: saved })
+    const nextLocalePref: LocalePreference = saved.locale ?? 'system'
+    const nextResolvedLocale = resolveLocale(
+      nextLocalePref,
+      readSystemLanguages(),
+    )
+    const localeChanged =
+      nextLocalePref !== activeLocalePref ||
+      nextResolvedLocale !== activeResolvedLocale
+    activeLocalePref = nextLocalePref
+    activeResolvedLocale = nextResolvedLocale
+    if (localeChanged) {
+      publish({
+        type: 'locale_changed',
+        locale: nextLocalePref,
+        resolvedLocale: nextResolvedLocale,
+      })
+    }
     options?.onPreferencesChanged?.(saved)
   }
 
@@ -125,6 +158,7 @@ export async function startHost(options?: {
     isDisposed: () => disposed,
     isWindowFocused: isAnyWindowFocused,
     getAppInfo,
+    getSystemLanguages: readSystemLanguages,
     publish,
     readImage,
     openExternalUrl: openExternalHttpUrl,
@@ -215,6 +249,7 @@ export async function startHost(options?: {
         agentDir: conn.agentDir,
         userDataDir,
         appInfo: getAppInfo(),
+        getSystemLanguages: readSystemLanguages,
         lastRuntimeSettings: sessionHost.getLastRuntimeSettings(),
         cachedLocalProjectRoots: sessionHost.getCachedLocalProjectRoots(),
         extraOpenFolderRoots: options?.getHerdrLocalRoots?.(),

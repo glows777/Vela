@@ -1,0 +1,32 @@
+{
+  "common.action.back": "返回",
+  "common.action.cancel": "取消",
+  "common.action.choose": "请选择…",
+  "common.action.close": "关闭",
+  "common.action.confirm": "确认",
+  "common.action.copied": "已复制",
+  "common.action.copy": "复制",
+  "common.action.create": "创建",
+  "common.action.delete": "删除",
+  "common.action.done": "完成",
+  "common.action.edit": "编辑",
+  "common.action.next": "下一步",
+  "common.action.open": "打开",
+  "common.action.refresh": "刷新",
+  "common.action.remove": "移除",
+  "common.action.reset": "重置",
+  "common.action.retry": "重试",
+  "common.action.save": "保存",
+  "common.action.search": "搜索",
+  "common.count.items": {
+    "other": "{count} 项"
+  },
+  "common.status.done": "已完成",
+  "common.status.finished": "已完成",
+  "common.status.loading": "加载中…",
+  "common.status.needsYou": "待你确认",
+  "common.status.notStarted": "未开始",
+  "common.status.stopped": "已停止",
+  "common.status.working": "运行中",
+  "common.system": "跟随系统"
+}

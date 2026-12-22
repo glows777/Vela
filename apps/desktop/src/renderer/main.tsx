@@ -5,6 +5,7 @@ import '../styles/base.css'
 import { App } from './app.tsx'
 import { styles } from './app-styles.ts'
 import { Wordmark } from './frame/wordmark.tsx'
+import { applyStoredLocale, I18nProvider, installLocaleSync } from './i18n.tsx'
 import { UpdateProvider } from './settings/updates.tsx'
 import { ensureTerminalProfile } from './terminal-profile-store.ts'
 import { applyStoredAppearance, installSystemThemeSync } from './theme.ts'
@@ -17,6 +18,8 @@ document.documentElement.dataset.platform = navigator.platform.startsWith('Mac')
   : 'other'
 applyStoredAppearance()
 installSystemThemeSync(vela?.onEvent)
+applyStoredLocale()
+installLocaleSync(vela?.onEvent)
 void ensureTerminalProfile().catch(() => {})
 
 function HostError() {
@@ -36,15 +39,17 @@ void vela
     const resume = data ? restoreDrafts(data) : undefined
     createRoot(root).render(
       <StrictMode>
-        <MotionConfig reducedMotion="user">
-          <UpdateProvider>
-            {new URLSearchParams(location.search).has('hostError') ? (
-              <HostError />
-            ) : (
-              <App resume={resume} />
-            )}
-          </UpdateProvider>
-        </MotionConfig>
+        <I18nProvider>
+          <MotionConfig reducedMotion="user">
+            <UpdateProvider>
+              {new URLSearchParams(location.search).has('hostError') ? (
+                <HostError />
+              ) : (
+                <App resume={resume} />
+              )}
+            </UpdateProvider>
+          </MotionConfig>
+        </I18nProvider>
       </StrictMode>,
     )
   })

@@ -164,6 +164,11 @@ export async function verifyWave1Parity(
           if (typeof patch.notificationsMuted === 'boolean') {
             settings.notificationsMuted = patch.notificationsMuted
           }
+          if (patch.locale !== undefined) {
+            settings.locale = patch.locale
+            settings.resolvedLocale =
+              patch.locale === 'system' ? 'en' : patch.locale
+          }
           return { ...settings }
         },
         ...(emptyProjects
@@ -567,6 +572,43 @@ export async function verifyWave1Parity(
         undefined,
         { timeout: 10_000 },
       )
+
+      // General -> Language hot-switching without reload (quiet mode 1A: no % badge on 100% locales).
+      const languageSelect = page.getByRole('combobox', {
+        name: 'Display language',
+      })
+      await languageSelect.waitFor()
+      expect(await languageSelect.textContent()).toContain('English')
+      expect(await languageSelect.textContent()).not.toContain('%')
+      expect(
+        await page.locator('[data-locale-fallback-note="true"]').count(),
+      ).toBe(0)
+      await languageSelect.click()
+      await page.getByRole('option', { name: '简体中文', exact: true }).click()
+      await page.waitForFunction(
+        () =>
+          document.documentElement.lang === 'zh-Hans' &&
+          localStorage.getItem('vela:locale') === 'zh-Hans',
+        undefined,
+        { timeout: 10_000 },
+      )
+      await page.getByRole('heading', { name: '通用', exact: true }).waitFor()
+      const zhLanguageSelect = page.getByRole('combobox', {
+        name: '显示语言',
+      })
+      await zhLanguageSelect.waitFor()
+      await zhLanguageSelect.click()
+      await page.getByRole('option', { name: 'English', exact: true }).click()
+      await page.waitForFunction(
+        () =>
+          document.documentElement.lang === 'en' &&
+          localStorage.getItem('vela:locale') === 'en',
+        undefined,
+        { timeout: 10_000 },
+      )
+      await page
+        .getByRole('heading', { name: 'General', exact: true })
+        .waitFor()
 
       // General -> Mute notification sounds.
       const muteSwitch = page.getByRole('switch', {

@@ -11,6 +11,8 @@
       "**",
       "!packages/vela/src/providers/models/catalog.generated.ts",
       "!apps/desktop/src/styles/tokens.generated.css",
+      "!apps/desktop/src/shared/i18n/types.generated.ts",
+      "!apps/desktop/src/shared/i18n/coverage.generated.ts",
       "!apps/desktop/design/vela-app.html"
     ]
   },
