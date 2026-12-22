@@ -10,10 +10,14 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 - Wire inline `vela-ui` Intelligent UI interactive views into Vela Desktop chat across Vela Projects and all five Herdr engines (`claude`, `codex`, `pi`, `agy`, and `vela`) with direct `sendToAgent`/`copyText` actions, hover `UI | Code` source toggles preserving state, read-only gating on archived/finished/preview surfaces, and `VELA_INTELLIGENT_UI=off` syntax-highlighted fallback. [#1109](https://github.com/glows777/Vela/issues/1109)
 - Include `session.usage` (`tokens`, `contextWindow`, `percent`) and recent post-reset durable `notices` on tail reads in `vela sessions read <id> --json`. [#1038](https://github.com/glows777/Vela/issues/1038)
 - Add Mobile Bridge `scope: 'ui'` (`ui.compile` with 256-entry SHA-256 LRU cache and optional canonical runtime bootstrap) and native iOS 26 `JavaScriptCore` + SwiftUI 18-primitive inline rendering for `vela-ui` blocks. [#1109](https://github.com/glows777/Vela/issues/1109)
+- Read the authoritative live turn with `sessions.getLiveState(sessionId)` and follow it with `sessions.subscribeLiveState(listener)`, which delivers revision-ordered `LiveTurnPatchEvent` (`live_turn_patch`) updates with a `durableThroughSeq` boundary. Upgrade clients and the daemon together for protocol v14. SQLite remains at schema 4. [#1133](https://github.com/glows777/Vela/issues/1133)
+- Run `vela setup hooks` to opt in to Claude Code and Codex hook settings for Vela Desktop's Herdr client, with a diff preview and confirmation (`--yes` to apply non-interactively, `--dry-run` to preview only). [#1133](https://github.com/glows777/Vela/issues/1133)
+- Preserve validated SEP-1865 MCP Apps `_meta.ui` metadata (`ui://` resource URI, CSP, visibility and border preference) on MCP tools for host bridges. Tools declaring `visibility: ["app"]` stay hidden from the model; model-facing text and the cached prompt prefix are unchanged. [#1086](https://github.com/glows777/Vela/issues/1086)
 
 ### Changed
 
 - Clarify `session_start` worktree guidance in the tool schema and hub runtime prompt: keep the default managed worktree for code, branch, or test tasks, and use `worktree: false` only for read-only inspection or status tasks sharing the project checkout. [#1091](https://github.com/glows777/Vela/issues/1091)
+- Speed up session listing and reads: cache prepared SQLite statements, batch the per-session queries behind `sessions.listSummaries` and `vela sessions list`/`read`, and skip binary re-encoding of daemon NDJSON frames that carry no binary payloads. [#1025](https://github.com/glows777/Vela/issues/1025)
 
 ### Fixed
 
