@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.14.21] - 2026-12-22
+
 ### Fixed
 
 - Polished **Vela Intelligent UI** live streaming across native Vela sessions and external CLI Herdr panes: rewrote the `intelligent-ui` skill Rule 5 and Capacity Estimator example to use compact streaming-first top-down derived state (eliminating forward-reference `ReferenceError` freezes on bottom-hoisted helpers until EOF), upgraded `autoCloseStreamingJsx` to synthetically close direct template/string literals inside JSX expressions (and cleanly truncate unclosed `${...}` interpolations, dangling backslashes, and incomplete escapes) so `<Markdown>` prose streams incrementally instead of staying blank until `}` arrives, and added a fail-closed Layer 1 PTY preview mask (`maskScrapedIntelligentUiPreview` applied pre-pacer in `HerdrStreamingRevealState` and rendered via `HerdrLivePreviewTurn`) that keeps leading prose visible and shows the calm `Composing interactive view…` placeholder when `agy`/`claude`/`codex`/`pi` TUIs strip ```` ```vela-ui ```` fences before `transcript.jsonl` commits. [#1109](https://github.com/glows777/Vela/issues/1109)
