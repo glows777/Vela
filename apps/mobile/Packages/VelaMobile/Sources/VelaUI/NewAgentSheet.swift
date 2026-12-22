@@ -48,10 +48,11 @@ public struct NewAgentSheet: View {
         var order: [String] = []
         var byLabel: [String: [NewAgentSpaceOption]] = [:]
         for option in spaces {
-            if byLabel[option.machineLabel] == nil {
-                order.append(option.machineLabel)
+            let displayMachine = option.machine ?? VelaL10n.tr("This computer")
+            if byLabel[displayMachine] == nil {
+                order.append(displayMachine)
             }
-            byLabel[option.machineLabel, default: []].append(option)
+            byLabel[displayMachine, default: []].append(option)
         }
         return order.map { ($0, byLabel[$0] ?? []) }
     }
@@ -61,7 +62,7 @@ public struct NewAgentSheet: View {
     }
 
     private var connectedMachines: [(value: String, label: String)] {
-        var list: [(String, String)] = [(HerdrSpaceSelection.localMachineValue, "This computer")]
+        var list: [(String, String)] = [(HerdrSpaceSelection.localMachineValue, VelaL10n.tr("This computer"))]
         for machine in session.snapshot?.machines ?? [] where machine.state == "connected" {
             list.append((machine.name, machine.name))
         }
@@ -120,11 +121,11 @@ public struct NewAgentSheet: View {
                     .padding(.top, 8)
                     .padding(.bottom, 12)
             }
-            .navigationTitle("New Agent")
+            .navigationTitle(VelaL10n.r("New Agent"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button(VelaL10n.r("Cancel")) { dismiss() }
                 }
             }
             .onAppear {
@@ -136,7 +137,7 @@ public struct NewAgentSheet: View {
 
     private func enginePickerSection(colors: VelaMonoColors) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            sectionCaption("Engine", colors: colors)
+            sectionCaption(VelaL10n.tr("Engine"), colors: colors)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 102), spacing: 8)], spacing: 8) {
                 ForEach(Self.selectableEngines) { engine in
                     let isSelected = selectedEngine == engine
@@ -172,24 +173,24 @@ public struct NewAgentSheet: View {
 
     private func spacePickerSection(colors: VelaMonoColors) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionCaption("Machine & Space", colors: colors)
+            sectionCaption(VelaL10n.tr("Machine & Space"), colors: colors)
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text("Space")
+                    Text(VelaL10n.r("Space"))
                         .font(.subheadline.weight(.medium))
                     Spacer()
-                    Picker("Space", selection: $selectedSpaceKey) {
+                    Picker(VelaL10n.r("Space"), selection: $selectedSpaceKey) {
                         ForEach(groupedSpaces, id: \.machineLabel) { group in
                             Section(group.machineLabel) {
                                 ForEach(group.options) { option in
-                                    Text(option.empty ? "\(option.name) (idle)" : option.name)
+                                    Text(option.empty ? VelaL10n.tr("\(option.name) (idle)") : option.name)
                                         .tag(option.key)
                                 }
                             }
                         }
-                        Section("Custom") {
-                            Text("New space (custom folder)")
+                        Section(VelaL10n.r("Custom")) {
+                            Text(VelaL10n.r("New space (custom folder)"))
                                 .tag(HerdrSpaceSelection.customSpaceValue)
                         }
                     }
@@ -201,11 +202,11 @@ public struct NewAgentSheet: View {
                 if let option = selectedOption {
                     HStack(spacing: 6) {
                         VelaStatusDot(state: .live, size: 6)
-                        Text(option.machineLabel)
+                        Text(option.machine ?? VelaL10n.tr("This computer"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(colors.inkSecondary)
                         if let folder = option.folder, !folder.isEmpty {
-                            Text("· \(HerdrPathHelpers.shortenedCwd(folder))")
+                            Text(verbatim: "· \(HerdrPathHelpers.shortenedCwd(folder))")
                                 .font(.caption.monospaced())
                                 .foregroundStyle(colors.inkTertiary)
                                 .lineLimit(1)
@@ -214,10 +215,10 @@ public struct NewAgentSheet: View {
                 } else {
                     Divider()
                     HStack {
-                        Text("Machine")
+                        Text(VelaL10n.r("Machine"))
                             .font(.subheadline.weight(.medium))
                         Spacer()
-                        Picker("Machine", selection: $customMachine) {
+                        Picker(VelaL10n.r("Machine"), selection: $customMachine) {
                             ForEach(connectedMachines, id: \.value) { item in
                                 Text(item.label).tag(item.value)
                             }
@@ -227,14 +228,14 @@ public struct NewAgentSheet: View {
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Working Folder")
+                        Text(VelaL10n.r("Working Folder"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(colors.inkSecondary)
                         TextField(
                             text: $customFolder,
                             prompt: Text(verbatim: "/path/to/project").foregroundStyle(colors.inkTertiary)
                         ) {
-                            Text("Working Folder")
+                            Text(VelaL10n.r("Working Folder"))
                         }
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -258,14 +259,14 @@ public struct NewAgentSheet: View {
     private func bypassPermissionsCard(colors: VelaMonoColors) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Toggle(isOn: $bypassPermissions) {
-                Text("Bypass permissions")
+                Text(VelaL10n.r("Bypass permissions"))
                     .font(.subheadline.weight(.semibold))
             }
             .tint(colors.live)
             .accessibilityIdentifier("newAgentBypassToggle")
 
             if let flag = HerdrLaunchAgentIntent.bypassFlagDescription(for: engineCommand) {
-                Text("Passes `\(flag)` at launch so this agent runs without interactive approval pauses.")
+                Text(VelaL10n.r("Passes `\(flag)` at launch so this agent runs without interactive approval pauses."))
                     .font(.caption)
                     .foregroundStyle(colors.inkSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -281,9 +282,9 @@ public struct NewAgentSheet: View {
 
     private func optionalPromptCard(colors: VelaMonoColors) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionCaption("Session Details (Optional)", colors: colors)
+            sectionCaption(VelaL10n.tr("Session Details (Optional)"), colors: colors)
             VStack(alignment: .leading, spacing: 10) {
-                TextField("Session name (optional)", text: $sessionName)
+                TextField(VelaL10n.r("Session name (optional)"), text: $sessionName)
                     .autocorrectionDisabled()
                     .font(.callout)
                     .padding(.horizontal, 12)
@@ -291,7 +292,7 @@ public struct NewAgentSheet: View {
                     .background(colors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .accessibilityIdentifier("newAgentName")
 
-                TextField("Initial prompt (optional)", text: $initialPrompt, axis: .vertical)
+                TextField(VelaL10n.r("Initial prompt (optional)"), text: $initialPrompt, axis: .vertical)
                     .lineLimit(3...6)
                     .font(.callout)
                     .padding(.horizontal, 12)
@@ -319,7 +320,7 @@ public struct NewAgentSheet: View {
                     EngineIcon(kind: selectedEngine, size: 17, monochrome: true)
                         .foregroundStyle(colors.onProminent)
                 }
-                Text(isLaunching ? "Launching…" : "Launch \(selectedEngine.displayName)")
+                Text(isLaunching ? VelaL10n.r("Launching…") : VelaL10n.r("Launch \(selectedEngine.displayName)"))
                     .font(.headline.weight(.semibold))
             }
             .foregroundStyle(canLaunch ? colors.onProminent : colors.inkSecondary)

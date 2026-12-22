@@ -118,16 +118,16 @@ public struct AgentDetailShellView: View {
             } else if session.snapshot == nil && (session.connectionStatus == .connecting || session.connectionStatus.isConnected) {
                 VStack(spacing: 12) {
                     ProgressView()
-                    Text("Connecting to Host Bridge…")
+                    Text(VelaL10n.r("Connecting to Host Bridge…"))
                         .font(.subheadline)
                         .foregroundStyle(colors.inkSecondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ContentUnavailableView(
-                    "Session Unavailable",
+                    VelaL10n.r("Session Unavailable"),
                     systemImage: "terminal",
-                    description: Text("Terminal \"\(activeAddress)\" is no longer present in the Host Bridge snapshot.")
+                    description: Text(VelaL10n.r("Terminal \"\(activeAddress)\" is no longer present in the Host Bridge snapshot."))
                 )
             }
         }
@@ -145,7 +145,7 @@ public struct AgentDetailShellView: View {
                     } label: {
                         HStack(spacing: 3) {
                             if workspaceDirtyCount > 0 {
-                                Text("±\(workspaceDirtyCount)")
+                                Text(verbatim: "±\(workspaceDirtyCount)")
                                     .font(.caption.monospaced().weight(.bold))
                                     .foregroundStyle(colors.ink)
                             } else {
@@ -159,8 +159,8 @@ public struct AgentDetailShellView: View {
                     }
                     .accessibilityLabel(
                         workspaceDirtyCount > 0
-                            ? "Workspace Inspector, \(workspaceDirtyCount) changed files"
-                            : "Workspace Inspector"
+                            ? VelaL10n.r("Workspace Inspector, \(workspaceDirtyCount) changed files")
+                            : VelaL10n.r("Workspace Inspector")
                     )
                     .accessibilityIdentifier("workspaceInspectorButton")
                 }
@@ -172,19 +172,22 @@ public struct AgentDetailShellView: View {
                         Button {
                             showWorkspaceInspector = true
                         } label: {
-                            Label("Workspace Inspector…", systemImage: "folder.badge.gearshape")
+                            Label(VelaL10n.r("Workspace Inspector…"), systemImage: "folder.badge.gearshape")
                         }
                         if effectiveMode == .chat {
                             Button {
                                 showFindBar.toggle()
                             } label: {
-                                Label(showFindBar ? "Hide Find" : "Find in Chat", systemImage: "magnifyingglass")
+                                Label(
+                                    showFindBar ? VelaL10n.r("Hide Find") : VelaL10n.r("Find in Chat"),
+                                    systemImage: "magnifyingglass"
+                                )
                             }
                             if terminal.isLive {
                                 Button {
                                     showBindSheet = true
                                 } label: {
-                                    Label("Bind Transcript…", systemImage: "link")
+                                    Label(VelaL10n.r("Bind Transcript…"), systemImage: "link")
                                 }
                             }
                         }
@@ -199,7 +202,7 @@ public struct AgentDetailShellView: View {
                         Image(systemName: "ellipsis")
                             .fontWeight(.semibold)
                     }
-                    .accessibilityLabel("Session actions")
+                    .accessibilityLabel(VelaL10n.r("Session actions"))
                     .accessibilityIdentifier("agentActionsMenu")
                 }
             }
@@ -292,7 +295,7 @@ public struct AgentDetailShellView: View {
             Button {
                 stageMode = .chat
             } label: {
-                Text("Chat")
+                Text(VelaL10n.r("Chat"))
                     .font(.caption.weight(.semibold))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 5)
@@ -319,7 +322,7 @@ public struct AgentDetailShellView: View {
                     )
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Terminal")
+            .accessibilityLabel(VelaL10n.r("Terminal"))
             .accessibilityIdentifier("stageModeTerminal")
         }
         .padding(2)
@@ -329,7 +332,7 @@ public struct AgentDetailShellView: View {
     private func multiPaneStrip(panes: [HerdrSidebarTabPane], colors: VelaMonoColors) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                Text("PANES")
+                Text(VelaL10n.r("PANES"))
                     .font(.caption2.weight(.bold))
                     .tracking(0.6)
                     .foregroundStyle(colors.inkTertiary)
@@ -345,7 +348,7 @@ public struct AgentDetailShellView: View {
                         }
                     } label: {
                         HStack(spacing: 4) {
-                            Text("\(pane.index)")
+                            Text(verbatim: "\(pane.index)")
                                 .font(.caption2.monospaced().weight(.bold))
                             Text(pane.title)
                                 .font(.caption.weight(.medium))

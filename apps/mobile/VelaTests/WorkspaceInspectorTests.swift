@@ -51,7 +51,7 @@ final class WorkspaceInspectorTests: XCTestCase {
         controller.commitMessage = "feat: ship inspector"
         await controller.commit(stageAll: false, session: session)
         XCTAssertEqual(controller.commitMessage, "")
-        XCTAssertEqual(controller.commitFeedback, "Committed c0ffee1")
+        XCTAssertEqual(controller.commitFeedback, VelaL10n.tr("Committed \("c0ffee1")"))
         XCTAssertEqual(controller.dirtyCount, 0)
         XCTAssertEqual(observedDirtyCount, 0)
 
@@ -204,7 +204,7 @@ final class WorkspaceInspectorTests: XCTestCase {
 
         XCTAssertFalse(controller.isCommitting)
         XCTAssertEqual(controller.commitMessage, "follow-up commit draft")
-        XCTAssertEqual(controller.commitFeedback, "Committed c0ffee1")
+        XCTAssertEqual(controller.commitFeedback, VelaL10n.tr("Committed \("c0ffee1")"))
     }
 }
 

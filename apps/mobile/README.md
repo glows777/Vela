@@ -66,6 +66,14 @@ xcodebuild -project Vela.xcodeproj -scheme Vela \
   -parallel-testing-enabled NO test
 ```
 
+## Localization (`en` + `zh-Hans`)
+
+Vela for iPhone ships native English (`en`) and Simplified Chinese (`zh-Hans`) localization using Apple String Catalogs (`.xcstrings`):
+
+- `Packages/VelaMobile/Sources/VelaUI/Resources/Localizable.xcstrings`: all `VelaUI` views, alerts, accessibility labels, Intelligent UI shell errors, and plural variations, routed through `VelaL10n` (`Bundle.module`) alongside Foundation locale-aware formatters.
+- `Vela/Localizable.xcstrings` and `Vela/InfoPlist.xcstrings`: Paper Press onboarding copy and camera usage permission description in the app target (`Bundle.main`).
+- **Switching language**: Vela follows iOS HIG by using the system's per-app language setting rather than an in-app picker. Open **Settings → Language** inside Vela (which shows the active language autonym, `English` or `简体中文`) to jump directly to Vela's iOS Settings page (`UIApplication.openSettingsURLString`).
+
 ## Install on a physical iPhone (7-day Personal Team)
 
 Vela supports free Apple Personal Team signing (7-day provisioning cycle). **Settings → Personal Signing** reads `embedded.mobileprovision` at launch to show the remaining countdown before expiry.

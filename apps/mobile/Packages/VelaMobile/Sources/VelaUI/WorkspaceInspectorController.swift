@@ -216,7 +216,8 @@ public final class WorkspaceInspectorController {
             {
                 commitMessage = ""
             }
-            commitFeedback = "Committed \(String(result.sha.prefix(7)))"
+            let shortSha = String(result.sha.prefix(7))
+            commitFeedback = VelaL10n.tr("Committed \(shortSha)")
             applyStatus(result.status)
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             await loadGitLog(session: session)
@@ -259,7 +260,7 @@ public final class WorkspaceInspectorController {
         do {
             let result = try await session.workspacePush(target: .herdr(address: addr))
             guard isCurrent(gen, addr) else { return }
-            pushFeedback = result.summary.isEmpty ? "Pushed to remote." : result.summary
+            pushFeedback = result.summary.isEmpty ? VelaL10n.tr("Pushed to remote.") : result.summary
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             await loadGitStatus(session: session)
             await loadGitLog(session: session)

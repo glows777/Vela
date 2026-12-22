@@ -22,7 +22,7 @@ public enum EngineIconKind: String, CaseIterable, Sendable, Identifiable {
         case .pi: "pi"
         case .agy: "Antigravity"
         case .vela: "Vela"
-        case .shell: "Terminal"
+        case .shell: VelaL10n.tr("Terminal")
         }
     }
 

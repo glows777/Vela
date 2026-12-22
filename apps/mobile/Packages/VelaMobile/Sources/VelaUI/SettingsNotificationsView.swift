@@ -111,7 +111,7 @@ public final class NotificationSettingsController {
             guard gen == loadGeneration else { return }
             applyBridgeSettings(saved)
             onSummaryChanged(saved)
-            bridgeStatusBanner = ("Notification settings saved.", false)
+            bridgeStatusBanner = (VelaL10n.tr("Notification settings saved."), false)
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         } catch is CancellationError {
             return
@@ -142,12 +142,14 @@ public final class NotificationSettingsController {
             let result = try await session.testNotification(channel: .all)
             guard gen == loadGeneration else { return }
             if result.ok {
-                let channels = result.delivered.isEmpty ? "configured channels" : result.delivered.map(\.rawValue).joined(separator: ", ")
-                bridgeStatusBanner = ("Test notification delivered via \(channels).", false)
+                let channels = result.delivered.isEmpty
+                    ? VelaL10n.tr("configured channels")
+                    : result.delivered.map(\.rawValue).joined(separator: ", ")
+                bridgeStatusBanner = (VelaL10n.tr("Test notification delivered via \(channels)."), false)
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
             } else {
                 let detail = result.errors.map { "\($0.channel): \($0.message)" }.joined(separator: "; ")
-                bridgeStatusBanner = (detail.isEmpty ? "No notification channel enabled." : detail, true)
+                bridgeStatusBanner = (detail.isEmpty ? VelaL10n.tr("No notification channel enabled.") : detail, true)
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
             }
         } catch is CancellationError {
@@ -199,7 +201,7 @@ struct SettingsNotificationsView: View {
                 if controller.isLoadingBridge && !controller.hasLoadedSettings {
                     HStack(spacing: 8) {
                         ProgressView()
-                        Text("Loading notification settings…")
+                        Text(VelaL10n.r("Loading notification settings…"))
                             .font(.footnote)
                             .foregroundStyle(colors.inkSecondary)
                     }
@@ -220,7 +222,7 @@ struct SettingsNotificationsView: View {
                                 )
                             }
                         } label: {
-                            Label("Retry Load", systemImage: "arrow.clockwise")
+                            Label(VelaL10n.r("Retry Load"), systemImage: "arrow.clockwise")
                                 .font(.caption.weight(.semibold))
                         }
                         .buttonStyle(.bordered)
@@ -230,11 +232,11 @@ struct SettingsNotificationsView: View {
                     .padding(.vertical, 2)
                 }
 
-                Toggle("Enable Bark Push", isOn: $controller.barkEnabled)
+                Toggle(VelaL10n.r("Enable Bark Push"), isOn: $controller.barkEnabled)
                     .disabled(!canWriteBridge)
                     .accessibilityIdentifier("barkEnabledToggle")
 
-                TextField("Bark URL (https://api.day.app/<key>)", text: $controller.barkUrl)
+                TextField(VelaL10n.r("Bark URL (https://api.day.app/<key>)"), text: $controller.barkUrl)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
@@ -242,17 +244,17 @@ struct SettingsNotificationsView: View {
                     .disabled(!canWriteBridge)
                     .accessibilityIdentifier("barkUrlInput")
 
-                TextField("Bark Group (optional)", text: $controller.barkGroup)
+                TextField(VelaL10n.r("Bark Group (optional)"), text: $controller.barkGroup)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .font(.footnote)
                     .disabled(!canWriteBridge)
 
-                Toggle("Enable Lark Webhook", isOn: $controller.larkEnabled)
+                Toggle(VelaL10n.r("Enable Lark Webhook"), isOn: $controller.larkEnabled)
                     .disabled(!canWriteBridge)
                     .accessibilityIdentifier("larkEnabledToggle")
 
-                TextField("Lark Webhook URL", text: $controller.larkWebhookUrl)
+                TextField(VelaL10n.r("Lark Webhook URL"), text: $controller.larkWebhookUrl)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
@@ -260,9 +262,9 @@ struct SettingsNotificationsView: View {
                     .disabled(!canWriteBridge)
                     .accessibilityIdentifier("larkWebhookUrlInput")
 
-                Toggle("Alert when Agent is Blocked", isOn: $controller.notifyOnBlocked)
+                Toggle(VelaL10n.r("Alert when Agent is Blocked"), isOn: $controller.notifyOnBlocked)
                     .disabled(!canWriteBridge)
-                Toggle("Alert on Turn Complete", isOn: $controller.bridgeNotifyOnTurnComplete)
+                Toggle(VelaL10n.r("Alert on Turn Complete"), isOn: $controller.bridgeNotifyOnTurnComplete)
                     .disabled(!canWriteBridge)
 
                 HStack(spacing: 10) {
@@ -276,7 +278,7 @@ struct SettingsNotificationsView: View {
                     } label: {
                         HStack(spacing: 6) {
                             if controller.isSavingBridge { ProgressView().controlSize(.mini) }
-                            Text("Save")
+                            Text(VelaL10n.r("Save"))
                                 .font(.subheadline.weight(.semibold))
                         }
                         .frame(maxWidth: .infinity)
@@ -297,7 +299,7 @@ struct SettingsNotificationsView: View {
                     } label: {
                         HStack(spacing: 6) {
                             if controller.isTestingBridge { ProgressView().controlSize(.mini) }
-                            Text("Send Test")
+                            Text(VelaL10n.r("Send Test"))
                                 .font(.subheadline.weight(.semibold))
                         }
                         .frame(maxWidth: .infinity)
@@ -318,14 +320,14 @@ struct SettingsNotificationsView: View {
                     .accessibilityIdentifier("notificationFeedbackBanner")
                 }
             } header: {
-                Text("Push Webhooks (Bark / Lark)")
+                Text(VelaL10n.r("Push Webhooks (Bark / Lark)"))
             } footer: {
-                Text("Optional push alerts sent directly from your Host Bridge with clickable vela://terminal/<addr> deep links.")
+                Text(VelaL10n.r("Optional push alerts sent directly from your Host Bridge with clickable vela://terminal/<addr> deep links."))
             }
 
             Section {
                 Toggle(
-                    "Bypass Permissions by Default",
+                    VelaL10n.r("Bypass Permissions by Default"),
                     isOn: Binding(
                         get: { herdrSettings.bypassPermissionsByDefault },
                         set: { value in
@@ -343,7 +345,7 @@ struct SettingsNotificationsView: View {
                 .accessibilityIdentifier("herdrBypassToggle")
 
                 Toggle(
-                    "Herdr Turn-Complete Alerts",
+                    VelaL10n.r("Herdr Turn-Complete Alerts"),
                     isOn: Binding(
                         get: { herdrSettings.notifyOnTurnComplete },
                         set: { value in
@@ -366,12 +368,12 @@ struct SettingsNotificationsView: View {
                         .foregroundStyle(colors.blocked)
                 }
             } header: {
-                Text("Herdr Agent Defaults")
+                Text(VelaL10n.r("Herdr Agent Defaults"))
             }
 
-            Section("Muted Agents (\(herdrSettings.mutedTerminals.count))") {
+            Section(VelaL10n.r("Muted Agents (\(herdrSettings.mutedTerminals.count))")) {
                 if herdrSettings.mutedTerminals.isEmpty {
-                    Text("No muted agents.")
+                    Text(VelaL10n.r("No muted agents."))
                         .font(.footnote)
                         .foregroundStyle(colors.inkSecondary)
                 } else {
@@ -385,7 +387,7 @@ struct SettingsNotificationsView: View {
                                     .foregroundStyle(colors.inkTertiary)
                             }
                             Spacer()
-                            Button("Unmute") {
+                            Button(VelaL10n.r("Unmute")) {
                                 let previous = herdrSettings
                                 let updated = herdrSettings.mutedTerminals.filter { $0 != address }
                                 herdrSettings.mutedTerminals = updated
@@ -405,9 +407,9 @@ struct SettingsNotificationsView: View {
                 }
             }
 
-            Section("Muted Spaces (\(herdrSettings.mutedSpaces.count))") {
+            Section(VelaL10n.r("Muted Spaces (\(herdrSettings.mutedSpaces.count))")) {
                 if herdrSettings.mutedSpaces.isEmpty {
-                    Text("No muted spaces.")
+                    Text(VelaL10n.r("No muted spaces."))
                         .font(.footnote)
                         .foregroundStyle(colors.inkSecondary)
                 } else {
@@ -416,7 +418,7 @@ struct SettingsNotificationsView: View {
                             Text(spaceLabel(for: spaceKey))
                                 .font(.subheadline.weight(.medium))
                             Spacer()
-                            Button("Unmute") {
+                            Button(VelaL10n.r("Unmute")) {
                                 let previous = herdrSettings
                                 let updated = herdrSettings.mutedSpaces.filter { $0 != spaceKey }
                                 herdrSettings.mutedSpaces = updated
@@ -436,7 +438,7 @@ struct SettingsNotificationsView: View {
                 }
             }
         }
-        .navigationTitle("Notifications & Herdr")
+        .navigationTitle(VelaL10n.r("Notifications & Herdr"))
         .navigationBarTitleDisplayMode(.inline)
         .task(id: connectionTaskKey) {
             controller.syncHostIdentity(session.credentials?.baseURL.absoluteString)

@@ -81,12 +81,12 @@ struct ChatComposerView: View {
                         Button {
                             showingPhotosPicker = true
                         } label: {
-                            Label("Photo Library", systemImage: "photo.on.rectangle")
+                            Label(VelaL10n.r("Photo Library"), systemImage: "photo.on.rectangle")
                         }
                         Button {
                             showingFileImporter = true
                         } label: {
-                            Label("Choose File", systemImage: "doc")
+                            Label(VelaL10n.r("Choose File"), systemImage: "doc")
                         }
                     } label: {
                         Image(systemName: "plus")
@@ -95,10 +95,10 @@ struct ChatComposerView: View {
                             .frame(width: 34, height: 34)
                             .background(colors.surfaceSubtle, in: Circle())
                     }
-                    .accessibilityLabel("Attach photo or file")
+                    .accessibilityLabel(VelaL10n.r("Attach photo or file"))
                     .accessibilityIdentifier("composerAttachMenu")
 
-                    TextField("Message or /command…", text: $draft, axis: .vertical)
+                    TextField(VelaL10n.r("Message or /command…"), text: $draft, axis: .vertical)
                         .lineLimit(1...6)
                         .font(.callout)
                         .padding(.horizontal, 12)
@@ -118,7 +118,7 @@ struct ChatComposerView: View {
                                 .background(colors.blocked, in: Circle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Interrupt agent")
+                        .accessibilityLabel(VelaL10n.r("Interrupt agent"))
                         .accessibilityIdentifier("composerInterruptButton")
                     } else {
                         Button {
@@ -147,7 +147,7 @@ struct ChatComposerView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(!canSend)
-                        .accessibilityLabel("Send message")
+                        .accessibilityLabel(VelaL10n.r("Send message"))
                         .accessibilityIdentifier("composerSendButton")
                     }
                 }
@@ -197,24 +197,25 @@ struct ChatComposerView: View {
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 5) {
-                                    Text("/\(item.name)")
+                                    Text(verbatim: "/\(item.name)")
                                         .font(.footnote.monospaced().weight(.bold))
                                         .foregroundStyle(colors.ink)
-                                    if let hint = item.argumentHint {
+                                    if let hint = VelaL10n.slashArgumentHint(item.argumentHint) {
                                         Text(hint)
                                             .font(.caption2.monospaced())
                                             .foregroundStyle(colors.inkTertiary)
                                     }
                                 }
-                                if !item.description.isEmpty {
-                                    Text(item.description)
+                                let desc = VelaL10n.slashCommandDescription(item)
+                                if !desc.isEmpty {
+                                    Text(desc)
                                         .font(.caption)
                                         .foregroundStyle(colors.inkSecondary)
                                         .lineLimit(1)
                                 }
                             }
                             Spacer(minLength: 6)
-                            Text(item.opensTerminal ? ">_" : item.category.rawValue)
+                            Text(item.opensTerminal ? ">_" : VelaL10n.slashCategoryLabel(item.category))
                                 .font(.caption2.monospaced().weight(.semibold))
                                 .foregroundStyle(item.opensTerminal ? colors.live : colors.inkTertiary)
                                 .padding(.horizontal, 7)
@@ -288,7 +289,7 @@ struct ChatComposerView: View {
                     HStack(spacing: 3) {
                         Image(systemName: "arrow.turn.down.right")
                             .font(.system(size: 10, weight: .bold))
-                        Text("/btw")
+                        Text(verbatim: "/btw")
                             .font(.caption2.monospaced().weight(.semibold))
                             .lineLimit(1)
                     }
@@ -329,7 +330,7 @@ struct ChatComposerView: View {
                                 .font(.caption2)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Remove \(attachment.name)")
+                        .accessibilityLabel(VelaL10n.r("Remove \(attachment.name)"))
                     }
                     .foregroundStyle(colors.ink)
                     .padding(.horizontal, 9)
@@ -341,8 +342,9 @@ struct ChatComposerView: View {
     }
 
     private var modelChipTitle: String {
-        let parts = [modelLabel, effortLabel?.capitalized].compactMap { $0 }.filter { !$0.isEmpty }
-        return parts.isEmpty ? "Model" : parts.joined(separator: " · ")
+        let localizedEffort = effortLabel.flatMap { $0.isEmpty ? nil : VelaL10n.effortLabel($0) }
+        let parts = [modelLabel, localizedEffort].compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? VelaL10n.tr("Model") : parts.joined(separator: " · ")
     }
 
     @MainActor
@@ -351,7 +353,7 @@ struct ChatComposerView: View {
             do {
                 if let data = try await item.loadTransferable(type: Data.self) {
                     guard data.count <= HerdrLabels.maxPutBytes else {
-                        onAttachmentError("Selected photo exceeds the 8 MiB limit.")
+                        onAttachmentError(VelaL10n.tr("Selected photo exceeds the 8 MiB limit."))
                         continue
                     }
                     let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
@@ -373,7 +375,8 @@ struct ChatComposerView: View {
             do {
                 let data = try Data(contentsOf: url)
                 guard data.count <= HerdrLabels.maxPutBytes else {
-                    onAttachmentError("'\(url.lastPathComponent)' exceeds the 8 MiB limit.")
+                    let filename = url.lastPathComponent
+                    onAttachmentError(VelaL10n.tr("'\(filename)' exceeds the 8 MiB limit."))
                     continue
                 }
                 let safeName = HerdrChatHelpers.sanitizePutFilename(url.lastPathComponent)
@@ -409,14 +412,14 @@ struct ContextUsageRingView: View {
             }
             .frame(width: 14, height: 14)
 
-            Text("\(pct)%")
+            Text(VelaL10n.formatPercent(pct))
                 .font(.caption2.monospaced().weight(.semibold))
                 .foregroundStyle(isHigh ? colors.blocked : colors.inkSecondary)
         }
         .padding(.horizontal, 7)
         .padding(.vertical, 4)
         .background(isHigh ? colors.blockedSoft : colors.surfaceSubtle, in: Capsule())
-        .accessibilityLabel("Context usage \(pct) percent")
+        .accessibilityLabel(VelaL10n.r("Context usage \(pct) percent"))
         .accessibilityIdentifier("contextUsageRing")
     }
 }

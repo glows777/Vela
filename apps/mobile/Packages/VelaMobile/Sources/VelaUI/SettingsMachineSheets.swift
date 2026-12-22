@@ -8,6 +8,13 @@ enum MachineTransportKind: String, CaseIterable, Identifiable {
     case via = "Custom (--via)"
 
     var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .ssh: VelaL10n.tr("SSH Host")
+        case .via: VelaL10n.tr("Custom (--via)")
+        }
+    }
 }
 
 /// Concentric sheet for adding an SSH or `--via` remote machine to `herdr-core`.
@@ -32,23 +39,23 @@ struct AddMachineSheet: View {
 
         NavigationStack {
             Form {
-                Section("Transport") {
-                    Picker("Type", selection: $transport) {
+                Section(VelaL10n.r("Transport")) {
+                    Picker(VelaL10n.r("Type"), selection: $transport) {
                         ForEach(MachineTransportKind.allCases) { kind in
-                            Text(kind.rawValue).tag(kind)
+                            Text(kind.title).tag(kind)
                         }
                     }
                     .pickerStyle(.segmented)
                     .accessibilityIdentifier("addMachineTransportPicker")
 
                     if transport == .ssh {
-                        TextField("SSH target (e.g. dev@buildbox.ts.net)", text: $target)
+                        TextField(VelaL10n.r("SSH target (e.g. dev@buildbox.ts.net)"), text: $target)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .font(.callout.monospaced())
                             .accessibilityIdentifier("addMachineTargetInput")
                     } else {
-                        TextField("Command (e.g. docker exec -i devbox hc)", text: $viaCommand)
+                        TextField(VelaL10n.r("Command (e.g. docker exec -i devbox hc)"), text: $viaCommand)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .font(.callout.monospaced())
@@ -56,9 +63,9 @@ struct AddMachineSheet: View {
                     }
                 }
 
-                Section("Identity") {
+                Section(VelaL10n.r("Identity")) {
                     TextField(
-                        transport == .via ? "Machine name (required)" : "Machine name (optional)",
+                        transport == .via ? VelaL10n.r("Machine name (required)") : VelaL10n.r("Machine name (optional)"),
                         text: $name
                     )
                     .textInputAutocapitalization(.never)
@@ -66,12 +73,12 @@ struct AddMachineSheet: View {
                     .font(.callout.monospaced())
                     .accessibilityIdentifier("addMachineNameInput")
 
-                    TextField("Remote session name (optional)", text: $sessionName)
+                    TextField(VelaL10n.r("Remote session name (optional)"), text: $sessionName)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .font(.callout.monospaced())
 
-                    Toggle("Temporary (do not persist)", isOn: $temporary)
+                    Toggle(VelaL10n.r("Temporary (do not persist)"), isOn: $temporary)
                 }
 
                 if let errorMessage {
@@ -82,15 +89,15 @@ struct AddMachineSheet: View {
                     }
                 }
             }
-            .navigationTitle("Add Machine")
+            .navigationTitle(VelaL10n.r("Add Machine"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button(VelaL10n.r("Cancel")) { dismiss() }
                         .disabled(isSubmitting)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(isSubmitting ? "Adding…" : "Add") {
+                    Button(isSubmitting ? VelaL10n.r("Adding…") : VelaL10n.r("Add")) {
                         Task { await submit() }
                     }
                     .disabled(isSubmitting)
@@ -111,26 +118,26 @@ struct AddMachineSheet: View {
 
         if transport == .ssh {
             if trimmedTarget.isEmpty {
-                errorMessage = "Enter an SSH target."
+                errorMessage = VelaL10n.tr("Enter an SSH target.")
                 return
             }
             if trimmedTarget.hasPrefix("-") {
-                errorMessage = "SSH target must not start with '-'."
+                errorMessage = VelaL10n.tr("SSH target must not start with '-'.")
                 return
             }
         } else {
             if trimmedVia.isEmpty {
-                errorMessage = "Enter a --via command."
+                errorMessage = VelaL10n.tr("Enter a --via command.")
                 return
             }
             if trimmedName.isEmpty {
-                errorMessage = "A machine name is required for --via transports."
+                errorMessage = VelaL10n.tr("A machine name is required for --via transports.")
                 return
             }
         }
 
         if !trimmedName.isEmpty && !WorkspaceInspectorHelpers.isValidMachineName(trimmedName) {
-            errorMessage = "Machine name must start with a letter or digit and use only letters, digits, '.', '-', or '_'."
+            errorMessage = VelaL10n.tr("Machine name must start with a letter or digit and use only letters, digits, '.', '-', or '_'.")
             return
         }
 
@@ -180,15 +187,15 @@ struct RenameMachineSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Machine name", text: $newName)
+                    TextField(VelaL10n.r("Machine name"), text: $newName)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .font(.callout.monospaced())
                         .accessibilityIdentifier("renameMachineInput")
                 } header: {
-                    Text("New Name")
+                    Text(VelaL10n.r("New Name"))
                 } footer: {
-                    Text("Terminal addresses update to <new-name>/<id>. Letters, digits, '.', '-', or '_'.")
+                    Text(VelaL10n.r("Terminal addresses update to <new-name>/<id>. Letters, digits, '.', '-', or '_'."))
                 }
 
                 if let errorMessage {
@@ -199,15 +206,15 @@ struct RenameMachineSheet: View {
                     }
                 }
             }
-            .navigationTitle("Rename \(machine.name)")
+            .navigationTitle(VelaL10n.r("Rename \(machine.name)"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button(VelaL10n.r("Cancel")) { dismiss() }
                         .disabled(isSubmitting)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(isSubmitting ? "Saving…" : "Save") {
+                    Button(isSubmitting ? VelaL10n.r("Saving…") : VelaL10n.r("Save")) {
                         Task { await submit() }
                     }
                     .disabled(isSubmitting)
@@ -222,7 +229,7 @@ struct RenameMachineSheet: View {
     private func submit() async {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            errorMessage = "Enter a machine name."
+            errorMessage = VelaL10n.tr("Enter a machine name.")
             return
         }
         if trimmed == machine.name {
@@ -230,7 +237,7 @@ struct RenameMachineSheet: View {
             return
         }
         guard WorkspaceInspectorHelpers.isValidMachineName(trimmed) else {
-            errorMessage = "Machine name must start with a letter or digit and use only letters, digits, '.', '-', or '_'."
+            errorMessage = VelaL10n.tr("Machine name must start with a letter or digit and use only letters, digits, '.', '-', or '_'.")
             return
         }
         isSubmitting = true

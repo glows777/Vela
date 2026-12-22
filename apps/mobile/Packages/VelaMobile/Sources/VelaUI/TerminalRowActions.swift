@@ -34,18 +34,18 @@ public extension View {
     ) -> some View {
         self
             .alert(
-                "Rename Session",
+                VelaL10n.r("Rename Session"),
                 isPresented: Binding(
                     get: { state.renamingTerminal != nil },
                     set: { if !$0 { state.renamingTerminal = nil } }
                 )
             ) {
-                TextField("Session title", text: Binding(
+                TextField(VelaL10n.r("Session title"), text: Binding(
                     get: { state.renameDraft },
                     set: { state.renameDraft = $0 }
                 ))
-                Button("Cancel", role: .cancel) { state.renamingTerminal = nil }
-                Button("Save") {
+                Button(VelaL10n.r("Cancel"), role: .cancel) { state.renamingTerminal = nil }
+                Button(VelaL10n.r("Save")) {
                     guard let target = state.renamingTerminal else { return }
                     let nextTitle = state.renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                     state.renamingTerminal = nil
@@ -60,11 +60,11 @@ public extension View {
                 }
             } message: {
                 if let target = state.renamingTerminal {
-                    Text("Set a custom display title for \(target.address).")
+                    Text(VelaL10n.r("Set a custom display title for \(target.address)."))
                 }
             }
             .confirmationDialog(
-                "Kill Terminal?",
+                VelaL10n.r("Kill Terminal?"),
                 isPresented: Binding(
                     get: { state.confirmingKill != nil },
                     set: { if !$0 { state.confirmingKill = nil } }
@@ -72,7 +72,7 @@ public extension View {
                 titleVisibility: .visible
             ) {
                 if let target = state.confirmingKill {
-                    Button("Kill Terminal", role: .destructive) {
+                    Button(VelaL10n.r("Kill Terminal"), role: .destructive) {
                         state.confirmingKill = nil
                         Task {
                             do {
@@ -84,7 +84,7 @@ public extension View {
                         }
                     }
                 }
-                Button("Cancel", role: .cancel) { state.confirmingKill = nil }
+                Button(VelaL10n.r("Cancel"), role: .cancel) { state.confirmingKill = nil }
             } message: {
                 if let target = state.confirmingKill {
                     let title = HerdrSidebarQueries.displayTitle(for: target, in: session.snapshot)
@@ -92,22 +92,23 @@ public extension View {
                         HerdrSidebarQueries.dependentChildCount(in: $0, address: target.address)
                     } ?? 0
                     if deps > 0 {
-                        Text("Terminate \"\(title)\" (\(target.address))? \(deps) dependent child \(deps == 1 ? "session" : "sessions") may also be affected.")
+                        let depPhrase = VelaL10n.tr("\(deps) dependent child sessions")
+                        Text(VelaL10n.r("Terminate \"\(title)\" (\(target.address))? \(depPhrase) may also be affected."))
                     } else {
-                        Text("Terminate \"\(title)\" (\(target.address))? Any running process inside it will stop.")
+                        Text(VelaL10n.r("Terminate \"\(title)\" (\(target.address))? Any running process inside it will stop."))
                     }
                 }
             }
             .alert(
-                "Action Failed",
+                VelaL10n.r("Action Failed"),
                 isPresented: Binding(
                     get: { state.actionError != nil },
                     set: { if !$0 { state.actionError = nil } }
                 )
             ) {
-                Button("OK") { state.actionError = nil }
+                Button(VelaL10n.r("OK")) { state.actionError = nil }
             } message: {
-                Text(state.actionError ?? "")
+                Text(verbatim: state.actionError ?? "")
             }
     }
 }
@@ -145,7 +146,7 @@ public struct TerminalContextMenuItems: View {
                     }
                 }
             } label: {
-                Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
+                Label(pinned ? VelaL10n.r("Unpin") : VelaL10n.r("Pin"), systemImage: pinned ? "pin.slash" : "pin")
             }
 
             Button {
@@ -162,7 +163,7 @@ public struct TerminalContextMenuItems: View {
                 }
             } label: {
                 Label(
-                    unread ? "Mark Read" : "Mark Unread",
+                    unread ? VelaL10n.r("Mark Read") : VelaL10n.r("Mark Unread"),
                     systemImage: unread ? "checkmark.circle" : "circle.badge"
                 )
             }
@@ -170,7 +171,7 @@ public struct TerminalContextMenuItems: View {
             Button {
                 actions.beginRename(terminal, snapshot: session.snapshot)
             } label: {
-                Label("Rename…", systemImage: "pencil")
+                Label(VelaL10n.r("Rename…"), systemImage: "pencil")
             }
 
             Button {
@@ -182,7 +183,7 @@ public struct TerminalContextMenuItems: View {
                     }
                 }
             } label: {
-                Label("Interrupt (^C)", systemImage: "stop.circle")
+                Label(VelaL10n.r("Interrupt (^C)"), systemImage: "stop.circle")
             }
 
             if let onNewAgentHere {
@@ -190,7 +191,7 @@ public struct TerminalContextMenuItems: View {
                     let ctx = HerdrSidebarQueries.resolveSpaceContext(for: terminal, in: session.snapshot)
                     onNewAgentHere(NewAgentSpacePrefill(machine: ctx.machine, cwd: ctx.cwd, spaceId: ctx.realSpaceId))
                 } label: {
-                    Label("New Agent Here", systemImage: "plus.circle")
+                    Label(VelaL10n.r("New Agent Here"), systemImage: "plus.circle")
                 }
             }
 
@@ -199,7 +200,7 @@ public struct TerminalContextMenuItems: View {
             Button(role: .destructive) {
                 actions.requestKill(terminal)
             } label: {
-                Label("Kill Terminal", systemImage: "xmark.circle")
+                Label(VelaL10n.r("Kill Terminal"), systemImage: "xmark.circle")
             }
         } else {
             if let onNewAgentHere {
@@ -207,7 +208,7 @@ public struct TerminalContextMenuItems: View {
                     let ctx = HerdrSidebarQueries.resolveSpaceContext(for: terminal, in: session.snapshot)
                     onNewAgentHere(NewAgentSpacePrefill(machine: ctx.machine, cwd: ctx.cwd, spaceId: ctx.realSpaceId))
                 } label: {
-                    Label("New Agent Here", systemImage: "plus.circle")
+                    Label(VelaL10n.r("New Agent Here"), systemImage: "plus.circle")
                 }
             }
 
@@ -220,7 +221,7 @@ public struct TerminalContextMenuItems: View {
                     }
                 }
             } label: {
-                Label("Remove", systemImage: "trash")
+                Label(VelaL10n.r("Remove"), systemImage: "trash")
             }
         }
     }

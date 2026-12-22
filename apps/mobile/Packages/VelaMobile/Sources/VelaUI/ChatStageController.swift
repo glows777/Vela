@@ -94,7 +94,8 @@ public final class ChatStageController {
     public var resolvedModeLabel: String? {
         let id = modelState?.current.mode ?? transcriptState?.permissionMode
         guard let id, !id.isEmpty else { return nil }
-        return modelState?.modes.first(where: { $0.id == id })?.label ?? id
+        let fallback = modelState?.modes.first(where: { $0.id == id })?.label ?? id
+        return VelaL10n.modeLabel(id: id, fallback: fallback)
     }
 
     /// Idempotently synchronizes active terminal identity so SwiftUI `.onChange` and `.task(id:)`
@@ -472,7 +473,7 @@ public final class ChatStageController {
                     try await Task.sleep(for: .seconds(15))
                     return .error(
                         code: .timeout,
-                        message: "Model switch timed out. Try again or switch in the terminal.",
+                        message: VelaL10n.tr("Model switch timed out. Try again or switch in the terminal."),
                         state: nil
                     )
                 }
@@ -558,11 +559,11 @@ public final class ChatStageController {
 
         if let parsedBtw = HerdrSlashCommandHelper.parseBtwQuestion(trimmed) {
             if !attachments.isEmpty {
-                composerError = "Side questions do not support file attachments."
+                composerError = VelaL10n.tr("Side questions do not support file attachments.")
                 return
             }
             guard !parsedBtw.question.isEmpty else {
-                composerError = "Type a question after /btw (e.g. /btw what port is configured?)."
+                composerError = VelaL10n.tr("Type a question after /btw (e.g. /btw what port is configured?).")
                 return
             }
             draft = ""

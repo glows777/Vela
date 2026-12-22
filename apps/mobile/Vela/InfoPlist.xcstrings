@@ -1,0 +1,22 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "NSCameraUsageDescription" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scan the Vela Host Bridge QR code to pair your iPhone over Tailscale."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "扫描 Vela 宿主桥接二维码，以通过 Tailscale 配对你的 iPhone。"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

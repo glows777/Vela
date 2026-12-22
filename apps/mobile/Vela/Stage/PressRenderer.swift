@@ -19,7 +19,7 @@ final class PressRenderer {
 
     init(device: MTLDevice, samples: Int, bundle: Bundle = .main) throws {
         guard let commands = device.makeCommandQueue() else {
-            throw PressError("Metal could not allocate the printer command queue.")
+            throw PressError(String(localized: "Metal could not allocate the printer command queue."))
         }
         queue = commands
         let library = try device.makeDefaultLibrary(bundle: bundle)
@@ -27,7 +27,7 @@ final class PressRenderer {
         z.isDepthWriteEnabled = true
         z.depthCompareFunction = .less
         guard let depthState = device.makeDepthStencilState(descriptor: z) else {
-            throw PressError("Could not create the depth state for Vela’s paper.")
+            throw PressError(String(localized: "Could not create the depth state for Vela’s paper."))
         }
         depth = depthState
         func pipeline(_ vertex: String, _ fragment: String, blending: Bool) throws -> MTLRenderPipelineState {
@@ -54,7 +54,7 @@ final class PressRenderer {
             try values.withUnsafeBytes { bytes in
                 guard let base = bytes.baseAddress, let buffer = device.makeBuffer(bytes: base, length: bytes.count)
                 else {
-                    throw PressError("Could not upload the printer mesh to Metal.")
+                    throw PressError(String(localized: "Could not upload the printer mesh to Metal."))
                 }
                 return buffer
             }
@@ -69,7 +69,7 @@ final class PressRenderer {
                 let source = CGImageSourceCreateWithURL(url as CFURL, nil),
                 let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
             else {
-                throw PressError("Could not open \(page.artwork).webp. Check the bundled illustrations.")
+                throw PressError(String(localized: "Could not open \(page.artwork).webp. Check the bundled illustrations."))
             }
             return try loader.newTexture(
                 cgImage: image,
@@ -82,7 +82,7 @@ final class PressRenderer {
     func encode(_ pose: PressPose, pass: MTLRenderPassDescriptor) throws -> MTLCommandBuffer {
         guard let commands = queue.makeCommandBuffer(), let e = commands.makeRenderCommandEncoder(descriptor: pass)
         else {
-            throw PressError("Could not start a Metal frame for the paper press.")
+            throw PressError(String(localized: "Could not start a Metal frame for the paper press."))
         }
         var frame = pose
         let stride = MemoryLayout<PressPose>.stride

@@ -28,7 +28,7 @@ struct ChatUserTurnView: View {
                             Image(systemName: "arrow.turn.down.right")
                                 .font(.caption2.weight(.bold))
                                 .foregroundStyle(colors.live)
-                            Text("From \(report.from)")
+                            Text(VelaL10n.r("From \(report.from)"))
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(colors.ink)
                                 .lineLimit(1)
@@ -118,8 +118,8 @@ struct ChatAssistantTurnView: View {
                 Text(speaker)
                     .font(.caption.weight(.bold))
                     .foregroundStyle(colors.ink)
-                if let duration = formattedDuration(display.message.durationMs) {
-                    Text("· \(duration)")
+                if let duration = VelaL10n.formatDuration(ms: display.message.durationMs) {
+                    Text(verbatim: "· \(duration)")
                         .font(.caption2.monospaced())
                         .foregroundStyle(colors.inkTertiary)
                 }
@@ -168,15 +168,6 @@ struct ChatAssistantTurnView: View {
             in: RoundedRectangle(cornerRadius: 16, style: .continuous)
         )
     }
-
-    private func formattedDuration(_ ms: Double?) -> String? {
-        guard let ms, ms.isFinite, ms >= 500 else { return nil }
-        let sec = ms / 1000.0
-        if sec < 60 { return String(format: "%.1fs", sec) }
-        let mins = Int(sec) / 60
-        let rem = Int(sec) % 60
-        return "\(mins)m \(rem)s"
-    }
 }
 
 /// Collapsible flat `Thought + Commands` rollup block matching Desktop's calm editorial cadence.
@@ -205,7 +196,7 @@ struct ChatStepGroupCard: View {
                         VelaStatusMark(state: .thought, size: 13)
                     }
 
-                    Text(group.summaryLabel)
+                    Text(VelaL10n.stepGroupSummary(group))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(colors.inkSecondary)
                         .lineLimit(1)
@@ -269,8 +260,8 @@ struct ChatStepGroupCard: View {
                         .lineLimit(1)
                 }
                 Spacer()
-                if let dur = call.durationMs, dur >= 100 {
-                    Text(String(format: "%.1fs", dur / 1000.0))
+                if let durText = VelaL10n.formatDuration(ms: call.durationMs, minimumMs: 100) {
+                    Text(verbatim: durText)
                         .font(.caption2.monospaced())
                         .foregroundStyle(colors.inkTertiary)
                 }
@@ -324,7 +315,11 @@ struct ChatLivePreviewView: View {
                     .font(.caption.weight(.bold))
                     .foregroundStyle(colors.ink)
                 VelaStatusMark(state: prose.isEmpty ? .thinking : .working, size: 12)
-                Text(preview.phase == .settling ? "Settling…" : (prose.isEmpty ? "Thinking…" : "Streaming…"))
+                Text(
+                    preview.phase == .settling
+                        ? VelaL10n.r("Settling…")
+                        : (prose.isEmpty ? VelaL10n.r("Thinking…") : VelaL10n.r("Streaming…"))
+                )
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(colors.inkSecondary)
                 Spacer()

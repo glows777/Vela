@@ -46,10 +46,10 @@ struct VelaUiDiffView: View {
                         .foregroundStyle(palette.colors.ink)
                 }
                 Spacer(minLength: 4)
-                Picker("Diff View", selection: modeBinding) {
-                    Text("Diff").tag("diff")
-                    Text("Original").tag("original")
-                    Text("Revised").tag("revised")
+                Picker(VelaL10n.r("Diff View"), selection: modeBinding) {
+                    Text(VelaL10n.r("Diff")).tag("diff")
+                    Text(VelaL10n.r("Original")).tag("original")
+                    Text(VelaL10n.r("Revised")).tag("revised")
                 }
                 .pickerStyle(.segmented)
                 .frame(maxWidth: 216)
@@ -177,7 +177,7 @@ struct VelaUiStepsView: View {
             let obj = item.objectValue ?? [:]
             return ParsedStepItem(
                 id: idx,
-                title: obj["title"]?.stringValue ?? obj["label"]?.stringValue ?? "Step \(idx + 1)",
+                title: obj["title"]?.stringValue ?? obj["label"]?.stringValue ?? VelaL10n.tr("Step \(idx + 1)"),
                 description: obj["description"]?.stringValue ?? obj["desc"]?.stringValue,
                 status: obj["status"]?.stringValue
             )
@@ -202,7 +202,8 @@ struct VelaUiStepsView: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 5) {
-                            Text(String(format: "STEP %02d", item.id + 1))
+                            let stepIndex = String(format: "%02d", item.id + 1)
+                            Text(VelaL10n.r("STEP \(stepIndex)"))
                                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(
                                     isError
@@ -330,7 +331,7 @@ struct VelaUiSvgView: View {
             }
         }
         .accessibilityElement(children: hasInteractiveChildren ? .contain : .ignore)
-        .accessibilityLabel(node.props["label"]?.stringValue ?? "Diagram")
+        .accessibilityLabel(node.props["label"]?.stringValue ?? VelaL10n.tr("Diagram"))
     }
 
     private func svgCanvas(layout: VelaUiSvgLayout) -> some View {

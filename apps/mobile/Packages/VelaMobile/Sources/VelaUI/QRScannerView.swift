@@ -26,15 +26,15 @@ public struct QRScannerView: View {
 
                 if AVCaptureDevice.default(for: .video) == nil {
                     unavailableCard(
-                        title: "Camera Unavailable",
-                        message: "This device does not expose a live camera. Close this sheet and tap Paste Pairing Link or enter your Bridge URL and token manually."
+                        title: VelaL10n.tr("Camera Unavailable"),
+                        message: VelaL10n.tr("This device does not expose a live camera. Close this sheet and tap Paste Pairing Link or enter your Bridge URL and token manually.")
                     )
                 } else {
                     switch authorizationStatus {
                     case .authorized:
                         liveScannerSurface
                     case .notDetermined:
-                        ProgressView("Requesting camera access…")
+                        ProgressView(VelaL10n.r("Requesting camera access…"))
                             .task {
                                 let granted = await AVCaptureDevice.requestAccess(for: .video)
                                 authorizationStatus = granted ? .authorized : .denied
@@ -46,11 +46,11 @@ public struct QRScannerView: View {
                     }
                 }
             }
-            .navigationTitle("Scan Bridge QR")
+            .navigationTitle(VelaL10n.r("Scan Bridge QR"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button(VelaL10n.r("Cancel")) { dismiss() }
                 }
             }
         }
@@ -59,7 +59,7 @@ public struct QRScannerView: View {
     private var liveScannerSurface: some View {
         ZStack {
             if let cameraError {
-                unavailableCard(title: "Scanner Error", message: cameraError)
+                unavailableCard(title: VelaL10n.tr("Scanner Error"), message: cameraError)
             } else {
                 QRCameraPreview(
                     onCode: handleRawQRCode,
@@ -83,7 +83,7 @@ public struct QRScannerView: View {
                                 .padding(.vertical, 8)
                                 .background(Color.red.opacity(0.85), in: Capsule())
                         }
-                        Text("Point at the QR code from `bun run bridge:pair`")
+                        Text(VelaL10n.r("Point at the QR code from `bun run bridge:pair`"))
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.primary)
                             .padding(.horizontal, 16)
@@ -102,14 +102,14 @@ public struct QRScannerView: View {
             Image(systemName: "camera.fill")
                 .font(.system(size: 36))
                 .foregroundStyle(.secondary)
-            Text("Camera Access Required")
+            Text(VelaL10n.r("Camera Access Required"))
                 .font(.title3.weight(.semibold))
-            Text("Allow camera access in Settings to scan your Vela Host Bridge QR code, or paste the pairing link instead.")
+            Text(VelaL10n.r("Allow camera access in Settings to scan your Vela Host Bridge QR code, or paste the pairing link instead."))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             if let settingsURL = URL(string: UIApplication.openSettingsURLString) {
-                Link("Open Settings", destination: settingsURL)
+                Link(VelaL10n.r("Open Settings"), destination: settingsURL)
                     .buttonStyle(.glassProminent)
             }
         }
@@ -127,7 +127,7 @@ public struct QRScannerView: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-            Button("Close") { dismiss() }
+            Button(VelaL10n.r("Close")) { dismiss() }
                 .buttonStyle(.glassProminent)
         }
         .padding(28)
@@ -137,7 +137,7 @@ public struct QRScannerView: View {
         do {
             let link = try VelaDeepLink.parse(raw)
             guard case .pair(let payload) = link else {
-                scanBanner = "Scanned a terminal link instead of a pairing QR code."
+                scanBanner = VelaL10n.tr("Scanned a terminal link instead of a pairing QR code.")
                 return false
             }
             UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -197,7 +197,7 @@ private final class QRCaptureSessionController: NSObject, AVCaptureMetadataOutpu
             }
 
             guard let device = AVCaptureDevice.default(for: .video) else {
-                self.deliverError("No rear camera is available on this device.")
+                self.deliverError(VelaL10n.tr("No rear camera is available on this device."))
                 return
             }
 
@@ -207,7 +207,7 @@ private final class QRCaptureSessionController: NSObject, AVCaptureMetadataOutpu
                 let input = try AVCaptureDeviceInput(device: device)
                 guard self.session.canAddInput(input) else {
                     self.session.commitConfiguration()
-                    self.deliverError("Unable to attach camera input to QR capture session.")
+                    self.deliverError(VelaL10n.tr("Unable to attach camera input to QR capture session."))
                     return
                 }
                 self.session.addInput(input)
@@ -215,7 +215,7 @@ private final class QRCaptureSessionController: NSObject, AVCaptureMetadataOutpu
                 let output = AVCaptureMetadataOutput()
                 guard self.session.canAddOutput(output) else {
                     self.session.commitConfiguration()
-                    self.deliverError("Unable to attach QR metadata output.")
+                    self.deliverError(VelaL10n.tr("Unable to attach QR metadata output."))
                     return
                 }
                 self.session.addOutput(output)
@@ -226,7 +226,8 @@ private final class QRCaptureSessionController: NSObject, AVCaptureMetadataOutpu
                 configuredSuccessfully = true
             } catch {
                 self.session.commitConfiguration()
-                self.deliverError("Camera initialization failed: \(error.localizedDescription)")
+                let detail = error.localizedDescription
+                self.deliverError(VelaL10n.tr("Camera initialization failed: \(detail)"))
                 return
             }
             self.session.commitConfiguration()

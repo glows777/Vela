@@ -43,12 +43,12 @@ public struct WorkspaceInspectorSheetView: View {
 
         NavigationStack(path: $path) {
             VStack(spacing: 0) {
-                Picker("Inspector", selection: $selectedTab) {
-                    Text(controller.dirtyCount > 0 ? "Changes (\(controller.dirtyCount))" : "Changes")
+                Picker(VelaL10n.r("Inspector"), selection: $selectedTab) {
+                    Text(controller.dirtyCount > 0 ? VelaL10n.r("Changes (\(controller.dirtyCount))") : VelaL10n.r("Changes"))
                         .tag(WorkspaceInspectorTab.changes)
-                    Text("Commits")
+                    Text(VelaL10n.r("Commits"))
                         .tag(WorkspaceInspectorTab.commits)
-                    Text("Files")
+                    Text(VelaL10n.r("Files"))
                         .tag(WorkspaceInspectorTab.files)
                 }
                 .pickerStyle(.segmented)
@@ -69,7 +69,7 @@ public struct WorkspaceInspectorSheetView: View {
                 }
             }
             .background(colors.canvas.ignoresSafeArea())
-            .navigationTitle("Workspace")
+            .navigationTitle(VelaL10n.r("Workspace"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -79,11 +79,11 @@ public struct WorkspaceInspectorSheetView: View {
                         Image(systemName: "arrow.clockwise")
                             .font(.subheadline.weight(.semibold))
                     }
-                    .accessibilityLabel("Refresh inspector")
+                    .accessibilityLabel(VelaL10n.r("Refresh inspector"))
                     .accessibilityIdentifier("inspectorRefreshButton")
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button(VelaL10n.r("Done")) { dismiss() }
                         .accessibilityIdentifier("inspectorDoneButton")
                 }
             }
@@ -115,7 +115,7 @@ public struct WorkspaceInspectorSheetView: View {
             }
         }
         .confirmationDialog(
-            "Discard Changes?",
+            VelaL10n.r("Discard Changes?"),
             isPresented: Binding(
                 get: { pendingDiscardFile != nil },
                 set: { if !$0 { pendingDiscardFile = nil } }
@@ -123,15 +123,18 @@ public struct WorkspaceInspectorSheetView: View {
             titleVisibility: .visible
         ) {
             if let file = pendingDiscardFile {
-                Button(file.status == .untracked ? "Delete Untracked File" : "Discard Changes", role: .destructive) {
+                Button(
+                    file.status == .untracked ? VelaL10n.r("Delete Untracked File") : VelaL10n.r("Discard Changes"),
+                    role: .destructive
+                ) {
                     pendingDiscardFile = nil
                     Task { await controller.discard(file: file, session: session) }
                 }
             }
-            Button("Cancel", role: .cancel) { pendingDiscardFile = nil }
+            Button(VelaL10n.r("Cancel"), role: .cancel) { pendingDiscardFile = nil }
         } message: {
             if let file = pendingDiscardFile {
-                Text("This permanently discards unstaged edits in \(file.path).")
+                Text(VelaL10n.r("This permanently discards unstaged edits in \(file.path)."))
             }
         }
     }
@@ -236,15 +239,15 @@ public struct WorkspaceInspectorSheetView: View {
             }
 
             if controller.isLoadingStatus && controller.gitStatus == nil {
-                ProgressView("Inspecting Git status…")
+                ProgressView(VelaL10n.r("Inspecting Git status…"))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if controller.gitStatus == nil {
                 ContentUnavailableView {
-                    Label("Unable to Load Status", systemImage: "exclamationmark.triangle")
+                    Label(VelaL10n.r("Unable to Load Status"), systemImage: "exclamationmark.triangle")
                 } description: {
-                    Text(controller.statusError ?? "Could not inspect Git status for this workspace.")
+                    Text(controller.statusError ?? VelaL10n.tr("Could not inspect Git status for this workspace."))
                 } actions: {
-                    Button("Retry") {
+                    Button(VelaL10n.r("Retry")) {
                         Task { await controller.loadGitStatus(session: session) }
                     }
                     .buttonStyle(.borderedProminent)
@@ -254,15 +257,16 @@ public struct WorkspaceInspectorSheetView: View {
                 }
             } else if let status = controller.gitStatus, !status.isRepo {
                 ContentUnavailableView(
-                    "Not a Git Repository",
+                    VelaL10n.r("Not a Git Repository"),
                     systemImage: "folder",
-                    description: Text("Switch to Files to browse this workspace directory.")
+                    description: Text(VelaL10n.r("Switch to Files to browse this workspace directory."))
                 )
             } else if controller.stagedFiles.isEmpty && controller.unstagedFiles.isEmpty {
+                let branchLabel = controller.gitStatus?.branch ?? VelaL10n.tr("this branch")
                 ContentUnavailableView(
-                    "Working Tree Clean",
+                    VelaL10n.r("Working Tree Clean"),
                     systemImage: "checkmark.circle",
-                    description: Text("No staged or unstaged changes on \(controller.gitStatus?.branch ?? "this branch").")
+                    description: Text(VelaL10n.r("No staged or unstaged changes on \(branchLabel)."))
                 )
             } else {
                 List {
@@ -271,7 +275,7 @@ public struct WorkspaceInspectorSheetView: View {
                             ForEach(controller.stagedFiles) { file in
                                 changedFileRow(file, colors: colors)
                                     .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                        Button("Unstage") {
+                                        Button(VelaL10n.r("Unstage")) {
                                             Task {
                                                 await controller.unstage(
                                                     paths: .paths([file.path]),
@@ -285,9 +289,9 @@ public struct WorkspaceInspectorSheetView: View {
                             }
                         } header: {
                             HStack {
-                                Text("Staged (\(controller.stagedFiles.count))")
+                                Text(VelaL10n.r("Staged (\(controller.stagedFiles.count))"))
                                 Spacer()
-                                Button("Unstage All") {
+                                Button(VelaL10n.r("Unstage All")) {
                                     Task {
                                         await controller.unstage(paths: .all, label: "all", session: session)
                                     }
@@ -304,7 +308,7 @@ public struct WorkspaceInspectorSheetView: View {
                             ForEach(controller.unstagedFiles) { file in
                                 changedFileRow(file, colors: colors)
                                     .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                                        Button("Stage") {
+                                        Button(VelaL10n.r("Stage")) {
                                             Task {
                                                 await controller.stage(
                                                     paths: .paths([file.path]),
@@ -316,16 +320,16 @@ public struct WorkspaceInspectorSheetView: View {
                                         .tint(colors.live)
                                     }
                                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                        Button("Discard", role: .destructive) {
+                                        Button(VelaL10n.r("Discard"), role: .destructive) {
                                             pendingDiscardFile = file
                                         }
                                     }
                             }
                         } header: {
                             HStack {
-                                Text("Unstaged (\(controller.unstagedFiles.count))")
+                                Text(VelaL10n.r("Unstaged (\(controller.unstagedFiles.count))"))
                                 Spacer()
-                                Button("Stage All") {
+                                Button(VelaL10n.r("Stage All")) {
                                     Task {
                                         await controller.stage(paths: .all, label: "all", session: session)
                                     }
@@ -396,7 +400,7 @@ public struct WorkspaceInspectorSheetView: View {
             }
             .buttonStyle(.plain)
             .disabled(controller.mutatingAction != nil)
-            .accessibilityLabel(file.staged ? "Unstage \(file.path)" : "Stage \(file.path)")
+            .accessibilityLabel(file.staged ? VelaL10n.r("Unstage \(file.path)") : VelaL10n.r("Stage \(file.path)"))
             .accessibilityIdentifier("toggleStage_\(file.path)")
         }
     }
@@ -413,7 +417,7 @@ public struct WorkspaceInspectorSheetView: View {
                     .foregroundStyle(colors.blocked)
             }
 
-            TextField("Commit message…", text: $controller.commitMessage, axis: .vertical)
+            TextField(VelaL10n.r("Commit message…"), text: $controller.commitMessage, axis: .vertical)
                 .lineLimit(1...3)
                 .font(.callout)
                 .padding(.horizontal, 12)
@@ -426,7 +430,7 @@ public struct WorkspaceInspectorSheetView: View {
                 Button {
                     Task { await controller.commit(stageAll: false, session: session) }
                 } label: {
-                    Text("Commit")
+                    Text(VelaL10n.r("Commit"))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(canCommitStaged ? colors.onProminent : colors.inkTertiary)
                         .frame(maxWidth: .infinity)
@@ -443,7 +447,7 @@ public struct WorkspaceInspectorSheetView: View {
                 Button {
                     Task { await controller.commit(stageAll: true, session: session) }
                 } label: {
-                    Text("Stage All & Commit")
+                    Text(VelaL10n.r("Stage All & Commit"))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(canStageAllAndCommit ? colors.ink : colors.inkTertiary)
                         .frame(maxWidth: .infinity)
@@ -491,7 +495,7 @@ public struct WorkspaceInspectorSheetView: View {
                                 Image(systemName: "arrow.up.circle.fill")
                                     .font(.caption.weight(.semibold))
                             }
-                            Text(log.ahead > 0 ? "Push (\(log.ahead))" : "Push")
+                            Text(log.ahead > 0 ? VelaL10n.r("Push (\(log.ahead))") : VelaL10n.r("Push"))
                                 .font(.caption.weight(.semibold))
                         }
                     }
@@ -512,12 +516,12 @@ public struct WorkspaceInspectorSheetView: View {
             }
 
             if controller.isLoadingLog && controller.commitLog == nil {
-                ProgressView("Loading commit log…")
+                ProgressView(VelaL10n.r("Loading commit log…"))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let logError = controller.logError {
-                ContentUnavailableView("Unable to Load Commits", systemImage: "exclamationmark.triangle", description: Text(logError))
+                ContentUnavailableView(VelaL10n.r("Unable to Load Commits"), systemImage: "exclamationmark.triangle", description: Text(verbatim: logError))
             } else if let log = controller.commitLog, !log.isRepo {
-                ContentUnavailableView("Not a Git Repository", systemImage: "clock.arrow.circlepath")
+                ContentUnavailableView(VelaL10n.r("Not a Git Repository"), systemImage: "clock.arrow.circlepath")
             } else if let commits = controller.commitLog?.commits, !commits.isEmpty {
                 List(commits) { commit in
                     Button {
@@ -532,7 +536,7 @@ public struct WorkspaceInspectorSheetView: View {
                                     .padding(.vertical, 2)
                                     .background(colors.surfaceSubtle, in: Capsule())
                                 if commit.unpushed {
-                                    Text("Unpushed")
+                                    Text(VelaL10n.r("Unpushed"))
                                         .font(.caption2.weight(.semibold))
                                         .foregroundStyle(colors.live)
                                 }
@@ -558,7 +562,7 @@ public struct WorkspaceInspectorSheetView: View {
                 }
                 .listStyle(.insetGrouped)
             } else {
-                ContentUnavailableView("No Commits Yet", systemImage: "clock.arrow.circlepath")
+                ContentUnavailableView(VelaL10n.r("No Commits Yet"), systemImage: "clock.arrow.circlepath")
             }
         }
     }
@@ -578,7 +582,7 @@ public struct WorkspaceInspectorSheetView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.caption)
                     .foregroundStyle(colors.inkTertiary)
-                TextField("Filter files…", text: $controller.fileSearchQuery)
+                TextField(VelaL10n.r("Filter files…"), text: $controller.fileSearchQuery)
                     .font(.callout)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -612,7 +616,7 @@ public struct WorkspaceInspectorSheetView: View {
             if !isSearching {
                 let crumbs = WorkspaceInspectorHelpers.breadcrumbs(
                     for: controller.currentDir,
-                    rootName: controller.dirListing?.rootName ?? "Workspace"
+                    rootName: controller.dirListing?.rootName ?? VelaL10n.tr("Workspace")
                 )
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 4) {
@@ -640,11 +644,11 @@ public struct WorkspaceInspectorSheetView: View {
             }
 
             if controller.isLoadingFiles && entries.isEmpty {
-                ProgressView("Loading files…")
+                ProgressView(VelaL10n.r("Loading files…"))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if entries.isEmpty {
                 ContentUnavailableView(
-                    isSearching ? "No Matching Files" : "Empty Directory",
+                    isSearching ? VelaL10n.r("No Matching Files") : VelaL10n.r("Empty Directory"),
                     systemImage: isSearching ? "magnifyingglass" : "folder"
                 )
             } else {
@@ -685,7 +689,7 @@ public struct WorkspaceInspectorSheetView: View {
                                     .frame(width: 7, height: 7)
                             }
                             if let size = entry.size, entry.kind == .file {
-                                Text(WorkspaceInspectorHelpers.formatByteSize(size))
+                                Text(VelaL10n.formatByteSize(size))
                                     .font(.caption2.monospaced())
                                     .foregroundStyle(colors.inkTertiary)
                             }
@@ -724,7 +728,7 @@ public struct WorkspaceInspectorSheetView: View {
                 .lineLimit(1)
 
             if ahead > 0 || behind > 0 {
-                Text("↑\(ahead) ↓\(behind)")
+                Text(verbatim: "↑\(ahead) ↓\(behind)")
                     .font(.caption2.monospaced().weight(.semibold))
                     .foregroundStyle(colors.live)
                     .padding(.horizontal, 6)

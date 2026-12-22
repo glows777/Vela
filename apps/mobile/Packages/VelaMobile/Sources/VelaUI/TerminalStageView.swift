@@ -104,7 +104,7 @@ public struct TerminalStageView: View {
                         .foregroundStyle(colors.blocked)
                         .lineLimit(2)
                     Spacer()
-                    Button("Dismiss") { self.shellError = nil }
+                    Button(VelaL10n.r("Dismiss")) { self.shellError = nil }
                         .font(.caption.weight(.semibold))
                 }
                 .padding(.horizontal, 12)
@@ -180,7 +180,7 @@ public struct TerminalStageView: View {
             }
         }
         .confirmationDialog(
-            "Close workspace terminal?",
+            VelaL10n.r("Close workspace terminal?"),
             isPresented: Binding(
                 get: { confirmKillShell != nil },
                 set: { if !$0 { confirmKillShell = nil } }
@@ -188,15 +188,15 @@ public struct TerminalStageView: View {
             titleVisibility: .visible
         ) {
             if let target = confirmKillShell {
-                Button("Close \(target.title)", role: .destructive) {
+                Button(VelaL10n.r("Close \(target.title)"), role: .destructive) {
                     confirmKillShell = nil
                     Task { await killWorkspaceShell(address: target.address) }
                 }
             }
-            Button("Cancel", role: .cancel) { confirmKillShell = nil }
+            Button(VelaL10n.r("Cancel"), role: .cancel) { confirmKillShell = nil }
         } message: {
             if let target = confirmKillShell {
-                Text("Any running process inside \"\(target.title)\" (\(target.address)) will stop.")
+                Text(VelaL10n.r("Any running process inside \"\(target.title)\" (\(target.address)) will stop."))
             }
         }
     }
@@ -216,7 +216,7 @@ public struct TerminalStageView: View {
                     } label: {
                         HStack(spacing: 5) {
                             EngineIcon(engine: agentEngine, size: 13)
-                            Text("\(agentLabel) PTY")
+                            Text(verbatim: "\(agentLabel) PTY")
                                 .font(.caption.weight(.semibold))
                                 .lineLimit(1)
                         }
@@ -260,7 +260,7 @@ public struct TerminalStageView: View {
                             }
                             .buttonStyle(.plain)
                             .padding(.trailing, 4)
-                            .accessibilityLabel("Close \(tab.title)")
+                            .accessibilityLabel(VelaL10n.r("Close \(tab.title)"))
                         }
                         .foregroundStyle(isSelected ? colors.onProminent : colors.ink)
                         .background(
@@ -288,7 +288,7 @@ public struct TerminalStageView: View {
             }
             .buttonStyle(.glass)
             .disabled(isSpawningShell || spaceContext.connection != .connected)
-            .accessibilityLabel("New terminal in \(spaceContext.spaceName)")
+            .accessibilityLabel(VelaL10n.r("New terminal in \(spaceContext.spaceName)"))
             .accessibilityIdentifier("spawnSpaceShell")
         }
         .padding(.horizontal, 12)
@@ -312,7 +312,7 @@ public struct TerminalStageView: View {
                             controller.setControlModifier(controlLatched)
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         } label: {
-                            Text("Ctrl")
+                            Text(verbatim: "Ctrl")
                                 .font(.caption2.monospaced().weight(.semibold))
                                 .padding(.horizontal, 7)
                                 .frame(height: 30)
@@ -341,7 +341,7 @@ public struct TerminalStageView: View {
                             widthMode = mode
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         } label: {
-                            Text(mode.label)
+                            Text(verbatim: mode.label)
                                 .font(.caption2.monospaced().weight(.bold))
                                 .padding(.horizontal, 7)
                                 .frame(height: 26)
@@ -373,7 +373,7 @@ public struct TerminalStageView: View {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             action()
         } label: {
-            Text(label)
+            Text(verbatim: label)
                 .font(.caption2.monospaced().weight(.semibold))
                 .padding(.horizontal, 6.5)
                 .frame(minWidth: 26, minHeight: 30)
@@ -388,7 +388,7 @@ public struct TerminalStageView: View {
             switch attachState {
             case .connecting:
                 ProgressView().controlSize(.mini).tint(.white)
-                Text("Attaching PTY…")
+                Text(VelaL10n.r("Attaching PTY…"))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.white)
             case .closed(let reason):
@@ -396,7 +396,7 @@ public struct TerminalStageView: View {
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.white)
                     .lineLimit(2)
-                Button("Reconnect") { attachGeneration += 1 }
+                Button(VelaL10n.r("Reconnect")) { attachGeneration += 1 }
                     .font(.caption.weight(.bold))
                     .foregroundStyle(colors.live)
             case .error(let detail):
@@ -404,7 +404,7 @@ public struct TerminalStageView: View {
                     .font(.caption.weight(.medium))
                     .foregroundStyle(colors.blocked)
                     .lineLimit(2)
-                Button("Retry") { attachGeneration += 1 }
+                Button(VelaL10n.r("Retry")) { attachGeneration += 1 }
                     .font(.caption.weight(.bold))
                     .foregroundStyle(.white)
                     .accessibilityIdentifier("terminalRetryButton")
@@ -530,7 +530,9 @@ public struct TerminalStageView: View {
         case .closed(let reason):
             activeStreamId = nil
             let detail = reason?["message"]?.stringValue ?? reason?["reason"]?.stringValue
-            attachState = .closed(detail.map { "Disconnected: \($0)" } ?? "Terminal disconnected")
+            attachState = .closed(
+                detail.map { VelaL10n.tr("Disconnected: \($0)") } ?? VelaL10n.tr("Terminal disconnected")
+            )
         case .mode(_, let cols, let rows):
             if let cols, let rows, cols > 0, rows > 0 {
                 remoteCols = cols
@@ -544,7 +546,7 @@ public struct TerminalStageView: View {
 
     private func handleTerminalInput(_ data: Data) {
         guard let streamId = activeStreamId else {
-            attachState = .error("Terminal is not attached. Tap Retry to reconnect.")
+            attachState = .error(VelaL10n.tr("Terminal is not attached. Tap Retry to reconnect."))
             return
         }
         if !isFocused {
@@ -566,7 +568,7 @@ public struct TerminalStageView: View {
 
     private func sendRawBytes(_ bytes: [UInt8]) {
         guard let streamId = activeStreamId else {
-            attachState = .error("Terminal is not attached. Tap Retry to reconnect.")
+            attachState = .error(VelaL10n.tr("Terminal is not attached. Tap Retry to reconnect."))
             return
         }
         transmitPTYInput(Data(bytes), on: streamId)
@@ -585,7 +587,8 @@ public struct TerminalStageView: View {
     private func handleStreamWriteFailure(_ error: Error, streamId: String) {
         guard activeStreamId == streamId else { return }
         activeStreamId = nil
-        attachState = .error("Input failed: \(error.localizedDescription)")
+        let detail = error.localizedDescription
+        attachState = .error(VelaL10n.tr("Input failed: \(detail)"))
         UINotificationFeedbackGenerator().notificationOccurred(.error)
         Task { await session.detachTerminal(streamId: streamId) }
     }

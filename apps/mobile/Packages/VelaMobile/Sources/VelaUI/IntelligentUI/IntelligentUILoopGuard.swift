@@ -10,57 +10,65 @@ public enum VelaUiErrorPresentation {
         public let badge: String
     }
 
-    public static func describe(_ error: VelaUiError) -> Summary {
+    public static func describe(
+        _ error: VelaUiError,
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> Summary {
         switch error.code {
         case .timeout:
             return Summary(
-                title: "Interactive view paused — exceeded execution budget",
-                detail: "A long-running script was stopped cleanly without freezing the app. You can inspect the code or ask the agent to fix it.",
-                badge: "Interrupted"
+                title: VelaL10n.tr("Interactive view paused — exceeded execution budget", locale: locale, bundle: bundle),
+                detail: VelaL10n.tr("A long-running script was stopped cleanly without freezing the app. You can inspect the code or ask the agent to fix it.", locale: locale, bundle: bundle),
+                badge: VelaL10n.tr("Interrupted", locale: locale, bundle: bundle)
             )
         case .memoryLimit:
             return Summary(
-                title: "Interactive view paused — exceeded memory budget",
-                detail: "This view required more memory than allowed for inline rendering. Inspect the code or ask the agent to simplify it.",
-                badge: "Limit reached"
+                title: VelaL10n.tr("Interactive view paused — exceeded memory budget", locale: locale, bundle: bundle),
+                detail: VelaL10n.tr("This view required more memory than allowed for inline rendering. Inspect the code or ask the agent to simplify it.", locale: locale, bundle: bundle),
+                badge: VelaL10n.tr("Limit reached", locale: locale, bundle: bundle)
             )
         case .securityError:
             return Summary(
-                title: "Blocked at isolation boundary",
-                detail: sanitizeInternalTerms(error.message),
-                badge: "Restricted"
+                title: VelaL10n.tr("Blocked at isolation boundary", locale: locale, bundle: bundle),
+                detail: sanitizeInternalTerms(error.message, locale: locale, bundle: bundle),
+                badge: VelaL10n.tr("Restricted", locale: locale, bundle: bundle)
             )
         case .nodeLimit, .depthLimit:
             return Summary(
-                title: "Interactive view too complex to render inline",
-                detail: sanitizeInternalTerms(error.message),
-                badge: "Size limit"
+                title: VelaL10n.tr("Interactive view too complex to render inline", locale: locale, bundle: bundle),
+                detail: sanitizeInternalTerms(error.message, locale: locale, bundle: bundle),
+                badge: VelaL10n.tr("Size limit", locale: locale, bundle: bundle)
             )
         case .compileError:
             return Summary(
-                title: "Unable to render interactive view",
-                detail: sanitizeInternalTerms(error.message),
-                badge: "Syntax"
+                title: VelaL10n.tr("Unable to render interactive view", locale: locale, bundle: bundle),
+                detail: sanitizeInternalTerms(error.message, locale: locale, bundle: bundle),
+                badge: VelaL10n.tr("Syntax", locale: locale, bundle: bundle)
             )
         case .disabled:
             return Summary(
-                title: "Interactive views are disabled",
-                detail: "Enable interactive views to render this block inline.",
-                badge: "Disabled"
+                title: VelaL10n.tr("Interactive views are disabled", locale: locale, bundle: bundle),
+                detail: VelaL10n.tr("Enable interactive views to render this block inline.", locale: locale, bundle: bundle),
+                badge: VelaL10n.tr("Disabled", locale: locale, bundle: bundle)
             )
         case .runtimeError, .workerCrashed, .instanceNotFound:
             return Summary(
-                title: "Interactive view could not update",
-                detail: sanitizeInternalTerms(error.message),
-                badge: "Paused"
+                title: VelaL10n.tr("Interactive view could not update", locale: locale, bundle: bundle),
+                detail: sanitizeInternalTerms(error.message, locale: locale, bundle: bundle),
+                badge: VelaL10n.tr("Paused", locale: locale, bundle: bundle)
             )
         }
     }
 
-    static func sanitizeInternalTerms(_ raw: String) -> String {
+    static func sanitizeInternalTerms(
+        _ raw: String,
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty {
-            return "The interactive block encountered an unexpected issue."
+            return VelaL10n.tr("The interactive block encountered an unexpected issue.", locale: locale, bundle: bundle)
         }
         let replacements: [(String, String)] = [
             ("JavaScriptCore", "isolated runtime"),

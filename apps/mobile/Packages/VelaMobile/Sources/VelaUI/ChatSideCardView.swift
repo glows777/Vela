@@ -69,13 +69,13 @@ struct ChatSideCardStackView: View {
                                                 .font(.caption2.weight(.bold))
                                                 .foregroundStyle(colors.live)
                                         }
-                                        Text(card.exchanges.first?.question ?? "Side question")
+                                        Text(card.exchanges.first?.question ?? VelaL10n.tr("Side question"))
                                             .font(.caption.weight(.medium))
                                             .foregroundStyle(colors.ink)
                                             .lineLimit(1)
                                             .frame(maxWidth: 180, alignment: .leading)
                                         if card.exchanges.count > 1 {
-                                            Text("\(card.exchanges.count)")
+                                            Text(verbatim: "\(card.exchanges.count)")
                                                 .font(.caption2.monospaced().weight(.bold))
                                                 .foregroundStyle(colors.inkSecondary)
                                         }
@@ -138,11 +138,11 @@ private struct ChatSideCardView: View {
                 Image(systemName: "arrow.turn.down.right")
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(colors.live)
-                Text("Side question")
+                Text(VelaL10n.r("Side question"))
                     .font(.caption.weight(.bold))
                     .foregroundStyle(colors.ink)
                 if card.via == .summary {
-                    Text("via summary")
+                    Text(VelaL10n.r("via summary"))
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(colors.inkSecondary)
                         .padding(.horizontal, 6)
@@ -152,7 +152,7 @@ private struct ChatSideCardView: View {
                 Spacer(minLength: 4)
 
                 if card.isAsking {
-                    Button("Cancel", action: onCancel)
+                    Button(VelaL10n.r("Cancel"), action: onCancel)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(colors.inkSecondary)
                         .buttonStyle(.plain)
@@ -177,7 +177,7 @@ private struct ChatSideCardView: View {
                                 .frame(width: 26, height: 26)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Copy side answer")
+                        .accessibilityLabel(VelaL10n.r("Copy side answer"))
                         .accessibilityIdentifier("sideChatCopy")
 
                         Button {
@@ -195,7 +195,7 @@ private struct ChatSideCardView: View {
                                 .frame(width: 26, height: 26)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Add to input")
+                        .accessibilityLabel(VelaL10n.r("Add to input"))
                         .accessibilityIdentifier("sideChatAddToInput")
                     }
 
@@ -206,7 +206,7 @@ private struct ChatSideCardView: View {
                             .frame(width: 26, height: 26)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Fold side question")
+                    .accessibilityLabel(VelaL10n.r("Fold side question"))
 
                     Button(action: onClose) {
                         Image(systemName: "xmark")
@@ -215,7 +215,7 @@ private struct ChatSideCardView: View {
                             .frame(width: 26, height: 26)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Close side question")
+                    .accessibilityLabel(VelaL10n.r("Close side question"))
                     .accessibilityIdentifier("sideChatClose")
                 }
             }
@@ -256,7 +256,7 @@ private struct ChatSideCardView: View {
                             case .asking:
                                 HStack(spacing: 7) {
                                     VelaStatusMark(state: .thinking, size: 13)
-                                    Text("Thinking…")
+                                    Text(VelaL10n.r("Thinking…"))
                                         .font(.caption.weight(.medium))
                                         .foregroundStyle(colors.inkSecondary)
                                 }
@@ -265,7 +265,7 @@ private struct ChatSideCardView: View {
                                     .frame(maxHeight: (isTall && !expandedLongAnswer) ? 140 : nil, alignment: .top)
                                     .clipped()
                                 if isTall {
-                                    Button(expandedLongAnswer ? "Show less" : "Show more") {
+                                    Button(expandedLongAnswer ? VelaL10n.r("Show less") : VelaL10n.r("Show more")) {
                                         expandedLongAnswer.toggle()
                                     }
                                     .font(.caption.weight(.semibold))
@@ -273,11 +273,11 @@ private struct ChatSideCardView: View {
                                     .buttonStyle(.plain)
                                 }
                             case .failed:
-                                Text(latest.error ?? "Side question failed.")
+                                Text(latest.error ?? VelaL10n.tr("Side question failed."))
                                     .font(.caption)
                                     .foregroundStyle(colors.blocked)
                             case .cancelled:
-                                Text(latest.error ?? "Cancelled.")
+                                Text(latest.error ?? VelaL10n.tr("Cancelled."))
                                     .font(.caption)
                                     .foregroundStyle(colors.inkTertiary)
                             }
@@ -291,7 +291,7 @@ private struct ChatSideCardView: View {
             if canFollowUp {
                 Divider()
                 HStack(spacing: 8) {
-                    TextField("Ask a follow-up…", text: $followText)
+                    TextField(VelaL10n.r("Ask a follow-up…"), text: $followText)
                         .font(.caption)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)

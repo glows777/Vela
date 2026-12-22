@@ -50,7 +50,7 @@ final class IntelligentUIBlockController {
                 status = .error
                 error = VelaUiError(
                     code: .runtimeError,
-                    message: "Connect to your Host Bridge to render interactive views."
+                    message: VelaL10n.tr("Connect to your Host Bridge to render interactive views.")
                 )
             }
             return
@@ -88,7 +88,7 @@ final class IntelligentUIBlockController {
         case .error:
             let compileErr = compiled.error ?? VelaUiError(
                 code: .compileError,
-                message: "Unable to compile interactive view."
+                message: VelaL10n.tr("Unable to compile interactive view.")
             )
             if !isClosed, compileErr.code != .securityError {
                 if tree != nil {
@@ -108,7 +108,7 @@ final class IntelligentUIBlockController {
         case .ok:
             guard let code = compiled.code else {
                 status = .error
-                error = VelaUiError(code: .compileError, message: "Compiler returned empty output.")
+                error = VelaUiError(code: .compileError, message: VelaL10n.tr("Compiler returned empty output."))
                 return
             }
             let runtimeSource = compiled.runtimeSource ?? session.cachedIntelligentUiRuntime
@@ -307,14 +307,14 @@ struct IntelligentUIBlockView: View {
 
     private func modeSwitchPill(palette: VelaUiPalette) -> some View {
         HStack(spacing: 2) {
-            modeButton(title: "UI", mode: .ui, palette: palette)
-            modeButton(title: "Code", mode: .code, palette: palette)
+            modeButton(title: VelaL10n.r("UI"), mode: .ui, palette: palette)
+            modeButton(title: VelaL10n.r("Code"), mode: .code, palette: palette)
         }
         .padding(2.5)
         .velaGlassCapsule(interactive: true)
     }
 
-    private func modeButton(title: String, mode: ViewMode, palette: VelaUiPalette) -> some View {
+    private func modeButton(title: LocalizedStringResource, mode: ViewMode, palette: VelaUiPalette) -> some View {
         let selected = viewMode == mode
         return Button {
             viewMode = mode
@@ -337,7 +337,7 @@ struct IntelligentUIBlockView: View {
         HStack(spacing: 8) {
             ProgressView()
                 .controlSize(.mini)
-            Text("Composing interactive view…")
+            Text(VelaL10n.r("Composing interactive view…"))
                 .font(.caption)
                 .foregroundStyle(palette.colors.inkSecondary)
             Spacer()
@@ -381,7 +381,7 @@ struct IntelligentUIBlockView: View {
                 Button {
                     viewMode = .code
                 } label: {
-                    Text("View code")
+                    Text(VelaL10n.r("View code"))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.colors.ink)
                         .padding(.horizontal, 11)
@@ -394,9 +394,9 @@ struct IntelligentUIBlockView: View {
                 if let onSendToAgent {
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        onSendToAgent("Please fix the interactive view error: \(summary.detail)")
+                        onSendToAgent(VelaL10n.tr("Please fix the interactive view error: \(summary.detail)"))
                     } label: {
-                        Text("Fix in chat")
+                        Text(VelaL10n.r("Fix in chat"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(palette.colors.onProminent)
                             .padding(.horizontal, 12)
@@ -422,7 +422,7 @@ struct IntelligentUIBlockView: View {
     private func codeView(palette: VelaUiPalette) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Text("vela-ui")
+                Text(verbatim: "vela-ui")
                     .font(.caption2.monospaced().weight(.semibold))
                     .foregroundStyle(palette.colors.inkSecondary)
                 Spacer()
@@ -438,7 +438,7 @@ struct IntelligentUIBlockView: View {
                     HStack(spacing: 4) {
                         Image(systemName: copiedCode ? "checkmark" : "doc.on.doc")
                             .font(.system(size: 10, weight: .semibold))
-                        Text(copiedCode ? "Copied" : "Copy")
+                        Text(copiedCode ? VelaL10n.r("Copied") : VelaL10n.r("Copy"))
                             .font(.caption2.weight(.semibold))
                     }
                     .foregroundStyle(copiedCode ? palette.colors.live : palette.colors.inkSecondary)

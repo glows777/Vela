@@ -11,17 +11,17 @@ enum PressPage: Int, CaseIterable {
 
     var title: String {
         switch self {
-        case .meet: "Meet Vela."
-        case .topic: "One task per topic."
-        case .result: "See the result."
+        case .meet: String(localized: "Meet Vela.")
+        case .topic: String(localized: "One task per topic.")
+        case .result: String(localized: "See the result.")
         }
     }
 
     var body: String {
         switch self {
-        case .meet: "Your AI coworker, right in\nyour group chat."
-        case .topic: "Follow each step without\ncrowding the group chat."
-        case .result: "Review the work in the topic.\nReply there to keep going."
+        case .meet: String(localized: "Your AI coworker, right in\nyour group chat.")
+        case .topic: String(localized: "Follow each step without\ncrowding the group chat.")
+        case .result: String(localized: "Review the work in the topic.\nReply there to keep going.")
         }
     }
 

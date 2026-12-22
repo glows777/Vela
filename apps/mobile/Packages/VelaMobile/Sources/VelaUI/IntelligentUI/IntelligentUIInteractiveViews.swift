@@ -62,7 +62,7 @@ struct VelaUiTabsView: View {
                     }
                 }
             )
-            Picker("Options", selection: binding) {
+            Picker(VelaL10n.r("Options"), selection: binding) {
                 ForEach(tabItems) { item in
                     Text(item.label).tag(item.id)
                 }
@@ -161,7 +161,7 @@ struct VelaUiSliderView: View {
                         .foregroundStyle(palette.colors.ink)
                 }
                 Spacer(minLength: 4)
-                Text("\(formattedNumber(displayVal))\(unit)")
+                Text(verbatim: "\(formattedNumber(displayVal))\(unit)")
                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
                     .monospacedDigit()
                     .foregroundStyle(palette.colors.ink)
@@ -390,7 +390,7 @@ struct VelaUiSelectView: View {
         let current = selectedOption(in: opts)
         let selectedValue: String? = current?.value
         let committedValue: String? = explicitValue ?? current?.value
-        let displayText = current?.label ?? placeholder ?? "Select"
+        let displayText = current?.label ?? placeholder ?? VelaL10n.tr("Select")
         let isPlaceholder = current == nil
         let hasLabel = !(label?.isEmpty ?? true)
         let isInteractive = !disabled && onChangeHandler != nil && !opts.isEmpty

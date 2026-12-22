@@ -272,7 +272,7 @@ public struct ChatStageView: View {
                             if controller.isLoadingTranscript {
                                 HStack(spacing: 10) {
                                     ProgressView()
-                                    Text("Loading transcript…")
+                                    Text(VelaL10n.r("Loading transcript…"))
                                         .font(.subheadline)
                                         .foregroundStyle(colors.inkSecondary)
                                 }
@@ -487,7 +487,7 @@ public struct ChatStageView: View {
             Image(systemName: "magnifyingglass")
                 .font(.caption)
                 .foregroundStyle(colors.inkTertiary)
-            TextField("Find in conversation…", text: $findQuery)
+            TextField(VelaL10n.r("Find in conversation…"), text: $findQuery)
                 .font(.callout)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -497,7 +497,7 @@ public struct ChatStageView: View {
                 }
 
             if !findQuery.isEmpty {
-                Text(matchingTurnIDs.isEmpty ? "0/0" : "\(activeMatchIndex + 1)/\(matchingTurnIDs.count)")
+                Text(verbatim: matchingTurnIDs.isEmpty ? "0/0" : "\(activeMatchIndex + 1)/\(matchingTurnIDs.count)")
                     .font(.caption2.monospaced().weight(.semibold))
                     .foregroundStyle(colors.inkSecondary)
 
@@ -518,7 +518,7 @@ public struct ChatStageView: View {
                 .buttonStyle(.plain)
             }
 
-            Button("Done") {
+            Button(VelaL10n.r("Done")) {
                 findQuery = ""
                 showFindBar = false
             }
@@ -575,7 +575,7 @@ public struct ChatStageView: View {
                         Image(systemName: "arrow.up.circle")
                             .font(.caption.weight(.semibold))
                     }
-                    Text(controller.isLoadingEarlier ? "Loading earlier…" : "Load earlier messages")
+                    Text(controller.isLoadingEarlier ? VelaL10n.r("Loading earlier…") : VelaL10n.r("Load earlier messages"))
                         .font(.caption.weight(.semibold))
                 }
                 .foregroundStyle(colors.inkSecondary)
@@ -601,7 +601,7 @@ public struct ChatStageView: View {
             HStack(spacing: 8) {
                 Image(systemName: "clock.arrow.circlepath")
                     .foregroundStyle(colors.inkSecondary)
-                Text("Finished Session (Read-Only)")
+                Text(VelaL10n.r("Finished Session (Read-Only)"))
                     .font(.subheadline.weight(.semibold))
                 Spacer()
             }
@@ -611,7 +611,7 @@ public struct ChatStageView: View {
                         NewAgentSpacePrefill(machine: ctx.machine, cwd: ctx.cwd, spaceId: ctx.realSpaceId)
                     )
                 } label: {
-                    Label("New Agent Here", systemImage: "plus")
+                    Label(VelaL10n.r("New Agent Here"), systemImage: "plus")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(colors.onProminent)
                 }
@@ -628,7 +628,7 @@ public struct ChatStageView: View {
                         }
                     }
                 } label: {
-                    Label("Remove", systemImage: "trash")
+                    Label(VelaL10n.r("Remove"), systemImage: "trash")
                         .font(.footnote.weight(.semibold))
                 }
                 .buttonStyle(.glass)
@@ -651,12 +651,12 @@ public struct ChatStageView: View {
             HStack(spacing: 10) {
                 EngineIcon(engine: engine, size: 22)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(isUnbound ? "Transcript Not Bound Yet" : "Ready for Your First Message")
+                    Text(isUnbound ? VelaL10n.r("Transcript Not Bound Yet") : VelaL10n.r("Ready for Your First Message"))
                         .font(.headline)
                     Text(
                         isUnbound
-                            ? "Open the interactive terminal first, or bind an existing session transcript manually."
-                            : "Send a prompt below or open the interactive terminal for direct TUI control."
+                            ? VelaL10n.r("Open the interactive terminal first, or bind an existing session transcript manually.")
+                            : VelaL10n.r("Send a prompt below or open the interactive terminal for direct TUI control.")
                     )
                     .font(.footnote)
                     .foregroundStyle(colors.inkSecondary)
@@ -665,7 +665,7 @@ public struct ChatStageView: View {
             if terminal.isLive {
                 HStack(spacing: 10) {
                     Button(action: onSwitchToTerminal) {
-                        Label("Terminal (>_)", systemImage: "terminal")
+                        Label(VelaL10n.r("Terminal (>_)"), systemImage: "terminal")
                             .font(.footnote.weight(.semibold))
                             .foregroundStyle(colors.onProminent)
                     }
@@ -676,7 +676,7 @@ public struct ChatStageView: View {
                     Button {
                         showBindSheet = true
                     } label: {
-                        Label("Bind Transcript", systemImage: "link")
+                        Label(VelaL10n.r("Bind Transcript"), systemImage: "link")
                             .font(.footnote.weight(.semibold))
                     }
                     .buttonStyle(.glass)
@@ -699,7 +699,7 @@ public struct ChatStageView: View {
                 .font(.caption.weight(.medium))
                 .foregroundStyle(colors.blocked)
             Spacer()
-            Button("Retry", action: retry)
+            Button(VelaL10n.r("Retry"), action: retry)
                 .font(.caption.weight(.bold))
                 .foregroundStyle(colors.ink)
         }

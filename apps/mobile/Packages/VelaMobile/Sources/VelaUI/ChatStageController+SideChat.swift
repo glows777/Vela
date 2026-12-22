@@ -70,7 +70,7 @@ extension ChatStageController {
         for exIdx in sideCards[idx].exchanges.indices where sideCards[idx].exchanges[exIdx].status == .asking {
             let reqId = sideCards[idx].exchanges[exIdx].requestId
             sideCards[idx].exchanges[exIdx].status = .cancelled
-            sideCards[idx].exchanges[exIdx].error = "Cancelled."
+            sideCards[idx].exchanges[exIdx].error = VelaL10n.tr("Cancelled.")
             Task { await session.cancelSideChat(requestId: reqId) }
         }
     }
@@ -146,7 +146,7 @@ extension ChatStageController {
                     exchangeId: exchangeId,
                     result: .error(
                         code: isCancel ? .cancelled : .failed,
-                        message: isCancel ? "Cancelled." : error.localizedDescription
+                        message: isCancel ? VelaL10n.tr("Cancelled.") : error.localizedDescription
                     ),
                     session: session
                 )

@@ -36,7 +36,7 @@ struct ChatModelSheetView: View {
                                 .foregroundStyle(colors.blocked)
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer()
-                            Button("Retry", action: onRefresh)
+                            Button(VelaL10n.r("Retry"), action: onRefresh)
                                 .font(.footnote.weight(.bold))
                                 .foregroundStyle(colors.ink)
                         }
@@ -47,7 +47,7 @@ struct ChatModelSheetView: View {
                     if isLoading && modelState == nil {
                         HStack(spacing: 10) {
                             ProgressView()
-                            Text("Loading model controls…")
+                            Text(VelaL10n.r("Loading model controls…"))
                                 .font(.subheadline)
                                 .foregroundStyle(colors.inkSecondary)
                         }
@@ -79,7 +79,7 @@ struct ChatModelSheetView: View {
                                 dismiss()
                                 onSwitchInTerminal()
                             } label: {
-                                Label("Switch in Terminal (>_)", systemImage: "terminal")
+                                Label(VelaL10n.r("Switch in Terminal (>_)"), systemImage: "terminal")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(colors.ink)
                                     .frame(maxWidth: .infinity, minHeight: 44)
@@ -89,15 +89,15 @@ struct ChatModelSheetView: View {
                         }
                     } else {
                         ContentUnavailableView(
-                            "Model Control Unavailable",
+                            VelaL10n.r("Model Control Unavailable"),
                             systemImage: "slider.horizontal.3",
-                            description: Text("This session does not expose live model controls. Use the interactive terminal to switch models.")
+                            description: Text(VelaL10n.r("This session does not expose live model controls. Use the interactive terminal to switch models."))
                         )
                         Button {
                             dismiss()
                             onSwitchInTerminal()
                         } label: {
-                            Label("Open Terminal (>_)", systemImage: "terminal")
+                            Label(VelaL10n.r("Open Terminal (>_)"), systemImage: "terminal")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(colors.onProminent)
                                 .frame(maxWidth: .infinity, minHeight: 44)
@@ -111,11 +111,11 @@ struct ChatModelSheetView: View {
             }
             .background(colors.canvas.ignoresSafeArea())
             .scrollEdgeEffectStyle(.soft, for: .all)
-            .navigationTitle("Model & Mode")
+            .navigationTitle(VelaL10n.r("Model & Mode"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
+                    Button(VelaL10n.r("Done")) { dismiss() }
                         .accessibilityIdentifier("modelSheetDone")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -127,7 +127,7 @@ struct ChatModelSheetView: View {
                         } label: {
                             Image(systemName: "arrow.clockwise")
                         }
-                        .accessibilityLabel("Refresh model options")
+                        .accessibilityLabel(VelaL10n.r("Refresh model options"))
                     }
                 }
             }
@@ -141,10 +141,10 @@ struct ChatModelSheetView: View {
         let writable = state.capabilities.model == .live
 
         return VStack(alignment: .leading, spacing: 10) {
-            sectionCaption("Model", capability: state.capabilities.model, colors: colors)
+            sectionCaption(VelaL10n.tr("Model"), capability: state.capabilities.model, colors: colors)
 
             if state.models.count > 5 {
-                TextField("Filter models…", text: $query)
+                TextField(VelaL10n.r("Filter models…"), text: $query)
                     .font(.callout)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -210,7 +210,7 @@ struct ChatModelSheetView: View {
     private func effortsSection(state: HerdrModelState, efforts: [String], colors: VelaMonoColors) -> some View {
         let writable = state.capabilities.effort == .live
         return VStack(alignment: .leading, spacing: 8) {
-            sectionCaption("Reasoning Effort", capability: state.capabilities.effort, colors: colors)
+            sectionCaption(VelaL10n.tr("Reasoning Effort"), capability: state.capabilities.effort, colors: colors)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(efforts, id: \.self) { effort in
@@ -220,7 +220,7 @@ struct ChatModelSheetView: View {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             onApply(.effort(effort))
                         } label: {
-                            Text(effort.capitalized)
+                            Text(VelaL10n.effortLabel(effort))
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(selected ? colors.onProminent : colors.ink)
                                 .padding(.horizontal, 14)
@@ -245,7 +245,7 @@ struct ChatModelSheetView: View {
     private func modesSection(state: HerdrModelState, colors: VelaMonoColors) -> some View {
         let writable = state.capabilities.mode == .live
         return VStack(alignment: .leading, spacing: 8) {
-            sectionCaption("Execution Mode", capability: state.capabilities.mode, colors: colors)
+            sectionCaption(VelaL10n.tr("Execution Mode"), capability: state.capabilities.mode, colors: colors)
             VStack(spacing: 0) {
                 ForEach(Array(state.modes.enumerated()), id: \.element.id) { idx, mode in
                     let selected = currentMode == mode.id
@@ -255,7 +255,7 @@ struct ChatModelSheetView: View {
                         onApply(.mode(mode.id))
                     } label: {
                         HStack {
-                            Text(mode.label)
+                            Text(VelaL10n.modeLabel(id: mode.id, fallback: mode.label))
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(colors.ink)
                             Spacer()
@@ -316,11 +316,11 @@ struct ChatModelSheetView: View {
                 .foregroundStyle(colors.inkTertiary)
             Spacer()
             if capability == .terminalOnly {
-                Text("Terminal only")
+                Text(VelaL10n.r("Terminal only"))
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(colors.inkSecondary)
             } else if capability == .unsupported {
-                Text("Read-only")
+                Text(VelaL10n.r("Read-only"))
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(colors.inkTertiary)
             }

@@ -69,7 +69,7 @@ public struct AgentsTabView: View {
             }
             .background(colors.canvas.ignoresSafeArea())
             .scrollEdgeEffectStyle(.soft, for: .all)
-            .navigationTitle("Agents")
+            .navigationTitle(VelaL10n.r("Agents"))
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Menu {
@@ -78,9 +78,9 @@ public struct AgentsTabView: View {
                                 session.sidebarSortMode = mode
                             } label: {
                                 if session.sidebarSortMode == mode {
-                                    Label(mode.label, systemImage: "checkmark")
+                                    Label(VelaL10n.sortModeLabel(mode), systemImage: "checkmark")
                                 } else {
-                                    Text(mode.label)
+                                    Text(VelaL10n.sortModeLabel(mode))
                                 }
                             }
                         }
@@ -88,7 +88,7 @@ public struct AgentsTabView: View {
                         HStack(spacing: 4) {
                             Image(systemName: "arrow.up.arrow.down")
                                 .font(.caption.weight(.semibold))
-                            Text(session.sidebarSortMode.label)
+                            Text(VelaL10n.sortModeLabel(session.sidebarSortMode))
                                 .font(.caption.weight(.semibold))
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
@@ -106,7 +106,7 @@ public struct AgentsTabView: View {
                         Image(systemName: "plus")
                             .fontWeight(.semibold)
                     }
-                    .accessibilityLabel("New agent")
+                    .accessibilityLabel(VelaL10n.r("New agent"))
                     .accessibilityIdentifier("agentsNewAgent")
                 }
             }
@@ -126,10 +126,11 @@ public struct AgentsTabView: View {
     @ViewBuilder
     private func machineSpaceTree(model: HerdrSidebarTree, colors: VelaMonoColors) -> some View {
         ForEach(model.machines) { machineGroup in
+            let machineName = machineGroup.machine ?? VelaL10n.tr("This computer")
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     VelaStatusDot(state: machineGroup.state == "connected" ? .live : .idle, size: 7)
-                    Text(machineGroup.displayName.uppercased())
+                    Text(machineName.uppercased())
                         .font(.caption.weight(.bold))
                         .tracking(0.7)
                         .foregroundStyle(colors.inkTertiary)
@@ -151,7 +152,7 @@ public struct AgentsTabView: View {
 
         if !model.other.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
-                Text("OTHER")
+                Text(VelaL10n.tr("Other").uppercased())
                     .font(.caption.weight(.bold))
                     .tracking(0.7)
                     .foregroundStyle(colors.inkTertiary)
@@ -225,7 +226,7 @@ public struct AgentsTabView: View {
                         HStack(spacing: 4) {
                             Image(systemName: "terminal")
                                 .font(.system(size: 10, weight: .semibold))
-                            Text("\(space.terminals.count)")
+                            Text(verbatim: "\(space.terminals.count)")
                                 .font(.caption2.monospaced().weight(.bold))
                         }
                         .foregroundStyle(terminalsExpanded ? colors.onProminent : colors.inkSecondary)
@@ -237,7 +238,7 @@ public struct AgentsTabView: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("\(space.terminals.count) workspace terminals in \(space.name)")
+                    .accessibilityLabel(VelaL10n.r("\(space.terminals.count) workspace terminals in \(space.name)"))
                     .accessibilityIdentifier("spaceTerminalsChip_\(space.spaceId)")
                 }
 
@@ -257,7 +258,7 @@ public struct AgentsTabView: View {
                         .background(colors.surfaceSubtle, in: Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("New agent in \(space.name)")
+                .accessibilityLabel(VelaL10n.r("New agent in \(space.name)"))
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 11)
@@ -300,20 +301,20 @@ public struct AgentsTabView: View {
     @ViewBuilder
     private func timeSortedSections(view: HerdrTimeSidebarView, colors: VelaMonoColors) -> some View {
         ForEach(view.sections) { section in
-            groupedSectionCard(title: section.label, entries: section.items, colors: colors)
+            groupedSectionCard(title: VelaL10n.timeBucketLabel(section.bucket), entries: section.items, colors: colors)
         }
         if !view.terminals.isEmpty {
-            groupedSectionCard(title: "Terminals", entries: view.terminals, colors: colors)
+            groupedSectionCard(title: VelaL10n.tr("Terminals"), entries: view.terminals, colors: colors)
         }
     }
 
     @ViewBuilder
     private func statusSortedSections(view: HerdrStatusSidebarView, colors: VelaMonoColors) -> some View {
         ForEach(view.sections) { section in
-            groupedSectionCard(title: section.label, entries: section.items, colors: colors)
+            groupedSectionCard(title: VelaL10n.statusToneLabel(section.tone), entries: section.items, colors: colors)
         }
         if !view.terminals.isEmpty {
-            groupedSectionCard(title: "Terminals", entries: view.terminals, colors: colors)
+            groupedSectionCard(title: VelaL10n.tr("Terminals"), entries: view.terminals, colors: colors)
         }
     }
 
@@ -329,7 +330,7 @@ public struct AgentsTabView: View {
                     .tracking(0.7)
                     .foregroundStyle(colors.inkTertiary)
                 Spacer()
-                Text("\(entries.count)")
+                Text(verbatim: "\(entries.count)")
                     .font(.caption.monospaced().weight(.semibold))
                     .foregroundStyle(colors.inkTertiary)
             }
@@ -337,7 +338,8 @@ public struct AgentsTabView: View {
 
             VStack(spacing: 0) {
                 ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                    let sub = [entry.machine ?? "This computer", entry.spaceName].joined(separator: " · ")
+                    let spaceDisplay = entry.spaceKey == "__other__" ? VelaL10n.tr("Other") : entry.spaceName
+                    let sub = [entry.machine ?? VelaL10n.tr("This computer"), spaceDisplay].joined(separator: " · ")
                     sidebarItemButton(entry.item, spaceSubtitle: sub, colors: colors)
                     if index < entries.count - 1 {
                         Divider().padding(.leading, 48)
@@ -359,7 +361,7 @@ public struct AgentsTabView: View {
         spaceSubtitle: String?,
         colors: VelaMonoColors
     ) -> some View {
-        let relTime = HerdrSidebarSorter.formatRelativeTime(
+        let relTime = VelaL10n.formatRelativeTime(
             timestampMs: item.activityMs
         )
         let panes = HerdrSidebarQueries.tabPanes(for: item.terminal, in: session.snapshot)
@@ -406,7 +408,7 @@ public struct AgentsTabView: View {
 
                 HStack(spacing: 7) {
                     if let paneIndex, panes.count > 1 {
-                        Text("P\(paneIndex)")
+                        Text(verbatim: "P\(paneIndex)")
                             .font(.caption2.monospaced().weight(.bold))
                             .foregroundStyle(colors.inkSecondary)
                             .padding(.horizontal, 6)
@@ -452,7 +454,7 @@ public struct AgentsTabView: View {
                         .foregroundStyle(colors.ink)
                         .lineLimit(1)
                     Text(
-                        item.kind == .process
+                        verbatim: item.kind == .process
                             ? (item.terminal.foreground?.name.isEmpty == false ? item.terminal.foreground!.name : item.engineTag)
                             : "shell"
                     )
@@ -481,12 +483,12 @@ public struct AgentsTabView: View {
 
     private func emptyAgentsCard(colors: VelaMonoColors) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(session.connectionStatus.isConnected ? "No Live Agents" : "Host Bridge Offline")
+            Text(session.connectionStatus.isConnected ? VelaL10n.r("No Live Agents") : VelaL10n.r("Host Bridge Offline"))
                 .font(.headline)
             Text(
                 session.connectionStatus.isConnected
-                    ? "Local and remote Herdr spaces appear automatically once an agent or shell starts."
-                    : "Reconnect to your Host Bridge over Tailscale to browse machines and spaces."
+                    ? VelaL10n.r("Local and remote Herdr spaces appear automatically once an agent or shell starts.")
+                    : VelaL10n.r("Reconnect to your Host Bridge over Tailscale to browse machines and spaces.")
             )
             .font(.subheadline)
             .foregroundStyle(colors.inkSecondary)
@@ -497,7 +499,7 @@ public struct AgentsTabView: View {
                     session.reconnect()
                 }
             } label: {
-                Text(session.connectionStatus.isConnected ? "Launch Agent" : "Reconnect")
+                Text(session.connectionStatus.isConnected ? VelaL10n.r("Launch Agent") : VelaL10n.r("Reconnect"))
                     .foregroundStyle(colors.onProminent)
             }
             .buttonStyle(.glassProminent)
