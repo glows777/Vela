@@ -40,7 +40,7 @@ const ANCHOR_RETURN_RE =
   /^[ \t]*return\s*(?:\(\s*$|\(?\s*<(?:Stack|Row|Grid|Divider|Card|Heading|Text|Metric|Badge|Table|Chart|Diff|Steps|Tabs|Slider|Toggle|Input|Select|Choice|Markdown|Button|Svg)(?=[\s/>]|$))/
 
 const PREAMBLE_DECL_START_RE =
-  /^(?:(?:const|let|var)\s+(?:[A-Za-z_$][\w$]*|\{|\[)|(?:function|type|interface)\s+[A-Za-z_$][\w$]*)/
+  /^(?:(?:const|let|var)\s+(?:[A-Za-z_$][\w$]*|\{|\[)|(?:function|type|interface)\s+[A-Za-z_$][\w$]*|export\s+default\b)/
 const NON_VELA_UI_LANG_HEADER_RE =
   /^(?:tsx|jsx|ts|typescript|js|javascript|html|vue|svelte)$/i
 const CLOSING_DELIM_TAIL_RE = /[}\])];?$/
@@ -195,6 +195,37 @@ function hasNonVelaUiLanguageHeaderAbove(
   return NON_VELA_UI_LANG_HEADER_RE.test(lines[prev]!.trim())
 }
 
+function skipDelimitedBlockEnd(
+  lines: readonly string[],
+  inFence: readonly boolean[],
+  startIdx: number,
+): number {
+  let balance = delimiterDelta(lines[startIdx]!)
+  if (balance <= 0) return startIdx
+  for (let k = startIdx + 1; k < lines.length; k++) {
+    if (inFence[k]) return k - 1
+    balance += delimiterDelta(lines[k]!)
+    if (balance <= 0) return k
+  }
+  return lines.length - 1
+}
+
+/**
+ * Removes the standalone `vela-ui` language header line from a scraped preview so
+ * commit reconciliation aligns cleanly against committed text whose fenced
+ * ```` ```vela-ui ```` opener is skipped during markdown matching.
+ */
+export function stripScrapedVelaUiHeader(text: string): string | null {
+  const lines = text.split(/\r?\n/)
+  const inFence = computeFenceMask(lines)
+  for (let i = 0; i < lines.length; i++) {
+    if (inFence[i]) continue
+    if (lines[i]!.trim().toLowerCase() !== 'vela-ui') continue
+    return [...lines.slice(0, i), ...lines.slice(i + 1)].join('\n')
+  }
+  return null
+}
+
 function isAnchorCodeLine(line: string): boolean {
   return (
     ANCHOR_USESTATE_RE.test(line) ||
@@ -276,7 +307,10 @@ export function maskScrapedIntelligentUiPreview(
     if (!isAnchorCodeLine(lines[i]!)) continue
     if (!hasVelaUiBodySignal(lines, inFence, i)) continue
     const codeStart = walkBackPreambleStart(lines, inFence, i)
-    if (hasNonVelaUiLanguageHeaderAbove(lines, inFence, codeStart)) continue
+    if (hasNonVelaUiLanguageHeaderAbove(lines, inFence, codeStart)) {
+      i = Math.max(i, skipDelimitedBlockEnd(lines, inFence, codeStart))
+      continue
+    }
     if (hasDisqualifierInTail(lines, inFence, codeStart)) continue
     return {
       prose: lines.slice(0, codeStart).join('\n').trimEnd(),

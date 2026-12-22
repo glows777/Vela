@@ -12,7 +12,10 @@ import {
   previewMatchesCommittedMessage,
   safeRevealBoundary,
 } from '../../shared/herdr-live-match.ts'
-import { maskScrapedIntelligentUiPreview } from './herdr-live-iui-mask.ts'
+import {
+  maskScrapedIntelligentUiPreview,
+  stripScrapedVelaUiHeader,
+} from './herdr-live-iui-mask.ts'
 
 export { computeMarkdownPrefixHandoff, safeRevealBoundary }
 
@@ -53,9 +56,19 @@ export function reconcileLivePreview(
   lastAssistantText: string | null | undefined,
 ): string | null {
   if (!previewText) return null
-  return previewMatchesCommittedMessage(previewText, lastAssistantText)
-    ? null
-    : previewText
+  if (previewMatchesCommittedMessage(previewText, lastAssistantText)) {
+    return null
+  }
+  if (maskScrapedIntelligentUiPreview(previewText).maskedIntelligentUi) {
+    const withoutHeader = stripScrapedVelaUiHeader(previewText)
+    if (
+      withoutHeader &&
+      previewMatchesCommittedMessage(withoutHeader, lastAssistantText)
+    ) {
+      return null
+    }
+  }
+  return previewText
 }
 
 /**

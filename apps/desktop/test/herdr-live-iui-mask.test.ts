@@ -6,6 +6,7 @@ import { HerdrLivePreviewLeaf } from '../src/renderer/herdr/herdr-live-preview-t
 import {
   HerdrRevealStore,
   HerdrStreamingRevealState,
+  reconcileLivePreview,
 } from '../src/renderer/herdr/use-herdr-streaming-reveal.ts'
 
 describe('maskScrapedIntelligentUiPreview (Layer 1 PTY live preview)', () => {
@@ -220,7 +221,8 @@ describe('maskScrapedIntelligentUiPreview (Layer 1 PTY live preview)', () => {
       maskedIntelligentUi: false,
     })
 
-    // 6. Fence-stripped non-vela-ui language header (tsx/jsx/ts/js/html/vue/svelte) disqualifies Rule (b)
+    // 6. Fence-stripped non-vela-ui language header (tsx/jsx/ts/js/html/vue/svelte) disqualifies Rule (b),
+    // including `export default function` blocks containing inner `useState` / `return (` lines.
     for (const lang of ['tsx', 'jsx', 'typescript', 'javascript', 'vue']) {
       const strippedOtherLang = [
         'MUI Stack example:',
@@ -238,6 +240,42 @@ describe('maskScrapedIntelligentUiPreview (Layer 1 PTY live preview)', () => {
         maskedIntelligentUi: false,
       })
     }
+
+    const strippedExportDefault = [
+      'Example:',
+      '',
+      '  jsx',
+      '  export default function App() {',
+      '    return (',
+      '      <Card title="Hi"><Text>ok</Text></Card>',
+      '    )',
+      '  }',
+    ].join('\n')
+    expect(maskScrapedIntelligentUiPreview(strippedExportDefault)).toEqual({
+      prose: strippedExportDefault,
+      maskedIntelligentUi: false,
+    })
+
+    const strippedTsxExportWithState = [
+      'Example:',
+      '',
+      '  tsx',
+      '  export default function Counter() {',
+      '    const [n, setN] = useState(0)',
+      '    useEffect(() => {}, [])',
+      '    return (',
+      '      <Stack gap="md">',
+      '        <Button onClick={() => setN(n + 1)}>{n}</Button>',
+      '      </Stack>',
+      '    )',
+      '  }',
+    ].join('\n')
+    expect(maskScrapedIntelligentUiPreview(strippedTsxExportWithState)).toEqual(
+      {
+        prose: strippedTsxExportWithState,
+        maskedIntelligentUi: false,
+      },
+    )
   })
 })
 
@@ -404,5 +442,79 @@ describe('HerdrLivePreviewLeaf masked vela-ui rendering', () => {
       expect(output.previewText ?? '').not.toContain('const [rps')
     }
     expect(headerState.snapshot().previewText).toBe(proseOnly)
+  })
+
+  test('reconciles standalone vela-ui header previews cleanly on commit and settling (zero duplicate turn)', () => {
+    const proseWithHeader = [
+      'Here is your live estimator.',
+      '',
+      '  vela-ui',
+      '  const [rps, setRps] = useState(400)',
+    ].join('\n')
+    const committedWithProse = [
+      'Here is your live estimator.',
+      '',
+      '```vela-ui',
+      'const [rps, setRps] = useState(400)',
+      'return (<Stack gap="md"><Slider value={rps} min={100} max={1000} onChange={setRps} /></Stack>)',
+      '```',
+    ].join('\n')
+    expect(reconcileLivePreview(proseWithHeader, committedWithProse)).toBeNull()
+
+    const codeOnlyWithHeader = [
+      '  vela-ui',
+      '  const [rps, setRps] = useState(400)',
+    ].join('\n')
+    const committedCodeOnly = [
+      '```vela-ui',
+      'const [rps, setRps] = useState(400)',
+      'return (<Stack gap="md"><Slider value={rps} min={100} max={1000} onChange={setRps} /></Stack>)',
+      '```',
+    ].join('\n')
+    expect(
+      reconcileLivePreview(codeOnlyWithHeader, committedCodeOnly),
+    ).toBeNull()
+
+    // Unrelated earlier committed turn must NOT swallow a fresh live masked preview.
+    expect(
+      reconcileLivePreview(codeOnlyWithHeader, 'Earlier unrelated answer.'),
+    ).toBe(codeOnlyWithHeader)
+
+    // End-to-end HerdrStreamingRevealState transition: streaming -> committed + settling clears previewMaskedIntelligentUi!
+    const state = new HerdrStreamingRevealState()
+    state.sync({
+      sessionKey: 'herdr:commit-code-only',
+      committedMessageId: null,
+      committedText: '',
+      livePreviewText: null,
+      following: true,
+      reducedMotion: false,
+      nowMs: 0,
+    })
+    const live = state.sync({
+      sessionKey: 'herdr:commit-code-only',
+      committedMessageId: null,
+      committedText: '',
+      livePreviewText: codeOnlyWithHeader,
+      livePreviewPhase: 'streaming',
+      following: true,
+      reducedMotion: false,
+      nowMs: 50,
+    })
+    expect(live.previewMaskedIntelligentUi).toBe(true)
+    expect(live.previewText).toBeNull()
+
+    const settled = state.sync({
+      sessionKey: 'herdr:commit-code-only',
+      committedMessageId: 'msg-2',
+      committedText: committedCodeOnly,
+      livePreviewText: codeOnlyWithHeader,
+      livePreviewPhase: 'settling',
+      following: true,
+      reducedMotion: false,
+      nowMs: 120,
+    })
+    expect(settled.previewMaskedIntelligentUi).toBe(false)
+    expect(settled.previewText).toBeNull()
   })
 })
