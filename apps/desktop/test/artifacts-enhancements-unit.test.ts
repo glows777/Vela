@@ -596,17 +596,67 @@ describe('Issue #1166: Read-only MCP App pop-out security, CSP, and token lifecy
       }),
     ).toBe(false)
 
-    // Revoking panel's original MCP App token does NOT close the pop-out
-    registry.revoke(mcpHandle.token)
+    // Re-opening the exact same snapshot focuses the existing window without cloning again
+    await expect(
+      dispatchArtifactsRequest(
+        {
+          method: 'openMcpAppPopout',
+          input: {
+            token: mcpHandle.token,
+            title: 'Metrics </script><script>alert(1)</script>',
+            theme: 'dark',
+            toolArguments: { window: '24h' },
+            toolResult: {
+              content: [{ type: 'text', text: '</script>p95=42ms' }],
+              structuredContent: { p95Ms: 42 },
+            },
+          },
+        },
+        deps,
+      ),
+    ).resolves.toBe(true)
+    expect(popped).toHaveLength(1)
     expect(manager.count()).toBe(1)
-    expect(registry.peek(hostToken)).toBeDefined()
-    expect(registry.peek(childToken)).toBeDefined()
 
-    // Closing the pop-out window revokes BOTH host and child tokens cleanly
-    win.close()
-    expect(manager.count()).toBe(0)
+    // Opening a different revision snapshot refreshes the open pop-out and revokes old tokens
+    await expect(
+      dispatchArtifactsRequest(
+        {
+          method: 'openMcpAppPopout',
+          input: {
+            token: mcpHandle.token,
+            title: 'Metrics v2',
+            theme: 'dark',
+            toolArguments: { window: '1h' },
+            toolResult: {
+              content: [{ type: 'text', text: 'p95=18ms' }],
+              structuredContent: { p95Ms: 18 },
+            },
+          },
+        },
+        deps,
+      ),
+    ).resolves.toBe(true)
+    expect(popped).toHaveLength(2)
+    expect(manager.count()).toBe(1)
+    expect(win.isDestroyed()).toBe(true)
     expect(registry.peek(hostToken)).toBeUndefined()
     expect(registry.peek(childToken)).toBeUndefined()
+    const refreshed = popped[1]!
+    expect(registry.peek(refreshed.hostToken)).toBeDefined()
+    expect(registry.peek(refreshed.childToken)).toBeDefined()
+
+    // Revoking panel's original MCP App token does NOT close the refreshed pop-out
+    registry.revoke(mcpHandle.token)
+    expect(manager.count()).toBe(1)
+    expect(registry.peek(refreshed.hostToken)).toBeDefined()
+    expect(registry.peek(refreshed.childToken)).toBeDefined()
+
+    // Closing the pop-out window revokes BOTH host and child tokens cleanly
+    refreshed.win.close()
+    expect(manager.count()).toBe(0)
+    expect(registry.peek(refreshed.hostToken)).toBeUndefined()
+    expect(registry.peek(refreshed.childToken)).toBeUndefined()
 
     // CSP helper rejects non-artifact allowedFrameOrigin
     expect(() =>

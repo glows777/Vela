@@ -288,6 +288,7 @@ type PopoutEntry = {
   scope: string
   ownedTokens: readonly string[]
   window: PopoutWindowLike
+  snapshotSignature?: string
 }
 
 /**
@@ -339,9 +340,15 @@ export function createArtifactPopoutManager(
     scope: string,
     ownedTokens: readonly string[],
     win: PopoutWindowLike,
+    snapshotSignature?: string,
   ) => {
     registerArtifactPopoutWindow(win)
-    entries.set(key, { scope, ownedTokens, window: win })
+    entries.set(key, {
+      scope,
+      ownedTokens,
+      window: win,
+      ...(snapshotSignature !== undefined ? { snapshotSignature } : {}),
+    })
     win.on('closed', () => {
       const current = entries.get(key)
       if (current?.window === win) {
@@ -403,7 +410,20 @@ export function createArtifactPopoutManager(
       const key = artifactPopoutSourceKey(input.sourceHandle)
       const resolvedTitle =
         input.title?.trim() || input.sourceHandle.title || 'App'
-      if (focusExisting(key, resolvedTitle)) return true
+      const snapshotSignature = JSON.stringify({
+        theme: input.theme,
+        toolArguments: input.toolArguments ?? null,
+        toolResult: input.toolResult ?? null,
+      })
+      const existing = entries.get(key)
+      if (existing) {
+        if (existing.window.isDestroyed()) {
+          entries.delete(key)
+          releaseTokens(existing.ownedTokens)
+        } else if (existing.snapshotSignature === snapshotSignature) {
+          return focusExisting(key, resolvedTitle)
+        }
+      }
 
       const { hostHandle, childHandle } = options.prepareMcpAppPopout(input)
       const ownedTokens = [hostHandle.token, childHandle.token]
@@ -418,7 +438,10 @@ export function createArtifactPopoutManager(
         releaseTokens(ownedTokens)
         throw error
       }
-      trackWindow(key, hostHandle.scope, ownedTokens, win)
+      if (existing && !existing.window.isDestroyed()) {
+        closeEntry(key, existing)
+      }
+      trackWindow(key, hostHandle.scope, ownedTokens, win, snapshotSignature)
       return true
     },
 
